@@ -3,7 +3,7 @@
 use std::cmp::Ordering as CmpOrdering;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{BufReader, Read};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, RwLock};
@@ -829,7 +829,13 @@ fn index_pk3(
         source,
     })?;
 
-    let mut crc_bytes = Vec::with_capacity(archive.len() * 4);
+    let has_duplicate_names = archive.has_duplicate_names();
+    let mut crc_bytes = if has_duplicate_names {
+        let mut cd_reader = BufReader::new(File::open(path)?);
+        collect_central_dir_crc_bytes(&mut cd_reader, archive.central_directory_start())?
+    } else {
+        Vec::with_capacity(archive.len() * 4)
+    };
     let mut entries = HashMap::with_capacity(archive.len());
     let mut entry_count = 0usize;
 
@@ -843,7 +849,9 @@ fn index_pk3(
         }
 
         // `FS_LoadZipFile`: only entries with data contribute to `fs_headerLongs`.
-        if counts_toward_checksum(entry.is_dir(), entry.size()) {
+        // When the archive has duplicate entry names, `crc_bytes` was already collected
+        // directly from the raw central directory so duplicate entries are not collapsed.
+        if !has_duplicate_names && counts_toward_checksum(entry.is_dir(), entry.size()) {
             crc_bytes.extend_from_slice(&entry.crc32().to_le_bytes());
         }
         entry_count += 1;
@@ -997,6 +1005,98 @@ fn counts_toward_checksum(is_dir: bool, uncompressed_size: u64) -> bool {
     !is_dir && uncompressed_size > 0
 }
 
+/// Central Directory File Header signature (`PK\x01\x02`, APPNOTE §4.3.12).
+const ZIP_CDFH_SIGNATURE: [u8; 4] = [0x50, 0x4b, 0x01, 0x02];
+
+/// Collects little-endian CRC32 bytes in raw central-directory order starting at `cd_start`.
+///
+/// `zip::ZipArchive` keys entries in an `IndexMap` by raw filename, which collapses duplicate
+/// central-directory entries (present in official archives such as ET:Legacy `legacy_v2.86.2.pk3`,
+/// which lists `ui/version_generated.h` twice). id Tech 3's `FS_LoadZipFile` walks every raw
+/// central-directory record via minizip (`unzGoToFirstFile` / `unzGoToNextFile`), so duplicate
+/// entries must remain in `fs_headerLongs` for `sv_referencedPaks` / `sv_paks` checksums to match.
+fn collect_central_dir_crc_bytes<R: Read + Seek>(
+    reader: &mut R,
+    cd_start: u64,
+) -> Result<Vec<u8>, VfsError> {
+    reader.seek(SeekFrom::Start(cd_start))?;
+    let mut crc_bytes = Vec::new();
+    let mut sig = [0u8; 4];
+    let mut fixed = [0u8; 42];
+    let mut scratch = Vec::new();
+
+    loop {
+        match reader.read_exact(&mut sig) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::UnexpectedEof => break,
+            Err(err) => return Err(err.into()),
+        }
+        if sig != ZIP_CDFH_SIGNATURE {
+            break;
+        }
+        reader.read_exact(&mut fixed)?;
+
+        let crc32 = u32::from_le_bytes([fixed[12], fixed[13], fixed[14], fixed[15]]);
+        let uncompressed_32 = u32::from_le_bytes([fixed[20], fixed[21], fixed[22], fixed[23]]);
+        let name_len = usize::from(u16::from_le_bytes([fixed[24], fixed[25]]));
+        let extra_len = usize::from(u16::from_le_bytes([fixed[26], fixed[27]]));
+        let comment_len = u64::from(u16::from_le_bytes([fixed[28], fixed[29]]));
+
+        scratch.resize(name_len, 0);
+        reader.read_exact(&mut scratch)?;
+        let is_dir = matches!(scratch.last(), Some(b'/') | Some(b'\\'));
+
+        let uncompressed_size = if uncompressed_32 == u32::MAX && extra_len > 0 {
+            scratch.resize(extra_len, 0);
+            reader.read_exact(&mut scratch)?;
+            zip64_uncompressed_size(&scratch).unwrap_or(u64::from(uncompressed_32))
+        } else {
+            if extra_len > 0 {
+                reader.seek(SeekFrom::Current(extra_len as i64))?;
+            }
+            u64::from(uncompressed_32)
+        };
+
+        if comment_len > 0 {
+            reader.seek(SeekFrom::Current(comment_len as i64))?;
+        }
+
+        if counts_toward_checksum(is_dir, uncompressed_size) {
+            crc_bytes.extend_from_slice(&crc32.to_le_bytes());
+        }
+    }
+
+    Ok(crc_bytes)
+}
+
+/// Parses the 64-bit uncompressed size from a ZIP64 extended information extra field (`0x0001`),
+/// when `uncompressed_size` in the 32-bit central-directory header was `0xFFFF_FFFF`.
+fn zip64_uncompressed_size(extra: &[u8]) -> Option<u64> {
+    let mut pos = 0;
+    while pos + 4 <= extra.len() {
+        let header_id = u16::from_le_bytes([extra[pos], extra[pos + 1]]);
+        let data_len = usize::from(u16::from_le_bytes([extra[pos + 2], extra[pos + 3]]));
+        pos += 4;
+        if pos + data_len > extra.len() {
+            break;
+        }
+        if header_id == 0x0001 && data_len >= 8 {
+            return Some(u64::from_le_bytes([
+                extra[pos],
+                extra[pos + 1],
+                extra[pos + 2],
+                extra[pos + 3],
+                extra[pos + 4],
+                extra[pos + 5],
+                extra[pos + 6],
+                extra[pos + 7],
+            ]));
+        }
+        pos += data_len;
+    }
+    None
+}
+
 /// Validates that `path` is a readable `.pk3` (ZIP) archive and returns its unkeyed id Tech 3
 /// pak checksum (the value servers publish in `sv_referencedPaks` / `sv_paks`).
 pub fn pk3_file_checksum(path: &Path) -> Result<i32, VfsError> {
@@ -1006,13 +1106,20 @@ pub fn pk3_file_checksum(path: &Path) -> Result<i32, VfsError> {
     };
     let file = File::open(path)?;
     let archive = ZipArchive::new(BufReader::new(file)).map_err(zip_err)?;
-    let mut crc_bytes = Vec::with_capacity(archive.len() * 4);
-    for i in 0..archive.len() {
-        let entry = archive.by_index_data(i).map_err(zip_err)?;
-        if counts_toward_checksum(entry.is_dir(), entry.size()) {
-            crc_bytes.extend_from_slice(&entry.crc32().to_le_bytes());
+    let crc_bytes = if archive.has_duplicate_names() {
+        let cd_start = archive.central_directory_start();
+        let mut reader = archive.into_inner();
+        collect_central_dir_crc_bytes(&mut reader, cd_start)?
+    } else {
+        let mut crc_bytes = Vec::with_capacity(archive.len() * 4);
+        for i in 0..archive.len() {
+            let entry = archive.by_index_data(i).map_err(zip_err)?;
+            if counts_toward_checksum(entry.is_dir(), entry.size()) {
+                crc_bytes.extend_from_slice(&entry.crc32().to_le_bytes());
+            }
         }
-    }
+        crc_bytes
+    };
     Ok(com_block_checksum(&crc_bytes) as i32)
 }
 
@@ -1310,5 +1417,160 @@ mod tests {
         assert!(counts_toward_checksum(false, 1));
         assert!(!counts_toward_checksum(false, 0));
         assert!(!counts_toward_checksum(true, 0));
+    }
+
+    /// Builds a minimal valid stored ZIP archive preserving duplicate entry names in the central
+    /// directory (which `zip::ZipWriter` deduplicates).
+    fn build_raw_stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut central = Vec::new();
+        for &(name, data) in entries {
+            let local_offset = out.len() as u32;
+            let name_bytes = name.as_bytes();
+            let crc = crate::checksum::crc32_bytes(data);
+            let size = data.len() as u32;
+
+            // Local file header (30 bytes + name + data)
+            out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+            out.extend_from_slice(&20u16.to_le_bytes()); // version needed
+            out.extend_from_slice(&0u16.to_le_bytes()); // flags
+            out.extend_from_slice(&0u16.to_le_bytes()); // compression: stored
+            out.extend_from_slice(&0u16.to_le_bytes()); // mod time
+            out.extend_from_slice(&0u16.to_le_bytes()); // mod date
+            out.extend_from_slice(&crc.to_le_bytes());
+            out.extend_from_slice(&size.to_le_bytes());
+            out.extend_from_slice(&size.to_le_bytes());
+            out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes()); // extra len
+            out.extend_from_slice(name_bytes);
+            out.extend_from_slice(data);
+
+            // Central directory file header (46 bytes + name)
+            central.extend_from_slice(&ZIP_CDFH_SIGNATURE);
+            central.extend_from_slice(&20u16.to_le_bytes()); // version made by
+            central.extend_from_slice(&20u16.to_le_bytes()); // version needed
+            central.extend_from_slice(&0u16.to_le_bytes()); // flags
+            central.extend_from_slice(&0u16.to_le_bytes()); // compression: stored
+            central.extend_from_slice(&0u16.to_le_bytes()); // mod time
+            central.extend_from_slice(&0u16.to_le_bytes()); // mod date
+            central.extend_from_slice(&crc.to_le_bytes());
+            central.extend_from_slice(&size.to_le_bytes());
+            central.extend_from_slice(&size.to_le_bytes());
+            central.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes()); // extra len
+            central.extend_from_slice(&0u16.to_le_bytes()); // comment len
+            central.extend_from_slice(&0u16.to_le_bytes()); // disk start
+            central.extend_from_slice(&0u16.to_le_bytes()); // internal attrs
+            central.extend_from_slice(&0u32.to_le_bytes()); // external attrs
+            central.extend_from_slice(&local_offset.to_le_bytes());
+            central.extend_from_slice(name_bytes);
+        }
+
+        let cd_offset = out.len() as u32;
+        let cd_size = central.len() as u32;
+        let count = entries.len() as u16;
+        out.extend_from_slice(&central);
+
+        // End of central directory record (22 bytes)
+        out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // disk num
+        out.extend_from_slice(&0u16.to_le_bytes()); // cd start disk
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&cd_size.to_le_bytes());
+        out.extend_from_slice(&cd_offset.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // comment len
+        out
+    }
+
+    #[test]
+    fn duplicate_central_dir_entries_contribute_to_pak_checksum() {
+        let entries: &[(&str, &[u8])] = &[
+            ("ui/", b""),
+            ("scripts/a.shader", b"shader-a"),
+            ("ui/version_generated.h", b"#define VER 2862\n"),
+            ("empty.txt", b""),
+            ("scripts/b.shader", b"shader-b"),
+            ("ui/version_generated.h", b"#define VER 2862\n"),
+        ];
+        let zip_bytes = build_raw_stored_zip(entries);
+
+        let dir = std::env::temp_dir().join(format!(
+            "etgold-vfs-dup-cd-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let legacy_dir = dir.join("legacy");
+        fs::create_dir_all(&legacy_dir).unwrap();
+        let pk3_path = legacy_dir.join("legacy_dup.pk3");
+        fs::write(&pk3_path, &zip_bytes).unwrap();
+
+        // Expected checksum includes BOTH copies of `ui/version_generated.h`, in archive order,
+        // excluding the directory and 0-byte file — matching id Tech 3 `FS_LoadZipFile`.
+        let expected_crcs: Vec<u32> = entries
+            .iter()
+            .filter(|(name, data)| !name.ends_with('/') && !data.is_empty())
+            .map(|(_, data)| crate::checksum::crc32_bytes(data))
+            .collect();
+        assert_eq!(expected_crcs.len(), 4);
+        let expected_crc_bytes = crate::checksum::encode_crc32_table(&expected_crcs);
+        let expected_checksum = com_block_checksum(&expected_crc_bytes) as i32;
+        let feed = 0x1234_5678u32;
+        let expected_pure = com_block_checksum_key(&expected_crc_bytes, feed) as i32;
+
+        // Sanity-check that `ZipArchive` alone would have produced a different checksum.
+        let dedup_crcs = [expected_crcs[0], expected_crcs[1], expected_crcs[2]];
+        let dedup_checksum =
+            com_block_checksum(&crate::checksum::encode_crc32_table(&dedup_crcs)) as i32;
+        assert_ne!(expected_checksum, dedup_checksum);
+
+        // 1. Standalone file checksum (used by HTTP/UDP/mirror download verification).
+        assert_eq!(pk3_file_checksum(&pk3_path).unwrap(), expected_checksum);
+
+        // 2. Mounted VFS checksum, pure checksum, and file reads.
+        let mut vfs = Vfs::mount(VfsConfig::new(&dir, &dir, "legacy")).unwrap();
+        let pak = vfs
+            .paks()
+            .into_iter()
+            .find(|p| p.name == "legacy_dup")
+            .expect("mounted legacy_dup.pk3");
+        assert_eq!(pak.checksum, expected_checksum);
+
+        vfs.set_pure_server(
+            feed,
+            &[expected_checksum],
+            &["legacy/legacy_dup".to_owned()],
+        );
+        let pak_pure = vfs
+            .paks()
+            .into_iter()
+            .find(|p| p.name == "legacy_dup")
+            .expect("pure legacy_dup.pk3");
+        assert_eq!(pak_pure.pure_checksum, expected_pure);
+        assert_eq!(
+            vfs.read_string("ui/version_generated.h").unwrap(),
+            "#define VER 2862\n"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn zip64_uncompressed_size_parses_extended_info_field() {
+        let mut extra = Vec::new();
+        // Unrelated extra field (0x5455, 4 bytes)
+        extra.extend_from_slice(&0x5455u16.to_le_bytes());
+        extra.extend_from_slice(&4u16.to_le_bytes());
+        extra.extend_from_slice(&[1, 2, 3, 4]);
+        // ZIP64 extended information extra field (0x0001, 8 bytes)
+        extra.extend_from_slice(&0x0001u16.to_le_bytes());
+        extra.extend_from_slice(&8u16.to_le_bytes());
+        extra.extend_from_slice(&5_000_000_000u64.to_le_bytes());
+
+        assert_eq!(zip64_uncompressed_size(&extra), Some(5_000_000_000));
+        assert_eq!(zip64_uncompressed_size(&[]), None);
     }
 }
