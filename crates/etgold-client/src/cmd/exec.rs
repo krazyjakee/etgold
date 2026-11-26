@@ -145,6 +145,7 @@ pub fn execute_string(ctx: &mut CmdContext<'_>, text: &str) {
     }
     let registry = ctx.registry;
     if let Some(def) = registry.get(args.argv(0)) {
+        apply_restart_latches(ctx.cvars, args.argv(0));
         (def.handler)(ctx, &args);
         return;
     }
@@ -162,10 +163,50 @@ fn cvar_command(ctx: &mut CmdContext<'_>, args: &CmdArgs) -> bool {
     }
     if args.argc() == 1 {
         print_cvar(ctx, name);
-    } else if let Some(err) = set_cvar(ctx.cvars, name, &args.args(), CvarFlags::empty()) {
-        ctx.print(format!("^1{err}"));
+    } else {
+        set_cvar(ctx, name, &args.args(), SetKind::Plain);
     }
     true
+}
+
+/// Whether `name` belongs to the network subsystem (`NET_GetCvars`), applied by `net_restart`.
+fn is_net_cvar(name: &str) -> bool {
+    name.get(..4)
+        .is_some_and(|p| p.eq_ignore_ascii_case("net_"))
+}
+
+/// Whether `name` belongs to the filesystem (`FS_Startup`), which no client restart re-reads.
+fn is_fs_cvar(name: &str) -> bool {
+    name.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("fs_"))
+}
+
+/// Applies the `CVAR_LATCH` values a subsystem restart picks up before its handler runs.
+///
+/// `vid_restart` (and `snd_restart`, which ends in `CL_Vid_Restart_f`) restarts the renderer,
+/// sound, UI and cgame, whose `Cvar_Get` calls apply every latched value except the network
+/// (`net_restart`) and filesystem ones. `net_restart` (`NET_Restart_f` -> `NET_GetCvars`)
+/// applies only the `net_*` cvars. Returns the cvars whose values changed.
+pub fn apply_restart_latches(cvars: &mut CvarRegistry, command: &str) -> Vec<String> {
+    if command.eq_ignore_ascii_case("vid_restart") || command.eq_ignore_ascii_case("snd_restart") {
+        cvars.apply_latched_matching(|n| !is_net_cvar(n) && !is_fs_cvar(n))
+    } else if command.eq_ignore_ascii_case("net_restart") {
+        cvars.apply_latched_matching(is_net_cvar)
+    } else {
+        Vec::new()
+    }
+}
+
+/// `CL_Disconnect` / `SV_Map_f` cheat state: `/devmap` runs with `sv_cheats 1` and unlocks every
+/// `CVAR_CHEAT` cvar, `/map` runs with `sv_cheats 0` and resets them (`Cvar_SetCheatState`).
+pub fn set_local_cheats(cvars: &mut CvarRegistry, enabled: bool) {
+    cvars.set_cheats_enabled(enabled);
+    if cvars
+        .force_set("sv_cheats", if enabled { "1" } else { "0" })
+        .is_ok()
+    {
+        // Mirrors the cheat state like the server's `CVAR_ROM | CVAR_SYSTEMINFO` cvar.
+        cvars.add_flags("sv_cheats", CvarFlags::ROM);
+    }
 }
 
 /// `CL_ForwardCommandToServer`.
@@ -186,23 +227,51 @@ fn forward_to_server(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
     ctx.forwarded.push(text);
 }
 
-/// Sets a cvar from the console or a config, returning the error text on failure.
+/// How a console/config assignment treats the cvar's flags.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SetKind {
+    /// `set` / `<cvar> <value>`.
+    Plain,
+    /// `seta` / `sets` / `setu`: merges the flag.
+    Flags(CvarFlags),
+    /// `setl`: sets, then marks the cvar `CVAR_LATCH`.
+    Latch,
+}
+
+/// Sets a cvar from the console or a config (`Cvar_Set2(.., qfalse)`), printing the error or
+/// the `CVAR_LATCH` "will be changed upon restarting" notice.
 ///
 /// While `com_crashed` is set (crash safe mode), `CVAR_UNSAFE` cvars keep their defaults.
-fn set_cvar(cvars: &mut CvarRegistry, name: &str, value: &str, flags: CvarFlags) -> Option<String> {
+fn set_cvar(ctx: &mut CmdContext<'_>, name: &str, value: &str, kind: SetKind) {
+    let cvars = &mut *ctx.cvars;
     if cvars.get_bool("com_crashed") == Some(true)
         && cvars
             .get(name)
             .is_some_and(|c| c.flags().contains(CvarFlags::UNSAFE))
     {
-        return Some(format!("{name} is unsafe. Check com_crashed."));
+        ctx.print(format!("^1{name} is unsafe. Check com_crashed."));
+        return;
     }
-    let result = if flags.is_empty() {
-        cvars.set(name, value).map(|_| ())
-    } else {
-        cvars.set_with_flags(name, value, flags).map(|_| ())
+    let latched_before = cvars
+        .get(name)
+        .and_then(|c| c.latched_value().map(str::to_owned));
+    let result = match kind {
+        SetKind::Plain => cvars.set(name, value).map(|_| ()),
+        SetKind::Flags(flags) => cvars.set_with_flags(name, value, flags).map(|_| ()),
+        SetKind::Latch => cvars.set_latched(name, value).map(|_| ()),
     };
-    result.err().map(|err| err.to_string())
+    if let Err(err) = result {
+        ctx.print(format!("^1{err}"));
+        return;
+    }
+    let notice = cvars
+        .get(name)
+        .and_then(|c| c.latched_value())
+        .filter(|l| latched_before.as_deref() != Some(*l))
+        .map(|l| format!("{name} will be changed upon restarting. New value: '{l}'"));
+    if let Some(line) = notice {
+        ctx.print(line);
+    }
 }
 
 pub(super) fn print_cvar(ctx: &mut CmdContext<'_>, name: &str) {
@@ -311,6 +380,7 @@ pub fn register_builtins(reg: &mut CommandRegistry) {
         ("seta", "Sets an archived cvar: seta <cvar> <value>"),
         ("sets", "Sets a serverinfo cvar: sets <cvar> <value>"),
         ("setu", "Sets a userinfo cvar: setu <cvar> <value>"),
+        ("setl", "Sets a latched cvar: setl <cvar> <value>"),
     ] {
         reg.add_with_completion(name, desc, cmd_set, Some(complete_cvar_name));
     }
@@ -333,6 +403,11 @@ pub fn register_builtins(reg: &mut CommandRegistry) {
         Some(complete_key_name),
     );
     reg.add("unbindall", "Removes all key bindings.", cmd_unbindall);
+    reg.add(
+        "net_restart",
+        "Restarts the network, applying latched net_* cvars.",
+        cmd_net_restart,
+    );
     reg.add("bindlist", "Lists all key bindings.", cmd_bindlist);
     reg.add("cmdlist", "Lists commands: cmdlist [filter*]", cmd_cmdlist);
     super::cvars::register(reg);
@@ -356,7 +431,11 @@ pub fn register_builtins(reg: &mut CommandRegistry) {
         reg.add(&format!("-{name}"), "Button release.", cmd_button_up);
     }
     for (name, desc) in LOCAL_COMMANDS {
-        reg.add(name, desc, cmd_dispatch_local);
+        let handler: super::CommandHandler = match *name {
+            "map" | "devmap" => cmd_map,
+            _ => cmd_dispatch_local,
+        };
+        reg.add(name, desc, handler);
     }
     reg.set_completion("map", Some(complete_map_name));
     reg.set_completion("devmap", Some(complete_map_name));
@@ -370,6 +449,21 @@ impl CommandRegistry {
         register_builtins(&mut reg);
         reg
     }
+}
+
+/// `map` / `devmap <name>`: sets the local cheat state (`SV_Map_f`), then hands the map load to
+/// the bridge.
+fn cmd_map(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
+    if !args.argv(1).is_empty() {
+        set_local_cheats(ctx.cvars, args.argv(0).eq_ignore_ascii_case("devmap"));
+    }
+    ctx.dispatched.push(args.clone());
+}
+
+/// `NET_Restart_f`: the latched `net_*` cvars were applied by [`apply_restart_latches`]; the
+/// browser / connection sockets read them on their next open.
+fn cmd_net_restart(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
+    ctx.dispatched.push(args.clone());
 }
 
 fn cmd_wait(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
@@ -423,17 +517,16 @@ fn cmd_set(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
         print_cvar(ctx, args.argv(1));
         return;
     }
-    let flags = match cmd.as_str() {
-        "seta" => CvarFlags::ARCHIVE,
-        "sets" => CvarFlags::SERVERINFO,
-        "setu" => CvarFlags::USERINFO,
-        _ => CvarFlags::empty(),
+    let kind = match cmd.as_str() {
+        "seta" => SetKind::Flags(CvarFlags::ARCHIVE),
+        "sets" => SetKind::Flags(CvarFlags::SERVERINFO),
+        "setu" => SetKind::Flags(CvarFlags::USERINFO),
+        "setl" => SetKind::Latch,
+        _ => SetKind::Plain,
     };
     // `seta r_mode "4" unsafe` as written for CVAR_UNSAFE cvars.
     let value = etgold_cvar::parser::set_value(args.tokens());
-    if let Some(err) = set_cvar(ctx.cvars, args.argv(1), &value, flags) {
-        ctx.print(format!("^1{err}"));
-    }
+    set_cvar(ctx, args.argv(1), &value, kind);
 }
 
 fn cmd_reset(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
@@ -980,5 +1073,95 @@ mod tests {
         h.run("seta r_mode \"4\" unsafe; print r_mode");
         assert_eq!(h.cvars.get_str("r_mode"), Some("4"));
         assert!(h.printed().last().unwrap().contains("\"r_mode\" is:\"4"));
+    }
+
+    #[test]
+    fn setl_latches_and_restart_commands_apply_their_latched_cvars() {
+        let mut h = Harness::new();
+        h.cvars
+            .register("r_picmip", "1", CvarFlags::ARCHIVE | CvarFlags::LATCH)
+            .unwrap();
+        h.cvars
+            .register("net_enabled", "1", CvarFlags::ARCHIVE | CvarFlags::LATCH)
+            .unwrap();
+        // Stand-in for the renderer's `vid_restart` handler.
+        h.registry.add("vid_restart", "", cmd_dispatch_local);
+
+        h.run("r_picmip 2");
+        assert_eq!(h.cvars.get_i32("r_picmip"), Some(1));
+        assert_eq!(
+            h.printed().last().map(String::as_str),
+            Some("r_picmip will be changed upon restarting. New value: '2'")
+        );
+        h.run("r_picmip");
+        assert!(h.printed().last().unwrap().contains("latched:\"2"));
+
+        // `setl` creates a cvar immediately, then later edits latch.
+        h.run("setl my_latched first; setl my_latched second");
+        assert_eq!(h.cvars.get_str("my_latched"), Some("first"));
+        let cvar = h.cvars.get("my_latched").unwrap();
+        assert!(cvar.flags().contains(CvarFlags::LATCH));
+        assert_eq!(cvar.latched_value(), Some("second"));
+
+        h.run("net_enabled 3");
+        assert_eq!(h.cvars.get_i32("net_enabled"), Some(1));
+
+        // `vid_restart` applies renderer / script latches, not the network ones.
+        let (dispatched, _) = h.run("vid_restart");
+        assert_eq!(dispatched[0].argv(0), "vid_restart");
+        assert_eq!(h.cvars.get_i32("r_picmip"), Some(2));
+        assert_eq!(h.cvars.get_str("my_latched"), Some("second"));
+        assert_eq!(h.cvars.get_i32("net_enabled"), Some(1));
+
+        // `net_restart` applies `net_enabled`.
+        let (dispatched, forwarded) = h.run("net_restart");
+        assert_eq!(dispatched[0].argv(0), "net_restart");
+        assert!(forwarded.is_empty());
+        assert_eq!(h.cvars.get_i32("net_enabled"), Some(3));
+        assert!(
+            h.cvars
+                .get("net_enabled")
+                .unwrap()
+                .latched_value()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn devmap_unlocks_cheat_cvars_and_map_relocks_them() {
+        let mut h = Harness::new();
+        for name in ["r_wireframe", "r_showtris", "cg_nopredict"] {
+            h.cvars.register(name, "0", CvarFlags::CHEAT).unwrap();
+        }
+        h.run("r_wireframe 1");
+        assert_eq!(h.cvars.get_i32("r_wireframe"), Some(0));
+        assert!(h.printed().last().unwrap().contains("cheat-protected"));
+
+        let (dispatched, _) = h.run("devmap oasis");
+        assert_eq!(dispatched[0].argv(0), "devmap");
+        assert!(h.cvars.cheats_enabled());
+        assert_eq!(h.cvars.get_str("sv_cheats"), Some("1"));
+        h.run("r_wireframe 1; r_showtris 1; cg_nopredict 1");
+        for name in ["r_wireframe", "r_showtris", "cg_nopredict"] {
+            assert_eq!(h.cvars.get_i32(name), Some(1), "{name} writable in devmap");
+        }
+        // `sv_cheats` mirrors the state and is read-only.
+        h.run("sv_cheats 0");
+        assert_eq!(h.cvars.get_str("sv_cheats"), Some("1"));
+
+        let (dispatched, _) = h.run("map oasis");
+        assert_eq!(dispatched[0].argv(0), "map");
+        assert!(!h.cvars.cheats_enabled());
+        assert_eq!(h.cvars.get_str("sv_cheats"), Some("0"));
+        for name in ["r_wireframe", "r_showtris", "cg_nopredict"] {
+            assert_eq!(h.cvars.get_i32(name), Some(0), "{name} reset by /map");
+        }
+        h.run("r_showtris 1");
+        assert_eq!(h.cvars.get_i32("r_showtris"), Some(0));
+
+        // `map` without a name changes nothing.
+        h.run("devmap oasis");
+        h.run("map");
+        assert!(h.cvars.cheats_enabled());
     }
 }

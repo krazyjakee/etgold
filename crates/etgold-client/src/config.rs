@@ -28,7 +28,9 @@ use etgold_vfs::{Vfs, VfsConfig};
 
 use crate::audio::AudioVfs;
 use crate::bridge::ClientGameSession;
-use crate::cmd::{CmdSystems, CommandBuffer, config_text, home_game_dir, write_file_in};
+use crate::cmd::{
+    CmdSystems, CommandBuffer, LocalCommandEvent, config_text, home_game_dir, write_file_in,
+};
 use crate::input::KeyBindTable;
 use crate::net_features::SystemInfoState;
 use crate::profile::{self, PidCheck};
@@ -66,6 +68,52 @@ pub const WRITE_INTERVAL_SECS: f64 = 1.0;
 /// Cvars recording the mounted data location, re-applied after the configs run so a stale
 /// value in `etconfig.cfg` never overrides the directory actually in use.
 const MOUNT_CVARS: &[&str] = &["fs_basepath", "fs_homepath"];
+
+/// Display, swapchain, post-processing and shadow cvars a bad value of which can crash or
+/// soft-lock startup: crash safe mode (`com_crashed 1`) keeps them at their defaults
+/// (`CVAR_UNSAFE`, like `r_mode` / `r_fullscreen` / `r_customwidth` in ET:Legacy).
+pub const CRASH_UNSAFE_CVARS: &[&str] = &[
+    "r_mode",
+    "r_fullscreen",
+    "r_customwidth",
+    "r_customheight",
+    "r_noborder",
+    "r_scale",
+    "r_swapInterval",
+    "r_antialiasing",
+    "r_shadowQuality",
+    "r_ssao",
+    "r_bloom",
+];
+
+/// Prefix of the experimental Visual Lab renderer cvars, all crash-unsafe.
+pub const CRASH_UNSAFE_PREFIX: &str = "r_exp";
+
+/// Marks [`CRASH_UNSAFE_CVARS`] and every registered `r_exp*` cvar `CVAR_UNSAFE`, so
+/// "USE SAFE SETTINGS" skips them while the configs run and they are archived with the
+/// `unsafe` marker. Runs once all subsystems registered their cvars, before the configs.
+pub fn mark_crash_unsafe_cvars(cvars: &mut CvarRegistry) {
+    let mut names: Vec<String> = CRASH_UNSAFE_CVARS.iter().map(|&n| n.to_owned()).collect();
+    names.extend(
+        cvars
+            .iter()
+            .map(etgold_cvar::Cvar::name)
+            .filter(|n| {
+                n.get(..CRASH_UNSAFE_PREFIX.len())
+                    .is_some_and(|p| p.eq_ignore_ascii_case(CRASH_UNSAFE_PREFIX))
+            })
+            .map(str::to_owned),
+    );
+    for name in names {
+        // Only engine-registered cvars: a config's stray `set` must not create flags.
+        if cvars
+            .get(&name)
+            .is_some_and(|c| !c.flags().contains(CvarFlags::USER_CREATED))
+        {
+            cvars.add_flags(&name, CvarFlags::UNSAFE);
+        }
+    }
+}
 
 /// Frames to wait for a data mount before loading configs without one (wizard skipped).
 const NO_DATA_GRACE_FRAMES: u32 = 3;
@@ -384,6 +432,16 @@ impl ConfigState {
         }
     }
 
+    /// Hands the session over to a replacement process (the in-app updater restart): writes
+    /// the config now and removes `profile.pid`, so the new instance neither reads a stale
+    /// config nor mistakes this clean exit for a crash. Call before spawning it.
+    pub fn prepare_handoff(&mut self, cvars: &CvarRegistry, binds: &KeyBindTable) {
+        if self.is_loaded() {
+            self.write_if_changed(cvars, binds);
+        }
+        self.remove_pid();
+    }
+
     /// Live-switches to an existing profile without restarting the client: saves the current
     /// profile's config, hands off `profile.pid`, resets mutable cvars/binds to defaults, sets
     /// `cl_profile`, and queues `default.cfg` / `profiles/<target>/etconfig.cfg` / `autoexec.cfg`.
@@ -597,6 +655,7 @@ impl ConfigState {
                     self.activate_profile(cvars);
                 }
                 if data_ready && self.crash_prompt.is_none() {
+                    mark_crash_unsafe_cvars(cvars);
                     self.mount_values = MOUNT_CVARS
                         .iter()
                         .filter_map(|&n| {
@@ -700,6 +759,7 @@ impl Plugin for EtConfigPlugin {
                 Update,
                 (
                     config_startup_system.before(CmdSystems::Execute),
+                    profile_command_system.after(CmdSystems::Execute),
                     persist_config_system.after(CmdSystems::Execute),
                 ),
             )
@@ -852,6 +912,58 @@ fn persist_config_system(
     state.dirty = false;
     state.next_write_check = now + WRITE_INTERVAL_SECS;
     state.write_if_changed(&cvars.0, &binds);
+}
+
+/// Console profile commands that act on the live session ([`run_profile_command`]).
+pub const PROFILE_SESSION_COMMANDS: &[&str] = &["profile_load", "profile_rename", "profile_delete"];
+
+/// `profile_load`, `profile_rename` and `profile_delete` from the console, through the same
+/// [`ConfigState`] paths as the Profile Manager (live switch, active-profile rename / delete,
+/// `cl_defaultProfile` and `profile.pid` upkeep). `None` for other commands.
+pub fn run_profile_command(
+    state: &mut ConfigState,
+    args: &CmdArgs,
+    cvars: &mut CvarRegistry,
+    binds: &mut KeyBindTable,
+    buffer: &mut CommandBuffer,
+) -> Option<String> {
+    let result = match args.argv(0).to_ascii_lowercase().as_str() {
+        "profile_load" => state
+            .switch_profile(args.argv(1), cvars, binds, buffer)
+            .map(|n| format!("Loaded profile \"{n}\".")),
+        "profile_rename" => state
+            .rename_profile(args.argv(1), args.argv(2), cvars, binds)
+            .map(|n| format!("Renamed \"{}\" to \"{n}\".", args.argv(1))),
+        "profile_delete" => state
+            .delete_profile(args.argv(1), cvars, binds, buffer)
+            .map(|(deleted, switched)| match switched {
+                Some(next) => format!("Deleted profile \"{deleted}\"; switched to \"{next}\"."),
+                None => format!("Deleted profile \"{deleted}\"."),
+            }),
+        _ => return None,
+    };
+    Some(result.unwrap_or_else(|err| format!("^1{err}")))
+}
+
+fn profile_command_system(
+    mut local: MessageReader<LocalCommandEvent>,
+    mut state: ResMut<ConfigState>,
+    mut cvars: ResMut<CvarStore>,
+    mut binds: ResMut<KeyBindTable>,
+    mut buffer: ResMut<CommandBuffer>,
+    mut console: ResMut<ConsoleState>,
+) {
+    for ev in local.read() {
+        // Only touch the resources for profile commands, keeping change detection quiet.
+        if !PROFILE_SESSION_COMMANDS.contains(&ev.name().as_str()) {
+            continue;
+        }
+        if let Some(line) =
+            run_profile_command(&mut state, &ev.0, &mut cvars.0, &mut binds, &mut buffer)
+        {
+            console.push_line(line);
+        }
+    }
 }
 
 fn write_config_on_exit_system(
@@ -1358,6 +1470,167 @@ mod tests {
         assert_eq!(profile::list_profiles(&game), vec!["Scout"]);
 
         client.quit();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn safe_mode_keeps_display_and_visual_lab_cvars_at_defaults() {
+        let home = temp_home("crash_display");
+        let profile_dir = home.join(DEFAULT_GAME).join("profiles").join("p");
+        std::fs::create_dir_all(&profile_dir).unwrap();
+        std::fs::write(
+            profile_dir.join(CONFIG_NAME),
+            "seta r_fullscreen \"1\"\nseta r_customwidth \"7680\"\nseta r_scale \"3\"\n\
+             seta r_expIbl \"1\"\nseta r_ssao \"1\"\nseta cg_fov 100\n",
+        )
+        .unwrap();
+        let stale = std::process::id().wrapping_add(1);
+        std::fs::write(profile_dir.join(profile::PID_FILE), stale.to_string()).unwrap();
+
+        let startup = StartupCommands {
+            lines: vec!["set cl_profile p".into()],
+        };
+        let mut client = Client::start(&home, &startup, "");
+        for (name, default) in [
+            ("r_fullscreen", "0"),
+            ("r_customwidth", "1280"),
+            ("r_scale", "1"),
+            ("r_expIbl", "0"),
+            ("r_ssao", "0"),
+        ] {
+            client
+                .cvars
+                .register(name, default, CvarFlags::ARCHIVE)
+                .unwrap();
+        }
+        client.frames(&startup, 3);
+        client.state.answer_crash_prompt(true);
+        client.frames(&startup, 5);
+        assert!(client.state.is_loaded());
+        for (name, default) in [
+            ("r_fullscreen", "0"),
+            ("r_customwidth", "1280"),
+            ("r_scale", "1"),
+            ("r_expIbl", "0"),
+            ("r_ssao", "0"),
+        ] {
+            assert_eq!(
+                client.cvars.get_str(name),
+                Some(default),
+                "{name} kept safe"
+            );
+            assert!(
+                client
+                    .cvars
+                    .get(name)
+                    .unwrap()
+                    .flags()
+                    .contains(CvarFlags::UNSAFE)
+            );
+        }
+        assert_eq!(client.cvars.get_i32("cg_fov"), Some(100));
+        // They are archived with the `unsafe` marker once changed again.
+        client.cvars.set("r_fullscreen", "1").unwrap();
+        assert!(
+            client
+                .cvars
+                .archive_cfg()
+                .contains("seta r_fullscreen \"1\" unsafe")
+        );
+        client.quit();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn console_profile_commands_use_the_live_session_paths() {
+        let home = temp_home("console_profiles");
+        let game = home.join(DEFAULT_GAME);
+        let startup = StartupCommands::default();
+        let mut client = Client::launch(&home, &startup, "");
+        assert_eq!(client.cvars.get_str("cl_profile"), Some("default"));
+
+        let run = |client: &mut Client, line: &str| -> Vec<String> {
+            client.buffer.add_line(line);
+            client.dispatched.clear();
+            client.frames(&startup, 1);
+            let dispatched = std::mem::take(&mut client.dispatched);
+            let mut out = Vec::new();
+            for args in &dispatched {
+                if let Some(text) = run_profile_command(
+                    &mut client.state,
+                    args,
+                    &mut client.cvars,
+                    &mut client.binds,
+                    &mut client.buffer,
+                ) {
+                    out.push(text);
+                }
+            }
+            client.frames(&startup, 6);
+            out
+        };
+
+        run(&mut client, "profile_create Bob");
+        assert_eq!(
+            run(&mut client, "profile_load bob"),
+            vec!["Loaded profile \"Bob\"."]
+        );
+        assert_eq!(client.cvars.get_str("cl_profile"), Some("Bob"));
+        assert!(
+            profile::profile_dir(&game, "Bob")
+                .join(profile::PID_FILE)
+                .exists()
+        );
+
+        // Renaming the active profile works live and moves its pid file.
+        assert_eq!(
+            run(&mut client, "profile_rename Bob Robert"),
+            vec!["Renamed \"Bob\" to \"Robert\"."]
+        );
+        assert_eq!(client.cvars.get_str("cl_profile"), Some("Robert"));
+        assert!(
+            profile::profile_dir(&game, "Robert")
+                .join(profile::PID_FILE)
+                .exists()
+        );
+
+        // Renaming the default profile keeps `cl_defaultProfile` in sync.
+        run(&mut client, "profile_rename default Main");
+        assert_eq!(client.cvars.get_str("cl_defaultProfile"), Some("Main"));
+
+        // Deleting the active profile switches to the default one.
+        assert_eq!(
+            run(&mut client, "profile_delete Robert"),
+            vec!["Deleted profile \"Robert\"; switched to \"Main\"."]
+        );
+        assert_eq!(client.cvars.get_str("cl_profile"), Some("Main"));
+        assert!(profile::find_profile(&game, "Robert").is_none());
+
+        // Unknown profiles are rejected before reaching the session.
+        assert!(run(&mut client, "profile_load nobody").is_empty());
+        assert!(
+            client
+                .console
+                .scrollback
+                .iter()
+                .any(|l| l.contains("nobody"))
+        );
+        client.quit();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn handoff_writes_config_and_releases_pid_before_restart() {
+        let home = temp_home("handoff");
+        let startup = StartupCommands::default();
+        let mut client = Client::launch(&home, &startup, "");
+        let dir = client.state.profile().unwrap().dir.clone();
+        assert!(dir.join(profile::PID_FILE).exists());
+        client.cvars.set("cg_fov", "123").unwrap();
+        client.state.prepare_handoff(&client.cvars, &client.binds);
+        assert!(!dir.join(profile::PID_FILE).exists());
+        let written = std::fs::read_to_string(dir.join(CONFIG_NAME)).unwrap();
+        assert!(written.contains("seta cg_fov \"123\""));
         let _ = std::fs::remove_dir_all(&home);
     }
 }

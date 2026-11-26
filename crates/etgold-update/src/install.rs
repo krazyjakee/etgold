@@ -603,6 +603,16 @@ pub fn installer_args(all_users: bool) -> Vec<&'static str> {
     ]
 }
 
+/// The command [`restart`] spawns: `exe` with this session's arguments and the handoff pid.
+#[must_use]
+pub fn restart_command(exe: &Path) -> Command {
+    let mut command = Command::new(exe);
+    command
+        .args(std::env::args_os().skip(1))
+        .env(crate::HANDOFF_PID_ENV, std::process::id().to_string());
+    command
+}
+
 /// Start the verified Inno Setup installer and return at once: the caller should quit so its
 /// files are free to replace. The installer relaunches ETGold when it finishes.
 pub fn run_installer(setup: &Path, all_users: bool) -> Result<(), String> {
@@ -617,9 +627,11 @@ pub fn run_installer(setup: &Path, all_users: bool) -> Result<(), String> {
 }
 
 /// Start the updated client with this session's arguments; the caller then quits.
+///
+/// The child gets [`crate::HANDOFF_PID_ENV`] so this exiting session's `profile.pid` is not
+/// taken for a crash. Callers should still flush their config and release the pid first.
 pub fn restart(exe: &Path) -> Result<(), String> {
-    Command::new(exe)
-        .args(std::env::args_os().skip(1))
+    restart_command(exe)
         .spawn()
         .map(drop)
         .map_err(|error| format!("Could not start the updated ETGold: {error}"))

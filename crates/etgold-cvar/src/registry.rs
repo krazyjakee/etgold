@@ -517,6 +517,51 @@ impl CvarRegistry {
         self.set_internal(name, value, extra_flags, false)
     }
 
+    /// `setl <name> <value>`: sets a cvar like `set`, then marks it `CvarFlags::LATCH`, so the
+    /// first assignment of a new cvar takes effect immediately and later edits wait for the
+    /// subsystem restart (`vid_restart`, `snd_restart`, `net_restart`).
+    pub fn set_latched(&mut self, name: &str, value: &str) -> Result<&Cvar, CvarError> {
+        self.set_internal(name, value, CvarFlags::empty(), false)?;
+        self.add_flags(name, CvarFlags::LATCH);
+        self.get(name)
+            .ok_or_else(|| CvarError::NotFound(name.to_string()))
+    }
+
+    /// Merges `flags` onto an existing cvar without touching its value, returning `true` when
+    /// the cvar exists. Used for engine policies applied after registration (for example
+    /// marking crash-sensitive display cvars `CvarFlags::UNSAFE`).
+    pub fn add_flags(&mut self, name: &str, flags: CvarFlags) -> bool {
+        let Some(cvar) = self.cvars.get_mut(AsciiCiStr::new(name)) else {
+            return false;
+        };
+        cvar.flags |= flags;
+        true
+    }
+
+    /// Applies the pending latched values of every cvar whose name matches `filter`, returning
+    /// the names of cvars whose active values changed (a subsystem restart such as
+    /// `net_restart` re-registering only its own cvars).
+    pub fn apply_latched_matching(&mut self, mut filter: impl FnMut(&str) -> bool) -> Vec<String> {
+        let mut applied = Vec::new();
+        for cvar in self.cvars.values_mut() {
+            if cvar.latched_value.is_none() || !filter(&cvar.name) {
+                continue;
+            }
+            if let Some(latched) = cvar.latched_value.take()
+                && latched != cvar.value
+            {
+                cvar.set_value(latched);
+                cvar.modified = true;
+                cvar.modification_count += 1;
+                applied.push(cvar.name.clone());
+            }
+        }
+        if !applied.is_empty() {
+            self.generation = self.generation.wrapping_add(1);
+        }
+        applied
+    }
+
     /// Sets a cvar unconditionally, bypassing `ROM`, `INIT`, `CHEAT`, and `LATCH` protections
     /// (used for startup CLI `+set` arguments and engine/server synchronization).
     pub fn force_set(&mut self, name: &str, value: &str) -> Result<&Cvar, CvarError> {
@@ -1014,6 +1059,11 @@ impl CvarRegistry {
                 ConfigCommand::SetU { name, value } => {
                     if let Err(err) = self.set_with_flags(&name, &value, CvarFlags::USERINFO) {
                         tracing::warn!(cvar = %name, error = %err, "failed to apply `setu`");
+                    }
+                }
+                ConfigCommand::SetL { name, value } => {
+                    if let Err(err) = self.set_latched(&name, &value) {
+                        tracing::warn!(cvar = %name, error = %err, "failed to apply `setl`");
                     }
                 }
                 ConfigCommand::Vstr { name } => {
@@ -1527,5 +1577,61 @@ exec autoexec.cfg
         assert!(reg.remove("CG_FOV").is_some());
         assert!(reg.generation() > g3);
         assert!(reg.complete_prefix("").is_empty());
+    }
+
+    #[test]
+    fn setl_creates_then_latches_and_restart_applies_only_matching() {
+        let mut reg = CvarRegistry::new();
+        // A new cvar takes the first `setl` value directly and becomes LATCH.
+        reg.set_latched("s_device", "hw:0").unwrap();
+        assert_eq!(reg.get_str("s_device"), Some("hw:0"));
+        assert!(
+            reg.get("s_device")
+                .unwrap()
+                .flags()
+                .contains(CvarFlags::LATCH)
+        );
+        // Further edits wait for the restart.
+        reg.set_latched("s_device", "hw:1").unwrap();
+        assert_eq!(reg.get_str("s_device"), Some("hw:0"));
+        assert_eq!(reg.get("s_device").unwrap().latched_value(), Some("hw:1"));
+
+        reg.register("net_enabled", "1", CvarFlags::LATCH | CvarFlags::ARCHIVE)
+            .unwrap();
+        reg.set("net_enabled", "3").unwrap();
+        assert_eq!(reg.get_i32("net_enabled"), Some(1));
+
+        // `net_restart` only applies the network cvars.
+        let applied =
+            reg.apply_latched_matching(|n| n.len() > 4 && n[..4].eq_ignore_ascii_case("net_"));
+        assert_eq!(applied, vec!["net_enabled".to_owned()]);
+        assert_eq!(reg.get_i32("net_enabled"), Some(3));
+        assert_eq!(reg.get_str("s_device"), Some("hw:0"));
+        assert_eq!(reg.apply_latched(), vec!["s_device".to_owned()]);
+        assert_eq!(reg.get_str("s_device"), Some("hw:1"));
+
+        // `.cfg` `setl` lines go through the same path.
+        let rest = reg.apply_cfg("setl r_picmip 1\nsetl r_picmip 2\n");
+        assert!(rest.is_empty());
+        assert_eq!(reg.get_i32("r_picmip"), Some(1));
+        assert_eq!(reg.get("r_picmip").unwrap().latched_value(), Some("2"));
+    }
+
+    #[test]
+    fn add_flags_merges_without_changing_value() {
+        let mut reg = CvarRegistry::new();
+        reg.register("r_fullscreen", "0", CvarFlags::ARCHIVE)
+            .unwrap();
+        reg.set("r_fullscreen", "1").unwrap();
+        let generation = reg.generation();
+        assert!(reg.add_flags("r_fullscreen", CvarFlags::UNSAFE));
+        let cvar = reg.get("r_fullscreen").unwrap();
+        assert_eq!(cvar.value(), "1");
+        assert!(
+            cvar.flags()
+                .contains(CvarFlags::ARCHIVE | CvarFlags::UNSAFE)
+        );
+        assert_eq!(reg.generation(), generation);
+        assert!(!reg.add_flags("missing", CvarFlags::UNSAFE));
     }
 }

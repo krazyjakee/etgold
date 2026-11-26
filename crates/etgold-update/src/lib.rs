@@ -31,9 +31,14 @@ use std::sync::atomic::AtomicBool;
 pub use archive::{Entry, Limits, MAX_ARCHIVE_BYTES, MAX_ENTRIES, MAX_UNPACKED_BYTES};
 pub use install::{
     Environment, Install, Target, clean_previous, clean_previous_in, developer_build, install,
-    installer_args, plan, plan_in, restart, run_installer,
+    installer_args, plan, plan_in, restart, restart_command, run_installer,
 };
 pub use session::{Phase, Updater};
+
+/// Environment variable [`restart`] sets on the replacement process: the pid of the session
+/// that started it. That session may still be exiting, so the new one treats a `profile.pid`
+/// naming it as a clean handoff instead of a crash.
+pub const HANDOFF_PID_ENV: &str = "ETGOLD_HANDOFF_PID";
 
 /// `owner/repo` of the canonical release repository.
 pub const REPOSITORY: &str = "krazyjakee/etgold";
