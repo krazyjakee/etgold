@@ -2,8 +2,21 @@
 //! `cgame/cg_sound.c` `CG_AddScriptSpeakers`): looped and timed ambient emitters.
 
 use bevy::prelude::*;
+use etgold_bsp::BspMap;
 
+use crate::audio::channels::{FULL_VOLUME_RANGE_FRACTION, effective_range, et_distance_gain};
 use crate::audio::scripts::tokenize_script;
+
+/// Maximum simultaneous looping map `.sps` emitters kept live around the listener.
+///
+/// Matches the voice budget of [`crate::audio::buses::AmbientSpatialPool`] (`4..=32`) with
+/// headroom for transitions so maps with 80–230 `.sps` speakers (such as `oasis`, `battery`, and
+/// `radar`) never overflow the pool or thrash voices.
+pub const MAX_ACTIVE_AMBIENT_LOOPS: usize = 24;
+
+/// Hysteresis multiplier applied to already-playing looping speakers so walking across a
+/// speaker's audible range boundary does not rapidly stop and restart it.
+const LOOP_STOP_HYSTERESIS: f32 = 1.12;
 
 /// `looped` value (`speakerLoopType_t`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -197,6 +210,31 @@ pub enum SpeakerAction {
     Off,
 }
 
+/// Listener pose and optional BSP visibility data used to cull map `.sps` speakers to the
+/// audible neighborhood (`CG_AddScriptSpeakers`).
+#[derive(Clone, Copy)]
+pub struct SpeakerListener<'a> {
+    /// Listener origin in native ET Z-up world units.
+    pub origin_et: glam::Vec3,
+    /// Optional loaded BSP for `broadcast "no"` PVS checks.
+    pub bsp: Option<&'a BspMap>,
+    /// Precomputed BSP cluster of `origin_et` (`< 0` when outside the BSP or no BSP is loaded).
+    pub cluster: i32,
+}
+
+impl<'a> SpeakerListener<'a> {
+    /// Builds a listener snapshot from a Z-up world origin and optional BSP map.
+    #[must_use]
+    pub fn new(origin_et: glam::Vec3, bsp: Option<&'a BspMap>) -> Self {
+        let cluster = bsp.map_or(-1, |b| b.point_cluster(origin_et));
+        Self {
+            origin_et,
+            bsp,
+            cluster,
+        }
+    }
+}
+
 /// Runtime state of one speaker.
 #[derive(Debug, Clone)]
 pub struct SpeakerRuntime {
@@ -208,6 +246,8 @@ pub struct SpeakerRuntime {
     pub next_activate_ms: f64,
     /// Looping emitter, when playing.
     pub emitter: Option<Entity>,
+    /// Cached BSP leaf cluster of `def.origin` (`None` until resolved against a loaded BSP).
+    pub pvs_cluster: Option<i32>,
 }
 
 /// What a speaker needs this frame.
@@ -238,6 +278,7 @@ impl ScriptSpeakers {
                 def,
                 next_activate_ms: 0.0,
                 emitter: None,
+                pvs_cluster: None,
             })
             .collect();
     }
@@ -273,13 +314,71 @@ impl ScriptSpeakers {
         }
     }
 
-    /// One `CG_AddScriptSpeakers` pass: returns emitter changes and one-shots to fire.
-    pub fn tick(&mut self, now_ms: f64, mut crandom: impl FnMut() -> f32) -> Vec<SpeakerCue> {
-        let mut cues = Vec::new();
+    /// One `CG_AddScriptSpeakers` pass without spatial listener culling (capped at
+    /// [`MAX_ACTIVE_AMBIENT_LOOPS`] simultaneous loops).
+    pub fn tick(&mut self, now_ms: f64, crandom: impl FnMut() -> f32) -> Vec<SpeakerCue> {
+        self.tick_for_listener(now_ms, None, crandom)
+    }
+
+    /// One `CG_AddScriptSpeakers` pass with listener distance, BSP PVS (`broadcast "no"`), and
+    /// [`MAX_ACTIVE_AMBIENT_LOOPS`] voice-budget culling.
+    pub fn tick_for_listener(
+        &mut self,
+        now_ms: f64,
+        listener: Option<SpeakerListener<'_>>,
+        mut crandom: impl FnMut() -> f32,
+    ) -> Vec<SpeakerCue> {
+        let mut play_once = vec![false; self.speakers.len()];
+        // `(speaker_index, is_global, effective_loudness)` for active & audible looping speakers.
+        let mut loop_candidates: Vec<(usize, bool, f32)> = Vec::new();
+
         for (i, s) in self.speakers.iter_mut().enumerate() {
             if s.def.noise.is_empty() {
                 continue;
             }
+
+            let is_global = s.def.is_global();
+            let (audible, loudness) = match listener {
+                None => (true, s.def.gain()),
+                Some(_) if is_global => (true, s.def.gain()),
+                Some(l) => {
+                    let range = effective_range(s.def.range as f32);
+                    let max_dist = range * (1.0 + FULL_VOLUME_RANGE_FRACTION);
+                    let cutoff = if s.emitter.is_some() {
+                        max_dist * LOOP_STOP_HYSTERESIS
+                    } else {
+                        max_dist
+                    };
+                    let dist = l.origin_et.distance(s.def.origin);
+                    if dist > cutoff {
+                        (false, 0.0)
+                    } else {
+                        let pvs_ok = if s.def.broadcast == SpeakerBroadcast::Local {
+                            if let Some(bsp) = l.bsp {
+                                let spk_cluster = *s
+                                    .pvs_cluster
+                                    .get_or_insert_with(|| bsp.point_cluster(s.def.origin));
+                                l.cluster < 0
+                                    || spk_cluster < 0
+                                    || bsp.is_cluster_visible(l.cluster, spk_cluster)
+                            } else {
+                                true
+                            }
+                        } else {
+                            true
+                        };
+                        if pvs_ok {
+                            let atten = et_distance_gain(dist, range);
+                            // Keep already-playing speakers slightly preferred inside hysteresis.
+                            let score = s.def.gain() * atten.max(1e-4);
+                            (true, score)
+                        } else {
+                            (false, 0.0)
+                        }
+                    }
+                }
+            };
+
             if s.def.looped == SpeakerLoop::No {
                 if now_ms >= s.next_activate_ms && (s.def.wait > 0 || s.def.random > 0) {
                     s.active = true;
@@ -288,13 +387,42 @@ impl ScriptSpeakers {
                         + f64::from(s.def.random) * f64::from(crandom());
                 }
                 if s.active {
-                    cues.push(SpeakerCue::PlayOnce(i));
+                    if audible {
+                        play_once[i] = true;
+                    }
                     s.active = false;
                 }
-            } else if s.active && s.emitter.is_none() {
-                cues.push(SpeakerCue::StartLoop(i));
-            } else if !s.active && s.emitter.is_some() {
+            } else if s.active && audible {
+                loop_candidates.push((i, is_global, loudness));
+            }
+        }
+
+        if loop_candidates.len() > MAX_ACTIVE_AMBIENT_LOOPS {
+            loop_candidates.sort_by(|a, b| {
+                b.1.cmp(&a.1)
+                    .then_with(|| b.2.total_cmp(&a.2))
+                    .then_with(|| a.0.cmp(&b.0))
+            });
+            loop_candidates.truncate(MAX_ACTIVE_AMBIENT_LOOPS);
+        }
+
+        let mut want_loop = vec![false; self.speakers.len()];
+        for &(i, _, _) in &loop_candidates {
+            want_loop[i] = true;
+        }
+
+        let mut cues = Vec::new();
+        // Emit StopLoop before StartLoop so freed pool slots are released before starting new ones.
+        for (i, s) in self.speakers.iter().enumerate() {
+            if s.def.looped != SpeakerLoop::No && !want_loop[i] && s.emitter.is_some() {
                 cues.push(SpeakerCue::StopLoop(i));
+            }
+        }
+        for (i, s) in self.speakers.iter().enumerate() {
+            if play_once[i] {
+                cues.push(SpeakerCue::PlayOnce(i));
+            } else if s.def.looped != SpeakerLoop::No && want_loop[i] && s.emitter.is_none() {
+                cues.push(SpeakerCue::StartLoop(i));
             }
         }
         cues
@@ -376,6 +504,84 @@ mod tests {
             speakers.tick(5001.0, || 0.0),
             vec![SpeakerCue::StartLoop(2)]
         );
+    }
+
+    #[test]
+    fn listener_culling_respects_range_hysteresis_global_and_loop_cap() {
+        let mut defs = Vec::new();
+        // 0: nearby local loop (within range 600)
+        defs.push(SpeakerDef {
+            noise: "sound/world/near.wav".into(),
+            origin: glam::Vec3::new(100.0, 0.0, 0.0),
+            looped: SpeakerLoop::On,
+            broadcast: SpeakerBroadcast::Local,
+            volume: 256,
+            range: 600,
+            ..Default::default()
+        });
+        // 1: far local loop (outside range 600)
+        defs.push(SpeakerDef {
+            noise: "sound/world/far.wav".into(),
+            origin: glam::Vec3::new(5000.0, 0.0, 0.0),
+            looped: SpeakerLoop::On,
+            broadcast: SpeakerBroadcast::Local,
+            volume: 256,
+            range: 600,
+            ..Default::default()
+        });
+        // 2: global loop far away (always audible)
+        defs.push(SpeakerDef {
+            noise: "sound/world/global.wav".into(),
+            origin: glam::Vec3::new(9000.0, 0.0, 0.0),
+            looped: SpeakerLoop::On,
+            broadcast: SpeakerBroadcast::Global,
+            volume: 127,
+            range: 100,
+            ..Default::default()
+        });
+
+        let mut speakers = ScriptSpeakers::default();
+        speakers.load(defs);
+        let at_origin = SpeakerListener::new(glam::Vec3::ZERO, None);
+        let cues = speakers.tick_for_listener(0.0, Some(at_origin), || 0.0);
+        assert_eq!(
+            cues,
+            vec![SpeakerCue::StartLoop(0), SpeakerCue::StartLoop(2)]
+        );
+
+        // Mark emitters active; moving just outside range stays inside hysteresis (600 * 1.064 * 1.12 ≈ 715).
+        speakers.speakers[0].emitter = Some(Entity::PLACEHOLDER);
+        speakers.speakers[2].emitter = Some(Entity::PLACEHOLDER);
+        let edge = SpeakerListener::new(glam::Vec3::new(760.0, 0.0, 0.0), None);
+        assert!(
+            speakers
+                .tick_for_listener(100.0, Some(edge), || 0.0)
+                .is_empty()
+        );
+
+        // Moving well out of range stops speaker 0, while global speaker 2 stays active.
+        let far_away = SpeakerListener::new(glam::Vec3::new(2000.0, 0.0, 0.0), None);
+        assert_eq!(
+            speakers.tick_for_listener(200.0, Some(far_away), || 0.0),
+            vec![SpeakerCue::StopLoop(0)]
+        );
+
+        // Voice cap: 40 audible loops never spawn more than MAX_ACTIVE_AMBIENT_LOOPS.
+        let many: Vec<SpeakerDef> = (0..40)
+            .map(|i| SpeakerDef {
+                noise: "sound/world/desert.wav".into(),
+                origin: glam::Vec3::new(i as f32 * 10.0, 0.0, 0.0),
+                looped: SpeakerLoop::On,
+                broadcast: SpeakerBroadcast::NoPvs,
+                volume: 256,
+                range: 2000,
+                ..Default::default()
+            })
+            .collect();
+        speakers.load(many);
+        let cues = speakers.tick_for_listener(0.0, Some(at_origin), || 0.0);
+        assert_eq!(cues.len(), MAX_ACTIVE_AMBIENT_LOOPS);
+        assert!(cues.iter().all(|c| matches!(c, SpeakerCue::StartLoop(_))));
     }
 
     #[test]

@@ -22,15 +22,17 @@ pub mod voice;
 
 use bevy::prelude::*;
 use bevy_seedling::SeedlingCorePlugin;
-use bevy_seedling::prelude::{DefaultSpatialScale, SeedlingPlugins};
+use bevy_seedling::context::AudioContextConfig;
+use bevy_seedling::prelude::{DefaultSpatialScale, FirewheelConfig, SeedlingPlugins};
 
 use crate::cmd::CmdSystems;
 
 pub use announcer::{AnnouncerCue, AnnouncerEvent, AnnouncerState};
 pub use buses::{
-    AudioBus, AudioBusEnergy, AudioBusEnergyTracker, AudioBusVolumes, AudioMixGains,
-    EffectsBusNode, EffectsBusPool, EffectsSpatialPool, MusicBusNode, MusicBusPool, UiBusNode,
-    UiBusPool, VoiceBusNode, VoiceBusPool, VoiceSpatialPool, setup_audio_buses, sync_bus_volumes,
+    AmbientSpatialPool, AudioBus, AudioBusEnergy, AudioBusEnergyTracker, AudioBusVolumes,
+    AudioMixGains, EffectsBusNode, EffectsBusPool, EffectsSpatialPool, MusicBusNode, MusicBusPool,
+    UiBusNode, UiBusPool, VoiceBusNode, VoiceBusPool, VoiceSpatialPool, setup_audio_buses,
+    sync_bus_volumes,
 };
 pub use cache::{AudioVfs, SoundCache, normalize_sound_path};
 pub use channels::{SOUND_RANGE_DEFAULT, SoundChannel, SoundFlags, et_distance_gain};
@@ -70,66 +72,75 @@ impl Plugin for EtAudioPlugin {
             app.add_plugins(SeedlingPlugins);
         }
 
-        app.insert_resource(DefaultSpatialScale(Vec3::splat(DEFAULT_ET_SPATIAL_SCALE)))
-            .init_resource::<AudioBusVolumes>()
-            .init_resource::<AudioMixGains>()
-            .init_resource::<SoundCache>()
-            .init_resource::<LoopingEntitySounds>()
-            .init_resource::<ChannelSounds>()
-            .init_resource::<SoundEntityOrigins>()
-            .init_resource::<SoundScripts>()
-            .init_resource::<ScriptSpeakers>()
-            .init_resource::<VoiceChatLists>()
-            .init_resource::<VoiceSpriteTimers>()
-            .init_resource::<MusicPlayer>()
-            .init_resource::<PendingUiAudio>()
-            .init_resource::<AnnouncerState>()
-            .init_resource::<AudioRng>()
-            .add_message::<PlaySoundEvent>()
-            .add_message::<ClearLoopingSoundsEvent>()
-            .add_message::<MusicCommand>()
-            .add_message::<VoiceChatEvent>()
-            .add_message::<AnnouncerEvent>()
-            .add_message::<SpeakerScriptLoad>()
-            .add_message::<ScriptSpeakerCommand>()
-            .add_systems(
-                Startup,
+        // Size Firewheel's node graph and immediate event buffer for busy 32-player matches and
+        // map speaker transitions so rapid voice spawns never overflow the audio thread queue.
+        app.insert_resource(AudioContextConfig(FirewheelConfig {
+            channel_capacity: 256,
+            initial_node_capacity: 256,
+            initial_edge_capacity: 512,
+            immediate_event_capacity: 2048,
+            ..Default::default()
+        }))
+        .insert_resource(DefaultSpatialScale(Vec3::splat(DEFAULT_ET_SPATIAL_SCALE)))
+        .init_resource::<AudioBusVolumes>()
+        .init_resource::<AudioMixGains>()
+        .init_resource::<SoundCache>()
+        .init_resource::<LoopingEntitySounds>()
+        .init_resource::<ChannelSounds>()
+        .init_resource::<SoundEntityOrigins>()
+        .init_resource::<SoundScripts>()
+        .init_resource::<ScriptSpeakers>()
+        .init_resource::<VoiceChatLists>()
+        .init_resource::<VoiceSpriteTimers>()
+        .init_resource::<MusicPlayer>()
+        .init_resource::<PendingUiAudio>()
+        .init_resource::<AnnouncerState>()
+        .init_resource::<AudioRng>()
+        .add_message::<PlaySoundEvent>()
+        .add_message::<ClearLoopingSoundsEvent>()
+        .add_message::<MusicCommand>()
+        .add_message::<VoiceChatEvent>()
+        .add_message::<AnnouncerEvent>()
+        .add_message::<SpeakerScriptLoad>()
+        .add_message::<ScriptSpeakerCommand>()
+        .add_systems(
+            Startup,
+            (
+                buses::setup_audio_buses,
+                settings::register_audio_cvars_and_commands,
+            ),
+        )
+        .add_systems(
+            Update,
+            (
                 (
-                    buses::setup_audio_buses,
-                    settings::register_audio_cvars_and_commands,
+                    playback::attach_spatial_listener_to_camera,
+                    settings::sync_volume_cvars,
+                    settings::update_focus_mute,
+                    settings::apply_output_device,
+                    runtime::clear_sound_cache_on_vfs_change,
+                    runtime::load_voice_lists,
+                    runtime::run_announcer,
+                    runtime::handle_say_player_class.after(CmdSystems::Execute),
                 ),
-            )
-            .add_systems(
-                Update,
                 (
-                    (
-                        playback::attach_spatial_listener_to_camera,
-                        settings::sync_volume_cvars,
-                        settings::update_focus_mute,
-                        settings::apply_output_device,
-                        runtime::clear_sound_cache_on_vfs_change,
-                        runtime::load_voice_lists,
-                        runtime::run_announcer,
-                        runtime::handle_say_player_class.after(CmdSystems::Execute),
-                    ),
-                    (
-                        runtime::load_map_audio_scripts,
-                        runtime::play_announcer_events,
-                        runtime::flush_pending_ui_audio,
-                        runtime::track_play_sound_bus_energy
-                            .run_if(resource_exists::<AudioBusEnergyTracker>),
-                        playback::handle_clear_looping_sounds,
-                        playback::update_sound_entity_origins,
-                        playback::follow_entity_sounds,
-                        playback::handle_play_sound_events,
-                        runtime::handle_voice_chats,
-                        runtime::tick_script_speakers,
-                        runtime::drive_music.after(CmdSystems::Execute),
-                        buses::sync_bus_volumes,
-                    )
-                        .chain(),
+                    runtime::load_map_audio_scripts,
+                    runtime::play_announcer_events,
+                    runtime::flush_pending_ui_audio,
+                    runtime::track_play_sound_bus_energy
+                        .run_if(resource_exists::<AudioBusEnergyTracker>),
+                    playback::handle_clear_looping_sounds,
+                    playback::update_sound_entity_origins,
+                    playback::follow_entity_sounds,
+                    playback::handle_play_sound_events,
+                    runtime::handle_voice_chats,
+                    runtime::tick_script_speakers,
+                    runtime::drive_music.after(CmdSystems::Execute),
+                    buses::sync_bus_volumes,
                 )
                     .chain(),
-            );
+            )
+                .chain(),
+        );
     }
 }

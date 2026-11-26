@@ -30,10 +30,10 @@ use std::time::{Duration, Instant};
 use etgold_cvar::{CvarFlags, CvarRegistry, InfoString};
 use etgold_net::{DL_FLAG_DISCON, DL_FLAG_URL, DownloadMessage};
 use etgold_vfs::{
-    DEFAULT_MAX_DOWNLOAD_BYTES, DEFAULT_MIRROR_URLS, DownloadProgress, HttpDownloadConfig,
-    HttpDownloader, MirrorEntry, MirrorIndex, Pk3DownloadTarget, UdpBlockStatus,
-    UdpDownloadSession, VfsError, is_public_ip, mirror_cache_dir, parse_mirror_urls,
-    validate_http_url,
+    DEFAULT_MAX_DOWNLOAD_BYTES, DEFAULT_MIRROR_URLS, DownloadProgress, ETLEGACY_OFFICIAL_BASE_URL,
+    HttpDownloadConfig, HttpDownloader, MirrorEntry, MirrorIndex, Pk3DownloadTarget,
+    UdpBlockStatus, UdpDownloadSession, VfsError, is_public_ip, mirror_cache_dir,
+    parse_mirror_urls, parse_official_etlegacy_pk3, validate_http_url,
 };
 use tracing::{info, warn};
 
@@ -164,28 +164,47 @@ fn mirror_candidates(
 
 /// Everything the mirror worker thread needs for one file.
 struct MirrorJob {
-    indices: LoadedIndices,
+    indices: Option<LoadedIndices>,
+    /// Official ET:Legacy release mirror `(base_url, version)` for `legacy/legacy_v<ver>.pk3`.
+    official_etlegacy: Option<(String, String)>,
     file: PendingDownload,
     home: PathBuf,
     server: Option<SocketAddr>,
 }
 
-/// A mirror transfer for `file`, or `None` when mirrors are off or the (already loaded)
-/// indices do not list it, so the miss costs no HTTP request.
+/// A mirror transfer for `file`, or `None` when mirrors are off and neither the official
+/// ET:Legacy release mirror nor any configured community mirror can serve `file`.
 fn mirror_job(
+    mirrors: &MirrorSettings,
     catalog: Option<&MirrorCatalog>,
+    official_etlegacy_base: Option<&str>,
     file: &PendingDownload,
     home: &Path,
     server: Option<SocketAddr>,
 ) -> Option<MirrorJob> {
-    let catalog = catalog?;
-    if let Some(indices) = catalog.indices.get()
-        && mirror_candidates(indices, file).is_empty()
-    {
+    if !mirrors.enabled {
+        return None;
+    }
+    let official_etlegacy = parse_official_etlegacy_pk3(&file.remote).map(|version| {
+        let base = official_etlegacy_base
+            .unwrap_or(ETLEGACY_OFFICIAL_BASE_URL)
+            .to_owned();
+        (base, version)
+    });
+    let indices = catalog.and_then(|catalog| {
+        if let Some(loaded) = catalog.indices.get()
+            && mirror_candidates(loaded, file).is_empty()
+        {
+            return None;
+        }
+        Some(Arc::clone(&catalog.indices))
+    });
+    if official_etlegacy.is_none() && indices.is_none() {
         return None;
     }
     Some(MirrorJob {
-        indices: Arc::clone(&catalog.indices),
+        indices,
+        official_etlegacy,
         file: file.clone(),
         home: home.to_path_buf(),
         server,
@@ -468,8 +487,15 @@ enum Transfer {
     Http(HttpTransfer),
     /// The server keeps resending the redirect until it sees `wwwdl ack`; ignore those.
     HttpFailed,
-    /// Community mirror transfer on a worker thread (`stopdl` already sent to the server).
-    Mirror(HttpTransfer),
+    /// Community or official ET:Legacy mirror transfer on a worker thread.
+    ///
+    /// When `after_http_failure` is `Some(was_checksum)`, the server is still waiting for
+    /// `wwwdl done` / `wwwdl fail` / `wwwdl chkfail` after an earlier `wwwdl ack`; otherwise
+    /// `stopdl` was already sent (or `DL_FLAG_DISCON` dropped us).
+    Mirror {
+        transfer: HttpTransfer,
+        after_http_failure: Option<bool>,
+    },
 }
 
 struct ActiveDownload {
@@ -503,6 +529,9 @@ pub struct DownloadDriver {
     rate: RateEstimator,
     /// `cl_mirrorFallback` / `cl_mirrorURLs` (kept across connections).
     mirrors: MirrorSettings,
+    /// Optional override for the official ET:Legacy website base URL (used in tests; `None`
+    /// defaults to [`ETLEGACY_OFFICIAL_BASE_URL`]).
+    official_etlegacy_base: Option<String>,
     /// Mirror indices for `mirrors.urls` (per connection; kept across `DL_FLAG_DISCON`).
     catalog: Option<MirrorCatalog>,
     /// Remote names whose server HTTP download failed on this connection.
@@ -538,6 +567,7 @@ impl DownloadDriver {
         let reconnect = std::mem::take(&mut self.reconnect_pending);
         let old = std::mem::take(self);
         self.mirrors = old.mirrors;
+        self.official_etlegacy_base = old.official_etlegacy_base;
         if reconnect {
             self.downloaded = old.downloaded;
             self.server = old.server;
@@ -545,6 +575,12 @@ impl DownloadDriver {
             self.http_failed = old.http_failed;
             self.mirror_failed = old.mirror_failed;
         }
+    }
+
+    /// Overrides the base URL used to resolve official ET:Legacy `legacy_v*.pk3` archives
+    /// (primarily for local-mirror integration tests; defaults to [`ETLEGACY_OFFICIAL_BASE_URL`]).
+    pub fn set_official_etlegacy_base(&mut self, base: Option<String>) {
+        self.official_etlegacy_base = base;
     }
 
     /// Applies `cl_mirrorFallback` / `cl_mirrorURLs` (call before [`Self::start`]). A changed
@@ -694,14 +730,24 @@ impl DownloadDriver {
                 if matches!(cur.transfer, Transfer::Requested | Transfer::HttpFailed)
                     && block.block == 0
                 {
-                    // The server only offers (capped) UDP: prefer a mirror that lists the pak.
+                    // The server only offers (capped) UDP: prefer the official ET:Legacy mirror or
+                    // a community mirror that lists the pak.
                     if !self.mirror_failed.contains(&cur.file.remote)
-                        && let Some(job) =
-                            mirror_job(self.catalog.as_ref(), &cur.file, &self.home, self.server)
+                        && let Some(job) = mirror_job(
+                            &self.mirrors,
+                            self.catalog.as_ref(),
+                            self.official_etlegacy_base.as_deref(),
+                            &cur.file,
+                            &self.home,
+                            self.server,
+                        )
                     {
-                        info!(file = %cur.file.remote, "server sends UDP; trying community mirror");
+                        info!(file = %cur.file.remote, "server sends UDP; trying mirror");
                         step.commands.push("stopdl".to_owned());
-                        cur.transfer = Transfer::Mirror(spawn_mirror(job));
+                        cur.transfer = Transfer::Mirror {
+                            transfer: spawn_mirror(job),
+                            after_http_failure: None,
+                        };
                         cur.received = 0;
                         cur.total = None;
                         return step;
@@ -767,9 +813,12 @@ impl DownloadDriver {
         let Some(cur) = self.current.as_mut() else {
             return step;
         };
-        let (http, mirror) = match &cur.transfer {
-            Transfer::Http(http) => (http, false),
-            Transfer::Mirror(http) => (http, true),
+        let (http, mirror, after_http_failure) = match &cur.transfer {
+            Transfer::Http(http) => (http, false, None),
+            Transfer::Mirror {
+                transfer,
+                after_http_failure,
+            } => (transfer, true, *after_http_failure),
             _ => return step,
         };
         let mut done = None;
@@ -810,6 +859,12 @@ impl DownloadDriver {
                 self.queue.clear();
                 self.complete_batch();
             }
+            Some(Ok(())) if mirror && after_http_failure.is_some() => {
+                // Recovered a failed server FastDL download via the official mirror while the
+                // server is still waiting for `wwwdl done`.
+                step.commands.push("wwwdl done".to_owned());
+                step.commands.extend(self.finish_current());
+            }
             Some(Ok(())) if mirror => {
                 // The server stopped its UDP transfer (`stopdl`); just ask for the next file.
                 step.commands.extend(self.finish_current());
@@ -820,7 +875,20 @@ impl DownloadDriver {
             }
             Some(Err(failure)) if mirror => {
                 self.mirror_failed.insert(cur.file.remote.clone());
-                if self.reconnect_after {
+                if let Some(was_checksum) = after_http_failure {
+                    warn!(error = %failure.message, "mirror recovery failed; falling back to UDP");
+                    step.commands.push(
+                        if was_checksum {
+                            "wwwdl chkfail"
+                        } else {
+                            "wwwdl fail"
+                        }
+                        .to_owned(),
+                    );
+                    cur.transfer = Transfer::HttpFailed;
+                    cur.received = 0;
+                    cur.total = None;
+                } else if self.reconnect_after {
                     step.error = Some(failure.message);
                 } else {
                     warn!(error = %failure.message, "mirror download failed; using server UDP");
@@ -834,10 +902,20 @@ impl DownloadDriver {
                 // Disconnected download: the server cannot fall back to UDP, but a mirror can
                 // still provide the file before the reconnect.
                 self.http_failed.insert(cur.file.remote.clone());
-                match mirror_job(self.catalog.as_ref(), &cur.file, &self.home, self.server) {
+                match mirror_job(
+                    &self.mirrors,
+                    self.catalog.as_ref(),
+                    self.official_etlegacy_base.as_deref(),
+                    &cur.file,
+                    &self.home,
+                    self.server,
+                ) {
                     Some(job) if !self.mirror_failed.contains(&cur.file.remote) => {
                         warn!(error = %failure.message, "HTTP download failed; trying a mirror");
-                        cur.transfer = Transfer::Mirror(spawn_mirror(job));
+                        cur.transfer = Transfer::Mirror {
+                            transfer: spawn_mirror(job),
+                            after_http_failure: None,
+                        };
                         cur.received = 0;
                         cur.total = None;
                     }
@@ -845,9 +923,36 @@ impl DownloadDriver {
                 }
             }
             Some(Err(failure)) => {
+                self.http_failed.insert(cur.file.remote.clone());
+                // For official ET:Legacy release paks (`legacy/legacy_v*.pk3`), recover from a
+                // broken or mismatched server FastDL immediately via the official ET:Legacy mirror
+                // before telling the server to fall back to slow UDP (or drop us on chkfail).
+                if parse_official_etlegacy_pk3(&cur.file.remote).is_some()
+                    && !self.mirror_failed.contains(&cur.file.remote)
+                    && let Some(job) = mirror_job(
+                        &self.mirrors,
+                        self.catalog.as_ref(),
+                        self.official_etlegacy_base.as_deref(),
+                        &cur.file,
+                        &self.home,
+                        self.server,
+                    )
+                {
+                    warn!(
+                        error = %failure.message,
+                        file = %cur.file.remote,
+                        "server HTTP download failed; recovering via official ET:Legacy mirror"
+                    );
+                    cur.transfer = Transfer::Mirror {
+                        transfer: spawn_mirror(job),
+                        after_http_failure: Some(failure.checksum),
+                    };
+                    cur.received = 0;
+                    cur.total = None;
+                    return step;
+                }
                 // `Com_WebDownloadComplete`: tell the server so it falls back to UDP (a mirror
                 // is tried when its UDP transfer starts).
-                self.http_failed.insert(cur.file.remote.clone());
                 warn!(error = %failure.message, "HTTP download failed; falling back to UDP");
                 step.commands.push(
                     if failure.checksum {
@@ -869,7 +974,7 @@ impl DownloadDriver {
     /// Stops the current transfer (cancel / disconnect); the partial file is removed.
     pub fn cancel(&mut self) {
         if let Some(cur) = self.current.take()
-            && let Transfer::Http(http) | Transfer::Mirror(http) = &cur.transfer
+            && let Transfer::Http(http) | Transfer::Mirror { transfer: http, .. } = &cur.transfer
         {
             http.cancel.store(true, Ordering::Relaxed);
         }
@@ -896,7 +1001,7 @@ impl DownloadDriver {
     pub fn transport_label(&self) -> &'static str {
         match self.current.as_ref().map(|c| &c.transfer) {
             Some(Transfer::Http(_)) => "HTTP",
-            Some(Transfer::Mirror(_)) => "MIRROR",
+            Some(Transfer::Mirror { .. }) => "MIRROR",
             _ => "UDP",
         }
     }
@@ -966,7 +1071,8 @@ fn spawn_mirror(job: MirrorJob) -> HttpTransfer {
     }
 }
 
-/// Waits for the mirror indices, then tries every listed object until one verifies.
+/// Tries the official ET:Legacy release mirror (for `legacy/legacy_v<ver>.pk3`), then waits for
+/// community mirror indices and tries every listed object until one verifies.
 fn run_mirror_job(
     job: &MirrorJob,
     cancel: &AtomicBool,
@@ -977,9 +1083,54 @@ fn run_mirror_job(
         checksum: false,
         message,
     };
+    let downloader = mirror_downloader(job.server);
+    let mut last = String::new();
+
+    if let Some((base, version)) = &job.official_etlegacy {
+        match downloader.download_official_etlegacy_pk3(
+            base,
+            version,
+            &job.file.local,
+            job.file.checksum,
+            &job.home,
+            cancel,
+            &mut on_progress,
+        ) {
+            Ok(path) => {
+                info!(
+                    mirror = %base,
+                    version = %version,
+                    path = %path.display(),
+                    "official ET:Legacy mirror download complete"
+                );
+                return Ok(());
+            }
+            Err(VfsError::DownloadCancelled) => {
+                return Err(fail(failure_message(remote, &VfsError::DownloadCancelled)));
+            }
+            Err(err) => {
+                warn!(
+                    mirror = %base,
+                    version = %version,
+                    %err,
+                    "official ET:Legacy mirror download failed"
+                );
+                last = failure_message(remote, &err);
+            }
+        }
+    }
+
+    let Some(loaded_indices) = job.indices.as_ref() else {
+        return Err(fail(if last.is_empty() {
+            format!("{remote} is not on any configured mirror")
+        } else {
+            last
+        }));
+    };
+
     let deadline = Instant::now() + MIRROR_INDEX_WAIT;
     let indices = loop {
-        if let Some(indices) = job.indices.get() {
+        if let Some(indices) = loaded_indices.get() {
             break indices;
         }
         if cancel.load(Ordering::Relaxed) {
@@ -994,10 +1145,12 @@ fn run_mirror_job(
     };
     let candidates = mirror_candidates(indices, &job.file);
     if candidates.is_empty() {
-        return Err(fail(format!("{remote} is not on any configured mirror")));
+        return Err(fail(if last.is_empty() {
+            format!("{remote} is not on any configured mirror")
+        } else {
+            last
+        }));
     }
-    let downloader = mirror_downloader(job.server);
-    let mut last = String::new();
     for (base, entry) in &candidates {
         match downloader.download_mirror_pk3(
             base,
@@ -1652,10 +1805,13 @@ mod tests {
         let (tx, rx) = channel();
         tx.send(HttpUpdate::Done(result)).unwrap();
         if let Some(cur) = driver.current.as_mut() {
-            cur.transfer = Transfer::Mirror(HttpTransfer {
-                cancel: Arc::new(AtomicBool::new(false)),
-                rx: Mutex::new(rx),
-            });
+            cur.transfer = Transfer::Mirror {
+                transfer: HttpTransfer {
+                    cancel: Arc::new(AtomicBool::new(false)),
+                    rx: Mutex::new(rx),
+                },
+                after_http_failure: None,
+            };
         }
     }
 
@@ -1813,7 +1969,7 @@ mod tests {
         driver.start(two_files(), temp_home("mirror-cancel"), None);
         driver.on_message(block(0, None, b"x"));
         let cancel = match &driver.current.as_ref().unwrap().transfer {
-            Transfer::Mirror(http) => Arc::clone(&http.cancel),
+            Transfer::Mirror { transfer: http, .. } => Arc::clone(&http.cancel),
             _ => panic!("expected a mirror transfer"),
         };
         driver.reset();
@@ -1950,6 +2106,169 @@ mod tests {
         );
         let paths = server.join().unwrap();
         assert_eq!(paths[1], format!("/m/{}", entry.object_name()));
+        driver.cancel();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Builds a ZIP wrapper mimicking `etlegacy-mod-v<ver>.zip` containing `legacy_v<ver>.pk3`.
+    fn etlegacy_mod_zip(version: &str, pk3_payload: &[u8]) -> Vec<u8> {
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut zip = ZipWriter::new(&mut buf);
+            let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+            zip.start_file(format!("legacy_v{version}.pk3"), opts)
+                .unwrap();
+            zip.write_all(pk3_payload).unwrap();
+            zip.start_file("qagame.mp.x86_64.so", opts).unwrap();
+            zip.write_all(b"dummy-so").unwrap();
+            zip.finish().unwrap();
+        }
+        buf.into_inner()
+    }
+
+    #[test]
+    fn official_etlegacy_pk3_downloads_from_official_mirror_instead_of_udp() {
+        let home = temp_home("official-etlegacy-udp");
+        let payload = pk3_bytes(&[("scripts/legacy.shader", b"official-legacy-2840")]);
+        let checksum = pk3_checksum(&payload, &home);
+        let mod_zip = etlegacy_mod_zip("2.84.0", &payload);
+        let zip_sha = etgold_vfs::sha256_hex(&mod_zip);
+        let list_html = br#"<a href="/download/release/2840"><span class="dl-release-version">2.84.0</span></a>"#.to_vec();
+        let release_html = format!(
+            r#"<a data-href="/download/file/727" title="etlegacy-mod-v2.84.0.zip">Download</a>
+               <dl><dt>Archive</dt><dd>etlegacy-mod-v2.84.0.zip</dd>
+               <dt>SHA-256</dt><dd>{zip_sha}</dd></dl>"#
+        )
+        .into_bytes();
+
+        let (host, server) = serve_files(
+            vec![
+                ("/download/release/list".to_owned(), list_html),
+                ("/download/release/2840".to_owned(), release_html),
+                ("/download/file/727".to_owned(), mod_zip),
+            ],
+            3,
+        );
+
+        let mut driver = DownloadDriver::default();
+        // Even with empty community mirror URLs, `cl_mirrorFallback 1` uses the official mirror.
+        driver.set_mirror_settings(MirrorSettings {
+            enabled: true,
+            urls: Vec::new(),
+        });
+        driver.set_official_etlegacy_base(Some(format!("http://{host}")));
+        let lan: SocketAddr = "127.0.0.1:27960".parse().unwrap();
+        driver.start(
+            vec![PendingDownload {
+                remote: "legacy/legacy_v2.84.0.pk3".to_owned(),
+                local: "legacy/legacy_v2.84.0.pk3".to_owned(),
+                checksum,
+            }],
+            home.clone(),
+            Some(lan),
+        );
+
+        // Server tries to send slow UDP block 0: driver stops UDP and fetches from official mirror.
+        let step = driver.on_message(block(0, Some(payload.len() as i32), b"slow"));
+        assert_eq!(step.commands, vec!["stopdl".to_owned()]);
+        assert_eq!(driver.transport_label(), "MIRROR");
+
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let step = driver.poll_http();
+            assert!(step.error.is_none(), "{:?}", step.error);
+            if driver.complete {
+                break;
+            }
+            assert!(Instant::now() < deadline, "official mirror timed out");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        assert_eq!(
+            std::fs::read(home.join("legacy/legacy_v2.84.0.pk3")).unwrap(),
+            payload
+        );
+        let paths = server.join().unwrap();
+        assert_eq!(
+            paths,
+            vec![
+                "/download/release/list",
+                "/download/release/2840",
+                "/download/file/727"
+            ]
+        );
+        driver.cancel();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn official_etlegacy_pk3_recovers_from_fastdl_checksum_mismatch() {
+        let home = temp_home("official-etlegacy-chkfail");
+        let good_payload = pk3_bytes(&[("scripts/legacy.shader", b"official-good")]);
+        let bad_payload = pk3_bytes(&[("scripts/legacy.shader", b"corrupt-server-fastdl")]);
+        let checksum = pk3_checksum(&good_payload, &home);
+        let mod_zip = etlegacy_mod_zip("2.84.0", &good_payload);
+        let zip_sha = etgold_vfs::sha256_hex(&mod_zip);
+        let list_html = br#"<a href="/download/release/2840"><span class="dl-release-version">2.84.0</span></a>"#.to_vec();
+        let release_html = format!(
+            r#"<a data-href="/download/file/727" title="etlegacy-mod-v2.84.0.zip">Download</a>
+               <dl><dt>Archive</dt><dd>etlegacy-mod-v2.84.0.zip</dd>
+               <dt>SHA-256</dt><dd>{zip_sha}</dd></dl>"#
+        )
+        .into_bytes();
+
+        // Single mock server serves the mismatched FastDL file + the official release pages.
+        let (host, server) = serve_files(
+            vec![
+                ("/fastdl/legacy/legacy_v2.84.0.pk3".to_owned(), bad_payload),
+                ("/download/release/list".to_owned(), list_html),
+                ("/download/release/2840".to_owned(), release_html),
+                ("/download/file/727".to_owned(), mod_zip),
+            ],
+            4,
+        );
+
+        let mut driver = DownloadDriver::default();
+        driver.set_mirror_settings(MirrorSettings {
+            enabled: true,
+            urls: Vec::new(),
+        });
+        driver.set_official_etlegacy_base(Some(format!("http://{host}")));
+        let lan: SocketAddr = "127.0.0.1:27960".parse().unwrap();
+        driver.start(
+            vec![PendingDownload {
+                remote: "legacy/legacy_v2.84.0.pk3".to_owned(),
+                local: "legacy/legacy_v2.84.0.pk3".to_owned(),
+                checksum,
+            }],
+            home.clone(),
+            Some(lan),
+        );
+
+        let step = driver.on_message(DownloadMessage::WwwRedirect {
+            url: format!("http://{host}/fastdl/legacy/legacy_v2.84.0.pk3"),
+            size: 0,
+            flags: 0,
+        });
+        assert_eq!(step.commands, vec!["wwwdl ack".to_owned()]);
+
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let finish = loop {
+            let step = driver.poll_http();
+            assert!(step.error.is_none(), "{:?}", step.error);
+            if !step.commands.is_empty() {
+                break step;
+            }
+            assert!(Instant::now() < deadline, "recovery timed out");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(finish.commands, vec!["wwwdl done".to_owned()]);
+        assert!(driver.complete);
+        assert_eq!(
+            std::fs::read(home.join("legacy/legacy_v2.84.0.pk3")).unwrap(),
+            good_payload
+        );
+        server.join().unwrap();
         driver.cancel();
         let _ = std::fs::remove_dir_all(&home);
     }
