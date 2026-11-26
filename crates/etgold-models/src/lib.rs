@@ -29,8 +29,9 @@ pub use animscript::{
     PlayerAnimState, ScriptCommand, ScriptItem,
 };
 pub use character::{
-    AccessoryKind, CharacterAccessory, LerpFrame, LerpPart, LoadedCharacter, PlayerAngleInput,
-    PlayerAngles, SkeletonCache, Swing, character_file,
+    AccessoryKind, CharacterAccessory, LerpFrame, LerpPart, LoadedCharacter, MAX_GIB_MODELS,
+    PlayerAngleInput, PlayerAngles, SkeletonCache, Swing, character_file, gibs_path,
+    parse_gib_models,
 };
 pub use error::ModelError;
 pub use lod::{

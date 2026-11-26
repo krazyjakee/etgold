@@ -176,6 +176,120 @@ impl RenderModifier for SoftDepthFadeModifier {
     }
 }
 
+/// CPU mirror of [`SoftPuffModifier`]: opacity factor of a puff billboard at normalized radius
+/// `d` (`0` = centre, `1` = edge), solid inside `inner` and smoothly falling to `0` at the edge.
+#[must_use]
+pub fn soft_puff_alpha(d: f32, inner: f32) -> f32 {
+    let inner = inner.clamp(0.0, 0.99);
+    let x = ((d - inner) / (1.0 - inner)).clamp(0.0, 1.0);
+    1.0 - x * x * (3.0 - 2.0 * x)
+}
+
+/// `bevy_hanabi` render modifier giving round smoke / dust billboards a soft radial falloff
+/// (ET's blurry `smokePuff` sprite) instead of [`RoundModifier`]'s hard-edged discard disc,
+/// which stacks into flat, cut-out circles.
+///
+/// [`RoundModifier`]: bevy_hanabi::RoundModifier
+#[derive(Debug, Clone, Copy, PartialEq, Reflect)]
+pub struct SoftPuffModifier {
+    /// Normalized radius inside which the puff keeps full opacity.
+    pub inner: f32,
+    /// Additive effects fade their colour instead of their alpha.
+    pub additive: bool,
+}
+
+impl SoftPuffModifier {
+    /// Soft smoke puff (most of the sprite feathers out).
+    pub const SOFT: Self = Self {
+        inner: 0.3,
+        additive: false,
+    };
+    /// Firmer puff for the Classic preset (fewer, larger sprites keep the same coverage).
+    pub const FIRM: Self = Self {
+        inner: 0.5,
+        additive: false,
+    };
+
+    /// WGSL fragment code of the modifier.
+    #[must_use]
+    pub fn fragment_code(&self) -> String {
+        let inner = self.inner.clamp(0.0, 0.99);
+        let apply = if self.additive {
+            "color = vec4<f32>(color.rgb * sp_fade, color.a * sp_fade);"
+        } else {
+            "color.a = color.a * sp_fade;"
+        };
+        format!(
+            "    // SoftPuffModifier (etgold #268)
+    {{
+        let sp_d = length(in.uv * 2.0 - vec2<f32>(1.0));
+        if (sp_d >= 1.0) {{
+            discard;
+        }}
+        let sp_x = clamp((sp_d - {inner:.4}) / {span:.4}, 0.0, 1.0);
+        let sp_fade = 1.0 - sp_x * sp_x * (3.0 - 2.0 * sp_x);
+        {apply}
+    }}
+",
+            span = 1.0 - inner,
+        )
+    }
+}
+
+impl Modifier for SoftPuffModifier {
+    fn context(&self) -> ModifierContext {
+        ModifierContext::Render
+    }
+
+    fn as_render(&self) -> Option<&dyn RenderModifier> {
+        Some(self)
+    }
+
+    fn as_render_mut(&mut self) -> Option<&mut dyn RenderModifier> {
+        Some(self)
+    }
+
+    fn into_boxed_render(self: Box<Self>) -> Option<Box<dyn RenderModifier>> {
+        Some(self)
+    }
+
+    fn attributes(&self) -> Cow<'_, [Attribute]> {
+        Cow::Borrowed(&[])
+    }
+
+    fn boxed_clone(&self) -> Box<dyn Modifier> {
+        Box::new(*self)
+    }
+
+    fn apply(&self, _module: &mut Module, context: &mut ShaderWriter) -> Result<(), ExprError> {
+        Err(ExprError::InvalidModifierContext(
+            context.modifier_context(),
+            ModifierContext::Render,
+            "",
+        ))
+    }
+}
+
+impl RenderModifier for SoftPuffModifier {
+    fn apply_render(
+        &self,
+        _module: &mut Module,
+        context: &mut HanabiRenderContext,
+    ) -> Result<(), ExprError> {
+        context.set_needs_uv();
+        context.fragment_code += &self.fragment_code();
+        Ok(())
+    }
+
+    fn boxed_render_clone(&self) -> Box<dyn RenderModifier> {
+        Box::new(*self)
+    }
+
+    fn as_modifier(&self) -> &dyn Modifier {
+        self
+    }
+}
+
 /// Depth-soft parameters for an effect builder.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SoftDepthParams {
@@ -544,6 +658,35 @@ mod tests {
         .fragment_code();
         assert!(add.contains("material_texture_1"));
         assert!(add.contains("color.rgb * sd_fade"));
+    }
+
+    #[test]
+    fn soft_puff_feathers_to_the_edge_instead_of_a_hard_disc() {
+        // Solid core, smooth monotonic falloff, fully transparent at the rim.
+        assert_eq!(soft_puff_alpha(0.0, 0.3), 1.0);
+        assert_eq!(soft_puff_alpha(0.3, 0.3), 1.0);
+        assert_eq!(soft_puff_alpha(1.0, 0.3), 0.0);
+        let mid = soft_puff_alpha(0.65, 0.3);
+        assert!(mid > 0.1 && mid < 0.9, "half-way is translucent: {mid}");
+        let mut prev = 1.0;
+        for i in 0..=20 {
+            let a = soft_puff_alpha(i as f32 / 20.0, 0.3);
+            assert!(a <= prev);
+            prev = a;
+        }
+        // Classic keeps a firmer core.
+        assert!(soft_puff_alpha(0.65, 0.5) > mid);
+
+        let code = SoftPuffModifier::SOFT.fragment_code();
+        assert!(code.contains("in.uv"));
+        assert!(code.contains("color.a = color.a * sp_fade"));
+        assert!(code.contains("(sp_d - 0.3000) / 0.7000"));
+        let add = SoftPuffModifier {
+            inner: 0.3,
+            additive: true,
+        }
+        .fragment_code();
+        assert!(add.contains("color.rgb * sp_fade"));
     }
 
     #[test]

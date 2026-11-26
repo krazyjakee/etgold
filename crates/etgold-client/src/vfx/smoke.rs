@@ -5,9 +5,9 @@ use bevy::prelude::*;
 use bevy_hanabi::{
     AccelModifier, AlphaMode as HanabiAlphaMode, Attribute, ColorBlendMask, ColorBlendMode,
     ColorOverLifetimeModifier, EffectAsset, EffectMaterial, EffectSpawner, ExprWriter, Gradient,
-    LinearDragModifier, OrientMode, OrientModifier, ParticleEffect, RoundModifier,
-    SetAttributeModifier, SetPositionSphereModifier, SetVelocitySphereModifier, ShapeDimension,
-    SimulationCondition, SimulationSpace, SizeOverLifetimeModifier, SpawnerSettings,
+    LinearDragModifier, OrientMode, OrientModifier, ParticleEffect, SetAttributeModifier,
+    SetPositionSphereModifier, SetVelocitySphereModifier, ShapeDimension, SimulationCondition,
+    SimulationSpace, SizeOverLifetimeModifier, SpawnerSettings,
 };
 use etgold_bsp::BspMap;
 
@@ -15,7 +15,7 @@ use crate::render::bsp_loader::PvsCluster;
 use crate::render::coords::bevy_to_et_pos;
 use crate::render::occlusion::WorldViewOcclusion;
 use crate::vfx::particles::{SmokeKind, VfxEffectPresets, VfxQuality};
-use crate::vfx::soft_particles::{SoftDepthParams, SoftDepthParticle};
+use crate::vfx::soft_particles::{SoftDepthParams, SoftDepthParticle, SoftPuffModifier};
 
 /// Concurrent smoke plume cap; spawning past it evicts the oldest plume (ET:Legacy bounds smoke
 /// with a fixed `MAX_SMOKESPRITES = 512` sprite pool) (#215).
@@ -36,6 +36,11 @@ pub const COVERT_SMOKE_FADE_IN_SEC: f32 = 1.2;
 
 /// Ramp-out duration (seconds) at the end of a Covert Ops smoke plume's lifetime.
 pub const COVERT_SMOKE_FADE_OUT_SEC: f32 = 2.0;
+
+/// Covert Ops smoke puff grey. ET:Legacy tints its white `smokePuff` sprites `0.35` grey
+/// (`CG_SpawnSmokeSprite`); ETGold's puffs are unlit, so a slightly lighter grey keeps the same
+/// mid-grey cloud instead of the old near-white one.
+pub const SMOKE_GREY: f32 = 0.5;
 
 /// Default burning tank smoke plume radius in world units.
 pub const BURNING_TANK_DEFAULT_RADIUS: f32 = 96.0;
@@ -71,22 +76,22 @@ pub const fn smoke_fairness_spec(quality: VfxQuality, kind: SmokeKind) -> SmokeF
                 occlusion_radius_scale: COVERT_SMOKE_RADIUS_RATIO,
                 core_opacity: COVERT_SMOKE_CORE_OPACITY,
                 soft_edge_fade: true,
-                spawn_rate: 42.0,
-                particle_size: 92.0,
+                spawn_rate: 56.0,
+                particle_size: 140.0,
             },
             VfxQuality::Enhanced => SmokeFairnessSpec {
                 occlusion_radius_scale: COVERT_SMOKE_RADIUS_RATIO,
                 core_opacity: COVERT_SMOKE_CORE_OPACITY,
                 soft_edge_fade: true,
-                spawn_rate: 28.0,
-                particle_size: 100.0,
+                spawn_rate: 40.0,
+                particle_size: 150.0,
             },
             VfxQuality::Classic => SmokeFairnessSpec {
                 occlusion_radius_scale: COVERT_SMOKE_RADIUS_RATIO,
                 core_opacity: COVERT_SMOKE_CORE_OPACITY,
                 soft_edge_fade: false,
-                spawn_rate: 16.0,
-                particle_size: 118.0,
+                spawn_rate: 24.0,
+                particle_size: 160.0,
             },
         },
         SmokeKind::BurningTank => match quality {
@@ -196,16 +201,55 @@ pub fn build_covert_smoke_effect_with_depth(
 
     let mut color_gradient = Gradient::new();
     if spec.soft_edge_fade {
-        color_gradient.add_key(0.0, Vec4::new(0.76, 0.78, 0.80, 0.0));
-        color_gradient.add_key(0.18, Vec4::new(0.74, 0.76, 0.78, peak_alpha));
-        color_gradient.add_key(0.78, Vec4::new(0.68, 0.70, 0.72, peak_alpha));
-        color_gradient.add_key(1.0, Vec4::new(0.62, 0.64, 0.66, 0.0));
+        color_gradient.add_key(
+            0.0,
+            Vec4::new(SMOKE_GREY + 0.04, SMOKE_GREY + 0.04, SMOKE_GREY + 0.05, 0.0),
+        );
+        color_gradient.add_key(
+            0.18,
+            Vec4::new(
+                SMOKE_GREY + 0.02,
+                SMOKE_GREY + 0.02,
+                SMOKE_GREY + 0.03,
+                peak_alpha,
+            ),
+        );
+        color_gradient.add_key(
+            0.78,
+            Vec4::new(SMOKE_GREY, SMOKE_GREY, SMOKE_GREY + 0.01, peak_alpha),
+        );
+        color_gradient.add_key(
+            1.0,
+            Vec4::new(SMOKE_GREY - 0.03, SMOKE_GREY - 0.03, SMOKE_GREY - 0.02, 0.0),
+        );
     } else {
         // Classic preset: crisper ramp so reduced particle count maintains identical coverage.
-        color_gradient.add_key(0.0, Vec4::new(0.74, 0.76, 0.78, peak_alpha * 0.5));
-        color_gradient.add_key(0.12, Vec4::new(0.72, 0.74, 0.76, peak_alpha));
-        color_gradient.add_key(0.85, Vec4::new(0.66, 0.68, 0.70, peak_alpha));
-        color_gradient.add_key(1.0, Vec4::new(0.62, 0.64, 0.66, 0.0));
+        color_gradient.add_key(
+            0.0,
+            Vec4::new(
+                SMOKE_GREY + 0.02,
+                SMOKE_GREY + 0.02,
+                SMOKE_GREY + 0.03,
+                peak_alpha * 0.5,
+            ),
+        );
+        color_gradient.add_key(
+            0.12,
+            Vec4::new(
+                SMOKE_GREY + 0.01,
+                SMOKE_GREY + 0.01,
+                SMOKE_GREY + 0.02,
+                peak_alpha,
+            ),
+        );
+        color_gradient.add_key(
+            0.85,
+            Vec4::new(SMOKE_GREY - 0.01, SMOKE_GREY - 0.01, SMOKE_GREY, peak_alpha),
+        );
+        color_gradient.add_key(
+            1.0,
+            Vec4::new(SMOKE_GREY - 0.03, SMOKE_GREY - 0.03, SMOKE_GREY - 0.02, 0.0),
+        );
     }
 
     let mut size_gradient = Gradient::new();
@@ -230,7 +274,12 @@ pub fn build_covert_smoke_effect_with_depth(
     );
     let update_drag = LinearDragModifier::new(writer.lit(1.8).expr());
     let update_buoyancy = AccelModifier::new(writer.lit(Vec3::new(0.0, 12.0, 0.0)).expr());
-    let roundness = writer.lit(1.0).expr();
+    // Soft `smokePuff`-like sprites; Classic keeps a firmer core (fewer, larger puffs).
+    let puff = if spec.soft_edge_fade {
+        SoftPuffModifier::SOFT
+    } else {
+        SoftPuffModifier::FIRM
+    };
     let mut module = writer.finish();
     let depth_fade = depth.map(|d| d.attach(&mut module, false));
 
@@ -264,7 +313,7 @@ pub fn build_covert_smoke_effect_with_depth(
             screen_space_size: false,
         })
         .render(OrientModifier::new(OrientMode::FaceCameraPosition))
-        .render(RoundModifier { roundness });
+        .render(puff);
     if let Some(fade) = depth_fade {
         asset.render(fade)
     } else {
@@ -315,7 +364,6 @@ pub fn build_burning_tank_smoke_effect_with_depth(depth: Option<SoftDepthParams>
     );
     let update_drag = LinearDragModifier::new(writer.lit(0.45).expr());
     let update_wind = AccelModifier::new(writer.lit(Vec3::new(14.0, 18.0, 6.0)).expr());
-    let roundness = writer.lit(1.0).expr();
     let mut module = writer.finish();
     let depth_fade = depth.map(|d| d.attach(&mut module, false));
 
@@ -344,7 +392,7 @@ pub fn build_burning_tank_smoke_effect_with_depth(depth: Option<SoftDepthParams>
             screen_space_size: false,
         })
         .render(OrientModifier::new(OrientMode::FaceCameraPosition))
-        .render(RoundModifier { roundness });
+        .render(SoftPuffModifier::SOFT);
     if let Some(fade) = depth_fade {
         asset.render(fade)
     } else {

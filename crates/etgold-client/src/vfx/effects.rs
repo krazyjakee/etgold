@@ -11,9 +11,9 @@ use bevy::prelude::*;
 use bevy_hanabi::{
     AccelModifier, AlphaMode as HanabiAlphaMode, Attribute, ColorBlendMask, ColorBlendMode,
     ColorOverLifetimeModifier, EffectAsset, ExprWriter, Gradient, LinearDragModifier, OrientMode,
-    OrientModifier, RoundModifier, SetAttributeModifier, SetPositionCircleModifier,
-    SetPositionSphereModifier, SetVelocityCircleModifier, SetVelocitySphereModifier,
-    ShapeDimension, SimulationSpace, SizeOverLifetimeModifier, SpawnerSettings,
+    OrientModifier, SetAttributeModifier, SetPositionCircleModifier, SetPositionSphereModifier,
+    SetVelocityCircleModifier, SetVelocitySphereModifier, ShapeDimension, SimulationSpace,
+    SizeOverLifetimeModifier, SpawnerSettings,
 };
 
 /// Initial particle velocity distribution.
@@ -172,7 +172,6 @@ fn build(spec: &FxSpec) -> EffectAsset {
     let accel =
         (spec.accel != Vec3::ZERO).then(|| AccelModifier::new(writer.lit(spec.accel).expr()));
     let drag = (spec.drag > 0.0).then(|| LinearDragModifier::new(writer.lit(spec.drag).expr()));
-    let roundness = spec.round.then(|| writer.lit(1.0).expr());
 
     let spawner = spec.spawner_rate.map_or_else(
         || SpawnerSettings::once(8.0.into()),
@@ -238,8 +237,12 @@ fn build(spec: &FxSpec) -> EffectAsset {
     } else {
         OrientMode::FaceCameraPosition
     }));
-    if let Some(r) = roundness {
-        asset = asset.render(RoundModifier { roundness: r });
+    if spec.round {
+        // Feathered `smokePuff`-like sprites instead of hard-edged discs.
+        asset = asset.render(crate::vfx::soft_particles::SoftPuffModifier {
+            inner: 0.3,
+            additive: spec.additive,
+        });
     }
     asset
 }

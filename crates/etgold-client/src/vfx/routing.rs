@@ -23,10 +23,12 @@ use etgold_physics::contents::{
 };
 
 use crate::render::splash::WaterSplashEvent;
-use crate::render::weapons::MuzzleAnchors;
+use crate::render::weapons::{
+    EF_AAGUN_ACTIVE, EF_MG42_ACTIVE, EF_MOUNTEDTANK, EjectBrassFunc, MuzzleAnchors,
+};
 use crate::vfx::decals::{DecalKind, SpawnDecalEvent};
 use crate::vfx::gore::GoreSettings;
-use crate::vfx::particles::{ExplosionKind, ImpactSurface, SpawnVfxEvent};
+use crate::vfx::particles::{BrassModel, ExplosionKind, ImpactSurface, SpawnVfxEvent};
 use crate::vfx::{et_dir_to_bevy, et_pos_to_bevy};
 
 /// `CG_SpawnTracer`: the `tag_flash` replaces the computed muzzle when within this distance.
@@ -240,6 +242,151 @@ pub fn explosion_for_scale(kind: VfxKind, scale: f32) -> (ExplosionKind, f32) {
     )
 }
 
+/// One shot's brass ejection inputs (`CG_MachineGunEjectBrass` / `CG_PanzerFaustEjectBrass`),
+/// native Z-up.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BrassShot {
+    pub func: EjectBrassFunc,
+    pub weapon: i32,
+    /// Shooter `eFlags` (mounted guns use the belt-fed branch).
+    pub e_flags: i32,
+    /// `lerpOrigin`.
+    pub origin: glam::Vec3,
+    /// `AnglesToAxis(lerpAngles)` (forward, left, up).
+    pub axis: glam::Mat3,
+    /// `pos.trDelta`.
+    pub velocity: glam::Vec3,
+    /// First-person `tag_brass` point (offset applied) of the firing hand, `None` in third
+    /// person.
+    pub first_person: Option<glam::Vec3>,
+    /// `thirdPerson.ejectBrassOffset` (forward, left, up).
+    pub third_person_offset: glam::Vec3,
+    /// The ejection point is under water / slime (`waterScale 0.1`).
+    pub in_water: bool,
+}
+
+/// An ejected casing (native Z-up).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EjectedBrass {
+    pub pos: glam::Vec3,
+    pub vel: glam::Vec3,
+    pub model: BrassModel,
+}
+
+/// `CG_MachineGunEjectBrass` / `CG_PanzerFaustEjectBrass` origin, velocity and model;
+/// `rand` yields uniform `0.0..1.0` (`crandom() = 2 * (random() - 0.5)`).
+#[must_use]
+pub fn eject_brass(shot: &BrassShot, mut rand: impl FnMut() -> f32) -> EjectedBrass {
+    let mut crandom = || 2.0 * (rand() - 0.5);
+    let along = |v: glam::Vec3| shot.axis * v;
+    let (pos, local_vel, model) = match shot.func {
+        EjectBrassFunc::PanzerFaust => (
+            shot.origin + along(shot.third_person_offset),
+            glam::Vec3::new(16.0, -200.0, 0.0),
+            BrassModel::Panzerfaust,
+        ),
+        EjectBrassFunc::MachineGun
+            if shot.e_flags & (EF_MG42_ACTIVE | EF_AAGUN_ACTIVE | EF_MOUNTEDTANK) != 0 =>
+        {
+            // Belt-fed rounds out of the mounted gun's breech.
+            let offset = if shot.e_flags & EF_MOUNTEDTANK != 0 {
+                glam::Vec3::new(-11.0, -4.0, -1.0)
+            } else {
+                glam::Vec3::new(25.0, -4.0, 28.0)
+            };
+            let vel = glam::Vec3::new(
+                -20.0 + 40.0 * crandom(),
+                -150.0 + 40.0 * crandom(),
+                100.0 + 50.0 * crandom(),
+            );
+            (shot.origin + along(offset), vel, BrassModel::MachineGun)
+        }
+        EjectBrassFunc::MachineGun => {
+            let kind = etgold_physics::weapon_entry(shot.weapon).kind;
+            let model = if kind
+                & (etgold_physics::weapon::WEAPON_TYPE_MG
+                    | etgold_physics::weapon::WEAPON_TYPE_RIFLE)
+                != 0
+            {
+                BrassModel::MachineGun
+            } else {
+                BrassModel::SmallGun
+            };
+            let vel = glam::Vec3::new(
+                -50.0 + 25.0 * crandom(),
+                -100.0 + 40.0 * crandom(),
+                200.0 + 50.0 * rand(),
+            );
+            let pos = shot
+                .first_person
+                .unwrap_or_else(|| shot.origin + along(shot.third_person_offset));
+            (pos, vel, model)
+        }
+    };
+    let water_scale = if shot.in_water { 0.1 } else { 1.0 };
+    EjectedBrass {
+        pos,
+        // Plus the player's velocity so brass doesn't eject in front of the view while strafing.
+        vel: along(local_vel) * water_scale + shot.velocity,
+        model,
+    }
+}
+
+/// [`BrassShot`] for `entity_num`'s shot from its held weapon's `.weap` (`None` when the
+/// weapon ejects nothing, or its assets / entity are unknown).
+fn brass_shot(ctx: &VfxRouteCtx<'_>, entity_num: i32) -> Option<BrassShot> {
+    let anchors = ctx.anchors?;
+    let hand = usize::from(anchors.akimbo_fire(entity_num));
+    let in_water = |p: glam::Vec3| {
+        ctx.clip.is_some_and(|c| {
+            c.point_contents(p, 0) & (CONTENTS_WATER | etgold_physics::contents::CONTENTS_SLIME)
+                != 0
+        })
+    };
+    if let Some(fp) = anchors
+        .first_person_brass
+        .filter(|b| b.client == entity_num)
+    {
+        let point = fp.points[hand];
+        return Some(BrassShot {
+            func: fp.func,
+            weapon: fp.weapon,
+            e_flags: 0,
+            origin: fp.origin,
+            axis: fp.axis,
+            velocity: fp.velocity,
+            first_person: Some(point),
+            third_person_offset: fp.third_person_offset,
+            in_water: in_water(point),
+        });
+    }
+    let tp = anchors.third_person_brass.get(&entity_num)?;
+    let (origin, angles, velocity, e_flags) =
+        match ctx.entities.iter().find(|e| e.number == entity_num) {
+            Some(e) => (e.origin, e.angles, e.velocity, e.e_flags),
+            None if entity_num == ctx.local.client_num => (
+                ctx.local.origin,
+                glam::Vec3::new(0.0, ctx.local.yaw, 0.0),
+                glam::Vec3::ZERO,
+                0,
+            ),
+            None => return None,
+        };
+    let axis = etgold_models::angles_to_axis(angles);
+    let offset = tp.offset;
+    Some(BrassShot {
+        func: tp.func,
+        weapon: tp.weapon,
+        e_flags,
+        origin,
+        axis,
+        velocity,
+        first_person: None,
+        third_person_offset: offset,
+        in_water: in_water(origin + axis * offset),
+    })
+}
+
 /// Weapon (`weapon_t`) held by `entity_num`.
 fn shooter_weapon(ctx: &VfxRouteCtx<'_>, entity_num: i32) -> u16 {
     let weapon = if entity_num == ctx.local.client_num {
@@ -337,6 +484,18 @@ pub fn route_cgame_vfx(out: &CGameOutput, ctx: &VfxRouteCtx<'_>, rng: &mut u32) 
             VfxKind::MuzzleFlash | VfxKind::FlameStream => {
                 // Shooter from the paired `EV_FIRE_WEAPON` sound; the flash rides its `tag_flash`.
                 let shooter = crate::render::weapons::muzzle_flash_shooter(out, ev.origin);
+                // `CG_FireWeapon`: `weap->ejectBrassFunc` of the shooter's `.weap`.
+                if ev.kind == VfxKind::MuzzleFlash
+                    && gore.brass_lifetime_secs().is_some()
+                    && let Some(shot) = shooter.and_then(|n| brass_shot(ctx, n))
+                {
+                    let brass = eject_brass(&shot, || next_roll(rng));
+                    routed.vfx.push(SpawnVfxEvent::ShellCasing {
+                        pos: et_pos_to_bevy(brass.pos),
+                        vel: et_dir_to_bevy(brass.vel),
+                        model: brass.model,
+                    });
+                }
                 let (pos, dir) = shooter
                     .and_then(|n| ctx.anchors.and_then(|a| a.anchor(n)))
                     .unwrap_or((pos, dir));
@@ -441,8 +600,17 @@ pub fn route_cgame_vfx(out: &CGameOutput, ctx: &VfxRouteCtx<'_>, rng: &mut u32) 
                 }
             }
             VfxKind::BrassEject => {
-                // `CG_MachineGunEjectBrass`: out of the breech, sideways and up.
+                // `CG_MachineGunEjectBrass`: out of the breech, sideways and up. Shooters with a
+                // known `.weap` already ejected their brass with the muzzle flash.
                 let shooter = crate::render::weapons::muzzle_flash_shooter(out, ev.origin);
+                if shooter.is_some_and(|n| {
+                    ctx.anchors.is_some_and(|a| {
+                        a.third_person_brass.contains_key(&n)
+                            || a.first_person_brass.is_some_and(|b| b.client == n)
+                    })
+                }) {
+                    continue;
+                }
                 let roll = next_roll(rng);
                 match shooter.and_then(|n| ctx.anchors.and_then(|a| a.anchor(n))) {
                     Some((muzzle, forward)) => {
@@ -452,11 +620,13 @@ pub fn route_cgame_vfx(out: &CGameOutput, ctx: &VfxRouteCtx<'_>, rng: &mut u32) 
                             pos: muzzle - forward * 12.0 + right * 2.0,
                             vel: right * (55.0 + roll * 50.0) + Vec3::Y * (95.0 + roll * 60.0)
                                 - forward * 10.0,
+                            model: BrassModel::SmallGun,
                         }
                     }
                     None => SpawnVfxEvent::ShellCasing {
                         pos: pos + Vec3::Y * 16.0,
                         vel: Vec3::new(0.0, 110.0 + roll * 40.0, 0.0) + dir * 60.0,
+                        model: BrassModel::SmallGun,
                     },
                 }
             }
@@ -568,6 +738,167 @@ mod tests {
             color,
             duration_ms: 900,
         }
+    }
+
+    fn test_entity(
+        number: i32,
+        origin: glam::Vec3,
+        state: etgold_net::EntityState,
+    ) -> InterpolatedEntity {
+        InterpolatedEntity {
+            number,
+            e_type: 1,
+            e_flags: 0,
+            origin,
+            angles: glam::Vec3::ZERO,
+            velocity: glam::Vec3::ZERO,
+            inline_model_index: None,
+            model_index: 0,
+            weapon: 0,
+            client_num: number,
+            team_num: 0,
+            teleported: false,
+            state,
+        }
+    }
+
+    fn brass_shot(func: EjectBrassFunc, weapon: i32) -> BrassShot {
+        BrassShot {
+            func,
+            weapon,
+            e_flags: 0,
+            origin: glam::Vec3::new(100.0, 0.0, 0.0),
+            // Facing +Y: forward +Y, left -X, up +Z.
+            axis: etgold_models::angles_to_axis(glam::Vec3::new(0.0, 90.0, 0.0)),
+            velocity: glam::Vec3::new(0.0, 0.0, 10.0),
+            first_person: None,
+            third_person_offset: glam::Vec3::ZERO,
+            in_water: false,
+        }
+    }
+
+    #[test]
+    fn brass_ejects_like_cg_machine_gun_eject_brass() {
+        // `crandom() == 0` / `random() == 0.5`: velocity (-50, -100, 225) in view axes, i.e.
+        // backwards and to the right (+X when facing +Y), plus the player's velocity.
+        let shot = brass_shot(EjectBrassFunc::MachineGun, 8);
+        let b = eject_brass(&shot, || 0.5);
+        assert_eq!(b.model, BrassModel::SmallGun, "Thompson: small-gun brass");
+        assert_eq!(
+            b.pos, shot.origin,
+            "no thirdPerson.ejectBrassOffset: the body origin"
+        );
+        assert!(
+            (b.vel - glam::Vec3::new(100.0, -50.0, 235.0)).length() < 1e-3,
+            "{}",
+            b.vel
+        );
+        // Rifles and MGs throw the long shell; first person leaves from `tag_brass`.
+        let fp = BrassShot {
+            first_person: Some(glam::Vec3::new(1.0, 2.0, 3.0)),
+            ..brass_shot(EjectBrassFunc::MachineGun, 30)
+        };
+        let b = eject_brass(&fp, || 0.5);
+        assert_eq!(b.model, BrassModel::MachineGun, "mobile MG42");
+        assert_eq!(b.pos, glam::Vec3::new(1.0, 2.0, 3.0));
+        // Third-person offsets are along the shooter's axes (forward, left, up).
+        let offset = BrassShot {
+            third_person_offset: glam::Vec3::new(10.0, 0.0, 5.0),
+            ..shot
+        };
+        let b = eject_brass(&offset, || 0.5);
+        assert!((b.pos - glam::Vec3::new(100.0, 10.0, 5.0)).length() < 1e-4);
+        // Under water the casing barely moves (`waterScale 0.1`).
+        let wet = BrassShot {
+            in_water: true,
+            ..shot
+        };
+        let b = eject_brass(&wet, || 0.5);
+        assert!((b.vel - glam::Vec3::new(10.0, -5.0, 32.5)).length() < 1e-3);
+        // Mounted MG42: belt-fed rounds from the breech offset.
+        let mounted = BrassShot {
+            e_flags: EF_MG42_ACTIVE,
+            ..shot
+        };
+        let b = eject_brass(&mounted, || 0.5);
+        assert_eq!(b.model, BrassModel::MachineGun);
+        assert!((b.pos - glam::Vec3::new(104.0, 25.0, 28.0)).length() < 1e-3);
+        // `CG_PanzerFaustEjectBrass`: the tube flies right at 200 u/s.
+        let pf = eject_brass(&brass_shot(EjectBrassFunc::PanzerFaust, 5), || 0.5);
+        assert_eq!(pf.model, BrassModel::Panzerfaust);
+        assert!((pf.vel - glam::Vec3::new(200.0, 16.0, 10.0)).length() < 1e-3);
+        assert_eq!(BrassModel::Panzerfaust.size_scale(), 2.5);
+        assert_eq!(BrassModel::Panzerfaust.lifetime_secs(2.5, 0.0), 20.0);
+        assert_eq!(BrassModel::SmallGun.lifetime_secs(2.0, 1.0), 2.5);
+    }
+
+    #[test]
+    fn known_weap_brass_rides_the_shot_and_replaces_the_cgame_guess() {
+        use crate::render::weapons::{FirstPersonBrass, ThirdPersonBrass};
+        let origin = glam::Vec3::new(1.0, 2.0, 3.0);
+        let mut out = CGameOutput::new();
+        out.audio.push(etgold_cgame::CGameAudioEvent::Spatial {
+            sound_path: "sound/weapons/mp40/mp40_fire.wav".into(),
+            origin,
+            entity_num: Some(4),
+            volume: 1.0,
+            max_distance: 2048.0,
+        });
+        for kind in [VfxKind::MuzzleFlash, VfxKind::BrassEject] {
+            out.vfx.push(CGameVfxEvent {
+                origin,
+                ..vfx(kind, 1.0, [1.0; 4])
+            });
+        }
+        let ent = test_entity(
+            4,
+            glam::Vec3::new(50.0, 0.0, 0.0),
+            etgold_net::EntityState::default(),
+        );
+        let mut anchors = MuzzleAnchors::default();
+        anchors.third_person_brass.insert(
+            4,
+            ThirdPersonBrass {
+                func: EjectBrassFunc::MachineGun,
+                weapon: 3,
+                offset: glam::Vec3::ZERO,
+            },
+        );
+        let body = ent.origin;
+        let entities = [ent];
+        let route = |anchors: &MuzzleAnchors| {
+            let ctx = VfxRouteCtx {
+                anchors: Some(anchors),
+                entities: &entities,
+                ..ctx()
+            };
+            route_cgame_vfx(&out, &ctx, &mut 1)
+                .vfx
+                .into_iter()
+                .filter_map(|v| match v {
+                    SpawnVfxEvent::ShellCasing { pos, .. } => Some(pos),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        // Exactly one casing, from the shooter's body (not the cgame's breech guess).
+        assert_eq!(route(&anchors), [et_pos_to_bevy(body)]);
+        // First person: from the firing hand's `tag_brass` (`EV_FIRE_WEAPONB` -> slot 1).
+        anchors.first_person_brass = Some(FirstPersonBrass {
+            client: 4,
+            func: EjectBrassFunc::MachineGun,
+            weapon: 36,
+            points: [glam::Vec3::splat(7.0), glam::Vec3::splat(9.0)],
+            axis: glam::Mat3::IDENTITY,
+            velocity: glam::Vec3::ZERO,
+            origin: glam::Vec3::ZERO,
+            third_person_offset: glam::Vec3::ZERO,
+        });
+        assert_eq!(route(&anchors), [et_pos_to_bevy(glam::Vec3::splat(7.0))]);
+        anchors.akimbo_fire.insert(4, true);
+        assert_eq!(route(&anchors), [et_pos_to_bevy(glam::Vec3::splat(9.0))]);
+        // A weapon without `ejectBrassFunc` (unknown `.weap`): the cgame's brass event.
+        assert_eq!(route(&MuzzleAnchors::default()).len(), 1);
     }
 
     #[test]

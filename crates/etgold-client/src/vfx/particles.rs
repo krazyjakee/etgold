@@ -339,9 +339,11 @@ pub enum SpawnVfxEvent {
         pos: Vec3,
         dir: Vec3,
     },
+    /// An ejected casing (`LE_FRAGMENT` brass with `LEF_TUMBLE`).
     ShellCasing {
         pos: Vec3,
         vel: Vec3,
+        model: BrassModel,
     },
     SmokePlume {
         pos: Vec3,
@@ -375,6 +377,51 @@ pub enum SpawnVfxEvent {
         start: Vec3,
         end: Vec3,
     },
+}
+
+/// Casing model of an ejected shell (`cgs.media.smallgunBrassModel` / `machinegunBrassModel` /
+/// `panzerfaustBrassModel`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BrassModel {
+    /// Pistols and SMGs.
+    #[default]
+    SmallGun,
+    /// `WEAPON_TYPE_MG | WEAPON_TYPE_RIFLE` and mounted guns.
+    MachineGun,
+    /// The spent panzerfaust tube (`CG_PanzerFaustEjectBrass`).
+    Panzerfaust,
+}
+
+impl BrassModel {
+    /// Model path (`.md3`, the stock assets ship `.mdc`).
+    #[must_use]
+    pub const fn model_path(self) -> &'static str {
+        match self {
+            Self::SmallGun => "models/weapons2/shells/sm_shell.md3",
+            Self::MachineGun => "models/weapons2/shells/m_shell.md3",
+            Self::Panzerfaust => "models/weapons2/shells/pf_shell.md3",
+        }
+    }
+
+    /// `le->sizeScale` (the panzerfaust tube is drawn 2.5x).
+    #[must_use]
+    pub const fn size_scale(self) -> f32 {
+        match self {
+            Self::Panzerfaust => 2.5,
+            _ => 1.0,
+        }
+    }
+
+    /// `le->endTime - le->startTime` for `cg_brassTime` `brass_secs` (`roll` in `0.0..1.0`):
+    /// `brassTime + brassTime / 4 * random` (machine-gun brass), `brassTime * 8 + brassTime *
+    /// random` (panzerfaust).
+    #[must_use]
+    pub fn lifetime_secs(self, brass_secs: f32, roll: f32) -> f32 {
+        match self {
+            Self::Panzerfaust => brass_secs * 8.0 + brass_secs * roll,
+            _ => brass_secs + brass_secs / 4.0 * roll,
+        }
+    }
 }
 
 /// Pre-built `bevy_hanabi` [`EffectAsset`] handles and shared meshes/materials for combat VFX.
@@ -1471,9 +1518,10 @@ pub fn handle_spawn_vfx_events(
     session: Option<Res<ClientGameSession>>,
     alive: Query<(), Or<(With<EphemeralVfx>, With<ActiveSmokePlume>)>>,
     mut state: Local<VfxSpawnState>,
-    (mut weapons, vfs): (
+    (mut weapons, vfs, gib_rigs): (
         Option<ResMut<crate::render::weapons::WeaponAssetCache>>,
         Option<Res<crate::render::bsp_loader::MapVfsResource>>,
+        Query<(&crate::render::characters::CharacterRig, &GlobalTransform)>,
     ),
 ) {
     let state = &mut *state;
@@ -1785,25 +1833,54 @@ pub fn handle_spawn_vfx_events(
                         .with_scale(Vec3::splat(s)),
                 );
 
-                // Spawn lightweight ballistic gib chunks scaled by quality density.
-                let chunk_count = (4.0 * quality.particle_density_scale())
-                    .round()
-                    .clamp(1.0, 6.0) as usize;
-                // `CG_GibPlayer`: bouncing chunks (`bounceFactor 0.3`) that bleed in flight and
-                // leave blood marks where they land, lingering 5-8 s.
-                for i in 0..chunk_count {
-                    let angle = (i as f32) * std::f32::consts::TAU / (chunk_count as f32);
-                    let speed = 110.0 + (i as f32) * 28.0;
-                    let vel = Vec3::new(
-                        angle.cos() * speed,
-                        150.0 + (i as f32) * 22.0,
-                        angle.sin() * speed,
-                    );
+                // `CG_GibPlayer`: the gibbed character's `.gibs` models from its body tags,
+                // falling back to lightweight chunks (stock 2.60b ships no `.gibs`). The gibs
+                // bounce (`bounceFactor 0.3`), bleed in flight and leave blood marks.
+                let models = nearest_gib_models(&gib_rigs, *pos);
+                let launched: Vec<(Option<String>, Vec3, Vec3)> = match models {
+                    Some(models) => {
+                        let mut seed = (pos.x.abs() * 13.7 + pos.z.abs() * 5.3).to_bits();
+                        super::fragments::launch_character_gibs(
+                            models,
+                            bevy_to_et_pos(*pos),
+                            bevy_to_et_pos(up),
+                            || super::routing::next_roll(&mut seed),
+                        )
+                        .into_iter()
+                        .map(|(model, p, v)| {
+                            (
+                                Some(model),
+                                super::et_pos_to_bevy(p),
+                                super::et_dir_to_bevy(v),
+                            )
+                        })
+                        .collect()
+                    }
+                    None => {
+                        let chunk_count = (4.0 * quality.particle_density_scale())
+                            .round()
+                            .clamp(1.0, 6.0) as usize;
+                        (0..chunk_count)
+                            .map(|i| {
+                                let angle =
+                                    (i as f32) * std::f32::consts::TAU / (chunk_count as f32);
+                                let speed = 110.0 + (i as f32) * 28.0;
+                                let vel = Vec3::new(
+                                    angle.cos() * speed,
+                                    150.0 + (i as f32) * 22.0,
+                                    angle.sin() * speed,
+                                );
+                                (None, *pos + Vec3::new(0.0, 12.0, 0.0), vel)
+                            })
+                            .collect()
+                    }
+                };
+                for (i, (model, start, vel)) in launched.into_iter().enumerate() {
                     let mut ec = commands.spawn((
                         Mesh3d(presets.gib_chunk_mesh.clone()),
                         MeshMaterial3d(presets.gib_chunk_material.clone()),
-                        Transform::from_translation(*pos + Vec3::new(0.0, 12.0, 0.0))
-                            .with_scale(Vec3::splat(s)),
+                        Transform::from_translation(start)
+                            .with_scale(Vec3::splat(if model.is_some() { 1.0 } else { s })),
                         NotShadowCaster,
                         ShellCasingPhysics {
                             velocity: vel,
@@ -1818,6 +1895,9 @@ pub fn handle_spawn_vfx_events(
                             remaining_sec: gib_lifetime_secs(i),
                         },
                     ));
+                    if let Some(path) = model {
+                        ec.insert(super::fragments::FragmentModel { path, skin: None });
+                    }
                     ec.with_children(|child| {
                         child.spawn((
                             ParticleEffect::new(presets.fx.blood_trail.clone()),
@@ -1856,10 +1936,13 @@ pub fn handle_spawn_vfx_events(
                     kind: CombatLightKind::Flamethrower,
                 });
             }
-            SpawnVfxEvent::ShellCasing { pos, vel } => {
-                let Some(lifetime) = gore.brass_lifetime_secs() else {
+            SpawnVfxEvent::ShellCasing { pos, vel, model } => {
+                let Some(brass_secs) = gore.brass_lifetime_secs() else {
                     continue;
                 };
+                // Spread the lifetimes like `random()` without a shared RNG.
+                let roll = (pos.x.abs() * 7.31 + pos.z.abs() * 3.17).fract();
+                let lifetime = model.lifetime_secs(brass_secs, roll);
                 // `cg_brassTime > 0` ejects brass on every preset (Classic included).
                 if eff_vl.combat_debris && debris_count >= MAX_EXP_COMBAT_DEBRIS {
                     continue;
@@ -1872,7 +1955,7 @@ pub fn handle_spawn_vfx_events(
                 let mut ec = commands.spawn((
                     Mesh3d(mesh),
                     MeshMaterial3d(presets.shell_casing_material.clone()),
-                    Transform::from_translation(*pos),
+                    Transform::from_translation(*pos).with_scale(Vec3::splat(model.size_scale())),
                     NotShadowCaster,
                     ShellCasingPhysics {
                         velocity: *vel,
@@ -1881,6 +1964,11 @@ pub fn handle_spawn_vfx_events(
                     EphemeralVfx {
                         remaining_sec: lifetime,
                     },
+                    // The casing model replaces the placeholder once it loads.
+                    super::fragments::FragmentModel {
+                        path: model.model_path().to_owned(),
+                        skin: None,
+                    },
                 ));
                 if eff_vl.combat_debris {
                     ec.insert(ExpCombatDebris {
@@ -1888,10 +1976,10 @@ pub fn handle_spawn_vfx_events(
                     });
                     debris_count += 1;
                 } else {
-                    // `LE_FRAGMENT` brass bounces off the world by default.
+                    // `LE_FRAGMENT` brass bounces off the world by default (`bounceFactor 0.4`).
                     ec.insert(WorldBounce {
                         bounces_remaining: 3,
-                        bounce_factor: 0.45,
+                        bounce_factor: 0.4,
                     });
                 }
                 let shell = ec.id();
@@ -2044,6 +2132,19 @@ pub fn handle_spawn_vfx_events(
 #[must_use]
 pub fn gib_lifetime_secs(index: usize) -> f32 {
     5.0 + (index % 4) as f32
+}
+
+/// `character->gibModels` of the character rig nearest to a gib burst at `pos` (Bevy space,
+/// within 96 units), if its `.char` has a `.gibs` file.
+fn nearest_gib_models<'a>(
+    rigs: &'a Query<(&crate::render::characters::CharacterRig, &GlobalTransform)>,
+    pos: Vec3,
+) -> Option<&'a [String]> {
+    rigs.iter()
+        .map(|(rig, tf)| (rig, tf.translation().distance_squared(pos)))
+        .filter(|(rig, d)| *d < 96.0 * 96.0 && !rig.character.gib_models.is_empty())
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(rig, _)| rig.character.gib_models.as_slice())
 }
 
 /// Pooled bursts for a non-flesh bullet impact on `surface` (`(archetype, effect, base count)`).
@@ -2609,6 +2710,7 @@ mod tests {
                     msgs.write(SpawnVfxEvent::ShellCasing {
                         pos: Vec3::new((frame * 70 + i) as f32, 0.0, 0.0),
                         vel: Vec3::Y,
+                        model: BrassModel::SmallGun,
                     });
                 }
             }
@@ -2708,6 +2810,7 @@ mod tests {
             msgs.write(SpawnVfxEvent::ShellCasing {
                 pos: Vec3::ZERO,
                 vel: Vec3::Y,
+                model: BrassModel::SmallGun,
             });
             msgs.write(SpawnVfxEvent::SmokePlume {
                 pos: Vec3::ZERO,
@@ -2942,6 +3045,7 @@ mod tests {
                     msgs.write(SpawnVfxEvent::ShellCasing {
                         pos: Vec3::new(i as f32, 5.0, 0.0),
                         vel: Vec3::Y,
+                        model: BrassModel::SmallGun,
                     });
                 }
             }
@@ -3060,6 +3164,7 @@ mod tests {
             msgs.write(SpawnVfxEvent::ShellCasing {
                 pos: Vec3::ZERO,
                 vel: Vec3::X * 60.0 + Vec3::Y * 100.0,
+                model: BrassModel::SmallGun,
             });
             msgs.write(SpawnVfxEvent::GibBurst {
                 pos: Vec3::ZERO,
