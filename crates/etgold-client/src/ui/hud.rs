@@ -2022,8 +2022,8 @@ pub fn update_hud_bitmap_text_system(
 ) {
     // A `cg_customFont1` TrueType face replaces the stock glyph font (TTF twins shown).
     let custom_hud = custom.as_ref().is_some_and(|c| c.hud.is_some());
-    let font = fonts.hud.as_ref().filter(|_| !custom_hud);
-    let (label_vis, twin_vis) = if font.is_some() {
+    let has_vfs_hud = !custom_hud && (fonts.hud.is_some() || fonts.hud_small.is_some());
+    let (label_vis, twin_vis) = if has_vfs_hud {
         (Visibility::Inherited, Visibility::Hidden)
     } else {
         (Visibility::Hidden, Visibility::Inherited)
@@ -2045,6 +2045,9 @@ pub fn update_hud_bitmap_text_system(
         // Every child of a label is a pooled glyph slot, in draw order.
         let pool: &[Entity] = children.map_or(&[][..], |c| &c[..]);
         let mut used = 0_usize;
+        let font = (!custom_hud)
+            .then(|| fonts.best_hud_for_px(et_textscale_to_virtual_px(label.textscale)))
+            .flatten();
         if let Some(font) = font {
             let layout = layout_et_text(&font.info, &label.text, label.textscale);
             let off_x = match label.align {
@@ -2591,6 +2594,7 @@ mod tests {
         let mut app = App::new();
         app.insert_resource(EtVfsFonts {
             hud: Some(glyph_font()),
+            ..default()
         })
         .init_resource::<HudViewport>()
         .insert_resource(UiScale(1.0))

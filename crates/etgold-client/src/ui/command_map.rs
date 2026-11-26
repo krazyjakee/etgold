@@ -25,7 +25,7 @@ use crate::cmd::{CmdContext, CommandRegistry, LocalCommandEvent};
 use crate::render::{LoadedMapAssets, MapVfsResource};
 use crate::ui::state::CvarStore;
 use crate::ui::theme::egui_colors;
-use crate::ui::vfs_assets::{UiVfsImage, UiVfsImages, ensure_ui_image};
+use crate::ui::vfs_assets::{UiVfsImage, UiVfsImages, ensure_ui_image, load_command_map_image};
 
 /// `AUTOMAP_ZOOM`: default `cg_automapZoom`.
 pub const AUTOMAP_ZOOM_DEFAULT: f32 = 5.159;
@@ -409,7 +409,7 @@ pub fn load_command_map_system(
         format!("levelshots/{map_name}_cc"),
         format!("levelshots/{map_name}_0_cc"),
     ] {
-        if let Some(img) = ensure_ui_image(v, &candidate, &mut images, &mut ui_images) {
+        if let Some(img) = load_command_map_image(&v.vfs, &candidate, &mut images) {
             data.levelshot = Some(img);
             break;
         }
@@ -1112,8 +1112,8 @@ impl MapTextures {
     }
 }
 
-/// `MapShape::Circle` outline resolution.
-const CIRCLE_SEGMENTS: usize = 48;
+/// `MapShape::Circle` outline resolution (smooth perimeter at 1440p / 4K).
+const CIRCLE_SEGMENTS: usize = 64;
 
 /// Unit circle `(cos, sin)` for the 48-point map outline, computed once.
 static UNIT_CIRCLE: LazyLock<[(f32, f32); CIRCLE_SEGMENTS]> = LazyLock::new(|| {

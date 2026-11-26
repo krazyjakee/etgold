@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock};
 
 use bevy::asset::RenderAssetUsages;
-use bevy::image::ImageSampler;
+use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy_egui::{EguiContexts, EguiTextureHandle, EguiUserTextures, egui};
@@ -17,7 +17,10 @@ use etgold_vfs::Vfs;
 use image::{ImageFormat, RgbaImage};
 
 use crate::render::MapVfsResource;
-use crate::ui::fonts::{ET_HUD_FONT_DAT, EtVfsFonts, LoadedEtFont, parse_et_font_dat};
+use crate::ui::fonts::{
+    ET_HUD_FONT_DAT, ET_HUD_SMALL_FONT_DAT, ET_MENU_FONT_DAT, ET_MENU_SMALL_FONT_DAT, EtVfsFonts,
+    LoadedEtFont, parse_et_font_dat,
+};
 use crate::ui::state::{PlayerClass, Team};
 
 /// Image extensions searched (in Q3 / W:ET priority order) for extension-less shader names.
@@ -695,6 +698,88 @@ fn build_ui_image(size: UVec2, pixels: Vec<u8>) -> Image {
     image
 }
 
+/// Applies a mild luminance-preserving 3×3 unsharp mask to `img` so upscaled tactical maps
+/// (`levelshots/<map>_cc`) remain crisp under high compass magnification without color halos.
+fn sharpen_command_map(img: &mut RgbaImage, strength: f32) {
+    let (w, h) = (img.width() as usize, img.height() as usize);
+    if w < 3 || h < 3 || strength <= 0.0 {
+        return;
+    }
+    let src = img.as_raw().to_vec();
+    let dst = img.as_mut();
+    let row_stride = w * 4;
+    for y in 1..(h - 1) {
+        let row = y * row_stride;
+        for x in 1..(w - 1) {
+            let idx = row + x * 4;
+            let c0 = f32::from(src[idx]);
+            let c1 = f32::from(src[idx + 1]);
+            let c2 = f32::from(src[idx + 2]);
+            let mut b0 = 0.0_f32;
+            let mut b1 = 0.0_f32;
+            let mut b2 = 0.0_f32;
+            for dy in -1_isize..=1 {
+                let ny = (y as isize + dy) as usize * row_stride;
+                for dx in -1_isize..=1 {
+                    let ni = ny + (x as isize + dx) as usize * 4;
+                    let wgt = match (dx == 0, dy == 0) {
+                        (true, true) => 4.0,
+                        (true, false) | (false, true) => 2.0,
+                        (false, false) => 1.0,
+                    };
+                    b0 += f32::from(src[ni]) * wgt;
+                    b1 += f32::from(src[ni + 1]) * wgt;
+                    b2 += f32::from(src[ni + 2]) * wgt;
+                }
+            }
+            let inv = 1.0 / 16.0;
+            let luma_c = 0.299 * c0 + 0.587 * c1 + 0.114 * c2;
+            let luma_b = (0.299 * b0 + 0.587 * b1 + 0.114 * b2) * inv;
+            let delta = ((luma_c - luma_b) * strength).clamp(-28.0, 28.0);
+            dst[idx] = (c0 + delta).clamp(0.0, 255.0).round() as u8;
+            dst[idx + 1] = (c1 + delta).clamp(0.0, 255.0).round() as u8;
+            dst[idx + 2] = (c2 + delta).clamp(0.0, 255.0).round() as u8;
+        }
+    }
+}
+
+/// Loads a tactical command-map / compass background (`levelshots/<map>_cc`) exempt from
+/// `r_picmip`, upscaling classic 512px maps 2× via Catmull-Rom with gentle luminance
+/// sharpening and clamped linear/anisotropic filtering so the rotated compass stays crisp (#324).
+pub fn load_command_map_image(
+    vfs: &Vfs,
+    path: &str,
+    images: &mut Assets<Image>,
+) -> Option<UiVfsImage> {
+    let resolved = resolve_image_path(path, |p| vfs.exists(p))?;
+    let bytes = vfs.read_bytes(&resolved).ok()?;
+    let mut rgba = decode_rgba(&bytes, &resolved)?;
+    if rgba.width() > 0 && rgba.height() > 0 && rgba.width() <= 1024 && rgba.height() <= 1024 {
+        rgba = image::imageops::resize(
+            &rgba,
+            rgba.width() * 2,
+            rgba.height() * 2,
+            image::imageops::FilterType::CatmullRom,
+        );
+        sharpen_command_map(&mut rgba, 0.45);
+    }
+    let size = UVec2::new(rgba.width(), rgba.height());
+    let pixels = premultiply_srgb_for_egui(&rgba).unwrap_or_else(|| rgba.into_raw());
+    let mut image = build_ui_image(size, pixels);
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        label: Some("etgold_command_map".to_owned()),
+        address_mode_u: ImageAddressMode::ClampToEdge,
+        address_mode_v: ImageAddressMode::ClampToEdge,
+        address_mode_w: ImageAddressMode::ClampToEdge,
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        mipmap_filter: ImageFilterMode::Linear,
+        anisotropy_clamp: 8,
+        ..Default::default()
+    });
+    Some(UiVfsImage::shared(images.add(image), size))
+}
+
 /// Uploads decoded RGBA pixels as a linear-filtered sRGB UI image. Whenever straight-alpha
 /// transparent pixels contain non-black RGB, egui needs a premultiplied copy: with `lazy` the
 /// handle is only reserved (built on first egui use once cached in [`UiVfsImages`]), otherwise
@@ -860,6 +945,9 @@ pub fn load_ui_vfs_assets_system(
     ui_images.egui_queue.clear();
     ui_images.source = source;
     fonts.hud = None;
+    fonts.hud_small = None;
+    fonts.menu = None;
+    fonts.menu_small = None;
 
     let Some(vfs) = vfs else {
         return;
@@ -870,15 +958,18 @@ pub fn load_ui_vfs_assets_system(
         }
     }
     fonts.hud = load_vfs_font(&vfs.vfs, ET_HUD_FONT_DAT, &mut images);
+    fonts.hud_small = load_vfs_font(&vfs.vfs, ET_HUD_SMALL_FONT_DAT, &mut images);
+    fonts.menu = load_vfs_font(&vfs.vfs, ET_MENU_FONT_DAT, &mut images);
+    fonts.menu_small = load_vfs_font(&vfs.vfs, ET_MENU_SMALL_FONT_DAT, &mut images);
     info!(
-        "UI: loaded {}/{} stock HUD/menu images from VFS (HUD glyph font: {})",
+        "UI: loaded {}/{} stock HUD/menu images from VFS (glyph fonts: ariblk27={}, \
+         ariblk16={}, courbd30={}, courbd21={})",
         ui_images.len(),
         UI_VFS_IMAGE_PATHS.len(),
-        if fonts.hud.is_some() {
-            ET_HUD_FONT_DAT
-        } else {
-            "bundled fallback"
-        }
+        fonts.hud.is_some(),
+        fonts.hud_small.is_some(),
+        fonts.menu.is_some(),
+        fonts.menu_small.is_some(),
     );
 }
 
