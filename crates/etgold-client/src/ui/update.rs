@@ -30,6 +30,9 @@ const CHECK_REQUEST_ID: &str = "etgold_update_check_request";
 /// egui temp-data key set by the Options "View Update" button.
 const OPEN_DIALOG_REQUEST_ID: &str = "etgold_update_open_dialog_request";
 
+/// The update dialog's fill: [`egui_colors::ET_WINDOW_INGAME_BG`]'s tone, fully opaque.
+const DIALOG_FILL: egui::Color32 = egui::Color32::from_rgb(8, 10, 8);
+
 /// The update dialog, the main-menu update button and the Options bridge.
 pub struct EtUpdateUiPlugin;
 
@@ -141,6 +144,20 @@ pub fn menu_button_label(phase: &Phase) -> Option<String> {
         Phase::Failed { .. } => Some(tr("UPDATE FAILED")),
         Phase::Idle | Phase::Checking | Phase::UpToDate(_) | Phase::Unavailable(_) => None,
     }
+}
+
+/// Whether the update button or dialog is drawn: only on [`UiScreen::MainMenu`] (never while
+/// connecting to, downloading for or playing on a server), with the dialog open or a
+/// non-dismissed button to show.
+#[must_use]
+pub fn update_prompt_visible(
+    screen: UiScreen,
+    phase: &Phase,
+    dialog_open: bool,
+    dismissed: bool,
+) -> bool {
+    screen == UiScreen::MainMenu
+        && (dialog_open || (menu_button_label(phase).is_some() && !dismissed))
 }
 
 /// The Options "UPDATES" section: the `com_updatecheck` toggle, the current version and status,
@@ -280,14 +297,11 @@ pub fn render_update_menu_system(
     ),
 ) {
     let screen = *screen.get();
-    if screen != UiScreen::MainMenu {
-        return;
-    }
     let phase = state.phase();
-    let label = menu_button_label(&phase);
-    if !state.dialog_open && (label.is_none() || state.dismissed) {
+    if !update_prompt_visible(screen, &phase, state.dialog_open, state.dismissed) {
         return;
     }
+    let label = menu_button_label(&phase);
     let Ok(ctx) = contexts.ctx_mut() else {
         return;
     };
@@ -327,7 +341,9 @@ pub fn render_update_menu_system(
         egui::Window::new(tr("ETGOLD UPDATE"))
             .id(egui::Id::new("etgold_update_dialog"))
             .title_bar(false)
-            .frame(et_ingame_frame())
+            // Opaque: the dialog sits over the main-menu logo, which bled through the
+            // translucent in-game fill and hid the crimson error text.
+            .frame(et_ingame_frame().fill(DIALOG_FILL))
             .collapsible(false)
             .resizable(false)
             .order(egui::Order::Foreground)
@@ -417,6 +433,9 @@ fn render_dialog_body(ui: &mut egui::Ui, phase: &Phase, page: &str, actions: &mu
     );
     ui.add_space(4.0);
     let mut manual = false;
+    // The footer leaves out what the body already offers (no duplicate buttons).
+    let mut page_in_body = false;
+    let mut close_in_body = false;
     match phase {
         Phase::Idle | Phase::UpToDate(_) => {
             ui.horizontal(|ui| button(ui, &tr("CHECK AGAIN"), MenuAction::Check, actions));
@@ -439,6 +458,7 @@ fn render_dialog_body(ui: &mut egui::Ui, phase: &Phase, page: &str, actions: &mu
                 }),
                 Install::Manual(_) => {
                     manual = true;
+                    page_in_body = true;
                     ui.horizontal(|ui| {
                         primary(ui, &tr("OPEN RELEASE PAGE"), MenuAction::OpenPage, actions);
                     })
@@ -453,11 +473,19 @@ fn render_dialog_body(ui: &mut egui::Ui, phase: &Phase, page: &str, actions: &mu
                 ),
                 _ => (0.0, megabytes(*done)),
             };
-            ui.add(
-                egui::ProgressBar::new(fraction)
-                    .text(text)
-                    .desired_width(ui.available_width()),
-            );
+            // Sharp, gold-on-panel bar (like the pak download bar) that reads over the menu
+            // backdrop; egui's default track is near-invisible on the translucent frame.
+            ui.scope(|ui| {
+                ui.visuals_mut().extreme_bg_color = egui_colors::BG_PANEL;
+                ui.add(
+                    egui::ProgressBar::new(fraction)
+                        .text(text)
+                        .fill(egui_colors::ACCENT_GOLD.gamma_multiply(0.55))
+                        .corner_radius(0)
+                        .desired_height(18.0)
+                        .desired_width(ui.available_width()),
+                );
+            });
             ui.label(
                 egui::RichText::new(tr(
                     "The download is checked against the release's SHA-256 checksums before \
@@ -476,6 +504,7 @@ fn render_dialog_body(ui: &mut egui::Ui, phase: &Phase, page: &str, actions: &mu
                 primary(ui, &tr("RESTART TO UPDATE"), MenuAction::Finish, actions);
                 button(ui, &tr("LATER"), MenuAction::Close, actions);
             });
+            close_in_body = true;
         }
         Phase::InstallerReady { .. } => {
             ui.label(tr(
@@ -485,6 +514,7 @@ fn render_dialog_body(ui: &mut egui::Ui, phase: &Phase, page: &str, actions: &mu
                 primary(ui, &tr("INSTALL NOW"), MenuAction::Finish, actions);
                 button(ui, &tr("LATER"), MenuAction::Close, actions);
             });
+            close_in_body = true;
         }
         Phase::Failed { message, .. } => {
             error_label(ui, message);
@@ -508,9 +538,13 @@ fn render_dialog_body(ui: &mut egui::Ui, phase: &Phase, page: &str, actions: &mu
             .color(egui_colors::TEXT_MUTED),
     );
     ui.horizontal(|ui| {
-        button(ui, &tr("OPEN RELEASE PAGE"), MenuAction::OpenPage, actions);
+        if !page_in_body {
+            button(ui, &tr("OPEN RELEASE PAGE"), MenuAction::OpenPage, actions);
+        }
         button(ui, &tr("COPY LINK"), MenuAction::CopyPage, actions);
-        button(ui, &tr("CLOSE"), MenuAction::Close, actions);
+        if !close_in_body {
+            button(ui, &tr("CLOSE"), MenuAction::Close, actions);
+        }
     });
 }
 
@@ -562,5 +596,51 @@ mod tests {
         );
         let bundle = Install::InPlace(Target::Bundle(PathBuf::new()));
         assert!(install_text(&bundle).contains("signature"));
+    }
+
+    #[test]
+    fn update_prompts_never_show_outside_the_main_menu() {
+        let available = Phase::Available {
+            version: v(),
+            install: Install::InPlace(Target::Portable(PathBuf::from("etgold"))),
+        };
+        let screens = [
+            UiScreen::FirstLaunchWizard,
+            UiScreen::MainMenu,
+            UiScreen::ServerBrowser,
+            UiScreen::Connecting,
+            UiScreen::Downloading,
+            UiScreen::InGame,
+        ];
+        for screen in screens {
+            let main = screen == UiScreen::MainMenu;
+            for dialog_open in [false, true] {
+                assert_eq!(
+                    update_prompt_visible(screen, &available, dialog_open, false),
+                    main,
+                    "{screen:?} dialog_open={dialog_open}"
+                );
+            }
+        }
+        // On the main menu: a dismissed button stays hidden until the dialog is reopened, and
+        // nothing shows without an update on offer.
+        assert!(!update_prompt_visible(
+            UiScreen::MainMenu,
+            &available,
+            false,
+            true
+        ));
+        assert!(update_prompt_visible(
+            UiScreen::MainMenu,
+            &available,
+            true,
+            true
+        ));
+        assert!(!update_prompt_visible(
+            UiScreen::MainMenu,
+            &Phase::UpToDate(Some(v())),
+            false,
+            false
+        ));
     }
 }
