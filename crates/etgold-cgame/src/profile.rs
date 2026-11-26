@@ -132,6 +132,12 @@ pub fn normalize_player_state(ps: &mut PlayerState, game: GameProfile) {
             *slot = value;
         }
     }
+
+    // Vanilla W:ET 2.60b / `etmain` places `HINT_BAD_USER` at `48`, whereas ET:Legacy inserted
+    // `HINT_RESTRICTED` at `48` and shifted `HINT_BAD_USER` to `49` (#414).
+    if ps.server_cursor_hint == 48 {
+        ps.server_cursor_hint = 49;
+    }
 }
 
 /// Converts an entity state from `game`'s numbering to the internal (ET:Legacy) one: the
@@ -319,5 +325,32 @@ mod tests {
         };
         normalize_entity_state(&mut model, GameProfile::Etmain);
         assert_eq!(model.weapon, 33);
+    }
+
+    #[test]
+    fn etmain_remaps_hint_bad_user_without_touching_legacy_hint_restricted() {
+        // #414: vanilla `HINT_BAD_USER` (48) maps to internal `HINT_BAD_USER` (49).
+        let mut etmain_ps = PlayerState {
+            server_cursor_hint: 48,
+            ..PlayerState::default()
+        };
+        normalize_player_state(&mut etmain_ps, GameProfile::Etmain);
+        assert_eq!(etmain_ps.server_cursor_hint, 49);
+
+        // Other vanilla cursor hints stay intact.
+        let mut satchel_ps = PlayerState {
+            server_cursor_hint: 46,
+            ..PlayerState::default()
+        };
+        normalize_player_state(&mut satchel_ps, GameProfile::Etmain);
+        assert_eq!(satchel_ps.server_cursor_hint, 46);
+
+        // ET:Legacy `HINT_RESTRICTED` (48) stays 48.
+        let mut legacy_ps = PlayerState {
+            server_cursor_hint: 48,
+            ..PlayerState::default()
+        };
+        normalize_player_state(&mut legacy_ps, GameProfile::Legacy);
+        assert_eq!(legacy_ps.server_cursor_hint, 48);
     }
 }

@@ -17,8 +17,9 @@ use std::collections::{BTreeMap, HashMap};
 
 use etgold_net::{EntityState, MAX_GENTITIES, MAX_PS_EVENTS, PlayerState, ProtocolProfile};
 use etgold_physics::{
-    CONTENTS_WATER, ClipMap, GameProfile, MASK_SHOT, MASK_WATER, SURF_GLASS, SURF_METAL,
-    SURF_NOIMPACT, SURF_NOMARKS, SURF_ROOF, SURF_SKY, SURF_WOOD,
+    CONTENTS_WATER, ClipMap, GameProfile, MASK_SHOT, MASK_WATER, SURF_CARPET, SURF_GLASS,
+    SURF_GRASS, SURF_GRAVEL, SURF_METAL, SURF_NOIMPACT, SURF_NOMARKS, SURF_NOSTEPS, SURF_ROOF,
+    SURF_SKY, SURF_SNOW, SURF_SPLASH, SURF_WOOD, weapon_entry,
 };
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
@@ -31,9 +32,10 @@ use crate::engine_api::{
     ScriptSpeakerAction, VfxKind,
 };
 use crate::interp::InterpolatedEntity;
+use crate::items::item_by_index_for;
 use crate::objectives::{ObjectiveMarker, PlayerInfo};
 use crate::view::ViewHeightEvent;
-use crate::weapons::{WeaponAssetTable, WeaponId};
+use crate::weapons::{SoundSurface, WeaponAssetTable, WeaponId};
 
 /// Bitmask separating the toggle sequence bits (`0x300`) from the raw `entity_event_t` ID.
 pub const EV_EVENT_BITS: i32 = 0x0000_0300;
@@ -521,6 +523,8 @@ pub struct EventContext<'a> {
     pub view_weapon: i32,
     /// ET:Legacy sound indices (`G_SoundIndex`) carry the `GAMESOUND_MAX` cached sounds first.
     pub legacy_game_sounds: bool,
+    /// Active server game dialect (`BG_ITEMLIST` vs `BG_ITEMLIST_ETMAIN` for pickup sounds).
+    pub game_profile: GameProfile,
     /// `weapons/*.weap` sound overrides (`cg_weapons[]`).
     pub weapon_assets: &'a WeaponAssetTable,
     /// Command map objectives (`CS_OID_TRIGGERS` names) by index.
@@ -553,6 +557,7 @@ impl Default for EventContext<'_> {
             view_angles: Vec3::ZERO,
             view_weapon: 0,
             legacy_game_sounds: false,
+            game_profile: GameProfile::Legacy,
             weapon_assets: &EMPTY_WEAPON_ASSETS,
             objectives: &EMPTY_OBJECTIVES,
             cs_strings: &EMPTY_STRINGS,
@@ -706,45 +711,122 @@ fn play_local_script(out: &mut CGameOutput, script: &str, buffered: bool) {
     }
 }
 
-/// `soundSurface_t` of the stock bullet `impactSound` tables (`CG_GetSoundSurfaceIndex`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ImpactSurface {
-    Default,
-    Wood,
-    Metal,
-    Roof,
-    Glass,
-    Water,
+/// `BG_SurfaceForFootstep` (`bg_misc.c`): maps a `footstep_t` index (`eventParm` on
+/// `EV_GRENADE_BOUNCE`) to its `SURF_*` surface flag bit.
+#[must_use]
+pub const fn bg_surface_for_footstep(footstep: i32) -> u32 {
+    match footstep {
+        1 => SURF_METAL,
+        2 => SURF_WOOD,
+        3 => SURF_GRASS,
+        4 => SURF_GRAVEL,
+        5 => SURF_SPLASH,
+        6 => SURF_ROOF,
+        7 => SURF_SNOW,
+        8 => SURF_CARPET,
+        9 => SURF_NOSTEPS,
+        _ => 0,
+    }
 }
 
-impl ImpactSurface {
-    fn from_surface_flags(flags: u32) -> Self {
-        // `soundSurfaceTable` order: wood, metal, roof, gravel, glass, snow, ...
-        if flags & SURF_WOOD != 0 {
-            Self::Wood
-        } else if flags & SURF_METAL != 0 {
-            Self::Metal
-        } else if flags & SURF_ROOF != 0 {
-            Self::Roof
-        } else if flags & SURF_GLASS != 0 {
-            Self::Glass
-        } else {
-            Self::Default
-        }
+/// `CG_GetSoundSurfaceIndex` (`cg_weapons.c` / `soundSurfaceTable`): maps `SURF_*` flags to the
+/// corresponding `.weap` [`SoundSurface`] slot.
+#[must_use]
+pub const fn sound_surface_from_flags(flags: u32) -> SoundSurface {
+    if flags & SURF_METAL != 0 {
+        SoundSurface::Metal
+    } else if flags & SURF_WOOD != 0 {
+        SoundSurface::Wood
+    } else if flags & SURF_GRASS != 0 {
+        SoundSurface::Grass
+    } else if flags & SURF_GRAVEL != 0 {
+        SoundSurface::Gravel
+    } else if flags & SURF_GLASS != 0 {
+        SoundSurface::Glass
+    } else if flags & SURF_SNOW != 0 {
+        SoundSurface::Snow
+    } else if flags & SURF_ROOF != 0 {
+        SoundSurface::Roof
+    } else if flags & SURF_CARPET != 0 {
+        SoundSurface::Carpet
+    } else {
+        SoundSurface::Default
     }
+}
 
-    /// Bullet `impactSound` (`weapons/mp40.weap`: 5 clips each; roof uses metal, flesh and the
-    /// surfaces without a table fall back to stone).
-    fn bullet_sound(self, variant: u32) -> String {
-        let name = match self {
-            Self::Default => "stone",
-            Self::Wood => "wood",
-            Self::Metal | Self::Roof => "metal",
-            Self::Glass => "glass",
-            Self::Water => "water",
-        };
-        format!("sound/weapons/impact/{name}{}.wav", variant % 5 + 1)
+/// Stock bullet `impactSound` fallback (`weapons/mp40.weap`: 5 clips each; roof uses metal, flesh
+/// and surfaces without a stock table fall back to stone).
+fn stock_bullet_impact_sound(surface: SoundSurface, variant: u32) -> String {
+    let name = match surface {
+        SoundSurface::Wood => "wood",
+        SoundSurface::Metal | SoundSurface::Roof => "metal",
+        SoundSurface::Glass => "glass",
+        SoundSurface::Water => "water",
+        SoundSurface::Default
+        | SoundSurface::Far
+        | SoundSurface::Grass
+        | SoundSurface::Gravel
+        | SoundSurface::Snow
+        | SoundSurface::Carpet
+        | SoundSurface::Flesh => "stone",
+    };
+    format!("sound/weapons/impact/{name}{}.wav", variant % 5 + 1)
+}
+
+/// Resolve bullet impact sound and volume from `.weap` `impactSound` / `impactSoundVolume`,
+/// falling back to [`stock_bullet_impact_sound`] and volume `64`.
+fn resolve_bullet_impact_sound(
+    assets: &WeaponAssetTable,
+    weapon: WeaponId,
+    surface: SoundSurface,
+    variant: u32,
+) -> (String, f32) {
+    let sound = assets
+        .impact_sound(weapon, surface, variant as usize, true)
+        .map(str::to_owned)
+        .unwrap_or_else(|| stock_bullet_impact_sound(surface, variant));
+    let volume = vcontrol_volume(assets.impact_sound_volume(weapon).unwrap_or(64));
+    (sound, volume)
+}
+
+/// Resolve explosion close/far sounds, distant stick range, and volume from `.weap` `impactSound`
+/// / `impactSoundRange` / `impactSoundVolume`, falling back to [`explosion_sounds`].
+fn resolve_explosion_sounds(
+    assets: &WeaponAssetTable,
+    weapon: WeaponId,
+    surface: SoundSurface,
+    underwater: bool,
+    variant: u32,
+) -> Option<(String, Option<String>, f32, f32)> {
+    let stock = explosion_sounds(weapon, variant);
+    let volume = assets
+        .impact_sound_volume(weapon)
+        .map_or(1.0, vcontrol_volume);
+    if assets.has_impact_sound_override(weapon) {
+        let close = assets
+            .impact_sound(weapon, surface, variant as usize, true)
+            .map(str::to_owned)?;
+        let far = assets
+            .impact_sound(weapon, SoundSurface::Far, variant as usize, false)
+            .map(str::to_owned);
+        let range = assets
+            .impact_sound_range(weapon)
+            .map(|r| r as f32)
+            .or_else(|| stock.as_ref().map(|(_, _, r)| *r))
+            .unwrap_or(400.0);
+        return Some((close, far, range, volume));
     }
+    let (stock_default, stock_far, stock_range) = stock?;
+    let close = if underwater {
+        "sound/weapons/grenade/gren_expl_water.wav".to_owned()
+    } else {
+        stock_default
+    };
+    let range = assets
+        .impact_sound_range(weapon)
+        .map(|r| r as f32)
+        .unwrap_or(stock_range);
+    Some((close, Some(stock_far.to_owned()), range, volume))
 }
 
 /// `impactSound` `default` / `far` / `water` clips of an explosive weapon (`weapons/*.weap`),
@@ -831,9 +913,9 @@ fn explosion_vfx_scale(event: EntityEvent, weapon: i32) -> f32 {
     }
 }
 
-/// `missileBouncingSound` of a thrown / launched weapon for the `footstep_t` surface
+/// Stock fallback `missileBouncingSound` of a thrown / launched weapon for a [`SoundSurface`]
 /// (`weapons/grenade.weap`: hard / wood / metal / soft, 2 clips each).
-fn grenade_bounce_sound(weapon: WeaponId, surface: i32, variant: u32) -> Option<String> {
+fn grenade_bounce_sound(weapon: WeaponId, surface: SoundSurface, variant: u32) -> Option<String> {
     let single = match weapon {
         WeaponId::Landmine => Some("sound/weapons/landmine/mine_bounce.wav"),
         WeaponId::Satchel => Some("sound/weapons/satchel/satchel_bounce.wav"),
@@ -855,12 +937,16 @@ fn grenade_bounce_sound(weapon: WeaponId, surface: i32, variant: u32) -> Option<
     ) {
         return None;
     }
-    // `BG_SurfaceForFootstep`: metal / wood / grass / gravel / splash / roof / snow / carpet.
     let kind = match surface {
-        1 | 6 => "metal",
-        2 => "wood",
-        3 | 7 | 8 => "soft",
-        _ => "hard",
+        SoundSurface::Metal | SoundSurface::Roof => "metal",
+        SoundSurface::Wood => "wood",
+        SoundSurface::Grass | SoundSurface::Snow | SoundSurface::Carpet => "soft",
+        SoundSurface::Default
+        | SoundSurface::Far
+        | SoundSurface::Gravel
+        | SoundSurface::Glass
+        | SoundSurface::Water
+        | SoundSurface::Flesh => "hard",
     };
     Some(format!(
         "sound/weapons/grenade/bounce_{kind}{}.wav",
@@ -910,16 +996,16 @@ fn muzzle_point(ctx: &EventContext<'_>, shooter: i32) -> Option<Vec3> {
 
 /// `CG_Bullet` impact surface: trace from the shooter's muzzle (`CG_CalcMuzzlePoint`, eye
 /// height by stance) through `end`; a water surface crossed first makes a water impact.
-fn bullet_impact_surface(ctx: &EventContext<'_>, shooter: i32, end: Vec3) -> Option<ImpactSurface> {
+fn bullet_impact_surface(ctx: &EventContext<'_>, shooter: i32, end: Vec3) -> Option<SoundSurface> {
     let Some(clipmap) = ctx.clipmap else {
-        return Some(ImpactSurface::Default);
+        return Some(SoundSurface::Default);
     };
     let Some(start) = muzzle_point(ctx, shooter) else {
-        return Some(ImpactSurface::Default);
+        return Some(SoundSurface::Default);
     };
     let dir = (end - start).normalize_or_zero();
     if dir == Vec3::ZERO {
-        return Some(ImpactSurface::Default);
+        return Some(SoundSurface::Default);
     }
     let end = end + dir * 4.0;
     let solid = clipmap.box_trace(start, end, Vec3::ZERO, Vec3::ZERO, 0, MASK_SHOT);
@@ -932,11 +1018,11 @@ fn bullet_impact_surface(ctx: &EventContext<'_>, shooter: i32, end: Vec3) -> Opt
         MASK_WATER | MASK_SHOT,
     );
     if water.fraction < solid.fraction {
-        return Some(ImpactSurface::Water);
+        return Some(SoundSurface::Water);
     }
     // `CG_MissileHitWall`: nothing at all on sky.
     (solid.surface_flags & SURF_SKY == 0)
-        .then(|| ImpactSurface::from_surface_flags(solid.surface_flags))
+        .then(|| sound_surface_from_flags(solid.surface_flags))
 }
 
 type TempEventKey = (i32, i32, i32, i32);
@@ -1637,28 +1723,35 @@ impl EventDispatcher {
                 });
             }
             EntityEvent::ItemPickup | EntityEvent::ItemPickupQuiet => {
-                if event == EntityEvent::ItemPickup {
+                if event == EntityEvent::ItemPickup
+                    && let Some(item) = item_by_index_for(parm, ctx.game_profile.is_legacy())
+                    && !item.pickup_sound.is_empty()
+                {
                     start_sound(
                         out,
                         ent.number,
                         CHAN_AUTO,
                         0,
-                        "sound/misc/am_pkup.wav",
+                        item.pickup_sound,
                         origin,
                         1.0,
                     );
                 }
             }
             EntityEvent::GlobalItemPickup => {
-                start_sound(
-                    out,
-                    ent.number,
-                    CHAN_AUTO,
-                    0,
-                    "sound/misc/am_pkup.wav",
-                    origin,
-                    1.0,
-                );
+                if let Some(item) = item_by_index_for(parm, ctx.game_profile.is_legacy())
+                    && !item.pickup_sound.is_empty()
+                {
+                    start_sound(
+                        out,
+                        ent.number,
+                        CHAN_AUTO,
+                        0,
+                        item.pickup_sound,
+                        origin,
+                        1.0,
+                    );
+                }
             }
             // Vanilla `EV_EMPTYCLIP` (out of ammo with a reload pending) clicks like `EV_NOAMMO`.
             // `cg_weapons[weapon].noAmmoSound` on `CHAN_AUTO` (ET:Legacy plays it on
@@ -1719,40 +1812,39 @@ impl EventDispatcher {
                     WeaponId::from_i32(ent.weapon).unwrap_or(WeaponId::Mp40)
                 };
                 let def = weapon.def();
-                // `CG_FireWeapon`: a random `flashSound` (or `lastShotSound`) on `CHAN_WEAPON`,
-                // and its `flashEchoSound` "on a stick" 64 units from the viewer for shots
-                // 512..4096 away; mounted guns use `hWeaponSnd` / `hWeaponEchoSnd`. Nothing
-                // while zoomed in with binoculars.
-                if ent.e_flags & EF_ZOOMING == 0 {
-                    let (fire, echo) = if mounted {
-                        (
-                            Some("sound/weapons/mg42/mg42_fire.wav".to_owned()),
-                            Some("sound/weapons/mg42/mg42_far.wav".to_owned()),
-                        )
-                    } else {
-                        let rand = self.rand();
-                        weapon_fire_sounds(
-                            ctx.weapon_assets,
-                            weapon,
-                            event == EntityEvent::FireWeaponLastShot,
-                            rand,
-                        )
-                    };
-                    if let Some(fire) = fire {
-                        out.audio.push(CGameAudioEvent::Spatial {
-                            sound_path: fire,
-                            origin,
-                            entity_num: Some(ent.number),
-                            volume: 1.0,
-                            max_distance: SOUND_RANGE_DEFAULT,
-                        });
-                        if let Some(echo) = echo {
-                            let to_gun = origin - ctx.view_origin;
-                            let dist = to_gun.length();
-                            if dist > 512.0 && dist < 4096.0 {
-                                let stick = ctx.view_origin + to_gun / dist * 64.0;
-                                start_fixed_sound(out, &echo, stick, 1.0);
-                            }
+                // `CG_FireWeapon` / `CG_AddWeapon`: nothing (no fire audio, muzzle flash, brass
+                // ejection, or dynamic light) while zoomed in with binoculars (`EF_ZOOMING`, #411).
+                if ent.e_flags & EF_ZOOMING != 0 {
+                    return;
+                }
+                let (fire, echo) = if mounted {
+                    (
+                        Some("sound/weapons/mg42/mg42_fire.wav".to_owned()),
+                        Some("sound/weapons/mg42/mg42_far.wav".to_owned()),
+                    )
+                } else {
+                    let rand = self.rand();
+                    weapon_fire_sounds(
+                        ctx.weapon_assets,
+                        weapon,
+                        event == EntityEvent::FireWeaponLastShot,
+                        rand,
+                    )
+                };
+                if let Some(fire) = fire {
+                    out.audio.push(CGameAudioEvent::Spatial {
+                        sound_path: fire,
+                        origin,
+                        entity_num: Some(ent.number),
+                        volume: 1.0,
+                        max_distance: SOUND_RANGE_DEFAULT,
+                    });
+                    if let Some(echo) = echo {
+                        let to_gun = origin - ctx.view_origin;
+                        let dist = to_gun.length();
+                        if dist > 512.0 && dist < 4096.0 {
+                            let stick = ctx.view_origin + to_gun / dist * 64.0;
+                            start_fixed_sound(out, &echo, stick, 1.0);
                         }
                     }
                 }
@@ -1843,32 +1935,50 @@ impl EventDispatcher {
                 // resolved client-side by re-tracing the BSP).
                 let normal = muzzle.map_or(Vec3::Z, |m| -(impact - m).normalize_or(Vec3::NEG_Z));
                 emit_bullet_impact(out, impact, normal, flesh, 0);
-                // `CG_MissileHitWall`'s bullet `impactSound` for the surface hit
-                // (`impactSoundVolume 64`); flesh hits use the stone clips (`mp40.weap`).
+                // `CG_MissileHitWall`'s bullet `impactSound` for the surface hit (`.weap`
+                // override first, falling back to stock clips and `impactSoundVolume 64`).
+                let weapon = WeaponId::from_i32(ent.weapon).unwrap_or(WeaponId::None);
                 let surface = if flesh {
-                    Some(ImpactSurface::Default)
+                    Some(SoundSurface::Flesh)
                 } else {
                     bullet_impact_surface(ctx, shooter, impact)
                 };
                 if let Some(surface) = surface {
-                    let sound = surface.bullet_sound(self.rand());
-                    start_fixed_sound(out, &sound, impact, vcontrol_volume(64));
+                    let (sound, volume) = resolve_bullet_impact_sound(
+                        ctx.weapon_assets,
+                        weapon,
+                        surface,
+                        self.rand(),
+                    );
+                    start_fixed_sound(out, &sound, impact, volume);
                 }
             }
             // Vanilla's bullet impacts (`Bullet_Fire_Extended`): the temp entity sits at the
             // impact point, `eventParm` is the reflected direction (wall) or the victim (flesh).
             EntityEvent::BulletHitWall => {
                 emit_bullet_impact(out, origin, decode_byte_dir(parm), false, 0);
+                let weapon = WeaponId::from_i32(ent.weapon).unwrap_or(WeaponId::None);
                 let surface = bullet_impact_surface(ctx, ent.other_entity_num, origin);
                 if let Some(surface) = surface {
-                    let sound = surface.bullet_sound(self.rand());
-                    start_fixed_sound(out, &sound, origin, vcontrol_volume(64));
+                    let (sound, volume) = resolve_bullet_impact_sound(
+                        ctx.weapon_assets,
+                        weapon,
+                        surface,
+                        self.rand(),
+                    );
+                    start_fixed_sound(out, &sound, origin, volume);
                 }
             }
             EntityEvent::BulletHitFlesh => {
                 emit_bullet_impact(out, origin, Vec3::Z, true, 0);
-                let sound = ImpactSurface::Default.bullet_sound(self.rand());
-                start_fixed_sound(out, &sound, origin, vcontrol_volume(64));
+                let weapon = WeaponId::from_i32(ent.weapon).unwrap_or(WeaponId::None);
+                let (sound, volume) = resolve_bullet_impact_sound(
+                    ctx.weapon_assets,
+                    weapon,
+                    SoundSurface::Flesh,
+                    self.rand(),
+                );
+                start_fixed_sound(out, &sound, origin, volume);
             }
             EntityEvent::Railtrail => {
                 out.vfx.push(CGameVfxEvent {
@@ -1920,55 +2030,54 @@ impl EventDispatcher {
                 let variant = self.rand();
                 if event == EntityEvent::MissileMissSmall {
                     start_fixed_sound(out, "sound/weapons/rocket/rocket_expl.wav", origin, 1.0);
-                } else if let Some((sound, far, range)) = explosion_sounds(weapon, variant) {
+                } else {
                     let underwater = event != EntityEvent::MissileHit
                         && ctx
                             .clipmap
                             .is_some_and(|c| c.point_contents(origin, 0) & CONTENTS_WATER != 0);
-                    let sound = if underwater {
-                        "sound/weapons/grenade/gren_expl_water.wav"
+                    let surface = if underwater {
+                        SoundSurface::Water
+                    } else if event == EntityEvent::MissileHit {
+                        SoundSurface::Flesh
                     } else {
-                        sound.as_str()
+                        SoundSurface::Default
                     };
-                    start_fixed_sound(out, sound, origin, 1.0);
-                    let to_blast = origin - ctx.view_origin;
-                    let dist = to_blast.length();
-                    if dist > 1200.0 && dist < 8000.0 {
-                        let stick = ctx.view_origin + to_blast / dist * range;
-                        start_fixed_sound(out, far, stick, 1.0);
+                    if let Some((sound, far, range, volume)) = resolve_explosion_sounds(
+                        ctx.weapon_assets,
+                        weapon,
+                        surface,
+                        underwater,
+                        variant,
+                    ) {
+                        start_fixed_sound(out, &sound, origin, volume);
+                        if let Some(far) = far {
+                            let to_blast = origin - ctx.view_origin;
+                            let dist = to_blast.length();
+                            if dist > 1200.0 && dist < 8000.0 {
+                                let stick = ctx.view_origin + to_blast / dist * range;
+                                start_fixed_sound(out, &far, stick, 1.0);
+                            }
+                        }
                     }
                 }
             }
             EntityEvent::MortarImpact | EntityEvent::MortarMiss => {
-                let normal = decode_byte_dir(parm);
-                out.vfx.push(CGameVfxEvent {
-                    kind: VfxKind::MortarBlast,
-                    origin,
-                    direction_or_end: normal,
-                    scale: 2.2,
-                    color: [1.0, 0.6, 0.2, 1.0],
-                    duration_ms: 900,
-                });
-                out.decals.push(CGameDecalEvent {
-                    kind: DecalKind::BlastScorch,
-                    origin,
-                    normal,
-                    radius: 64.0,
-                });
-                out.lights.push(CGameLightEvent {
-                    origin,
-                    color: [1.0, 0.5, 0.15],
-                    radius: 480.0,
-                    duration_ms: 380,
-                });
-                // `CG_MortarImpact` / `CG_MortarMiss` only mark the shot for the firing soldier:
-                // the shell's blast and sound come from its `EV_MISSILE_MISS`.
+                // `CG_MortarImpact` / `CG_MortarMiss` only record HUD impact markers for the
+                // mortar operator; the actual shell blast, scorch decal, dynamic light, and sound
+                // come from `EV_MISSILE_MISS` (#406).
             }
             EntityEvent::GrenadeBounce => {
-                // `missileBouncingSound` for the `footstep_t` surface in `eventParm`.
+                // `CG_GetSoundSurfaceIndex(BG_SurfaceForFootstep(es->eventParm))` against `.weap`
+                // `missileBouncingSound` (with stock fallback when no `.weap` table is loaded).
                 let weapon = WeaponId::from_i32(ent.weapon).unwrap_or(WeaponId::None);
+                let surface = sound_surface_from_flags(bg_surface_for_footstep(parm));
                 let variant = self.rand();
-                if let Some(sound) = grenade_bounce_sound(weapon, parm, variant) {
+                let sound = ctx
+                    .weapon_assets
+                    .missile_bouncing_sound(weapon, surface, variant as usize)
+                    .map(str::to_owned)
+                    .or_else(|| grenade_bounce_sound(weapon, surface, variant));
+                if let Some(sound) = sound {
                     start_sound(out, ent.number, CHAN_AUTO, 0, &sound, origin, 1.0);
                 }
             }
@@ -2133,9 +2242,9 @@ impl EventDispatcher {
                 });
             }
             EntityEvent::ChangeWeapon | EntityEvent::ChangeWeapon2 => {
-                // `selectSound` on `CHAN_AUTO`; `EV_CHANGE_WEAPON_2` adds the alternate
-                // weapon's `switchSound` on `CHAN_WEAPON`.
-                let weapon = WeaponId::from_i32(ent.weapon).unwrap_or(WeaponId::None);
+                // `selectSound` on `CHAN_AUTO`; `EV_CHANGE_WEAPON_2` plays the alternate weapon's
+                // `switchSound` (`cg_weapons[GetWeaponTableData(es->weapon)->weapAlts].switchSound`)
+                // on `CHAN_WEAPON` (#409).
                 start_sound(
                     out,
                     ent.number,
@@ -2145,13 +2254,18 @@ impl EventDispatcher {
                     origin,
                     1.0,
                 );
-                if event == EntityEvent::ChangeWeapon2 {
+                if event == EntityEvent::ChangeWeapon2
+                    && let Some(alt) = WeaponId::from_i32(weapon_entry(ent.weapon).weap_alts)
+                        .filter(|&w| w != WeaponId::None)
+                {
                     let switch = ctx
                         .weapon_assets
-                        .get_override(weapon)
+                        .get_override(alt)
                         .and_then(|ov| ov.switch_sound.as_deref())
-                        .unwrap_or_else(|| weapon_switch_sound_path(weapon));
-                    if switch != "sound/weapons/misc/change.wav" {
+                        .or_else(|| weapon_switch_sound_path(alt));
+                    if let Some(switch) = switch
+                        && !switch.is_empty()
+                    {
                         start_sound(out, ent.number, CHAN_WEAPON, 0, switch, origin, 1.0);
                     }
                 }
@@ -2727,16 +2841,23 @@ fn overheat_sound_path(weapon: WeaponId) -> &'static str {
     }
 }
 
-fn weapon_switch_sound_path(weapon: WeaponId) -> &'static str {
+fn weapon_switch_sound_path(weapon: WeaponId) -> Option<&'static str> {
     match weapon {
         WeaponId::SilencedLuger
         | WeaponId::SilencedColt
         | WeaponId::AkimboSilencedLuger
-        | WeaponId::AkimboSilencedColt => "sound/weapons/misc/silence_on.wav",
-        WeaponId::MortarSet | WeaponId::Mortar2Set => "sound/weapons/mortar/mortar_on.wav",
-        WeaponId::Gpg40 => "sound/weapons/k43/k43_grenade_on.wav",
-        WeaponId::M7 => "sound/weapons/garand/m1_grenade_on.wav",
-        _ => "sound/weapons/misc/change.wav",
+        | WeaponId::AkimboSilencedColt => Some("sound/weapons/misc/silence_on.wav"),
+        WeaponId::Luger
+        | WeaponId::Colt
+        | WeaponId::AkimboLuger
+        | WeaponId::AkimboColt => Some("sound/weapons/misc/silence_off.wav"),
+        WeaponId::MortarSet | WeaponId::Mortar2Set => Some("sound/weapons/mortar/mortar_on.wav"),
+        WeaponId::Mortar | WeaponId::Mortar2 => Some("sound/weapons/mortar/mortar_off.wav"),
+        WeaponId::Gpg40 => Some("sound/weapons/k43/k43_grenade_on.wav"),
+        WeaponId::Kar98 => Some("sound/weapons/k43/k43_grenade_off.wav"),
+        WeaponId::M7 => Some("sound/weapons/garand/m1_grenade_on.wav"),
+        WeaponId::Carbine => Some("sound/weapons/garand/m1_grenade_off.wav"),
+        _ => None,
     }
 }
 
@@ -3442,12 +3563,13 @@ mod tests {
         let mut out = CGameOutput::new();
         dispatcher.dispatch_entity_events(&ent, Vec3::new(10.0, 20.0, 30.0), &ctx, &mut out);
 
-        // Fire + global sound; `EV_MORTAR_IMPACT` only marks the shot (no sound).
+        // Fire + global sound; `EV_MORTAR_IMPACT` only marks the shot (no sound, blast VFX,
+        // scorch decal, or light — actual blast comes from `EV_MISSILE_MISS`, #406).
         assert_eq!(out.audio.len(), 2, "{:?}", out.audio);
         assert!(out.vfx.iter().any(|v| v.kind == VfxKind::MuzzleFlash));
-        assert!(out.vfx.iter().any(|v| v.kind == VfxKind::MortarBlast));
-        assert!(out.decals.iter().any(|d| d.kind == DecalKind::BlastScorch));
-        assert!(out.lights.len() >= 2);
+        assert!(!out.vfx.iter().any(|v| v.kind == VfxKind::MortarBlast));
+        assert!(!out.decals.iter().any(|d| d.kind == DecalKind::BlastScorch));
+        assert_eq!(out.lights.len(), 1);
         assert_eq!(out.kill_feed.len(), 1);
         assert_eq!(out.kill_feed[0].attacker_name.as_deref(), Some("Hans"));
         assert_eq!(out.kill_feed[0].victim_name, "Ryan");
@@ -4631,11 +4753,11 @@ mod tests {
                 if sound_path.starts_with("sound/weapons/impact/stone") && *o == origin
         ));
         assert_eq!(
-            ImpactSurface::from_surface_flags(SURF_ROOF).bullet_sound(0),
+            stock_bullet_impact_sound(sound_surface_from_flags(SURF_ROOF), 0),
             "sound/weapons/impact/metal1.wav"
         );
         assert_eq!(
-            ImpactSurface::from_surface_flags(SURF_WOOD).bullet_sound(4),
+            stock_bullet_impact_sound(sound_surface_from_flags(SURF_WOOD), 4),
             "sound/weapons/impact/wood5.wav"
         );
     }
@@ -4656,5 +4778,265 @@ mod tests {
         assert_eq!(scale(EntityEvent::MissileMiss, WeaponId::Dynamite), 1.75);
         assert_eq!(scale(EntityEvent::MissileMiss, WeaponId::Mortar), 2.0);
         assert_eq!(scale(EntityEvent::MissileMissLarge, WeaponId::None), 2.25);
+    }
+
+    #[test]
+    fn grenade_bounce_and_impacts_use_weap_surface_tables() {
+        // #398: `BG_SurfaceForFootstep` -> `CG_GetSoundSurfaceIndex` against `.weap` tables.
+        assert_eq!(bg_surface_for_footstep(1), SURF_METAL);
+        assert_eq!(bg_surface_for_footstep(2), SURF_WOOD);
+        assert_eq!(bg_surface_for_footstep(3), SURF_GRASS);
+        assert_eq!(bg_surface_for_footstep(4), SURF_GRAVEL);
+        assert_eq!(bg_surface_for_footstep(5), SURF_SPLASH);
+        assert_eq!(bg_surface_for_footstep(6), SURF_ROOF);
+        assert_eq!(bg_surface_for_footstep(7), SURF_SNOW);
+        assert_eq!(bg_surface_for_footstep(8), SURF_CARPET);
+        assert_eq!(bg_surface_for_footstep(9), SURF_NOSTEPS);
+        assert_eq!(
+            sound_surface_from_flags(bg_surface_for_footstep(4)),
+            SoundSurface::Gravel
+        );
+
+        let mut assets = WeaponAssetTable::new();
+        assets
+            .load_weap_text(
+                WeaponId::Landmine,
+                r#"weaponDef {
+                    client {
+                        missileBouncingSound {
+                            default "sound/custom/mine_default.wav"
+                            gravel  "sound/custom/mine_gravel.wav"
+                        }
+                        impactSoundRange  650
+                        impactSoundVolume 96
+                        impactSound {
+                            default "sound/custom/mine_boom.wav"
+                            far     "sound/custom/mine_far.wav"
+                        }
+                    }
+                }"#,
+            )
+            .unwrap();
+        assets
+            .load_weap_text(
+                WeaponId::Mp40,
+                r#"weaponDef {
+                    client {
+                        impactSoundVolume 100
+                        impactSound {
+                            default "sound/custom/mp40_stone.wav"
+                            flesh   "sound/custom/mp40_flesh.wav"
+                        }
+                    }
+                }"#,
+            )
+            .unwrap();
+
+        let ctx = EventContext {
+            weapon_assets: &assets,
+            ..EventContext::default()
+        };
+        let mut dispatcher = EventDispatcher::new();
+
+        // Landmine bouncing on `FOOTSTEP_GRAVEL` (4) uses `.weap` gravel override instead of
+        // ignoring surface flags.
+        let mut mine_bounce = temp_event(200, EntityEvent::GrenadeBounce, 4);
+        mine_bounce.weapon = WeaponId::Landmine.as_i32();
+        let out = fire(&mut dispatcher, &ctx, &mine_bounce);
+        assert_eq!(sounds_of(&out), ["sound/custom/mine_gravel.wav"]);
+
+        // Landmine bouncing on `FOOTSTEP_WOOD` (2) falls back to its `.weap` `default`.
+        let mut mine_wood = temp_event(201, EntityEvent::GrenadeBounce, 2);
+        mine_wood.weapon = WeaponId::Landmine.as_i32();
+        let out = fire(&mut dispatcher, &ctx, &mine_wood);
+        assert_eq!(sounds_of(&out), ["sound/custom/mine_default.wav"]);
+
+        // Distant landmine explosion honors `.weap` `impactSound`, `far`, `impactSoundRange`, and
+        // `impactSoundVolume`.
+        let mut blast = temp_event(202, EntityEvent::MissileMiss, 0);
+        blast.weapon = WeaponId::Landmine.as_i32();
+        blast.origin = Vec3::new(3000.0, 0.0, 0.0);
+        let out = fire(&mut dispatcher, &ctx, &blast);
+        assert_eq!(
+            sounds_of(&out),
+            ["sound/custom/mine_boom.wav", "sound/custom/mine_far.wav"]
+        );
+        if let CGameAudioEvent::Spatial { volume, .. } = &out.audio[0] {
+            assert!((volume - 96.0 / 127.0).abs() < 1e-4, "{volume}");
+        } else {
+            panic!("expected spatial close explosion sound");
+        }
+        if let CGameAudioEvent::Spatial { origin, .. } = &out.audio[1] {
+            assert!((origin.x - 650.0).abs() < 1e-3, "{origin:?}");
+        } else {
+            panic!("expected spatial far explosion sound");
+        }
+
+        // Bullet flesh hit consults `.weap` `impactSound` `flesh` and `impactSoundVolume`.
+        let mut bullet = temp_event(203, EntityEvent::Bullet, 0);
+        bullet.weapon = WeaponId::Mp40.as_i32();
+        bullet.other_entity_num = 3;
+        bullet.other_entity_num2 = 5;
+        let out = fire(&mut dispatcher, &ctx, &bullet);
+        assert_eq!(sounds_of(&out), ["sound/custom/mp40_flesh.wav"]);
+        if let CGameAudioEvent::Spatial { volume, .. } = &out.audio[0] {
+            assert!((volume - 100.0 / 127.0).abs() < 1e-4, "{volume}");
+        } else {
+            panic!("expected spatial bullet impact sound");
+        }
+    }
+
+    #[test]
+    fn mortar_impact_and_miss_emit_no_phantom_blast_or_light() {
+        // #406: `EV_MORTAR_IMPACT` / `EV_MORTAR_MISS` only mark the HUD; no VFX, decal, or light.
+        let ctx = EventContext::default();
+        let mut dispatcher = EventDispatcher::new();
+        for (slot, ev) in [
+            (210, EntityEvent::MortarImpact),
+            (211, EntityEvent::MortarMiss),
+        ] {
+            let mut ent = temp_event(slot, ev, 5);
+            ent.weapon = WeaponId::MortarSet.as_i32();
+            let out = fire(&mut dispatcher, &ctx, &ent);
+            assert!(out.vfx.is_empty(), "{ev:?} emitted vfx: {:?}", out.vfx);
+            assert!(
+                out.decals.is_empty(),
+                "{ev:?} emitted decals: {:?}",
+                out.decals
+            );
+            assert!(
+                out.lights.is_empty(),
+                "{ev:?} emitted lights: {:?}",
+                out.lights
+            );
+            assert!(
+                out.audio.is_empty(),
+                "{ev:?} emitted audio: {:?}",
+                out.audio
+            );
+        }
+    }
+
+    #[test]
+    fn change_weapon_2_resolves_switch_sound_on_alternate_weapon() {
+        // #409: `PM_BeginWeaponChange` emits `EV_CHANGE_WEAPON_2` while `es.weapon` is outgoing.
+        let mut assets = WeaponAssetTable::new();
+        assets
+            .load_weap_text(
+                WeaponId::MortarSet,
+                r#"weaponDef { client { switchSound "sound/custom/mortar_deploy.wav" } }"#,
+            )
+            .unwrap();
+        let ctx = EventContext {
+            weapon_assets: &assets,
+            ..EventContext::default()
+        };
+        let mut dispatcher = EventDispatcher::new();
+
+        // Deploying mortar (`Mortar` -> `weap_alts = MortarSet`) plays `MortarSet`'s override.
+        let mut deploy = temp_event(220, EntityEvent::ChangeWeapon2, 0);
+        deploy.weapon = WeaponId::Mortar.as_i32();
+        let out = fire(&mut dispatcher, &ctx, &deploy);
+        assert_eq!(
+            sounds_of(&out),
+            [
+                "sound/weapons/misc/change.wav",
+                "sound/custom/mortar_deploy.wav"
+            ]
+        );
+
+        // Undeploying mortar (`MortarSet` -> `weap_alts = Mortar`) falls back to `mortar_off.wav`.
+        let mut undeploy = temp_event(221, EntityEvent::ChangeWeapon2, 0);
+        undeploy.weapon = WeaponId::MortarSet.as_i32();
+        let out = fire(&mut dispatcher, &ctx, &undeploy);
+        assert_eq!(
+            sounds_of(&out),
+            [
+                "sound/weapons/misc/change.wav",
+                "sound/weapons/mortar/mortar_off.wav"
+            ]
+        );
+
+        // Attaching silencer (`Luger` -> `SilencedLuger`) plays `silence_on.wav`, detaching plays
+        // `silence_off.wav`.
+        let mut attach = temp_event(222, EntityEvent::ChangeWeapon2, 0);
+        attach.weapon = WeaponId::Luger.as_i32();
+        let out = fire(&mut dispatcher, &ctx, &attach);
+        assert_eq!(
+            sounds_of(&out),
+            [
+                "sound/weapons/misc/change.wav",
+                "sound/weapons/misc/silence_on.wav"
+            ]
+        );
+        let mut detach = temp_event(223, EntityEvent::ChangeWeapon2, 0);
+        detach.weapon = WeaponId::SilencedLuger.as_i32();
+        let out = fire(&mut dispatcher, &ctx, &detach);
+        assert_eq!(
+            sounds_of(&out),
+            [
+                "sound/weapons/misc/change.wav",
+                "sound/weapons/misc/silence_off.wav"
+            ]
+        );
+    }
+
+    #[test]
+    fn item_pickup_events_play_item_pickup_sound_by_profile_and_skip_empty() {
+        // #410: `EV_ITEM_PICKUP` / `EV_GLOBAL_ITEM_PICKUP` look up `ItemDef::pickup_sound`.
+        let mut dispatcher = EventDispatcher::new();
+
+        let legacy_ctx = EventContext {
+            game_profile: GameProfile::Legacy,
+            ..EventContext::default()
+        };
+        // Legacy index 2 = `item_health` -> `health_pickup.wav`.
+        let health = temp_event(230, EntityEvent::ItemPickup, 2);
+        assert_eq!(
+            sounds_of(&fire(&mut dispatcher, &legacy_ctx, &health)),
+            ["sound/misc/health_pickup.wav"]
+        );
+        // Legacy index 20 = `weapon_mp40` -> `w_pkup.wav`.
+        let mp40 = temp_event(231, EntityEvent::ItemPickup, 20);
+        assert_eq!(
+            sounds_of(&fire(&mut dispatcher, &legacy_ctx, &mp40)),
+            ["sound/misc/w_pkup.wav"]
+        );
+        // Legacy index 53 = `weapon_landmine` has empty `pickup_sound` -> silent even on global.
+        let silent = temp_event(232, EntityEvent::GlobalItemPickup, 53);
+        assert!(sounds_of(&fire(&mut dispatcher, &legacy_ctx, &silent)).is_empty());
+
+        // Vanilla 2.60b `etmain`: index 1 = `item_treasure`, index 74 = `team_CTF_redflag` (silent).
+        let etmain_ctx = EventContext {
+            game_profile: GameProfile::Etmain,
+            ..EventContext::default()
+        };
+        let gold = temp_event(233, EntityEvent::GlobalItemPickup, 1);
+        assert_eq!(
+            sounds_of(&fire(&mut dispatcher, &etmain_ctx, &gold)),
+            ["sound/pickup/treasure/gold.wav"]
+        );
+        let red_flag = temp_event(234, EntityEvent::GlobalItemPickup, 74);
+        assert!(sounds_of(&fire(&mut dispatcher, &etmain_ctx, &red_flag)).is_empty());
+    }
+
+    #[test]
+    fn fire_weapon_while_ef_zooming_suppresses_muzzle_flash_brass_and_light() {
+        // #411: artillery calls through binoculars (`EF_ZOOMING`) emit no gun audio, VFX, or light.
+        let ctx = EventContext::default();
+        let mut dispatcher = EventDispatcher::new();
+        for (slot, ev) in [
+            (240, EntityEvent::FireWeapon),
+            (241, EntityEvent::FireWeaponB),
+            (242, EntityEvent::FireWeaponLastShot),
+        ] {
+            let mut ent = temp_event(slot, ev, 0);
+            ent.weapon = WeaponId::Mp40.as_i32();
+            ent.e_flags = EF_ZOOMING;
+            let out = fire(&mut dispatcher, &ctx, &ent);
+            assert!(out.audio.is_empty(), "{ev:?} emitted audio while zooming");
+            assert!(out.vfx.is_empty(), "{ev:?} emitted vfx while zooming");
+            assert!(out.lights.is_empty(), "{ev:?} emitted light while zooming");
+        }
     }
 }

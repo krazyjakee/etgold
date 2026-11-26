@@ -17,6 +17,101 @@ pub const MAX_MOD_MODELS: usize = 6;
 pub const MAX_WP_ANIMATIONS: usize = 13;
 /// `MAX_WEAPON_SOUNDS`: maximum sound variants per `.weap` sound key (ET:Legacy `cg_local.h`).
 pub const MAX_WEAPON_SOUNDS: usize = 5;
+/// `W_MAX_SND_SURF`: number of surface sound slots in `missileBouncingSound` / `impactSound`.
+pub const W_MAX_SND_SURF: usize = 12;
+
+/// Surface sound categories in ET:Legacy `soundSurface_t` (`cg_local.h` / `soundSurfaceTable`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(usize)]
+pub enum SoundSurface {
+    /// `W_SND_SURF_DEFAULT` (`"default"`).
+    Default = 0,
+    /// `W_SND_SURF_FAR` (`"far"`).
+    Far = 1,
+    /// `W_SND_SURF_METAL` (`"metal"`).
+    Metal = 2,
+    /// `W_SND_SURF_WOOD` (`"wood"`).
+    Wood = 3,
+    /// `W_SND_SURF_GRASS` (`"grass"`).
+    Grass = 4,
+    /// `W_SND_SURF_GRAVEL` (`"gravel"`).
+    Gravel = 5,
+    /// `W_SND_SURF_GLASS` (`"glass"`).
+    Glass = 6,
+    /// `W_SND_SURF_SNOW` (`"snow"`).
+    Snow = 7,
+    /// `W_SND_SURF_ROOF` (`"roof"`).
+    Roof = 8,
+    /// `W_SND_SURF_CARPET` (`"carpet"`).
+    Carpet = 9,
+    /// `W_SND_SURF_WATER` (`"water"`).
+    Water = 10,
+    /// `W_SND_SURF_FLESH` (`"flesh"`).
+    Flesh = 11,
+}
+
+impl SoundSurface {
+    /// All [`SoundSurface`] variants in `soundSurface_t` order.
+    pub const ALL: [Self; W_MAX_SND_SURF] = [
+        Self::Default,
+        Self::Far,
+        Self::Metal,
+        Self::Wood,
+        Self::Grass,
+        Self::Gravel,
+        Self::Glass,
+        Self::Snow,
+        Self::Roof,
+        Self::Carpet,
+        Self::Water,
+        Self::Flesh,
+    ];
+
+    /// Case-insensitive lookup matching ET:Legacy `soundSurfaceTable[].surfaceName`.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name.to_ascii_lowercase().as_str() {
+            "default" => Some(Self::Default),
+            "far" => Some(Self::Far),
+            "metal" => Some(Self::Metal),
+            "wood" => Some(Self::Wood),
+            "grass" => Some(Self::Grass),
+            "gravel" => Some(Self::Gravel),
+            "glass" => Some(Self::Glass),
+            "snow" => Some(Self::Snow),
+            "roof" => Some(Self::Roof),
+            "carpet" => Some(Self::Carpet),
+            "water" => Some(Self::Water),
+            "flesh" => Some(Self::Flesh),
+            _ => None,
+        }
+    }
+
+    /// Array index (`0..W_MAX_SND_SURF`).
+    #[must_use]
+    pub const fn as_index(self) -> usize {
+        self as usize
+    }
+
+    /// Canonical `.weap` key name.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Far => "far",
+            Self::Metal => "metal",
+            Self::Wood => "wood",
+            Self::Grass => "grass",
+            Self::Gravel => "gravel",
+            Self::Glass => "glass",
+            Self::Snow => "snow",
+            Self::Roof => "roof",
+            Self::Carpet => "carpet",
+            Self::Water => "water",
+            Self::Flesh => "flesh",
+        }
+    }
+}
 
 /// `weapAnimNumber_t`.
 pub mod weap_anim {
@@ -124,6 +219,28 @@ pub struct WeaponSounds {
     pub missile: Option<String>,
     /// `missileFallSound` (falling shell whistle).
     pub missile_fall: Option<String>,
+    /// `missileBouncingSound { <surface> ... }` per-[`SoundSurface`] bounce clips.
+    pub missile_bouncing: [Vec<String>; W_MAX_SND_SURF],
+    /// `impactSound { <surface> ... }` per-[`SoundSurface`] impact / explosion clips.
+    pub impact: [Vec<String>; W_MAX_SND_SURF],
+    /// `impactSoundRange` (distant `"far"` impact audio stick range in Quake units).
+    pub impact_range: Option<i32>,
+    /// `impactSoundVolume` (`trap_S_StartSoundVControl` scale `0..=255`, default `127`).
+    pub impact_volume: Option<i32>,
+}
+
+impl WeaponSounds {
+    /// Surface-indexed `missileBouncingSound` variants for `surface`.
+    #[must_use]
+    pub fn bouncing_sounds(&self, surface: SoundSurface) -> &[String] {
+        &self.missile_bouncing[surface.as_index()]
+    }
+
+    /// Surface-indexed `impactSound` variants for `surface`.
+    #[must_use]
+    pub fn impact_sounds(&self, surface: SoundSurface) -> &[String] {
+        &self.impact[surface.as_index()]
+    }
 }
 
 /// HUD and limbo icon shaders / scales declared in a `.weap` `client { ... }` block.
@@ -162,6 +279,16 @@ pub struct WeaponFile {
     pub hands_model: Option<String>,
     /// `missileModel` for projectiles fired / thrown by this weapon.
     pub missile_model: Option<String>,
+    /// `missileAlliedSkin` (`.skin` applied to Allied projectiles/planted explosives).
+    pub missile_allied_skin: Option<String>,
+    /// `missileAxisSkin` (`.skin` applied to Axis projectiles/planted explosives).
+    pub missile_axis_skin: Option<String>,
+    /// `missileTrailFunc` (`"GrenadeTrail"`, `"RocketTrail"`, `"PyroSmokeTrail"`, `"DynamiteTrail"`).
+    pub missile_trail_func: Option<String>,
+    /// `missileDlight` (projectile dynamic light radius in Quake units).
+    pub missile_dlight: Option<f32>,
+    /// `missileDlightColor` (projectile dynamic light RGB `[0.0..=1.0]`).
+    pub missile_dlight_color: Option<[f32; 3]>,
     /// `flashDlightColor`.
     pub flash_dlight_color: Option<[f32; 3]>,
     /// `droppedAnglesHack` (roll dropped weapons onto their side).
@@ -467,6 +594,32 @@ impl Tokens {
         self.opt_float_component(key, key_line, true)
     }
 
+    fn opt_i32(&mut self, key: &str, key_line: usize) -> Option<i32> {
+        let Some(tok) = self.peek() else {
+            self.warn(key_line, format!("expected integer after '{key}'"));
+            return None;
+        };
+        if tok.is_brace()
+            || (tok.line != key_line && !tok.quoted)
+            || self.toks.get(self.pos + 1).is_some_and(Token::is_open)
+        {
+            self.warn(key_line, format!("expected integer after '{key}'"));
+            return None;
+        }
+        if let Ok(v) = tok.text.parse::<i32>() {
+            self.pos += 1;
+            return Some(v);
+        }
+        let tok_line = tok.line;
+        let tok_text = tok.text.clone();
+        self.pos += 1;
+        self.warn(
+            tok_line,
+            format!("expected integer after '{key}', found '{tok_text}'"),
+        );
+        None
+    }
+
     fn opt_vec2(&mut self, key: &str, key_line: usize) -> Option<[f32; 2]> {
         let Some(a) = self.opt_float_component(key, key_line, true) else {
             self.skip_rest_of_numeric_line(key_line);
@@ -601,6 +754,40 @@ fn extend_sounds_capped(dest: &mut Vec<String>, incoming: Vec<String>) {
         }
         dest.push(sound);
     }
+}
+
+/// `CG_RW_ParseSoundSurface`: parses `missileBouncingSound { ... }` and `impactSound { ... }`.
+fn parse_sound_surface(
+    t: &mut Tokens,
+    block_name: &str,
+    block_line: usize,
+    dest: &mut [Vec<String>; W_MAX_SND_SURF],
+) -> Result<(), ModelError> {
+    if !t.opt_open(block_name, block_line)? {
+        return Ok(());
+    }
+    loop {
+        let Some(tok) = t.next() else {
+            return Err(t.err(format!("unexpected end of {block_name} block")));
+        };
+        if tok.is_close() {
+            break;
+        }
+        let key_line = tok.line;
+        let key = tok.text.clone();
+        if let Some(surface) = SoundSurface::from_name(&key) {
+            let sounds = t.parse_weapon_sounds(&key, key_line);
+            if !sounds.is_empty() {
+                let slot = &mut dest[surface.as_index()];
+                slot.clear();
+                extend_sounds_capped(slot, sounds);
+            }
+        } else {
+            t.warn(key_line, format!("unknown surface '{key}' in {block_name}"));
+            t.skip_value(key_line)?;
+        }
+    }
+    Ok(())
 }
 
 fn parse_part(t: &mut Tokens, part_line: usize) -> Result<Option<WeaponPart>, ModelError> {
@@ -809,6 +996,31 @@ fn parse_client(t: &mut Tokens, weap: &mut WeaponFile) -> Result<(), ModelError>
                     weap.missile_model = opt_model(s);
                 }
             }
+            "missilealliedskin" => {
+                if let Some(s) = t.opt_string("missileAlliedSkin", key_line) {
+                    weap.missile_allied_skin = opt_model(s);
+                }
+            }
+            "missileaxisskin" => {
+                if let Some(s) = t.opt_string("missileAxisSkin", key_line) {
+                    weap.missile_axis_skin = opt_model(s);
+                }
+            }
+            "missiletrailfunc" => {
+                if let Some(s) = t.opt_string("missileTrailFunc", key_line) {
+                    weap.missile_trail_func = opt_model(s);
+                }
+            }
+            "missiledlight" => {
+                if let Some(v) = t.opt_float("missileDlight", key_line) {
+                    weap.missile_dlight = Some(v);
+                }
+            }
+            "missiledlightcolor" => {
+                if let Some(rgb) = t.opt_vec3("missileDlightColor", key_line) {
+                    weap.missile_dlight_color = Some(rgb);
+                }
+            }
             "droppedangleshack" => weap.dropped_angles_hack = true,
             "flashdlightcolor" => {
                 if let Some(rgb) = t.opt_vec3("flashDlightColor", key_line) {
@@ -889,6 +1101,27 @@ fn parse_client(t: &mut Tokens, weap: &mut WeaponFile) -> Result<(), ModelError>
                     .next()
                 {
                     weap.sounds.missile_fall = Some(s);
+                }
+            }
+            "missilebouncingsound" => {
+                parse_sound_surface(
+                    t,
+                    "missileBouncingSound",
+                    key_line,
+                    &mut weap.sounds.missile_bouncing,
+                )?;
+            }
+            "impactsound" => {
+                parse_sound_surface(t, "impactSound", key_line, &mut weap.sounds.impact)?;
+            }
+            "impactsoundrange" => {
+                if let Some(v) = t.opt_i32("impactSoundRange", key_line) {
+                    weap.sounds.impact_range = Some(v);
+                }
+            }
+            "impactsoundvolume" => {
+                if let Some(v) = t.opt_i32("impactSoundVolume", key_line) {
+                    weap.sounds.impact_volume = Some(v);
                 }
             }
             "weaponicon" => {
@@ -1567,5 +1800,92 @@ mod tests {
         // No animations: rest pose.
         lf.run(&[], 0, 3000);
         assert_eq!(lf.frame, 0);
+    }
+
+    #[test]
+    fn parses_missile_metadata_and_surface_sound_tables() {
+        let script = r#"weaponDef {
+            client {
+                missileModel        "models/multiplayer/satchel/satchel_world.md3"
+                missileAlliedSkin   "models/multiplayer/satchel/satchel_allied.skin"
+                missileAxisSkin     "models/multiplayer/satchel/satchel_axis.skin"
+                missileTrailFunc    "GrenadeTrail"
+                missileDlight       200
+                missileDlightColor  0.75 0.3 0.0
+                impactSoundRange    800
+                impactSoundVolume   64
+                missileBouncingSound {
+                    default 2 "sound/weapons/grenade/bounce_hard"
+                    wood    "sound/custom/wood_bounce.wav"
+                    gravel  2 "sound/custom/gravel_bounce_"
+                    bogusSurface "sound/ignored.wav"
+                }
+                impactSound {
+                    default 2 "sound/weapons/impact/stone"
+                    far     "sound/weapons/rocket/rocket_expl_far.wav"
+                    metal   "sound/custom/metal_hit.wav"
+                    water   "sound/weapons/grenade/gren_expl_water.wav"
+                    flesh   "sound/custom/flesh_hit.wav"
+                }
+            }
+        }"#;
+        let parsed = WeaponFile::parse_with_diagnostics(script).unwrap();
+        let w = &parsed.file;
+        assert_eq!(
+            w.missile_allied_skin.as_deref(),
+            Some("models/multiplayer/satchel/satchel_allied.skin")
+        );
+        assert_eq!(
+            w.missile_axis_skin.as_deref(),
+            Some("models/multiplayer/satchel/satchel_axis.skin")
+        );
+        assert_eq!(w.missile_trail_func.as_deref(), Some("GrenadeTrail"));
+        assert_eq!(w.missile_dlight, Some(200.0));
+        assert_eq!(w.missile_dlight_color, Some([0.75, 0.3, 0.0]));
+        assert_eq!(w.sounds.impact_range, Some(800));
+        assert_eq!(w.sounds.impact_volume, Some(64));
+        assert_eq!(
+            w.sounds.bouncing_sounds(SoundSurface::Default),
+            &[
+                "sound/weapons/grenade/bounce_hard1.wav".to_owned(),
+                "sound/weapons/grenade/bounce_hard2.wav".to_owned(),
+            ]
+        );
+        assert_eq!(
+            w.sounds.bouncing_sounds(SoundSurface::Wood),
+            &["sound/custom/wood_bounce.wav".to_owned()]
+        );
+        assert_eq!(
+            w.sounds.bouncing_sounds(SoundSurface::Gravel),
+            &[
+                "sound/custom/gravel_bounce_1.wav".to_owned(),
+                "sound/custom/gravel_bounce_2.wav".to_owned(),
+            ]
+        );
+        assert_eq!(
+            w.sounds.impact_sounds(SoundSurface::Default),
+            &[
+                "sound/weapons/impact/stone1.wav".to_owned(),
+                "sound/weapons/impact/stone2.wav".to_owned(),
+            ]
+        );
+        assert_eq!(
+            w.sounds.impact_sounds(SoundSurface::Far),
+            &["sound/weapons/rocket/rocket_expl_far.wav".to_owned()]
+        );
+        assert_eq!(
+            w.sounds.impact_sounds(SoundSurface::Metal),
+            &["sound/custom/metal_hit.wav".to_owned()]
+        );
+        assert_eq!(
+            w.sounds.impact_sounds(SoundSurface::Water),
+            &["sound/weapons/grenade/gren_expl_water.wav".to_owned()]
+        );
+        assert_eq!(
+            w.sounds.impact_sounds(SoundSurface::Flesh),
+            &["sound/custom/flesh_hit.wav".to_owned()]
+        );
+        assert_eq!(parsed.diagnostics.len(), 1);
+        assert!(parsed.diagnostics[0].message.contains("bogusSurface"));
     }
 }

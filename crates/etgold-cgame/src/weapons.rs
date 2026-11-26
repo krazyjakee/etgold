@@ -3,10 +3,10 @@
 
 use std::collections::BTreeMap;
 
-pub use etgold_models::MAX_WEAPON_SOUNDS;
+pub use etgold_models::{MAX_WEAPON_SOUNDS, SoundSurface, W_MAX_SND_SURF};
 use etgold_models::{WeaponFile, WeaponParseDiagnostic};
 use etgold_net::PlayerState;
-use etgold_physics::contents::ENTITYNUM_NONE;
+use etgold_physics::contents::{ENTITYNUM_NONE, MASK_WATER};
 use etgold_physics::weapon::{
     ANIM_TOGGLEBIT, ATTRIBUT_AKIMBO, ATTRIBUT_SILENCED, FIRING_MODE_ONE_SHOT,
     FIRING_MODE_THROWABLE, WEAP_ALTSWITCHFROM, WEAP_ALTSWITCHTO, WEAPON_TYPE_MELEE, WEAPON_TYPE_MG,
@@ -14,8 +14,8 @@ use etgold_physics::weapon::{
     WEAPON_TYPE_SCOPABLE, WEAPON_TYPE_SCOPED, WEAPON_TYPE_SET, WEAPON_TYPE_SETTABLE,
 };
 use etgold_physics::{
-    EntityFlags, HOLDBREATHTIME, PERS_TEAM, PmFlags, STAT_AIRLEFT, TEAM_SPECTATOR, owns_weapon,
-    weapon_entry,
+    CROUCH_VIEWHEIGHT, EntityFlags, HOLDBREATHTIME, PERS_TEAM, PRONEDELAY_JUMP, PmFlags,
+    PmoveWorld, STAT_AIRLEFT, TEAM_SPECTATOR, owns_weapon, weapon_entry,
 };
 use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
@@ -1389,6 +1389,36 @@ pub struct WeaponSelectContext<'a> {
     pub silenced_side_arm: i32,
     /// `cg.zoomedBinoc`.
     pub zoomed_binoc: bool,
+    /// `cg_pmove.waterlevel` (`0..=3`, `3` = fully submerged).
+    pub water_level: i32,
+    /// `cgs.pronedelay` (`PRONEDELAY_JUMP = 2` blocks MG auto-prone while airborne).
+    pub pronedelay: i32,
+    /// Whether `CG_PointContents(snap_ps.origin + crouchViewHeight, clientNum) & MASK_WATER != 0`.
+    pub crouch_eye_in_water: bool,
+}
+
+/// Evaluates `CG_AltWeapon_f`'s mortar crouch-eye water check:
+/// `(CG_PointContents(origin + (0, 0, crouchViewHeight), clientNum) & MASK_WATER) != 0`.
+#[must_use]
+pub fn mortar_crouch_eye_in_water<W: PmoveWorld + ?Sized>(
+    snap_ps: &PlayerState,
+    world: &W,
+) -> bool {
+    let unset_heights = snap_ps.crouch_max_z == 0.0
+        && snap_ps.stand_view_height == 0.0
+        && snap_ps.crouch_view_height == 0.0
+        && snap_ps.dead_view_height == 0.0;
+    let crouch_view_height = if unset_heights {
+        CROUCH_VIEWHEIGHT as f32
+    } else {
+        snap_ps.crouch_view_height
+    };
+    let point = Vec3::new(
+        snap_ps.origin.x,
+        snap_ps.origin.y,
+        snap_ps.origin.z + crouch_view_height,
+    );
+    (world.point_contents(point) & MASK_WATER) != 0
 }
 
 const TEAM_AXIS: i32 = 1;
@@ -2052,6 +2082,8 @@ impl WeaponSelection {
                 if !eflags.contains(EntityFlags::PRONE) {
                     let pm = PmFlags::from_bits_truncate(ctx.ps.pm_flags as u32);
                     if self.config.weapalt_mg_auto_prone
+                        && ((ctx.pronedelay & PRONEDELAY_JUMP) == 0
+                            || ctx.ps.ground_entity_num != ENTITYNUM_NONE)
                         && !pm.contains(PmFlags::LADDER)
                         && i32::from(ctx.ps.stats[STAT_AIRLEFT]) >= HOLDBREATHTIME
                     {
@@ -2064,7 +2096,9 @@ impl WeaponSelection {
             } else if ctx.ps.ground_entity_num == ENTITYNUM_NONE
                 || ammo_at(&ctx.ps.ammoclip, ws) == 0
                 || eflags.contains(EntityFlags::PRONE)
+                || ctx.water_level == 3
                 || snap.velocity.length_squared() != 0.0
+                || ctx.crouch_eye_in_water
             {
                 return None;
             }
@@ -2415,6 +2449,14 @@ pub struct WeaponAssetOverride {
     pub missile_sound: Option<String>,
     /// `missileFallSound`.
     pub missile_fall_sound: Option<String>,
+    /// `missileBouncingSound { <surface> ... }` per-[`SoundSurface`] bounce clips.
+    pub missile_bouncing_sounds: [Vec<String>; W_MAX_SND_SURF],
+    /// `impactSound { <surface> ... }` per-[`SoundSurface`] impact / explosion clips.
+    pub impact_sounds: [Vec<String>; W_MAX_SND_SURF],
+    /// `impactSoundRange`.
+    pub impact_sound_range: Option<i32>,
+    /// `impactSoundVolume`.
+    pub impact_sound_volume: Option<i32>,
     /// `weaponIcon`.
     pub weapon_icon: Option<String>,
     /// `weaponIconScale`.
@@ -2453,6 +2495,10 @@ impl From<WeaponFile> for WeaponAssetOverride {
             no_ammo_sound: file.sounds.no_ammo,
             missile_sound: file.sounds.missile,
             missile_fall_sound: file.sounds.missile_fall,
+            missile_bouncing_sounds: file.sounds.missile_bouncing,
+            impact_sounds: file.sounds.impact,
+            impact_sound_range: file.sounds.impact_range,
+            impact_sound_volume: file.sounds.impact_volume,
             weapon_icon: file.icons.icon,
             weapon_icon_scale: file.icons.icon_scale,
             weapon_selected_icon: file.icons.selected_icon,
@@ -2696,6 +2742,54 @@ impl WeaponAssetTable {
             .and_then(|ov| ov.missile_fall_sound.as_deref())
     }
 
+    /// Surface-indexed `missileBouncingSound` (`CG_GetRandomSoundSurface(..., qtrue)`): checks
+    /// `surface` first, then `SoundSurface::Default` if `surface` has no override clips.
+    #[must_use]
+    pub fn missile_bouncing_sound(
+        &self,
+        id: WeaponId,
+        surface: SoundSurface,
+        variant: usize,
+    ) -> Option<&str> {
+        let ov = self.overrides.get(&id)?;
+        pick_surface_sound(&ov.missile_bouncing_sounds, surface, variant, true)
+    }
+
+    /// Surface-indexed `impactSound` (`CG_GetRandomSoundSurface(impactSound, surface, forceDefault)`).
+    #[must_use]
+    pub fn impact_sound(
+        &self,
+        id: WeaponId,
+        surface: SoundSurface,
+        variant: usize,
+        force_default: bool,
+    ) -> Option<&str> {
+        let ov = self.overrides.get(&id)?;
+        pick_surface_sound(&ov.impact_sounds, surface, variant, force_default)
+    }
+
+    /// Returns `true` when `id` has at least one `.weap` `impactSound` entry registered.
+    #[must_use]
+    pub fn has_impact_sound_override(&self, id: WeaponId) -> bool {
+        self.overrides
+            .get(&id)
+            .is_some_and(|ov| ov.impact_sounds.iter().any(|clips| !clips.is_empty()))
+    }
+
+    /// Distant impact stick range (`impactSoundRange`).
+    #[must_use]
+    pub fn impact_sound_range(&self, id: WeaponId) -> Option<i32> {
+        self.overrides.get(&id).and_then(|ov| ov.impact_sound_range)
+    }
+
+    /// Impact sound volume (`impactSoundVolume`, `0..=255`).
+    #[must_use]
+    pub fn impact_sound_volume(&self, id: WeaponId) -> Option<i32> {
+        self.overrides
+            .get(&id)
+            .and_then(|ov| ov.impact_sound_volume)
+    }
+
     /// HUD weapon icon (`weaponIcon`, falling back to [`stock_weapon_icon`]).
     #[must_use]
     pub fn weapon_icon(&self, id: WeaponId) -> Option<&str> {
@@ -2771,6 +2865,25 @@ impl WeaponAssetTable {
             .get(&id)
             .and_then(|ov| ov.weapon_card_point_t)
     }
+}
+
+fn pick_surface_sound(
+    table: &[Vec<String>; W_MAX_SND_SURF],
+    surface: SoundSurface,
+    variant: usize,
+    force_default: bool,
+) -> Option<&str> {
+    let clips = &table[surface.as_index()];
+    if !clips.is_empty() {
+        return Some(clips[variant % clips.len()].as_str());
+    }
+    if force_default {
+        let defaults = &table[SoundSurface::Default.as_index()];
+        if !defaults.is_empty() {
+            return Some(defaults[variant % defaults.len()].as_str());
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -3134,5 +3247,55 @@ mod tests {
         assert_eq!(clamp_viewmodel_dt(f32::NAN), 0.0);
         assert_eq!(clamp_viewmodel_dt(-0.5), 0.0);
         assert_eq!(clamp_viewmodel_dt(5.0), 0.1);
+    }
+
+    #[test]
+    fn weapon_asset_table_projects_surface_bounce_and_impact_sounds() {
+        let script = r#"weaponDef {
+            client {
+                impactSoundRange  600
+                impactSoundVolume 96
+                missileBouncingSound {
+                    default "sound/custom/bounce_default.wav"
+                    gravel  2 "sound/custom/bounce_gravel_"
+                }
+                impactSound {
+                    default "sound/custom/impact_default.wav"
+                    far     "sound/custom/impact_far.wav"
+                    wood    "sound/custom/impact_wood.wav"
+                }
+            }
+        }"#;
+        let mut table = WeaponAssetTable::new();
+        table
+            .load_weap_text(WeaponId::GrenadeLauncher, script)
+            .unwrap();
+        assert_eq!(
+            table.missile_bouncing_sound(WeaponId::GrenadeLauncher, SoundSurface::Gravel, 1),
+            Some("sound/custom/bounce_gravel_2.wav")
+        );
+        // Unspecified surface falls back to `default`.
+        assert_eq!(
+            table.missile_bouncing_sound(WeaponId::GrenadeLauncher, SoundSurface::Metal, 0),
+            Some("sound/custom/bounce_default.wav")
+        );
+        assert_eq!(
+            table.impact_sound(WeaponId::GrenadeLauncher, SoundSurface::Wood, 0, true),
+            Some("sound/custom/impact_wood.wav")
+        );
+        assert_eq!(
+            table.impact_sound(WeaponId::GrenadeLauncher, SoundSurface::Glass, 0, true),
+            Some("sound/custom/impact_default.wav")
+        );
+        assert_eq!(
+            table.impact_sound(WeaponId::GrenadeLauncher, SoundSurface::Glass, 0, false),
+            None
+        );
+        assert_eq!(
+            table.impact_sound(WeaponId::GrenadeLauncher, SoundSurface::Far, 0, false),
+            Some("sound/custom/impact_far.wav")
+        );
+        assert_eq!(table.impact_sound_range(WeaponId::GrenadeLauncher), Some(600));
+        assert_eq!(table.impact_sound_volume(WeaponId::GrenadeLauncher), Some(96));
     }
 }
