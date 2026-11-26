@@ -844,14 +844,17 @@ pub fn tag_pose_to_bevy(tag: &TagPose) -> Transform {
     };
     // Transform the 3 basis columns from ET Z-up to Bevy Y-up:
     // ET forward (+X), left (+Y), up (+Z) -> Bevy basis columns.
-    let col_x = et_to_bevy_normal(tag.axis.x_axis).normalize_or_zero();
-    let col_y = et_to_bevy_normal(tag.axis.z_axis).normalize_or_zero();
-    let col_z = -et_to_bevy_normal(tag.axis.y_axis).normalize_or_zero();
+    let col_x = et_to_bevy_normal(tag.axis.x_axis);
+    let col_y = et_to_bevy_normal(tag.axis.z_axis);
+    let col_z = -et_to_bevy_normal(tag.axis.y_axis);
     let rot_mat = Mat3::from_cols(col_x, col_y, col_z);
-    let rotation = Quat::from_mat3(&rot_mat)
-        .try_normalize()
-        .filter(|q| q.is_finite())
-        .unwrap_or(Quat::IDENTITY);
+    let rotation = if rot_mat.determinant() > f32::EPSILON {
+        Vec4::from(Quat::from_mat3(&rot_mat))
+            .try_normalize()
+            .map_or(Quat::IDENTITY, Quat::from_vec4)
+    } else {
+        Quat::IDENTITY
+    };
     Transform {
         translation,
         rotation,
