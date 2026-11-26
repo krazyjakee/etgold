@@ -33,6 +33,12 @@ pub const EGUI_MONO: &str = "etgold-noto-sans-mono-bold";
 
 /// Stock W:ET HUD glyph font (`limboFont1`, Arial Black 27pt atlas).
 pub const ET_HUD_FONT_DAT: &str = "fonts/ariblk_27.dat";
+/// Stock W:ET small HUD glyph font (`limboFont1_lo`, Arial Black 16pt atlas).
+pub const ET_HUD_SMALL_FONT_DAT: &str = "fonts/ariblk_16.dat";
+/// Stock W:ET menu / title glyph font (`limboFont2`, Courier Bold 30pt atlas).
+pub const ET_MENU_FONT_DAT: &str = "fonts/courbd_30.dat";
+/// Stock W:ET compact menu glyph font (Courier Bold 21pt atlas).
+pub const ET_MENU_SMALL_FONT_DAT: &str = "fonts/courbd_21.dat";
 
 /// Builds egui [`egui::FontDefinitions`] with the bundled faces first; egui's own default fonts
 /// stay as fallbacks for symbols (`★ ✓ ✖`) and emoji.
@@ -346,8 +352,27 @@ pub struct CustomFonts {
 /// W:ET glyph fonts found in the mounted VFS (`None` = use the bundled TTF).
 #[derive(Resource, Debug, Default)]
 pub struct EtVfsFonts {
-    /// `fonts/ariblk_27.dat` HUD font.
+    /// `fonts/ariblk_27.dat` HUD font (`limboFont1`, bold numerics / display).
     pub hud: Option<LoadedEtFont>,
+    /// `fonts/ariblk_16.dat` small HUD font (`limboFont1_lo`, crisp small readouts).
+    pub hud_small: Option<LoadedEtFont>,
+    /// `fonts/courbd_30.dat` menu / header font (`limboFont2`).
+    pub menu: Option<LoadedEtFont>,
+    /// `fonts/courbd_21.dat` compact menu / briefing font.
+    pub menu_small: Option<LoadedEtFont>,
+}
+
+impl EtVfsFonts {
+    /// Picks the crispest loaded stock HUD bitmap atlas for `virtual_px` (using `ariblk_16`
+    /// for compact readouts `<= 14px` to avoid over-downscaling `ariblk_27`).
+    #[must_use]
+    pub fn best_hud_for_px(&self, virtual_px: f32) -> Option<&LoadedEtFont> {
+        if virtual_px <= 14.0 {
+            self.hud_small.as_ref().or(self.hud.as_ref())
+        } else {
+            self.hud.as_ref().or(self.hud_small.as_ref())
+        }
+    }
 }
 
 fn read_custom_font(
