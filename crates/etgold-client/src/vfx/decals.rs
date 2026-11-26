@@ -4,9 +4,11 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use bevy::asset::RenderAssetUsages;
+use bevy::camera::visibility::NoFrustumCulling;
 use bevy::ecs::message::MessageCursor;
 use bevy::image::ImageSampler;
 use bevy::light::NotShadowCaster;
+use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use image::RgbaImage;
@@ -15,6 +17,10 @@ use serde::{Deserialize, Serialize};
 use crate::render::{LoadMapRequest, LoadedMapAssets, MapVfsResource, PvsCluster, bevy_to_et_pos};
 use crate::ui::vfs_assets::{decode_rgba, resolve_image_path};
 use crate::vfx::gore::GoreSettings;
+use crate::vfx::mark_fragments::{
+    MarkFragments, MarkProjector, PatchCache, flat_mark, project_mark,
+};
+use crate::vfx::{et_dir_to_bevy, et_pos_to_bevy};
 
 /// Default ring-buffer capacity for persistent world decals.
 pub const DEFAULT_DECAL_CAP: usize = 256;
@@ -30,6 +36,10 @@ const DECAL_SLOT_STAGGER: f32 = 0.002;
 pub enum DecalKind {
     BulletHole,
     BulletHoleMetal,
+    /// `SURF_WOOD` bullet hole (`gfx/damage/wood_mrk`).
+    BulletHoleWood,
+    /// `SURF_GLASS` bullet hole (`gfx/damage/glass_mrk`).
+    BulletHoleGlass,
     ScorchMark,
     Footprint,
     Blood,
@@ -37,9 +47,11 @@ pub enum DecalKind {
 
 impl DecalKind {
     /// All persistent decal categories for material caching and preloading.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 7] = [
         Self::BulletHole,
         Self::BulletHoleMetal,
+        Self::BulletHoleWood,
+        Self::BulletHoleGlass,
         Self::ScorchMark,
         Self::Footprint,
         Self::Blood,
@@ -51,6 +63,8 @@ impl DecalKind {
         match self {
             Self::BulletHole => &["gfx/damage/bullet_mrk", "gfx/damage/wood_mrk"],
             Self::BulletHoleMetal => &["gfx/damage/metal_mrk", "gfx/damage/bullet_mrk"],
+            Self::BulletHoleWood => &["gfx/damage/wood_mrk", "gfx/damage/bullet_mrk"],
+            Self::BulletHoleGlass => &["gfx/damage/glass_mrk", "gfx/damage/bullet_mrk"],
             Self::ScorchMark => &["gfx/damage/burn_med_mrk"],
             Self::Footprint => &["sprites/shadow_foot"],
             Self::Blood => &[
@@ -70,6 +84,9 @@ pub struct SpawnDecalEvent {
     pub normal: Vec3,
     pub radius: f32,
     pub kind: DecalKind,
+    /// In-plane orientation (radians); `None` picks a random spin (`CG_ImpactMark`
+    /// `random() * 360`). Footprints pass the player's heading.
+    pub rotation: Option<f32>,
 }
 
 /// Stable pooled-decal state carried by every decal entity for its whole lifetime.
@@ -94,6 +111,28 @@ pub struct DecalSlot {
     pub generation: u64,
     /// Elapsed time (seconds) at which the decal is removed (`cg_markTime` / `cg_bloodTime`).
     pub expires_at_secs: Option<f64>,
+    /// Elapsed time at which the alpha fade-out starts (`fadeStartTime = time + life - life/16`).
+    pub fade_start_secs: Option<f64>,
+    /// Last vertex-alpha bucket written by [`fade_decals`] (`FADE_BUCKETS` = opaque).
+    pub fade_bucket: u8,
+}
+
+/// Alpha quantization of the decal fade-out (vertex colours are only rewritten per bucket).
+pub const FADE_BUCKETS: u8 = 32;
+
+/// `R_ProjectDecal` fade window: the last 1/16 of the mark's lifetime (`lifeTime >> 4`).
+#[must_use]
+pub fn decal_fade_window_secs(lifetime_secs: f32) -> f32 {
+    lifetime_secs / 16.0
+}
+
+/// Fade alpha in `0..=1` of a decal at `now` (`tr_decals.c`: linear over the fade window).
+#[must_use]
+pub fn decal_fade_alpha(now: f64, fade_start: f64, expires_at: f64) -> f32 {
+    if now <= fade_start || expires_at <= fade_start {
+        return 1.0;
+    }
+    (((expires_at - now) / (expires_at - fade_start)) as f32).clamp(0.0, 1.0)
 }
 
 /// Ring-buffered pool capping persistent BSP decals (default: 256).
@@ -206,6 +245,8 @@ impl DecalPool {
             kind,
             generation: self.generation,
             expires_at_secs,
+            fade_start_secs: expires_at_secs,
+            fade_bucket: FADE_BUCKETS,
         };
 
         let evicted = self.slots[idx].replace(new_slot);
@@ -214,6 +255,18 @@ impl DecalPool {
         }
         self.write_cursor = (self.write_cursor + 1) % self.capacity;
         (idx, evicted)
+    }
+
+    /// Sets the fade-out start of the most recently pushed decal at `index`.
+    pub fn set_fade_start(&mut self, index: usize, fade_start_secs: f64) {
+        if let Some(Some(slot)) = self.slots.get_mut(index) {
+            slot.fade_start_secs = Some(fade_start_secs);
+        }
+    }
+
+    /// Mutable access to every occupied slot.
+    pub fn slots_mut(&mut self) -> impl Iterator<Item = &mut DecalSlot> {
+        self.slots.iter_mut().flatten()
     }
 
     /// Returns the decal slot at `index`, if occupied.
@@ -277,7 +330,9 @@ impl DecalAssets {
             return handle.clone();
         }
         match kind {
-            DecalKind::BulletHole => self.bullet_hole_mat.clone(),
+            DecalKind::BulletHole | DecalKind::BulletHoleWood | DecalKind::BulletHoleGlass => {
+                self.bullet_hole_mat.clone()
+            }
             DecalKind::BulletHoleMetal => self.bullet_hole_metal_mat.clone(),
             DecalKind::ScorchMark => self.scorch_mark_mat.clone(),
             DecalKind::Footprint => self.footprint_mat.clone(),
@@ -311,6 +366,7 @@ impl DecalAssets {
             self.cached_materials.insert(kind, mat.clone());
             match kind {
                 DecalKind::BulletHole => self.bullet_hole_mat = mat,
+                DecalKind::BulletHoleWood | DecalKind::BulletHoleGlass => {}
                 DecalKind::BulletHoleMetal => self.bullet_hole_metal_mat = mat,
                 DecalKind::ScorchMark => self.scorch_mark_mat = mat,
                 DecalKind::Footprint => self.footprint_mat = mat,
@@ -332,6 +388,8 @@ pub fn prepare_decal_rgba(rgba: &mut RgbaImage, kind: DecalKind) {
     let tint: [u8; 3] = match kind {
         DecalKind::BulletHole => [22, 22, 24],
         DecalKind::BulletHoleMetal => [48, 52, 56],
+        DecalKind::BulletHoleWood => [34, 24, 16],
+        DecalKind::BulletHoleGlass => [200, 210, 220],
         DecalKind::ScorchMark => [14, 12, 10],
         DecalKind::Footprint => [36, 32, 28],
         DecalKind::Blood => [128, 12, 12],
@@ -358,7 +416,7 @@ pub fn procedural_decal_image(kind: DecalKind) -> Image {
             let r = (dx * dx + dy * dy).sqrt();
             let angle = dy.atan2(dx);
             let px = match kind {
-                DecalKind::BulletHole => {
+                DecalKind::BulletHole | DecalKind::BulletHoleWood => {
                     let rim_jitter = 0.08 * (angle * 7.0).sin() + 0.05 * (angle * 13.0).cos();
                     let eff_r = r + rim_jitter;
                     if eff_r > 0.82 {
@@ -380,6 +438,19 @@ pub fn procedural_decal_image(kind: DecalKind) -> Image {
                     } else {
                         let t = ((0.78 - eff_r) / 0.42).clamp(0.0, 1.0);
                         [130, 136, 144, (t * 210.0) as u8]
+                    }
+                }
+                DecalKind::BulletHoleGlass => {
+                    // Star-cracked pane: bright hole rim with radial fracture lines.
+                    let cracks = (angle * 6.0).cos().abs().powf(24.0);
+                    if r < 0.18 {
+                        [20, 22, 26, 230]
+                    } else if r < 0.95 && cracks > 0.5 {
+                        [225, 232, 240, ((1.0 - r) * 230.0) as u8]
+                    } else if r < 0.32 {
+                        [210, 220, 230, 170]
+                    } else {
+                        [0, 0, 0, 0]
                     }
                 }
                 DecalKind::ScorchMark => {
@@ -476,8 +547,11 @@ fn build_decal_material(
             .unwrap_or_else(|| imgs.add(procedural_decal_image(kind)))
     });
     let (base_color, perceptual_roughness, metallic) = match kind {
-        DecalKind::BulletHole => (Color::srgba(1.0, 1.0, 1.0, 0.94), 0.95, 0.0),
+        DecalKind::BulletHole | DecalKind::BulletHoleWood => {
+            (Color::srgba(1.0, 1.0, 1.0, 0.94), 0.95, 0.0)
+        }
         DecalKind::BulletHoleMetal => (Color::srgba(1.0, 1.0, 1.0, 0.95), 0.45, 0.65),
+        DecalKind::BulletHoleGlass => (Color::srgba(1.0, 1.0, 1.0, 0.9), 0.1, 0.0),
         DecalKind::ScorchMark => (Color::srgba(1.0, 1.0, 1.0, 0.90), 0.98, 0.0),
         DecalKind::Footprint => (Color::srgba(1.0, 1.0, 1.0, 0.62), 0.90, 0.0),
         DecalKind::Blood => (Color::srgba(1.0, 1.0, 1.0, 0.90), 0.35, 0.0),
@@ -583,12 +657,15 @@ pub fn handle_spawn_decal_events(
     mut materials: Option<ResMut<Assets<StandardMaterial>>>,
     gore: Option<Res<GoreSettings>>,
     loaded_map: Option<Res<LoadedMapAssets>>,
+    mut meshes: Option<ResMut<Assets<Mesh>>>,
+    mut patches: Local<PatchCache>,
     mut decals: Query<(
         &mut Transform,
         &mut Visibility,
         &mut MeshMaterial3d<StandardMaterial>,
         &mut PvsCluster,
         &mut PooledDecal,
+        &mut Mesh3d,
     )>,
 ) {
     let Some(assets) = assets.as_deref_mut() else {
@@ -610,12 +687,28 @@ pub fn handle_spawn_decal_events(
             continue;
         };
         let slot_index = pool.write_cursor();
-        let transform = compute_decal_transform(event.pos, event.normal, event.radius, slot_index);
         let mat = assets.material_for(event.kind);
+        // World-space projected mark mesh (identity transform), or the shared unit quad when no
+        // mesh storage exists (headless tests without `Assets<Mesh>`).
+        let (transform, mesh) = match meshes.as_deref_mut() {
+            Some(meshes) => {
+                let fragments = project_decal(bsp, &mut patches, event, slot_index);
+                (
+                    Transform::IDENTITY,
+                    MeshSlot::Fresh(meshes, Box::new(build_decal_mesh(&fragments, slot_index))),
+                )
+            }
+            None => (
+                compute_decal_transform(event.pos, event.normal, event.radius, slot_index),
+                MeshSlot::Shared(assets.quad_mesh.clone()),
+            ),
+        };
         // Cluster `-1` (no BSP loaded) is always PVS-visible, matching an unculled decal while
         // keeping the component (and therefore the archetype) stable.
         let cluster = bsp.map_or(-1, |map| {
-            map.point_cluster(bevy_to_et_pos(transform.translation))
+            map.point_cluster(bevy_to_et_pos(
+                event.pos + event.normal.normalize_or(Vec3::Y),
+            ))
         });
         let pvs = PvsCluster::single(cluster);
 
@@ -626,9 +719,14 @@ pub fn handle_spawn_decal_events(
 
         let entity = match reuse_candidate {
             Some(reused) => {
-                if let Ok((mut tf, mut vis, mut mat_handle, mut existing_pvs, mut state)) =
+                if let Ok((mut tf, mut vis, mut mat_handle, mut existing_pvs, mut state, mut m)) =
                     decals.get_mut(reused)
                 {
+                    // Rewrite the pooled entity's own mesh asset in place.
+                    let handle = mesh.into_handle_reusing(&m.0, &assets.quad_mesh);
+                    if m.0 != handle {
+                        m.0 = handle;
+                    }
                     *tf = transform;
                     vis.set_if_neq(Visibility::Inherited);
                     if mat_handle.0 != mat {
@@ -641,6 +739,7 @@ pub fn handle_spawn_decal_events(
                     reused
                 } else if spawned_this_run.contains(&reused) {
                     commands.entity(reused).insert((
+                        Mesh3d(mesh.into_handle()),
                         MeshMaterial3d(mat),
                         transform,
                         Visibility::Inherited,
@@ -650,19 +749,21 @@ pub fn handle_spawn_decal_events(
                     reused
                 } else {
                     commands.entity(reused).try_despawn();
-                    let fresh = spawn_decal_entity(&mut commands, assets, mat, transform, pvs);
+                    let fresh =
+                        spawn_decal_entity(&mut commands, mesh.into_handle(), mat, transform, pvs);
                     spawned_this_run.push(fresh);
                     fresh
                 }
             }
             None => {
-                let fresh = spawn_decal_entity(&mut commands, assets, mat, transform, pvs);
+                let fresh =
+                    spawn_decal_entity(&mut commands, mesh.into_handle(), mat, transform, pvs);
                 spawned_this_run.push(fresh);
                 fresh
             }
         };
 
-        let (_, evicted) = pool.push_with_expiry(
+        let (pushed, evicted) = pool.push_with_expiry(
             event.pos,
             event.normal,
             event.radius,
@@ -670,11 +771,15 @@ pub fn handle_spawn_decal_events(
             Some(entity),
             Some(now + f64::from(lifetime)),
         );
+        pool.set_fade_start(
+            pushed,
+            now + f64::from(lifetime - decal_fade_window_secs(lifetime)),
+        );
         if let Some(old) = evicted
             && let Some(old_entity) = old.entity
             && old_entity != entity
         {
-            if let Ok((_, mut vis, _, _, mut state)) = decals.get_mut(old_entity) {
+            if let Ok((_, mut vis, _, _, mut state, _)) = decals.get_mut(old_entity) {
                 vis.set_if_neq(Visibility::Hidden);
                 state.set_if_neq(PooledDecal { active: false });
                 pool.push_free_entity(old_entity);
@@ -690,25 +795,166 @@ pub fn handle_spawn_decal_events(
     }
 }
 
-/// Spawns a decal quad with its complete, archetype-stable component set.
+/// Spawns a decal with its complete, archetype-stable component set. World-space mark meshes
+/// are rewritten in place on reuse, so frustum culling is left to the PVS pass.
 fn spawn_decal_entity(
     commands: &mut Commands,
-    assets: &DecalAssets,
+    mesh: Handle<Mesh>,
     mat: Handle<StandardMaterial>,
     transform: Transform,
     pvs: PvsCluster,
 ) -> Entity {
     commands
         .spawn((
-            Mesh3d(assets.quad_mesh.clone()),
+            Mesh3d(mesh),
             MeshMaterial3d(mat),
             transform,
             Visibility::Inherited,
             NotShadowCaster,
+            NoFrustumCulling,
             pvs,
             PooledDecal { active: true },
         ))
         .id()
+}
+
+/// Mesh destination for one decal: a freshly built world-space mark, or the shared quad.
+enum MeshSlot<'a> {
+    Fresh(&'a mut Assets<Mesh>, Box<Mesh>),
+    Shared(Handle<Mesh>),
+}
+
+impl MeshSlot<'_> {
+    /// Stores the mesh as a new asset.
+    fn into_handle(self) -> Handle<Mesh> {
+        match self {
+            Self::Fresh(meshes, mesh) => meshes.add(*mesh),
+            Self::Shared(handle) => handle,
+        }
+    }
+
+    /// Overwrites `current` in place unless it is the shared quad (then adds a new asset).
+    fn into_handle_reusing(self, current: &Handle<Mesh>, shared: &Handle<Mesh>) -> Handle<Mesh> {
+        match self {
+            Self::Fresh(meshes, mesh) if current != shared => {
+                if meshes.insert(current, *mesh).is_ok() {
+                    current.clone()
+                } else {
+                    meshes.add(Mesh::from(Plane3d::default()))
+                }
+            }
+            other => other.into_handle(),
+        }
+    }
+}
+
+/// Projects `event` onto the BSP (`R_ProjectDecal`), falling back to a flat quad.
+fn project_decal(
+    bsp: Option<&etgold_bsp::BspMap>,
+    patches: &mut PatchCache,
+    event: &SpawnDecalEvent,
+    slot_index: usize,
+) -> MarkFragments {
+    // `CG_ImpactMark` spins marks randomly; footprints keep the player's heading.
+    let rotation = event
+        .rotation
+        .unwrap_or(((slot_index as f32) * 2.399_963_1) % std::f32::consts::TAU);
+    let projector = MarkProjector::new(
+        bevy_to_et_pos(event.pos),
+        bevy_to_et_pos(event.normal),
+        event.radius,
+        rotation,
+    );
+    bsp.map(|map| project_mark(map, patches, &projector))
+        .filter(|f| !f.is_empty())
+        .unwrap_or_else(|| flat_mark(&projector))
+}
+
+/// Bevy mesh for a projected mark: lifted off the surface (z-fight offset + per-slot
+/// stagger), counter-clockwise towards the viewer, with white vertex colours whose alpha
+/// [`fade_decals`] lowers during the fade-out.
+#[must_use]
+pub fn build_decal_mesh(fragments: &MarkFragments, slot_index: usize) -> Mesh {
+    let offset = DECAL_SURFACE_OFFSET + ((slot_index % 16) as f32) * DECAL_SLOT_STAGGER;
+    let positions: Vec<[f32; 3]> = fragments
+        .positions
+        .iter()
+        .zip(&fragments.normals)
+        .map(|(p, n)| et_pos_to_bevy(*p + *n * offset).to_array())
+        .collect();
+    let normals: Vec<[f32; 3]> = fragments
+        .normals
+        .iter()
+        .map(|n| et_dir_to_bevy(*n).to_array())
+        .collect();
+    let uvs: Vec<[f32; 2]> = fragments.uvs.iter().map(|uv| uv.to_array()).collect();
+    let colors = vec![[1.0_f32; 4]; positions.len()];
+    let mut indices = fragments.indices.clone();
+    for tri in indices.as_chunks_mut::<3>().0 {
+        let [a, b, c] = [tri[0], tri[1], tri[2]].map(|i| Vec3::from_array(positions[i as usize]));
+        let n = Vec3::from_array(normals[tri[0] as usize]);
+        if (b - a).cross(c - a).dot(n) < 0.0 {
+            tri.swap(1, 2);
+        }
+    }
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD,
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+    .with_inserted_indices(Indices::U32(indices))
+}
+
+/// `Update`: fades marks out over the final 1/16 of their lifetime (`R_ProjectDecal`
+/// `fadeTime = lifeTime >> 4`) by lowering their vertex alpha instead of popping them out.
+pub fn fade_decals(
+    time: Res<Time>,
+    mut pool: ResMut<DecalPool>,
+    meshes: Option<ResMut<Assets<Mesh>>>,
+    decal_meshes: Query<&Mesh3d, With<PooledDecal>>,
+    assets: Option<Res<DecalAssets>>,
+) {
+    let (Some(mut meshes), Some(assets)) = (meshes, assets) else {
+        return;
+    };
+    if pool.is_empty() {
+        return;
+    }
+    let now = time.elapsed_secs_f64();
+    for slot in pool.slots_mut() {
+        let (Some(fade_start), Some(expires), Some(entity)) =
+            (slot.fade_start_secs, slot.expires_at_secs, slot.entity)
+        else {
+            continue;
+        };
+        if now <= fade_start {
+            continue;
+        }
+        let alpha = decal_fade_alpha(now, fade_start, expires);
+        let bucket = (alpha * f32::from(FADE_BUCKETS)).round() as u8;
+        if bucket >= slot.fade_bucket {
+            continue;
+        }
+        slot.fade_bucket = bucket;
+        let Ok(handle) = decal_meshes.get(entity) else {
+            continue;
+        };
+        if handle.0 == assets.quad_mesh {
+            continue;
+        }
+        if let Some(mut mesh) = meshes.get_mut(&handle.0)
+            && let Some(bevy::mesh::VertexAttributeValues::Float32x4(colors)) =
+                mesh.attribute_mut(Mesh::ATTRIBUTE_COLOR)
+        {
+            let a = f32::from(bucket) / f32::from(FADE_BUCKETS);
+            for c in colors.iter_mut() {
+                c[3] = a;
+            }
+        }
+    }
 }
 
 /// Hides and recycles decals past their `cg_markTime` / `cg_bloodTime` lifetime and clears
@@ -967,6 +1213,7 @@ mod tests {
                 normal: Vec3::Y,
                 radius: 3.0,
                 kind: DecalKind::BulletHole,
+                rotation: None,
             });
         }
     }
@@ -1075,6 +1322,7 @@ mod tests {
                 normal: Vec3::Y,
                 radius: 4.0,
                 kind: DecalKind::BulletHoleMetal,
+                rotation: None,
             });
         app.update();
 
@@ -1095,5 +1343,59 @@ mod tests {
 
         assert!(app.world().resource::<DecalPool>().is_empty());
         assert!(app.world().get_entity(decal_entity).is_err());
+    }
+
+    #[test]
+    fn decals_fade_out_over_the_last_sixteenth_of_their_life() {
+        assert!((decal_fade_window_secs(20.0) - 1.25).abs() < 1e-6);
+        assert_eq!(decal_fade_alpha(10.0, 18.75, 20.0), 1.0);
+        assert!((decal_fade_alpha(19.375, 18.75, 20.0) - 0.5).abs() < 1e-4);
+        assert_eq!(decal_fade_alpha(20.0, 18.75, 20.0), 0.0);
+
+        let mut app = setup_decal_pool_app(4);
+        app.add_systems(Update, fade_decals.after(handle_spawn_decal_events));
+        write_decals(&mut app, 1);
+        app.update();
+        app.update();
+        let alpha = |app: &mut App| {
+            let mut q = app
+                .world_mut()
+                .query_filtered::<&Mesh3d, With<PooledDecal>>();
+            let handle = q.iter(app.world()).next().expect("decal").0.clone();
+            let meshes = app.world().resource::<Assets<Mesh>>();
+            let mesh = meshes.get(&handle).expect("own world-space mark mesh");
+            match mesh.attribute(Mesh::ATTRIBUTE_COLOR) {
+                Some(bevy::mesh::VertexAttributeValues::Float32x4(c)) => c[0][3],
+                _ => panic!("decal mesh carries vertex colours"),
+            }
+        };
+        assert_eq!(alpha(&mut app), 1.0);
+        // `cg_markTime 1000`: the fade starts at 937.5 ms.
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_millis(970));
+        app.update();
+        let a = alpha(&mut app);
+        assert!(a > 0.2 && a < 0.8, "half-faded mark, got {a}");
+    }
+
+    #[test]
+    fn decal_meshes_lie_flush_in_the_impact_plane() {
+        let fragments = flat_mark(&MarkProjector::new(
+            glam::Vec3::new(64.0, 0.0, 32.0),
+            glam::Vec3::X,
+            4.0,
+            0.3,
+        ));
+        let mesh = build_decal_mesh(&fragments, 0);
+        let Some(bevy::mesh::VertexAttributeValues::Float32x3(pos)) =
+            mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            panic!("positions");
+        };
+        for p in pos {
+            // ET +X wall normal is Bevy +X; the mark floats just off the wall.
+            assert!((p[0] - 64.0 - DECAL_SURFACE_OFFSET).abs() < 1e-4);
+        }
     }
 }

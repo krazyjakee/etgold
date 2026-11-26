@@ -1,0 +1,409 @@
+//! Decal projection onto world geometry (ET:Legacy renderer `tr_decals.c`
+//! `R_ProjectDecalOntoSurface` / `ProjectDecalOntoWinding`, the successor of Q3 `R_MarkFragments`).
+//!
+//! A mark is a box projector: a square of half-size `radius` on the plane through the impact
+//! point with normal `normal`, extruded `depth` units in front of and behind it. Every BSP face
+//! (planar polygons, triangle soups and tessellated Bezier patches) touched by the box that faces
+//! the projector is chopped by the box's six planes; the surviving polygons are the mark, so it
+//! wraps around corners and curved geometry instead of overhanging into the air.
+//!
+//! Everything here works in native Z-up space and is Bevy-free apart from the output mesh.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use etgold_bsp::{BspMap, FaceType, TessellatedPatch};
+use glam::{Vec2, Vec3};
+
+/// `SURF_SKY | SURF_NOIMPACT | SURF_NOMARKS | SURF_NODRAW`: surfaces that never take marks.
+const NO_MARK_SURFACES: i32 = 0x4 | 0x10 | 0x20 | 0x80;
+/// `CONTENTS_FOG` (fog volume brushes).
+const CONTENTS_FOG: i32 = 0x40;
+/// Patch subdivisions used for mark projection (matches the render tessellation density).
+const PATCH_SUBDIVISIONS: usize = 6;
+/// Fragment triangle budget per mark (`MAX_DECAL_VERTS` style bound).
+const MAX_MARK_TRIANGLES: usize = 384;
+
+/// A projected, clipped mark in Z-up world space.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MarkFragments {
+    pub positions: Vec<Vec3>,
+    pub normals: Vec<Vec3>,
+    pub uvs: Vec<Vec2>,
+    pub indices: Vec<u32>,
+}
+
+impl MarkFragments {
+    /// `true` when no geometry received the mark.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.indices.is_empty()
+    }
+
+    /// Number of triangles.
+    #[must_use]
+    pub fn triangle_count(&self) -> usize {
+        self.indices.len() / 3
+    }
+}
+
+/// Mark projector box.
+#[derive(Debug, Clone, Copy)]
+pub struct MarkProjector {
+    pub origin: Vec3,
+    /// Unit surface normal (the projector looks along `-normal`).
+    pub normal: Vec3,
+    /// In-plane texture `u` axis.
+    pub axis_u: Vec3,
+    /// In-plane texture `v` axis.
+    pub axis_v: Vec3,
+    pub radius: f32,
+    pub depth: f32,
+}
+
+impl MarkProjector {
+    /// Projector for a mark of `radius` at `origin` facing `normal`, spun `rotation` radians.
+    #[must_use]
+    pub fn new(origin: Vec3, normal: Vec3, radius: f32, rotation: f32) -> Self {
+        let n = normal.normalize_or(Vec3::Z);
+        // `PerpendicularVector` then `RotatePointAroundVector` (`CG_ImpactMark`).
+        let reference = if n.z.abs() < 0.9 { Vec3::Z } else { Vec3::X };
+        let base_u = reference.cross(n).normalize_or(Vec3::X);
+        let base_v = n.cross(base_u);
+        let (s, c) = rotation.sin_cos();
+        let axis_u = base_u * c + base_v * s;
+        let axis_v = n.cross(axis_u);
+        let radius = radius.max(0.5);
+        Self {
+            origin,
+            normal: n,
+            axis_u,
+            axis_v,
+            radius,
+            depth: radius.clamp(6.0, 48.0),
+        }
+    }
+
+    /// The six inward-facing clip planes `(normal, dist)`: keep `normal . p >= dist`.
+    fn planes(&self) -> [(Vec3, f32); 6] {
+        let o = self.origin;
+        let r = self.radius;
+        let d = self.depth;
+        [
+            (self.axis_u, self.axis_u.dot(o) - r),
+            (-self.axis_u, -self.axis_u.dot(o) - r),
+            (self.axis_v, self.axis_v.dot(o) - r),
+            (-self.axis_v, -self.axis_v.dot(o) - r),
+            (self.normal, self.normal.dot(o) - d),
+            (-self.normal, -self.normal.dot(o) - d),
+        ]
+    }
+
+    fn bounds(&self) -> (Vec3, Vec3) {
+        let extent = self.axis_u.abs() * self.radius
+            + self.axis_v.abs() * self.radius
+            + self.normal.abs() * self.depth;
+        (self.origin - extent, self.origin + extent)
+    }
+
+    fn uv(&self, p: Vec3) -> Vec2 {
+        let rel = p - self.origin;
+        Vec2::new(
+            rel.dot(self.axis_u) / (2.0 * self.radius) + 0.5,
+            0.5 - rel.dot(self.axis_v) / (2.0 * self.radius),
+        )
+    }
+}
+
+/// Tessellated patches, built lazily per face and reused for every mark on the same map.
+#[derive(Debug, Default)]
+pub struct PatchCache {
+    map: usize,
+    patches: HashMap<usize, Option<Arc<TessellatedPatch>>>,
+}
+
+impl PatchCache {
+    fn get(&mut self, bsp: &BspMap, face: usize) -> Option<Arc<TessellatedPatch>> {
+        let key = std::ptr::from_ref(bsp) as usize;
+        if self.map != key {
+            self.map = key;
+            self.patches.clear();
+        }
+        self.patches
+            .entry(face)
+            .or_insert_with(|| {
+                bsp.tessellate_face(face, PATCH_SUBDIVISIONS)
+                    .ok()
+                    .map(Arc::new)
+            })
+            .clone()
+    }
+}
+
+/// World faces (`*0` and the leaves' face lists) whose leaves touch `mins..=maxs`.
+fn faces_in_box(bsp: &BspMap, mins: Vec3, maxs: Vec3) -> Vec<usize> {
+    let mut faces = Vec::new();
+    let mut seen = HashSet::new();
+    if bsp.nodes.is_empty() || bsp.leaves.is_empty() {
+        return faces;
+    }
+    let mut stack = vec![0_i32];
+    let mut budget = (bsp.nodes.len() + bsp.leaves.len()).saturating_mul(2);
+    while let Some(index) = stack.pop() {
+        if budget == 0 {
+            break;
+        }
+        budget -= 1;
+        if index < 0 {
+            let Some(leaf) = bsp.leaves.get((!index) as usize) else {
+                continue;
+            };
+            let start = usize::try_from(leaf.first_leaf_face).unwrap_or(0);
+            let count = usize::try_from(leaf.num_leaf_faces).unwrap_or(0);
+            for &face in bsp.leaf_faces.iter().skip(start).take(count) {
+                if let Ok(face) = usize::try_from(face)
+                    && seen.insert(face)
+                {
+                    faces.push(face);
+                }
+            }
+            continue;
+        }
+        let Some(node) = bsp.nodes.get(index as usize) else {
+            continue;
+        };
+        let Some(plane) = usize::try_from(node.plane)
+            .ok()
+            .and_then(|p| bsp.planes.get(p))
+        else {
+            continue;
+        };
+        let pick = |pos: bool, lo: f32, hi: f32| if pos { hi } else { lo };
+        let far = Vec3::new(
+            pick(plane.normal.x >= 0.0, mins.x, maxs.x),
+            pick(plane.normal.y >= 0.0, mins.y, maxs.y),
+            pick(plane.normal.z >= 0.0, mins.z, maxs.z),
+        );
+        let near = Vec3::new(
+            pick(plane.normal.x < 0.0, mins.x, maxs.x),
+            pick(plane.normal.y < 0.0, mins.y, maxs.y),
+            pick(plane.normal.z < 0.0, mins.z, maxs.z),
+        );
+        if plane.signed_distance(far) >= 0.0 {
+            stack.push(node.children[0]);
+        }
+        if plane.signed_distance(near) < 0.0 {
+            stack.push(node.children[1]);
+        }
+    }
+    faces
+}
+
+/// Sutherland-Hodgman: keeps the part of `poly` with `normal . p >= dist`.
+fn chop(poly: &[Vec3], normal: Vec3, dist: f32, out: &mut Vec<Vec3>) {
+    out.clear();
+    let n = poly.len();
+    for i in 0..n {
+        let a = poly[i];
+        let b = poly[(i + 1) % n];
+        let da = normal.dot(a) - dist;
+        let db = normal.dot(b) - dist;
+        if da >= 0.0 {
+            out.push(a);
+        }
+        if (da >= 0.0) != (db >= 0.0) {
+            let t = da / (da - db);
+            out.push(a + (b - a) * t);
+        }
+    }
+}
+
+fn add_triangle(
+    proj: &MarkProjector,
+    planes: &[(Vec3, f32); 6],
+    tri: [Vec3; 3],
+    out: &mut MarkFragments,
+) {
+    if out.triangle_count() >= MAX_MARK_TRIANGLES {
+        return;
+    }
+    let face_normal = (tri[1] - tri[0]).cross(tri[2] - tri[0]);
+    let Some(face_normal) = face_normal.try_normalize() else {
+        return;
+    };
+    // Faces seen from either winding: orient towards the projector, then backface-cull
+    // surfaces turned away from it (`pd < -0.0001` in `ProjectDecalOntoWinding`, with a small
+    // grazing margin so marks do not smear along perpendicular walls).
+    let facing = face_normal.dot(proj.normal);
+    let face_normal = if facing < 0.0 {
+        -face_normal
+    } else {
+        face_normal
+    };
+    if facing.abs() < 0.1 {
+        return;
+    }
+    // Only the side of the surface that faces the impact takes the mark.
+    if face_normal.dot(proj.origin - tri[0]) < -proj.depth {
+        return;
+    }
+    let mut poly: Vec<Vec3> = tri.to_vec();
+    let mut scratch = Vec::with_capacity(8);
+    for &(n, d) in planes {
+        chop(&poly, n, d, &mut scratch);
+        std::mem::swap(&mut poly, &mut scratch);
+        if poly.len() < 3 {
+            return;
+        }
+    }
+    let base = out.positions.len() as u32;
+    for &p in &poly {
+        out.positions.push(p);
+        out.normals.push(face_normal);
+        out.uvs.push(proj.uv(p));
+    }
+    for i in 1..(poly.len() as u32 - 1) {
+        out.indices
+            .extend_from_slice(&[base, base + i, base + i + 1]);
+    }
+}
+
+/// Projects `proj` onto the world faces of `bsp`, returning the clipped mark polygons.
+#[must_use]
+pub fn project_mark(bsp: &BspMap, patches: &mut PatchCache, proj: &MarkProjector) -> MarkFragments {
+    let mut out = MarkFragments::default();
+    let planes = proj.planes();
+    let (mins, maxs) = proj.bounds();
+    for face_index in faces_in_box(bsp, mins, maxs) {
+        let Some(face) = bsp.faces.get(face_index) else {
+            continue;
+        };
+        if let Some(shader) = usize::try_from(face.shader_num)
+            .ok()
+            .and_then(|s| bsp.shaders.get(s))
+            && (shader.surface_flags & NO_MARK_SURFACES != 0
+                || shader.content_flags & CONTENTS_FOG != 0)
+        {
+            continue;
+        }
+        match face.face_type {
+            FaceType::Planar | FaceType::Mesh => {
+                let (Some(verts), Some(indices)) =
+                    (bsp.face_vertices(face), bsp.face_indices(face))
+                else {
+                    continue;
+                };
+                for tri in indices.as_chunks::<3>().0 {
+                    let vert = |i: i32| usize::try_from(i).ok().and_then(|i| verts.get(i));
+                    if let (Some(a), Some(b), Some(c)) = (vert(tri[0]), vert(tri[1]), vert(tri[2]))
+                    {
+                        add_triangle(
+                            proj,
+                            &planes,
+                            [a.position, b.position, c.position],
+                            &mut out,
+                        );
+                    }
+                }
+            }
+            FaceType::Patch => {
+                let Some(patch) = patches.get(bsp, face_index) else {
+                    continue;
+                };
+                for tri in patch.indices.as_chunks::<3>().0 {
+                    let vert = |i: u32| patch.vertices.get(i as usize).map(|v| v.position);
+                    if let (Some(a), Some(b), Some(c)) = (vert(tri[0]), vert(tri[1]), vert(tri[2]))
+                    {
+                        add_triangle(proj, &planes, [a, b, c], &mut out);
+                    }
+                }
+            }
+            FaceType::Flare | FaceType::Foliage => {}
+        }
+    }
+    out
+}
+
+/// Unclipped single quad for `proj` (no BSP loaded, or nothing received the mark).
+#[must_use]
+pub fn flat_mark(proj: &MarkProjector) -> MarkFragments {
+    let r = proj.radius;
+    let corners = [(-r, -r), (r, -r), (r, r), (-r, r)];
+    let mut out = MarkFragments::default();
+    for (u, v) in corners {
+        let p = proj.origin + proj.axis_u * u + proj.axis_v * v;
+        out.positions.push(p);
+        out.normals.push(proj.normal);
+        out.uvs.push(proj.uv(p));
+    }
+    out.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chopping_keeps_the_inside_of_the_plane() {
+        let square = [
+            Vec3::new(-1.0, -1.0, 0.0),
+            Vec3::new(1.0, -1.0, 0.0),
+            Vec3::new(1.0, 1.0, 0.0),
+            Vec3::new(-1.0, 1.0, 0.0),
+        ];
+        let mut out = Vec::new();
+        chop(&square, Vec3::X, 0.0, &mut out);
+        assert_eq!(out.len(), 4);
+        assert!(out.iter().all(|p| p.x >= -1e-6));
+    }
+
+    #[test]
+    fn a_mark_on_a_wall_edge_is_clipped_to_the_wall() {
+        let proj = MarkProjector::new(Vec3::new(0.0, 0.0, 0.0), Vec3::Z, 16.0, 0.0);
+        let planes = proj.planes();
+        let mut out = MarkFragments::default();
+        // A floor that ends at x = 4: the mark must not overhang past it.
+        let a = Vec3::new(-100.0, -100.0, 0.0);
+        let b = Vec3::new(4.0, -100.0, 0.0);
+        let c = Vec3::new(4.0, 100.0, 0.0);
+        let d = Vec3::new(-100.0, 100.0, 0.0);
+        add_triangle(&proj, &planes, [a, b, c], &mut out);
+        add_triangle(&proj, &planes, [a, c, d], &mut out);
+        assert!(!out.is_empty());
+        assert!(
+            out.positions
+                .iter()
+                .all(|p| p.x <= 4.0 + 1e-4 && p.x >= -16.0 - 1e-4)
+        );
+        assert!(out.positions.iter().all(|p| p.y.abs() <= 16.0 + 1e-4));
+        assert!(
+            out.uvs.iter().all(
+                |uv| (0.0..=1.0 + 1e-4).contains(&uv.x) && (-1e-4..=1.0 + 1e-4).contains(&uv.y)
+            )
+        );
+        // A wall perpendicular to the projector takes no mark.
+        let mut side = MarkFragments::default();
+        add_triangle(
+            &proj,
+            &planes,
+            [
+                Vec3::new(4.0, -10.0, -10.0),
+                Vec3::new(4.0, 10.0, -10.0),
+                Vec3::new(4.0, 10.0, 10.0),
+            ],
+            &mut side,
+        );
+        assert!(side.is_empty());
+    }
+
+    #[test]
+    fn flat_fallback_is_a_textured_quad() {
+        let proj = MarkProjector::new(Vec3::new(5.0, 5.0, 5.0), Vec3::X, 4.0, 1.0);
+        let quad = flat_mark(&proj);
+        assert_eq!(quad.triangle_count(), 2);
+        for p in &quad.positions {
+            assert!((p.x - 5.0).abs() < 1e-4, "quad lies in the impact plane");
+        }
+    }
+}

@@ -22,7 +22,7 @@ use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use etgold_cgame::{
     CGameAudioEvent, CGameFrameInput, CGameModule, CGameOutput, ClientEngineApi,
-    DecalKind as CgDecalKind, ScriptSpeakerAction, VfxKind, events::et_events_base,
+    ScriptSpeakerAction, events::et_events_base,
 };
 use etgold_cvar::{CmdArgs, CvarRegistry};
 // The `CL_CreateNewCommands` / `CL_ReadyToSendPacket` pacing lives in `etgold_net::pacing`
@@ -43,7 +43,7 @@ use tracing::{debug, info, warn};
 use super::ClientGameSession;
 use super::download::{missing_downloads, missing_pak_names, referenced_paks};
 use super::viewmodels;
-use crate::audio::{PlaySoundEvent, ScriptSpeakerCommand, SpeakerAction, et_pos_to_bevy};
+use crate::audio::{PlaySoundEvent, ScriptSpeakerCommand, SpeakerAction};
 use crate::input::{ConsoleCommandEvent, InputState};
 use crate::render::{LoadMapRequest, LoadedMapAssets, MapCollision};
 use crate::ui::connection::{ConnectionUiState, classify_drop};
@@ -52,10 +52,7 @@ use crate::ui::{
     CvarStore, HudViewModel, NetGraphHistory, NetGraphSample, ServerBrowserState, UiScreen,
 };
 use crate::vfx::gore::GoreSettings;
-use crate::vfx::{
-    DecalKind, ExplosionKind, ImpactSurface, SmokeKind, SpawnDecalEvent, SpawnVfxEvent,
-    et_dir_to_bevy,
-};
+use crate::vfx::{SpawnDecalEvent, SpawnVfxEvent};
 
 /// Seconds allowed for the renderer to load the server's map before giving up.
 pub const MAP_LOAD_TIMEOUT_SECS: f64 = 60.0;
@@ -992,195 +989,29 @@ pub fn route_cgame_output_system(
         ));
     }
 
-    for ev in &out.vfx {
-        if !cgame_vfx_allowed(ev.kind, &gore, next_roll(&mut rng)) {
-            continue;
-        }
-        let pos = et_pos_to_bevy(ev.origin);
-        let dir = et_dir_to_bevy(ev.direction_or_end);
-        let radius = if ev.scale > 1.0 { ev.scale } else { 64.0 };
-        let spawn = match ev.kind {
-            VfxKind::MuzzleFlash | VfxKind::FlameStream => {
-                // Shooter from the paired `EV_FIRE_WEAPON` sound; the flash rides its `tag_flash`.
-                let shooter = crate::render::weapons::muzzle_flash_shooter(out, ev.origin);
-                let (pos, dir) = shooter
-                    .and_then(|n| anchors.as_ref().and_then(|a| a.anchor(n)))
-                    .unwrap_or((pos, dir));
-                if ev.kind == VfxKind::FlameStream {
-                    SpawnVfxEvent::FlamethrowerJet { pos, dir }
-                } else {
-                    SpawnVfxEvent::MuzzleFlash {
-                        pos,
-                        dir,
-                        weapon_id: shooter.map_or(0, |n| shooter_weapon(&session, n)),
-                    }
-                }
-            }
-            VfxKind::BulletTracer | VfxKind::RailTrail => SpawnVfxEvent::Tracer {
-                start: pos,
-                end: et_pos_to_bevy(ev.direction_or_end),
-                color: Color::srgba(1.0, 0.9, 0.6, 0.8),
-            },
-            VfxKind::ImpactSparks => SpawnVfxEvent::ImpactSparks {
-                pos,
-                normal: dir,
-                surface: clip.as_deref().map_or(ImpactSurface::Stone, |clip| {
-                    trace_impact_surface(clip, ev.origin, ev.direction_or_end)
-                }),
-            },
-            VfxKind::BloodImpact => SpawnVfxEvent::BloodPuff {
-                pos,
-                normal: dir,
-                scale: ev.scale.max(0.25),
-            },
-            VfxKind::Gibs => SpawnVfxEvent::GibBurst {
-                pos,
-                normal: dir,
-                scale: ev.scale.max(0.25),
-            },
-            VfxKind::Explosion => SpawnVfxEvent::Explosion {
-                pos,
-                radius,
-                kind: ExplosionKind::Grenade,
-            },
-            VfxKind::MortarBlast => SpawnVfxEvent::Explosion {
-                pos,
-                radius,
-                kind: ExplosionKind::Artillery,
-            },
-            VfxKind::SmokePlume => SpawnVfxEvent::SmokePlume {
-                pos,
-                radius,
-                duration_sec: if ev.duration_ms > 0 {
-                    ev.duration_ms as f32 / 1000.0
-                } else {
-                    20.0
-                },
-                kind: SmokeKind::CovertSmoke,
-            },
-            VfxKind::BrassEject => SpawnVfxEvent::ShellCasing { pos, vel: dir },
-            VfxKind::WaterSplash => {
-                splashes.write(crate::render::splash::WaterSplashEvent {
-                    pos,
-                    normal: if dir.length_squared() > 0.0 {
-                        dir
-                    } else {
-                        Vec3::Y
-                    },
-                    radius: 16.0 * ev.scale.max(0.25),
-                    duration_sec: if ev.duration_ms > 0 {
-                        ev.duration_ms as f32 / 1000.0
-                    } else {
-                        0.4
-                    },
-                    color: ev.color,
-                });
-                continue;
-            }
-        };
-        vfx.write(spawn);
-    }
-
-    for ev in &out.decals {
-        let kind = match ev.kind {
-            CgDecalKind::BulletHole => {
-                if clip.as_deref().is_some_and(|c| {
-                    trace_impact_surface(c, ev.origin, ev.normal) == ImpactSurface::Metal
-                }) {
-                    DecalKind::BulletHoleMetal
-                } else {
-                    DecalKind::BulletHole
-                }
-            }
-            CgDecalKind::BulletHoleMetal => DecalKind::BulletHoleMetal,
-            CgDecalKind::BlastScorch => DecalKind::ScorchMark,
-            CgDecalKind::BloodSplatter => DecalKind::Blood,
-            CgDecalKind::Footprint => DecalKind::Footprint,
-        };
-        decals.write(SpawnDecalEvent {
-            pos: et_pos_to_bevy(ev.origin),
-            normal: et_dir_to_bevy(ev.normal),
-            radius: ev.radius,
-            kind,
-        });
-    }
-}
-
-/// Active weapon (`weapon_t`) of the entity that fired: the predicted playerstate for the local
-/// client, the interpolated entity state otherwise.
-fn shooter_weapon(session: &ClientGameSession, entity_num: i32) -> u16 {
+    // VFX / decal routing (`CG_Bullet` / `CG_MissileHitWall` client half): `vfx::routing`.
     let ps = session.cgame.prediction.predicted_player_state();
-    let weapon = if entity_num == ps.client_num {
-        ps.weapon
-    } else {
-        session
-            .cgame
-            .interpolated_entities()
-            .iter()
-            .find(|e| e.number == entity_num)
-            .map_or(0, |e| e.weapon)
+    let route_ctx = crate::vfx::routing::VfxRouteCtx {
+        clip: clip.as_deref(),
+        gore,
+        anchors: anchors.as_deref(),
+        entities: session.cgame.interpolated_entities(),
+        local: crate::vfx::routing::LocalShooter {
+            client_num: ps.client_num,
+            weapon: ps.weapon,
+            origin: ps.origin,
+            yaw: ps.viewangles.y,
+        },
     };
-    u16::try_from(weapon).unwrap_or(0)
+    let routed = crate::vfx::routing::route_cgame_vfx(out, &route_ctx, &mut rng);
+    vfx.write_batch(routed.vfx);
+    decals.write_batch(routed.decals);
+    splashes.write_batch(routed.splashes);
 }
 
-/// Impact material from BSP `surfaceFlags` (`CG_MissileHitWall` / `CG_Bullet` mark selection).
-#[must_use]
-pub fn impact_surface_from_flags(surface_flags: u32) -> ImpactSurface {
-    use etgold_physics::contents::{SURF_METAL, SURF_SNOW, SURF_WOOD};
-    if surface_flags & SURF_METAL != 0 {
-        ImpactSurface::Metal
-    } else if surface_flags & SURF_WOOD != 0 {
-        ImpactSurface::Wood
-    } else if surface_flags & SURF_SNOW != 0 {
-        ImpactSurface::Snow
-    } else {
-        ImpactSurface::Stone
-    }
-}
-
-/// Short trace into the impacted surface (`origin` along `-normal`, ET space) for its material.
-fn trace_impact_surface(clip: &ClipMap, origin: glam::Vec3, normal: glam::Vec3) -> ImpactSurface {
-    let n = normal.normalize_or_zero();
-    if n == glam::Vec3::ZERO {
-        return ImpactSurface::Stone;
-    }
-    let trace = clip.box_trace(
-        origin + n * 2.0,
-        origin - n * 4.0,
-        glam::Vec3::ZERO,
-        glam::Vec3::ZERO,
-        0,
-        etgold_physics::contents::MASK_SOLID,
-    );
-    if trace.fraction < 1.0 {
-        impact_surface_from_flags(trace.surface_flags)
-    } else {
-        ImpactSurface::Stone
-    }
-}
-
-/// Whether the `cg_gibs` / `cg_showblood` / `cg_bloodPuff` / `cg_tracers` / `cg_tracerChance` /
-/// `cg_brassTime` cvars let a cgame effect spawn; `roll` is uniform in `0.0..1.0`.
-#[must_use]
-pub fn cgame_vfx_allowed(kind: VfxKind, gore: &GoreSettings, roll: f32) -> bool {
-    match kind {
-        VfxKind::Gibs => gore.gibs_enabled(),
-        VfxKind::BloodImpact => gore.blood_puff_enabled(),
-        VfxKind::BulletTracer => gore.tracer_allowed(roll),
-        VfxKind::BrassEject => gore.brass_lifetime_secs().is_some(),
-        _ => true,
-    }
-}
-
-/// Xorshift roll in `0.0..1.0` (`random()` for `cg_tracerChance`).
-fn next_roll(state: &mut u32) -> f32 {
-    let mut x = if *state == 0 { 0x9E37_79B9 } else { *state };
-    x ^= x << 13;
-    x ^= x >> 17;
-    x ^= x << 5;
-    *state = x;
-    (x >> 8) as f32 / (1u32 << 24) as f32
-}
+#[cfg(test)]
+use crate::vfx::routing::next_roll;
+pub use crate::vfx::routing::{cgame_vfx_allowed, impact_surface_from_flags};
 
 #[cfg(test)]
 mod tests {
@@ -1192,6 +1023,8 @@ mod tests {
     use super::*;
     use crate::input::InputSettings;
     use crate::net_features::sysinfo::SystemInfoState;
+    use crate::vfx::{DecalKind, ImpactSurface};
+    use etgold_cgame::{DecalKind as CgDecalKind, VfxKind};
 
     const GETCHALLENGE: &[u8] = b"\xff\xff\xff\xffgetchallenge";
 

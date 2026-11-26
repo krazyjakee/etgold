@@ -423,7 +423,13 @@ pub fn handle_combat_light_events(
         (&mut PointLight, &mut Transform, &mut Visibility),
         Without<Camera3d>,
     >,
+    render_cvars: Option<Res<crate::render::image_quality::RenderCvarState>>,
 ) {
+    // `r_dynamiclight 0`: no combat dlights at all (`R_AddLightToScene` early-out).
+    if render_cvars.as_deref().is_some_and(|c| !c.dynamic_lights) {
+        events.clear();
+        return;
+    }
     let viewer_pos = active_viewer_pos(&cameras);
 
     // Lights spawned during this run are not query-visible until commands apply; a same-frame
@@ -682,5 +688,32 @@ mod tests {
         let pool = app.world().resource::<CombatLightPool>();
         assert_eq!(pool.active_count(), 1);
         assert!(pool.active_lights()[0].entity.is_some());
+    }
+
+    #[test]
+    fn r_dynamiclight_zero_spawns_no_combat_lights() {
+        let mut app = App::new();
+        let cvars = crate::render::image_quality::RenderCvarState {
+            dynamic_lights: false,
+            ..Default::default()
+        };
+        app.insert_resource(CombatLightPool::new(4))
+            .insert_resource(cvars)
+            .add_message::<SpawnCombatLightEvent>()
+            .add_systems(Update, handle_combat_light_events);
+        app.world_mut()
+            .resource_mut::<Messages<SpawnCombatLightEvent>>()
+            .write(SpawnCombatLightEvent {
+                pos: Vec3::ZERO,
+                color: Color::WHITE,
+                intensity: 50_000.0,
+                range: 200.0,
+                duration_sec: ROCKET_DECAY_SEC,
+                kind: CombatLightKind::Rocket,
+            });
+        app.update();
+        assert_eq!(app.world().resource::<CombatLightPool>().active_count(), 0);
+        let mut lights = app.world_mut().query::<&PointLight>();
+        assert_eq!(lights.iter(app.world()).count(), 0);
     }
 }

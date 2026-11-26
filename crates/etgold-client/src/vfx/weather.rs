@@ -175,7 +175,7 @@ impl SkyCeilingMap {
             .collect();
 
         // Rasterize non-sky solid faces from draw_verts/draw_indexes onto the ceiling grid.
-        for face in &map.faces {
+        for (face_index, face) in map.faces.iter().enumerate() {
             if !matches!(
                 face.face_type,
                 FaceType::Planar | FaceType::Mesh | FaceType::Patch
@@ -203,6 +203,29 @@ impl SkyCeilingMap {
                 continue;
             };
 
+            // Bezier patches: rasterize the tessellated surface, not just its control points,
+            // so curved roofs / arches leave no holes for rain to fall through.
+            if face.face_type == FaceType::Patch
+                && let Ok(patch) = map.tessellate_face(face_index, 4)
+            {
+                for tri in patch.indices.as_chunks::<3>().0 {
+                    let (Some(v0), Some(v1), Some(v2)) = (
+                        patch.vertices.get(tri[0] as usize),
+                        patch.vertices.get(tri[1] as usize),
+                        patch.vertices.get(tri[2] as usize),
+                    ) else {
+                        continue;
+                    };
+                    let p0 = et_pos_to_bevy(v0.position);
+                    let p1 = et_pos_to_bevy(v1.position);
+                    let p2 = et_pos_to_bevy(v2.position);
+                    if (p1 - p0).cross(p2 - p0).normalize_or_zero().y.abs() < 0.25 {
+                        continue;
+                    }
+                    ceiling.rasterize_triangle(p0, p1, p2);
+                }
+                continue;
+            }
             if face.num_indexes >= 3
                 && let (Ok(first_idx), Ok(num_idx)) = (
                     usize::try_from(face.first_index),
@@ -384,19 +407,227 @@ impl SkyCeilingMap {
 /// (e.g. `"T=RAIN,..."` or `"T=SNOW,..."`).
 #[must_use]
 pub fn detect_map_weather(map: &BspMap) -> WeatherKind {
-    let Some(ws) = map.worldspawn() else {
-        return WeatherKind::None;
+    map_atmosphere(map).map_or(WeatherKind::None, |a| a.kind)
+}
+
+/// Parsed worldspawn `"atmosphere"` (`CG_EffectParse`) of `map`.
+#[must_use]
+pub fn map_atmosphere(map: &BspMap) -> Option<AtmosphereParams> {
+    map.worldspawn()
+        .and_then(|ws| ws.get("atmosphere"))
+        .and_then(AtmosphereParams::parse)
+}
+
+/// `cg_atmosphericEffects` (`0` off, `0..1` scales the drop count, `>= 1` full).
+pub const ATMOSPHERIC_EFFECTS_CVAR: &str = "cg_atmosphericEffects";
+
+/// `CG_EffectParse` atmosphere description: `T=RAIN|SNOW` followed by `B=` base-weather
+/// seconds, `C=` change seconds, `G=` gust seconds, `BV=` / `GV=` base / gust horizontal drop
+/// velocity, `W=` base / gust drop weight, `D=` base / gust drop count, `H=` height offset.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AtmosphereParams {
+    pub kind: WeatherKind,
+    pub base_secs: (f32, f32),
+    pub change_secs: (f32, f32),
+    pub gust_secs: (f32, f32),
+    /// Z-up horizontal velocity `(x, y)` of drops in calm weather.
+    pub base_vec: glam::Vec2,
+    /// Z-up horizontal velocity `(x, y)` of drops during a gust.
+    pub gust_vec: glam::Vec2,
+    pub base_weight: f32,
+    pub gust_weight: f32,
+    pub base_drops: f32,
+    pub gust_drops: f32,
+    pub height_offset: i32,
+}
+
+impl AtmosphereParams {
+    /// `CG_EffectParse` defaults (`B=5 10`, `C=1`, `G=0 2`, `BV=0 0`, `GV=100 100`, `W=0.7 1.5`,
+    /// `D=300`).
+    #[must_use]
+    pub const fn defaults(kind: WeatherKind) -> Self {
+        Self {
+            kind,
+            base_secs: (5.0, 10.0),
+            change_secs: (1.0, 1.0),
+            gust_secs: (0.0, 2.0),
+            base_vec: glam::Vec2::ZERO,
+            gust_vec: glam::Vec2::new(100.0, 100.0),
+            base_weight: 0.7,
+            gust_weight: 1.5,
+            base_drops: 300.0,
+            gust_drops: 300.0,
+            height_offset: 0,
+        }
+    }
+
+    /// Parses an atmosphere string; it must start with `T=RAIN` or `T=SNOW`.
+    #[must_use]
+    pub fn parse(effect: &str) -> Option<Self> {
+        let mut out: Option<Self> = None;
+        for part in effect.split(',') {
+            let Some((key, value)) = part.split_once('=') else {
+                continue;
+            };
+            let key = key.trim();
+            let value = value.trim();
+            let Some(params) = out.as_mut() else {
+                // The first key must be the type.
+                if !key.eq_ignore_ascii_case("T") {
+                    return None;
+                }
+                let kind = if value.eq_ignore_ascii_case("RAIN") {
+                    WeatherKind::Rain
+                } else if value.eq_ignore_ascii_case("SNOW") {
+                    WeatherKind::Snow
+                } else {
+                    return None;
+                };
+                out = Some(Self::defaults(kind));
+                continue;
+            };
+            // `CG_EP_ParseFloats`: one value fills both.
+            let mut nums = value
+                .split_whitespace()
+                .map(|v| v.parse::<f32>().unwrap_or(0.0));
+            let a = nums.next().unwrap_or(0.0);
+            let b = nums.next().unwrap_or(a);
+            match key.to_ascii_uppercase().as_str() {
+                "B" => params.base_secs = (a, b),
+                "C" => params.change_secs = (a, b),
+                "G" => params.gust_secs = (a, b),
+                "BV" => params.base_vec = glam::Vec2::new(a, b),
+                "GV" => params.gust_vec = glam::Vec2::new(a, b),
+                "W" => (params.base_weight, params.gust_weight) = (a, b),
+                "D" => (params.base_drops, params.gust_drops) = (a, b),
+                "H" => params.height_offset = (a as i32).max(0),
+                _ => {}
+            }
+        }
+        out
+    }
+}
+
+/// Gust cycle of `CG_EffectGust` / `CG_EffectGustCurrent`: calm for `B` seconds, ramping over
+/// `C` seconds to the gust (`GV`, gust drop count) for `G` seconds and back.
+#[derive(Resource, Debug, Clone, Default)]
+pub struct AtmosphereState {
+    pub params: Option<AtmosphereParams>,
+    map_key: usize,
+    base_end: f64,
+    gust_start: f64,
+    gust_end: f64,
+    base_start: f64,
+    rng: u32,
+}
+
+impl AtmosphereState {
+    fn roll(&mut self) -> f32 {
+        crate::vfx::routing::next_roll(&mut self.rng)
+    }
+
+    fn range(&mut self, (lo, hi): (f32, f32)) -> f64 {
+        f64::from(lo + (hi - lo).max(0.0) * self.roll())
+    }
+
+    /// `CG_EffectGust`: schedules the next calm -> gust -> calm cycle starting at `now`.
+    pub fn schedule_gust(&mut self, now: f64) {
+        let Some(p) = self.params else {
+            return;
+        };
+        self.base_end = now + self.range(p.base_secs);
+        self.gust_start = self.base_end + self.range(p.change_secs);
+        self.gust_end = self.gust_start + self.range(p.gust_secs);
+        self.base_start = self.gust_end + self.range(p.change_secs);
+    }
+
+    /// `CG_EffectGustCurrent`: `(Z-up horizontal drop velocity, drop count)` at `now`,
+    /// rescheduling once the cycle ends.
+    pub fn current(&mut self, now: f64) -> Option<(glam::Vec2, f32)> {
+        let p = self.params?;
+        let lerp = |frac: f64| {
+            let f = frac.clamp(0.0, 1.0) as f32;
+            (
+                p.base_vec.lerp(p.gust_vec, f),
+                p.base_drops + (p.gust_drops - p.base_drops) * f,
+            )
+        };
+        let out = if now < self.base_end {
+            (p.base_vec, p.base_drops)
+        } else if now < self.gust_start {
+            lerp((now - self.base_end) / (self.gust_start - self.base_end).max(1e-3))
+        } else if now < self.gust_end {
+            (p.gust_vec, p.gust_drops)
+        } else {
+            let v = lerp(1.0 - (now - self.gust_end) / (self.base_start - self.gust_end).max(1e-3));
+            if now >= self.base_start {
+                self.schedule_gust(now);
+            }
+            v
+        };
+        Some(out)
+    }
+}
+
+/// Reference drop count giving [`WeatherConfig::intensity`] `1.0` (stock maps use `D=1000` for
+/// rain and `D=2000` for snow).
+const fn reference_drops(kind: WeatherKind) -> f32 {
+    match kind {
+        WeatherKind::Snow => 2000.0,
+        WeatherKind::Rain | WeatherKind::None => 1000.0,
+    }
+}
+
+/// Precipitation scale from `cg_atmosphericEffects` (`CG_AddAtmosphericEffects`).
+#[must_use]
+pub fn atmospheric_effects_scale(value: f32) -> f32 {
+    if value <= 0.0 { 0.0 } else { value.min(1.0) }
+}
+
+/// `Startup`: registers `cg_atmosphericEffects` (archived; vanilla 2.60b default `1`).
+pub fn register_weather_cvars_system(cvars: Option<ResMut<crate::ui::CvarStore>>) {
+    if let Some(mut cvars) = cvars {
+        let _ = cvars.0.register(
+            "cg_atmosphericEffects",
+            "1",
+            etgold_cvar::CvarFlags::ARCHIVE,
+        );
+    }
+}
+
+/// `Update`: parses the loaded map's atmosphere, runs the gust cycle, and drives
+/// [`WeatherConfig`] density / wind and `cg_atmosphericEffects`.
+pub fn update_atmosphere_system(
+    time: Res<Time>,
+    loaded_map: Option<Res<crate::render::bsp_loader::LoadedMapAssets>>,
+    cvars: Option<Res<crate::ui::CvarStore>>,
+    mut state: ResMut<AtmosphereState>,
+    mut config: ResMut<WeatherConfig>,
+) {
+    let now = time.elapsed_secs_f64();
+    let bsp = loaded_map.as_deref().and_then(|m| m.bsp.as_ref());
+    let key = bsp.map_or(0, |b| std::sync::Arc::as_ptr(b) as usize);
+    if key != state.map_key {
+        state.map_key = key;
+        state.params = bsp.and_then(|b| map_atmosphere(b));
+        state.rng = (key as u32) | 1;
+        state.schedule_gust(now);
+    }
+    let scale = cvars
+        .as_deref()
+        .and_then(|c| c.0.get_str(ATMOSPHERIC_EFFECTS_CVAR))
+        .and_then(|v| v.trim().parse::<f32>().ok())
+        .map_or(1.0, atmospheric_effects_scale);
+    let Some((vec, drops)) = state.current(now) else {
+        return;
     };
-    let Some(atmo) = ws.get("atmosphere") else {
-        return WeatherKind::None;
-    };
-    let upper = atmo.to_ascii_uppercase();
-    if upper.contains("T=RAIN") {
-        WeatherKind::Rain
-    } else if upper.contains("T=SNOW") {
-        WeatherKind::Snow
-    } else {
-        WeatherKind::None
+    let kind = state.params.map_or(WeatherKind::None, |p| p.kind);
+    let intensity = (drops / reference_drops(kind)).clamp(0.05, 2.0) * scale;
+    // The rain effect adds `wind * 2.2` to the drop velocity (Bevy `(x, -y)`).
+    let wind = Vec3::new(vec.x, 0.0, -vec.y) / 2.2;
+    if (config.intensity - intensity).abs() > 1e-3 || config.wind.distance(wind) > 0.05 {
+        config.intensity = intensity;
+        config.wind = wind;
     }
 }
 
@@ -513,6 +744,8 @@ fn parse_inline_fog_parms(raw: &str) -> Option<(glam::Vec3, f32)> {
 pub struct WeatherAssets {
     pub rain_effect: Handle<EffectAsset>,
     pub snow_effect: Handle<EffectAsset>,
+    /// Tiny droplet crown where a raindrop hits the ground / a roof.
+    pub rain_splash: Handle<EffectAsset>,
 }
 
 /// Legacy marker component kept for backwards compatibility; precipitation now runs on GPU via
@@ -1067,10 +1300,12 @@ pub fn init_weather_assets(mut commands: Commands, effects: Option<ResMut<Assets
     };
     let rain_effect = effects.add(build_rain_effect());
     let snow_effect = effects.add(build_snow_effect());
+    let rain_splash = effects.add(build_rain_splash_effect());
 
     commands.insert_resource(WeatherAssets {
         rain_effect,
         snow_effect,
+        rain_splash,
     });
 }
 
@@ -1229,6 +1464,160 @@ pub fn tick_weather_particles(
         ));
         if let Some(img) = ceiling_image {
             ec.insert(EffectMaterial { images: vec![img] });
+        }
+    }
+}
+
+/// Builds the one-shot droplet crown of a raindrop striking a surface.
+#[must_use]
+pub fn build_rain_splash_effect() -> EffectAsset {
+    let mut colors = Gradient::new();
+    colors.add_key(0.0, Vec4::new(0.80, 0.86, 0.92, 0.55));
+    colors.add_key(1.0, Vec4::new(0.80, 0.86, 0.92, 0.0));
+    let mut sizes = Gradient::new();
+    sizes.add_key(0.0, Vec3::new(1.1, 1.1, 1.0));
+    sizes.add_key(1.0, Vec3::new(0.6, 0.6, 1.0));
+    let writer = ExprWriter::new();
+    let init_pos = SetPositionCircleModifier {
+        center: writer.lit(Vec3::ZERO).expr(),
+        axis: writer.lit(Vec3::Y).expr(),
+        radius: writer.lit(1.5).expr(),
+        dimension: ShapeDimension::Volume,
+    };
+    let init_vel = SetAttributeModifier::new(
+        Attribute::VELOCITY,
+        writer
+            .lit(Vec3::new(-28.0, 35.0, -28.0))
+            .uniform(writer.lit(Vec3::new(28.0, 70.0, 28.0)))
+            .expr(),
+    );
+    let init_age = SetAttributeModifier::new(Attribute::AGE, writer.lit(0.0).expr());
+    let init_lifetime = SetAttributeModifier::new(
+        Attribute::LIFETIME,
+        writer.lit(0.18).uniform(writer.lit(0.3)).expr(),
+    );
+    let gravity = AccelModifier::new(writer.lit(Vec3::new(0.0, -520.0, 0.0)).expr());
+    EffectAsset::new(16, SpawnerSettings::once(5.0.into()), writer.finish())
+        .with_name("et_weather_rain_splash")
+        .with_simulation_space(SimulationSpace::Global)
+        .with_alpha_mode(HanabiAlphaMode::Blend)
+        .init(init_pos)
+        .init(init_vel)
+        .init(init_age)
+        .init(init_lifetime)
+        .update(gravity)
+        .render(ColorOverLifetimeModifier {
+            gradient: colors,
+            blend: ColorBlendMode::Overwrite,
+            mask: ColorBlendMask::RGBA,
+        })
+        .render(SizeOverLifetimeModifier {
+            gradient: sizes,
+            screen_space_size: false,
+        })
+        .render(OrientModifier::new(OrientMode::FaceCameraPosition))
+}
+
+/// Pooled splash emitter marker.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct RainSplash;
+
+/// Concurrent splash emitters around the viewer (re-triggered round-robin).
+pub const MAX_RAIN_SPLASHES: usize = 48;
+
+/// Splashes per second around the viewer for `intensity` / `quality`.
+#[must_use]
+pub fn rain_splash_rate(kind: WeatherKind, quality: VfxQuality, intensity: f32) -> f32 {
+    if kind != WeatherKind::Rain {
+        return 0.0;
+    }
+    90.0 * quality.particle_density_scale() * intensity.clamp(0.0, 2.0)
+}
+
+/// Splash state: round-robin emitter ring and the fractional spawn accumulator.
+#[derive(Default)]
+pub struct RainSplashState {
+    ring: Vec<Entity>,
+    cursor: usize,
+    accum: f32,
+    rng: u32,
+}
+
+/// `Update`: raindrops strike the surface under each `SkyCeilingMap` column around the viewer
+/// (the column's highest solid surface: open ground, or the roof sheltering it) with a small
+/// droplet crown.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+pub fn spawn_rain_splashes_system(
+    mut commands: Commands,
+    time: Res<Time>,
+    config: Res<WeatherConfig>,
+    quality: Res<VfxQuality>,
+    ceiling: Res<SkyCeilingMap>,
+    assets: Option<Res<WeatherAssets>>,
+    cameras: Query<
+        (&Camera, &GlobalTransform),
+        (
+            With<Camera3d>,
+            Without<SkyPortalCamera>,
+            Without<crate::render::multiview::MultiviewCamera>,
+        ),
+    >,
+    mut splashes: Query<(&mut Transform, &mut EffectSpawner), With<RainSplash>>,
+    occlusion: Option<Res<WorldViewOcclusion>>,
+    mut state: Local<RainSplashState>,
+) {
+    let rate = rain_splash_rate(config.kind, *quality, config.intensity);
+    let hidden = occlusion
+        .as_deref()
+        .is_some_and(WorldViewOcclusion::is_occluded);
+    if rate <= 0.0 || hidden {
+        if config.kind != WeatherKind::Rain {
+            for e in state.ring.drain(..) {
+                commands.entity(e).try_despawn();
+            }
+        }
+        state.accum = 0.0;
+        return;
+    }
+    let Some(assets) = assets else {
+        return;
+    };
+    let Some(viewer) = cameras
+        .iter()
+        .find(|(camera, _)| camera.is_active)
+        .map(|(_, tf)| tf.translation())
+    else {
+        return;
+    };
+    state.accum += rate * time.delta_secs();
+    let radius = config.spawn_radius.clamp(64.0, 600.0) * 0.6;
+    while state.accum >= 1.0 {
+        state.accum -= 1.0;
+        let a = crate::vfx::routing::next_roll(&mut state.rng) * std::f32::consts::TAU;
+        let r = crate::vfx::routing::next_roll(&mut state.rng).sqrt() * radius;
+        let (x, z) = (viewer.x + a.cos() * r, viewer.z + a.sin() * r);
+        let Some(y) = ceiling.ceiling_height_at(x, z) else {
+            continue;
+        };
+        let pos = Vec3::new(x, y + 1.0, z);
+        if state.ring.len() < MAX_RAIN_SPLASHES {
+            let e = commands
+                .spawn((
+                    Name::new("RainSplash"),
+                    RainSplash,
+                    ParticleEffect::new(assets.rain_splash.clone()),
+                    EffectSpawner::new(&SpawnerSettings::once(5.0.into())),
+                    Transform::from_translation(pos),
+                ))
+                .id();
+            state.ring.push(e);
+            continue;
+        }
+        let slot = state.cursor % state.ring.len();
+        state.cursor = state.cursor.wrapping_add(1);
+        if let Ok((mut tf, mut spawner)) = splashes.get_mut(state.ring[slot]) {
+            tf.translation = pos;
+            spawner.reset();
         }
     }
 }
@@ -1769,5 +2158,84 @@ mod tests {
                 .contains("textureLoad(material_texture_0")
         );
         assert!(!snow.render_shader_source.contains("properties_array_index"));
+    }
+}
+
+#[cfg(test)]
+mod atmosphere_tests {
+    use super::*;
+
+    #[test]
+    fn atmosphere_parser_reads_every_cg_effectparse_key() {
+        let p = AtmosphereParams::parse(
+            "T=RAIN,B=5 10,C=0.5 2,G=0.5 2,BV=30 100,GV=20 80,W=1 2,D=1000 1200,H=512",
+        )
+        .expect("rain");
+        assert_eq!(p.kind, WeatherKind::Rain);
+        assert_eq!(p.base_secs, (5.0, 10.0));
+        assert_eq!(p.change_secs, (0.5, 2.0));
+        assert_eq!(p.gust_secs, (0.5, 2.0));
+        assert_eq!(p.base_vec, glam::Vec2::new(30.0, 100.0));
+        assert_eq!(p.gust_vec, glam::Vec2::new(20.0, 80.0));
+        assert_eq!((p.base_weight, p.gust_weight), (1.0, 2.0));
+        assert_eq!((p.base_drops, p.gust_drops), (1000.0, 1200.0));
+        assert_eq!(p.height_offset, 512);
+        // Single values fill both slots; defaults apply to missing keys.
+        let s = AtmosphereParams::parse("T=SNOW,C=0.5,D=2000").expect("snow");
+        assert_eq!(s.kind, WeatherKind::Snow);
+        assert_eq!(s.change_secs, (0.5, 0.5));
+        assert_eq!(s.gust_vec, glam::Vec2::new(100.0, 100.0));
+        // The type must come first (`"Atmospheric effect must start with a type."`).
+        assert!(AtmosphereParams::parse("B=5 10,T=RAIN").is_none());
+        assert!(AtmosphereParams::parse("T=HAIL").is_none());
+    }
+
+    #[test]
+    fn gust_cycle_moves_from_base_to_gust_wind_and_back() {
+        let mut state = AtmosphereState {
+            params: AtmosphereParams::parse("T=RAIN,B=2,C=1,G=3,BV=0 0,GV=200 0,D=500 1500"),
+            rng: 7,
+            ..AtmosphereState::default()
+        };
+        state.schedule_gust(0.0);
+        let (calm, calm_drops) = state.current(1.0).unwrap();
+        assert_eq!(calm, glam::Vec2::ZERO);
+        assert_eq!(calm_drops, 500.0);
+        let (ramp, _) = state.current(2.5).unwrap();
+        assert!(
+            ramp.x > 0.0 && ramp.x < 200.0,
+            "ramping into the gust: {ramp:?}"
+        );
+        let (gust, gust_drops) = state.current(4.5).unwrap();
+        assert_eq!(gust, glam::Vec2::new(200.0, 0.0));
+        assert_eq!(gust_drops, 1500.0);
+        // After the cycle ends a new one is scheduled from calm.
+        let _ = state.current(7.5);
+        let (again, _) = state.current(7.6).unwrap();
+        assert_eq!(again, glam::Vec2::ZERO);
+    }
+
+    #[test]
+    fn rain_splashes_follow_rain_intensity_only() {
+        assert_eq!(
+            rain_splash_rate(WeatherKind::Snow, VfxQuality::Ultra, 1.0),
+            0.0
+        );
+        assert_eq!(
+            rain_splash_rate(WeatherKind::Rain, VfxQuality::Enhanced, 0.0),
+            0.0
+        );
+        assert!(
+            rain_splash_rate(WeatherKind::Rain, VfxQuality::Enhanced, 1.0)
+                > rain_splash_rate(WeatherKind::Rain, VfxQuality::Classic, 1.0)
+        );
+    }
+
+    #[test]
+    fn atmospheric_effects_cvar_disables_and_scales_precipitation() {
+        assert_eq!(atmospheric_effects_scale(0.0), 0.0);
+        assert_eq!(atmospheric_effects_scale(-1.0), 0.0);
+        assert!((atmospheric_effects_scale(0.5) - 0.5).abs() < 1e-6);
+        assert_eq!(atmospheric_effects_scale(2.0), 1.0);
     }
 }
