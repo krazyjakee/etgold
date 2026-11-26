@@ -501,6 +501,17 @@ fn quantize_angle(deg: f32) -> i16 {
 /// `backlerp` buckets per animation frame for characters drawn at full rate (4 sub-frame steps
 /// at 20 fps animations = 80 Hz pose cadence, avoiding per-frame 144 Hz GPU mesh re-uploads, #355).
 const FULL_RATE_BACKLERP_STEPS: u16 = 4;
+/// Fine `backlerp` buckets per animation frame for visible near-field characters when Visual Lab
+/// `r_expSmoothAnimations` is enabled (256 substeps -> continuous sub-frame skinning on 144–360+
+/// Hz displays while still skipping paused/identical frames, #376).
+pub const SMOOTH_BACKLERP_STEPS: u16 = 256;
+/// Maximum camera distance (Quake units) for continuous sub-frame character skinning when
+/// `r_expSmoothAnimations` is enabled (#376).
+pub const SMOOTH_ANIM_MAX_DIST: f32 = 768.0;
+/// Maximum number of closest visible near-field characters skinned smoothly per frame when
+/// `r_expSmoothAnimations` is enabled, bounding CPU/GPU upload cost in 24–32 player combat
+/// (#376).
+pub const MAX_SMOOTH_ANIM_CHARACTERS: usize = 8;
 /// `backlerp` buckets per animation frame for mid-distance characters (60 Hz pose cadence).
 const MID_RATE_BACKLERP_STEPS: u16 = 3;
 /// `backlerp` buckets per animation frame for distant characters and for characters only seen
@@ -593,6 +604,15 @@ impl<'a> MainCameraView<'a> {
         }
     }
 
+    /// Returns `true` if a Bevy-space bounding sphere intersects the main camera frustum.
+    fn in_frustum(&self, center: Vec3, radius: f32) -> bool {
+        let sphere = BoundingSphere {
+            center: Vec3A::from(center),
+            radius: radius + VIEW_CULL_MARGIN,
+        };
+        self.frustum.intersects_sphere(&sphere, true)
+    }
+
     /// Rig view for a Bevy-space bounding sphere.
     fn rig_view(
         &self,
@@ -601,15 +621,30 @@ impl<'a> MainCameraView<'a> {
         mesh: &MdmModel,
         lod: &ModelLodSettings,
     ) -> RigView {
-        let sphere = BoundingSphere {
-            center: Vec3A::from(center),
-            radius: radius + VIEW_CULL_MARGIN,
-        };
-        let in_main_view = self.frustum.intersects_sphere(&sphere, true);
+        let in_main_view = self.in_frustum(center, radius);
         let depth = self.forward.dot(center - self.position);
         let projected_radius = project_radius(radius, depth, self.proj_y);
         RigView::from_projection(in_main_view, projected_radius, mesh, lod)
     }
+}
+
+/// Selects up to `max_count` closest visible near-field rigs within `max_dist` (Quake units)
+/// from `(id, distance_sq)` candidates, writing the winning IDs into `out_selected` without
+/// allocating on steady frames (`#376`).
+fn select_smooth_near_field<T: Copy + Ord>(
+    candidates: &mut Vec<(T, f32)>,
+    max_dist: f32,
+    max_count: usize,
+    out_selected: &mut Vec<T>,
+) {
+    out_selected.clear();
+    if max_count == 0 || !max_dist.is_finite() || max_dist <= 0.0 {
+        return;
+    }
+    let max_dist_sq = max_dist * max_dist;
+    candidates.retain(|&(_, d2)| d2.is_finite() && d2 <= max_dist_sq);
+    candidates.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+    out_selected.extend(candidates.iter().take(max_count).map(|&(id, _)| id));
 }
 
 /// `backlerp` bucket (`0..steps`) within the current animation frame.
@@ -621,15 +656,34 @@ fn quantize_backlerp(backlerp: f32, steps: u16) -> u16 {
 
 /// Pose key for the current lerp frames: identical keys skip pose evaluation, CPU skinning and
 /// the GPU vertex re-upload.
+#[cfg(test)]
 fn character_pose_key(
     legs: &LerpFrame,
     torso: &LerpFrame,
     torso_offset: glam::Vec3,
     view: RigView,
 ) -> CharacterPoseKey {
-    let steps = view.backlerp_steps();
-    // Reduced-rate rigs aim in whole degrees instead of 1/16 degree steps.
-    let angle_div = if steps == FULL_RATE_BACKLERP_STEPS {
+    character_pose_key_with_smooth(legs, torso, torso_offset, view, false)
+}
+
+/// Pose key for the current lerp frames, optionally enabling fine sub-frame `backlerp` resolution
+/// ([`SMOOTH_BACKLERP_STEPS`]) for budgeted visible near-field characters (`r_expSmoothAnimations`,
+/// #376).
+fn character_pose_key_with_smooth(
+    legs: &LerpFrame,
+    torso: &LerpFrame,
+    torso_offset: glam::Vec3,
+    view: RigView,
+    smooth: bool,
+) -> CharacterPoseKey {
+    let steps = if smooth && view.in_main_view {
+        SMOOTH_BACKLERP_STEPS
+    } else {
+        view.backlerp_steps()
+    };
+    // Full-rate and smooth near-field rigs aim in 1/16 degree steps; reduced-rate rigs use whole
+    // degrees.
+    let angle_div = if steps >= FULL_RATE_BACKLERP_STEPS {
         1
     } else {
         16
@@ -1185,6 +1239,10 @@ pub struct CharacterSkinScratch {
     normals: Vec<glam::Vec3>,
     /// `cg.time` of the previous live frame (`cg.frametime` source).
     last_cg_time_ms: Option<i32>,
+    /// Reusable near-field smooth-animation candidate buffer (`r_expSmoothAnimations`, #376).
+    smooth_candidates: Vec<(Entity, f32)>,
+    /// Winning closest visible near-field rig entities (at most [`MAX_SMOOTH_ANIM_CHARACTERS`]).
+    smooth_selected: Vec<Entity>,
 }
 
 impl Default for CharacterSkinScratch {
@@ -1196,6 +1254,8 @@ impl Default for CharacterSkinScratch {
             positions: Vec::new(),
             normals: Vec::new(),
             last_cg_time_ms: None,
+            smooth_candidates: Vec::new(),
+            smooth_selected: Vec::new(),
         }
     }
 }
@@ -1205,14 +1265,20 @@ impl Default for CharacterSkinScratch {
 /// Pose evaluation, CPU skinning and the mesh re-upload only run when the rig's
 /// [`CharacterPoseKey`] changes; the key's `backlerp` resolution and the skinned continuous-LOD
 /// vertex prefix come from the main camera (shadow-cascade-only rigs update at reduced rate).
-#[allow(clippy::too_many_arguments)]
+/// When Visual Lab `r_expSmoothAnimations` is active, up to [`MAX_SMOOTH_ANIM_CHARACTERS`]
+/// closest visible near-field characters within [`SMOOTH_ANIM_MAX_DIST`] switch to fine
+/// sub-frame `backlerp` interpolation ([`SMOOTH_BACKLERP_STEPS`]) while distant and off-screen
+/// characters stay on the LOD-budgeted quantized cadence (#376).
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn animate_characters_system(
     time: Res<Time>,
     frame: Option<Res<LiveFrame>>,
     cvars: Option<Res<CvarStore>>,
     lod_settings: Option<Res<ModelLodSettings>>,
+    cached_vl: Option<Res<super::visual_lab::CachedEffectiveVisualLab>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut rigs: Query<(
+        Entity,
         &mut CharacterAnimState,
         &mut CharacterRig,
         Option<&InheritedVisibility>,
@@ -1246,10 +1312,8 @@ pub fn animate_characters_system(
         }
         None => {
             scratch.last_cg_time_ms = None;
-            (
-                (time.elapsed_secs_f64() * 1000.0) as i32,
-                time.delta_secs() * 1000.0,
-            )
+            let dt_sec = crate::vfx::clamp_visual_dt(time.delta_secs());
+            ((time.elapsed_secs_f64() * 1000.0) as i32, dt_sec * 1000.0)
         }
     };
     let swing_speed = cvars
@@ -1257,9 +1321,51 @@ pub fn animate_characters_system(
         .and_then(|c| c.0.get_f32("cg_swingSpeed"))
         .unwrap_or(DEFAULT_SWING_SPEED);
     let lod_settings = lod_settings.as_deref().copied().unwrap_or_default();
+    let smooth_animations = cached_vl
+        .as_deref()
+        .is_some_and(|c| c.0.smooth_animations);
     let camera = cameras.iter().next().map(MainCameraView::new);
 
-    for (mut state, mut rig, inh_vis, root_transform, preview) in &mut rigs {
+    // Zero overhead when `r_expSmoothAnimations` is off: only select near-field smooth rigs
+    // when Visual Lab smooth animations are active (#376).
+    scratch.smooth_selected.clear();
+    if smooth_animations && let Some(cam) = &camera {
+        scratch.smooth_candidates.clear();
+        for (entity, state, rig, inh_vis, root_transform, preview) in rigs.iter() {
+            if preview || inh_vis.is_some_and(|v| !v.get()) {
+                continue;
+            }
+            if rig.last_pose.is_some()
+                && !rig.surfaces.is_empty()
+                && rig
+                    .surfaces
+                    .iter()
+                    .all(|surface| view_vis.get(surface.entity).is_ok_and(|v| !v.get()))
+            {
+                continue;
+            }
+            let (Some(root), Some((local_origin, radius))) =
+                (root_transform, rig.character.frame_bounds(&state.legs))
+            else {
+                continue;
+            };
+            let center = root.translation() + et_to_bevy_pos(local_origin);
+            let dist_sq = (center - cam.position).length_squared();
+            if dist_sq <= SMOOTH_ANIM_MAX_DIST * SMOOTH_ANIM_MAX_DIST
+                && cam.in_frustum(center, radius)
+            {
+                scratch.smooth_candidates.push((entity, dist_sq));
+            }
+        }
+        select_smooth_near_field(
+            &mut scratch.smooth_candidates,
+            SMOOTH_ANIM_MAX_DIST,
+            MAX_SMOOTH_ANIM_CHARACTERS,
+            &mut scratch.smooth_selected,
+        );
+    }
+
+    for (entity, mut state, mut rig, inh_vis, root_transform, preview) in &mut rigs {
         if inh_vis.is_some_and(|v| !v.get()) {
             continue;
         }
@@ -1391,7 +1497,15 @@ pub fn animate_characters_system(
             ),
             _ => RigView::FULL,
         };
-        let pose_key = character_pose_key(&state.legs, &state.torso, torso_offset, view);
+        let smooth_rig =
+            smooth_animations && (preview || scratch.smooth_selected.contains(&entity));
+        let pose_key = character_pose_key_with_smooth(
+            &state.legs,
+            &state.torso,
+            torso_offset,
+            view,
+            smooth_rig,
+        );
 
         // `AnglesToAxis(legsAngles, legs)`: the whole body hangs under the legs axis.
         let legs_angles_q = [
@@ -1922,5 +2036,73 @@ mod tests {
         assert_eq!(out.len(), 1);
         let mut templates = world.query::<&LightgridTemplate>();
         assert_eq!(templates.iter(&world).count(), 1);
+    }
+
+    #[test]
+    fn smooth_character_budget_caps_near_field_count_and_keeps_far_and_classic_quantized() {
+        // 12 visible near rigs (within 768u) + 4 distant rigs (> 768u): only the 8 closest
+        // near-field rigs may be selected for continuous sub-frame skinning.
+        let mut candidates: Vec<(usize, f32)> = (0..16)
+            .map(|i| {
+                let dist = if i < 12 {
+                    100.0 + (i as f32) * 50.0
+                } else {
+                    SMOOTH_ANIM_MAX_DIST + 64.0 + (i as f32) * 100.0
+                };
+                (i, dist * dist)
+            })
+            .collect();
+        // Reverse order to prove sorting picks the closest, not the first.
+        candidates.reverse();
+        let mut selected = Vec::new();
+        select_smooth_near_field(
+            &mut candidates,
+            SMOOTH_ANIM_MAX_DIST,
+            MAX_SMOOTH_ANIM_CHARACTERS,
+            &mut selected,
+        );
+        assert_eq!(selected.len(), MAX_SMOOTH_ANIM_CHARACTERS);
+        assert_eq!(selected, vec![0, 1, 2, 3, 4, 5, 6, 7]);
+
+        // Verify pose key behavior: smooth near-field distinguishes 240/360 Hz sub-frame deltas
+        // (1 ms apart inside a 50 ms anim frame) while Classic / smooth=false stays quantized.
+        let mesh = lod_test_mesh(100, 50);
+        let lod = ModelLodSettings::default();
+        let near = RigView::from_projection(true, 0.25, &mesh, &lod);
+        let far = RigView::from_projection(true, 0.01, &mesh, &lod);
+        let shadow_only = RigView::from_projection(false, 0.25, &mesh, &lod);
+        let a = lerp_at(1010);
+        let sub = lerp_at(1011);
+
+        // Classic / disabled (`smooth = false`): 1 ms step stays in the same 80 Hz bucket.
+        assert_eq!(
+            character_pose_key_with_smooth(&a, &a, glam::Vec3::ZERO, near, false),
+            character_pose_key_with_smooth(&sub, &sub, glam::Vec3::ZERO, near, false)
+        );
+        assert_eq!(
+            character_pose_key_with_smooth(&a, &a, glam::Vec3::ZERO, near, false).backlerp_steps,
+            FULL_RATE_BACKLERP_STEPS
+        );
+        // Smooth near-field (`smooth = true`, `in_main_view = true`): 1 ms step updates smoothly,
+        // while identical paused poses still produce identical keys (zero redundant uploads).
+        let smooth_a = character_pose_key_with_smooth(&a, &a, glam::Vec3::ZERO, near, true);
+        let smooth_sub = character_pose_key_with_smooth(&sub, &sub, glam::Vec3::ZERO, near, true);
+        assert_eq!(smooth_a.backlerp_steps, SMOOTH_BACKLERP_STEPS);
+        assert_ne!(smooth_a, smooth_sub);
+        assert_eq!(
+            smooth_a,
+            character_pose_key_with_smooth(&a, &a, glam::Vec3::ZERO, near, true)
+        );
+        // Off-screen shadow-only rig NEVER uses smooth steps even if passed `smooth = true`.
+        assert_eq!(
+            character_pose_key_with_smooth(&a, &a, glam::Vec3::ZERO, shadow_only, true)
+                .backlerp_steps,
+            LOW_RATE_BACKLERP_STEPS
+        );
+        // Distant rig (outside smooth budget -> `smooth = false`) stays on low LOD cadence.
+        assert_eq!(
+            character_pose_key_with_smooth(&a, &a, glam::Vec3::ZERO, far, false).backlerp_steps,
+            LOW_RATE_BACKLERP_STEPS
+        );
     }
 }

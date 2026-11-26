@@ -353,6 +353,12 @@ impl Plugin for EtRenderPlugin {
                 (
                     animate_characters_system.before(TransformSystems::Propagate),
                     update_dynamic_lightgrid_system.after(TransformSystems::Propagate),
+                    visual_lab::camera::sync_camera_motion_history_system
+                        .after(TransformSystems::Propagate)
+                        .after(bevy::camera::CameraUpdateSystems),
+                    crate::bridge::world::sync_dynamic_motion_vectors_system
+                        .after(TransformSystems::Propagate)
+                        .after(visual_lab::camera::sync_camera_motion_history_system),
                     crate::bridge::world::draw_entity_bboxes_system
                         .after(TransformSystems::Propagate),
                     crate::bridge::world::populate_devtools_inspector_system

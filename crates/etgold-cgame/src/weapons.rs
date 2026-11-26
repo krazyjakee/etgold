@@ -778,7 +778,7 @@ impl ViewModelState {
         look_delta_deg: Vec2,
         base_fov_deg: f32,
     ) {
-        let dt = dt_sec.clamp(0.0, 0.2);
+        let dt = clamp_viewmodel_dt(dt_sec);
         let dt_ms = (dt * 1000.0).round() as i32;
 
         if let Some(ps_weapon) = WeaponId::from_i32(ps.weapon)
@@ -848,7 +848,11 @@ impl ViewModelState {
 
         // Look sway (lagged spring damping toward 0). The yaw delta takes the shortest way
         // round so turning across the `±180°` seam never reads as a `±358°` swing.
-        let look_delta_deg = Vec2::new(look_delta_deg.x, shortest_angle_delta(look_delta_deg.y));
+        let look_delta_deg = if look_delta_deg.is_finite() {
+            Vec2::new(look_delta_deg.x, shortest_angle_delta(look_delta_deg.y))
+        } else {
+            Vec2::ZERO
+        };
         let target_sway = Vec3::new(
             (look_delta_deg.x * 0.15).clamp(-4.0, 4.0),
             (-look_delta_deg.y * 0.15).clamp(-4.0, 4.0),
@@ -857,21 +861,26 @@ impl ViewModelState {
         let sway_blend = 1.0 - (-dt * 14.0).exp();
         self.sway_angles = self.sway_angles.lerp(target_sway, sway_blend);
 
-        // Critically-damped recoil kick spring (`F = -k*x - c*v`).
-        let stiffness = 180.0_f32;
-        let damping = 22.0_f32;
-        let accel = -stiffness * self.recoil_offset - damping * self.recoil_velocity;
-        self.recoil_velocity += accel * dt;
-        self.recoil_offset += self.recoil_velocity * dt;
+        // Exact closed-form damped recoil kick spring (`F = -k*x - c*v`) so recoil trajectory
+        // and convergence are mathematically invariant across 60 / 125 / 144 / 240 / 360+ FPS.
+        let (next_offset, next_velocity) =
+            step_damped_spring(self.recoil_offset, self.recoil_velocity, 180.0, 22.0, dt);
+        self.recoil_offset = next_offset;
+        self.recoil_velocity = next_velocity;
         let angle_decay = (-dt * 14.0).exp();
         self.recoil_angles *= angle_decay;
 
         // Scoped FOV: binoculars only zoom while `EF_ZOOMING` (`+zoom` held).
         self.is_scoped = optics_active(self.active_weapon, ps.e_flags);
-        let target_fov = if self.is_scoped {
-            def.scoped_fov_deg.unwrap_or(base_fov_deg)
-        } else {
+        let safe_base_fov = if base_fov_deg.is_finite() {
             base_fov_deg.clamp(60.0, 120.0)
+        } else {
+            90.0
+        };
+        let target_fov = if self.is_scoped {
+            def.scoped_fov_deg.unwrap_or(safe_base_fov)
+        } else {
+            safe_base_fov
         };
         let fov_blend = 1.0 - (-dt * 20.0).exp();
         self.current_fov_deg += (target_fov - self.current_fov_deg) * fov_blend;
@@ -893,6 +902,63 @@ impl ViewModelState {
         let recoil_px = self.recoil_angles.x.abs() * 1.5;
         self.crosshair_spread_radius =
             ((base_px + move_spread + server_spread + recoil_px) * stance_mult).clamp(2.0, 64.0);
+    }
+}
+
+/// Clamps a raw viewmodel frame delta into `[0.0, 0.1]` seconds, rejecting `NaN`, infinite, and
+/// negative values so viewmodel springs remain bounded and frame-rate-independent (#376).
+#[inline]
+#[must_use]
+fn clamp_viewmodel_dt(dt_sec: f32) -> f32 {
+    if dt_sec.is_finite() {
+        dt_sec.clamp(0.0, 0.1)
+    } else {
+        0.0
+    }
+}
+
+/// Exact analytical step of the linear spring ODE `x'' + damping * x' + stiffness * x = 0`,
+/// giving identical position and velocity trajectories regardless of frame rate (#376).
+#[must_use]
+fn step_damped_spring(
+    pos: Vec3,
+    vel: Vec3,
+    stiffness: f32,
+    damping: f32,
+    dt: f32,
+) -> (Vec3, Vec3) {
+    if dt <= 0.0 || !dt.is_finite() || !pos.is_finite() || !vel.is_finite() {
+        return (
+            if pos.is_finite() { pos } else { Vec3::ZERO },
+            if vel.is_finite() { vel } else { Vec3::ZERO },
+        );
+    }
+    let alpha = 0.5 * damping;
+    let disc = stiffness - alpha * alpha;
+    let decay = (-alpha * dt).exp();
+    if disc > 1e-6 {
+        let omega = disc.sqrt();
+        let (sin_w, cos_w) = (omega * dt).sin_cos();
+        let inv_omega = 1.0 / omega;
+        let next_pos = decay * (pos * cos_w + (vel + alpha * pos) * (sin_w * inv_omega));
+        let next_vel =
+            decay * (vel * cos_w - (alpha * vel + stiffness * pos) * (sin_w * inv_omega));
+        (next_pos, next_vel)
+    } else if disc < -1e-6 {
+        let beta = (-disc).sqrt();
+        let e1 = ((-alpha + beta) * dt).exp();
+        let e2 = ((-alpha - beta) * dt).exp();
+        let inv_2b = 0.5 / beta;
+        let c1 = (vel + (alpha + beta) * pos) * inv_2b;
+        let c2 = (-vel - (alpha - beta) * pos) * inv_2b;
+        let next_pos = c1 * e1 + c2 * e2;
+        let next_vel = c1 * (-alpha + beta) * e1 + c2 * (-alpha - beta) * e2;
+        (next_pos, next_vel)
+    } else {
+        let b = vel + alpha * pos;
+        let next_pos = decay * (pos + b * dt);
+        let next_vel = decay * (vel - alpha * b * dt);
+        (next_pos, next_vel)
     }
 }
 
@@ -3072,5 +3138,112 @@ mod tests {
             table.fire_sound(WeaponId::Mp40),
             Some("sound/weapons/mp40/mp40_fire.wav")
         );
+    }
+
+    #[test]
+    fn viewmodel_springs_are_frame_rate_independent_across_60_240_360_fps() {
+        let simulate_one_second = |fps: u32| -> ViewModelState {
+            let ps = PlayerState {
+                weapon: WeaponId::Mp40.as_i32(),
+                velocity: Vec3::ZERO,
+                ..PlayerState::default()
+            };
+            let mut vm = ViewModelState::new(WeaponId::Mp40, 90.0);
+            vm.on_fire();
+            // Seed non-zero bob, sway, and FOV delta to exercise every exponential damper + spring.
+            vm.bob_offset = Vec3::new(0.4, -0.5, 0.3);
+            vm.sway_angles = Vec3::new(2.5, -3.0, -1.8);
+            vm.current_fov_deg = 70.0;
+            let dt = 1.0 / (fps as f32);
+            for _ in 0..fps {
+                vm.update(&ps, dt, Vec2::ZERO, 90.0);
+            }
+            vm
+        };
+
+        // Check mid-flight (0.15 s) where recoil spring is actively oscillating, AND full 1.0 s.
+        let simulate_duration = |fps: u32, duration_sec: f32| -> ViewModelState {
+            let ps = PlayerState {
+                weapon: WeaponId::Mp40.as_i32(),
+                velocity: Vec3::new(280.0, 0.0, 0.0),
+                ..PlayerState::default()
+            };
+            let mut vm = ViewModelState::new(WeaponId::Mp40, 90.0);
+            vm.on_fire();
+            vm.sway_angles = Vec3::new(2.5, -3.0, -1.8);
+            vm.current_fov_deg = 70.0;
+            let steps = (duration_sec * fps as f32).round() as u32;
+            let dt = duration_sec / (steps as f32);
+            for _ in 0..steps {
+                vm.update(&ps, dt, Vec2::ZERO, 90.0);
+            }
+            vm
+        };
+
+        let mid_60 = simulate_duration(60, 0.15);
+        let mid_240 = simulate_duration(240, 0.15);
+        let mid_360 = simulate_duration(360, 0.15);
+        assert!(mid_60.recoil_offset.length() > 0.1, "spring must be active");
+        for other in [&mid_240, &mid_360] {
+            assert!(
+                (mid_60.recoil_offset - other.recoil_offset).length() < 1e-4,
+                "mid-flight recoil_offset diverged: {:?} vs {:?}",
+                mid_60.recoil_offset,
+                other.recoil_offset
+            );
+            assert!(
+                (mid_60.recoil_velocity - other.recoil_velocity).length() < 1e-3,
+                "mid-flight recoil_velocity diverged: {:?} vs {:?}",
+                mid_60.recoil_velocity,
+                other.recoil_velocity
+            );
+            assert!(
+                (mid_60.recoil_angles - other.recoil_angles).length() < 1e-4,
+                "mid-flight recoil_angles diverged"
+            );
+            assert!(
+                (mid_60.sway_angles - other.sway_angles).length() < 1e-4,
+                "mid-flight sway_angles diverged"
+            );
+            assert!(
+                (mid_60.bob_offset - other.bob_offset).length() < 1e-4,
+                "mid-flight bob_offset diverged"
+            );
+            assert!(
+                (mid_60.current_fov_deg - other.current_fov_deg).abs() < 1e-3,
+                "mid-flight FOV diverged"
+            );
+        }
+
+        let end_60 = simulate_one_second(60);
+        let end_240 = simulate_one_second(240);
+        let end_360 = simulate_one_second(360);
+        for other in [&end_240, &end_360] {
+            assert!((end_60.recoil_offset - other.recoil_offset).length() < 1e-4);
+            assert!((end_60.recoil_angles - other.recoil_angles).length() < 1e-4);
+            assert!((end_60.sway_angles - other.sway_angles).length() < 1e-4);
+            assert!((end_60.bob_offset - other.bob_offset).length() < 1e-4);
+            assert!((end_60.current_fov_deg - other.current_fov_deg).abs() < 1e-3);
+        }
+
+        // Non-finite, negative, and huge alt-tab dt spikes must never produce NaN or explode.
+        let ps = PlayerState {
+            weapon: WeaponId::Mp40.as_i32(),
+            ..PlayerState::default()
+        };
+        let mut guarded = ViewModelState::new(WeaponId::Mp40, 90.0);
+        guarded.on_fire();
+        for bad_dt in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1.0, 5.0] {
+            guarded.update(&ps, bad_dt, Vec2::new(f32::NAN, f32::INFINITY), f32::NAN);
+            assert!(guarded.recoil_offset.is_finite());
+            assert!(guarded.recoil_velocity.is_finite());
+            assert!(guarded.recoil_angles.is_finite());
+            assert!(guarded.sway_angles.is_finite());
+            assert!(guarded.bob_offset.is_finite());
+            assert!(guarded.current_fov_deg.is_finite());
+        }
+        assert_eq!(clamp_viewmodel_dt(f32::NAN), 0.0);
+        assert_eq!(clamp_viewmodel_dt(-0.5), 0.0);
+        assert_eq!(clamp_viewmodel_dt(5.0), 0.1);
     }
 }

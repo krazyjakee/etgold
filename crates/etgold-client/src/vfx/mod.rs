@@ -80,6 +80,76 @@ pub fn et_dir_to_bevy(v: glam::Vec3) -> Vec3 {
     Vec3::new(v.x, v.z, -v.y)
 }
 
+/// Maximum per-frame delta time (seconds) accepted by visual VFX integrators and spawn
+/// accumulators, preventing alt-tab / loading hitches from causing spawn storms or physics
+/// tunneling (`#376`).
+pub const MAX_VISUAL_DT_SEC: f32 = 0.1;
+
+/// Clamps a raw frame delta time (`dt_sec`) into `[0.0, MAX_VISUAL_DT_SEC]`, rejecting `NaN`,
+/// infinite, and negative values so visual VFX integration stays bounded and
+/// frame-rate-independent across 60–360+ Hz displays (`#376`).
+#[inline]
+#[must_use]
+pub fn clamp_visual_dt(dt_sec: f32) -> f32 {
+    if dt_sec.is_finite() {
+        dt_sec.clamp(0.0, MAX_VISUAL_DT_SEC)
+    } else {
+        0.0
+    }
+}
+
+/// Sanitizes a raw frame delta time (`dt_sec`) for non-negative lifetime/expiration countdowns,
+/// rejecting `NaN`, infinite, and negative values while allowing legitimate large elapsed skips
+/// to retire already-expired transient effects (`#376`).
+#[inline]
+#[must_use]
+pub fn sanitize_nonneg_dt(dt_sec: f32) -> f32 {
+    if dt_sec.is_finite() && dt_sec > 0.0 {
+        dt_sec
+    } else {
+        0.0
+    }
+}
+
+/// Frame-rate-independent exponential decay factor `exp(-rate_per_sec * dt)` using
+/// [`clamp_visual_dt`] (`#376`).
+#[inline]
+#[must_use]
+pub fn exp_decay_factor(rate_per_sec: f32, dt_sec: f32) -> f32 {
+    let dt = clamp_visual_dt(dt_sec);
+    if dt <= 0.0 || !rate_per_sec.is_finite() || rate_per_sec <= 0.0 {
+        return 1.0;
+    }
+    (-rate_per_sec * dt).exp()
+}
+
+/// Advances a periodic VFX spawn accumulator by `dt_sec` (clamped via [`clamp_visual_dt`]) and
+/// returns the integer number of spawns triggered this frame while preserving the exact
+/// fractional remainder across frame rates (`#376`).
+pub fn advance_spawn_accumulator(
+    accum: &mut f32,
+    dt_sec: f32,
+    interval_sec: f32,
+    max_burst: u32,
+) -> u32 {
+    if !interval_sec.is_finite() || interval_sec <= 0.0 || max_burst == 0 {
+        *accum = 0.0;
+        return 0;
+    }
+    if !accum.is_finite() || *accum < 0.0 {
+        *accum = 0.0;
+    }
+    let dt = clamp_visual_dt(dt_sec);
+    let max_accum = interval_sec * (max_burst as f32 + 1.0);
+    *accum = (*accum + dt).min(max_accum);
+    let mut spawned = 0u32;
+    while *accum >= interval_sec && spawned < max_burst {
+        *accum -= interval_sec;
+        spawned += 1;
+    }
+    spawned
+}
+
 /// Detects level teardown for transient VFX pools: a BSP swap/unload (map change) or a
 /// connected -> disconnected session transition (#215).
 #[derive(Debug, Default, Clone, Copy)]
@@ -433,5 +503,67 @@ mod tests {
                 "level={level}"
             );
         }
+    }
+
+    #[test]
+    fn vfx_accumulators_decay_and_combat_lights_are_frame_rate_independent() {
+        // Guard NaN, infinite, negative, and huge alt-tab dt spikes.
+        assert_eq!(clamp_visual_dt(f32::NAN), 0.0);
+        assert_eq!(clamp_visual_dt(f32::INFINITY), 0.0);
+        assert_eq!(clamp_visual_dt(-0.25), 0.0);
+        assert_eq!(clamp_visual_dt(2.5), MAX_VISUAL_DT_SEC);
+        assert_eq!(sanitize_nonneg_dt(f32::NAN), 0.0);
+        assert_eq!(sanitize_nonneg_dt(-1.0), 0.0);
+        assert_eq!(exp_decay_factor(4.0, f32::NAN), 1.0);
+
+        let sim = |fps: u32| -> (f32, u32, f32, f32) {
+            let dt = 1.0 / (fps as f32);
+            let mut energy = 1.0_f32;
+            let mut accum = 0.0_f32;
+            let mut total_spawns = 0u32;
+            let mut light_pool = CombatLightPool::new(4);
+            let _ = light_pool.try_allocate(
+                CombatLightRequest {
+                    pos: Vec3::ZERO,
+                    color: Color::WHITE,
+                    intensity: 100_000.0,
+                    range: 250.0,
+                    duration_sec: 1.5,
+                    kind: CombatLightKind::Explosion,
+                },
+                Vec3::ZERO,
+            );
+            for _ in 0..fps {
+                energy *= exp_decay_factor(3.5, dt);
+                total_spawns += advance_spawn_accumulator(&mut accum, dt, 0.14, 4);
+                let _ = light_pool.tick(dt);
+            }
+            let light_intensity = light_pool.active_lights()[0].current_intensity;
+            (energy, total_spawns, accum, light_intensity)
+        };
+
+        let (e60, s60, r60, l60) = sim(60);
+        let (e240, s240, r240, l240) = sim(240);
+        let (e360, s360, r360, l360) = sim(360);
+
+        // 1.0 / 0.14 = 7.142857 -> exactly 7 spawns at every refresh rate with identical remainder.
+        assert_eq!(s60, 7);
+        assert_eq!(s240, 7);
+        assert_eq!(s360, 7);
+        assert!((r60 - r240).abs() < 1e-4, "accum remainder {r60} vs {r240}");
+        assert!((r60 - r360).abs() < 1e-4, "accum remainder {r60} vs {r360}");
+
+        // Exponential damping and combat light decay converge identically across 60/240/360 FPS.
+        let expected_energy = (-3.5_f32).exp();
+        for e in [e60, e240, e360] {
+            assert!((e - expected_energy).abs() < 1e-5, "{e} vs {expected_energy}");
+        }
+        assert!((l60 - l240).abs() < 1e-1, "light {l60} vs {l240}");
+        assert!((l60 - l360).abs() < 1e-1, "light {l60} vs {l360}");
+
+        // Huge hitch dt is clamped cleanly by `advance_spawn_accumulator` (never spawns hundreds).
+        let mut hitch_accum = 0.0_f32;
+        let burst = advance_spawn_accumulator(&mut hitch_accum, 10.0, 0.05, 4);
+        assert_eq!(burst, 2, "0.1s clamped hitch / 0.05s interval = 2 spawns");
     }
 }

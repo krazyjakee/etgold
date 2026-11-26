@@ -47,8 +47,8 @@ pub struct VisualLabFoliageSway {
     pub weights: Vec<f32>,
     /// Whether the mesh currently holds non-zero sway offsets.
     pub displaced: bool,
-    /// Elapsed simulation time of the last GPU mesh upload (`f32::NEG_INFINITY` when unuploaded).
-    pub last_update_time: f32,
+    /// Elapsed simulation time of the last GPU mesh upload (`f64::NEG_INFINITY` when unuploaded).
+    pub last_update_time: f64,
     /// Mesh-space rest bounds `(min, max)` (empty mesh: both zero).
     pub rest_bounds: (Vec3, Vec3),
 }
@@ -80,7 +80,7 @@ impl VisualLabFoliageSway {
             rest_positions: positions.to_vec(),
             weights,
             displaced: false,
-            last_update_time: f32::NEG_INFINITY,
+            last_update_time: f64::NEG_INFINITY,
             rest_bounds,
         }
     }
@@ -106,6 +106,23 @@ impl VisualLabFoliageSway {
     fn distance_squared_to(&self, point: Vec3) -> f32 {
         let (lo, hi) = self.rest_bounds;
         (point.clamp(lo, hi) - point).length_squared()
+    }
+}
+
+/// Returns the minimum upload interval (seconds) for a visible foliage batch at squared camera
+/// distance `min_eye_d2`. When Visual Lab `r_expSmoothAnimations` is enabled, the 60 Hz
+/// near-field throttle is lifted (`0.0`) so 144–360+ Hz displays get continuous sub-frame sway,
+/// while distant batches beyond [`FOLIAGE_SWAY_FAR_DISTANCE`] keep the 30 Hz budget (`#376`).
+#[inline]
+#[must_use]
+pub fn foliage_sway_update_interval(min_eye_d2: f32, smooth_animations: bool) -> f64 {
+    let far_d2 = FOLIAGE_SWAY_FAR_DISTANCE * FOLIAGE_SWAY_FAR_DISTANCE;
+    if min_eye_d2 > far_d2 {
+        f64::from(FOLIAGE_SWAY_FAR_UPDATE_INTERVAL)
+    } else if smooth_animations {
+        0.0
+    } else {
+        f64::from(FOLIAGE_SWAY_NEAR_UPDATE_INTERVAL)
     }
 }
 
@@ -158,7 +175,11 @@ pub fn update_foliage_sway_system(
     if eff.foliage && (!wind_amp.is_finite() || wind_amp <= 1e-4) {
         return;
     }
-    let t = time.elapsed_secs();
+    let raw_t = time.elapsed_secs_f64();
+    let t = if raw_t.is_finite() { raw_t } else { 0.0 };
+    // Wrap both temporal harmonics modulo `TAU` in `f64` so long matches never lose precision.
+    let time_phase_1 = (t * 2.1).rem_euclid(std::f64::consts::TAU) as f32;
+    let time_phase_2 = (t * (2.1 * 2.3)).rem_euclid(std::f64::consts::TAU) as f32;
     eyes.clear();
     if eff.foliage {
         eyes.extend(
@@ -169,7 +190,6 @@ pub fn update_foliage_sway_system(
         );
     }
     let max_d2 = FOLIAGE_SWAY_MAX_DISTANCE * FOLIAGE_SWAY_MAX_DISTANCE;
-    let far_d2 = FOLIAGE_SWAY_FAR_DISTANCE * FOLIAGE_SWAY_FAR_DISTANCE;
 
     for (entity, mut sway, mesh_handle, vis, inherited_vis, view_vis, global_tf, _pvs) in &mut query
     {
@@ -192,7 +212,7 @@ pub fn update_foliage_sway_system(
                     pos.copy_from_slice(&sway.rest_positions);
                 }
                 sway.displaced = false;
-                sway.last_update_time = f32::NEG_INFINITY;
+                sway.last_update_time = f64::NEG_INFINITY;
             }
             continue;
         }
@@ -229,12 +249,10 @@ pub fn update_foliage_sway_system(
             }
             nearest
         };
-        let update_interval = if min_eye_d2 > far_d2 {
-            FOLIAGE_SWAY_FAR_UPDATE_INTERVAL
-        } else {
-            FOLIAGE_SWAY_NEAR_UPDATE_INTERVAL
-        };
-        if sway.displaced && (t - sway.last_update_time).abs() < update_interval {
+        let update_interval = foliage_sway_update_interval(min_eye_d2, eff.smooth_animations);
+        if sway.displaced
+            && (t == sway.last_update_time || (t - sway.last_update_time).abs() < update_interval)
+        {
             continue;
         }
 
@@ -275,8 +293,9 @@ pub fn update_foliage_sway_system(
                     pos_scratch.push(rest);
                     continue;
                 }
-                let phase = rest[0] * 0.025 + rest[2] * 0.021 + t * 2.1;
-                let gust = phase.sin() * 0.7 + (phase * 2.3 + 1.1).sin() * 0.3;
+                let spatial = rest[0] * 0.025 + rest[2] * 0.021;
+                let gust = (spatial + time_phase_1).sin() * 0.7
+                    + (spatial * 2.3 + time_phase_2 + 1.1).sin() * 0.3;
                 let shift = gust * wind_amp * w;
                 let next = [
                     rest[0] + wind_dir.x * shift,
@@ -437,5 +456,83 @@ mod tests {
             _ => panic!("expected Float32x3"),
         };
         assert_eq!(restored, &rest_pos);
+    }
+
+    #[test]
+    fn smooth_animations_lifts_near_foliage_throttle_while_preserving_far_and_paused_budgets() {
+        let near_d2 = 256.0_f32 * 256.0;
+        let far_d2 = 1500.0_f32 * 1500.0;
+        assert_eq!(foliage_sway_update_interval(near_d2, true), 0.0);
+        assert!(
+            (foliage_sway_update_interval(near_d2, false)
+                - f64::from(FOLIAGE_SWAY_NEAR_UPDATE_INTERVAL))
+                .abs()
+                < 1e-6
+        );
+        assert!(
+            (foliage_sway_update_interval(far_d2, true)
+                - f64::from(FOLIAGE_SWAY_FAR_UPDATE_INTERVAL))
+                .abs()
+                < 1e-6
+        );
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Mesh>()
+            .insert_resource(RenderSettings::with_preset(VisualPreset::Enhanced))
+            .init_resource::<LoadedMapAssets>()
+            .insert_resource(VisualLabConfig {
+                enabled: true,
+                foliage: true,
+                smooth_animations: false,
+                ..Default::default()
+            })
+            .init_resource::<MeshModifiedCount>()
+            .add_systems(Update, update_foliage_sway_system)
+            .add_systems(Last, count_mesh_modifications);
+
+        let rest_pos = vec![[0.0, 0.0, 0.0], [16.0, 0.0, 0.0], [8.0, 32.0, 0.0]];
+        let movable_uvs = [[0.0, 1.0], [1.0, 1.0], [0.5, 0.0]];
+        let live_mesh = app
+            .world_mut()
+            .resource_mut::<Assets<Mesh>>()
+            .add(make_foliage_mesh(rest_pos.clone()));
+        let live_sway = VisualLabFoliageSway::from_geometry(&rest_pos, &movable_uvs);
+        app.world_mut().spawn((live_sway, Mesh3d(live_mesh)));
+
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_millis(500));
+        app.update();
+        assert_eq!(app.world().resource::<MeshModifiedCount>().0, 1);
+
+        // With `smooth_animations = false`, 3 frames at 240 Hz (~4 ms) stay throttled at 60 Hz.
+        app.world_mut().resource_mut::<MeshModifiedCount>().0 = 0;
+        for _ in 0..3 {
+            app.world_mut()
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_millis(4));
+            app.update();
+        }
+        assert_eq!(app.world().resource::<MeshModifiedCount>().0, 0);
+
+        // With `smooth_animations = true`, near visible foliage updates on every 240 Hz frame.
+        app.world_mut()
+            .resource_mut::<VisualLabConfig>()
+            .smooth_animations = true;
+        for _ in 0..3 {
+            app.world_mut()
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_millis(4));
+            app.update();
+        }
+        assert_eq!(app.world().resource::<MeshModifiedCount>().0, 3);
+
+        // Paused frames (dt == 0) still emit zero uploads.
+        app.world_mut().resource_mut::<MeshModifiedCount>().0 = 0;
+        for _ in 0..3 {
+            app.update();
+        }
+        assert_eq!(app.world().resource::<MeshModifiedCount>().0, 0);
     }
 }

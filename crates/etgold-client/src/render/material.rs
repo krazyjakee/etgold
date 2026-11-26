@@ -29,7 +29,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use etgold_shader::eval::{
-    anim_map_frame, blend_factor_code, evaluate_alpha_gen, evaluate_rgb_gen, has_autosprite,
+    blend_factor_code, evaluate_alpha_gen, evaluate_rgb_gen, has_autosprite,
 };
 use etgold_shader::{
     AlphaFunc, AlphaGen, BlendFactor, BlendFunc, CullMode, MapSource, RgbGen, ShaderDef,
@@ -1092,6 +1092,69 @@ pub fn stage_texture_frames(stage: &ShaderStage) -> Vec<&str> {
 /// `(tc_matrix, tc_offset.xy)` and collects time-based mods (`scroll`, `rotate`, `turb`).
 ///
 /// Mods are folded in declaration order: a `scroll` velocity is carried through every later
+/// Maximum absolute UV scroll speed (`tcMod scroll`) accepted from untrusted shaders (#376).
+const MAX_TCMOD_SCROLL_RATE: f32 = 256.0;
+/// Maximum absolute UV rotation speed in degrees/sec (`tcMod rotate`, #376).
+const MAX_TCMOD_ROTATE_DEG_PER_SEC: f32 = 7200.0;
+/// Maximum absolute UV turbulence amplitude (`tcMod turb`, #376).
+const MAX_TCMOD_TURB_AMP: f32 = 16.0;
+/// Maximum absolute UV turbulence frequency (`tcMod turb`, #376).
+const MAX_TCMOD_TURB_FREQ: f32 = 256.0;
+/// Maximum absolute `tcMod stretch` wave frequency (#376).
+const MAX_TCMOD_WAVE_FREQ: f32 = 256.0;
+/// Maximum `animMap` playback frequency in frames/sec (#376).
+const MAX_ANIM_MAP_FREQ: f32 = 240.0;
+/// Wrap period (seconds) for CPU shader wave clocks (1 hour, preserving sub-ms `f32` precision
+/// on long matches while matching Bevy's `elapsed_secs_wrapped`, #376).
+const SHADER_CLOCK_WRAP_SECS: f64 = 3600.0;
+
+#[inline]
+fn sanitize_tc_rate(value: f32, max_abs: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(-max_abs, max_abs)
+    } else {
+        0.0
+    }
+}
+
+#[inline]
+fn sanitize_tc_finite(value: f32, fallback: f32) -> f32 {
+    if value.is_finite() { value } else { fallback }
+}
+
+/// Converts an `f64` elapsed render clock into a finite, precision-preserving `f32` clock
+/// wrapped modulo [`SHADER_CLOCK_WRAP_SECS`] so long matches never drift on `f32` ULP steps
+/// (`#376`).
+#[inline]
+#[must_use]
+pub fn wrap_shader_clock_f32(elapsed_sec: f64) -> f32 {
+    if !elapsed_sec.is_finite() || elapsed_sec < 0.0 {
+        return 0.0;
+    }
+    elapsed_sec.rem_euclid(SHADER_CLOCK_WRAP_SECS) as f32
+}
+
+/// Selects the `animMap` frame index using full `f64` elapsed time and modular period wrapping so
+/// long matches stay drift-free, while guarding zero/negative/non-finite/extreme frequencies
+/// (`#376`).
+#[must_use]
+pub fn anim_map_frame_f64(time_sec: f64, frequency: f32, frame_count: usize) -> usize {
+    if frame_count <= 1 || !time_sec.is_finite() || time_sec < 0.0 {
+        return 0;
+    }
+    if !frequency.is_finite() || frequency <= 0.0 {
+        return 0;
+    }
+    let freq = f64::from(frequency.min(MAX_ANIM_MAP_FREQ));
+    let period = (frame_count as f64) / freq;
+    if !period.is_finite() || period <= 0.0 {
+        return 0;
+    }
+    let wrapped_t = time_sec.rem_euclid(period);
+    let idx = (wrapped_t * freq).floor() as usize;
+    idx % frame_count
+}
+
 /// static mod (`scroll` then `scale` scrolls at the scaled speed, like ET), so any sequence of
 /// static mods and scrolls is exact. `rotate` / `turb` / `stretch` are applied after the affine
 /// in the shader (exact for the common `scale` / `transform` first ordering). `entityTranslate`
@@ -1106,13 +1169,18 @@ pub fn stage_tc_params(stage: &ShaderStage) -> (Vec4, Vec4, Vec4) {
     for tc_mod in &stage.tc_mods {
         match *tc_mod {
             TcMod::Scale { s, t } => {
+                let s = sanitize_tc_finite(s, 1.0);
+                let t = sanitize_tc_finite(t, 1.0);
                 a *= s;
                 b *= s;
                 c *= s;
                 d *= t;
                 e *= t;
                 f *= t;
-                scroll *= Vec2::new(s, t);
+                scroll = Vec2::new(
+                    sanitize_tc_rate(scroll.x * s, MAX_TCMOD_SCROLL_RATE),
+                    sanitize_tc_rate(scroll.y * t, MAX_TCMOD_SCROLL_RATE),
+                );
             }
             TcMod::Transform {
                 m00,
@@ -1122,30 +1190,51 @@ pub fn stage_tc_params(stage: &ShaderStage) -> (Vec4, Vec4, Vec4) {
                 t0,
                 t1,
             } => {
+                let m00 = sanitize_tc_finite(m00, 1.0);
+                let m01 = sanitize_tc_finite(m01, 0.0);
+                let m10 = sanitize_tc_finite(m10, 0.0);
+                let m11 = sanitize_tc_finite(m11, 1.0);
+                let t0 = sanitize_tc_finite(t0, 0.0);
+                let t1 = sanitize_tc_finite(t1, 0.0);
                 // ET RB_CalcTransformTexCoords: s' = s*m00 + t*m10 + t0, t' = s*m01 + t*m11 + t1.
                 let (na, nb, nc) = (a * m00 + d * m10, b * m00 + e * m10, c * m00 + f * m10 + t0);
                 let (nd, ne, nf) = (a * m01 + d * m11, b * m01 + e * m11, c * m01 + f * m11 + t1);
                 (a, b, c, d, e, f) = (na, nb, nc, nd, ne, nf);
                 scroll = Vec2::new(
-                    scroll.x * m00 + scroll.y * m10,
-                    scroll.x * m01 + scroll.y * m11,
+                    sanitize_tc_rate(scroll.x * m00 + scroll.y * m10, MAX_TCMOD_SCROLL_RATE),
+                    sanitize_tc_rate(scroll.x * m01 + scroll.y * m11, MAX_TCMOD_SCROLL_RATE),
                 );
             }
             TcMod::Swap => {
                 (a, b, c, d, e, f) = (d, e, f, a, b, c);
                 scroll = Vec2::new(scroll.y, scroll.x);
             }
-            TcMod::Scroll { s, t } => scroll += Vec2::new(s, t),
-            TcMod::Rotate(deg_per_sec) => anim.x += deg_per_sec.to_radians(),
+            TcMod::Scroll { s, t } => {
+                scroll = Vec2::new(
+                    sanitize_tc_rate(
+                        scroll.x + sanitize_tc_rate(s, MAX_TCMOD_SCROLL_RATE),
+                        MAX_TCMOD_SCROLL_RATE,
+                    ),
+                    sanitize_tc_rate(
+                        scroll.y + sanitize_tc_rate(t, MAX_TCMOD_SCROLL_RATE),
+                        MAX_TCMOD_SCROLL_RATE,
+                    ),
+                );
+            }
+            TcMod::Rotate(deg_per_sec) => {
+                let max_rad = MAX_TCMOD_ROTATE_DEG_PER_SEC.to_radians();
+                let rad = sanitize_tc_rate(deg_per_sec, MAX_TCMOD_ROTATE_DEG_PER_SEC).to_radians();
+                anim.x = sanitize_tc_rate(anim.x + rad, max_rad);
+            }
             TcMod::Turb {
                 amplitude,
                 freq,
                 phase,
                 ..
             } => {
-                anim.y = amplitude;
-                anim.z = freq;
-                anim.w = phase;
+                anim.y = sanitize_tc_rate(amplitude, MAX_TCMOD_TURB_AMP);
+                anim.z = sanitize_tc_rate(freq, MAX_TCMOD_TURB_FREQ);
+                anim.w = sanitize_tc_finite(phase, 0.0);
             }
             // `stretch` is a time-varying scale about the centre ([`build_stage_ext`]).
             TcMod::Stretch(_) | TcMod::EntityTranslate => {}
@@ -1185,9 +1274,12 @@ pub fn build_stage_ext(stage: &ShaderStage) -> Q3StageExtUniform {
         let amplitude = if is_cpu_wave(&wave) {
             0.0
         } else {
-            wave.amplitude
+            sanitize_tc_finite(wave.amplitude, 0.0)
         };
-        ext.tc_stretch = Vec4::new(wave.base, amplitude, wave.phase, wave.freq);
+        let base = sanitize_tc_finite(wave.base, 1.0);
+        let phase = sanitize_tc_finite(wave.phase, 0.0);
+        let freq = sanitize_tc_rate(wave.freq, MAX_TCMOD_WAVE_FREQ);
+        ext.tc_stretch = Vec4::new(base, amplitude, phase, freq);
     }
     match stage.rgb_gen {
         RgbGen::OneMinusVertex => ext.modes.x |= Q3_EXT_RGB_ONE_MINUS_VERTEX,
@@ -2483,7 +2575,11 @@ impl Q3StageAnimation {
     #[must_use]
     pub fn new(stage: &ShaderStage, anim_frames: Vec<Handle<Image>>) -> Self {
         let anim_frequency = match &stage.map {
-            Some(MapSource::AnimMap { frequency, .. }) => *frequency,
+            Some(MapSource::AnimMap { frequency, .. })
+                if frequency.is_finite() && *frequency > 0.0 =>
+            {
+                frequency.min(MAX_ANIM_MAP_FREQ)
+            }
             _ => 0.0,
         };
         let video_map = match &stage.map {
@@ -2505,7 +2601,7 @@ impl Q3StageAnimation {
     /// mutate the material asset (#203).
     #[must_use]
     pub fn is_animated(&self) -> bool {
-        self.has_cpu_wave() || self.anim_frames.len() > 1 || self.video_map.is_some()
+        self.has_cpu_wave() || self.has_anim_map() || self.video_map.is_some()
     }
 
     /// Returns `true` if this stage has a wave `rgbGen` or `alphaGen` (GPU- or CPU-evaluated).
@@ -2522,10 +2618,10 @@ impl Q3StageAnimation {
             || matches!(self.alpha_gen, AlphaGen::Wave(w) if is_cpu_wave(&w))
     }
 
-    /// Returns `true` if this stage cycles multiple `animMap` frames.
+    /// Returns `true` if this stage cycles multiple `animMap` frames at a positive finite rate.
     #[must_use]
     pub fn has_anim_map(&self) -> bool {
-        self.anim_frames.len() > 1
+        self.anim_frames.len() > 1 && self.anim_frequency.is_finite() && self.anim_frequency > 0.0
     }
 
     /// Returns `true` if this stage streams from a `videoMap` RoQ asset.
@@ -2537,7 +2633,13 @@ impl Q3StageAnimation {
     /// Frame index that should be bound at `time_sec`.
     #[must_use]
     pub fn frame_at(&self, time_sec: f32) -> usize {
-        anim_map_frame(time_sec, self.anim_frequency, self.anim_frames.len())
+        self.frame_at_f64(f64::from(time_sec))
+    }
+
+    /// Full-precision `f64` frame index at `time_sec` (drift-free over multi-hour matches, #376).
+    #[must_use]
+    pub fn frame_at_f64(&self, time_sec: f64) -> usize {
+        anim_map_frame_f64(time_sec, self.anim_frequency, self.anim_frames.len())
     }
 
     fn color_mod(&self, time_sec: f32) -> Vec4 {
@@ -3335,7 +3437,8 @@ pub fn update_q3_materials_system(
     } else {
         shared.last_len = materials.len();
     }
-    let elapsed = time.elapsed_secs();
+    let elapsed_f64 = time.elapsed_secs_f64();
+    let elapsed_wave = wrap_shader_clock_f32(elapsed_f64);
     // `remapShader` targets run their stage clock from `globals.time - timeOffset` (#286).
     let elapsed_wrapped = time.elapsed_secs_wrapped();
     if settings.is_changed() {
@@ -3378,22 +3481,23 @@ pub fn update_q3_materials_system(
             continue;
         };
         let time_offset = mat_ref.extension.params.light_params.w;
-        let elapsed = if time_offset == 0.0 {
-            elapsed
+        let (stage_time_f64, stage_wave_f32) = if time_offset == 0.0 || !time_offset.is_finite() {
+            (elapsed_f64, elapsed_wave)
         } else {
-            elapsed_wrapped - time_offset
+            let shifted = elapsed_wrapped - time_offset;
+            (f64::from(shifted), shifted)
         };
 
         let base_color = anim
             .base
             .has_cpu_wave()
-            .then(|| anim.base.color_mod(elapsed));
+            .then(|| anim.base.color_mod(stage_wave_f32));
         let base_color_changed =
             base_color.is_some_and(|c| c != mat_ref.extension.params.base_color_mod);
         let base_next_frame = anim
             .base
             .has_anim_map()
-            .then(|| anim.base.frame_at(elapsed))
+            .then(|| anim.base.frame_at_f64(stage_time_f64))
             .filter(|&f| f != anim.base.current_frame && f < anim.base.anim_frames.len());
 
         let mut layer_colors: [Option<Vec4>; Q3_MAX_STAGE_LAYERS] = [None; Q3_MAX_STAGE_LAYERS];
@@ -3402,14 +3506,14 @@ pub fn update_q3_materials_system(
 
         for (index, layer) in anim.layers.iter().enumerate().take(Q3_MAX_STAGE_LAYERS) {
             if layer.has_cpu_wave() {
-                let c = layer.color_mod(elapsed);
+                let c = layer.color_mod(stage_wave_f32);
                 if c != mat_ref.extension.params.layers[index].color {
                     layer_colors[index] = Some(c);
                     any_layer_changed = true;
                 }
             }
             if layer.has_anim_map() {
-                let f = layer.frame_at(elapsed);
+                let f = layer.frame_at_f64(stage_time_f64);
                 if f != layer.current_frame && f < layer.anim_frames.len() {
                     layer_frames[index] = Some(f);
                     any_layer_changed = true;
@@ -5522,5 +5626,77 @@ mod tests {
         assert!(Q3_ENHANCED_SHADER_SOURCE.contains("fn q3_prepass_alpha_discard("));
         assert!(!Q3_ENHANCED_SHADER_SOURCE.contains("wave_params"));
         assert!(!Q3_ENHANCED_SHADER_SOURCE.contains("sort_key"));
+    }
+
+    #[test]
+    fn shader_anim_map_and_tc_mod_clocks_resist_long_uptime_drift_and_extreme_rates() {
+        // `anim_map_frame_f64` advances identically after 1.0 s accumulated at 60 / 240 / 360 FPS.
+        let frame_after = |fps: u32, duration_sec: f64| -> usize {
+            let mut t = 0.0_f64;
+            let steps = (duration_sec * f64::from(fps)).round() as u32;
+            let dt = duration_sec / f64::from(steps);
+            for _ in 0..steps {
+                t += dt;
+            }
+            anim_map_frame_f64(t, 10.0, 4)
+        };
+        // At t = 1.35 s with 10 fps and 4 frames: floor(13.5) % 4 = 1.
+        assert_eq!(frame_after(60, 1.35), 1);
+        assert_eq!(frame_after(240, 1.35), 1);
+        assert_eq!(frame_after(360, 1.35), 1);
+
+        // Long uptime (100,000 s): modular wrapping in `f64` stays exact without f32 drift.
+        assert_eq!(anim_map_frame_f64(100_000.0 + 0.05, 10.0, 4), 0);
+        assert_eq!(anim_map_frame_f64(100_000.0 + 0.15, 10.0, 4), 1);
+        assert_eq!(anim_map_frame_f64(100_000.0 + 0.25, 10.0, 4), 2);
+        assert_eq!(anim_map_frame_f64(100_000.0 + 0.35, 10.0, 4), 3);
+
+        // Zero, negative, NaN, and infinite frequencies / timestamps safely return frame 0.
+        for bad_freq in [0.0, -5.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(anim_map_frame_f64(1.25, bad_freq, 4), 0);
+        }
+        for bad_time in [-1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(anim_map_frame_f64(bad_time, 10.0, 4), 0);
+        }
+
+        // `wrap_shader_clock_f32` wraps seamlessly at 3600 s and guards non-finite clocks.
+        assert_eq!(wrap_shader_clock_f32(f64::NAN), 0.0);
+        assert_eq!(wrap_shader_clock_f32(-5.0), 0.0);
+        let w0 = wrap_shader_clock_f32(360_000.0 + 0.25);
+        let w1 = wrap_shader_clock_f32(360_000.0 + 0.25 + (1.0 / 360.0));
+        assert!((w0 - 0.25).abs() < 1e-5);
+        assert!((w1 - w0 - (1.0 / 360.0)).abs() < 1e-5);
+
+        // Extreme and non-finite `tcMod` rates from untrusted community shaders are clamped finite.
+        let mut stage = ShaderStage::default();
+        stage.tc_mods.push(TcMod::Scroll {
+            s: 1e9,
+            t: f32::NAN,
+        });
+        stage.tc_mods.push(TcMod::Rotate(1e9));
+        stage.tc_mods.push(TcMod::Turb {
+            base: 0.0,
+            amplitude: 1e6,
+            phase: f32::NAN,
+            freq: 1e9,
+        });
+        stage.tc_mods.push(TcMod::Stretch(WaveForm {
+            func: WaveFunc::Sin,
+            base: f32::NAN,
+            amplitude: f32::INFINITY,
+            phase: f32::NAN,
+            freq: 1e9,
+        }));
+        let (mat, offset, anim) = stage_tc_params(&stage);
+        assert!(mat.is_finite() && offset.is_finite() && anim.is_finite());
+        assert_eq!(offset.z, MAX_TCMOD_SCROLL_RATE);
+        assert_eq!(offset.w, 0.0);
+        assert!((anim.x - MAX_TCMOD_ROTATE_DEG_PER_SEC.to_radians()).abs() < 1e-4);
+        assert_eq!(anim.y, MAX_TCMOD_TURB_AMP);
+        assert_eq!(anim.z, MAX_TCMOD_TURB_FREQ);
+        assert_eq!(anim.w, 0.0);
+        let ext = build_stage_ext(&stage);
+        assert!(ext.tc_stretch.is_finite());
+        assert_eq!(ext.tc_stretch.w, MAX_TCMOD_WAVE_FREQ);
     }
 }

@@ -2024,6 +2024,45 @@ fn render_visual_lab_tab(
                 }
                 ui.end_row();
 
+                ui.label("Per-Object Motion Vectors (r_expMotionVectors)")
+                    .on_hover_text("Enables MotionVectorPrepass & teleport/cut resets for cleaner TAA and velocity-aware motion blur.");
+                if ui
+                    .checkbox(
+                        &mut cfg.motion_vectors,
+                        "True per-object velocity for TAA & motion blur (cut-safe)",
+                    )
+                    .changed()
+                {
+                    let _ = cvars.set_bool("r_expMotionVectors", cfg.motion_vectors);
+                }
+                ui.end_row();
+
+                ui.label("VRR Smart Frame Pacing (r_expVrr)")
+                    .on_hover_text("Automatically caps render FPS at refresh_hz - 3 when r_maxfps is 0 on >60 Hz displays with low-latency swapchain pacing.");
+                if ui
+                    .checkbox(
+                        &mut cfg.vrr,
+                        "G-Sync / FreeSync low-latency cap (refresh_hz - 3 when r_maxfps 0)",
+                    )
+                    .changed()
+                {
+                    let _ = cvars.set_bool("r_expVrr", cfg.vrr);
+                }
+                ui.end_row();
+
+                ui.label("Smooth Sub-Frame Animations (r_expSmoothAnimations)")
+                    .on_hover_text("Continuous sub-frame viewmodel, near-field character, shader, and frame-rate-independent VFX timing (gameplay/physics unchanged).");
+                if ui
+                    .checkbox(
+                        &mut cfg.smooth_animations,
+                        "Continuous sub-frame animations & high-Hz VFX/viewmodel timing",
+                    )
+                    .changed()
+                {
+                    let _ = cvars.set_bool("r_expSmoothAnimations", cfg.smooth_animations);
+                }
+                ui.end_row();
+
                 ui.label("Curved Patch Tessellation (r_expPatchSubdivisions)");
                 let mut subdiv = i32::from(cfg.patch_subdivisions);
                 if ui

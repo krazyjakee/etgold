@@ -65,9 +65,12 @@ fn all_visual_lab_cvars_default_off_and_classic_bypasses_all() {
         tinted_glass_shadows: true,
         mood_preset: VisualLabMoodPreset::GoldenHour,
         ray_tracing: true,
+        vrr: true,
+        motion_vectors: true,
+        smooth_animations: true,
         ..Default::default()
     };
-    assert_eq!(all_on.enabled_feature_count(), 32);
+    assert_eq!(all_on.enabled_feature_count(), 35);
     assert!(
         all_on
             .effective(VisualPreset::Enhanced, Some("oasis"))
@@ -535,6 +538,9 @@ fn all_on_config() -> VisualLabConfig {
         tinted_glass_shadows: true,
         mood_preset: VisualLabMoodPreset::GoldenHour,
         ray_tracing: true,
+        vrr: true,
+        motion_vectors: true,
+        smooth_animations: true,
         ..Default::default()
     }
 }
@@ -600,6 +606,13 @@ fn feature_notes_cover_every_enabled_feature_and_report_bypasses() {
         volumetric_local_lights_active: 2,
         tinted_glass_surfaces: 2,
         tinted_glass_cookies: 2,
+        vrr_status: VrrTelemetry {
+            active: true,
+            refresh_hz: 144,
+            target_fps: 141,
+            present_mode: bevy::window::PresentMode::AutoVsync,
+            bypass_reason: VrrBypassReason::Disabled,
+        },
         loaded_with: Some(ReloadOnlySnapshot::from_effective(&eff)),
         ..notes_inputs()
     };

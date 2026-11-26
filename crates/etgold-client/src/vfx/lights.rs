@@ -337,7 +337,7 @@ impl CombatLightPool {
     /// and returning any expired lights so their ECS entities can be despawned.
     pub fn tick(&mut self, dt_sec: f32) -> Vec<ActiveCombatLight> {
         let mut expired = Vec::new();
-        let dt = dt_sec.max(0.0);
+        let dt = crate::vfx::sanitize_nonneg_dt(dt_sec);
 
         let mut i = 0;
         while i < self.active.len() {
@@ -513,7 +513,7 @@ pub fn tick_combat_light_pool(
     mut pool: ResMut<CombatLightPool>,
     mut lights: Query<(&mut PointLight, &mut Visibility)>,
 ) {
-    let expired = pool.tick(time.delta_secs());
+    let expired = pool.tick(crate::vfx::clamp_visual_dt(time.delta_secs()));
     for light in expired {
         if let Some(entity) = light.entity {
             if pool.recycle_entity(entity) {
