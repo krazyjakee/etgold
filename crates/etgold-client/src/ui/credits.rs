@@ -41,20 +41,32 @@ pub const CREDITS: &[(&str, &[&str])] = &[
 ];
 
 /// Built-in changelog: `(version, entries)`, newest first.
-pub const CHANGELOG: &[(&str, &[&str])] = &[(
-    "0.1.0",
-    &[
-        "Protocol 84 networking: OOB, netchan, Huffman, delta snapshots, server browser",
-        "Layered PK3 VFS with sv_pure checks and HTTP/UDP autodownload",
-        "IBSP v47 maps, Q3 shaders, hybrid lighting and visual presets",
-        "Character models (.md3/.mdm/.mdx), bg_pmove physics and prediction",
-        "GPU particles, dynamic combat lights, decals, weather and spatial audio",
-        "HUD, limbo menu, scoreboard, console, settings and first-launch wizard",
-        "Command buffer, configs, player profiles and screenshots",
-        "Crash reports, versionInfo, opt-in update check",
-        "IRC chat, credits / changelog screens, master MOTD and cl_lang localisation",
-    ],
-)];
+pub const CHANGELOG: &[(&str, &[&str])] = &[
+    (
+        "0.1.1",
+        &[
+            "Optional Splatterladder HD textures in onboarding and Graphics settings",
+            "Visual Lab VRR pacing, object motion vectors, and smoother sub-frame animation",
+            "Improved HUD scaling, input hints, map and compass readability, and loading",
+            "Improved lighting, combat effects, weapon rendering, and performance",
+            "Fixes for recent servers, scroll-wheel jump, and asset handling",
+        ],
+    ),
+    (
+        "0.1.0",
+        &[
+            "Protocol 84 networking: OOB, netchan, Huffman, delta snapshots, server browser",
+            "Layered PK3 VFS with sv_pure checks and HTTP/UDP autodownload",
+            "IBSP v47 maps, Q3 shaders, hybrid lighting and visual presets",
+            "Character models (.md3/.mdm/.mdx), bg_pmove physics and prediction",
+            "GPU particles, dynamic combat lights, decals, weather and spatial audio",
+            "HUD, limbo menu, scoreboard, console, settings and first-launch wizard",
+            "Command buffer, configs, player profiles and screenshots",
+            "Crash reports, versionInfo, opt-in update check",
+            "IRC chat, credits / changelog screens, master MOTD and cl_lang localisation",
+        ],
+    ),
+];
 
 /// Which extra screens are open.
 #[derive(Resource, Debug, Default)]
