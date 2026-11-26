@@ -1,5 +1,13 @@
 //! Visual Lab procedural foliage / banner wind sway (`#195`).
+//!
+//! Sway is a CPU vertex rewrite of the (few, small) eligible foliage / banner batches. It only
+//! touches batches that were on screen last frame and lie within [`FOLIAGE_SWAY_MAX_DISTANCE`] of
+//! a camera, and every sway batch is spawned with conservative bounds padded by
+//! [`FOLIAGE_SWAY_MAX_OFFSET`] plus `NoAutoAabb`, so culling stays correct without Bevy
+//! recomputing the `Aabb` from the rewritten vertices every frame. (A vertex-shader sway would
+//! need forked forward + prepass mesh vertex shaders kept in sync with Bevy's.)
 
+use bevy::camera::primitives::Aabb;
 use bevy::mesh::VertexAttributeValues;
 use bevy::prelude::*;
 
@@ -7,6 +15,14 @@ use super::VisualLabConfig;
 use crate::render::bsp_loader::{LoadedMapAssets, PvsCluster};
 use crate::render::presets::RenderSettings;
 use crate::vfx::WeatherConfig;
+
+/// Largest per-axis displacement [`update_foliage_sway_system`] applies (horizontal amplitude cap
+/// `3.8` Quake units, sag `0.12 x` that), used to pad sway batch bounds.
+pub const FOLIAGE_SWAY_MAX_OFFSET: f32 = 4.0;
+
+/// Batches farther than this from every active camera (Quake units) are not swayed: a few units
+/// of motion are sub-pixel there, and skipping them keeps the per-frame rewrite near the player.
+pub const FOLIAGE_SWAY_MAX_DISTANCE: f32 = 2048.0;
 
 /// Rest-pose vertex buffer attached ONLY to explicitly non-solid / alpha-masked / `distanceCull`
 /// foliage and banner batches for Visual Lab procedural wind sway (`#195`).
@@ -18,6 +34,8 @@ pub struct VisualLabFoliageSway {
     pub weights: Vec<f32>,
     /// Whether the mesh currently holds non-zero sway offsets.
     pub displaced: bool,
+    /// Mesh-space rest bounds `(min, max)` (empty mesh: both zero).
+    pub rest_bounds: (Vec3, Vec3),
 }
 
 impl VisualLabFoliageSway {
@@ -36,11 +54,33 @@ impl VisualLabFoliageSway {
                 (1.0 - v).clamp(0.0, 1.0).powf(1.5)
             })
             .collect();
+        let rest_bounds = positions
+            .iter()
+            .map(|p| Vec3::from_array(*p))
+            .fold(None, |acc: Option<(Vec3, Vec3)>, p| {
+                Some(acc.map_or((p, p), |(lo, hi)| (lo.min(p), hi.max(p))))
+            })
+            .unwrap_or((Vec3::ZERO, Vec3::ZERO));
         Self {
             rest_positions: positions.to_vec(),
             weights,
             displaced: false,
+            rest_bounds,
         }
+    }
+
+    /// Conservative mesh-space bounds covering every swayed pose: the rest bounds padded by
+    /// [`FOLIAGE_SWAY_MAX_OFFSET`] (insert together with `NoAutoAabb`).
+    #[must_use]
+    pub fn padded_aabb(&self) -> Aabb {
+        let pad = Vec3::splat(FOLIAGE_SWAY_MAX_OFFSET);
+        Aabb::from_min_max(self.rest_bounds.0 - pad, self.rest_bounds.1 + pad)
+    }
+
+    /// Squared distance from `point` (mesh space) to the rest bounds.
+    fn distance_squared_to(&self, point: Vec3) -> f32 {
+        let (lo, hi) = self.rest_bounds;
+        (point.clamp(lo, hi) - point).length_squared()
     }
 }
 
@@ -54,10 +94,13 @@ pub fn update_foliage_sway_system(
     loaded_map: Res<LoadedMapAssets>,
     weather: Option<Res<WeatherConfig>>,
     mut meshes: ResMut<Assets<Mesh>>,
+    cameras: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
     mut query: Query<(
         &mut VisualLabFoliageSway,
         &Mesh3d,
         Option<&Visibility>,
+        Option<&ViewVisibility>,
+        Option<&GlobalTransform>,
         Option<&PvsCluster>,
     )>,
 ) {
@@ -69,8 +112,18 @@ pub fn update_foliage_sway_system(
     let wind_dir = wind_horiz.normalize_or(Vec2::new(0.9, 0.43));
     let wind_amp = (wind_horiz.length() * 0.14).clamp(1.2, 3.8);
     let t = time.elapsed_secs();
+    let eyes: Vec<Vec3> = if eff.foliage {
+        cameras
+            .iter()
+            .filter(|(cam, _)| cam.is_active)
+            .map(|(_, tf)| tf.translation())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let max_d2 = FOLIAGE_SWAY_MAX_DISTANCE * FOLIAGE_SWAY_MAX_DISTANCE;
 
-    for (mut sway, mesh_handle, vis, _pvs) in &mut query {
+    for (mut sway, mesh_handle, vis, view_vis, global_tf, _pvs) in &mut query {
         if !eff.foliage {
             if sway.displaced {
                 if let Some(mut mesh) = meshes.get_mut(&mesh_handle.0)
@@ -84,8 +137,19 @@ pub fn update_foliage_sway_system(
             }
             continue;
         }
-        if matches!(vis, Some(Visibility::Hidden)) {
+        // PVS-hidden, or off screen in every view last frame: nothing to animate.
+        if matches!(vis, Some(Visibility::Hidden)) || view_vis.is_some_and(|v| !v.get()) {
             continue;
+        }
+        if !eyes.is_empty() {
+            let to_local = global_tf.map(|tf| tf.affine().inverse());
+            let near = eyes.iter().any(|&eye| {
+                let local = to_local.map_or(eye, |inv| inv.transform_point3(eye));
+                sway.distance_squared_to(local) <= max_d2
+            });
+            if !near {
+                continue;
+            }
         }
         let Some(mut mesh) = meshes.get_mut(&mesh_handle.0) else {
             continue;

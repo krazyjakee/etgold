@@ -519,6 +519,10 @@ fn average_lightgrid_linear(bsp: &BspMap) -> Option<Vec3> {
 
 /// Refreshes Visual Lab map-derived GPU resources (sky IBL cubemap, `SkyCeilingMap` GPU texture,
 /// sun/horizon hints, and custom-map diagnostics) whenever a new BSP or weather ceiling loads.
+///
+/// The sky probe (farbox decode + cubemap synthesis, `#188`) is built only while Visual Lab is
+/// effectively active, lazily on the frame it is switched on: with `r_expEnabled 0` / Classic a
+/// map load costs nothing extra.
 #[allow(clippy::too_many_arguments)]
 pub fn refresh_visual_lab_map_assets_system(
     loaded_map: Res<LoadedMapAssets>,
@@ -534,6 +538,7 @@ pub fn refresh_visual_lab_map_assets_system(
     mut diag: ResMut<VisualLabDiagnostics>,
     mut last_bsp: Local<Option<usize>>,
     mut last_ceiling_dims: Local<(usize, usize)>,
+    mut ibl_bsp: Local<Option<usize>>,
 ) {
     // Only borrow `runtime` mutably when something actually changes: a blanket `&mut` here marked
     // `VisualLabRuntimeAssets` changed every frame, defeating `sync_visual_lab_materials_system`'s
@@ -545,7 +550,10 @@ pub fn refresh_visual_lab_map_assets_system(
     let ceiling_dims = ceiling.as_ref().map_or((0, 0), |c| c.dimensions());
     let bsp_ptr = loaded_map.bsp.as_ref().map(|b| Arc::as_ptr(b) as usize);
     let bsp_changed = bsp_ptr != *last_bsp;
-    let ceiling_changed = ceiling_dims != *last_ceiling_dims;
+    // The ceiling map is inserted once per map load: re-upload on insert (a new map whose grid
+    // happens to have the same dimensions) or removal.
+    let ceiling_changed =
+        ceiling_dims != *last_ceiling_dims || ceiling.as_ref().is_some_and(|c| c.is_changed());
 
     if ceiling_changed {
         *last_ceiling_dims = ceiling_dims;
@@ -562,7 +570,14 @@ pub fn refresh_visual_lab_map_assets_system(
         }
     }
 
-    if !bsp_changed {
+    let map_name = loaded_map
+        .map_name
+        .as_deref()
+        .map(canonical_map_stem)
+        .unwrap_or_default();
+    let eff = config.effective(settings.preset, Some(&map_name));
+    let want_ibl = eff.active && bsp_ptr.is_some() && *ibl_bsp != bsp_ptr;
+    if !bsp_changed && !want_ibl {
         return;
     }
     *last_bsp = bsp_ptr;
@@ -571,70 +586,132 @@ pub fn refresh_visual_lab_map_assets_system(
         runtime.ibl_cubemap = None;
         runtime.ibl_mode = IblProbeMode::Off;
         runtime.has_sun = false;
+        *ibl_bsp = None;
         *diag = VisualLabDiagnostics::default();
         return;
     };
 
-    let map_name = loaded_map
-        .map_name
-        .as_deref()
-        .map(canonical_map_stem)
-        .unwrap_or_default();
-
-    // Compute world bounds in Bevy Y-up space for volumetric FogVolume sizing.
-    if let Some(ws) = bsp.worldspawn_model() {
-        let min_b = crate::render::coords::et_to_bevy_pos(ws.mins);
-        let max_b = crate::render::coords::et_to_bevy_pos(ws.maxs);
-        let lo = min_b.min(max_b);
-        let hi = min_b.max(max_b);
-        runtime.world_center_bevy = (lo + hi) * 0.5;
-        runtime.world_extents_bevy = (hi - lo).max(Vec3::splat(512.0));
-    }
-
     let sky_def = vfs_res
         .as_ref()
         .and_then(|res| select_sky_shader(bsp, &res.shaders));
-    let sun_def = vfs_res
-        .as_ref()
-        .and_then(|res| find_map_sun_light(bsp, &res.shaders));
 
-    let (has_sun, sun_dir_et, sun_dir_bevy, sun_color_linear) = if let Some(sun) = sun_def {
-        let dir_et = sun.sun_direction_zup();
-        let dir_bevy = et_to_bevy_normal(dir_et).normalize_or(Vec3::Y);
-        let max_c = sun.color.x.max(sun.color.y).max(sun.color.z).max(1e-4);
-        let norm = if max_c > 1.0 {
-            sun.color / max_c
+    if bsp_changed {
+        // Compute world bounds in Bevy Y-up space for volumetric FogVolume sizing.
+        if let Some(ws) = bsp.worldspawn_model() {
+            let min_b = crate::render::coords::et_to_bevy_pos(ws.mins);
+            let max_b = crate::render::coords::et_to_bevy_pos(ws.maxs);
+            let lo = min_b.min(max_b);
+            let hi = min_b.max(max_b);
+            runtime.world_center_bevy = (lo + hi) * 0.5;
+            runtime.world_extents_bevy = (hi - lo).max(Vec3::splat(512.0));
+        }
+
+        let sun_def = vfs_res
+            .as_ref()
+            .and_then(|res| find_map_sun_light(bsp, &res.shaders));
+        let (has_sun, sun_dir_et, sun_dir_bevy, sun_color_linear) = if let Some(sun) = sun_def {
+            let dir_et = sun.sun_direction_zup();
+            let dir_bevy = et_to_bevy_normal(dir_et).normalize_or(Vec3::Y);
+            let max_c = sun.color.x.max(sun.color.y).max(sun.color.z).max(1e-4);
+            let norm = if max_c > 1.0 {
+                sun.color / max_c
+            } else {
+                sun.color
+            };
+            let lin = Color::srgb(
+                norm.x.clamp(0.0, 1.0),
+                norm.y.clamp(0.0, 1.0),
+                norm.z.clamp(0.0, 1.0),
+            )
+            .to_linear();
+            (
+                true,
+                Vec3::new(dir_et.x, dir_et.y, dir_et.z),
+                dir_bevy,
+                Vec3::new(lin.red, lin.green, lin.blue),
+            )
         } else {
-            sun.color
+            (
+                false,
+                Vec3::new(0.45, 0.35, 0.82).normalize(),
+                Vec3::new(0.4, 0.85, 0.35).normalize(),
+                Vec3::new(0.95, 0.92, 0.85),
+            )
         };
-        let lin = Color::srgb(
-            norm.x.clamp(0.0, 1.0),
-            norm.y.clamp(0.0, 1.0),
-            norm.z.clamp(0.0, 1.0),
-        )
-        .to_linear();
-        (
-            true,
-            Vec3::new(dir_et.x, dir_et.y, dir_et.z),
-            dir_bevy,
-            Vec3::new(lin.red, lin.green, lin.blue),
-        )
-    } else {
-        (
-            false,
-            Vec3::new(0.45, 0.35, 0.82).normalize(),
-            Vec3::new(0.4, 0.85, 0.35).normalize(),
-            Vec3::new(0.95, 0.92, 0.85),
-        )
-    };
-    runtime.has_sun = has_sun;
-    runtime.sun_dir_et = sun_dir_et;
-    runtime.sun_dir_bevy = sun_dir_bevy;
-    runtime.sun_color_linear = sun_color_linear;
+        runtime.has_sun = has_sun;
+        runtime.sun_dir_et = sun_dir_et;
+        runtime.sun_dir_bevy = sun_dir_bevy;
+        runtime.sun_color_linear = sun_color_linear;
 
-    // Synthesize IBL cubemap from skyParms farbox if present, else conservative fallback hemisphere.
-    let farbox_result = vfs_res.as_ref().and_then(|res| {
-        let base = sky_def.as_ref()?.sky_parms.as_ref()?.farbox.as_deref()?;
+        // The previous map's probe is stale: rebuilt below if Visual Lab is active, otherwise
+        // on the frame it is switched on.
+        let defaults = VisualLabRuntimeAssets::default();
+        runtime.ibl_cubemap = None;
+        runtime.ibl_mode = IblProbeMode::Off;
+        runtime.sky_reflect_tint = defaults.sky_reflect_tint;
+        runtime.sky_horizon_tint = defaults.sky_horizon_tint;
+        *ibl_bsp = None;
+    }
+
+    if eff.active && *ibl_bsp != bsp_ptr {
+        *ibl_bsp = bsp_ptr;
+        synthesize_sky_probe(
+            bsp,
+            vfs_res.as_deref(),
+            sky_def.as_ref(),
+            &fog_state,
+            &mut images,
+            &mut runtime,
+        );
+    }
+
+    let patch_count = bsp
+        .faces
+        .iter()
+        .filter(|f| f.face_type == FaceType::Patch)
+        .count();
+    let patch_subdivisions_used = adaptive_patch_subdivisions(bsp, eff.patch_subdivisions);
+
+    diag.map_name = map_name;
+    diag.has_sky_shader = sky_def.is_some();
+    diag.has_farbox = runtime.ibl_mode == IblProbeMode::FarboxCubemap;
+    diag.has_sky_portal = portal_state.effective().is_some();
+    diag.has_sun = runtime.has_sun;
+    diag.has_fog = fog_state.map.is_some();
+    diag.has_water_fog = fog_state.water.is_some();
+    diag.has_lightgrid = !bsp.light_grid.is_empty();
+    diag.weather_kind = weather.as_ref().map_or(WeatherKind::None, |w| w.kind);
+    diag.sky_ceiling_valid = runtime.ceiling_valid;
+    diag.patch_count = patch_count;
+    diag.patch_subdivisions_used = patch_subdivisions_used;
+    diag.ibl_mode = if eff.ibl {
+        runtime.ibl_mode
+    } else {
+        IblProbeMode::Off
+    };
+    diag.sidecar_dir = runtime.sidecar_dir.as_ref().map_or_else(
+        || "<homepath>/etgold_pbr".to_owned(),
+        |p| p.display().to_string(),
+    );
+    diag.sidecar_hits = runtime.sidecar_hits;
+}
+
+/// Synthesizes the map's sky probe (`#188`) into `runtime`: a cubemap of the `skyParms` farbox
+/// when its faces decode, else a conservative hemisphere calibrated to the map fog / sky fog and
+/// the average lightgrid (cloud-only, sky-portal and indoor-only custom maps).
+fn synthesize_sky_probe(
+    bsp: &BspMap,
+    vfs_res: Option<&MapVfsResource>,
+    sky_def: Option<&etgold_shader::ShaderDef>,
+    fog_state: &GlobalFogState,
+    images: &mut Assets<Image>,
+    runtime: &mut VisualLabRuntimeAssets,
+) {
+    let has_sun = runtime.has_sun;
+    let sun_dir_bevy = runtime.sun_dir_bevy;
+    let sun_color_linear = runtime.sun_color_linear;
+    let farbox_result = vfs_res.and_then(|res| {
+        let base = sky_def?.sky_parms.as_ref()?.farbox.as_deref()?;
         let paths = skybox_face_paths(base);
         let faces: [Option<RgbaImage>; 6] =
             std::array::from_fn(|i| decode_rgba_from_vfs(&res.vfs, &paths[i]));
@@ -656,7 +733,7 @@ pub fn refresh_visual_lab_map_assets_system(
                 Vec3::new(l.red, l.green, l.blue)
             })
             .or_else(|| {
-                sky_def.as_ref().and_then(|d| d.sky_fog).map(|sf| {
+                sky_def.and_then(|d| d.sky_fog).map(|sf| {
                     let l = Color::srgb(sf.color.x, sf.color.y, sf.color.z).to_linear();
                     Vec3::new(l.red, l.green, l.blue)
                 })
@@ -680,35 +757,479 @@ pub fn refresh_visual_lab_map_assets_system(
         runtime.sky_reflect_tint = sky_tint;
         runtime.sky_horizon_tint = horizon;
     }
+}
 
-    let patch_count = bsp
-        .faces
-        .iter()
-        .filter(|f| f.face_type == FaceType::Patch)
-        .count();
-    let eff = config.effective(settings.preset, Some(&map_name));
-    let patch_subdivisions_used = adaptive_patch_subdivisions(bsp, eff.patch_subdivisions);
-
-    diag.map_name = map_name;
-    diag.has_sky_shader = sky_def.is_some();
-    diag.has_farbox = runtime.ibl_mode == IblProbeMode::FarboxCubemap;
-    diag.has_sky_portal = portal_state.effective().is_some();
-    diag.has_sun = has_sun;
-    diag.has_fog = fog_state.map.is_some();
-    diag.has_water_fog = fog_state.water.is_some();
-    diag.has_lightgrid = !bsp.light_grid.is_empty();
-    diag.weather_kind = weather.as_ref().map_or(WeatherKind::None, |w| w.kind);
-    diag.sky_ceiling_valid = runtime.ceiling_valid;
-    diag.patch_count = patch_count;
-    diag.patch_subdivisions_used = patch_subdivisions_used;
-    diag.ibl_mode = if eff.ibl {
-        runtime.ibl_mode
-    } else {
-        IblProbeMode::Off
+#[cfg(test)]
+mod tests {
+    use bevy::asset::AssetPlugin;
+    use etgold_bsp::{
+        BSP_MAGIC, BSP_VERSION, BspFace, BspHeader, BspModel, BspShader, BspVisData, LUMP_COUNT,
+        LightGrid, LightGridCell, LumpDirEntry, parse_entities,
     };
-    diag.sidecar_dir = runtime.sidecar_dir.as_ref().map_or_else(
-        || "<homepath>/etgold_pbr".to_owned(),
-        |p| p.display().to_string(),
-    );
-    diag.sidecar_hits = runtime.sidecar_hits;
+    use etgold_vfs::{Vfs, VfsConfig};
+
+    use super::*;
+    use crate::render::material::{
+        Q3_EXP_WEATHER_RAIN, Q3_EXP_WEATHER_SNOW, Q3EnhancedExtension, Q3EnhancedMaterial,
+    };
+    use crate::render::sky::SkyPortal;
+    use crate::render::visual_lab::materials::{sky_ceiling_uv, weather_surface_exposed};
+    use crate::render::visual_lab::sync_visual_lab_materials_system;
+
+    const SKY_SCRIPT: &str = "textures/skies/test_farbox\n{\n\tsurfaceparm sky\n\tskyparms env/test_sky - -\n}\n\ntextures/skies/test_clouds\n{\n\tsurfaceparm sky\n\tskyparms - 512 -\n\t{\n\t\tmap textures/skies/clouds\n\t\ttcMod scroll 0.01 0.01\n\t}\n}\n";
+
+    fn png(rgba: [u8; 4]) -> Vec<u8> {
+        let img = RgbaImage::from_pixel(8, 8, image::Rgba(rgba));
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, ImageFormat::Png)
+            .expect("encode png");
+        out.into_inner()
+    }
+
+    /// Temp VFS with a farbox sky (`env/test_sky_*`, deep blue zenith) and a cloud-only sky.
+    fn sky_vfs(label: &str) -> MapVfsResource {
+        let root =
+            std::env::temp_dir().join(format!("etgold_vl_assets_{label}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let etmain = root.join("etmain");
+        std::fs::create_dir_all(etmain.join("scripts")).expect("scripts dir");
+        std::fs::create_dir_all(etmain.join("env")).expect("env dir");
+        std::fs::create_dir_all(etmain.join("textures/skies")).expect("skies dir");
+        std::fs::write(etmain.join("scripts/test_sky.shader"), SKY_SCRIPT).expect("script");
+        for suffix in ["rt", "bk", "lf", "ft", "dn"] {
+            std::fs::write(
+                etmain.join(format!("env/test_sky_{suffix}.png")),
+                png([150, 170, 200, 255]),
+            )
+            .expect("face");
+        }
+        std::fs::write(etmain.join("env/test_sky_up.png"), png([40, 90, 230, 255]))
+            .expect("up face");
+        std::fs::write(
+            etmain.join("textures/skies/clouds.png"),
+            png([200, 200, 210, 255]),
+        )
+        .expect("clouds");
+        MapVfsResource::new(Vfs::mount(VfsConfig::new(&root, "", "etmain")).expect("mount"))
+    }
+
+    /// Minimal map: one planar face using `shader` (`SURF_SKY` when `sky`) and a uniform
+    /// lightgrid of `light` (ambient = directed byte value).
+    fn map(shader: &str, sky: bool, light: u8) -> BspMap {
+        BspMap {
+            header: BspHeader {
+                magic: BSP_MAGIC,
+                version: BSP_VERSION,
+                lumps: [LumpDirEntry {
+                    offset: 0,
+                    length: 0,
+                }; LUMP_COUNT],
+            },
+            entities: parse_entities("{\n\"classname\" \"worldspawn\"\n}\n").expect("entities"),
+            shaders: vec![BspShader {
+                name: shader.to_owned(),
+                surface_flags: if sky { 0x4 } else { 0 },
+                content_flags: 1,
+            }],
+            planes: Vec::new(),
+            nodes: Vec::new(),
+            leaves: Vec::new(),
+            leaf_faces: Vec::new(),
+            leaf_brushes: Vec::new(),
+            models: vec![BspModel {
+                mins: glam::Vec3::splat(-512.0),
+                maxs: glam::Vec3::splat(512.0),
+                first_face: 0,
+                num_faces: 1,
+                first_brush: 0,
+                num_brushes: 0,
+            }],
+            brushes: Vec::new(),
+            brush_sides: Vec::new(),
+            draw_verts: Vec::new(),
+            draw_indexes: Vec::new(),
+            fogs: Vec::new(),
+            faces: vec![BspFace {
+                shader_num: 0,
+                fog_num: -1,
+                face_type: FaceType::Planar,
+                first_vert: 0,
+                num_verts: 0,
+                first_index: 0,
+                num_indexes: 0,
+                lightmap_num: -1,
+                lightmap_x: 0,
+                lightmap_y: 0,
+                lightmap_width: 0,
+                lightmap_height: 0,
+                lightmap_origin: glam::Vec3::ZERO,
+                lightmap_vecs: [glam::Vec3::ZERO; 3],
+                patch_width: 0,
+                patch_height: 0,
+            }],
+            lightmaps: Vec::new(),
+            light_grid: LightGrid {
+                origin: glam::Vec3::ZERO,
+                cell_size: glam::Vec3::new(64.0, 64.0, 128.0),
+                bounds: [2, 2, 2],
+                cells: vec![
+                    LightGridCell {
+                        ambient: [light; 3],
+                        directed: [light; 3],
+                        lat_long: [0, 0],
+                    };
+                    8
+                ],
+            },
+            vis_data: BspVisData::default(),
+        }
+    }
+
+    /// Headless Bevy app running the production Visual Lab refresh + material sync systems.
+    fn app(vfs: MapVfsResource) -> App {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Image>()
+            .init_asset::<Q3EnhancedMaterial>()
+            .insert_resource(RenderSettings::with_preset(
+                crate::render::presets::VisualPreset::Enhanced,
+            ))
+            .insert_resource(vfs)
+            .init_resource::<LoadedMapAssets>()
+            .init_resource::<GlobalFogState>()
+            .init_resource::<SkyPortalState>()
+            .init_resource::<VisualLabConfig>()
+            .init_resource::<VisualLabDiagnostics>()
+            .init_resource::<VisualLabRuntimeAssets>()
+            .add_systems(
+                Update,
+                (
+                    refresh_visual_lab_map_assets_system,
+                    sync_visual_lab_materials_system.after(refresh_visual_lab_map_assets_system),
+                ),
+            );
+        app
+    }
+
+    fn load(app: &mut App, name: &str, bsp: BspMap) {
+        let mut loaded = app.world_mut().resource_mut::<LoadedMapAssets>();
+        loaded.map_name = Some(name.to_owned());
+        loaded.bsp = Some(Arc::new(bsp));
+    }
+
+    fn set_ibl(app: &mut App, on: bool) {
+        let mut cfg = app.world_mut().resource_mut::<VisualLabConfig>();
+        cfg.enabled = on;
+        cfg.ibl = on;
+    }
+
+    fn runtime(app: &App) -> VisualLabRuntimeAssets {
+        app.world().resource::<VisualLabRuntimeAssets>().clone()
+    }
+
+    fn assert_cubemap(app: &App, rt: &VisualLabRuntimeAssets) {
+        let h = rt.ibl_cubemap.as_ref().expect("cubemap built");
+        let img = app
+            .world()
+            .resource::<Assets<Image>>()
+            .get(h)
+            .expect("image");
+        assert_eq!(img.texture_descriptor.size.depth_or_array_layers, 6);
+        assert_eq!(
+            img.texture_view_descriptor
+                .as_ref()
+                .and_then(|d| d.dimension),
+            Some(TextureViewDimension::Cube)
+        );
+    }
+
+    #[test]
+    fn sky_probe_is_built_lazily_only_while_visual_lab_is_active() {
+        let mut app = app(sky_vfs("lazy"));
+        load(
+            &mut app,
+            "maps/farbox.bsp",
+            map("textures/skies/test_farbox", true, 200),
+        );
+        app.update();
+        // Visual Lab off: no farbox decode / cubemap synthesis on map load (zero cost).
+        let rt = runtime(&app);
+        assert!(rt.ibl_cubemap.is_none());
+        assert_eq!(rt.ibl_mode, IblProbeMode::Off);
+        let images_before = app.world().resource::<Assets<Image>>().len();
+
+        // r_expIbl on (live): the probe is synthesized on that frame.
+        set_ibl(&mut app, true);
+        app.update();
+        let rt = runtime(&app);
+        assert_eq!(rt.ibl_mode, IblProbeMode::FarboxCubemap);
+        assert_cubemap(&app, &rt);
+        assert!(app.world().resource::<Assets<Image>>().len() > images_before);
+        assert_eq!(
+            app.world().resource::<VisualLabDiagnostics>().ibl_mode,
+            IblProbeMode::FarboxCubemap
+        );
+
+        // Toggling off and on again reuses the probe (no rebuild per toggle).
+        let first = rt.ibl_cubemap.clone();
+        set_ibl(&mut app, false);
+        app.update();
+        set_ibl(&mut app, true);
+        app.update();
+        assert_eq!(runtime(&app).ibl_cubemap, first);
+
+        // A new map with Visual Lab off drops the stale probe instead of rebuilding.
+        set_ibl(&mut app, false);
+        load(
+            &mut app,
+            "maps/indoor.bsp",
+            map("textures/stone/wall", false, 10),
+        );
+        app.update();
+        let rt = runtime(&app);
+        assert!(rt.ibl_cubemap.is_none());
+        assert_eq!(rt.ibl_mode, IblProbeMode::Off);
+    }
+
+    #[test]
+    fn farbox_portal_and_indoor_maps_get_matching_probes() {
+        // (a) Standard farbox sky: map-matched cubemap with a blue zenith reflection tint.
+        let mut app = app(sky_vfs("probes"));
+        set_ibl(&mut app, true);
+        load(
+            &mut app,
+            "maps/farbox.bsp",
+            map("textures/skies/test_farbox", true, 200),
+        );
+        app.update();
+        let farbox = runtime(&app);
+        assert_eq!(farbox.ibl_mode, IblProbeMode::FarboxCubemap);
+        assert_cubemap(&app, &farbox);
+        assert!(farbox.sky_reflect_tint.z > farbox.sky_reflect_tint.x);
+        let diag = app.world().resource::<VisualLabDiagnostics>().clone();
+        assert!(diag.has_farbox && diag.has_sky_shader && !diag.has_sky_portal);
+
+        // (b) Sky-portal map with a cloud-only sky (no farbox): calibrated fallback hemisphere.
+        app.world_mut().resource_mut::<SkyPortalState>().map = Some(SkyPortal {
+            origin: glam::Vec3::new(0.0, 0.0, 2048.0),
+            fov: 90.0,
+            fog: None,
+        });
+        load(
+            &mut app,
+            "maps/portal.bsp",
+            map("textures/skies/test_clouds", true, 200),
+        );
+        app.update();
+        let portal = runtime(&app);
+        assert_eq!(portal.ibl_mode, IblProbeMode::FallbackHemisphere);
+        assert_cubemap(&app, &portal);
+        let diag = app.world().resource::<VisualLabDiagnostics>().clone();
+        assert!(diag.has_sky_portal && diag.has_sky_shader && !diag.has_farbox);
+        assert_eq!(diag.ibl_mode, IblProbeMode::FallbackHemisphere);
+
+        // (c) Indoor map without any sky shader and a dark lightgrid: dark fallback probe.
+        app.world_mut().resource_mut::<SkyPortalState>().map = None;
+        load(
+            &mut app,
+            "maps/bunker.bsp",
+            map("textures/stone/wall", false, 12),
+        );
+        app.update();
+        let indoor = runtime(&app);
+        assert_eq!(indoor.ibl_mode, IblProbeMode::FallbackHemisphere);
+        assert_cubemap(&app, &indoor);
+        assert!(
+            !app.world()
+                .resource::<VisualLabDiagnostics>()
+                .has_sky_shader
+        );
+        assert!(
+            indoor.sky_reflect_tint.max_element() < 0.1,
+            "indoor probe must stay dark, got {:?}",
+            indoor.sky_reflect_tint
+        );
+        assert!(indoor.sky_reflect_tint.max_element() < portal.sky_reflect_tint.max_element());
+
+        // Live toggle off: diagnostics report no probe.
+        set_ibl(&mut app, false);
+        load(
+            &mut app,
+            "maps/bunker2.bsp",
+            map("textures/stone/wall", false, 12),
+        );
+        app.update();
+        assert_eq!(
+            app.world().resource::<VisualLabDiagnostics>().ibl_mode,
+            IblProbeMode::Off
+        );
+    }
+
+    /// IEEE half -> f32 (normal and zero values only; enough for the ceiling texels).
+    fn f16_to_f32(bits: u16) -> f32 {
+        let sign = if bits & 0x8000 != 0 { -1.0 } else { 1.0 };
+        let exp = i32::from((bits >> 10) & 0x1f);
+        let mant = f32::from(bits & 0x3ff);
+        if exp == 0 {
+            return sign * mant * 2f32.powi(-24);
+        }
+        sign * (1.0 + mant / 1024.0) * 2f32.powi(exp - 15)
+    }
+
+    /// Nearest texel `(ceiling_y, valid)` of an uploaded ceiling texture at Bevy `(x, z)`.
+    fn texel(img: &Image, bounds: Vec4, x: f32, z: f32) -> (f32, f32) {
+        let w = img.texture_descriptor.size.width;
+        let h = img.texture_descriptor.size.height;
+        let uv = sky_ceiling_uv(bounds, x, z);
+        let px = ((uv.x * w as f32) as u32).min(w - 1);
+        let pz = ((uv.y * h as f32) as u32).min(h - 1);
+        let data = img.data.as_ref().expect("cpu data");
+        let off = ((pz * w + px) * 8) as usize;
+        let rd = |o: usize| f16_to_f32(u16::from_le_bytes([data[off + o], data[off + o + 1]]));
+        (rd(0), rd(2))
+    }
+
+    #[test]
+    fn sky_ceiling_upload_round_trips_and_classifies_outdoor_vs_sheltered_surfaces() {
+        // 4x2 cells of 64 units from (-128, -64): open courtyard (ground 0), bunker (roof 256
+        // over a floor at 0), a bridge (deck 96) and an unknown / open-sky column.
+        let heights = vec![
+            0.0,
+            256.0,
+            96.0,
+            f32::NEG_INFINITY,
+            0.0,
+            256.0,
+            96.0,
+            f32::NEG_INFINITY,
+        ];
+        let ceiling = SkyCeilingMap::from_grid(-128.0, -64.0, 64.0, 4, 2, heights);
+        let (img, bounds) = build_sky_ceiling_gpu_texture(&ceiling).expect("upload");
+        assert_eq!(img.texture_descriptor.format, TextureFormat::Rgba16Float);
+        assert_eq!(
+            (
+                img.texture_descriptor.size.width,
+                img.texture_descriptor.size.height
+            ),
+            (4, 2)
+        );
+        assert_eq!(bounds, Vec4::new(-128.0, -64.0, 1.0 / 256.0, 1.0 / 128.0));
+
+        let cell_x = |i: f32| -128.0 + 64.0 * i + 32.0;
+        let z = -32.0;
+        // Courtyard ground is exposed.
+        let (cy, valid) = texel(&img, bounds, cell_x(0.0), z);
+        assert_eq!((cy, valid), (0.0, 1.0));
+        assert!(weather_surface_exposed(cy, valid, 0.0));
+        // Bunker: the roof top is exposed, the floor 256 units below it stays dry.
+        let (cy, valid) = texel(&img, bounds, cell_x(1.0), z);
+        assert_eq!((cy, valid), (256.0, 1.0));
+        assert!(weather_surface_exposed(cy, valid, 256.0));
+        assert!(!weather_surface_exposed(cy, valid, 0.0));
+        // Margin: a surface just below the roof plane still counts as the roof; 13+ units under
+        // it (an overhang) stays dry.
+        assert!(weather_surface_exposed(cy, valid, 250.0));
+        assert!(!weather_surface_exposed(cy, valid, 240.0));
+        // Under the bridge stays dry, the deck is wet.
+        let (cy, valid) = texel(&img, bounds, cell_x(2.0), z);
+        assert!(weather_surface_exposed(cy, valid, 96.0));
+        assert!(!weather_surface_exposed(cy, valid, 0.0));
+        // Unknown column (no solid surface): treated as open sky.
+        let (cy, valid) = texel(&img, bounds, cell_x(3.0), z);
+        assert_eq!(valid, 0.0);
+        assert!(weather_surface_exposed(cy, valid, -500.0));
+        // Outside the grid: clamped to the border texel (never sampled out of range).
+        assert_eq!(texel(&img, bounds, -9000.0, z), (0.0, 1.0));
+
+        // An empty / all-unknown ceiling map is rejected (auto-bypass).
+        assert!(build_sky_ceiling_gpu_texture(&SkyCeilingMap::empty()).is_none());
+        let unknown = SkyCeilingMap::from_grid(0.0, 0.0, 64.0, 2, 2, vec![f32::NEG_INFINITY; 4]);
+        assert!(build_sky_ceiling_gpu_texture(&unknown).is_none());
+    }
+
+    #[test]
+    fn weather_surfaces_upload_ceiling_once_and_bypass_without_weather() {
+        let mut app = app(sky_vfs("weather"));
+        let mut wall = Q3EnhancedMaterial {
+            base: StandardMaterial::default(),
+            extension: Q3EnhancedExtension::default(),
+        };
+        wall.extension.params.exp_info.z = 0;
+        let wall = app
+            .world_mut()
+            .resource_mut::<Assets<Q3EnhancedMaterial>>()
+            .add(wall);
+        let bits = |app: &App| {
+            app.world()
+                .resource::<Assets<Q3EnhancedMaterial>>()
+                .get(&wall)
+                .expect("material")
+                .extension
+                .params
+                .exp_info
+                .x
+        };
+        {
+            let mut cfg = app.world_mut().resource_mut::<VisualLabConfig>();
+            cfg.enabled = true;
+            cfg.weather_surfaces = true;
+        }
+        load(
+            &mut app,
+            "maps/radar.bsp",
+            map("textures/stone/wall", false, 120),
+        );
+        app.insert_resource(SkyCeilingMap::from_grid(
+            0.0,
+            0.0,
+            64.0,
+            2,
+            2,
+            vec![0.0, 256.0, 0.0, 256.0],
+        ));
+        app.insert_resource(WeatherConfig {
+            kind: WeatherKind::Rain,
+            ..Default::default()
+        });
+        app.update();
+        let rt = runtime(&app);
+        assert!(rt.ceiling_valid);
+        let ceiling = rt.ceiling_texture.clone().expect("ceiling uploaded");
+        assert_eq!(
+            rt.ceiling_bounds,
+            Vec4::new(0.0, 0.0, 1.0 / 128.0, 1.0 / 128.0)
+        );
+        assert_ne!(bits(&app) & Q3_EXP_WEATHER_RAIN, 0);
+        let mat = app
+            .world()
+            .resource::<Assets<Q3EnhancedMaterial>>()
+            .get(&wall)
+            .unwrap()
+            .clone();
+        assert_eq!(mat.extension.ceiling_texture.as_ref(), Some(&ceiling));
+        assert_eq!(mat.extension.params.exp_ceiling_bounds, rt.ceiling_bounds);
+
+        // Uploaded once: further frames keep the same GPU texture.
+        app.update();
+        app.update();
+        assert_eq!(runtime(&app).ceiling_texture, Some(ceiling));
+
+        // Snow switches the flag; WeatherKind::None is a clean bypass.
+        app.world_mut().resource_mut::<WeatherConfig>().kind = WeatherKind::Snow;
+        app.update();
+        assert_eq!(
+            bits(&app) & (Q3_EXP_WEATHER_RAIN | Q3_EXP_WEATHER_SNOW),
+            Q3_EXP_WEATHER_SNOW
+        );
+        app.world_mut().resource_mut::<WeatherConfig>().kind = WeatherKind::None;
+        app.update();
+        assert_eq!(bits(&app) & (Q3_EXP_WEATHER_RAIN | Q3_EXP_WEATHER_SNOW), 0);
+
+        // Rain again, but the ceiling map becomes invalid (empty): auto-bypass.
+        app.world_mut().resource_mut::<WeatherConfig>().kind = WeatherKind::Rain;
+        app.insert_resource(SkyCeilingMap::empty());
+        app.update();
+        assert!(!runtime(&app).ceiling_valid);
+        assert_eq!(bits(&app) & (Q3_EXP_WEATHER_RAIN | Q3_EXP_WEATHER_SNOW), 0);
+    }
 }

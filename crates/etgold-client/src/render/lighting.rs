@@ -1721,4 +1721,228 @@ mod tests {
         app.update();
         assert_eq!(handle(&app, late), handle(&app, a));
     }
+
+    /// Lightgrid of `bounds` cells (`cell` units) whose cells come from `cell_at(x, y, z)`.
+    fn lightgrid_bsp(
+        cell: glam::Vec3,
+        bounds: [usize; 3],
+        cell_at: impl Fn(usize, usize, usize) -> etgold_bsp::LightGridCell,
+    ) -> BspMap {
+        let mut bsp = two_cell_lightgrid_bsp();
+        let mut cells = Vec::with_capacity(bounds[0] * bounds[1] * bounds[2]);
+        for z in 0..bounds[2] {
+            for y in 0..bounds[1] {
+                for x in 0..bounds[0] {
+                    cells.push(cell_at(x, y, z));
+                }
+            }
+        }
+        bsp.light_grid = etgold_bsp::LightGrid {
+            origin: glam::Vec3::ZERO,
+            cell_size: cell,
+            bounds,
+            cells,
+        };
+        bsp
+    }
+
+    fn assert_finite_sample((amb, dir_col, dir): (Vec3, Vec3, Vec3)) {
+        assert!(amb.is_finite() && dir_col.is_finite() && dir.is_finite());
+        assert!(
+            (dir.length() - 1.0).abs() < 1e-4,
+            "unit direction, got {dir:?}"
+        );
+        let floor = Color::srgb(LIGHTGRID_MIN_FLOOR, 0.0, 0.0).to_linear().red;
+        assert!(
+            amb.min_element() >= floor - 1e-5,
+            "ambient floor, got {amb:?}"
+        );
+    }
+
+    #[test]
+    fn coarse_lightgrid_interpolates_smoothly_without_pops_or_nans() {
+        // 2x1x1 grid of 512-unit cells (a coarse custom-map lightgrid): dark bunker cell next to
+        // a sunlit one, with different light directions.
+        let bsp = lightgrid_bsp(
+            glam::Vec3::new(512.0, 512.0, 512.0),
+            [2, 1, 1],
+            |x, _, _| {
+                if x == 0 {
+                    etgold_bsp::LightGridCell {
+                        ambient: [30, 28, 25],
+                        directed: [10, 10, 10],
+                        lat_long: [0, 0],
+                    }
+                } else {
+                    etgold_bsp::LightGridCell {
+                        ambient: [180, 170, 160],
+                        directed: [250, 240, 210],
+                        lat_long: [40, 64],
+                    }
+                }
+            },
+        );
+        let mut prev: Option<(Vec3, Vec3, Vec3)> = None;
+        let mut max_step = 0.0_f32;
+        for i in 0..=64 {
+            let et = glam::Vec3::new(i as f32 * 8.0, 0.0, 0.0);
+            let sample = sample_lightgrid_directional_et(&bsp, et).expect("lightgrid");
+            assert_finite_sample(sample);
+            if let Some((amb, dir_col, dir)) = prev {
+                let step = (sample.0 - amb)
+                    .abs()
+                    .max_element()
+                    .max((sample.1 - dir_col).abs().max_element());
+                max_step = max_step.max(step);
+                // Moving 8 units never swings the light direction abruptly.
+                assert!(sample.2.dot(dir) > 0.9, "direction pop at x = {}", et.x);
+                // Brightness never decreases walking from the bunker into the sun.
+                assert!(sample.0.x >= amb.x - 1e-5);
+            }
+            prev = Some(sample);
+        }
+        // 8-unit steps across a 512-unit cell: no lighting pop larger than a few percent.
+        assert!(max_step < 0.06, "largest per-step change {max_step}");
+        // The flat-tint fallback also stays continuous (bucketed, so at most one 5-bit step).
+        let mut prev_q: Option<[u8; 3]> = None;
+        for i in 0..=64 {
+            let q = quantize_lightgrid_color(lightgrid_et_tint(
+                &bsp,
+                glam::Vec3::new(i as f32 * 8.0, 0.0, 0.0),
+            ));
+            if let Some(p) = prev_q {
+                for c in 0..3 {
+                    assert!(q[c].abs_diff(p[c]) <= 1, "flat tint pop {p:?} -> {q:?}");
+                }
+            }
+            prev_q = Some(q);
+        }
+    }
+
+    #[test]
+    fn dark_interior_lightgrid_keeps_readable_floor_and_safe_direction() {
+        // Pitch-black interior (night / `-nolight` compiles): zero ambient, zero directed.
+        let bsp = lightgrid_bsp(glam::Vec3::new(64.0, 64.0, 128.0), [3, 3, 2], |_, _, _| {
+            etgold_bsp::LightGridCell {
+                ambient: [0, 0, 0],
+                directed: [0, 0, 0],
+                lat_long: [0, 0],
+            }
+        });
+        for p in [
+            glam::Vec3::ZERO,
+            glam::Vec3::new(70.0, 90.0, 40.0),
+            glam::Vec3::new(-500.0, 9000.0, -64.0), // outside the grid: clamped
+        ] {
+            let (amb, dir_col, dir) =
+                sample_lightgrid_directional_et(&bsp, p).expect("lightgrid present");
+            assert_finite_sample((amb, dir_col, dir));
+            assert_eq!(dir_col, Vec3::ZERO, "no directed light indoors");
+            // Flat path keeps the same silhouette floor.
+            let tint = lightgrid_et_tint(&bsp, p).to_srgba();
+            assert!(tint.red >= LIGHTGRID_MIN_FLOOR - 1e-5);
+            // Viewmodel calibration keeps ET's RF_MINLIGHT floor.
+            let (vm_amb, vm_dir, _) =
+                sample_viewmodel_lightgrid_et(&bsp, p, DEFAULT_LIGHTMAP_OVERBRIGHT).expect("vm");
+            assert!(vm_amb.min_element() > 0.0 && vm_dir == Vec3::ZERO);
+        }
+        // A dim (not black) interior stays clearly darker than a sunlit cell, above the floor.
+        let dim = lightgrid_bsp(glam::Vec3::new(64.0, 64.0, 128.0), [1, 1, 1], |_, _, _| {
+            etgold_bsp::LightGridCell {
+                ambient: [70, 64, 60],
+                directed: [20, 20, 18],
+                lat_long: [128, 200],
+            }
+        });
+        let (amb, _, _) = sample_lightgrid_directional_et(&dim, glam::Vec3::ZERO).unwrap();
+        let sun = sample_lightgrid_directional_et(&two_cell_lightgrid_bsp(), glam::Vec3::X * 64.0)
+            .unwrap();
+        assert!(amb.x < sun.0.x);
+        assert_finite_sample((amb, Vec3::ZERO, Vec3::Y));
+    }
+
+    #[test]
+    fn directional_lightgrid_toggles_live_on_lit_q3_models() {
+        use crate::render::material::{Q3_EXP_DIR_LIGHTGRID, Q3_LG_FLAT_HINT};
+        let mut app = lightgrid_app(two_cell_lightgrid_bsp());
+        app.insert_resource(RenderSettings::with_preset(
+            super::super::presets::VisualPreset::Enhanced,
+        ))
+        .init_resource::<VisualLabConfig>();
+        let template = app
+            .world_mut()
+            .resource_mut::<Assets<Q3EnhancedMaterial>>()
+            .add(Q3EnhancedMaterial::default());
+        let entity = app
+            .world_mut()
+            .spawn((
+                GlobalTransform::from_translation(et_to_bevy_pos(glam::Vec3::new(64.0, 0.0, 0.0))),
+                LightgridLit::default(),
+                MeshMaterial3d(template.clone()),
+            ))
+            .id();
+        let params = |app: &App| {
+            let h = &app
+                .world()
+                .get::<MeshMaterial3d<Q3EnhancedMaterial>>(entity)
+                .expect("material")
+                .0;
+            app.world()
+                .resource::<Assets<Q3EnhancedMaterial>>()
+                .get(h)
+                .expect("variant")
+                .extension
+                .params
+        };
+
+        // Off: flat tint, carrying the flat brightness hint for the IBL weight (#188).
+        app.update();
+        let p = params(&app);
+        assert_eq!(p.exp_info.x & Q3_EXP_DIR_LIGHTGRID, 0);
+        assert_eq!(p.exp_lg_ambient.w, Q3_LG_FLAT_HINT);
+        assert!(
+            p.exp_lg_ambient.x > 0.3,
+            "sunlit cell hint {:?}",
+            p.exp_lg_ambient
+        );
+
+        // r_expDirLightgrid on (live): directional uniforms without moving the entity.
+        {
+            let mut cfg = app.world_mut().resource_mut::<VisualLabConfig>();
+            cfg.enabled = true;
+            cfg.dir_lightgrid = true;
+        }
+        app.update();
+        let p = params(&app);
+        assert_ne!(p.exp_info.x & Q3_EXP_DIR_LIGHTGRID, 0);
+        assert_eq!(p.exp_lg_ambient.w, 1.0);
+        assert!(p.exp_lg_dir.truncate().is_finite());
+        assert!((p.exp_lg_dir.truncate().length() - 1.0).abs() < 0.02);
+
+        // Off again (or Classic): back to the flat tint.
+        app.world_mut()
+            .resource_mut::<VisualLabConfig>()
+            .dir_lightgrid = false;
+        app.update();
+        assert_eq!(params(&app).exp_info.x & Q3_EXP_DIR_LIGHTGRID, 0);
+        app.world_mut()
+            .resource_mut::<VisualLabConfig>()
+            .dir_lightgrid = true;
+        app.update();
+        assert_ne!(params(&app).exp_info.x & Q3_EXP_DIR_LIGHTGRID, 0);
+        app.insert_resource(RenderSettings::with_preset(
+            super::super::presets::VisualPreset::Classic,
+        ));
+        app.update();
+        assert_eq!(params(&app).exp_info.x & Q3_EXP_DIR_LIGHTGRID, 0);
+        // The shared template itself is never modified.
+        let t = app
+            .world()
+            .resource::<Assets<Q3EnhancedMaterial>>()
+            .get(&template)
+            .unwrap()
+            .extension
+            .params;
+        assert_eq!(t.exp_info.x, 0);
+    }
 }

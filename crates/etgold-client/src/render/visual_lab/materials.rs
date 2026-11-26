@@ -6,7 +6,7 @@ use bevy::prelude::*;
 use super::{
     EffectiveVisualLab, VisualLabConfig, VisualLabRuntimeAssets, ensure_neutral_fallback_image,
 };
-use crate::render::bsp_loader::LoadedMapAssets;
+use crate::render::bsp_loader::{LoadedMapAssets, MapVfsResource, TextureCache};
 use crate::render::fog::GlobalFogState;
 use crate::render::material::{
     Q3_EXP_FOLIAGE_BACKLIGHT, Q3_EXP_IBL, Q3_EXP_MICRO_DETAIL, Q3_EXP_POM,
@@ -63,7 +63,6 @@ struct VisualLabMaterialTarget {
     exp_water_fog: Vec4,
     exp_ceiling_bounds: Vec4,
     ceiling_texture: Option<Handle<Image>>,
-    height_texture: Option<Handle<Image>>,
 }
 
 impl VisualLabMaterialTarget {
@@ -79,7 +78,6 @@ impl VisualLabMaterialTarget {
             exp_water_fog: p.exp_water_fog,
             exp_ceiling_bounds: p.exp_ceiling_bounds,
             ceiling_texture: mat.extension.ceiling_texture.clone(),
-            height_texture: mat.extension.height_texture.clone(),
         }
     }
 
@@ -93,9 +91,46 @@ impl VisualLabMaterialTarget {
         p.exp_water_fog = self.exp_water_fog;
         p.exp_ceiling_bounds = self.exp_ceiling_bounds;
         mat.extension.ceiling_texture = self.ceiling_texture;
-        mat.extension.height_texture = self.height_texture;
         mat.base.metallic = self.metallic;
     }
+}
+
+/// Pending POM height maps (`#193`) generated per frame after `r_expPom` is switched on mid-map
+/// (bounded so the toggle never stalls a frame on texture-heavy custom maps).
+pub const POM_LAZY_HEIGHTS_PER_FRAME: usize = 4;
+
+/// CPU reference of `q3_ibl_local_weight` in `q3_enhanced.wgsl` (`#188`): the `[0, 1]` weight of
+/// the sky environment probe at a fragment whose normalized baked light (lightmap / vertex
+/// light / lightgrid, `1.0` = full bright) is `baked`; `None` (no baked light data) keeps the
+/// full probe. Dark interiors get (almost) no sky reflection, sunlit outdoor surfaces all of it.
+#[must_use]
+pub fn ibl_local_weight(baked: Option<Vec3>) -> f32 {
+    let Some(baked) = baked else {
+        return 1.0;
+    };
+    let lum = baked.max(Vec3::ZERO).dot(Vec3::new(0.2126, 0.7152, 0.0722));
+    let t = ((lum - 0.01) / (0.35 - 0.01)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Vertical tolerance (Quake units) of the `#194` exposure test: a surface within this distance
+/// below its column's highest solid surface counts as that (exposed) top surface.
+pub const WEATHER_EXPOSURE_MARGIN: f32 = 12.0;
+
+/// CPU reference of the `SkyCeilingMap` texture lookup in `q3_enhanced.wgsl` (`#194`): the
+/// clamped UV of Bevy world `(x, z)` for `bounds = (origin_x, origin_z, 1/width, 1/depth)`.
+#[must_use]
+pub fn sky_ceiling_uv(bounds: Vec4, x: f32, z: f32) -> Vec2 {
+    Vec2::new((x - bounds.x) * bounds.z, (z - bounds.y) * bounds.w).clamp(Vec2::ZERO, Vec2::ONE)
+}
+
+/// CPU reference of the `#194` outdoor / indoor test in `q3_enhanced.wgsl`: a surface at Bevy
+/// height `surface_y` under a ceiling texel `(ceiling_y, valid)` is exposed to rain / snow when
+/// its column has no known shelter (`valid < 0.5`) or it is the column's top surface (within
+/// [`WEATHER_EXPOSURE_MARGIN`]); anything further below a roof stays dry.
+#[must_use]
+pub fn weather_surface_exposed(ceiling_y: f32, valid: f32, surface_y: f32) -> bool {
+    valid < 0.5 || surface_y >= ceiling_y - WEATHER_EXPOSURE_MARGIN
 }
 
 /// Synchronizes active Visual Lab shader flags, uniforms, and shared textures (`SkyCeilingMap`,
@@ -117,9 +152,24 @@ pub fn sync_visual_lab_materials_system(
     mut runtime: ResMut<VisualLabRuntimeAssets>,
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<Q3EnhancedMaterial>>,
+    (map_vfs, mut texture_cache): (Option<Res<MapVfsResource>>, Option<ResMut<TextureCache>>),
     mut state: Local<VisualLabMaterialSyncState>,
 ) {
     let eff = config.effective(settings.preset, loaded_map.map_name.as_deref());
+    // #193 POM switched on mid-map: height maps of eligible materials are generated lazily
+    // (a few per frame), then the pass below sets their POM bit.
+    let mut pom_heights_added = false;
+    if eff.pom
+        && let (Some(vfs), Some(cache)) = (map_vfs.as_deref(), texture_cache.as_deref_mut())
+        && cache.pending_pom_heights() > 0
+    {
+        pom_heights_added = cache.generate_pending_pom_heights(
+            &vfs.vfs,
+            &mut images,
+            &mut materials,
+            POM_LAZY_HEIGHTS_PER_FRAME,
+        ) > 0;
+    }
     let w_kind = weather.as_ref().map_or(WeatherKind::None, |w| w.kind);
     let w_intensity = weather
         .as_ref()
@@ -137,6 +187,7 @@ pub fn sync_visual_lab_materials_system(
         mat_len,
     );
     if state.key == Some(key)
+        && !pom_heights_added
         && !runtime.is_changed()
         && !fog_state.is_changed()
         && !settings.is_changed()
@@ -161,6 +212,8 @@ pub fn sync_visual_lab_materials_system(
         Some(h) => h,
         None => ensure_neutral_fallback_image(&mut runtime, &mut images),
     };
+    // #196 Water depth / underwater FX follow `r_waterQuality`: Classic water (`0`) gets neither.
+    let water_fx = settings.water_quality() > 0.05;
     let ceiling_tex = runtime
         .ceiling_texture
         .clone()
@@ -240,17 +293,26 @@ pub fn sync_visual_lab_materials_system(
         if eff.micro_detail && (meta & Q3_META_ALLOW_MICRO_DETAIL) != 0 {
             exp_flags |= Q3_EXP_MICRO_DETAIL;
         }
-        if eff.pom && (meta & Q3_META_ALLOW_POM) != 0 && mat.extension.height_texture.is_some() {
+        // A real height map only: POM over the neutral 1x1 fallback is a uniform view-dependent
+        // UV shift (swimming texture).
+        if eff.pom
+            && (meta & Q3_META_ALLOW_POM) != 0
+            && mat
+                .extension
+                .height_texture
+                .as_ref()
+                .is_some_and(|h| *h != neutral)
+        {
             exp_flags |= Q3_EXP_POM;
         }
         exp_flags |= weather_flag;
         if eff.foliage && (meta & Q3_META_ALLOW_FOLIAGE_BACKLIGHT) != 0 {
             exp_flags |= Q3_EXP_FOLIAGE_BACKLIGHT;
         }
-        if eff.water_depth && (base_flags & Q3_FLAG_IS_WATER) != 0 {
+        if eff.water_depth && water_fx && (base_flags & Q3_FLAG_IS_WATER) != 0 {
             exp_flags |= Q3_EXP_WATER_DEPTH;
         }
-        if eff.underwater_fx {
+        if eff.underwater_fx && water_fx {
             exp_flags |= Q3_EXP_UNDERWATER_CAUSTICS;
         }
 
@@ -289,11 +351,6 @@ pub fn sync_visual_lab_materials_system(
                 .clone()
                 .or_else(|| Some(neutral.clone()))
         };
-        let height_texture = mat
-            .extension
-            .height_texture
-            .clone()
-            .or_else(|| Some(neutral.clone()));
         let target = VisualLabMaterialTarget {
             exp_flags,
             metallic,
@@ -304,7 +361,6 @@ pub fn sync_visual_lab_materials_system(
             exp_water_fog: water_fog_vec,
             exp_ceiling_bounds: runtime.ceiling_bounds,
             ceiling_texture,
-            height_texture,
         };
         if target != VisualLabMaterialTarget::current(mat) {
             updates.push((id, target));
@@ -341,4 +397,362 @@ fn restore_visual_lab_materials(
         }
     }
     boosted.clear();
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use bevy::asset::AssetPlugin;
+    use etgold_shader::ShaderLibrary;
+    use etgold_vfs::{Vfs, VfsConfig};
+
+    use super::*;
+    use crate::render::bsp_loader::build_shader_material;
+    use crate::render::material::{
+        Q3_EXP_DIR_LIGHTGRID, Q3EnhancedExtension, Q3MaterialAnimations, compute_exp_meta_flags,
+    };
+    use crate::render::sky::SkyPortalState;
+    use crate::render::visual_lab::{VisualLabDiagnostics, refresh_visual_lab_map_assets_system};
+
+    /// Headless Bevy app running the real Visual Lab map-asset refresh and material sync systems
+    /// in their production order.
+    fn headless_app() -> App {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Image>()
+            .init_asset::<Q3EnhancedMaterial>()
+            .insert_resource(RenderSettings::with_preset(VisualPreset::Enhanced))
+            .init_resource::<LoadedMapAssets>()
+            .init_resource::<GlobalFogState>()
+            .init_resource::<SkyPortalState>()
+            .init_resource::<VisualLabConfig>()
+            .init_resource::<VisualLabDiagnostics>()
+            .init_resource::<VisualLabRuntimeAssets>()
+            .add_systems(
+                Update,
+                (
+                    refresh_visual_lab_map_assets_system,
+                    sync_visual_lab_materials_system.after(refresh_visual_lab_map_assets_system),
+                ),
+            );
+        app
+    }
+
+    fn add(app: &mut App, mat: Q3EnhancedMaterial) -> Handle<Q3EnhancedMaterial> {
+        app.world_mut()
+            .resource_mut::<Assets<Q3EnhancedMaterial>>()
+            .add(mat)
+    }
+
+    fn get(app: &App, h: &Handle<Q3EnhancedMaterial>) -> Q3EnhancedMaterial {
+        app.world()
+            .resource::<Assets<Q3EnhancedMaterial>>()
+            .get(h)
+            .expect("material")
+            .clone()
+    }
+
+    fn exp_bits(app: &App, h: &Handle<Q3EnhancedMaterial>) -> u32 {
+        get(app, h).extension.params.exp_info.x
+    }
+
+    fn config(app: &mut App, f: impl FnOnce(&mut VisualLabConfig)) {
+        f(&mut app.world_mut().resource_mut::<VisualLabConfig>());
+    }
+
+    fn material_with_meta(meta: u32, flags: u32) -> Q3EnhancedMaterial {
+        let mut mat = Q3EnhancedMaterial {
+            base: StandardMaterial::default(),
+            extension: Q3EnhancedExtension::default(),
+        };
+        mat.extension.params.exp_info.z = meta;
+        mat.extension.params.flags = flags;
+        mat
+    }
+
+    fn temp_vfs(label: &str, files: &[(&str, Vec<u8>)]) -> Arc<Vfs> {
+        let root = std::env::temp_dir().join(format!(
+            "etgold_vl_materials_{label}_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("etmain")).expect("etmain dir");
+        for (path, bytes) in files {
+            let full = root.join("etmain").join(path);
+            std::fs::create_dir_all(full.parent().expect("parent")).expect("mkdir");
+            std::fs::write(&full, bytes).expect("write fixture");
+        }
+        Arc::new(Vfs::mount(VfsConfig::new(&root, "", "etmain")).expect("mount temp VFS"))
+    }
+
+    /// 32x32 brick-like PNG (bright bricks, dark mortar lines).
+    fn brick_png() -> Vec<u8> {
+        let img = image::RgbaImage::from_fn(32, 32, |x, y| {
+            let mortar = y % 8 == 0 || (x + if (y / 8) % 2 == 0 { 0 } else { 8 }) % 16 == 0;
+            let v = if mortar {
+                40
+            } else {
+                180 + ((x * 7 + y * 3) % 30) as u8
+            };
+            image::Rgba([v, v.saturating_sub(20), v.saturating_sub(40), 255])
+        });
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Png)
+            .expect("encode png");
+        out.into_inner()
+    }
+
+    #[test]
+    fn ibl_local_weight_darkens_interiors_and_keeps_sunlit_and_unknown_surfaces() {
+        // No baked light information (unlit / plain dynamic): the full probe.
+        assert_eq!(ibl_local_weight(None), 1.0);
+        // Pitch-black and dark-bunker lightmaps reflect (almost) none of the daytime sky.
+        assert_eq!(ibl_local_weight(Some(Vec3::ZERO)), 0.0);
+        assert!(ibl_local_weight(Some(Vec3::splat(0.03))) < 0.02);
+        // A dim interior keeps a little; sunlit outdoor ground gets all of it.
+        let dim = ibl_local_weight(Some(Vec3::splat(0.12)));
+        assert!(dim > 0.1 && dim < 0.5, "dim = {dim}");
+        assert_eq!(ibl_local_weight(Some(Vec3::splat(0.8))), 1.0);
+        // Monotonic, bounded and NaN-free over the whole range (overbright lightmaps included).
+        let mut prev = 0.0;
+        for i in 0..=400 {
+            let w = ibl_local_weight(Some(Vec3::splat(i as f32 / 100.0)));
+            assert!(w.is_finite() && (0.0..=1.0).contains(&w));
+            assert!(w >= prev - 1e-6);
+            prev = w;
+        }
+        // Negative (corrupt) input clamps to dark instead of producing NaN.
+        assert_eq!(ibl_local_weight(Some(Vec3::splat(-1.0))), 0.0);
+    }
+
+    #[test]
+    fn ibl_intensity_reaches_shader_params_and_metal_boost_restores_live() {
+        let mut app = headless_app();
+        let mut metal = material_with_meta(Q3_META_BAKED_METAL, 0);
+        metal.base.metallic = 0.24;
+        metal.extension.params.exp_lg_directed.w = 0.8;
+        let metal = add(&mut app, metal);
+        app.update();
+        assert_eq!(exp_bits(&app, &metal), 0);
+
+        config(&mut app, |c| {
+            c.enabled = true;
+            c.ibl = true;
+            c.ibl_intensity = 1.6;
+        });
+        app.update();
+        let m = get(&app, &metal);
+        assert_ne!(m.extension.params.exp_info.x & Q3_EXP_IBL, 0);
+        // `exp_params.w` is the IBL intensity the shader scales water reflections with.
+        assert!((m.extension.params.exp_params.w - 1.6).abs() < 1e-6);
+        assert!((m.base.metallic - 0.8 * 0.85).abs() < 1e-5);
+
+        // Live intensity change, then IBL off restores the exact pre-boost metalness.
+        config(&mut app, |c| c.ibl_intensity = 0.4);
+        app.update();
+        assert!((get(&app, &metal).extension.params.exp_params.w - 0.4).abs() < 1e-6);
+        config(&mut app, |c| c.ibl = false);
+        app.update();
+        let m = get(&app, &metal);
+        assert_eq!(m.extension.params.exp_info.x & Q3_EXP_IBL, 0);
+        assert!((m.base.metallic - 0.24).abs() < 1e-6);
+    }
+
+    #[test]
+    fn micro_detail_toggles_live_only_on_eligible_materials() {
+        let mut app = headless_app();
+        let stone = add(&mut app, material_with_meta(Q3_META_ALLOW_MICRO_DETAIL, 0));
+        let sign = add(&mut app, material_with_meta(0, 0));
+        // A lightgrid-owned bit survives every toggle.
+        let mut model = material_with_meta(Q3_META_ALLOW_MICRO_DETAIL, 0);
+        model.extension.params.exp_info.x = Q3_EXP_DIR_LIGHTGRID;
+        let model = add(&mut app, model);
+        app.update();
+
+        config(&mut app, |c| {
+            c.enabled = true;
+            c.micro_detail = true;
+            c.micro_detail_strength = 0.7;
+        });
+        app.update();
+        assert_ne!(exp_bits(&app, &stone) & Q3_EXP_MICRO_DETAIL, 0);
+        assert_eq!(
+            exp_bits(&app, &sign),
+            0,
+            "excluded decal / sign stays clean"
+        );
+        assert_eq!(
+            exp_bits(&app, &model),
+            Q3_EXP_DIR_LIGHTGRID | Q3_EXP_MICRO_DETAIL
+        );
+        assert!((get(&app, &stone).extension.params.exp_params.x - 0.7).abs() < 1e-6);
+
+        // Strength slider applies live.
+        config(&mut app, |c| c.micro_detail_strength = 0.2);
+        app.update();
+        assert!((get(&app, &stone).extension.params.exp_params.x - 0.2).abs() < 1e-6);
+
+        // Feature off, then master off: bits cleared, foreign bits kept.
+        config(&mut app, |c| c.micro_detail = false);
+        app.update();
+        assert_eq!(exp_bits(&app, &stone), 0);
+        config(&mut app, |c| c.micro_detail = true);
+        app.update();
+        assert_ne!(exp_bits(&app, &stone) & Q3_EXP_MICRO_DETAIL, 0);
+        config(&mut app, |c| c.enabled = false);
+        app.update();
+        assert_eq!(exp_bits(&app, &stone), 0);
+        assert_eq!(exp_bits(&app, &model), Q3_EXP_DIR_LIGHTGRID);
+
+        // Classic preset bypasses it even with every cvar on.
+        config(&mut app, |c| c.enabled = true);
+        app.world_mut()
+            .insert_resource(RenderSettings::with_preset(VisualPreset::Classic));
+        app.update();
+        assert_eq!(exp_bits(&app, &stone), 0);
+    }
+
+    #[test]
+    fn water_depth_and_underwater_fx_respect_water_quality_zero() {
+        let mut app = headless_app();
+        let water = add(&mut app, material_with_meta(0, Q3_FLAG_IS_WATER));
+        let floor = add(&mut app, material_with_meta(0, 0));
+        config(&mut app, |c| {
+            c.enabled = true;
+            c.water_depth = true;
+            c.underwater_fx = true;
+        });
+        app.update();
+        assert_ne!(exp_bits(&app, &water) & Q3_EXP_WATER_DEPTH, 0);
+        assert_ne!(exp_bits(&app, &floor) & Q3_EXP_UNDERWATER_CAUSTICS, 0);
+        assert_eq!(exp_bits(&app, &floor) & Q3_EXP_WATER_DEPTH, 0);
+
+        // `r_waterQuality 0` (Classic water): neither depth water nor caustics.
+        app.world_mut()
+            .resource_mut::<RenderSettings>()
+            .overrides
+            .water_quality = Some(0);
+        app.update();
+        assert_eq!(exp_bits(&app, &water), 0);
+        assert_eq!(exp_bits(&app, &floor), 0);
+
+        // Back to reflective water: restored live.
+        app.world_mut()
+            .resource_mut::<RenderSettings>()
+            .overrides
+            .water_quality = Some(1);
+        app.update();
+        assert_ne!(exp_bits(&app, &water) & Q3_EXP_WATER_DEPTH, 0);
+        assert_ne!(exp_bits(&app, &floor) & Q3_EXP_UNDERWATER_CAUSTICS, 0);
+    }
+
+    #[test]
+    fn underwater_state_transition_drives_caustics_uniform() {
+        let mut app = headless_app();
+        let floor = add(&mut app, material_with_meta(0, 0));
+        config(&mut app, |c| {
+            c.enabled = true;
+            c.underwater_fx = true;
+        });
+        app.update();
+        assert_eq!(get(&app, &floor).extension.params.exp_sky_tint.w, 0.0);
+        app.world_mut().resource_mut::<GlobalFogState>().underwater = true;
+        app.update();
+        assert_eq!(get(&app, &floor).extension.params.exp_sky_tint.w, 1.0);
+        app.world_mut().resource_mut::<GlobalFogState>().underwater = false;
+        app.update();
+        assert_eq!(get(&app, &floor).extension.params.exp_sky_tint.w, 0.0);
+    }
+
+    #[test]
+    fn pom_never_runs_on_neutral_height_and_generates_heights_lazily_on_toggle() {
+        let vfs = temp_vfs("pom_lazy", &[("textures/test/stone_wall.png", brick_png())]);
+        let def = ShaderLibrary::default_for_texture("textures/test/stone_wall");
+        assert_ne!(
+            compute_exp_meta_flags(&def, true, Some((32, 32))) & Q3_META_ALLOW_POM,
+            0,
+            "lightmapped stone wall is POM-eligible"
+        );
+
+        let mut app = headless_app();
+        app.insert_resource(MapVfsResource {
+            vfs: Arc::clone(&vfs),
+            shaders: Arc::new(ShaderLibrary::default()),
+        })
+        .init_resource::<TextureCache>()
+        .init_resource::<Q3MaterialAnimations>();
+
+        // Built with POM off (as on a normal map load): no height map is generated.
+        let wall = app
+            .world_mut()
+            .resource_scope(|world, mut cache: Mut<TextureCache>| {
+                world.resource_scope(|world, mut images: Mut<Assets<Image>>| {
+                    world.resource_scope(|world, mut mats: Mut<Assets<Q3EnhancedMaterial>>| {
+                        let settings = world.resource::<RenderSettings>().clone();
+                        let mut anims = Q3MaterialAnimations::default();
+                        build_shader_material(
+                            &def,
+                            true,
+                            &vfs,
+                            &settings,
+                            &mut cache,
+                            &mut images,
+                            &mut mats,
+                            &mut anims,
+                        )
+                    })
+                })
+            });
+        assert!(get(&app, &wall).extension.height_texture.is_none());
+        assert_eq!(
+            app.world().resource::<TextureCache>().pending_pom_heights(),
+            1
+        );
+
+        // Visual Lab on without POM: still no heights (zero cost until POM is wanted).
+        config(&mut app, |c| c.enabled = true);
+        app.update();
+        assert!(get(&app, &wall).extension.height_texture.is_none());
+        assert_eq!(
+            app.world().resource::<TextureCache>().pending_pom_heights(),
+            1
+        );
+
+        // A POM-eligible material carrying only the neutral 1x1 fallback never gets the POM bit
+        // (POM over a constant height is a uniform, view-dependent UV shift).
+        let neutral = app
+            .world()
+            .resource::<VisualLabRuntimeAssets>()
+            .neutral_fallback
+            .clone()
+            .expect("neutral fallback");
+        let mut neutral_only = get(&app, &wall);
+        neutral_only.extension.height_texture = Some(neutral);
+        let neutral_only = add(&mut app, neutral_only);
+
+        // POM on: the height map is generated lazily and the POM bit set, no reload needed.
+        config(&mut app, |c| c.pom = true);
+        app.update();
+        let m = get(&app, &wall);
+        assert!(m.extension.height_texture.is_some());
+        assert_ne!(m.extension.params.exp_info.x & Q3_EXP_POM, 0);
+        assert!(m.extension.params.exp_params.y > 0.0);
+        assert_eq!(
+            app.world().resource::<TextureCache>().pending_pom_heights(),
+            0
+        );
+        assert!(app.world().resource::<TextureCache>().pom_heights());
+        assert_eq!(exp_bits(&app, &neutral_only) & Q3_EXP_POM, 0);
+
+        // POM off: bit cleared live, the generated height map is kept for the next toggle.
+        config(&mut app, |c| c.pom = false);
+        app.update();
+        let m = get(&app, &wall);
+        assert_eq!(m.extension.params.exp_info.x & Q3_EXP_POM, 0);
+        assert!(m.extension.height_texture.is_some());
+        config(&mut app, |c| c.pom = true);
+        app.update();
+        assert_ne!(exp_bits(&app, &wall) & Q3_EXP_POM, 0);
+    }
 }

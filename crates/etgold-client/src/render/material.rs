@@ -134,6 +134,11 @@ pub const Q3_META_IS_DYNAMIC_MODEL: u32 = 1 << 4;
 /// Eligibility metadata: baked-lit surface whose original PBR hint was metallic (`#188`).
 pub const Q3_META_BAKED_METAL: u32 = 1 << 5;
 
+/// `exp_lg_ambient.w` of a flat-tinted lightgrid variant: `exp_lg_ambient.rgb` holds the linear
+/// flat tint as the local-brightness hint of the Visual Lab IBL weight (`#188`). Directional
+/// lightgrid data uses `w = 1.0`; `w = 0.0` means no lightgrid data.
+pub const Q3_LG_FLAT_HINT: f32 = 0.25;
+
 /// Visual Lab surface category codes packed into `Q3EnhancedUniform::exp_info.y`.
 pub const Q3_SURF_NEUTRAL: u32 = 0;
 pub const Q3_SURF_STONE: u32 = 1;
@@ -2087,7 +2092,10 @@ impl LightgridVariantKey {
             params.exp_lg_dir = Vec4::new(dir_bevy.x, dir_bevy.y, dir_bevy.z, 0.0);
         } else if let Some(tint) = self.flat_tint() {
             params.exp_info.x &= !Q3_EXP_DIR_LIGHTGRID;
-            params.exp_lg_ambient.w = 0.0;
+            // Flat tint as the local-brightness hint of the Visual Lab IBL weight (#188, read
+            // only behind `Q3_EXP_IBL`): `a = Q3_LG_FLAT_HINT` never enables directional shading.
+            let lin = tint.to_linear();
+            params.exp_lg_ambient = Vec4::new(lin.red, lin.green, lin.blue, Q3_LG_FLAT_HINT);
             material.base.base_color = super::lighting::multiply_srgb_colors(base_tint, tint);
         }
     }
@@ -3510,5 +3518,121 @@ mod tests {
         assert_eq!(cache.template_count(), 2);
         cache.clear();
         assert_eq!(cache.template_count(), 0);
+    }
+
+    /// Mean absolute pixel-to-pixel change of the decoded tangent-space normal XY: the
+    /// high-frequency normal noise that shows up as specular fireflies.
+    fn normal_roughness(bytes: &[u8], w: usize, h: usize) -> f32 {
+        let n = |x: usize, y: usize| {
+            let i = (y * w + x) * 4;
+            (
+                f32::from(bytes[i]) / 127.5 - 1.0,
+                f32::from(bytes[i + 1]) / 127.5 - 1.0,
+            )
+        };
+        let mut acc = 0.0;
+        let mut count = 0.0;
+        for y in 0..h {
+            for x in 0..w - 1 {
+                let (ax, ay) = n(x, y);
+                let (bx, by) = n(x + 1, y);
+                acc += (ax - bx).abs() + (ay - by).abs();
+                count += 1.0;
+            }
+        }
+        acc / count
+    }
+
+    #[test]
+    fn multiscale_normals_and_heights_are_bounded_clean_and_follow_mortar_relief() {
+        // 64x64 brick wall: bright noisy bricks, dark 2-texel mortar lines.
+        let is_mortar = |x: u32, y: u32| {
+            let row = y / 16;
+            let shift = if row.is_multiple_of(2) { 0 } else { 16 };
+            y % 16 < 2 || (x + shift) % 32 < 2
+        };
+        let wall = RgbaImage::from_fn(64, 64, |x, y| {
+            if is_mortar(x, y) {
+                Rgba([45, 42, 40, 255])
+            } else {
+                let hash = (x.wrapping_mul(73_856_093) ^ y.wrapping_mul(19_349_663)) % 61;
+                let v = 165 + hash as u8;
+                Rgba([v, v - 15, v - 30, 255])
+            }
+        });
+        let (normal, height) = generate_multiscale_normal_and_height_map(&wall);
+        for img in [&normal, &height] {
+            assert_eq!(img.texture_descriptor.size.width, 64);
+            assert_eq!(img.texture_descriptor.size.height, 64);
+            assert_eq!(img.texture_descriptor.format, TextureFormat::Rgba8Unorm);
+        }
+        let nb = normal.data.as_ref().expect("normal pixels");
+        let hb = height.data.as_ref().expect("height pixels");
+
+        // Every normal is unit length (8-bit quantization aside) and faces outwards: no
+        // inverted or grazing normals that would blow up POM / specular.
+        for px in nb.as_chunks::<4>().0 {
+            let v = Vec3::new(
+                f32::from(px[0]) / 127.5 - 1.0,
+                f32::from(px[1]) / 127.5 - 1.0,
+                f32::from(px[2]) / 127.5 - 1.0,
+            );
+            assert!((v.length() - 1.0).abs() < 0.03, "normal {v:?}");
+            assert!(v.z > 0.5, "normal tilts too far: {v:?}");
+            assert_eq!(px[3], 255);
+        }
+
+        // Heights use the full range and put mortar clearly below the bricks.
+        let (mut mortar, mut brick, mut nm, mut nb_count) = (0.0, 0.0, 0.0, 0.0);
+        let (mut lo, mut hi) = (255u8, 0u8);
+        for y in 0..64u32 {
+            for x in 0..64u32 {
+                let v = hb[((y * 64 + x) * 4) as usize];
+                lo = lo.min(v);
+                hi = hi.max(v);
+                if is_mortar(x, y) {
+                    mortar += f32::from(v);
+                    nm += 1.0;
+                } else {
+                    brick += f32::from(v);
+                    nb_count += 1.0;
+                }
+            }
+        }
+        assert_eq!((lo, hi), (0, 255), "normalized height range");
+        let (mortar, brick) = (mortar / nm, brick / nb_count);
+        assert!(brick - mortar > 60.0, "mortar {mortar} vs brick {brick}");
+
+        // Cleaner than the single-pass Sobel map: less pixel-to-pixel normal noise on the noisy
+        // brick faces (fewer specular fireflies).
+        let (sw, sh, sobel) = procedural_normal_rgba(&wall);
+        let sobel_rough = normal_roughness(&sobel, sw as usize, sh as usize);
+        let multi_rough = normal_roughness(nb, 64, 64);
+        assert!(
+            multi_rough < sobel_rough * 0.8,
+            "multi-scale {multi_rough} vs Sobel {sobel_rough}"
+        );
+
+        // A flat texture gives flat normals and a mid height (POM no-op), never NaN bytes.
+        let flat = RgbaImage::from_pixel(16, 16, Rgba([120, 120, 120, 255]));
+        let (fnorm, fheight) = generate_multiscale_normal_and_height_map(&flat);
+        for px in fnorm.data.as_ref().unwrap().as_chunks::<4>().0 {
+            assert_eq!(&px[..3], &[128, 128, 255]);
+        }
+        for px in fheight.data.as_ref().unwrap().as_chunks::<4>().0 {
+            assert_eq!(px[0], 128);
+        }
+
+        // Large custom textures are downscaled to <= 512 px before CPU extraction.
+        let big = RgbaImage::from_pixel(1024, 256, Rgba([90, 90, 90, 255]));
+        let (bn, bh) = generate_multiscale_normal_and_height_map(&big);
+        assert_eq!(
+            (
+                bn.texture_descriptor.size.width,
+                bn.texture_descriptor.size.height
+            ),
+            (512, 128)
+        );
+        assert_eq!(bh.texture_descriptor.size.width, 512);
     }
 }

@@ -382,6 +382,13 @@ pub struct TextureCache {
     sidecar_root: Option<std::path::PathBuf>,
     /// Visual Lab (`#202`): count of cosmetic sidecar textures resolved on the current map.
     sidecar_hits: usize,
+    /// Visual Lab (`#193`): whether POM is effectively enabled, i.e. whether POM-eligible
+    /// materials get a height map at build time (never with Visual Lab / POM off).
+    pom_heights: bool,
+    /// Visual Lab (`#193`): POM-eligible materials built without a height map (POM was off) and
+    /// their diffuse texture path, generated lazily once POM is switched on
+    /// ([`Self::generate_pending_pom_heights`]).
+    pom_height_sources: Vec<(AssetId<Q3EnhancedMaterial>, String)>,
     /// Map generation stamped on every lookup (#204).
     generation: u32,
     /// Bumped by [`Self::clear`] so holders of cached handles can rebuild.
@@ -431,6 +438,7 @@ impl TextureCache {
     pub fn begin_map_generation(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.missing_paths.clear();
+        self.pom_height_sources.clear();
     }
 
     /// Schedules [`Self::evict_unreferenced`] a few frames from now.
@@ -476,6 +484,8 @@ impl TextureCache {
     pub fn staging_copy(&self) -> Self {
         let mut copy = self.clone();
         copy.evict_in = None;
+        // Workers decode textures only; materials (and their lazy POM sources) are main-thread.
+        copy.pom_height_sources = Vec::new();
         copy
     }
 
@@ -542,6 +552,67 @@ impl TextureCache {
             self.sidecar_root = sidecar_root;
         }
         self.sidecar_hits = 0;
+    }
+
+    /// Sets whether POM is effectively enabled (`#193`): only then do POM-eligible materials get
+    /// a height map at build time. With POM off, eligible materials are remembered instead and
+    /// their height maps are generated lazily if POM is switched on later.
+    pub fn set_pom_heights(&mut self, enabled: bool) {
+        self.pom_heights = enabled;
+    }
+
+    /// Whether POM-eligible materials currently get height maps at build time (`#193`).
+    #[must_use]
+    pub const fn pom_heights(&self) -> bool {
+        self.pom_heights
+    }
+
+    /// Remembers a POM-eligible material built without a height map (`#193`).
+    pub fn note_pom_height_source(&mut self, material: AssetId<Q3EnhancedMaterial>, path: &str) {
+        self.pom_height_sources.push((material, path.to_owned()));
+    }
+
+    /// Number of POM-eligible materials still waiting for a lazily generated height map.
+    #[must_use]
+    pub fn pending_pom_heights(&self) -> usize {
+        self.pom_height_sources.len()
+    }
+
+    /// Lazily generates (or loads the cached / `_h` sidecar) height maps of up to `budget`
+    /// pending POM-eligible materials (`#193`) and attaches them, so switching `r_expPom` on
+    /// mid-map does not need a reload. Enables build-time heights for later materials. Returns
+    /// how many materials received a height map.
+    pub fn generate_pending_pom_heights(
+        &mut self,
+        vfs: &Vfs,
+        images: &mut Assets<Image>,
+        materials: &mut Assets<Q3EnhancedMaterial>,
+        budget: usize,
+    ) -> usize {
+        self.pom_heights = true;
+        let mut attached = 0;
+        let mut spent = 0;
+        while spent < budget {
+            let Some((id, path)) = self.pom_height_sources.pop() else {
+                break;
+            };
+            // Released (previous map, replaced remap) or already given a height map.
+            if materials
+                .get(id)
+                .is_none_or(|m| m.extension.height_texture.is_some())
+            {
+                continue;
+            }
+            spent += 1;
+            let Some(height) = self.load_or_generate_height(vfs, images, &path, None) else {
+                continue;
+            };
+            if let Some(mut mat) = materials.get_mut(id) {
+                mat.extension.height_texture = Some(height);
+                attached += 1;
+            }
+        }
+        attached
     }
 
     /// Count of cosmetic PBR sidecar textures resolved on the most recently loaded map (`#202`).
@@ -947,7 +1018,7 @@ impl TextureCache {
         let rgba = match diffuse_rgba {
             Some(r) => r,
             None => {
-                decoded_fallback = self.decode_vfs(vfs, texture_path)?;
+                decoded_fallback = self.decode_pbr_source(vfs, texture_path)?;
                 &decoded_fallback
             }
         };
@@ -2161,9 +2232,13 @@ pub fn load_shader_textures<S: ImageSink + ?Sized>(
     let wants_pbr = profile.procedural_normals && !def.pbr_hint.is_water;
     let pbr_skipped_unlit = wants_pbr && !dynamic_model && material_is_unlit(def, has_lightmap);
     let (normal, roughness, height) = if wants_pbr && !pbr_skipped_unlit {
-        let want_height = (compute_exp_meta_flags(def, has_lightmap, diffuse_dims)
-            & super::material::Q3_META_ALLOW_POM)
-            != 0;
+        // POM height maps (#193) only while POM is effectively on: with Visual Lab / POM off
+        // eligible materials are remembered and get their height map lazily on toggle-on.
+        let want_height = texture_cache.pom_heights()
+            && !dynamic_model
+            && (compute_exp_meta_flags(def, has_lightmap, diffuse_dims)
+                & super::material::Q3_META_ALLOW_POM)
+                != 0;
         let (base_roughness, metallic) = (def.pbr_hint.roughness, def.pbr_hint.metallic);
         // On a diffuse cache hit, decode the source once for every missing PBR map (#211).
         let shared_source;
@@ -2326,7 +2401,22 @@ fn build_shader_material_for(
         mat.base.perceptual_roughness = roughness;
         mat.base.metallic = metallic;
     }
+    // POM-eligible but built without a height map (POM off): remember it for lazy generation.
+    let pom_source = (!dynamic_model
+        && mat.extension.height_texture.is_none()
+        && settings.profile().procedural_normals
+        && !textures.pbr_skipped_unlit
+        && !def.pbr_hint.is_water
+        && (mat.extension.params.exp_info.z & super::material::Q3_META_ALLOW_POM) != 0)
+        .then(|| {
+            def.primary_diffuse_texture()
+                .unwrap_or(def.name.as_str())
+                .to_owned()
+        });
     let handle = materials.add(mat);
+    if let Some(path) = pom_source {
+        texture_cache.note_pom_height_source(handle.id(), &path);
+    }
     animations.register(
         &handle,
         Q3MaterialAnimation {
@@ -2607,6 +2697,7 @@ fn start_map_load(map_name: &str, params: &mut MapLoaderParams) {
         .flatten();
     let texture_cache = &mut *params.texture_cache;
     texture_cache.configure_visual_lab(eff_vl.multi_scale_normals, sidecar_root);
+    texture_cache.set_pom_heights(eff_vl.pom);
     // Latched image quality (#64): `r_picmip` / filtering apply from this load on.
     texture_cache.set_quality(cvars.texture, &mut params.images);
     texture_cache.begin_map_generation();
@@ -3167,7 +3258,9 @@ fn commit_prepared_map(prepared: PreparedMap, params: &mut MapLoaderParams) {
             all_scene_layers(),
         ));
         if let Some(sway) = batch.sway {
-            ec.insert(sway);
+            // Bounds covering every swayed pose (#195): culling stays correct and Bevy never
+            // recomputes the Aabb from the rewritten vertices.
+            ec.insert((sway.padded_aabb(), NoAutoAabb, sway));
         }
         if !batch.casts_shadows {
             ec.insert(NotShadowCaster);
@@ -5138,5 +5231,406 @@ mod tests {
                 .as_deref(),
             Some("two")
         );
+    }
+
+    #[test]
+    fn pom_height_maps_are_only_built_while_pom_is_on_and_lazily_after() {
+        let vfs = temp_vfs(
+            "pom_gate",
+            &[(
+                "textures/test/stone_wall.png",
+                png_bytes([150, 120, 90, 255]),
+            )],
+        );
+        let settings = RenderSettings::default();
+        let def = ShaderLibrary::default_for_texture("textures/test/stone_wall");
+        let mut images = Assets::<Image>::default();
+        let mut materials = Assets::<Q3EnhancedMaterial>::default();
+        let mut animations = Q3MaterialAnimations::default();
+
+        // POM off (default, Visual Lab off): the eligible wall gets no height map, nothing is
+        // decoded for it, and it is remembered for lazy generation.
+        let mut cache = TextureCache::default();
+        assert!(!cache.pom_heights());
+        let wall = build_shader_material(
+            &def,
+            true,
+            &vfs,
+            &settings,
+            &mut cache,
+            &mut images,
+            &mut materials,
+            &mut animations,
+        );
+        let mat = materials.get(&wall).expect("wall");
+        assert_ne!(
+            mat.extension.params.exp_info.z & super::super::material::Q3_META_ALLOW_POM,
+            0
+        );
+        assert!(mat.extension.height_texture.is_none());
+        assert!(
+            cache.heights.is_empty(),
+            "no height map generated with POM off"
+        );
+        assert_eq!(cache.pending_pom_heights(), 1);
+        // Dynamic models are never POM candidates.
+        let _model = build_model_shader_material(
+            &def,
+            &vfs,
+            &settings,
+            &mut cache,
+            &mut images,
+            &mut materials,
+            &mut animations,
+        );
+        assert_eq!(cache.pending_pom_heights(), 1);
+
+        // Toggled on mid-map: generated lazily within the per-frame budget.
+        assert_eq!(
+            cache.generate_pending_pom_heights(&vfs, &mut images, &mut materials, 0),
+            0
+        );
+        assert_eq!(
+            cache.pending_pom_heights(),
+            1,
+            "zero budget generates nothing"
+        );
+        assert_eq!(
+            cache.generate_pending_pom_heights(&vfs, &mut images, &mut materials, 4),
+            1
+        );
+        assert!(
+            materials
+                .get(&wall)
+                .unwrap()
+                .extension
+                .height_texture
+                .is_some()
+        );
+        assert_eq!(cache.pending_pom_heights(), 0);
+        assert!(
+            cache.pom_heights(),
+            "later materials get heights at build time"
+        );
+
+        // POM on at map load: heights are built with the material, nothing pending.
+        let mut cache = TextureCache::default();
+        cache.set_pom_heights(true);
+        let wall = build_shader_material(
+            &def,
+            true,
+            &vfs,
+            &settings,
+            &mut cache,
+            &mut images,
+            &mut materials,
+            &mut animations,
+        );
+        assert!(
+            materials
+                .get(&wall)
+                .unwrap()
+                .extension
+                .height_texture
+                .is_some()
+        );
+        assert_eq!(cache.pending_pom_heights(), 0);
+
+        // A new map generation forgets candidates of the previous map.
+        let mut cache = TextureCache::default();
+        let _ = build_shader_material(
+            &def,
+            true,
+            &vfs,
+            &settings,
+            &mut cache,
+            &mut images,
+            &mut materials,
+            &mut animations,
+        );
+        assert_eq!(cache.pending_pom_heights(), 1);
+        cache.begin_map_generation();
+        assert_eq!(cache.pending_pom_heights(), 0);
+    }
+
+    /// One-node / two-leaf collision BSP holding `patches` (`(control points, width, height)`)
+    /// in worldspawn, like the physics crate's test builder.
+    fn patch_bsp(patches: &[(Vec<glam::Vec3>, i32, i32)]) -> BspMap {
+        use etgold_bsp::{
+            BspDrawVert, BspHeader, BspLeaf, BspModel, BspNode, BspPlane, BspShader, BspVisData,
+            LightGrid, LumpDirEntry,
+        };
+        let mut draw_verts = Vec::new();
+        let mut faces = Vec::new();
+        for (ctrl, w, h) in patches {
+            let first_vert = draw_verts.len() as i32;
+            for (i, &p) in ctrl.iter().enumerate() {
+                draw_verts.push(BspDrawVert {
+                    position: p,
+                    uv0: glam::Vec2::new((i as i32 % w) as f32, (i as i32 / w) as f32),
+                    uv1: glam::Vec2::ZERO,
+                    normal: glam::Vec3::Z,
+                    color: [255; 4],
+                });
+            }
+            faces.push(BspFace {
+                shader_num: 0,
+                fog_num: -1,
+                face_type: FaceType::Patch,
+                first_vert,
+                num_verts: ctrl.len() as i32,
+                first_index: 0,
+                num_indexes: 0,
+                lightmap_num: -1,
+                lightmap_x: 0,
+                lightmap_y: 0,
+                lightmap_width: 0,
+                lightmap_height: 0,
+                lightmap_origin: glam::Vec3::ZERO,
+                lightmap_vecs: [glam::Vec3::X, glam::Vec3::Y, glam::Vec3::Z],
+                patch_width: *w,
+                patch_height: *h,
+            });
+        }
+        let n = faces.len() as i32;
+        let leaf = |mins: [i32; 3], maxs: [i32; 3], cluster| BspLeaf {
+            cluster,
+            area: 0,
+            mins,
+            maxs,
+            first_leaf_face: 0,
+            num_leaf_faces: n,
+            first_leaf_brush: 0,
+            num_leaf_brushes: 0,
+        };
+        BspMap {
+            header: BspHeader {
+                magic: BSP_MAGIC,
+                version: BSP_VERSION,
+                lumps: [LumpDirEntry {
+                    offset: 0,
+                    length: 0,
+                }; LUMP_COUNT],
+            },
+            entities: Vec::new(),
+            shaders: vec![BspShader {
+                name: "textures/test/arch".to_owned(),
+                surface_flags: 0,
+                content_flags: 1,
+            }],
+            planes: vec![BspPlane {
+                normal: glam::Vec3::X,
+                dist: 0.0,
+            }],
+            nodes: vec![BspNode {
+                plane: 0,
+                children: [-1, -2],
+                mins: [-4096; 3],
+                maxs: [4096; 3],
+            }],
+            leaves: vec![
+                leaf([0, -4096, -4096], [4096; 3], 0),
+                leaf([-4096; 3], [0, 4096, 4096], 1),
+            ],
+            leaf_faces: (0..n).collect(),
+            leaf_brushes: Vec::new(),
+            models: vec![BspModel {
+                mins: glam::Vec3::splat(-4096.0),
+                maxs: glam::Vec3::splat(4096.0),
+                first_face: 0,
+                num_faces: n,
+                first_brush: 0,
+                num_brushes: 0,
+            }],
+            brushes: Vec::new(),
+            brush_sides: Vec::new(),
+            draw_verts,
+            draw_indexes: Vec::new(),
+            fogs: Vec::new(),
+            faces,
+            lightmaps: Vec::new(),
+            light_grid: LightGrid::empty(),
+            vis_data: BspVisData::default(),
+        }
+    }
+
+    /// 5x5 control grid over `[x0, x0 + 128] x [0, 128]` with heights `zc[col] + zr[row]`.
+    fn dome_ctrl(x0: f32, zc: [f32; 5], zr: [f32; 5]) -> Vec<glam::Vec3> {
+        let mut ctrl = Vec::with_capacity(25);
+        for (r, &dz) in zr.iter().enumerate() {
+            for (c, &cz) in zc.iter().enumerate() {
+                ctrl.push(glam::Vec3::new(
+                    x0 + c as f32 * 32.0,
+                    r as f32 * 32.0,
+                    cz + dz,
+                ));
+            }
+        }
+        ctrl
+    }
+
+    #[test]
+    fn patch_render_tessellation_tracks_unchanged_clipmap_collision_at_every_tier() {
+        use etgold_physics::MASK_SOLID;
+        let bsp = patch_bsp(&[(
+            dome_ctrl(
+                8.0,
+                [0.0, 40.0, 48.0, 40.0, 0.0],
+                [0.0, 16.0, 24.0, 16.0, 0.0],
+            ),
+            5,
+            5,
+        )]);
+        // Collision is built from the BSP alone: identical whatever r_expPatchSubdivisions is.
+        let clip = ClipMap::from_bsp(&bsp);
+        assert_eq!(clip.patch_count(), 1);
+        // Point probes nudged off the exact facet vertices / edges a render vertex can share
+        // (an infinitely thin ray along a shared facet edge may slip between the facets).
+        let collide_z = |x: f32, y: f32| {
+            let (x, y) = (x + 0.07, y + 0.05);
+            let tr = clip.box_trace(
+                glam::Vec3::new(x, y, 256.0),
+                glam::Vec3::new(x, y, -64.0),
+                glam::Vec3::ZERO,
+                glam::Vec3::ZERO,
+                0,
+                MASK_SOLID,
+            );
+            (tr.fraction < 1.0).then_some(tr.end_pos.z)
+        };
+
+        let mut tiers_seen = Vec::new();
+        let mut errors = Vec::new();
+        for tier in 0..=2u8 {
+            let level = adaptive_patch_subdivisions(&bsp, tier);
+            tiers_seen.push(level);
+            let patch = bsp.tessellate_face_adaptive(0, level).expect("tessellate");
+            let mut max_err = 0.0_f32;
+            let mut probed = 0;
+            for v in &patch.vertices {
+                // Skip the outer rim, where a vertical probe grazes the patch boundary.
+                let p = v.position;
+                if p.x < 10.0 || p.x > 134.0 || p.y < 2.0 || p.y > 126.0 {
+                    continue;
+                }
+                let Some(z) = collide_z(p.x, p.y) else {
+                    panic!("tier {tier}: no collision hit under render vertex {p:?}");
+                };
+                max_err = max_err.max((z - p.z).abs());
+                probed += 1;
+            }
+            assert!(probed > 10, "tier {tier}: probed {probed}");
+            errors.push(max_err);
+        }
+        // Render vertices lie on the exact Bezier surface; stock collision facets approximate it
+        // (`CM_GeneratePatchCollide` only subdivides while a curve bulges >= 16 units from its
+        // chord). Higher render tiers stay within that stock tolerance and never diverge from
+        // collision more than the stock render tessellation already does.
+        for (tier, &err) in errors.iter().enumerate() {
+            assert!(err < 16.0, "tier {tier}: render vs clip {err}");
+            assert!(
+                err <= errors[0] + 1.0,
+                "tier {tier} diverges further than stock: {err} vs {}",
+                errors[0]
+            );
+        }
+        // Tiers actually change render density (1.5x / 2x of the stock level).
+        assert_eq!(tiers_seen[0], DEFAULT_PATCH_SUBDIVISIONS);
+        assert!(tiers_seen[1] > tiers_seen[0] && tiers_seen[2] > tiers_seen[1]);
+
+        // And the collision answer is bit-identical after building every render tier.
+        let again = ClipMap::from_bsp(&bsp);
+        for (x, y) in [(40.0, 40.0), (72.0, 64.0), (100.0, 90.0)] {
+            let a = clip.box_trace(
+                glam::Vec3::new(x, y, 256.0),
+                glam::Vec3::new(x, y, -64.0),
+                glam::Vec3::ZERO,
+                glam::Vec3::ZERO,
+                0,
+                MASK_SOLID,
+            );
+            let b = again.box_trace(
+                glam::Vec3::new(x, y, 256.0),
+                glam::Vec3::new(x, y, -64.0),
+                glam::Vec3::ZERO,
+                glam::Vec3::ZERO,
+                0,
+                MASK_SOLID,
+            );
+            assert_eq!(a.end_pos, b.end_pos);
+            assert_eq!(a.plane_normal, b.plane_normal);
+        }
+    }
+
+    /// Distance from `p` to the polyline through `pts` (sorted along Y).
+    fn polyline_distance(p: glam::Vec3, pts: &[glam::Vec3]) -> f32 {
+        pts.windows(2)
+            .map(|s| {
+                let (a, b) = (s[0], s[1]);
+                let ab = b - a;
+                let t = ((p - a).dot(ab) / ab.length_squared().max(1e-12)).clamp(0.0, 1.0);
+                (a + ab * t - p).length()
+            })
+            .fold(f32::INFINITY, f32::min)
+    }
+
+    #[test]
+    fn adjacent_patches_stay_crack_free_on_shared_edges_at_every_tier() {
+        // Shared edge at x = 136 (column 4 of A = column 0 of B).
+        // (1) Curved shared edge: both patches curve along Y, A also along X, B is flat in X.
+        let zr_curved = [0.0, 24.0, 32.0, 24.0, 0.0];
+        let a = dome_ctrl(8.0, [0.0, 30.0, 36.0, 30.0, 10.0], zr_curved);
+        let b = dome_ctrl(136.0, [10.0, 10.0, 10.0, 10.0, 10.0], zr_curved);
+        // (2) Straight shared edge with mismatched per-row levels: A is curved along Y in its
+        // interior (full V level) while B is a pure Y extrusion (V collapses to 1 segment).
+        let a2 = {
+            let mut c = dome_ctrl(8.0, [0.0, 30.0, 36.0, 30.0, 10.0], [0.0; 5]);
+            for r in 0..5 {
+                for col in 1..4 {
+                    c[r * 5 + col].z += [0.0, 20.0, 28.0, 20.0, 0.0][r];
+                }
+            }
+            c
+        };
+        let b2 = dome_ctrl(136.0, [10.0, 20.0, 30.0, 40.0, 50.0], [0.0; 5]);
+
+        for (label, pa, pb) in [("curved edge", a, b), ("straight edge", a2, b2)] {
+            let bsp = patch_bsp(&[(pa, 5, 5), (pb, 5, 5)]);
+            for tier in 0..=2u8 {
+                let level = adaptive_patch_subdivisions(&bsp, tier);
+                let ta = bsp.tessellate_face_adaptive(0, level).expect("A");
+                let tb = bsp.tessellate_face_adaptive(1, level).expect("B");
+                let edge = |t: &etgold_bsp::TessellatedPatch| {
+                    let mut e: Vec<glam::Vec3> = t
+                        .vertices
+                        .iter()
+                        .map(|v| v.position)
+                        .filter(|p| (p.x - 136.0).abs() < 1e-3)
+                        .collect();
+                    e.sort_by(|p, q| p.y.total_cmp(&q.y));
+                    e
+                };
+                let (ea, eb) = (edge(&ta), edge(&tb));
+                assert!(ea.len() >= 2 && eb.len() >= 2, "{label} tier {tier}");
+                // Both ends coincide exactly, and every edge vertex of either patch lies on the
+                // other's edge polyline: no T-junction gaps / cracks.
+                assert!((ea[0] - eb[0]).length() < 1e-3);
+                assert!((ea[ea.len() - 1] - eb[eb.len() - 1]).length() < 1e-3);
+                for &p in &ea {
+                    let d = polyline_distance(p, &eb);
+                    assert!(
+                        d < 1e-2,
+                        "{label} tier {tier}: A vertex {p:?} off B edge by {d}"
+                    );
+                }
+                for &p in &eb {
+                    let d = polyline_distance(p, &ea);
+                    assert!(
+                        d < 1e-2,
+                        "{label} tier {tier}: B vertex {p:?} off A edge by {d}"
+                    );
+                }
+            }
+        }
     }
 }
