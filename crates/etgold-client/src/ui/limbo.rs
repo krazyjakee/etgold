@@ -67,7 +67,7 @@ struct LimboIconsKey {
 
 /// Reusable per-frame state and cached egui textures for [`render_limbo_menu_system`].
 #[derive(Default)]
-struct LimboCache {
+pub struct LimboCache {
     was_open: bool,
     textures: MapTextures,
     live: LiveMapView,
