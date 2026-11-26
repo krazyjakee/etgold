@@ -325,6 +325,14 @@ pub enum SpawnVfxEvent {
         pos: Vec3,
         dir: Vec3,
         weapon_id: u16,
+        /// When `true`, anchors the flash burst to the live first-person viewmodel `tag_flash`
+        /// across its short lifetime so strafing never leaves the flash behind in mid-air.
+        follow_local_muzzle: bool,
+    },
+    /// Subtle metallic tool / repair sparks for `WP_PLIERS` (emits no dynamic combat light).
+    ToolSparks {
+        pos: Vec3,
+        normal: Vec3,
     },
     ImpactSparks {
         pos: Vec3,
@@ -439,6 +447,7 @@ pub struct VfxEffectPresets {
     pub muzzle_flash: Handle<EffectAsset>,
     pub muzzle_flash_classic: Handle<EffectAsset>,
     pub impact_sparks: Handle<EffectAsset>,
+    pub tool_sparks: Handle<EffectAsset>,
     pub blood_puff: Handle<EffectAsset>,
     pub blood_puff_classic: Handle<EffectAsset>,
     pub blood_droplets: Handle<EffectAsset>,
@@ -664,6 +673,7 @@ pub fn init_vfx_presets(
     let muzzle_flash = effects.add(build_muzzle_flash_effect_with_soft(true));
     let muzzle_flash_classic = effects.add(build_muzzle_flash_effect_with_soft(false));
     let impact_sparks = effects.add(build_impact_sparks_effect());
+    let tool_sparks = effects.add(build_tool_sparks_effect());
     let blood_puff = effects.add(build_blood_puff_effect(true));
     let blood_puff_classic = effects.add(build_blood_puff_effect(false));
     let blood_droplets = effects.add(build_blood_droplets_effect());
@@ -729,6 +739,7 @@ pub fn init_vfx_presets(
         muzzle_flash,
         muzzle_flash_classic,
         impact_sparks,
+        tool_sparks,
         blood_puff,
         blood_puff_classic,
         blood_droplets,
@@ -1007,6 +1018,60 @@ pub fn build_impact_sparks_effect() -> EffectAsset {
 
     EffectAsset::new(96, SpawnerSettings::once(24.0.into()), writer.finish())
         .with_name("et_impact_sparks")
+        .with_simulation_space(SimulationSpace::Global)
+        .with_alpha_mode(HanabiAlphaMode::Add)
+        .init(init_pos)
+        .init(init_vel)
+        .init(init_age)
+        .init(init_lifetime)
+        .update(update_gravity)
+        .render(ColorOverLifetimeModifier {
+            gradient: color_gradient,
+            blend: ColorBlendMode::Overwrite,
+            mask: ColorBlendMask::RGBA,
+        })
+        .render(SizeOverLifetimeModifier {
+            gradient: size_gradient,
+            screen_space_size: false,
+        })
+        .render(OrientModifier::new(OrientMode::AlongVelocity))
+}
+
+/// Builds subtle, fine metallic repair/construction sparks for `WP_PLIERS` oriented along `+Y`
+/// (delicate warm streaks without blinding flashes or dynamic lights).
+#[must_use]
+pub fn build_tool_sparks_effect() -> EffectAsset {
+    let mut color_gradient = Gradient::new();
+    color_gradient.add_key(0.0, Vec4::new(2.4, 1.9, 1.0, 0.95));
+    color_gradient.add_key(0.5, Vec4::new(1.6, 0.85, 0.25, 0.75));
+    color_gradient.add_key(1.0, Vec4::new(0.5, 0.15, 0.03, 0.0));
+
+    let mut size_gradient = Gradient::new();
+    size_gradient.add_key(0.0, Vec3::new(1.4, 0.35, 1.0));
+    size_gradient.add_key(1.0, Vec3::new(0.35, 0.15, 1.0));
+
+    let writer = ExprWriter::new();
+    let init_pos = SetPositionSphereModifier {
+        center: writer.lit(Vec3::ZERO).expr(),
+        radius: writer.lit(1.5).expr(),
+        dimension: ShapeDimension::Surface,
+    };
+    let init_vel = SetAttributeModifier::new(
+        Attribute::VELOCITY,
+        writer
+            .lit(Vec3::new(-35.0, 15.0, -35.0))
+            .uniform(writer.lit(Vec3::new(35.0, 75.0, 35.0)))
+            .expr(),
+    );
+    let init_age = SetAttributeModifier::new(Attribute::AGE, writer.lit(0.0).expr());
+    let init_lifetime = SetAttributeModifier::new(
+        Attribute::LIFETIME,
+        writer.lit(0.12).uniform(writer.lit(0.28)).expr(),
+    );
+    let update_gravity = AccelModifier::new(writer.lit(Vec3::new(0.0, -280.0, 0.0)).expr());
+
+    EffectAsset::new(32, SpawnerSettings::once(7.0.into()), writer.finish())
+        .with_name("et_tool_sparks")
         .with_simulation_space(SimulationSpace::Global)
         .with_alpha_mode(HanabiAlphaMode::Add)
         .init(init_pos)
@@ -1340,12 +1405,21 @@ pub fn build_flamethrower_jet_effect_variant(
 #[derive(Component, Debug, Clone, Copy)]
 pub struct PooledBurstEffect;
 
+/// Keeps a local first-person muzzle flash burst (`SimulationSpace::Local`) anchored to the
+/// live viewmodel `tag_flash` across its short lifetime so strafing does not leave it behind.
+#[derive(Component, Debug, Clone, Copy, Default)]
+pub struct LocalMuzzleFollow {
+    pub active: bool,
+    pub remaining_sec: f32,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum BurstArchetype {
     ExplosionFireball,
     ExplosionEmbers,
     MuzzleFlash,
     ImpactSparks,
+    ToolSparks,
     BloodPuff,
     BloodDroplets,
     GibBurst,
@@ -1364,7 +1438,10 @@ enum BurstArchetype {
 impl BurstArchetype {
     const fn ring_capacity(self) -> usize {
         match self {
-            Self::ExplosionFireball | Self::ExplosionEmbers | Self::MuzzleFlash => 8,
+            Self::ExplosionFireball
+            | Self::ExplosionEmbers
+            | Self::MuzzleFlash
+            | Self::ToolSparks => 8,
             Self::ImpactSparks | Self::ImpactDust | Self::Bubbles => 16,
             Self::BloodPuff | Self::BloodDroplets | Self::FlamethrowerJet => 12,
             Self::ImpactDirt | Self::ImpactWood | Self::ImpactSnow | Self::ImpactGlass => 12,
@@ -1388,6 +1465,7 @@ impl BurstArchetype {
             | Self::ExplosionEmbers
             | Self::MuzzleFlash
             | Self::ImpactSparks
+            | Self::ToolSparks
             | Self::FlamethrowerJet
             | Self::ImpactGlass
             | Self::Bubbles => None,
@@ -1578,7 +1656,7 @@ fn emit_pooled_burst(
     material: Option<&EffectMaterial>,
     count: f32,
     transform: Transform,
-) {
+) -> Entity {
     let settings = SpawnerSettings::once(count.into());
     let ring = pool
         .rings
@@ -1602,8 +1680,9 @@ fn emit_pooled_burst(
                 LitParticleEmitter::new(lit_kind),
             ));
         }
-        ring.entities.push(ec.id());
-        return;
+        let id = ec.id();
+        ring.entities.push(id);
+        return id;
     }
 
     let slot = ring.cursor;
@@ -1623,6 +1702,7 @@ fn emit_pooled_burst(
         spawner.active = true;
         spawner.reset();
         *tf = transform;
+        entity
     } else {
         commands.entity(entity).try_despawn();
         let mut ec = commands.spawn((
@@ -1641,7 +1721,9 @@ fn emit_pooled_burst(
                 LitParticleEmitter::new(lit_kind),
             ));
         }
-        ring.entities[slot] = ec.id();
+        let id = ec.id();
+        ring.entities[slot] = id;
+        id
     }
 }
 
@@ -1671,10 +1753,11 @@ pub fn handle_spawn_vfx_events(
     session: Option<Res<ClientGameSession>>,
     alive: Query<(), Or<(With<EphemeralVfx>, With<ActiveSmokePlume>)>>,
     mut state: Local<VfxSpawnState>,
-    (mut weapons, vfs, gib_rigs): (
+    (mut weapons, vfs, gib_rigs, anchors): (
         Option<ResMut<crate::render::weapons::WeaponAssetCache>>,
         Option<Res<crate::render::bsp_loader::MapVfsResource>>,
         Query<(&crate::render::characters::CharacterRig, &GlobalTransform)>,
+        Option<Res<crate::render::weapons::MuzzleAnchors>>,
     ),
 ) {
     let state = &mut *state;
@@ -1820,7 +1903,28 @@ pub fn handle_spawn_vfx_events(
                 pos,
                 dir,
                 weapon_id,
+                follow_local_muzzle,
             } => {
+                // Defense-in-depth: `WP_PLIERS` emits subtle metallic repair sparks (no gunfire
+                // flash / dynamic light), and other non-firearm tools emit nothing at all.
+                if *weapon_id == crate::vfx::routing::WP_PLIERS {
+                    let up = (-*dir).normalize_or(Vec3::Y);
+                    let rot = Quat::from_rotation_arc(Vec3::Y, up);
+                    emit_pooled_burst(
+                        &mut commands,
+                        burst_pool,
+                        &mut pooled,
+                        BurstArchetype::ToolSparks,
+                        presets.tool_sparks.clone(),
+                        None,
+                        scaled_burst_count(7.0, *quality, 32),
+                        Transform::from_translation(*pos).with_rotation(rot),
+                    );
+                    continue;
+                }
+                if crate::vfx::routing::is_non_firearm_weapon(*weapon_id) {
+                    continue;
+                }
                 // `.weap` `flashDlightColor` (`trap_R_AddLightToScene(.., 320, .., flashDlightColor)`).
                 let flash_color = match (weapons.as_deref_mut(), vfs.as_deref()) {
                     (Some(cache), Some(vfs)) if *weapon_id != 0 => {
@@ -1834,10 +1938,19 @@ pub fn handle_spawn_vfx_events(
                 .map_or(Color::srgb(1.0, 0.78, 0.36), |[r, g, b]| {
                     Color::srgb(r, g, b)
                 });
-                let forward = dir.normalize_or(Vec3::Z);
+                let (spawn_pos, spawn_dir) = if *follow_local_muzzle
+                    && let Some(live) = anchors
+                        .as_deref()
+                        .and_then(|a| a.first_person.and_then(|(c, _, _)| a.anchor(c)))
+                {
+                    live
+                } else {
+                    (*pos, *dir)
+                };
+                let forward = spawn_dir.normalize_or(Vec3::Z);
                 let rot = Quat::from_rotation_arc(Vec3::Z, forward);
                 let flash_count = scaled_burst_count(18.0, *quality, 64);
-                emit_pooled_burst(
+                let flash_entity = emit_pooled_burst(
                     &mut commands,
                     burst_pool,
                     &mut pooled,
@@ -1845,16 +1958,34 @@ pub fn handle_spawn_vfx_events(
                     presets.muzzle_flash_for(*quality),
                     None,
                     flash_count,
-                    Transform::from_translation(*pos).with_rotation(rot),
+                    Transform::from_translation(spawn_pos).with_rotation(rot),
                 );
+                commands.entity(flash_entity).insert(LocalMuzzleFollow {
+                    active: *follow_local_muzzle,
+                    remaining_sec: if *follow_local_muzzle { 0.09 } else { 0.0 },
+                });
                 light_writer.write(SpawnCombatLightEvent {
-                    pos: *pos + forward * 8.0,
+                    pos: spawn_pos + forward * 8.0,
                     color: flash_color,
                     intensity: 45_000.0,
                     range: 140.0,
                     duration_sec: MUZZLE_FLASH_DECAY_SEC,
                     kind: CombatLightKind::MuzzleFlash,
                 });
+            }
+            SpawnVfxEvent::ToolSparks { pos, normal } => {
+                let up = normal.normalize_or(Vec3::Y);
+                let rot = Quat::from_rotation_arc(Vec3::Y, up);
+                emit_pooled_burst(
+                    &mut commands,
+                    burst_pool,
+                    &mut pooled,
+                    BurstArchetype::ToolSparks,
+                    presets.tool_sparks.clone(),
+                    None,
+                    scaled_burst_count(7.0, *quality, 32),
+                    Transform::from_translation(*pos).with_rotation(rot),
+                );
             }
             SpawnVfxEvent::ImpactSparks {
                 pos,
@@ -2424,11 +2555,14 @@ fn spawn_tinted_burst(
     track_capped(commands, ring, entity);
 }
 
-/// Despawns transient VFX entities once their [`EphemeralVfx::remaining_sec`] timer expires.
+/// Despawns transient VFX entities once their [`EphemeralVfx::remaining_sec`] timer expires and
+/// keeps active local first-person muzzle flashes anchored to the live viewmodel `tag_flash`.
 pub fn tick_ephemeral_vfx(
     mut commands: Commands,
     time: Res<Time>,
     mut query: Query<(Entity, &mut EphemeralVfx)>,
+    mut muzzle_followers: Query<(&mut Transform, &mut LocalMuzzleFollow), Without<EphemeralVfx>>,
+    anchors: Option<Res<crate::render::weapons::MuzzleAnchors>>,
 ) {
     let dt = time.delta_secs();
     for (entity, mut vfx) in &mut query {
@@ -2436,6 +2570,25 @@ pub fn tick_ephemeral_vfx(
         if vfx.remaining_sec <= 0.0 {
             // `try_despawn`: ring-cap eviction or a level reset may despawn it the same frame.
             commands.entity(entity).try_despawn();
+        }
+    }
+    let live_muzzle = anchors
+        .as_deref()
+        .and_then(|a| a.first_person.and_then(|(c, _, _)| a.anchor(c)));
+    for (mut tf, mut follow) in &mut muzzle_followers {
+        if !follow.active {
+            continue;
+        }
+        follow.remaining_sec -= dt;
+        if follow.remaining_sec <= 0.0 {
+            follow.active = false;
+            continue;
+        }
+        if let Some((pos, dir)) = live_muzzle {
+            let forward = dir.normalize_or(Vec3::Z);
+            let next = Transform::from_translation(pos)
+                .with_rotation(Quat::from_rotation_arc(Vec3::Z, forward));
+            tf.set_if_neq(next);
         }
     }
 }
@@ -3684,5 +3837,132 @@ mod tests {
             ExplosionKind::Airstrike
         );
         assert!(ExplosionKind::Dynamite.is_major() && !ExplosionKind::Grenade.is_major());
+    }
+
+    #[test]
+    fn pliers_and_tools_emit_no_muzzle_light_while_firearms_do() {
+        let mut app = setup_vfx_test_app(VfxQuality::Enhanced, GoreSettings::default());
+        let tool_sparks = app
+            .world()
+            .resource::<VfxEffectPresets>()
+            .tool_sparks
+            .clone();
+        let muzzle_flash = app
+            .world()
+            .resource::<VfxEffectPresets>()
+            .muzzle_flash
+            .clone();
+
+        {
+            let mut msgs = app.world_mut().resource_mut::<Messages<SpawnVfxEvent>>();
+            msgs.write(SpawnVfxEvent::ToolSparks {
+                pos: Vec3::new(10.0, 20.0, 30.0),
+                normal: Vec3::Y,
+            });
+            msgs.write(SpawnVfxEvent::MuzzleFlash {
+                pos: Vec3::new(10.0, 20.0, 30.0),
+                dir: Vec3::NEG_Z,
+                weapon_id: crate::vfx::routing::WP_PLIERS,
+                follow_local_muzzle: true,
+            });
+            // Knife (1) and Syringe (11) must emit neither flash nor combat light.
+            msgs.write(SpawnVfxEvent::MuzzleFlash {
+                pos: Vec3::ZERO,
+                dir: Vec3::NEG_Z,
+                weapon_id: 1,
+                follow_local_muzzle: true,
+            });
+            msgs.write(SpawnVfxEvent::MuzzleFlash {
+                pos: Vec3::ZERO,
+                dir: Vec3::NEG_Z,
+                weapon_id: 11,
+                follow_local_muzzle: true,
+            });
+        }
+        app.update();
+
+        let handles = effect_handles(&mut app);
+        assert!(
+            handles.contains(&tool_sparks),
+            "WP_PLIERS must spawn subtle tool sparks"
+        );
+        assert!(
+            !handles.contains(&muzzle_flash),
+            "WP_PLIERS and tools must never spawn gunfire muzzle flash"
+        );
+        let lights: Vec<_> = app
+            .world()
+            .resource::<Messages<SpawnCombatLightEvent>>()
+            .iter_current_update_messages()
+            .cloned()
+            .collect();
+        assert!(
+            lights.is_empty(),
+            "WP_PLIERS and tools must emit zero dynamic combat lights, got {lights:?}"
+        );
+
+        // Real firearm (MP40 = 3) emits both muzzle flash and its combat light.
+        app.world_mut()
+            .resource_mut::<Messages<SpawnVfxEvent>>()
+            .write(SpawnVfxEvent::MuzzleFlash {
+                pos: Vec3::new(5.0, 10.0, 15.0),
+                dir: Vec3::NEG_Z,
+                weapon_id: 3,
+                follow_local_muzzle: false,
+            });
+        app.update();
+        assert!(effect_handles(&mut app).contains(&muzzle_flash));
+        let firearm_lights: Vec<_> = app
+            .world()
+            .resource::<Messages<SpawnCombatLightEvent>>()
+            .iter_current_update_messages()
+            .cloned()
+            .collect();
+        assert_eq!(firearm_lights.len(), 1);
+        assert_eq!(firearm_lights[0].kind, CombatLightKind::MuzzleFlash);
+    }
+
+    #[test]
+    fn local_muzzle_flash_tracks_live_viewmodel_anchor_while_strafing() {
+        let mut app = setup_vfx_test_app(VfxQuality::Enhanced, GoreSettings::default());
+        app.init_resource::<Time>()
+            .init_resource::<crate::render::weapons::MuzzleAnchors>()
+            .add_systems(Update, tick_ephemeral_vfx.after(handle_spawn_vfx_events));
+
+        let initial_muzzle = Vec3::new(10.0, 50.0, -20.0);
+        app.world_mut()
+            .resource_mut::<crate::render::weapons::MuzzleAnchors>()
+            .first_person = Some((0, initial_muzzle, Vec3::NEG_Z));
+        app.world_mut()
+            .resource_mut::<Messages<SpawnVfxEvent>>()
+            .write(SpawnVfxEvent::MuzzleFlash {
+                pos: Vec3::new(-100.0, 0.0, 0.0),
+                dir: Vec3::X,
+                weapon_id: 3,
+                follow_local_muzzle: true,
+            });
+        app.update();
+
+        // Player strafes laterally during the muzzle flash's short lifetime.
+        let strafed_muzzle = Vec3::new(32.0, 50.0, -20.0);
+        app.world_mut()
+            .resource_mut::<crate::render::weapons::MuzzleAnchors>()
+            .first_person = Some((0, strafed_muzzle, Vec3::NEG_Z));
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_millis(16));
+        app.update();
+
+        let mut q = app
+            .world_mut()
+            .query::<(&Transform, &LocalMuzzleFollow)>();
+        let (tf, follow) = q
+            .single(app.world())
+            .expect("one active local muzzle flash emitter");
+        assert!(follow.active);
+        assert!(
+            (tf.translation - strafed_muzzle).length() < 1e-4,
+            "local muzzle flash must stay locked to live viewmodel anchor while strafing"
+        );
     }
 }
