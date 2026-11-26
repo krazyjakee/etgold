@@ -507,6 +507,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::vec_init_then_push)] // one commented fixture per index reads clearer
     fn listener_culling_respects_range_hysteresis_global_and_loop_cap() {
         let mut defs = Vec::new();
         // 0: nearby local loop (within range 600)
