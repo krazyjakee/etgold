@@ -51,9 +51,25 @@ const ET_CORPSE: i32 = 41;
 const ET_SMOKER: i32 = 42;
 
 const EF_DEAD: i32 = 0x0000_0001;
+const EF_CROUCHING: i32 = 0x0000_0010;
+const EF_MG42_ACTIVE: i32 = 0x0000_0020;
 const EF_FIRING: i32 = 0x0000_0080;
 const EF_SMOKINGBLACK: i32 = 0x0000_0800;
 const EF_SMOKING: i32 = 0x0000_2000;
+const EF_MOUNTEDTANK: i32 = 0x0000_8000;
+const EF_ZOOMING: i32 = 0x0004_0000;
+const EF_PRONE: i32 = 0x0008_0000;
+const EF_PRONE_MOVING: i32 = 0x0010_0000;
+const EF_AAGUN_ACTIVE: i32 = 0x0040_0000;
+
+/// Flags that prevent any held flamethrower rendering (`CG_AddPlayerWeapon` early returns, #401).
+const EF_FLAMETHROWER_HIDDEN: i32 =
+    EF_DEAD | EF_ZOOMING | EF_MG42_ACTIVE | EF_AAGUN_ACTIVE | EF_MOUNTEDTANK;
+
+/// `PW_INVULNERABLE` powerup index (`cg_players.c:51`).
+const PW_INVULNERABLE: usize = 1;
+/// Duration (ms) of a local player's burning visual (`cg_players.c:62`: `onFireStart + 2000`).
+const LOCAL_ON_FIRE_DURATION_MS: i32 = 2000;
 
 // Internal (ET:Legacy) `weapon_t` numbers.
 const WP_GRENADE_LAUNCHER: i32 = 4;
@@ -277,10 +293,13 @@ pub fn landmine_warning_smoke_active(
     }
 }
 
-/// `CG_EntOnFire`: `onFireStart < cg.time < onFireEnd`.
+/// `CG_EntOnFire`: not invulnerable and `onFireStart != 0 && onFireStart < cg.time < onFireEnd`.
 #[must_use]
 pub const fn entity_on_fire(state: &etgold_net::EntityState, cg_time: i32) -> bool {
-    state.on_fire_start < cg_time && cg_time < state.on_fire_end
+    (state.powerups & (1 << PW_INVULNERABLE)) == 0
+        && state.on_fire_start != 0
+        && state.on_fire_start < cg_time
+        && cg_time < state.on_fire_end
 }
 
 /// Continuous effects `ent` wants at `cg_time` (the `CG_AddCEntity` effect dispatch), appended
@@ -302,6 +321,20 @@ pub fn entity_fx_desires_with_weap(
     clip: Option<&ClipMap>,
     weap: Option<&WeaponFile>,
     landmine_trigger_ms: Option<i32>,
+    out: &mut Vec<FxDesire>,
+) {
+    entity_fx_desires_full(ent, cg_time, clip, weap, landmine_trigger_ms, None, out);
+}
+
+/// Continuous effects `ent` wants at `cg_time`, with optional `flame_loaded` ammo knowledge for
+/// the local player's flamethrower pilot light (`cg_weapons.c:2651`, #401).
+pub fn entity_fx_desires_full(
+    ent: &InterpolatedEntity,
+    cg_time: i32,
+    clip: Option<&ClipMap>,
+    weap: Option<&WeaponFile>,
+    landmine_trigger_ms: Option<i32>,
+    flame_loaded: Option<bool>,
     out: &mut Vec<FxDesire>,
 ) {
     let s = &ent.state;
@@ -470,21 +503,44 @@ pub fn entity_fx_desires_with_weap(
         smoke.tint = Color::srgba(0.2, 0.19, 0.18, 0.6);
         out.push(smoke);
     }
+    // `CG_AddPlayerWeapon` (`cg_weapons.c:2603-2664`, #401): gate flamethrower stream & firelight
+    // against `EF_PRONE_MOVING`, mounted/zooming/dead flags, and `MASK_WATER`; show the idle
+    // pilot flame when loaded and not firing.
     if ent.e_type == ET_PLAYER
         && ent.weapon == WP_FLAMETHROWER
-        && ent.e_flags & EF_FIRING != 0
-        && ent.e_flags & EF_DEAD == 0
+        && ent.e_flags & EF_FLAMETHROWER_HIDDEN == 0
     {
-        let mut d = FxDesire::new(EntityFxKind::FlameStream, pos + Vec3::Y * 40.0);
-        let (pitch, yaw) = (ent.angles.x.to_radians(), ent.angles.y.to_radians());
-        d.dir = et_dir_to_bevy(glam::Vec3::new(
-            pitch.cos() * yaw.cos(),
-            pitch.cos() * yaw.sin(),
-            -pitch.sin(),
-        ));
-        d.rate = 90.0;
-        d.light = Some(flame_light());
-        out.push(d);
+        let nozzle_z = if ent.e_flags & EF_PRONE != 0 {
+            8.0
+        } else if ent.e_flags & EF_CROUCHING != 0 {
+            16.0
+        } else {
+            40.0
+        };
+        let nozzle_et = ent.origin + glam::Vec3::Z * nozzle_z;
+        let in_water = point_contents(clip, nozzle_et) & MASK_WATER != 0;
+        let prone_moving = ent.e_flags & EF_PRONE_MOVING != 0;
+        if !in_water && !prone_moving {
+            if ent.e_flags & EF_FIRING != 0 {
+                let mut d = FxDesire::new(EntityFxKind::FlameStream, pos + Vec3::Y * nozzle_z);
+                let (pitch, yaw) = (ent.angles.x.to_radians(), ent.angles.y.to_radians());
+                d.dir = et_dir_to_bevy(glam::Vec3::new(
+                    pitch.cos() * yaw.cos(),
+                    pitch.cos() * yaw.sin(),
+                    -pitch.sin(),
+                ));
+                d.rate = 90.0;
+                d.light = Some(flame_light());
+                out.push(d);
+            } else if flame_loaded.unwrap_or(true) {
+                // `CG_FireFlameChunks(..., qfalse)`: small idle pilot flame at the nozzle.
+                let mut pilot = FxDesire::new(EntityFxKind::FlameChunk, pos + Vec3::Y * nozzle_z);
+                pilot.rate = 18.0;
+                pilot.size = 4.5;
+                pilot.dir = Vec3::Y * 8.0;
+                out.push(pilot);
+            }
+        }
     }
     if ent.e_flags & EF_SMOKING != 0 && !out.iter().any(|d| d.kind == EntityFxKind::Smoking) {
         // `EF_SMOKING`: grey puffs every 100 ms, 15-25 wide, 1.5-2 s.
@@ -541,15 +597,35 @@ pub struct EntityFxState {
     desires: Vec<FxDesire>,
 }
 
-/// Local player (`cg.predictedPlayerEntity`) as a pseudo entity, so their own flamethrower
-/// stream and burning are drawn too.
-fn local_player_entity(session: &ClientGameSession) -> InterpolatedEntity {
-    let ps = session.cgame.prediction.predicted_player_state();
+/// Builds the pseudo [`InterpolatedEntity`] for `cg.predictedPlayerEntity` from `ps`, including
+/// burning timestamps (`cg_players.c:56-63`: `onFireStart` .. `onFireStart + 2000` when nonzero
+/// and not `PW_INVULNERABLE`, #401).
+#[must_use]
+pub fn local_player_entity_from_ps(
+    ps: &etgold_net::PlayerState,
+    cg_time: i32,
+) -> InterpolatedEntity {
+    let invulnerable = ps.powerups[PW_INVULNERABLE] > cg_time;
+    let (on_fire_start, on_fire_end) = if ps.on_fire_start != 0 && !invulnerable {
+        (
+            ps.on_fire_start,
+            ps.on_fire_start.saturating_add(LOCAL_ON_FIRE_DURATION_MS),
+        )
+    } else {
+        (0, 0)
+    };
     let mut state = etgold_net::EntityState {
         number: ps.client_num,
         e_type: ET_PLAYER,
         e_flags: ps.e_flags,
         weapon: ps.weapon,
+        on_fire_start,
+        on_fire_end,
+        powerups: if invulnerable {
+            1 << PW_INVULNERABLE
+        } else {
+            0
+        },
         ..Default::default()
     };
     state.origin = ps.origin;
@@ -568,6 +644,13 @@ fn local_player_entity(session: &ClientGameSession) -> InterpolatedEntity {
         teleported: false,
         state,
     }
+}
+
+/// Local player (`cg.predictedPlayerEntity`) as a pseudo entity, so their own flamethrower
+/// stream, pilot light, and third-person burning are drawn too.
+fn local_player_entity(session: &ClientGameSession, cg_time: i32) -> InterpolatedEntity {
+    let ps = session.cgame.prediction.predicted_player_state();
+    local_player_entity_from_ps(ps, cg_time)
 }
 
 fn effect_for(presets: &VfxEffectPresets, kind: EntityFxKind) -> Option<Handle<EffectAsset>> {
@@ -693,17 +776,30 @@ pub fn sync_entity_fx_system(
     let cg_time = session.cgame.interpolator.cg_time();
     let density = quality.particle_density_scale();
 
-    let local = local_player_entity(session);
+    let ps = session.cgame.prediction.predicted_player_state();
+    let snap_ps = session
+        .cgame
+        .interpolator
+        .snap()
+        .map_or(ps, |s| &s.player_state);
+    let local_third_person = session.cgame.view.rendering_third_person(snap_ps);
+    let flame_ammo_idx = etgold_physics::weapon_entry(WP_FLAMETHROWER).ammo_index as usize;
+    let local_flame_loaded = ps
+        .ammoclip
+        .get(flame_ammo_idx)
+        .is_some_and(|&clip_ammo| clip_ammo > 0);
+    let local = local_player_entity(session, cg_time);
     state.wanted.clear();
     state.chunk_numbers.clear();
     state.seen_landmines.clear();
     state.seen_standalone_lights.clear();
     state.gone.clear();
-    for ent in session
+    for (is_local, ent) in session
         .cgame
         .interpolated_entities()
         .iter()
-        .chain(std::iter::once(&local))
+        .map(|e| (false, e))
+        .chain(std::iter::once((true, &local)))
     {
         if ent.e_type == ET_FLAMETHROWER_CHUNK {
             state.chunk_numbers.insert(ent.number);
@@ -735,21 +831,35 @@ pub fn sync_entity_fx_system(
             None
         };
         state.desires.clear();
-        entity_fx_desires_with_weap(
+        entity_fx_desires_full(
             ent,
             cg_time,
             clip,
             weap_file,
             landmine_trigger_ms,
+            is_local.then_some(local_flame_loaded),
             &mut state.desires,
         );
         let has_emitted_light = state.desires.iter().any(|d| d.light.is_some());
         for mut d in state.desires.drain(..) {
-            if d.kind == EntityFxKind::FlameStream
+            if is_local
+                && !local_third_person
+                && matches!(d.kind, EntityFxKind::BodyFire | EntityFxKind::BodySmoke)
+            {
+                continue;
+            }
+            let nozzle_fx = d.kind == EntityFxKind::FlameStream
+                || (ent.e_type == ET_PLAYER && d.kind == EntityFxKind::FlameChunk);
+            if nozzle_fx
                 && let Some((p, dir)) = anchors.as_deref().and_then(|a| a.anchor(ent.number))
             {
+                if point_contents(clip, bevy_to_et_pos(p)) & MASK_WATER != 0 {
+                    continue;
+                }
                 d.pos = p;
-                d.dir = dir;
+                if d.kind == EntityFxKind::FlameStream {
+                    d.dir = dir;
+                }
             }
             state.wanted.insert((ent.number, d.kind), d);
         }
@@ -1404,5 +1514,84 @@ mod tests {
         let mut out = Vec::new();
         entity_fx_desires_with_weap(&gpg40, 0, None, Some(&rocket_weap), None, &mut out);
         assert_eq!(kinds(&out), vec![EntityFxKind::RocketTrail]);
+    }
+
+    #[test]
+    fn flamethrower_stream_gating_pilot_light_and_local_player_burning() {
+        // #401: underwater, prone-crawling, mounted, and zooming players emit neither flame jet
+        // nor firelight; loaded non-firing flamethrower emits an idle pilot flame; a burning
+        // local player populates `on_fire_start`/`on_fire_end` for 3P BodyFire/BodySmoke.
+        let water = water_clip();
+
+        // Underwater firing -> suppressed (no FlameStream, no firelight, no pilot).
+        let firing = entity(ET_PLAYER, WP_FLAMETHROWER, |s| s.e_flags = EF_FIRING);
+        let mut out = Vec::new();
+        entity_fx_desires_full(&firing, 1000, Some(&water), None, None, Some(true), &mut out);
+        assert!(
+            out.is_empty(),
+            "underwater flamethrower must emit no flame jet or light: {out:?}"
+        );
+
+        // Prone-crawling, mounted, or zooming while firing -> suppressed.
+        for blocker in [
+            EF_PRONE_MOVING,
+            EF_ZOOMING,
+            EF_MG42_ACTIVE,
+            EF_AAGUN_ACTIVE,
+            EF_MOUNTEDTANK,
+            EF_DEAD,
+        ] {
+            let blocked = entity(ET_PLAYER, WP_FLAMETHROWER, |s| {
+                s.e_flags = EF_FIRING | blocker;
+            });
+            out.clear();
+            entity_fx_desires_full(&blocked, 1000, None, None, None, Some(true), &mut out);
+            assert!(
+                out.is_empty(),
+                "flamethrower blocked by flag {blocker:#x} must emit nothing: {out:?}"
+            );
+        }
+
+        // Idle loaded flamethrower in air emits pilot light (no 320-unit firelight).
+        let idle = entity(ET_PLAYER, WP_FLAMETHROWER, |_| {});
+        out.clear();
+        entity_fx_desires_full(&idle, 1000, None, None, None, Some(true), &mut out);
+        assert_eq!(kinds(&out), vec![EntityFxKind::FlameChunk]);
+        assert!(out[0].light.is_none());
+        assert!(out[0].size < 10.0, "pilot flame stays small");
+
+        // Idle unloaded local flamethrower emits no pilot light; underwater idle also suppressed.
+        out.clear();
+        entity_fx_desires_full(&idle, 1000, None, None, None, Some(false), &mut out);
+        assert!(out.is_empty());
+        entity_fx_desires_full(&idle, 1000, Some(&water), None, None, Some(true), &mut out);
+        assert!(out.is_empty());
+
+        // Burning local player (`ps.on_fire_start`) populates `on_fire_start`/`on_fire_end` so
+        // third-person view renders `BodyFire` + `BodySmoke` for 2000 ms (unless invulnerable).
+        let mut ps = etgold_net::PlayerState {
+            client_num: 2,
+            on_fire_start: 1000,
+            ..Default::default()
+        };
+        let local_burning = local_player_entity_from_ps(&ps, 1500);
+        assert_eq!(local_burning.state.on_fire_start, 1000);
+        assert_eq!(local_burning.state.on_fire_end, 3000);
+        out.clear();
+        entity_fx_desires(&local_burning, 1500, None, &mut out);
+        assert_eq!(
+            kinds(&out),
+            vec![EntityFxKind::BodyFire, EntityFxKind::BodySmoke]
+        );
+        // After 2000 ms burn window ends.
+        out.clear();
+        entity_fx_desires(&local_burning, 3001, None, &mut out);
+        assert!(out.is_empty());
+        // Spawn-shielded (`PW_INVULNERABLE`) local player does not burn.
+        ps.powerups[PW_INVULNERABLE] = 5000;
+        let local_invuln = local_player_entity_from_ps(&ps, 1500);
+        out.clear();
+        entity_fx_desires(&local_invuln, 1500, None, &mut out);
+        assert!(out.is_empty());
     }
 }

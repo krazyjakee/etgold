@@ -8,7 +8,7 @@ use std::sync::Arc;
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use etgold_cgame::weapons::WeaponId;
-use etgold_cgame::{CGameAudioEvent, CGameModule, CGameOutput, VfxKind};
+use etgold_cgame::{CGameAudioEvent, CGameModule, CGameOutput, ShotHand, VfxKind};
 use etgold_models::{
     Md3Model, SkinMapping, TagPose, WeaponAnimation, WeaponFile, angles_to_axis, load_weapon_config,
 };
@@ -48,6 +48,15 @@ pub const EF_ZOOMING: i32 = 0x0004_0000;
 pub const EF_PRONE_MOVING: i32 = 0x0010_0000;
 /// `EF_AAGUN_ACTIVE`.
 pub const EF_AAGUN_ACTIVE: i32 = 0x0040_0000;
+/// `WP_FLAMETHROWER` (`weapon_t`).
+pub const WP_FLAMETHROWER: i32 = 6;
+
+/// `CG_AddPlayerWeapon` (`cg_weapons.c:2557`): `WP_FLAMETHROWER` never draws a muzzle flash MD3
+/// model (its nozzle renders flame chunks / pilot light instead, #401).
+#[must_use]
+pub const fn weapon_draws_muzzle_flash_model(weapon: i32) -> bool {
+    weapon != WP_FLAMETHROWER
+}
 
 /// `bg_weapontable[].weapFile`: the `weapons/<name>.weap` stem for a `weapon_t`.
 #[must_use]
@@ -441,10 +450,18 @@ pub fn muzzle_flash_shooter(out: &CGameOutput, origin: glam::Vec3) -> Option<i32
 }
 
 /// Returns `true` if `entity_num` fired a weapon this frame without allocating a `HashSet`.
+///
+/// Prefers the explicit per-shot presentation records in [`CGameOutput::shots`] (#387), falling
+/// back to spatial audio origin matching only when a synthetic test output omits `shots`.
 #[must_use]
 pub fn entity_fired_this_frame(out: &CGameOutput, entity_num: i32) -> bool {
-    // O(A) pre-check (#218): without a spatial sound of its own the entity cannot have fired,
-    // which skips the per-flash audio scans on almost every frame.
+    if !out.shots.is_empty() {
+        return out
+            .shots
+            .iter()
+            .any(|s| s.shooter_entity_num == entity_num && s.e_flags & EF_ZOOMING == 0);
+    }
+    // Legacy fallback when synthetic test output populates only `audio` + `vfx`.
     let has_own_sound = out.audio.iter().any(|a| {
         matches!(
             a,
@@ -462,14 +479,23 @@ pub fn entity_fired_this_frame(out: &CGameOutput, entity_num: i32) -> bool {
             .any(|v| muzzle_flash_shooter(out, v.origin) == Some(entity_num))
 }
 
-/// Populates `shooters` with every entity that fired this frame in $O(V + A)$ time using reusable
-/// scratch collections.
+/// Populates `shooters` with every entity that fired this frame in $O(S)$ time from
+/// [`CGameOutput::shots`] (#387), or $O(V + A)$ from legacy audio/VFX records when `shots` is
+/// empty.
 pub fn collect_frame_shooters_into(
     out: &CGameOutput,
     shooters: &mut HashSet<i32>,
     spatial_origins: &mut HashMap<[u32; 3], i32>,
 ) {
     shooters.clear();
+    if !out.shots.is_empty() {
+        for shot in &out.shots {
+            if shot.e_flags & EF_ZOOMING == 0 {
+                shooters.insert(shot.shooter_entity_num);
+            }
+        }
+        return;
+    }
     let has_fire_vfx = out
         .vfx
         .iter()
@@ -568,6 +594,9 @@ pub struct FirstPersonBrass {
     pub client: i32,
     pub func: EjectBrassFunc,
     pub weapon: i32,
+    /// Predicted player `eFlags` (`EF_MOUNTEDTANK`, `EF_MG42_ACTIVE`, `EF_AAGUN_ACTIVE`,
+    /// `EF_ZOOMING`, #399/#411).
+    pub e_flags: i32,
     /// `[EV_FIRE_WEAPON hand, EV_FIRE_WEAPONB hand]`: `tag_brass2` / `tag_brass` on akimbos,
     /// `tag_brass` twice otherwise.
     pub points: [glam::Vec3; 2],
@@ -616,21 +645,27 @@ impl MuzzleAnchors {
         self.akimbo_fire.get(&entity_num).copied().unwrap_or(false)
     }
 
-    /// Muzzle of `entity_num`, preferring the first-person viewmodel; akimbos use the hand of
-    /// the latest fire event (`CG_AddPlayerWeapon` flash placement).
+    /// Muzzle of `entity_num` for an explicit firing hand (`left_hand = true` selects the
+    /// akimbo `EV_FIRE_WEAPONB` hand, #387).
     #[must_use]
-    pub fn anchor(&self, entity_num: i32) -> Option<(Vec3, Vec3)> {
-        let b = self.akimbo_fire(entity_num);
+    pub fn anchor_for_hand(&self, entity_num: i32, left_hand: bool) -> Option<(Vec3, Vec3)> {
         match self.first_person {
             Some((client, pos, dir)) if client == entity_num => {
-                Some(self.first_person_b.filter(|_| b).unwrap_or((pos, dir)))
+                Some(self.first_person_b.filter(|_| left_hand).unwrap_or((pos, dir)))
             }
-            _ => b
+            _ => left_hand
                 .then(|| self.entities_b.get(&entity_num))
                 .flatten()
                 .or_else(|| self.entities.get(&entity_num))
                 .copied(),
         }
+    }
+
+    /// Muzzle of `entity_num`, preferring the first-person viewmodel; akimbos use the hand of
+    /// the latest fire event (`CG_AddPlayerWeapon` flash placement).
+    #[must_use]
+    pub fn anchor(&self, entity_num: i32) -> Option<(Vec3, Vec3)> {
+        self.anchor_for_hand(entity_num, self.akimbo_fire(entity_num))
     }
 }
 
@@ -666,6 +701,32 @@ pub fn record_fire_hands_system(
         if !anchors.frame_shooters.is_empty() || anchors.frame_shooters_recorded {
             anchors.frame_shooters.clear();
             anchors.frame_shooters_recorded = false;
+        }
+        return;
+    }
+    if !frame.output.shots.is_empty() {
+        let MuzzleAnchors {
+            frame_shooters,
+            frame_shooters_recorded,
+            akimbo_fire,
+            ..
+        } = &mut *anchors;
+        frame_shooters.clear();
+        *frame_shooters_recorded = true;
+        for shot in &frame.output.shots {
+            if shot.e_flags & EF_ZOOMING != 0 {
+                continue;
+            }
+            frame_shooters.insert(shot.shooter_entity_num);
+            match shot.hand {
+                ShotHand::AkimboLeft => {
+                    akimbo_fire.insert(shot.shooter_entity_num, true);
+                }
+                ShotHand::Main if !shot.last_shot => {
+                    akimbo_fire.insert(shot.shooter_entity_num, false);
+                }
+                ShotHand::Main | ShotHand::Mounted => {}
+            }
         }
         return;
     }
@@ -1184,7 +1245,9 @@ pub fn update_held_weapons_system(
                                 .map_or(glam::Vec3::ZERO, glam::Vec3::from),
                         }
                     });
-                let flash_path = tp.flash_model.clone();
+                let flash_path = weapon_draws_muzzle_flash_model(state.weapon)
+                    .then(|| tp.flash_model.clone())
+                    .flatten();
                 // `CG_AddPlayerWeapon`: team gun skins of the (disguise-flipped) uniform team.
                 let skin = third_person_skin(state.team, tp).map(str::to_owned);
                 let flash_scale = super::viewmodel::flash_scale(tp.flash_scale);
@@ -1270,6 +1333,7 @@ pub fn update_held_weapons_system(
             }
         }
         let flash_on = !hidden
+            && weapon_draws_muzzle_flash_model(state.weapon)
             && held.fired_ms.is_some_and(|t| {
                 now_ms.wrapping_sub(t) < MUZZLE_FLASH_TIME_MS.max(1) || t == now_ms
             });
@@ -1570,5 +1634,63 @@ mod tests {
         assert!((prj_tf.scale - Vec3::splat(0.6)).length() < 1e-5);
         let expected_pos = et_to_bevy_pos(glam::Vec3::new(6.12, -0.15, 0.3));
         assert!((prj_tf.translation - expected_pos).length() < 1e-4);
+    }
+
+    #[test]
+    fn explicit_shot_records_drive_shooters_without_position_guesswork_and_exempt_flamethrower() {
+        use etgold_cgame::CGameShotEvent;
+
+        // #401: `WP_FLAMETHROWER` never draws a muzzle flash MD3 model.
+        assert!(!weapon_draws_muzzle_flash_model(WP_FLAMETHROWER));
+        assert!(weapon_draws_muzzle_flash_model(3));
+
+        // #387: overlapping silent & loud shooters at one origin are both recognized via `shots`,
+        // while `EF_ZOOMING` shots are suppressed.
+        let origin = glam::Vec3::new(50.0, 60.0, 24.0);
+        let mut out = CGameOutput::new();
+        out.shots.push(CGameShotEvent {
+            shooter_entity_num: 4,
+            weapon: WeaponId::Pliers,
+            hand: ShotHand::Main,
+            e_flags: 0,
+            origin,
+            last_shot: false,
+            mounted: false,
+        });
+        out.shots.push(CGameShotEvent {
+            shooter_entity_num: 5,
+            weapon: WeaponId::AkimboColt,
+            hand: ShotHand::AkimboLeft,
+            e_flags: 0,
+            origin,
+            last_shot: false,
+            mounted: false,
+        });
+        out.shots.push(CGameShotEvent {
+            shooter_entity_num: 6,
+            weapon: WeaponId::Mp40,
+            hand: ShotHand::Main,
+            e_flags: EF_ZOOMING,
+            origin,
+            last_shot: false,
+            mounted: false,
+        });
+        assert!(entity_fired_this_frame(&out, 4));
+        assert!(entity_fired_this_frame(&out, 5));
+        assert!(!entity_fired_this_frame(&out, 6));
+        let shooters = frame_shooters(&out);
+        assert!(shooters.contains(&4));
+        assert!(shooters.contains(&5));
+        assert!(!shooters.contains(&6));
+
+        // Explicit hand selection (`anchor_for_hand`) resolves both hands independently.
+        let mut anchors = MuzzleAnchors::default();
+        anchors.first_person = Some((5, Vec3::X, Vec3::Z));
+        anchors.first_person_b = Some((Vec3::NEG_X, Vec3::Z));
+        assert_eq!(anchors.anchor_for_hand(5, false), Some((Vec3::X, Vec3::Z)));
+        assert_eq!(
+            anchors.anchor_for_hand(5, true),
+            Some((Vec3::NEG_X, Vec3::Z))
+        );
     }
 }

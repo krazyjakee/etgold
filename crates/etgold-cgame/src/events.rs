@@ -27,9 +27,9 @@ use serde::{Deserialize, Serialize};
 use crate::classes::{SkillCategory, Team};
 use crate::engine_api::{
     CGameAudioEvent, CGameDecalEvent, CGameHudAlert, CGameKillFeedEntry, CGameLightEvent,
-    CGameOutput, CGameVfxEvent, CHAN_AUTO, CHAN_BODY, CHAN_VOICE, CHAN_WEAPON, DecalKind,
-    HudAlertChannel, PopupIcon, SND_CUTOFF_ALL, SND_OKTOCUT, SND_PAUSABLE, SOUND_RANGE_DEFAULT,
-    ScriptSpeakerAction, VfxKind,
+    CGameOutput, CGameShotEvent, CGameVfxEvent, CHAN_AUTO, CHAN_BODY, CHAN_VOICE, CHAN_WEAPON,
+    DecalKind, HudAlertChannel, PopupIcon, SND_CUTOFF_ALL, SND_OKTOCUT, SND_PAUSABLE,
+    SOUND_RANGE_DEFAULT, ScriptSpeakerAction, ShotHand, VfxKind,
 };
 use crate::interp::InterpolatedEntity;
 use crate::items::item_by_index_for;
@@ -521,6 +521,15 @@ pub struct EventContext<'a> {
     pub view_angles: Vec3,
     /// `cg.snap->ps.weapon` (set MGs push the local muzzle 36 units out).
     pub view_weapon: i32,
+    /// `cg.predictedPlayerState.eFlags` (local mounted-gun muzzle & zoom gating).
+    pub view_e_flags: i32,
+    /// `cg.predictedPlayerState.viewlocked_entNum` (`ET_MG42_BARREL` / `ET_AAGUN` entity slot).
+    pub view_locked_ent_num: i32,
+    /// `cg.predictedPlayerState.viewheight` in Quake units.
+    pub view_height: f32,
+    /// `CS_TAGCONNECTS` parent entity map (`entity_num -> tag_parent`, for tank MG Browning
+    /// detection and mounted tank muzzle origin).
+    pub tag_parents: &'a BTreeMap<i32, i32>,
     /// ET:Legacy sound indices (`G_SoundIndex`) carry the `GAMESOUND_MAX` cached sounds first.
     pub legacy_game_sounds: bool,
     /// Active server game dialect (`BG_ITEMLIST` vs `BG_ITEMLIST_ETMAIN` for pickup sounds).
@@ -541,6 +550,7 @@ static EMPTY_SOUNDS: Vec<Option<String>> = Vec::new();
 static EMPTY_PLAYERS: BTreeMap<i32, PlayerInfo> = BTreeMap::new();
 static EMPTY_OBJECTIVES: BTreeMap<u8, ObjectiveMarker> = BTreeMap::new();
 static EMPTY_STRINGS: BTreeMap<i32, String> = BTreeMap::new();
+static EMPTY_TAG_PARENTS: BTreeMap<i32, i32> = BTreeMap::new();
 static EMPTY_WEAPON_ASSETS: WeaponAssetTable = WeaponAssetTable::new();
 
 impl Default for EventContext<'_> {
@@ -556,6 +566,10 @@ impl Default for EventContext<'_> {
             view_origin: Vec3::ZERO,
             view_angles: Vec3::ZERO,
             view_weapon: 0,
+            view_e_flags: 0,
+            view_locked_ent_num: 0,
+            view_height: 40.0,
+            tag_parents: &EMPTY_TAG_PARENTS,
             legacy_game_sounds: false,
             game_profile: GameProfile::Legacy,
             weapon_assets: &EMPTY_WEAPON_ASSETS,
@@ -955,11 +969,29 @@ fn grenade_bounce_sound(weapon: WeaponId, surface: SoundSurface, variant: u32) -
 }
 
 /// `EF_PRONE`.
-const EF_PRONE: i32 = 0x0008_0000;
+const EF_PRONE: i32 = etgold_physics::EntityFlags::PRONE.bits() as i32;
 /// `EF_CROUCHING`.
-const EF_CROUCHING: i32 = 0x0000_0010;
+const EF_CROUCHING: i32 = etgold_physics::EntityFlags::CROUCHING.bits() as i32;
+/// `EF_MG42_ACTIVE`.
+const EF_MG42_ACTIVE: i32 = etgold_physics::EntityFlags::MG42_ACTIVE.bits() as i32;
 /// `EF_ZOOMING`: binoculars up, no fire sounds (`CG_FireWeapon`) or bullets (`CG_Bullet`).
-const EF_ZOOMING: i32 = 0x0004_0000;
+const EF_ZOOMING: i32 = etgold_physics::EntityFlags::ZOOMING.bits() as i32;
+/// `EF_AAGUN_ACTIVE`.
+const EF_AAGUN_ACTIVE: i32 = etgold_physics::EntityFlags::AAGUN_ACTIVE.bits() as i32;
+/// `EF_MOUNTEDTANK` (`EF_TAGCONNECT`).
+const EF_MOUNTEDTANK: i32 = etgold_physics::EntityFlags::MOUNTEDTANK.bits() as i32;
+/// `ET_PLAYER`.
+const ET_PLAYER: i32 = 1;
+/// `ET_MG42_BARREL`.
+const ET_MG42_BARREL: i32 = 44;
+/// `ET_AAGUN`.
+const ET_AAGUN: i32 = 50;
+
+/// `BG_PlayerMounted(eFlags)`: manning a stationary MG42, AA gun, or tank MG.
+#[inline]
+const fn is_player_mounted(e_flags: i32) -> bool {
+    e_flags & (EF_MG42_ACTIVE | EF_AAGUN_ACTIVE | EF_MOUNTEDTANK) != 0
+}
 
 /// `WEAPON_TYPE_MG | WEAPON_TYPE_SET`: a set (deployed) machine gun.
 const fn is_set_mg(weapon: i32) -> bool {
@@ -969,12 +1001,120 @@ const fn is_set_mg(weapon: i32) -> bool {
     )
 }
 
-/// `CG_CalcMuzzlePoint`: the local client's eye + 14 (set MG 36) units along the view; other
-/// players' eye height by stance (standing 40, crouched 16, prone -8) + 14 (prone set MG 36)
-/// units along their angles (crouched: none). `None` when the shooter is not in the snapshot.
+/// `BG_AdjustAAGunMuzzleForBarrel` (`bg_misc.c:4189`): offsets an AA gun origin to one of its
+/// four alternating barrels.
+fn adjust_aa_gun_muzzle(origin: Vec3, forward: Vec3, right: Vec3, up: Vec3, barrel: i32) -> Vec3 {
+    match barrel.rem_euclid(4) {
+        0 => origin + forward * 64.0 + right * 20.0 + up * 40.0,
+        1 => origin + forward * 64.0 + right * 20.0 + up * 20.0,
+        2 => origin + forward * 64.0 - right * 20.0 + up * 40.0,
+        _ => origin + forward * 64.0 - right * 20.0 + up * 20.0,
+    }
+}
+
+/// `CG_FindAttachedMountedWeapon` (`cg_weapons.c:5880`): finds the `ET_MG42_BARREL`, `ET_AAGUN`,
+/// or tag-parent tank entity that `shooter` is currently manning.
+fn find_attached_mounted_weapon<'a>(
+    ctx: &'a EventContext<'_>,
+    shooter: i32,
+    e_flags: i32,
+) -> Option<&'a InterpolatedEntity> {
+    if e_flags & EF_MG42_ACTIVE != 0 {
+        ctx.entities
+            .iter()
+            .find(|e| e.e_type == ET_MG42_BARREL && e.state.other_entity_num == shooter)
+            .or_else(|| {
+                (shooter == ctx.local_client_num && ctx.view_locked_ent_num > 0)
+                    .then(|| {
+                        ctx.entities
+                            .iter()
+                            .find(|e| e.number == ctx.view_locked_ent_num)
+                    })
+                    .flatten()
+            })
+    } else if e_flags & EF_AAGUN_ACTIVE != 0 {
+        ctx.entities
+            .iter()
+            .find(|e| e.e_type == ET_AAGUN && e.state.other_entity_num == shooter)
+            .or_else(|| {
+                (shooter == ctx.local_client_num && ctx.view_locked_ent_num > 0)
+                    .then(|| {
+                        ctx.entities
+                            .iter()
+                            .find(|e| e.number == ctx.view_locked_ent_num)
+                    })
+                    .flatten()
+            })
+    } else if e_flags & EF_MOUNTEDTANK != 0 {
+        ctx.tag_parents
+            .get(&shooter)
+            .and_then(|&parent| ctx.entities.iter().find(|e| e.number == parent))
+    } else {
+        None
+    }
+}
+
+/// `IS_MOUNTED_TANK_BROWNING(entNum)` (`cg_local.h:4128`): returns `true` when `entity_num` is
+/// mounted on an Allied Browning tank (`tank->currentState.density & 8 != 0`), following the
+/// `tagParent` / `effect3Time` turret-to-hull hierarchy.
+fn is_mounted_tank_browning(ctx: &EventContext<'_>, entity_num: i32) -> bool {
+    let mut cur = entity_num;
+    for _ in 0..4 {
+        let Some(&parent) = ctx.tag_parents.get(&cur) else {
+            break;
+        };
+        if let Some(parent_ent) = ctx.entities.iter().find(|e| e.number == parent)
+            && parent_ent.state.density & 8 != 0
+        {
+            return true;
+        }
+        // `CG_Mover`: tank hull links to its turret via `tank->currentState.effect3Time = turret`.
+        if let Some(tank) = ctx
+            .entities
+            .iter()
+            .find(|e| e.state.effect3_time == parent && e.number != parent)
+            && tank.state.density & 8 != 0
+        {
+            return true;
+        }
+        if parent == cur {
+            break;
+        }
+        cur = parent;
+    }
+    ctx.entities
+        .iter()
+        .find(|e| e.number == entity_num && e.e_type != ET_PLAYER)
+        .is_some_and(|e| e.state.density & 8 != 0)
+}
+
+/// `CG_CalcMuzzlePoint` (`cg_weapons.c:5929`): accounts for mounted MG42 (`ET_MG42_BARREL` tip
+/// `+40*forward`), AA gun (`BG_AdjustAAGunMuzzleForBarrel`), and mounted tank MG flash origins
+/// before falling back to handheld player eye + weapon reach. `None` when a remote shooter is not
+/// in the snapshot.
 fn muzzle_point(ctx: &EventContext<'_>, shooter: i32) -> Option<Vec3> {
     if shooter == ctx.local_client_num {
-        let (forward, _, _) = etgold_physics::angle_vectors(ctx.view_angles);
+        let (forward, right, up) = etgold_physics::angle_vectors(ctx.view_angles);
+        if ctx.view_e_flags & EF_MG42_ACTIVE != 0 {
+            if let Some(mg42) = find_attached_mounted_weapon(ctx, shooter, EF_MG42_ACTIVE) {
+                let base = if mg42.state.pos.tr_base != Vec3::ZERO {
+                    mg42.state.pos.tr_base
+                } else {
+                    mg42.origin
+                };
+                return Some(base + forward * 40.0);
+            }
+            return Some(ctx.view_origin + forward * 40.0);
+        }
+        if ctx.view_e_flags & EF_AAGUN_ACTIVE != 0
+            && let Some(aagun) = find_attached_mounted_weapon(ctx, shooter, EF_AAGUN_ACTIVE)
+        {
+            let barrel = (aagun.state.modelindex2 + 3).rem_euclid(4);
+            return Some(adjust_aa_gun_muzzle(aagun.origin, forward, right, up, barrel));
+        }
+        if ctx.view_e_flags & EF_MOUNTEDTANK != 0 {
+            return Some(ctx.view_origin + forward * 48.0 + right * 8.0);
+        }
         let reach = if is_set_mg(ctx.view_weapon) {
             36.0
         } else {
@@ -983,6 +1123,38 @@ fn muzzle_point(ctx: &EventContext<'_>, shooter: i32) -> Option<Vec3> {
         return Some(ctx.view_origin + forward * reach);
     }
     let e = ctx.entities.iter().find(|e| e.number == shooter)?;
+    if e.e_type == ET_MG42_BARREL || e.e_flags & EF_MG42_ACTIVE != 0 {
+        let mg42 = if e.e_type == ET_MG42_BARREL {
+            Some(e)
+        } else {
+            find_attached_mounted_weapon(ctx, shooter, EF_MG42_ACTIVE)
+        };
+        if let Some(mg42) = mg42 {
+            let (forward, _, _) = etgold_physics::angle_vectors(mg42.angles);
+            let base = if mg42.state.pos.tr_base != Vec3::ZERO {
+                mg42.state.pos.tr_base
+            } else {
+                mg42.origin
+            };
+            return Some(base + forward * 40.0);
+        }
+    }
+    if e.e_type == ET_AAGUN || e.e_flags & EF_AAGUN_ACTIVE != 0 {
+        let aagun = if e.e_type == ET_AAGUN {
+            Some(e)
+        } else {
+            find_attached_mounted_weapon(ctx, shooter, EF_AAGUN_ACTIVE)
+        };
+        if let Some(aagun) = aagun {
+            let (forward, right, up) = etgold_physics::angle_vectors(aagun.angles);
+            let barrel = (aagun.state.modelindex2 + 3).rem_euclid(4);
+            return Some(adjust_aa_gun_muzzle(aagun.origin, forward, right, up, barrel));
+        }
+    }
+    if e.e_flags & EF_MOUNTEDTANK != 0 {
+        let (forward, right, _) = etgold_physics::angle_vectors(e.angles);
+        return Some(e.origin + Vec3::new(0.0, 0.0, 40.0) + forward * 48.0 + right * 8.0);
+    }
     let (forward, _, _) = etgold_physics::angle_vectors(e.angles);
     let reach = if is_set_mg(e.weapon) { 36.0 } else { 14.0 };
     Some(if e.e_flags & EF_PRONE != 0 {
@@ -1098,6 +1270,20 @@ fn boxed_none_array<T: Copy, const N: usize>() -> Box<[Option<T>; N]> {
         .expect("boxed array length matches MAX_GENTITIES")
 }
 
+/// Local playerstate event emitted by [`EventDispatcher::dispatch_player_events`] with the
+/// weapon and entity flags captured at event time (#387).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlayerEventRecord {
+    /// Decoded event.
+    pub event: EntityEvent,
+    /// `eventParm` associated with the event.
+    pub parm: i32,
+    /// Active weapon (`weapon_t`) at the moment this event fired.
+    pub weapon: i32,
+    /// Player `eFlags` at event time.
+    pub e_flags: i32,
+}
+
 /// Decodes W:ET entity and playerState events into structured [`CGameOutput`] commands while
 /// tracking sequence numbers to guarantee each event fires at most once across snapshots.
 #[derive(Debug, Clone)]
@@ -1123,10 +1309,13 @@ pub struct EventDispatcher {
     last_ps: Option<PlayerEventWindow>,
     /// Events issued per predicted sequence (`cg.predictableEvents[MAX_PREDICTED_EVENTS]`).
     predictable_events: [i32; MAX_PREDICTED_EVENTS],
+    /// `(sequence, weapon)` remembered per predicted sequence slot so local prediction replays
+    /// and server corrections retain the event-time weapon (#387).
+    predictable_event_weapons: [(i32, i32); MAX_PREDICTED_EVENTS],
     /// Number of local playerstate events issued (`cg.eventSequence`).
     issued_event_sequence: i32,
-    /// Local playerstate events issued since the last [`EventDispatcher::take_player_events`].
-    player_event_log: Vec<(EntityEvent, i32)>,
+    /// Local playerstate events issued since the last drain.
+    player_event_log: Vec<PlayerEventRecord>,
     /// `EV_SHAKE` `(origin, radius)` seen since the last [`EventDispatcher::take_shakes`].
     shake_log: Vec<(Vec3, i32)>,
     /// `rand()` state for sound variants (`footstepcnt`, `flashSound`, impact clips).
@@ -1159,6 +1348,7 @@ impl Default for EventDispatcher {
             snapshot_time: 0,
             last_ps: None,
             predictable_events: [0; MAX_PREDICTED_EVENTS],
+            predictable_event_weapons: [(i32::MIN, 0); MAX_PREDICTED_EVENTS],
             issued_event_sequence: 0,
             player_event_log: Vec::new(),
             shake_log: Vec::new(),
@@ -1184,6 +1374,8 @@ pub struct PlayerEventWindow {
     pub events: [i32; MAX_PS_EVENTS],
     /// `eventParms[MAX_EVENTS]`.
     pub event_parms: [i32; MAX_PS_EVENTS],
+    /// Held weapon (`ps.weapon`) at the time this window was captured (#387).
+    pub weapon: i32,
 }
 
 impl PlayerEventWindow {
@@ -1199,6 +1391,7 @@ impl PlayerEventWindow {
             event_sequence: ps.event_sequence,
             events,
             event_parms,
+            weapon: ps.weapon,
         }
     }
 }
@@ -1276,6 +1469,7 @@ impl EventDispatcher {
         self.extra_seen.clear();
         self.last_ps = None;
         self.predictable_events = [0; MAX_PREDICTED_EVENTS];
+        self.predictable_event_weapons = [(i32::MIN, 0); MAX_PREDICTED_EVENTS];
         self.issued_event_sequence = 0;
         self.player_event_log.clear();
         self.shake_log.clear();
@@ -1311,12 +1505,21 @@ impl EventDispatcher {
     /// Drain the local playerstate events issued by [`Self::dispatch_player_events`]
     /// (`(event, eventParm)`), for weapon auto-switching and view reactions.
     pub fn take_player_events(&mut self) -> Vec<(EntityEvent, i32)> {
-        std::mem::take(&mut self.player_event_log)
+        self.player_event_log
+            .drain(..)
+            .map(|r| (r.event, r.parm))
+            .collect()
     }
 
     /// Drain the local playerstate events issued by [`Self::dispatch_player_events`]
     /// (`(event, eventParm)`), retaining the internal buffer's heap capacity across frames.
-    pub fn drain_player_events(&mut self) -> std::vec::Drain<'_, (EntityEvent, i32)> {
+    pub fn drain_player_events(&mut self) -> impl Iterator<Item = (EntityEvent, i32)> + '_ {
+        self.player_event_log.drain(..).map(|r| (r.event, r.parm))
+    }
+
+    /// Drain the local playerstate event records issued by [`Self::dispatch_player_events`]
+    /// with their event-time weapon and `eFlags`, retaining heap capacity across frames (#387).
+    pub fn drain_player_event_records(&mut self) -> std::vec::Drain<'_, PlayerEventRecord> {
         self.player_event_log.drain(..)
     }
 
@@ -1551,23 +1754,71 @@ impl EventDispatcher {
             return;
         }
 
-        let synthetic_ent = EntityState {
-            number: ps.client_num,
-            client_num: ps.client_num,
-            weapon: ps.weapon,
-            origin: ps.origin,
-            e_flags: ps.e_flags,
-            ..EntityState::default()
+        let (ps_events, len) = check_playerstate_events(&window, &ops);
+        let has_switch_in_batch = ops.weapon != ps.weapon
+            && ps_events[..len].iter().any(|&(_, raw, _)| {
+                raw != 0
+                    && matches!(
+                        self.decode(raw),
+                        EntityEvent::ChangeWeapon
+                            | EntityEvent::ChangeWeapon2
+                            | EntityEvent::WeaponSwitched
+                    )
+            });
+        let mut active_weapon = if has_switch_in_batch {
+            ops.weapon
+        } else {
+            ps.weapon
         };
 
-        let (ps_events, len) = check_playerstate_events(&window, &ops);
         for &(seq, raw, parm) in &ps_events[..len] {
             let slot = (seq as usize) & (MAX_PREDICTED_EVENTS - 1);
             self.predictable_events[slot] = raw;
             self.issued_event_sequence = self.issued_event_sequence.wrapping_add(1);
             if raw != 0 {
                 let ev = self.decode(raw);
-                self.player_event_log.push((ev, parm));
+                if ev == EntityEvent::WeaponSwitched {
+                    active_weapon = ps.weapon;
+                }
+                // Preserve the event-time weapon across local prediction replay / server
+                // corrections for sequence numbers we already observed, and across batched
+                // weapon switches (`ChangeWeapon` / `ChangeWeapon2` / `WeaponSwitched`, #387).
+                let (stored_seq, stored_weapon) = self.predictable_event_weapons[slot];
+                let event_weapon = if seq < ops.event_sequence
+                    && stored_seq == seq
+                    && stored_weapon != 0
+                {
+                    stored_weapon
+                } else {
+                    active_weapon
+                };
+                self.predictable_event_weapons[slot] = (seq, event_weapon);
+
+                if matches!(ev, EntityEvent::ChangeWeapon | EntityEvent::ChangeWeapon2) {
+                    active_weapon = ps.weapon;
+                }
+
+                // `cg_event.c:2433`: `EV_FIRE_WEAPON(B)` with a nonzero `eventParm` only stops
+                // artillery sfx and must gate BEFORE weapon presentation, local recoil, and
+                // `last_fired_weapon` updates (#387).
+                if matches!(ev, EntityEvent::FireWeapon | EntityEvent::FireWeaponB) && parm != 0 {
+                    continue;
+                }
+
+                let synthetic_ent = EntityState {
+                    number: ps.client_num,
+                    client_num: ps.client_num,
+                    weapon: event_weapon,
+                    origin: ps.origin,
+                    e_flags: ps.e_flags,
+                    ..EntityState::default()
+                };
+                self.player_event_log.push(PlayerEventRecord {
+                    event: ev,
+                    parm,
+                    weapon: event_weapon,
+                    e_flags: ps.e_flags,
+                });
                 self.note_entity_event(ev, &synthetic_ent, ps.origin);
                 self.emit_event(ev, parm, &synthetic_ent, ps.origin, ctx, out);
             }
@@ -1800,28 +2051,62 @@ impl EventDispatcher {
             | EntityEvent::FireWeaponLastShot
             | EntityEvent::Mg42Fire
             | EntityEvent::MountedMg42Fire => {
-                // `EV_FIRE_WEAPON(B)` with an `eventParm` only stops artillery sfx.
+                // `EV_FIRE_WEAPON(B)` with `eventParm` only stops artillery sfx (`cg_event.c`).
                 if matches!(event, EntityEvent::FireWeapon | EntityEvent::FireWeaponB) && parm != 0
                 {
                     return;
                 }
-                let mounted = matches!(event, EntityEvent::Mg42Fire | EntityEvent::MountedMg42Fire);
-                let weapon = if mounted {
-                    WeaponId::MobileMg42
-                } else {
-                    WeaponId::from_i32(ent.weapon).unwrap_or(WeaponId::Mp40)
-                };
-                let def = weapon.def();
                 // `CG_FireWeapon` / `CG_AddWeapon`: nothing (no fire audio, muzzle flash, brass
                 // ejection, or dynamic light) while zoomed in with binoculars (`EF_ZOOMING`, #411).
                 if ent.e_flags & EF_ZOOMING != 0 {
                     return;
                 }
+                let mounted = matches!(event, EntityEvent::Mg42Fire | EntityEvent::MountedMg42Fire)
+                    || is_player_mounted(ent.e_flags);
+                let browning_tank = mounted
+                    && (ent.e_flags & EF_MOUNTEDTANK != 0
+                        || event == EntityEvent::MountedMg42Fire)
+                    && is_mounted_tank_browning(ctx, ent.number);
+                let weapon = if mounted {
+                    if browning_tank {
+                        WeaponId::MobileBrowning
+                    } else {
+                        WeaponId::MobileMg42
+                    }
+                } else {
+                    WeaponId::from_i32(ent.weapon).unwrap_or(WeaponId::Mp40)
+                };
+                let def = weapon.def();
+                let hand = if mounted {
+                    ShotHand::Mounted
+                } else if event == EntityEvent::FireWeaponB {
+                    ShotHand::AkimboLeft
+                } else {
+                    ShotHand::Main
+                };
+                out.shots.push(CGameShotEvent {
+                    shooter_entity_num: ent.number,
+                    weapon,
+                    hand,
+                    e_flags: ent.e_flags,
+                    origin,
+                    last_shot: event == EntityEvent::FireWeaponLastShot,
+                    mounted,
+                });
                 let (fire, echo) = if mounted {
-                    (
-                        Some("sound/weapons/mg42/mg42_fire.wav".to_owned()),
-                        Some("sound/weapons/mg42/mg42_far.wav".to_owned()),
-                    )
+                    if ent.e_flags & EF_AAGUN_ACTIVE != 0 {
+                        (Some("sound/vehicles/misc/20mm_fire.wav".to_owned()), None)
+                    } else if browning_tank {
+                        (
+                            Some("sound/weapons/browning/browning_fire.wav".to_owned()),
+                            Some("sound/weapons/browning/browning_far.wav".to_owned()),
+                        )
+                    } else {
+                        (
+                            Some("sound/weapons/mg42/mg42_fire.wav".to_owned()),
+                            Some("sound/weapons/mg42/mg42_far.wav".to_owned()),
+                        )
+                    }
                 } else {
                     let rand = self.rand();
                     weapon_fire_sounds(
@@ -1865,7 +2150,7 @@ impl EventDispatcher {
                     color: [1.0, 0.82, 0.45, 1.0],
                     duration_ms: 60,
                 });
-                if !is_flame && def.clip_size > 1 {
+                if !is_flame && (mounted || def.clip_size > 1) {
                     out.vfx.push(CGameVfxEvent {
                         kind: VfxKind::BrassEject,
                         origin,
@@ -1905,10 +2190,12 @@ impl EventDispatcher {
                 let impact = origin;
                 let shooter = ent.other_entity_num;
                 let flesh = (0..64).contains(&ent.other_entity_num2);
-                let shooter_zoomed = ctx
-                    .entities
-                    .iter()
-                    .any(|e| e.number == shooter && e.e_flags & EF_ZOOMING != 0);
+                let shooter_zoomed = (shooter == ctx.local_client_num
+                    && ctx.view_e_flags & EF_ZOOMING != 0)
+                    || ctx
+                        .entities
+                        .iter()
+                        .any(|e| e.number == shooter && e.e_flags & EF_ZOOMING != 0);
                 if shooter_zoomed {
                     return;
                 }
@@ -2223,14 +2510,23 @@ impl EventDispatcher {
             }
             // Combat & weapon feedback.
             EntityEvent::WeapOverheat => {
-                // `cg_weapons[weapon].overheatSound` (mounted guns `hWeaponHeatSnd`) on
-                // `CHAN_AUTO`.
-                let weapon = WeaponId::from_i32(ent.weapon).unwrap_or(WeaponId::MobileMg42);
-                let sound = ctx
-                    .weapon_assets
-                    .get_override(weapon)
-                    .and_then(|ov| ov.overheat_sound.as_deref())
-                    .unwrap_or_else(|| overheat_sound_path(weapon));
+                // `cg_event.c:2316`: mounted gunners play `hWeaponHeatSnd` / `hWeaponHeatSnd_2`
+                // regardless of their handheld `ent.weapon`; handheld guns use `overheatSound`.
+                let sound = if is_player_mounted(ent.e_flags) {
+                    if ent.e_flags & EF_MOUNTEDTANK != 0
+                        && is_mounted_tank_browning(ctx, ent.number)
+                    {
+                        "sound/weapons/browning/browning_heat.wav"
+                    } else {
+                        "sound/weapons/mg42/mg42_heat.wav"
+                    }
+                } else {
+                    let weapon = WeaponId::from_i32(ent.weapon).unwrap_or(WeaponId::MobileMg42);
+                    ctx.weapon_assets
+                        .get_override(weapon)
+                        .and_then(|ov| ov.overheat_sound.as_deref())
+                        .unwrap_or_else(|| overheat_sound_path(weapon))
+                };
                 start_sound(out, ent.number, CHAN_AUTO, 0, sound, origin, 1.0);
                 out.vfx.push(CGameVfxEvent {
                     kind: VfxKind::SmokePlume,
@@ -2286,11 +2582,9 @@ impl EventDispatcher {
                 });
             }
             EntityEvent::FlamethrowerEffect => {
-                let dir = if ent.angles2.length_squared() > 0.0 {
-                    ent.angles2.normalize_or_zero()
-                } else {
-                    Vec3::X
-                };
+                // `cg_event.c:2692`: `CG_FireFlameChunks(cent, origin, apos.trBase, 0.6f, qtrue)`.
+                // `apos.trBase` carries Euler angles `[pitch, yaw, roll]` in degrees (#401).
+                let (dir, _, _) = etgold_physics::angle_vectors(ent.apos.tr_base);
                 out.vfx.push(CGameVfxEvent {
                     kind: VfxKind::FlameStream,
                     origin,
@@ -2322,8 +2616,20 @@ impl EventDispatcher {
                 start_sound(out, ent.number, CHAN_AUTO, 0, sound, origin, 1.0);
             }
             EntityEvent::FireWeaponAaGun => {
+                if ent.e_flags & EF_ZOOMING != 0 {
+                    return;
+                }
+                out.shots.push(CGameShotEvent {
+                    shooter_entity_num: ent.number,
+                    weapon: WeaponId::MobileMg42,
+                    hand: ShotHand::Mounted,
+                    e_flags: ent.e_flags | EF_AAGUN_ACTIVE,
+                    origin,
+                    last_shot: false,
+                    mounted: true,
+                });
                 out.audio.push(CGameAudioEvent::Spatial {
-                    sound_path: "sound/maps/gun_fire.wav".to_owned(),
+                    sound_path: "sound/vehicles/misc/20mm_fire.wav".to_owned(),
                     origin,
                     entity_num: Some(ent.number),
                     volume: 1.0,
@@ -3755,6 +4061,7 @@ mod tests {
             event_sequence: seq,
             events,
             event_parms: [0; MAX_PS_EVENTS],
+            weapon: 0,
         }
     }
 
@@ -5037,6 +5344,324 @@ mod tests {
             assert!(out.audio.is_empty(), "{ev:?} emitted audio while zooming");
             assert!(out.vfx.is_empty(), "{ev:?} emitted vfx while zooming");
             assert!(out.lights.is_empty(), "{ev:?} emitted light while zooming");
+            assert!(out.shots.is_empty(), "{ev:?} emitted shot while zooming");
         }
+    }
+
+    #[test]
+    fn shot_records_preserve_shooter_weapon_hand_and_batched_switches() {
+        // #387: explicit per-shot presentation records survive silent weapons, overlapping
+        // shooters at one origin, consecutive akimbo hands, batched weapon switches, and
+        // artillery requests (`eventParm != 0`).
+        let ctx = EventContext::default();
+        let mut dispatcher = EventDispatcher::new();
+        let shared_origin = Vec3::new(100.0, 200.0, 24.0);
+
+        // Silent weapon (`WP_PLIERS`) and overlapping shooter at the exact same origin.
+        let mut out = CGameOutput::new();
+        let silent = EntityState {
+            number: 4,
+            weapon: WeaponId::Pliers.as_i32(),
+            event: EntityEvent::FireWeapon.as_raw() | 0x100,
+            ..EntityState::default()
+        };
+        let rifle = EntityState {
+            number: 5,
+            weapon: WeaponId::Kar98.as_i32(),
+            event: EntityEvent::FireWeapon.as_raw() | 0x100,
+            ..EntityState::default()
+        };
+        dispatcher.dispatch_entity_events(&silent, shared_origin, &ctx, &mut out);
+        dispatcher.dispatch_entity_events(&rifle, shared_origin, &ctx, &mut out);
+        assert_eq!(out.shots.len(), 2);
+        assert_eq!(out.shots[0].shooter_entity_num, 4);
+        assert_eq!(out.shots[0].weapon, WeaponId::Pliers);
+        assert_eq!(out.shots[0].hand, ShotHand::Main);
+        assert_eq!(out.shots[1].shooter_entity_num, 5);
+        assert_eq!(out.shots[1].weapon, WeaponId::Kar98);
+
+        // Prime local playerstate on MP40, then batch `[FireWeapon, ChangeWeapon]` while the
+        // final `ps.weapon` is already Luger -> the shot must retain MP40 audio & shot record.
+        let mut ps = PlayerState {
+            client_num: 1,
+            weapon: WeaponId::Mp40.as_i32(),
+            origin: shared_origin,
+            event_sequence: 10,
+            ..PlayerState::default()
+        };
+        let mut prime = CGameOutput::new();
+        dispatcher.dispatch_player_events(&ps, &ctx, &mut prime);
+
+        ps.weapon = WeaponId::Luger.as_i32();
+        ps.events[10 & 3] = EntityEvent::FireWeapon.as_raw();
+        ps.events[11 & 3] = EntityEvent::ChangeWeapon.as_raw();
+        ps.event_sequence = 12;
+        let mut batched = CGameOutput::new();
+        dispatcher.dispatch_player_events(&ps, &ctx, &mut batched);
+        assert_eq!(batched.shots.len(), 1);
+        assert_eq!(batched.shots[0].weapon, WeaponId::Mp40);
+        assert!(
+            sounds_of(&batched)
+                .iter()
+                .any(|s| s.contains("mp40_fire.wav")),
+            "batched shot must use pre-switch MP40 fire sound, got {:?}",
+            sounds_of(&batched)
+        );
+        let recs: Vec<_> = dispatcher.drain_player_event_records().collect();
+        assert_eq!(recs.len(), 2);
+        assert_eq!(
+            (recs[0].event, recs[0].weapon),
+            (EntityEvent::FireWeapon, WeaponId::Mp40.as_i32())
+        );
+
+        // Consecutive akimbo shots in both hands (`EV_FIRE_WEAPON` then `EV_FIRE_WEAPONB`) in
+        // one batch preserve both hands in order.
+        ps.weapon = WeaponId::AkimboLuger.as_i32();
+        ps.events[12 & 3] = EntityEvent::FireWeapon.as_raw();
+        ps.events[13 & 3] = EntityEvent::FireWeaponB.as_raw();
+        ps.event_sequence = 14;
+        let mut akimbo = CGameOutput::new();
+        dispatcher.dispatch_player_events(&ps, &ctx, &mut akimbo);
+        assert_eq!(akimbo.shots.len(), 2);
+        assert_eq!(akimbo.shots[0].hand, ShotHand::Main);
+        assert_eq!(akimbo.shots[1].hand, ShotHand::AkimboLeft);
+        let _ = dispatcher.drain_player_event_records().count();
+
+        // Field Ops binocular artillery request (`eventParm != 0`) gates BEFORE shot record and
+        // player event log.
+        ps.events[14 & 3] = EntityEvent::FireWeapon.as_raw();
+        ps.event_parms[14 & 3] = 1;
+        ps.event_sequence = 15;
+        let mut arty = CGameOutput::new();
+        dispatcher.dispatch_player_events(&ps, &ctx, &mut arty);
+        assert!(arty.shots.is_empty());
+        assert!(arty.audio.is_empty());
+        assert!(arty.vfx.is_empty());
+        assert_eq!(dispatcher.drain_player_event_records().count(), 0);
+    }
+
+    #[test]
+    fn mounted_mg42_tank_and_aagun_muzzle_points_and_browning_audio() {
+        // #399: tracers originate at the barrel tip / AA barrel / tank flash, and Browning tanks
+        // (`density & 8`) play Browning fire, echo, and overheat audio regardless of handheld gun.
+        let interp_ent = |number: i32,
+                          e_type: i32,
+                          e_flags: i32,
+                          origin: Vec3,
+                          angles: Vec3,
+                          state: EntityState| {
+            InterpolatedEntity {
+                number,
+                e_type,
+                e_flags,
+                origin,
+                angles,
+                velocity: Vec3::ZERO,
+                inline_model_index: None,
+                model_index: 0,
+                weapon: state.weapon,
+                client_num: state.client_num,
+                team_num: state.team_num,
+                teleported: false,
+                state,
+            }
+        };
+        let barrel = interp_ent(
+            80,
+            ET_MG42_BARREL,
+            0,
+            Vec3::new(100.0, 0.0, 48.0),
+            Vec3::new(0.0, 90.0, 0.0),
+            EntityState {
+                number: 80,
+                e_type: ET_MG42_BARREL,
+                other_entity_num: 2,
+                ..EntityState::default()
+            },
+        );
+        let aagun = interp_ent(
+            81,
+            ET_AAGUN,
+            0,
+            Vec3::new(300.0, 0.0, 20.0),
+            Vec3::ZERO,
+            EntityState {
+                number: 81,
+                e_type: ET_AAGUN,
+                other_entity_num: 3,
+                // Previous barrel was `(1 + 3) % 4 = 0` (+64 fwd, +20 right, +40 up).
+                modelindex2: 1,
+                ..EntityState::default()
+            },
+        );
+        let browning_tank = interp_ent(
+            90,
+            4,
+            0,
+            Vec3::new(1000.0, 0.0, 0.0),
+            Vec3::ZERO,
+            EntityState {
+                number: 90,
+                e_type: 4,
+                density: 8,
+                effect3_time: 91,
+                ..EntityState::default()
+            },
+        );
+        let browning_turret = interp_ent(
+            91,
+            4,
+            0,
+            Vec3::new(1000.0, 0.0, 64.0),
+            Vec3::ZERO,
+            EntityState {
+                number: 91,
+                e_type: 4,
+                ..EntityState::default()
+            },
+        );
+        let gunner = interp_ent(
+            2,
+            ET_PLAYER,
+            EF_MG42_ACTIVE,
+            Vec3::new(60.0, 0.0, 24.0),
+            Vec3::new(0.0, 90.0, 0.0),
+            EntityState {
+                number: 2,
+                e_type: ET_PLAYER,
+                e_flags: EF_MG42_ACTIVE,
+                ..EntityState::default()
+            },
+        );
+        let aa_gunner = interp_ent(
+            3,
+            ET_PLAYER,
+            EF_AAGUN_ACTIVE,
+            Vec3::new(280.0, 0.0, 20.0),
+            Vec3::ZERO,
+            EntityState {
+                number: 3,
+                e_type: ET_PLAYER,
+                e_flags: EF_AAGUN_ACTIVE,
+                ..EntityState::default()
+            },
+        );
+        let tank_gunner = interp_ent(
+            4,
+            ET_PLAYER,
+            EF_MOUNTEDTANK,
+            Vec3::new(1000.0, 0.0, 80.0),
+            Vec3::ZERO,
+            EntityState {
+                number: 4,
+                e_type: ET_PLAYER,
+                e_flags: EF_MOUNTEDTANK,
+                ..EntityState::default()
+            },
+        );
+        let entities = [
+            barrel,
+            aagun,
+            browning_tank,
+            browning_turret,
+            gunner,
+            aa_gunner,
+            tank_gunner,
+        ];
+        let mut tag_parents = BTreeMap::new();
+        tag_parents.insert(4, 91); // player 4 attached to turret 91 -> hull 90 (`density & 8`)
+
+        let ctx = EventContext {
+            local_client_num: 1,
+            view_origin: Vec3::ZERO,
+            entities: &entities,
+            tag_parents: &tag_parents,
+            ..EventContext::default()
+        };
+
+        // Stationary MG42 barrel tip: `(100, 0, 48) + 40 * (0, 1, 0) = (100, 40, 48)`.
+        let mg_tip = muzzle_point(&ctx, 2).expect("mg42 muzzle");
+        assert!((mg_tip - Vec3::new(100.0, 40.0, 48.0)).length() < 1e-3);
+
+        // AA gun barrel 0 offset: `(300, 0, 20) + (64, -20, 40)` (right is `-Y` at yaw 0).
+        let aa_tip = muzzle_point(&ctx, 3).expect("aa muzzle");
+        assert!((aa_tip - Vec3::new(364.0, -20.0, 60.0)).length() < 1e-3);
+
+        // Tank gunner muzzle is offset to tank MG flash origin, not eye `(1000, 0, 120) + 14*X`.
+        let tank_tip = muzzle_point(&ctx, 4).expect("tank muzzle");
+        assert!((tank_tip - Vec3::new(1048.0, -8.0, 120.0)).length() < 1e-3);
+
+        // Allied Browning tank fire + echo + overheat while holding handheld MP40.
+        let mut dispatcher = EventDispatcher::new();
+        let mut tank_fire = EntityState {
+            number: 4,
+            weapon: WeaponId::Mp40.as_i32(),
+            e_flags: EF_MOUNTEDTANK,
+            event: EntityEvent::MountedMg42Fire.as_raw() | 0x100,
+            ..EntityState::default()
+        };
+        let mut out = CGameOutput::new();
+        dispatcher.dispatch_entity_events(&tank_fire, Vec3::new(1000.0, 0.0, 80.0), &ctx, &mut out);
+        assert_eq!(
+            sounds_of(&out),
+            [
+                "sound/weapons/browning/browning_fire.wav",
+                "sound/weapons/browning/browning_far.wav",
+            ]
+        );
+        assert_eq!(out.shots[0].weapon, WeaponId::MobileBrowning);
+        assert_eq!(out.shots[0].hand, ShotHand::Mounted);
+
+        tank_fire.event = EntityEvent::WeapOverheat.as_raw() | 0x200;
+        let mut heat_out = CGameOutput::new();
+        dispatcher.dispatch_entity_events(
+            &tank_fire,
+            Vec3::new(1000.0, 0.0, 80.0),
+            &ctx,
+            &mut heat_out,
+        );
+        assert_eq!(
+            sounds_of(&heat_out),
+            ["sound/weapons/browning/browning_heat.wav"]
+        );
+
+        // Stationary MG42 overheat while holding MP40 plays `mg42_heat.wav`, not handheld audio.
+        let mg_heat_ent = EntityState {
+            number: 2,
+            weapon: WeaponId::Mp40.as_i32(),
+            e_flags: EF_MG42_ACTIVE,
+            event: EntityEvent::WeapOverheat.as_raw() | 0x100,
+            ..EntityState::default()
+        };
+        let mut mg_heat = CGameOutput::new();
+        dispatcher.dispatch_entity_events(
+            &mg_heat_ent,
+            Vec3::new(100.0, 0.0, 48.0),
+            &ctx,
+            &mut mg_heat,
+        );
+        assert_eq!(sounds_of(&mg_heat), ["sound/weapons/mg42/mg42_heat.wav"]);
+    }
+
+    #[test]
+    fn flamethrower_effect_uses_apos_tr_base_euler_angles() {
+        // #401: `EV_FLAMETHROWER_EFFECT` aims along `ent.apos.tr_base` Euler orientation
+        // (`cg_event.c:2692`), ignoring `ent.angles2`.
+        let ctx = EventContext::default();
+        let mut dispatcher = EventDispatcher::new();
+        let mut ent = temp_event(245, EntityEvent::FlamethrowerEffect, 0);
+        ent.angles2 = Vec3::NEG_X; // decoy that must be ignored
+        ent.apos.tr_base = Vec3::new(0.0, 90.0, 0.0); // yaw 90 deg -> +Y
+        let out = fire(&mut dispatcher, &ctx, &ent);
+        let stream = out
+            .vfx
+            .iter()
+            .find(|v| v.kind == VfxKind::FlameStream)
+            .expect("flamethrower effect stream");
+        assert!(
+            (stream.direction_or_end - Vec3::Y).length() < 1e-4,
+            "expected +Y from apos.tr_base yaw 90, got {:?}",
+            stream.direction_or_end
+        );
     }
 }

@@ -561,6 +561,44 @@ pub enum CGamePrompt {
     },
 }
 
+/// Which weapon hand or mounted emplacement fired a [`CGameShotEvent`] (#387).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ShotHand {
+    /// Primary / right-hand weapon (`EV_FIRE_WEAPON`, `EV_FIRE_WEAPON_LASTSHOT`).
+    #[default]
+    Main,
+    /// Left-hand akimbo pistol (`EV_FIRE_WEAPONB`).
+    AkimboLeft,
+    /// Mounted emplacement or tank machine gun (`EV_FIRE_WEAPON_MG42`,
+    /// `EV_FIRE_WEAPON_MOUNTEDMG42`, `EV_FIRE_WEAPON_AAGUN`, or `BG_PlayerMounted`).
+    Mounted,
+}
+
+/// Explicit per-shot presentation record carried across the `cgame` boundary (#387).
+///
+/// Retains the exact shooter entity, event-time weapon, firing hand, `eFlags`, and origin so
+/// held-weapon flashes, first-person viewmodels, and VFX/brass routing never reconstruct shot
+/// identity from spatial audio origins or re-read a later weapon state.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CGameShotEvent {
+    /// Shooter entity number (`ent.number` / `ps.client_num`).
+    pub shooter_entity_num: i32,
+    /// Weapon that fired at event time.
+    pub weapon: WeaponId,
+    /// Firing hand or mounted gun slot (`EV_FIRE_WEAPON` vs `EV_FIRE_WEAPONB` vs mounted).
+    pub hand: ShotHand,
+    /// Shooter `eFlags` at event time (`EF_ZOOMING`, `EF_MG42_ACTIVE`, `EF_AAGUN_ACTIVE`,
+    /// `EF_MOUNTEDTANK`, etc.).
+    pub e_flags: i32,
+    /// World origin (Z-up) of the shot event.
+    pub origin: Vec3,
+    /// Whether this was a last-shot event (`EV_FIRE_WEAPON_LASTSHOT`).
+    pub last_shot: bool,
+    /// Whether this shot used a mounted weapon (`EV_FIRE_WEAPON_MG42`,
+    /// `EV_FIRE_WEAPON_MOUNTEDMG42`, `EV_FIRE_WEAPON_AAGUN`, or `BG_PlayerMounted`).
+    pub mounted: bool,
+}
+
 /// Aggregated typed output produced by a single `cgame` frame or event batch.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CGameOutput {
@@ -574,6 +612,8 @@ pub struct CGameOutput {
     pub decals: Vec<CGameDecalEvent>,
     /// Transient dynamic combat lights.
     pub lights: Vec<CGameLightEvent>,
+    /// Explicit per-shot presentation records (`EV_FIRE_WEAPON*`, `EV_FIRE_WEAPON_MG42`, ...).
+    pub shots: Vec<CGameShotEvent>,
     /// Newly recorded obituary / killfeed entries.
     pub kill_feed: Vec<CGameKillFeedEntry>,
     /// HUD notifications and alerts.
@@ -609,6 +649,7 @@ impl CGameOutput {
         self.vfx.clear();
         self.decals.clear();
         self.lights.clear();
+        self.shots.clear();
         self.kill_feed.clear();
         self.alerts.clear();
         self.chat.clear();
@@ -628,6 +669,7 @@ impl CGameOutput {
             && self.vfx.is_empty()
             && self.decals.is_empty()
             && self.lights.is_empty()
+            && self.shots.is_empty()
             && self.kill_feed.is_empty()
             && self.alerts.is_empty()
             && self.chat.is_empty()
@@ -646,6 +688,7 @@ impl CGameOutput {
         self.vfx.append(&mut other.vfx);
         self.decals.append(&mut other.decals);
         self.lights.append(&mut other.lights);
+        self.shots.append(&mut other.shots);
         self.kill_feed.append(&mut other.kill_feed);
         self.alerts.append(&mut other.alerts);
         self.chat.append(&mut other.chat);

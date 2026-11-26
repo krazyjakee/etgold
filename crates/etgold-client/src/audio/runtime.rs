@@ -146,8 +146,8 @@ pub fn track_play_sound_bus_energy(
                 let norm = normalize_sound_path(path);
                 if loops
                     .as_deref()
-                    .and_then(|l| l.get(*entity_num))
-                    .is_some_and(|existing| existing.path == norm)
+                    .and_then(|l| l.get_sound(*entity_num, &norm))
+                    .is_some()
                 {
                     continue;
                 }

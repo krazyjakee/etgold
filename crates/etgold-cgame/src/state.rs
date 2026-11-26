@@ -1321,6 +1321,68 @@ const ET_MISSILE: i32 = 3;
 const ET_MOVER: i32 = 4;
 /// `ET_SPEAKER` (`entityType_t`).
 const ET_SPEAKER: i32 = 7;
+/// `ET_FLAMEBARREL` (`entityType_t`).
+const ET_FLAMEBARREL: i32 = 21;
+/// `ET_RAMJET` (`entityType_t`).
+const ET_RAMJET: i32 = 25;
+
+#[inline]
+fn push_unique_entity(list: &mut Vec<i32>, entity_num: i32) {
+    if !list.contains(&entity_num) {
+        list.push(entity_num);
+    }
+}
+
+/// `CG_AddSoundWeapon` (`cg_weapons.c:3064`): `.weap` `firingSound` while `EF_FIRING`, else
+/// `readySound` for a living player holding `weapon_id` (#386).
+fn held_weapon_loop_sound(
+    weapon_assets: &WeaponAssetTable,
+    weapon_id: i32,
+    e_flags: i32,
+) -> Option<&str> {
+    let flags = EntityFlags::from_bits_truncate(e_flags as u32);
+    if flags.contains(EntityFlags::DEAD) {
+        return None;
+    }
+    let weapon = WeaponId::from_i32(weapon_id)?;
+    if flags.contains(EntityFlags::FIRING)
+        && let Some(firing) = weapon_assets.firing_sound(weapon).filter(|s| !s.is_empty())
+    {
+        return Some(firing);
+    }
+    weapon_assets.ready_sound(weapon).filter(|s| !s.is_empty())
+}
+
+/// `CG_Missile` (`cg_ents.c:1280`): `.weap` `missileSound` for an airborne projectile, applying
+/// the rifle-grenade flight-time gate (`effect1Time == 0 && flytime > 300 ms`) (#386).
+fn missile_loop_sound<'a>(
+    weapon_assets: &'a WeaponAssetTable,
+    ent: &InterpolatedEntity,
+    time: i32,
+) -> Option<(&'a str, f32)> {
+    if !matches!(ent.e_type, ET_MISSILE | ET_FLAMEBARREL | ET_RAMJET) {
+        return None;
+    }
+    let weapon = WeaponId::from_i32(ent.weapon)?;
+    let sound = weapon_assets.missile_sound(weapon).filter(|s| !s.is_empty())?;
+    if weapon_has_type(ent.weapon, WEAPON_TYPE_RIFLENADE) {
+        if ent.state.effect1_time != 0 {
+            return None;
+        }
+        let flytime = time.wrapping_sub(ent.state.pos.tr_time);
+        if flytime <= 300 {
+            return None;
+        }
+        let volume = if flytime > 375 {
+            1.0
+        } else {
+            ((flytime - 300) as f32 / 75.0).clamp(0.05, 1.0)
+        };
+        Some((sound, volume))
+    } else {
+        Some((sound, 1.0))
+    }
+}
 
 /// `CG_EntityEffects` loop sound volume / range: speakers (`trap_S_AddRealLoopingSound` with
 /// `dmgFlags` range, else `DEFAULT_SPEAKER_RANGE`), movers and brush models use `onFireStart`
@@ -2046,6 +2108,10 @@ impl CGameRuntime {
             view_origin: predicted_ps.origin + Vec3::new(0.0, 0.0, predicted_ps.viewheight as f32),
             view_angles: predicted_ps.viewangles,
             view_weapon: snap_ps.weapon,
+            view_e_flags: predicted_ps.e_flags,
+            view_locked_ent_num: predicted_ps.viewlocked_ent_num,
+            view_height: predicted_ps.viewheight as f32,
+            tag_parents: &self.state.tag_parents,
             legacy_game_sounds: self.state.game_profile.is_legacy(),
             game_profile: self.state.game_profile,
             weapon_assets: &self.weapon_assets,
@@ -2108,7 +2174,7 @@ impl CGameRuntime {
                 && ent.state.loop_sound > 0
                 && let Some(sound_path) = self.state.game_sound(ent.state.loop_sound)
             {
-                self.frame_looping.push(ent.number);
+                push_unique_entity(&mut self.frame_looping, ent.number);
                 let (volume, range) = loop_sound_volume_range(ent);
                 out.audio.push(CGameAudioEvent::Looping {
                     entity_num: ent.number,
@@ -2116,6 +2182,50 @@ impl CGameRuntime {
                     origin: ent.origin,
                     volume,
                     range,
+                });
+            }
+            // `CG_AddSoundWeapon` (`cg_weapons.c:3064`): `.weap` `readySound` / `firingSound`
+            // loops for third-person player entities (#386).
+            if ent.e_type == ET_PLAYER
+                && let Some(sound_path) =
+                    held_weapon_loop_sound(&self.weapon_assets, ent.weapon, ent.e_flags)
+            {
+                push_unique_entity(&mut self.frame_looping, ent.number);
+                out.audio.push(CGameAudioEvent::Looping {
+                    entity_num: ent.number,
+                    sound_path: sound_path.to_owned(),
+                    origin: ent.origin,
+                    volume: 1.0,
+                    range: SOUND_RANGE_DEFAULT,
+                });
+            }
+            // `CG_Missile` (`cg_ents.c:1280`): `.weap` `missileSound` for airborne projectiles
+            // and armed dynamite `spindownSound` (#386).
+            if let Some((sound_path, volume)) = missile_loop_sound(&self.weapon_assets, ent, time) {
+                push_unique_entity(&mut self.frame_looping, ent.number);
+                out.audio.push(CGameAudioEvent::Looping {
+                    entity_num: ent.number,
+                    sound_path: sound_path.to_owned(),
+                    origin: ent.origin,
+                    volume,
+                    range: SOUND_RANGE_DEFAULT,
+                });
+            }
+            if ent.e_type == ET_MISSILE
+                && ent.weapon == WeaponId::Dynamite.as_i32()
+                && ent.state.effect1_time != 0
+                && let Some(sound_path) = self
+                    .weapon_assets
+                    .spindown_sound(WeaponId::Dynamite)
+                    .filter(|s| !s.is_empty())
+            {
+                push_unique_entity(&mut self.frame_looping, ent.number);
+                out.audio.push(CGameAudioEvent::Looping {
+                    entity_num: ent.number,
+                    sound_path: sound_path.to_owned(),
+                    origin: ent.origin,
+                    volume: 1.0,
+                    range: SOUND_RANGE_DEFAULT,
                 });
             }
             // `CG_Speaker`: an auto-triggering `ET_SPEAKER` (`clientNum` = random wait) plays
@@ -2149,6 +2259,27 @@ impl CGameRuntime {
             }
         }
         self.events.end_entity_frame();
+        // `CG_AddSoundWeapon` for the local or followed player (`cg.predictedPlayerEntity` is
+        // omitted from the snapshot's entity list, #386).
+        if predicted_entity_visible(predicted_ps, self.state.game_profile)
+            && !interpolated
+                .iter()
+                .any(|e| e.number == predicted_ps.client_num && e.e_type == ET_PLAYER)
+            && let Some(sound_path) = held_weapon_loop_sound(
+                &self.weapon_assets,
+                predicted_ps.weapon,
+                predicted_ps.e_flags,
+            )
+        {
+            push_unique_entity(&mut self.frame_looping, predicted_ps.client_num);
+            out.audio.push(CGameAudioEvent::Looping {
+                entity_num: predicted_ps.client_num,
+                sound_path: sound_path.to_owned(),
+                origin: predicted_ps.origin,
+                volume: 1.0,
+                range: SOUND_RANGE_DEFAULT,
+            });
+        }
         if !self.active_looping_entities.is_empty() {
             for &stale_entity_num in &self.active_looping_entities {
                 if !self.frame_looping.contains(&stale_entity_num) {
@@ -2186,10 +2317,16 @@ impl CGameRuntime {
         // are not smoothed while the playerstate is interpolated).
         let interpolating = following || self.prediction.config.no_predict;
         let legacy_items = self.state.game_profile.is_legacy();
-        for (event, parm) in self.events.drain_player_events() {
+        for rec in self.events.drain_player_event_records() {
+            let (event, parm) = (rec.event, rec.parm);
             if let Some(view_event) = event.view_height_event() {
                 self.view
                     .on_view_height_event(view_event, time, interpolating);
+            }
+            // `cg_event.c:2433`: nonzero `eventParm` on `EV_FIRE_WEAPON(B)` only stops artillery
+            // sfx and must not trigger local recoil or update `last_fired_weapon` (#387).
+            if matches!(event, EntityEvent::FireWeapon | EntityEvent::FireWeaponB) && parm != 0 {
+                continue;
             }
             // `CG_FireWeapon` / `EV_FILL_CLIP` (`PM_BeginWeaponReload`) for the playerstate
             // client: the first-person weapon kicks, and starts its reload cycle.
@@ -2198,17 +2335,30 @@ impl CGameRuntime {
                 | EntityEvent::FireWeaponB
                 | EntityEvent::FireWeaponLastShot
                 | EntityEvent::Mg42Fire
-                | EntityEvent::MountedMg42Fire => self.viewmodel.on_fire(),
+                | EntityEvent::MountedMg42Fire
+                | EntityEvent::FireWeaponAaGun => self.viewmodel.on_fire(),
                 EntityEvent::FillClip => self.viewmodel.on_reload(),
                 _ => {}
             }
             if !following {
-                self.weapon_selection.on_player_event(
-                    &ctx,
+                let mounted = EntityFlags::from_bits_truncate(rec.e_flags as u32).intersects(
+                    EntityFlags::MG42_ACTIVE
+                        | EntityFlags::AAGUN_ACTIVE
+                        | EntityFlags::MOUNTEDTANK,
+                ) || matches!(
                     event,
-                    predicted_ps.weapon,
-                    &mut out.console_commands,
+                    EntityEvent::Mg42Fire
+                        | EntityEvent::MountedMg42Fire
+                        | EntityEvent::FireWeaponAaGun
                 );
+                if !mounted {
+                    self.weapon_selection.on_player_event(
+                        &ctx,
+                        event,
+                        rec.weapon,
+                        &mut out.console_commands,
+                    );
+                }
                 handle_pickup_autoswitch(
                     self.auto_switch,
                     self.prev_weapons,
@@ -4097,5 +4247,280 @@ mod tests {
             Some(panzer_item),
         );
         assert_eq!(bank_sel.weapon_select, WeaponId::Mp40.as_i32());
+    }
+
+    #[test]
+    fn weap_ready_firing_and_missile_loops_emit_and_transition() {
+        // #386: held weapon `readySound` / `firingSound` (1P, followed, 3P), projectile
+        // `missileSound` (flight & removal, rifle-grenade flytime gate), and coexisting entity
+        // `loopSound` + `.weap` script loops.
+        let mut rt = CGameRuntime::default();
+        let mut gs = Gamestate {
+            client_num: 1,
+            ..Gamestate::default()
+        };
+        gs.configstrings
+            .insert(CS_SOUNDS + 4, "sound/world/hum.wav".to_owned());
+        rt.on_gamestate(&gs).expect("gamestate applied");
+        rt.weapon_assets
+            .load_weap_text(
+                WeaponId::Flamethrower,
+                r#"weaponDef { client {
+                    readySound  "sound/weapons/flamethrower/flame_ready.wav"
+                    firingSound "sound/weapons/flamethrower/flame_fire.wav"
+                } }"#,
+            )
+            .expect("flamethrower script");
+        rt.weapon_assets
+            .load_weap_text(
+                WeaponId::Panzerfaust,
+                r#"weaponDef { client {
+                    missileSound "sound/weapons/rocket/rocket_fly.wav"
+                } }"#,
+            )
+            .expect("panzerfaust script");
+        rt.weapon_assets
+            .load_weap_text(
+                WeaponId::Gpg40,
+                r#"weaponDef { client {
+                    missileSound "sound/weapons/grenade/riflenade_fly.wav"
+                } }"#,
+            )
+            .expect("gpg40 script");
+
+        let clipmap = ClipMap::empty();
+        let rocket = EntityState {
+            number: 50,
+            e_type: ET_MISSILE,
+            weapon: WeaponId::Panzerfaust.as_i32(),
+            origin: Vec3::new(300.0, 0.0, 50.0),
+            pos: Trajectory {
+                tr_type: TrajectoryType::Linear,
+                tr_base: Vec3::new(300.0, 0.0, 50.0),
+                tr_time: 1000,
+                ..Trajectory::default()
+            },
+            ..EntityState::default()
+        };
+        let early_rn = EntityState {
+            number: 51,
+            e_type: ET_MISSILE,
+            weapon: WeaponId::Gpg40.as_i32(),
+            origin: Vec3::new(400.0, 0.0, 50.0),
+            pos: Trajectory {
+                tr_type: TrajectoryType::Gravity,
+                tr_base: Vec3::new(400.0, 0.0, 50.0),
+                tr_time: 900, // flytime 100 ms <= 300 ms -> silent
+                ..Trajectory::default()
+            },
+            ..EntityState::default()
+        };
+        let mut other_player = EntityState {
+            number: 3,
+            e_type: ET_PLAYER,
+            weapon: WeaponId::Flamethrower.as_i32(),
+            // `CS_SOUNDS + 4 + GAMESOUND_MAX (14)`; coexists with `.weap` `readySound`.
+            loop_sound: 18,
+            origin: Vec3::new(100.0, 20.0, 0.0),
+            pos: Trajectory {
+                tr_type: TrajectoryType::Stationary,
+                tr_base: Vec3::new(100.0, 20.0, 0.0),
+                ..Trajectory::default()
+            },
+            ..EntityState::default()
+        };
+
+        // Frame 1: local 1P idle (`readySound`), 3P player with coexisting `loopSound` +
+        // `readySound`, airborne rocket (`missileSound`), early rifle grenade (silent).
+        let snap1 = Snapshot {
+            server_time: 1000,
+            message_num: 1,
+            valid: true,
+            player_state: PlayerState {
+                client_num: 1,
+                command_time: 1000,
+                weapon: WeaponId::Flamethrower.as_i32(),
+                origin: Vec3::new(10.0, 0.0, 0.0),
+                ..PlayerState::default()
+            },
+            entities: vec![rocket.clone(), early_rn.clone(), other_player.clone()],
+            ..Snapshot::default()
+        };
+        rt.on_snapshot(snap1).expect("snap1");
+        let out1 = rt
+            .tick_frame(
+                &clipmap,
+                CGameFrameInput {
+                    cg_time_ms: 1000,
+                    ..CGameFrameInput::default()
+                },
+            )
+            .expect("frame 1");
+        let loops = |out: &CGameOutput, ent: i32| -> Vec<&str> {
+            out.audio
+                .iter()
+                .filter_map(|a| match a {
+                    CGameAudioEvent::Looping {
+                        entity_num,
+                        sound_path,
+                        ..
+                    } if *entity_num == ent => Some(sound_path.as_str()),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(loops(&out1, 1), ["sound/weapons/flamethrower/flame_ready.wav"]);
+        assert_eq!(
+            loops(&out1, 3),
+            [
+                "sound/world/hum.wav",
+                "sound/weapons/flamethrower/flame_ready.wav",
+            ]
+        );
+        assert_eq!(loops(&out1, 50), ["sound/weapons/rocket/rocket_fly.wav"]);
+        assert!(loops(&out1, 51).is_empty(), "rifle grenade waits 300 ms");
+
+        // Frame 2: followed view (`PMF_FOLLOW`, client 2) transitions to `EF_FIRING`
+        // (`firingSound`), rifle grenade passes 300 ms flytime, rocket removed -> `StopEntity(50)`.
+        other_player.e_flags = EntityFlags::FIRING.bits() as i32;
+        let snap2 = Snapshot {
+            server_time: 1400,
+            message_num: 2,
+            valid: true,
+            player_state: PlayerState {
+                client_num: 2,
+                command_time: 1400,
+                pm_flags: PmFlags::FOLLOW.bits() as i32,
+                weapon: WeaponId::Flamethrower.as_i32(),
+                e_flags: EntityFlags::FIRING.bits() as i32,
+                origin: Vec3::new(20.0, 0.0, 0.0),
+                ..PlayerState::default()
+            },
+            entities: vec![early_rn, other_player],
+            ..Snapshot::default()
+        };
+        rt.on_snapshot(snap2).expect("snap2");
+        let out2 = rt
+            .tick_frame(
+                &clipmap,
+                CGameFrameInput {
+                    cg_time_ms: 1400,
+                    ..CGameFrameInput::default()
+                },
+            )
+            .expect("frame 2");
+        assert_eq!(loops(&out2, 2), ["sound/weapons/flamethrower/flame_fire.wav"]);
+        assert_eq!(
+            loops(&out2, 3),
+            [
+                "sound/world/hum.wav",
+                "sound/weapons/flamethrower/flame_fire.wav",
+            ]
+        );
+        assert_eq!(
+            loops(&out2, 51),
+            ["sound/weapons/grenade/riflenade_fly.wav"]
+        );
+        assert!(
+            out2.audio
+                .contains(&CGameAudioEvent::StopEntity { entity_num: 50 }),
+            "removed projectile must emit StopEntity"
+        );
+    }
+
+    #[test]
+    fn artillery_parm_skips_recoil_and_batched_switch_preserves_weapon() {
+        // #387: nonzero `eventParm` on `EV_FIRE_WEAPON` (Field Ops artillery call) must not
+        // kick the viewmodel or update `last_fired_weapon`; a batched `[FireWeapon, ChangeWeapon]`
+        // must record the pre-switch weapon in `last_fired_weapon` and `out.shots`.
+        let mut rt = CGameRuntime::default();
+        let gs = Gamestate {
+            client_num: 1,
+            ..Gamestate::default()
+        };
+        rt.on_gamestate(&gs).expect("gamestate applied");
+        let clipmap = ClipMap::empty();
+
+        // Prime snapshot on MP40.
+        let mut ps = PlayerState {
+            client_num: 1,
+            command_time: 1000,
+            weapon: WeaponId::Mp40.as_i32(),
+            event_sequence: 1,
+            ..PlayerState::default()
+        };
+        rt.on_snapshot(Snapshot {
+            server_time: 1000,
+            message_num: 1,
+            valid: true,
+            player_state: ps.clone(),
+            ..Snapshot::default()
+        })
+        .expect("prime");
+        let _ = rt
+            .tick_frame(
+                &clipmap,
+                CGameFrameInput {
+                    cg_time_ms: 1000,
+                    ..CGameFrameInput::default()
+                },
+            )
+            .expect("prime tick");
+
+        // Artillery request (`eventParm = 1`): zero recoil, no `last_fired_weapon`, no shots.
+        ps.command_time = 1050;
+        ps.events[1 & 3] = EntityEvent::FireWeapon.as_raw();
+        ps.event_parms[1 & 3] = 1;
+        ps.event_sequence = 2;
+        rt.on_snapshot(Snapshot {
+            server_time: 1050,
+            message_num: 2,
+            valid: true,
+            player_state: ps.clone(),
+            ..Snapshot::default()
+        })
+        .expect("arty snap");
+        let arty_out = rt
+            .tick_frame(
+                &clipmap,
+                CGameFrameInput {
+                    cg_time_ms: 1050,
+                    ..CGameFrameInput::default()
+                },
+            )
+            .expect("arty tick");
+        assert!(arty_out.shots.is_empty());
+        assert_eq!(rt.weapon_selection.last_fired_weapon, 0);
+        assert_eq!(rt.viewmodel.recoil_angles.x, 0.0);
+
+        // Batched `[FireWeapon, ChangeWeapon]` while `ps.weapon` has moved to Luger.
+        ps.command_time = 1100;
+        ps.weapon = WeaponId::Luger.as_i32();
+        ps.events[2 & 3] = EntityEvent::FireWeapon.as_raw();
+        ps.event_parms[2 & 3] = 0;
+        ps.events[3 & 3] = EntityEvent::ChangeWeapon.as_raw();
+        ps.event_parms[3 & 3] = 0;
+        ps.event_sequence = 4;
+        rt.on_snapshot(Snapshot {
+            server_time: 1100,
+            message_num: 3,
+            valid: true,
+            player_state: ps,
+            ..Snapshot::default()
+        })
+        .expect("batched snap");
+        let batched_out = rt
+            .tick_frame(
+                &clipmap,
+                CGameFrameInput {
+                    cg_time_ms: 1100,
+                    ..CGameFrameInput::default()
+                },
+            )
+            .expect("batched tick");
+        assert_eq!(batched_out.shots.len(), 1);
+        assert_eq!(batched_out.shots[0].weapon, WeaponId::Mp40);
+        assert_eq!(rt.weapon_selection.last_fired_weapon, WeaponId::Mp40.as_i32());
+        assert!(rt.viewmodel.recoil_angles.x < 0.0);
     }
 }

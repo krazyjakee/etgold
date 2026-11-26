@@ -41,7 +41,7 @@ use super::presets::RenderSettings;
 use super::weapons::{
     EF_AAGUN_ACTIVE, EF_MG42_ACTIVE, EF_MOUNTEDTANK, EF_ZOOMING, EjectBrassFunc, FirstPersonBrass,
     MUZZLE_FLASH_TIME_MS, MuzzleAnchors, WeaponAssetCache, WeaponAssets, entity_fired_this_frame,
-    et_anchor_to_bevy,
+    et_anchor_to_bevy, weapon_draws_muzzle_flash_model,
 };
 use super::{TextureCache, et_to_bevy_pos};
 use crate::bridge::ClientGameSession;
@@ -255,6 +255,19 @@ pub fn mounted_tank_viewmodel_visible(i: &ViewModelHideInput) -> bool {
         && i.e_flags & (EF_DEAD | EF_ZOOMING) == 0
         && i.e_flags & EF_MOUNTEDTANK != 0
         && i.draw_gun != 0
+}
+
+/// First-person brass ejection configuration for a mounted tank MG (#399): defaults to
+/// [`EjectBrassFunc::MachineGun`] when the weapon file does not specify one.
+#[must_use]
+pub fn mounted_tank_mg_brass(file: &etgold_models::WeaponFile) -> (EjectBrassFunc, glam::Vec3) {
+    let func = EjectBrassFunc::parse(file.eject_brass_func.as_deref())
+        .unwrap_or(EjectBrassFunc::MachineGun);
+    let offset = file
+        .first_person
+        .eject_brass_offset
+        .map_or(glam::Vec3::ZERO, glam::Vec3::from);
+    (func, offset)
 }
 
 /// Whether the tank mounted by the local gunner carries an Allied Browning 30cal rather than an
@@ -881,6 +894,7 @@ impl ViewModelRig {
             .flash_model
             .as_deref()
             .and_then(|p| cache.model(vfs, p))
+            .or_else(|| cache.model(vfs, "models/weapons2/machinegun/mg42_flash.md3"))
             .or_else(|| cache.model(vfs, "models/multiplayer/mg42/v_mg42_flash.md3"))
             .or_else(|| cache.model(vfs, "models/weapons2/mp40/f_mp40.md3"));
         if let Some(flash_model) = flash_model {
@@ -897,6 +911,7 @@ impl ViewModelRig {
                 tag_model_deform_entity(commands, child, &mesh, ctx.material_animations);
             }
         }
+        let brass = Some(mounted_tank_mg_brass(&assets.file));
         Some(ViewModelContent {
             entity: content,
             assets,
@@ -907,7 +922,7 @@ impl ViewModelRig {
             flash_node,
             akimbo: None,
             hands_tag_brass: [None, None],
-            brass: None,
+            brass,
             rifle_grenade: None,
             parts: Vec::new(),
             lit_materials,
@@ -1034,7 +1049,9 @@ impl ViewModelRig {
                 ChildOf(gun_node),
             ))
             .id();
-        if let Some(flash_model) = fp.flash_model.as_deref().and_then(|p| cache.model(vfs, p)) {
+        if weapon_draws_muzzle_flash_model(weapon)
+            && let Some(flash_model) = fp.flash_model.as_deref().and_then(|p| cache.model(vfs, p))
+        {
             // Muzzle flashes route through Q3EnhancedMaterial (additive blend / animMap / tcMod)
             // and are intentionally excluded from `lit_materials` so they stay fullbright.
             let parts = md3_parts_q3(&flash_model, 0, None, ctx);
@@ -1529,8 +1546,19 @@ pub fn sync_viewmodel_system(
         }
     }
 
-    // Muzzle flash on the gun's `tag_flash` for `MUZZLE_FLASH_TIME` after firing.
-    let fired_event = if anchors.frame_shooters_recorded {
+    // Muzzle flash on the gun's `tag_flash` for `MUZZLE_FLASH_TIME` after firing (#387 direct
+    // shot handoff, #401 flamethrower flash MD3 exemption).
+    let direct_shot = frame
+        .output
+        .shots
+        .iter()
+        .rev()
+        .find(|s| s.shooter_entity_num == ps.client_num && s.e_flags & EF_ZOOMING == 0);
+    let fired_event = if direct_shot.is_some() {
+        true
+    } else if !frame.output.shots.is_empty() {
+        false
+    } else if anchors.frame_shooters_recorded {
         anchors.frame_shooters.contains(&ps.client_num)
     } else {
         entity_fired_this_frame(&frame.output, ps.client_num)
@@ -1543,10 +1571,15 @@ pub fn sync_viewmodel_system(
         *fired_ms = Some(now_ms);
     }
     let flash_tag = content.flash_tag;
-    let flash_on =
-        fired_ms.is_some_and(|t| t == now_ms || now_ms.wrapping_sub(t) < MUZZLE_FLASH_TIME_MS);
+    let flash_on = (mounted_tank || weapon_draws_muzzle_flash_model(weapon))
+        && fired_ms
+            .is_some_and(|t| t == now_ms || now_ms.wrapping_sub(t) < MUZZLE_FLASH_TIME_MS);
     // `cent->akimboFire`: `EV_FIRE_WEAPONB` fired the hands' `tag_flash` / `tag_brass`.
-    let fire_hand = usize::from(anchors.akimbo_fire(ps.client_num));
+    let fire_hand = match direct_shot {
+        Some(shot) if shot.hand == etgold_cgame::ShotHand::AkimboLeft => 1,
+        Some(shot) if shot.hand == etgold_cgame::ShotHand::Main && !shot.last_shot => 0,
+        _ => usize::from(anchors.akimbo_fire(ps.client_num)),
+    };
     // `angles[ROLL] = crandom() * 10`.
     let roll = ((now_ms.wrapping_mul(7919)).rem_euclid(2001) as f32) / 100.0 - 10.0;
     let flash_pose = |tag: &TagPose| {
@@ -1644,10 +1677,20 @@ pub fn sync_viewmodel_system(
             let origin = tag.map_or(hand.origin, |t| hand.compose(&t).origin);
             first_person_brass_point(origin, view_axis, offset)
         });
+        let brass_weapon = if mounted_tank {
+            if rig_weapon == MOUNTED_TANK_BROWNING_KEY {
+                WP_MOBILE_BROWNING
+            } else {
+                WP_MOBILE_MG42
+            }
+        } else {
+            weapon
+        };
         anchors.first_person_brass = Some(FirstPersonBrass {
             client: ps.client_num,
             func,
-            weapon,
+            weapon: brass_weapon,
+            e_flags: ps.e_flags,
             points,
             axis: view_axis,
             velocity: ps.velocity,
@@ -2211,5 +2254,25 @@ mod tests {
         let mut intermission_follow = spec_follow;
         intermission_follow.pm_type = PM_INTERMISSION;
         assert!(viewmodel_hidden(&intermission_follow));
+    }
+
+    #[test]
+    fn mounted_tank_mg_populates_brass_and_flamethrower_exempts_flash_model() {
+        // #399: mounted tank MG populates `EjectBrassFunc::MachineGun` brass anchor.
+        let empty = etgold_models::WeaponFile::default();
+        assert_eq!(
+            mounted_tank_mg_brass(&empty),
+            (EjectBrassFunc::MachineGun, glam::Vec3::ZERO)
+        );
+        let mut custom = etgold_models::WeaponFile::default();
+        custom.first_person.eject_brass_offset = Some([2.0, -3.0, 1.0]);
+        assert_eq!(
+            mounted_tank_mg_brass(&custom),
+            (EjectBrassFunc::MachineGun, glam::Vec3::new(2.0, -3.0, 1.0))
+        );
+
+        // #401: `WP_FLAMETHROWER` (6) is exempt from drawing a muzzle flash MD3 model.
+        assert!(!weapon_draws_muzzle_flash_model(6));
+        assert!(weapon_draws_muzzle_flash_model(3));
     }
 }
