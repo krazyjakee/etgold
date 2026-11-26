@@ -210,6 +210,7 @@ impl HttpDownloader {
     /// `base_url` (typically [`ETLEGACY_OFFICIAL_BASE_URL`]), streaming
     /// `etlegacy-mod-v<version>.zip` with SHA-256 verification, extracting the matching `.pk3`,
     /// and verifying it against `expected_checksum` before committing to `home_path/local_rel`.
+    #[allow(clippy::too_many_arguments)]
     pub fn download_official_etlegacy_pk3<F>(
         &self,
         base_url: &str,
