@@ -67,7 +67,7 @@ const BROWSER_ICON_PATHS: &[&str] = &[
 ];
 
 /// Fallback MOTD line displayed before a master MOTD reply arrives.
-const DEFAULT_MOTD: &str = "Welcome to ETGold — Protocol 84 / ET:Legacy";
+const DEFAULT_MOTD: &str = "Coming soon";
 
 /// Duration after which returning to [`UiScreen::ServerBrowser`] triggers an automatic
 /// master-server refresh.
@@ -1810,6 +1810,14 @@ fn write_list(path: &Path, entries: &[(SocketAddr, String)]) {
     }
 }
 
+/// Resolves the persistence file path for browser lists (`favcache.dat` / `recent.txt`),
+/// falling back to the home game directory when no `cl_profile` is active yet so recently
+/// joined servers always persist across sessions (#318).
+fn browser_list_file(cvars: &etgold_cvar::CvarRegistry, file: &str) -> Option<PathBuf> {
+    profile::active_profile_file(cvars, file)
+        .or_else(|| profile::home_game_dir(cvars).map(|dir| dir.join(file)))
+}
+
 /// `Update`: loads the active profile's favourites / recents once the configs have run, and
 /// writes them back whenever they change.
 pub fn persist_browser_lists_system(
@@ -1822,8 +1830,8 @@ pub fn persist_browser_lists_system(
         return;
     }
     let (Some(favourites_path), Some(recent_path)) = (
-        profile::active_profile_file(&cvars.0, profile::FAVOURITES_FILE),
-        profile::active_profile_file(&cvars.0, RECENT_FILE),
+        browser_list_file(&cvars.0, profile::FAVOURITES_FILE),
+        browser_list_file(&cvars.0, RECENT_FILE),
     ) else {
         return;
     };
@@ -1834,14 +1842,26 @@ pub fn persist_browser_lists_system(
         .is_none_or(|p| p.favourites_path != favourites_path || p.recent_path != recent_path);
     if stale {
         let favourites = read_list(&favourites_path);
-        let recent = read_list(&recent_path);
-        browser.favorites = favourites.iter().map(|(a, _)| *a).collect();
+        let disk_recent = read_list(&recent_path);
+        let pre_load_recent = std::mem::take(&mut extras.recent);
+        for (addr, _) in &favourites {
+            browser.favorites.insert(*addr);
+        }
         extras.favourite_names = favourites
             .iter()
             .filter(|(_, n)| !n.is_empty())
             .cloned()
             .collect();
-        extras.recent = recent;
+        // Preserve any server already recorded in memory before the disk list loaded (e.g.
+        // `+connect` or joining before config load settled) by merging newest-first (#318).
+        let mut merged_recent = disk_recent.clone();
+        for (addr, name) in pre_load_recent.into_iter().rev() {
+            push_recent(&mut merged_recent, addr, &name);
+        }
+        extras.recent = merged_recent;
+        if extras.recent != disk_recent {
+            write_list(&recent_path, &extras.recent);
+        }
         let favourites = extras.favourites_snapshot(&browser);
         let recent = extras.recent.clone();
         extras.persisted = Some(PersistedLists {
@@ -1888,24 +1908,24 @@ pub fn persist_browser_lists_system(
     }
 }
 
-/// `Update`: records the server the client finished joining in the recent list.
+/// `Update`: records the server the client joined in the recent list (as soon as primed/active,
+/// and refreshes the hostname once `CS_SERVERINFO` arrives, #318).
 pub fn track_recent_server_system(
     session: Option<Res<ClientGameSession>>,
     browser: Res<ServerBrowserState>,
     mut extras: ResMut<BrowserExtras>,
-    mut last: Local<Option<SocketAddr>>,
+    mut last: Local<Option<(SocketAddr, String)>>,
 ) {
     let active = session.as_deref().and_then(|s| {
         s.net
             .as_ref()
-            .filter(|n| n.state() == ConnectionState::Active)
+            .filter(|n| matches!(n.state(), ConnectionState::Primed | ConnectionState::Active))
             .and_then(NetClient::server_addr)
             .map(|addr| (addr, s.cgame.state.match_info.hostname.clone()))
     });
     match active {
-        Some((addr, hostname)) if *last != Some(addr) => {
-            *last = Some(addr);
-            let name = if hostname.is_empty() {
+        Some((addr, hostname)) => {
+            let resolved_name = if hostname.is_empty() {
                 browser
                     .servers
                     .iter()
@@ -1915,9 +1935,17 @@ pub fn track_recent_server_system(
             } else {
                 hostname
             };
-            push_recent(&mut extras.recent, addr, &name);
+            let need_record = match last.as_ref() {
+                None => true,
+                Some((prev_addr, prev_name)) => {
+                    *prev_addr != addr || (prev_name.is_empty() && !resolved_name.is_empty())
+                }
+            };
+            if need_record {
+                *last = Some((addr, resolved_name.clone()));
+                push_recent(&mut extras.recent, addr, &resolved_name);
+            }
         }
-        Some(_) => {}
         None => *last = None,
     }
 }
