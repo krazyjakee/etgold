@@ -9,7 +9,13 @@ use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use etgold_cgame::weapons::WeaponId;
 use etgold_cgame::{CGameAudioEvent, CGameModule, CGameOutput, VfxKind};
-use etgold_models::{Md3Model, SkinMapping, WeaponAnimation, WeaponFile, load_weapon_config};
+use etgold_models::{
+    Md3Model, SkinMapping, TagPose, WeaponAnimation, WeaponFile, angles_to_axis, load_weapon_config,
+};
+use etgold_physics::weapon::{
+    WEAPON_TYPE_MG, WEAPON_TYPE_RIFLE, WEAPON_TYPE_RIFLENADE, WEAPON_TYPE_SCOPABLE,
+    WEAPON_TYPE_SCOPED, WEAPON_TYPE_SET, weapon_entry,
+};
 use etgold_vfs::Vfs;
 use tracing::debug;
 
@@ -71,8 +77,75 @@ pub const fn missile_model_fallback(weapon: i32) -> Option<&'static str> {
         27 => "models/multiplayer/satchel/satchel_world.md3",
         29 => "models/multiplayer/smokebomb/smokebomb.md3",
         34 | 43 | 51 | 52 => "models/multiplayer/mortar/mortar_shell.md3",
+        // In stock W:ET & ET:Legacy (`weapons/gpg40.weap`), `v_kar98_scope.md3` is literally the
+        // Kar98 rifle-grenade projectile model (surface `grenade_scope`, texture `grenade.tga`);
+        // the actual Kar98 scope model is `v_kar98_scope2.mdc`.
         37 => "models/multiplayer/kar98/v_kar98_scope.md3",
         38 => "models/multiplayer/m1_garand/m1_garand_prj.md3",
+        _ => return None,
+    })
+}
+
+/// Stock fallback `(first_person_flash, third_person_flash, flash_dlight_color)` for non-silenced
+/// firearms when the `.weap` file is unavailable. Silenced and flashless weapons return `None`.
+#[must_use]
+const fn stock_flash_fallback(weapon: i32) -> Option<(&'static str, &'static str, [f32; 3])> {
+    Some(match weapon {
+        2 => (
+            "models/weapons2/luger/v_luger_flash.mdc",
+            "models/weapons2/luger/luger_flash.mdc",
+            [1.0, 0.6, 0.23],
+        ),
+        3 => (
+            "models/weapons2/mp40/v_mp40_flash.mdc",
+            "models/weapons2/mp40/mp40_flash.mdc",
+            [1.0, 0.6, 0.23],
+        ),
+        5 | 53 => (
+            "models/weapons2/panzerfaust/v_pf_flash.mdc",
+            "models/weapons2/panzerfaust/pf_flash.mdc",
+            [0.75, 0.3, 0.0],
+        ),
+        7 => (
+            "models/weapons2/colt/v_colt_flash.mdc",
+            "models/weapons2/colt/colt_flash.mdc",
+            [1.0, 0.6, 0.23],
+        ),
+        8 => (
+            "models/weapons2/thompson/v_thompson_flash.mdc",
+            "models/weapons2/thompson/thompson_flash.mdc",
+            [1.0, 0.6, 0.23],
+        ),
+        23 | 31 | 41 => (
+            "models/multiplayer/kar98/v_kar98_flash.mdc",
+            "models/multiplayer/kar98/kar98_3rd_flash.mdc",
+            [1.0, 0.6, 0.23],
+        ),
+        24 | 25 | 40 => (
+            "models/multiplayer/m1_garand/v_m1_garand_flash.mdc",
+            "models/multiplayer/m1_garand/m1_garand_3rd_flash.mdc",
+            [1.0, 0.6, 0.23],
+        ),
+        30 | 47 | 49 | 50 => (
+            "models/multiplayer/mg42/v_mg42_flash.mdc",
+            "models/multiplayer/mg42/mg42_3rd_flash.mdc",
+            [1.0, 0.6, 0.23],
+        ),
+        32 | 42 => (
+            "models/weapons2/fg42/v_fg42_flash.mdc",
+            "models/weapons2/fg42/fg42_flash.mdc",
+            [1.0, 0.6, 0.23],
+        ),
+        35 => (
+            "models/weapons2/akimbo_colt/v_akimbo_colt_flash.mdc",
+            "models/weapons2/colt/colt_flash.mdc",
+            [1.0, 0.6, 0.23],
+        ),
+        36 => (
+            "models/weapons2/akimbo_luger/v_akimbo_luger_flash.mdc",
+            "models/weapons2/luger/luger_flash.mdc",
+            [1.0, 0.6, 0.23],
+        ),
         _ => return None,
     })
 }
@@ -88,6 +161,22 @@ pub fn fallback_weapon_file(weapon: i32) -> WeaponFile {
         file.pickup_model = non_empty(def.worldmodel_path);
     }
     file.missile_model = missile_model_fallback(weapon).map(str::to_owned);
+    file.missile_trail_func = match weapon {
+        5 | 53 => Some("RocketTrail".to_owned()),
+        4 | 9 | 17 | 29 | 34 | 37 | 38 | 43 | 51 | 52 => Some("GrenadeTrail".to_owned()),
+        13 | 22 | 26 => Some("PyroSmokeTrail".to_owned()),
+        15 => Some("DynamiteTrail".to_owned()),
+        _ => None,
+    };
+    if matches!(weapon, 5 | 53) {
+        file.missile_dlight = Some(200.0);
+        file.missile_dlight_color = Some([0.75, 0.3, 0.0]);
+    }
+    if let Some((fp_flash, tp_flash, dlight_color)) = stock_flash_fallback(weapon) {
+        file.first_person.flash_model = Some(fp_flash.to_owned());
+        file.third_person.flash_model = Some(tp_flash.to_owned());
+        file.flash_dlight_color = Some(dlight_color);
+    }
     file
 }
 
@@ -131,7 +220,7 @@ pub struct WeaponAssetCache {
     weapons: HashMap<i32, Arc<WeaponAssets>>,
     models: HashMap<String, Option<Arc<Md3Model>>>,
     skins: HashMap<String, Option<Arc<SkinMapping>>>,
-    parts: HashMap<(String, String), Option<ModelParts>>,
+    parts: HashMap<(String, String, usize), Option<ModelParts>>,
 }
 
 impl WeaponAssetCache {
@@ -296,9 +385,21 @@ impl WeaponAssetCache {
         skin: Option<&str>,
         ctx: &mut Q3ModelAssetCtx<'_>,
     ) -> Option<ModelParts> {
+        self.static_parts_frame(path, 0, skin, ctx)
+    }
+
+    /// Meshes + materials of `path` at `frame` with an optional `.skin`, built once.
+    pub fn static_parts_frame(
+        &mut self,
+        path: &str,
+        frame: usize,
+        skin: Option<&str>,
+        ctx: &mut Q3ModelAssetCtx<'_>,
+    ) -> Option<ModelParts> {
         let key = (
             path.to_ascii_lowercase(),
             skin.unwrap_or_default().to_ascii_lowercase(),
+            frame,
         );
         if let Some(cached) = self.parts.get(&key) {
             return cached.clone();
@@ -307,7 +408,8 @@ impl WeaponAssetCache {
         let model = self.model(vfs, path);
         let skin = skin.and_then(|s| self.skin(vfs, s));
         let parts = model.and_then(|m| {
-            let parts = md3_parts_q3(&m, 0, skin.as_deref(), ctx);
+            let clamped = frame.min(m.frames.len().saturating_sub(1));
+            let parts = md3_parts_q3(&m, clamped, skin.as_deref(), ctx);
             (!parts.is_empty()).then(|| Arc::new(parts))
         });
         self.parts.insert(key, parts.clone());
@@ -618,6 +720,9 @@ pub struct HeldWeapon {
     holders: Vec<Entity>,
     /// Flash nodes and whether each rides the left-hand (`tag_weapon2`) akimbo pistol.
     flashes: Vec<(Entity, bool)>,
+    /// Socketed rifle-grenade projectile nodes (`WP_GPG40` / `WP_M7` on `tag_prj`), hidden once
+    /// fired (`cent->firedTime != 0`).
+    socketed_grenades: Vec<Entity>,
     /// Both hands hold a gun (akimbo pistols): only the firing hand flashes.
     akimbo: bool,
     /// `.weap` brass ejection of the held weapon.
@@ -636,6 +741,211 @@ pub const fn held_weapon_hidden(weapon: i32, e_flags: i32) -> bool {
         return true;
     }
     e_flags & EF_PRONE_MOVING != 0 && !matches!(weapon, 30 | 47 | 49 | 50)
+}
+
+/// Post-throw hide window `(start_ms, end_ms)` after `cent->firedTime` (`CG_AddPlayerWeapon`,
+/// `cg_weapons.c:1606-1658`): hides throwables in third person while the hands are empty.
+#[must_use]
+pub const fn post_throw_hide_window_ms(weapon: i32) -> Option<(i32, i32)> {
+    Some(match weapon {
+        // `WP_GRENADE_LAUNCHER`, `WP_GRENADE_PINEAPPLE`, `WP_LANDMINE`.
+        4 | 9 | 26 => (80, 700),
+        // `WP_AMMO`, `WP_MEDKIT`, `WP_SATCHEL`.
+        12 | 19 | 27 => (60, 700),
+        // `WP_DYNAMITE`, `WP_SMOKE_BOMB`.
+        15 | 29 => (100, 1900),
+        // `WP_SMOKE_MARKER`.
+        22 => (200, 1900),
+        _ => return None,
+    })
+}
+
+/// Whether `weapon` is inside its third-person post-throw hide window (`cg.time > fired + start`
+/// and `cg.time < fired + end`).
+#[must_use]
+pub const fn post_throw_hidden(weapon: i32, fired_ms: Option<i32>, now_ms: i32) -> bool {
+    let (Some((start, end)), Some(fired)) = (post_throw_hide_window_ms(weapon), fired_ms) else {
+        return false;
+    };
+    let elapsed = now_ms.wrapping_sub(fired);
+    elapsed > start && elapsed < end
+}
+
+/// Local Bevy [`Transform`] for a third-person held weapon on `tag_weapon`
+/// (`CG_AddPlayerWeapon`, `cg_weapons.c:1788-1817`).
+///
+/// `WP_LANDMINE` is rotated (`yaw + 270`, `pitch - 20`), shifted `-4.0` along its rotated forward
+/// axis, and scaled to `0.8x`; all other weapons sit at identity.
+#[must_use]
+pub fn third_person_weapon_local_transform(weapon: i32) -> Transform {
+    if weapon == 26 {
+        let axis = angles_to_axis(glam::Vec3::new(-20.0, 270.0, 0.0));
+        let origin = -4.0 * axis.x_axis;
+        return tag_pose_to_bevy(&TagPose { origin, axis }).with_scale(Vec3::splat(0.8));
+    }
+    Transform::IDENTITY
+}
+
+/// Third-person `modModels` attachment specification (`CG_AddPlayerWeapon`,
+/// `cg_weapons.c:2334-2381`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThirdPersonMod {
+    /// Rifle-grenade launcher holder (`modModels[1]` on `tag_flash`) plus an optional socketed
+    /// grenade (`missileModel` on `tag_prj` for `WP_M7` / `WP_GPG40`, hidden once fired).
+    RifleGrenade {
+        /// Whether the weapon carries a socketed rifle grenade before firing (`WP_GPG40`/`WP_M7`).
+        socketed_grenade: bool,
+        /// `WP_GPG40` `0.6x` scale + origin fixup (`cg_weapons.c:2342-2355`).
+        gpg40_scale_fixup: bool,
+    },
+    /// Third-person rifle scope (`modModels[2]` on `tag_scope`).
+    RifleScope,
+    /// Third-person MG42 / Browning bipod (`modModels[0]` on `tag_bipod`; frame `0` when deployed,
+    /// frame `1` when stowed).
+    MgBipod { frame: usize },
+}
+
+/// Resolves the third-person `modModels` attachment for `weapon` (`cg_weapons.c:2334-2381`).
+#[must_use]
+pub fn third_person_mod(weapon: i32) -> Option<ThirdPersonMod> {
+    let kind = weapon_entry(weapon).kind;
+    if kind & WEAPON_TYPE_RIFLENADE != 0 {
+        Some(ThirdPersonMod::RifleGrenade {
+            socketed_grenade: matches!(weapon, 37 | 38),
+            gpg40_scale_fixup: weapon == 37,
+        })
+    } else if kind & WEAPON_TYPE_RIFLE != 0
+        && kind & (WEAPON_TYPE_SCOPABLE | WEAPON_TYPE_SCOPED) != 0
+    {
+        Some(ThirdPersonMod::RifleScope)
+    } else if kind & WEAPON_TYPE_MG != 0 {
+        Some(ThirdPersonMod::MgBipod {
+            frame: usize::from(kind & WEAPON_TYPE_SET == 0),
+        })
+    } else {
+        None
+    }
+}
+
+/// Launcher-local Bevy [`Transform`] for the socketed `WP_GPG40` rifle grenade on `tag_prj`
+/// (`cg_weapons.c:2342-2355`: `0.6x` scale and `0.12` forward / `0.15` right / `0.3` up shift).
+#[must_use]
+pub fn gpg40_socketed_grenade_transform(tag_prj: &TagPose) -> Transform {
+    // ET axis convention: +X forward, +Y left (`right = -Y`), +Z up.
+    let pose = TagPose {
+        origin: tag_prj.origin * 0.6 + glam::Vec3::new(0.12, -0.15, 0.3),
+        axis: tag_prj.axis,
+    };
+    tag_pose_to_bevy(&pose).with_scale(Vec3::splat(0.6))
+}
+
+/// Spawns frame-indexed lightgrid-lit meshes for a third-person weapon attachment under `parent`.
+fn spawn_attachment_meshes(
+    commands: &mut Commands,
+    ctx: &Q3ModelAssetCtx<'_>,
+    parent: Entity,
+    parts: &ModelParts,
+) {
+    for (mesh, material) in parts.iter() {
+        let lit = material.receives_lightgrid(ctx.materials, ctx.q3_materials);
+        let entity = material.spawn_lightgrid_child(
+            commands,
+            mesh.clone(),
+            Transform::IDENTITY,
+            parent,
+            false,
+            lit,
+        );
+        tag_model_deform_entity(commands, entity, mesh, ctx.material_animations);
+    }
+}
+
+/// Spawns third-person `modModels` attachments (`cg_weapons.c:2334-2381`) as children of
+/// `holder`, returning any socketed rifle-grenade node so it can hide after firing.
+#[allow(clippy::too_many_arguments)]
+fn spawn_third_person_weapon_mods(
+    commands: &mut Commands,
+    cache: &mut WeaponAssetCache,
+    ctx: &mut Q3ModelAssetCtx<'_>,
+    vfs: &Vfs,
+    holder: Entity,
+    gun_model_path: &str,
+    weapon: i32,
+    weap: &WeaponFile,
+) -> Option<Entity> {
+    let spec = third_person_mod(weapon)?;
+    let gun_model = cache.model(vfs, gun_model_path)?;
+    match spec {
+        ThirdPersonMod::RifleGrenade {
+            socketed_grenade,
+            gpg40_scale_fixup,
+        } => {
+            let launcher_path = weap.mod_models[1].as_deref()?;
+            let tag_flash = gun_model.interpolate_tag_pose("tag_flash", 0, 0, 0.0)?;
+            let launcher_parts = cache.static_parts(launcher_path, None, ctx)?;
+            let launcher = commands
+                .spawn((
+                    Name::new("WeaponModLauncher"),
+                    tag_pose_to_bevy(&tag_flash),
+                    Visibility::Inherited,
+                    ChildOf(holder),
+                ))
+                .id();
+            spawn_attachment_meshes(commands, ctx, launcher, &launcher_parts);
+            if !socketed_grenade {
+                return None;
+            }
+            let missile_path = weap.missile_model.as_deref()?;
+            let launcher_model = cache.model(vfs, launcher_path)?;
+            let tag_prj = launcher_model.interpolate_tag_pose("tag_prj", 0, 0, 0.0)?;
+            let grenade_parts = cache.static_parts(missile_path, None, ctx)?;
+            let grenade_tf = if gpg40_scale_fixup {
+                gpg40_socketed_grenade_transform(&tag_prj)
+            } else {
+                tag_pose_to_bevy(&tag_prj)
+            };
+            let grenade = commands
+                .spawn((
+                    Name::new("WeaponModRifleGrenade"),
+                    grenade_tf,
+                    Visibility::Inherited,
+                    ChildOf(launcher),
+                ))
+                .id();
+            spawn_attachment_meshes(commands, ctx, grenade, &grenade_parts);
+            Some(grenade)
+        }
+        ThirdPersonMod::RifleScope => {
+            let scope_path = weap.mod_models[2].as_deref()?;
+            let tag_scope = gun_model.interpolate_tag_pose("tag_scope", 0, 0, 0.0)?;
+            let scope_parts = cache.static_parts(scope_path, None, ctx)?;
+            let scope = commands
+                .spawn((
+                    Name::new("WeaponModScope"),
+                    tag_pose_to_bevy(&tag_scope),
+                    Visibility::Inherited,
+                    ChildOf(holder),
+                ))
+                .id();
+            spawn_attachment_meshes(commands, ctx, scope, &scope_parts);
+            None
+        }
+        ThirdPersonMod::MgBipod { frame } => {
+            let bipod_path = weap.mod_models[0].as_deref()?;
+            let tag_bipod = gun_model.interpolate_tag_pose("tag_bipod", 0, 0, 0.0)?;
+            let bipod_parts = cache.static_parts_frame(bipod_path, frame, None, ctx)?;
+            let bipod = commands
+                .spawn((
+                    Name::new("WeaponModBipod"),
+                    tag_pose_to_bevy(&tag_bipod),
+                    Visibility::Inherited,
+                    ChildOf(holder),
+                ))
+                .id();
+            spawn_attachment_meshes(commands, ctx, bipod, &bipod_parts);
+            None
+        }
+    }
 }
 
 /// Team `.skin` of a held weapon (`weaponModel[W_TP_MODEL].skin[team]`, else the default).
@@ -855,6 +1165,7 @@ pub fn update_held_weapons_system(
                 commands.entity(entity).despawn();
             }
             held.flashes.clear();
+            held.socketed_grenades.clear();
             held.fired_ms = None;
             held.weapon = state.weapon;
             held.team = state.team;
@@ -877,6 +1188,7 @@ pub fn update_held_weapons_system(
                 // `CG_AddPlayerWeapon`: team gun skins of the (disguise-flipped) uniform team.
                 let skin = third_person_skin(state.team, tp).map(str::to_owned);
                 let flash_scale = super::viewmodel::flash_scale(tp.flash_scale);
+                let local_tf = third_person_weapon_local_transform(state.weapon);
                 if let Some(model) = assets.third_person_model().map(str::to_owned) {
                     let (right, left) = held_weapon_sockets(state.weapon);
                     held.akimbo = right && left;
@@ -896,6 +1208,21 @@ pub fn update_held_weapons_system(
                             flash_scale,
                             Some((state.client_num, left_hand)),
                         ) {
+                            if local_tf != Transform::IDENTITY {
+                                commands.entity(holder).insert(local_tf);
+                            }
+                            if let Some(grenade) = spawn_third_person_weapon_mods(
+                                &mut commands,
+                                &mut cache,
+                                &mut ctx,
+                                &vfs.vfs,
+                                holder,
+                                &model,
+                                state.weapon,
+                                &assets.file,
+                            ) {
+                                held.socketed_grenades.push(grenade);
+                            }
                             held.holders.push(holder);
                             held.flashes.extend(flash.map(|f| (f, left_hand)));
                         }
@@ -920,7 +1247,8 @@ pub fn update_held_weapons_system(
         let fire_left = anchors
             .as_deref()
             .is_some_and(|a| a.akimbo_fire(state.client_num));
-        let hidden = held_weapon_hidden(state.weapon, state.e_flags);
+        let hidden = held_weapon_hidden(state.weapon, state.e_flags)
+            || post_throw_hidden(state.weapon, held.fired_ms, now_ms);
         for &holder in &held.holders {
             if let Ok(mut vis) = visibility.get_mut(holder) {
                 let want = if hidden {
@@ -929,6 +1257,16 @@ pub fn update_held_weapons_system(
                     Visibility::Inherited
                 };
                 vis.set_if_neq(want);
+            }
+        }
+        let grenade_on = !hidden && held.fired_ms.is_none();
+        for &grenade in &held.socketed_grenades {
+            if let Ok(mut vis) = visibility.get_mut(grenade) {
+                vis.set_if_neq(if grenade_on {
+                    Visibility::Inherited
+                } else {
+                    Visibility::Hidden
+                });
             }
         }
         let flash_on = !hidden
@@ -1130,7 +1468,7 @@ mod tests {
         cache.sync_gpu_state(100, 1, VisualPreset::Enhanced);
         cache
             .parts
-            .insert(("mp40.md3".to_owned(), String::new()), None);
+            .insert(("mp40.md3".to_owned(), String::new(), 0), None);
         assert_eq!(cache.parts.len(), 1);
 
         // Same GPU state keeps cached parts intact.
@@ -1147,14 +1485,90 @@ mod tests {
         // Texture epoch bump (`vid_restart`) and preset change both flush GPU parts.
         cache
             .parts
-            .insert(("mp40.md3".to_owned(), String::new()), None);
+            .insert(("mp40.md3".to_owned(), String::new(), 0), None);
         cache.sync_gpu_state(200, 2, VisualPreset::Enhanced);
         assert!(cache.parts.is_empty());
 
         cache
             .parts
-            .insert(("mp40.md3".to_owned(), String::new()), None);
+            .insert(("mp40.md3".to_owned(), String::new(), 0), None);
         cache.sync_gpu_state(200, 2, VisualPreset::Classic);
         assert!(cache.parts.is_empty());
+    }
+
+    #[test]
+    fn third_person_mod_attachments_and_fallbacks_match_reference() {
+        // `weapons/gpg40.weap` authentic projectile model path.
+        assert_eq!(
+            missile_model_fallback(37),
+            Some("models/multiplayer/kar98/v_kar98_scope.md3")
+        );
+        assert_eq!(
+            missile_model_fallback(38),
+            Some("models/multiplayer/m1_garand/m1_garand_prj.md3")
+        );
+
+        // Rifle-grenade launchers + socketed grenades.
+        assert_eq!(
+            third_person_mod(37),
+            Some(ThirdPersonMod::RifleGrenade {
+                socketed_grenade: true,
+                gpg40_scale_fixup: true,
+            })
+        );
+        assert_eq!(
+            third_person_mod(38),
+            Some(ThirdPersonMod::RifleGrenade {
+                socketed_grenade: true,
+                gpg40_scale_fixup: false,
+            })
+        );
+
+        // Scopable / scoped rifles (`WP_GARAND`, `WP_K43`, `WP_GARAND_SCOPE`, `WP_K43_SCOPE`).
+        for w in [25, 31, 40, 41] {
+            assert_eq!(third_person_mod(w), Some(ThirdPersonMod::RifleScope));
+        }
+
+        // MG42 / Browning bipod: frame 0 deployed (`WEAPON_TYPE_SET`), frame 1 stowed.
+        assert_eq!(third_person_mod(30), Some(ThirdPersonMod::MgBipod { frame: 1 }));
+        assert_eq!(third_person_mod(47), Some(ThirdPersonMod::MgBipod { frame: 0 }));
+        assert_eq!(third_person_mod(49), Some(ThirdPersonMod::MgBipod { frame: 1 }));
+        assert_eq!(third_person_mod(50), Some(ThirdPersonMod::MgBipod { frame: 0 }));
+
+        // Ordinary SMG carries no 3P mod attachment.
+        assert_eq!(third_person_mod(3), None);
+    }
+
+    #[test]
+    fn post_throw_hide_windows_and_landmine_transform_match_reference() {
+        assert!(!post_throw_hidden(4, None, 1000));
+        assert!(!post_throw_hidden(4, Some(1000), 1080));
+        assert!(post_throw_hidden(4, Some(1000), 1081));
+        assert!(post_throw_hidden(4, Some(1000), 1699));
+        assert!(!post_throw_hidden(4, Some(1000), 1700));
+
+        assert!(post_throw_hidden(27, Some(500), 561));
+        assert!(!post_throw_hidden(27, Some(500), 560));
+        assert!(post_throw_hidden(15, Some(500), 2399));
+        assert!(!post_throw_hidden(15, Some(500), 2400));
+        assert!(post_throw_hidden(22, Some(500), 701));
+        assert!(!post_throw_hidden(22, Some(500), 700));
+        assert!(!post_throw_hidden(3, Some(500), 600));
+
+        // 3P `WP_LANDMINE` is rotated, shifted -4 along its rotated forward, and scaled 0.8x.
+        assert_eq!(third_person_weapon_local_transform(3), Transform::IDENTITY);
+        let mine_tf = third_person_weapon_local_transform(26);
+        assert!((mine_tf.scale - Vec3::splat(0.8)).length() < 1e-5);
+        assert!((mine_tf.translation.length() - 4.0).abs() < 1e-4);
+        assert!(mine_tf.rotation.angle_between(Quat::IDENTITY) > 0.5);
+
+        // `WP_GPG40` socketed grenade applies 0.6x scale and `[0.12, -0.15, 0.3]` ET shift.
+        let prj_tf = gpg40_socketed_grenade_transform(&TagPose {
+            origin: glam::Vec3::new(10.0, 0.0, 0.0),
+            axis: glam::Mat3::IDENTITY,
+        });
+        assert!((prj_tf.scale - Vec3::splat(0.6)).length() < 1e-5);
+        let expected_pos = et_to_bevy_pos(glam::Vec3::new(6.12, -0.15, 0.3));
+        assert!((prj_tf.translation - expected_pos).length() < 1e-4);
     }
 }

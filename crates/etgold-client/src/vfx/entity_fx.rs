@@ -21,15 +21,16 @@ use bevy_hanabi::{
     EffectAsset, EffectMaterial, EffectProperties, EffectSpawner, ParticleEffect, SpawnerSettings,
 };
 use etgold_cgame::{CGameModule, InterpolatedEntity};
+use etgold_models::WeaponFile;
 use etgold_net::TrajectoryType;
 use etgold_physics::ClipMap;
-use etgold_physics::contents::{CONTENTS_WATER, MASK_SHOT};
+use etgold_physics::contents::{CONTENTS_WATER, MASK_SHOT, MASK_WATER};
 
 use crate::bridge::ClientGameSession;
-use crate::render::bsp_loader::LoadedMapAssets;
+use crate::render::bsp_loader::{LoadedMapAssets, MapVfsResource};
 use crate::render::coords::bevy_to_et_pos;
 use crate::render::fog::MapCollision;
-use crate::render::weapons::MuzzleAnchors;
+use crate::render::weapons::{MuzzleAnchors, WeaponAssetCache};
 use crate::vfx::decals::{DecalKind, SpawnDecalEvent};
 use crate::vfx::effects::tint_value;
 use crate::vfx::lights::{CombatLightKind, SpawnCombatLightEvent};
@@ -55,12 +56,19 @@ const EF_SMOKINGBLACK: i32 = 0x0000_0800;
 const EF_SMOKING: i32 = 0x0000_2000;
 
 // Internal (ET:Legacy) `weapon_t` numbers.
+const WP_GRENADE_LAUNCHER: i32 = 4;
 const WP_PANZERFAUST: i32 = 5;
 const WP_FLAMETHROWER: i32 = 6;
+const WP_GRENADE_PINEAPPLE: i32 = 9;
+const WP_ARTY: i32 = 13;
+const WP_DYNAMITE: i32 = 15;
 const WP_MAPMORTAR: i32 = 17;
 const WP_SMOKE_MARKER: i32 = 22;
+const WP_LANDMINE: i32 = 26;
 const WP_SMOKE_BOMB: i32 = 29;
 const WP_MORTAR: i32 = 34;
+const WP_GPG40: i32 = 37;
+const WP_M7: i32 = 38;
 const WP_MORTAR_SET: i32 = 43;
 const WP_MORTAR2: i32 = 51;
 const WP_MORTAR2_SET: i32 = 52;
@@ -68,6 +76,10 @@ const WP_BAZOOKA: i32 = 53;
 
 /// `TEAM_ALLIES`.
 const TEAM_ALLIES: i32 = 2;
+
+/// Triggered `WP_LANDMINE` (`effect1Time == 2`) warning smoke burst duration (ms,
+/// `cg_weapons.c:478`).
+const LANDMINE_WARNING_SMOKE_MS: i32 = 1000;
 
 /// `SMOKEBOMB_STARTRADIUS`: the canister only smokes once its radius grows past this.
 const SMOKEBOMB_START_RADIUS: i32 = 16;
@@ -141,8 +153,128 @@ fn flame_light() -> (CombatLightKind, Color, f32, f32) {
     )
 }
 
-fn in_water(clip: Option<&ClipMap>, p: glam::Vec3) -> bool {
-    clip.is_some_and(|c| c.point_contents(p, 0) & CONTENTS_WATER != 0)
+fn point_contents(clip: Option<&ClipMap>, p: glam::Vec3) -> u32 {
+    clip.map_or(0, |c| c.point_contents(p, 0))
+}
+
+/// Supported `.weap` `missileTrailFunc` values (`CG_RW_ParseClient`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MissileTrailFunc {
+    /// `CG_GrenadeTrail`: light flight smoke in air, bubbles in water.
+    GrenadeTrail,
+    /// `CG_RocketTrail`: heavy rocket exhaust in air, bubbles in water.
+    RocketTrail,
+    /// `CG_PyroSmokeTrail`: team-colored marker smoke (or 1 s warning smoke on triggered
+    /// `WP_LANDMINE`).
+    PyroSmokeTrail,
+    /// `CG_DynamiteTrail`: forced fuse dynamic light (driven by `bridge::world`).
+    DynamiteTrail,
+}
+
+impl MissileTrailFunc {
+    /// Parses a `.weap` `missileTrailFunc` string (case-insensitive, matching `Q_stricmp`).
+    #[must_use]
+    pub fn parse(name: Option<&str>) -> Option<Self> {
+        let name = name?.trim();
+        if name.eq_ignore_ascii_case("GrenadeTrail") {
+            Some(Self::GrenadeTrail)
+        } else if name.eq_ignore_ascii_case("RocketTrail") {
+            Some(Self::RocketTrail)
+        } else if name.eq_ignore_ascii_case("PyroSmokeTrail") {
+            Some(Self::PyroSmokeTrail)
+        } else if name.eq_ignore_ascii_case("DynamiteTrail") {
+            Some(Self::DynamiteTrail)
+        } else {
+            None
+        }
+    }
+
+    /// Stock `missileTrailFunc` default when no `.weap` file is available.
+    #[must_use]
+    pub const fn stock_default(weapon: i32) -> Option<Self> {
+        match weapon {
+            WP_PANZERFAUST | WP_BAZOOKA => Some(Self::RocketTrail),
+            WP_GRENADE_LAUNCHER
+            | WP_GRENADE_PINEAPPLE
+            | WP_MAPMORTAR
+            | WP_SMOKE_BOMB
+            | WP_MORTAR
+            | WP_GPG40
+            | WP_M7
+            | WP_MORTAR_SET
+            | WP_MORTAR2
+            | WP_MORTAR2_SET => Some(Self::GrenadeTrail),
+            WP_ARTY | WP_SMOKE_MARKER | WP_LANDMINE => Some(Self::PyroSmokeTrail),
+            WP_DYNAMITE => Some(Self::DynamiteTrail),
+            _ => None,
+        }
+    }
+
+    /// Resolves the active trail function from `weap` when available, else [`Self::stock_default`].
+    #[must_use]
+    pub fn resolve(weapon: i32, weap: Option<&WeaponFile>) -> Option<Self> {
+        match weap {
+            Some(file) => Self::parse(file.missile_trail_func.as_deref()),
+            None => Self::stock_default(weapon),
+        }
+    }
+}
+
+/// Projectile dynamic light `(kind, color, intensity, range)` from `.weap` `missileDlight` /
+/// `missileDlightColor` (`CG_Missile`, `cg_ents.c:1271-1276`), falling back to stock rocket
+/// defaults when no `.weap` file is available.
+#[must_use]
+pub fn missile_dlight_spec(
+    weapon: i32,
+    weap: Option<&WeaponFile>,
+) -> Option<(CombatLightKind, Color, f32, f32)> {
+    match weap {
+        Some(file) => {
+            let radius = file.missile_dlight?;
+            if !radius.is_finite() || radius <= 0.0 {
+                return None;
+            }
+            let [r, g, b] = file.missile_dlight_color?;
+            if !r.is_finite()
+                || !g.is_finite()
+                || !b.is_finite()
+                || (r <= 0.0 && g <= 0.0 && b <= 0.0)
+            {
+                return None;
+            }
+            let intensity = 60_000.0 * (radius / 200.0).clamp(0.25, 4.0);
+            Some((
+                CombatLightKind::Rocket,
+                Color::srgb(r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0)),
+                intensity,
+                radius,
+            ))
+        }
+        None if matches!(weapon, WP_PANZERFAUST | WP_BAZOOKA) => Some((
+            CombatLightKind::Rocket,
+            Color::srgb(0.75, 0.3, 0.0),
+            60_000.0,
+            200.0,
+        )),
+        None => None,
+    }
+}
+
+/// Whether a triggered `WP_LANDMINE` (`effect1Time == 2`) is within its 1-second
+/// `CG_PyroSmokeTrail` warning smoke burst window (`cg_weapons.c:456-481`).
+#[must_use]
+pub fn landmine_warning_smoke_active(
+    effect1_time: i32,
+    trigger_ms: Option<i32>,
+    cg_time: i32,
+) -> bool {
+    if effect1_time != 2 {
+        return false;
+    }
+    match trigger_ms {
+        Some(start) => (0..=LANDMINE_WARNING_SMOKE_MS).contains(&cg_time.wrapping_sub(start)),
+        None => true,
+    }
 }
 
 /// `CG_EntOnFire`: `onFireStart < cg.time < onFireEnd`.
@@ -152,11 +284,24 @@ pub const fn entity_on_fire(state: &etgold_net::EntityState, cg_time: i32) -> bo
 }
 
 /// Continuous effects `ent` wants at `cg_time` (the `CG_AddCEntity` effect dispatch), appended
-/// into `out`.
+/// into `out` using stock weapon defaults.
 pub fn entity_fx_desires(
     ent: &InterpolatedEntity,
     cg_time: i32,
     clip: Option<&ClipMap>,
+    out: &mut Vec<FxDesire>,
+) {
+    entity_fx_desires_with_weap(ent, cg_time, clip, None, None, out);
+}
+
+/// Continuous effects `ent` wants at `cg_time`, honoring `.weap` `missileTrailFunc`,
+/// `missileDlight` / `missileDlightColor`, and triggered `WP_LANDMINE` smoke timing.
+pub fn entity_fx_desires_with_weap(
+    ent: &InterpolatedEntity,
+    cg_time: i32,
+    clip: Option<&ClipMap>,
+    weap: Option<&WeaponFile>,
+    landmine_trigger_ms: Option<i32>,
     out: &mut Vec<FxDesire>,
 ) {
     let s = &ent.state;
@@ -166,69 +311,109 @@ pub fn entity_fx_desires(
     match ent.e_type {
         ET_MISSILE | ET_FLAMEBARREL | ET_RAMJET => {
             let weapon = ent.weapon;
-            if ent.e_type == ET_MISSILE && weapon == WP_SMOKE_BOMB {
-                if s.effect1_time > SMOKEBOMB_START_RADIUS {
-                    // Sprites start 32 units above the canister (`origin2[2] += 32`).
-                    let mut d = FxDesire::new(EntityFxKind::CovertSmoke, pos + Vec3::Y * 32.0);
-                    d.radius = (s.effect1_time as f32 * SMOKEBOMB_OCCLUSION_RATIO).min(480.0);
-                    out.push(d);
-                }
-            } else if ent.e_type == ET_MISSILE && weapon == WP_SMOKE_MARKER {
-                // `CG_PyroSmokeTrail`: 20 puffs / s, 25-135 wide, 4.8-7.6 s, wind drift.
-                let mut d = FxDesire::new(EntityFxKind::MarkerSmoke, pos);
-                d.rate = 20.0;
-                d.size = 80.0;
-                d.life = 6.2;
-                d.dir = Vec3::new(18.0, 42.0, 6.0);
-                d.tint = if s.team_num == TEAM_ALLIES {
-                    Color::srgba(0.75, 0.75, 1.0, 0.5)
-                } else {
-                    Color::srgba(1.0, 0.75, 0.75, 0.5)
-                };
+            let mut missile_light = (ent.e_type == ET_MISSILE)
+                .then(|| missile_dlight_spec(weapon, weap))
+                .flatten();
+            if ent.e_type == ET_MISSILE
+                && weapon == WP_SMOKE_BOMB
+                && s.effect1_time > SMOKEBOMB_START_RADIUS
+            {
+                // Sprites start 32 units above the canister (`origin2[2] += 32`).
+                let mut d = FxDesire::new(EntityFxKind::CovertSmoke, pos + Vec3::Y * 32.0);
+                d.radius = (s.effect1_time as f32 * SMOKEBOMB_OCCLUSION_RATIO).min(480.0);
+                d.light = missile_light.take();
                 out.push(d);
             } else {
-                let rocket = ent.e_type != ET_MISSILE
-                    || matches!(
-                        weapon,
-                        WP_PANZERFAUST
-                            | WP_BAZOOKA
-                            | WP_MORTAR
-                            | WP_MORTAR_SET
-                            | WP_MORTAR2
-                            | WP_MORTAR2_SET
-                            | WP_MAPMORTAR
-                    );
-                // `CG_RocketTrail` stops for stationary objects (except the ramjet).
-                if rocket && (moving || ent.e_type == ET_RAMJET) {
-                    if in_water(clip, ent.origin) {
-                        let mut d = FxDesire::new(EntityFxKind::Bubbles, pos);
-                        d.rate = 40.0;
-                        out.push(d);
-                    } else {
-                        let mut d = FxDesire::new(EntityFxKind::RocketTrail, pos);
-                        d.rate = if ent.e_type == ET_FLAMEBARREL {
-                            33.0
-                        } else {
-                            100.0
-                        };
-                        if matches!(weapon, WP_PANZERFAUST | WP_BAZOOKA) && ent.e_type == ET_MISSILE
+                let trail = if ent.e_type != ET_MISSILE {
+                    Some(MissileTrailFunc::RocketTrail)
+                } else {
+                    MissileTrailFunc::resolve(weapon, weap)
+                };
+                match trail {
+                    Some(MissileTrailFunc::PyroSmokeTrail) => {
+                        let is_landmine = ent.e_type == ET_MISSILE && weapon == WP_LANDMINE;
+                        if !is_landmine
+                            || landmine_warning_smoke_active(
+                                s.effect1_time,
+                                landmine_trigger_ms,
+                                cg_time,
+                            )
                         {
-                            d.light = Some((
-                                CombatLightKind::Rocket,
-                                Color::srgb(1.0, 0.7, 0.5),
-                                60_000.0,
-                                200.0,
-                            ));
-                        }
-                        out.push(d);
-                        if ent.e_type != ET_MISSILE {
-                            let mut f = FxDesire::new(EntityFxKind::BarrelFire, pos);
-                            f.rate = 30.0;
-                            f.size = 14.0;
-                            f.light = Some(flame_light());
-                            out.push(f);
+                            // `CG_PyroSmokeTrail`: 20 puffs / s, 25-135 wide, 4.8-7.6 s, wind
+                            // drift (scaled 45 vs 65 for triggered `WP_LANDMINE`).
+                            let mut d = FxDesire::new(EntityFxKind::MarkerSmoke, pos);
+                            d.rate = 20.0;
+                            d.size = 80.0;
+                            d.life = 6.2;
+                            d.dir = if is_landmine {
+                                Vec3::new(12.5, 29.0, 4.2)
+                            } else {
+                                Vec3::new(18.0, 42.0, 6.0)
+                            };
+                            d.tint = if s.team_num == TEAM_ALLIES {
+                                Color::srgba(0.75, 0.75, 1.0, 0.5)
+                            } else {
+                                Color::srgba(1.0, 0.75, 0.75, 0.5)
+                            };
+                            d.light = missile_light.take();
+                            out.push(d);
                         }
                     }
+                    Some(MissileTrailFunc::RocketTrail) => {
+                        // `CG_RocketTrail` stops for stationary objects (except the ramjet).
+                        if moving || ent.e_type == ET_RAMJET {
+                            let contents = point_contents(clip, ent.origin);
+                            if contents & MASK_WATER != 0 {
+                                if contents & CONTENTS_WATER != 0 {
+                                    let mut d = FxDesire::new(EntityFxKind::Bubbles, pos);
+                                    d.rate = 40.0;
+                                    d.light = missile_light.take();
+                                    out.push(d);
+                                }
+                            } else {
+                                let mut d = FxDesire::new(EntityFxKind::RocketTrail, pos);
+                                d.rate = if ent.e_type == ET_FLAMEBARREL {
+                                    33.0
+                                } else {
+                                    100.0
+                                };
+                                d.light = missile_light.take();
+                                out.push(d);
+                                if ent.e_type != ET_MISSILE {
+                                    let mut f = FxDesire::new(EntityFxKind::BarrelFire, pos);
+                                    f.rate = 30.0;
+                                    f.size = 14.0;
+                                    f.light = Some(flame_light());
+                                    out.push(f);
+                                }
+                            }
+                        }
+                    }
+                    Some(MissileTrailFunc::GrenadeTrail) => {
+                        // `CG_GrenadeTrail` (`cg_weapons.c:663-745`): bubbles under water, light
+                        // 1 s smoke ribbon in air, silent when stationary.
+                        if moving {
+                            let contents = point_contents(clip, ent.origin);
+                            if contents & MASK_WATER != 0 {
+                                if contents & CONTENTS_WATER != 0 {
+                                    let mut d = FxDesire::new(EntityFxKind::Bubbles, pos);
+                                    d.rate = 30.0;
+                                    d.light = missile_light.take();
+                                    out.push(d);
+                                }
+                            } else {
+                                let mut d = FxDesire::new(EntityFxKind::Smoking, pos);
+                                d.rate = 45.0;
+                                d.size = 18.0;
+                                d.life = 1.0;
+                                d.dir = Vec3::Y * 4.0;
+                                d.tint = Color::srgba(0.82, 0.82, 0.82, 0.3);
+                                d.light = missile_light.take();
+                                out.push(d);
+                            }
+                        }
+                    }
+                    Some(MissileTrailFunc::DynamiteTrail) | None => {}
                 }
             }
         }
@@ -301,7 +486,7 @@ pub fn entity_fx_desires(
         d.light = Some(flame_light());
         out.push(d);
     }
-    if ent.e_flags & EF_SMOKING != 0 {
+    if ent.e_flags & EF_SMOKING != 0 && !out.iter().any(|d| d.kind == EntityFxKind::Smoking) {
         // `EF_SMOKING`: grey puffs every 100 ms, 15-25 wide, 1.5-2 s.
         let mut d = FxDesire::new(EntityFxKind::Smoking, pos);
         d.rate = 10.0;
@@ -342,8 +527,16 @@ pub struct EntityFxState {
     tracked: HashMap<(i32, EntityFxKind), Tracked>,
     /// Flame chunks that already left a lingering fire / scorch mark.
     lingered: HashSet<i32>,
+    /// First `cg.time` each triggered `WP_LANDMINE` (`effect1Time == 2`) started its 1 s warning
+    /// smoke burst (`cent->miscTime` in `CG_PyroSmokeTrail`).
+    landmine_triggered_ms: HashMap<i32, i32>,
+    /// Next dlight refresh time (seconds) for `.weap`-lit missiles without an active particle
+    /// trail emitter.
+    standalone_lights: HashMap<i32, f64>,
     wanted: HashMap<(i32, EntityFxKind), FxDesire>,
     chunk_numbers: HashSet<i32>,
+    seen_landmines: HashSet<i32>,
+    seen_standalone_lights: HashSet<i32>,
     gone: Vec<(i32, EntityFxKind)>,
     desires: Vec<FxDesire>,
 }
@@ -455,6 +648,10 @@ pub fn sync_entity_fx_system(
     collision: Option<Res<MapCollision>>,
     anchors: Option<Res<MuzzleAnchors>>,
     loaded_map: Option<Res<LoadedMapAssets>>,
+    (mut weapons, vfs): (
+        Option<ResMut<WeaponAssetCache>>,
+        Option<Res<MapVfsResource>>,
+    ),
     mut lights: MessageWriter<SpawnCombatLightEvent>,
     mut decals: MessageWriter<SpawnDecalEvent>,
     mut emitters: Query<(
@@ -478,12 +675,19 @@ pub fn sync_entity_fx_system(
             commands.entity(t.entity).try_despawn();
         }
         state.lingered.clear();
+        state.landmine_triggered_ms.clear();
+        state.standalone_lights.clear();
         state.wanted.clear();
         state.chunk_numbers.clear();
+        state.seen_landmines.clear();
+        state.seen_standalone_lights.clear();
         state.gone.clear();
         state.desires.clear();
         return;
     };
+    if let (Some(cache), Some(vfs)) = (weapons.as_deref_mut(), vfs.as_deref()) {
+        cache.sync_vfs(&vfs.vfs);
+    }
     let clip = collision.as_deref().and_then(|c| c.clip.as_deref());
     let bsp = loaded_map.as_deref().and_then(|m| m.bsp.as_deref());
     let cg_time = session.cgame.interpolator.cg_time();
@@ -492,6 +696,8 @@ pub fn sync_entity_fx_system(
     let local = local_player_entity(session);
     state.wanted.clear();
     state.chunk_numbers.clear();
+    state.seen_landmines.clear();
+    state.seen_standalone_lights.clear();
     state.gone.clear();
     for ent in session
         .cgame
@@ -502,8 +708,42 @@ pub fn sync_entity_fx_system(
         if ent.e_type == ET_FLAMETHROWER_CHUNK {
             state.chunk_numbers.insert(ent.number);
         }
+        let weap_assets = if ent.e_type == ET_MISSILE
+            && let (Some(cache), Some(vfs)) = (weapons.as_deref_mut(), vfs.as_deref())
+        {
+            Some(cache.weapon(&vfs.vfs, ent.weapon))
+        } else {
+            None
+        };
+        let weap_file = weap_assets.as_deref().map(|w| &w.file);
+        let landmine_trigger_ms = if ent.e_type == ET_MISSILE && ent.weapon == WP_LANDMINE {
+            if ent.state.effect1_time == 2 {
+                state.seen_landmines.insert(ent.number);
+                let trigger = state
+                    .landmine_triggered_ms
+                    .entry(ent.number)
+                    .or_insert(cg_time);
+                if cg_time < *trigger {
+                    *trigger = cg_time;
+                }
+                Some(*trigger)
+            } else {
+                state.landmine_triggered_ms.remove(&ent.number);
+                None
+            }
+        } else {
+            None
+        };
         state.desires.clear();
-        entity_fx_desires(ent, cg_time, clip, &mut state.desires);
+        entity_fx_desires_with_weap(
+            ent,
+            cg_time,
+            clip,
+            weap_file,
+            landmine_trigger_ms,
+            &mut state.desires,
+        );
+        let has_emitted_light = state.desires.iter().any(|d| d.light.is_some());
         for mut d in state.desires.drain(..) {
             if d.kind == EntityFxKind::FlameStream
                 && let Some((p, dir)) = anchors.as_deref().and_then(|a| a.anchor(ent.number))
@@ -512,6 +752,27 @@ pub fn sync_entity_fx_system(
                 d.dir = dir;
             }
             state.wanted.insert((ent.number, d.kind), d);
+        }
+        // `.weap`-configured `missileDlight` when the missile emitted no trail desire carrying it.
+        if ent.e_type == ET_MISSILE
+            && !has_emitted_light
+            && (weap_file.is_some() || ent.state.pos.tr_type != TrajectoryType::Stationary)
+            && let Some((kind, color, intensity, range)) =
+                missile_dlight_spec(ent.weapon, weap_file)
+        {
+            state.seen_standalone_lights.insert(ent.number);
+            let next_light = state.standalone_lights.entry(ent.number).or_insert(now);
+            if now >= *next_light {
+                *next_light = now + f64::from(LIGHT_REFRESH_SEC);
+                lights.write(SpawnCombatLightEvent {
+                    pos: et_pos_to_bevy(ent.origin),
+                    color,
+                    intensity,
+                    range,
+                    duration_sec: LIGHT_REFRESH_SEC * 1.6,
+                    kind,
+                });
+            }
         }
         // Lingering surface fire + scorch where a flame chunk comes to rest against the world.
         if ent.e_type == ET_FLAMETHROWER_CHUNK
@@ -554,6 +815,12 @@ pub fn sync_entity_fx_system(
         }
     }
     state.lingered.retain(|n| state.chunk_numbers.contains(n));
+    state
+        .landmine_triggered_ms
+        .retain(|n, _| state.seen_landmines.contains(n));
+    state
+        .standalone_lights
+        .retain(|n, _| state.seen_standalone_lights.contains(n));
 
     // Retire effects whose source vanished: emission stops, puffs in flight finish.
     state.gone.extend(
@@ -921,5 +1188,221 @@ mod tests {
             kinds(&desires_for(&wreck, 0)),
             vec![EntityFxKind::BurningWreck]
         );
+    }
+
+    fn water_clip() -> ClipMap {
+        use etgold_bsp::{
+            BSP_MAGIC, BSP_VERSION, BspBrush, BspBrushSide, BspHeader, BspLeaf, BspModel, BspNode,
+            BspPlane, BspShader, BspVisData, LUMP_COUNT, LightGrid, LumpDirEntry,
+        };
+        let mins = glam::Vec3::new(-4096.0, -4096.0, -4096.0);
+        let maxs = glam::Vec3::new(4096.0, 4096.0, 4096.0);
+        let mut planes = vec![BspPlane {
+            normal: glam::Vec3::X,
+            dist: 0.0,
+        }];
+        let mut brush_sides = Vec::new();
+        for (normal, dist) in [
+            (glam::Vec3::X, maxs.x),
+            (-glam::Vec3::X, -mins.x),
+            (glam::Vec3::Y, maxs.y),
+            (-glam::Vec3::Y, -mins.y),
+            (glam::Vec3::Z, maxs.z),
+            (-glam::Vec3::Z, -mins.z),
+        ] {
+            brush_sides.push(BspBrushSide {
+                plane_num: planes.len() as i32,
+                shader_num: 0,
+            });
+            planes.push(BspPlane { normal, dist });
+        }
+        let leaf = |cluster: i32, mins: [i32; 3], maxs: [i32; 3]| BspLeaf {
+            cluster,
+            area: 0,
+            mins,
+            maxs,
+            first_leaf_face: 0,
+            num_leaf_faces: 0,
+            first_leaf_brush: 0,
+            num_leaf_brushes: 1,
+        };
+        let bsp = etgold_bsp::BspMap {
+            header: BspHeader {
+                magic: BSP_MAGIC,
+                version: BSP_VERSION,
+                lumps: [LumpDirEntry {
+                    offset: 0,
+                    length: 0,
+                }; LUMP_COUNT],
+            },
+            entities: Vec::new(),
+            shaders: vec![BspShader {
+                name: "textures/liquids/water".to_owned(),
+                surface_flags: 0,
+                content_flags: CONTENTS_WATER as i32,
+            }],
+            planes,
+            nodes: vec![BspNode {
+                plane: 0,
+                children: [-1, -2],
+                mins: [-4096; 3],
+                maxs: [4096; 3],
+            }],
+            leaves: vec![
+                leaf(0, [0, -4096, -4096], [4096; 3]),
+                leaf(1, [-4096; 3], [0, 4096, 4096]),
+            ],
+            leaf_faces: Vec::new(),
+            leaf_brushes: vec![0],
+            models: vec![BspModel {
+                mins,
+                maxs,
+                first_face: 0,
+                num_faces: 0,
+                first_brush: 0,
+                num_brushes: 1,
+            }],
+            brushes: vec![BspBrush {
+                first_side: 0,
+                num_sides: 6,
+                shader_num: 0,
+            }],
+            brush_sides,
+            draw_verts: Vec::new(),
+            draw_indexes: Vec::new(),
+            fogs: Vec::new(),
+            faces: Vec::new(),
+            lightmaps: Vec::new(),
+            light_grid: LightGrid::empty(),
+            vis_data: BspVisData::default(),
+        };
+        ClipMap::from_bsp(&bsp)
+    }
+
+    #[test]
+    fn weap_missile_dlight_drives_projectile_lights() {
+        let custom = WeaponFile {
+            missile_trail_func: Some("GrenadeTrail".to_owned()),
+            missile_dlight: Some(160.0),
+            missile_dlight_color: Some([0.2, 0.8, 1.0]),
+            ..WeaponFile::default()
+        };
+
+        let grenade = entity(ET_MISSILE, WP_GRENADE_LAUNCHER, |s| {
+            s.pos.tr_type = TrajectoryType::Gravity;
+        });
+        let mut out = Vec::new();
+        entity_fx_desires_with_weap(&grenade, 0, None, Some(&custom), None, &mut out);
+        assert_eq!(kinds(&out), vec![EntityFxKind::Smoking]);
+        let Some((kind, color, _, range)) = out[0].light else {
+            panic!("expected .weap missileDlight on grenade");
+        };
+        assert_eq!(kind, CombatLightKind::Rocket);
+        assert!((range - 160.0).abs() < 1e-4);
+        let rgba = color.to_srgba();
+        assert!((rgba.red - 0.2).abs() < 1e-4);
+        assert!((rgba.green - 0.8).abs() < 1e-4);
+        assert!((rgba.blue - 1.0).abs() < 1e-4);
+
+        // `.weap` with zero `missileDlight` suppresses rocket light even on panzerfaust.
+        let unlit = WeaponFile {
+            missile_trail_func: Some("RocketTrail".to_owned()),
+            missile_dlight: Some(0.0),
+            missile_dlight_color: Some([1.0, 0.5, 0.1]),
+            ..WeaponFile::default()
+        };
+        assert!(missile_dlight_spec(WP_PANZERFAUST, Some(&unlit)).is_none());
+
+        // `.weap` with radius but missing/zero color produces no light (`smokemarker.weap`).
+        let mut zero_color = WeaponFile {
+            missile_dlight: Some(200.0),
+            ..WeaponFile::default()
+        };
+        assert!(missile_dlight_spec(WP_SMOKE_MARKER, Some(&zero_color)).is_none());
+        zero_color.missile_dlight_color = Some([0.0, 0.0, 0.0]);
+        assert!(missile_dlight_spec(WP_SMOKE_MARKER, Some(&zero_color)).is_none());
+    }
+
+    #[test]
+    fn triggered_landmine_emits_one_second_team_colored_warning_smoke() {
+        let armed = entity(ET_MISSILE, WP_LANDMINE, |s| {
+            s.effect1_time = 1;
+            s.team_num = TEAM_ALLIES;
+        });
+        let mut out = Vec::new();
+        entity_fx_desires_with_weap(&armed, 5000, None, None, None, &mut out);
+        assert!(
+            out.is_empty(),
+            "armed-but-untriggered landmine emits no smoke"
+        );
+
+        let triggered_allied = entity(ET_MISSILE, WP_LANDMINE, |s| {
+            s.effect1_time = 2;
+            s.team_num = TEAM_ALLIES;
+        });
+        let triggered_axis = entity(ET_MISSILE, WP_LANDMINE, |s| {
+            s.effect1_time = 2;
+            s.team_num = 1;
+        });
+
+        // Within the 1000 ms burst window: emits team-colored MarkerSmoke.
+        out.clear();
+        entity_fx_desires_with_weap(&triggered_allied, 5500, None, None, Some(5000), &mut out);
+        assert_eq!(kinds(&out), vec![EntityFxKind::MarkerSmoke]);
+        let allied_c = out[0].tint.to_srgba();
+        assert!(allied_c.blue > allied_c.red, "allied mine smoke is blue");
+
+        out.clear();
+        entity_fx_desires_with_weap(&triggered_axis, 6000, None, None, Some(5000), &mut out);
+        assert_eq!(kinds(&out), vec![EntityFxKind::MarkerSmoke]);
+        let axis_c = out[0].tint.to_srgba();
+        assert!(axis_c.red > axis_c.blue, "axis mine smoke is red");
+
+        // After 1000 ms: warning smoke burst stops.
+        out.clear();
+        entity_fx_desires_with_weap(&triggered_allied, 6001, None, None, Some(5000), &mut out);
+        assert!(out.is_empty(), "landmine warning smoke stops after 1 s");
+    }
+
+    #[test]
+    fn grenades_and_riflenades_emit_flight_smoke_underwater_bubbles_and_weap_trail() {
+        let water = water_clip();
+        for weapon in [WP_GRENADE_LAUNCHER, WP_GRENADE_PINEAPPLE, WP_GPG40, WP_M7] {
+            let moving = entity(ET_MISSILE, weapon, |s| {
+                s.pos.tr_type = TrajectoryType::Gravity;
+            });
+            // In air: light flight smoke trail (`CG_GrenadeTrail`).
+            let air = desires_for(&moving, 0);
+            assert_eq!(
+                kinds(&air),
+                vec![EntityFxKind::Smoking],
+                "weapon {weapon} should emit airborne grenade trail"
+            );
+
+            // Underwater: bubble trail (`EntityFxKind::Bubbles`).
+            let mut sub = Vec::new();
+            entity_fx_desires_with_weap(&moving, 0, Some(&water), None, None, &mut sub);
+            assert_eq!(
+                kinds(&sub),
+                vec![EntityFxKind::Bubbles],
+                "weapon {weapon} should emit underwater bubbles"
+            );
+
+            // Stationary on ground: no trail.
+            let resting = entity(ET_MISSILE, weapon, |_| {});
+            assert!(desires_for(&resting, 0).is_empty());
+        }
+
+        // `.weap` `missileTrailFunc` override drives the trail kind.
+        let rocket_weap = WeaponFile {
+            missile_trail_func: Some("RocketTrail".to_owned()),
+            ..WeaponFile::default()
+        };
+        let gpg40 = entity(ET_MISSILE, WP_GPG40, |s| {
+            s.pos.tr_type = TrajectoryType::Gravity;
+        });
+        let mut out = Vec::new();
+        entity_fx_desires_with_weap(&gpg40, 0, None, Some(&rocket_weap), None, &mut out);
+        assert_eq!(kinds(&out), vec![EntityFxKind::RocketTrail]);
     }
 }

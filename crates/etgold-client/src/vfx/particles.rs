@@ -2435,6 +2435,75 @@ fn emit_pooled_shell_casing(
     }
 }
 
+/// `CG_AddPlayerWeapon` `shouldDrawMuzzleFlash` (`cg_weapons.c:1356`):
+/// `cg_muzzleFlash 0` hides all muzzle flashes, `1` (default) draws in both 1P and 3P, and
+/// `2` hides only the local player's first-person flash.
+#[must_use]
+pub const fn should_draw_muzzle_flash(cg_muzzle_flash: i32, is_self_first_person: bool) -> bool {
+    cg_muzzle_flash != 0 && !(cg_muzzle_flash == 2 && is_self_first_person)
+}
+
+/// `CG_AddPlayerWeapon` `shouldDrawMuzzleFlashDlight` (`cg_weapons.c:1357`):
+/// `cg_muzzleFlashDlight 0` (default) follows `cg_muzzleFlash`, `1` disables all muzzle flash
+/// dlights, `2` forces them on, and `3` disables only the local first-person muzzle dlight.
+#[must_use]
+pub const fn should_draw_muzzle_flash_dlight(
+    cg_muzzle_flash: i32,
+    cg_muzzle_flash_dlight: i32,
+    is_self_first_person: bool,
+) -> bool {
+    let flash = should_draw_muzzle_flash(cg_muzzle_flash, is_self_first_person);
+    (flash && cg_muzzle_flash_dlight == 0)
+        || (cg_muzzle_flash_dlight > 1 && !(cg_muzzle_flash_dlight == 3 && is_self_first_person))
+}
+
+/// Whether `weap` defines a muzzle flash model for the active perspective (`cg_weapons.c:2567`:
+/// weapons without `flashModel` emit neither flash sprites nor muzzle dlights).
+#[must_use]
+pub fn weapon_has_flash_model(weap: &etgold_models::WeaponFile, is_first_person: bool) -> bool {
+    if is_first_person {
+        weap.first_person.flash_model.is_some()
+    } else {
+        weap.third_person.flash_model.is_some()
+    }
+}
+
+/// Converts a finite, non-zero `.weap` `flashDlightColor` RGB triple into a Bevy [`Color`];
+/// returns `None` for zero RGB (`[0, 0, 0]`) or non-finite values.
+#[must_use]
+fn sanitize_flash_dlight_rgb(rgb: [f32; 3]) -> Option<Color> {
+    let [r, g, b] = rgb;
+    if !r.is_finite() || !g.is_finite() || !b.is_finite() || (r <= 0.0 && g <= 0.0 && b <= 0.0) {
+        return None;
+    }
+    Some(Color::srgb(
+        r.clamp(0.0, 1.0),
+        g.clamp(0.0, 1.0),
+        b.clamp(0.0, 1.0),
+    ))
+}
+
+/// Resolves the muzzle flash dynamic light [`Color`] for `weap` (`cg_weapons.c:2557-2642`):
+/// returns `None` when the weapon has no `flashModel` for the perspective, when the muzzle is
+/// underwater (`MASK_WATER`), when `cg_muzzleFlash` / `cg_muzzleFlashDlight` disables the light,
+/// or when `flashDlightColor` is unset or zero RGB.
+#[must_use]
+pub fn muzzle_flash_dlight_color(
+    weap: &etgold_models::WeaponFile,
+    is_first_person: bool,
+    cg_muzzle_flash: i32,
+    cg_muzzle_flash_dlight: i32,
+    underwater: bool,
+) -> Option<Color> {
+    if !weapon_has_flash_model(weap, is_first_person) || underwater {
+        return None;
+    }
+    if !should_draw_muzzle_flash_dlight(cg_muzzle_flash, cg_muzzle_flash_dlight, is_first_person) {
+        return None;
+    }
+    weap.flash_dlight_color.and_then(sanitize_flash_dlight_rgb)
+}
+
 /// Consumes [`SpawnVfxEvent`] messages and spawns Hanabi effects, tracers, shell casings,
 /// smoke plumes, and companion combat lights.
 ///
@@ -2459,11 +2528,13 @@ pub fn handle_spawn_vfx_events(
     ),
     session: Option<Res<ClientGameSession>>,
     mut state: Local<VfxSpawnState>,
-    (mut weapons, vfs, brass_cache, anchors): (
+    (mut weapons, vfs, brass_cache, anchors, collision, cvars): (
         Option<ResMut<crate::render::weapons::WeaponAssetCache>>,
         Option<Res<crate::render::bsp_loader::MapVfsResource>>,
         Option<Res<super::fragments::BrassModelCache>>,
         Option<Res<crate::render::weapons::MuzzleAnchors>>,
+        Option<Res<MapCollision>>,
+        Option<Res<crate::ui::CvarStore>>,
     ),
     existing_debris: Query<(), (With<ExpCombatDebris>, Without<PooledShellCasing>)>,
     alive: Query<(), Or<(With<EphemeralVfx>, With<ActiveSmokePlume>)>>,
@@ -2654,19 +2725,38 @@ pub fn handle_spawn_vfx_events(
                 if crate::vfx::routing::is_non_firearm_weapon(*weapon_id) {
                     continue;
                 }
-                // `.weap` `flashDlightColor` (`trap_R_AddLightToScene(.., 320, .., flashDlightColor)`).
-                let flash_color = match (weapons.as_deref_mut(), vfs.as_deref()) {
-                    (Some(cache), Some(vfs)) if *weapon_id != 0 => {
-                        cache
-                            .weapon(&vfs.vfs, i32::from(*weapon_id))
-                            .file
-                            .flash_dlight_color
-                    }
-                    _ => None,
+                let cg_muzzle_flash = cvars
+                    .as_deref()
+                    .and_then(|c| c.0.get_i32("cg_muzzleFlash"))
+                    .unwrap_or(1);
+                let cg_muzzle_flash_dlight = cvars
+                    .as_deref()
+                    .and_then(|c| c.0.get_i32("cg_muzzleFlashDlight"))
+                    .unwrap_or(0);
+                // `CG_AddPlayerWeapon` (`cg_weapons.c:2557-2642`): weapons without `flashModel`
+                // (silenced / flashless weapons) emit neither flash sprites nor dlights, and
+                // missing / zero `flashDlightColor` never falls back to bright orange (#396).
+                let (has_flash_model, raw_dlight_color) = if *weapon_id == 0 {
+                    // Mounted stationary / tank MG42 (`cg_weapons.c:1407, 1460`).
+                    (true, Some([1.0, 0.6, 0.23]))
+                } else if let (Some(cache), Some(vfs)) = (weapons.as_deref_mut(), vfs.as_deref()) {
+                    cache.sync_vfs(&vfs.vfs);
+                    let weap = cache.weapon(&vfs.vfs, i32::from(*weapon_id));
+                    (
+                        weapon_has_flash_model(&weap.file, *follow_local_muzzle),
+                        weap.file.flash_dlight_color,
+                    )
+                } else {
+                    let fallback =
+                        crate::render::weapons::fallback_weapon_file(i32::from(*weapon_id));
+                    (
+                        weapon_has_flash_model(&fallback, *follow_local_muzzle),
+                        fallback.flash_dlight_color,
+                    )
+                };
+                if !has_flash_model {
+                    continue;
                 }
-                .map_or(Color::srgb(1.0, 0.78, 0.36), |[r, g, b]| {
-                    Color::srgb(r, g, b)
-                });
                 let (spawn_pos, spawn_dir) = if *follow_local_muzzle
                     && let Some(live) = anchors
                         .as_deref()
@@ -2677,32 +2767,51 @@ pub fn handle_spawn_vfx_events(
                     (*pos, *dir)
                 };
                 let forward = spawn_dir.normalize_or(Vec3::Z);
-                let rot = Quat::from_rotation_arc(Vec3::Z, forward);
-                let flash_count = scaled_burst_count(18.0, *quality, 64);
-                emit_pooled_burst(
-                    &mut commands,
-                    burst_pool,
-                    &mut pooled,
-                    BurstArchetype::MuzzleFlash,
-                    presets.muzzle_flash_for(*quality),
-                    &presets.sprites,
-                    None,
-                    flash_count,
-                    Transform::from_translation(spawn_pos).with_rotation(rot),
-                    Some(LocalMuzzleFollow {
-                        active: *follow_local_muzzle,
-                        remaining_sec: if *follow_local_muzzle { 0.15 } else { 0.0 },
-                    }),
-                    now_secs,
-                );
-                light_writer.write(SpawnCombatLightEvent {
-                    pos: spawn_pos + forward * 8.0,
-                    color: flash_color,
-                    intensity: 45_000.0,
-                    range: 140.0,
-                    duration_sec: MUZZLE_FLASH_DECAY_SEC,
-                    kind: CombatLightKind::MuzzleFlash,
-                });
+                if should_draw_muzzle_flash(cg_muzzle_flash, *follow_local_muzzle) {
+                    let rot = Quat::from_rotation_arc(Vec3::Z, forward);
+                    let flash_count = scaled_burst_count(18.0, *quality, 64);
+                    emit_pooled_burst(
+                        &mut commands,
+                        burst_pool,
+                        &mut pooled,
+                        BurstArchetype::MuzzleFlash,
+                        presets.muzzle_flash_for(*quality),
+                        &presets.sprites,
+                        None,
+                        flash_count,
+                        Transform::from_translation(spawn_pos).with_rotation(rot),
+                        Some(LocalMuzzleFollow {
+                            active: *follow_local_muzzle,
+                            remaining_sec: if *follow_local_muzzle { 0.15 } else { 0.0 },
+                        }),
+                        now_secs,
+                    );
+                }
+                let underwater = collision
+                    .as_deref()
+                    .and_then(|c| c.clip.as_deref())
+                    .is_some_and(|clip| {
+                        clip.point_contents(bevy_to_et_pos(spawn_pos), 0)
+                            & etgold_physics::contents::MASK_WATER
+                            != 0
+                    });
+                if !underwater
+                    && should_draw_muzzle_flash_dlight(
+                        cg_muzzle_flash,
+                        cg_muzzle_flash_dlight,
+                        *follow_local_muzzle,
+                    )
+                    && let Some(flash_color) = raw_dlight_color.and_then(sanitize_flash_dlight_rgb)
+                {
+                    light_writer.write(SpawnCombatLightEvent {
+                        pos: spawn_pos + forward * 8.0,
+                        color: flash_color,
+                        intensity: 45_000.0,
+                        range: 140.0,
+                        duration_sec: MUZZLE_FLASH_DECAY_SEC,
+                        kind: CombatLightKind::MuzzleFlash,
+                    });
+                }
             }
             SpawnVfxEvent::ToolSparks { pos, normal } => {
                 let up = normal.normalize_or(Vec3::Y);
@@ -5076,5 +5185,215 @@ mod tests {
             .y;
         // 0.1 s drop from rest: 200 - 0.5 * 640 * 0.01 = 196.8 (not -7800).
         assert!((hitch_y - 196.8).abs() < 1e-2, "hitch y={hitch_y}");
+    }
+
+    fn water_clip() -> etgold_physics::ClipMap {
+        use etgold_bsp::{
+            BSP_MAGIC, BSP_VERSION, BspBrush, BspBrushSide, BspHeader, BspLeaf, BspModel, BspNode,
+            BspPlane, BspShader, BspVisData, LUMP_COUNT, LightGrid, LumpDirEntry,
+        };
+        let mins = glam::Vec3::new(-4096.0, -4096.0, -4096.0);
+        let maxs = glam::Vec3::new(4096.0, 4096.0, 4096.0);
+        let mut planes = vec![BspPlane {
+            normal: glam::Vec3::X,
+            dist: 0.0,
+        }];
+        let mut brush_sides = Vec::new();
+        for (normal, dist) in [
+            (glam::Vec3::X, maxs.x),
+            (-glam::Vec3::X, -mins.x),
+            (glam::Vec3::Y, maxs.y),
+            (-glam::Vec3::Y, -mins.y),
+            (glam::Vec3::Z, maxs.z),
+            (-glam::Vec3::Z, -mins.z),
+        ] {
+            brush_sides.push(BspBrushSide {
+                plane_num: planes.len() as i32,
+                shader_num: 0,
+            });
+            planes.push(BspPlane { normal, dist });
+        }
+        let leaf = |cluster: i32, mins: [i32; 3], maxs: [i32; 3]| BspLeaf {
+            cluster,
+            area: 0,
+            mins,
+            maxs,
+            first_leaf_face: 0,
+            num_leaf_faces: 0,
+            first_leaf_brush: 0,
+            num_leaf_brushes: 1,
+        };
+        let bsp = etgold_bsp::BspMap {
+            header: BspHeader {
+                magic: BSP_MAGIC,
+                version: BSP_VERSION,
+                lumps: [LumpDirEntry {
+                    offset: 0,
+                    length: 0,
+                }; LUMP_COUNT],
+            },
+            entities: Vec::new(),
+            shaders: vec![BspShader {
+                name: "textures/liquids/water".to_owned(),
+                surface_flags: 0,
+                content_flags: etgold_physics::contents::CONTENTS_WATER as i32,
+            }],
+            planes,
+            nodes: vec![BspNode {
+                plane: 0,
+                children: [-1, -2],
+                mins: [-4096; 3],
+                maxs: [4096; 3],
+            }],
+            leaves: vec![
+                leaf(0, [0, -4096, -4096], [4096; 3]),
+                leaf(1, [-4096; 3], [0, 4096, 4096]),
+            ],
+            leaf_faces: Vec::new(),
+            leaf_brushes: vec![0],
+            models: vec![BspModel {
+                mins,
+                maxs,
+                first_face: 0,
+                num_faces: 0,
+                first_brush: 0,
+                num_brushes: 1,
+            }],
+            brushes: vec![BspBrush {
+                first_side: 0,
+                num_sides: 6,
+                shader_num: 0,
+            }],
+            brush_sides,
+            draw_verts: Vec::new(),
+            draw_indexes: Vec::new(),
+            fogs: Vec::new(),
+            faces: Vec::new(),
+            lightmaps: Vec::new(),
+            light_grid: LightGrid::empty(),
+            vis_data: BspVisData::default(),
+        };
+        etgold_physics::ClipMap::from_bsp(&bsp)
+    }
+
+    #[test]
+    fn silenced_flashless_underwater_and_cvar_gated_muzzle_dlights() {
+        // Pure `.weap` rules: missing `flashModel`, missing `flashDlightColor`, zero RGB,
+        // underwater (`MASK_WATER`), and `cg_muzzleFlash` / `cg_muzzleFlashDlight`.
+        let silenced = etgold_models::WeaponFile {
+            flash_dlight_color: Some([1.0, 0.6, 0.23]),
+            ..etgold_models::WeaponFile::default()
+        };
+        assert!(
+            muzzle_flash_dlight_color(&silenced, true, 1, 0, false).is_none(),
+            "silenced weapon without flashModel must emit no muzzle dlight"
+        );
+
+        let mut no_color = etgold_models::WeaponFile {
+            first_person: etgold_models::WeaponViewModel {
+                flash_model: Some("models/weapons2/mp40/v_mp40_flash.mdc".into()),
+                ..etgold_models::WeaponViewModel::default()
+            },
+            ..etgold_models::WeaponFile::default()
+        };
+        assert!(
+            muzzle_flash_dlight_color(&no_color, true, 1, 0, false).is_none(),
+            "missing flashDlightColor must not fall back to bright orange"
+        );
+        no_color.flash_dlight_color = Some([0.0, 0.0, 0.0]);
+        assert!(
+            muzzle_flash_dlight_color(&no_color, true, 1, 0, false).is_none(),
+            "zero RGB flashDlightColor must emit no muzzle dlight"
+        );
+
+        no_color.flash_dlight_color = Some([1.0, 0.6, 0.23]);
+        assert!(muzzle_flash_dlight_color(&no_color, true, 1, 0, false).is_some());
+        assert!(
+            muzzle_flash_dlight_color(&no_color, true, 1, 0, true).is_none(),
+            "underwater muzzle must emit no dlight"
+        );
+        assert!(muzzle_flash_dlight_color(&no_color, true, 0, 0, false).is_none());
+        assert!(muzzle_flash_dlight_color(&no_color, true, 2, 0, false).is_none());
+        assert!(muzzle_flash_dlight_color(&no_color, true, 1, 1, false).is_none());
+        assert!(muzzle_flash_dlight_color(&no_color, true, 0, 2, false).is_some());
+        assert!(muzzle_flash_dlight_color(&no_color, true, 0, 3, false).is_none());
+        no_color.third_person.flash_model = Some("models/weapons2/mp40/mp40_flash.mdc".into());
+        assert!(muzzle_flash_dlight_color(&no_color, false, 2, 0, false).is_some());
+        assert!(muzzle_flash_dlight_color(&no_color, false, 0, 3, false).is_some());
+
+        // End-to-end Bevy app: silenced weapons (Sten = 10, Silenced Luger = 14,
+        // Silenced Colt = 39, MP34 = 54) emit neither flash nor combat light.
+        let mut app = setup_vfx_test_app(VfxQuality::Enhanced, GoreSettings::default());
+        {
+            let mut msgs = app.world_mut().resource_mut::<Messages<SpawnVfxEvent>>();
+            for weapon_id in [10_u16, 14, 39, 45, 46, 54] {
+                msgs.write(SpawnVfxEvent::MuzzleFlash {
+                    pos: Vec3::new(0.0, 20.0, 0.0),
+                    dir: Vec3::NEG_Z,
+                    weapon_id,
+                    follow_local_muzzle: true,
+                });
+            }
+        }
+        app.update();
+        let lights: Vec<_> = app
+            .world()
+            .resource::<Messages<SpawnCombatLightEvent>>()
+            .iter_current_update_messages()
+            .cloned()
+            .collect();
+        assert!(
+            lights.is_empty(),
+            "silenced weapons must emit zero muzzle dlights, got {lights:?}"
+        );
+
+        // Underwater MP40 shot emits no muzzle dlight.
+        app.insert_resource(MapCollision {
+            clip: Some(std::sync::Arc::new(water_clip())),
+        });
+        app.world_mut()
+            .resource_mut::<Messages<SpawnVfxEvent>>()
+            .write(SpawnVfxEvent::MuzzleFlash {
+                pos: Vec3::new(0.0, 20.0, 0.0),
+                dir: Vec3::NEG_Z,
+                weapon_id: 3,
+                follow_local_muzzle: true,
+            });
+        app.update();
+        let underwater_lights: Vec<_> = app
+            .world()
+            .resource::<Messages<SpawnCombatLightEvent>>()
+            .iter_current_update_messages()
+            .cloned()
+            .collect();
+        assert!(
+            underwater_lights.is_empty(),
+            "underwater muzzle flash must emit no dlight"
+        );
+
+        // Dry MP40 shot with `cg_muzzleFlashDlight 1` suppresses muzzle dlight.
+        app.world_mut().remove_resource::<MapCollision>();
+        let mut store = crate::ui::CvarStore::default();
+        let _ = store.0.register("cg_muzzleFlashDlight", "1", etgold_cvar::CvarFlags::ARCHIVE);
+        app.insert_resource(store);
+        app.world_mut()
+            .resource_mut::<Messages<SpawnVfxEvent>>()
+            .write(SpawnVfxEvent::MuzzleFlash {
+                pos: Vec3::new(0.0, 20.0, 0.0),
+                dir: Vec3::NEG_Z,
+                weapon_id: 3,
+                follow_local_muzzle: true,
+            });
+        app.update();
+        let cvar_lights: Vec<_> = app
+            .world()
+            .resource::<Messages<SpawnCombatLightEvent>>()
+            .iter_current_update_messages()
+            .cloned()
+            .collect();
+        assert!(
+            cvar_lights.is_empty(),
+            "cg_muzzleFlashDlight 1 must suppress muzzle dlight"
+        );
     }
 }
