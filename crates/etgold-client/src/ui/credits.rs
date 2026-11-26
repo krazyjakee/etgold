@@ -43,7 +43,7 @@ pub const CREDITS: &[(&str, &[&str])] = &[
 /// Built-in changelog: `(version, entries)`, newest first.
 pub const CHANGELOG: &[(&str, &[&str])] = &[
     (
-        "0.1.1",
+        "0.1.2",
         &[
             "Optional Splatterladder HD textures in onboarding and Graphics settings",
             "Visual Lab VRR pacing, object motion vectors, and smoother sub-frame animation",

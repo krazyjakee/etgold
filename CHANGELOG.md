@@ -3,7 +3,7 @@
 All notable changes to **ETGold** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
-## [0.1.1]
+## [0.1.2]
 
 ### Added
 
@@ -18,9 +18,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 
 ### Fixed
 
+- Restored cross-platform builds by correcting model tag rotation normalization.
 - Corrected tank gun and spectator weapon rendering, model lighting, mine flags, and streetlamp coronas.
 - Improved recent-server persistence, local weapon audio, and scroll-wheel jump handling.
 - Hardened server cvar handling, packet and asset parsing, PK3 checksums, and updater downloads.
+
+## [0.1.1]
+
+Package builds stopped at a model rotation compile error before publication.
 
 ## [0.1.0] — Pre-v1.0 Release Candidate
 
