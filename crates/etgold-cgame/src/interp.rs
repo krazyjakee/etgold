@@ -1962,6 +1962,7 @@ mod tests {
         // and `BG_EvaluateTrajectoryDelta` uses `(gravity * 0.2) * delta_time`.
         let tr = Trajectory {
             tr_type: TrajectoryType::GravityFloat,
+            tr_type_raw: TrajectoryType::GravityFloat.as_i32(),
             tr_time: 1_000,
             tr_duration: 0,
             tr_base: Vec3::new(10.0, 20.0, 100.0),

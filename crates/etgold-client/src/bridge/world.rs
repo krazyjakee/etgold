@@ -7526,7 +7526,7 @@ mod tests {
             None
         );
         assert_eq!(
-            dropped_item_custom_shader(ItemType::Weapon, WeaponId::Medkit, 0, 2, Some(&ammo)),
+            dropped_item_custom_shader(ItemType::Weapon, WeaponId::Medpack, 0, 2, Some(&ammo)),
             None
         );
     }

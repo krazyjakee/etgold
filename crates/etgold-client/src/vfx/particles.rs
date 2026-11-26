@@ -3068,7 +3068,7 @@ pub fn handle_spawn_vfx_events(
                         },
                     ));
                     if let Some(path) = model {
-                        ec.insert(super::fragments::FragmentModel { path, skin: None });
+                        ec.insert(crate::vfx::fragments::FragmentModel { path, skin: None });
                     }
                     ec.with_children(|child| {
                         child.spawn((
@@ -5015,7 +5015,7 @@ mod tests {
             .expect("one pooled shell casing");
         assert!(
             app.world()
-                .get::<super::fragments::FragmentModel>(shell_id)
+                .get::<crate::vfx::fragments::FragmentModel>(shell_id)
                 .is_none(),
             "pooled shell casings must not queue FragmentModel placeholder replacement"
         );

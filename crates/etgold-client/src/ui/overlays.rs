@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
-use etgold_cgame::{InterpolatedEntity, MAX_CLIENTS, WeaponId};
+use etgold_cgame::{CGameModule, InterpolatedEntity, MAX_CLIENTS, WeaponId};
 use etgold_cvar::{CvarFlags, CvarRegistry};
 use etgold_physics::contents::{CONTENTS_WATER, MASK_PLAYERSOLID, SURF_LADDER};
 use etgold_physics::weapon::WEAPON_TYPE_MELEE;
@@ -299,7 +299,7 @@ pub fn resolve_local_cursor_hint(
     );
     let dist = tr.fraction * CH_DIST;
     if tr.fraction >= 1.0 {
-        if (clip.point_contents(tr.endpos, 0) & CONTENTS_WATER != 0)
+        if (clip.point_contents(tr.end_pos, 0) & CONTENTS_WATER != 0)
             && (clip.point_contents(start, 0) & CONTENTS_WATER == 0)
             && dist <= CH_WATER_DIST
         {

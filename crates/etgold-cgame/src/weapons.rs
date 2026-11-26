@@ -1395,7 +1395,7 @@ pub struct WeaponSelection {
     pub binoc_anim_override: Option<i32>,
     /// Switching cvars.
     pub config: WeaponSelectConfig,
-    last_spawn_count: Option<i16>,
+    pub(crate) last_spawn_count: Option<i16>,
 }
 
 impl Default for WeaponSelection {
@@ -2941,16 +2941,18 @@ mod tests {
             ..WeaponSelection::default()
         };
         let mut console = Vec::new();
-        let make_ctx = |ps: &PlayerState, time: i32| WeaponSelectContext {
-            ps,
-            snap_ps: ps,
-            time,
-            silenced_side_arm: 0,
-            zoomed_binoc: false,
-            water_level: 0,
-            pronedelay: 0,
-            crouch_eye_in_water: false,
-        };
+        fn make_ctx(ps: &PlayerState, time: i32) -> WeaponSelectContext<'_> {
+            WeaponSelectContext {
+                ps,
+                snap_ps: ps,
+                time,
+                silenced_side_arm: 0,
+                zoomed_binoc: false,
+                water_level: 0,
+                pronedelay: 0,
+                crouch_eye_in_water: false,
+            }
+        }
 
         // Raising binoculars: WEAP_ALTSWITCHTO for 500 ms, then `+zoom` + WEAP_IDLE2.
         sel.alt_weapon_with_feedback(&make_ctx(&ps, 1000), &mut console);
