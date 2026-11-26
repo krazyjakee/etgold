@@ -2337,12 +2337,30 @@ fn render_controls_tab(
                 .spacing([20.0, 6.0])
                 .show(ui, |ui| {
                     ui.label("Mouse Sensitivity (sensitivity)");
-                    if ui
-                        .add(egui::Slider::new(&mut input.sensitivity, 0.1..=15.0))
-                        .changed()
-                    {
-                        let _ = cvars.set_f32("sensitivity", input.sensitivity);
-                    }
+                    ui.horizontal(|ui| {
+                        let resp = ui.add(
+                            egui::Slider::new(&mut input.sensitivity, 0.05..=10.0)
+                                .logarithmic(true)
+                                .fixed_decimals(2)
+                                .step_by(0.01)
+                                .clamping(egui::SliderClamping::Never),
+                        );
+                        if resp.changed() {
+                            input.sensitivity = input.sensitivity.clamp(0.01, 50.0);
+                            let _ = cvars.set_f32("sensitivity", input.sensitivity);
+                        }
+                        let deg_per_count = input.sensitivity * input.m_yaw.abs();
+                        ui.label(
+                            egui::RichText::new(format!("{deg_per_count:.4}°/count"))
+                                .monospace()
+                                .size(11.0)
+                                .color(egui_colors::TEXT_MUTED),
+                        )
+                        .on_hover_text(
+                            "Matches W:ET / ET:Legacy m_yaw (0.022°/count at sensitivity 1.0). \
+                             Click the number to type values outside 0.05–10.0.",
+                        );
+                    });
                     ui.end_row();
 
                     ui.label("Mouse Acceleration (cl_mouseAccel)");
@@ -2391,18 +2409,20 @@ fn render_controls_tab(
         },
         |ui| {
             if let Some(cmd) = &draft.listening_for_command {
-                ui.label(
-                    egui::RichText::new(format!(
-                        "Press any key or mouse button to bind '{cmd}' ({}) — Esc to cancel...",
-                        if draft.listening_slot == 0 {
-                            "primary"
-                        } else {
-                            "secondary"
-                        }
-                    ))
-                    .strong()
-                    .color(egui_colors::ACCENT_GOLD),
-                );
+                let slot_label = if draft.listening_slot == 0 {
+                    "primary"
+                } else {
+                    "secondary"
+                };
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(format!("Listening for '{cmd}' ({slot_label})"))
+                            .strong()
+                            .color(egui_colors::ACCENT_GOLD),
+                    );
+                    ui.separator();
+                    crate::ui::input_hints::render_input_hint(ui, "ESCAPE", "Cancel", 11.5);
+                });
                 ui.add_space(4.0);
             }
 
@@ -3522,6 +3542,69 @@ fn render_display_tab(
             .size(11.5)
             .color(egui_colors::TEXT_MUTED),
         );
+    });
+
+    ui.add_space(6.0);
+
+    et_subwindow(ui, "INTERFACE SCALING (LIVE)", |ui| {
+        egui::Grid::new("settings_ui_scale_grid")
+            .num_columns(2)
+            .spacing([20.0, 8.0])
+            .show(ui, |ui| {
+                let raw_scale = cvars.get_f32("ui_scale").unwrap_or(0.0);
+                let mut auto = !(raw_scale.is_finite() && raw_scale > 0.0);
+                let current_zoom = ui.ctx().zoom_factor();
+
+                ui.label("Menu / UI Scale (ui_scale)");
+                ui.horizontal(|ui| {
+                    if ui
+                        .checkbox(&mut auto, "Auto")
+                        .on_hover_text(
+                            "Automatically scales menus for 1440p, ultrawide, and 4K displays.",
+                        )
+                        .changed()
+                    {
+                        if auto {
+                            let _ = cvars.set_f32("ui_scale", 0.0);
+                        } else {
+                            let snapped = ((current_zoom * 20.0).round() / 20.0)
+                                .clamp(crate::ui::UI_SCALE_MIN, crate::ui::UI_SCALE_MAX);
+                            let _ = cvars.set("ui_scale", &format!("{snapped:.2}"));
+                        }
+                    }
+                    let mut manual = if auto {
+                        current_zoom
+                    } else {
+                        raw_scale
+                    }
+                    .clamp(crate::ui::UI_SCALE_MIN, crate::ui::UI_SCALE_MAX);
+                    let slider = ui.add(
+                        egui::Slider::new(
+                            &mut manual,
+                            crate::ui::UI_SCALE_MIN..=crate::ui::UI_SCALE_MAX,
+                        )
+                        .step_by(0.05)
+                        .fixed_decimals(2)
+                        .suffix("x"),
+                    );
+                    if slider.changed() {
+                        let _ = cvars.set("ui_scale", &format!("{manual:.2}"));
+                    }
+                    let pct = (current_zoom * 100.0).round() as i32;
+                    let note = if auto {
+                        format!("{pct}% (Auto)")
+                    } else {
+                        format!("{pct}%")
+                    };
+                    ui.label(
+                        egui::RichText::new(note)
+                            .monospace()
+                            .size(11.0)
+                            .color(egui_colors::TEXT_MUTED),
+                    );
+                });
+                ui.end_row();
+            });
     });
 
     ui.add_space(6.0);

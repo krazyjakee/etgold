@@ -359,7 +359,9 @@ impl InitialProfileDraft {
             player_name,
             profile_name,
             profile_name_edited: false,
-            sensitivity: cvars.get_f32("sensitivity").unwrap_or(2.5),
+            sensitivity: cvars
+                .get_f32("sensitivity")
+                .unwrap_or(crate::input::DEFAULT_SENSITIVITY),
             invert_mouse: cvars.get_f32("m_pitch").is_some_and(|p| p < 0.0),
             error: None,
         }
@@ -634,7 +636,13 @@ fn render_initial_profile_modal_system(
                     ui.end_row();
 
                     ui.label(tr("Sensitivity:"));
-                    ui.add(egui::Slider::new(&mut draft.sensitivity, 0.1..=20.0));
+                    ui.add(
+                        egui::Slider::new(&mut draft.sensitivity, 0.05..=10.0)
+                            .logarithmic(true)
+                            .fixed_decimals(2)
+                            .step_by(0.01)
+                            .clamping(egui::SliderClamping::Never),
+                    );
                     ui.end_row();
 
                     ui.label("");

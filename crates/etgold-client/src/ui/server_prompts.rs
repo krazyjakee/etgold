@@ -240,10 +240,10 @@ pub fn render_server_prompts_system(
                 });
             } else if matches!(prompt, ActivePrompt::Complaint { .. }) {
                 ui.add_space(4.0);
-                ui.label(
-                    egui::RichText::new(format!("Press '{yes_key}' for YES, or '{no_key}' for NO"))
-                        .size(12.0)
-                        .color(egui_colors::TEXT_MUTED),
+                crate::ui::input_hints::render_input_hint_row(
+                    ui,
+                    &[(yes_key.as_str(), "Yes"), (no_key.as_str(), "No")],
+                    12.0,
                 );
             }
         });

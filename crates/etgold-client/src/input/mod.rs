@@ -373,10 +373,14 @@ fn strip_trailing_comment(part: &str) -> &str {
     part
 }
 
+/// Default mouse sensitivity (`sensitivity`, calibrated for modern 800–1600 DPI mice while
+/// keeping exact canonical `m_yaw` / `m_pitch` = `0.022` degrees per count).
+pub const DEFAULT_SENSITIVITY: f32 = 1.5;
+
 /// Mouse, keyboard and joystick tuning matching classic Quake / W:ET / ET:Legacy cvars.
 #[derive(Resource, Debug, Clone, Copy, PartialEq)]
 pub struct InputSettings {
-    /// Mouse sensitivity multiplier (`sensitivity`, default `2.5`).
+    /// Mouse sensitivity multiplier (`sensitivity`, default [`DEFAULT_SENSITIVITY`]).
     pub sensitivity: f32,
     /// Degrees of pitch per raw mouse count (`m_pitch`, default `0.022`).
     pub m_pitch: f32,
@@ -419,7 +423,7 @@ pub struct InputSettings {
 impl Default for InputSettings {
     fn default() -> Self {
         Self {
-            sensitivity: 2.5,
+            sensitivity: DEFAULT_SENSITIVITY,
             m_pitch: 0.022,
             m_yaw: 0.022,
             cl_mouse_accel: 0.0,
@@ -449,7 +453,7 @@ impl InputSettings {
         if let Some(v) = finite("sensitivity")
             && v > 0.0
         {
-            self.sensitivity = v.clamp(0.05, 50.0);
+            self.sensitivity = v.clamp(0.01, 50.0);
         }
         if let Some(v) = finite("m_pitch") {
             self.m_pitch = v;

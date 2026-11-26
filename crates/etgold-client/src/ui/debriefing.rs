@@ -938,18 +938,32 @@ pub fn reopen_debriefing_system(
     }
 }
 
-/// "Press TAB to reopen" hint while a closed debriefing can be reopened.
+/// Compact icon-oriented reopen hint while a closed debriefing can be reopened (#322).
 fn render_reopen_hint(ctx: &egui::Context) {
     egui::Area::new(egui::Id::new("etgold_debriefing_reopen"))
         .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 48.0))
         .interactable(false)
         .show(ctx, |ui| {
-            ui.label(
-                egui::RichText::new("INTERMISSION - press TAB or L to open the debriefing")
-                    .size(13.0)
-                    .strong()
-                    .color(egui_colors::ACCENT_GOLD),
-            );
+            egui::Frame::new()
+                .fill(egui::Color32::from_black_alpha(165))
+                .stroke(egui::Stroke::new(1.0, egui_colors::ET_BORDER))
+                .inner_margin(egui::Margin::symmetric(10, 4))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new("INTERMISSION")
+                                .size(12.0)
+                                .strong()
+                                .color(egui_colors::ACCENT_GOLD),
+                        );
+                        ui.separator();
+                        crate::ui::input_hints::render_input_hint_row(
+                            ui,
+                            &[("TAB", "Debriefing"), ("L", "Limbo")],
+                            12.0,
+                        );
+                    });
+                });
         });
 }
 
