@@ -1,11 +1,10 @@
-//! Message of the day (#107), after ET:Legacy `src/client/cl_main.c` (`CL_RequestMotd`,
-//! `CL_MotdPacket`, `com_motd`, `com_motdServer`, `com_motdString`).
+//! Message of the day (#107, #318), after `CL_RequestMotd` / `CL_MotdPacket` (`com_motd`,
+//! `com_motdServer`, `com_motdString`).
 //!
-//! When the server browser opens (and `com_motd 1`), a `getmotd` query goes to
-//! `com_motdServer` (default `motd.etlegacy.com:27951`) from a background thread; the reply's
-//! `motd` value, checked against the random challenge, lands in `com_motdString`, is printed to
-//! the console, and is embedded inside the Server Browser's `MESSAGE OF THE DAY` subwindow.
-//! One request per session.
+//! `com_motdServer` defaults to empty so ETGold never queries ET:Legacy's `motd.etlegacy.com`
+//! server (even if imported from an `etconfig.cfg`). When an ETGold-hosted MOTD server is
+//! configured (and `com_motd 1`), a `getmotd` query runs once per session from a background
+//! thread; otherwise the Server Browser displays `"Coming soon"`.
 
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
@@ -154,6 +153,21 @@ fn register_motd_system(mut cvars: ResMut<CvarStore>) {
     register_motd_cvars(&mut cvars.0);
 }
 
+/// Returns `true` when `server` is empty or points to ET:Legacy's MOTD host (`etlegacy.com`),
+/// which ETGold must never query (#318).
+#[must_use]
+pub fn is_unconfigured_or_legacy_motd_server(server: &str) -> bool {
+    let trimmed = server.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let (host, _) = motd_target(trimmed);
+    let host_lower = host.trim_end_matches('.').to_ascii_lowercase();
+    host_lower.is_empty()
+        || host_lower == "etlegacy.com"
+        || host_lower.ends_with(".etlegacy.com")
+}
+
 fn request_motd_system(cvars: Res<CvarStore>, mut state: ResMut<MotdState>) {
     if state.requested || !cvars.0.get_bool("com_motd").unwrap_or(false) {
         return;
@@ -166,6 +180,9 @@ fn request_motd_system(cvars: Res<CvarStore>, mut state: ResMut<MotdState>) {
         .unwrap_or(MOTD_SERVER_NAME)
         .to_owned();
     state.requested = true;
+    if is_unconfigured_or_legacy_motd_server(&server) {
+        return;
+    }
     let (tx, rx) = mpsc::channel();
     let spawned = std::thread::Builder::new()
         .name("etgold-motd".to_owned())
@@ -233,11 +250,17 @@ mod tests {
     }
 
     #[test]
-    fn motd_cvars_default_on_with_etlegacy_server() {
+    fn motd_cvars_default_empty_and_block_etlegacy_server() {
         let mut reg = CvarRegistry::new();
         register_motd_cvars(&mut reg);
         assert_eq!(reg.get_bool("com_motd"), Some(true));
-        assert_eq!(reg.get_str("com_motdServer"), Some(MOTD_SERVER_NAME));
+        assert_eq!(reg.get_str("com_motdServer"), Some(""));
         assert_eq!(reg.get_str("com_motdString"), Some(""));
+        assert!(is_unconfigured_or_legacy_motd_server(""));
+        assert!(is_unconfigured_or_legacy_motd_server("motd.etlegacy.com"));
+        assert!(is_unconfigured_or_legacy_motd_server(
+            "MOTD.ETLEGACY.COM:27951"
+        ));
+        assert!(!is_unconfigured_or_legacy_motd_server("motd.etgold.org"));
     }
 }
