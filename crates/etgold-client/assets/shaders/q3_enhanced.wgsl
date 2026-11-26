@@ -1363,20 +1363,14 @@ fn fragment(
         if (exp_flags & Q3_EXP_DIR_LIGHTGRID) != 0u && q3.exp_lg_ambient.a > 0.5 {
             let lg_dir = normalize(q3.exp_lg_dir.xyz);
             let ndl = clamp(dot(pbr_input.N, lg_dir) * 0.5 + 0.5, 0.0, 1.0);
-            let lg_diffuse = max(
+            let lg_diffuse = clamp(
                 q3.exp_lg_ambient.rgb + q3.exp_lg_directed.rgb * ndl,
                 vec3<f32>(0.045),
+                vec3<f32>(1.0),
             );
-            let half_v = normalize(lg_dir + pbr_input.V);
-            let spec_pow = mix(36.0, 8.0, pbr_input.material.perceptual_roughness);
-            let lg_spec = pow(clamp(dot(pbr_input.N, half_v), 0.0, 1.0), spec_pow) * (1.0 - pbr_input.material.perceptual_roughness) * 0.22;
             pbr_input.material.base_color = vec4<f32>(
-                clamp(pbr_input.material.base_color.rgb * lg_diffuse, vec3<f32>(0.0), vec3<f32>(1.5)),
+                pbr_input.material.base_color.rgb * lg_diffuse,
                 pbr_input.material.base_color.a,
-            );
-            pbr_input.material.emissive = vec4<f32>(
-                pbr_input.material.emissive.rgb + q3.exp_lg_directed.rgb * lg_spec,
-                pbr_input.material.emissive.a,
             );
         }
 

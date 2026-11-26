@@ -56,13 +56,19 @@ pub fn derive_pbr_hint(shader: &ShaderDef) -> PbrSurfaceHint {
         || shader.polygon_offset
         || contains_any(name, &["ice", "riverbed", "puddle"]);
 
-    let has_translucent_stage = shader.stages.iter().any(|s| {
+    // Name heuristics only classify surfaces whose base stage is actually see-through (#278):
+    // an opaque shader merely *named* `water` / `glass` — or an opaque envmap base stage with a
+    // masked diffuse overlay like `blitz_sd_windows` (`GL_ONE GL_ONE_MINUS_SRC_ALPHA`) — must not
+    // be forced translucent and tinted.
+    let primary_stage = shader
+        .stages
+        .iter()
+        .find(|s| !matches!(s.map, Some(MapSource::Lightmap)));
+    let base_is_translucent = primary_stage.is_some_and(|s| {
         s.blend_func
             .is_some_and(|b| b.is_translucent() && !b.is_filter())
     });
-    // Name heuristics only classify surfaces that are actually see-through (#278): an opaque
-    // shader merely *named* `water` / `glass` must not be forced translucent and tinted.
-    let see_through = parms.contains(SurfaceParms::TRANSLUCENT) || has_translucent_stage;
+    let see_through = parms.contains(SurfaceParms::TRANSLUCENT) || base_is_translucent;
 
     let is_water = parms.contains(SurfaceParms::WATER)
         || (!is_lava
@@ -96,14 +102,28 @@ pub fn derive_pbr_hint(shader: &ShaderDef) -> PbrSurfaceHint {
                 &["lights/", "flame", "fire", "glow", "neon", "lamp", "bulb"],
             ));
 
+    // Painted military armor (`tanks_sd/*`, fuel tanks) is matte painted steel, not polished
+    // bare metal — keep `"tank"` out of bare-metal heuristics so vehicle hulls retain their
+    // diffuse camouflage paint instead of reflecting white sun/sky specular.
     let is_metal = parms.contains(SurfaceParms::METALSTEPS)
         || contains_any(
             name,
             &[
-                "metal", "steel", "iron", "chrome", "copper", "brass", "alu", "tank", "pipe",
-                "grate", "girder", "rail", "barrel", "weapon",
+                "metal", "steel", "iron", "chrome", "copper", "brass", "alu", "pipe", "grate",
+                "girder", "rail", "barrel", "weapon",
             ],
         );
+
+    // Multi-stage shaders whose opaque Stage 0 is an envmap with an alpha-masked diffuse coat
+    // layered on top (`churchill_flat`, `mg42turret`, `blitz_sd_windows`) already composite their
+    // own selective specular reflection in the shader; keep the overall surface satin-matte.
+    let envmap_under_diffuse_coat = has_env_map
+        && primary_stage.is_some_and(|s| matches!(s.tc_gen, TcGen::Environment))
+        && shader.stages.iter().skip(1).any(|s| {
+            !matches!(s.map, Some(MapSource::Lightmap))
+                && s.blend_func
+                    .is_some_and(|b| b.is_translucent() && !b.is_additive() && !b.is_filter())
+        });
 
     let (roughness, metallic, reflectance): (f32, f32, f32) = if is_water {
         (0.08, 0.0, 0.55)
@@ -163,6 +183,8 @@ pub fn derive_pbr_hint(shader: &ShaderDef) -> PbrSurfaceHint {
         )
     {
         (0.78, 0.0, 0.35)
+    } else if envmap_under_diffuse_coat {
+        (0.62, 0.0, 0.38)
     } else if has_env_map {
         (0.28, 0.25, 0.60)
     } else {

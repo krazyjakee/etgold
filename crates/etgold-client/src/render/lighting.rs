@@ -657,10 +657,17 @@ pub fn decode_all_map_lightmaps<S: ImageSink + ?Sized>(
 
 #[inline]
 fn lightgrid_sample_to_color(ambient: glam::Vec3, directed: glam::Vec3) -> Color {
-    let combined = ambient + directed * 0.5;
-    if combined.length_squared() <= 1e-6 {
+    if ambient.length_squared() <= 1e-6 && directed.length_squared() <= 1e-6 {
         return Color::srgb(0.35, 0.35, 0.35);
     }
+
+    // IBSP v47 lightgrid cells are stored divided by 4 (`r_mapOverBrightBits = 2`), just like
+    // lightmaps (`R_ColorShiftLightingBytes`). Applying the same hue-preserving overbright shift
+    // and ET's `r_ambientScale` (0.5) keeps dynamic model albedos in the `[0.3, 1.0]` sRGB range
+    // instead of crushing them to `0.04–0.22` linear where specular glare washes out paint color.
+    let amb = color_shift_lighting(ambient, DEFAULT_LIGHTMAP_OVERBRIGHT) * ET_AMBIENT_SCALE;
+    let dir = color_shift_lighting(directed, DEFAULT_LIGHTMAP_OVERBRIGHT) * 0.5;
+    let combined = amb + dir;
 
     Color::srgb(
         combined.x.clamp(0.0, 1.0),
@@ -740,8 +747,12 @@ pub fn sample_lightgrid_directional_et(
         .to_linear();
         Vec3::new(s.red, s.green, s.blue)
     };
-    let ambient = to_lin(sample.ambient, LIGHTGRID_MIN_FLOOR);
-    let directed = to_lin(sample.directed, 0.0);
+    let amb_g =
+        color_shift_lighting(sample.ambient, DEFAULT_LIGHTMAP_OVERBRIGHT) * ET_AMBIENT_SCALE;
+    let dir_g = color_shift_lighting(sample.directed, DEFAULT_LIGHTMAP_OVERBRIGHT);
+    let lit_g = (amb_g + dir_g).min(glam::Vec3::ONE);
+    let ambient = to_lin(amb_g, LIGHTGRID_MIN_FLOOR);
+    let directed = (to_lin(lit_g, 0.0) - ambient).max(Vec3::ZERO);
     let raw_dir = et_to_bevy_normal(sample.direction);
     let dir_bevy = if raw_dir.is_finite() && raw_dir.length_squared() > 1e-6 {
         raw_dir.normalize()
@@ -1267,10 +1278,12 @@ pub fn spawn_map_lighting(
                 norm_c.y.clamp(0.0, 1.0),
                 norm_c.z.clamp(0.0, 1.0),
             );
-            // Calibrate hybrid illuminance gently around q3map_sun intensity so dynamic shadows
-            // and PBR specular highlights pop without crushing baked lightmap shadow areas.
-            let intensity_factor = (sun.intensity / 150.0).clamp(0.5, 2.0);
-            let base_lux = 30_000.0 * intensity_factor;
+            // Calibrate sun illuminance to Bevy's default camera exposure (`ET_UNIT_LIGHT_EXPOSURE`
+            // = 998.1; `illuminance / pi * view.exposure = 1.0` at ~3,136 lux) so sunlit dynamic
+            // models (vehicles, characters, props) match adjacent lightmapped BSP walls (~1.0–1.2x)
+            // instead of blowing out under 30k–60k lux specular/diffuse glare.
+            let intensity_factor = (sun.intensity / 150.0).clamp(0.6, 1.5);
+            let base_lux = 3_200.0 * intensity_factor;
             let transform = sun_transform_from_zup_dir(sun.sun_direction_zup());
             tracing::info!(
                 yaw = sun.yaw_deg,
@@ -1285,7 +1298,7 @@ pub fn spawn_map_lighting(
             let default_dir = glam::Vec3::new(0.45, 0.35, 0.82).normalize();
             (
                 Color::srgb(1.0, 0.96, 0.88),
-                26_000.0,
+                3_000.0,
                 sun_transform_from_zup_dir(default_dir),
             )
         }
@@ -1796,14 +1809,14 @@ mod tests {
             |x, _, _| {
                 if x == 0 {
                     etgold_bsp::LightGridCell {
-                        ambient: [30, 28, 25],
-                        directed: [10, 10, 10],
+                        ambient: [14, 12, 11],
+                        directed: [6, 6, 6],
                         lat_long: [0, 0],
                     }
                 } else {
                     etgold_bsp::LightGridCell {
-                        ambient: [180, 170, 160],
-                        directed: [250, 240, 210],
+                        ambient: [55, 52, 48],
+                        directed: [75, 70, 62],
                         lat_long: [40, 64],
                     }
                 }
@@ -1876,8 +1889,8 @@ mod tests {
         // A dim (not black) interior stays clearly darker than a sunlit cell, above the floor.
         let dim = lightgrid_bsp(glam::Vec3::new(64.0, 64.0, 128.0), [1, 1, 1], |_, _, _| {
             etgold_bsp::LightGridCell {
-                ambient: [70, 64, 60],
-                directed: [20, 20, 18],
+                ambient: [24, 22, 20],
+                directed: [8, 8, 7],
                 lat_long: [128, 200],
             }
         });
@@ -1886,6 +1899,19 @@ mod tests {
             .unwrap();
         assert!(amb.x < sun.0.x);
         assert_finite_sample((amb, Vec3::ZERO, Vec3::Y));
+
+        // Verify calibrated sun + ambient against Bevy's default camera exposure matches
+        // lightmapped world brightness (~1.0–1.5x) rather than 10x–20x overexposure.
+        let exposure = bevy::camera::Exposure::default().exposure();
+        let enhanced = super::super::presets::VisualPreset::Enhanced.profile();
+        let sun_diffuse =
+            (3_200.0 * enhanced.sun_illuminance_scale / std::f32::consts::PI) * exposure;
+        let ambient_fill = enhanced.ambient_brightness * exposure;
+        let total = sun_diffuse + ambient_fill;
+        assert!(
+            (1.2..=1.8).contains(&total),
+            "calibrated outdoor sun+ambient factor should match world lightmaps, got {total}"
+        );
     }
 
     #[test]

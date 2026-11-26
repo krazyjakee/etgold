@@ -1900,19 +1900,14 @@ pub fn standard_pbr_scalars(
 
     // Classic reproduces ET's `texture * light` exactly: PBR hints would darken lightmapped
     // "metal" surfaces (Bevy scales lightmap diffuse by `1 - metallic`) and add sun specular.
-    // Enhanced / Ultra keep a hint of metalness on baked-lit surfaces only: with no environment
-    // map, a 0.8-metallic lightmapped prop (fueldump fuel tanks) would otherwise render black.
+    // Enhanced / Ultra damp metalness (`* 0.3`) when no environment map is active: without IBL,
+    // a 0.8-metallic surface loses 80% of its diffuse albedo and reflects only harsh sun glare
+    // (Visual Lab IBL boosts baked metal back up via `Q3_META_BAKED_METAL`).
     if settings.preset == VisualPreset::Classic {
         return (perceptual_roughness, 0.0);
     }
-    let baked = matches!(
-        lighting_model(shader, has_lightmap),
-        Q3LightingModel::Lightmap | Q3LightingModel::VertexLight
-    );
-    (
-        perceptual_roughness,
-        if baked { metallic * 0.3 } else { metallic },
-    )
+    let _ = has_lightmap;
+    (perceptual_roughness, metallic * 0.3)
 }
 
 /// Assemble a complete [`Q3EnhancedMaterial`] combining Bevy [`StandardMaterial`] PBR properties
