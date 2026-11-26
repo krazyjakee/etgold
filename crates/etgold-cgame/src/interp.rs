@@ -404,8 +404,8 @@ pub fn bg_evaluate_trajectory_with_gravity(tr: &Trajectory, at_time_ms: i32, gra
         TrajectoryType::GravityFloat => {
             let delta_time = (at_time_ms - tr.tr_time) as f32 * 0.001;
             let mut result = tr.tr_base + tr.tr_delta * delta_time;
-            // Exact W:ET `TR_GRAVITY_FLOAT` uses 10% of default gravity.
-            result.z -= 0.5 * (gravity * 0.1) * delta_time * delta_time;
+            // Exact W:ET `TR_GRAVITY_FLOAT` (`bg_misc.c`): 20% gravity with linear `delta_time`.
+            result.z -= 0.5 * (gravity * 0.2) * delta_time;
             result
         }
         TrajectoryType::Accelerate => {
@@ -506,7 +506,7 @@ pub fn bg_evaluate_trajectory_delta_with_gravity(
         TrajectoryType::GravityFloat => {
             let delta_time = (at_time_ms - tr.tr_time) as f32 * 0.001;
             let mut vel = tr.tr_delta;
-            vel.z -= (gravity * 0.1) * delta_time;
+            vel.z -= (gravity * 0.2) * delta_time;
             vel
         }
         TrajectoryType::Accelerate => {
@@ -1954,5 +1954,29 @@ mod tests {
         let (origin, angles) = attach(None, false, false);
         assert_eq!(origin, parent_origin);
         assert!((angles.y - 105.0).abs() < 1e-3, "{angles:?}");
+    }
+
+    #[test]
+    fn gravity_float_matches_bg_misc_scale_and_linear_time() {
+        // #415: `BG_EvaluateTrajectory` uses `0.5 * (gravity * 0.2) * delta_time` (linear in dt),
+        // and `BG_EvaluateTrajectoryDelta` uses `(gravity * 0.2) * delta_time`.
+        let tr = Trajectory {
+            tr_type: TrajectoryType::GravityFloat,
+            tr_time: 1_000,
+            tr_duration: 0,
+            tr_base: Vec3::new(10.0, 20.0, 100.0),
+            tr_delta: Vec3::new(5.0, -2.0, 40.0),
+        };
+        // At dt = 2.0 s with gravity = 800:
+        // pos.z = 100 + 40*2 - 0.5*(800*0.2)*2 = 100 + 80 - 160 = 20.0
+        // (quadratic would have subtracted 320 instead of 160).
+        let pos = bg_evaluate_trajectory_with_gravity(&tr, 3_000, DEFAULT_GRAVITY);
+        assert!((pos - Vec3::new(20.0, 16.0, 20.0)).length() < 1e-4, "{pos:?}");
+        // vel.z = 40 - (800*0.2)*2 = 40 - 320 = -280.0
+        let vel = bg_evaluate_trajectory_delta_with_gravity(&tr, 3_000, DEFAULT_GRAVITY);
+        assert!(
+            (vel - Vec3::new(5.0, -2.0, -280.0)).length() < 1e-4,
+            "{vel:?}"
+        );
     }
 }

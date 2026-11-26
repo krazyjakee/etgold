@@ -5,11 +5,18 @@
 use std::collections::BTreeMap;
 
 use etgold_cgame::events::EntityEvent;
-use etgold_cgame::weapons::{DEFAULT_NO_AMMO_SOUND, WeaponId, WeaponSelectContext, WeaponSelection};
+use etgold_cgame::weapons::{
+    DEFAULT_NO_AMMO_SOUND, WeaponId, WeaponSelectContext, WeaponSelection,
+    mortar_crouch_eye_in_water,
+};
 use etgold_cgame::{CGameAudioEvent, CGameFrameInput, CGameRuntime, CHAN_AUTO, CHAN_WEAPON};
 use etgold_cvar::CmdArgs;
 use etgold_net::{PlayerState, Snapshot};
-use etgold_physics::{ClipMap, PERS_TEAM, STAT_HEALTH, weapon_entry};
+use etgold_physics::{
+    CONTENTS_WATER, ClipMap, ENTITYNUM_NONE, HOLDBREATHTIME, PERS_TEAM, PRONEDELAY_JUMP,
+    PmoveWorld, STAT_AIRLEFT, STAT_HEALTH, TraceResult, weapon_entry,
+};
+use glam::Vec3;
 
 const AXIS: i16 = 1;
 const ALLIES: i16 = 2;
@@ -46,6 +53,9 @@ fn ctx(ps: &PlayerState, time: i32) -> WeaponSelectContext<'_> {
         time,
         silenced_side_arm: 0,
         zoomed_binoc: false,
+        water_level: 0,
+        pronedelay: 0,
+        crouch_eye_in_water: false,
     }
 }
 
@@ -702,5 +712,116 @@ fn automatic_probes_stay_silent_and_actual_dry_fire_remains_audible() {
         "actual EV_NOAMMO dry-fire sound must remain audible when cg_weapSwitchNoAmmoSounds=0, \
          got {:?}",
         frame_out.audio
+    );
+}
+
+#[test]
+fn weapalt_checks_mortar_water_depth_and_mg_pronedelay_air_lock() {
+    use WeaponId as W;
+
+    struct WaterPlaneWorld {
+        surface_z: f32,
+    }
+
+    impl PmoveWorld for WaterPlaneWorld {
+        fn trace(
+            &self,
+            _start: Vec3,
+            end: Vec3,
+            _mins: Vec3,
+            _maxs: Vec3,
+            _mask: u32,
+        ) -> TraceResult {
+            TraceResult {
+                end_pos: end,
+                ..TraceResult::default()
+            }
+        }
+
+        fn point_contents(&self, point: Vec3) -> u32 {
+            if point.z <= self.surface_z {
+                CONTENTS_WATER
+            } else {
+                0
+            }
+        }
+    }
+
+    // 1. Mortar deployment rejected when `water_level == 3` or crouch eye is inside `MASK_WATER`.
+    let mut mortar_ps = player(AXIS, &[W::Mortar, W::MortarSet], W::Mortar);
+    mortar_ps.ground_entity_num = 0;
+    mortar_ps.origin = Vec3::new(0.0, 0.0, 10.0);
+    mortar_ps.crouch_view_height = 16.0;
+
+    let deep_water = WaterPlaneWorld { surface_z: 30.0 };
+    assert!(mortar_crouch_eye_in_water(&mortar_ps, &deep_water));
+    let shallow_water = WaterPlaneWorld { surface_z: 20.0 };
+    assert!(!mortar_crouch_eye_in_water(&mortar_ps, &shallow_water));
+
+    let mut sel = selection(W::Mortar);
+    let mut console = Vec::new();
+    let submerged_ctx = WeaponSelectContext {
+        water_level: 3,
+        ..ctx(&mortar_ps, 1_000)
+    };
+    sel.alt_weapon(&submerged_ctx, &mut console);
+    assert_eq!(sel.selected(), W::Mortar, "water_level == 3 blocks mortar");
+
+    let crouch_water_ctx = WeaponSelectContext {
+        crouch_eye_in_water: true,
+        ..ctx(&mortar_ps, 1_000)
+    };
+    sel.alt_weapon(&crouch_water_ctx, &mut console);
+    assert_eq!(
+        sel.selected(),
+        W::Mortar,
+        "crouch eye in MASK_WATER blocks mortar"
+    );
+
+    // Dry ground allows mortar deployment.
+    let dry_ctx = ctx(&mortar_ps, 1_000);
+    sel.alt_weapon(&dry_ctx, &mut console);
+    assert_eq!(sel.selected(), W::MortarSet);
+
+    // 2. Mobile MG auto-prone refused while airborne when `pronedelay & PRONEDELAY_JUMP != 0`.
+    let mut mg_ps = player(AXIS, &[W::MobileMg42, W::MobileMg42Set], W::MobileMg42);
+    mg_ps.ground_entity_num = ENTITYNUM_NONE;
+    mg_ps.stats[STAT_AIRLEFT] = HOLDBREATHTIME as i16;
+
+    let mut mg_sel = selection(W::MobileMg42);
+    let mut mg_console = Vec::new();
+    let air_locked_ctx = WeaponSelectContext {
+        pronedelay: PRONEDELAY_JUMP,
+        ..ctx(&mg_ps, 1_000)
+    };
+    mg_sel.alt_weapon(&air_locked_ctx, &mut mg_console);
+    assert_eq!(
+        mg_sel.selected(),
+        W::MobileMg42,
+        "pronedelay & PRONEDELAY_JUMP blocks airborne MG auto-prone"
+    );
+    assert!(mg_console.is_empty());
+
+    // Without `PRONEDELAY_JUMP` (or while grounded), MG auto-prone succeeds and emits `+prone`.
+    let air_unlocked_ctx = WeaponSelectContext {
+        pronedelay: 0,
+        ..ctx(&mg_ps, 1_000)
+    };
+    mg_sel.alt_weapon(&air_unlocked_ctx, &mut mg_console);
+    assert_eq!(mg_sel.selected(), W::MobileMg42Set);
+    assert_eq!(mg_console, vec!["+prone".to_owned(), "-prone".to_owned()]);
+
+    mg_ps.ground_entity_num = 0;
+    let mut grounded_sel = selection(W::MobileMg42);
+    let mut grounded_console = Vec::new();
+    let grounded_ctx = WeaponSelectContext {
+        pronedelay: PRONEDELAY_JUMP,
+        ..ctx(&mg_ps, 1_000)
+    };
+    grounded_sel.alt_weapon(&grounded_ctx, &mut grounded_console);
+    assert_eq!(grounded_sel.selected(), W::MobileMg42Set);
+    assert_eq!(
+        grounded_console,
+        vec!["+prone".to_owned(), "-prone".to_owned()]
     );
 }

@@ -59,7 +59,8 @@ pub use types::{
     encode_md3_normal, lerp_angle_deg, short_to_angle_deg,
 };
 pub use weap::{
-    MAX_WEAPON_SOUNDS, MAX_WP_ANIMATIONS, ParsedWeaponFile, W_MAX_PARTS, WeapLerpFrame,
-    WeaponAnimation, WeaponFile, WeaponIcons, WeaponParseDiagnostic, WeaponPart, WeaponSounds,
-    WeaponViewModel, load_weapon_config, parse_weapon_config, part_frame,
+    MAX_WEAPON_SOUNDS, MAX_WP_ANIMATIONS, ParsedWeaponFile, SoundSurface, W_MAX_PARTS,
+    W_MAX_SND_SURF, WeapLerpFrame, WeaponAnimation, WeaponFile, WeaponIcons,
+    WeaponParseDiagnostic, WeaponPart, WeaponSounds, WeaponViewModel, load_weapon_config,
+    parse_weapon_config, part_frame,
 };

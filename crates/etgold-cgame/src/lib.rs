@@ -22,12 +22,10 @@ pub mod view;
 pub mod weapons;
 
 pub use classes::{
-    ActiveBarrageWarning, BarrageKind, ClassChargeConfig, ClassSpecificState, ClassStateUpdate,
-    CovertOpsClassState, DownedTeammateIcon, EngineerActionKind, EngineerClassState,
-    FieldOpsClassState, MedicClassState, NUM_RANKS, PlantedDynamiteAlert, PlayerClass,
-    RANK_XP_THRESHOLDS, SK_NUM_SKILLS, SKILL_XP_THRESHOLDS, SkillCategory, SoldierClassState,
-    SpottedLandmineMarker, Team, calculate_charge_fraction, class_recharge_time_ms,
-    primary_weapons_for, rank_for_xp, rank_title, sidearm_for, skill_level_for_xp,
+    ClassChargeConfig, NUM_RANKS, PlayerClass, RANK_XP_THRESHOLDS, SK_NUM_SKILLS,
+    SKILL_XP_THRESHOLDS, SkillCategory, Team, adrenaline_fov_boost_deg, calculate_charge_fraction,
+    class_recharge_time_ms, primary_weapons_for, rank_for_xp, rank_title, sidearm_for,
+    skill_level_for_xp,
 };
 pub use engine_api::{
     CGAME_CVARS, CGameAudioEvent, CGameChatMessage, CGameCvarDef, CGameDecalEvent, CGameError,
@@ -40,7 +38,7 @@ pub use engine_api::{
 };
 pub use events::{
     DebrisMaterial, EV_EVENT_BITS, EV_EVENT_MASK, EntityEvent, EventContext, EventDispatcher,
-    MeansOfDeath, decode_byte_dir,
+    MeansOfDeath, bg_surface_for_footstep, decode_byte_dir, sound_surface_from_flags,
 };
 pub use interp::{
     DEFAULT_GRAVITY, EF_TAGCONNECT, EF_TELEPORT_BIT, InterpolatedEntity, MAX_BUFFERED_SNAPSHOTS,
@@ -87,7 +85,8 @@ pub use state::{
 };
 pub use view::{ViewHeightEvent, ViewInput, ViewOutput, ViewSettings, ViewState, hor_plus_fov};
 pub use weapons::{
-    MAX_WEAP_BANKS_MP, MAX_WEAPS_IN_BANK_MP, ViewModelState, WEAPON_BANKS_MP, WeaponAnimState,
-    WeaponCategory, WeaponDef, WeaponId, WeaponSelectConfig, WeaponSelectContext, WeaponSelection,
-    weapon_bank_index, weapon_def, weapon_equiv, weapon_selectable, zoom_limits,
+    MAX_WEAP_BANKS_MP, MAX_WEAPS_IN_BANK_MP, SoundSurface, ViewModelState, W_MAX_SND_SURF,
+    WEAPON_BANKS_MP, WeaponAnimState, WeaponCategory, WeaponDef, WeaponId, WeaponSelectConfig,
+    WeaponSelectContext, WeaponSelection, mortar_crouch_eye_in_water, weapon_bank_index,
+    weapon_def, weapon_equiv, weapon_selectable, zoom_limits,
 };

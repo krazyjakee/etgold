@@ -7,16 +7,19 @@ use std::sync::Arc;
 
 use etgold_cvar::CmdArgs;
 use etgold_net::{Gamestate, PlayerState, SNAPFLAG_SERVERCOUNT, Snapshot, TrajectoryType, UserCmd};
+use etgold_physics::weapon::{
+    WEAPON_TYPE_RIFLE, WEAPON_TYPE_RIFLENADE, WEAPON_TYPE_SCOPED, WEAPON_TYPE_SET,
+};
 use etgold_physics::{
-    ChargeTimes, ClipMap, CompositeWorld, DynamicEntityCollider, EntityFlags, PERS_TEAM, PmFlags,
-    PmType, PmoveConfig, STAT_HEALTH,
+    ChargeTimes, ClipMap, CompositeWorld, DynamicEntityCollider, EntityFlags, PERS_TEAM,
+    PW_ADRENALINE, PmFlags, PmType, PmoveConfig, STAT_HEALTH, weapon_has_type,
 };
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use tracing::debug;
 
 use crate::classes::{
-    ClassChargeConfig, ClassSpecificState, ClassStateUpdate, PlayerClass, Team, primary_weapons_for,
+    ClassChargeConfig, PlayerClass, Team, adrenaline_fov_boost_deg, primary_weapons_for,
 };
 use crate::engine_api::{
     CGameAudioEvent, CGameChatMessage, CGameError, CGameFrameInput, CGameHudAlert,
@@ -48,8 +51,8 @@ use crate::profile::{GameProfile, normalize_snapshot};
 use crate::splines::SplinePaths;
 use crate::view::{ViewInput, ViewState};
 use crate::weapons::{
-    DEFAULT_NO_AMMO_SOUND, ViewModelState, WeaponAssetTable, WeaponCategory, WeaponId,
-    WeaponSelectContext, WeaponSelection, weap_file_path, weapon_selectable,
+    DEFAULT_NO_AMMO_SOUND, ViewModelState, WeaponAssetTable, WeaponId, WeaponSelectContext,
+    WeaponSelection, mortar_crouch_eye_in_water, weap_file_path, weapon_bank_index,
 };
 
 /// Maximum retained entries in the rolling HUD kill feed.
@@ -200,8 +203,6 @@ pub struct CGameState {
     pub active_vote: Option<ActiveVote>,
     /// Rolling killfeed history.
     pub kill_feed: VecDeque<CGameKillFeedEntry>,
-    /// Active local player class-specific HUD state.
-    pub class_state: ClassSpecificState,
     /// Local Limbo menu selection state.
     pub limbo: LimboState,
     /// Latest centerprint message text, if any.
@@ -1055,45 +1056,6 @@ impl CGameState {
             self.kill_feed.push_back(entry.clone());
         }
     }
-
-    /// Refresh class-specific client HUD state from the latest predicted player state and
-    /// interpolated world entities.
-    pub fn update_class_state(
-        &mut self,
-        predicted_ps: &PlayerState,
-        entities: &[InterpolatedEntity],
-    ) {
-        let (class, team, skill, disguised_name, disguised_rank) =
-            match self.players.get(&self.local_client_num) {
-                Some(p) => (
-                    p.class,
-                    p.team,
-                    p.active_class_skill_level(),
-                    p.disguised_name.as_deref(),
-                    p.disguised_rank,
-                ),
-                None => (
-                    PlayerClass::from_i32(i32::from(predicted_ps.stats[5]))
-                        .unwrap_or(PlayerClass::Soldier),
-                    Team::from_i32(predicted_ps.team_num),
-                    0,
-                    None,
-                    0,
-                ),
-            };
-
-        self.class_state.update_from_frame(&ClassStateUpdate {
-            class,
-            team,
-            primary_skill_level: skill,
-            disguised_name,
-            disguised_rank,
-            ps: predicted_ps,
-            entities,
-            server_time_ms: self.server_time_ms,
-            charge_config: &self.match_info.charge_config,
-        });
-    }
 }
 
 /// Store or clear `table[index]`, growing the dense table only on insertion.
@@ -1226,6 +1188,9 @@ pub struct CGameRuntime {
     /// Sub-tick translational interpolation state for the local predicted player when rendering
     /// faster than `com_maxfps`.
     local_tick_interp: LocalTickInterp,
+    /// Cached `CG_PointContents(snap_ps.origin + crouchViewHeight, clientNum) & MASK_WATER != 0`
+    /// evaluated against the latest frame's collision world for `weapalt` mortar deployment (#412).
+    crouch_eye_in_water: bool,
 }
 
 /// Previous/current tick origins of the local predicted player for smooth sub-tick interpolation
@@ -1539,6 +1504,7 @@ impl CGameRuntime {
             triggered_mines: Vec::new(),
             frame_triggered_mines: Vec::new(),
             local_tick_interp: LocalTickInterp::default(),
+            crouch_eye_in_water: false,
         }
     }
 
@@ -1812,6 +1778,9 @@ impl CGameRuntime {
             time: self.state.server_time_ms,
             silenced_side_arm: self.prediction.silenced_side_arm(),
             zoomed_binoc: self.view.zoomed_binoc,
+            water_level: self.prediction.predicted_pmove_state().water_level,
+            pronedelay: self.prediction.pmove_config.pronedelay,
+            crouch_eye_in_water: self.crouch_eye_in_water,
         };
         let sel = &mut self.weapon_selection;
         let console = &mut out.console_commands;
@@ -1888,6 +1857,7 @@ impl CGameRuntime {
         self.triggered_mines.clear();
         self.frame_triggered_mines.clear();
         self.local_tick_interp.reset();
+        self.crouch_eye_in_water = false;
         self.grenade_last_time = 0;
         self.dynamic_colliders_scratch.clear();
         self.speaker_next_ms.clear();
@@ -2030,9 +2000,6 @@ impl CGameRuntime {
             input.base_fov_deg,
         );
 
-        // Refresh class-specific HUD state (Medic/Engineer/FieldOps/CovertOps/Soldier).
-        self.state.update_class_state(predicted_ps, &interpolated);
-
         // `CG_AddSoundWeapon`: hand-grenade cooking timer clicks (`gren_timer4..1.wav`) on each
         // 1000 ms countdown crossing of `ps.grenadeTimeLeft` (4 s fuse).
         if !following {
@@ -2080,6 +2047,7 @@ impl CGameRuntime {
             view_angles: predicted_ps.viewangles,
             view_weapon: snap_ps.weapon,
             legacy_game_sounds: self.state.game_profile.is_legacy(),
+            game_profile: self.state.game_profile,
             weapon_assets: &self.weapon_assets,
             objectives: &self.state.objectives,
             cs_strings: &self.state.cs_strings,
@@ -2193,6 +2161,14 @@ impl CGameRuntime {
         std::mem::swap(&mut self.active_looping_entities, &mut self.frame_looping);
         std::mem::swap(&mut self.triggered_mines, &mut self.frame_triggered_mines);
 
+        // `CG_Trace` / `CG_PointContents` see the solid entities too (doors, tanks, moving
+        // water), not just the static world.
+        let view_world = CompositeWorld {
+            clipmap,
+            entities: &self.dynamic_colliders_scratch,
+        };
+        self.crouch_eye_in_water = mortar_crouch_eye_in_water(snap_ps, &view_world);
+
         // Weapon selection bookkeeping and event-driven auto-switching.
         let ctx = WeaponSelectContext {
             ps: predicted_ps,
@@ -2200,6 +2176,9 @@ impl CGameRuntime {
             time,
             silenced_side_arm: self.prediction.silenced_side_arm(),
             zoomed_binoc: self.view.zoomed_binoc,
+            water_level: self.prediction.predicted_pmove_state().water_level,
+            pronedelay: self.prediction.pmove_config.pronedelay,
+            crouch_eye_in_water: self.crouch_eye_in_water,
         };
         self.weapon_selection
             .update(&ctx, &mut out.console_commands);
@@ -2238,7 +2217,6 @@ impl CGameRuntime {
                     event,
                     // #235: `bg_itemlist` order differs between `etmain` and ET:Legacy.
                     item_by_index_for(parm, legacy_items),
-                    &mut out.console_commands,
                 );
             }
         }
@@ -2269,16 +2247,7 @@ impl CGameRuntime {
             self.local_tick_interp.reset();
             self.prediction.smoothed_origin(time)
         };
-        let pm_type = net_pm_type_to_physics(predicted_ps.pm_type);
-        let pm_flags = PmFlags::from_bits_truncate(predicted_ps.pm_flags as u32);
-        let eflags = EntityFlags::from_bits_truncate(predicted_ps.e_flags as u32);
-        let free_look = !interpolating
-            && predicted_ps.viewlocked == 0
-            && !pm_flags.contains(PmFlags::TIME_LOCKPLAYER)
-            && !eflags.intersects(
-                EntityFlags::MG42_ACTIVE | EntityFlags::AAGUN_ACTIVE | EntityFlags::MOUNTEDTANK,
-            )
-            && matches!(pm_type, PmType::Normal | PmType::Noclip | PmType::Spectator);
+        let free_look = allow_free_look(interpolating, predicted_ps);
         let mut live_ps_storage;
         let view_ps = if free_look && let Some(live_angles) = input.live_view_angles_deg {
             live_ps_storage = predicted_ps.clone();
@@ -2298,12 +2267,6 @@ impl CGameRuntime {
             demo_playback: self.demo_playback,
             viewlock_target,
         };
-        // `CG_Trace` / `CG_PointContents` see the solid entities too (doors, tanks, moving
-        // water), not just the static world.
-        let view_world = CompositeWorld {
-            clipmap,
-            entities: &self.dynamic_colliders_scratch,
-        };
         let view = self.view.calc_view(&view_input, Some(&view_world));
         // `CG_UnderwaterSounds`: `underwater.wav` loops at the listener while the view is
         // submerged (#295).
@@ -2322,14 +2285,14 @@ impl CGameRuntime {
         }
         self.underwater_loop = view.underwater;
 
-        // Medic adrenaline FOV boost on top of the un-zoomed view.
+        // Medic adrenaline FOV boost on top of the un-zoomed view (#416).
         let (mut fov_x, mut fov_y) = (view.fov_x, view.fov_y);
-        if !view.scoped
-            && !view.binoculars
-            && let ClassSpecificState::Medic(m) = &self.state.class_state
-            && m.adrenaline_fov_boost_deg != 0.0
-        {
-            fov_x += m.adrenaline_fov_boost_deg;
+        let adrenaline_boost = adrenaline_fov_boost_deg(
+            predicted_ps.powerups[PW_ADRENALINE],
+            self.state.server_time_ms,
+        );
+        if !view.scoped && !view.binoculars && adrenaline_boost != 0.0 {
+            fov_x += adrenaline_boost;
             let aspect = self.view.settings.viewport_width / self.view.settings.viewport_height;
             fov_y = 2.0
                 * ((fov_x * 0.5).to_radians().tan() / aspect)
@@ -2438,8 +2401,34 @@ impl CGameRuntime {
     }
 }
 
-/// Evaluates `cg_autoswitch` (`0` = Off, `1` = Always, `2` = If new, `3` = If better,
-/// `4` = New or better) on local `EV_ITEM_PICKUP*` weapon / ammo pickup events.
+/// Returns `true` when intermediate render frames may bypass `predicted_ps.viewangles` with
+/// live mouse look (`#407`: disabled when prone, deployed on a mortar or bipod MG, in limbo,
+/// viewlocked, player-locked, mounted, or outside normal/noclip/spectator movement).
+#[must_use]
+fn allow_free_look(interpolating: bool, predicted_ps: &PlayerState) -> bool {
+    let pm_type = net_pm_type_to_physics(predicted_ps.pm_type);
+    let pm_flags = PmFlags::from_bits_truncate(predicted_ps.pm_flags as u32);
+    let eflags = EntityFlags::from_bits_truncate(predicted_ps.e_flags as u32);
+    !interpolating
+        && predicted_ps.viewlocked == 0
+        && !pm_flags.intersects(PmFlags::TIME_LOCKPLAYER | PmFlags::LIMBO)
+        && !eflags.intersects(
+            EntityFlags::MG42_ACTIVE
+                | EntityFlags::AAGUN_ACTIVE
+                | EntityFlags::MOUNTEDTANK
+                | EntityFlags::PRONE,
+        )
+        && !weapon_has_type(predicted_ps.weapon, WEAPON_TYPE_SET)
+        && matches!(pm_type, PmType::Normal | PmType::Noclip | PmType::Spectator)
+}
+
+/// `weaponstate_t::WEAPON_FIRING` / `WEAPON_RELOADING`.
+const WEAPON_FIRING: i32 = 7;
+const WEAPON_RELOADING: i32 = 9;
+
+/// Evaluates `CG_ItemPickup` (`cg_event.c`): handles unconditional `selectedWeaponDropped`
+/// replacement even when `cg_autoswitch == 0`, then `cg_autoswitch` (`1` = Always, `2` = If new,
+/// `3` = If better by weapon-bank order, `4` = New or better) for `IT_WEAPON` pickups only (#408).
 fn handle_pickup_autoswitch(
     auto_switch: i32,
     prev_weapons: [i32; 2],
@@ -2447,11 +2436,7 @@ fn handle_pickup_autoswitch(
     ctx: &WeaponSelectContext<'_>,
     event: EntityEvent,
     item: Option<&ItemDef>,
-    console: &mut Vec<String>,
 ) {
-    if auto_switch <= 0 {
-        return;
-    }
     if !matches!(
         event,
         EntityEvent::ItemPickup | EntityEvent::ItemPickupQuiet | EntityEvent::GlobalItemPickup
@@ -2465,35 +2450,76 @@ fn handle_pickup_autoswitch(
     let Some(item) = item else {
         return;
     };
-    if !matches!(item.item_type, ItemType::Weapon | ItemType::Ammo) {
+    if item.item_type != ItemType::Weapon {
         return;
     }
     let picked = item.weapon;
-    if !is_autoswitch_combat_weapon(picked) {
-        return;
-    }
     let picked_id = picked.as_i32();
-    let current_id = if weapon_selection.weapon_select != 0 {
-        weapon_selection.weapon_select
-    } else {
-        ctx.ps.weapon
+    let owns_in = |mask: [i32; 2], id: i32| {
+        (0..64).contains(&id) && (mask[(id >> 5) as usize] & (1 << (id & 31))) != 0
     };
-    if picked_id == current_id || !weapon_selectable(ctx.ps, picked_id) {
+
+    let mut selected_weapon_dropped = false;
+    // We just dropped the currently selected weapon
+    // (`!COM_BitCheck(cg.snap->ps.weapons, cg.weaponSelect)`).
+    if weapon_selection.weapon_select != 0
+        && !owns_in(ctx.snap_ps.weapons, weapon_selection.weapon_select)
+    {
+        let firing = ctx.snap_ps.weaponstate == WEAPON_FIRING;
+        weapon_selection.weapon_select = 0;
+        weapon_selection.weapon_select_during_firing = if firing { ctx.time } else { 0 };
+        selected_weapon_dropped = true;
+    }
+
+    let select_picked = |sel: &mut WeaponSelection| {
+        sel.weapon_select_time = ctx.time;
+        sel.weapon_select = picked_id;
+        sel.weapon_select_during_firing = if ctx.ps.weaponstate == WEAPON_FIRING {
+            ctx.time
+        } else {
+            0
+        };
+    };
+
+    // Keep a valid active weapon when a pickup replaces the currently selected one (for example
+    // MP40 -> Thompson swap via `+activate`). This does not depend on `cg_autoswitch`.
+    if selected_weapon_dropped && picked != WeaponId::AmmoPack && picked != WeaponId::None {
+        select_picked(weapon_selection);
+    }
+
+    if auto_switch <= 0 || ctx.ps.weaponstate == WEAPON_RELOADING {
         return;
     }
-    let current = WeaponId::from_i32(current_id).unwrap_or(WeaponId::None);
+
+    // Never autoswitch to scoped secondary modes, to a rifle while holding a rifle grenade, or to
+    // ammo packs (`WP_AMMO`).
+    if weapon_has_type(picked_id, WEAPON_TYPE_SCOPED)
+        || (weapon_has_type(weapon_selection.weapon_select, WEAPON_TYPE_RIFLENADE)
+            && weapon_has_type(picked_id, WEAPON_TYPE_RIFLE))
+        || !is_autoswitch_combat_weapon(picked)
+    {
+        return;
+    }
+
+    let current_id = weapon_selection.weapon_select;
+    if current_id == 0 || auto_switch == 1 {
+        select_picked(weapon_selection);
+        return;
+    }
+
     let is_new = !picked.is_owned_in_mask(prev_weapons);
-    let is_better = weapon_autoswitch_priority(picked) > weapon_autoswitch_priority(current);
+    let is_better = weapon_bank_index(current_id)
+        .zip(weapon_bank_index(picked_id))
+        .is_some_and(|((cur_bank, _), (pickup_bank, _))| pickup_bank > cur_bank);
 
     let should_switch = match auto_switch {
-        1 => true,
         2 => is_new,
         3 => is_better,
         4 => is_new || is_better,
         _ => false,
     };
     if should_switch {
-        weapon_selection.finish_weapon_change(ctx, current_id, picked_id, console);
+        select_picked(weapon_selection);
     }
 }
 
@@ -2512,22 +2538,6 @@ const fn is_autoswitch_combat_weapon(weapon: WeaponId) -> bool {
             | WeaponId::Airstrike
             | WeaponId::Artillery
     )
-}
-
-/// Relative combat tier for `cg_autoswitch` "If better" (`3`) and "New or better" (`4`).
-#[must_use]
-pub const fn weapon_autoswitch_priority(weapon: WeaponId) -> u8 {
-    match weapon.def().category {
-        WeaponCategory::None => 0,
-        WeaponCategory::Melee => 1,
-        WeaponCategory::Tool | WeaponCategory::Supply | WeaponCategory::Optics => 2,
-        WeaponCategory::Explosive => 3,
-        WeaponCategory::Pistol => 4,
-        WeaponCategory::Rifle => 5,
-        WeaponCategory::ScopedRifle => 6,
-        WeaponCategory::Smg => 7,
-        WeaponCategory::Heavy => 8,
-    }
 }
 
 /// `entityType_t::ET_PLAYER`.
@@ -2558,6 +2568,7 @@ impl CGameModule for CGameRuntime {
         self.triggered_mines.clear();
         self.frame_triggered_mines.clear();
         self.local_tick_interp.reset();
+        self.crouch_eye_in_water = false;
         self.grenade_last_time = 0;
         self.dynamic_colliders_scratch.clear();
         self.speaker_next_ms.clear();
@@ -2585,6 +2596,7 @@ impl CGameModule for CGameRuntime {
         self.triggered_mines.clear();
         self.frame_triggered_mines.clear();
         self.local_tick_interp.reset();
+        self.crouch_eye_in_water = false;
         self.grenade_last_time = 0;
         self.dynamic_colliders_scratch.clear();
         self.speaker_next_ms.clear();
@@ -3536,7 +3548,7 @@ mod tests {
             WeaponId::Luger.as_i32() as u8
         );
 
-        // Mode 1 (Always): ammo pickup for owned Luger while holding Knife switches to Luger.
+        // Mode 1 (Always): ammo pickups (`IT_AMMO`) must never trigger weapon switches (#408).
         assert_eq!(
             run_pickup(
                 1,
@@ -3545,7 +3557,21 @@ mod tests {
                 &[WeaponId::Knife, WeaponId::Luger],
                 ammo_9mm_item
             ),
-            WeaponId::Luger.as_i32() as u8
+            WeaponId::Knife.as_i32() as u8
+        );
+
+        // Mode 0 (Off): swapping the currently held weapon via `+activate` (`selectedWeaponDropped`)
+        // still updates `weapon_select` to the newly picked weapon (#408).
+        let thompson_item = crate::items::item_by_classname("weapon_thompson").unwrap().0 as i32;
+        assert_eq!(
+            run_pickup(
+                0,
+                &[WeaponId::Luger, WeaponId::Mp40],
+                WeaponId::Mp40,
+                &[WeaponId::Luger, WeaponId::Thompson],
+                thompson_item
+            ),
+            WeaponId::Thompson.as_i32() as u8
         );
 
         // Mode 2 (If new): switches to newly acquired Luger over MP40, skips already-owned MP40.
@@ -3928,5 +3954,148 @@ mod tests {
         }
         // Plays at once, waits 5000 +- 200 ms, then plays again.
         assert_eq!(plays, [true, false, true]);
+    }
+
+    #[test]
+    fn free_look_disables_bypass_when_prone_deployed_or_in_limbo() {
+        // #407: intermediate render frames must follow `predicted_ps.viewangles` whenever
+        // `PM_UpdateViewAngles` clamps or skips look input.
+        let base = PlayerState {
+            weapon: WeaponId::Mp40.as_i32(),
+            ..PlayerState::default()
+        };
+        assert!(allow_free_look(false, &base));
+        assert!(!allow_free_look(true, &base));
+
+        let mut limbo = base.clone();
+        limbo.pm_flags = PmFlags::LIMBO.bits() as i32;
+        assert!(!allow_free_look(false, &limbo));
+
+        let mut prone = base.clone();
+        prone.e_flags = EntityFlags::PRONE.bits() as i32;
+        assert!(!allow_free_look(false, &prone));
+
+        for set_weapon in [
+            WeaponId::MortarSet,
+            WeaponId::Mortar2Set,
+            WeaponId::MobileMg42Set,
+            WeaponId::MobileBrowningSet,
+        ] {
+            let mut deployed = base.clone();
+            deployed.weapon = set_weapon.as_i32();
+            assert!(
+                !allow_free_look(false, &deployed),
+                "{set_weapon:?} must disable free_look"
+            );
+        }
+    }
+
+    #[test]
+    fn pickup_autoswitch_guards_reloads_scoped_riflenade_and_uses_bank_order() {
+        // #408: `CG_ItemPickup` guards for reload, scoped, riflenade, and bank-ordered priority.
+        let make_ctx = |ps: &PlayerState| WeaponSelectContext {
+            ps,
+            snap_ps: ps,
+            time: 2_000,
+            silenced_side_arm: 0,
+            zoomed_binoc: false,
+            water_level: 0,
+            pronedelay: 0,
+            crouch_eye_in_water: false,
+        };
+        let mask_of = |weapons: &[WeaponId]| {
+            let mut m = [0_i32; 2];
+            for &w in weapons {
+                let id = w.as_i32();
+                m[(id >> 5) as usize] |= 1 << (id & 31);
+            }
+            m
+        };
+
+        let mp40_item = crate::items::item_by_classname("weapon_mp40").unwrap().1;
+        let panzer_item = crate::items::item_by_classname("weapon_panzerfaust")
+            .unwrap()
+            .1;
+        let kar98_item = crate::items::item_by_classname("weapon_kar98Rifle")
+            .unwrap()
+            .1;
+        let garand_scope_item = crate::items::item_by_classname("weapon_garandRifleScope")
+            .unwrap()
+            .1;
+
+        // 1. Reloading suppresses autoswitch even on mode 1.
+        let mut reloading_ps = PlayerState {
+            weapon: WeaponId::Luger.as_i32(),
+            weaponstate: WEAPON_RELOADING,
+            weapons: mask_of(&[WeaponId::Luger, WeaponId::Mp40]),
+            ..PlayerState::default()
+        };
+        let mut sel = WeaponSelection {
+            weapon_select: WeaponId::Luger.as_i32(),
+            ..WeaponSelection::default()
+        };
+        handle_pickup_autoswitch(
+            1,
+            mask_of(&[WeaponId::Luger]),
+            &mut sel,
+            &make_ctx(&reloading_ps),
+            EntityEvent::ItemPickup,
+            Some(mp40_item),
+        );
+        assert_eq!(sel.weapon_select, WeaponId::Luger.as_i32());
+
+        // 2. Scoped weapon pickup never autoswitches.
+        reloading_ps.weaponstate = 0;
+        reloading_ps.weapons = mask_of(&[WeaponId::Luger, WeaponId::GarandScope]);
+        handle_pickup_autoswitch(
+            1,
+            mask_of(&[WeaponId::Luger]),
+            &mut sel,
+            &make_ctx(&reloading_ps),
+            EntityEvent::ItemPickup,
+            Some(garand_scope_item),
+        );
+        assert_eq!(sel.weapon_select, WeaponId::Luger.as_i32());
+
+        // 3. Holding a rifle grenade (`WP_GPG40`) does not autoswitch to a picked rifle (`WP_KAR98`).
+        let rn_ps = PlayerState {
+            weapon: WeaponId::Gpg40.as_i32(),
+            weapons: mask_of(&[WeaponId::Gpg40, WeaponId::Kar98]),
+            ..PlayerState::default()
+        };
+        let mut rn_sel = WeaponSelection {
+            weapon_select: WeaponId::Gpg40.as_i32(),
+            ..WeaponSelection::default()
+        };
+        handle_pickup_autoswitch(
+            1,
+            mask_of(&[WeaponId::Gpg40]),
+            &mut rn_sel,
+            &make_ctx(&rn_ps),
+            EntityEvent::ItemPickup,
+            Some(kar98_item),
+        );
+        assert_eq!(rn_sel.weapon_select, WeaponId::Gpg40.as_i32());
+
+        // 4. Mode 3 ("If better") compares weapon banks: MP40 and Panzerfaust share bank 2, so
+        // picking up Panzerfaust while holding MP40 does NOT switch.
+        let bank_ps = PlayerState {
+            weapon: WeaponId::Mp40.as_i32(),
+            weapons: mask_of(&[WeaponId::Mp40, WeaponId::Panzerfaust]),
+            ..PlayerState::default()
+        };
+        let mut bank_sel = WeaponSelection {
+            weapon_select: WeaponId::Mp40.as_i32(),
+            ..WeaponSelection::default()
+        };
+        handle_pickup_autoswitch(
+            3,
+            mask_of(&[WeaponId::Mp40, WeaponId::Panzerfaust]),
+            &mut bank_sel,
+            &make_ctx(&bank_ps),
+            EntityEvent::ItemPickup,
+            Some(panzer_item),
+        );
+        assert_eq!(bank_sel.weapon_select, WeaponId::Mp40.as_i32());
     }
 }
