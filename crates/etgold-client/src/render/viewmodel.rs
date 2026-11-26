@@ -26,7 +26,7 @@ use etgold_physics::weapon::{WEAPON_TYPE_GRENADE, WEAPON_TYPE_MELEE, WEAPON_TYPE
 use etgold_physics::{PERS_HWEAPON_USE, PERS_TEAM, weapon_entry};
 
 use super::bsp_loader::{LoadedMapAssets, MapVfsResource};
-use super::lighting::{lightgrid_et_tint, sample_lightgrid_directional_et};
+use super::lighting::{lightgrid_et_tint, sample_viewmodel_lightgrid_et};
 use super::material::{LightgridVariantKey, Q3EnhancedMaterial, Q3MaterialAnimations};
 use super::models::{
     ModelMaterial, Q3ModelAssetCtx, et_axis_to_bevy_rotation, evaluated_mesh_to_bevy_mesh,
@@ -744,7 +744,8 @@ pub fn sync_viewmodel_system(
     // back to the flat tint on maps without a lightgrid).
     if let Some(bsp) = loaded_map.as_ref().and_then(|m| m.bsp.as_deref()) {
         let tint = lightgrid_et_tint(bsp, *eye);
-        let dir_sample = sample_lightgrid_directional_et(bsp, *eye);
+        let dir_sample =
+            sample_viewmodel_lightgrid_et(bsp, *eye, asset_params.settings.lightmap_overbright);
         let key = dir_sample.map_or_else(
             || LightgridVariantKey::flat(tint),
             |(ambient, directed, dir)| LightgridVariantKey::directional(ambient, directed, dir),

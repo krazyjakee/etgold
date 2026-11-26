@@ -1,0 +1,436 @@
+use bevy::anti_alias::taa::TemporalAntiAliasing;
+use bevy::asset::AssetPlugin;
+use bevy::camera::Hdr;
+use bevy::core_pipeline::prepass::{DeferredPrepass, DepthPrepass, MotionVectorPrepass};
+use bevy::ecs::message::MessageReader;
+use bevy::pbr::ScreenSpaceReflections;
+use bevy::prelude::*;
+use bevy::render::camera::{MipBias, TemporalJitter};
+use etgold_cvar::{CvarFlags, CvarRegistry};
+use image::RgbaImage;
+
+use super::*;
+use crate::render::bsp_loader::LoadedMapAssets;
+use crate::render::fog::GlobalFogState;
+use crate::render::material::{
+    Q3_EXP_DIR_LIGHTGRID, Q3_EXP_IBL, Q3_META_BAKED_METAL, Q3EnhancedExtension, Q3EnhancedMaterial,
+};
+use crate::render::presets::{RenderSettings, VisualPreset};
+use crate::render::sky::SkyPortalState;
+
+#[test]
+fn all_visual_lab_cvars_default_off_and_classic_bypasses_all() {
+    let mut reg = CvarRegistry::new();
+    for &(name, val) in VISUAL_LAB_CVARS {
+        let _ = reg.register(name, val, CvarFlags::ARCHIVE);
+    }
+    let cfg = VisualLabConfig::from_registry(&reg);
+    assert!(!cfg.enabled);
+    assert_eq!(cfg.enabled_feature_count(), 0);
+    assert!(!cfg.effective(VisualPreset::Enhanced, Some("oasis")).active);
+
+    // Enable everything, verify Classic preset and per-map opt-out both force all-off.
+    let mut all_on = VisualLabConfig {
+        enabled: true,
+        disabled_maps: "bremen, custom_indoor".to_owned(),
+        ibl: true,
+        dir_lightgrid: true,
+        volumetric_fog: true,
+        light_flicker: true,
+        dynamic_shadows: true,
+        micro_detail: true,
+        multi_scale_normals: true,
+        pom: true,
+        weather_surfaces: true,
+        foliage: true,
+        water_depth: true,
+        underwater_fx: true,
+        ssr: true,
+        aa_mode: VisualLabAaMode::Smaa,
+        sharpen: 0.5,
+        patch_subdivisions: 2,
+        soft_particles: true,
+        combat_debris: true,
+        sky_atmosphere: true,
+        pbr_sidecars: true,
+        ..Default::default()
+    };
+    assert_eq!(all_on.enabled_feature_count(), 20);
+    assert!(
+        all_on
+            .effective(VisualPreset::Enhanced, Some("oasis"))
+            .active
+    );
+    assert!(
+        !all_on
+            .effective(VisualPreset::Classic, Some("oasis"))
+            .active
+    );
+    assert!(
+        !all_on
+            .effective(VisualPreset::Enhanced, Some("maps/bremen.bsp"))
+            .active
+    );
+    assert!(
+        !all_on
+            .effective(VisualPreset::Ultra, Some("CUSTOM_INDOOR"))
+            .active
+    );
+
+    all_on.enabled = false;
+    assert!(!all_on.effective(VisualPreset::Ultra, Some("oasis")).active);
+}
+
+#[test]
+fn reset_and_map_opt_out_helpers_roundtrip_cleanly() {
+    let mut reg = CvarRegistry::new();
+    for &(name, val) in VISUAL_LAB_CVARS {
+        let _ = reg.register(name, val, CvarFlags::ARCHIVE);
+    }
+    reg.set("r_expEnabled", "1").unwrap();
+    reg.set("r_expIbl", "1").unwrap();
+    reg.set("r_expAaMode", "smaa").unwrap();
+    assert!(toggle_map_disabled_in_cvars(&mut reg, "maps/GoldRush.bsp"));
+    assert!(VisualLabConfig::from_registry(&reg).is_map_disabled(Some("goldrush")));
+    assert!(!toggle_map_disabled_in_cvars(&mut reg, "goldrush"));
+    assert!(!VisualLabConfig::from_registry(&reg).is_map_disabled(Some("goldrush")));
+
+    reset_all_visual_lab_cvars(&mut reg);
+    let after = VisualLabConfig::from_registry(&reg);
+    assert_eq!(after, VisualLabConfig::default());
+}
+
+#[test]
+fn sidecar_resolver_rejects_traversal_and_non_cosmetic_suffixes() {
+    let dir = std::env::temp_dir().join(format!("etgold-sidecar-unit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("textures/stone")).unwrap();
+    let img = RgbaImage::from_pixel(4, 4, image::Rgba([128, 128, 255, 255]));
+    img.save(dir.join("textures/stone/brick_n.png")).unwrap();
+    img.save(dir.join("textures/stone/brick.png")).unwrap();
+
+    assert!(resolve_cosmetic_sidecar_image(&dir, "textures/stone/brick", "_n").is_some());
+    // Diffuse / alpha / path traversal are strictly rejected.
+    assert!(resolve_cosmetic_sidecar_image(&dir, "textures/stone/brick", "").is_none());
+    assert!(resolve_cosmetic_sidecar_image(&dir, "textures/stone/brick", "_d").is_none());
+    assert!(resolve_cosmetic_sidecar_image(&dir, "../textures/stone/brick", "_n").is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Counts `AssetEvent::Modified` for Q3 materials and whether the runtime resource changed,
+/// observed in `Last` (after every Visual Lab system of the frame).
+#[derive(Resource, Default)]
+struct ChangeProbe {
+    modified_materials: usize,
+    runtime_changed: bool,
+}
+
+fn probe_changes_system(
+    mut events: MessageReader<AssetEvent<Q3EnhancedMaterial>>,
+    runtime: Res<VisualLabRuntimeAssets>,
+    mut probe: ResMut<ChangeProbe>,
+) {
+    probe.modified_materials += events
+        .read()
+        .filter(|e| matches!(e, AssetEvent::Modified { .. }))
+        .count();
+    probe.runtime_changed = runtime.is_changed();
+}
+
+fn visual_lab_test_app() -> App {
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+        .init_asset::<Image>()
+        .init_asset::<Q3EnhancedMaterial>()
+        .insert_resource(RenderSettings::with_preset(VisualPreset::Enhanced))
+        .init_resource::<LoadedMapAssets>()
+        .init_resource::<GlobalFogState>()
+        .init_resource::<SkyPortalState>()
+        .init_resource::<VisualLabConfig>()
+        .init_resource::<VisualLabDiagnostics>()
+        .init_resource::<VisualLabRuntimeAssets>()
+        .init_resource::<ChangeProbe>()
+        .add_systems(
+            Update,
+            (
+                refresh_visual_lab_map_assets_system,
+                apply_visual_lab_camera_system.after(refresh_visual_lab_map_assets_system),
+                sync_visual_lab_materials_system.after(apply_visual_lab_camera_system),
+            ),
+        )
+        .add_systems(Last, probe_changes_system);
+    app
+}
+
+fn add_material(app: &mut App, mat: Q3EnhancedMaterial) -> Handle<Q3EnhancedMaterial> {
+    app.world_mut()
+        .resource_mut::<Assets<Q3EnhancedMaterial>>()
+        .add(mat)
+}
+
+fn material(app: &App, h: &Handle<Q3EnhancedMaterial>) -> Q3EnhancedMaterial {
+    app.world()
+        .resource::<Assets<Q3EnhancedMaterial>>()
+        .get(h)
+        .expect("material")
+        .clone()
+}
+
+fn set_config(app: &mut App, f: impl FnOnce(&mut VisualLabConfig)) {
+    f(&mut app.world_mut().resource_mut::<VisualLabConfig>());
+}
+
+/// A first-person viewmodel material: lightgrid-only with directional shading applied.
+fn viewmodel_material() -> Q3EnhancedMaterial {
+    let mut mat = Q3EnhancedMaterial {
+        base: StandardMaterial {
+            unlit: true,
+            ..default()
+        },
+        extension: Q3EnhancedExtension::default(),
+    };
+    mat.extension.params.exp_info.x = Q3_EXP_DIR_LIGHTGRID;
+    mat.extension.params.exp_lg_ambient = Vec4::new(0.3, 0.3, 0.3, 1.0);
+    mat
+}
+
+/// A lightmapped surface whose PBR hint is metallic (`Q3_META_BAKED_METAL`), as built under
+/// Enhanced (`metallic = hint * 0.3`).
+fn baked_metal_material() -> Q3EnhancedMaterial {
+    let mut mat = Q3EnhancedMaterial {
+        base: StandardMaterial {
+            metallic: 0.24,
+            ..default()
+        },
+        extension: Q3EnhancedExtension::default(),
+    };
+    mat.extension.params.exp_info.z = Q3_META_BAKED_METAL;
+    mat.extension.params.exp_lg_directed.w = 0.8;
+    mat
+}
+
+#[test]
+fn material_sync_leaves_assets_untouched_when_nothing_changes() {
+    let mut app = visual_lab_test_app();
+    let wall = add_material(&mut app, baked_metal_material());
+    let before = material(&app, &wall);
+
+    // Visual Lab off: steady-state frames never touch the runtime resource or any material.
+    for _ in 0..4 {
+        app.update();
+    }
+    app.world_mut()
+        .resource_mut::<ChangeProbe>()
+        .modified_materials = 0;
+    for _ in 0..4 {
+        app.update();
+        let probe = app.world().resource::<ChangeProbe>();
+        assert!(
+            !probe.runtime_changed,
+            "VisualLabRuntimeAssets marked changed every frame"
+        );
+    }
+    assert_eq!(
+        app.world().resource::<ChangeProbe>().modified_materials,
+        0,
+        "material sync rewrote materials with Visual Lab off"
+    );
+    // A material added while Visual Lab is off is left exactly as built.
+    let late = add_material(&mut app, baked_metal_material());
+    app.update();
+    app.update();
+    assert_eq!(app.world().resource::<ChangeProbe>().modified_materials, 0);
+    let late_mat = material(&app, &late);
+    assert!(late_mat.extension.ceiling_texture.is_none());
+    assert!(late_mat.extension.height_texture.is_none());
+    assert_eq!(material(&app, &wall).base.metallic, before.base.metallic);
+
+    // Visual Lab on: one pass applies it, then steady-state frames are no-ops again.
+    set_config(&mut app, |c| {
+        c.enabled = true;
+        c.ibl = true;
+    });
+    app.update();
+    app.update();
+    assert_ne!(
+        material(&app, &wall).extension.params.exp_info.x & Q3_EXP_IBL,
+        0
+    );
+    app.world_mut()
+        .resource_mut::<ChangeProbe>()
+        .modified_materials = 0;
+    for _ in 0..4 {
+        app.update();
+    }
+    assert_eq!(
+        app.world().resource::<ChangeProbe>().modified_materials,
+        0,
+        "material sync rewrote unchanged materials every frame"
+    );
+}
+
+#[test]
+fn viewmodel_keeps_directional_lightgrid_with_dir_lightgrid_cvar_off() {
+    let mut app = visual_lab_test_app();
+    let gun = add_material(&mut app, viewmodel_material());
+
+    // Visual Lab off (`r_expDirLightgrid 0` default).
+    for _ in 0..3 {
+        app.update();
+    }
+    assert_ne!(
+        material(&app, &gun).extension.params.exp_info.x & Q3_EXP_DIR_LIGHTGRID,
+        0
+    );
+
+    // Visual Lab on with other features but `r_expDirLightgrid 0`, across several passes
+    // (weather / fog / runtime changes re-run the sync).
+    set_config(&mut app, |c| {
+        c.enabled = true;
+        c.ibl = true;
+        c.underwater_fx = true;
+        c.dir_lightgrid = false;
+    });
+    for i in 0..4 {
+        app.world_mut().resource_mut::<GlobalFogState>().underwater = i % 2 == 0;
+        app.update();
+        let flags = material(&app, &gun).extension.params.exp_info.x;
+        assert_ne!(
+            flags & Q3_EXP_DIR_LIGHTGRID,
+            0,
+            "Visual Lab sync cleared the viewmodel's directional lightgrid"
+        );
+        assert_ne!(flags & Q3_EXP_IBL, 0);
+    }
+
+    // Switching Visual Lab off clears only its own bits.
+    set_config(&mut app, |c| c.enabled = false);
+    app.update();
+    let flags = material(&app, &gun).extension.params.exp_info.x;
+    assert_eq!(flags, Q3_EXP_DIR_LIGHTGRID);
+    assert!(material(&app, &gun).base.unlit);
+}
+
+#[test]
+fn toggling_visual_lab_off_restores_preset_camera_and_metallic() {
+    let mut app = visual_lab_test_app();
+    let wall = add_material(&mut app, baked_metal_material());
+    // A camera as the Enhanced preset leaves it (no SSAO prepass in this test).
+    let cam = app.world_mut().spawn(Camera3d::default()).id();
+    let ssao = app
+        .world()
+        .resource::<RenderSettings>()
+        .profile()
+        .ssao_quality
+        .is_some();
+    app.update();
+
+    // SSR + TAA + IBL on.
+    set_config(&mut app, |c| {
+        c.enabled = true;
+        c.ibl = true;
+        c.ssr = true;
+        c.aa_mode = VisualLabAaMode::Taa;
+    });
+    app.update();
+    {
+        let w = app.world();
+        assert!(w.get::<Hdr>(cam).is_some());
+        assert!(w.get::<ScreenSpaceReflections>(cam).is_some());
+        assert!(w.get::<DeferredPrepass>(cam).is_some());
+        assert!(w.get::<TemporalAntiAliasing>(cam).is_some());
+        assert!(w.get::<TemporalJitter>(cam).is_some());
+        assert!(w.get::<MipBias>(cam).is_some());
+        assert!(w.get::<MotionVectorPrepass>(cam).is_some());
+        assert!(w.get::<DepthPrepass>(cam).is_some());
+    }
+    assert!((material(&app, &wall).base.metallic - 0.68).abs() < 1e-4);
+
+    // TAA -> inherit drops TAA's jitter / mip bias / motion vectors, SSR keeps depth.
+    set_config(&mut app, |c| c.aa_mode = VisualLabAaMode::Inherit);
+    app.update();
+    {
+        let w = app.world();
+        assert!(w.get::<TemporalAntiAliasing>(cam).is_none());
+        assert!(w.get::<TemporalJitter>(cam).is_none());
+        assert!(w.get::<MipBias>(cam).is_none());
+        assert!(w.get::<MotionVectorPrepass>(cam).is_none());
+        assert!(w.get::<DeferredPrepass>(cam).is_some());
+        assert!(w.get::<DepthPrepass>(cam).is_some());
+    }
+
+    // SSR off drops its deferred prepass with the depth prepass (never deferred w/o depth).
+    set_config(&mut app, |c| c.ssr = false);
+    app.update();
+    {
+        let w = app.world();
+        assert!(w.get::<ScreenSpaceReflections>(cam).is_none());
+        assert!(w.get::<DeferredPrepass>(cam).is_none());
+        assert_eq!(w.get::<DepthPrepass>(cam).is_some(), ssao);
+    }
+
+    // Back to Classic: Visual Lab's HDR goes (Classic is SDR) and the metallic boost is undone.
+    set_config(&mut app, |c| {
+        c.ssr = true;
+        c.aa_mode = VisualLabAaMode::Taa;
+    });
+    app.update();
+    app.world_mut().resource_mut::<RenderSettings>().preset = VisualPreset::Classic;
+    app.update();
+    {
+        let w = app.world();
+        assert!(
+            w.get::<Hdr>(cam).is_none(),
+            "Visual Lab left HDR on Classic"
+        );
+        assert!(w.get::<ScreenSpaceReflections>(cam).is_none());
+        assert!(w.get::<DeferredPrepass>(cam).is_none());
+        assert!(w.get::<TemporalAntiAliasing>(cam).is_none());
+        assert!(w.get::<TemporalJitter>(cam).is_none());
+        assert!(w.get::<MotionVectorPrepass>(cam).is_none());
+        assert!(w.get::<DepthPrepass>(cam).is_none());
+    }
+    let wall_mat = material(&app, &wall);
+    assert!((wall_mat.base.metallic - 0.24).abs() < 1e-6);
+    assert_eq!(wall_mat.extension.params.exp_info.x, 0);
+
+    // Same through the master switch on Enhanced.
+    app.world_mut().resource_mut::<RenderSettings>().preset = VisualPreset::Enhanced;
+    app.update();
+    assert!((material(&app, &wall).base.metallic - 0.68).abs() < 1e-4);
+    set_config(&mut app, |c| c.enabled = false);
+    app.update();
+    assert!((material(&app, &wall).base.metallic - 0.24).abs() < 1e-6);
+    let w = app.world();
+    assert!(w.get::<ScreenSpaceReflections>(cam).is_none());
+    assert!(w.get::<TemporalAntiAliasing>(cam).is_none());
+    assert!(w.get::<DeferredPrepass>(cam).is_none());
+}
+
+#[test]
+fn fallback_hemisphere_and_farbox_cubemaps_have_six_layers() {
+    let (fb, tint) = build_fallback_hemisphere_cubemap(
+        Vec3::new(0.2, 0.3, 0.5),
+        Vec3::new(0.4, 0.45, 0.5),
+        Vec3::new(0.1, 0.1, 0.1),
+        Some(Vec3::Y),
+        Vec3::ONE,
+    );
+    assert_eq!(fb.texture_descriptor.size.depth_or_array_layers, 6);
+    assert!(tint.x > 0.0 && tint.y > 0.0 && tint.z > 0.0);
+
+    let face = RgbaImage::from_pixel(8, 8, image::Rgba([180, 140, 100, 255]));
+    let faces: [Option<RgbaImage>; 6] = [
+        Some(face.clone()),
+        Some(face.clone()),
+        Some(face.clone()),
+        Some(face.clone()),
+        Some(face.clone()),
+        Some(face),
+    ];
+    let (cube, sky_tint, horizon_tint) =
+        build_sky_ibl_cubemap_from_farbox(&faces, Some(Vec3::Y), Vec3::ONE).expect("farbox");
+    assert_eq!(cube.texture_descriptor.size.depth_or_array_layers, 6);
+    assert!(sky_tint.x > sky_tint.z);
+    assert!(horizon_tint.x > 0.0);
+}
