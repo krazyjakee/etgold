@@ -759,8 +759,8 @@ fn mdx_bone_rotation_matches_row_major_r_calc_bone_and_primary_normal() {
     let aim_pose = skel
         .evaluate_pose(0, 0, 0.0, 0, 0, 0.0, Vec3::new(0.0, 90.0, 0.0))
         .expect("aim");
-    let expected_rot1 = angles_to_axis(Vec3::new(0.0, 45.0, 0.0))
-        * Mat3::from_mat4(pose0.bone_matrices[1]);
+    let expected_rot1 =
+        angles_to_axis(Vec3::new(0.0, 45.0, 0.0)) * Mat3::from_mat4(pose0.bone_matrices[1]);
     let actual_rot1 = Mat3::from_mat4(aim_pose.bone_matrices[1]);
     assert!(
         (actual_rot1.x_axis - expected_rot1.x_axis).length() < 1e-3

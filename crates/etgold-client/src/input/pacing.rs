@@ -169,10 +169,10 @@ fn monitor_overlap_area(pos: IVec2, size: UVec2, m: &MonitorSnapshot) -> u64 {
     }
     let x0 = i64::from(pos.x).max(i64::from(m.position.x));
     let y0 = i64::from(pos.y).max(i64::from(m.position.y));
-    let x1 = (i64::from(pos.x) + i64::from(size.x))
-        .min(i64::from(m.position.x) + i64::from(m.size.x));
-    let y1 = (i64::from(pos.y) + i64::from(size.y))
-        .min(i64::from(m.position.y) + i64::from(m.size.y));
+    let x1 =
+        (i64::from(pos.x) + i64::from(size.x)).min(i64::from(m.position.x) + i64::from(m.size.x));
+    let y1 =
+        (i64::from(pos.y) + i64::from(size.y)).min(i64::from(m.position.y) + i64::from(m.size.y));
     if x1 > x0 && y1 > y0 {
         (x1 - x0) as u64 * (y1 - y0) as u64
     } else {
@@ -1631,13 +1631,21 @@ mod tests {
         let w = app.world().get::<Window>(win).unwrap();
         assert_eq!(w.present_mode, PresentMode::AutoNoVsync);
         assert_eq!(w.desired_maximum_frame_latency, None);
-        assert!(!app.world().resource::<VisualLabRuntimeAssets>().vrr_status.active);
+        assert!(
+            !app.world()
+                .resource::<VisualLabRuntimeAssets>()
+                .vrr_status
+                .active
+        );
 
         // Return to Enhanced, then opt out current map via `r_expDisabledMaps` -> bypassed cleanly.
         app.world_mut().resource_mut::<RenderSettings>().preset = VisualPreset::Enhanced;
         app.update();
         assert_eq!(
-            app.world().get::<Window>(win).unwrap().desired_maximum_frame_latency,
+            app.world()
+                .get::<Window>(win)
+                .unwrap()
+                .desired_maximum_frame_latency,
             NonZeroU32::new(1)
         );
         app.world_mut()
@@ -1663,6 +1671,11 @@ mod tests {
         let w = app.world().get::<Window>(win).unwrap();
         assert_eq!(w.present_mode, PresentMode::AutoNoVsync);
         assert_eq!(w.desired_maximum_frame_latency, None);
-        assert!(!app.world().resource::<VisualLabRuntimeAssets>().vrr_status.active);
+        assert!(
+            !app.world()
+                .resource::<VisualLabRuntimeAssets>()
+                .vrr_status
+                .active
+        );
     }
 }

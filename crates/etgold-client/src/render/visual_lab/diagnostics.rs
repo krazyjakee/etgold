@@ -909,44 +909,36 @@ pub fn compute_feature_notes(
             }
         },
     );
-    push(
-        cfg.vrr,
-        "VRR Smart Frame Pacing",
-        "r_expVrr",
-        &|| {
-            let v = inp.vrr_status;
-            if v.active {
-                (
+    push(cfg.vrr, "VRR Smart Frame Pacing", "r_expVrr", &|| {
+        let v = inp.vrr_status;
+        if v.active {
+            (
+                Active,
+                format!(
+                    "{} Hz display -> {} FPS low-latency cap ({:?}, max latency 1)",
+                    v.refresh_hz, v.target_fps, v.present_mode
+                ),
+            )
+        } else {
+            match v.bypass_reason {
+                VrrBypassReason::ExplicitMaxFps => (
                     Active,
                     format!(
-                        "{} Hz display -> {} FPS low-latency cap ({:?}, max latency 1)",
-                        v.refresh_hz, v.target_fps, v.present_mode
+                        "Present mode {:?} (explicit r_maxfps overrides auto VRR cap)",
+                        v.present_mode
                     ),
-                )
-            } else {
-                match v.bypass_reason {
-                    VrrBypassReason::ExplicitMaxFps => (
-                        Active,
-                        format!(
-                            "Present mode {:?} (explicit r_maxfps overrides auto VRR cap)",
-                            v.present_mode
-                        ),
-                    ),
-                    VrrBypassReason::LowRefreshRate => (
-                        Bypassed,
-                        format!(
-                            "Bypassed: active display is {} Hz (<= 60 Hz)",
-                            v.refresh_hz
-                        ),
-                    ),
-                    VrrBypassReason::NoMonitorMetadata | VrrBypassReason::Disabled => (
-                        Bypassed,
-                        "Bypassed: active monitor refresh metadata unavailable".to_owned(),
-                    ),
-                }
+                ),
+                VrrBypassReason::LowRefreshRate => (
+                    Bypassed,
+                    format!("Bypassed: active display is {} Hz (<= 60 Hz)", v.refresh_hz),
+                ),
+                VrrBypassReason::NoMonitorMetadata | VrrBypassReason::Disabled => (
+                    Bypassed,
+                    "Bypassed: active monitor refresh metadata unavailable".to_owned(),
+                ),
             }
-        },
-    );
+        }
+    });
     push(
         cfg.motion_vectors,
         "Per-Object Motion Vectors",
@@ -959,9 +951,7 @@ pub fn compute_feature_notes(
             };
             (
                 Active,
-                format!(
-                    "MotionVectorPrepass active with teleport/cut history resets{blur}"
-                ),
+                format!("MotionVectorPrepass active with teleport/cut history resets{blur}"),
             )
         },
     );
@@ -1113,12 +1103,8 @@ pub fn update_visual_lab_diagnostics_system(
     mut diag: ResMut<VisualLabDiagnostics>,
     mut tracker: Local<DiagnosticsTracker>,
 ) {
-    let eff = CachedEffectiveVisualLab::resolve(
-        cached_eff.as_deref(),
-        &config,
-        &settings,
-        &loaded_map,
-    );
+    let eff =
+        CachedEffectiveVisualLab::resolve(cached_eff.as_deref(), &config, &settings, &loaded_map);
     let map_ptr = loaded_map
         .bsp
         .as_ref()
@@ -1150,14 +1136,7 @@ pub fn update_visual_lab_diagnostics_system(
         || tracker.last_eff != Some(eff)
         || (map_ptr.is_some() && dt > 0.0 && dt < 1.0);
     if needs_timing_update {
-        update_diagnostics_frame_timing(
-            dt,
-            map_ptr,
-            settings.preset,
-            eff,
-            &mut diag,
-            &mut tracker,
-        );
+        update_diagnostics_frame_timing(dt, map_ptr, settings.preset, eff, &mut diag, &mut tracker);
     }
 
     let now = time.elapsed_secs();

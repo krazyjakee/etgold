@@ -98,7 +98,10 @@ pub fn select_hud_head_frame(
     // Stock `animations/human/heads/base.anim` indices:
     //   0 = HD_IDLE1, 8 = HD_DAMAGED_IDLE1, 15 = HD_PAIN1
     let clip = if pain_timer > 0.0 {
-        clips.get(15).or_else(|| clips.get(8)).or_else(|| clips.first())
+        clips
+            .get(15)
+            .or_else(|| clips.get(8))
+            .or_else(|| clips.first())
     } else if health > 0 && health < DAMAGED_HEALTH_THRESHOLD {
         clips.get(8).or_else(|| clips.first())
     } else {
@@ -284,7 +287,9 @@ pub fn sync_hud_head_system(
         return;
     };
 
-    let draw_2d = cvars.as_deref().is_none_or(|c| c.0.get_i32("cg_draw2D").unwrap_or(1) != 0);
+    let draw_2d = cvars
+        .as_deref()
+        .is_none_or(|c| c.0.get_i32("cg_draw2D").unwrap_or(1) != 0);
     let obscured = overlays
         .as_deref()
         .is_some_and(|o| o.show_limbo || o.show_settings || o.show_console);

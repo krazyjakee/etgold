@@ -163,8 +163,7 @@ impl PipelineWarmupState {
     /// committed BSP has not yet spawned its Phase-2 proxies (#320).
     #[must_use]
     pub fn is_map_warmup_pending(&self, loaded_bsp_ptr: Option<usize>) -> bool {
-        self.map_proxies_active
-            || (loaded_bsp_ptr.is_some() && loaded_bsp_ptr != self.last_bsp_ptr)
+        self.map_proxies_active || (loaded_bsp_ptr.is_some() && loaded_bsp_ptr != self.last_bsp_ptr)
     }
 
     #[cfg(test)]
@@ -720,7 +719,10 @@ fn resolve_hanabi_slot_image(
 ///
 /// Only effects whose texture slots all resolve to real persistent [`Handle<Image>`]s are warmed,
 /// ensuring we never populate `bevy_hanabi`'s `PropertyBindGroups` cache with throwaway textures.
-fn spawn_hanabi_warmup_proxies(commands: &mut Commands, hanabi: &HanabiWarmupAssets<'_, '_>) -> usize {
+fn spawn_hanabi_warmup_proxies(
+    commands: &mut Commands,
+    hanabi: &HanabiWarmupAssets<'_, '_>,
+) -> usize {
     let Some(effect_assets) = hanabi.effect_assets.as_deref() else {
         return 0;
     };

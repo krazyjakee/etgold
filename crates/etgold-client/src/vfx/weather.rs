@@ -1403,9 +1403,7 @@ pub fn tick_weather_particles(
         && (ceiling_gpu.image.is_none() || ceiling_gpu.dims != dims || ceiling.is_changed())
     {
         if ceiling_gpu.image.is_none()
-            && let Some(shared) = runtime
-                .as_deref()
-                .and_then(|rt| rt.ceiling_texture.clone())
+            && let Some(shared) = runtime.as_deref().and_then(|rt| rt.ceiling_texture.clone())
         {
             ceiling_gpu.image = Some(shared);
         }

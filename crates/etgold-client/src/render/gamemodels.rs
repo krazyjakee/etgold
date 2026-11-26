@@ -16,9 +16,7 @@ use super::bsp_loader::{
 };
 use super::coords::et_to_bevy_pos;
 use super::image_quality::RenderCvarState;
-use super::lighting::{
-    LightgridLit, LightgridTemplate, MapEntity, sample_lightgrid_et_combined,
-};
+use super::lighting::{LightgridLit, LightgridTemplate, MapEntity, sample_lightgrid_et_combined};
 use super::material::{
     LightgridVariantKey, ModelMaterialCache, Q3EnhancedMaterial, Q3MaterialAnimations,
 };
@@ -218,17 +216,7 @@ fn spawn_md3_lod_model_with_skin(
 ) -> Entity {
     let key = lightgrid_tint.map(LightgridVariantKey::flat);
     spawn_md3_lod_model_inner(
-        commands,
-        ctx,
-        cache,
-        path,
-        skin_path,
-        transform,
-        scale,
-        key,
-        key,
-        false,
-        None,
+        commands, ctx, cache, path, skin_path, transform, scale, key, key, false, None,
     )
 }
 

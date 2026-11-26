@@ -799,7 +799,13 @@ mod tests {
         }
 
         // `#200` depth-soft variants bind the scene-depth slot while keeping their properties.
-        for spec in [&BLAST_SMOKE, &SMOKE_PUFF, &SMOKE_COLUMN, &FIRE, &FLAME_STREAM] {
+        for spec in [
+            &BLAST_SMOKE,
+            &SMOKE_PUFF,
+            &SMOKE_COLUMN,
+            &FIRE,
+            &FLAME_STREAM,
+        ] {
             let asset = build_with_depth(spec, Some(SoftDepthParams::FIRE));
             assert!(asset.name.ends_with("_soft_depth"), "{}", asset.name);
             assert!(

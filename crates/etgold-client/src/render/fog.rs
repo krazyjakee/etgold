@@ -128,7 +128,11 @@ impl FogSpec {
     /// near / far and colour and take the target density; dissimilar modes switch at once.
     #[must_use]
     pub fn lerp_from(&self, from: &Self, t: f32) -> Self {
-        let t = if t.is_finite() { t.clamp(0.0, 1.0) } else { 1.0 };
+        let t = if t.is_finite() {
+            t.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
         let mode = match (from.mode, self.mode) {
             (FogMode::Linear { start: s0, end: e0 }, FogMode::Linear { start, end }) => {
                 FogMode::Linear {
@@ -150,7 +154,13 @@ impl FogSpec {
     /// Bevy [`DistanceFog`] equivalent, sanitizing any non-finite parameters (#361).
     #[must_use]
     pub fn to_distance_fog(&self) -> DistanceFog {
-        let sanitize_unit = |v: f32| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
+        let sanitize_unit = |v: f32| {
+            if v.is_finite() {
+                v.clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        };
         let color = Color::srgb(
             sanitize_unit(self.color.x),
             sanitize_unit(self.color.y),

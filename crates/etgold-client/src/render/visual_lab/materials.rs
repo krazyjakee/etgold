@@ -222,12 +222,8 @@ pub fn sync_visual_lab_materials_system(
     mut state: Local<VisualLabMaterialSyncState>,
     mut added_ids: Local<Vec<AssetId<Q3EnhancedMaterial>>>,
 ) {
-    let eff = CachedEffectiveVisualLab::resolve(
-        cached_eff.as_deref(),
-        &config,
-        &settings,
-        &loaded_map,
-    );
+    let eff =
+        CachedEffectiveVisualLab::resolve(cached_eff.as_deref(), &config, &settings, &loaded_map);
     added_ids.clear();
     for ev in material_events.read() {
         if let AssetEvent::Added { id } = ev {

@@ -814,9 +814,7 @@ pub fn update_flares_system(
                     .as_ref()
                     .and_then(|s| materials.get(s))
                     .cloned()
-                    .unwrap_or_else(|| {
-                        flare_material(source.color, intensity, &Handle::default())
-                    });
+                    .unwrap_or_else(|| flare_material(source.color, intensity, &Handle::default()));
                 fading.base_color = flare_base_color(source.color, intensity);
                 let handle = materials.add(fading);
                 flare.material = handle.clone();
@@ -1273,11 +1271,7 @@ mod tests {
         let fov_y = 73.7_f32.to_radians();
         let fov_x = 2.0 * ((fov_y * 0.5).tan() * (16.0 / 9.0)).atan();
         // Screen corner lies outside horizontal half-FOV but inside viewport diagonal.
-        let corner_dir = Vec3::new(
-            (fov_x * 0.5).tan() * 0.98,
-            1.0,
-            (fov_y * 0.5).tan() * 0.98,
-        );
+        let corner_dir = Vec3::new((fov_x * 0.5).tan() * 0.98, 1.0, (fov_y * 0.5).tan() * 0.98);
         assert!(
             !flare_in_view_cone(corner_dir, Vec3::Y, fov_x),
             "old horizontal-only test cut off screen corners"
@@ -1406,7 +1400,10 @@ mod tests {
             .advance_by(std::time::Duration::from_secs_f32(0.05));
         app.update();
         assert_ne!(
-            app.world().get::<FlareBillboard>(corona_a).unwrap().material,
+            app.world()
+                .get::<FlareBillboard>(corona_a)
+                .unwrap()
+                .material,
             Handle::default()
         );
 
@@ -1418,7 +1415,10 @@ mod tests {
             app.update();
         }
         assert_eq!(
-            app.world().get::<FlareBillboard>(corona_a).unwrap().material,
+            app.world()
+                .get::<FlareBillboard>(corona_a)
+                .unwrap()
+                .material,
             Handle::default()
         );
         assert_eq!(

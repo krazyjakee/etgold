@@ -777,9 +777,7 @@ impl ClipMap {
     ) -> ModelWorldBounds {
         match self.models.get(model_idx) {
             Some(model)
-                if model_idx > 0
-                    && model.leaf.num_brushes == 0
-                    && model.leaf.num_patches == 0 =>
+                if model_idx > 0 && model.leaf.num_brushes == 0 && model.leaf.num_patches == 0 =>
             {
                 ModelWorldBounds::Missing
             }

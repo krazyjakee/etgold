@@ -1393,7 +1393,11 @@ mod tests {
         // so `bind ESCAPE "togglemenu"` in `poll_input_system` cannot immediately re-open it.
         press_esc(&mut app);
         assert!(!app.world().resource::<IngameMenuState>().open);
-        assert!(app.world().resource::<IngameMenuState>().escape_consumed_this_frame);
+        assert!(
+            app.world()
+                .resource::<IngameMenuState>()
+                .escape_consumed_this_frame
+        );
         assert!(!app.world().resource::<InputState>().capture_gameplay_input);
 
         // Next frame without Esc -> gameplay capture resumes cleanly.
@@ -1405,7 +1409,11 @@ mod tests {
             .clear();
         app.update();
         assert!(!app.world().resource::<IngameMenuState>().open);
-        assert!(!app.world().resource::<IngameMenuState>().escape_consumed_this_frame);
+        assert!(
+            !app.world()
+                .resource::<IngameMenuState>()
+                .escape_consumed_this_frame
+        );
         assert!(app.world().resource::<InputState>().capture_gameplay_input);
     }
 

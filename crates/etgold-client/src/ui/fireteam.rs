@@ -926,10 +926,8 @@ fn format_fireteam_rows(
         }
         slot.name = name;
         slot.health.clear();
-        let _ = std::fmt::Write::write_fmt(
-            &mut slot.health,
-            format_args!("{:>3}", row.health.max(0)),
-        );
+        let _ =
+            std::fmt::Write::write_fmt(&mut slot.health, format_args!("{:>3}", row.health.max(0)));
         slot.location.clear();
         if show_spawn && row.is_local {
             if spawn_only {

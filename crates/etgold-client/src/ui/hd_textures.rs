@@ -106,7 +106,9 @@ impl PackEdit {
         match self {
             Self::Enable => match pack_status(home) {
                 PackStatus::Enabled | PackStatus::Disabled => File::create(enabled).map(drop),
-                _ => Err(io::Error::other("The texture pack must be installed first.")),
+                _ => Err(io::Error::other(
+                    "The texture pack must be installed first.",
+                )),
             },
             Self::Disable => missing_ok(fs::remove_file(enabled)),
             Self::Remove => {
@@ -207,7 +209,9 @@ impl HdTextures {
                 Ok(InstallUpdate::Finished(result)) => break result,
                 Err(mpsc::TryRecvError::Empty) => return,
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    break Err(io::Error::other("The download worker stopped unexpectedly."));
+                    break Err(io::Error::other(
+                        "The download worker stopped unexpectedly.",
+                    ));
                 }
             }
         };
@@ -230,7 +234,10 @@ impl HdTextures {
 
 fn check_cancel(cancel: &AtomicBool) -> io::Result<()> {
     if cancel.load(Ordering::Relaxed) {
-        return Err(io::Error::new(io::ErrorKind::Interrupted, "Download cancelled"));
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "Download cancelled",
+        ));
     }
     Ok(())
 }
@@ -271,7 +278,10 @@ fn install_pack(
 ) -> io::Result<()> {
     let root = pack_root(home);
     let _lock = lock_pack(&root)?;
-    if matches!(pack_status(home), PackStatus::Enabled | PackStatus::Disabled) {
+    if matches!(
+        pack_status(home),
+        PackStatus::Enabled | PackStatus::Disabled
+    ) {
         return Ok(());
     }
     let staging = root.join("staging");
@@ -308,7 +318,10 @@ fn download_and_unpack(
         .new_agent();
     let mut response = agent.get(DOWNLOAD_URL).call().map_err(io::Error::other)?;
     if !response.status().is_success() {
-        return Err(io::Error::other(format!("Wolffiles returned {}", response.status())));
+        return Err(io::Error::other(format!(
+            "Wolffiles returned {}",
+            response.status()
+        )));
     }
     let zip_path = staging.join("download.zip");
     let mut last_update = Instant::now();
@@ -326,15 +339,19 @@ fn download_and_unpack(
     )?;
     let _ = tx.send(InstallUpdate::Progress(InstallProgress::Verifying));
     if file_sha256_hex(&zip_path)? != ARCHIVE_SHA256 {
-        return Err(io::Error::other("Wolffiles ZIP failed SHA-256 verification."));
+        return Err(io::Error::other(
+            "Wolffiles ZIP failed SHA-256 verification.",
+        ));
     }
     let _ = tx.send(InstallUpdate::Progress(InstallProgress::Installing));
-    let mut archive = ZipArchive::new(BufReader::new(File::open(&zip_path)?))
-        .map_err(io::Error::other)?;
+    let mut archive =
+        ZipArchive::new(BufReader::new(File::open(&zip_path)?)).map_err(io::Error::other)?;
     for (name, size) in PAKS {
         let entry = archive.by_name(name).map_err(io::Error::other)?;
         if !entry.is_file() || entry.size() != size {
-            return Err(io::Error::other(format!("Unexpected ZIP entry for {name}.")));
+            return Err(io::Error::other(format!(
+                "Unexpected ZIP entry for {name}."
+            )));
         }
         // The expected filenames are constants, never paths supplied by the archive.
         copy_exact(entry, &staging.join(name), size, cancel, |_| {})?;
@@ -409,7 +426,10 @@ pub(super) fn render_pack_info(ui: &mut egui::Ui) {
         ui.hyperlink_to("Wolffiles release", RELEASE_PAGE);
         ui.hyperlink_to("Contributor credits", CREDITS_PAGE);
     });
-    ui.label(format!("Download size · {:.1} MiB", ARCHIVE_BYTES as f64 / MIB));
+    ui.label(format!(
+        "Download size · {:.1} MiB",
+        ARCHIVE_BYTES as f64 / MIB
+    ));
 }
 
 pub(super) fn render_install_status(ui: &mut egui::Ui, pack: &HdTextures) {

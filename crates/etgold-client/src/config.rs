@@ -1928,7 +1928,9 @@ mod tests {
 
         client.cvars.set("cg_fov", "110").unwrap();
         let mut sysinfo = SystemInfoState::default();
-        sysinfo.sv_cvars.update(r"\N\1\V0\0 cg_fov 90", &client.cvars);
+        sysinfo
+            .sv_cvars
+            .update(r"\N\1\V0\0 cg_fov 90", &client.cvars);
         sysinfo.sv_cvars.apply(&mut client.cvars);
         assert_eq!(client.cvars.get_str("cg_fov"), Some("90"));
 

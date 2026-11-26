@@ -871,13 +871,8 @@ pub fn load_command_map_image(
     }
     let size = UVec2::new(rgba.width(), rgba.height());
     let pixels = premultiply_srgb_for_egui(&rgba).unwrap_or_else(|| rgba.into_raw());
-    let mut image = build_texture_image_from_raw(
-        size.x,
-        size.y,
-        pixels,
-        TextureFormat::Rgba8UnormSrgb,
-        true,
-    );
+    let mut image =
+        build_texture_image_from_raw(size.x, size.y, pixels, TextureFormat::Rgba8UnormSrgb, true);
     image.asset_usage = RenderAssetUsages::RENDER_WORLD;
     image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
         label: Some("etgold_command_map".to_owned()),
@@ -1593,24 +1588,33 @@ mod tests {
         // 2x2 upscaled 2x -> 4x4 => 3 mip levels (4, 2, 1).
         assert_eq!(cmd.size, UVec2::new(4, 4));
         let cmd_img = assets.get(&cmd.handle).expect("cmd map asset");
-        assert_eq!(cmd_img.texture_descriptor.format, TextureFormat::Rgba8UnormSrgb);
+        assert_eq!(
+            cmd_img.texture_descriptor.format,
+            TextureFormat::Rgba8UnormSrgb
+        );
         assert_eq!(cmd_img.texture_descriptor.mip_level_count, 3);
         assert_eq!(cmd_img.asset_usage, RenderAssetUsages::RENDER_WORLD);
 
-        let clouds = load_et_clouds_image(&res.vfs, "gfx/solid", true, &mut assets)
-            .expect("clouds texture");
+        let clouds =
+            load_et_clouds_image(&res.vfs, "gfx/solid", true, &mut assets).expect("clouds texture");
         let clouds_img = assets.get(&clouds.handle).expect("clouds asset");
-        assert_eq!(clouds_img.texture_descriptor.format, TextureFormat::Rgba8Unorm);
+        assert_eq!(
+            clouds_img.texture_descriptor.format,
+            TextureFormat::Rgba8Unorm
+        );
         assert_eq!(clouds_img.texture_descriptor.mip_level_count, 2);
         let ImageSampler::Descriptor(desc) = &clouds_img.sampler else {
             panic!("expected sampler descriptor");
         };
         assert_eq!(desc.address_mode_u, ImageAddressMode::Repeat);
 
-        let mask = load_et_clouds_image(&res.vfs, "gfx/solid", false, &mut assets)
-            .expect("mask texture");
+        let mask =
+            load_et_clouds_image(&res.vfs, "gfx/solid", false, &mut assets).expect("mask texture");
         let mask_img = assets.get(&mask.handle).expect("mask asset");
-        assert_eq!(mask_img.texture_descriptor.format, TextureFormat::Rgba8Unorm);
+        assert_eq!(
+            mask_img.texture_descriptor.format,
+            TextureFormat::Rgba8Unorm
+        );
         let ImageSampler::Descriptor(mask_desc) = &mask_img.sampler else {
             panic!("expected sampler descriptor");
         };
@@ -1658,9 +1662,15 @@ mod tests {
         }
         assert_eq!(ui.len(), MAX_CACHED_LEVELSHOTS);
         assert_eq!(assets.len(), MAX_CACHED_LEVELSHOTS);
-        assert!(ui.contains("levelshots/map0"), "touched entry must stay cached");
+        assert!(
+            ui.contains("levelshots/map0"),
+            "touched entry must stay cached"
+        );
         assert!(!ui.contains("levelshots/map1"), "LRU entry must be evicted");
-        assert!(!ui.is_known_missing("levelshots/map1"), "evicted entry must remain reloadable");
+        assert!(
+            !ui.is_known_missing("levelshots/map1"),
+            "evicted entry must remain reloadable"
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }

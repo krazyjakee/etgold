@@ -2076,13 +2076,12 @@ impl CGameRuntime {
         for skipped in &skipped_snaps {
             self.events.begin_entity_frame(skipped.server_time);
             for ent in &skipped.entities {
-                let origin = if ent.pos.tr_type == TrajectoryType::Stationary
-                    && ent.origin != Vec3::ZERO
-                {
-                    ent.origin
-                } else {
-                    ent.pos.tr_base
-                };
+                let origin =
+                    if ent.pos.tr_type == TrajectoryType::Stationary && ent.origin != Vec3::ZERO {
+                        ent.origin
+                    } else {
+                        ent.pos.tr_base
+                    };
                 self.events
                     .dispatch_entity_events(ent, origin, &ev_ctx, &mut out);
             }

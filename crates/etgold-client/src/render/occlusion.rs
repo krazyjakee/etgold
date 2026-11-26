@@ -289,7 +289,11 @@ pub struct WorldUnloadState<'w, 's> {
         'w,
         's,
         Entity,
-        Or<(With<WeatherEmitter>, With<ActiveSmokePlume>, With<WaterSplash>)>,
+        Or<(
+            With<WeatherEmitter>,
+            With<ActiveSmokePlume>,
+            With<WaterSplash>,
+        )>,
     >,
 }
 

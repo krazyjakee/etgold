@@ -670,7 +670,9 @@ fn parse_mdm_surface(
     let mut weights = Vec::with_capacity(num_verts);
     let mut max_bone_index: Option<u32> = None;
     for _ in 0..num_verts {
-        let normal = vert_reader.read_vec3("mdm.vert.normal")?.normalize_or_zero();
+        let normal = vert_reader
+            .read_vec3("mdm.vert.normal")?
+            .normalize_or_zero();
         let u = vert_reader.read_f32("mdm.vert.u")?;
         let v = vert_reader.read_f32("mdm.vert.v")?;
         let num_weights_raw = vert_reader.read_i32("mdm.vert.num_weights")?;

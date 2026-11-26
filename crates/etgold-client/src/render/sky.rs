@@ -637,10 +637,7 @@ impl SkyPortal {
         if !origin.is_finite() {
             return None;
         }
-        let raw_fov = ent
-            .get_f32("fov")
-            .filter(|v| v.is_finite())
-            .unwrap_or(90.0);
+        let raw_fov = ent.get_f32("fov").filter(|v| v.is_finite()).unwrap_or(90.0);
         let fov = if raw_fov <= 0.0 {
             90.0
         } else {
@@ -1152,7 +1149,13 @@ pub fn ensure_camera_sky_layers_system(
 }
 
 fn portal_distance_fog(fog: SkyPortalFog) -> DistanceFog {
-    let unit = |v: f32| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
+    let unit = |v: f32| {
+        if v.is_finite() {
+            v.clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    };
     let near = if fog.near.is_finite() {
         fog.near.max(0.0)
     } else {
@@ -1308,9 +1311,7 @@ pub fn update_sky_portal_camera_system(
         if let Projection::Perspective(main) = main_projection {
             let needs_update = match &*projection {
                 Projection::Perspective(current) => Some(
-                    current.fov != main.fov
-                        || current.near != main.near
-                        || current.far != main.far,
+                    current.fov != main.fov || current.near != main.near || current.far != main.far,
                 ),
                 _ => None,
             };

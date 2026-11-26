@@ -608,9 +608,7 @@ pub(crate) fn sync_multiview_cameras_system(
         if let Some(t) = views.targets.get(&pid) {
             let camera_entity = t.camera;
             let needs_resize = t.size != size;
-            if needs_resize
-                && let Some(t_mut) = views.targets.get_mut(&pid)
-            {
+            if needs_resize && let Some(t_mut) = views.targets.get_mut(&pid) {
                 if let Some(mut image) = images.get_mut(&t_mut.image) {
                     image.resize(Extent3d {
                         width: size.x,

@@ -315,9 +315,9 @@ pub fn model_material(
     let texture = resolve_model_texture(ctx.shaders, shader)?;
     let (base_color_texture, has_alpha) = match ctx.vfs {
         Some(vfs) => {
-            let (handle, has_alpha) =
-                ctx.textures
-                    .load_diffuse_with_alpha(vfs, ctx.images, &texture, false);
+            let (handle, has_alpha) = ctx
+                .textures
+                .load_diffuse_with_alpha(vfs, ctx.images, &texture, false);
             (Some(handle), has_alpha)
         }
         None => (None, false),
