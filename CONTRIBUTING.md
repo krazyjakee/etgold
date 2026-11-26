@@ -18,6 +18,14 @@ Thank you for your interest in contributing to **ETGold**!
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+
+# Same gates, faster: dedicated target dir, lld when installed, cargo-nextest when installed.
+# Add --fuzz for the fuzz build + seed corpus, --live for the live etlded suites.
+scripts/validate.sh
 ```
+
+GUI checks (`scripts/e2e_playtest.sh`, `scripts/visual_ab/capture_classic_ab.sh`) build a
+thin-LTO release binary by default; set `ETGOLD_E2E_CARGO_PROFILE=--profile=dev` /
+`ETGOLD_AB_CARGO_PROFILE=--profile=dev` for much faster local iterations.
 
 See [docs/design-guidelines.md](docs/design-guidelines.md) and [docs/testing-live-harness.md](docs/testing-live-harness.md) for engineering conventions and live `etlded` testing instructions.

@@ -24,9 +24,12 @@ readme = "README.md"
 
 [profile.dev]
 opt-level = 1
+# Line tables keep file:line backtraces while cutting link time and target-dir size.
+debug = "line-tables-only"
 
 [profile.dev.package."*"]
 opt-level = 3
+debug = false
 
 [profile.release]
 opt-level = 3

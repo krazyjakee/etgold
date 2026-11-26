@@ -4,25 +4,13 @@
 // Bevy system queries are inherently verbose; Bevy recommends allowing this lint.
 #![allow(clippy::type_complexity)]
 
-pub mod audio;
-pub mod bridge;
-pub mod cmd;
-pub mod config;
-pub mod crash;
-pub mod demo_play;
-pub mod diagnostics;
-pub mod i18n;
-pub mod input;
-pub mod irc;
-pub mod logging;
-pub mod motd;
-pub mod net_features;
-pub mod profile;
-pub mod render;
-pub mod roq;
-pub mod screenshot;
-pub mod ui;
-pub mod vfx;
+// The client modules live in the `etgold_client` library target; importing them here (instead
+// of re-declaring them with `mod`) keeps `crate::<module>` paths working while the ~126k-line
+// client is compiled and unit-tested once, not twice.
+use etgold_client::{
+    audio, bridge, cmd, config, crash, demo_play, diagnostics, i18n, input, irc, logging, motd,
+    net_features, profile, render, roq, screenshot, ui, vfx,
+};
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
