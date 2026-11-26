@@ -226,8 +226,13 @@ fn load_levelshot(vfs: &Vfs, map: &str) -> Option<LevelshotImage> {
     None
 }
 
+/// Maximum seconds to hold `UiScreen::Connecting` while GPU shader pipelines warm up (#320),
+/// preventing an indefinite stall if a dynamic material keeps queueing pipelines.
+const MAX_PIPELINE_WARMUP_HOLD_SECS: f64 = 6.0;
+
 /// `Update`: refreshes the connecting-screen view-model and switches screens as the link moves
-/// between handshake, download, loading and in-game.
+/// between handshake, download, loading, GPU shader warmup, and in-game.
+#[allow(clippy::too_many_arguments)]
 pub fn sync_connection_ui_system(
     time: Res<Time<Real>>,
     session: Res<ClientGameSession>,
@@ -235,6 +240,11 @@ pub fn sync_connection_ui_system(
     screen: Res<State<UiScreen>>,
     mut next_screen: ResMut<NextState<UiScreen>>,
     mut ui: ResMut<ConnectionUiState>,
+    pipelines_ready: Option<Res<crate::render::pipeline_warmup::RenderPipelinesReady>>,
+    warmup: Option<Res<crate::render::pipeline_warmup::PipelineWarmupState>>,
+    loaded_map: Option<Res<crate::render::LoadedMapAssets>>,
+    map_load: Option<Res<crate::render::MapLoadState>>,
+    mut warmup_hold_since: Local<Option<f64>>,
 ) {
     let (state, awaiting_info) = session
         .net
@@ -242,16 +252,50 @@ pub fn sync_connection_ui_system(
         .map_or((ConnectionState::Disconnected, false), |n| {
             (n.state(), n.awaiting_server_info())
         });
-    let stage = connect_stage(
+    let mut stage = connect_stage(
         state,
         awaiting_info,
         &session.link.phase,
         session.download.is_active(),
     );
+
+    // Hold the simplified loading screen while the server link is already `LinkPhase::Active`
+    // (keeping network keepalives/usercmds flowing) until CPU map chunks and GPU shader
+    // pipelines finish warming up (#320). Headless tests have `frames_rendered() == 0`.
+    let current_screen = *screen.get();
+    if stage.is_none()
+        && current_screen == UiScreen::Connecting
+        && session.link.phase == LinkPhase::Active
+    {
+        let bsp_ptr = loaded_map
+            .as_deref()
+            .and_then(|m| m.bsp.as_ref())
+            .map(|b| std::sync::Arc::as_ptr(b) as usize);
+        let cpu_loading = map_load.as_deref().is_some_and(|m| m.is_loading());
+        let gpu_warming = pipelines_ready.as_deref().is_some_and(|ready| {
+            ready.frames_rendered() > 0
+                && (!ready.is_ready()
+                    || warmup
+                        .as_deref()
+                        .is_some_and(|w| w.is_map_warmup_pending(bsp_ptr)))
+        });
+        if cpu_loading || gpu_warming {
+            let now = time.elapsed_secs_f64();
+            let started = *warmup_hold_since.get_or_insert(now);
+            if now - started < MAX_PIPELINE_WARMUP_HOLD_SECS {
+                stage = Some(ConnectStage::WarmingPipelines);
+            }
+        } else {
+            *warmup_hold_since = None;
+        }
+    } else {
+        *warmup_hold_since = None;
+    }
+
     if ui.stage != stage {
         ui.stage = stage;
     }
-    if let Some(next) = desired_screen(*screen.get(), stage, &session.link.phase) {
+    if let Some(next) = desired_screen(current_screen, stage, &session.link.phase) {
         next_screen.set(next);
     }
     if stage.is_none() {
@@ -300,6 +344,7 @@ pub fn sync_connection_ui_system(
 
     let map = match &session.link.phase {
         LinkPhase::Loading { map } => map.clone(),
+        LinkPhase::Active if stage == Some(ConnectStage::WarmingPipelines) => ui.map.clone(),
         _ => String::new(),
     };
     if ui.map != map {
