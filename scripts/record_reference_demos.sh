@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Record reference .dm_84 demos with the stock ET:Legacy client (etl.x86_64) hosting a listen
-# server full of Omni-Bots, for the strict replay audit (#112):
+# Record reference .dm_84 demos with the stock ET:Legacy client (etl.x86_64) spectating a
+# dedicated ET:Legacy server (etlded.x86_64) full of Omni-Bots, for the strict replay audit
+# (#112):
 #
 #   ETGOLD_AUDIT_DEMOS=target/reference-demos cargo test -p etgold-cgame --test dm84_audit
 #   cargo run -p etgold-cgame --example dm84_audit -- target/reference-demos --strict
@@ -10,14 +11,20 @@
 # go to the output directory (default target/reference-demos, git-ignored via *.dm_84).
 #
 # Each map runs a bot match (objective gametype, all five classes, objectives, vehicles,
-# MG42s, mortars, flamethrowers, revives) with cl_autorecord 1 while the local player follows
-# the bots as a spectator. The timelimit ends the round inside the recording (intermission) and
-# `nextmap` loads the next map so the demo also covers a map transition.
+# MG42s, mortars, flamethrowers, revives) while the client records with cl_autorecord 1 and
+# follows a bot as a spectator. Near the end the server's timelimit is cut so the round ends
+# inside the recording (intermission), and `nextmap` loads the next map, which the client
+# records as a second demo (map transition).
+#
+# A listen server (etl.x86_64 hosting the bots itself) is not used: with Omni-Bots it stops
+# sending snapshots about a minute into the match (the client spins, the demo stops growing).
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ET_DIR="${ETGOLD_ET_DIR:-$HOME/etlegacy}"
 ETL="${ETGOLD_ETL:-$ET_DIR/etl.x86_64}"
+ETLDED="${ETGOLD_ETLDED:-$ET_DIR/etlded.x86_64}"
+PORT="${ETGOLD_DEMO_PORT:-27975}"
 MOD="${ETGOLD_DEMO_MOD:-legacy}"
 MAPS="${ETGOLD_DEMO_MAPS:-oasis goldrush radar fueldump battery}"
 MINUTES="${ETGOLD_DEMO_MINUTES:-4}"   # recording length per map (>= 3 for a 2+ minute round)
@@ -30,15 +37,33 @@ HEIGHT="${ETGOLD_DEMO_HEIGHT:-540}"
 die() { echo "ERROR: $*" >&2; exit 1; }
 
 [[ -x "$ETL" ]] || die "etl client not found at $ETL (set ETGOLD_ET_DIR / ETGOLD_ETL)"
+[[ -x "$ETLDED" ]] || die "etlded server not found at $ETLDED (set ETGOLD_ETLDED)"
 [[ -f "$ET_DIR/etmain/pak0.pk3" ]] || die "pak0.pk3 missing under $ET_DIR/etmain"
 [[ -d "$OMNIBOT_PATH" ]] || die "Omni-Bot not found at $OMNIBOT_PATH (set ETGOLD_OMNIBOT_PATH)"
 [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]] || die "no DISPLAY / WAYLAND_DISPLAY: etl.x86_64 needs a display (try xvfb-run -s '-screen 0 1280x720x24' $0)"
-command -v timeout >/dev/null || die "coreutils 'timeout' is required"
 (( MINUTES >= 2 )) || die "ETGOLD_DEMO_MINUTES must be >= 2"
 
 mkdir -p "$OUT_DIR"
 read -r -a MAP_LIST <<<"$MAPS"
-SECONDS_PER_MAP=$(( MINUTES * 60 + 60 ))   # + load time and the transition into the next map
+ROUND_SECONDS=$(( MINUTES * 60 ))
+# After the round: intermission (ET:Legacy waits up to 60 s) and loading the next map.
+TAIL_SECONDS=100
+
+# The ET:Legacy qagame statically links parts of libstdc++ and segfaults in
+# ETInterface::AddBot (std::ostream) as soon as Omni-Bot adds a bot unless the system
+# libstdc++ is preloaded. ETGOLD_ETL_LD_PRELOAD overrides the library ("" disables it).
+if [[ -z "${ETGOLD_ETL_LD_PRELOAD+x}" ]]; then
+  ETGOLD_ETL_LD_PRELOAD="$(ldconfig -p 2>/dev/null | awk '/libstdc\+\+\.so\.6 .*x86-64/ {print $NF; exit}')"
+fi
+
+# Omni-Bot saves `bot minbots/maxbots` into the install's omni-bot.cfg (SaveConfigChanges):
+# put the user's file back afterwards.
+OMNIBOT_CFG="$OMNIBOT_PATH/et/user/omni-bot.cfg"
+OMNIBOT_CFG_BACKUP=""
+if [[ -f "$OMNIBOT_CFG" ]]; then
+  OMNIBOT_CFG_BACKUP="$(mktemp -t etgold-omnibot-cfg-XXXXXX)"
+  cp -p "$OMNIBOT_CFG" "$OMNIBOT_CFG_BACKUP"
+fi
 
 # Always isolate fs_homepath in a temp dir and clean up on interrupt unless ETGOLD_KEEP_HOMEPATH is set.
 ACTIVE_HOME=""
@@ -46,16 +71,47 @@ cleanup_active_home() {
   if [[ -n "$ACTIVE_HOME" && -d "$ACTIVE_HOME" && -z "${ETGOLD_KEEP_HOMEPATH:-}" ]]; then
     rm -rf "$ACTIVE_HOME"
   fi
+  if [[ -n "$OMNIBOT_CFG_BACKUP" && -f "$OMNIBOT_CFG_BACKUP" ]]; then
+    cp -p "$OMNIBOT_CFG_BACKUP" "$OMNIBOT_CFG" && rm -f "$OMNIBOT_CFG_BACKUP"
+  fi
 }
 trap cleanup_active_home EXIT
+
+SERVER_PID=""
+CLIENT_PID=""
+stop_pid() {
+  local pid="$1"
+  [[ -n "$pid" ]] || return 0
+  kill -TERM "$pid" 2>/dev/null || return 0
+  for _ in $(seq 1 20); do
+    kill -0 "$pid" 2>/dev/null || return 0
+    sleep 1
+  done
+  kill -KILL "$pid" 2>/dev/null || true
+}
+stop_children() {
+  stop_pid "$CLIENT_PID"
+  stop_pid "$SERVER_PID"
+  CLIENT_PID=""
+  SERVER_PID=""
+}
+trap 'stop_children; cleanup_active_home' EXIT
 
 for i in "${!MAP_LIST[@]}"; do
   map="${MAP_LIST[$i]}"
   next="${MAP_LIST[$(( (i + 1) % ${#MAP_LIST[@]} ))]}"
   home="$(mktemp -d -t etgold-demorec-XXXXXX)"
   ACTIVE_HOME="$home"
-  mkdir -p "$home/$MOD"
-  cat >"$home/$MOD/etgold_record.cfg" <<EOF
+  mkdir -p "$home/sv/$MOD" "$home/cl/$MOD"
+  cat >"$home/sv/$MOD/etgold_server.cfg" <<EOF
+// Generated by scripts/record_reference_demos.sh
+set g_gametype 2
+set sv_pure 0
+set nextmap "map $next"
+set omnibot_enable 1
+set omnibot_path "$OMNIBOT_PATH"
+EOF
+  cat >"$home/cl/$MOD/etgold_record.cfg" <<EOF
 // Generated by scripts/record_reference_demos.sh
 set r_fullscreen 0
 set r_mode -1
@@ -64,43 +120,51 @@ set r_customheight $HEIGHT
 set com_maxfps 125
 set s_volume 0
 set cl_autorecord 1
-set g_gametype 2
-set g_doWarmup 0
-set g_warmup 0
-set timelimit $(( MINUTES - 1 ))
-set nextmap "map $next"
-set omnibot_enable 1
-set omnibot_path "$OMNIBOT_PATH"
-set etgold_follow "follownext; wait 4000; vstr etgold_follow"
 EOF
   echo "==> recording $map (${MINUTES} min, $BOTS bots, next map $next, homepath $home)"
-  set +e
-  timeout --signal=TERM --kill-after=20 "$SECONDS_PER_MAP" \
-    "$ETL" \
+  # Server console commands go through a FIFO on its stdin (etlded reads non-tty stdin).
+  mkfifo "$home/sv.cmd"
+  LD_PRELOAD="${ETGOLD_ETL_LD_PRELOAD}${LD_PRELOAD:+:$LD_PRELOAD}" \
+    "$ETLDED" \
       +set fs_basepath "$ET_DIR" \
-      +set fs_homepath "$home" \
+      +set fs_homepath "$home/sv" \
       +set fs_game "$MOD" \
-      +exec etgold_record.cfg \
-      +devmap "$map" \
-      +wait 600 \
-      +bot minbots "$BOTS" \
-      +bot maxbots "$BOTS" \
-      +wait 600 \
-      +vstr etgold_follow \
-      >"$home/etl.log" 2>&1
-  status=$?
-  set -e
-  # 124 = stopped by timeout (expected); SIGTERM lets etl close the demo file cleanly.
-  if [[ $status -ne 0 && $status -ne 124 ]]; then
-    echo "WARN: etl exited with status $status for $map (log: $home/etl.log)" >&2
-  fi
+      +set net_ip 127.0.0.1 \
+      +set net_port "$PORT" \
+      +exec etgold_server.cfg \
+      +map "$map" \
+      <"$home/sv.cmd" >"$home/etlded.log" 2>&1 &
+  SERVER_PID=$!
+  exec {svcmd}>"$home/sv.cmd"
+  # Once the game is up (latched cvars restart the map once). maxbots first, or minbots is
+  # clamped to the old maxbots.
+  sleep 10
+  printf 'bot maxbots %s\nbot minbots %s\n' "$BOTS" "$BOTS" >&"$svcmd" || true
+  "$ETL" \
+    +set fs_basepath "$ET_DIR" \
+    +set fs_homepath "$home/cl" \
+    +set fs_game "$MOD" \
+    +exec etgold_record.cfg \
+    +connect "127.0.0.1:$PORT" \
+    +wait 1500 \
+    +follownext \
+    >"$home/etl.log" 2>&1 &
+  CLIENT_PID=$!
+  sleep "$ROUND_SECONDS"
+  # Map scripts set their own round timelimit (30 min on goldrush): cut it so the round ends
+  # now, plays the intermission and loads `nextmap`.
+  echo "timelimit 1" >&"$svcmd" || true
+  sleep "$TAIL_SECONDS"
+  # SIGTERM lets etl close the demo files cleanly.
+  stop_children
+  exec {svcmd}>&-
   n=0
   while IFS= read -r -d '' demo; do
     cp "$demo" "$OUT_DIR/${map}_$(basename "$demo")"
     n=$(( n + 1 ))
-  done < <(find "$home" -name '*.dm_84' -print0)
+  done < <(find "$home/cl" -name '*.dm_84' -print0)
   if (( n == 0 )); then
-    echo "WARN: no demo recorded for $map (log kept: $home/etl.log)" >&2
+    echo "WARN: no demo recorded for $map (logs kept: $home/etl.log, $home/etlded.log)" >&2
     ACTIVE_HOME=""
   else
     echo "    $n demo(s) -> $OUT_DIR"

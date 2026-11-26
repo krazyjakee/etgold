@@ -77,10 +77,41 @@ const PIPE_BUFFER_BYTES: usize = 1 << 20;
 const MAX_IMAGE_ENCODERS: usize = 4;
 /// Sample chunks queued to a WAV writer thread before the sender waits.
 const WAV_QUEUE_CHUNKS: usize = 256;
+/// Consecutive frames the pipeline cache must report idle before a held frame is captured:
+/// the flag comes from the render world a frame or two behind, and entities spawned by a map
+/// load or seek only request their pipelines once they are queued (as `--screenshot` waits).
+const PIPELINES_READY_FRAMES: u32 = 8;
+/// Capture a held frame anyway after this long, so a pipeline that never finishes compiling
+/// cannot stall a recording.
+const MAX_PIPELINE_HOLD_SECS: f64 = 5.0;
 
 // ---------------------------------------------------------------------------------------------
 // Frame timing
 // ---------------------------------------------------------------------------------------------
+
+/// Whether the render world has no pipelines left to compile. Bevy compiles pipelines in the
+/// background and skips the draws that need them, so a frame captured right after a map load or
+/// `democlip` seek has no world (measured: the first ~10 frames of a clip were HUD-only).
+/// Without a render app (headless) it stays `true`.
+#[derive(Resource, Clone, Debug)]
+pub struct CapturePipelinesReady(pub Arc<AtomicBool>);
+
+impl Default for CapturePipelinesReady {
+    fn default() -> Self {
+        Self(Arc::new(AtomicBool::new(true)))
+    }
+}
+
+/// Render world (`Cleanup`): publishes whether the pipeline cache is idle.
+pub fn track_capture_pipelines_system(
+    cache: Res<bevy::render::render_resource::PipelineCache>,
+    ready: Res<CapturePipelinesReady>,
+) {
+    ready.0.store(
+        cache.waiting_pipelines().next().is_none(),
+        Ordering::Relaxed,
+    );
+}
 
 /// `CL_VideoFrameStep`: whole-millisecond frame lengths with the fraction carried over, so
 /// `fps` frames always add up to one second.
@@ -240,6 +271,9 @@ pub struct WavFile {
     /// Emptied chunks coming back from the writer (`Mutex` only for `Sync`; never locked).
     recycled: Mutex<Receiver<Vec<f32>>>,
     thread: Option<JoinHandle<io::Result<f64>>>,
+    sample_rate: u32,
+    /// Stereo frames queued so far.
+    frames: u64,
 }
 
 impl WavFile {
@@ -259,7 +293,28 @@ impl WavFile {
             tx: Some(tx),
             recycled: Mutex::new(recycled),
             thread: Some(thread),
+            sample_rate: sample_rate.max(1),
+            frames: 0,
         })
+    }
+
+    /// Seconds of audio queued so far.
+    #[must_use]
+    pub fn seconds(&self) -> f64 {
+        self.frames as f64 / f64::from(self.sample_rate)
+    }
+
+    /// Appends silence until the file lasts `secs`. A video's audio is cut when its last frame
+    /// is requested, one frame (plus part of a mixer block) before that frame ends; padding
+    /// the tail keeps the WAV as long as the frames without moving the start.
+    pub fn pad_to(&mut self, secs: f64) {
+        let target = (secs.max(0.0) * f64::from(self.sample_rate)).round() as u64;
+        // At most a second of silence per chunk.
+        let chunk = vec![0.0; self.sample_rate as usize * 2];
+        while self.tx.is_some() && self.frames < target {
+            let frames = (target - self.frames).min(u64::from(self.sample_rate));
+            self.push(&chunk[..frames as usize * 2]);
+        }
     }
 
     /// Queues interleaved stereo samples for the writer thread.
@@ -276,6 +331,7 @@ impl WavFile {
         };
         chunk.clear();
         chunk.extend_from_slice(samples);
+        self.frames += (samples.len() / 2) as u64;
         let _ = tx.send(chunk);
     }
 
@@ -1029,8 +1085,11 @@ impl VideoSession {
     fn close(mut self, finished: Arc<Mutex<Vec<String>>>, has_finished: Arc<AtomicBool>) {
         self.tx = None;
         self.closed.store(true, Ordering::Release);
-        let wav = self.wav.take();
         let fps = self.fps;
+        let mut wav = self.wav.take();
+        if let Some(file) = wav.as_mut() {
+            file.pad_to(self.requested as f64 / f64::from(fps.max(1)));
+        }
         let worker = self.worker.take();
         std::thread::spawn(move || {
             let wav = wav.and_then(|w| {
@@ -1091,6 +1150,12 @@ pub struct VideoCapture {
     stall: Duration,
     /// Reused buffer for the tapped audio.
     audio_scratch: Vec<f32>,
+    /// Consecutive frames with an idle pipeline cache.
+    ready_frames: u32,
+    /// A scheduled frame is held for the renderer since this instant.
+    held_since: Option<Instant>,
+    /// A hold timed out: this session no longer waits for the renderer.
+    pipeline_wait_expired: bool,
 }
 
 impl VideoCapture {
@@ -1105,6 +1170,32 @@ impl VideoCapture {
     #[must_use]
     pub fn stall(&self) -> Duration {
         self.stall
+    }
+
+    /// Whether this frame's scheduled capture waits for the renderer: a frame is pending and the
+    /// pipeline cache hasn't been idle for [`PIPELINES_READY_FRAMES`] frames. A session waits
+    /// at most [`MAX_PIPELINE_HOLD_SECS`] once, then never again.
+    fn pipeline_hold(&mut self, active: bool, pipelines_idle: bool, now: Instant) -> bool {
+        self.ready_frames = if pipelines_idle {
+            self.ready_frames.saturating_add(1)
+        } else {
+            0
+        };
+        let mut hold = active
+            && self.capture_pending
+            && self.ready_frames < PIPELINES_READY_FRAMES
+            && !self.pipeline_wait_expired;
+        if hold {
+            let since = *self.held_since.get_or_insert(now);
+            if now.saturating_duration_since(since).as_secs_f64() >= MAX_PIPELINE_HOLD_SECS {
+                self.pipeline_wait_expired = true;
+                hold = false;
+            }
+        }
+        if !hold {
+            self.held_since = None;
+        }
+        hold
     }
 
     /// Starts a capture into `kind`; with `audio`, a WAV next to it.
@@ -1125,6 +1216,11 @@ impl VideoCapture {
         };
         self.stepper.reset();
         self.capture_pending = false;
+        self.held_since = None;
+        self.pipeline_wait_expired = false;
+        // The first frame waits for fresh idle frames: a `democlip` seek just respawned the
+        // scene.
+        self.ready_frames = 0;
         self.session = Some(VideoSession::start(kind, base, fps, avidemo, wav));
         Ok(())
     }
@@ -1347,6 +1443,7 @@ pub fn video_frame_system(
     tap: Res<AudioTap>,
     mut strategy: ResMut<TimeUpdateStrategy>,
     mut console: ResMut<ConsoleState>,
+    pipelines: Option<Res<CapturePipelinesReady>>,
 ) {
     let avidemo = cvars.0.get_i32("cl_avidemo").unwrap_or(0);
     let demo_active = demo.active();
@@ -1431,6 +1528,14 @@ pub fn video_frame_system(
         }
     }
 
+    // A scheduled frame waits while the renderer still compiles pipelines.
+    let paused = demo.paused;
+    let active = capture.session.is_some() && (playing || force) && !paused;
+    let pipelines_idle = pipelines
+        .as_deref()
+        .is_none_or(|p| p.0.load(Ordering::Relaxed));
+    let hold = capture.pipeline_hold(active, pipelines_idle, Instant::now());
+
     // Audio.
     let want_audio =
         capture.wav.is_some() || capture.session.as_ref().is_some_and(|s| s.wav.is_some());
@@ -1442,16 +1547,16 @@ pub fn video_frame_system(
         if let Some(file) = capture.wav.as_mut() {
             file.push(&samples);
         }
-        if let Some(file) = capture.session.as_mut().and_then(|s| s.wav.as_mut()) {
+        // The demo clock stands still while a frame is held: so does the video's audio.
+        if !hold && let Some(file) = capture.session.as_mut().and_then(|s| s.wav.as_mut()) {
             file.push(&samples);
         }
         capture.audio_scratch = samples;
     }
 
     // Capture this frame.
-    let paused = demo.paused;
-    let active = capture.session.is_some() && (playing || force) && !paused;
     if active
+        && !hold
         && std::mem::take(&mut capture.capture_pending)
         && let Some(session) = capture.session.as_mut()
     {
@@ -1477,7 +1582,18 @@ pub fn video_frame_system(
     }
 
     // Schedule the next frame.
-    if active && let Some(session) = capture.session.as_mut() {
+    if hold && let Some(session) = capture.session.as_mut() {
+        // Keep the demo clock on the held frame and restart the audio pacing from it.
+        let video =
+            Duration::from_secs_f64(session.scheduled as f64 / f64::from(session.fps.max(1)));
+        session.started = Instant::now()
+            .checked_sub(video)
+            .unwrap_or_else(Instant::now);
+        demo.fixed_step_ms = Some(0);
+        capture.stall = capture_stall(0.0, true);
+        *strategy = TimeUpdateStrategy::ManualDuration(Duration::ZERO);
+        capture.fixed_time = true;
+    } else if active && let Some(session) = capture.session.as_mut() {
         let timescale = cvars.0.get_f32("timescale").unwrap_or(1.0);
         // The mixer runs in real time: with audio, don't let the video get ahead of the clock.
         let audio = session.wav.is_some() || capture.wav.is_some();
@@ -1743,6 +1859,65 @@ mod tests {
             .collect();
         assert_eq!(samples, vec![0, i16::MAX, -i16::MAX, 16_384]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn video_wav_is_padded_to_the_frame_count() {
+        // Measured: `democlip ... 30 avi` wrote 300 frames (10.000 s) but only 9.963 s of WAV,
+        // because the audio stops when the last frame is requested.
+        let dir = temp_dir("wav-pad");
+        let path = dir.join("a.wav");
+        let mut file = WavFile::create(&path, 48_000).unwrap();
+        file.push(&vec![0.25; 2 * 47_000]);
+        assert!((file.seconds() - 47_000.0 / 48_000.0).abs() < 1e-9);
+        file.pad_to(1.0);
+        assert!((file.seconds() - 1.0).abs() < 1e-9);
+        // Never truncates; a longer target pads in one-second chunks.
+        file.pad_to(0.5);
+        file.pad_to(3.5);
+        let secs = file.close().unwrap();
+        assert!((secs - 3.5).abs() < 1e-9);
+        let bytes = std::fs::read(&path).unwrap();
+        let sample = |i: usize| i16::from_le_bytes([bytes[44 + 2 * i], bytes[45 + 2 * i]]);
+        // The recorded audio stays at the start, the silence goes at the end.
+        assert_eq!(sample(0), 8192);
+        assert_eq!(sample(2 * 47_000), 0);
+        assert_eq!(bytes.len(), 44 + 2 * 2 * 48_000 * 7 / 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn frames_wait_for_compiling_pipelines() {
+        // Measured: without this the first ~10 frames of a `democlip` had no world (Bevy skips
+        // draws whose pipelines are still compiling after the seek / map load).
+        let t0 = Instant::now();
+        let mut capture = VideoCapture {
+            capture_pending: true,
+            ..VideoCapture::default()
+        };
+        // Compiling: hold; then idle, but only after PIPELINES_READY_FRAMES frames.
+        assert!(capture.pipeline_hold(true, false, t0));
+        for i in 1..PIPELINES_READY_FRAMES {
+            assert!(capture.pipeline_hold(true, true, t0), "idle frame {i}");
+        }
+        assert!(!capture.pipeline_hold(true, true, t0));
+        // Nothing pending, inactive or paused: never held.
+        let mut idle = VideoCapture::default();
+        assert!(!idle.pipeline_hold(true, false, t0));
+        let mut inactive = VideoCapture {
+            capture_pending: true,
+            ..VideoCapture::default()
+        };
+        assert!(!inactive.pipeline_hold(false, false, t0));
+        // A pipeline that never finishes: give up after MAX_PIPELINE_HOLD_SECS, for good.
+        let mut stuck = VideoCapture {
+            capture_pending: true,
+            ..VideoCapture::default()
+        };
+        assert!(stuck.pipeline_hold(true, false, t0));
+        let late = t0 + Duration::from_secs_f64(MAX_PIPELINE_HOLD_SECS);
+        assert!(!stuck.pipeline_hold(true, false, late));
+        assert!(!stuck.pipeline_hold(true, false, late + Duration::from_secs(1)));
     }
 
     #[test]
