@@ -132,6 +132,9 @@ pub struct LoadedCharacter {
     pub accessories: Vec<CharacterAccessory>,
     /// In-game head (`hudhead`) and its skin.
     pub head: Option<(Md3Model, Option<SkinMapping>)>,
+    /// `undressedCorpseModel` and its `<model>_<undressedCorpseSkin>.skin`: the body of a
+    /// corpse whose uniform a Covert Ops took (`ET_CORPSE` with `time2 == 1`).
+    pub undressed_corpse: Option<(MdmModel, Option<SkinMapping>)>,
     /// Flattened `.anim` group (networked indices).
     pub animations: CharacterAnimations,
     /// Skeleton per `animations.mdx_paths` entry (`None` if it failed to load).
@@ -258,6 +261,21 @@ impl LoadedCharacter {
                 })
         });
 
+        // `CG_RegisterCharacter`: `<undressedCorpseModel>_<undressedCorpseSkin>.skin`.
+        let undressed_corpse = def.undressed_corpse_model.as_deref().and_then(|path| {
+            MdmModel::load_from_vfs(vfs, path)
+                .map_err(|e| warnings.push(format!("{path}: {e}")))
+                .ok()
+                .map(|model| {
+                    let skin_path = format!(
+                        "{}_{}.skin",
+                        strip_extension(path),
+                        def.undressed_corpse_skin.as_deref().unwrap_or_default()
+                    );
+                    (model, SkinMapping::load_from_vfs(vfs, &skin_path).ok())
+                })
+        });
+
         let group_path = def
             .animation_group
             .clone()
@@ -304,6 +322,7 @@ impl LoadedCharacter {
             skin,
             accessories,
             head,
+            undressed_corpse,
             animations,
             skeletons,
             script,

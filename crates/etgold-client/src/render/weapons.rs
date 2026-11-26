@@ -454,6 +454,8 @@ pub struct MuzzleAnchor {
 #[derive(Component, Debug, Clone, Default)]
 pub struct HeldWeapon {
     weapon: i32,
+    /// Uniform team the skins were chosen for.
+    team: i32,
     holders: Vec<Entity>,
     flashes: Vec<Entity>,
     fired_ms: Option<i32>,
@@ -472,6 +474,16 @@ pub const fn held_weapon_hidden(weapon: i32, e_flags: i32) -> bool {
     e_flags & EF_PRONE_MOVING != 0 && !matches!(weapon, 30 | 47 | 49 | 50)
 }
 
+/// Team `.skin` of a held weapon (`weaponModel[W_TP_MODEL].skin[team]`, else the default).
+#[must_use]
+pub fn third_person_skin(team: i32, view: &etgold_models::WeaponViewModel) -> Option<&str> {
+    match team {
+        1 => view.axis_skin.as_deref().or(view.skin.as_deref()),
+        2 => view.allied_skin.as_deref().or(view.skin.as_deref()),
+        _ => view.skin.as_deref(),
+    }
+}
+
 /// Third-person sockets for `weapon`: `(tag_weapon, tag_weapon2)` usage (mortars ride on
 /// `tag_weapon2`, akimbo pistols on both hands).
 #[must_use]
@@ -483,8 +495,8 @@ pub const fn held_weapon_sockets(weapon: i32) -> (bool, bool) {
     }
 }
 
-/// Spawn a static model (and its `tag_flash` flash model) under `parent`; returns
-/// `(holder, flash node)`.
+/// Spawn a static model (and its `tag_flash` flash model, scaled by `flashScale`) under
+/// `parent`; returns `(holder, flash node)`.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_weapon_model(
     commands: &mut Commands,
@@ -494,6 +506,7 @@ pub fn spawn_weapon_model(
     model_path: &str,
     skin: Option<&str>,
     flash_path: Option<&str>,
+    flash_scale: f32,
     anchor: Option<i32>,
 ) -> Option<(Entity, Option<Entity>)> {
     let vfs = ctx.vfs?;
@@ -518,7 +531,7 @@ pub fn spawn_weapon_model(
         let node = commands
             .spawn((
                 Name::new("MuzzleFlash"),
-                tag_pose_to_bevy(&tag),
+                tag_pose_to_bevy(&tag).with_scale(Vec3::splat(flash_scale)),
                 Visibility::Hidden,
                 ChildOf(holder),
             ))
@@ -619,17 +632,21 @@ pub fn update_held_weapons_system(
             Some(h) => h,
             None => &mut fresh,
         };
-        if held.weapon != state.weapon {
+        if held.weapon != state.weapon || held.team != state.team {
             for entity in held.holders.drain(..) {
                 commands.entity(entity).despawn();
             }
             held.flashes.clear();
             held.fired_ms = None;
             held.weapon = state.weapon;
+            held.team = state.team;
             if state.weapon > 0 {
                 let assets = cache.weapon(&vfs.vfs, state.weapon);
-                let flash_path = assets.file.third_person.flash_model.clone();
-                let skin = assets.file.third_person.skin.clone();
+                let tp = &assets.file.third_person;
+                let flash_path = tp.flash_model.clone();
+                // `CG_AddPlayerWeapon`: team gun skins of the (disguise-flipped) uniform team.
+                let skin = third_person_skin(state.team, tp).map(str::to_owned);
+                let flash_scale = super::viewmodel::flash_scale(tp.flash_scale);
                 if let Some(model) = assets.third_person_model().map(str::to_owned) {
                     let (right, left) = held_weapon_sockets(state.weapon);
                     let sockets = [(right, rig.weapon_slot), (left, rig.weapon_slot2)];
@@ -642,6 +659,7 @@ pub fn update_held_weapons_system(
                             &model,
                             skin.as_deref(),
                             flash_path.as_deref(),
+                            flash_scale,
                             Some(state.client_num),
                         ) {
                             held.holders.push(holder);

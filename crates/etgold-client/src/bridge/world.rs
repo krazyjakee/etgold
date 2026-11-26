@@ -30,13 +30,14 @@ use super::ClientGameSession;
 use super::net_loop::LiveFrame;
 use crate::audio::ClearLoopingSoundsEvent;
 use crate::render::bsp_loader::{LoadedMapAssets, PvsCluster, spawn_inline_model_part};
-use crate::render::characters::player_capsule_material;
+use crate::render::characters::{LeanInput, player_capsule_material};
 use crate::render::flares::{FLARE_TEXTURE, corona_billboard_bundle};
 use crate::render::gamemodels::ModelLods;
 use crate::render::lighting::LightgridLit;
 use crate::render::material::{ModelMaterialCache, Q3EnhancedMaterial, Q3MaterialAnimations};
 use crate::render::models::{
-    ModelMaterial, Q3ModelAssetCtx, et_scale_to_bevy, md3_parts_q3, mds_parts_q3,
+    ModelMaterial, Q3ModelAssetCtx, et_scale_to_bevy, evaluated_mesh_to_bevy_mesh,
+    md3_parts_q3_custom, mds_parts_q3, model_material_q3,
     update_bevy_mesh_positions_normals_in_place,
 };
 use crate::render::presets::RenderSettings;
@@ -99,12 +100,37 @@ pub const ET_AAGUN: i32 = 50;
 pub const ET_CABINET_H: i32 = 51;
 /// `ET_CABINET_A` (ammo supply stand).
 pub const ET_CABINET_A: i32 = 52;
+/// ET:Legacy `ET_AIRSTRIKE_PLANE` (`61`; on vanilla 2.60b `61` is `ET_EVENTS`).
+pub const ET_AIRSTRIKE_PLANE: i32 = 61;
 
 /// Minimum Battle Sense skill level (`SK_BATTLE_SENSE`) required for trap-awareness enemy
 /// landmine detection in W:ET (`CG_Missile`).
 pub const BATTLE_SENSE_MINE_REVEAL_LEVEL: u8 = 4;
-/// Proximity radius (Quake units) within which Battle Sense Level 4 reveals enemy landmines.
-pub const BATTLE_SENSE_MINE_REVEAL_DIST: f32 = 512.0;
+/// Proximity radius (Quake units) within which Battle Sense Level 4 reveals enemy landmines
+/// (`distSquared > Square(256)` hides them).
+pub const BATTLE_SENSE_MINE_REVEAL_DIST: f32 = 256.0;
+/// `cgs.media.genericConstructionShader`: blueprint stage of brushes / models under
+/// construction, the owner's view of their buried mine and trap-awareness mines.
+pub const CONSTRUCTION_SHADER: &str = "textures/sfx/construction";
+/// `STATE_UNDERCONSTRUCTION` (`entState_t`, networked in `powerups`).
+pub const STATE_UNDERCONSTRUCTION: i32 = 2;
+/// ET:Legacy default `airstrikePlane_axis` / `airstrikePlane_allies` worldspawn models.
+const AIRSTRIKE_PLANE_MODELS: [&str; 2] = [
+    "models/mapobjects/etl_plane/junker88.md3",
+    "models/mapobjects/etl_plane/b-25.md3",
+];
+/// `NUM_FRAME_PROPELLER` / `TIME_FRAME_PROPELLER` of the airstrike plane.
+const PROPELLER_FRAMES: i32 = 10;
+const PROPELLER_FRAME_MS: i32 = 1000 / PROPELLER_FRAMES;
+/// `CG_DrawMineMarkerFlag`: 20 frame flag loop at 20 fps.
+const MINE_FLAG_FRAMES: i32 = 20;
+const MINE_FLAG_FRAME_MS: i32 = 50;
+/// `CS_SKINS` (`609`): `.skin` paths of `ET_GAMEMODEL` `customSkin` (`modelindex2`).
+const CS_SKINS: u16 = etgold_cgame::objectives::CS_SKINS;
+/// `CS_CHARACTERS` (`673`): map / mod `.char` sets (`ch` client key, corpse `onFireStart`).
+const CS_CHARACTERS: u16 = etgold_cgame::objectives::CS_CHARACTERS;
+/// `MAX_CHARACTERS`.
+const MAX_CHARACTERS: i32 = 16;
 
 /// `PW_OPS_DISGUISED`.
 const PW_OPS_DISGUISED: i32 = 7;
@@ -156,6 +182,8 @@ pub enum EntityVisualKind {
     Smoke,
     /// `CG_Corona` (`ET_CORONA` dynamic / scripted coronas).
     Corona,
+    /// `CG_MovePlane` (ET:Legacy `ET_AIRSTRIKE_PLANE` bombing-run aircraft).
+    AirstrikePlane,
 }
 
 /// [`EntityVisualKind`] for an `entityType_t`.
@@ -183,6 +211,7 @@ pub const fn entity_visual_kind(e_type: i32) -> EntityVisualKind {
         ET_EF_SPOTLIGHT => EntityVisualKind::Spotlight,
         ET_SMOKER | ET_FIRE_COLUMN_SMOKE => EntityVisualKind::Smoke,
         ET_CORONA => EntityVisualKind::Corona,
+        ET_AIRSTRIKE_PLANE => EntityVisualKind::AirstrikePlane,
         _ => EntityVisualKind::Hidden,
     }
 }
@@ -230,6 +259,9 @@ pub const fn entity_type_name(e_type: i32) -> &'static str {
         ET_AAGUN => "ET_AAGUN",
         ET_CABINET_H => "ET_CABINET_H",
         ET_CABINET_A => "ET_CABINET_A",
+        59 => "ET_COMMANDMAP_MARKER",
+        60 => "ET_WOLF_OBJECTIVE",
+        ET_AIRSTRIKE_PLANE => "ET_AIRSTRIKE_PLANE",
         _ if e_type >= 62 => "ET_EVENT",
         _ => "ET_UNKNOWN",
     }
@@ -291,65 +323,218 @@ pub fn corpse_character(modelindex: i32, modelindex2: i32) -> Option<&'static st
 
 /// `WP_LANDMINE`.
 const WP_LANDMINE: i32 = 26;
+/// `WP_DYNAMITE`.
+const WP_DYNAMITE: i32 = 15;
 
-/// Visibility classification for a landmine entity (`CG_Missile`).
+/// `BG_PlayerStateToEntityState` powerup bits: bit `i` set for every running
+/// `ps->powerups[i]` (only the first 32 fit `entityState_t::powerups`).
+#[must_use]
+pub fn playerstate_powerup_bits(powerups: &[i32]) -> i32 {
+    powerups
+        .iter()
+        .take(32)
+        .enumerate()
+        .filter(|(_, p)| **p != 0)
+        .fold(0, |bits, (i, _)| bits | (1 << i))
+}
+
+/// Uniform team of a body (`TEAM_AXIS` / `TEAM_ALLIES`): its team, flipped by a Covert Ops
+/// disguise (`CG_AddPlayerWeapon` team skins).
+#[must_use]
+pub fn uniform_team(team: CgTeam, powerups: i32) -> i32 {
+    let team = team as i32;
+    if powerups & (1 << PW_OPS_DISGUISED) == 0 {
+        return team;
+    }
+    if team == CgTeam::Axis as i32 {
+        CgTeam::Allies as i32
+    } else {
+        CgTeam::Axis as i32
+    }
+}
+
+/// A raw configstring of the live server (`CG_ConfigString`): `None` when unset or empty.
+fn live_configstring(session: &ClientGameSession, index: u16) -> Option<&str> {
+    session
+        .net
+        .as_ref()?
+        .gamestate()?
+        .configstrings
+        .get(&index)
+        .map(String::as_str)
+        .filter(|s| !s.trim().is_empty())
+}
+
+/// `Info_ValueForKey` without allocating (`\key\value\...`).
+#[must_use]
+pub fn info_value<'a>(info: &'a str, key: &str) -> Option<&'a str> {
+    let mut parts = info.strip_prefix('\\').unwrap_or(info).split('\\');
+    while let Some(k) = parts.next() {
+        let v = parts.next().unwrap_or_default();
+        if k.eq_ignore_ascii_case(key) {
+            return Some(v);
+        }
+    }
+    None
+}
+
+/// `cgs.gameCharacters[index]`: the `.char` of `CS_CHARACTERS + index`.
+fn game_character(session: &ClientGameSession, index: i32) -> Option<&str> {
+    let index = u16::try_from(index)
+        .ok()
+        .filter(|i| i32::from(*i) < MAX_CHARACTERS)?;
+    live_configstring(session, CS_CHARACTERS + index).map(str::trim)
+}
+
+/// `ci->character` from the client's `ch` key (`CS_CHARACTERS` index), unless a disguise
+/// overrides it (`CG_CharacterForClientinfo`).
+fn custom_player_character(
+    session: &ClientGameSession,
+    client: i32,
+    powerups: i32,
+) -> Option<&str> {
+    if powerups & (1 << PW_OPS_DISGUISED) != 0 {
+        return None;
+    }
+    let slot = u16::try_from(client).ok()?;
+    let info = live_configstring(session, etgold_cgame::CS_PLAYERS + slot)?;
+    let index = info_value(info, "ch")?.trim().parse::<i32>().ok()?;
+    game_character(session, index)
+}
+
+/// `cgs.gameModelSkins[index]`: the `.skin` of `CS_SKINS + index` (`ET_GAMEMODEL` `customSkin`).
+fn game_model_skin(session: &ClientGameSession, index: i32) -> Option<&str> {
+    let index = u16::try_from(index).ok().filter(|i| *i > 0 && *i < 64)?;
+    live_configstring(session, CS_SKINS + index).map(str::trim)
+}
+
+/// `CG_MovePlane` model and `airstrikePlaneScale_*` of the airstrike plane (`axis` team), from
+/// the map's worldspawn overrides (`airstrikePlane_axis` / `airstrikePlane_allies`).
+fn airstrike_plane(bsp: Option<&BspMap>, axis: bool) -> (&str, glam::Vec3) {
+    let (model_key, scale_key, default) = if axis {
+        (
+            "airstrikePlane_axis",
+            "airstrikePlaneScale_axis",
+            AIRSTRIKE_PLANE_MODELS[0],
+        )
+    } else {
+        (
+            "airstrikePlane_allies",
+            "airstrikePlaneScale_allies",
+            AIRSTRIKE_PLANE_MODELS[1],
+        )
+    };
+    let world = bsp.and_then(BspMap::worldspawn);
+    let model = world
+        .and_then(|w| w.get(model_key))
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .unwrap_or(default);
+    let scale = world
+        .and_then(|w| w.get(scale_key))
+        .map(|v| {
+            let mut it = v
+                .split_whitespace()
+                .map(|c| c.parse::<f32>().unwrap_or(0.0));
+            glam::Vec3::new(
+                it.next().unwrap_or(0.0),
+                it.next().unwrap_or(0.0),
+                it.next().unwrap_or(0.0),
+            )
+        })
+        .unwrap_or(glam::Vec3::ZERO);
+    (model, scale)
+}
+
+/// How `CG_Missile` draws a landmine for the current viewer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LandmineVisibility {
-    /// Hidden from this viewer (spectator or unspotted armed enemy mine).
+pub enum LandmineLook {
+    /// Not drawn (unspotted armed enemy mine, or an ET:Legacy spectator).
     Hidden,
-    /// Rendered normally (friendly mine, unarmed mine, or viewer-planted mine).
-    Normal,
-    /// Spotted enemy mine (team-spotted via `modelindex2` or revealed by Battle Sense Level 4
-    /// trap-awareness): rendered with a clear warning highlight / outline.
-    SpottedEnemy,
+    /// The landmine model itself (unarmed, or a shoutcaster's unspotted enemy mine).
+    Mine,
+    /// The buried mine drawn with [`CONSTRUCTION_SHADER`]: the enemy who planted it, or a
+    /// Battle Sense trap-awareness reveal within [`BATTLE_SENSE_MINE_REVEAL_DIST`].
+    Ghost,
+    /// `CG_DrawMineMarkerFlag`: the team marker flag (`modModel 0` Allied / `1` Axis) replaces
+    /// the mine for friendly and team-spotted armed mines.
+    Flag,
 }
 
-/// `CG_Missile` landmine visibility including Battle Sense Level 4 trap-awareness reveal.
+/// The viewer side of [`landmine_look`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LandmineViewer {
+    /// `cgs.clientinfo[cg.snap->ps.clientNum].team`: the followed player's team when
+    /// spectating someone.
+    pub team: i32,
+    /// `SK_BATTLE_SENSE` level of the viewed player.
+    pub battle_sense: u8,
+    /// `cgs.clientinfo[cg.clientNum].shoutcaster` (ET:Legacy).
+    pub shoutcaster: bool,
+    /// ET:Legacy hides every landmine from non-shoutcaster spectators (`cg.clientNum` on
+    /// `TEAM_SPECTATOR`); vanilla 2.60b shows them as the followed player sees them.
+    pub spectator_hidden: bool,
+}
+
+/// `CG_Missile` landmine rules (`effect1Time` `1` = armed, `modelindex2` = spotted by the
+/// viewer's team, `density - 1` = planter).
 #[must_use]
-pub fn landmine_visibility(
+pub fn landmine_look(
     effect1_time: i32,
     mine_team: i32,
-    viewer_team: i32,
     spotted: bool,
     owned_by_viewer: bool,
-    battle_sense_level: u8,
     distance_to_viewer: f32,
-) -> LandmineVisibility {
-    if viewer_team == CgTeam::Spectator as i32 {
-        return LandmineVisibility::Hidden;
+    viewer: &LandmineViewer,
+) -> LandmineLook {
+    if viewer.spectator_hidden && !viewer.shoutcaster {
+        return LandmineLook::Hidden;
     }
-    if effect1_time == 1 && mine_team != viewer_team {
-        let battle_sense_spotted = battle_sense_level >= BATTLE_SENSE_MINE_REVEAL_LEVEL
-            && distance_to_viewer <= BATTLE_SENSE_MINE_REVEAL_DIST;
-        if spotted || battle_sense_spotted {
-            return LandmineVisibility::SpottedEnemy;
-        }
-        if owned_by_viewer {
-            return LandmineVisibility::Normal;
-        }
-        return LandmineVisibility::Hidden;
+    if effect1_time != 1 {
+        return LandmineLook::Mine;
     }
-    LandmineVisibility::Normal
+    if viewer.team == mine_team {
+        return LandmineLook::Flag;
+    }
+    if owned_by_viewer {
+        LandmineLook::Ghost
+    } else if viewer.shoutcaster {
+        if spotted {
+            LandmineLook::Flag
+        } else {
+            LandmineLook::Mine
+        }
+    } else if spotted {
+        LandmineLook::Flag
+    } else if viewer.battle_sense >= BATTLE_SENSE_MINE_REVEAL_LEVEL
+        && distance_to_viewer <= BATTLE_SENSE_MINE_REVEAL_DIST
+    {
+        LandmineLook::Ghost
+    } else {
+        LandmineLook::Hidden
+    }
 }
 
-/// `CG_Missile` landmine visibility (legacy boolean helper without Battle Sense proximity).
+/// `CG_Constructible` brush stages `(inline model, drawn with CONSTRUCTION_SHADER)`: the
+/// built stage `modelindex` as is, the next stage `modelindex2` as the translucent blueprint
+/// while `STATE_UNDERCONSTRUCTION` (and as is otherwise).
 #[must_use]
-pub fn landmine_visible(
-    effect1_time: i32,
-    mine_team: i32,
-    viewer_team: i32,
-    spotted: bool,
-    owned_by_viewer: bool,
-) -> bool {
-    landmine_visibility(
-        effect1_time,
-        mine_team,
-        viewer_team,
-        spotted,
-        owned_by_viewer,
-        0,
-        f32::INFINITY,
-    ) != LandmineVisibility::Hidden
+pub fn constructible_stages(s: &EntityState) -> [Option<(usize, bool)>; 2] {
+    let stage = |index: i32, blueprint: bool| (index > 0).then_some((index as usize, blueprint));
+    [
+        stage(s.modelindex, false),
+        stage(s.modelindex2, s.powerups == STATE_UNDERCONSTRUCTION),
+    ]
+}
+
+/// `CG_DrawMineMarkerFlag` flag model slot: `modModels[1]` for Axis mines, `[0]` otherwise.
+#[must_use]
+pub const fn mine_flag_slot(mine_team: i32) -> usize {
+    if mine_team == CgTeam::Axis as i32 {
+        1
+    } else {
+        0
+    }
 }
 
 /// Zoom / view flags from the latest `CameraUpdate`, for HUD overlays (scope, binoculars).
@@ -389,11 +574,6 @@ pub struct ScreenFadeOverlay;
 
 /// Bevy point-light lumens per unit of light-style brightness (`'m'` is about `0.86`).
 const SCRIPTED_DLIGHT_LUMENS: f32 = 60_000.0;
-
-/// Marks a spotted enemy landmine (Covert Ops spot or Battle Sense L4 trap-awareness) so gizmo
-/// outlines highlight it clearly in the world.
-#[derive(Component, Debug, Clone, Copy, Default)]
-pub struct SpottedLandmineHighlight;
 
 /// Runtime animation state for a spawned legacy `.mds` skeletal entity so frame updates skin
 /// vertex buffers in place without reallocating `Mesh` assets or scratch buffers (#205).
@@ -461,20 +641,221 @@ impl MdsModelInstance {
     }
 }
 
+/// How a live vertex model picks its frames (`refEntity_t` `frame` / `oldframe` / `backlerp`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameAnim {
+    /// `ent.frame = s->frame` (`CG_General`, `CG_Mover` without `torsoAnim`).
+    Fixed(i32),
+    /// A `cent->lerpFrame` loop: `count` frames from `first` at `frame_ms` per frame, shown
+    /// `offset` frames ahead (`CG_Mover` / `CG_Gamemodel` `torsoAnim` loops, propellers, mine
+    /// marker flags).
+    Loop {
+        first: i32,
+        count: i32,
+        frame_ms: i32,
+        offset: i32,
+        /// `ET_GAMEMODEL` `teamNum == 1`: stop advancing at the end of the loop.
+        stop_at_end: bool,
+        /// `ET_GAMEMODEL` `clientNum != 0`: hold the last frame instead of looping.
+        hold_last: bool,
+    },
+}
+
+impl FrameAnim {
+    /// `torsoAnim` loop of `CG_Mover` / `CG_General` (`ET_GAMEMODEL`): `legsAnim` first frame,
+    /// `torsoAnim` frames, `weapon` ms per frame, `frame` offset.
+    #[must_use]
+    pub fn for_entity(e_type: i32, s: &EntityState) -> Self {
+        let looping = s.torso_anim > 0
+            && s.weapon > 0
+            && matches!(
+                e_type,
+                ET_GAMEMODEL | ET_MOVER | ET_ALARMBOX | ET_CONSTRUCTIBLE_MARKER
+            );
+        if !looping {
+            return Self::Fixed(s.frame);
+        }
+        let gamemodel = e_type == ET_GAMEMODEL;
+        Self::Loop {
+            first: s.legs_anim.max(0),
+            count: s.torso_anim,
+            frame_ms: s.weapon,
+            offset: s.frame,
+            stop_at_end: gamemodel && s.team_num == 1,
+            hold_last: gamemodel && s.client_num != 0,
+        }
+    }
+}
+
+/// `cent->lerpFrame` of a looping live vertex model.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ModelFrameLerp {
+    frame: i32,
+    old_frame: i32,
+    frame_time: i32,
+    old_frame_time: i32,
+    started: bool,
+}
+
+impl ModelFrameLerp {
+    /// Advances the lerp to `now_ms` and returns `(old_frame, frame, backlerp)` (mirrors the
+    /// `cg.time >= cent->lerpFrame.frameTime` loops of `CG_Mover` / `CG_General`).
+    pub fn advance(&mut self, anim: FrameAnim, now_ms: i32) -> (i32, i32, f32) {
+        let (first, count, frame_ms, offset, stop_at_end, hold_last) = match anim {
+            FrameAnim::Fixed(frame) => {
+                self.started = false;
+                return (frame.max(0), frame.max(0), 0.0);
+            }
+            FrameAnim::Loop {
+                first,
+                count,
+                frame_ms,
+                offset,
+                stop_at_end,
+                hold_last,
+            } => (first, count, frame_ms, offset, stop_at_end, hold_last),
+        };
+        let (count, frame_ms) = (count.max(1), frame_ms.max(1));
+        let end = first + count;
+        if !self.started {
+            *self = Self {
+                frame: first,
+                old_frame: first,
+                frame_time: now_ms,
+                old_frame_time: now_ms,
+                started: true,
+            };
+        }
+        // Skip whole missed loops (PVS culling, long pauses) instead of replaying every frame.
+        let period = frame_ms.saturating_mul(count);
+        let gap = now_ms.saturating_sub(self.frame_time);
+        if gap > period {
+            if hold_last {
+                self.frame = end - 1;
+                self.old_frame = end - 1;
+                self.frame_time = now_ms;
+            } else if !stop_at_end {
+                self.frame_time += gap / period * period;
+            }
+        }
+        if now_ms >= self.frame_time {
+            self.old_frame_time = self.frame_time;
+            self.old_frame = self.frame;
+            while now_ms >= self.frame_time && !(stop_at_end && self.frame + offset == end) {
+                self.frame_time += frame_ms;
+                self.frame += 1;
+                if self.frame >= end {
+                    if hold_last {
+                        self.frame = end - 1;
+                        self.old_frame = end - 1;
+                    } else {
+                        self.frame = first;
+                    }
+                }
+            }
+        }
+        let backlerp = if self.frame_time == self.old_frame_time {
+            0.0
+        } else {
+            1.0 - (now_ms - self.old_frame_time) as f32
+                / (self.frame_time - self.old_frame_time) as f32
+        };
+        let wrap = |f: i32| if f >= end { f - count } else { f };
+        (
+            wrap(self.old_frame + offset).max(0),
+            wrap(self.frame + offset).max(0),
+            backlerp.clamp(0.0, 1.0),
+        )
+    }
+}
+
+/// Per-entity vertex buffers of an animated (multi-frame) live `.md3` / `.mdc` model, re-lerped
+/// in place when its frame / backlerp changes (#275). Single-frame models keep sharing the
+/// cached [`LiveModelParts`].
+#[derive(Component, Debug)]
+pub struct VertexModelInstance {
+    model: Arc<Md3Model>,
+    surfaces: Vec<(usize, Handle<Mesh>)>,
+    lerp: ModelFrameLerp,
+    last: Option<(usize, usize, u16)>,
+    positions: Vec<glam::Vec3>,
+    normals: Vec<glam::Vec3>,
+}
+
+/// `backlerp` buckets of [`VertexModelInstance`] re-uploads.
+const VERTEX_BACKLERP_STEPS: f32 = 16.0;
+
+impl VertexModelInstance {
+    /// Advances `anim` to `now_ms` and re-lerps the surfaces when the pose changed; returns the
+    /// `(old_frame, frame, backlerp)` drawn (`trap_R_LerpTag` input of attached children).
+    fn animate(
+        &mut self,
+        anim: FrameAnim,
+        now_ms: i32,
+        meshes: &mut Assets<Mesh>,
+    ) -> (i32, i32, f32) {
+        let (old, frame, backlerp) = self.lerp.advance(anim, now_ms);
+        let last = self.model.frames.len().saturating_sub(1);
+        let (o, f) = ((old as usize).min(last), (frame as usize).min(last));
+        let q = (backlerp * VERTEX_BACKLERP_STEPS).round() as u16;
+        let key = if o == f || q == 0 {
+            (f, f, 0)
+        } else {
+            (o, f, q)
+        };
+        if self.last != Some(key) {
+            self.last = Some(key);
+            let back = f32::from(key.2) / VERTEX_BACKLERP_STEPS;
+            for (idx, handle) in &self.surfaces {
+                let Some(surface) = self.model.surfaces.get(*idx) else {
+                    continue;
+                };
+                let n = surface.num_frames.saturating_sub(1);
+                if self
+                    .model
+                    .evaluate_surface_into(
+                        *idx,
+                        key.0.min(n),
+                        key.1.min(n),
+                        back,
+                        &mut self.positions,
+                        &mut self.normals,
+                    )
+                    .is_ok()
+                    && let Some(mut mesh) = meshes.get_mut(handle)
+                {
+                    update_bevy_mesh_positions_normals_in_place(
+                        &mut mesh,
+                        &self.positions,
+                        &self.normals,
+                    );
+                }
+            }
+        }
+        (old, frame, backlerp)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum LiveVisual {
     Player(CgTeam),
-    /// Skeletal character (`.char` path + military rank); falls back to the team capsule.
+    /// Skeletal character (`.char` path + military rank, `undressedCorpseModel` body);
+    /// falls back to the team capsule.
     Character {
         path: String,
         rank: u8,
+        undressed: bool,
     },
-    /// Projectile model (a small sphere when the model is missing).
-    Missile(Option<String>),
-    /// Spotted enemy landmine (model + glowing warning highlight).
-    SpottedLandmine(Option<String>),
-    /// Vertex model (`.md3` / `.mdc`).
-    Model(String),
+    /// Projectile model (a small sphere when the model is missing), optionally drawn with a
+    /// `customShader` (the [`CONSTRUCTION_SHADER`] of a [`LandmineLook::Ghost`] mine).
+    Missile(Option<String>, Option<&'static str>),
+    /// Vertex model (`.md3` / `.mdc`) with an optional `customSkin` (`CS_SKINS`) and
+    /// `customShader` ([`CONSTRUCTION_SHADER`]).
+    Model {
+        path: String,
+        skin: Option<String>,
+        shader: Option<&'static str>,
+    },
     /// Legacy skeletal `.mds` model.
     MdsModel(String),
     /// Dropped weapon positioned on its stand model's `tag_stand` (`CG_Item`).
@@ -511,10 +892,14 @@ enum LiveVisualRef<'a> {
     Character {
         path: Cow<'a, str>,
         rank: u8,
+        undressed: bool,
     },
-    Missile(Option<&'a str>),
-    SpottedLandmine(Option<&'a str>),
-    Model(&'a str),
+    Missile(Option<&'a str>, Option<&'static str>),
+    Model {
+        path: &'a str,
+        skin: Option<&'a str>,
+        shader: Option<&'static str>,
+    },
     MdsModel(&'a str),
     OnStand {
         model: &'a str,
@@ -542,12 +927,30 @@ impl LiveVisual {
         match (self, other) {
             (Self::Player(a), LiveVisualRef::Player(b)) => a == b,
             (
-                Self::Character { path: a, rank: ra },
-                LiveVisualRef::Character { path: b, rank: rb },
-            ) => ra == rb && a.as_str() == b.as_ref(),
-            (Self::Missile(a), LiveVisualRef::Missile(b)) => a.as_deref() == *b,
-            (Self::SpottedLandmine(a), LiveVisualRef::SpottedLandmine(b)) => a.as_deref() == *b,
-            (Self::Model(a), LiveVisualRef::Model(b)) => a.as_str() == *b,
+                Self::Character {
+                    path: a,
+                    rank: ra,
+                    undressed: ua,
+                },
+                LiveVisualRef::Character {
+                    path: b,
+                    rank: rb,
+                    undressed: ub,
+                },
+            ) => ra == rb && ua == ub && a.as_str() == b.as_ref(),
+            (Self::Missile(a, sa), LiveVisualRef::Missile(b, sb)) => a.as_deref() == *b && sa == sb,
+            (
+                Self::Model {
+                    path: a,
+                    skin: ka,
+                    shader: sa,
+                },
+                LiveVisualRef::Model {
+                    path: b,
+                    skin: kb,
+                    shader: sb,
+                },
+            ) => a.as_str() == *b && ka.as_deref() == *kb && sa == sb,
             (Self::MdsModel(a), LiveVisualRef::MdsModel(b)) => a.as_str() == *b,
             (
                 Self::OnStand {
@@ -580,17 +983,34 @@ impl LiveVisual {
     }
 }
 
-impl LiveVisualRef<'_> {
+impl<'a> LiveVisualRef<'a> {
+    /// A plain vertex model (no custom skin / shader).
+    const fn model(path: &'a str) -> Self {
+        Self::Model {
+            path,
+            skin: None,
+            shader: None,
+        }
+    }
+
     fn into_owned(self) -> LiveVisual {
         match self {
             Self::Player(team) => LiveVisual::Player(team),
-            Self::Character { path, rank } => LiveVisual::Character {
+            Self::Character {
+                path,
+                rank,
+                undressed,
+            } => LiveVisual::Character {
                 path: path.into_owned(),
                 rank,
+                undressed,
             },
-            Self::Missile(p) => LiveVisual::Missile(p.map(str::to_owned)),
-            Self::SpottedLandmine(p) => LiveVisual::SpottedLandmine(p.map(str::to_owned)),
-            Self::Model(p) => LiveVisual::Model(p.to_owned()),
+            Self::Missile(p, shader) => LiveVisual::Missile(p.map(str::to_owned), shader),
+            Self::Model { path, skin, shader } => LiveVisual::Model {
+                path: path.to_owned(),
+                skin: skin.map(str::to_owned),
+                shader,
+            },
             Self::MdsModel(p) => LiveVisual::MdsModel(p.to_owned()),
             Self::OnStand { model, stand } => LiveVisual::OnStand {
                 model: model.to_owned(),
@@ -621,7 +1041,6 @@ struct LiveAssets {
     player_mesh: Option<Handle<Mesh>>,
     missile_mesh: Option<Handle<Mesh>>,
     missile_fallback_material: Option<Handle<StandardMaterial>>,
-    spotted_landmine_fallback_material: Option<Handle<StandardMaterial>>,
     beam_mesh: Option<Handle<Mesh>>,
     beam_materials: HashMap<[u8; 3], Handle<StandardMaterial>>,
     flame_mesh: Option<Handle<Mesh>>,
@@ -632,8 +1051,6 @@ struct LiveAssets {
     smoke_materials: HashMap<[u8; 3], Handle<StandardMaterial>>,
     corona_quad_mesh: Option<Handle<Mesh>>,
     corona_texture: Option<Handle<Image>>,
-    landmine_ring_mesh: Option<Handle<Mesh>>,
-    landmine_ring_material: Option<Handle<StandardMaterial>>,
     mds_models: HashMap<String, Option<Arc<MdsModel>>>,
     /// Parsed `.md3` / `.mdc` models whose tags carry `CS_TAGCONNECTS` children.
     tag_models: HashMap<String, Option<Arc<Md3Model>>>,
@@ -689,18 +1106,25 @@ impl LiveAssets {
             .clone()
     }
 
-    /// `trap_R_LerpTag`: `tag` of `path` (`.md3` / `.mdc` / `.mds`) at `frame`, in model space
-    /// (`None` when the model or the tag is missing).
+    /// `trap_R_LerpTag`: `tag` of `path` (`.md3` / `.mdc` / `.mds`) lerped between the
+    /// `(old_frame, frame, backlerp)` the parent is drawn with, in model space (`None` when the
+    /// model or the tag is missing).
+    ///
+    /// Tags always come from the parent's render model, like `CG_AddEntityToTag`
+    /// (`centParent->refEnt`): the stock vehicle `.tag` files (`churchhill.tag`,
+    /// `blitzbody.tag`, ...) mirror tags the models embed and are only read by the game module
+    /// (`trap_LoadTag` for `G_TagLinkEntity`), never by the cgame.
     fn tag_pose(
         &mut self,
         vfs: &etgold_vfs::Vfs,
         path: &str,
-        frame: i32,
+        (old_frame, frame, backlerp): (i32, i32, f32),
         tag: &str,
     ) -> Option<(glam::Vec3, glam::Mat3)> {
         if tag.is_empty() {
             return None;
         }
+        let old_frame = old_frame.max(0) as usize;
         let frame = frame.max(0) as usize;
         if is_mds_model_path(path) {
             let model = self.mds_model(vfs, path)?;
@@ -721,8 +1145,9 @@ impl LiveAssets {
                     .map(Arc::new)
             })
             .clone()?;
-        let f = frame.min(model.frames.len().saturating_sub(1));
-        let tag = model.interpolate_tag_pose(tag, f, f, 0.0)?;
+        let last = model.frames.len().saturating_sub(1);
+        let tag =
+            model.interpolate_tag_pose(tag, old_frame.min(last), frame.min(last), backlerp)?;
         Some((tag.origin, tag.axis))
     }
 }
@@ -744,6 +1169,14 @@ pub struct LiveSyncScratch {
     attached: HashMap<i32, Option<(glam::Vec3, glam::Vec3)>>,
     /// Entities with a scripted dlight this frame.
     lit: HashSet<i32>,
+    /// `(model index, entity number, pose)` of brushes drawn with [`CONSTRUCTION_SHADER`].
+    construction_brushes: Vec<(usize, i32, Transform)>,
+    /// Animated vertex model frames drawn this frame (swapped into [`LiveWorld`]).
+    model_frames: HashMap<i32, (i32, i32, f32)>,
+    /// `(entity number, ET origin, effect1Time)` of dynamite this frame.
+    dynamite: Vec<(i32, glam::Vec3, i32)>,
+    /// Scripted (`CS_DLIGHTS`) and dynamite (`CG_DynamiteTrail`) lights this frame.
+    lights: Vec<FrameLight>,
 }
 
 /// Spawned live entities and cached render assets.
@@ -761,6 +1194,14 @@ pub struct LiveWorld {
     brush_instances_map: usize,
     assets: LiveAssets,
     was_active: bool,
+    /// `(old_frame, frame, backlerp)` of every animated vertex model drawn last frame, for the
+    /// `CS_TAGCONNECTS` children riding its tags.
+    model_frames: HashMap<i32, (i32, i32, f32)>,
+    /// [`CONSTRUCTION_SHADER`] overlays of constructible blueprint stages by
+    /// `(entity number, model index)` (`CG_Constructible` `modelindex2` under construction).
+    construction_brushes: HashMap<(i32, usize), Entity>,
+    /// `cg.time` each dynamite entity was first drawn (`cent->trailTime`).
+    dynamite_seen: HashMap<i32, i32>,
 }
 
 /// Marker of a live-only inline brush submodel part spawned by [`sync_live_brush_instances`].
@@ -893,6 +1334,22 @@ pub struct WorldModelAssets<'w> {
     loaded_map: Option<Res<'w, LoadedMapAssets>>,
     /// `r_dynamiclight` (#286).
     render_cvars: Option<Res<'w, crate::render::image_quality::RenderCvarState>>,
+    /// `cg_drawAirstrikePlanes`.
+    cvars: Option<Res<'w, CvarStore>>,
+}
+
+/// Per-entity animated model instances of [`sync_live_entities_system`].
+#[derive(SystemParam)]
+pub struct LiveModelInstances<'w, 's> {
+    mds: Query<'w, 's, (&'static mut MdsModelInstance, &'static InheritedVisibility)>,
+    vertex: Query<
+        'w,
+        's,
+        (
+            &'static mut VertexModelInstance,
+            &'static InheritedVisibility,
+        ),
+    >,
 }
 
 /// Static frame-0 meshes of `path` and its LODs (`Md3LodSet`) routed through
@@ -906,14 +1363,17 @@ fn model_parts_q3(
     ctx: &mut Q3ModelAssetCtx<'_>,
     path: &str,
     skin: Option<&str>,
+    shader: Option<&str>,
 ) -> Arc<LiveModelParts> {
     let Some(vfs) = ctx.vfs else {
         return Arc::default();
     };
-    let key = (
-        path.to_ascii_lowercase(),
-        skin.unwrap_or_default().to_ascii_lowercase(),
-    );
+    let mut look = skin.unwrap_or_default().to_ascii_lowercase();
+    if let Some(shader) = shader {
+        look.push('#');
+        look.push_str(&shader.to_ascii_lowercase());
+    }
+    let key = (path.to_ascii_lowercase(), look);
     if let Some(parts) = assets.static_models.get(&key) {
         return Arc::clone(parts);
     }
@@ -925,7 +1385,12 @@ fn model_parts_q3(
             let mut lods: Vec<_> = set
                 .lods
                 .iter()
-                .map(|model| md3_parts_q3(model, 0, skin_map.as_deref(), ctx))
+                .map(|model| {
+                    md3_parts_q3_custom(model, 0, skin_map.as_deref(), shader, ctx)
+                        .into_iter()
+                        .map(|(_, mesh, material)| (mesh, material))
+                        .collect::<Vec<_>>()
+                })
                 .collect();
             // A LOD without drawable surfaces would make the model vanish at that distance.
             if let Some(empty) = lods.iter().position(Vec::is_empty) {
@@ -1006,38 +1471,67 @@ fn spawn_model_children(
     true
 }
 
-fn spawn_landmine_highlight_ring(
+/// Spawns per-entity meshes of a multi-frame vertex model under `root` and inserts its
+/// [`VertexModelInstance`]; `false` (spawning nothing) for single-frame or missing models,
+/// which share the cached [`LiveModelParts`] instead.
+#[allow(clippy::too_many_arguments)]
+fn spawn_animated_model(
     commands: &mut Commands,
-    assets: &mut LiveAssets,
+    weapons: &mut WeaponAssetCache,
     ctx: &mut Q3ModelAssetCtx<'_>,
     root: Entity,
-) {
-    let ring_mesh = assets
-        .landmine_ring_mesh
-        .get_or_insert_with(|| ctx.meshes.add(Torus::new(10.0, 11.5)))
-        .clone();
-    let ring_mat = assets
-        .landmine_ring_material
-        .get_or_insert_with(|| {
-            ctx.materials.add(StandardMaterial {
-                base_color: Color::srgba(1.0, 0.22, 0.08, 0.9),
-                emissive: LinearRgba::rgb(3.2, 0.55, 0.12),
-                alpha_mode: AlphaMode::Add,
-                unlit: true,
-                cull_mode: None,
-                double_sided: true,
-                ..default()
-            })
-        })
-        .clone();
-    commands.entity(root).insert(SpottedLandmineHighlight);
-    commands.spawn((
-        Mesh3d(ring_mesh),
-        MeshMaterial3d(ring_mat),
-        Transform::from_xyz(0.0, 8.5, 0.0),
-        NotShadowCaster,
-        ChildOf(root),
-    ));
+    path: &str,
+    skin: Option<&str>,
+    shader: Option<&str>,
+    shadow_caster: bool,
+) -> bool {
+    let Some(vfs) = ctx.vfs else {
+        return false;
+    };
+    let Some(model) = weapons.model(vfs, path).filter(|m| m.frames.len() > 1) else {
+        return false;
+    };
+    let skin_map = skin.and_then(|s| weapons.skin(vfs, s));
+    let mut surfaces = Vec::with_capacity(model.surfaces.len());
+    let mut any_lit = false;
+    for idx in 0..model.surfaces.len() {
+        let Some(surface_shader) = model.resolve_shader(idx, skin_map.as_deref()) else {
+            continue;
+        };
+        let Some(material) = model_material_q3(ctx, shader.unwrap_or(surface_shader)) else {
+            continue;
+        };
+        let Ok(eval) = model.evaluate_surface(idx, 0, 0, 0.0) else {
+            continue;
+        };
+        let mesh = ctx.meshes.add(evaluated_mesh_to_bevy_mesh(&eval));
+        let lit = material.receives_lightgrid(ctx.materials, ctx.q3_materials);
+        any_lit |= lit;
+        material.spawn_lightgrid_child(
+            commands,
+            mesh.clone(),
+            Transform::IDENTITY,
+            root,
+            shadow_caster,
+            lit,
+        );
+        surfaces.push((idx, mesh));
+    }
+    if surfaces.is_empty() {
+        return false;
+    }
+    if any_lit {
+        commands.entity(root).insert(LightgridLit::new());
+    }
+    commands.entity(root).insert(VertexModelInstance {
+        model,
+        surfaces,
+        lerp: ModelFrameLerp::default(),
+        last: None,
+        positions: Vec::new(),
+        normals: Vec::new(),
+    });
+    true
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1065,8 +1559,15 @@ fn spawn_visual(
 
     let mut visual = visual;
     let fallback;
-    if let LiveVisual::Character { path, rank } = visual {
-        if spawn_player_character(commands, ctx, cache, root, path, entity_num, *rank) {
+    if let LiveVisual::Character {
+        path,
+        rank,
+        undressed,
+    } = visual
+    {
+        if spawn_player_character(
+            commands, ctx, cache, root, path, entity_num, *rank, *undressed,
+        ) {
             return root;
         }
         fallback = LiveVisual::Player(character_fallback_team(path));
@@ -1094,10 +1595,9 @@ fn spawn_visual(
                 Some(LightgridLit::new()),
             );
         }
-        LiveVisual::Missile(path) | LiveVisual::SpottedLandmine(path) => {
-            let spotted = matches!(visual, LiveVisual::SpottedLandmine(_));
+        LiveVisual::Missile(path, shader) => {
             let spawned = path.as_deref().is_some_and(|p| {
-                let parts = model_parts_q3(assets, weapons, ctx, p, None);
+                let parts = model_parts_q3(assets, weapons, ctx, p, None, *shader);
                 let local = Transform::IDENTITY;
                 spawn_model_children(commands, root, ctx, &parts, local, transform.scale, false)
             });
@@ -1106,29 +1606,16 @@ fn spawn_visual(
                     .missile_mesh
                     .get_or_insert_with(|| ctx.meshes.add(Sphere::new(2.0)))
                     .clone();
-                let material = if spotted {
-                    assets
-                        .spotted_landmine_fallback_material
-                        .get_or_insert_with(|| {
-                            ctx.materials.add(StandardMaterial {
-                                base_color: Color::srgb(1.0, 0.2, 0.1),
-                                emissive: LinearRgba::rgb(2.0, 0.35, 0.1),
-                                ..default()
-                            })
+                let material = assets
+                    .missile_fallback_material
+                    .get_or_insert_with(|| {
+                        ctx.materials.add(StandardMaterial {
+                            base_color: Color::srgb(0.2, 0.2, 0.2),
+                            emissive: LinearRgba::rgb(0.6, 0.35, 0.1),
+                            ..default()
                         })
-                        .clone()
-                } else {
-                    assets
-                        .missile_fallback_material
-                        .get_or_insert_with(|| {
-                            ctx.materials.add(StandardMaterial {
-                                base_color: Color::srgb(0.2, 0.2, 0.2),
-                                emissive: LinearRgba::rgb(0.6, 0.35, 0.1),
-                                ..default()
-                            })
-                        })
-                        .clone()
-                };
+                    })
+                    .clone();
                 commands.spawn((
                     Mesh3d(mesh),
                     MeshMaterial3d(material),
@@ -1137,15 +1624,24 @@ fn spawn_visual(
                     ChildOf(root),
                 ));
             }
-            if spotted {
-                spawn_landmine_highlight_ring(commands, assets, ctx, root);
-            }
         }
-        LiveVisual::Model(path) => {
-            let parts = model_parts_q3(assets, weapons, ctx, path, None);
-            let local = Transform::IDENTITY;
-            let scale = transform.scale;
-            spawn_model_children(commands, root, ctx, &parts, local, scale, shadow_caster);
+        LiveVisual::Model { path, skin, shader } => {
+            let (skin, shader) = (skin.as_deref(), *shader);
+            if !spawn_animated_model(
+                commands,
+                weapons,
+                ctx,
+                root,
+                path,
+                skin,
+                shader,
+                shadow_caster,
+            ) {
+                let parts = model_parts_q3(assets, weapons, ctx, path, skin, shader);
+                let local = Transform::IDENTITY;
+                let scale = transform.scale;
+                spawn_model_children(commands, root, ctx, &parts, local, scale, shadow_caster);
+            }
         }
         LiveVisual::MdsModel(path) => {
             if let Some(vfs) = ctx.vfs
@@ -1184,7 +1680,7 @@ fn spawn_visual(
                 .and_then(|vfs| weapons.model(vfs, stand))
                 .and_then(|m| m.interpolate_tag("tag_stand", 0, 0, 0.0))
                 .map_or(Transform::IDENTITY, |tag| tag_transform_to_bevy(&tag));
-            let parts = model_parts_q3(assets, weapons, ctx, model, None);
+            let parts = model_parts_q3(assets, weapons, ctx, model, None, None);
             let scale = transform.scale;
             spawn_model_children(commands, root, ctx, &parts, local, scale, shadow_caster);
         }
@@ -1434,6 +1930,8 @@ struct TagAttachCtx<'a> {
     interp_index: &'a HashMap<i32, usize>,
     syncs: &'a HashMap<i32, usize>,
     vfs: Option<&'a etgold_vfs::Vfs>,
+    /// `(old_frame, frame, backlerp)` animated parents were last drawn with.
+    frames: &'a HashMap<i32, (i32, i32, f32)>,
 }
 
 /// Deepest `CS_TAGCONNECTS` chain followed (cycles and runaway chains render nothing).
@@ -1503,7 +2001,10 @@ fn resolve_tag_attachment(
             model_path.as_deref(),
         )?;
         let tag_name = cg_state.tag_names.get(&entity_num)?;
-        let frame = parent_state.map_or(0, |s| s.frame);
+        let frame = ctx.frames.get(&parent).copied().unwrap_or_else(|| {
+            let f = parent_state.map_or(0, |s| s.frame);
+            (f, f, 0.0)
+        });
         assets.tag_pose(ctx.vfs?, path, frame, tag_name)
     });
     let pose = attach_to_tag(
@@ -1569,7 +2070,7 @@ pub fn sync_live_entities_system(
     mut characters: ResMut<CharacterCache>,
     mut weapons: ResMut<WeaponAssetCache>,
     mut anim_states: Query<&mut CharacterAnimState>,
-    mut mds_instances: Query<(&mut MdsModelInstance, &InheritedVisibility)>,
+    mut instances: LiveModelInstances,
     mut transforms: Query<(&mut Transform, &mut PvsCluster), With<LiveEntity>>,
     mut brushes: Query<(&InlineBrushModel, &mut Transform, &mut Visibility), Without<LiveEntity>>,
     mut brush_instances: LiveBrushInstanceQuery<'_, '_>,
@@ -1595,6 +2096,11 @@ pub fn sync_live_entities_system(
                     commands.entity(part).try_despawn();
                 }
             }
+            for (_, overlay) in world.construction_brushes.drain() {
+                commands.entity(overlay).try_despawn();
+            }
+            world.model_frames.clear();
+            world.dynamite_seen.clear();
             clear_loops.write(ClearLoopingSoundsEvent);
             world.was_active = false;
         }
@@ -1635,15 +2141,32 @@ pub fn sync_live_entities_system(
         scratch.interpolated.insert(e.number, idx);
     }
     let ps = session.cgame.prediction.predicted_player_state();
-    let viewer_battle_sense = session
-        .cgame
-        .state
-        .players
-        .get(&ps.client_num)
-        .map_or(0, |p| p.skill_levels[SkillCategory::BattleSense as usize]);
+    let legacy = session.cgame.state.game_profile.is_legacy();
+    let viewed = session.cgame.state.players.get(&ps.client_num);
+    let local_info = session.cgame.state.players.get(&frame.local_client_num);
+    let local_team =
+        local_info.map_or_else(|| i32::from(ps.persistant[PERS_TEAM]), |p| p.team as i32);
+    let mine_viewer = LandmineViewer {
+        team: viewed.map_or_else(|| i32::from(ps.persistant[PERS_TEAM]), |p| p.team as i32),
+        battle_sense: viewed.map_or(0, |p| p.skill_levels[SkillCategory::BattleSense as usize]),
+        shoutcaster: session
+            .cgame
+            .state
+            .cast
+            .shoutcasters
+            .contains(&frame.local_client_num),
+        spectator_hidden: legacy && local_team == CgTeam::Spectator as i32,
+    };
+    let draw_airstrike_planes = model_assets
+        .cvars
+        .as_deref()
+        .and_then(|c| c.0.get_i32("cg_drawAirstrikePlanes"))
+        .is_none_or(|v| v != 0);
     let third_person = frame_third_person(&frame.output.render);
     scratch.seen.clear();
     scratch.brush_poses.clear();
+    scratch.construction_brushes.clear();
+    scratch.dynamite.clear();
 
     // `CS_TAGCONNECTS` attachments (`attachtotag`): place riders on their parent's tag.
     scratch.syncs.clear();
@@ -1661,6 +2184,7 @@ pub fn sync_live_entities_system(
             interp_index: &scratch.interpolated,
             syncs: &scratch.syncs,
             vfs: vfs.as_ref().map(|r| &*r.vfs),
+            frames: &world.model_frames,
         };
         for e in interp_slice {
             if e.e_flags & EF_TAGCONNECT != 0
@@ -1710,44 +2234,83 @@ pub fn sync_live_entities_system(
         let state = ent.map(|e| &e.state);
         let e_flags = ent.map_or(0, |e| e.e_flags);
         let translation = et_to_bevy_pos(*origin);
-        let kind = entity_visual_kind(*e_type);
+        let kind = match entity_visual_kind(*e_type) {
+            // Vanilla 2.60b numbers `ET_EVENTS` at `61`.
+            EntityVisualKind::AirstrikePlane if !legacy => EntityVisualKind::Hidden,
+            kind => kind,
+        };
+        let under_construction = state.is_some_and(|s| s.powerups == STATE_UNDERCONSTRUCTION);
 
-        // Inline brush models (`cgs.inlineDrawModel`): movers, explosives, constructibles.
+        // Inline brush models (`cgs.inlineDrawModel`): movers, explosives, constructibles. Like
+        // `CG_Mover` / `CG_Explosive` / `CG_Constructible`, brushes ignore `EF_NODRAW` (the game
+        // only sets it on items).
         let brush_pose =
             Transform::from_translation(translation).with_rotation(model_rotation(*angles_deg));
-        if let Some(index) = inline_model {
-            scratch.brush_poses.push((*index, *entity_num, brush_pose));
-        }
         if kind == EntityVisualKind::Constructible {
-            for index in state
-                .into_iter()
-                .flat_map(|s| [s.modelindex, s.modelindex2])
-                .filter(|i| *i > 0)
-            {
-                scratch
-                    .brush_poses
-                    .push((index as usize, *entity_num, brush_pose));
+            // `CG_Constructible`: the built stage (`modelindex`) is drawn as is; the next stage
+            // (`modelindex2`) wears `genericConstructionShader` while `STATE_UNDERCONSTRUCTION`.
+            for (index, blueprint) in state.into_iter().flat_map(constructible_stages).flatten() {
+                let pose = (index, *entity_num, brush_pose);
+                if blueprint {
+                    scratch.construction_brushes.push(pose);
+                } else {
+                    scratch.brush_poses.push(pose);
+                }
             }
             continue;
         }
-        if e_flags & EF_NODRAW != 0 && kind != EntityVisualKind::Character {
+        if let Some(index) = inline_model {
+            let pose = (*index, *entity_num, brush_pose);
+            if under_construction && matches!(*e_type, ET_MOVER | ET_ALARMBOX) {
+                // `CG_Mover`: the whole entity is drawn with the construction shader.
+                scratch.construction_brushes.push(pose);
+            } else {
+                scratch.brush_poses.push(pose);
+            }
+        }
+        // `CG_Item` / `CG_Player`: "if set to invisible, skip".
+        if e_flags & EF_NODRAW != 0 {
             continue;
         }
+        // `CG_Mover` / `CG_General` under construction: `customShader` on the model.
+        let model_shader = (under_construction
+            && matches!(
+                *e_type,
+                ET_MOVER
+                    | ET_ALARMBOX
+                    | ET_CONSTRUCTIBLE_MARKER
+                    | ET_GENERAL
+                    | ET_GAMEMODEL
+                    | ET_MG42_BARREL
+                    | ET_AAGUN
+            ))
+        .then_some(CONSTRUCTION_SHADER);
+        let mut frame_anim = None;
 
         let mut scale = Vec3::ONE;
         let mut pending_translation = None;
         let mut weapon_assets_holder = None;
+        let mut character_team = None;
+        let mut dynamite = None;
         let (visual, rotation) = match kind {
             EntityVisualKind::Hidden | EntityVisualKind::Constructible => continue,
             EntityVisualKind::Character => {
-                let (path, team, rank) = if *e_type == ET_CORPSE {
+                let mut undressed = false;
+                let (path, team, rank, powerups) = if *e_type == ET_CORPSE {
                     let s = state.map_or((0, 0), |s| (s.modelindex, s.modelindex2));
                     let team = if s.0 % 4 == CgTeam::Axis as i32 {
                         CgTeam::Axis
                     } else {
                         CgTeam::Allies
                     };
-                    (corpse_character(s.0, s.1), team, 0)
+                    // `time2 == 1`: a Covert Ops took this corpse's uniform.
+                    undressed = state.is_some_and(|s| s.time2 == 1);
+                    // `BODY_CHARACTER` (`onFireStart`) indexes `CS_CHARACTERS`.
+                    let custom = state
+                        .filter(|s| (0..MAX_CHARACTERS).contains(&s.on_fire_start))
+                        .and_then(|s| game_character(&session, s.on_fire_start));
+                    let path = custom.or_else(|| corpse_character(s.0, s.1));
+                    (path, team, 0, 0)
                 } else if is_local {
                     let team = match ps.persistant[PERS_TEAM] {
                         1 => CgTeam::Axis,
@@ -1755,13 +2318,19 @@ pub fn sync_live_entities_system(
                         _ => continue,
                     };
                     let class = ps.stats[STAT_PLAYER_CLASS].max(0) as usize;
-                    let rank = session
-                        .cgame
-                        .state
-                        .players
-                        .get(&ps.client_num)
-                        .map_or(0, |p| p.rank);
-                    (player_character(team, class, 0), team, rank)
+                    // `CG_CharacterForPlayerstate`: the predicted disguise powerups.
+                    let powerups = playerstate_powerup_bits(&ps.powerups);
+                    let player = session.cgame.state.players.get(&ps.client_num);
+                    let rank = player.map_or(0, |p| {
+                        if powerups & (1 << PW_OPS_DISGUISED) != 0 {
+                            p.disguised_rank
+                        } else {
+                            p.rank
+                        }
+                    });
+                    let path = custom_player_character(&session, ps.client_num, powerups)
+                        .or_else(|| player_character(team, class, powerups));
+                    (path, team, rank, powerups)
                 } else {
                     let player = session.cgame.state.players.get(entity_num);
                     let team = player.map_or(CgTeam::Free, |p| p.team);
@@ -1777,13 +2346,17 @@ pub fn sync_live_entities_system(
                             p.rank
                         }
                     });
-                    (player_character(team, class, powerups), team, rank)
+                    let path = custom_player_character(&session, *entity_num, powerups)
+                        .or_else(|| player_character(team, class, powerups));
+                    (path, team, rank, powerups)
                 };
+                character_team = Some(uniform_team(team, powerups));
                 match path {
                     Some(path) => (
                         LiveVisualRef::Character {
                             path: Cow::Borrowed(path),
                             rank,
+                            undressed,
                         },
                         Quat::IDENTITY,
                     ),
@@ -1802,7 +2375,7 @@ pub fn sync_live_entities_system(
                 let mut angles = *angles_deg;
                 let visual = match (model2, item.item_type, ctx.vfs) {
                     (Some(path), ..) if is_mds_model_path(path) => LiveVisualRef::MdsModel(path),
-                    (Some(path), ..) => LiveVisualRef::Model(path),
+                    (Some(path), ..) => LiveVisualRef::model(path),
                     (None, ItemType::Weapon, Some(vfs)) => {
                         let assets =
                             &**weapon_assets_holder.insert(weapons.weapon(vfs, item.weapon as i32));
@@ -1814,16 +2387,16 @@ pub fn sync_live_entities_system(
                                 if assets.file.dropped_angles_hack {
                                     angles.z += 90.0;
                                 }
-                                LiveVisualRef::Model(model)
+                                LiveVisualRef::model(model)
                             }
                             (None, _) => continue,
                         }
                     }
                     (None, ItemType::Team, _) => {
-                        LiveVisualRef::Model(item.model().unwrap_or(OBJECTIVE_MODEL))
+                        LiveVisualRef::model(item.model().unwrap_or(OBJECTIVE_MODEL))
                     }
                     (None, _, _) => match item.model() {
-                        Some(path) => LiveVisualRef::Model(path),
+                        Some(path) => LiveVisualRef::model(path),
                         None => continue,
                     },
                 };
@@ -1832,43 +2405,63 @@ pub fn sync_live_entities_system(
             EntityVisualKind::Missile => {
                 let w = weapon.map_or_else(|| ent.map_or(0, |e| e.weapon), |w| w as i32);
                 let mut translation = translation;
-                let mut spotted_mine = false;
+                let mut look = LandmineLook::Mine;
                 if w == WP_LANDMINE
                     && let Some(e) = ent
                 {
-                    let viewer_team = i32::from(ps.persistant[PERS_TEAM]);
-                    let dist = origin.distance(ps.origin);
-                    match landmine_visibility(
+                    look = landmine_look(
                         e.state.effect1_time,
                         e.team_num,
-                        viewer_team,
                         e.state.modelindex2 != 0,
                         e.state.density - 1 == ps.client_num,
-                        viewer_battle_sense,
-                        dist,
-                    ) {
-                        LandmineVisibility::Hidden => continue,
-                        LandmineVisibility::SpottedEnemy => spotted_mine = true,
-                        LandmineVisibility::Normal => {}
+                        origin.distance(ps.origin),
+                        &mine_viewer,
+                    );
+                    if look == LandmineLook::Hidden {
+                        continue;
                     }
-                    // Armed / buried mines sit 8 units into the ground.
-                    if matches!(e.state.effect1_time, 1 | 2) {
+                    // Armed / buried mines sit 8 units into the ground; the marker flag is
+                    // raised back by 8 (`CG_DrawMineMarkerFlag`).
+                    if matches!(e.state.effect1_time, 1 | 2) && look != LandmineLook::Flag {
                         translation.y -= 8.0;
                     }
                 }
-                let path = if *e_type == ET_FLAMEBARREL {
-                    Some(FLAMEBARREL_MODEL)
-                } else {
-                    ctx.vfs.and_then(|vfs| {
-                        let assets = &**weapon_assets_holder.insert(weapons.weapon(vfs, w));
-                        assets.file.missile_model.as_deref()
-                    })
-                };
+                if w == WP_DYNAMITE {
+                    dynamite = Some(state.map_or(0, |s| s.effect1_time));
+                }
+                let assets = ctx
+                    .vfs
+                    .map(|vfs| &**weapon_assets_holder.insert(weapons.weapon(vfs, w)));
                 pending_translation = Some(translation);
-                let visual = if spotted_mine {
-                    LiveVisualRef::SpottedLandmine(path)
-                } else {
-                    LiveVisualRef::Missile(path)
+                let visual = match (look, assets) {
+                    (LandmineLook::Flag, Some(assets)) => {
+                        let team = ent.map_or(0, |e| e.team_num);
+                        match assets.file.mod_models[mine_flag_slot(team)].as_deref() {
+                            Some(flag) => {
+                                frame_anim = Some(FrameAnim::Loop {
+                                    first: 0,
+                                    count: MINE_FLAG_FRAMES,
+                                    frame_ms: MINE_FLAG_FRAME_MS,
+                                    offset: state.map_or(0, |s| s.frame),
+                                    stop_at_end: false,
+                                    hold_last: false,
+                                });
+                                LiveVisualRef::model(flag)
+                            }
+                            None => {
+                                LiveVisualRef::Missile(assets.file.missile_model.as_deref(), None)
+                            }
+                        }
+                    }
+                    _ => {
+                        let path = if *e_type == ET_FLAMEBARREL {
+                            Some(FLAMEBARREL_MODEL)
+                        } else {
+                            assets.and_then(|a| a.file.missile_model.as_deref())
+                        };
+                        let shader = (look == LandmineLook::Ghost).then_some(CONSTRUCTION_SHADER);
+                        LiveVisualRef::Missile(path, shader)
+                    }
                 };
                 (visual, model_rotation(*angles_deg))
             }
@@ -1878,7 +2471,27 @@ pub fn sync_live_entities_system(
                 } else {
                     CABINET_AMMO_MODEL
                 };
-                (LiveVisualRef::Model(path), model_rotation(*angles_deg))
+                (LiveVisualRef::model(path), model_rotation(*angles_deg))
+            }
+            EntityVisualKind::AirstrikePlane => {
+                // `CG_MovePlane`: removable, and hidden once `time < 0`.
+                if !draw_airstrike_planes || state.is_some_and(|s| s.time < 0) {
+                    continue;
+                }
+                let axis = ent.is_some_and(|e| e.team_num == CgTeam::Axis as i32);
+                let (path, plane_scale) = airstrike_plane(bsp, axis);
+                if plane_scale != glam::Vec3::ZERO {
+                    scale = et_scale_to_bevy(plane_scale);
+                }
+                frame_anim = Some(FrameAnim::Loop {
+                    first: 0,
+                    count: PROPELLER_FRAMES,
+                    frame_ms: PROPELLER_FRAME_MS,
+                    offset: state.map_or(0, |s| s.frame),
+                    stop_at_end: false,
+                    hold_last: false,
+                });
+                (LiveVisualRef::model(path), model_rotation(*angles_deg))
             }
             EntityVisualKind::Model => {
                 let s = state;
@@ -1905,7 +2518,20 @@ pub fn sync_live_entities_system(
                 let visual = if is_mds_model_path(path) {
                     LiveVisualRef::MdsModel(path)
                 } else {
-                    LiveVisualRef::Model(path)
+                    // `CG_General`: `ET_GAMEMODEL` `customSkin = gameModelSkins[modelindex2]`.
+                    let skin = s
+                        .filter(|s| *e_type == ET_GAMEMODEL && s.modelindex2 > 0)
+                        .and_then(|s| game_model_skin(&session, s.modelindex2));
+                    // `CG_Explosive` always draws frame 0.
+                    frame_anim = Some(match s {
+                        Some(s) if *e_type != ET_EXPLOSIVE => FrameAnim::for_entity(*e_type, s),
+                        _ => FrameAnim::Fixed(0),
+                    });
+                    LiveVisualRef::Model {
+                        path,
+                        skin,
+                        shader: model_shader,
+                    }
                 };
                 (visual, model_rotation(angles))
             }
@@ -2066,6 +2692,20 @@ pub fn sync_live_entities_system(
         if let Some((entity, LiveVisual::Character { .. })) = world.spawned.get(entity_num)
             && let Ok(mut anim) = anim_states.get_mut(*entity)
         {
+            // Lean (`CG_PredictLean`): the predicted `ps->leanf` for the view body, ET:Legacy's
+            // `STAT_PS_FLAGS` lean bits in `constantLight` for everyone else.
+            let lean = if is_local && ent.is_none() {
+                LeanInput::Offset(ps.leanf)
+            } else if legacy {
+                LeanInput::Flags(state.map_or(0, |s| s.constant_light))
+            } else {
+                LeanInput::None
+            };
+            anim.set_presentation(
+                character_team.unwrap_or_default(),
+                *e_type == ET_CORPSE,
+                lean,
+            );
             if is_local && ent.is_none() {
                 anim.set_entity_state(
                     ps.legs_anim,
@@ -2093,7 +2733,7 @@ pub fn sync_live_entities_system(
         // otherwise invisible) instances keep their old frame and catch up once visible.
         if let Some((entity, LiveVisual::MdsModel(_))) = world.spawned.get(entity_num)
             && let Some(s) = state
-            && let Ok((mut inst, visible)) = mds_instances.get_mut(*entity)
+            && let Ok((mut inst, visible)) = instances.mds.get_mut(*entity)
             && visible.get()
         {
             let target_frame =
@@ -2102,7 +2742,25 @@ pub fn sync_live_entities_system(
                 inst.last_frame = target_frame;
             }
         }
+        // Animated `.md3` / `.mdc` vertex models (#275): `s.frame`, `torsoAnim` loops,
+        // propellers and mine flags. Hidden instances keep their pose until visible again.
+        if let Some((entity, LiveVisual::Model { .. })) = world.spawned.get(entity_num)
+            && let Ok((mut inst, visible)) = instances.vertex.get_mut(*entity)
+        {
+            let anim = frame_anim.unwrap_or(FrameAnim::Fixed(state.map_or(0, |s| s.frame)));
+            if visible.get() {
+                let drawn = inst.animate(anim, frame.cg_time_ms, ctx.meshes);
+                scratch.model_frames.insert(*entity_num, drawn);
+            } else if let Some(last) = world.model_frames.get(entity_num) {
+                scratch.model_frames.insert(*entity_num, *last);
+            }
+        }
+        if let Some(effect1_time) = dynamite {
+            scratch.dynamite.push((*entity_num, *origin, effect1_time));
+        }
     }
+    std::mem::swap(&mut world.model_frames, &mut scratch.model_frames);
+    scratch.model_frames.clear();
 
     world.spawned.retain(|num, (entity, _)| {
         let keep = scratch.seen.contains(num);
@@ -2121,13 +2779,31 @@ pub fn sync_live_entities_system(
         .render_cvars
         .as_deref()
         .is_none_or(|c| c.dynamic_lights);
+    scratch.lights.clear();
+    if dynamic_lights {
+        scratch
+            .lights
+            .extend(scripted_frame_lights(&frame.output.render));
+        world
+            .dynamite_seen
+            .retain(|num, _| scratch.dynamite.iter().any(|(n, ..)| n == num));
+        for &(entity_num, origin, effect1_time) in &scratch.dynamite {
+            let seen = *world
+                .dynamite_seen
+                .entry(entity_num)
+                .or_insert(frame.cg_time_ms);
+            scratch.lights.push(dynamite_light(
+                entity_num,
+                origin,
+                effect1_time,
+                seen,
+                frame.cg_time_ms,
+            ));
+        }
+    }
     sync_scripted_dlights(
         &mut commands,
-        if dynamic_lights {
-            &frame.output.render
-        } else {
-            &[]
-        },
+        &scratch.lights,
         &mut world.dlights,
         &mut dlights,
         &mut scratch.lit,
@@ -2154,6 +2830,14 @@ pub fn sync_live_entities_system(
             vis.set_if_neq(Visibility::Hidden);
         }
     }
+    sync_construction_brushes(
+        &mut commands,
+        &mut ctx,
+        model_assets.loaded_map.as_deref(),
+        world,
+        &scratch.construction_brushes,
+        &mut brush_instances,
+    );
     sync_live_brush_instances(
         &mut commands,
         &mut model_assets.meshes,
@@ -2162,6 +2846,63 @@ pub fn sync_live_entities_system(
         &scratch.brush_poses[..extra],
         &mut brush_instances,
     );
+}
+
+/// Spawns / places / despawns the [`CONSTRUCTION_SHADER`] overlays of `poses` (`CG_Mover` /
+/// `CG_Constructible` `customShader` while `STATE_UNDERCONSTRUCTION`): the brush's own surfaces
+/// are replaced by the translucent blueprint, never drawn opaquely underneath it.
+fn sync_construction_brushes(
+    commands: &mut Commands,
+    ctx: &mut Q3ModelAssetCtx<'_>,
+    loaded_map: Option<&LoadedMapAssets>,
+    world: &mut LiveWorld,
+    poses: &[(usize, i32, Transform)],
+    instances: &mut LiveBrushInstanceQuery<'_, '_>,
+) {
+    world
+        .construction_brushes
+        .retain(|(entity_num, model_index), overlay| {
+            let keep = poses
+                .iter()
+                .any(|(m, e, _)| (e, m) == (entity_num, model_index));
+            if !keep {
+                commands.entity(*overlay).try_despawn();
+            }
+            keep
+        });
+    for &(model_index, entity_num, pose) in poses {
+        if let Some(&overlay) = world.construction_brushes.get(&(entity_num, model_index)) {
+            if let Ok((_, mut transform)) = instances.get_mut(overlay) {
+                transform.set_if_neq(pose);
+            }
+            continue;
+        }
+        let Some(parts) = loaded_map.and_then(|m| m.inline_models.get(&model_index)) else {
+            continue;
+        };
+        let Some(material) = model_material_q3(ctx, CONSTRUCTION_SHADER) else {
+            continue;
+        };
+        let overlay = commands
+            .spawn((
+                Name::new(format!("Construction_{entity_num}_{model_index}")),
+                LiveBrushInstance {
+                    entity_num,
+                    model_index,
+                },
+                pose,
+                Visibility::Inherited,
+            ))
+            .id();
+        for part in parts {
+            material
+                .spawn_mesh(commands, part.mesh.clone(), Transform::IDENTITY, overlay)
+                .insert(NotShadowCaster);
+        }
+        world
+            .construction_brushes
+            .insert((entity_num, model_index), overlay);
+    }
 }
 
 /// Sorts `poses` by `(model index, entity number)` (deduplicated) and splits them: the first
@@ -2305,27 +3046,86 @@ type ScriptedDlightQuery<'w, 's> = Query<
     ),
 >;
 
-/// Pooled point lights for `CGameRenderEvent::ScriptedLight` (`CG_AddLightstyle` dlights).
-/// `seen` is scratch space.
-fn sync_scripted_dlights(
-    commands: &mut Commands,
-    render: &[CGameRenderEvent],
-    pool: &mut HashMap<i32, Entity>,
-    lights: &mut ScriptedDlightQuery<'_, '_>,
-    seen: &mut HashSet<i32>,
-) {
-    seen.clear();
-    for ev in render {
-        let CGameRenderEvent::ScriptedLight {
+/// One pooled entity light of a frame: a `CS_DLIGHTS` light style or a dynamite dlight.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FrameLight {
+    /// Pool key: the entity number of scripted lights, `-(n + 1)` for dynamite `n`.
+    pub key: i32,
+    /// ET origin.
+    pub origin: glam::Vec3,
+    /// Linear RGB.
+    pub color: [f32; 3],
+    /// Brightness (`1.0` = full).
+    pub intensity: f32,
+    /// Radius (units).
+    pub radius: f32,
+}
+
+/// The `CGameRenderEvent::ScriptedLight`s (`CG_AddLightstyle` dlights) of `render`.
+fn scripted_frame_lights(render: &[CGameRenderEvent]) -> impl Iterator<Item = FrameLight> + '_ {
+    render.iter().filter_map(|ev| match ev {
+        CGameRenderEvent::ScriptedLight {
             entity_num,
             origin,
             color,
             intensity,
             radius,
-        } = ev
-        else {
-            continue;
-        };
+        } => Some(FrameLight {
+            key: *entity_num,
+            origin: *origin,
+            color: *color,
+            intensity: *intensity,
+            radius: *radius,
+        }),
+        _ => None,
+    })
+}
+
+/// `CG_DynamiteTrail` (`REF_FORCE_DLIGHT`, radius 320): armed dynamite (`effect1Time` = arm
+/// time) pulses red ever faster over its 30 s fuse; unarmed dynamite glows yellow, fading out
+/// over 15.5 s from when it was first drawn (`trailTime`).
+#[must_use]
+pub fn dynamite_light(
+    entity_num: i32,
+    origin: glam::Vec3,
+    effect1_time: i32,
+    first_seen_ms: i32,
+    now_ms: i32,
+) -> FrameLight {
+    let (color, intensity) = if effect1_time != 0 {
+        let elapsed = now_ms.saturating_sub(effect1_time) as f32;
+        let mult = 0.004 * elapsed / 30_000.0;
+        ([1.0, 0.0, 0.0], (elapsed * mult).sin().abs())
+    } else {
+        let mult = 1.0 - now_ms.saturating_sub(first_seen_ms) as f32 / 15_500.0;
+        ([1.0, 1.0, 0.0], mult.clamp(0.0, 1.0))
+    };
+    FrameLight {
+        key: -(entity_num + 1),
+        origin,
+        color,
+        intensity,
+        radius: 320.0,
+    }
+}
+
+/// Pooled point lights for this frame's [`FrameLight`]s. `seen` is scratch space.
+fn sync_scripted_dlights(
+    commands: &mut Commands,
+    frame_lights: &[FrameLight],
+    pool: &mut HashMap<i32, Entity>,
+    lights: &mut ScriptedDlightQuery<'_, '_>,
+    seen: &mut HashSet<i32>,
+) {
+    seen.clear();
+    for light in frame_lights {
+        let FrameLight {
+            key: entity_num,
+            origin,
+            color,
+            intensity,
+            radius,
+        } = light;
         seen.insert(*entity_num);
         let transform = Transform::from_translation(et_to_bevy_pos(*origin));
         let light = PointLight {
@@ -2537,8 +3337,8 @@ fn bbox_color_for_type(e_type: i32, selected: bool) -> Color {
     }
 }
 
-/// Draws wireframe bounding boxes for live entities when `r_showbboxes 1` is active (#124) and
-/// draws clear warning highlight outlines around Battle Sense / spotted enemy landmines (#127).
+/// Draws wireframe bounding boxes for live entities when `r_showbboxes 1` is active (#124).
+/// Spotted / friendly landmines show W:ET's team marker flags instead of debug outlines.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_entity_bboxes_system(
     mut gizmos: Gizmos,
@@ -2548,18 +3348,8 @@ pub fn draw_entity_bboxes_system(
     session: Option<Res<ClientGameSession>>,
     loaded_map: Option<Res<LoadedMapAssets>>,
     live_entities: Query<(&LiveEntity, &GlobalTransform)>,
-    spotted_mines: Query<&GlobalTransform, With<SpottedLandmineHighlight>>,
     mut cached_cvar: Local<(Option<u64>, Option<bool>)>,
 ) {
-    // Always draw crisp crimson-amber outlines around spotted / Battle Sense enemy landmines.
-    for tf in &spotted_mines {
-        let center = tf.translation() + Vec3::new(0.0, 8.0, 0.0);
-        gizmos.cube(
-            Transform::from_translation(center).with_scale(Vec3::new(22.0, 10.0, 22.0)),
-            Color::srgb(1.0, 0.24, 0.08),
-        );
-    }
-
     let cvar_show = cvars.as_ref().and_then(|c| {
         let cvar_gen = c.0.generation();
         if cached_cvar.0 != Some(cvar_gen) {
@@ -2923,34 +3713,299 @@ mod tests {
     }
 
     #[test]
-    fn enemy_landmines_reveal_when_spotted_or_with_battle_sense_level_4() {
-        // Friendly armed mine, enemy unarmed (being planted), enemy spotted.
-        assert!(landmine_visible(1, 1, 1, false, false));
-        assert!(landmine_visible(0, 2, 1, false, false));
-        assert!(landmine_visible(1, 2, 1, true, false));
-        assert!(!landmine_visible(1, 2, 1, false, false));
-        assert!(!landmine_visible(1, 1, 3, true, false));
+    fn landmines_follow_cg_missile_marker_flag_and_trap_awareness_rules() {
+        use LandmineLook as L;
+        let allies = |battle_sense| LandmineViewer {
+            team: CgTeam::Allies as i32,
+            battle_sense,
+            ..LandmineViewer::default()
+        };
+        let (axis, allied) = (CgTeam::Axis as i32, CgTeam::Allies as i32);
+        // Unarmed (being planted) mines are plain models for everyone.
+        assert_eq!(
+            landmine_look(0, axis, false, false, 9e3, &allies(0)),
+            L::Mine
+        );
+        // Armed friendly mines show the team marker flag instead of the buried mine.
+        assert_eq!(
+            landmine_look(1, allied, false, false, 9e3, &allies(0)),
+            L::Flag
+        );
+        // Armed enemy mines: hidden, spotted -> flag, the planter's own -> construction ghost.
+        assert_eq!(
+            landmine_look(1, axis, false, false, 10.0, &allies(0)),
+            L::Hidden
+        );
+        assert_eq!(
+            landmine_look(1, axis, true, false, 9e3, &allies(0)),
+            L::Flag
+        );
+        assert_eq!(
+            landmine_look(1, axis, false, true, 9e3, &allies(0)),
+            L::Ghost
+        );
+        // Battle Sense 4 trap awareness: a ghost within 256 units only.
+        assert_eq!(
+            landmine_look(1, axis, false, false, 200.0, &allies(4)),
+            L::Ghost
+        );
+        assert_eq!(
+            landmine_look(1, axis, false, false, 300.0, &allies(4)),
+            L::Hidden
+        );
+        assert_eq!(
+            landmine_look(1, axis, false, false, 100.0, &allies(3)),
+            L::Hidden
+        );
+        // Vanilla spectators see what the followed player's team sees (free-floating: spotted
+        // mines of both teams); ET:Legacy hides mines from non-shoutcaster spectators.
+        let free_spec = LandmineViewer {
+            team: CgTeam::Spectator as i32,
+            ..LandmineViewer::default()
+        };
+        assert_eq!(
+            landmine_look(1, axis, true, false, 9e3, &free_spec),
+            L::Flag
+        );
+        assert_eq!(
+            landmine_look(1, axis, false, false, 9e3, &free_spec),
+            L::Hidden
+        );
+        let legacy_spec = LandmineViewer {
+            spectator_hidden: true,
+            ..free_spec
+        };
+        assert_eq!(
+            landmine_look(1, axis, true, false, 9e3, &legacy_spec),
+            L::Hidden
+        );
+        let caster = LandmineViewer {
+            shoutcaster: true,
+            ..legacy_spec
+        };
+        assert_eq!(landmine_look(1, axis, false, false, 9e3, &caster), L::Mine);
+        assert_eq!(landmine_look(1, axis, true, false, 9e3, &caster), L::Flag);
+        // `modModels[1]` is the Axis marker, `[0]` the Allied one.
+        assert_eq!(mine_flag_slot(axis), 1);
+        assert_eq!(mine_flag_slot(allied), 0);
+        assert!((BATTLE_SENSE_MINE_REVEAL_DIST - 256.0).abs() < f32::EPSILON);
+    }
 
-        // Battle Sense L4 reveals armed enemy landmines within proximity as SpottedEnemy.
+    #[test]
+    fn constructibles_draw_the_next_stage_as_a_blueprint_only_while_building() {
+        let mut s = EntityState {
+            modelindex: 3,
+            modelindex2: 4,
+            ..EntityState::default()
+        };
         assert_eq!(
-            landmine_visibility(1, 2, 1, false, false, 4, 300.0),
-            LandmineVisibility::SpottedEnemy
+            constructible_stages(&s),
+            [Some((3, false)), Some((4, false))]
         );
-        // Battle Sense L3 does not reveal unspotted enemy landmines.
+        s.powerups = STATE_UNDERCONSTRUCTION;
         assert_eq!(
-            landmine_visibility(1, 2, 1, false, false, 3, 100.0),
-            LandmineVisibility::Hidden
+            constructible_stages(&s),
+            [Some((3, false)), Some((4, true))]
         );
-        // Beyond Battle Sense trap-awareness radius remains hidden.
+        // An unbuilt crate (`modelindex 0`) only shows the blueprint, never an opaque copy.
+        s.modelindex = 0;
+        assert_eq!(constructible_stages(&s), [None, Some((4, true))]);
+    }
+
+    #[test]
+    fn airstrike_planes_render_on_legacy_with_worldspawn_overrides() {
         assert_eq!(
-            landmine_visibility(1, 2, 1, false, false, 4, 900.0),
-            LandmineVisibility::Hidden
+            entity_visual_kind(ET_AIRSTRIKE_PLANE),
+            EntityVisualKind::AirstrikePlane
         );
-        // Team-spotted enemy landmine is highlighted at any distance.
+        assert_eq!(entity_type_name(ET_AIRSTRIKE_PLANE), "ET_AIRSTRIKE_PLANE");
+        assert_eq!(entity_type_name(62), "ET_EVENT");
+        let (axis, scale) = airstrike_plane(None, true);
+        assert_eq!(axis, "models/mapobjects/etl_plane/junker88.md3");
+        assert_eq!(scale, glam::Vec3::ZERO);
         assert_eq!(
-            landmine_visibility(1, 2, 1, true, false, 0, 2000.0),
-            LandmineVisibility::SpottedEnemy
+            airstrike_plane(None, false).0,
+            "models/mapobjects/etl_plane/b-25.md3"
         );
+    }
+
+    #[test]
+    fn looping_models_follow_cg_mover_and_gamemodel_lerp_frames() {
+        // `torsoAnim` loop: frames 10..14 at 100 ms, shown 1 frame ahead (`s->frame`).
+        let s = EntityState {
+            legs_anim: 10,
+            torso_anim: 4,
+            weapon: 100,
+            frame: 1,
+            ..EntityState::default()
+        };
+        let anim = FrameAnim::for_entity(ET_MOVER, &s);
+        assert_eq!(
+            anim,
+            FrameAnim::Loop {
+                first: 10,
+                count: 4,
+                frame_ms: 100,
+                offset: 1,
+                stop_at_end: false,
+                hold_last: false,
+            }
+        );
+        let mut lerp = ModelFrameLerp::default();
+        assert_eq!(lerp.advance(anim, 1000), (11, 12, 1.0));
+        let (old, frame, back) = lerp.advance(anim, 1050);
+        assert_eq!((old, frame), (11, 12));
+        assert!((back - 0.5).abs() < 1e-4);
+        // The offset frame wraps back to `legsAnim` (`ent.frame -= torsoAnim`)...
+        assert_eq!(lerp.advance(anim, 1200).1, 10);
+        // ...and the loop itself restarts at `legsAnim`.
+        assert_eq!(lerp.advance(anim, 1300).1, 11);
+        // Without `torsoAnim` the networked frame is drawn as is (`CG_General`).
+        let fixed = EntityState {
+            frame: 7,
+            ..EntityState::default()
+        };
+        assert_eq!(
+            FrameAnim::for_entity(ET_GENERAL, &fixed),
+            FrameAnim::Fixed(7)
+        );
+        assert_eq!(lerp.advance(FrameAnim::Fixed(7), 2000), (7, 7, 0.0));
+        // `ET_GAMEMODEL` `clientNum` holds the last frame, `teamNum == 1` stops at the end.
+        let hold = FrameAnim::for_entity(
+            ET_GAMEMODEL,
+            &EntityState {
+                client_num: 1,
+                frame: 0,
+                ..s
+            },
+        );
+        let mut lerp = ModelFrameLerp::default();
+        lerp.advance(hold, 0);
+        assert_eq!(
+            lerp.advance(hold, 5000).1,
+            13,
+            "held on the last loop frame"
+        );
+    }
+
+    /// A one-triangle, two-frame `.md3` whose vertices move `+64` on X in frame 1.
+    fn two_frame_model() -> Md3Model {
+        let frame = etgold_models::Md3Frame {
+            mins: glam::Vec3::ZERO,
+            maxs: glam::Vec3::ONE,
+            local_origin: glam::Vec3::ZERO,
+            radius: 1.0,
+            name: String::new(),
+        };
+        let v = |x: i16| etgold_models::Md3Vertex {
+            xyz: [x, 0, 0],
+            normal_encoded: 0,
+        };
+        let frame0 = [v(0), v(64), v(128)];
+        let frame1 = [v(64 * 64), v(64 * 65), v(64 * 66)];
+        Md3Model {
+            name: "test".to_owned(),
+            flags: 0,
+            num_tags: 0,
+            frames: vec![frame.clone(), frame],
+            tag_names: Vec::new(),
+            tag_poses: Vec::new(),
+            surfaces: vec![etgold_models::Md3Surface {
+                name: "s".to_owned(),
+                flags: 0,
+                num_frames: 2,
+                num_verts: 3,
+                shaders: Vec::new(),
+                triangles: vec![[0, 1, 2]],
+                uvs: vec![[0.0, 0.0]; 3],
+                vertices: frame0.into_iter().chain(frame1).collect(),
+            }],
+        }
+    }
+
+    #[test]
+    fn animated_vertex_models_relerp_their_own_buffers_in_place() {
+        use bevy::mesh::VertexAttributeValues;
+
+        let model = Arc::new(two_frame_model());
+        let mut meshes = Assets::<Mesh>::default();
+        let eval = model.evaluate_surface(0, 0, 0, 0.0).unwrap();
+        let mesh = meshes.add(evaluated_mesh_to_bevy_mesh(&eval));
+        let mut inst = VertexModelInstance {
+            model,
+            surfaces: vec![(0, mesh.clone())],
+            lerp: ModelFrameLerp::default(),
+            last: None,
+            positions: Vec::new(),
+            normals: Vec::new(),
+        };
+        let first_x = |meshes: &Assets<Mesh>| match meshes
+            .get(&mesh)
+            .unwrap()
+            .attribute(Mesh::ATTRIBUTE_POSITION)
+        {
+            Some(VertexAttributeValues::Float32x3(p)) => p[0][0],
+            _ => panic!("positions"),
+        };
+        assert_eq!(
+            inst.animate(FrameAnim::Fixed(1), 0, &mut meshes),
+            (1, 1, 0.0)
+        );
+        assert!((first_x(&meshes) - 64.0).abs() < 1e-3);
+        // Half way between frame 0 and 1 (`backlerp` 0.5).
+        let anim = FrameAnim::Loop {
+            first: 0,
+            count: 2,
+            frame_ms: 100,
+            offset: 0,
+            stop_at_end: false,
+            hold_last: false,
+        };
+        inst.animate(anim, 1000, &mut meshes);
+        let (old, frame, back) = inst.animate(anim, 1050, &mut meshes);
+        assert_eq!((old, frame), (0, 1));
+        assert!((back - 0.5).abs() < 1e-4);
+        assert!(
+            (first_x(&meshes) - 32.0).abs() < 1e-3,
+            "{}",
+            first_x(&meshes)
+        );
+    }
+
+    #[test]
+    fn dynamite_pulses_red_when_armed_and_fades_yellow_when_not() {
+        let unarmed = dynamite_light(5, glam::Vec3::ZERO, 0, 1000, 1000);
+        assert_eq!(unarmed.color, [1.0, 1.0, 0.0]);
+        assert!((unarmed.intensity - 1.0).abs() < 1e-4);
+        assert_eq!(
+            unarmed.key, -6,
+            "never collides with entity-number dlight keys"
+        );
+        assert!(dynamite_light(5, glam::Vec3::ZERO, 0, 1000, 20_000).intensity == 0.0);
+        let armed = dynamite_light(5, glam::Vec3::ZERO, 10_000, 0, 25_000);
+        assert_eq!(armed.color, [1.0, 0.0, 0.0]);
+        assert!((0.0..=1.0).contains(&armed.intensity));
+        assert!((armed.radius - 320.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn disguise_and_custom_character_helpers() {
+        let mut ps_powerups = [0; 16];
+        ps_powerups[PW_OPS_DISGUISED as usize] = 1;
+        ps_powerups[PW_OPS_CLASS_1 as usize + 1] = 1;
+        let bits = playerstate_powerup_bits(&ps_powerups);
+        assert_eq!(bits, (1 << PW_OPS_DISGUISED) | (2 << PW_OPS_CLASS_1));
+        // The local third-person body wears its own disguise (Allied as Axis engineer).
+        assert_eq!(
+            player_character(CgTeam::Allies, 4, bits),
+            Some("characters/temperate/axis/engineer.char")
+        );
+        assert_eq!(uniform_team(CgTeam::Allies, bits), CgTeam::Axis as i32);
+        assert_eq!(uniform_team(CgTeam::Axis, 0), CgTeam::Axis as i32);
+        let info = r"\n\Bob\t\1\ch\3\c\2";
+        assert_eq!(info_value(info, "ch"), Some("3"));
+        assert_eq!(info_value(info, "c"), Some("2"));
+        assert_eq!(info_value(info, "x"), None);
     }
 
     #[test]
@@ -3084,6 +4139,7 @@ mod tests {
             interp_index: &interp_index,
             syncs: &syncs,
             vfs: None,
+            frames: &HashMap::new(),
         };
         let mut assets = LiveAssets::default();
         let mut out = HashMap::new();
@@ -3207,9 +4263,10 @@ mod tests {
         mut lights: ScriptedDlightQuery<'_, '_>,
         mut seen: Local<HashSet<i32>>,
     ) {
+        let frame_lights: Vec<_> = scripted_frame_lights(&render.0).collect();
         sync_scripted_dlights(
             &mut commands,
-            &render.0,
+            &frame_lights,
             &mut pool.0,
             &mut lights,
             &mut seen,
