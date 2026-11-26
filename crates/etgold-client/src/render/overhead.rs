@@ -306,21 +306,22 @@ pub fn player_distance_scaling(
     min_scale: f32,
     max_scale: f32,
 ) -> f32 {
-    let mut scale_out = max_scale;
     if min_scale == max_scale || distance <= 0 {
-        return scale_out;
+        return max_scale;
     }
+    // Nearest neighbour by squared distance, one `sqrt` at the end (#218); `sqrt` is
+    // monotonic, so this equals the per-pair `distance / cg_dynamicIconsDistance` minimum.
     let a = glam::Vec2::new(pos.x, pos.y);
-    for other in others {
-        let scale = a.distance(glam::Vec2::new(other.x, other.y)) / distance as f32;
-        if scale_out > scale {
-            if scale < min_scale {
-                return min_scale;
-            }
-            scale_out = scale;
-        }
+    let nearest_sq = others
+        .into_iter()
+        .map(|other| a.distance_squared(glam::Vec2::new(other.x, other.y)))
+        .fold(f32::INFINITY, f32::min);
+    let scale = nearest_sq.sqrt() / distance as f32;
+    if scale < max_scale {
+        scale.max(min_scale)
+    } else {
+        max_scale
     }
-    scale_out
 }
 
 /// One client's voice sprite (`cent->voiceChatSprite*`).
@@ -465,8 +466,14 @@ pub struct OverheadSpriteState {
     vfs: Option<usize>,
     quad: Option<Handle<Mesh>>,
     materials: HashMap<String, Handle<StandardMaterial>>,
-    spawned: HashMap<(i32, usize), (Entity, String)>,
+    spawned: HashMap<(i32, usize), (Entity, Handle<StandardMaterial>)>,
+    /// Hidden billboards kept for reuse (#218): an icon blinking behind smoke or moving
+    /// between players re-shows one of these instead of despawning / respawning entities.
+    free: Vec<Entity>,
 }
+
+/// Hidden overhead billboards kept for reuse; extras are despawned.
+const MAX_FREE_OVERHEAD_BILLBOARDS: usize = 64;
 
 /// Procedural sprite: a tinted disc with a white cross (medic / revive) or dot.
 fn procedural_sprite(shader: &str) -> Image {
@@ -536,10 +543,18 @@ fn sprite_material(
     images: &mut Assets<Image>,
     materials: &mut Assets<StandardMaterial>,
 ) -> Handle<StandardMaterial> {
-    let key = shader.to_ascii_lowercase();
-    if let Some(h) = state.materials.get(&key) {
+    // Icon shaders are lowercase literals: only fold case (allocating) when needed.
+    let folded;
+    let key = if shader.bytes().any(|b| b.is_ascii_uppercase()) {
+        folded = shader.to_ascii_lowercase();
+        folded.as_str()
+    } else {
+        shader
+    };
+    if let Some(h) = state.materials.get(key) {
         return h.clone();
     }
+    let key = key.to_owned();
     let path = sprite_image_path(vfs, shader);
     let texture = vfs
         .and_then(|v| load_vfs_image(&v.vfs, &path, images))
@@ -583,7 +598,7 @@ struct OverheadPlayerSnapshot {
 pub struct OverheadSpriteScratch {
     plumes: Vec<ActiveSmokePlume>,
     players: Vec<OverheadPlayerSnapshot>,
-    wanted: HashMap<(i32, usize), (Transform, String)>,
+    wanted: HashMap<(i32, usize), (Transform, Handle<StandardMaterial>)>,
     last_cvar_gen: Option<u64>,
     dynamic: DynamicIconCvars,
 }
@@ -612,10 +627,12 @@ pub fn update_overhead_sprites_system(
             Without<OverheadSpriteBillboard>,
         ),
     >,
-    mut billboards: Query<
-        (&mut Transform, &mut MeshMaterial3d<StandardMaterial>),
-        With<OverheadSpriteBillboard>,
-    >,
+    mut billboards: Query<(
+        &mut Transform,
+        &mut MeshMaterial3d<StandardMaterial>,
+        &mut Visibility,
+        &mut OverheadSpriteBillboard,
+    )>,
     smoke_plumes: Query<&ActiveSmokePlume>,
     mut scratch: Local<OverheadSpriteScratch>,
 ) {
@@ -634,6 +651,9 @@ pub fn update_overhead_sprites_system(
         .map(|(_, t)| *t);
     let (Some(session), Some(frame), Some(camera), true) = (session, frame, camera, active) else {
         for (_, (entity, _)) in state.spawned.drain() {
+            commands.entity(entity).despawn();
+        }
+        for entity in state.free.drain(..) {
             commands.entity(entity).despawn();
         }
         return;
@@ -716,7 +736,11 @@ pub fn update_overhead_sprites_system(
         let head = ent.origin + glam::Vec3::new(0.0, 0.0, HEAD_HEIGHT);
         let head_bevy = et_to_bevy_pos(head);
         let carrier = ent.powerups & ((1 << PW_REDFLAG) | (1 << PW_BLUEFLAG)) != 0;
-        let head_visible = carrier
+        let same_team = viewer.team == info.team;
+        // `player_sprites` only consults `head_visible` for enemy carriers: teammates and
+        // spectators always see the objective icon, so skip their smoke / BSP traces (#218).
+        let enemy_carrier = carrier && !same_team && viewer.team != Team::Spectator;
+        let head_visible = enemy_carrier
             && !is_overhead_occluded_by_smoke(&scratch.plumes, camera.translation, head_bevy)
             && collision
                 .as_ref()
@@ -730,7 +754,12 @@ pub fn update_overhead_sprites_system(
             team: info.team,
             e_flags: ent.e_flags,
             powerups: ent.powerups,
-            voice_sprite: voice.active(ent.client_num, now).map(str::to_owned),
+            // Voice sprites only show over teammates.
+            voice_sprite: if same_team {
+                voice.active(ent.client_num, now).map(str::to_owned)
+            } else {
+                None
+            },
             head_visible,
         };
         let icons = player_sprites(&viewer, &target);
@@ -758,50 +787,76 @@ pub fn update_overhead_sprites_system(
             let transform = Transform::from_translation(pos)
                 .with_rotation(camera.rotation)
                 .with_scale(Vec3::splat(2.0 * FLOAT_SPRITE_RADIUS * scale));
+            let material = sprite_material(
+                state,
+                icon.shader(),
+                vfs.as_deref(),
+                &mut images,
+                &mut materials,
+            );
             scratch
                 .wanted
-                .insert((ent.number, slot), (transform, icon.shader().to_owned()));
+                .insert((ent.number, slot), (transform, material));
         }
     }
 
-    state.spawned.retain(|key, (entity, _)| {
-        let keep = scratch.wanted.contains_key(key);
-        if !keep {
-            commands.entity(*entity).despawn();
+    let OverheadSpriteState { spawned, free, .. } = state;
+    spawned.retain(|key, (entity, _)| {
+        if scratch.wanted.contains_key(key) {
+            return true;
         }
-        keep
+        match billboards.get_mut(*entity) {
+            Ok((_, _, mut vis, _)) if free.len() < MAX_FREE_OVERHEAD_BILLBOARDS => {
+                vis.set_if_neq(Visibility::Hidden);
+                free.push(*entity);
+            }
+            _ => commands.entity(*entity).despawn(),
+        }
+        false
     });
-    for (key, (transform, shader)) in scratch.wanted.drain() {
-        let material = sprite_material(state, &shader, vfs.as_deref(), &mut images, &mut materials);
-        match state.spawned.get_mut(&key) {
-            Some((entity, current)) => {
-                if let Ok((mut t, mut m)) = billboards.get_mut(*entity) {
-                    t.set_if_neq(transform);
-                    if *current != shader {
-                        m.0 = material;
-                        *current = shader;
-                    }
+    for (key, (transform, material)) in scratch.wanted.drain() {
+        if let Some((entity, current)) = spawned.get_mut(&key) {
+            if let Ok((mut t, mut m, _, _)) = billboards.get_mut(*entity) {
+                t.set_if_neq(transform);
+                if *current != material {
+                    m.0 = material.clone();
+                    *current = material;
                 }
             }
-            None => {
-                let entity = commands
-                    .spawn((
-                        Name::new(format!("OverheadSprite_{}_{}", key.0, key.1)),
-                        OverheadSpriteBillboard {
-                            entity_num: key.0,
-                            slot: key.1,
-                        },
-                        Mesh3d(quad.clone()),
-                        MeshMaterial3d(material),
-                        transform,
-                        Visibility::Inherited,
-                        NotShadowCaster,
-                        NotShadowReceiver,
-                    ))
-                    .id();
-                state.spawned.insert(key, (entity, shader));
+            continue;
+        }
+        let marker = OverheadSpriteBillboard {
+            entity_num: key.0,
+            slot: key.1,
+        };
+        let mut reused = None;
+        while let Some(entity) = free.pop() {
+            if let Ok((mut t, mut m, mut vis, mut tag)) = billboards.get_mut(entity) {
+                t.set_if_neq(transform);
+                if m.0 != material {
+                    m.0 = material.clone();
+                }
+                vis.set_if_neq(Visibility::Inherited);
+                tag.set_if_neq(marker);
+                reused = Some(entity);
+                break;
             }
         }
+        let entity = reused.unwrap_or_else(|| {
+            commands
+                .spawn((
+                    Name::new("OverheadSprite"),
+                    marker,
+                    Mesh3d(quad.clone()),
+                    MeshMaterial3d(material.clone()),
+                    transform,
+                    Visibility::Inherited,
+                    NotShadowCaster,
+                    NotShadowReceiver,
+                ))
+                .id()
+        });
+        spawned.insert(key, (entity, material));
     }
 }
 

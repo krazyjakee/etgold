@@ -21,7 +21,7 @@ use etgold_cgame::{
     CGameModule, CGameRenderEvent, EF_TAGCONNECT, InterpolatedEntity, ItemType, Team as CgTeam,
     angles_to_axis, attach_to_tag, item_by_index,
 };
-use etgold_models::{Md3LodSet, Md3Model, MdsModel, SkeletonPose, character_file};
+use etgold_models::{Md3LodSet, Md3Model, MdsModel, SkeletonPose};
 use etgold_net::EntityState;
 use etgold_physics::{PERS_TEAM, STAT_PLAYER_CLASS};
 use tracing::debug;
@@ -235,10 +235,35 @@ pub const fn entity_type_name(e_type: i32) -> &'static str {
     }
 }
 
+/// Stock `.char` files ([`etgold_models::character_file`]) as static strings, indexed
+/// `[axis as usize][class]`: resolved for every player / corpse every frame, so they must not
+/// allocate (#218).
+const CHARACTER_FILES: [[&str; 5]; 2] = [
+    [
+        "characters/temperate/allied/soldier.char",
+        "characters/temperate/allied/medic.char",
+        "characters/temperate/allied/engineer.char",
+        "characters/temperate/allied/fieldops.char",
+        "characters/temperate/allied/cvops.char",
+    ],
+    [
+        "characters/temperate/axis/soldier.char",
+        "characters/temperate/axis/medic.char",
+        "characters/temperate/axis/engineer.char",
+        "characters/temperate/axis/fieldops.char",
+        "characters/temperate/axis/cvops.char",
+    ],
+];
+
+/// Stock character file for a team / class (`None` for an unknown class).
+fn character_file(axis: bool, class: usize) -> Option<&'static str> {
+    CHARACTER_FILES[usize::from(axis)].get(class).copied()
+}
+
 /// `.char` for a live player (`CG_CharacterForClientinfo`), honouring a Covert Ops disguise
 /// (`PW_OPS_DISGUISED`: opposite team, class from `PW_OPS_CLASS_*` bits).
 #[must_use]
-pub fn player_character(team: CgTeam, class: usize, powerups: i32) -> Option<String> {
+pub fn player_character(team: CgTeam, class: usize, powerups: i32) -> Option<&'static str> {
     // `BG_GetCharacter`: anything but Axis uses the Allied set; spectators have no body.
     if team == CgTeam::Spectator {
         return None;
@@ -255,7 +280,7 @@ pub fn player_character(team: CgTeam, class: usize, powerups: i32) -> Option<Str
 /// `.char` for an `ET_CORPSE` (`modelindex` = team, `+4` when gibbed-able; `modelindex2` =
 /// class).
 #[must_use]
-pub fn corpse_character(modelindex: i32, modelindex2: i32) -> Option<String> {
+pub fn corpse_character(modelindex: i32, modelindex2: i32) -> Option<&'static str> {
     let team = if modelindex < 4 {
         modelindex
     } else {
@@ -1743,7 +1768,7 @@ pub fn sync_live_entities_system(
                 match path {
                     Some(path) => (
                         LiveVisualRef::Character {
-                            path: Cow::Owned(path),
+                            path: Cow::Borrowed(path),
                             rank,
                         },
                         Quat::IDENTITY,
@@ -2225,7 +2250,6 @@ pub fn sync_live_camera_system(
             Without<FirstPersonViewModel>,
         ),
     >,
-    mut viewmodels: Query<&mut Visibility, With<FirstPersonViewModel>>,
     mut commands: Commands,
     mut fade_overlay: ScreenFadeQuery<'_, '_>,
     mut zoom: ResMut<ZoomOverlayState>,
@@ -2288,20 +2312,13 @@ pub fn sync_live_camera_system(
         )),
         _ => None,
     });
-    if let Some((.., state)) = camera {
-        if *zoom != state {
-            *zoom = state;
-        }
-        let wanted = if state.third_person {
-            Visibility::Hidden
-        } else {
-            Visibility::Inherited
-        };
-        for mut vis in &mut viewmodels {
-            if *vis != wanted {
-                *vis = wanted;
-            }
-        }
+    // `FirstPersonViewModel` visibility (third person, scopes, death, limbo, `cg_drawGun`...)
+    // is owned solely by `render::viewmodel::sync_viewmodel_system`: toggling it here as well
+    // flip-flopped it every frame the viewmodel is hidden (#218).
+    if let Some((.., state)) = camera
+        && *zoom != state
+    {
+        *zoom = state;
     }
     for (mut transform, mut projection, controller) in &mut cameras {
         if let Some(mut controller) = controller
@@ -2648,24 +2665,38 @@ mod tests {
     #[test]
     fn characters_follow_team_class_disguise_and_corpse_state() {
         assert_eq!(
-            player_character(CgTeam::Axis, 1, 0).as_deref(),
+            player_character(CgTeam::Axis, 1, 0),
             Some("characters/temperate/axis/medic.char")
         );
         assert_eq!(player_character(CgTeam::Spectator, 0, 0), None);
         // Allied covert ops disguised as an Axis engineer.
         let disguise = (1 << PW_OPS_DISGUISED) | (2 << PW_OPS_CLASS_1);
         assert_eq!(
-            player_character(CgTeam::Allies, 4, disguise).as_deref(),
+            player_character(CgTeam::Allies, 4, disguise),
             Some("characters/temperate/axis/engineer.char")
         );
         assert_eq!(
-            corpse_character(1, 3).as_deref(),
+            corpse_character(1, 3),
             Some("characters/temperate/axis/fieldops.char")
         );
         assert_eq!(
-            corpse_character(6, 0).as_deref(),
+            corpse_character(6, 0),
             Some("characters/temperate/allied/soldier.char")
         );
+    }
+
+    #[test]
+    fn static_character_files_match_the_models_crate_table() {
+        // #218: the allocation-free table must agree with `etgold_models::character_file`.
+        for axis in [false, true] {
+            for class in 0..8 {
+                assert_eq!(
+                    character_file(axis, class),
+                    etgold_models::character_file(axis, class).as_deref(),
+                    "axis {axis} class {class}"
+                );
+            }
+        }
     }
 
     #[test]

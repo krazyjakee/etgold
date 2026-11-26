@@ -99,6 +99,10 @@ pub fn spawn_freecam_camera(
         controller,
     ));
     apply_preset_to_camera(&mut entity_commands, &profile);
+    // Reserve the grading slot up front (neutral until `apply_render_settings_system` writes
+    // the live `r_gamma` / `r_intensity` grading on the camera's first frame) so that first
+    // write is an in-place replace instead of an archetype move (#218).
+    entity_commands.insert(bevy::render::view::ColorGrading::default());
     entity_commands.id()
 }
 

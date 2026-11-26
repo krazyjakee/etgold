@@ -2346,12 +2346,17 @@ pub fn apply_lightmap_debug_mode(
 
 /// Synchronises the `r_lightmap` debug cvar with [`Q3EnhancedMaterial`] assets so toggling
 /// lightmap-only mode strips/restores diffuse albedo cleanly in real time.
+///
+/// While active, only newly created materials (map loads, remap targets, model cache
+/// variants) need stripping: they are detected by the asset count changing or an
+/// [`AssetEvent::Added`], never by `Assets` change detection, which every animated material
+/// write in [`update_q3_materials_system`] trips (#218).
 pub fn sync_lightmap_debug_system(
     cvars: Option<Res<crate::ui::CvarStore>>,
     devtools: Option<Res<crate::ui::DevToolsState>>,
     mut state: ResMut<LightmapDebugState>,
     mut materials: ResMut<Assets<Q3EnhancedMaterial>>,
-    mut just_applied: Local<bool>,
+    mut asset_events: MessageReader<AssetEvent<Q3EnhancedMaterial>>,
     mut last_len: Local<usize>,
 ) {
     let enabled = cvars
@@ -2359,19 +2364,15 @@ pub fn sync_lightmap_debug_system(
         .and_then(|c| c.0.get_bool("r_lightmap"))
         .or_else(|| devtools.as_ref().map(|d| d.lightmaps_only))
         .unwrap_or(false);
+    let mut added = false;
+    for event in asset_events.read() {
+        added |= matches!(event, AssetEvent::Added { .. });
+    }
     let mat_len = materials.len();
-    let need_apply = if enabled != state.active {
-        true
-    } else if enabled {
-        mat_len != *last_len || (materials.is_changed() && !*just_applied)
-    } else {
-        false
-    };
-    *just_applied = false;
+    let need_apply = enabled != state.active || (enabled && (added || mat_len != *last_len));
     *last_len = mat_len;
     if need_apply {
         apply_lightmap_debug_mode(enabled, &mut state, &mut materials);
-        *just_applied = true;
         *last_len = materials.len();
     }
 }
@@ -2956,6 +2957,83 @@ mod tests {
         assert!(layer_anim.is_animated());
         assert!(layer_anim.has_video_map());
         assert_eq!(layer_anim.video_map.as_deref(), Some("video/etintro.roq"));
+    }
+
+    #[derive(Resource, Default)]
+    struct LightmapDebugChurn {
+        state_changes: usize,
+    }
+
+    #[test]
+    fn lightmap_debug_ignores_animated_material_writes_and_strips_new_materials() {
+        // #218: animated materials mutate `Assets` every frame; lightmap-only mode must only
+        // react to new materials, not re-run its sweep every other frame.
+        let lib = library(TERRAIN_SCRIPT);
+        let terrain = lib.get("textures/mp_siwa/lmterrain_0to1").expect("terrain");
+        let settings = RenderSettings::default();
+        let build = |materials: &mut Assets<Q3EnhancedMaterial>| {
+            materials.add(build_q3_enhanced_material(Q3MaterialBuildInputs {
+                shader: terrain,
+                diffuse_texture: Handle::default(),
+                normal_texture: None,
+                roughness_texture: None,
+                height_texture: None,
+                diffuse_dims: None,
+                has_lightmap: true,
+                settings: &settings,
+                layer_textures: Default::default(),
+            }))
+        };
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Q3EnhancedMaterial>()
+            .insert_resource(crate::ui::DevToolsState {
+                lightmaps_only: true,
+                ..Default::default()
+            })
+            .init_resource::<LightmapDebugState>()
+            .init_resource::<LightmapDebugChurn>()
+            .add_systems(
+                Update,
+                (
+                    // Stand-in for a CPU-animated material (`update_q3_materials_system`).
+                    |mut materials: ResMut<Assets<Q3EnhancedMaterial>>| {
+                        let ids: Vec<_> = materials.ids().collect();
+                        for id in ids {
+                            if let Some(mut m) = materials.get_mut(id) {
+                                m.extension.params.base_color_mod.x += 0.0;
+                            }
+                        }
+                    },
+                    sync_lightmap_debug_system,
+                    |state: Res<LightmapDebugState>, mut churn: ResMut<LightmapDebugChurn>| {
+                        churn.state_changes += usize::from(state.is_changed());
+                    },
+                )
+                    .chain(),
+            );
+        let first = build(&mut app.world_mut().resource_mut::<Assets<Q3EnhancedMaterial>>());
+        app.update();
+        app.update();
+        let mats = app.world().resource::<Assets<Q3EnhancedMaterial>>();
+        assert!(mats.get(&first).unwrap().base.base_color_texture.is_none());
+        let after_enable = app.world().resource::<LightmapDebugChurn>().state_changes;
+
+        for _ in 0..6 {
+            app.update();
+        }
+        assert_eq!(
+            app.world().resource::<LightmapDebugChurn>().state_changes,
+            after_enable,
+            "steady state must not re-run the lightmap sweep"
+        );
+
+        // A material created later (map load, remap target) is still stripped.
+        let second = build(&mut app.world_mut().resource_mut::<Assets<Q3EnhancedMaterial>>());
+        app.update();
+        let mats = app.world().resource::<Assets<Q3EnhancedMaterial>>();
+        assert!(mats.get(&second).unwrap().base.base_color_texture.is_none());
     }
 
     #[test]

@@ -190,7 +190,7 @@ impl AnimatedModel {
         positions: &mut Vec<glam::Vec3>,
         normals: &mut Vec<glam::Vec3>,
     ) {
-        let key = (old, frame, backlerp.to_bits());
+        let key = pose_key(old, frame, backlerp);
         if self.last == Some(key) {
             return;
         }
@@ -211,9 +211,33 @@ impl AnimatedModel {
         }
     }
 
-    fn tag(&self, name: &str, old: usize, frame: usize, backlerp: f32) -> Option<TagPose> {
-        self.model
-            .interpolate_tag_pose(name, self.clamp(old), self.clamp(frame), backlerp)
+    fn tag(
+        &self,
+        index: Option<usize>,
+        old: usize,
+        frame: usize,
+        backlerp: f32,
+    ) -> Option<TagPose> {
+        self.model.interpolate_tag_pose_by_index(
+            index?,
+            self.clamp(old),
+            self.clamp(frame),
+            backlerp,
+        )
+    }
+}
+
+/// Vertex-pose cache key of an `(old, frame, backlerp)` lerp: lerps that evaluate to the same
+/// single frame (`old == frame`, `backlerp` 0 or 1) share one key, so a held frame is not
+/// re-evaluated and re-uploaded just because `backlerp` drifts (#218).
+fn pose_key(old: usize, frame: usize, backlerp: f32) -> (usize, usize, u32) {
+    let back = backlerp.clamp(0.0, 1.0);
+    if old == frame || back == 0.0 {
+        (frame, frame, 0)
+    } else if back == 1.0 {
+        (old, old, 0)
+    } else {
+        (old, frame, back.to_bits())
     }
 }
 
@@ -299,27 +323,42 @@ pub struct ViewModelAssetParams<'w> {
 #[derive(Debug, Clone)]
 struct PartRig {
     index: usize,
-    tag: String,
+    /// Index of the part's hand tag in the hands model (resolved once at build).
+    hands_tag: Option<usize>,
     node: Entity,
     anim: AnimatedModel,
 }
 
-/// The spawned viewmodel and its animation state.
-#[derive(Resource, Default)]
-pub struct ViewModelRig {
-    root: Option<Entity>,
-    content: Option<Entity>,
-    key: Option<(i32, i32)>,
-    assets: Option<Arc<WeaponAssets>>,
+/// The built entities, models and materials of one `(weapon, team)` viewmodel.
+struct ViewModelContent {
+    entity: Entity,
+    assets: Arc<WeaponAssets>,
     hands: Option<AnimatedModel>,
-    gun_node: Option<Entity>,
-    gun_model: Option<Arc<Md3Model>>,
-    flash_node: Option<Entity>,
+    /// Index of `tag_weapon` in the hands model.
+    hands_tag_weapon: Option<usize>,
+    gun_node: Entity,
+    /// The gun's (static) `tag_flash` pose.
+    flash_tag: Option<TagPose>,
+    flash_node: Entity,
     parts: Vec<PartRig>,
     /// Lit viewmodel surface materials (hands, gun, parts; excludes additive flashes) paired
     /// with their base albedo tint for per-frame BSP lightgrid modulation.
     lit_materials: Vec<(ModelMaterial, Color)>,
     last_lightgrid: Option<LightgridVariantKey>,
+}
+
+/// Built viewmodels kept (hidden) for quick weapon switches before the cache is flushed.
+const MAX_CACHED_VIEWMODELS: usize = 24;
+
+/// The spawned viewmodel and its animation state.
+#[derive(Resource, Default)]
+pub struct ViewModelRig {
+    root: Option<Entity>,
+    key: Option<(i32, i32)>,
+    content: Option<ViewModelContent>,
+    /// Previously built viewmodels by `(weapon, team)`, hidden under the root (#218): switching
+    /// back to a weapon re-shows it instead of rebuilding its meshes and materials.
+    cached: std::collections::HashMap<(i32, i32), ViewModelContent>,
     lerp: WeapLerpFrame,
     fired_ms: Option<i32>,
     /// VFS the content was built from (rebuilt on a new mount, #204).
@@ -342,12 +381,21 @@ fn team_skin<'a>(
 }
 
 impl ViewModelRig {
-    /// Despawns the built viewmodel and drops its models / materials (disconnect, #204); the
+    /// Despawns every built viewmodel (active and cached) and drops their models / materials.
+    fn despawn_content(&mut self, commands: &mut Commands) {
+        if let Some(content) = self.content.take() {
+            commands.entity(content.entity).despawn();
+        }
+        for (_, content) in self.cached.drain() {
+            commands.entity(content.entity).despawn();
+        }
+        self.key = None;
+    }
+
+    /// Despawns the built viewmodels and drops their models / materials (disconnect, #204); the
     /// root entity is kept for the next session.
     fn release(&mut self, commands: &mut Commands) {
-        if let Some(content) = self.content.take() {
-            commands.entity(content).despawn();
-        }
+        self.despawn_content(commands);
         *self = Self {
             root: self.root,
             ..Self::default()
@@ -362,7 +410,47 @@ impl ViewModelRig {
         }
     }
 
-    fn rebuild(
+    /// Makes `key` the active viewmodel: the current one is hidden and cached, a cached one is
+    /// re-shown, otherwise a new one is built.
+    #[allow(clippy::too_many_arguments)]
+    fn switch_to(
+        &mut self,
+        commands: &mut Commands,
+        nodes: &mut Query<(&mut Transform, &mut Visibility)>,
+        cache: &mut WeaponAssetCache,
+        ctx: &mut Q3ModelAssetCtx<'_>,
+        vfs: &etgold_vfs::Vfs,
+        key: (i32, i32),
+        fallback_model: &str,
+    ) {
+        if let (Some(old_key), Some(old)) = (self.key, self.content.take()) {
+            if let Ok((_, mut v)) = nodes.get_mut(old.entity) {
+                v.set_if_neq(Visibility::Hidden);
+            } else {
+                commands.entity(old.entity).insert(Visibility::Hidden);
+            }
+            if self.cached.len() >= MAX_CACHED_VIEWMODELS {
+                for (_, content) in self.cached.drain() {
+                    commands.entity(content.entity).despawn();
+                }
+            }
+            self.cached.insert(old_key, old);
+        }
+        self.key = Some(key);
+        self.lerp = WeapLerpFrame::default();
+        self.fired_ms = None;
+        if let Some(content) = self.cached.remove(&key) {
+            if let Ok((_, mut v)) = nodes.get_mut(content.entity) {
+                v.set_if_neq(Visibility::Inherited);
+            }
+            self.content = Some(content);
+            return;
+        }
+        let assets = cache.weapon(vfs, key.0);
+        self.content = self.build(commands, cache, ctx, assets, fallback_model, key.1);
+    }
+
+    fn build(
         &mut self,
         commands: &mut Commands,
         cache: &mut WeaponAssetCache,
@@ -370,15 +458,11 @@ impl ViewModelRig {
         assets: Arc<WeaponAssets>,
         fallback_model: &str,
         team: i32,
-    ) {
+    ) -> Option<ViewModelContent> {
         let (Some(root), Some(vfs)) = (self.root, ctx.vfs) else {
-            return;
+            return None;
         };
-        if let Some(content) = self.content.take() {
-            commands.entity(content).despawn();
-        }
-        self.lit_materials.clear();
-        self.last_lightgrid = None;
+        let mut lit_materials = Vec::new();
 
         let content = commands
             .spawn((
@@ -391,11 +475,12 @@ impl ViewModelRig {
         let file = &assets.file;
         let fp = &file.first_person;
 
-        self.hands = file
+        let hands = file
             .hands_model
             .as_deref()
             .and_then(|p| cache.model(vfs, p))
-            .map(|m| spawn_animated(commands, content, m, None, ctx, &mut self.lit_materials));
+            .map(|m| spawn_animated(commands, content, m, None, ctx, &mut lit_materials));
+        let hands_tag = |name: &str| hands.as_ref().and_then(|h| h.model.find_tag_index(name));
 
         let gun_node = commands
             .spawn((
@@ -420,12 +505,13 @@ impl ViewModelRig {
         if let Some(model) = &gun_model {
             let parts = md3_parts_q3(model, 0, gun_skin.as_deref(), ctx);
             for (mesh, material) in parts {
-                collect_lit_material(&material, ctx, &mut self.lit_materials);
+                collect_lit_material(&material, ctx, &mut lit_materials);
                 material.spawn_child(commands, mesh, Transform::IDENTITY, gun_node, false, None);
             }
         }
-        self.gun_model = gun_model;
-        self.gun_node = Some(gun_node);
+        let flash_tag = gun_model
+            .as_ref()
+            .and_then(|m| m.interpolate_tag_pose("tag_flash", 0, 0, 0.0));
 
         let flash_node = commands
             .spawn((
@@ -443,9 +529,8 @@ impl ViewModelRig {
                 material.spawn_child(commands, mesh, Transform::IDENTITY, flash_node, false, None);
             }
         }
-        self.flash_node = Some(flash_node);
 
-        self.parts.clear();
+        let mut parts = Vec::new();
         for part in &fp.parts {
             let Some(model) = cache.model(vfs, &part.model) else {
                 continue;
@@ -471,19 +556,27 @@ impl ViewModelRig {
                 model,
                 skin.as_deref(),
                 ctx,
-                &mut self.lit_materials,
+                &mut lit_materials,
             );
-            self.parts.push(PartRig {
+            parts.push(PartRig {
                 index: part.index,
-                tag: part.tag.clone(),
+                hands_tag: hands_tag(&part.tag),
                 node,
                 anim,
             });
         }
-        self.content = Some(content);
-        self.assets = Some(assets);
-        self.lerp = WeapLerpFrame::default();
-        self.fired_ms = None;
+        Some(ViewModelContent {
+            entity: content,
+            hands_tag_weapon: hands_tag("tag_weapon"),
+            hands,
+            assets,
+            gun_node,
+            flash_tag,
+            flash_node,
+            parts,
+            lit_materials,
+            last_lightgrid: None,
+        })
     }
 }
 
@@ -491,7 +584,6 @@ impl ViewModelRig {
 pub struct ViewModelScratch {
     positions: Vec<glam::Vec3>,
     normals: Vec<glam::Vec3>,
-    hands_tags: Vec<(Entity, Option<TagPose>, bool, usize)>,
     last_cvar_gen: Option<u64>,
     draw_gun: i32,
 }
@@ -501,7 +593,6 @@ impl Default for ViewModelScratch {
         Self {
             positions: Vec::new(),
             normals: Vec::new(),
-            hands_tags: Vec::new(),
             last_cvar_gen: None,
             draw_gun: 1,
         }
@@ -608,8 +699,12 @@ pub fn sync_viewmodel_system(
     let team = hide_input.team;
     let vfs_id = Arc::as_ptr(&vfs.vfs) as usize;
     let texture_epoch = asset_params.textures.epoch();
-    if rig.key != Some((weapon, team)) || rig.vfs_id != vfs_id || rig.texture_epoch != texture_epoch
-    {
+    if rig.vfs_id != vfs_id || rig.texture_epoch != texture_epoch {
+        rig.despawn_content(&mut commands);
+        rig.vfs_id = vfs_id;
+        rig.texture_epoch = texture_epoch;
+    }
+    if rig.key != Some((weapon, team)) {
         let mut ctx = Q3ModelAssetCtx {
             meshes: &mut asset_params.meshes,
             materials: &mut asset_params.materials,
@@ -623,22 +718,26 @@ pub fn sync_viewmodel_system(
             // The viewmodel tints its own (uncached) materials in place from the eye position.
             material_cache: None,
         };
-        let assets = cache.weapon(&vfs.vfs, weapon);
-        rig.rebuild(
+        rig.switch_to(
             &mut commands,
+            &mut nodes,
             &mut cache,
             &mut ctx,
-            assets,
+            &vfs.vfs,
+            (weapon, team),
             fallback_model,
-            team,
         );
-        rig.key = Some((weapon, team));
-        rig.vfs_id = vfs_id;
-        rig.texture_epoch = texture_epoch;
     }
-    let Some(assets) = rig.assets.clone() else {
+    let ViewModelRig {
+        content,
+        lerp,
+        fired_ms,
+        ..
+    } = rig;
+    let Some(content) = content.as_mut() else {
         return;
     };
+    let assets = Arc::clone(&content.assets);
 
     // Sample the BSP lightgrid at the player's eye position to shade viewmodel hands and weapon
     // (their only lighting: ET's `rgbGen lightingDiffuse` ambient + directed shading, falling
@@ -650,8 +749,8 @@ pub fn sync_viewmodel_system(
             || LightgridVariantKey::flat(tint),
             |(ambient, directed, dir)| LightgridVariantKey::directional(ambient, directed, dir),
         );
-        if rig.last_lightgrid != Some(key) {
-            for (mat, base_tint) in &rig.lit_materials {
+        if content.last_lightgrid != Some(key) {
+            for (mat, base_tint) in &content.lit_materials {
                 mat.apply_lightgrid(
                     *base_tint,
                     tint,
@@ -660,23 +759,19 @@ pub fn sync_viewmodel_system(
                     &mut asset_params.q3_materials,
                 );
             }
-            rig.last_lightgrid = Some(key);
+            content.last_lightgrid = Some(key);
         }
     }
 
     // `CG_WeaponAnimation`: hands frames from `ps->weapAnim`.
     let now_ms = frame.cg_time_ms;
-    rig.lerp.run(&assets.anims, ps.weap_anim, now_ms);
+    lerp.run(&assets.anims, ps.weap_anim, now_ms);
     let anim_index = (ps.weap_anim & !etgold_models::ANIM_TOGGLEBIT).max(0) as usize;
-    let (old, cur, backlerp) = (rig.lerp.old_frame, rig.lerp.frame, rig.lerp.backlerp);
-    let current_anim = rig
-        .lerp
-        .animation
-        .and_then(|a| assets.anims.get(a))
-        .copied();
+    let (old, cur, backlerp) = (lerp.old_frame, lerp.frame, lerp.backlerp);
+    let current_anim = lerp.animation.and_then(|a| assets.anims.get(a)).copied();
 
     let mut tag_weapon = None;
-    if let Some(hands) = rig.hands.as_mut() {
+    if let Some(hands) = content.hands.as_mut() {
         hands.update(
             &mut asset_params.meshes,
             old,
@@ -685,40 +780,36 @@ pub fn sync_viewmodel_system(
             &mut scratch.positions,
             &mut scratch.normals,
         );
-        tag_weapon = hands.tag("tag_weapon", old, cur, backlerp);
+        tag_weapon = hands.tag(content.hands_tag_weapon, old, cur, backlerp);
     }
-    if let (Some(node), Some(tag)) = (rig.gun_node, tag_weapon.as_ref())
-        && let Ok((mut t, _)) = nodes.get_mut(node)
+    if let Some(tag) = tag_weapon.as_ref()
+        && let Ok((mut t, _)) = nodes.get_mut(content.gun_node)
     {
-        *t = tag_pose_to_bevy(tag);
+        t.set_if_neq(tag_pose_to_bevy(tag));
     }
-    scratch.hands_tags.clear();
-    scratch.hands_tags.extend(rig.parts.iter().map(|p| {
-        let tag = rig
+    let has_hands = content.hands.is_some();
+    for part in &mut content.parts {
+        let tag = content
             .hands
             .as_ref()
-            .and_then(|h| h.tag(&p.tag, old, cur, backlerp));
-        let hidden = current_anim.is_some_and(|a| a.hides_part(p.index))
-            || part_hidden(weapon, p.index, ps.weaponstate, anim_index, cur);
-        (p.node, tag, hidden, p.index)
-    }));
-    for ((node, tag, hidden, index), part) in scratch.hands_tags.drain(..).zip(rig.parts.iter_mut())
-    {
-        if let Ok((mut t, mut v)) = nodes.get_mut(node) {
+            .and_then(|h| h.tag(part.hands_tag, old, cur, backlerp));
+        let hidden = current_anim.is_some_and(|a| a.hides_part(part.index))
+            || part_hidden(weapon, part.index, ps.weaponstate, anim_index, cur);
+        if let Ok((mut t, mut v)) = nodes.get_mut(part.node) {
             if let Some(tag) = &tag {
-                *t = tag_pose_to_bevy(tag);
+                t.set_if_neq(tag_pose_to_bevy(tag));
             }
-            v.set_if_neq(if hidden || (tag.is_none() && rig.hands.is_some()) {
+            v.set_if_neq(if hidden || (tag.is_none() && has_hands) {
                 Visibility::Hidden
             } else {
                 Visibility::Inherited
             });
         }
         if !hidden {
-            let anim = rig.lerp.animation.unwrap_or(weap_anim::IDLE1);
+            let anim = lerp.animation.unwrap_or(weap_anim::IDLE1);
             let (po, pf) = (
-                part_frame(&assets.anims, anim, index, old),
-                part_frame(&assets.anims, anim, index, cur),
+                part_frame(&assets.anims, anim, part.index, old),
+                part_frame(&assets.anims, anim, part.index, cur),
             );
             part.anim.update(
                 &mut asset_params.meshes,
@@ -733,17 +824,13 @@ pub fn sync_viewmodel_system(
 
     // Muzzle flash on the gun's `tag_flash` for `MUZZLE_FLASH_TIME` after firing.
     if entity_fired_this_frame(&frame.output, ps.client_num) {
-        rig.fired_ms = Some(now_ms);
+        *fired_ms = Some(now_ms);
     }
-    let flash_tag = rig
-        .gun_model
-        .as_ref()
-        .and_then(|m| m.interpolate_tag_pose("tag_flash", 0, 0, 0.0));
-    let flash_on = rig
-        .fired_ms
-        .is_some_and(|t| t == now_ms || now_ms.wrapping_sub(t) < MUZZLE_FLASH_TIME_MS);
-    if let (Some(node), Some(tag)) = (rig.flash_node, flash_tag.as_ref())
-        && let Ok((mut t, mut v)) = nodes.get_mut(node)
+    let flash_tag = content.flash_tag;
+    let flash_on =
+        fired_ms.is_some_and(|t| t == now_ms || now_ms.wrapping_sub(t) < MUZZLE_FLASH_TIME_MS);
+    if let Some(tag) = flash_tag.as_ref()
+        && let Ok((mut t, mut v)) = nodes.get_mut(content.flash_node)
     {
         if flash_on {
             // `angles[ROLL] = crandom() * 10`.
@@ -752,7 +839,7 @@ pub fn sync_viewmodel_system(
                 origin: glam::Vec3::ZERO,
                 axis: angles_to_axis(glam::Vec3::new(0.0, 0.0, roll)),
             });
-            *t = tag_pose_to_bevy(&rolled);
+            t.set_if_neq(tag_pose_to_bevy(&rolled));
             v.set_if_neq(Visibility::Inherited);
         } else {
             v.set_if_neq(Visibility::Hidden);
@@ -766,11 +853,11 @@ pub fn sync_viewmodel_system(
         axis: angles_to_axis(*view_angles + sway),
     };
     if let Ok((mut t, mut v)) = nodes.get_mut(root) {
-        *t = Transform {
+        t.set_if_neq(Transform {
             translation: et_to_bevy_pos(depth_compress(*eye, hand.origin, VIEWMODEL_DEPTH_SCALE)),
             rotation: et_axis_to_bevy_rotation(hand.axis),
             scale: Vec3::splat(VIEWMODEL_DEPTH_SCALE),
-        };
+        });
         v.set_if_neq(Visibility::Inherited);
     }
 
@@ -1013,6 +1100,115 @@ mod tests {
         assert_eq!(mat.extension.params.exp_info.x & Q3_EXP_DIR_LIGHTGRID, 0);
         assert!((mat.base.base_color.to_srgba().red - 0.5).abs() < 1e-4);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn pose_key_merges_lerps_that_evaluate_to_one_frame() {
+        // #218: a held frame keeps one vertex cache key however `backlerp` drifts.
+        assert_eq!(pose_key(4, 4, 0.3), pose_key(4, 4, 0.7));
+        assert_eq!(pose_key(2, 5, 0.0), pose_key(5, 5, 0.42));
+        assert_eq!(pose_key(2, 5, 1.0), pose_key(2, 2, 0.0));
+        assert_ne!(pose_key(2, 5, 0.25), pose_key(2, 5, 0.5));
+    }
+
+    #[derive(Resource, Default)]
+    struct RootVisibilityChanges(usize);
+
+    #[test]
+    fn hidden_viewmodel_visibility_is_not_rewritten_every_frame() {
+        // #218: `sync_live_camera_system` no longer forces `Inherited` before
+        // `sync_viewmodel_system` hides a scoped viewmodel again, every frame.
+        use crate::bridge::world::{ZoomOverlayState, sync_live_camera_system};
+        use etgold_cgame::WeaponId;
+        use etgold_shader::ShaderLibrary;
+
+        let root_dir =
+            std::env::temp_dir().join(format!("etgold_viewmodel_vis_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root_dir);
+        std::fs::create_dir_all(root_dir.join("etmain")).expect("mkdir");
+        let vfs = etgold_vfs::Vfs::mount(etgold_vfs::VfsConfig::new(&root_dir, "", "etmain"))
+            .expect("mount temp VFS");
+
+        let mut frame = LiveFrame {
+            active: true,
+            ..Default::default()
+        };
+        frame.output.render.push(CGameRenderEvent::CameraUpdate {
+            origin: glam::Vec3::ZERO,
+            angles_deg: glam::Vec3::ZERO,
+            fov_x_deg: 90.0,
+            fov_y_deg: 73.7,
+            leanf: 0.0,
+            scoped: true,
+            binoculars: false,
+            zoom_sensitivity: 1.0,
+            third_person: false,
+        });
+        frame.output.render.push(CGameRenderEvent::ViewModelUpdate {
+            weapon: WeaponId::Mp40,
+            model_path: String::new(),
+            offset: glam::Vec3::ZERO,
+            angles_deg: glam::Vec3::ZERO,
+            overheat: 0.0,
+            reload_progress: None,
+            crosshair_spread: 0.0,
+        });
+
+        let mut app = App::new();
+        app.insert_resource(frame)
+            .insert_resource(MapVfsResource {
+                vfs: Arc::new(vfs),
+                shaders: Arc::new(ShaderLibrary::default()),
+            })
+            .init_resource::<ClientGameSession>()
+            .init_resource::<ZoomOverlayState>()
+            .init_resource::<ViewModelRig>()
+            .init_resource::<WeaponAssetCache>()
+            .init_resource::<MuzzleAnchors>()
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<Q3EnhancedMaterial>>()
+            .init_resource::<Q3MaterialAnimations>()
+            .init_resource::<Assets<Image>>()
+            .init_resource::<TextureCache>()
+            .init_resource::<RenderSettings>()
+            .init_resource::<RootVisibilityChanges>()
+            .add_systems(
+                Update,
+                (
+                    sync_live_camera_system,
+                    sync_viewmodel_system,
+                    |q: Query<Ref<Visibility>, With<FirstPersonViewModel>>,
+                     mut changes: ResMut<RootVisibilityChanges>| {
+                        changes.0 += q.iter().filter(|v| v.is_changed()).count();
+                    },
+                )
+                    .chain(),
+            );
+        let root = app
+            .world_mut()
+            .spawn((
+                FirstPersonViewModel,
+                Transform::IDENTITY,
+                Visibility::Hidden,
+            ))
+            .id();
+        app.world_mut().resource_mut::<ViewModelRig>().root = Some(root);
+        app.update();
+        let after_first = app.world().resource::<RootVisibilityChanges>().0;
+        for _ in 0..4 {
+            app.update();
+        }
+        assert_eq!(
+            *app.world().get::<Visibility>(root).unwrap(),
+            Visibility::Hidden
+        );
+        assert_eq!(
+            app.world().resource::<RootVisibilityChanges>().0,
+            after_first,
+            "a scoped viewmodel must stay hidden without per-frame visibility writes"
+        );
+        let _ = std::fs::remove_dir_all(&root_dir);
     }
 
     #[test]
