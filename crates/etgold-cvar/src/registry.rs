@@ -278,6 +278,12 @@ impl Cvar {
     }
 }
 
+/// Flags whose addition or removal affects `archive_cfg` / `archive_cfg_with` output.
+const ARCHIVE_AFFECTING_FLAGS: CvarFlags = CvarFlags::ARCHIVE
+    .union(CvarFlags::NODEFAULT)
+    .union(CvarFlags::UNSAFE)
+    .union(CvarFlags::TEMP);
+
 /// Case-insensitive registry of typed Wolfenstein: Enemy Territory cvars.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CvarRegistry {
@@ -285,6 +291,8 @@ pub struct CvarRegistry {
     cheats_enabled: bool,
     #[serde(default)]
     generation: u64,
+    #[serde(default)]
+    archive_generation: u64,
 }
 
 impl CvarRegistry {
@@ -299,6 +307,13 @@ impl CvarRegistry {
     #[must_use]
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// Monotonically increasing counter incremented whenever any `CvarFlags::ARCHIVE` cvar is
+    /// registered, modified, latched, reset, or removed.
+    #[must_use]
+    pub fn archive_generation(&self) -> u64 {
+        self.archive_generation
     }
 
     /// Returns whether `CvarFlags::CHEAT` cvars may currently be modified.
@@ -316,20 +331,28 @@ impl CvarRegistry {
         self.cheats_enabled = enabled;
         if !enabled {
             let mut changed = false;
+            let mut archive_changed = false;
             for cvar in self.cvars.values_mut() {
                 if cvar.flags.contains(CvarFlags::CHEAT) {
-                    cvar.latched_value = None;
-                    if cvar.value != cvar.reset_value {
+                    let had_latched = cvar.latched_value.take().is_some();
+                    let value_changed = cvar.value != cvar.reset_value;
+                    if value_changed {
                         let reset = cvar.reset_value.clone();
                         cvar.set_value(reset);
                         cvar.modified = true;
                         cvar.modification_count += 1;
                         changed = true;
                     }
+                    if (value_changed || had_latched) && cvar.flags.contains(CvarFlags::ARCHIVE) {
+                        archive_changed = true;
+                    }
                 }
             }
             if changed {
                 self.generation = self.generation.wrapping_add(1);
+            }
+            if archive_changed {
+                self.archive_generation = self.archive_generation.wrapping_add(1);
             }
         }
     }
@@ -357,7 +380,9 @@ impl CvarRegistry {
         let key_ref = AsciiCiStr::new(name);
         if self.cvars.contains_key(key_ref) {
             let generation = &mut self.generation;
+            let archive_generation = &mut self.archive_generation;
             let cvar = self.cvars.get_mut(key_ref).expect("key checked above");
+            let prev_flags = cvar.flags;
             if cvar.flags.contains(CvarFlags::USER_CREATED)
                 && !flags.contains(CvarFlags::USER_CREATED)
             {
@@ -375,6 +400,7 @@ impl CvarRegistry {
                 flags.remove(CvarFlags::SERVER_CREATED);
             }
             cvar.flags |= flags;
+            let reset_changed = cvar.reset_value != default_value;
             default_value.clone_into(&mut cvar.reset_value);
 
             let mut changed = false;
@@ -406,10 +432,20 @@ impl CvarRegistry {
             if changed {
                 *generation = generation.wrapping_add(1);
             }
+            let archive_flags_changed =
+                (cvar.flags ^ prev_flags).intersects(ARCHIVE_AFFECTING_FLAGS);
+            if cvar.flags.contains(CvarFlags::ARCHIVE)
+                && (changed || archive_flags_changed || reset_changed)
+            {
+                *archive_generation = archive_generation.wrapping_add(1);
+            }
 
             Ok(cvar)
         } else {
             self.generation = self.generation.wrapping_add(1);
+            if flags.contains(CvarFlags::ARCHIVE) {
+                self.archive_generation = self.archive_generation.wrapping_add(1);
+            }
             let key = AsciiCiString::new_lower(name);
             let cvar = self.cvars.entry(key).or_insert_with(|| {
                 Cvar::new_inner(
@@ -534,7 +570,13 @@ impl CvarRegistry {
         let Some(cvar) = self.cvars.get_mut(AsciiCiStr::new(name)) else {
             return false;
         };
+        let prev_flags = cvar.flags;
         cvar.flags |= flags;
+        if cvar.flags.contains(CvarFlags::ARCHIVE)
+            && (cvar.flags ^ prev_flags).intersects(ARCHIVE_AFFECTING_FLAGS)
+        {
+            self.archive_generation = self.archive_generation.wrapping_add(1);
+        }
         true
     }
 
@@ -543,6 +585,7 @@ impl CvarRegistry {
     /// `net_restart` re-registering only its own cvars).
     pub fn apply_latched_matching(&mut self, mut filter: impl FnMut(&str) -> bool) -> Vec<String> {
         let mut applied = Vec::new();
+        let mut archive_changed = false;
         for cvar in self.cvars.values_mut() {
             if cvar.latched_value.is_none() || !filter(&cvar.name) {
                 continue;
@@ -553,11 +596,17 @@ impl CvarRegistry {
                 cvar.set_value(latched);
                 cvar.modified = true;
                 cvar.modification_count += 1;
+                if cvar.flags.contains(CvarFlags::ARCHIVE) {
+                    archive_changed = true;
+                }
                 applied.push(cvar.name.clone());
             }
         }
         if !applied.is_empty() {
             self.generation = self.generation.wrapping_add(1);
+        }
+        if archive_changed {
+            self.archive_generation = self.archive_generation.wrapping_add(1);
         }
         applied
     }
@@ -581,6 +630,7 @@ impl CvarRegistry {
 
         if self.cvars.contains_key(key_ref) {
             let generation = &mut self.generation;
+            let archive_generation = &mut self.archive_generation;
             let cvar = self.cvars.get_mut(key_ref).expect("key checked above");
             if !force {
                 if cvar.flags.contains(CvarFlags::ROM) {
@@ -594,6 +644,7 @@ impl CvarRegistry {
                 }
             }
 
+            let prev_flags = cvar.flags;
             let combined_flags = cvar.flags | extra_flags;
             if combined_flags.intersects(CvarFlags::INFO_MASK) && !InfoString::is_valid_value(value)
             {
@@ -603,22 +654,37 @@ impl CvarRegistry {
                 });
             }
             cvar.flags = combined_flags;
+            let archive_flags_changed =
+                (cvar.flags ^ prev_flags).intersects(ARCHIVE_AFFECTING_FLAGS);
 
             if !force && cvar.flags.contains(CvarFlags::LATCH) {
-                if cvar.value == value {
-                    cvar.latched_value = None;
+                let next_latched = if cvar.value == value {
+                    None
                 } else {
-                    cvar.latched_value = Some(value.to_string());
+                    Some(value)
+                };
+                let latched_changed = cvar.latched_value.as_deref() != next_latched;
+                cvar.latched_value = next_latched.map(str::to_owned);
+                if cvar.flags.contains(CvarFlags::ARCHIVE)
+                    && (latched_changed || archive_flags_changed)
+                {
+                    *archive_generation = archive_generation.wrapping_add(1);
                 }
                 return Ok(cvar);
             }
 
-            cvar.latched_value = None;
-            if cvar.value != value {
+            let had_latched = cvar.latched_value.take().is_some();
+            let value_changed = cvar.value != value;
+            if value_changed {
                 cvar.set_value_str(value);
                 cvar.modified = true;
                 cvar.modification_count += 1;
                 *generation = generation.wrapping_add(1);
+            }
+            if cvar.flags.contains(CvarFlags::ARCHIVE)
+                && (value_changed || had_latched || archive_flags_changed)
+            {
+                *archive_generation = archive_generation.wrapping_add(1);
             }
             Ok(cvar)
         } else {
@@ -630,6 +696,9 @@ impl CvarRegistry {
                 });
             }
             self.generation = self.generation.wrapping_add(1);
+            if flags.contains(CvarFlags::ARCHIVE) {
+                self.archive_generation = self.archive_generation.wrapping_add(1);
+            }
             let key = AsciiCiString::new_lower(name);
             let cvar = self.cvars.entry(key).or_insert_with(|| {
                 Cvar::new_inner(
@@ -651,6 +720,7 @@ impl CvarRegistry {
     /// it differs from the currently active value.
     pub fn reset(&mut self, name: &str) -> Result<&Cvar, CvarError> {
         let generation = &mut self.generation;
+        let archive_generation = &mut self.archive_generation;
         let Some(cvar) = self.cvars.get_mut(AsciiCiStr::new(name)) else {
             return Err(CvarError::NotFound(name.to_string()));
         };
@@ -663,21 +733,30 @@ impl CvarRegistry {
         }
 
         if cvar.flags.contains(CvarFlags::LATCH) {
-            if cvar.value == cvar.reset_value {
-                cvar.latched_value = None;
+            let next_latched = if cvar.value == cvar.reset_value {
+                None
             } else {
-                cvar.latched_value = Some(cvar.reset_value.clone());
+                Some(cvar.reset_value.as_str())
+            };
+            let latched_changed = cvar.latched_value.as_deref() != next_latched;
+            cvar.latched_value = next_latched.map(str::to_owned);
+            if latched_changed && cvar.flags.contains(CvarFlags::ARCHIVE) {
+                *archive_generation = archive_generation.wrapping_add(1);
             }
             return Ok(cvar);
         }
 
-        cvar.latched_value = None;
-        if cvar.value != cvar.reset_value {
+        let had_latched = cvar.latched_value.take().is_some();
+        let value_changed = cvar.value != cvar.reset_value;
+        if value_changed {
             let reset = cvar.reset_value.clone();
             cvar.set_value(reset);
             cvar.modified = true;
             cvar.modification_count += 1;
             *generation = generation.wrapping_add(1);
+        }
+        if (value_changed || had_latched) && cvar.flags.contains(CvarFlags::ARCHIVE) {
+            *archive_generation = archive_generation.wrapping_add(1);
         }
         Ok(cvar)
     }
@@ -730,6 +809,9 @@ impl CvarRegistry {
     pub fn remove(&mut self, name: &str) -> Option<Cvar> {
         let removed = self.cvars.remove(AsciiCiStr::new(name))?;
         self.generation = self.generation.wrapping_add(1);
+        if removed.flags.contains(CvarFlags::ARCHIVE) {
+            self.archive_generation = self.archive_generation.wrapping_add(1);
+        }
         Some(removed)
     }
 
@@ -749,15 +831,22 @@ impl CvarRegistry {
     /// `cvar_trim`: removes every `USER_CREATED` cvar, returning their names.
     pub fn trim_user_created(&mut self) -> Vec<String> {
         let mut removed = Vec::new();
+        let mut archive_removed = false;
         self.cvars.retain(|_, cvar| {
             let user = cvar.flags.contains(CvarFlags::USER_CREATED);
             if user {
+                if cvar.flags.contains(CvarFlags::ARCHIVE) {
+                    archive_removed = true;
+                }
                 removed.push(cvar.name.clone());
             }
             !user
         });
         if !removed.is_empty() {
             self.generation = self.generation.wrapping_add(1);
+        }
+        if archive_removed {
+            self.archive_generation = self.archive_generation.wrapping_add(1);
         }
         removed
     }
@@ -775,21 +864,29 @@ impl CvarRegistry {
     pub fn reset_all(&mut self) {
         let protected = CvarFlags::ROM | CvarFlags::INIT | CvarFlags::NORESTART;
         let mut changed = false;
+        let mut archive_changed = false;
         for cvar in self.cvars.values_mut() {
             if cvar.flags.intersects(protected) {
                 continue;
             }
-            cvar.latched_value = None;
-            if cvar.value != cvar.reset_value {
+            let had_latched = cvar.latched_value.take().is_some();
+            let value_changed = cvar.value != cvar.reset_value;
+            if value_changed {
                 let reset = cvar.reset_value.clone();
                 cvar.set_value(reset);
                 cvar.modified = true;
                 cvar.modification_count += 1;
                 changed = true;
             }
+            if (value_changed || had_latched) && cvar.flags.contains(CvarFlags::ARCHIVE) {
+                archive_changed = true;
+            }
         }
         if changed {
             self.generation = self.generation.wrapping_add(1);
+        }
+        if archive_changed {
+            self.archive_generation = self.archive_generation.wrapping_add(1);
         }
     }
 
@@ -797,6 +894,7 @@ impl CvarRegistry {
     /// cvars whose active values changed.
     pub fn apply_latched(&mut self) -> Vec<String> {
         let mut applied = Vec::new();
+        let mut archive_changed = false;
         for cvar in self.cvars.values_mut() {
             if let Some(latched) = cvar.latched_value.take()
                 && latched != cvar.value
@@ -804,11 +902,17 @@ impl CvarRegistry {
                 cvar.set_value(latched);
                 cvar.modified = true;
                 cvar.modification_count += 1;
+                if cvar.flags.contains(CvarFlags::ARCHIVE) {
+                    archive_changed = true;
+                }
                 applied.push(cvar.name.clone());
             }
         }
         if !applied.is_empty() {
             self.generation = self.generation.wrapping_add(1);
+        }
+        if archive_changed {
+            self.archive_generation = self.archive_generation.wrapping_add(1);
         }
         applied
     }
@@ -817,6 +921,7 @@ impl CvarRegistry {
     /// its active value changed.
     pub fn apply_latched_cvar(&mut self, name: &str) -> bool {
         let generation = &mut self.generation;
+        let archive_generation = &mut self.archive_generation;
         let Some(cvar) = self.cvars.get_mut(AsciiCiStr::new(name)) else {
             return false;
         };
@@ -827,6 +932,9 @@ impl CvarRegistry {
             cvar.modified = true;
             cvar.modification_count += 1;
             *generation = generation.wrapping_add(1);
+            if cvar.flags.contains(CvarFlags::ARCHIVE) {
+                *archive_generation = archive_generation.wrapping_add(1);
+            }
             return true;
         }
         false
@@ -1704,5 +1812,54 @@ exec autoexec.cfg
         assert_eq!(reg.get_str("cg_fov"), Some("100"));
         reg.set_safe("custom_var", "42").unwrap();
         assert_eq!(reg.get_str("custom_var"), Some("42"));
+    }
+
+    #[test]
+    fn archive_generation_tracks_only_archived_cvars() {
+        let mut reg = CvarRegistry::new();
+        assert_eq!(reg.archive_generation(), 0);
+
+        // Non-archived cvar registration & mutation leave archive_generation untouched.
+        reg.register("cl_demooffset", "0", CvarFlags::ROM).unwrap();
+        reg.register("cg_uinfo", "0 0 125", CvarFlags::USERINFO)
+            .unwrap();
+        assert_eq!(reg.archive_generation(), 0);
+        reg.force_set("cl_demooffset", "65536").unwrap();
+        reg.force_set("cg_uinfo", "13 0 100").unwrap();
+        reg.set("temp_user", "1").unwrap();
+        assert_eq!(reg.archive_generation(), 0);
+        assert!(reg.generation() > 0);
+
+        // Registering and modifying ARCHIVE cvars increments archive_generation.
+        reg.register("cg_fov", "90", CvarFlags::ARCHIVE).unwrap();
+        let a1 = reg.archive_generation();
+        assert!(a1 > 0);
+        // Setting identical value does not bump archive_generation.
+        reg.set("cg_fov", "90").unwrap();
+        assert_eq!(reg.archive_generation(), a1);
+        reg.set("cg_fov", "105").unwrap();
+        let a2 = reg.archive_generation();
+        assert!(a2 > a1);
+
+        // Latching an ARCHIVE | LATCH cvar bumps archive_generation since archive_cfg writes it.
+        reg.register("r_mode", "4", CvarFlags::ARCHIVE | CvarFlags::LATCH)
+            .unwrap();
+        let a3 = reg.archive_generation();
+        assert!(a3 > a2);
+        reg.set("r_mode", "6").unwrap();
+        let a4 = reg.archive_generation();
+        assert!(a4 > a3);
+        // Re-latching the same value does not bump archive_generation.
+        reg.set("r_mode", "6").unwrap();
+        assert_eq!(reg.archive_generation(), a4);
+
+        // Resetting/removing ARCHIVE cvars bumps archive_generation; non-archived remove doesn't.
+        reg.reset("cg_fov").unwrap();
+        let a5 = reg.archive_generation();
+        assert!(a5 > a4);
+        assert!(reg.remove("temp_user").is_some());
+        assert_eq!(reg.archive_generation(), a5);
+        assert!(reg.remove("cg_fov").is_some());
+        assert!(reg.archive_generation() > a5);
     }
 }

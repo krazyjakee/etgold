@@ -779,7 +779,7 @@ pub fn render_console_and_devtools_system(
     commands: Res<CommandRegistry>,
     session: Res<ClientGameSession>,
     netgraph: Res<NetGraphHistory>,
-    mut devtools: ResMut<DevToolsState>,
+    (mut devtools, mut dev_matched): (ResMut<DevToolsState>, Local<Vec<usize>>),
     crosshair_shader: Option<Res<CrosshairShaderInfo>>,
     mut clipboard: Option<ResMut<EguiClipboard>>,
     mut cmd_writer: MessageWriter<ConsoleCommandEvent>,
@@ -938,6 +938,7 @@ pub fn render_console_and_devtools_system(
             &mut cvars.bypass_change_detection().0,
             crosshair_shader.as_deref(),
             &mut overlays.show_dev_tools,
+            &mut dev_matched,
         );
         if cvars.0.generation() != gen_before {
             cvars.set_changed();
@@ -1434,12 +1435,37 @@ fn render_shader_overlay_hud(ctx: &egui::Context, info: &CrosshairShaderInfo) {
         });
 }
 
+/// Allocation-free ASCII case-insensitive substring check.
+fn contains_ascii_ignore_case(haystack: &str, needle: &str) -> bool {
+    let n = needle.as_bytes();
+    if n.is_empty() {
+        return true;
+    }
+    haystack
+        .as_bytes()
+        .windows(n.len())
+        .any(|w| w.eq_ignore_ascii_case(n))
+}
+
+/// Allocation-free check whether the decimal representation of `n` contains `needle`.
+fn i32_contains_digits(n: i32, needle: &str) -> bool {
+    let mut buf = [0u8; 12];
+    let mut cursor = std::io::Cursor::new(&mut buf[..]);
+    let _ = std::io::Write::write_fmt(&mut cursor, format_args!("{n}"));
+    let len = cursor.position() as usize;
+    let Ok(s) = std::str::from_utf8(&buf[..len]) else {
+        return false;
+    };
+    contains_ascii_ignore_case(s, needle)
+}
+
 fn render_dev_tools_window(
     ctx: &egui::Context,
     devtools: &mut DevToolsState,
     cvars: &mut CvarRegistry,
     crosshair_shader: Option<&CrosshairShaderInfo>,
     open: &mut bool,
+    matched_indices: &mut Vec<usize>,
 ) {
     let mut close = false;
     egui::Window::new("DEV TOOLS — BSP / SHADER & ENTITY INSPECTOR")
@@ -1548,42 +1574,56 @@ fn render_dev_tools_window(
                     });
                     ui.add_space(4.0);
 
-                    let filter = devtools.entity_filter.trim().to_ascii_lowercase();
-                    egui::ScrollArea::vertical()
-                        .max_height(180.0)
-                        .show(ui, |ui| {
-                            if devtools.inspected_entities.is_empty() {
-                                ui.label(
-                                    egui::RichText::new(
-                                        "No live snapshot entities (join a match or replay a .dm_84 demo).",
-                                    )
-                                    .size(11.5)
-                                    .color(egui_colors::TEXT_MUTED),
-                                );
-                                return;
-                            }
-                            for ent in &devtools.inspected_entities {
-                                if !filter.is_empty()
-                                    && !ent.entity_num.to_string().contains(&filter)
-                                    && !ent.entity_type.to_ascii_lowercase().contains(&filter)
-                                    && !ent.model_info.to_ascii_lowercase().contains(&filter)
-                                {
-                                    continue;
-                                }
-                                let selected = devtools.selected_entity_num == Some(ent.entity_num);
-                                let label = format!(
-                                    "#{:04}  {}  ({:.0}, {:.0}, {:.0})",
-                                    ent.entity_num,
-                                    ent.entity_type,
-                                    ent.origin[0],
-                                    ent.origin[1],
-                                    ent.origin[2]
-                                );
-                                if ui.selectable_label(selected, label).clicked() {
-                                    devtools.selected_entity_num = Some(ent.entity_num);
-                                }
-                            }
+                    let filter = devtools.entity_filter.trim();
+                    matched_indices.clear();
+                    for (idx, ent) in devtools.inspected_entities.iter().enumerate() {
+                        if filter.is_empty()
+                            || i32_contains_digits(ent.entity_num, filter)
+                            || contains_ascii_ignore_case(&ent.entity_type, filter)
+                            || contains_ascii_ignore_case(&ent.model_info, filter)
+                        {
+                            matched_indices.push(idx);
+                        }
+                    }
+                    let scroll = egui::ScrollArea::vertical().max_height(180.0);
+                    if devtools.inspected_entities.is_empty() {
+                        scroll.show(ui, |ui| {
+                            ui.label(
+                                egui::RichText::new(
+                                    "No live snapshot entities (join a match or replay a .dm_84 demo).",
+                                )
+                                .size(11.5)
+                                .color(egui_colors::TEXT_MUTED),
+                            );
                         });
+                    } else {
+                        let row_height = ui
+                            .text_style_height(&egui::TextStyle::Button)
+                            .max(ui.spacing().interact_size.y);
+                        scroll.show_rows(
+                            ui,
+                            row_height,
+                            matched_indices.len(),
+                            |ui, row_range| {
+                                for &idx in &matched_indices[row_range] {
+                                    let ent = &devtools.inspected_entities[idx];
+                                    let selected =
+                                        devtools.selected_entity_num == Some(ent.entity_num);
+                                    let label = format!(
+                                        "#{:04}  {}  ({:.0}, {:.0}, {:.0})",
+                                        ent.entity_num,
+                                        ent.entity_type,
+                                        ent.origin[0],
+                                        ent.origin[1],
+                                        ent.origin[2]
+                                    );
+                                    if ui.selectable_label(selected, label).clicked() {
+                                        devtools.selected_entity_num = Some(ent.entity_num);
+                                    }
+                                }
+                            },
+                        );
+                    }
 
                     if let Some(sel) = devtools.selected_entity_num
                         && let Some(ent) = devtools

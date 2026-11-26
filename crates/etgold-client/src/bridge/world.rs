@@ -863,12 +863,14 @@ enum LiveVisual {
     /// Projectile model (a small sphere when the model is missing), optionally drawn with a
     /// `customShader` (the [`CONSTRUCTION_SHADER`] of a [`LandmineLook::Ghost`] mine).
     Missile(Option<String>, Option<&'static str>),
-    /// Vertex model (`.md3` / `.mdc`) with an optional `customSkin` (`CS_SKINS`) and
-    /// `customShader` ([`CONSTRUCTION_SHADER`]).
+    /// Vertex model (`.md3` / `.mdc`) with an optional `customSkin` (`CS_SKINS`),
+    /// `customShader` ([`CONSTRUCTION_SHADER`]), and whether the entity requires per-entity
+    /// frame animation (`VertexModelInstance`, #356) rather than shared static LOD meshes.
     Model {
         path: String,
         skin: Option<String>,
         shader: Option<&'static str>,
+        animated: bool,
     },
     /// Legacy skeletal `.mds` model.
     MdsModel(String),
@@ -907,6 +909,7 @@ enum LiveVisualRef<'a> {
         path: &'a str,
         skin: Option<&'a str>,
         shader: Option<&'static str>,
+        animated: bool,
     },
     MdsModel(&'a str),
     OnStand {
@@ -948,13 +951,15 @@ impl LiveVisual {
                     path: a,
                     skin: ka,
                     shader: sa,
+                    animated: anim_a,
                 },
                 LiveVisualRef::Model {
                     path: b,
                     skin: kb,
                     shader: sb,
+                    animated: anim_b,
                 },
-            ) => a.as_str() == *b && ka.as_deref() == *kb && sa == sb,
+            ) => a.as_str() == *b && ka.as_deref() == *kb && sa == sb && (*anim_a || !*anim_b),
             (Self::MdsModel(a), LiveVisualRef::MdsModel(b)) => a.as_str() == *b,
             (
                 Self::OnStand {
@@ -992,6 +997,7 @@ impl<'a> LiveVisualRef<'a> {
             path,
             skin: None,
             shader: None,
+            animated: false,
         }
     }
 
@@ -1008,10 +1014,16 @@ impl<'a> LiveVisualRef<'a> {
                 undressed,
             },
             Self::Missile(p, shader) => LiveVisual::Missile(p.map(str::to_owned), shader),
-            Self::Model { path, skin, shader } => LiveVisual::Model {
+            Self::Model {
+                path,
+                skin,
+                shader,
+                animated,
+            } => LiveVisual::Model {
                 path: path.to_owned(),
                 skin: skin.map(str::to_owned),
                 shader,
+                animated,
             },
             Self::MdsModel(p) => LiveVisual::MdsModel(p.to_owned()),
             Self::OnStand { model, stand } => LiveVisual::OnStand {
@@ -1182,8 +1194,6 @@ pub struct LiveSyncScratch {
     brush_poses: Vec<(usize, i32, Transform)>,
     /// Pose of the BSP-placed (pre-spawned) [`InlineBrushModel`] parts by model index.
     placed_brush_poses: HashMap<usize, Transform>,
-    /// Model indices with pre-spawned [`InlineBrushModel`] parts.
-    placed_brushes: HashSet<usize>,
     /// `EntitySync` index by entity number.
     syncs: HashMap<i32, usize>,
     /// Resolved `CS_TAGCONNECTS` poses (`None`: hidden, like `CG_AddEntityToTag` failing).
@@ -1213,6 +1223,12 @@ pub struct LiveWorld {
     brush_instances: HashMap<(i32, usize), Vec<Entity>>,
     /// Map (`Arc<BspMap>` address) [`Self::brush_instances`] were spawned for.
     brush_instances_map: usize,
+    /// Cached model indices with pre-spawned [`InlineBrushModel`] parts on the current map.
+    placed_brushes: HashSet<usize>,
+    /// Map (`Arc<BspMap>` address) [`Self::placed_brushes`] was built for.
+    placed_brushes_map: Option<usize>,
+    /// Reusable scratch key set for O(N + M) `retain` in brush sync helpers.
+    active_brush_keys: HashSet<(i32, usize)>,
     assets: LiveAssets,
     was_active: bool,
     /// `(old_frame, frame, backlerp)` of every animated vertex model drawn last frame, for the
@@ -1245,6 +1261,24 @@ type LiveBrushInstanceQuery<'w, 's> = Query<
         Without<ScriptedDlight>,
     ),
 >;
+
+/// Inline BSP brush queries bundled so [`sync_live_entities_system`] stays within Bevy's
+/// 16-parameter system tuple limit while tracking newly spawned [`InlineBrushModel`]s.
+#[derive(SystemParam)]
+pub struct LiveBrushQueries<'w, 's> {
+    placed: Query<
+        'w,
+        's,
+        (
+            &'static InlineBrushModel,
+            &'static mut Transform,
+            &'static mut Visibility,
+        ),
+        Without<LiveEntity>,
+    >,
+    added: Query<'w, 's, (), (Added<InlineBrushModel>, Without<LiveEntity>)>,
+    instances: LiveBrushInstanceQuery<'w, 's>,
+}
 
 /// Bevy rotation for a model whose local ET forward (`+X`) should face `angles_deg`.
 #[must_use]
@@ -1531,6 +1565,53 @@ fn spawn_model_children(
     true
 }
 
+/// Conservative Bevy Y-up [`Aabb`](bevy::camera::primitives::Aabb) enclosing every finite ET-space
+/// `(mins, maxs)` frame box (`None` when all frames are missing or degenerate, #356).
+fn union_et_frame_bounds(
+    frames: impl IntoIterator<Item = (glam::Vec3, glam::Vec3)>,
+) -> Option<bevy::camera::primitives::Aabb> {
+    let mut min = Vec3::splat(f32::INFINITY);
+    let mut max = Vec3::splat(f32::NEG_INFINITY);
+    for (f_min, f_max) in frames {
+        if !f_min.is_finite() || !f_max.is_finite() {
+            continue;
+        }
+        let p0 = et_to_bevy_pos(f_min);
+        let p1 = et_to_bevy_pos(f_max);
+        min = min.min(p0.min(p1));
+        max = max.max(p0.max(p1));
+    }
+    if min.is_finite() && max.is_finite() && (max - min).length_squared() > 1e-6 {
+        Some(bevy::camera::primitives::Aabb::from_min_max(min, max))
+    } else {
+        None
+    }
+}
+
+/// Exact Bevy-space [`Aabb`](bevy::camera::primitives::Aabb) from a mesh's `ATTRIBUTE_POSITION`
+/// vertices, used as a fallback when model frame bounds are degenerate (#356).
+fn bevy_mesh_aabb(mesh: &Mesh) -> Option<bevy::camera::primitives::Aabb> {
+    let bevy::mesh::VertexAttributeValues::Float32x3(positions) =
+        mesh.attribute(Mesh::ATTRIBUTE_POSITION)?
+    else {
+        return None;
+    };
+    let mut min = Vec3::splat(f32::INFINITY);
+    let mut max = Vec3::splat(f32::NEG_INFINITY);
+    for &[x, y, z] in positions {
+        let p = Vec3::new(x, y, z);
+        if p.is_finite() {
+            min = min.min(p);
+            max = max.max(p);
+        }
+    }
+    if min.is_finite() && max.is_finite() {
+        Some(bevy::camera::primitives::Aabb::from_min_max(min, max))
+    } else {
+        None
+    }
+}
+
 /// Spawns per-entity meshes of a multi-frame vertex model under `root` and inserts its
 /// [`VertexModelInstance`]; `false` (spawning nothing) for single-frame or missing models,
 /// which share the cached [`LiveModelParts`] instead.
@@ -1551,6 +1632,7 @@ fn spawn_animated_model(
     let Some(model) = weapons.model(vfs, path).filter(|m| m.frames.len() > 1) else {
         return false;
     };
+    let frame_aabb = union_et_frame_bounds(model.frames.iter().map(|f| (f.mins, f.maxs)));
     let skin_map = skin.and_then(|s| weapons.skin(vfs, s));
     let mut surfaces = Vec::with_capacity(model.surfaces.len());
     let mut any_lit = false;
@@ -1564,7 +1646,9 @@ fn spawn_animated_model(
         let Ok(eval) = model.evaluate_surface(idx, 0, 0, 0.0) else {
             continue;
         };
-        let mesh = ctx.meshes.add(evaluated_mesh_to_bevy_mesh(&eval));
+        let bevy_mesh = evaluated_mesh_to_bevy_mesh(&eval);
+        let aabb = frame_aabb.or_else(|| bevy_mesh_aabb(&bevy_mesh));
+        let mesh = ctx.meshes.add(bevy_mesh);
         let lit = material.receives_lightgrid(ctx.materials, ctx.q3_materials);
         any_lit |= lit;
         let child = material.spawn_lightgrid_child(
@@ -1575,10 +1659,11 @@ fn spawn_animated_model(
             shadow_caster,
             lit,
         );
-        commands.entity(child).insert((
-            bevy::camera::primitives::Aabb::from_min_max(Vec3::splat(-96.0), Vec3::splat(96.0)),
-            bevy::camera::visibility::NoAutoAabb,
-        ));
+        if let Some(aabb) = aabb {
+            commands
+                .entity(child)
+                .insert((aabb, bevy::camera::visibility::NoAutoAabb));
+        }
         surfaces.push((idx, mesh));
     }
     if surfaces.is_empty() {
@@ -1618,6 +1703,7 @@ fn spawn_visual(
             transform,
             Visibility::Inherited,
             pvs,
+            crate::render::multiview::dynamic_scene_layers(),
         ))
         .id();
 
@@ -1689,18 +1775,28 @@ fn spawn_visual(
                 ));
             }
         }
-        LiveVisual::Model { path, skin, shader } => {
+        LiveVisual::Model {
+            path,
+            skin,
+            shader,
+            animated,
+        } => {
             let (skin, shader) = (skin.as_deref(), *shader);
-            if !spawn_animated_model(
-                commands,
-                weapons,
-                ctx,
-                root,
-                path,
-                skin,
-                shader,
-                shadow_caster,
-            ) {
+            // Static frame-0 entities share cached LOD meshes (`model_parts_q3`) instead of
+            // allocating per-entity vertex buffers; only actively animated models allocate a
+            // `VertexModelInstance` (#356).
+            if !(*animated
+                && spawn_animated_model(
+                    commands,
+                    weapons,
+                    ctx,
+                    root,
+                    path,
+                    skin,
+                    shader,
+                    shadow_caster,
+                ))
+            {
                 let parts = model_parts_q3(assets, weapons, ctx, path, skin, shader);
                 let local = Transform::IDENTITY;
                 let scale = transform.scale;
@@ -1711,13 +1807,15 @@ fn spawn_visual(
             if let Some(vfs) = ctx.vfs
                 && let Some(model) = assets.mds_model(vfs, path)
             {
+                let frame_aabb =
+                    union_et_frame_bounds(model.frames.iter().map(|f| (f.mins, f.maxs)));
                 let parts = mds_parts_q3(&model, 0, None, ctx);
                 let mut surfaces = Vec::with_capacity(parts.len());
                 let mut any_lit = false;
                 for (surf_idx, mesh, material) in parts {
                     let lit = material.receives_lightgrid(ctx.materials, ctx.q3_materials);
                     any_lit |= lit;
-                    material.spawn_lightgrid_child(
+                    let child = material.spawn_lightgrid_child(
                         commands,
                         mesh.clone(),
                         Transform::IDENTITY,
@@ -1725,6 +1823,15 @@ fn spawn_visual(
                         shadow_caster,
                         lit,
                     );
+                    // Conservative multi-frame union AABB + `NoAutoAabb` keeps skinned `.mds`
+                    // models from sticking on stale frame-0 bounds across poses (#356).
+                    if let Some(aabb) =
+                        frame_aabb.or_else(|| ctx.meshes.get(&mesh).and_then(bevy_mesh_aabb))
+                    {
+                        commands
+                            .entity(child)
+                            .insert((aabb, bevy::camera::visibility::NoAutoAabb));
+                    }
                     surfaces.push((surf_idx, mesh));
                 }
                 if any_lit {
@@ -1894,9 +2001,8 @@ pub fn frame_screen_fade(render: &[CGameRenderEvent]) -> f32 {
 /// Renderable model path (`.md3`, `.mdc`, or `.mds`) for a `CS_MODELS` index.
 fn cs_model_ref(session: &ClientGameSession, index: i32) -> Option<&str> {
     (index > 0)
-        .then(|| session.cgame.state.models.get(&(index as usize)))
+        .then(|| session.cgame.state.model_path(index as usize))
         .flatten()
-        .map(String::as_str)
         .filter(|p| is_renderable_model_path(p))
 }
 
@@ -1949,9 +2055,8 @@ const MAX_CLIENTS: i32 = 64;
 /// Renderable model or `.tag` path for a `CS_MODELS` index (for `CS_TAGCONNECTS` tag lookup).
 fn cs_tag_model_ref(session: &ClientGameSession, index: i32) -> Option<&str> {
     (index > 0)
-        .then(|| session.cgame.state.models.get(&(index as usize)))
+        .then(|| session.cgame.state.model_path(index as usize))
         .flatten()
-        .map(String::as_str)
         .filter(|p| is_renderable_model_path(p) || is_tag_file_path(p))
 }
 
@@ -2190,8 +2295,7 @@ pub fn sync_live_entities_system(
     mut anim_states: Query<&mut CharacterAnimState>,
     mut instances: LiveModelInstances,
     mut transforms: Query<(&mut Transform, &mut PvsCluster), With<LiveEntity>>,
-    mut brushes: Query<(&InlineBrushModel, &mut Transform, &mut Visibility), Without<LiveEntity>>,
-    mut brush_instances: LiveBrushInstanceQuery<'_, '_>,
+    mut brushes: LiveBrushQueries<'_, '_>,
     mut dlights: ScriptedDlightQuery<'_, '_>,
     mut clear_loops: MessageWriter<ClearLoopingSoundsEvent>,
     mut scratch: Local<LiveSyncScratch>,
@@ -2206,7 +2310,7 @@ pub fn sync_live_entities_system(
             for (_, entity) in world.dlights.drain() {
                 commands.entity(entity).despawn();
             }
-            for (_, _, mut vis) in &mut brushes {
+            for (_, _, mut vis) in &mut brushes.placed {
                 vis.set_if_neq(Visibility::Inherited);
             }
             for (_, parts) in world.brush_instances.drain() {
@@ -2217,6 +2321,8 @@ pub fn sync_live_entities_system(
             for (_, overlay) in world.construction_brushes.drain() {
                 commands.entity(overlay).try_despawn();
             }
+            world.placed_brushes.clear();
+            world.placed_brushes_map = None;
             world.model_frames.clear();
             world.dynamite_seen.clear();
             clear_loops.write(ClearLoopingSoundsEvent);
@@ -2410,7 +2516,7 @@ pub fn sync_live_entities_system(
         let mut weapon_assets_holder = None;
         let mut character_team = None;
         let mut dynamite = None;
-        let (visual, rotation) = match kind {
+        let (mut visual, rotation) = match kind {
             // Flame chunks and smoker columns are drawn by `vfx::entity_fx` (#287 / #288).
             EntityVisualKind::Hidden
             | EntityVisualKind::Constructible
@@ -2657,6 +2763,7 @@ pub fn sync_live_entities_system(
                         path,
                         skin,
                         shader: model_shader,
+                        animated: false,
                     }
                 };
                 (visual, model_rotation(angles))
@@ -2732,6 +2839,11 @@ pub fn sync_live_entities_system(
                 (LiveVisualRef::Corona { color_rgb }, Quat::IDENTITY)
             }
         };
+        let effective_anim =
+            frame_anim.unwrap_or_else(|| FrameAnim::Fixed(state.map_or(0, |s| s.frame)));
+        if let LiveVisualRef::Model { animated, .. } = &mut visual {
+            *animated = !matches!(effective_anim, FrameAnim::Fixed(0));
+        }
         let transform = Transform::from_translation(pending_translation.unwrap_or(translation))
             .with_rotation(rotation)
             .with_scale(scale);
@@ -2881,9 +2993,8 @@ pub fn sync_live_entities_system(
         if let Some((entity, LiveVisual::Model { .. })) = world.spawned.get(entity_num)
             && let Ok((mut inst, visible)) = instances.vertex.get_mut(*entity)
         {
-            let anim = frame_anim.unwrap_or(FrameAnim::Fixed(state.map_or(0, |s| s.frame)));
             if visible.get() {
-                let drawn = inst.animate(anim, frame.cg_time_ms, ctx.meshes);
+                let drawn = inst.animate(effective_anim, frame.cg_time_ms, ctx.meshes);
                 scratch.model_frames.insert(*entity_num, drawn);
             } else if let Some(last) = world.model_frames.get(entity_num) {
                 scratch.model_frames.insert(*entity_num, *last);
@@ -2947,16 +3058,24 @@ pub fn sync_live_entities_system(
     // (`CG_Mover` draws `cgs.inlineDrawModel[modelindex]` once per entity, #281): the first
     // entity of a BSP-placed `*N` drives the pre-spawned parts, every other one gets its own
     // live instance.
-    scratch.placed_brushes.clear();
-    scratch
-        .placed_brushes
-        .extend(brushes.iter().map(|(brush, _, _)| brush.model_index));
+    let bsp_key = model_assets
+        .loaded_map
+        .as_deref()
+        .and_then(|m| m.bsp.as_ref())
+        .map_or(0, |bsp| Arc::as_ptr(bsp) as usize);
+    if world.placed_brushes_map != Some(bsp_key) || !brushes.added.is_empty() {
+        world.placed_brushes.clear();
+        world
+            .placed_brushes
+            .extend(brushes.placed.iter().map(|(brush, _, _)| brush.model_index));
+        world.placed_brushes_map = Some(bsp_key);
+    }
     let extra = assign_brush_poses(
         &mut scratch.brush_poses,
-        &scratch.placed_brushes,
+        &world.placed_brushes,
         &mut scratch.placed_brush_poses,
     );
-    for (brush, mut transform, mut vis) in &mut brushes {
+    for (brush, mut transform, mut vis) in &mut brushes.placed {
         if let Some(pose) = scratch.placed_brush_poses.get(&brush.model_index) {
             transform.set_if_neq(*pose);
             vis.set_if_neq(Visibility::Inherited);
@@ -2970,7 +3089,7 @@ pub fn sync_live_entities_system(
         model_assets.loaded_map.as_deref(),
         world,
         &scratch.construction_brushes,
-        &mut brush_instances,
+        &mut brushes.instances,
     );
     sync_live_brush_instances(
         &mut commands,
@@ -2978,7 +3097,7 @@ pub fn sync_live_entities_system(
         model_assets.loaded_map.as_deref(),
         world,
         &scratch.brush_poses[..extra],
-        &mut brush_instances,
+        &mut brushes.instances,
     );
 }
 
@@ -2993,17 +3112,26 @@ fn sync_construction_brushes(
     poses: &[(usize, i32, Transform)],
     instances: &mut LiveBrushInstanceQuery<'_, '_>,
 ) {
-    world
-        .construction_brushes
-        .retain(|(entity_num, model_index), overlay| {
-            let keep = poses
-                .iter()
-                .any(|(m, e, _)| (e, m) == (entity_num, model_index));
-            if !keep {
-                commands.entity(*overlay).try_despawn();
+    if !world.construction_brushes.is_empty() {
+        if poses.is_empty() {
+            for (_, overlay) in world.construction_brushes.drain() {
+                commands.entity(overlay).try_despawn();
             }
-            keep
-        });
+        } else {
+            world.active_brush_keys.clear();
+            world
+                .active_brush_keys
+                .extend(poses.iter().map(|&(m, e, _)| (e, m)));
+            let active = &world.active_brush_keys;
+            world.construction_brushes.retain(|key, overlay| {
+                let keep = active.contains(key);
+                if !keep {
+                    commands.entity(*overlay).try_despawn();
+                }
+                keep
+            });
+        }
+    }
     for &(model_index, entity_num, pose) in poses {
         if let Some(&overlay) = world.construction_brushes.get(&(entity_num, model_index)) {
             if let Ok((_, mut transform)) = instances.get_mut(overlay) {
@@ -3081,15 +3209,30 @@ fn sync_live_brush_instances(
         world.brush_instances.clear();
         world.brush_instances_map = map_key;
     }
-    world.brush_instances.retain(|key, parts| {
-        let keep = extra.iter().any(|(m, e, _)| (*e, *m) == *key);
-        if !keep {
-            for part in parts.drain(..) {
-                commands.entity(part).try_despawn();
+    if !world.brush_instances.is_empty() {
+        if extra.is_empty() {
+            for (_, mut parts) in world.brush_instances.drain() {
+                for part in parts.drain(..) {
+                    commands.entity(part).try_despawn();
+                }
             }
+        } else {
+            world.active_brush_keys.clear();
+            world
+                .active_brush_keys
+                .extend(extra.iter().map(|&(m, e, _)| (e, m)));
+            let active = &world.active_brush_keys;
+            world.brush_instances.retain(|key, parts| {
+                let keep = active.contains(key);
+                if !keep {
+                    for part in parts.drain(..) {
+                        commands.entity(part).try_despawn();
+                    }
+                }
+                keep
+            });
         }
-        keep
-    });
+    }
     for &(model_index, entity_num, pose) in extra {
         let key = (entity_num, model_index);
         if let Some(parts) = world.brush_instances.get(&key) {
@@ -3597,9 +3740,8 @@ pub fn build_inspected_entities(
             session
                 .cgame
                 .state
-                .models
-                .get(&(e.state.modelindex as usize))
-                .cloned()
+                .model_path(e.state.modelindex as usize)
+                .map(str::to_owned)
                 .unwrap_or_else(|| format!("model#{}", e.state.modelindex))
         } else {
             "(none)".to_owned()
@@ -4654,7 +4796,10 @@ mod tests {
             interp(5, ET_PLAYER, EF_TAGCONNECT, 0, 0),
         ];
         let mut session = ClientGameSession::default();
-        session.cgame.state.models.insert(7, tag_rel.to_owned());
+        session
+            .cgame
+            .state
+            .set_model_path(7, Some(tag_rel.to_owned()));
         for (child, parent) in [(3, 120), (4, 121), (5, 900)] {
             session.cgame.state.tag_parents.insert(child, parent);
             session
@@ -4715,5 +4860,56 @@ mod tests {
         assert_eq!(merged.clusters, vec![1, 2, 5, 9]);
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn union_frame_bounds_and_static_model_promotion() {
+        // #356: multi-frame ET Z-up bounds convert to conservative Bevy Y-up AABB (with -Y flip)
+        // and exceed the old hardcoded [-96, 96] box for large animated props/vehicles.
+        let aabb = union_et_frame_bounds([
+            (
+                glam::Vec3::new(-200.0, -50.0, 0.0),
+                glam::Vec3::new(200.0, 120.0, 80.0),
+            ),
+            (
+                glam::Vec3::new(-180.0, -150.0, -10.0),
+                glam::Vec3::new(240.0, 90.0, 160.0),
+            ),
+            (glam::Vec3::NAN, glam::Vec3::splat(999.0)),
+        ])
+        .expect("finite multi-frame union AABB");
+        // ET X -> Bevy X: [-200, 240], ET Z -> Bevy Y: [-10, 160], ET Y -> Bevy -Z: [-120, 150].
+        assert!((Vec3::from(aabb.min()) - Vec3::new(-200.0, -10.0, -120.0)).length() < 1e-4);
+        assert!((Vec3::from(aabb.max()) - Vec3::new(240.0, 160.0, 150.0)).length() < 1e-4);
+
+        // Degenerate or empty frame bounds return `None` to fall back to frame-0 mesh bounds.
+        assert!(union_et_frame_bounds([]).is_none());
+        assert!(union_et_frame_bounds([(glam::Vec3::ZERO, glam::Vec3::ZERO)]).is_none());
+
+        // Static frame-0 `LiveVisual::Model` promotes when animation begins, without thrashing
+        // back to static if an animated instance later pauses on frame 0.
+        let static_vis = LiveVisual::Model {
+            path: "models/props/flag.md3".to_owned(),
+            skin: None,
+            shader: None,
+            animated: false,
+        };
+        let animated_vis = LiveVisual::Model {
+            path: "models/props/flag.md3".to_owned(),
+            skin: None,
+            shader: None,
+            animated: true,
+        };
+        let ref_static = LiveVisualRef::model("models/props/flag.md3");
+        let ref_animated = LiveVisualRef::Model {
+            path: "models/props/flag.md3",
+            skin: None,
+            shader: None,
+            animated: true,
+        };
+        assert!(static_vis.matches(&ref_static));
+        assert!(!static_vis.matches(&ref_animated));
+        assert!(animated_vis.matches(&ref_animated));
+        assert!(animated_vis.matches(&ref_static));
     }
 }

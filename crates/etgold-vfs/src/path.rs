@@ -1,10 +1,12 @@
 //! VFS path normalization and strict download path sanitization.
 
+use std::borrow::Cow;
 use std::path::PathBuf;
 
 use crate::error::VfsError;
 
-/// Normalize a virtual filesystem file path to lowercase forward-slash form.
+/// Normalize a virtual filesystem file path to lowercase forward-slash form, borrowing the
+/// input without allocating when it is already canonical.
 ///
 /// Enforces W:ET VFS path invariants:
 /// - Rejects empty paths and null bytes (`\0`).
@@ -13,7 +15,7 @@ use crate::error::VfsError;
 ///   and Windows drive prefixes (e.g. `C:...`).
 /// - Collapses redundant internal `/` and `.` segments.
 /// - Lowercases ASCII characters for case-insensitive lookups.
-pub fn normalize_vfs_path(path: &str) -> Result<String, VfsError> {
+pub fn normalize_vfs_path_cow(path: &str) -> Result<Cow<'_, str>, VfsError> {
     let bytes = path.as_bytes();
     if bytes.is_empty() {
         return Err(VfsError::InvalidPath {
@@ -46,6 +48,42 @@ pub fn normalize_vfs_path(path: &str) -> Result<String, VfsError> {
         });
     }
 
+    // Fast path: check in one pass whether `path` is already canonical (forward slashes only,
+    // no uppercase ASCII, no empty `//` segments, no `.` or `..` segments).
+    let mut needs_alloc = false;
+    let mut seg_start = 0usize;
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'/' {
+            let seg = &bytes[seg_start..i];
+            if seg.is_empty() || seg == b"." {
+                needs_alloc = true;
+                break;
+            }
+            if seg == b".." {
+                return Err(VfsError::InvalidPath {
+                    path: path.to_owned(),
+                    reason: "parent directory traversal ('..') is not allowed",
+                });
+            }
+            seg_start = i + 1;
+        } else if b == b'\\' || b.is_ascii_uppercase() {
+            needs_alloc = true;
+            break;
+        }
+    }
+    if !needs_alloc {
+        let last_seg = &bytes[seg_start..];
+        if last_seg == b".." {
+            return Err(VfsError::InvalidPath {
+                path: path.to_owned(),
+                reason: "parent directory traversal ('..') is not allowed",
+            });
+        }
+        if last_seg != b"." {
+            return Ok(Cow::Borrowed(path));
+        }
+    }
+
     let mut out = String::with_capacity(path.len());
     normalize_vfs_segments(path, &mut out)?;
 
@@ -57,7 +95,15 @@ pub fn normalize_vfs_path(path: &str) -> Result<String, VfsError> {
     }
 
     out.make_ascii_lowercase();
-    Ok(out)
+    Ok(Cow::Owned(out))
+}
+
+/// Normalize a virtual filesystem file path to lowercase forward-slash form.
+///
+/// See [`normalize_vfs_path_cow`] for the enforced W:ET VFS path invariants and zero-allocation
+/// borrowing variant.
+pub fn normalize_vfs_path(path: &str) -> Result<String, VfsError> {
+    normalize_vfs_path_cow(path).map(Cow::into_owned)
 }
 
 /// Normalize a virtual filesystem directory path for listing operations.
@@ -300,4 +346,59 @@ fn strip_pk3_extension(file_name: &str) -> Option<&str> {
 fn has_drive_prefix(s: &str) -> bool {
     let bytes = s.as_bytes();
     bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_vfs_path_cow_borrows_canonical_paths() {
+        for canonical in [
+            "autoexec.cfg",
+            "maps/oasis.bsp",
+            "textures/common/caulk.tga",
+            "a/.hidden/..file",
+        ] {
+            let res = normalize_vfs_path_cow(canonical).unwrap();
+            assert!(
+                matches!(res, Cow::Borrowed(s) if s == canonical),
+                "expected Cow::Borrowed for {canonical:?}, got {res:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn normalize_vfs_path_cow_normalizes_and_rejects_invalid() {
+        for (input, expected) in [
+            ("Maps\\Oasis.BSP", "maps/oasis.bsp"),
+            ("scripts//common.shader", "scripts/common.shader"),
+            ("./textures/Egypt/Wall.TGA", "textures/egypt/wall.tga"),
+            ("maps/.", "maps"),
+        ] {
+            let res = normalize_vfs_path_cow(input).unwrap();
+            assert!(
+                matches!(res, Cow::Owned(ref s) if s == expected),
+                "expected Cow::Owned({expected:?}) for {input:?}, got {res:?}"
+            );
+        }
+
+        for invalid in [
+            "",
+            ".",
+            "..",
+            "maps/..",
+            "maps/../secret.txt",
+            "maps/./..",
+            "/maps/oasis.bsp",
+            "maps/oasis.bsp/",
+            "C:/foo.txt",
+            "maps/a\0b.bsp",
+        ] {
+            assert!(
+                normalize_vfs_path_cow(invalid).is_err(),
+                "expected Err for {invalid:?}"
+            );
+        }
+    }
 }

@@ -486,11 +486,13 @@ fn transitioned_scene_fog(
 /// experimental Visual Lab mood preset (`r_expMoodPreset`, `#315`) is active, non-underwater fog
 /// colour is harmonized via [`super::visual_lab::mood::apply_mood_to_fog_color`] and restored
 /// identically when returning to `"map"` or `VisualPreset::Classic`.
+#[allow(clippy::too_many_arguments)]
 pub fn sync_global_fog_system(
     mut fog: ResMut<GlobalFogState>,
     time: Res<Time>,
     map_fog: Option<ResMut<MapFogSettings>>,
     visual_lab: Option<Res<super::visual_lab::VisualLabConfig>>,
+    cached_vl: Option<Res<super::visual_lab::CachedEffectiveVisualLab>>,
     settings: Option<Res<super::presets::RenderSettings>>,
     loaded_map: Option<Res<LoadedMapAssets>>,
     mut state: Local<FogSyncState>,
@@ -508,15 +510,20 @@ pub fn sync_global_fog_system(
     let Some(mut map_fog) = map_fog else {
         return;
     };
-    let preset = settings
-        .as_deref()
-        .map_or(super::presets::VisualPreset::Enhanced, |s| s.preset);
-    let map_name = loaded_map.as_deref().and_then(|m| m.map_name.as_deref());
-    let mood = visual_lab
-        .as_deref()
-        .map_or(super::visual_lab::VisualLabMoodPreset::Map, |cfg| {
-            cfg.effective(preset, map_name).mood_preset
-        });
+    let mood = cached_vl.as_deref().map_or_else(
+        || {
+            let preset = settings
+                .as_deref()
+                .map_or(super::presets::VisualPreset::Enhanced, |s| s.preset);
+            let map_name = loaded_map.as_deref().and_then(|m| m.map_name.as_deref());
+            visual_lab
+                .as_deref()
+                .map_or(super::visual_lab::VisualLabMoodPreset::Map, |cfg| {
+                    cfg.effective(preset, map_name).mood_preset
+                })
+        },
+        |c| c.0.mood_preset,
+    );
     let effective = if fog.underwater && fog.water.is_some() {
         fog.water
     } else {

@@ -151,14 +151,14 @@ pub const fn entity_on_fire(state: &etgold_net::EntityState, cg_time: i32) -> bo
     state.on_fire_start < cg_time && cg_time < state.on_fire_end
 }
 
-/// Continuous effects `ent` wants at `cg_time` (the `CG_AddCEntity` effect dispatch).
-#[must_use]
+/// Continuous effects `ent` wants at `cg_time` (the `CG_AddCEntity` effect dispatch), appended
+/// into `out`.
 pub fn entity_fx_desires(
     ent: &InterpolatedEntity,
     cg_time: i32,
     clip: Option<&ClipMap>,
-) -> Vec<FxDesire> {
-    let mut out = Vec::new();
+    out: &mut Vec<FxDesire>,
+) {
     let s = &ent.state;
     let pos = et_pos_to_bevy(ent.origin);
     let moving = s.pos.tr_type != TrajectoryType::Stationary;
@@ -320,7 +320,6 @@ pub fn entity_fx_desires(
         ));
         out.push(d);
     }
-    out
 }
 
 /// Tracked emitter of one `(entity number, kind)`.
@@ -343,6 +342,10 @@ pub struct EntityFxState {
     tracked: HashMap<(i32, EntityFxKind), Tracked>,
     /// Flame chunks that already left a lingering fire / scorch mark.
     lingered: HashSet<i32>,
+    wanted: HashMap<(i32, EntityFxKind), FxDesire>,
+    chunk_numbers: HashSet<i32>,
+    gone: Vec<(i32, EntityFxKind)>,
+    desires: Vec<FxDesire>,
 }
 
 /// Local player (`cg.predictedPlayerEntity`) as a pseudo entity, so their own flamethrower
@@ -475,6 +478,10 @@ pub fn sync_entity_fx_system(
             commands.entity(t.entity).try_despawn();
         }
         state.lingered.clear();
+        state.wanted.clear();
+        state.chunk_numbers.clear();
+        state.gone.clear();
+        state.desires.clear();
         return;
     };
     let clip = collision.as_deref().and_then(|c| c.clip.as_deref());
@@ -483,8 +490,9 @@ pub fn sync_entity_fx_system(
     let density = quality.particle_density_scale();
 
     let local = local_player_entity(session);
-    let mut wanted: HashMap<(i32, EntityFxKind), FxDesire> = HashMap::new();
-    let mut chunk_numbers = HashSet::new();
+    state.wanted.clear();
+    state.chunk_numbers.clear();
+    state.gone.clear();
     for ent in session
         .cgame
         .interpolated_entities()
@@ -492,16 +500,18 @@ pub fn sync_entity_fx_system(
         .chain(std::iter::once(&local))
     {
         if ent.e_type == ET_FLAMETHROWER_CHUNK {
-            chunk_numbers.insert(ent.number);
+            state.chunk_numbers.insert(ent.number);
         }
-        for mut d in entity_fx_desires(ent, cg_time, clip) {
+        state.desires.clear();
+        entity_fx_desires(ent, cg_time, clip, &mut state.desires);
+        for mut d in state.desires.drain(..) {
             if d.kind == EntityFxKind::FlameStream
                 && let Some((p, dir)) = anchors.as_deref().and_then(|a| a.anchor(ent.number))
             {
                 d.pos = p;
                 d.dir = dir;
             }
-            wanted.insert((ent.number, d.kind), d);
+            state.wanted.insert((ent.number, d.kind), d);
         }
         // Lingering surface fire + scorch where a flame chunk comes to rest against the world.
         if ent.e_type == ET_FLAMETHROWER_CHUNK
@@ -543,16 +553,17 @@ pub fn sync_entity_fx_system(
             }
         }
     }
-    state.lingered.retain(|n| chunk_numbers.contains(n));
+    state.lingered.retain(|n| state.chunk_numbers.contains(n));
 
     // Retire effects whose source vanished: emission stops, puffs in flight finish.
-    let gone: Vec<(i32, EntityFxKind)> = state
-        .tracked
-        .keys()
-        .filter(|k| !wanted.contains_key(k))
-        .copied()
-        .collect();
-    for key in gone {
+    state.gone.extend(
+        state
+            .tracked
+            .keys()
+            .filter(|k| !state.wanted.contains_key(k))
+            .copied(),
+    );
+    for key in state.gone.drain(..) {
         let Some(t) = state.tracked.remove(&key) else {
             continue;
         };
@@ -574,7 +585,7 @@ pub fn sync_entity_fx_system(
         }
     }
 
-    for (key, d) in wanted {
+    for (key, d) in state.wanted.drain() {
         let (stream_life, hit) = if d.kind == EntityFxKind::FlameStream {
             let (reach, hit) = flame_reach(clip, d.pos, d.dir);
             ((reach / FLAME_SPEED).max(0.12), hit)
@@ -824,12 +835,18 @@ mod tests {
         d.iter().map(|d| d.kind).collect()
     }
 
+    fn desires_for(ent: &InterpolatedEntity, cg_time: i32) -> Vec<FxDesire> {
+        let mut out = Vec::new();
+        entity_fx_desires(ent, cg_time, None, &mut out);
+        out
+    }
+
     #[test]
     fn smoke_bomb_grows_a_tactical_cloud_from_effect1time() {
         let idle = entity(ET_MISSILE, WP_SMOKE_BOMB, |s| s.effect1_time = 0);
-        assert!(entity_fx_desires(&idle, 0, None).is_empty());
+        assert!(desires_for(&idle, 0).is_empty());
         let live = entity(ET_MISSILE, WP_SMOKE_BOMB, |s| s.effect1_time = 400);
-        let d = entity_fx_desires(&live, 0, None);
+        let d = desires_for(&live, 0);
         assert_eq!(kinds(&d), vec![EntityFxKind::CovertSmoke]);
         assert!((d[0].radius - 300.0).abs() < 1e-3);
         assert!(d[0].pos.y > et_pos_to_bevy(live.origin).y + 31.0);
@@ -839,8 +856,8 @@ mod tests {
     fn smoke_marker_is_team_tinted() {
         let axis = entity(ET_MISSILE, WP_SMOKE_MARKER, |s| s.team_num = 1);
         let allies = entity(ET_MISSILE, WP_SMOKE_MARKER, |s| s.team_num = TEAM_ALLIES);
-        let a = entity_fx_desires(&axis, 0, None);
-        let b = entity_fx_desires(&allies, 0, None);
+        let a = desires_for(&axis, 0);
+        let b = desires_for(&allies, 0);
         assert_eq!(kinds(&a), vec![EntityFxKind::MarkerSmoke]);
         let (ra, rb) = (a[0].tint.to_srgba(), b[0].tint.to_srgba());
         assert!(ra.red > ra.blue, "axis marker smoke is red");
@@ -852,16 +869,16 @@ mod tests {
         let flying = entity(ET_MISSILE, WP_PANZERFAUST, |s| {
             s.pos.tr_type = TrajectoryType::Linear;
         });
-        let d = entity_fx_desires(&flying, 0, None);
+        let d = desires_for(&flying, 0);
         assert_eq!(kinds(&d), vec![EntityFxKind::RocketTrail]);
         assert!(matches!(d[0].light, Some((CombatLightKind::Rocket, ..))));
         let resting = entity(ET_MISSILE, WP_PANZERFAUST, |_| {});
-        assert!(entity_fx_desires(&resting, 0, None).is_empty());
+        assert!(desires_for(&resting, 0).is_empty());
         let barrel = entity(ET_FLAMEBARREL, 0, |s| {
             s.pos.tr_type = TrajectoryType::Gravity
         });
         assert_eq!(
-            kinds(&entity_fx_desires(&barrel, 0, None)),
+            kinds(&desires_for(&barrel, 0)),
             vec![EntityFxKind::RocketTrail, EntityFxKind::BarrelFire]
         );
     }
@@ -872,17 +889,17 @@ mod tests {
             s.on_fire_start = 900;
             s.on_fire_end = 2000;
         });
-        assert!(kinds(&entity_fx_desires(&burning, 1000, None)).contains(&EntityFxKind::BodyFire));
-        assert!(!kinds(&entity_fx_desires(&burning, 2500, None)).contains(&EntityFxKind::BodyFire));
+        assert!(kinds(&desires_for(&burning, 1000)).contains(&EntityFxKind::BodyFire));
+        assert!(!kinds(&desires_for(&burning, 2500)).contains(&EntityFxKind::BodyFire));
 
         let firing = entity(ET_PLAYER, WP_FLAMETHROWER, |s| s.e_flags = EF_FIRING);
-        let d = entity_fx_desires(&firing, 0, None);
+        let d = desires_for(&firing, 0);
         assert_eq!(kinds(&d), vec![EntityFxKind::FlameStream]);
         assert!(d[0].dir.length() > 0.9, "jet follows the view direction");
 
         let mut chunk = entity(ET_FLAMETHROWER_CHUNK, 0, |_| {});
         chunk.number = 75;
-        let d = entity_fx_desires(&chunk, 0, None);
+        let d = desires_for(&chunk, 0);
         assert_eq!(kinds(&d), vec![EntityFxKind::FlameChunk]);
         assert!(matches!(
             d[0].light,
@@ -894,14 +911,14 @@ mod tests {
             s.constant_light = 100;
             s.density = 3;
         });
-        let d = entity_fx_desires(&smoker, 0, None);
+        let d = desires_for(&smoker, 0);
         assert_eq!(kinds(&d), vec![EntityFxKind::Smoker]);
         assert!((d[0].rate - 10.0).abs() < 1e-3);
         assert!((d[0].life - 4.0).abs() < 1e-3);
 
         let wreck = entity(0, 0, |s| s.e_flags = EF_SMOKINGBLACK);
         assert_eq!(
-            kinds(&entity_fx_desires(&wreck, 0, None)),
+            kinds(&desires_for(&wreck, 0)),
             vec![EntityFxKind::BurningWreck]
         );
     }

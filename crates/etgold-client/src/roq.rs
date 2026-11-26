@@ -21,7 +21,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use bevy::asset::RenderAssetUsages;
-use bevy::image::ImageSampler;
+use bevy::image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::tasks::futures::check_ready;
@@ -1174,6 +1174,7 @@ impl VideoMapStreams {
             decoder.width() as u32,
             decoder.height() as u32,
             decoder.current_frame_rgba(),
+            true,
         );
         let frame_step = 1.0 / f32::from(decoder.frame_rate().max(1));
         self.streams.insert(
@@ -1237,6 +1238,7 @@ fn create_roq_bevy_image(
     width: u32,
     height: u32,
     rgba: &[u8],
+    repeat: bool,
 ) -> Handle<Image> {
     let w = width.max(1);
     let h = height.max(1);
@@ -1257,7 +1259,13 @@ fn create_roq_bevy_image(
         TextureFormat::Rgba8UnormSrgb,
         RenderAssetUsages::default(),
     );
-    image.sampler = ImageSampler::linear();
+    image.sampler = if repeat {
+        let mut desc = ImageSamplerDescriptor::linear();
+        desc.set_address_mode(ImageAddressMode::Repeat);
+        ImageSampler::Descriptor(desc)
+    } else {
+        ImageSampler::linear()
+    };
     images.add(image)
 }
 
@@ -1392,6 +1400,7 @@ fn begin_cinematic(
         decoder.width() as u32,
         decoder.height() as u32,
         decoder.current_frame_rgba(),
+        false,
     );
     let frame_step = 1.0 / f32::from(decoder.frame_rate().max(1));
 
@@ -2254,5 +2263,33 @@ mod tests {
             resolve_roq_candidates("video/etintro.roq"),
             vec!["video/etintro.roq"]
         );
+    }
+
+    #[test]
+    fn roq_bevy_image_sampler_repeats_only_for_world_videomaps() {
+        use bevy::image::ImageFilterMode;
+
+        let mut images = Assets::<Image>::default();
+        let rgba = [0u8; 2 * 2 * 4];
+
+        let world_handle = create_roq_bevy_image(&mut images, 2, 2, &rgba, true);
+        let world_img = images.get(&world_handle).expect("world videoMap image");
+        let ImageSampler::Descriptor(world_desc) = &world_img.sampler else {
+            panic!("expected explicit sampler descriptor for world videoMap");
+        };
+        assert_eq!(world_desc.address_mode_u, ImageAddressMode::Repeat);
+        assert_eq!(world_desc.address_mode_v, ImageAddressMode::Repeat);
+        assert_eq!(world_desc.mag_filter, ImageFilterMode::Linear);
+        assert_eq!(world_desc.min_filter, ImageFilterMode::Linear);
+
+        let cine_handle = create_roq_bevy_image(&mut images, 2, 2, &rgba, false);
+        let cine_img = images.get(&cine_handle).expect("cinematic image");
+        let ImageSampler::Descriptor(cine_desc) = &cine_img.sampler else {
+            panic!("expected explicit sampler descriptor for cinematic");
+        };
+        assert_eq!(cine_desc.address_mode_u, ImageAddressMode::ClampToEdge);
+        assert_eq!(cine_desc.address_mode_v, ImageAddressMode::ClampToEdge);
+        assert_eq!(cine_desc.mag_filter, ImageFilterMode::Linear);
+        assert_eq!(cine_desc.min_filter, ImageFilterMode::Linear);
     }
 }

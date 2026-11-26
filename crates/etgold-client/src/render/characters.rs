@@ -498,13 +498,13 @@ fn quantize_angle(deg: f32) -> i16 {
         .clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16
 }
 
-/// `backlerp` buckets per animation frame for characters drawn at full rate (8 sub-frame steps
-/// at 20 fps animations = 160 Hz pose cadence, cutting redundant CPU skinning + GPU mesh uploads).
-const FULL_RATE_BACKLERP_STEPS: u16 = 8;
-/// `backlerp` buckets per animation frame for mid-distance characters.
-const MID_RATE_BACKLERP_STEPS: u16 = 4;
+/// `backlerp` buckets per animation frame for characters drawn at full rate (4 sub-frame steps
+/// at 20 fps animations = 80 Hz pose cadence, avoiding per-frame 144 Hz GPU mesh re-uploads, #355).
+const FULL_RATE_BACKLERP_STEPS: u16 = 4;
+/// `backlerp` buckets per animation frame for mid-distance characters (60 Hz pose cadence).
+const MID_RATE_BACKLERP_STEPS: u16 = 3;
 /// `backlerp` buckets per animation frame for distant characters and for characters only seen
-/// by shadow cascades (outside the main camera frustum).
+/// by shadow cascades (outside the main camera frustum; 40 Hz pose cadence).
 const LOW_RATE_BACKLERP_STEPS: u16 = 2;
 /// Projected bounding radius (fraction of the half view height) at or above which a character
 /// animates at full rate (~360 Quake units at 90° FOV).
@@ -1424,11 +1424,25 @@ pub fn animate_characters_system(
                 let Some(surface) = body_mesh.surfaces.get(rig_surface.index) else {
                     continue;
                 };
+                // `R_MDM` collapse pass: compute target vertex budget and skin into scratch
+                // BEFORE `meshes.get_mut` so a failed skin pass never marks the GPU mesh dirty
+                // and triggers a needless vertex/index buffer re-upload (#355).
+                let lod_verts = surface.lod_vertex_count(lod_fraction);
+                if skin_surface_into(
+                    surface,
+                    &scratch.pose,
+                    Some(lod_verts),
+                    &mut scratch.positions,
+                    &mut scratch.normals,
+                )
+                .is_err()
+                {
+                    continue;
+                }
                 let Some(mut mesh) = meshes.get_mut(&rig_surface.mesh) else {
                     continue;
                 };
-                // `R_MDM` collapse pass: rebuild the index buffer only when the budget moves.
-                let lod_verts = surface.lod_vertex_count(lod_fraction);
+                // Rebuild the index buffer only when the continuous-LOD vertex budget moves.
                 if lod_verts != rig_surface.lod_verts
                     && let Some(Indices::U32(indices)) = mesh.indices_mut()
                 {
@@ -1436,21 +1450,11 @@ pub fn animate_characters_system(
                     flip_q3_triangle_winding(indices);
                     rig_surface.lod_verts = lod_verts;
                 }
-                if skin_surface_into(
-                    surface,
-                    &scratch.pose,
-                    Some(rig_surface.lod_verts),
-                    &mut scratch.positions,
-                    &mut scratch.normals,
-                )
-                .is_ok()
-                {
-                    update_bevy_mesh_skinned_prefix_in_place(
-                        &mut mesh,
-                        &scratch.positions,
-                        &scratch.normals,
-                    );
-                }
+                update_bevy_mesh_skinned_prefix_in_place(
+                    &mut mesh,
+                    &scratch.positions,
+                    &scratch.normals,
+                );
             }
             rig.last_head_tag_base = rig
                 .head_tag_idx
@@ -1601,6 +1605,7 @@ mod tests {
                 triangles: Vec::new(),
                 collapse_map: Vec::new(),
                 bone_references: Vec::new(),
+                max_bone_index: None,
             }],
             tags: Vec::new(),
         }
@@ -1627,7 +1632,7 @@ mod tests {
         let views: Vec<RigView> = (0..CHARACTERS)
             .map(|i| match i / 8 {
                 0 => RigView::from_projection(true, 0.2, &mesh, &lod),
-                1 => RigView::from_projection(true, 0.03, &mesh, &lod),
+                1 => RigView::from_projection(true, 0.06, &mesh, &lod),
                 2 => RigView::from_projection(true, 0.01, &mesh, &lod),
                 _ => RigView::from_projection(false, 0.2, &mesh, &lod),
             })
@@ -1655,20 +1660,21 @@ mod tests {
         }
         // An unquantized `backlerp` key re-skins and re-uploads every character every frame.
         assert!(exact_reskins >= 31 * FRAMES, "{exact_reskins}");
-        // Close-up characters still animate every rendered frame...
+        // Close-up characters animate at ~80 Hz (4 substeps x 20 fps = ~160 updates in 288 frames),
+        // skipping redundant per-frame 144 Hz GPU uploads (#355)...
         for &n in &reskins[..8] {
-            assert!(n >= FRAMES * 9 / 10, "near: {n}");
+            assert!((FRAMES / 2..=FRAMES * 2 / 3).contains(&n), "near: {n}");
         }
-        // ...mid-distance ones at ~80 Hz, distant and shadow-only ones at ~40 Hz (20 fps anim).
+        // ...mid-distance ones at ~60 Hz, distant and shadow-only ones at ~40 Hz (20 fps anim).
         for &n in &reskins[8..16] {
-            assert!(n <= FRAMES * 2 / 3, "mid: {n}");
+            assert!(n <= FRAMES / 2, "mid: {n}");
         }
         for &n in &reskins[16..] {
             assert!(n <= FRAMES / 3, "far / shadow-only: {n}");
         }
         let total: u32 = reskins.iter().sum();
         assert!(
-            total <= 20 * FRAMES,
+            total <= 15 * FRAMES,
             "{total} mesh updates in {FRAMES} frames"
         );
     }
@@ -1724,12 +1730,18 @@ mod tests {
         let far = RigView::from_projection(true, 0.01, &mesh, &lod);
         let zero = glam::Vec3::ZERO;
         let a = lerp_at(1010);
-        let b = lerp_at(1011);
+        let sub = lerp_at(1011);
+        let b = lerp_at(1015);
         // Paused / unchanged inputs never re-skin.
         let first = character_pose_key(&a, &a, zero, near);
         let again = character_pose_key(&a, &a, zero, near);
         assert_eq!(first, again);
-        // 1 ms of animation progress re-skins a close-up rig but not a distant one.
+        // 1 ms sub-step stays inside the 80 Hz full-rate bucket; crossing the 12.5 ms bucket
+        // boundary re-skins a close-up rig but not a distant one.
+        assert_eq!(
+            character_pose_key(&a, &a, zero, near),
+            character_pose_key(&sub, &sub, zero, near)
+        );
         assert_ne!(
             character_pose_key(&a, &a, zero, near),
             character_pose_key(&b, &b, zero, near)

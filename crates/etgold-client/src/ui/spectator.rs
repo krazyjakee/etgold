@@ -447,7 +447,11 @@ fn render_spectator_hud_system(
             Without<MultiviewCamera>,
         ),
     >,
+    mut cached_keys: Local<Option<(u64, SpectatorKeys)>>,
 ) {
+    if binds.is_changed() {
+        *cached_keys = None;
+    }
     if !frame.active
         || screen
             .as_deref()
@@ -476,8 +480,14 @@ fn render_spectator_hud_system(
         return;
     };
     let show_help = cvars.0.get_i32("cg_specHelp").unwrap_or(1) > 0 && !hud_state.help_hidden;
-    let keys = SpectatorKeys::from_binds(&binds);
-    let text = spectator_hud_text(&view, &keys, show_help);
+    let keys_gen = binds.generation();
+    if cached_keys.as_ref().is_none_or(|(g, _)| *g != keys_gen) {
+        *cached_keys = Some((keys_gen, SpectatorKeys::from_binds(&binds)));
+    }
+    let Some((_, keys)) = cached_keys.as_ref() else {
+        return;
+    };
+    let text = spectator_hud_text(&view, keys, show_help);
     let screen_rect = ctx.content_rect();
     let hud_scale = hud
         .as_deref()

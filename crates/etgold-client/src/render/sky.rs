@@ -1111,6 +1111,18 @@ pub fn ensure_camera_sky_layers_system(
     }
 }
 
+fn portal_distance_fog(fog: SkyPortalFog) -> DistanceFog {
+    DistanceFog {
+        color: Color::srgb(fog.color.x, fog.color.y, fog.color.z),
+        directional_light_color: Color::NONE,
+        directional_light_exponent: 8.0,
+        falloff: FogFalloff::Linear {
+            start: fog.near,
+            end: fog.far,
+        },
+    }
+}
+
 /// Spawns / updates / despawns the sky-portal camera and its HDR render target.
 ///
 /// `PostUpdate`, after every camera writer and before transform propagation (#214): reads the
@@ -1191,21 +1203,12 @@ pub fn update_sky_portal_camera_system(
             commands.entity(entity).despawn();
         }
     }
-    let Some(target) = state.portal_target.clone() else {
+    if state.portal_target.is_none() {
         return;
-    };
+    }
 
     let transform = Transform::from_translation(et_to_bevy_pos(portal.origin))
         .with_rotation(main_transform.rotation);
-    let fog = portal.fog.map(|fog| DistanceFog {
-        color: Color::srgb(fog.color.x, fog.color.y, fog.color.z),
-        directional_light_color: Color::NONE,
-        directional_light_exponent: 8.0,
-        falloff: FogFalloff::Linear {
-            start: fog.near,
-            end: fog.far,
-        },
-    });
 
     let occluded = occlusion.as_deref().is_some_and(|o| o.is_occluded());
     let wanted_active = !state.sky_pvs_culled && !occluded;
@@ -1219,23 +1222,38 @@ pub fn update_sky_portal_camera_system(
             *cam_tf = transform;
         }
         // Follow the main view's FOV / clip planes; the aspect ratio is the portal target's own
-        // (Bevy derives it from the scaled target).
-        let mut wanted = main_projection.clone();
-        if let (Projection::Perspective(w), Projection::Perspective(current)) =
-            (&mut wanted, &*projection)
-        {
-            w.aspect_ratio = current.aspect_ratio;
-        }
-        if !projections_equal(&projection, &wanted) {
-            *projection = wanted;
+        // (Bevy derives it from the scaled target). Compare fields directly without cloning
+        // `main_projection` in steady state.
+        if let Projection::Perspective(main) = main_projection {
+            let needs_update = match &*projection {
+                Projection::Perspective(current) => Some(
+                    current.fov != main.fov
+                        || current.near != main.near
+                        || current.far != main.far,
+                ),
+                _ => None,
+            };
+            match needs_update {
+                Some(false) => {}
+                Some(true) => {
+                    if let Projection::Perspective(cur_mut) = &mut *projection {
+                        cur_mut.fov = main.fov;
+                        cur_mut.near = main.near;
+                        cur_mut.far = main.far;
+                    }
+                }
+                None => *projection = main_projection.clone(),
+            }
+        } else if !projections_equal(&projection, main_projection) {
+            *projection = main_projection.clone();
         }
         // Keep the portal's own fog (`FOG_PORTALVIEW`), re-applying it after the map fog sync
         // (which targets every camera) changed.
         let map_fog_changed = map_fog.as_ref().is_some_and(|f| f.is_changed());
         if state.portal_fog_applied != Some(portal.fog) || map_fog_changed {
-            match &fog {
+            match portal.fog {
                 Some(f) => {
-                    commands.entity(entity).insert(f.clone());
+                    commands.entity(entity).insert(portal_distance_fog(f));
                 }
                 None => {
                     commands.entity(entity).remove::<DistanceFog>();
@@ -1246,6 +1264,9 @@ pub fn update_sky_portal_camera_system(
         return;
     }
 
+    let Some(target) = state.portal_target.clone() else {
+        return;
+    };
     let mut ec = commands.spawn((
         Name::new("SkyPortalCamera"),
         SkyPortalCamera,
@@ -1271,8 +1292,8 @@ pub fn update_sky_portal_camera_system(
     if hdr {
         ec.insert(Hdr);
     }
-    if let Some(fog) = fog {
-        ec.insert(fog);
+    if let Some(f) = portal.fog {
+        ec.insert(portal_distance_fog(f));
     }
     state.portal_fog_applied = Some(portal.fog);
     state.portal_camera = Some(ec.id());
@@ -1291,6 +1312,7 @@ pub fn update_sky_system(
     cvars: Res<RenderCvarState>,
     state: Res<SkyRenderState>,
     visual_lab: Option<Res<super::visual_lab::VisualLabConfig>>,
+    cached_vl: Option<Res<super::visual_lab::CachedEffectiveVisualLab>>,
     vl_runtime: Option<Res<super::visual_lab::VisualLabRuntimeAssets>>,
     settings: Option<Res<super::presets::RenderSettings>>,
     loaded_map: Option<Res<LoadedMapAssets>>,
@@ -1320,16 +1342,21 @@ pub fn update_sky_system(
     let portal_pos = portal_cameras.iter().next().map(|t| t.translation);
     let portal_active = state.portal_camera.is_some() && state.portal_target.is_some();
 
-    let preset = settings
-        .as_deref()
-        .map_or(super::presets::VisualPreset::Enhanced, |s| s.preset);
     let sdr_grading = settings
         .as_deref()
         .is_some_and(super::presets::RenderSettings::sdr_shader_grading);
-    let map_name = loaded_map.as_deref().and_then(|m| m.map_name.as_deref());
-    let eff = visual_lab
-        .as_deref()
-        .map_or_else(Default::default, |cfg| cfg.effective(preset, map_name));
+    let eff = cached_vl.as_deref().map_or_else(
+        || {
+            let preset = settings
+                .as_deref()
+                .map_or(super::presets::VisualPreset::Enhanced, |s| s.preset);
+            let map_name = loaded_map.as_deref().and_then(|m| m.map_name.as_deref());
+            visual_lab
+                .as_deref()
+                .map_or_else(Default::default, |cfg| cfg.effective(preset, map_name))
+        },
+        |c| c.0,
+    );
     let sky_atmo_on = eff.sky_atmosphere;
     let mood = eff.mood_preset;
     let mood_on = mood != super::visual_lab::VisualLabMoodPreset::Map;

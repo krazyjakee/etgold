@@ -811,6 +811,7 @@ fn mdx_bone_rotation_matches_row_major_r_calc_bone_and_primary_normal() {
         triangles: Vec::new(),
         collapse_map: vec![0],
         bone_references: vec![0, 1],
+        max_bone_index: Some(1),
     };
     let skinned = skin_surface(&surface, &pose0).expect("multi-weight skin");
     let expected_pos = pose0.bone_matrices[0].transform_point3(Vec3::new(1.0, 0.0, 0.0)) * 0.6

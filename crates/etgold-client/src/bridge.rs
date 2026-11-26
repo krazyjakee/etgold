@@ -622,12 +622,18 @@ fn sync_limbo_server_game_system(
     session: Res<ClientGameSession>,
     cvars: Res<CvarStore>,
     mut limbo: ResMut<LimboViewModel>,
-    mut initialized: Local<bool>,
+    mut last_key: Local<Option<(Option<i32>, u64)>>,
 ) {
-    if *initialized && !session.is_changed() && !cvars.is_changed() {
+    let server_id = session
+        .net
+        .as_ref()
+        .filter(|n| n.gamestate().is_some())
+        .map(NetClient::server_id);
+    let key = (server_id, cvars.0.generation());
+    if *last_key == Some(key) {
         return;
     }
-    *initialized = true;
+    *last_key = Some(key);
     let game = server_game(&session, Some(&cvars.0));
     if limbo.server_game != game {
         limbo.set_server_game(game);

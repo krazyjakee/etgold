@@ -4,22 +4,27 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use bevy::camera::visibility::RenderLayers;
 use bevy::prelude::*;
 use etgold_bsp::{BspEntity, BspMap};
 use etgold_models::lod::DEFAULT_LOD_SCALE;
 use etgold_models::{Md3LodSet, angles_to_axis, compute_lod_at_depth};
 use tracing::debug;
 
-use super::bsp_loader::{LoadedMapAssets, MapVfsResource, PvsCluster, TextureCache};
+use super::bsp_loader::{
+    LoadedMapAssets, MapVfsResource, PvsCluster, TextureCache, all_scene_layers,
+};
 use super::coords::et_to_bevy_pos;
 use super::image_quality::RenderCvarState;
-use super::lighting::{LightgridLit, LightgridTemplate, MapEntity, lightgrid_et_tint};
+use super::lighting::{
+    LightgridLit, LightgridTemplate, MapEntity, sample_lightgrid_et_combined,
+};
 use super::material::{
     LightgridVariantKey, ModelMaterialCache, Q3EnhancedMaterial, Q3MaterialAnimations,
 };
 use super::models::{
     ModelMaterial, Q3ModelAssetCtx, et_axis_to_bevy_rotation, et_scale_to_bevy, md3_parts_q3,
-    missing_model_placeholder,
+    missing_model_placeholder, tag_model_deform_entity,
 };
 use super::presets::RenderSettings;
 use super::sky::SkyPortalCamera;
@@ -312,6 +317,11 @@ fn spawn_md3_lod_model_inner(
                         false,
                         None,
                     );
+                    // Explicit initial layer keeps `tag_secondary_view_layers_system` from
+                    // bypassing per-view PVS culling; `sync_pvs_hierarchy_layers_system` updates
+                    // this in place from the root's PVS layers (#357).
+                    commands.entity(child).insert(RenderLayers::layer(0));
+                    tag_model_deform_entity(commands, child, mesh, ctx.material_animations);
                     if receives_lg {
                         any_lit = true;
                         commands
@@ -329,7 +339,7 @@ fn spawn_md3_lod_model_inner(
                 };
                 commands.entity(root).insert(lit);
             }
-            if has_multiple_lods {
+            if levels.len() >= 2 {
                 commands.entity(root).insert(ModelLods {
                     levels,
                     radius: set.radius(0, scale),
@@ -343,6 +353,7 @@ fn spawn_md3_lod_model_inner(
                 Mesh3d(mesh),
                 MeshMaterial3d(material),
                 Transform::IDENTITY,
+                RenderLayers::layer(0),
                 ChildOf(root),
             ));
         }
@@ -413,15 +424,12 @@ pub fn spawn_misc_gamemodels_system(
     let use_directional = !bsp.light_grid.is_empty();
     for spawn in &spawns {
         let transform = et_model_transform(spawn.origin, spawn.angles, spawn.scale);
-        let tint = lightgrid_et_tint(bsp, spawn.origin);
+        let (tint, dir_sample) = sample_lightgrid_et_combined(bsp, spawn.origin);
         let quantized = super::lighting::quantize_lightgrid_color(tint);
         let flat_key = LightgridVariantKey::Flat(quantized);
-        let q3_key = use_directional
-            .then(|| super::lighting::sample_lightgrid_directional_et(bsp, spawn.origin))
-            .flatten()
-            .map_or(flat_key, |(amb, dir_col, dir_bevy)| {
-                LightgridVariantKey::directional(amb, dir_col, dir_bevy)
-            });
+        let q3_key = dir_sample.map_or(flat_key, |(amb, dir_col, dir_bevy)| {
+            LightgridVariantKey::directional(amb, dir_col, dir_bevy)
+        });
         let root = spawn_md3_lod_model_inner(
             &mut commands,
             &mut ctx,
@@ -439,6 +447,7 @@ pub fn spawn_misc_gamemodels_system(
         commands.entity(root).insert((
             MapEntity,
             PvsCluster::single(cluster),
+            all_scene_layers(),
             MiscGameModel {
                 model: spawn.model.clone(),
             },
@@ -452,7 +461,8 @@ pub fn spawn_misc_gamemodels_system(
 /// `PostUpdate`, after transform propagation and before visibility propagation (#214): uses
 /// this frame's camera pose. Models hidden last frame (PVS-culled or under a hidden parent) are
 /// skipped; models entirely behind the camera take their coarsest LOD
-/// ([`compute_lod_at_depth`], #213).
+/// ([`compute_lod_at_depth`], #213). Skips the scan entirely when the camera pose, projection,
+/// LOD settings, and spawned [`ModelLods`] set are unchanged.
 #[allow(clippy::type_complexity)]
 pub fn update_model_lods_system(
     settings: Res<ModelLodSettings>,
@@ -464,13 +474,17 @@ pub fn update_model_lods_system(
             Without<crate::render::multiview::MultiviewCamera>,
         ),
     >,
-    mut models: Query<(
-        Entity,
-        &GlobalTransform,
-        &mut ModelLods,
-        Option<&InheritedVisibility>,
+    mut model_sets: ParamSet<(
+        Query<(
+            Entity,
+            &GlobalTransform,
+            &mut ModelLods,
+            Option<&InheritedVisibility>,
+        )>,
+        Query<(), Added<ModelLods>>,
     )>,
     mut visibility: Query<&mut Visibility>,
+    mut last_pose: Local<Option<(Vec3, Vec3, f32)>>,
 ) {
     let Some((cam, projection)) = cameras.iter().next() else {
         return;
@@ -481,7 +495,18 @@ pub fn update_model_lods_system(
     };
     let cam_pos = cam.translation();
     let forward = *cam.forward();
-    for (entity, transform, mut lods, inherited) in &mut models {
+    let any_added = !model_sets.p1().is_empty();
+    if let Some((prev_pos, prev_fwd, prev_proj_y)) = *last_pose
+        && !settings.is_changed()
+        && !any_added
+        && (cam_pos - prev_pos).length_squared() < 1e-6
+        && (forward - prev_fwd).length_squared() < 1e-8
+        && (proj_y - prev_proj_y).abs() < 1e-5
+    {
+        return;
+    }
+    *last_pose = Some((cam_pos, forward, proj_y));
+    for (entity, transform, mut lods, inherited) in &mut model_sets.p0() {
         if lods.levels.len() < 2 {
             continue;
         }

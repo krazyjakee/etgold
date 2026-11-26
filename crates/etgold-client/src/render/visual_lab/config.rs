@@ -8,7 +8,8 @@ use bevy::prelude::*;
 use etgold_cvar::{CvarFlags, CvarRegistry};
 
 use super::{PBR_SIDECAR_SUBDIR, VisualLabRuntimeAssets};
-use crate::render::presets::VisualPreset;
+use crate::render::bsp_loader::LoadedMapAssets;
+use crate::render::presets::{RenderSettings, VisualPreset};
 use crate::ui::CvarStore;
 
 /// All Visual Lab experimental cvars and their safe off-by-default values (`#187`–`#202`).
@@ -378,6 +379,20 @@ pub fn canonical_map_stem(map_name: &str) -> String {
     no_ext.to_ascii_lowercase()
 }
 
+/// Normalizes a comma/semicolon/whitespace-separated `r_expDisabledMaps` list into a sorted,
+/// deduplicated, comma-joined list of canonical map stems (`#337`).
+fn normalize_disabled_maps(raw: &str) -> String {
+    let mut entries: Vec<String> = raw
+        .split(|c: char| c == ',' || c == ';' || c.is_ascii_whitespace())
+        .filter(|s| !s.is_empty())
+        .map(canonical_map_stem)
+        .filter(|s| !s.is_empty())
+        .collect();
+    entries.sort();
+    entries.dedup();
+    entries.join(",")
+}
+
 impl VisualLabConfig {
     /// Reads all `r_exp*` cvars from `reg`.
     #[must_use]
@@ -387,7 +402,7 @@ impl VisualLabConfig {
             cfg.enabled = v;
         }
         if let Some(v) = reg.get_str("r_expDisabledMaps") {
-            cfg.disabled_maps = v.trim().to_owned();
+            cfg.disabled_maps = normalize_disabled_maps(v);
         }
         if let Some(v) = reg.get_bool("r_expIbl") {
             cfg.ibl = v;
@@ -506,6 +521,9 @@ impl VisualLabConfig {
     /// Returns `true` when `map_name` is explicitly listed in [`Self::disabled_maps`].
     #[must_use]
     pub fn is_map_disabled(&self, map_name: Option<&str>) -> bool {
+        if self.disabled_maps.is_empty() {
+            return false;
+        }
         let Some(name) = map_name else {
             return false;
         };
@@ -516,7 +534,19 @@ impl VisualLabConfig {
         self.disabled_maps
             .split(|c: char| c == ',' || c == ';' || c.is_ascii_whitespace())
             .filter(|s| !s.is_empty())
-            .any(|entry| canonical_map_stem(entry) == stem)
+            .any(|entry| {
+                // Entries read via `from_registry` are already canonical stems; avoid allocating
+                // a fresh normalized String per entry on every match (#337).
+                let is_canonical = !entry
+                    .bytes()
+                    .any(|b| b.is_ascii_uppercase() || b == b'/' || b == b'\\')
+                    && !entry.ends_with(".bsp");
+                if is_canonical {
+                    entry == stem
+                } else {
+                    canonical_map_stem(entry) == stem
+                }
+            })
     }
 
     /// Computes the active [`EffectiveVisualLab`] state, automatically gating everything off
@@ -645,6 +675,50 @@ pub struct EffectiveVisualLab {
     pub tinted_glass_shadows: bool,
     pub mood_preset: VisualLabMoodPreset,
     pub ray_tracing: bool,
+}
+
+/// Cached per-frame resolved [`EffectiveVisualLab`] resource (`#337`), refreshed only when
+/// [`VisualLabConfig`], [`RenderSettings`], or [`LoadedMapAssets`] changes so consumer systems
+/// avoid recomputing `config.effective(...)` and normalizing map names every frame.
+#[derive(Resource, Debug, Clone, Copy, Default, PartialEq)]
+pub struct CachedEffectiveVisualLab(pub EffectiveVisualLab);
+
+impl CachedEffectiveVisualLab {
+    /// Returns the cached [`EffectiveVisualLab`] when present, falling back to on-the-fly
+    /// evaluation in minimal unit-test apps that do not register
+    /// [`refresh_effective_visual_lab_system`].
+    #[inline]
+    #[must_use]
+    pub fn resolve(
+        cached: Option<&Self>,
+        config: &VisualLabConfig,
+        settings: &RenderSettings,
+        loaded_map: &LoadedMapAssets,
+    ) -> EffectiveVisualLab {
+        cached.map_or_else(
+            || config.effective(settings.preset, loaded_map.map_name.as_deref()),
+            |c| c.0,
+        )
+    }
+}
+
+/// Recomputes [`CachedEffectiveVisualLab`] only when [`VisualLabConfig`], [`RenderSettings`],
+/// or [`LoadedMapAssets`] changes (`#337`).
+pub fn refresh_effective_visual_lab_system(
+    config: Res<VisualLabConfig>,
+    settings: Res<RenderSettings>,
+    loaded_map: Res<LoadedMapAssets>,
+    mut cached: ResMut<CachedEffectiveVisualLab>,
+    mut initialized: Local<bool>,
+) {
+    if *initialized && !config.is_changed() && !settings.is_changed() && !loaded_map.is_changed() {
+        return;
+    }
+    *initialized = true;
+    let next = config.effective(settings.preset, loaded_map.map_name.as_deref());
+    if cached.0 != next {
+        cached.0 = next;
+    }
 }
 
 /// Resets every `r_exp*` cvar to its safe off-by-default value (`#187`).

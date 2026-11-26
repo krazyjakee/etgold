@@ -669,6 +669,11 @@ impl KeyBindTable {
         self.binds.is_empty()
     }
 
+    /// Iterates over all active bindings in arbitrary order without allocating.
+    pub fn iter(&self) -> impl Iterator<Item = (InputKey, &str)> {
+        self.binds.iter().map(|(&k, v)| (k, v.as_str()))
+    }
+
     /// Returns all bindings sorted deterministically by canonical Quake key name.
     #[must_use]
     pub fn sorted_entries(&self) -> Vec<(InputKey, &str)> {
@@ -682,18 +687,23 @@ impl KeyBindTable {
     /// keyboard/mouse bindings over gamepad bindings when both exist.
     #[must_use]
     pub fn key_for_command(&self, command: &str) -> Option<InputKey> {
-        let mut fallback = None;
-        for (key, cmd) in self.sorted_entries() {
-            if cmd.eq_ignore_ascii_case(command) {
-                if !matches!(key, InputKey::Pad(_)) {
-                    return Some(key);
-                }
-                if fallback.is_none() {
-                    fallback = Some(key);
-                }
+        let mut best_kb: Option<(InputKey, &'static str)> = None;
+        let mut best_pad: Option<(InputKey, &'static str)> = None;
+        for (&key, cmd) in &self.binds {
+            if !cmd.eq_ignore_ascii_case(command) {
+                continue;
+            }
+            let name = key.to_quake_name();
+            let slot = if matches!(key, InputKey::Pad(_)) {
+                &mut best_pad
+            } else {
+                &mut best_kb
+            };
+            if slot.is_none_or(|(_, best_name)| name < best_name) {
+                *slot = Some((key, name));
             }
         }
-        fallback
+        best_kb.or(best_pad).map(|(k, _)| k)
     }
 
     /// Serializes all bindings as standard `bind <KEY> "<command>"` `.cfg` lines that execute

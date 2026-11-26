@@ -33,7 +33,7 @@ pub use etgold_net::pacing::{
 };
 use etgold_net::{
     AddressFamily, ClientEvent, ConnectionState, NetClient, NetClientConfig, OobPacket,
-    SNAPFLAG_NOT_ACTIVE, ServerTarget, create_new_usercmd, send_packet_if_ready,
+    SNAPFLAG_NOT_ACTIVE, ServerTarget, create_new_usercmds_with_interval, send_packet_if_ready,
     userinfo_from_cvars,
 };
 use etgold_physics::ClipMap;
@@ -148,6 +148,16 @@ impl ClientEngineApi for CvarEngine<'_> {
         self.cvars.get(name).map(|c| c.value().to_owned())
     }
 
+    fn get_cvar_cow(&self, name: &str) -> Option<std::borrow::Cow<'_, str>> {
+        self.cvars
+            .get_str(name)
+            .map(std::borrow::Cow::Borrowed)
+    }
+
+    fn cvar_generation(&self) -> Option<u64> {
+        Some(self.cvars.generation())
+    }
+
     fn set_cvar(&mut self, _name: &str, _value: &str) {}
 
     fn get_configstring(&self, _index: u16) -> Option<&str> {
@@ -159,6 +169,10 @@ impl ClientEngineApi for CvarEngine<'_> {
     }
 
     fn send_client_command(&mut self, _command: &str) {}
+
+    fn wants_submit_output(&self) -> bool {
+        false
+    }
 
     fn submit_output(&mut self, _output: CGameOutput) {}
 }
@@ -411,6 +425,9 @@ pub fn net_receive_system(
     mut decal_pool: Option<ResMut<crate::vfx::DecalPool>>,
     ticks: SystemChangeTick,
 ) {
+    if session.net.is_none() && session.link.drop_reason.is_none() {
+        return;
+    }
     let now_secs = time.elapsed_secs_f64();
     let session = &mut *session;
     let mut dropped = session.link.drop_reason.take();
@@ -713,7 +730,6 @@ pub fn finish_loading_system(
     map_collision: Option<Res<MapCollision>>,
     mut session: ResMut<ClientGameSession>,
 ) {
-    let session = &mut *session;
     let LinkPhase::Loading { map } = &session.link.phase else {
         return;
     };
@@ -723,6 +739,13 @@ pub fn finish_loading_system(
     if !loaded_map_is_current(&loaded, map, session.link.map_requested_tick) {
         return;
     }
+    if session.net.is_none() {
+        return;
+    }
+    let session = &mut *session;
+    let LinkPhase::Loading { map } = &session.link.phase else {
+        return;
+    };
     let Some(net) = session.net.as_mut() else {
         return;
     };
@@ -792,14 +815,24 @@ pub fn net_frame_system(
     mut cbuf: MessageWriter<ConsoleCommandEvent>,
     mut frame: ResMut<LiveFrame>,
     hud: Res<HudViewModel>,
-    mut last_cvar_gen: Local<Option<u64>>,
 ) {
-    frame.active = false;
-    frame.interrupted = false;
-    frame.output.clear();
+    if frame.active || frame.interrupted || !frame.output.is_empty() {
+        frame.active = false;
+        frame.interrupted = false;
+        frame.output.clear();
+    }
     // `cl.cgameSensitivity` only applies while the cgame runs.
     if input.cgame_sensitivity != 1.0 {
         input.cgame_sensitivity = 1.0;
+    }
+
+    if session.link.pending_password.is_none()
+        && session
+            .net
+            .as_ref()
+            .is_none_or(|net| net.state() < ConnectionState::Connected)
+    {
+        return;
     }
 
     let session = &mut *session;
@@ -810,27 +843,27 @@ pub fn net_frame_system(
         warn!(%err, "failed to store the et:// password in the password cvar");
     }
     let Some(net) = session.net.as_mut() else {
-        *last_cvar_gen = None;
         return;
     };
     let state = net.state();
     if state < ConnectionState::Connected {
-        *last_cvar_gen = None;
         return;
     }
     let cgame_running = session.link.phase == LinkPhase::Active;
-    if !cgame_running {
-        *last_cvar_gen = None;
-    }
     // `CL_ReadyToSendPacket` skips the one-packet-a-second limit while downloading.
     let downloading = session.download.is_active();
 
-    // CL_SetCGameTime.
-    let realtime_ms = time.elapsed().as_millis() as i32;
-    let frame_msec = ((time.delta_secs() * 1000.0).round() as i32).max(1);
+    // CL_SetCGameTime (decoupled from render FPS: `com_maxfps` sets the fixed usercmd/tick cadence
+    // while `elapsed_ms_f64` supplies sub-millisecond interpolation precision for high-FPS renders).
+    let tick_msec =
+        crate::input::pacing::tick_interval_msec(cvars.0.get_i32("com_maxfps").unwrap_or(125))
+            as i32;
+    let elapsed_ms_f64 = time.elapsed_secs_f64() * 1000.0;
+    let realtime_ms = elapsed_ms_f64.floor() as i32;
+    let sub_ms = (elapsed_ms_f64 - elapsed_ms_f64.floor()).clamp(0.0, 0.9999) as f32;
     // `com_timescale` (`CVAR_CHEAT`: forced back to 1 unless the server allows cheats, #252).
     let timescale = cvars.0.get_f32("timescale").unwrap_or(1.0);
-    let clock = match net.set_cgame_time(realtime_ms, frame_msec, timescale) {
+    let clock = match net.set_cgame_time(realtime_ms, tick_msec, timescale) {
         Ok(clock) => clock,
         Err(err) => {
             let _ = net.disconnect();
@@ -843,43 +876,52 @@ pub fn net_frame_system(
     }
     let cg_time = clock.as_ref().map(|c| c.server_time);
 
-    // CL_CreateNewCommands (`etgold_net::create_new_usercmd`): one usercmd per frame once
-    // `cp` is queued, never two for the same `server_time` millisecond, and usercmds keep
-    // flowing while primed with the clock stopped (#225).
-    let new_cmd = create_new_usercmd(
+    // CL_CreateNewCommands (decoupled fixed-interval pacing): emit exact `tick_msec` usercmd steps
+    // (e.g. 8 ms at `com_maxfps 125`) regardless of render FPS, latching taps across intermediate
+    // render frames and catching up cleanly on slow render frames.
+    let cgame = &mut session.cgame;
+    if cgame_running && let Some(target) = &hud.feedback.crosshair_target {
+        cgame.set_identify_client_request(target.client_num);
+    }
+    // `trap_SetUserCmdValue`: the cgame owns `usercmd_t.weapon` (`cg.weaponSelect`) and
+    // `identClient` (`cg.identifyClientRequest`).
+    let cmd_value = cgame.user_cmd_value();
+    let emitted_cmds = create_new_usercmds_with_interval(
         net,
         &mut session.link.cmd_pacing,
         cgame_running,
         cg_time,
+        tick_msec,
         |server_time| {
             let mut cmd = input.last_user_cmd;
             cmd.server_time = server_time;
-            // `CG_ScanForCrosshairEntity` -> `cg.identifyClientRequest` (previous frame's scan).
-            if let Some(target) = &hud.feedback.crosshair_target {
-                session.cgame.set_identify_client_request(target.client_num);
-            }
-            // `trap_SetUserCmdValue`: the cgame owns `usercmd_t.weapon` (`cg.weaponSelect`) and
-            // `identClient` (`cg.identifyClientRequest`).
-            let value = session.cgame.user_cmd_value();
-            cmd.weapon = value.weapon;
-            cmd.ident_client = value.ident_client;
+            cmd.weapon = cmd_value.weapon;
+            cmd.ident_client = cmd_value.ident_client;
             cmd
         },
+        |cmd| {
+            cgame.push_usercmd(cmd);
+        },
     );
-    if let Some(cmd) = new_cmd.predicted() {
-        session.cgame.push_usercmd(cmd);
-    }
 
     // CL_ReadyToSendPacket + CL_WritePacket.
+    // On LAN/loopback, avoid sending redundant duplicate packets on intermediate high-FPS render
+    // frames that didn't emit a new usercmd.
     let max_packets = cvars
         .0
         .get_i32("cl_maxpackets")
         .unwrap_or(DEFAULT_MAX_PACKETS);
-    if let Err(err) = send_packet_if_ready(net, cgame_running || downloading, max_packets) {
+    let allow_send = emitted_cmds > 0
+        || downloading
+        || !cgame_running
+        || net.ms_since_last_send() >= tick_msec as u64;
+    if allow_send
+        && let Err(err) = send_packet_if_ready(net, cgame_running || downloading, max_packets)
+    {
         debug!(%err, "failed to send client packet");
     }
 
-    // One cgame frame.
+    // One cgame render/interpolation frame.
     let (true, Some(cg_time), Some(clipmap)) =
         (cgame_running, cg_time, session.link.clipmap.clone())
     else {
@@ -893,6 +935,9 @@ pub fn net_frame_system(
     session.link.last_view_angles = angles;
     let frame_input = CGameFrameInput {
         cg_time_ms: cg_time,
+        sub_ms,
+        tick_interval_ms: tick_msec,
+        live_view_angles_deg: Some(input.view_angles_deg),
         dt_sec: time.delta_secs(),
         look_delta_deg: look_delta,
         base_fov_deg: cvars.0.get_f32("cg_fov").unwrap_or(90.0),
@@ -905,19 +950,18 @@ pub fn net_frame_system(
         );
     }
     let cvar_gen = cvars.0.generation();
-    if *last_cvar_gen != Some(cvar_gen) {
-        let uinfo = {
-            let reg = &cvars.0;
-            session
-                .cgame
-                .update_cvars(&|name: &str| reg.get(name).map(|c| c.value().to_owned()))
-        };
-        if let Some(uinfo) = uinfo
-            && let Err(err) = cvars.0.force_set("cg_uinfo", &uinfo)
-        {
+    let uinfo = {
+        let reg = &cvars.0;
+        session
+            .cgame
+            .update_cvars_if_changed(cvar_gen, |name| reg.get_str(name))
+    };
+    if let Some(uinfo) = uinfo {
+        if let Err(err) = cvars.0.force_set("cg_uinfo", &uinfo) {
             debug!(%err, "failed to store cg_uinfo");
+        } else {
+            session.cgame.set_cvar_generation(cvars.0.generation());
         }
-        *last_cvar_gen = Some(cvars.0.generation());
     }
 
     let mut out = std::mem::take(&mut session.link.pending_output);

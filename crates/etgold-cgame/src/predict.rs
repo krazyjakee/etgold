@@ -491,8 +491,17 @@ pub fn pmove_input_to_usercmd(input: &PmoveInput, weapon: u8) -> UserCmd {
 /// Returns `0` when the saved state can be reused, otherwise the reference's mismatch code
 /// (see [`PREDICTION_STRINGS`]).
 #[must_use]
-#[allow(clippy::too_many_lines)]
 pub fn prediction_ok(ps1: &PlayerState, ps2: &PlayerState) -> i32 {
+    prediction_ok_inner(ps1, ps2, false, false)
+}
+
+#[allow(clippy::too_many_lines)]
+fn prediction_ok_inner(
+    ps1: &PlayerState,
+    ps2: &PlayerState,
+    ignore_anims: bool,
+    ignore_stamina: bool,
+) -> i32 {
     if ps2.pm_type != ps1.pm_type || ps2.pm_flags != ps1.pm_flags || ps2.pm_time != ps1.pm_time {
         return 1;
     }
@@ -514,10 +523,11 @@ pub fn prediction_ok(ps1: &PlayerState, ps2: &PlayerState) -> i32 {
     if ps2.speed != ps1.speed || ps2.delta_angles != ps1.delta_angles {
         return 8;
     }
-    if ps2.legs_timer != ps1.legs_timer
-        || ps2.legs_anim != ps1.legs_anim
-        || ps2.torso_timer != ps1.torso_timer
-        || ps2.torso_anim != ps1.torso_anim
+    if !ignore_anims
+        && (ps2.legs_timer != ps1.legs_timer
+            || ps2.legs_anim != ps1.legs_anim
+            || ps2.torso_timer != ps1.torso_timer
+            || ps2.torso_anim != ps1.torso_anim)
     {
         return 9;
     }
@@ -551,7 +561,11 @@ pub fn prediction_ok(ps1: &PlayerState, ps2: &PlayerState) -> i32 {
         .iter()
         .zip(ps1.stats.iter())
         .enumerate()
-        .any(|(i, (a, b))| a != b && i != STAT_ANTIWARP_DELAY)
+        .any(|(i, (a, b))| {
+            a != b
+                && i != STAT_ANTIWARP_DELAY
+                && !(ignore_stamina && (i == STAT_SPRINTTIME || i == STAT_AIRLEFT))
+        })
     {
         return 19;
     }
@@ -592,32 +606,12 @@ pub fn prediction_ok(ps1: &PlayerState, ps2: &PlayerState) -> i32 {
 /// `etgold_physics::pmove` does not run the animation scripts (`BG_AnimScriptAnimation`), so a
 /// saved prediction keeps the legs / torso anims and timers of the snapshot it started from;
 /// the reference's code `9` would then fail on every animation transition. Those fields are
-/// taken from the snapshot (as the final predicted state does) before comparing.
+/// ignored when comparing.
 ///
 /// On vanilla `etmain` the stamina and breath slots are prediction-only (the server never sends
-/// them), so they are taken from the snapshot too.
+/// them), so they are ignored too.
 fn saved_prediction_ok(snap: &PlayerState, saved: &PlayerState, game: GameProfile) -> i32 {
-    let predicted_only_stamina = !game.is_legacy()
-        && (saved.stats[STAT_SPRINTTIME] != snap.stats[STAT_SPRINTTIME]
-            || saved.stats[STAT_AIRLEFT] != snap.stats[STAT_AIRLEFT]);
-    if saved.legs_anim == snap.legs_anim
-        && saved.legs_timer == snap.legs_timer
-        && saved.torso_anim == snap.torso_anim
-        && saved.torso_timer == snap.torso_timer
-        && !predicted_only_stamina
-    {
-        return prediction_ok(snap, saved);
-    }
-    let mut saved = saved.clone();
-    saved.legs_anim = snap.legs_anim;
-    saved.legs_timer = snap.legs_timer;
-    saved.torso_anim = snap.torso_anim;
-    saved.torso_timer = snap.torso_timer;
-    if predicted_only_stamina {
-        saved.stats[STAT_SPRINTTIME] = snap.stats[STAT_SPRINTTIME];
-        saved.stats[STAT_AIRLEFT] = snap.stats[STAT_AIRLEFT];
-    }
-    prediction_ok(snap, &saved)
+    prediction_ok_inner(snap, saved, true, !game.is_legacy())
 }
 
 /// A trigger volume considered by [`touch_trigger_prediction`].
@@ -635,6 +629,33 @@ pub struct TriggerVolume {
     pub constructed: bool,
 }
 
+/// Whether `ps` is eligible to touch objective / constructible triggers
+/// (`CG_TouchTriggerPrediction`).
+#[inline]
+pub(crate) fn can_touch_triggers(ps: &PlayerState) -> bool {
+    if ps.stats[STAT_HEALTH] <= 0 {
+        return false;
+    }
+    let spectator =
+        ps.pm_type == 2 || PmFlags::from_bits_retain(ps.pm_flags as u32).contains(PmFlags::LIMBO);
+    ps.pm_type == 0 || spectator
+}
+
+/// Whether a player box `(pmins, pmaxs)` touches `trigger` expanded by 48 units
+/// (`BG_BBoxCollision`).
+#[inline]
+pub(crate) fn trigger_volume_touched(pmins: Vec3, pmaxs: Vec3, trigger: &TriggerVolume) -> bool {
+    if trigger.e_type != ET_OID_TRIGGER
+        && !(trigger.e_type == ET_CONSTRUCTIBLE && !trigger.constructed)
+    {
+        return false;
+    }
+    let mins = trigger.mins - Vec3::splat(48.0);
+    let maxs = trigger.maxs + Vec3::splat(48.0);
+    // `BG_BBoxCollision`.
+    pmins.cmple(maxs).all() && pmaxs.cmpge(mins).all()
+}
+
 /// Predicted trigger contacts (`CG_TouchTriggerPrediction`): objective / constructible trigger
 /// volumes (expanded by 48 units) overlapping the predicted player box.
 ///
@@ -642,12 +663,7 @@ pub struct TriggerVolume {
 /// movement modes touch nothing.
 #[must_use]
 pub fn touch_trigger_prediction(ps: &PlayerState, triggers: &[TriggerVolume]) -> Vec<i32> {
-    if ps.stats[STAT_HEALTH] <= 0 {
-        return Vec::new();
-    }
-    let spectator =
-        ps.pm_type == 2 || PmFlags::from_bits_retain(ps.pm_flags as u32).contains(PmFlags::LIMBO);
-    if ps.pm_type != 0 && !spectator {
+    if !can_touch_triggers(ps) {
         return Vec::new();
     }
 
@@ -655,13 +671,7 @@ pub fn touch_trigger_prediction(ps: &PlayerState, triggers: &[TriggerVolume]) ->
     let pmaxs = ps.origin + ps.maxs;
     triggers
         .iter()
-        .filter(|t| t.e_type == ET_OID_TRIGGER || (t.e_type == ET_CONSTRUCTIBLE && !t.constructed))
-        .filter(|t| {
-            let mins = t.mins - Vec3::splat(48.0);
-            let maxs = t.maxs + Vec3::splat(48.0);
-            // `BG_BBoxCollision`.
-            pmins.cmple(maxs).all() && pmaxs.cmpge(mins).all()
-        })
+        .filter(|t| trigger_volume_touched(pmins, pmaxs, t))
         .map(|t| t.entity_num)
         .collect()
 }
@@ -707,9 +717,12 @@ pub struct PredictionState {
     last_predicted_command: i32,
     last_physics_time: i32,
     valid: bool,
-    // Reusable scratch buffers for `fill_colliders_with_movers_at`.
+    // Reusable scratch buffer and per-snapshot cache for `SOLID_BMODEL` mover colliders.
     mover_colliders_scratch: Vec<DynamicEntityCollider>,
-    mover_indices_scratch: Vec<usize>,
+    cached_movers: Vec<DynamicEntityCollider>,
+    cached_mover_mask: [u64; 16],
+    cached_mover_has_extra: bool,
+    cached_movers_key: Option<(i32, i32, usize, usize, usize)>,
     /// Map spline paths for `TR_SPLINE` / `TR_LINEAR_PATH` movers (collision, rider carry and
     /// the mounted tank's angles); kept across [`Self::reset`].
     pub splines: Arc<SplinePaths>,
@@ -809,7 +822,10 @@ impl PredictionState {
             last_physics_time: i32::MIN,
             valid: false,
             mover_colliders_scratch: Vec::new(),
-            mover_indices_scratch: Vec::new(),
+            cached_movers: Vec::new(),
+            cached_mover_mask: [0; 16],
+            cached_mover_has_extra: false,
+            cached_movers_key: None,
             splines: Arc::default(),
             local_tag_parent: None,
             forced_weapon_select: None,
@@ -831,6 +847,60 @@ impl PredictionState {
         self.error_decay_ms = error_decay_ms;
         self.splines = splines;
         self.local_tag_parent = local_tag_parent;
+    }
+
+    /// Invalidate cached `SOLID_BMODEL` prediction colliders (call when a new snapshot arrives
+    /// or map splines are replaced).
+    pub fn invalidate_mover_cache(&mut self) {
+        self.cached_movers_key = None;
+    }
+
+    /// Refresh the cached `SOLID_BMODEL` colliders evaluated at `time` when the snapshot,
+    /// `local_client`, or map splines changed; returns `true` if any solid brush model exists.
+    fn update_mover_cache(
+        &mut self,
+        entities: &[EntityState],
+        time: i32,
+        local_client: i32,
+    ) -> bool {
+        let key = (
+            time,
+            local_client,
+            entities.as_ptr() as usize,
+            entities.len(),
+            Arc::as_ptr(&self.splines) as usize,
+        );
+        if self.cached_movers_key != Some(key) {
+            self.cached_movers.clear();
+            self.cached_mover_mask = [0; 16];
+            self.cached_mover_has_extra = false;
+            for m in entities {
+                if m.solid == SOLID_BMODEL
+                    && m.modelindex > 0
+                    && m.number != local_client
+                    && is_prediction_solid(m)
+                {
+                    // `EF_PATH_LINK` train cars sit behind their parents (#142).
+                    let (origin, angles_deg) =
+                        entity_transform_at(m, time, entities, &self.splines);
+                    self.cached_movers.push(DynamicEntityCollider::InlineModel {
+                        entity_num: m.number,
+                        model_idx: m.modelindex as usize,
+                        origin,
+                        angles_deg,
+                    });
+                    if let Ok(u) = usize::try_from(m.number)
+                        && u < 1024
+                    {
+                        self.cached_mover_mask[u >> 6] |= 1u64 << (u & 63);
+                    } else {
+                        self.cached_mover_has_extra = true;
+                    }
+                }
+            }
+            self.cached_movers_key = Some(key);
+        }
+        !self.cached_movers.is_empty()
     }
 
     /// The mounted weapon's view limits for `ps` (`BG_PlayerMounted`), if any.
@@ -1199,20 +1269,40 @@ impl PredictionState {
         // `cg_pmove.trace` is `CG_TraceCapsule` (world + entities, capsule), except spectators
         // use `CG_TraceCapsule_World` (world only); `CompositeWorld` sweeps capsules.
         let spectator = authoritative_ps.pm_type == physics_pm_type_to_net(PmType::Spectator);
-        let mut mover_colliders = std::mem::take(&mut self.mover_colliders_scratch);
-        let mut mover_indices = std::mem::take(&mut self.mover_indices_scratch);
         let use_mover_colliders = !spectator
             && !frame.entities.is_empty()
-            && fill_colliders_with_movers_at(
-                dynamic_colliders,
+            && self.update_mover_cache(
                 frame.entities,
                 frame.physics_time,
                 authoritative_ps.client_num,
-                &self.splines,
-                &mut mover_indices,
-                &mut mover_colliders,
             );
-        self.mover_indices_scratch = mover_indices;
+        let mut mover_colliders = std::mem::take(&mut self.mover_colliders_scratch);
+        if use_mover_colliders {
+            mover_colliders.clear();
+            mover_colliders.reserve(dynamic_colliders.len() + self.cached_movers.len());
+            for &c in dynamic_colliders {
+                let num = match c {
+                    DynamicEntityCollider::TempBox { entity_num, .. }
+                    | DynamicEntityCollider::InlineModel { entity_num, .. } => entity_num,
+                };
+                let shadowed = if let Ok(u) = usize::try_from(num)
+                    && u < 1024
+                {
+                    (self.cached_mover_mask[u >> 6] & (1u64 << (u & 63))) != 0
+                } else if self.cached_mover_has_extra {
+                    self.cached_movers.iter().any(|m| match *m {
+                        DynamicEntityCollider::InlineModel { entity_num, .. }
+                        | DynamicEntityCollider::TempBox { entity_num, .. } => entity_num == num,
+                    })
+                } else {
+                    false
+                };
+                if !shadowed {
+                    mover_colliders.push(c);
+                }
+            }
+            mover_colliders.extend_from_slice(&self.cached_movers);
+        }
         let colliders: &[DynamicEntityCollider] = if spectator {
             &[]
         } else if use_mover_colliders {
@@ -1292,23 +1382,57 @@ impl PredictionState {
         let mut moved = false;
         let mut predict_error = self.valid && !teleported;
         let mut replayed = 0usize;
-        let mut snapshot_ps = optimize.then(|| authoritative_ps.clone());
+        let mut snapshot_ps: Option<PlayerState> = None;
         let oldest = full_predict_from.max(1);
         let mut ext_seeded = false;
+        let mut pending_playback_idx: Option<usize> = None;
         for cmd_num in oldest..=current.max(0) {
             let idx = (cmd_num as usize) & CMD_MASK;
             let cmd = self.cmd_buffer[idx];
 
+            let (cur_command_time, cur_mounted, cur_origin, cur_ground, cur_ext) =
+                match pending_playback_idx
+                    .and_then(|saved_idx| self.backup_states[saved_idx].as_ref())
+                {
+                    Some(saved) => (
+                        saved.pm.command_time,
+                        saved.pm.is_mounted(),
+                        saved.pm.origin,
+                        saved.pm.ground_entity_num,
+                        saved.pm.ext,
+                    ),
+                    None => (
+                        pm_state.command_time,
+                        pm_state.is_mounted(),
+                        pm_state.origin,
+                        pm_state.ground_entity_num,
+                        pm_state.ext,
+                    ),
+                };
+
             // Check for a prediction error from last frame once the replay reaches the time
             // the previous prediction ended at.
-            if predict_error && pm_state.command_time == old_command_time {
+            if predict_error && cur_command_time == old_command_time {
                 predict_error = false;
-                self.measure_error(&pm_state, old_origin, frame, authoritative_ps, cg_old_time);
+                self.measure_error(
+                    cur_mounted,
+                    cur_origin,
+                    cur_ground,
+                    old_origin,
+                    frame,
+                    authoritative_ps,
+                    cg_old_time,
+                );
             }
 
             // Don't do anything if the time is before the snapshot player time.
-            if cmd.server_time <= pm_state.command_time {
-                if cmd.server_time == pm_state.command_time {
+            if cmd.server_time <= cur_command_time {
+                if cmd.server_time == cur_command_time {
+                    if let Some(saved_idx) = pending_playback_idx.take()
+                        && let Some(saved) = self.backup_states[saved_idx].as_ref()
+                    {
+                        pm_state.clone_from(&saved.pm);
+                    }
                     // Seed edge-triggered state from the acknowledged command.
                     let acked = usercmd_to_pmove_input(&cmd);
                     pm_state.old_buttons = acked.buttons;
@@ -1322,19 +1446,6 @@ impl PredictionState {
                 continue;
             }
 
-            // `oldpmext` (#166): start from the ext saved just before the first unacknowledged
-            // command ran, then carry what `Pmove` produces across the replay (recording it for
-            // later frames), so a corrected command's jump / prone / heat state reaches the
-            // commands after it instead of being replaced by stale history.
-            if ext_seeded {
-                self.ext_history[idx] = pm_state.ext;
-            } else {
-                pm_state.ext = self.ext_history[idx];
-                ext_seeded = true;
-            }
-            if let Some(mount) = mount {
-                mount.apply(&mut pm_state.ext);
-            }
             let input = usercmd_to_pmove_input(&cmd);
 
             // A missing or misaligned saved state is re-predicted from here forward rather than
@@ -1359,6 +1470,24 @@ impl PredictionState {
                 }
             }
             if run {
+                if let Some(saved_idx) = pending_playback_idx.take()
+                    && let Some(saved) = self.backup_states[saved_idx].as_ref()
+                {
+                    pm_state.clone_from(&saved.pm);
+                }
+                // `oldpmext` (#166): start from the ext saved just before the first unacknowledged
+                // command ran, then carry what `Pmove` produces across the replay (recording it for
+                // later frames), so a corrected command's jump / prone / heat state reaches the
+                // commands after it instead of being replaced by stale history.
+                if ext_seeded {
+                    self.ext_history[idx] = pm_state.ext;
+                } else {
+                    pm_state.ext = self.ext_history[idx];
+                    ext_seeded = true;
+                }
+                if let Some(mount) = mount {
+                    mount.apply(&mut pm_state.ext);
+                }
                 // `cg_pmove.oldcmd = trap_GetUserCmd(cmdNum - 1)`: always the previous usercmd,
                 // even when that one was skipped (`pmove_fixed` rounding) and never ran `Pmove`.
                 // The oldest replayed command's predecessor slot has been overwritten, so it
@@ -1382,26 +1511,46 @@ impl PredictionState {
                 replayed += 1;
                 self.stats.num_predicted += 1;
 
-                if let Some(snap_ps) = snapshot_ps.as_mut() {
+                if optimize {
                     self.last_predicted_command = cmd_num;
                     if (state_index + 1) % MAX_BACKUP_STATES != self.backup_state_top {
+                        let snap_ps = snapshot_ps.get_or_insert_with(|| authoritative_ps.clone());
                         apply_pmove_to_player_state(&pm_state, snap_ps);
-                        self.backup_states[state_index] = Some(BackupState {
-                            ps: snap_ps.clone(),
-                            pm: pm_state.clone(),
-                        });
+                        match &mut self.backup_states[state_index] {
+                            Some(slot) => {
+                                slot.ps.clone_from(snap_ps);
+                                slot.pm.clone_from(&pm_state);
+                            }
+                            slot @ None => {
+                                *slot = Some(BackupState {
+                                    ps: snap_ps.clone(),
+                                    pm: pm_state.clone(),
+                                });
+                            }
+                        }
                         state_index = (state_index + 1) % MAX_BACKUP_STATES;
                         self.backup_state_tail = state_index;
                     }
                 }
             } else {
+                if ext_seeded {
+                    self.ext_history[idx] = cur_ext;
+                } else {
+                    ext_seeded = true;
+                }
                 self.stats.num_played_back += 1;
-                if let Some(saved) = self.backup_states[state_index].as_ref() {
-                    pm_state.clone_from(&saved.pm);
+                if self.backup_states[state_index].is_some() {
+                    pending_playback_idx = Some(state_index);
                 }
                 state_index = (state_index + 1) % MAX_BACKUP_STATES;
             }
             moved = true;
+        }
+
+        if let Some(saved_idx) = pending_playback_idx.take()
+            && let Some(saved) = self.backup_states[saved_idx].as_ref()
+        {
+            pm_state.clone_from(&saved.pm);
         }
 
         // Release `world`'s borrow of `mover_colliders` and return the scratch allocation.
@@ -1412,7 +1561,15 @@ impl PredictionState {
         // snapshot that acknowledges commands beyond everything we predicted has no state at
         // a common time to compare, so (like the reference) it measures no error.
         if predict_error && pm_state.command_time == old_command_time {
-            self.measure_error(&pm_state, old_origin, frame, authoritative_ps, cg_old_time);
+            self.measure_error(
+                pm_state.is_mounted(),
+                pm_state.origin,
+                pm_state.ground_entity_num,
+                old_origin,
+                frame,
+                authoritative_ps,
+                cg_old_time,
+            );
         }
 
         let stats = (self.stats.num_predicted, self.stats.num_played_back);
@@ -1515,23 +1672,26 @@ impl PredictionState {
 
     /// Compare last frame's final prediction with the replay at the same command time,
     /// adjusted for the ground mover (`CG_PredictPlayerState` error check).
+    #[allow(clippy::too_many_arguments)]
     fn measure_error(
         &mut self,
-        pm_state: &PmovePlayerState,
+        is_mounted: bool,
+        origin: Vec3,
+        ground_entity_num: i32,
         old_origin: Vec3,
         frame: &PredictionFrame<'_>,
         authoritative_ps: &PlayerState,
         cg_old_time: i32,
     ) {
-        if pm_state.is_mounted() {
+        if is_mounted {
             // No prediction errors here, we're locked in place.
             self.predicted_error = Vec3::ZERO;
             self.last_prediction_error = 0.0;
             return;
         }
         let (adjusted, _) = adjust_position_for_mover_num(
-            pm_state.origin,
-            pm_state.ground_entity_num,
+            origin,
+            ground_entity_num,
             frame.entities,
             frame.physics_time,
             cg_old_time,
@@ -1574,6 +1734,7 @@ impl PredictionState {
 /// leaves out ([`is_prediction_solid`]) are never added. Reuses scratch buffers; returns
 /// `false` if `entities` contains no such brush model (allowing the caller to borrow `base`
 /// directly with zero copies).
+#[cfg(test)]
 fn fill_colliders_with_movers_at(
     base: &[DynamicEntityCollider],
     entities: &[EntityState],

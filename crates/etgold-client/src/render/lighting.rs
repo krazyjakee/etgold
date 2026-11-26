@@ -726,12 +726,9 @@ pub fn sample_lightgrid_bevy(bsp: &BspMap, bevy_pos: Vec3) -> (Color, Vec3) {
 /// silhouette while still contrasting strongly with sunlit outdoor lightgrid cells.
 const LIGHTGRID_MIN_FLOOR: f32 = 0.22;
 
-/// Sample the BSP volumetric lightgrid at a native ET Z-up position and return a calibrated
-/// multiplicative tint [`Color`] suitable for modulating dynamic models alongside real-time
-/// sun and point lights.
-#[must_use]
-pub fn lightgrid_et_tint(bsp: &BspMap, et_pos: glam::Vec3) -> Color {
-    let raw = sample_lightgrid_color(bsp, et_pos).to_srgba();
+#[inline]
+fn lightgrid_tint_from_sample(sample: etgold_bsp::LightGridSample) -> Color {
+    let raw = lightgrid_sample_to_color(sample.ambient, sample.directed).to_srgba();
     Color::srgb(
         raw.red.clamp(LIGHTGRID_MIN_FLOOR, 1.0),
         raw.green.clamp(LIGHTGRID_MIN_FLOOR, 1.0),
@@ -739,20 +736,8 @@ pub fn lightgrid_et_tint(bsp: &BspMap, et_pos: glam::Vec3) -> Color {
     )
 }
 
-/// Sample the BSP volumetric lightgrid at an ET Z-up position and return directional shading
-/// `(ambient_linear, directed_linear, dir_bevy)` for Visual Lab (`#189`).
-///
-/// Returns `None` when the map has no lightgrid lump so callers fall back cleanly to flat tint.
-/// Guards against degenerate/NaN lightgrid directions and enforces `LIGHTGRID_MIN_FLOOR`.
-#[must_use]
-pub fn sample_lightgrid_directional_et(
-    bsp: &BspMap,
-    et_pos: glam::Vec3,
-) -> Option<(Vec3, Vec3, Vec3)> {
-    if bsp.light_grid.is_empty() {
-        return None;
-    }
-    let sample = sample_lightgrid_for_entity(bsp, et_pos);
+#[inline]
+fn lightgrid_directional_from_sample(sample: etgold_bsp::LightGridSample) -> (Vec3, Vec3, Vec3) {
     let to_lin = |v: glam::Vec3, floor: f32| -> Vec3 {
         let s = Color::srgb(
             v.x.clamp(floor, 1.0),
@@ -774,7 +759,54 @@ pub fn sample_lightgrid_directional_et(
     } else {
         Vec3::Y
     };
-    Some((ambient, directed, dir_bevy))
+    (ambient, directed, dir_bevy)
+}
+
+/// Sample the BSP volumetric lightgrid once at a native ET Z-up position, returning both the
+/// calibrated multiplicative flat tint and (when a lightgrid lump is present) the directional
+/// shading tuple `(ambient_linear, directed_linear, dir_bevy)`.
+#[must_use]
+pub fn sample_lightgrid_et_combined(
+    bsp: &BspMap,
+    et_pos: glam::Vec3,
+) -> (Color, Option<(Vec3, Vec3, Vec3)>) {
+    if bsp.light_grid.is_empty() {
+        return (Color::srgb(0.65, 0.65, 0.65), None);
+    }
+    let sample = sample_lightgrid_for_entity(bsp, et_pos);
+    (
+        lightgrid_tint_from_sample(sample),
+        Some(lightgrid_directional_from_sample(sample)),
+    )
+}
+
+/// Sample the BSP volumetric lightgrid at a native ET Z-up position and return a calibrated
+/// multiplicative tint [`Color`] suitable for modulating dynamic models alongside real-time
+/// sun and point lights.
+#[must_use]
+pub fn lightgrid_et_tint(bsp: &BspMap, et_pos: glam::Vec3) -> Color {
+    if bsp.light_grid.is_empty() {
+        return Color::srgb(0.65, 0.65, 0.65);
+    }
+    lightgrid_tint_from_sample(sample_lightgrid_for_entity(bsp, et_pos))
+}
+
+/// Sample the BSP volumetric lightgrid at an ET Z-up position and return directional shading
+/// `(ambient_linear, directed_linear, dir_bevy)` for Visual Lab (`#189`).
+///
+/// Returns `None` when the map has no lightgrid lump so callers fall back cleanly to flat tint.
+/// Guards against degenerate/NaN lightgrid directions and enforces `LIGHTGRID_MIN_FLOOR`.
+#[must_use]
+pub fn sample_lightgrid_directional_et(
+    bsp: &BspMap,
+    et_pos: glam::Vec3,
+) -> Option<(Vec3, Vec3, Vec3)> {
+    if bsp.light_grid.is_empty() {
+        return None;
+    }
+    Some(lightgrid_directional_from_sample(
+        sample_lightgrid_for_entity(bsp, et_pos),
+    ))
 }
 
 /// ET:Legacy `r_ambientScale` default: lightgrid ambient is halved for entity lighting.
@@ -984,37 +1016,109 @@ impl LightgridMaterialAssets<'_> {
 }
 
 /// Lightgrid variant keys at `et_pos`, or `None` while the flat bucket and mode are unchanged.
+///
+/// Performs a single trilinear lightgrid lookup and inspects `&**lit` read-only before mutably
+/// dereferencing `lit`, so entities moving within the same quantized bucket never falsely mark
+/// [`LightgridLit`] as `Changed`.
 fn lightgrid_keys(
     bsp: &BspMap,
     et_pos: glam::Vec3,
-    lit: &mut LightgridLit,
+    lit: &mut Mut<'_, LightgridLit>,
     use_directional: bool,
+    force_refresh: bool,
 ) -> Option<(LightgridVariantKey, LightgridVariantKey)> {
-    let tint = lightgrid_et_tint(bsp, et_pos);
+    let (tint, sample_opt) = if bsp.light_grid.is_empty() {
+        (Color::srgb(0.65, 0.65, 0.65), None)
+    } else {
+        let sample = sample_lightgrid_for_entity(bsp, et_pos);
+        (lightgrid_tint_from_sample(sample), Some(sample))
+    };
     let quantized = quantize_lightgrid_color(tint);
-    if lit.keys.is_some()
-        && lit.last_quantized == quantized
-        && lit.last_directional == use_directional
+    let current: &LightgridLit = &**lit;
+    if !force_refresh
+        && current.keys.is_some()
+        && current.last_quantized == quantized
+        && current.last_directional == use_directional
     {
         return None;
     }
-    lit.last_quantized = quantized;
-    lit.last_directional = use_directional;
     let flat = LightgridVariantKey::Flat(quantized);
     // Directional shading (#189) is a `Q3EnhancedMaterial` feature; `StandardMaterial`s keep
     // the flat tint.
-    let q3 = use_directional
-        .then(|| sample_lightgrid_directional_et(bsp, et_pos))
-        .flatten()
-        .map_or(flat, |(amb, dir_col, dir_bevy)| {
+    let q3 = if use_directional {
+        sample_opt.map_or(flat, |sample| {
+            let (amb, dir_col, dir_bevy) = lightgrid_directional_from_sample(sample);
             LightgridVariantKey::directional(amb, dir_col, dir_bevy)
-        });
-    lit.keys = Some((flat, q3));
-    lit.keys
+        })
+    } else {
+        flat
+    };
+    let keys = (flat, q3);
+    let lit = &mut **lit;
+    lit.last_quantized = quantized;
+    lit.last_directional = use_directional;
+    lit.keys = Some(keys);
+    Some(keys)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_lightgrid_to_root(
+    root: Entity,
+    global_tf: &GlobalTransform,
+    lit: &mut Mut<'_, LightgridLit>,
+    bsp: &BspMap,
+    use_directional: bool,
+    force_refresh: bool,
+    assets: &mut LightgridMaterialAssets<'_>,
+    children: &Query<&Children>,
+    targets: &mut Query<LightgridTargetData>,
+) {
+    let et_pos = bevy_to_et_pos(global_tf.translation());
+    let Some(keys) = lightgrid_keys(bsp, et_pos, lit, use_directional, force_refresh) else {
+        return;
+    };
+    // The root itself: its explicit template, or its own material captured once.
+    if let Ok((template, std_mat, q3_mat)) = targets.get_mut(root) {
+        let template = match template {
+            Some(t) => Some(t.0.clone()),
+            None => {
+                if lit.own_template.is_none() {
+                    lit.own_template = match (&std_mat, &q3_mat) {
+                        (Some(m), _) => Some(ModelMaterial::Standard(m.0.clone())),
+                        (_, Some(m)) => Some(ModelMaterial::Enhanced(m.0.clone())),
+                        _ => None,
+                    };
+                }
+                lit.own_template.clone()
+            }
+        };
+        if let Some(template) = template {
+            assets.apply(&template, keys, std_mat, q3_mat);
+        }
+    }
+    for child in children.iter_descendants(root) {
+        if let Ok((Some(template), std_mat, q3_mat)) = targets.get_mut(child) {
+            let template = template.0.clone();
+            assets.apply(&template, keys, std_mat, q3_mat);
+        }
+    }
 }
 
 /// Frames between [`ModelMaterialCache::prune_unused_variants`] passes.
 const LIGHTGRID_VARIANT_PRUNE_FRAMES: u32 = 256;
+
+/// All [`LightgridLit`] roots (used on full map/mode refresh and ancestor lookup).
+type LightgridAllRootsQuery<'w, 's> =
+    Query<'w, 's, (Entity, &'static GlobalTransform, &'static mut LightgridLit)>;
+
+/// Steady-state [`LightgridLit`] roots whose transform moved or that were just spawned, so Bevy
+/// skips static prop chunks completely when `!refresh_all`.
+type LightgridChangedRootsQuery<'w, 's> = Query<
+    'w,
+    's,
+    (Entity, &'static GlobalTransform, &'static mut LightgridLit),
+    Or<(Changed<GlobalTransform>, Added<LightgridLit>)>,
+>;
 
 /// `PostUpdate` (after `TransformSystems::Propagate`): samples the loaded BSP volumetric
 /// lightgrid once per moved or newly spawned [`LightgridLit`] root and swaps the
@@ -1030,7 +1134,7 @@ pub fn update_dynamic_lightgrid_system(
     _visual_lab: Option<Res<VisualLabConfig>>,
     _settings: Option<Res<RenderSettings>>,
     mut assets: LightgridMaterialAssets,
-    mut roots: Query<(Entity, Ref<GlobalTransform>, &mut LightgridLit)>,
+    mut root_sets: ParamSet<(LightgridAllRootsQuery, LightgridChangedRootsQuery)>,
     added_templates: Query<Entity, Added<LightgridTemplate>>,
     children: Query<&Children>,
     parents: Query<&ChildOf>,
@@ -1052,55 +1156,50 @@ pub fn update_dynamic_lightgrid_system(
     let refresh_all = loaded_map.is_changed() || use_directional != *last_dir_mode;
     *last_dir_mode = use_directional;
 
-    for (root, global_tf, mut lit) in &mut roots {
-        if !refresh_all && !global_tf.is_changed() && lit.keys.is_some() {
-            continue;
+    if refresh_all {
+        for (root, global_tf, mut lit) in &mut root_sets.p0() {
+            apply_lightgrid_to_root(
+                root,
+                global_tf,
+                &mut lit,
+                bsp,
+                use_directional,
+                true,
+                &mut assets,
+                &children,
+                &mut targets,
+            );
         }
-        if refresh_all {
-            lit.keys = None;
-        }
-        let et_pos = bevy_to_et_pos(global_tf.translation());
-        let Some(keys) = lightgrid_keys(bsp, et_pos, &mut lit, use_directional) else {
-            continue;
-        };
-        // The root itself: its explicit template, or its own material captured once.
-        if let Ok((template, std_mat, q3_mat)) = targets.get_mut(root) {
-            let template = match template {
-                Some(t) => Some(t.0.clone()),
-                None => {
-                    if lit.own_template.is_none() {
-                        lit.own_template = match (&std_mat, &q3_mat) {
-                            (Some(m), _) => Some(ModelMaterial::Standard(m.0.clone())),
-                            (_, Some(m)) => Some(ModelMaterial::Enhanced(m.0.clone())),
-                            _ => None,
-                        };
-                    }
-                    lit.own_template.clone()
-                }
-            };
-            if let Some(template) = template {
-                assets.apply(&template, keys, std_mat, q3_mat);
-            }
-        }
-        for child in children.iter_descendants(root) {
-            if let Ok((Some(template), std_mat, q3_mat)) = targets.get_mut(child) {
-                let template = template.0.clone();
-                assets.apply(&template, keys, std_mat, q3_mat);
-            }
+    } else {
+        for (root, global_tf, mut lit) in &mut root_sets.p1() {
+            apply_lightgrid_to_root(
+                root,
+                global_tf,
+                &mut lit,
+                bsp,
+                use_directional,
+                false,
+                &mut assets,
+                &children,
+                &mut targets,
+            );
         }
     }
 
     // Lit meshes attached after their root was sampled (late attachments, respawned parts).
-    for entity in &added_templates {
-        let keys = std::iter::once(entity)
-            .chain(parents.iter_ancestors(entity))
-            .find_map(|e| roots.get(e).ok().and_then(|(_, _, lit)| lit.keys));
-        let Some(keys) = keys else {
-            continue;
-        };
-        if let Ok((Some(template), std_mat, q3_mat)) = targets.get_mut(entity) {
-            let template = template.0.clone();
-            assets.apply(&template, keys, std_mat, q3_mat);
+    if !added_templates.is_empty() {
+        let all_roots = root_sets.p0();
+        for entity in &added_templates {
+            let keys = std::iter::once(entity)
+                .chain(parents.iter_ancestors(entity))
+                .find_map(|e| all_roots.get(e).ok().and_then(|(_, _, lit)| lit.keys));
+            let Some(keys) = keys else {
+                continue;
+            };
+            if let Ok((Some(template), std_mat, q3_mat)) = targets.get_mut(entity) {
+                let template = template.0.clone();
+                assets.apply(&template, keys, std_mat, q3_mat);
+            }
         }
     }
 }

@@ -16,7 +16,10 @@ use etgold_shader::normalize_shader_name;
 use etgold_shader::sky::skybox_face_paths;
 use image::{ImageFormat, RgbaImage};
 
-use super::{IblProbeMode, VisualLabConfig, VisualLabDiagnostics, canonical_map_stem};
+use super::{
+    CachedEffectiveVisualLab, IblProbeMode, VisualLabConfig, VisualLabDiagnostics,
+    canonical_map_stem,
+};
 use crate::render::bsp_loader::{LoadedMapAssets, MapVfsResource, decode_rgba_from_vfs};
 use crate::render::coords::et_to_bevy_normal;
 use crate::render::fog::GlobalFogState;
@@ -547,6 +550,16 @@ fn average_lightgrid_linear(bsp: &BspMap) -> Option<Vec3> {
     (count > 0.0).then(|| (sum / count).clamp(Vec3::splat(0.03), Vec3::ONE))
 }
 
+/// Local state tracked across frames by [`refresh_visual_lab_map_assets_system`] (`#337`).
+#[derive(Default)]
+pub struct MapAssetsRefreshState {
+    last_bsp: Option<usize>,
+    last_ceiling_dims: (usize, usize),
+    ibl_bsp: Option<usize>,
+    last_raw_map_name: Option<String>,
+    cached_map_stem: String,
+}
+
 /// Refreshes Visual Lab map-derived GPU resources (sky IBL cubemap, `SkyCeilingMap` GPU texture,
 /// sun/horizon hints, and custom-map diagnostics) whenever a new BSP or weather ceiling loads.
 ///
@@ -564,12 +577,11 @@ pub fn refresh_visual_lab_map_assets_system(
     mut prefetched_sky: Option<ResMut<PrefetchedSkyFarbox>>,
     config: Res<VisualLabConfig>,
     settings: Res<RenderSettings>,
+    cached_eff: Option<Res<CachedEffectiveVisualLab>>,
     mut images: ResMut<Assets<Image>>,
     mut runtime: ResMut<VisualLabRuntimeAssets>,
     mut diag: ResMut<VisualLabDiagnostics>,
-    mut last_bsp: Local<Option<usize>>,
-    mut last_ceiling_dims: Local<(usize, usize)>,
-    mut ibl_bsp: Local<Option<usize>>,
+    mut state: Local<MapAssetsRefreshState>,
 ) {
     // Only borrow `runtime` mutably when something actually changes: a blanket `&mut` here marked
     // `VisualLabRuntimeAssets` changed every frame, defeating `sync_visual_lab_materials_system`'s
@@ -580,14 +592,14 @@ pub fn refresh_visual_lab_map_assets_system(
 
     let ceiling_dims = ceiling.as_ref().map_or((0, 0), |c| c.dimensions());
     let bsp_ptr = loaded_map.bsp.as_ref().map(|b| Arc::as_ptr(b) as usize);
-    let bsp_changed = bsp_ptr != *last_bsp;
+    let bsp_changed = bsp_ptr != state.last_bsp;
     // The ceiling map is inserted once per map load: re-upload on insert (a new map whose grid
     // happens to have the same dimensions) or removal.
-    let ceiling_changed =
-        ceiling_dims != *last_ceiling_dims || ceiling.as_ref().is_some_and(|c| c.is_changed());
+    let ceiling_changed = ceiling_dims != state.last_ceiling_dims
+        || ceiling.as_ref().is_some_and(|c| c.is_changed());
 
     if ceiling_changed {
-        *last_ceiling_dims = ceiling_dims;
+        state.last_ceiling_dims = ceiling_dims;
         if let Some(c) = ceiling.as_deref()
             && let Some((img, bounds)) = build_sky_ceiling_gpu_texture(c)
         {
@@ -601,26 +613,37 @@ pub fn refresh_visual_lab_map_assets_system(
         }
     }
 
-    let map_name = loaded_map
-        .map_name
-        .as_deref()
-        .map(canonical_map_stem)
-        .unwrap_or_default();
-    let eff = config.effective(settings.preset, Some(&map_name));
-    let want_ibl = eff.active && bsp_ptr.is_some() && *ibl_bsp != bsp_ptr;
+    let eff = CachedEffectiveVisualLab::resolve(
+        cached_eff.as_deref(),
+        &config,
+        &settings,
+        &loaded_map,
+    );
+    let want_ibl = eff.active && bsp_ptr.is_some() && state.ibl_bsp != bsp_ptr;
     if !bsp_changed && !want_ibl {
         return;
     }
-    *last_bsp = bsp_ptr;
+    state.last_bsp = bsp_ptr;
 
     let Some(bsp) = loaded_map.bsp.as_ref() else {
         runtime.ibl_cubemap = None;
         runtime.ibl_mode = IblProbeMode::Off;
         runtime.has_sun = false;
-        *ibl_bsp = None;
+        state.ibl_bsp = None;
+        state.last_raw_map_name = None;
+        state.cached_map_stem.clear();
         *diag = VisualLabDiagnostics::default();
         return;
     };
+
+    if state.last_raw_map_name.as_deref() != loaded_map.map_name.as_deref() {
+        state.last_raw_map_name = loaded_map.map_name.clone();
+        state.cached_map_stem = loaded_map
+            .map_name
+            .as_deref()
+            .map(canonical_map_stem)
+            .unwrap_or_default();
+    }
 
     let sky_def = vfs_res
         .as_ref()
@@ -681,11 +704,11 @@ pub fn refresh_visual_lab_map_assets_system(
         runtime.ibl_mode = IblProbeMode::Off;
         runtime.sky_reflect_tint = defaults.sky_reflect_tint;
         runtime.sky_horizon_tint = defaults.sky_horizon_tint;
-        *ibl_bsp = None;
+        state.ibl_bsp = None;
     }
 
-    if eff.active && *ibl_bsp != bsp_ptr {
-        *ibl_bsp = bsp_ptr;
+    if eff.active && state.ibl_bsp != bsp_ptr {
+        state.ibl_bsp = bsp_ptr;
         synthesize_sky_probe(
             bsp,
             vfs_res.as_deref(),
@@ -704,7 +727,7 @@ pub fn refresh_visual_lab_map_assets_system(
         .count();
     let patch_subdivisions_used = adaptive_patch_subdivisions(bsp, eff.patch_subdivisions);
 
-    diag.map_name = map_name;
+    diag.map_name.clone_from(&state.cached_map_stem);
     diag.has_sky_shader = sky_def.is_some();
     diag.has_farbox = runtime.ibl_mode == IblProbeMode::FarboxCubemap;
     diag.has_sky_portal = portal_state.effective().is_some();

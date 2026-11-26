@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use bevy::asset::RenderAssetUsages;
+use bevy::camera::visibility::RenderLayers;
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
@@ -146,6 +147,76 @@ pub struct SpriteTarget {
     pub head_visible: bool,
 }
 
+/// Number of fixed static overhead icon kinds cached in [`OverheadSpriteState::static_materials`].
+const STATIC_ICON_COUNT: usize = 6;
+
+/// Allocation-free icon tag stored in reusable scratch buffers by [`player_sprites_into`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OverheadIconSlot {
+    /// Carrying an objective (`sprites/objective`).
+    Objective,
+    /// Spawn protection (`sprites/shield`).
+    Invulnerable,
+    /// Wounded teammate a medic can revive (`sprites/medic_revive`).
+    Revive,
+    /// Connection trouble (`gfx/2d/net`).
+    Disconnect,
+    /// Voice chat sprite (shader borrowed from [`OverheadVoiceSprites`]).
+    Voice,
+    /// Typing a chat message (`sprites/balloon3`).
+    Talk,
+    /// Disguised teammate, don't shoot (`gfx/2d/friendlycross`).
+    Disguised,
+}
+
+impl OverheadIconSlot {
+    /// Fixed array index (`0..STATIC_ICON_COUNT`) for static icons, or `None` for dynamic voice
+    /// sprites.
+    #[inline]
+    #[must_use]
+    pub const fn static_index(self) -> Option<usize> {
+        match self {
+            Self::Objective => Some(0),
+            Self::Invulnerable => Some(1),
+            Self::Revive => Some(2),
+            Self::Disconnect => Some(3),
+            Self::Talk => Some(4),
+            Self::Disguised => Some(5),
+            Self::Voice => None,
+        }
+    }
+
+    /// Shader path for fixed static icons (`None` for [`Self::Voice`]).
+    #[inline]
+    #[must_use]
+    pub const fn static_shader(self) -> Option<&'static str> {
+        match self {
+            Self::Objective => Some("sprites/objective"),
+            Self::Invulnerable => Some("sprites/shield"),
+            Self::Revive => Some("sprites/medic_revive"),
+            Self::Disconnect => Some("gfx/2d/net"),
+            Self::Talk => Some("sprites/balloon3"),
+            Self::Disguised => Some("gfx/2d/friendlycross"),
+            Self::Voice => None,
+        }
+    }
+}
+
+/// Borrowed view of [`SpriteTarget`] used on the per-frame hot path without allocating `String`s.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpriteTargetRef<'a> {
+    /// `cgs.clientinfo[].team`.
+    pub team: Team,
+    /// `currentState.eFlags`.
+    pub e_flags: i32,
+    /// `currentState.powerups`.
+    pub powerups: i32,
+    /// Active voice chat sprite shader (`cent->voiceChatSpriteTime > cg.time`).
+    pub voice_sprite: Option<&'a str>,
+    /// For enemy objective carriers: whether their head is visible (trace).
+    pub head_visible: bool,
+}
+
 /// Base height of an icon above the origin (`56`, `8` once dead; the objective icon is placed
 /// before the dead adjustment).
 #[must_use]
@@ -157,11 +228,14 @@ pub const fn icon_height(icon_is_objective: bool, dead: bool) -> f32 {
     }
 }
 
-/// `CG_PlayerSprites`: icons in slot order (max 9, `CG_PlayerFloatSprite` drops the rest).
+/// Zero-allocation `CG_PlayerSprites`: populates `icons` in slot order (max 9).
 /// Fireteam sprites are drawn by `ui/fireteam.rs`; shoutcaster-only icons are omitted.
-#[must_use]
-pub fn player_sprites(viewer: &SpriteViewer, target: &SpriteTarget) -> Vec<OverheadIcon> {
-    let mut icons = Vec::new();
+pub fn player_sprites_into(
+    viewer: &SpriteViewer,
+    target: SpriteTargetRef<'_>,
+    icons: &mut Vec<OverheadIconSlot>,
+) {
+    icons.clear();
     let same_team = viewer.team == target.team;
     let has = |pw: i32| target.powerups & (1 << pw) != 0;
     let dead = target.e_flags & EF_DEAD != 0;
@@ -169,42 +243,71 @@ pub fn player_sprites(viewer: &SpriteViewer, target: &SpriteTarget) -> Vec<Overh
     if has(PW_REDFLAG) || has(PW_BLUEFLAG) {
         // Enemy carriers only show while their head is in sight.
         if same_team || viewer.team == Team::Spectator || target.head_visible {
-            icons.push(OverheadIcon::Objective);
+            icons.push(OverheadIconSlot::Objective);
         }
     }
 
     if viewer.team == Team::Spectator {
         if target.e_flags & EF_CONNECTION != 0 {
-            icons.push(OverheadIcon::Disconnect);
-            return icons;
+            icons.push(OverheadIconSlot::Disconnect);
+            return;
         }
         if has(PW_INVULNERABLE) {
-            icons.push(OverheadIcon::Invulnerable);
+            icons.push(OverheadIconSlot::Invulnerable);
         }
-        return icons;
+        return;
     }
 
     if has(PW_INVULNERABLE) {
-        icons.push(OverheadIcon::Invulnerable);
+        icons.push(OverheadIconSlot::Invulnerable);
     }
     // A living medic sees a revive icon over dead teammates not yet in limbo.
     if dead && viewer.class == Some(PlayerClass::Medic) && viewer.health > 0 && same_team {
-        icons.push(OverheadIcon::Revive);
+        icons.push(OverheadIconSlot::Revive);
     }
     if target.e_flags & EF_CONNECTION != 0 {
-        icons.push(OverheadIcon::Disconnect);
+        icons.push(OverheadIconSlot::Disconnect);
     }
-    if same_team && let Some(shader) = &target.voice_sprite {
-        icons.push(OverheadIcon::Voice(shader.clone()));
+    if same_team && target.voice_sprite.is_some() {
+        icons.push(OverheadIconSlot::Voice);
     }
     if target.e_flags & EF_TALK != 0 && same_team {
-        icons.push(OverheadIcon::Talk);
+        icons.push(OverheadIconSlot::Talk);
     }
     if has(PW_OPS_DISGUISED) && same_team {
-        icons.push(OverheadIcon::Disguised);
+        icons.push(OverheadIconSlot::Disguised);
     }
     icons.truncate(H_POS.len());
-    icons
+}
+
+/// `CG_PlayerSprites`: icons in slot order (max 9, `CG_PlayerFloatSprite` drops the rest).
+/// Fireteam sprites are drawn by `ui/fireteam.rs`; shoutcaster-only icons are omitted.
+#[must_use]
+pub fn player_sprites(viewer: &SpriteViewer, target: &SpriteTarget) -> Vec<OverheadIcon> {
+    let mut slots = Vec::new();
+    player_sprites_into(
+        viewer,
+        SpriteTargetRef {
+            team: target.team,
+            e_flags: target.e_flags,
+            powerups: target.powerups,
+            voice_sprite: target.voice_sprite.as_deref(),
+            head_visible: target.head_visible,
+        },
+        &mut slots,
+    );
+    slots
+        .into_iter()
+        .filter_map(|slot| match slot {
+            OverheadIconSlot::Objective => Some(OverheadIcon::Objective),
+            OverheadIconSlot::Invulnerable => Some(OverheadIcon::Invulnerable),
+            OverheadIconSlot::Revive => Some(OverheadIcon::Revive),
+            OverheadIconSlot::Disconnect => Some(OverheadIcon::Disconnect),
+            OverheadIconSlot::Voice => target.voice_sprite.clone().map(OverheadIcon::Voice),
+            OverheadIconSlot::Talk => Some(OverheadIcon::Talk),
+            OverheadIconSlot::Disguised => Some(OverheadIcon::Disguised),
+        })
+        .collect()
 }
 
 /// `CG_PlayerFloatSprite` offset of slot `slot` (ET space): `(right, up)` from the origin.
@@ -465,6 +568,10 @@ pub struct OverheadSpriteBillboard {
 pub struct OverheadSpriteState {
     vfs: Option<usize>,
     quad: Option<Handle<Mesh>>,
+    /// Direct O(1) cache for the 6 fixed static overhead icon materials (avoids per-frame string
+    /// hashing into [`Self::materials`]).
+    static_materials: [Option<Handle<StandardMaterial>>; STATIC_ICON_COUNT],
+    /// Dynamic voice-chat sprite materials keyed by lowercased shader name.
     materials: HashMap<String, Handle<StandardMaterial>>,
     spawned: HashMap<(i32, usize), (Entity, Handle<StandardMaterial>)>,
     /// Hidden billboards kept for reuse (#218): an icon blinking behind smoke or moving
@@ -536,6 +643,27 @@ pub fn sprite_image_path(vfs: Option<&MapVfsResource>, shader: &str) -> String {
         .unwrap_or_else(|| shader.to_owned())
 }
 
+fn build_sprite_material(
+    shader: &str,
+    vfs: Option<&MapVfsResource>,
+    images: &mut Assets<Image>,
+    materials: &mut Assets<StandardMaterial>,
+) -> Handle<StandardMaterial> {
+    let path = sprite_image_path(vfs, shader);
+    let texture = vfs
+        .and_then(|v| load_vfs_image(&v.vfs, &path, images))
+        .map(|img| img.handle)
+        .unwrap_or_else(|| images.add(procedural_sprite(shader)));
+    materials.add(StandardMaterial {
+        base_color_texture: Some(texture),
+        unlit: true,
+        alpha_mode: AlphaMode::Blend,
+        double_sided: true,
+        cull_mode: None,
+        ..default()
+    })
+}
+
 fn sprite_material(
     state: &mut OverheadSpriteState,
     shader: &str,
@@ -555,21 +683,34 @@ fn sprite_material(
         return h.clone();
     }
     let key = key.to_owned();
-    let path = sprite_image_path(vfs, shader);
-    let texture = vfs
-        .and_then(|v| load_vfs_image(&v.vfs, &path, images))
-        .map(|img| img.handle)
-        .unwrap_or_else(|| images.add(procedural_sprite(shader)));
-    let handle = materials.add(StandardMaterial {
-        base_color_texture: Some(texture),
-        unlit: true,
-        alpha_mode: AlphaMode::Blend,
-        double_sided: true,
-        cull_mode: None,
-        ..default()
-    });
+    let handle = build_sprite_material(shader, vfs, images, materials);
     state.materials.insert(key, handle.clone());
     handle
+}
+
+fn icon_material(
+    state: &mut OverheadSpriteState,
+    icon: OverheadIconSlot,
+    voice_shader: Option<&str>,
+    vfs: Option<&MapVfsResource>,
+    images: &mut Assets<Image>,
+    materials: &mut Assets<StandardMaterial>,
+) -> Handle<StandardMaterial> {
+    if let (Some(idx), Some(shader)) = (icon.static_index(), icon.static_shader()) {
+        if let Some(handle) = &state.static_materials[idx] {
+            return handle.clone();
+        }
+        let handle = build_sprite_material(shader, vfs, images, materials);
+        state.static_materials[idx] = Some(handle.clone());
+        return handle;
+    }
+    sprite_material(
+        state,
+        voice_shader.unwrap_or_default(),
+        vfs,
+        images,
+        materials,
+    )
 }
 
 /// Returns `true` when an active tactical smoke plume occludes an overhead icon / nameplate
@@ -598,6 +739,7 @@ struct OverheadPlayerSnapshot {
 pub struct OverheadSpriteScratch {
     plumes: Vec<ActiveSmokePlume>,
     players: Vec<OverheadPlayerSnapshot>,
+    icons: Vec<OverheadIconSlot>,
     wanted: HashMap<(i32, usize), (Transform, Handle<StandardMaterial>)>,
     last_cvar_gen: Option<u64>,
     dynamic: DynamicIconCvars,
@@ -641,6 +783,7 @@ pub fn update_overhead_sprites_system(
     let vfs_ptr = vfs.as_ref().map(|v| Arc::as_ptr(&v.vfs) as usize);
     if vfs_ptr != state.vfs {
         state.vfs = vfs_ptr;
+        state.static_materials = Default::default();
         state.materials.clear();
     }
     let active = frame.as_ref().is_some_and(|f| f.active);
@@ -750,20 +893,21 @@ pub fn update_overhead_sprites_system(
                         .fraction
                         >= 1.0
                 });
-        let target = SpriteTarget {
+        // Voice sprites only show over teammates (borrowed `&str`, zero per-frame `String` alloc).
+        let voice_sprite = if same_team {
+            voice.active(ent.client_num, now)
+        } else {
+            None
+        };
+        let target = SpriteTargetRef {
             team: info.team,
             e_flags: ent.e_flags,
             powerups: ent.powerups,
-            // Voice sprites only show over teammates.
-            voice_sprite: if same_team {
-                voice.active(ent.client_num, now).map(str::to_owned)
-            } else {
-                None
-            },
+            voice_sprite,
             head_visible,
         };
-        let icons = player_sprites(&viewer, &target);
-        if icons.is_empty() {
+        player_sprites_into(&viewer, target, &mut scratch.icons);
+        if scratch.icons.is_empty() {
             continue;
         }
         let scale = dynamic.icon_scale(
@@ -775,8 +919,8 @@ pub fn update_overhead_sprites_system(
                 .map(|o| o.origin),
         );
         let dead = ent.e_flags & EF_DEAD != 0;
-        for (slot, icon) in icons.iter().enumerate() {
-            let height = icon_height(*icon == OverheadIcon::Objective, dead);
+        for (slot, &icon) in scratch.icons.iter().enumerate() {
+            let height = icon_height(icon == OverheadIconSlot::Objective, dead);
             let Some((h, z)) = sprite_slot_offset(slot, height, ent.anim_movetype != 0) else {
                 break;
             };
@@ -787,9 +931,10 @@ pub fn update_overhead_sprites_system(
             let transform = Transform::from_translation(pos)
                 .with_rotation(camera.rotation)
                 .with_scale(Vec3::splat(2.0 * FLOAT_SPRITE_RADIUS * scale));
-            let material = sprite_material(
+            let material = icon_material(
                 state,
-                icon.shader(),
+                icon,
+                voice_sprite,
                 vfs.as_deref(),
                 &mut images,
                 &mut materials,
@@ -851,6 +996,9 @@ pub fn update_overhead_sprites_system(
                     MeshMaterial3d(material.clone()),
                     transform,
                     Visibility::Inherited,
+                    // Overhead sprites face the main camera and follow the local viewer's team/role
+                    // rules; keep them on layer 0 so multiview PIPs never render them (#357).
+                    RenderLayers::layer(0),
                     NotShadowCaster,
                     NotShadowReceiver,
                 ))

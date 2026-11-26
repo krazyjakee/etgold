@@ -5,8 +5,8 @@ use glam::{Mat3, Mat4, Quat, Vec3};
 
 use crate::error::ModelError;
 use crate::types::{
-    BinReader, MAX_QPATH, SkeletonPose, angle_forward, angles_to_axis, checked_offset,
-    checked_span, non_negative_count, short_to_angle_deg,
+    BinReader, MAX_QPATH, SkeletonPose, angle_forward, checked_offset, checked_span,
+    non_negative_count, short_to_angle_deg,
 };
 
 /// `.mdx` magic identifier (`"MDXW"`).
@@ -242,7 +242,7 @@ impl MdxSkeleton {
                 continue;
             };
             let b = &f_bones[bone_idx];
-            let rot = bone_angles_to_mat3(decode_compressed_angles3(b.angles));
+            let rot = Mat3::from_quat(bone_angles_to_quat(b.angles));
             let translation = if info.parent < 0 {
                 root_translation
             } else {
@@ -623,19 +623,15 @@ impl FrameLerpMode {
     }
 
     #[inline]
-    fn eval_rot(self, old: [i16; 3], new: [i16; 3]) -> Mat3 {
+    fn eval_rot(self, old: [i16; 3], new: [i16; 3]) -> Quat {
         match self {
-            Self::UseNew => bone_angles_to_mat3(decode_compressed_angles3(new)),
-            Self::UseOld => bone_angles_to_mat3(decode_compressed_angles3(old)),
+            Self::UseNew => bone_angles_to_quat(new),
+            Self::UseOld => bone_angles_to_quat(old),
             Self::Blend(front) => {
                 if old == new {
-                    return bone_angles_to_mat3(decode_compressed_angles3(new));
+                    return bone_angles_to_quat(new);
                 }
-                slerp_mat3(
-                    bone_angles_to_mat3(decode_compressed_angles3(old)),
-                    bone_angles_to_mat3(decode_compressed_angles3(new)),
-                    front,
-                )
+                nlerp_quat(bone_angles_to_quat(old), bone_angles_to_quat(new), front)
             }
         }
     }
@@ -690,7 +686,7 @@ fn evaluate_skeleton_frames_into(
 
     let has_torso_offset = torso_angles_offset.length_squared() > 1e-8;
     let full_torso_rot = if has_torso_offset {
-        Some(angles_to_axis(torso_angles_offset))
+        Some(angles_to_quat(torso_angles_offset))
     } else {
         None
     };
@@ -709,7 +705,7 @@ fn evaluate_skeleton_frames_into(
         let w = info.torso_weight.clamp(0.0, 1.0);
         let is_root = info.parent < 0;
 
-        let (rot, dir) = if w >= 1.0 {
+        let (rot_q, dir) = if w >= 1.0 {
             let torso_old_b = &f_torso_old.bones[bone_idx];
             let torso_new_b = &f_torso_new.bones[bone_idx];
             let mut rot = torso_mode.eval_rot(torso_old_b.angles, torso_new_b.angles);
@@ -745,7 +741,7 @@ fn evaluate_skeleton_frames_into(
             if let Some(full_rot) = full_torso_rot {
                 torso_rot = full_rot * torso_rot;
             }
-            let rot = slerp_mat3(legs_rot, torso_rot, w);
+            let rot = nlerp_quat(legs_rot, torso_rot, w);
             let dir = if is_root {
                 Vec3::ZERO
             } else {
@@ -760,6 +756,7 @@ fn evaluate_skeleton_frames_into(
             (rot, dir)
         };
 
+        let rot = Mat3::from_quat(rot_q);
         let translation = if is_root {
             root_translation
         } else {
@@ -776,26 +773,63 @@ fn evaluate_skeleton_frames_into(
     }
 }
 
-/// Convert `.mdx`/`.mds` compressed bone Euler angles `(pitch, yaw, roll)` in degrees into the
-/// model-space 3×3 bone rotation matrix matching Wolf:ET `R_CalcBone` + `RB_MDM_SurfaceAnim`.
+/// Half-angle conversion factor from compressed id Tech 3 `i16` angles (`360 / 65536` deg) to rad.
+const SHORT_TO_HALF_RAD: f32 = std::f32::consts::PI / 65536.0;
+/// Half-angle conversion factor from degrees to radians.
+const HALF_DEG_TO_RAD: f32 = std::f32::consts::PI / 360.0;
+
+/// Convert id Tech 3 Euler half-angles `(pitch/2, yaw/2, roll/2)` in radians directly into a unit
+/// [`Quat`] matching [`crate::types::angles_to_axis`] (`R_z(yaw) * R_y(pitch) * R_x(roll)`).
+#[inline]
+fn euler_half_rad_to_quat(half_pitch: f32, half_yaw: f32, half_roll: f32) -> Quat {
+    let (sp, cp) = half_pitch.sin_cos();
+    let (sy, cy) = half_yaw.sin_cos();
+    let (sr, cr) = half_roll.sin_cos();
+
+    Quat::from_xyzw(
+        cy * cp * sr - sy * sp * cr,
+        cy * sp * cr + sy * cp * sr,
+        sy * cp * cr - cy * sp * sr,
+        cy * cp * cr + sy * sp * sr,
+    )
+}
+
+/// Convert id Tech 3 Euler angles `(pitch, yaw, roll)` in degrees into a unit [`Quat`] equivalent
+/// to [`crate::types::angles_to_axis`].
+#[inline]
+fn angles_to_quat(angles_deg: Vec3) -> Quat {
+    euler_half_rad_to_quat(
+        angles_deg.x * HALF_DEG_TO_RAD,
+        angles_deg.y * HALF_DEG_TO_RAD,
+        angles_deg.z * HALF_DEG_TO_RAD,
+    )
+}
+
+/// Convert `.mdx`/`.mds` compressed bone Euler angles `[pitch, yaw, roll]` directly into the
+/// model-space unit [`Quat`] matching `angles_to_axis(angles).transpose()` (Wolf:ET `R_CalcBone`
+/// + `RB_MDM_SurfaceAnim`).
 ///
 /// In Wolf:ET `tr_animation_mdm.c`, `AnglesToAxis(angles, bone->matrix)` writes `[forward, left,
 /// up]` into the **rows** of `bone->matrix[3][4]`, and skinning/tag evaluation dots each row with
-/// bone-local offsets (`DotProduct(bone->matrix[row], offset)`). Because [`angles_to_axis`] places
-/// `[forward, left, up]` in columns, the column-vector transform matrix is its transpose.
+/// bone-local offsets (`DotProduct(bone->matrix[row], offset)`). Because `angles_to_axis` places
+/// `[forward, left, up]` in columns, the column-vector transform matrix is its orthonormal
+/// transpose (inverse), which for a unit quaternion is its conjugate.
 #[inline]
-fn bone_angles_to_mat3(angles_deg: Vec3) -> Mat3 {
-    angles_to_axis(angles_deg).transpose()
+fn bone_angles_to_quat(angles: [i16; 3]) -> Quat {
+    euler_half_rad_to_quat(
+        f32::from(angles[0]) * SHORT_TO_HALF_RAD,
+        f32::from(angles[1]) * SHORT_TO_HALF_RAD,
+        f32::from(angles[2]) * SHORT_TO_HALF_RAD,
+    )
+    .conjugate()
 }
 
 #[inline]
-fn slerp_mat3(a: Mat3, b: Mat3, t: f32) -> Mat3 {
-    let q0 = Quat::from_mat3(&a).normalize();
-    let q1 = Quat::from_mat3(&b).normalize();
+fn nlerp_quat(q0: Quat, q1: Quat, t: f32) -> Quat {
     // Normalized linear interpolation matches slerp closely over adjacent animation keyframes
-    // while avoiding acos/sin transcendentals on every bone.
-    let q1 = if q0.dot(q1) < 0.0 { -q1 } else { q1 };
-    Mat3::from_quat(q0.lerp(q1, t).normalize())
+    // while avoiding acos/sin transcendentals on every bone. `Quat::lerp` performs the
+    // shortest-path hemisphere flip and normalizes the result.
+    q0.lerp(q1, t)
 }
 
 #[inline]
@@ -810,15 +844,57 @@ fn lerp_unit_dir(a: Vec3, b: Vec3, t: f32) -> Vec3 {
 }
 
 #[inline]
-fn decode_compressed_angles3(b: [i16; 3]) -> Vec3 {
-    Vec3::new(
-        short_to_angle_deg(b[0]),
-        short_to_angle_deg(b[1]),
-        short_to_angle_deg(b[2]),
-    )
-}
-
-#[inline]
 fn decode_compressed_angles2(b: [i16; 2]) -> (f32, f32) {
     (short_to_angle_deg(b[0]), short_to_angle_deg(b[1]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::angles_to_axis;
+
+    #[test]
+    fn direct_euler_quats_match_angles_to_axis_and_transpose() {
+        let samples = [
+            Vec3::ZERO,
+            Vec3::new(90.0, 0.0, 0.0),
+            Vec3::new(0.0, 90.0, 0.0),
+            Vec3::new(0.0, 0.0, 90.0),
+            Vec3::new(60.0, 60.0, 60.0),
+            Vec3::new(-16.8, 105.1, 86.3),
+            Vec3::new(72.5, -37.7, 140.8),
+            Vec3::new(85.6, -152.3, 30.1),
+            Vec3::new(-180.0, 180.0, -90.0),
+        ];
+
+        for deg in samples {
+            let q = angles_to_quat(deg);
+            assert!((q.length_squared() - 1.0).abs() < 1e-5);
+            let expected = angles_to_axis(deg);
+            let actual = Mat3::from_quat(q);
+            assert!(
+                actual.abs_diff_eq(expected, 1e-5),
+                "angles_to_quat mismatch for {deg:?}: expected {expected:?}, got {actual:?}"
+            );
+
+            let shorts = [
+                (deg.x * (65536.0 / 360.0)).round() as i16,
+                (deg.y * (65536.0 / 360.0)).round() as i16,
+                (deg.z * (65536.0 / 360.0)).round() as i16,
+            ];
+            let decoded = Vec3::new(
+                short_to_angle_deg(shorts[0]),
+                short_to_angle_deg(shorts[1]),
+                short_to_angle_deg(shorts[2]),
+            );
+            let bq = bone_angles_to_quat(shorts);
+            assert!((bq.length_squared() - 1.0).abs() < 1e-5);
+            let expected_bone = angles_to_axis(decoded).transpose();
+            let actual_bone = Mat3::from_quat(bq);
+            assert!(
+                actual_bone.abs_diff_eq(expected_bone, 1e-5),
+                "bone_angles_to_quat mismatch: expected {expected_bone:?}, got {actual_bone:?}"
+            );
+        }
+    }
 }

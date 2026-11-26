@@ -16,7 +16,8 @@ use bevy_hanabi::{
     SizeOverLifetimeModifier, SpawnerSettings,
 };
 
-use crate::vfx::soft_particles::SoftDepthParams;
+use crate::vfx::soft_particles::{AlphaDiscardModifier, SoftDepthParams};
+use crate::vfx::sprites::VfxSpriteKind;
 
 /// Initial particle velocity distribution.
 #[derive(Debug, Clone, Copy)]
@@ -64,7 +65,7 @@ struct FxSpec {
     /// `#307`: `etgold_particle_light` (`Vec4`) RGB-only lighting multiplier.
     lit: bool,
     /// Bind a stock W:ET particle sprite texture via [`crate::vfx::sprites::attach_sprite_slot`].
-    textured: bool,
+    sprite: Option<VfxSpriteKind>,
 }
 
 const DEFAULT_SPEC: FxSpec = FxSpec {
@@ -86,7 +87,7 @@ const DEFAULT_SPEC: FxSpec = FxSpec {
     speed_prop: false,
     life_prop: false,
     lit: false,
-    textured: false,
+    sprite: None,
 };
 
 fn build(spec: &FxSpec) -> EffectAsset {
@@ -219,8 +220,8 @@ fn build_with_depth(spec: &FxSpec, depth: Option<SoftDepthParams>) -> EffectAsse
     let mut module = writer.finish();
     let depth_fade = depth.map(|d| d.attach(&mut module, spec.additive));
     let sprite_tex = spec
-        .textured
-        .then(|| crate::vfx::sprites::attach_sprite_slot(&mut module));
+        .sprite
+        .map(|kind| crate::vfx::sprites::attach_sprite_slot(&mut module, kind));
     let name = if depth_fade.is_some() {
         format!("{}_soft_depth", spec.name)
     } else {
@@ -291,6 +292,9 @@ fn build_with_depth(spec: &FxSpec, depth: Option<SoftDepthParams>) -> EffectAsse
     }));
     if let Some(tex) = sprite_tex {
         asset = asset.render(tex);
+        if !spec.additive {
+            asset = asset.render(AlphaDiscardModifier);
+        }
     } else if spec.round {
         // Feathered `smokePuff`-like sprites instead of hard-edged discs.
         asset = asset.render(crate::vfx::soft_particles::SoftPuffModifier {
@@ -320,7 +324,7 @@ const IMPACT_DUST: FxSpec = FxSpec {
     accel: Vec3::new(0.0, 8.0, 0.0),
     drag: 2.2,
     lit: true,
-    textured: true,
+    sprite: Some(VfxSpriteKind::SmokePuff),
     ..DEFAULT_SPEC
 };
 
@@ -340,7 +344,7 @@ const IMPACT_DIRT: FxSpec = FxSpec {
     accel: Vec3::new(0.0, -520.0, 0.0),
     round: true,
     lit: true,
-    textured: true,
+    sprite: Some(VfxSpriteKind::GroundSplash),
     ..DEFAULT_SPEC
 };
 
@@ -380,7 +384,7 @@ const IMPACT_SNOW: FxSpec = FxSpec {
     accel: Vec3::new(0.0, -45.0, 0.0),
     drag: 2.6,
     lit: true,
-    textured: true,
+    sprite: Some(VfxSpriteKind::SmokePuff),
     ..DEFAULT_SPEC
 };
 
@@ -423,7 +427,7 @@ const DEBRIS_TINTED: FxSpec = FxSpec {
     round: true,
     tinted: true,
     lit: true,
-    textured: true,
+    sprite: Some(VfxSpriteKind::GroundSplash),
     ..DEFAULT_SPEC
 };
 
@@ -442,7 +446,7 @@ const SHOCKWAVE: FxSpec = FxSpec {
     lifetime: (0.32, 0.48),
     drag: 3.4,
     lit: true,
-    textured: true,
+    sprite: Some(VfxSpriteKind::SmokePuff),
     ..DEFAULT_SPEC
 };
 
@@ -464,7 +468,7 @@ const BLAST_SMOKE: FxSpec = FxSpec {
     accel: Vec3::new(0.0, 44.0, 0.0),
     drag: 0.8,
     lit: true,
-    textured: true,
+    sprite: Some(VfxSpriteKind::SmokePuff),
     ..DEFAULT_SPEC
 };
 
@@ -487,7 +491,7 @@ const BLAST_DIRT: FxSpec = FxSpec {
     accel: Vec3::new(0.0, -720.0, 0.0),
     round: true,
     lit: true,
-    textured: true,
+    sprite: Some(VfxSpriteKind::GroundSplash),
     ..DEFAULT_SPEC
 };
 
@@ -513,7 +517,7 @@ const SMOKE_PUFF: FxSpec = FxSpec {
     drift: true,
     life_prop: true,
     lit: true,
-    textured: true,
+    sprite: Some(VfxSpriteKind::SmokePuff),
     ..DEFAULT_SPEC
 };
 
@@ -541,7 +545,7 @@ const SMOKE_COLUMN: FxSpec = FxSpec {
     drift: true,
     life_prop: true,
     lit: true,
-    textured: true,
+    sprite: Some(VfxSpriteKind::SmokePuff),
     ..DEFAULT_SPEC
 };
 
@@ -564,7 +568,7 @@ const ROCKET_TRAIL: FxSpec = FxSpec {
     accel: Vec3::new(0.0, 10.0, 0.0),
     drag: 0.5,
     lit: true,
-    textured: true,
+    sprite: Some(VfxSpriteKind::SmokePuff),
     ..DEFAULT_SPEC
 };
 
@@ -653,7 +657,7 @@ const BLOOD_TRAIL: FxSpec = FxSpec {
     along_velocity: true,
     round: false,
     lit: true,
-    textured: true,
+    sprite: Some(VfxSpriteKind::BloodSplat),
     ..DEFAULT_SPEC
 };
 
@@ -780,6 +784,18 @@ mod tests {
                 "{}",
                 spec.name
             );
+            if let Some(kind) = spec.sprite {
+                assert!(
+                    asset
+                        .module()
+                        .texture_layout()
+                        .get_slot_by_name(kind.slot_name())
+                        .is_some(),
+                    "{}: missing sprite texture slot {}",
+                    spec.name,
+                    kind.slot_name()
+                );
+            }
         }
 
         // `#200` depth-soft variants bind the scene-depth slot while keeping their properties.

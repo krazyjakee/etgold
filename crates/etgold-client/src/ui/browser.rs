@@ -2061,14 +2061,18 @@ fn unsorted_visible_rows(browser: &ServerBrowserState, extras: &BrowserExtras) -
             } else {
                 extras.recent.iter().map(|(a, _)| *a).collect()
             };
+            let mut by_addr: HashMap<SocketAddr, &ServerEntry> =
+                HashMap::with_capacity(browser.servers.len());
+            for server in &browser.servers {
+                by_addr.entry(server.address).or_insert(server);
+            }
             let needle = browser.search_text.trim().to_ascii_lowercase();
             addrs
                 .into_iter()
                 .map(|addr| {
-                    browser
-                        .servers
-                        .iter()
-                        .find(|s| s.address == addr)
+                    by_addr
+                        .get(&addr)
+                        .copied()
                         .cloned()
                         .unwrap_or_else(|| placeholder_entry(addr, extras.known_name(addr)))
                 })
@@ -2082,6 +2086,14 @@ fn unsorted_visible_rows(browser: &ServerBrowserState, extras: &BrowserExtras) -
                 .collect()
         }
     }
+}
+
+/// Zero-allocation ASCII case-insensitive string comparator for sorting server info keys.
+fn cmp_ascii_ignore_case(a: &str, b: &str) -> std::cmp::Ordering {
+    a.bytes()
+        .map(|byte| byte.to_ascii_lowercase())
+        .cmp(b.bytes().map(|byte| byte.to_ascii_lowercase()))
+        .then_with(|| a.cmp(b))
 }
 
 fn format_ago(since: Instant) -> String {
@@ -2154,7 +2166,7 @@ pub fn render_server_details(
             }
             Some(info) => {
                 let mut pairs: Vec<(&str, &str)> = info.iter().collect();
-                pairs.sort_by_key(|(k, _)| k.to_ascii_lowercase());
+                pairs.sort_unstable_by(|(a, _), (b, _)| cmp_ascii_ignore_case(a, b));
                 egui::ScrollArea::vertical()
                     .id_salt(format!("{id}_info"))
                     .max_height(170.0)
@@ -3193,21 +3205,23 @@ fn render_server_browser(
                                     row_rect.min,
                                     egui::pos2(row_rect.max.x - w_fav, row_rect.max.y),
                                 );
-                                let hover_tip = match &srv.compatibility {
-                                    ModCompatibility::Compatible => {
-                                        format!("{}  (double-click to join)", srv.address)
-                                    }
-                                    ModCompatibility::Unsupported { reason, .. } => {
-                                        format!("{}  — {reason}", srv.address)
-                                    }
-                                };
                                 let row_resp = ui
                                     .interact(
                                         data_rect,
                                         ui.id().with(("srv_row", srv.address)),
                                         egui::Sense::click(),
                                     )
-                                    .on_hover_text(hover_tip);
+                                    .on_hover_ui(|ui| {
+                                        let hover_tip = match &srv.compatibility {
+                                            ModCompatibility::Compatible => {
+                                                format!("{}  (double-click to join)", srv.address)
+                                            }
+                                            ModCompatibility::Unsupported { reason, .. } => {
+                                                format!("{}  — {reason}", srv.address)
+                                            }
+                                        };
+                                        ui.label(hover_tip);
+                                    });
 
                                 if selected {
                                     ui.painter().rect_filled(

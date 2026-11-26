@@ -14,7 +14,7 @@
 use bevy::prelude::*;
 use bevy::window::{
     Monitor, MonitorSelection, PrimaryMonitor, PrimaryWindow, VideoMode, VideoModeSelection,
-    WindowMode, WindowMoved, WindowPosition,
+    WindowMode, WindowMoved, WindowPosition, WindowResized,
 };
 use bevy_egui::{EguiContexts, egui};
 use etgold_cvar::{CmdArgs, CvarFlags, CvarRegistry};
@@ -454,6 +454,7 @@ impl Plugin for VideoSettingsPlugin {
                     video_confirm_timeout_system,
                     apply_video_settings_system,
                     track_window_location_system,
+                    reconcile_window_physical_size_system,
                 )
                     .chain(),
             )
@@ -629,6 +630,64 @@ pub fn track_window_location_system(
     if cvars.0.get_str("r_windowLocation") != Some(value.as_str()) {
         let _ = cvars.0.set("r_windowLocation", &value);
     }
+}
+
+/// `Update`: reconciles [`Window::resolution`] with the live OS surface size when a window
+/// manager (e.g., X11/Cinnamon panel struts) clamps a decorated window smaller than the requested
+/// resolution without emitting a follow-up `ConfigureNotify` resize event.
+///
+/// Without this reconciliation, Bevy's `SurfaceConfiguration` stays at the unclamped requested
+/// dimensions forever while Vulkan `vkAcquireNextImageKHR` returns `Outdated` every frame,
+/// dropping frames to ~20 FPS.
+pub fn reconcile_window_physical_size_system(
+    mut windows: Query<(Entity, &mut Window), With<PrimaryWindow>>,
+    mut window_resized: MessageWriter<WindowResized>,
+    mut mismatch_frames: Local<u8>,
+    _non_send: bevy::ecs::system::NonSendMarker,
+) {
+    let Ok((entity, mut window)) = windows.single_mut() else {
+        return;
+    };
+    if window.mode != WindowMode::Windowed {
+        *mismatch_frames = 0;
+        return;
+    }
+    let actual = bevy::winit::WINIT_WINDOWS.with_borrow(|winit_windows| {
+        winit_windows.get_window(entity).map(|w| w.inner_size())
+    });
+    let Some(actual) = actual else {
+        return;
+    };
+    if actual.width == 0 || actual.height == 0 {
+        *mismatch_frames = 0;
+        return;
+    }
+    let (cur_w, cur_h) = (window.physical_width(), window.physical_height());
+    if (actual.width, actual.height) == (cur_w, cur_h) {
+        *mismatch_frames = 0;
+        return;
+    }
+    *mismatch_frames = mismatch_frames.saturating_add(1);
+    // Allow 3 frames for normal async WM resize acknowledgements before correcting a clamp.
+    if *mismatch_frames < 3 {
+        return;
+    }
+    *mismatch_frames = 0;
+    info!(
+        requested_w = cur_w,
+        requested_h = cur_h,
+        actual_w = actual.width,
+        actual_h = actual.height,
+        "reconciling window resolution with OS drawable size"
+    );
+    window
+        .resolution
+        .set_physical_resolution(actual.width, actual.height);
+    window_resized.write(WindowResized {
+        window: entity,
+        width: window.width(),
+        height: window.height(),
+    });
 }
 
 /// Keep-settings prompt (`vid_confirm.menu`).

@@ -51,6 +51,7 @@ use crate::render::bsp_loader::LoadedMapAssets;
 use crate::render::presets::RenderSettings;
 use crate::render::sky::SkyPortalCamera;
 use crate::render::visual_lab::VisualLabConfig;
+use crate::vfx::HanabiTextureBindGeneration;
 use crate::vfx::particles::VfxEffectPresets;
 
 /// Name of the scene-depth texture slot of depth-soft effects.
@@ -133,6 +134,9 @@ impl SoftDepthFadeModifier {
         let sd_x = clamp((sd_scene_z - sd_particle_z) / {fade:.4}, 0.0, 1.0);
         let sd_fade = mix({min_fade:.4}, 1.0, sd_x * sd_x * (3.0 - 2.0 * sd_x));
         {apply}
+        if (color.a < 0.004) {{
+            discard;
+        }}
     }}
 "
         )
@@ -245,6 +249,9 @@ impl SoftPuffModifier {
         let sp_x = clamp((sp_d - {inner:.4}) / {span:.4}, 0.0, 1.0);
         let sp_fade = 1.0 - sp_x * sp_x * (3.0 - 2.0 * sp_x);
         {apply}
+        if (color.a < 0.004) {{
+            discard;
+        }}
     }}
 ",
             span = 1.0 - inner,
@@ -294,6 +301,76 @@ impl RenderModifier for SoftPuffModifier {
     ) -> Result<(), ExprError> {
         context.set_needs_uv();
         context.fragment_code += &self.fragment_code();
+        Ok(())
+    }
+
+    fn boxed_render_clone(&self) -> Box<dyn RenderModifier> {
+        Box::new(*self)
+    }
+
+    fn as_modifier(&self) -> &dyn Modifier {
+        self
+    }
+}
+
+/// `bevy_hanabi` render modifier discarding transparent sprite fragments (`color.a < 0.004`)
+/// after sprite texture modulation to cut overdraw on large smoke and explosion billboards (#371).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Reflect)]
+pub struct AlphaDiscardModifier;
+
+impl AlphaDiscardModifier {
+    /// WGSL fragment code discarding near-zero alpha fragments.
+    #[must_use]
+    pub fn fragment_code() -> &'static str {
+        "    // AlphaDiscardModifier (etgold #371)
+    if (color.a < 0.004) {
+        discard;
+    }
+"
+    }
+}
+
+impl Modifier for AlphaDiscardModifier {
+    fn context(&self) -> ModifierContext {
+        ModifierContext::Render
+    }
+
+    fn as_render(&self) -> Option<&dyn RenderModifier> {
+        Some(self)
+    }
+
+    fn as_render_mut(&mut self) -> Option<&mut dyn RenderModifier> {
+        Some(self)
+    }
+
+    fn into_boxed_render(self: Box<Self>) -> Option<Box<dyn RenderModifier>> {
+        Some(self)
+    }
+
+    fn attributes(&self) -> Cow<'_, [Attribute]> {
+        Cow::Borrowed(&[])
+    }
+
+    fn boxed_clone(&self) -> Box<dyn Modifier> {
+        Box::new(*self)
+    }
+
+    fn apply(&self, _module: &mut Module, context: &mut ShaderWriter) -> Result<(), ExprError> {
+        Err(ExprError::InvalidModifierContext(
+            context.modifier_context(),
+            ModifierContext::Render,
+            "",
+        ))
+    }
+}
+
+impl RenderModifier for AlphaDiscardModifier {
+    fn apply_render(
+        &self,
+        _module: &mut Module,
+        context: &mut HanabiRenderContext,
+    ) -> Result<(), ExprError> {
+        context.fragment_code += Self::fragment_code();
         Ok(())
     }
 
@@ -374,6 +451,8 @@ pub struct SoftDepthParticle;
 pub struct SoftParticleDepthSource {
     /// Destination `R16Float` image.
     pub image: Handle<Image>,
+    /// Whether at least one [`SoftDepthParticle`] emitter is currently active/visible (#371).
+    pub has_active_emitters: bool,
 }
 
 /// Creates the `R16Float` depth-copy target of `size` (GPU-only, zero = "infinitely far").
@@ -388,11 +467,12 @@ pub fn new_soft_depth_image(size: UVec2) -> Image {
 /// Keeps [`SoftParticleDepth`], the main camera's [`SoftParticleDepthSource`] and live soft
 /// effects' [`EffectMaterial`]s in sync with `r_expSoftParticles` and the camera size (`#200`).
 ///
-/// Once allocated at a real viewport size (`> 1x1`), the depth-copy `Handle<Image>` is reused
-/// across off/on toggles and resizes because `bevy_hanabi 0.20` caches its `@group(2)` material
-/// bind group without hashing image asset IDs — swapping the handle would leave cached effects
-/// sampling a dead texture. The depth-copy and fragment shaders both map via normalized UV so the
-/// reused target stays full-frame even after a resize.
+/// Allocation is deferred until `cam.physical_target_size()` reports a real non-zero viewport so
+/// no temporary `1x1` depth texture is ever published and dropped on frame 1 (`#352`). Once
+/// allocated, that single `Handle<Image>` is reused across off/on toggles and resizes because
+/// `bevy_hanabi 0.20` caches its `@group(2)` material bind group without hashing image asset IDs.
+/// The depth-copy and fragment shaders both map via normalized UV so the reused target stays
+/// full-frame even after a resize.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn sync_soft_particle_depth_system(
     mut commands: Commands,
@@ -401,6 +481,7 @@ pub fn sync_soft_particle_depth_system(
     loaded_map: Option<Res<LoadedMapAssets>>,
     mut depth: ResMut<SoftParticleDepth>,
     mut images: ResMut<Assets<Image>>,
+    mut bind_gen: Option<ResMut<HanabiTextureBindGeneration>>,
     cameras: Query<
         (Entity, &Camera, Option<&SoftParticleDepthSource>),
         (
@@ -409,7 +490,7 @@ pub fn sync_soft_particle_depth_system(
             Without<crate::render::multiview::MultiviewCamera>,
         ),
     >,
-    mut soft_effects: Query<&mut EffectMaterial, With<SoftDepthParticle>>,
+    mut soft_effects: Query<(&mut EffectMaterial, Option<&Visibility>), With<SoftDepthParticle>>,
     mut cached: Local<Option<(Handle<Image>, UVec2)>>,
 ) {
     let preset = settings
@@ -421,22 +502,19 @@ pub fn sync_soft_particle_depth_system(
         .is_some_and(|c| c.effective(preset, map_name).soft_particles);
     let main = cameras.iter().next();
 
-    let wanted_size = main.filter(|_| enabled).map(|(_, cam, _)| {
-        cam.physical_target_size()
-            .unwrap_or(UVec2::ONE)
-            .max(UVec2::ONE)
-    });
+    let wanted_size = main
+        .filter(|_| enabled)
+        .and_then(|(_, cam, _)| cam.physical_target_size().filter(|s| s.x > 0 && s.y > 0));
     match wanted_size {
         Some(size) => {
-            let reuse = cached
-                .as_ref()
-                .filter(|(_, cached_size)| *cached_size != UVec2::ONE || size == UVec2::ONE)
-                .cloned();
-            let (handle, active_size) = match reuse {
+            let (handle, active_size) = match cached.as_ref().cloned() {
                 Some(pair) => pair,
                 None => {
                     let handle = images.add(new_soft_depth_image(size));
                     *cached = Some((handle.clone(), size));
+                    if let Some(bind_gen) = bind_gen.as_deref_mut() {
+                        bind_gen.bump();
+                    }
                     (handle, size)
                 }
             };
@@ -452,33 +530,41 @@ pub fn sync_soft_particle_depth_system(
         None => {}
     }
 
+    // Track whether at least one soft-depth emitter is active/visible so `soft_depth_copy_pass`
+    // can skip the fullscreen `R16Float` copy pass completely when no soft particles are active
+    // (#371), while keeping live soft effects synchronized on slot 0.
+    let mut has_active_emitters = false;
+    let active_depth_image = depth.image.as_ref();
+    for (mut material, vis) in &mut soft_effects {
+        if vis.is_none_or(|v| *v != Visibility::Hidden) {
+            has_active_emitters = true;
+        }
+        if let Some(image) = active_depth_image
+            && material.images.first() != Some(image)
+        {
+            if material.images.is_empty() {
+                material.images.push(image.clone());
+            } else {
+                material.images[0] = image.clone();
+            }
+        }
+    }
+
     for (entity, _, source) in &cameras {
         let is_main = main.is_some_and(|(e, _, _)| e == entity);
         match (depth.image.as_ref().filter(|_| is_main), source) {
-            (Some(image), Some(src)) if src.image == *image => {}
+            (Some(image), Some(src))
+                if src.image == *image && src.has_active_emitters == has_active_emitters => {}
             (Some(image), _) => {
                 commands.entity(entity).insert(SoftParticleDepthSource {
                     image: image.clone(),
+                    has_active_emitters,
                 });
             }
             (None, Some(_)) => {
                 commands.entity(entity).remove::<SoftParticleDepthSource>();
             }
             (None, None) => {}
-        }
-    }
-
-    // Live soft effects follow the depth target on slot 0 while preserving any sprite texture on
-    // slot 1; once the feature is off they keep their last valid image until recycled.
-    if let Some(image) = depth.image.as_ref() {
-        for mut material in &mut soft_effects {
-            if material.images.first() != Some(image) {
-                if material.images.is_empty() {
-                    material.images.push(image.clone());
-                } else {
-                    material.images[0] = image.clone();
-                }
-            }
         }
     }
 }
@@ -495,10 +581,12 @@ pub fn attach_soft_depth_to_new_effects_system(
         (Entity, &ParticleEffect, Option<&EffectMaterial>),
         (Added<ParticleEffect>, Without<SoftDepthParticle>),
     >,
+    mut depth_sources: Query<&mut SoftParticleDepthSource>,
 ) {
     let (Some(depth_img), Some(presets)) = (depth.image.as_ref(), presets.as_deref()) else {
         return;
     };
+    let mut upgraded_any = false;
     for (entity, pe, existing_mat) in &new_effects {
         if let Some(soft_handle) = presets.soft_depth_variant_for(&pe.handle) {
             let mut images = Vec::with_capacity(1 + existing_mat.map_or(0, |m| m.images.len()));
@@ -511,6 +599,14 @@ pub fn attach_soft_depth_to_new_effects_system(
                 EffectMaterial { images },
                 SoftDepthParticle,
             ));
+            upgraded_any = true;
+        }
+    }
+    if upgraded_any {
+        for mut src in &mut depth_sources {
+            if !src.has_active_emitters {
+                src.has_active_emitters = true;
+            }
         }
     }
 }
@@ -655,6 +751,9 @@ fn soft_depth_copy_pass(
     mut ctx: RenderContext,
 ) {
     let (prepass, source, view_pipeline) = view.into_inner();
+    if !source.has_active_emitters {
+        return;
+    }
     let Some(depth_view) = prepass.depth_only_view() else {
         return;
     };
@@ -783,6 +882,15 @@ mod tests {
         assert!(add.contains("color.rgb * sp_fade"));
     }
 
+    fn camera_with_target_size(size: UVec2) -> (Camera3d, Camera) {
+        let mut cam = Camera::default();
+        cam.computed.target_info = Some(bevy::camera::RenderTargetInfo {
+            physical_size: size,
+            scale_factor: 1.0,
+        });
+        (Camera3d::default(), cam)
+    }
+
     #[test]
     fn depth_target_follows_toggle_and_camera() {
         let mut app = App::new();
@@ -802,6 +910,20 @@ mod tests {
             cfg.enabled = true;
             cfg.soft_particles = true;
         }
+        // Frame 1 before the camera has a real physical target size must NOT allocate a 1x1 image.
+        app.update();
+        assert!(app.world().resource::<SoftParticleDepth>().image.is_none());
+        assert!(app.world().get::<SoftParticleDepthSource>(cam).is_none());
+
+        // Once the camera reports a real viewport size, allocate the persistent target.
+        app.world_mut()
+            .get_mut::<Camera>(cam)
+            .unwrap()
+            .computed
+            .target_info = Some(bevy::camera::RenderTargetInfo {
+            physical_size: UVec2::new(640, 480),
+            scale_factor: 1.0,
+        });
         app.update();
         let image = app
             .world()
@@ -809,21 +931,23 @@ mod tests {
             .image
             .clone()
             .expect("depth target");
-        assert_eq!(
-            app.world()
-                .get::<SoftParticleDepthSource>(cam)
-                .unwrap()
-                .image,
-            image
+        let src = app.world().get::<SoftParticleDepthSource>(cam).unwrap();
+        assert_eq!(src.image, image);
+        assert!(
+            !src.has_active_emitters,
+            "depth copy pass stays idle while no soft particle emitters exist"
         );
         let img = app.world().resource::<Assets<Image>>().get(&image).unwrap();
         assert_eq!(img.texture_descriptor.format, TextureFormat::R16Float);
+        assert_eq!(img.texture_descriptor.size.width, 640);
+        assert_eq!(img.texture_descriptor.size.height, 480);
 
-        // A soft effect entity follows the target.
+        // A soft effect entity follows the target and activates the depth copy pass.
         let fx = app
             .world_mut()
             .spawn((
                 SoftDepthParticle,
+                Visibility::Inherited,
                 EffectMaterial {
                     images: vec![Handle::default()],
                 },
@@ -833,6 +957,21 @@ mod tests {
         assert_eq!(
             app.world().get::<EffectMaterial>(fx).unwrap().images,
             vec![image.clone()]
+        );
+        assert!(
+            app.world()
+                .get::<SoftParticleDepthSource>(cam)
+                .unwrap()
+                .has_active_emitters
+        );
+        // Hiding the only soft emitter deactivates the depth copy pass again.
+        *app.world_mut().get_mut::<Visibility>(fx).unwrap() = Visibility::Hidden;
+        app.update();
+        assert!(
+            !app.world()
+                .get::<SoftParticleDepthSource>(cam)
+                .unwrap()
+                .has_active_emitters
         );
         // Steady state: no new image each frame.
         app.update();
@@ -881,7 +1020,8 @@ mod tests {
             })
             .add_plugins(SoftParticleDepthPlugin)
             .add_systems(Startup, init_vfx_presets);
-        app.world_mut().spawn(Camera3d::default());
+        app.world_mut()
+            .spawn(camera_with_target_size(UVec2::new(640, 480)));
         app.update();
 
         let (covert_hard, covert_soft, fire_hard, fire_soft) = {

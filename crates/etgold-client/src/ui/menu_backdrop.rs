@@ -26,7 +26,7 @@ use crate::render::MapVfsResource;
 use crate::roq::CinematicPlayerState;
 use crate::ui::state::UiScreen;
 use crate::ui::vfs_assets::{
-    UiVfsImages, VfsImageSlot, load_vfs_image, preferred_clouds_path, preferred_huge_logo,
+    UiVfsImages, VfsImageSlot, load_et_clouds_image, preferred_clouds_path, preferred_huge_logo,
     vfs_image_bundle,
 };
 use crate::ui::virtual_screen::{HAnchor, ScreenRect, VAnchor, VRect, VirtualScreen};
@@ -305,12 +305,15 @@ pub struct EtCloudsMaterial {
     pub params: EtCloudsUniform,
     /// `textures/skies_sd/wurzburg_clouds` (or `ui/assets/clouds`).
     #[texture(1)]
+    #[sampler(2)]
     pub clouds: Option<Handle<Image>>,
     /// `textures/skies_sd/ydnar_lightning`.
-    #[texture(2)]
+    #[texture(3)]
+    #[sampler(4)]
     pub lightning: Option<Handle<Image>>,
     /// `ui/assets/background_mask`.
-    #[texture(3)]
+    #[texture(5)]
+    #[sampler(6)]
     pub mask: Option<Handle<Image>>,
 }
 
@@ -421,7 +424,7 @@ impl EtCloudsGpu<'_> {
         let Some(vfs) = self.vfs.as_ref() else {
             return;
         };
-        match load_vfs_image(&vfs.vfs, YDNAR_LIGHTNING, &mut self.images) {
+        match load_et_clouds_image(&vfs.vfs, YDNAR_LIGHTNING, true, &mut self.images) {
             Some(image) => ui_images.insert(YDNAR_LIGHTNING, image),
             None => ui_images.mark_missing(YDNAR_LIGHTNING),
         }
@@ -573,7 +576,7 @@ pub fn update_menu_backdrop_system(
     fade_trigger: Option<ResMut<MenuFadeTrigger>>,
     modals: BackdropModalState<'_>,
     windows: Query<&Window, With<PrimaryWindow>>,
-    mut roots: Query<&mut Visibility, With<MenuBackdropRoot>>,
+    mut roots: Query<(&mut Visibility, &mut BackgroundColor), With<MenuBackdropRoot>>,
     mut layers: Query<
         (
             &BackdropLayer,
@@ -606,7 +609,7 @@ pub fn update_menu_backdrop_system(
     let on_main = *screen.get() == UiScreen::MainMenu;
     let on_menu = matches!(screen.get(), UiScreen::MainMenu | UiScreen::ServerBrowser);
     if !on_menu {
-        for mut vis in &mut roots {
+        for (mut vis, _) in &mut roots {
             vis.set_if_neq(Visibility::Hidden);
         }
         if let Some(mut trigger) = fade_trigger
@@ -623,7 +626,7 @@ pub fn update_menu_backdrop_system(
     // work and hide the tree so the GPU does not draw it either. The fade state is kept so the
     // `MenuFadeTrigger` raised when the cinematic ends still runs the `main_opener` fade-in.
     if gpu.cinematic_playing() {
-        for mut vis in &mut roots {
+        for (mut vis, _) in &mut roots {
             vis.set_if_neq(Visibility::Hidden);
         }
         return;
@@ -650,7 +653,7 @@ pub fn update_menu_backdrop_system(
         || ui_images.contains(CLOUDS)
         || ui_images.contains(LOGO);
     let visible = has_art;
-    for mut vis in &mut roots {
+    for (mut vis, _) in &mut roots {
         vis.set_if_neq(if visible {
             Visibility::Visible
         } else {
@@ -720,6 +723,7 @@ pub fn update_menu_backdrop_system(
             }));
         }
     }
+    let mut clouds_visible = false;
     for (mut node, mut vis) in &mut clouds_nodes {
         match (&anim.material, animated_active) {
             (Some(handle), true) => {
@@ -727,10 +731,23 @@ pub fn update_menu_backdrop_system(
                     node.0 = handle.clone();
                 }
                 vis.set_if_neq(Visibility::Inherited);
+                clouds_visible = true;
             }
             _ => {
                 vis.set_if_neq(Visibility::Hidden);
             }
+        }
+    }
+    // `EtCloudsLayer` outputs an opaque full-screen quad; clear the root fill while it is active
+    // to eliminate 100% full-screen overdraw (#373).
+    let desired_root_bg = if clouds_visible {
+        Color::NONE
+    } else {
+        BACKDROP_TAN
+    };
+    for (_, mut bg) in &mut roots {
+        if bg.0 != desired_root_bg {
+            bg.0 = desired_root_bg;
         }
     }
 
@@ -995,6 +1012,12 @@ mod tests {
         *q.single(world).expect("one backdrop root")
     }
 
+    fn root_background(app: &mut App) -> Color {
+        let world = app.world_mut();
+        let mut q = world.query_filtered::<&BackgroundColor, With<MenuBackdropRoot>>();
+        q.single(world).expect("one backdrop root").0
+    }
+
     fn clouds_node(app: &mut App) -> (Handle<EtCloudsMaterial>, Visibility) {
         let world = app.world_mut();
         // Only the `EtCloudsLayer` node carries an `EtCloudsMaterial`.
@@ -1021,6 +1044,7 @@ mod tests {
         let (handle, vis) = clouds_node(&mut app);
         assert_eq!(vis, Visibility::Inherited);
         assert_eq!(root_visibility(&mut app), Visibility::Visible);
+        assert_eq!(root_background(&mut app), Color::NONE);
         {
             let materials = app.world().resource::<Assets<EtCloudsMaterial>>();
             let material = materials.get(&handle).expect("material bound to node");
@@ -1074,5 +1098,6 @@ mod tests {
         let (_, vis) = clouds_node(&mut app);
         assert_eq!(vis, Visibility::Hidden);
         assert_eq!(root_visibility(&mut app), Visibility::Visible);
+        assert_eq!(root_background(&mut app), BACKDROP_TAN);
     }
 }

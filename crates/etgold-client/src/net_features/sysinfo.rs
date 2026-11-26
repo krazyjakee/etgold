@@ -35,6 +35,8 @@ pub struct SystemInfoState {
     pure_manifest: Option<(i32, String)>,
     /// `sv_cvar` rules and the user's backed-up values.
     pub sv_cvars: SvCvarEnforcer,
+    /// Monotonically incremented whenever `sv_cvars` rules change or are restored.
+    sv_cvars_version: u64,
 }
 
 impl SystemInfoState {
@@ -169,6 +171,8 @@ pub fn systeminfo_system(
     mut cvars: ResMut<CvarStore>,
     mut console: ResMut<ConsoleState>,
     mut state: ResMut<SystemInfoState>,
+    mut last_svcvar_check: Local<Option<(u64, u64)>>,
+    mut last_uinfo_gen: Local<Option<u64>>,
 ) {
     let connected = session
         .net
@@ -176,6 +180,7 @@ pub fn systeminfo_system(
         .is_some_and(|n| n.state() >= ConnectionState::Connected && n.gamestate().is_some());
 
     if !connected {
+        *last_svcvar_check = None;
         // `pure_manifest` alone is enough: a drop right after the gamestate mounted a pure VFS
         // (before systeminfo was applied) must still unlock the filesystem.
         if state.last_systeminfo.is_some()
@@ -183,6 +188,7 @@ pub fn systeminfo_system(
             || !state.sv_cvars.backups().is_empty()
         {
             let restored = state.sv_cvars.restore(&mut cvars.0);
+            state.sv_cvars_version = state.sv_cvars_version.wrapping_add(1);
             if !restored.is_empty() {
                 console.push_line("^2Restoring CVARS forced by server");
                 for (name, value) in restored {
@@ -209,7 +215,9 @@ pub fn systeminfo_system(
         };
         // CG_UpdateSvCvars (re-parsed only when `CS_SVCVAR` changed).
         let svcvar = gs.configstrings.get(&CS_SVCVAR).map_or("", String::as_str);
-        state.sv_cvars.update(svcvar, &cvars.0);
+        if state.sv_cvars.update(svcvar, &cvars.0) {
+            state.sv_cvars_version = state.sv_cvars_version.wrapping_add(1);
+        }
 
         // CL_SystemInfoChanged.
         let sysinfo = gs
@@ -263,18 +271,28 @@ pub fn systeminfo_system(
             state.last_systeminfo = Some(sysinfo);
         }
 
-        // CG_ProcessCvars (only borrow the registry mutably when something must change).
-        let state = &mut *state;
-        if !state.sv_cvars.violations(&cvars.0).is_empty() {
-            for (name, value) in state.sv_cvars.apply(&mut cvars.0) {
-                debug!(cvar = %name, %value, "sv_cvar restriction enforced");
+        // CG_ProcessCvars (skip re-scanning when neither cvars nor `sv_cvar` rules changed,
+        // and only borrow the registry mutably when something must change).
+        let svcvar_key = (cvars.0.generation(), state.sv_cvars_version);
+        if *last_svcvar_check != Some(svcvar_key) {
+            if !state.sv_cvars.rules().is_empty() && !state.sv_cvars.violations(&cvars.0).is_empty()
+            {
+                for (name, value) in state.sv_cvars.apply(&mut cvars.0) {
+                    info!(cvar = %name, %value, "sv_cvar restriction enforced");
+                    console.push_line(format!("^3sv_cvar: {name} forced to {value}"));
+                }
             }
+            *last_svcvar_check = Some((cvars.0.generation(), state.sv_cvars_version));
         }
     }
 
-    // CG_setClientFlags.
-    if cvars.0.get_str("cg_uinfo") != Some(client_uinfo(&cvars.0).as_str()) {
-        sync_userinfo_cvars(&mut cvars.0);
+    // CG_setClientFlags (skip when no cvar changed since the last check).
+    let cvar_gen = cvars.0.generation();
+    if *last_uinfo_gen != Some(cvar_gen) {
+        if cvars.0.get_str("cg_uinfo") != Some(client_uinfo(&cvars.0).as_str()) {
+            sync_userinfo_cvars(&mut cvars.0);
+        }
+        *last_uinfo_gen = Some(cvars.0.generation());
     }
 }
 

@@ -169,39 +169,88 @@ impl SvCvarRule {
         let val1_is_f = v1.contains('.');
         let val2_is_f = v2.contains('.');
 
+        let unlimited_maxfps = self.name.eq_ignore_ascii_case("com_maxfps") && cval_i <= 0;
+
         let forced = match self.mode {
             SvCvarMode::Equal => (!v1.eq_ignore_ascii_case(current)).then(|| v1.to_owned()),
-            SvCvarMode::Greater => (cval_f <= val1_f).then(|| {
-                if cval_is_f || val1_is_f {
-                    fmt_float(val1_f + 0.0001)
+            SvCvarMode::Greater => {
+                if unlimited_maxfps {
+                    // `com_maxfps 0` means unlimited (+inf) FPS; satisfy `> val1` without capping
+                    // the player down to the minimum floor.
+                    Some(val1_i.saturating_add(1).max(1000).to_string())
                 } else {
-                    val1_i.wrapping_add(1).to_string()
+                    (cval_f <= val1_f).then(|| {
+                        if cval_is_f || val1_is_f {
+                            fmt_float(val1_f + 0.0001)
+                        } else {
+                            val1_i.wrapping_add(1).to_string()
+                        }
+                    })
                 }
-            }),
-            SvCvarMode::GreaterEqual => (cval_f < val1_f).then(|| v1.to_owned()),
-            SvCvarMode::Lower => (cval_f >= val1_f).then(|| {
-                if cval_is_f || val1_is_f {
-                    fmt_float(val1_f - 0.0001)
+            }
+            SvCvarMode::GreaterEqual => {
+                if unlimited_maxfps {
+                    Some(val1_i.max(1000).to_string())
                 } else {
-                    val1_i.wrapping_sub(1).to_string()
+                    (cval_f < val1_f).then(|| v1.to_owned())
                 }
-            }),
-            SvCvarMode::LowerEqual => (cval_f > val1_f).then(|| {
-                if cval_is_f || val1_is_f {
-                    fmt_float(val1_f)
+            }
+            SvCvarMode::Lower => {
+                if unlimited_maxfps {
+                    Some(if cval_is_f || val1_is_f {
+                        fmt_float(val1_f - 0.0001)
+                    } else {
+                        val1_i.saturating_sub(1).max(1).to_string()
+                    })
                 } else {
-                    val1_i.to_string()
+                    (cval_f >= val1_f).then(|| {
+                        if cval_is_f || val1_is_f {
+                            fmt_float(val1_f - 0.0001)
+                        } else {
+                            val1_i.wrapping_sub(1).to_string()
+                        }
+                    })
                 }
-            }),
+            }
+            SvCvarMode::LowerEqual => {
+                if unlimited_maxfps {
+                    Some(if cval_is_f || val1_is_f {
+                        fmt_float(val1_f)
+                    } else {
+                        val1_i.to_string()
+                    })
+                } else {
+                    (cval_f > val1_f).then(|| {
+                        if cval_is_f || val1_is_f {
+                            fmt_float(val1_f)
+                        } else {
+                            val1_i.to_string()
+                        }
+                    })
+                }
+            }
             SvCvarMode::Inside => {
-                let mut out = None;
-                if (val1_f != 0.0 || val1_i != 0) && cval_f < val1_f {
-                    out = Some(v1.to_owned());
+                if unlimited_maxfps {
+                    // `com_maxfps 0` means Unlimited (+inf) FPS. Under a server range such as
+                    // ET:Legacy's default `sv_cvar com_maxfps IN 40 125`, clamp to the allowed
+                    // ceiling (`val2`) rather than the floor (`val1` = 40 FPS).
+                    if val2_f != 0.0 || val2_i != 0 {
+                        Some(v2.to_owned())
+                    } else if val1_f != 0.0 || val1_i != 0 {
+                        Some(val1_i.max(1000).to_string())
+                    } else {
+                        None
+                    }
+                } else {
+                    let mut out = None;
+                    if (val1_f != 0.0 || val1_i != 0) && cval_f < val1_f {
+                        out = Some(v1.to_owned());
+                    }
+                    if (val2_f != 0.0 || val2_i != 0) && cval_f > val2_f {
+                        out = Some(v2.to_owned());
+                    }
+                    out
                 }
-                if (val2_f != 0.0 || val2_i != 0) && cval_f > val2_f {
-                    out = Some(v2.to_owned());
-                }
-                out
             }
             SvCvarMode::Outside => {
                 let mut out = None;
@@ -529,11 +578,28 @@ mod tests {
             r"\V2\0 fs_game evil\V3\0 cl_guid X\V4\0 cg_fov 90",
         );
         sv.update(cs, &cvars);
-        let applied = sv.apply(&mut cvars);
-        assert_eq!(applied, vec![("cg_fov".to_owned(), "90".to_owned())]);
+        assert_eq!(sv.apply(&mut cvars), vec![("cg_fov".to_owned(), "90".to_owned())]);
         assert_eq!(cvars.get_str("version"), Some("ET 2.60b"));
         assert_eq!(cvars.get_str("net_qport"), Some("1234"));
         assert_eq!(cvars.get_str("fs_game"), Some("etmain"));
         assert_eq!(cvars.get_str("cl_guid"), Some("GUID"));
+    }
+
+    #[test]
+    fn unlimited_com_maxfps_clamps_to_server_ceiling_not_floor() {
+        let etl_default = rule("5 com_maxfps 40 125");
+        assert_eq!(etl_default.enforce("0").as_deref(), Some("125"));
+        assert_eq!(etl_default.enforce("-1").as_deref(), Some("125"));
+        assert_eq!(etl_default.enforce("30").as_deref(), Some("40"));
+        assert_eq!(etl_default.enforce("333").as_deref(), Some("125"));
+        assert_eq!(etl_default.enforce("125"), None);
+
+        assert_eq!(rule("5 com_maxfps 40 500").enforce("0").as_deref(), Some("500"));
+        assert_eq!(rule("5 com_maxfps 40 0").enforce("0").as_deref(), Some("1000"));
+        assert_eq!(rule("4 com_maxfps 250").enforce("0").as_deref(), Some("250"));
+        assert_eq!(rule("3 com_maxfps 250").enforce("0").as_deref(), Some("249"));
+        assert_eq!(rule("2 com_maxfps 40").enforce("0").as_deref(), Some("1000"));
+        assert_eq!(rule("1 com_maxfps 40").enforce("0").as_deref(), Some("1000"));
+        assert_eq!(rule("0 com_maxfps 125").enforce("0").as_deref(), Some("125"));
     }
 }

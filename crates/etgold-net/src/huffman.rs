@@ -346,11 +346,125 @@ impl HuffTree {
     pub fn from_msg_hdata() -> Self {
         let mut tree = Self::new();
         for (sym, &count) in MSG_HDATA.iter().enumerate() {
-            for _ in 0..count {
-                tree.add_ref(sym as u8);
-            }
+            tree.add_ref_count(sym as u8, count);
         }
         tree
+    }
+
+    /// Equivalent to calling [`Self::add_ref`] `count` times for the same symbol `ch`,
+    /// preserving the exact internal tree and weight-list topology.
+    fn add_ref_count(&mut self, ch: u8, mut count: u32) {
+        if count == 0 {
+            return;
+        }
+        let sym = usize::from(ch);
+        let leaf = match self.loc[sym] {
+            Some(existing) => existing,
+            None => {
+                self.add_ref(ch);
+                count -= 1;
+                if count == 0 {
+                    return;
+                }
+                self.loc[sym].expect("symbol was just inserted")
+            }
+        };
+
+        // Fast path for the initial 3-node tree (`NYT <-> leaf <-> root`): after one real
+        // `increment`, every pair of consecutive increments adds 2 to both `leaf` and `root`
+        // while returning the doubly-linked list and `head` pointer slots to their exact state.
+        if count >= 2
+            && self.nodes.len() == 3
+            && self.nodes[leaf].parent == Some(self.tree)
+            && self.nodes[leaf].next == Some(self.tree)
+            && self.nodes[self.tree].next.is_none()
+            && self.nodes[self.tree].parent.is_none()
+            && self.nodes[leaf].weight == self.nodes[self.tree].weight
+        {
+            self.increment(leaf);
+            count -= 1;
+            let even = count & !1;
+            if even > 0 {
+                self.nodes[leaf].weight += even;
+                self.nodes[self.tree].weight += even;
+                count -= even;
+            }
+        }
+
+        let mut path = [0usize; MAX_HUFF_NODES];
+        while count > 0 {
+            let steps = self.fast_increment_steps(leaf, count, &mut path);
+            if steps > 0 {
+                let mut cur = leaf;
+                loop {
+                    self.nodes[cur].weight += steps;
+                    match self.nodes[cur].parent {
+                        Some(parent) => cur = parent,
+                        None => break,
+                    }
+                }
+                count -= steps;
+            } else {
+                self.increment(leaf);
+                count -= 1;
+            }
+        }
+    }
+
+    /// Return the largest number of consecutive `increment(leaf)` calls (up to `limit`) that are
+    /// guaranteed to perform zero tree swaps, zero list swaps, and zero head-group merges/splits
+    /// along the entire root path.
+    fn fast_increment_steps(
+        &self,
+        leaf: usize,
+        limit: u32,
+        path: &mut [usize; MAX_HUFF_NODES],
+    ) -> u32 {
+        let mut path_len = 0usize;
+        let mut cur = leaf;
+        loop {
+            path[path_len] = cur;
+            path_len += 1;
+            match self.nodes[cur].parent {
+                Some(parent) => cur = parent,
+                None => break,
+            }
+        }
+
+        let mut max_steps = limit;
+        for (k, &n) in path[..path_len].iter().enumerate() {
+            let node = &self.nodes[n];
+            let w = node.weight;
+
+            let Some(head_ptr) = node.head else {
+                return 0;
+            };
+            if self.node_ptrs[head_ptr] != Some(n) {
+                return 0;
+            }
+
+            if let Some(prev_idx) = node.prev
+                && (self.nodes[prev_idx].weight >= w || Some(prev_idx) == node.parent)
+            {
+                return 0;
+            }
+
+            if let Some(next_idx) = node.next {
+                let next_w = self.nodes[next_idx].weight;
+                if next_w <= w {
+                    return 0;
+                }
+                let gap = next_w - w;
+                if gap < 2 {
+                    return 0;
+                }
+                if !path[k + 1..path_len].contains(&next_idx) {
+                    max_steps = max_steps.min(gap - 1);
+                }
+            }
+        }
+
+        max_steps
     }
 
     /// Update the tree after observing symbol `ch` (`Huff_addRef`).
@@ -658,49 +772,65 @@ impl HuffTree {
     }
 
     /// Increment `node`'s weight and rebalance up to the root (`increment()` in `qcommon/huffman.c`).
-    fn increment(&mut self, node: usize) {
-        let weight = self.nodes[node].weight;
-        if let Some(next_idx) = self.nodes[node].next
-            && self.nodes[next_idx].weight == weight
-            && let Some(head_ptr) = self.nodes[node].head
-            && let Some(lnode) = self.node_ptrs[head_ptr]
-        {
-            if Some(lnode) != self.nodes[node].parent {
-                self.swap(lnode, node);
-            }
-            self.swaplist(lnode, node);
-        }
+    fn increment(&mut self, start: usize) {
+        let mut stack = [(0u16, 0u16); MAX_HUFF_NODES];
+        let mut depth = 0usize;
+        let mut node = start;
 
-        if let Some(head_ptr) = self.nodes[node].head {
-            if let Some(prev_idx) = self.nodes[node].prev
-                && self.nodes[prev_idx].weight == weight
+        loop {
+            let weight = self.nodes[node].weight;
+            if let Some(next_idx) = self.nodes[node].next
+                && self.nodes[next_idx].weight == weight
+                && let Some(head_ptr) = self.nodes[node].head
+                && let Some(lnode) = self.node_ptrs[head_ptr]
             {
-                self.node_ptrs[head_ptr] = Some(prev_idx);
+                if Some(lnode) != self.nodes[node].parent {
+                    self.swap(lnode, node);
+                }
+                self.swaplist(lnode, node);
+            }
+
+            if let Some(head_ptr) = self.nodes[node].head {
+                if let Some(prev_idx) = self.nodes[node].prev
+                    && self.nodes[prev_idx].weight == weight
+                {
+                    self.node_ptrs[head_ptr] = Some(prev_idx);
+                } else {
+                    self.node_ptrs[head_ptr] = None;
+                    self.free_ppnode(head_ptr);
+                }
+            }
+
+            self.nodes[node].weight += 1;
+            let new_weight = self.nodes[node].weight;
+
+            if let Some(next_idx) = self.nodes[node].next
+                && self.nodes[next_idx].weight == new_weight
+            {
+                self.nodes[node].head = self.nodes[next_idx].head;
             } else {
-                self.node_ptrs[head_ptr] = None;
-                self.free_ppnode(head_ptr);
+                let ptr = self.get_ppnode();
+                self.node_ptrs[ptr] = Some(node);
+                self.nodes[node].head = Some(ptr);
+            }
+
+            if let Some(parent) = self.nodes[node].parent {
+                stack[depth] = (node as u16, parent as u16);
+                depth += 1;
+                node = parent;
+            } else {
+                break;
             }
         }
 
-        self.nodes[node].weight += 1;
-        let new_weight = self.nodes[node].weight;
-
-        if let Some(next_idx) = self.nodes[node].next
-            && self.nodes[next_idx].weight == new_weight
-        {
-            self.nodes[node].head = self.nodes[next_idx].head;
-        } else {
-            let ptr = self.get_ppnode();
-            self.node_ptrs[ptr] = Some(node);
-            self.nodes[node].head = Some(ptr);
-        }
-
-        if let Some(parent) = self.nodes[node].parent {
-            self.increment(parent);
-            if self.nodes[node].prev == Some(parent) {
-                self.swaplist(node, parent);
-                if let Some(head_ptr) = self.nodes[node].head
-                    && self.node_ptrs[head_ptr] == Some(node)
+        while depth > 0 {
+            depth -= 1;
+            let child = usize::from(stack[depth].0);
+            let parent = usize::from(stack[depth].1);
+            if self.nodes[child].prev == Some(parent) {
+                self.swaplist(child, parent);
+                if let Some(head_ptr) = self.nodes[child].head
+                    && self.node_ptrs[head_ptr] == Some(child)
                 {
                     self.node_ptrs[head_ptr] = Some(parent);
                 }
@@ -1312,5 +1442,49 @@ mod tests {
             assert_eq!(got, expected);
         }
         assert_eq!(dec_bit, codec_bit);
+    }
+
+    #[test]
+    fn add_ref_count_matches_repeated_add_ref_bit_for_bit() {
+        let counts: &[(u8, u32)] = &[
+            (0, 503),
+            (1, 137),
+            (2, 1),
+            (3, 2),
+            (4, 3),
+            (5, 4),
+            (6, 137),
+            (7, 250),
+            (8, 12),
+            (9, 13),
+            (10, 14),
+            (255, 600),
+            (42, 77),
+            (0, 19),
+            (6, 5),
+        ];
+        let mut slow = HuffTree::new();
+        let mut fast = HuffTree::new();
+        for &(sym, count) in counts {
+            for _ in 0..count {
+                slow.add_ref(sym);
+            }
+            fast.add_ref_count(sym, count);
+            assert_eq!(fast.tree, slow.tree);
+            assert_eq!(fast.lhead, slow.lhead);
+            assert_eq!(fast.loc, slow.loc);
+            assert_eq!(fast.node_ptrs, slow.node_ptrs);
+            assert_eq!(fast.free_ptrs, slow.free_ptrs);
+            assert_eq!(fast.nodes.len(), slow.nodes.len());
+            for (f, s) in fast.nodes.iter().zip(&slow.nodes) {
+                assert_eq!(
+                    (f.left, f.right, f.parent, f.next, f.prev, f.head, f.weight, f.symbol),
+                    (s.left, s.right, s.parent, s.next, s.prev, s.head, s.weight, s.symbol),
+                );
+            }
+        }
+        for sym in 0u8..=255 {
+            assert_eq!(fast.symbol_code(sym), slow.symbol_code(sym));
+        }
     }
 }

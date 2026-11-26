@@ -19,7 +19,7 @@
 //!   ([`ConfigState::crash_prompt`]); safe mode runs them with `com_crashed 1`.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, mpsc};
 
 use bevy::prelude::*;
 use etgold_cvar::{CmdArgs, ConfigCommand, CvarFlags, CvarRegistry, parse_cfg};
@@ -299,6 +299,141 @@ pub struct ActiveProfile {
     pub dir: PathBuf,
 }
 
+/// Atomic `etconfig.cfg` write request for the background writer thread.
+struct ConfigWriteJob {
+    dir: PathBuf,
+    rel: String,
+    text: String,
+}
+
+enum ConfigWriterMsg {
+    Write(ConfigWriteJob),
+    Flush(mpsc::SyncSender<()>),
+}
+
+fn execute_config_write(job: &ConfigWriteJob) -> bool {
+    match write_file_in(&job.dir, &job.rel, &job.text) {
+        Ok(path) => {
+            debug!(path = %path.display(), "Wrote config");
+            true
+        }
+        Err(err) => {
+            warn!("Couldn't write {}: {err}", job.rel);
+            false
+        }
+    }
+}
+
+fn run_config_writer(rx: mpsc::Receiver<ConfigWriterMsg>) {
+    while let Ok(msg) = rx.recv() {
+        match msg {
+            ConfigWriterMsg::Write(mut job) => {
+                // Coalesce back-to-back writes already queued for the same file, stopping at
+                // a flush barrier or a write to a different path.
+                let mut pending_flush: Option<mpsc::SyncSender<()>> = None;
+                let mut next_job: Option<ConfigWriteJob> = None;
+                while let Ok(queued) = rx.try_recv() {
+                    match queued {
+                        ConfigWriterMsg::Write(newer)
+                            if newer.dir == job.dir && newer.rel == job.rel =>
+                        {
+                            job = newer;
+                        }
+                        ConfigWriterMsg::Write(other) => {
+                            next_job = Some(other);
+                            break;
+                        }
+                        ConfigWriterMsg::Flush(ack) => {
+                            pending_flush = Some(ack);
+                            break;
+                        }
+                    }
+                }
+                execute_config_write(&job);
+                if let Some(other) = next_job {
+                    execute_config_write(&other);
+                }
+                if let Some(ack) = pending_flush {
+                    let _ = ack.send(());
+                }
+            }
+            ConfigWriterMsg::Flush(ack) => {
+                let _ = ack.send(());
+            }
+        }
+    }
+}
+
+/// Lightweight background writer thread (`etgold-config`) mirroring `etgold-logfile` in
+/// [`crate::logging`]: spawned lazily on the first async write and joined cleanly on [`Drop`].
+#[derive(Debug, Default)]
+struct ConfigWriter {
+    tx: Option<Mutex<mpsc::Sender<ConfigWriterMsg>>>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl ConfigWriter {
+    fn enqueue(&mut self, job: ConfigWriteJob) -> Result<(), ConfigWriteJob> {
+        if self.tx.is_none() {
+            let (tx, rx) = mpsc::channel::<ConfigWriterMsg>();
+            match std::thread::Builder::new()
+                .name("etgold-config".to_owned())
+                .spawn(move || run_config_writer(rx))
+            {
+                Ok(handle) => {
+                    self.tx = Some(Mutex::new(tx));
+                    self.handle = Some(handle);
+                }
+                Err(err) => {
+                    warn!("Couldn't spawn etgold-config writer thread: {err}");
+                    return Err(job);
+                }
+            }
+        }
+        let send_result = {
+            let Some(tx) = &self.tx else {
+                return Err(job);
+            };
+            let Ok(guard) = tx.lock() else {
+                return Err(job);
+            };
+            guard.send(ConfigWriterMsg::Write(job))
+        };
+        match send_result {
+            Ok(()) => Ok(()),
+            Err(mpsc::SendError(ConfigWriterMsg::Write(job))) => {
+                self.tx = None;
+                self.handle = None;
+                Err(job)
+            }
+            Err(mpsc::SendError(ConfigWriterMsg::Flush(_))) => unreachable!(),
+        }
+    }
+
+    fn flush(&mut self) {
+        let Some(tx) = &self.tx else {
+            return;
+        };
+        let (ack_tx, ack_rx) = mpsc::sync_channel(1);
+        if tx
+            .lock()
+            .is_ok_and(|tx| tx.send(ConfigWriterMsg::Flush(ack_tx)).is_ok())
+        {
+            let _ = ack_rx.recv();
+        }
+    }
+}
+
+impl Drop for ConfigWriter {
+    fn drop(&mut self) {
+        // Dropping the sender lets the writer thread finish queued writes and exit cleanly.
+        self.tx = None;
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
 /// Startup execution and config persistence state.
 #[derive(Resource, Debug, Default)]
 pub struct ConfigState {
@@ -319,6 +454,7 @@ pub struct ConfigState {
     next_write_check: f64,
     write_now: bool,
     dirty: bool,
+    writer: ConfigWriter,
 }
 
 impl ConfigState {
@@ -452,6 +588,8 @@ impl ConfigState {
     pub fn prepare_handoff(&mut self, cvars: &CvarRegistry, binds: &KeyBindTable) {
         if self.is_loaded() {
             self.write_if_changed(cvars, binds);
+        } else {
+            self.writer.flush();
         }
         self.remove_pid();
     }
@@ -575,6 +713,8 @@ impl ConfigState {
 
         if self.is_loaded() {
             self.write_if_changed(cvars, binds);
+        } else {
+            self.writer.flush();
         }
 
         let old_dir = profile::profile_dir(&game_dir, &canonical_from);
@@ -737,30 +877,60 @@ impl ConfigState {
             home_game_dir(cvars).and_then(|dir| std::fs::read_to_string(dir.join(rel)).ok());
     }
 
-    /// Writes `etconfig.cfg` when binds or archived cvars differ from the last write.
-    /// Returns `true` when the file was written.
+    /// Waits for any queued background config writes to finish.
+    pub fn flush_pending_writes(&mut self) {
+        self.writer.flush();
+    }
+
+    /// Writes `etconfig.cfg` synchronously when binds or archived cvars differ from the last
+    /// write. Returns `true` when the file was written.
     pub fn write_if_changed(&mut self, cvars: &CvarRegistry, binds: &KeyBindTable) -> bool {
+        // Drain any earlier background write so it cannot overwrite this synchronous write.
+        self.writer.flush();
         let text = config_text(cvars, binds, false);
         if self.last_written.as_deref() == Some(text.as_str()) {
             return false;
         }
         let rel = self.config_rel_path();
         let written = match home_game_dir(cvars) {
-            Some(dir) => match write_file_in(&dir, &rel, &text) {
-                Ok(path) => {
-                    debug!(path = %path.display(), "Wrote config");
-                    true
-                }
-                Err(err) => {
-                    warn!("Couldn't write {rel}: {err}");
-                    false
-                }
-            },
+            Some(dir) => execute_config_write(&ConfigWriteJob {
+                dir,
+                rel,
+                text: text.clone(),
+            }),
             None => false,
         };
         // Remember the text even on failure so a broken homepath is not retried every second.
         self.last_written = Some(text);
         written
+    }
+
+    /// Queues an asynchronous `etconfig.cfg` write on the background writer thread when binds
+    /// or archived cvars differ from the last write, falling back to a synchronous write if
+    /// the thread cannot be started. Returns `true` when a write was queued or performed.
+    pub fn write_if_changed_async(&mut self, cvars: &CvarRegistry, binds: &KeyBindTable) -> bool {
+        let text = config_text(cvars, binds, false);
+        if self.last_written.as_deref() == Some(text.as_str()) {
+            return false;
+        }
+        let rel = self.config_rel_path();
+        let scheduled = match home_game_dir(cvars) {
+            Some(dir) => {
+                let job = ConfigWriteJob {
+                    dir,
+                    rel,
+                    text: text.clone(),
+                };
+                match self.writer.enqueue(job) {
+                    Ok(()) => true,
+                    Err(job) => execute_config_write(&job),
+                }
+            }
+            None => false,
+        };
+        // Remember the text even on failure so a broken homepath is not retried every second.
+        self.last_written = Some(text);
+        scheduled
     }
 }
 
@@ -869,6 +1039,7 @@ fn config_startup_system(
         && let Some(mounted) = state.mounted.clone()
     {
         if state.is_loaded() {
+            state.flush_pending_writes();
             let old_dir = mounted.home_path.join(&mounted.fs_game);
             let restored = cvars_without_server_overrides(&cvars.0, sysinfo.as_deref());
             let text = config_text(restored.as_ref().unwrap_or(&cvars.0), &binds, false);
@@ -956,11 +1127,17 @@ fn persist_config_system(
     cvars: Res<CvarStore>,
     binds: Res<KeyBindTable>,
     sysinfo: Option<Res<SystemInfoState>>,
+    mut last_archive_gen: Local<Option<u64>>,
 ) {
     if !state.is_loaded() {
         return;
     }
-    if cvars.is_changed() || binds.is_changed() {
+    let archive_gen = cvars.0.archive_generation();
+    let archive_changed = *last_archive_gen != Some(archive_gen);
+    if archive_changed {
+        *last_archive_gen = Some(archive_gen);
+    }
+    if archive_changed || binds.is_changed() {
         state.dirty = true;
     }
     let now = time.elapsed_secs_f64();
@@ -971,7 +1148,7 @@ fn persist_config_system(
     state.dirty = false;
     state.next_write_check = now + WRITE_INTERVAL_SECS;
     let restored = cvars_without_server_overrides(&cvars.0, sysinfo.as_deref());
-    state.write_if_changed(restored.as_ref().unwrap_or(&cvars.0), &binds);
+    state.write_if_changed_async(restored.as_ref().unwrap_or(&cvars.0), &binds);
 }
 
 /// Console profile commands that act on the live session ([`run_profile_command`]).
@@ -1044,6 +1221,8 @@ fn write_config_on_exit_system(
     }
     if state.is_loaded() {
         state.write_if_changed(&cvars.0, &binds);
+    } else {
+        state.flush_pending_writes();
     }
     state.remove_pid();
 }
@@ -1778,6 +1957,63 @@ mod tests {
             !written_on_exit.contains("seta cg_fov \"90\""),
             "{written_on_exit}"
         );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn persist_config_ignores_non_archived_cvars_and_writes_async() {
+        let home = temp_home("async_persist");
+        let startup = StartupCommands::default();
+        let mut client = Client::launch(&home, &startup, "");
+        client
+            .cvars
+            .register("cl_demooffset", "0", CvarFlags::ROM)
+            .unwrap();
+        let dir = client.state.profile().unwrap().dir.clone();
+
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .insert_resource(client.state)
+            .insert_resource(CvarStore(client.cvars))
+            .insert_resource(client.binds)
+            .add_systems(Update, persist_config_system);
+
+        // Initial loaded pass writes via the background thread and clears `dirty`.
+        app.update();
+        assert!(!app.world().resource::<ConfigState>().dirty);
+        app.world_mut()
+            .resource_mut::<ConfigState>()
+            .flush_pending_writes();
+        assert!(dir.join(CONFIG_NAME).exists());
+
+        // Non-archived cvar updates must not mark `ConfigState` dirty.
+        app.world_mut()
+            .resource_mut::<CvarStore>()
+            .0
+            .force_set("cl_demooffset", "65536")
+            .unwrap();
+        app.update();
+        assert!(!app.world().resource::<ConfigState>().dirty);
+
+        // Archived cvar updates mark `dirty` and persist asynchronously on the next check.
+        app.world_mut()
+            .resource_mut::<CvarStore>()
+            .0
+            .set("cg_fov", "115")
+            .unwrap();
+        app.update();
+        assert!(app.world().resource::<ConfigState>().dirty);
+
+        app.world_mut()
+            .resource_mut::<ConfigState>()
+            .next_write_check = 0.0;
+        app.update();
+        assert!(!app.world().resource::<ConfigState>().dirty);
+        app.world_mut()
+            .resource_mut::<ConfigState>()
+            .flush_pending_writes();
+        let written = std::fs::read_to_string(dir.join(CONFIG_NAME)).unwrap();
+        assert!(written.contains("seta cg_fov \"115\""), "{written}");
         let _ = std::fs::remove_dir_all(&home);
     }
 }

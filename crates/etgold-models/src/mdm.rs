@@ -41,7 +41,7 @@ pub struct MdmWeight {
 /// `first_weight..first_weight + num_weights`; use [`MdmSurface::vertex_weights`] to access them.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MdmVertex {
-    /// Reference normal in the primary bone's local space.
+    /// Unit reference normal in the primary bone's local space (or [`Vec3::ZERO`] if degenerate).
     pub normal: Vec3,
     /// Texture coordinates `[u, v]`.
     pub uv: [f32; 2],
@@ -114,6 +114,12 @@ pub struct MdmSurface {
     pub collapse_map: Vec<u32>,
     /// Bone indices referenced by vertices in this surface.
     pub bone_references: Vec<u32>,
+    /// Maximum `bone_index` across [`MdmSurface::weights`] (`None` when `weights` is empty).
+    ///
+    /// Computed at parse time by [`MdmModel::from_bytes`] so [`skin_surface_into`] can validate
+    /// bone bounds in O(1) before the vertex loop. Callers constructing `MdmSurface` manually must
+    /// keep this at least as large as every `w.bone_index` in `weights`.
+    pub max_bone_index: Option<u32>,
 }
 
 impl MdmSurface {
@@ -433,47 +439,50 @@ pub fn skin_surface_into(
 
     positions.clear();
     normals.clear();
+    if active_verts == 0 {
+        return Ok(());
+    }
+
+    let bone_matrices = &pose.bone_matrices;
+    if let Some(max_bone) = surface.max_bone_index
+        && (max_bone as usize) >= bone_matrices.len()
+    {
+        return Err(ModelError::InvalidBoneIndex {
+            context: "mdm.skin_surface.weight",
+            index: max_bone as i32,
+            num_bones: bone_matrices.len(),
+        });
+    }
+
     positions.reserve(active_verts);
     normals.reserve(active_verts);
 
-    let bone_matrices = &pose.bone_matrices;
-    let num_bones = bone_matrices.len();
-
-    for vert in surface.vertices.iter().take(active_verts) {
-        let mut pos = Vec3::ZERO;
+    for vert in &surface.vertices[..active_verts] {
         let weights = surface.vertex_weights(vert);
-
-        for w in weights {
-            let bone_idx = w.bone_index as usize;
-            let bone_mat = bone_matrices
-                .get(bone_idx)
-                .ok_or(ModelError::InvalidBoneIndex {
-                    context: "mdm.skin_surface.weight",
-                    index: w.bone_index as i32,
-                    num_bones,
-                })?;
-            pos += bone_mat.transform_point3(w.offset) * w.weight;
-        }
-
-        // `RB_MDM_SurfaceAnim`: `vert.normal` is stored in `weights[0]`'s bone-local frame.
-        let raw_normal = weights
-            .first()
-            .and_then(|w| bone_matrices.get(w.bone_index as usize))
-            .map_or(vert.normal, |bone_mat| {
-                bone_mat.transform_vector3(vert.normal)
-            });
-
-        let unit_normal = {
-            let n = raw_normal.normalize_or_zero();
-            if n.length_squared() > 0.0 {
-                n
-            } else {
-                vert.normal.normalize_or_zero()
+        let (pos, normal) = if let Some((first, rest)) = weights.split_first() {
+            let first_mat = &bone_matrices[first.bone_index as usize];
+            let mut pos = first_mat.transform_point3(first.offset) * first.weight;
+            for w in rest {
+                let bone_mat = &bone_matrices[w.bone_index as usize];
+                pos += bone_mat.transform_point3(w.offset) * w.weight;
             }
+
+            // `RB_MDM_SurfaceAnim`: `vert.normal` is pre-normalized at parse time and stored in
+            // `weights[0]`'s bone-local frame; bone matrices are rigid rotations, so transforming
+            // a unit normal preserves unit length.
+            let raw_normal = first_mat.transform_vector3(vert.normal);
+            let normal = if raw_normal.length_squared() > 0.0 {
+                raw_normal
+            } else {
+                vert.normal
+            };
+            (pos, normal)
+        } else {
+            (Vec3::ZERO, vert.normal)
         };
 
         positions.push(pos);
-        normals.push(unit_normal);
+        normals.push(normal);
     }
 
     Ok(())
@@ -659,8 +668,9 @@ fn parse_mdm_surface(
     let mut vert_reader = BinReader::at(&bytes[..surf_end], ofs_verts, "mdm.surface.verts")?;
     let mut vertices = Vec::with_capacity(num_verts);
     let mut weights = Vec::with_capacity(num_verts);
+    let mut max_bone_index: Option<u32> = None;
     for _ in 0..num_verts {
-        let normal = vert_reader.read_vec3("mdm.vert.normal")?;
+        let normal = vert_reader.read_vec3("mdm.vert.normal")?.normalize_or_zero();
         let u = vert_reader.read_f32("mdm.vert.u")?;
         let v = vert_reader.read_f32("mdm.vert.v")?;
         let num_weights_raw = vert_reader.read_i32("mdm.vert.num_weights")?;
@@ -688,6 +698,7 @@ fn parse_mdm_surface(
                 vert_reader.read_i32("mdm.weight.bone_index")?,
                 "mdm.weight.bone_index",
             )? as u32;
+            max_bone_index = Some(max_bone_index.map_or(bone_index, |m| m.max(bone_index)));
             let weight = vert_reader.read_f32("mdm.weight.weight")?;
             let offset = vert_reader.read_vec3("mdm.weight.offset")?;
             weights.push(MdmWeight {
@@ -783,6 +794,7 @@ fn parse_mdm_surface(
             triangles,
             collapse_map,
             bone_references,
+            max_bone_index,
         },
         surf_end,
     ))
@@ -883,5 +895,86 @@ mod tests {
     fn rejects_forged_counts_without_allocating() {
         assert!(MdmModel::from_bytes(&forged_mdm_header(i32::MAX, 0)).is_err());
         assert!(MdmModel::from_bytes(&forged_mdm_header(0, i32::MAX)).is_err());
+    }
+
+    #[test]
+    fn skin_surface_into_validates_max_bone_and_handles_edge_normals() {
+        use glam::Mat4;
+
+        let surface = MdmSurface {
+            name: "edge".to_owned(),
+            shader: String::new(),
+            shader_index: 0,
+            min_lod: 0,
+            vertices: vec![
+                // Zero-weight vertex with unit normal.
+                MdmVertex {
+                    normal: Vec3::Z,
+                    uv: [0.0, 0.0],
+                    first_weight: 0,
+                    num_weights: 0,
+                },
+                // Zero-weight vertex with zero normal.
+                MdmVertex {
+                    normal: Vec3::ZERO,
+                    uv: [0.0, 0.0],
+                    first_weight: 0,
+                    num_weights: 0,
+                },
+                // Weighted vertex with zero normal.
+                MdmVertex {
+                    normal: Vec3::ZERO,
+                    uv: [0.0, 0.0],
+                    first_weight: 0,
+                    num_weights: 1,
+                },
+                // Weighted vertex on a degenerate (zero) bone matrix falls back to vert.normal.
+                MdmVertex {
+                    normal: Vec3::Y,
+                    uv: [0.0, 0.0],
+                    first_weight: 1,
+                    num_weights: 1,
+                },
+            ],
+            weights: vec![
+                MdmWeight {
+                    bone_index: 0,
+                    weight: 1.0,
+                    offset: Vec3::X,
+                },
+                MdmWeight {
+                    bone_index: 1,
+                    weight: 1.0,
+                    offset: Vec3::X,
+                },
+            ],
+            triangles: Vec::new(),
+            collapse_map: Vec::new(),
+            bone_references: vec![0, 1],
+            max_bone_index: Some(1),
+        };
+
+        // Too few bone matrices rejected before skinning.
+        let short_pose = SkeletonPose {
+            bone_matrices: vec![Mat4::IDENTITY],
+        };
+        let mut positions = Vec::new();
+        let mut normals = Vec::new();
+        assert!(matches!(
+            skin_surface_into(&surface, &short_pose, None, &mut positions, &mut normals),
+            Err(ModelError::InvalidBoneIndex {
+                context: "mdm.skin_surface.weight",
+                index: 1,
+                num_bones: 1,
+            })
+        ));
+
+        let pose = SkeletonPose {
+            bone_matrices: vec![Mat4::IDENTITY, Mat4::ZERO],
+        };
+        skin_surface_into(&surface, &pose, None, &mut positions, &mut normals)
+            .expect("valid skinning");
+        assert_eq!(positions, vec![Vec3::ZERO, Vec3::ZERO, Vec3::X, Vec3::ZERO]);
+        assert_eq!(normals, vec![Vec3::Z, Vec3::ZERO, Vec3::ZERO, Vec3::Y]);
     }
 }

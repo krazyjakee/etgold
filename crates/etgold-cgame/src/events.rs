@@ -500,7 +500,7 @@ means_of_death! {
 /// Lookup context passed to [`EventDispatcher`] when decoding events.
 pub struct EventContext<'a> {
     /// Sound configstring table (`CS_SOUNDS` offset 0..255 -> sound path).
-    pub sound_table: &'a BTreeMap<usize, String>,
+    pub sound_table: &'a Vec<Option<String>>,
     /// Connected players table (`client_num -> PlayerInfo`).
     pub players: &'a BTreeMap<i32, PlayerInfo>,
     /// Current server timestamp in milliseconds.
@@ -533,7 +533,7 @@ pub struct EventContext<'a> {
     pub clipmap: Option<&'a ClipMap>,
 }
 
-static EMPTY_SOUNDS: BTreeMap<usize, String> = BTreeMap::new();
+static EMPTY_SOUNDS: Vec<Option<String>> = Vec::new();
 static EMPTY_PLAYERS: BTreeMap<i32, PlayerInfo> = BTreeMap::new();
 static EMPTY_OBJECTIVES: BTreeMap<u8, ObjectiveMarker> = BTreeMap::new();
 static EMPTY_STRINGS: BTreeMap<i32, String> = BTreeMap::new();
@@ -587,7 +587,7 @@ const CACHED_GAME_SOUNDS: [&str; GAMESOUND_MAX as usize] = [
 /// ET:Legacy servers number the `GAMESOUND_MAX` cached sounds first (`G_SoundIndex` adds
 /// it); vanilla 2.60b indexes `CS_SOUNDS` directly.
 #[must_use]
-pub fn game_sound(sounds: &BTreeMap<usize, String>, legacy: bool, index: i32) -> Option<&str> {
+pub fn game_sound(sounds: &[Option<String>], legacy: bool, index: i32) -> Option<&str> {
     let slot = if legacy {
         if (0..GAMESOUND_MAX).contains(&index) {
             let cached = CACHED_GAME_SOUNDS[index as usize];
@@ -599,8 +599,8 @@ pub fn game_sound(sounds: &BTreeMap<usize, String>, legacy: bool, index: i32) ->
     };
     usize::try_from(slot)
         .ok()
-        .and_then(|i| sounds.get(&i))
-        .map(String::as_str)
+        .and_then(|i| sounds.get(i))
+        .and_then(Option::as_deref)
         .filter(|s| !s.is_empty())
 }
 
@@ -1025,6 +1025,10 @@ pub struct EventDispatcher {
     extra_temp_event: HashMap<i32, FiredTempEvent>,
     /// Entity slots dispatched since the last [`EventDispatcher::end_entity_frame`].
     entity_seen: Box<[bool; MAX_GENTITIES]>,
+    /// Entity slots that were active on the previous frame (cleared selectively in O(active)).
+    active_slots: Vec<u16>,
+    /// Entity slots seen during the current frame (swapped into `active_slots` on frame end).
+    next_active_slots: Vec<u16>,
     /// Out-of-range entity numbers dispatched since the last [`EventDispatcher::end_entity_frame`].
     extra_seen: Vec<i32>,
     /// Server time of the snapshot being dispatched ([`EventDispatcher::begin_entity_frame`]).
@@ -1063,6 +1067,8 @@ impl Default for EventDispatcher {
                 .into_boxed_slice()
                 .try_into()
                 .expect("boxed array length matches MAX_GENTITIES"),
+            active_slots: Vec::new(),
+            next_active_slots: Vec::new(),
             extra_seen: Vec::new(),
             snapshot_time: 0,
             last_ps: None,
@@ -1179,6 +1185,8 @@ impl EventDispatcher {
         self.last_temp_event.fill(None);
         self.extra_temp_event.clear();
         self.entity_seen.fill(false);
+        self.active_slots.clear();
+        self.next_active_slots.clear();
         self.extra_seen.clear();
         self.last_ps = None;
         self.predictable_events = [0; MAX_PREDICTED_EVENTS];
@@ -1220,10 +1228,23 @@ impl EventDispatcher {
         std::mem::take(&mut self.player_event_log)
     }
 
+    /// Drain the local playerstate events issued by [`Self::dispatch_player_events`]
+    /// (`(event, eventParm)`), retaining the internal buffer's heap capacity across frames.
+    pub fn drain_player_events(&mut self) -> std::vec::Drain<'_, (EntityEvent, i32)> {
+        self.player_event_log.drain(..)
+    }
+
     /// Drain the `EV_SHAKE` events (`(origin, onFireStart radius)`) seen by
     /// [`Self::dispatch_entity_events`].
     pub fn take_shakes(&mut self) -> Vec<(Vec3, i32)> {
         std::mem::take(&mut self.shake_log)
+    }
+
+    /// Drain the `EV_SHAKE` events (`(origin, onFireStart radius)`) seen by
+    /// [`Self::dispatch_entity_events`], retaining the internal buffer's heap capacity across
+    /// frames.
+    pub fn drain_shakes(&mut self) -> std::vec::Drain<'_, (Vec3, i32)> {
+        self.shake_log.drain(..)
     }
 
     fn note_entity_event(&mut self, ev: EntityEvent, ent: &EntityState, origin: Vec3) {
@@ -1258,13 +1279,19 @@ impl EventDispatcher {
     /// and `previousEventSequence` when an entity leaves and later re-enters the snapshot), so
     /// freed slots reused by grenades, landmines, rockets, or temp events always fire again.
     pub fn end_entity_frame(&mut self) {
-        for idx in 0..MAX_GENTITIES {
-            if !std::mem::take(&mut self.entity_seen[idx]) {
+        for &slot in &self.active_slots {
+            let idx = usize::from(slot);
+            if !self.entity_seen[idx] {
                 self.last_temp_event[idx] = None;
                 self.last_entity_single_event[idx] = None;
                 self.last_entity_sequence[idx] = None;
             }
         }
+        for &slot in &self.next_active_slots {
+            self.entity_seen[usize::from(slot)] = false;
+        }
+        std::mem::swap(&mut self.active_slots, &mut self.next_active_slots);
+        self.next_active_slots.clear();
         if !self.extra_single_event.is_empty()
             || !self.extra_sequence.is_empty()
             || !self.extra_temp_event.is_empty()
@@ -1287,7 +1314,12 @@ impl EventDispatcher {
     ) {
         let slot = Self::entity_slot(ent.number);
         match slot {
-            Some(idx) => self.entity_seen[idx] = true,
+            Some(idx) => {
+                if !self.entity_seen[idx] {
+                    self.entity_seen[idx] = true;
+                    self.next_active_slots.push(idx as u16);
+                }
+            }
             None => self.extra_seen.push(ent.number),
         }
 
@@ -3364,11 +3396,21 @@ mod tests {
         }
     }
 
+    fn test_sound_table(entries: &[(usize, &str)]) -> Vec<Option<String>> {
+        let mut table = Vec::new();
+        for &(idx, path) in entries {
+            if idx >= table.len() {
+                table.resize_with(idx + 1, || None);
+            }
+            table[idx] = Some(path.to_owned());
+        }
+        table
+    }
+
     #[test]
     fn event_dispatcher_decodes_combat_sound_and_obituary_without_duplicates() {
         let mut dispatcher = EventDispatcher::new();
-        let mut sound_table = BTreeMap::new();
-        sound_table.insert(5, "sound/vo/axis/hq_dynamite_planted.wav".to_owned());
+        let sound_table = test_sound_table(&[(5, "sound/vo/axis/hq_dynamite_planted.wav")]);
         let mut players = BTreeMap::new();
         players.insert(1, test_player(1, "Hans"));
         players.insert(2, test_player(2, "Ryan"));
@@ -3420,7 +3462,7 @@ mod tests {
     }
 
     fn names_ctx<'a>(
-        sound_table: &'a BTreeMap<usize, String>,
+        sound_table: &'a Vec<Option<String>>,
         players: &'a BTreeMap<i32, PlayerInfo>,
     ) -> EventContext<'a> {
         EventContext {
@@ -3438,7 +3480,7 @@ mod tests {
         // Toggle bits must not affect decoding.
         assert_eq!(EntityEvent::from_raw(39 | 0x200), EntityEvent::FireWeapon);
 
-        let sounds = BTreeMap::new();
+        let sounds = Vec::new();
         let players = BTreeMap::new();
         let ctx = names_ctx(&sounds, &players);
         let mut dispatcher = EventDispatcher::new();
@@ -3465,7 +3507,7 @@ mod tests {
         // Synthetic `G_TempEntity(EV_OBITUARY)` as etlded sends it (g_combat.c `player_die`):
         // eType = ET_EVENTS + EV_OBITUARY, otherEntityNum = victim, otherEntityNum2 = attacker,
         // eventParm = meansOfDeath_t.
-        let sounds = BTreeMap::new();
+        let sounds = Vec::new();
         let mut players = BTreeMap::new();
         players.insert(3, test_player(3, "Victim"));
         players.insert(9, test_player(9, "Attacker"));
@@ -3615,7 +3657,7 @@ mod tests {
 
     #[test]
     fn dispatcher_primes_on_first_state_and_counts_issued_events() {
-        let sounds = BTreeMap::new();
+        let sounds = Vec::new();
         let players = BTreeMap::new();
         let ctx = EventContext {
             sound_table: &sounds,
@@ -3648,7 +3690,7 @@ mod tests {
 
     #[test]
     fn ev_effect_routes_target_effect_spawnflags_and_cs_targeteffect_debris() {
-        let sounds = BTreeMap::new();
+        let sounds = Vec::new();
         let names = BTreeMap::new();
         let effect = |num: i32, flags: i32, frame: i32, shader: &str| {
             let ent = EntityState {
@@ -3739,7 +3781,7 @@ mod tests {
 
     #[test]
     fn ev_alert_speaker_emits_toggle_off_and_on_commands() {
-        let sounds = BTreeMap::new();
+        let sounds = Vec::new();
         let names = BTreeMap::new();
         let ctx = names_ctx(&sounds, &names);
         let mut dispatcher = EventDispatcher::new();
@@ -3783,8 +3825,7 @@ mod tests {
 
     #[test]
     fn all_42_previously_dropped_entity_events_produce_effects() {
-        let mut sounds = BTreeMap::new();
-        sounds.insert(12, "sound/world/alarm_01.wav".to_owned());
+        let sounds = test_sound_table(&[(12, "sound/world/alarm_01.wav")]);
         let names = BTreeMap::new();
         let ctx = names_ctx(&sounds, &names);
 
@@ -3877,7 +3918,7 @@ mod tests {
 
     #[test]
     fn step_events_are_silent_and_drive_view_smoothing() {
-        let sounds = BTreeMap::new();
+        let sounds = Vec::new();
         let names = BTreeMap::new();
         let ctx = names_ctx(&sounds, &names);
         let mut dispatcher = EventDispatcher::new();
@@ -3915,8 +3956,7 @@ mod tests {
 
     #[test]
     fn overheat_medic_call_fx_sound_and_rumble_choose_expected_assets_and_shakes() {
-        let mut sounds = BTreeMap::new();
-        sounds.insert(15, "sound/world/transformer.wav".to_owned());
+        let sounds = test_sound_table(&[(15, "sound/world/transformer.wav")]);
         let names = BTreeMap::new();
         let ctx = names_ctx(&sounds, &names);
         let mut dispatcher = EventDispatcher::new();
@@ -4010,7 +4050,7 @@ mod tests {
 
     #[test]
     fn bullet_pain_and_gib_emit_blood_impact_metal_bullet_hole_and_blood_splatter() {
-        let sounds = BTreeMap::new();
+        let sounds = Vec::new();
         let names = BTreeMap::new();
         let ctx = names_ctx(&sounds, &names);
         let mut dispatcher = EventDispatcher::new();
@@ -4165,7 +4205,7 @@ mod tests {
     /// while a temp entity that persists across snapshots fires once.
     #[test]
     fn identical_temp_events_in_a_reused_slot_fire_again() {
-        let sounds = BTreeMap::new();
+        let sounds = Vec::new();
         let players = BTreeMap::new();
         let ctx = names_ctx(&sounds, &players);
         let mut dispatcher = EventDispatcher::new();
@@ -4200,8 +4240,7 @@ mod tests {
     fn global_team_and_client_sounds_only_reach_their_team_and_client() {
         // #271: `EV_GLOBAL_TEAM_SOUND` plays for `es->teamNum == viewed team`,
         // `EV_GLOBAL_CLIENT_SOUND` for `es->teamNum == cg.snap->ps.clientNum`.
-        let mut sounds = BTreeMap::new();
-        sounds.insert(3, "axis_hq_objective_taken".to_owned());
+        let sounds = test_sound_table(&[(3, "axis_hq_objective_taken")]);
         let ctx = EventContext {
             sound_table: &sounds,
             local_client_num: 4,
@@ -4242,8 +4281,7 @@ mod tests {
 
     #[test]
     fn legacy_sound_indices_skip_the_cached_game_sounds() {
-        let mut sounds = BTreeMap::new();
-        sounds.insert(2, "sound/world/alarm.wav".to_owned());
+        let sounds = test_sound_table(&[(2, "sound/world/alarm.wav")]);
         assert_eq!(game_sound(&sounds, false, 2), Some("sound/world/alarm.wav"));
         // ET:Legacy `G_SoundIndex` = slot + `GAMESOUND_MAX`; lower indices are cached sounds.
         assert_eq!(game_sound(&sounds, true, 16), Some("sound/world/alarm.wav"));

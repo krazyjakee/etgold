@@ -14,7 +14,9 @@ use crate::checksum::{
     com_block_checksum, com_block_checksum_key, compute_pak_checksums_from_bytes,
 };
 use crate::error::VfsError;
-use crate::path::{normalize_vfs_dir, normalize_vfs_path, validate_game_dir};
+use crate::path::{
+    normalize_vfs_dir, normalize_vfs_path, normalize_vfs_path_cow, validate_game_dir,
+};
 use crate::pure::{PakInfo, PureState};
 
 /// Maximum decompressed size of a single `.pk3` entry (256 MiB).
@@ -105,6 +107,16 @@ enum LayerTier {
     BaseEtmainPk3,
 }
 
+impl LayerTier {
+    #[inline]
+    fn is_home_dir(self) -> bool {
+        matches!(
+            self,
+            Self::HomeGameDir | Self::HomeBaseGameDir | Self::HomeEtmainDir
+        )
+    }
+}
+
 #[derive(Debug)]
 struct DirLayer {
     tier: LayerTier,
@@ -163,8 +175,14 @@ pub struct Vfs {
     pk3_layers: Vec<Pk3Layer>,
     /// Precomputed unified precedence order indexing into `dir_layers` and `pk3_layers`.
     ordered_layers: Vec<LayerIndex>,
+    /// Merged overlay index mapping normalized VFS path -> winning `(pk3_idx, zip_index)`
+    /// across all mounted `.pk3` archives in precedence order.
+    pk3_index: HashMap<String, (usize, usize)>,
     /// Precomputed indices into `pk3_layers` in `sv_paks` server precedence order.
     pure_pk3_indices: Vec<usize>,
+    /// Merged overlay index mapping normalized VFS path -> winning `(pk3_idx, zip_index)`
+    /// across `sv_paks`-authorized `.pk3` archives in server precedence order.
+    pure_pk3_index: HashMap<String, (usize, usize)>,
     /// Cached `sv_pure 1` flag (kept in sync with `pure` on `&mut self` updates).
     is_pure: bool,
     /// `sv_pure 1` enforcement and referenced pak state.
@@ -313,7 +331,9 @@ impl Vfs {
             dir_layers,
             pk3_layers,
             ordered_layers: Vec::new(),
+            pk3_index: HashMap::new(),
             pure_pk3_indices: Vec::new(),
+            pure_pk3_index: HashMap::new(),
             is_pure: false,
             pure: RwLock::new(PureState::new()),
         };
@@ -383,6 +403,7 @@ impl Vfs {
         }
         self.is_pure = false;
         self.pure_pk3_indices.clear();
+        self.pure_pk3_index.clear();
     }
 
     /// Returns `true` if `sv_pure 1` enforcement is currently active.
@@ -485,10 +506,9 @@ impl Vfs {
         if !normalized.ends_with(".cfg") {
             return None;
         }
-        self.ordered_layers.iter().find_map(|&layer| match layer {
-            LayerIndex::Dir(idx) => resolve_loose_file(&self.dir_layers[idx], normalized),
-            LayerIndex::Pk3(_) => None,
-        })
+        self.dir_layers
+            .iter()
+            .find_map(|dir| resolve_loose_file(dir, normalized))
     }
 
     /// Read a file's raw bytes from the highest-precedence active layer.
@@ -499,48 +519,46 @@ impl Vfs {
     /// Reading an asset from a `.pk3` records that archive in `referenced_paks`; script, config,
     /// text and levelshot reads do not (ET `FS_FOpenFileReadDir` blacklist).
     pub fn read_bytes(&self, path: &str) -> Result<Vec<u8>, VfsError> {
-        let normalized = normalize_vfs_path(path)?;
+        let normalized = normalize_vfs_path_cow(path)?;
+        let key: &str = &normalized;
 
         if self.is_pure {
-            for &idx in &self.pure_pk3_indices {
+            if let Some(&(idx, zip_index)) = self.pure_pk3_index.get(key) {
                 let pk3 = &self.pk3_layers[idx];
-                if let Some(meta) = pk3.entries.get(&normalized) {
-                    let bytes = read_pk3_entry(pk3, meta.zip_index)?;
-                    self.record_pk3_referenced(pk3, &normalized);
-                    return Ok(bytes);
-                }
+                let bytes = read_pk3_entry(pk3, zip_index)?;
+                self.record_pk3_referenced(pk3, key);
+                return Ok(bytes);
             }
 
-            if let Some(disk_path) = self.pure_exempt_loose_file(&normalized) {
+            if let Some(disk_path) = self.pure_exempt_loose_file(key) {
                 return Ok(fs::read(disk_path)?);
             }
 
-            if self.exists_in_any_unfiltered_layer(&normalized) {
-                return Err(VfsError::PureViolation(normalized));
+            if self.exists_in_any_unfiltered_layer(key) {
+                return Err(VfsError::PureViolation(normalized.into_owned()));
             }
-            return Err(VfsError::NotFound(normalized));
+            return Err(VfsError::NotFound(normalized.into_owned()));
         }
 
-        for &layer in &self.ordered_layers {
-            match layer {
-                LayerIndex::Dir(idx) => {
-                    if let Some(disk_path) = resolve_loose_file(&self.dir_layers[idx], &normalized)
-                    {
-                        return Ok(fs::read(disk_path)?);
-                    }
-                }
-                LayerIndex::Pk3(idx) => {
-                    let pk3 = &self.pk3_layers[idx];
-                    if let Some(meta) = pk3.entries.get(&normalized) {
-                        let bytes = read_pk3_entry(pk3, meta.zip_index)?;
-                        self.record_pk3_referenced(pk3, &normalized);
-                        return Ok(bytes);
-                    }
-                }
+        let pk3_hit = self.pk3_index.get(key).copied();
+        for dir in &self.dir_layers {
+            if let Some((pk3_idx, _)) = pk3_hit
+                && dir.tier > self.pk3_layers[pk3_idx].tier
+            {
+                break;
+            }
+            if let Some(disk_path) = resolve_loose_file(dir, key) {
+                return Ok(fs::read(disk_path)?);
             }
         }
+        if let Some((pk3_idx, zip_index)) = pk3_hit {
+            let pk3 = &self.pk3_layers[pk3_idx];
+            let bytes = read_pk3_entry(pk3, zip_index)?;
+            self.record_pk3_referenced(pk3, key);
+            return Ok(bytes);
+        }
 
-        Err(VfsError::NotFound(normalized))
+        Err(VfsError::NotFound(normalized.into_owned()))
     }
 
     #[inline]
@@ -568,19 +586,17 @@ impl Vfs {
     /// Invalid paths return `false`.
     #[must_use]
     pub fn exists(&self, path: &str) -> bool {
-        let Ok(normalized) = normalize_vfs_path(path) else {
+        let Ok(normalized) = normalize_vfs_path_cow(path) else {
             return false;
         };
+        let key: &str = &normalized;
 
         if self.is_pure {
-            return self
-                .pure_pk3_indices
-                .iter()
-                .any(|&idx| self.pk3_layers[idx].entries.contains_key(&normalized))
-                || self.pure_exempt_loose_file(&normalized).is_some();
+            return self.pure_pk3_index.contains_key(key)
+                || self.pure_exempt_loose_file(key).is_some();
         }
 
-        self.exists_in_any_unfiltered_layer(&normalized)
+        self.exists_in_any_unfiltered_layer(key)
     }
 
     /// List deduplicated, sorted normalized VFS file paths directly inside `dir`.
@@ -706,21 +722,11 @@ impl Vfs {
     }
 
     fn exists_in_any_unfiltered_layer(&self, normalized: &str) -> bool {
-        for &layer in &self.ordered_layers {
-            match layer {
-                LayerIndex::Dir(idx) => {
-                    if resolve_loose_file(&self.dir_layers[idx], normalized).is_some() {
-                        return true;
-                    }
-                }
-                LayerIndex::Pk3(idx) => {
-                    if self.pk3_layers[idx].entries.contains_key(normalized) {
-                        return true;
-                    }
-                }
-            }
-        }
-        false
+        self.pk3_index.contains_key(normalized)
+            || self
+                .dir_layers
+                .iter()
+                .any(|dir| resolve_loose_file(dir, normalized).is_some())
     }
 
     fn sort_layers(&mut self) {
@@ -744,10 +750,31 @@ impl Vfs {
         // each PK3 tier.
         layers.sort_by_key(|(tier, _)| *tier);
         self.ordered_layers = layers.into_iter().map(|(_, layer)| layer).collect();
+        self.rebuild_pk3_index();
+    }
+
+    fn rebuild_pk3_index(&mut self) {
+        self.pk3_index.clear();
+        let max_entries = self
+            .pk3_layers
+            .iter()
+            .map(|p| p.entries.len())
+            .max()
+            .unwrap_or(0);
+        self.pk3_index.reserve(max_entries);
+        for (pk3_idx, pk3) in self.pk3_layers.iter().enumerate() {
+            for (path, meta) in &pk3.entries {
+                if !self.pk3_index.contains_key(path) {
+                    self.pk3_index
+                        .insert(path.clone(), (pk3_idx, meta.zip_index));
+                }
+            }
+        }
     }
 
     fn rebuild_pure_pk3_indices(&mut self) {
         self.pure_pk3_indices.clear();
+        self.pure_pk3_index.clear();
         if !self.is_pure {
             return;
         }
@@ -758,6 +785,21 @@ impl Vfs {
             for (idx, pk3) in self.pk3_layers.iter().enumerate() {
                 if pk3.info.checksum == pak_checksum && !self.pure_pk3_indices.contains(&idx) {
                     self.pure_pk3_indices.push(idx);
+                }
+            }
+        }
+        let max_entries = self
+            .pure_pk3_indices
+            .iter()
+            .map(|&idx| self.pk3_layers[idx].entries.len())
+            .max()
+            .unwrap_or(0);
+        self.pure_pk3_index.reserve(max_entries);
+        for &pk3_idx in &self.pure_pk3_indices {
+            for (path, meta) in &self.pk3_layers[pk3_idx].entries {
+                if !self.pure_pk3_index.contains_key(path) {
+                    self.pure_pk3_index
+                        .insert(path.clone(), (pk3_idx, meta.zip_index));
                 }
             }
         }
@@ -1194,14 +1236,26 @@ fn matches_dir_and_ext(
 /// Resolve a normalized lowercase VFS path inside a loose directory, falling back to
 /// case-insensitive component matching on case-sensitive filesystems.
 fn resolve_loose_file(dir: &DirLayer, normalized_path: &str) -> Option<PathBuf> {
+    let mut segments = normalized_path.split('/');
+    let first_segment = segments.next()?;
+    let Some(candidates) = dir.top_level_entries.get(first_segment) else {
+        // `base_path` directories are read-only, while runtime loose writes in `home_path`
+        // read back through VFS are `.cfg` scripts (`writeconfig`). Skip the `PathBuf`
+        // allocation and `stat` syscall whenever the top-level entry did not exist at mount.
+        if dir.tier.is_home_dir() && normalized_path.ends_with(".cfg") {
+            let direct = dir.root.join(normalized_path);
+            if direct.is_file() {
+                return Some(direct);
+            }
+        }
+        return None;
+    };
+
     let direct = dir.root.join(normalized_path);
     if direct.is_file() {
         return Some(direct);
     }
 
-    let mut segments = normalized_path.split('/');
-    let first_segment = segments.next()?;
-    let candidates = dir.top_level_entries.get(first_segment)?;
     let rest_segments: Vec<&str> = segments.collect();
 
     for top_path in candidates {

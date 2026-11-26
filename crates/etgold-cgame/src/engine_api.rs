@@ -3,6 +3,7 @@
 //! Keeps `etgold-cgame` 100% Bevy-free and decoupled from rendering, audio, and OS I/O so game
 //! logic can be tested headlessly and optionally swapped with a future native FFI host layer.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use etgold_net::{Gamestate, Snapshot, UserCmd};
@@ -758,6 +759,19 @@ pub trait ClientEngineApi {
     /// Read a cvar value by name, if present.
     fn get_cvar(&self, name: &str) -> Option<String>;
 
+    /// Read a cvar value by name, borrowing when the host keeps cvars in memory.
+    fn get_cvar_cow(&self, name: &str) -> Option<Cow<'_, str>> {
+        self.get_cvar(name).map(Cow::Owned)
+    }
+
+    /// Monotonic generation counter for the host's cvar table, when available.
+    ///
+    /// Returning `Some(gen)` lets [`crate::CGameRuntime::sync_cvars`] skip all cvar lookups and
+    /// parses in O(1) on steady-state frames when `gen` has not changed.
+    fn cvar_generation(&self) -> Option<u64> {
+        None
+    }
+
     /// Set a cvar value by name.
     fn set_cvar(&mut self, name: &str, value: &str);
 
@@ -788,6 +802,15 @@ pub trait ClientEngineApi {
     /// Queue a reliable client command to send to the server (`clc_clientCommand`).
     fn send_client_command(&mut self, command: &str);
 
+    /// Whether [`Self::submit_output`] consumes the frame output.
+    ///
+    /// Hosts that consume the [`CGameOutput`] returned by [`CGameModule::frame`] directly and
+    /// leave [`Self::submit_output`] as a no-op can return `false` to skip cloning the entire
+    /// frame output every frame.
+    fn wants_submit_output(&self) -> bool {
+        true
+    }
+
     /// Submit a frame's typed [`CGameOutput`] to engine subsystems (renderer, audio, VFX, UI).
     fn submit_output(&mut self, output: CGameOutput);
 }
@@ -797,6 +820,16 @@ pub trait ClientEngineApi {
 pub struct CGameFrameInput {
     /// Target client render/interpolation time in server milliseconds (`cg.time`).
     pub cg_time_ms: i32,
+    /// Sub-millisecond fraction in `[0.0, 1.0)` of [`Self::cg_time_ms`] for smooth entity and
+    /// local-player interpolation at high render frame rates (`> 200 FPS`).
+    pub sub_ms: f32,
+    /// Fixed simulation / `usercmd` tick interval in milliseconds (`1000 / com_maxfps`, e.g. `8`
+    /// at `125 Hz`). `0` or `1` disables decoupled local-player tick interpolation (legacy coupled
+    /// behaviour).
+    pub tick_interval_ms: i32,
+    /// Live render-frame client view angles `[pitch, yaw, roll]` in degrees from raw mouse input
+    /// so camera orientation updates with zero latency between physics ticks.
+    pub live_view_angles_deg: Option<[f32; 3]>,
     /// Frame delta time in seconds for viewmodel springs and animations.
     pub dt_sec: f32,
     /// Raw look angular delta `[delta_pitch, delta_yaw]` in degrees for weapon sway.
@@ -809,6 +842,9 @@ impl Default for CGameFrameInput {
     fn default() -> Self {
         Self {
             cg_time_ms: 0,
+            sub_ms: 0.0,
+            tick_interval_ms: 0,
+            live_view_angles_deg: None,
             dt_sec: 1.0 / 60.0,
             look_delta_deg: Vec2::ZERO,
             base_fov_deg: 90.0,
@@ -896,6 +932,10 @@ impl ClientEngineApi for RecordingEngineApi {
 
     fn get_cvar(&self, name: &str) -> Option<String> {
         self.cvars.get(name).cloned()
+    }
+
+    fn get_cvar_cow(&self, name: &str) -> Option<Cow<'_, str>> {
+        self.cvars.get(name).map(|v| Cow::Borrowed(v.as_str()))
     }
 
     fn set_cvar(&mut self, name: &str, value: &str) {

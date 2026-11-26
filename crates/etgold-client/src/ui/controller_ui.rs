@@ -2082,22 +2082,24 @@ fn axis_row(
 /// Finds the first `PAD0_*` key currently bound to `command`.
 #[must_use]
 pub fn pad_key_for_command(binds: &KeyBindTable, command: &str) -> Option<PadKey> {
-    binds.sorted_entries().into_iter().find_map(|(k, cmd)| {
+    let mut best: Option<(PadKey, &'static str)> = None;
+    for (k, cmd) in binds.iter() {
         if let InputKey::Pad(pk) = k
             && cmd.trim().eq_ignore_ascii_case(command)
         {
-            Some(pk)
-        } else {
-            None
+            let name = pk.name();
+            if best.is_none_or(|(_, best_name)| name < best_name) {
+                best = Some((pk, name));
+            }
         }
-    })
+    }
+    best.map(|(pk, _)| pk)
 }
 
 /// Removes all `PAD0_*` bindings pointing to `command` without touching keyboard/mouse binds.
 pub fn clear_pad_command(binds: &mut KeyBindTable, command: &str) {
     let to_remove: Vec<InputKey> = binds
-        .sorted_entries()
-        .into_iter()
+        .iter()
         .filter_map(|(k, cmd)| {
             if matches!(k, InputKey::Pad(_)) && cmd.trim().eq_ignore_ascii_case(command) {
                 Some(k)

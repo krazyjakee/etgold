@@ -20,6 +20,7 @@
 //! snapshot before the clip).
 
 use std::path::Path;
+use std::sync::Arc;
 
 use etgold_cvar::CmdArgs;
 
@@ -27,11 +28,12 @@ use crate::client::ClientEvent;
 use crate::demo::{DemoWriter, read_demo_messages};
 use crate::error::NetError;
 use crate::msg::{MAX_MSGLEN, MsgReader, MsgWriter};
-use crate::protocol::{ProtocolProfile, SvcOp};
+use crate::protocol::{EntityState, ProtocolProfile, SvcOp};
 use crate::server_cmd::{ServerCommandAction, ServerCommandFilter};
 use crate::snapshot::{
-    DLTYPE_WWW, DownloadMessage, Gamestate, ServerEvent, ServerMessage, Snapshot, SnapshotHistory,
-    parse_server_message, write_download_block, write_gamestate, write_snapshot,
+    DLTYPE_WWW, DownloadMessage, Gamestate, SharedServerEvent, SharedServerMessage, Snapshot,
+    SnapshotHistory, parse_server_message_shared, write_download_block, write_gamestate,
+    write_snapshot_with_slice,
 };
 
 /// Default `cl_maxRewindBackups`.
@@ -91,9 +93,9 @@ impl Cursor {
         sequence: i32,
         data: &[u8],
         profile: ProtocolProfile,
-    ) -> Result<ServerMessage, NetError> {
+    ) -> Result<SharedServerMessage, NetError> {
         let mut reader = MsgReader::new(data);
-        parse_server_message(
+        parse_server_message_shared(
             &mut reader,
             sequence,
             &mut self.server_command_sequence,
@@ -119,16 +121,16 @@ impl Cursor {
 
     /// `CL_ParseServerMessage` → `CL_GetServerCommand` / `CL_GetSnapshot` routing, mirroring
     /// `NetClient::handle_datagram`.
-    fn dispatch(&mut self, events: Vec<ServerEvent>) -> Vec<ClientEvent> {
+    fn dispatch(&mut self, events: Vec<SharedServerEvent>) -> Vec<ClientEvent> {
         let mut out = Vec::with_capacity(events.len());
         for ev in events {
             match ev {
-                ServerEvent::Gamestate(gs) => {
+                SharedServerEvent::Gamestate(gs) => {
                     self.on_gamestate(&gs);
                     self.gamestate = Some(gs.clone());
                     out.push(ClientEvent::Gamestate(gs));
                 }
-                ServerEvent::ServerCommand {
+                SharedServerEvent::ServerCommand {
                     sequence, command, ..
                 } => match self.filter.process(sequence, &command) {
                     ServerCommandAction::Ignore => {}
@@ -157,10 +159,10 @@ impl Cursor {
                         break;
                     }
                 },
-                ServerEvent::Download(dl) => out.push(ClientEvent::Download(dl)),
-                ServerEvent::Snapshot(snap) => {
+                SharedServerEvent::Download(dl) => out.push(ClientEvent::Download(dl)),
+                SharedServerEvent::Snapshot(snap) => {
                     self.on_snapshot(&snap);
-                    out.push(ClientEvent::Snapshot(snap));
+                    out.push(ClientEvent::Snapshot(Arc::unwrap_or_clone(snap)));
                 }
             }
         }
@@ -169,14 +171,14 @@ impl Cursor {
 
     /// Update cursor state from `events` without allocating a `Vec<ClientEvent>` (used during
     /// initial demo scan and `democlip`).
-    fn advance_state(&mut self, events: Vec<ServerEvent>) {
+    fn advance_state(&mut self, events: Vec<SharedServerEvent>) {
         for ev in events {
             match ev {
-                ServerEvent::Gamestate(gs) => {
+                SharedServerEvent::Gamestate(gs) => {
                     self.on_gamestate(&gs);
                     self.gamestate = Some(gs);
                 }
-                ServerEvent::ServerCommand {
+                SharedServerEvent::ServerCommand {
                     sequence, command, ..
                 } => match self.filter.process(sequence, &command) {
                     ServerCommandAction::Ignore
@@ -192,8 +194,8 @@ impl Cursor {
                         break;
                     }
                 },
-                ServerEvent::Download(_) => {}
-                ServerEvent::Snapshot(snap) => self.on_snapshot(&snap),
+                SharedServerEvent::Download(_) => {}
+                SharedServerEvent::Snapshot(snap) => self.on_snapshot(&snap),
             }
         }
     }
@@ -335,7 +337,7 @@ impl DemoReader {
                 break;
             };
             for ev in &msg.events {
-                if let ServerEvent::Gamestate(gs) = ev {
+                if let SharedServerEvent::Gamestate(gs) = ev {
                     let server_info = gs.server_info();
                     return ProtocolProfile::from_server_version(server_info.get("version"));
                 }
@@ -401,7 +403,7 @@ impl DemoReader {
             };
             for ev in &msg.events {
                 match ev {
-                    ServerEvent::Gamestate(gs) => {
+                    SharedServerEvent::Gamestate(gs) => {
                         if segments.is_empty() {
                             info.map = gs
                                 .server_info()
@@ -416,7 +418,7 @@ impl DemoReader {
                         pending_start = Some(if segments.is_empty() { 0 } else { index });
                         next_keyframe = None;
                     }
-                    ServerEvent::Snapshot(snap) if snap.valid => {
+                    SharedServerEvent::Snapshot(snap) if snap.valid => {
                         info.snapshots += 1;
                         let t = snap.server_time;
                         if let Some(start_record) = pending_start.take() {
@@ -657,13 +659,13 @@ impl DemoReader {
                 && msg
                     .events
                     .iter()
-                    .any(|ev| matches!(ev, ServerEvent::Gamestate(_)))
+                    .any(|ev| matches!(ev, SharedServerEvent::Gamestate(_)))
             {
                 // The first map ends here; later server times belong to another timeline.
                 break;
             }
             let snap_time = msg.events.iter().find_map(|ev| match ev {
-                ServerEvent::Snapshot(s) if s.valid => Some(s.server_time),
+                SharedServerEvent::Snapshot(s) if s.valid => Some(s.server_time),
                 _ => None,
             });
 
@@ -699,7 +701,11 @@ impl DemoReader {
                 }
                 Some(first) => {
                     let stale_delta = msg.events.iter().any(|ev| {
-                        matches!(ev, ServerEvent::Snapshot(s) if s.delta_num > 0 && s.delta_num < first)
+                        matches!(
+                            ev,
+                            SharedServerEvent::Snapshot(s)
+                                if s.delta_num > 0 && s.delta_num < first
+                        )
                     });
                     if stale_delta {
                         let encoded =
@@ -727,11 +733,11 @@ impl DemoReader {
 
 /// Follows the raw fragments of the big configstring being reassembled (`bcs0` starts,
 /// `bcs1` extends, `bcs2` completes; a gamestate resets), as [`ServerCommandFilter`] does.
-fn track_bcs(pending: &mut Vec<(i32, String)>, events: &[ServerEvent]) {
+fn track_bcs(pending: &mut Vec<(i32, String)>, events: &[SharedServerEvent]) {
     for ev in events {
         match ev {
-            ServerEvent::Gamestate(_) => pending.clear(),
-            ServerEvent::ServerCommand {
+            SharedServerEvent::Gamestate(_) => pending.clear(),
+            SharedServerEvent::ServerCommand {
                 sequence, command, ..
             } => {
                 match CmdArgs::tokenize(command).argv(0) {
@@ -747,7 +753,7 @@ fn track_bcs(pending: &mut Vec<(i32, String)>, events: &[ServerEvent]) {
                     pending.clear();
                 }
             }
-            ServerEvent::Download(_) | ServerEvent::Snapshot(_) => {}
+            SharedServerEvent::Download(_) | SharedServerEvent::Snapshot(_) => {}
         }
     }
 }
@@ -755,9 +761,9 @@ fn track_bcs(pending: &mut Vec<(i32, String)>, events: &[ServerEvent]) {
 /// Re-encodes `msg` with `prefix` server commands, its own server commands, gamestate and
 /// download blocks, and an uncompressed copy of its snapshot.
 fn encode_uncompressed(
-    msg: &ServerMessage,
+    msg: &SharedServerMessage,
     prefix: &[(i32, String)],
-    baselines: &std::collections::BTreeMap<u16, crate::protocol::EntityState>,
+    baselines: &[EntityState],
     profile: ProtocolProfile,
 ) -> Result<Vec<u8>, NetError> {
     let mut w = MsgWriter::new(MAX_MSGLEN);
@@ -771,22 +777,22 @@ fn encode_uncompressed(
     }
     for ev in &msg.events {
         match ev {
-            ServerEvent::ServerCommand {
+            SharedServerEvent::ServerCommand {
                 sequence, command, ..
             } => {
                 w.write_byte(SvcOp::ServerCommand as u8)?;
                 w.write_long(*sequence)?;
                 w.write_string(command)?;
             }
-            ServerEvent::Gamestate(gs) => write_gamestate(&mut w, gs, profile)?,
-            ServerEvent::Download(dl) => write_download(&mut w, dl)?,
-            ServerEvent::Snapshot(snap) if snap.valid => {
-                let mut full: Snapshot = snap.clone();
+            SharedServerEvent::Gamestate(gs) => write_gamestate(&mut w, gs, profile)?,
+            SharedServerEvent::Download(dl) => write_download(&mut w, dl)?,
+            SharedServerEvent::Snapshot(snap) if snap.valid => {
+                let mut full: Snapshot = (**snap).clone();
                 full.delta_num = -1;
-                write_snapshot(&mut w, &full, None, baselines, profile)?;
+                write_snapshot_with_slice(&mut w, &full, None, baselines, profile)?;
             }
             // An unresolvable delta snapshot cannot be re-encoded; the next one is complete.
-            ServerEvent::Snapshot(_) => {}
+            SharedServerEvent::Snapshot(_) => {}
         }
     }
     w.write_byte(SvcOp::Eof as u8)?;
@@ -884,30 +890,30 @@ mod tests {
         let mut gs = Gamestate::default();
         gs.configstrings
             .insert(0, r"\mapname\oasis\version\ET Legacy v2.83.2".to_owned());
-        let msg = ServerMessage {
+        let msg = SharedServerMessage {
             reliable_acknowledge: 7,
             events: vec![
-                ServerEvent::Gamestate(gs.clone()),
-                ServerEvent::Download(DownloadMessage::WwwRedirect {
+                SharedServerEvent::Gamestate(gs.clone()),
+                SharedServerEvent::Download(DownloadMessage::WwwRedirect {
                     url: "x.pk3".to_owned(),
                     size: 3,
                     flags: 0,
                 }),
-                ServerEvent::Download(DownloadMessage::Error("nope".to_owned())),
+                SharedServerEvent::Download(DownloadMessage::Error("nope".to_owned())),
             ],
         };
         let prefix = [(gs.server_command_sequence + 1, "bcs0 5 \"ab\"".to_owned())];
-        let bytes = encode_uncompressed(&msg, &prefix, &gs.baselines, profile).unwrap();
+        let bytes = encode_uncompressed(&msg, &prefix, &[], profile).unwrap();
         let mut cursor = Cursor::new();
         let parsed = cursor.parse(1, &bytes, profile).unwrap();
         assert_eq!(parsed.reliable_acknowledge, 7);
         assert!(matches!(
             parsed.events.as_slice(),
             [
-                ServerEvent::ServerCommand { .. },
-                ServerEvent::Gamestate(_),
-                ServerEvent::Download(DownloadMessage::WwwRedirect { .. }),
-                ServerEvent::Download(DownloadMessage::Error(_)),
+                SharedServerEvent::ServerCommand { .. },
+                SharedServerEvent::Gamestate(_),
+                SharedServerEvent::Download(DownloadMessage::WwwRedirect { .. }),
+                SharedServerEvent::Download(DownloadMessage::Error(_)),
             ]
         ));
         assert_eq!(
@@ -918,7 +924,7 @@ mod tests {
 
     #[test]
     fn bcs_fragments_are_tracked_until_complete() {
-        let cmd = |sequence: i32, command: &str| ServerEvent::ServerCommand {
+        let cmd = |sequence: i32, command: &str| SharedServerEvent::ServerCommand {
             sequence,
             command: command.to_owned(),
             raw: command.as_bytes().to_vec(),
@@ -940,7 +946,7 @@ mod tests {
         );
         track_bcs(&mut pending, &[cmd(5, "bcs2 3 \"c\"")]);
         assert!(pending.is_empty());
-        let flood: Vec<ServerEvent> = std::iter::once(cmd(6, "bcs0 3 \"a\""))
+        let flood: Vec<SharedServerEvent> = std::iter::once(cmd(6, "bcs0 3 \"a\""))
             .chain((7..200).map(|s| cmd(s, "bcs1 3 \"\"")))
             .collect();
         track_bcs(&mut pending, &flood);

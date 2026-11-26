@@ -42,8 +42,10 @@ use crate::bridge::world::{ET_PLAYER, FirstPersonViewModel, LiveEntity};
 use crate::cmd::{
     CmdContext, CmdSystems, CommandRegistry, ForwardToServerCommand, LocalCommandEvent,
 };
-use crate::render::bsp_loader::all_scene_layers;
+use crate::render::flares::FlareBillboard;
+use crate::render::gamemodels::MiscGameModel;
 use crate::render::lighting::{MapEntity, MapSunLight};
+use crate::render::overhead::OverheadSpriteBillboard;
 use crate::render::sky::{SKY_MULTIVIEW_LAYER, SKY_PORTAL_SCENE_LAYER};
 use crate::render::{
     DEFAULT_CAMERA_FAR, DEFAULT_CAMERA_NEAR, SkyPortalCamera, et_angles_to_bevy_quat,
@@ -169,11 +171,19 @@ pub const fn pip_slot_layer(slot: usize) -> usize {
     PIP_SLOT_LAYER_BASE + slot
 }
 
+/// Default render layers of dynamic world entities: main view (`0`) and multiview PIPs
+/// ([`MULTIVIEW_SCENE_LAYER`]), never the 3D skybox portal camera ([`SKY_PORTAL_SCENE_LAYER`],
+/// #357).
+#[must_use]
+pub fn dynamic_scene_layers() -> RenderLayers {
+    RenderLayers::from_layers(&[0, MULTIVIEW_SCENE_LAYER])
+}
+
 /// Render layers of a player body mesh while multiview shows that player: hidden from the main
 /// view when it is the main window's player, and from its own PIP slot `own_pip`.
 #[must_use]
 pub fn viewed_body_layers(main_view: bool, own_pip: Option<usize>) -> RenderLayers {
-    let mut layers = all_scene_layers();
+    let mut layers = dynamic_scene_layers();
     if main_view {
         layers = layers.without(0);
     }
@@ -504,7 +514,6 @@ pub(crate) fn sync_multiview_cameras_system(
     mut viewmodels: Query<&mut Visibility, With<FirstPersonViewModel>>,
     mut scratch: Local<MultiviewScratch>,
 ) {
-    let views = &mut *views;
     let scratch = &mut *scratch;
     if !views.state.is_active() && views.targets.is_empty() {
         return;
@@ -596,20 +605,26 @@ pub(crate) fn sync_multiview_cameras_system(
     scratch.posed.clear();
     for &pid in &scratch.wanted {
         let pose = scratch.poses.pose(snap, pid, cg_fov, binoc);
-        if let Some(t) = views.targets.get_mut(&pid) {
-            if t.size != size {
-                if let Some(mut image) = images.get_mut(&t.image) {
+        if let Some(t) = views.targets.get(&pid) {
+            let camera_entity = t.camera;
+            let needs_resize = t.size != size;
+            if needs_resize
+                && let Some(t_mut) = views.targets.get_mut(&pid)
+            {
+                if let Some(mut image) = images.get_mut(&t_mut.image) {
                     image.resize(Extent3d {
                         width: size.x,
                         height: size.y,
                         depth_or_array_layers: 1,
                     });
                 }
-                t.size = size;
+                t_mut.size = size;
             }
-            if let Ok((mut transform, mut projection, mut camera)) = pip_cameras.get_mut(t.camera) {
+            if let Ok((mut transform, mut projection, mut camera)) =
+                pip_cameras.get_mut(camera_entity)
+            {
                 if let Some(pose) = pose {
-                    scratch.posed.push(t.camera);
+                    scratch.posed.push(camera_entity);
                     let next_pos = et_to_bevy_pos(pose.origin);
                     let next_rot = et_angles_to_bevy_quat(pose.angles);
                     if transform.translation != next_pos || transform.rotation != next_rot {
@@ -724,47 +739,185 @@ fn pip_camera_bundle(
     )
 }
 
+/// Mirrors per-view PVS [`RenderLayers`] from [`MiscGameModel`] and [`LiveEntity`] roots onto
+/// their descendant renderables (`Mesh3d`, `SpotLight`, `PointLight`), excluding main-view-only
+/// [`FlareBillboard`] / [`OverheadSpriteBillboard`] entities (#357).
+///
+/// Runs after [`crate::render::pvs_visibility_system`] and before
+/// [`tag_secondary_view_layers_system`] / [`hide_viewed_bodies_system`]:
+/// - Static [`MiscGameModel`] hierarchies keep `SKY_PORTAL_SCENE_LAYER` when inside a 3D skybox
+///   portal room and get exact per-view PVS culling between the main view and PIPs.
+/// - Dynamic [`LiveEntity`] hierarchies strip `SKY_PORTAL_SCENE_LAYER` so players and gameplay
+///   entities are never exposed to `SkyPortalCamera`, while still respecting per-view PVS.
+#[allow(clippy::type_complexity)]
+fn sync_pvs_hierarchy_layers_system(
+    mut commands: Commands,
+    mut queries: ParamSet<(
+        Query<
+            (Entity, &RenderLayers, Has<LiveEntity>),
+            (
+                Or<(With<MiscGameModel>, With<LiveEntity>)>,
+                Or<(Changed<RenderLayers>, Changed<Children>)>,
+            ),
+        >,
+        Query<
+            (Entity, &RenderLayers, Has<LiveEntity>),
+            Or<(With<MiscGameModel>, With<LiveEntity>)>,
+        >,
+        Query<
+            Option<&mut RenderLayers>,
+            (
+                Or<(With<Mesh3d>, With<SpotLight>, With<PointLight>)>,
+                Without<FlareBillboard>,
+                Without<OverheadSpriteBillboard>,
+            ),
+        >,
+    )>,
+    new_renderables: Query<
+        Entity,
+        (
+            Or<(Added<Mesh3d>, Added<SpotLight>, Added<PointLight>)>,
+            Without<FlareBillboard>,
+            Without<OverheadSpriteBillboard>,
+        ),
+    >,
+    children: Query<&Children>,
+    parents: Query<&ChildOf>,
+    mut root_layers_buf: Local<Vec<(Entity, RenderLayers)>>,
+    mut targets: Local<Vec<(Entity, RenderLayers)>>,
+) {
+    root_layers_buf.clear();
+    targets.clear();
+
+    for (root, layers, is_live) in &queries.p0() {
+        let child_layers = if is_live {
+            layers.clone().without(SKY_PORTAL_SCENE_LAYER)
+        } else {
+            layers.clone()
+        };
+        root_layers_buf.push((root, child_layers));
+    }
+
+    for (root, child_layers) in root_layers_buf.iter() {
+        for entity in children.iter_descendants(*root) {
+            targets.push((entity, child_layers.clone()));
+        }
+    }
+
+    // Catch newly spawned descendants added deeper in an existing tree (e.g., third-person
+    // held weapon meshes attached under `CharacterRig::weapon_slot`).
+    if !new_renderables.is_empty() {
+        let all_roots = queries.p1();
+        for entity in &new_renderables {
+            for ancestor in parents.iter_ancestors(entity) {
+                if let Ok((_, layers, is_live)) = all_roots.get(ancestor) {
+                    let child_layers = if is_live {
+                        layers.clone().without(SKY_PORTAL_SCENE_LAYER)
+                    } else {
+                        layers.clone()
+                    };
+                    targets.push((entity, child_layers));
+                    break;
+                }
+            }
+        }
+    }
+
+    if targets.is_empty() {
+        return;
+    }
+
+    let mut renderables = queries.p2();
+    for (entity, child_layers) in targets.drain(..) {
+        if let Ok(existing) = renderables.get_mut(entity) {
+            match existing {
+                Some(mut layers) => {
+                    layers.set_if_neq(child_layers);
+                }
+                None => {
+                    commands.entity(entity).try_insert(child_layers);
+                }
+            }
+        }
+    }
+}
+
 /// Hides each multiview window's own player body from that window (`CG_mvDraw` sets
 /// `cg.snap->ps.clientNum` to the window's client, whose model is then `RF_THIRD_PERSON`):
 /// the main window's player leaves layer `0`, a PIP's player its PIP slot. Bodies no longer
-/// viewed get every scene layer back.
+/// viewed return to their root's PVS layers (or [`dynamic_scene_layers`]), never exposing
+/// player bodies to `SkyPortalCamera` (#357).
 #[allow(clippy::type_complexity)]
 fn hide_viewed_bodies_system(
     mut commands: Commands,
     views: Res<MultiviewViews>,
-    roots: Query<(Entity, &LiveEntity)>,
+    roots: Query<(Entity, &LiveEntity, Option<&RenderLayers>)>,
     children: Query<&Children>,
     meshes: Query<Option<&RenderLayers>, With<Mesh3d>>,
-    mut hidden: Local<HashMap<Entity, RenderLayers>>,
-    mut wanted: Local<HashMap<Entity, RenderLayers>>,
+    changed_entities: Query<
+        (),
+        Or<(
+            Added<Mesh3d>,
+            Added<LiveEntity>,
+            (With<LiveEntity>, Changed<RenderLayers>),
+            (With<LiveEntity>, Changed<Children>),
+        )>,
+    >,
+    mut hidden: Local<HashMap<Entity, (Entity, RenderLayers)>>,
+    mut wanted: Local<HashMap<Entity, (Entity, RenderLayers)>>,
 ) {
-    wanted.clear();
     let main = views.state.main_pid().filter(|_| views.state.is_active());
+    let active = main.is_some() || !views.targets.is_empty();
+    if !active && hidden.is_empty() {
+        return;
+    }
+    if active && !views.is_changed() && changed_entities.is_empty() {
+        return;
+    }
+    wanted.clear();
     let pip_slot = |pid: i32| views.targets.get(&pid).map(|t| t.slot);
-    if main.is_some() || !views.targets.is_empty() {
-        for (root, live) in &roots {
+    if active {
+        for (root, live, root_layers) in &roots {
             let pid = live.entity_num;
             let own_pip = pip_slot(pid);
             if main != Some(pid) && own_pip.is_none() {
                 continue;
             }
-            let layers = viewed_body_layers(main == Some(pid), own_pip);
+            let mut layers = viewed_body_layers(main == Some(pid), own_pip);
+            if let Some(pvs_layers) = root_layers {
+                if !pvs_layers.intersects(&RenderLayers::layer(0)) {
+                    layers = layers.without(0);
+                }
+                if !pvs_layers.intersects(&RenderLayers::layer(MULTIVIEW_SCENE_LAYER)) {
+                    layers = layers.without(MULTIVIEW_SCENE_LAYER);
+                    for slot in 0..MAX_PIP_CAMERAS {
+                        layers = layers.without(pip_slot_layer(slot));
+                    }
+                }
+            }
             for entity in std::iter::once(root).chain(children.iter_descendants(root)) {
                 if meshes.contains(entity) {
-                    wanted.insert(entity, layers.clone());
+                    wanted.insert(entity, (root, layers.clone()));
                 }
             }
         }
     }
-    for (&entity, layers) in wanted.iter() {
+    for (&entity, (_, layers)) in wanted.iter() {
         if meshes.get(entity).ok().flatten() != Some(layers) {
             commands.entity(entity).try_insert(layers.clone());
         }
     }
     // Restore bodies no longer viewed (still carrying the layers written here).
-    for (&entity, layers) in hidden.iter() {
+    for (&entity, (root, layers)) in hidden.iter() {
         if !wanted.contains_key(&entity) && meshes.get(entity).ok().flatten() == Some(layers) {
-            commands.entity(entity).try_insert(all_scene_layers());
+            let restored = roots
+                .get(*root)
+                .ok()
+                .and_then(|(_, _, rl)| rl)
+                .map_or_else(dynamic_scene_layers, |rl| {
+                    rl.clone().without(SKY_PORTAL_SCENE_LAYER)
+                });
+            commands.entity(entity).try_insert(restored);
         }
     }
     std::mem::swap(&mut *hidden, &mut *wanted);
@@ -796,7 +949,7 @@ fn tag_secondary_view_layers_system(
     if !pip_cameras.iter().any(|c| c.is_world_pip()) {
         return;
     }
-    let layers = RenderLayers::from_layers(&[0, MULTIVIEW_SCENE_LAYER]);
+    let layers = dynamic_scene_layers();
     for entity in &untagged {
         commands.entity(entity).try_insert(layers.clone());
     }
@@ -1077,7 +1230,13 @@ impl Plugin for MultiviewPlugin {
                         .after(crate::bridge::world::sync_live_camera_system)
                         .before(crate::render::occlusion::update_world_view_occlusion_system)
                         .before(TransformSystems::Propagate),
-                    tag_secondary_view_layers_system.after(sync_multiview_cameras_system),
+                    sync_pvs_hierarchy_layers_system
+                        .after(crate::render::pvs_visibility_system)
+                        .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
+                    tag_secondary_view_layers_system
+                        .after(sync_multiview_cameras_system)
+                        .after(sync_pvs_hierarchy_layers_system)
+                        .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
                     hide_viewed_bodies_system
                         .after(tag_secondary_view_layers_system)
                         .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
@@ -1150,6 +1309,10 @@ mod tests {
             ))
             .id();
         let mesh = app.world_mut().spawn(Mesh3d::default()).id();
+        let main_only = app
+            .world_mut()
+            .spawn((Mesh3d::default(), RenderLayers::layer(0)))
+            .id();
         // No secondary camera: nothing is tagged or mirrored.
         app.update();
         assert!(app.world().get::<RenderLayers>(mesh).is_none());
@@ -1185,7 +1348,12 @@ mod tests {
         assert!(!pip_layers.intersects(&RenderLayers::layer(crate::render::sky::SKY_MAIN_LAYER)));
         assert_eq!(
             app.world().get::<RenderLayers>(mesh),
-            Some(&all_scene_layers())
+            Some(&dynamic_scene_layers())
+        );
+        // Main-view-only meshes (viewmodels, flares, overhead sprites) keep layer 0 only (#357).
+        assert_eq!(
+            app.world().get::<RenderLayers>(main_only),
+            Some(&RenderLayers::layer(0))
         );
         // The shadow-casting sun stays on layer 0 (main view only).
         assert!(app.world().get::<RenderLayers>(sun).is_none());
@@ -1266,14 +1434,20 @@ mod tests {
         let main = viewed_body_layers(true, None);
         assert!(!main.intersects(&RenderLayers::layer(0)));
         assert!(main.intersects(&RenderLayers::layer(MULTIVIEW_SCENE_LAYER)));
+        assert!(!main.intersects(&RenderLayers::layer(SKY_PORTAL_SCENE_LAYER)));
         let pip1 = viewed_body_layers(false, Some(1));
         assert!(pip1.intersects(&RenderLayers::layer(0)));
         assert!(!pip1.intersects(&RenderLayers::layer(MULTIVIEW_SCENE_LAYER)));
+        assert!(!pip1.intersects(&RenderLayers::layer(SKY_PORTAL_SCENE_LAYER)));
         assert!(!pip1.intersects(&RenderLayers::layer(pip_slot_layer(1))));
         for other in [0, 2, 3] {
             assert!(pip1.intersects(&RenderLayers::layer(pip_slot_layer(other))));
         }
-        assert_eq!(viewed_body_layers(false, None), all_scene_layers());
+        assert_eq!(viewed_body_layers(false, None), dynamic_scene_layers());
+        assert!(
+            !viewed_body_layers(false, None)
+                .intersects(&RenderLayers::layer(SKY_PORTAL_SCENE_LAYER))
+        );
         // Slot layers stay clear of the sky / UI layers.
         assert!(
             pip_slot_layer(MAX_PIP_CAMERAS - 1) < crate::render::occlusion::UI_CAMERA_RENDER_LAYER
@@ -1315,6 +1489,111 @@ mod tests {
 
         app.world_mut().resource_mut::<MultiviewViews>().state = MultiviewState::default();
         app.update();
-        assert_eq!(layers(&app, body), Some(all_scene_layers()));
+        assert_eq!(layers(&app, body), Some(dynamic_scene_layers()));
+    }
+
+    #[test]
+    fn pvs_hierarchy_layers_propagate_per_view_culling_and_exclude_sky_portal_and_flares() {
+        use crate::render::flares::{FlareFade, FlareKind, FlareSource};
+
+        let mut app = App::new();
+        app.add_systems(Update, sync_pvs_hierarchy_layers_system);
+
+        // Skybox-room `MiscGameModel` keeps `SKY_PORTAL_SCENE_LAYER` on its child meshes.
+        let sky_prop_root = app
+            .world_mut()
+            .spawn((
+                MiscGameModel {
+                    model: "models/sky_tower.md3".to_owned(),
+                },
+                RenderLayers::layer(SKY_PORTAL_SCENE_LAYER),
+            ))
+            .id();
+        let sky_prop_mesh = app
+            .world_mut()
+            .spawn((
+                Mesh3d(Handle::default()),
+                RenderLayers::layer(0),
+                ChildOf(sky_prop_root),
+            ))
+            .id();
+
+        // Main-only `MiscGameModel` does not render in PIPs.
+        let main_prop_root = app
+            .world_mut()
+            .spawn((
+                MiscGameModel {
+                    model: "models/crate.md3".to_owned(),
+                },
+                RenderLayers::layer(0),
+            ))
+            .id();
+        let main_prop_mesh = app
+            .world_mut()
+            .spawn((
+                Mesh3d(Handle::default()),
+                RenderLayers::layer(0),
+                ChildOf(main_prop_root),
+            ))
+            .id();
+
+        // `LiveEntity` strips `SKY_PORTAL_SCENE_LAYER` and leaves `FlareBillboard` on layer 0.
+        let live_root = app
+            .world_mut()
+            .spawn((
+                LiveEntity { entity_num: 10 },
+                RenderLayers::from_layers(&[SKY_PORTAL_SCENE_LAYER, MULTIVIEW_SCENE_LAYER]),
+            ))
+            .id();
+        let live_mesh = app
+            .world_mut()
+            .spawn((Mesh3d(Handle::default()), ChildOf(live_root)))
+            .id();
+        let corona = app
+            .world_mut()
+            .spawn((
+                Mesh3d(Handle::default()),
+                RenderLayers::layer(0),
+                FlareBillboard {
+                    source: FlareSource {
+                        origin: Vec3::ZERO,
+                        color: Vec3::ONE,
+                        scale: 1.0,
+                        kind: FlareKind::Corona,
+                    },
+                    fade: FlareFade::default(),
+                    material: Handle::default(),
+                    applied: 0.0,
+                    shared: None,
+                    last_trace: None,
+                },
+                ChildOf(live_root),
+            ))
+            .id();
+
+        app.update();
+        let layers = |app: &App, e: Entity| app.world().get::<RenderLayers>(e).cloned();
+        assert_eq!(
+            layers(&app, sky_prop_mesh),
+            Some(RenderLayers::layer(SKY_PORTAL_SCENE_LAYER))
+        );
+        assert_eq!(layers(&app, main_prop_mesh), Some(RenderLayers::layer(0)));
+        assert_eq!(
+            layers(&app, live_mesh),
+            Some(RenderLayers::layer(MULTIVIEW_SCENE_LAYER))
+        );
+        assert_eq!(layers(&app, corona), Some(RenderLayers::layer(0)));
+
+        // Adding a deeply nested weapon mesh after spawn still inherits the root's PVS layers.
+        let slot = app.world_mut().spawn(ChildOf(live_root)).id();
+        let weapon_mesh = app
+            .world_mut()
+            .spawn((Mesh3d(Handle::default()), ChildOf(slot)))
+            .id();
+        app.update();
+        assert_eq!(
+            layers(&app, weapon_mesh),
+            Some(RenderLayers::layer(MULTIVIEW_SCENE_LAYER))
+        );
     }
 }

@@ -8,8 +8,8 @@ use std::sync::Arc;
 use etgold_cvar::CmdArgs;
 use etgold_net::{Gamestate, PlayerState, SNAPFLAG_SERVERCOUNT, Snapshot, TrajectoryType, UserCmd};
 use etgold_physics::{
-    ChargeTimes, ClipMap, CompositeWorld, DynamicEntityCollider, PERS_TEAM, PmFlags, PmType,
-    PmoveConfig, STAT_HEALTH,
+    ChargeTimes, ClipMap, CompositeWorld, DynamicEntityCollider, EntityFlags, PERS_TEAM, PmFlags,
+    PmType, PmoveConfig, STAT_HEALTH,
 };
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
@@ -25,7 +25,9 @@ use crate::engine_api::{
     PopupIcon, VoiceChatMode,
 };
 use crate::events::{EntityEvent, EventContext, EventDispatcher, et_events_base, game_sound};
-use crate::interp::{EF_FAKEBMODEL, InterpolatedEntity, SOLID_BMODEL, SnapshotInterpolator};
+use crate::interp::{
+    EF_FAKEBMODEL, EF_TELEPORT_BIT, InterpolatedEntity, SOLID_BMODEL, SnapshotInterpolator,
+};
 use crate::items::{ItemDef, ItemType, item_by_index_for};
 use crate::lightstyles::{DLIGHT_STYLE_RADIUS, LightStyles, ScreenFadeState};
 use crate::locations::{LOC_TCHAT, MapLocations};
@@ -40,7 +42,7 @@ use crate::objectives::{
 };
 use crate::predict::{
     ET_CONSTRUCTIBLE, ET_OID_TRIGGER, PredictionFrame, PredictionState, TriggerVolume,
-    net_pm_type_to_physics, touch_trigger_prediction,
+    can_touch_triggers, net_pm_type_to_physics, trigger_volume_touched,
 };
 use crate::profile::{GameProfile, normalize_snapshot};
 use crate::splines::SplinePaths;
@@ -191,9 +193,9 @@ pub struct CGameState {
     /// Limbo / Command Map spawnpoints keyed by slot (`0..15`).
     pub spawn_points: BTreeMap<u8, SpawnPointInfo>,
     /// Networked model table (`CS_MODELS`, index `0..255` -> VFS path).
-    pub models: BTreeMap<usize, String>,
+    pub models: Vec<Option<String>>,
     /// Networked sound table (`CS_SOUNDS`, index `0..255` -> VFS path).
-    pub sounds: BTreeMap<usize, String>,
+    pub sounds: Vec<Option<String>>,
     /// Currently open vote, if any.
     pub active_vote: Option<ActiveVote>,
     /// Rolling killfeed history.
@@ -304,6 +306,22 @@ impl CGameState {
     /// Reset all level-scoped state (players, objectives, models, sounds, votes).
     pub fn reset(&mut self) {
         *self = Self::default();
+    }
+
+    /// Look up a `CS_MODELS` path by model index in O(1).
+    #[must_use]
+    pub fn model_path(&self, index: usize) -> Option<&str> {
+        self.models.get(index).and_then(Option::as_deref)
+    }
+
+    /// Store or clear a `CS_MODELS` entry.
+    pub fn set_model_path(&mut self, index: usize, path: Option<String>) {
+        set_dense_slot(&mut self.models, index, path);
+    }
+
+    /// Store or clear a `CS_SOUNDS` entry.
+    pub fn set_sound_path(&mut self, index: usize, path: Option<String>) {
+        set_dense_slot(&mut self.sounds, index, path);
     }
 
     /// `CG_GetGameSound(index)` for this server's dialect ([`game_sound`]): ET:Legacy sound
@@ -542,18 +560,10 @@ impl CGameState {
                 self.match_info.main_allies_objective = idx;
             }
             DecodedConfigstring::Model { index, path } => {
-                if path.is_empty() {
-                    self.models.remove(&index);
-                } else {
-                    self.models.insert(index, path);
-                }
+                self.set_model_path(index, (!path.is_empty()).then_some(path));
             }
             DecodedConfigstring::Sound { index, path } => {
-                if path.is_empty() {
-                    self.sounds.remove(&index);
-                } else {
-                    self.sounds.insert(index, path);
-                }
+                self.set_sound_path(index, (!path.is_empty()).then_some(path));
             }
             DecodedConfigstring::Player { client_num, info } => {
                 let prev_team = self.players.get(&client_num).map(|p| p.team);
@@ -1086,6 +1096,23 @@ impl CGameState {
     }
 }
 
+/// Store or clear `table[index]`, growing the dense table only on insertion.
+fn set_dense_slot<T>(table: &mut Vec<Option<T>>, index: usize, value: Option<T>) {
+    match value {
+        Some(v) => {
+            if index >= table.len() {
+                table.resize_with(index + 1, || None);
+            }
+            table[index] = Some(v);
+        }
+        None => {
+            if let Some(slot) = table.get_mut(index) {
+                *slot = None;
+            }
+        }
+    }
+}
+
 /// Queue a chat line as both a HUD chat alert and a [`CGameChatMessage`] (`CG_AddToTeamChat`).
 fn push_chat(
     out: &mut CGameOutput,
@@ -1154,6 +1181,8 @@ pub struct CGameRuntime {
     last_server_count: Option<u8>,
     /// Last `cg_uinfo` `(client_flags, cl_timenudge, cl_maxpackets)` tuple pushed to the engine.
     last_uinfo: Option<(i32, i32, i32)>,
+    /// Last host cvar generation applied via [`Self::update_cvars_if_changed`] / [`Self::sync_cvars`].
+    last_cvar_generation: Option<u64>,
     /// `cg.demoPlayback`: the frames come from a demo, not a live server.
     demo_playback: bool,
     /// `cg.identifyClientRequest`: last entity under the crosshair (`usercmd_t.identClient`).
@@ -1180,8 +1209,8 @@ pub struct CGameRuntime {
     /// `cg_weapons[]` sound overrides from the mounted `weapons/*.weap` scripts (the host
     /// loads them with [`Self::load_weapon_scripts`]).
     pub weapon_assets: WeaponAssetTable,
-    /// `CG_Speaker`: `cent->miscTime` of each auto-triggering `ET_SPEAKER`.
-    speaker_next_ms: BTreeMap<i32, i32>,
+    /// `CG_Speaker`: `cent->miscTime` of each auto-triggering `ET_SPEAKER` (dense by entity slot).
+    speaker_next_ms: Vec<Option<i32>>,
     /// `crandom()` state for `CG_Speaker`.
     speaker_rng: u32,
     /// `CG_UnderwaterSounds` loop playing (the view was underwater last frame).
@@ -1194,6 +1223,97 @@ pub struct CGameRuntime {
     triggered_mines: Vec<i32>,
     /// Per-frame scratch list swapped with [`Self::triggered_mines`].
     frame_triggered_mines: Vec<i32>,
+    /// Sub-tick translational interpolation state for the local predicted player when rendering
+    /// faster than `com_maxfps`.
+    local_tick_interp: LocalTickInterp,
+}
+
+/// Previous/current tick origins of the local predicted player for smooth sub-tick interpolation
+/// between fixed `com_maxfps` physics steps (mouse look is applied instantaneously, never lerped).
+#[derive(Debug, Default, Clone, Copy)]
+struct LocalTickInterp {
+    prev_origin: Option<Vec3>,
+    curr_origin: Option<Vec3>,
+    prev_time_ms: i32,
+    curr_time_ms: i32,
+    last_eflags: i32,
+    last_client_num: i32,
+}
+
+impl LocalTickInterp {
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    fn sample(
+        &mut self,
+        ps: &PlayerState,
+        render_time_ms: i32,
+        sub_ms: f32,
+        tick_interval_ms: i32,
+    ) -> Vec3 {
+        let raw_origin = ps.origin;
+        let cmd_time = ps.command_time;
+        let teleported = self.curr_origin.is_some()
+            && (((ps.e_flags ^ self.last_eflags) & EF_TELEPORT_BIT) != 0
+                || ps.client_num != self.last_client_num
+                || self
+                    .curr_origin
+                    .is_some_and(|prev| (raw_origin - prev).length_squared() > 128.0 * 128.0)
+                || cmd_time < self.curr_time_ms);
+        self.last_eflags = ps.e_flags;
+        self.last_client_num = ps.client_num;
+
+        if self.curr_origin.is_none() || teleported {
+            self.prev_origin = Some(raw_origin);
+            self.curr_origin = Some(raw_origin);
+            self.prev_time_ms = cmd_time;
+            self.curr_time_ms = cmd_time;
+            return raw_origin;
+        }
+
+        if cmd_time > self.curr_time_ms {
+            self.prev_origin = self.curr_origin;
+            self.prev_time_ms = self.curr_time_ms;
+            self.curr_origin = Some(raw_origin);
+            self.curr_time_ms = cmd_time;
+        } else {
+            // Same tick (intermediate render frame or server reconciliation): keep latest origin.
+            self.curr_origin = Some(raw_origin);
+        }
+
+        let (Some(prev), Some(curr)) = (self.prev_origin, self.curr_origin) else {
+            return raw_origin;
+        };
+        let span = (self.curr_time_ms - self.prev_time_ms).max(tick_interval_ms);
+        if span <= 0 || span > 200 {
+            return curr;
+        }
+        let sub = if sub_ms.is_finite() {
+            sub_ms.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let render_time = render_time_ms as f32 + sub;
+        let alpha = ((render_time - self.curr_time_ms as f32) / span as f32).clamp(0.0, 1.0);
+        prev.lerp(curr, alpha)
+    }
+}
+
+/// Computes live render-frame view angles from raw client mouse angles + `ps.delta_angles`,
+/// matching `PM_UpdateViewAngles` (`short2angle(angle2short(cmd) + delta)` with `±16000` pitch
+/// short clamp) so camera look stays 0 ms responsive between decoupled physics ticks.
+fn live_render_view_angles(live_deg: [f32; 3], delta_angles: [i32; 3]) -> Vec3 {
+    use etgold_net::{angle2short, short2angle};
+    let pitch_short = (i32::from(angle2short(live_deg[0])).wrapping_add(delta_angles[0])) as i16;
+    let clamped_pitch = pitch_short.clamp(-16000, 16000);
+    let yaw_short = (i32::from(angle2short(live_deg[1])).wrapping_add(delta_angles[1])) as i16;
+    let roll_short = (i32::from(angle2short(live_deg[2])).wrapping_add(delta_angles[2])) as i16;
+    Vec3::new(
+        short2angle(clamped_pitch),
+        short2angle(yaw_short),
+        short2angle(roll_short),
+    )
 }
 
 /// `CG_PredictPlayerState` per-frame `cg_pmove` inputs for the snapshot's client `ps`: its
@@ -1326,26 +1446,24 @@ fn objective_near_print(
     entities: &[InterpolatedEntity],
     clipmap: &ClipMap,
 ) -> Option<String> {
-    let triggers: Vec<TriggerVolume> = entities
-        .iter()
-        .filter_map(|ent| objective_trigger_volume(ent, clipmap))
-        .collect();
-    if triggers.is_empty() {
+    if !can_touch_triggers(ps) {
         return None;
     }
-    touch_trigger_prediction(ps, &triggers)
-        .into_iter()
-        .rev()
-        .find_map(|num| {
-            let ent = entities.iter().find(|e| e.number == num)?;
-            let index = if ent.e_type == ET_OID_TRIGGER {
-                ent.state.team_num
-            } else {
-                ent.state.other_entity_num2
-            };
-            let name = &state.objectives.get(&u8::try_from(index).ok()?)?.name;
-            (!name.is_empty()).then(|| format!("You are near {name}"))
-        })
+    let pmins = ps.origin + ps.mins;
+    let pmaxs = ps.origin + ps.maxs;
+    entities.iter().rev().find_map(|ent| {
+        let trigger = objective_trigger_volume(ent, clipmap)?;
+        if !trigger_volume_touched(pmins, pmaxs, &trigger) {
+            return None;
+        }
+        let index = if ent.e_type == ET_OID_TRIGGER {
+            ent.state.team_num
+        } else {
+            ent.state.other_entity_num2
+        };
+        let name = &state.objectives.get(&u8::try_from(index).ok()?)?.name;
+        (!name.is_empty()).then(|| format!("You are near {name}"))
+    })
 }
 
 /// `usercmd_t` values owned by the cgame (`trap_SetUserCmdValue`).
@@ -1402,6 +1520,7 @@ impl CGameRuntime {
             last_frame_time: None,
             last_server_count: None,
             last_uinfo: None,
+            last_cvar_generation: None,
             demo_playback: false,
             identify_client_request: 0,
             active_looping_entities: Vec::new(),
@@ -1413,12 +1532,13 @@ impl CGameRuntime {
             light_styles_revision: None,
             screen_fade: ScreenFadeState::default(),
             weapon_assets: WeaponAssetTable::new(),
-            speaker_next_ms: BTreeMap::new(),
+            speaker_next_ms: Vec::new(),
             speaker_rng: 0x9e37_79b9,
             underwater_loop: false,
             grenade_last_time: 0,
             triggered_mines: Vec::new(),
             frame_triggered_mines: Vec::new(),
+            local_tick_interp: LocalTickInterp::default(),
         }
     }
 
@@ -1434,6 +1554,7 @@ impl CGameRuntime {
         let splines = Arc::new(SplinePaths::from_map_entities(entities));
         self.interpolator.set_splines(Arc::clone(&splines));
         self.prediction.splines = splines;
+        self.prediction.invalidate_mover_cache();
     }
 
     /// Game module of the connected server ([`CGameState::game_profile`]).
@@ -1498,6 +1619,41 @@ impl CGameRuntime {
     /// store it in the `cg_uinfo` userinfo cvar so the server sees it.
     pub fn update_cvars(&mut self, get: &dyn Fn(&str) -> Option<String>) -> Option<String> {
         let f = |name: &str| get(name).and_then(|v| v.trim().parse::<f32>().ok());
+        self.update_cvars_f32(&f)
+    }
+
+    /// Zero-allocation version of [`Self::update_cvars`] for hosts that can borrow cvar values
+    /// directly (e.g. `CvarRegistry::get_str`).
+    pub fn update_cvars_borrowed<'a>(
+        &mut self,
+        get: impl Fn(&str) -> Option<&'a str>,
+    ) -> Option<String> {
+        let f = |name: &str| get(name).and_then(|v| v.trim().parse::<f32>().ok());
+        self.update_cvars_f32(&f)
+    }
+
+    /// Generation-gated zero-allocation version of [`Self::update_cvars`]: skips all cvar
+    /// lookups and parses in O(1) when `generation` matches the last applied generation.
+    pub fn update_cvars_if_changed<'a>(
+        &mut self,
+        generation: u64,
+        get: impl Fn(&str) -> Option<&'a str>,
+    ) -> Option<String> {
+        if self.last_cvar_generation == Some(generation) {
+            return None;
+        }
+        let uinfo = self.update_cvars_borrowed(get);
+        self.last_cvar_generation = Some(generation);
+        uinfo
+    }
+
+    /// Record the host's cvar generation (for example after writing `cg_uinfo` back to the
+    /// registry so the write itself does not trigger an extra refresh on the next frame).
+    pub const fn set_cvar_generation(&mut self, generation: u64) {
+        self.last_cvar_generation = Some(generation);
+    }
+
+    fn update_cvars_f32(&mut self, f: &dyn Fn(&str) -> Option<f32>) -> Option<String> {
         let i = |name: &str| f(name).map(|v| v as i32);
         let b = |name: &str, cur: bool| i(name).map_or(cur, |v| v != 0);
         self.update_prediction_cvars(&i);
@@ -1595,15 +1751,26 @@ impl CGameRuntime {
     }
 
     /// [`Self::update_cvars`] through a [`ClientEngineApi`], writing `cg_uinfo` back with
-    /// [`ClientEngineApi::set_cvar`] when it changed.
+    /// [`ClientEngineApi::set_cvar`] when it changed. Skips all cvar lookups in O(1) when
+    /// [`ClientEngineApi::cvar_generation`] matches the last applied generation.
     pub fn sync_cvars(&mut self, engine: &mut dyn ClientEngineApi) {
+        let generation = engine.cvar_generation();
+        if generation.is_some() && self.last_cvar_generation == generation {
+            return;
+        }
         let uinfo = {
             let engine_ref: &dyn ClientEngineApi = &*engine;
-            self.update_cvars(&|name: &str| engine_ref.get_cvar(name))
+            let f = |name: &str| {
+                engine_ref
+                    .get_cvar_cow(name)
+                    .and_then(|v| v.trim().parse::<f32>().ok())
+            };
+            self.update_cvars_f32(&f)
         };
         if let Some(uinfo) = uinfo {
             engine.set_cvar("cg_uinfo", &uinfo);
         }
+        self.last_cvar_generation = engine.cvar_generation();
     }
 
     /// Execute a cgame-owned local command (`CG_ConsoleCommand` weapon / zoom subset):
@@ -1702,8 +1869,10 @@ impl CGameRuntime {
         self.frame_looping.clear();
         self.triggered_mines.clear();
         self.frame_triggered_mines.clear();
+        self.local_tick_interp.reset();
         self.grenade_last_time = 0;
         self.dynamic_colliders_scratch.clear();
+        self.speaker_next_ms.clear();
         self.prev_weapons = [0; 2];
         self.state.kill_feed.clear();
         self.state.last_center_print = None;
@@ -1723,7 +1892,7 @@ impl CGameRuntime {
         let mut out = CGameOutput::new();
         let time = input.cg_time_ms;
 
-        self.interpolator.advance_time(time);
+        self.interpolator.advance_time_sub_ms(time, input.sub_ms);
         let skipped_snaps = self.interpolator.take_skipped_snaps();
         self.state.server_time_ms = time;
         let frametime_ms = self.last_frame_time.map_or(0, |t| (time - t).max(0));
@@ -1922,7 +2091,6 @@ impl CGameRuntime {
         let et_events = et_events_base(self.events.profile());
         self.frame_looping.clear();
         self.frame_triggered_mines.clear();
-        let mut entity_renders = Vec::with_capacity(interpolated.len());
         self.events
             .begin_entity_frame(self.interpolator.snap().map_or(time, |s| s.server_time));
         for ent in &interpolated {
@@ -1969,10 +2137,10 @@ impl CGameRuntime {
             // its `eventParm` sound on `CHAN_ITEM` every `frame * 100 + clientNum * 100 *
             // crandom()` ms.
             if ent.e_type == ET_SPEAKER && ent.state.client_num != 0 {
-                let due = self
-                    .speaker_next_ms
-                    .get(&ent.number)
-                    .is_none_or(|&next| time >= next);
+                let slot = usize::try_from(ent.number).ok().filter(|&i| i < 1024);
+                let due = slot
+                    .and_then(|i| self.speaker_next_ms.get(i).copied().flatten())
+                    .is_none_or(|next| time >= next);
                 if due {
                     if let Some(sound_path) = self.state.game_sound(ent.state.event_parm) {
                         out.audio.push(CGameAudioEvent::ChannelSound {
@@ -1989,24 +2157,11 @@ impl CGameRuntime {
                     let next = time as f32
                         + ent.state.frame as f32 * 100.0
                         + ent.state.client_num as f32 * 100.0 * crandom;
-                    self.speaker_next_ms.insert(ent.number, next as i32);
+                    if let Some(i) = slot {
+                        set_dense_slot(&mut self.speaker_next_ms, i, Some(next as i32));
+                    }
                 }
             }
-
-            let model_path = if ent.model_index > 0 {
-                self.state.models.get(&(ent.model_index as usize)).cloned()
-            } else {
-                None
-            };
-            entity_renders.push(CGameRenderEvent::EntitySync {
-                entity_num: ent.number,
-                origin: ent.origin,
-                angles_deg: ent.angles,
-                inline_model: ent.inline_model_index,
-                model_path,
-                weapon: WeaponId::from_i32(ent.weapon),
-                e_type: ent.e_type,
-            });
         }
         self.events.end_entity_frame();
         if !self.active_looping_entities.is_empty() {
@@ -2031,11 +2186,11 @@ impl CGameRuntime {
         };
         self.weapon_selection
             .update(&ctx, &mut out.console_commands);
-        let player_events = self.events.take_player_events();
         // `CG_EntityEvent` for the predicted client: stair step / landing eye smoothing (steps
         // are not smoothed while the playerstate is interpolated).
         let interpolating = following || self.prediction.config.no_predict;
-        for &(event, _) in &player_events {
+        let legacy_items = self.state.game_profile.is_legacy();
+        for (event, parm) in self.events.drain_player_events() {
             if let Some(view_event) = event.view_height_event() {
                 self.view
                     .on_view_height_event(view_event, time, interpolating);
@@ -2051,8 +2206,6 @@ impl CGameRuntime {
                 EntityEvent::FillClip => self.viewmodel.on_reload(),
                 _ => {}
             }
-        }
-        for (event, parm) in player_events {
             if !following {
                 self.weapon_selection.on_player_event(
                     &ctx,
@@ -2067,7 +2220,7 @@ impl CGameRuntime {
                     &ctx,
                     event,
                     // #235: `bg_itemlist` order differs between `etmain` and ET:Legacy.
-                    item_by_index_for(parm, self.state.game_profile.is_legacy()),
+                    item_by_index_for(parm, legacy_items),
                     &mut out.console_commands,
                 );
             }
@@ -2075,7 +2228,7 @@ impl CGameRuntime {
         self.prev_weapons = predicted_ps.weapons;
 
         // View reactions: `EV_SHAKE` and damage kicks.
-        for (origin, radius) in self.events.take_shakes() {
+        for (origin, radius) in self.events.drain_shakes() {
             self.view
                 .on_shake_event(snap_ps.origin, origin, radius, time);
         }
@@ -2091,12 +2244,39 @@ impl CGameRuntime {
                     .map(|e| e.origin)
             })
             .flatten();
+        let view_origin = if !interpolating && input.tick_interval_ms > 1 {
+            self.local_tick_interp
+                .sample(predicted_ps, time, input.sub_ms, input.tick_interval_ms)
+                + self.prediction.decayed_error_offset(time)
+        } else {
+            self.local_tick_interp.reset();
+            self.prediction.smoothed_origin(time)
+        };
+        let pm_type = net_pm_type_to_physics(predicted_ps.pm_type);
+        let pm_flags = PmFlags::from_bits_truncate(predicted_ps.pm_flags as u32);
+        let eflags = EntityFlags::from_bits_truncate(predicted_ps.e_flags as u32);
+        let free_look = !interpolating
+            && predicted_ps.viewlocked == 0
+            && !pm_flags.contains(PmFlags::TIME_LOCKPLAYER)
+            && !eflags.intersects(
+                EntityFlags::MG42_ACTIVE | EntityFlags::AAGUN_ACTIVE | EntityFlags::MOUNTEDTANK,
+            )
+            && matches!(pm_type, PmType::Normal | PmType::Noclip | PmType::Spectator);
+        let mut live_ps_storage;
+        let view_ps = if free_look && let Some(live_angles) = input.live_view_angles_deg {
+            live_ps_storage = predicted_ps.clone();
+            live_ps_storage.viewangles =
+                live_render_view_angles(live_angles, predicted_ps.delta_angles);
+            &live_ps_storage
+        } else {
+            predicted_ps
+        };
         let view_input = ViewInput {
-            ps: predicted_ps,
+            ps: view_ps,
             snap_ps,
             time,
             frametime_ms,
-            origin: self.prediction.smoothed_origin(time),
+            origin: view_origin,
             weapon_select: self.weapon_selection.weapon_select,
             demo_playback: self.demo_playback,
             viewlock_target,
@@ -2140,6 +2320,7 @@ impl CGameRuntime {
                     .to_degrees();
         }
 
+        out.render.reserve(interpolated.len() + 3);
         out.render.push(CGameRenderEvent::CameraUpdate {
             origin: view.origin,
             angles_deg: view.angles,
@@ -2176,7 +2357,24 @@ impl CGameRuntime {
                 e_type: ET_PLAYER,
             });
         }
-        out.render.extend(entity_renders);
+        for ent in &interpolated {
+            let model_path = if ent.model_index > 0 {
+                self.state
+                    .model_path(ent.model_index as usize)
+                    .map(str::to_owned)
+            } else {
+                None
+            };
+            out.render.push(CGameRenderEvent::EntitySync {
+                entity_num: ent.number,
+                origin: ent.origin,
+                angles_deg: ent.angles,
+                inline_model: ent.inline_model_index,
+                model_path,
+                weapon: WeaponId::from_i32(ent.weapon),
+                e_type: ent.e_type,
+            });
+        }
 
         // `CG_EntityEffects` light styles (`CS_DLIGHTS`) and `CG_DrawFlashFade` (`CS_SCREENFADE`).
         if self.light_styles_revision != Some(self.state.dlight_revision) {
@@ -2321,12 +2519,8 @@ const ET_PLAYER: i32 = 1;
 impl CGameModule for CGameRuntime {
     fn init(&mut self, engine: &mut dyn ClientEngineApi) -> Result<(), CGameError> {
         self.shutdown();
-        {
-            let engine_ref: &dyn ClientEngineApi = &*engine;
-            let int_cvar = |name: &str| engine_ref.get_cvar(name)?.trim().parse::<i32>().ok();
-            self.update_prediction_cvars(&int_cvar);
-        }
         self.last_uinfo = None;
+        self.last_cvar_generation = None;
         self.sync_cvars(engine);
         self.initialized = true;
         debug!("etgold-cgame initialized");
@@ -2346,12 +2540,15 @@ impl CGameModule for CGameRuntime {
         self.frame_looping.clear();
         self.triggered_mines.clear();
         self.frame_triggered_mines.clear();
+        self.local_tick_interp.reset();
         self.grenade_last_time = 0;
         self.dynamic_colliders_scratch.clear();
+        self.speaker_next_ms.clear();
         self.prev_weapons = [0; 2];
         self.reset_scripted_visuals();
         self.last_frame_time = None;
         self.last_server_count = None;
+        self.last_cvar_generation = None;
         self.identify_client_request = 0;
         self.set_demo_playback(false);
         self.initialized = false;
@@ -2370,8 +2567,10 @@ impl CGameModule for CGameRuntime {
         self.frame_looping.clear();
         self.triggered_mines.clear();
         self.frame_triggered_mines.clear();
+        self.local_tick_interp.reset();
         self.grenade_last_time = 0;
         self.dynamic_colliders_scratch.clear();
+        self.speaker_next_ms.clear();
         self.prev_weapons = [0; 2];
         self.reset_scripted_visuals();
         self.last_server_count = None;
@@ -2446,6 +2645,7 @@ impl CGameModule for CGameRuntime {
         // Everything downstream works in ET:Legacy numbering and stats layout.
         normalize_snapshot(&mut snapshot, self.state.game_profile);
         self.interpolator.push_snapshot(snapshot);
+        self.prediction.invalidate_mover_cache();
         Ok(())
     }
 
@@ -2466,7 +2666,9 @@ impl CGameModule for CGameRuntime {
         for cmd in &out.client_commands {
             engine.send_client_command(cmd);
         }
-        engine.submit_output(out.clone());
+        if engine.wants_submit_output() {
+            engine.submit_output(out.clone());
+        }
         Ok(out)
     }
 

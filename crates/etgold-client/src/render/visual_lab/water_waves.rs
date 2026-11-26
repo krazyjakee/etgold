@@ -19,7 +19,7 @@ use bevy::camera::primitives::Aabb;
 use bevy::mesh::VertexAttributeValues;
 use bevy::prelude::*;
 
-use super::VisualLabConfig;
+use super::{CachedEffectiveVisualLab, VisualLabConfig};
 use crate::render::bsp_loader::{LoadedMapAssets, PvsCluster};
 use crate::render::presets::RenderSettings;
 
@@ -37,6 +37,19 @@ pub const WATER_WAVES_MAX_OFFSET: f32 = 5.0;
 /// Water batches farther than this from every active camera (Quake units) skip per-frame wave
 /// vertex updates.
 pub const WATER_WAVES_MAX_DISTANCE: f32 = 3072.0;
+
+/// Minimum time step between CPU wave mesh uploads for near water batches (~60 Hz, `#350`).
+const WATER_WAVES_NEAR_UPDATE_INTERVAL: f32 = 1.0 / 60.0;
+
+/// Minimum time step between CPU wave mesh uploads for distant water batches (~30 Hz, `#350`).
+const WATER_WAVES_FAR_UPDATE_INTERVAL: f32 = 1.0 / 30.0;
+
+/// Distance threshold (Quake units) beyond which wave updates drop from 60 Hz to 30 Hz.
+const WATER_WAVES_FAR_DISTANCE: f32 = 1024.0;
+
+/// Minimum squared vertex displacement delta (Quake units^2) required before calling
+/// `Assets<Mesh>::get_mut` and triggering a GPU vertex/index re-upload (`#350`).
+const WATER_WAVES_MIN_DELTA_SQ: f32 = 1e-6;
 
 /// Distance inward from a water mesh boundary edge (Quake units) over which wave amplitude ramps
 /// smoothly from `0.0` (pinned edge) to `1.0` (open water).
@@ -306,6 +319,8 @@ pub struct VisualLabWaterWaves {
     pub edge_damping: Vec<f32>,
     /// Whether the mesh currently holds displaced wave vertices/normals.
     pub displaced: bool,
+    /// Elapsed simulation time of the last GPU mesh upload (`f32::NEG_INFINITY` when unuploaded).
+    pub last_update_time: f32,
     /// Mesh-space rest bounds `(min, max)`.
     pub rest_bounds: (Vec3, Vec3),
 }
@@ -313,7 +328,8 @@ pub struct VisualLabWaterWaves {
 impl VisualLabWaterWaves {
     /// Captures rest geometry and computes per-vertex shoreline/boundary & small-pool damping
     /// weights for a water batch. Returns `None` if the batch has no horizontal water triangles
-    /// (e.g., a pure vertical/angled waterfall).
+    /// (e.g., a pure vertical/angled waterfall) or if all vertices are pinned
+    /// (`edge_damping <= 1e-4`, such as unsubdivided water quads and tiny indoor troughs, `#350`).
     #[must_use]
     pub fn from_geometry(
         positions: &[[f32; 3]],
@@ -453,6 +469,10 @@ impl VisualLabWaterWaves {
             edge_damping.push((shore_factor * pool_scale).clamp(0.0, 1.0));
         }
 
+        if !edge_damping.iter().any(|&d| d > 1e-4) {
+            return None;
+        }
+
         let rest_bounds = positions
             .iter()
             .map(|p| Vec3::from_array(*p))
@@ -467,8 +487,19 @@ impl VisualLabWaterWaves {
             rest_normals: normals.to_vec(),
             edge_damping,
             displaced: false,
+            last_update_time: f32::NEG_INFINITY,
             rest_bounds,
         })
+    }
+
+    /// `true` if at least one vertex has non-negligible wave amplitude (`> 1e-4`).
+    #[inline]
+    #[must_use]
+    pub fn has_movable_vertices(&self) -> bool {
+        !self.rest_positions.is_empty()
+            && self.rest_normals.len() == self.rest_positions.len()
+            && self.edge_damping.len() == self.rest_positions.len()
+            && self.edge_damping.iter().any(|&d| d > 1e-4)
     }
 
     /// Conservative mesh-space bounds covering every displaced wave pose (insert alongside
@@ -542,28 +573,38 @@ pub fn evaluate_water_wave(
 /// (`#308`).
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update_water_waves_system(
+    mut commands: Commands,
     time: Res<Time>,
     config: Res<VisualLabConfig>,
     settings: Res<RenderSettings>,
     loaded_map: Res<LoadedMapAssets>,
+    cached_eff: Option<Res<CachedEffectiveVisualLab>>,
     mut meshes: ResMut<Assets<Mesh>>,
     cameras: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
     mut query: Query<(
+        Entity,
         &mut VisualLabWaterWaves,
         &Mesh3d,
         Option<&Visibility>,
+        Option<&InheritedVisibility>,
         Option<&ViewVisibility>,
         Option<&GlobalTransform>,
         Option<&PvsCluster>,
     )>,
     mut eyes: Local<Vec<Vec3>>,
+    mut pos_scratch: Local<Vec<[f32; 3]>>,
     mut normal_scratch: Local<Vec<[f32; 3]>>,
     mut was_active: Local<bool>,
 ) {
     if query.is_empty() {
         return;
     }
-    let eff = config.effective(settings.preset, loaded_map.map_name.as_deref());
+    let eff = CachedEffectiveVisualLab::resolve(
+        cached_eff.as_deref(),
+        &config,
+        &settings,
+        &loaded_map,
+    );
     let active = eff.water_waves && settings.water_quality() > 0.05;
     if !active && !*was_active {
         return;
@@ -581,11 +622,29 @@ pub fn update_water_waves_system(
         );
     }
     let max_d2 = WATER_WAVES_MAX_DISTANCE * WATER_WAVES_MAX_DISTANCE;
+    let far_d2 = WATER_WAVES_FAR_DISTANCE * WATER_WAVES_FAR_DISTANCE;
 
-    for (mut waves, mesh_handle, vis, view_vis, global_tf, _pvs) in &mut query {
+    for (entity, mut waves, mesh_handle, vis, inherited_vis, view_vis, global_tf, _pvs) in
+        &mut query
+    {
         if !active {
             if waves.displaced {
-                if let Some(mut mesh) = meshes.get_mut(&mesh_handle.0) {
+                let needs_restore = meshes.get(&mesh_handle.0).is_some_and(|mesh| {
+                    let pos_differs = matches!(
+                        mesh.attribute(Mesh::ATTRIBUTE_POSITION),
+                        Some(VertexAttributeValues::Float32x3(pos))
+                            if pos.len() == waves.rest_positions.len()
+                                && pos.as_slice() != waves.rest_positions.as_slice()
+                    );
+                    let nrm_differs = matches!(
+                        mesh.attribute(Mesh::ATTRIBUTE_NORMAL),
+                        Some(VertexAttributeValues::Float32x3(nrm))
+                            if nrm.len() == waves.rest_normals.len()
+                                && nrm.as_slice() != waves.rest_normals.as_slice()
+                    );
+                    pos_differs || nrm_differs
+                });
+                if needs_restore && let Some(mut mesh) = meshes.get_mut(&mesh_handle.0) {
                     if let Some(VertexAttributeValues::Float32x3(pos)) =
                         mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION)
                         && pos.len() == waves.rest_positions.len()
@@ -600,62 +659,130 @@ pub fn update_water_waves_system(
                     }
                 }
                 waves.displaced = false;
+                waves.last_update_time = f32::NEG_INFINITY;
             }
             continue;
         }
 
-        if matches!(vis, Some(Visibility::Hidden)) || view_vis.is_some_and(|v| !v.get()) {
+        // Remove any 100%-pinned / invalid water wave component before touching `Assets<Mesh>`.
+        if !waves.has_movable_vertices() {
+            if !waves.displaced {
+                commands.entity(entity).remove::<VisualLabWaterWaves>();
+            }
             continue;
         }
-        if !eyes.is_empty() {
-            let to_local = global_tf.map(|tf| tf.affine().inverse());
-            let near = eyes.iter().any(|&eye| {
-                let local = to_local.map_or(eye, |inv| inv.transform_point3(eye));
-                waves.distance_squared_to(local) <= max_d2
-            });
-            if !near {
+
+        if matches!(vis, Some(Visibility::Hidden))
+            || inherited_vis.is_some_and(|v| !v.get())
+            || view_vis.is_some_and(|v| !v.get())
+        {
+            continue;
+        }
+        let min_eye_d2 = if eyes.is_empty() {
+            0.0_f32
+        } else {
+            // Fast identity path for BSP world batches skips a 3x3 affine inverse per frame (#337).
+            let to_local = global_tf
+                .filter(|tf| **tf != GlobalTransform::IDENTITY)
+                .map(|tf| tf.affine().inverse());
+            let nearest = eyes
+                .iter()
+                .map(|&eye| {
+                    let local = to_local.map_or(eye, |inv| inv.transform_point3(eye));
+                    waves.distance_squared_to(local)
+                })
+                .fold(f32::INFINITY, f32::min);
+            if nearest > max_d2 {
                 continue;
             }
-        }
-
-        let Some(mut mesh) = meshes.get_mut(&mesh_handle.0) else {
-            continue;
+            nearest
         };
-        let count = waves.rest_positions.len();
-        if waves.rest_normals.len() != count || waves.edge_damping.len() != count {
+        let update_interval = if min_eye_d2 > far_d2 {
+            WATER_WAVES_FAR_UPDATE_INTERVAL
+        } else {
+            WATER_WAVES_NEAR_UPDATE_INTERVAL
+        };
+        if waves.displaced && (t - waves.last_update_time).abs() < update_interval {
             continue;
         }
 
-        normal_scratch.clear();
-        normal_scratch.reserve(count);
-        let mut wrote_positions = false;
-        if let Some(VertexAttributeValues::Float32x3(pos)) =
-            mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION)
-            && pos.len() == count
-        {
+        // Validate attributes read-only and compute displaced buffers before `get_mut` so
+        // `AssetEvent::Modified` is never emitted redundantly (`#350`).
+        let count = waves.rest_positions.len();
+        let max_delta_sq = {
+            let Some(mesh) = meshes.get(&mesh_handle.0) else {
+                continue;
+            };
+            let Some(VertexAttributeValues::Float32x3(cur_pos)) =
+                mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+            else {
+                continue;
+            };
+            if cur_pos.len() != count {
+                continue;
+            }
+            pos_scratch.clear();
+            pos_scratch.reserve(count);
+            normal_scratch.clear();
+            normal_scratch.reserve(count);
+            let mut max_d_sq = 0.0_f32;
             for i in 0..count {
                 let rest_p = waves.rest_positions[i];
-                let rest_n = Vec3::from_array(waves.rest_normals[i]);
                 let damp = waves.edge_damping[i];
                 if damp <= 1e-4 {
-                    pos[i] = rest_p;
+                    if cur_pos[i] != rest_p {
+                        let dx = rest_p[0] - cur_pos[i][0];
+                        let dy = rest_p[1] - cur_pos[i][1];
+                        let dz = rest_p[2] - cur_pos[i][2];
+                        let d_sq = dx * dx + dy * dy + dz * dz;
+                        if d_sq > max_d_sq {
+                            max_d_sq = d_sq;
+                        }
+                    }
+                    pos_scratch.push(rest_p);
                     normal_scratch.push(waves.rest_normals[i]);
                     continue;
                 }
+                let rest_n = Vec3::from_array(waves.rest_normals[i]);
                 let (disp, nrm) = evaluate_water_wave(rest_p[0], rest_p[2], t, damp, rest_n);
-                pos[i] = [rest_p[0] + disp.x, rest_p[1] + disp.y, rest_p[2] + disp.z];
+                let next_p = [rest_p[0] + disp.x, rest_p[1] + disp.y, rest_p[2] + disp.z];
+                let dx = next_p[0] - cur_pos[i][0];
+                let dy = next_p[1] - cur_pos[i][1];
+                let dz = next_p[2] - cur_pos[i][2];
+                let d_sq = dx * dx + dy * dy + dz * dz;
+                if d_sq > max_d_sq {
+                    max_d_sq = d_sq;
+                }
+                pos_scratch.push(next_p);
                 normal_scratch.push(nrm.to_array());
             }
-            wrote_positions = true;
+            max_d_sq
+        };
+
+        if max_delta_sq <= WATER_WAVES_MIN_DELTA_SQ {
+            waves.last_update_time = t;
+            continue;
         }
-        if wrote_positions {
-            if let Some(VertexAttributeValues::Float32x3(nrm)) =
-                mesh.attribute_mut(Mesh::ATTRIBUTE_NORMAL)
-                && nrm.len() == normal_scratch.len()
+
+        if let Some(mut mesh) = meshes.get_mut(&mesh_handle.0) {
+            let mut wrote_positions = false;
+            if let Some(VertexAttributeValues::Float32x3(pos)) =
+                mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION)
+                && pos.len() == pos_scratch.len()
             {
-                nrm.copy_from_slice(&normal_scratch);
+                pos.copy_from_slice(&pos_scratch);
+                wrote_positions = true;
             }
-            waves.displaced = true;
+            if wrote_positions {
+                if let Some(VertexAttributeValues::Float32x3(nrm)) =
+                    mesh.attribute_mut(Mesh::ATTRIBUTE_NORMAL)
+                    && nrm.len() == normal_scratch.len()
+                {
+                    nrm.copy_from_slice(&normal_scratch);
+                }
+                waves.displaced = true;
+                waves.last_update_time = t;
+            }
         }
     }
 }
@@ -1163,5 +1290,123 @@ mod tests {
         );
         assert_eq!(trace_before, trace_after);
         assert_eq!(clip_before.brush_count(), clip_after.brush_count());
+    }
+
+    #[test]
+    fn fully_pinned_water_returns_none_and_paused_or_culled_water_emits_no_uploads() {
+        use bevy::ecs::message::MessageReader;
+
+        #[derive(Resource, Default)]
+        struct WaterMeshModifiedCount(usize);
+
+        fn count_mesh_mods(
+            mut events: MessageReader<AssetEvent<Mesh>>,
+            mut count: ResMut<WaterMeshModifiedCount>,
+        ) {
+            count.0 += events
+                .read()
+                .filter(|e| matches!(e, AssetEvent::Modified { .. }))
+                .count();
+        }
+
+        // Unsubdivided 4-vertex horizontal quad: all vertices lie on boundary edges (100% pinned).
+        let (up, un, _, _, _, _, uidx) = make_quad(512.0, [0.0, 1.0, 0.0]);
+        assert!(
+            VisualLabWaterWaves::from_geometry(&up, &un, &uidx).is_none(),
+            "100%-pinned unsubdivided water quad must return None"
+        );
+
+        // Tiny 32x32 indoor trough (pool_scale == 0.0 even when subdivided): must return None.
+        let (mut tp, mut tn, mut tu0, mut tu1, mut tc, mut tt, mut tidx) =
+            make_quad(32.0, [0.0, 1.0, 0.0]);
+        let mut tbudget = MAX_ADAPTIVE_WATER_VERTICES;
+        subdivide_horizontal_water_mesh(
+            &mut WaterSubdivGeometry {
+                positions: &mut tp,
+                normals: &mut tn,
+                uv0s: &mut tu0,
+                uv1s: &mut tu1,
+                colors: &mut tc,
+                tangents: &mut tt,
+                indices: &mut tidx,
+            },
+            2,
+            &mut tbudget,
+        );
+        assert!(
+            VisualLabWaterWaves::from_geometry(&tp, &tn, &tidx).is_none(),
+            "zero-amplitude tiny indoor trough must return None"
+        );
+
+        // Subdivided ocean quad: off-screen or paused frames must not emit AssetEvent::Modified.
+        let (mut p, mut n, mut uv0, mut uv1, mut c, mut t, mut idx) =
+            make_quad(512.0, [0.0, 1.0, 0.0]);
+        let mut budget = MAX_ADAPTIVE_WATER_VERTICES;
+        subdivide_horizontal_water_mesh(
+            &mut WaterSubdivGeometry {
+                positions: &mut p,
+                normals: &mut n,
+                uv0s: &mut uv0,
+                uv1s: &mut uv1,
+                colors: &mut c,
+                tangents: &mut t,
+                indices: &mut idx,
+            },
+            1,
+            &mut budget,
+        );
+        let waves = VisualLabWaterWaves::from_geometry(&p, &n, &idx).expect("ocean waves");
+        let mut mesh = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::default(),
+        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, p)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, n);
+        mesh.insert_indices(Indices::U32(idx));
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Mesh>()
+            .insert_resource(RenderSettings::with_preset(VisualPreset::Enhanced))
+            .init_resource::<LoadedMapAssets>()
+            .insert_resource(VisualLabConfig {
+                enabled: true,
+                water_waves: true,
+                ..Default::default()
+            })
+            .init_resource::<WaterMeshModifiedCount>()
+            .add_systems(Update, update_water_waves_system)
+            .add_systems(Last, count_mesh_mods);
+
+        let handle = app.world_mut().resource_mut::<Assets<Mesh>>().add(mesh);
+        let ent = app
+            .world_mut()
+            .spawn((waves, Mesh3d(handle), ViewVisibility::HIDDEN))
+            .id();
+
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_millis(500));
+        app.update();
+        assert_eq!(
+            app.world().resource::<WaterMeshModifiedCount>().0,
+            0,
+            "culled water must not trigger GPU mesh uploads"
+        );
+
+        // Make visible: uploads once, then stays silent while paused (dt == 0).
+        app.world_mut().entity_mut(ent).remove::<ViewVisibility>();
+        app.update();
+        assert_eq!(app.world().resource::<WaterMeshModifiedCount>().0, 1);
+
+        app.world_mut().resource_mut::<WaterMeshModifiedCount>().0 = 0;
+        for _ in 0..4 {
+            app.update();
+        }
+        assert_eq!(
+            app.world().resource::<WaterMeshModifiedCount>().0,
+            0,
+            "paused water must not re-upload every frame"
+        );
     }
 }

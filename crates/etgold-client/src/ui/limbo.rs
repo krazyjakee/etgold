@@ -24,12 +24,14 @@ use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
 use crate::input::ConsoleCommandEvent;
 use crate::ui::command_map::{
-    CommandMapData, LiveMapView, MapTextures, collect_map_icons, limbo_command_map,
+    CommandMapData, LiveMapView, MapIcon, MapPaintScratch, MapTextures, collect_map_icons_into,
+    limbo_command_map_with,
 };
 use crate::ui::fireteam::{FireteamTable, fireteam_of};
 use crate::ui::limbo_preview::{LIMBO_PREVIEW_SIZE, LimboPreview, preview_key};
 use crate::ui::state::{
-    LimboActionEvent, LimboViewModel, MapMarkerKind, PlayerClass, Team, UiOverlays, UiScreen,
+    LimboActionEvent, LimboViewModel, MapMarkerKind, PlayerClass, ServerGame, Team, UiOverlays,
+    UiScreen,
 };
 use crate::ui::theme::{
     egui_colors, et_button, et_ingame_frame, et_primary_button, et_subwindow, et_titlebar,
@@ -47,10 +49,32 @@ const GRID_ROW_LABELS: [&str; 8] = ["1", "2", "3", "4", "5", "6", "7", "8"];
 /// Live command map inputs for one frame.
 struct LiveMap<'a> {
     state: &'a CGameState,
-    live: LiveMapView,
-    fireteam: Vec<i32>,
+    live: &'a LiveMapView,
     data: &'a CommandMapData,
+    textures: &'a MapTextures,
+    icons: &'a [MapIcon],
+}
+
+/// Invalidating key for [`LimboIcons`] cached in [`LimboCache`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LimboIconsKey {
+    has_ui_images: bool,
+    server_game: ServerGame,
+    selected_team: Team,
+    selected_class: PlayerClass,
+    selected_weapon: String,
+}
+
+/// Reusable per-frame state and cached egui textures for [`render_limbo_menu_system`].
+#[derive(Default)]
+struct LimboCache {
+    was_open: bool,
     textures: MapTextures,
+    live: LiveMapView,
+    icons: Vec<MapIcon>,
+    scratch: MapPaintScratch,
+    limbo_icons: LimboIcons,
+    limbo_icons_key: Option<LimboIconsKey>,
 }
 
 /// Pre-registered egui texture handles for Limbo VFS art (flags, class emblems, weapon silhouettes).
@@ -141,10 +165,17 @@ pub fn render_limbo_menu_system(
     ui_images: Option<Res<UiVfsImages>>,
     mut console_cmds: MessageWriter<ConsoleCommandEvent>,
     mut preview: Option<ResMut<LimboPreview>>,
-    mut was_open: Local<bool>,
+    mut cache: Local<LimboCache>,
 ) {
+    let cache = &mut *cache;
+    if ui_images.as_ref().is_some_and(|u| u.is_changed()) {
+        cache.limbo_icons_key = None;
+    }
+    if map.is_changed() {
+        cache.textures.synced = None;
+    }
     if *screen.get() != UiScreen::InGame || !overlays.show_limbo {
-        *was_open = false;
+        cache.was_open = false;
         if let Some(preview) = preview.as_deref_mut()
             && preview.wanted.is_some()
         {
@@ -152,38 +183,75 @@ pub fn render_limbo_menu_system(
         }
         return;
     }
-    if !*was_open && frame.active {
+    if !cache.was_open && frame.active {
         // `CG_LimboPanel_Setup`: start from the server's loadout, dropping cancelled edits.
         sync_limbo_from_server(&mut limbo, &session.cgame.state);
     }
-    *was_open = true;
+    cache.was_open = true;
 
-    let live_map = frame.active.then(|| {
-        let state = &session.cgame.state;
-        let live = LiveMapView::from_session(&session);
-        let fireteam = fireteam_of(&fireteams.fireteams(state), live.local_client)
-            .map(|f| f.members.clone())
+    if map.is_changed() || cache.textures.synced.is_none() {
+        cache.textures.sync(&mut contexts, &map);
+    }
+
+    // Register VFS team flags, class icons, and weapon silhouettes before borrowing `ctx_mut()`,
+    // reusing cached handles while `UiVfsImages` and the selected loadout are unchanged.
+    let has_ui_images = ui_images.is_some();
+    let icons_stale = cache.limbo_icons_key.as_ref().is_none_or(|k| {
+        k.has_ui_images != has_ui_images
+            || k.server_game != limbo.server_game
+            || k.selected_team != limbo.selected_team
+            || k.selected_class != limbo.selected_class
+            || k.selected_weapon != limbo.selected_weapon
+    });
+    if icons_stale {
+        cache.limbo_icons = ui_images
+            .as_deref()
+            .map(|imgs| LimboIcons::register(&mut contexts, imgs, &limbo))
             .unwrap_or_default();
-        LiveMap {
-            state,
-            live,
-            fireteam,
-            data: &map,
-            textures: MapTextures::register(&mut contexts, &map),
-        }
+        cache.limbo_icons_key = Some(LimboIconsKey {
+            has_ui_images,
+            server_game: limbo.server_game,
+            selected_team: limbo.selected_team,
+            selected_class: limbo.selected_class,
+            selected_weapon: limbo.selected_weapon.clone(),
+        });
+    }
+
+    if frame.active {
+        let state = &session.cgame.state;
+        cache.live.refresh(&session);
+        let fireteams_ref = fireteams.fireteams(state);
+        let fireteam = fireteam_of(&fireteams_ref, cache.live.local_client)
+            .map_or(&[][..], |f| f.members.as_slice());
+        collect_map_icons_into(&mut cache.icons, state, &cache.live, fireteam, true, true);
+    }
+
+    let LimboCache {
+        textures,
+        live,
+        icons: map_icons,
+        scratch,
+        limbo_icons,
+        ..
+    } = cache;
+    let textures = &*textures;
+    let live = &*live;
+    let map_icons = map_icons.as_slice();
+    let icons = &*limbo_icons;
+
+    let live_map = frame.active.then(|| LiveMap {
+        state: &session.cgame.state,
+        live,
+        data: &map,
+        textures,
+        icons: map_icons,
     });
 
     let offline_levelshot = if live_map.is_none() {
-        MapTextures::register(&mut contexts, &map).levelshot
+        textures.levelshot
     } else {
         None
     };
-
-    // Register VFS team flags, class icons, and weapon silhouettes before borrowing `ctx_mut()`.
-    let icons = ui_images
-        .as_deref()
-        .map(|imgs| LimboIcons::register(&mut contexts, imgs, &limbo))
-        .unwrap_or_default();
 
     let availability = live_map
         .as_ref()
@@ -282,7 +350,7 @@ pub fn render_limbo_menu_system(
                     ui.set_max_width(left_width);
                     et_subwindow(ui, "COMMAND MAP", |ui| match &live_map {
                         Some(live) => {
-                            spawn_cmd = render_live_command_map(ui, live, &limbo);
+                            spawn_cmd = render_live_command_map(ui, live, &limbo, scratch);
                         }
                         None => {
                             render_offline_command_map(
@@ -307,7 +375,7 @@ pub fn render_limbo_menu_system(
                         render_team_selector(
                             ui,
                             &mut limbo,
-                            &icons,
+                            icons,
                             availability.as_ref(),
                             &mut actions,
                         );
@@ -326,7 +394,7 @@ pub fn render_limbo_menu_system(
                                     render_class_selector(
                                         ui,
                                         &mut limbo,
-                                        &icons,
+                                        icons,
                                         availability.as_ref(),
                                         &mut actions,
                                     );
@@ -351,7 +419,7 @@ pub fn render_limbo_menu_system(
                             render_weapon_selector(
                                 ui,
                                 &mut limbo,
-                                &icons,
+                                icons,
                                 live_state,
                                 &mut actions,
                             );
@@ -361,7 +429,7 @@ pub fn render_limbo_menu_system(
                     });
                     ui.add_space(5.0);
                     et_subwindow(ui, "DEPLOYMENT", |ui| {
-                        render_deployment_summary(ui, &limbo, &icons, &spawn_label);
+                        render_deployment_summary(ui, &limbo, icons, &spawn_label);
                     });
                 });
             });
@@ -397,19 +465,20 @@ fn render_live_command_map(
     ui: &mut egui::Ui,
     map: &LiveMap<'_>,
     limbo: &LimboViewModel,
+    scratch: &mut MapPaintScratch,
 ) -> Option<u32> {
     let side = ui.available_width().clamp(220.0, 352.0);
-    let icons = collect_map_icons(map.state, &map.live, &map.fireteam, true, true);
     let coords = map.data.effective_coords(map.state);
     let mut picked = None;
 
     ui.vertical_centered(|ui| {
-        picked = limbo_command_map(
+        picked = limbo_command_map_with(
             ui,
             egui::vec2(side, side),
             coords.as_ref(),
-            &map.textures,
-            &icons,
+            map.textures,
+            map.icons,
+            scratch,
         )
         .map(u32::from);
     });

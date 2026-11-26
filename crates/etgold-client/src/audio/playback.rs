@@ -2,6 +2,7 @@
 //! attenuation, sounds following moving entities, `.sounds` script resolution, voice lines, and
 //! looping entity sounds.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use bevy::asset::io::embedded::EmbeddedAssetRegistry;
@@ -17,7 +18,9 @@ use crate::audio::buses::{
     AmbientSpatialPool, AudioBus, EffectsBusPool, EffectsSpatialPool, MusicBusPool, UiBusPool,
     VoiceBusPool, VoiceSpatialPool, linear_to_seedling_volume,
 };
-use crate::audio::cache::{AudioVfs, SoundCache, normalize_sound_path};
+use crate::audio::cache::{
+    AudioVfs, SoundCache, is_normalized_sound_path, normalize_sound_path, sound_path_eq_normalized,
+};
 use crate::audio::channels::{
     ChannelSlots, ChannelSound, ChannelStart, LOCAL_SOUND_ENTITY, SOUND_RANGE_DEFAULT,
     SoundChannel, SoundFlags, et_spatial_node,
@@ -202,15 +205,8 @@ pub fn cgame_channel_sound(
     }
 }
 
-/// Fallback channel for a stock sound file when the cgame does not report one, following the
-/// `trap_S_StartSound*` channels of ET:Legacy `cg_event.c`: footsteps on `CHAN_BODY`; landing,
-/// water transitions, gibs, bullet impacts, helmet pings, overheat, grenade bounces,
-/// explosions and medic calls on `CHAN_AUTO`; pain / death / drowning vocals on `CHAN_VOICE`;
-/// other weapon sounds (fire, reload, switch) on `CHAN_WEAPON`.
-#[must_use]
-pub fn infer_channel(path: &str) -> SoundChannel {
-    let p = normalize_sound_path(path);
-    let file = p.rsplit('/').next().unwrap_or(&p);
+fn infer_channel_normalized(p: &str) -> SoundChannel {
+    let file = p.rsplit('/').next().unwrap_or(p);
     if let Some(rest) = p.strip_prefix("sound/weapons/") {
         let world_fx = rest.starts_with("impact/")
             || ["bounce", "expl", "heat"].iter().any(|k| file.contains(k));
@@ -228,6 +224,20 @@ pub fn infer_channel(path: &str) -> SoundChannel {
     }
 }
 
+/// Fallback channel for a stock sound file when the cgame does not report one, following the
+/// `trap_S_StartSound*` channels of ET:Legacy `cg_event.c`: footsteps on `CHAN_BODY`; landing,
+/// water transitions, gibs, bullet impacts, helmet pings, overheat, grenade bounces,
+/// explosions and medic calls on `CHAN_AUTO`; pain / death / drowning vocals on `CHAN_VOICE`;
+/// other weapon sounds (fire, reload, switch) on `CHAN_WEAPON`.
+#[must_use]
+pub fn infer_channel(path: &str) -> SoundChannel {
+    if is_normalized_sound_path(path) {
+        infer_channel_normalized(path)
+    } else {
+        infer_channel_normalized(&normalize_sound_path(path))
+    }
+}
+
 /// Player vocalisation file names (`CG_PainEvent`, death / drown / gasp cues).
 fn is_vocal_file(file: &str) -> bool {
     ["pain", "death", "drown", "gasp", "gurp", "burn", "scream"]
@@ -235,19 +245,26 @@ fn is_vocal_file(file: &str) -> bool {
         .any(|k| file.starts_with(k))
 }
 
-/// Whether a sound file is speech: voice chats and medic calls (`sound/chat/`), HQ / announcer
-/// voice-overs (`sound/vo/`, `sound/osp/`), and player vocals. Speech mixes on
-/// [`AudioBus::Voice`] (`s_voiceVolume`); everything else stays on the effects bus.
-#[must_use]
-pub fn is_speech_sound(path: &str) -> bool {
-    let p = normalize_sound_path(path);
-    let file = p.rsplit('/').next().unwrap_or(&p);
+fn is_speech_sound_normalized(p: &str) -> bool {
+    let file = p.rsplit('/').next().unwrap_or(p);
     p.starts_with("sound/chat/")
         || p.starts_with("sound/vo/")
         || p.starts_with("sound/osp/")
         || (p.starts_with("sound/player/")
             && !p.starts_with("sound/player/footsteps/")
             && is_vocal_file(file))
+}
+
+/// Whether a sound file is speech: voice chats and medic calls (`sound/chat/`), HQ / announcer
+/// voice-overs (`sound/vo/`, `sound/osp/`), and player vocals. Speech mixes on
+/// [`AudioBus::Voice`] (`s_voiceVolume`); everything else stays on the effects bus.
+#[must_use]
+pub fn is_speech_sound(path: &str) -> bool {
+    if is_normalized_sound_path(path) {
+        is_speech_sound_normalized(path)
+    } else {
+        is_speech_sound_normalized(&normalize_sound_path(path))
+    }
 }
 
 /// Buffered Bevy message instructing the audio system to stop and despawn all active
@@ -497,6 +514,22 @@ impl SoundLoader<'_> {
             self.asset_server.as_deref(),
         )
     }
+
+    /// Returns the cached PCM WAV duration in milliseconds for `path`, falling back to a VFS
+    /// header read and caching the result when not yet cached.
+    pub fn duration_ms(&mut self, path: &str) -> Option<f64> {
+        if let Some(dur) = self.cache.duration_ms(path) {
+            return Some(dur);
+        }
+        let dur = sound_length_ms(self.vfs.as_deref(), path)?;
+        self.cache.insert_duration_ms(path, dur);
+        Some(dur)
+    }
+
+    /// Records a PCM WAV duration in milliseconds in the underlying [`SoundCache`].
+    pub fn insert_duration_ms(&mut self, path: &str, duration_ms: f64) {
+        self.cache.insert_duration_ms(path, duration_ms);
+    }
 }
 
 /// A sound name after `.sounds` resolution.
@@ -622,14 +655,18 @@ pub fn sound_length_ms(vfs: Option<&AudioVfs>, file: &str) -> Option<f64> {
 }
 
 /// The `.wav` VFS path of a sound file (`None` for other formats).
-fn wav_file_name(file: &str) -> Option<String> {
-    let norm = normalize_sound_path(file);
+fn wav_file_name(file: &str) -> Option<Cow<'_, str>> {
+    let norm: Cow<'_, str> = if is_normalized_sound_path(file) {
+        Cow::Borrowed(file)
+    } else {
+        Cow::Owned(normalize_sound_path(file))
+    };
     if norm.ends_with(".wav") {
         Some(norm)
     } else if crate::audio::scripts::has_sound_extension(&norm) {
         None
     } else {
-        Some(format!("{norm}.wav"))
+        Some(Cow::Owned(format!("{norm}.wav")))
     }
 }
 
@@ -837,9 +874,8 @@ pub fn handle_play_sound_events(
                     continue;
                 }
 
-                let normalized = normalize_sound_path(path);
                 if let Some(existing) = loops.active.get_mut(entity_num) {
-                    if existing.path == normalized
+                    if sound_path_eq_normalized(path, &existing.path)
                         && existing.volume == *volume
                         && existing.range == *range
                     {
@@ -857,6 +893,7 @@ pub fn handle_play_sound_events(
                     despawn_sound(&mut commands, old_entity);
                 }
 
+                let normalized = normalize_sound_path(path);
                 let r = resolve_sound(&scripts, &normalized, rng.next_u32());
                 let Some(handle) = load_resolved(&mut loader, &mut streamer, &r) else {
                     continue;
@@ -953,9 +990,14 @@ pub fn play_buffered_sound_scripts(
         },
     );
     let length = if played.is_some() {
-        streamed_duration_ms
-            .or_else(|| sound_length_ms(loader.vfs(), &r.file))
-            .unwrap_or(BUFFERED_SOUND_FALLBACK_MS)
+        if let Some(dur) = streamed_duration_ms {
+            loader.insert_duration_ms(&r.file, dur);
+            dur
+        } else {
+            loader
+                .duration_ms(&r.file)
+                .unwrap_or(BUFFERED_SOUND_FALLBACK_MS)
+        }
     } else {
         0.0
     };
@@ -986,7 +1028,11 @@ pub(crate) fn start_channel_sound(
     loader: &mut SoundLoader<'_>,
     req: ChannelRequest<'_>,
 ) -> Option<Entity> {
-    let file = normalize_sound_path(req.file);
+    let file: Cow<'_, str> = if is_normalized_sound_path(req.file) {
+        Cow::Borrowed(req.file)
+    } else {
+        Cow::Owned(normalize_sound_path(req.file))
+    };
     let ChannelStart::Play { cut } =
         slots.begin(req.entity_num, req.channel, req.flags, &file, req.frame)
     else {
@@ -1018,7 +1064,7 @@ pub(crate) fn start_channel_sound(
         entity_num: req.entity_num,
         channel: req.channel,
         flags: req.flags,
-        sound: file,
+        sound: file.into_owned(),
         frame: req.frame,
         spatial: req.origin.is_some(),
         handle: entity,

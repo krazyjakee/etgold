@@ -16,7 +16,9 @@ use tracing::debug;
 use super::bsp_loader::MapVfsResource;
 use super::characters::{CharacterAnimState, CharacterRig, EF_DEAD};
 use super::material::{ModelMaterialCache, Q3EnhancedMaterial, Q3MaterialAnimations};
-use super::models::{ModelMaterial, Q3ModelAssetCtx, md3_parts_q3, tag_pose_to_bevy};
+use super::models::{
+    ModelMaterial, Q3ModelAssetCtx, md3_parts_q3, tag_model_deform_entity, tag_pose_to_bevy,
+};
 use super::presets::RenderSettings;
 use super::{TextureCache, et_to_bevy_normal, et_to_bevy_pos};
 use crate::bridge::net_loop::LiveFrame;
@@ -470,6 +472,13 @@ pub struct MuzzleAnchors {
     pub third_person_brass: HashMap<i32, ThirdPersonBrass>,
     /// The local viewmodel's brass ejection.
     pub first_person_brass: Option<FirstPersonBrass>,
+    /// Entities that fired this frame, populated once per frame by [`record_fire_hands_system`]
+    /// so [`update_held_weapons_system`] and `sync_viewmodel_system` avoid rescanning
+    /// `LiveFrame::output` audio/VFX lists.
+    pub frame_shooters: HashSet<i32>,
+    /// `true` once [`record_fire_hands_system`] has populated [`Self::frame_shooters`] for the
+    /// active frame (`false` in isolated unit tests that skip [`record_fire_hands_system`]).
+    pub frame_shooters_recorded: bool,
 }
 
 impl MuzzleAnchors {
@@ -515,24 +524,50 @@ pub fn record_fire_hands_system(
     anchors: Option<ResMut<MuzzleAnchors>>,
     mut scratch: Local<HeldWeaponScratch>,
 ) {
-    let (Some(frame), Some(session), Some(mut anchors)) = (frame, session, anchors) else {
+    let Some(mut anchors) = anchors else {
+        return;
+    };
+    let (Some(frame), Some(session)) = (frame, session) else {
+        if !anchors.frame_shooters.is_empty() || anchors.frame_shooters_recorded {
+            anchors.frame_shooters.clear();
+            anchors.frame_shooters_recorded = false;
+        }
         return;
     };
     if !frame.active {
+        if !anchors.frame_shooters.is_empty() || anchors.frame_shooters_recorded {
+            anchors.frame_shooters.clear();
+            anchors.frame_shooters_recorded = false;
+        }
+        return;
+    }
+    let has_fire_vfx = frame
+        .output
+        .vfx
+        .iter()
+        .any(|v| matches!(v.kind, VfxKind::MuzzleFlash | VfxKind::FlameStream));
+    if !has_fire_vfx {
+        if !anchors.frame_shooters.is_empty() || !anchors.frame_shooters_recorded {
+            anchors.frame_shooters.clear();
+            anchors.frame_shooters_recorded = true;
+        }
         return;
     }
     let scratch = &mut *scratch;
-    collect_frame_shooters_into(
-        &frame.output,
-        &mut scratch.shooters,
-        &mut scratch.spatial_origins,
-    );
-    if scratch.shooters.is_empty() {
+    let MuzzleAnchors {
+        frame_shooters,
+        frame_shooters_recorded,
+        akimbo_fire,
+        ..
+    } = &mut *anchors;
+    collect_frame_shooters_into(&frame.output, frame_shooters, &mut scratch.spatial_origins);
+    *frame_shooters_recorded = true;
+    if frame_shooters.is_empty() {
         return;
     }
     let ps = session.cgame.prediction.predicted_player_state();
     let entities = session.cgame.interpolated_entities();
-    for &n in &scratch.shooters {
+    for &n in frame_shooters.iter() {
         let hand = if n == ps.client_num {
             akimbo_fire_from_ps(ps)
         } else {
@@ -543,7 +578,7 @@ pub fn record_fire_hands_system(
         };
         // `EV_FIRE_WEAPON_LASTSHOT` / mounted guns leave `akimboFire` as it was.
         if let Some(hand) = hand {
-            anchors.akimbo_fire.insert(n, hand);
+            akimbo_fire.insert(n, hand);
         }
     }
 }
@@ -624,9 +659,11 @@ pub fn spawn_weapon_model(
         .id();
     for (mesh, material) in parts.iter() {
         // Held weapons vanish inside the character's own shadow (#213).
-        material
+        let entity = material
             .spawn_mesh(commands, mesh.clone(), Transform::IDENTITY, holder)
-            .insert(NotShadowCaster);
+            .insert(NotShadowCaster)
+            .id();
+        tag_model_deform_entity(commands, entity, mesh, ctx.material_animations);
     }
     let model = cache.model(vfs, model_path);
     let tag = model.and_then(|m| m.interpolate_tag_pose("tag_flash", 0, 0, 0.0));
@@ -647,9 +684,11 @@ pub fn spawn_weapon_model(
         }
         if let Some(parts) = flash_path.and_then(|p| cache.static_parts(p, None, ctx)) {
             for (mesh, material) in parts.iter() {
-                material
+                let entity = material
                     .spawn_mesh(commands, mesh.clone(), Transform::IDENTITY, node)
-                    .insert(NotShadowCaster);
+                    .insert(NotShadowCaster)
+                    .id();
+                tag_model_deform_entity(commands, entity, mesh, ctx.material_animations);
             }
         }
         node
@@ -736,18 +775,24 @@ pub fn update_held_weapons_system(
         material_cache: p.material_cache.as_deref_mut(),
     };
     let scratch = &mut *scratch;
-    let now_ms = if let Some(f) = frame.as_ref().filter(|f| f.active) {
-        collect_frame_shooters_into(
-            &f.output,
-            &mut scratch.shooters,
-            &mut scratch.spatial_origins,
-        );
+    let active_frame = frame.as_deref().filter(|f| f.active);
+    let use_recorded_shooters =
+        active_frame.is_some() && anchors.as_deref().is_some_and(|a| a.frame_shooters_recorded);
+    let now_ms = if let Some(f) = active_frame {
+        if !use_recorded_shooters {
+            collect_frame_shooters_into(
+                &f.output,
+                &mut scratch.shooters,
+                &mut scratch.spatial_origins,
+            );
+        }
         f.cg_time_ms
     } else {
-        scratch.shooters.clear();
+        if !use_recorded_shooters {
+            scratch.shooters.clear();
+        }
         0
     };
-    let shooters = &scratch.shooters;
 
     for (root, state, rig, held) in &mut rigs {
         let mut fresh = HeldWeapon {
@@ -813,7 +858,14 @@ pub fn update_held_weapons_system(
                 }
             }
         }
-        if shooters.contains(&state.client_num) {
+        let fired = if use_recorded_shooters {
+            anchors
+                .as_deref()
+                .is_some_and(|a| a.frame_shooters.contains(&state.client_num))
+        } else {
+            scratch.shooters.contains(&state.client_num)
+        };
+        if fired {
             held.fired_ms = Some(now_ms);
         }
         if let (Some(anchors), Some(brass)) = (anchors.as_deref_mut(), held.brass) {

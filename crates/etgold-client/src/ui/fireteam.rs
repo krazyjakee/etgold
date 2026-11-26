@@ -888,11 +888,79 @@ pub fn rows_signature(
     h.finish()
 }
 
-/// Cached overlay rows and sprite colours for [`render_fireteam_system`].
+/// Precomputed display strings for one fireteam overlay row.
+#[derive(Default)]
+struct FormattedFireteamRow {
+    name: String,
+    health: String,
+    location: String,
+}
+
+/// Invalidating key for [`FireteamRenderCache::formatted_rows`].
+#[derive(PartialEq, Eq)]
+struct RowFormatKey {
+    rows_key: u64,
+    fmt_style: i32,
+    name_max: usize,
+    name_align: i32,
+    selected_spawn_point: u8,
+    spawn_name: String,
+}
+
+fn format_fireteam_rows(
+    out: &mut Vec<FormattedFireteamRow>,
+    rows: &[FireteamRow],
+    style: i32,
+    name_max: usize,
+    name_align: i32,
+    spawn_name: &str,
+) {
+    out.resize_with(rows.len(), FormattedFireteamRow::default);
+    let strip_name = style & (FT_COLORLESS_NAME | FT_STATUS_COLOR_NAME) != 0;
+    let show_spawn = style & (FT_SPAWN_POINT | FT_SPAWN_POINT_LOC) != 0;
+    let spawn_only = style & FT_SPAWN_POINT_LOC != 0;
+    for (slot, row) in out.iter_mut().zip(rows) {
+        let mut name = align_name(&truncate_visible(&row.name, name_max), name_max, name_align);
+        if strip_name {
+            name = etgold_cvar::strip_colors(&name);
+        }
+        slot.name = name;
+        slot.health.clear();
+        let _ = std::fmt::Write::write_fmt(
+            &mut slot.health,
+            format_args!("{:>3}", row.health.max(0)),
+        );
+        slot.location.clear();
+        if show_spawn && row.is_local {
+            if spawn_only {
+                slot.location.push_str(spawn_name);
+            } else {
+                let _ = std::fmt::Write::write_fmt(
+                    &mut slot.location,
+                    format_args!("{} [{spawn_name}]", row.location),
+                );
+            }
+        } else {
+            slot.location.push_str(&row.location);
+        }
+    }
+}
+
+/// Cached overlay rows, formatted row strings, egui textures and sprite colours for
+/// [`render_fireteam_system`].
 #[derive(Default)]
 pub struct FireteamRenderCache {
     rows_key: Option<u64>,
     rows: Vec<FireteamRow>,
+    formatted_rows: Vec<FormattedFireteamRow>,
+    row_fmt_key: Option<RowFormatKey>,
+    header_source: String,
+    header_text: String,
+    class_tex_synced: bool,
+    class_tex: [Option<egui::TextureId>; 5],
+    ft_tex_key: Option<(Option<u8>, String)>,
+    ft_tex: Option<egui::TextureId>,
+    sprite_tex: Option<Option<egui::TextureId>>,
     sprite_colors: Option<(u64, [u8; 4], [u8; 4])>,
 }
 
@@ -924,6 +992,16 @@ pub fn render_fireteam_system(
         ),
     >,
 ) {
+    let cache = &mut *cache;
+    if images.is_changed() {
+        cache.class_tex_synced = false;
+        cache.ft_tex_key = None;
+    }
+    if map.is_changed() {
+        cache.rows_key = None;
+        cache.row_fmt_key = None;
+        cache.sprite_tex = None;
+    }
     if *screen.get() != UiScreen::InGame {
         return;
     }
@@ -958,94 +1036,168 @@ pub fn render_fireteam_system(
     }
 
     let style = cv_i("cg_fireteamOverlayStyle", FT_HEALTH_TEXT);
-    let key_for = |command: &str, fallback: &'static str| {
-        binds
-            .as_deref()
-            .and_then(|b| b.key_for_command(command))
-            .map_or(fallback, InputKey::to_quake_name)
-    };
-    let prompt_keys = (key_for("vote yes", "F1"), key_for("vote no", "F2"));
     let ft_name: &str = ft.map_or(fallback.fireteam_name.as_str(), |f| f.name.as_str());
-    let cache = &mut *cache;
-    let fallback_rows: Vec<FireteamRow>;
-    let rows: &[FireteamRow] = if draw_overlay {
-        if frame.active {
-            let ps = session.cgame.prediction.predicted_player_state();
-            let local_health = Some(ps.stats.get(STAT_HEALTH).copied().map_or(0, i32::from));
-            let loc_flags = cv_i("cg_locations", 3);
-            let loc_max = cv_i("cg_locationMaxChars", 0).max(0) as usize;
-            let key = rows_signature(
+    let name_max = cv_i("cg_fireteamNameMaxChars", 0).max(0) as usize;
+    let name_align = cv_i("cg_fireteamNameAlign", 0);
+    let fmt_style =
+        style & (FT_COLORLESS_NAME | FT_STATUS_COLOR_NAME | FT_SPAWN_POINT | FT_SPAWN_POINT_LOC);
+    let sp = state.limbo.selected_spawn_point;
+    let spawn_name: &str = if fmt_style & (FT_SPAWN_POINT | FT_SPAWN_POINT_LOC) != 0 {
+        sp.checked_sub(1)
+            .and_then(|slot| state.spawn_points.get(&slot))
+            .map_or("Auto Pick", |s| s.name.as_str())
+    } else {
+        ""
+    };
+
+    let mut fallback_rows: Vec<FireteamRow> = Vec::new();
+    let mut fallback_formatted: Vec<FormattedFireteamRow> = Vec::new();
+    let use_live_rows = draw_overlay && frame.active;
+    if use_live_rows {
+        let ps = session.cgame.prediction.predicted_player_state();
+        let local_health = Some(ps.stats.get(STAT_HEALTH).copied().map_or(0, i32::from));
+        let loc_flags = cv_i("cg_locations", 3);
+        let loc_max = cv_i("cg_locationMaxChars", 0).max(0) as usize;
+        let key = rows_signature(
+            state,
+            &fireteams,
+            loc_flags,
+            loc_max,
+            &ui_state.selected,
+            local_health,
+        );
+        // Location table reloads (new map / VFS) also invalidate the cached area names.
+        let rows_rebuilt = if cache.rows_key != Some(key) {
+            cache.rows = build_rows(
                 state,
                 &fireteams,
+                &map.locations,
                 loc_flags,
                 loc_max,
                 &ui_state.selected,
                 local_health,
             );
-            // Location table reloads (new map / VFS) also invalidate the cached area names.
-            if map.is_changed() || cache.rows_key != Some(key) {
-                cache.rows = build_rows(
-                    state,
-                    &fireteams,
-                    &map.locations,
-                    loc_flags,
-                    loc_max,
-                    &ui_state.selected,
-                    local_health,
-                );
-                cache.rows_key = Some(key);
-            }
-            &cache.rows
+            cache.rows_key = Some(key);
+            true
         } else {
-            fallback_rows = fallback
-                .members
-                .iter()
-                .enumerate()
-                .map(|(i, m)| FireteamRow {
-                    client: i as i32,
-                    name: m.name.clone(),
-                    class: CgClass::from_i32(m.class as i32).unwrap_or_default(),
-                    latched_class: CgClass::from_i32(m.class as i32).unwrap_or_default(),
-                    health: m.health,
-                    location: m.location.clone(),
-                    leader: m.is_leader,
-                    selected: false,
-                    is_local: false,
-                })
-                .collect();
-            &fallback_rows
+            false
+        };
+        let fmt_stale = rows_rebuilt
+            || cache.row_fmt_key.as_ref().is_none_or(|k| {
+                k.rows_key != key
+                    || k.fmt_style != fmt_style
+                    || k.name_max != name_max
+                    || k.name_align != name_align
+                    || k.selected_spawn_point != sp
+                    || k.spawn_name != spawn_name
+            });
+        if fmt_stale {
+            format_fireteam_rows(
+                &mut cache.formatted_rows,
+                &cache.rows,
+                style,
+                name_max,
+                name_align,
+                spawn_name,
+            );
+            cache.row_fmt_key = Some(RowFormatKey {
+                rows_key: key,
+                fmt_style,
+                name_max,
+                name_align,
+                selected_spawn_point: sp,
+                spawn_name: spawn_name.to_owned(),
+            });
         }
+    } else if draw_overlay {
+        fallback_rows = fallback
+            .members
+            .iter()
+            .enumerate()
+            .map(|(i, m)| FireteamRow {
+                client: i as i32,
+                name: m.name.clone(),
+                class: CgClass::from_i32(m.class as i32).unwrap_or_default(),
+                latched_class: CgClass::from_i32(m.class as i32).unwrap_or_default(),
+                health: m.health,
+                location: m.location.clone(),
+                leader: m.is_leader,
+                selected: false,
+                is_local: false,
+            })
+            .collect();
+        format_fireteam_rows(
+            &mut fallback_formatted,
+            &fallback_rows,
+            style,
+            name_max,
+            name_align,
+            spawn_name,
+        );
+    }
+
+    let overlay_has_rows = if use_live_rows {
+        !cache.rows.is_empty()
+    } else if draw_overlay {
+        !fallback_rows.is_empty()
     } else {
-        &[]
+        false
     };
 
-    // Textures (stack-allocated array, zero HashMap allocation).
-    let mut class_tex: [Option<egui::TextureId>; 5] = [None; 5];
-    let mut ft_tex: Option<egui::TextureId> = None;
-    if draw_overlay && !rows.is_empty() {
-        for (slot, class) in class_tex.iter_mut().zip([
-            CgClass::Soldier,
-            CgClass::Medic,
-            CgClass::Engineer,
-            CgClass::FieldOps,
-            CgClass::CovertOps,
-        ]) {
-            *slot = egui_texture(&mut contexts, &images, class_icon_path(ui_class(class)))
-                .map(|(tex, _)| tex);
+    // Cached egui textures (invalidated on `images.is_changed()` / fireteam change).
+    if draw_overlay && overlay_has_rows {
+        if cache.header_text.is_empty() || cache.header_source != ft_name {
+            cache.header_source.clear();
+            cache.header_source.push_str(ft_name);
+            cache.header_text.clear();
+            cache.header_text.push_str("FIRETEAM: ");
+            for ch in ft_name.chars() {
+                cache.header_text.push(ch.to_ascii_uppercase());
+            }
         }
-        ft_tex = match ft.and_then(|f| FIRETEAM_ICON_PATHS.get(usize::from(f.id))) {
-            Some(path) => egui_texture(&mut contexts, &images, path),
-            None => ft
-                .map(|f| format!("gfx/hud/fireteam/fireteam{}", u32::from(f.id) + 1))
-                .or_else(|| fireteam_icon_path(ft_name))
-                .and_then(|p| egui_texture(&mut contexts, &images, &p)),
+        if !cache.class_tex_synced {
+            for (slot, class) in cache.class_tex.iter_mut().zip([
+                CgClass::Soldier,
+                CgClass::Medic,
+                CgClass::Engineer,
+                CgClass::FieldOps,
+                CgClass::CovertOps,
+            ]) {
+                *slot = egui_texture(&mut contexts, &images, class_icon_path(ui_class(class)))
+                    .map(|(tex, _)| tex);
+            }
+            cache.class_tex_synced = true;
         }
-        .map(|(t, _)| t);
+        let ft_id = ft.map(|f| f.id);
+        let ft_tex_stale = cache
+            .ft_tex_key
+            .as_ref()
+            .is_none_or(|(id, name)| *id != ft_id || (ft_id.is_none() && name != ft_name));
+        if ft_tex_stale {
+            cache.ft_tex = match ft.and_then(|f| FIRETEAM_ICON_PATHS.get(usize::from(f.id))) {
+                Some(path) => egui_texture(&mut contexts, &images, path),
+                None => ft
+                    .map(|f| format!("gfx/hud/fireteam/fireteam{}", u32::from(f.id) + 1))
+                    .or_else(|| fireteam_icon_path(ft_name))
+                    .and_then(|p| egui_texture(&mut contexts, &images, &p)),
+            }
+            .map(|(t, _)| t);
+            cache.ft_tex_key = Some((
+                ft_id,
+                if ft_id.is_none() {
+                    ft_name.to_owned()
+                } else {
+                    String::new()
+                },
+            ));
+        }
     }
     let sprite_tex = if draw_sprites {
-        map.icons
-            .get("sprites/fireteam")
-            .map(|img| register_egui_image(&mut contexts, &img.egui_handle))
+        *cache.sprite_tex.get_or_insert_with(|| {
+            map.icons
+                .get("sprites/fireteam")
+                .map(|img| register_egui_image(&mut contexts, &img.egui_handle))
+        })
     } else {
         None
     };
@@ -1060,12 +1212,18 @@ pub fn render_fireteam_system(
 
     // Overlay (honors `HudLayout` edits from `edithud` for `"fireteam"` and `cg_hudScale`).
     if draw_overlay
-        && !rows.is_empty()
+        && overlay_has_rows
         && let Some(anchor) = ft_placement
     {
         let r = vs.to_screen(anchor.rect, anchor.h, anchor.v);
-        let name_max = cv_i("cg_fireteamNameMaxChars", 0).max(0) as usize;
-        let name_align = cv_i("cg_fireteamNameAlign", 0);
+        let (rows, formatted_rows): (&[FireteamRow], &[FormattedFireteamRow]) = if use_live_rows {
+            (&cache.rows, &cache.formatted_rows)
+        } else {
+            (&fallback_rows, &fallback_formatted)
+        };
+        let header_text = cache.header_text.as_str();
+        let class_tex = &cache.class_tex;
+        let ft_tex = cache.ft_tex;
         egui::Area::new(egui::Id::new("etgold_fireteam_overlay"))
             .fixed_pos(egui::pos2(content.min.x + r.x, content.min.y + r.y))
             .order(egui::Order::Middle)
@@ -1087,13 +1245,10 @@ pub fn render_fireteam_system(
                                     icon(ui, tex, 12.0 * ts);
                                 }
                                 ui.label(
-                                    egui::RichText::new(format!(
-                                        "FIRETEAM: {}",
-                                        ft_name.to_ascii_uppercase()
-                                    ))
-                                    .strong()
-                                    .size(10.5 * ts)
-                                    .color(egui_colors::ACCENT_GOLD),
+                                    egui::RichText::new(header_text)
+                                        .strong()
+                                        .size(10.5 * ts)
+                                        .color(egui_colors::ACCENT_GOLD),
                                 );
                                 if ft.is_some_and(|f| f.private) {
                                     ui.label(
@@ -1104,10 +1259,8 @@ pub fn render_fireteam_system(
                                 }
                             });
                         }
-                        for row in rows {
-                            fireteam_row(
-                                ui, row, style, ts, name_max, name_align, &class_tex, state,
-                            );
+                        for (row, formatted) in rows.iter().zip(formatted_rows) {
+                            fireteam_row(ui, row, formatted, style, ts, class_tex);
                         }
                     });
             });
@@ -1116,6 +1269,13 @@ pub fn render_fireteam_system(
     // Prompt / status (vote text area). Keyboard-only like `CG_DrawVote`: answered with the
     // vote keys while mouse look stays captured, so no unclickable buttons are drawn.
     if let Some((kind, _)) = ui_state.prompt {
+        let key_for = |command: &str, fallback: &'static str| {
+            binds
+                .as_deref()
+                .and_then(|b| b.key_for_command(command))
+                .map_or(fallback, InputKey::to_quake_name)
+        };
+        let prompt_keys = (key_for("vote yes", "F1"), key_for("vote no", "F2"));
         let r = vs.to_screen_auto(PROMPT_RECT);
         egui::Area::new(egui::Id::new("etgold_fireteam_prompt"))
             .fixed_pos(egui::pos2(content.min.x + r.x, content.min.y + r.y))
@@ -1286,16 +1446,13 @@ const fn cg_class_slot(class: CgClass) -> usize {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn fireteam_row(
     ui: &mut egui::Ui,
     row: &FireteamRow,
+    formatted: &FormattedFireteamRow,
     style: i32,
     ts: f32,
-    name_max: usize,
-    name_align: i32,
     class_tex: &[Option<egui::TextureId>; 5],
-    state: &CGameState,
 ) {
     let status = status_color(row.health);
     let frame = if style & FT_STATUS_COLOR_ROW != 0 && row.health < 80 {
@@ -1340,23 +1497,19 @@ fn fireteam_row(
                 );
                 class_icon(ui, row.latched_class);
             }
-            let mut name = align_name(&truncate_visible(&row.name, name_max), name_max, name_align);
-            if style & (FT_COLORLESS_NAME | FT_STATUS_COLOR_NAME) != 0 {
-                name = etgold_cvar::strip_colors(&name);
-            }
             let name_color = if style & FT_STATUS_COLOR_NAME != 0 {
                 status
             } else {
                 egui_colors::TEXT_PARCHMENT
             };
             ui.label(quake_colored_layout_job(
-                &name,
+                &formatted.name,
                 egui::FontId::monospace(11.0 * ts),
                 name_color,
             ));
             if style & FT_HEALTH_TEXT != 0 {
                 ui.label(
-                    egui::RichText::new(format!("{:>3}", row.health.max(0)))
+                    egui::RichText::new(formatted.health.as_str())
                         .monospace()
                         .size(11.0 * ts)
                         .color(status),
@@ -1372,22 +1525,8 @@ fn fireteam_row(
                 fill.set_width(rect.width() * frac);
                 ui.painter().rect_filled(fill, 0.0, status);
             }
-            let loc = if style & (FT_SPAWN_POINT | FT_SPAWN_POINT_LOC) != 0 && row.is_local {
-                let sp = state.limbo.selected_spawn_point;
-                let spawn = sp
-                    .checked_sub(1)
-                    .and_then(|slot| state.spawn_points.get(&slot))
-                    .map_or("Auto Pick", |s| s.name.as_str());
-                if style & FT_SPAWN_POINT_LOC != 0 {
-                    spawn.to_owned()
-                } else {
-                    format!("{} [{spawn}]", row.location)
-                }
-            } else {
-                row.location.clone()
-            };
             ui.label(quake_colored_layout_job(
-                &loc,
+                &formatted.location,
                 egui::FontId::proportional(11.0 * ts),
                 egui_colors::TEXT_MUTED,
             ));

@@ -26,6 +26,33 @@ impl AudioVfs {
     }
 }
 
+/// Returns `true` if `raw` is already in canonical [`normalize_sound_path`] form.
+#[inline]
+#[must_use]
+pub fn is_normalized_sound_path(raw: &str) -> bool {
+    raw.trim().len() == raw.len()
+        && !raw.starts_with(['/', '\\'])
+        && !raw.bytes().any(|b| b == b'\\' || b.is_ascii_uppercase())
+}
+
+/// Returns `true` if `raw` normalizes to the already-normalized `normalized` path without
+/// allocating.
+#[must_use]
+pub fn sound_path_eq_normalized(raw: &str, normalized: &str) -> bool {
+    let trimmed = raw.trim().trim_start_matches(['/', '\\']);
+    if trimmed.len() != normalized.len() {
+        return false;
+    }
+    trimmed.bytes().zip(normalized.bytes()).all(|(a, b)| {
+        let a = if a == b'\\' {
+            b'/'
+        } else {
+            a.to_ascii_lowercase()
+        };
+        a == b
+    })
+}
+
 /// Normalizes a Wolfenstein: Enemy Territory VFS audio path to lowercase forward-slash form
 /// with no leading slashes.
 #[must_use]
@@ -79,6 +106,7 @@ fn has_supported_audio_extension(path: &str) -> bool {
 pub struct SoundCache {
     loaded: HashMap<String, Handle<AudioSample>>,
     missing: HashSet<String>,
+    durations_ms: HashMap<String, f64>,
 }
 
 impl SoundCache {
@@ -103,8 +131,39 @@ impl SoundCache {
     /// Returns `true` if `raw_path` was previously observed missing.
     #[must_use]
     pub fn is_missing(&self, raw_path: &str) -> bool {
+        if self.missing.contains(raw_path) {
+            return true;
+        }
+        if is_normalized_sound_path(raw_path) {
+            return false;
+        }
         let key = normalize_sound_path(raw_path);
         self.missing.contains(&key)
+    }
+
+    /// Returns the cached PCM WAV duration in milliseconds for `raw_path`, if known.
+    #[must_use]
+    pub fn duration_ms(&self, raw_path: &str) -> Option<f64> {
+        if let Some(&dur) = self.durations_ms.get(raw_path) {
+            return Some(dur);
+        }
+        if is_normalized_sound_path(raw_path) {
+            return None;
+        }
+        let key = normalize_sound_path(raw_path);
+        self.durations_ms.get(&key).copied()
+    }
+
+    /// Records a PCM WAV duration in milliseconds for `raw_path`.
+    pub fn insert_duration_ms(&mut self, raw_path: &str, duration_ms: f64) {
+        let key = if is_normalized_sound_path(raw_path) {
+            raw_path.to_owned()
+        } else {
+            normalize_sound_path(raw_path)
+        };
+        if !key.is_empty() {
+            self.durations_ms.insert(key, duration_ms);
+        }
     }
 
     /// Inserts a pre-loaded handle directly into the cache (useful for tests or procedural audio).
@@ -114,10 +173,11 @@ impl SoundCache {
         self.loaded.insert(key, handle);
     }
 
-    /// Clears all cached handles and missing-path tombstones (e.g., on VFS remount).
+    /// Clears all cached handles, durations, and missing-path tombstones (e.g., on VFS remount).
     pub fn clear(&mut self) {
         self.loaded.clear();
         self.missing.clear();
+        self.durations_ms.clear();
     }
 
     /// Resolves `raw_path` to a cached [`Handle<AudioSample>`], reading `.wav`/`.ogg` bytes
@@ -132,29 +192,50 @@ impl SoundCache {
         embedded: Option<&EmbeddedAssetRegistry>,
         asset_server: Option<&AssetServer>,
     ) -> Option<Handle<AudioSample>> {
-        let key = normalize_sound_path(raw_path);
-        if key.is_empty() {
+        if raw_path.is_empty() {
             return None;
         }
-
-        if let Some(handle) = self.loaded.get(&key) {
+        if let Some(handle) = self.loaded.get(raw_path) {
             return Some(handle.clone());
         }
-        if self.missing.contains(&key) {
+        if self.missing.contains(raw_path) {
             return None;
         }
 
+        let normalized_owned;
+        let key: &str = if is_normalized_sound_path(raw_path) {
+            raw_path
+        } else {
+            normalized_owned = normalize_sound_path(raw_path);
+            if normalized_owned.is_empty() {
+                return None;
+            }
+            if let Some(handle) = self.loaded.get(&normalized_owned) {
+                return Some(handle.clone());
+            }
+            if self.missing.contains(&normalized_owned) {
+                return None;
+            }
+            &normalized_owned
+        };
+
         let (Some(vfs), Some(embedded), Some(asset_server)) = (vfs, embedded, asset_server) else {
-            self.record_missing(&key, "audio VFS or Bevy asset registry not initialized");
+            self.record_missing(key, "audio VFS or Bevy asset registry not initialized");
             return None;
         };
 
-        for candidate in candidate_vfs_paths(&key) {
+        for candidate in candidate_vfs_paths(key) {
             if !has_supported_audio_extension(&candidate) {
                 continue;
             }
             match vfs.read_bytes(&candidate) {
                 Ok(bytes) if !bytes.is_empty() => {
+                    if candidate.ends_with(".wav")
+                        && let Some(info) = crate::audio::stream::parse_wav_header(&bytes)
+                    {
+                        let dur_ms = info.frames() as f64 * 1000.0 / f64::from(info.sample_rate);
+                        self.durations_ms.insert(key.to_owned(), dur_ms);
+                    }
                     let rel_embedded = format!("{EMBEDDED_VFS_PREFIX}/{candidate}");
                     embedded.insert_asset(
                         PathBuf::from(&candidate),
@@ -163,18 +244,18 @@ impl SoundCache {
                     );
                     let asset_uri = format!("embedded://{rel_embedded}");
                     let handle: Handle<AudioSample> = asset_server.load(asset_uri);
-                    self.loaded.insert(key, handle.clone());
+                    self.loaded.insert(key.to_owned(), handle.clone());
                     return Some(handle);
                 }
                 Ok(_) => {
-                    self.record_missing(&key, "audio file in VFS is empty");
+                    self.record_missing(key, "audio file in VFS is empty");
                     return None;
                 }
                 Err(_) => continue,
             }
         }
 
-        self.record_missing(&key, "not found in VFS");
+        self.record_missing(key, "not found in VFS");
         None
     }
 

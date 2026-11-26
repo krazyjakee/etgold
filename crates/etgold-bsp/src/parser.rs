@@ -347,21 +347,32 @@ impl BspMap {
         Ok((verts, width, height))
     }
 
-    /// Returns the sorted, de-duplicated PVS clusters (`>= 0`) of every leaf touched by the
-    /// Z-up box `mins..=maxs` (`CM_BoxLeafnums`). Solid / outside leaves (`cluster < 0`) are
-    /// skipped; an empty result means the box lies entirely outside the clustered world (or the
-    /// map has no BSP tree), which callers must treat as "always potentially visible".
+    /// Clears `out` and fills it with the sorted, de-duplicated PVS clusters (`>= 0`) of every
+    /// leaf touched by the Z-up box `mins..=maxs` (`CM_BoxLeafnums`). Solid / outside leaves
+    /// (`cluster < 0`) are skipped; an empty result means the box lies entirely outside the
+    /// clustered world (or the map has no BSP tree), which callers must treat as "always
+    /// potentially visible".
     ///
-    /// Guards against cyclic / corrupt trees without panicking or looping forever.
-    #[must_use]
-    pub fn box_clusters(&self, mins: Vec3, maxs: Vec3) -> Vec<i32> {
-        let mut clusters = Vec::new();
+    /// Uses a 64-entry stack-allocated traversal buffer (falling back to a heap `Vec` only if
+    /// traversal depth exceeds 64) and guards against cyclic / corrupt trees without panicking
+    /// or looping forever.
+    pub fn box_clusters_into(&self, mins: Vec3, maxs: Vec3, out: &mut Vec<i32>) {
+        out.clear();
         if self.nodes.is_empty() || self.leaves.is_empty() {
-            return clusters;
+            return;
         }
-        let mut stack: Vec<i32> = vec![0];
+        let mut stack_buf = [0i32; 64];
+        let mut stack_len = 1usize;
+        let mut overflow: Vec<i32> = Vec::new();
         let mut budget = (self.nodes.len() + self.leaves.len()).saturating_mul(2);
-        while let Some(index) = stack.pop() {
+        while let Some(index) = overflow.pop().or_else(|| {
+            if stack_len > 0 {
+                stack_len -= 1;
+                Some(stack_buf[stack_len])
+            } else {
+                None
+            }
+        }) {
             if budget == 0 {
                 break;
             }
@@ -370,7 +381,7 @@ impl BspMap {
                 if let Some(leaf) = self.leaves.get((!index) as usize)
                     && leaf.cluster >= 0
                 {
-                    clusters.push(leaf.cluster);
+                    out.push(leaf.cluster);
                 }
                 continue;
             }
@@ -418,14 +429,36 @@ impl BspMap {
             );
             // Same side convention as `find_leaf` (`dist >= 0` -> front child).
             if plane.signed_distance(far) >= 0.0 {
-                stack.push(node.children[0]);
+                if overflow.is_empty() && stack_len < stack_buf.len() {
+                    stack_buf[stack_len] = node.children[0];
+                    stack_len += 1;
+                } else {
+                    overflow.push(node.children[0]);
+                }
             }
             if plane.signed_distance(near) < 0.0 {
-                stack.push(node.children[1]);
+                if overflow.is_empty() && stack_len < stack_buf.len() {
+                    stack_buf[stack_len] = node.children[1];
+                    stack_len += 1;
+                } else {
+                    overflow.push(node.children[1]);
+                }
             }
         }
-        clusters.sort_unstable();
-        clusters.dedup();
+        out.sort_unstable();
+        out.dedup();
+    }
+
+    /// Returns the sorted, de-duplicated PVS clusters (`>= 0`) of every leaf touched by the
+    /// Z-up box `mins..=maxs` (`CM_BoxLeafnums`). Solid / outside leaves (`cluster < 0`) are
+    /// skipped; an empty result means the box lies entirely outside the clustered world (or the
+    /// map has no BSP tree), which callers must treat as "always potentially visible".
+    ///
+    /// Guards against cyclic / corrupt trees without panicking or looping forever.
+    #[must_use]
+    pub fn box_clusters(&self, mins: Vec3, maxs: Vec3) -> Vec<i32> {
+        let mut clusters = Vec::new();
+        self.box_clusters_into(mins, maxs, &mut clusters);
         clusters
     }
 
@@ -976,5 +1009,54 @@ mod tests {
         let mut empty = split_map(1);
         empty.nodes.clear();
         assert!(empty.box_clusters(Vec3::ZERO, Vec3::ONE).is_empty());
+    }
+
+    #[test]
+    fn box_clusters_into_clears_buffer_and_handles_deep_overflow() {
+        let bsp = split_map(1);
+        let mut buf = vec![99, 100];
+        bsp.box_clusters_into(
+            Vec3::new(8.0, -8.0, -8.0),
+            Vec3::new(32.0, 8.0, 8.0),
+            &mut buf,
+        );
+        assert_eq!(buf, vec![0]);
+
+        // Build a 70-level chain with the leaf on `children[0]` (pushed first) and the next
+        // internal node on `children[1]` (popped immediately), so 70 pending leaves accumulate on
+        // the traversal stack and exercise the heap overflow fallback past 64 entries.
+        let mut deep = split_map(0);
+        deep.planes = (0..70)
+            .map(|i| BspPlane {
+                normal: Vec3::X,
+                dist: i as f32,
+            })
+            .collect();
+        deep.leaves = (0..71)
+            .map(|i| BspLeaf {
+                cluster: i,
+                area: 0,
+                mins: [-128, -128, -128],
+                maxs: [128, 128, 128],
+                first_leaf_face: 0,
+                num_leaf_faces: 0,
+                first_leaf_brush: 0,
+                num_leaf_brushes: 0,
+            })
+            .collect();
+        deep.nodes = (0..70)
+            .map(|i| {
+                let next = if i + 1 < 70 { (i + 1) as i32 } else { !70 };
+                BspNode {
+                    plane: i as i32,
+                    children: [!(i as i32), next],
+                    mins: [-128, -128, -128],
+                    maxs: [128, 128, 128],
+                }
+            })
+            .collect();
+
+        deep.box_clusters_into(Vec3::splat(-10.0), Vec3::splat(100.0), &mut buf);
+        assert_eq!(buf, (0..=70).collect::<Vec<i32>>());
     }
 }
