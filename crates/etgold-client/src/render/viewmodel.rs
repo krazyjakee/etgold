@@ -26,10 +26,8 @@ use etgold_physics::weapon::{WEAPON_TYPE_GRENADE, WEAPON_TYPE_MELEE, WEAPON_TYPE
 use etgold_physics::{PERS_HWEAPON_USE, PERS_TEAM, weapon_entry};
 
 use super::bsp_loader::{LoadedMapAssets, MapVfsResource};
-use super::lighting::{
-    lightgrid_et_tint, quantize_lightgrid_color, sample_lightgrid_directional_et,
-};
-use super::material::{Q3EnhancedMaterial, Q3MaterialAnimations};
+use super::lighting::{lightgrid_et_tint, sample_lightgrid_directional_et};
+use super::material::{LightgridVariantKey, Q3EnhancedMaterial, Q3MaterialAnimations};
 use super::models::{
     ModelMaterial, Q3ModelAssetCtx, et_axis_to_bevy_rotation, evaluated_mesh_to_bevy_mesh,
     md3_parts_q3, model_material_q3, tag_pose_to_bevy, update_bevy_mesh_positions_normals_in_place,
@@ -219,6 +217,21 @@ impl AnimatedModel {
     }
 }
 
+/// Records a lit viewmodel surface material with its base albedo tint and makes it
+/// lightgrid-only ([`ModelMaterial::make_lightgrid_only`]): ET lights the first-person weapon
+/// and hands from the BSP lightgrid at the eye, never from the world sun or specular.
+fn collect_lit_material(
+    material: &ModelMaterial,
+    ctx: &mut Q3ModelAssetCtx<'_>,
+    lit_materials: &mut Vec<(ModelMaterial, Color)>,
+) {
+    if material.receives_lightgrid(ctx.materials, ctx.q3_materials) {
+        let base = material.base_color(ctx.materials, ctx.q3_materials);
+        material.make_lightgrid_only(ctx.materials, ctx.q3_materials);
+        lit_materials.push((material.clone(), base));
+    }
+}
+
 fn spawn_animated(
     commands: &mut Commands,
     parent: Entity,
@@ -238,10 +251,7 @@ fn spawn_animated(
         else {
             continue;
         };
-        if material.receives_lightgrid(ctx.materials, ctx.q3_materials) {
-            let base = material.base_color(ctx.materials, ctx.q3_materials);
-            lit_materials.push((material.clone(), base));
-        }
+        collect_lit_material(&material, ctx, lit_materials);
         let mesh = ctx.meshes.add(evaluated_mesh_to_bevy_mesh(&eval));
         material.spawn_child(
             commands,
@@ -309,7 +319,7 @@ pub struct ViewModelRig {
     /// Lit viewmodel surface materials (hands, gun, parts; excludes additive flashes) paired
     /// with their base albedo tint for per-frame BSP lightgrid modulation.
     lit_materials: Vec<(ModelMaterial, Color)>,
-    last_lightgrid: Option<([u8; 3], bool)>,
+    last_lightgrid: Option<LightgridVariantKey>,
     lerp: WeapLerpFrame,
     fired_ms: Option<i32>,
     /// VFS the content was built from (rebuilt on a new mount, #204).
@@ -410,10 +420,7 @@ impl ViewModelRig {
         if let Some(model) = &gun_model {
             let parts = md3_parts_q3(model, 0, gun_skin.as_deref(), ctx);
             for (mesh, material) in parts {
-                if material.receives_lightgrid(ctx.materials, ctx.q3_materials) {
-                    let base = material.base_color(ctx.materials, ctx.q3_materials);
-                    self.lit_materials.push((material.clone(), base));
-                }
+                collect_lit_material(&material, ctx, &mut self.lit_materials);
                 material.spawn_child(commands, mesh, Transform::IDENTITY, gun_node, false, None);
             }
         }
@@ -512,7 +519,6 @@ pub fn sync_viewmodel_system(
     cvars: Option<Res<CvarStore>>,
     vfs: Option<Res<MapVfsResource>>,
     loaded_map: Option<Res<LoadedMapAssets>>,
-    visual_lab: Option<Res<super::visual_lab::VisualLabConfig>>,
     mut rig: ResMut<ViewModelRig>,
     mut cache: ResMut<WeaponAssetCache>,
     mut anchors: ResMut<MuzzleAnchors>,
@@ -634,19 +640,17 @@ pub fn sync_viewmodel_system(
         return;
     };
 
-    // Sample the BSP lightgrid at the player's eye position to shade viewmodel hands and weapon.
+    // Sample the BSP lightgrid at the player's eye position to shade viewmodel hands and weapon
+    // (their only lighting: ET's `rgbGen lightingDiffuse` ambient + directed shading, falling
+    // back to the flat tint on maps without a lightgrid).
     if let Some(bsp) = loaded_map.as_ref().and_then(|m| m.bsp.as_deref()) {
-        let map_name = loaded_map.as_ref().and_then(|m| m.map_name.as_deref());
-        let use_dir = visual_lab.as_deref().is_some_and(|cfg| {
-            cfg.effective(asset_params.settings.preset, map_name)
-                .dir_lightgrid
-        });
         let tint = lightgrid_et_tint(bsp, *eye);
-        let quantized = quantize_lightgrid_color(tint);
-        if rig.last_lightgrid != Some((quantized, use_dir)) {
-            let dir_sample = use_dir
-                .then(|| sample_lightgrid_directional_et(bsp, *eye))
-                .flatten();
+        let dir_sample = sample_lightgrid_directional_et(bsp, *eye);
+        let key = dir_sample.map_or_else(
+            || LightgridVariantKey::flat(tint),
+            |(ambient, directed, dir)| LightgridVariantKey::directional(ambient, directed, dir),
+        );
+        if rig.last_lightgrid != Some(key) {
             for (mat, base_tint) in &rig.lit_materials {
                 mat.apply_lightgrid(
                     *base_tint,
@@ -656,7 +660,7 @@ pub fn sync_viewmodel_system(
                     &mut asset_params.q3_materials,
                 );
             }
-            rig.last_lightgrid = Some((quantized, use_dir));
+            rig.last_lightgrid = Some(key);
         }
     }
 
@@ -871,6 +875,144 @@ mod tests {
         assert!(part_hidden(8, 1, WEAPON_RELOADING, weap_anim::RELOAD1, 30));
         assert!(!part_hidden(8, 1, WEAPON_RELOADING, weap_anim::RELOAD1, 40));
         assert!(!part_hidden(3, 2, 0, weap_anim::IDLE1, 0));
+    }
+
+    /// Regression: the first-person Thompson and gloves rendered untextured white / grey because
+    /// Bevy's sun + PBR specular (and the gun's hint-derived metallic) swamped their dark stock
+    /// textures. Lit viewmodel surfaces are lightgrid-only (ET `rgbGen lightingDiffuse`): unlit,
+    /// textures kept, shaded from the lightgrid sample at the eye.
+    #[test]
+    fn lit_viewmodel_materials_are_lightgrid_only_and_keep_their_textures() {
+        use super::super::material::{Q3_EXP_DIR_LIGHTGRID, Q3EnhancedKey};
+        use super::super::models::model_material_q3;
+        use etgold_shader::ShaderLibrary;
+
+        let mut lib = ShaderLibrary::new();
+        lib.add_script(
+            r"
+            models/weapons2/thompson/thompson_la
+            {
+                {
+                    map textures/effects/envmap_slate.tga
+                    rgbGen lightingdiffuse
+                    tcGen environment
+                }
+                {
+                    map models/weapons2/thompson/thompson_la_yd.tga
+                    blendFunc GL_ONE GL_ONE_MINUS_SRC_ALPHA
+                    rgbGen lightingdiffuse
+                }
+            }
+            models/weapons2/mp40/f_mp40
+            {
+                cull none
+                {
+                    map models/weapons2/mp40/f_mp40.tga
+                    blendFunc GL_ONE GL_ONE
+                }
+            }
+            ",
+        );
+        let root =
+            std::env::temp_dir().join(format!("etgold_viewmodel_lit_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for path in [
+            "textures/effects/envmap_slate.png",
+            "models/weapons2/thompson/thompson_la_yd.png",
+            "models/weapons2/mp40/hand16.png",
+            "models/weapons2/mp40/f_mp40.png",
+        ] {
+            let full = root.join("etmain").join(path);
+            std::fs::create_dir_all(full.parent().expect("parent")).expect("mkdir");
+            image::RgbaImage::from_pixel(4, 4, image::Rgba([60, 40, 20, 255]))
+                .save(&full)
+                .expect("write texture fixture");
+        }
+        let vfs = etgold_vfs::Vfs::mount(etgold_vfs::VfsConfig::new(&root, "", "etmain"))
+            .expect("mount temp VFS");
+
+        let mut meshes = Assets::<Mesh>::default();
+        let mut std_mats = Assets::<StandardMaterial>::default();
+        let mut q3_mats = Assets::<Q3EnhancedMaterial>::default();
+        let mut anims = Q3MaterialAnimations::default();
+        let mut images = Assets::<Image>::default();
+        let mut textures = TextureCache::default();
+        let settings = RenderSettings::default();
+        let mut ctx = Q3ModelAssetCtx {
+            meshes: &mut meshes,
+            materials: &mut std_mats,
+            q3_materials: &mut q3_mats,
+            material_animations: &mut anims,
+            images: &mut images,
+            textures: &mut textures,
+            vfs: Some(&vfs),
+            shaders: Some(&lib),
+            settings: &settings,
+            material_cache: None,
+        };
+
+        let mut lit = Vec::new();
+        for shader in [
+            "models/weapons2/thompson/thompson_la.tga",
+            "models/weapons2/mp40/hand16.tga",
+            "models/weapons2/mp40/f_mp40",
+        ] {
+            let material = model_material_q3(&mut ctx, shader).expect(shader);
+            collect_lit_material(&material, &mut ctx, &mut lit);
+        }
+        // The additive muzzle flash stays fullbright and untouched.
+        assert_eq!(lit.len(), 2);
+
+        let (ambient, directed, dir) = (Vec3::splat(0.3), Vec3::splat(0.5), Vec3::Y);
+        for (material, base) in &lit {
+            material.apply_lightgrid(
+                *base,
+                Color::srgb(0.5, 0.5, 0.5),
+                Some((ambient, directed, dir)),
+                ctx.materials,
+                ctx.q3_materials,
+            );
+            let ModelMaterial::Enhanced(h) = material else {
+                panic!("expected Q3EnhancedMaterial viewmodel surfaces");
+            };
+            let mat = ctx.q3_materials.get(h).expect("viewmodel material");
+            // No sun / ambient / specular on top of the lightgrid.
+            assert!(mat.base.unlit);
+            let base_texture = mat.base.base_color_texture.as_ref().expect("base texture");
+            assert!(ctx.images.get(base_texture).is_some());
+            // Lightgrid shading is compiled in and active.
+            assert_ne!(mat.extension.params.exp_info.x & Q3_EXP_DIR_LIGHTGRID, 0);
+            assert_eq!(
+                mat.extension.params.exp_lg_ambient,
+                Vec4::new(0.3, 0.3, 0.3, 1.0)
+            );
+            assert!(Q3EnhancedKey::from(&mat.extension).contains(Q3EnhancedKey::VISUAL_LAB));
+        }
+        // The scripted gun keeps its composited texture stage.
+        let ModelMaterial::Enhanced(gun) = &lit[0].0 else {
+            unreachable!()
+        };
+        let gun = ctx.q3_materials.get(gun).expect("gun");
+        assert!(gun.extension.layer0_texture.is_some());
+        assert!(gun.extension.params.light_params.y > 0.5);
+
+        // Maps without a lightgrid fall back to the flat tint (still lightgrid-only).
+        let (hands, base) = &lit[1];
+        hands.apply_lightgrid(
+            *base,
+            Color::srgb(0.5, 0.5, 0.5),
+            None,
+            ctx.materials,
+            ctx.q3_materials,
+        );
+        let ModelMaterial::Enhanced(h) = hands else {
+            unreachable!()
+        };
+        let mat = ctx.q3_materials.get(h).expect("hands");
+        assert!(mat.base.unlit);
+        assert_eq!(mat.extension.params.exp_info.x & Q3_EXP_DIR_LIGHTGRID, 0);
+        assert!((mat.base.base_color.to_srgba().red - 0.5).abs() < 1e-4);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

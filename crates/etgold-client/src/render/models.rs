@@ -134,8 +134,33 @@ impl ModelMaterial {
         }
     }
 
-    /// Applies either flat lightgrid tint or Visual Lab directional lightgrid shading (`#189`)
-    /// to this (caller-owned, uncached) material in place.
+    /// Turns this (caller-owned, uncached) lit material into a lightgrid-only one, like ET's
+    /// first-person weapon (`rgbGen lightingDiffuse` = texture x BSP lightgrid): it is drawn
+    /// unlit, so Bevy's sun, ambient and specular no longer apply and
+    /// [`Self::apply_lightgrid`] is its only lighting. Under the map sun, PBR specular swamped
+    /// the dark stock weapon / glove textures and the hint-derived metallic gun reflected white,
+    /// so the viewmodel read as untextured grey.
+    pub fn make_lightgrid_only(
+        &self,
+        std_mats: &mut Assets<StandardMaterial>,
+        q3_mats: &mut Assets<Q3EnhancedMaterial>,
+    ) {
+        match self {
+            Self::Standard(h) => {
+                if let Some(mut mat) = std_mats.get_mut(h) {
+                    mat.unlit = true;
+                }
+            }
+            Self::Enhanced(h) => {
+                if let Some(mut mat) = q3_mats.get_mut(h) {
+                    mat.base.unlit = true;
+                }
+            }
+        }
+    }
+
+    /// Applies either flat lightgrid tint or directional lightgrid shading (`#189`) to this
+    /// (caller-owned, uncached, [`Self::make_lightgrid_only`]) material in place.
     pub fn apply_lightgrid(
         &self,
         base_tint: Color,
@@ -144,9 +169,6 @@ impl ModelMaterial {
         std_mats: &mut Assets<StandardMaterial>,
         q3_mats: &mut Assets<Q3EnhancedMaterial>,
     ) {
-        if !self.receives_lightgrid(std_mats, q3_mats) {
-            return;
-        }
         let color = multiply_srgb_colors(base_tint, tint);
         match self {
             Self::Standard(h) => {
