@@ -677,7 +677,7 @@ fn apply_swap_interval_system(
     vrr_params: VisualLabVrrParams<'_>,
     mut windows: Query<(&mut Window, Option<&OnMonitor>), With<PrimaryWindow>>,
     monitors: Query<(Entity, &Monitor, Has<PrimaryMonitor>)>,
-    mut runtime: Option<ResMut<VisualLabRuntimeAssets>>,
+    runtime: Option<ResMut<VisualLabRuntimeAssets>>,
     mut monitor_buf: Local<Vec<MonitorSnapshot>>,
     mut synced: Local<bool>,
 ) {
