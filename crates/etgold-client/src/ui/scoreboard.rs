@@ -610,20 +610,33 @@ fn render_team_column(
         );
     };
     et_subwindow_frame().show(ui, |ui| {
-        ui.set_width(ui.available_width());
+        let avail_w = ui.available_width().max(260.0);
+        ui.set_width(avail_w);
+        // Distribute full container width cleanly across all 9 columns so the flexible PLAYER
+        // column expands to fill the team panel (#318).
+        const COL_SPACING_X: f32 = 6.0;
+        const FIXED_COLS_W: f32 = 18.0 + 24.0 + 24.0 + 34.0 + 32.0 + 24.0 + 36.0 + 22.0;
+        let player_col_w = (avail_w - FIXED_COLS_W - COL_SPACING_X * 8.0 - 8.0).max(96.0);
         egui::ScrollArea::vertical()
             .id_salt(grid_id)
             .max_height(320.0)
             .show(ui, |ui| {
+                ui.set_width(avail_w);
                 egui::Grid::new(grid_id)
                     .num_columns(9)
                     .striped(true)
-                    .min_col_width(14.0)
-                    .spacing([6.0, 4.0])
+                    .min_col_width(18.0)
+                    .spacing([COL_SPACING_X, 4.0])
                     .show(ui, |ui| {
-                        for h in [
-                            "FT", "PLAYER", "CLS", "RNK", "XP", "TIME", "LIV", "PING", "RDY",
-                        ] {
+                        header(ui, "FT");
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(player_col_w, 14.0),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                header(ui, "PLAYER");
+                            },
+                        );
+                        for h in ["CLS", "RNK", "XP", "TIME", "LIV", "PING", "RDY"] {
                             header(ui, h);
                         }
                         ui.end_row();
@@ -641,7 +654,14 @@ fn render_team_column(
                             } else {
                                 r.name.clone()
                             };
-                            label_quake_colored(ui, &name);
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(player_col_w, 16.0),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    ui.set_max_width(player_col_w);
+                                    label_quake_colored(ui, &name);
+                                },
+                            );
                             if let Some(tex) = icons.class(r.class) {
                                 let _ = icon(ui, tex, egui::vec2(16.0, 16.0));
                             } else {
