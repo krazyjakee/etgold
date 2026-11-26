@@ -586,6 +586,8 @@ pub struct SnapshotInterpolator {
     queue: VecDeque<Snapshot>,
     cg_time: i32,
     frame_interpolation: f32,
+    this_frame_teleport: bool,
+    skipped_snaps: Vec<Snapshot>,
     gravity: f32,
     splines: Arc<SplinePaths>,
 }
@@ -606,6 +608,8 @@ impl SnapshotInterpolator {
             queue: VecDeque::with_capacity(MAX_BUFFERED_SNAPSHOTS),
             cg_time: 0,
             frame_interpolation: 0.0,
+            this_frame_teleport: false,
+            skipped_snaps: Vec::new(),
             gravity: DEFAULT_GRAVITY,
             splines: Arc::default(),
         }
@@ -630,6 +634,8 @@ impl SnapshotInterpolator {
         self.queue.clear();
         self.cg_time = 0;
         self.frame_interpolation = 0.0;
+        self.this_frame_teleport = false;
+        self.skipped_snaps.clear();
     }
 
     /// Override gravity used for ballistic trajectories (default `800.0`).
@@ -659,6 +665,20 @@ impl SnapshotInterpolator {
     #[must_use]
     pub fn next_snap(&self) -> Option<&Snapshot> {
         self.next_snap.as_ref()
+    }
+
+    /// `cg.thisFrameTeleport`: the snapshot promoted into `snap` on this frame teleported
+    /// relative to the previous `snap`.
+    #[must_use]
+    pub const fn this_frame_teleport(&self) -> bool {
+        self.this_frame_teleport
+    }
+
+    /// Intermediate snapshots that were promoted and immediately superseded during the latest
+    /// [`Self::advance_time`] call, so single-snapshot `freeAfterEvent` entity events are not
+    /// lost across frame hitches or multi-snapshot bursts.
+    pub fn take_skipped_snaps(&mut self) -> Vec<Snapshot> {
+        std::mem::take(&mut self.skipped_snaps)
     }
 
     /// `cg.nextFrameTeleport`: the playerstate must hard-cut from `snap` to `next_snap`
@@ -755,12 +775,25 @@ impl SnapshotInterpolator {
     /// snapshots and recomputing [`Self::frame_interpolation`] in `0.0..=1.0`.
     pub fn advance_time(&mut self, target_cg_time: i32) {
         self.cg_time = target_cg_time;
+        self.this_frame_teleport = false;
+        self.skipped_snaps.clear();
 
         // Roll forward while `cg_time` has passed `next_snap.server_time`.
+        let mut promoted_any = false;
         while let Some(next_time) = self.next_snap.as_ref().map(|s| s.server_time) {
             if self.cg_time >= next_time {
                 if let Some(promoted) = self.next_snap.take() {
-                    self.snap = Some(promoted);
+                    if let Some(prev) = self.snap.replace(promoted) {
+                        if let Some(cur) = self.snap.as_ref()
+                            && is_snapshot_teleport(&prev, cur)
+                        {
+                            self.this_frame_teleport = true;
+                        }
+                        if promoted_any {
+                            self.skipped_snaps.push(prev);
+                        }
+                    }
+                    promoted_any = true;
                 }
                 self.next_snap = self.queue.pop_front();
             } else {

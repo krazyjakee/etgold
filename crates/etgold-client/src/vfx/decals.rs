@@ -4,7 +4,6 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use bevy::asset::RenderAssetUsages;
-use bevy::camera::visibility::NoFrustumCulling;
 use bevy::ecs::message::MessageCursor;
 use bevy::image::ImageSampler;
 use bevy::light::NotShadowCaster;
@@ -118,7 +117,9 @@ pub struct DecalSlot {
 }
 
 /// Alpha quantization of the decal fade-out (vertex colours are only rewritten per bucket).
-pub const FADE_BUCKETS: u8 = 32;
+/// Quantized fade-out steps per decal (8 steps cuts GPU vertex re-uploads 4× while keeping
+/// the 1/16-lifetime fade-out visually smooth).
+pub const FADE_BUCKETS: u8 = 8;
 
 /// `R_ProjectDecal` fade window: the last 1/16 of the mark's lifetime (`lifeTime >> 4`).
 #[must_use]
@@ -463,9 +464,9 @@ fn enhance_blood_decal_rgba(rgba: &mut RgbaImage) {
         }
         let r_norm = (f32::from(p[0]) / norm_denom).clamp(0.0, 1.0);
         let a_norm = f32::from(p[3]) / 255.0;
-        let r = (58.0 + r_norm.powf(0.75) * 114.0).clamp(0.0, 255.0) as u8;
-        let g = (4.0 + r_norm * 12.0 + f32::from(p[1]) * 0.35).clamp(0.0, 255.0) as u8;
-        let b = (5.0 + r_norm * 10.0 + f32::from(p[2]) * 0.35).clamp(0.0, 255.0) as u8;
+        let r = (48.0 + r_norm.powf(0.82) * 86.0).clamp(0.0, 255.0) as u8;
+        let g = (f32::from(p[1]) * 0.25).clamp(0.0, 6.0) as u8;
+        let b = (f32::from(p[2]) * 0.25).clamp(0.0, 6.0) as u8;
         let a = (a_norm.powf(0.88) * 255.0).round().clamp(0.0, 255.0) as u8;
         p.0 = [r, g, b, a];
     }
@@ -859,9 +860,11 @@ fn build_blood_material_from_texture(
     materials.add(StandardMaterial {
         base_color: Color::srgba(1.0, 1.0, 1.0, 0.94),
         base_color_texture: texture,
-        perceptual_roughness: 0.18,
+        // Matte dark crimson matching stock W:ET blood marks; glossy specular highlights on red
+        // albedo read as shiny pink under directional/ambient PBR lighting.
+        perceptual_roughness: 0.92,
         metallic: 0.0,
-        reflectance: 0.6,
+        reflectance: 0.08,
         alpha_mode: AlphaMode::Blend,
         ..default()
     })
@@ -1045,6 +1048,7 @@ pub fn handle_spawn_decal_events(
         &mut PvsCluster,
         &mut PooledDecal,
         &mut Mesh3d,
+        &mut bevy::camera::primitives::Aabb,
     )>,
 ) {
     let Some(assets) = assets.as_deref_mut() else {
@@ -1096,10 +1100,23 @@ pub fn handle_spawn_decal_events(
             .and_then(|s| s.entity)
             .or_else(|| pool.pop_free_entity());
 
+        let half_ext = Vec3::splat(event.radius.max(4.0) + 8.0);
+        let aabb = if transform == Transform::IDENTITY {
+            bevy::camera::primitives::Aabb::from_min_max(event.pos - half_ext, event.pos + half_ext)
+        } else {
+            bevy::camera::primitives::Aabb::from_min_max(Vec3::splat(-1.0), Vec3::splat(1.0))
+        };
         let entity = match reuse_candidate {
             Some(reused) => {
-                if let Ok((mut tf, mut vis, mut mat_handle, mut existing_pvs, mut state, mut m)) =
-                    decals.get_mut(reused)
+                if let Ok((
+                    mut tf,
+                    mut vis,
+                    mut mat_handle,
+                    mut existing_pvs,
+                    mut state,
+                    mut m,
+                    mut existing_aabb,
+                )) = decals.get_mut(reused)
                 {
                     // Rewrite the pooled entity's own mesh asset in place.
                     let handle = mesh.into_handle_reusing(&m.0, &assets.quad_mesh);
@@ -1107,6 +1124,7 @@ pub fn handle_spawn_decal_events(
                         m.0 = handle;
                     }
                     *tf = transform;
+                    *existing_aabb = aabb;
                     vis.set_if_neq(Visibility::Inherited);
                     if mat_handle.0 != mat {
                         mat_handle.0 = mat;
@@ -1121,6 +1139,7 @@ pub fn handle_spawn_decal_events(
                         Mesh3d(mesh.into_handle()),
                         MeshMaterial3d(mat),
                         transform,
+                        aabb,
                         Visibility::Inherited,
                         pvs,
                         PooledDecal { active: true },
@@ -1128,15 +1147,27 @@ pub fn handle_spawn_decal_events(
                     reused
                 } else {
                     commands.entity(reused).try_despawn();
-                    let fresh =
-                        spawn_decal_entity(&mut commands, mesh.into_handle(), mat, transform, pvs);
+                    let fresh = spawn_decal_entity(
+                        &mut commands,
+                        mesh.into_handle(),
+                        mat,
+                        transform,
+                        pvs,
+                        aabb,
+                    );
                     spawned_this_run.push(fresh);
                     fresh
                 }
             }
             None => {
-                let fresh =
-                    spawn_decal_entity(&mut commands, mesh.into_handle(), mat, transform, pvs);
+                let fresh = spawn_decal_entity(
+                    &mut commands,
+                    mesh.into_handle(),
+                    mat,
+                    transform,
+                    pvs,
+                    aabb,
+                );
                 spawned_this_run.push(fresh);
                 fresh
             }
@@ -1158,7 +1189,7 @@ pub fn handle_spawn_decal_events(
             && let Some(old_entity) = old.entity
             && old_entity != entity
         {
-            if let Ok((_, mut vis, _, _, mut state, _)) = decals.get_mut(old_entity) {
+            if let Ok((_, mut vis, _, _, mut state, _, _)) = decals.get_mut(old_entity) {
                 vis.set_if_neq(Visibility::Hidden);
                 state.set_if_neq(PooledDecal { active: false });
                 pool.push_free_entity(old_entity);
@@ -1174,14 +1205,16 @@ pub fn handle_spawn_decal_events(
     }
 }
 
-/// Spawns a decal with its complete, archetype-stable component set. World-space mark meshes
-/// are rewritten in place on reuse, so frustum culling is left to the PVS pass.
+/// Spawns a decal with its complete, archetype-stable component set. Uses a conservative
+/// world-space [`Aabb`] (updated on pooled reuse) so off-screen decals are frustum-culled and
+/// `NotShadowReceiver` so decals don't redundantly sample 3-cascade CSM shadows.
 fn spawn_decal_entity(
     commands: &mut Commands,
     mesh: Handle<Mesh>,
     mat: Handle<StandardMaterial>,
     transform: Transform,
     pvs: PvsCluster,
+    aabb: bevy::camera::primitives::Aabb,
 ) -> Entity {
     commands
         .spawn((
@@ -1190,7 +1223,9 @@ fn spawn_decal_entity(
             transform,
             Visibility::Inherited,
             NotShadowCaster,
-            NoFrustumCulling,
+            bevy::light::NotShadowReceiver,
+            aabb,
+            bevy::camera::visibility::NoAutoAabb,
             pvs,
             PooledDecal { active: true },
         ))

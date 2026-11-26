@@ -192,10 +192,23 @@ pub fn sync_visual_lab_materials_system(
     mut runtime: ResMut<VisualLabRuntimeAssets>,
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<Q3EnhancedMaterial>>,
+    mut material_events: MessageReader<AssetEvent<Q3EnhancedMaterial>>,
     (map_vfs, mut texture_cache): (Option<Res<MapVfsResource>>, Option<ResMut<TextureCache>>),
     mut state: Local<VisualLabMaterialSyncState>,
+    mut added_ids: Local<Vec<AssetId<Q3EnhancedMaterial>>>,
 ) {
     let eff = config.effective(settings.preset, loaded_map.map_name.as_deref());
+    added_ids.clear();
+    for ev in material_events.read() {
+        if let AssetEvent::Added { id } = ev {
+            added_ids.push(*id);
+        }
+    }
+    if !eff.active && !state.applied {
+        // Visual Lab off and nothing of ours left on any material: O(1) early-out without touching
+        // `Assets<Q3EnhancedMaterial>` or `materials.len()`.
+        return;
+    }
     // #193 POM switched on mid-map: height maps of eligible materials are generated lazily
     // (a few per frame), then the pass below sets their POM bit.
     let mut pom_heights_added = false;
@@ -217,21 +230,20 @@ pub fn sync_visual_lab_materials_system(
     let w_wind = weather
         .as_ref()
         .map_or(Vec3::new(18.0, 0.0, 8.0), |w| w.wind);
-    let mat_len = materials.len();
     let key = (
         eff,
         settings.preset,
         w_kind,
         fog_state.underwater,
         runtime.ceiling_valid,
-        mat_len,
+        0usize,
     );
-    if state.key == Some(key)
-        && !pom_heights_added
-        && !runtime.is_changed()
-        && !fog_state.is_changed()
-        && !settings.is_changed()
-    {
+    let full_rescan = state.key != Some(key)
+        || pom_heights_added
+        || runtime.is_changed()
+        || fog_state.is_changed()
+        || settings.is_changed();
+    if !full_rescan && added_ids.is_empty() {
         return;
     }
     state.key = Some(key);
@@ -320,9 +332,11 @@ pub fn sync_visual_lab_materials_system(
     };
 
     let boosted = &mut state.boosted_metallic;
-    boosted.retain(|id, _| materials.contains(*id));
+    if full_rescan {
+        boosted.retain(|id, _| materials.contains(*id));
+    }
     let mut updates: Vec<(AssetId<Q3EnhancedMaterial>, VisualLabMaterialTarget)> = Vec::new();
-    for (id, mat) in materials.iter() {
+    let mut process_material = |id: AssetId<Q3EnhancedMaterial>, mat: &Q3EnhancedMaterial| {
         let meta = mat.extension.params.exp_info.z;
         let base_flags = mat.extension.params.flags;
         // Bits outside VISUAL_LAB_SYNC_EXP_FLAGS (Q3_EXP_DIR_LIGHTGRID) belong to the lightgrid /
@@ -408,6 +422,17 @@ pub fn sync_visual_lab_materials_system(
         };
         if target != VisualLabMaterialTarget::current(mat) {
             updates.push((id, target));
+        }
+    };
+    if full_rescan {
+        for (id, mat) in materials.iter() {
+            process_material(id, mat);
+        }
+    } else {
+        for id in added_ids.drain(..) {
+            if let Some(mat) = materials.get(id) {
+                process_material(id, mat);
+            }
         }
     }
     for (id, target) in updates {

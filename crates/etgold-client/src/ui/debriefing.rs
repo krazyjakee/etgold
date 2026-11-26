@@ -969,12 +969,14 @@ fn render_reopen_hint(ctx: &egui::Context) {
 
 /// Intermission chat log + input (`say` / `say_team` / `say_buddy`).
 fn chat_panel(ui: &mut egui::Ui, db: &mut DebriefingState, chat_out: &mut Vec<ChatSubmitEvent>) {
+    ui.set_width(ui.available_width());
     egui::ScrollArea::vertical()
         .id_salt("db_chat")
         .max_height(110.0)
         .stick_to_bottom(true)
         .auto_shrink([false, true])
         .show(ui, |ui| {
+            ui.set_width(ui.available_width());
             if db.chat.is_empty() {
                 ui.label(egui::RichText::new("No messages yet.").color(egui_colors::TEXT_MUTED));
             }
@@ -1018,6 +1020,23 @@ fn take_debrief_chat(db: &mut DebriefingState) -> Option<ChatSubmitEvent> {
     })
 }
 
+/// Allocates a fixed-width, horizontally clipped table cell so debriefing tables fill 100% of
+/// their parent subwindow without overflowing into neighbouring columns.
+fn fixed_cell(ui: &mut egui::Ui, width: f32, height: f32, add: impl FnOnce(&mut egui::Ui)) {
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, height),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            let rect = ui.max_rect();
+            ui.set_max_width(width);
+            let mut clip = ui.clip_rect();
+            clip.max.x = clip.max.x.min(rect.left() + width);
+            ui.set_clip_rect(clip);
+            add(ui);
+        },
+    );
+}
+
 /// `CG_Debriefing_PlayerSkills_Draw`: the selected player's 7 skills with stock W:ET medal
 /// icons (`gfx/limbo/medals00..06`), level stars (levels the server's `CS_UPGRADERANGE` disables
 /// are dimmed red), XP progress bars, and, for the local player, the levels gained this map.
@@ -1027,6 +1046,8 @@ fn skills_panel(
     db: &DebriefingState,
     icons: &DebriefIcons,
 ) {
+    let avail_w = ui.available_width().max(260.0);
+    ui.set_width(avail_w);
     let Some(p) = state.players.get(&db.selected_client) else {
         return;
     };
@@ -1034,28 +1055,40 @@ fn skills_panel(
         .then_some(db.map_start_skills)
         .flatten();
     let points = db.skill_points.get(&p.client_num);
+    const COL_SPACING_X: f32 = 6.0;
+    const MEDAL_W: f32 = 18.0;
+    const NAME_W: f32 = 104.0;
+    const STARS_W: f32 = 52.0;
+    const LVL_W: f32 = 76.0;
+    let bar_w = (avail_w - (MEDAL_W + NAME_W + STARS_W + LVL_W) - COL_SPACING_X * 4.0 - 4.0)
+        .max(84.0);
     egui::Grid::new("db_skills_grid")
         .num_columns(5)
-        .spacing([6.0, 3.0])
+        .min_col_width(16.0)
+        .spacing([COL_SPACING_X, 3.0])
         .show(ui, |ui| {
             for (i, name) in SKILL_NAMES.iter().enumerate() {
                 let level = p.skill_levels.get(i).copied().unwrap_or(0);
-                if let Some(medal) = icons.medal(i) {
-                    let _ = draw_icon(ui, medal, egui::vec2(16.0, 16.0));
-                } else {
+                fixed_cell(ui, MEDAL_W, 16.0, |ui| {
+                    if let Some(medal) = icons.medal(i) {
+                        let _ = draw_icon(ui, medal, egui::vec2(16.0, 16.0));
+                    } else {
+                        ui.label(
+                            egui::RichText::new(SKILL_SHORT[i])
+                                .size(10.0)
+                                .monospace()
+                                .color(egui_colors::ACCENT_GOLD),
+                        );
+                    }
+                });
+                fixed_cell(ui, NAME_W, 16.0, |ui| {
                     ui.label(
-                        egui::RichText::new(SKILL_SHORT[i])
-                            .size(10.0)
-                            .monospace()
-                            .color(egui_colors::ACCENT_GOLD),
+                        egui::RichText::new(*name)
+                            .size(11.0)
+                            .color(egui_colors::TEXT_PARCHMENT),
                     );
-                }
-                ui.label(
-                    egui::RichText::new(*name)
-                        .size(11.0)
-                        .color(egui_colors::TEXT_PARCHMENT),
-                );
-                ui.horizontal(|ui| {
+                });
+                fixed_cell(ui, STARS_W, 16.0, |ui| {
                     ui.spacing_mut().item_spacing.x = 1.0;
                     for star in 1..=4u8 {
                         let disabled = state
@@ -1072,17 +1105,19 @@ fn skills_panel(
                         ui.label(egui::RichText::new("★").size(12.0).color(color));
                     }
                 });
-                skill_xp_cell(ui, i, level, points, state.skill_levels.as_ref());
+                skill_xp_cell(ui, i, level, points, state.skill_levels.as_ref(), bar_w);
                 let gained = promoted.map_or(0, |start| level.saturating_sub(start[i]));
-                ui.label(if gained > 0 {
-                    egui::RichText::new(format!("PROMOTED +{gained}"))
-                        .size(10.5)
-                        .strong()
-                        .color(egui_colors::ACCENT_GOLD)
-                } else {
-                    egui::RichText::new(format!("Lvl {level}"))
-                        .size(10.5)
-                        .color(egui_colors::TEXT_MUTED)
+                fixed_cell(ui, LVL_W, 16.0, |ui| {
+                    ui.label(if gained > 0 {
+                        egui::RichText::new(format!("PROMOTED +{gained}"))
+                            .size(10.5)
+                            .strong()
+                            .color(egui_colors::ACCENT_GOLD)
+                    } else {
+                        egui::RichText::new(format!("Lvl {level}"))
+                            .size(10.5)
+                            .color(egui_colors::TEXT_MUTED)
+                    });
                 });
                 ui.end_row();
             }
@@ -1096,13 +1131,16 @@ fn skill_xp_cell(
     level: u8,
     points: Option<&[i32; SK_NUM_SKILLS]>,
     table: Option<&SkillLevelTable>,
+    bar_w: f32,
 ) {
     let Some(&xp) = points.and_then(|p| p.get(skill)) else {
-        ui.label(
-            egui::RichText::new("-")
-                .size(10.5)
-                .color(egui_colors::TEXT_MUTED),
-        );
+        fixed_cell(ui, bar_w, 14.0, |ui| {
+            ui.label(
+                egui::RichText::new("-")
+                    .size(10.5)
+                    .color(egui_colors::TEXT_MUTED),
+            );
+        });
         return;
     };
     let bar = skill_xp_bar(skill, level, xp, table);
@@ -1110,7 +1148,7 @@ fn skill_xp_cell(
         Some(next) => format!("{}/{next} XP", bar.xp),
         None => format!("{} XP", bar.xp),
     };
-    ui.allocate_ui(egui::vec2(120.0, 13.0), |ui| {
+    ui.allocate_ui(egui::vec2(bar_w, 13.0), |ui| {
         et_progress_bar(ui, bar.fraction, 13.0, egui::RichText::new(text).size(10.0));
     });
 }
@@ -1118,6 +1156,8 @@ fn skill_xp_cell(
 /// `CG_Debriefing_TeamSkillXP_Draw`: per-skill XP of both teams (winner first) with faction
 /// flags and the total.
 fn team_xp_panel(ui: &mut egui::Ui, state: &CGameState, icons: &DebriefIcons) {
+    let avail_w = ui.available_width().max(260.0);
+    ui.set_width(avail_w);
     let gametype = state.match_info.gametype;
     let winner = state.match_info.winner;
     let order = if winner == Some(CgTeam::Allies) {
@@ -1125,33 +1165,51 @@ fn team_xp_panel(ui: &mut egui::Ui, state: &CGameState, icons: &DebriefIcons) {
     } else {
         [CgTeam::Axis, CgTeam::Allies]
     };
+    const COL_SPACING_X: f32 = 4.0;
+    const TEAM_W: f32 = 76.0;
+    const TOTAL_W: f32 = 44.0;
+    let skill_w = ((avail_w - TEAM_W - TOTAL_W - COL_SPACING_X * 8.0 - 4.0) / 7.0).max(24.0);
     egui::Grid::new("db_team_xp_grid")
+        .num_columns(9)
         .striped(true)
-        .spacing([6.0, 3.0])
+        .min_col_width(20.0)
+        .spacing([COL_SPACING_X, 3.0])
         .show(ui, |ui| {
-            ui.label(
-                egui::RichText::new("TEAM")
-                    .size(10.5)
-                    .strong()
-                    .color(egui_colors::TEXT_MUTED),
-            );
-            for h in SKILL_SHORT.iter().chain(["TOTAL"].iter()) {
+            fixed_cell(ui, TEAM_W, 14.0, |ui| {
                 ui.label(
-                    egui::RichText::new(*h)
+                    egui::RichText::new("TEAM")
                         .size(10.5)
                         .strong()
                         .color(egui_colors::TEXT_MUTED),
                 );
+            });
+            for h in SKILL_SHORT {
+                fixed_cell(ui, skill_w, 14.0, |ui| {
+                    ui.label(
+                        egui::RichText::new(h)
+                            .size(10.5)
+                            .strong()
+                            .color(egui_colors::TEXT_MUTED),
+                    );
+                });
             }
+            fixed_cell(ui, TOTAL_W, 14.0, |ui| {
+                ui.label(
+                    egui::RichText::new("TOTAL")
+                        .size(10.5)
+                        .strong()
+                        .color(egui_colors::TEXT_MUTED),
+                );
+            });
             ui.end_row();
             for team in order {
                 let (name, color) = team_label(team);
                 let is_winner = winner == Some(team);
-                let size = if is_winner { 12.0 } else { 11.0 };
-                ui.horizontal(|ui| {
+                let size = if is_winner { 11.5 } else { 11.0 };
+                fixed_cell(ui, TEAM_W, 16.0, |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     if let Some(flag) = icons.flag(team) {
-                        let _ = draw_icon(ui, flag, egui::vec2(22.0, 12.0));
+                        let _ = draw_icon(ui, flag, egui::vec2(20.0, 11.0));
                     }
                     ui.label(
                         egui::RichText::new(name.to_ascii_uppercase())
@@ -1161,13 +1219,20 @@ fn team_xp_panel(ui: &mut egui::Ui, state: &CGameState, icons: &DebriefIcons) {
                     );
                 });
                 for (col_idx, xp) in team_skill_xp(state, team, gametype).into_iter().enumerate() {
-                    let rt = egui::RichText::new(xp.to_string()).monospace().size(size);
-                    ui.label(if col_idx == SK_NUM_SKILLS && is_winner {
-                        rt.strong().color(egui_colors::ACCENT_GOLD)
-                    } else if col_idx == SK_NUM_SKILLS {
-                        rt.strong().color(egui_colors::TEXT_PARCHMENT)
+                    let col_w = if col_idx == SK_NUM_SKILLS {
+                        TOTAL_W
                     } else {
-                        rt
+                        skill_w
+                    };
+                    fixed_cell(ui, col_w, 16.0, |ui| {
+                        let rt = egui::RichText::new(xp.to_string()).monospace().size(size);
+                        ui.label(if col_idx == SK_NUM_SKILLS && is_winner {
+                            rt.strong().color(egui_colors::ACCENT_GOLD)
+                        } else if col_idx == SK_NUM_SKILLS {
+                            rt.strong().color(egui_colors::TEXT_PARCHMENT)
+                        } else {
+                            rt
+                        });
                     });
                 }
                 ui.end_row();
@@ -1182,6 +1247,8 @@ fn campaign_panel(
     db: &DebriefingState,
     icons: &DebriefIcons,
 ) {
+    let avail_w = ui.available_width().max(240.0);
+    ui.set_width(avail_w);
     let Some(campaign) = &db.campaign else {
         return;
     };
@@ -1193,10 +1260,15 @@ fn campaign_panel(
             .color(egui_colors::ACCENT_GOLD),
     );
     ui.add_space(2.0);
+    const COL_SPACING_X: f32 = 6.0;
+    const IDX_W: f32 = 28.0;
+    const RES_W: f32 = 104.0;
+    let map_w = (avail_w - IDX_W - RES_W - COL_SPACING_X * 2.0 - 4.0).max(80.0);
     egui::Grid::new("db_campaign_grid")
         .num_columns(3)
         .striped(true)
-        .spacing([8.0, 2.0])
+        .min_col_width(24.0)
+        .spacing([COL_SPACING_X, 2.0])
         .show(ui, |ui| {
             for (i, (name, result)) in campaign_map_rows(campaign, current, state)
                 .into_iter()
@@ -1205,18 +1277,22 @@ fn campaign_panel(
                 let is_current = i32::try_from(i).is_ok_and(|i| i == current);
                 let map_winner = state.objective_cs.campaign_map_winner(i);
                 let marker = if is_current { "▶" } else { " " };
-                ui.label(
-                    egui::RichText::new(format!("{marker} {}", i + 1))
-                        .size(11.0)
-                        .monospace()
-                        .color(if is_current {
-                            egui_colors::ACCENT_GOLD
-                        } else {
-                            egui_colors::TEXT_MUTED
-                        }),
-                );
-                label_quake_colored(ui, &name);
-                ui.horizontal(|ui| {
+                fixed_cell(ui, IDX_W, 16.0, |ui| {
+                    ui.label(
+                        egui::RichText::new(format!("{marker} {}", i + 1))
+                            .size(11.0)
+                            .monospace()
+                            .color(if is_current {
+                                egui_colors::ACCENT_GOLD
+                            } else {
+                                egui_colors::TEXT_MUTED
+                            }),
+                    );
+                });
+                fixed_cell(ui, map_w, 16.0, |ui| {
+                    label_quake_colored(ui, &name);
+                });
+                fixed_cell(ui, RES_W, 16.0, |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     if let Some(winner_team) = map_winner
                         && let Some(flag) = icons.flag(winner_team)
@@ -1261,9 +1337,10 @@ fn team_label(team: CgTeam) -> (&'static str, egui::Color32) {
     )
 }
 
-fn fmt_time(secs: i32) -> String {
-    let s = secs.max(0);
-    format!("{}:{:02}", s / 60, s % 60)
+/// Formats an `impt` play duration in milliseconds (`client->sess.time_played`) as `MM:SS`.
+fn fmt_time(ms: i32) -> String {
+    let secs = ms.max(0) / 1000;
+    format!("{}:{:02}", secs / 60, secs % 60)
 }
 
 /// Human-readable W:ET gametype label for the debriefing banner (`cg_debriefing.c`).
@@ -1422,8 +1499,8 @@ pub fn render_debriefing_system(
     let mut chat_out: Vec<ChatSubmitEvent> = Vec::new();
     let state = &session.cgame.state;
     let viewport = ctx.content_rect().size();
-    let win_w = (viewport.x - 24.0).clamp(620.0, 980.0);
-    let win_h = (viewport.y - 40.0).clamp(440.0, 680.0);
+    let win_w = (viewport.x - 32.0).clamp(720.0, 1180.0);
+    let win_h = (viewport.y - 40.0).clamp(480.0, 760.0);
     let mut sends: Vec<String> = Vec::new();
     let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
     let db = &mut *db;
@@ -1444,6 +1521,7 @@ pub fn render_debriefing_system(
         .collapsible(false)
         .resizable(false)
         .default_size([win_w, win_h])
+        .min_width(win_w)
         .max_size([win_w, win_h])
         .show(ctx, |ui| {
             et_titlebar(ui, &title, |ui| {
@@ -1456,45 +1534,74 @@ pub fn render_debriefing_system(
             render_victory_banner(ui, state, db, &icons, &mut sends);
             ui.add_space(6.0);
 
-            ui.columns(2, |cols| {
-                et_subwindow(&mut cols[0], "PLAYERS", |ui| {
-                    player_list(ui, state, db, &icons, &mut sends);
-                });
-                cols[0].add_space(6.0);
-                et_subwindow(&mut cols[0], "SKILLS & MEDALS", |ui| {
-                    skills_panel(ui, state, db, &icons);
-                });
-                if db.campaign.is_some() {
-                    et_subwindow(&mut cols[1], "CAMPAIGN PROGRESS", |ui| {
-                        campaign_panel(ui, state, db, &icons);
-                    });
-                    cols[1].add_space(6.0);
-                }
-                if state.match_info.gametype != GT_WOLF_LMS {
-                    et_subwindow(&mut cols[1], "TEAM SKILL XP", |ui| {
-                        team_xp_panel(ui, state, &icons);
-                    });
-                    cols[1].add_space(6.0);
-                }
-                et_subwindow(&mut cols[1], "MATCH AWARDS", |ui| {
-                    awards_panel(ui, state, db, &icons);
-                });
-                if !db.map_vote.maps.is_empty() {
-                    cols[1].add_space(6.0);
-                    let mv_title = format!(
-                        "MAP VOTE ({}/{} VOTED){}",
-                        db.map_vote.voters.0,
-                        db.map_vote.voters.1,
-                        if db.map_vote.multi {
-                            " - PICK UP TO 3"
-                        } else {
-                            ""
+            let body_w = ui.available_width().max(640.0);
+            const COL_GAP: f32 = 8.0;
+            let left_w = ((body_w - COL_GAP) * 0.54).floor();
+            let right_w = (body_w - COL_GAP - left_w).max(260.0);
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = COL_GAP;
+                ui.allocate_ui_with_layout(
+                    egui::vec2(left_w, 0.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        let rect = ui.max_rect();
+                        ui.set_width(left_w);
+                        ui.set_max_width(left_w);
+                        let mut clip = ui.clip_rect();
+                        clip.max.x = clip.max.x.min(rect.left() + left_w + 1.0);
+                        ui.set_clip_rect(clip);
+                        et_subwindow(ui, "PLAYERS", |ui| {
+                            player_list(ui, state, db, &icons, &mut sends);
+                        });
+                        ui.add_space(6.0);
+                        et_subwindow(ui, "SKILLS & MEDALS", |ui| {
+                            skills_panel(ui, state, db, &icons);
+                        });
+                    },
+                );
+                ui.allocate_ui_with_layout(
+                    egui::vec2(right_w, 0.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        let rect = ui.max_rect();
+                        ui.set_width(right_w);
+                        ui.set_max_width(right_w);
+                        let mut clip = ui.clip_rect();
+                        clip.max.x = clip.max.x.min(rect.left() + right_w + 1.0);
+                        ui.set_clip_rect(clip);
+                        if db.campaign.is_some() {
+                            et_subwindow(ui, "CAMPAIGN PROGRESS", |ui| {
+                                campaign_panel(ui, state, db, &icons);
+                            });
+                            ui.add_space(6.0);
                         }
-                    );
-                    et_subwindow(&mut cols[1], &mv_title, |ui| {
-                        map_vote_panel(ui, db, &mut sends);
-                    });
-                }
+                        if state.match_info.gametype != GT_WOLF_LMS {
+                            et_subwindow(ui, "TEAM SKILL XP", |ui| {
+                                team_xp_panel(ui, state, &icons);
+                            });
+                            ui.add_space(6.0);
+                        }
+                        et_subwindow(ui, "MATCH AWARDS", |ui| {
+                            awards_panel(ui, state, db, &icons);
+                        });
+                        if !db.map_vote.maps.is_empty() {
+                            ui.add_space(6.0);
+                            let mv_title = format!(
+                                "MAP VOTE ({}/{} VOTED){}",
+                                db.map_vote.voters.0,
+                                db.map_vote.voters.1,
+                                if db.map_vote.multi {
+                                    " - PICK UP TO 3"
+                                } else {
+                                    ""
+                                }
+                            );
+                            et_subwindow(ui, &mv_title, |ui| {
+                                map_vote_panel(ui, db, &mut sends);
+                            });
+                        }
+                    },
+                );
             });
             ui.add_space(6.0);
             et_subwindow(ui, "INTERMISSION CHAT", |ui| {
@@ -1653,95 +1760,147 @@ fn player_list(
     icons: &DebriefIcons,
     sends: &mut Vec<String>,
 ) {
+    let avail_w = ui.available_width().max(260.0);
+    ui.set_width(avail_w);
     let mut players: Vec<_> = state
         .players
         .values()
         .filter(|p| matches!(p.team, CgTeam::Axis | CgTeam::Allies))
         .collect();
     players.sort_by(|a, b| b.score.cmp(&a.score).then(a.client_num.cmp(&b.client_num)));
+
+    // Distribute full container width across all 9 columns so striped rows span the subwindow
+    // and the flexible PLAYER column absorbs remaining space without overflowing.
+    const COL_SPACING_X: f32 = 5.0;
+    const TEAM_W: f32 = 24.0;
+    const CLS_W: f32 = 20.0;
+    const RNK_W: f32 = 20.0;
+    const XP_W: f32 = 38.0;
+    const K_W: f32 = 26.0;
+    const D_W: f32 = 26.0;
+    const ACC_W: f32 = 44.0;
+    const TIME_W: f32 = 42.0;
+    const FIXED_SUM: f32 = TEAM_W + CLS_W + RNK_W + XP_W + K_W + D_W + ACC_W + TIME_W;
+    let inner_w = (avail_w - 10.0).max(260.0);
+    let player_w = (inner_w - FIXED_SUM - COL_SPACING_X * 8.0).max(80.0);
+
+    let hdr = |ui: &mut egui::Ui, width: f32, label: &str| {
+        fixed_cell(ui, width, 14.0, |ui| {
+            ui.label(
+                egui::RichText::new(label)
+                    .size(10.5)
+                    .strong()
+                    .color(egui_colors::TEXT_MUTED),
+            );
+        });
+    };
+
     egui::ScrollArea::vertical()
         .id_salt("db_players")
         .max_height(260.0)
+        .auto_shrink([false, true])
         .show(ui, |ui| {
+            ui.set_width(inner_w);
             egui::Grid::new("db_players_grid")
+                .num_columns(9)
                 .striped(true)
-                .spacing([6.0, 3.0])
+                .min_col_width(18.0)
+                .spacing([COL_SPACING_X, 3.0])
                 .show(ui, |ui| {
-                    for h in ["TEAM", "PLAYER", "CLS", "RNK", "XP", "K", "D", "ACC", "TIME"] {
-                        ui.label(
-                            egui::RichText::new(h)
-                                .size(10.5)
-                                .strong()
-                                .color(egui_colors::TEXT_MUTED),
-                        );
-                    }
+                    hdr(ui, TEAM_W, "TEAM");
+                    hdr(ui, player_w, "PLAYER");
+                    hdr(ui, CLS_W, "CLS");
+                    hdr(ui, RNK_W, "RNK");
+                    hdr(ui, XP_W, "XP");
+                    hdr(ui, K_W, "K");
+                    hdr(ui, D_W, "D");
+                    hdr(ui, ACC_W, "ACC");
+                    hdr(ui, TIME_W, "TIME");
                     ui.end_row();
                     for p in players {
                         let selected = db.selected_client == p.client_num;
-                        if let Some(flag) = icons.flag(p.team) {
-                            let _ = draw_icon(ui, flag, egui::vec2(20.0, 11.0));
-                        } else {
-                            let (tname, tcolor) = team_label(p.team);
-                            ui.label(
-                                egui::RichText::new(&tname[..2.min(tname.len())])
-                                    .size(10.5)
-                                    .strong()
-                                    .color(tcolor),
-                            );
-                        }
+                        fixed_cell(ui, TEAM_W, 16.0, |ui| {
+                            if let Some(flag) = icons.flag(p.team) {
+                                let _ = draw_icon(ui, flag, egui::vec2(20.0, 11.0));
+                            } else {
+                                let (tname, tcolor) = team_label(p.team);
+                                ui.label(
+                                    egui::RichText::new(&tname[..2.min(tname.len())])
+                                        .size(10.5)
+                                        .strong()
+                                        .color(tcolor),
+                                );
+                            }
+                        });
                         let name = if selected {
                             format!("^3> ^7{}", p.name)
                         } else {
                             p.name.clone()
                         };
-                        if label_quake_colored(ui, &name)
-                            .interact(egui::Sense::click())
-                            .clicked()
-                            && !selected
-                        {
-                            sends.extend(db.select_client(p.client_num));
-                        }
+                        fixed_cell(ui, player_w, 16.0, |ui| {
+                            if label_quake_colored(ui, &name)
+                                .interact(egui::Sense::click())
+                                .clicked()
+                                && !selected
+                            {
+                                sends.extend(db.select_client(p.client_num));
+                            }
+                        });
                         let cls = ui_class(p.class);
-                        if let Some(cls_tex) = icons.class(cls) {
-                            let _ = draw_icon(ui, cls_tex, egui::vec2(15.0, 15.0));
-                        } else {
-                            ui.label(
-                                egui::RichText::new(cls.short_code())
-                                    .size(10.5)
-                                    .monospace()
-                                    .color(egui_colors::ACCENT_GOLD),
-                            );
-                        }
-                        if let Some(rank_tex) = icons.rank(p.rank) {
-                            draw_icon(ui, rank_tex, egui::vec2(15.0, 15.0))
-                                .on_hover_text(rank_title(p.team, p.rank));
-                        } else {
-                            ui.label(
-                                egui::RichText::new(rank_title(p.team, p.rank))
-                                    .size(10.5)
-                                    .color(team_label(p.team).1),
-                            );
-                        }
-                        ui.label(egui::RichText::new(p.score.to_string()).monospace());
+                        fixed_cell(ui, CLS_W, 16.0, |ui| {
+                            if let Some(cls_tex) = icons.class(cls) {
+                                let _ = draw_icon(ui, cls_tex, egui::vec2(15.0, 15.0));
+                            } else {
+                                ui.label(
+                                    egui::RichText::new(cls.short_code())
+                                        .size(10.5)
+                                        .monospace()
+                                        .color(egui_colors::ACCENT_GOLD),
+                                );
+                            }
+                        });
+                        fixed_cell(ui, RNK_W, 16.0, |ui| {
+                            if let Some(rank_tex) = icons.rank(p.rank) {
+                                draw_icon(ui, rank_tex, egui::vec2(15.0, 15.0))
+                                    .on_hover_text(rank_title(p.team, p.rank));
+                            } else {
+                                ui.label(
+                                    egui::RichText::new(rank_title(p.team, p.rank))
+                                        .size(10.5)
+                                        .color(team_label(p.team).1),
+                                );
+                            }
+                        });
+                        fixed_cell(ui, XP_W, 16.0, |ui| {
+                            ui.label(egui::RichText::new(p.score.to_string()).monospace());
+                        });
                         let kd = db.kills.get(&p.client_num).copied().unwrap_or_default();
-                        ui.label(egui::RichText::new(kd.kills.to_string()).monospace());
-                        ui.label(egui::RichText::new(kd.deaths.to_string()).monospace());
-                        ui.label(
-                            egui::RichText::new(
-                                db.accuracies
-                                    .get(&p.client_num)
-                                    .map_or_else(|| "-".to_owned(), |(a, _)| format!("{a:.1}%")),
-                            )
-                            .monospace(),
-                        );
-                        ui.label(
-                            egui::RichText::new(
-                                db.times
-                                    .get(&p.client_num)
-                                    .map_or_else(|| "-".to_owned(), |t| fmt_time(t.2)),
-                            )
-                            .monospace(),
-                        );
+                        fixed_cell(ui, K_W, 16.0, |ui| {
+                            ui.label(egui::RichText::new(kd.kills.to_string()).monospace());
+                        });
+                        fixed_cell(ui, D_W, 16.0, |ui| {
+                            ui.label(egui::RichText::new(kd.deaths.to_string()).monospace());
+                        });
+                        fixed_cell(ui, ACC_W, 16.0, |ui| {
+                            ui.label(
+                                egui::RichText::new(
+                                    db.accuracies
+                                        .get(&p.client_num)
+                                        .map_or_else(|| "-".to_owned(), |(a, _)| format!("{a:.1}%")),
+                                )
+                                .monospace(),
+                            );
+                        });
+                        fixed_cell(ui, TIME_W, 16.0, |ui| {
+                            ui.label(
+                                egui::RichText::new(
+                                    db.times
+                                        .get(&p.client_num)
+                                        .map_or_else(|| "-".to_owned(), |t| fmt_time(t.2)),
+                                )
+                                .monospace(),
+                            );
+                        });
                         ui.end_row();
                     }
                 });
@@ -1756,36 +1915,57 @@ fn player_list(
             .size(11.0)
             .color(egui_colors::TEXT_PARCHMENT),
         );
+        const W_SPACING_X: f32 = 6.0;
+        const SHOTS_W: f32 = 48.0;
+        const HITS_W: f32 = 44.0;
+        const W_ACC_W: f32 = 48.0;
+        const KILLS_W: f32 = 44.0;
+        let weap_w = (inner_w - (SHOTS_W + HITS_W + W_ACC_W + KILLS_W) - W_SPACING_X * 4.0)
+            .max(80.0);
         egui::ScrollArea::vertical()
             .id_salt("db_weapons_scroll")
             .max_height(130.0)
+            .auto_shrink([false, true])
             .show(ui, |ui| {
-                egui::Grid::new("db_weapons").striped(true).show(ui, |ui| {
-                    for h in ["WEAPON", "SHOTS", "HITS", "ACC", "KILLS"] {
-                        ui.label(
-                            egui::RichText::new(h)
-                                .size(10.5)
-                                .strong()
-                                .color(egui_colors::TEXT_MUTED),
-                        );
-                    }
-                    ui.end_row();
-                    for &(w, shots, hits, kills) in &ws.weapons {
-                        ui.label(WEAPON_STATS_INFO[w].1);
-                        ui.label(egui::RichText::new(shots.to_string()).monospace());
-                        ui.label(egui::RichText::new(hits.to_string()).monospace());
-                        ui.label(
-                            egui::RichText::new(if shots > 0 {
-                                format!("{:.1}%", hits as f32 * 100.0 / shots as f32)
-                            } else {
-                                "-".to_owned()
-                            })
-                            .monospace(),
-                        );
-                        ui.label(egui::RichText::new(kills.to_string()).monospace());
+                ui.set_width(inner_w);
+                egui::Grid::new("db_weapons")
+                    .num_columns(5)
+                    .striped(true)
+                    .min_col_width(24.0)
+                    .spacing([W_SPACING_X, 3.0])
+                    .show(ui, |ui| {
+                        hdr(ui, weap_w, "WEAPON");
+                        hdr(ui, SHOTS_W, "SHOTS");
+                        hdr(ui, HITS_W, "HITS");
+                        hdr(ui, W_ACC_W, "ACC");
+                        hdr(ui, KILLS_W, "KILLS");
                         ui.end_row();
-                    }
-                });
+                        for &(w, shots, hits, kills) in &ws.weapons {
+                            fixed_cell(ui, weap_w, 16.0, |ui| {
+                                ui.label(WEAPON_STATS_INFO[w].1);
+                            });
+                            fixed_cell(ui, SHOTS_W, 16.0, |ui| {
+                                ui.label(egui::RichText::new(shots.to_string()).monospace());
+                            });
+                            fixed_cell(ui, HITS_W, 16.0, |ui| {
+                                ui.label(egui::RichText::new(hits.to_string()).monospace());
+                            });
+                            fixed_cell(ui, W_ACC_W, 16.0, |ui| {
+                                ui.label(
+                                    egui::RichText::new(if shots > 0 {
+                                        format!("{:.1}%", hits as f32 * 100.0 / shots as f32)
+                                    } else {
+                                        "-".to_owned()
+                                    })
+                                    .monospace(),
+                                );
+                            });
+                            fixed_cell(ui, KILLS_W, 16.0, |ui| {
+                                ui.label(egui::RichText::new(kills.to_string()).monospace());
+                            });
+                            ui.end_row();
+                        }
+                    });
             });
     }
 }
@@ -1796,37 +1976,52 @@ fn awards_panel(
     db: &DebriefingState,
     icons: &DebriefIcons,
 ) {
+    let avail_w = ui.available_width().max(240.0);
+    ui.set_width(avail_w);
     let rows = select_awards(&parse_endgame_awards(&db.endgame), state);
     if rows.is_empty() {
         ui.label(egui::RichText::new("Awards pending...").color(egui_colors::TEXT_MUTED));
         return;
     }
+    const COL_SPACING_X: f32 = 6.0;
+    const FLAG_W: f32 = 22.0;
+    let inner_w = (avail_w - 10.0).max(220.0);
+    let rest = (inner_w - FLAG_W - COL_SPACING_X * 2.0).max(160.0);
+    let title_w = (rest * 0.54).floor();
+    let winner_w = (rest - title_w).max(70.0);
     egui::ScrollArea::vertical()
         .id_salt("db_awards")
         .max_height(210.0)
+        .auto_shrink([false, true])
         .show(ui, |ui| {
+            ui.set_width(inner_w);
             egui::Grid::new("db_awards_grid")
                 .num_columns(3)
                 .striped(true)
-                .spacing([8.0, 3.0])
+                .min_col_width(20.0)
+                .spacing([COL_SPACING_X, 3.0])
                 .show(ui, |ui| {
                     for row in rows {
-                        if let Some(flag) = icons.flag(row.team) {
-                            let _ = draw_icon(ui, flag, egui::vec2(20.0, 11.0));
-                        } else {
+                        fixed_cell(ui, FLAG_W, 16.0, |ui| {
+                            if let Some(flag) = icons.flag(row.team) {
+                                let _ = draw_icon(ui, flag, egui::vec2(20.0, 11.0));
+                            } else {
+                                ui.label(
+                                    egui::RichText::new("★")
+                                        .size(11.0)
+                                        .color(team_label(row.team).1),
+                                );
+                            }
+                        });
+                        fixed_cell(ui, title_w, 16.0, |ui| {
                             ui.label(
-                                egui::RichText::new("★")
+                                egui::RichText::new(row.title)
                                     .size(11.0)
+                                    .strong()
                                     .color(team_label(row.team).1),
                             );
-                        }
-                        ui.label(
-                            egui::RichText::new(row.title)
-                                .size(11.0)
-                                .strong()
-                                .color(team_label(row.team).1),
-                        );
-                        ui.horizontal(|ui| {
+                        });
+                        fixed_cell(ui, winner_w, 16.0, |ui| {
                             label_quake_colored(ui, &row.winner);
                             if !row.detail.is_empty() {
                                 ui.label(
@@ -1844,12 +2039,16 @@ fn awards_panel(
 }
 
 fn map_vote_panel(ui: &mut egui::Ui, db: &mut DebriefingState, sends: &mut Vec<String>) {
+    let avail_w = ui.available_width().max(220.0);
+    ui.set_width(avail_w);
     let mv = &mut db.map_vote;
     let mut clicked = None;
     egui::ScrollArea::vertical()
         .id_salt("db_map_vote_scroll")
         .max_height(180.0)
+        .auto_shrink([false, true])
         .show(ui, |ui| {
+            ui.set_width((avail_w - 10.0).max(200.0));
             for (i, m) in mv.maps.iter().enumerate() {
                 let votes = mv.votes.get(i).copied().unwrap_or(0);
                 let rank = mv.picks.iter().position(|&p| p == m.id);
@@ -2263,5 +2462,13 @@ mod tests {
             None
         );
         assert_eq!(local_round_outcome(None, Some(CgTeam::Axis)), None);
+    }
+
+    #[test]
+    fn impt_play_time_formats_milliseconds_as_mm_ss() {
+        assert_eq!(fmt_time(-500), "0:00");
+        assert_eq!(fmt_time(0), "0:00");
+        assert_eq!(fmt_time(494_200), "8:14");
+        assert_eq!(fmt_time(2_915_550), "48:35");
     }
 }

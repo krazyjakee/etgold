@@ -570,10 +570,11 @@ fn q3_ext_gen(
         return c;
     }
     let eye = q3_bevy_to_et(view.world_position);
+    let n_unit = normalize(n_et);
     if (f & Q3_EXT_ALPHA_SPECULAR) != 0u {
         // `RB_CalcSpecularAlpha` with its fixed light origin.
         let light_dir = normalize(vec3<f32>(-960.0, 1980.0, 96.0) - pos_et);
-        let reflected = n_et * (2.0 * dot(n_et, light_dir)) - light_dir;
+        let reflected = n_unit * (2.0 * dot(n_unit, light_dir)) - light_dir;
         let viewer = eye - pos_et;
         let l = dot(reflected, viewer) / max(length(viewer), 1e-4);
         c.a *= select(min(l * l * l * l, 1.0), 0.0, l < 0.0);
@@ -582,7 +583,7 @@ fn q3_ext_gen(
         c.a *= clamp(length(pos_et - eye) / ext.gen_params.x, 0.0, 1.0);
     }
     if (f & Q3_EXT_ALPHA_NORMALZFADE) != 0u {
-        let d = n_et.z;
+        let d = n_unit.z;
         let lowest = ext.gen_params.z;
         let highest = ext.gen_params.w;
         let half_range = (highest - lowest) * 0.5;
@@ -988,7 +989,10 @@ fn fragment(
     var in = vertex_output;
     let time_sec = q3_stage_time();
     let exp_flags = q3.exp_info.x;
-    let cam_dist = length(view.world_position - in.world_position.xyz);
+    var cam_dist = 1e9;
+    if (exp_flags & (Q3_EXP_POM | Q3_EXP_MICRO_DETAIL | Q3_EXP_WEATHER_SNOW | Q3_EXP_UNDERWATER_CAUSTICS)) != 0u {
+        cam_dist = length(view.world_position - in.world_position.xyz);
+    }
 
     // BSP vertex colours are consumed here according to the Q3 stage semantics instead of
     // StandardMaterial's unconditional albedo multiply.
@@ -1026,9 +1030,10 @@ fn fragment(
     if (q3.flags & Q3_FLAG_NEEDS_ENV_UV) != 0u {
         env_uv = q3_environment_uv(in.world_position.xyz, in.world_normal);
     }
-    // id Tech 3 Z-up position / normal for `tcGen vector` and per-fragment alphaGen modes.
+    // id Tech 3 Z-up position / normal for `tcGen vector` and per-fragment alphaGen modes
+    // (normalized inside `q3_ext_gen` only when specular/normalzfade actually needs it).
     let pos_et = q3_bevy_to_et(in.world_position.xyz);
-    let n_et = normalize(q3_bevy_to_et(in.world_normal));
+    let n_et = q3_bevy_to_et(in.world_normal);
 @if(VERTEX_UVS_A) {
     uv0 = in.uv;
     if (q3.flags & Q3_FLAG_BASE_TCGEN_ENV) != 0u {
@@ -1466,8 +1471,12 @@ fn fragment(
     // `r_overBrightBits` (#285): ET shifts baked light down by `tr.overbrightBits` and scales the
     // display back up by `2^bits` (`R_SetColorMappings`), so lit surfaces saturate at `2^bits`
     // instead of 1. Non-baked surfaces (`identityLighting` = `1 / 2^bits`) are unchanged.
-    let overbright_gain = exp2(q3.light_params.z);
-    let overbright_lin = pow(overbright_gain, 2.2);
+    var overbright_gain = 1.0;
+    var overbright_lin = 1.0;
+    if q3.light_params.z != 0.0 {
+        overbright_gain = exp2(q3.light_params.z);
+        overbright_lin = pow(overbright_gain, 2.2);
+    }
     if et_gamma_light {
         var light_lin = vec3<f32>(1.0);
         if (q3.flags & Q3_FLAG_VERTEX_LIGHT) != 0u {

@@ -19,7 +19,8 @@ use crate::vfx::particle_lighting::{
     build_particle_light_color_expr,
 };
 use crate::vfx::particles::{SmokeKind, VfxEffectPresets, VfxQuality};
-use crate::vfx::soft_particles::{SoftDepthParams, SoftDepthParticle, SoftPuffModifier};
+use crate::vfx::soft_particles::{SoftDepthParams, SoftDepthParticle};
+use crate::vfx::sprites::{VfxSpriteTextures, attach_sprite_slot};
 
 /// Concurrent smoke plume cap; spawning past it evicts the oldest plume (ET:Legacy bounds smoke
 /// with a fixed `MAX_SMOKESPRITES = 512` sprite pool) (#215).
@@ -283,14 +284,9 @@ pub fn build_covert_smoke_effect_with_depth(
     let update_light = SetAttributeModifier::new(Attribute::HDR_COLOR, light_expr);
     let update_drag = LinearDragModifier::new(writer.lit(1.8).expr());
     let update_buoyancy = AccelModifier::new(writer.lit(Vec3::new(0.0, 12.0, 0.0)).expr());
-    // Soft `smokePuff`-like sprites; Classic keeps a firmer core (fewer, larger puffs).
-    let puff = if spec.soft_edge_fade {
-        SoftPuffModifier::SOFT
-    } else {
-        SoftPuffModifier::FIRM
-    };
     let mut module = writer.finish();
     let depth_fade = depth.map(|d| d.attach(&mut module, false));
+    let sprite_tex = attach_sprite_slot(&mut module);
 
     let name = match (spec.soft_edge_fade, depth.is_some()) {
         (true, false) => "et_covert_smoke_enhanced",
@@ -324,7 +320,7 @@ pub fn build_covert_smoke_effect_with_depth(
             screen_space_size: false,
         })
         .render(OrientModifier::new(OrientMode::FaceCameraPosition))
-        .render(puff);
+        .render(sprite_tex);
     if let Some(fade) = depth_fade {
         asset.render(fade)
     } else {
@@ -381,6 +377,7 @@ pub fn build_burning_tank_smoke_effect_with_depth(depth: Option<SoftDepthParams>
     let update_wind = AccelModifier::new(writer.lit(Vec3::new(14.0, 18.0, 6.0)).expr());
     let mut module = writer.finish();
     let depth_fade = depth.map(|d| d.attach(&mut module, false));
+    let sprite_tex = attach_sprite_slot(&mut module);
 
     let asset = EffectAsset::new(192, SpawnerSettings::rate(16.0.into()), module)
         .with_name(if depth_fade.is_some() {
@@ -389,7 +386,7 @@ pub fn build_burning_tank_smoke_effect_with_depth(depth: Option<SoftDepthParams>
             "et_burning_tank_smoke"
         })
         .with_simulation_space(SimulationSpace::Global)
-        .with_simulation_condition(SimulationCondition::Always)
+        .with_simulation_condition(SimulationCondition::WhenVisible)
         .with_alpha_mode(HanabiAlphaMode::Blend)
         .init(init_pos)
         .init(init_vel)
@@ -409,7 +406,7 @@ pub fn build_burning_tank_smoke_effect_with_depth(depth: Option<SoftDepthParams>
             screen_space_size: false,
         })
         .render(OrientModifier::new(OrientMode::FaceCameraPosition))
-        .render(SoftPuffModifier::SOFT);
+        .render(sprite_tex);
     if let Some(fade) = depth_fade {
         asset.render(fade)
     } else {
@@ -525,6 +522,7 @@ pub fn spawn_smoke_plume_with(
 
     let mut ec = commands.spawn((
         ParticleEffect::new(handle),
+        VfxSpriteTextures::material(&presets.sprites.smoke_puff, depth_material),
         EffectProperties::default()
             .with_properties([(PARTICLE_LIGHT_PROP.to_owned(), Vec4::ONE.into())]),
         LitParticleEmitter::new(lit_kind),
@@ -539,8 +537,8 @@ pub fn spawn_smoke_plume_with(
         },
         pvs,
     ));
-    if let Some(material) = depth_material {
-        ec.insert((material.clone(), SoftDepthParticle));
+    if depth_material.is_some() {
+        ec.insert(SoftDepthParticle);
     }
     ec.id()
 }

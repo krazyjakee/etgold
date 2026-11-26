@@ -281,13 +281,15 @@ fn render_shoutcaster_overlay_system(
             cvars.0.cheats_enabled(),
             cvars.0.get_i32("cg_shoutcastGrenadeTrail").unwrap_or(0),
         );
-    update_trails(
-        &mut sc,
-        &frame,
-        trails_on,
-        now,
-        cvars.0.get_f32("cg_railTrailTime"),
-    );
+    if trails_on || !sc.trails.is_empty() {
+        update_trails(
+            &mut sc,
+            &frame,
+            trails_on,
+            now,
+            cvars.0.get_f32("cg_railTrailTime"),
+        );
+    }
     if !caster && sc.trails.is_empty() {
         return;
     }

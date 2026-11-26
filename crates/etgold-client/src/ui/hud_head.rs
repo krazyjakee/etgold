@@ -171,6 +171,8 @@ pub struct HudHeadPreview {
     pain_timer: f32,
     anim_elapsed: f32,
     last_frame_key: Option<(usize, usize, u8)>,
+    last_render_step: Option<u32>,
+    rendered_dead: bool,
 }
 
 /// Optional renderer asset stores required to spawn the 3D HUD head (absent in headless apps).
@@ -217,6 +219,8 @@ fn teardown_hud_head(
     preview.mouth_accessories.clear();
     preview.clips.clear();
     preview.last_frame_key = None;
+    preview.last_render_step = None;
+    preview.rendered_dead = false;
 }
 
 fn spawn_model_material_child(
@@ -245,15 +249,28 @@ fn spawn_model_material_child(
     commands.entity(parent).add_child(id);
 }
 
+/// Portrait refresh cadence (~20 Hz, matching stock W:ET portrait animation rate).
+const HUD_HEAD_RENDER_HZ: f32 = 20.0;
+/// MD3 backlerp quantization buckets per keyframe (3 substeps at 8-15 fps = 24-45 Hz max).
+const HUD_HEAD_BACKLERP_STEPS: f32 = 3.0;
+
 /// Keeps the 3D HUD character head in sync with the local player's team, class, rank, and health.
+///
+/// Asset stores are only mutably borrowed when spawning/respawning a rig or when a quantized MD3
+/// animation substep actually advances, preventing per-frame `Assets<*>` change-detection churn.
+/// The offscreen `HudHeadCamera` activates only on frames where the portrait pose updates (~20 Hz)
+/// and idles completely while hidden or once a dead pose has been rendered.
 #[allow(clippy::too_many_arguments)]
 pub fn sync_hud_head_system(
     mut commands: Commands,
     screen: Option<Res<State<UiScreen>>>,
+    overlays: Option<Res<crate::ui::state::UiOverlays>>,
+    cvars: Option<Res<crate::ui::state::CvarStore>>,
     hud: Res<HudViewModel>,
     time: Res<Time<Real>>,
     mut preview: ResMut<HudHeadPreview>,
     mut assets: HudHeadAssets,
+    mut cameras: Query<&mut Camera, With<MultiviewCamera>>,
     mut roots: Query<&mut Transform, With<HudHeadRigRoot>>,
     mut acc_transforms: Query<&mut Transform, Without<HudHeadRigRoot>>,
 ) {
@@ -267,44 +284,55 @@ pub fn sync_hud_head_system(
         return;
     };
 
-    let a = &mut assets;
-    let (
-        Some(meshes),
-        Some(materials),
-        Some(q3_materials),
-        Some(material_animations),
-        Some(images),
-        Some(textures),
-        Some(settings),
-        Some(characters),
-        Some(vfs),
-    ) = (
-        a.meshes.as_deref_mut(),
-        a.materials.as_deref_mut(),
-        a.q3_materials.as_deref_mut(),
-        a.material_animations.as_deref_mut(),
-        a.images.as_deref_mut(),
-        a.textures.as_deref_mut(),
-        a.settings.as_deref(),
-        a.characters.as_deref_mut(),
-        a.vfs.as_deref(),
-    )
-    else {
-        return;
-    };
+    let draw_2d = cvars.as_deref().is_none_or(|c| c.0.get_i32("cg_draw2D").unwrap_or(1) != 0);
+    let obscured = overlays
+        .as_deref()
+        .is_some_and(|o| o.show_limbo || o.show_settings || o.show_console);
+    let portrait_visible = draw_2d && !obscured;
 
     // Detect damage flinch from HP drop.
     let dt = time.delta_secs().clamp(0.0, 0.1);
+    let mut needs_render = false;
     if preview.last_health > 0 && hud.health < preview.last_health {
         preview.pain_timer = PAIN_FLASH_SECS;
+        needs_render = true;
     } else if preview.pain_timer > 0.0 {
         preview.pain_timer = (preview.pain_timer - dt).max(0.0);
+    }
+    if hud.health > 0 {
+        preview.rendered_dead = false;
     }
     preview.last_health = hud.health;
     preview.anim_elapsed += dt;
 
-    // Respawn rig on team/class/rank change.
+    // Respawn rig on team/class/rank change. Only touch asset ResMuts inside this branch!
     if preview.key != Some(wanted) {
+        let a = &mut assets;
+        let (
+            Some(meshes),
+            Some(materials),
+            Some(q3_materials),
+            Some(material_animations),
+            Some(images),
+            Some(textures),
+            Some(settings),
+            Some(characters),
+            Some(vfs),
+        ) = (
+            a.meshes.as_deref_mut(),
+            a.materials.as_deref_mut(),
+            a.q3_materials.as_deref_mut(),
+            a.material_animations.as_deref_mut(),
+            a.images.as_deref_mut(),
+            a.textures.as_deref_mut(),
+            a.settings.as_deref(),
+            a.characters.as_deref_mut(),
+            a.vfs.as_deref(),
+        )
+        else {
+            return;
+        };
+
         if let Some(root) = preview.root.take() {
             commands.entity(root).try_despawn();
         }
@@ -312,6 +340,8 @@ pub fn sync_hud_head_system(
         preview.mouth_accessories.clear();
         preview.clips.clear();
         preview.last_frame_key = None;
+        preview.last_render_step = None;
+        preview.rendered_dead = false;
         preview.rig_ready = false;
         preview.character = None;
 
@@ -364,7 +394,7 @@ pub fn sync_hud_head_system(
                         ..default()
                     },
                     RenderTarget::Image(image.clone().into()),
-                    Msaa::Sample4,
+                    Msaa::Off,
                     Tonemapping::None,
                     DebandDither::Disabled,
                     bevy::render::view::NoIndirectDrawing,
@@ -485,13 +515,53 @@ pub fn sync_hud_head_system(
         preview.root = Some(root);
         preview.character = Some(character);
         preview.key = Some(wanted);
+        needs_render = true;
+    }
+
+    if !portrait_visible || !preview.rig_ready {
+        if let Some(cam_ent) = preview.camera
+            && let Ok(mut cam) = cameras.get_mut(cam_ent)
+            && cam.is_active
+        {
+            cam.is_active = false;
+        }
+        return;
+    }
+
+    let step = (preview.anim_elapsed * HUD_HEAD_RENDER_HZ).floor() as u32;
+    let is_dead = hud.health <= 0;
+    if is_dead {
+        if !preview.rendered_dead {
+            needs_render = true;
+            preview.rendered_dead = true;
+        }
+    } else if preview.last_render_step != Some(step) {
+        preview.last_render_step = Some(step);
+        needs_render = true;
+    }
+
+    if !needs_render {
+        if let Some(cam_ent) = preview.camera
+            && let Ok(mut cam) = cameras.get_mut(cam_ent)
+            && cam.is_active
+        {
+            cam.is_active = false;
+        }
+        return;
+    }
+
+    if let Some(cam_ent) = preview.camera
+        && let Ok(mut cam) = cameras.get_mut(cam_ent)
+        && !cam.is_active
+    {
+        cam.is_active = true;
     }
 
     // Animate subtle `CG_DrawHead` yaw sway, dead tilt, and MD3 facial expression frames.
     if let Some(root) = preview.root
         && let Ok(mut tf) = roots.get_mut(root)
     {
-        let (yaw_deg, pitch_deg) = if hud.health <= 0 {
+        let (yaw_deg, pitch_deg) = if is_dead {
             (0.0, -22.0)
         } else {
             let sway = (preview.anim_elapsed * 0.85).sin() * 14.0;
@@ -510,8 +580,7 @@ pub fn sync_hud_head_system(
         );
     }
 
-    if preview.rig_ready
-        && let Some(character) = &preview.character
+    if let Some(character) = &preview.character
         && let Some((head_model, _)) = &character.head
     {
         let num_frames = head_model.frames.len();
@@ -522,16 +591,20 @@ pub fn sync_hud_head_system(
             preview.pain_timer,
             preview.anim_elapsed,
         );
-        let q = (backlerp * 8.0).round().clamp(0.0, 8.0) as u8;
+        let q = (backlerp * HUD_HEAD_BACKLERP_STEPS)
+            .round()
+            .clamp(0.0, HUD_HEAD_BACKLERP_STEPS) as u8;
         let frame_key = (f0, f1, q);
         if preview.last_frame_key != Some(frame_key) {
             preview.last_frame_key = Some(frame_key);
-            let frac = f32::from(q) / 8.0;
-            for (surf_idx, mesh_handle) in &preview.head_surfaces {
-                if let Ok(eval) = head_model.evaluate_surface(*surf_idx, f0, f1, frac)
-                    && let Some(mut mesh) = meshes.get_mut(mesh_handle)
-                {
-                    update_bevy_mesh_in_place(&mut mesh, &eval);
+            let frac = f32::from(q) / HUD_HEAD_BACKLERP_STEPS;
+            if let Some(meshes) = assets.meshes.as_deref_mut() {
+                for (surf_idx, mesh_handle) in &preview.head_surfaces {
+                    if let Ok(eval) = head_model.evaluate_surface(*surf_idx, f0, f1, frac)
+                        && let Some(mut mesh) = meshes.get_mut(mesh_handle)
+                    {
+                        update_bevy_mesh_in_place(&mut mesh, &eval);
+                    }
                 }
             }
             if let Some(pose) = head_model.interpolate_tag_pose("tag_mouth", f0, f1, frac) {

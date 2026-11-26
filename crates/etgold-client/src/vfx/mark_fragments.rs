@@ -218,13 +218,31 @@ fn chop(poly: &[Vec3], normal: Vec3, dist: f32, out: &mut Vec<Vec3>) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn add_triangle(
     proj: &MarkProjector,
     planes: &[(Vec3, f32); 6],
+    bounds_min: Vec3,
+    bounds_max: Vec3,
     tri: [Vec3; 3],
+    poly: &mut Vec<Vec3>,
+    scratch: &mut Vec<Vec3>,
     out: &mut MarkFragments,
 ) {
     if out.triangle_count() >= MAX_MARK_TRIANGLES {
+        return;
+    }
+    // Cheap per-triangle AABB rejection before normal/plane clipping (avoids clipping thousands
+    // of distant triangles sharing an outdoor BSP leaf).
+    let tri_min = tri[0].min(tri[1]).min(tri[2]);
+    let tri_max = tri[0].max(tri[1]).max(tri[2]);
+    if tri_max.x < bounds_min.x
+        || tri_min.x > bounds_max.x
+        || tri_max.y < bounds_min.y
+        || tri_min.y > bounds_max.y
+        || tri_max.z < bounds_min.z
+        || tri_min.z > bounds_max.z
+    {
         return;
     }
     let face_normal = (tri[1] - tri[0]).cross(tri[2] - tri[0]);
@@ -247,17 +265,17 @@ fn add_triangle(
     if face_normal.dot(proj.origin - tri[0]) < -proj.depth {
         return;
     }
-    let mut poly: Vec<Vec3> = tri.to_vec();
-    let mut scratch = Vec::with_capacity(8);
+    poly.clear();
+    poly.extend_from_slice(&tri);
     for &(n, d) in planes {
-        chop(&poly, n, d, &mut scratch);
-        std::mem::swap(&mut poly, &mut scratch);
+        chop(poly, n, d, scratch);
+        std::mem::swap(poly, scratch);
         if poly.len() < 3 {
             return;
         }
     }
     let base = out.positions.len() as u32;
-    for &p in &poly {
+    for &p in poly.iter() {
         out.positions.push(p);
         out.normals.push(face_normal);
         out.uvs.push(proj.uv(p));
@@ -274,6 +292,8 @@ pub fn project_mark(bsp: &BspMap, patches: &mut PatchCache, proj: &MarkProjector
     let mut out = MarkFragments::default();
     let planes = proj.planes();
     let (mins, maxs) = proj.bounds();
+    let mut poly = Vec::with_capacity(16);
+    let mut scratch = Vec::with_capacity(16);
     for face_index in faces_in_box(bsp, mins, maxs) {
         let Some(face) = bsp.faces.get(face_index) else {
             continue;
@@ -300,7 +320,11 @@ pub fn project_mark(bsp: &BspMap, patches: &mut PatchCache, proj: &MarkProjector
                         add_triangle(
                             proj,
                             &planes,
+                            mins,
+                            maxs,
                             [a.position, b.position, c.position],
+                            &mut poly,
+                            &mut scratch,
                             &mut out,
                         );
                     }
@@ -314,7 +338,16 @@ pub fn project_mark(bsp: &BspMap, patches: &mut PatchCache, proj: &MarkProjector
                     let vert = |i: u32| patch.vertices.get(i as usize).map(|v| v.position);
                     if let (Some(a), Some(b), Some(c)) = (vert(tri[0]), vert(tri[1]), vert(tri[2]))
                     {
-                        add_triangle(proj, &planes, [a, b, c], &mut out);
+                        add_triangle(
+                            proj,
+                            &planes,
+                            mins,
+                            maxs,
+                            [a, b, c],
+                            &mut poly,
+                            &mut scratch,
+                            &mut out,
+                        );
                     }
                 }
             }
@@ -362,14 +395,35 @@ mod tests {
     fn a_mark_on_a_wall_edge_is_clipped_to_the_wall() {
         let proj = MarkProjector::new(Vec3::new(0.0, 0.0, 0.0), Vec3::Z, 16.0, 0.0);
         let planes = proj.planes();
+        let (mins, maxs) = proj.bounds();
+        let mut poly = Vec::new();
+        let mut scratch = Vec::new();
         let mut out = MarkFragments::default();
         // A floor that ends at x = 4: the mark must not overhang past it.
         let a = Vec3::new(-100.0, -100.0, 0.0);
         let b = Vec3::new(4.0, -100.0, 0.0);
         let c = Vec3::new(4.0, 100.0, 0.0);
         let d = Vec3::new(-100.0, 100.0, 0.0);
-        add_triangle(&proj, &planes, [a, b, c], &mut out);
-        add_triangle(&proj, &planes, [a, c, d], &mut out);
+        add_triangle(
+            &proj,
+            &planes,
+            mins,
+            maxs,
+            [a, b, c],
+            &mut poly,
+            &mut scratch,
+            &mut out,
+        );
+        add_triangle(
+            &proj,
+            &planes,
+            mins,
+            maxs,
+            [a, c, d],
+            &mut poly,
+            &mut scratch,
+            &mut out,
+        );
         assert!(!out.is_empty());
         assert!(
             out.positions
@@ -387,11 +441,15 @@ mod tests {
         add_triangle(
             &proj,
             &planes,
+            mins,
+            maxs,
             [
                 Vec3::new(4.0, -10.0, -10.0),
                 Vec3::new(4.0, 10.0, -10.0),
                 Vec3::new(4.0, 10.0, 10.0),
             ],
+            &mut poly,
+            &mut scratch,
             &mut side,
         );
         assert!(side.is_empty());

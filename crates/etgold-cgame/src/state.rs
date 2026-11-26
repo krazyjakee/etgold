@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 use etgold_cvar::CmdArgs;
-use etgold_net::{Gamestate, PlayerState, SNAPFLAG_SERVERCOUNT, Snapshot, UserCmd};
+use etgold_net::{Gamestate, PlayerState, SNAPFLAG_SERVERCOUNT, Snapshot, TrajectoryType, UserCmd};
 use etgold_physics::{
     ChargeTimes, ClipMap, CompositeWorld, DynamicEntityCollider, PERS_TEAM, PmFlags, PmType,
     PmoveConfig, STAT_HEALTH,
@@ -21,8 +21,8 @@ use crate::classes::{
 use crate::engine_api::{
     CGameAudioEvent, CGameChatMessage, CGameError, CGameFrameInput, CGameHudAlert,
     CGameKillFeedEntry, CGameModule, CGameOutput, CGamePrompt, CGameRenderEvent, CGameShaderRemap,
-    CGameVoiceChat, CGameXpGain, CHAN_ITEM, ClientEngineApi, HudAlertChannel, PopupIcon,
-    VoiceChatMode,
+    CGameVoiceChat, CGameXpGain, CHAN_ITEM, CHAN_WEAPON, ClientEngineApi, HudAlertChannel,
+    PopupIcon, VoiceChatMode,
 };
 use crate::events::{EntityEvent, EventContext, EventDispatcher, et_events_base, game_sound};
 use crate::interp::{EF_FAKEBMODEL, InterpolatedEntity, SOLID_BMODEL, SnapshotInterpolator};
@@ -1186,6 +1186,14 @@ pub struct CGameRuntime {
     speaker_rng: u32,
     /// `CG_UnderwaterSounds` loop playing (the view was underwater last frame).
     underwater_loop: bool,
+    /// `cg.grenadeLastTime` (`CG_AddSoundWeapon`): tracks the countdown of `ps.grenadeTimeLeft`
+    /// so `gren_timer4..1.wav` pulse once per second while cooking a hand grenade.
+    grenade_last_time: i32,
+    /// `ET_MISSILE` `WP_LANDMINE` entities already triggered (`effect1Time == 2`), so
+    /// `sound/weapons/landmine/mine_on.wav` plays once per step-on activation.
+    triggered_mines: Vec<i32>,
+    /// Per-frame scratch list swapped with [`Self::triggered_mines`].
+    frame_triggered_mines: Vec<i32>,
 }
 
 /// `CG_PredictPlayerState` per-frame `cg_pmove` inputs for the snapshot's client `ps`: its
@@ -1222,10 +1230,12 @@ fn sync_prediction_inputs(state: &CGameState, prediction: &mut PredictionState, 
 /// Loop slot of the listener's underwater ambience (`ENTITYNUM_NONE`: no real entity).
 const UNDERWATER_LOOP_ENTITY: i32 = 1023;
 
-/// `ET_SPEAKER` (`entityType_t`).
-const ET_SPEAKER: i32 = 7;
+/// `ET_MISSILE` (`entityType_t`).
+const ET_MISSILE: i32 = 3;
 /// `ET_MOVER`.
 const ET_MOVER: i32 = 4;
+/// `ET_SPEAKER` (`entityType_t`).
+const ET_SPEAKER: i32 = 7;
 
 /// `CG_EntityEffects` loop sound volume / range: speakers (`trap_S_AddRealLoopingSound` with
 /// `dmgFlags` range, else `DEFAULT_SPEAKER_RANGE`), movers and brush models use `onFireStart`
@@ -1406,6 +1416,9 @@ impl CGameRuntime {
             speaker_next_ms: BTreeMap::new(),
             speaker_rng: 0x9e37_79b9,
             underwater_loop: false,
+            grenade_last_time: 0,
+            triggered_mines: Vec::new(),
+            frame_triggered_mines: Vec::new(),
         }
     }
 
@@ -1687,6 +1700,9 @@ impl CGameRuntime {
         self.latest_entities.clear();
         self.active_looping_entities.clear();
         self.frame_looping.clear();
+        self.triggered_mines.clear();
+        self.frame_triggered_mines.clear();
+        self.grenade_last_time = 0;
         self.dynamic_colliders_scratch.clear();
         self.prev_weapons = [0; 2];
         self.state.kill_feed.clear();
@@ -1708,6 +1724,7 @@ impl CGameRuntime {
         let time = input.cg_time_ms;
 
         self.interpolator.advance_time(time);
+        let skipped_snaps = self.interpolator.take_skipped_snaps();
         self.state.server_time_ms = time;
         let frametime_ms = self.last_frame_time.map_or(0, |t| (time - t).max(0));
         self.last_frame_time = Some(time);
@@ -1742,23 +1759,36 @@ impl CGameRuntime {
             &mut self.dynamic_colliders_scratch,
         );
 
-        // Predict the local player from the latest snapshot; following, `cg_nopredict` and
-        // intermission interpolate the two snapshot playerstates instead (hard cut on a follow
-        // switch, server restart or teleport).
+        // Predict the local player from `cg.nextSnap` when available and not teleporting
+        // (`CG_PredictPlayerState`), cutting an entire snapshot interval (~50 ms) of stale
+        // prediction replay debt; following, `cg_nopredict` and intermission interpolate between
+        // `cg.snap` and `cg.nextSnap` instead.
         if let Some(snap) = self.interpolator.snap() {
-            let auth_ps = &snap.player_state;
-            let next = if self.interpolator.next_frame_teleport() {
+            let next_snap = self.interpolator.next_snap();
+            let next_teleport = self.interpolator.next_frame_teleport();
+            let this_teleport = self.interpolator.this_frame_teleport();
+            let snap_ps = &snap.player_state;
+            let pm_flags = PmFlags::from_bits_retain(snap_ps.pm_flags as u32);
+            let interpolating = pm_flags.contains(PmFlags::FOLLOW)
+                || self.prediction.config.demo_playback
+                || self.prediction.config.no_predict
+                || net_pm_type_to_physics(snap_ps.pm_type) == PmType::Intermission;
+            let pred_snap = if !interpolating && !next_teleport && !this_teleport {
+                next_snap.unwrap_or(snap)
+            } else {
+                snap
+            };
+            let auth_ps = &pred_snap.player_state;
+            let next = if next_teleport {
                 None
             } else {
-                self.interpolator
-                    .next_snap()
-                    .map(|n| (&n.player_state, n.server_time))
+                next_snap.map(|n| (&n.player_state, n.server_time))
             };
             sync_prediction_inputs(&self.state, &mut self.prediction, auth_ps);
             let frame = PredictionFrame {
-                physics_time: snap.server_time,
+                physics_time: pred_snap.server_time,
                 cg_time: time,
-                entities: &snap.entities,
+                entities: &pred_snap.entities,
             };
             self.prediction.predict_interpolated(
                 auth_ps,
@@ -1816,6 +1846,34 @@ impl CGameRuntime {
         // Refresh class-specific HUD state (Medic/Engineer/FieldOps/CovertOps/Soldier).
         self.state.update_class_state(predicted_ps, &interpolated);
 
+        // `CG_AddSoundWeapon`: hand-grenade cooking timer clicks (`gren_timer4..1.wav`) on each
+        // 1000 ms countdown crossing of `ps.grenadeTimeLeft` (4 s fuse).
+        if !following {
+            let gren_left = predicted_ps.grenade_time_left;
+            if gren_left > 0 {
+                if (self.grenade_last_time % 1000) < (gren_left % 1000) {
+                    let sound = match gren_left / 1000 {
+                        0 => Some("sound/weapons/grenade/gren_timer1.wav"),
+                        1 => Some("sound/weapons/grenade/gren_timer2.wav"),
+                        2 => Some("sound/weapons/grenade/gren_timer3.wav"),
+                        3 if gren_left > 2999 => Some("sound/weapons/grenade/gren_timer4.wav"),
+                        _ => None,
+                    };
+                    if let Some(path) = sound {
+                        out.audio.push(CGameAudioEvent::Global {
+                            sound_path: path.to_owned(),
+                            volume: 1.0,
+                        });
+                    }
+                }
+                self.grenade_last_time = gren_left;
+            } else {
+                self.grenade_last_time = 0;
+            }
+        } else {
+            self.grenade_last_time = 0;
+        }
+
         // Dispatch entity & local player events, and emit entity render sync commands.
         let team_of = |c: i32| {
             self.state
@@ -1843,14 +1901,53 @@ impl CGameRuntime {
         };
         self.events
             .dispatch_player_events(predicted_ps, &ev_ctx, &mut out);
+        // Dispatch events from any intermediate snapshots skipped during a multi-snapshot advance
+        // so single-snapshot `freeAfterEvent` entities (e.g. grenade/mine explosions) are never
+        // missed across frame hitches.
+        for skipped in &skipped_snaps {
+            self.events.begin_entity_frame(skipped.server_time);
+            for ent in &skipped.entities {
+                let origin = if ent.pos.tr_type == TrajectoryType::Stationary
+                    && ent.origin != Vec3::ZERO
+                {
+                    ent.origin
+                } else {
+                    ent.pos.tr_base
+                };
+                self.events
+                    .dispatch_entity_events(ent, origin, &ev_ctx, &mut out);
+            }
+            self.events.end_entity_frame();
+        }
         let et_events = et_events_base(self.events.profile());
         self.frame_looping.clear();
+        self.frame_triggered_mines.clear();
         let mut entity_renders = Vec::with_capacity(interpolated.len());
         self.events
             .begin_entity_frame(self.interpolator.snap().map_or(time, |s| s.server_time));
         for ent in &interpolated {
             self.events
                 .dispatch_entity_events(&ent.state, ent.origin, &ev_ctx, &mut out);
+
+            // `G_LandmineTriggered` / `CG_Missile`: stepping on an armed landmine sets
+            // `es.effect1Time = 2` (no `EV_*` event) and triggers `mine_on.wav` once.
+            if ent.e_type == ET_MISSILE
+                && ent.weapon == WeaponId::Landmine.as_i32()
+                && ent.state.effect1_time == 2
+            {
+                self.frame_triggered_mines.push(ent.number);
+                if !self.triggered_mines.contains(&ent.number) {
+                    out.audio.push(CGameAudioEvent::ChannelSound {
+                        entity_num: ent.number,
+                        channel: CHAN_WEAPON,
+                        flags: 0,
+                        sound_path: "sound/weapons/landmine/mine_on.wav".to_owned(),
+                        origin: Some(ent.origin),
+                        volume: 1.0,
+                        max_distance: crate::engine_api::SOUND_RANGE_DEFAULT,
+                    });
+                }
+            }
 
             // Emit spatial looping audio for non-temp entities with `loopSound > 0`
             // (temp-event entities reuse `loopSound` as event metadata, e.g. headshot).
@@ -1922,6 +2019,7 @@ impl CGameRuntime {
             }
         }
         std::mem::swap(&mut self.active_looping_entities, &mut self.frame_looping);
+        std::mem::swap(&mut self.triggered_mines, &mut self.frame_triggered_mines);
 
         // Weapon selection bookkeeping and event-driven auto-switching.
         let ctx = WeaponSelectContext {
@@ -2246,6 +2344,9 @@ impl CGameModule for CGameRuntime {
         self.latest_entities.clear();
         self.active_looping_entities.clear();
         self.frame_looping.clear();
+        self.triggered_mines.clear();
+        self.frame_triggered_mines.clear();
+        self.grenade_last_time = 0;
         self.dynamic_colliders_scratch.clear();
         self.prev_weapons = [0; 2];
         self.reset_scripted_visuals();
@@ -2267,6 +2368,9 @@ impl CGameModule for CGameRuntime {
         self.view.reset();
         self.active_looping_entities.clear();
         self.frame_looping.clear();
+        self.triggered_mines.clear();
+        self.frame_triggered_mines.clear();
+        self.grenade_last_time = 0;
         self.dynamic_colliders_scratch.clear();
         self.prev_weapons = [0; 2];
         self.reset_scripted_visuals();

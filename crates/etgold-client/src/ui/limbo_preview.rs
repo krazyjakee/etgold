@@ -181,6 +181,8 @@ pub fn sync_limbo_preview_system(
     mut roots: Query<&mut Transform, With<LimboPreviewRoot>>,
     children: Query<&Children>,
     layers: Query<Option<&RenderLayers>>,
+    added_meshes: Query<(), Added<Mesh3d>>,
+    mut layers_dirty: Local<u8>,
 ) {
     let preview = &mut *preview;
     let open = overlays.show_limbo && screen.is_some_and(|s| *s.get() == UiScreen::InGame);
@@ -188,141 +190,148 @@ pub fn sync_limbo_preview_system(
     let Some(wanted) = wanted else {
         if preview.camera.is_some() || preview.image.is_some() {
             teardown(&mut commands, preview, assets.images.as_deref_mut());
+            *layers_dirty = 0;
         }
         return;
     };
-    let a = &mut assets;
-    let (
-        Some(meshes),
-        Some(materials),
-        Some(q3_materials),
-        Some(material_animations),
-        Some(images),
-        Some(textures),
-        Some(settings),
-        Some(characters),
-        Some(vfs),
-    ) = (
-        a.meshes.as_deref_mut(),
-        a.materials.as_deref_mut(),
-        a.q3_materials.as_deref_mut(),
-        a.material_animations.as_deref_mut(),
-        a.images.as_deref_mut(),
-        a.textures.as_deref_mut(),
-        a.settings.as_deref(),
-        a.characters.as_deref_mut(),
-        a.vfs.as_deref(),
-    )
-    else {
-        return;
-    };
 
-    // Camera, light and render target.
-    if preview.camera.is_none() {
-        let image = images.add(Image::new_target_texture(
-            LIMBO_PREVIEW_SIZE.x,
-            LIMBO_PREVIEW_SIZE.y,
-            TextureFormat::Rgba8UnormSrgb,
-            None,
-        ));
-        let look_at = PREVIEW_ORIGIN_ET + glam::Vec3::new(0.0, 0.0, PREVIEW_LOOK_HEIGHT);
-        let eye = look_at + glam::Vec3::new(PREVIEW_DISTANCE, 0.0, 0.0);
-        let camera = commands
-            .spawn((
-                Name::new("LimboPreviewCamera"),
-                MultiviewCamera {
-                    pid: PREVIEW_CLIENT_NUM,
-                },
-                Camera3d::default(),
-                Camera {
-                    order: LIMBO_PREVIEW_CAMERA_ORDER,
-                    clear_color: ClearColorConfig::Custom(Color::srgb(0.05, 0.05, 0.05)),
-                    ..default()
-                },
-                RenderTarget::Image(image.clone().into()),
-                Msaa::Sample4,
-                Tonemapping::None,
-                DebandDither::Disabled,
-                bevy::render::view::NoIndirectDrawing,
-                // Lit only by a single directional key light + ambient fill (no clustered lights).
-                bevy::light::cluster::ClusterConfig::None,
-                Projection::Perspective(PerspectiveProjection {
-                    fov: PREVIEW_FOV_Y_DEG.to_radians(),
-                    aspect_ratio: LIMBO_PREVIEW_SIZE.x as f32 / LIMBO_PREVIEW_SIZE.y as f32,
-                    near: 4.0,
-                    far: 1024.0,
-                    ..default()
-                }),
-                Transform::from_translation(et_to_bevy_pos(eye))
-                    .looking_at(et_to_bevy_pos(look_at), Vec3::Y),
-                // `RF_MINLIGHT`-style fill so unlit sides stay readable.
-                AmbientLight {
-                    color: Color::WHITE,
-                    brightness: 1500.0,
-                    affects_lightmapped_meshes: false,
-                },
-                preview_layers(),
-            ))
-            .id();
-        // Key light from the front-left, above.
-        let key_dir = et_to_bevy_pos(glam::Vec3::new(-1.0, -0.6, -0.8));
-        let light = commands
-            .spawn((
-                Name::new("LimboPreviewLight"),
-                DirectionalLight {
-                    illuminance: 6_000.0,
-                    shadow_maps_enabled: false,
-                    ..default()
-                },
-                Transform::default().looking_to(key_dir, Vec3::Y),
-                preview_layers(),
-            ))
-            .id();
-        preview.camera = Some(camera);
-        preview.light = Some(light);
-        preview.image = Some(image);
-        preview.yaw_deg = PREVIEW_START_YAW_DEG;
-    }
-
-    // Rig: respawned on selection changes.
-    if preview.key != Some(wanted) {
-        if let Some(root) = preview.root.take() {
-            commands.entity(root).try_despawn();
-        }
-        let root = commands
-            .spawn((
-                Name::new("LimboPreviewRig"),
-                LimboPreviewRoot,
-                Transform::from_translation(et_to_bevy_pos(PREVIEW_ORIGIN_ET)),
-                Visibility::Inherited,
-                preview_layers(),
-            ))
-            .id();
-        let mut ctx = Q3ModelAssetCtx {
-            meshes,
-            materials,
-            q3_materials,
-            material_animations,
-            images,
-            textures,
-            vfs: Some(&*vfs.vfs),
-            shaders: Some(&*vfs.shaders),
-            settings,
-            material_cache: a.material_cache.as_deref_mut(),
+    // Only mutably borrow asset stores when spawning the preview camera or respawning the rig.
+    if preview.camera.is_none() || preview.key != Some(wanted) {
+        let a = &mut assets;
+        let (
+            Some(meshes),
+            Some(materials),
+            Some(q3_materials),
+            Some(material_animations),
+            Some(images),
+            Some(textures),
+            Some(settings),
+            Some(characters),
+            Some(vfs),
+        ) = (
+            a.meshes.as_deref_mut(),
+            a.materials.as_deref_mut(),
+            a.q3_materials.as_deref_mut(),
+            a.material_animations.as_deref_mut(),
+            a.images.as_deref_mut(),
+            a.textures.as_deref_mut(),
+            a.settings.as_deref(),
+            a.characters.as_deref_mut(),
+            a.vfs.as_deref(),
+        )
+        else {
+            return;
         };
-        characters.sync_vfs(&vfs.vfs);
-        preview.rig_ready = spawn_character_preview(
-            &mut commands,
-            &mut ctx,
-            characters,
-            root,
-            wanted.char_path,
-            wanted.rank,
-            wanted.team,
-            wanted.weapon,
-        );
-        preview.root = Some(root);
-        preview.key = Some(wanted);
+
+        // Camera, light and render target.
+        if preview.camera.is_none() {
+            let image = images.add(Image::new_target_texture(
+                LIMBO_PREVIEW_SIZE.x,
+                LIMBO_PREVIEW_SIZE.y,
+                TextureFormat::Rgba8UnormSrgb,
+                None,
+            ));
+            let look_at = PREVIEW_ORIGIN_ET + glam::Vec3::new(0.0, 0.0, PREVIEW_LOOK_HEIGHT);
+            let eye = look_at + glam::Vec3::new(PREVIEW_DISTANCE, 0.0, 0.0);
+            let camera = commands
+                .spawn((
+                    Name::new("LimboPreviewCamera"),
+                    MultiviewCamera {
+                        pid: PREVIEW_CLIENT_NUM,
+                    },
+                    Camera3d::default(),
+                    Camera {
+                        order: LIMBO_PREVIEW_CAMERA_ORDER,
+                        clear_color: ClearColorConfig::Custom(Color::srgb(0.05, 0.05, 0.05)),
+                        ..default()
+                    },
+                    RenderTarget::Image(image.clone().into()),
+                    Msaa::Sample2,
+                    Tonemapping::None,
+                    DebandDither::Disabled,
+                    bevy::render::view::NoIndirectDrawing,
+                    // Lit only by a single directional key light + ambient fill (no clustered lights).
+                    bevy::light::cluster::ClusterConfig::None,
+                    Projection::Perspective(PerspectiveProjection {
+                        fov: PREVIEW_FOV_Y_DEG.to_radians(),
+                        aspect_ratio: LIMBO_PREVIEW_SIZE.x as f32 / LIMBO_PREVIEW_SIZE.y as f32,
+                        near: 4.0,
+                        far: 1024.0,
+                        ..default()
+                    }),
+                    Transform::from_translation(et_to_bevy_pos(eye))
+                        .looking_at(et_to_bevy_pos(look_at), Vec3::Y),
+                    // `RF_MINLIGHT`-style fill so unlit sides stay readable.
+                    AmbientLight {
+                        color: Color::WHITE,
+                        brightness: 1500.0,
+                        affects_lightmapped_meshes: false,
+                    },
+                    preview_layers(),
+                ))
+                .id();
+            // Key light from the front-left, above.
+            let key_dir = et_to_bevy_pos(glam::Vec3::new(-1.0, -0.6, -0.8));
+            let light = commands
+                .spawn((
+                    Name::new("LimboPreviewLight"),
+                    DirectionalLight {
+                        illuminance: 6_000.0,
+                        shadow_maps_enabled: false,
+                        ..default()
+                    },
+                    Transform::default().looking_to(key_dir, Vec3::Y),
+                    preview_layers(),
+                ))
+                .id();
+            preview.camera = Some(camera);
+            preview.light = Some(light);
+            preview.image = Some(image);
+            preview.yaw_deg = PREVIEW_START_YAW_DEG;
+        }
+
+        // Rig: respawned on selection changes.
+        if preview.key != Some(wanted) {
+            if let Some(root) = preview.root.take() {
+                commands.entity(root).try_despawn();
+            }
+            let root = commands
+                .spawn((
+                    Name::new("LimboPreviewRig"),
+                    LimboPreviewRoot,
+                    Transform::from_translation(et_to_bevy_pos(PREVIEW_ORIGIN_ET)),
+                    Visibility::Inherited,
+                    preview_layers(),
+                ))
+                .id();
+            let mut ctx = Q3ModelAssetCtx {
+                meshes,
+                materials,
+                q3_materials,
+                material_animations,
+                images,
+                textures,
+                vfs: Some(&*vfs.vfs),
+                shaders: Some(&*vfs.shaders),
+                settings,
+                material_cache: a.material_cache.as_deref_mut(),
+            };
+            characters.sync_vfs(&vfs.vfs);
+            preview.rig_ready = spawn_character_preview(
+                &mut commands,
+                &mut ctx,
+                characters,
+                root,
+                wanted.char_path,
+                wanted.rank,
+                wanted.team,
+                wanted.weapon,
+            );
+            preview.root = Some(root);
+            preview.key = Some(wanted);
+            // Sweep descendants for 3 frames to catch rig children and held weapons spawned later.
+            *layers_dirty = 3;
+        }
     }
 
     // Turntable.
@@ -331,12 +340,17 @@ pub fn sync_limbo_preview_system(
         && let Ok(mut transform) = roots.get_mut(root)
     {
         transform.rotation = Quat::from_rotation_y(preview.yaw_deg.to_radians());
-        // Every rig part (meshes, attachments, the held weapon spawned later) on the
-        // preview layer only.
-        let want = preview_layers();
-        for entity in children.iter_descendants(root) {
-            if layers.get(entity).ok().flatten() != Some(&want) {
-                commands.entity(entity).try_insert(want.clone());
+        if *layers_dirty > 0 || !added_meshes.is_empty() {
+            *layers_dirty = layers_dirty.saturating_sub(1);
+            // Every rig part (meshes, attachments, the held weapon spawned later) on the
+            // preview layer only.
+            let want = preview_layers();
+            for entity in children.iter_descendants(root) {
+                if layers.get(entity).ok().flatten() != Some(&want) {
+                    commands
+                        .entity(entity)
+                        .try_insert((want.clone(), bevy::light::NotShadowCaster));
+                }
             }
         }
     }

@@ -211,6 +211,36 @@ fn spawn_md3_lod_model_with_skin(
     scale: glam::Vec3,
     lightgrid_tint: Option<Color>,
 ) -> Entity {
+    let key = lightgrid_tint.map(LightgridVariantKey::flat);
+    spawn_md3_lod_model_inner(
+        commands,
+        ctx,
+        cache,
+        path,
+        skin_path,
+        transform,
+        scale,
+        key,
+        key,
+        false,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_md3_lod_model_inner(
+    commands: &mut Commands,
+    ctx: &mut Q3ModelAssetCtx<'_>,
+    cache: &mut HashMap<String, Option<LodParts>>,
+    path: &str,
+    skin_path: Option<&str>,
+    transform: Transform,
+    scale: glam::Vec3,
+    flat_key: Option<LightgridVariantKey>,
+    q3_key: Option<LightgridVariantKey>,
+    use_directional: bool,
+    flat_quantized: Option<[u8; 3]>,
+) -> Entity {
     let cache_key = match skin_path {
         Some(skin) => format!(
             "{}#{}",
@@ -223,7 +253,6 @@ fn spawn_md3_lod_model_with_skin(
         .entry(cache_key)
         .or_insert_with(|| load_lod_parts_with_skin(path, skin_path, ctx))
         .clone();
-    let key = lightgrid_tint.map(LightgridVariantKey::flat);
 
     let root = commands
         .spawn((
@@ -235,39 +264,51 @@ fn spawn_md3_lod_model_with_skin(
     match parts {
         Some(parts) => {
             let (lod_parts, set) = &*parts;
-            let mut levels = Vec::with_capacity(lod_parts.len());
+            let has_multiple_lods = lod_parts.len() > 1;
+            let mut levels = Vec::with_capacity(if has_multiple_lods {
+                lod_parts.len()
+            } else {
+                0
+            });
             let mut any_lit = false;
             for (lod, meshes) in lod_parts.iter().enumerate() {
-                let level = commands
-                    .spawn((
-                        Transform::IDENTITY,
-                        if lod == 0 {
-                            Visibility::Inherited
-                        } else {
-                            Visibility::Hidden
-                        },
-                        ChildOf(root),
-                    ))
-                    .id();
+                let parent = if has_multiple_lods {
+                    let level = commands
+                        .spawn((
+                            Transform::IDENTITY,
+                            if lod == 0 {
+                                Visibility::Inherited
+                            } else {
+                                Visibility::Hidden
+                            },
+                            ChildOf(root),
+                        ))
+                        .id();
+                    levels.push(level);
+                    level
+                } else {
+                    root
+                };
                 for (mesh, template) in meshes {
-                    let receives_lg = lightgrid_tint.is_some()
+                    let receives_lg = flat_key.is_some()
                         && template.receives_lightgrid(ctx.materials, ctx.q3_materials);
-                    let material = match (key, ctx.material_cache.as_deref_mut()) {
-                        (Some(key), Some(model_cache)) if receives_lg => template.lightgrid_variant(
-                            key,
-                            key,
-                            model_cache,
-                            ctx.materials,
-                            ctx.q3_materials,
-                            ctx.material_animations,
-                        ),
+                    let material = match (flat_key, q3_key, ctx.material_cache.as_deref_mut()) {
+                        (Some(fk), Some(qk), Some(model_cache)) if receives_lg => template
+                            .lightgrid_variant(
+                                fk,
+                                qk,
+                                model_cache,
+                                ctx.materials,
+                                ctx.q3_materials,
+                                ctx.material_animations,
+                            ),
                         _ => template.clone(),
                     };
                     let child = material.spawn_child(
                         commands,
                         mesh.clone(),
                         Transform::IDENTITY,
-                        level,
+                        parent,
                         false,
                         None,
                     );
@@ -278,16 +319,23 @@ fn spawn_md3_lod_model_with_skin(
                             .insert(LightgridTemplate(template.clone()));
                     }
                 }
-                levels.push(level);
             }
             if any_lit {
-                commands.entity(root).insert(LightgridLit::new());
+                let lit = match (flat_quantized, flat_key, q3_key) {
+                    (Some(q), Some(fk), Some(qk)) => {
+                        LightgridLit::with_keys(q, use_directional, (fk, qk))
+                    }
+                    _ => LightgridLit::new(),
+                };
+                commands.entity(root).insert(lit);
             }
-            commands.entity(root).insert(ModelLods {
-                levels,
-                radius: set.radius(0, scale),
-                active: 0,
-            });
+            if has_multiple_lods {
+                commands.entity(root).insert(ModelLods {
+                    levels,
+                    radius: set.radius(0, scale),
+                    active: 0,
+                });
+            }
         }
         None => {
             let (mesh, material) = missing_model_placeholder(ctx);
@@ -362,10 +410,19 @@ pub fn spawn_misc_gamemodels_system(
         .iter()
         .map(|(lower, set)| (lower.clone(), build_lod_parts(Arc::clone(set), &mut ctx)))
         .collect();
+    let use_directional = !bsp.light_grid.is_empty();
     for spawn in &spawns {
         let transform = et_model_transform(spawn.origin, spawn.angles, spawn.scale);
-        let lightgrid_tint = Some(lightgrid_et_tint(bsp, spawn.origin));
-        let root = spawn_md3_lod_model_with_skin(
+        let tint = lightgrid_et_tint(bsp, spawn.origin);
+        let quantized = super::lighting::quantize_lightgrid_color(tint);
+        let flat_key = LightgridVariantKey::Flat(quantized);
+        let q3_key = use_directional
+            .then(|| super::lighting::sample_lightgrid_directional_et(bsp, spawn.origin))
+            .flatten()
+            .map_or(flat_key, |(amb, dir_col, dir_bevy)| {
+                LightgridVariantKey::directional(amb, dir_col, dir_bevy)
+            });
+        let root = spawn_md3_lod_model_inner(
             &mut commands,
             &mut ctx,
             &mut cache,
@@ -373,7 +430,10 @@ pub fn spawn_misc_gamemodels_system(
             spawn.skin.as_deref(),
             transform,
             spawn.scale,
-            lightgrid_tint,
+            Some(flat_key),
+            Some(q3_key),
+            use_directional,
+            Some(quantized),
         );
         let cluster = bsp.point_cluster(spawn.origin);
         commands.entity(root).insert((

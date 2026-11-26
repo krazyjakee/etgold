@@ -555,11 +555,7 @@ fn main() {
                     ..default()
                 })
                 .set(bevy::app::TaskPoolPlugin { task_pool_options })
-                .disable::<BevyDefaultAudioPlugin>()
-                // Render synchronously on the main thread rather than 1 frame behind in a
-                // pipelined render thread: cuts display latency by a full frame so jump /
-                // strafe ground-contact cues stay tight (like ET:Legacy's synchronous loop).
-                .disable::<bevy::render::pipelined_rendering::PipelinedRenderingPlugin>(),
+                .disable::<BevyDefaultAudioPlugin>(),
         )
         .add_plugins((
             EtRenderPlugin::with_preset(initial_preset),

@@ -796,8 +796,8 @@ pub struct VertexModelInstance {
     normals: Vec<glam::Vec3>,
 }
 
-/// `backlerp` buckets of [`VertexModelInstance`] re-uploads.
-const VERTEX_BACKLERP_STEPS: f32 = 16.0;
+/// `backlerp` buckets of [`VertexModelInstance`] re-uploads (6 substeps per keyframe).
+const VERTEX_BACKLERP_STEPS: f32 = 6.0;
 
 impl VertexModelInstance {
     /// Advances `anim` to `now_ms` and re-lerps the surfaces when the pose changed; returns the
@@ -1567,7 +1567,7 @@ fn spawn_animated_model(
         let mesh = ctx.meshes.add(evaluated_mesh_to_bevy_mesh(&eval));
         let lit = material.receives_lightgrid(ctx.materials, ctx.q3_materials);
         any_lit |= lit;
-        material.spawn_lightgrid_child(
+        let child = material.spawn_lightgrid_child(
             commands,
             mesh.clone(),
             Transform::IDENTITY,
@@ -1575,6 +1575,10 @@ fn spawn_animated_model(
             shadow_caster,
             lit,
         );
+        commands.entity(child).insert((
+            bevy::camera::primitives::Aabb::from_min_max(Vec3::splat(-96.0), Vec3::splat(96.0)),
+            bevy::camera::visibility::NoAutoAabb,
+        ));
         surfaces.push((idx, mesh));
     }
     if surfaces.is_empty() {
@@ -3269,7 +3273,12 @@ fn sync_scripted_dlights(
             && let Ok((mut t, mut l)) = lights.get_mut(entity)
         {
             t.set_if_neq(transform);
-            *l = light;
+            if l.color != light.color
+                || (l.intensity - light.intensity).abs() > 1.0
+                || (l.range - light.range).abs() > 0.5
+            {
+                *l = light;
+            }
             continue;
         }
         let entity = commands

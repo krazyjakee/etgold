@@ -601,6 +601,24 @@ impl CGameOutput {
         Self::default()
     }
 
+    /// Clears all event buffers while retaining their heap allocations for the next frame.
+    pub fn clear(&mut self) {
+        self.render.clear();
+        self.audio.clear();
+        self.vfx.clear();
+        self.decals.clear();
+        self.lights.clear();
+        self.kill_feed.clear();
+        self.alerts.clear();
+        self.chat.clear();
+        self.client_commands.clear();
+        self.voice_chat.clear();
+        self.shader_remaps.clear();
+        self.xp_gains.clear();
+        self.prompts.clear();
+        self.console_commands.clear();
+    }
+
     /// Returns `true` if no events or commands were emitted.
     #[must_use]
     pub fn is_empty(&self) -> bool {

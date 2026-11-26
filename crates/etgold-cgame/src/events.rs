@@ -1023,8 +1023,10 @@ pub struct EventDispatcher {
     extra_sequence: HashMap<i32, i32>,
     last_temp_event: Box<[Option<FiredTempEvent>; MAX_GENTITIES]>,
     extra_temp_event: HashMap<i32, FiredTempEvent>,
-    /// Temp-event slots dispatched since the last [`EventDispatcher::end_entity_frame`].
-    temp_seen: Box<[bool; MAX_GENTITIES]>,
+    /// Entity slots dispatched since the last [`EventDispatcher::end_entity_frame`].
+    entity_seen: Box<[bool; MAX_GENTITIES]>,
+    /// Out-of-range entity numbers dispatched since the last [`EventDispatcher::end_entity_frame`].
+    extra_seen: Vec<i32>,
     /// Server time of the snapshot being dispatched ([`EventDispatcher::begin_entity_frame`]).
     snapshot_time: i32,
     /// Previous local playerstate event window (`ops` in `CG_CheckPlayerstateEvents`).
@@ -1057,10 +1059,11 @@ impl Default for EventDispatcher {
             extra_sequence: HashMap::new(),
             last_temp_event: boxed_none_array(),
             extra_temp_event: HashMap::new(),
-            temp_seen: vec![false; MAX_GENTITIES]
+            entity_seen: vec![false; MAX_GENTITIES]
                 .into_boxed_slice()
                 .try_into()
                 .expect("boxed array length matches MAX_GENTITIES"),
+            extra_seen: Vec::new(),
             snapshot_time: 0,
             last_ps: None,
             predictable_events: [0; MAX_PREDICTED_EVENTS],
@@ -1175,7 +1178,8 @@ impl EventDispatcher {
         self.extra_sequence.clear();
         self.last_temp_event.fill(None);
         self.extra_temp_event.clear();
-        self.temp_seen.fill(false);
+        self.entity_seen.fill(false);
+        self.extra_seen.clear();
         self.last_ps = None;
         self.predictable_events = [0; MAX_PREDICTED_EVENTS];
         self.issued_event_sequence = 0;
@@ -1250,19 +1254,27 @@ impl EventDispatcher {
     }
 
     /// Every entity of the frame went through [`Self::dispatch_entity_events`]: forget the
-    /// temp events of slots that were not in it (`CG_ResetEntity` clears `previousEvent` when
-    /// an entity enters the snapshot again), so the server reusing a freed slot for an
-    /// identical event (another bullet impact from the same shooter) fires again.
+    /// tracked event state of slots that were not in it (`CG_ResetEntity` clears `previousEvent`
+    /// and `previousEventSequence` when an entity leaves and later re-enters the snapshot), so
+    /// freed slots reused by grenades, landmines, rockets, or temp events always fire again.
     pub fn end_entity_frame(&mut self) {
-        for (fired, seen) in self
-            .last_temp_event
-            .iter_mut()
-            .zip(self.temp_seen.iter_mut())
-        {
-            if !std::mem::take(seen) {
-                *fired = None;
+        for idx in 0..MAX_GENTITIES {
+            if !std::mem::take(&mut self.entity_seen[idx]) {
+                self.last_temp_event[idx] = None;
+                self.last_entity_single_event[idx] = None;
+                self.last_entity_sequence[idx] = None;
             }
         }
+        if !self.extra_single_event.is_empty()
+            || !self.extra_sequence.is_empty()
+            || !self.extra_temp_event.is_empty()
+        {
+            let seen = &self.extra_seen;
+            self.extra_single_event.retain(|n, _| seen.contains(n));
+            self.extra_sequence.retain(|n, _| seen.contains(n));
+            self.extra_temp_event.retain(|n, _| seen.contains(n));
+        }
+        self.extra_seen.clear();
     }
 
     /// Decode and dispatch any new single-shot or ring-buffered events on `ent`.
@@ -1274,6 +1286,10 @@ impl EventDispatcher {
         out: &mut CGameOutput,
     ) {
         let slot = Self::entity_slot(ent.number);
+        match slot {
+            Some(idx) => self.entity_seen[idx] = true,
+            None => self.extra_seen.push(ent.number),
+        }
 
         // 0. Event-only temp entities (`G_TempEntity`): `eType = ET_EVENTS + event`, fired once
         //    (`CG_CheckEvents`). Obituaries, gibs, bullets etc. arrive this way.
@@ -1292,7 +1308,8 @@ impl EventDispatcher {
             };
             let changed = match slot {
                 Some(idx) => {
-                    self.temp_seen[idx] = true;
+                    self.last_entity_single_event[idx] = None;
+                    self.last_entity_sequence[idx] = None;
                     let new = is_new(self.last_temp_event[idx].as_ref());
                     if new {
                         self.last_temp_event[idx] = Some(fired);
@@ -1300,6 +1317,8 @@ impl EventDispatcher {
                     new
                 }
                 None => {
+                    self.extra_single_event.remove(&ent.number);
+                    self.extra_sequence.remove(&ent.number);
                     let new = is_new(self.extra_temp_event.get(&ent.number));
                     if new {
                         self.extra_temp_event.insert(ent.number, fired);
@@ -1356,11 +1375,17 @@ impl EventDispatcher {
         }
 
         // 2. Ring-buffered `ent.events[0..4]` tracked by `ent.event_sequence`.
-        let prev_seq = match slot {
+        // `entityState_t.eventSequence` is an 8-bit unsigned netfield (`0..255`), so handle
+        // wraparound identically to ET:Legacy `CG_CheckEvents`.
+        let mut prev_seq = match slot {
             Some(idx) => self.last_entity_sequence[idx],
             None => self.extra_sequence.get(&ent.number).copied(),
         }
         .unwrap_or_else(|| (ent.event_sequence - MAX_PS_EVENTS as i32).max(0));
+
+        if ent.event_sequence < prev_seq {
+            prev_seq -= 1 << 8;
+        }
 
         let start_seq = if ent.event_sequence - prev_seq > MAX_PS_EVENTS as i32 {
             ent.event_sequence - MAX_PS_EVENTS as i32
@@ -1378,11 +1403,11 @@ impl EventDispatcher {
                     self.emit_event(ev, ent.event_parms[ring_slot], ent, origin, ctx, out);
                 }
             }
-            match slot {
-                Some(idx) => self.last_entity_sequence[idx] = Some(ent.event_sequence),
-                None => {
-                    self.extra_sequence.insert(ent.number, ent.event_sequence);
-                }
+        }
+        match slot {
+            Some(idx) => self.last_entity_sequence[idx] = Some(ent.event_sequence),
+            None => {
+                self.extra_sequence.insert(ent.number, ent.event_sequence);
             }
         }
     }

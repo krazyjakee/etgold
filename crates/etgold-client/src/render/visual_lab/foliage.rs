@@ -104,11 +104,16 @@ pub fn update_foliage_sway_system(
         Option<&PvsCluster>,
     )>,
     mut eyes: Local<Vec<Vec3>>,
+    mut was_active: Local<bool>,
 ) {
     if query.is_empty() {
         return;
     }
     let eff = config.effective(settings.preset, loaded_map.map_name.as_deref());
+    if !eff.foliage && !*was_active {
+        return;
+    }
+    *was_active = eff.foliage;
     let wind = weather
         .as_ref()
         .map_or(Vec3::new(18.0, 0.0, 8.0), |w| w.wind);

@@ -2434,25 +2434,44 @@ pub fn update_q3_deforms_system(
         Option<&ViewVisibility>,
         Option<&InheritedVisibility>,
     )>,
+    model_meshes: Query<
+        (&Mesh3d, Option<&ViewVisibility>, Option<&InheritedVisibility>),
+        Without<Q3DeformedSurface>,
+    >,
     mut meshes: ResMut<Assets<Mesh>>,
     mut scratch: Local<Q3DeformScratch>,
+    mut visible_model_meshes: Local<HashSet<AssetId<Mesh>>>,
     model_deforms: Option<ResMut<super::material::Q3MaterialAnimations>>,
 ) {
     if let Some(mut registry) = model_deforms
         && !registry.model_deforms.is_empty()
     {
         let time_sec = time.elapsed_secs();
+        visible_model_meshes.clear();
+        for (mesh3d, view_vis, inh_vis) in &model_meshes {
+            let visible =
+                inh_vis.is_none_or(|v| v.get()) && view_vis.is_none_or(|v| v.get());
+            if visible {
+                visible_model_meshes.insert(mesh3d.0.id());
+            }
+        }
         let Q3DeformScratch {
             et_positions,
             et_normals,
             ..
         } = &mut *scratch;
-        // Meshes dropped with their model are pruned here.
+        // Meshes dropped with their model are pruned here; off-screen/PVS-culled meshes skip
+        // CPU deform evaluation and GPU vertex buffer re-upload.
         registry.model_deforms.retain(|id, deform| {
-            let Some(mut mesh) = meshes.get_mut(*id) else {
+            if !meshes.contains(*id) {
                 return false;
-            };
-            deform.apply(&mut mesh, time_sec, et_positions, et_normals);
+            }
+            if !visible_model_meshes.contains(id) {
+                return true;
+            }
+            if let Some(mut mesh) = meshes.get_mut(*id) {
+                deform.apply(&mut mesh, time_sec, et_positions, et_normals);
+            }
             true
         });
     }
@@ -4541,7 +4560,7 @@ pub fn pvs_visibility_system(
     >,
     portal: Option<Res<SkyPortalState>>,
     portal_cameras: Query<&Camera, With<SkyPortalCamera>>,
-    multiview_cameras: Query<&GlobalTransform, With<crate::render::multiview::MultiviewCamera>>,
+    multiview_cameras: Query<(&GlobalTransform, &crate::render::multiview::MultiviewCamera)>,
     // `Added<RenderLayers>` reads `RenderLayers`, which `PvsTargetData` writes, so the two
     // queries share a `ParamSet` (B0001).
     mut pvs_queries: ParamSet<(
@@ -4640,11 +4659,14 @@ pub fn pvs_visibility_system(
             }
         });
     // Multiview PIP cameras (#106) see their own PVS through the multiview scene layer.
+    // Skip isolated UI preview cameras (`!cam.is_world_pip()`, e.g. HUD head / limbo turntable)
+    // which sit outside the BSP (cluster -1) and would otherwise disable PVS culling map-wide.
     scratch.multiview.clear();
     scratch.multiview.extend(
         multiview_cameras
             .iter()
-            .map(|tf| bsp.point_cluster(bevy_to_et_pos(tf.translation()))),
+            .filter(|(_, cam)| cam.is_world_pip())
+            .map(|(tf, _)| bsp.point_cluster(bevy_to_et_pos(tf.translation()))),
     );
     scratch.multiview.sort_unstable();
     scratch.multiview.dedup();

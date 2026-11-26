@@ -60,6 +60,21 @@ pub const GIB_TAG_OFFSETS: [[f32; 3]; 9] = [
     [0.0, 0.0, 28.0],
 ];
 
+/// Stock ET:Legacy / W:ET gib model paths matching `body.gibs` (`models/gibs/*.mdc`, resolved via
+/// `.md3` -> `.mdc` fallback in [`FragmentModel`]), used when a gibbed player's rig has already
+/// been removed from the scene or its character definition carries no `.gibs` list.
+pub const STOCK_GIB_MODELS: [&str; 9] = [
+    "models/gibs/foot.md3",
+    "models/gibs/foot.md3",
+    "models/gibs/leg.md3",
+    "models/gibs/leg.md3",
+    "models/gibs/abdomen.md3",
+    "models/gibs/intestine.md3",
+    "models/gibs/forearm.md3",
+    "models/gibs/forearm.md3",
+    "models/gibs/skull.md3",
+];
+
 /// One launched character gib (native Z-up): `(model, origin, velocity)`.
 pub type LaunchedGib = (String, glam::Vec3, glam::Vec3);
 

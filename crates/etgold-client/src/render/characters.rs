@@ -498,19 +498,19 @@ fn quantize_angle(deg: f32) -> i16 {
         .clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16
 }
 
-/// `backlerp` buckets per animation frame for characters drawn at full rate (sub-frame steps:
-/// effectively every rendered frame, but identical poses are still skipped).
-const FULL_RATE_BACKLERP_STEPS: u16 = 32;
+/// `backlerp` buckets per animation frame for characters drawn at full rate (8 sub-frame steps
+/// at 20 fps animations = 160 Hz pose cadence, cutting redundant CPU skinning + GPU mesh uploads).
+const FULL_RATE_BACKLERP_STEPS: u16 = 8;
 /// `backlerp` buckets per animation frame for mid-distance characters.
 const MID_RATE_BACKLERP_STEPS: u16 = 4;
 /// `backlerp` buckets per animation frame for distant characters and for characters only seen
 /// by shadow cascades (outside the main camera frustum).
 const LOW_RATE_BACKLERP_STEPS: u16 = 2;
 /// Projected bounding radius (fraction of the half view height) at or above which a character
-/// animates at full rate.
-const FULL_RATE_MIN_PROJECTED_RADIUS: f32 = 0.05;
+/// animates at full rate (~360 Quake units at 90° FOV).
+const FULL_RATE_MIN_PROJECTED_RADIUS: f32 = 0.10;
 /// Projected bounding radius at or above which a character animates at mid rate.
-const MID_RATE_MIN_PROJECTED_RADIUS: f32 = 0.025;
+const MID_RATE_MIN_PROJECTED_RADIUS: f32 = 0.04;
 /// Continuous-LOD fraction quantization, so index buffers only rebuild on visible budget changes.
 const LOD_FRACTION_STEPS: f32 = 32.0;
 /// Extra main-camera culling radius (Quake units) covering accessories past the `.mdx` bounds.
@@ -964,6 +964,15 @@ pub fn spawn_player_character(
             true,
             lit,
         );
+        // Skinned MDM surfaces mutate in place every animated pose; attach a generous static
+        // bounding box + `NoAutoAabb` so Bevy doesn't recompute AABBs on every skinning upload.
+        commands.entity(surface_entity).insert((
+            bevy::camera::primitives::Aabb::from_min_max(
+                Vec3::new(-48.0, -48.0, -48.0),
+                Vec3::new(48.0, 64.0, 48.0),
+            ),
+            bevy::camera::visibility::NoAutoAabb,
+        ));
         surfaces.push(RigSurface {
             index: idx,
             entity: surface_entity,

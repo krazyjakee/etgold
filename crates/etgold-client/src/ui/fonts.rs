@@ -408,6 +408,15 @@ fn load_custom_fonts_system(
     let Some(mut fonts) = fonts else {
         return;
     };
+    let vfs_ptr = vfs
+        .as_ref()
+        .map(|v| std::sync::Arc::as_ptr(&v.vfs) as usize);
+    if let Some((_, _, last_vfs)) = last.as_ref()
+        && !cvars.is_changed()
+        && *last_vfs == vfs_ptr
+    {
+        return;
+    }
     let key = (
         cvars
             .0
@@ -421,8 +430,7 @@ fn load_custom_fonts_system(
             .unwrap_or("")
             .trim()
             .to_owned(),
-        vfs.as_ref()
-            .map(|v| std::sync::Arc::as_ptr(&v.vfs) as usize),
+        vfs_ptr,
     );
     if last.as_ref() == Some(&key) {
         return;

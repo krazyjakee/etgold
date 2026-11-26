@@ -796,7 +796,7 @@ pub fn net_frame_system(
 ) {
     frame.active = false;
     frame.interrupted = false;
-    frame.output = CGameOutput::default();
+    frame.output.clear();
     // `cl.cgameSensitivity` only applies while the cgame runs.
     if input.cgame_sensitivity != 1.0 {
         input.cgame_sensitivity = 1.0;
@@ -1072,6 +1072,7 @@ pub fn route_cgame_output_system(
             yaw: ps.viewangles.y,
             first_person: !third_person,
             prev_camera: *prev_local_camera,
+            server_cursor_hint: ps.server_cursor_hint,
         },
     };
     let routed = crate::vfx::routing::route_cgame_vfx(out, &route_ctx, &mut rng);

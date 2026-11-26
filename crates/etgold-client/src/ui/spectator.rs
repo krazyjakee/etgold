@@ -462,6 +462,16 @@ fn render_spectator_hud_system(
     let Some(view) = decode_view(&session, frame.cg_time_ms, mv.as_deref()) else {
         return;
     };
+    // Alive playing client with no spectator/limbo/multiview banner: skip keybind scans and egui.
+    if view.health > 0
+        && !view.shoutcaster
+        && !view.in_limbo()
+        && !view.is_spectator()
+        && !view.mv_active
+        && !view.is_following()
+    {
+        return;
+    }
     let Ok(ctx) = contexts.ctx_mut() else {
         return;
     };

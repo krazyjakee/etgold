@@ -214,7 +214,9 @@ impl Plugin for FramePacingPlugin {
             .init_resource::<FramePacer>()
             .add_systems(PostUpdate, apply_swap_interval_system);
 
-        if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
+        let pipelined =
+            app.is_plugin_added::<bevy::render::pipelined_rendering::PipelinedRenderingPlugin>();
+        if !pipelined && let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             let bridge = RenderPaceBridge::default();
             render_app.insert_resource(bridge.clone()).add_systems(
                 Render,
@@ -224,7 +226,9 @@ impl Plugin for FramePacingPlugin {
                 .add_systems(First, apply_render_pace_system.before(TimeSystems))
                 .add_systems(Last, prepare_render_pace_system);
         } else {
-            // Headless apps without a render sub-app pace directly in `Last`.
+            // Pipelined apps (where `RenderApp` runs concurrently on a background thread) and
+            // headless apps without a render sub-app pace directly in `Last` so simulation and
+            // rendering overlap without racing on `TimeUpdateStrategy::ManualInstant`.
             app.add_systems(Last, frame_limiter_system);
         }
     }

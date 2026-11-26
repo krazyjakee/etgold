@@ -19,7 +19,6 @@ use etgold_bsp::BspMap;
 
 use crate::render::bsp_loader::LoadedMapAssets;
 use crate::render::coords::bevy_to_et_pos;
-use crate::render::lighting::sample_lightgrid_bevy;
 use crate::render::presets::{RenderSettings, VisualPreset};
 use crate::render::visual_lab::{VisualLabConfig, VisualLabRuntimeAssets};
 use crate::vfx::entity_fx::{EntityFx, EntityFxKind};
@@ -218,19 +217,15 @@ fn sample_base_lightgrid(bsp: Option<&BspMap>, bevy_pos: Vec3) -> (Vec3, f32) {
         return (NEUTRAL_LIGHTGRID_FALLBACK, 0.45);
     }
 
+    // Single BSP lightgrid sample (eliminates duplicate `bsp.sample_lightgrid` call).
     let raw = bsp.sample_lightgrid(bevy_to_et_pos(bevy_pos));
     let raw_energy = raw.ambient + raw.directed;
     if !raw_energy.is_finite() || raw_energy.length_squared() <= 1e-6 {
         return (NEUTRAL_LIGHTGRID_FALLBACK, 0.45);
     }
 
-    let (lg_color, _lg_dir) = sample_lightgrid_bevy(bsp, bevy_pos);
-    let s = lg_color.to_srgba();
-    let lg_rgb = sanitize_vec3(
-        Vec3::new(s.red, s.green, s.blue),
-        NEUTRAL_LIGHTGRID_FALLBACK,
-    )
-    .clamp(Vec3::ZERO, Vec3::ONE);
+    let combined = raw.ambient + raw.directed * 0.65;
+    let lg_rgb = sanitize_vec3(combined, NEUTRAL_LIGHTGRID_FALLBACK).clamp(Vec3::ZERO, Vec3::ONE);
     let luma = lg_rgb.dot(Vec3::new(0.299, 0.587, 0.114));
     // Dark indoor cells (luma <= 0.18) receive zero outdoor sun wrap; sunlit outdoor cells ramp
     // smoothly up to full sun wrap.
@@ -294,6 +289,8 @@ pub fn update_particle_lighting_system(
             &mut EffectProperties,
             Option<&LitParticleEmitter>,
             Option<&EntityFx>,
+            Option<&ViewVisibility>,
+            Option<&InheritedVisibility>,
         ),
         Or<(With<LitParticleEmitter>, With<EntityFx>)>,
     >,
@@ -312,7 +309,7 @@ pub fn update_particle_lighting_system(
             return;
         }
         *was_active = false;
-        for (_, props, lit, entity_fx) in &mut emitters {
+        for (_, props, lit, entity_fx, _, _) in &mut emitters {
             let is_lit = lit.is_some()
                 || entity_fx.is_some_and(|efx| entity_fx_lit_kind(efx.kind).is_some());
             if !is_lit {
@@ -333,7 +330,11 @@ pub fn update_particle_lighting_system(
         .as_deref()
         .map_or(&[], CombatLightPool::active_lights);
 
-    for (tf, props, lit, entity_fx) in &mut emitters {
+    for (tf, props, lit, entity_fx, view_vis, inh_vis) in &mut emitters {
+        // Skip PVS-culled, hidden, or off-screen emitters (including idle pooled burst emitters).
+        if inh_vis.is_some_and(|v| !v.get()) || view_vis.is_some_and(|v| !v.get()) {
+            continue;
+        }
         let Some(kind) = lit
             .map(|l| l.kind)
             .or_else(|| entity_fx.and_then(|efx| entity_fx_lit_kind(efx.kind)))

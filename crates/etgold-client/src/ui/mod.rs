@@ -563,8 +563,12 @@ fn sync_gameplay_input_capture_system(
     let gameplay_active = *screen.get() == UiScreen::InGame
         && !overlays.captures_cursor_or_keys()
         && !extra_modal_open;
-    input_state.capture_gameplay_input = gameplay_active;
-    input_state.talking = overlays.show_chat_input;
+    if input_state.capture_gameplay_input != gameplay_active {
+        input_state.capture_gameplay_input = gameplay_active;
+    }
+    if input_state.talking != overlays.show_chat_input {
+        input_state.talking = overlays.show_chat_input;
+    }
 }
 
 #[cfg(test)]

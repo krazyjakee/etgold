@@ -35,6 +35,22 @@ use crate::vfx::{et_dir_to_bevy, et_pos_to_bevy};
 /// `WP_PLIERS` (engineer build / repair / arm / disarm tool).
 pub const WP_PLIERS: u16 = 21;
 
+/// Returns `true` when `server_cursor_hint` indicates an active Engineer pliers interaction
+/// (`HINT_BUILD`, `HINT_DISARM`, `HINT_DYNAMITE`, `HINT_CONSTRUCTIBLE`, `HINT_LANDMINE`).
+/// Pliers should only emit repair/construction sparks while actually interacting with one of
+/// these targets, never when swung in empty air or clicked against ordinary geometry.
+#[must_use]
+pub const fn is_pliers_interaction_hint(hint: i32) -> bool {
+    matches!(
+        hint,
+        38   // HINT_BUILD (repair tank / MG42 / vehicle)
+        | 39 // HINT_DISARM (disarm enemy dynamite / landmine)
+        | 41 // HINT_DYNAMITE (arm friendly dynamite)
+        | 42 // HINT_CONSTRUCTIBLE (build constructible objective)
+        | 44 // HINT_LANDMINE (arm friendly landmine)
+    )
+}
+
 /// Returns `true` for non-firearm tools, melee weapons, throwables, supplies, and optics that
 /// must never emit gunfire muzzle flashes or blinding dynamic muzzle lights.
 #[must_use]
@@ -93,6 +109,8 @@ pub struct LocalShooter {
     /// Previous frame's `(eye, view_angles)` used when `sync_viewmodel_system` recorded
     /// `MuzzleAnchors::first_person` / `first_person_brass`, for zero-lag re-projection.
     pub prev_camera: Option<(glam::Vec3, glam::Vec3)>,
+    /// Predicted `ps.server_cursor_hint` (gates `WP_PLIERS` sparks to real objective interactions).
+    pub server_cursor_hint: i32,
 }
 
 impl Default for LocalShooter {
@@ -107,6 +125,7 @@ impl Default for LocalShooter {
             yaw: 0.0,
             first_person: true,
             prev_camera: None,
+            server_cursor_hint: 0,
         }
     }
 }
@@ -576,6 +595,29 @@ fn tool_spark_pose(
             return (et_pos_to_bevy(tr.end_pos), et_dir_to_bevy(tr.plane_normal));
         }
     }
+    // Non-BSP interactable entities (dynamite, landmines, script_mover vehicles/tanks) live in
+    // `ctx.entities` rather than world model 0: snap sparks onto the closest entity along the ray.
+    if let Some(target_et) = ctx
+        .entities
+        .iter()
+        .filter(|e| Some(e.number) != shooter)
+        .filter_map(|e| {
+            let delta = e.origin - start_et;
+            let along = delta.dot(dir_et);
+            if !(4.0..=72.0).contains(&along) {
+                return None;
+            }
+            let perp_sq = (delta - dir_et * along).length_squared();
+            (perp_sq <= 28.0 * 28.0).then_some((along, e.origin))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, pos)| pos)
+    {
+        return (
+            et_pos_to_bevy(target_et),
+            et_dir_to_bevy(-dir_et).normalize_or(Vec3::Y),
+        );
+    }
     let tip_et = start_et + dir_et * 28.0 - glam::Vec3::Z * 4.0;
     (
         et_pos_to_bevy(tip_et),
@@ -684,11 +726,17 @@ pub fn route_cgame_vfx(out: &CGameOutput, ctx: &VfxRouteCtx<'_>, rng: &mut u32) 
                 let weapon_id = shooter.map_or(0, |n| shooter_weapon(ctx, n));
                 if ev.kind == VfxKind::MuzzleFlash {
                     if weapon_id == WP_PLIERS {
-                        let (spark_pos, spark_normal) = tool_spark_pose(ctx, shooter, ev.origin);
-                        routed.vfx.push(SpawnVfxEvent::ToolSparks {
-                            pos: spark_pos,
-                            normal: spark_normal,
-                        });
+                        // Only spark while actively interacting with a buildable, repairable,
+                        // dynamite, or landmine target (`server_cursor_hint`), never in mid-air.
+                        if shooter == Some(ctx.local.client_num)
+                            && is_pliers_interaction_hint(ctx.local.server_cursor_hint)
+                        {
+                            let (spark_pos, spark_normal) = tool_spark_pose(ctx, shooter, ev.origin);
+                            routed.vfx.push(SpawnVfxEvent::ToolSparks {
+                                pos: spark_pos,
+                                normal: spark_normal,
+                            });
+                        }
                         continue;
                     }
                     if is_non_firearm_weapon(weapon_id) {
@@ -710,11 +758,15 @@ pub fn route_cgame_vfx(out: &CGameOutput, ctx: &VfxRouteCtx<'_>, rng: &mut u32) 
                 let (pos, dir) = shooter
                     .and_then(|n| resolve_muzzle_pose(ctx, n))
                     .unwrap_or((pos, dir));
+                let follow_local_muzzle =
+                    shooter == Some(ctx.local.client_num) && ctx.local.first_person;
                 if ev.kind == VfxKind::FlameStream {
-                    SpawnVfxEvent::FlamethrowerJet { pos, dir }
+                    SpawnVfxEvent::FlamethrowerJet {
+                        pos,
+                        dir,
+                        follow_local_muzzle,
+                    }
                 } else {
-                    let follow_local_muzzle =
-                        shooter == Some(ctx.local.client_num) && ctx.local.first_person;
                     SpawnVfxEvent::MuzzleFlash {
                         pos,
                         dir,
@@ -1268,15 +1320,31 @@ mod tests {
             origin,
             eye: origin + glam::Vec3::Z * 26.0,
             view_angles: glam::Vec3::new(0.0, 90.0, 0.0),
+            server_cursor_hint: 0,
             ..LocalShooter::default()
         };
-        let routed = route_cgame_vfx(&out, &c, &mut 1);
-        assert_eq!(routed.vfx.len(), 1);
-        assert!(
-            matches!(routed.vfx[0], SpawnVfxEvent::ToolSparks { .. }),
-            "WP_PLIERS must route to subtle ToolSparks, got {:?}",
-            routed.vfx
-        );
+        // Waving pliers in thin air or at non-pliers hints (e.g. HINT_DOOR = 4) must not spark.
+        for idle_hint in [0, 3, 4, 13, 16, 45, 50] {
+            c.local.server_cursor_hint = idle_hint;
+            let routed = route_cgame_vfx(&out, &c, &mut 1);
+            assert!(
+                routed.vfx.is_empty(),
+                "WP_PLIERS with non-interaction hint {idle_hint} must emit no sparks, got {:?}",
+                routed.vfx
+            );
+        }
+
+        // Actively interacting with a constructible/repair/dynamite/disarm/landmine target sparks.
+        for active_hint in [38, 39, 41, 42, 44] {
+            c.local.server_cursor_hint = active_hint;
+            let routed = route_cgame_vfx(&out, &c, &mut 1);
+            assert_eq!(routed.vfx.len(), 1);
+            assert!(
+                matches!(routed.vfx[0], SpawnVfxEvent::ToolSparks { .. }),
+                "WP_PLIERS with active hint {active_hint} must route to subtle ToolSparks, got {:?}",
+                routed.vfx
+            );
+        }
 
         // Other non-firearm tools (knife, syringe, binoculars, medkit, ammo, smoke) emit no flash.
         for tool in [1, 11, 12, 19, 20, 22, 29, 44, 48] {
@@ -1356,6 +1424,7 @@ mod tests {
                 yaw: 90.0,
                 first_person: true,
                 prev_camera: Some((prev_eye, angles)),
+                server_cursor_hint: 0,
             },
             ..ctx()
         };

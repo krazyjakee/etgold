@@ -829,6 +829,15 @@ pub fn load_vfs_image(vfs: &Vfs, path: &str, images: &mut Assets<Image>) -> Opti
     load_vfs_image_with(vfs, path, images, true)
 }
 
+fn resolve_shader_map_path<'a>(vfs: &'a MapVfsResource, path: &str) -> Option<&'a str> {
+    let shader = vfs.shaders.get(path)?;
+    shader
+        .stages
+        .iter()
+        .filter_map(|stage| stage.map.as_ref()?.primary_texture())
+        .next()
+}
+
 /// Returns the shared [`UiVfsImages`] entry for `path`, decoding and uploading it only on the
 /// first request for the current mount, so modules never load the same VFS image twice.
 pub fn ensure_ui_image(
@@ -840,7 +849,10 @@ pub fn ensure_ui_image(
     if ui_images.source != Some(Arc::as_ptr(&vfs.vfs) as usize) {
         // The cache belongs to another mount and is about to be reset: load standalone, with
         // an eager egui copy since this image cannot be materialized through the cache.
-        return load_vfs_image_with(&vfs.vfs, path, images, false);
+        return load_vfs_image_with(&vfs.vfs, path, images, false).or_else(|| {
+            let aliased = resolve_shader_map_path(vfs, path)?;
+            load_vfs_image_with(&vfs.vfs, aliased, images, false)
+        });
     }
     if let Some(image) = ui_images.get(path) {
         return Some(image.clone());
@@ -848,7 +860,16 @@ pub fn ensure_ui_image(
     if ui_images.is_known_missing(path) {
         return None;
     }
-    match load_vfs_image(&vfs.vfs, path, images) {
+    let loaded = load_vfs_image(&vfs.vfs, path, images).or_else(|| {
+        let aliased = resolve_shader_map_path(vfs, path)?;
+        if let Some(existing) = ui_images.get(aliased) {
+            return Some(existing.clone());
+        }
+        let img = load_vfs_image(&vfs.vfs, aliased, images)?;
+        ui_images.insert(aliased, img.clone());
+        Some(img)
+    });
+    match loaded {
         Some(image) => {
             ui_images.insert(path, image.clone());
             Some(image)

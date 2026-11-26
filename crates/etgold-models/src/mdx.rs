@@ -627,11 +627,16 @@ impl FrameLerpMode {
         match self {
             Self::UseNew => bone_angles_to_mat3(decode_compressed_angles3(new)),
             Self::UseOld => bone_angles_to_mat3(decode_compressed_angles3(old)),
-            Self::Blend(front) => slerp_mat3(
-                bone_angles_to_mat3(decode_compressed_angles3(old)),
-                bone_angles_to_mat3(decode_compressed_angles3(new)),
-                front,
-            ),
+            Self::Blend(front) => {
+                if old == new {
+                    return bone_angles_to_mat3(decode_compressed_angles3(new));
+                }
+                slerp_mat3(
+                    bone_angles_to_mat3(decode_compressed_angles3(old)),
+                    bone_angles_to_mat3(decode_compressed_angles3(new)),
+                    front,
+                )
+            }
         }
     }
 
@@ -647,6 +652,10 @@ impl FrameLerpMode {
                 angle_forward(p, y)
             }
             Self::Blend(front) => {
+                if old == new {
+                    let (p, y) = decode_compressed_angles2(new);
+                    return angle_forward(p, y);
+                }
                 let (op, oy) = decode_compressed_angles2(old);
                 let (np, ny) = decode_compressed_angles2(new);
                 lerp_unit_dir(angle_forward(op, oy), angle_forward(np, ny), front)
@@ -783,7 +792,10 @@ fn bone_angles_to_mat3(angles_deg: Vec3) -> Mat3 {
 fn slerp_mat3(a: Mat3, b: Mat3, t: f32) -> Mat3 {
     let q0 = Quat::from_mat3(&a).normalize();
     let q1 = Quat::from_mat3(&b).normalize();
-    Mat3::from_quat(q0.slerp(q1, t))
+    // Normalized linear interpolation matches slerp closely over adjacent animation keyframes
+    // while avoiding acos/sin transcendentals on every bone.
+    let q1 = if q0.dot(q1) < 0.0 { -q1 } else { q1 };
+    Mat3::from_quat(q0.lerp(q1, t).normalize())
 }
 
 #[inline]

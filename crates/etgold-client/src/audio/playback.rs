@@ -309,16 +309,16 @@ impl LoopingEntitySounds {
     /// Matches id Tech 3 / W:ET `S_ClearLoopingSounds` / `S_AddLoopingSound` semantics so
     /// entities leaving the snapshot / PVS without an explicit `StopEntity` never leak emitters.
     pub fn prune_stale(&mut self, commands: &mut Commands, current_frame: u64) -> usize {
-        let stale: Vec<u16> = self
-            .active
-            .iter()
-            .filter_map(|(&num, entry)| (entry.last_seen_frame < current_frame).then_some(num))
-            .collect();
-        let count = stale.len();
-        for num in stale {
-            self.stop_entity(commands, num);
-        }
-        count
+        let before = self.active.len();
+        self.active.retain(|_, entry| {
+            if entry.last_seen_frame < current_frame {
+                despawn_sound(commands, entry.entity);
+                false
+            } else {
+                true
+            }
+        });
+        before - self.active.len()
     }
 
     /// Stops and despawns all tracked looping entity sounds (e.g. on map restart).
@@ -646,12 +646,24 @@ impl SampleStreamer<'_> {
     /// A streamed sample of `file`, or `None` (not PCM WAV / no output rate yet) so callers fall
     /// back to the cached loader.
     pub fn load(&mut self, vfs: Option<&AudioVfs>, file: &str) -> Option<Handle<AudioSample>> {
+        self.load_with_duration(vfs, file).map(|(h, _)| h)
+    }
+
+    /// Loads a streamed PCM WAV sample together with its duration in milliseconds from a single
+    /// VFS read (avoiding a second full-file read+decompression in [`sound_length_ms`]).
+    pub fn load_with_duration(
+        &mut self,
+        vfs: Option<&AudioVfs>,
+        file: &str,
+    ) -> Option<(Handle<AudioSample>, Option<f64>)> {
         let rate = self.rate.as_deref()?.get();
         let assets = self.assets.as_deref_mut()?;
         let bytes = vfs?.0.read_bytes(&wav_file_name(file)?).ok()?;
+        let duration_ms = crate::audio::stream::parse_wav_header(&bytes)
+            .map(|info| info.frames() as f64 * 1000.0 / f64::from(info.sample_rate));
         let sample =
             crate::audio::runtime::build_streamed_music_sample(std::sync::Arc::from(bytes), rate)?;
-        Some(assets.add(sample))
+        Some((assets.add(sample), duration_ms))
     }
 }
 
@@ -914,10 +926,14 @@ pub fn play_buffered_sound_scripts(
     };
     let r = resolve_sound(&scripts, &name, rng.next_u32());
     let channel = r.channel.unwrap_or_default();
-    let handle = r
+    let streamed = r
         .streaming
-        .then(|| streamer.load(loader.vfs(), &r.file))
+        .then(|| streamer.load_with_duration(loader.vfs(), &r.file))
         .flatten();
+    let (handle, streamed_duration_ms) = match streamed {
+        Some((h, dur)) => (Some(h), dur),
+        None => (None, None),
+    };
     let played = start_channel_sound(
         &mut commands,
         &mut channels.0,
@@ -937,7 +953,9 @@ pub fn play_buffered_sound_scripts(
         },
     );
     let length = if played.is_some() {
-        sound_length_ms(loader.vfs(), &r.file).unwrap_or(BUFFERED_SOUND_FALLBACK_MS)
+        streamed_duration_ms
+            .or_else(|| sound_length_ms(loader.vfs(), &r.file))
+            .unwrap_or(BUFFERED_SOUND_FALLBACK_MS)
     } else {
         0.0
     };
