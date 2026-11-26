@@ -13,16 +13,16 @@
 
 use bevy::asset::{AssetId, RenderAssetUsages, uuid_handle};
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
-use bevy::mesh::MeshVertexBufferLayoutRef;
+use bevy::mesh::{MeshTag, MeshVertexBufferLayoutRef};
 use bevy::pbr::{
     ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline,
 };
 use bevy::prelude::*;
 use bevy::render::render_resource::{
-    AsBindGroup, Extent3d, Face, RenderPipelineDescriptor, ShaderType,
-    SpecializedMeshPipelineError, TextureDimension, TextureFormat,
+    AsBindGroup, ColorWrites, CompareFunction, Extent3d, Face, RenderPipelineDescriptor,
+    ShaderType, SpecializedMeshPipelineError, TextureDimension, TextureFormat,
 };
-use bevy::shader::ShaderRef;
+use bevy::shader::{ShaderDefVal, ShaderRef};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -97,6 +97,19 @@ pub const Q3_FLAG_DEPTH_WRITE_ON: u32 = 1 << 20;
 pub const Q3_FLAG_DEPTH_WRITE_OFF: u32 = 1 << 21;
 /// Uniform flag (pipeline key): first stage `depthFunc equal`.
 pub const Q3_FLAG_DEPTH_EQUAL: u32 = 1 << 22;
+/// Uniform flag: the surface receives ET's brush fog pass (`RB_FogPass`: `fogPass` set, i.e.
+/// sort `<= seeThrough` or `surfaceparm fog`, and no `nofog`) inside localized fog volumes
+/// (#279). Volumes are synced into [`Q3EnhancedUniform::fog_volumes`].
+pub const Q3_FLAG_FOG_PASS: u32 = 1 << 23;
+/// Uniform flag (pipeline key): draw nothing (`remapShader` to a `surfaceparm nodraw` shader,
+/// #286): every pass fails the depth test and writes no colour.
+pub const Q3_FLAG_NODRAW: u32 = 1 << 24;
+/// Uniform flag: stageless `fogparms` shader (the fog brush's own surfaces): ET draws only its
+/// fog pass, so the surface shows the projected fog colour / alpha and is otherwise invisible.
+pub const Q3_FLAG_FOG_ONLY: u32 = 1 << 25;
+
+/// Maximum number of localized BSP fog volumes (`LUMP_FOGS` brushes) a material projects.
+pub const Q3_MAX_FOG_VOLUMES: usize = 8;
 
 /// GPU wave code: static / CPU-evaluated generator (`noise` waves, constants).
 pub const Q3_WAVE_NONE: u32 = 0;
@@ -189,6 +202,19 @@ pub const Q3_EXT_ALPHA_NORMALZFADE: u32 = 1 << 6;
 /// Stage extension flag: post-light layer blended against the lit colour with its full
 /// `(src, dst)` factors in ET gamma space (instead of plain additive accumulation).
 pub const Q3_EXT_POST_BLEND: u32 = 1 << 7;
+/// Stage extension flag: `rgbGen entity` (entity `shaderRGBA` from the [`MeshTag`], #278).
+pub const Q3_EXT_RGB_ENTITY: u32 = 1 << 8;
+/// Stage extension flag: `rgbGen oneMinusEntity`.
+pub const Q3_EXT_RGB_ONE_MINUS_ENTITY: u32 = 1 << 9;
+/// Stage extension flag: `alphaGen entity`.
+pub const Q3_EXT_ALPHA_ENTITY: u32 = 1 << 10;
+/// Stage extension flag: `alphaGen oneMinusEntity`.
+pub const Q3_EXT_ALPHA_ONE_MINUS_ENTITY: u32 = 1 << 11;
+/// Every entity-colour stage extension flag.
+pub const Q3_EXT_ENTITY_MASK: u32 = Q3_EXT_RGB_ENTITY
+    | Q3_EXT_RGB_ONE_MINUS_ENTITY
+    | Q3_EXT_ALPHA_ENTITY
+    | Q3_EXT_ALPHA_ONE_MINUS_ENTITY;
 
 /// Layer texture-coordinate source: `tcGen base` (`UV_0`).
 pub const Q3_TCGEN_BASE: u32 = 0;
@@ -243,6 +269,37 @@ pub struct Q3StageExtUniform {
     pub gen_params: Vec4,
 }
 
+/// One localized BSP fog volume projected onto surfaces (`RB_CalcFogTexCoords`, #279), in
+/// id Tech 3 Z-up world space.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Reflect, ShaderType)]
+pub struct Q3FogVolumeUniform {
+    /// `xyz`: brush minimum corner, `w`: `fogParms` `tcScale` (`1 / depthForOpaque`).
+    pub mins: Vec4,
+    /// `xyz`: brush maximum corner, `w`: `1` when the volume has a visible fog surface.
+    pub maxs: Vec4,
+    /// Visible side plane: `xyz` outward normal, `w` distance.
+    pub surface: Vec4,
+    /// `rgb`: `fogParms` colour (display space, `tr.identityLight` 1).
+    pub color: Vec4,
+}
+
+impl Q3FogVolumeUniform {
+    /// GPU form of a [`super::fog::FogVolume`].
+    #[must_use]
+    pub fn from_volume(volume: &super::fog::FogVolume) -> Self {
+        let tc_scale = 1.0 / volume.parms.depth_for_opaque.max(1.0);
+        let c = volume.parms.color;
+        Self {
+            mins: volume.mins.extend(tc_scale),
+            maxs: volume
+                .maxs
+                .extend(if volume.surface.is_some() { 1.0 } else { 0.0 }),
+            surface: volume.surface.unwrap_or(Vec4::ZERO),
+            color: Vec4::new(c.x, c.y, c.z, 1.0),
+        }
+    }
+}
+
 /// Type alias for ETGold's enhanced Quake 3 / W:ET PBR material.
 pub type Q3EnhancedMaterial = ExtendedMaterial<StandardMaterial, Q3EnhancedExtension>;
 
@@ -274,7 +331,9 @@ pub struct Q3EnhancedUniform {
     /// CPU-evaluated base stage `rgbGen` (`rgb`) / `alphaGen` (`a`) multiplier.
     pub base_color_mod: Vec4,
     /// `x`: "ET unit light" scale (preset lightmap exposure) for baked vertex lighting and
-    /// additive post-light layers, `y`: active layer count, `zw`: reserved.
+    /// additive post-light layers, `y`: active layer count, `z`: `r_overBrightBits` display
+    /// gain exponent (`tr.overbrightBits`, #285), `w`: stage clock offset in seconds
+    /// (`remapShader` `timeOffset`, #286).
     pub light_params: Vec4,
     /// `distanceCull` fade: `x` = outer distance, `y` = `1 / (outer - inner)`, `z` = alpha
     /// threshold, `w` reserved.
@@ -318,6 +377,10 @@ pub struct Q3EnhancedUniform {
     pub base_tc_offset: Vec4,
     /// Stage extensions: `[0]` = base stage, `[1..=3]` = composited layers 0..2.
     pub stage_ext: [Q3StageExtUniform; Q3_MAX_STAGE_LAYERS + 1],
+    /// `x`: active [`Self::fog_volumes`] count, `y`: volume set generation, `zw`: reserved.
+    pub fog_info: UVec4,
+    /// Localized fog volumes of the map (only read under [`Q3_FLAG_FOG_PASS`]).
+    pub fog_volumes: [Q3FogVolumeUniform; Q3_MAX_FOG_VOLUMES],
 }
 
 impl Default for Q3EnhancedUniform {
@@ -352,6 +415,8 @@ impl Default for Q3EnhancedUniform {
             base_tc_matrix: Vec4::new(1.0, 0.0, 0.0, 1.0),
             base_tc_offset: Vec4::ZERO,
             stage_ext: [Q3StageExtUniform::default(); Q3_MAX_STAGE_LAYERS + 1],
+            fog_info: UVec4::ZERO,
+            fog_volumes: [Q3FogVolumeUniform::default(); Q3_MAX_FOG_VOLUMES],
         }
     }
 }
@@ -410,9 +475,15 @@ impl Q3EnhancedKey {
     pub const DEPTH_WRITE_OFF: u32 = 1 << 9;
     /// Pipeline state (no shader def): `depthFunc equal`.
     pub const DEPTH_EQUAL: u32 = 1 << 10;
+    /// Brush fog volumes projected onto the surface (`Q3_FOG_VOLUMES`, #279).
+    pub const FOG_VOLUMES: u32 = 1 << 11;
+    /// `rgbGen` / `alphaGen entity` read from the instance [`MeshTag`] (`Q3_ENTITY_COLOR`).
+    pub const ENTITY_COLOR: u32 = 1 << 12;
+    /// Pipeline state (no shader def): draw nothing ([`Q3_FLAG_NODRAW`]).
+    pub const NODRAW: u32 = 1 << 13;
 
     /// `(bit, shader def)` table consumed by [`Self::shader_defs`].
-    pub const SHADER_DEFS: [(u32, &'static str); 8] = [
+    pub const SHADER_DEFS: [(u32, &'static str); 10] = [
         (Self::DISTANCE_CULL, "Q3_DISTANCE_CULL"),
         (Self::EXTRA_LAYERS, "Q3_EXTRA_LAYERS"),
         (Self::WATER_OR_GLASS, "Q3_WATER_GLASS"),
@@ -421,6 +492,8 @@ impl Q3EnhancedKey {
         (Self::VISUAL_LAB, "Q3_VISUAL_LAB"),
         (Self::SDR_GRADING, "Q3_SDR_GRADING"),
         (Self::GPU_WAVES, "Q3_GPU_WAVES"),
+        (Self::FOG_VOLUMES, "Q3_FOG_VOLUMES"),
+        (Self::ENTITY_COLOR, "Q3_ENTITY_COLOR"),
     ];
 
     /// Derives the key from a material uniform.
@@ -469,6 +542,18 @@ impl Q3EnhancedKey {
         }
         if (p.flags & Q3_FLAG_DEPTH_EQUAL) != 0 {
             bits |= Self::DEPTH_EQUAL;
+        }
+        if (p.flags & Q3_FLAG_FOG_PASS) != 0 && p.fog_info.x > 0 {
+            bits |= Self::FOG_VOLUMES;
+        }
+        if p.stage_ext
+            .iter()
+            .any(|e| (e.modes.x & Q3_EXT_ENTITY_MASK) != 0)
+        {
+            bits |= Self::ENTITY_COLOR;
+        }
+        if (p.flags & Q3_FLAG_NODRAW) != 0 {
+            bits |= Self::NODRAW;
         }
         Self { bits }
     }
@@ -544,30 +629,74 @@ impl MaterialExtension for Q3EnhancedExtension {
         Q3_ENHANCED_SHADER_HANDLE.into()
     }
 
+    /// Depth / normal prepass and shadow passes run `q3_enhanced.wgsl`'s prepass entry, so
+    /// alpha-tested surfaces cut out with the main pass's base `tcMod`, `alphaGen` and
+    /// `alphaFunc LT128` instead of Bevy's plain base-texture test (#278).
+    fn prepass_fragment_shader() -> ShaderRef {
+        Q3_ENHANCED_SHADER_HANDLE.into()
+    }
+
     fn specialize(
         _pipeline: &MaterialExtensionPipeline,
         descriptor: &mut RenderPipelineDescriptor,
         _layout: &MeshVertexBufferLayoutRef,
         key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        // Only `q3_enhanced.wgsl` consumes the defs (Bevy's own prepass shader does not).
         let key = key.bind_group_data;
         let mut main_pass = false;
         if let Some(fragment) = descriptor.fragment.as_mut()
             && fragment.shader == Q3_ENHANCED_SHADER_HANDLE
         {
+            let has_def = |defs: &[ShaderDefVal], name: &str| {
+                defs.iter()
+                    .any(|d| matches!(d, ShaderDefVal::Bool(n, true) if n == name))
+            };
+            // Main forward pass or the deferred G-buffer pass (the full material shader).
+            main_pass = !has_def(&fragment.shader_defs, "PREPASS_PIPELINE")
+                || has_def(&fragment.shader_defs, "DEFERRED_PREPASS");
             fragment
                 .shader_defs
                 .extend(key.shader_defs().map(Into::into));
-            main_pass = true;
         }
         // Stage `depthWrite` / `depthFunc` (#278), main / deferred pass only: prepass and shadow
         // pipelines keep Bevy's depth state.
         if main_pass && let Some(depth) = descriptor.depth_stencil.as_mut() {
             apply_q3_depth_state(key, depth);
         }
+        if key.contains(Q3EnhancedKey::NODRAW) {
+            apply_q3_nodraw_state(descriptor);
+        }
         Ok(())
     }
+}
+
+/// Pipeline state of [`Q3EnhancedKey::NODRAW`] (every pass, including prepass and shadows):
+/// the depth test always fails and no colour or depth is written.
+pub fn apply_q3_nodraw_state(descriptor: &mut RenderPipelineDescriptor) {
+    if let Some(depth) = descriptor.depth_stencil.as_mut() {
+        depth.depth_compare = Some(CompareFunction::Never);
+        depth.depth_write_enabled = Some(false);
+    }
+    if let Some(fragment) = descriptor.fragment.as_mut() {
+        for target in fragment.targets.iter_mut().flatten() {
+            target.write_mask = ColorWrites::empty();
+        }
+    }
+}
+
+/// [`MeshTag`] carrying an entity's `shaderRGBA` (`refEntity_t::shaderRGBA`) for
+/// `rgbGen` / `alphaGen entity` stages (#278). The colour is stored bit-inverted so untagged
+/// meshes (tag `0`) read opaque white, the colour ETGold assumed before.
+#[must_use]
+pub fn entity_color_mesh_tag(shader_rgba: [u8; 4]) -> MeshTag {
+    MeshTag::new(!u32::from_le_bytes(shader_rgba))
+}
+
+/// CPU mirror of the shader's entity colour decode (`unpack4x8unorm(~tag)`).
+#[must_use]
+pub fn entity_color_from_mesh_tag(tag: u32) -> Vec4 {
+    let [r, g, b, a] = (!tag).to_le_bytes();
+    Vec4::new(r.into(), g.into(), b.into(), a.into()) / 255.0
 }
 
 /// Applies the [`Q3EnhancedKey`] depth bits to a pipeline's depth state. Bevy uses reverse-Z,
@@ -583,7 +712,7 @@ pub fn apply_q3_depth_state(
         depth.depth_write_enabled = Some(false);
     }
     if key.contains(Q3EnhancedKey::DEPTH_EQUAL) {
-        depth.depth_compare = Some(bevy::render::render_resource::CompareFunction::Equal);
+        depth.depth_compare = Some(CompareFunction::Equal);
     }
 }
 
@@ -1024,10 +1153,15 @@ pub fn build_stage_ext(stage: &ShaderStage) -> Q3StageExtUniform {
         };
         ext.tc_stretch = Vec4::new(wave.base, amplitude, wave.phase, wave.freq);
     }
-    if stage.rgb_gen == RgbGen::OneMinusVertex {
-        ext.modes.x |= Q3_EXT_RGB_ONE_MINUS_VERTEX;
+    match stage.rgb_gen {
+        RgbGen::OneMinusVertex => ext.modes.x |= Q3_EXT_RGB_ONE_MINUS_VERTEX,
+        RgbGen::Entity => ext.modes.x |= Q3_EXT_RGB_ENTITY,
+        RgbGen::OneMinusEntity => ext.modes.x |= Q3_EXT_RGB_ONE_MINUS_ENTITY,
+        _ => {}
     }
     match stage.alpha_gen {
+        AlphaGen::Entity => ext.modes.x |= Q3_EXT_ALPHA_ENTITY,
+        AlphaGen::OneMinusEntity => ext.modes.x |= Q3_EXT_ALPHA_ONE_MINUS_ENTITY,
         AlphaGen::LightingSpecular => ext.modes.x |= Q3_EXT_ALPHA_SPECULAR,
         AlphaGen::Portal(range) => {
             ext.modes.x |= Q3_EXT_ALPHA_PORTAL;
@@ -1117,6 +1251,21 @@ pub fn build_stage_layer(stage: &ShaderStage, time_sec: f32) -> Q3StageLayerUnif
 #[must_use]
 pub fn stage_color_mod(stage: &ShaderStage, time_sec: f32) -> Vec4 {
     gen_color_mod(stage.rgb_gen, stage.alpha_gen, time_sec)
+}
+
+/// [`gen_color_mod`] for [`Q3EnhancedMaterial`] stages: `rgbGen` / `alphaGen entity` terms are
+/// neutral (`1`) because `q3_enhanced.wgsl` multiplies the entity colour itself
+/// ([`Q3_EXT_ENTITY_MASK`], #278).
+#[must_use]
+pub fn material_gen_color_mod(rgb_gen: RgbGen, alpha_gen: AlphaGen, time_sec: f32) -> Vec4 {
+    let mut c = gen_color_mod(rgb_gen, alpha_gen, time_sec);
+    if matches!(rgb_gen, RgbGen::Entity | RgbGen::OneMinusEntity) {
+        c = Vec4::new(1.0, 1.0, 1.0, c.w);
+    }
+    if matches!(alpha_gen, AlphaGen::Entity | AlphaGen::OneMinusEntity) {
+        c.w = 1.0;
+    }
+    c
 }
 
 /// [`stage_color_mod`] from the generators alone (no `ShaderStage` construction per frame).
@@ -1275,7 +1424,7 @@ pub fn extract_q3_uniform(
 
     let plan = plan_stage_layers(shader);
     if let Some(base) = plan.base {
-        u.base_color_mod = stage_color_mod(base, 0.0);
+        u.base_color_mod = material_gen_color_mod(base.rgb_gen, base.alpha_gen, 0.0);
         if model != Q3LightingModel::VertexLight
             && matches!(base.rgb_gen, RgbGen::Vertex | RgbGen::ExactVertex)
         {
@@ -1297,6 +1446,7 @@ pub fn extract_q3_uniform(
         .any(|(&post, stage)| post && !is_plain_additive(stage.blend_func));
     for (idx, (slot, stage)) in u.layers.iter_mut().zip(plan.layers.iter()).enumerate() {
         *slot = build_stage_layer(stage, 0.0);
+        slot.color = material_gen_color_mod(stage.rgb_gen, stage.alpha_gen, 0.0);
         u.stage_ext[idx + 1] = build_stage_ext(stage);
         if post_light[idx] {
             slot.modes.z |= Q3_LAYER_POST_LIGHT;
@@ -1350,6 +1500,12 @@ pub fn extract_q3_uniform(
         }
     }
     u.flags |= depth_state_flags(shader);
+    if receives_fog_pass(shader) {
+        u.flags |= Q3_FLAG_FOG_PASS;
+    }
+    if is_fog_only_shader(shader) {
+        u.flags |= Q3_FLAG_FOG_ONLY;
+    }
 
     // Give water a gentle default scroll/turbulence if the stock shader did not specify tcMod
     // (only genuinely see-through water: see `derive_pbr_hint`, #278).
@@ -1406,6 +1562,42 @@ pub fn plan_post_light_layers(shader: &ShaderDef, layers: &[&ShaderStage]) -> Ve
         }
     }
     post
+}
+
+/// Whether ET draws the brush fog pass over `shader` inside a localized fog volume
+/// (`GeneratePermanentShader` `fogPass`: sort `<= SS_SEE_THROUGH` or `surfaceparm fog`;
+/// `RB_FogPass` skips `nofog` shaders). Additive / multiplicative surfaces never carry it.
+#[must_use]
+pub fn receives_fog_pass(shader: &ShaderDef) -> bool {
+    if shader.no_fog {
+        return false;
+    }
+    let pass = shader.sort.as_f32() <= etgold_shader::SortKey::SEETHROUGH.as_f32()
+        || shader.surface_parms.contains(SurfaceParms::FOG);
+    pass && matches!(
+        map_alpha_mode(shader),
+        AlphaMode::Opaque | AlphaMode::Mask(_) | AlphaMode::Blend
+    )
+}
+
+/// Whether `shader` is a stageless fog volume shader (`fogparms` / `surfaceparm fog` without
+/// stages): ET renders nothing but the brush fog pass on its surfaces.
+#[must_use]
+pub fn is_fog_only_shader(shader: &ShaderDef) -> bool {
+    shader.stages.is_empty()
+        && !shader.no_fog
+        && (shader.fog_parms.is_some() || shader.surface_parms.contains(SurfaceParms::FOG))
+}
+
+/// Whether Bevy's distance fog (ET's GL fog of `fogvars` / `CS_FOGVARS`) applies to `shader`:
+/// `nofog` shaders are only fogged through stages with `fog on` (`R_FogOn` per stage in
+/// `RB_IterateStagesGeneric`; `fog off` only matters on `nofog` shaders, #279).
+#[must_use]
+pub fn shader_uses_global_fog(shader: &ShaderDef) -> bool {
+    !shader.no_fog
+        || plan_stage_layers(shader)
+            .base
+            .is_some_and(|stage| stage.fog == Some(true))
 }
 
 /// Pipeline depth flags of `shader` ([`Q3_FLAG_DEPTH_WRITE_ON`] / `_OFF`, [`Q3_FLAG_DEPTH_EQUAL`]):
@@ -1770,6 +1962,14 @@ pub fn build_q3_enhanced_material(inputs: Q3MaterialBuildInputs<'_>) -> Q3Enhanc
         (hint.reflectance.clamp(0.0, 1.0), inputs.roughness_texture)
     };
 
+    // Stageless fog shaders only carry the brush fog pass (`q3_enhanced.wgsl` outputs the fog
+    // colour / alpha); the surface itself is transparent.
+    let fog_only = is_fog_only_shader(inputs.shader);
+    let (base_color, alpha_mode, unlit) = if fog_only {
+        (Color::srgba(1.0, 1.0, 1.0, 0.0), AlphaMode::Blend, true)
+    } else {
+        (base_color, alpha_mode, unlit)
+    };
     let base = StandardMaterial {
         base_color,
         base_color_texture: Some(inputs.diffuse_texture),
@@ -1786,7 +1986,9 @@ pub fn build_q3_enhanced_material(inputs: Q3MaterialBuildInputs<'_>) -> Q3Enhanc
         depth_bias,
         lightmap_exposure: inputs.settings.lightmap_exposure(),
         // Fog colour mixed into a multiply blend would tint the framebuffer.
-        fog_enabled: !inputs.shader.no_fog && alpha_mode != AlphaMode::Multiply,
+        fog_enabled: shader_uses_global_fog(inputs.shader)
+            && alpha_mode != AlphaMode::Multiply
+            && !fog_only,
         unlit,
         ..default()
     };
@@ -2223,7 +2425,7 @@ impl Q3StageAnimation {
     }
 
     fn color_mod(&self, time_sec: f32) -> Vec4 {
-        gen_color_mod(self.rgb_gen, self.alpha_gen, time_sec)
+        material_gen_color_mod(self.rgb_gen, self.alpha_gen, time_sec)
     }
 }
 
@@ -2438,6 +2640,10 @@ pub struct ModelMaterialCache {
     standard_variants:
         HashMap<(AssetId<StandardMaterial>, LightgridVariantKey), Handle<StandardMaterial>>,
     placeholder: Option<(Handle<Mesh>, Handle<StandardMaterial>)>,
+    /// Reverse index of [`Self::q3_templates`] / [`Self::q3_variants`]: the template key
+    /// (shader name) and, for variants, the lightgrid key of every cached material (#286
+    /// `remapShader` on model surfaces).
+    q3_sources: HashMap<AssetId<Q3EnhancedMaterial>, (String, Option<LightgridVariantKey>)>,
 }
 
 impl ModelMaterialCache {
@@ -2455,7 +2661,21 @@ impl ModelMaterialCache {
 
     /// Stores the [`Q3EnhancedMaterial`] template for shader `name`.
     pub fn insert_q3_template(&mut self, name: &str, handle: Handle<Q3EnhancedMaterial>) {
-        self.q3_templates.insert(Self::template_key(name), handle);
+        let key = Self::template_key(name);
+        self.q3_sources.insert(handle.id(), (key.clone(), None));
+        self.q3_templates.insert(key, handle);
+    }
+
+    /// Template key (shader name) and lightgrid variant key of a cached model material, if
+    /// `id` is a [`Self::insert_q3_template`] template or one of its lightgrid variants.
+    #[must_use]
+    pub fn q3_source(
+        &self,
+        id: AssetId<Q3EnhancedMaterial>,
+    ) -> Option<(&str, Option<LightgridVariantKey>)> {
+        self.q3_sources
+            .get(&id)
+            .map(|(name, key)| (name.as_str(), *key))
     }
 
     /// Cached [`StandardMaterial`] template for (unscripted) texture `name`.
@@ -2496,6 +2716,10 @@ impl ModelMaterialCache {
         key.apply_q3(&mut variant, base_tint);
         let handle = materials.add(variant);
         animations.clone_entry(template, &handle);
+        if let Some((name, _)) = self.q3_sources.get(&template.id()) {
+            let name = name.clone();
+            self.q3_sources.insert(handle.id(), (name, Some(key)));
+        }
         self.q3_variants.insert(cache_key, handle.clone());
         handle
     }
@@ -2568,6 +2792,13 @@ impl ModelMaterialCache {
         }
         self.q3_variants.retain(|_, h| in_use(h));
         self.standard_variants.retain(|_, h| in_use(h));
+        let live: std::collections::HashSet<AssetId<Q3EnhancedMaterial>> = self
+            .q3_templates
+            .values()
+            .chain(self.q3_variants.values())
+            .map(Handle::id)
+            .collect();
+        self.q3_sources.retain(|id, _| live.contains(id));
     }
 
     /// Drops every cached handle (map change / disconnect).
@@ -2694,18 +2925,218 @@ pub fn sync_lightmap_debug_system(
     }
 }
 
+/// GPU form of the map's localized fog volumes (first [`Q3_MAX_FOG_VOLUMES`]).
+#[must_use]
+pub fn q3_fog_volume_uniforms(volumes: &[super::fog::FogVolume]) -> Vec<Q3FogVolumeUniform> {
+    volumes
+        .iter()
+        .take(Q3_MAX_FOG_VOLUMES)
+        .map(Q3FogVolumeUniform::from_volume)
+        .collect()
+}
+
+/// ET `R_CreateFogImage` texel (`16 x 16`, S = distance, T = depth) as an alpha in `0..=1`
+/// (mirror of `q3_fog_texel` in `q3_enhanced.wgsl`).
+#[must_use]
+pub fn fog_image_texel(x: i32, y: i32) -> f32 {
+    if x <= 0 {
+        return 0.0;
+    }
+    if x >= 15 {
+        return 1.0;
+    }
+    let a = (270.0 * (x as f32 / 16.0) * (y as f32 / 16.0)).floor();
+    a.min(255.0) / 255.0
+}
+
+/// `tr.fogImage` sampled at `(s, t)` with `GL_LINEAR` / `GL_CLAMP_TO_EDGE` (mirror of
+/// `q3_fog_image`).
+#[must_use]
+pub fn fog_image_alpha(s: f32, t: f32) -> f32 {
+    let p = Vec2::new(s, t) * 16.0 - Vec2::splat(0.5);
+    let i = p.floor();
+    let f = p - i;
+    let (x0, y0) = (i.x as i32, i.y as i32);
+    let c = |v: i32| v.clamp(0, 15);
+    let a = fog_image_texel(c(x0), c(y0)).lerp(fog_image_texel(c(x0 + 1), c(y0)), f.x);
+    let b = fog_image_texel(c(x0), c(y0 + 1)).lerp(fog_image_texel(c(x0 + 1), c(y0 + 1)), f.x);
+    a.lerp(b, f.y)
+}
+
+/// ET:Legacy `RB_CalcFogTexCoords` + `RB_FogPass` for the point `pos` (id Tech 3 Z-up) seen
+/// from `eye` looking along `forward`: `(fog colour, blend alpha)` of the first volume
+/// containing `pos`, or zero alpha outside every volume and while `eye` is inside the volume
+/// (the camera-wide fog of [`super::fog::GlobalFogState::effective`] covers that). Mirror of
+/// `q3_brush_fog` in `q3_enhanced.wgsl`.
+#[must_use]
+pub fn brush_fog(volumes: &[Q3FogVolumeUniform], pos: Vec3, eye: Vec3, forward: Vec3) -> Vec4 {
+    for v in volumes.iter().take(Q3_MAX_FOG_VOLUMES) {
+        let (mins, maxs) = (v.mins.truncate(), v.maxs.truncate());
+        if pos.cmplt(mins - Vec3::ONE).any() || pos.cmpgt(maxs + Vec3::ONE).any() {
+            continue;
+        }
+        if eye.cmpge(mins).all() && eye.cmple(maxs).all() {
+            return Vec4::ZERO;
+        }
+        let tc_scale = v.mins.w;
+        let s = (pos - eye).dot(forward) * tc_scale;
+        let (mut t, mut eye_t) = (0.0, 1.0);
+        if v.maxs.w > 0.5 {
+            let n = v.surface.truncate();
+            t = (v.surface.w - pos.dot(n)) * tc_scale;
+            eye_t = (v.surface.w - eye.dot(n)) * tc_scale;
+        }
+        if eye_t >= 0.0 {
+            t += eye_t;
+        }
+        return v.color.truncate().extend(fog_image_alpha(s, t));
+    }
+    Vec4::ZERO
+}
+
+/// Map- / cvar-wide uniforms every [`Q3EnhancedMaterial`] carries: the localized fog volumes
+/// (#279) and the `r_overBrightBits` display gain (#285).
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Q3SharedUniforms {
+    /// Packed fog volumes.
+    pub fog_volumes: Vec<Q3FogVolumeUniform>,
+    /// Generation of [`Self::fog_volumes`] (bumped on every change).
+    pub fog_generation: u32,
+    /// `tr.overbrightBits` (`r_overBrightBits`, `0..=2`).
+    pub overbright_bits: f32,
+}
+
+impl Q3SharedUniforms {
+    /// Whether any value differs from the stock defaults (no fog volumes, no overbright).
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        self.fog_volumes.is_empty() && self.overbright_bits == 0.0
+    }
+
+    /// `fog_info` a material with `flags` should carry.
+    #[must_use]
+    pub fn fog_info_for(&self, flags: u32) -> UVec4 {
+        if (flags & Q3_FLAG_FOG_PASS) != 0 && !self.fog_volumes.is_empty() {
+            UVec4::new(self.fog_volumes.len() as u32, self.fog_generation, 0, 0)
+        } else {
+            UVec4::ZERO
+        }
+    }
+
+    /// Whether `params` is out of date.
+    #[must_use]
+    pub fn needs_update(&self, params: &Q3EnhancedUniform) -> bool {
+        params.fog_info != self.fog_info_for(params.flags)
+            || params.light_params.z != self.overbright_bits
+    }
+
+    /// Writes the shared values into `params`.
+    pub fn apply(&self, params: &mut Q3EnhancedUniform) {
+        params.fog_info = self.fog_info_for(params.flags);
+        params.fog_volumes = [Q3FogVolumeUniform::default(); Q3_MAX_FOG_VOLUMES];
+        if params.fog_info.x > 0 {
+            for (slot, volume) in params.fog_volumes.iter_mut().zip(&self.fog_volumes) {
+                *slot = *volume;
+            }
+        }
+        params.light_params.z = self.overbright_bits;
+    }
+}
+
+/// [`update_q3_materials_system`] bookkeeping of [`Q3SharedUniforms`].
+#[derive(Debug, Default)]
+pub struct Q3SharedUniformSync {
+    shared: Q3SharedUniforms,
+    last_len: usize,
+    scratch: Vec<AssetId<Q3EnhancedMaterial>>,
+}
+
+/// Brings every material up to date with the shared uniforms. Runs when they change, when the
+/// material count changes, and every frame while they are non-default (new map / model /
+/// remap materials start from the defaults); stock settings cost nothing per frame.
+fn sync_shared_uniforms(
+    sync: &mut Q3SharedUniformSync,
+    fog: Option<&super::fog::GlobalFogState>,
+    render_cvars: Option<&super::image_quality::RenderCvarState>,
+    materials: &mut Assets<Q3EnhancedMaterial>,
+) {
+    let mut changed = false;
+    // `r_wolffog 0` skips `RB_FogPass`.
+    let wolf_fog = render_cvars.is_none_or(|c| c.wolf_fog);
+    let volumes = fog
+        .filter(|_| wolf_fog)
+        .map_or_else(Vec::new, |f| q3_fog_volume_uniforms(&f.volumes));
+    if volumes != sync.shared.fog_volumes {
+        if let Some(f) = fog
+            && f.volumes.len() > Q3_MAX_FOG_VOLUMES
+        {
+            tracing::warn!(
+                volumes = f.volumes.len(),
+                max = Q3_MAX_FOG_VOLUMES,
+                "map has more localized fog volumes than materials project"
+            );
+        }
+        sync.shared.fog_volumes = volumes;
+        sync.shared.fog_generation = sync.shared.fog_generation.wrapping_add(1);
+        changed = true;
+    }
+    let bits = render_cvars.map_or(0.0, |c| c.brightness.clamped().overbright_bits as f32);
+    if bits != sync.shared.overbright_bits {
+        sync.shared.overbright_bits = bits;
+        changed = true;
+    }
+    let len = materials.len();
+    if !changed && sync.shared.is_default() && len == sync.last_len {
+        return;
+    }
+    sync.last_len = len;
+    sync.scratch.clear();
+    sync.scratch.extend(
+        materials
+            .iter()
+            .filter(|(_, m)| sync.shared.needs_update(&m.extension.params))
+            .map(|(id, _)| id),
+    );
+    if !sync.scratch.is_empty() {
+        tracing::debug!(
+            materials = sync.scratch.len(),
+            fog_volumes = sync.shared.fog_volumes.len(),
+            overbright_bits = sync.shared.overbright_bits,
+            "synced shared material uniforms"
+        );
+    }
+    for id in sync.scratch.drain(..) {
+        if let Some(mut material) = materials.get_mut(id) {
+            sync.shared.apply(&mut material.extension.params);
+        }
+    }
+}
+
 /// Per-frame system updating CPU-evaluated `Q3EnhancedMaterial` animations (`animMap` frame
 /// switches and `noise` waves) and synchronizing preset exposure/water-quality/grading changes
 /// live. GPU-animated materials (`tcMod`, water, `sin`/`triangle`/`square`/`sawtooth` waves)
 /// read `globals.time` directly in `q3_enhanced.wgsl` and require zero CPU mutations per frame.
+/// Also keeps the shared fog-volume / overbright uniforms ([`Q3SharedUniforms`]) in sync.
+#[allow(clippy::too_many_arguments)]
 pub fn update_q3_materials_system(
     time: Res<Time>,
     settings: Res<RenderSettings>,
+    fog: Option<Res<super::fog::GlobalFogState>>,
+    render_cvars: Option<Res<super::image_quality::RenderCvarState>>,
     mut materials: ResMut<Assets<Q3EnhancedMaterial>>,
     mut animations: ResMut<Q3MaterialAnimations>,
     mut scratch_ids: Local<Vec<AssetId<Q3EnhancedMaterial>>>,
+    mut shared: Local<Q3SharedUniformSync>,
 ) {
+    sync_shared_uniforms(
+        &mut shared,
+        fog.as_deref(),
+        render_cvars.as_deref(),
+        &mut materials,
+    );
     let elapsed = time.elapsed_secs();
+    // `remapShader` targets run their stage clock from `globals.time - timeOffset` (#286).
+    let elapsed_wrapped = time.elapsed_secs_wrapped();
     if settings.is_changed() {
         let lightmap_exposure = settings.lightmap_exposure();
         let water_quality = settings.water_quality();
@@ -2744,6 +3175,12 @@ pub fn update_q3_materials_system(
         let Some(mat_ref) = materials.get(id) else {
             scratch_ids.push(id);
             continue;
+        };
+        let time_offset = mat_ref.extension.params.light_params.w;
+        let elapsed = if time_offset == 0.0 {
+            elapsed
+        } else {
+            elapsed_wrapped - time_offset
         };
 
         let base_color = anim
@@ -4364,5 +4801,369 @@ mod tests {
         assert_eq!(u.layers[0].modes.z & Q3_LAYER_POST_LIGHT, 0);
         assert_ne!(u.layers[0].modes.z & Q3_LAYER_ACTIVE, 0);
         assert_ne!(u.layers[1].modes.z & Q3_LAYER_ACTIVE, 0);
+    }
+
+    const FOG_SCRIPT: &str = r#"
+        textures/test/fog_canal
+        {
+            surfaceparm fog
+            surfaceparm trans
+            surfaceparm nonsolid
+            fogparms ( 0.2 0.3 0.4 ) 512
+        }
+        textures/test/wall
+        {
+            {
+                map $lightmap
+                rgbGen identity
+            }
+            {
+                map textures/test/wall.tga
+                blendFunc GL_DST_COLOR GL_ZERO
+                rgbGen identity
+            }
+        }
+        textures/test/nofog_wall
+        {
+            nofog
+            {
+                map textures/test/wall.tga
+            }
+        }
+        textures/test/nofog_water
+        {
+            nofog
+            surfaceparm trans
+            {
+                map textures/test/water.tga
+                fog on
+            }
+            {
+                map textures/test/detail.tga
+                blendFunc GL_DST_COLOR GL_ONE
+            }
+        }
+        textures/test/glow
+        {
+            {
+                map textures/test/glow.tga
+                blendFunc add
+            }
+        }
+        textures/test/glass
+        {
+            sort additive
+            {
+                map textures/test/glass.tga
+                blendFunc blend
+            }
+        }
+    "#;
+
+    fn canal_volume() -> Q3FogVolumeUniform {
+        // 512-deep water fog brush `-256..256` x/y, `-512..0` z with its top side visible.
+        Q3FogVolumeUniform::from_volume(&super::super::fog::FogVolume {
+            mins: Vec3::new(-256.0, -256.0, -512.0),
+            maxs: Vec3::new(256.0, 256.0, 0.0),
+            spec: super::super::fog::FogSpec::from_fog_parms(&etgold_shader::FogParms {
+                color: Vec3::new(0.2, 0.3, 0.4),
+                depth_for_opaque: 512.0,
+            })
+            .unwrap(),
+            parms: etgold_shader::FogParms {
+                color: Vec3::new(0.2, 0.3, 0.4),
+                depth_for_opaque: 512.0,
+            },
+            surface: Some(Vec4::new(0.0, 0.0, 1.0, 0.0)),
+        })
+    }
+
+    #[test]
+    fn fog_image_matches_et_fog_texture() {
+        // `R_CreateFogImage`: column 0 transparent, column 15 opaque, else 270 * s * t.
+        assert_eq!(fog_image_texel(0, 15), 0.0);
+        assert_eq!(fog_image_texel(15, 0), 1.0);
+        assert_eq!(fog_image_texel(8, 8), (270.0_f32 * 0.25).floor() / 255.0);
+        assert_eq!(fog_image_texel(14, 15), 221.0 / 255.0);
+        // Clamped bilinear lookup: transparent at the eye, opaque past depthForOpaque.
+        assert_eq!(fog_image_alpha(0.0, 1.0), 0.0);
+        assert_eq!(fog_image_alpha(2.0, 0.0), 1.0);
+        let mid = fog_image_alpha(0.5, 0.5);
+        assert!(mid > 0.2 && mid < 0.35, "{mid}");
+        // Monotonic in distance and depth.
+        assert!(fog_image_alpha(0.6, 0.5) > mid && fog_image_alpha(0.5, 0.6) > mid);
+    }
+
+    #[test]
+    fn brush_fog_projects_volume_onto_surfaces_seen_from_outside() {
+        let vol = canal_volume();
+        assert_eq!(vol.mins.w, 1.0 / 512.0);
+        assert_eq!(vol.maxs.w, 1.0);
+        let vols = [vol];
+        // Viewer above the water looking straight down.
+        let eye = Vec3::new(0.0, 0.0, 256.0);
+        let down = Vec3::NEG_Z;
+        // The fog surface itself carries no fog (`t = 0`).
+        assert_eq!(brush_fog(&vols, Vec3::new(0.0, 0.0, 0.0), eye, down).w, 0.0);
+        // Deeper geometry fogs more; everything is tinted with the fog colour.
+        let shallow = brush_fog(&vols, Vec3::new(0.0, 0.0, -64.0), eye, down);
+        let deep = brush_fog(&vols, Vec3::new(0.0, 0.0, -384.0), eye, down);
+        assert!(shallow.w > 0.0 && deep.w > shallow.w, "{shallow} {deep}");
+        assert!((deep.truncate() - Vec3::new(0.2, 0.3, 0.4)).length() < 1e-6);
+        // Outside every volume: untouched.
+        assert_eq!(
+            brush_fog(&vols, Vec3::new(0.0, 900.0, -64.0), eye, down).w,
+            0.0
+        );
+        // Viewer inside the volume: the camera fog (`render/fog.rs`) handles it.
+        let inside = Vec3::new(0.0, 0.0, -100.0);
+        assert_eq!(
+            brush_fog(&vols, Vec3::new(0.0, 0.0, -300.0), inside, down).w,
+            0.0
+        );
+        // Surface-less volumes fog by distance only (`eyeT = 1`).
+        let mut bare = vol;
+        bare.maxs.w = 0.0;
+        let eye_side = Vec3::new(-600.0, 0.0, -200.0);
+        let far = brush_fog(&[bare], Vec3::new(200.0, 0.0, -200.0), eye_side, Vec3::X);
+        let near = brush_fog(&[bare], Vec3::new(-250.0, 0.0, -200.0), eye_side, Vec3::X);
+        assert!(far.w > near.w && near.w > 0.0, "{near} {far}");
+    }
+
+    #[test]
+    fn fog_pass_and_per_stage_fog_follow_et_shader_rules() {
+        let lib = library(FOG_SCRIPT);
+        let get = |n: &str| lib.get(n).unwrap_or_else(|| panic!("{n}"));
+        // Opaque world surfaces and the fog shader itself get the brush fog pass.
+        assert!(receives_fog_pass(get("textures/test/wall")));
+        assert!(receives_fog_pass(get("textures/test/fog_canal")));
+        // The fog brush's own stageless surfaces only carry the fog pass.
+        let canal = build_test_material(
+            get("textures/test/fog_canal"),
+            false,
+            &RenderSettings::default(),
+        );
+        assert_ne!(canal.extension.params.flags & Q3_FLAG_FOG_ONLY, 0);
+        assert_eq!(canal.base.alpha_mode, AlphaMode::Blend);
+        assert_eq!(canal.base.base_color.alpha(), 0.0);
+        assert!(!is_fog_only_shader(get("textures/test/wall")));
+        // `nofog`, additive and translucent sorts past `seeThrough` do not.
+        assert!(!receives_fog_pass(get("textures/test/nofog_wall")));
+        assert!(!receives_fog_pass(get("textures/test/glow")));
+        assert!(!receives_fog_pass(get("textures/test/glass")));
+        let settings = RenderSettings::with_preset(VisualPreset::Classic);
+        let wall = build_test_material(get("textures/test/wall"), true, &settings);
+        assert_ne!(wall.extension.params.flags & Q3_FLAG_FOG_PASS, 0);
+        // No fog volumes on the map: the permutation is unchanged (stock maps).
+        assert!(!key_of(&wall).contains(Q3EnhancedKey::FOG_VOLUMES));
+
+        // Global (distance) fog: `nofog` shaders are fogged only through `fog on` stages.
+        assert!(shader_uses_global_fog(get("textures/test/wall")));
+        assert!(!shader_uses_global_fog(get("textures/test/nofog_wall")));
+        assert!(shader_uses_global_fog(get("textures/test/nofog_water")));
+        let water = build_test_material(get("textures/test/nofog_water"), false, &settings);
+        assert!(water.base.fog_enabled);
+        let nofog = build_test_material(get("textures/test/nofog_wall"), false, &settings);
+        assert!(!nofog.base.fog_enabled);
+    }
+
+    #[test]
+    fn shared_uniforms_sync_fog_volumes_and_overbright_into_materials() {
+        use super::super::fog::GlobalFogState;
+        use super::super::image_quality::RenderCvarState;
+        let lib = library(FOG_SCRIPT);
+        let settings = RenderSettings::with_preset(VisualPreset::Classic);
+        let mut materials = Assets::<Q3EnhancedMaterial>::default();
+        let wall = materials.add(build_test_material(
+            lib.get("textures/test/wall").unwrap(),
+            true,
+            &settings,
+        ));
+        let glow = materials.add(build_test_material(
+            lib.get("textures/test/glow").unwrap(),
+            false,
+            &settings,
+        ));
+        let mut sync = Q3SharedUniformSync::default();
+        let mut fog = GlobalFogState::default();
+        let mut cvars = RenderCvarState::default();
+
+        // Stock: nothing to project, no overbright.
+        sync_shared_uniforms(&mut sync, Some(&fog), Some(&cvars), &mut materials);
+        for id in [wall.id(), glow.id()] {
+            let p = &materials.get(id).unwrap().extension.params;
+            assert_eq!(p.fog_info, UVec4::ZERO);
+            assert_eq!(p.light_params.z, 0.0);
+        }
+
+        let vol = canal_volume();
+        fog.volumes = vec![super::super::fog::FogVolume {
+            mins: vol.mins.truncate(),
+            maxs: vol.maxs.truncate(),
+            spec: super::super::fog::FogSpec::from_fog_parms(&etgold_shader::FogParms {
+                color: Vec3::new(0.2, 0.3, 0.4),
+                depth_for_opaque: 512.0,
+            })
+            .unwrap(),
+            parms: etgold_shader::FogParms {
+                color: Vec3::new(0.2, 0.3, 0.4),
+                depth_for_opaque: 512.0,
+            },
+            surface: Some(vol.surface),
+        }];
+        cvars.brightness.overbright_bits = 1;
+        sync_shared_uniforms(&mut sync, Some(&fog), Some(&cvars), &mut materials);
+        let w = materials.get(wall.id()).unwrap();
+        assert_eq!(w.extension.params.fog_info.x, 1);
+        assert_eq!(w.extension.params.fog_volumes[0], vol);
+        assert_eq!(w.extension.params.light_params.z, 1.0);
+        assert!(key_of(w).contains(Q3EnhancedKey::FOG_VOLUMES));
+        let g = materials.get(glow.id()).unwrap();
+        assert_eq!(
+            g.extension.params.fog_info,
+            UVec4::ZERO,
+            "additive: no fog pass"
+        );
+        assert!(!key_of(g).contains(Q3EnhancedKey::FOG_VOLUMES));
+
+        // Materials created later (models, remap targets) pick the shared values up.
+        let late = materials.add(build_test_material(
+            lib.get("textures/test/wall").unwrap(),
+            false,
+            &settings,
+        ));
+        sync_shared_uniforms(&mut sync, Some(&fog), Some(&cvars), &mut materials);
+        assert_eq!(
+            materials
+                .get(late.id())
+                .unwrap()
+                .extension
+                .params
+                .fog_info
+                .x,
+            1
+        );
+
+        // `r_wolffog 0` drops the projection (`RB_FogPass`).
+        cvars.wolf_fog = false;
+        sync_shared_uniforms(&mut sync, Some(&fog), Some(&cvars), &mut materials);
+        assert_eq!(
+            materials.get(wall.id()).unwrap().extension.params.fog_info,
+            UVec4::ZERO
+        );
+        cvars.wolf_fog = true;
+
+        // Back to a map without fog volumes.
+        fog.volumes.clear();
+        cvars.brightness.overbright_bits = 0;
+        sync_shared_uniforms(&mut sync, Some(&fog), Some(&cvars), &mut materials);
+        let w = materials.get(wall.id()).unwrap();
+        assert_eq!(w.extension.params.fog_info, UVec4::ZERO);
+        assert_eq!(w.extension.params.light_params.z, 0.0);
+        assert_eq!(key_of(w).bits & Q3EnhancedKey::FOG_VOLUMES, 0);
+    }
+
+    #[test]
+    fn entity_colour_stages_read_the_instance_mesh_tag() {
+        let lib = library(
+            r#"
+            bullet1
+            {
+                cull disable
+                sort additive
+                {
+                    map models/weaphits/bullet1.tga
+                    blendfunc GL_ONE GL_ONE
+                    rgbGen oneMinusEntity
+                }
+                {
+                    map models/weaphits/bullet2.tga
+                    blendfunc GL_ONE GL_ONE
+                    rgbGen entity
+                    alphaGen entity
+                }
+            }
+            "#,
+        );
+        let bullet = lib.get("bullet1").expect("bullet1");
+        let u = extract_q3_uniform(bullet, false, &RenderSettings::default());
+        assert_ne!(u.stage_ext[0].modes.x & Q3_EXT_RGB_ONE_MINUS_ENTITY, 0);
+        assert_ne!(u.stage_ext[1].modes.x & Q3_EXT_RGB_ENTITY, 0);
+        assert_ne!(u.stage_ext[1].modes.x & Q3_EXT_ALPHA_ENTITY, 0);
+        // The CPU terms are neutral: the shader multiplies the entity colour itself.
+        assert_eq!(u.base_color_mod, Vec4::ONE);
+        assert_eq!(u.layers[0].color, Vec4::ONE);
+        assert!(Q3EnhancedKey::from_params(&u).contains(Q3EnhancedKey::ENTITY_COLOR));
+        // Untagged meshes read opaque white (the previous assumption).
+        assert_eq!(entity_color_from_mesh_tag(0), Vec4::ONE);
+        let tag = entity_color_mesh_tag([255, 128, 0, 64]);
+        let c = entity_color_from_mesh_tag(tag.value);
+        assert!((c - Vec4::new(1.0, 128.0 / 255.0, 0.0, 64.0 / 255.0)).length() < 1e-6);
+        // Shaders without entity terms keep the lean permutation.
+        let wall = library(FOG_SCRIPT);
+        let w = extract_q3_uniform(
+            wall.get("textures/test/wall").unwrap(),
+            true,
+            &RenderSettings::default(),
+        );
+        assert!(!Q3EnhancedKey::from_params(&w).contains(Q3EnhancedKey::ENTITY_COLOR));
+    }
+
+    #[test]
+    fn nodraw_key_disables_every_pass() {
+        let mut material =
+            plain_q3_material(StandardMaterial::default(), &RenderSettings::default());
+        material.extension.params.flags |= Q3_FLAG_NODRAW;
+        let key = key_of(&material);
+        assert!(key.contains(Q3EnhancedKey::NODRAW));
+        let mut descriptor = RenderPipelineDescriptor {
+            depth_stencil: Some(bevy::render::render_resource::DepthStencilState {
+                format: TextureFormat::Depth32Float,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(CompareFunction::GreaterEqual),
+                stencil: default(),
+                bias: default(),
+            }),
+            ..default()
+        };
+        apply_q3_nodraw_state(&mut descriptor);
+        let depth = descriptor.depth_stencil.expect("depth");
+        assert_eq!(depth.depth_compare, Some(CompareFunction::Never));
+        assert_eq!(depth.depth_write_enabled, Some(false));
+    }
+
+    #[test]
+    fn wgsl_mirrors_new_flags_and_uniform_tail() {
+        for (name, value) in [
+            ("Q3_FLAG_FOG_PASS", Q3_FLAG_FOG_PASS),
+            ("Q3_FLAG_FOG_ONLY", Q3_FLAG_FOG_ONLY),
+            ("Q3_EXT_RGB_ENTITY", Q3_EXT_RGB_ENTITY),
+            ("Q3_EXT_RGB_ONE_MINUS_ENTITY", Q3_EXT_RGB_ONE_MINUS_ENTITY),
+            ("Q3_EXT_ALPHA_ENTITY", Q3_EXT_ALPHA_ENTITY),
+            (
+                "Q3_EXT_ALPHA_ONE_MINUS_ENTITY",
+                Q3_EXT_ALPHA_ONE_MINUS_ENTITY,
+            ),
+        ] {
+            let decl = format!("const {name}: u32 = 1u << {}u;", value.trailing_zeros());
+            assert!(Q3_ENHANCED_SHADER_SOURCE.contains(&decl), "{decl}");
+        }
+        assert!(Q3_ENHANCED_SHADER_SOURCE.contains(&format!(
+            "fog_volumes: array<Q3FogVolume, {Q3_MAX_FOG_VOLUMES}>,"
+        )));
+        // The uniform tail order matches `Q3EnhancedUniform`.
+        let ext = Q3_ENHANCED_SHADER_SOURCE
+            .find("stage_ext: array<Q3StageExt, 4>,")
+            .expect("stage_ext");
+        let info = Q3_ENHANCED_SHADER_SOURCE
+            .find("fog_info: vec4<u32>,")
+            .expect("fog_info");
+        assert!(ext < info);
+        // The material is its own prepass shader (LT128 / tcMod cutouts in depth and shadows).
+        assert!(matches!(
+            <Q3EnhancedExtension as MaterialExtension>::prepass_fragment_shader(),
+            ShaderRef::Handle(h) if h == Q3_ENHANCED_SHADER_HANDLE
+        ));
+        assert!(Q3_ENHANCED_SHADER_SOURCE.contains("fn q3_prepass_alpha_discard("));
     }
 }

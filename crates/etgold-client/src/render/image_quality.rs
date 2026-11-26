@@ -49,6 +49,8 @@ pub const RENDER_CVAR_DEFAULTS: &[(&str, &str)] = &[
     ("r_overBrightBits", "0"),
     // #286 dynamic lights (`R_AddLightToScene` drops every dlight at `0`)
     ("r_dynamiclight", "1"),
+    // #279 BSP brush fog volumes (`RB_FogPass` is skipped at `0`)
+    ("r_wolffog", "1"),
     // #38 / #66 sky, foliage, flares & coronas
     ("r_fastsky", "0"),
     ("cg_skybox", "1"),
@@ -619,6 +621,8 @@ pub struct RenderCvarState {
     pub lod_scale: f32,
     /// `r_dynamiclight`: `0` drops every dynamic light (`R_AddLightToScene`).
     pub dynamic_lights: bool,
+    /// `r_wolffog`: `0` skips the brush fog volume pass (`RB_FogPass`).
+    pub wolf_fog: bool,
 }
 
 impl Default for RenderCvarState {
@@ -637,6 +641,7 @@ impl Default for RenderCvarState {
             lod_bias: 0,
             lod_scale: etgold_models::lod::DEFAULT_LOD_SCALE,
             dynamic_lights: true,
+            wolf_fog: true,
         }
     }
 }
@@ -691,6 +696,7 @@ impl RenderCvarState {
             lod_bias: i("r_lodbias", 0).clamp(-2, 2),
             lod_scale: f("r_lodscale", d.lod_scale).clamp(0.0, 20.0),
             dynamic_lights: i("r_dynamiclight", 1) != 0,
+            wolf_fog: i("r_wolffog", 1) != 0,
         }
     }
 }

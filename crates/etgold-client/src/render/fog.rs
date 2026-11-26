@@ -170,6 +170,11 @@ pub struct FogVolume {
     pub maxs: glam::Vec3,
     /// Fog of the volume.
     pub spec: FogSpec,
+    /// Raw `fogParms` of the fog shader (surface fog projection, `RB_CalcFogTexCoords`).
+    pub parms: FogParms,
+    /// Visible side plane (`visibleSide`, outward normal `xyz`, distance `w`); `None` fogs
+    /// every surface of the volume by distance only (`hasSurface = qfalse`).
+    pub surface: Option<glam::Vec4>,
 }
 
 impl FogVolume {
@@ -303,11 +308,24 @@ pub fn map_fog_volumes(bsp: &BspMap, shaders: &ShaderLibrary) -> Vec<FogVolume> 
             };
             let mins = glam::Vec3::new(-dist(0)?, -dist(2)?, -dist(4)?);
             let maxs = glam::Vec3::new(dist(1)?, dist(3)?, dist(5)?);
-            let spec = shaders
-                .get(&fog.shader)
-                .and_then(|d| d.fog_parms)
-                .and_then(|p| FogSpec::from_fog_parms(&p))?;
-            (mins.cmple(maxs).all()).then_some(FogVolume { mins, maxs, spec })
+            let parms = shaders.get(&fog.shader).and_then(|d| d.fog_parms)?;
+            let spec = FogSpec::from_fog_parms(&parms)?;
+            // `R_LoadFogs`: `visibleSide` outside the brush's sides means no fog surface.
+            let surface = usize::try_from(fog.visible_side)
+                .ok()
+                .filter(|&side| usize::try_from(brush.num_sides).is_ok_and(|n| side < n))
+                .and_then(|side| {
+                    let side = bsp.brush_sides.get(first + side)?;
+                    let plane = bsp.planes.get(usize::try_from(side.plane_num).ok()?)?;
+                    Some(plane.normal.extend(plane.dist))
+                });
+            (mins.cmple(maxs).all()).then_some(FogVolume {
+                mins,
+                maxs,
+                spec,
+                parms,
+                surface,
+            })
         })
         .collect()
 }
@@ -640,14 +658,16 @@ mod tests {
 
     #[test]
     fn localized_fog_volume_fogs_the_view_while_inside() {
+        let parms = FogParms {
+            color: Vec3::new(0.1, 0.2, 0.3),
+            depth_for_opaque: 256.0,
+        };
         let vol = FogVolume {
             mins: glam::Vec3::new(-64.0, -64.0, -128.0),
             maxs: glam::Vec3::new(64.0, 64.0, 0.0),
-            spec: FogSpec::from_fog_parms(&FogParms {
-                color: Vec3::new(0.1, 0.2, 0.3),
-                depth_for_opaque: 256.0,
-            })
-            .unwrap(),
+            spec: FogSpec::from_fog_parms(&parms).unwrap(),
+            parms,
+            surface: Some(glam::Vec4::new(0.0, 0.0, 1.0, 0.0)),
         };
         assert!(vol.contains(glam::Vec3::new(0.0, 0.0, -10.0)));
         assert!(!vol.contains(glam::Vec3::new(0.0, 0.0, 10.0)));
