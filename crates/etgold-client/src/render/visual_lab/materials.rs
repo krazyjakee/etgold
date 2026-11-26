@@ -113,6 +113,45 @@ pub fn ibl_local_weight(baked: Option<Vec3>) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// Classic hardcoded water Fresnel reflection albedo (`q3_enhanced.wgsl`, linear), used with IBL
+/// off.
+pub const CLASSIC_WATER_SKY_REFLECT: Vec3 = Vec3::new(0.55, 0.72, 0.88);
+
+/// Probe luminance (linear) treated as a full-brightness daylight sky by
+/// [`water_sky_reflect_albedo`]; dimmer probes reflect proportionally darker (down to
+/// [`WATER_SKY_REFLECT_MIN_BRIGHTNESS`]).
+const WATER_SKY_REFLECT_DAYLIGHT_LUM: f32 = 0.12;
+
+/// Floor of the relative brightness of the IBL water reflection (night / overcast probes).
+pub const WATER_SKY_REFLECT_MIN_BRIGHTNESS: f32 = 0.35;
+
+/// Water Fresnel reflection *albedo* (`exp_sky_tint.rgb`, `#188`) derived from the sky probe's
+/// average linear *radiance* `probe`.
+///
+/// The water shader mixes this albedo into the base colour before baked lighting, exactly like
+/// the classic [`CLASSIC_WATER_SKY_REFLECT`] constant, so a raw probe average (farbox texels are
+/// display radiance: `~0.05..0.3` linear) is far too dark there and flattens the Fresnel band to
+/// the water's own grey (battery's 8x8 slate `wurzburg_env` farbox averages `~0.08`). The probe
+/// therefore only supplies the hue (mildly desaturated) and a relative brightness (square-root
+/// response, floored at [`WATER_SKY_REFLECT_MIN_BRIGHTNESS`]); the level is the classic
+/// reflection's luminance.
+#[must_use]
+pub fn water_sky_reflect_albedo(probe: Vec3) -> Vec3 {
+    let lum_w = Vec3::new(0.2126, 0.7152, 0.0722);
+    let probe = probe.max(Vec3::ZERO);
+    let lum = probe.dot(lum_w);
+    let classic_lum = CLASSIC_WATER_SKY_REFLECT.dot(lum_w);
+    let hue = if lum > 1e-4 {
+        Vec3::ONE.lerp(probe / lum, 0.75)
+    } else {
+        CLASSIC_WATER_SKY_REFLECT / classic_lum
+    };
+    let brightness = (lum / WATER_SKY_REFLECT_DAYLIGHT_LUM)
+        .sqrt()
+        .clamp(WATER_SKY_REFLECT_MIN_BRIGHTNESS, 1.0);
+    (hue * classic_lum * brightness).clamp(Vec3::ZERO, Vec3::ONE)
+}
+
 /// Vertical tolerance (Quake units) of the `#194` exposure test: a surface within this distance
 /// below its column's highest solid surface counts as that (exposed) top surface.
 pub const WEATHER_EXPOSURE_MARGIN: f32 = 12.0;
@@ -233,10 +272,11 @@ pub fn sync_visual_lab_materials_system(
         })
         .unwrap_or((Vec3::new(0.06, 0.14, 0.18), 0.0));
 
+    let reflect = water_sky_reflect_albedo(runtime.sky_reflect_tint);
     let sky_tint = Vec4::new(
-        runtime.sky_reflect_tint.x,
-        runtime.sky_reflect_tint.y,
-        runtime.sky_reflect_tint.z,
+        reflect.x,
+        reflect.y,
+        reflect.z,
         if fog_state.underwater { 1.0 } else { 0.0 },
     );
     let sun_dir = Vec4::new(
@@ -501,6 +541,32 @@ mod tests {
         img.write_to(&mut out, image::ImageFormat::Png)
             .expect("encode png");
         out.into_inner()
+    }
+
+    #[test]
+    fn water_sky_reflect_albedo_keeps_classic_level_and_probe_hue() {
+        let lum = |c: Vec3| c.dot(Vec3::new(0.2126, 0.7152, 0.0722));
+        let classic = lum(CLASSIC_WATER_SKY_REFLECT);
+        // Battery's dark slate farbox probe (sRGB 77,80,91): bluish, near classic brightness
+        // instead of a reflection as dark as the water itself.
+        let slate = Vec3::new(0.074, 0.080, 0.104);
+        let r = water_sky_reflect_albedo(slate);
+        assert!(r.z > r.y && r.y > r.x, "{r:?}");
+        assert!(lum(r) > classic * 0.75 && lum(r) <= classic + 1e-4, "{r:?}");
+        // Bright day sky: full classic level; warm sky stays warm.
+        let warm = water_sky_reflect_albedo(Vec3::new(0.45, 0.32, 0.2));
+        assert!(
+            (lum(warm) - classic).abs() < 0.08 && warm.x > warm.z,
+            "{warm:?}"
+        );
+        // Night sky: dimmed to the floor but never black; black / negative probes are safe.
+        let night = water_sky_reflect_albedo(Vec3::new(0.002, 0.003, 0.008));
+        let floor = classic * WATER_SKY_REFLECT_MIN_BRIGHTNESS;
+        assert!((lum(night) - floor).abs() < 0.05, "{night:?}");
+        for probe in [Vec3::ZERO, Vec3::splat(-1.0), Vec3::new(5.0, 0.0, 0.0)] {
+            let c = water_sky_reflect_albedo(probe);
+            assert!(c.is_finite() && c.cmpge(Vec3::ZERO).all() && c.cmple(Vec3::ONE).all());
+        }
     }
 
     #[test]

@@ -27,27 +27,46 @@ use crate::render::sky::SkyPortalCamera;
 pub struct VisualLabFogVolume;
 
 /// Target extinction (per Quake unit) of the volumetric sun-shaft medium at
-/// `r_expVolumetricIntensity 1` (`#190`): ~8% attenuation over a 32-unit doorway, ~60% over a
-/// 384-unit courtyard.
-pub const VOLUMETRIC_TARGET_DENSITY: f32 = 0.0025;
+/// `r_expVolumetricIntensity 1` (`#190`): a thin, purely scattering haze (~6% attenuation over
+/// a 1000-unit sight line). The visible effect is the sun light it scatters in (Bevy scales that
+/// by the sun's ~30 klx illuminance, so even this thin medium yields clear shafts toward the
+/// sun), not the extinction: a denser medium only darkens the frame and the sky.
+pub const VOLUMETRIC_TARGET_DENSITY: f32 = 0.000_06;
+
+/// Henyey-Greenstein asymmetry of the haze: strongly forward scattering, so the in-scattered
+/// sun light concentrates in shafts toward the sun instead of a uniform wash over the frame.
+pub const VOLUMETRIC_SCATTERING_ASYMMETRY: f32 = 0.7;
+
+/// Half edge (Quake units) of the camera-centred volumetric fog cube (`#190`).
+///
+/// Bevy attenuates the in-scattered sun light by `exp(-density * bounding_radius)` of the whole
+/// volume and only in-scatters inside the sun's shadow cascades, so a world-sized volume (radius
+/// ~5000+ units on stock maps) extinguished every shaft while still darkening the frame and the
+/// sky. A camera-attached cube keeps the radius (`sqrt(3) * 1536 ~= 2660`) inside the shortest
+/// preset cascade range (Ultra 3072 units) and bounds the sky's extinction to a few percent.
+pub const VOLUMETRIC_VOLUME_HALF_EXTENT: f32 = 1536.0;
 
 /// Fraction of the target density always kept so shafts stay faintly visible on foggy maps.
 pub const VOLUMETRIC_MIN_FRACTION: f32 = 0.1;
 
-/// Volumetric `FogVolume::density_factor` for `intensity` given the view's effective map fog
-/// (`#190`).
+/// Map-fog extinction (per Quake unit) at which the volumetric medium is backed off to
+/// [`VOLUMETRIC_MIN_FRACTION`]: linear fog that is opaque at ~1500 units (`ln 20 / 1500`).
+pub const VOLUMETRIC_DENSE_FOG_EXTINCTION: f32 = 0.002;
+
+/// Volumetric `FogVolume::density_factor` (pure scattering, so the extinction) for `intensity`
+/// given the view's effective map fog (`#190`).
 ///
 /// The map's own fog (`fogvars` / `fogParms` / server / water fog) is already a participating
-/// medium with extinction `k` ([`FogSpec::extinction_coefficient`]). The volumetric pass only
-/// supplies the part of the target medium the map fog does not: `target - k`, floored at
-/// [`VOLUMETRIC_MIN_FRACTION`] of the target. Total extinction therefore never exceeds
-/// `max(k, target)` (plus the small floor), so dense-fog maps never double-fog and clear maps
-/// get the full effect.
+/// medium with extinction `k` ([`FogSpec::extinction_coefficient`]). The volumetric haze backs
+/// off linearly with `k`, down to [`VOLUMETRIC_MIN_FRACTION`] of the target at
+/// [`VOLUMETRIC_DENSE_FOG_EXTINCTION`], so dense-fog maps (radar, fueldump, night maps) never
+/// double-fog, while the very light far fog of sunny maps (oasis: opaque at 20480 units) keeps
+/// almost the full effect.
 #[must_use]
 pub fn volumetric_density(intensity: f32, map_fog: Option<FogSpec>) -> f32 {
     let target = VOLUMETRIC_TARGET_DENSITY * intensity.clamp(0.0, 2.0);
     let map_k = map_fog.map_or(0.0, |f| f.extinction_coefficient());
-    (target - map_k).clamp(target * VOLUMETRIC_MIN_FRACTION, target.max(1e-6))
+    target * (1.0 - map_k / VOLUMETRIC_DENSE_FOG_EXTINCTION).clamp(VOLUMETRIC_MIN_FRACTION, 1.0)
 }
 
 /// Applies Visual Lab camera components (`GeneratedEnvironmentMapLight`, `VolumetricFog`,
@@ -143,22 +162,25 @@ pub fn apply_visual_lab_camera_system(
             ec.try_remove::<VolumetricLight>();
         }
     }
-    if volumetric_eligible {
+    // The volume rides on the (first) game camera so it always surrounds the view.
+    let fog_anchor = cameras.iter().next().map(|(e, _)| e);
+    if volumetric_eligible && let Some(anchor) = fog_anchor {
         let density = volumetric_density(eff.volumetric_intensity, fog_state.effective());
-        let fog_color = Color::LinearRgba(LinearRgba::rgb(
-            runtime.sun_color_linear.x,
-            runtime.sun_color_linear.y,
-            runtime.sun_color_linear.z,
-        ));
+        // Pure scattering (air): out-scattering only, white albedo (the sun's own colour tints
+        // the in-scattered light).
         let volume = FogVolume {
-            fog_color,
+            fog_color: Color::WHITE,
+            absorption: 0.0,
+            scattering: 1.0,
             density_factor: density,
+            scattering_asymmetry: VOLUMETRIC_SCATTERING_ASYMMETRY,
             ..default()
         };
-        let tf = Transform::from_translation(runtime.world_center_bevy)
-            .with_scale(runtime.world_extents_bevy);
+        let tf = Transform::from_scale(Vec3::splat(2.0 * VOLUMETRIC_VOLUME_HALF_EXTENT));
         if let Some(existing) = runtime.volumetric_volume {
-            commands.entity(existing).try_insert((volume, tf));
+            commands
+                .entity(existing)
+                .try_insert((volume, tf, ChildOf(anchor)));
         } else {
             let ent = commands
                 .spawn((
@@ -167,6 +189,7 @@ pub fn apply_visual_lab_camera_system(
                     VisualLabFogVolume,
                     volume,
                     tf,
+                    ChildOf(anchor),
                 ))
                 .id();
             runtime.volumetric_volume = Some(ent);
@@ -211,12 +234,10 @@ pub fn apply_visual_lab_camera_system(
         // #190 VolumetricFog on camera
         if volumetric_eligible {
             ec.insert(VolumetricFog {
-                ambient_color: Color::LinearRgba(LinearRgba::rgb(
-                    runtime.sky_reflect_tint.x,
-                    runtime.sky_reflect_tint.y,
-                    runtime.sky_reflect_tint.z,
-                )),
-                ambient_intensity: 0.02 * eff.volumetric_intensity,
+                // Bevy's ambient term ignores the density (`exp(-length * extinction)` of the
+                // unscaled coefficients): with a scattering coefficient of 1 it is always ~0.
+                ambient_color: Color::BLACK,
+                ambient_intensity: 0.0,
                 jitter: if eff.aa_mode == VisualLabAaMode::Taa {
                     0.5
                 } else {
@@ -353,28 +374,29 @@ mod tests {
     }
 
     #[test]
-    fn volumetric_density_subtracts_map_fog_extinction() {
+    fn volumetric_density_backs_off_under_map_fog() {
         let target = VOLUMETRIC_TARGET_DENSITY * 0.6;
-        assert!((volumetric_density(0.6, None) - target).abs() < 1e-9);
-        // Thin far fog barely changes the volume; dense fog floors it (never double fog).
+        assert!((volumetric_density(0.6, None) - target).abs() < 1e-12);
+        // Oasis-like light far fog barely changes the haze; dense fog floors it (never double
+        // fog).
         let thin = FogSpec::from_gl(0.0, 20_000.0, Vec3::ONE, 1.1);
         let dense = FogSpec::from_gl(0.0, 900.0, Vec3::ONE, 1.1);
         let thin_d = volumetric_density(0.6, thin);
         assert!(thin_d < target && thin_d > target * 0.9);
-        assert!((volumetric_density(0.6, dense) - target * VOLUMETRIC_MIN_FRACTION).abs() < 1e-9);
-        // Combined extinction stays within max(map, target) + floor.
-        for end in [600.0, 1500.0, 3000.0, 6000.0, 12_000.0] {
-            let fog = FogSpec::from_gl(0.0, end, Vec3::ONE, 1.1);
-            let k = fog.unwrap().extinction_coefficient();
-            let total = k + volumetric_density(1.0, fog);
-            assert!(
-                total
-                    <= k.max(VOLUMETRIC_TARGET_DENSITY)
-                        + VOLUMETRIC_TARGET_DENSITY * VOLUMETRIC_MIN_FRACTION
-                        + 1e-9
-            );
+        assert!((volumetric_density(0.6, dense) - target * VOLUMETRIC_MIN_FRACTION).abs() < 1e-12);
+        // Denser map fog never yields more haze, and the haze never exceeds the target.
+        let mut last = f32::INFINITY;
+        for end in [20_000.0, 12_000.0, 6000.0, 3000.0, 1500.0, 600.0] {
+            let d = volumetric_density(1.0, FogSpec::from_gl(0.0, end, Vec3::ONE, 1.1));
+            assert!(d <= last && d <= VOLUMETRIC_TARGET_DENSITY);
+            assert!(d >= VOLUMETRIC_TARGET_DENSITY * VOLUMETRIC_MIN_FRACTION - 1e-12);
+            last = d;
         }
         assert_eq!(volumetric_density(0.0, None), 0.0);
+        // A volume-wide sight line keeps the sky essentially unattenuated at full intensity.
+        let max_ray = VOLUMETRIC_VOLUME_HALF_EXTENT * 3.0_f32.sqrt();
+        assert!((-volumetric_density(2.0, None) * max_ray).exp() > 0.6);
+        assert!(max_ray < crate::render::presets::ULTRA_SHADOW_MAX_DISTANCE);
     }
 
     #[test]
@@ -411,6 +433,14 @@ mod tests {
         let vols = fog_volumes(&mut app);
         assert_eq!(vols.len(), 1);
         assert!((vols[0].density_factor - volumetric_density(0.6, None)).abs() < 1e-9);
+        // Pure scattering haze riding on the camera (bounded radius, inside the cascades).
+        assert_eq!((vols[0].absorption, vols[0].scattering), (0.0, 1.0));
+        let mut q = app
+            .world_mut()
+            .query_filtered::<(&ChildOf, &Transform), With<VisualLabFogVolume>>();
+        let (parent, tf) = q.single(app.world()).unwrap();
+        assert_eq!(parent.parent(), cam);
+        assert_eq!(tf.scale, Vec3::splat(2.0 * VOLUMETRIC_VOLUME_HALF_EXTENT));
 
         // A map change despawns every `MapEntity` (the volume too): it is re-spawned, no panic.
         let mut q = app
