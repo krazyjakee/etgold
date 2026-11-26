@@ -1126,8 +1126,12 @@ fn update_view_overlays_system(
         (Some(f), Some(session)) if in_game => {
             match session.cgame.interpolator.snap().map(|s| &s.player_state) {
                 Some(ps) if !*third_person && ps.pm_flags & PMF_LIMBO == 0 => {
-                    flash_fire_alpha(f.cg_time_ms, ps.on_fire_start, &mut state.no_fire_time)
-                        .max(0.0)
+                    if ps.on_fire_start <= 0 && state.no_fire_time == f.cg_time_ms {
+                        0.0
+                    } else {
+                        flash_fire_alpha(f.cg_time_ms, ps.on_fire_start, &mut state.no_fire_time)
+                            .max(0.0)
+                    }
                 }
                 _ => 0.0,
             }
@@ -1141,7 +1145,10 @@ fn update_view_overlays_system(
                 if image.image != *handle {
                     image.image = handle.clone();
                 }
-                image.color = Color::srgba(1.0, 1.0, 1.0, fire);
+                let next_color = Color::srgba(1.0, 1.0, 1.0, fire);
+                if image.color != next_color {
+                    image.color = next_color;
+                }
                 vis.set_if_neq(Visibility::Inherited);
             }
             _ => {
@@ -1166,7 +1173,7 @@ fn update_view_overlays_system(
         let (Some((frame_idx, offset, radius)), Some(size), true) =
             (sprite, window, blend > 0.0 && in_game)
         else {
-            if sprite.is_none() {
+            if sprite.is_none() && state.view_damage[blob.0].value != 0.0 {
                 state.view_damage[blob.0].value = 0.0;
             }
             vis.set_if_neq(Visibility::Hidden);
@@ -1184,16 +1191,24 @@ fn update_view_overlays_system(
             size.y * 0.5 - offset.y * px_per_unit,
         );
         let r = radius * px_per_unit;
-        node.left = Val::Px((centre.x - r) * inv);
-        node.top = Val::Px((centre.y - r) * inv);
-        node.width = Val::Px(2.0 * r * inv);
-        node.height = Val::Px(2.0 * r * inv);
+        let left = Val::Px(((centre.x - r) * inv).round());
+        let top = Val::Px(((centre.y - r) * inv).round());
+        let diam = Val::Px((2.0 * r * inv).round());
+        if node.left != left || node.top != top || node.width != diam || node.height != diam {
+            node.left = left;
+            node.top = top;
+            node.width = diam;
+            node.height = diam;
+        }
         if image.image != *handle {
             image.image = handle.clone();
         }
         let vd = state.view_damage[blob.0];
         let frac = ((now - vd.time_ms) / vd.duration_ms.max(1.0)) as f32;
-        image.color = Color::srgba(1.0, 1.0, 1.0, blend * view_damage_fade(frac));
+        let next_color = Color::srgba(1.0, 1.0, 1.0, blend * view_damage_fade(frac));
+        if image.color != next_color {
+            image.color = next_color;
+        }
         vis.set_if_neq(Visibility::Inherited);
     }
 }

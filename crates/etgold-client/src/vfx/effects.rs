@@ -63,6 +63,8 @@ struct FxSpec {
     life_prop: bool,
     /// `#307`: `etgold_particle_light` (`Vec4`) RGB-only lighting multiplier.
     lit: bool,
+    /// Bind a stock W:ET particle sprite texture via [`crate::vfx::sprites::attach_sprite_slot`].
+    textured: bool,
 }
 
 const DEFAULT_SPEC: FxSpec = FxSpec {
@@ -84,6 +86,7 @@ const DEFAULT_SPEC: FxSpec = FxSpec {
     speed_prop: false,
     life_prop: false,
     lit: false,
+    textured: false,
 };
 
 fn build(spec: &FxSpec) -> EffectAsset {
@@ -215,6 +218,9 @@ fn build_with_depth(spec: &FxSpec, depth: Option<SoftDepthParams>) -> EffectAsse
     );
     let mut module = writer.finish();
     let depth_fade = depth.map(|d| d.attach(&mut module, spec.additive));
+    let sprite_tex = spec
+        .textured
+        .then(|| crate::vfx::sprites::attach_sprite_slot(&mut module));
     let name = if depth_fade.is_some() {
         format!("{}_soft_depth", spec.name)
     } else {
@@ -283,7 +289,9 @@ fn build_with_depth(spec: &FxSpec, depth: Option<SoftDepthParams>) -> EffectAsse
     } else {
         OrientMode::FaceCameraPosition
     }));
-    if spec.round {
+    if let Some(tex) = sprite_tex {
+        asset = asset.render(tex);
+    } else if spec.round {
         // Feathered `smokePuff`-like sprites instead of hard-edged discs.
         asset = asset.render(crate::vfx::soft_particles::SoftPuffModifier {
             inner: 0.3,
@@ -312,6 +320,7 @@ const IMPACT_DUST: FxSpec = FxSpec {
     accel: Vec3::new(0.0, 8.0, 0.0),
     drag: 2.2,
     lit: true,
+    textured: true,
     ..DEFAULT_SPEC
 };
 
@@ -324,13 +333,14 @@ const IMPACT_DIRT: FxSpec = FxSpec {
         (0.8, [0.30, 0.23, 0.15, 0.9]),
         (1.0, [0.28, 0.22, 0.14, 0.0]),
     ],
-    size: Size::Gradient(&[(0.0, [2.6, 2.6, 1.0]), (1.0, [1.5, 1.5, 1.0])]),
+    size: Size::Gradient(&[(0.0, [3.2, 3.2, 1.0]), (1.0, [2.0, 2.0, 1.0])]),
     pos_radius: 1.0,
     velocity: Velocity::Box(Vec3::new(-45.0, 95.0, -45.0), Vec3::new(45.0, 200.0, 45.0)),
     lifetime: (0.5, 0.95),
     accel: Vec3::new(0.0, -520.0, 0.0),
     round: true,
     lit: true,
+    textured: true,
     ..DEFAULT_SPEC
 };
 
@@ -370,6 +380,7 @@ const IMPACT_SNOW: FxSpec = FxSpec {
     accel: Vec3::new(0.0, -45.0, 0.0),
     drag: 2.6,
     lit: true,
+    textured: true,
     ..DEFAULT_SPEC
 };
 
@@ -412,6 +423,7 @@ const DEBRIS_TINTED: FxSpec = FxSpec {
     round: true,
     tinted: true,
     lit: true,
+    textured: true,
     ..DEFAULT_SPEC
 };
 
@@ -430,6 +442,7 @@ const SHOCKWAVE: FxSpec = FxSpec {
     lifetime: (0.32, 0.48),
     drag: 3.4,
     lit: true,
+    textured: true,
     ..DEFAULT_SPEC
 };
 
@@ -451,6 +464,7 @@ const BLAST_SMOKE: FxSpec = FxSpec {
     accel: Vec3::new(0.0, 44.0, 0.0),
     drag: 0.8,
     lit: true,
+    textured: true,
     ..DEFAULT_SPEC
 };
 
@@ -463,7 +477,7 @@ const BLAST_DIRT: FxSpec = FxSpec {
         (0.85, [0.28, 0.22, 0.15, 0.95]),
         (1.0, [0.26, 0.20, 0.14, 0.0]),
     ],
-    size: Size::Gradient(&[(0.0, [4.6, 4.6, 1.0]), (1.0, [2.8, 2.8, 1.0])]),
+    size: Size::Gradient(&[(0.0, [5.6, 5.6, 1.0]), (1.0, [3.2, 3.2, 1.0])]),
     pos_radius: 12.0,
     velocity: Velocity::Box(
         Vec3::new(-150.0, 260.0, -150.0),
@@ -473,6 +487,7 @@ const BLAST_DIRT: FxSpec = FxSpec {
     accel: Vec3::new(0.0, -720.0, 0.0),
     round: true,
     lit: true,
+    textured: true,
     ..DEFAULT_SPEC
 };
 
@@ -498,6 +513,7 @@ const SMOKE_PUFF: FxSpec = FxSpec {
     drift: true,
     life_prop: true,
     lit: true,
+    textured: true,
     ..DEFAULT_SPEC
 };
 
@@ -525,6 +541,7 @@ const SMOKE_COLUMN: FxSpec = FxSpec {
     drift: true,
     life_prop: true,
     lit: true,
+    textured: true,
     ..DEFAULT_SPEC
 };
 
@@ -547,6 +564,7 @@ const ROCKET_TRAIL: FxSpec = FxSpec {
     accel: Vec3::new(0.0, 10.0, 0.0),
     drag: 0.5,
     lit: true,
+    textured: true,
     ..DEFAULT_SPEC
 };
 
@@ -627,7 +645,7 @@ const BLOOD_TRAIL: FxSpec = FxSpec {
         (0.55, [0.16, 0.004, 0.004, 0.78]),
         (1.0, [0.08, 0.002, 0.002, 0.0]),
     ],
-    size: Size::Gradient(&[(0.0, [2.2, 0.55, 1.0]), (1.0, [1.0, 0.30, 1.0])]),
+    size: Size::Gradient(&[(0.0, [2.8, 1.6, 1.0]), (1.0, [1.4, 0.9, 1.0])]),
     pos_radius: 1.2,
     velocity: Velocity::Box(Vec3::new(-14.0, -8.0, -14.0), Vec3::new(14.0, 14.0, 14.0)),
     lifetime: (0.28, 0.55),
@@ -635,6 +653,7 @@ const BLOOD_TRAIL: FxSpec = FxSpec {
     along_velocity: true,
     round: false,
     lit: true,
+    textured: true,
     ..DEFAULT_SPEC
 };
 

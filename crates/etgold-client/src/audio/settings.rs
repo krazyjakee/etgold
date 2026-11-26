@@ -325,6 +325,9 @@ pub fn apply_output_device(
         // A changed stream config makes bevy_seedling rebuild the output stream.
         config.set_changed();
     }
+    if last.is_some() && !cvars.is_changed() {
+        return;
+    }
     let wanted = cvars.0.get_str("s_device").unwrap_or("").trim().to_owned();
     if last.as_deref() == Some(wanted.as_str()) {
         return;

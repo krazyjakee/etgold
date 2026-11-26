@@ -1166,8 +1166,7 @@ pub fn update_sky_portal_camera_system(
         UVec2::new(w.physical_width().max(1), w.physical_height().max(1))
     });
     let size = portal_target_size(window);
-    let hdr = settings.as_deref().is_none_or(|s| s.profile().hdr_enabled)
-        || !cvars.brightness.is_neutral_grading();
+    let hdr = settings.as_deref().is_none_or(|s| s.profile().hdr_enabled);
     if state.portal_target.is_none()
         || state.portal_target_size != size
         || state.portal_target_hdr != hdr

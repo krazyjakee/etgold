@@ -18,6 +18,7 @@ pub mod particles;
 pub mod routing;
 pub mod smoke;
 pub mod soft_particles;
+pub mod sprites;
 pub mod weather;
 
 use std::sync::Arc;
@@ -54,6 +55,7 @@ pub use smoke::{
     COVERT_SMOKE_FADE_OUT_SEC, COVERT_SMOKE_RADIUS_RATIO, MAX_ACTIVE_SMOKE_PLUMES,
     SmokeFairnessSpec, smoke_fairness_spec,
 };
+pub use sprites::VfxSpriteTextures;
 pub use weather::{
     DEFAULT_SKY_CELL_SIZE, MapFogSettings, SkyCeilingMap, WeatherConfig, WeatherKind,
     WeatherParticle, build_map_fog_settings, build_map_fog_settings_with_shaders,
@@ -275,6 +277,8 @@ impl Plugin for EtVfxPlugin {
                         .after(lights::sync_light_budget_from_quality)
                         .before(particles::handle_spawn_vfx_events),
                     gore::sync_gore_settings_system.before(particles::handle_spawn_vfx_events),
+                    sprites::sync_vfx_sprite_textures_system
+                        .before(particles::handle_spawn_vfx_events),
                     particles::handle_spawn_vfx_events,
                     entity_fx::sync_entity_fx_system.before(lights::handle_combat_light_events),
                     particles::tick_tracers,
@@ -307,6 +311,13 @@ impl Plugin for EtVfxPlugin {
                     decals::hide_inactive_decals
                         .after(crate::render::pvs_visibility_system)
                         .before(VisibilitySystems::VisibilityPropagate),
+                    // Same-frame lock for local first-person muzzle flashes & flamethrower jets:
+                    // `sync_viewmodel_system` updates `MuzzleAnchors::first_person` in `PostUpdate`,
+                    // so syncing `LocalMuzzleFollow` right after it (before `TransformSystems::Propagate`)
+                    // eliminates the 1-frame lateral strafe lag from `Update`.
+                    particles::sync_local_muzzle_vfx_system
+                        .after(crate::render::viewmodel::sync_viewmodel_system)
+                        .before(TransformSystems::Propagate),
                     // Same frame as the underwater / map fog resolution.
                     weather::sync_map_fog_to_cameras
                         .after(crate::render::fog::sync_global_fog_system)

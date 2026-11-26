@@ -97,6 +97,7 @@ pub fn update_alpha_shadows_system(
         Has<NotShadowCaster>,
     )>,
     mut eyes: Local<Vec<Vec3>>,
+    mut was_active: Local<bool>,
 ) {
     let eff = config.effective(settings.preset, loaded_map.map_name.as_deref());
     let profile = settings.profile();
@@ -106,6 +107,10 @@ pub fn update_alpha_shadows_system(
         && has_sun
         && profile.directional_shadows
         && settings.overrides.shadow_quality != Some(0);
+    if !active && !*was_active {
+        return;
+    }
+    *was_active = active;
 
     eyes.clear();
     if active {

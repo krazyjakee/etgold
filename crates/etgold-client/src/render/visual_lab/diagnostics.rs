@@ -951,6 +951,28 @@ pub fn update_visual_lab_diagnostics_system(
     mut diag: ResMut<VisualLabDiagnostics>,
     mut tracker: Local<DiagnosticsTracker>,
 ) {
+    let eff = config.effective(settings.preset, loaded_map.map_name.as_deref());
+    let map_ptr = loaded_map
+        .bsp
+        .as_ref()
+        .map(|b| std::sync::Arc::as_ptr(b) as usize);
+    let state_changed = tracker.last_map != map_ptr
+        || tracker.last_preset != Some(settings.preset)
+        || tracker.last_eff != Some(eff)
+        || config.is_changed()
+        || settings.is_changed()
+        || loaded_map.is_changed()
+        || runtime.is_changed()
+        || weather.as_ref().is_some_and(|w| w.is_changed())
+        || portal_state.is_changed()
+        || fog_state.as_ref().is_some_and(|f| f.is_changed());
+
+    if !eff.active && !state_changed && tracker.last_inputs.is_some() {
+        // Visual Lab is off and no diagnostic inputs changed: avoid mutating
+        // `ResMut<VisualLabDiagnostics>` or scanning `MapPointLight`/`foliage` every frame.
+        return;
+    }
+
     let dt = time.delta_secs();
     if dt > 1e-5 && dt < 1.0 {
         let inst_ms = dt * 1000.0;
@@ -964,14 +986,9 @@ pub fn update_visual_lab_diagnostics_system(
         }
     }
 
-    let eff = config.effective(settings.preset, loaded_map.map_name.as_deref());
     diag.effective_active = eff.active;
 
     // Frame-time delta: reset per map / preset, restart the measured side on any change.
-    let map_ptr = loaded_map
-        .bsp
-        .as_ref()
-        .map(|b| std::sync::Arc::as_ptr(b) as usize);
     if tracker.last_map != map_ptr || tracker.last_preset != Some(settings.preset) {
         if tracker.last_map != map_ptr {
             tracker.loaded_with = map_ptr.map(|_| ReloadOnlySnapshot::from_effective(&eff));

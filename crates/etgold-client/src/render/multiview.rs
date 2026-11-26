@@ -56,10 +56,22 @@ use crate::ui::theme::quake_colored_layout_job;
 use crate::ui::virtual_screen::{HAnchor, VAnchor, VRect, VirtualScreen};
 
 /// Marker of a multiview picture-in-picture camera (viewed client `pid`).
+///
+/// Negative sentinel `pid` values are reserved for isolated UI offscreen preview cameras
+/// (e.g. the HUD 3D head and Limbo character turntable) so main-camera queries skip them without
+/// polling them as world-space PIP viewpoints.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MultiviewCamera {
-    /// Viewed client.
+    /// Viewed client (`>= 0` for world-space multiview PIPs, `< 0` for isolated UI previews).
     pub pid: i32,
+}
+
+impl MultiviewCamera {
+    /// Whether this camera is a world-space multiview PIP (as opposed to an isolated UI preview).
+    #[must_use]
+    pub const fn is_world_pip(self) -> bool {
+        self.pid >= 0
+    }
 }
 
 /// Render order of PIP cameras (before the sky portal at `-1` and the main view at `0`).
@@ -758,13 +770,14 @@ fn hide_viewed_bodies_system(
     std::mem::swap(&mut *hidden, &mut *wanted);
 }
 
-/// Gives every untagged renderable all scene layers while a secondary (PIP / sky portal)
-/// camera exists, so secondary views (which never render layer `0`) still see dynamic
-/// entities, lights and particles (#207).
+/// Gives untagged dynamic renderables the multiview scene layer while a world-space PIP camera
+/// exists, so PIP views (which never render layer `0`) still see dynamic entities, lights and
+/// particles (#207). Sky-portal cameras only render skybox-room geometry via PVS and isolated UI
+/// preview cameras (`!cam.is_world_pip()`) never trigger world layer tagging.
 #[allow(clippy::type_complexity)]
 fn tag_secondary_view_layers_system(
     mut commands: Commands,
-    secondary: Query<(), Or<(With<MultiviewCamera>, With<SkyPortalCamera>)>>,
+    pip_cameras: Query<&MultiviewCamera>,
     untagged: Query<
         Entity,
         (
@@ -780,21 +793,24 @@ fn tag_secondary_view_layers_system(
         ),
     >,
 ) {
-    if secondary.is_empty() {
+    if !pip_cameras.iter().any(|c| c.is_world_pip()) {
         return;
     }
+    let layers = RenderLayers::from_layers(&[0, MULTIVIEW_SCENE_LAYER]);
     for entity in &untagged {
-        commands.entity(entity).try_insert(all_scene_layers());
+        commands.entity(entity).try_insert(layers.clone());
     }
 }
 
-/// Keeps an unshadowed copy of the map sun on the secondary-view layers while a secondary
-/// camera exists: they render without the main view's CSM cascades but with the same sun
-/// direction, colour and illuminance (#207).
+/// Keeps an unshadowed copy of the map sun on the secondary-view layers while a world-space
+/// secondary camera (`SkyPortalCamera` or world PIP [`MultiviewCamera`]) exists: they render
+/// without the main view's CSM cascades but with the same sun direction, colour and illuminance
+/// (#207).
 #[allow(clippy::type_complexity)]
 fn sync_secondary_view_sun_system(
     mut commands: Commands,
-    secondary: Query<(), Or<(With<MultiviewCamera>, With<SkyPortalCamera>)>>,
+    sky_portals: Query<(), With<SkyPortalCamera>>,
+    pip_cameras: Query<&MultiviewCamera>,
     suns: Query<
         (&DirectionalLight, &Transform),
         (With<MapSunLight>, Without<SecondaryViewSunLight>),
@@ -804,7 +820,8 @@ fn sync_secondary_view_sun_system(
         (With<SecondaryViewSunLight>, Without<MapSunLight>),
     >,
 ) {
-    let sun = suns.iter().next().filter(|_| !secondary.is_empty());
+    let has_secondary = !sky_portals.is_empty() || pip_cameras.iter().any(|c| c.is_world_pip());
+    let sun = suns.iter().next().filter(|_| has_secondary);
     let Some((sun_light, sun_transform)) = sun else {
         for (entity, ..) in &mirrors {
             commands.entity(entity).despawn();

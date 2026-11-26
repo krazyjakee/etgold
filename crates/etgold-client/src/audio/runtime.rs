@@ -690,7 +690,7 @@ pub fn drive_music(
     let fade_needs_update = (gains.music_fade - music_fade).abs() > 1e-4
         || (gains.all_fade - all_fade).abs() > 1e-4
         || (player.state.fade.faded_out(now) && player.state.current.is_some())
-        || player.state.all_fade.faded_out(now);
+        || (player.state.all_fade.faded_out(now) && gains.all_fade > 1e-4);
 
     if cmds.is_empty()
         && !vfs_changed
@@ -826,14 +826,19 @@ pub fn run_announcer(
     cvars: Res<CvarStore>,
     mut state: ResMut<AnnouncerState>,
     mut out: MessageWriter<AnnouncerEvent>,
+    mut was_connected: Local<bool>,
 ) {
     let (Some(frame), Some(session)) = (frame, session) else {
         return;
     };
     if !session.is_connected() {
-        state.reset();
+        if *was_connected {
+            *was_connected = false;
+            state.reset();
+        }
         return;
     }
+    *was_connected = true;
     if !frame.active {
         return;
     }

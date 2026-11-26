@@ -143,7 +143,11 @@ pub fn normalize_entity_state(es: &mut EntityState, game: GameProfile) {
         return;
     }
     let player = matches!(es.e_type, ET_PLAYER | ET_CORPSE);
-    if player || es.e_type == ET_MISSILE || es.e_type >= ET_EVENTS_ETMAIN {
+    // `G_ExplodeMissile` sets `eType = ET_GENERAL (0)` while preserving `weapon` on the
+    // exploding missile entity so the client selects the right explosion sound/VFX.
+    let exploding_general =
+        es.e_type == 0 && es.weapon != 0 && (es.event != 0 || es.event_sequence != 0);
+    if player || es.e_type == ET_MISSILE || es.e_type >= ET_EVENTS_ETMAIN || exploding_general {
         es.weapon = game.weapon_from_wire(es.weapon);
     }
     if player {

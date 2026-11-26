@@ -180,11 +180,15 @@ pub fn apply_visual_lab_camera_system(
         || volume_lost
         || settings.is_changed()
         || loaded_map.is_changed()
-        || fog_state.is_changed();
+        || (eff.active && fog_state.is_changed());
     if !needs_apply {
         return;
     }
+    let prev_active = last_applied.is_some_and(|(prev_eff, ..)| prev_eff.active);
     *last_applied = Some(state_key);
+    if !eff.active && !prev_active && !has_new_camera {
+        return;
+    }
 
     // Check volumetric eligibility: sun shafts require directional CSM shadows + map sun (#190);
     // local point-light volumetrics (#310) work independently on indoor/night maps without sun.

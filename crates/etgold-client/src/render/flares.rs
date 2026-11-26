@@ -324,14 +324,14 @@ pub fn corona_billboard_bundle(
 /// private material is only rewritten past a `1e-3` change, so this is visually identical).
 const FLARE_FULL_INTENSITY: f32 = 1.0 - 1e-3;
 
-/// Linear HDR radiance multiplier for the corona's hot incandescent core; calibrated against stock
-/// `gfx/misc/flare5.tga` so the bulb center engages subtle HDR bloom while the outer atmospheric
-/// tail stays delicate and never washes out multi-lamp streets (e.g. `goldrush`).
-const CORONA_HDR_GAIN: f32 = 1.35;
+/// Linear radiance multiplier for the corona's warm incandescent core; kept below `1.0` so
+/// `unlit: true` additive billboards glow softly without flooding streetlamp corridors into
+/// heavy HDR bloom (e.g. `goldrush`).
+const CORONA_HDR_GAIN: f32 = 0.50;
 
-/// Quad scale factor relative to [`flare_world_half_size`]: `1.0` matches ET's native flare
-/// billboard extent so wide streetlamp coronas (`scale 2`) do not clip into floors and walls.
-const CORONA_HALO_EXPANSION: f32 = 1.0;
+/// Quad scale factor relative to [`flare_world_half_size`]: slightly tighter than ET's full
+/// square extent so wide streetlamp coronas (`scale 2`) stay focused around the fixture.
+const CORONA_HALO_EXPANSION: f32 = 0.72;
 
 /// Pull toward the eye (ET units) so the glow clears the lamp bulb/hood surface without
 /// detaching from the fixture like a floating billboard at close range.
@@ -374,13 +374,13 @@ pub fn corona_halo_radiance(dx: f32, dy: f32) -> f32 {
     }
     let edge = ((1.0 - r) / 0.25).clamp(0.0, 1.0);
     let window = edge * edge * (3.0 - 2.0 * edge);
-    let core = (-r * r * 140.0).exp();
-    let inner = (-r * r * 28.0).exp();
-    let halo = (-r * 7.5).exp();
-    let glint = ((-dx.abs() * 24.0).exp() * (-dy * dy * 360.0).exp()
-        + (-dy.abs() * 24.0).exp() * (-dx * dx * 360.0).exp())
-        * 0.04;
-    ((core * 0.78 + inner * 0.17 + halo * 0.05 + glint) * window).clamp(0.0, 1.0)
+    let core = (-r * r * 155.0).exp();
+    let inner = (-r * r * 34.0).exp();
+    let halo = (-r * 8.2).exp();
+    let glint = ((-dx.abs() * 28.0).exp() * (-dy * dy * 420.0).exp()
+        + (-dy.abs() * 28.0).exp() * (-dx * dx * 420.0).exp())
+        * 0.02;
+    ((core * 0.815 + inner * 0.14 + halo * 0.045 + glint) * window).clamp(0.0, 1.0)
 }
 
 fn linear_to_srgb_u8(linear: f32) -> u8 {
@@ -605,7 +605,9 @@ pub fn update_flares_system(
         } else if facing > 0.0 {
             let world_vis = match (collision.clip.as_ref(), last_trace) {
                 (None, _) => 1.0,
-                (Some(_), Some((at, vis))) if at == eye => vis,
+                // Reuse the cached static-world occlusion trace while the eye stays within 2 units
+                // (avoids firing up to 6 `ClipMap::box_trace`s per flare on every micro-step).
+                (Some(_), Some((at, vis))) if at.distance_squared(eye) < 4.0 => vis,
                 (Some(clip), _) => {
                     let vis = flare_visibility_fraction(clip, eye, source);
                     last_trace = Some((eye, vis));
@@ -637,7 +639,9 @@ pub fn update_flares_system(
         let target_material = match &flare.shared {
             Some(shared) if intensity >= FLARE_FULL_INTENSITY => shared.clone(),
             _ => {
-                if (intensity - flare.applied).abs() > 1e-3 {
+                // Quantize private fade updates to ~32 steps (3.1% delta) so smooth fades don't
+                // mutate and re-upload `Assets<StandardMaterial>` every single frame.
+                if (intensity - flare.applied).abs() > 0.03 {
                     flare.applied = intensity;
                     if let Some(mut mat) = materials.get_mut(&flare.material) {
                         mat.base_color = flare_base_color(source.color, intensity);

@@ -622,7 +622,12 @@ fn sync_limbo_server_game_system(
     session: Res<ClientGameSession>,
     cvars: Res<CvarStore>,
     mut limbo: ResMut<LimboViewModel>,
+    mut initialized: Local<bool>,
 ) {
+    if *initialized && !session.is_changed() && !cvars.is_changed() {
+        return;
+    }
+    *initialized = true;
     let game = server_game(&session, Some(&cvars.0));
     if limbo.server_game != game {
         limbo.set_server_game(game);

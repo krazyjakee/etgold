@@ -183,6 +183,11 @@ pub fn apply_et_egui_theme(ctx: &egui::Context) {
     visuals.widgets.open.expansion = 0.0;
 
     ctx.set_visuals(visuals);
+    // Game menu labels should never become text-selectable/highlightable (which also lets
+    // clickable table rows such as the server browser receive clicks directly on label text).
+    ctx.all_styles_mut(|style| {
+        style.interaction.selectable_labels = false;
+    });
 }
 
 /// Sharp-bordered translucent ET:Legacy front-end menu window frame (`WINDOW_FUI`).
@@ -700,7 +705,9 @@ mod tests {
         let ctx = egui::Context::default();
         apply_et_egui_theme(&ctx);
 
-        let visuals = ctx.style_of(ctx.theme()).visuals.clone();
+        let style = ctx.style_of(ctx.theme());
+        assert!(!style.interaction.selectable_labels);
+        let visuals = style.visuals.clone();
         assert_eq!(visuals.override_text_color, None);
         assert_eq!(
             visuals.interact_cursor,

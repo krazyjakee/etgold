@@ -40,6 +40,7 @@ use crate::vfx::smoke::{
 use crate::vfx::soft_particles::{
     SoftDepthParams, SoftDepthParticle, SoftParticleDepth, SoftPuffModifier,
 };
+use crate::vfx::sprites::{VfxSpriteTextures, attach_sprite_slot};
 
 /// Global VFX fidelity tier controlling particle density, soft-fade blending,
 /// combat dynamic-light budgets, and weather density.
@@ -352,6 +353,9 @@ pub enum SpawnVfxEvent {
     FlamethrowerJet {
         pos: Vec3,
         dir: Vec3,
+        /// When `true`, snaps the jet's spawn transform to the live first-person viewmodel
+        /// `tag_flash` in `PostUpdate` so strafing never leaves the flame nozzle behind.
+        follow_local_muzzle: bool,
     },
     /// An ejected casing (`LE_FRAGMENT` brass with `LEF_TUMBLE`).
     ShellCasing {
@@ -481,6 +485,8 @@ pub struct VfxEffectPresets {
     pub tracer_materials: TracerMaterialCache,
     /// Surface impacts, explosion stages, puffs, trails, fire and bubbles.
     pub fx: EffectLibrary,
+    /// Persistent stock W:ET sprite texture handles updated in-place on VFS mount.
+    pub sprites: VfxSpriteTextures,
 }
 
 /// Hard cap on simultaneously active experimental 3D shell casings / combat debris (`#200`).
@@ -647,6 +653,7 @@ pub fn init_vfx_presets(
     mut effects: ResMut<Assets<EffectAsset>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: Option<ResMut<Assets<Image>>>,
 ) {
     let explosion_fireball = effects.add(build_explosion_fireball_effect_with_soft(true));
     let explosion_fireball_classic = effects.add(build_explosion_fireball_effect_with_soft(false));
@@ -726,8 +733,9 @@ pub fn init_vfx_presets(
     });
     let gib_chunk_mesh = meshes.add(Cuboid::new(3.2, 2.4, 3.8));
     let gib_chunk_material = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.32, 0.025, 0.025),
-        perceptual_roughness: 0.25,
+        base_color: Color::srgb(0.24, 0.02, 0.02),
+        perceptual_roughness: 0.88,
+        reflectance: 0.08,
         ..default()
     });
     let tracer_mesh = meshes.add(Cuboid::new(0.45, 0.45, 1.0));
@@ -770,6 +778,9 @@ pub fn init_vfx_presets(
         tracer_mesh,
         tracer_materials: TracerMaterialCache::default(),
         fx: EffectLibrary::new(&mut effects),
+        sprites: images
+            .as_deref_mut()
+            .map_or_else(VfxSpriteTextures::default, VfxSpriteTextures::new),
     });
 }
 
@@ -822,6 +833,7 @@ pub fn build_explosion_fireball_effect_variant(
     let update_buoyancy = AccelModifier::new(writer.lit(Vec3::new(0.0, 65.0, 0.0)).expr());
     let mut module = writer.finish();
     let depth_fade = depth.map(|d| d.attach(&mut module, false));
+    let sprite_tex = attach_sprite_slot(&mut module);
 
     let asset = EffectAsset::new(256, SpawnerSettings::once(72.0.into()), module)
         .with_name(match (soft, depth.is_some()) {
@@ -846,16 +858,9 @@ pub fn build_explosion_fireball_effect_variant(
             gradient: size_gradient,
             screen_space_size: false,
         })
-        .render(OrientModifier::new(OrientMode::FaceCameraPosition));
+        .render(OrientModifier::new(OrientMode::FaceCameraPosition))
+        .render(sprite_tex);
 
-    let asset = if soft || depth_fade.is_some() {
-        asset.render(SoftPuffModifier {
-            inner: 0.25,
-            additive: false,
-        })
-    } else {
-        asset
-    };
     if let Some(fade) = depth_fade {
         asset.render(fade)
     } else {
@@ -892,8 +897,10 @@ pub fn build_explosion_embers_effect() -> EffectAsset {
     );
     let update_gravity = AccelModifier::new(writer.lit(Vec3::new(0.0, -320.0, 0.0)).expr());
     let update_drag = LinearDragModifier::new(writer.lit(1.2).expr());
+    let mut module = writer.finish();
+    let sprite_tex = attach_sprite_slot(&mut module);
 
-    EffectAsset::new(256, SpawnerSettings::once(96.0.into()), writer.finish())
+    EffectAsset::new(256, SpawnerSettings::once(96.0.into()), module)
         .with_name("et_explosion_embers")
         .with_simulation_space(SimulationSpace::Global)
         .with_alpha_mode(HanabiAlphaMode::Add)
@@ -913,6 +920,7 @@ pub fn build_explosion_embers_effect() -> EffectAsset {
             screen_space_size: false,
         })
         .render(OrientModifier::new(OrientMode::AlongVelocity))
+        .render(sprite_tex)
 }
 
 /// Builds a crisp, short-lived weapon muzzle flash burst.
@@ -1015,8 +1023,10 @@ pub fn build_impact_sparks_effect() -> EffectAsset {
         writer.lit(0.18).uniform(writer.lit(0.42)).expr(),
     );
     let update_gravity = AccelModifier::new(writer.lit(Vec3::new(0.0, -340.0, 0.0)).expr());
+    let mut module = writer.finish();
+    let sprite_tex = attach_sprite_slot(&mut module);
 
-    EffectAsset::new(96, SpawnerSettings::once(24.0.into()), writer.finish())
+    EffectAsset::new(96, SpawnerSettings::once(24.0.into()), module)
         .with_name("et_impact_sparks")
         .with_simulation_space(SimulationSpace::Global)
         .with_alpha_mode(HanabiAlphaMode::Add)
@@ -1035,6 +1045,7 @@ pub fn build_impact_sparks_effect() -> EffectAsset {
             screen_space_size: false,
         })
         .render(OrientModifier::new(OrientMode::AlongVelocity))
+        .render(sprite_tex)
 }
 
 /// Builds subtle, fine metallic repair/construction sparks for `WP_PLIERS` oriented along `+Y`
@@ -1069,8 +1080,10 @@ pub fn build_tool_sparks_effect() -> EffectAsset {
         writer.lit(0.12).uniform(writer.lit(0.28)).expr(),
     );
     let update_gravity = AccelModifier::new(writer.lit(Vec3::new(0.0, -280.0, 0.0)).expr());
+    let mut module = writer.finish();
+    let sprite_tex = attach_sprite_slot(&mut module);
 
-    EffectAsset::new(32, SpawnerSettings::once(7.0.into()), writer.finish())
+    EffectAsset::new(32, SpawnerSettings::once(7.0.into()), module)
         .with_name("et_tool_sparks")
         .with_simulation_space(SimulationSpace::Global)
         .with_alpha_mode(HanabiAlphaMode::Add)
@@ -1089,6 +1102,7 @@ pub fn build_tool_sparks_effect() -> EffectAsset {
             screen_space_size: false,
         })
         .render(OrientModifier::new(OrientMode::AlongVelocity))
+        .render(sprite_tex)
 }
 
 /// Builds a deep arterial-crimson blood mist burst for flesh impacts (feathered alpha-blended
@@ -1110,9 +1124,9 @@ pub fn build_blood_puff_effect(soft: bool) -> EffectAsset {
     color_gradient.add_key(1.0, Vec4::new(0.06, 0.002, 0.002, 0.0));
 
     let mut size_gradient = Gradient::new();
-    size_gradient.add_key(0.0, Vec3::splat(2.4));
-    size_gradient.add_key(0.35, Vec3::splat(7.8));
-    size_gradient.add_key(1.0, Vec3::splat(11.8));
+    size_gradient.add_key(0.0, Vec3::splat(3.4));
+    size_gradient.add_key(0.35, Vec3::splat(9.5));
+    size_gradient.add_key(1.0, Vec3::splat(14.0));
 
     let writer = ExprWriter::new();
     let light_prop = add_particle_light_property(&writer);
@@ -1138,8 +1152,10 @@ pub fn build_blood_puff_effect(soft: bool) -> EffectAsset {
     let update_light = SetAttributeModifier::new(Attribute::HDR_COLOR, light_expr);
     let update_gravity = AccelModifier::new(writer.lit(Vec3::new(0.0, -140.0, 0.0)).expr());
     let update_drag = LinearDragModifier::new(writer.lit(3.2).expr());
+    let mut module = writer.finish();
+    let sprite_tex = attach_sprite_slot(&mut module);
 
-    EffectAsset::new(96, SpawnerSettings::once(18.0.into()), writer.finish())
+    EffectAsset::new(96, SpawnerSettings::once(18.0.into()), module)
         .with_name(if soft {
             "et_blood_puff"
         } else {
@@ -1165,10 +1181,7 @@ pub fn build_blood_puff_effect(soft: bool) -> EffectAsset {
             screen_space_size: false,
         })
         .render(OrientModifier::new(OrientMode::FaceCameraPosition))
-        .render(SoftPuffModifier {
-            inner: if soft { 0.18 } else { 0.40 },
-            additive: false,
-        })
+        .render(sprite_tex)
 }
 
 /// Builds fast, velocity-aligned arterial blood droplets spraying out of flesh impacts and gibs.
@@ -1180,9 +1193,9 @@ pub fn build_blood_droplets_effect() -> EffectAsset {
     color_gradient.add_key(1.0, Vec4::new(0.08, 0.002, 0.002, 0.0));
 
     let mut size_gradient = Gradient::new();
-    size_gradient.add_key(0.0, Vec3::new(2.6, 0.48, 1.0));
-    size_gradient.add_key(0.5, Vec3::new(1.8, 0.38, 1.0));
-    size_gradient.add_key(1.0, Vec3::new(0.95, 0.25, 1.0));
+    size_gradient.add_key(0.0, Vec3::new(3.2, 1.8, 1.0));
+    size_gradient.add_key(0.5, Vec3::new(2.2, 1.3, 1.0));
+    size_gradient.add_key(1.0, Vec3::new(1.3, 0.8, 1.0));
 
     let writer = ExprWriter::new();
     let light_prop = add_particle_light_property(&writer);
@@ -1208,8 +1221,10 @@ pub fn build_blood_droplets_effect() -> EffectAsset {
     let update_light = SetAttributeModifier::new(Attribute::HDR_COLOR, light_expr);
     let update_gravity = AccelModifier::new(writer.lit(Vec3::new(0.0, -560.0, 0.0)).expr());
     let update_drag = LinearDragModifier::new(writer.lit(0.6).expr());
+    let mut module = writer.finish();
+    let sprite_tex = attach_sprite_slot(&mut module);
 
-    EffectAsset::new(128, SpawnerSettings::once(22.0.into()), writer.finish())
+    EffectAsset::new(128, SpawnerSettings::once(22.0.into()), module)
         .with_name("et_blood_droplets")
         .with_simulation_space(SimulationSpace::Global)
         .with_alpha_mode(HanabiAlphaMode::Blend)
@@ -1231,6 +1246,7 @@ pub fn build_blood_droplets_effect() -> EffectAsset {
             screen_space_size: false,
         })
         .render(OrientModifier::new(OrientMode::AlongVelocity))
+        .render(sprite_tex)
 }
 
 /// Builds a heavier crimson gore spray burst for player gibbing (`EV_GIB_PLAYER`).
@@ -1249,9 +1265,9 @@ pub fn build_gib_burst_effect(soft: bool) -> EffectAsset {
     color_gradient.add_key(1.0, Vec4::new(0.05, 0.001, 0.002, 0.0));
 
     let mut size_gradient = Gradient::new();
-    size_gradient.add_key(0.0, Vec3::splat(4.5));
-    size_gradient.add_key(0.45, Vec3::splat(13.5));
-    size_gradient.add_key(1.0, Vec3::splat(19.0));
+    size_gradient.add_key(0.0, Vec3::splat(6.0));
+    size_gradient.add_key(0.45, Vec3::splat(16.0));
+    size_gradient.add_key(1.0, Vec3::splat(22.0));
 
     let writer = ExprWriter::new();
     let light_prop = add_particle_light_property(&writer);
@@ -1274,8 +1290,10 @@ pub fn build_gib_burst_effect(soft: bool) -> EffectAsset {
     let update_light = SetAttributeModifier::new(Attribute::HDR_COLOR, light_expr);
     let update_gravity = AccelModifier::new(writer.lit(Vec3::new(0.0, -340.0, 0.0)).expr());
     let update_drag = LinearDragModifier::new(writer.lit(1.9).expr());
+    let mut module = writer.finish();
+    let sprite_tex = attach_sprite_slot(&mut module);
 
-    EffectAsset::new(192, SpawnerSettings::once(42.0.into()), writer.finish())
+    EffectAsset::new(192, SpawnerSettings::once(42.0.into()), module)
         .with_name(if soft {
             "et_gib_burst"
         } else {
@@ -1301,10 +1319,7 @@ pub fn build_gib_burst_effect(soft: bool) -> EffectAsset {
             screen_space_size: false,
         })
         .render(OrientModifier::new(OrientMode::FaceCameraPosition))
-        .render(SoftPuffModifier {
-            inner: if soft { 0.22 } else { 0.42 },
-            additive: false,
-        })
+        .render(sprite_tex)
 }
 
 /// Builds a directional flamethrower fire stream projected along the emitter's local `+Z` axis.
@@ -1467,6 +1482,24 @@ impl BurstArchetype {
             | Self::ImpactSparks
             | Self::ToolSparks
             | Self::FlamethrowerJet
+            | Self::ImpactGlass
+            | Self::Bubbles => None,
+        }
+    }
+
+    const fn sprite<'a>(self, sprites: &'a VfxSpriteTextures) -> Option<&'a Handle<Image>> {
+        match self {
+            Self::ExplosionFireball => Some(&sprites.explosion_fire),
+            Self::ExplosionEmbers | Self::ImpactSparks | Self::ToolSparks => Some(&sprites.spark),
+            Self::BloodPuff | Self::GibBurst => Some(&sprites.blood_cloud),
+            Self::BloodDroplets => Some(&sprites.blood_splat),
+            Self::ImpactDust | Self::ImpactSnow | Self::Shockwave | Self::BlastSmoke => {
+                Some(&sprites.smoke_puff)
+            }
+            Self::ImpactDirt | Self::BlastDirt => Some(&sprites.ground_splash),
+            Self::MuzzleFlash
+            | Self::FlamethrowerJet
+            | Self::ImpactWood
             | Self::ImpactGlass
             | Self::Bubbles => None,
         }
@@ -1653,11 +1686,17 @@ fn emit_pooled_burst(
     >,
     archetype: BurstArchetype,
     handle: Handle<EffectAsset>,
-    material: Option<&EffectMaterial>,
+    sprites: &VfxSpriteTextures,
+    depth_material: Option<&EffectMaterial>,
     count: f32,
     transform: Transform,
 ) -> Entity {
     let settings = SpawnerSettings::once(count.into());
+    let material = match (archetype.sprite(sprites), depth_material) {
+        (Some(sprite), depth) => Some(VfxSpriteTextures::material(sprite, depth)),
+        (None, Some(depth)) => Some(depth.clone()),
+        (None, None) => None,
+    };
     let ring = pool
         .rings
         .entry(archetype)
@@ -1671,7 +1710,10 @@ fn emit_pooled_burst(
             PooledBurstEffect,
         ));
         if let Some(material) = material {
-            ec.insert((material.clone(), SoftDepthParticle));
+            ec.insert(material);
+        }
+        if depth_material.is_some() {
+            ec.insert(SoftDepthParticle);
         }
         if let Some(lit_kind) = archetype.lit_kind() {
             ec.insert((
@@ -1712,7 +1754,10 @@ fn emit_pooled_burst(
             PooledBurstEffect,
         ));
         if let Some(material) = material {
-            ec.insert((material.clone(), SoftDepthParticle));
+            ec.insert(material);
+        }
+        if depth_material.is_some() {
+            ec.insert(SoftDepthParticle);
         }
         if let Some(lit_kind) = archetype.lit_kind() {
             ec.insert((
@@ -1821,6 +1866,7 @@ pub fn handle_spawn_vfx_events(
                     } else {
                         presets.fireball_for(eff_quality)
                     },
+                    &presets.sprites,
                     depth_material.as_ref(),
                     fireball_count,
                     Transform::from_translation(*pos).with_scale(Vec3::splat(scale)),
@@ -1840,6 +1886,7 @@ pub fn handle_spawn_vfx_events(
                         &mut pooled,
                         BurstArchetype::ExplosionEmbers,
                         presets.explosion_embers.clone(),
+                        &presets.sprites,
                         None,
                         ember_count,
                         Transform::from_translation(*pos).with_scale(Vec3::splat(scale)),
@@ -1884,6 +1931,7 @@ pub fn handle_spawn_vfx_events(
                             &mut pooled,
                             archetype,
                             handle,
+                            &presets.sprites,
                             mat,
                             count,
                             tf,
@@ -1905,23 +1953,9 @@ pub fn handle_spawn_vfx_events(
                 weapon_id,
                 follow_local_muzzle,
             } => {
-                // Defense-in-depth: `WP_PLIERS` emits subtle metallic repair sparks (no gunfire
-                // flash / dynamic light), and other non-firearm tools emit nothing at all.
-                if *weapon_id == crate::vfx::routing::WP_PLIERS {
-                    let up = (-*dir).normalize_or(Vec3::Y);
-                    let rot = Quat::from_rotation_arc(Vec3::Y, up);
-                    emit_pooled_burst(
-                        &mut commands,
-                        burst_pool,
-                        &mut pooled,
-                        BurstArchetype::ToolSparks,
-                        presets.tool_sparks.clone(),
-                        None,
-                        scaled_burst_count(7.0, *quality, 32),
-                        Transform::from_translation(*pos).with_rotation(rot),
-                    );
-                    continue;
-                }
+                // Defense-in-depth: non-firearm tools (including `WP_PLIERS`, which only emits
+                // `ToolSparks` via `vfx::routing` during an active interaction) never emit gunfire
+                // flashes or dynamic muzzle lights.
                 if crate::vfx::routing::is_non_firearm_weapon(*weapon_id) {
                     continue;
                 }
@@ -1956,13 +1990,14 @@ pub fn handle_spawn_vfx_events(
                     &mut pooled,
                     BurstArchetype::MuzzleFlash,
                     presets.muzzle_flash_for(*quality),
+                    &presets.sprites,
                     None,
                     flash_count,
                     Transform::from_translation(spawn_pos).with_rotation(rot),
                 );
                 commands.entity(flash_entity).insert(LocalMuzzleFollow {
                     active: *follow_local_muzzle,
-                    remaining_sec: if *follow_local_muzzle { 0.09 } else { 0.0 },
+                    remaining_sec: if *follow_local_muzzle { 0.15 } else { 0.0 },
                 });
                 light_writer.write(SpawnCombatLightEvent {
                     pos: spawn_pos + forward * 8.0,
@@ -1982,6 +2017,7 @@ pub fn handle_spawn_vfx_events(
                     &mut pooled,
                     BurstArchetype::ToolSparks,
                     presets.tool_sparks.clone(),
+                    &presets.sprites,
                     None,
                     scaled_burst_count(7.0, *quality, 32),
                     Transform::from_translation(*pos).with_rotation(rot),
@@ -2005,6 +2041,7 @@ pub fn handle_spawn_vfx_events(
                         &mut pooled,
                         BurstArchetype::BloodPuff,
                         presets.blood_puff_for(*quality),
+                        &presets.sprites,
                         None,
                         scaled_burst_count(18.0, *quality, 96),
                         tf,
@@ -2015,6 +2052,7 @@ pub fn handle_spawn_vfx_events(
                         &mut pooled,
                         BurstArchetype::BloodDroplets,
                         presets.blood_droplets.clone(),
+                        &presets.sprites,
                         None,
                         scaled_burst_count(22.0, *quality, 128),
                         tf,
@@ -2031,6 +2069,7 @@ pub fn handle_spawn_vfx_events(
                         &mut pooled,
                         archetype,
                         handle,
+                        &presets.sprites,
                         None,
                         scaled_burst_count(base, *quality, 96),
                         Transform::from_translation(*pos).with_rotation(rot),
@@ -2108,6 +2147,7 @@ pub fn handle_spawn_vfx_events(
                     &mut pooled,
                     BurstArchetype::BloodPuff,
                     presets.blood_puff_for(*quality),
+                    &presets.sprites,
                     None,
                     scaled_burst_count(18.0, *quality, 96),
                     tf,
@@ -2118,6 +2158,7 @@ pub fn handle_spawn_vfx_events(
                     &mut pooled,
                     BurstArchetype::BloodDroplets,
                     presets.blood_droplets.clone(),
+                    &presets.sprites,
                     None,
                     scaled_burst_count(22.0, *quality, 128),
                     tf,
@@ -2139,6 +2180,7 @@ pub fn handle_spawn_vfx_events(
                     &mut pooled,
                     BurstArchetype::GibBurst,
                     presets.gib_burst_for(*quality),
+                    &presets.sprites,
                     None,
                     scaled_burst_count(42.0, *quality, 192),
                     tf,
@@ -2149,53 +2191,40 @@ pub fn handle_spawn_vfx_events(
                     &mut pooled,
                     BurstArchetype::BloodDroplets,
                     presets.blood_droplets.clone(),
+                    &presets.sprites,
                     None,
                     scaled_burst_count(48.0, *quality, 128),
                     tf,
                 );
 
                 // `CG_GibPlayer`: the gibbed character's `.gibs` models from its body tags,
-                // falling back to lightweight chunks (stock 2.60b ships no `.gibs`). The gibs
-                // bounce (`bounceFactor 0.3`), bleed in flight and leave blood marks.
-                let models = nearest_gib_models(&gib_rigs, *pos);
-                let launched: Vec<(Option<String>, Vec3, Vec3)> = match models {
-                    Some(models) => {
-                        let mut seed = (pos.x.abs() * 13.7 + pos.z.abs() * 5.3).to_bits();
-                        super::fragments::launch_character_gibs(
-                            models,
-                            bevy_to_et_pos(*pos),
-                            bevy_to_et_pos(up),
-                            || super::routing::next_roll(&mut seed),
+                // falling back to the stock `models/gibs/*.md3` (`.mdc`) set whenever the dead
+                // player's rig is already gone or carries no `.gibs` file; `FragmentModel` keeps
+                // the matte placeholder chunk only if the VFS has no gib models at all.
+                let fallback_models: Vec<String> = super::fragments::STOCK_GIB_MODELS
+                    .iter()
+                    .map(|p| (*p).to_owned())
+                    .collect();
+                let models: &[String] = nearest_gib_models(&gib_rigs, *pos)
+                    .filter(|m| !m.is_empty())
+                    .unwrap_or(&fallback_models);
+                let mut seed = (pos.x.abs() * 13.7 + pos.z.abs() * 5.3).to_bits();
+                let launched: Vec<(Option<String>, Vec3, Vec3)> =
+                    super::fragments::launch_character_gibs(
+                        models,
+                        bevy_to_et_pos(*pos),
+                        bevy_to_et_pos(up),
+                        || super::routing::next_roll(&mut seed),
+                    )
+                    .into_iter()
+                    .map(|(model, p, v)| {
+                        (
+                            Some(model),
+                            super::et_pos_to_bevy(p),
+                            super::et_dir_to_bevy(v),
                         )
-                        .into_iter()
-                        .map(|(model, p, v)| {
-                            (
-                                Some(model),
-                                super::et_pos_to_bevy(p),
-                                super::et_dir_to_bevy(v),
-                            )
-                        })
-                        .collect()
-                    }
-                    None => {
-                        let chunk_count = (4.0 * quality.particle_density_scale())
-                            .round()
-                            .clamp(1.0, 6.0) as usize;
-                        (0..chunk_count)
-                            .map(|i| {
-                                let angle =
-                                    (i as f32) * std::f32::consts::TAU / (chunk_count as f32);
-                                let speed = 110.0 + (i as f32) * 28.0;
-                                let vel = Vec3::new(
-                                    angle.cos() * speed,
-                                    150.0 + (i as f32) * 22.0,
-                                    angle.sin() * speed,
-                                );
-                                (None, *pos + Vec3::new(0.0, 12.0, 0.0), vel)
-                            })
-                            .collect()
-                    }
-                };
+                    })
+                    .collect();
                 for (i, (model, start, vel)) in launched.into_iter().enumerate() {
                     let mut ec = commands.spawn((
                         Mesh3d(presets.gib_chunk_mesh.clone()),
@@ -2222,6 +2251,9 @@ pub fn handle_spawn_vfx_events(
                     ec.with_children(|child| {
                         child.spawn((
                             ParticleEffect::new(presets.fx.blood_trail.clone()),
+                            EffectMaterial {
+                                images: vec![presets.sprites.blood_splat.clone()],
+                            },
                             EffectSpawner::new(&SpawnerSettings::rate(36.0.into())),
                             EffectProperties::default().with_properties([(
                                 PARTICLE_LIGHT_PROP.to_owned(),
@@ -2235,11 +2267,24 @@ pub fn handle_spawn_vfx_events(
                     track_capped(&mut commands, &mut rings.gib_chunks, chunk);
                 }
             }
-            SpawnVfxEvent::FlamethrowerJet { pos, dir } => {
-                let forward = dir.normalize_or(Vec3::Z);
+            SpawnVfxEvent::FlamethrowerJet {
+                pos,
+                dir,
+                follow_local_muzzle,
+            } => {
+                let (spawn_pos, spawn_dir) = if *follow_local_muzzle
+                    && let Some(live) = anchors
+                        .as_deref()
+                        .and_then(|a| a.first_person.and_then(|(c, _, _)| a.anchor(c)))
+                {
+                    live
+                } else {
+                    (*pos, *dir)
+                };
+                let forward = spawn_dir.normalize_or(Vec3::Z);
                 let rot = Quat::from_rotation_arc(Vec3::Z, forward);
                 let count = scaled_burst_count(22.0, *quality, 128);
-                emit_pooled_burst(
+                let jet_entity = emit_pooled_burst(
                     &mut commands,
                     burst_pool,
                     &mut pooled,
@@ -2249,12 +2294,17 @@ pub fn handle_spawn_vfx_events(
                     } else {
                         presets.flamethrower_for(*quality)
                     },
+                    &presets.sprites,
                     depth_material.as_ref(),
                     count,
-                    Transform::from_translation(*pos).with_rotation(rot),
+                    Transform::from_translation(spawn_pos).with_rotation(rot),
                 );
+                commands.entity(jet_entity).insert(LocalMuzzleFollow {
+                    active: *follow_local_muzzle,
+                    remaining_sec: if *follow_local_muzzle { 0.05 } else { 0.0 },
+                });
                 light_writer.write(SpawnCombatLightEvent {
-                    pos: *pos + forward * 32.0,
+                    pos: spawn_pos + forward * 32.0,
                     color: Color::srgb(1.0, 0.52, 0.14),
                     intensity: 85_000.0,
                     range: 200.0,
@@ -2391,6 +2441,7 @@ pub fn handle_spawn_vfx_events(
                     } else {
                         presets.fx.smoke_puff.clone()
                     },
+                    Some(&presets.sprites.smoke_puff),
                     depth_material.as_ref(),
                     scaled_burst_count(6.0, *quality, 48),
                     Transform::from_translation(*pos),
@@ -2416,6 +2467,7 @@ pub fn handle_spawn_vfx_events(
                     &mut commands,
                     &mut rings.tinted,
                     presets.fx.debris_tinted.clone(),
+                    Some(&presets.sprites.ground_splash),
                     None,
                     scaled_burst_count(14.0 * s, *quality, 96),
                     Transform::from_translation(*pos).with_rotation(rot),
@@ -2442,6 +2494,7 @@ pub fn handle_spawn_vfx_events(
                     } else {
                         presets.fx.smoke_puff.clone()
                     },
+                    Some(&presets.sprites.smoke_puff),
                     depth_material.as_ref(),
                     scaled_burst_count(5.0, *quality, 48),
                     Transform::from_translation(*pos),
@@ -2461,6 +2514,7 @@ pub fn handle_spawn_vfx_events(
                         &mut pooled,
                         BurstArchetype::Bubbles,
                         presets.fx.bubbles.clone(),
+                        &presets.sprites,
                         None,
                         scaled_burst_count(3.0, *quality, 16),
                         Transform::from_translation(*start + delta * t),
@@ -2529,6 +2583,7 @@ fn spawn_tinted_burst(
     commands: &mut Commands,
     ring: &mut VfxEntityRing,
     handle: Handle<EffectAsset>,
+    sprite: Option<&Handle<Image>>,
     depth_material: Option<&EffectMaterial>,
     count: f32,
     transform: Transform,
@@ -2536,6 +2591,11 @@ fn spawn_tinted_burst(
     lifetime_sec: f32,
     lit_kind: Option<LitParticleKind>,
 ) {
+    let material = match (sprite, depth_material) {
+        (Some(sprite), depth) => Some(VfxSpriteTextures::material(sprite, depth)),
+        (None, Some(depth)) => Some(depth.clone()),
+        (None, None) => None,
+    };
     let mut ec = commands.spawn((
         ParticleEffect::new(handle),
         EffectSpawner::new(&SpawnerSettings::once(count.into())),
@@ -2545,14 +2605,58 @@ fn spawn_tinted_burst(
             remaining_sec: lifetime_sec,
         },
     ));
-    if let Some(material) = depth_material {
-        ec.insert((material.clone(), SoftDepthParticle));
+    if let Some(material) = material {
+        ec.insert(material);
+    }
+    if depth_material.is_some() {
+        ec.insert(SoftDepthParticle);
     }
     if let Some(kind) = lit_kind {
         ec.insert(LitParticleEmitter::new(kind));
     }
     let entity = ec.id();
     track_capped(commands, ring, entity);
+}
+
+/// `PostUpdate` (after `viewmodel::sync_viewmodel_system`, before `TransformSystems::Propagate`):
+/// locks active local first-person muzzle emitters (`LocalMuzzleFollow`) to this frame's exact
+/// viewmodel `tag_flash` (falling back to the live first-person camera pose when the viewmodel is
+/// hidden, e.g. `cg_drawGun 0`), preventing 1-frame lateral strafe lag between `Update` and
+/// `PostUpdate`.
+pub fn sync_local_muzzle_vfx_system(
+    mut muzzle_followers: Query<(&mut Transform, &LocalMuzzleFollow)>,
+    anchors: Option<Res<crate::render::weapons::MuzzleAnchors>>,
+    frame: Option<Res<crate::bridge::net_loop::LiveFrame>>,
+) {
+    let live_muzzle = anchors
+        .as_deref()
+        .and_then(|a| a.first_person.and_then(|(c, _, _)| a.anchor(c)))
+        .or_else(|| {
+            let f = frame.as_deref().filter(|f| f.active)?;
+            f.output.render.iter().rev().find_map(|ev| match ev {
+                etgold_cgame::CGameRenderEvent::CameraUpdate {
+                    origin,
+                    angles_deg,
+                    third_person: false,
+                    ..
+                } => Some(crate::vfx::routing::fallback_local_muzzle_pose(
+                    *origin,
+                    *angles_deg,
+                )),
+                _ => None,
+            })
+        });
+    let Some((pos, dir)) = live_muzzle else {
+        return;
+    };
+    let forward = dir.normalize_or(Vec3::Z);
+    let next = Transform::from_translation(pos)
+        .with_rotation(Quat::from_rotation_arc(Vec3::Z, forward));
+    for (mut tf, follow) in &mut muzzle_followers {
+        if follow.active {
+            tf.set_if_neq(next);
+        }
+    }
 }
 
 /// Despawns transient VFX entities once their [`EphemeralVfx::remaining_sec`] timer expires and
@@ -2615,16 +2719,19 @@ pub fn tick_shell_casings(
     collision: Option<Res<MapCollision>>,
     mut decals: MessageWriter<SpawnDecalEvent>,
     mut query: Query<(
+        Entity,
         &mut Transform,
         &mut ShellCasingPhysics,
         Option<&mut ExpCombatDebris>,
         Option<&mut WorldBounce>,
         Has<GibChunk>,
     )>,
+    children: Query<&Children>,
+    mut spawners: Query<&mut EffectSpawner>,
 ) {
     let dt = time.delta_secs();
     let clip = collision.as_deref().and_then(|c| c.clip.as_deref());
-    for (mut transform, mut phys, debris, world_bounce, gib) in &mut query {
+    for (entity, mut transform, mut phys, debris, world_bounce, gib) in &mut query {
         // A fragment that used up its bounces rests where it landed until it expires.
         if (world_bounce
             .as_ref()
@@ -2647,10 +2754,18 @@ pub fn tick_shell_casings(
             transform.translation = hit_pos + n * 0.8;
             bounce.bounces_remaining = bounce.bounces_remaining.saturating_sub(1);
             if bounce.bounces_remaining == 0 || phys.velocity.length_squared() < 400.0 {
-                // Come to rest instead of sinking through the floor.
+                // Come to rest instead of sinking through the floor, and stop child blood trails
+                // so resting gibs don't keep emitting 36 particles/sec for 5-8 seconds.
                 bounce.bounces_remaining = 0;
                 phys.velocity = Vec3::ZERO;
                 phys.angular_velocity = Vec3::ZERO;
+                if gib && let Ok(kids) = children.get(entity) {
+                    for kid in kids.iter() {
+                        if let Ok(mut spawner) = spawners.get_mut(kid) {
+                            spawner.active = false;
+                        }
+                    }
+                }
             }
             if gib {
                 decals.write(SpawnDecalEvent {
@@ -3326,6 +3441,7 @@ mod tests {
                 msgs.write(SpawnVfxEvent::FlamethrowerJet {
                     pos: Vec3::ZERO,
                     dir: Vec3::Z,
+                    follow_local_muzzle: false,
                 });
                 msgs.write(SpawnVfxEvent::SmokePlume {
                     pos: Vec3::new(500.0, 0.0, 0.0),
@@ -3963,6 +4079,26 @@ mod tests {
         assert!(
             (tf.translation - strafed_muzzle).length() < 1e-4,
             "local muzzle flash must stay locked to live viewmodel anchor while strafing"
+        );
+
+        // `PostUpdate` sync snaps to the same-frame strafed anchor even when `MuzzleAnchors`
+        // moves after `Update` (matching `sync_viewmodel_system` -> `TransformSystems::Propagate`).
+        let post_update_muzzle = Vec3::new(48.0, 50.0, -20.0);
+        app.add_systems(PostUpdate, sync_local_muzzle_vfx_system);
+        app.world_mut()
+            .resource_mut::<crate::render::weapons::MuzzleAnchors>()
+            .first_person = Some((0, post_update_muzzle, Vec3::NEG_Z));
+        app.update();
+        let mut q = app
+            .world_mut()
+            .query::<(&Transform, &LocalMuzzleFollow)>();
+        let (tf, follow) = q
+            .single(app.world())
+            .expect("one active local muzzle flash emitter");
+        assert!(follow.active);
+        assert!(
+            (tf.translation - post_update_muzzle).length() < 1e-4,
+            "PostUpdate muzzle sync must lock emitter to same-frame viewmodel anchor"
         );
     }
 }

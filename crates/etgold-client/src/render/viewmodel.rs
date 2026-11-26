@@ -124,6 +124,28 @@ pub fn carries_scope_mods(weapon: i32) -> bool {
     kind & WEAPON_TYPE_RIFLE != 0 && kind & (WEAPON_TYPE_SCOPABLE | WEAPON_TYPE_SCOPED) != 0
 }
 
+/// Whether `weapon` uses `modModels[0]` attached to the hands model's animated `tag_scope`
+/// for its first-person rifle grenade (`WP_KAR98` / `WP_CARBINE` / `WP_GPG40` / `WP_M7`).
+#[must_use]
+pub const fn carries_rifle_grenade_mod(weapon: i32) -> bool {
+    matches!(weapon, 23 | 24 | 37 | 38)
+}
+
+/// Whether the first-person rifle grenade (`modModels[0]` on hands' `tag_scope`) should be visible
+/// for `weapon` during `weapAnim` `anim`:
+/// - On `WP_GPG40` (`37`) and `WP_M7` (`38`), visible in all animations except `ATTACK2` (when the
+///   grenade has just launched).
+/// - On `WP_KAR98` (`23`) and `WP_CARBINE` (`24`), visible only during `ALTSWITCHTO` /
+///   `ALTSWITCHFROM` while detaching or attaching the grenade.
+#[must_use]
+pub const fn rifle_grenade_visible(weapon: i32, anim: usize) -> bool {
+    match weapon {
+        37 | 38 => anim != weap_anim::ATTACK2,
+        23 | 24 => matches!(anim, weap_anim::ALTSWITCHTO | weap_anim::ALTSWITCHFROM),
+        _ => false,
+    }
+}
+
 /// The reference's hand-tuned re-alignment of a scope (`slot 0`) / silencer (`slot 1`) on its
 /// gun tag, as `(yaw degrees, right, up)` offsets in the tag frame.
 fn mod_model_adjust(weapon: i32, slot: usize) -> (f32, f32, f32) {
@@ -459,17 +481,24 @@ impl AnimatedModel {
     }
 }
 
+/// Quantization steps for viewmodel MD3 `backlerp` (12 substeps per keyframe keeps animations
+/// fluid while cutting per-frame CPU vertex interpolation + GPU mesh re-uploads).
+const VIEWMODEL_BACKLERP_STEPS: f32 = 12.0;
+
 /// Vertex-pose cache key of an `(old, frame, backlerp)` lerp: lerps that evaluate to the same
-/// single frame (`old == frame`, `backlerp` 0 or 1) share one key, so a held frame is not
-/// re-evaluated and re-uploaded just because `backlerp` drifts (#218).
+/// single frame (`old == frame`, `backlerp` 0 or 1) share one key, and intermediate blends are
+/// quantized to [`VIEWMODEL_BACKLERP_STEPS`] so a held or slowly moving frame is not re-uploaded
+/// on every single render tick (#218).
 fn pose_key(old: usize, frame: usize, backlerp: f32) -> (usize, usize, u32) {
     let back = backlerp.clamp(0.0, 1.0);
-    if old == frame || back == 0.0 {
+    let q = (back * VIEWMODEL_BACKLERP_STEPS).round() as u32;
+    let max_q = VIEWMODEL_BACKLERP_STEPS as u32;
+    if old == frame || q == 0 {
         (frame, frame, 0)
-    } else if back == 1.0 {
+    } else if q >= max_q {
         (old, old, 0)
     } else {
-        (old, frame, back.to_bits())
+        (old, frame, q)
     }
 }
 
@@ -509,7 +538,7 @@ fn spawn_animated(
         };
         collect_lit_material(&material, ctx, lit_materials);
         let mesh = ctx.meshes.add(evaluated_mesh_to_bevy_mesh(&eval));
-        material.spawn_child(
+        let child = material.spawn_child(
             commands,
             mesh.clone(),
             Transform::IDENTITY,
@@ -517,6 +546,12 @@ fn spawn_animated(
             false,
             None,
         );
+        // Viewmodel meshes are updated in place every animation substep and always stay near
+        // the camera: skip Bevy's automatic per-mutation AABB recomputation.
+        commands.entity(child).insert((
+            bevy::camera::primitives::Aabb::from_min_max(Vec3::splat(-64.0), Vec3::splat(64.0)),
+            bevy::camera::visibility::NoAutoAabb,
+        ));
         surfaces.push((idx, mesh));
     }
     AnimatedModel {
@@ -579,6 +614,9 @@ struct ViewModelContent {
     hands_tag_brass: [Option<usize>; 2],
     /// `ejectBrassFunc` and `firstPerson.ejectBrassOffset` (forward, right, up).
     brass: Option<(EjectBrassFunc, glam::Vec3)>,
+    /// Rifle grenade (`modModels[0]` on hands' animated `tag_scope`) for `WP_M7` / `WP_GPG40` /
+    /// `WP_CARBINE` / `WP_KAR98`.
+    rifle_grenade: Option<(Option<usize>, Entity)>,
     parts: Vec<PartRig>,
     /// Lit viewmodel surface materials (hands, gun, parts; excludes additive flashes) paired
     /// with their base albedo tint for per-frame BSP lightgrid modulation.
@@ -705,6 +743,9 @@ impl ViewModelRig {
             } else {
                 commands.entity(old.entity).insert(Visibility::Hidden);
             }
+            // Detach cached hidden weapon trees from the moving camera root so
+            // `TransformSystems::Propagate` skips all ~12-20 hidden entities per cached weapon.
+            commands.entity(old.entity).remove::<ChildOf>();
             if self.cached.len() >= MAX_CACHED_VIEWMODELS {
                 for (_, content) in self.cached.drain() {
                     commands.entity(content.entity).despawn();
@@ -716,6 +757,9 @@ impl ViewModelRig {
         self.lerp = WeapLerpFrame::default();
         self.fired_ms = None;
         if let Some(content) = self.cached.remove(&key) {
+            if let Some(root) = self.root {
+                commands.entity(content.entity).insert(ChildOf(root));
+            }
             if let Ok((_, mut v)) = nodes.get_mut(content.entity) {
                 v.set_if_neq(Visibility::Inherited);
             }
@@ -813,6 +857,7 @@ impl ViewModelRig {
             akimbo: None,
             hands_tag_brass: [None, None],
             brass: None,
+            rifle_grenade: None,
             parts: Vec::new(),
             lit_materials,
             last_lightgrid: None,
@@ -972,6 +1017,27 @@ impl ViewModelRig {
             )
         });
 
+        let rifle_grenade = if carries_rifle_grenade_mod(weapon)
+            && let Some(path) = file.mod_models[0].as_deref()
+            && let Some(model) = cache.model(vfs, path)
+        {
+            let node = commands
+                .spawn((
+                    Name::new("ViewModelRifleGrenade"),
+                    Transform::IDENTITY,
+                    Visibility::Hidden,
+                    ChildOf(content),
+                ))
+                .id();
+            for (mesh, material) in md3_parts_q3(&model, 0, gun_skin.as_deref(), ctx) {
+                collect_lit_material(&material, ctx, &mut lit_materials);
+                material.spawn_child(commands, mesh, Transform::IDENTITY, node, false, None);
+            }
+            Some((hands_tag("tag_scope"), node))
+        } else {
+            None
+        };
+
         let mut parts = Vec::new();
         for part in &fp.parts {
             let Some(model) = cache.model(vfs, &part.model) else {
@@ -1018,6 +1084,7 @@ impl ViewModelRig {
             akimbo,
             hands_tag_brass,
             brass,
+            rifle_grenade,
             parts,
             lit_materials,
             last_lightgrid: None,
@@ -1088,6 +1155,9 @@ pub fn sync_viewmodel_system(
             CGameRenderEvent::CameraUpdate { .. } if camera.is_none() => camera = Some(ev),
             CGameRenderEvent::ViewModelUpdate { .. } if update.is_none() => update = Some(ev),
             _ => {}
+        }
+        if camera.is_some() && update.is_some() {
+            break;
         }
     }
     let Some(CGameRenderEvent::CameraUpdate {
@@ -1239,14 +1309,16 @@ pub fn sync_viewmodel_system(
     };
     let heat_q = (heat_glow * 31.0).round().clamp(0.0, 31.0) as u8;
     if let Some(bsp) = loaded_map.as_ref().and_then(|m| m.bsp.as_deref()) {
-        let tint = lightgrid_et_tint(bsp, *eye);
         let dir_sample =
             sample_viewmodel_lightgrid_et(bsp, *eye, asset_params.settings.lightmap_overbright);
-        let key = dir_sample.map_or_else(
-            || LightgridVariantKey::flat(tint),
-            |(ambient, directed, dir)| LightgridVariantKey::directional(ambient, directed, dir),
-        );
+        let key = match dir_sample {
+            Some((ambient, directed, dir)) => {
+                LightgridVariantKey::directional(ambient, directed, dir)
+            }
+            None => LightgridVariantKey::flat(lightgrid_et_tint(bsp, *eye)),
+        };
         if content.last_lightgrid != Some(key) || content.last_heat_q != Some(heat_q) {
+            let tint = lightgrid_et_tint(bsp, *eye);
             let heated_dir = dir_sample.map(|(ambient, directed, dir)| {
                 (
                     ambient + Vec3::new(heat_glow * 1.1, heat_glow * 0.22, heat_glow * 0.03),
@@ -1343,6 +1415,23 @@ pub fn sync_viewmodel_system(
                 &mut scratch.positions,
                 &mut scratch.normals,
             );
+        }
+    }
+    if let Some((tag_idx, node)) = content.rifle_grenade {
+        let tag = content
+            .hands
+            .as_ref()
+            .and_then(|h| h.tag(tag_idx, old, cur, backlerp));
+        let visible = !mounted_tank && rifle_grenade_visible(weapon, anim_index) && tag.is_some();
+        if let Ok((mut t, mut v)) = nodes.get_mut(node) {
+            if let Some(tag) = &tag {
+                t.set_if_neq(tag_pose_to_bevy(tag));
+            }
+            v.set_if_neq(if visible {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            });
         }
     }
 
@@ -1519,6 +1608,32 @@ mod tests {
             viewmodel_skin_team(TEAM_SPECTATOR, 8, &powerups),
             TEAM_SPECTATOR
         );
+    }
+
+    #[test]
+    fn rifle_grenade_mod_visibility_follows_m7_and_gpg40_animations() {
+        for w in [23, 24, 37, 38] {
+            assert!(carries_rifle_grenade_mod(w));
+        }
+        assert!(!carries_rifle_grenade_mod(3));
+        assert!(!carries_rifle_grenade_mod(25));
+
+        // M7 / GPG40 show the attached grenade during equip, idle, reload, raise, drop,
+        // and hide it once launched on ATTACK2.
+        for launcher in [37, 38] {
+            assert!(rifle_grenade_visible(launcher, weap_anim::ALTSWITCHFROM));
+            assert!(rifle_grenade_visible(launcher, weap_anim::IDLE2));
+            assert!(rifle_grenade_visible(launcher, weap_anim::RELOAD2));
+            assert!(!rifle_grenade_visible(launcher, weap_anim::ATTACK2));
+        }
+        // Base rifles (Kar98 / Carbine) only show the grenade while detaching/attaching it.
+        for rifle in [23, 24] {
+            assert!(rifle_grenade_visible(rifle, weap_anim::ALTSWITCHTO));
+            assert!(rifle_grenade_visible(rifle, weap_anim::ALTSWITCHFROM));
+            assert!(!rifle_grenade_visible(rifle, weap_anim::IDLE1));
+            assert!(!rifle_grenade_visible(rifle, weap_anim::ATTACK1));
+            assert!(!rifle_grenade_visible(rifle, weap_anim::RELOAD1));
+        }
     }
 
     #[test]

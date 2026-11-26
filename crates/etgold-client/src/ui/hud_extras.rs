@@ -799,21 +799,29 @@ fn update_hud_extras_state_system(
     let shoutcaster = gs.cast.is_shoutcaster(gs.local_client_num);
     let player_hud = team_slot(team).is_some() && stat(STAT_HEALTH) > 0 && !shoutcaster;
 
-    // Mortar memory.
-    mortar.now_ms = now;
-    mortar.origin = pred.origin;
-    mortar.weapon_changed(ps.weapon);
-    let profile = cg.events.profile();
-    mortar.scan_player_events(ps, profile, (pred.viewangles.x, pred.viewangles.y));
-    mortar.scan_snapshot(snap, profile, ps.client_num, team);
-    mortar.mounted_angles = is_set_mortar(pred.weapon).then(|| {
-        let a = cg
-            .prediction
-            .predicted_pmove_state()
-            .ext
-            .mounted_weapon_angles;
-        (a.x, a.y)
-    });
+    // Mortar memory (avoid mutably borrowing `MortarTracker` when unchanged).
+    let mortar_active = is_set_mortar(pred.weapon) || mortar.mounted_angles.is_some();
+    if mortar_active || mortar.now_ms != now {
+        mortar.now_ms = now;
+        if mortar.origin != pred.origin {
+            mortar.origin = pred.origin;
+        }
+        mortar.weapon_changed(ps.weapon);
+        let profile = cg.events.profile();
+        mortar.scan_player_events(ps, profile, (pred.viewangles.x, pred.viewangles.y));
+        mortar.scan_snapshot(snap, profile, ps.client_num, team);
+        let next_mounted = is_set_mortar(pred.weapon).then(|| {
+            let a = cg
+                .prediction
+                .predicted_pmove_state()
+                .ext
+                .mounted_weapon_angles;
+            (a.x, a.y)
+        });
+        if mortar.mounted_angles != next_mounted {
+            mortar.mounted_angles = next_mounted;
+        }
+    }
 
     let mut next = HudExtrasState {
         player_hud,
@@ -840,6 +848,9 @@ fn update_hud_extras_state_system(
             skill_table: table,
             charge_times,
         });
+        // Quantize continuous charge fraction to 0.5% steps (sub-pixel on the 72 px bar) so
+        // `HudExtrasState` doesn't fire `Changed` on every single frame during 30-45 s recharges.
+        next.charge.fraction = (next.charge.fraction * 200.0).round() / 200.0;
         if gs.match_info.gametype != GT_WOLF_LMS {
             let cols = skill_columns(info_class, ps.weapon, ps.e_flags);
             next.skills = Some(cols.map(|skill| SkillColumn {
@@ -1324,6 +1335,9 @@ fn update_extra_texts_system(
     children_q: Query<&Children>,
 ) {
     if screen.is_some_and(|s| *s.get() != UiScreen::InGame) {
+        return;
+    }
+    if banner.start_ms.is_none() && !state.is_changed() && !layout.is_changed() {
         return;
     }
     let now = time.elapsed_secs_f64() * 1000.0;

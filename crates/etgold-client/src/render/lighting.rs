@@ -908,6 +908,22 @@ impl LightgridLit {
         }
     }
 
+    /// Creates a pre-seeded [`LightgridLit`] whose initial variant keys were already applied at
+    /// spawn time (e.g. static `misc_gamemodel`s), avoiding a redundant frame-1 rescan.
+    #[must_use]
+    pub const fn with_keys(
+        last_quantized: [u8; 3],
+        last_directional: bool,
+        keys: (LightgridVariantKey, LightgridVariantKey),
+    ) -> Self {
+        Self {
+            last_quantized,
+            last_directional,
+            keys: Some(keys),
+            own_template: None,
+        }
+    }
+
     /// Last applied `(StandardMaterial, Q3EnhancedMaterial)` lightgrid variant keys.
     #[must_use]
     pub const fn keys(&self) -> Option<(LightgridVariantKey, LightgridVariantKey)> {

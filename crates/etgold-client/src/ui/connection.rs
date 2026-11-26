@@ -288,7 +288,9 @@ pub fn render_connection_ui_system(
         }
     }
 
-    if let Some(dialog) = state.dialog.as_mut() {
+    if state.dialog.is_some()
+        && let Some(dialog) = state.dialog.as_mut()
+    {
         let (close, action) = render_dialog(ctx, dialog, &mut password_focused);
         if let Some(action) = action {
             actions.write(action);
@@ -297,7 +299,7 @@ pub fn render_connection_ui_system(
             state.dialog = None;
             *password_focused = false;
         }
-    } else {
+    } else if *password_focused {
         *password_focused = false;
     }
 }

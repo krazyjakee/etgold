@@ -1238,7 +1238,7 @@ impl PredictionState {
         let mut state_index = 0;
         let full_predict_from = current - CMD_BACKUP as i32 + 1;
         if optimize {
-            if teleported {
+            if teleported || self.stats.exceeded_cmd_backup {
                 self.last_predicted_command = 0;
                 self.backup_state_tail = self.backup_state_top;
                 predict_cmd = full_predict_from;
@@ -1337,12 +1337,27 @@ impl PredictionState {
             }
             let input = usercmd_to_pmove_input(&cmd);
 
-            // A missing saved state (never recorded) is predicted like a new command, so the
-            // edge-triggered buttons and the saved-state queue stay in step.
-            let run = !optimize
+            // A missing or misaligned saved state is re-predicted from here forward rather than
+            // playing back a stale saved pose (which causes local rubber-banding when `CMD_BACKUP`
+            // rolls or `pmove_fixed` changes).
+            let mut run = !optimize
                 || cmd_num >= predict_cmd
-                || (state_index + 1) % MAX_BACKUP_STATES == self.backup_state_top
-                || self.backup_states[state_index].is_none();
+                || (state_index + 1) % MAX_BACKUP_STATES == self.backup_state_top;
+            if !run {
+                match self.backup_states[state_index].as_ref() {
+                    Some(saved)
+                        if saved.ps.command_time == pmove_final_time(&cfg, input.server_time) => {}
+                    Some(_) => {
+                        self.miss(SHOWMISS_ERRORS, || "saved state miss".to_owned());
+                        predict_cmd = cmd_num;
+                        self.backup_state_tail = state_index;
+                        run = true;
+                    }
+                    None => {
+                        run = true;
+                    }
+                }
+            }
             if run {
                 // `cg_pmove.oldcmd = trap_GetUserCmd(cmdNum - 1)`: always the previous usercmd,
                 // even when that one was skipped (`pmove_fixed` rounding) and never ran `Pmove`.
@@ -1382,13 +1397,7 @@ impl PredictionState {
             } else {
                 self.stats.num_played_back += 1;
                 if let Some(saved) = self.backup_states[state_index].as_ref() {
-                    // Saved states hold the `pmove_fixed`-rounded command time.
-                    let miss = saved.ps.command_time != pmove_final_time(&cfg, input.server_time);
                     pm_state.clone_from(&saved.pm);
-                    if miss {
-                        // This should only happen just after changing pmove_fixed.
-                        self.miss(SHOWMISS_ERRORS, || "saved state miss".to_owned());
-                    }
                 }
                 state_index = (state_index + 1) % MAX_BACKUP_STATES;
             }

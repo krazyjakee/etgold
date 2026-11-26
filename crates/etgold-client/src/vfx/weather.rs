@@ -1522,7 +1522,7 @@ pub fn build_rain_splash_effect() -> EffectAsset {
 pub struct RainSplash;
 
 /// Concurrent splash emitters around the viewer (re-triggered round-robin).
-pub const MAX_RAIN_SPLASHES: usize = 48;
+pub const MAX_RAIN_SPLASHES: usize = 16;
 
 /// Splashes per second around the viewer for `intensity` / `quality`.
 #[must_use]
@@ -1588,7 +1588,9 @@ pub fn spawn_rain_splashes_system(
     else {
         return;
     };
-    state.accum += rate * time.delta_secs();
+    // Cap fractional accumulator so a frame hitch / alt-tab cannot trigger hundreds of splash
+    // resets in a single frame.
+    state.accum = (state.accum + rate * time.delta_secs()).min(4.0);
     let radius = config.spawn_radius.clamp(64.0, 600.0) * 0.6;
     while state.accum >= 1.0 {
         state.accum -= 1.0;
@@ -1622,11 +1624,18 @@ pub fn spawn_rain_splashes_system(
 }
 
 /// Synchronizes [`MapFogSettings`] to world [`Camera3d`] entities when fog configuration changes,
-/// leaving [`SkyPortalCamera`]'s independent portal fog untouched.
+/// leaving [`SkyPortalCamera`] and [`MultiviewCamera`] (including UI preview cameras) untouched.
 pub fn sync_map_fog_to_cameras(
     mut commands: Commands,
     fog_settings: Res<MapFogSettings>,
-    cameras: Query<Entity, (With<Camera3d>, Without<SkyPortalCamera>)>,
+    cameras: Query<
+        Entity,
+        (
+            With<Camera3d>,
+            Without<SkyPortalCamera>,
+            Without<crate::render::multiview::MultiviewCamera>,
+        ),
+    >,
 ) {
     if !fog_settings.is_changed() {
         return;

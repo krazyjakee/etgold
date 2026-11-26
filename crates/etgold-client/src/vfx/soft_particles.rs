@@ -468,12 +468,16 @@ pub fn sync_soft_particle_depth_system(
         }
     }
 
-    // Live soft effects follow the depth target; once the feature is off they keep their last
-    // (still valid) image until they are recycled into a hard variant.
+    // Live soft effects follow the depth target on slot 0 while preserving any sprite texture on
+    // slot 1; once the feature is off they keep their last valid image until recycled.
     if let Some(image) = depth.image.as_ref() {
         for mut material in &mut soft_effects {
             if material.images.first() != Some(image) {
-                material.images = vec![image.clone()];
+                if material.images.is_empty() {
+                    material.images.push(image.clone());
+                } else {
+                    material.images[0] = image.clone();
+                }
             }
         }
     }
@@ -488,18 +492,23 @@ pub fn attach_soft_depth_to_new_effects_system(
     depth: Res<SoftParticleDepth>,
     presets: Option<Res<VfxEffectPresets>>,
     new_effects: Query<
-        (Entity, &ParticleEffect),
+        (Entity, &ParticleEffect, Option<&EffectMaterial>),
         (Added<ParticleEffect>, Without<SoftDepthParticle>),
     >,
 ) {
-    let (Some(material), Some(presets)) = (depth.material(), presets.as_deref()) else {
+    let (Some(depth_img), Some(presets)) = (depth.image.as_ref(), presets.as_deref()) else {
         return;
     };
-    for (entity, pe) in &new_effects {
+    for (entity, pe, existing_mat) in &new_effects {
         if let Some(soft_handle) = presets.soft_depth_variant_for(&pe.handle) {
+            let mut images = Vec::with_capacity(1 + existing_mat.map_or(0, |m| m.images.len()));
+            images.push(depth_img.clone());
+            if let Some(existing) = existing_mat {
+                images.extend(existing.images.iter().cloned());
+            }
             commands.entity(entity).insert((
                 ParticleEffect::new(soft_handle),
-                material.clone(),
+                EffectMaterial { images },
                 SoftDepthParticle,
             ));
         }
@@ -636,6 +645,13 @@ fn soft_depth_copy_pass(
     copy_pipeline: Res<SoftDepthCopyPipeline>,
     pipeline_cache: Res<PipelineCache>,
     gpu_images: Res<RenderAssets<GpuImage>>,
+    mut cached_bg: Local<
+        Option<(
+            bevy::render::render_resource::TextureViewId,
+            bool,
+            bevy::render::render_resource::BindGroup,
+        )>,
+    >,
     mut ctx: RenderContext,
 ) {
     let (prepass, source, view_pipeline) = view.into_inner();
@@ -658,11 +674,18 @@ fn soft_depth_copy_pass(
     } else {
         &copy_pipeline.layout_single
     };
-    let bind_group = ctx.render_device().create_bind_group(
-        "etgold_soft_depth_copy_bind_group",
-        &pipeline_cache.get_bind_group_layout(layout),
-        &BindGroupEntries::single(depth_view),
-    );
+    let depth_id = depth_view.id();
+    let bind_group = match cached_bg.as_ref() {
+        Some((id, msaa, bg)) if *id == depth_id && *msaa == view_pipeline.1 => bg,
+        _ => {
+            let bg = ctx.render_device().create_bind_group(
+                "etgold_soft_depth_copy_bind_group",
+                &pipeline_cache.get_bind_group_layout(layout),
+                &BindGroupEntries::single(depth_view),
+            );
+            &cached_bg.insert((depth_id, view_pipeline.1, bg)).2
+        }
+    };
     let pass_descriptor = RenderPassDescriptor {
         label: Some("etgold_soft_depth_copy"),
         color_attachments: &[Some(RenderPassColorAttachment {
@@ -678,7 +701,7 @@ fn soft_depth_copy_pass(
     };
     let mut pass = ctx.command_encoder().begin_render_pass(&pass_descriptor);
     pass.set_pipeline(pipeline);
-    pass.set_bind_group(0, &bind_group, &[]);
+    pass.set_bind_group(0, bind_group, &[]);
     pass.draw(0..3, 0..1);
 }
 

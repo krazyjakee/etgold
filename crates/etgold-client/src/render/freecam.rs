@@ -105,12 +105,18 @@ pub fn spawn_freecam_camera(
     //
     // `NoIndirectDrawing` keeps GPU mesh preprocessing without Bevy 0.20's per-frame GPU
     // bin-unpacking / indirect-parameter bind-group churn (which costs several ms/frame on
-    // PVS-culled BSP scenes of ~150-400 meshes). `ClusterConfig::Single` pairs with CPU
-    // clustering in `EtRenderPlugin::finish` for ETGold's small budgeted point-light pool.
+    // PVS-culled BSP scenes of ~150-400 meshes). `ClusterConfig::FixedZ` paired with CPU
+    // clustering (`gpu_clustering: None`) avoids Vulkan clustering buffer churn while still
+    // culling point lights per screen tile so wall pixels only loop over nearby lights.
     entity_commands.insert((
         bevy::render::view::ColorGrading::default(),
         bevy::render::view::NoIndirectDrawing,
-        bevy::light::cluster::ClusterConfig::Single,
+        bevy::light::cluster::ClusterConfig::FixedZ {
+            total: 512,
+            z_slices: 8,
+            z_config: bevy::light::cluster::ClusterZConfig::default(),
+            dynamic_resizing: true,
+        },
     ));
     entity_commands.id()
 }
@@ -629,8 +635,8 @@ mod tests {
         let (no_indirect, cluster) = q.single(app.world()).expect("freecam camera");
         assert!(no_indirect, "freecam must carry NoIndirectDrawing");
         assert!(
-            matches!(cluster, Some(bevy::light::cluster::ClusterConfig::Single)),
-            "freecam must use ClusterConfig::Single, got {cluster:?}"
+            matches!(cluster, Some(bevy::light::cluster::ClusterConfig::FixedZ { .. })),
+            "freecam must use ClusterConfig::FixedZ, got {cluster:?}"
         );
     }
 }

@@ -86,7 +86,7 @@ pub struct GraphicsOverrides {
 pub fn write_preset_graphics_cvars(cvars: &mut CvarRegistry, preset: VisualPreset) {
     let (shadow, ssao, bloom, aa, water, particle) = match preset {
         VisualPreset::Ultra => (3, true, 0.18_f32, RenderAntiAliasing::Fxaa, 2, 3),
-        VisualPreset::Enhanced => (2, false, 0.10_f32, RenderAntiAliasing::Msaa4x, 1, 2),
+        VisualPreset::Enhanced => (2, false, 0.10_f32, RenderAntiAliasing::Fxaa, 1, 2),
         VisualPreset::Classic => (0, false, 0.0_f32, RenderAntiAliasing::Off, 0, 0),
     };
     let _ = cvars.set_i32("r_shadowQuality", shadow);
@@ -166,8 +166,8 @@ impl VisualPreset {
                 tonemapping: Tonemapping::AcesFitted,
                 deband_dither: DebandDither::Enabled,
                 ssao_quality: None,
-                msaa: Msaa::Sample4,
-                fxaa_enabled: false,
+                msaa: Msaa::Off,
+                fxaa_enabled: true,
                 directional_shadows: true,
                 shadow_map_size: 2048,
                 cascade_count: 3,
@@ -876,7 +876,8 @@ mod tests {
         let enhanced = VisualPreset::Enhanced.profile();
         assert!(enhanced.hdr_enabled);
         assert!(enhanced.ssao_quality.is_none());
-        assert_eq!(enhanced.msaa, Msaa::Sample4);
+        assert_eq!(enhanced.msaa, Msaa::Off);
+        assert!(enhanced.fxaa_enabled);
         assert!(enhanced.bloom_intensity.is_some());
         assert!(enhanced.directional_shadows);
         assert_eq!(enhanced.shadow_map_size, 2048);
@@ -1226,7 +1227,8 @@ mod tests {
             *world.get::<Tonemapping>(cam).unwrap(),
             Tonemapping::AcesFitted
         );
-        assert_eq!(*world.get::<Msaa>(cam).unwrap(), Msaa::Sample4);
+        assert_eq!(*world.get::<Msaa>(cam).unwrap(), Msaa::Off);
+        assert!(world.get::<Fxaa>(cam).is_some());
         assert!(!world.resource::<RenderSettings>().sdr_shader_grading());
 
         // A bloom override turns Classic HDR, which moves grading back to the post pass.

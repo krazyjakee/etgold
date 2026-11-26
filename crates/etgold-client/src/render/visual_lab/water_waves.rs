@@ -558,12 +558,17 @@ pub fn update_water_waves_system(
     )>,
     mut eyes: Local<Vec<Vec3>>,
     mut normal_scratch: Local<Vec<[f32; 3]>>,
+    mut was_active: Local<bool>,
 ) {
     if query.is_empty() {
         return;
     }
     let eff = config.effective(settings.preset, loaded_map.map_name.as_deref());
     let active = eff.water_waves && settings.water_quality() > 0.05;
+    if !active && !*was_active {
+        return;
+    }
+    *was_active = active;
     let t = time.elapsed_secs();
 
     eyes.clear();

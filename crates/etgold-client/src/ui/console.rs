@@ -1131,6 +1131,9 @@ fn render_dropdown_console(
                             .layout(egui::Layout::bottom_up(egui::Align::Min)),
                     );
                     lines.set_clip_rect(rect.intersect(ui.clip_rect()));
+                    // Keep console scrollback lines selectable for copy/paste even though
+                    // menu labels disable selection globally in the ET theme.
+                    lines.style_mut().interaction.selectable_labels = true;
                     let scrolled = console.scroll_offset > 0;
                     if scrolled {
                         // Quake's "^ ^ ^" marker for scrolled-back output.

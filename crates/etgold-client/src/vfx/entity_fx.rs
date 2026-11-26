@@ -17,7 +17,9 @@
 use std::collections::{HashMap, HashSet};
 
 use bevy::prelude::*;
-use bevy_hanabi::{EffectAsset, EffectProperties, EffectSpawner, ParticleEffect, SpawnerSettings};
+use bevy_hanabi::{
+    EffectAsset, EffectMaterial, EffectProperties, EffectSpawner, ParticleEffect, SpawnerSettings,
+};
 use etgold_cgame::{CGameModule, InterpolatedEntity};
 use etgold_net::TrajectoryType;
 use etgold_physics::ClipMap;
@@ -458,9 +460,11 @@ pub fn sync_entity_fx_system(
         Option<&mut EffectProperties>,
         Option<&mut ActiveSmokePlume>,
     )>,
+    lingering_fires: Query<(), With<LingeringFire>>,
     mut state: Local<EntityFxState>,
 ) {
     let state = &mut *state;
+    let mut lingering_count = lingering_fires.iter().count();
     let now = time.elapsed_secs_f64();
     let connected = session
         .as_deref()
@@ -520,7 +524,15 @@ pub fn sync_entity_fx_system(
                 } else {
                     glam::Vec3::Z
                 };
-                spawn_lingering_fire(&mut commands, presets, et_pos_to_bevy(tr.end_pos), density);
+                if lingering_count < MAX_LINGERING_FIRE {
+                    lingering_count += 1;
+                    spawn_lingering_fire(
+                        &mut commands,
+                        presets,
+                        et_pos_to_bevy(tr.end_pos),
+                        density,
+                    );
+                }
                 decals.write(SpawnDecalEvent {
                     pos: et_pos_to_bevy(tr.end_pos),
                     normal: et_dir_to_bevy(normal),
@@ -554,9 +566,9 @@ pub fn sync_entity_fx_system(
             if let Some(mut spawner) = spawner {
                 spawner.active = false;
             }
-            commands
-                .entity(t.entity)
-                .try_insert(EphemeralVfx { remaining_sec: 8.0 });
+            commands.entity(t.entity).try_insert(EphemeralVfx {
+                remaining_sec: retirement_secs(key.1),
+            });
         } else {
             commands.entity(t.entity).try_despawn();
         }
@@ -648,23 +660,37 @@ pub fn sync_entity_fx_system(
                         e
                     }
                     _ => {
+                        if state.tracked.len() >= MAX_TRACKED_ENTITY_FX {
+                            continue;
+                        }
                         let Some(handle) = effect_for(presets, d.kind) else {
                             continue;
                         };
-                        commands
-                            .spawn((
-                                ParticleEffect::new(handle),
-                                EffectSpawner::new(&SpawnerSettings::rate(
-                                    (d.rate * density).max(1.0).into(),
-                                )),
-                                desire_properties(&d, stream_life),
-                                Transform::from_translation(d.pos).with_rotation(rotation),
-                                EntityFx {
-                                    entity_num: key.0,
-                                    kind: d.kind,
-                                },
-                            ))
-                            .id()
+                        let mut ec = commands.spawn((
+                            ParticleEffect::new(handle),
+                            EffectSpawner::new(&SpawnerSettings::rate(
+                                (d.rate * density).max(1.0).into(),
+                            )),
+                            desire_properties(&d, stream_life),
+                            Transform::from_translation(d.pos).with_rotation(rotation),
+                            EntityFx {
+                                entity_num: key.0,
+                                kind: d.kind,
+                            },
+                        ));
+                        if matches!(
+                            d.kind,
+                            EntityFxKind::MarkerSmoke
+                                | EntityFxKind::Smoker
+                                | EntityFxKind::Smoking
+                                | EntityFxKind::BodySmoke
+                                | EntityFxKind::RocketTrail
+                        ) {
+                            ec.insert(EffectMaterial {
+                                images: vec![presets.sprites.smoke_puff.clone()],
+                            });
+                        }
+                        ec.id()
                     }
                 };
                 state.tracked.insert(
@@ -686,7 +712,10 @@ pub fn sync_entity_fx_system(
             && now >= t.next_linger_secs
         {
             t.next_linger_secs = now + 0.3;
-            spawn_lingering_fire(&mut commands, presets, et_pos_to_bevy(hit_pos), density);
+            if lingering_count < MAX_LINGERING_FIRE {
+                lingering_count += 1;
+                spawn_lingering_fire(&mut commands, presets, et_pos_to_bevy(hit_pos), density);
+            }
             decals.write(SpawnDecalEvent {
                 pos: et_pos_to_bevy(hit_pos),
                 normal: et_dir_to_bevy(hit_normal),
@@ -716,6 +745,32 @@ pub fn sync_entity_fx_system(
     }
 }
 
+/// Maximum concurrent tracked `EntityFx` Hanabi emitters (prevents unbounded flamethrower chunk explosion).
+const MAX_TRACKED_ENTITY_FX: usize = 48;
+/// Maximum concurrent lingering surface-fire emitters (`spawn_lingering_fire`).
+const MAX_LINGERING_FIRE: usize = 16;
+
+/// Retirement duration for each [`EntityFxKind`] once its source entity vanishes (matches max
+/// particle lifetime rather than lingering for 8 seconds).
+const fn retirement_secs(kind: EntityFxKind) -> f32 {
+    match kind {
+        EntityFxKind::FlameChunk | EntityFxKind::BodyFire | EntityFxKind::BarrelFire => 0.65,
+        EntityFxKind::FlameStream => 1.2,
+        EntityFxKind::BurningWreck => 1.5,
+        EntityFxKind::Bubbles => 1.2,
+        EntityFxKind::RocketTrail => 1.0,
+        EntityFxKind::MarkerSmoke
+        | EntityFxKind::Smoker
+        | EntityFxKind::Smoking
+        | EntityFxKind::BodySmoke
+        | EntityFxKind::CovertSmoke => 3.5,
+    }
+}
+
+/// Marker on lingering surface-fire emitters spawned by [`spawn_lingering_fire`].
+#[derive(Component, Debug, Clone, Copy)]
+pub struct LingeringFire;
+
 /// Short-lived fire burning on a surface (a flame chunk or the stream hitting the world).
 fn spawn_lingering_fire(
     commands: &mut Commands,
@@ -724,6 +779,7 @@ fn spawn_lingering_fire(
     density: f32,
 ) {
     commands.spawn((
+        LingeringFire,
         ParticleEffect::new(presets.fx.fire.clone()),
         EffectSpawner::new(&SpawnerSettings::rate((24.0 * density).max(4.0).into())),
         EffectProperties::default().with_properties([

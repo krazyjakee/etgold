@@ -490,6 +490,7 @@ pub fn update_tinted_glass_shadows_system(
     mut materials: ResMut<Assets<StandardMaterial>>,
     existing_cookies: Query<Entity, With<TintedGlassCookieEntity>>,
     mut cache: Local<TintedGlassRenderCache>,
+    mut was_active: Local<bool>,
 ) {
     let eff = config.effective(settings.preset, loaded_map.map_name.as_deref());
     let profile = settings.profile();
@@ -499,6 +500,10 @@ pub fn update_tinted_glass_shadows_system(
         && has_sun
         && profile.directional_shadows
         && settings.overrides.shadow_quality != Some(0);
+    if !want_active && !*was_active && existing_cookies.is_empty() {
+        return;
+    }
+    *was_active = want_active;
 
     let surface_count = projections.as_deref().map_or(0, |p| p.surface_count);
     let specs = projections

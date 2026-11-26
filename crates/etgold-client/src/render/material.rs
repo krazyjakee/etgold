@@ -2614,7 +2614,11 @@ pub enum LightgridVariantKey {
 }
 
 impl LightgridVariantKey {
-    const LINEAR_STEPS: f32 = 256.0;
+    /// Quantization steps for linear ambient/directed colours (`1/64` step: `< 0.008` max error
+    /// while allowing nearby props/characters to share cached material handles and batch).
+    const LINEAR_STEPS: f32 = 64.0;
+    /// Quantization steps per axis for incoming light direction (`1/16` step: `~3.5°` resolution).
+    const DIR_STEPS: f32 = 16.0;
 
     /// Flat-tint key for a lightgrid `tint`.
     #[must_use]
@@ -2637,7 +2641,7 @@ impl LightgridVariantKey {
             directed: lin(directed),
             dir: dir
                 .to_array()
-                .map(|c| (c * 127.0).round().clamp(-127.0, 127.0) as i8),
+                .map(|c| (c * Self::DIR_STEPS).round().clamp(-Self::DIR_STEPS, Self::DIR_STEPS) as i8),
         }
     }
 
@@ -2666,7 +2670,8 @@ impl LightgridVariantKey {
             } => {
                 let lin =
                     |v: [u16; 3]| Vec3::from_array(v.map(|c| f32::from(c) / Self::LINEAR_STEPS));
-                let d = Vec3::from_array(dir.map(|c| f32::from(c) / 127.0)).normalize_or(Vec3::Y);
+                let d =
+                    Vec3::from_array(dir.map(|c| f32::from(c) / Self::DIR_STEPS)).normalize_or(Vec3::Y);
                 Some((lin(ambient), lin(directed), d))
             }
         }
@@ -3231,6 +3236,7 @@ pub fn update_q3_materials_system(
     fog: Option<Res<super::fog::GlobalFogState>>,
     render_cvars: Option<Res<super::image_quality::RenderCvarState>>,
     mut materials: ResMut<Assets<Q3EnhancedMaterial>>,
+    mut material_events: MessageReader<AssetEvent<Q3EnhancedMaterial>>,
     mut animations: ResMut<Q3MaterialAnimations>,
     mut scratch_ids: Local<Vec<AssetId<Q3EnhancedMaterial>>>,
     mut shared: Local<Q3SharedUniformSync>,
@@ -3238,24 +3244,35 @@ pub fn update_q3_materials_system(
     let inputs_changed = !shared.initialized
         || fog.as_ref().is_some_and(|f| f.is_changed())
         || render_cvars.as_ref().is_some_and(|c| c.is_changed());
-    let mat_tick = materials.last_changed();
-    let materials_mutated =
-        materials.len() != shared.last_len || shared.last_materials_tick != Some(mat_tick);
-    if inputs_changed || (!shared.shared.is_default() && materials_mutated) {
+    scratch_ids.clear();
+    for ev in material_events.read() {
+        if let AssetEvent::Added { id } = ev {
+            scratch_ids.push(*id);
+        }
+    }
+    if inputs_changed {
         sync_shared_uniforms_inner(
             &mut shared,
             fog.as_deref(),
             render_cvars.as_deref(),
-            inputs_changed,
-            materials_mutated,
+            true,
+            true,
             &mut materials,
         );
+    } else if !shared.shared.is_default() && !scratch_ids.is_empty() {
+        // O(delta): only newly added materials need the current shared fog / overbright uniforms.
+        for id in scratch_ids.drain(..) {
+            if let Some(m) = materials.get(id)
+                && shared.shared.needs_update(&m.extension.params)
+                && let Some(mut mat) = materials.get_mut(id)
+            {
+                shared.shared.apply(&mut mat.extension.params);
+            }
+        }
+        shared.last_len = materials.len();
     } else {
         shared.last_len = materials.len();
     }
-    // Capture `last_changed()` after any mutations we made so steady-state frames exit early
-    // without touching `DerefMut` on `Assets<Q3EnhancedMaterial>`.
-    shared.last_materials_tick = Some(materials.last_changed());
     let elapsed = time.elapsed_secs();
     // `remapShader` targets run their stage clock from `globals.time - timeOffset` (#286).
     let elapsed_wrapped = time.elapsed_secs_wrapped();
@@ -3376,6 +3393,8 @@ pub fn update_q3_materials_system(
     for dead_id in scratch_ids.drain(..) {
         animations.entries.remove(&dead_id);
     }
+    // Capture `last_changed()` after all our own mutations (`settings` / `animations`).
+    shared.last_materials_tick = Some(materials.last_changed());
 }
 
 #[cfg(test)]
