@@ -43,14 +43,17 @@ use crate::render::material::{ModelMaterialCache, Q3EnhancedMaterial, Q3Material
 use crate::render::models::{
     ModelMaterial, Q3ModelAssetCtx, et_axis_to_bevy_rotation, et_scale_to_bevy,
     evaluated_mesh_to_bevy_mesh, md3_parts_q3_custom, mds_parts_q3, model_material_q3,
-    tag_pose_to_bevy, update_bevy_mesh_positions_normals_in_place,
+    tag_model_deform_entity, tag_pose_to_bevy, update_bevy_mesh_positions_normals_in_place,
 };
 use crate::render::presets::RenderSettings;
 use crate::render::visual_lab::camera::{
     TELEPORT_RESET_DISTANCE_UNITS, affine_is_finite, motion_vectors_needed,
 };
 use crate::render::visual_lab::{CachedEffectiveVisualLab, VisualLabConfig};
-use crate::render::weapons::{EF_NODRAW, WeaponAssetCache};
+use crate::render::weapons::{
+    EF_MOUNTEDTANK, EF_NODRAW, MUZZLE_FLASH_TIME_MS, MuzzleAnchor, WeaponAssetCache,
+    entity_fired_this_frame,
+};
 use crate::render::{
     CharacterAnimState, CharacterCache, DEFAULT_CAMERA_NEAR, FreeCamController, InlineBrushModel,
     MapVfsResource, SkyPortalCamera, TextureCache, et_angles_to_bevy_quat, et_to_bevy_pos,
@@ -1699,6 +1702,113 @@ pub struct LiveWorld {
     rifle_grenade_dirs: HashMap<i32, RifleGrenadeDirState>,
     /// Last airborne spin angles (`cent->lastLerpAngles`) of `EF_SPINNING` weapon items (#404).
     item_spin_angles: HashMap<i32, Option<glam::Vec3>>,
+    /// Mounted 3D `mg42muzzleflash` + [`MuzzleAnchor`] child nodes for `ET_MG42_BARREL`,
+    /// `ET_AAGUN`, and third-person `EF_MOUNTEDTANK` gunners (#399).
+    mounted_flashes: HashMap<i32, MountedFlashState>,
+}
+
+/// Stock 3D muzzle flash model for mounted MG42 / AA / tank MGs (`cgs.media.mg42muzzleflash`).
+const MG42_MUZZLE_FLASH_MODEL: &str = "models/weapons2/machinegun/mg42_flash.md3";
+
+/// Tracked child node for a mounted gun's 3D `mg42muzzleflash` and [`MuzzleAnchor`] (#399).
+#[derive(Debug, Clone, Copy)]
+struct MountedFlashState {
+    parent: Entity,
+    node: Entity,
+    anchor_entity: i32,
+    visible: bool,
+    scale: f32,
+    fired_ms: Option<i32>,
+}
+
+/// Placement, scale, and gunner/anchor ownership for a mounted 3D `mg42muzzleflash` (#399).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MountedFlashSpec {
+    /// Server entity number written to [`MuzzleAnchor::entity_num`].
+    pub anchor_entity: i32,
+    /// Shooter entity number checked for fire events this frame.
+    pub shooter_entity: i32,
+    /// Local Z-up offset from the parent entity (`+40*X` on `ET_MG42_BARREL`, barrel tip on
+    /// `ET_AAGUN`, tank MG flash offset on 3P `EF_MOUNTEDTANK` gunners).
+    pub local_pos_et: glam::Vec3,
+    /// Uniform scale (`0.45` 1P MG42, `0.9` 3P MG42/AA, `0.85` 3P tank MG; `cg_weapons.c`).
+    pub scale: f32,
+}
+
+/// Effective render angles for a model entity (`CG_General`, `cg_ents.c:404-429`): `ET_MG42_BARREL`
+/// and `ET_AAGUN` track `ps.viewangles` whenever the viewed client (`ps.client_num`, including a
+/// spectated gunner) is viewlocked onto the gun (#399).
+#[must_use]
+pub fn mounted_barrel_render_angles(
+    e_type: i32,
+    other_entity_num: i32,
+    lerp_angles: glam::Vec3,
+    ps_client_num: i32,
+    ps_viewlocked: i32,
+    ps_viewangles: glam::Vec3,
+) -> glam::Vec3 {
+    if matches!(e_type, ET_MG42_BARREL | ET_AAGUN)
+        && other_entity_num == ps_client_num
+        && ps_viewlocked != 0
+    {
+        ps_viewangles
+    } else {
+        lerp_angles
+    }
+}
+
+/// Resolves whether a live entity carries a mounted 3D `mg42muzzleflash` + [`MuzzleAnchor`]
+/// (`CG_AddPlayerWeapon`, `cg_weapons.c:1380-1460`, #399).
+#[must_use]
+pub fn mounted_flash_spec(
+    entity_num: i32,
+    e_type: i32,
+    e_flags: i32,
+    other_entity_num: i32,
+    ps_client_num: i32,
+    third_person: bool,
+) -> Option<MountedFlashSpec> {
+    if e_type == ET_MG42_BARREL {
+        let gunner = (0..MAX_CLIENTS)
+            .contains(&other_entity_num)
+            .then_some(other_entity_num);
+        let anchor_entity = gunner.unwrap_or(entity_num);
+        let scale = if gunner == Some(ps_client_num) && !third_person {
+            0.45
+        } else {
+            0.9
+        };
+        return Some(MountedFlashSpec {
+            anchor_entity,
+            shooter_entity: anchor_entity,
+            local_pos_et: glam::Vec3::new(40.0, 0.0, 0.0),
+            scale,
+        });
+    }
+    if e_type == ET_AAGUN {
+        let gunner = (0..MAX_CLIENTS)
+            .contains(&other_entity_num)
+            .then_some(other_entity_num);
+        let anchor_entity = gunner.unwrap_or(entity_num);
+        return Some(MountedFlashSpec {
+            anchor_entity,
+            shooter_entity: anchor_entity,
+            local_pos_et: glam::Vec3::new(64.0, 0.0, 30.0),
+            scale: 0.9,
+        });
+    }
+    if e_type == ET_PLAYER
+        && (e_flags & EF_MOUNTEDTANK) != 0
+        && (entity_num != ps_client_num || third_person)
+    {
+        return Some(MountedFlashSpec {
+            anchor_entity: entity_num,
+            shooter_entity: entity_num,
+            local_pos_et: glam::Vec3::new(48.0, -8.0, 40.0),
+            scale: 0.85,
+        });
+    }
+    None
 }
 
 /// Marker of a live-only inline brush submodel part spawned by [`sync_live_brush_instances`].
@@ -3138,6 +3248,7 @@ pub fn sync_live_entities_system(
             world.dynamite_seen.clear();
             world.rifle_grenade_dirs.clear();
             world.item_spin_angles.clear();
+            world.mounted_flashes.clear();
             // Release match-scoped GPU model/material caches on disconnect to menus (#372).
             world.assets.sync_map(None);
             weapons.sync_gpu_state(
@@ -3624,15 +3735,16 @@ pub fn sync_live_entities_system(
                 {
                     scale = entity_model_scale(s.angles2);
                 }
-                // Mounted guns track the local gunner's predicted view (`CG_General`).
-                let angles = if matches!(*e_type, ET_MG42_BARREL | ET_AAGUN)
-                    && s.is_some_and(|s| s.other_entity_num == frame.local_client_num)
-                    && ps.viewlocked != 0
-                {
-                    ps.viewangles
-                } else {
-                    *angles_deg
-                };
+                // Mounted guns track the viewed gunner's predicted view (`CG_General`,
+                // `cg_ents.c:404-429`), including when spectating (`ps.client_num`, #399).
+                let angles = mounted_barrel_render_angles(
+                    *e_type,
+                    s.map_or(-1, |s| s.other_entity_num),
+                    *angles_deg,
+                    ps.client_num,
+                    ps.viewlocked,
+                    ps.viewangles,
+                );
                 let visual = if is_mds_model_path(path) {
                     LiveVisualRef::MdsModel(path)
                 } else {
@@ -3896,6 +4008,111 @@ pub fn sync_live_entities_system(
         if let Some(effect1_time) = dynamite {
             scratch.dynamite.push((*entity_num, *origin, effect1_time));
         }
+        // #399: attach `mg42muzzleflash` and `MuzzleAnchor` to `ET_MG42_BARREL`, `ET_AAGUN`,
+        // and third-person `EF_MOUNTEDTANK` gunners so 3D flashes and muzzle anchors work even
+        // though handheld weapons are hidden while mounted.
+        let flash_e_flags = if is_local && ent.is_none() {
+            ps.e_flags
+        } else {
+            ent.map_or(0, |e| e.e_flags)
+        };
+        let flash_spec = mounted_flash_spec(
+            *entity_num,
+            *e_type,
+            flash_e_flags,
+            state.map_or(-1, |s| s.other_entity_num),
+            ps.client_num,
+            third_person,
+        );
+        if let Some(spec) = flash_spec
+            && let Some(&(parent, _)) = world.spawned.get(entity_num)
+        {
+            let fired_now = entity_fired_this_frame(&frame.output, spec.shooter_entity)
+                || entity_fired_this_frame(&frame.output, *entity_num);
+            if let Some(entry) = world
+                .mounted_flashes
+                .get_mut(entity_num)
+                .filter(|f| f.parent == parent)
+            {
+                if fired_now {
+                    entry.fired_ms = Some(frame.cg_time_ms);
+                }
+                let want_vis = entry.fired_ms.is_some_and(|t| {
+                    frame.cg_time_ms.wrapping_sub(t) < MUZZLE_FLASH_TIME_MS.max(1)
+                        || t == frame.cg_time_ms
+                });
+                if entry.visible != want_vis {
+                    entry.visible = want_vis;
+                    commands.entity(entry.node).insert(if want_vis {
+                        Visibility::Inherited
+                    } else {
+                        Visibility::Hidden
+                    });
+                }
+                if entry.anchor_entity != spec.anchor_entity {
+                    entry.anchor_entity = spec.anchor_entity;
+                    commands.entity(entry.node).insert(MuzzleAnchor {
+                        entity_num: spec.anchor_entity,
+                        left_hand: false,
+                    });
+                }
+                if (entry.scale - spec.scale).abs() > 1e-4 {
+                    entry.scale = spec.scale;
+                    commands.entity(entry.node).insert(
+                        Transform::from_translation(et_to_bevy_pos(spec.local_pos_et))
+                            .with_scale(Vec3::splat(spec.scale)),
+                    );
+                }
+            } else {
+                if let Some(old) = world.mounted_flashes.remove(entity_num) {
+                    commands.entity(old.node).try_despawn();
+                }
+                let node = commands
+                    .spawn((
+                        Name::new("MountedMuzzleFlash"),
+                        Transform::from_translation(et_to_bevy_pos(spec.local_pos_et))
+                            .with_scale(Vec3::splat(spec.scale)),
+                        if fired_now {
+                            Visibility::Inherited
+                        } else {
+                            Visibility::Hidden
+                        },
+                        MuzzleAnchor {
+                            entity_num: spec.anchor_entity,
+                            left_hand: false,
+                        },
+                        ChildOf(parent),
+                    ))
+                    .id();
+                if let Some(parts) = weapons.static_parts(MG42_MUZZLE_FLASH_MODEL, None, &mut ctx) {
+                    for (mesh, material) in parts.iter() {
+                        let child = material
+                            .spawn_mesh(&mut commands, mesh.clone(), Transform::IDENTITY, node)
+                            .insert(NotShadowCaster)
+                            .id();
+                        tag_model_deform_entity(
+                            &mut commands,
+                            child,
+                            mesh,
+                            ctx.material_animations,
+                        );
+                    }
+                }
+                world.mounted_flashes.insert(
+                    *entity_num,
+                    MountedFlashState {
+                        parent,
+                        node,
+                        anchor_entity: spec.anchor_entity,
+                        visible: fired_now,
+                        scale: spec.scale,
+                        fired_ms: fired_now.then_some(frame.cg_time_ms),
+                    },
+                );
+            }
+        } else if let Some(old) = world.mounted_flashes.remove(entity_num) {
+            commands.entity(old.node).try_despawn();
+        }
     }
     std::mem::swap(&mut world.model_frames, &mut scratch.model_frames);
     scratch.model_frames.clear();
@@ -3915,6 +4132,9 @@ pub fn sync_live_entities_system(
         .retain(|num, _| scratch.seen_riflenades.contains(num));
     world
         .item_spin_angles
+        .retain(|num, _| world.spawned.contains_key(num));
+    world
+        .mounted_flashes
         .retain(|num, _| world.spawned.contains_key(num));
 
     // Scripted `CS_DLIGHTS` light styles are gated by `r_dynamiclight`, while dynamite fuse glow
@@ -7184,5 +7404,57 @@ mod tests {
         .expect("spinning objective");
         assert_eq!(spinning_item.scale, Vec3::ONE);
         assert!((spinning_item.angles_deg.y - auto_angles_slow(2048).y).abs() < 1e-4);
+    }
+
+    #[test]
+    fn spectator_barrel_tracking_uses_ps_client_num_and_mounted_flashes_attach() {
+        // #399: spectating a mounted MG42 / AA gunner (local_client_num != ps.client_num)
+        // tracks `ps.viewangles` whenever `other_entity_num == ps.client_num && viewlocked != 0`.
+        let lerp = glam::Vec3::new(0.0, 10.0, 0.0);
+        let view = glam::Vec3::new(-5.0, 135.0, 0.0);
+        assert_eq!(
+            mounted_barrel_render_angles(ET_MG42_BARREL, 7, lerp, 7, 1, view),
+            view,
+            "spectated MG42 gunner must track ps.viewangles"
+        );
+        assert_eq!(
+            mounted_barrel_render_angles(ET_AAGUN, 7, lerp, 7, 1, view),
+            view,
+            "spectated AA gunner must track ps.viewangles"
+        );
+        assert_eq!(
+            mounted_barrel_render_angles(ET_MG42_BARREL, 7, lerp, 7, 0, view),
+            lerp,
+            "un-viewlocked barrel stays on lerpAngles"
+        );
+        assert_eq!(
+            mounted_barrel_render_angles(ET_MG42_BARREL, 8, lerp, 7, 1, view),
+            lerp,
+            "other gunner's barrel stays on lerpAngles"
+        );
+
+        // #399: `ET_MG42_BARREL` attaches `mg42muzzleflash` + `MuzzleAnchor` at +40 forward
+        // (scale 0.45 in 1P, 0.9 in 3P) owned by its gunner (or barrel when unmanned).
+        let mg_1p = mounted_flash_spec(80, ET_MG42_BARREL, 0, 7, 7, false).expect("1P MG42");
+        assert_eq!((mg_1p.anchor_entity, mg_1p.shooter_entity), (7, 7));
+        assert_eq!(mg_1p.local_pos_et, glam::Vec3::new(40.0, 0.0, 0.0));
+        assert!((mg_1p.scale - 0.45).abs() < 1e-4);
+
+        let mg_3p = mounted_flash_spec(80, ET_MG42_BARREL, 0, 7, 2, false).expect("3P MG42");
+        assert_eq!(mg_3p.anchor_entity, 7);
+        assert!((mg_3p.scale - 0.9).abs() < 1e-4);
+
+        let mg_unmanned =
+            mounted_flash_spec(80, ET_MG42_BARREL, 0, -1, 2, false).expect("unmanned MG42");
+        assert_eq!(mg_unmanned.anchor_entity, 80);
+
+        // 3P mounted tank gunner (`EF_MOUNTEDTANK`) attaches 0.85-scale flash + anchor, while
+        // local 1P tank gunner uses `viewmodel.rs` instead.
+        let tank_3p =
+            mounted_flash_spec(4, ET_PLAYER, EF_MOUNTEDTANK, 0, 2, false).expect("3P tank MG");
+        assert_eq!(tank_3p.anchor_entity, 4);
+        assert!((tank_3p.scale - 0.85).abs() < 1e-4);
+        assert!(mounted_flash_spec(2, ET_PLAYER, EF_MOUNTEDTANK, 0, 2, false).is_none());
+        assert!(mounted_flash_spec(2, ET_PLAYER, EF_MOUNTEDTANK, 0, 2, true).is_some());
     }
 }

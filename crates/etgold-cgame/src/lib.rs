@@ -30,15 +30,17 @@ pub use classes::{
 pub use engine_api::{
     CGAME_CVARS, CGameAudioEvent, CGameChatMessage, CGameCvarDef, CGameDecalEvent, CGameError,
     CGameFrameInput, CGameHudAlert, CGameKillFeedEntry, CGameLightEvent, CGameModule, CGameOutput,
-    CGamePrompt, CGameRenderEvent, CGameShaderRemap, CGameVfxEvent, CGameVoiceChat, CGameXpGain,
-    CHAN_ANNOUNCER, CHAN_AUTO, CHAN_BODY, CHAN_ITEM, CHAN_LOCAL, CHAN_LOCAL_SOUND, CHAN_VOICE,
-    CHAN_WEAPON, ClientEngineApi, DecalKind, HudAlertChannel, PopupIcon, RecordingEngineApi,
-    SND_CUTOFF, SND_CUTOFF_ALL, SND_NO_ATTENUATION, SND_NOCUT, SND_OKTOCUT, SND_PAUSABLE,
-    SND_REQUESTCUT, SOUND_RANGE_DEFAULT, ScriptSpeakerAction, VfxKind, VoiceChatMode,
+    CGamePrompt, CGameRenderEvent, CGameShaderRemap, CGameShotEvent, CGameVfxEvent, CGameVoiceChat,
+    CGameXpGain, CHAN_ANNOUNCER, CHAN_AUTO, CHAN_BODY, CHAN_ITEM, CHAN_LOCAL, CHAN_LOCAL_SOUND,
+    CHAN_VOICE, CHAN_WEAPON, ClientEngineApi, DecalKind, HudAlertChannel, PopupIcon,
+    RecordingEngineApi, SND_CUTOFF, SND_CUTOFF_ALL, SND_NO_ATTENUATION, SND_NOCUT, SND_OKTOCUT,
+    SND_PAUSABLE, SND_REQUESTCUT, SOUND_RANGE_DEFAULT, ScriptSpeakerAction, ShotHand, VfxKind,
+    VoiceChatMode,
 };
 pub use events::{
     DebrisMaterial, EV_EVENT_BITS, EV_EVENT_MASK, EntityEvent, EventContext, EventDispatcher,
-    MeansOfDeath, bg_surface_for_footstep, decode_byte_dir, sound_surface_from_flags,
+    MeansOfDeath, PlayerEventRecord, bg_surface_for_footstep, decode_byte_dir,
+    sound_surface_from_flags,
 };
 pub use interp::{
     DEFAULT_GRAVITY, EF_TAGCONNECT, EF_TELEPORT_BIT, InterpolatedEntity, MAX_BUFFERED_SNAPSHOTS,

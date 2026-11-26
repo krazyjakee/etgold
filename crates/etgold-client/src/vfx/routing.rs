@@ -18,7 +18,9 @@ use bevy::prelude::*;
 use etgold_cgame::cursor_hints::{
     HINT_BUILD, HINT_CONSTRUCTIBLE, HINT_DISARM, HINT_DYNAMITE, HINT_LANDMINE,
 };
-use etgold_cgame::{CGameOutput, DecalKind as CgDecalKind, InterpolatedEntity, VfxKind};
+use etgold_cgame::{
+    CGameOutput, DecalKind as CgDecalKind, InterpolatedEntity, ShotHand, VfxKind, WeaponId,
+};
 use etgold_physics::ClipMap;
 use etgold_physics::contents::{
     CONTENTS_WATER, MASK_SHOT, MASK_WATER, SURF_CARPET, SURF_GLASS, SURF_GRASS, SURF_GRAVEL,
@@ -28,7 +30,7 @@ use etgold_physics::contents::{
 use crate::render::coords::et_angles_to_bevy_quat;
 use crate::render::splash::WaterSplashEvent;
 use crate::render::weapons::{
-    EF_AAGUN_ACTIVE, EF_MG42_ACTIVE, EF_MOUNTEDTANK, EjectBrassFunc, MuzzleAnchors,
+    EF_AAGUN_ACTIVE, EF_MG42_ACTIVE, EF_MOUNTEDTANK, EF_ZOOMING, EjectBrassFunc, MuzzleAnchors,
 };
 use crate::vfx::decals::{DecalKind, SpawnDecalEvent};
 use crate::vfx::gore::GoreSettings;
@@ -441,21 +443,53 @@ pub fn eject_brass(shot: &BrassShot, mut rand: impl FnMut() -> f32) -> EjectedBr
     }
 }
 
-/// [`BrassShot`] for `entity_num`'s shot from its held weapon's `.weap` (`None` when the
-/// weapon ejects nothing, or its assets / entity are unknown).
-fn brass_shot(ctx: &VfxRouteCtx<'_>, entity_num: i32) -> Option<BrassShot> {
-    let anchors = ctx.anchors?;
-    let hand = usize::from(anchors.akimbo_fire(entity_num));
+/// `eFlags` of `entity_num` from interpolated entities or the local first-person brass record.
+fn shooter_e_flags(ctx: &VfxRouteCtx<'_>, entity_num: i32) -> i32 {
+    if entity_num == ctx.local.client_num
+        && let Some(fp) = ctx
+            .anchors
+            .and_then(|a| a.first_person_brass)
+            .filter(|b| b.client == entity_num)
+    {
+        return fp.e_flags;
+    }
+    ctx.entities
+        .iter()
+        .find(|e| e.number == entity_num)
+        .map_or(0, |e| e.e_flags)
+}
+
+/// [`BrassShot`] for `entity_num`'s shot using an explicit firing hand, event-time weapon, and
+/// `eFlags` (#387, #399, #411). Returns `None` when `EF_ZOOMING` is set or the weapon ejects no
+/// brass.
+fn brass_shot_for_hand(
+    ctx: &VfxRouteCtx<'_>,
+    entity_num: i32,
+    left_hand: bool,
+    explicit_weapon: Option<i32>,
+    explicit_e_flags: Option<i32>,
+    explicit_mounted: bool,
+) -> Option<BrassShot> {
+    let base_e_flags = explicit_e_flags.unwrap_or_else(|| shooter_e_flags(ctx, entity_num));
+    if base_e_flags & EF_ZOOMING != 0 {
+        return None;
+    }
+    let hand = usize::from(left_hand);
     let in_water = |p: glam::Vec3| {
         ctx.clip.is_some_and(|c| {
             c.point_contents(p, 0) & (CONTENTS_WATER | etgold_physics::contents::CONTENTS_SLIME)
                 != 0
         })
     };
-    if let Some(fp) = anchors
-        .first_person_brass
+    if let Some(fp) = ctx
+        .anchors
+        .and_then(|a| a.first_person_brass)
         .filter(|b| b.client == entity_num)
     {
+        let e_flags = explicit_e_flags.unwrap_or(0) | fp.e_flags;
+        if e_flags & EF_ZOOMING != 0 {
+            return None;
+        }
         let mut point = fp.points[hand];
         let mut axis = fp.axis;
         let mut velocity = fp.velocity;
@@ -479,8 +513,8 @@ fn brass_shot(ctx: &VfxRouteCtx<'_>, entity_num: i32) -> Option<BrassShot> {
         }
         return Some(BrassShot {
             func: fp.func,
-            weapon: fp.weapon,
-            e_flags: 0,
+            weapon: explicit_weapon.unwrap_or(fp.weapon),
+            e_flags,
             origin,
             axis,
             velocity,
@@ -489,31 +523,81 @@ fn brass_shot(ctx: &VfxRouteCtx<'_>, entity_num: i32) -> Option<BrassShot> {
             in_water: in_water(point),
         });
     }
-    let tp = anchors.third_person_brass.get(&entity_num)?;
-    let (origin, angles, velocity, e_flags) =
-        match ctx.entities.iter().find(|e| e.number == entity_num) {
-            Some(e) => (e.origin, e.angles, e.velocity, e.e_flags),
-            None if entity_num == ctx.local.client_num => (
+    if let Some(tp) = ctx
+        .anchors
+        .and_then(|a| a.third_person_brass.get(&entity_num))
+    {
+        let (origin, angles, velocity, ent_e_flags) =
+            match ctx.entities.iter().find(|e| e.number == entity_num) {
+                Some(e) => (e.origin, e.angles, e.velocity, e.e_flags),
+                None if entity_num == ctx.local.client_num => (
+                    ctx.local.origin,
+                    glam::Vec3::new(0.0, ctx.local.yaw, 0.0),
+                    ctx.local.velocity,
+                    0,
+                ),
+                None => return None,
+            };
+        let e_flags = explicit_e_flags.unwrap_or(ent_e_flags);
+        if e_flags & EF_ZOOMING != 0 {
+            return None;
+        }
+        let axis = etgold_models::angles_to_axis(angles);
+        let offset = tp.offset;
+        return Some(BrassShot {
+            func: tp.func,
+            weapon: explicit_weapon.unwrap_or(tp.weapon),
+            e_flags,
+            origin,
+            axis,
+            velocity,
+            first_person: None,
+            third_person_offset: offset,
+            in_water: in_water(origin + axis * offset),
+        });
+    }
+    // Stationary MG42, AA gun, and 3P mounted tank MGs hide handheld weapons (`held_weapon_hidden`
+    // / `viewmodel_hidden`) yet still eject belt-fed machinegun brass (#399).
+    let mounted_flags = EF_MG42_ACTIVE | EF_AAGUN_ACTIVE | EF_MOUNTEDTANK;
+    if explicit_mounted || base_e_flags & mounted_flags != 0 {
+        let (origin, angles, velocity, ent_e_flags) = if entity_num == ctx.local.client_num {
+            (
                 ctx.local.origin,
-                glam::Vec3::new(0.0, ctx.local.yaw, 0.0),
-                glam::Vec3::ZERO,
-                0,
-            ),
-            None => return None,
+                ctx.local.view_angles,
+                ctx.local.velocity,
+                base_e_flags,
+            )
+        } else if let Some(e) = ctx.entities.iter().find(|e| e.number == entity_num) {
+            (e.origin, e.angles, e.velocity, e.e_flags)
+        } else {
+            return None;
         };
-    let axis = etgold_models::angles_to_axis(angles);
-    let offset = tp.offset;
-    Some(BrassShot {
-        func: tp.func,
-        weapon: tp.weapon,
-        e_flags,
-        origin,
-        axis,
-        velocity,
-        first_person: None,
-        third_person_offset: offset,
-        in_water: in_water(origin + axis * offset),
-    })
+        let e_flags = if (base_e_flags | ent_e_flags) & mounted_flags != 0 {
+            base_e_flags | ent_e_flags
+        } else {
+            base_e_flags | ent_e_flags | EF_MG42_ACTIVE
+        };
+        let axis = etgold_models::angles_to_axis(angles);
+        return Some(BrassShot {
+            func: EjectBrassFunc::MachineGun,
+            weapon: explicit_weapon.unwrap_or(WeaponId::MobileMg42.as_i32()),
+            e_flags,
+            origin,
+            axis,
+            velocity,
+            first_person: None,
+            third_person_offset: glam::Vec3::ZERO,
+            in_water: in_water(origin),
+        });
+    }
+    None
+}
+
+/// [`BrassShot`] for `entity_num`'s shot from its held weapon's `.weap` (`None` when the
+/// weapon ejects nothing, or its assets / entity are unknown).
+fn brass_shot(ctx: &VfxRouteCtx<'_>, entity_num: i32) -> Option<BrassShot> {
+    let left_hand = ctx.anchors.is_some_and(|a| a.akimbo_fire(entity_num));
+    brass_shot_for_hand(ctx, entity_num, left_hand, None, None, false)
 }
 
 /// Resolves the shooter entity for a fire / overheat event at `origin`: prefers the paired
@@ -537,12 +621,19 @@ fn resolve_flash_shooter(
         .map(|e| e.number)
 }
 
-/// Live Bevy-space muzzle `(pos, dir)` for `shooter`: for the local player in first person,
-/// re-projects the viewmodel `tag_flash` onto this frame's live predicted camera (or uses the
-/// camera-relative fallback) so firing VFX never lag sideways while strafing.
-fn resolve_muzzle_pose(ctx: &VfxRouteCtx<'_>, shooter: i32) -> Option<(Vec3, Vec3)> {
+/// Live Bevy-space muzzle `(pos, dir)` for `shooter` and an explicit firing hand: for the local
+/// player in first person, re-projects the viewmodel `tag_flash` onto this frame's live predicted
+/// camera (or uses the camera-relative fallback) so firing VFX never lag sideways while strafing.
+fn resolve_muzzle_pose_for_hand(
+    ctx: &VfxRouteCtx<'_>,
+    shooter: i32,
+    left_hand: bool,
+) -> Option<(Vec3, Vec3)> {
     if shooter == ctx.local.client_num && ctx.local.first_person {
-        if let Some((pos, dir)) = ctx.anchors.and_then(|a| a.anchor(shooter)) {
+        if let Some((pos, dir)) = ctx
+            .anchors
+            .and_then(|a| a.anchor_for_hand(shooter, left_hand))
+        {
             return Some(match ctx.local.prev_camera {
                 Some((prev_eye, prev_angles)) => reproject_local_pose(
                     pos,
@@ -560,7 +651,14 @@ fn resolve_muzzle_pose(ctx: &VfxRouteCtx<'_>, shooter: i32) -> Option<(Vec3, Vec
             ctx.local.view_angles,
         ));
     }
-    ctx.anchors.and_then(|a| a.anchor(shooter))
+    ctx.anchors
+        .and_then(|a| a.anchor_for_hand(shooter, left_hand))
+}
+
+/// Live Bevy-space muzzle `(pos, dir)` for `shooter` using the last recorded hand.
+fn resolve_muzzle_pose(ctx: &VfxRouteCtx<'_>, shooter: i32) -> Option<(Vec3, Vec3)> {
+    let left_hand = ctx.anchors.is_some_and(|a| a.akimbo_fire(shooter));
+    resolve_muzzle_pose_for_hand(ctx, shooter, left_hand)
 }
 
 /// Contact point and outward surface normal (Bevy space) for subtle `WP_PLIERS` repair sparks.
@@ -708,17 +806,130 @@ pub fn route_cgame_vfx(out: &CGameOutput, ctx: &VfxRouteCtx<'_>, rng: &mut u32) 
             .any(|s| s.distance_squared(p) < 16.0)
     };
 
+    // #387 / #399 / #411: route explicit per-shot presentation records directly using shooter,
+    // event-time weapon, firing hand, and `eFlags` (no position-matching guesswork).
+    let has_explicit_shots = !out.shots.is_empty();
+    let mut explicit_flame_origins: Vec<glam::Vec3> = Vec::new();
+    for shot in &out.shots {
+        // `cg_weapons.c:1361, 4776`: suppress weapon fire presentation & brass while `EF_ZOOMING`.
+        if shot.e_flags & EF_ZOOMING != 0 {
+            continue;
+        }
+        let shooter = shot.shooter_entity_num;
+        let weapon_id = u16::try_from(shot.weapon.as_i32()).unwrap_or(0);
+        let left_hand = shot.hand == ShotHand::AkimboLeft;
+        let is_flame = shot.weapon == WeaponId::Flamethrower;
+        if is_flame {
+            explicit_flame_origins.push(shot.origin);
+        } else {
+            if weapon_id == WP_PLIERS {
+                if shooter == ctx.local.client_num
+                    && is_pliers_interaction_hint(ctx.local.server_cursor_hint)
+                {
+                    let (spark_pos, spark_normal) =
+                        tool_spark_pose(ctx, Some(shooter), shot.origin);
+                    routed.vfx.push(SpawnVfxEvent::ToolSparks {
+                        pos: spark_pos,
+                        normal: spark_normal,
+                    });
+                }
+                continue;
+            }
+            if is_non_firearm_weapon(weapon_id) {
+                continue;
+            }
+            if gore.brass_lifetime_secs().is_some() {
+                if let Some(brass_in) = brass_shot_for_hand(
+                    ctx,
+                    shooter,
+                    left_hand,
+                    Some(shot.weapon.as_i32()),
+                    Some(shot.e_flags),
+                    shot.mounted,
+                ) {
+                    let brass = eject_brass(&brass_in, || next_roll(rng));
+                    routed.vfx.push(SpawnVfxEvent::ShellCasing {
+                        pos: et_pos_to_bevy(brass.pos),
+                        vel: et_dir_to_bevy(brass.vel),
+                        model: brass.model,
+                    });
+                } else if shot.mounted || shot.weapon.def().clip_size > 1 {
+                    let roll = next_roll(rng);
+                    let carrier_vel = if shooter == ctx.local.client_num {
+                        et_dir_to_bevy(ctx.local.velocity)
+                    } else {
+                        Vec3::ZERO
+                    };
+                    let casing = match resolve_muzzle_pose_for_hand(ctx, shooter, left_hand) {
+                        Some((muzzle, forward)) => {
+                            let forward = forward.normalize_or(Vec3::Z);
+                            let right = forward.cross(Vec3::Y).normalize_or(Vec3::X);
+                            SpawnVfxEvent::ShellCasing {
+                                pos: muzzle - forward * 12.0 + right * 2.0,
+                                vel: right * (55.0 + roll * 50.0)
+                                    + Vec3::Y * (95.0 + roll * 60.0)
+                                    - forward * 10.0
+                                    + carrier_vel,
+                                model: BrassModel::SmallGun,
+                            }
+                        }
+                        None => SpawnVfxEvent::ShellCasing {
+                            pos: et_pos_to_bevy(shot.origin) + Vec3::Y * 16.0,
+                            vel: Vec3::new(0.0, 110.0 + roll * 40.0, 0.0) + carrier_vel,
+                            model: BrassModel::SmallGun,
+                        },
+                    };
+                    routed.vfx.push(casing);
+                }
+            }
+        }
+        let (pos, dir) = resolve_muzzle_pose_for_hand(ctx, shooter, left_hand)
+            .unwrap_or_else(|| (et_pos_to_bevy(shot.origin), et_dir_to_bevy(glam::Vec3::X)));
+        let follow_local_muzzle = shooter == ctx.local.client_num && ctx.local.first_person;
+        if is_flame {
+            routed.vfx.push(SpawnVfxEvent::FlamethrowerJet {
+                pos,
+                dir,
+                follow_local_muzzle,
+            });
+        } else {
+            routed.vfx.push(SpawnVfxEvent::MuzzleFlash {
+                pos,
+                dir,
+                weapon_id,
+                follow_local_muzzle,
+            });
+        }
+    }
+
     for ev in &out.vfx {
         if !cgame_vfx_allowed(ev.kind, gore, next_roll(rng)) {
             continue;
+        }
+        if has_explicit_shots {
+            match ev.kind {
+                VfxKind::MuzzleFlash | VfxKind::BrassEject => continue,
+                VfxKind::FlameStream => {
+                    if let Some(idx) = explicit_flame_origins
+                        .iter()
+                        .position(|o| *o == ev.origin)
+                    {
+                        explicit_flame_origins.swap_remove(idx);
+                        continue;
+                    }
+                }
+                _ => {}
+            }
         }
         let pos = et_pos_to_bevy(ev.origin);
         let dir = et_dir_to_bevy(ev.direction_or_end);
         let spawn = match ev.kind {
             VfxKind::MuzzleFlash | VfxKind::FlameStream => {
-                // Shooter from the paired `EV_FIRE_WEAPON` sound (or origin fallback for tools);
-                // firearm flashes ride `tag_flash` anchored to the live camera in first person.
+                // Legacy fallback when `out.shots` is absent (synthetic tests or map flame traps).
                 let shooter = resolve_flash_shooter(out, ctx, ev.origin);
+                if shooter.is_some_and(|n| shooter_e_flags(ctx, n) & EF_ZOOMING != 0) {
+                    continue;
+                }
                 let weapon_id = shooter.map_or(0, |n| shooter_weapon(ctx, n));
                 if ev.kind == VfxKind::MuzzleFlash {
                     if weapon_id == WP_PLIERS {
@@ -877,7 +1088,10 @@ pub fn route_cgame_vfx(out: &CGameOutput, ctx: &VfxRouteCtx<'_>, rng: &mut u32) 
                 // `CG_MachineGunEjectBrass`: out of the breech, sideways and up. Shooters with a
                 // known `.weap` already ejected their brass with the muzzle flash.
                 let shooter = resolve_flash_shooter(out, ctx, ev.origin);
-                if shooter.is_some_and(|n| is_non_firearm_weapon(shooter_weapon(ctx, n))) {
+                if shooter.is_some_and(|n| {
+                    shooter_e_flags(ctx, n) & EF_ZOOMING != 0
+                        || is_non_firearm_weapon(shooter_weapon(ctx, n))
+                }) {
                     continue;
                 }
                 if shooter.is_some_and(|n| {
@@ -1171,6 +1385,7 @@ mod tests {
             client: 4,
             func: EjectBrassFunc::MachineGun,
             weapon: 36,
+            e_flags: 0,
             points: [glam::Vec3::splat(7.0), glam::Vec3::splat(9.0)],
             axis: glam::Mat3::IDENTITY,
             velocity: glam::Vec3::ZERO,
@@ -1384,6 +1599,7 @@ mod tests {
             client: 1,
             func: EjectBrassFunc::MachineGun,
             weapon: 3,
+            e_flags: 0,
             points: [prev_brass_et, prev_brass_et],
             axis: etgold_models::angles_to_axis(angles),
             velocity: glam::Vec3::ZERO,
@@ -1473,5 +1689,169 @@ mod tests {
             (smoke_pos - expected_muzzle).length() < 1e-3,
             "barrel smoke must start at live strafed muzzle"
         );
+    }
+
+    #[test]
+    fn explicit_shots_route_overlapping_silent_akimbo_mounted_and_zoomed_shots() {
+        use crate::render::weapons::FirstPersonBrass;
+        use etgold_cgame::CGameShotEvent;
+
+        let shared_origin = glam::Vec3::new(100.0, 200.0, 24.0);
+        let mut anchors = MuzzleAnchors::default();
+        anchors.entities.insert(4, (Vec3::new(10.0, 2.0, 3.0), Vec3::X));
+        anchors.entities.insert(5, (Vec3::new(20.0, 2.0, 3.0), Vec3::Z));
+        anchors.first_person = Some((1, Vec3::new(1.0, 2.0, 3.0), Vec3::NEG_Z));
+        anchors.first_person_b = Some((Vec3::new(-1.0, 2.0, 3.0), Vec3::NEG_Z));
+        anchors.first_person_brass = Some(FirstPersonBrass {
+            client: 1,
+            func: EjectBrassFunc::MachineGun,
+            weapon: WeaponId::AkimboColt.as_i32(),
+            e_flags: 0,
+            points: [
+                glam::Vec3::new(5.0, 0.0, 0.0),
+                glam::Vec3::new(-5.0, 0.0, 0.0),
+            ],
+            axis: glam::Mat3::IDENTITY,
+            velocity: glam::Vec3::ZERO,
+            origin: shared_origin,
+            third_person_offset: glam::Vec3::ZERO,
+        });
+
+        // #387: overlapping shooters at the same origin + consecutive akimbo hands in one frame.
+        let mut out = CGameOutput::new();
+        out.shots.push(CGameShotEvent {
+            shooter_entity_num: 4,
+            weapon: WeaponId::Mp40,
+            hand: ShotHand::Main,
+            e_flags: 0,
+            origin: shared_origin,
+            last_shot: false,
+            mounted: false,
+        });
+        out.shots.push(CGameShotEvent {
+            shooter_entity_num: 5,
+            weapon: WeaponId::Kar98,
+            hand: ShotHand::Main,
+            e_flags: 0,
+            origin: shared_origin,
+            last_shot: false,
+            mounted: false,
+        });
+        // Consecutive right + left akimbo shots for local player 1 even after `local.weapon`
+        // switched to Luger (batched weapon switch).
+        out.shots.push(CGameShotEvent {
+            shooter_entity_num: 1,
+            weapon: WeaponId::AkimboColt,
+            hand: ShotHand::Main,
+            e_flags: 0,
+            origin: shared_origin,
+            last_shot: false,
+            mounted: false,
+        });
+        out.shots.push(CGameShotEvent {
+            shooter_entity_num: 1,
+            weapon: WeaponId::AkimboColt,
+            hand: ShotHand::AkimboLeft,
+            e_flags: 0,
+            origin: shared_origin,
+            last_shot: false,
+            mounted: false,
+        });
+
+        let mut c = ctx();
+        c.anchors = Some(&anchors);
+        c.local = LocalShooter {
+            client_num: 1,
+            weapon: WeaponId::Luger.as_i32(), // switched after the shots
+            origin: shared_origin,
+            first_person: true,
+            ..LocalShooter::default()
+        };
+        let routed = route_cgame_vfx(&out, &c, &mut 1);
+        let flashes: Vec<(Vec3, u16)> = routed
+            .vfx
+            .iter()
+            .filter_map(|v| match v {
+                SpawnVfxEvent::MuzzleFlash { pos, weapon_id, .. } => Some((*pos, *weapon_id)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            flashes,
+            vec![
+                (Vec3::new(10.0, 2.0, 3.0), WeaponId::Mp40.as_i32() as u16),
+                (Vec3::new(20.0, 2.0, 3.0), WeaponId::Kar98.as_i32() as u16),
+                (Vec3::new(1.0, 2.0, 3.0), WeaponId::AkimboColt.as_i32() as u16),
+                (Vec3::new(-1.0, 2.0, 3.0), WeaponId::AkimboColt.as_i32() as u16),
+            ]
+        );
+        let local_brass: Vec<Vec3> = routed
+            .vfx
+            .iter()
+            .filter_map(|v| match v {
+                SpawnVfxEvent::ShellCasing { pos, .. } => Some(*pos),
+                _ => None,
+            })
+            .collect();
+        assert!(local_brass.contains(&et_pos_to_bevy(glam::Vec3::new(5.0, 0.0, 0.0))));
+        assert!(local_brass.contains(&et_pos_to_bevy(glam::Vec3::new(-5.0, 0.0, 0.0))));
+
+        // #411: `EF_ZOOMING` suppresses BOTH muzzle flash and brass ejection in routing.rs.
+        let mut zoomed_out = CGameOutput::new();
+        zoomed_out.shots.push(CGameShotEvent {
+            shooter_entity_num: 1,
+            weapon: WeaponId::Mp40,
+            hand: ShotHand::Main,
+            e_flags: EF_ZOOMING,
+            origin: shared_origin,
+            last_shot: false,
+            mounted: false,
+        });
+        let zoomed = route_cgame_vfx(&zoomed_out, &c, &mut 1);
+        assert!(
+            zoomed.vfx.is_empty(),
+            "EF_ZOOMING shot must emit no flash or brass, got {:?}",
+            zoomed.vfx
+        );
+
+        // #399: 1P mounted tank MG passes real `EF_MOUNTEDTANK` flags so `eject_brass` hits the
+        // mounted belt-fed `BrassModel::MachineGun` branch in first person.
+        let mut tank_anchors = MuzzleAnchors::default();
+        tank_anchors.first_person_brass = Some(FirstPersonBrass {
+            client: 1,
+            func: EjectBrassFunc::MachineGun,
+            weapon: WeaponId::MobileMg42.as_i32(),
+            e_flags: EF_MOUNTEDTANK,
+            points: [glam::Vec3::new(99.0, 99.0, 99.0); 2],
+            axis: glam::Mat3::IDENTITY,
+            velocity: glam::Vec3::ZERO,
+            origin: shared_origin,
+            third_person_offset: glam::Vec3::ZERO,
+        });
+        let mut tank_out = CGameOutput::new();
+        tank_out.shots.push(CGameShotEvent {
+            shooter_entity_num: 1,
+            weapon: WeaponId::MobileMg42,
+            hand: ShotHand::Mounted,
+            e_flags: EF_MOUNTEDTANK,
+            origin: shared_origin,
+            last_shot: false,
+            mounted: true,
+        });
+        let mut tank_ctx = c;
+        tank_ctx.anchors = Some(&tank_anchors);
+        let tank_routed = route_cgame_vfx(&tank_out, &tank_ctx, &mut 1);
+        let expected_tank_breech =
+            et_pos_to_bevy(shared_origin + glam::Vec3::new(-11.0, -4.0, -1.0));
+        let tank_casing = tank_routed
+            .vfx
+            .iter()
+            .find_map(|v| match v {
+                SpawnVfxEvent::ShellCasing { pos, model, .. } => Some((*pos, *model)),
+                _ => None,
+            })
+            .expect("1P mounted tank MG must eject belt-fed brass");
+        assert_eq!(tank_casing.1, BrassModel::MachineGun);
+        assert!((tank_casing.0 - expected_tank_breech).length() < 1e-3);
     }
 }
