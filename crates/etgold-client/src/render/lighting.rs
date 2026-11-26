@@ -1480,6 +1480,41 @@ mod tests {
     }
 
     #[test]
+    fn external_lightmap_atlas_packs_mixed_sizes_and_spills_pages() {
+        let make = |w: u32, h: u32, tag: u8| -> (u32, u32, Vec<u8>) {
+            (w, h, vec![tag; (w as usize) * (h as usize) * 4])
+        };
+        // Mix of 256×256 and 512×512 (like `battery`) packs into a single <= 2048² page.
+        let inputs = vec![
+            make(256, 256, 10),
+            make(512, 512, 20),
+            make(256, 256, 30),
+            make(256, 256, 40),
+        ];
+        let (pages, tiles) = pack_rgba_lightmap_atlas(&inputs);
+        assert_eq!(pages.len(), 1);
+        assert_eq!(tiles.len(), 4);
+        let (pw, ph, ref pixels) = pages[0];
+        assert!(pw <= MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM && ph <= MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM);
+        for (idx, tag) in [10u8, 20, 30, 40].into_iter().enumerate() {
+            let tile = tiles[idx];
+            assert_eq!(tile.page, 0);
+            let center = tile.remap(Vec2::splat(0.5));
+            let px = ((center.x * pw as f32) as u32).min(pw - 1);
+            let py = ((center.y * ph as f32) as u32).min(ph - 1);
+            let off = ((py * pw + px) * 4) as usize;
+            assert_eq!(pixels[off], tag, "tile {idx} pixel tag mismatch");
+        }
+
+        // Five 1024×1024 lightmaps overflow a 2048×2048 page into two pages.
+        let big: Vec<_> = (0..5).map(|i| make(1024, 1024, i as u8 + 1)).collect();
+        let (pages, tiles) = pack_rgba_lightmap_atlas(&big);
+        assert_eq!(pages.len(), 2);
+        assert_eq!(tiles.iter().filter(|t| t.page == 0).count(), 4);
+        assert_eq!(tiles.iter().filter(|t| t.page == 1).count(), 1);
+    }
+
+    #[test]
     fn sun_transform_points_incoming_rays_from_sun_toward_origin() {
         // Sun directly overhead (+Z in ET -> +Y in Bevy) shines straight down (-Y in Bevy).
         let t = sun_transform_from_zup_dir(glam::Vec3::Z);

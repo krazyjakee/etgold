@@ -8,7 +8,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy_egui::{EguiContext, egui};
 use bevy_seedling::context::SampleRate;
-use bevy_seedling::prelude::{AudioSample, SamplePlayer};
+use bevy_seedling::prelude::{AudioSample, SamplePlayer, SpatialListener3D};
 use etgold_cgame::{Team, VoiceChatMode};
 
 use crate::audio::announcer::{AnnouncerCue, AnnouncerEvent, AnnouncerInput, AnnouncerState};
@@ -19,13 +19,14 @@ use crate::audio::et_pos_to_bevy;
 use crate::audio::music::{MusicAction, MusicCommand, MusicState};
 use crate::audio::playback::{
     ChannelRequest, ChannelSounds, ClearLoopingSoundsEvent, LoopingEntitySounds, PlaySoundEvent,
-    SoundLoader, despawn_sound, resolve_sound, resolve_vsay_sound_path, spawn_global_player,
-    spawn_spatial_player, start_channel_sound,
+    SoundLoader, despawn_sound, resolve_sound, resolve_vsay_sound_path,
+    spawn_ambient_spatial_player, spawn_global_player, spawn_spatial_player, start_channel_sound,
 };
 use crate::audio::scripts::{AudioRng, SoundScripts};
 use crate::audio::settings::voice_cvars;
 use crate::audio::speakers::{
-    ScriptSpeakerCommand, ScriptSpeakers, SpeakerCue, SpeakerScriptLoad, parse_speaker_script,
+    ScriptSpeakerCommand, ScriptSpeakers, SpeakerCue, SpeakerListener, SpeakerScriptLoad,
+    parse_speaker_script,
 };
 use crate::audio::stream::StreamedWav;
 use crate::audio::voice::{
@@ -35,7 +36,7 @@ use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
 use crate::cmd::LocalCommandEvent;
 use crate::input::ConsoleCommandEvent;
-use crate::render::LoadMapRequest;
+use crate::render::{LoadMapRequest, LoadedMapAssets};
 use crate::ui::console::ConsolePrintEvent;
 use crate::ui::{ChatChannel, ChatEntry, CvarStore, HudViewModel, UiScreen};
 
@@ -361,7 +362,8 @@ pub fn load_map_audio_scripts(
     }
 }
 
-/// `CG_AddScriptSpeakers`: spawns / stops looping emitters and fires timed one-shots.
+/// `CG_AddScriptSpeakers`: spawns / stops looping emitters and fires timed one-shots, culling
+/// positional speakers by listener distance, BSP PVS (`broadcast "no"`), and voice budget.
 #[allow(clippy::too_many_arguments)]
 pub fn tick_script_speakers(
     mut commands: Commands,
@@ -371,6 +373,8 @@ pub fn tick_script_speakers(
     mut loader: SoundLoader<'_>,
     mut rng: ResMut<AudioRng>,
     players: Query<(), With<SamplePlayer>>,
+    listeners: Query<&GlobalTransform, With<SpatialListener3D>>,
+    loaded_map: Option<Res<LoadedMapAssets>>,
     mut tap: AudioEnergyTap<'_>,
 ) {
     if triggers.is_empty() && speakers.speakers.is_empty() {
@@ -388,8 +392,14 @@ pub fn tick_script_speakers(
             s.emitter = None;
         }
     }
+    let bsp = loaded_map.as_deref().and_then(|m| m.bsp.as_deref());
+    let listener = listeners.iter().next().map(|tf| {
+        let p = tf.translation();
+        let origin_et = glam::Vec3::new(p.x, -p.z, p.y);
+        SpeakerListener::new(origin_et, bsp)
+    });
     let now_ms = time.elapsed_secs_f64() * 1000.0;
-    for cue in speakers.tick(now_ms, || rng.crandom()) {
+    for cue in speakers.tick_for_listener(now_ms, listener, || rng.crandom()) {
         let (SpeakerCue::StartLoop(i) | SpeakerCue::StopLoop(i) | SpeakerCue::PlayOnce(i)) = cue;
         let def = speakers.speakers[i].def.clone();
         match cue {
@@ -419,6 +429,14 @@ pub fn tick_script_speakers(
                         AudioBus::Effects,
                         looping,
                     )
+                } else if looping {
+                    spawn_ambient_spatial_player(
+                        &mut commands,
+                        handle,
+                        et_pos_to_bevy(def.origin),
+                        def.gain(),
+                        range,
+                    )
                 } else {
                     spawn_spatial_player(
                         &mut commands,
@@ -427,7 +445,7 @@ pub fn tick_script_speakers(
                         def.gain(),
                         range,
                         AudioBus::Effects,
-                        looping,
+                        false,
                     )
                 };
                 if looping {

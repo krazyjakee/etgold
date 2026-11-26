@@ -14,8 +14,8 @@ use bevy_seedling::sample_effects;
 use etgold_cgame::{CGameAudioEvent, CGameRenderEvent};
 
 use crate::audio::buses::{
-    AudioBus, EffectsBusPool, EffectsSpatialPool, MusicBusPool, UiBusPool, VoiceBusPool,
-    VoiceSpatialPool, linear_to_seedling_volume,
+    AmbientSpatialPool, AudioBus, EffectsBusPool, EffectsSpatialPool, MusicBusPool, UiBusPool,
+    VoiceBusPool, VoiceSpatialPool, linear_to_seedling_volume,
 };
 use crate::audio::cache::{AudioVfs, SoundCache, normalize_sound_path};
 use crate::audio::channels::{
@@ -719,6 +719,25 @@ pub(crate) fn spawn_spatial_player(
             .spawn((EffectsSpatialPool, transform, player, effects))
             .id(),
     }
+}
+
+/// Spawns a positional looping map `.sps` ambient emitter on [`AmbientSpatialPool`] so ambient
+/// loops are isolated from spatial combat SFX voices.
+pub(crate) fn spawn_ambient_spatial_player(
+    commands: &mut Commands,
+    handle: Handle<AudioSample>,
+    pos: Vec3,
+    volume: f32,
+    range: f32,
+) -> Entity {
+    let player = SamplePlayer::new(handle)
+        .with_volume(SeedlingVolume::UNITY_GAIN)
+        .looping();
+    let transform = Transform::from_translation(pos);
+    let effects = sample_effects![(et_spatial_node(range, volume), SpatialScale(Vec3::ONE))];
+    commands
+        .spawn((AmbientSpatialPool, transform, player, effects))
+        .id()
 }
 
 #[cfg(test)]

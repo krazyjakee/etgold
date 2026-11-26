@@ -269,14 +269,22 @@ pub fn plan_window(settings: &VideoSettings, monitor: &MonitorTarget) -> WindowP
             position: WindowPosition::Centered(monitor.selection),
         };
     }
-    let fills_desktop = settings.mode == -2 && settings.noborder;
-    let position = if fills_desktop {
-        WindowPosition::At(monitor.origin)
-    } else {
-        match settings.position {
-            Some(pos) if !settings.center => WindowPosition::At(pos),
-            _ => WindowPosition::Centered(monitor.selection),
-        }
+    let fills_desktop = settings.noborder
+        && (settings.mode == -2 || monitor.desktop.is_some_and(|(dw, dh)| (w, h) == (dw, dh)));
+    if fills_desktop {
+        // Use true borderless fullscreen (`_NET_WM_STATE_FULLSCREEN`) when a borderless window
+        // fills the monitor so Linux/X11 window managers do not reserve panel struts or frame
+        // extents that shift the top of the viewport (and menus) off-screen.
+        return WindowPlan {
+            mode: WindowMode::BorderlessFullscreen(monitor.selection),
+            size: None,
+            decorations: false,
+            position: WindowPosition::At(monitor.origin),
+        };
+    }
+    let position = match settings.position {
+        Some(pos) if !settings.center => WindowPosition::At(pos),
+        _ => WindowPosition::Centered(monitor.selection),
     };
     WindowPlan {
         mode: WindowMode::Windowed,
@@ -524,7 +532,7 @@ pub fn apply_video_settings_system(
     if window.resolution.scale_factor_override() != scale_override {
         window.resolution.set_scale_factor_override(scale_override);
     }
-    if window.position != plan.position {
+    if matches!(plan.mode, WindowMode::Windowed) && window.position != plan.position {
         window.position = plan.position;
     }
     state.applied = Some(settings);
@@ -660,12 +668,35 @@ mod tests {
     }
 
     #[test]
-    fn desktop_mode_with_noborder_is_a_borderless_desktop_window() {
+    fn desktop_mode_with_noborder_uses_borderless_fullscreen() {
         let plan = plan_window(&settings("seta r_mode -2\nseta r_noborder 1\n"), &monitor());
+        assert_eq!(
+            plan.mode,
+            WindowMode::BorderlessFullscreen(MonitorSelection::Index(0))
+        );
+        assert!(!plan.decorations);
+        assert_eq!(plan.size, None);
+        assert_eq!(plan.position, WindowPosition::At(IVec2::new(1920, 0)));
+
+        // Matching the desktop resolution via a numbered or custom mode with `r_noborder 1` also
+        // promotes to true borderless fullscreen so desktop panels cannot push menus off-screen.
+        let plan = plan_window(&settings("seta r_mode 18\nseta r_noborder 1\n"), &monitor());
+        assert_eq!(
+            plan.mode,
+            WindowMode::BorderlessFullscreen(MonitorSelection::Index(0))
+        );
+        assert_eq!(plan.size, None);
+
+        // Smaller borderless windows stay windowed.
+        let plan = plan_window(
+            &settings(
+                "seta r_mode -1\nseta r_customwidth 1280\nseta r_customheight 720\nseta r_noborder 1\n",
+            ),
+            &monitor(),
+        );
         assert_eq!(plan.mode, WindowMode::Windowed);
         assert!(!plan.decorations);
-        assert_eq!(plan.size, Some((2560, 1440)));
-        assert_eq!(plan.position, WindowPosition::At(IVec2::new(1920, 0)));
+        assert_eq!(plan.size, Some((1280, 720)));
     }
 
     #[test]

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use bevy::prelude::*;
 use bevy_seedling::firewheel::sample_resource::{SampleResource, SampleResourceInfo};
 use bevy_seedling::prelude::{
-    Connect, MainBus, NodeLabel, PoolLabel, SamplerPool, SpatialBasicNode,
+    Connect, MainBus, NodeLabel, PoolLabel, PoolSize, SamplerPool, SpatialBasicNode,
     Volume as SeedlingVolume, VolumeNode,
 };
 use bevy_seedling::sample_effects;
@@ -194,9 +194,14 @@ pub struct UiBusNode;
 #[derive(PoolLabel, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct EffectsBusPool;
 
-/// 3D spatialized sampler pool routed to [`EffectsBusNode`].
+/// 3D spatialized sampler pool routed to [`EffectsBusNode`] for one-shot and entity combat SFX.
 #[derive(PoolLabel, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct EffectsSpatialPool;
+
+/// Dedicated 3D spatialized sampler pool routed to [`EffectsBusNode`] for map `.sps` ambient
+/// looping speakers so ambient loops can never starve spatial combat SFX voices.
+#[derive(PoolLabel, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct AmbientSpatialPool;
 
 /// Non-spatial sampler pool routed to [`MusicBusNode`].
 #[derive(PoolLabel, Debug, Clone, PartialEq, Eq, Hash)]
@@ -260,12 +265,21 @@ pub fn setup_audio_buses(mut commands: Commands, volumes: Res<AudioBusVolumes>) 
 
     // Sampler pools routed into their respective mixing buses.
     commands
-        .spawn(SamplerPool(EffectsBusPool))
+        .spawn((SamplerPool(EffectsBusPool), PoolSize(4..=32)))
         .connect(EffectsBusNode);
 
     commands
         .spawn((
             SamplerPool(EffectsSpatialPool),
+            PoolSize(8..=64),
+            sample_effects![SpatialBasicNode::default()],
+        ))
+        .connect(EffectsBusNode);
+
+    commands
+        .spawn((
+            SamplerPool(AmbientSpatialPool),
+            PoolSize(4..=32),
             sample_effects![SpatialBasicNode::default()],
         ))
         .connect(EffectsBusNode);
@@ -281,6 +295,7 @@ pub fn setup_audio_buses(mut commands: Commands, volumes: Res<AudioBusVolumes>) 
     commands
         .spawn((
             SamplerPool(VoiceSpatialPool),
+            PoolSize(4..=16),
             sample_effects![SpatialBasicNode::default()],
         ))
         .connect(VoiceBusNode);

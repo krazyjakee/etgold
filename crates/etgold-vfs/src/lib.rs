@@ -10,6 +10,7 @@ pub mod checksum;
 pub mod codec;
 pub mod download;
 pub mod error;
+pub mod etlegacy;
 pub mod mirror;
 pub mod path;
 pub mod pure;
@@ -29,6 +30,10 @@ pub use download::{
     Pk3DownloadTarget, UdpBlockStatus, UdpDownloadSession, is_public_ip, validate_http_url,
 };
 pub use error::VfsError;
+pub use etlegacy::{
+    ETLEGACY_OFFICIAL_BASE_URL, OfficialModArchive, parse_official_etlegacy_pk3,
+    parse_release_list_url, parse_release_mod_archive,
+};
 pub use mirror::{
     DEFAULT_MIRROR_URLS, FetchedMirrorIndex, MAX_MIRROR_INDEX_BYTES, MIRROR_INDEX_GZ,
     MIRROR_INDEX_HEADER, MIRROR_INDEX_TSV, MirrorEntry, MirrorIndex, MirrorIndexSource,
