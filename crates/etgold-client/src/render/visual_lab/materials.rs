@@ -44,14 +44,37 @@ pub struct VisualLabMaterialSyncState {
     boosted_metallic: std::collections::HashMap<AssetId<Q3EnhancedMaterial>, f32>,
 }
 
-type VisualLabMaterialSyncKey = (
-    EffectiveVisualLab,
-    VisualPreset,
-    WeatherKind,
-    bool,
-    bool,
-    usize,
-);
+/// Material-relevant inputs remembered by [`sync_visual_lab_materials_system`] so live diagnostic
+/// counter updates on [`VisualLabRuntimeAssets`] (e.g. `alpha_shadow_active`,
+/// `volumetric_local_lights_active`, `tinted_glass_cookies`) never trigger an O(N) material rescan
+/// (`#369`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct VisualLabMaterialSyncKey {
+    eff: EffectiveVisualLab,
+    preset: VisualPreset,
+    water_fx: bool,
+    weather_kind: WeatherKind,
+    weather_intensity_bits: u32,
+    weather_wind_bits: [u32; 3],
+    underwater: bool,
+    water_fog_bits: [u32; 4],
+    ceiling_valid: bool,
+    ceiling_image: Option<AssetId<Image>>,
+    ceiling_bounds_bits: [u32; 4],
+    sky_reflect_tint_bits: [u32; 3],
+    has_sun: bool,
+    sun_dir_bevy_bits: [u32; 3],
+}
+
+#[inline]
+fn vec3_bits(v: Vec3) -> [u32; 3] {
+    [v.x.to_bits(), v.y.to_bits(), v.z.to_bits()]
+}
+
+#[inline]
+fn vec4_bits(v: Vec4) -> [u32; 4] {
+    [v.x.to_bits(), v.y.to_bits(), v.z.to_bits(), v.w.to_bits()]
+}
 
 /// Per-material Visual Lab values written by the material sync (everything it owns).
 #[derive(Debug, Clone, PartialEq)]
@@ -237,19 +260,49 @@ pub fn sync_visual_lab_materials_system(
     let w_wind = weather
         .as_ref()
         .map_or(Vec3::new(18.0, 0.0, 8.0), |w| w.wind);
-    let key = (
-        eff,
-        settings.preset,
-        w_kind,
-        fog_state.underwater,
-        runtime.ceiling_valid,
-        0usize,
+    // #196 Water depth / underwater FX follow `r_waterQuality`: Classic water (`0`) gets neither.
+    let water_fx = settings.water_quality() > 0.05;
+    let (water_fog_rgb, water_fog_density) = fog_state
+        .water
+        .map(|wf| {
+            let lin = Color::srgb(wf.color.x, wf.color.y, wf.color.z).to_linear();
+            let dens = match wf.mode {
+                crate::render::fog::FogMode::Linear { end, .. } => {
+                    (1.0 / end.max(64.0)).clamp(0.002, 0.05)
+                }
+                crate::render::fog::FogMode::Exponential { density } => density.clamp(0.002, 0.05),
+            };
+            (Vec3::new(lin.red, lin.green, lin.blue), dens)
+        })
+        .unwrap_or((Vec3::new(0.06, 0.14, 0.18), 0.0));
+    let water_fog_vec = Vec4::new(
+        water_fog_rgb.x,
+        water_fog_rgb.y,
+        water_fog_rgb.z,
+        water_fog_density,
     );
-    let full_rescan = state.key != Some(key)
-        || pom_heights_added
-        || runtime.is_changed()
-        || fog_state.is_changed()
-        || settings.is_changed();
+
+    // #369: Diff only material-relevant inputs instead of blanket `runtime.is_changed()` /
+    // `fog_state.is_changed()` / `settings.is_changed()` so live diagnostic counters on
+    // `VisualLabRuntimeAssets` (alpha shadow counts, local volumetric counts, cookie counts) never
+    // trigger an O(N_materials) rescan as the player crosses PVS boundaries.
+    let key = VisualLabMaterialSyncKey {
+        eff,
+        preset: settings.preset,
+        water_fx,
+        weather_kind: w_kind,
+        weather_intensity_bits: w_intensity.to_bits(),
+        weather_wind_bits: vec3_bits(w_wind),
+        underwater: fog_state.underwater,
+        water_fog_bits: vec4_bits(water_fog_vec),
+        ceiling_valid: runtime.ceiling_valid,
+        ceiling_image: runtime.ceiling_texture.as_ref().map(Handle::id),
+        ceiling_bounds_bits: vec4_bits(runtime.ceiling_bounds),
+        sky_reflect_tint_bits: vec3_bits(runtime.sky_reflect_tint),
+        has_sun: runtime.has_sun,
+        sun_dir_bevy_bits: vec3_bits(runtime.sun_dir_bevy),
+    };
+    let full_rescan = state.key != Some(key) || pom_heights_added;
     if !full_rescan && added_ids.is_empty() {
         return;
     }
@@ -271,26 +324,10 @@ pub fn sync_visual_lab_materials_system(
         Some(h) => h,
         None => ensure_neutral_fallback_image(&mut runtime, &mut images),
     };
-    // #196 Water depth / underwater FX follow `r_waterQuality`: Classic water (`0`) gets neither.
-    let water_fx = settings.water_quality() > 0.05;
     let ceiling_tex = runtime
         .ceiling_texture
         .clone()
         .unwrap_or_else(|| neutral.clone());
-
-    let (water_fog_rgb, water_fog_density) = fog_state
-        .water
-        .map(|wf| {
-            let lin = Color::srgb(wf.color.x, wf.color.y, wf.color.z).to_linear();
-            let dens = match wf.mode {
-                crate::render::fog::FogMode::Linear { end, .. } => {
-                    (1.0 / end.max(64.0)).clamp(0.002, 0.05)
-                }
-                crate::render::fog::FogMode::Exponential { density } => density.clamp(0.002, 0.05),
-            };
-            (Vec3::new(lin.red, lin.green, lin.blue), dens)
-        })
-        .unwrap_or((Vec3::new(0.06, 0.14, 0.18), 0.0));
 
     let reflect = water_sky_reflect_albedo(runtime.sky_reflect_tint);
     let sky_tint = Vec4::new(
@@ -314,12 +351,6 @@ pub fn sync_visual_lab_materials_system(
         } else {
             0.014
         },
-    );
-    let water_fog_vec = Vec4::new(
-        water_fog_rgb.x,
-        water_fog_rgb.y,
-        water_fog_rgb.z,
-        water_fog_density,
     );
     let params_vec = Vec4::new(
         eff.micro_detail_strength,
@@ -890,5 +921,51 @@ mod tests {
             .insert_resource(RenderSettings::with_preset(VisualPreset::Classic));
         app.update();
         assert_eq!(exp_bits(&app, &water) & Q3_EXP_WATER_WAVES, 0);
+    }
+
+    #[test]
+    fn runtime_diagnostic_counter_updates_never_trigger_full_material_rescan() {
+        let mut app = headless_app();
+        let wall = add(&mut app, material_with_meta(0, 0));
+        config(&mut app, |c| {
+            c.enabled = true;
+            c.ibl = true;
+        });
+        app.update();
+        assert_ne!(exp_bits(&app, &wall) & Q3_EXP_IBL, 0);
+
+        // Clear the bit directly on the existing asset (`AssetEvent::Modified` is not an `Added`
+        // event), then mutate live diagnostic counters on `VisualLabRuntimeAssets`: because none
+        // of the material-relevant fields changed, `sync_visual_lab_materials_system` must skip
+        // a full rescan (#369).
+        app.world_mut()
+            .resource_mut::<Assets<Q3EnhancedMaterial>>()
+            .get_mut(&wall)
+            .unwrap()
+            .extension
+            .params
+            .exp_info
+            .x = 0;
+        {
+            let mut rt = app.world_mut().resource_mut::<VisualLabRuntimeAssets>();
+            rt.alpha_shadow_batches = 8;
+            rt.alpha_shadow_active = 3;
+            rt.volumetric_local_lights_active = 2;
+            rt.tinted_glass_cookies = 4;
+        }
+        app.update();
+        assert_eq!(
+            exp_bits(&app, &wall) & Q3_EXP_IBL,
+            0,
+            "diagnostic counter updates on VisualLabRuntimeAssets triggered a material rescan"
+        );
+
+        // Changing a genuinely material-relevant field (`has_sun`) DOES trigger a rescan.
+        app.world_mut()
+            .resource_mut::<VisualLabRuntimeAssets>()
+            .has_sun = true;
+        app.update();
+        assert_ne!(exp_bits(&app, &wall) & Q3_EXP_IBL, 0);
+        assert_eq!(get(&app, &wall).extension.params.exp_sun_dir.w, 1.0);
     }
 }

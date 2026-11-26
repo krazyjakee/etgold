@@ -104,7 +104,7 @@ impl From<&SpawnCombatLightEvent> for CombatLightRequest {
             color: ev.color,
             intensity: ev.intensity,
             range: ev.range,
-            duration_sec: if ev.duration_sec > 0.0 {
+            duration_sec: if !ev.duration_sec.is_finite() || ev.duration_sec > 0.0 {
                 ev.duration_sec
             } else {
                 ev.kind.default_duration_sec()
@@ -269,9 +269,27 @@ impl CombatLightPool {
     /// Attempts to insert a new combat light, evicting the lowest-priority active light
     /// if the pool is full and the incoming light outranks it.
     pub fn try_allocate(&mut self, req: CombatLightRequest, viewer_pos: Vec3) -> AllocationOutcome {
-        if self.max_lights == 0 || req.intensity <= 0.0 || req.duration_sec <= 0.0 {
+        let linear = req.color.to_linear();
+        let color_finite = linear.red.is_finite()
+            && linear.green.is_finite()
+            && linear.blue.is_finite()
+            && linear.alpha.is_finite();
+        if self.max_lights == 0
+            || !req.pos.is_finite()
+            || !req.intensity.is_finite()
+            || req.intensity <= 0.0
+            || !req.range.is_finite()
+            || !req.duration_sec.is_finite()
+            || req.duration_sec <= 0.0
+            || !color_finite
+        {
             return AllocationOutcome::Rejected;
         }
+        let viewer_pos = if viewer_pos.is_finite() {
+            viewer_pos
+        } else {
+            Vec3::ZERO
+        };
 
         let incoming_priority =
             compute_priority(req.pos, req.intensity, req.range, req.kind, viewer_pos);
@@ -754,5 +772,45 @@ mod tests {
         assert_eq!(app.world().resource::<CombatLightPool>().active_count(), 0);
         let mut lights = app.world_mut().query::<&PointLight>();
         assert_eq!(lights.iter(app.world()).count(), 0);
+    }
+
+    #[test]
+    fn combat_light_pool_rejects_non_finite_requests() {
+        let mut pool = CombatLightPool::new(4);
+        let base = req(Vec3::ZERO, 50_000.0, 0.2, CombatLightKind::Explosion);
+
+        let bad_cases = [
+            CombatLightRequest {
+                pos: Vec3::new(f32::NAN, 0.0, 0.0),
+                ..base
+            },
+            CombatLightRequest {
+                intensity: f32::NAN,
+                ..base
+            },
+            CombatLightRequest {
+                intensity: f32::INFINITY,
+                ..base
+            },
+            CombatLightRequest {
+                range: f32::NAN,
+                ..base
+            },
+            CombatLightRequest {
+                duration_sec: f32::NAN,
+                ..base
+            },
+            CombatLightRequest {
+                color: Color::LinearRgba(LinearRgba::new(f32::NAN, 1.0, 1.0, 1.0)),
+                ..base
+            },
+        ];
+        for bad in bad_cases {
+            assert!(matches!(
+                pool.try_allocate(bad, Vec3::ZERO),
+                AllocationOutcome::Rejected
+            ));
+        }
+        assert_eq!(pool.active_count(), 0);
     }
 }

@@ -3,6 +3,7 @@
 //! screen-size-constant billboards with ET's occlusion-trace fade (`RB_TestFlare`,
 //! `r_flareFade`, `r_flareSize`).
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use bevy::asset::RenderAssetUsages;
@@ -10,7 +11,7 @@ use bevy::camera::visibility::RenderLayers;
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::prelude::*;
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy::render::render_resource::TextureFormat;
 use etgold_bsp::{BspEntity, BspMap, FaceType};
 use etgold_physics::{ClipMap, MASK_SOLID};
 
@@ -290,24 +291,88 @@ pub struct FlareBillboard {
     pub last_trace: Option<(Vec3, f32)>,
 }
 
-/// Marks a [`FlareBillboard`] spawned as the child of a networked `ET_CORONA` entity (#286):
-/// [`update_flares_system`] takes its origin (and `scale`) from the parent's propagated
-/// transform each frame, so dynamic coronas share the static ones' `cg_coronas` /
-/// `cg_coronafardist` / occlusion-fade / screen-size pipeline.
-#[derive(Component, Debug, Clone, Copy, Default)]
-pub struct FlareFollowsParent;
+/// Marks a root [`FlareBillboard`] tracking a networked `ET_CORONA` entity (#286, #372):
+/// [`update_flares_system`] reads its origin (and `scale`) from the tracked entity's propagated
+/// [`GlobalTransform`] each frame and despawns the billboard once the tracked entity is gone,
+/// avoiding `TransformSystems::Propagate` double-transforming child coronas.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FlareFollowsParent(pub Entity);
 
-/// Components of a dynamic corona billboard of `color` (`CG_Corona`, [`FlareFollowsParent`]);
-/// the caller parents it (`ChildOf`) to the corona entity. `quad` is a 2×2 rectangle mesh and
-/// `texture` the flare image.
+/// Quantized 5-bit RGB colour key used to share full-intensity flare/corona materials (#372).
+#[inline]
+#[must_use]
+pub fn quantize_flare_color_key(color: Vec3) -> [u8; 3] {
+    let q = |c: f32| ((c.clamp(0.0, 1.0) * 31.0).round() as u8).min(31);
+    [q(color.x), q(color.y), q(color.z)]
+}
+
+/// Maximum cached shared full-intensity flare materials per [`FlareMaterials`] cache before reset.
+const MAX_SHARED_FLARE_MATERIALS: usize = 64;
+
+/// Cache of shared full-intensity [`StandardMaterial`] handles keyed by quantized 5-bit RGB colour
+/// (#372), used by both static map flares and dynamic `ET_CORONA` billboards so steady-state flares
+/// batch and never allocate per-entity materials upfront.
+#[derive(Debug, Default, Clone)]
+pub struct FlareMaterials {
+    shared: HashMap<[u8; 3], Handle<StandardMaterial>>,
+}
+
+impl FlareMaterials {
+    /// Returns (or creates) the shared full-intensity material for `color` using `texture`.
+    pub fn shared_full_intensity(
+        &mut self,
+        color: Vec3,
+        texture: &Handle<Image>,
+        materials: &mut Assets<StandardMaterial>,
+    ) -> Handle<StandardMaterial> {
+        let key = quantize_flare_color_key(color);
+        if let Some(existing) = self.shared.get(&key) {
+            return existing.clone();
+        }
+        let q_color = Vec3::new(
+            f32::from(key[0]) / 31.0,
+            f32::from(key[1]) / 31.0,
+            f32::from(key[2]) / 31.0,
+        );
+        let handle = materials.add(flare_material(q_color, 1.0, texture));
+        if self.shared.len() >= MAX_SHARED_FLARE_MATERIALS {
+            self.shared.clear();
+        }
+        self.shared.insert(key, handle.clone());
+        handle
+    }
+
+    /// Drops all cached handles (map change / VFS switch / `vid_restart`).
+    pub fn clear(&mut self) {
+        self.shared.clear();
+    }
+
+    /// Number of cached shared materials.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.shared.len()
+    }
+
+    /// Returns `true` when no shared materials are cached.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.shared.is_empty()
+    }
+}
+
+/// Components of a root dynamic corona billboard of `color` (`CG_Corona`, [`FlareFollowsParent`])
+/// tracking `parent` without `ChildOf` (#372). `quad` is a 2×2 rectangle mesh, `texture` the flare
+/// image, and `cache` shares full-intensity materials by quantized colour.
 pub fn corona_billboard_bundle(
+    parent: Entity,
     color: Vec3,
     scale: f32,
     quad: Handle<Mesh>,
     texture: &Handle<Image>,
+    cache: &mut FlareMaterials,
     materials: &mut Assets<StandardMaterial>,
 ) -> impl Bundle {
-    let material = materials.add(flare_material(color, 0.0, texture));
+    let shared = cache.shared_full_intensity(color, texture, materials);
     (
         Name::new("Corona"),
         FlareBillboard {
@@ -318,14 +383,15 @@ pub fn corona_billboard_bundle(
                 kind: FlareKind::Corona,
             },
             fade: FlareFade::default(),
-            material: material.clone(),
+            // Private fading material is allocated lazily while `0 < intensity < 1` (#372).
+            material: Handle::default(),
             applied: 0.0,
-            shared: None,
+            shared: Some(shared.clone()),
             last_trace: None,
         },
-        FlareFollowsParent,
+        FlareFollowsParent(parent),
         Mesh3d(quad),
-        MeshMaterial3d(material),
+        MeshMaterial3d(shared),
         Transform::IDENTITY,
         Visibility::Hidden,
         // Billboards face and size for the main camera only; keep them off multiview PIPs (#357).
@@ -421,17 +487,14 @@ fn simulated_corona_image() -> Image {
             data.extend_from_slice(&[b, b, b, 255]);
         }
     }
-    let mut image = Image::new(
-        Extent3d {
-            width: SIZE,
-            height: SIZE,
-            depth_or_array_layers: 1,
-        },
-        TextureDimension::D2,
+    let mut image = crate::render::image_quality::build_texture_image_from_raw(
+        SIZE,
+        SIZE,
         data,
         TextureFormat::Rgba8UnormSrgb,
-        RenderAssetUsages::default(),
+        true,
     );
+    image.asset_usage = RenderAssetUsages::RENDER_WORLD;
     image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
         address_mode_u: ImageAddressMode::ClampToEdge,
         address_mode_v: ImageAddressMode::ClampToEdge,
@@ -475,15 +538,10 @@ pub fn spawn_map_flares_system(
     let texture = images.add(simulated_corona_image());
     let quad = meshes.add(Rectangle::new(2.0, 2.0));
 
-    let mut shared: std::collections::HashMap<[u32; 3], Handle<StandardMaterial>> =
-        std::collections::HashMap::new();
+    let mut shared = FlareMaterials::default();
     for source in &sources {
         let cluster = bsp.point_cluster(source.origin);
-        let material = materials.add(flare_material(source.color, 0.0, &texture));
-        let shared_material = shared
-            .entry(source.color.to_array().map(f32::to_bits))
-            .or_insert_with(|| materials.add(flare_material(source.color, 1.0, &texture)))
-            .clone();
+        let shared_material = shared.shared_full_intensity(source.color, &texture, &mut materials);
         commands.spawn((
             Name::new("Flare"),
             MapEntity,
@@ -491,13 +549,14 @@ pub fn spawn_map_flares_system(
             FlareBillboard {
                 source: *source,
                 fade: FlareFade::default(),
-                material: material.clone(),
+                // Private fading material is allocated lazily while `0 < intensity < 1` (#372).
+                material: Handle::default(),
                 applied: 0.0,
-                shared: Some(shared_material),
+                shared: Some(shared_material.clone()),
                 last_trace: None,
             },
             Mesh3d(quad.clone()),
-            MeshMaterial3d(material),
+            MeshMaterial3d(shared_material),
             Transform::from_translation(et_to_bevy_pos(source.origin)),
             Visibility::Hidden,
             // Billboards face and size for the main camera only; keep them off PIPs (#357).
@@ -507,6 +566,31 @@ pub fn spawn_map_flares_system(
         ));
     }
     tracing::info!(flares = sources.len(), "spawned flares / coronas");
+}
+
+/// Releases a flare's temporary private fading material once it returns to hidden or steady-state
+/// full intensity, pointing `MeshMaterial3d` back at `flare.shared` without tripping change
+/// detection when no private material is held (#372).
+fn release_private_fade_material(
+    flare: &mut Mut<'_, FlareBillboard>,
+    mesh_material: Option<&mut Mut<'_, MeshMaterial3d<StandardMaterial>>>,
+    applied: f32,
+) {
+    let current: &FlareBillboard = flare;
+    if current.material == Handle::default() {
+        return;
+    }
+    let Some(shared) = current.shared.clone() else {
+        return;
+    };
+    if let Some(mesh_material) = mesh_material {
+        let cur_mat: &MeshMaterial3d<StandardMaterial> = mesh_material;
+        if cur_mat.0 != shared {
+            mesh_material.0 = shared;
+        }
+    }
+    flare.material = Handle::default();
+    flare.applied = applied;
 }
 
 /// Per-frame occlusion test, fade and billboard placement of flares.
@@ -520,6 +604,7 @@ pub fn spawn_map_flares_system(
 /// share one material per colour instead of mutating their own.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update_flares_system(
+    mut commands: Commands,
     time: Res<Time>,
     cvars: Res<RenderCvarState>,
     collision: Res<MapCollision>,
@@ -535,13 +620,14 @@ pub fn update_flares_system(
     smoke_plumes: Query<&ActiveSmokePlume>,
     mut flares: Query<
         (
+            Entity,
             &mut FlareBillboard,
             &mut Transform,
             Option<&mut GlobalTransform>,
             &mut Visibility,
             Option<&PvsCluster>,
             Option<&mut MeshMaterial3d<StandardMaterial>>,
-            Option<&ChildOf>,
+            Option<&FlareFollowsParent>,
         ),
         (Without<Camera3d>, With<FlareBillboard>),
     >,
@@ -553,6 +639,14 @@ pub fn update_flares_system(
         return;
     }
     let Some((cam, projection)) = cameras.iter().next() else {
+        // Still reap orphaned dynamic coronas even while no main camera is active (#372).
+        for (entity, _, _, _, _, _, _, follows) in &flares {
+            if let Some(follows) = follows
+                && parents.get(follows.0).is_err()
+            {
+                commands.entity(entity).despawn();
+            }
+        }
         return;
     };
     let (fov_y, aspect) = match projection {
@@ -572,9 +666,39 @@ pub fn update_flares_system(
     plumes.clear();
     plumes.extend(smoke_plumes.iter().copied());
 
-    for (mut flare, mut transform, global, mut visibility, pvs, mesh_material, parent) in
-        &mut flares
+    for (
+        entity,
+        mut flare,
+        mut transform,
+        global,
+        mut visibility,
+        pvs,
+        mut mesh_material,
+        follows,
+    ) in &mut flares
     {
+        // Dynamic coronas are root entities tracking their `LiveEntity` via `FlareFollowsParent`
+        // (#372); despawn as soon as the tracked parent disappears, even when `cg_coronas 0`.
+        if let Some(follows) = follows {
+            let Ok(parent_tf) = parents.get(follows.0) else {
+                commands.entity(entity).despawn();
+                continue;
+            };
+            let translation = parent_tf.translation();
+            let scale_x = parent_tf.affine().matrix3.x_axis.length();
+            let origin = bevy_to_et_pos(translation);
+            if !origin.is_finite() || !scale_x.is_finite() {
+                visibility.set_if_neq(Visibility::Hidden);
+                release_private_fade_material(&mut flare, mesh_material.as_mut(), 0.0);
+                continue;
+            }
+            if flare.source.origin != origin || flare.source.scale != scale_x {
+                flare.source.origin = origin;
+                flare.source.scale = scale_x;
+                flare.last_trace = None;
+            }
+        }
+
         let kind = flare.source.kind;
         let enabled = match kind {
             FlareKind::Corona => cvars.coronas > 0,
@@ -591,20 +715,10 @@ pub fn update_flares_system(
                 flare.fade.reset();
             }
             visibility.set_if_neq(Visibility::Hidden);
+            release_private_fade_material(&mut flare, mesh_material.as_mut(), 0.0);
             continue;
         }
 
-        // Dynamic coronas follow their networked entity (origin and `scale`).
-        if let Some(parent_tf) = parent.and_then(|p| parents.get(p.parent()).ok()) {
-            let translation = parent_tf.translation();
-            let scale_x = parent_tf.affine().matrix3.x_axis.length();
-            let origin = bevy_to_et_pos(translation);
-            if flare.source.origin != origin || flare.source.scale != scale_x {
-                flare.source.origin = origin;
-                flare.source.scale = scale_x;
-                flare.last_trace = None;
-            }
-        }
         let source = flare.source;
         let to_flare = source.origin - eye;
         let dist = to_flare.length();
@@ -615,6 +729,7 @@ pub fn update_flares_system(
         };
         if !trace_all && dist_weight <= 0.0 && flare.fade == FlareFade::default() {
             visibility.set_if_neq(Visibility::Hidden);
+            release_private_fade_material(&mut flare, mesh_material.as_mut(), 0.0);
             continue;
         }
         let to_flare_dir = to_flare.normalize_or_zero();
@@ -668,14 +783,24 @@ pub fn update_flares_system(
         };
         visibility.set_if_neq(target_vis);
         if target_vis == Visibility::Hidden {
+            release_private_fade_material(&mut flare, mesh_material.as_mut(), 0.0);
             continue;
         }
 
-        let target_material = match &flare.shared {
-            Some(shared) if intensity >= FLARE_FULL_INTENSITY => shared.clone(),
-            _ => {
-                // Quantize private fade updates to ~32 steps (3.1% delta) so smooth fades don't
-                // mutate and re-upload `Assets<StandardMaterial>` every single frame.
+        let full_shared = (intensity >= FLARE_FULL_INTENSITY)
+            .then(|| flare.shared.clone())
+            .flatten();
+        let target_material = if let Some(shared) = full_shared {
+            if flare.material != Handle::default() {
+                flare.material = Handle::default();
+                flare.applied = 1.0;
+            }
+            shared
+        } else {
+            // Lazily allocate a private fading `StandardMaterial` while `0 < intensity < 1`
+            // (#372), and quantize updates to ~32 steps (3.1% delta) so smooth fades don't
+            // mutate and re-upload `Assets<StandardMaterial>` every single frame.
+            if flare.material != Handle::default() && materials.contains(&flare.material) {
                 if (intensity - flare.applied).abs() > 0.03 {
                     flare.applied = intensity;
                     if let Some(mut mat) = materials.get_mut(&flare.material) {
@@ -683,6 +808,20 @@ pub fn update_flares_system(
                     }
                 }
                 flare.material.clone()
+            } else {
+                let mut fading = flare
+                    .shared
+                    .as_ref()
+                    .and_then(|s| materials.get(s))
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        flare_material(source.color, intensity, &Handle::default())
+                    });
+                fading.base_color = flare_base_color(source.color, intensity);
+                let handle = materials.add(fading);
+                flare.material = handle.clone();
+                flare.applied = intensity;
+                handle
             }
         };
         if let Some(mut mesh_material) = mesh_material
@@ -1184,5 +1323,119 @@ mod tests {
         assert!(mid_core < center);
         assert_eq!(edge, 0.0, "quad edge must be exact zero");
         assert_eq!(corner, 0.0, "quad corner must be exact zero");
+
+        let img = simulated_corona_image();
+        assert_eq!(img.asset_usage, RenderAssetUsages::RENDER_WORLD);
+        assert!(img.texture_descriptor.mip_level_count > 1);
+    }
+
+    #[test]
+    fn dynamic_corona_follows_parent_as_root_shares_materials_and_despawns_with_parent() {
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .init_resource::<RenderCvarState>()
+            .init_resource::<MapCollision>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .add_systems(Update, update_flares_system);
+
+        app.world_mut().spawn((
+            Camera3d::default(),
+            GlobalTransform::from(Transform::from_translation(Vec3::ZERO)),
+            Projection::Perspective(PerspectiveProjection::default()),
+        ));
+
+        let parent_a = app
+            .world_mut()
+            .spawn(GlobalTransform::from(Transform::from_translation(
+                et_to_bevy_pos(Vec3::new(0.0, 300.0, 0.0)),
+            )))
+            .id();
+        let parent_b = app
+            .world_mut()
+            .spawn(GlobalTransform::from(Transform::from_translation(
+                et_to_bevy_pos(Vec3::new(20.0, 300.0, 0.0)),
+            )))
+            .id();
+
+        let mut cache = FlareMaterials::default();
+        let (corona_a, corona_b) = {
+            let tex = Handle::default();
+            let quad = Handle::default();
+            let bundle_a = {
+                let mut mats = app.world_mut().resource_mut::<Assets<StandardMaterial>>();
+                corona_billboard_bundle(
+                    parent_a,
+                    Vec3::new(1.0, 0.9, 0.8),
+                    1.0,
+                    quad.clone(),
+                    &tex,
+                    &mut cache,
+                    &mut mats,
+                )
+            };
+            let bundle_b = {
+                let mut mats = app.world_mut().resource_mut::<Assets<StandardMaterial>>();
+                corona_billboard_bundle(
+                    parent_b,
+                    Vec3::new(1.0, 0.9, 0.8),
+                    1.0,
+                    quad,
+                    &tex,
+                    &mut cache,
+                    &mut mats,
+                )
+            };
+            let a = app.world_mut().spawn(bundle_a).id();
+            let b = app.world_mut().spawn(bundle_b).id();
+            (a, b)
+        };
+
+        // Both dynamic coronas are root entities (no `ChildOf`) and share one full-intensity mat.
+        assert!(app.world().get::<ChildOf>(corona_a).is_none());
+        assert!(app.world().get::<ChildOf>(corona_b).is_none());
+        assert_eq!(cache.len(), 1);
+        assert_eq!(
+            app.world().resource::<Assets<StandardMaterial>>().len(),
+            1,
+            "no per-entity private fading materials allocated upfront"
+        );
+
+        // One partial fade frame lazily allocates private fading materials.
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_secs_f32(0.05));
+        app.update();
+        assert_ne!(
+            app.world().get::<FlareBillboard>(corona_a).unwrap().material,
+            Handle::default()
+        );
+
+        // Reaching full intensity returns both coronas to the shared handle and drops privates.
+        for _ in 0..10 {
+            app.world_mut()
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_secs_f32(0.05));
+            app.update();
+        }
+        assert_eq!(
+            app.world().get::<FlareBillboard>(corona_a).unwrap().material,
+            Handle::default()
+        );
+        assert_eq!(
+            app.world()
+                .get::<MeshMaterial3d<StandardMaterial>>(corona_a)
+                .unwrap()
+                .0,
+            app.world()
+                .get::<MeshMaterial3d<StandardMaterial>>(corona_b)
+                .unwrap()
+                .0
+        );
+
+        // Despawning parent_a automatically reaps corona_a on the next flare update.
+        app.world_mut().despawn(parent_a);
+        app.update();
+        assert!(app.world().get_entity(corona_a).is_err());
+        assert!(app.world().get_entity(corona_b).is_ok());
     }
 }

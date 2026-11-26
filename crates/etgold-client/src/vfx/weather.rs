@@ -946,15 +946,17 @@ impl RenderModifier for RainStreakRenderModifier {
     }
 }
 
-/// Fixed side length of the persistent GPU ceiling heightfield texture (`256x256` `Rgba16Float`)
-/// so map-change updates via `Assets<Image>::get_mut` preserve the exact `TextureDescriptor` and
-/// Bevy's `GpuImage::prepare_asset` writes pixels in-place without recreating the `Texture` /
-/// `TextureView` cached in `bevy_hanabi`'s `@group(2)` bind groups (#352).
+/// Fixed side length of the persistent GPU ceiling heightfield texture (`256x256` `Rg16Float`,
+/// 256 KiB VRAM) so map-change updates via `Assets<Image>::get_mut` preserve the exact
+/// `TextureDescriptor` and Bevy's `GpuImage::prepare_asset` writes pixels in-place without
+/// recreating the `Texture` / `TextureView` cached in `bevy_hanabi`'s `@group(2)` bind groups
+/// (`#352`, `#370`).
 const WEATHER_CEILING_TEX_SIZE: u32 = 256;
 
-/// Encodes `ceiling` into a fixed-size `256x256` 2D `Rgba16Float` image (`R = ceiling_y`,
-/// `G = 1` valid / `0` open) plus `(origin_x, origin_z, inv_world_width, inv_world_depth)` bounds
-/// for GPU clipping. Fills an open-sky (`G = 0`) texture when `ceiling` is empty.
+/// Encodes `ceiling` into a fixed-size `256x256` 2D `Rg16Float` image (`R = ceiling_y`,
+/// `G = 1` valid / `0` open, `ImageFilterMode::Nearest`, `RenderAssetUsages::RENDER_WORLD`) plus
+/// `(origin_x, origin_z, inv_world_width, inv_world_depth)` bounds for GPU clipping and surface
+/// weather shading (`#352`, `#370`). Fills an open-sky (`G = 0`) texture when `ceiling` is empty.
 #[must_use]
 pub fn build_weather_ceiling_texture(ceiling: &SkyCeilingMap) -> (Image, Vec4) {
     let make_image = |bytes: Vec<u8>| {
@@ -966,8 +968,8 @@ pub fn build_weather_ceiling_texture(ceiling: &SkyCeilingMap) -> (Image, Vec4) {
             },
             TextureDimension::D2,
             bytes,
-            TextureFormat::Rgba16Float,
-            RenderAssetUsages::default(),
+            TextureFormat::Rg16Float,
+            RenderAssetUsages::RENDER_WORLD,
         );
         image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
             label: Some("etgold_weather_ceiling_map".to_owned()),
@@ -985,7 +987,7 @@ pub fn build_weather_ceiling_texture(ceiling: &SkyCeilingMap) -> (Image, Vec4) {
     let tex_side = WEATHER_CEILING_TEX_SIZE as usize;
     let zero_f16 = f32_to_f16_bits(0.0).to_le_bytes();
     let one_f16 = f32_to_f16_bits(1.0).to_le_bytes();
-    let mut bytes = Vec::with_capacity(tex_side * tex_side * 8);
+    let mut bytes = Vec::with_capacity(tex_side * tex_side * 4);
 
     if let Some((width, depth, origin_x, origin_z, cell_size, heights)) = ceiling.raw_grid()
         && width > 0
@@ -1019,8 +1021,6 @@ pub fn build_weather_ceiling_texture(ceiling: &SkyCeilingMap) -> (Image, Vec4) {
                     bytes.extend_from_slice(&zero_f16);
                     bytes.extend_from_slice(&zero_f16);
                 }
-                bytes.extend_from_slice(&zero_f16);
-                bytes.extend_from_slice(&one_f16);
             }
         }
         let world_w = (width as f32 * cell_size).max(1.0);
@@ -1029,12 +1029,7 @@ pub fn build_weather_ceiling_texture(ceiling: &SkyCeilingMap) -> (Image, Vec4) {
         return (make_image(bytes), bounds);
     }
 
-    for _ in 0..(tex_side * tex_side) {
-        bytes.extend_from_slice(&zero_f16);
-        bytes.extend_from_slice(&zero_f16);
-        bytes.extend_from_slice(&zero_f16);
-        bytes.extend_from_slice(&one_f16);
-    }
+    bytes.resize(tex_side * tex_side * 4, 0);
     (make_image(bytes), Vec4::ZERO)
 }
 
@@ -1347,6 +1342,7 @@ pub fn tick_weather_particles(
     assets: Option<Res<WeatherAssets>>,
     mut images: Option<ResMut<Assets<Image>>>,
     mut bind_gen: Option<ResMut<HanabiTextureBindGeneration>>,
+    mut runtime: Option<ResMut<crate::render::visual_lab::VisualLabRuntimeAssets>>,
     cameras: Query<
         (&Camera, &GlobalTransform),
         (
@@ -1400,11 +1396,19 @@ pub fn tick_weather_particles(
 
     // Keep the persistent GPU ceiling heightfield texture synchronized in-place whenever
     // SkyCeilingMap loads/changes so Hanabi's cached bind group never dangles on a replaced
-    // Handle<Image> (#352).
+    // Handle<Image> (#352). Share the same 256x256 Rg16Float handle with VisualLabRuntimeAssets
+    // so only one GPU ceiling texture is uploaded per map (#370).
     let dims = ceiling.dimensions();
     if let Some(images) = images.as_deref_mut()
         && (ceiling_gpu.image.is_none() || ceiling_gpu.dims != dims || ceiling.is_changed())
     {
+        if ceiling_gpu.image.is_none()
+            && let Some(shared) = runtime
+                .as_deref()
+                .and_then(|rt| rt.ceiling_texture.clone())
+        {
+            ceiling_gpu.image = Some(shared);
+        }
         let (img, bounds) = build_weather_ceiling_texture(&ceiling);
         match ceiling_gpu.image.as_ref() {
             Some(handle) => {
@@ -1420,6 +1424,17 @@ pub fn tick_weather_particles(
         }
         ceiling_gpu.bounds = bounds;
         ceiling_gpu.dims = dims;
+        let valid = bounds.z > 0.0 && bounds.w > 0.0;
+        let runtime_needs_sync = runtime.as_deref().is_some_and(|rt| {
+            rt.ceiling_texture != ceiling_gpu.image
+                || rt.ceiling_bounds != bounds
+                || rt.ceiling_valid != valid
+        });
+        if runtime_needs_sync && let Some(rt) = runtime.as_deref_mut() {
+            rt.ceiling_texture = ceiling_gpu.image.clone();
+            rt.ceiling_bounds = bounds;
+            rt.ceiling_valid = valid;
+        }
         if let Some(bind_gen) = bind_gen.as_deref_mut() {
             bind_gen.bump();
         }
@@ -2003,9 +2018,20 @@ mod tests {
             "deep indoor areas with no nearby sky pause rain"
         );
 
-        // GPU ceiling texture & shader code sanity checks.
+        // GPU ceiling texture & shader code sanity checks (#370).
         let (tex, bounds) = build_weather_ceiling_texture(&ceiling);
-        assert_eq!(tex.texture_descriptor.format, TextureFormat::Rgba16Float);
+        assert_eq!(tex.texture_descriptor.format, TextureFormat::Rg16Float);
+        assert_eq!(tex.asset_usage, RenderAssetUsages::RENDER_WORLD);
+        assert_eq!(
+            tex.data.as_ref().map(Vec::len),
+            Some((WEATHER_CEILING_TEX_SIZE * WEATHER_CEILING_TEX_SIZE * 4) as usize)
+        );
+        assert!(matches!(
+            tex.sampler,
+            ImageSampler::Descriptor(ref desc)
+                if desc.mag_filter == ImageFilterMode::Nearest
+                    && desc.min_filter == ImageFilterMode::Nearest
+        ));
         assert!(bounds.z > 0.0 && bounds.w > 0.0);
         let clip_wgsl = WeatherCeilingClipModifier {
             slot: 0,

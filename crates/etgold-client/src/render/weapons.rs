@@ -13,13 +13,13 @@ use etgold_models::{Md3Model, SkinMapping, WeaponAnimation, WeaponFile, load_wea
 use etgold_vfs::Vfs;
 use tracing::debug;
 
-use super::bsp_loader::MapVfsResource;
+use super::bsp_loader::{LoadedMapAssets, MapVfsResource};
 use super::characters::{CharacterAnimState, CharacterRig, EF_DEAD};
 use super::material::{ModelMaterialCache, Q3EnhancedMaterial, Q3MaterialAnimations};
 use super::models::{
     ModelMaterial, Q3ModelAssetCtx, md3_parts_q3, tag_model_deform_entity, tag_pose_to_bevy,
 };
-use super::presets::RenderSettings;
+use super::presets::{RenderSettings, VisualPreset};
 use super::{TextureCache, et_to_bevy_normal, et_to_bevy_pos};
 use crate::bridge::net_loop::LiveFrame;
 
@@ -125,6 +125,9 @@ impl WeaponAssets {
 #[derive(Resource, Default)]
 pub struct WeaponAssetCache {
     vfs_id: usize,
+    /// `(map_ptr, texture_epoch, preset)` that GPU [`Self::parts`] handles were built against
+    /// (#372): any change flushes GPU handles while preserving CPU `.weap`/`.md3`/`.skin` caches.
+    gpu_state: Option<(usize, u64, VisualPreset)>,
     weapons: HashMap<i32, Arc<WeaponAssets>>,
     models: HashMap<String, Option<Arc<Md3Model>>>,
     skins: HashMap<String, Option<Arc<SkinMapping>>>,
@@ -143,11 +146,23 @@ impl WeaponAssetCache {
         }
     }
 
+    /// Drops cached GPU mesh/material [`Self::parts`] handles whenever the loaded map,
+    /// [`TextureCache::epoch`] (`vid_restart`), or [`VisualPreset`] changes, while keeping CPU
+    /// weapon/model/skin caches warm on the same VFS (#372).
+    pub fn sync_gpu_state(&mut self, map_ptr: usize, texture_epoch: u64, preset: VisualPreset) {
+        let key = (map_ptr, texture_epoch, preset);
+        if self.gpu_state != Some(key) {
+            self.gpu_state = Some(key);
+            self.parts.clear();
+        }
+    }
+
     /// CPU-only copy (definitions, models, skins; no GPU parts) for a background map load.
     #[must_use]
     pub fn staging_copy(&self) -> Self {
         Self {
             vfs_id: self.vfs_id,
+            gpu_state: None,
             weapons: self.weapons.clone(),
             models: self.models.clone(),
             skins: self.skins.clone(),
@@ -658,11 +673,17 @@ pub fn spawn_weapon_model(
         ))
         .id();
     for (mesh, material) in parts.iter() {
-        // Held weapons vanish inside the character's own shadow (#213).
-        let entity = material
-            .spawn_mesh(commands, mesh.clone(), Transform::IDENTITY, holder)
-            .insert(NotShadowCaster)
-            .id();
+        // Held weapons vanish inside the character's own shadow (#213), and sample the character
+        // root's `LightgridLit` via `LightgridTemplate` (#366).
+        let lit = material.receives_lightgrid(ctx.materials, ctx.q3_materials);
+        let entity = material.spawn_lightgrid_child(
+            commands,
+            mesh.clone(),
+            Transform::IDENTITY,
+            holder,
+            false,
+            lit,
+        );
         tag_model_deform_entity(commands, entity, mesh, ctx.material_animations);
     }
     let model = cache.model(vfs, model_path);
@@ -707,6 +728,7 @@ pub struct HeldWeaponAssetParams<'w> {
     textures: ResMut<'w, TextureCache>,
     settings: Res<'w, RenderSettings>,
     material_cache: Option<ResMut<'w, ModelMaterialCache>>,
+    loaded_map: Option<Res<'w, LoadedMapAssets>>,
 }
 
 impl HeldWeaponAssetParams<'_> {
@@ -758,6 +780,16 @@ pub fn update_held_weapons_system(
         return;
     };
     cache.sync_vfs(&vfs.vfs);
+    let map_ptr = asset_params
+        .loaded_map
+        .as_deref()
+        .and_then(|m| m.bsp.as_ref())
+        .map_or(0, |bsp| Arc::as_ptr(bsp) as usize);
+    cache.sync_gpu_state(
+        map_ptr,
+        u64::from(asset_params.textures.epoch()),
+        asset_params.settings.preset,
+    );
     if let Some(anchors) = anchors.as_deref_mut() {
         anchors.third_person_brass.clear();
     }
@@ -1074,5 +1106,42 @@ mod tests {
         assert_eq!(anchors.anchor(7), Some((Vec3::ONE, Vec3::X)));
         assert_eq!(anchors.anchor(2), Some((Vec3::Y, Vec3::Z)));
         assert_eq!(anchors.anchor(3), None);
+    }
+
+    #[test]
+    fn sync_gpu_state_flushes_parts_but_preserves_cpu_caches() {
+        let mut cache = WeaponAssetCache::default();
+        cache.weapons.insert(3, Arc::new(WeaponAssets::default()));
+        cache.models.insert("mp40.md3".to_owned(), None);
+        cache.skins.insert("mp40.skin".to_owned(), None);
+        cache.sync_gpu_state(100, 1, VisualPreset::Enhanced);
+        cache
+            .parts
+            .insert(("mp40.md3".to_owned(), String::new()), None);
+        assert_eq!(cache.parts.len(), 1);
+
+        // Same GPU state keeps cached parts intact.
+        cache.sync_gpu_state(100, 1, VisualPreset::Enhanced);
+        assert_eq!(cache.parts.len(), 1);
+
+        // Map change flushes GPU parts while retaining CPU definitions/models/skins.
+        cache.sync_gpu_state(200, 1, VisualPreset::Enhanced);
+        assert!(cache.parts.is_empty());
+        assert_eq!(cache.weapons.len(), 1);
+        assert_eq!(cache.models.len(), 1);
+        assert_eq!(cache.skins.len(), 1);
+
+        // Texture epoch bump (`vid_restart`) and preset change both flush GPU parts.
+        cache
+            .parts
+            .insert(("mp40.md3".to_owned(), String::new()), None);
+        cache.sync_gpu_state(200, 2, VisualPreset::Enhanced);
+        assert!(cache.parts.is_empty());
+
+        cache
+            .parts
+            .insert(("mp40.md3".to_owned(), String::new()), None);
+        cache.sync_gpu_state(200, 2, VisualPreset::Classic);
+        assert!(cache.parts.is_empty());
     }
 }

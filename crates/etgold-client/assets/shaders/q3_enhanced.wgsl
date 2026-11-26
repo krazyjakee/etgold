@@ -69,16 +69,14 @@ struct Q3EnhancedUniform {
     tc_mod_a: vec4<f32>,
     // x = turb_freq, y = turb_phase, z = scale_u, w = scale_v
     tc_mod_b: vec4<f32>,
-    // x = wave_base, y = wave_amp, z = wave_phase, w = wave_freq
-    wave_params: vec4<f32>,
     // xyz = water tint, w = fresnel strength
     water_tint: vec4<f32>,
     // x = time_sec, y = lightmap_scale, z = water_quality (0..1), w = emissive_boost
     runtime: vec4<f32>,
     flags: u32,
-    sort_key: f32,
-    _pad0: f32,
-    _pad1: f32,
+    _pad0: u32,
+    _pad1: u32,
+    _pad2: u32,
     // CPU-evaluated base stage rgbGen (rgb) / alphaGen (a) multiplier
     base_color_mod: vec4<f32>,
     // x = ET unit light scale (lightmap exposure), y = active layer count
@@ -751,7 +749,7 @@ fn q3_sdr_grade(in_rgb: vec3<f32>, apply_exposure: bool) -> vec3<f32> {
         levels.x = 1.0;
     } else if level < midtone_range.x + 0.1 {
         levels.y = ((level - midtone_range.x) * 5.0) + 0.5;
-        levels.z = 1.0 - levels.y;
+        levels.x = 1.0 - levels.y;
     } else if level < midtone_range.y - 0.1 {
         levels.y = 1.0;
     } else if level < midtone_range.y + 0.1 {
@@ -769,7 +767,8 @@ fn q3_sdr_grade(in_rgb: vec3<f32>, apply_exposure: bool) -> vec3<f32> {
     color = luma + saturation * (color - luma);
     color = 0.5 + (color - 0.5) * contrast;
     let cdl = color * gain + lift;
-    color = pow(abs(cdl), vec3<f32>(1.0 / gamma)) * sign(cdl);
+    let safe_gamma = max(gamma, 1e-4);
+    color = pow(abs(cdl), vec3<f32>(1.0 / safe_gamma)) * sign(cdl);
     if apply_exposure {
         color = color * exp2(cg.exposure);
     }
@@ -866,19 +865,28 @@ fn q3_noise2(p: vec2<f32>) -> f32 {
     return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
 
+struct Q3MicroDetail {
+    normal_delta: vec3<f32>,
+    rough_delta: f32,
+    albedo_delta: f32,
+};
+
 // #192 World-space procedural micro-detail grain + normal perturbation keyed by surface category.
 fn q3_micro_detail(
     world_pos: vec3<f32>,
     n: vec3<f32>,
     cat: u32,
     compute_normals: bool,
-) -> vec4<f32> {
+) -> Q3MicroDetail {
     let an = abs(n);
     var p = world_pos.xz;
+    var plane = 0u; // 0 = Y-dominant (XZ), 1 = X-dominant (ZY), 2 = Z-dominant (XY)
     if an.x >= an.y && an.x >= an.z {
         p = world_pos.zy;
+        plane = 1u;
     } else if an.z >= an.x && an.z >= an.y {
         p = world_pos.xy;
+        plane = 2u;
     }
     var scale = vec2<f32>(0.35, 0.35);
     var amp = 0.05;
@@ -903,16 +911,23 @@ fn q3_micro_detail(
         amp = 0.06;
     }
     let sp = p * scale;
-    let h0 = q3_noise2(sp) * 0.65 + q3_noise2(sp * 2.37) * 0.35;
-    var dx = 0.0;
-    var dy = 0.0;
+    let n0 = q3_noise2(sp);
+    let h0 = n0 * 0.65 + q3_noise2(sp * 2.37) * 0.35;
+    var normal_delta = vec3<f32>(0.0);
     if compute_normals {
         let hx = q3_noise2(sp + vec2<f32>(0.08, 0.0));
         let hy = q3_noise2(sp + vec2<f32>(0.0, 0.08));
-        dx = (hx - h0) * amp;
-        dy = (hy - h0) * amp;
+        let dx = (hx - n0) * amp;
+        let dy = (hy - n0) * amp;
+        if plane == 1u {
+            normal_delta = vec3<f32>(0.0, dy, dx);
+        } else if plane == 2u {
+            normal_delta = vec3<f32>(dx, dy, 0.0);
+        } else {
+            normal_delta = vec3<f32>(dx, 0.0, dy);
+        }
     }
-    return vec4<f32>(dx, dy, (h0 - 0.5) * amp * 1.4, (h0 - 0.5) * amp);
+    return Q3MicroDetail(normal_delta, (h0 - 0.5) * amp * 1.4, (h0 - 0.5) * amp);
 }
 
 // #194 Animated concentric raindrop ripples in world XZ space.
@@ -962,9 +977,12 @@ fn q3_ibl_local_weight(lightmap_light: vec3<f32>, vcol: vec3<f32>) -> f32 {
     return smoothstep(0.01, 0.35, lum);
 }
 
-// #193 Lightweight 6-step Parallax Occlusion Mapping offset in UV space.
+// #193 Lightweight 6-step Parallax Occlusion Mapping offset in UV space with linear
+// intersection refinement and explicit-gradient mip sampling.
 fn q3_pom_uv_offset(
     uv: vec2<f32>,
+    uv_dx: vec2<f32>,
+    uv_dy: vec2<f32>,
     view_dir_world: vec3<f32>,
     world_normal: vec3<f32>,
     world_tangent: vec4<f32>,
@@ -994,17 +1012,41 @@ fn q3_pom_uv_offset(
     let step_layer = 1.0 / 6.0;
 
     var cur_uv = uv;
+    var prev_uv = uv;
     var cur_layer = 0.0;
-    var cur_h = 1.0 - textureSampleLevel(q3_height_texture, pbr_bindings::base_color_sampler, cur_uv, 0.0).r;
+    var cur_h = 1.0 - textureSampleGrad(
+        q3_height_texture,
+        pbr_bindings::base_color_sampler,
+        cur_uv,
+        uv_dx,
+        uv_dy,
+    ).r;
+    var prev_h = cur_h;
     for (var i = 0u; i < 6u; i = i + 1u) {
         if cur_layer >= cur_h {
             break;
         }
+        prev_uv = cur_uv;
+        prev_h = cur_h;
         cur_uv -= step_uv;
-        cur_h = 1.0 - textureSampleLevel(q3_height_texture, pbr_bindings::base_color_sampler, cur_uv, 0.0).r;
+        cur_h = 1.0 - textureSampleGrad(
+            q3_height_texture,
+            pbr_bindings::base_color_sampler,
+            cur_uv,
+            uv_dx,
+            uv_dy,
+        ).r;
         cur_layer += step_layer;
     }
-    return clamp(cur_uv - uv, vec2<f32>(-0.04), vec2<f32>(0.04));
+    let after_depth = cur_h - cur_layer;
+    let before_depth = prev_h - (cur_layer - step_layer);
+    let denom = after_depth - before_depth;
+    var final_uv = cur_uv;
+    if cur_layer > 0.0 && after_depth <= 0.0 && abs(denom) > 1e-5 {
+        let weight = clamp(after_depth / denom, 0.0, 1.0);
+        final_uv = mix(cur_uv, prev_uv, weight);
+    }
+    return clamp(final_uv - uv, vec2<f32>(-0.04), vec2<f32>(0.04));
 }
 
 @if(!PREPASS_PIPELINE || DEFERRED_PREPASS)
@@ -1078,21 +1120,30 @@ fn fragment(
     }
 
     // #193 Optional Parallax Occlusion Mapping (distance-faded, opaque static walls only).
-    if (exp_flags & Q3_EXP_POM) != 0u && cam_dist < 384.0 {
+    // Derivatives are evaluated in uniform control flow (`exp_flags` is uniform) before the
+    // per-fragment `cam_dist` gate so `textureSampleGrad` samples the height mip chain.
+    if (exp_flags & Q3_EXP_POM) != 0u {
 @if(VERTEX_TANGENTS) {
-        let view_dir = q3_safe_normalize(
-            view.world_position - in.world_position.xyz,
-            vec3<f32>(0.0, 1.0, 0.0),
-        );
-        let dist_fade = 1.0 - smoothstep(180.0, 384.0, cam_dist);
-        let pom_delta = q3_pom_uv_offset(
-            in.uv,
-            view_dir,
-            in.world_normal,
-            in.world_tangent,
-            q3.exp_params.y * dist_fade,
-        );
-        in.uv += pom_delta;
+        let uv_dx = dpdx(in.uv);
+        let uv_dy = dpdy(in.uv);
+        if cam_dist < 384.0 {
+            let view_dir = q3_safe_normalize(
+                view.world_position - in.world_position.xyz,
+                vec3<f32>(0.0, 1.0, 0.0),
+            );
+            let dist_fade = 1.0 - smoothstep(180.0, 384.0, cam_dist);
+            let pom_delta = q3_pom_uv_offset(
+                in.uv,
+                uv_dx,
+                uv_dy,
+                view_dir,
+                in.world_normal,
+                in.world_tangent,
+                q3.exp_params.y * dist_fade,
+            );
+            in.uv += pom_delta;
+            uv0 += pom_delta;
+        }
 }
     }
 }
@@ -1252,17 +1303,17 @@ fn fragment(
             let md = q3_micro_detail(in.world_position.xyz, pbr_input.N, q3.exp_info.y, is_pbr_lit);
             if is_pbr_lit {
                 pbr_input.N = q3_safe_normalize(
-                    pbr_input.N + vec3<f32>(md.x, 0.0, md.y) * dist_fade * 2.2,
+                    pbr_input.N + md.normal_delta * dist_fade * 2.2,
                     pbr_input.N,
                 );
                 pbr_input.material.perceptual_roughness = clamp(
-                    pbr_input.material.perceptual_roughness + md.z * dist_fade,
+                    pbr_input.material.perceptual_roughness + md.rough_delta * dist_fade,
                     0.089,
                     1.0,
                 );
             }
             pbr_input.material.base_color = vec4<f32>(
-                clamp(pbr_input.material.base_color.rgb * (1.0 + md.w * dist_fade * 0.55), vec3<f32>(0.0), vec3<f32>(1.0)),
+                clamp(pbr_input.material.base_color.rgb * (1.0 + md.albedo_delta * dist_fade * 0.55), vec3<f32>(0.0), vec3<f32>(1.0)),
                 pbr_input.material.base_color.a,
             );
         }
@@ -1395,7 +1446,7 @@ fn fragment(
             }
             let perturbed = normalize(vec3<f32>(
                 pbr_input.N.x + ripple.x,
-                max(pbr_input.N.y, 0.35),
+                select(min(pbr_input.N.y, -0.35), max(pbr_input.N.y, 0.35), pbr_input.N.y >= 0.0),
                 pbr_input.N.z + ripple.y,
             ));
             pbr_input.N = perturbed;

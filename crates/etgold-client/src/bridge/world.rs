@@ -31,7 +31,7 @@ use super::net_loop::LiveFrame;
 use crate::audio::ClearLoopingSoundsEvent;
 use crate::render::bsp_loader::{LoadedMapAssets, PvsCluster, spawn_inline_model_part};
 use crate::render::characters::{LeanInput, player_capsule_material};
-use crate::render::flares::{FLARE_TEXTURE, corona_billboard_bundle};
+use crate::render::flares::{FLARE_TEXTURE, FlareMaterials, corona_billboard_bundle};
 use crate::render::gamemodels::ModelLods;
 use crate::render::lighting::LightgridLit;
 use crate::render::material::{ModelMaterialCache, Q3EnhancedMaterial, Q3MaterialAnimations};
@@ -883,11 +883,12 @@ enum LiveVisual {
     Beam {
         color_rgb: [u8; 3],
     },
-    /// `ET_EF_SPOTLIGHT` volumetric light cone + spotlight emitter.
+    /// `ET_EF_SPOTLIGHT` volumetric light cone + optional dynamic spotlight emitter (#366).
     Spotlight {
         color_rgb: [u8; 3],
         radius_q: u16,
         length_q: u16,
+        emit_light: bool,
     },
     /// Dynamic / scripted `ET_CORONA` additive glow halo.
     Corona {
@@ -923,6 +924,7 @@ enum LiveVisualRef<'a> {
         color_rgb: [u8; 3],
         radius_q: u16,
         length_q: u16,
+        emit_light: bool,
     },
     Corona {
         color_rgb: [u8; 3],
@@ -977,13 +979,15 @@ impl LiveVisual {
                     color_rgb: ac,
                     radius_q: ar,
                     length_q: al,
+                    emit_light: ae,
                 },
                 LiveVisualRef::Spotlight {
                     color_rgb: bc,
                     radius_q: br,
                     length_q: bl,
+                    emit_light: be,
                 },
-            ) => ac == bc && ar == br && al == bl,
+            ) => ac == bc && ar == br && al == bl && ae == be,
             (Self::Corona { color_rgb: a }, LiveVisualRef::Corona { color_rgb: b }) => a == b,
             _ => false,
         }
@@ -1035,14 +1039,32 @@ impl<'a> LiveVisualRef<'a> {
                 color_rgb,
                 radius_q,
                 length_q,
+                emit_light,
             } => LiveVisual::Spotlight {
                 color_rgb,
                 radius_q,
                 length_q,
+                emit_light,
             },
             Self::Corona { color_rgb } => LiveVisual::Corona { color_rgb },
         }
     }
+}
+
+/// Upper cap on concurrent dynamic `SpotLight` emitters spawned for `ET_EF_SPOTLIGHT` (#366).
+const MAX_DYNAMIC_SPOTLIGHTS: usize = 8;
+
+/// Upper cap on concurrent scripted / dynamite dynamic `PointLight`s (#366).
+const MAX_SCRIPTED_DLIGHTS: usize = 16;
+
+/// Upper cap on cached quantized beam / spotlight cone [`StandardMaterial`]s (#372).
+const MAX_CACHED_EFFECT_MATERIALS: usize = 64;
+
+/// Quantizes an RGB8 colour to 5 bits per channel (`0..=248`) so animated beam and spotlight cone
+/// colour jitter shares cached [`StandardMaterial`] handles (#372).
+#[inline]
+const fn quantize_rgb5(rgb: [u8; 3]) -> [u8; 3] {
+    [rgb[0] & !0x7, rgb[1] & !0x7, rgb[2] & !0x7]
 }
 
 #[derive(Default)]
@@ -1050,6 +1072,8 @@ struct LiveAssets {
     vfs_id: usize,
     /// Address of the loaded map's `BspMap` (0 = none); a change drops map-scoped models (#204).
     map_id: usize,
+    /// Last observed [`TextureCache::epoch`] (`vid_restart` GPU handle invalidation, #372).
+    texture_epoch: u64,
     player_mesh: Option<Handle<Mesh>>,
     missile_mesh: Option<Handle<Mesh>>,
     missile_fallback_material: Option<Handle<StandardMaterial>>,
@@ -1059,6 +1083,8 @@ struct LiveAssets {
     spotlight_materials: HashMap<[u8; 3], Handle<StandardMaterial>>,
     corona_quad_mesh: Option<Handle<Mesh>>,
     corona_texture: Option<Handle<Image>>,
+    /// Shared full-intensity [`StandardMaterial`] cache for dynamic `ET_CORONA` billboards (#372).
+    corona_materials: FlareMaterials,
     mds_models: HashMap<String, Option<Arc<MdsModel>>>,
     /// Parsed `.md3` / `.mdc` models whose tags carry `CS_TAGCONNECTS` children.
     tag_models: HashMap<String, Option<Arc<Md3Model>>>,
@@ -1088,19 +1114,35 @@ impl LiveAssets {
             self.tag_files.clear();
             self.static_models.clear();
             self.corona_texture = None;
+            self.corona_materials.clear();
             self.beam_materials.clear();
             self.spotlight_materials.clear();
         }
     }
 
-    /// Drops cached map-scoped models when the map changes or unloads, so their meshes and
-    /// materials can be freed with the old map (#204).
+    /// Drops cached map-scoped models and effect materials when the map changes or unloads, so
+    /// their meshes and materials can be freed with the old map (#204, #372).
     fn sync_map(&mut self, bsp: Option<&Arc<etgold_bsp::BspMap>>) {
         let id = bsp.map_or(0, |b| Arc::as_ptr(b) as usize);
         if id != self.map_id {
             self.map_id = id;
             self.static_models.clear();
             self.mds_models.clear();
+            self.beam_materials.clear();
+            self.spotlight_materials.clear();
+            self.corona_materials.clear();
+        }
+    }
+
+    /// Drops cached GPU handles whenever [`TextureCache::epoch`] bumps (`vid_restart`, #372).
+    fn sync_texture_epoch(&mut self, epoch: u64) {
+        if epoch != self.texture_epoch {
+            self.texture_epoch = epoch;
+            self.static_models.clear();
+            self.corona_texture = None;
+            self.corona_materials.clear();
+            self.beam_materials.clear();
+            self.spotlight_materials.clear();
         }
     }
 
@@ -1860,22 +1902,26 @@ fn spawn_visual(
                 .beam_mesh
                 .get_or_insert_with(|| ctx.meshes.add(Cylinder::new(1.0, 1.0)))
                 .clone();
-            let mat = assets
-                .beam_materials
-                .entry(*color_rgb)
-                .or_insert_with(|| {
-                    let [r, g, b] = color_rgb.map(|c| f32::from(c) / 255.0);
-                    ctx.materials.add(StandardMaterial {
-                        base_color: Color::srgba(r, g, b, 0.85),
-                        emissive: LinearRgba::rgb(r * 2.5, g * 2.5, b * 2.5),
-                        alpha_mode: AlphaMode::Add,
-                        unlit: true,
-                        cull_mode: None,
-                        double_sided: true,
-                        ..default()
-                    })
-                })
-                .clone();
+            let q_rgb = quantize_rgb5(*color_rgb);
+            let mat = if let Some(existing) = assets.beam_materials.get(&q_rgb) {
+                existing.clone()
+            } else {
+                let [r, g, b] = q_rgb.map(|c| f32::from(c) / 255.0);
+                let handle = ctx.materials.add(StandardMaterial {
+                    base_color: Color::srgba(r, g, b, 0.85),
+                    emissive: LinearRgba::rgb(r * 2.5, g * 2.5, b * 2.5),
+                    alpha_mode: AlphaMode::Add,
+                    unlit: true,
+                    cull_mode: None,
+                    double_sided: true,
+                    ..default()
+                });
+                if assets.beam_materials.len() >= MAX_CACHED_EFFECT_MATERIALS {
+                    assets.beam_materials.clear();
+                }
+                assets.beam_materials.insert(q_rgb, handle.clone());
+                handle
+            };
             commands.spawn((
                 Mesh3d(mesh),
                 MeshMaterial3d(mat),
@@ -1888,6 +1934,7 @@ fn spawn_visual(
             color_rgb,
             radius_q,
             length_q,
+            emit_light,
         } => {
             let cone_mesh = assets
                 .spotlight_cone_mesh
@@ -1898,24 +1945,28 @@ fn spawn_visual(
                     })
                 })
                 .clone();
-            let [r, g, b] = color_rgb.map(|c| f32::from(c) / 255.0);
+            let q_rgb = quantize_rgb5(*color_rgb);
+            let [r, g, b] = q_rgb.map(|c| f32::from(c) / 255.0);
             let radius = f32::from(*radius_q).max(16.0);
             let length = f32::from(*length_q).max(64.0);
-            let mat = assets
-                .spotlight_materials
-                .entry(*color_rgb)
-                .or_insert_with(|| {
-                    ctx.materials.add(StandardMaterial {
-                        base_color: Color::srgba(r, g, b, 0.18),
-                        emissive: LinearRgba::rgb(r * 0.65, g * 0.65, b * 0.65),
-                        alpha_mode: AlphaMode::Add,
-                        unlit: true,
-                        cull_mode: None,
-                        double_sided: true,
-                        ..default()
-                    })
-                })
-                .clone();
+            let mat = if let Some(existing) = assets.spotlight_materials.get(&q_rgb) {
+                existing.clone()
+            } else {
+                let handle = ctx.materials.add(StandardMaterial {
+                    base_color: Color::srgba(r, g, b, 0.18),
+                    emissive: LinearRgba::rgb(r * 0.65, g * 0.65, b * 0.65),
+                    alpha_mode: AlphaMode::Add,
+                    unlit: true,
+                    cull_mode: None,
+                    double_sided: true,
+                    ..default()
+                });
+                if assets.spotlight_materials.len() >= MAX_CACHED_EFFECT_MATERIALS {
+                    assets.spotlight_materials.clear();
+                }
+                assets.spotlight_materials.insert(q_rgb, handle.clone());
+                handle
+            };
             // `Cone` apex is at +Y/2 and base at -Y/2; rotate so apex sits at origin and cone
             // opens along entity local +X (model forward).
             let cone_tf = Transform::from_xyz(length * 0.5, 0.0, 0.0)
@@ -1928,27 +1979,31 @@ fn spawn_visual(
                 NotShadowCaster,
                 ChildOf(root),
             ));
-            // Bevy `SpotLight` shines down local -Z; rotate so -Z aligns with local +X.
-            let half_angle = (radius / length).atan().clamp(0.12, 1.2);
-            commands.spawn((
-                SpotLight {
-                    color: Color::srgb(r, g, b),
-                    intensity: (length * length * 120.0).clamp(4_000_000.0, 120_000_000.0),
-                    range: length * 1.25,
-                    inner_angle: half_angle * 0.6,
-                    outer_angle: half_angle,
-                    shadow_maps_enabled: false,
-                    affects_lightmapped_mesh_diffuse: true,
-                    ..default()
-                },
-                Transform::from_rotation(Quat::from_rotation_y(-FRAC_PI_2)),
-                ChildOf(root),
-            ));
+            if *emit_light {
+                // Bevy `SpotLight` shines down local -Z; rotate so -Z aligns with local +X.
+                let half_angle = (radius / length).atan().clamp(0.12, 1.2);
+                commands.spawn((
+                    SpotLight {
+                        color: Color::srgb(r, g, b),
+                        intensity: (length * length * 120.0).clamp(4_000_000.0, 120_000_000.0),
+                        range: length * 1.25,
+                        inner_angle: half_angle * 0.6,
+                        outer_angle: half_angle,
+                        shadow_maps_enabled: false,
+                        affects_lightmapped_mesh_diffuse: true,
+                        ..default()
+                    },
+                    Transform::from_rotation(Quat::from_rotation_y(-FRAC_PI_2)),
+                    ChildOf(root),
+                ));
+            }
         }
         LiveVisual::Corona { color_rgb } => {
             // `CG_Corona`: the shared flare pipeline (`render/flares.rs`) sizes, cone-tests,
             // traces (`MASK_SOLID` + smoke), fades (`r_flareFade`) and gates it with
-            // `cg_coronas` / `cg_coronafardist` from this entity's pose and scale (#286).
+            // `cg_coronas` / `cg_coronafardist` from `root`'s pose and scale (#286). Spawned as a
+            // root entity with `FlareFollowsParent(root)` instead of `ChildOf(root)` so
+            // `TransformSystems::Propagate` does not double-transform the billboard (#372).
             let quad = assets
                 .corona_quad_mesh
                 .get_or_insert_with(|| ctx.meshes.add(Rectangle::new(2.0, 2.0)))
@@ -1966,9 +2021,14 @@ fn spawn_visual(
                 })
                 .clone();
             let color = Vec3::from_array(color_rgb.map(|c| f32::from(c) / 255.0));
-            commands.spawn((
-                corona_billboard_bundle(color, 1.0, quad, &tex, ctx.materials),
-                ChildOf(root),
+            commands.spawn(corona_billboard_bundle(
+                root,
+                color,
+                1.0,
+                quad,
+                &tex,
+                &mut assets.corona_materials,
+                ctx.materials,
             ));
         }
     }
@@ -2325,6 +2385,13 @@ pub fn sync_live_entities_system(
             world.placed_brushes_map = None;
             world.model_frames.clear();
             world.dynamite_seen.clear();
+            // Release match-scoped GPU model/material caches on disconnect to menus (#372).
+            world.assets.sync_map(None);
+            weapons.sync_gpu_state(
+                0,
+                u64::from(model_assets.textures.epoch()),
+                model_assets.settings.preset,
+            );
             clear_loops.write(ClearLoopingSoundsEvent);
             world.was_active = false;
         }
@@ -2336,12 +2403,15 @@ pub fn sync_live_entities_system(
         weapons.sync_vfs(&vfs.vfs);
         world.assets.sync_vfs(&vfs.vfs);
     }
-    world.assets.sync_map(
-        model_assets
-            .loaded_map
-            .as_deref()
-            .and_then(|m| m.bsp.as_ref()),
-    );
+    let map_bsp = model_assets
+        .loaded_map
+        .as_deref()
+        .and_then(|m| m.bsp.as_ref());
+    let map_ptr = map_bsp.map_or(0, |b| Arc::as_ptr(b) as usize);
+    let texture_epoch = u64::from(model_assets.textures.epoch());
+    weapons.sync_gpu_state(map_ptr, texture_epoch, model_assets.settings.preset);
+    world.assets.sync_map(map_bsp);
+    world.assets.sync_texture_epoch(texture_epoch);
     let mut ctx = Q3ModelAssetCtx {
         meshes: &mut model_assets.meshes,
         materials: &mut model_assets.materials,
@@ -2386,6 +2456,11 @@ pub fn sync_live_entities_system(
         .as_deref()
         .and_then(|c| c.0.get_i32("cg_drawAirstrikePlanes"))
         .is_none_or(|v| v != 0);
+    let dynamic_lights = model_assets
+        .render_cvars
+        .as_deref()
+        .is_none_or(|c| c.dynamic_lights);
+    let mut spotlight_lights = 0usize;
     let third_person = frame_third_person(&frame.output.render);
     scratch.seen.clear();
     scratch.brush_poses.clear();
@@ -2817,11 +2892,16 @@ pub fn sync_live_entities_system(
                 } else {
                     model_rotation(*angles_deg)
                 };
+                let emit_light = dynamic_lights && spotlight_lights < MAX_DYNAMIC_SPOTLIGHTS;
+                if emit_light {
+                    spotlight_lights += 1;
+                }
                 (
                     LiveVisualRef::Spotlight {
                         color_rgb,
                         radius_q: radius.round() as u16,
                         length_q: length.round() as u16,
+                        emit_light,
                     },
                     rot,
                 )
@@ -3020,10 +3100,6 @@ pub fn sync_live_entities_system(
 
     // Scripted `CS_DLIGHTS` light styles: one pooled point light per lit entity, despawned as
     // soon as the cgame stops emitting it (switched off, out of the snapshot, map change).
-    let dynamic_lights = model_assets
-        .render_cvars
-        .as_deref()
-        .is_none_or(|c| c.dynamic_lights);
     scratch.lights.clear();
     if dynamic_lights {
         scratch
@@ -3049,6 +3125,7 @@ pub fn sync_live_entities_system(
     sync_scripted_dlights(
         &mut commands,
         &scratch.lights,
+        ps.origin,
         &mut world.dlights,
         &mut dlights,
         &mut scratch.lit,
@@ -3386,16 +3463,71 @@ pub fn dynamite_light(
     }
 }
 
-/// Pooled point lights for this frame's [`FrameLight`]s. `seen` is scratch space.
+/// Returns `true` when `light` has finite coordinates, colour, radius and positive intensity.
+fn is_valid_frame_light(light: &FrameLight) -> bool {
+    light.origin.is_finite()
+        && light.intensity.is_finite()
+        && light.intensity > 0.0
+        && light.radius.is_finite()
+        && light.color.iter().all(|c| c.is_finite())
+}
+
+/// Distance-attenuated brightness score for selecting the top [`MAX_SCRIPTED_DLIGHTS`] (#366).
+fn scripted_light_priority(light: &FrameLight, viewer_et: glam::Vec3) -> f32 {
+    let dist_sq = light.origin.distance_squared(viewer_et);
+    let range_sq = (light.radius * light.radius).max(1.0);
+    light.intensity / (1.0 + dist_sq / range_sq)
+}
+
+/// Pooled point lights for this frame's [`FrameLight`]s, capped at [`MAX_SCRIPTED_DLIGHTS`]
+/// keeping the closest/brightest lights to `viewer_et` (#366). `seen` is scratch space.
 fn sync_scripted_dlights(
     commands: &mut Commands,
     frame_lights: &[FrameLight],
+    viewer_et: glam::Vec3,
     pool: &mut HashMap<i32, Entity>,
     lights: &mut ScriptedDlightQuery<'_, '_>,
     seen: &mut HashSet<i32>,
 ) {
     seen.clear();
-    for light in frame_lights {
+    let viewer_et = if viewer_et.is_finite() {
+        viewer_et
+    } else {
+        glam::Vec3::ZERO
+    };
+    let mut selected_indices: Vec<usize> = Vec::new();
+    let use_selection = frame_lights.len() > MAX_SCRIPTED_DLIGHTS;
+    if use_selection {
+        selected_indices.extend(
+            frame_lights
+                .iter()
+                .enumerate()
+                .filter(|(_, l)| is_valid_frame_light(l))
+                .map(|(i, _)| i),
+        );
+        if selected_indices.len() > MAX_SCRIPTED_DLIGHTS {
+            selected_indices.select_nth_unstable_by(MAX_SCRIPTED_DLIGHTS, |&a, &b| {
+                let sa = scripted_light_priority(&frame_lights[a], viewer_et);
+                let sb = scripted_light_priority(&frame_lights[b], viewer_et);
+                sb.total_cmp(&sa)
+            });
+            selected_indices.truncate(MAX_SCRIPTED_DLIGHTS);
+        }
+    }
+    let iter_len = if use_selection {
+        selected_indices.len()
+    } else {
+        frame_lights.len()
+    };
+    for pos in 0..iter_len {
+        let light = if use_selection {
+            &frame_lights[selected_indices[pos]]
+        } else {
+            &frame_lights[pos]
+        };
+        if !use_selection && !is_valid_frame_light(light) {
+            continue;
+        }
         let FrameLight {
             key: entity_num,
             origin,
@@ -4548,6 +4680,7 @@ mod tests {
         sync_scripted_dlights(
             &mut commands,
             &frame_lights,
+            glam::Vec3::ZERO,
             &mut pool.0,
             &mut lights,
             &mut seen,
@@ -4607,6 +4740,68 @@ mod tests {
         app.world_mut().resource_mut::<TestRender>().0.clear();
         app.update();
         assert!(lights(&mut app).is_empty());
+    }
+
+    #[test]
+    fn scripted_dlights_cap_and_prioritize_closest_brightest() {
+        let mut app = App::new();
+        app.init_resource::<TestRender>()
+            .init_resource::<TestDlightPool>()
+            .add_systems(Update, test_dlight_system);
+
+        // Emit 24 lights: 8 very distant dim lights (1..=8) + 16 nearby bright lights (100..116).
+        let mut events = Vec::new();
+        for i in 1..=8 {
+            events.push(CGameRenderEvent::ScriptedLight {
+                entity_num: i,
+                origin: glam::Vec3::new(10_000.0 + i as f32 * 100.0, 0.0, 0.0),
+                color: [1.0, 1.0, 1.0],
+                intensity: 0.2,
+                radius: 200.0,
+            });
+        }
+        for i in 100..116 {
+            events.push(CGameRenderEvent::ScriptedLight {
+                entity_num: i,
+                origin: glam::Vec3::new((i - 100) as f32 * 10.0, 0.0, 0.0),
+                color: [1.0, 0.8, 0.4],
+                intensity: 1.0,
+                radius: 320.0,
+            });
+        }
+        app.world_mut().resource_mut::<TestRender>().0 = events;
+        app.update();
+
+        let mut q = app.world_mut().query::<&ScriptedDlight>();
+        let mut kept: Vec<i32> = q.iter(app.world()).map(|d| d.entity_num).collect();
+        kept.sort_unstable();
+        assert_eq!(kept.len(), MAX_SCRIPTED_DLIGHTS);
+        assert_eq!(kept, (100..116).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn live_assets_quantizes_effect_colors_and_clears_caches_on_map_and_epoch_change() {
+        assert_eq!(quantize_rgb5([255, 131, 7]), [248, 128, 0]);
+        let mut assets = LiveAssets::default();
+        assets.beam_materials.insert([248, 0, 0], Handle::default());
+        assets
+            .spotlight_materials
+            .insert([248, 248, 0], Handle::default());
+        assets.corona_texture = Some(Handle::default());
+        assets.map_id = 1;
+
+        // Disconnecting (`sync_map(None)`) clears map-scoped models and effect material caches.
+        assets.sync_map(None);
+        assert!(assets.beam_materials.is_empty());
+        assert!(assets.spotlight_materials.is_empty());
+        assert_eq!(assets.map_id, 0);
+
+        // `vid_restart` (`sync_texture_epoch`) clears cached GPU textures and materials.
+        assets.beam_materials.insert([0, 248, 0], Handle::default());
+        assets.corona_texture = Some(Handle::default());
+        assets.sync_texture_epoch(1);
+        assert!(assets.beam_materials.is_empty());
+        assert!(assets.corona_texture.is_none());
     }
 
     #[test]

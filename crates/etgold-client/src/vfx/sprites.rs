@@ -29,6 +29,9 @@ use crate::vfx::particles::VfxEffectPresets;
 /// `Texture` / `TextureView` cached in `bevy_hanabi`'s `@group(2)` bind groups (#352).
 const VFX_SPRITE_SIZE: u32 = 128;
 
+/// Maximum accepted width or height for untrusted VFS particle sprite images (#360).
+const MAX_VFX_SPRITE_DIM: u32 = 4096;
+
 /// Distinct particle sprite categories bound to `bevy_hanabi` emitters (#351).
 ///
 /// Each variant carries a unique `TextureSlot` name because `bevy_hanabi 0.20`'s
@@ -164,23 +167,37 @@ fn procedural_radial_sprite(inner: f32) -> Image {
             data.extend_from_slice(&[255, 255, 255, alpha]);
         }
     }
-    build_sprite_image(SIZE, SIZE, data)
+    build_sprite_image(SIZE, SIZE, data).expect("valid procedural 128x128 sprite")
 }
 
-fn build_sprite_image(width: u32, height: u32, pixels: Vec<u8>) -> Image {
+fn validate_sprite_dims(width: u32, height: u32, byte_len: usize) -> bool {
+    if width == 0 || height == 0 || width > MAX_VFX_SPRITE_DIM || height > MAX_VFX_SPRITE_DIM {
+        return false;
+    }
+    (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(4))
+        == Some(byte_len)
+}
+
+fn build_sprite_image(width: u32, height: u32, pixels: Vec<u8>) -> Option<Image> {
+    if !validate_sprite_dims(width, height, pixels.len()) {
+        return None;
+    }
     let mut image = Image::new(
         Extent3d {
-            width: width.max(1),
-            height: height.max(1),
+            width,
+            height,
             depth_or_array_layers: 1,
         },
         TextureDimension::D2,
         pixels,
         TextureFormat::Rgba8UnormSrgb,
+        // Persistent sprite handles update in-place via `images.get_mut` on VFS remount (#352).
         RenderAssetUsages::default(),
     );
     image.sampler = ImageSampler::linear();
-    image
+    Some(image)
 }
 
 /// Converts a dark or greyscale stock sprite into a clean white-RGB tintable alpha mask so
@@ -207,6 +224,10 @@ fn load_vfs_sprite(
         let Some(mut rgba) = decode_rgba(&bytes, &resolved) else {
             continue;
         };
+        let (w, h) = rgba.dimensions();
+        if !validate_sprite_dims(w, h, rgba.as_raw().len()) {
+            continue;
+        }
         if tintable_mask {
             normalize_tintable_alpha_mask(&mut rgba);
         }
@@ -218,11 +239,9 @@ fn load_vfs_sprite(
                 image::imageops::FilterType::Triangle,
             );
         }
-        return Some(build_sprite_image(
-            VFX_SPRITE_SIZE,
-            VFX_SPRITE_SIZE,
-            rgba.into_raw(),
-        ));
+        if let Some(img) = build_sprite_image(VFX_SPRITE_SIZE, VFX_SPRITE_SIZE, rgba.into_raw()) {
+            return Some(img);
+        }
     }
     None
 }
@@ -313,5 +332,16 @@ mod tests {
             .map(VfxSpriteKind::slot_name)
             .collect();
         assert_eq!(names.len(), VfxSpriteKind::ALL.len());
+    }
+
+    #[test]
+    fn build_sprite_image_rejects_invalid_dimensions_and_buffer_lengths() {
+        assert!(build_sprite_image(0, 16, Vec::new()).is_none());
+        assert!(build_sprite_image(16, 0, Vec::new()).is_none());
+        assert!(build_sprite_image(MAX_VFX_SPRITE_DIM + 1, 1, Vec::new()).is_none());
+        assert!(build_sprite_image(1, MAX_VFX_SPRITE_DIM + 1, Vec::new()).is_none());
+        assert!(build_sprite_image(4, 4, vec![255; 4 * 4 * 4 - 1]).is_none());
+        let ok = build_sprite_image(4, 4, vec![255; 4 * 4 * 4]).expect("valid 4x4 sprite");
+        assert_eq!(ok.asset_usage, RenderAssetUsages::default());
     }
 }

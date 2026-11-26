@@ -112,9 +112,12 @@ pub fn spawn_freecam_camera(
         bevy::render::view::ColorGrading::default(),
         bevy::render::view::NoIndirectDrawing,
         bevy::light::cluster::ClusterConfig::FixedZ {
-            total: 512,
+            total: 1024,
             z_slices: 8,
-            z_config: bevy::light::cluster::ClusterZConfig::default(),
+            z_config: bevy::light::cluster::ClusterZConfig {
+                first_slice_depth: 160.0,
+                ..default()
+            },
             dynamic_resizing: true,
         },
     ));
@@ -635,8 +638,19 @@ mod tests {
         let (no_indirect, cluster) = q.single(app.world()).expect("freecam camera");
         assert!(no_indirect, "freecam must carry NoIndirectDrawing");
         assert!(
-            matches!(cluster, Some(bevy::light::cluster::ClusterConfig::FixedZ { .. })),
-            "freecam must use ClusterConfig::FixedZ, got {cluster:?}"
+            matches!(
+                cluster,
+                Some(bevy::light::cluster::ClusterConfig::FixedZ {
+                    total: 1024,
+                    z_slices: 8,
+                    z_config: bevy::light::cluster::ClusterZConfig {
+                        first_slice_depth,
+                        ..
+                    },
+                    dynamic_resizing: true,
+                }) if (*first_slice_depth - 160.0).abs() < 1e-3
+            ),
+            "freecam must use Quake-scaled ClusterConfig::FixedZ, got {cluster:?}"
         );
     }
 }

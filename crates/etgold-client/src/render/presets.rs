@@ -324,6 +324,9 @@ impl RenderSettings {
             if ssao {
                 profile.ssao_quality = Some(ScreenSpaceAmbientOcclusionQualityLevel::High);
                 profile.hdr_enabled = true;
+                if profile.tonemapping == Tonemapping::None {
+                    profile.tonemapping = Tonemapping::AcesFitted;
+                }
             } else {
                 profile.ssao_quality = None;
             }
@@ -408,12 +411,13 @@ impl RenderSettings {
         self.profile().water_quality
     }
 
-    /// Whether `r_gamma` / `r_intensity` must be applied in-shader (#208): the camera renders
-    /// SDR (no HDR target, no tonemapping post pass) while grading is non-neutral. HDR presets
-    /// grade in Bevy's tonemapping pass instead.
+    /// Whether `r_gamma` / `r_intensity` must be applied in-shader (#208): the camera does not
+    /// run Bevy's HDR tonemapping post pass while grading is non-neutral. HDR presets with
+    /// tonemapping enabled grade in Bevy's tonemapping pass instead (#366).
     #[must_use]
     pub fn sdr_shader_grading(&self) -> bool {
-        self.brightness_graded && !self.profile().hdr_enabled
+        let profile = self.profile();
+        self.brightness_graded && !(profile.hdr_enabled && profile.tonemapping.is_enabled())
     }
 }
 
@@ -1235,7 +1239,17 @@ mod tests {
         let mut settings = RenderSettings::with_preset(VisualPreset::Classic);
         settings.overrides.bloom_intensity = Some(0.3);
         assert!(settings.profile().hdr_enabled);
+        assert_eq!(settings.profile().tonemapping, Tonemapping::AcesFitted);
         assert!(!settings.sdr_shader_grading());
+
+        // An SSAO override on Classic also enables HDR and promotes tonemapping so grading
+        // never silently drops (#366).
+        let mut ssao_settings = RenderSettings::with_preset(VisualPreset::Classic);
+        ssao_settings.overrides.ssao = Some(true);
+        let ssao_profile = ssao_settings.profile();
+        assert!(ssao_profile.hdr_enabled);
+        assert_eq!(ssao_profile.tonemapping, Tonemapping::AcesFitted);
+        assert!(!ssao_settings.sdr_shader_grading());
     }
 
     /// Change flags of the camera / settings / light state, sampled after the preset systems.

@@ -61,7 +61,7 @@ pub struct UnderwaterLensRipple {
     pub caustic: f32,
     /// Padding.
     pub _pad: f32,
-    /// `rgb` = water tint (display space, from `waterfogvars`), `a` = tint mix.
+    /// `rgb` = water tint (linear space, from `waterfogvars`), `a` = tint mix.
     pub tint: Vec4,
 }
 
@@ -84,12 +84,14 @@ fn underwater_ripple_from_effective(
     let tint = fog.water.map_or(Vec3::new(0.12, 0.32, 0.42), |w| {
         w.color.clamp(Vec3::splat(0.05), Vec3::ONE)
     });
+    let lin = Color::srgb(tint.x, tint.y, tint.z).to_linear();
+    let tint_lin = Vec3::new(lin.red, lin.green, lin.blue);
     Some(UnderwaterLensRipple {
         strength: UNDERWATER_RIPPLE_MAX_STRENGTH * water_quality.clamp(0.0, 1.0),
         time,
         caustic: 0.10 * water_quality,
         _pad: 0.0,
-        tint: tint.extend(0.06),
+        tint: tint_lin.extend(0.06),
     })
 }
 
@@ -394,7 +396,9 @@ mod tests {
             .get::<UnderwaterLensRipple>(cam)
             .expect("ripple");
         assert!(r.strength > 0.0 && r.strength <= UNDERWATER_RIPPLE_MAX_STRENGTH);
-        assert!((r.tint.truncate() - Vec3::new(0.1, 0.3, 0.2)).length() < 1e-6);
+        let expected_lin = Color::srgb(0.1, 0.3, 0.2).to_linear();
+        let expected_tint = Vec3::new(expected_lin.red, expected_lin.green, expected_lin.blue);
+        assert!((r.tint.truncate() - expected_tint).length() < 1e-6);
         assert!(r.tint.w < 0.1);
         app.update();
         assert!(app.world().get::<UnderwaterLensRipple>(cam).unwrap().time >= r.time);

@@ -63,8 +63,18 @@ pub struct MarkProjector {
 
 impl MarkProjector {
     /// Projector for a mark of `radius` at `origin` facing `normal`, spun `rotation` radians.
+    ///
+    /// Returns `None` when any input is non-finite or `radius <= 0.0` (#361).
     #[must_use]
-    pub fn new(origin: Vec3, normal: Vec3, radius: f32, rotation: f32) -> Self {
+    pub fn new(origin: Vec3, normal: Vec3, radius: f32, rotation: f32) -> Option<Self> {
+        if !origin.is_finite()
+            || !normal.is_finite()
+            || !radius.is_finite()
+            || !rotation.is_finite()
+            || radius <= 0.0
+        {
+            return None;
+        }
         let n = normal.normalize_or(Vec3::Z);
         // `PerpendicularVector` then `RotatePointAroundVector` (`CG_ImpactMark`).
         let reference = if n.z.abs() < 0.9 { Vec3::Z } else { Vec3::X };
@@ -74,14 +84,14 @@ impl MarkProjector {
         let axis_u = base_u * c + base_v * s;
         let axis_v = n.cross(axis_u);
         let radius = radius.max(0.5);
-        Self {
+        Some(Self {
             origin,
             normal: n,
             axis_u,
             axis_v,
             radius,
             depth: radius.clamp(6.0, 48.0),
-        }
+        })
     }
 
     /// The six inward-facing clip planes `(normal, dist)`: keep `normal . p >= dist`.
@@ -393,7 +403,8 @@ mod tests {
 
     #[test]
     fn a_mark_on_a_wall_edge_is_clipped_to_the_wall() {
-        let proj = MarkProjector::new(Vec3::new(0.0, 0.0, 0.0), Vec3::Z, 16.0, 0.0);
+        let proj = MarkProjector::new(Vec3::new(0.0, 0.0, 0.0), Vec3::Z, 16.0, 0.0)
+            .expect("valid projector");
         let planes = proj.planes();
         let (mins, maxs) = proj.bounds();
         let mut poly = Vec::new();
@@ -457,11 +468,24 @@ mod tests {
 
     #[test]
     fn flat_fallback_is_a_textured_quad() {
-        let proj = MarkProjector::new(Vec3::new(5.0, 5.0, 5.0), Vec3::X, 4.0, 1.0);
+        let proj = MarkProjector::new(Vec3::new(5.0, 5.0, 5.0), Vec3::X, 4.0, 1.0)
+            .expect("valid projector");
         let quad = flat_mark(&proj);
         assert_eq!(quad.triangle_count(), 2);
         for p in &quad.positions {
             assert!((p.x - 5.0).abs() < 1e-4, "quad lies in the impact plane");
         }
+    }
+
+    #[test]
+    fn projector_rejects_non_finite_or_non_positive_inputs() {
+        assert!(MarkProjector::new(Vec3::new(f32::NAN, 0.0, 0.0), Vec3::Z, 8.0, 0.0).is_none());
+        assert!(
+            MarkProjector::new(Vec3::ZERO, Vec3::new(0.0, f32::INFINITY, 0.0), 8.0, 0.0).is_none()
+        );
+        assert!(MarkProjector::new(Vec3::ZERO, Vec3::Z, f32::NAN, 0.0).is_none());
+        assert!(MarkProjector::new(Vec3::ZERO, Vec3::Z, 8.0, f32::NEG_INFINITY).is_none());
+        assert!(MarkProjector::new(Vec3::ZERO, Vec3::Z, 0.0, 0.0).is_none());
+        assert!(MarkProjector::new(Vec3::ZERO, Vec3::Z, -4.0, 0.0).is_none());
     }
 }

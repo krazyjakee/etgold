@@ -53,7 +53,7 @@ struct SkyUniform {
     exp_sun: vec4<f32>,
     // Visual Lab (#201): rgb = linear map horizon/fog colour, a = horizon blend strength (0..1)
     exp_horizon: vec4<f32>,
-    // Visual Lab (#201): rgb = linear sun halo tint, a = pad
+    // Visual Lab (#201): rgb = linear sun halo tint, a = nearbox texel inset (0.0 if none)
     exp_sun_color: vec4<f32>,
     // Q3_WAVE_* codes per layer (xyz): bits 0..4 = rgbGen function, bits 4..8 = alphaGen function
     wave_funcs: vec4<u32>,
@@ -274,7 +274,7 @@ fn sky_sdr_grade(in_rgb: vec3<f32>) -> vec3<f32> {
         levels.x = 1.0;
     } else if level < midtone_range.x + 0.1 {
         levels.y = ((level - midtone_range.x) * 5.0) + 0.5;
-        levels.z = 1.0 - levels.y;
+        levels.x = 1.0 - levels.y;
     } else if level < midtone_range.y - 0.1 {
         levels.y = 1.0;
     } else if level < midtone_range.y + 0.1 {
@@ -292,7 +292,8 @@ fn sky_sdr_grade(in_rgb: vec3<f32>) -> vec3<f32> {
     color = luma + saturation * (color - luma);
     color = 0.5 + (color - 0.5) * contrast;
     let cdl = color * gain + lift;
-    color = pow(abs(cdl), vec3<f32>(1.0 / gamma)) * sign(cdl);
+    let safe_gamma = max(gamma, 1e-4);
+    color = pow(abs(cdl), vec3<f32>(1.0 / safe_gamma)) * sign(cdl);
     color = color * exp2(cg.exposure);
     return max(color, vec3<f32>(0.0));
 }
@@ -365,7 +366,7 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     var color = vec4<f32>(0.0, 0.0, 0.0, 1.0);
     if (sky.flags & SKY_FLAG_PORTAL) != 0u {
-        let screen_uv = in.position.xy / max(view.viewport.zw, vec2<f32>(1.0));
+        let screen_uv = (in.position.xy - view.viewport.xy) / max(view.viewport.zw, vec2<f32>(1.0));
         let portal = textureSampleLevel(sky_portal_texture, sky_portal_sampler, screen_uv, 0.0);
         color = vec4<f32>(portal.rgb, 1.0);
     } else if (sky.flags & SKY_FLAG_FAST) != 0u {
@@ -467,7 +468,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
             let nearbox = textureSampleLevel(
                 sky_nearbox_texture,
                 sky_nearbox_sampler,
-                sky_farbox_uv(side_st, sky.params.z),
+                sky_farbox_uv(side_st, sky.exp_sun_color.w),
                 0.0,
             );
             color = vec4<f32>(mix(color.rgb, nearbox.rgb, nearbox.a), 1.0);

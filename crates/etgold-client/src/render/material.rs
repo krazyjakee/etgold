@@ -323,8 +323,6 @@ pub struct Q3EnhancedUniform {
     pub tc_mod_a: Vec4,
     /// `x`: turbulence frequency, `y`: turbulence phase, `z`: UV scale U, `w`: UV scale V.
     pub tc_mod_b: Vec4,
-    /// `x`: wave base, `y`: wave amplitude, `z`: wave phase, `w`: wave frequency.
-    pub wave_params: Vec4,
     /// `xyz`: water tint RGB, `w`: Fresnel reflection strength.
     pub water_tint: Vec4,
     /// `x`: elapsed seconds, `y`: lightmap exposure multiplier, `z`: water quality (`0..1`),
@@ -332,12 +330,12 @@ pub struct Q3EnhancedUniform {
     pub runtime: Vec4,
     /// Feature bitmask (`Q3_FLAG_*`).
     pub flags: u32,
-    /// Numeric Quake 3 draw sort key (`SortKey::as_f32`).
-    pub sort_key: f32,
     /// 16-byte alignment padding.
-    pub _pad0: f32,
+    pub _pad0: u32,
     /// 16-byte alignment padding.
-    pub _pad1: f32,
+    pub _pad1: u32,
+    /// 16-byte alignment padding.
+    pub _pad2: u32,
     /// CPU-evaluated base stage `rgbGen` (`rgb`) / `alphaGen` (`a`) multiplier.
     pub base_color_mod: Vec4,
     /// `x`: "ET unit light" scale (preset lightmap exposure) for baked vertex lighting and
@@ -398,13 +396,12 @@ impl Default for Q3EnhancedUniform {
         Self {
             tc_mod_a: Vec4::ZERO,
             tc_mod_b: Vec4::new(0.0, 0.0, 1.0, 1.0),
-            wave_params: Vec4::new(1.0, 0.0, 0.0, 0.0),
             water_tint: Vec4::new(0.42, 0.66, 0.78, 0.90),
             runtime: Vec4::new(-1.0, 1.1, 0.55, 1.0),
             flags: 0,
-            sort_key: 3.0,
-            _pad0: 0.0,
-            _pad1: 0.0,
+            _pad0: 0,
+            _pad1: 0,
+            _pad2: 0,
             base_color_mod: Vec4::ONE,
             light_params: Vec4::new(1.0, 0.0, 0.0, 0.0),
             fade_params: Vec4::ZERO,
@@ -792,6 +789,10 @@ pub const Q3_ALPHA_GT0_CUTOFF: f32 = 1.0 / 255.0;
 /// Derive a Bevy [`AlphaMode`] from a compiled Quake 3 / W:ET [`ShaderDef`].
 #[must_use]
 pub fn map_alpha_mode(shader: &ShaderDef) -> AlphaMode {
+    if is_fog_only_shader(shader) {
+        return AlphaMode::Blend;
+    }
+
     // Prefer the first non-lightmap stage when classifying transparency.
     let primary_stage = shader
         .stages
@@ -884,6 +885,9 @@ pub fn primary_diffuse_stage(shader: &ShaderDef) -> Option<&ShaderStage> {
 /// paints whatever the compiler left in that lightmap region (often black) over it.
 #[must_use]
 pub fn shader_uses_lightmap(shader: &ShaderDef) -> bool {
+    if is_fog_only_shader(shader) {
+        return false;
+    }
     shader.stages.is_empty() || shader.expects_lightmap()
 }
 
@@ -1393,7 +1397,6 @@ pub fn extract_q3_uniform(
 ) -> Q3EnhancedUniform {
     let mut u = Q3EnhancedUniform {
         runtime: Vec4::new(-1.0, 1.0, settings.water_quality(), 1.0),
-        sort_key: shader.sort.as_f32(),
         ..Default::default()
     };
 
@@ -1430,12 +1433,9 @@ pub fn extract_q3_uniform(
             u.flags |= Q3_FLAG_ALPHA_LT128;
         }
 
-        if let RgbGen::Wave(wave) = stage.rgb_gen {
-            // Informational: the shader consumes the CPU-evaluated `base_color_mod`.
-            u.wave_params = Vec4::new(wave.base, wave.amplitude, wave.phase, wave.freq);
-            u.flags |= Q3_FLAG_HAS_WAVE_RGB;
-        }
-        if matches!(stage.alpha_gen, AlphaGen::Wave(_)) {
+        if matches!(stage.rgb_gen, RgbGen::Wave(_))
+            || matches!(stage.alpha_gen, AlphaGen::Wave(_))
+        {
             u.flags |= Q3_FLAG_HAS_WAVE_RGB;
         }
     }
@@ -1909,10 +1909,12 @@ pub struct Q3MaterialBuildInputs<'a> {
 /// normal / metallic-roughness maps, so none are generated for them (#204).
 #[must_use]
 pub fn material_is_unlit(shader: &ShaderDef, has_lightmap: bool) -> bool {
-    matches!(
-        lighting_model(shader, has_lightmap),
-        Q3LightingModel::Fullbright | Q3LightingModel::VertexLight
-    ) || is_multiplicative_surface(shader)
+    is_fog_only_shader(shader)
+        || matches!(
+            lighting_model(shader, has_lightmap),
+            Q3LightingModel::Fullbright | Q3LightingModel::VertexLight
+        )
+        || is_multiplicative_surface(shader)
 }
 
 /// Final `(perceptual_roughness, metallic)` scalars of a [`Q3EnhancedMaterial`] for `shader`,
@@ -2008,10 +2010,10 @@ pub fn build_q3_enhanced_material(inputs: Q3MaterialBuildInputs<'_>) -> Q3Enhanc
     // Stageless fog shaders only carry the brush fog pass (`q3_enhanced.wgsl` outputs the fog
     // colour / alpha); the surface itself is transparent.
     let fog_only = is_fog_only_shader(inputs.shader);
-    let (base_color, alpha_mode, unlit) = if fog_only {
-        (Color::srgba(1.0, 1.0, 1.0, 0.0), AlphaMode::Blend, true)
+    let base_color = if fog_only {
+        Color::srgba(1.0, 1.0, 1.0, 0.0)
     } else {
-        (base_color, alpha_mode, unlit)
+        base_color
     };
     let base = StandardMaterial {
         base_color,
@@ -2192,7 +2194,7 @@ pub fn generate_multiscale_normal_and_height_map(diffuse: &image::RgbaImage) -> 
     } else {
         0.0
     };
-    let mut height_bytes = vec![0_u8; w * h * 4];
+    let mut height_bytes = vec![0_u8; w * h];
     for (i, slot) in height_buf.iter_mut().enumerate() {
         let norm = if inv_span > 0.0 {
             ((*slot - min_h) * inv_span).clamp(0.0, 1.0)
@@ -2200,12 +2202,7 @@ pub fn generate_multiscale_normal_and_height_map(diffuse: &image::RgbaImage) -> 
             0.5
         };
         *slot = norm;
-        let b = (norm * 255.0).round().clamp(0.0, 255.0) as u8;
-        let base = i * 4;
-        height_bytes[base] = b;
-        height_bytes[base + 1] = b;
-        height_bytes[base + 2] = b;
-        height_bytes[base + 3] = 255;
+        height_bytes[i] = (norm * 255.0).round().clamp(0.0, 255.0) as u8;
     }
 
     // Precompute wrapping +/-1 and +/-2 indices once per axis (zero divisions in inner loop).
@@ -2283,7 +2280,7 @@ pub fn generate_multiscale_normal_and_height_map(diffuse: &image::RgbaImage) -> 
         },
         TextureDimension::D2,
         height_bytes,
-        TextureFormat::Rgba8Unorm,
+        TextureFormat::R8Unorm,
         RenderAssetUsages::default(),
     );
     height_img.sampler = repeating_linear_sampler("q3_multiscale_height");
@@ -2638,8 +2635,8 @@ pub fn standard_receives_lightgrid(material: &StandardMaterial) -> bool {
 pub enum LightgridVariantKey {
     /// Flat lightgrid tint: 5-bit sRGB per channel (`lighting::quantize_lightgrid_color`).
     Flat([u8; 3]),
-    /// Visual Lab directional lightgrid (#189): ambient / directed linear colour in `1/256`
-    /// steps and the incoming Bevy-space direction in `1/127` steps.
+    /// Visual Lab directional lightgrid (#189): ambient / directed linear colour in `1/64`
+    /// steps and the incoming Bevy-space direction in `1/16` steps.
     Directional {
         /// Quantized linear ambient colour.
         ambient: [u16; 3],
@@ -2768,9 +2765,27 @@ pub struct ModelMaterialCache {
     /// (shader name) and, for variants, the lightgrid key of every cached material (#286
     /// `remapShader` on model surfaces).
     q3_sources: HashMap<AssetId<Q3EnhancedMaterial>, (String, Option<LightgridVariantKey>)>,
+    /// Next variant-count threshold that triggers an immediate [`Self::prune_unused_variants`]
+    /// pass (floored at [`Self::VARIANT_SOFT_LIMIT`]). Prevents unbounded bind-group accumulation
+    /// during long matches while avoiding repeated scans when active variants genuinely exceed
+    /// the soft limit.
+    prune_threshold: usize,
 }
 
 impl ModelMaterialCache {
+    /// Soft ceiling on cached lightgrid variants before an immediate prune is triggered (#344).
+    pub const VARIANT_SOFT_LIMIT: usize = 512;
+
+    fn effective_prune_threshold(&self) -> usize {
+        self.prune_threshold.max(Self::VARIANT_SOFT_LIMIT)
+    }
+
+    fn maybe_prune_before_insert(&mut self) {
+        if self.variant_count() >= self.effective_prune_threshold() {
+            self.prune_unused_variants();
+        }
+    }
+
     /// Normalized cache key of a model surface shader / texture name.
     #[must_use]
     pub fn template_key(name: &str) -> String {
@@ -2835,6 +2850,7 @@ impl ModelMaterialCache {
         if !q3_receives_lightgrid(source) {
             return template.clone();
         }
+        self.maybe_prune_before_insert();
         let mut variant = source.clone();
         let base_tint = source.base.base_color;
         key.apply_q3(&mut variant, base_tint);
@@ -2865,6 +2881,7 @@ impl ModelMaterialCache {
         if !standard_receives_lightgrid(source) {
             return template.clone();
         }
+        self.maybe_prune_before_insert();
         let mut variant = source.clone();
         let base_tint = source.base_color;
         key.apply_standard(&mut variant, base_tint);
@@ -2923,6 +2940,8 @@ impl ModelMaterialCache {
             .map(Handle::id)
             .collect();
         self.q3_sources.retain(|id, _| live.contains(id));
+        self.prune_threshold =
+            (self.variant_count() + Self::VARIANT_SOFT_LIMIT / 2).max(Self::VARIANT_SOFT_LIMIT);
     }
 
     /// Drops every cached handle (map change / disconnect).
@@ -3156,11 +3175,14 @@ impl Q3SharedUniforms {
 
     /// Writes the shared values into `params`.
     pub fn apply(&self, params: &mut Q3EnhancedUniform) {
-        params.fog_info = self.fog_info_for(params.flags);
-        params.fog_volumes = [Q3FogVolumeUniform::default(); Q3_MAX_FOG_VOLUMES];
-        if params.fog_info.x > 0 {
-            for (slot, volume) in params.fog_volumes.iter_mut().zip(&self.fog_volumes) {
-                *slot = *volume;
+        let target_fog_info = self.fog_info_for(params.flags);
+        if params.fog_info != target_fog_info {
+            params.fog_info = target_fog_info;
+            params.fog_volumes = [Q3FogVolumeUniform::default(); Q3_MAX_FOG_VOLUMES];
+            if params.fog_info.x > 0 {
+                for (slot, volume) in params.fog_volumes.iter_mut().zip(&self.fog_volumes) {
+                    *slot = *volume;
+                }
             }
         }
         params.light_params.z = self.overbright_bits;
@@ -3244,7 +3266,10 @@ fn sync_shared_uniforms_inner(
         );
     }
     for id in sync.scratch.drain(..) {
-        if let Some(mut material) = materials.get_mut(id) {
+        if let Some(m) = materials.get(id)
+            && sync.shared.needs_update(&m.extension.params)
+            && let Some(mut material) = materials.get_mut(id)
+        {
             sync.shared.apply(&mut material.extension.params);
         }
     }
@@ -4211,7 +4236,7 @@ mod tests {
         assert!(u.is_animated());
         assert!((u.tc_mod_a.x - 0.05).abs() < 1e-5);
         assert_eq!(
-            u.wave_params,
+            u.rgb_waves[0],
             Vec4::new(
                 WaveForm {
                     func: WaveFunc::Sin,
@@ -4830,6 +4855,32 @@ mod tests {
         assert_eq!(cache.template_count(), 0);
     }
 
+    #[test]
+    fn model_material_cache_auto_prunes_unused_variants_at_soft_limit() {
+        let mut std_mats = Assets::<StandardMaterial>::default();
+        let mut cache = ModelMaterialCache::default();
+        let template = std_mats.add(StandardMaterial::default());
+        cache.insert_standard_template("models/test/crate.tga", template.clone());
+
+        // Populate slightly past `VARIANT_SOFT_LIMIT` while dropping returned handles immediately.
+        let total = ModelMaterialCache::VARIANT_SOFT_LIMIT + 16;
+        for i in 0..total {
+            let r = ((i % 32) as f32) / 31.0;
+            let g = (((i / 32) % 32) as f32) / 31.0;
+            let b = (((i / 1024) % 32) as f32) / 31.0;
+            let _ = cache.standard_variant(
+                &template,
+                LightgridVariantKey::flat(Color::srgb(r, g, b)),
+                &mut std_mats,
+            );
+        }
+        assert!(
+            cache.variant_count() <= 32,
+            "auto-prune should drop unreferenced variants at soft limit; got {}",
+            cache.variant_count()
+        );
+    }
+
     /// Mean absolute pixel-to-pixel change of the decoded tangent-space normal XY: the
     /// high-frequency normal noise that shows up as specular fireflies.
     fn normal_roughness(bytes: &[u8], w: usize, h: usize) -> f32 {
@@ -4874,10 +4925,12 @@ mod tests {
         for img in [&normal, &height] {
             assert_eq!(img.texture_descriptor.size.width, 64);
             assert_eq!(img.texture_descriptor.size.height, 64);
-            assert_eq!(img.texture_descriptor.format, TextureFormat::Rgba8Unorm);
         }
+        assert_eq!(normal.texture_descriptor.format, TextureFormat::Rgba8Unorm);
+        assert_eq!(height.texture_descriptor.format, TextureFormat::R8Unorm);
         let nb = normal.data.as_ref().expect("normal pixels");
         let hb = height.data.as_ref().expect("height pixels");
+        assert_eq!(hb.len(), 64 * 64);
 
         // Every normal is unit length (8-bit quantization aside) and faces outwards: no
         // inverted or grazing normals that would blow up POM / specular.
@@ -4897,7 +4950,7 @@ mod tests {
         let (mut lo, mut hi) = (255u8, 0u8);
         for y in 0..64u32 {
             for x in 0..64u32 {
-                let v = hb[((y * 64 + x) * 4) as usize];
+                let v = hb[(y * 64 + x) as usize];
                 lo = lo.min(v);
                 hi = hi.max(v);
                 if is_mortar(x, y) {
@@ -4929,8 +4982,10 @@ mod tests {
         for px in fnorm.data.as_ref().unwrap().as_chunks::<4>().0 {
             assert_eq!(&px[..3], &[128, 128, 255]);
         }
-        for px in fheight.data.as_ref().unwrap().as_chunks::<4>().0 {
-            assert_eq!(px[0], 128);
+        assert_eq!(fheight.texture_descriptor.format, TextureFormat::R8Unorm);
+        assert_eq!(fheight.data.as_ref().unwrap().len(), 16 * 16);
+        for &b in fheight.data.as_ref().unwrap() {
+            assert_eq!(b, 128);
         }
 
         // Large custom textures are downscaled to <= 512 px before CPU extraction.
@@ -4944,6 +4999,8 @@ mod tests {
             (512, 128)
         );
         assert_eq!(bh.texture_descriptor.size.width, 512);
+        assert_eq!(bh.texture_descriptor.format, TextureFormat::R8Unorm);
+        assert_eq!(bh.data.as_ref().unwrap().len(), 512 * 128);
     }
 
     #[test]
@@ -5012,6 +5069,11 @@ mod tests {
             surfaceparm fog
             surfaceparm trans
             surfaceparm nonsolid
+            fogparms ( 0.2 0.3 0.4 ) 512
+        }
+        textures/test/fog_bare
+        {
+            surfaceparm fog
             fogparms ( 0.2 0.3 0.4 ) 512
         }
         textures/test/wall
@@ -5141,6 +5203,14 @@ mod tests {
         assert!(receives_fog_pass(get("textures/test/wall")));
         assert!(receives_fog_pass(get("textures/test/fog_canal")));
         // The fog brush's own stageless surfaces only carry the fog pass.
+        for fog_name in ["textures/test/fog_canal", "textures/test/fog_bare"] {
+            let fog_def = get(fog_name);
+            assert!(is_fog_only_shader(fog_def));
+            assert_eq!(map_alpha_mode(fog_def), AlphaMode::Blend);
+            assert!(material_is_unlit(fog_def, false));
+            assert!(material_is_unlit(fog_def, true));
+            assert!(!shader_uses_lightmap(fog_def));
+        }
         let canal = build_test_material(
             get("textures/test/fog_canal"),
             false,
@@ -5450,5 +5520,7 @@ mod tests {
             ShaderRef::Handle(h) if h == Q3_ENHANCED_SHADER_HANDLE
         ));
         assert!(Q3_ENHANCED_SHADER_SOURCE.contains("fn q3_prepass_alpha_discard("));
+        assert!(!Q3_ENHANCED_SHADER_SOURCE.contains("wave_params"));
+        assert!(!Q3_ENHANCED_SHADER_SOURCE.contains("sort_key"));
     }
 }

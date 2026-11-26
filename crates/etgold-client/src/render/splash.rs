@@ -2,11 +2,20 @@
 //! a short-lived expanding, fading ring on the water surface.
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 
+use bevy::asset::RenderAssetUsages;
 use bevy::prelude::*;
 
 /// Number of discrete alpha buckets cached for water splash materials (`0..=SPLASH_ALPHA_STEPS`).
 const SPLASH_ALPHA_STEPS: u8 = 16;
+
+/// 5-bit RGB quantization steps (`0..=31`, max 32 steps per channel) so similar splash tints share
+/// cached materials (#372).
+const SPLASH_RGB_STEPS: u8 = 31;
+
+/// Material cache size above which unused entries (`Arc::strong_count <= 1`) are pruned (#372).
+const SPLASH_MATERIAL_PRUNE_THRESHOLD: usize = 64;
 
 /// Concurrent splash ring cap; spawning past it despawns the oldest ring (#215).
 pub const MAX_WATER_SPLASHES: usize = 32;
@@ -46,8 +55,32 @@ pub struct WaterSplashAssets {
 }
 
 impl WaterSplashAssets {
+    fn quantize_rgb(v: f32) -> u8 {
+        let clamped = if v.is_finite() { v.clamp(0.0, 1.0) } else { 1.0 };
+        (clamped * f32::from(SPLASH_RGB_STEPS)).round() as u8
+    }
+
     fn quantize_alpha(alpha: f32) -> u8 {
-        (alpha.clamp(0.0, 1.0) * f32::from(SPLASH_ALPHA_STEPS)).round() as u8
+        let clamped = if alpha.is_finite() {
+            alpha.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        (clamped * f32::from(SPLASH_ALPHA_STEPS)).round() as u8
+    }
+
+    /// Drops cached splash materials no longer referenced by any live splash entity (#372).
+    pub fn prune_unused_materials(&mut self) {
+        self.materials.retain(|_, handle| match handle {
+            Handle::Strong(arc) => Arc::strong_count(arc) > 1,
+            Handle::Uuid(..) => true,
+        });
+    }
+
+    /// Clears cached splash materials and live splash entity tracking on map unload (#372).
+    pub fn clear(&mut self) {
+        self.materials.clear();
+        self.live.clear();
     }
 
     fn material_for(
@@ -56,17 +89,26 @@ impl WaterSplashAssets {
         color: [f32; 4],
         alpha_bucket: u8,
     ) -> Handle<StandardMaterial> {
-        let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-        let key = [q(color[0]), q(color[1]), q(color[2]), alpha_bucket];
+        let key = [
+            Self::quantize_rgb(color[0]),
+            Self::quantize_rgb(color[1]),
+            Self::quantize_rgb(color[2]),
+            alpha_bucket,
+        ];
+        if !self.materials.contains_key(&key)
+            && self.materials.len() > SPLASH_MATERIAL_PRUNE_THRESHOLD
+        {
+            self.prune_unused_materials();
+        }
         self.materials
             .entry(key)
             .or_insert_with(|| {
                 let alpha = f32::from(alpha_bucket) / f32::from(SPLASH_ALPHA_STEPS);
                 materials.add(StandardMaterial {
-                    base_color: Color::srgba(
-                        f32::from(key[0]) / 255.0,
-                        f32::from(key[1]) / 255.0,
-                        f32::from(key[2]) / 255.0,
+                    base_color: Color::linear_rgba(
+                        f32::from(key[0]) / f32::from(SPLASH_RGB_STEPS),
+                        f32::from(key[1]) / f32::from(SPLASH_RGB_STEPS),
+                        f32::from(key[2]) / f32::from(SPLASH_RGB_STEPS),
                         alpha,
                     ),
                     alpha_mode: AlphaMode::Blend,
@@ -84,8 +126,27 @@ impl WaterSplashAssets {
 /// fading out.
 #[must_use]
 pub fn splash_curve(t: f32, radius: f32, alpha: f32) -> (f32, f32) {
-    let t = t.clamp(0.0, 1.0);
+    let t = if t.is_finite() { t.clamp(0.0, 1.0) } else { 1.0 };
+    let radius = if radius.is_finite() {
+        radius.max(0.0)
+    } else {
+        1.0
+    };
+    let alpha = if alpha.is_finite() {
+        alpha.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     (radius * (0.3 + 0.7 * t), alpha * (1.0 - t))
+}
+
+#[inline]
+fn sanitize_unit(v: f32, fallback: f32) -> f32 {
+    if v.is_finite() {
+        v.clamp(0.0, 1.0)
+    } else {
+        fallback
+    }
 }
 
 /// Spawns rings for [`WaterSplashEvent`]s, keeping at most [`MAX_WATER_SPLASHES`] alive by
@@ -104,14 +165,42 @@ pub fn spawn_water_splashes_system(
     // Spawns from earlier runs are applied by now; drop rings that already faded out.
     assets.live.retain(|&e| alive.contains(e));
     for ev in events.read() {
+        // Reject events with non-finite coordinates before creating transforms (#361).
+        if !ev.pos.is_finite() {
+            continue;
+        }
         let ring = assets
             .ring
-            .get_or_insert_with(|| meshes.add(Annulus::new(0.75, 1.0)))
+            .get_or_insert_with(|| {
+                let mut mesh = Annulus::new(0.75, 1.0).mesh().build();
+                mesh.asset_usage = RenderAssetUsages::RENDER_WORLD;
+                meshes.add(mesh)
+            })
             .clone();
-        let up = ev.normal.normalize_or(Vec3::Y);
-        let (scale, alpha) = splash_curve(0.0, ev.radius.max(1.0), ev.color[3]);
+        let up = if ev.normal.is_finite() {
+            ev.normal.normalize_or(Vec3::Y)
+        } else {
+            Vec3::Y
+        };
+        let radius = if ev.radius.is_finite() {
+            ev.radius.clamp(1.0, 2048.0)
+        } else {
+            16.0
+        };
+        let duration = if ev.duration_sec.is_finite() {
+            ev.duration_sec.clamp(0.05, 30.0)
+        } else {
+            0.5
+        };
+        let color = [
+            sanitize_unit(ev.color[0], 1.0),
+            sanitize_unit(ev.color[1], 1.0),
+            sanitize_unit(ev.color[2], 1.0),
+            sanitize_unit(ev.color[3], 0.0),
+        ];
+        let (scale, alpha) = splash_curve(0.0, radius, color[3]);
         let alpha_bucket = WaterSplashAssets::quantize_alpha(alpha);
-        let material = assets.material_for(&mut materials, ev.color, alpha_bucket);
+        let material = assets.material_for(&mut materials, color, alpha_bucket);
         let splash = commands
             .spawn((
                 Name::new("WaterSplash"),
@@ -126,9 +215,9 @@ pub fn spawn_water_splashes_system(
                 bevy::light::NotShadowReceiver,
                 WaterSplash {
                     age: 0.0,
-                    duration: ev.duration_sec.max(0.05),
-                    radius: ev.radius.max(1.0),
-                    color: ev.color,
+                    duration,
+                    radius,
+                    color,
                     last_alpha_bucket: alpha_bucket,
                 },
             ))
@@ -225,5 +314,66 @@ mod tests {
         assert!(rows.iter().all(|&(_, no_shadow)| no_shadow));
         let oldest_kept = rows.iter().map(|&(x, _)| x).fold(f32::INFINITY, f32::min);
         assert_eq!(oldest_kept, (total - MAX_WATER_SPLASHES) as f32);
+
+        // Ring mesh is GPU-only (RENDER_WORLD) and cached material uses linear RGBA (#372).
+        let assets = app.world().resource::<WaterSplashAssets>();
+        let ring_handle = assets.ring.as_ref().expect("ring mesh");
+        let ring = app.world().resource::<Assets<Mesh>>().get(ring_handle).unwrap();
+        assert_eq!(ring.asset_usage, RenderAssetUsages::RENDER_WORLD);
+        let mat_handle = assets.materials.values().next().expect("cached material");
+        let mat = app
+            .world()
+            .resource::<Assets<StandardMaterial>>()
+            .get(mat_handle)
+            .unwrap();
+        assert!(matches!(mat.base_color, Color::LinearRgba(_)));
+    }
+
+    #[test]
+    fn splash_materials_quantize_prune_clear_and_reject_non_finite_events() {
+        let mut app = App::new();
+        app.init_resource::<WaterSplashAssets>()
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .add_message::<WaterSplashEvent>()
+            .add_systems(Update, spawn_water_splashes_system);
+
+        // Non-finite position is skipped; non-finite radius/duration/color are sanitized (#361).
+        {
+            let mut msgs = app.world_mut().resource_mut::<Messages<WaterSplashEvent>>();
+            msgs.write(WaterSplashEvent {
+                pos: Vec3::new(f32::NAN, 0.0, 0.0),
+                normal: Vec3::Y,
+                radius: 16.0,
+                duration_sec: 1.0,
+                color: [0.5, 0.5, 0.5, 0.8],
+            });
+            msgs.write(WaterSplashEvent {
+                pos: Vec3::new(10.0, 20.0, 30.0),
+                normal: Vec3::NAN,
+                radius: f32::INFINITY,
+                duration_sec: f32::NAN,
+                color: [f32::NAN, f32::NEG_INFINITY, 0.5, 0.8],
+            });
+        }
+        app.update();
+        let mut q = app.world_mut().query::<(&Transform, &WaterSplash)>();
+        let spawned: Vec<_> = q.iter(app.world()).collect();
+        assert_eq!(spawned.len(), 1);
+        assert!(spawned[0].0.translation.is_finite() && spawned[0].0.scale.is_finite());
+        assert!(spawned[0].1.duration.is_finite() && spawned[0].1.radius.is_finite());
+
+        // Populate > SPLASH_MATERIAL_PRUNE_THRESHOLD unreferenced entries and verify pruning + clear.
+        let mut assets = WaterSplashAssets::default();
+        let mut mats = Assets::<StandardMaterial>::default();
+        for i in 0..80_u32 {
+            let r = (i % 32) as f32 / 31.0;
+            let g = ((i / 32) % 32) as f32 / 31.0;
+            let _ = assets.material_for(&mut mats, [r, g, 0.5, 1.0], 8);
+        }
+        assert!(assets.materials.len() <= SPLASH_MATERIAL_PRUNE_THRESHOLD + 1);
+        assets.clear();
+        assert!(assets.materials.is_empty());
+        assert!(assets.live.is_empty());
     }
 }

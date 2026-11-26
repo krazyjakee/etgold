@@ -10,6 +10,7 @@ use bevy::camera::visibility::NoAutoAabb;
 use bevy::light::NotShadowCaster;
 use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use bevy::prelude::*;
+use bevy::render::render_resource::Face;
 use etgold_models::{EvaluatedMesh, Md3Model, MdsModel, SkinMapping, TagPose, TagTransform};
 use etgold_shader::ShaderLibrary;
 use etgold_vfs::Vfs;
@@ -295,6 +296,16 @@ pub fn resolve_model_texture(shaders: Option<&ShaderLibrary>, shader: &str) -> O
     Some(shader.to_owned())
 }
 
+/// Alpha/cull state for an unscripted model surface based on whether its decoded diffuse texture
+/// carries any non-opaque pixels (`alpha < 255`, #354).
+const fn unscripted_model_alpha_cull(has_alpha: bool) -> (AlphaMode, Option<Face>, bool) {
+    if has_alpha {
+        (AlphaMode::Mask(0.5), None, true)
+    } else {
+        (AlphaMode::Opaque, Some(Face::Back), false)
+    }
+}
+
 /// Material for a model surface shader in legacy [`StandardMaterial`] pipelines (`None` for
 /// `nodraw`), honouring Q3 shader blend/cull/fullbright directives when present in `ShaderLibrary`.
 pub fn model_material(
@@ -302,11 +313,15 @@ pub fn model_material(
     shader: &str,
 ) -> Option<Handle<StandardMaterial>> {
     let texture = resolve_model_texture(ctx.shaders, shader)?;
-    let base_color_texture = ctx.vfs.map(|vfs| {
-        ctx.textures
-            .load_diffuse(vfs, ctx.images, &texture, false)
-            .0
-    });
+    let (base_color_texture, has_alpha) = match ctx.vfs {
+        Some(vfs) => {
+            let (handle, has_alpha) =
+                ctx.textures
+                    .load_diffuse_with_alpha(vfs, ctx.images, &texture, false);
+            (Some(handle), has_alpha)
+        }
+        None => (None, false),
+    };
     let def = ctx.shaders.and_then(|lib| lib.get(shader.trim()));
     let (alpha_mode, cull_mode, double_sided, unlit, base_color) = if let Some(def) = def {
         let alpha_mode = map_alpha_mode(def);
@@ -320,7 +335,8 @@ pub fn model_material(
         };
         (alpha_mode, cull_mode, double_sided, unlit, base_color)
     } else {
-        (AlphaMode::Mask(0.5), None, true, false, Color::WHITE)
+        let (alpha_mode, cull_mode, double_sided) = unscripted_model_alpha_cull(has_alpha);
+        (alpha_mode, cull_mode, double_sided, false, Color::WHITE)
     };
     Some(ctx.materials.add(StandardMaterial {
         base_color,
@@ -442,17 +458,22 @@ fn build_model_material_q3(
         return Some(ModelMaterial::Enhanced(handle));
     }
 
-    let base_color_texture = ctx.vfs.map(|vfs| {
-        ctx.textures
-            .load_diffuse(vfs, ctx.images, shader_trimmed, false)
-            .0
-    });
+    let (base_color_texture, has_alpha) = match ctx.vfs {
+        Some(vfs) => {
+            let (handle, has_alpha) =
+                ctx.textures
+                    .load_diffuse_with_alpha(vfs, ctx.images, shader_trimmed, false);
+            (Some(handle), has_alpha)
+        }
+        None => (None, false),
+    };
+    let (alpha_mode, cull_mode, double_sided) = unscripted_model_alpha_cull(has_alpha);
     let handle = ctx.q3_materials.add(plain_q3_material(
         StandardMaterial {
             base_color_texture,
-            alpha_mode: AlphaMode::Mask(0.5),
-            cull_mode: None,
-            double_sided: true,
+            alpha_mode,
+            cull_mode,
+            double_sided,
             // Unscripted model skins (character uniforms, faces, matte props) should not carry
             // Bevy's default 0.5 dielectric reflectance, which adds a milky Fresnel haze over
             // dark olive/grey cloth and painted military surfaces.
@@ -658,9 +679,16 @@ pub fn et_axis_to_bevy_rotation(axis: glam::Mat3) -> Quat {
 }
 
 /// Bevy local scale for an ET model-space scale (`modelscale_vec`, X/Y/Z in Z-up space).
+///
+/// Non-finite or near-zero (`< 1e-4`) components fall back to `1.0` so untrusted server/model
+/// scales never produce singular or NaN transforms (#361).
 #[must_use]
 pub fn et_scale_to_bevy(scale: glam::Vec3) -> Vec3 {
-    Vec3::new(scale.x.abs(), scale.z.abs(), scale.y.abs())
+    let sanitize = |v: f32| {
+        let a = v.abs();
+        if a.is_finite() && a >= 1e-4 { a } else { 1.0 }
+    };
+    Vec3::new(sanitize(scale.x), sanitize(scale.z), sanitize(scale.y))
 }
 
 /// Reverse id Tech 3 / W:ET clockwise (`CW`) triangle winding to Bevy's counter-clockwise (`CCW`)
@@ -808,16 +836,25 @@ pub fn update_bevy_mesh_in_place(mesh: &mut Mesh, eval: &EvaluatedMesh) {
 /// Convert an allocation-free id Tech 3 Z-up [`TagPose`] into a Bevy Y-up [`Transform`].
 #[must_use]
 pub fn tag_pose_to_bevy(tag: &TagPose) -> Transform {
-    let translation = et_to_bevy_pos(tag.origin);
+    let raw_translation = et_to_bevy_pos(tag.origin);
+    let translation = if raw_translation.is_finite() {
+        raw_translation
+    } else {
+        Vec3::ZERO
+    };
     // Transform the 3 basis columns from ET Z-up to Bevy Y-up:
     // ET forward (+X), left (+Y), up (+Z) -> Bevy basis columns.
     let col_x = et_to_bevy_normal(tag.axis.x_axis).normalize_or_zero();
     let col_y = et_to_bevy_normal(tag.axis.z_axis).normalize_or_zero();
     let col_z = -et_to_bevy_normal(tag.axis.y_axis).normalize_or_zero();
     let rot_mat = Mat3::from_cols(col_x, col_y, col_z);
+    let rotation = Quat::from_mat3(&rot_mat)
+        .try_normalize()
+        .filter(|q| q.is_finite())
+        .unwrap_or(Quat::IDENTITY);
     Transform {
         translation,
-        rotation: Quat::from_mat3(&rot_mat).normalize(),
+        rotation,
         scale: Vec3::ONE,
     }
 }
@@ -1153,13 +1190,14 @@ mod tests {
         assert!(model_material_q3(&mut ctx, "models/common/nodraw").is_none());
 
         // Unscripted bare texture -> neutral plain Q3 material (StandardMaterial look plus SDR
-        // grading) receiving lightgrid.
+        // grading) receiving lightgrid; opaque back-face culled without alpha pixels (#354).
         let bare = model_material_q3(&mut ctx, "models/props/crate.tga").expect("bare");
         match &bare {
             ModelMaterial::Enhanced(h) => {
                 let mat = ctx.q3_materials.get(h).expect("plain mat");
-                assert_eq!(mat.base.alpha_mode, AlphaMode::Mask(0.5));
-                assert!(mat.base.double_sided);
+                assert_eq!(mat.base.alpha_mode, AlphaMode::Opaque);
+                assert_eq!(mat.base.cull_mode, Some(Face::Back));
+                assert!(!mat.base.double_sided);
                 assert_eq!(mat.extension.params.layers[0].modes.z, 0);
             }
             ModelMaterial::Standard(_) => panic!("expected plain Q3EnhancedMaterial"),
@@ -1279,5 +1317,121 @@ mod tests {
         let tf = tag_transform_to_bevy(&tag);
         assert!((tf.translation - Vec3::new(1.0, 3.0, -2.0)).length() < 1e-5);
         assert!(tf.rotation.is_normalized());
+    }
+
+    #[test]
+    fn unscripted_model_materials_use_opaque_unless_texture_has_alpha() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("etgold_models_alpha_{unique}"));
+        let dir = root.join("etmain/models/props");
+        std::fs::create_dir_all(&dir).expect("create temp vfs dir");
+
+        let opaque_img = image::RgbaImage::from_pixel(2, 2, image::Rgba([120, 140, 100, 255]));
+        opaque_img
+            .save(dir.join("opaque_crate.png"))
+            .expect("write opaque png");
+        let mut cutout_img = image::RgbaImage::from_pixel(2, 2, image::Rgba([80, 160, 60, 255]));
+        cutout_img.put_pixel(0, 0, image::Rgba([0, 0, 0, 0]));
+        cutout_img
+            .save(dir.join("leaf_cutout.png"))
+            .expect("write cutout png");
+
+        let vfs =
+            Vfs::mount(etgold_vfs::VfsConfig::new(&root, "", "etmain")).expect("mount temp VFS");
+        let mut meshes = Assets::<Mesh>::default();
+        let mut std_mats = Assets::<StandardMaterial>::default();
+        let mut q3_mats = Assets::<Q3EnhancedMaterial>::default();
+        let mut anims = Q3MaterialAnimations::default();
+        let mut images = Assets::<Image>::default();
+        let mut textures = TextureCache::default();
+        let settings = RenderSettings::default();
+
+        {
+            let mut ctx = Q3ModelAssetCtx {
+                meshes: &mut meshes,
+                materials: &mut std_mats,
+                q3_materials: &mut q3_mats,
+                material_animations: &mut anims,
+                images: &mut images,
+                textures: &mut textures,
+                vfs: Some(&vfs),
+                shaders: None,
+                settings: &settings,
+                material_cache: None,
+            };
+            let ModelMaterial::Enhanced(opaque_h) =
+                model_material_q3(&mut ctx, "models/props/opaque_crate").expect("opaque q3")
+            else {
+                panic!("expected Enhanced");
+            };
+            let opaque_mat = ctx.q3_materials.get(&opaque_h).expect("opaque mat");
+            assert_eq!(opaque_mat.base.alpha_mode, AlphaMode::Opaque);
+            assert_eq!(opaque_mat.base.cull_mode, Some(Face::Back));
+            assert!(!opaque_mat.base.double_sided);
+
+            let ModelMaterial::Enhanced(cutout_h) =
+                model_material_q3(&mut ctx, "models/props/leaf_cutout").expect("cutout q3")
+            else {
+                panic!("expected Enhanced");
+            };
+            let cutout_mat = ctx.q3_materials.get(&cutout_h).expect("cutout mat");
+            assert_eq!(cutout_mat.base.alpha_mode, AlphaMode::Mask(0.5));
+            assert_eq!(cutout_mat.base.cull_mode, None);
+            assert!(cutout_mat.base.double_sided);
+        }
+
+        {
+            let mut ctx = ModelAssetCtx {
+                meshes: &mut meshes,
+                materials: &mut std_mats,
+                images: &mut images,
+                textures: &mut textures,
+                vfs: Some(&vfs),
+                shaders: None,
+            };
+            let opaque_std =
+                model_material(&mut ctx, "models/props/opaque_crate").expect("opaque std");
+            let opaque_mat = ctx.materials.get(&opaque_std).expect("opaque std mat");
+            assert_eq!(opaque_mat.alpha_mode, AlphaMode::Opaque);
+            assert_eq!(opaque_mat.cull_mode, Some(Face::Back));
+            assert!(!opaque_mat.double_sided);
+
+            let cutout_std =
+                model_material(&mut ctx, "models/props/leaf_cutout").expect("cutout std");
+            let cutout_mat = ctx.materials.get(&cutout_std).expect("cutout std mat");
+            assert_eq!(cutout_mat.alpha_mode, AlphaMode::Mask(0.5));
+            assert_eq!(cutout_mat.cull_mode, None);
+            assert!(cutout_mat.double_sided);
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn scale_and_tag_pose_sanitize_non_finite_and_degenerate_inputs() {
+        assert_eq!(
+            et_scale_to_bevy(glam::Vec3::new(f32::NAN, f32::INFINITY, 0.0)),
+            Vec3::ONE
+        );
+        assert_eq!(
+            et_scale_to_bevy(glam::Vec3::new(1e-6, -2.5, 3.0)),
+            Vec3::new(1.0, 3.0, 2.5)
+        );
+
+        let bad_tag = TagPose {
+            origin: glam::Vec3::new(f32::NAN, f32::INFINITY, 5.0),
+            axis: glam::Mat3::from_cols(
+                glam::Vec3::splat(f32::NAN),
+                glam::Vec3::ZERO,
+                glam::Vec3::splat(f32::INFINITY),
+            ),
+        };
+        let tf = tag_pose_to_bevy(&bad_tag);
+        assert_eq!(tf.translation, Vec3::ZERO);
+        assert_eq!(tf.rotation, Quat::IDENTITY);
+        assert!(tf.translation.is_finite() && tf.rotation.is_finite());
     }
 }

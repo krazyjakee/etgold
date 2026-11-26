@@ -14,7 +14,7 @@ use bevy::render::render_resource::{
 use etgold_bsp::{BspMap, DEFAULT_PATCH_SUBDIVISIONS, FaceType};
 use etgold_shader::normalize_shader_name;
 use etgold_shader::sky::skybox_face_paths;
-use image::{ImageFormat, RgbaImage};
+use image::RgbaImage;
 
 use super::{
     CachedEffectiveVisualLab, IblProbeMode, VisualLabConfig, VisualLabDiagnostics,
@@ -26,7 +26,12 @@ use crate::render::fog::GlobalFogState;
 use crate::render::lighting::{f32_to_f16_bits, find_map_sun_light};
 use crate::render::presets::RenderSettings;
 use crate::render::sky::{PrefetchedSkyFarbox, SkyPortalState, select_sky_shader};
-use crate::vfx::{SkyCeilingMap, WeatherConfig, WeatherKind};
+use crate::vfx::weather::build_weather_ceiling_texture;
+use crate::vfx::{HanabiTextureBindGeneration, SkyCeilingMap, WeatherConfig, WeatherKind};
+
+/// Maximum raw file size (bytes) read from `<homepath>/etgold_pbr/` for a single cosmetic
+/// sidecar texture before decoding (`#360`).
+const MAX_SIDECAR_FILE_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Projected patch vertex budget ceiling for adaptive Bezier tessellation (`#199`).
 pub const MAX_ADAPTIVE_PATCH_VERTICES: usize = 250_000;
@@ -56,7 +61,7 @@ pub struct VisualLabRuntimeAssets {
     pub sun_dir_et: Vec3,
     /// Sun colour (linear RGB).
     pub sun_color_linear: Vec3,
-    /// Uploaded `SkyCeilingMap` `Rgba16Float` texture (`#194`).
+    /// Uploaded `SkyCeilingMap` `Rg16Float` texture (`#194`, `#370`, shared with GPU weather).
     pub ceiling_texture: Option<Handle<Image>>,
     /// `(origin_x, origin_z, inv_world_width, inv_world_depth)` for `ceiling_texture`.
     pub ceiling_bounds: Vec4,
@@ -198,16 +203,19 @@ pub fn resolve_cosmetic_sidecar_image(
     for ext in EXTS {
         let rel = format!("{normalized}{suffix}.{ext}");
         let full = sidecar_root.join(&rel);
+        let Ok(meta) = std::fs::metadata(&full) else {
+            continue;
+        };
+        if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_SIDECAR_FILE_BYTES {
+            continue;
+        }
         let Ok(bytes) = std::fs::read(&full) else {
             continue;
         };
-        if let Some(fmt) = ImageFormat::from_extension(ext)
-            && let Ok(img) = image::load_from_memory_with_format(&bytes, fmt)
-        {
-            return Some(img.to_rgba8());
-        }
-        if let Ok(img) = image::load_from_memory(&bytes) {
-            return Some(img.to_rgba8());
+        // Enforce explicit dimension (<= 4096x4096), allocation (<= 64 MiB), and non-zero
+        // image bounds on untrusted cosmetic sidecars (#360).
+        if let Some(img) = crate::ui::vfs_assets::decode_rgba(&bytes, &rel) {
+            return Some(img);
         }
     }
     None
@@ -436,8 +444,9 @@ pub fn build_fallback_hemisphere_cubemap(
     )
 }
 
-/// Encodes a [`SkyCeilingMap`] into a universally filterable `Rgba16Float` GPU texture (`#194`):
-/// `R = ceiling_y` (Bevy Y-up), `G = 1.0` when valid (`0.0` when open sky / unknown).
+/// Encodes a [`SkyCeilingMap`] into a compact `Rg16Float` GPU-only texture (`#194`, `#370`):
+/// `R = ceiling_y` (Bevy Y-up), `G = 1.0` when valid (`0.0` when open sky / unknown), with
+/// `ImageFilterMode::Nearest` to prevent bilinear blending across `0.0` open-sky sentinel cells.
 #[must_use]
 pub fn build_sky_ceiling_gpu_texture(ceiling: &SkyCeilingMap) -> Option<(Image, Vec4)> {
     let (width, depth, origin_x, origin_z, cell_size, heights) = ceiling.raw_grid()?;
@@ -449,7 +458,7 @@ pub fn build_sky_ceiling_gpu_texture(ceiling: &SkyCeilingMap) -> Option<(Image, 
         return None;
     }
 
-    let mut bytes = Vec::with_capacity(width * depth * 8);
+    let mut bytes = Vec::with_capacity(width * depth * 4);
     let zero_f16 = f32_to_f16_bits(0.0).to_le_bytes();
     let one_f16 = f32_to_f16_bits(1.0).to_le_bytes();
     for &h in heights {
@@ -460,8 +469,6 @@ pub fn build_sky_ceiling_gpu_texture(ceiling: &SkyCeilingMap) -> Option<(Image, 
             bytes.extend_from_slice(&zero_f16);
             bytes.extend_from_slice(&zero_f16);
         }
-        bytes.extend_from_slice(&zero_f16);
-        bytes.extend_from_slice(&one_f16);
     }
 
     let mut image = Image::new(
@@ -472,16 +479,16 @@ pub fn build_sky_ceiling_gpu_texture(ceiling: &SkyCeilingMap) -> Option<(Image, 
         },
         TextureDimension::D2,
         bytes,
-        TextureFormat::Rgba16Float,
-        RenderAssetUsages::default(),
+        TextureFormat::Rg16Float,
+        RenderAssetUsages::RENDER_WORLD,
     );
     image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
         label: Some("etgold_sky_ceiling_map".to_owned()),
         address_mode_u: ImageAddressMode::ClampToEdge,
         address_mode_v: ImageAddressMode::ClampToEdge,
         address_mode_w: ImageAddressMode::ClampToEdge,
-        mag_filter: ImageFilterMode::Linear,
-        min_filter: ImageFilterMode::Linear,
+        mag_filter: ImageFilterMode::Nearest,
+        min_filter: ImageFilterMode::Nearest,
         mipmap_filter: ImageFilterMode::Nearest,
         ..default()
     });
@@ -566,14 +573,17 @@ pub struct MapAssetsRefreshState {
 /// The sky probe (farbox decode + cubemap synthesis, `#188`) is built only while Visual Lab is
 /// effectively active, lazily on the frame it is switched on: with `r_expEnabled 0` / Classic a
 /// map load costs nothing extra.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn refresh_visual_lab_map_assets_system(
     loaded_map: Res<LoadedMapAssets>,
     vfs_res: Option<Res<MapVfsResource>>,
     fog_state: Res<GlobalFogState>,
     portal_state: Res<SkyPortalState>,
-    weather: Option<Res<WeatherConfig>>,
-    ceiling: Option<Res<SkyCeilingMap>>,
+    (weather, ceiling, mut bind_gen): (
+        Option<Res<WeatherConfig>>,
+        Option<Res<SkyCeilingMap>>,
+        Option<ResMut<HanabiTextureBindGeneration>>,
+    ),
     mut prefetched_sky: Option<ResMut<PrefetchedSkyFarbox>>,
     config: Res<VisualLabConfig>,
     settings: Res<RenderSettings>,
@@ -598,16 +608,39 @@ pub fn refresh_visual_lab_map_assets_system(
     let ceiling_changed = ceiling_dims != state.last_ceiling_dims
         || ceiling.as_ref().is_some_and(|c| c.is_changed());
 
+    // #370 / #352: Share a single persistent fixed-size 256x256 `Rg16Float` GPU ceiling texture
+    // (256 KiB VRAM, `ImageFilterMode::Nearest`, `RenderAssetUsages::RENDER_WORLD`) with GPU
+    // weather precipitation, updating pixels in-place via `images.get_mut` so `bevy_hanabi`'s
+    // cached `@group(2)` bind group never dangles across map loads.
     if ceiling_changed {
         state.last_ceiling_dims = ceiling_dims;
-        if let Some(c) = ceiling.as_deref()
-            && let Some((img, bounds)) = build_sky_ceiling_gpu_texture(c)
-        {
-            runtime.ceiling_texture = Some(images.add(img));
+        let (img, bounds) = match ceiling.as_deref() {
+            Some(c) => build_weather_ceiling_texture(c),
+            None => build_weather_ceiling_texture(&SkyCeilingMap::empty()),
+        };
+        let valid = bounds.z > 0.0 && bounds.w > 0.0;
+        if valid {
+            if let Some(handle) = runtime.ceiling_texture.as_ref()
+                && let Some(mut slot) = images.get_mut(handle)
+            {
+                *slot = img;
+            } else {
+                runtime.ceiling_texture = Some(images.add(img));
+            }
             runtime.ceiling_bounds = bounds;
             runtime.ceiling_valid = true;
+            if let Some(bind_gen) = bind_gen.as_deref_mut() {
+                bind_gen.bump();
+            }
         } else {
-            runtime.ceiling_texture = None;
+            if let Some(handle) = runtime.ceiling_texture.as_ref()
+                && let Some(mut slot) = images.get_mut(handle)
+            {
+                *slot = img;
+                if let Some(bind_gen) = bind_gen.as_deref_mut() {
+                    bind_gen.bump();
+                }
+            }
             runtime.ceiling_bounds = Vec4::ZERO;
             runtime.ceiling_valid = false;
         }
@@ -837,6 +870,7 @@ mod tests {
         LightGrid, LightGridCell, LumpDirEntry, parse_entities,
     };
     use etgold_vfs::{Vfs, VfsConfig};
+    use image::ImageFormat;
 
     use super::*;
     use crate::render::material::{
@@ -1146,7 +1180,8 @@ mod tests {
         sign * (1.0 + mant / 1024.0) * 2f32.powi(exp - 15)
     }
 
-    /// Nearest texel `(ceiling_y, valid)` of an uploaded ceiling texture at Bevy `(x, z)`.
+    /// Nearest texel `(ceiling_y, valid)` of an uploaded `Rg16Float` ceiling texture at Bevy
+    /// `(x, z)`.
     fn texel(img: &Image, bounds: Vec4, x: f32, z: f32) -> (f32, f32) {
         let w = img.texture_descriptor.size.width;
         let h = img.texture_descriptor.size.height;
@@ -1154,7 +1189,7 @@ mod tests {
         let px = ((uv.x * w as f32) as u32).min(w - 1);
         let pz = ((uv.y * h as f32) as u32).min(h - 1);
         let data = img.data.as_ref().expect("cpu data");
-        let off = ((pz * w + px) * 8) as usize;
+        let off = ((pz * w + px) * 4) as usize;
         let rd = |o: usize| f16_to_f32(u16::from_le_bytes([data[off + o], data[off + o + 1]]));
         (rd(0), rd(2))
     }
@@ -1175,7 +1210,14 @@ mod tests {
         ];
         let ceiling = SkyCeilingMap::from_grid(-128.0, -64.0, 64.0, 4, 2, heights);
         let (img, bounds) = build_sky_ceiling_gpu_texture(&ceiling).expect("upload");
-        assert_eq!(img.texture_descriptor.format, TextureFormat::Rgba16Float);
+        assert_eq!(img.texture_descriptor.format, TextureFormat::Rg16Float);
+        assert_eq!(img.asset_usage, RenderAssetUsages::RENDER_WORLD);
+        assert!(matches!(
+            img.sampler,
+            ImageSampler::Descriptor(ref desc)
+                if desc.mag_filter == ImageFilterMode::Nearest
+                    && desc.min_filter == ImageFilterMode::Nearest
+        ));
         assert_eq!(
             (
                 img.texture_descriptor.size.width,
@@ -1301,5 +1343,28 @@ mod tests {
         app.update();
         assert!(!runtime(&app).ceiling_valid);
         assert_eq!(bits(&app) & (Q3_EXP_WEATHER_RAIN | Q3_EXP_WEATHER_SNOW), 0);
+    }
+
+    #[test]
+    fn sidecar_resolver_rejects_empty_and_corrupt_files_under_decode_limits() {
+        let dir = std::env::temp_dir().join(format!(
+            "etgold_vl_sidecar_limits_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("textures/stone")).expect("sidecar dir");
+        std::fs::write(dir.join("textures/stone/wall_n.png"), []).expect("empty file");
+        std::fs::write(dir.join("textures/stone/wall_r.png"), b"not a valid image")
+            .expect("corrupt file");
+        std::fs::write(dir.join("textures/stone/wall_h.png"), png([128, 128, 128, 255]))
+            .expect("valid png");
+
+        assert!(resolve_cosmetic_sidecar_image(&dir, "textures/stone/wall", "_n").is_none());
+        assert!(resolve_cosmetic_sidecar_image(&dir, "textures/stone/wall", "_r").is_none());
+        let valid = resolve_cosmetic_sidecar_image(&dir, "textures/stone/wall", "_h")
+            .expect("valid sidecar decodes cleanly");
+        assert_eq!(valid.dimensions(), (8, 8));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

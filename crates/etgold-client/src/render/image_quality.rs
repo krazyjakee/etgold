@@ -31,6 +31,8 @@ pub const DEFAULT_MAP_OVERBRIGHT_BITS: i32 = 2;
 pub const DEFAULT_GAMMA: f32 = 1.3;
 /// Highest supported anisotropy clamp (`r_ext_max_anisotropy`).
 pub const MAX_ANISOTROPY: u16 = 16;
+/// Maximum accepted texture dimension (width or height) for decoded/uploaded textures (#360).
+pub const MAX_TEXTURE_DIM: u32 = 4096;
 
 /// Renderer cvars registered by [`register_render_cvars_system`] (`name`, default), archived.
 ///
@@ -390,11 +392,80 @@ pub fn generate_mip_chain(rgba: &RgbaImage) -> Vec<RgbaImage> {
     chain
 }
 
-pub(crate) fn mip_chain_total_bytes(width: u32, height: u32) -> usize {
-    let mut total = 0usize;
+/// Downsamples a 1-channel `R8Unorm` slice `(w × h)` by 2× into `dst` (sized `nw * nh`) using a
+/// 2×2 box filter.
+fn downsample_half_slice_r8(src: &[u8], w: usize, h: usize, dst: &mut [u8]) {
+    let nw = (w / 2).max(1);
+    let nh = (h / 2).max(1);
+    if w >= 2 && h >= 2 {
+        for y in 0..nh {
+            let row0 = (y * 2) * w;
+            let row1 = row0 + w;
+            let dst_row = y * nw;
+            for x in 0..nw {
+                let i00 = row0 + x * 2;
+                let i01 = i00 + 1;
+                let i10 = row1 + x * 2;
+                let i11 = i10 + 1;
+                dst[dst_row + x] = ((u32::from(src[i00])
+                    + u32::from(src[i01])
+                    + u32::from(src[i10])
+                    + u32::from(src[i11])
+                    + 2)
+                    >> 2) as u8;
+            }
+        }
+    } else {
+        let max_x = w.saturating_sub(1);
+        let max_y = h.saturating_sub(1);
+        for y in 0..nh {
+            let y0 = (y * 2).min(max_y) * w;
+            let y1 = (y * 2 + 1).min(max_y) * w;
+            let dst_row = y * nw;
+            for x in 0..nw {
+                let x0 = (x * 2).min(max_x);
+                let x1 = (x * 2 + 1).min(max_x);
+                dst[dst_row + x] = ((u32::from(src[y0 + x0])
+                    + u32::from(src[y0 + x1])
+                    + u32::from(src[y1 + x0])
+                    + u32::from(src[y1 + x1])
+                    + 2)
+                    >> 2) as u8;
+            }
+        }
+    }
+}
+
+const fn format_bytes_per_pixel(format: TextureFormat) -> usize {
+    match format {
+        TextureFormat::R8Unorm => 1,
+        _ => 4,
+    }
+}
+
+fn fallback_1x1_image(format: TextureFormat, bpp: usize) -> Image {
+    Image::new(
+        Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        vec![255_u8; bpp],
+        format,
+        RenderAssetUsages::default(),
+    )
+}
+
+pub(crate) fn mip_chain_total_bytes_bpp(width: u32, height: u32, bpp: usize) -> usize {
     let (mut w, mut h) = (width as usize, height as usize);
+    if w == 0 || h == 0 || bpp == 0 {
+        return 0;
+    }
+    let mut total = 0usize;
     loop {
-        total += w * h * 4;
+        let level_bytes = w.saturating_mul(h).saturating_mul(bpp);
+        total = total.saturating_add(level_bytes);
         if w <= 1 && h <= 1 {
             break;
         }
@@ -404,35 +475,45 @@ pub(crate) fn mip_chain_total_bytes(width: u32, height: u32) -> usize {
     total
 }
 
+pub(crate) fn mip_chain_total_bytes(width: u32, height: u32) -> usize {
+    mip_chain_total_bytes_bpp(width, height, 4)
+}
+
 /// Appends mip levels `1..levels` into `data` (which already contains level 0 of `width × height`
-/// RGBA8 pixels) in place without intermediate `RgbaImage` allocations.
-fn append_mip_chain_in_place(data: &mut Vec<u8>, width: u32, height: u32) -> u32 {
+/// pixels at `bpp` bytes per pixel) in place without intermediate `RgbaImage` allocations.
+fn append_mip_chain_in_place_bpp(data: &mut Vec<u8>, width: u32, height: u32, bpp: usize) -> u32 {
     let levels = mip_level_count(width, height);
-    let total = mip_chain_total_bytes(width, height);
-    if total > data.capacity() {
-        data.reserve(total - data.len());
+    let total = mip_chain_total_bytes_bpp(width, height, bpp);
+    if let Some(extra) = total.checked_sub(data.len()) {
+        data.reserve(extra);
     }
     let mut prev_start = 0usize;
     let mut w = width as usize;
     let mut h = height as usize;
-    let mut prev_end = w * h * 4;
+    let mut prev_end = w.saturating_mul(h).saturating_mul(bpp);
     for _ in 1..levels {
         let nw = (w / 2).max(1);
         let nh = (h / 2).max(1);
-        let next_bytes = nw * nh * 4;
-        data.resize(prev_end + next_bytes, 0);
+        let next_bytes = nw.saturating_mul(nh).saturating_mul(bpp);
+        data.resize(prev_end.saturating_add(next_bytes), 0);
         let (prev_buf, dst) = data.split_at_mut(prev_end);
-        downsample_half_slice(&prev_buf[prev_start..prev_end], w, h, dst);
+        if bpp == 1 {
+            downsample_half_slice_r8(&prev_buf[prev_start..prev_end], w, h, dst);
+        } else {
+            downsample_half_slice(&prev_buf[prev_start..prev_end], w, h, dst);
+        }
         prev_start = prev_end;
-        prev_end += next_bytes;
+        prev_end = prev_end.saturating_add(next_bytes);
         w = nw;
         h = nh;
     }
     levels
 }
 
-/// Builds a 2D [`Image`] from an owned RGBA8 buffer `raw` without cloning level 0, appending a
-/// CPU-generated mip chain directly into `raw` when `mipmaps` is set.
+/// Builds a 2D [`Image`] from an owned pixel buffer `raw` (`Rgba8*` or 1-channel `R8Unorm`)
+/// without cloning level 0, appending a CPU-generated mip chain directly into `raw` when
+/// `mipmaps` is set. Invalid dimensions/lengths degrade safely to a valid `1×1` texture and
+/// dimensions exceeding [`MAX_TEXTURE_DIM`] are downscaled before mip generation (#360, #362).
 #[must_use]
 pub fn build_texture_image_from_raw(
     width: u32,
@@ -441,11 +522,36 @@ pub fn build_texture_image_from_raw(
     format: TextureFormat,
     mipmaps: bool,
 ) -> Image {
-    let safe_w = width.max(1);
-    let safe_h = height.max(1);
+    let bpp = format_bytes_per_pixel(format);
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|px| px.checked_mul(bpp));
+    if width == 0 || height == 0 || expected != Some(raw.len()) {
+        return fallback_1x1_image(format, bpp);
+    }
+    let (mut w, mut h) = (width, height);
+    while w > MAX_TEXTURE_DIM || h > MAX_TEXTURE_DIM {
+        let nw = (w / 2).max(1);
+        let nh = (h / 2).max(1);
+        let Some(next_bytes) = (nw as usize)
+            .checked_mul(nh as usize)
+            .and_then(|px| px.checked_mul(bpp))
+        else {
+            return fallback_1x1_image(format, bpp);
+        };
+        let mut next = vec![0_u8; next_bytes];
+        if bpp == 1 {
+            downsample_half_slice_r8(&raw, w as usize, h as usize, &mut next);
+        } else {
+            downsample_half_slice(&raw, w as usize, h as usize, &mut next);
+        }
+        raw = next;
+        w = nw;
+        h = nh;
+    }
     let size = Extent3d {
-        width: safe_w,
-        height: safe_h,
+        width: w,
+        height: h,
         depth_or_array_layers: 1,
     };
     let mut image = Image::new_uninit(
@@ -454,15 +560,8 @@ pub fn build_texture_image_from_raw(
         format,
         RenderAssetUsages::default(),
     );
-    let expected = (width as usize)
-        .saturating_mul(height as usize)
-        .saturating_mul(4);
-    if width == 0 || height == 0 || raw.len() != expected {
-        image.data = Some(vec![255; 4]);
-        return image;
-    }
     if mipmaps {
-        let levels = append_mip_chain_in_place(&mut raw, width, height);
+        let levels = append_mip_chain_in_place_bpp(&mut raw, w, h, bpp);
         image.texture_descriptor.mip_level_count = levels;
     }
     image.data = Some(raw);
@@ -474,16 +573,26 @@ pub fn build_texture_image_from_raw(
 pub fn build_texture_image(rgba: &RgbaImage, format: TextureFormat, mipmaps: bool) -> Image {
     let width = rgba.width();
     let height = rgba.height();
-    let mut data = if mipmaps && width > 0 && height > 0 {
-        let mut buf = Vec::with_capacity(mip_chain_total_bytes(width, height));
+    let bpp = format_bytes_per_pixel(format);
+    let within_cap = width <= MAX_TEXTURE_DIM && height <= MAX_TEXTURE_DIM;
+    let data = if width == 0 || height == 0 {
+        Vec::new()
+    } else if bpp == 1 {
+        let cap = if mipmaps && within_cap {
+            mip_chain_total_bytes_bpp(width, height, 1)
+        } else {
+            (width as usize).saturating_mul(height as usize)
+        };
+        let mut buf = Vec::with_capacity(cap);
+        buf.extend(rgba.pixels().map(|p| p[0]));
+        buf
+    } else if mipmaps && within_cap {
+        let mut buf = Vec::with_capacity(mip_chain_total_bytes_bpp(width, height, 4));
         buf.extend_from_slice(rgba.as_raw());
         buf
     } else {
         rgba.as_raw().clone()
     };
-    if !mipmaps && (width == 0 || height == 0) {
-        data.clear();
-    }
     build_texture_image_from_raw(width, height, data, format, mipmaps)
 }
 
@@ -870,6 +979,49 @@ mod tests {
         let flat = build_texture_image(&checker(64, 64), TextureFormat::Rgba8UnormSrgb, false);
         assert_eq!(flat.texture_descriptor.mip_level_count, 1);
         assert_eq!(flat.data.as_ref().map(Vec::len), Some(64 * 64 * 4));
+    }
+
+    #[test]
+    fn r8unorm_mip_chain_and_invalid_inputs_are_handled_safely() {
+        // 1-channel R8Unorm height map mip chain (#362).
+        let raw_r8 = vec![128_u8; 16 * 8];
+        let r8 = build_texture_image_from_raw(16, 8, raw_r8, TextureFormat::R8Unorm, true);
+        assert_eq!(r8.texture_descriptor.size.width, 16);
+        assert_eq!(r8.texture_descriptor.size.height, 8);
+        assert_eq!(r8.texture_descriptor.mip_level_count, 5);
+        assert_eq!(
+            r8.data.as_ref().map(Vec::len),
+            Some(16 * 8 + 8 * 4 + 4 * 2 + 2 + 1)
+        );
+
+        // Invalid 0-dimension or length-mismatched buffers degrade to a valid 1×1 texture (#360).
+        let zero = build_texture_image_from_raw(0, 16, Vec::new(), TextureFormat::Rgba8Unorm, true);
+        assert_eq!(zero.texture_descriptor.size.width, 1);
+        assert_eq!(zero.texture_descriptor.size.height, 1);
+        assert_eq!(zero.texture_descriptor.mip_level_count, 1);
+        assert_eq!(zero.data.as_ref().map(Vec::len), Some(4));
+
+        let bad_r8 =
+            build_texture_image_from_raw(8, 8, vec![0_u8; 3], TextureFormat::R8Unorm, true);
+        assert_eq!(bad_r8.texture_descriptor.size.width, 1);
+        assert_eq!(bad_r8.texture_descriptor.size.height, 1);
+        assert_eq!(bad_r8.data.as_ref().map(Vec::len), Some(1));
+
+        // Oversized textures are downscaled to <= MAX_TEXTURE_DIM before mip allocation (#360).
+        let wide_w = MAX_TEXTURE_DIM + 2;
+        let wide = build_texture_image_from_raw(
+            wide_w,
+            2,
+            vec![200_u8; (wide_w as usize) * 2],
+            TextureFormat::R8Unorm,
+            false,
+        );
+        assert!(wide.texture_descriptor.size.width <= MAX_TEXTURE_DIM);
+        assert_eq!(wide.texture_descriptor.size.height, 1);
+        assert_eq!(
+            wide.data.as_ref().map(Vec::len),
+            Some(wide.texture_descriptor.size.width as usize)
+        );
     }
 
     #[test]

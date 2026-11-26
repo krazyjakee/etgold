@@ -29,8 +29,10 @@ use etgold_bsp::BspMap;
 use super::bsp_loader::{LoadedMapAssets, MapLoadState, TextureCache};
 use super::fog::MapCollision;
 use super::lighting::MapEntity;
+use super::pipeline_warmup::PipelineWarmupState;
 use super::shader_remap::ShaderRemapState;
 use super::sky::{SkyPortalState, SkyRenderState};
+use super::splash::{WaterSplash, WaterSplashAssets};
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LinkPhase;
 use crate::bridge::offline::OfflinePlayer;
@@ -122,39 +124,101 @@ impl WorldViewOcclusion {
     }
 }
 
-/// Optional inputs of [`world_view_occluded`].
+/// Optional inputs of [`world_view_occluded`] and pipeline-warmup primary-camera override (#348).
 #[derive(SystemParam)]
 pub struct OcclusionInputs<'w> {
     screen: Option<Res<'w, State<UiScreen>>>,
     cinematic: Option<Res<'w, CinematicPlayerState>>,
+    map_load: Option<Res<'w, MapLoadState>>,
+    loaded_map: Option<Res<'w, LoadedMapAssets>>,
+    warmup: Option<Res<'w, PipelineWarmupState>>,
     #[cfg(test)]
     force_cinematic: Option<Res<'w, crate::ui::menu_backdrop::ForceCinematicPlaying>>,
 }
 
 impl OcclusionInputs<'_> {
-    fn occluded(&self) -> bool {
+    fn cinematic_playing(&self) -> bool {
         #[cfg(test)]
         let forced = self.force_cinematic.is_some();
         #[cfg(not(test))]
         let forced = false;
         let playing = self.cinematic.as_ref().is_some_and(|c| c.is_playing());
-        world_view_occluded(self.screen.as_ref().map(|s| *s.get()), forced || playing)
+        forced || playing
+    }
+
+    fn occluded(&self) -> bool {
+        world_view_occluded(
+            self.screen.as_ref().map(|s| *s.get()),
+            self.cinematic_playing(),
+        )
+    }
+
+    /// Keeps the primary 3D camera active beneath the opaque UI overlay while a map load or
+    /// pipeline warmup is in progress so Bevy extracts and compiles shader pipelines before
+    /// entering gameplay (#348).
+    fn keep_primary_camera_for_warmup(&self) -> bool {
+        if self.cinematic_playing() {
+            return false;
+        }
+        let loading = self
+            .map_load
+            .as_deref()
+            .is_some_and(MapLoadState::is_loading);
+        let bsp_ptr = self
+            .loaded_map
+            .as_deref()
+            .and_then(|m| m.bsp.as_ref())
+            .map(|b| Arc::as_ptr(b) as usize);
+        let pending = self
+            .warmup
+            .as_deref()
+            .is_some_and(|w| w.is_map_warmup_pending(bsp_ptr));
+        loading || pending
     }
 }
 
 /// `PostUpdate` (before transform propagation, visibility and cascade building): deactivates
 /// every active world [`Camera3d`] while [`world_view_occluded`], and re-activates exactly those
-/// cameras once the view is visible again. Cameras spawned or re-enabled by other systems while
-/// occluded are switched off (and later restored) too; cameras that were already inactive are
-/// left alone.
+/// cameras once the view is visible again. During map loading / pipeline warmup (#348) the
+/// primary 3D camera stays active beneath the opaque [`UiOverlayCamera`] so render pipelines
+/// actually compile instead of waiting for `UiScreen::InGame`. Cameras spawned or re-enabled by
+/// other systems while occluded are switched off (and later restored) too; cameras that were
+/// already inactive are left alone.
+#[allow(clippy::type_complexity)]
 pub fn update_world_view_occlusion_system(
     inputs: OcclusionInputs,
     mut occlusion: ResMut<WorldViewOcclusion>,
-    mut cameras: Query<(Entity, &mut Camera), With<Camera3d>>,
+    mut cameras: Query<
+        (
+            Entity,
+            &mut Camera,
+            Has<super::sky::SkyPortalCamera>,
+            Has<super::multiview::MultiviewCamera>,
+        ),
+        With<Camera3d>,
+    >,
 ) {
     let occluded = inputs.occluded();
+    let keep_primary_for_warmup = occluded && inputs.keep_primary_camera_for_warmup();
     if occluded {
-        for (entity, mut camera) in &mut cameras {
+        if keep_primary_for_warmup && !occlusion.suspended.is_empty() {
+            occlusion.suspended.retain(|&entity| {
+                if let Ok((_, mut camera, is_portal, is_multiview)) = cameras.get_mut(entity)
+                    && !is_portal
+                    && !is_multiview
+                {
+                    if !camera.is_active {
+                        camera.is_active = true;
+                    }
+                    return false;
+                }
+                true
+            });
+        }
+        for (entity, mut camera, is_portal, is_multiview) in &mut cameras {
+            if keep_primary_for_warmup && !is_portal && !is_multiview {
+                continue;
+            }
             if camera.is_active {
                 camera.is_active = false;
                 if !occlusion.suspended.contains(&entity) {
@@ -165,7 +229,7 @@ pub fn update_world_view_occlusion_system(
     } else if occlusion.occluded || !occlusion.suspended.is_empty() {
         let occlusion = &mut *occlusion;
         for entity in occlusion.suspended.drain(..) {
-            if let Ok((_, mut camera)) = cameras.get_mut(entity)
+            if let Ok((_, mut camera, _, _)) = cameras.get_mut(entity)
                 && !camera.is_active
             {
                 camera.is_active = true;
@@ -218,9 +282,15 @@ pub struct WorldUnloadState<'w, 's> {
     collision: Option<ResMut<'w, MapCollision>>,
     remaps: Option<ResMut<'w, ShaderRemapState>>,
     textures: Option<ResMut<'w, TextureCache>>,
+    splashes: Option<ResMut<'w, WaterSplashAssets>>,
     map_load: Option<ResMut<'w, MapLoadState>>,
     map_entities: Query<'w, 's, Entity, With<MapEntity>>,
-    vfx: Query<'w, 's, Entity, Or<(With<WeatherEmitter>, With<ActiveSmokePlume>)>>,
+    vfx: Query<
+        'w,
+        's,
+        Entity,
+        Or<(With<WeatherEmitter>, With<ActiveSmokePlume>, With<WaterSplash>)>,
+    >,
 }
 
 impl WorldUnloadState<'_, '_> {
@@ -269,6 +339,10 @@ impl WorldUnloadState<'_, '_> {
         if let Some(textures) = self.textures.as_deref_mut() {
             textures.begin_map_generation();
             textures.schedule_eviction();
+        }
+        // Release cached water-splash materials and live queue on map unload (#372).
+        if let Some(splashes) = self.splashes.as_deref_mut() {
+            splashes.clear();
         }
         // An unloaded BSP also resets the pooled bursts, transient VFX rings and decals.
         let mut bsp = None;
@@ -605,5 +679,42 @@ mod tests {
             no_indirect,
             "UiOverlayCamera must carry NoIndirectDrawing so Bevy's mesh extraction stays off indirect GPU binning"
         );
+    }
+
+    #[test]
+    fn pipeline_warmup_keeps_primary_camera_active_behind_connecting_screen() {
+        let (mut app, cams) = app_with_cameras();
+        app.init_resource::<LoadedMapAssets>()
+            .init_resource::<PipelineWarmupState>();
+
+        // On MainMenu with no warmup pending, both cameras idle.
+        app.update();
+        assert!(app.world().resource::<WorldViewOcclusion>().is_occluded());
+        assert!(!active(&app, cams.main));
+        assert!(!active(&app, cams.portal));
+
+        // Transition to Connecting with Phase-2 map warmup pending: primary Camera3d wakes up
+        // beneath the opaque UI overlay while SkyPortalCamera stays suspended (#348).
+        app.world_mut()
+            .resource_mut::<PipelineWarmupState>()
+            .set_map_proxies_active_for_test(true);
+        set_screen(&mut app, UiScreen::Connecting);
+        assert!(app.world().resource::<WorldViewOcclusion>().is_occluded());
+        assert!(
+            active(&app, cams.main),
+            "primary 3D camera must stay active during pipeline warmup"
+        );
+        assert!(
+            !active(&app, cams.portal),
+            "sky portal camera remains occluded behind the loading screen"
+        );
+
+        // Once warmup ends while still on an occluded screen, primary camera suspends again.
+        app.world_mut()
+            .resource_mut::<PipelineWarmupState>()
+            .set_map_proxies_active_for_test(false);
+        app.update();
+        assert!(!active(&app, cams.main));
+        assert!(!active(&app, cams.portal));
     }
 }

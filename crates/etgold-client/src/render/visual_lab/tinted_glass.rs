@@ -442,41 +442,111 @@ fn build_tinted_glass_cookie_image() -> Image {
     image
 }
 
-/// Builds a reusable unit XY quad (`[-1, 1] x [-1, 1]`, facing `+Z`) for stained-glass light
-/// cookies.
-fn build_cookie_quad_mesh() -> Mesh {
+/// Builds a single world-space merged [`Mesh`] containing all stained-glass light-cookie quads
+/// (capped at [`MAX_TINTED_GLASS_COOKIES`]), baking each cookie's linear RGBA tint & opacity into
+/// `Mesh::ATTRIBUTE_COLOR` so all cookies render with one shared `StandardMaterial` (`#370`).
+///
+/// Returns `Some((mesh, baked_count, merged_clusters))` when at least one valid cookie quad is
+/// built. `merged_clusters` is empty if any cookie is unclustered so it is never wrongly culled.
+fn build_merged_cookie_mesh(
+    specs: &[TintedGlassProjectionSpec],
+) -> Option<(Mesh, usize, Vec<i32>)> {
+    let cap = specs.len().min(MAX_TINTED_GLASS_COOKIES);
+    if cap == 0 {
+        return None;
+    }
+
+    let mut positions: Vec<[f32; 3]> = Vec::with_capacity(cap * 4);
+    let mut normals: Vec<[f32; 3]> = Vec::with_capacity(cap * 4);
+    let mut uvs: Vec<[f32; 2]> = Vec::with_capacity(cap * 4);
+    let mut colors: Vec<[f32; 4]> = Vec::with_capacity(cap * 4);
+    let mut indices: Vec<u16> = Vec::with_capacity(cap * 6);
+    let mut merged_clusters: Vec<i32> = Vec::new();
+    let mut any_unclustered = false;
+    let mut baked = 0usize;
+
+    for spec in specs.iter().take(MAX_TINTED_GLASS_COOKIES) {
+        let basis = Mat3::from_cols(spec.right_bevy, spec.up_bevy, spec.hit_normal_bevy);
+        let rotation = Quat::from_mat3(&basis).normalize();
+        if !rotation.is_finite()
+            || !spec.hit_pos_bevy.is_finite()
+            || !spec.hit_normal_bevy.is_finite()
+            || !spec.half_extents.is_finite()
+            || !spec.tint_linear.is_finite()
+            || !spec.opacity.is_finite()
+        {
+            continue;
+        }
+        let Ok(base) = u16::try_from(positions.len()) else {
+            break;
+        };
+        let center = spec.hit_pos_bevy + spec.hit_normal_bevy * TINTED_GLASS_SURFACE_OFFSET;
+        let right = spec.right_bevy * spec.half_extents.x;
+        let up = spec.up_bevy * spec.half_extents.y;
+        let normal = spec.hit_normal_bevy.to_array();
+        // `StandardMaterial` multiplies `base_color * vertex_color * base_color_texture` in linear
+        // RGBA; with `base_color: Color::WHITE` and `unlit: true`, vertex color matches per-cookie
+        // `base_color` identically under `AlphaMode::Add` (#370).
+        let color = [
+            spec.tint_linear.x,
+            spec.tint_linear.y,
+            spec.tint_linear.z,
+            spec.opacity,
+        ];
+
+        positions.extend_from_slice(&[
+            (center - right - up).to_array(),
+            (center + right - up).to_array(),
+            (center + right + up).to_array(),
+            (center - right + up).to_array(),
+        ]);
+        normals.extend_from_slice(&[normal; 4]);
+        uvs.extend_from_slice(&[[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]);
+        colors.extend_from_slice(&[color; 4]);
+        indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+
+        if spec.clusters.is_empty() {
+            any_unclustered = true;
+        } else if !any_unclustered {
+            for &c in &spec.clusters {
+                if !merged_clusters.contains(&c) {
+                    merged_clusters.push(c);
+                }
+            }
+        }
+        baked += 1;
+    }
+
+    if baked == 0 {
+        return None;
+    }
+    if any_unclustered {
+        merged_clusters.clear();
+    }
+
     let mut mesh = Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::default(),
     )
-    .with_inserted_attribute(
-        Mesh::ATTRIBUTE_POSITION,
-        vec![
-            [-1.0, -1.0, 0.0],
-            [1.0, -1.0, 0.0],
-            [1.0, 1.0, 0.0],
-            [-1.0, 1.0, 0.0],
-        ],
-    )
-    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 0.0, 1.0]; 4])
-    .with_inserted_attribute(
-        Mesh::ATTRIBUTE_UV_0,
-        vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
-    );
-    mesh.insert_indices(Indices::U16(vec![0, 1, 2, 0, 2, 3]));
-    mesh
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors);
+    mesh.insert_indices(Indices::U16(indices));
+    Some((mesh, baked, merged_clusters))
 }
 
-/// Cached shared mesh & soft-edge cookie texture for [`update_tinted_glass_shadows_system`].
+/// Cached shared soft-edge cookie texture & single [`StandardMaterial`] for
+/// [`update_tinted_glass_shadows_system`] (`#370`).
 #[derive(Default)]
 pub struct TintedGlassRenderCache {
-    quad_mesh: Option<Handle<Mesh>>,
     cookie_tex: Option<Handle<Image>>,
+    shared_material: Option<Handle<StandardMaterial>>,
 }
 
 /// Spawns or despawns stained-glass projected light-cookie quads live when
-/// `r_expTintedGlassShadows` is toggled (`#314`). Cleanly despawns all cookies when disabled,
-/// `r_shadowQuality 0`, no sun, no tinted glass, or `VisualPreset::Classic`.
+/// `r_expTintedGlassShadows` is toggled (`#314`, `#370`). Cleanly despawns all cookies when
+/// disabled, `r_shadowQuality 0`, no sun, no tinted glass, or `VisualPreset::Classic`.
 #[allow(clippy::too_many_arguments)]
 pub fn update_tinted_glass_shadows_system(
     mut commands: Commands,
@@ -525,68 +595,49 @@ pub fn update_tinted_glass_shadows_system(
             }
         }
         0
-    } else {
-        let target_count = specs.len().min(MAX_TINTED_GLASS_COOKIES);
-        if current_count == 0 || proj_changed {
-            for entity in &existing_cookies {
-                commands.entity(entity).despawn();
-            }
-            let quad_mesh = cache
-                .quad_mesh
-                .get_or_insert_with(|| meshes.add(build_cookie_quad_mesh()))
-                .clone();
+    } else if current_count == 0 || proj_changed {
+        for entity in &existing_cookies {
+            commands.entity(entity).despawn();
+        }
+        if let Some((merged_mesh, baked_count, merged_clusters)) = build_merged_cookie_mesh(specs) {
             let cookie_tex = cache
                 .cookie_tex
                 .get_or_insert_with(|| images.add(build_tinted_glass_cookie_image()))
                 .clone();
-
-            for (i, spec) in specs.iter().take(MAX_TINTED_GLASS_COOKIES).enumerate() {
-                let basis = Mat3::from_cols(spec.right_bevy, spec.up_bevy, spec.hit_normal_bevy);
-                let rotation = Quat::from_mat3(&basis).normalize();
-                if !rotation.is_finite() {
-                    continue;
-                }
-                let mat = materials.add(StandardMaterial {
-                    base_color: Color::linear_rgba(
-                        spec.tint_linear.x,
-                        spec.tint_linear.y,
-                        spec.tint_linear.z,
-                        spec.opacity,
-                    ),
-                    base_color_texture: Some(cookie_tex.clone()),
-                    emissive: LinearRgba::new(
-                        spec.tint_linear.x * spec.opacity * 0.45,
-                        spec.tint_linear.y * spec.opacity * 0.45,
-                        spec.tint_linear.z * spec.opacity * 0.45,
-                        1.0,
-                    ),
-                    unlit: true,
-                    alpha_mode: AlphaMode::Add,
-                    cull_mode: Some(Face::Back),
-                    double_sided: false,
-                    ..default()
-                });
-                commands.spawn((
-                    Name::new(format!("TintedGlassCookie_{i}")),
-                    TintedGlassCookieEntity,
-                    MapEntity,
-                    PvsCluster::from_clusters(spec.clusters.clone()),
-                    Mesh3d(quad_mesh.clone()),
-                    MeshMaterial3d(mat),
-                    Transform {
-                        translation: spec.hit_pos_bevy
-                            + spec.hit_normal_bevy * TINTED_GLASS_SURFACE_OFFSET,
-                        rotation,
-                        scale: Vec3::new(spec.half_extents.x, spec.half_extents.y, 1.0),
-                    },
-                    Visibility::Inherited,
-                    all_scene_layers(),
-                    NotShadowCaster,
-                    NotShadowReceiver,
-                ));
-            }
+            let shared_mat = cache
+                .shared_material
+                .get_or_insert_with(|| {
+                    materials.add(StandardMaterial {
+                        base_color: Color::WHITE,
+                        base_color_texture: Some(cookie_tex),
+                        unlit: true,
+                        alpha_mode: AlphaMode::Add,
+                        cull_mode: Some(Face::Back),
+                        double_sided: false,
+                        ..default()
+                    })
+                })
+                .clone();
+            let mesh_handle = meshes.add(merged_mesh);
+            commands.spawn((
+                Name::new("TintedGlassCookies"),
+                TintedGlassCookieEntity,
+                MapEntity,
+                PvsCluster::from_clusters(merged_clusters),
+                Mesh3d(mesh_handle),
+                MeshMaterial3d(shared_mat),
+                Transform::IDENTITY,
+                Visibility::Inherited,
+                all_scene_layers(),
+                NotShadowCaster,
+                NotShadowReceiver,
+            ));
+            baked_count
+        } else {
+            0
         }
-        target_count
+    } else {
+        specs.len().min(MAX_TINTED_GLASS_COOKIES)
     };
 
     if let Some(mut rt) = runtime
@@ -894,22 +945,37 @@ mod tests {
             0
         );
 
-        // Enable r_expTintedGlassShadows: spawns 3 cookies.
+        // Enable r_expTintedGlassShadows: merges all 3 cookies into 1 vertex-colored mesh entity
+        // sharing 1 StandardMaterial (#370), while preserving the projected cookie count.
         {
             let mut cfg = app.world_mut().resource_mut::<VisualLabConfig>();
             cfg.enabled = true;
             cfg.tinted_glass_shadows = true;
         }
         app.update();
-        assert_eq!(cookie_count(&mut app), 3);
+        assert_eq!(cookie_count(&mut app), 1);
+        assert_eq!(app.world().resource::<Assets<StandardMaterial>>().len(), 1);
         assert_eq!(
             app.world()
                 .resource::<VisualLabRuntimeAssets>()
                 .tinted_glass_cookies,
             3
         );
+        {
+            let mut q = app
+                .world_mut()
+                .query_filtered::<&Mesh3d, With<TintedGlassCookieEntity>>();
+            let mesh_handle = q.single(app.world()).expect("single merged cookie mesh");
+            let mesh = app
+                .world()
+                .resource::<Assets<Mesh>>()
+                .get(&mesh_handle.0)
+                .expect("merged mesh asset");
+            assert_eq!(mesh.count_vertices(), 3 * 4);
+            assert!(mesh.attribute(Mesh::ATTRIBUTE_COLOR).is_some());
+        }
 
-        // Classic bypass despawns all cookies cleanly.
+        // Classic bypass despawns the merged cookie entity cleanly.
         app.world_mut()
             .insert_resource(RenderSettings::with_preset(VisualPreset::Classic));
         app.update();
@@ -921,11 +987,13 @@ mod tests {
             0
         );
 
-        // Re-enable Enhanced, then verify r_shadowQuality 0 despawns cookies cleanly.
+        // Re-enable Enhanced (reuses the cached shared StandardMaterial — still len == 1), then
+        // verify r_shadowQuality 0 despawns cookies cleanly.
         app.world_mut()
             .insert_resource(RenderSettings::with_preset(VisualPreset::Enhanced));
         app.update();
-        assert_eq!(cookie_count(&mut app), 3);
+        assert_eq!(cookie_count(&mut app), 1);
+        assert_eq!(app.world().resource::<Assets<StandardMaterial>>().len(), 1);
         app.world_mut()
             .resource_mut::<RenderSettings>()
             .overrides
