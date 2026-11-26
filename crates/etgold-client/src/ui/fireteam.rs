@@ -1131,10 +1131,7 @@ pub fn render_fireteam_system(
                     ui.add_space(3.0);
                     crate::ui::input_hints::render_input_hint_row(
                         ui,
-                        &[
-                            (prompt_keys.0.as_str(), "Yes"),
-                            (prompt_keys.1.as_str(), "No"),
-                        ],
+                        &[(prompt_keys.0, "Yes"), (prompt_keys.1, "No")],
                         10.5 * ts,
                     );
                 });

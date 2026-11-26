@@ -242,7 +242,7 @@ pub fn render_server_prompts_system(
                 ui.add_space(4.0);
                 crate::ui::input_hints::render_input_hint_row(
                     ui,
-                    &[(yes_key.as_str(), "Yes"), (no_key.as_str(), "No")],
+                    &[(yes_key, "Yes"), (no_key, "No")],
                     12.0,
                 );
             }

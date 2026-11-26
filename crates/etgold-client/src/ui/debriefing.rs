@@ -822,7 +822,7 @@ pub fn update_debriefing_system(
         db.show = false;
         if db.intermission_music_started {
             db.intermission_music_started = false;
-            if let Some(music) = music.as_deref_mut() {
+            if let Some(music) = music.as_mut() {
                 music.write(MusicCommand::Stop { fade_out_ms: 500 });
             }
         }
@@ -838,7 +838,7 @@ pub fn update_debriefing_system(
         if let Some(cmd) = intermission_music_command(winner, local_team, |path| {
             vfs.is_some_and(|v| v.exists(path))
         }) {
-            if let Some(music) = music.as_deref_mut() {
+            if let Some(music) = music.as_mut() {
                 music.write(cmd);
             }
             db.intermission_music_started = true;
@@ -1203,7 +1203,7 @@ fn campaign_panel(
                 .enumerate()
             {
                 let is_current = i32::try_from(i).is_ok_and(|i| i == current);
-                let map_winner = state.match_info.campaign_map_winner(i);
+                let map_winner = state.objective_cs.campaign_map_winner(i);
                 let marker = if is_current { "▶" } else { " " };
                 ui.label(
                     egui::RichText::new(format!("{marker} {}", i + 1))
