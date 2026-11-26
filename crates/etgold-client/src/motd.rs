@@ -163,9 +163,7 @@ pub fn is_unconfigured_or_legacy_motd_server(server: &str) -> bool {
     }
     let (host, _) = motd_target(trimmed);
     let host_lower = host.trim_end_matches('.').to_ascii_lowercase();
-    host_lower.is_empty()
-        || host_lower == "etlegacy.com"
-        || host_lower.ends_with(".etlegacy.com")
+    host_lower.is_empty() || host_lower == "etlegacy.com" || host_lower.ends_with(".etlegacy.com")
 }
 
 fn request_motd_system(cvars: Res<CvarStore>, mut state: ResMut<MotdState>) {

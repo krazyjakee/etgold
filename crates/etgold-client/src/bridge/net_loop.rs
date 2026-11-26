@@ -149,9 +149,7 @@ impl ClientEngineApi for CvarEngine<'_> {
     }
 
     fn get_cvar_cow(&self, name: &str) -> Option<std::borrow::Cow<'_, str>> {
-        self.cvars
-            .get_str(name)
-            .map(std::borrow::Cow::Borrowed)
+        self.cvars.get_str(name).map(std::borrow::Cow::Borrowed)
     }
 
     fn cvar_generation(&self) -> Option<u64> {

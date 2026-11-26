@@ -24,8 +24,8 @@ use etgold_cgame::CGameShaderRemap;
 use etgold_shader::{ShaderDef, ShaderLibrary, normalize_shader_name};
 
 use super::bsp_loader::{
-    MapVfsResource, MergedSunShadowSource, SunShadowCasterBatch, SunShadowCasterMeta,
-    TextureCache, build_model_shader_material, build_shader_material, should_skip_shadow_caster,
+    MapVfsResource, MergedSunShadowSource, SunShadowCasterBatch, SunShadowCasterMeta, TextureCache,
+    build_model_shader_material, build_shader_material, should_skip_shadow_caster,
 };
 use super::material::{
     LightgridVariantKey, ModelMaterialCache, Q3EnhancedMaterial, Q3MaterialAnimations,
@@ -952,8 +952,8 @@ mod tests {
 
     #[test]
     fn remaps_to_nodraw_hide_and_time_offsets_restart_the_stage_clock() {
-        use std::collections::BTreeSet;
         use super::super::material::Q3EnhancedKey;
+        use std::collections::BTreeSet;
         let root = std::env::temp_dir().join(format!("etgold_remap_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("etmain")).expect("etmain dir");

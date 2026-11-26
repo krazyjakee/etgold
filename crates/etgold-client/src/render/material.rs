@@ -1525,8 +1525,7 @@ pub fn extract_q3_uniform(
             u.flags |= Q3_FLAG_ALPHA_LT128;
         }
 
-        if matches!(stage.rgb_gen, RgbGen::Wave(_))
-            || matches!(stage.alpha_gen, AlphaGen::Wave(_))
+        if matches!(stage.rgb_gen, RgbGen::Wave(_)) || matches!(stage.alpha_gen, AlphaGen::Wave(_))
         {
             u.flags |= Q3_FLAG_HAS_WAVE_RGB;
         }
@@ -2775,9 +2774,11 @@ impl LightgridVariantKey {
         Self::Directional {
             ambient: lin(ambient),
             directed: lin(directed),
-            dir: dir
-                .to_array()
-                .map(|c| (c * Self::DIR_STEPS).round().clamp(-Self::DIR_STEPS, Self::DIR_STEPS) as i8),
+            dir: dir.to_array().map(|c| {
+                (c * Self::DIR_STEPS)
+                    .round()
+                    .clamp(-Self::DIR_STEPS, Self::DIR_STEPS) as i8
+            }),
         }
     }
 
@@ -2806,8 +2807,8 @@ impl LightgridVariantKey {
             } => {
                 let lin =
                     |v: [u16; 3]| Vec3::from_array(v.map(|c| f32::from(c) / Self::LINEAR_STEPS));
-                let d =
-                    Vec3::from_array(dir.map(|c| f32::from(c) / Self::DIR_STEPS)).normalize_or(Vec3::Y);
+                let d = Vec3::from_array(dir.map(|c| f32::from(c) / Self::DIR_STEPS))
+                    .normalize_or(Vec3::Y);
                 Some((lin(ambient), lin(directed), d))
             }
         }

@@ -808,8 +808,10 @@ pub fn update_held_weapons_system(
     };
     let scratch = &mut *scratch;
     let active_frame = frame.as_deref().filter(|f| f.active);
-    let use_recorded_shooters =
-        active_frame.is_some() && anchors.as_deref().is_some_and(|a| a.frame_shooters_recorded);
+    let use_recorded_shooters = active_frame.is_some()
+        && anchors
+            .as_deref()
+            .is_some_and(|a| a.frame_shooters_recorded);
     let now_ms = if let Some(f) = active_frame {
         if !use_recorded_shooters {
             collect_frame_shooters_into(

@@ -155,10 +155,7 @@ pub fn reproject_local_pose(
 /// Live camera-relative muzzle fallback (Bevy space) when `MuzzleAnchors::first_person` is not
 /// populated (e.g. `cg_drawGun 0`, scoped view, or the very first frame after switching weapons).
 #[must_use]
-pub fn fallback_local_muzzle_pose(
-    eye_et: glam::Vec3,
-    view_angles_deg: glam::Vec3,
-) -> (Vec3, Vec3) {
+pub fn fallback_local_muzzle_pose(eye_et: glam::Vec3, view_angles_deg: glam::Vec3) -> (Vec3, Vec3) {
     let axis = etgold_models::angles_to_axis(view_angles_deg);
     let muzzle_et = eye_et + axis.x_axis * 24.0 - axis.y_axis * 4.0 - axis.z_axis * 4.0;
     (
@@ -731,7 +728,8 @@ pub fn route_cgame_vfx(out: &CGameOutput, ctx: &VfxRouteCtx<'_>, rng: &mut u32) 
                         if shooter == Some(ctx.local.client_num)
                             && is_pliers_interaction_hint(ctx.local.server_cursor_hint)
                         {
-                            let (spark_pos, spark_normal) = tool_spark_pose(ctx, shooter, ev.origin);
+                            let (spark_pos, spark_normal) =
+                                tool_spark_pose(ctx, shooter, ev.origin);
                             routed.vfx.push(SpawnVfxEvent::ToolSparks {
                                 pos: spark_pos,
                                 normal: spark_normal,

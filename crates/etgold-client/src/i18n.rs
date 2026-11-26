@@ -826,7 +826,10 @@ fn apply_language_system(
     }
     *last_cvar_gen = Some(cvar_gen);
 
-    let lang = cvars.0.get_str("cl_lang").map_or(DEFAULT_LANGUAGE, str::trim);
+    let lang = cvars
+        .0
+        .get_str("cl_lang")
+        .map_or(DEFAULT_LANGUAGE, str::trim);
     let log_path = missing_translation_log_path(&cvars.0, lang);
     if *debug_log != log_path {
         set_missing_translation_log(log_path.clone().map(MissingTranslationLog::new));

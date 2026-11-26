@@ -286,8 +286,8 @@ pub fn effective_motion_blur_shutter(
     let vel_shutter = if dt_secs.is_finite() && dt_secs > 1e-4 {
         let omega = angle / dt_secs;
         if omega > MOTION_BLUR_FLICK_RAD_PER_SEC {
-            let vel_scale = (MOTION_BLUR_FLICK_RAD_PER_SEC / omega)
-                .clamp(MOTION_BLUR_MIN_FLICK_SCALE, 1.0);
+            let vel_scale =
+                (MOTION_BLUR_FLICK_RAD_PER_SEC / omega).clamp(MOTION_BLUR_MIN_FLICK_SCALE, 1.0);
             base_shutter * vel_scale
         } else {
             base_shutter
@@ -365,12 +365,8 @@ pub fn apply_visual_lab_camera_system(
     mut ibl_bake: Local<IblBakeState>,
     mut local_vol_hold: Local<LocalVolumetricHold>,
 ) {
-    let eff = CachedEffectiveVisualLab::resolve(
-        cached_eff.as_deref(),
-        &config,
-        &settings,
-        &loaded_map,
-    );
+    let eff =
+        CachedEffectiveVisualLab::resolve(cached_eff.as_deref(), &config, &settings, &loaded_map);
     let profile = settings.profile();
     let ibl_id = runtime.ibl_cubemap.as_ref().map(Handle::id);
     let current_render_frame = pipelines_ready
@@ -391,7 +387,9 @@ pub fn apply_visual_lab_camera_system(
         && ibl_id.is_some()
         && ibl_id == ibl_bake.cubemap_id
         && !cameras.is_empty()
-        && cameras.iter().all(|((_, _, _, _, env, _), ..)| env.is_some())
+        && cameras
+            .iter()
+            .all(|((_, _, _, _, env, _), ..)| env.is_some())
     {
         let bake_complete = if pipelines_ready.is_some() {
             let env_rf = *ibl_bake
@@ -532,9 +530,7 @@ pub fn apply_visual_lab_camera_system(
                 commands.entity(sun_entity).try_insert(VolumetricLight);
             }
         } else if has_volumetric_light {
-            commands
-                .entity(sun_entity)
-                .try_remove::<VolumetricLight>();
+            commands.entity(sun_entity).try_remove::<VolumetricLight>();
         }
     }
     // The volume rides on the (first) game camera so it always surrounds the view.
@@ -990,12 +986,8 @@ pub fn sync_camera_motion_history_system(
     mut history: Local<CameraMotionHistoryState>,
 ) {
     let history = &mut *history;
-    let eff = CachedEffectiveVisualLab::resolve(
-        cached_eff.as_deref(),
-        &config,
-        &settings,
-        &loaded_map,
-    );
+    let eff =
+        CachedEffectiveVisualLab::resolve(cached_eff.as_deref(), &config, &settings, &loaded_map);
     if !motion_vectors_needed(&eff) {
         if history.initialized || !history.cameras.is_empty() {
             *history = CameraMotionHistoryState::default();
@@ -1040,15 +1032,8 @@ pub fn sync_camera_motion_history_system(
     let global_cut = map_changed || live_cut;
 
     let dt = time.as_deref().map_or(0.0, Time::delta_secs);
-    for (
-        cam_entity,
-        gt,
-        camera_opt,
-        projection,
-        mut taa_opt,
-        mut mb_opt,
-        mut prev_view_opt,
-    ) in &mut cameras
+    for (cam_entity, gt, camera_opt, projection, mut taa_opt, mut mb_opt, mut prev_view_opt) in
+        &mut cameras
     {
         let affine = gt.affine();
         let finite = affine_is_finite(&affine);
@@ -2100,9 +2085,7 @@ mod tests {
             .reset = false;
         app.update();
         assert!(!app.world().get::<TemporalAntiAliasing>(cam).unwrap().reset);
-        assert!(
-            (app.world().get::<MotionBlur>(cam).unwrap().shutter_angle - 0.3).abs() < 1e-5
-        );
+        assert!((app.world().get::<MotionBlur>(cam).unwrap().shutter_angle - 0.3).abs() < 1e-5);
 
         // 1. Single-frame camera jump > 128 Quake units resets TAA, snaps PreviousViewData, and
         // suppresses MotionBlur for the cut frame.
@@ -2114,7 +2097,10 @@ mod tests {
         *app.world_mut().get_mut::<GlobalTransform>(cam).unwrap() = jumped_gt;
         app.update();
         assert!(app.world().get::<TemporalAntiAliasing>(cam).unwrap().reset);
-        assert_eq!(app.world().get::<MotionBlur>(cam).unwrap().shutter_angle, 0.0);
+        assert_eq!(
+            app.world().get::<MotionBlur>(cam).unwrap().shutter_angle,
+            0.0
+        );
         let snapped_view = app
             .world()
             .get::<PreviousViewData>(cam)
@@ -2129,15 +2115,16 @@ mod tests {
             .reset = false;
         app.update();
         assert!(!app.world().get::<TemporalAntiAliasing>(cam).unwrap().reset);
-        assert!(
-            (app.world().get::<MotionBlur>(cam).unwrap().shutter_angle - 0.3).abs() < 1e-5
-        );
+        assert!((app.world().get::<MotionBlur>(cam).unwrap().shutter_angle - 0.3).abs() < 1e-5);
 
         // 2. Map change resets TAA and suppresses blur for the cut frame.
         app.world_mut().resource_mut::<LoadedMapAssets>().map_name = Some("goldrush".into());
         app.update();
         assert!(app.world().get::<TemporalAntiAliasing>(cam).unwrap().reset);
-        assert_eq!(app.world().get::<MotionBlur>(cam).unwrap().shutter_angle, 0.0);
+        assert_eq!(
+            app.world().get::<MotionBlur>(cam).unwrap().shutter_angle,
+            0.0
+        );
 
         // 3. Live `EF_TELEPORT_BIT` flip & spectator follow-target switch trigger hard cuts.
         let clipmap = etgold_physics::ClipMap::empty();
@@ -2159,9 +2146,7 @@ mod tests {
             .reset = false;
         app.update();
         assert!(!app.world().get::<TemporalAntiAliasing>(cam).unwrap().reset);
-        assert!(
-            (app.world().get::<MotionBlur>(cam).unwrap().shutter_angle - 0.3).abs() < 1e-5
-        );
+        assert!((app.world().get::<MotionBlur>(cam).unwrap().shutter_angle - 0.3).abs() < 1e-5);
 
         // Flip `EF_TELEPORT_BIT`: resets TAA and zeroes cut-frame motion blur.
         ps.e_flags ^= etgold_cgame::EF_TELEPORT_BIT;
@@ -2173,7 +2158,10 @@ mod tests {
             .predict_player_state(&ps, 150, &clipmap, &[]);
         app.update();
         assert!(app.world().get::<TemporalAntiAliasing>(cam).unwrap().reset);
-        assert_eq!(app.world().get::<MotionBlur>(cam).unwrap().shutter_angle, 0.0);
+        assert_eq!(
+            app.world().get::<MotionBlur>(cam).unwrap().shutter_angle,
+            0.0
+        );
 
         // Switch spectator follow target (`client_num`): resets TAA and zeroes cut-frame blur.
         app.world_mut()
@@ -2191,7 +2179,10 @@ mod tests {
             .predict_player_state(&ps, 200, &clipmap, &[]);
         app.update();
         assert!(app.world().get::<TemporalAntiAliasing>(cam).unwrap().reset);
-        assert_eq!(app.world().get::<MotionBlur>(cam).unwrap().shutter_angle, 0.0);
+        assert_eq!(
+            app.world().get::<MotionBlur>(cam).unwrap().shutter_angle,
+            0.0
+        );
 
         // 4. Non-finite camera GlobalTransform triggers hard cut without panicking.
         app.world_mut()
@@ -2202,7 +2193,10 @@ mod tests {
             GlobalTransform::from_translation(Vec3::NAN);
         app.update();
         assert!(app.world().get::<TemporalAntiAliasing>(cam).unwrap().reset);
-        assert_eq!(app.world().get::<MotionBlur>(cam).unwrap().shutter_angle, 0.0);
+        assert_eq!(
+            app.world().get::<MotionBlur>(cam).unwrap().shutter_angle,
+            0.0
+        );
     }
 
     #[test]
@@ -2214,7 +2208,10 @@ mod tests {
         let base = effective_motion_blur_shutter(1.0, false, false, 0.01, 1.0 / 60.0);
         assert!((base - 0.5).abs() < 1e-6);
         let flick = effective_motion_blur_shutter(1.0, false, false, FRAC_PI_2, 1.0 / 60.0);
-        assert!(flick > 0.0 && flick < 0.05, "flick shutter not clamped: {flick}");
+        assert!(
+            flick > 0.0 && flick < 0.05,
+            "flick shutter not clamped: {flick}"
+        );
         assert_eq!(
             effective_motion_blur_shutter(1.0, true, false, 0.0, 1.0 / 60.0),
             0.0
@@ -2251,14 +2248,15 @@ mod tests {
             .unwrap()
             .reset = false;
         app.update();
-        assert!(
-            (app.world().get::<MotionBlur>(cam).unwrap().shutter_angle - 0.4).abs() < 1e-5
-        );
+        assert!((app.world().get::<MotionBlur>(cam).unwrap().shutter_angle - 0.4).abs() < 1e-5);
 
         // Sniper scope suppresses MotionBlur to 0.0 and triggers TAA cut reset on entry.
         app.world_mut().resource_mut::<ZoomOverlayState>().scoped = true;
         app.update();
-        assert_eq!(app.world().get::<MotionBlur>(cam).unwrap().shutter_angle, 0.0);
+        assert_eq!(
+            app.world().get::<MotionBlur>(cam).unwrap().shutter_angle,
+            0.0
+        );
         assert!(app.world().get::<TemporalAntiAliasing>(cam).unwrap().reset);
 
         // Holding scope keeps MotionBlur suppressed without re-resetting TAA.
@@ -2267,7 +2265,10 @@ mod tests {
             .unwrap()
             .reset = false;
         app.update();
-        assert_eq!(app.world().get::<MotionBlur>(cam).unwrap().shutter_angle, 0.0);
+        assert_eq!(
+            app.world().get::<MotionBlur>(cam).unwrap().shutter_angle,
+            0.0
+        );
         assert!(!app.world().get::<TemporalAntiAliasing>(cam).unwrap().reset);
 
         // Binoculars also suppress MotionBlur cleanly.
@@ -2277,16 +2278,22 @@ mod tests {
             z.binoculars = true;
         }
         app.update();
-        assert_eq!(app.world().get::<MotionBlur>(cam).unwrap().shutter_angle, 0.0);
+        assert_eq!(
+            app.world().get::<MotionBlur>(cam).unwrap().shutter_angle,
+            0.0
+        );
 
         // Unscoping restores hipfire blur on the steady frame after the zoom-out cut.
-        app.world_mut().resource_mut::<ZoomOverlayState>().binoculars = false;
+        app.world_mut()
+            .resource_mut::<ZoomOverlayState>()
+            .binoculars = false;
         app.update();
-        assert_eq!(app.world().get::<MotionBlur>(cam).unwrap().shutter_angle, 0.0);
-        app.update();
-        assert!(
-            (app.world().get::<MotionBlur>(cam).unwrap().shutter_angle - 0.4).abs() < 1e-5
+        assert_eq!(
+            app.world().get::<MotionBlur>(cam).unwrap().shutter_angle,
+            0.0
         );
+        app.update();
+        assert!((app.world().get::<MotionBlur>(cam).unwrap().shutter_angle - 0.4).abs() < 1e-5);
 
         // Narrow perspective FOV (< 44.5 deg horizontal) also suppresses MotionBlur even without
         // `ZoomOverlayState` flags.
@@ -2297,7 +2304,10 @@ mod tests {
                 ..default()
             });
         app.update();
-        assert_eq!(app.world().get::<MotionBlur>(cam).unwrap().shutter_angle, 0.0);
+        assert_eq!(
+            app.world().get::<MotionBlur>(cam).unwrap().shutter_angle,
+            0.0
+        );
 
         // Restore wide FOV, settle, then simulate a 90-deg flick in 16 ms -> shutter clamped.
         *app.world_mut().get_mut::<Projection>(cam).unwrap() =
@@ -2308,9 +2318,7 @@ mod tests {
             });
         app.update();
         app.update();
-        assert!(
-            (app.world().get::<MotionBlur>(cam).unwrap().shutter_angle - 0.4).abs() < 1e-5
-        );
+        assert!((app.world().get::<MotionBlur>(cam).unwrap().shutter_angle - 0.4).abs() < 1e-5);
         app.world_mut()
             .resource_mut::<Time>()
             .advance_by(Duration::from_secs_f32(1.0 / 60.0));
@@ -2318,6 +2326,9 @@ mod tests {
             GlobalTransform::from_rotation(Quat::from_rotation_y(FRAC_PI_2));
         app.update();
         let clamped = app.world().get::<MotionBlur>(cam).unwrap().shutter_angle;
-        assert!(clamped > 0.0 && clamped < 0.05, "expected clamped flick shutter, got {clamped}");
+        assert!(
+            clamped > 0.0 && clamped < 0.05,
+            "expected clamped flick shutter, got {clamped}"
+        );
     }
 }

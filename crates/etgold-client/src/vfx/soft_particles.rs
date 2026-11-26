@@ -1044,7 +1044,10 @@ mod tests {
             .clone()
             .expect("active depth image");
         for (ent, expected) in [(smoke_ent, covert_soft), (fire_ent, fire_soft)] {
-            assert_eq!(app.world().get::<ParticleEffect>(ent).unwrap().handle, expected);
+            assert_eq!(
+                app.world().get::<ParticleEffect>(ent).unwrap().handle,
+                expected
+            );
             assert!(app.world().get::<SoftDepthParticle>(ent).is_some());
             assert_eq!(
                 app.world().get::<EffectMaterial>(ent).unwrap().images,

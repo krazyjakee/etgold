@@ -100,12 +100,8 @@ pub fn update_alpha_shadows_system(
     mut eyes: Local<Vec<Vec3>>,
     mut was_active: Local<bool>,
 ) {
-    let eff = CachedEffectiveVisualLab::resolve(
-        cached_eff.as_deref(),
-        &config,
-        &settings,
-        &loaded_map,
-    );
+    let eff =
+        CachedEffectiveVisualLab::resolve(cached_eff.as_deref(), &config, &settings, &loaded_map);
     let profile = settings.profile();
     let has_sun = runtime.as_deref().is_some_and(|rt| rt.has_sun);
     let active = eff.active

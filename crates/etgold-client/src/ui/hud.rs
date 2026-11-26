@@ -1602,8 +1602,9 @@ pub fn update_hud_decor_system(
             if *icon == HudDynamicIcon::Weapon
                 && let Some(mut node) = node
             {
-                let (w_pct, h_pct) = weapon_img_size
-                    .map_or((100.0, 100.0), |sz| fit_icon_percent(sz, layout::WEAPON_ICON));
+                let (w_pct, h_pct) = weapon_img_size.map_or((100.0, 100.0), |sz| {
+                    fit_icon_percent(sz, layout::WEAPON_ICON)
+                });
                 node.width = Val::Percent(w_pct);
                 node.height = Val::Percent(h_pct);
             }

@@ -563,12 +563,8 @@ pub fn update_tinted_glass_shadows_system(
     mut cache: Local<TintedGlassRenderCache>,
     mut was_active: Local<bool>,
 ) {
-    let eff = CachedEffectiveVisualLab::resolve(
-        cached_eff.as_deref(),
-        &config,
-        &settings,
-        &loaded_map,
-    );
+    let eff =
+        CachedEffectiveVisualLab::resolve(cached_eff.as_deref(), &config, &settings, &loaded_map);
     let profile = settings.profile();
     let has_sun = runtime.as_deref().is_some_and(|rt| rt.has_sun);
     let want_active = eff.active

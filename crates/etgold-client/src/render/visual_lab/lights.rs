@@ -154,12 +154,8 @@ pub fn update_visual_lab_lights_system(
     light_layers: Query<Option<&RenderLayers>, With<PointLight>>,
     mut state: Local<VisualLabLightsState>,
 ) {
-    let eff = CachedEffectiveVisualLab::resolve(
-        cached_eff.as_deref(),
-        &config,
-        &settings,
-        &loaded_map,
-    );
+    let eff =
+        CachedEffectiveVisualLab::resolve(cached_eff.as_deref(), &config, &settings, &loaded_map);
     let allow_shadows = dynamic_shadows_allowed(eff.dynamic_shadows, &settings);
     let allow_volumetric = eff.volumetric_local_lights;
     let profile = settings.profile();

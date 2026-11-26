@@ -35,12 +35,12 @@ use bevy::render::render_resource::{
     TextureViewId,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
-use bevy::render::view::{
-    ExtractedView, ViewTarget, ViewUniform, ViewUniformOffset, ViewUniforms,
-};
+use bevy::render::view::{ExtractedView, ViewTarget, ViewUniform, ViewUniformOffset, ViewUniforms};
 use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems};
 
-use super::{CachedEffectiveVisualLab, EffectiveVisualLab, VisualLabConfig, VisualLabRuntimeAssets};
+use super::{
+    CachedEffectiveVisualLab, EffectiveVisualLab, VisualLabConfig, VisualLabRuntimeAssets,
+};
 use crate::render::bsp_loader::LoadedMapAssets;
 use crate::render::presets::RenderSettings;
 use crate::render::sky::SkyPortalCamera;
@@ -163,7 +163,14 @@ pub fn contact_shadows_for(
     clip_from_view: Mat4,
 ) -> Option<ContactShadowsSettings> {
     let eff = config.effective(settings.preset, map_name);
-    contact_shadows_from_effective(eff, settings, runtime, camera_transform, clip_from_view, None)
+    contact_shadows_from_effective(
+        eff,
+        settings,
+        runtime,
+        camera_transform,
+        clip_from_view,
+        None,
+    )
 }
 
 /// Cached inputs for [`sync_contact_shadows_system`] (`#337`) so unchanged frames skip
@@ -199,12 +206,8 @@ pub fn sync_contact_shadows_system(
     >,
     mut cache: Local<ContactShadowsSyncCache>,
 ) {
-    let eff = CachedEffectiveVisualLab::resolve(
-        cached_eff.as_deref(),
-        &config,
-        &settings,
-        &loaded_map,
-    );
+    let eff =
+        CachedEffectiveVisualLab::resolve(cached_eff.as_deref(), &config, &settings, &loaded_map);
     let profile = settings.profile();
     let enabled = eff.contact_shadows
         && runtime.has_sun
@@ -465,7 +468,16 @@ fn contact_shadows_pass(
     uniforms: Res<ComponentUniforms<ContactShadowsSettings>>,
     view_uniforms: Res<ViewUniforms>,
     mut ctx: RenderContext,
-    mut cached: Local<Option<(BufferId, BufferId, TextureViewId, TextureViewId, bool, BindGroup)>>,
+    mut cached: Local<
+        Option<(
+            BufferId,
+            BufferId,
+            TextureViewId,
+            TextureViewId,
+            bool,
+            BindGroup,
+        )>,
+    >,
 ) {
     let (target, prepass, view_pipeline, uniform_index, view_uniform_offset) = view.into_inner();
     let Some(depth_view) = prepass.depth_only_view() else {

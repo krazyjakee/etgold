@@ -632,12 +632,8 @@ pub fn update_water_waves_system(
     if query.is_empty() {
         return;
     }
-    let eff = CachedEffectiveVisualLab::resolve(
-        cached_eff.as_deref(),
-        &config,
-        &settings,
-        &loaded_map,
-    );
+    let eff =
+        CachedEffectiveVisualLab::resolve(cached_eff.as_deref(), &config, &settings, &loaded_map);
     let active = eff.water_waves && settings.water_quality() > 0.05;
     if !active && !*was_active {
         return;
@@ -1466,7 +1462,7 @@ mod tests {
         assert!(
             (water_wave_update_interval(near_d2, false)
                 - f64::from(WATER_WAVES_NEAR_UPDATE_INTERVAL))
-                .abs()
+            .abs()
                 < 1e-6
         );
         assert!(

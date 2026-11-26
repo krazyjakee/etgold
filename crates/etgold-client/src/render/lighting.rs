@@ -461,7 +461,10 @@ pub fn pack_lightmap_atlas(slabs: &[Vec<u8>]) -> (Vec<LightmapAtlasPage>, Vec<Li
             tiles.push(LightmapTile {
                 page: page_idx,
                 uv_rect: Rect::from_corners(min, max),
-                inset: LightmapTile::half_texel_inset(LIGHTMAP_WIDTH as u32, LIGHTMAP_HEIGHT as u32),
+                inset: LightmapTile::half_texel_inset(
+                    LIGHTMAP_WIDTH as u32,
+                    LIGHTMAP_HEIGHT as u32,
+                ),
             });
         }
         pages.push((width as u32, height as u32, pixels));

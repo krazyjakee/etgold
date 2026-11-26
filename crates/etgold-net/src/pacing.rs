@@ -450,7 +450,10 @@ mod tests {
         for w in emitted.windows(2) {
             assert_eq!(w[1].server_time - w[0].server_time, 8);
         }
-        assert_eq!(emitted[1].up_move, 127, "latched wheel jump reaches next tick");
+        assert_eq!(
+            emitted[1].up_move, 127,
+            "latched wheel jump reaches next tick"
+        );
         assert_eq!(emitted[1].buttons, 1, "latched button reaches next tick");
         assert_eq!(emitted[2].up_move, 0, "latched tap consumed once");
 
@@ -464,7 +467,10 @@ mod tests {
                 slow_times.push(c.server_time);
             });
         }
-        assert_eq!(slow_times, vec![2000, 2008, 2016, 2024, 2032, 2040, 2048, 2056, 2064]);
+        assert_eq!(
+            slow_times,
+            vec![2000, 2008, 2016, 2024, 2032, 2040, 2048, 2056, 2064]
+        );
     }
 
     #[test]

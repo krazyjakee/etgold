@@ -578,7 +578,10 @@ mod tests {
             r"\V2\0 fs_game evil\V3\0 cl_guid X\V4\0 cg_fov 90",
         );
         sv.update(cs, &cvars);
-        assert_eq!(sv.apply(&mut cvars), vec![("cg_fov".to_owned(), "90".to_owned())]);
+        assert_eq!(
+            sv.apply(&mut cvars),
+            vec![("cg_fov".to_owned(), "90".to_owned())]
+        );
         assert_eq!(cvars.get_str("version"), Some("ET 2.60b"));
         assert_eq!(cvars.get_str("net_qport"), Some("1234"));
         assert_eq!(cvars.get_str("fs_game"), Some("etmain"));
@@ -594,12 +597,33 @@ mod tests {
         assert_eq!(etl_default.enforce("333").as_deref(), Some("125"));
         assert_eq!(etl_default.enforce("125"), None);
 
-        assert_eq!(rule("5 com_maxfps 40 500").enforce("0").as_deref(), Some("500"));
-        assert_eq!(rule("5 com_maxfps 40 0").enforce("0").as_deref(), Some("1000"));
-        assert_eq!(rule("4 com_maxfps 250").enforce("0").as_deref(), Some("250"));
-        assert_eq!(rule("3 com_maxfps 250").enforce("0").as_deref(), Some("249"));
-        assert_eq!(rule("2 com_maxfps 40").enforce("0").as_deref(), Some("1000"));
-        assert_eq!(rule("1 com_maxfps 40").enforce("0").as_deref(), Some("1000"));
-        assert_eq!(rule("0 com_maxfps 125").enforce("0").as_deref(), Some("125"));
+        assert_eq!(
+            rule("5 com_maxfps 40 500").enforce("0").as_deref(),
+            Some("500")
+        );
+        assert_eq!(
+            rule("5 com_maxfps 40 0").enforce("0").as_deref(),
+            Some("1000")
+        );
+        assert_eq!(
+            rule("4 com_maxfps 250").enforce("0").as_deref(),
+            Some("250")
+        );
+        assert_eq!(
+            rule("3 com_maxfps 250").enforce("0").as_deref(),
+            Some("249")
+        );
+        assert_eq!(
+            rule("2 com_maxfps 40").enforce("0").as_deref(),
+            Some("1000")
+        );
+        assert_eq!(
+            rule("1 com_maxfps 40").enforce("0").as_deref(),
+            Some("1000")
+        );
+        assert_eq!(
+            rule("0 com_maxfps 125").enforce("0").as_deref(),
+            Some("125")
+        );
     }
 }

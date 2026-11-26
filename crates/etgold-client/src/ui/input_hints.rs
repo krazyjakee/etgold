@@ -113,11 +113,17 @@ pub fn paint_mouse_icon(
 
     // Button divider lines.
     painter.line_segment(
-        [egui::pos2(rect.left() + 1.0, split_y), egui::pos2(rect.right() - 1.0, split_y)],
+        [
+            egui::pos2(rect.left() + 1.0, split_y),
+            egui::pos2(rect.right() - 1.0, split_y),
+        ],
         egui::Stroke::new(0.9, egui_colors::ET_BORDER),
     );
     painter.line_segment(
-        [egui::pos2(mid_x, rect.top() + 1.0), egui::pos2(mid_x, split_y)],
+        [
+            egui::pos2(mid_x, rect.top() + 1.0),
+            egui::pos2(mid_x, split_y),
+        ],
         egui::Stroke::new(0.9, egui_colors::ET_BORDER),
     );
 
@@ -157,9 +163,9 @@ pub fn render_glyph(ui: &mut egui::Ui, glyph: &InputGlyph, font_size: f32) {
         }
         InputGlyph::Keycap(label) => {
             let key_font = egui::FontId::monospace((font_size * 0.85).max(9.0));
-            let galley = ui
-                .painter()
-                .layout_no_wrap(label.clone(), key_font, egui_colors::ACCENT_GOLD);
+            let galley =
+                ui.painter()
+                    .layout_no_wrap(label.clone(), key_font, egui_colors::ACCENT_GOLD);
             let pad_x = (font_size * 0.36).max(3.5);
             let h = (font_size * 1.22).clamp(13.0, 22.0);
             let w = (galley.size().x + pad_x * 2.0).max(h);
@@ -237,10 +243,7 @@ mod tests {
             InputGlyph::parse("ESCAPE"),
             InputGlyph::Keycap("ESC".to_owned())
         );
-        assert_eq!(
-            InputGlyph::parse("l"),
-            InputGlyph::Keycap("L".to_owned())
-        );
+        assert_eq!(InputGlyph::parse("l"), InputGlyph::Keycap("L".to_owned()));
         assert_eq!(
             InputGlyph::parse("(mvactivate)"),
             InputGlyph::Keycap("UNBOUND".to_owned())

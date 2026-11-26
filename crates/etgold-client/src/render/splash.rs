@@ -56,7 +56,11 @@ pub struct WaterSplashAssets {
 
 impl WaterSplashAssets {
     fn quantize_rgb(v: f32) -> u8 {
-        let clamped = if v.is_finite() { v.clamp(0.0, 1.0) } else { 1.0 };
+        let clamped = if v.is_finite() {
+            v.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
         (clamped * f32::from(SPLASH_RGB_STEPS)).round() as u8
     }
 
@@ -126,7 +130,11 @@ impl WaterSplashAssets {
 /// fading out.
 #[must_use]
 pub fn splash_curve(t: f32, radius: f32, alpha: f32) -> (f32, f32) {
-    let t = if t.is_finite() { t.clamp(0.0, 1.0) } else { 1.0 };
+    let t = if t.is_finite() {
+        t.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
     let radius = if radius.is_finite() {
         radius.max(0.0)
     } else {
@@ -318,7 +326,11 @@ mod tests {
         // Ring mesh is GPU-only (RENDER_WORLD) and cached material uses linear RGBA (#372).
         let assets = app.world().resource::<WaterSplashAssets>();
         let ring_handle = assets.ring.as_ref().expect("ring mesh");
-        let ring = app.world().resource::<Assets<Mesh>>().get(ring_handle).unwrap();
+        let ring = app
+            .world()
+            .resource::<Assets<Mesh>>()
+            .get(ring_handle)
+            .unwrap();
         assert_eq!(ring.asset_usage, RenderAssetUsages::RENDER_WORLD);
         let mat_handle = assets.materials.values().next().expect("cached material");
         let mat = app

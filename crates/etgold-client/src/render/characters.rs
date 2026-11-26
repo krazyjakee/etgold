@@ -1321,9 +1321,7 @@ pub fn animate_characters_system(
         .and_then(|c| c.0.get_f32("cg_swingSpeed"))
         .unwrap_or(DEFAULT_SWING_SPEED);
     let lod_settings = lod_settings.as_deref().copied().unwrap_or_default();
-    let smooth_animations = cached_vl
-        .as_deref()
-        .is_some_and(|c| c.0.smooth_animations);
+    let smooth_animations = cached_vl.as_deref().is_some_and(|c| c.0.smooth_animations);
     let camera = cameras.iter().next().map(MainCameraView::new);
 
     // Zero overhead when `r_expSmoothAnimations` is off: only select near-field smooth rigs
@@ -1910,10 +1908,10 @@ mod tests {
         use bevy::ecs::world::CommandQueue;
         use etgold_shader::ShaderLibrary;
 
+        use super::super::TextureCache;
         use super::super::lighting::LightgridTemplate;
         use super::super::material::Q3MaterialAnimations;
         use super::super::presets::RenderSettings;
-        use super::super::TextureCache;
 
         let mut lib = ShaderLibrary::new();
         lib.add_script(
@@ -1968,18 +1966,14 @@ mod tests {
 
         // Omitted-rgbGen body shader, blend rank badge, and bare texture must all be lit &
         // lightgrid-eligible (`Q3_META_IS_DYNAMIC_MODEL`, `unlit: false`, no fullbright flags).
-        let body = character_surface_material(
-            &mut ctx,
-            "models/players/temperate/axis/soldier/body",
-        )
-        .expect("body material");
-        let rank = character_surface_material(&mut ctx, "gfx/hud/ranks/rank3")
-            .expect("rank material");
-        let bare = character_surface_material(
-            &mut ctx,
-            "models/players/temperate/allied/helmet.tga",
-        )
-        .expect("bare material");
+        let body =
+            character_surface_material(&mut ctx, "models/players/temperate/axis/soldier/body")
+                .expect("body material");
+        let rank =
+            character_surface_material(&mut ctx, "gfx/hud/ranks/rank3").expect("rank material");
+        let bare =
+            character_surface_material(&mut ctx, "models/players/temperate/allied/helmet.tga")
+                .expect("bare material");
         let additive =
             character_surface_material(&mut ctx, "models/players/glow_fx").expect("glow");
 

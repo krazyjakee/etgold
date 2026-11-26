@@ -232,8 +232,14 @@ pub fn register_offline_commands_system(
     }
     if let Some(mut cvars) = cvars {
         let _ = cvars.0.register("g_fixedphysics", "1", CvarFlags::empty());
-        let _ = cvars.0.register("g_fixedphysicsfps", "125", CvarFlags::empty());
-        let _ = cvars.0.register("g_jumpDelay", &PM_JUMP_DELAY.to_string(), CvarFlags::empty());
+        let _ = cvars
+            .0
+            .register("g_fixedphysicsfps", "125", CvarFlags::empty());
+        let _ = cvars.0.register(
+            "g_jumpDelay",
+            &PM_JUMP_DELAY.to_string(),
+            CvarFlags::empty(),
+        );
     }
 }
 
@@ -690,18 +696,21 @@ fn drive_player(
 
     // Instantaneous 0 ms mouse look on every render frame; smooth sub-tick translation.
     let render_origin = player.prev_origin.lerp(player.ps.origin, alpha);
-    let render_vh = player.prev_view_height
-        + (player.ps.view_height as f32 - player.prev_view_height) * alpha;
+    let render_vh =
+        player.prev_view_height + (player.ps.view_height as f32 - player.prev_view_height) * alpha;
     let render_lean = player.prev_leanf + (player.ps.leanf - player.prev_leanf) * alpha;
     let render_angles = if paused {
         player.ps.view_angles
     } else {
         let pitch_short = (etgold_net::angle2short(cmd.angles.x) as i32
-            + etgold_net::angle2short(player.ps.delta_angles.x) as i32) as i16;
+            + etgold_net::angle2short(player.ps.delta_angles.x) as i32)
+            as i16;
         let yaw_short = (etgold_net::angle2short(cmd.angles.y) as i32
-            + etgold_net::angle2short(player.ps.delta_angles.y) as i32) as i16;
+            + etgold_net::angle2short(player.ps.delta_angles.y) as i32)
+            as i16;
         let roll_short = (etgold_net::angle2short(cmd.angles.z) as i32
-            + etgold_net::angle2short(player.ps.delta_angles.z) as i32) as i16;
+            + etgold_net::angle2short(player.ps.delta_angles.z) as i32)
+            as i16;
         glam::Vec3::new(
             etgold_net::short2angle(pitch_short.clamp(-16000, 16000)),
             etgold_net::short2angle(yaw_short),

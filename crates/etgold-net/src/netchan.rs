@@ -890,7 +890,13 @@ mod tests {
         let small = b"hello world";
         assert!(!client.transmit_into(small, &mut tx_buf).unwrap());
         let hdr = server.process_into(&tx_buf, &mut rx_buf).unwrap().unwrap();
-        assert_eq!(hdr, NetchanHeader { sequence: 1, dropped: 0 });
+        assert_eq!(
+            hdr,
+            NetchanHeader {
+                sequence: 1,
+                dropped: 0
+            }
+        );
         assert_eq!(rx_buf.as_slice(), small);
         assert_eq!(tx_buf.as_ptr(), tx_ptr);
         assert_eq!(rx_buf.as_ptr(), rx_ptr);
@@ -910,7 +916,13 @@ mod tests {
         }
         assert_eq!(frames, 3);
         let hdr = done.expect("final fragment must complete");
-        assert_eq!(hdr, NetchanHeader { sequence: 2, dropped: 0 });
+        assert_eq!(
+            hdr,
+            NetchanHeader {
+                sequence: 2,
+                dropped: 0
+            }
+        );
         assert_eq!(rx_buf, big);
         assert_eq!(tx_buf.as_ptr(), tx_ptr);
         assert_eq!(rx_buf.as_ptr(), rx_ptr);

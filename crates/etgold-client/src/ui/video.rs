@@ -733,9 +733,8 @@ pub fn reconcile_window_physical_size_system(
         *mismatch_frames = 0;
         return;
     }
-    let actual = bevy::winit::WINIT_WINDOWS.with_borrow(|winit_windows| {
-        winit_windows.get_window(entity).map(|w| w.inner_size())
-    });
+    let actual = bevy::winit::WINIT_WINDOWS
+        .with_borrow(|winit_windows| winit_windows.get_window(entity).map(|w| w.inner_size()));
     let Some(actual) = actual else {
         return;
     };

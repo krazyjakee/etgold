@@ -318,7 +318,11 @@ pub const STOCK_COMPONENTS: &[(&str, VRect, bool)] = &[
     ("xpgain", VRect::new(400.0, 235.0, 178.0, 53.0), true),
     ("compass", VRect::new(504.0, 0.0, 132.0, 132.0), true),
     // ETGold extras (no ET:Legacy equivalent; ignored by ET:Legacy when loading).
-    ("objectiveline", VRect::new(400.0, 168.0, 237.0, 12.0), false),
+    (
+        "objectiveline",
+        VRect::new(400.0, 168.0, 237.0, 12.0),
+        false,
+    ),
     ("vsay", VRect::new(4.0, 104.0, 220.0, 94.0), true),
     // Shoutcaster overlay (#106).
     (

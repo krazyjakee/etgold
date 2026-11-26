@@ -37,13 +37,13 @@ use crate::ui::state::{ChatChannel, ChatSubmitEvent, CvarStore, PlayerClass, Tea
 use crate::ui::stats::{
     PlayerStats, SKILL_NAMES, StatsState, UiServerCommand, WEAPON_STATS_INFO, request_statsdump,
 };
-use crate::ui::vfs_assets::{
-    UiVfsImages, class_icon_path, egui_texture, rank_icon_path, skill_medal_path, team_flag_path,
-    team_win_flag_path, team_win_text_path,
-};
 use crate::ui::theme::{
     egui_colors, et_close_x_button, et_ingame_frame, et_primary_button, et_progress_bar,
     et_subwindow, et_titlebar, label_quake_colored,
+};
+use crate::ui::vfs_assets::{
+    UiVfsImages, class_icon_path, egui_texture, rank_icon_path, skill_medal_path, team_flag_path,
+    team_win_flag_path, team_win_text_path,
 };
 
 /// `CS_ENDGAME_STATS`.
@@ -1040,12 +1040,7 @@ fn fixed_cell(ui: &mut egui::Ui, width: f32, height: f32, add: impl FnOnce(&mut 
 /// `CG_Debriefing_PlayerSkills_Draw`: the selected player's 7 skills with stock W:ET medal
 /// icons (`gfx/limbo/medals00..06`), level stars (levels the server's `CS_UPGRADERANGE` disables
 /// are dimmed red), XP progress bars, and, for the local player, the levels gained this map.
-fn skills_panel(
-    ui: &mut egui::Ui,
-    state: &CGameState,
-    db: &DebriefingState,
-    icons: &DebriefIcons,
-) {
+fn skills_panel(ui: &mut egui::Ui, state: &CGameState, db: &DebriefingState, icons: &DebriefIcons) {
     let avail_w = ui.available_width().max(260.0);
     ui.set_width(avail_w);
     let Some(p) = state.players.get(&db.selected_client) else {
@@ -1060,8 +1055,8 @@ fn skills_panel(
     const NAME_W: f32 = 104.0;
     const STARS_W: f32 = 52.0;
     const LVL_W: f32 = 76.0;
-    let bar_w = (avail_w - (MEDAL_W + NAME_W + STARS_W + LVL_W) - COL_SPACING_X * 4.0 - 4.0)
-        .max(84.0);
+    let bar_w =
+        (avail_w - (MEDAL_W + NAME_W + STARS_W + LVL_W) - COL_SPACING_X * 4.0 - 4.0).max(84.0);
     egui::Grid::new("db_skills_grid")
         .num_columns(5)
         .min_col_width(16.0)
@@ -1691,8 +1686,7 @@ fn render_victory_banner(
                                     .color(accent),
                             );
                         }
-                        if let Some((badge, badge_color)) =
-                            local_round_outcome(winner, local_team)
+                        if let Some((badge, badge_color)) = local_round_outcome(winner, local_team)
                         {
                             ui.add_space(6.0);
                             egui::Frame::new()
@@ -1892,9 +1886,10 @@ fn player_list(
                         fixed_cell(ui, ACC_W, 16.0, |ui| {
                             ui.label(
                                 egui::RichText::new(
-                                    db.accuracies
-                                        .get(&p.client_num)
-                                        .map_or_else(|| "-".to_owned(), |(a, _)| format!("{a:.1}%")),
+                                    db.accuracies.get(&p.client_num).map_or_else(
+                                        || "-".to_owned(),
+                                        |(a, _)| format!("{a:.1}%"),
+                                    ),
                                 )
                                 .monospace(),
                             );
@@ -1928,8 +1923,8 @@ fn player_list(
         const HITS_W: f32 = 44.0;
         const W_ACC_W: f32 = 48.0;
         const KILLS_W: f32 = 44.0;
-        let weap_w = (inner_w - (SHOTS_W + HITS_W + W_ACC_W + KILLS_W) - W_SPACING_X * 4.0)
-            .max(80.0);
+        let weap_w =
+            (inner_w - (SHOTS_W + HITS_W + W_ACC_W + KILLS_W) - W_SPACING_X * 4.0).max(80.0);
         egui::ScrollArea::vertical()
             .id_salt("db_weapons_scroll")
             .max_height(130.0)
@@ -1978,12 +1973,7 @@ fn player_list(
     }
 }
 
-fn awards_panel(
-    ui: &mut egui::Ui,
-    state: &CGameState,
-    db: &DebriefingState,
-    icons: &DebriefIcons,
-) {
+fn awards_panel(ui: &mut egui::Ui, state: &CGameState, db: &DebriefingState, icons: &DebriefIcons) {
     let avail_w = ui.available_width().max(240.0);
     ui.set_width(avail_w);
     let rows = select_awards(&parse_endgame_awards(&db.endgame), state);

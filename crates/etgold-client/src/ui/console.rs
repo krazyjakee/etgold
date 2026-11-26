@@ -655,7 +655,10 @@ fn split_command_segments(input: &str) -> Vec<&str> {
 fn redact_single_command(segment: &str) -> Option<String> {
     let trimmed = segment.trim();
     let (prefix, body) = match trimmed.chars().next() {
-        Some(c @ ('/' | '\\')) => (&trimmed[..c.len_utf8()], trimmed[c.len_utf8()..].trim_start()),
+        Some(c @ ('/' | '\\')) => (
+            &trimmed[..c.len_utf8()],
+            trimmed[c.len_utf8()..].trim_start(),
+        ),
         _ => ("", trimmed),
     };
     let args = CmdArgs::tokenize(body);

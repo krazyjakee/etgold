@@ -556,7 +556,10 @@ mod tests {
         // Exponential damping and combat light decay converge identically across 60/240/360 FPS.
         let expected_energy = (-3.5_f32).exp();
         for e in [e60, e240, e360] {
-            assert!((e - expected_energy).abs() < 1e-5, "{e} vs {expected_energy}");
+            assert!(
+                (e - expected_energy).abs() < 1e-5,
+                "{e} vs {expected_energy}"
+            );
         }
         assert!((l60 - l240).abs() < 1e-1, "light {l60} vs {l240}");
         assert!((l60 - l360).abs() < 1e-1, "light {l60} vs {l360}");

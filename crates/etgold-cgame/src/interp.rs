@@ -214,11 +214,7 @@ fn adjust_position_for_mover_num_sorted(
 ///
 /// When `sorted` is `true`, `entities` is already known to be sorted by ascending `number`, so
 /// a binary-search miss returns `None` immediately without a linear fallback scan.
-fn find_entity_sorted(
-    entities: &[EntityState],
-    number: i32,
-    sorted: bool,
-) -> Option<&EntityState> {
+fn find_entity_sorted(entities: &[EntityState], number: i32, sorted: bool) -> Option<&EntityState> {
     match entities.binary_search_by_key(&number, |e| e.number) {
         Ok(idx) => Some(&entities[idx]),
         Err(_) if sorted => None,

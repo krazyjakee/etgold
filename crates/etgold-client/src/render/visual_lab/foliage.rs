@@ -156,12 +156,8 @@ pub fn update_foliage_sway_system(
     if query.is_empty() {
         return;
     }
-    let eff = CachedEffectiveVisualLab::resolve(
-        cached_eff.as_deref(),
-        &config,
-        &settings,
-        &loaded_map,
-    );
+    let eff =
+        CachedEffectiveVisualLab::resolve(cached_eff.as_deref(), &config, &settings, &loaded_map);
     if !eff.foliage && !*was_active {
         return;
     }
@@ -410,7 +406,9 @@ mod tests {
             .advance_by(std::time::Duration::from_millis(500));
         app.update();
         assert!(
-            app.world().get::<VisualLabFoliageSway>(pinned_entity).is_none(),
+            app.world()
+                .get::<VisualLabFoliageSway>(pinned_entity)
+                .is_none(),
             "stationary foliage component must be removed"
         );
         assert_eq!(
@@ -425,7 +423,8 @@ mod tests {
             .resource_mut::<Assets<Mesh>>()
             .add(make_foliage_mesh(rest_pos.clone()));
         let live_sway = VisualLabFoliageSway::from_geometry(&rest_pos, &movable_uvs);
-        app.world_mut().spawn((live_sway, Mesh3d(live_mesh.clone())));
+        app.world_mut()
+            .spawn((live_sway, Mesh3d(live_mesh.clone())));
 
         app.update();
         assert_eq!(app.world().resource::<MeshModifiedCount>().0, 1);
@@ -466,13 +465,13 @@ mod tests {
         assert!(
             (foliage_sway_update_interval(near_d2, false)
                 - f64::from(FOLIAGE_SWAY_NEAR_UPDATE_INTERVAL))
-                .abs()
+            .abs()
                 < 1e-6
         );
         assert!(
             (foliage_sway_update_interval(far_d2, true)
                 - f64::from(FOLIAGE_SWAY_FAR_UPDATE_INTERVAL))
-                .abs()
+            .abs()
                 < 1e-6
         );
 

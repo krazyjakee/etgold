@@ -750,12 +750,7 @@ pub fn init_vfx_presets(
         perceptual_roughness: 0.72,
         ..default()
     });
-    let bubble_mesh = meshes.add(
-        Sphere::new(0.9)
-            .mesh()
-            .ico(1)
-            .expect("ico(1) sphere mesh"),
-    );
+    let bubble_mesh = meshes.add(Sphere::new(0.9).mesh().ico(1).expect("ico(1) sphere mesh"));
     let bubble_material = materials.add(StandardMaterial {
         base_color: Color::srgba(0.75, 0.92, 0.98, 0.42),
         emissive: LinearRgba::rgb(0.18, 0.32, 0.40),
@@ -3344,8 +3339,8 @@ pub fn sync_local_muzzle_vfx_system(
         return;
     };
     let forward = dir.normalize_or(Vec3::Z);
-    let next = Transform::from_translation(pos)
-        .with_rotation(Quat::from_rotation_arc(Vec3::Z, forward));
+    let next =
+        Transform::from_translation(pos).with_rotation(Quat::from_rotation_arc(Vec3::Z, forward));
     for (mut tf, follow) in &mut muzzle_followers {
         if follow.active {
             tf.set_if_neq(next);
@@ -4839,9 +4834,7 @@ mod tests {
             .advance_by(std::time::Duration::from_millis(16));
         app.update();
 
-        let mut q = app
-            .world_mut()
-            .query::<(&Transform, &LocalMuzzleFollow)>();
+        let mut q = app.world_mut().query::<(&Transform, &LocalMuzzleFollow)>();
         let (tf, follow) = q
             .single(app.world())
             .expect("one active local muzzle flash emitter");
@@ -4859,9 +4852,7 @@ mod tests {
             .resource_mut::<crate::render::weapons::MuzzleAnchors>()
             .first_person = Some((0, post_update_muzzle, Vec3::NEG_Z));
         app.update();
-        let mut q = app
-            .world_mut()
-            .query::<(&Transform, &LocalMuzzleFollow)>();
+        let mut q = app.world_mut().query::<(&Transform, &LocalMuzzleFollow)>();
         let (tf, follow) = q
             .single(app.world())
             .expect("one active local muzzle flash emitter");
@@ -5032,7 +5023,11 @@ mod tests {
                 app.update();
             }
             let tf = *app.world().get::<Transform>(shell).unwrap();
-            let vel = app.world().get::<ShellCasingPhysics>(shell).unwrap().velocity;
+            let vel = app
+                .world()
+                .get::<ShellCasingPhysics>(shell)
+                .unwrap()
+                .velocity;
             (tf.translation, vel, tf.rotation)
         };
 

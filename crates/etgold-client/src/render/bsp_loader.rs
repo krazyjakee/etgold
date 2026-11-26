@@ -2783,7 +2783,11 @@ pub fn update_q3_deforms_system(
         Option<&InheritedVisibility>,
     )>,
     model_meshes: Query<
-        (&Mesh3d, Option<&ViewVisibility>, Option<&InheritedVisibility>),
+        (
+            &Mesh3d,
+            Option<&ViewVisibility>,
+            Option<&InheritedVisibility>,
+        ),
         (With<HasModelDeform>, Without<Q3DeformedSurface>),
     >,
     added_model_meshes: Query<
@@ -2820,8 +2824,7 @@ pub fn update_q3_deforms_system(
                 {
                     ec.insert((aabb, NoAutoAabb));
                 }
-                let visible =
-                    inh_vis.is_none_or(|v| v.get()) && view_vis.is_none_or(|v| v.get());
+                let visible = inh_vis.is_none_or(|v| v.get()) && view_vis.is_none_or(|v| v.get());
                 if visible {
                     visible_model_meshes.insert(mesh_id);
                 }
@@ -2829,8 +2832,7 @@ pub fn update_q3_deforms_system(
         }
         for (mesh3d, view_vis, inh_vis) in &model_meshes {
             let mesh_id = mesh3d.0.id();
-            let visible =
-                inh_vis.is_none_or(|v| v.get()) && view_vis.is_none_or(|v| v.get());
+            let visible = inh_vis.is_none_or(|v| v.get()) && view_vis.is_none_or(|v| v.get());
             if visible && registry.model_deforms.contains_key(&mesh_id) {
                 visible_model_meshes.insert(mesh_id);
             }
@@ -3993,8 +3995,8 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
         };
         // Foliage-only batches (grass / bushes) skip the alpha-tested CSM passes (#213).
         let foliage_only = builder.solid_faces == 0;
-        let mut casts_shadows = !foliage_only
-            && !def.is_some_and(|def| should_skip_shadow_caster(def, has_lightmap));
+        let mut casts_shadows =
+            !foliage_only && !def.is_some_and(|def| should_skip_shadow_caster(def, has_lightmap));
         let mut shadow_caster_group = None;
         // Static opaque casters merge into their cell's depth-only sun caster (#213); alpha-tested
         // (cut-out), deformed and swaying batches keep casting with their own material.

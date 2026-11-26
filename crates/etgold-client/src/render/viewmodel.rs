@@ -1345,7 +1345,10 @@ pub fn sync_viewmodel_system(
         } else {
             hide_input.team
         };
-        (weapon, viewmodel_skin_team(skin_base_team, weapon, &ps.powerups))
+        (
+            weapon,
+            viewmodel_skin_team(skin_base_team, weapon, &ps.powerups),
+        )
     };
     let vfs_id = Arc::as_ptr(&vfs.vfs) as usize;
     let texture_epoch = asset_params.textures.epoch();
@@ -1454,13 +1457,9 @@ pub fn sync_viewmodel_system(
         .then(|| lerp.animation.and_then(|a| assets.anims.get(a)).copied())
         .flatten();
 
-    let smooth_animations = cached_vl
-        .as_deref()
-        .is_some_and(|c| c.0.smooth_animations);
+    let smooth_animations = cached_vl.as_deref().is_some_and(|c| c.0.smooth_animations);
     let mut tag_weapon = None;
-    if !mounted_tank
-        && let Some(hands) = content.hands.as_mut()
-    {
+    if !mounted_tank && let Some(hands) = content.hands.as_mut() {
         hands.update(
             &mut asset_params.meshes,
             old,

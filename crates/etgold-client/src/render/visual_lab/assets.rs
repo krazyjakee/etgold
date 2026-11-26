@@ -608,8 +608,8 @@ pub fn refresh_visual_lab_map_assets_system(
     let bsp_changed = bsp_ptr != state.last_bsp;
     // The ceiling map is inserted once per map load: re-upload on insert (a new map whose grid
     // happens to have the same dimensions) or removal.
-    let ceiling_changed = ceiling_dims != state.last_ceiling_dims
-        || ceiling.as_ref().is_some_and(|c| c.is_changed());
+    let ceiling_changed =
+        ceiling_dims != state.last_ceiling_dims || ceiling.as_ref().is_some_and(|c| c.is_changed());
 
     // #370 / #352: Share a single persistent fixed-size 256x256 `Rg16Float` GPU ceiling texture
     // (256 KiB VRAM, `ImageFilterMode::Nearest`, `RenderAssetUsages::RENDER_WORLD`) with GPU
@@ -649,12 +649,8 @@ pub fn refresh_visual_lab_map_assets_system(
         }
     }
 
-    let eff = CachedEffectiveVisualLab::resolve(
-        cached_eff.as_deref(),
-        &config,
-        &settings,
-        &loaded_map,
-    );
+    let eff =
+        CachedEffectiveVisualLab::resolve(cached_eff.as_deref(), &config, &settings, &loaded_map);
     let want_ibl = eff.active && bsp_ptr.is_some() && state.ibl_bsp != bsp_ptr;
     if !bsp_changed && !want_ibl {
         return;
@@ -1350,17 +1346,18 @@ mod tests {
 
     #[test]
     fn sidecar_resolver_rejects_empty_and_corrupt_files_under_decode_limits() {
-        let dir = std::env::temp_dir().join(format!(
-            "etgold_vl_sidecar_limits_{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("etgold_vl_sidecar_limits_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("textures/stone")).expect("sidecar dir");
         std::fs::write(dir.join("textures/stone/wall_n.png"), []).expect("empty file");
         std::fs::write(dir.join("textures/stone/wall_r.png"), b"not a valid image")
             .expect("corrupt file");
-        std::fs::write(dir.join("textures/stone/wall_h.png"), png([128, 128, 128, 255]))
-            .expect("valid png");
+        std::fs::write(
+            dir.join("textures/stone/wall_h.png"),
+            png([128, 128, 128, 255]),
+        )
+        .expect("valid png");
 
         assert!(resolve_cosmetic_sidecar_image(&dir, "textures/stone/wall", "_n").is_none());
         assert!(resolve_cosmetic_sidecar_image(&dir, "textures/stone/wall", "_r").is_none());

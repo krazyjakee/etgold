@@ -223,9 +223,7 @@ impl ClientEngineApi for DemoEngine<'_> {
         if name.eq_ignore_ascii_case("cg_nopredict") {
             return Some(std::borrow::Cow::Borrowed("1"));
         }
-        self.cvars
-            .get_str(name)
-            .map(std::borrow::Cow::Borrowed)
+        self.cvars.get_str(name).map(std::borrow::Cow::Borrowed)
     }
 
     fn cvar_generation(&self) -> Option<u64> {

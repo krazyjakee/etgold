@@ -795,8 +795,8 @@ pub fn procedural_blood_decal_image(variant: usize) -> Image {
                 if along > 0.10 && along < len {
                     let t = (along - 0.10) / (len - 0.10);
                     // Taper toward the tip with a slight bulbous droplet bead at the end.
-                    let tip_bead = 1.0
-                        + 0.35 * smoothstep(0.72, 0.92, t) * (1.0 - smoothstep(0.92, 1.0, t));
+                    let tip_bead =
+                        1.0 + 0.35 * smoothstep(0.72, 0.92, t) * (1.0 - smoothstep(0.92, 1.0, t));
                     let half_w = width * (1.0 - 0.72 * t) * tip_bead;
                     let tip_fade = 1.0 - smoothstep(len - 0.045, len, along);
                     let edge = 1.0 - smoothstep(half_w * 0.55, half_w + 0.015, perp);
@@ -860,9 +860,8 @@ pub fn procedural_decal_image(kind: DecalKind) -> Image {
             let dy = (y as f32 + 0.5) / SIZE as f32 * 2.0 - 1.0;
             let r = (dx * dx + dy * dy).sqrt();
             let angle = dy.atan2(dx);
-            let grit = 0.5
-                + 0.25 * (dx * 27.0 + dy * 13.0).sin()
-                + 0.25 * (dx * 19.0 - dy * 31.0).cos();
+            let grit =
+                0.5 + 0.25 * (dx * 27.0 + dy * 13.0).sin() + 0.25 * (dx * 19.0 - dy * 31.0).cos();
             let px = match kind {
                 DecalKind::BulletHole => {
                     let jitter = 0.08 * (angle * 7.0).sin()
@@ -873,8 +872,8 @@ pub fn procedural_decal_image(kind: DecalKind) -> Image {
                         * (1.0 - smoothstep(0.32, 0.90, r));
                     let pit = 1.0 - smoothstep(0.24, 0.40, eff_r);
                     let spall = (1.0 - smoothstep(0.38, 0.82, eff_r)) * (0.78 + 0.22 * grit);
-                    let alpha = (pit.max(spall * 0.88).max(cracks * 0.72) * 244.0)
-                        .clamp(0.0, 248.0) as u8;
+                    let alpha =
+                        (pit.max(spall * 0.88).max(cracks * 0.72) * 244.0).clamp(0.0, 248.0) as u8;
                     if alpha <= 2 {
                         [0, 0, 0, 0]
                     } else {
@@ -903,8 +902,7 @@ pub fn procedural_decal_image(kind: DecalKind) -> Image {
                     }
                 }
                 DecalKind::BulletHoleMetal => {
-                    let jitter =
-                        0.05 * (angle * 9.0).cos() + 0.03 * (angle * 17.0 + 0.5).sin();
+                    let jitter = 0.05 * (angle * 9.0).cos() + 0.03 * (angle * 17.0 + 0.5).sin();
                     let eff_r = r + jitter;
                     let hole = 1.0 - smoothstep(0.26, 0.36, eff_r);
                     let burr =
@@ -923,17 +921,19 @@ pub fn procedural_decal_image(kind: DecalKind) -> Image {
                     }
                 }
                 DecalKind::BulletHoleGlass => {
-                    let radial = (angle * 7.0 + 0.25 * (r * 9.0).sin()).cos().abs().powf(28.0)
+                    let radial = (angle * 7.0 + 0.25 * (r * 9.0).sin())
+                        .cos()
+                        .abs()
+                        .powf(28.0)
                         * (1.0 - smoothstep(0.18, 0.94, r));
-                    let web_ring = ((r * 15.0 + 0.6 * (angle * 7.0).sin()).sin().abs())
-                        .powf(18.0)
+                    let web_ring = ((r * 15.0 + 0.6 * (angle * 7.0).sin()).sin().abs()).powf(18.0)
                         * smoothstep(0.18, 0.26, r)
                         * (1.0 - smoothstep(0.55, 0.82, r));
                     let core = 1.0 - smoothstep(0.12, 0.20, r);
                     let frost = (1.0 - smoothstep(0.16, 0.34, r)) * 0.65;
                     let crack_m = radial.max(web_ring * 0.72);
-                    let alpha = (core.max(crack_m * 0.92).max(frost) * 238.0).clamp(0.0, 244.0)
-                        as u8;
+                    let alpha =
+                        (core.max(crack_m * 0.92).max(frost) * 238.0).clamp(0.0, 244.0) as u8;
                     if alpha <= 2 {
                         [0, 0, 0, 0]
                     } else if core > 0.6 {
@@ -2036,13 +2036,9 @@ mod tests {
 
     #[test]
     fn decal_meshes_lie_flush_in_the_impact_plane() {
-        let projector = MarkProjector::new(
-            glam::Vec3::new(64.0, 0.0, 32.0),
-            glam::Vec3::X,
-            4.0,
-            0.3,
-        )
-        .expect("valid projector");
+        let projector =
+            MarkProjector::new(glam::Vec3::new(64.0, 0.0, 32.0), glam::Vec3::X, 4.0, 0.3)
+                .expect("valid projector");
         let fragments = flat_mark(&projector);
         let (mesh, aabb) = build_decal_mesh_with_aabb(&fragments, 0);
         assert_eq!(mesh.asset_usage, RenderAssetUsages::RENDER_WORLD);

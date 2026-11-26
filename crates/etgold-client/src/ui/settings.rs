@@ -3637,12 +3637,8 @@ fn render_display_tab(
                             let _ = cvars.set("ui_scale", &format!("{snapped:.2}"));
                         }
                     }
-                    let mut manual = if auto {
-                        current_zoom
-                    } else {
-                        raw_scale
-                    }
-                    .clamp(crate::ui::UI_SCALE_MIN, crate::ui::UI_SCALE_MAX);
+                    let mut manual = if auto { current_zoom } else { raw_scale }
+                        .clamp(crate::ui::UI_SCALE_MIN, crate::ui::UI_SCALE_MAX);
                     let slider = ui.add(
                         egui::Slider::new(
                             &mut manual,

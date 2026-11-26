@@ -1478,8 +1478,12 @@ mod tests {
             assert_eq!(fast.nodes.len(), slow.nodes.len());
             for (f, s) in fast.nodes.iter().zip(&slow.nodes) {
                 assert_eq!(
-                    (f.left, f.right, f.parent, f.next, f.prev, f.head, f.weight, f.symbol),
-                    (s.left, s.right, s.parent, s.next, s.prev, s.head, s.weight, s.symbol),
+                    (
+                        f.left, f.right, f.parent, f.next, f.prev, f.head, f.weight, f.symbol
+                    ),
+                    (
+                        s.left, s.right, s.parent, s.next, s.prev, s.head, s.weight, s.symbol
+                    ),
                 );
             }
         }

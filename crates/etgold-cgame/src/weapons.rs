@@ -920,13 +920,7 @@ fn clamp_viewmodel_dt(dt_sec: f32) -> f32 {
 /// Exact analytical step of the linear spring ODE `x'' + damping * x' + stiffness * x = 0`,
 /// giving identical position and velocity trajectories regardless of frame rate (#376).
 #[must_use]
-fn step_damped_spring(
-    pos: Vec3,
-    vel: Vec3,
-    stiffness: f32,
-    damping: f32,
-    dt: f32,
-) -> (Vec3, Vec3) {
+fn step_damped_spring(pos: Vec3, vel: Vec3, stiffness: f32, damping: f32, dt: f32) -> (Vec3, Vec3) {
     if dt <= 0.0 || !dt.is_finite() || !pos.is_finite() || !vel.is_finite() {
         return (
             if pos.is_finite() { pos } else { Vec3::ZERO },

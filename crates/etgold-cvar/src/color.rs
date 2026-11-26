@@ -355,7 +355,10 @@ mod tests {
                 ColorSpan::new(EtColor::WHITE, "seconds"),
             ]
         );
-        assert_eq!(strip_colors("Deploying in ^327 ^*seconds"), "Deploying in 27 seconds");
+        assert_eq!(
+            strip_colors("Deploying in ^327 ^*seconds"),
+            "Deploying in 27 seconds"
+        );
         assert_eq!(strip_colors("27 ^*seconds"), "27 seconds");
         assert_eq!(strip_colors("^!stripped"), "stripped");
     }

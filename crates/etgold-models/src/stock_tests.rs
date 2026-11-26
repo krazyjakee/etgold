@@ -271,8 +271,8 @@ fn stock_soldier_mdm_skinning_and_tags_are_well_formed() {
         for vert in &surface.vertices {
             let ws = surface.vertex_weights(vert);
             if ws.len() >= 2 {
-                let p0 = pose.bone_matrices[ws[0].bone_index as usize]
-                    .transform_point3(ws[0].offset);
+                let p0 =
+                    pose.bone_matrices[ws[0].bone_index as usize].transform_point3(ws[0].offset);
                 for w in &ws[1..] {
                     let pi = pose.bone_matrices[w.bone_index as usize].transform_point3(w.offset);
                     mw_sum += (p0 - pi).length();

@@ -2957,9 +2957,11 @@ pub fn sync_live_entities_system(
                     .flatten()
                     .map(|(o, _)| o)
                     .or_else(|| {
-                        scratch.syncs.get(&parent).and_then(|&idx| match &frame.output.render[idx] {
-                            CGameRenderEvent::EntitySync { origin, .. } => Some(*origin),
-                            _ => None,
+                        scratch.syncs.get(&parent).and_then(|&idx| {
+                            match &frame.output.render[idx] {
+                                CGameRenderEvent::EntitySync { origin, .. } => Some(*origin),
+                                _ => None,
+                            }
                         })
                     })?;
                 let p_bounds = scratch
@@ -3808,12 +3810,8 @@ pub fn sync_dynamic_motion_vectors_system(
     mut state: Local<DynamicMotionHistoryState>,
 ) {
     let state = &mut *state;
-    let eff = CachedEffectiveVisualLab::resolve(
-        cached_eff.as_deref(),
-        &config,
-        &settings,
-        &loaded_map,
-    );
+    let eff =
+        CachedEffectiveVisualLab::resolve(cached_eff.as_deref(), &config, &settings, &loaded_map);
     if !motion_vectors_needed(&eff) {
         if !state.last_teleport_bits.is_empty() {
             state.last_teleport_bits.clear();
@@ -3888,22 +3886,23 @@ pub fn sync_dynamic_motion_vectors_system(
     // 3. `FirstPersonViewModel` child meshes: map current mesh world pose back through the
     // camera's `cam_prev * cam_cur^-1` so viewmodel screen-space velocity stays zero across
     // smooth turns, weapon switches, and hard cuts (when `PreviousViewData` was snapped).
-    let vm_prev_from_cur: Option<Affine3A> = cameras.iter().next().and_then(|(cam_gt, prev_view)| {
-        let cam_cur = cam_gt.affine();
-        if !affine_is_finite(&cam_cur) {
-            return None;
-        }
-        let prev_view = prev_view?;
-        if !prev_view.view_from_world.is_finite() {
-            return None;
-        }
-        let cam_prev_mat = prev_view.view_from_world.inverse();
-        if !cam_prev_mat.is_finite() {
-            return None;
-        }
-        let delta = Affine3A::from_mat4(cam_prev_mat) * cam_cur.inverse();
-        affine_is_finite(&delta).then_some(delta)
-    });
+    let vm_prev_from_cur: Option<Affine3A> =
+        cameras.iter().next().and_then(|(cam_gt, prev_view)| {
+            let cam_cur = cam_gt.affine();
+            if !affine_is_finite(&cam_cur) {
+                return None;
+            }
+            let prev_view = prev_view?;
+            if !prev_view.view_from_world.is_finite() {
+                return None;
+            }
+            let cam_prev_mat = prev_view.view_from_world.inverse();
+            if !cam_prev_mat.is_finite() {
+                return None;
+            }
+            let delta = Affine3A::from_mat4(cam_prev_mat) * cam_cur.inverse();
+            affine_is_finite(&delta).then_some(delta)
+        });
     let mut update_viewmodel_mesh = |ent: Entity| {
         if let Ok((gt, prev_gt, has_mesh)) = meshes.get_mut(ent)
             && has_mesh
@@ -5426,10 +5425,17 @@ mod tests {
         // Disabled by default: system must be a complete no-op.
         app.update();
         assert_eq!(
-            app.world().get::<PreviousGlobalTransform>(live_mesh).unwrap().0,
+            app.world()
+                .get::<PreviousGlobalTransform>(live_mesh)
+                .unwrap()
+                .0,
             initial_prev
         );
-        assert!(app.world().get::<PreviousGlobalTransform>(fresh_mesh).is_none());
+        assert!(
+            app.world()
+                .get::<PreviousGlobalTransform>(fresh_mesh)
+                .is_none()
+        );
 
         // Enable `r_expMotionVectors`: first tick initializes newly spawned entities and snaps
         // non-finite `PreviousGlobalTransform` & viewmodel coherence.
@@ -5441,16 +5447,26 @@ mod tests {
         app.update();
         // `live_root` was added on tick 1, so tick 2 tests steady-state smooth vs teleport.
         assert_eq!(
-            app.world().get::<PreviousGlobalTransform>(mover_mesh).unwrap().0,
+            app.world()
+                .get::<PreviousGlobalTransform>(mover_mesh)
+                .unwrap()
+                .0,
             mover_cur.affine()
         );
         assert_eq!(
-            app.world().get::<PreviousGlobalTransform>(fresh_mesh).unwrap().0,
+            app.world()
+                .get::<PreviousGlobalTransform>(fresh_mesh)
+                .unwrap()
+                .0,
             fresh_cur.affine()
         );
         // Viewmodel `PreviousGlobalTransform` equals `cam_prev * cam_cur^-1 * vm_cur` (-10 X).
         let expected_vm_prev = cam_prev.affine() * cam_cur.affine().inverse() * vm_cur.affine();
-        let actual_vm_prev = app.world().get::<PreviousGlobalTransform>(vm_mesh).unwrap().0;
+        let actual_vm_prev = app
+            .world()
+            .get::<PreviousGlobalTransform>(vm_mesh)
+            .unwrap()
+            .0;
         assert!(
             (Vec3::from(actual_vm_prev.translation) - Vec3::from(expected_vm_prev.translation))
                 .length()
@@ -5465,7 +5481,10 @@ mod tests {
             .insert((next_smooth, PreviousGlobalTransform(prev_smooth)));
         app.update();
         assert_eq!(
-            app.world().get::<PreviousGlobalTransform>(live_mesh).unwrap().0,
+            app.world()
+                .get::<PreviousGlobalTransform>(live_mesh)
+                .unwrap()
+                .0,
             prev_smooth
         );
 
@@ -5480,7 +5499,10 @@ mod tests {
             .insert((teleported_cur, PreviousGlobalTransform(prev_smooth)));
         app.update();
         assert_eq!(
-            app.world().get::<PreviousGlobalTransform>(live_mesh).unwrap().0,
+            app.world()
+                .get::<PreviousGlobalTransform>(live_mesh)
+                .unwrap()
+                .0,
             teleported_cur.affine()
         );
 
@@ -5493,13 +5515,11 @@ mod tests {
             .entity_mut(mover_mesh)
             .insert(PreviousGlobalTransform(nan_prev));
         app.update();
-        assert!(
-            !affine_is_finite(
-                &app.world()
-                    .get::<PreviousGlobalTransform>(mover_mesh)
-                    .unwrap()
-                    .0
-            )
-        );
+        assert!(!affine_is_finite(
+            &app.world()
+                .get::<PreviousGlobalTransform>(mover_mesh)
+                .unwrap()
+                .0
+        ));
     }
 }

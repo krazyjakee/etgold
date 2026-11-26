@@ -444,7 +444,11 @@ fn managed_etmain_paks_follow_overlay_and_pure_precedence() {
         &[],
         &[(texture, b"stock", CompressionMethod::Stored)],
     );
-    write_synthetic_pk3(&managed, &[], &[(texture, b"hd", CompressionMethod::Stored)]);
+    write_synthetic_pk3(
+        &managed,
+        &[],
+        &[(texture, b"hd", CompressionMethod::Stored)],
+    );
     let config = VfsConfig::new(&base, &home, "custommod");
     let ordinary = Vfs::mount(config.clone()).unwrap();
     assert_eq!(ordinary.read_bytes(texture).unwrap(), b"stock");

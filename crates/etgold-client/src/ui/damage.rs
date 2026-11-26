@@ -614,10 +614,8 @@ pub fn procedural_view_blood_image(frame: usize) -> Image {
                 }
             }
 
-            let cov = pool
-                .max(tendril_m * 0.92)
-                .max(drop_m * 0.9)
-                * (1.0 - smoothstep(0.84, 0.94, r));
+            let cov =
+                pool.max(tendril_m * 0.92).max(drop_m * 0.9) * (1.0 - smoothstep(0.84, 0.94, r));
             if cov <= 0.01 {
                 data.extend_from_slice(&[0, 0, 0, 0]);
                 continue;
@@ -827,12 +825,7 @@ fn update_damage_feedback_system(
     mut last_viewport: Local<(f32, f32, f32)>,
     mut hitmarker: Query<(&mut BorderColor, &mut Visibility), With<HudHitmarker>>,
     mut sectors: Query<
-        (
-            &DamageSector,
-            &mut Node,
-            &mut ImageNode,
-            &mut Visibility,
-        ),
+        (&DamageSector, &mut Node, &mut ImageNode, &mut Visibility),
         (
             Without<LowHealthVignette>,
             Without<HudHitmarker>,
@@ -1422,8 +1415,15 @@ mod tests {
         let vig = procedural_vignette_image();
         let vig_px = vig.data.as_ref().unwrap();
         let center = ((128 * 256 + 128) * 4) as usize;
-        assert_eq!(vig_px[center + 3], 0, "vignette center must stay unobstructed");
-        assert!(vig_px[0] > 65 && vig_px[3] > 140, "vignette corner carries crimson mist");
+        assert_eq!(
+            vig_px[center + 3],
+            0,
+            "vignette center must stay unobstructed"
+        );
+        assert!(
+            vig_px[0] > 65 && vig_px[3] > 140,
+            "vignette corner carries crimson mist"
+        );
 
         // Directional sector flashes peak along their edge and feather out smoothly inward.
         let top = procedural_sector_flash_image(DamageSector::Top);
@@ -1439,7 +1439,10 @@ mod tests {
             let px = splat.data.as_ref().unwrap();
             assert_eq!(px[3], 0, "frame {frame} corner must be transparent");
             let c = ((64 * 128 + 64) * 4) as usize;
-            assert!(px[c] > 50 && px[c + 3] > 160, "frame {frame} center crimson");
+            assert!(
+                px[c] > 50 && px[c + 3] > 160,
+                "frame {frame} center crimson"
+            );
         }
 
         // Crushed dark stock blood201..205 TGAs lift into rich crimson while keeping alpha 0.

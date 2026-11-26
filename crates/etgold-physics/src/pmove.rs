@@ -1163,11 +1163,9 @@ impl PmoveWorld for CompositeWorld<'_> {
                         ModelWorldBounds::Missing => continue,
                         ModelWorldBounds::Unbounded => {}
                     }
-                    contents |= self
-                        .clipmap
-                        .transformed_point_contents_unchecked_bounds(
-                            point, model_idx, origin, angles_deg,
-                        );
+                    contents |= self.clipmap.transformed_point_contents_unchecked_bounds(
+                        point, model_idx, origin, angles_deg,
+                    );
                 }
             }
         }
