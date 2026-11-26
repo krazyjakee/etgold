@@ -622,7 +622,7 @@ fn render_main_docked(
                         menu.page = IngamePage::Referee;
                     }
                     ui.add_space(3.0);
-                    if et_button(ui, "DISCONNECT", MAIN_BUTTON_SIZE).clicked() {
+                    if et_button(ui, "BACK TO MAIN MENU", MAIN_BUTTON_SIZE).clicked() {
                         menu.page = IngamePage::ConfirmDisconnect;
                     }
                 } else {
@@ -663,7 +663,7 @@ fn render_main_docked(
                         }
                     });
                     ui.add_space(6.0);
-                    if et_button(ui, "MAIN MENU", MAIN_BUTTON_SIZE).clicked() {
+                    if et_button(ui, "BACK TO MAIN MENU", MAIN_BUTTON_SIZE).clicked() {
                         local.push("disconnect".to_owned());
                         *close = true;
                     }
@@ -719,10 +719,14 @@ fn render_subpage_window(
         IngamePage::Referee => "REFEREE / RCON",
         IngamePage::ServerInfo => "SERVER INFO",
         IngamePage::SwitchMap => "SWITCH MAP",
-        IngamePage::ConfirmDisconnect => "DISCONNECT",
+        IngamePage::ConfirmDisconnect => "MAIN MENU",
         IngamePage::ConfirmQuit => "EXIT",
     };
 
+    let show_back = !matches!(
+        menu.page,
+        IngamePage::ConfirmDisconnect | IngamePage::ConfirmQuit
+    );
     let mut go_back = false;
 
     egui::Window::new(title)
@@ -734,7 +738,7 @@ fn render_subpage_window(
         .resizable(false)
         .show(ctx, |ui| {
             et_titlebar(ui, title, |ui| {
-                if et_button(ui, "BACK", egui::vec2(64.0, 18.0)).clicked() {
+                if show_back && et_button(ui, "BACK", egui::vec2(64.0, 18.0)).clicked() {
                     go_back = true;
                 }
             });
@@ -1275,7 +1279,7 @@ fn render_subpage_window(
                 }
                 IngamePage::ConfirmDisconnect => {
                     ui.set_min_width(280.0);
-                    ui.label("Disconnect from this server?");
+                    ui.label("Return to the main menu?");
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
                         if et_primary_button(ui, "YES", egui::vec2(100.0, 24.0)).clicked() {
