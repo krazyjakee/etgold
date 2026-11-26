@@ -897,7 +897,6 @@ fn is_safe_import_cvar(
         "in_raw",
         "in_joy",
         "in_physicalkeys",
-        "in_nograb",
         "j_",
         "b_",
         "pmove_",
@@ -3267,26 +3266,8 @@ fn render_display_tab(
             .num_columns(2)
             .spacing([20.0, 8.0])
             .show(ui, |ui| {
-                ui.label("Resolution (r_mode)");
-                egui::ComboBox::from_id_salt("settings_r_mode")
-                    .selected_text(mode_label(display.mode))
-                    .width(220.0)
-                    .show_ui(ui, |ui| {
-                        for mode in -2..=20 {
-                            ui.selectable_value(&mut display.mode, mode, mode_label(mode));
-                        }
-                    });
-                ui.end_row();
-
-                if display.mode == -1 {
-                    ui.label("Custom size");
-                    ui.horizontal(|ui| {
-                        ui.add(egui::DragValue::new(&mut display.custom_width).range(320..=7680));
-                        ui.label("x");
-                        ui.add(egui::DragValue::new(&mut display.custom_height).range(240..=4320));
-                    });
-                    ui.end_row();
-                }
+                let is_borderless = display.window_mode == DisplayWindowMode::Borderless;
+                let borderless_tip = "Borderless Fullscreen always fills the selected monitor.";
 
                 ui.label("Window mode");
                 ui.horizontal(|ui| {
@@ -3298,7 +3279,7 @@ fn render_display_tab(
                     ui.radio_value(
                         &mut display.window_mode,
                         DisplayWindowMode::Borderless,
-                        "Borderless",
+                        "Borderless Fullscreen",
                     );
                     ui.radio_value(
                         &mut display.window_mode,
@@ -3307,6 +3288,35 @@ fn render_display_tab(
                     );
                 });
                 ui.end_row();
+
+                ui.label("Resolution (r_mode)");
+                ui.add_enabled_ui(!is_borderless, |ui| {
+                    egui::ComboBox::from_id_salt("settings_r_mode")
+                        .selected_text(if is_borderless {
+                            mode_label(-2)
+                        } else {
+                            mode_label(display.mode)
+                        })
+                        .width(220.0)
+                        .show_ui(ui, |ui| {
+                            for mode in -2..=20 {
+                                ui.selectable_value(&mut display.mode, mode, mode_label(mode));
+                            }
+                        });
+                })
+                .response
+                .on_disabled_hover_text(borderless_tip);
+                ui.end_row();
+
+                if !is_borderless && display.mode == -1 {
+                    ui.label("Custom size");
+                    ui.horizontal(|ui| {
+                        ui.add(egui::DragValue::new(&mut display.custom_width).range(320..=7680));
+                        ui.label("x");
+                        ui.add(egui::DragValue::new(&mut display.custom_height).range(240..=4320));
+                    });
+                    ui.end_row();
+                }
 
                 ui.label("Monitor");
                 let current = monitors
@@ -3324,7 +3334,11 @@ fn render_display_tab(
                 ui.end_row();
 
                 ui.label("Center window (r_centerWindow)");
-                ui.checkbox(&mut display.center, "");
+                ui.add_enabled_ui(display.window_mode == DisplayWindowMode::Windowed, |ui| {
+                    ui.checkbox(&mut display.center, "");
+                })
+                .response
+                .on_disabled_hover_text("Only applies in Windowed mode.");
                 ui.end_row();
 
                 ui.label("Render scale (r_scale)");

@@ -700,6 +700,12 @@ impl ConfigState {
                 for (name, value) in &self.mount_values {
                     let _ = cvars.force_set(name, value);
                 }
+                // `in_nograb` is a debug-only flag: an old config carrying `seta in_nograb "1"`
+                // (from when it was archived) must never silently disable mouse capture. Explicit
+                // `+set in_nograb 1` on the command line still applies immediately below.
+                if cvars.get_bool("in_nograb") == Some(true) {
+                    let _ = cvars.set("in_nograb", "0");
+                }
                 if self.suppress_startup_vars_once {
                     self.suppress_startup_vars_once = false;
                 } else {

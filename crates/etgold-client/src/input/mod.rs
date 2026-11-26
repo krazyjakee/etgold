@@ -1202,6 +1202,11 @@ fn poll_input_system(
             })
         } else {
             tracker.warped = false;
+            if cursor::should_recenter_raw_cursor(&settings, cursor::is_x11_session())
+                && let Ok(mut window) = windows.single_mut()
+            {
+                cursor::recenter_cursor_only(&mut window);
+            }
             mouse_motion.delta
         };
         state.pending_mouse += delta;

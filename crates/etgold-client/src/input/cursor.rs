@@ -10,7 +10,7 @@ use std::sync::OnceLock;
 
 use bevy::input::gamepad::Gamepad;
 use bevy::prelude::*;
-use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
+use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow, WindowMode};
 
 use super::{BindKeyInput, InputSettings, InputState, PadKeyInput};
 use crate::cmd::LocalCommandEvent;
@@ -43,12 +43,35 @@ pub fn cursor_warp_supported() -> bool {
     })
 }
 
+/// Whether the client is running on a Linux/BSD X11 session where `winit` does not support
+/// `CursorGrabMode::Locked` (falling back to `Confined`) and the hidden pointer must be warped
+/// back to the window centre so it never reaches the window border or exits the window.
+#[must_use]
+pub fn is_x11_session() -> bool {
+    cfg!(all(
+        unix,
+        not(target_vendor = "apple"),
+        not(target_os = "android")
+    )) && cursor_warp_supported()
+}
+
 /// Whether gameplay mouse look reads re-centred cursor motion (`in_raw 0`) rather than raw
 /// device deltas. Never with `in_nograb 1` (the cursor stays free and is never warped) or
 /// where warping is unsupported, which falls back to raw deltas.
 #[must_use]
 pub fn uses_cursor_warp(settings: &InputSettings, warp_supported: bool) -> bool {
     !settings.raw_input && !settings.in_nograb && warp_supported
+}
+
+/// Whether `in_raw 1` should still warp the hidden cursor back to the window centre each frame.
+///
+/// On X11 `winit` falls back from `CursorGrabMode::Locked` to `Confined`, so without re-centring
+/// the OS cursor drifts to the window border during continuous 360-degree turns (and on XWayland
+/// or multi-monitor setups can stop turning or leave the window). X11 `XWarpPointer` does not emit
+/// `XI_RawMotion`, so raw deltas remain unaffected — matching SDL2 `SDL_SetRelativeMouseMode`.
+#[must_use]
+pub fn should_recenter_raw_cursor(settings: &InputSettings, x11_session: bool) -> bool {
+    settings.raw_input && settings.mouse_enabled() && !settings.in_nograb && x11_session
 }
 
 /// What the cursor should be while `capture` is `true`; `None` leaves it to other systems.
@@ -102,26 +125,63 @@ impl Plugin for CursorGrabPlugin {
 /// `PostUpdate`: locks and hides the cursor whenever gameplay or offline map-explorer input
 /// is captured, and releases it whenever capture ends (menus, Esc menu, console) or the window
 /// loses focus, so UI panels and other applications always get a visible unlocked pointer back.
-/// Regaining focus re-applies the grab.
+/// Regaining focus or changing window mode re-applies the grab.
+#[allow(clippy::too_many_arguments)]
 fn cursor_grab_system(
     state: Res<InputState>,
     settings: Res<InputSettings>,
     mut restart: ResMut<CursorRestart>,
-    mut cursor: Query<(&mut CursorOptions, Option<&Window>), With<PrimaryWindow>>,
+    mut cursor: Query<(&mut CursorOptions, Option<&mut Window>), With<PrimaryWindow>>,
     mut was_focused: Local<Option<bool>>,
+    mut last_window_mode: Local<Option<WindowMode>>,
+    mut was_captured: Local<bool>,
+    mut cycle_regrab: Local<bool>,
 ) {
-    let Ok((mut options, window)) = cursor.single_mut() else {
+    let Ok((mut options, mut window)) = cursor.single_mut() else {
         return;
     };
-    let focused = window.is_none_or(|w| w.focused);
+    let focused = window.as_deref().is_none_or(|w| w.focused);
     let regained_focus = focused && *was_focused == Some(false);
     *was_focused = Some(focused);
+
+    let current_mode = window.as_deref().map(|w| w.mode);
+    let mode_changed =
+        current_mode.is_some() && last_window_mode.is_some() && *last_window_mode != current_mode;
+    *last_window_mode = current_mode;
+
     let capture = state.capture_gameplay_input && focused;
+    let entered_capture = capture && !*was_captured;
+    *was_captured = capture;
+
     let policy = gameplay_cursor_policy(capture, &settings).unwrap_or(CursorPolicy {
         grab_mode: CursorGrabMode::None,
         visible: true,
     });
-    let force = std::mem::take(&mut restart.0) || regained_focus;
+    let wants_grab = policy.grab_mode != CursorGrabMode::None;
+
+    let force_restart = std::mem::take(&mut restart.0);
+    // On X11 winit caches `cursor_grabbed_mode` and treats re-requesting the same mode as a
+    // no-op even when the WM dropped the grab during a window-mode transition or `in_restart`.
+    // Cycling through `CursorGrabMode::None` for one frame clears winit's cache so the next
+    // frame re-issues `xcb_grab_pointer`.
+    if wants_grab && (force_restart || mode_changed) && options.grab_mode == policy.grab_mode {
+        *cycle_regrab = true;
+        options.grab_mode = CursorGrabMode::None;
+        options.visible = policy.visible;
+        return;
+    }
+
+    // Pull the pointer inside the window centre before/as capture activates so a cursor sitting
+    // outside or on the border cannot slip past confinement.
+    if wants_grab
+        && (entered_capture || regained_focus || *cycle_regrab)
+        && cursor_warp_supported()
+        && let Some(win) = window.as_deref_mut()
+    {
+        recenter_cursor_only(win);
+    }
+
+    let force = force_restart || regained_focus || std::mem::take(&mut *cycle_regrab);
     if force || options.grab_mode != policy.grab_mode || options.visible != policy.visible {
         options.grab_mode = policy.grab_mode;
         options.visible = policy.visible;
@@ -134,6 +194,20 @@ fn cursor_grab_system(
 pub fn warp_center(physical_width: u32, physical_height: u32) -> Vec2 {
     let half = UVec2::new(physical_width, physical_height) / 2;
     half.as_vec2()
+}
+
+/// Warps the cursor to the pixel-aligned window centre when it is not already there, without
+/// returning a delta (used on X11 under `in_raw 1` and on capture entry).
+pub fn recenter_cursor_only(window: &mut Window) {
+    let w = window.physical_width();
+    let h = window.physical_height();
+    if w == 0 || h == 0 {
+        return;
+    }
+    let center = warp_center(w, h);
+    if window.physical_cursor_position() != Some(center) {
+        window.set_physical_cursor_position(Some(center.as_dvec2()));
+    }
 }
 
 /// `in_raw 0`: returns the cursor's offset (logical pixels) from the pixel-aligned window
@@ -357,5 +431,71 @@ mod tests {
         let options = app.world().get::<CursorOptions>(win).unwrap();
         assert_eq!(options.grab_mode, CursorGrabMode::Locked);
         assert!(!options.visible);
+    }
+
+    #[test]
+    fn raw_cursor_recenters_only_on_x11_when_mouse_grab_is_active() {
+        let defaults = InputSettings::default();
+        assert!(should_recenter_raw_cursor(&defaults, true));
+        assert!(!should_recenter_raw_cursor(&defaults, false));
+        assert!(!should_recenter_raw_cursor(
+            &InputSettings {
+                in_nograb: true,
+                ..defaults
+            },
+            true
+        ));
+        assert!(!should_recenter_raw_cursor(
+            &InputSettings {
+                in_mouse: 0,
+                ..defaults
+            },
+            true
+        ));
+        assert!(!should_recenter_raw_cursor(
+            &InputSettings {
+                raw_input: false,
+                ..defaults
+            },
+            true
+        ));
+    }
+
+    #[test]
+    fn window_mode_change_cycles_grab_mode_to_reacquire_pointer() {
+        let mut app = App::new();
+        app.init_resource::<InputState>()
+            .init_resource::<InputSettings>()
+            .init_resource::<CursorRestart>()
+            .add_systems(Update, cursor_grab_system);
+
+        let win = app
+            .world_mut()
+            .spawn((PrimaryWindow, Window::default(), CursorOptions::default()))
+            .id();
+        app.world_mut()
+            .resource_mut::<InputState>()
+            .capture_gameplay_input = true;
+        app.update();
+        assert_eq!(
+            app.world().get::<CursorOptions>(win).unwrap().grab_mode,
+            CursorGrabMode::Locked
+        );
+
+        // Switching to borderless fullscreen while captured cycles through None for one frame
+        // so winit X11 clears its cached grab state and re-grabs on the next frame.
+        app.world_mut().get_mut::<Window>(win).unwrap().mode =
+            WindowMode::BorderlessFullscreen(bevy::window::MonitorSelection::Primary);
+        app.update();
+        assert_eq!(
+            app.world().get::<CursorOptions>(win).unwrap().grab_mode,
+            CursorGrabMode::None
+        );
+        app.update();
+        assert_eq!(
+            app.world().get::<CursorOptions>(win).unwrap().grab_mode,
+            CursorGrabMode::Locked
+        );
+        assert!(!app.world().get::<CursorOptions>(win).unwrap().visible);
     }
 }

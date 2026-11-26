@@ -196,6 +196,12 @@ pub enum UiAudioCue {
 }
 
 impl UiAudioCue {
+    /// Relative linear gain for the hover tick (`sound/menu/filter.wav`).
+    ///
+    /// Stock `filter.wav` peaks near 0 dBFS (`~0.99`), so attenuating it keeps pointer
+    /// hover ticks subtle compared to deliberate click/cancel cues.
+    pub const HOVER_VOLUME: f32 = 0.25;
+
     /// Canonical stock W:ET VFS path for this UI sound cue.
     #[must_use]
     pub const fn sound_path(self) -> &'static str {
@@ -203,6 +209,15 @@ impl UiAudioCue {
             Self::Hover => "sound/menu/filter.wav",
             Self::Select => "sound/menu/select.wav",
             Self::Cancel => "sound/menu/cancel.wav",
+        }
+    }
+
+    /// Relative linear gain on [`AudioBus::Ui`] for this cue.
+    #[must_use]
+    pub const fn volume(self) -> f32 {
+        match self {
+            Self::Hover => Self::HOVER_VOLUME,
+            Self::Select | Self::Cancel => 1.0,
         }
     }
 }
@@ -292,7 +307,7 @@ pub fn flush_pending_ui_audio(
         emitted[slot] = true;
         sounds.write(PlaySoundEvent::Global {
             path: cue.sound_path().to_owned(),
-            volume: 1.0,
+            volume: cue.volume(),
             bus: AudioBus::Ui,
         });
     }
@@ -1142,12 +1157,12 @@ mod tests {
     #[test]
     fn pending_ui_audio_emits_deduplicated_ui_bus_sounds() {
         #[derive(Resource, Default)]
-        struct Collected(Vec<(String, AudioBus)>);
+        struct Collected(Vec<(String, f32, AudioBus)>);
 
         fn collect(mut reader: MessageReader<PlaySoundEvent>, mut out: ResMut<Collected>) {
             for ev in reader.read() {
-                if let PlaySoundEvent::Global { path, bus, .. } = ev {
-                    out.0.push((path.clone(), *bus));
+                if let PlaySoundEvent::Global { path, volume, bus } = ev {
+                    out.0.push((path.clone(), *volume, *bus));
                 }
             }
         }
@@ -1171,11 +1186,17 @@ mod tests {
         assert_eq!(
             emitted.as_slice(),
             &[
-                ("sound/menu/filter.wav".to_owned(), AudioBus::Ui),
-                ("sound/menu/select.wav".to_owned(), AudioBus::Ui),
-                ("sound/menu/cancel.wav".to_owned(), AudioBus::Ui),
+                (
+                    "sound/menu/filter.wav".to_owned(),
+                    UiAudioCue::HOVER_VOLUME,
+                    AudioBus::Ui
+                ),
+                ("sound/menu/select.wav".to_owned(), 1.0, AudioBus::Ui),
+                ("sound/menu/cancel.wav".to_owned(), 1.0, AudioBus::Ui),
             ]
         );
+        assert!(UiAudioCue::Hover.volume() < 0.5);
+        assert!(UiAudioCue::Hover.volume() < UiAudioCue::Select.volume());
     }
 
     fn sine_samples(channels: u16, rate: u32, frames: usize, freq_hz: f32) -> Vec<i16> {
