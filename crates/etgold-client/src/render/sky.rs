@@ -1384,4 +1384,151 @@ textures/skies/waves
         state.clear_server();
         assert_eq!(state.effective(), Some(from_ent));
     }
+
+    /// Main + portal sky surfaces driven by `update_sky_system` with Visual Lab state (#201).
+    fn atmosphere_app() -> (App, Handle<SkyMaterial>, Handle<SkyMaterial>) {
+        use super::super::visual_lab::{VisualLabConfig, VisualLabRuntimeAssets};
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .init_resource::<RenderCvarState>()
+            .init_resource::<SkyRenderState>()
+            .init_resource::<Assets<SkyMaterial>>()
+            .init_resource::<LoadedMapAssets>()
+            .init_resource::<super::super::fog::GlobalFogState>()
+            .insert_resource(super::super::presets::RenderSettings::with_preset(
+                super::super::presets::VisualPreset::Enhanced,
+            ))
+            .insert_resource(VisualLabConfig {
+                enabled: true,
+                sky_atmosphere: true,
+                ..Default::default()
+            })
+            .insert_resource(VisualLabRuntimeAssets {
+                has_sun: true,
+                sun_dir_et: Vec3::new(0.3, 0.2, 0.93).normalize(),
+                sun_color_linear: Vec3::new(1.0, 0.9, 0.7),
+                sky_horizon_tint: Vec3::new(0.05, 0.04, 0.09),
+                ..Default::default()
+            })
+            .add_systems(Update, update_sky_system);
+        app.world_mut()
+            .spawn((Camera3d::default(), Transform::default()));
+        let mut mats = app.world_mut().resource_mut::<Assets<SkyMaterial>>();
+        let main = mats.add(SkyMaterial::default());
+        let portal = mats.add(SkyMaterial::default());
+        for (handle, portal_view) in [(main.clone(), false), (portal.clone(), true)] {
+            app.world_mut().spawn((
+                SkySurface {
+                    portal_view,
+                    stages: Vec::new(),
+                },
+                Transform::default(),
+                MeshMaterial3d(handle),
+            ));
+        }
+        (app, main, portal)
+    }
+
+    fn sky_params(app: &App, h: &Handle<SkyMaterial>) -> SkyUniform {
+        app.world()
+            .resource::<Assets<SkyMaterial>>()
+            .get(h)
+            .unwrap()
+            .params
+    }
+
+    #[test]
+    fn sky_atmosphere_bypasses_portal_fast_sky_missing_sun_and_classic() {
+        use super::super::visual_lab::{VisualLabConfig, VisualLabRuntimeAssets};
+        let (mut app, main, portal) = atmosphere_app();
+        // Map fog drives the horizon haze colour (never a hardcoded daytime blue).
+        app.world_mut()
+            .resource_mut::<super::super::fog::GlobalFogState>()
+            .map = Some(super::super::fog::FogSpec {
+            color: Vec3::new(0.2, 0.1, 0.05),
+            mode: super::super::fog::FogMode::Linear {
+                start: 0.0,
+                end: 4000.0,
+            },
+        });
+        app.update();
+        let p = sky_params(&app, &main);
+        assert_ne!(p.flags & SKY_FLAG_EXP_ATMOSPHERE, 0);
+        assert_eq!(p.exp_sun.w, 1.0);
+        assert!((p.exp_sun.truncate() - Vec3::new(0.3, 0.2, 0.93).normalize()).length() < 1e-5);
+        let fog_lin = Color::srgb(0.2, 0.1, 0.05).to_linear();
+        assert!((p.exp_horizon.x - fog_lin.red).abs() < 1e-6);
+        assert!(
+            p.exp_horizon.x > p.exp_horizon.z,
+            "horizon haze ignored map fog"
+        );
+        assert!(p.exp_horizon.w > 0.0);
+        // The portal scene's own sky never gets the atmosphere pass.
+        assert_eq!(sky_params(&app, &portal).flags & SKY_FLAG_EXP_ATMOSPHERE, 0);
+
+        // No `q3map_sun`: horizon blend only, the halo is hidden.
+        app.world_mut()
+            .resource_mut::<VisualLabRuntimeAssets>()
+            .has_sun = false;
+        app.update();
+        let p = sky_params(&app, &main);
+        assert_ne!(p.flags & SKY_FLAG_EXP_ATMOSPHERE, 0);
+        assert_eq!(p.exp_sun.w, 0.0);
+
+        // No map fog / skyfogvars: haze comes from the map's own farbox horizon tint.
+        app.world_mut()
+            .resource_mut::<super::super::fog::GlobalFogState>()
+            .map = None;
+        app.update();
+        let p = sky_params(&app, &main);
+        assert!((p.exp_horizon.truncate() - Vec3::new(0.05, 0.04, 0.09)).length() < 1e-6);
+
+        // `r_fastsky 1` bypasses.
+        app.world_mut().resource_mut::<RenderCvarState>().fast_sky = true;
+        app.update();
+        let p = sky_params(&app, &main);
+        assert_eq!(p.flags & SKY_FLAG_EXP_ATMOSPHERE, 0);
+        assert_eq!(p.exp_horizon, Vec4::ZERO);
+        assert_eq!(p.exp_sun.w, 0.0);
+        app.world_mut().resource_mut::<RenderCvarState>().fast_sky = false;
+        app.update();
+        assert_ne!(sky_params(&app, &main).flags & SKY_FLAG_EXP_ATMOSPHERE, 0);
+
+        // Active 3D sky portal (`CS_SKYBOXORG`) bypasses.
+        let portal_cam = app.world_mut().spawn_empty().id();
+        {
+            let mut state = app.world_mut().resource_mut::<SkyRenderState>();
+            state.portal_camera = Some(portal_cam);
+            state.portal_target = Some(Handle::default());
+        }
+        app.update();
+        let p = sky_params(&app, &main);
+        assert_ne!(p.flags & SKY_FLAG_PORTAL, 0);
+        assert_eq!(p.flags & SKY_FLAG_EXP_ATMOSPHERE, 0);
+        assert_eq!(p.exp_horizon, Vec4::ZERO);
+        {
+            let mut state = app.world_mut().resource_mut::<SkyRenderState>();
+            state.portal_camera = None;
+            state.portal_target = None;
+        }
+        app.update();
+        assert_ne!(sky_params(&app, &main).flags & SKY_FLAG_EXP_ATMOSPHERE, 0);
+
+        // Live toggle off, then Classic with it on: both fully off.
+        app.world_mut()
+            .resource_mut::<VisualLabConfig>()
+            .sky_atmosphere = false;
+        app.update();
+        assert_eq!(sky_params(&app, &main).flags & SKY_FLAG_EXP_ATMOSPHERE, 0);
+        app.world_mut()
+            .resource_mut::<VisualLabConfig>()
+            .sky_atmosphere = true;
+        app.world_mut()
+            .resource_mut::<super::super::presets::RenderSettings>()
+            .set_preset(super::super::presets::VisualPreset::Classic);
+        app.update();
+        let p = sky_params(&app, &main);
+        assert_eq!(p.flags & SKY_FLAG_EXP_ATMOSPHERE, 0);
+        assert_eq!(p.exp_horizon, Vec4::ZERO);
+    }
 }

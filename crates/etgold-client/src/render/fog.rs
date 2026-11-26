@@ -82,6 +82,21 @@ impl FogSpec {
         })
     }
 
+    /// Equivalent exponential extinction coefficient `k` (per world unit), so that the fog's
+    /// transmittance is roughly `exp(-k * distance)`.
+    ///
+    /// `GL_EXP` fog is exactly `k = density`. `GL_LINEAR` fog is matched at its far distance:
+    /// it is fully opaque at `end`, which an exponential reaches to within 5% at `ln(20) / end`.
+    /// Used by Visual Lab volumetric fog (`#190`) to avoid stacking a second medium on maps whose
+    /// own fog already provides it.
+    #[must_use]
+    pub fn extinction_coefficient(&self) -> f32 {
+        match self.mode {
+            FogMode::Linear { end, .. } => 20.0_f32.ln() / end.max(1.0),
+            FogMode::Exponential { density } => density.max(0.0),
+        }
+    }
+
     /// Bevy [`DistanceFog`] equivalent.
     #[must_use]
     pub fn to_distance_fog(&self) -> DistanceFog {
@@ -254,6 +269,10 @@ pub fn refresh_map_fog_system(
 
 /// Tracks whether the main camera is underwater (`CONTENTS_WATER`).
 ///
+/// Like ET's `RDF_UNDERWATER`, this is independent of `waterfogvars`: maps without a water fog
+/// colour (e.g. *Battery*) still report submersion (Visual Lab underwater FX, `#196`), while
+/// [`GlobalFogState::effective`] only switches to water fog when the map defines one.
+///
 /// Runs in `PostUpdate` after every camera writer and before transform propagation (#214), so
 /// it reads the root camera's current-frame `Transform` rather than last frame's
 /// `GlobalTransform`.
@@ -270,7 +289,7 @@ pub fn update_underwater_system(
     mut fog: ResMut<GlobalFogState>,
 ) {
     let underwater = match (collision.clip.as_ref(), cameras.iter().next()) {
-        (Some(clip), Some(cam)) if fog.water.is_some() => {
+        (Some(clip), Some(cam)) => {
             (clip.point_contents(bevy_to_et_pos(cam.translation), 0) & CONTENTS_WATER) != 0
         }
         _ => false,
@@ -337,6 +356,18 @@ mod tests {
         assert!(
             matches!(parms.to_distance_fog().falloff, FogFalloff::Linear { end, .. } if end == 3192.0)
         );
+    }
+
+    #[test]
+    fn extinction_coefficient_matches_the_rendered_falloff() {
+        let exp = FogSpec::from_gl(0.0, 5.0, Vec3::ONE, 0.002).unwrap();
+        assert!((exp.extinction_coefficient() - 0.002).abs() < 1e-9);
+        // Linear fog opaque at `end` ~= exponential at 95% there; denser fog -> larger `k`.
+        let near = FogSpec::from_gl(0.0, 1000.0, Vec3::ONE, 1.1).unwrap();
+        let far = FogSpec::from_gl(0.0, 8000.0, Vec3::ONE, 1.1).unwrap();
+        let k = near.extinction_coefficient();
+        assert!(((-k * 1000.0).exp() - 0.05).abs() < 1e-4);
+        assert!(k > far.extinction_coefficient());
     }
 
     #[test]

@@ -146,6 +146,7 @@ impl Plugin for EtRenderPlugin {
             MaterialPlugin::<SkyMaterial>::default(),
             overhead::OverheadSpritesPlugin,
             occlusion::WorldOcclusionPlugin,
+            visual_lab::underwater::UnderwaterLensRipplePlugin,
         ));
         if !app.is_plugin_added::<WireframePlugin>() {
             app.add_plugins(WireframePlugin::default());

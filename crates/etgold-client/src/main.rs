@@ -97,6 +97,8 @@ struct LaunchArgs {
     cam_pos_et: Option<glam::Vec3>,
     /// Optional ET Z-up camera look-at target `[x, y, z]`.
     cam_look_et: Option<glam::Vec3>,
+    /// Options page selected at startup and opened with Options (`--options-tab <tab>`).
+    options_tab: Option<crate::ui::settings::SettingsTab>,
     /// `+cmd args...` console lines (`+set name Foo`, `+exec x`, `+connect host:port`).
     console_lines: Vec<String>,
     /// Resolved `fs_homepath` (default `~/.etgold`, or `+set fs_homepath`).
@@ -291,6 +293,11 @@ fn parse_launch_args_from(argv: impl IntoIterator<Item = String>) -> LaunchArgs 
                     args.cam_look_et = parse_vec3_csv(&v);
                 }
             }
+            "--options-tab" => {
+                if let Some(v) = it.next() {
+                    args.options_tab = crate::ui::settings::SettingsTab::from_arg(&v);
+                }
+            }
             flag if flag.starts_with("--") => {
                 if args.early_action.is_none() {
                     args.early_action = Some(CliEarlyAction::UnknownFlag(flag.to_owned()));
@@ -385,7 +392,8 @@ fn cli_help_text() -> String {
            --map <NAME>              Load a map directly on startup (e.g. oasis, goldrush)\n  \
            --preset <PRESET>         Initial visual preset: ultra | enhanced | classic\n  \
            --width <PX>              Initial window width in pixels (min 320)\n  \
-           --height <PX>             Initial window height in pixels (min 240)\n\n\
+           --height <PX>             Initial window height in pixels (min 240)\n  \
+           --options-tab <TAB>       Options page shown when Options opens (e.g. visual_lab)\n\n\
          CONSOLE COMMANDS:\n  \
            +set <cvar> <value>       Set a console variable at startup (e.g. +set fs_homepath ...)\n  \
            +connect <host[:port]>    Connect directly to a server\n  \
@@ -556,6 +564,7 @@ fn main() {
                     .after(apply_screenshot_screen_system)
                     .after(apply_launch_camera_system),
                 benchmark_frames_system,
+                apply_options_tab_system,
             ),
         )
         // `CL_Shutdown`: quit and window close disconnect from the server (#234).
@@ -588,6 +597,30 @@ fn setup_initial_camera(
         egui_settings.auto_create_primary_context = false;
     }
     crate::render::occlusion::spawn_ui_camera(&mut commands);
+}
+
+/// Selects the `--options-tab` page once, so Options (and `--screenshot-screen options`) opens on
+/// it, e.g. the Visual Lab sign-off screenshots (`scripts/visual_ab/capture_visual_lab.sh`).
+/// With `--map`, entering the map closes overlays, so an Options screenshot keeps Options open.
+fn apply_options_tab_system(
+    launch: Res<LaunchArgs>,
+    mut draft: ResMut<crate::ui::settings::SettingsDraft>,
+    mut overlays: ResMut<UiOverlays>,
+    mut done: Local<bool>,
+) {
+    if launch.map.is_some()
+        && launch.screenshot_screen == Some(ScreenshotScreen::Options)
+        && !overlays.show_settings
+    {
+        overlays.show_settings = true;
+    }
+    if *done {
+        return;
+    }
+    *done = true;
+    if let Some(tab) = launch.options_tab {
+        tab.open_in(&mut draft);
+    }
 }
 
 fn apply_launch_args_system(

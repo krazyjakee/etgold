@@ -1,20 +1,46 @@
 //! Visual Lab dynamic lights (`#191`): organic flame flicker and the budgeted dynamic
 //! point-light shadow casters.
+//!
+//! Shadow casters are chosen among fire/torch [`MapPointLight`]s and high-drama combat lights
+//! (explosions, flamethrower, burning tanks, rockets; never muzzle flashes) that are potentially
+//! visible from the main camera's BSP PVS cluster and within reach of the viewer, ranked by
+//! distance-attenuated intensity, and hard-capped at [`MAX_DYNAMIC_SHADOW_LIGHTS`]. Point-light
+//! shadows are independent of the sun's cascaded shadows: only `r_shadowQuality 0`, the Classic
+//! preset and `r_expEnabled 0` (via [`VisualLabConfig::effective`]) switch them off.
 
 use bevy::prelude::*;
+use etgold_bsp::BspMap;
 
 use super::VisualLabConfig;
-use crate::render::bsp_loader::LoadedMapAssets;
+use crate::render::bsp_loader::{LoadedMapAssets, PvsCluster};
+use crate::render::coords::bevy_to_et_pos;
 use crate::render::lighting::MapPointLight;
 use crate::render::presets::RenderSettings;
 use crate::render::sky::SkyPortalCamera;
-use crate::vfx::CombatLightPool;
+use crate::vfx::{CombatLightKind, CombatLightPool};
 
 /// Hard cap on simultaneous shadow-casting dynamic/fire point lights (`#191`).
 pub const MAX_DYNAMIC_SHADOW_LIGHTS: usize = 2;
 
+/// Static fire lights farther than `range * DYNAMIC_SHADOW_REACH` from the viewer never cast
+/// dynamic shadows (their lit area cannot reach the view).
+const DYNAMIC_SHADOW_REACH: f32 = 1.6;
+
+/// Combat lights outrank static fire lights at equal attenuated intensity.
+const COMBAT_SHADOW_PRIORITY: f32 = 1.5;
+
+/// Whether `r_shadowQuality` / the Visual Lab state allow dynamic point-light shadows.
+fn dynamic_shadows_allowed(dynamic_shadows: bool, settings: &RenderSettings) -> bool {
+    dynamic_shadows && settings.overrides.shadow_quality != Some(0)
+}
+
+/// `true` when the ET-space point `et_pos` is potentially visible from `camera_cluster`.
+fn point_in_pvs(bsp: Option<&BspMap>, camera_cluster: i32, et_pos: glam::Vec3) -> bool {
+    bsp.is_none_or(|bsp| bsp.is_cluster_visible(camera_cluster, bsp.point_cluster(et_pos)))
+}
+
 /// Applies organic flame flicker to fire/torch `MapPointLight`s (`#191`) and enforces a strict
-/// shadow-caster budget (`<= MAX_DYNAMIC_SHADOW_LIGHTS`) across nearby fire and combat lights.
+/// shadow-caster budget (`<= MAX_DYNAMIC_SHADOW_LIGHTS`) across PVS-visible fire and combat lights.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update_visual_lab_lights_system(
     time: Res<Time>,
@@ -30,19 +56,25 @@ pub fn update_visual_lab_lights_system(
             Without<crate::render::multiview::MultiviewCamera>,
         ),
     >,
-    mut map_lights: Query<(Entity, &MapPointLight, &GlobalTransform, &mut PointLight)>,
+    mut map_lights: Query<(
+        Entity,
+        &MapPointLight,
+        &GlobalTransform,
+        &mut PointLight,
+        Option<&PvsCluster>,
+    )>,
     mut combat_lights: Query<&mut PointLight, Without<MapPointLight>>,
     mut was_flicker: Local<bool>,
-    mut was_shadows: Local<bool>,
+    mut shadowed: Local<Vec<Entity>>,
+    mut candidates: Local<Vec<(f32, Entity)>>,
 ) {
     let eff = config.effective(settings.preset, loaded_map.map_name.as_deref());
-    let profile = settings.profile();
-    let allow_shadows = eff.dynamic_shadows && profile.directional_shadows;
+    let allow_shadows = dynamic_shadows_allowed(eff.dynamic_shadows, &settings);
 
-    // 1. Flame/torch organic flicker (#191)
+    // 1. Flame/torch organic flicker (#191): only `is_fire` lights are ever modulated.
     if eff.light_flicker {
         let t = time.elapsed_secs();
-        for (_, meta, _, mut light) in &mut map_lights {
+        for (_, meta, _, mut light, _) in &mut map_lights {
             if !meta.is_fire {
                 continue;
             }
@@ -63,7 +95,7 @@ pub fn update_visual_lab_lights_system(
         }
         *was_flicker = true;
     } else if *was_flicker {
-        for (_, meta, _, mut light) in &mut map_lights {
+        for (_, meta, _, mut light, _) in &mut map_lights {
             if meta.is_fire {
                 light.intensity = meta.base_intensity;
                 light.color = meta.base_color;
@@ -72,69 +104,350 @@ pub fn update_visual_lab_lights_system(
         *was_flicker = false;
     }
 
-    // 2. Budgeted dynamic point-light shadow casters (hard cap MAX_DYNAMIC_SHADOW_LIGHTS, #191)
-    if allow_shadows {
-        let viewer_pos = cameras
-            .iter()
-            .next()
-            .map_or(Vec3::ZERO, GlobalTransform::translation);
+    // 2. Budgeted dynamic point-light shadow casters (hard cap MAX_DYNAMIC_SHADOW_LIGHTS, #191).
+    candidates.clear();
+    if allow_shadows && let Some(viewer_pos) = cameras.iter().next().map(|t| t.translation()) {
+        let profile = settings.profile();
+        let bsp = loaded_map
+            .bsp
+            .as_deref()
+            .filter(|_| settings.pvs_culling_enabled);
+        let camera_cluster = bsp.map_or(-1, |b| b.point_cluster(bevy_to_et_pos(viewer_pos)));
 
-        // Candidate tuple: (score, is_combat, entity)
-        let mut candidates: Vec<(f32, bool, Entity)> = Vec::new();
         if let Some(pool) = combat_pool.as_deref() {
             for active in pool.active_lights() {
-                if let Some(ent) = active.entity {
-                    let score = active.priority_score(viewer_pos) * 1.5;
-                    candidates.push((score, true, ent));
+                let Some(ent) = active.entity else {
+                    continue;
+                };
+                if active.kind == CombatLightKind::MuzzleFlash
+                    || !point_in_pvs(bsp, camera_cluster, bevy_to_et_pos(active.pos))
+                {
+                    continue;
                 }
+                candidates.push((
+                    active.priority_score(viewer_pos) * COMBAT_SHADOW_PRIORITY,
+                    ent,
+                ));
             }
         }
-        for (ent, meta, tf, light) in &map_lights {
+        for (ent, meta, tf, light, pvs) in &map_lights {
             if !meta.is_fire || meta.budget_rank >= profile.max_point_lights {
+                continue;
+            }
+            if let (Some(bsp), Some(pvs)) = (bsp, pvs)
+                && !pvs.is_visible_from(bsp, camera_cluster)
+            {
                 continue;
             }
             let dist_sq = tf.translation().distance_squared(viewer_pos);
             let range_sq = (light.range * light.range).max(1.0);
-            if dist_sq > range_sq * 2.5 {
+            if dist_sq > range_sq * DYNAMIC_SHADOW_REACH * DYNAMIC_SHADOW_REACH {
                 continue;
             }
-            let score = light.intensity / (1.0 + dist_sq / range_sq);
-            candidates.push((score, false, ent));
+            candidates.push((meta.base_intensity / (1.0 + dist_sq / range_sq), ent));
         }
-
         candidates.sort_by(|a, b| b.0.total_cmp(&a.0));
         candidates.truncate(MAX_DYNAMIC_SHADOW_LIGHTS);
+    }
 
-        for (ent, _, _, mut light) in &mut map_lights {
-            let want = candidates.iter().any(|&(_, is_c, e)| !is_c && e == ent);
-            if light.shadow_maps_enabled != want {
-                light.shadow_maps_enabled = want;
+    if shadowed.is_empty() && candidates.is_empty() {
+        return;
+    }
+    let mut set_shadows = |ent: Entity, on: bool| {
+        if let Ok((_, _, _, mut light, _)) = map_lights.get_mut(ent) {
+            if light.shadow_maps_enabled != on {
+                light.shadow_maps_enabled = on;
             }
+        } else if let Ok(mut light) = combat_lights.get_mut(ent)
+            && light.shadow_maps_enabled != on
+        {
+            light.shadow_maps_enabled = on;
         }
-        if let Some(pool) = combat_pool.as_deref() {
-            for active in pool.active_lights() {
-                if let Some(ent) = active.entity
-                    && let Ok(mut light) = combat_lights.get_mut(ent)
-                {
-                    let want = candidates.iter().any(|&(_, is_c, e)| is_c && e == ent);
-                    if light.shadow_maps_enabled != want {
-                        light.shadow_maps_enabled = want;
-                    }
+    };
+    // Only lights this system switched on are ever switched off (other shadow owners untouched).
+    for &ent in shadowed.iter() {
+        if !candidates.iter().any(|&(_, e)| e == ent) {
+            set_shadows(ent, false);
+        }
+    }
+    shadowed.clear();
+    for &(_, ent) in candidates.iter() {
+        set_shadows(ent, true);
+        shadowed.push(ent);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use etgold_bsp::{
+        BSP_MAGIC, BSP_VERSION, BspHeader, BspLeaf, BspNode, BspPlane, BspVisData, LUMP_COUNT,
+        LightGrid, LumpDirEntry,
+    };
+
+    use super::*;
+    use crate::render::presets::VisualPreset;
+    use crate::vfx::{AllocationOutcome, CombatLightRequest};
+
+    /// Two-cluster map split at ET `x = 0`: `+X` = cluster 0 (sees only itself), `-X` =
+    /// cluster 1 (sees both).
+    fn two_cluster_map() -> BspMap {
+        let leaf = |cluster: i32, mins: [i32; 3], maxs: [i32; 3]| BspLeaf {
+            cluster,
+            area: 0,
+            mins,
+            maxs,
+            first_leaf_face: 0,
+            num_leaf_faces: 0,
+            first_leaf_brush: 0,
+            num_leaf_brushes: 0,
+        };
+        BspMap {
+            header: BspHeader {
+                magic: BSP_MAGIC,
+                version: BSP_VERSION,
+                lumps: [LumpDirEntry {
+                    offset: 0,
+                    length: 0,
+                }; LUMP_COUNT],
+            },
+            entities: Vec::new(),
+            shaders: Vec::new(),
+            planes: vec![BspPlane {
+                normal: glam::Vec3::X,
+                dist: 0.0,
+            }],
+            nodes: vec![BspNode {
+                plane: 0,
+                children: [-1, -2],
+                mins: [-4096, -4096, -4096],
+                maxs: [4096, 4096, 4096],
+            }],
+            leaves: vec![
+                leaf(0, [0, -4096, -4096], [4096, 4096, 4096]),
+                leaf(1, [-4096, -4096, -4096], [0, 4096, 4096]),
+            ],
+            leaf_faces: Vec::new(),
+            leaf_brushes: Vec::new(),
+            models: Vec::new(),
+            brushes: Vec::new(),
+            brush_sides: Vec::new(),
+            draw_verts: Vec::new(),
+            draw_indexes: Vec::new(),
+            fogs: Vec::new(),
+            faces: Vec::new(),
+            lightmaps: Vec::new(),
+            light_grid: LightGrid {
+                origin: glam::Vec3::ZERO,
+                cell_size: glam::Vec3::new(64.0, 64.0, 128.0),
+                bounds: [0, 0, 0],
+                cells: Vec::new(),
+            },
+            vis_data: BspVisData {
+                num_vecs: 2,
+                vec_size: 1,
+                vecs: vec![0b01, 0b11],
+            },
+        }
+    }
+
+    fn lights_app() -> App {
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .insert_resource(RenderSettings::with_preset(VisualPreset::Ultra))
+            .init_resource::<LoadedMapAssets>()
+            .init_resource::<CombatLightPool>()
+            .insert_resource(VisualLabConfig {
+                enabled: true,
+                light_flicker: true,
+                dynamic_shadows: true,
+                ..Default::default()
+            })
+            .add_systems(Update, update_visual_lab_lights_system);
+        app
+    }
+
+    fn spawn_map_light(app: &mut App, rank: usize, is_fire: bool, pos: Vec3) -> Entity {
+        let et = bevy_to_et_pos(pos);
+        let cluster = if et.x >= 0.0 { 0 } else { 1 };
+        app.world_mut()
+            .spawn((
+                MapPointLight {
+                    budget_rank: rank,
+                    is_fire,
+                    base_intensity: 400_000.0,
+                    base_color: Color::srgb(1.0, 0.7, 0.4),
+                    flicker_phase: rank as f32 * 0.7,
+                },
+                PointLight {
+                    color: Color::srgb(1.0, 0.7, 0.4),
+                    intensity: 400_000.0,
+                    range: 400.0,
+                    ..default()
+                },
+                GlobalTransform::from_translation(pos),
+                PvsCluster::single(cluster),
+            ))
+            .id()
+    }
+
+    fn spawn_combat_light(app: &mut App, kind: CombatLightKind, pos: Vec3) -> Entity {
+        let ent = app.world_mut().spawn(PointLight::default()).id();
+        let mut pool = app.world_mut().resource_mut::<CombatLightPool>();
+        let req = CombatLightRequest {
+            pos,
+            color: Color::WHITE,
+            intensity: 2_000_000.0,
+            range: 500.0,
+            duration_sec: 5.0,
+            kind,
+        };
+        if let AllocationOutcome::Allocated { id, .. } = pool.try_allocate(req, Vec3::ZERO) {
+            pool.attach_entity(id, ent);
+        }
+        ent
+    }
+
+    fn shadow_casters(app: &mut App) -> Vec<Entity> {
+        let mut q = app.world_mut().query::<(Entity, &PointLight)>();
+        q.iter(app.world())
+            .filter(|(_, l)| l.shadow_maps_enabled)
+            .map(|(e, _)| e)
+            .collect()
+    }
+
+    fn advance(app: &mut App, secs: f32) {
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(Duration::from_secs_f32(secs));
+        app.update();
+    }
+
+    #[test]
+    fn flicker_only_modulates_fire_lights_and_restores_them_when_off() {
+        let mut app = lights_app();
+        app.world_mut()
+            .spawn((Camera3d::default(), GlobalTransform::IDENTITY));
+        let torch = spawn_map_light(&mut app, 0, true, Vec3::new(50.0, 0.0, 0.0));
+        let lamp = spawn_map_light(&mut app, 1, false, Vec3::new(60.0, 0.0, 0.0));
+
+        let mut torch_values = Vec::new();
+        for i in 0..6 {
+            advance(&mut app, 0.11 + i as f32 * 0.03);
+            let w = app.world();
+            let lamp_light = w.get::<PointLight>(lamp).unwrap();
+            assert_eq!(lamp_light.intensity, 400_000.0, "steady lamp flickered");
+            assert_eq!(lamp_light.color, Color::srgb(1.0, 0.7, 0.4));
+            let t = w.get::<PointLight>(torch).unwrap().intensity;
+            assert!((400_000.0 * 0.82..=400_000.0 * 1.18).contains(&t));
+            torch_values.push(t);
+        }
+        assert!(
+            torch_values.windows(2).any(|w| (w[0] - w[1]).abs() > 1.0),
+            "fire light never flickered: {torch_values:?}"
+        );
+
+        app.world_mut()
+            .resource_mut::<VisualLabConfig>()
+            .light_flicker = false;
+        advance(&mut app, 0.2);
+        let torch_light = app.world().get::<PointLight>(torch).unwrap();
+        assert_eq!(torch_light.intensity, 400_000.0);
+        assert_eq!(torch_light.color, Color::srgb(1.0, 0.7, 0.4));
+    }
+
+    #[test]
+    fn stress_over_64_lights_never_exceeds_the_shadow_caster_cap() {
+        let mut app = lights_app();
+        app.world_mut()
+            .spawn((Camera3d::default(), GlobalTransform::IDENTITY));
+        // 96 static lights (two thirds fire) scattered around the viewer + combat lights.
+        for i in 0..96 {
+            let a = i as f32 * 0.41;
+            let pos = Vec3::new(a.cos() * (40.0 + i as f32), 0.0, a.sin() * 60.0);
+            spawn_map_light(&mut app, i % 40, i % 3 != 0, pos);
+        }
+        let mut combat = Vec::new();
+        for i in 0..8 {
+            let kind = if i % 2 == 0 {
+                CombatLightKind::Explosion
+            } else {
+                CombatLightKind::MuzzleFlash
+            };
+            combat.push((
+                kind,
+                spawn_combat_light(&mut app, kind, Vec3::new(i as f32 * 30.0, 10.0, 0.0)),
+            ));
+        }
+        for frame in 0..10 {
+            advance(&mut app, 0.016);
+            let casters = shadow_casters(&mut app);
+            assert!(
+                !casters.is_empty() && casters.len() <= MAX_DYNAMIC_SHADOW_LIGHTS,
+                "frame {frame}: {} shadow casters",
+                casters.len()
+            );
+            for (kind, ent) in &combat {
+                if *kind == CombatLightKind::MuzzleFlash {
+                    assert!(!casters.contains(ent), "muzzle flash cast a shadow");
                 }
             }
         }
-        *was_shadows = true;
-    } else if *was_shadows {
-        for (_, _, _, mut light) in &mut map_lights {
-            if light.shadow_maps_enabled {
-                light.shadow_maps_enabled = false;
-            }
-        }
-        for mut light in &mut combat_lights {
-            if light.shadow_maps_enabled {
-                light.shadow_maps_enabled = false;
-            }
-        }
-        *was_shadows = false;
+
+        // `r_shadowQuality 0` switches every caster this system enabled back off.
+        app.world_mut()
+            .resource_mut::<RenderSettings>()
+            .overrides
+            .shadow_quality = Some(0);
+        advance(&mut app, 0.016);
+        assert!(shadow_casters(&mut app).is_empty());
+    }
+
+    #[test]
+    fn shadow_casters_follow_pvs_and_respect_shadow_quality_and_classic() {
+        let mut app = lights_app();
+        app.world_mut().resource_mut::<LoadedMapAssets>().bsp = Some(Arc::new(two_cluster_map()));
+        // Viewer in ET +X (cluster 0, sees only cluster 0). Bevy x == ET x.
+        let cam = app
+            .world_mut()
+            .spawn((
+                Camera3d::default(),
+                GlobalTransform::from_translation(Vec3::new(100.0, 0.0, 0.0)),
+            ))
+            .id();
+        // Brightest/closest fire light is behind the vis boundary (cluster 1).
+        let hidden = spawn_map_light(&mut app, 0, true, Vec3::new(-10.0, 0.0, 0.0));
+        let visible_a = spawn_map_light(&mut app, 1, true, Vec3::new(200.0, 0.0, 0.0));
+        let visible_b = spawn_map_light(&mut app, 2, true, Vec3::new(300.0, 0.0, 0.0));
+        advance(&mut app, 0.016);
+        let casters = shadow_casters(&mut app);
+        assert!(!casters.contains(&hidden), "PVS-hidden light cast a shadow");
+        assert!(casters.contains(&visible_a) && casters.contains(&visible_b));
+
+        // Moving into cluster 1 (sees both) makes the near light the top caster.
+        app.world_mut()
+            .entity_mut(cam)
+            .insert(GlobalTransform::from_translation(Vec3::new(
+                -20.0, 0.0, 0.0,
+            )));
+        advance(&mut app, 0.016);
+        let casters = shadow_casters(&mut app);
+        assert!(casters.contains(&hidden));
+        assert!(casters.len() <= MAX_DYNAMIC_SHADOW_LIGHTS);
+
+        // Only `r_shadowQuality 0` gates point shadows (not the sun's cascade state).
+        let mut settings = app.world_mut().resource_mut::<RenderSettings>();
+        settings.overrides.shadow_quality = None;
+        assert!(dynamic_shadows_allowed(true, &settings));
+        settings.overrides.shadow_quality = Some(0);
+        assert!(!dynamic_shadows_allowed(true, &settings));
+
+        // Classic bypasses the Visual Lab entirely.
+        settings.overrides.shadow_quality = None;
+        settings.preset = VisualPreset::Classic;
+        advance(&mut app, 0.016);
+        assert!(shadow_casters(&mut app).is_empty());
     }
 }
