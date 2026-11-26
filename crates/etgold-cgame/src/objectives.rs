@@ -4,10 +4,11 @@
 use std::collections::BTreeMap;
 
 use etgold_cvar::{CmdArgs, InfoString, strip_colors};
+use etgold_net::EntityState;
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
-use crate::classes::{ClassChargeConfig, PlayerClass, SK_NUM_SKILLS, Team};
+use crate::classes::{ClassChargeConfig, PlayerClass, SK_NUM_SKILLS, Team, entity_types};
 use crate::engine_api::{CGameVoiceChat, VoiceChatMode};
 use crate::weapons::WeaponId;
 
@@ -763,28 +764,7 @@ impl TeamRestrictions {
     /// Evaluate a limit string for a team of `player_count` (`CG_LimboPanel_MaxCount`).
     #[must_use]
     pub fn max_count(limit: &str, player_count: i32) -> i32 {
-        // `ExtractInt`: concatenated digits, negated by a leading `-`.
-        let mut n: i32 = 0;
-        let mut overflow = false;
-        for b in limit.bytes() {
-            if b.is_ascii_digit() {
-                match n
-                    .checked_mul(10)
-                    .and_then(|v| v.checked_add(i32::from(b - b'0')))
-                {
-                    Some(v) => n = v,
-                    None => {
-                        overflow = true;
-                        break;
-                    }
-                }
-            }
-        }
-        if overflow {
-            n = 0;
-        } else if limit.trim_start().starts_with('-') {
-            n = -n;
-        }
+        let n = extract_int(limit);
         if n == -1 {
             return i32::from(MAX_CLIENTS);
         }
@@ -795,6 +775,79 @@ impl TeamRestrictions {
             pct.ceil() as i32
         } else {
             n
+        }
+    }
+
+    /// Raw integer team landmine cap (`ExtractInt(cg.maxLandmines)` in `CG_PlayerAmmoValue`).
+    #[must_use]
+    pub fn max_landmines_limit(&self) -> i32 {
+        extract_int(&self.max_landmines)
+    }
+}
+
+/// Parses `ExtractInt(limit)`: concatenated ASCII digits, negated by a leading `-`.
+#[must_use]
+pub fn extract_int(limit: &str) -> i32 {
+    let mut n: i32 = 0;
+    let mut overflow = false;
+    for b in limit.bytes() {
+        if b.is_ascii_digit() {
+            match n
+                .checked_mul(10)
+                .and_then(|v| v.checked_add(i32::from(b - b'0')))
+            {
+                Some(v) => n = v,
+                None => {
+                    overflow = true;
+                    break;
+                }
+            }
+        }
+    }
+    if overflow {
+        0
+    } else if limit.trim_start().starts_with('-') {
+        -n
+    } else {
+        n
+    }
+}
+
+/// `ET_GAMEMANAGER` (`entityType_t::ET_GAMEMANAGER = 49`).
+pub const ET_GAMEMANAGER: i32 = entity_types::ET_GAMEMANAGER;
+
+/// Remaining team landmine supply `[Axis, Allies]` decoded from the snapshot's `ET_GAMEMANAGER`
+/// entity (`otherEntityNum` = Axis, `otherEntityNum2` = Allies; `CG_PlayerAmmoValue`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamLandmineSupply {
+    /// Remaining Axis landmines (`gameManager.otherEntityNum`).
+    pub axis: i32,
+    /// Remaining Allies landmines (`gameManager.otherEntityNum2`).
+    pub allies: i32,
+}
+
+impl TeamLandmineSupply {
+    /// Extracts the team landmine counts from the `ET_GAMEMANAGER` entity in `entities`,
+    /// returning `None` when no game manager entity is present in the snapshot.
+    #[must_use]
+    pub fn from_entities(entities: &[EntityState]) -> Option<Self> {
+        entities
+            .iter()
+            .find(|e| e.e_type == ET_GAMEMANAGER)
+            .map(|e| Self {
+                axis: e.other_entity_num.max(0),
+                allies: e.other_entity_num2.max(0),
+            })
+    }
+
+    /// Remaining landmine count for `team` (`TEAM_AXIS` reads `axis`, `TEAM_ALLIES` reads
+    /// `allies`, matching `CG_PlayerAmmoValue`).
+    #[must_use]
+    pub const fn for_team(self, team: Team) -> i32 {
+        match team {
+            Team::Axis => self.axis,
+            Team::Allies => self.allies,
+            Team::Free | Team::Spectator => 0,
         }
     }
 }
@@ -2541,5 +2594,32 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn team_landmine_supply_reads_game_manager_and_handles_absence() {
+        assert_eq!(TeamLandmineSupply::from_entities(&[]), None);
+        let mut gm = EntityState {
+            number: 500,
+            e_type: ET_GAMEMANAGER,
+            other_entity_num: 7,
+            other_entity_num2: 4,
+            ..EntityState::default()
+        };
+        let supply = TeamLandmineSupply::from_entities(&[gm]).expect("game manager present");
+        assert_eq!(supply.for_team(Team::Axis), 7);
+        assert_eq!(supply.for_team(Team::Allies), 4);
+        assert_eq!(supply.for_team(Team::Spectator), 0);
+
+        // Armed/removed mines update the counts cleanly.
+        gm.other_entity_num = 6;
+        gm.other_entity_num2 = 5;
+        let updated = TeamLandmineSupply::from_entities(&[gm]).expect("updated game manager");
+        assert_eq!(updated.for_team(Team::Axis), 6);
+        assert_eq!(updated.for_team(Team::Allies), 5);
+
+        let limits = TeamRestrictions::parse(r"\w5\10");
+        assert_eq!(limits.max_landmines_limit(), 10);
+        assert_eq!(TeamRestrictions::default().max_landmines_limit(), -1);
     }
 }

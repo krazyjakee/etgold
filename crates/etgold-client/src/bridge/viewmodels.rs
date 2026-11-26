@@ -7,12 +7,22 @@ use std::hash::{Hash, Hasher};
 
 use bevy::prelude::*;
 use etgold_cgame::{
-    CGameModule, CGameOutput, CGameState, FireteamInfo, GameStateKind, HudAlertChannel,
-    MeansOfDeath, PlayerClass as CgClass, PopupIcon, SkillCategory, Team as CgTeam, WeaponId,
-    calculate_charge_fraction, class_recharge_time_ms, rank_for_xp, rank_title,
+    CGameModule, CGameOutput, CGameRenderEvent, CGameState, EF_TAGCONNECT, FireteamInfo,
+    GameStateKind, HudAlertChannel, InterpolatedEntity, MAX_CLIENTS, MeansOfDeath,
+    PlayerClass as CgClass, PopupIcon, SkillCategory, SkillLevelTable, Team as CgTeam,
+    TeamLandmineSupply, WeaponId, calculate_charge_fraction, class_recharge_time_ms, entity_types,
+    rank_for_xp, rank_title,
 };
 use etgold_net::{ENTITYNUM_NONE, PlayerState, Snapshot};
-use etgold_physics::contents::CONTENTS_SOLID;
+use etgold_physics::contents::{CONTENTS_BODY, CONTENTS_ITEM, CONTENTS_SOLID};
+use etgold_physics::weapon::{
+    ATTRIBUT_AKIMBO, WEAPON_TYPE_GRENADE, WEAPON_TYPE_PISTOL, WEAPON_TYPE_RIFLE,
+    WEAPON_TYPE_RIFLENADE, WEAPON_TYPE_SCOPABLE, WEAPON_TYPE_SCOPED, WEAPON_TYPE_SMG, WeaponState,
+};
+use etgold_physics::{
+    ClipMap, CompositeWorld, DynamicEntityCollider, ENTITYNUM_WORLD, GameProfile, angle_vectors,
+    is_valid_weapon, weapon_entry, weapon_entry_for,
+};
 
 use super::ClientGameSession;
 use super::net_loop::LiveFrame;
@@ -53,7 +63,17 @@ pub const CHAT_TTL_SECS: f32 = 10.0;
 /// `PMF_FOLLOW` (`pmoveFlags`).
 pub const PMF_FOLLOW: i32 = 4096;
 /// `ET_PLAYER` (`entityType_t`).
-const ET_PLAYER: i32 = 1;
+const ET_PLAYER: i32 = entity_types::ET_PLAYER;
+/// `ET_MOVER` (`entityType_t`).
+const ET_MOVER: i32 = entity_types::ET_MOVER;
+/// `ET_CONSTRUCTIBLE_MARKER` (`entityType_t`).
+const ET_CONSTRUCTIBLE_MARKER: i32 = entity_types::ET_CONSTRUCTIBLE_MARKER;
+/// `VIEWLOCK_MEDIC` (`ps.viewlocked`).
+const VIEWLOCK_MEDIC: i32 = 7;
+/// `EF_PRONE_MOVING`.
+const EF_PRONE_MOVING: i32 = 0x0010_0000;
+/// `WEAPON_RAISING`.
+const WEAPON_RAISING: i32 = WeaponState::Raising as i32;
 const MAX_CHAT_LINES: usize = 32;
 
 /// Converts the wire team to the UI team.
@@ -78,35 +98,262 @@ pub const fn ui_class(class: CgClass) -> PlayerClass {
     }
 }
 
-/// `weaponTable[w].ammoIndex` (`bg_misc.c`); identity except for alternate weapon modes.
+/// `weaponTable[w].ammoIndex` (`bg_misc.c`); derived directly from the physics weapon table.
 #[must_use]
-pub const fn ammo_index(weapon: i32) -> usize {
-    let index = match weapon {
-        14 | 36 | 46 => 2, // SILENCER, AKIMBO_LUGER, AKIMBO_SILENCEDLUGER -> LUGER
-        35 | 39 | 45 => 7, // AKIMBO_COLT, SILENCED_COLT, AKIMBO_SILENCEDCOLT -> COLT
-        40 => 25,          // GARAND_SCOPE -> GARAND
-        41 => 31,          // K43_SCOPE -> K43
-        42 => 32,          // FG42_SCOPE -> FG42
-        43 => 34,          // MORTAR_SET -> MORTAR
-        44 => 11,          // MEDIC_ADRENALINE -> MEDIC_SYRINGE
-        47 => 30,          // MOBILE_MG42_SET -> MOBILE_MG42
-        50 => 49,          // MOBILE_BROWNING_SET -> MOBILE_BROWNING
-        52 => 51,          // MORTAR2_SET -> MORTAR2
-        w => w,
-    };
-    if index < 0 { 0 } else { index as usize }
+pub fn ammo_index(weapon: i32) -> usize {
+    weapon_entry(weapon).ammo_index.max(0) as usize
 }
 
-/// `weaponTable[w].clipIndex` (`bg_misc.c`); akimbo weapons keep their own clip.
+/// `weaponTable[w].clipIndex` (`bg_misc.c`); derived directly from the physics weapon table so
+/// akimbo weapons keep their own magazine slots (`35` / `36`).
 #[must_use]
-pub const fn clip_index(weapon: i32) -> usize {
-    match weapon {
-        14 => 2,
-        39 => 7,
-        45 => 35,
-        46 => 36,
-        w => ammo_index(w),
+pub fn clip_index(weapon: i32) -> usize {
+    weapon_entry(weapon).clip_index.max(0) as usize
+}
+
+/// Shared HUD ammo readout (`CG_PlayerAmmoValue` in `cg_draw_hud.c`).
+///
+/// Negative fields (`-1`) mean "not applicable / hidden":
+/// - hidden (knife, tools, mounted guns): `(-1, -1, -1)`
+/// - single-count (grenades, panzerfaust, team landmines): `(count, -1, -1)`
+/// - clip + reserve (SMGs, rifles, pistols, rifle grenades): `(clip, reserve, -1)`
+/// - two-magazine akimbo: `(akimbo_clip, reserve, sidearm_clip)` -> `sidearm:akimbo/reserve`
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlayerAmmoValue {
+    /// Rounds in the active magazine, or total count for single-count weapons (`-1` = hidden).
+    pub ammo: i32,
+    /// Reserve ammunition pool (`-1` = single-count or hidden).
+    pub clips: i32,
+    /// Sidearm magazine for akimbo pairs (`-1` = not akimbo).
+    pub akimbo: i32,
+    /// Maximum capacity for the clip bar / low-ammo thresholds (`-1` = none).
+    pub max_ammo: i32,
+}
+
+impl PlayerAmmoValue {
+    /// Hidden ammo readout (non-ammo weapons, mounted guns, invalid weapons).
+    pub const HIDDEN: Self = Self {
+        ammo: -1,
+        clips: -1,
+        akimbo: -1,
+        max_ammo: -1,
+    };
+
+    /// Formats the HUD ammo counter (`CG_DrawWeaponAmmo`: `%i:%i/%i`, `%i/%i`, `%i`, or empty).
+    #[must_use]
+    pub fn format_text(self) -> String {
+        if self.akimbo >= 0 {
+            format!("{}:{}/{}", self.akimbo, self.ammo.max(0), self.clips.max(0))
+        } else if self.clips >= 0 {
+            format!("{}/{}", self.ammo.max(0), self.clips)
+        } else if self.ammo >= 0 {
+            self.ammo.to_string()
+        } else {
+            String::new()
+        }
     }
+
+    /// `CG_DrawClipBar` fill fraction (`None` when hidden or no maximum is defined).
+    #[must_use]
+    pub fn clip_fraction(self, weapon: i32) -> Option<f32> {
+        if self.max_ammo <= 0 {
+            return None;
+        }
+        let riflenade = weapon == WeaponId::M7.as_i32() || weapon == WeaponId::Gpg40.as_i32();
+        let value = if riflenade {
+            self.clips
+        } else if self.akimbo >= 0 {
+            self.ammo + self.akimbo
+        } else if self.ammo >= 0 {
+            self.ammo
+        } else {
+            return None;
+        };
+        (value >= 0).then(|| (value as f32 / self.max_ammo as f32).clamp(0.0, 1.0))
+    }
+}
+
+fn skill_available_level(
+    skills: &[u8; 7],
+    table: Option<&SkillLevelTable>,
+    skill: SkillCategory,
+    level: u8,
+) -> bool {
+    let idx = skill as usize;
+    let enabled = level == 0
+        || table.is_none_or(|t| {
+            t[idx]
+                .get(usize::from(level - 1))
+                .is_none_or(|&xp| xp >= 0)
+        });
+    enabled && skills[idx] >= level
+}
+
+/// `BG_MaxAmmoForWeapon` (`bg_misc.c`): weapon-table maximum adjusted by player skills & class
+/// (notably Engineer Lv1 `SK_ENGINEER_EXTRA_GRENADE` raising rifle grenades from 5 to 9).
+#[must_use]
+pub fn bg_max_ammo_for_weapon(
+    game: GameProfile,
+    weapon: i32,
+    skills: &[u8; 7],
+    skill_table: Option<&SkillLevelTable>,
+    class: CgClass,
+) -> i32 {
+    let wd = weapon_entry_for(game, weapon);
+    let mut max_ammo = wd.max_ammo;
+    let has = |sk, lvl| skill_available_level(skills, skill_table, sk, lvl);
+    if wd.kind & WEAPON_TYPE_PISTOL != 0 {
+        if has(SkillCategory::LightWeapons, 1) {
+            max_ammo += wd.max_clip;
+        }
+    } else if wd.kind & WEAPON_TYPE_SMG != 0 {
+        if has(SkillCategory::LightWeapons, 1)
+            || (class == CgClass::Medic && has(SkillCategory::FirstAid, 1))
+        {
+            max_ammo += wd.max_clip;
+        }
+    } else if wd.kind & WEAPON_TYPE_RIFLENADE != 0 {
+        if has(SkillCategory::ExplosivesAndConstruction, 1) {
+            max_ammo += 4;
+        }
+    } else if wd.kind & WEAPON_TYPE_GRENADE != 0 {
+        max_ammo = match class {
+            CgClass::Soldier | CgClass::Engineer => 4,
+            CgClass::Medic | CgClass::FieldOps => 1,
+            CgClass::CovertOps => 2,
+        };
+        if class == CgClass::Engineer {
+            max_ammo += 4;
+        } else if class == CgClass::Medic && has(SkillCategory::FirstAid, 1) {
+            max_ammo += 1;
+        } else if class == CgClass::FieldOps && has(SkillCategory::Signals, 1) {
+            max_ammo += 1;
+        }
+    } else if weapon == WeaponId::MedicSyringe.as_i32() {
+        if has(SkillCategory::FirstAid, 2) {
+            max_ammo += 2;
+        }
+    } else if wd.kind & WEAPON_TYPE_RIFLE != 0
+        && (has(SkillCategory::LightWeapons, 1)
+            || (has(SkillCategory::MilitaryIntelligence, 1)
+                && wd.kind & (WEAPON_TYPE_SCOPED | WEAPON_TYPE_SCOPABLE) != 0))
+    {
+        max_ammo += wd.max_clip;
+    }
+    max_ammo
+}
+
+/// Computes `CG_PlayerAmmoValue` directly from `etgold_physics::weapon` metadata, player skills,
+/// and the snapshot's `ET_GAMEMANAGER` landmine supply.
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn player_ammo_value_for(
+    ps: &PlayerState,
+    game: GameProfile,
+    team: CgTeam,
+    class: CgClass,
+    skills: &[u8; 7],
+    skill_table: Option<&SkillLevelTable>,
+    landmines: Option<TeamLandmineSupply>,
+    max_landmines: i32,
+) -> PlayerAmmoValue {
+    let weapon = ps.weapon;
+    if !is_valid_weapon(weapon) || is_mounted_gun(ps.e_flags) {
+        return PlayerAmmoValue::HIDDEN;
+    }
+    let wd = weapon_entry_for(game, weapon);
+    if !wd.use_ammo {
+        return PlayerAmmoValue::HIDDEN;
+    }
+    let read_clip = |idx: i32| {
+        usize::try_from(idx)
+            .ok()
+            .and_then(|i| ps.ammoclip.get(i))
+            .map_or(0, |&v| i32::from(v))
+    };
+    let read_ammo = |idx: i32| {
+        usize::try_from(idx)
+            .ok()
+            .and_then(|i| ps.ammo.get(i))
+            .map_or(0, |&v| i32::from(v))
+    };
+    let riflenade = weapon == WeaponId::M7.as_i32() || weapon == WeaponId::Gpg40.as_i32();
+    if wd.use_clip || riflenade {
+        let clips = read_ammo(wd.ammo_index);
+        let ammo = read_clip(wd.clip_index);
+        let akimbo = if wd.attributes & ATTRIBUT_AKIMBO != 0 {
+            let side = weapon_entry_for(game, wd.akimbo_side_arm);
+            read_clip(side.clip_index)
+        } else {
+            -1
+        };
+        let max_ammo = if riflenade {
+            bg_max_ammo_for_weapon(game, weapon, skills, skill_table, class)
+        } else {
+            wd.max_clip * if akimbo >= 0 { 2 } else { 1 }
+        };
+        PlayerAmmoValue {
+            ammo,
+            clips,
+            akimbo,
+            max_ammo,
+        }
+    } else if weapon == WeaponId::Landmine.as_i32() {
+        let Some(supply) = landmines else {
+            return PlayerAmmoValue {
+                ammo: 0,
+                clips: -1,
+                akimbo: -1,
+                max_ammo: 0,
+            };
+        };
+        PlayerAmmoValue {
+            ammo: supply.for_team(team),
+            clips: -1,
+            akimbo: -1,
+            max_ammo: max_landmines,
+        }
+    } else {
+        let ammo = read_clip(wd.clip_index) + read_ammo(wd.ammo_index);
+        let max_ammo = bg_max_ammo_for_weapon(game, weapon, skills, skill_table, class);
+        PlayerAmmoValue {
+            ammo,
+            clips: -1,
+            akimbo: -1,
+            max_ammo,
+        }
+    }
+}
+
+/// Computes `CG_PlayerAmmoValue` for `ps` using `state`'s profile, followed player skills,
+/// team restrictions, and the current snapshot's `ET_GAMEMANAGER` `landmines`.
+#[must_use]
+pub fn player_ammo_value(
+    ps: &PlayerState,
+    state: &CGameState,
+    landmines: Option<TeamLandmineSupply>,
+) -> PlayerAmmoValue {
+    let team = CgTeam::from_i32(ps.persistant.get(PERS_TEAM).copied().map_or(0, i32::from));
+    let ps_class = CgClass::from_i32(
+        ps.stats
+            .get(STAT_PLAYER_CLASS)
+            .copied()
+            .map_or(0, i32::from),
+    )
+    .unwrap_or_default();
+    let local = state.players.get(&ps.client_num);
+    let class = local.map_or(ps_class, |p| p.class);
+    let skills = local.map_or([0; 7], |p| p.skill_levels);
+    player_ammo_value_for(
+        ps,
+        state.game_profile,
+        team,
+        class,
+        &skills,
+        state.skill_levels.as_ref(),
+        landmines,
+        state.team_restrictions.max_landmines_limit(),
+    )
 }
 
 fn ceil_secs(ms: i32) -> u32 {
@@ -153,7 +400,7 @@ pub fn apply_player_state(
     state: &CGameState,
     server_time_ms: i32,
 ) {
-    apply_player_state_with_tank_density(hud, ps, state, server_time_ms, None);
+    apply_player_state_with_context(hud, ps, state, server_time_ms, None, None);
 }
 
 /// Writes `ps` vitals into `hud`, using `tank_density` (`tank->currentState.density & 8`) when
@@ -164,6 +411,19 @@ pub fn apply_player_state_with_tank_density(
     state: &CGameState,
     server_time_ms: i32,
     tank_density: Option<i32>,
+) {
+    apply_player_state_with_context(hud, ps, state, server_time_ms, tank_density, None);
+}
+
+/// Writes `ps` vitals into `hud` with optional mounted-tank density and `ET_GAMEMANAGER`
+/// team landmine supply.
+pub fn apply_player_state_with_context(
+    hud: &mut HudViewModel,
+    ps: &PlayerState,
+    state: &CGameState,
+    server_time_ms: i32,
+    tank_density: Option<i32>,
+    landmines: Option<TeamLandmineSupply>,
 ) {
     let stat = |i: usize| ps.stats.get(i).copied().map_or(0, i32::from);
     let team = CgTeam::from_i32(ps.persistant.get(PERS_TEAM).copied().map_or(0, i32::from));
@@ -177,22 +437,10 @@ pub fn apply_player_state_with_tank_density(
 
     let weapon_name = hud_weapon_display_name(ps, team, tank_density);
     set_str(&mut hud.weapon_name, weapon_name);
-    if is_mounted_gun(ps.e_flags) {
-        // Mounted MG42 / tank MG / AA guns use overheat instead of clip/reserve ammo.
-        hud.ammo_clip = -1;
-        hud.ammo_reserve = -1;
-    } else {
-        hud.ammo_clip = ps
-            .ammoclip
-            .get(clip_index(ps.weapon))
-            .copied()
-            .map_or(0, i32::from);
-        hud.ammo_reserve = ps
-            .ammo
-            .get(ammo_index(ps.weapon))
-            .copied()
-            .map_or(0, i32::from);
-    }
+    let ammo = player_ammo_value(ps, state, landmines);
+    hud.ammo_clip = ammo.ammo;
+    hud.ammo_reserve = ammo.clips;
+    hud.ammo_akimbo = ammo.akimbo;
     hud.weapon_heat = (ps.cur_weap_heat as f32 / 255.0).clamp(0.0, 1.0);
 
     // #299: the playerstate client (the followed player while spectating), with its team's
@@ -798,6 +1046,13 @@ pub fn apply_feedback_state(
         && ps.pm_flags & PMF_FOLLOW == 0;
     fb.aim_spread = (ps.aim_spread_scale as f32 / 255.0).clamp(0.0, 1.0);
     fb.airborne = predicted.ground_entity_num == ENTITYNUM_NONE;
+    let e_flags = ps.e_flags | predicted.e_flags;
+    let mortar_aiming = matches!(
+        WeaponId::from_i32(predicted.weapon),
+        Some(WeaponId::MortarSet | WeaponId::Mortar2Set)
+    ) && predicted.weaponstate != WEAPON_RAISING;
+    fb.crosshair_suppressed =
+        (e_flags & EF_PRONE_MOVING != 0) || (!is_mounted_gun(e_flags) && mortar_aiming);
     fb.speed_ups = predicted.velocity.length();
     fb.playing = info.game_state == GameStateKind::Playing;
     fb.warmup = matches!(
@@ -840,6 +1095,8 @@ pub struct FeedbackTracker {
     last_hit_snap: Option<(i32, i32, i32)>,
     /// `cg.time` of the last crosshair-target trace.
     last_target_scan_ms: Option<i32>,
+    /// Reusable dynamic entity collider buffer for the scene-aware crosshair query.
+    crosshair_colliders: Vec<DynamicEntityCollider>,
     last_damage_event: Option<i32>,
     last_levels: Option<(i32, u8, [u8; 7])>,
     last_hud_hash: Option<u64>,
@@ -1060,12 +1317,14 @@ fn sync_hud(
                     .map(|e| e.state.density)
             })
             .flatten();
-        apply_player_state_with_tank_density(
+        let landmines = TeamLandmineSupply::from_entities(&snap.entities);
+        apply_player_state_with_context(
             hud,
             &snap.player_state,
             &cgame.state,
             t,
             tank_density,
+            landmines,
         );
         // The compass follows the predicted view, not the last snapshot.
         hud.yaw_deg = predicted.viewangles.y.rem_euclid(360.0);
@@ -1075,13 +1334,21 @@ fn sync_hud(
         hud.feedback.snapshot_time_ms = latest.server_time;
         hud.feedback.lag_frame_offset_ms = Some(t - latest.server_time);
         apply_hit_and_damage(hud, tracker, snap, predicted, session);
-        // `CG_ScanForCrosshairEntity`: the 8192-unit trace + player scan runs at ~30 Hz.
+        // `CG_ScanForCrosshairEntity`: the 8192-unit trace against world + dynamic solids runs at
+        // ~30 Hz along the rendered camera ray.
         let due = tracker
             .last_target_scan_ms
             .is_none_or(|last| t < last || t - last >= CROSSHAIR_SCAN_INTERVAL_MS);
         if due {
             tracker.last_target_scan_ms = Some(t);
-            let target = crosshair_target(hud, snap, predicted, session);
+            let view = crosshair_view_from_render(&frame.output.render, predicted);
+            let target = crosshair_target(
+                hud,
+                snap,
+                view,
+                session,
+                &mut tracker.crosshair_colliders,
+            );
             if hud.feedback.crosshair_target != target {
                 hud.feedback.crosshair_target = target;
             }
@@ -1140,6 +1407,7 @@ fn hud_signature(hud: &HudViewModel) -> u64 {
         hud.max_health,
         hud.ammo_clip,
         hud.ammo_reserve,
+        hud.ammo_akimbo,
         hud.xp,
     )
         .hash(&mut h);
@@ -1182,7 +1450,7 @@ fn hud_signature(hud: &HudViewModel) -> u64 {
         (v.time_left_secs.max(0.0).round() as u32).hash(&mut h);
     }
     let fb = &hud.feedback;
-    (fb.free_spectating, fb.airborne, fb.playing, fb.warmup).hash(&mut h);
+    (fb.free_spectating, fb.airborne, fb.crosshair_suppressed, fb.playing, fb.warmup).hash(&mut h);
     (fb.warmup_countdown_secs, fb.time_limit_ms, fb.lives_left).hash(&mut h);
     (
         fb.enemy_reinforce_secs,
@@ -1191,7 +1459,7 @@ fn hud_signature(hud: &HudViewModel) -> u64 {
     )
         .hash(&mut h);
     if let Some(t) = &fb.crosshair_target {
-        (t.client_num, &t.name, t.health, t.max_health, t.rank).hash(&mut h);
+        (t.client_num, &t.name, t.health, t.max_health, t.rank, t.is_player).hash(&mut h);
         discriminant(&t.class).hash(&mut h);
         discriminant(&t.team).hash(&mut h);
     }
@@ -1243,53 +1511,65 @@ fn apply_hit_and_damage(
     }
 }
 
-/// The teammate under the crosshair with health from `identifyClientHealth` or `tinfo`.
-fn crosshair_target(
-    hud: &HudViewModel,
-    snap: &Snapshot,
+/// Rendered camera pose extracted from `CGameRenderEvent::CameraUpdate` (`cg.refdef`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CrosshairView {
+    /// Camera origin in native id Tech 3 Z-up Quake units (`cg.refdef.vieworg`).
+    pub origin: glam::Vec3,
+    /// Camera view angles `[pitch, yaw, roll]` in degrees (`cg.refdefViewAngles`).
+    pub angles_deg: glam::Vec3,
+    /// Third-person / death camera (`cg.renderingThirdPerson`).
+    pub third_person: bool,
+}
+
+/// Extracts the rendered camera view from `render` events, falling back to `predicted` eye
+/// origin and view angles when no `CameraUpdate` was emitted this frame.
+#[must_use]
+pub fn crosshair_view_from_render(
+    render: &[CGameRenderEvent],
     predicted: &PlayerState,
-    session: &ClientGameSession,
-) -> Option<CrosshairTarget> {
-    let state = &session.cgame.state;
-    let ps = &snap.player_state;
-    let eye = predicted.origin + glam::Vec3::new(0.0, 0.0, predicted.viewheight as f32);
-    let (sp, cp) = predicted.viewangles.x.to_radians().sin_cos();
-    let (sy, cy) = predicted.viewangles.y.to_radians().sin_cos();
-    let end = eye + glam::Vec3::new(cp * cy, cp * sy, -sp) * CROSSHAIR_RANGE;
-    let world_dist = session.link.clipmap.as_ref().map_or(CROSSHAIR_RANGE, |c| {
-        c.box_trace(
-            eye,
-            end,
-            glam::Vec3::ZERO,
-            glam::Vec3::ZERO,
-            0,
-            CONTENTS_SOLID,
-        )
-        .fraction
-            * CROSSHAIR_RANGE
-    });
-    let entities = session.cgame.interpolated_entities();
-    let players = entities
+) -> CrosshairView {
+    render
         .iter()
-        .filter(|e| e.e_type == ET_PLAYER && e.client_num != ps.client_num)
-        .map(|e| {
-            let max_z = if e.e_flags & (EF_CROUCHING | EF_PRONE) != 0 {
-                CROUCH_MAX_Z
-            } else {
-                PLAYER_MAXS.z
-            };
-            (e.client_num, e.origin, max_z)
-        });
-    let client = scan_crosshair_boxes(eye, predicted.viewangles, players, world_dist)?;
+        .rev()
+        .find_map(|ev| match ev {
+            CGameRenderEvent::CameraUpdate {
+                origin,
+                angles_deg,
+                third_person,
+                ..
+            } => Some(CrosshairView {
+                origin: *origin,
+                angles_deg: *angles_deg,
+                third_person: *third_person,
+            }),
+            _ => None,
+        })
+        .unwrap_or(CrosshairView {
+            origin: predicted.origin + glam::Vec3::new(0.0, 0.0, predicted.viewheight as f32),
+            angles_deg: predicted.viewangles,
+            third_person: false,
+        })
+}
+
+/// Resolves a player crosshair target (`CG_DrawCrosshairNames` / `CG_DrawCrosshairHealthBar`),
+/// preserving teammate, Covert Ops disguise, and Field Ops enemy-recognition presentation.
+fn crosshair_player_target(
+    client: i32,
+    hud_team: Team,
+    ps: &PlayerState,
+    state: &CGameState,
+    entities: &[InterpolatedEntity],
+) -> Option<CrosshairTarget> {
     let p = state.players.get(&client)?;
-    let spectator = hud.team == Team::Spectator;
+    let spectator = hud_team == Team::Spectator;
     let mut shown = CrosshairIdentity {
         name: p.name.clone(),
         class: p.class,
         rank: p.rank,
         team: p.team,
     };
-    if !spectator && ui_team(p.team) != hud.team {
+    if !spectator && ui_team(p.team) != hud_team {
         // #272 (`CG_DrawCrosshairNames`): a disguised Covert Ops shows his disguise; a Field
         // Ops with enemy recognition (Signals 4) reads "Disguised Enemy!" instead.
         let powerups = entities
@@ -1313,6 +1593,7 @@ fn crosshair_target(
                 class: ui_class(p.class),
                 rank: p.rank,
                 team: ui_team(p.team),
+                is_player: true,
             });
         }
         shown = disguise_identity(state, p, powerups, viewer.map_or(CgTeam::Free, |v| v.team));
@@ -1350,18 +1631,137 @@ fn crosshair_target(
         class: ui_class(shown.class),
         rank: shown.rank,
         team: ui_team(shown.team),
+        is_player: true,
     })
+}
+
+/// Scene-aware `CG_ScanForCrosshairEntity` query against BSP world geometry and dynamic solid
+/// entities (`CompositeWorld::box_trace`) along the rendered camera ray (`view`).
+///
+/// Closed doors and solid movers occlude players behind them; named `ET_MOVER` vehicles
+/// (`effect1_time != 0`) report their `CS_SCRIPT_MOVER_NAMES` display name and `dl_intensity`
+/// health (`0..=255`), and named `ET_CONSTRUCTIBLE_MARKER` entities report their
+/// `CS_CONSTRUCTION_NAMES` display name.
+#[must_use]
+pub fn scan_crosshair_target(
+    hud_team: Team,
+    ps: &PlayerState,
+    state: &CGameState,
+    view: CrosshairView,
+    clipmap: Option<&ClipMap>,
+    entities: &[InterpolatedEntity],
+    colliders: &[DynamicEntityCollider],
+) -> Option<CrosshairTarget> {
+    let spectator = hud_team == Team::Spectator;
+    let shoutcaster = state.cast.is_shoutcaster(state.local_client_num);
+    if view.third_person {
+        if ps.viewlocked == VIEWLOCK_MEDIC {
+            return crosshair_player_target(ps.viewlocked_ent_num, hud_team, ps, state, entities);
+        }
+        return None;
+    }
+    let (forward, _, _) = angle_vectors(view.angles_deg);
+    let end = view.origin + forward * CROSSHAIR_RANGE;
+    let empty = ClipMap::empty();
+    let world = CompositeWorld {
+        clipmap: clipmap.unwrap_or(&empty),
+        entities: colliders,
+    };
+    let tr = world.box_trace(
+        view.origin,
+        end,
+        glam::Vec3::ZERO,
+        glam::Vec3::ZERO,
+        CONTENTS_SOLID | CONTENTS_BODY | CONTENTS_ITEM,
+    );
+    if tr.fraction >= 1.0 || tr.entity_num < 0 || tr.entity_num >= ENTITYNUM_WORLD {
+        return None;
+    }
+    let mut ent = entities.iter().find(|e| e.number == tr.entity_num)?;
+    if ent.e_flags & EF_TAGCONNECT != 0 {
+        let parent_num = *state.tag_parents.get(&ent.number)?;
+        ent = entities.iter().find(|e| e.number == parent_num)?;
+    }
+    if ent.number < i32::from(MAX_CLIENTS) {
+        if spectator && shoutcaster {
+            return None;
+        }
+        return crosshair_player_target(ent.client_num, hud_team, ps, state, entities);
+    }
+    match ent.e_type {
+        ET_MOVER if ent.state.effect1_time != 0 => {
+            if spectator && !shoutcaster {
+                return None;
+            }
+            let name = state
+                .objective_cs
+                .entity_display_name(ent.number)
+                .filter(|n| !n.is_empty())?;
+            Some(CrosshairTarget {
+                client_num: ent.number,
+                name: name.to_owned(),
+                health: ent.state.dl_intensity.clamp(0, 255),
+                max_health: 255,
+                class: PlayerClass::Soldier,
+                rank: 0,
+                team: Team::Spectator,
+                is_player: false,
+            })
+        }
+        ET_CONSTRUCTIBLE_MARKER => {
+            if spectator {
+                return None;
+            }
+            let name = state
+                .objective_cs
+                .entity_display_name(ent.number)
+                .filter(|n| !n.is_empty())?;
+            Some(CrosshairTarget {
+                client_num: ent.number,
+                name: name.to_owned(),
+                health: 0,
+                max_health: 0,
+                class: PlayerClass::Soldier,
+                rank: 0,
+                team: Team::Spectator,
+                is_player: false,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// The teammate or named map interactive under the crosshair (`CG_ScanForCrosshairEntity`).
+fn crosshair_target(
+    hud: &HudViewModel,
+    snap: &Snapshot,
+    view: CrosshairView,
+    session: &ClientGameSession,
+    colliders: &mut Vec<DynamicEntityCollider>,
+) -> Option<CrosshairTarget> {
+    let entities = session.cgame.interpolated_entities();
+    session.cgame.interpolator.build_dynamic_colliders_into(
+        entities,
+        snap.player_state.client_num,
+        colliders,
+    );
+    scan_crosshair_target(
+        hud.team,
+        &snap.player_state,
+        &session.cgame.state,
+        view,
+        session.link.clipmap.as_deref(),
+        entities,
+        colliders,
+    )
 }
 
 /// `PW_OPS_DISGUISED` (`powerup_t`); the disguise class follows in `PW_OPS_CLASS_1..3`.
 const PW_OPS_DISGUISED: i32 = 7;
 /// `SK_FIELDOPS_ENEMY_RECOGNITION` (Signals level).
 const SK_FIELDOPS_ENEMY_RECOGNITION: u8 = 4;
-/// `EF_CROUCHING`.
-const EF_CROUCHING: i32 = 0x0000_0010;
-/// `EF_PRONE`.
-const EF_PRONE: i32 = 0x0008_0000;
 /// `crouchMaxZ`: bbox top of crouched / prone players.
+#[cfg(test)]
 const CROUCH_MAX_Z: f32 = 24.0;
 
 /// Name, class, rank and team a player appears with under the crosshair.
@@ -1936,5 +2336,367 @@ mod tests {
         // Without tank entity density, falls back to gunner team (Allies -> Browning).
         apply_player_state(&mut hud, &ps, &state, 10_000);
         assert_eq!(hud.weapon_name, "Browning");
+    }
+
+    #[test]
+    fn weapon_table_ammo_covers_akimbo_silenced_knife_mounted_and_riflenade_skills() {
+        // #383: Akimbo Colt (35) and Akimbo Luger (36) keep their own magazine slots.
+        assert_eq!((clip_index(35), ammo_index(35)), (35, 7));
+        assert_eq!((clip_index(36), ammo_index(36)), (36, 2));
+        assert_eq!((clip_index(45), ammo_index(45)), (35, 7));
+        assert_eq!((clip_index(46), ammo_index(46)), (36, 2));
+
+        let mut state = recorded_state();
+        let mut ps = recorded_snapshot().player_state;
+        let mut hud = HudViewModel::default();
+
+        // Unequal Akimbo Colt magazines: sidearm Colt (slot 7) = 6, akimbo Colt (slot 35) = 5,
+        // reserve (slot 7) = 32 -> "6:5/32", clip fraction = 11 / 16.
+        ps.weapon = WeaponId::AkimboColt.as_i32();
+        ps.ammoclip[7] = 6;
+        ps.ammoclip[35] = 5;
+        ps.ammo[7] = 32;
+        let val = player_ammo_value(&ps, &state, None);
+        assert_eq!((val.akimbo, val.ammo, val.clips, val.max_ammo), (6, 5, 32, 16));
+        assert_eq!(val.format_text(), "6:5/32");
+        assert!((val.clip_fraction(ps.weapon).unwrap() - 11.0 / 16.0).abs() < 1e-6);
+        apply_player_state(&mut hud, &ps, &state, 10_000);
+        assert_eq!((hud.ammo_akimbo, hud.ammo_clip, hud.ammo_reserve), (6, 5, 32));
+
+        // Unequal silenced Akimbo Luger pair: Luger (slot 2) = 3, akimbo (slot 36) = 7, reserve = 24.
+        ps.weapon = WeaponId::AkimboSilencedLuger.as_i32();
+        ps.ammoclip[2] = 3;
+        ps.ammoclip[36] = 7;
+        ps.ammo[2] = 24;
+        let luger = player_ammo_value(&ps, &state, None);
+        assert_eq!(
+            (luger.akimbo, luger.ammo, luger.clips, luger.max_ammo),
+            (3, 7, 24, 16)
+        );
+        assert_eq!(luger.format_text(), "3:7/24");
+
+        // Knife hides ammo completely (never 0/0).
+        ps.weapon = WeaponId::Knife.as_i32();
+        let knife = player_ammo_value(&ps, &state, None);
+        assert_eq!(knife, PlayerAmmoValue::HIDDEN);
+        assert_eq!(knife.format_text(), "");
+        assert!(knife.clip_fraction(ps.weapon).is_none());
+
+        // Mounted gun hides ammo completely.
+        ps.weapon = WeaponId::Thompson.as_i32();
+        ps.e_flags = EF_MG42_ACTIVE;
+        let mg = player_ammo_value(&ps, &state, None);
+        assert_eq!(mg, PlayerAmmoValue::HIDDEN);
+        assert!(mg.clip_fraction(ps.weapon).is_none());
+        ps.e_flags = 0;
+
+        // Rifle grenade capacity scales with Engineer skill (`SK_ENGINEER_EXTRA_GRENADE`: 5 -> 9).
+        ps.weapon = WeaponId::M7.as_i32();
+        ps.ammoclip[38] = 1;
+        ps.ammo[38] = 3;
+        if let Some(p) = state.players.get_mut(&1) {
+            p.skill_levels[SkillCategory::ExplosivesAndConstruction as usize] = 0;
+        }
+        let eng0 = player_ammo_value(&ps, &state, None);
+        assert_eq!(eng0.max_ammo, 5);
+        assert!((eng0.clip_fraction(ps.weapon).unwrap() - 3.0 / 5.0).abs() < 1e-6);
+
+        if let Some(p) = state.players.get_mut(&1) {
+            p.skill_levels[SkillCategory::ExplosivesAndConstruction as usize] = 1;
+        }
+        let eng1 = player_ammo_value(&ps, &state, None);
+        assert_eq!(eng1.max_ammo, 9);
+        assert!((eng1.clip_fraction(ps.weapon).unwrap() - 3.0 / 9.0).abs() < 1e-6);
+
+        // Server disabling Engineer level 1 reverts capacity back to 5.
+        let mut table: SkillLevelTable = [[20, 50, 90, 140]; 7];
+        table[SkillCategory::ExplosivesAndConstruction as usize][0] = -1;
+        state.skill_levels = Some(table);
+        let disabled = player_ammo_value(&ps, &state, None);
+        assert_eq!(disabled.max_ammo, 5);
+    }
+
+    #[test]
+    fn landmine_hud_reads_team_supply_from_game_manager_and_tracks_updates() {
+        // #392: ET_GAMEMANAGER carries Axis (`other_entity_num`) and Allies (`other_entity_num2`).
+        let mut state = recorded_state();
+        state.team_restrictions = etgold_cgame::TeamRestrictions::parse(r"\w5\10");
+        let mut ps = recorded_snapshot().player_state;
+        ps.weapon = WeaponId::Landmine.as_i32();
+        ps.persistant[PERS_TEAM] = 2; // Allies
+
+        let gm = EntityState {
+            number: 400,
+            e_type: etgold_cgame::ET_GAMEMANAGER,
+            other_entity_num: 8,
+            other_entity_num2: 3,
+            ..EntityState::default()
+        };
+        let supply = TeamLandmineSupply::from_entities(&[gm]);
+        let mut hud = HudViewModel::default();
+        apply_player_state_with_context(&mut hud, &ps, &state, 10_000, None, supply);
+        assert_eq!((hud.ammo_clip, hud.ammo_reserve, hud.ammo_akimbo), (3, -1, -1));
+
+        // Team switch to Axis shows Axis mine count (8).
+        ps.persistant[PERS_TEAM] = 1; // Axis
+        apply_player_state_with_context(&mut hud, &ps, &state, 10_000, None, supply);
+        assert_eq!((hud.ammo_clip, hud.ammo_reserve, hud.ammo_akimbo), (8, -1, -1));
+
+        // Arming/removing a mine updates the count.
+        let gm_armed = EntityState {
+            other_entity_num: 7,
+            other_entity_num2: 4,
+            ..gm
+        };
+        let supply_armed = TeamLandmineSupply::from_entities(&[gm_armed]);
+        apply_player_state_with_context(&mut hud, &ps, &state, 10_000, None, supply_armed);
+        assert_eq!(hud.ammo_clip, 7);
+
+        // Absent game manager (e.g. map change / before broadcast) degrades cleanly to 0.
+        apply_player_state_with_context(&mut hud, &ps, &state, 10_000, None, None);
+        assert_eq!((hud.ammo_clip, hud.ammo_reserve, hud.ammo_akimbo), (0, -1, -1));
+    }
+
+    #[test]
+    fn crosshair_scan_respects_dynamic_doors_and_identifies_tanks_and_constructibles() {
+        // #378: closed door occludes teammate; open door restores teammate; named tank &
+        // constructible marker report display name and applicable health.
+        let mut state = recorded_state();
+        state.apply_configstring(CS_PLAYERS + 3, r"\n\^2TeammateThree\t\2\c\2\w\8\r\5\s\0000000");
+        state.objective_cs.apply_configstring(
+            etgold_cgame::objectives::CS_SCRIPT_MOVER_NAMES,
+            r"\120\the Tank",
+        );
+        state.objective_cs.apply_configstring(
+            etgold_cgame::objectives::CS_CONSTRUCTION_NAMES,
+            r"\210\Command Post",
+        );
+
+        let ps = recorded_snapshot().player_state;
+        let view = CrosshairView {
+            origin: glam::Vec3::new(0.0, 0.0, 20.0),
+            angles_deg: glam::Vec3::ZERO,
+            third_person: false,
+        };
+        let teammate_ent = InterpolatedEntity {
+            number: 3,
+            e_type: ET_PLAYER,
+            e_flags: 0,
+            origin: glam::Vec3::new(300.0, 0.0, 0.0),
+            angles: glam::Vec3::ZERO,
+            velocity: glam::Vec3::ZERO,
+            inline_model_index: None,
+            model_index: 0,
+            weapon: 8,
+            client_num: 3,
+            team_num: 2,
+            teleported: false,
+            state: EntityState {
+                number: 3,
+                e_type: ET_PLAYER,
+                client_num: 3,
+                solid: etgold_cgame::encode_packed_solid_bounds(18, 24, 48),
+                ..EntityState::default()
+            },
+        };
+        let door_ent = InterpolatedEntity {
+            number: 90,
+            e_type: ET_MOVER,
+            e_flags: 0,
+            origin: glam::Vec3::new(150.0, 0.0, 0.0),
+            angles: glam::Vec3::ZERO,
+            velocity: glam::Vec3::ZERO,
+            inline_model_index: None,
+            model_index: 0,
+            weapon: 0,
+            client_num: 0,
+            team_num: 0,
+            teleported: false,
+            state: EntityState {
+                number: 90,
+                e_type: ET_MOVER,
+                effect1_time: 0, // ordinary door, not a tank
+                ..EntityState::default()
+            },
+        };
+        let teammate_collider = DynamicEntityCollider::TempBox {
+            entity_num: 3,
+            origin: teammate_ent.origin,
+            mins: PLAYER_MINS,
+            maxs: PLAYER_MAXS,
+            contents: CONTENTS_BODY,
+        };
+        let closed_door_collider = DynamicEntityCollider::TempBox {
+            entity_num: 90,
+            origin: door_ent.origin,
+            mins: glam::Vec3::new(-8.0, -64.0, -64.0),
+            maxs: glam::Vec3::new(8.0, 64.0, 64.0),
+            contents: CONTENTS_SOLID,
+        };
+
+        // Closed door blocks the view ray to the teammate behind it.
+        let door_scene = [teammate_ent, door_ent];
+        let hidden = scan_crosshair_target(
+            Team::Allies,
+            &ps,
+            &state,
+            view,
+            None,
+            &door_scene,
+            &[teammate_collider, closed_door_collider],
+        );
+        assert!(hidden.is_none(), "closed door must hide teammate label");
+
+        // Opening the door moves its collider aside and restores the teammate label.
+        let open_door_collider = DynamicEntityCollider::TempBox {
+            entity_num: 90,
+            origin: glam::Vec3::new(150.0, 160.0, 0.0),
+            mins: glam::Vec3::new(-8.0, -64.0, -64.0),
+            maxs: glam::Vec3::new(8.0, 64.0, 64.0),
+            contents: CONTENTS_SOLID,
+        };
+        let restored = scan_crosshair_target(
+            Team::Allies,
+            &ps,
+            &state,
+            view,
+            None,
+            &door_scene,
+            &[teammate_collider, open_door_collider],
+        )
+        .expect("opening door restores teammate");
+        assert_eq!(restored.client_num, 3);
+        assert_eq!(restored.name, "^2TeammateThree");
+        assert!(restored.is_player);
+
+        // Named tank (`ET_MOVER` with `effect1_time != 0`) reports name and `dl_intensity` health.
+        let tank_ent = InterpolatedEntity {
+            number: 120,
+            e_type: ET_MOVER,
+            e_flags: 0,
+            origin: glam::Vec3::new(200.0, 0.0, 0.0),
+            angles: glam::Vec3::ZERO,
+            velocity: glam::Vec3::ZERO,
+            inline_model_index: None,
+            model_index: 0,
+            weapon: 0,
+            client_num: 0,
+            team_num: 0,
+            teleported: false,
+            state: EntityState {
+                number: 120,
+                e_type: ET_MOVER,
+                effect1_time: 1,
+                dl_intensity: 192,
+                ..EntityState::default()
+            },
+        };
+        let tank_collider = DynamicEntityCollider::TempBox {
+            entity_num: 120,
+            origin: tank_ent.origin,
+            mins: glam::Vec3::new(-64.0, -64.0, -32.0),
+            maxs: glam::Vec3::new(64.0, 64.0, 64.0),
+            contents: CONTENTS_SOLID,
+        };
+        let tank = scan_crosshair_target(
+            Team::Allies,
+            &ps,
+            &state,
+            view,
+            None,
+            &[tank_ent],
+            &[tank_collider],
+        )
+        .expect("named tank identified");
+        assert_eq!(tank.name, "the Tank");
+        assert_eq!((tank.health, tank.max_health), (192, 255));
+        assert!(!tank.is_player);
+
+        // Named constructible marker reports name with no health bar (`max_health == 0`).
+        let marker_ent = InterpolatedEntity {
+            number: 210,
+            e_type: ET_CONSTRUCTIBLE_MARKER,
+            e_flags: 0,
+            origin: glam::Vec3::new(220.0, 0.0, 0.0),
+            angles: glam::Vec3::ZERO,
+            velocity: glam::Vec3::ZERO,
+            inline_model_index: None,
+            model_index: 0,
+            weapon: 0,
+            client_num: 0,
+            team_num: 0,
+            teleported: false,
+            state: EntityState {
+                number: 210,
+                e_type: ET_CONSTRUCTIBLE_MARKER,
+                ..EntityState::default()
+            },
+        };
+        let marker_collider = DynamicEntityCollider::TempBox {
+            entity_num: 210,
+            origin: marker_ent.origin,
+            mins: glam::Vec3::new(-32.0, -32.0, -32.0),
+            maxs: glam::Vec3::new(32.0, 32.0, 64.0),
+            contents: CONTENTS_SOLID,
+        };
+        let marker = scan_crosshair_target(
+            Team::Allies,
+            &ps,
+            &state,
+            view,
+            None,
+            &[marker_ent],
+            &[marker_collider],
+        )
+        .expect("constructible marker identified");
+        assert_eq!(marker.name, "Command Post");
+        assert_eq!((marker.health, marker.max_health), (0, 0));
+        assert!(!marker.is_player);
+
+        // Rendered `CameraUpdate` overrides raw `predicted` pose.
+        let cam_view = crosshair_view_from_render(
+            &[CGameRenderEvent::CameraUpdate {
+                origin: glam::Vec3::new(10.0, 20.0, 30.0),
+                angles_deg: glam::Vec3::new(5.0, 90.0, 0.0),
+                fov_x_deg: 90.0,
+                fov_y_deg: 73.7,
+                leanf: 12.0,
+                scoped: false,
+                binoculars: false,
+                zoom_sensitivity: 1.0,
+                third_person: false,
+            }],
+            &ps,
+        );
+        assert_eq!(cam_view.origin, glam::Vec3::new(10.0, 20.0, 30.0));
+        assert_eq!(cam_view.angles_deg, glam::Vec3::new(5.0, 90.0, 0.0));
+    }
+
+    #[test]
+    fn feedback_suppresses_crosshair_for_deployed_mortar_and_crawling() {
+        let state = recorded_state();
+        let mut hud = HudViewModel::default();
+        let mut ps = recorded_snapshot().player_state;
+
+        apply_feedback_state(&mut hud, &ps, &ps, &state, 61_000);
+        assert!(!hud.feedback.crosshair_suppressed);
+
+        // Crawling (`EF_PRONE_MOVING`) suppresses crosshair.
+        ps.e_flags = EF_PRONE_MOVING;
+        apply_feedback_state(&mut hud, &ps, &ps, &state, 61_000);
+        assert!(hud.feedback.crosshair_suppressed);
+
+        // Deployed mortar suppresses crosshair once raised, not while raising.
+        ps.e_flags = 0;
+        ps.weapon = WeaponId::MortarSet.as_i32();
+        ps.weaponstate = WEAPON_RAISING;
+        apply_feedback_state(&mut hud, &ps, &ps, &state, 61_000);
+        assert!(!hud.feedback.crosshair_suppressed);
+        ps.weaponstate = WeaponState::Ready as i32;
+        apply_feedback_state(&mut hud, &ps, &ps, &state, 61_000);
+        assert!(hud.feedback.crosshair_suppressed);
+        ps.weapon = WeaponId::Mortar2Set.as_i32();
+        apply_feedback_state(&mut hud, &ps, &ps, &state, 61_000);
+        assert!(hud.feedback.crosshair_suppressed);
     }
 }

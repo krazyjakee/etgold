@@ -1130,12 +1130,16 @@ fn role_text(role: HudTextRole, hud: &HudViewModel, overlays: &UiOverlays) -> Op
         HudTextRole::Xp => format!("{} XP", hud.xp),
         HudTextRole::Weapon => hud.weapon_name.to_ascii_uppercase(),
         HudTextRole::Ammo => {
-            if (hud.ammo_clip < 0 && hud.ammo_reserve < 0)
-                || (hud.ammo_clip <= 0 && hud.ammo_reserve <= 0 && hud.weapon_name.is_empty())
+            if hud.ammo_akimbo >= 0 {
+                format!("{}:{}/{}", hud.ammo_akimbo, hud.ammo_clip.max(0), hud.ammo_reserve.max(0))
+            } else if hud.ammo_clip < 0
+                || (hud.ammo_clip == 0 && hud.ammo_reserve == 0 && hud.weapon_name.is_empty())
             {
                 String::new()
+            } else if hud.ammo_reserve < 0 {
+                hud.ammo_clip.to_string()
             } else {
-                format!("{}/{}", hud.ammo_clip.max(0), hud.ammo_reserve.max(0))
+                format!("{}/{}", hud.ammo_clip, hud.ammo_reserve)
             }
         }
         // Plain text nodes: drop `^N` colour codes rather than printing them raw.
@@ -1199,6 +1203,7 @@ pub struct HudMetricsCache {
     weapon_name: String,
     ammo_clip: i32,
     ammo_reserve: i32,
+    ammo_akimbo: i32,
     objective_summary: String,
     center_print: Option<String>,
     chat_draft: String,
@@ -1317,7 +1322,8 @@ pub fn update_hud_metrics_system(
     let ammo_changed = first
         || weapon_changed
         || cache.ammo_clip != hud.ammo_clip
-        || cache.ammo_reserve != hud.ammo_reserve;
+        || cache.ammo_reserve != hud.ammo_reserve
+        || cache.ammo_akimbo != hud.ammo_akimbo;
     let objective_changed = first || cache.objective_summary != hud.objective_summary;
     let center_changed = first || cache.center_print != hud.center_print;
     let vote_changed = first || cache.vote_key != vote_key;
@@ -1397,6 +1403,7 @@ pub fn update_hud_metrics_system(
     }
     cache.ammo_clip = hud.ammo_clip;
     cache.ammo_reserve = hud.ammo_reserve;
+    cache.ammo_akimbo = hud.ammo_akimbo;
     if objective_changed {
         cache.objective_summary.clone_from(&hud.objective_summary);
     }
@@ -1647,6 +1654,7 @@ pub fn update_hud_crosshair_system(
     ui_images: Res<UiVfsImages>,
     viewport: Res<HudViewport>,
     ui_scale: Res<UiScale>,
+    zoom: Option<Res<crate::bridge::world::ZoomOverlayState>>,
     mut initialized: Local<bool>,
     mut custom_cvars: Local<Option<(u64, Option<crate::ui::crosshair::CustomCrosshairCvars>)>>,
     mut arms: Query<
@@ -1678,6 +1686,7 @@ pub fn update_hud_crosshair_system(
         && !ui_images.is_changed()
         && !viewport.is_changed()
         && !ui_scale.is_changed()
+        && !zoom.as_ref().is_some_and(|z| z.is_changed())
     {
         return;
     }
@@ -1686,7 +1695,7 @@ pub fn update_hud_crosshair_system(
     let reg = &cvars.0;
     let cfg = hud.crosshair;
     let draw = reg.get_i32("cg_drawCrosshair").unwrap_or(0);
-    let drawn = crate::ui::crosshair::crosshair_drawn(&hud, draw);
+    let drawn = crate::ui::crosshair::crosshair_drawn(&hud, draw, zoom.as_deref());
     // `cg_customCrosshair*` cvars (colours included) are parsed once per cvar generation.
     let generation = reg.generation();
     let parsed = match *custom_cvars {
@@ -2490,6 +2499,39 @@ mod tests {
             dynamic_icon_path(HudDynamicIcon::Weapon, &hud, 1, None),
             "icons/iconw_browning_1_select"
         );
+        assert_eq!(
+            role_text(HudTextRole::Ammo, &hud, &UiOverlays::default()),
+            Some(String::new())
+        );
+
+        // #383 & #392: single-count (landmines), clip/reserve, and two-magazine akimbo formats.
+        hud.weapon_name = "Landmine".to_owned();
+        hud.ammo_clip = 7;
+        hud.ammo_reserve = -1;
+        hud.ammo_akimbo = -1;
+        assert_eq!(
+            role_text(HudTextRole::Ammo, &hud, &UiOverlays::default()),
+            Some("7".to_owned())
+        );
+        hud.weapon_name = "Thompson".to_owned();
+        hud.ammo_clip = 24;
+        hud.ammo_reserve = 60;
+        assert_eq!(
+            role_text(HudTextRole::Ammo, &hud, &UiOverlays::default()),
+            Some("24/60".to_owned())
+        );
+        hud.weapon_name = "Akimbo Colts".to_owned();
+        hud.ammo_akimbo = 6;
+        hud.ammo_clip = 5;
+        hud.ammo_reserve = 32;
+        assert_eq!(
+            role_text(HudTextRole::Ammo, &hud, &UiOverlays::default()),
+            Some("6:5/32".to_owned())
+        );
+        hud.weapon_name = "Knife".to_owned();
+        hud.ammo_clip = -1;
+        hud.ammo_reserve = -1;
+        hud.ammo_akimbo = -1;
         assert_eq!(
             role_text(HudTextRole::Ammo, &hud, &UiOverlays::default()),
             Some(String::new())

@@ -24,23 +24,24 @@ use std::sync::Arc;
 use bevy::prelude::*;
 use etgold_cgame::events::{EntityEvent, et_events_base};
 use etgold_cgame::{
-    ClassChargeConfig, GT_WOLF_LMS, PlayerClass as CgClass, SkillLevelTable, Team as CgTeam,
-    WeaponId,
+    CGameState, ClassChargeConfig, GT_WOLF_LMS, PlayerClass as CgClass, SkillLevelTable,
+    Team as CgTeam, TeamLandmineSupply, WeaponId,
 };
 use etgold_net::{PlayerState, ProtocolProfile, Snapshot};
-use etgold_physics::weapon::{
-    ATTRIBUT_AKIMBO, ATTRIBUT_CHARGE_TIME, WEAPON_TYPE_MORTAR, WEAPON_TYPE_SET,
-};
+use etgold_physics::weapon::{ATTRIBUT_CHARGE_TIME, WEAPON_TYPE_MORTAR, WEAPON_TYPE_SET};
 use etgold_physics::{
-    EntityFlags, HOLDBREATHTIME, owns_weapon, weapon_entry, weapon_has_all_types,
+    EntityFlags, GameProfile, HOLDBREATHTIME, PW_ADRENALINE, owns_weapon, weapon_entry,
+    weapon_has_all_types,
 };
 use glam::Vec3;
 
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
+use crate::bridge::viewmodels::{player_ammo_value, player_ammo_value_for};
 use crate::render::MapVfsResource;
 use crate::ui::hud::{HudAnchor, HudVitalsGroup, spawn_quake_text};
 use crate::ui::hud_layout::{HudComponentTag, HudLayout};
+use crate::ui::overlays::ResolvedCursorHint;
 use crate::ui::state::{CvarStore, HudViewModel, UiScreen};
 use crate::ui::vfs_assets::{UiVfsImages, VfsImageSlot, ensure_ui_image, vfs_image_bundle};
 use crate::ui::virtual_screen::{VRect, et_textscale_to_virtual_px};
@@ -55,14 +56,10 @@ const STAT_AIRLEFT: usize = 7;
 const STAT_SPRINTTIME: usize = 8;
 /// `PERS_TEAM`.
 const PERS_TEAM: usize = 3;
-/// `PW_ADRENALINE`.
-const PW_ADRENALINE: usize = 12;
 /// `SPRINTTIME`.
 const SPRINTTIME: f32 = 20_000.0;
 /// `ET_MISSILE`.
 const ET_MISSILE: i32 = 3;
-/// `HINT_NONE`.
-const HINT_NONE: i32 = 0;
 
 /// `SK_EXPLOSIVES_AND_CONSTRUCTION`.
 const SK_ENGINEER: usize = 1;
@@ -287,19 +284,13 @@ fn power_state(i: &ChargeInputs<'_>, weapon: WeaponId, charge_time: f32) -> (f32
     (coeff, ready)
 }
 
-/// `CG_DrawWeapRecharge` fraction, ability-cost needle and readiness.
+/// Resolves which class ability weapon's charge cost needle governs `i`.
 #[must_use]
-pub fn charge_bar(i: &ChargeInputs<'_>) -> ChargeBar {
+pub fn charge_ability_weapon(i: &ChargeInputs<'_>) -> Option<WeaponId> {
     use WeaponId as W;
-    let charge_time = class_charge_time(i.ps_class, &i.charge_times) as f32;
-    let fraction = if charge_time > 0.0 {
-        ((i.now_ms - i.class_weapon_time) as f32 / charge_time).clamp(0.0, 1.0)
-    } else {
-        1.0
-    };
     let owns = |w: W| owns_weapon(i.weapons, w.as_i32());
     let zooming = i.e_flags as u32 & EntityFlags::ZOOMING.bits() != 0;
-    let ability = if weapon_entry(i.weapon).attributes & ATTRIBUT_CHARGE_TIME != 0 {
+    if weapon_entry(i.weapon).attributes & ATTRIBUT_CHARGE_TIME != 0 {
         W::from_i32(i.weapon)
     } else if (zooming || i.weapon == W::Binoculars.as_i32()) && i.info_class == CgClass::FieldOps {
         Some(W::Artillery)
@@ -310,9 +301,9 @@ pub fn charge_bar(i: &ChargeInputs<'_>) -> ChargeBar {
                     Some(W::Panzerfaust)
                 } else if owns(W::Bazooka) {
                     Some(W::Bazooka)
-                } else if owns(W::Mortar2) {
-                    Some(W::MortarSet)
                 } else if owns(W::Mortar) {
+                    Some(W::MortarSet)
+                } else if owns(W::Mortar2) {
                     Some(W::Mortar2Set)
                 } else {
                     None
@@ -335,7 +326,19 @@ pub fn charge_bar(i: &ChargeInputs<'_>) -> ChargeBar {
                 _ => None,
             },
         }
+    }
+}
+
+/// `CG_DrawWeapRecharge` fraction, ability-cost needle and readiness.
+#[must_use]
+pub fn charge_bar(i: &ChargeInputs<'_>) -> ChargeBar {
+    let charge_time = class_charge_time(i.ps_class, &i.charge_times) as f32;
+    let fraction = if charge_time > 0.0 {
+        ((i.now_ms - i.class_weapon_time) as f32 / charge_time).clamp(0.0, 1.0)
+    } else {
+        1.0
     };
+    let ability = charge_ability_weapon(i);
     let (needle, ready) = ability.map_or((0.0, true), |w| power_state(i, w, charge_time));
     ChargeBar {
         fraction,
@@ -564,8 +567,14 @@ impl MortarTracker {
                     seen.push(e.number);
                     if !self.prev_impacts.contains(&e.number) {
                         let out = ev == EntityEvent::MortarMiss && e.density != 0;
+                        // `EV_MORTAR_IMPACT` puts the shooter in `pos.tr_base` for PVS delivery
+                        // and the shell's landing point in `origin2` (`cg_event.c`).
+                        let pos = match ev {
+                            EntityEvent::MortarImpact => e.origin2,
+                            _ => e.pos.tr_base,
+                        };
                         let prev_time = self.impact_time;
-                        self.impact(e.pos.tr_base, out, self.now_ms);
+                        self.impact(pos, out, self.now_ms);
                         changed |= self.impact_time != prev_time || self.impact_time >= 0;
                     }
                 }
@@ -736,49 +745,53 @@ fn team_slot(team: i32) -> Option<usize> {
     }
 }
 
-/// `CG_PlayerAmmoValue` clip fraction for `ps`'s weapon (`None` = not drawn).
+/// `CG_PlayerAmmoValue` clip fraction for `ps`'s weapon (`None` = not drawn), using default
+/// skills and no game-manager landmine supply.
 #[must_use]
 pub fn clip_fraction(ps: &PlayerState) -> Option<f32> {
-    use WeaponId as W;
-    let weapon = ps.weapon;
-    if !(1..etgold_physics::WP_NUM_WEAPONS as i32).contains(&weapon) {
-        return None;
+    let team = CgTeam::from_i32(ps.persistant.get(PERS_TEAM).copied().map_or(0, i32::from));
+    let class = CgClass::from_i32(
+        ps.stats
+            .get(STAT_PLAYER_CLASS)
+            .copied()
+            .map_or(0, i32::from),
+    )
+    .unwrap_or_default();
+    player_ammo_value_for(ps, GameProfile::Legacy, team, class, &[0; 7], None, None, -1)
+        .clip_fraction(ps.weapon)
+}
+
+/// Skill- and game-manager-aware `CG_DrawClipBar` fraction derived from the shared
+/// [`player_ammo_value`] helper (#383, #392).
+#[must_use]
+pub fn clip_fraction_for(
+    ps: &PlayerState,
+    state: &CGameState,
+    landmines: Option<TeamLandmineSupply>,
+) -> Option<f32> {
+    player_ammo_value(ps, state, landmines).clip_fraction(ps.weapon)
+}
+
+/// Writes `sprinttext`: remaining adrenaline seconds while `powerups[PW_ADRENALINE] > now_ms`,
+/// otherwise sprint stamina percentage (#413).
+pub fn write_sprint_text(out: &mut String, ps: &PlayerState, now_ms: i32) {
+    let adrenaline = ps.powerups.get(PW_ADRENALINE).copied().unwrap_or(0);
+    if adrenaline > now_ms {
+        let _ = write!(out, "{}", (adrenaline - now_ms) / 1000);
+    } else {
+        let sprint = ps.stats.get(STAT_SPRINTTIME).copied().map_or(0, i32::from);
+        let _ = write!(out, "{:.0}", sprint as f32 / SPRINTTIME * 100.0);
     }
-    let wd = weapon_entry(weapon);
-    let riflenade = weapon == W::M7.as_i32() || weapon == W::Gpg40.as_i32();
-    if !wd.use_ammo || player_mounted(ps.e_flags) || !(wd.use_clip || riflenade) {
-        return None;
-    }
-    let clip = |w: i32| {
-        usize::try_from(weapon_entry(w).clip_index)
-            .ok()
-            .and_then(|i| ps.ammoclip.get(i))
-            .map_or(0, |v| i32::from(*v))
-    };
-    let mut value = clip(weapon);
-    let mut max = wd.max_clip;
-    if wd.attributes & ATTRIBUT_AKIMBO != 0 {
-        value += clip(wd.akimbo_side_arm);
-        max *= 2;
-    }
-    if riflenade {
-        value = usize::try_from(wd.ammo_index)
-            .ok()
-            .and_then(|i| ps.ammo.get(i))
-            .map_or(0, |v| i32::from(*v));
-        max = wd.max_ammo;
-    }
-    (max > 0 && value >= 0).then(|| (value as f32 / max as f32).clamp(0.0, 1.0))
 }
 
 /// Recomputes [`HudExtrasState`], the mortar memory and the bannerprint every frame.
 #[allow(clippy::too_many_arguments)]
-fn update_hud_extras_state_system(
+pub(crate) fn update_hud_extras_state_system(
     time: Res<Time>,
     screen: Option<Res<State<UiScreen>>>,
     frame: Option<Res<LiveFrame>>,
     session: Option<Res<ClientGameSession>>,
-    cvars: Res<CvarStore>,
+    cursor_hint: Option<Res<ResolvedCursorHint>>,
     mut hud: ResMut<HudViewModel>,
     mut state: ResMut<HudExtrasState>,
     mut mortar: ResMut<MortarTracker>,
@@ -953,34 +966,21 @@ fn update_hud_extras_state_system(
                 air as f32 / HOLDBREATHTIME as f32 * 100.0
             );
         } else {
-            let adrenaline = ps.powerups.get(PW_ADRENALINE).copied().unwrap_or(0);
-            if adrenaline != 0 {
-                let _ = write!(next.sprint_text, "{}", (adrenaline - now) / 1000);
-            } else {
-                let _ = write!(
-                    next.sprint_text,
-                    "{:.0}",
-                    stat(STAT_SPRINTTIME) as f32 / SPRINTTIME * 100.0
-                );
-            }
+            write_sprint_text(&mut next.sprint_text, ps, now);
         }
         let _ = write!(
             next.charge_text,
             "{:.0}",
             (next.charge.fraction * 100.0).min(100.0)
         );
-        let hint_val = ps.server_cursor_hint_val;
-        if ps.server_cursor_hint != HINT_NONE && hint_val > 0 {
-            let alpha_on = cvars.0.get_f32("cg_cursorHintsAlpha").unwrap_or(1.0) > 0.0;
-            if alpha_on {
-                let _ = write!(
-                    next.hint_text,
-                    "{:.0}",
-                    (hint_val as f32 / 255.0 * 100.0).min(100.0)
-                );
-            }
+        if let Some(hint) = cursor_hint.as_deref()
+            && hint.visible
+            && !hint.text.is_empty()
+        {
+            next.hint_text.clone_from(&hint.text);
         }
-        next.clip_fraction = clip_fraction(ps);
+        let landmines = TeamLandmineSupply::from_entities(&snap.entities);
+        next.clip_fraction = clip_fraction_for(ps, gs, landmines);
     }
     if *state != *next {
         state.copy_from(next);
@@ -1885,5 +1885,106 @@ mod tests {
         assert_eq!(RANK_MINI_NAMES[0][0], "Stz");
         assert_eq!(RANK_MINI_NAMES[1][10], "Gen");
         assert_eq!(RANK_MINI_NAMES[1][7], "Cnl");
+    }
+
+    #[test]
+    fn mortar_impact_uses_origin2_and_mortar_miss_uses_tr_base() {
+        // #406: EV_MORTAR_IMPACT puts shooter origin in `pos.tr_base` and landing point in
+        // `origin2`; EV_MORTAR_MISS keeps the miss position in `pos.tr_base`.
+        let base = 62;
+        let profile = ProtocolProfile::EtLegacy;
+        let mut t = MortarTracker::default();
+        let set = WeaponId::MortarSet.as_i32();
+        t.weapon_changed(set);
+        t.fired(set, -25.0, 90.0, 1000);
+        t.now_ms = 2500;
+
+        let mut hit = EntityState {
+            number: 201,
+            e_type: base + EntityEvent::MortarImpact.as_raw(),
+            client_num: 3,
+            origin2: Vec3::new(1500.0, -400.0, 64.0),
+            ..EntityState::default()
+        };
+        hit.pos.tr_base = Vec3::new(10.0, 20.0, 30.0);
+        t.scan_snapshot(&snapshot(vec![hit], 2500), profile, 3, 2);
+        assert_eq!(t.impact_pos, Vec3::new(1500.0, -400.0, 64.0));
+        assert!(!t.impact_out_of_map);
+
+        let mut miss = EntityState {
+            number: 202,
+            e_type: base + EntityEvent::MortarMiss.as_raw(),
+            client_num: 3,
+            density: 1,
+            origin2: Vec3::new(9999.0, 9999.0, 9999.0),
+            ..EntityState::default()
+        };
+        miss.pos.tr_base = Vec3::new(-300.0, 600.0, 128.0);
+        t.now_ms = 4000;
+        t.scan_snapshot(&snapshot(vec![miss], 4000), profile, 3, 2);
+        assert_eq!(t.impact_pos, Vec3::new(-300.0, 600.0, 128.0));
+        assert!(t.impact_out_of_map);
+    }
+
+    #[test]
+    fn adrenaline_uses_slot_11_and_mortar_alt_weapons_map_correctly() {
+        // #413: `etgold_physics::PW_ADRENALINE` is slot 11 (not stale 12).
+        assert_eq!(PW_ADRENALINE, 11);
+        let mut ps = PlayerState::default();
+        ps.stats[STAT_SPRINTTIME] = 10_000; // 50% sprint
+        // Stale slot 12 must not trigger adrenaline countdown.
+        ps.powerups[12] = 25_000;
+        let mut text = String::new();
+        write_sprint_text(&mut text, &ps, 10_000);
+        assert_eq!(text, "50");
+
+        // Slot 11 > server_time shows remaining adrenaline seconds.
+        ps.powerups[12] = 0;
+        ps.powerups[PW_ADRENALINE] = 18_500;
+        text.clear();
+        write_sprint_text(&mut text, &ps, 10_000);
+        assert_eq!(text, "8");
+
+        // Expired adrenaline falls back to sprint percentage.
+        text.clear();
+        write_sprint_text(&mut text, &ps, 18_500);
+        assert_eq!(text, "50");
+
+        // #413: Mortar -> MortarSet and Mortar2 -> Mortar2Set (not swapped).
+        let mut mortar1 = inputs(CgClass::Soldier, WeaponId::Mp40, 10_000);
+        mortar1.weapons[(WeaponId::Mortar.as_i32() >> 5) as usize] =
+            1 << (WeaponId::Mortar.as_i32() & 31);
+        assert_eq!(charge_ability_weapon(&mortar1), Some(WeaponId::MortarSet));
+
+        let mut mortar2 = inputs(CgClass::Soldier, WeaponId::Mp40, 10_000);
+        mortar2.weapons[(WeaponId::Mortar2.as_i32() >> 5) as usize] =
+            1 << (WeaponId::Mortar2.as_i32() & 31);
+        assert_eq!(charge_ability_weapon(&mortar2), Some(WeaponId::Mortar2Set));
+    }
+
+    #[test]
+    fn clip_fraction_for_scales_riflenade_by_engineer_skill_and_handles_akimbo() {
+        // #383: rifle grenade capacity scales from 5 (Eng lv 0) to 9 (Eng lv >= 1).
+        let mut gs = CGameState::new();
+        let mut eng = etgold_cgame::PlayerInfo::parse_configstring(0, r"\n\Eng\t\2\c\2")
+            .expect("engineer info");
+        gs.players.insert(0, eng.clone());
+        let mut ps = PlayerState {
+            client_num: 0,
+            weapon: WeaponId::Gpg40.as_i32(),
+            ..PlayerState::default()
+        };
+        ps.ammo[WeaponId::Gpg40.as_i32() as usize] = 3;
+        assert!((clip_fraction_for(&ps, &gs, None).unwrap() - 3.0 / 5.0).abs() < 1e-6);
+
+        eng.skill_levels[SK_ENGINEER] = 1;
+        gs.players.insert(0, eng);
+        assert!((clip_fraction_for(&ps, &gs, None).unwrap() - 3.0 / 9.0).abs() < 1e-6);
+
+        // Unequal akimbo magazines sum both slots (`35` + `7`).
+        ps.weapon = WeaponId::AkimboColt.as_i32();
+        ps.ammoclip[35] = 4;
+        ps.ammoclip[7] = 6;
+        assert!((clip_fraction_for(&ps, &gs, None).unwrap() - 10.0 / 16.0).abs() < 1e-6);
     }
 }
