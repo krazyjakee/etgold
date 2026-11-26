@@ -11,6 +11,8 @@ use crate::error::ModelError;
 
 /// `W_MAX_PARTS`: number of `weaponLink` part slots.
 pub const W_MAX_PARTS: usize = 7;
+/// `weaponInfo_t::modModels` slots (`modModel <n> "<path>"`).
+pub const MAX_MOD_MODELS: usize = 6;
 /// `MAX_WP_ANIMATIONS` (`weapAnimNumber_t`).
 pub const MAX_WP_ANIMATIONS: usize = 13;
 
@@ -76,6 +78,12 @@ pub struct WeaponViewModel {
     pub flash_model: Option<String>,
     /// `flashScale`.
     pub flash_scale: Option<f32>,
+    /// `ejectBrassOffset` (`forward left up` from `tag_brass`).
+    pub eject_brass_offset: Option<[f32; 3]>,
+    /// ET:Legacy `dynFov90` viewmodel shift at `cg_fov 90` (`up forward right`).
+    pub dyn_fov_90: Option<[f32; 3]>,
+    /// ET:Legacy `dynFov120` viewmodel shift at `cg_fov 120` (`up forward right`).
+    pub dyn_fov_120: Option<[f32; 3]>,
     /// `weaponLink` parts (first person only in stock data).
     pub parts: Vec<WeaponPart>,
 }
@@ -155,6 +163,11 @@ pub struct WeaponFile {
     pub flash_dlight_color: Option<[f32; 3]>,
     /// `droppedAnglesHack` (roll dropped weapons onto their side).
     pub dropped_angles_hack: bool,
+    /// `modModel <n>` models / shaders (`weaponInfo_t::modModels`): landmine team marker flags
+    /// (`0` Allied, `1` Axis), rifle-grenade / scope attachments, satchel detonator parts.
+    pub mod_models: [Option<String>; MAX_MOD_MODELS],
+    /// `ejectBrassFunc` (`MachineGunEjectBrass` / `PanzerFaustEjectBrass`).
+    pub eject_brass_func: Option<String>,
     /// Weapon sound overrides declared in `client { ... }`.
     pub sounds: WeaponSounds,
     /// HUD / limbo weapon icon overrides declared in `client { ... }`.
@@ -312,6 +325,10 @@ impl Tokens {
         Ok([self.float(key)?, self.float(key)?])
     }
 
+    fn vec3(&mut self, key: &str) -> Result<[f32; 3], ModelError> {
+        Ok([self.float(key)?, self.float(key)?, self.float(key)?])
+    }
+
     fn expect_open(&mut self) -> Result<(), ModelError> {
         if self.next() == Some("{") {
             Ok(())
@@ -406,16 +423,9 @@ fn parse_view(t: &mut Tokens) -> Result<WeaponViewModel, ModelError> {
             "alliedskin" => view.allied_skin = opt_model(t.string("alliedSkin")?),
             "flashmodel" => view.flash_model = opt_model(t.string("flashModel")?),
             "flashscale" => view.flash_scale = Some(t.float("flashScale")?),
-            "ejectbrassoffset" => {
-                for _ in 0..3 {
-                    t.float("ejectBrassOffset")?;
-                }
-            }
-            "dynfov90" | "dynfov120" => {
-                for _ in 0..3 {
-                    t.float(&key)?;
-                }
-            }
+            "ejectbrassoffset" => view.eject_brass_offset = Some(t.vec3("ejectBrassOffset")?),
+            "dynfov90" => view.dyn_fov_90 = Some(t.vec3("dynFov90")?),
+            "dynfov120" => view.dyn_fov_120 = Some(t.vec3("dynFov120")?),
             "weaponlink" => {
                 t.expect_open()?;
                 loop {
@@ -571,10 +581,15 @@ fn parse_client(t: &mut Tokens, weap: &mut WeaponFile) -> Result<(), ModelError>
                 weap.icons.card_point_t = Some(t.vec2("weaponCardPointT")?);
             }
             "modmodel" => {
-                // `modModel <n> "<path>"`.
-                t.string("modModel")?;
-                t.string("modModel")?;
+                // `CG_RW_ParseModModel`: `modModel <n> "<path>"`.
+                let index = t.float("modModel")?;
+                let path = t.string("modModel")?;
+                if index < 0.0 || index as usize >= MAX_MOD_MODELS {
+                    return Err(t.err(format!("modModel index {index} out of range")));
+                }
+                weap.mod_models[index as usize] = opt_model(path);
             }
+            "ejectbrassfunc" => weap.eject_brass_func = opt_model(t.string("ejectBrassFunc")?),
             "firstperson" => weap.first_person = parse_view(t)?,
             "thirdperson" => weap.third_person = parse_view(t)?,
             _ => t.skip_value(),
@@ -888,6 +903,44 @@ mod tests {
         assert!(
             WeaponFile::parse("weaponDef { client { firstPerson { weaponLink { part 9 { } } } } }")
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn keeps_mod_models_brass_and_dyn_fov_fields() {
+        // Stock `landmine.weap` marker flags, plus the brass / ET:Legacy FOV view keys.
+        let w = WeaponFile::parse(
+            r#"weaponDef { client {
+                ejectBrassFunc "MachineGunEjectBrass"
+                modModel 0 "models/multiplayer/mine_marker/allied_marker.md3"
+                modModel 1 "models/multiplayer/mine_marker/axis_marker.md3"
+                firstPerson {
+                    model "models/weapons2/thompson/v_thompson.md3"
+                    flashScale 0.8
+                    ejectBrassOffset 16 -4 24
+                    dynFov90 -1 2 0.5
+                    dynFov120 -2 4 1
+                }
+            } }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            w.mod_models[0].as_deref(),
+            Some("models/multiplayer/mine_marker/allied_marker.md3")
+        );
+        assert_eq!(
+            w.mod_models[1].as_deref(),
+            Some("models/multiplayer/mine_marker/axis_marker.md3")
+        );
+        assert!(w.mod_models[2..].iter().all(Option::is_none));
+        assert_eq!(w.eject_brass_func.as_deref(), Some("MachineGunEjectBrass"));
+        assert_eq!(w.first_person.flash_scale, Some(0.8));
+        assert_eq!(w.first_person.eject_brass_offset, Some([16.0, -4.0, 24.0]));
+        assert_eq!(w.first_person.dyn_fov_90, Some([-1.0, 2.0, 0.5]));
+        assert_eq!(w.first_person.dyn_fov_120, Some([-2.0, 4.0, 1.0]));
+        assert!(
+            WeaponFile::parse("weaponDef { client { modModel 6 \"x.md3\" } }").is_err(),
+            "modModel slots are 0..6"
         );
     }
 

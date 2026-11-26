@@ -22,7 +22,10 @@ use etgold_models::weap::weap_anim;
 use etgold_models::{
     Md3Model, SkinMapping, TagPose, TagTransform, WeapLerpFrame, angles_to_axis, part_frame,
 };
-use etgold_physics::weapon::{WEAPON_TYPE_GRENADE, WEAPON_TYPE_MELEE, WEAPON_TYPE_SYRINGUE};
+use etgold_physics::weapon::{
+    WEAPON_TYPE_GRENADE, WEAPON_TYPE_MELEE, WEAPON_TYPE_RIFLE, WEAPON_TYPE_SCOPABLE,
+    WEAPON_TYPE_SCOPED, WEAPON_TYPE_SYRINGUE, WP_SATCHEL,
+};
 use etgold_physics::{PERS_HWEAPON_USE, PERS_TEAM, weapon_entry};
 
 use super::bsp_loader::{LoadedMapAssets, MapVfsResource};
@@ -64,6 +67,95 @@ const PMF_LIMBO: i32 = 0x4000;
 const WEAPON_DROPPING: i32 = 3;
 /// `WEAPON_RELOADING`.
 const WEAPON_RELOADING: i32 = 9;
+/// `PW_OPS_DISGUISED`.
+const PW_OPS_DISGUISED: usize = 7;
+
+/// Team whose gun / sleeve skins the first-person weapon wears (`CG_AddPlayerWeapon`): the
+/// player's team, flipped while disguised (`PW_OPS_DISGUISED`), except for the satchel.
+#[must_use]
+pub fn viewmodel_skin_team(team: i32, weapon: i32, powerups: &[i32]) -> i32 {
+    let disguised = powerups.get(PW_OPS_DISGUISED).is_some_and(|p| *p != 0);
+    match team {
+        TEAM_AXIS if disguised && weapon != WP_SATCHEL => TEAM_ALLIES,
+        TEAM_ALLIES if disguised && weapon != WP_SATCHEL => TEAM_AXIS,
+        _ => team,
+    }
+}
+
+/// First-person `modModel` attachments of `weapon` on gun tags (`CG_AddPlayerWeapon` "add the
+/// scope model to the rifle"): scopable / scoped rifles carry `modModels[0]` on `tag_scope`
+/// (`tag_scope2` on the Garand) and `modModels[1]` (silencer) on `tag_flash`.
+#[must_use]
+pub fn mod_model_attachments(weapon: i32) -> [(usize, &'static str); 2] {
+    let garand = matches!(weapon, 25 | 40);
+    [
+        (0, if garand { "tag_scope2" } else { "tag_scope" }),
+        (1, "tag_flash"),
+    ]
+}
+
+/// Whether `weapon` is a scopable or scoped rifle (`WEAPON_TYPE_RIFLE | SCOPABLE / SCOPED`).
+#[must_use]
+pub fn carries_scope_mods(weapon: i32) -> bool {
+    let kind = weapon_entry(weapon).kind;
+    kind & WEAPON_TYPE_RIFLE != 0 && kind & (WEAPON_TYPE_SCOPABLE | WEAPON_TYPE_SCOPED) != 0
+}
+
+/// The reference's hand-tuned re-alignment of a scope (`slot 0`) / silencer (`slot 1`) on its
+/// gun tag, as `(yaw degrees, right, up)` offsets in the tag frame.
+fn mod_model_adjust(weapon: i32, slot: usize) -> (f32, f32, f32) {
+    match (weapon, slot) {
+        (25 | 40, 0) => (3.5, 0.2, 0.4),
+        (31 | 41, 1) => (3.4, -0.5, -0.05),
+        (25 | 40, 1) => (1.6, 0.0, -0.1),
+        _ => (0.0, 0.0, 0.0),
+    }
+}
+
+/// [`mod_model_adjust`] applied to a tag pose (`AxisToAngles` / `AngleVectors` / `VectorMA`).
+fn adjusted_mod_tag(tag: TagPose, weapon: i32, slot: usize) -> TagPose {
+    let (yaw, right, up) = mod_model_adjust(weapon, slot);
+    if yaw == 0.0 && right == 0.0 && up == 0.0 {
+        return tag;
+    }
+    // ET axis columns: forward, left, up.
+    let origin = tag.origin - tag.axis.y_axis * right + tag.axis.z_axis * up;
+    let rotated = tag.compose(&TagPose {
+        origin: glam::Vec3::ZERO,
+        axis: angles_to_axis(glam::Vec3::new(0.0, yaw, 0.0)),
+    });
+    TagPose {
+        origin,
+        axis: rotated.axis,
+    }
+}
+
+/// `gunoff` from `cg_gun_x` / `cg_gun_y` / `cg_gun_z` (vanilla) or `cg_gunX` / `cg_gunY` /
+/// `cg_gunZ` (ET:Legacy), all `0` by default.
+#[must_use]
+pub fn gun_offset_cvars(cvars: &etgold_cvar::CvarRegistry) -> glam::Vec3 {
+    let axis = |vanilla: &str, legacy: &str| {
+        cvars
+            .get_f32(vanilla)
+            .or_else(|| cvars.get_f32(legacy))
+            .filter(|v| v.is_finite())
+            .unwrap_or(0.0)
+    };
+    glam::Vec3::new(
+        axis("cg_gun_x", "cg_gunX"),
+        axis("cg_gun_y", "cg_gunY"),
+        axis("cg_gun_z", "cg_gunZ"),
+    )
+}
+
+/// `flashScale` applied to a muzzle flash node (`0` and `1` leave it unscaled).
+#[must_use]
+pub fn flash_scale(scale: Option<f32>) -> f32 {
+    match scale {
+        Some(s) if s != 0.0 && s.is_finite() => s,
+        _ => 1.0,
+    }
+}
 
 /// Inputs of the `CG_AddViewWeapon` / `CG_AddPlayerWeapon` early-outs.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -447,9 +539,10 @@ impl ViewModelRig {
             return;
         }
         let assets = cache.weapon(vfs, key.0);
-        self.content = self.build(commands, cache, ctx, assets, fallback_model, key.1);
+        self.content = self.build(commands, cache, ctx, assets, fallback_model, key.0, key.1);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn build(
         &mut self,
         commands: &mut Commands,
@@ -457,6 +550,7 @@ impl ViewModelRig {
         ctx: &mut Q3ModelAssetCtx<'_>,
         assets: Arc<WeaponAssets>,
         fallback_model: &str,
+        weapon: i32,
         team: i32,
     ) -> Option<ViewModelContent> {
         let (Some(root), Some(vfs)) = (self.root, ctx.vfs) else {
@@ -512,6 +606,33 @@ impl ViewModelRig {
         let flash_tag = gun_model
             .as_ref()
             .and_then(|m| m.interpolate_tag_pose("tag_flash", 0, 0, 0.0));
+        if carries_scope_mods(weapon)
+            && let Some(gun) = &gun_model
+        {
+            for (slot, tag_name) in mod_model_attachments(weapon) {
+                let (Some(path), Some(tag)) = (
+                    file.mod_models[slot].as_deref(),
+                    gun.interpolate_tag_pose(tag_name, 0, 0, 0.0),
+                ) else {
+                    continue;
+                };
+                let Some(model) = cache.model(vfs, path) else {
+                    continue;
+                };
+                let node = commands
+                    .spawn((
+                        Name::new(format!("ViewModelMod{slot}")),
+                        tag_pose_to_bevy(&adjusted_mod_tag(tag, weapon, slot)),
+                        Visibility::Inherited,
+                        ChildOf(gun_node),
+                    ))
+                    .id();
+                for (mesh, material) in md3_parts_q3(&model, 0, gun_skin.as_deref(), ctx) {
+                    collect_lit_material(&material, ctx, &mut lit_materials);
+                    material.spawn_child(commands, mesh, Transform::IDENTITY, node, false, None);
+                }
+            }
+        }
 
         let flash_node = commands
             .spawn((
@@ -586,6 +707,8 @@ pub struct ViewModelScratch {
     normals: Vec<glam::Vec3>,
     last_cvar_gen: Option<u64>,
     draw_gun: i32,
+    /// `cg_gun_x` / `cg_gun_y` / `cg_gun_z` (forward, left, up).
+    gun_offset: glam::Vec3,
 }
 
 impl Default for ViewModelScratch {
@@ -595,6 +718,7 @@ impl Default for ViewModelScratch {
             normals: Vec::new(),
             last_cvar_gen: None,
             draw_gun: 1,
+            gun_offset: glam::Vec3::ZERO,
         }
     }
 }
@@ -656,6 +780,7 @@ pub fn sync_viewmodel_system(
         let cvar_gen = c.0.generation();
         if scratch.last_cvar_gen != Some(cvar_gen) {
             scratch.draw_gun = c.0.get_i32("cg_drawGun").unwrap_or(1);
+            scratch.gun_offset = gun_offset_cvars(&c.0);
             scratch.last_cvar_gen = Some(cvar_gen);
         }
         scratch.draw_gun
@@ -696,7 +821,8 @@ pub fn sync_viewmodel_system(
     let root = *rig
         .root
         .get_or_insert_with(|| spawn_viewmodel_root(&mut commands));
-    let team = hide_input.team;
+    // Sleeves, gloves and team gun skins follow the stolen uniform while disguised.
+    let team = viewmodel_skin_team(hide_input.team, weapon, &ps.powerups);
     let vfs_id = Arc::as_ptr(&vfs.vfs) as usize;
     let texture_epoch = asset_params.textures.epoch();
     if rig.vfs_id != vfs_id || rig.texture_epoch != texture_epoch {
@@ -840,17 +966,19 @@ pub fn sync_viewmodel_system(
                 origin: glam::Vec3::ZERO,
                 axis: angles_to_axis(glam::Vec3::new(0.0, 0.0, roll)),
             });
-            t.set_if_neq(tag_pose_to_bevy(&rolled));
+            let scale = flash_scale(assets.file.first_person.flash_scale);
+            t.set_if_neq(tag_pose_to_bevy(&rolled).with_scale(Vec3::splat(scale)));
             v.set_if_neq(Visibility::Inherited);
         } else {
             v.set_if_neq(Visibility::Hidden);
         }
     }
 
-    // Root: hand pose compressed toward the eye.
+    // Root: hand pose compressed toward the eye. `cg_gun_x/y/z` (ET:Legacy `cg_gunX/Y/Z`)
+    // push the gun along the view axes (`gunoff`).
     let view_axis = angles_to_axis(*view_angles);
     let hand = TagPose {
-        origin: *eye + view_axis * offset,
+        origin: *eye + view_axis * (offset + scratch.gun_offset),
         axis: angles_to_axis(*view_angles + sway),
     };
     if let Ok((mut t, mut v)) = nodes.get_mut(root) {
@@ -886,6 +1014,55 @@ mod tests {
             weapon: 3,
             ..ViewModelHideInput::default()
         }
+    }
+
+    #[test]
+    fn disguise_flips_first_person_skins_except_for_the_satchel() {
+        let mut powerups = [0; 16];
+        assert_eq!(viewmodel_skin_team(TEAM_AXIS, 8, &powerups), TEAM_AXIS);
+        powerups[PW_OPS_DISGUISED] = 1;
+        assert_eq!(viewmodel_skin_team(TEAM_AXIS, 8, &powerups), TEAM_ALLIES);
+        assert_eq!(viewmodel_skin_team(TEAM_ALLIES, 3, &powerups), TEAM_AXIS);
+        assert_eq!(
+            viewmodel_skin_team(TEAM_ALLIES, WP_SATCHEL, &powerups),
+            TEAM_ALLIES
+        );
+        assert_eq!(
+            viewmodel_skin_team(TEAM_SPECTATOR, 8, &powerups),
+            TEAM_SPECTATOR
+        );
+    }
+
+    #[test]
+    fn scope_mods_gun_offsets_and_flash_scale() {
+        // K43 / Garand (scopable, scoped) carry the scope and silencer `modModel`s.
+        assert!(carries_scope_mods(31));
+        assert!(carries_scope_mods(41));
+        assert!(carries_scope_mods(25));
+        assert!(!carries_scope_mods(8), "Thompson");
+        assert_eq!(mod_model_attachments(25)[0].1, "tag_scope2");
+        assert_eq!(mod_model_attachments(31)[0].1, "tag_scope");
+        assert_eq!(mod_model_attachments(31)[1].1, "tag_flash");
+        // The adjustment keeps the tag frame for untouched slots.
+        let tag = TagPose {
+            origin: glam::Vec3::new(1.0, 2.0, 3.0),
+            axis: glam::Mat3::IDENTITY,
+        };
+        assert_eq!(adjusted_mod_tag(tag, 31, 0).origin, tag.origin);
+        let shifted = adjusted_mod_tag(tag, 25, 0);
+        assert!((shifted.origin - glam::Vec3::new(1.0, 1.8, 3.4)).length() < 1e-5);
+        assert_eq!(flash_scale(None), 1.0);
+        assert_eq!(flash_scale(Some(0.0)), 1.0);
+        assert_eq!(flash_scale(Some(0.6)), 0.6);
+        let mut cvars = etgold_cvar::CvarRegistry::default();
+        assert_eq!(gun_offset_cvars(&cvars), glam::Vec3::ZERO);
+        cvars
+            .register("cg_gun_x", "2", etgold_cvar::CvarFlags::empty())
+            .unwrap();
+        cvars
+            .register("cg_gunZ", "-1.5", etgold_cvar::CvarFlags::empty())
+            .unwrap();
+        assert_eq!(gun_offset_cvars(&cvars), glam::Vec3::new(2.0, 0.0, -1.5));
     }
 
     #[test]

@@ -38,6 +38,8 @@ use super::models::{
 };
 use super::multiview::MultiviewCamera;
 use super::sky::SkyPortalCamera;
+use crate::bridge::net_loop::LiveFrame;
+use crate::ui::CvarStore;
 use crate::ui::vfs_assets::rank_icon_path;
 
 /// `EF_DEAD`.
@@ -50,6 +52,22 @@ pub const EF_FIRING: i32 = 0x0000_0080;
 pub const EF_ZOOMING: i32 = 0x0004_0000;
 /// `EF_PRONE`.
 pub const EF_PRONE: i32 = 0x0008_0000;
+/// `EF_HEADSHOT`: shot in the head since respawning, so the helmet / rank badge are gone.
+pub const EF_HEADSHOT: i32 = 0x0000_1000;
+/// `EF_MOUNTEDTANK` (`EF_TAGCONNECT` on players): riding a tank's mounted gun.
+pub const EF_MOUNTEDTANK: i32 = 0x0000_8000;
+/// `STAT_LEAN_LEFT` (ET:Legacy `STAT_PS_FLAGS` bit networked in `constantLight`).
+pub const STAT_LEAN_LEFT: i32 = 0x0000_0001;
+/// `STAT_LEAN_RIGHT`.
+pub const STAT_LEAN_RIGHT: i32 = 0x0000_0002;
+/// `LEAN_MAX` (units).
+const LEAN_MAX: f32 = 28.0;
+/// `LEAN_TIME_TO` (ms to reach full lean).
+const LEAN_TIME_TO: f32 = 200.0;
+/// `LEAN_TIME_FR` (ms back from full lean).
+const LEAN_TIME_FR: f32 = 300.0;
+/// `cg_swingSpeed` default.
+const DEFAULT_SWING_SPEED: f32 = 0.1;
 
 /// Stock ET classes of both teams, pre-warmed at map load (#211) so the first sight of each
 /// class mid-combat does not parse `.char` / `.mdm` / `.anim` / `.script` on the main thread.
@@ -260,6 +278,17 @@ pub struct CharacterAnimState {
     pub weapon: i32,
     /// Ground velocity (units/s, ET Z-up) used for locomotion playback speed.
     pub velocity: glam::Vec3,
+    /// Lean source of this body (`CG_PredictLean`).
+    pub lean_input: LeanInput,
+    /// `ET_CORPSE`: the head neither pitches nor rolls (`CG_PlayerAngles`).
+    pub corpse: bool,
+    /// Team whose uniform the body wears (`TEAM_AXIS` / `TEAM_ALLIES`, disguise applied), for
+    /// team-dependent held weapon skins (`CG_AddPlayerWeapon`).
+    pub team: i32,
+    /// Output / state: smoothed lean offset (`pe.leanDirection`, units, `+` = right).
+    pub lean: f32,
+    lean_dir: i32,
+    lean_time: Option<i32>,
     /// Output: legs yaw (degrees).
     pub legs_yaw: f32,
     /// Output: torso yaw (degrees).
@@ -288,6 +317,12 @@ impl CharacterAnimState {
             e_flags: 0,
             weapon: 0,
             velocity: glam::Vec3::ZERO,
+            lean_input: LeanInput::None,
+            corpse: false,
+            team: 0,
+            lean: 0.0,
+            lean_dir: 0,
+            lean_time: None,
             legs_yaw: 0.0,
             torso_yaw: 0.0,
             torso_pitch: 0.0,
@@ -318,6 +353,93 @@ impl CharacterAnimState {
         self.weapon = weapon;
         self.velocity = velocity;
     }
+
+    /// Per-frame presentation inputs beside the networked entity fields: the uniform `team`,
+    /// whether the body is an `ET_CORPSE`, and its lean source.
+    pub fn set_presentation(&mut self, team: i32, corpse: bool, lean_input: LeanInput) {
+        self.team = team;
+        self.corpse = corpse;
+        self.lean_input = lean_input;
+    }
+
+    /// `CG_PredictLean` (without the wall trace): advances [`Self::lean`] toward the networked
+    /// lean direction at `now_ms` and returns it.
+    pub fn update_lean(&mut self, now_ms: i32) -> f32 {
+        let flags = match self.lean_input {
+            LeanInput::None => {
+                self.lean = 0.0;
+                return 0.0;
+            }
+            LeanInput::Offset(offset) => {
+                // The predicted playerstate already carries the smoothed `ps->leanf`.
+                self.lean = if self.e_flags & EF_DEAD != 0 {
+                    0.0
+                } else {
+                    offset.clamp(-LEAN_MAX, LEAN_MAX)
+                };
+                return self.lean;
+            }
+            LeanInput::Flags(flags) => flags,
+        };
+        let mut leaning = 0;
+        if flags & STAT_LEAN_LEFT != 0 {
+            leaning -= 1;
+        }
+        if flags & STAT_LEAN_RIGHT != 0 {
+            leaning += 1;
+        }
+        let mounted =
+            super::weapons::EF_MG42_ACTIVE | super::weapons::EF_AAGUN_ACTIVE | EF_MOUNTEDTANK;
+        if self.e_flags & (mounted | EF_FIRING | EF_DEAD | EF_PRONE) != 0 {
+            leaning = 0;
+        }
+        if leaning != self.lean_dir {
+            self.lean_time = Some(now_ms);
+            self.lean_dir = leaning;
+        }
+        let dt = now_ms
+            .saturating_sub(self.lean_time.unwrap_or(now_ms))
+            .clamp(1, 200) as f32;
+        self.lean_time = Some(now_ms);
+        let mut ofs = self.lean;
+        if leaning > 0 {
+            ofs = (ofs + dt / LEAN_TIME_TO * LEAN_MAX).min(LEAN_MAX);
+        } else if leaning < 0 {
+            ofs = (ofs - dt / LEAN_TIME_TO * LEAN_MAX).max(-LEAN_MAX);
+        } else if ofs > 0.0 {
+            ofs = (ofs - dt / LEAN_TIME_FR * LEAN_MAX).max(0.0);
+        } else if ofs < 0.0 {
+            ofs = (ofs + dt / LEAN_TIME_FR * LEAN_MAX).min(0.0);
+        }
+        self.lean = ofs;
+        ofs
+    }
+}
+
+/// Where a body's lean comes from (`CG_PredictLean`).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub enum LeanInput {
+    /// No lean information (vanilla remote players do not network it).
+    #[default]
+    None,
+    /// The predicted playerstate's `ps->leanf` (the local body in third person).
+    Offset(f32),
+    /// ET:Legacy `STAT_LEAN_LEFT` / `STAT_LEAN_RIGHT` bits networked in `constantLight`.
+    Flags(i32),
+}
+
+/// `CG_PlayerAngles` "lean towards the direction of travel": legs `(pitch, roll)` deltas for
+/// a body moving at `velocity` (`pos.trDelta`) with legs yaw `legs_yaw_deg`.
+#[must_use]
+pub fn travel_lean(velocity: glam::Vec3, legs_yaw_deg: f32) -> (f32, f32) {
+    let speed = velocity.length();
+    if speed == 0.0 || !speed.is_finite() {
+        return (0.0, 0.0);
+    }
+    let dir = velocity / speed;
+    let axis = angles_to_axis(glam::Vec3::new(0.0, legs_yaw_deg, 0.0));
+    let scale = speed * 0.05;
+    (scale * dir.dot(axis.x_axis), -scale * dir.dot(axis.y_axis))
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -334,6 +456,8 @@ enum AttachKind {
 struct RigAttachment {
     entity: Entity,
     kind: AttachKind,
+    /// `ACC_HAT` / `ACC_RANK`: knocked off by a head shot (`EF_HEADSHOT`).
+    headshot_hides: bool,
 }
 
 /// Quantized skeletal pose key used to skip redundant pose evaluation & CPU skinning.
@@ -353,6 +477,7 @@ struct CharacterPoseKey {
     lod_q: u8,
     torso_pitch_q: i16,
     torso_yaw_q: i16,
+    torso_roll_q: i16,
 }
 
 #[inline]
@@ -514,6 +639,7 @@ fn character_pose_key(
         lod_q: view.lod_q(),
         torso_pitch_q: angle_q(torso_offset.x),
         torso_yaw_q: angle_q(torso_offset.y),
+        torso_roll_q: angle_q(torso_offset.z),
     }
 }
 
@@ -541,16 +667,36 @@ pub struct CharacterRig {
     pub weapon_slot: Entity,
     /// Node placed on `tag_weapon2` every frame (left hand: akimbo, mortars).
     pub weapon_slot2: Entity,
+    /// Drawn with the `.char`'s `undressedCorpseModel` (a corpse stripped of its uniform).
+    pub undressed: bool,
     surfaces: Vec<RigSurface>,
     attachments: Vec<RigAttachment>,
+    /// `EF_HEADSHOT` state the hat / rank attachments were last shown for.
+    last_headshot: Option<bool>,
     head_mouth: Option<TagPose>,
     head_tag_idx: Option<usize>,
     weapon_tag_idx: Option<usize>,
     weapon_tag2_idx: Option<usize>,
     last_pose: Option<CharacterPoseKey>,
     last_head_tag_base: Option<TagPose>,
-    last_legs_yaw_q: Option<i16>,
+    last_legs_angles_q: Option<[i16; 3]>,
     last_head_rel_q: Option<[i16; 3]>,
+}
+
+impl CharacterRig {
+    /// The body mesh this rig skins (`undressedCorpseModel` for a stripped corpse).
+    #[must_use]
+    pub fn mesh(&self) -> &MdmModel {
+        rig_mesh(&self.character, self.undressed)
+    }
+}
+
+/// Body mesh (and skin) of `character`, honouring `undressed` when the `.char` has one.
+fn rig_mesh(character: &LoadedCharacter, undressed: bool) -> &MdmModel {
+    match (&character.undressed_corpse, undressed) {
+        (Some((mesh, _)), true) => mesh,
+        _ => &character.mesh,
+    }
 }
 
 /// Shader path for a player's 3D rank badge accessory (`AccessoryKind::Rank`, `rankicons[rank]`).
@@ -563,12 +709,14 @@ pub fn rank_badge_shader(rank: u8) -> Option<String> {
 /// Spawns an attachment node under `pivot` with shared template materials; lit parts follow
 /// the lightgrid sampled once at the character root (#206). Only the head casts shadows: rank
 /// badges and `md3_*` accessories are too small to matter in the shadow cascades (#213).
+#[allow(clippy::too_many_arguments)]
 fn spawn_attachment(
     commands: &mut Commands,
     pivot: Entity,
     parts: Vec<(Handle<Mesh>, ModelMaterial)>,
     kind: AttachKind,
     shadow_caster: bool,
+    headshot_hides: bool,
     ctx: &Q3ModelAssetCtx<'_>,
     out: &mut Vec<RigAttachment>,
 ) {
@@ -589,7 +737,11 @@ fn spawn_attachment(
             lit,
         );
     }
-    out.push(RigAttachment { entity, kind });
+    out.push(RigAttachment {
+        entity,
+        kind,
+        headshot_hides,
+    });
 }
 
 /// Shared per-team material of the player capsule drawn when a character cannot be loaded
@@ -655,6 +807,9 @@ fn rank_accessory_parts(
 /// Spawn a skeletal character for `char_path` under `root` and insert [`CharacterAnimState`] +
 /// [`CharacterRig`] on `root`. Returns `false` (spawning nothing) when the character cannot be
 /// loaded, so the caller can keep its placeholder.
+///
+/// `undressed` (`ET_CORPSE` with `time2 == 1`) draws the `.char`'s `undressedCorpseModel` /
+/// skin without any `md3_*` accessory ("looted corpses dont have any accessories").
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_player_character(
     commands: &mut Commands,
@@ -664,6 +819,7 @@ pub fn spawn_player_character(
     char_path: &str,
     client_num: i32,
     rank: u8,
+    undressed: bool,
 ) -> bool {
     let Some(vfs) = ctx.vfs else {
         return false;
@@ -687,11 +843,14 @@ pub fn spawn_player_character(
         ))
         .id();
 
+    let undressed = undressed && character.undressed_corpse.is_some();
+    let (body_mesh, body_skin) = match &character.undressed_corpse {
+        Some((mesh, skin)) if undressed => (mesh, skin.as_ref()),
+        _ => (&character.mesh, character.skin.as_ref()),
+    };
     let mut surfaces = Vec::new();
-    for (idx, surface) in character.mesh.surfaces.iter().enumerate() {
-        let shader = character
-            .skin
-            .as_ref()
+    for (idx, surface) in body_mesh.surfaces.iter().enumerate() {
+        let shader = body_skin
             .and_then(|s| s.get(&surface.name))
             .unwrap_or(surface.shader.as_str());
         let Some(material) = model_material_q3(ctx, shader) else {
@@ -733,11 +892,19 @@ pub fn spawn_player_character(
             parts,
             AttachKind::Head,
             true,
+            false,
             ctx,
             &mut attachments,
         );
     }
-    for acc in &character.accessories {
+    let accessories: &[etgold_models::CharacterAccessory] = if undressed {
+        &[]
+    } else {
+        &character.accessories
+    };
+    for acc in accessories {
+        // `ACC_HAT` / `ACC_RANK` are skipped once `EF_HEADSHOT` knocked the helmet off.
+        let headshot_hides = matches!(acc.kind, AccessoryKind::Hat | AccessoryKind::Rank);
         if acc.kind == AccessoryKind::Rank {
             let Some(shader) = rank_badge_shader(rank) else {
                 continue;
@@ -748,7 +915,16 @@ pub fn spawn_player_character(
                 AttachKind::Head
             };
             let parts = rank_accessory_parts(&acc.model, &shader, cache, ctx);
-            spawn_attachment(commands, pivot, parts, kind, false, ctx, &mut attachments);
+            spawn_attachment(
+                commands,
+                pivot,
+                parts,
+                kind,
+                false,
+                headshot_hides,
+                ctx,
+                &mut attachments,
+            );
             continue;
         }
         let kind = if acc.kind.on_head() {
@@ -763,7 +939,16 @@ pub fn spawn_player_character(
             AttachKind::Body(tag_idx)
         };
         let parts = cached_md3_parts(&acc.model, acc.skin.as_ref(), cache, ctx);
-        spawn_attachment(commands, pivot, parts, kind, false, ctx, &mut attachments);
+        spawn_attachment(
+            commands,
+            pivot,
+            parts,
+            kind,
+            false,
+            headshot_hides,
+            ctx,
+            &mut attachments,
+        );
     }
 
     let weapon_slot = commands
@@ -783,9 +968,9 @@ pub fn spawn_player_character(
         ))
         .id();
 
-    let head_tag_idx = character.find_tag_index("tag_head");
-    let weapon_tag_idx = character.find_tag_index("tag_weapon");
-    let weapon_tag2_idx = character.find_tag_index("tag_weapon2");
+    let head_tag_idx = body_mesh.find_tag_index("tag_head");
+    let weapon_tag_idx = body_mesh.find_tag_index("tag_weapon");
+    let weapon_tag2_idx = body_mesh.find_tag_index("tag_weapon2");
 
     commands.entity(root).insert((
         // One lightgrid sample per character, shared by every lit surface and attachment.
@@ -796,15 +981,17 @@ pub fn spawn_player_character(
             pivot,
             weapon_slot,
             weapon_slot2,
+            undressed,
             surfaces,
             attachments,
+            last_headshot: None,
             head_mouth,
             head_tag_idx,
             weapon_tag_idx,
             weapon_tag2_idx,
             last_pose: None,
             last_head_tag_base: None,
-            last_legs_yaw_q: None,
+            last_legs_angles_q: None,
             last_head_rel_q: None,
         },
     ));
@@ -816,6 +1003,8 @@ pub struct CharacterSkinScratch {
     pose: SkeletonPose,
     positions: Vec<glam::Vec3>,
     normals: Vec<glam::Vec3>,
+    /// `cg.time` of the previous live frame (`cg.frametime` source).
+    last_cg_time_ms: Option<i32>,
 }
 
 impl Default for CharacterSkinScratch {
@@ -826,6 +1015,7 @@ impl Default for CharacterSkinScratch {
             },
             positions: Vec::new(),
             normals: Vec::new(),
+            last_cg_time_ms: None,
         }
     }
 }
@@ -838,6 +1028,8 @@ impl Default for CharacterSkinScratch {
 #[allow(clippy::too_many_arguments)]
 pub fn animate_characters_system(
     time: Res<Time>,
+    frame: Option<Res<LiveFrame>>,
+    cvars: Option<Res<CvarStore>>,
     lod_settings: Option<Res<ModelLodSettings>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut rigs: Query<(
@@ -856,11 +1048,33 @@ pub fn animate_characters_system(
     >,
     view_vis: Query<&ViewVisibility>,
     mut transforms: Query<&mut Transform, Without<CharacterRig>>,
+    mut visibilities: Query<&mut Visibility, Without<CharacterRig>>,
     mut scratch: Local<CharacterSkinScratch>,
 ) {
-    let now_ms = (time.elapsed_secs_f64() * 1000.0) as i32;
-    let frametime_ms = time.delta_secs() * 1000.0;
     let scratch = &mut *scratch;
+    // `cg.time` / `cg.frametime`: live and demo bodies follow the cgame clock (pause and
+    // `timescale` included); only cgame-less previews run on the wall clock.
+    let (now_ms, frametime_ms) = match frame.as_deref().filter(|f| f.active) {
+        Some(f) => {
+            let now = f.cg_time_ms;
+            let dt = scratch
+                .last_cg_time_ms
+                .map_or(0, |last| now.saturating_sub(last).max(0));
+            scratch.last_cg_time_ms = Some(now);
+            (now, dt as f32)
+        }
+        None => {
+            scratch.last_cg_time_ms = None;
+            (
+                (time.elapsed_secs_f64() * 1000.0) as i32,
+                time.delta_secs() * 1000.0,
+            )
+        }
+    };
+    let swing_speed = cvars
+        .as_deref()
+        .and_then(|c| c.0.get_f32("cg_swingSpeed"))
+        .unwrap_or(DEFAULT_SWING_SPEED);
     let lod_settings = lod_settings.as_deref().copied().unwrap_or_default();
     let camera = cameras.iter().next().map(MainCameraView::new);
 
@@ -885,22 +1099,51 @@ pub fn animate_characters_system(
         let ch = &*rig.character;
         let anims = &ch.animations;
 
+        // `CG_Player`: `ACC_HAT` / `ACC_RANK` are not drawn after a head shot.
+        let headshot = state.e_flags & EF_HEADSHOT != 0;
+        if rig.last_headshot != Some(headshot) {
+            for attachment in rig.attachments.iter().filter(|a| a.headshot_hides) {
+                if let Ok(mut vis) = visibilities.get_mut(attachment.entity) {
+                    vis.set_if_neq(if headshot {
+                        Visibility::Hidden
+                    } else {
+                        Visibility::Inherited
+                    });
+                }
+            }
+            rig.last_headshot = Some(headshot);
+        }
+
         let legs_def = anims.get(state.legs_anim);
         let idle_bits = (1 << movetype::IDLE) | (1 << movetype::IDLECR);
         let idle = legs_def.is_none_or(|a| a.movetype & idle_bits != 0);
         let dead = state.e_flags & EF_DEAD != 0;
+        let mut view_angles = state.view_angles;
+        if state.corpse {
+            // `ET_CORPSE`: `headAngles[PITCH] = headAngles[ROLL] = 0`.
+            view_angles.x = 0.0;
+            view_angles.z = 0.0;
+        }
         let input = PlayerAngleInput {
-            view_angles: state.view_angles,
+            view_angles,
             move_yaw: state.move_yaw,
             idle,
             strafing: legs_def.is_some_and(|a| a.name.contains("strafe")),
             firing: state.e_flags & EF_FIRING != 0,
-            locked: dead,
+            // Dead bodies and tank gunners do not twitch (`EF_DEAD | EF_MOUNTEDTANK`).
+            locked: state.e_flags & (EF_DEAD | EF_MOUNTEDTANK) != 0,
             prone: state.e_flags & EF_PRONE != 0,
-            swing_speed: 0.1,
+            swing_speed,
             frametime_ms,
         };
-        let (legs_angles, torso_angles, head_angles) = state.angles.update(&input);
+        let (mut legs_angles, mut torso_angles, mut head_angles) = state.angles.update(&input);
+        // Lean towards the direction of travel, then `CG_PredictLean` rolls torso and head.
+        let (travel_pitch, travel_roll) = travel_lean(state.velocity, legs_angles.y);
+        legs_angles.x += travel_pitch;
+        legs_angles.z += travel_roll;
+        let lean = state.update_lean(now_ms);
+        torso_angles.z += lean * 1.25;
+        head_angles.z += lean;
         state.legs_yaw = legs_angles.y;
         state.torso_yaw = torso_angles.y;
         state.torso_pitch = torso_angles.x;
@@ -952,27 +1195,32 @@ pub fn animate_characters_system(
         let torso_offset = glam::Vec3::new(
             angle_subtract(torso_angles.x, legs_angles.x),
             angle_subtract(torso_angles.y, legs_angles.y),
-            0.0,
+            angle_subtract(torso_angles.z, legs_angles.z),
         );
+        let body_mesh = rig_mesh(ch, rig.undressed);
         // `R_MDM`: LOD and culling from `refent->origin + frame->localOrigin`, `frame->radius`.
         let view = match (&camera, root_transform, ch.frame_bounds(&state.legs)) {
             (Some(camera), Some(root), Some((local_origin, radius))) => camera.rig_view(
                 root.translation() + et_to_bevy_pos(local_origin),
                 radius,
-                &ch.mesh,
+                body_mesh,
                 &lod_settings,
             ),
             _ => RigView::FULL,
         };
         let pose_key = character_pose_key(&state.legs, &state.torso, torso_offset, view);
 
-        let legs_yaw_q = quantize_angle(legs_angles.y);
-        if rig.last_legs_yaw_q != Some(legs_yaw_q)
+        // `AnglesToAxis(legsAngles, legs)`: the whole body hangs under the legs axis.
+        let legs_angles_q = [
+            quantize_angle(legs_angles.x),
+            quantize_angle(legs_angles.y),
+            quantize_angle(legs_angles.z),
+        ];
+        if rig.last_legs_angles_q != Some(legs_angles_q)
             && let Ok(mut pivot) = transforms.get_mut(rig.pivot)
         {
-            pivot.rotation =
-                et_axis_to_bevy_rotation(angles_to_axis(glam::Vec3::new(0.0, legs_angles.y, 0.0)));
-            rig.last_legs_yaw_q = Some(legs_yaw_q);
+            pivot.rotation = et_axis_to_bevy_rotation(angles_to_axis(legs_angles));
+            rig.last_legs_angles_q = Some(legs_angles_q);
         }
 
         let pose_changed = rig.last_pose != Some(pose_key);
@@ -990,7 +1238,7 @@ pub fn animate_characters_system(
             }
             let lod_fraction = f32::from(pose_key.lod_q) / LOD_FRACTION_STEPS;
             for rig_surface in &mut rig.surfaces {
-                let Some(surface) = ch.mesh.surfaces.get(rig_surface.index) else {
+                let Some(surface) = body_mesh.surfaces.get(rig_surface.index) else {
                     continue;
                 };
                 let Some(mut mesh) = meshes.get_mut(&rig_surface.mesh) else {
@@ -1023,12 +1271,12 @@ pub fn animate_characters_system(
             }
             rig.last_head_tag_base = rig
                 .head_tag_idx
-                .and_then(|idx| ch.evaluate_tag_pose_by_index(idx, &scratch.pose));
+                .and_then(|idx| body_mesh.evaluate_tag_pose_by_index(idx, &scratch.pose));
 
             // Update body-mounted attachments and held weapon sockets from the fresh pose.
             for attachment in &rig.attachments {
                 if let AttachKind::Body(tag_idx) = attachment.kind
-                    && let Some(tag) = ch.evaluate_tag_pose_by_index(tag_idx, &scratch.pose)
+                    && let Some(tag) = body_mesh.evaluate_tag_pose_by_index(tag_idx, &scratch.pose)
                     && let Ok(mut transform) = transforms.get_mut(attachment.entity)
                 {
                     transform.set_if_neq(tag_pose_to_bevy(&tag));
@@ -1039,7 +1287,7 @@ pub fn animate_characters_system(
                 (rig.weapon_slot2, rig.weapon_tag2_idx),
             ] {
                 if let Some(tag_idx) = tag_idx
-                    && let Some(tag) = ch.evaluate_tag_pose_by_index(tag_idx, &scratch.pose)
+                    && let Some(tag) = body_mesh.evaluate_tag_pose_by_index(tag_idx, &scratch.pose)
                     && let Ok(mut transform) = transforms.get_mut(slot)
                 {
                     transform.set_if_neq(tag_pose_to_bevy(&tag));
@@ -1105,6 +1353,37 @@ mod tests {
         assert_eq!(s.torso_anim, 175);
         assert_eq!(s.weapon, 34);
         assert_eq!(s.legs.animation, None);
+    }
+
+    #[test]
+    fn legacy_lean_bits_ease_in_and_out_like_cg_predict_lean() {
+        let mut s = CharacterAnimState::new("characters/temperate/axis/soldier.char", 3);
+        s.set_presentation(1, false, LeanInput::Flags(STAT_LEAN_RIGHT));
+        s.update_lean(1000);
+        // `LEAN_TIME_TO`: full lean (28 units) after 200 ms.
+        assert!((s.update_lean(1100) - 14.0).abs() < 0.2, "{}", s.lean);
+        assert!((s.update_lean(1300) - LEAN_MAX).abs() < 1e-3);
+        // Firing cancels the lean, easing back over `LEAN_TIME_FR`.
+        s.e_flags = EF_FIRING;
+        s.update_lean(1300);
+        assert!((s.update_lean(1450) - 14.0).abs() < 0.2, "{}", s.lean);
+        // The local body uses the predicted `leanf`; vanilla remote players have none.
+        s.set_presentation(1, false, LeanInput::Offset(-9.0));
+        s.e_flags = 0;
+        assert!((s.update_lean(2000) + 9.0).abs() < 1e-6);
+        s.set_presentation(1, false, LeanInput::None);
+        assert_eq!(s.update_lean(2100), 0.0);
+    }
+
+    #[test]
+    fn travel_lean_pitches_forward_and_rolls_into_strafes() {
+        assert_eq!(travel_lean(glam::Vec3::ZERO, 0.0), (0.0, 0.0));
+        // Running forward along legs yaw 0 (+X): `legsAngles[PITCH] += 0.05 * speed`.
+        let (pitch, roll) = travel_lean(glam::Vec3::new(320.0, 0.0, 0.0), 0.0);
+        assert!((pitch - 16.0).abs() < 1e-3 && roll.abs() < 1e-3);
+        // Strafing left (+Y): `legsAngles[ROLL] -= 0.05 * speed`.
+        let (pitch, roll) = travel_lean(glam::Vec3::new(0.0, 200.0, 0.0), 0.0);
+        assert!(pitch.abs() < 1e-3 && (roll + 10.0).abs() < 1e-3);
     }
 
     #[test]

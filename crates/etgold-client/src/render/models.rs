@@ -515,19 +515,39 @@ pub fn md3_parts_q3(
     skin: Option<&SkinMapping>,
     ctx: &mut Q3ModelAssetCtx<'_>,
 ) -> Vec<(Handle<Mesh>, ModelMaterial)> {
+    md3_parts_q3_custom(model, frame, skin, None, ctx)
+        .into_iter()
+        .map(|(_, mesh, material)| (mesh, material))
+        .collect()
+}
+
+/// [`md3_parts_q3`] with an optional `customShader` replacing every surface shader (e.g. the
+/// `textures/sfx/construction` blueprint stage), returning each part's surface index too.
+/// Custom-shader surfaces carry no `deformVertexes` of their own model shader.
+pub fn md3_parts_q3_custom(
+    model: &Md3Model,
+    frame: usize,
+    skin: Option<&SkinMapping>,
+    custom_shader: Option<&str>,
+    ctx: &mut Q3ModelAssetCtx<'_>,
+) -> Vec<(usize, Handle<Mesh>, ModelMaterial)> {
     let mut parts = Vec::new();
     for idx in 0..model.surfaces.len() {
         let frame = frame.min(model.surfaces[idx].num_frames.saturating_sub(1));
         let Ok(eval) = model.evaluate_surface(idx, frame, frame, 0.0) else {
             continue;
         };
-        let shader = model.resolve_shader(idx, skin);
-        let Some(material) = shader.and_then(|shader| model_material_q3(ctx, shader)) else {
+        // `nodraw` surfaces stay hidden under a custom shader too.
+        let Some(shader) = model.resolve_shader(idx, skin) else {
+            continue;
+        };
+        let shader = custom_shader.unwrap_or(shader);
+        let Some(material) = model_material_q3(ctx, shader) else {
             continue;
         };
         let mesh = ctx.meshes.add(evaluated_mesh_to_bevy_mesh(&eval));
-        register_model_deform(ctx, shader, &mesh, &eval);
-        parts.push((mesh, material));
+        register_model_deform(ctx, Some(shader), &mesh, &eval);
+        parts.push((idx, mesh, material));
     }
     parts
 }

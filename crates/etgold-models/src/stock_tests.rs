@@ -164,6 +164,10 @@ fn stock_characters_load_and_animate() {
                 ch.warnings
             );
             assert!(!ch.accessories.is_empty(), "{path}");
+            // Stripped corpses (`time2 == 1`) draw `undressedCorpseModel` + its skin.
+            let (naked, naked_skin) = ch.undressed_corpse.as_ref().expect("undressed corpse");
+            assert!(!naked.surfaces.is_empty(), "{path}");
+            assert!(naked_skin.is_some(), "{path}: {:?}", ch.warnings);
             // `-1` move speeds were derived from the feet (`CG_CalcMoveSpeeds`).
             let run = ch
                 .animations
