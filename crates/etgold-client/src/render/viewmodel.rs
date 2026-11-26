@@ -21,11 +21,12 @@ use bevy::prelude::*;
 use etgold_cgame::{CGameModule, CGameRenderEvent};
 use etgold_models::weap::weap_anim;
 use etgold_models::{
-    Md3Model, SkinMapping, TagPose, TagTransform, WeapLerpFrame, angles_to_axis, part_frame,
+    Md3Model, SkinMapping, TagPose, WeapLerpFrame, WeaponAnimation, angles_to_axis, part_frame,
 };
 use etgold_physics::weapon::{
-    ATTRIBUT_AKIMBO, WEAPON_TYPE_GRENADE, WEAPON_TYPE_MELEE, WEAPON_TYPE_RIFLE,
-    WEAPON_TYPE_SCOPABLE, WEAPON_TYPE_SCOPED, WEAPON_TYPE_SYRINGUE, WP_SATCHEL,
+    ATTRIBUT_AKIMBO, WEAPON_TYPE_GRENADE, WEAPON_TYPE_MELEE, WEAPON_TYPE_MG, WEAPON_TYPE_MORTAR,
+    WEAPON_TYPE_RIFLE, WEAPON_TYPE_RIFLENADE, WEAPON_TYPE_SCOPABLE, WEAPON_TYPE_SCOPED,
+    WEAPON_TYPE_SET, WEAPON_TYPE_SYRINGUE, WP_SATCHEL,
 };
 use etgold_physics::{PERS_HWEAPON_USE, PERS_TEAM, weapon_entry};
 
@@ -34,14 +35,15 @@ use super::lighting::{lightgrid_et_tint, sample_viewmodel_lightgrid_et};
 use super::material::{LightgridVariantKey, Q3EnhancedMaterial, Q3MaterialAnimations};
 use super::models::{
     ModelMaterial, Q3ModelAssetCtx, et_axis_to_bevy_rotation, evaluated_mesh_to_bevy_mesh,
-    md3_parts_q3, model_material_q3, tag_model_deform_entity, tag_pose_to_bevy,
-    update_bevy_mesh_positions_normals_in_place,
+    md3_parts_q3, md3_parts_q3_custom, model_material_q3, tag_model_deform_entity,
+    tag_pose_to_bevy, update_bevy_mesh_positions_normals_in_place,
 };
 use super::presets::RenderSettings;
 use super::weapons::{
-    EF_AAGUN_ACTIVE, EF_MG42_ACTIVE, EF_MOUNTEDTANK, EF_ZOOMING, EjectBrassFunc, FirstPersonBrass,
-    MUZZLE_FLASH_TIME_MS, MuzzleAnchors, WeaponAssetCache, WeaponAssets, entity_fired_this_frame,
-    et_anchor_to_bevy, weapon_draws_muzzle_flash_model,
+    EF_AAGUN_ACTIVE, EF_MG42_ACTIVE, EF_MOUNTEDTANK, EF_PRONE_MOVING, EF_ZOOMING, EjectBrassFunc,
+    FirstPersonBrass, MUZZLE_FLASH_TIME_MS, MuzzleAnchors, WeaponAssetCache, WeaponAssets,
+    entity_fired_this_frame, et_anchor_to_bevy, held_ammo_custom_shader, select_team_skin,
+    syringe_custom_shader, third_person_skin, weapon_draws_muzzle_flash_model,
 };
 use super::{TextureCache, et_to_bevy_pos};
 use crate::bridge::ClientGameSession;
@@ -64,6 +66,8 @@ const TEAM_ALLIES: i32 = 2;
 const PM_DEAD: i32 = 3;
 /// `PM_INTERMISSION`.
 const PM_INTERMISSION: i32 = 5;
+/// `PMF_RESPAWNED` (player has not released attack/jump since respawn).
+const PMF_RESPAWNED: i32 = 0x0200;
 /// `PMF_FOLLOW` (spectator following another player).
 const PMF_FOLLOW: i32 = 0x1000;
 /// `PMF_LIMBO`.
@@ -72,16 +76,48 @@ const PMF_LIMBO: i32 = 0x4000;
 const EF_DEAD: i32 = 0x0000_0001;
 /// `EF_FIRING`.
 const EF_FIRING: i32 = 0x0000_0080;
+/// `WEAPON_RAISING`.
+const WEAPON_RAISING: i32 = 1;
 /// `WEAPON_DROPPING`.
 const WEAPON_DROPPING: i32 = 3;
+/// `WEAPON_DROPPING_TORELOAD`.
+const WEAPON_DROPPING_TORELOAD: i32 = 4;
+/// `WEAPON_FIRING`.
+const WEAPON_FIRING: i32 = 7;
 /// `WEAPON_RELOADING`.
 const WEAPON_RELOADING: i32 = 9;
 /// `PW_OPS_DISGUISED`.
 const PW_OPS_DISGUISED: usize = 7;
+/// `WP_PANZERFAUST`.
+const WP_PANZERFAUST: i32 = 5;
+/// `WP_MEDIC_SYRINGE`.
+const WP_MEDIC_SYRINGE: i32 = 11;
+/// `WP_AMMO`.
+const WP_AMMO: i32 = 12;
+/// `WP_BINOCULARS`.
+const WP_BINOCULARS: i32 = 20;
+/// `WP_KAR98`.
+const WP_KAR98: i32 = 23;
+/// `WP_CARBINE`.
+const WP_CARBINE: i32 = 24;
+/// `WP_GARAND`.
+const WP_GARAND: i32 = 25;
+/// `WP_SATCHEL_DET`.
+const WP_SATCHEL_DET: i32 = 28;
 /// `WP_MOBILE_MG42` (muzzle flash / weapon defaults for Axis mounted tank MG42).
 const WP_MOBILE_MG42: i32 = 30;
+/// `WP_GPG40`.
+const WP_GPG40: i32 = 37;
+/// `WP_M7`.
+const WP_M7: i32 = 38;
+/// `WP_GARAND_SCOPE`.
+const WP_GARAND_SCOPE: i32 = 40;
 /// `WP_MOBILE_BROWNING` (muzzle flash / weapon defaults for Allied mounted tank Browning).
 const WP_MOBILE_BROWNING: i32 = 49;
+/// Maximum detonation range (Quake units) for `WP_SATCHEL_DET` (`cg_weapons.c:2114`, #394).
+pub const SATCHEL_DET_MAX_RANGE: f32 = 2000.0;
+/// Default `cg_gunFovOffset` value (stock W:ET reference FOV, #403).
+const DEFAULT_GUN_FOV_OFFSET: i32 = 75;
 /// Synthetic [`ViewModelRig`] cache key for a mounted tank MG42 (`EF_MOUNTEDTANK`).
 const MOUNTED_TANK_MG42_KEY: i32 = -100;
 /// Synthetic [`ViewModelRig`] cache key for a mounted tank Browning (`EF_MOUNTEDTANK`).
@@ -126,25 +162,477 @@ pub fn carries_scope_mods(weapon: i32) -> bool {
     kind & WEAPON_TYPE_RIFLE != 0 && kind & (WEAPON_TYPE_SCOPABLE | WEAPON_TYPE_SCOPED) != 0
 }
 
-/// Whether `weapon` uses `modModels[0]` attached to the hands model's animated `tag_scope`
-/// for its first-person rifle grenade (`WP_KAR98` / `WP_CARBINE` / `WP_GPG40` / `WP_M7`).
+/// Whether `weapon` carries a first-person rifle grenade (`modModels[0]` on `WP_KAR98` /
+/// `WP_CARBINE` / `WP_GPG40` / `WP_M7`).
 #[must_use]
 pub const fn carries_rifle_grenade_mod(weapon: i32) -> bool {
-    matches!(weapon, 23 | 24 | 37 | 38)
+    matches!(weapon, WP_KAR98 | WP_CARBINE | WP_GPG40 | WP_M7)
 }
 
-/// Whether the first-person rifle grenade (`modModels[0]` on hands' `tag_scope`) should be visible
-/// for `weapon` during `weapAnim` `anim`:
-/// - On `WP_GPG40` (`37`) and `WP_M7` (`38`), visible in all animations except `ATTACK2` (when the
-///   grenade has just launched).
-/// - On `WP_KAR98` (`23`) and `WP_CARBINE` (`24`), visible only during `ALTSWITCHTO` /
-///   `ALTSWITCHFROM` while detaching or attaching the grenade.
+/// First-person rifle grenade attachment state (`cg_weapons.c:2249-2326`, #389).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum RifleGrenadeAttachment {
+    /// Hidden (no rifle-grenade ammo, respawned, non-visible anim, or empty launcher dropping).
+    Hidden,
+    /// Attached to the animated hands' `tag_scope` during `WEAP_ALTSWITCHFROM` / `WEAP_ALTSWITCHTO`.
+    HandsScope {
+        /// Whether Carbine / M7 `WEAP_ALTSWITCHTO` carried-over frames should be clamped to
+        /// `WEAP_IDLE2.firstFrame` so detachment starts at the muzzle.
+        clamp_detach_frames: bool,
+    },
+    /// Attached to the gun's `tag_flash` with muzzle-space offset `[forward, left, up]`.
+    GunMuzzle { offset: glam::Vec3 },
+}
+
+/// Selects rifle-grenade visibility and attachment (`tag_scope` vs gun `tag_flash`) from ammo,
+/// switch state, respawn flag, and weapon animation (`cg_weapons.c:2249-2326`, #389).
 #[must_use]
-pub const fn rifle_grenade_visible(weapon: i32, anim: usize) -> bool {
-    match weapon {
-        37 | 38 => anim != weap_anim::ATTACK2,
-        23 | 24 => matches!(anim, weap_anim::ALTSWITCHTO | weap_anim::ALTSWITCHFROM),
-        _ => false,
+pub fn rifle_grenade_attachment(
+    weapon: i32,
+    anim: usize,
+    ps: &etgold_net::PlayerState,
+    snap_ps: &etgold_net::PlayerState,
+) -> RifleGrenadeAttachment {
+    if !carries_rifle_grenade_mod(weapon) {
+        return RifleGrenadeAttachment::Hidden;
+    }
+    let gpg40_ammo = weapon_entry(WP_GPG40).ammo_index.max(0) as usize;
+    let m7_ammo = weapon_entry(WP_M7).ammo_index.max(0) as usize;
+    let has_any_ammo = snap_ps.ammo.get(gpg40_ammo).copied().unwrap_or(0) != 0
+        || snap_ps.ammo.get(m7_ammo).copied().unwrap_or(0) != 0
+        || snap_ps.ammoclip.get(gpg40_ammo).copied().unwrap_or(0) != 0
+        || snap_ps.ammoclip.get(m7_ammo).copied().unwrap_or(0) != 0;
+    if !has_any_ammo {
+        return RifleGrenadeAttachment::Hidden;
+    }
+    let is_attach_detach = matches!(anim, weap_anim::ALTSWITCHFROM | weap_anim::ALTSWITCHTO);
+    let is_riflenade = weapon_entry(weapon).kind & WEAPON_TYPE_RIFLENADE != 0;
+    let is_loaded_pose = is_riflenade
+        && matches!(
+            anim,
+            weap_anim::IDLE1 | weap_anim::IDLE2 | weap_anim::RAISE | weap_anim::DROP
+        );
+    if !is_attach_detach && !is_loaded_pose {
+        return RifleGrenadeAttachment::Hidden;
+    }
+    if (is_attach_detach && weapon != ps.next_weapon) || (ps.pm_flags & PMF_RESPAWNED != 0) {
+        return RifleGrenadeAttachment::Hidden;
+    }
+    let clip_idx = weapon_entry(weapon).clip_index.max(0) as usize;
+    let dropping = matches!(ps.weaponstate, WEAPON_DROPPING | WEAPON_DROPPING_TORELOAD);
+    if dropping && ps.ammoclip.get(clip_idx).copied().unwrap_or(0) == 0 {
+        return RifleGrenadeAttachment::Hidden;
+    }
+    if is_attach_detach {
+        let clamp_detach_frames =
+            matches!(weapon, WP_CARBINE | WP_M7) && anim == weap_anim::ALTSWITCHTO;
+        RifleGrenadeAttachment::HandsScope {
+            clamp_detach_frames,
+        }
+    } else {
+        let offset = if weapon == WP_GPG40 {
+            glam::Vec3::new(-0.63, 0.06, -0.74)
+        } else {
+            glam::Vec3::new(14.06, 0.31, 0.91)
+        };
+        RifleGrenadeAttachment::GunMuzzle { offset }
+    }
+}
+
+/// Replaces carried-over Carbine / M7 frames outside `WEAP_ALTSWITCHTO` with
+/// `WEAP_IDLE2.first_frame` so rifle-grenade detachment starts at the muzzle (`cg_weapons.c:2279-2298`).
+#[must_use]
+pub fn clamp_rifle_grenade_detach_frames(
+    anims: &[WeaponAnimation],
+    old: usize,
+    cur: usize,
+) -> (usize, usize) {
+    let (Some(detach), Some(idle2)) = (
+        anims.get(weap_anim::ALTSWITCHTO),
+        anims.get(weap_anim::IDLE2),
+    ) else {
+        return (old, cur);
+    };
+    let end = detach.first_frame.saturating_add(detach.num_frames);
+    let clamp = |f: usize| {
+        if f < detach.first_frame || f >= end {
+            idle2.first_frame
+        } else {
+            f
+        }
+    };
+    (clamp(old), clamp(cur))
+}
+
+/// Composes a loaded rifle grenade onto the gun's `tag_flash` with muzzle-space `offset`
+/// (`cg_weapons.c:2320-2323`).
+#[must_use]
+pub fn rifle_grenade_muzzle_pose(
+    gun_local: TagPose,
+    flash_tag: TagPose,
+    offset: glam::Vec3,
+) -> TagPose {
+    let muzzle = gun_local.compose(&flash_tag);
+    TagPose {
+        origin: muzzle.origin + muzzle.axis * offset,
+        axis: muzzle.axis,
+    }
+}
+
+/// Computes `(in_range, needle_yaw_deg)` for `WP_SATCHEL_DET` (`cg_weapons.c:2105-2147`, #394).
+///
+/// Within `2000u`, `in_range` is `true` and the dial needle sweeps continuously from `-30°` at
+/// `0u` to `+30°` at `2000u` proportional to `range^2 / 2000^2`. Beyond `2000u` or with no
+/// planted satchel, `in_range` is `false` and the needle pegs at `+30°`.
+#[must_use]
+pub fn satchel_det_indicator(
+    satchel_origin: Option<glam::Vec3>,
+    player_origin: glam::Vec3,
+) -> (bool, f32) {
+    const MAX_SQ: f32 = SATCHEL_DET_MAX_RANGE * SATCHEL_DET_MAX_RANGE;
+    let range_sq = satchel_origin.map_or((SATCHEL_DET_MAX_RANGE + 1.0).powi(2), |s| {
+        s.distance_squared(player_origin)
+    });
+    if range_sq <= MAX_SQ {
+        (true, -30.0 + 60.0 * (range_sq / MAX_SQ))
+    } else {
+        (false, 30.0)
+    }
+}
+
+/// Normalizes an angle in degrees to `(-180, 180]` (`AngleNormalize180`).
+#[must_use]
+pub fn angle_normalize_180(deg: f32) -> f32 {
+    if !deg.is_finite() {
+        return 0.0;
+    }
+    let a = deg.rem_euclid(360.0);
+    if a > 180.0 { a - 360.0 } else { a }
+}
+
+/// Whether `weapon` is a deployed `WEAPON_TYPE_SET` weapon (mortar or bipod MG).
+#[must_use]
+pub fn is_set_weapon(weapon: i32) -> bool {
+    weapon_entry(weapon).kind & WEAPON_TYPE_SET != 0
+}
+
+/// Whether `weapon` is a deployed mortar (`WEAPON_TYPE_MORTAR | WEAPON_TYPE_SET`).
+#[must_use]
+pub fn is_set_mortar(weapon: i32) -> bool {
+    let kind = weapon_entry(weapon).kind;
+    kind & (WEAPON_TYPE_MORTAR | WEAPON_TYPE_SET) == (WEAPON_TYPE_MORTAR | WEAPON_TYPE_SET)
+}
+
+/// Whether `weapon` is a deployed bipod MG (`WEAPON_TYPE_MG | WEAPON_TYPE_SET`).
+#[must_use]
+pub fn is_set_mg(weapon: i32) -> bool {
+    let kind = weapon_entry(weapon).kind;
+    kind & (WEAPON_TYPE_MG | WEAPON_TYPE_SET) == (WEAPON_TYPE_MG | WEAPON_TYPE_SET)
+}
+
+/// Resolves `mountedWeaponAngles` for a deployed `WEAPON_TYPE_SET` weapon (`cg_weapons.c:1724-1744`,
+/// #400): local play reads `pmext.mounted_weapon_angles`, while spectating initializes once from
+/// `snap.viewangles` (mod 360) upon entering a set weapon and clears when leaving.
+pub fn resolve_mounted_weapon_angles(
+    spectated_cache: &mut Option<(i32, glam::Vec3)>,
+    spectating: bool,
+    client_num: i32,
+    weapon: i32,
+    local_mounted: glam::Vec3,
+    snap_viewangles: glam::Vec3,
+) -> Option<glam::Vec3> {
+    if !is_set_weapon(weapon) {
+        *spectated_cache = None;
+        return None;
+    }
+    if spectating {
+        if let Some((cached_client, angles)) = *spectated_cache
+            && cached_client == client_num
+        {
+            return Some(angles);
+        }
+        let angles = glam::Vec3::new(
+            (360.0 + snap_viewangles.x).rem_euclid(360.0),
+            (360.0 + snap_viewangles.y).rem_euclid(360.0),
+            0.0,
+        );
+        *spectated_cache = Some((client_num, angles));
+        Some(angles)
+    } else {
+        *spectated_cache = None;
+        Some(local_mounted)
+    }
+}
+
+/// Applies `CG_AddPlayerWeapon` counter-pitch/yaw to the gun on `tag_weapon` for deployed set
+/// weapons (`cg_weapons.c:1747-1769`, #400).
+#[must_use]
+pub fn set_weapon_gun_pose(tag_weapon: TagPose, weapon: i32, delta_pitch: f32) -> TagPose {
+    let rot_angles = if is_set_mortar(weapon) {
+        glam::Vec3::new(-0.4 * delta_pitch, 0.0, 0.0)
+    } else if is_set_mg(weapon) {
+        glam::Vec3::new(-0.75 * delta_pitch, -0.075 * delta_pitch, 0.0)
+    } else {
+        return tag_weapon;
+    };
+    tag_weapon.compose(&TagPose {
+        origin: glam::Vec3::ZERO,
+        axis: angles_to_axis(rot_angles),
+    })
+}
+
+/// Applies deployed mortar / bipod MG articulation to a first-person `weaponLink` part in
+/// hand-local space (`cg_weapons.c:1950-1970`, `2052-2068`, #400).
+#[must_use]
+pub fn set_weapon_part_pose(
+    tag: TagPose,
+    weapon: i32,
+    part_index: usize,
+    delta_pitch: f32,
+    delta_yaw: f32,
+    hand_axis: glam::Mat3,
+    view_axis: glam::Mat3,
+) -> TagPose {
+    if is_set_mortar(weapon) {
+        match part_index {
+            // `W_PART_1` / `W_PART_2`: counter-pitch and shift along `viewaxis[0]`.
+            0 | 1 => {
+                let pitch = -0.4 * delta_pitch;
+                let mut pose = tag.compose(&TagPose {
+                    origin: glam::Vec3::ZERO,
+                    axis: angles_to_axis(glam::Vec3::new(pitch, 0.0, 0.0)),
+                });
+                let world_delta = view_axis.x_axis * (0.5 * pitch);
+                pose.origin += hand_axis.transpose() * world_delta;
+                pose
+            }
+            // `W_PART_3`: roll by `0.8 * deltaYaw`.
+            2 => tag.compose(&TagPose {
+                origin: glam::Vec3::ZERO,
+                axis: angles_to_axis(glam::Vec3::new(0.0, 0.0, 0.8 * delta_yaw)),
+            }),
+            _ => tag,
+        }
+    } else if is_set_mg(weapon) && matches!(part_index, 1 | 2 | 3 | 4) {
+        // Deployed MG tripod `W_PART_2..=W_PART_5`: realign along `viewaxis[2]`.
+        let world_delta = view_axis.z_axis * (0.6 * delta_pitch);
+        TagPose {
+            origin: tag.origin + hand_axis.transpose() * world_delta,
+            axis: tag.axis,
+        }
+    } else {
+        tag
+    }
+}
+
+/// Stock `fovOffset` (`cg_weapons.c:2862-2869`, #403): drops the gun lower at higher `cg_fov`.
+/// When `gun_fov_offset_cvar == 0` (ET:Legacy dynamic mode), uses `90` as reference FOV;
+/// otherwise uses `gun_fov_offset_cvar` (stock default `75`).
+#[must_use]
+pub fn gun_fov_z_offset(effective_fov: f32, gun_fov_offset_cvar: i32) -> f32 {
+    if !effective_fov.is_finite() || effective_fov < 75.0 {
+        return 0.0;
+    }
+    let reference = if gun_fov_offset_cvar != 0 {
+        gun_fov_offset_cvar as f32
+    } else {
+        90.0
+    };
+    -0.2 * (effective_fov - reference)
+}
+
+/// ET:Legacy dynamic gun FOV shift (`CG_ApplyETLDynamicGunFovOffset` / `CG_ApplyViewWeaponShift`,
+/// `cg_weapons.c:2682-2752`, #403), applied when `cg_gunFovOffset == 0`.
+///
+/// `.weap` `dynFov90` / `dynFov120` store `[up, forward, right]` shifts; `hand_axis` columns are
+/// `(forward, left, up)` so `right = -hand_axis.y_axis`.
+#[must_use]
+pub fn etl_dynamic_gun_fov_shift(
+    effective_fov: f32,
+    dyn_fov_90: Option<[f32; 3]>,
+    dyn_fov_120: Option<[f32; 3]>,
+    hand_axis: glam::Mat3,
+) -> glam::Vec3 {
+    let forward = hand_axis.x_axis;
+    let right = -hand_axis.y_axis;
+    let up = hand_axis.z_axis;
+    let s90 = dyn_fov_90.unwrap_or([0.0; 3]);
+    if s90[0] == 0.0 && s90[1] == 0.0 && s90[2] == 0.0 {
+        return up * -3.0;
+    }
+    let s120 = dyn_fov_120.unwrap_or([0.0; 3]);
+    let fov = if effective_fov.is_finite() {
+        effective_fov
+    } else {
+        90.0
+    };
+    let fov_int = fov as i32;
+    let [u, f, r] = if fov_int == 120 {
+        s120
+    } else if fov_int == 90 {
+        s90
+    } else {
+        let clamped = fov.max(90.0);
+        let factor = (120.0 - clamped) / 30.0;
+        [
+            s120[0] - factor * (s120[0] - s90[0]),
+            s120[1] - factor * (s120[1] - s90[1]),
+            s120[2] - factor * (s120[2] - s90[2]),
+        ]
+    };
+    up * u + forward * f + right * r
+}
+
+/// Tracks prone-crawl (`EF_PRONE_MOVING`) 200 ms retraction/extension factor (`cg_weapons.c:1223-1246`,
+/// #403).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ProneCrawlTracker {
+    /// Not crawling and fully extended.
+    #[default]
+    Idle,
+    /// Crawling since `start_ms` (`factor` ramps `0 -> 1` over 200 ms).
+    Retracting { start_ms: i32 },
+    /// Stopped crawling at `stop_ms` (`factor` ramps `1 -> 0` over 200 ms).
+    Extending { stop_ms: i32 },
+}
+
+impl ProneCrawlTracker {
+    /// Updates state for `(prone_moving, now_ms)` and returns the retraction factor in `0.0..=1.0`.
+    pub fn update(&mut self, prone_moving: bool, now_ms: i32) -> f32 {
+        if prone_moving {
+            let start_ms = match *self {
+                Self::Retracting { start_ms } => start_ms,
+                Self::Idle | Self::Extending { .. } => {
+                    *self = Self::Retracting { start_ms: now_ms };
+                    now_ms
+                }
+            };
+            let elapsed = now_ms.wrapping_sub(start_ms);
+            if elapsed <= 0 {
+                0.0
+            } else if elapsed > 200 {
+                1.0
+            } else {
+                elapsed as f32 / 200.0
+            }
+        } else {
+            match *self {
+                Self::Idle => 0.0,
+                Self::Retracting { .. } => {
+                    *self = Self::Extending { stop_ms: now_ms };
+                    1.0
+                }
+                Self::Extending { stop_ms } => {
+                    let elapsed = now_ms.wrapping_sub(stop_ms);
+                    if elapsed <= 0 {
+                        1.0
+                    } else if elapsed < 200 {
+                        1.0 - (elapsed as f32 / 200.0)
+                    } else {
+                        *self = Self::Idle;
+                        0.0
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// View-space prone-crawl retraction offset `[forward, left, up]` (`cg_weapons.c:1231-1232`).
+#[must_use]
+pub fn prone_crawl_retraction_offset(factor: f32) -> glam::Vec3 {
+    let f = if factor.is_finite() {
+        factor.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    glam::Vec3::new(-20.0 * f, 3.0 * f, 0.0)
+}
+
+/// Applies `CG_CalculateWeaponPosition` lean counter-roll, downward pitch, and peek shift
+/// (`cg_weapons.c:1248-1265`, stock `myfrac` divisors, #403).
+pub fn apply_lean_weapon_adjust(
+    origin: &mut glam::Vec3,
+    angles: &mut glam::Vec3,
+    view_angles: glam::Vec3,
+    leanf: f32,
+    weapon: i32,
+) {
+    if leanf == 0.0 || !leanf.is_finite() {
+        return;
+    }
+    let roll_div = match weapon {
+        6 | WP_KAR98 | WP_CARBINE | 31 | WP_GPG40 | WP_M7 => 2.0,
+        WP_GARAND => 3.0,
+        _ => 1.0,
+    };
+    angles.z -= leanf / (roll_div * 2.0);
+    let weapon_right = -angles_to_axis(*angles).y_axis;
+    *origin += weapon_right * angles.z;
+
+    angles.x += leanf.abs() / 2.0;
+
+    let view_right = -angles_to_axis(view_angles).y_axis;
+    *origin += view_right * (-leanf / 4.0);
+}
+
+/// `CG_ContinueWeaponAnim` (`cg_weapons.c:160-168`, `2996-3029`, #403): overrides `ps.weap_anim`
+/// with the binocular raise/lower animation (`WEAP_ALTSWITCHTO` / `WEAP_IDLE2` /
+/// `WEAP_ALTSWITCHFROM`) while alive and not raising/dropping.
+#[must_use]
+pub const fn effective_weap_anim(
+    ps_weap_anim: i32,
+    weapon: i32,
+    pm_type: i32,
+    weaponstate: i32,
+    binoc_override: Option<i32>,
+) -> i32 {
+    let Some(anim) = binoc_override else {
+        return ps_weap_anim;
+    };
+    if pm_type >= PM_DEAD
+        || weapon != WP_BINOCULARS
+        || matches!(weaponstate, WEAPON_RAISING | WEAPON_DROPPING)
+    {
+        return ps_weap_anim;
+    }
+    let cur = ps_weap_anim & !etgold_models::ANIM_TOGGLEBIT;
+    if cur == anim {
+        ps_weap_anim
+    } else {
+        ((ps_weap_anim & etgold_models::ANIM_TOGGLEBIT) ^ etgold_models::ANIM_TOGGLEBIT) | anim
+    }
+}
+
+/// Repositions `WP_GARAND` / `WP_GARAND_SCOPE` reload clip/bullet parts `3` and `5`
+/// (`cg_weapons.c:1996-2027`, #403).
+#[must_use]
+pub fn garand_reload_part_pose(
+    tag: TagPose,
+    weapon: i32,
+    part_index: usize,
+    weaponstate: i32,
+) -> TagPose {
+    if !matches!(weapon, WP_GARAND | WP_GARAND_SCOPE)
+        || weaponstate != WEAPON_RELOADING
+        || !matches!(part_index, 3 | 5)
+    {
+        return tag;
+    }
+    // `AngleVectors(angles, forward, up_var, left_var)` binds `up_var = right = -axis.y_axis`
+    // and `left_var = up = axis.z_axis`.
+    let local_offset = match part_index {
+        3 => glam::Vec3::new(-1.0, 0.2, 0.7),
+        5 => glam::Vec3::new(-0.3, -0.2, 0.7),
+        _ => glam::Vec3::ZERO,
+    };
+    let rotated = tag.compose(&TagPose {
+        origin: glam::Vec3::ZERO,
+        axis: angles_to_axis(glam::Vec3::new(-8.0, -1.0, 0.0)),
+    });
+    TagPose {
+        origin: tag.origin + tag.axis * local_offset,
+        axis: rotated.axis,
     }
 }
 
@@ -386,51 +874,56 @@ pub fn viewmodel_hidden(i: &ViewModelHideInput) -> bool {
         || (i.draw_gun == 2 && !draw_gun_2_keeps(i.weapon))
 }
 
-/// Hand pose in ET world space (`CG_CalculateWeaponPosition`): the view origin moved by the
-/// view-space `offset` (`x` forward, `y` left, `z` up) and the view angles plus `angles_deg`.
-#[must_use]
-pub fn viewmodel_hand_pose(
-    eye: glam::Vec3,
-    view_angles: glam::Vec3,
-    offset: glam::Vec3,
-    angles_deg: glam::Vec3,
-) -> TagTransform {
-    let view_axis = angles_to_axis(view_angles);
-    TagTransform {
-        name: String::new(),
-        origin: eye + view_axis * offset,
-        axis: angles_to_axis(view_angles + angles_deg),
-    }
-}
-
 /// `point` scaled toward `eye` by `scale` (projection-invariant depth compression).
 #[must_use]
 pub fn depth_compress(eye: glam::Vec3, point: glam::Vec3, scale: f32) -> glam::Vec3 {
     eye + (point - eye) * scale
 }
 
-/// Hand / magazine blend-outs of `CG_AddPlayerWeapon` for first-person `weaponLink` parts.
+/// Hand / magazine / visor blend-outs of `CG_AddPlayerWeapon` for first-person `weaponLink` parts
+/// (`cg_weapons.c:1869-2027`, #403).
 #[must_use]
-pub fn part_hidden(weapon: i32, part: usize, weaponstate: i32, anim: usize, frame: usize) -> bool {
+pub fn part_hidden(
+    weapon: i32,
+    part: usize,
+    weaponstate: i32,
+    anim: usize,
+    frame: usize,
+    fired_elapsed_ms: Option<i32>,
+) -> bool {
     let reloading = weaponstate == WEAPON_RELOADING;
     match weapon {
-        // Panzerfaust: right hand only while dropping.
-        5 => part == 4 && weaponstate != WEAPON_DROPPING,
+        // Panzerfaust: right hand only while dropping; visor part 1 hides 700 ms after firing.
+        WP_PANZERFAUST => {
+            (part == 4 && weaponstate != WEAPON_DROPPING)
+                || (part == 1
+                    && weaponstate == WEAPON_FIRING
+                    && fired_elapsed_ms.is_some_and(|dt| dt > 700))
+        }
         // Pistols: left hand only while reloading; silencer-screwing hands.
         2 | 7 | 14 | 39 => {
             (part == 3 && !reloading)
                 || (weapon == 14 && part == 5 && frame < 55)
                 || (weapon == 39 && part == 6 && (frame < 55 || (frame > 79 && frame < 82)))
         }
-        // Garand / Kar98: right hand while reloading or detaching the rifle grenade.
-        23 | 24 => {
+        // Carbine / Kar98: right hand while reloading or detaching the rifle grenade.
+        WP_KAR98 | WP_CARBINE => {
             part == 2
                 && ((frame > 57 && frame < 65) || (!reloading && anim != weap_anim::ALTSWITCHTO))
         }
         // Rifle grenade launchers: right hand only while attaching the grenade.
-        37 | 38 => part == 2 && ((frame > 130 && frame < 136) || anim != weap_anim::ALTSWITCHFROM),
-        // Scoped rifles: right hand only while reloading.
-        25 | 31 => part == 2 && ((frame > 58 && frame < 65) || !reloading),
+        WP_GPG40 | WP_M7 => {
+            part == 2 && ((frame > 130 && frame < 136) || anim != weap_anim::ALTSWITCHFROM)
+        }
+        // Garand (Covert Ops): right hand + reload clip/bullet parts 3 & 5 only while reloading.
+        WP_GARAND => {
+            (part == 2 && ((frame > 58 && frame < 65) || !reloading))
+                || ((part == 3 || part == 5) && !reloading)
+        }
+        // Scoped Garand: reload clip/bullet parts 3 & 5 only while reloading.
+        WP_GARAND_SCOPE => (part == 3 || part == 5) && !reloading,
+        // K43: right hand only while reloading.
+        31 => part == 2 && ((frame > 58 && frame < 65) || !reloading),
         // Thompson: magazine + hand pop during reload.
         8 => (part == 1 || part == 2) && frame > 28 && frame < 32,
         _ => false,
@@ -561,11 +1054,13 @@ fn collect_lit_material(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn spawn_animated(
     commands: &mut Commands,
     parent: Entity,
     model: Arc<Md3Model>,
     skin: Option<&SkinMapping>,
+    custom_shader: Option<&str>,
     ctx: &mut Q3ModelAssetCtx<'_>,
     lit_materials: &mut Vec<(ModelMaterial, Color)>,
 ) -> AnimatedModel {
@@ -574,10 +1069,13 @@ fn spawn_animated(
         let Ok(eval) = model.evaluate_surface(idx, 0, 0, 0.0) else {
             continue;
         };
-        let Some(material) = model
-            .resolve_shader(idx, skin)
-            .and_then(|shader| model_material_q3(ctx, shader))
-        else {
+        let Some(resolved) = model.resolve_shader(idx, skin) else {
+            continue;
+        };
+        let material = custom_shader
+            .and_then(|s| model_material_q3(ctx, s))
+            .or_else(|| model_material_q3(ctx, resolved));
+        let Some(material) = material else {
             continue;
         };
         collect_lit_material(&material, ctx, lit_materials);
@@ -605,6 +1103,55 @@ fn spawn_animated(
         surfaces,
         last: None,
     }
+}
+
+/// Spawns a static `modModel` subpart node under `parent` with an optional `customShader`
+/// override (gracefully falling back to the model's default surface shaders if unavailable).
+#[allow(clippy::too_many_arguments)]
+fn spawn_static_mod_node(
+    commands: &mut Commands,
+    parent: Entity,
+    name: &'static str,
+    model: &Md3Model,
+    custom_shader: Option<&str>,
+    ctx: &mut Q3ModelAssetCtx<'_>,
+    lit_materials: &mut Vec<(ModelMaterial, Color)>,
+) -> Entity {
+    let node = commands
+        .spawn((
+            Name::new(name),
+            Transform::IDENTITY,
+            Visibility::Hidden,
+            ChildOf(parent),
+        ))
+        .id();
+    let parts: Vec<_> = if let Some(shader) = custom_shader {
+        let custom: Vec<_> = md3_parts_q3_custom(model, 0, None, Some(shader), ctx)
+            .into_iter()
+            .map(|(_, mesh, material)| (mesh, material))
+            .collect();
+        if custom.is_empty() {
+            md3_parts_q3(model, 0, None, ctx)
+        } else {
+            custom
+        }
+    } else {
+        md3_parts_q3(model, 0, None, ctx)
+    };
+    for (mesh, material) in parts {
+        collect_lit_material(&material, ctx, lit_materials);
+        let child = material.spawn_child(
+            commands,
+            mesh.clone(),
+            Transform::IDENTITY,
+            node,
+            false,
+            None,
+        );
+        commands.entity(child).insert(RenderLayers::layer(0));
+        tag_model_deform_entity(commands, child, &mesh, ctx.material_animations);
+    }
+    node
 }
 
 /// Spawns the root first-person viewmodel entity tagged with [`FirstPersonViewModel`] so
@@ -638,11 +1185,29 @@ struct PartRig {
     index: usize,
     /// Index of the part's hand tag in the hands model (resolved once at build).
     hands_tag: Option<usize>,
+    /// Deployed mortar `W_PART_3` tag indices `[tag_barrel4, tag_barrel5]` for attaching bipod
+    /// legs `W_PART_4` / `W_PART_5` (`cg_weapons.c:2165-2171`, #400).
+    mortar_leg_tags: [Option<usize>; 2],
     node: Entity,
     anim: AnimatedModel,
 }
 
-/// The built entities, models and materials of one `(weapon, team)` viewmodel.
+/// First-person `WP_SATCHEL_DET` range indicator lights and distance dial needle attached on
+/// `W_PART_1` (`cg_weapons.c:2099-2153`, #394).
+#[derive(Debug, Clone, Copy)]
+struct SatchelDetParts {
+    tag_rlight: Option<usize>,
+    tag_glight: Option<usize>,
+    tag_needle: Option<usize>,
+    /// `(in_range: modModels[2], out_of_range: modModels[3])`.
+    rlight_nodes: Option<(Entity, Entity)>,
+    /// `(in_range: modModels[5], out_of_range: modModels[4])`.
+    glight_nodes: Option<(Entity, Entity)>,
+    /// Dial needle (`modModels[1]` with shader `modModels[2]`).
+    needle_node: Option<Entity>,
+}
+
+/// The built entities, models and materials of one `(weapon, team, shader_variant)` viewmodel.
 struct ViewModelContent {
     entity: Entity,
     assets: Arc<WeaponAssets>,
@@ -660,9 +1225,11 @@ struct ViewModelContent {
     hands_tag_brass: [Option<usize>; 2],
     /// `ejectBrassFunc` and `firstPerson.ejectBrassOffset` (forward, right, up).
     brass: Option<(EjectBrassFunc, glam::Vec3)>,
-    /// Rifle grenade (`modModels[0]` on hands' animated `tag_scope`) for `WP_M7` / `WP_GPG40` /
-    /// `WP_CARBINE` / `WP_KAR98`.
+    /// Rifle grenade (`modModels[0]` on hands' animated `tag_scope` or gun's `tag_flash`) for
+    /// `WP_M7` / `WP_GPG40` / `WP_CARBINE` / `WP_KAR98`.
     rifle_grenade: Option<(Option<usize>, Entity)>,
+    /// Satchel detonator range lights and dial needle on `W_PART_1` (`WP_SATCHEL_DET`, #394).
+    satchel_det: Option<SatchelDetParts>,
     parts: Vec<PartRig>,
     /// Lit viewmodel surface materials (hands, gun, parts; excludes additive flashes) paired
     /// with their base albedo tint for per-frame BSP lightgrid modulation.
@@ -710,34 +1277,29 @@ pub fn first_person_brass_point(
 /// Built viewmodels kept (hidden) for quick weapon switches before the cache is flushed.
 const MAX_CACHED_VIEWMODELS: usize = 24;
 
+/// Cache key `(weapon, team, shader_variant)` where `shader_variant` is `0` (default),
+/// `1` (`modModels[0]`), or `2` (`modModels[1]`) (#395).
+type ViewModelKey = (i32, i32, u8);
+
 /// The spawned viewmodel and its animation state.
 #[derive(Resource, Default)]
 pub struct ViewModelRig {
     root: Option<Entity>,
-    key: Option<(i32, i32)>,
+    key: Option<ViewModelKey>,
     content: Option<ViewModelContent>,
-    /// Previously built viewmodels by `(weapon, team)`, hidden under the root (#218): switching
-    /// back to a weapon re-shows it instead of rebuilding its meshes and materials.
-    cached: std::collections::HashMap<(i32, i32), ViewModelContent>,
+    /// Previously built viewmodels by `(weapon, team, shader_variant)`, hidden under the root
+    /// (#218): switching back re-shows it instead of rebuilding its meshes and materials.
+    cached: std::collections::HashMap<ViewModelKey, ViewModelContent>,
     lerp: WeapLerpFrame,
     fired_ms: Option<i32>,
+    /// Spectated set-weapon `mountedWeaponAngles` initialized once from `snap.viewangles` (#400).
+    spectated_mounted: Option<(i32, glam::Vec3)>,
+    /// Prone-crawl 200 ms retraction/extension state (#403).
+    prone_crawl: ProneCrawlTracker,
     /// VFS the content was built from (rebuilt on a new mount, #204).
     vfs_id: usize,
     /// [`TextureCache::epoch`] the content was built with (rebuilt after `vid_restart`).
     texture_epoch: u32,
-}
-
-fn team_skin<'a>(
-    team: i32,
-    skin: Option<&'a str>,
-    axis: Option<&'a str>,
-    allied: Option<&'a str>,
-) -> Option<&'a str> {
-    match team {
-        TEAM_AXIS => axis.or(skin),
-        TEAM_ALLIES => allied.or(skin),
-        _ => skin,
-    }
 }
 
 impl ViewModelRig {
@@ -750,6 +1312,32 @@ impl ViewModelRig {
             commands.entity(content.entity).despawn();
         }
         self.key = None;
+    }
+
+    /// Clears the active viewmodel rig when becoming unarmed (#391): hides and detaches the
+    /// active content into the cache and resets `key`, `lerp`, and `fired_ms`.
+    fn clear_active(
+        &mut self,
+        commands: &mut Commands,
+        nodes: &mut Query<(&mut Transform, &mut Visibility)>,
+    ) {
+        if let (Some(old_key), Some(old)) = (self.key.take(), self.content.take()) {
+            if let Ok((_, mut v)) = nodes.get_mut(old.entity) {
+                v.set_if_neq(Visibility::Hidden);
+            } else {
+                commands.entity(old.entity).insert(Visibility::Hidden);
+            }
+            commands.entity(old.entity).remove::<ChildOf>();
+            if self.cached.len() >= MAX_CACHED_VIEWMODELS {
+                for (_, content) in self.cached.drain() {
+                    commands.entity(content.entity).despawn();
+                }
+            }
+            self.cached.insert(old_key, old);
+        }
+        self.key = None;
+        self.lerp = WeapLerpFrame::default();
+        self.fired_ms = None;
     }
 
     /// Despawns the built viewmodels and drops their models / materials (disconnect, #204); the
@@ -780,9 +1368,12 @@ impl ViewModelRig {
         cache: &mut WeaponAssetCache,
         ctx: &mut Q3ModelAssetCtx<'_>,
         vfs: &etgold_vfs::Vfs,
-        key: (i32, i32),
+        key: ViewModelKey,
         fallback_model: &str,
     ) {
+        let weapon_or_team_changed = self
+            .key
+            .is_none_or(|prev| prev.0 != key.0 || prev.1 != key.1);
         if let (Some(old_key), Some(old)) = (self.key, self.content.take()) {
             if let Ok((_, mut v)) = nodes.get_mut(old.entity) {
                 v.set_if_neq(Visibility::Hidden);
@@ -800,8 +1391,10 @@ impl ViewModelRig {
             self.cached.insert(old_key, old);
         }
         self.key = Some(key);
-        self.lerp = WeapLerpFrame::default();
-        self.fired_ms = None;
+        if weapon_or_team_changed {
+            self.lerp = WeapLerpFrame::default();
+            self.fired_ms = None;
+        }
         if let Some(content) = self.cached.remove(&key) {
             if let Some(root) = self.root {
                 commands.entity(content.entity).insert(ChildOf(root));
@@ -818,7 +1411,16 @@ impl ViewModelRig {
             return;
         }
         let assets = cache.weapon(vfs, key.0);
-        self.content = self.build(commands, cache, ctx, assets, fallback_model, key.0, key.1);
+        self.content = self.build(
+            commands,
+            cache,
+            ctx,
+            assets,
+            fallback_model,
+            key.0,
+            key.1,
+            key.2,
+        );
     }
 
     fn build_mounted_tank_mg(
@@ -924,6 +1526,7 @@ impl ViewModelRig {
             hands_tag_brass: [None, None],
             brass,
             rifle_grenade: None,
+            satchel_det: None,
             parts: Vec::new(),
             lit_materials,
             last_lightgrid: None,
@@ -941,6 +1544,7 @@ impl ViewModelRig {
         fallback_model: &str,
         weapon: i32,
         team: i32,
+        shader_variant: u8,
     ) -> Option<ViewModelContent> {
         let (Some(root), Some(vfs)) = (self.root, ctx.vfs) else {
             return None;
@@ -962,7 +1566,7 @@ impl ViewModelRig {
             .hands_model
             .as_deref()
             .and_then(|p| cache.model(vfs, p))
-            .map(|m| spawn_animated(commands, content, m, None, ctx, &mut lit_materials));
+            .map(|m| spawn_animated(commands, content, m, None, None, ctx, &mut lit_materials));
         let hands_tag = |name: &str| hands.as_ref().and_then(|h| h.model.find_tag_index(name));
 
         let gun_node = commands
@@ -977,16 +1581,26 @@ impl ViewModelRig {
             .model
             .clone()
             .or_else(|| (!fallback_model.is_empty()).then(|| fallback_model.to_owned()));
-        let gun_skin = team_skin(
-            team,
-            fp.skin.as_deref(),
-            fp.axis_skin.as_deref(),
-            fp.allied_skin.as_deref(),
-        )
-        .and_then(|s| cache.skin(vfs, s));
+        let gun_skin = third_person_skin(team, fp).and_then(|s| cache.skin(vfs, s));
+        let gun_custom_shader = (weapon == WP_AMMO && shader_variant == 1)
+            .then(|| file.mod_models[0].as_deref())
+            .flatten();
         let gun_model = gun_path.as_deref().and_then(|p| cache.model(vfs, p));
         if let Some(model) = &gun_model {
-            let parts = md3_parts_q3(model, 0, gun_skin.as_deref(), ctx);
+            let parts: Vec<_> = if let Some(shader) = gun_custom_shader {
+                let custom: Vec<_> =
+                    md3_parts_q3_custom(model, 0, gun_skin.as_deref(), Some(shader), ctx)
+                        .into_iter()
+                        .map(|(_, mesh, material)| (mesh, material))
+                        .collect();
+                if custom.is_empty() {
+                    md3_parts_q3(model, 0, gun_skin.as_deref(), ctx)
+                } else {
+                    custom
+                }
+            } else {
+                md3_parts_q3(model, 0, gun_skin.as_deref(), ctx)
+            };
             for (mesh, material) in parts {
                 collect_lit_material(&material, ctx, &mut lit_materials);
                 let child = material.spawn_child(
@@ -1145,17 +1759,27 @@ impl ViewModelRig {
         };
 
         let mut parts = Vec::new();
+        let mut satchel_det = None;
         for part in &fp.parts {
             let Some(model) = cache.model(vfs, &part.model) else {
                 continue;
             };
-            let skin = team_skin(
+            let skin = select_team_skin(
                 team,
                 part.skin.as_deref(),
                 part.axis_skin.as_deref(),
                 part.allied_skin.as_deref(),
             )
             .and_then(|s| cache.skin(vfs, s));
+            // `WP_MEDIC_SYRINGE` `W_PART_1` (`part.index == 0`): recovery (`modModels[1]`) or
+            // First Aid Lv4 (`modModels[0]`) custom shader (`cg_weapons.c:2085-2095`, #395).
+            let part_custom_shader = (weapon == WP_MEDIC_SYRINGE && part.index == 0)
+                .then(|| match shader_variant {
+                    1 => file.mod_models[0].as_deref(),
+                    2 => file.mod_models[1].as_deref(),
+                    _ => None,
+                })
+                .flatten();
             let node = commands
                 .spawn((
                     Name::new(format!("ViewModelPart{}", part.index)),
@@ -1169,12 +1793,104 @@ impl ViewModelRig {
                 node,
                 model,
                 skin.as_deref(),
+                part_custom_shader,
                 ctx,
                 &mut lit_materials,
             );
+            // `WP_GARAND` part 5 is re-parented onto `tag_barrel4` (`cg_weapons.c:1982`, #403).
+            let part_hands_tag =
+                if matches!(weapon, WP_GARAND | WP_GARAND_SCOPE) && part.index == 5 {
+                    hands_tag("tag_barrel4").or_else(|| hands_tag(&part.tag))
+                } else {
+                    hands_tag(&part.tag)
+                };
+            // Deployed mortar `W_PART_3` carries `tag_barrel4` / `tag_barrel5` for bipod legs
+            // (`cg_weapons.c:2165-2171`, #400).
+            let mortar_leg_tags = if is_set_mortar(weapon) && part.index == 2 {
+                [
+                    anim.model.find_tag_index("tag_barrel4"),
+                    anim.model.find_tag_index("tag_barrel5"),
+                ]
+            } else {
+                [None, None]
+            };
+            // `WP_SATCHEL_DET` `W_PART_1` (`part.index == 0`): range lights and dial needle
+            // (`cg_weapons.c:2099-2153`, #394).
+            if weapon == WP_SATCHEL_DET && part.index == 0 {
+                let tag_rlight = anim.model.find_tag_index("tag_rlight");
+                let tag_glight = anim.model.find_tag_index("tag_glight");
+                let tag_needle = anim.model.find_tag_index("tag_needle");
+                let light_model = file.mod_models[0].as_deref().and_then(|p| cache.model(vfs, p));
+                let rlight_nodes = light_model.as_ref().map(|m| {
+                    let in_node = spawn_static_mod_node(
+                        commands,
+                        node,
+                        "SatchelDetRLightIn",
+                        m,
+                        file.mod_models[2].as_deref(),
+                        ctx,
+                        &mut lit_materials,
+                    );
+                    let out_node = spawn_static_mod_node(
+                        commands,
+                        node,
+                        "SatchelDetRLightOut",
+                        m,
+                        file.mod_models[3].as_deref(),
+                        ctx,
+                        &mut lit_materials,
+                    );
+                    (in_node, out_node)
+                });
+                let glight_nodes = light_model.as_ref().map(|m| {
+                    let in_node = spawn_static_mod_node(
+                        commands,
+                        node,
+                        "SatchelDetGLightIn",
+                        m,
+                        file.mod_models[5].as_deref(),
+                        ctx,
+                        &mut lit_materials,
+                    );
+                    let out_node = spawn_static_mod_node(
+                        commands,
+                        node,
+                        "SatchelDetGLightOut",
+                        m,
+                        file.mod_models[4].as_deref(),
+                        ctx,
+                        &mut lit_materials,
+                    );
+                    (in_node, out_node)
+                });
+                let needle_node = file
+                    .mod_models[1]
+                    .as_deref()
+                    .and_then(|p| cache.model(vfs, p))
+                    .map(|m| {
+                        spawn_static_mod_node(
+                            commands,
+                            node,
+                            "SatchelDetNeedle",
+                            &m,
+                            file.mod_models[2].as_deref(),
+                            ctx,
+                            &mut lit_materials,
+                        )
+                    });
+                satchel_det = Some(SatchelDetParts {
+                    tag_rlight,
+                    tag_glight,
+                    tag_needle,
+                    rlight_nodes,
+                    glight_nodes,
+                    needle_node,
+                });
+            }
             parts.push(PartRig {
                 index: part.index,
-                hands_tag: hands_tag(&part.tag),
+                hands_tag: part_hands_tag,
+                mortar_leg_tags,
                 node,
                 anim,
             });
@@ -1191,6 +1907,7 @@ impl ViewModelRig {
             hands_tag_brass,
             brass,
             rifle_grenade,
+            satchel_det,
             parts,
             lit_materials,
             last_lightgrid: None,
@@ -1207,6 +1924,10 @@ pub struct ViewModelScratch {
     draw_gun: i32,
     /// `cg_gun_x` / `cg_gun_y` / `cg_gun_z` (forward, left, up).
     gun_offset: glam::Vec3,
+    /// `cg_gunFovOffset` (`75` stock default; `0` enables ET:Legacy dynamic gun FOV, #403).
+    gun_fov_offset: i32,
+    /// `cg_fov` cvar value if registered (`None` falls back to `session.cgame.view.settings.fov`).
+    cg_fov: Option<f32>,
 }
 
 impl Default for ViewModelScratch {
@@ -1217,7 +1938,33 @@ impl Default for ViewModelScratch {
             last_cvar_gen: None,
             draw_gun: 1,
             gun_offset: glam::Vec3::ZERO,
+            gun_fov_offset: DEFAULT_GUN_FOV_OFFSET,
+            cg_fov: None,
         }
+    }
+}
+
+/// Selects the cached first-person custom shader variant (`0` default, `1` `modModels[0]`,
+/// `2` `modModels[1]`) for `WP_AMMO` and `WP_MEDIC_SYRINGE` (#395).
+fn viewmodel_shader_variant(
+    weapon: i32,
+    file: &etgold_models::WeaponFile,
+    last_revive_ms: Option<i32>,
+    now_ms: i32,
+    skills: &[u8; 7],
+    skill_table: Option<&etgold_cgame::SkillLevelTable>,
+) -> u8 {
+    let shader = if weapon == WP_AMMO {
+        held_ammo_custom_shader(file, skills, skill_table)
+    } else if weapon == WP_MEDIC_SYRINGE {
+        syringe_custom_shader(file, last_revive_ms, now_ms, skills, skill_table)
+    } else {
+        None
+    };
+    match shader {
+        Some(s) if file.mod_models[1].as_deref() == Some(s) => 2,
+        Some(s) if file.mod_models[0].as_deref() == Some(s) => 1,
+        _ => 0,
     }
 }
 
@@ -1280,11 +2027,21 @@ pub fn sync_viewmodel_system(
         return;
     };
     let ps = session.cgame.prediction.predicted_player_state();
+    let snap_ps = session
+        .cgame
+        .interpolator
+        .snap()
+        .map_or(ps, |s| &s.player_state);
     let draw_gun = if let Some(c) = cvars.as_deref() {
         let cvar_gen = c.0.generation();
         if scratch.last_cvar_gen != Some(cvar_gen) {
             scratch.draw_gun = c.0.get_i32("cg_drawGun").unwrap_or(1);
             scratch.gun_offset = gun_offset_cvars(&c.0);
+            scratch.gun_fov_offset = c
+                .0
+                .get_i32("cg_gunFovOffset")
+                .unwrap_or(DEFAULT_GUN_FOV_OFFSET);
+            scratch.cg_fov = c.0.get_f32("cg_fov").filter(|v| v.is_finite());
             scratch.last_cvar_gen = Some(cvar_gen);
         }
         scratch.draw_gun
@@ -1301,6 +2058,12 @@ pub fn sync_viewmodel_system(
         }) => Some((*weapon as i32, model_path.as_str(), *offset, *angles_deg)),
         _ => None,
     };
+    let has_snap = session.cgame.interpolator.snap().is_some();
+    let effective_weapon = if has_snap {
+        ps.weapon
+    } else {
+        vm.map_or(0, |v| v.0)
+    };
     let hide_input = ViewModelHideInput {
         has_update: vm.is_some(),
         third_person: *third_person,
@@ -1312,21 +2075,33 @@ pub fn sync_viewmodel_system(
         e_flags: ps.e_flags,
         hweapon_use: ps.persistant[PERS_HWEAPON_USE] != 0,
         draw_gun,
-        weapon: vm.map_or(0, |v| v.0),
+        weapon: effective_weapon,
     };
     let mounted_tank = mounted_tank_viewmodel_visible(&hide_input);
-    let Some((weapon, fallback_model, offset, sway)) =
-        vm.filter(|_| !viewmodel_hidden(&hide_input))
+    // #391: clear stale weapon rigs and anchors when unarmed (preserving explicit mounted-tank).
+    let unarmed = !mounted_tank && (effective_weapon <= 0 || vm.is_some_and(|v| v.0 <= 0));
+    if unarmed {
+        rig.clear_active(&mut commands, &mut nodes);
+        rig.spectated_mounted = None;
+        rig.hide(&mut nodes);
+        return;
+    }
+    let Some((_, fallback_model, offset, sway)) = vm.filter(|_| !viewmodel_hidden(&hide_input))
     else {
+        if !mounted_tank && !is_set_weapon(effective_weapon) {
+            rig.spectated_mounted = None;
+        }
         rig.hide(&mut nodes);
         return;
     };
+    let weapon = effective_weapon;
 
     cache.sync_vfs(&vfs.vfs);
     let root = *rig
         .root
         .get_or_insert_with(|| spawn_viewmodel_root(&mut commands));
     let following = ps.pm_flags & PMF_FOLLOW != 0;
+    let spectating = snap_ps.client_num != session.cgame.state.local_client_num || following;
     let viewed_team = session
         .cgame
         .state
@@ -1335,7 +2110,8 @@ pub fn sync_viewmodel_system(
         .map(|p| p.team as i32)
         .filter(|&t| t == TEAM_AXIS || t == TEAM_ALLIES)
         .unwrap_or(hide_input.team);
-    let (rig_weapon, team) = if mounted_tank {
+    let now_ms = frame.cg_time_ms;
+    let (rig_weapon, team, shader_variant) = if mounted_tank {
         let tank_density = session
             .cgame
             .state
@@ -1351,9 +2127,9 @@ pub fn sync_viewmodel_system(
             .map(|e| e.state.density);
         let browning = mounted_tank_uses_browning(tank_density, viewed_team);
         if browning {
-            (MOUNTED_TANK_BROWNING_KEY, TEAM_ALLIES)
+            (MOUNTED_TANK_BROWNING_KEY, TEAM_ALLIES, 0)
         } else {
-            (MOUNTED_TANK_MG42_KEY, TEAM_AXIS)
+            (MOUNTED_TANK_MG42_KEY, TEAM_AXIS, 0)
         }
     } else {
         // Sleeves, gloves and team gun skins follow the followed player's team and stolen uniform.
@@ -1362,9 +2138,28 @@ pub fn sync_viewmodel_system(
         } else {
             hide_input.team
         };
+        let variant = if weapon == WP_AMMO || weapon == WP_MEDIC_SYRINGE {
+            let assets = cache.weapon(&vfs.vfs, weapon);
+            let gs = &session.cgame.state;
+            let skills = gs
+                .players
+                .get(&ps.client_num)
+                .map_or([0; 7], |p| p.skill_levels);
+            viewmodel_shader_variant(
+                weapon,
+                &assets.file,
+                gs.last_revive_time_ms,
+                now_ms,
+                &skills,
+                gs.skill_levels.as_ref(),
+            )
+        } else {
+            0
+        };
         (
             weapon,
             viewmodel_skin_team(skin_base_team, weapon, &ps.powerups),
+            variant,
         )
     };
     let vfs_id = Arc::as_ptr(&vfs.vfs) as usize;
@@ -1374,7 +2169,7 @@ pub fn sync_viewmodel_system(
         rig.vfs_id = vfs_id;
         rig.texture_epoch = texture_epoch;
     }
-    if rig.key != Some((rig_weapon, team)) {
+    if rig.key != Some((rig_weapon, team, shader_variant)) {
         let mut ctx = Q3ModelAssetCtx {
             meshes: &mut asset_params.meshes,
             materials: &mut asset_params.materials,
@@ -1394,14 +2189,44 @@ pub fn sync_viewmodel_system(
             &mut cache,
             &mut ctx,
             &vfs.vfs,
-            (rig_weapon, team),
+            (rig_weapon, team, shader_variant),
             if mounted_tank { "" } else { fallback_model },
         );
     }
+
+    // Resolve `mountedWeaponAngles` for deployed mortars & bipod MGs (`cg_weapons.c:1724-1744`,
+    // #400).
+    let local_mounted = session
+        .cgame
+        .prediction
+        .predicted_pmove_state()
+        .ext
+        .mounted_weapon_angles;
+    let mounted_angles = (!mounted_tank)
+        .then(|| {
+            resolve_mounted_weapon_angles(
+                &mut rig.spectated_mounted,
+                spectating,
+                snap_ps.client_num,
+                weapon,
+                local_mounted,
+                snap_ps.viewangles,
+            )
+        })
+        .flatten();
+    let set_active = !mounted_tank && mounted_angles.is_some() && ps.weaponstate != WEAPON_RAISING;
+    let (delta_pitch, delta_yaw) = mounted_angles.map_or((0.0, 0.0), |m| {
+        (
+            angle_normalize_180(m.x - ps.viewangles.x),
+            angle_normalize_180(m.y - ps.viewangles.y),
+        )
+    });
+
     let ViewModelRig {
         content,
         lerp,
         fired_ms,
+        prone_crawl,
         ..
     } = rig;
     let Some(content) = content.as_mut() else {
@@ -1461,93 +2286,8 @@ pub fn sync_viewmodel_system(
         content.last_heat_q = Some(heat_q);
     }
 
-    // `CG_WeaponAnimation`: hands frames from `ps->weapAnim` (skipped for mounted tank MG).
-    let now_ms = frame.cg_time_ms;
-    let (old, cur, backlerp) = if mounted_tank {
-        (0, 0, 0.0)
-    } else {
-        lerp.run(&assets.anims, ps.weap_anim, now_ms);
-        (lerp.old_frame, lerp.frame, lerp.backlerp)
-    };
-    let anim_index = (ps.weap_anim & !etgold_models::ANIM_TOGGLEBIT).max(0) as usize;
-    let current_anim = (!mounted_tank)
-        .then(|| lerp.animation.and_then(|a| assets.anims.get(a)).copied())
-        .flatten();
-
-    let smooth_animations = cached_vl.as_deref().is_some_and(|c| c.0.smooth_animations);
-    let mut tag_weapon = None;
-    if !mounted_tank && let Some(hands) = content.hands.as_mut() {
-        hands.update(
-            &mut asset_params.meshes,
-            old,
-            cur,
-            backlerp,
-            smooth_animations,
-            &mut scratch.positions,
-            &mut scratch.normals,
-        );
-        tag_weapon = hands.tag(content.hands_tag_weapon, old, cur, backlerp);
-    }
-    if let Some(tag) = tag_weapon.as_ref()
-        && let Ok((mut t, _)) = nodes.get_mut(content.gun_node)
-    {
-        t.set_if_neq(tag_pose_to_bevy(tag));
-    }
-    let has_hands = content.hands.is_some();
-    for part in &mut content.parts {
-        let tag = content
-            .hands
-            .as_ref()
-            .and_then(|h| h.tag(part.hands_tag, old, cur, backlerp));
-        let hidden = current_anim.is_some_and(|a| a.hides_part(part.index))
-            || part_hidden(weapon, part.index, ps.weaponstate, anim_index, cur);
-        if let Ok((mut t, mut v)) = nodes.get_mut(part.node) {
-            if let Some(tag) = &tag {
-                t.set_if_neq(tag_pose_to_bevy(tag));
-            }
-            v.set_if_neq(if hidden || (tag.is_none() && has_hands) {
-                Visibility::Hidden
-            } else {
-                Visibility::Inherited
-            });
-        }
-        if !hidden {
-            let anim = lerp.animation.unwrap_or(weap_anim::IDLE1);
-            let (po, pf) = (
-                part_frame(&assets.anims, anim, part.index, old),
-                part_frame(&assets.anims, anim, part.index, cur),
-            );
-            part.anim.update(
-                &mut asset_params.meshes,
-                po,
-                pf,
-                backlerp,
-                smooth_animations,
-                &mut scratch.positions,
-                &mut scratch.normals,
-            );
-        }
-    }
-    if let Some((tag_idx, node)) = content.rifle_grenade {
-        let tag = content
-            .hands
-            .as_ref()
-            .and_then(|h| h.tag(tag_idx, old, cur, backlerp));
-        let visible = !mounted_tank && rifle_grenade_visible(weapon, anim_index) && tag.is_some();
-        if let Ok((mut t, mut v)) = nodes.get_mut(node) {
-            if let Some(tag) = &tag {
-                t.set_if_neq(tag_pose_to_bevy(tag));
-            }
-            v.set_if_neq(if visible {
-                Visibility::Inherited
-            } else {
-                Visibility::Hidden
-            });
-        }
-    }
-
-    // Muzzle flash on the gun's `tag_flash` for `MUZZLE_FLASH_TIME` after firing (#387 direct
-    // shot handoff, #401 flamethrower flash MD3 exemption).
+    // Track `fired_ms` before evaluating parts so `WP_PANZERFAUST` visor part 1 hides after
+    // `firedTime + 700 ms` (`cg_weapons.c:1942-1948`, #403) and muzzle flash triggers cleanly.
     let direct_shot = frame
         .output
         .shots
@@ -1570,6 +2310,343 @@ pub fn sync_viewmodel_system(
     {
         *fired_ms = Some(now_ms);
     }
+    let fired_elapsed_ms = fired_ms.map(|t| now_ms.wrapping_sub(t));
+
+    // Hand / mounted tank MG pose (`CG_CalculateWeaponPosition` / `CG_AddViewWeapon`, #400/#403).
+    let view_axis = angles_to_axis(*view_angles);
+    let effective_fov = scratch.cg_fov.unwrap_or(session.cgame.view.settings.fov);
+    let fov_z = gun_fov_z_offset(effective_fov, scratch.gun_fov_offset);
+    let hand = if mounted_tank {
+        let (mg_offset, mg_sway, _) = mounted_tank_mg_motion(
+            now_ms,
+            *fired_ms,
+            ps.e_flags & EF_FIRING != 0,
+            ps.cur_weap_heat,
+        );
+        TagPose {
+            origin: *eye
+                + view_axis * (mg_offset + scratch.gun_offset + glam::Vec3::new(0.0, 0.0, fov_z)),
+            axis: angles_to_axis(*view_angles + mg_sway),
+        }
+    } else {
+        let mut hand_origin = *eye;
+        let mut hand_angles = *view_angles;
+        if set_active && let Some(mounted) = mounted_angles {
+            hand_angles.x = mounted.x;
+        }
+        let prone_factor = prone_crawl.update(ps.e_flags & EF_PRONE_MOVING != 0, now_ms);
+        hand_origin += view_axis * prone_crawl_retraction_offset(prone_factor);
+        apply_lean_weapon_adjust(
+            &mut hand_origin,
+            &mut hand_angles,
+            *view_angles,
+            ps.leanf,
+            weapon,
+        );
+        hand_origin +=
+            view_axis * (offset + scratch.gun_offset + glam::Vec3::new(0.0, 0.0, fov_z));
+        hand_angles += sway;
+        let hand_axis = angles_to_axis(hand_angles);
+        if scratch.gun_fov_offset == 0 {
+            hand_origin += etl_dynamic_gun_fov_shift(
+                effective_fov,
+                assets.file.first_person.dyn_fov_90,
+                assets.file.first_person.dyn_fov_120,
+                hand_axis,
+            );
+        }
+        TagPose {
+            origin: hand_origin,
+            axis: hand_axis,
+        }
+    };
+
+    // `CG_WeaponAnimation`: hands frames from `ps->weapAnim` (with binocular raise/lower
+    // override, #403; skipped for mounted tank MG).
+    let anim_raw = effective_weap_anim(
+        ps.weap_anim,
+        weapon,
+        ps.pm_type,
+        ps.weaponstate,
+        session.cgame.weapon_selection.binoc_anim_override,
+    );
+    let (old, cur, backlerp) = if mounted_tank {
+        (0, 0, 0.0)
+    } else {
+        lerp.run(&assets.anims, anim_raw, now_ms);
+        (lerp.old_frame, lerp.frame, lerp.backlerp)
+    };
+    let anim_index = (anim_raw & !etgold_models::ANIM_TOGGLEBIT).max(0) as usize;
+    let current_anim = (!mounted_tank)
+        .then(|| lerp.animation.and_then(|a| assets.anims.get(a)).copied())
+        .flatten();
+
+    let smooth_animations = cached_vl.as_deref().is_some_and(|c| c.0.smooth_animations);
+    let mut tag_weapon = None;
+    if !mounted_tank && let Some(hands) = content.hands.as_mut() {
+        hands.update(
+            &mut asset_params.meshes,
+            old,
+            cur,
+            backlerp,
+            smooth_animations,
+            &mut scratch.positions,
+            &mut scratch.normals,
+        );
+        tag_weapon = hands.tag(content.hands_tag_weapon, old, cur, backlerp);
+    }
+    let gun_local_pose = tag_weapon.map(|tag| {
+        if set_active {
+            set_weapon_gun_pose(tag, weapon, delta_pitch)
+        } else {
+            tag
+        }
+    });
+    if let Some(tag) = gun_local_pose.as_ref()
+        && let Ok((mut t, _)) = nodes.get_mut(content.gun_node)
+    {
+        t.set_if_neq(tag_pose_to_bevy(tag));
+    }
+
+    let has_hands = content.hands.is_some();
+    let set_mortar_active = set_active && is_set_mortar(weapon);
+    let mut mortar_part3_legs: Option<(TagPose, Option<TagPose>, Option<TagPose>)> = None;
+    for part in &mut content.parts {
+        // Deployed mortar `W_PART_4` / `W_PART_5` attach to `W_PART_3`'s `tag_barrel4` /
+        // `tag_barrel5` after `W_PART_3` is posed (`cg_weapons.c:1860-1866`, `2154-2173`, #400).
+        if set_mortar_active && matches!(part.index, 3 | 4) {
+            continue;
+        }
+        let raw_tag = content
+            .hands
+            .as_ref()
+            .and_then(|h| h.tag(part.hands_tag, old, cur, backlerp));
+        let tag = raw_tag.map(|t| {
+            let t = if set_active {
+                set_weapon_part_pose(
+                    t,
+                    weapon,
+                    part.index,
+                    delta_pitch,
+                    delta_yaw,
+                    hand.axis,
+                    view_axis,
+                )
+            } else {
+                t
+            };
+            garand_reload_part_pose(t, weapon, part.index, ps.weaponstate)
+        });
+        let hidden = current_anim.is_some_and(|a| a.hides_part(part.index))
+            || part_hidden(
+                weapon,
+                part.index,
+                ps.weaponstate,
+                anim_index,
+                cur,
+                fired_elapsed_ms,
+            );
+        let visible = !hidden && (tag.is_some() || !has_hands);
+        if let Ok((mut t, mut v)) = nodes.get_mut(part.node) {
+            if let Some(tag) = &tag {
+                t.set_if_neq(tag_pose_to_bevy(tag));
+            }
+            v.set_if_neq(if visible {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            });
+        }
+        if visible {
+            let anim = lerp.animation.unwrap_or(weap_anim::IDLE1);
+            let (po, pf) = (
+                part_frame(&assets.anims, anim, part.index, old),
+                part_frame(&assets.anims, anim, part.index, cur),
+            );
+            part.anim.update(
+                &mut asset_params.meshes,
+                po,
+                pf,
+                backlerp,
+                smooth_animations,
+                &mut scratch.positions,
+                &mut scratch.normals,
+            );
+            if set_mortar_active
+                && part.index == 2
+                && let Some(part3_pose) = tag
+            {
+                let leg4 = part.anim.tag(part.mortar_leg_tags[0], po, pf, backlerp);
+                let leg5 = part.anim.tag(part.mortar_leg_tags[1], po, pf, backlerp);
+                mortar_part3_legs = Some((part3_pose, leg4, leg5));
+            }
+            if weapon == WP_SATCHEL_DET
+                && part.index == 0
+                && let Some(sd) = content.satchel_det
+            {
+                let (in_range, needle_yaw) = satchel_det_indicator(
+                    session.cgame.state.satchel_charge_origin,
+                    ps.origin,
+                );
+                if let Some((in_node, out_node)) = sd.rlight_nodes {
+                    let rtag = part.anim.tag(sd.tag_rlight, po, pf, backlerp);
+                    if let Ok((mut t, mut v)) = nodes.get_mut(in_node) {
+                        if let Some(rtag) = &rtag {
+                            t.set_if_neq(tag_pose_to_bevy(rtag));
+                        }
+                        v.set_if_neq(if rtag.is_some() && in_range {
+                            Visibility::Inherited
+                        } else {
+                            Visibility::Hidden
+                        });
+                    }
+                    if let Ok((mut t, mut v)) = nodes.get_mut(out_node) {
+                        if let Some(rtag) = &rtag {
+                            t.set_if_neq(tag_pose_to_bevy(rtag));
+                        }
+                        v.set_if_neq(if rtag.is_some() && !in_range {
+                            Visibility::Inherited
+                        } else {
+                            Visibility::Hidden
+                        });
+                    }
+                }
+                if let Some((in_node, out_node)) = sd.glight_nodes {
+                    let gtag = part.anim.tag(sd.tag_glight, po, pf, backlerp);
+                    if let Ok((mut t, mut v)) = nodes.get_mut(in_node) {
+                        if let Some(gtag) = &gtag {
+                            t.set_if_neq(tag_pose_to_bevy(gtag));
+                        }
+                        v.set_if_neq(if gtag.is_some() && in_range {
+                            Visibility::Inherited
+                        } else {
+                            Visibility::Hidden
+                        });
+                    }
+                    if let Ok((mut t, mut v)) = nodes.get_mut(out_node) {
+                        if let Some(gtag) = &gtag {
+                            t.set_if_neq(tag_pose_to_bevy(gtag));
+                        }
+                        v.set_if_neq(if gtag.is_some() && !in_range {
+                            Visibility::Inherited
+                        } else {
+                            Visibility::Hidden
+                        });
+                    }
+                }
+                if let Some(needle_node) = sd.needle_node {
+                    let ntag = part.anim.tag(sd.tag_needle, po, pf, backlerp);
+                    if let Ok((mut t, mut v)) = nodes.get_mut(needle_node) {
+                        if let Some(ntag) = ntag {
+                            let rotated = ntag.compose(&TagPose {
+                                origin: glam::Vec3::ZERO,
+                                axis: angles_to_axis(glam::Vec3::new(0.0, needle_yaw, 0.0)),
+                            });
+                            t.set_if_neq(tag_pose_to_bevy(&rotated));
+                            v.set_if_neq(Visibility::Inherited);
+                        } else {
+                            v.set_if_neq(Visibility::Hidden);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if set_mortar_active {
+        for part in &mut content.parts {
+            if !matches!(part.index, 3 | 4) {
+                continue;
+            }
+            let leg_pose = mortar_part3_legs.and_then(|(part3_pose, leg4, leg5)| {
+                let leg_tag = if part.index == 3 { leg4 } else { leg5 };
+                leg_tag.map(|lt| part3_pose.compose(&lt)).or_else(|| {
+                    content
+                        .hands
+                        .as_ref()
+                        .and_then(|h| h.tag(part.hands_tag, old, cur, backlerp))
+                })
+            });
+            let visible = leg_pose.is_some();
+            if let Ok((mut t, mut v)) = nodes.get_mut(part.node) {
+                if let Some(pose) = &leg_pose {
+                    t.set_if_neq(tag_pose_to_bevy(pose));
+                }
+                v.set_if_neq(if visible {
+                    Visibility::Inherited
+                } else {
+                    Visibility::Hidden
+                });
+            }
+            if visible {
+                let anim = lerp.animation.unwrap_or(weap_anim::IDLE1);
+                let (po, pf) = (
+                    part_frame(&assets.anims, anim, part.index, old),
+                    part_frame(&assets.anims, anim, part.index, cur),
+                );
+                part.anim.update(
+                    &mut asset_params.meshes,
+                    po,
+                    pf,
+                    backlerp,
+                    smooth_animations,
+                    &mut scratch.positions,
+                    &mut scratch.normals,
+                );
+            }
+        }
+    }
+
+    // Rifle grenade (`modModels[0]`): hands' `tag_scope` during attach/detach, gun's `tag_flash`
+    // with muzzle offset when loaded outside attach/detach (`cg_weapons.c:2249-2326`, #389).
+    if let Some((tag_idx, node)) = content.rifle_grenade {
+        let attachment = if mounted_tank {
+            RifleGrenadeAttachment::Hidden
+        } else {
+            rifle_grenade_attachment(weapon, anim_index, ps, snap_ps)
+        };
+        let pose = match attachment {
+            RifleGrenadeAttachment::Hidden => None,
+            RifleGrenadeAttachment::HandsScope {
+                clamp_detach_frames,
+            } => {
+                let (g_old, g_cur) = if clamp_detach_frames {
+                    clamp_rifle_grenade_detach_frames(&assets.anims, old, cur)
+                } else {
+                    (old, cur)
+                };
+                content
+                    .hands
+                    .as_ref()
+                    .and_then(|h| h.tag(tag_idx, g_old, g_cur, backlerp))
+            }
+            RifleGrenadeAttachment::GunMuzzle { offset } => content
+                .flash_tag
+                .map(|ft| {
+                    rifle_grenade_muzzle_pose(
+                        gun_local_pose.unwrap_or(TagPose::IDENTITY),
+                        ft,
+                        offset,
+                    )
+                })
+                .or_else(|| {
+                    content
+                        .hands
+                        .as_ref()
+                        .and_then(|h| h.tag(tag_idx, old, cur, backlerp))
+                }),
+        };
+        if let Ok((mut t, mut v)) = nodes.get_mut(node) {
+            if let Some(pose) = &pose {
+                t.set_if_neq(tag_pose_to_bevy(pose));
+            }
+            v.set_if_neq(if pose.is_some() {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            });
+        }
+    }
+
     let flash_tag = content.flash_tag;
     let flash_on = (mounted_tank || weapon_draws_muzzle_flash_model(weapon))
         && fired_ms
@@ -1623,24 +2700,7 @@ pub fn sync_viewmodel_system(
         }
     }
 
-    // Root: hand / mounted tank MG pose compressed toward the eye. `cg_gun_x/y/z` (ET:Legacy
-    // `cg_gunX/Y/Z`) push the gun along the view axes (`gunoff`).
-    let (effective_offset, effective_sway) = if mounted_tank {
-        let (mg_offset, mg_sway, _) = mounted_tank_mg_motion(
-            now_ms,
-            *fired_ms,
-            ps.e_flags & EF_FIRING != 0,
-            ps.cur_weap_heat,
-        );
-        (mg_offset, mg_sway)
-    } else {
-        (offset, sway)
-    };
-    let view_axis = angles_to_axis(*view_angles);
-    let hand = TagPose {
-        origin: *eye + view_axis * (effective_offset + scratch.gun_offset),
-        axis: angles_to_axis(*view_angles + effective_sway),
-    };
+    // Root: hand / mounted tank MG pose compressed toward the eye.
     if let Ok((mut t, mut v)) = nodes.get_mut(root) {
         t.set_if_neq(Transform {
             translation: et_to_bevy_pos(depth_compress(*eye, hand.origin, VIEWMODEL_DEPTH_SCALE)),
@@ -1651,7 +2711,7 @@ pub fn sync_viewmodel_system(
     }
 
     // Uncompressed muzzle for the muzzle flash VFX / dynamic light.
-    let gun = match &tag_weapon {
+    let gun = match &gun_local_pose {
         Some(tag) => hand.compose(tag),
         None => hand,
     };
@@ -1752,29 +2812,156 @@ mod tests {
     }
 
     #[test]
-    fn rifle_grenade_mod_visibility_follows_m7_and_gpg40_animations() {
-        for w in [23, 24, 37, 38] {
+    fn rifle_grenade_visibility_and_attachment_follow_ammo_switch_and_animation() {
+        // #389: match `cg_weapons.c:2249-2326` for both Carbine/M7 and Kar98/GPG40.
+        for w in [WP_KAR98, WP_CARBINE, WP_GPG40, WP_M7] {
             assert!(carries_rifle_grenade_mod(w));
         }
         assert!(!carries_rifle_grenade_mod(3));
-        assert!(!carries_rifle_grenade_mod(25));
+        assert!(!carries_rifle_grenade_mod(WP_GARAND));
 
-        // M7 / GPG40 show the attached grenade during equip, idle, reload, raise, drop,
-        // and hide it once launched on ATTACK2.
-        for launcher in [37, 38] {
-            assert!(rifle_grenade_visible(launcher, weap_anim::ALTSWITCHFROM));
-            assert!(rifle_grenade_visible(launcher, weap_anim::IDLE2));
-            assert!(rifle_grenade_visible(launcher, weap_anim::RELOAD2));
-            assert!(!rifle_grenade_visible(launcher, weap_anim::ATTACK2));
+        let loaded_ps = |weapon: i32| {
+            let mut ps = etgold_net::PlayerState {
+                weapon,
+                next_weapon: weapon,
+                ..etgold_net::PlayerState::default()
+            };
+            let ammo_idx = weapon_entry(WP_GPG40).ammo_index as usize;
+            let m7_idx = weapon_entry(WP_M7).ammo_index as usize;
+            ps.ammo[ammo_idx] = 2;
+            ps.ammo[m7_idx] = 2;
+            ps.ammoclip[weapon_entry(WP_GPG40).clip_index as usize] = 1;
+            ps.ammoclip[weapon_entry(WP_M7).clip_index as usize] = 1;
+            ps
+        };
+
+        // Loaded launchers attach to gun `tag_flash` during IDLE1/IDLE2/RAISE/DROP, and to hands
+        // `tag_scope` during ALTSWITCHFROM/ALTSWITCHTO; hide during ATTACK2 and when empty dropping.
+        for launcher in [WP_GPG40, WP_M7] {
+            let ps = loaded_ps(launcher);
+            assert!(matches!(
+                rifle_grenade_attachment(launcher, weap_anim::IDLE2, &ps, &ps),
+                RifleGrenadeAttachment::GunMuzzle { .. }
+            ));
+            assert!(matches!(
+                rifle_grenade_attachment(launcher, weap_anim::RAISE, &ps, &ps),
+                RifleGrenadeAttachment::GunMuzzle { .. }
+            ));
+            assert!(matches!(
+                rifle_grenade_attachment(launcher, weap_anim::DROP, &ps, &ps),
+                RifleGrenadeAttachment::GunMuzzle { .. }
+            ));
+            assert_eq!(
+                rifle_grenade_attachment(launcher, weap_anim::ATTACK2, &ps, &ps),
+                RifleGrenadeAttachment::Hidden
+            );
+            assert_eq!(
+                rifle_grenade_attachment(launcher, weap_anim::ALTSWITCHFROM, &ps, &ps),
+                RifleGrenadeAttachment::HandsScope {
+                    clamp_detach_frames: false,
+                }
+            );
+            assert_eq!(
+                rifle_grenade_attachment(launcher, weap_anim::ALTSWITCHTO, &ps, &ps),
+                RifleGrenadeAttachment::HandsScope {
+                    clamp_detach_frames: launcher == WP_M7,
+                }
+            );
+
+            // Empty launcher dropping after fire hides the grenade.
+            let mut empty_drop = ps.clone();
+            empty_drop.weaponstate = WEAPON_DROPPING;
+            empty_drop.ammoclip[weapon_entry(launcher).clip_index as usize] = 0;
+            assert_eq!(
+                rifle_grenade_attachment(launcher, weap_anim::DROP, &empty_drop, &ps),
+                RifleGrenadeAttachment::Hidden
+            );
+
+            // Respawned flag hides the grenade.
+            let mut respawned = ps.clone();
+            respawned.pm_flags |= PMF_RESPAWNED;
+            assert_eq!(
+                rifle_grenade_attachment(launcher, weap_anim::IDLE2, &respawned, &ps),
+                RifleGrenadeAttachment::Hidden
+            );
+
+            // No rifle-grenade ammo at all hides the grenade.
+            let empty_snap = etgold_net::PlayerState::default();
+            assert_eq!(
+                rifle_grenade_attachment(launcher, weap_anim::IDLE2, &ps, &empty_snap),
+                RifleGrenadeAttachment::Hidden
+            );
+
+            // Outgoing switch away from launcher keeps loaded grenade on DROP, but guards attach/detach.
+            let mut switching = ps.clone();
+            switching.next_weapon = 3;
+            assert!(matches!(
+                rifle_grenade_attachment(launcher, weap_anim::DROP, &switching, &ps),
+                RifleGrenadeAttachment::GunMuzzle { .. }
+            ));
+            assert_eq!(
+                rifle_grenade_attachment(launcher, weap_anim::ALTSWITCHFROM, &switching, &ps),
+                RifleGrenadeAttachment::Hidden
+            );
         }
-        // Base rifles (Kar98 / Carbine) only show the grenade while detaching/attaching it.
-        for rifle in [23, 24] {
-            assert!(rifle_grenade_visible(rifle, weap_anim::ALTSWITCHTO));
-            assert!(rifle_grenade_visible(rifle, weap_anim::ALTSWITCHFROM));
-            assert!(!rifle_grenade_visible(rifle, weap_anim::IDLE1));
-            assert!(!rifle_grenade_visible(rifle, weap_anim::ATTACK1));
-            assert!(!rifle_grenade_visible(rifle, weap_anim::RELOAD1));
+
+        // Base rifles (Kar98 / Carbine) only show the grenade on hands `tag_scope` during
+        // attach/detach, with Carbine clamping carried-over detach frames to `IDLE2`.
+        for rifle in [WP_KAR98, WP_CARBINE] {
+            let ps = loaded_ps(rifle);
+            assert_eq!(
+                rifle_grenade_attachment(rifle, weap_anim::ALTSWITCHTO, &ps, &ps),
+                RifleGrenadeAttachment::HandsScope {
+                    clamp_detach_frames: rifle == WP_CARBINE,
+                }
+            );
+            assert_eq!(
+                rifle_grenade_attachment(rifle, weap_anim::ALTSWITCHFROM, &ps, &ps),
+                RifleGrenadeAttachment::HandsScope {
+                    clamp_detach_frames: false,
+                }
+            );
+            assert_eq!(
+                rifle_grenade_attachment(rifle, weap_anim::IDLE1, &ps, &ps),
+                RifleGrenadeAttachment::Hidden
+            );
+            assert_eq!(
+                rifle_grenade_attachment(rifle, weap_anim::RAISE, &ps, &ps),
+                RifleGrenadeAttachment::Hidden
+            );
         }
+
+        // Verify muzzle-space offsets differ for GPG40 vs M7 and frame clamping targets IDLE2.
+        let gpg_ps = loaded_ps(WP_GPG40);
+        let RifleGrenadeAttachment::GunMuzzle { offset: gpg_off } =
+            rifle_grenade_attachment(WP_GPG40, weap_anim::IDLE2, &gpg_ps, &gpg_ps)
+        else {
+            panic!("expected GunMuzzle for GPG40");
+        };
+        let m7_ps = loaded_ps(WP_M7);
+        let RifleGrenadeAttachment::GunMuzzle { offset: m7_off } =
+            rifle_grenade_attachment(WP_M7, weap_anim::IDLE2, &m7_ps, &m7_ps)
+        else {
+            panic!("expected GunMuzzle for M7");
+        };
+        assert!((gpg_off - glam::Vec3::new(-0.63, 0.06, -0.74)).length() < 1e-5);
+        assert!((m7_off - glam::Vec3::new(14.06, 0.31, 0.91)).length() < 1e-5);
+        let pose = rifle_grenade_muzzle_pose(
+            TagPose::IDENTITY,
+            TagPose {
+                origin: glam::Vec3::new(10.0, 0.0, 0.0),
+                axis: glam::Mat3::IDENTITY,
+            },
+            m7_off,
+        );
+        assert!((pose.origin - (glam::Vec3::new(10.0, 0.0, 0.0) + m7_off)).length() < 1e-5);
+
+        let mut anims = vec![WeaponAnimation::default(); 13];
+        anims[weap_anim::IDLE2].first_frame = 40;
+        anims[weap_anim::ALTSWITCHTO].first_frame = 80;
+        anims[weap_anim::ALTSWITCHTO].num_frames = 20;
+        assert_eq!(clamp_rifle_grenade_detach_frames(&anims, 10, 85), (40, 85));
+        assert_eq!(clamp_rifle_grenade_detach_frames(&anims, 82, 120), (82, 40));
     }
 
     #[test]
@@ -1842,25 +3029,6 @@ mod tests {
     }
 
     #[test]
-    fn hand_pose_composes_offset_in_view_space() {
-        let eye = glam::Vec3::new(100.0, 200.0, 64.0);
-        let rest = viewmodel_hand_pose(eye, glam::Vec3::ZERO, glam::Vec3::ZERO, glam::Vec3::ZERO);
-        assert!((rest.origin - eye).length() < 1e-4);
-        assert!((rest.axis.x_axis - glam::Vec3::X).length() < 1e-5);
-        // Facing north (yaw 90): view-forward is world +Y, view-left is world -X.
-        let pose = viewmodel_hand_pose(
-            eye,
-            glam::Vec3::new(0.0, 90.0, 0.0),
-            glam::Vec3::new(-2.0, 1.0, 0.5),
-            glam::Vec3::new(0.0, 5.0, 0.0),
-        );
-        assert!((pose.origin - (eye + glam::Vec3::new(-1.0, -2.0, 0.5))).length() < 1e-4);
-        let fwd = pose.axis.x_axis;
-        let yaw = fwd.y.atan2(fwd.x).to_degrees();
-        assert!((yaw - 95.0).abs() < 1e-3);
-    }
-
-    #[test]
     fn depth_compression_preserves_view_direction() {
         let eye = glam::Vec3::new(10.0, -5.0, 40.0);
         let p = glam::Vec3::new(30.0, 0.0, 30.0);
@@ -1874,16 +3042,47 @@ mod tests {
     #[test]
     fn part_blend_outs() {
         // Pistol left hand only while reloading.
-        assert!(part_hidden(7, 3, 0, weap_anim::IDLE1, 0));
-        assert!(!part_hidden(7, 3, WEAPON_RELOADING, weap_anim::RELOAD1, 20));
-        assert!(!part_hidden(7, 0, 0, weap_anim::IDLE1, 0));
-        // Panzerfaust right hand only while dropping.
-        assert!(part_hidden(5, 4, 0, weap_anim::IDLE1, 0));
-        assert!(!part_hidden(5, 4, WEAPON_DROPPING, weap_anim::DROP, 0));
+        assert!(part_hidden(7, 3, 0, weap_anim::IDLE1, 0, None));
+        assert!(!part_hidden(7, 3, WEAPON_RELOADING, weap_anim::RELOAD1, 20, None));
+        assert!(!part_hidden(7, 0, 0, weap_anim::IDLE1, 0, None));
+        // Panzerfaust right hand only while dropping; visor part 1 hides 700 ms after firing (#403).
+        assert!(part_hidden(5, 4, 0, weap_anim::IDLE1, 0, None));
+        assert!(!part_hidden(5, 4, WEAPON_DROPPING, weap_anim::DROP, 0, None));
+        assert!(!part_hidden(
+            WP_PANZERFAUST,
+            1,
+            WEAPON_FIRING,
+            weap_anim::ATTACK1,
+            0,
+            Some(700)
+        ));
+        assert!(part_hidden(
+            WP_PANZERFAUST,
+            1,
+            WEAPON_FIRING,
+            weap_anim::ATTACK1,
+            0,
+            Some(701)
+        ));
+        assert!(!part_hidden(WP_PANZERFAUST, 1, 0, weap_anim::IDLE1, 0, Some(1200)));
+        // Garand / Garand Scope parts 3 & 5 hidden outside `WEAPON_RELOADING` (#403).
+        for garand in [WP_GARAND, WP_GARAND_SCOPE] {
+            for part in [3, 5] {
+                assert!(part_hidden(garand, part, 0, weap_anim::IDLE1, 0, None));
+                assert!(!part_hidden(
+                    garand,
+                    part,
+                    WEAPON_RELOADING,
+                    weap_anim::RELOAD1,
+                    10,
+                    None
+                ));
+            }
+        }
         // Thompson reload pop.
-        assert!(part_hidden(8, 1, WEAPON_RELOADING, weap_anim::RELOAD1, 30));
-        assert!(!part_hidden(8, 1, WEAPON_RELOADING, weap_anim::RELOAD1, 40));
-        assert!(!part_hidden(3, 2, 0, weap_anim::IDLE1, 0));
+        assert!(part_hidden(8, 1, WEAPON_RELOADING, weap_anim::RELOAD1, 30, None));
+        assert!(!part_hidden(8, 1, WEAPON_RELOADING, weap_anim::RELOAD1, 40, None));
+        assert!(!part_hidden(3, 2, 0, weap_anim::IDLE1, 0, None));
     }
 
     /// Regression: the first-person Thompson and gloves rendered untextured white / grey because
@@ -2097,8 +3296,6 @@ mod tests {
             model_path: String::new(),
             offset: glam::Vec3::ZERO,
             angles_deg: glam::Vec3::ZERO,
-            overheat: 0.0,
-            reload_progress: None,
             crosshair_spread: 0.0,
         });
 
@@ -2274,5 +3471,351 @@ mod tests {
         // #401: `WP_FLAMETHROWER` (6) is exempt from drawing a muzzle flash MD3 model.
         assert!(!weapon_draws_muzzle_flash_model(6));
         assert!(weapon_draws_muzzle_flash_model(3));
+    }
+
+    #[test]
+    fn unarmed_clears_rig_and_anchors_while_preserving_mounted_tank_transitions() {
+        // #391: armed -> unarmed -> different weapon and entering/leaving a mounted tank.
+        use etgold_cgame::WeaponId;
+        use etgold_shader::ShaderLibrary;
+
+        let root_dir =
+            std::env::temp_dir().join(format!("etgold_viewmodel_unarmed_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root_dir);
+        std::fs::create_dir_all(root_dir.join("etmain")).expect("mkdir");
+        let vfs = etgold_vfs::Vfs::mount(etgold_vfs::VfsConfig::new(&root_dir, "", "etmain"))
+            .expect("mount temp VFS");
+
+        let mut app = App::new();
+        app.insert_resource(LiveFrame {
+            active: true,
+            ..Default::default()
+        })
+        .insert_resource(MapVfsResource {
+            vfs: Arc::new(vfs),
+            shaders: Arc::new(ShaderLibrary::default()),
+        })
+        .init_resource::<ClientGameSession>()
+        .init_resource::<ViewModelRig>()
+        .init_resource::<WeaponAssetCache>()
+        .init_resource::<MuzzleAnchors>()
+        .init_resource::<Assets<Mesh>>()
+        .init_resource::<Assets<StandardMaterial>>()
+        .init_resource::<Assets<Q3EnhancedMaterial>>()
+        .init_resource::<Q3MaterialAnimations>()
+        .init_resource::<Assets<Image>>()
+        .init_resource::<TextureCache>()
+        .init_resource::<RenderSettings>()
+        .add_systems(Update, sync_viewmodel_system);
+
+        let mut seq = 0;
+        let mut set_frame = |app: &mut App, weapon: WeaponId, e_flags: i32| {
+            seq += 1;
+            let time = 1000 + seq * 50;
+            let mut ps = etgold_net::PlayerState {
+                command_time: time,
+                weapon: weapon.as_i32(),
+                e_flags,
+                ..etgold_net::PlayerState::default()
+            };
+            ps.persistant[PERS_TEAM] = TEAM_AXIS as i16;
+            ps.stats[0] = 100;
+            let out = {
+                let mut session = app.world_mut().resource_mut::<ClientGameSession>();
+                session
+                    .cgame
+                    .on_snapshot(etgold_net::Snapshot {
+                        server_time: time,
+                        message_num: seq,
+                        valid: true,
+                        player_state: ps,
+                        ..etgold_net::Snapshot::default()
+                    })
+                    .expect("snap");
+                session
+                    .cgame
+                    .tick_frame(
+                        &etgold_physics::ClipMap::empty(),
+                        etgold_cgame::CGameFrameInput {
+                            cg_time_ms: time,
+                            dt_sec: 0.016,
+                            ..etgold_cgame::CGameFrameInput::default()
+                        },
+                    )
+                    .expect("tick")
+            };
+
+            let mut frame = app.world_mut().resource_mut::<LiveFrame>();
+            frame.active = true;
+            frame.cg_time_ms = time;
+            frame.output = out;
+        };
+
+        // 1. Armed with MP40 -> active rig key matches MP40.
+        set_frame(&mut app, WeaponId::Mp40, 0);
+        app.update();
+        assert_eq!(
+            app.world().resource::<ViewModelRig>().key,
+            Some((WeaponId::Mp40.as_i32(), TEAM_AXIS, 0))
+        );
+
+        // 2. Unarmed -> clears active rig key/content and muzzle/brass anchors.
+        app.world_mut().resource_mut::<MuzzleAnchors>().first_person = Some((0, Vec3::X, Vec3::Y));
+        set_frame(&mut app, WeaponId::None, 0);
+        app.update();
+        let rig = app.world().resource::<ViewModelRig>();
+        assert_eq!(rig.key, None);
+        assert!(rig.content.is_none());
+        let anchors = app.world().resource::<MuzzleAnchors>();
+        assert!(anchors.first_person.is_none());
+        assert!(anchors.first_person_b.is_none());
+        assert!(anchors.first_person_brass.is_none());
+
+        // 3. Re-armed with a different weapon (Luger) -> active rig switches cleanly.
+        set_frame(&mut app, WeaponId::Luger, 0);
+        app.update();
+        assert_eq!(
+            app.world().resource::<ViewModelRig>().key,
+            Some((WeaponId::Luger.as_i32(), TEAM_AXIS, 0))
+        );
+
+        // 4. Enter mounted tank while unarmed -> mounted-gun path stays active.
+        set_frame(&mut app, WeaponId::None, EF_MOUNTEDTANK);
+        app.update();
+        assert_eq!(
+            app.world().resource::<ViewModelRig>().key,
+            Some((MOUNTED_TANK_MG42_KEY, TEAM_AXIS, 0))
+        );
+
+        // 5. Leave mounted tank into unarmed -> clears mounted rig cleanly.
+        set_frame(&mut app, WeaponId::None, 0);
+        app.update();
+        assert_eq!(app.world().resource::<ViewModelRig>().key, None);
+        assert!(app.world().resource::<ViewModelRig>().content.is_none());
+
+        let _ = std::fs::remove_dir_all(&root_dir);
+    }
+
+    #[test]
+    fn satchel_det_indicator_flips_at_2000u_and_sweeps_needle() {
+        // #394: range lights flip at 2000u and needle sweeps -30..+30 proportional to d^2/2000^2.
+        let player = glam::Vec3::ZERO;
+        assert_eq!(satchel_det_indicator(None, player), (false, 30.0));
+        let (in_zero, yaw_zero) = satchel_det_indicator(Some(glam::Vec3::ZERO), player);
+        assert!(in_zero);
+        assert!((yaw_zero - (-30.0)).abs() < 1e-4);
+
+        let (in_half, yaw_half) =
+            satchel_det_indicator(Some(glam::Vec3::new(1000.0, 0.0, 0.0)), player);
+        assert!(in_half);
+        assert!((yaw_half - (-15.0)).abs() < 1e-4);
+
+        let (in_edge, yaw_edge) =
+            satchel_det_indicator(Some(glam::Vec3::new(2000.0, 0.0, 0.0)), player);
+        assert!(in_edge);
+        assert!((yaw_edge - 30.0).abs() < 1e-4);
+
+        let (in_far, yaw_far) =
+            satchel_det_indicator(Some(glam::Vec3::new(2001.0, 0.0, 0.0)), player);
+        assert!(!in_far);
+        assert!((yaw_far - 30.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn viewmodel_shader_variant_covers_syringe_recovery_and_skill_upgrades() {
+        // #395: 1P syringe recovery (650 ms -> variant 2), First Aid Lv4 (variant 1),
+        // and Signals Lv1 ammo pack (variant 1).
+        let mut syringe = etgold_models::WeaponFile::default();
+        syringe.mod_models[0] = Some("models/multiplayer/syringe/adrenaline".to_owned());
+        syringe.mod_models[1] = Some("models/multiplayer/syringe/recovery".to_owned());
+        let mut skills = [0u8; 7];
+        assert_eq!(
+            viewmodel_shader_variant(WP_MEDIC_SYRINGE, &syringe, None, 1000, &skills, None),
+            0
+        );
+        assert_eq!(
+            viewmodel_shader_variant(WP_MEDIC_SYRINGE, &syringe, Some(1000), 1500, &skills, None),
+            2
+        );
+        assert_eq!(
+            viewmodel_shader_variant(WP_MEDIC_SYRINGE, &syringe, Some(1000), 1650, &skills, None),
+            0
+        );
+        skills[etgold_cgame::SkillCategory::FirstAid as usize] = 4;
+        assert_eq!(
+            viewmodel_shader_variant(WP_MEDIC_SYRINGE, &syringe, Some(1000), 1650, &skills, None),
+            1
+        );
+
+        let mut ammo = etgold_models::WeaponFile::default();
+        ammo.mod_models[0] = Some("models/multiplayer/ammopack/ammopack_2".to_owned());
+        assert_eq!(
+            viewmodel_shader_variant(WP_AMMO, &ammo, None, 1000, &skills, None),
+            0
+        );
+        skills[etgold_cgame::SkillCategory::Signals as usize] = 1;
+        assert_eq!(
+            viewmodel_shader_variant(WP_AMMO, &ammo, None, 1000, &skills, None),
+            1
+        );
+    }
+
+    #[test]
+    fn deployed_mortar_and_bipod_mg_articulate_from_mounted_weapon_angles() {
+        // #400: mortar gun counter-pitches (-0.4 * dPitch), W_PART_3 rolls (0.8 * dYaw);
+        // set MG counter-pitches (-0.75 * dPitch) & yaws (-0.075 * dPitch) and shifts tripod
+        // parts W_PART_2..=W_PART_5 along viewaxis[2] by 0.6 * dPitch.
+        let delta_pitch = 20.0;
+        let delta_yaw = 15.0;
+        let mortar_gun = set_weapon_gun_pose(TagPose::IDENTITY, 43, delta_pitch);
+        let expected_mortar = angles_to_axis(glam::Vec3::new(-8.0, 0.0, 0.0));
+        assert!((mortar_gun.axis.x_axis - expected_mortar.x_axis).length() < 1e-4);
+
+        let mg_gun = set_weapon_gun_pose(TagPose::IDENTITY, 47, delta_pitch);
+        let expected_mg = angles_to_axis(glam::Vec3::new(-15.0, -1.5, 0.0));
+        assert!((mg_gun.axis.x_axis - expected_mg.x_axis).length() < 1e-4);
+
+        let part3 = set_weapon_part_pose(
+            TagPose::IDENTITY,
+            43,
+            2,
+            delta_pitch,
+            delta_yaw,
+            glam::Mat3::IDENTITY,
+            glam::Mat3::IDENTITY,
+        );
+        let expected_roll = angles_to_axis(glam::Vec3::new(0.0, 0.0, 12.0));
+        assert!((part3.axis.y_axis - expected_roll.y_axis).length() < 1e-4);
+
+        let part1 = set_weapon_part_pose(
+            TagPose::IDENTITY,
+            43,
+            0,
+            delta_pitch,
+            delta_yaw,
+            glam::Mat3::IDENTITY,
+            glam::Mat3::IDENTITY,
+        );
+        assert!((part1.origin.x - (-4.0)).abs() < 1e-4);
+
+        for tripod_part in 1..=4 {
+            let shifted = set_weapon_part_pose(
+                TagPose::IDENTITY,
+                47,
+                tripod_part,
+                delta_pitch,
+                delta_yaw,
+                glam::Mat3::IDENTITY,
+                glam::Mat3::IDENTITY,
+            );
+            assert!((shifted.origin.z - 12.0).abs() < 1e-4);
+        }
+
+        // Spectated set weapon initializes mountedWeaponAngles once from snap.viewangles.
+        let mut cache = None;
+        let first = resolve_mounted_weapon_angles(
+            &mut cache,
+            true,
+            5,
+            43,
+            glam::Vec3::ZERO,
+            glam::Vec3::new(-40.0, 90.0, 0.0),
+        );
+        assert_eq!(first, Some(glam::Vec3::new(320.0, 90.0, 0.0)));
+        let second = resolve_mounted_weapon_angles(
+            &mut cache,
+            true,
+            5,
+            43,
+            glam::Vec3::ZERO,
+            glam::Vec3::new(-55.0, 110.0, 0.0),
+        );
+        assert_eq!(second, first);
+        assert_eq!(
+            resolve_mounted_weapon_angles(
+                &mut cache,
+                true,
+                5,
+                3,
+                glam::Vec3::ZERO,
+                glam::Vec3::ZERO
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn fov_offsets_prone_crawl_lean_binoc_anim_and_garand_reload_pose() {
+        // #403: stock fovOffset and ET:Legacy dynamic gun FOV shift.
+        assert_eq!(gun_fov_z_offset(70.0, 75), 0.0);
+        assert!((gun_fov_z_offset(90.0, 75) - (-3.0)).abs() < 1e-5);
+        assert!((gun_fov_z_offset(110.0, 75) - (-7.0)).abs() < 1e-5);
+        assert!((gun_fov_z_offset(90.0, 0) - 0.0).abs() < 1e-5);
+        assert!((gun_fov_z_offset(105.0, 0) - (-3.0)).abs() < 1e-5);
+
+        let fallback = etl_dynamic_gun_fov_shift(105.0, None, None, glam::Mat3::IDENTITY);
+        assert!((fallback - glam::Vec3::new(0.0, 0.0, -3.0)).length() < 1e-5);
+        let interp = etl_dynamic_gun_fov_shift(
+            105.0,
+            Some([-2.0, 2.0, 1.0]),
+            Some([-4.0, 6.0, 3.0]),
+            glam::Mat3::IDENTITY,
+        );
+        // [up=-3, forward=4, right=2] with identity axis (forward=+X, left=+Y => right=-Y, up=+Z).
+        assert!((interp - glam::Vec3::new(4.0, -2.0, -3.0)).length() < 1e-5);
+
+        // Prone crawl retraction ramps 0 -> 1 over 200 ms and extends 1 -> 0 over 200 ms.
+        let mut prone = ProneCrawlTracker::default();
+        assert_eq!(prone.update(false, 100), 0.0);
+        assert_eq!(prone.update(true, 1000), 0.0);
+        assert!((prone.update(true, 1100) - 0.5).abs() < 1e-5);
+        assert_eq!(prone.update(true, 1250), 1.0);
+        let retracted = prone_crawl_retraction_offset(1.0);
+        assert_eq!(retracted, glam::Vec3::new(-20.0, 3.0, 0.0));
+        assert_eq!(prone.update(false, 1300), 1.0);
+        assert!((prone.update(false, 1400) - 0.5).abs() < 1e-5);
+        assert_eq!(prone.update(false, 1500), 0.0);
+
+        // Lean counter-roll cancels view roll on standard guns, pitches down, and shifts opposite
+        // lean.
+        let mut origin = glam::Vec3::ZERO;
+        let mut angles = glam::Vec3::new(0.0, 0.0, 14.0);
+        apply_lean_weapon_adjust(&mut origin, &mut angles, glam::Vec3::ZERO, 28.0, 3);
+        assert!(angles.z.abs() < 1e-4, "counter-rolled level: {}", angles.z);
+        assert!((angles.x - 14.0).abs() < 1e-4, "pitched down: {}", angles.x);
+        assert!(origin.y > 0.0, "peek shift moves left (+Y) when leaning right");
+
+        // Binocular zoom override toggles `weap_anim` cleanly and ignores non-binoc / dead states.
+        let raised = effective_weap_anim(
+            weap_anim::IDLE1 as i32,
+            WP_BINOCULARS,
+            0,
+            0,
+            Some(weap_anim::ALTSWITCHTO as i32),
+        );
+        assert_eq!(
+            raised & !etgold_models::ANIM_TOGGLEBIT,
+            weap_anim::ALTSWITCHTO as i32
+        );
+        assert_eq!(
+            effective_weap_anim(
+                weap_anim::IDLE1 as i32,
+                WP_BINOCULARS,
+                PM_DEAD,
+                0,
+                Some(weap_anim::ALTSWITCHTO as i32)
+            ),
+            weap_anim::IDLE1 as i32
+        );
+
+        // Garand reload clip/bullet pose shifts parts 3 & 5 only during `WEAPON_RELOADING`.
+        let p3 = garand_reload_part_pose(TagPose::IDENTITY, WP_GARAND, 3, WEAPON_RELOADING);
+        assert!((p3.origin - glam::Vec3::new(-1.0, 0.2, 0.7)).length() < 1e-5);
+        let p5 = garand_reload_part_pose(TagPose::IDENTITY, WP_GARAND_SCOPE, 5, WEAPON_RELOADING);
+        assert!((p5.origin - glam::Vec3::new(-0.3, -0.2, 0.7)).length() < 1e-5);
+        assert_eq!(
+            garand_reload_part_pose(TagPose::IDENTITY, WP_GARAND, 3, 0).origin,
+            glam::Vec3::ZERO
+        );
     }
 }

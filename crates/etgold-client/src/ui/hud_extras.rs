@@ -30,7 +30,7 @@ use etgold_cgame::{
 use etgold_net::{PlayerState, ProtocolProfile, Snapshot};
 use etgold_physics::weapon::{ATTRIBUT_CHARGE_TIME, WEAPON_TYPE_MORTAR, WEAPON_TYPE_SET};
 use etgold_physics::{
-    EntityFlags, GameProfile, HOLDBREATHTIME, PW_ADRENALINE, owns_weapon, weapon_entry,
+    EntityFlags, GameProfile, HOLDBREATHTIME, PW_ADRENALINE, PmFlags, owns_weapon, weapon_entry,
     weapon_has_all_types,
 };
 use glam::Vec3;
@@ -437,6 +437,9 @@ pub struct MortarTracker {
     last_snap: Option<(i32, i32)>,
     last_event_sequence: Option<(i32, i32)>,
     prev_impacts: Vec<i32>,
+    /// Spectated mortar `mountedWeaponAngles` initialized once from `snap.viewangles` upon
+    /// entering a set mortar (`cg_weapons.c:1725-1744`, #400).
+    spectated_mounted: Option<(i32, (f32, f32))>,
 }
 
 impl Default for MortarTracker {
@@ -456,6 +459,7 @@ impl Default for MortarTracker {
             last_snap: None,
             last_event_sequence: None,
             prev_impacts: Vec::new(),
+            spectated_mounted: None,
         }
     }
 }
@@ -507,6 +511,39 @@ impl MortarTracker {
         if weapon != self.weapon {
             self.weapon = weapon;
             self.impact_time = -2;
+        }
+    }
+
+    /// Resolves `mountedWeaponAngles` (`(pitch, yaw)`) for the local or spectated mortar
+    /// (`cg_weapons.c:1725-1744`, #400): local play reads predicted `pmext.mountedWeaponAngles`,
+    /// while spectating initializes once from `snap.viewangles` upon entering a set mortar and
+    /// clears upon leaving or changing followed client.
+    pub fn resolve_mounted_angles(
+        &mut self,
+        spectating: bool,
+        client_num: i32,
+        set_mortar: bool,
+        local_mounted: Vec3,
+        snap_viewangles: Vec3,
+    ) -> Option<(f32, f32)> {
+        if !set_mortar {
+            self.spectated_mounted = None;
+            return None;
+        }
+        if spectating {
+            if let Some((c, angles)) = self.spectated_mounted
+                && c == client_num
+            {
+                return Some(angles);
+            }
+            let pitch = (360.0 + snap_viewangles.x).rem_euclid(360.0);
+            let yaw = (360.0 + snap_viewangles.y).rem_euclid(360.0);
+            let angles = (pitch, yaw);
+            self.spectated_mounted = Some((client_num, angles));
+            Some(angles)
+        } else {
+            self.spectated_mounted = None;
+            Some((local_mounted.x, local_mounted.y))
         }
     }
 
@@ -859,7 +896,9 @@ pub(crate) fn update_hud_extras_state_system(
 
     // Mortar memory: update `now_ms` via `bypass_change_detection()` and skip `scan_snapshot`
     // while the followed/local player does not own or have a mortar deployed.
-    let set_mortar = is_set_mortar(pred.weapon);
+    let spectating = ps.client_num != gs.local_client_num
+        || PmFlags::from_bits_truncate(ps.pm_flags as u32).contains(PmFlags::FOLLOW);
+    let set_mortar = is_set_mortar(if spectating { ps.weapon } else { pred.weapon });
     let has_mortar = set_mortar
         || is_set_mortar(ps.weapon)
         || owns_weapon(ps.weapons, WeaponId::Mortar.as_i32())
@@ -890,14 +929,18 @@ pub(crate) fn update_hud_extras_state_system(
             let profile = cg.events.profile();
             m.scan_player_events(ps, profile, (pred.viewangles.x, pred.viewangles.y));
             let snap_updated = m.scan_snapshot_inner(snap, profile, ps.client_num, team);
-            let next_mounted = set_mortar.then(|| {
-                let a = cg
-                    .prediction
-                    .predicted_pmove_state()
-                    .ext
-                    .mounted_weapon_angles;
-                (a.x, a.y)
-            });
+            let local_mounted = cg
+                .prediction
+                .predicted_pmove_state()
+                .ext
+                .mounted_weapon_angles;
+            let next_mounted = m.resolve_mounted_angles(
+                spectating,
+                ps.client_num,
+                set_mortar,
+                local_mounted,
+                ps.viewangles,
+            );
             if m.mounted_angles != next_mounted {
                 m.mounted_angles = next_mounted;
             }
@@ -1986,5 +2029,57 @@ mod tests {
         ps.ammoclip[35] = 4;
         ps.ammoclip[7] = 6;
         assert!((clip_fraction_for(&ps, &gs, None).unwrap() - 10.0 / 16.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn spectated_mortar_initializes_mounted_angles_from_snap_viewangles() {
+        // #400: while spectating a deployed mortar (`cg.clientNum != cg.snap->ps.clientNum`),
+        // `mountedWeaponAngles` initializes once from `snap.viewangles` (mod 360) and stays
+        // anchored for traverse bounds until leaving the set mortar or switching target.
+        let mut tracker = MortarTracker::default();
+        let first = tracker.resolve_mounted_angles(
+            true,
+            4,
+            true,
+            Vec3::ZERO,
+            Vec3::new(-45.0, 120.0, 0.0),
+        );
+        assert_eq!(first, Some((315.0, 120.0)));
+
+        // Subsequent aim sweeps keep the anchored mounted angles.
+        let second = tracker.resolve_mounted_angles(
+            true,
+            4,
+            true,
+            Vec3::ZERO,
+            Vec3::new(-60.0, 145.0, 0.0),
+        );
+        assert_eq!(second, Some((315.0, 120.0)));
+
+        // Switching to another spectated mortar player re-anchors from their viewangles.
+        let other = tracker.resolve_mounted_angles(
+            true,
+            7,
+            true,
+            Vec3::ZERO,
+            Vec3::new(-30.0, -20.0, 0.0),
+        );
+        assert_eq!(other, Some((330.0, 340.0)));
+
+        // Leaving set mortar clears the anchor.
+        assert_eq!(
+            tracker.resolve_mounted_angles(true, 7, false, Vec3::ZERO, Vec3::ZERO),
+            None
+        );
+
+        // Local player reads predicted `pmext.mounted_weapon_angles` directly.
+        let local = tracker.resolve_mounted_angles(
+            false,
+            0,
+            true,
+            Vec3::new(320.0, 90.0, 0.0),
+            Vec3::new(-50.0, 100.0, 0.0),
+        );
+        assert_eq!(local, Some((320.0, 90.0)));
     }
 }

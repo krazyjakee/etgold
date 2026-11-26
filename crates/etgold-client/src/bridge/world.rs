@@ -22,7 +22,7 @@ use etgold_bsp::BspMap;
 use etgold_cgame::classes::SkillCategory;
 use etgold_cgame::{
     CGameModule, CGameRenderEvent, EF_TAGCONNECT, EF_TELEPORT_BIT, InterpolatedEntity, ItemType,
-    Team as CgTeam, angles_to_axis, attach_to_tag, item_by_index_for,
+    Team as CgTeam, WeaponId, angles_to_axis, attach_to_tag, item_by_index_for,
 };
 use etgold_models::{
     Md3LodSet, Md3Model, MdsModel, SkeletonPose, TagFile, TagPose, TagTransform, WeaponFile,
@@ -432,6 +432,28 @@ pub fn held_weapon_skin_team(team: CgTeam, weapon: i32, powerups: i32) -> i32 {
         return team as i32;
     }
     uniform_team(team, powerups)
+}
+
+/// Custom shader override for a dropped `ET_ITEM` (`CG_Item`, `cg_ents.c:912-929`, #395):
+/// Field Ops Signals Lv1 ammo packs (`item->giWeapon == WP_AMMO`, `density == 2`, no alternate
+/// `modelindex2`) apply `cg_weapons[WP_AMMO].modModels[0]`.
+#[must_use]
+pub fn dropped_item_custom_shader<'a>(
+    item_type: ItemType,
+    weapon: WeaponId,
+    modelindex2: i32,
+    density: i32,
+    weapon_file: Option<&'a WeaponFile>,
+) -> Option<&'a str> {
+    if modelindex2 == 0
+        && item_type == ItemType::Weapon
+        && weapon == WeaponId::AmmoPack
+        && density == 2
+    {
+        weapon_file.and_then(|f| f.mod_models[0].as_deref())
+    } else {
+        None
+    }
 }
 
 /// Team `.skin` for a missile / planted explosive (`CG_Missile`, `cg_ents.c:1363-1373`):
@@ -1226,12 +1248,13 @@ enum LiveVisual {
         shader: Option<&'static str>,
     },
     /// Vertex model (`.md3` / `.mdc`) with an optional `customSkin` (`CS_SKINS`),
-    /// `customShader` ([`CONSTRUCTION_SHADER`]), and whether the entity requires per-entity
-    /// frame animation (`VertexModelInstance`, #356) rather than shared static LOD meshes.
+    /// `customShader` ([`CONSTRUCTION_SHADER`] or `WP_AMMO` upgraded pickup shader, #395), and
+    /// whether the entity requires per-entity frame animation (`VertexModelInstance`, #356) rather
+    /// than shared static LOD meshes.
     Model {
         path: String,
         skin: Option<String>,
-        shader: Option<&'static str>,
+        shader: Option<String>,
         animated: bool,
     },
     /// Legacy skeletal `.mds` model.
@@ -1282,7 +1305,7 @@ enum LiveVisualRef<'a> {
     Model {
         path: &'a str,
         skin: Option<&'a str>,
-        shader: Option<&'static str>,
+        shader: Option<&'a str>,
         animated: bool,
     },
     MdsModel(&'a str),
@@ -1350,7 +1373,12 @@ impl LiveVisual {
                     shader: sb,
                     animated: anim_b,
                 },
-            ) => a.as_str() == *b && ka.as_deref() == *kb && sa == sb && (*anim_a || !*anim_b),
+            ) => {
+                a.as_str() == *b
+                    && ka.as_deref() == *kb
+                    && sa.as_deref() == *sb
+                    && (*anim_a || !*anim_b)
+            }
             (Self::MdsModel(a), LiveVisualRef::MdsModel(b)) => a.as_str() == *b,
             (
                 Self::OnStand {
@@ -1431,7 +1459,7 @@ impl<'a> LiveVisualRef<'a> {
             } => LiveVisual::Model {
                 path: path.to_owned(),
                 skin: skin.map(str::to_owned),
-                shader,
+                shader: shader.map(str::to_owned),
                 animated,
             },
             Self::MdsModel(p) => LiveVisual::MdsModel(p.to_owned()),
@@ -2244,10 +2272,19 @@ fn model_parts_q3(
                 .lods
                 .iter()
                 .map(|model| {
-                    md3_parts_q3_custom(model, 0, skin_map.as_deref(), shader, ctx)
-                        .into_iter()
-                        .map(|(_, mesh, material)| (mesh, material))
-                        .collect::<Vec<_>>()
+                    let parts: Vec<_> =
+                        md3_parts_q3_custom(model, 0, skin_map.as_deref(), shader, ctx)
+                            .into_iter()
+                            .map(|(_, mesh, material)| (mesh, material))
+                            .collect();
+                    if parts.is_empty() && shader.is_some() {
+                        md3_parts_q3_custom(model, 0, skin_map.as_deref(), None, ctx)
+                            .into_iter()
+                            .map(|(_, mesh, material)| (mesh, material))
+                            .collect()
+                    } else {
+                        parts
+                    }
                 })
                 .collect();
             // A LOD without drawable surfaces would make the model vanish at that distance.
@@ -2593,7 +2630,7 @@ fn spawn_visual(
             shader,
             animated,
         } => {
-            let (skin, shader) = (skin.as_deref(), *shader);
+            let (skin, shader) = (skin.as_deref(), shader.as_deref());
             // Static frame-0 entities share cached LOD meshes (`model_parts_q3`) instead of
             // allocating per-entity vertex buffers; only actively animated models allocate a
             // `VertexModelInstance` (#356).
@@ -3594,6 +3631,13 @@ pub fn sync_live_entities_system(
                     continue;
                 };
                 scale = pres.scale;
+                let custom_shader = dropped_item_custom_shader(
+                    item.item_type,
+                    item.weapon,
+                    state.map_or(0, |s| s.modelindex2),
+                    state.map_or(0, |s| s.density),
+                    weapon_file,
+                );
                 let visual = if is_mds_model_path(pres.model) {
                     LiveVisualRef::MdsModel(pres.model)
                 } else if let Some(stand) = pres.stand {
@@ -3603,7 +3647,12 @@ pub fn sync_live_entities_system(
                         stand_frame: pres.stand_frame,
                     }
                 } else {
-                    LiveVisualRef::model(pres.model)
+                    LiveVisualRef::Model {
+                        path: pres.model,
+                        skin: None,
+                        shader: custom_shader,
+                        animated: false,
+                    }
                 };
                 (visual, model_rotation(pres.angles_deg))
             }
@@ -7456,5 +7505,30 @@ mod tests {
         assert!((tank_3p.scale - 0.85).abs() < 1e-4);
         assert!(mounted_flash_spec(2, ET_PLAYER, EF_MOUNTEDTANK, 0, 2, false).is_none());
         assert!(mounted_flash_spec(2, ET_PLAYER, EF_MOUNTEDTANK, 0, 2, true).is_some());
+    }
+
+    #[test]
+    fn dropped_ammo_pack_with_density_2_uses_mod_model_0_shader() {
+        // #395: `CG_Item` (`cg_ents.c:922-928`) applies `modModels[0]` to dropped `WP_AMMO`
+        // pickups with `density == 2` when `modelindex2 == 0`.
+        let mut ammo = WeaponFile::default();
+        ammo.mod_models[0] = Some("models/multiplayer/ammopack/ammopack_2".to_owned());
+
+        assert_eq!(
+            dropped_item_custom_shader(ItemType::Weapon, WeaponId::AmmoPack, 0, 2, Some(&ammo)),
+            Some("models/multiplayer/ammopack/ammopack_2")
+        );
+        assert_eq!(
+            dropped_item_custom_shader(ItemType::Weapon, WeaponId::AmmoPack, 0, 1, Some(&ammo)),
+            None
+        );
+        assert_eq!(
+            dropped_item_custom_shader(ItemType::Weapon, WeaponId::AmmoPack, 5, 2, Some(&ammo)),
+            None
+        );
+        assert_eq!(
+            dropped_item_custom_shader(ItemType::Weapon, WeaponId::Medkit, 0, 2, Some(&ammo)),
+            None
+        );
     }
 }
