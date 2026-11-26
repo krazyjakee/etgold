@@ -100,8 +100,8 @@ impl Default for CvarStore {
         let _ = reg.register_f32("s_uiVolume", 0.75, CvarFlags::ARCHIVE);
 
         // Filesystem paths & startup intro cinematic
-        let _ = reg.register("fs_basepath", "", CvarFlags::ARCHIVE);
-        let _ = reg.register("fs_homepath", "", CvarFlags::ARCHIVE);
+        let _ = reg.register("fs_basepath", "", CvarFlags::ARCHIVE | CvarFlags::PROTECTED);
+        let _ = reg.register("fs_homepath", "", CvarFlags::ARCHIVE | CvarFlags::PROTECTED);
         // `SYSTEMINFO`: a server's `fs_game` switches the game folder (`CL_SystemInfoChanged`).
         let _ = reg.register("fs_game", "etmain", CvarFlags::INIT | CvarFlags::SYSTEMINFO);
         let _ = reg.register("com_introplayed", "0", CvarFlags::ARCHIVE);
@@ -124,8 +124,17 @@ impl Default for CvarStore {
         let _ = reg.register_i32("cl_maxpackets", 125, CvarFlags::ARCHIVE);
         // Server browser (`sv_master1..5`, `com_masterServer`, `cl_maxPing`, `net_enabled`).
         let _ = etgold_net::register_browser_cvars(&mut reg);
-        // `cl_allowDownload` (ET:Legacy default 1): fetch missing server `.pk3`s.
-        let _ = reg.register_i32("cl_allowDownload", 1, CvarFlags::ARCHIVE);
+        // `cl_allowDownload` / `cl_wwwDownload` (ET:Legacy defaults 1): fetch missing `.pk3`s.
+        let _ = reg.register_i32(
+            "cl_allowDownload",
+            1,
+            CvarFlags::ARCHIVE | CvarFlags::PROTECTED,
+        );
+        let _ = reg.register(
+            "cl_wwwDownload",
+            "1",
+            CvarFlags::ARCHIVE | CvarFlags::USERINFO | CvarFlags::PROTECTED,
+        );
         // `cl_mirrorFallback` / `cl_mirrorURLs`: community `.pk3` mirror fallback (#221).
         crate::bridge::download::register_mirror_cvars(&mut reg);
         let _ = reg.register_i32("rate", 25000, CvarFlags::ARCHIVE | CvarFlags::USERINFO);

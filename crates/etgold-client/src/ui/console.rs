@@ -18,7 +18,7 @@ use std::sync::mpsc::Sender;
 
 use bevy::prelude::*;
 use bevy_egui::{EguiClipboard, EguiContexts, egui};
-use etgold_cvar::{CvarRegistry, strip_colors};
+use etgold_cvar::{CmdArgs, CvarRegistry, strip_colors};
 
 use crate::bridge::ClientGameSession;
 use crate::cmd::{CommandRegistry, CompletionContext, complete_line};
@@ -26,8 +26,8 @@ use crate::input::{ConsoleCommandEvent, InputKey};
 use crate::render::CrosshairShaderInfo;
 use crate::ui::state::{CvarStore, DevToolsState, NetGraphHistory, UiOverlays, UiScreen};
 use crate::ui::theme::{
-    egui_colors, et_button, et_cancel_button, et_ingame_frame, et_subwindow, et_tab_button,
-    et_titlebar, monospace_quake_colored,
+    egui_colors, et_button, et_cancel_button, et_close_x_button, et_ingame_frame, et_subwindow,
+    et_tab_button, et_titlebar, monospace_quake_colored,
 };
 
 /// Default scrollback length in lines (`con_scrollback`).
@@ -456,7 +456,7 @@ impl ConsoleState {
         let result = path
             .parent()
             .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| std::fs::write(path, history_text(&self.history)));
+            .and_then(|()| write_history_file(path, &history_text(&self.history)));
         if let Err(err) = result {
             warn!(path = %path.display(), "Couldn't write console history: {err}");
         }
@@ -570,29 +570,145 @@ impl ConsoleState {
     ///
     /// With `chat` (connected and `con_autochat 1`), a line without a leading `/` or `\` is
     /// sent as `say` like ET:Legacy's `SLASH_COMMAND` console.
+    ///
+    /// Commands carrying plaintext credentials (`auth login`, `rconPassword`, `password`,
+    /// `connect et://.../password`) are echoed in redacted form and omitted from command history.
     pub fn submit_line(&mut self, raw_line: &str, chat: bool) -> Option<String> {
         let trimmed = raw_line.trim();
         if trimmed.is_empty() {
             return None;
         }
 
-        self.push_line(format!("^3] ^7{trimmed}"));
-        if self.history.last().map(String::as_str) != Some(trimmed) {
-            self.history.push(trimmed.to_owned());
-            let excess = self.history.len().saturating_sub(MAX_HISTORY_LINES);
-            self.history.drain(..excess);
+        let is_chat = chat && !trimmed.starts_with(['/', '\\']);
+        let redacted = if is_chat {
+            None
+        } else {
+            redact_sensitive_command(trimmed)
+        };
+
+        match &redacted {
+            Some(safe) => self.push_line(format!("^3] ^7{safe}")),
+            None => {
+                self.push_line(format!("^3] ^7{trimmed}"));
+                if self.history.last().map(String::as_str) != Some(trimmed) {
+                    self.history.push(trimmed.to_owned());
+                    let excess = self.history.len().saturating_sub(MAX_HISTORY_LINES);
+                    self.history.drain(..excess);
+                }
+                self.save_history();
+            }
         }
-        self.save_history();
         self.history_index = None;
         self.reset_completion();
         self.scroll_to_bottom();
 
-        if chat && !trimmed.starts_with(['/', '\\']) {
+        if is_chat {
             return Some(format!("cmd say \"{}\"", trimmed.replace('"', "'")));
         }
         let normalized = trimmed.strip_prefix(['/', '\\']).unwrap_or(trimmed).trim();
         (!normalized.is_empty()).then(|| normalized.to_owned())
     }
+}
+
+fn write_history_file(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)?;
+        file.write_all(text.as_bytes())?;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(path, text)
+    }
+}
+
+fn is_sensitive_cvar(name: &str) -> bool {
+    name.eq_ignore_ascii_case("rconPassword") || name.eq_ignore_ascii_case("password")
+}
+
+fn split_command_segments(input: &str) -> Vec<&str> {
+    let mut segments = Vec::new();
+    let mut in_quotes = false;
+    let mut start = 0;
+    for (idx, ch) in input.char_indices() {
+        match ch {
+            '"' => in_quotes = !in_quotes,
+            ';' | '\r' | '\n' if !in_quotes => {
+                segments.push(&input[start..idx]);
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    segments.push(&input[start..]);
+    segments
+}
+
+fn redact_single_command(segment: &str) -> Option<String> {
+    let trimmed = segment.trim();
+    let (prefix, body) = match trimmed.chars().next() {
+        Some(c @ ('/' | '\\')) => (&trimmed[..c.len_utf8()], trimmed[c.len_utf8()..].trim_start()),
+        _ => ("", trimmed),
+    };
+    let args = CmdArgs::tokenize(body);
+    if args.is_empty() {
+        return None;
+    }
+    let cmd = args.argv(0);
+    if cmd.eq_ignore_ascii_case("auth")
+        && args.argc() >= 3
+        && args.argv(1).eq_ignore_ascii_case("login")
+    {
+        return Some(format!("{prefix}{cmd} {} <redacted>", args.argv(1)));
+    }
+    if is_sensitive_cvar(cmd) && args.argc() >= 2 {
+        return Some(format!("{prefix}{cmd} <redacted>"));
+    }
+    let is_cvar_mutator = ["set", "seta", "setu", "sets", "setl", "toggle", "cycle"]
+        .iter()
+        .any(|k| cmd.eq_ignore_ascii_case(k));
+    if is_cvar_mutator && args.argc() >= 3 && is_sensitive_cvar(args.argv(1)) {
+        return Some(format!("{prefix}{cmd} {} <redacted>", args.argv(1)));
+    }
+    if cmd.eq_ignore_ascii_case("connect") && args.argc() >= 2 {
+        let target = args.argv(1);
+        if target
+            .get(..5)
+            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("et://"))
+            && let Some((host, pass)) = target[5..].split_once('/')
+            && !pass.is_empty()
+        {
+            return Some(format!("{prefix}{cmd} {}{host}/<redacted>", &target[..5]));
+        }
+    }
+    None
+}
+
+/// Detects console commands carrying plaintext credentials (`auth login ...`,
+/// `rconPassword <val>`, `password <val>`, `set/seta/setu/sets/setl rconPassword|password <val>`,
+/// and `connect et://.../password`) and returns a redacted display form when sensitive.
+#[must_use]
+pub fn redact_sensitive_command(line: &str) -> Option<String> {
+    let segments = split_command_segments(line);
+    let mut any_sensitive = false;
+    let mut out = Vec::with_capacity(segments.len());
+    for seg in segments {
+        if let Some(redacted) = redact_single_command(seg) {
+            any_sensitive = true;
+            out.push(redacted);
+        } else {
+            out.push(seg.trim().to_owned());
+        }
+    }
+    any_sensitive.then(|| out.join("; "))
 }
 
 /// Completion match lines: names padded to one column, cvars followed by their value.
@@ -602,7 +718,14 @@ fn match_lines(matches: &[String], cvars: &CvarRegistry) -> Vec<String> {
         .iter()
         .take(MAX_PRINTED_MATCHES)
         .map(|m| match cvars.get(m) {
-            Some(cvar) => format!("    ^7{m:<width$}  ^9\"{}^9\"", cvar.value()),
+            Some(cvar) => {
+                let value = if is_sensitive_cvar(cvar.name()) && !cvar.value().is_empty() {
+                    "<redacted>"
+                } else {
+                    cvar.value()
+                };
+                format!("    ^7{m:<width$}  ^9\"{value}^9\"")
+            }
             None => format!("    ^7{m}"),
         })
         .collect();
@@ -1153,7 +1276,7 @@ fn render_netgraph_window(ctx: &egui::Context, history: &NetGraphHistory, open: 
         .default_size([360.0, 220.0])
         .show(ctx, |ui| {
             et_titlebar(ui, "LAGOMETER / NETGRAPH", |ui| {
-                if et_cancel_button(ui, "X", egui::vec2(22.0, 18.0)).clicked() {
+                if et_close_x_button(ui).clicked() {
                     close = true;
                 }
             });
@@ -1325,7 +1448,7 @@ fn render_dev_tools_window(
         .default_size([480.0, 460.0])
         .show(ctx, |ui| {
             et_titlebar(ui, "DEV TOOLS — BSP / SHADER & ENTITY INSPECTOR", |ui| {
-                if et_cancel_button(ui, "X", egui::vec2(22.0, 18.0)).clicked() {
+                if et_close_x_button(ui).clicked() {
                     close = true;
                 }
             });
@@ -1819,5 +1942,123 @@ mod tests {
         drop(rx);
         console.push_line("after close");
         assert!(console.log_sink.is_none());
+    }
+
+    #[test]
+    fn sensitive_commands_are_redacted_and_omitted_from_history() {
+        assert_eq!(
+            redact_sensitive_command("auth login alice hunter2"),
+            Some("auth login <redacted>".to_owned())
+        );
+        assert_eq!(
+            redact_sensitive_command("/AUTH LOGIN bob secret"),
+            Some("/AUTH LOGIN <redacted>".to_owned())
+        );
+        assert_eq!(redact_sensitive_command("auth login"), None);
+        assert_eq!(
+            redact_sensitive_command("rconPassword topsecret"),
+            Some("rconPassword <redacted>".to_owned())
+        );
+        assert_eq!(
+            redact_sensitive_command("\\PASSWORD mypass"),
+            Some("\\PASSWORD <redacted>".to_owned())
+        );
+        assert_eq!(
+            redact_sensitive_command("/seta rconPassword \"secret pw\""),
+            Some("/seta rconPassword <redacted>".to_owned())
+        );
+        assert_eq!(
+            redact_sensitive_command("setu password scrim"),
+            Some("setu password <redacted>".to_owned())
+        );
+        assert_eq!(
+            redact_sensitive_command("sets password scrim"),
+            Some("sets password <redacted>".to_owned())
+        );
+        assert_eq!(
+            redact_sensitive_command("connect et://1.2.3.4:27960/scrim"),
+            Some("connect et://1.2.3.4:27960/<redacted>".to_owned())
+        );
+        assert_eq!(
+            redact_sensitive_command("/connect \"ET://[::1]:27960/pw\""),
+            Some("/connect ET://[::1]:27960/<redacted>".to_owned())
+        );
+        assert_eq!(redact_sensitive_command("connect et://1.2.3.4:27960"), None);
+        assert_eq!(
+            redact_sensitive_command("echo hi; rconPassword secret"),
+            Some("echo hi; rconPassword <redacted>".to_owned())
+        );
+        assert_eq!(redact_sensitive_command("set name ETPlayer"), None);
+
+        let dir = std::env::temp_dir().join(format!("etgold-redact-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("etl-history");
+
+        let mut console = ConsoleState::default();
+        console.set_history_file(Some(path.clone()));
+        assert_eq!(
+            console.submit_line("echo safe", false),
+            Some("echo safe".to_owned())
+        );
+        assert_eq!(
+            console.submit_line("/rconPassword hunter2", false),
+            Some("rconPassword hunter2".to_owned())
+        );
+        assert_eq!(
+            console.submit_line("auth login alice s3cr3t", false),
+            Some("auth login alice s3cr3t".to_owned())
+        );
+        assert_eq!(
+            console.submit_line("connect et://10.0.0.1:27960/pw123", false),
+            Some("connect et://10.0.0.1:27960/pw123".to_owned())
+        );
+
+        assert_eq!(console.history, vec!["echo safe".to_owned()]);
+        let all_scrollback = console.plain_text();
+        assert!(all_scrollback.contains("/rconPassword <redacted>"));
+        assert!(all_scrollback.contains("auth login <redacted>"));
+        assert!(all_scrollback.contains("connect et://10.0.0.1:27960/<redacted>"));
+        assert!(!all_scrollback.contains("hunter2"));
+        assert!(!all_scrollback.contains("s3cr3t"));
+        assert!(!all_scrollback.contains("pw123"));
+
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(saved, "echo safe\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tab_completion_masks_sensitive_cvar_values() {
+        use etgold_cvar::CvarFlags;
+        let mut cvars = CvarRegistry::new();
+        cvars
+            .register("rconPassword", "supersecret", CvarFlags::TEMP)
+            .unwrap();
+        cvars
+            .register("password", "scrimpass", CvarFlags::USERINFO)
+            .unwrap();
+        cvars
+            .register("name", "ETPlayer", CvarFlags::ARCHIVE)
+            .unwrap();
+
+        let lines = match_lines(
+            &[
+                "rconPassword".to_owned(),
+                "password".to_owned(),
+                "name".to_owned(),
+            ],
+            &cvars,
+        );
+        assert!(lines[0].contains("<redacted>"));
+        assert!(!lines[0].contains("supersecret"));
+        assert!(lines[1].contains("<redacted>"));
+        assert!(!lines[1].contains("scrimpass"));
+        assert!(lines[2].contains("ETPlayer"));
     }
 }

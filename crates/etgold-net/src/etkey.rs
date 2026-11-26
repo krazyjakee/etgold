@@ -247,10 +247,14 @@ pub(crate) fn write_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
     }))
 }
 
-/// Register `cl_guid` as a `USERINFO | ROM` cvar holding `guid` (`Cvar_Get` + `Cvar_Set` in
-/// `CL_Init`). Any user/config-provided value is overridden.
+/// Register `cl_guid` as a `USERINFO | ROM | PROTECTED` cvar holding `guid` (`Cvar_Get` +
+/// `Cvar_Set` in `CL_Init`). Any user/config-provided value is overridden.
 pub fn register_cl_guid(cvars: &mut CvarRegistry, guid: &str) -> Result<(), CvarError> {
-    cvars.register(CL_GUID_CVAR, guid, CvarFlags::USERINFO | CvarFlags::ROM)?;
+    cvars.register(
+        CL_GUID_CVAR,
+        guid,
+        CvarFlags::USERINFO | CvarFlags::ROM | CvarFlags::PROTECTED,
+    )?;
     if cvars.get_str(CL_GUID_CVAR) != Some(guid) {
         cvars.force_set(CL_GUID_CVAR, guid)?;
     }
@@ -433,10 +437,14 @@ mod tests {
         register_cl_guid(&mut cvars, "101C78A2CF5FAAFA3B38855362F6F579").unwrap();
 
         let cvar = cvars.get("cl_guid").unwrap();
-        assert!(cvar.flags().contains(CvarFlags::USERINFO | CvarFlags::ROM));
+        assert!(
+            cvar.flags()
+                .contains(CvarFlags::USERINFO | CvarFlags::ROM | CvarFlags::PROTECTED)
+        );
         assert_eq!(cvar.value(), "101C78A2CF5FAAFA3B38855362F6F579");
-        // ROM: user writes are rejected.
+        // ROM + PROTECTED: user and server-safe writes are rejected.
         let _ = cvars.set("cl_guid", "DEADBEEF");
+        assert!(cvars.set_safe("cl_guid", "DEADBEEF").is_err());
         assert_eq!(
             cvars.get_str("cl_guid"),
             Some("101C78A2CF5FAAFA3B38855362F6F579")

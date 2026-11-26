@@ -19,7 +19,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   verify:
@@ -230,20 +230,24 @@ jobs:
           echo "ETGOLD_HFSPLUS=$HFS_BIN" >> "$GITHUB_ENV"
 
       - name: Build & package Intel Mac (x86_64) DMG + ZIP
+        env:
+          APP_VERSION: ${{ steps.version.outputs.APP_VERSION }}
         run: |
           set -euo pipefail
           ./scripts/package_macos_cross.sh \
             --arch x86_64 \
-            --version "${{ steps.version.outputs.APP_VERSION }}" \
+            --version "$APP_VERSION" \
             --min-macos 12.0 \
             --out-dir "$GITHUB_WORKSPACE/macos-out"
 
       - name: Build & package Apple Silicon Mac (aarch64) DMG + ZIP
+        env:
+          APP_VERSION: ${{ steps.version.outputs.APP_VERSION }}
         run: |
           set -euo pipefail
           ./scripts/package_macos_cross.sh \
             --arch aarch64 \
-            --version "${{ steps.version.outputs.APP_VERSION }}" \
+            --version "$APP_VERSION" \
             --min-macos 12.0 \
             --out-dir "$GITHUB_WORKSPACE/macos-out"
 
@@ -262,6 +266,8 @@ jobs:
     name: Checksums, Update Feed & Publish Gitea Release
     needs: [build-linux, build-windows, build-macos]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     env:
       GPG_AVAILABLE: ${{ secrets.GPG_PRIVATE_KEY != '' }}
     steps:
@@ -339,6 +345,7 @@ jobs:
         run: |
           set -euo pipefail
           export GNUPGHOME="$RUNNER_TEMP/gnupg"
+          trap 'rm -rf "$GNUPGHOME"' EXIT
           mkdir -p "$GNUPGHOME"
           chmod 700 "$GNUPGHOME"
           printf '%s\n' "$GPG_PRIVATE_KEY" | gpg --batch --quiet --import
@@ -347,8 +354,8 @@ jobs:
             echo "::warning::GPG_PRIVATE_KEY imported no secret key — publishing unsigned checksums."
             exit 0
           fi
-          gpg --batch --yes --pinentry-mode loopback \
-            --passphrase "${GPG_PASSPHRASE:-}" \
+          printf '%s' "${GPG_PASSPHRASE:-}" | gpg --batch --yes --pinentry-mode loopback \
+            --passphrase-fd 0 \
             --local-user "$KEY" --armor --detach-sign \
             --output artifacts/checksums.asc artifacts/SHA256SUMS.txt
           gpg --verify artifacts/checksums.asc artifacts/SHA256SUMS.txt
@@ -360,9 +367,10 @@ jobs:
           sha256sum --check --strict SHA256SUMS.txt
 
       - name: Generate release update feed (etgold-update.txt)
+        env:
+          APP_VERSION: ${{ steps.version.outputs.APP_VERSION }}
+          TAG_NAME: ${{ steps.version.outputs.TAG_NAME }}
         run: |
-          APP_VERSION="${{ steps.version.outputs.APP_VERSION }}"
-          TAG_NAME="${{ steps.version.outputs.TAG_NAME }}"
           RELEASE_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${TAG_NAME}"
           cat > artifacts/etgold-update.txt <<FEED
           # ETGold release update feed (see docs/release-signing.md)

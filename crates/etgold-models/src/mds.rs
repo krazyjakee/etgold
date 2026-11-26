@@ -25,6 +25,7 @@ const MDS_HEADER_SIZE: usize = 120;
 const MDS_SURFACE_HEADER_SIZE: usize = 176;
 const MDS_TAG_SIZE: usize = 72;
 const MDS_TRIANGLE_SIZE: usize = 12;
+const MDS_VERTEX_HEADER_SIZE: usize = 32;
 const MDS_WEIGHT_SIZE: usize = 20;
 const MAX_WEIGHTS_PER_VERTEX: usize = 64;
 
@@ -193,6 +194,13 @@ impl MdsModel {
         let (frames, frame_bones) =
             parse_mdx_frames(bytes, ofs_frames, num_frames, num_bones, ofs_end)?;
 
+        checked_span(
+            ofs_surfaces,
+            num_surfaces,
+            MDS_SURFACE_HEADER_SIZE,
+            ofs_end,
+            "mds.surfaces",
+        )?;
         let mut surfaces = Vec::with_capacity(num_surfaces);
         let mut surf_start = ofs_surfaces;
         for _ in 0..num_surfaces {
@@ -529,6 +537,13 @@ fn parse_mds_surface(
     // Variable-length vertices (normal + uv + num_weights + fixed_parent + fixed_dist + weights),
     // flattened into one contiguous weights Vec
     let ofs_verts = checked_offset(surf_start, ofs_verts_rel, surf_end, "mds.surface.ofs_verts")?;
+    checked_span(
+        ofs_verts,
+        num_verts,
+        MDS_VERTEX_HEADER_SIZE,
+        surf_end,
+        "mds.surface.verts",
+    )?;
     let mut vert_reader = BinReader::at(&bytes[..surf_end], ofs_verts, "mds.surface.verts")?;
     let mut vertices = Vec::with_capacity(num_verts);
     let mut weights = Vec::with_capacity(num_verts);
@@ -674,4 +689,24 @@ fn parse_mds_surface(
         },
         surf_end,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_forged_surface_count_without_allocating() {
+        let mut bytes = Vec::with_capacity(MDS_HEADER_SIZE);
+        bytes.extend_from_slice(MDS_MAGIC);
+        bytes.extend_from_slice(&MDS_VERSION.to_le_bytes());
+        bytes.extend_from_slice(&[0u8; MAX_QPATH]);
+        bytes.extend_from_slice(&1.0f32.to_le_bytes());
+        bytes.extend_from_slice(&0.0f32.to_le_bytes());
+        for field in [0i32, 0, 120, 120, -1, i32::MAX, 120, 0, 120, 120] {
+            bytes.extend_from_slice(&field.to_le_bytes());
+        }
+        assert_eq!(bytes.len(), MDS_HEADER_SIZE);
+        assert!(MdsModel::from_bytes(&bytes).is_err());
+    }
 }

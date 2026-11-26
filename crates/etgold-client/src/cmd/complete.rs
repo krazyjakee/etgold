@@ -88,10 +88,17 @@ pub fn complete_line(line: &str, ctx: &CompletionContext<'_>) -> LineCompletion 
         && !ctx.commands.contains(command)
         && let Some(cvar) = ctx.cvars.get(command)
     {
+        let sensitive = cvar.name().eq_ignore_ascii_case("rconpassword")
+            || cvar.name().eq_ignore_ascii_case("password");
+        let display_value = if sensitive && !cvar.value().is_empty() {
+            "<redacted>"
+        } else {
+            cvar.value()
+        };
         let info = format!(
             "^7\"{}\" is:\"{}^7\" ^9default:\"{}^9\"",
             cvar.name(),
-            cvar.value(),
+            display_value,
             cvar.reset_value()
         );
         return LineCompletion {

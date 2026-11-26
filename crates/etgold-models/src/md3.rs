@@ -242,6 +242,13 @@ impl Md3Model {
         }
 
         // Parse surfaces chained by ofs_end
+        checked_span(
+            ofs_surfaces,
+            num_surfaces,
+            MD3_SURFACE_HEADER_SIZE,
+            ofs_end,
+            "md3.surfaces",
+        )?;
         let mut surfaces = Vec::with_capacity(num_surfaces);
         let mut surf_start = ofs_surfaces;
         for _ in 0..num_surfaces {
@@ -262,10 +269,10 @@ impl Md3Model {
     }
 
     /// Parse `.md3` (`IDP3`) or compressed `.mdc` (`IDPC`) bytes, dispatching on the magic
-    /// number (`RE_RegisterModel`); `.mdc` payloads are decompressed via [`MdcModel::to_md3`].
+    /// number (`RE_RegisterModel`); `.mdc` payloads are decompressed via [`MdcModel::try_to_md3`].
     pub fn from_bytes_any(bytes: &[u8]) -> Result<Self, ModelError> {
         if bytes.get(..4) == Some(MDC_MAGIC.as_slice()) {
-            return Ok(MdcModel::from_bytes(bytes)?.to_md3());
+            return MdcModel::from_bytes(bytes)?.try_to_md3();
         }
         Self::from_bytes(bytes)
     }
@@ -716,4 +723,22 @@ fn parse_md3_surface(
         },
         surf_end,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_forged_surface_count_without_allocating() {
+        let mut bytes = Vec::with_capacity(MD3_HEADER_SIZE);
+        bytes.extend_from_slice(MD3_MAGIC);
+        bytes.extend_from_slice(&MD3_VERSION.to_le_bytes());
+        bytes.extend_from_slice(&[0u8; MAX_QPATH]);
+        for field in [0i32, 0, 0, i32::MAX, 0, 108, 108, 108, 108] {
+            bytes.extend_from_slice(&field.to_le_bytes());
+        }
+        assert_eq!(bytes.len(), MD3_HEADER_SIZE);
+        assert!(Md3Model::from_bytes(&bytes).is_err());
+    }
 }

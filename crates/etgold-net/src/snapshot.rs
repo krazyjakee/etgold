@@ -390,6 +390,9 @@ pub struct ServerMessage {
     pub events: Vec<ServerEvent>,
 }
 
+/// Maximum number of top-level events decoded from a single server message.
+const MAX_EVENTS_PER_MSG: usize = 256;
+
 /// Parse a full descrambled server message payload (`CL_ParseServerMessage`).
 pub fn parse_server_message(
     reader: &mut MsgReader<'_>,
@@ -403,6 +406,8 @@ pub fn parse_server_message(
 
     let reliable_acknowledge = reader.read_long()?;
     let mut events = Vec::new();
+    let mut seen_gamestate = false;
+    let mut seen_snapshot = false;
 
     loop {
         if reader.is_eof() {
@@ -418,6 +423,17 @@ pub fn parse_server_message(
             SvcOp::Eof => break,
             SvcOp::Nop => {}
             SvcOp::Gamestate => {
+                if seen_gamestate {
+                    return Err(NetError::Protocol(
+                        "server message contains multiple svc_gamestate opcodes".to_owned(),
+                    ));
+                }
+                if events.len() >= MAX_EVENTS_PER_MSG {
+                    return Err(NetError::Protocol(format!(
+                        "server message exceeds maximum of {MAX_EVENTS_PER_MSG} events"
+                    )));
+                }
+                seen_gamestate = true;
                 let gs = parse_gamestate(reader, profile)?;
                 *server_command_sequence = gs.server_command_sequence;
                 history.clear();
@@ -428,6 +444,11 @@ pub fn parse_server_message(
                 let seq = reader.read_long()?;
                 let raw = reader.read_string_bytes()?;
                 if seq > *server_command_sequence {
+                    if events.len() >= MAX_EVENTS_PER_MSG {
+                        return Err(NetError::Protocol(format!(
+                            "server message exceeds maximum of {MAX_EVENTS_PER_MSG} events"
+                        )));
+                    }
                     *server_command_sequence = seq;
                     events.push(ServerEvent::ServerCommand {
                         sequence: seq,
@@ -437,10 +458,26 @@ pub fn parse_server_message(
                 }
             }
             SvcOp::Download => {
+                if events.len() >= MAX_EVENTS_PER_MSG {
+                    return Err(NetError::Protocol(format!(
+                        "server message exceeds maximum of {MAX_EVENTS_PER_MSG} events"
+                    )));
+                }
                 let dl = parse_download(reader)?;
                 events.push(ServerEvent::Download(dl));
             }
             SvcOp::Snapshot => {
+                if seen_snapshot {
+                    return Err(NetError::Protocol(
+                        "duplicate svc_snapshot in server message".to_owned(),
+                    ));
+                }
+                if events.len() >= MAX_EVENTS_PER_MSG {
+                    return Err(NetError::Protocol(format!(
+                        "server message exceeds maximum of {MAX_EVENTS_PER_MSG} events"
+                    )));
+                }
+                seen_snapshot = true;
                 let snap = history.parse_snapshot(
                     reader,
                     message_num,
@@ -1288,5 +1325,67 @@ mod tests {
         assert_eq!(cmd_seq, 17);
         assert!(history.get(3).is_none());
         assert!(history.latest().is_none());
+    }
+
+    #[test]
+    fn server_message_rejects_duplicate_snapshots_and_caps_events() {
+        let legacy = ProtocolProfile::EtLegacy;
+        let base_entities: Vec<EntityState> = (0..64).map(|i| numbered(i, 1)).collect();
+        let base = Snapshot {
+            message_num: 1,
+            server_time: 100,
+            entities: base_entities.clone(),
+            valid: true,
+            ..Snapshot::default()
+        };
+        let delta = Snapshot {
+            message_num: 2,
+            server_time: 150,
+            entities: base_entities,
+            valid: true,
+            ..Snapshot::default()
+        };
+
+        // A normal packet with a reliable command followed by a single delta snapshot succeeds.
+        let mut history = SnapshotHistory::new();
+        history.record(base.clone());
+        let mut cmd_seq = 0;
+        let ok_bytes = bitstream(|w| {
+            w.write_long(0).unwrap();
+            w.write_byte(SvcOp::ServerCommand as u8).unwrap();
+            w.write_long(1).unwrap();
+            w.write_string("print \"ok\"").unwrap();
+            write_snapshot(w, &delta, Some(&base), &BTreeMap::new(), legacy).unwrap();
+            w.write_byte(SvcOp::Eof as u8).unwrap();
+        });
+        let ok = parse_server_message(
+            &mut MsgReader::new(&ok_bytes),
+            2,
+            &mut cmd_seq,
+            &mut history,
+            legacy,
+        )
+        .unwrap();
+        assert_eq!(ok.events.len(), 2);
+
+        // Many delta snapshots packed into one server message are rejected on the second snapshot.
+        let mut history = SnapshotHistory::new();
+        history.record(base.clone());
+        let mut cmd_seq = 0;
+        let amp_bytes = bitstream(|w| {
+            w.write_long(0).unwrap();
+            for _ in 0..16 {
+                write_snapshot(w, &delta, Some(&base), &BTreeMap::new(), legacy).unwrap();
+            }
+            w.write_byte(SvcOp::Eof as u8).unwrap();
+        });
+        let res = parse_server_message(
+            &mut MsgReader::new(&amp_bytes),
+            2,
+            &mut cmd_seq,
+            &mut history,
+            legacy,
+        );
+        assert!(matches!(res, Err(NetError::Protocol(_))));
     }
 }

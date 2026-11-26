@@ -24,7 +24,7 @@ use crate::audio::{ClearLoopingSoundsEvent, MusicCommand};
 use crate::bridge::cgame_cmds::register_cgame_commands_system;
 use crate::bridge::net_loop::{self, normalize_map_name};
 use crate::bridge::{ClientGameSession, world};
-use crate::cmd::{CmdContext, CmdSystems, CommandRegistry, LocalCommandEvent, home_game_dir};
+use crate::cmd::{CmdSystems, CommandRegistry, LocalCommandEvent, home_game_dir};
 use crate::render::{FreeCamController, LoadMapRequest, bevy_to_et_pos, et_to_bevy_pos};
 use crate::ui::{ConsoleState, CvarStore, UiScreen};
 
@@ -146,10 +146,6 @@ impl Plugin for EtDemoPlaybackPlugin {
     }
 }
 
-fn dispatch_local(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
-    ctx.dispatched.push(args.clone());
-}
-
 /// Registers the commands and the `cl_demo.c` / `cl_main.c` cvars.
 fn register_demo_commands_system(
     registry: Option<ResMut<CommandRegistry>>,
@@ -158,7 +154,17 @@ fn register_demo_commands_system(
     if let Some(mut registry) = registry {
         for (name, desc) in DEMO_COMMANDS {
             registry.remove(name);
-            registry.add(name, desc, dispatch_local);
+            let completion: Option<crate::cmd::CompletionHook> = if *name == "demo" {
+                Some(crate::cmd::complete::complete_demo_name)
+            } else {
+                None
+            };
+            registry.add_with_completion(
+                name,
+                desc,
+                crate::cmd::registry::dispatch_local_command,
+                completion,
+            );
         }
     }
     register_demo_cvars(&mut cvars.0);
@@ -173,19 +179,23 @@ pub fn register_demo_cvars(reg: &mut CvarRegistry) {
     let backups = etgold_net::DEFAULT_MAX_REWIND_BACKUPS.to_string();
     let _ = reg.register("cl_maxRewindBackups", &backups, CvarFlags::ARCHIVE_ND);
     let _ = reg.register("demo_drawTimeline", "1", CvarFlags::ARCHIVE);
-    let _ = reg.register("cl_avidemo", "0", CvarFlags::TEMP);
-    let _ = reg.register("cl_forceavidemo", "0", CvarFlags::TEMP);
+    let _ = reg.register("cl_avidemo", "0", CvarFlags::TEMP | CvarFlags::PROTECTED);
+    let _ = reg.register(
+        "cl_forceavidemo",
+        "0",
+        CvarFlags::TEMP | CvarFlags::PROTECTED,
+    );
     let rate = video::DEFAULT_AVI_FRAME_RATE.to_string();
     let _ = reg.register("cl_aviFrameRate", &rate, CvarFlags::ARCHIVE);
     let _ = reg.register(
         "cl_aviPipeFormat",
         video::DEFAULT_PIPE_FORMAT,
-        CvarFlags::ARCHIVE,
+        CvarFlags::ARCHIVE | CvarFlags::PROTECTED,
     );
     let _ = reg.register(
         "cl_aviPipeExtension",
         video::DEFAULT_PIPE_EXTENSION,
-        CvarFlags::ARCHIVE,
+        CvarFlags::ARCHIVE | CvarFlags::PROTECTED,
     );
 }
 

@@ -3,9 +3,38 @@ use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-fn agent(user_agent: &str, redirects: u32) -> ureq::Agent {
+/// Returns `true` only for plain `http://` URLs targeting a loopback host (`127.0.0.1`, `[::1]`,
+/// or `localhost`), used by local mock servers in tests. All other requests enforce HTTPS-only.
+fn is_loopback_http(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("http://") else {
+        return false;
+    };
+    let authority = rest.split('/').next().unwrap_or("");
+    if authority.contains('@') {
+        return false;
+    }
+    if let Some(after_bracket) = authority.strip_prefix("[::1]") {
+        return after_bracket.is_empty()
+            || after_bracket
+                .strip_prefix(':')
+                .is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+    }
+    let host = match authority.split_once(':') {
+        Some((h, port)) => {
+            if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+                return false;
+            }
+            h
+        }
+        None => authority,
+    };
+    host == "127.0.0.1" || host.eq_ignore_ascii_case("localhost")
+}
+
+fn agent(user_agent: &str, redirects: u32, https_only: bool) -> ureq::Agent {
     let config = ureq::Agent::config_builder()
         .user_agent(user_agent)
+        .https_only(https_only)
         .http_status_as_error(false)
         .max_redirects(redirects)
         // Release files are hashed byte for byte: never let a transfer encoding rewrite them.
@@ -25,7 +54,8 @@ fn failed(url: &str, error: impl std::fmt::Display) -> String {
 
 /// Where `url` redirects to, or `None` when it answers `200` / `404` without a redirect.
 pub(crate) fn redirect(url: &str, user_agent: &str) -> Result<Option<String>, String> {
-    let response = agent(user_agent, 0)
+    let https_only = !is_loopback_http(url);
+    let response = agent(user_agent, 0, https_only)
         .get(url)
         .call()
         .map_err(|error| failed(url, error))?;
@@ -58,7 +88,8 @@ pub(crate) fn get(
         let name = url.rsplit('/').next().unwrap_or(url);
         format!("{name} is larger than the {limit}-byte limit; nothing was installed.")
     };
-    let mut response = agent(user_agent, 10)
+    let https_only = !is_loopback_http(url);
+    let mut response = agent(user_agent, 10, https_only)
         .get(url)
         .call()
         .map_err(|error| failed(url, error))?;
@@ -75,7 +106,9 @@ pub(crate) fn get(
         .with_config()
         .limit(limit.saturating_add(1))
         .reader();
-    let capacity = usize::try_from(total.unwrap_or(0)).unwrap_or(0);
+    let capacity = usize::try_from(total.unwrap_or(0))
+        .unwrap_or(0)
+        .min(4 * 1024 * 1024);
     let mut bytes = Vec::with_capacity(capacity);
     let mut chunk = vec![0; 64 * 1024];
     loop {

@@ -369,8 +369,16 @@ pub fn register_diagnostics_commands(reg: &mut CommandRegistry) {
 
 /// Registers `com_updatecheck`, `com_updatefeed` and `com_updateavailable`.
 pub fn register_update_cvars(reg: &mut CvarRegistry) {
-    let _ = reg.register("com_updatecheck", "0", CvarFlags::ARCHIVE);
-    let _ = reg.register("com_updatefeed", DEFAULT_REPOSITORY_URL, CvarFlags::ARCHIVE);
+    let _ = reg.register(
+        "com_updatecheck",
+        "0",
+        CvarFlags::ARCHIVE | CvarFlags::PROTECTED,
+    );
+    let _ = reg.register(
+        "com_updatefeed",
+        DEFAULT_REPOSITORY_URL,
+        CvarFlags::ARCHIVE | CvarFlags::PROTECTED,
+    );
     let _ = reg.register("com_updateavailable", "", CvarFlags::ROM);
 }
 

@@ -25,7 +25,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
@@ -221,10 +221,11 @@ jobs:
           ASC_KEY_P8_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APP_BUNDLE_ID: com.cattrall.etgold
+          APP_VERSION: ${{ steps.version.outputs.APP_VERSION }}
         run: |
           ./dist/sign-macos.sh \
             "target/${{ matrix.target }}/release/etgold-client" \
-            "${{ steps.version.outputs.APP_VERSION }}" \
+            "$APP_VERSION" \
             "${{ matrix.artifact }}.dmg" \
             "${{ matrix.artifact }}.zip"
 
@@ -277,6 +278,8 @@ jobs:
     name: Checksums & Publish GitHub Release
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     env:
       GPG_AVAILABLE: ${{ secrets.GPG_PRIVATE_KEY != '' }}
     steps:
@@ -347,6 +350,7 @@ jobs:
         run: |
           set -euo pipefail
           export GNUPGHOME="$RUNNER_TEMP/gnupg"
+          trap 'rm -rf "$GNUPGHOME"' EXIT
           mkdir -p "$GNUPGHOME"
           chmod 700 "$GNUPGHOME"
           printf '%s\n' "$GPG_PRIVATE_KEY" | gpg --batch --quiet --import
@@ -356,8 +360,8 @@ jobs:
             exit 0
           fi
           echo "Signing SHA256SUMS.txt with key $KEY"
-          gpg --batch --yes --pinentry-mode loopback \
-            --passphrase "${GPG_PASSPHRASE:-}" \
+          printf '%s' "${GPG_PASSPHRASE:-}" | gpg --batch --yes --pinentry-mode loopback \
+            --passphrase-fd 0 \
             --local-user "$KEY" --armor --detach-sign \
             --output artifacts/checksums.asc artifacts/SHA256SUMS.txt
           gpg --verify artifacts/checksums.asc artifacts/SHA256SUMS.txt

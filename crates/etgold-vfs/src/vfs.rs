@@ -1278,6 +1278,9 @@ fn resolve_loose_dir(root: &Path, norm_dir: &str) -> Option<PathBuf> {
     current.is_dir().then_some(current)
 }
 
+/// Maximum directory nesting depth visited when listing loose files.
+const MAX_LOOSE_WALK_DEPTH: usize = 32;
+
 fn collect_loose_dir_files(
     root: &Path,
     norm_dir: &str,
@@ -1288,7 +1291,7 @@ fn collect_loose_dir_files(
     let Some(start_dir) = resolve_loose_dir(root, norm_dir) else {
         return Ok(());
     };
-    walk_loose_dir(&start_dir, norm_dir, norm_ext, recursive, out)
+    walk_loose_dir(&start_dir, norm_dir, norm_ext, recursive, 0, out)
 }
 
 fn walk_loose_dir(
@@ -1296,10 +1299,25 @@ fn walk_loose_dir(
     vfs_prefix: &str,
     norm_ext: Option<&str>,
     recursive: bool,
+    depth: usize,
     out: &mut BTreeSet<String>,
 ) -> Result<(), VfsError> {
+    if depth >= MAX_LOOSE_WALK_DEPTH {
+        tracing::warn!(
+            dir = %disk_dir.display(),
+            max_depth = MAX_LOOSE_WALK_DEPTH,
+            "skipping loose directory walk beyond maximum recursion depth"
+        );
+        return Ok(());
+    }
     for entry in fs::read_dir(disk_dir)? {
         let entry = entry?;
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_symlink() {
+            continue;
+        }
         let path = entry.path();
         let Some(name) = entry.file_name().to_str().map(ToOwned::to_owned) else {
             continue;
@@ -1311,11 +1329,11 @@ fn walk_loose_dir(
             format!("{vfs_prefix}/{lower_name}")
         };
 
-        if path.is_dir() {
+        if file_type.is_dir() {
             if recursive {
-                walk_loose_dir(&path, &vfs_path, norm_ext, true, out)?;
+                walk_loose_dir(&path, &vfs_path, norm_ext, true, depth + 1, out)?;
             }
-        } else if path.is_file() {
+        } else if file_type.is_file() {
             if vfs_prefix.is_empty()
                 && (vfs_path.ends_with(".pk3") || vfs_path.ends_with(".pk3.tmp"))
             {
@@ -1572,5 +1590,28 @@ mod tests {
 
         assert_eq!(zip64_uncompressed_size(&extra), Some(5_000_000_000));
         assert_eq!(zip64_uncompressed_size(&[]), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn walk_loose_dir_skips_symlink_cycles() {
+        let dir = std::env::temp_dir().join(format!(
+            "etgold-vfs-symlink-cycle-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let sub = dir.join("etmain/a/sub");
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(dir.join("etmain/a/ok.txt"), b"ok").unwrap();
+        std::os::unix::fs::symlink(dir.join("etmain/a"), sub.join("loop")).unwrap();
+
+        let vfs = Vfs::mount(VfsConfig::new(&dir, &dir, "etmain")).unwrap();
+        let files = vfs.list_files_recursive("", None).unwrap();
+        assert_eq!(files, vec!["a/ok.txt"]);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

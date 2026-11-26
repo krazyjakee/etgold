@@ -94,7 +94,10 @@ pub fn parse_release_list_url(html: &str, version: &str, base_url: &str) -> Opti
     let mut search_from = 0;
     while let Some(rel_pos) = html[search_from..].find(&target) {
         let abs_pos = search_from + rel_pos;
-        let window_start = abs_pos.saturating_sub(256);
+        let mut window_start = abs_pos.saturating_sub(256);
+        while window_start > 0 && !html.is_char_boundary(window_start) {
+            window_start -= 1;
+        }
         let prefix = &html[window_start..abs_pos];
         if let Some(href_pos) = prefix.rfind("href=\"") {
             let after = &prefix[href_pos + 6..];
@@ -162,7 +165,10 @@ fn parse_archive_sha256(html: &str, archive_filename: &str) -> Option<String> {
     let mut search_from = 0;
     while let Some(rel_pos) = html[search_from..].find(archive_filename) {
         let abs_pos = search_from + rel_pos;
-        let tail_end = (abs_pos + 1024).min(html.len());
+        let mut tail_end = abs_pos.saturating_add(1024).min(html.len());
+        while tail_end < html.len() && !html.is_char_boundary(tail_end) {
+            tail_end += 1;
+        }
         let window = &html[abs_pos..tail_end];
         // Stop at the end of this `<dl>` block so we never pick another archive's hash.
         let dl_block = window.find("</dl>").map_or(window, |end| &window[..end]);
@@ -465,5 +471,39 @@ mod tests {
             archive.sha256.as_deref(),
             Some("5bbfc12a68774bfca7932b416ed604d15ec850b7ce4ff007f6ca2bfab5bd61e5")
         );
+    }
+
+    #[test]
+    fn multibyte_utf8_straddling_slice_windows_does_not_panic() {
+        let sha = "5bbfc12a68774bfca7932b416ed604d15ec850b7ce4ff007f6ca2bfab5bd61e5";
+        // Try all 4 byte alignments so 3-byte UTF-8 characters (`€`) are guaranteed to straddle
+        // both the `abs_pos - 256` and `abs_pos + 1024` byte offsets.
+        for pad in 0..4 {
+            let lead = "a".repeat(pad);
+            let list_html = format!(
+                "{}{lead}<a href=\"/download/release/2840\"><span>{}</span>2.84.0</a>",
+                "€".repeat(40),
+                " ".repeat(180),
+            );
+            assert_eq!(
+                parse_release_list_url(&list_html, "2.84.0", ETLEGACY_OFFICIAL_BASE_URL).as_deref(),
+                Some("https://www.etlegacy.com/download/release/2840")
+            );
+
+            let release_html = format!(
+                "<a data-href=\"/download/file/727\" title=\"etlegacy-mod-v2.84.0.zip\">d</a>\
+                 <dl><dt>Archive</dt><dd>etlegacy-mod-v2.84.0.zip</dd>\
+                 <dt>SHA-256</dt><dd>{sha}</dd></dl>{lead}{}",
+                "€".repeat(450),
+            );
+            let archive =
+                parse_release_mod_archive(&release_html, "2.84.0", ETLEGACY_OFFICIAL_BASE_URL)
+                    .expect("parsed mod archive with multibyte UTF-8 tail");
+            assert_eq!(
+                archive.download_url,
+                "https://www.etlegacy.com/download/file/727"
+            );
+            assert_eq!(archive.sha256.as_deref(), Some(sha));
+        }
     }
 }

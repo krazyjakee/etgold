@@ -456,3 +456,22 @@ fn a_session_reports_up_to_date_failures_and_manual_installs() {
     assert!(updater.finish().is_err(), "nothing is ready to finish");
     std::fs::remove_dir_all(folder).unwrap();
 }
+
+#[test]
+fn control_chars_and_non_loopback_http_are_refused() {
+    for bad in [
+        "https://github.com/o/r\r\n",
+        "https://github.com/o/r\x00",
+        "https://github.com/o\n/r",
+        "https://github.com/o/r\x7f",
+    ] {
+        assert!(Releases::from_url(bad, "0.1.0").is_err(), "{bad:?}");
+    }
+
+    // Non-loopback plain HTTP is rejected by the transport's `https_only(true)` policy
+    // before any network connection is attempted.
+    let err = Releases::new("http://192.0.2.1:8080", "o/r", "0.1.0")
+        .latest()
+        .unwrap_err();
+    assert!(err.to_ascii_lowercase().contains("https"), "{err}");
+}

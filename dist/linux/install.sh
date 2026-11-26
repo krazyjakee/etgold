@@ -46,8 +46,32 @@ for sz in 16 32 48 64 128 256 512; do
   fi
 done
 
-# Point Exec= at absolute path if ~/.local/bin is not in the desktop session's PATH
-sed -i "s|^Exec=etgold %u$|Exec=${BIN_DIR}/etgold %u|" "$PREFIX/applications/etgold.desktop"
+# Point Exec= at absolute path if ~/.local/bin is not in the desktop session's PATH.
+# Quote and escape paths containing whitespace or XDG Desktop Entry Exec reserved characters.
+desktop_file="$PREFIX/applications/etgold.desktop"
+tmp_desktop="$(mktemp "${desktop_file}.XXXXXX")"
+trap 'rm -f "$tmp_desktop"' EXIT
+EXEC_BIN="${BIN_DIR}/etgold" awk '
+  BEGIN {
+    bin = ENVIRON["EXEC_BIN"]
+    if (bin ~ /[[:space:]"'\''\\`$><~|&;*?#()]/) {
+      out = ""
+      for (i = 1; i <= length(bin); i++) {
+        c = substr(bin, i, 1)
+        if (c == "\\") out = out "\\\\\\\\"
+        else if (c == "\"" || c == "$" || c == "`") out = out "\\\\" c
+        else out = out c
+      }
+      exec_line = "Exec=\"" out "\" %u"
+    } else {
+      exec_line = "Exec=" bin " %u"
+    }
+  }
+  $0 == "Exec=etgold %u" { print exec_line; next }
+  { print }
+' "$desktop_file" > "$tmp_desktop"
+mv -f "$tmp_desktop" "$desktop_file"
+chmod 644 "$desktop_file"
 
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$PREFIX/applications" || true
 command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -f -t "$PREFIX/icons/hicolor" || true

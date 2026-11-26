@@ -47,11 +47,11 @@ pub fn register_net_cvars(cvars: &mut CvarRegistry) -> Result<(), CvarError> {
     cvars.register(CL_EXTRAPOLATION_MARGIN, "1", CvarFlags::ARCHIVE)?;
     cvars.register(CL_TIMENUDGE, "0", CvarFlags::TEMP)?;
     cvars.register(CL_SHOWTIMEDELTA, "0", CvarFlags::TEMP)?;
-    cvars.register(RCON_PASSWORD, "", CvarFlags::TEMP)?;
-    cvars.register(RCON_ADDRESS, "", CvarFlags::empty())?;
+    cvars.register(RCON_PASSWORD, "", CvarFlags::TEMP | CvarFlags::PROTECTED)?;
+    cvars.register(RCON_ADDRESS, "", CvarFlags::PROTECTED)?;
     // `cl_cvars.c`: `Cvar_Get("password", "", CVAR_USERINFO)` so `/password x`, cfg files and
-    // `+set password x` reach the server (#233).
-    cvars.register(PASSWORD, "", CvarFlags::USERINFO)?;
+    // `+set password x` reach the server (#233), marked `PROTECTED` so servers cannot alter it.
+    cvars.register(PASSWORD, "", CvarFlags::USERINFO | CvarFlags::PROTECTED)?;
     cvars.register(CL_PACKETLOSS, "0", CvarFlags::CHEAT)?;
     cvars.register(CL_PACKETDELAY, "0", CvarFlags::CHEAT)?;
     cvars.register(CL_PACKETDUP, "1", CvarFlags::ARCHIVE)?;
@@ -134,6 +134,16 @@ mod tests {
                 .flags()
                 .contains(CvarFlags::CHEAT)
         );
+        for name in [RCON_PASSWORD, RCON_ADDRESS, PASSWORD] {
+            assert!(
+                cvars
+                    .get(name)
+                    .unwrap()
+                    .flags()
+                    .contains(CvarFlags::PROTECTED),
+                "{name} must be PROTECTED"
+            );
+        }
 
         cvars.set(CL_TIMENUDGE, "-50").unwrap();
         cvars.set(CL_TIMEOUT, "30").unwrap();
@@ -164,7 +174,7 @@ mod tests {
         cvars.set(PASSWORD, "early").unwrap();
         register_net_cvars(&mut cvars).unwrap();
         let flags = cvars.get(PASSWORD).unwrap().flags();
-        assert!(flags.contains(CvarFlags::USERINFO));
+        assert!(flags.contains(CvarFlags::USERINFO | CvarFlags::PROTECTED));
         assert!(!flags.contains(CvarFlags::ARCHIVE));
         assert_eq!(cvars.get_str(PASSWORD), Some("early"));
 

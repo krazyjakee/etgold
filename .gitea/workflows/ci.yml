@@ -11,6 +11,8 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # Never contact the public release repository from automated runs.
+  ETGOLD_NO_UPDATE: "1"
 
 jobs:
   check:
@@ -81,7 +83,7 @@ jobs:
       # Opt-in (#249): the `*_etmain` cells against the vanilla 2.60b `etded.exe` under wine.
       # Runs only when the runner sets the `ETGOLD_VANILLA_ETDED_DIR` repository / runner
       # variable to a W:ET 2.60b install. Informational until the known 2.60b prediction
-      # divergences (docs/testing-live-harness.md) are fixed.
+      # divergences (see crates/etgold-cgame/tests/live_etlded.rs) are fixed.
       - name: Run etmain cells against vanilla 2.60b etded (wine, opt-in)
         if: vars.ETGOLD_VANILLA_ETDED_DIR != ''
         continue-on-error: true
