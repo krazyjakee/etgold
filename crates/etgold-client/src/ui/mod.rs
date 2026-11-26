@@ -20,6 +20,7 @@ pub mod fonts;
 pub mod hazards;
 pub mod hud;
 pub mod hud_editor;
+pub mod hud_head;
 pub mod hud_extras;
 pub mod hud_layout;
 pub mod hud_timers;
@@ -189,6 +190,7 @@ impl Plugin for EtUiPlugin {
             fireteam::FireteamPlugin,
             stats::StatsPlugin,
             debriefing::DebriefingPlugin,
+            hud_head::HudHeadPlugin,
             limbo_preview::LimboPreviewPlugin,
         ))
         .add_systems(

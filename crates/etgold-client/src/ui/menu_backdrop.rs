@@ -7,8 +7,8 @@
 //! [`UiVfsImages`] textures (dual scrolling `textures/skies_sd/wurzburg_clouds`, two
 //! flashing `textures/skies_sd/ydnar_lightning` storm-lightning stages with triangle/noise waves,
 //! and pulsing `ui/assets/background_mask` vignette via `tcMod stretch sin`), subtle top/bottom
-//! `ui/assets/blackgrad` bands, centred `ui/assets/etl_logo_huge` (fallback
-//! `ui/assets/et_logo_huge` — full opacity on the Main Menu, 25% darkened watermark behind the
+//! `ui/assets/blackgrad` bands, centred `ui/assets/et_logo_huge`
+//! emblem (full opacity on the Main Menu, 25% darkened watermark behind the
 //! Server Browser), bottom-corner company logos (`logo_sd`, `logo_atvi`, `logo_id` at 25% alpha
 //! on the Main Menu), and the smooth `fadebox_black` fade-in matching `main_opener`. When none of
 //! these images are in the VFS the backdrop stays hidden and the procedural look is unchanged.
@@ -41,9 +41,7 @@ pub const YDNAR_LIGHTNING: &str = "textures/skies_sd/ydnar_lightning";
 pub const BACKGROUND_MASK: &str = "ui/assets/background_mask";
 /// Vertical black gradient framing band.
 pub const BLACKGRAD: &str = "ui/assets/blackgrad";
-/// Large ET:Legacy emblem (preferred when mounted).
-pub const ETL_LOGO: &str = "ui/assets/etl_logo_huge";
-/// Large Wolfenstein: Enemy Territory emblem (stock fallback).
+/// Large Wolfenstein: Enemy Territory emblem (stock W:ET).
 pub const LOGO: &str = "ui/assets/et_logo_huge";
 /// Bottom-left Splash Damage emblem (`ui/main.menu` `sd_logo`).
 pub const LOGO_SD: &str = "ui/assets/logo_sd";
@@ -103,7 +101,7 @@ pub enum BackdropLayer {
     TopBand,
     /// Full-width band at the bottom (flipped gradient).
     BottomBand,
-    /// Centred large logo (`etl_logo_huge` / `et_logo_huge`).
+    /// Centred large logo (`et_logo_huge`).
     Logo,
     /// Bottom-left Splash Damage watermark (Main Menu only).
     LogoSd,
@@ -170,7 +168,7 @@ pub fn backdrop_layer_rect(layer: BackdropLayer, vs: &VirtualScreen, aspect: f32
         }
         BackdropLayer::Logo => {
             // Preserve the loaded logo's natural aspect ratio (2:1 stock `et_logo_huge` ->
-            // 400x200 virtual units; 1:1 `etl_logo_huge` -> 200x200 virtual units), centered.
+            // 400x200 virtual units; 1:1 square -> 200x200 virtual units), centered.
             const MAX_LOGO_VIRTUAL_WIDTH: f32 = 600.0;
             let (w, h) = if LOGO_RECT.h * aspect <= MAX_LOGO_VIRTUAL_WIDTH {
                 (LOGO_RECT.h * aspect, LOGO_RECT.h)
@@ -650,7 +648,6 @@ pub fn update_menu_backdrop_system(
     let has_art = animated_active
         || ui_images.contains(WURZBURG_CLOUDS)
         || ui_images.contains(CLOUDS)
-        || ui_images.contains(ETL_LOGO)
         || ui_images.contains(LOGO);
     let visible = has_art;
     for mut vis in &mut roots {
@@ -873,16 +870,16 @@ mod tests {
             assert!((et.x + et.w * 0.5 - w * 0.5).abs() < 1e-2);
             assert!((et.y + et.h * 0.5 - h * 0.5).abs() < 1e-2);
 
-            // ET:Legacy 1:1 `etl_logo_huge.tga` (512x512) -> 200x200 virtual units, centered.
-            let etl = backdrop_layer_rect(BackdropLayer::Logo, &vs, 1.0);
+            // 1:1 square logo (512x512) -> 200x200 virtual units, centered.
+            let sq = backdrop_layer_rect(BackdropLayer::Logo, &vs, 1.0);
             assert!(
-                (etl.w / etl.h - 1.0).abs() < 1e-3,
+                (sq.w / sq.h - 1.0).abs() < 1e-3,
                 "1:1 logo distorted at {w}x{h}"
             );
-            assert!((etl.w - 200.0 * scale).abs() < 1e-2);
-            assert!((etl.h - 200.0 * scale).abs() < 1e-2);
-            assert!((etl.x + etl.w * 0.5 - w * 0.5).abs() < 1e-2);
-            assert!((etl.y + etl.h * 0.5 - h * 0.5).abs() < 1e-2);
+            assert!((sq.w - 200.0 * scale).abs() < 1e-2);
+            assert!((sq.h - 200.0 * scale).abs() < 1e-2);
+            assert!((sq.x + sq.w * 0.5 - w * 0.5).abs() < 1e-2);
+            assert!((sq.y + sq.h * 0.5 - h * 0.5).abs() < 1e-2);
         }
     }
 

@@ -47,25 +47,24 @@ impl EtColor {
         ET_COLOR_TABLE[(index & 31) as usize]
     }
 
-    /// Maps the character following `^` to its canonical W:ET color.
+    /// Maps the character following `^` to its canonical W:ET / ET:Legacy color.
     ///
-    /// Supports `0`–`9`, `:`–`@`, `A`–`Z`, and `a`–`z` using the canonical
-    /// Wolfenstein: Enemy Territory formula `((c - '0') & 31)` so uppercase
-    /// and lowercase letters map identically. Returns `None` for non-color
-    /// characters (such as whitespace, punctuation outside `:`–`@`, or non-ASCII).
+    /// Matches W:ET / ET:Legacy `Q_IsColorString`: any printable ASCII graphic
+    /// character other than `^` (which escapes a literal caret via `^^`) is a
+    /// valid color code. `^*` (`COLOR_NULL` in ET:Legacy) resets to the default
+    /// foreground color ([`Self::WHITE`]); all other printable ASCII graphic
+    /// characters use `((c - '0') & 31)` into [`ET_COLOR_TABLE`]. Returns `None`
+    /// for `^`, whitespace, control characters, and non-ASCII characters.
     #[must_use]
     pub const fn from_code(code: char) -> Option<Self> {
-        if !code.is_ascii() {
+        if !code.is_ascii_graphic() || code == '^' {
             return None;
         }
-        let byte = code as u8;
-        match byte {
-            b'0'..=b'@' | b'A'..=b'Z' | b'a'..=b'z' => {
-                let idx = byte.wrapping_sub(b'0') & 31;
-                Some(ET_COLOR_TABLE[idx as usize])
-            }
-            _ => None,
+        if code == '*' {
+            return Some(Self::WHITE);
         }
+        let idx = (code as u8).wrapping_sub(b'0') & 31;
+        Some(ET_COLOR_TABLE[idx as usize])
     }
 
     /// Converts this color to normalized floating-point RGB in `0.0..=1.0`.
@@ -282,9 +281,21 @@ mod tests {
         assert_eq!(EtColor::from_code('a'), Some(EtColor::new(255, 153, 26)));
         assert_eq!(EtColor::from_code('d'), Some(EtColor::new(0, 128, 255)));
 
+        // ET:Legacy `^*` (`COLOR_NULL`) resets to default white, and other printable ASCII
+        // punctuation codes map through `ColorIndex(c) = ((c - '0') & 31)`.
+        assert_eq!(EtColor::from_code('*'), Some(EtColor::WHITE));
+        assert_eq!(
+            EtColor::from_code('!'),
+            Some(ET_COLOR_TABLE[(b'!'.wrapping_sub(b'0') & 31) as usize])
+        );
+        assert_eq!(
+            EtColor::from_code('-'),
+            Some(ET_COLOR_TABLE[(b'-'.wrapping_sub(b'0') & 31) as usize])
+        );
+
         // Non-color characters return None.
         assert_eq!(EtColor::from_code(' '), None);
-        assert_eq!(EtColor::from_code('!'), None);
+        assert_eq!(EtColor::from_code('\n'), None);
         assert_eq!(EtColor::from_code('^'), None);
         assert_eq!(EtColor::from_code('é'), None);
     }
@@ -330,10 +341,23 @@ mod tests {
         );
         assert_eq!(strip_colors("^^^2Green"), "^Green");
 
-        // Trailing lone caret and unknown escape remain literal.
+        // Trailing lone caret and whitespace escape remain literal.
         assert_eq!(strip_colors("trail^"), "trail^");
-        assert_eq!(strip_colors("^!literal"), "^!literal");
+        assert_eq!(strip_colors("^ literal"), "^ literal");
         assert_eq!(strip_colors("^^^^"), "^^");
+
+        // ET:Legacy `^*` reset and printable punctuation escapes are parsed and stripped (#317).
+        assert_eq!(
+            parse_color_spans("Deploying in ^327 ^*seconds"),
+            vec![
+                ColorSpan::new(EtColor::WHITE, "Deploying in "),
+                ColorSpan::new(EtColor::YELLOW, "27 "),
+                ColorSpan::new(EtColor::WHITE, "seconds"),
+            ]
+        );
+        assert_eq!(strip_colors("Deploying in ^327 ^*seconds"), "Deploying in 27 seconds");
+        assert_eq!(strip_colors("27 ^*seconds"), "27 seconds");
+        assert_eq!(strip_colors("^!stripped"), "stripped");
     }
 
     #[test]
@@ -342,7 +366,8 @@ mod tests {
             "",
             "Plain text",
             "^1[^7ET^4Gold^1] ^aPlayer^^99^7: ^2Hello^!",
-            "^0^1^2^3^4^5^6^7^8^9^a^A^z^Z^",
+            "Deploying in ^327 ^*seconds",
+            "^0^1^2^3^4^5^6^7^8^9^a^A^z^Z^*^ ",
             "UTF-8 ^3日本語^7テスト^^",
         ];
 

@@ -103,7 +103,6 @@ pub fn render_branded_fallback_backdrop_system(
     let cur = *screen.get();
     let has_vfs_backdrop = ui_images.contains(crate::ui::menu_backdrop::WURZBURG_CLOUDS)
         || ui_images.contains(crate::ui::menu_backdrop::CLOUDS)
-        || ui_images.contains(crate::ui::menu_backdrop::ETL_LOGO)
         || ui_images.contains(crate::ui::menu_backdrop::LOGO);
 
     let show = match cur {

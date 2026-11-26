@@ -213,6 +213,15 @@ pub struct HudVitalsGroup;
 #[derive(Component)]
 pub struct HudPortraitFrame;
 
+/// Container around the 2D class-icon fallback inside [`HudPortraitFrame`], hidden whenever the
+/// live 3D character head portrait ([`HudHeadPortraitImage`]) is active (#317).
+#[derive(Component)]
+pub struct HudPortraitClassFallback;
+
+/// Native `bevy_ui` `ImageNode` displaying the 3D rendered player head (`CG_DrawHead`, #317).
+#[derive(Component)]
+pub struct HudHeadPortraitImage;
+
 #[derive(Component)]
 pub struct HudCrosshairRoot;
 
@@ -398,7 +407,8 @@ fn spawn_bottom_left_vitals(root: &mut ChildSpawnerCommands<'_>) {
         layout::bar_icon(layout::HEALTH_BAR),
     );
 
-    // Class portrait (stands in for the 3D `hudhead`): team-coloured frame + `ic_<class>`.
+    // 3D character head portrait (`hudhead`, #317) with 2D `ic_<class>` fallback when headless /
+    // spectating / before VFS mounts, plus the top-right rank insignia.
     root.spawn((
         HudComponentTag::new("hudhead", layout::PORTRAIT),
         HudAnchor::auto(layout::PORTRAIT),
@@ -412,34 +422,45 @@ fn spawn_bottom_left_vitals(root: &mut ChildSpawnerCommands<'_>) {
         BorderColor::all(HUD_BORDER),
     ))
     .with_children(|frame| {
-        frame.spawn((
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Percent(0.0),
-                top: Val::Percent(11.25),
-                width: Val::Percent(100.0),
-                height: Val::Percent(77.5),
-                ..default()
-            },
-            HudDynamicIcon::Class,
-            vfs_image_bundle(""),
-        ));
         frame
-            .spawn((
-                Node {
-                    justify_content: JustifyContent::Center,
-                    align_items: AlignItems::Center,
-                    ..fill_parent()
-                },
-                HudDynamicIcon::Class,
-                VfsFallback::new(""),
-            ))
-            .with_children(|fb| {
-                fb.spawn((
-                    HudTextRole::ClassBadge,
-                    hud_text("", TS_HUD, theme::TEXT_PARCHMENT, Justify::Center),
+            .spawn((fill_parent(), HudPortraitClassFallback))
+            .with_children(|fallback_box| {
+                fallback_box.spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Percent(0.0),
+                        top: Val::Percent(11.25),
+                        width: Val::Percent(100.0),
+                        height: Val::Percent(77.5),
+                        ..default()
+                    },
+                    HudDynamicIcon::Class,
+                    vfs_image_bundle(""),
                 ));
+                fallback_box
+                    .spawn((
+                        Node {
+                            justify_content: JustifyContent::Center,
+                            align_items: AlignItems::Center,
+                            ..fill_parent()
+                        },
+                        HudDynamicIcon::Class,
+                        VfsFallback::new(""),
+                    ))
+                    .with_children(|fb| {
+                        fb.spawn((
+                            HudTextRole::ClassBadge,
+                            hud_text("", TS_HUD, theme::TEXT_PARCHMENT, Justify::Center),
+                        ));
+                    });
             });
+        // 3D rendered character face (`CG_DrawHead`, driven by `ui::hud_head`).
+        frame.spawn((
+            fill_parent(),
+            HudHeadPortraitImage,
+            ImageNode::default(),
+            Visibility::Hidden,
+        ));
         // Rank insignia badge (the `statsdisplay` slot holds the skill columns).
         frame.spawn((
             Node {

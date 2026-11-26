@@ -37,7 +37,9 @@ pub use buses::{
 pub use cache::{AudioVfs, SoundCache, normalize_sound_path};
 pub use channels::{SOUND_RANGE_DEFAULT, SoundChannel, SoundFlags, et_distance_gain};
 pub use music::{
-    MusicCommand, music_from_configstring, music_from_configstrings, parse_music_server_command,
+    ALLIES_LOSE_MUSIC, ALLIES_WIN_MUSIC, AXIS_LOSE_MUSIC, AXIS_WIN_MUSIC, MusicCommand,
+    intermission_music_command, intermission_music_track, music_from_configstring,
+    music_from_configstrings, parse_music_server_command,
 };
 pub use playback::{
     ActiveLoopingSound, BufferedSoundScripts, ChannelSounds, ClearLoopingSoundsEvent,

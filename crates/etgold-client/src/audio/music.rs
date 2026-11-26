@@ -13,6 +13,61 @@ pub const CS_MUSIC: u16 = 2;
 pub const CS_MUSIC_QUEUE: u16 = 27;
 /// Loop name meaning "play once, then return to the previous loop" (`mu_play`).
 pub const ONE_TIME_ONLY: &str = "onetimeonly";
+/// Stock W:ET intermission victory track for Axis (`sound/music/axis_win.wav`).
+pub const AXIS_WIN_MUSIC: &str = "sound/music/axis_win.wav";
+/// Stock W:ET intermission victory track for Allies (`sound/music/allies_win.wav`).
+pub const ALLIES_WIN_MUSIC: &str = "sound/music/allies_win.wav";
+/// Optional mod/custom defeat track for Axis (`sound/music/axis_lose.wav`).
+pub const AXIS_LOSE_MUSIC: &str = "sound/music/axis_lose.wav";
+/// Optional mod/custom defeat track for Allies (`sound/music/allies_lose.wav`).
+pub const ALLIES_LOSE_MUSIC: &str = "sound/music/allies_lose.wav";
+
+/// Selects the end-of-round intermission music track for a map winner (`CS_MULTI_MAPWINNER`)
+/// and local player team (`CG_Debriefing_Setup` / `CG_DrawIntermission`, #317).
+///
+/// Prefers team-specific defeat tracks (`axis_lose.wav` / `allies_lose.wav`) when the local
+/// player is on the losing team and `has_track` confirms the file exists in the mounted VFS,
+/// otherwise falls back to stock W:ET's `sound/music/axis_win.wav` or
+/// `sound/music/allies_win.wav`.
+#[must_use]
+pub fn intermission_music_track(
+    winner: etgold_cgame::Team,
+    local_team: Option<etgold_cgame::Team>,
+    has_track: impl Fn(&str) -> bool,
+) -> Option<&'static str> {
+    match winner {
+        etgold_cgame::Team::Axis => {
+            if local_team == Some(etgold_cgame::Team::Allies) && has_track(ALLIES_LOSE_MUSIC) {
+                Some(ALLIES_LOSE_MUSIC)
+            } else {
+                Some(AXIS_WIN_MUSIC)
+            }
+        }
+        etgold_cgame::Team::Allies => {
+            if local_team == Some(etgold_cgame::Team::Axis) && has_track(AXIS_LOSE_MUSIC) {
+                Some(AXIS_LOSE_MUSIC)
+            } else {
+                Some(ALLIES_WIN_MUSIC)
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Builds the one-shot [`MusicCommand::Start`] for intermission victory/defeat music (#317).
+#[must_use]
+pub fn intermission_music_command(
+    winner: etgold_cgame::Team,
+    local_team: Option<etgold_cgame::Team>,
+    has_track: impl Fn(&str) -> bool,
+) -> Option<MusicCommand> {
+    let track = intermission_music_track(winner, local_team, has_track)?;
+    Some(MusicCommand::Start {
+        intro: track.to_owned(),
+        loop_track: String::new(),
+        fade_in_ms: 0,
+    })
+}
 
 /// Music control request.
 #[derive(Message, Debug, Clone, PartialEq)]
@@ -470,5 +525,57 @@ mod tests {
         assert_eq!(m.tick(200.0), vec![MusicAction::Stop, MusicAction::StopAll]);
         m.apply(&parse_music_server_command("rockandroll").unwrap(), 300.0);
         assert_eq!(m.all_fade.value(1300.0), 1.0);
+    }
+
+    #[test]
+    fn intermission_music_selects_win_and_optional_lose_tracks() {
+        use etgold_cgame::Team;
+
+        // Stock pak0 only ships axis_win.wav and allies_win.wav.
+        let stock_only = |p: &str| matches!(p, AXIS_WIN_MUSIC | ALLIES_WIN_MUSIC);
+        assert_eq!(
+            intermission_music_track(Team::Axis, Some(Team::Axis), stock_only),
+            Some(AXIS_WIN_MUSIC)
+        );
+        assert_eq!(
+            intermission_music_track(Team::Axis, Some(Team::Allies), stock_only),
+            Some(AXIS_WIN_MUSIC)
+        );
+        assert_eq!(
+            intermission_music_track(Team::Allies, Some(Team::Allies), stock_only),
+            Some(ALLIES_WIN_MUSIC)
+        );
+        assert_eq!(
+            intermission_music_track(Team::Allies, Some(Team::Axis), stock_only),
+            Some(ALLIES_WIN_MUSIC)
+        );
+        assert_eq!(
+            intermission_music_track(Team::Spectator, Some(Team::Axis), stock_only),
+            None
+        );
+
+        // When a mod provides lose tracks, losing team hears its defeat track.
+        let with_lose = |_: &str| true;
+        assert_eq!(
+            intermission_music_track(Team::Axis, Some(Team::Allies), with_lose),
+            Some(ALLIES_LOSE_MUSIC)
+        );
+        assert_eq!(
+            intermission_music_track(Team::Allies, Some(Team::Axis), with_lose),
+            Some(AXIS_LOSE_MUSIC)
+        );
+        assert_eq!(
+            intermission_music_track(Team::Axis, Some(Team::Spectator), with_lose),
+            Some(AXIS_WIN_MUSIC)
+        );
+
+        assert_eq!(
+            intermission_music_command(Team::Allies, Some(Team::Allies), stock_only),
+            Some(MusicCommand::Start {
+                intro: ALLIES_WIN_MUSIC.to_owned(),
+                loop_track: String::new(),
+                fade_in_ms: 0,
+            })
+        );
     }
 }
