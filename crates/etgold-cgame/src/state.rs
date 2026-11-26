@@ -295,6 +295,15 @@ pub struct CGameState {
     /// `CS_CHARACTERS` by offset (`cgs.gameCharacters`: custom `.char` files).
     #[serde(default)]
     pub characters: BTreeMap<u16, String>,
+    /// Interpolated world origin of the viewed player's active planted `WP_SATCHEL`
+    /// (`cg.satchelCharge`, matched via `s1->weapon == WP_SATCHEL && s1->clientNum == ps.clientNum`,
+    /// #394).
+    #[serde(default)]
+    pub satchel_charge_origin: Option<Vec3>,
+    /// Server time (ms) when the viewed medic last revived a teammate (`cg.lastReviveTime`,
+    /// `EV_PLAYER_REVIVE` with `ent.client_num == ctx.local_client_num`, #395).
+    #[serde(default)]
+    pub last_revive_time_ms: Option<i32>,
 }
 
 impl CGameState {
@@ -2142,11 +2151,22 @@ impl CGameRuntime {
         let et_events = et_events_base(self.events.profile());
         self.frame_looping.clear();
         self.frame_triggered_mines.clear();
+        self.state.satchel_charge_origin = None;
         self.events
             .begin_entity_frame(self.interpolator.snap().map_or(time, |s| s.server_time));
         for ent in &interpolated {
             self.events
                 .dispatch_entity_events(&ent.state, ent.origin, &ev_ctx, &mut out);
+
+            // `CG_Missile` (`cg_ents.c:1248-1254`): track the viewed player's planted satchel
+            // via `s1->clientNum == cg.snap->ps.clientNum` so the detonator works both locally
+            // and while spectating a Covert Ops (#394).
+            if ent.e_type == ET_MISSILE
+                && ent.weapon == WeaponId::Satchel.as_i32()
+                && ent.state.client_num == snap_ps.client_num
+            {
+                self.state.satchel_charge_origin = Some(ent.origin);
+            }
 
             // `G_LandmineTriggered` / `CG_Missile`: stepping on an armed landmine sets
             // `es.effect1Time = 2` (no `EV_*` event) and triggers `mine_on.wav` once.
@@ -2259,6 +2279,9 @@ impl CGameRuntime {
             }
         }
         self.events.end_entity_frame();
+        if let Some(revive_ms) = self.events.take_last_revive_time_ms() {
+            self.state.last_revive_time_ms = Some(revive_ms);
+        }
         // `CG_AddSoundWeapon` for the local or followed player (`cg.predictedPlayerEntity` is
         // omitted from the snapshot's entity list, #386).
         if predicted_entity_visible(predicted_ps, self.state.game_profile)
@@ -2328,8 +2351,7 @@ impl CGameRuntime {
             if matches!(event, EntityEvent::FireWeapon | EntityEvent::FireWeaponB) && parm != 0 {
                 continue;
             }
-            // `CG_FireWeapon` / `EV_FILL_CLIP` (`PM_BeginWeaponReload`) for the playerstate
-            // client: the first-person weapon kicks, and starts its reload cycle.
+            // `CG_FireWeapon` for the playerstate client: kick the first-person weapon.
             match event {
                 EntityEvent::FireWeapon
                 | EntityEvent::FireWeaponB
@@ -2337,7 +2359,6 @@ impl CGameRuntime {
                 | EntityEvent::Mg42Fire
                 | EntityEvent::MountedMg42Fire
                 | EntityEvent::FireWeaponAaGun => self.viewmodel.on_fire(),
-                EntityEvent::FillClip => self.viewmodel.on_reload(),
                 _ => {}
             }
             if !following {
@@ -2464,14 +2485,17 @@ impl CGameRuntime {
         });
 
         if !view.third_person {
-            let active_def = self.viewmodel.active_weapon.def();
+            let emitted_weapon = WeaponId::from_i32(predicted_ps.weapon).unwrap_or(WeaponId::None);
+            let model_path = if emitted_weapon == WeaponId::None {
+                String::new()
+            } else {
+                emitted_weapon.def().viewmodel_path.to_owned()
+            };
             out.render.push(CGameRenderEvent::ViewModelUpdate {
-                weapon: self.viewmodel.active_weapon,
-                model_path: active_def.viewmodel_path.to_owned(),
+                weapon: emitted_weapon,
+                model_path,
                 offset: self.viewmodel.total_offset(),
                 angles_deg: self.viewmodel.total_angles_deg(),
-                overheat: self.viewmodel.overheat,
-                reload_progress: self.viewmodel.reload_progress(),
                 crosshair_spread: self.viewmodel.crosshair_spread_radius,
             });
         } else if predicted_entity_visible(predicted_ps, self.state.game_profile) {
@@ -3510,32 +3534,33 @@ mod tests {
         .unwrap()
     }
 
-    fn viewmodel_update(out: &CGameOutput) -> (Vec3, Vec3, Option<f32>) {
+    fn viewmodel_update(out: &CGameOutput) -> (WeaponId, Vec3, Vec3) {
         out.render
             .iter()
             .find_map(|r| match r {
                 CGameRenderEvent::ViewModelUpdate {
+                    weapon,
                     offset,
                     angles_deg,
-                    reload_progress,
                     ..
-                } => Some((*offset, *angles_deg, *reload_progress)),
+                } => Some((*weapon, *offset, *angles_deg)),
                 _ => None,
             })
             .expect("first-person viewmodel")
     }
 
-    /// #273: weapon fire kicks the first-person weapon and `EV_FILL_CLIP` starts its reload.
+    /// #273 / #391: weapon fire kicks the first-person weapon, and becoming unarmed emits
+    /// `WeaponId::None` cleanly before switching to another weapon.
     #[test]
-    fn local_fire_and_reload_events_drive_the_viewmodel() {
+    fn local_fire_event_and_unarmed_transitions_drive_the_viewmodel() {
         let mut rt = CGameRuntime::default();
         for seq in 0..3 {
             frame_with_event(&mut rt, seq, EntityEvent::None, |_| {});
         }
-        let (offset, angles, reload) =
+        let (weapon, offset, angles) =
             viewmodel_update(&frame_with_event(&mut rt, 3, EntityEvent::None, |_| {}));
-        assert!(reload.is_none());
-        let (fired_offset, fired_angles, _) = viewmodel_update(&frame_with_event(
+        assert_eq!(weapon, WeaponId::Mp40);
+        let (_, fired_offset, fired_angles) = viewmodel_update(&frame_with_event(
             &mut rt,
             4,
             EntityEvent::FireWeapon,
@@ -3545,12 +3570,26 @@ mod tests {
             fired_offset != offset || fired_angles != angles,
             "recoil: {fired_offset:?} {fired_angles:?}"
         );
-        let (_, _, reload) =
-            viewmodel_update(&frame_with_event(&mut rt, 5, EntityEvent::FillClip, |_| {}));
-        assert!(
-            reload.is_some_and(|p| (0.0..1.0).contains(&p)),
-            "{reload:?}"
-        );
+
+        // Becoming unarmed clears the emitted weapon instead of retaining MP40.
+        let (unarmed_weapon, unarmed_offset, unarmed_angles) = viewmodel_update(&frame_with_event(
+            &mut rt,
+            5,
+            EntityEvent::None,
+            |ps| {
+                ps.weapon = WeaponId::None.as_i32();
+            },
+        ));
+        assert_eq!(unarmed_weapon, WeaponId::None);
+        assert_eq!(unarmed_offset, Vec3::ZERO);
+        assert_eq!(unarmed_angles, Vec3::ZERO);
+
+        // Switching to a different weapon emits the new weapon.
+        let (next_weapon, _, _) =
+            viewmodel_update(&frame_with_event(&mut rt, 6, EntityEvent::None, |ps| {
+                ps.weapon = WeaponId::Luger.as_i32();
+            }));
+        assert_eq!(next_weapon, WeaponId::Luger);
     }
 
     /// #273: limbo without anyone to follow (`PM_SPECTATOR`) keeps the third-person death
@@ -4522,5 +4561,122 @@ mod tests {
         assert_eq!(batched_out.shots[0].weapon, WeaponId::Mp40);
         assert_eq!(rt.weapon_selection.last_fired_weapon, WeaponId::Mp40.as_i32());
         assert!(rt.viewmodel.recoil_angles.x < 0.0);
+    }
+
+    #[test]
+    fn satchel_charge_origin_tracks_viewed_client_locally_and_while_spectating() {
+        // #394: `ET_MISSILE` `WP_SATCHEL` ownership is in `s1.client_num`, matched against
+        // `snap.ps.client_num` so both local Covert Ops and spectators see the planted satchel.
+        let mut rt = CGameRuntime::default();
+        let clipmap = ClipMap::empty();
+        let mut ps = PlayerState {
+            client_num: 4,
+            weapon: WeaponId::SatchelDet.as_i32(),
+            pm_flags: PmFlags::FOLLOW.bits() as i32,
+            ..PlayerState::default()
+        };
+        ps.persistant[PERS_TEAM] = Team::Allies as i16;
+        ps.stats[STAT_HEALTH] = 100;
+
+        let mut foreign_satchel = etgold_net::EntityState {
+            number: 80,
+            e_type: ET_MISSILE,
+            weapon: WeaponId::Satchel.as_i32(),
+            client_num: 9,
+            other_entity_num: 4, // decoy: old code checked other_entity_num!
+            ..etgold_net::EntityState::default()
+        };
+        foreign_satchel.pos.tr_base = Vec3::new(100.0, 200.0, 30.0);
+
+        let mut followed_satchel = etgold_net::EntityState {
+            number: 81,
+            e_type: ET_MISSILE,
+            weapon: WeaponId::Satchel.as_i32(),
+            client_num: 4,
+            ..etgold_net::EntityState::default()
+        };
+        followed_satchel.pos.tr_base = Vec3::new(500.0, -100.0, 16.0);
+
+        rt.on_snapshot(Snapshot {
+            server_time: 2000,
+            message_num: 1,
+            valid: true,
+            player_state: ps.clone(),
+            entities: vec![foreign_satchel, followed_satchel],
+            ..Snapshot::default()
+        })
+        .expect("snap");
+        rt.tick_frame(
+            &clipmap,
+            CGameFrameInput {
+                cg_time_ms: 2000,
+                ..CGameFrameInput::default()
+            },
+        )
+        .expect("tick");
+        assert_eq!(
+            rt.state.satchel_charge_origin,
+            Some(Vec3::new(500.0, -100.0, 16.0))
+        );
+
+        // Once the satchel leaves the snapshot (detonated/defused), origin clears.
+        rt.on_snapshot(Snapshot {
+            server_time: 2050,
+            message_num: 2,
+            valid: true,
+            player_state: ps,
+            entities: vec![],
+            ..Snapshot::default()
+        })
+        .expect("snap 2");
+        rt.tick_frame(
+            &clipmap,
+            CGameFrameInput {
+                cg_time_ms: 2050,
+                ..CGameFrameInput::default()
+            },
+        )
+        .expect("tick 2");
+        assert_eq!(rt.state.satchel_charge_origin, None);
+    }
+
+    #[test]
+    fn player_revive_event_updates_cgame_state_last_revive_time() {
+        // #395: `EV_PLAYER_REVIVE` propagates `last_revive_time_ms` into `CGameState`.
+        let mut rt = CGameRuntime::default();
+        let clipmap = ClipMap::empty();
+        let mut ps = PlayerState {
+            client_num: 2,
+            weapon: WeaponId::MedicSyringe.as_i32(),
+            ..PlayerState::default()
+        };
+        ps.persistant[PERS_TEAM] = Team::Axis as i16;
+        ps.stats[STAT_HEALTH] = 100;
+
+        let revive_ent = etgold_net::EntityState {
+            number: 90,
+            e_type: et_events_base(rt.events.profile()) + EntityEvent::PlayerRevive.as_raw(),
+            client_num: 2,
+            event_parm: 5,
+            ..etgold_net::EntityState::default()
+        };
+        rt.on_snapshot(Snapshot {
+            server_time: 3100,
+            message_num: 1,
+            valid: true,
+            player_state: ps,
+            entities: vec![revive_ent],
+            ..Snapshot::default()
+        })
+        .expect("revive snap");
+        rt.tick_frame(
+            &clipmap,
+            CGameFrameInput {
+                cg_time_ms: 3100,
+                ..CGameFrameInput::default()
+            },
+        )
+        .expect("revive tick");
+        assert_eq!(rt.state.last_revive_time_ms, Some(3100));
     }
 }

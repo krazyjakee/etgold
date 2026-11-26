@@ -82,20 +82,16 @@ pub enum CGameRenderEvent {
         /// Entity type (`entityType_t`).
         e_type: i32,
     },
-    /// Update first-person weapon viewmodel transform and visual meters.
+    /// Update first-person weapon viewmodel transform and spread.
     ViewModelUpdate {
-        /// Active weapon.
+        /// Active weapon (`WeaponId::None` when unarmed).
         weapon: WeaponId,
-        /// Model path for the active weapon viewmodel.
+        /// Model path for the active weapon viewmodel (empty when unarmed).
         model_path: String,
         /// Local position offset (bob + recoil) in view space.
         offset: Vec3,
         /// Local angular offset `[pitch, yaw, roll]` (sway + recoil) in degrees.
         angles_deg: Vec3,
-        /// Normalized overheat bar in `0.0..=1.0`.
-        overheat: f32,
-        /// Normalized reload progress in `0.0..=1.0` (`None` when not reloading).
-        reload_progress: Option<f32>,
         /// Current crosshair spread radius in virtual pixels.
         crosshair_spread: f32,
     },
@@ -751,6 +747,7 @@ const fn systeminfo_cvar(name: &'static str, default: &'static str) -> CGameCvar
 /// cgame (`CVAR_ROM | CVAR_USERINFO`).
 pub const CGAME_CVARS: &[CGameCvarDef] = &[
     cvar("cg_fov", "90"),
+    cvar("cg_gunFovOffset", "75"),
     cvar("cg_bobbing", "0.0"),
     cheat_cvar("cg_thirdPerson", "0"),
     cheat_cvar("cg_thirdPersonRange", "80"),

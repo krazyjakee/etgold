@@ -1,5 +1,5 @@
 //! Complete Wolfenstein: Enemy Territory weapon catalog (`WeaponId`, `WeaponDef`) and
-//! first-person viewmodel animation/recoil/overheat/spread state (`ViewModelState`) for Issue #26.
+//! first-person viewmodel animation/recoil/spread state (`ViewModelState`) for Issue #26.
 
 use std::collections::BTreeMap;
 
@@ -9,9 +9,10 @@ use etgold_net::PlayerState;
 use etgold_physics::contents::{ENTITYNUM_NONE, MASK_WATER};
 use etgold_physics::weapon::{
     ANIM_TOGGLEBIT, ATTRIBUT_AKIMBO, ATTRIBUT_SILENCED, FIRING_MODE_ONE_SHOT,
-    FIRING_MODE_THROWABLE, WEAP_ALTSWITCHFROM, WEAP_ALTSWITCHTO, WEAPON_TYPE_MELEE, WEAPON_TYPE_MG,
-    WEAPON_TYPE_PANZER, WEAPON_TYPE_PISTOL, WEAPON_TYPE_RIFLE, WEAPON_TYPE_RIFLENADE,
-    WEAPON_TYPE_SCOPABLE, WEAPON_TYPE_SCOPED, WEAPON_TYPE_SET, WEAPON_TYPE_SETTABLE,
+    FIRING_MODE_THROWABLE, WEAP_ALTSWITCHFROM, WEAP_ALTSWITCHTO, WEAP_IDLE2, WEAPON_TYPE_MELEE,
+    WEAPON_TYPE_MG, WEAPON_TYPE_PANZER, WEAPON_TYPE_PISTOL, WEAPON_TYPE_RIFLE,
+    WEAPON_TYPE_RIFLENADE, WEAPON_TYPE_SCOPABLE, WEAPON_TYPE_SCOPED, WEAPON_TYPE_SET,
+    WEAPON_TYPE_SETTABLE,
 };
 use etgold_physics::{
     CROUCH_VIEWHEIGHT, EntityFlags, HOLDBREATHTIME, PERS_TEAM, PRONEDELAY_JUMP, PmFlags,
@@ -584,10 +585,6 @@ pub enum WeaponAnimState {
     Dropping,
     /// Active firing cycle.
     Firing,
-    /// Reloading magazine/clip.
-    Reloading,
-    /// Locked out due to barrel overheat (Sten / MG42).
-    Overheated,
 }
 
 /// Wraps an angle difference to the shortest signed turn in `[-180, 180)` degrees.
@@ -599,11 +596,11 @@ fn shortest_angle_delta(delta_deg: f32) -> f32 {
     (delta_deg + 180.0).rem_euclid(360.0) - 180.0
 }
 
-/// Client-side first-person weapon viewmodel dynamics: bob, sway, recoil kick spring, reload/draw
-/// animation timers, overheat bar (`0.0..=1.0`), scoped FOV, and crosshair spread radius.
+/// Client-side first-person weapon viewmodel dynamics: bob, sway, recoil kick spring, draw dip,
+/// scoped FOV, and crosshair spread radius.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ViewModelState {
-    /// Currently equipped weapon.
+    /// Currently equipped weapon (`WeaponId::None` when unarmed).
     pub active_weapon: WeaponId,
     /// Current viewmodel animation FSM state.
     pub anim_state: WeaponAnimState,
@@ -619,22 +616,12 @@ pub struct ViewModelState {
     pub recoil_velocity: Vec3,
     /// Spring-simulated recoil pitch/yaw kick in degrees.
     pub recoil_angles: Vec3,
-    /// Remaining reload timer in milliseconds (`0` when not reloading).
-    pub reload_timer_ms: i32,
-    /// Total reload duration for the current reload in milliseconds.
-    pub reload_duration_ms: i32,
     /// Remaining draw/raise timer in milliseconds (`0` when ready).
     pub draw_timer_ms: i32,
     /// Total draw duration in milliseconds.
     pub draw_duration_ms: i32,
     /// Remaining fire cooldown in milliseconds.
     pub fire_cooldown_ms: i32,
-    /// Raw weapon heat units (when locally simulated) synced with `overheat`.
-    pub heat_units: f32,
-    /// Normalized overheat bar in `0.0..=1.0`.
-    pub overheat: f32,
-    /// `true` when barrel reached `overheat_threshold` and is cooling down.
-    pub is_overheated: bool,
     /// `true` when scoped rifle or binoculars zoom is active.
     pub is_scoped: bool,
     /// Effective camera horizontal FOV in degrees.
@@ -647,7 +634,7 @@ pub struct ViewModelState {
 
 impl Default for ViewModelState {
     fn default() -> Self {
-        Self::new(WeaponId::Knife, 90.0)
+        Self::new(WeaponId::None, 90.0)
     }
 }
 
@@ -665,14 +652,9 @@ impl ViewModelState {
             recoil_offset: Vec3::ZERO,
             recoil_velocity: Vec3::ZERO,
             recoil_angles: Vec3::ZERO,
-            reload_timer_ms: 0,
-            reload_duration_ms: 0,
             draw_timer_ms: 0,
             draw_duration_ms: def.draw_time_ms as i32,
             fire_cooldown_ms: 0,
-            heat_units: 0.0,
-            overheat: 0.0,
-            is_overheated: false,
             is_scoped: optics_active(weapon, 0),
             current_fov_deg: if optics_active(weapon, 0) {
                 def.scoped_fov_deg.unwrap_or(base_fov_deg)
@@ -684,21 +666,28 @@ impl ViewModelState {
         }
     }
 
-    /// Trigger a weapon switch animation to `new_weapon`.
+    /// Trigger a weapon switch to `new_weapon` (including clearing to [`WeaponId::None`]).
     pub fn on_weapon_switch(&mut self, new_weapon: WeaponId) {
         if new_weapon == self.active_weapon {
             return;
         }
-        let def = new_weapon.def();
         self.active_weapon = new_weapon;
+        self.fire_cooldown_ms = 0;
+        if new_weapon == WeaponId::None {
+            self.draw_duration_ms = 0;
+            self.draw_timer_ms = 0;
+            self.bob_offset = Vec3::ZERO;
+            self.sway_angles = Vec3::ZERO;
+            self.recoil_offset = Vec3::ZERO;
+            self.recoil_velocity = Vec3::ZERO;
+            self.recoil_angles = Vec3::ZERO;
+            self.is_scoped = false;
+            self.anim_state = WeaponAnimState::Idle;
+            return;
+        }
+        let def = new_weapon.def();
         self.draw_duration_ms = def.draw_time_ms as i32;
         self.draw_timer_ms = self.draw_duration_ms;
-        self.reload_timer_ms = 0;
-        self.reload_duration_ms = 0;
-        self.fire_cooldown_ms = 0;
-        self.heat_units = 0.0;
-        self.overheat = 0.0;
-        self.is_overheated = false;
         self.is_scoped = optics_active(new_weapon, 0);
         self.anim_state = if self.draw_timer_ms > 0 {
             WeaponAnimState::Raising
@@ -707,8 +696,11 @@ impl ViewModelState {
         };
     }
 
-    /// Apply a firing impulse (recoil kick spring, fire cooldown, and barrel heat accumulation).
+    /// Apply a firing impulse (recoil kick spring and fire cooldown).
     pub fn on_fire(&mut self) {
+        if self.active_weapon == WeaponId::None {
+            return;
+        }
         let def = self.active_weapon.def();
         self.fire_cooldown_ms = def.fire_interval_ms as i32;
         self.anim_state = WeaponAnimState::Firing;
@@ -720,38 +712,6 @@ impl ViewModelState {
         self.recoil_angles.y =
             (self.recoil_angles.y + def.recoil_yaw_deg * self.recoil_side_sign).clamp(-10.0, 10.0);
         self.recoil_side_sign = -self.recoil_side_sign;
-
-        if def.can_overheat() {
-            self.heat_units = (self.heat_units + f32::from(def.heat_per_shot))
-                .min(f32::from(def.overheat_threshold));
-            self.overheat = (self.heat_units / f32::from(def.overheat_threshold)).clamp(0.0, 1.0);
-            if self.heat_units >= f32::from(def.overheat_threshold) {
-                self.is_overheated = true;
-                self.anim_state = WeaponAnimState::Overheated;
-            }
-        }
-    }
-
-    /// Begin a reload animation cycle for the active weapon (no-op if weapon is non-reloadable).
-    pub fn on_reload(&mut self) {
-        let def = self.active_weapon.def();
-        if def.reload_time_ms == 0 {
-            return;
-        }
-        self.reload_duration_ms = def.reload_time_ms as i32;
-        self.reload_timer_ms = self.reload_duration_ms;
-        self.anim_state = WeaponAnimState::Reloading;
-    }
-
-    /// Normalized reload progress in `0.0..=1.0` (`None` when not reloading).
-    #[must_use]
-    pub fn reload_progress(&self) -> Option<f32> {
-        if self.reload_timer_ms > 0 && self.reload_duration_ms > 0 {
-            let done = self.reload_duration_ms - self.reload_timer_ms;
-            Some((done as f32 / self.reload_duration_ms as f32).clamp(0.0, 1.0))
-        } else {
-            None
-        }
     }
 
     /// Combined view-space translational offset (`bob_offset + recoil_offset + draw_dip`).
@@ -772,7 +732,7 @@ impl ViewModelState {
         self.sway_angles + self.recoil_angles
     }
 
-    /// Advance timers, spring physics, bob, sway, overheat bar, FOV, and crosshair spread.
+    /// Advance timers, spring physics, bob, sway, FOV, and crosshair spread.
     pub fn update(
         &mut self,
         ps: &PlayerState,
@@ -783,94 +743,75 @@ impl ViewModelState {
         let dt = clamp_viewmodel_dt(dt_sec);
         let dt_ms = (dt * 1000.0).round() as i32;
 
-        if let Some(ps_weapon) = WeaponId::from_i32(ps.weapon)
-            && ps_weapon != WeaponId::None
-            && ps_weapon != self.active_weapon
-        {
+        let ps_weapon = WeaponId::from_i32(ps.weapon).unwrap_or(WeaponId::None);
+        if ps_weapon != self.active_weapon {
             self.on_weapon_switch(ps_weapon);
         }
 
         let def = self.active_weapon.def();
 
-        // Advance draw / reload / fire timers.
-        self.draw_timer_ms = (self.draw_timer_ms - dt_ms).max(0);
-        self.reload_timer_ms = (self.reload_timer_ms - dt_ms).max(0);
-        self.fire_cooldown_ms = (self.fire_cooldown_ms - dt_ms).max(0);
+        if self.active_weapon == WeaponId::None {
+            self.draw_timer_ms = 0;
+            self.fire_cooldown_ms = 0;
+            self.anim_state = WeaponAnimState::Idle;
+            self.bob_offset = Vec3::ZERO;
+            self.sway_angles = Vec3::ZERO;
+            self.recoil_offset = Vec3::ZERO;
+            self.recoil_velocity = Vec3::ZERO;
+            self.recoil_angles = Vec3::ZERO;
+        } else {
+            // Advance draw / fire timers.
+            self.draw_timer_ms = (self.draw_timer_ms - dt_ms).max(0);
+            self.fire_cooldown_ms = (self.fire_cooldown_ms - dt_ms).max(0);
 
-        // Overheat sync: prefer server-replicated `ps.cur_weap_heat` (0..=255) when non-zero;
-        // otherwise decay locally simulated heat units.
-        if def.can_overheat() {
-            if ps.cur_weap_heat > 0 {
-                self.overheat = (ps.cur_weap_heat as f32 / 255.0).clamp(0.0, 1.0);
-                self.heat_units = self.overheat * f32::from(def.overheat_threshold);
-                if ps.cur_weap_heat >= 255 {
-                    self.is_overheated = true;
-                }
-            } else if self.fire_cooldown_ms == 0 {
-                self.heat_units = (self.heat_units - def.cool_rate_per_sec * dt).max(0.0);
-                self.overheat =
-                    (self.heat_units / f32::from(def.overheat_threshold)).clamp(0.0, 1.0);
-                if self.heat_units <= 0.0 {
-                    self.is_overheated = false;
-                }
+            // Update animation FSM state.
+            self.anim_state = if self.draw_timer_ms > 0 {
+                WeaponAnimState::Raising
+            } else if self.fire_cooldown_ms > 0 {
+                WeaponAnimState::Firing
+            } else {
+                WeaponAnimState::Idle
+            };
+
+            // Weapon walk bob (driven by horizontal speed).
+            let horiz_speed = ps.velocity.x.hypot(ps.velocity.y);
+            let bob_scale = (horiz_speed / 320.0).clamp(0.0, 1.2);
+            if bob_scale > 0.05 {
+                self.bob_phase =
+                    (self.bob_phase + dt * (8.0 + bob_scale * 4.0)) % std::f32::consts::TAU;
+                let bob_x = self.bob_phase.cos() * 0.45 * bob_scale;
+                let bob_y = (self.bob_phase * 0.5).sin() * 0.65 * bob_scale;
+                let bob_z = (self.bob_phase.sin().abs() - 0.5) * 0.8 * bob_scale;
+                self.bob_offset = Vec3::new(bob_x, bob_y, bob_z);
+            } else {
+                let decay = (-dt * 12.0).exp();
+                self.bob_offset *= decay;
             }
-        } else {
-            self.heat_units = 0.0;
-            self.overheat = 0.0;
-            self.is_overheated = false;
+
+            // Look sway (lagged spring damping toward 0). The yaw delta takes the shortest way
+            // round so turning across the `±180°` seam never reads as a `±358°` swing.
+            let look_delta_deg = if look_delta_deg.is_finite() {
+                Vec2::new(look_delta_deg.x, shortest_angle_delta(look_delta_deg.y))
+            } else {
+                Vec2::ZERO
+            };
+            let target_sway = Vec3::new(
+                (look_delta_deg.x * 0.15).clamp(-4.0, 4.0),
+                (-look_delta_deg.y * 0.15).clamp(-4.0, 4.0),
+                (-look_delta_deg.y * 0.1).clamp(-3.0, 3.0),
+            );
+            let sway_blend = 1.0 - (-dt * 14.0).exp();
+            self.sway_angles = self.sway_angles.lerp(target_sway, sway_blend);
+
+            // Exact closed-form damped recoil kick spring (`F = -k*x - c*v`) so recoil trajectory
+            // and convergence are mathematically invariant across 60 / 125 / 144 / 240 / 360+ FPS.
+            let (next_offset, next_velocity) =
+                step_damped_spring(self.recoil_offset, self.recoil_velocity, 180.0, 22.0, dt);
+            self.recoil_offset = next_offset;
+            self.recoil_velocity = next_velocity;
+            let angle_decay = (-dt * 14.0).exp();
+            self.recoil_angles *= angle_decay;
         }
-
-        // Update animation FSM state.
-        self.anim_state = if self.draw_timer_ms > 0 {
-            WeaponAnimState::Raising
-        } else if self.reload_timer_ms > 0 {
-            WeaponAnimState::Reloading
-        } else if self.is_overheated {
-            WeaponAnimState::Overheated
-        } else if self.fire_cooldown_ms > 0 {
-            WeaponAnimState::Firing
-        } else {
-            WeaponAnimState::Idle
-        };
-
-        // Weapon walk bob (driven by horizontal speed).
-        let horiz_speed = ps.velocity.x.hypot(ps.velocity.y);
-        let bob_scale = (horiz_speed / 320.0).clamp(0.0, 1.2);
-        if bob_scale > 0.05 {
-            self.bob_phase =
-                (self.bob_phase + dt * (8.0 + bob_scale * 4.0)) % std::f32::consts::TAU;
-            let bob_x = self.bob_phase.cos() * 0.45 * bob_scale;
-            let bob_y = (self.bob_phase * 0.5).sin() * 0.65 * bob_scale;
-            let bob_z = (self.bob_phase.sin().abs() - 0.5) * 0.8 * bob_scale;
-            self.bob_offset = Vec3::new(bob_x, bob_y, bob_z);
-        } else {
-            let decay = (-dt * 12.0).exp();
-            self.bob_offset *= decay;
-        }
-
-        // Look sway (lagged spring damping toward 0). The yaw delta takes the shortest way
-        // round so turning across the `±180°` seam never reads as a `±358°` swing.
-        let look_delta_deg = if look_delta_deg.is_finite() {
-            Vec2::new(look_delta_deg.x, shortest_angle_delta(look_delta_deg.y))
-        } else {
-            Vec2::ZERO
-        };
-        let target_sway = Vec3::new(
-            (look_delta_deg.x * 0.15).clamp(-4.0, 4.0),
-            (-look_delta_deg.y * 0.15).clamp(-4.0, 4.0),
-            (-look_delta_deg.y * 0.1).clamp(-3.0, 3.0),
-        );
-        let sway_blend = 1.0 - (-dt * 14.0).exp();
-        self.sway_angles = self.sway_angles.lerp(target_sway, sway_blend);
-
-        // Exact closed-form damped recoil kick spring (`F = -k*x - c*v`) so recoil trajectory
-        // and convergence are mathematically invariant across 60 / 125 / 144 / 240 / 360+ FPS.
-        let (next_offset, next_velocity) =
-            step_damped_spring(self.recoil_offset, self.recoil_velocity, 180.0, 22.0, dt);
-        self.recoil_offset = next_offset;
-        self.recoil_velocity = next_velocity;
-        let angle_decay = (-dt * 14.0).exp();
-        self.recoil_angles *= angle_decay;
 
         // Scoped FOV: binoculars only zoom while `EF_ZOOMING` (`+zoom` held).
         self.is_scoped = optics_active(self.active_weapon, ps.e_flags);
@@ -889,6 +830,7 @@ impl ViewModelState {
 
         // Crosshair spread radius (accounts for weapon base spread, stance, speed, and server
         // `aim_spread_scale`).
+        let horiz_speed = ps.velocity.x.hypot(ps.velocity.y);
         let pm_flags = PmFlags::from_bits_truncate(ps.pm_flags as u32);
         let eflags = EntityFlags::from_bits_truncate(ps.e_flags as u32);
         let stance_mult = if eflags.contains(EntityFlags::PRONE) {
@@ -1447,6 +1389,10 @@ pub struct WeaponSelection {
     pub last_weap_sel_in_bank: [i32; MAX_WEAP_BANKS_MP],
     /// `cg.binocZoomTime`: `> 0` pending `+zoom`, `< 0` unzoom cooldown.
     pub binoc_zoom_time: i32,
+    /// Active binocular raise/lower viewmodel animation override (`CG_AddViewWeapon`:
+    /// `WEAP_ALTSWITCHTO` -> `WEAP_IDLE2` -> `WEAP_ALTSWITCHFROM`, #403).
+    #[serde(default)]
+    pub binoc_anim_override: Option<i32>,
     /// Switching cvars.
     pub config: WeaponSelectConfig,
     last_spawn_count: Option<i16>,
@@ -1462,6 +1408,7 @@ impl Default for WeaponSelection {
             last_fired_weapon: 0,
             last_weap_sel_in_bank: [0; MAX_WEAP_BANKS_MP],
             binoc_zoom_time: 0,
+            binoc_anim_override: None,
             config: WeaponSelectConfig::default(),
             last_spawn_count: None,
         }
@@ -1484,7 +1431,9 @@ impl WeaponSelection {
     }
 
     /// Per-frame bookkeeping: adopt the server weapon on the first snapshot, on respawn
-    /// (`CG_Respawn`) and with `PMF_RESPAWNED`, and fire the delayed binocular `+zoom`.
+    /// (`CG_Respawn`) and with `PMF_RESPAWNED`, and fire the delayed binocular `+zoom` while
+    /// driving its raise/lower viewmodel animation (`WEAP_ALTSWITCHTO` / `WEAP_IDLE2` /
+    /// `WEAP_ALTSWITCHFROM`, #403).
     pub fn update(&mut self, ctx: &WeaponSelectContext<'_>, console: &mut Vec<String>) {
         let snap = ctx.snap_ps;
         let spawn_count = snap.persistant[PERS_SPAWN_COUNT];
@@ -1492,6 +1441,7 @@ impl WeaponSelection {
             self.weapon_select = snap.weapon;
             self.weapon_select_time = ctx.time;
             self.binoc_zoom_time = 0;
+            self.binoc_anim_override = None;
         }
         self.last_spawn_count = Some(spawn_count);
 
@@ -1510,12 +1460,28 @@ impl WeaponSelection {
         }
 
         if self.binoc_zoom_time < 0 {
-            if -self.binoc_zoom_time + 700 < ctx.time {
+            let start = -self.binoc_zoom_time;
+            if start + 700 < ctx.time {
                 self.binoc_zoom_time = 0;
+                self.binoc_anim_override = None;
+            } else if start + 200 < ctx.time {
+                self.binoc_anim_override = Some(WEAP_ALTSWITCHFROM);
+            } else {
+                self.binoc_anim_override = Some(WEAP_IDLE2);
             }
-        } else if self.binoc_zoom_time > 0 && self.binoc_zoom_time + 500 < ctx.time {
-            console.push("+zoom".to_owned());
-            self.binoc_zoom_time = 0;
+        } else if self.binoc_zoom_time > 0 {
+            if self.binoc_zoom_time + 500 < ctx.time {
+                console.push("+zoom".to_owned());
+                self.binoc_zoom_time = 0;
+                self.binoc_anim_override = Some(WEAP_IDLE2);
+            } else {
+                self.binoc_anim_override = Some(WEAP_ALTSWITCHTO);
+            }
+        } else {
+            self.binoc_anim_override = None;
+        }
+        if ctx.ps.weapon != WeaponId::Binoculars.as_i32() {
+            self.binoc_anim_override = None;
         }
     }
 
@@ -2909,31 +2875,28 @@ mod tests {
     }
 
     #[test]
-    fn viewmodel_overheat_recoil_and_scoped_fov_behave_accurately() {
+    fn viewmodel_recoil_scoped_fov_and_unarmed_clearing_behave_accurately() {
         let ps = PlayerState {
             weapon: WeaponId::Sten.as_i32(),
             ..PlayerState::default()
         };
         let mut vm = ViewModelState::new(WeaponId::Sten, 90.0);
 
-        // Fire 14 rounds of Sten (14 * 50 = 700 threshold -> overheated!).
-        for _ in 0..14 {
+        for _ in 0..4 {
             vm.on_fire();
         }
-        assert!(vm.is_overheated);
-        assert!((vm.overheat - 1.0).abs() < 1e-5);
         assert!(vm.recoil_angles.x < 0.0);
+        assert_eq!(vm.anim_state, WeaponAnimState::Firing);
 
-        // Cool down over 4 seconds -> heat returns to 0 and recoil springs back near 0.
+        // Spring settles back toward rest over time.
         for _ in 0..80 {
             vm.update(&ps, 0.05, Vec2::ZERO, 90.0);
         }
-        assert!(!vm.is_overheated);
-        assert!(vm.overheat < 1e-4);
         assert!(vm.recoil_offset.length() < 0.05);
         assert!(vm.recoil_angles.length() < 0.05);
+        assert_eq!(vm.anim_state, WeaponAnimState::Idle);
 
-        // Switch to scoped Garand -> FOV narrows toward 16° and reload timer works.
+        // Switch to scoped Garand -> FOV narrows toward 16°.
         vm.on_weapon_switch(WeaponId::GarandScope);
         let scoped_ps = PlayerState {
             weapon: WeaponId::GarandScope.as_i32(),
@@ -2945,9 +2908,78 @@ mod tests {
         assert!(vm.is_scoped);
         assert!((vm.current_fov_deg - 16.0).abs() < 0.5);
 
-        vm.on_reload();
-        assert_eq!(vm.anim_state, WeaponAnimState::Reloading);
-        assert!(vm.reload_progress().is_some());
+        // #391: becoming unarmed clears `active_weapon` to `WeaponId::None` and zeroes motion,
+        // then switching to a different weapon raises cleanly.
+        let unarmed_ps = PlayerState {
+            weapon: WeaponId::None.as_i32(),
+            velocity: Vec3::new(250.0, 0.0, 0.0),
+            ..PlayerState::default()
+        };
+        vm.update(&unarmed_ps, 0.016, Vec2::new(5.0, 5.0), 90.0);
+        assert_eq!(vm.active_weapon, WeaponId::None);
+        assert_eq!(vm.total_offset(), Vec3::ZERO);
+        assert_eq!(vm.total_angles_deg(), Vec3::ZERO);
+        assert!(!vm.is_scoped);
+
+        let mp40_ps = PlayerState {
+            weapon: WeaponId::Mp40.as_i32(),
+            ..PlayerState::default()
+        };
+        vm.update(&mp40_ps, 0.016, Vec2::ZERO, 90.0);
+        assert_eq!(vm.active_weapon, WeaponId::Mp40);
+        assert_eq!(vm.anim_state, WeaponAnimState::Raising);
+    }
+
+    #[test]
+    fn binocular_zoom_time_drives_altswitch_and_idle2_animations() {
+        let mut ps = PlayerState {
+            weapon: WeaponId::Binoculars.as_i32(),
+            ..PlayerState::default()
+        };
+        let mut sel = WeaponSelection {
+            weapon_select: WeaponId::Binoculars.as_i32(),
+            ..WeaponSelection::default()
+        };
+        let mut console = Vec::new();
+        let make_ctx = |ps: &PlayerState, time: i32| WeaponSelectContext {
+            ps,
+            snap_ps: ps,
+            time,
+            silenced_side_arm: 0,
+            zoomed_binoc: false,
+            water_level: 0,
+            pronedelay: 0,
+            crouch_eye_in_water: false,
+        };
+
+        // Raising binoculars: WEAP_ALTSWITCHTO for 500 ms, then `+zoom` + WEAP_IDLE2.
+        sel.alt_weapon_with_feedback(&make_ctx(&ps, 1000), &mut console);
+        assert_eq!(sel.binoc_zoom_time, 1000);
+        sel.update(&make_ctx(&ps, 1200), &mut console);
+        assert_eq!(sel.binoc_anim_override, Some(WEAP_ALTSWITCHTO));
+        assert!(console.is_empty());
+
+        sel.update(&make_ctx(&ps, 1501), &mut console);
+        assert_eq!(console, vec!["+zoom".to_owned()]);
+        assert_eq!(sel.binoc_zoom_time, 0);
+        assert_eq!(sel.binoc_anim_override, Some(WEAP_IDLE2));
+
+        // Unzooming binoculars: WEAP_IDLE2 for 200 ms, WEAP_ALTSWITCHFROM 200..700 ms, then None.
+        console.clear();
+        ps.e_flags |= EntityFlags::ZOOMING.bits() as i32;
+        sel.alt_weapon_with_feedback(&make_ctx(&ps, 2000), &mut console);
+        assert_eq!(console, vec!["-zoom".to_owned()]);
+        assert_eq!(sel.binoc_zoom_time, -2000);
+
+        sel.update(&make_ctx(&ps, 2100), &mut console);
+        assert_eq!(sel.binoc_anim_override, Some(WEAP_IDLE2));
+
+        sel.update(&make_ctx(&ps, 2350), &mut console);
+        assert_eq!(sel.binoc_anim_override, Some(WEAP_ALTSWITCHFROM));
+
+        sel.update(&make_ctx(&ps, 2701), &mut console);
+        assert_eq!(sel.binoc_zoom_time, 0);
+        assert_eq!(sel.binoc_anim_override, None);
     }
 
     #[test]

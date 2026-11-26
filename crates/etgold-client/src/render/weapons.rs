@@ -8,7 +8,9 @@ use std::sync::Arc;
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use etgold_cgame::weapons::WeaponId;
-use etgold_cgame::{CGameAudioEvent, CGameModule, CGameOutput, ShotHand, VfxKind};
+use etgold_cgame::{
+    CGameAudioEvent, CGameModule, CGameOutput, ShotHand, SkillCategory, SkillLevelTable, VfxKind,
+};
 use etgold_models::{
     Md3Model, SkinMapping, TagPose, WeaponAnimation, WeaponFile, angles_to_axis, load_weapon_config,
 };
@@ -23,7 +25,8 @@ use super::bsp_loader::{LoadedMapAssets, MapVfsResource};
 use super::characters::{CharacterAnimState, CharacterRig, EF_DEAD};
 use super::material::{ModelMaterialCache, Q3EnhancedMaterial, Q3MaterialAnimations};
 use super::models::{
-    ModelMaterial, Q3ModelAssetCtx, md3_parts_q3, tag_model_deform_entity, tag_pose_to_bevy,
+    ModelMaterial, Q3ModelAssetCtx, md3_parts_q3, md3_parts_q3_custom, tag_model_deform_entity,
+    tag_pose_to_bevy,
 };
 use super::presets::{RenderSettings, VisualPreset};
 use super::{TextureCache, et_to_bevy_normal, et_to_bevy_pos};
@@ -35,6 +38,9 @@ pub type ModelParts = Arc<Vec<(Handle<Mesh>, ModelMaterial)>>;
 
 /// `MUZZLE_FLASH_TIME` (ms).
 pub const MUZZLE_FLASH_TIME_MS: i32 = 30;
+/// `SYRINGE_VISUAL_RECOVERY_TIME` (`cg_weapons.c:38`): duration (ms) after reviving a teammate
+/// during which `WP_MEDIC_SYRINGE` displays `modModels[1]` (#395).
+pub const SYRINGE_VISUAL_RECOVERY_TIME_MS: i32 = 650;
 
 /// `EF_MG42_ACTIVE`.
 pub const EF_MG42_ACTIVE: i32 = 0x0000_0020;
@@ -229,7 +235,7 @@ pub struct WeaponAssetCache {
     weapons: HashMap<i32, Arc<WeaponAssets>>,
     models: HashMap<String, Option<Arc<Md3Model>>>,
     skins: HashMap<String, Option<Arc<SkinMapping>>>,
-    parts: HashMap<(String, String, usize), Option<ModelParts>>,
+    parts: HashMap<(String, String, String, usize), Option<ModelParts>>,
 }
 
 impl WeaponAssetCache {
@@ -394,7 +400,7 @@ impl WeaponAssetCache {
         skin: Option<&str>,
         ctx: &mut Q3ModelAssetCtx<'_>,
     ) -> Option<ModelParts> {
-        self.static_parts_frame(path, 0, skin, ctx)
+        self.static_parts_frame_custom(path, 0, skin, None, ctx)
     }
 
     /// Meshes + materials of `path` at `frame` with an optional `.skin`, built once.
@@ -405,9 +411,23 @@ impl WeaponAssetCache {
         skin: Option<&str>,
         ctx: &mut Q3ModelAssetCtx<'_>,
     ) -> Option<ModelParts> {
+        self.static_parts_frame_custom(path, frame, skin, None, ctx)
+    }
+
+    /// Meshes + materials of `path` at `frame` with optional `.skin` and `customShader` override
+    /// (falling back to the model's own surface shaders if the override resolves nothing).
+    pub fn static_parts_frame_custom(
+        &mut self,
+        path: &str,
+        frame: usize,
+        skin: Option<&str>,
+        custom_shader: Option<&str>,
+        ctx: &mut Q3ModelAssetCtx<'_>,
+    ) -> Option<ModelParts> {
         let key = (
             path.to_ascii_lowercase(),
             skin.unwrap_or_default().to_ascii_lowercase(),
+            custom_shader.unwrap_or_default().to_ascii_lowercase(),
             frame,
         );
         if let Some(cached) = self.parts.get(&key) {
@@ -418,8 +438,21 @@ impl WeaponAssetCache {
         let skin = skin.and_then(|s| self.skin(vfs, s));
         let parts = model.and_then(|m| {
             let clamped = frame.min(m.frames.len().saturating_sub(1));
-            let parts = md3_parts_q3(&m, clamped, skin.as_deref(), ctx);
-            (!parts.is_empty()).then(|| Arc::new(parts))
+            let built: Vec<_> = if let Some(shader) = custom_shader {
+                let custom: Vec<_> =
+                    md3_parts_q3_custom(&m, clamped, skin.as_deref(), Some(shader), ctx)
+                        .into_iter()
+                        .map(|(_, mesh, material)| (mesh, material))
+                        .collect();
+                if custom.is_empty() {
+                    md3_parts_q3(&m, clamped, skin.as_deref(), ctx)
+                } else {
+                    custom
+                }
+            } else {
+                md3_parts_q3(&m, clamped, skin.as_deref(), ctx)
+            };
+            (!built.is_empty()).then(|| Arc::new(built))
         });
         self.parts.insert(key, parts.clone());
         parts
@@ -778,6 +811,9 @@ pub struct HeldWeapon {
     weapon: i32,
     /// Uniform team the skins were chosen for.
     team: i32,
+    /// Active custom shader override (`WP_AMMO` Signals Lv1, `WP_MEDIC_SYRINGE` recovery / First
+    /// Aid Lv4, #395).
+    custom_shader: Option<String>,
     holders: Vec<Entity>,
     /// Flash nodes and whether each rides the left-hand (`tag_weapon2`) akimbo pistol.
     flashes: Vec<(Entity, bool)>,
@@ -1009,14 +1045,111 @@ fn spawn_third_person_weapon_mods(
     }
 }
 
+/// Checks `BG_IsSkillAvailable` for `(skill, level)` against a player's skill levels and optional
+/// server `CS_UPGRADERANGE` skill-level table.
+#[must_use]
+pub fn skill_available(
+    skills: &[u8; 7],
+    table: Option<&SkillLevelTable>,
+    skill: SkillCategory,
+    level: u8,
+) -> bool {
+    let idx = skill as usize;
+    let enabled = level == 0
+        || table.is_none_or(|t| {
+            t[idx]
+                .get(usize::from(level - 1))
+                .is_none_or(|&xp| xp >= 0)
+        });
+    enabled && skills[idx] >= level
+}
+
+/// Custom shader override (`modModels[slot]`) for `WP_MEDIC_SYRINGE` (`cg_weapons.c:1709-1720`,
+/// `2085-2095`, #395):
+/// - `modModels[1]` during the `650 ms` (`SYRINGE_VISUAL_RECOVERY_TIME`) post-revive recovery
+///   window,
+/// - else `modModels[0]` when First Aid level 4 (`SK_MEDIC_FULL_REVIVE`) is unlocked.
+#[must_use]
+pub fn syringe_custom_shader<'a>(
+    file: &'a WeaponFile,
+    last_revive_ms: Option<i32>,
+    now_ms: i32,
+    skills: &[u8; 7],
+    skill_table: Option<&SkillLevelTable>,
+) -> Option<&'a str> {
+    let recovering = last_revive_ms.is_some_and(|t| {
+        let elapsed = now_ms.wrapping_sub(t);
+        (0..SYRINGE_VISUAL_RECOVERY_TIME_MS).contains(&elapsed)
+    });
+    if recovering {
+        file.mod_models[1].as_deref()
+    } else if skill_available(skills, skill_table, SkillCategory::FirstAid, 4) {
+        file.mod_models[0].as_deref()
+    } else {
+        None
+    }
+}
+
+/// Custom shader override (`modModels[0]`) for held `WP_AMMO` (`cg_weapons.c:1699-1705`, #395)
+/// when Signals level 1 (`SK_FIELDOPS_RESOURCES`) is unlocked.
+#[must_use]
+pub fn held_ammo_custom_shader<'a>(
+    file: &'a WeaponFile,
+    skills: &[u8; 7],
+    skill_table: Option<&SkillLevelTable>,
+) -> Option<&'a str> {
+    if skill_available(skills, skill_table, SkillCategory::Signals, 1) {
+        file.mod_models[0].as_deref()
+    } else {
+        None
+    }
+}
+
+/// Resolves the third-person custom shader override for a held weapon (`WP_AMMO` /
+/// `WP_MEDIC_SYRINGE`, `cg_weapons.c:1698-1721`, #395).
+#[must_use]
+pub fn third_person_weapon_custom_shader<'a>(
+    weapon: i32,
+    file: &'a WeaponFile,
+    last_revive_ms: Option<i32>,
+    now_ms: i32,
+    skills: &[u8; 7],
+    skill_table: Option<&SkillLevelTable>,
+) -> Option<&'a str> {
+    if weapon == WeaponId::AmmoPack.as_i32() {
+        held_ammo_custom_shader(file, skills, skill_table)
+    } else if weapon == WeaponId::MedicSyringe.as_i32() {
+        syringe_custom_shader(file, last_revive_ms, now_ms, skills, skill_table)
+    } else {
+        None
+    }
+}
+
+/// Selects the team-specific `.skin` (`axis` for Axis, `allied` for Allies) with fallback to the
+/// default `skin`.
+#[must_use]
+pub fn select_team_skin<'a>(
+    team: i32,
+    skin: Option<&'a str>,
+    axis: Option<&'a str>,
+    allied: Option<&'a str>,
+) -> Option<&'a str> {
+    match team {
+        1 => axis.or(skin),
+        2 => allied.or(skin),
+        _ => skin,
+    }
+}
+
 /// Team `.skin` of a held weapon (`weaponModel[W_TP_MODEL].skin[team]`, else the default).
 #[must_use]
 pub fn third_person_skin(team: i32, view: &etgold_models::WeaponViewModel) -> Option<&str> {
-    match team {
-        1 => view.axis_skin.as_deref().or(view.skin.as_deref()),
-        2 => view.allied_skin.as_deref().or(view.skin.as_deref()),
-        _ => view.skin.as_deref(),
-    }
+    select_team_skin(
+        team,
+        view.skin.as_deref(),
+        view.axis_skin.as_deref(),
+        view.allied_skin.as_deref(),
+    )
 }
 
 /// Third-person sockets for `weapon`: `(tag_weapon, tag_weapon2)` usage (mortars ride on
@@ -1044,8 +1177,37 @@ pub fn spawn_weapon_model(
     flash_scale: f32,
     anchor: Option<(i32, bool)>,
 ) -> Option<(Entity, Option<Entity>)> {
+    spawn_weapon_model_with_shader(
+        commands,
+        cache,
+        ctx,
+        parent,
+        model_path,
+        skin,
+        None,
+        flash_path,
+        flash_scale,
+        anchor,
+    )
+}
+
+/// [`spawn_weapon_model`] with an optional `customShader` override (`WP_AMMO` / `WP_MEDIC_SYRINGE`
+/// upgrade and recovery shaders, #395).
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_weapon_model_with_shader(
+    commands: &mut Commands,
+    cache: &mut WeaponAssetCache,
+    ctx: &mut Q3ModelAssetCtx<'_>,
+    parent: Entity,
+    model_path: &str,
+    skin: Option<&str>,
+    custom_shader: Option<&str>,
+    flash_path: Option<&str>,
+    flash_scale: f32,
+    anchor: Option<(i32, bool)>,
+) -> Option<(Entity, Option<Entity>)> {
     let vfs = ctx.vfs?;
-    let parts = cache.static_parts(model_path, skin, ctx)?;
+    let parts = cache.static_parts_frame_custom(model_path, 0, skin, custom_shader, ctx)?;
     let holder = commands
         .spawn((
             Name::new("HeldWeapon"),
@@ -1145,6 +1307,7 @@ pub struct HeldWeaponScratch {
 pub fn update_held_weapons_system(
     mut commands: Commands,
     frame: Option<Res<LiveFrame>>,
+    session: Option<Res<crate::bridge::ClientGameSession>>,
     vfs: Option<Res<MapVfsResource>>,
     mut cache: ResMut<WeaponAssetCache>,
     mut asset_params: HeldWeaponAssetParams,
@@ -1221,19 +1384,55 @@ pub fn update_held_weapons_system(
             Some(h) => h,
             None => &mut fresh,
         };
-        if held.weapon != state.weapon || held.team != state.team {
+        let (assets_opt, want_shader) = if state.weapon > 0 {
+            let assets = cache.weapon(&vfs.vfs, state.weapon);
+            let shader = session.as_deref().and_then(|s| {
+                let gs = &s.cgame.state;
+                let skills = gs
+                    .players
+                    .get(&state.client_num)
+                    .map_or([0; 7], |p| p.skill_levels);
+                let viewed_client = s
+                    .cgame
+                    .interpolator
+                    .snap()
+                    .map_or(gs.local_client_num, |snap| snap.player_state.client_num);
+                let last_revive_ms = (state.client_num == viewed_client)
+                    .then_some(gs.last_revive_time_ms)
+                    .flatten();
+                third_person_weapon_custom_shader(
+                    state.weapon,
+                    &assets.file,
+                    last_revive_ms,
+                    now_ms,
+                    &skills,
+                    gs.skill_levels.as_ref(),
+                )
+                .map(str::to_owned)
+            });
+            (Some(assets), shader)
+        } else {
+            (None, None)
+        };
+        if held.weapon != state.weapon
+            || held.team != state.team
+            || held.custom_shader != want_shader
+        {
+            let weapon_or_team_changed = held.weapon != state.weapon || held.team != state.team;
             for entity in held.holders.drain(..) {
                 commands.entity(entity).despawn();
             }
             held.flashes.clear();
             held.socketed_grenades.clear();
-            held.fired_ms = None;
+            if weapon_or_team_changed {
+                held.fired_ms = None;
+            }
             held.weapon = state.weapon;
             held.team = state.team;
+            held.custom_shader = want_shader.clone();
             held.akimbo = false;
             held.brass = None;
-            if state.weapon > 0 {
-                let assets = cache.weapon(&vfs.vfs, state.weapon);
+            if let Some(assets) = assets_opt {
                 let tp = &assets.file.third_person;
                 held.brass =
                     EjectBrassFunc::parse(assets.file.eject_brass_func.as_deref()).map(|func| {
@@ -1260,13 +1459,14 @@ pub fn update_held_weapons_system(
                         (left, rig.weapon_slot2, held.akimbo),
                     ];
                     for (_, slot, left_hand) in sockets.into_iter().filter(|(used, ..)| *used) {
-                        if let Some((holder, flash)) = spawn_weapon_model(
+                        if let Some((holder, flash)) = spawn_weapon_model_with_shader(
                             &mut commands,
                             &mut cache,
                             &mut ctx,
                             slot,
                             &model,
                             skin.as_deref(),
+                            want_shader.as_deref(),
                             flash_path.as_deref(),
                             flash_scale,
                             Some((state.client_num, left_hand)),
@@ -1692,5 +1892,74 @@ mod tests {
             anchors.anchor_for_hand(5, true),
             Some((Vec3::NEG_X, Vec3::Z))
         );
+    }
+
+    #[test]
+    fn syringe_and_ammo_class_upgrade_shaders_follow_recovery_and_skills() {
+        // #395: syringe applies `modModels[1]` for 650 ms after revive, else `modModels[0]` at
+        // First Aid Lv4; ammo pack applies `modModels[0]` at Signals Lv1.
+        let mut syringe = WeaponFile::default();
+        syringe.mod_models[0] = Some("models/multiplayer/syringe/adrenaline".to_owned());
+        syringe.mod_models[1] = Some("models/multiplayer/syringe/recovery".to_owned());
+
+        let mut skills = [0u8; 7];
+        assert_eq!(syringe_custom_shader(&syringe, None, 1000, &skills, None), None);
+        // Recovery window (0..650 ms) takes precedence over base and upgraded shaders.
+        assert_eq!(
+            syringe_custom_shader(&syringe, Some(1000), 1000, &skills, None),
+            Some("models/multiplayer/syringe/recovery")
+        );
+        assert_eq!(
+            syringe_custom_shader(&syringe, Some(1000), 1649, &skills, None),
+            Some("models/multiplayer/syringe/recovery")
+        );
+        assert_eq!(
+            syringe_custom_shader(&syringe, Some(1000), 1650, &skills, None),
+            None
+        );
+
+        // First Aid Lv4 applies `modModels[0]` outside recovery, while recovery still overrides it.
+        skills[SkillCategory::FirstAid as usize] = 4;
+        assert_eq!(
+            syringe_custom_shader(&syringe, Some(1000), 1200, &skills, None),
+            Some("models/multiplayer/syringe/recovery")
+        );
+        assert_eq!(
+            syringe_custom_shader(&syringe, Some(1000), 1650, &skills, None),
+            Some("models/multiplayer/syringe/adrenaline")
+        );
+
+        // Signals Lv1 upgrades `WP_AMMO` to `modModels[0]`.
+        let mut ammo = WeaponFile::default();
+        ammo.mod_models[0] = Some("models/multiplayer/ammopack/ammopack_2".to_owned());
+        assert_eq!(held_ammo_custom_shader(&ammo, &skills, None), None);
+        skills[SkillCategory::Signals as usize] = 1;
+        assert_eq!(
+            held_ammo_custom_shader(&ammo, &skills, None),
+            Some("models/multiplayer/ammopack/ammopack_2")
+        );
+        assert_eq!(
+            third_person_weapon_custom_shader(
+                WeaponId::AmmoPack.as_i32(),
+                &ammo,
+                None,
+                2000,
+                &skills,
+                None
+            ),
+            Some("models/multiplayer/ammopack/ammopack_2")
+        );
+
+        // #403: shared `select_team_skin` handles Axis, Allies, and fallback uniformly.
+        assert_eq!(
+            select_team_skin(1, Some("def"), Some("axis"), Some("allied")),
+            Some("axis")
+        );
+        assert_eq!(
+            select_team_skin(2, Some("def"), Some("axis"), Some("allied")),
+            Some("allied")
+        );
+        assert_eq!(select_team_skin(2, Some("def"), Some("axis"), None), Some("def"));
+        assert_eq!(select_team_skin(3, Some("def"), Some("axis"), Some("allied")), Some("def"));
     }
 }

@@ -1326,6 +1326,9 @@ pub struct EventDispatcher {
     splash_footstep_cnt: u32,
     /// `CG_PlayPMItemSound`'s `lastSoundTime`: landmine-spotted HQ cue at most every 10 s.
     mines_sound_until: Option<i32>,
+    /// Server time (ms) recorded on `EV_PLAYER_REVIVE` when `ent.client_num == ctx.local_client_num`
+    /// (`cg.lastReviveTime`, #395).
+    last_revive_time_ms: Option<i32>,
 }
 
 impl Default for EventDispatcher {
@@ -1356,6 +1359,7 @@ impl Default for EventDispatcher {
             footstep_cnt: 0,
             splash_footstep_cnt: 0,
             mines_sound_until: None,
+            last_revive_time_ms: None,
         }
     }
 }
@@ -1474,6 +1478,18 @@ impl EventDispatcher {
         self.player_event_log.clear();
         self.shake_log.clear();
         self.mines_sound_until = None;
+        self.last_revive_time_ms = None;
+    }
+
+    /// Take the latest `EV_PLAYER_REVIVE` timestamp recorded for the viewed client (`#395`).
+    pub fn take_last_revive_time_ms(&mut self) -> Option<i32> {
+        self.last_revive_time_ms.take()
+    }
+
+    /// Peek at the pending `EV_PLAYER_REVIVE` timestamp recorded for the viewed client (`#395`).
+    #[must_use]
+    pub const fn last_revive_time_ms(&self) -> Option<i32> {
+        self.last_revive_time_ms
     }
 
     /// `rand()`: xorshift32 for sound variant selection.
@@ -2714,6 +2730,11 @@ impl EventDispatcher {
                 );
             }
             EntityEvent::PlayerRevive => {
+                // `cg_event.c:3028-3044`: record `cg.lastReviveTime` when the viewed client is the
+                // reviver so the 650 ms syringe visual recovery shader activates (#395).
+                if ent.client_num == ctx.local_client_num {
+                    self.last_revive_time_ms = Some(ctx.server_time_ms);
+                }
                 // `GAMESOUND_MISC_REVIVE` at `es->origin` on `CHAN_VOICE`.
                 start_sound(
                     out,
@@ -5663,5 +5684,30 @@ mod tests {
             "expected +Y from apos.tr_base yaw 90, got {:?}",
             stream.direction_or_end
         );
+    }
+
+    #[test]
+    fn player_revive_records_last_revive_time_only_for_viewed_client() {
+        // #395: `EV_PLAYER_REVIVE` records `last_revive_time_ms` when `ent.client_num == local`.
+        let mut dispatcher = EventDispatcher::new();
+        let ctx = EventContext {
+            local_client_num: 3,
+            server_time_ms: 4200,
+            ..EventContext::default()
+        };
+
+        let mut other_revive = temp_event(250, EntityEvent::PlayerRevive, 1);
+        other_revive.client_num = 5;
+        let out_other = fire(&mut dispatcher, &ctx, &other_revive);
+        assert_eq!(sounds_of(&out_other), ["sound/misc/vo_revive.wav"]);
+        assert_eq!(dispatcher.last_revive_time_ms(), None);
+
+        let mut local_revive = temp_event(251, EntityEvent::PlayerRevive, 1);
+        local_revive.client_num = 3;
+        let out_local = fire(&mut dispatcher, &ctx, &local_revive);
+        assert_eq!(sounds_of(&out_local), ["sound/misc/vo_revive.wav"]);
+        assert_eq!(dispatcher.last_revive_time_ms(), Some(4200));
+        assert_eq!(dispatcher.take_last_revive_time_ms(), Some(4200));
+        assert_eq!(dispatcher.last_revive_time_ms(), None);
     }
 }
