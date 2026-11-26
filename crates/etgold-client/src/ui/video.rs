@@ -63,6 +63,7 @@ pub const VIDEO_CVAR_NAMES: &[&str] = &[
     "r_fullscreen",
     "r_noborder",
     "r_centerWindow",
+    "r_displayRefresh",
     "r_windowLocation",
     "r_scale",
 ];
@@ -98,7 +99,8 @@ pub const VIDEO_CVARS: &[(&str, &str, CvarFlags)] = &[
         CvarFlags::ARCHIVE_ND.union(CvarFlags::LATCH),
     ),
     ("r_centerWindow", "0", CvarFlags::ARCHIVE),
-    ("r_displayRefresh", "0", CvarFlags::empty()),
+    // `CVAR_LATCH` (vanilla `tr_init.c`, ET:Legacy `sdl_glimp.c`): fullscreen refresh rate.
+    ("r_displayRefresh", "0", CvarFlags::LATCH),
     ("r_windowLocation", "0,-1,-1", CvarFlags::ARCHIVE),
     ("r_scale", "1", CvarFlags::ARCHIVE),
 ];
@@ -216,6 +218,8 @@ pub struct VideoSettings {
     pub position: Option<IVec2>,
     /// Render / display scale multiplier (`r_scale`, clamped `0.2..=4.0`).
     pub scale: f32,
+    /// Exclusive fullscreen refresh rate in Hz (`r_displayRefresh`, `0` = highest available).
+    pub display_refresh: u32,
 }
 
 impl VideoSettings {
@@ -241,6 +245,8 @@ impl VideoSettings {
             monitor,
             position: (x >= 0 && y >= 0).then_some(IVec2::new(x, y)),
             scale,
+            // `Cvar_CheckRange(r_displayRefresh, 0, 480, qtrue)`.
+            display_refresh: u32::try_from(int("r_displayRefresh", 0).clamp(0, 480)).unwrap_or(0),
         }
     }
 }
@@ -277,13 +283,23 @@ pub struct MonitorTarget {
 pub fn plan_window(settings: &VideoSettings, monitor: &MonitorTarget) -> WindowPlan {
     let (w, h) = mode_resolution(settings.mode, settings.custom, monitor.desktop);
     if settings.fullscreen {
+        // `SDL_SetWindowDisplayMode` with `refresh_rate = r_displayRefresh`: the requested rate
+        // when the monitor offers it at this size, else the highest.
+        let refresh_hz = |m: &VideoMode| (m.refresh_rate_millihertz + 500) / 1000;
         let exclusive = (settings.mode != -2)
             .then(|| {
-                monitor
-                    .video_modes
-                    .iter()
-                    .filter(|m| m.physical_size == UVec2::new(w, h))
+                let sized = || {
+                    monitor
+                        .video_modes
+                        .iter()
+                        .filter(|m| m.physical_size == UVec2::new(w, h))
+                };
+                sized()
+                    .filter(|m| {
+                        settings.display_refresh > 0 && refresh_hz(m) == settings.display_refresh
+                    })
                     .max_by_key(|m| (m.refresh_rate_millihertz, m.bit_depth))
+                    .or_else(|| sized().max_by_key(|m| (m.refresh_rate_millihertz, m.bit_depth)))
                     .copied()
             })
             .flatten();
@@ -747,6 +763,41 @@ mod tests {
         assert_eq!(plan.mode, WindowMode::Windowed);
         assert!(!plan.decorations);
         assert_eq!(plan.size, Some((1280, 720)));
+    }
+
+    #[test]
+    fn r_display_refresh_picks_the_fullscreen_refresh_rate() {
+        let mut target = monitor();
+        target.video_modes = [60_000, 143_856, 120_000]
+            .into_iter()
+            .map(|refresh_rate_millihertz| VideoMode {
+                physical_size: UVec2::new(1024, 768),
+                bit_depth: 32,
+                refresh_rate_millihertz,
+            })
+            .collect();
+        let rate = |text: &str| match plan_window(&settings(text), &target).mode {
+            WindowMode::Fullscreen(_, VideoModeSelection::Specific(vm)) => {
+                vm.refresh_rate_millihertz
+            }
+            other => panic!("expected exclusive fullscreen, got {other:?}"),
+        };
+        let base = "seta r_mode 6\nseta r_fullscreen 1\n";
+        assert_eq!(rate(base), 143_856, "0 = highest");
+        assert_eq!(rate(&format!("{base}set r_displayRefresh 120\n")), 120_000);
+        assert_eq!(rate(&format!("{base}set r_displayRefresh 144\n")), 143_856);
+        assert_eq!(
+            rate(&format!("{base}set r_displayRefresh 75\n")),
+            143_856,
+            "an unavailable rate falls back to the highest"
+        );
+        let mut reg = CvarRegistry::new();
+        register_video_cvars(&mut reg);
+        let flags = reg.get("r_displayRefresh").unwrap().flags();
+        assert!(flags.contains(CvarFlags::LATCH) && !flags.contains(CvarFlags::ARCHIVE));
+        let _ = reg.set("r_displayRefresh", "9999");
+        apply_latched_video_cvars(&mut reg);
+        assert_eq!(VideoSettings::from_cvars(&reg).display_refresh, 480);
     }
 
     #[test]

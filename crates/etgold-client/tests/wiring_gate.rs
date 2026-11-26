@@ -9,8 +9,12 @@
 //! - every `#[derive(Message)]` type defined in the client has BOTH a consumer
 //!   (`MessageReader<..>` / `Messages<..>`) AND a producer (`MessageWriter<..>` / `Messages<..>` /
 //!   `write_message(...)`);
-//! - every cvar registered in `etgold-client/src/` has a non-Settings-UI engine reader across
-//!   `etgold-client`, `etgold-cgame`, `etgold-net`, or `etgold-cvar`;
+//! - every cvar registered in `etgold-client/src/`, the cgame's `CGAME_CVARS` /
+//!   `SHOUTCAST_CVARS` and `etgold-net` has a non-Settings-UI engine reader across
+//!   `etgold-client`, `etgold-cgame`, `etgold-net`, or `etgold-cvar`: its name must be passed to
+//!   a cvar-read call (`get_i32(..)`, `cvars.get(..)`, `get_cvar(..)`), to a reader helper that
+//!   forwards it to one, or sit in a table a `for` loop passes to one (#259); and no two
+//!   registrations of a cvar disagree on its default;
 //! - every command bound by `KeyBindTable::default_et()` (and stock `default.cfg` when ET data is
 //!   present) resolves to a real registered command, `KBUTTON_NAMES` `+action`/`-action`, or
 //!   `LocalCommandEvent` handler (not arbitrary log/tooltip strings);
@@ -51,6 +55,32 @@ const ALLOW: &[(&str, &str)] = &[
         "USERINFO cvar serialized to the server via CvarRegistry::userinfo_string()",
     ),
     (
+        "Cvar::password",
+        "USERINFO cvar serialized to the server via CvarRegistry::userinfo_string()",
+    ),
+    (
+        "Cvar::etVersion",
+        "USERINFO ROM cvar serialized to the server via CvarRegistry::userinfo_string()",
+    ),
+    (
+        "Cvar::sv_master1",
+        "read as format!(\"sv_master{i}\") by etgold-net BrowserConfig::from_cvars",
+    ),
+    (
+        "Cvar::sv_master2",
+        "read as format!(\"sv_master{i}\") by etgold-net BrowserConfig::from_cvars",
+    ),
+    (
+        "Cvar::cg_shoutcasterHud",
+        "registered from etgold-cgame SHOUTCAST_CVARS for etconfig.cfg round-trip; ET:Legacy's \
+         shoutcaster HUD-name selection is not implemented yet (found by the #259 reader gate)",
+    ),
+    (
+        "CvarDefault::cg_fov",
+        "CvarStore::default registers ETGold's 95 before any Startup system, so the later \
+         CGAME_CVARS registration (ET:Legacy 90, for other hosts) never applies in the client",
+    ),
+    (
         "Cvar::cl_defaultProfile",
         "read-only compatibility cvar mirrored from profiles/defaultprofile.dat via force_set",
     ),
@@ -67,10 +97,6 @@ const ALLOW: &[(&str, &str)] = &[
         "read-only ROM status cvar maintained via force_set by net_features/demo_record.rs",
     ),
     (
-        "Cvar::cl_freezeDemo",
-        "status mirror cvar maintained via force_set by demo_play/mod.rs",
-    ),
-    (
         "Cvar::com_motdString",
         "read-only status mirror cvar maintained via force_set by motd.rs",
     ),
@@ -81,10 +107,6 @@ const ALLOW: &[(&str, &str)] = &[
     (
         "Cvar::com_updateavailable",
         "read-only status mirror cvar maintained via force_set by diagnostics.rs",
-    ),
-    (
-        "Cvar::r_displayRefresh",
-        "archived ET:Legacy video-mode compatibility cvar kept for etconfig.cfg round-trip parity",
     ),
     (
         "Bind::spawnmenu",
@@ -369,17 +391,21 @@ fn load(dir: &Path) -> Vec<SourceFile> {
         .into_iter()
         .map(|path| {
             let text = std::fs::read_to_string(&path).unwrap_or_default();
-            let stripped = strip_tests(&text);
-            let (code, strings) = lex(&stripped);
-            let compact = code.chars().filter(|c| !c.is_whitespace()).collect();
-            SourceFile {
-                path,
-                compact,
-                code,
-                strings,
-            }
+            source_file(path, &text)
         })
         .collect()
+}
+
+fn source_file(path: PathBuf, text: &str) -> SourceFile {
+    let stripped = strip_tests(text);
+    let (code, strings) = lex(&stripped);
+    let compact = code.chars().filter(|c| !c.is_whitespace()).collect();
+    SourceFile {
+        path,
+        compact,
+        code,
+        strings,
+    }
 }
 
 /// If `s` starts with `__STR<digits>__`, returns `(string_index, consumed_len)`.
@@ -558,132 +584,6 @@ fn is_const_boundary(compact: &str, i: usize) -> bool {
         return true;
     }
     i >= 3 && &compact[i - 3..i] == "pub" && (i == 3 || !is_ident(b[i - 4]))
-}
-
-/// Returns the byte ranges of `const ...CVARS... = &[...];` (or `[...]`) tables in `compact`.
-fn cvar_table_ranges(compact: &str) -> Vec<(usize, usize)> {
-    let mut ranges = Vec::new();
-    for (i, _) in compact.match_indices("const") {
-        if !is_const_boundary(compact, i) {
-            continue;
-        }
-        let after_const = &compact[i + 5..];
-        let name_len = after_const
-            .bytes()
-            .take_while(|&c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_')
-            .count();
-        if name_len == 0 {
-            continue;
-        }
-        let const_name = &after_const[..name_len];
-        if !const_name.contains("CVARS") {
-            continue;
-        }
-        let rest = &after_const[name_len..];
-        let Some(eq_pos) = rest.find('=') else {
-            continue;
-        };
-        let rhs_start = i + 5 + name_len + eq_pos + 1;
-        let bracket_start = if compact[rhs_start..].starts_with("&[") {
-            rhs_start + 1
-        } else if compact[rhs_start..].starts_with('[') {
-            rhs_start
-        } else {
-            continue;
-        };
-        if let Some(inner) = balanced_slice(compact, bracket_start, b'[', b']') {
-            let end = bracket_start + 1 + inner.len() + 1;
-            ranges.push((bracket_start, end));
-        }
-    }
-    ranges
-}
-
-/// Collects every cvar name registered in `crates/etgold-client/src/` (both direct
-/// `.register*("name", ...)` calls and `const ...CVARS...` tables passed to `.register(...)`).
-fn collect_registered_client_cvars(client: &[SourceFile]) -> BTreeMap<String, String> {
-    let mut registered = BTreeMap::new();
-    for f in client {
-        let rel = f
-            .path
-            .strip_prefix(workspace())
-            .unwrap_or(&f.path)
-            .display()
-            .to_string();
-        let mut registers_from_var = false;
-        for (i, _) in f.compact.match_indices(".register") {
-            let rest = &f.compact[i + 9..];
-            let suffix_len = rest.bytes().take_while(|&c| is_ident(c)).count();
-            let after_name = &rest[suffix_len..];
-            let Some(args) = after_name.strip_prefix('(') else {
-                continue;
-            };
-            if let Some((str_idx, _)) = parse_str_placeholder(args) {
-                registered
-                    .entry(f.strings[str_idx].clone())
-                    .or_insert_with(|| rel.clone());
-            } else if args.starts_with("name,") || args.starts_with("*name,") {
-                registers_from_var = true;
-            }
-        }
-        if registers_from_var {
-            for (start, end) in cvar_table_ranges(&f.compact) {
-                let table = &f.compact[start..end];
-                for (k, _) in table.match_indices("(__STR") {
-                    if let Some((str_idx, consumed)) = parse_str_placeholder(&table[k + 1..])
-                        && table[k + 1 + consumed..].starts_with(',')
-                    {
-                        registered
-                            .entry(f.strings[str_idx].clone())
-                            .or_insert_with(|| rel.clone());
-                    }
-                }
-            }
-        }
-    }
-    registered
-}
-
-/// Returns true if the file performs any cvar read operation.
-fn file_reads_cvars(compact: &str) -> bool {
-    const READ_TOKENS: &[&str] = &[
-        ".get(",
-        ".get_str(",
-        ".get_string(",
-        ".get_f32(",
-        ".get_i32(",
-        ".get_u32(",
-        ".get_usize(",
-        ".get_bool(",
-        ".variable(",
-        ".userinfo_string(",
-        ".snapshot(",
-        ".is_modified(",
-    ];
-    READ_TOKENS.iter().any(|tok| compact.contains(tok))
-}
-
-/// Returns true if `__STR<idx>__` at byte offset `pos` in `compact` is the first argument of a
-/// cvar registration or mutation call (`.register*(`, `.set*(`, `.force_set(`).
-fn is_cvar_mutation_arg(compact: &str, pos: usize) -> bool {
-    let before = &compact[..pos];
-    let Some(before_paren) = before.strip_suffix('(') else {
-        return false;
-    };
-    let ident_len = before_paren
-        .bytes()
-        .rev()
-        .take_while(|&c| is_ident(c))
-        .count();
-    if ident_len == 0 {
-        return false;
-    }
-    let method_start = before_paren.len() - ident_len;
-    if method_start == 0 || before_paren.as_bytes()[method_start - 1] != b'.' {
-        return false;
-    }
-    let method = &before_paren[method_start..];
-    method.starts_with("register") || method.starts_with("set") || method == "force_set"
 }
 
 /// Harvests ONLY real command names backed by `CommandRegistry` registrations, `KBUTTON_NAMES`
@@ -1014,52 +914,39 @@ fn every_client_message_type_has_a_reader_and_producer() {
 
 #[test]
 fn every_registered_client_cvar_has_an_engine_reader() {
-    let client = client_files();
-    let registered = collect_registered_client_cvars(&client);
+    let mut registered: BTreeMap<String, String> = BTreeMap::new();
+    for reg in audited_cvar_registrations() {
+        registered.entry(reg.name).or_insert(reg.file);
+    }
     assert!(
         registered.len() >= 150,
         "expected >= 150 registered client cvars, parsed only {}",
         registered.len()
     );
-
-    let mut engine_files = Vec::new();
-    for f in client {
-        let is_settings_ui = f
-            .path
-            .ends_with(Path::new("crates/etgold-client/src/ui/settings.rs"));
-        if !is_settings_ui {
-            engine_files.push(f);
-        }
+    for name in [
+        "cg_fov",
+        "cg_thirdPerson",
+        "cl_timeout",
+        "cl_packetdup",
+        "password",
+    ] {
+        assert!(
+            registered.contains_key(name),
+            "CGAME_CVARS / etgold-net cvar {name} is not audited"
+        );
     }
+
+    let mut engine_files: Vec<SourceFile> = client_files()
+        .into_iter()
+        .filter(|f| {
+            !f.path
+                .ends_with(Path::new("crates/etgold-client/src/ui/settings.rs"))
+        })
+        .collect();
     engine_files.extend(load(&workspace().join("crates/etgold-cgame/src")));
     engine_files.extend(load(&workspace().join("crates/etgold-net/src")));
     engine_files.extend(load(&workspace().join("crates/etgold-cvar/src")));
-
-    let mut engine_readers = BTreeSet::new();
-    for f in &engine_files {
-        if !file_reads_cvars(&f.compact) {
-            continue;
-        }
-        let registers_from_var =
-            f.compact.contains(".register(name,") || f.compact.contains(".register(*name,");
-        let skip_ranges = if registers_from_var {
-            cvar_table_ranges(&f.compact)
-        } else {
-            Vec::new()
-        };
-        for (pos, _) in f.compact.match_indices("__STR") {
-            let Some((idx, _)) = parse_str_placeholder(&f.compact[pos..]) else {
-                continue;
-            };
-            if is_cvar_mutation_arg(&f.compact, pos) {
-                continue;
-            }
-            if skip_ranges.iter().any(|&(s, e)| pos >= s && pos < e) {
-                continue;
-            }
-            engine_readers.insert(f.strings[idx].to_ascii_lowercase());
-        }
-    }
+    let engine_readers = collect_cvar_reads(&engine_files);
 
     let missing: Vec<String> = registered
         .iter()
@@ -1074,6 +961,90 @@ fn every_registered_client_cvar_has_an_engine_reader() {
         "registered client cvars with 0 non-Settings-UI engine readers (placebo cvars): \
          {missing:?}. Wire an engine reader or add a documented ALLOW entry."
     );
+}
+
+/// The same cvar registered in two places with different defaults: whichever `Startup` system
+/// runs first wins (the `cg_autoAction` `"4"` vs `"0"` race).
+#[test]
+fn cvar_registrations_agree_on_defaults() {
+    let mut defaults: BTreeMap<String, BTreeMap<String, Vec<String>>> = BTreeMap::new();
+    for reg in audited_cvar_registrations() {
+        if let Some(default) = reg.default {
+            defaults
+                .entry(reg.name.to_ascii_lowercase())
+                .or_default()
+                .entry(normalize_number(&default))
+                .or_default()
+                .push(reg.file);
+        }
+    }
+    assert!(
+        defaults.get("cg_autoaction").is_some_and(|d| d.len() == 1),
+        "cg_autoAction registrations: {:?}",
+        defaults.get("cg_autoaction")
+    );
+    let conflicts: Vec<String> = defaults
+        .iter()
+        .filter(|(name, values)| values.len() > 1 && !allowed(&format!("CvarDefault::{name}")))
+        .map(|(name, values)| format!("{name}: {values:?}"))
+        .collect();
+    assert!(
+        conflicts.is_empty(),
+        "cvars registered with conflicting defaults (first registration wins): {conflicts:?}"
+    );
+}
+
+/// Self-test of the cvar reader analysis: only names passed to a cvar read count.
+#[test]
+fn cvar_reader_analysis_ignores_mentions_and_follows_helpers() {
+    let file = source_file(
+        PathBuf::from("synthetic.rs"),
+        r##"
+const NET_CVAR: &str = "net_const";
+const TABLE_CVARS: &[(&str, &str)] = &[("table_a", "1"), ("table_b", "2")];
+fn helper(reg: &CvarRegistry, name: &str) -> f32 {
+    reg.get_f32(name).unwrap_or(0.0)
+}
+fn read(cvars: &CvarStore, map: &HashMap<String, i32>) {
+    info!("cvar mention_log changed");
+    let _ = map.get("mention_map");
+    let _ = cvars.0.set("mention_set", "1");
+    let _ = cvars.0.get_i32("direct");
+    let _ = cvars.0.get("direct_get");
+    let _ = helper(&cvars.0, "via_helper");
+    let _ = cvars.0.get_str(NET_CVAR);
+    let f = |n: &str| cvars.0.get_f32(n);
+    let _ = f("via_closure");
+    for (name, _) in TABLE_CVARS {
+        let _ = cvars.0.get_str(name);
+    }
+    for name in ["inline_a", "inline_b"] {
+        let _ = cvars.0.get_bool(name);
+    }
+    match name {
+        "mention_match" => {}
+        _ => {}
+    }
+}
+"##,
+    );
+    let reads = collect_cvar_reads(&[file]);
+    for name in [
+        "direct",
+        "direct_get",
+        "via_helper",
+        "net_const",
+        "via_closure",
+        "table_a",
+        "table_b",
+        "inline_a",
+        "inline_b",
+    ] {
+        assert!(reads.contains(name), "{name} is read: {reads:?}");
+    }
+    for name in ["mention_log", "mention_map", "mention_set", "mention_match"] {
+        assert!(!reads.contains(name), "{name} is only mentioned: {reads:?}");
+    }
 }
 
 #[test]
@@ -1353,4 +1324,649 @@ fn tests_and_scripts_isolate_fs_homepath() {
         "fs_homepath isolation violations found:\n{}",
         violations.join("\n")
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Token-level cvar reader analysis (#259): a cvar counts as read only when its name (a string
+// literal, or a `const NAME: &str` naming it) is passed as an argument to a cvar-read call
+// (`.get*(..)`, `get_cvar(..)`, ...) or to a reader helper that forwards its argument to one,
+// or sits in a const table that an audited table reader passes to one.
+// ---------------------------------------------------------------------------------------------
+
+/// Lexical token of [`SourceFile::code`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Tok {
+    Ident(String),
+    /// String literal index into [`SourceFile::strings`].
+    Str(usize),
+    Punct(char),
+}
+
+fn tokenize(code: &str) -> Vec<Tok> {
+    let b = code.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        if c.is_ascii_whitespace() {
+            i += 1;
+        } else if let Some((idx, consumed)) = parse_str_placeholder(&code[i..]) {
+            out.push(Tok::Str(idx));
+            i += consumed;
+        } else if is_ident(c) {
+            let start = i;
+            while i < b.len() && is_ident(b[i]) {
+                i += 1;
+            }
+            out.push(Tok::Ident(code[start..i].to_owned()));
+        } else {
+            let ch = code[i..].chars().next().unwrap_or(' ');
+            out.push(Tok::Punct(ch));
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+/// `CvarRegistry` / `ClientEngineApi` methods that read a cvar by name (`get` is shared with
+/// maps and slices, so it only counts on a cvar-registry receiver, see [`is_cvar_receiver`]).
+const CVAR_READ_METHODS: &[&str] = &[
+    "get_str",
+    "get_string",
+    "get_f32",
+    "get_i32",
+    "get_u32",
+    "get_usize",
+    "get_bool",
+    "get_cvar",
+    "variable",
+];
+
+fn is_punct(t: Option<&Tok>, c: char) -> bool {
+    t == Some(&Tok::Punct(c))
+}
+
+fn ident_at(toks: &[Tok], j: usize) -> Option<&str> {
+    match toks.get(j) {
+        Some(Tok::Ident(name)) => Some(name.as_str()),
+        _ => None,
+    }
+}
+
+/// `<receiver>.get(` where the receiver names a cvar registry (`cvars`, `reg`, `registry`,
+/// `cvars.0`, `self.cvars`, ...).
+fn is_cvar_receiver(toks: &[Tok], dot: usize) -> bool {
+    let Some(mut r) = dot.checked_sub(1) else {
+        return false;
+    };
+    // `cvars.0.get(` (`CvarStore`).
+    if ident_at(toks, r) == Some("0") && is_punct(toks.get(r.wrapping_sub(1)), '.') {
+        let Some(prev) = r.checked_sub(2) else {
+            return false;
+        };
+        r = prev;
+    }
+    ident_at(toks, r).is_some_and(|name| {
+        let lower = name.to_ascii_lowercase();
+        lower.contains("cvar") || matches!(lower.as_str(), "reg" | "registry" | "cv")
+    })
+}
+
+/// File-level context for bare `get(name)` calls: the cgame's `get: &dyn Fn(&str) -> ..`
+/// cvar getter parameter (`CG_UpdateCvars`).
+fn has_fn_str_getter(toks: &[Tok]) -> bool {
+    (0..toks.len()).any(|j| {
+        ident_at(toks, j) == Some("get")
+            && is_punct(toks.get(j + 1), ':')
+            && (j + 2..(j + 8).min(toks.len())).any(|k| {
+                ident_at(toks, k) == Some("Fn")
+                    && is_punct(toks.get(k + 1), '(')
+                    && is_punct(toks.get(k + 2), '&')
+                    && ident_at(toks, k + 3) == Some("str")
+            })
+    })
+}
+
+/// Reader functions known while scanning one file.
+struct Readers<'a> {
+    /// Free-function reader helpers (any file).
+    global: &'a BTreeSet<String>,
+    /// Closure reader helpers of this file.
+    local: &'a BTreeSet<String>,
+    /// This file has a `get: &dyn Fn(&str)` cvar getter.
+    fn_getter: bool,
+}
+
+impl Readers<'_> {
+    /// Whether `toks[j]` (followed by `(`) calls a cvar reader.
+    fn is_reader_call(&self, toks: &[Tok], j: usize) -> bool {
+        let Some(name) = ident_at(toks, j) else {
+            return false;
+        };
+        if !is_punct(toks.get(j + 1), '(') {
+            return false;
+        }
+        if CVAR_READ_METHODS.contains(&name) {
+            return true;
+        }
+        if is_punct(toks.get(j.wrapping_sub(1)), '.') {
+            return name == "get" && is_cvar_receiver(toks, j - 1);
+        }
+        self.local.contains(name) || self.global.contains(name) || (name == "get" && self.fn_getter)
+    }
+}
+
+/// Start of the (possibly `a::b::`-qualified, `&`-borrowed) argument expression ending at token
+/// `k`, if it is a whole argument (`(` or `,` before it, `,` or `)` after it).
+fn whole_argument_start(toks: &[Tok], k: usize) -> Option<usize> {
+    if !(is_punct(toks.get(k + 1), ',') || is_punct(toks.get(k + 1), ')')) {
+        return None;
+    }
+    let mut s = k;
+    while s >= 3
+        && is_punct(toks.get(s - 1), ':')
+        && is_punct(toks.get(s - 2), ':')
+        && matches!(toks.get(s - 3), Some(Tok::Ident(_)))
+    {
+        s -= 3;
+    }
+    if s >= 1 && is_punct(toks.get(s - 1), '&') {
+        s -= 1;
+    }
+    (s >= 1 && (is_punct(toks.get(s - 1), '(') || is_punct(toks.get(s - 1), ','))).then_some(s)
+}
+
+/// Token index of the callee of the call whose argument list holds the argument at `s`.
+fn enclosing_callee(toks: &[Tok], s: usize) -> Option<usize> {
+    let mut depth = 0i32;
+    let mut j = s;
+    while j > 0 {
+        j -= 1;
+        match &toks[j] {
+            Tok::Punct(')' | ']' | '}') => depth += 1,
+            Tok::Punct('[' | '{') => {
+                if depth == 0 {
+                    return None;
+                }
+                depth -= 1;
+            }
+            Tok::Punct('(') => {
+                if depth == 0 {
+                    let callee = j.checked_sub(1)?;
+                    return matches!(toks.get(callee), Some(Tok::Ident(_))).then_some(callee);
+                }
+                depth -= 1;
+            }
+            Tok::Punct(';') if depth == 0 => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Token index just past the balanced group opening at `open` (`(`, `[` or `{`).
+fn group_end(toks: &[Tok], open: usize) -> usize {
+    let mut depth = 0i32;
+    for (j, t) in toks.iter().enumerate().skip(open) {
+        match t {
+            Tok::Punct('(' | '[' | '{') => depth += 1,
+            Tok::Punct(')' | ']' | '}') => {
+                depth -= 1;
+                if depth == 0 {
+                    return j + 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    toks.len()
+}
+
+/// A free function or closure that may forward one of its parameters to a cvar reader.
+struct HelperDef {
+    name: String,
+    params: BTreeSet<String>,
+    body: std::ops::Range<usize>,
+    closure: bool,
+}
+
+/// `fn name(params) { body }` and `let name = [move] |params| body;` definitions.
+fn helper_definitions(toks: &[Tok]) -> Vec<HelperDef> {
+    let idents = |range: std::ops::Range<usize>| -> BTreeSet<String> {
+        toks[range]
+            .iter()
+            .filter_map(|t| match t {
+                Tok::Ident(n) => Some(n.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut defs = Vec::new();
+    for j in 0..toks.len() {
+        let (Some(kw), Some(name)) = (ident_at(toks, j), ident_at(toks, j + 1)) else {
+            continue;
+        };
+        if kw == "fn" {
+            let Some(open) = (j + 2..toks.len()).find(|&k| is_punct(toks.get(k), '(')) else {
+                continue;
+            };
+            let params_end = group_end(toks, open);
+            let Some(body) = (params_end..toks.len())
+                .find(|&k| is_punct(toks.get(k), '{') || is_punct(toks.get(k), ';'))
+            else {
+                continue;
+            };
+            if is_punct(toks.get(body), '{') {
+                defs.push(HelperDef {
+                    name: name.to_owned(),
+                    params: idents(open..params_end),
+                    body: body..group_end(toks, body),
+                    closure: false,
+                });
+            }
+        } else if kw == "let" && is_punct(toks.get(j + 2), '=') {
+            let mut k = j + 3;
+            if ident_at(toks, k) == Some("move") {
+                k += 1;
+            }
+            if !is_punct(toks.get(k), '|') {
+                continue;
+            }
+            let Some(close) = (k + 1..toks.len()).find(|&m| is_punct(toks.get(m), '|')) else {
+                continue;
+            };
+            let mut depth = 0i32;
+            let mut end = close + 1;
+            while end < toks.len() {
+                match &toks[end] {
+                    Tok::Punct('(' | '[' | '{') => depth += 1,
+                    Tok::Punct(')' | ']' | '}') => {
+                        depth -= 1;
+                        if depth < 0 {
+                            break;
+                        }
+                    }
+                    Tok::Punct(';') if depth == 0 => break,
+                    _ => {}
+                }
+                end += 1;
+            }
+            defs.push(HelperDef {
+                name: name.to_owned(),
+                params: idents(k + 1..close),
+                body: close + 1..end,
+                closure: true,
+            });
+        }
+    }
+    defs
+}
+
+/// Whether `body` passes one of `params` straight to a cvar reader (`get_f32(name)`).
+fn forwards_to_reader(
+    toks: &[Tok],
+    params: &BTreeSet<String>,
+    body: &std::ops::Range<usize>,
+    readers: &Readers<'_>,
+) -> bool {
+    let end = body.end.min(toks.len());
+    (body.start..end).any(|j| {
+        if !readers.is_reader_call(toks, j) {
+            return false;
+        }
+        let mut a = j + 2;
+        while is_punct(toks.get(a), '&') || is_punct(toks.get(a), '*') {
+            a += 1;
+        }
+        ident_at(toks, a).is_some_and(|arg| params.contains(arg))
+    })
+}
+
+/// Strings of `const NAME: <ty> = [&][ .. ];` tables (cvar name lists / tuple tables).
+fn const_tables(file: &SourceFile, toks: &[Tok], out: &mut BTreeMap<String, Vec<String>>) {
+    for j in 0..toks.len() {
+        let (Some("const"), Some(name)) = (ident_at(toks, j), ident_at(toks, j + 1)) else {
+            continue;
+        };
+        let Some(eq) = (j + 2..toks.len()).find(|&k| is_punct(toks.get(k), '=')) else {
+            continue;
+        };
+        let open = if is_punct(toks.get(eq + 1), '&') {
+            eq + 2
+        } else {
+            eq + 1
+        };
+        if !is_punct(toks.get(open), '[') {
+            continue;
+        }
+        let strings = toks[open..group_end(toks, open)]
+            .iter()
+            .filter_map(|t| match t {
+                Tok::Str(idx) => Some(file.strings[*idx].clone()),
+                _ => None,
+            })
+            .collect();
+        out.insert(name.to_owned(), strings);
+    }
+}
+
+/// Audited table readers: `for <pattern> in <table> { .. reader(<pattern ident>) .. }` where
+/// `<table>` is an inline array or a const table. Every string of the table counts as read.
+fn table_loop_reads(
+    file: &SourceFile,
+    toks: &[Tok],
+    readers: &Readers<'_>,
+    tables: &BTreeMap<String, Vec<String>>,
+    out: &mut BTreeSet<String>,
+) {
+    for j in 0..toks.len() {
+        if ident_at(toks, j) != Some("for") {
+            continue;
+        }
+        let Some(in_kw) =
+            (j + 1..toks.len().min(j + 24)).find(|&k| ident_at(toks, k) == Some("in"))
+        else {
+            continue;
+        };
+        let params: BTreeSet<String> = (j + 1..in_kw)
+            .filter_map(|k| ident_at(toks, k).map(str::to_owned))
+            .collect();
+        // The loop body is the first `{` outside the iterator expression's brackets.
+        let mut depth = 0i32;
+        let mut body_open = None;
+        for (k, t) in toks.iter().enumerate().skip(in_kw + 1) {
+            match t {
+                Tok::Punct('(' | '[') => depth += 1,
+                Tok::Punct(')' | ']') => depth -= 1,
+                Tok::Punct('{') if depth == 0 => {
+                    body_open = Some(k);
+                    break;
+                }
+                Tok::Punct(';') if depth == 0 => break,
+                _ => {}
+            }
+        }
+        let Some(open) = body_open else {
+            continue;
+        };
+        let body = open..group_end(toks, open);
+        if !forwards_to_reader(toks, &params, &body, readers) {
+            continue;
+        }
+        for t in &toks[in_kw + 1..open] {
+            match t {
+                Tok::Str(idx) => {
+                    out.insert(file.strings[*idx].to_ascii_lowercase());
+                }
+                Tok::Ident(id) => {
+                    for name in tables.get(id).into_iter().flatten() {
+                        out.insert(name.to_ascii_lowercase());
+                    }
+                }
+                Tok::Punct(_) => {}
+            }
+        }
+    }
+}
+
+/// `const NAME: <ty> = "value";` string constants.
+fn string_consts(file: &SourceFile, toks: &[Tok], out: &mut BTreeMap<String, String>) {
+    for j in 0..toks.len() {
+        let (Some("const"), Some(name)) = (ident_at(toks, j), ident_at(toks, j + 1)) else {
+            continue;
+        };
+        if !is_punct(toks.get(j + 2), ':') {
+            continue;
+        }
+        let Some(eq) = (j + 3..toks.len().min(j + 12)).find(|&k| is_punct(toks.get(k), '=')) else {
+            continue;
+        };
+        if let (Some(Tok::Str(idx)), true) = (toks.get(eq + 1), is_punct(toks.get(eq + 2), ';')) {
+            out.insert(name.to_owned(), file.strings[*idx].clone());
+        }
+    }
+}
+
+/// The string a token stands for: a literal, or a `const NAME: &str` from `consts`.
+fn token_string(file: &SourceFile, tok: &Tok, consts: &BTreeMap<String, String>) -> Option<String> {
+    match tok {
+        Tok::Str(idx) => Some(file.strings[*idx].clone()),
+        Tok::Ident(id) => consts.get(id).cloned(),
+        Tok::Punct(_) => None,
+    }
+}
+
+/// Lowercase cvar names passed as an argument to a cvar-read call in `files`: a
+/// `CvarRegistry` / `get_cvar` read, or a reader helper (free function or closure) that forwards
+/// that parameter to one. Strings elsewhere (help text, logs, registration calls, match arms)
+/// do not count.
+fn collect_cvar_reads(files: &[SourceFile]) -> BTreeSet<String> {
+    let toks: Vec<Vec<Tok>> = files.iter().map(|f| tokenize(&f.code)).collect();
+    let mut consts = BTreeMap::new();
+    let mut tables = BTreeMap::new();
+    for (f, t) in files.iter().zip(&toks) {
+        string_consts(f, t, &mut consts);
+        const_tables(f, t, &mut tables);
+    }
+    let defs: Vec<Vec<HelperDef>> = toks.iter().map(|t| helper_definitions(t)).collect();
+    let fn_getter: Vec<bool> = toks.iter().map(|t| has_fn_str_getter(t)).collect();
+
+    // Reader helpers to a fixpoint: free functions are shared, closures stay in their file.
+    let mut global = BTreeSet::new();
+    let mut local: Vec<BTreeSet<String>> = vec![BTreeSet::new(); files.len()];
+    loop {
+        let mut found: Vec<(usize, String, bool)> = Vec::new();
+        for (fi, t) in toks.iter().enumerate() {
+            let readers = Readers {
+                global: &global,
+                local: &local[fi],
+                fn_getter: fn_getter[fi],
+            };
+            for def in &defs[fi] {
+                let known = if def.closure {
+                    local[fi].contains(&def.name)
+                } else {
+                    global.contains(&def.name)
+                };
+                if !known && forwards_to_reader(t, &def.params, &def.body, &readers) {
+                    found.push((fi, def.name.clone(), def.closure));
+                }
+            }
+        }
+        if found.is_empty() {
+            break;
+        }
+        for (fi, name, closure) in found {
+            if closure {
+                local[fi].insert(name);
+            } else {
+                global.insert(name);
+            }
+        }
+    }
+
+    let mut reads = BTreeSet::new();
+    for (fi, (f, t)) in files.iter().zip(&toks).enumerate() {
+        let readers = Readers {
+            global: &global,
+            local: &local[fi],
+            fn_getter: fn_getter[fi],
+        };
+        for k in 0..t.len() {
+            let Some(name) = token_string(f, &t[k], &consts) else {
+                continue;
+            };
+            let Some(s) = whole_argument_start(t, k) else {
+                continue;
+            };
+            if enclosing_callee(t, s).is_some_and(|c| readers.is_reader_call(t, c)) {
+                reads.insert(name.to_ascii_lowercase());
+            }
+        }
+        table_loop_reads(f, t, &readers, &tables, &mut reads);
+    }
+    reads
+}
+
+/// One cvar registration site: name, literal default (if any) and file.
+#[derive(Debug, Clone)]
+struct CvarRegistration {
+    name: String,
+    default: Option<String>,
+    file: String,
+}
+
+/// Default argument text: a string literal / string const, or a numeric literal
+/// (`register_i32(name, 4, ..)`, `register_f32(name, 0.45, ..)`, `register_bool(.., true, ..)`).
+fn default_arg(
+    file: &SourceFile,
+    toks: &[Tok],
+    k: usize,
+    consts: &BTreeMap<String, String>,
+) -> Option<String> {
+    let whole = |end: usize| is_punct(toks.get(end), ',') || is_punct(toks.get(end), ')');
+    if let Some(v) = token_string(file, toks.get(k)?, consts)
+        && whole(k + 1)
+    {
+        return Some(v);
+    }
+    // `-1`, `0.45` (`0` `.` `45`), `true`.
+    let (neg, k) = if is_punct(toks.get(k), '-') {
+        ("-", k + 1)
+    } else {
+        ("", k)
+    };
+    let int = ident_at(toks, k)?;
+    if int == "true" || int == "false" {
+        return whole(k + 1).then(|| if int == "true" { "1" } else { "0" }.to_owned());
+    }
+    if !int.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    if is_punct(toks.get(k + 1), '.')
+        && let Some(frac) = ident_at(toks, k + 2)
+        && frac.bytes().all(|c| c.is_ascii_digit())
+        && whole(k + 3)
+    {
+        return Some(normalize_number(&format!("{neg}{int}.{frac}")));
+    }
+    whole(k + 1).then(|| format!("{neg}{int}"))
+}
+
+/// `"0.50"` and `"0.5"` (or `"1.0"` and `"1"`) are the same default.
+fn normalize_number(v: &str) -> String {
+    match v.trim().parse::<f64>() {
+        Ok(n) if n.is_finite() => format!("{n}"),
+        _ => v.to_owned(),
+    }
+}
+
+/// Every cvar registration in `files`: `.register*("name", default, ..)` calls (names may be
+/// string consts), and `const *CVARS*` tables (`("name", "default", ..)` tuples or
+/// `cvar("name", "default")` entries) in files that register from a table variable or with
+/// `table_files_always` (the cgame's `CGAME_CVARS` / `SHOUTCAST_CVARS`, registered by the client).
+fn collect_cvar_registrations(
+    files: &[SourceFile],
+    table_files_always: bool,
+) -> Vec<CvarRegistration> {
+    let toks: Vec<Vec<Tok>> = files.iter().map(|f| tokenize(&f.code)).collect();
+    let mut consts = BTreeMap::new();
+    for (f, t) in files.iter().zip(&toks) {
+        string_consts(f, t, &mut consts);
+    }
+    let mut out = Vec::new();
+    for (f, t) in files.iter().zip(&toks) {
+        let rel = f
+            .path
+            .strip_prefix(workspace())
+            .unwrap_or(&f.path)
+            .display()
+            .to_string();
+        let mut push = |name: String, default: Option<String>| {
+            out.push(CvarRegistration {
+                name,
+                default,
+                file: rel.clone(),
+            });
+        };
+        let mut registers_from_var = false;
+        for j in 0..t.len() {
+            let Some(method) = ident_at(t, j) else {
+                continue;
+            };
+            if !method.starts_with("register")
+                || !is_punct(t.get(j.wrapping_sub(1)), '.')
+                || !is_punct(t.get(j + 1), '(')
+            {
+                continue;
+            }
+            let a = j + 2;
+            match t.get(a).and_then(|tok| token_string(f, tok, &consts)) {
+                Some(name) if is_punct(t.get(a + 1), ',') => {
+                    let default = default_arg(f, t, a + 2, &consts);
+                    push(name, default);
+                }
+                _ => {
+                    let a = if is_punct(t.get(a), '*') { a + 1 } else { a };
+                    if ident_at(t, a) == Some("name") && is_punct(t.get(a + 1), ',') {
+                        registers_from_var = true;
+                    }
+                }
+            }
+        }
+        if !(registers_from_var || table_files_always) {
+            continue;
+        }
+        for (start, end) in cvar_table_token_ranges(t) {
+            for k in start..end {
+                // `("name", "default", ..)` / `cvar("name", "default")`.
+                if is_punct(t.get(k), '(')
+                    && let Some(Tok::Str(idx)) = t.get(k + 1)
+                    && is_punct(t.get(k + 2), ',')
+                {
+                    let default = default_arg(f, t, k + 3, &consts);
+                    push(f.strings[*idx].clone(), default);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Token ranges of `const *CVARS*: .. = [&][ .. ];` tables.
+fn cvar_table_token_ranges(toks: &[Tok]) -> Vec<(usize, usize)> {
+    let mut ranges = Vec::new();
+    for j in 0..toks.len() {
+        let (Some("const"), Some(name)) = (ident_at(toks, j), ident_at(toks, j + 1)) else {
+            continue;
+        };
+        if !name.contains("CVARS") {
+            continue;
+        }
+        let Some(eq) = (j + 2..toks.len()).find(|&k| is_punct(toks.get(k), '=')) else {
+            continue;
+        };
+        let open = if is_punct(toks.get(eq + 1), '&') {
+            eq + 2
+        } else {
+            eq + 1
+        };
+        if is_punct(toks.get(open), '[') {
+            ranges.push((open, group_end(toks, open)));
+        }
+    }
+    ranges
+}
+
+/// Registrations audited by the wiring gate: the client, the cgame's `CGAME_CVARS` /
+/// `SHOUTCAST_CVARS` tables (registered by the client), and `etgold-net` (`register_net_cvars`,
+/// `cl_guid`, systeminfo status cvars).
+fn audited_cvar_registrations() -> Vec<CvarRegistration> {
+    let mut regs = collect_cvar_registrations(&client_files(), false);
+    regs.extend(collect_cvar_registrations(&cgame_files(), true));
+    regs.extend(collect_cvar_registrations(
+        &load(&workspace().join("crates/etgold-net/src")),
+        false,
+    ));
+    regs
 }

@@ -3,7 +3,10 @@
 //! Boots the real ETGold client plugin graph (`MinimalPlugins` + `StatesPlugin` + `AssetPlugin` +
 //! `InputPlugin` + `TransformPlugin` + `EtCmdPlugin` + `EtConfigPlugin` + `EtProfilePlugin` +
 //! `EtInputPlugin` + `EtBridgePlugin` + `EtNetFeaturesPlugin` + `BrowserUiPlugin` +
-//! `IngameMenuPlugin` + `ConnectionUiPlugin` + headless UI/Render/VFX/Audio state systems)
+//! `IngameMenuPlugin` + `ConnectionUiPlugin` + `EtConsoleIoPlugin` + `EtScreenshotPlugin` +
+//! `EtCrashPlugin` + `EtDiagnosticsPlugin` (with `EtUpdatePlugin`) + `EtI18nPlugin` +
+//! `EtIrcPlugin` + `EtMotdPlugin` + `EtDemoPlaybackPlugin` + `VideoSettingsPlugin` + headless
+//! UI/Render/VFX/Audio state systems)
 //! without requiring a GPU, windowing server, or audio hardware device.
 //!
 //! Every test uses a unique isolated temporary `fs_homepath` cleaned up on drop and never touches
@@ -21,7 +24,7 @@ use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::input::mouse::{MouseButtonInput, MouseMotion};
 use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
-use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow, WindowOccluded};
+use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow, WindowMoved, WindowOccluded};
 use bevy_seedling::context::SampleRate;
 use bevy_seedling::firewheel::sample_resource::SampleResourceInfo;
 use bevy_seedling::prelude::{AudioSample, SamplePlayer};
@@ -42,9 +45,16 @@ use etgold_client::audio::{
 use etgold_client::bridge::{ClientGameSession, EtBridgePlugin};
 use etgold_client::cmd::{CmdSystems, CommandBuffer, EtCmdPlugin};
 use etgold_client::config::{ConfigState, DEFAULT_GAME, EtConfigPlugin, StartupCommands};
+use etgold_client::crash::EtCrashPlugin;
+use etgold_client::demo_play::{DemoPhase, DemoPlayback, EtDemoPlaybackPlugin};
+use etgold_client::diagnostics::EtDiagnosticsPlugin;
+use etgold_client::i18n::EtI18nPlugin;
 use etgold_client::input::{
     ConsoleCommandEvent, EtInputPlugin, InputSettings, InputState, KeyBindTable,
 };
+use etgold_client::irc::EtIrcPlugin;
+use etgold_client::logging::EtConsoleIoPlugin;
+use etgold_client::motd::EtMotdPlugin;
 use etgold_client::net_features::EtNetFeaturesPlugin;
 use etgold_client::profile::{
     self, EtProfilePlugin, InitialProfileDraft, ProfileManagerState,
@@ -58,7 +68,7 @@ use etgold_client::render::{
     SkyPortalState, TextureCache, VisualPreset, animate_characters_system, freecam_movement_system,
     preset_hotkey_system, spawn_freecam_camera, sync_graphics_cvars_system,
 };
-use etgold_client::screenshot::ScreenshotRequest;
+use etgold_client::screenshot::{EtScreenshotPlugin, ScreenshotRequest};
 use etgold_client::ui::browser::{BrowserUiPlugin, MapExplorerState};
 use etgold_client::ui::connection::ConnectionUiPlugin;
 use etgold_client::ui::console::ConsolePrintEvent;
@@ -68,6 +78,7 @@ use etgold_client::ui::ingame_menu::{
 };
 use etgold_client::ui::settings::{AntiAliasingMode, SettingsDraft, import_etconfig_cfg};
 use etgold_client::ui::stats::UiServerCommand;
+use etgold_client::ui::video::VideoSettingsPlugin;
 use etgold_client::ui::wizard::{LaunchDataDirOverride, init_wizard_scan_system};
 use etgold_client::ui::{
     ChatSubmitEvent, ConsoleState, CvarStore, DevToolsState, DownloadOverlayState,
@@ -77,7 +88,7 @@ use etgold_client::ui::{
     WizardState,
 };
 use etgold_client::vfx::{
-    CombatLightPool, DecalPool, GoreSettings, ParticleQualityBudget, SpawnDecalEvent,
+    CombatLightPool, DecalKind, DecalPool, GoreSettings, ParticleQualityBudget, SpawnDecalEvent,
     SpawnVfxEvent, VfxQuality, sync_particle_quality_system,
 };
 
@@ -209,6 +220,8 @@ fn build_headless_app(
         format!("set fs_homepath {}", home.display()),
         // Uncap frame pacing so FramePacingPlugin never sleeps in CI tests.
         "set com_maxfps 0".to_owned(),
+        // No MOTD request to the master when a test enters the server browser.
+        "set com_motd 0".to_owned(),
     ];
     for &line in extra_startup {
         lines.push(line.to_owned());
@@ -234,7 +247,9 @@ fn build_headless_app(
         .init_asset::<Image>()
         .init_asset::<Q3EnhancedMaterial>()
         .init_asset::<AudioSample>()
-        .add_message::<WindowOccluded>();
+        .add_message::<WindowOccluded>()
+        // `WindowPlugin` messages read by `VideoSettingsPlugin`.
+        .add_message::<WindowMoved>();
 
     // UI state, resources, and messages (headless counterpart of EtUiPlugin).
     app.init_state::<UiScreen>()
@@ -317,6 +332,20 @@ fn build_headless_app(
         BrowserUiPlugin,
         IngameMenuPlugin,
         ConnectionUiPlugin,
+    ))
+    // The remaining non-GPU production plugins of `main.rs` / `EtUiPlugin` (#259), so `Startup`
+    // registration races and cross-plugin flows (`+demo`, `autoscreenshot`, `logfile`,
+    // `vid_restart`) run against the real plugin graph.
+    .add_plugins((
+        EtConsoleIoPlugin,
+        EtScreenshotPlugin,
+        EtCrashPlugin,
+        EtDiagnosticsPlugin,
+        EtI18nPlugin,
+        EtIrcPlugin,
+        EtMotdPlugin,
+        EtDemoPlaybackPlugin,
+        VideoSettingsPlugin,
     ));
 
     // Real headless systems from UI, Render, VFX, and Audio.
@@ -1444,4 +1473,352 @@ fn release_onboarding_eula_download_verify_and_brand_polish_end_to_end() {
         app.world().resource::<CvarStore>().0.get_str("cl_profile"),
         Some("SoldierOne")
     );
+}
+
+// -------------------------------------------------------------------------------------------------
+// Scenario 7: Demo playback map state and exit cleanup (#255) and cross-plugin flows (#259)
+// -------------------------------------------------------------------------------------------------
+
+/// Builds a headless app with profile `Tester` and a mounted fake base, configs loaded.
+fn loaded_headless_app(home: &Path, base: &Path, extra_startup: &[&str]) -> App {
+    populate_fake_et_base(base);
+    profile::create_profile(&home.join(DEFAULT_GAME), "Tester").expect("create profile");
+    let mut startup = vec!["set cl_profile Tester"];
+    startup.extend_from_slice(extra_startup);
+    let (mut app, _) = build_headless_app(home, Some(base), &startup);
+    app.world_mut()
+        .write_message(EtDataPathConfirmedEvent(VfsConfig::new(
+            base,
+            home,
+            DEFAULT_GAME,
+        )));
+    for _ in 0..16 {
+        app.update();
+        if app.world().resource::<ConfigState>().is_loaded() {
+            break;
+        }
+    }
+    assert!(app.world().resource::<ConfigState>().is_loaded());
+    app
+}
+
+/// A minimal IBSP v47 holding only an entity lump.
+fn entity_only_bsp(entities: &str) -> etgold_bsp::BspMap {
+    let mut data = Vec::new();
+    data.extend_from_slice(b"IBSP");
+    data.extend_from_slice(&47i32.to_le_bytes());
+    let offset = i32::try_from(8 + etgold_bsp::LUMP_COUNT * 8).unwrap();
+    data.extend_from_slice(&offset.to_le_bytes());
+    data.extend_from_slice(&i32::try_from(entities.len()).unwrap().to_le_bytes());
+    for _ in 1..etgold_bsp::LUMP_COUNT {
+        data.extend_from_slice(&[0u8; 8]);
+    }
+    data.extend_from_slice(entities.as_bytes());
+    etgold_bsp::BspMap::parse(&data).expect("entity-only bsp parses")
+}
+
+/// A `.dm_84` of `oasis` with `count` 50 ms snapshots.
+fn oasis_demo(count: i32) -> Vec<u8> {
+    use etgold_net::{
+        DemoWriter, Gamestate, MAX_MSGLEN, MsgWriter, PlayerState, ProtocolProfile, Snapshot,
+        SvcOp, write_snapshot,
+    };
+    const PROFILE: ProtocolProfile = ProtocolProfile::EtLegacy;
+    let mut configstrings = std::collections::BTreeMap::new();
+    configstrings.insert(0, r"\mapname\oasis\sv_hostname\Gold".to_owned());
+    configstrings.insert(1, r"\sv_serverid\77\sv_fps\20".to_owned());
+    let gs = Gamestate {
+        server_command_sequence: 1,
+        configstrings,
+        client_num: 0,
+        checksum_feed: 7,
+        ..Gamestate::default()
+    };
+    let mut writer = DemoWriter::new(Vec::new());
+    writer.write_header(&gs, 0, 100, PROFILE).unwrap();
+    for i in 0..count {
+        let time = 50_000 + i * 50;
+        let snap = Snapshot {
+            server_time: time,
+            message_num: 100 + i,
+            delta_num: -1,
+            area_mask: vec![0xff],
+            player_state: PlayerState {
+                command_time: time,
+                ..PlayerState::default()
+            },
+            valid: true,
+            ..Snapshot::default()
+        };
+        let mut w = MsgWriter::new(MAX_MSGLEN);
+        w.set_bitstream();
+        w.write_long(0).unwrap();
+        write_snapshot(&mut w, &snap, None, &gs.baselines, PROFILE).unwrap();
+        w.write_byte(SvcOp::Eof as u8).unwrap();
+        writer
+            .write_message(snap.message_num, &w.into_bytes())
+            .unwrap();
+    }
+    writer.finish().unwrap()
+}
+
+#[derive(Resource, Default)]
+struct RecordedLoopClears(usize);
+
+fn record_loop_clears_system(
+    mut reader: MessageReader<ClearLoopingSoundsEvent>,
+    mut out: ResMut<RecordedLoopClears>,
+) {
+    out.0 += reader.read().count();
+}
+
+#[test]
+fn scenario_7_demo_playback_loads_map_state_and_cleans_up_on_stop() {
+    let home = TempDir::new("scenario7_home");
+    let base = TempDir::new("scenario7_base");
+    let mut app = loaded_headless_app(home.path(), base.path(), &[]);
+    app.init_resource::<RecordedMusicCommands>()
+        .init_resource::<RecordedLoopClears>()
+        .init_resource::<RecordedMapLoads>()
+        .add_systems(
+            Update,
+            (
+                record_music_commands_system,
+                record_loop_clears_system,
+                record_map_loads_system,
+            ),
+        );
+    let demos = home.path().join(DEFAULT_GAME).join("demos");
+    std::fs::create_dir_all(&demos).unwrap();
+    std::fs::write(demos.join("parity.dm_84"), oasis_demo(60)).unwrap();
+
+    // `oasis` is already resident from an earlier load (another VFS mount): stale for the demo.
+    let bsp = Arc::new(entity_only_bsp(
+        r#"{
+"classname" "worldspawn"
+"mapcoordsmins" "-1024 1024"
+"mapcoordsmaxs" "1024 -1024"
+}
+{
+"classname" "target_location"
+"message" "Gold Bank"
+"origin" "100 200 0"
+}
+{
+"classname" "info_train_spline_main"
+"targetname" "s1"
+"target" "s2"
+"origin" "0 0 0"
+}
+{
+"classname" "info_train_spline_main"
+"targetname" "s2"
+"origin" "512 0 0"
+}
+"#,
+    ));
+    {
+        let mut loaded = app.world_mut().resource_mut::<LoadedMapAssets>();
+        loaded.map_name = Some("oasis".to_owned());
+        loaded.bsp = Some(Arc::clone(&bsp));
+    }
+    app.update();
+
+    app.world_mut()
+        .write_message(ConsoleCommandEvent("demo parity".to_owned()));
+    app.update();
+    app.update();
+    assert_eq!(
+        app.world().resource::<DemoPlayback>().phase,
+        DemoPhase::Loading {
+            map: "oasis".to_owned()
+        },
+        "a same-name map loaded before the demo's request must not finish loading"
+    );
+    assert!(
+        app.world()
+            .resource::<RecordedMapLoads>()
+            .0
+            .iter()
+            .any(|m| m == "oasis")
+    );
+    // `load_map_audio_scripts` loaded the `oasis.sps` speakers for the request.
+    assert!(!app.world().resource::<ScriptSpeakers>().speakers.is_empty());
+
+    // The renderer commits the requested map.
+    app.world_mut()
+        .resource_mut::<LoadedMapAssets>()
+        .set_changed();
+    app.update();
+    app.update();
+    assert_eq!(
+        app.world().resource::<DemoPlayback>().phase,
+        DemoPhase::Playing
+    );
+    assert_eq!(
+        *app.world().resource::<State<UiScreen>>().get(),
+        UiScreen::InGame
+    );
+    {
+        let session = app.world().resource::<ClientGameSession>();
+        assert_eq!(
+            session.cgame.prediction.splines.len(),
+            2,
+            "demo map load builds the spline paths (`BG_BuildSplinePaths`)"
+        );
+        let location = session
+            .cgame
+            .state
+            .map_locations
+            .closest(glam::Vec3::new(90.0, 190.0, 0.0))
+            .map(|l| l.name.clone());
+        assert_eq!(location.as_deref(), Some("Gold Bank"));
+    }
+
+    // `toggle cl_freezeDemo` (a classic bind) holds the demo clock; toggling again resumes.
+    let clock = |app: &App| app.world().resource::<DemoPlayback>().clock.server_time();
+    step_with_dt(&mut app, Duration::from_millis(100));
+    app.world_mut()
+        .write_message(ConsoleCommandEvent("toggle cl_freezeDemo".to_owned()));
+    step_with_dt(&mut app, Duration::from_millis(100));
+    let frozen_at = clock(&app);
+    for _ in 0..3 {
+        step_with_dt(&mut app, Duration::from_millis(100));
+    }
+    assert_eq!(clock(&app), frozen_at, "cl_freezeDemo 1 pauses playback");
+    assert!(app.world().resource::<DemoPlayback>().paused);
+    app.world_mut()
+        .write_message(ConsoleCommandEvent("toggle cl_freezeDemo".to_owned()));
+    for _ in 0..3 {
+        step_with_dt(&mut app, Duration::from_millis(100));
+    }
+    assert!(clock(&app) > frozen_at, "cl_freezeDemo 0 resumes playback");
+
+    // Leave playback frozen and decorated with a decal, then stop it.
+    app.world_mut()
+        .write_message(ConsoleCommandEvent("set cl_freezeDemo 1".to_owned()));
+    app.update();
+    app.world_mut().resource_mut::<DecalPool>().push(
+        Vec3::ZERO,
+        Vec3::Y,
+        8.0,
+        DecalKind::BulletHole,
+        None,
+    );
+    app.world_mut()
+        .resource_mut::<RecordedMusicCommands>()
+        .0
+        .clear();
+    app.world_mut().resource_mut::<RecordedLoopClears>().0 = 0;
+    app.world_mut()
+        .write_message(ConsoleCommandEvent("stopdemo".to_owned()));
+    app.update();
+    app.update();
+    let world = app.world();
+    assert!(!world.resource::<DemoPlayback>().active());
+    assert_eq!(
+        *world.resource::<State<UiScreen>>().get(),
+        UiScreen::MainMenu
+    );
+    assert!(
+        world.resource::<ScriptSpeakers>().speakers.is_empty(),
+        "demo script speakers must not leak into the menu"
+    );
+    assert!(
+        world.resource::<DecalPool>().is_empty(),
+        "demo decals cleared"
+    );
+    assert!(
+        world.resource::<RecordedLoopClears>().0 > 0,
+        "looping sounds stopped"
+    );
+    assert!(
+        world
+            .resource::<RecordedMusicCommands>()
+            .0
+            .iter()
+            .any(|c| matches!(c, MusicCommand::Stop { .. })),
+        "demo music stopped"
+    );
+    assert_eq!(
+        world.resource::<CvarStore>().0.get_str("cl_freezeDemo"),
+        Some("0"),
+        "CL_Disconnect unfreezes demo playback"
+    );
+}
+
+#[derive(Resource, Default)]
+struct RecordedScreenshots(Vec<ScreenshotRequest>);
+
+fn record_screenshots_system(
+    mut reader: MessageReader<ScreenshotRequest>,
+    mut out: ResMut<RecordedScreenshots>,
+) {
+    out.0.extend(reader.read().cloned());
+}
+
+#[test]
+fn scenario_8_full_plugin_graph_startup_and_cross_plugin_commands() {
+    let home = TempDir::new("scenario8_home");
+    let base = TempDir::new("scenario8_base");
+    // `+set logfile 2 +demo missing_demo`: the startup command runs once the configs loaded.
+    let mut app = loaded_headless_app(
+        home.path(),
+        base.path(),
+        &["set logfile 2", "demo missing_demo"],
+    );
+    app.init_resource::<RecordedScreenshots>()
+        .add_systems(Update, record_screenshots_system);
+    for _ in 0..4 {
+        app.update();
+    }
+
+    // Registration races between plugins' `Startup` systems resolve to one default.
+    let cvars = &app.world().resource::<CvarStore>().0;
+    assert_eq!(cvars.get_str("cg_autoAction"), Some("4"));
+    assert_eq!(cvars.get_str("cl_freezeDemo"), Some("0"));
+    assert!(cvars.get("r_displayRefresh").is_some());
+
+    // `+demo` reached the demo plugin through the startup command buffer.
+    let console = app.world().resource::<ConsoleState>().plain_text();
+    assert!(
+        console.contains("Can't find demos/missing_demo.dm_84"),
+        "console: {console}"
+    );
+    assert!(!app.world().resource::<DemoPlayback>().active());
+
+    // `autoscreenshot` and `vid_restart` route through the command registry to their plugins.
+    app.world_mut()
+        .write_message(ConsoleCommandEvent("autoscreenshot".to_owned()));
+    app.world_mut()
+        .write_message(ConsoleCommandEvent("vid_restart".to_owned()));
+    app.update();
+    app.update();
+    assert!(
+        app.world()
+            .resource::<RecordedScreenshots>()
+            .0
+            .iter()
+            .any(|r| r.name.is_some() && !r.levelshot),
+        "autoscreenshot requests a named capture"
+    );
+    assert!(
+        app.world()
+            .resource::<etgold_client::ui::video::VideoState>()
+            .restart_requested,
+        "vid_restart reached VideoSettingsPlugin"
+    );
+
+    // `logfile 2` wrote the console (including the `+demo` error) to the homepath.
+    let log = home.path().join(DEFAULT_GAME).join("etconsole.log");
+    let mut text = String::new();
+    for _ in 0..50 {
+        app.update();
+        text = std::fs::read_to_string(&log).unwrap_or_default();
+        if text.contains("missing_demo") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(text.contains("missing_demo"), "etconsole.log: {text}");
 }

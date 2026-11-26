@@ -11,6 +11,8 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+use bevy::ecs::change_detection::Tick;
+use bevy::ecs::system::SystemChangeTick;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use etgold_cgame::{CGameFrameInput, CGameModule, CGameOutput, CGameRenderEvent, ClientEngineApi};
@@ -19,9 +21,14 @@ use etgold_net::{ClientEvent, DemoInfo, DemoReader, NetError};
 use etgold_physics::ClipMap;
 use tracing::{debug, info, warn};
 
-use crate::audio::{MusicCommand, music_from_configstrings, parse_music_server_command};
+use crate::audio::{
+    ClearLoopingSoundsEvent, MENU_MUSIC_TRACK, MusicCommand, ScriptSpeakers, is_menu_music_screen,
+    music_from_configstrings, parse_music_server_command,
+};
 use crate::bridge::ClientGameSession;
-use crate::bridge::net_loop::{LinkPhase, LiveFrame, normalize_map_name};
+use crate::bridge::net_loop::{
+    LinkPhase, LiveFrame, load_cgame_map_entities, loaded_map_is_current, normalize_map_name,
+};
 use crate::render::{FreeCamController, LoadMapRequest, LoadedMapAssets};
 use crate::ui::{ConsoleState, CvarStore, UiScreen};
 
@@ -177,6 +184,21 @@ pub struct DemoPlayback {
     pub loading_since: f64,
     /// Another subsystem asks to end playback (e.g. a finished `democlip`), with a message.
     pub end_request: Option<String>,
+    /// Tick of the last map load request: only a map load committed after it finishes
+    /// loading (a same-name map already resident may come from another VFS mount).
+    pub map_requested_tick: Option<Tick>,
+    /// Playback ended or was preempted: [`demo_exit_cleanup_system`] stops the demo's music,
+    /// looping sounds, script speakers and decals (`CL_Disconnect` → `S_StopAllSounds`).
+    pub exit_cleanup: bool,
+}
+
+/// When a demo effect was produced, for map load bookkeeping.
+#[derive(Debug, Clone, Copy)]
+pub struct EffectStamp {
+    /// System tick that wrote the map load request.
+    pub tick: Tick,
+    /// Realtime seconds (load timeout start).
+    pub now_secs: f64,
 }
 
 /// Minimal engine for [`CGameModule::init`] during playback: cvars, with `cg_nopredict 1`.
@@ -421,9 +443,12 @@ impl DemoPlayback {
     }
 }
 
-/// Writes [`ApplyEffects`] music and map loads.
+/// Writes [`ApplyEffects`] music and map loads; a map load restarts the load timeout and
+/// records the request tick for the stale-map check.
 pub fn emit_effects(
     effects: &mut ApplyEffects,
+    demo: &mut DemoPlayback,
+    stamp: EffectStamp,
     music: &mut MessageWriter<MusicCommand>,
     load_map: &mut MessageWriter<LoadMapRequest>,
 ) {
@@ -432,6 +457,8 @@ pub fn emit_effects(
     }
     if let Some(map) = effects.load_map.take() {
         info!(map = %map, "demo: loading map");
+        demo.map_requested_tick = Some(stamp.tick);
+        demo.loading_since = stamp.now_secs;
         load_map.write(LoadMapRequest { map_name: map });
     }
 }
@@ -452,13 +479,57 @@ pub fn finish_demo(
         console.push_line(reason.to_owned());
     }
     demo.stop(session);
+    demo.exit_cleanup = true;
     next_screen.set(UiScreen::MainMenu);
+}
+
+/// `Update` (after the demo commands and loading, before the music driver): once a demo ended
+/// or was preempted, stops its music, looping sounds, script speakers and decals so nothing
+/// leaks into the menus or the next session, and unfreezes `cl_freezeDemo`
+/// (`CL_Disconnect`: `S_StopAllSounds`, `Cvar_Set("cl_freezeDemo", "0")`). Back on a menu
+/// screen the menu track resumes.
+#[allow(clippy::too_many_arguments)]
+pub fn demo_exit_cleanup_system(
+    mut commands: Commands,
+    mut demo: ResMut<DemoPlayback>,
+    mut cvars: ResMut<CvarStore>,
+    screen: Option<Res<State<UiScreen>>>,
+    speakers: Option<ResMut<ScriptSpeakers>>,
+    decals: Option<ResMut<crate::vfx::decals::DecalPool>>,
+    mut music: MessageWriter<MusicCommand>,
+    mut clear_sounds: MessageWriter<ClearLoopingSoundsEvent>,
+) {
+    if !demo.exit_cleanup {
+        return;
+    }
+    demo.exit_cleanup = false;
+    if let Some(mut speakers) = speakers {
+        speakers.clear(&mut commands);
+    }
+    if let Some(mut pool) = decals {
+        crate::vfx::decals::clear_decal_pool(&mut commands, &mut pool);
+    }
+    clear_sounds.write(ClearLoopingSoundsEvent);
+    music.write(MusicCommand::Stop { fade_out_ms: 0 });
+    // Ended while still on a menu (map load failure): the demo's gamestate music replaced the
+    // menu track, which the music driver would not restart by itself.
+    if screen.is_some_and(|s| is_menu_music_screen(*s.get())) {
+        music.write(MusicCommand::Start {
+            intro: MENU_MUSIC_TRACK.to_owned(),
+            loop_track: MENU_MUSIC_TRACK.to_owned(),
+            fade_in_ms: 0,
+        });
+    }
+    if cvars.0.get_i32("cl_freezeDemo").unwrap_or(0) != 0 {
+        let _ = cvars.0.force_set("cl_freezeDemo", "0");
+    }
 }
 
 /// `PreUpdate` (after the bridge's net receive): `CL_DemoRun`.
 #[allow(clippy::too_many_arguments)]
 pub fn demo_advance_system(
     time: Res<Time<Real>>,
+    ticks: SystemChangeTick,
     cvars: Res<CvarStore>,
     mut demo: ResMut<DemoPlayback>,
     mut session: ResMut<ClientGameSession>,
@@ -474,6 +545,7 @@ pub fn demo_advance_system(
     // A live connection (`connect`, `reconnect`, `map`) ends playback.
     if session.is_connected() || session.link.phase != LinkPhase::Idle {
         demo.stop(session);
+        demo.exit_cleanup = true;
         return;
     }
     if let Some(reason) = demo.end_request.take() {
@@ -484,6 +556,11 @@ pub fn demo_advance_system(
         return;
     }
 
+    // `cl_freezeDemo` (`pausedemo`, or `toggle cl_freezeDemo` binds) holds the demo clock.
+    let frozen = cvars.0.get_i32("cl_freezeDemo").unwrap_or(0) != 0;
+    if demo.paused != frozen {
+        demo.paused = frozen;
+    }
     let timescale = cvars.0.get_f32("timescale").unwrap_or(1.0);
     demo.advance_clock(time.delta_secs_f64() * 1000.0, timescale);
     let target = demo.clock.server_time();
@@ -511,7 +588,11 @@ pub fn demo_advance_system(
         demo.clock.set(t);
     }
     let mut effects = demo.apply_events(session, &cvars.0, events, true);
-    emit_effects(&mut effects, &mut music, &mut load_map);
+    let stamp = EffectStamp {
+        tick: ticks.this_run(),
+        now_secs: time.elapsed_secs_f64(),
+    };
+    emit_effects(&mut effects, &mut demo, stamp, &mut music, &mut load_map);
     if let Some(reason) = effects.ended {
         finish_demo(&mut demo, session, &mut console, &mut next_screen, &reason);
     } else if finished {
@@ -524,6 +605,7 @@ pub fn demo_advance_system(
 #[allow(clippy::too_many_arguments)]
 pub fn demo_loading_system(
     time: Res<Time<Real>>,
+    ticks: SystemChangeTick,
     cvars: Res<CvarStore>,
     loaded: Res<LoadedMapAssets>,
     mut demo: ResMut<DemoPlayback>,
@@ -536,13 +618,14 @@ pub fn demo_loading_system(
     let DemoPhase::Loading { map } = &demo.phase else {
         return;
     };
+    let map = map.clone();
     let session = &mut *session;
-    let ready = loaded.bsp.as_ref().filter(|_| {
-        loaded
-            .map_name
-            .as_deref()
-            .is_some_and(|name| normalize_map_name(name) == *map)
-    });
+    // Only a load made for this request: a same-name map already resident (local `map`, a
+    // previous connection or demo) may come from another VFS mount.
+    let ready = loaded
+        .bsp
+        .as_ref()
+        .filter(|_| loaded_map_is_current(&loaded, &map, demo.map_requested_tick));
     let Some(bsp) = ready else {
         if time.elapsed_secs_f64() - demo.loading_since > DEMO_MAP_LOAD_TIMEOUT_SECS {
             let reason = format!("^1demo: could not load map {map} (missing .pk3?)");
@@ -559,6 +642,8 @@ pub fn demo_loading_system(
             .map_or("", String::as_str),
     );
     demo.clipmap = Some(Arc::new(ClipMap::from_bsp_for_server(bsp, vanilla_patches)));
+    // Tanks / trucks on spline paths and named locations, as for live play.
+    load_cgame_map_entities(&mut session.cgame, session.vfs.as_deref(), bsp, &map);
     demo.phase = DemoPhase::Playing;
 
     // Load up to the first snapshot and start the clock there.
@@ -568,7 +653,11 @@ pub fn demo_loading_system(
     let events = reader.read_until(i32::MIN).unwrap_or_default();
     let start = reader.snap_server_time();
     let mut effects = demo.apply_events(session, &cvars.0, events, true);
-    emit_effects(&mut effects, &mut music, &mut load_map);
+    let stamp = EffectStamp {
+        tick: ticks.this_run(),
+        now_secs: time.elapsed_secs_f64(),
+    };
+    emit_effects(&mut effects, &mut demo, stamp, &mut music, &mut load_map);
     match start {
         Some(t) => demo.clock.set(t),
         None => {
