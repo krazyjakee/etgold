@@ -2,31 +2,22 @@
 
 use std::cmp::Ordering as CmpOrdering;
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::fs::{self, File};
-use std::io::{BufReader, Read, Seek, SeekFrom};
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, RwLock};
+use std::sync::RwLock;
+use std::sync::atomic::Ordering;
 
-use zip::ZipArchive;
-
-use crate::checksum::{
-    com_block_checksum, com_block_checksum_key, compute_pak_checksums_from_bytes,
-};
+use crate::checksum::com_block_checksum_key;
 use crate::error::VfsError;
-use crate::path::{
-    normalize_vfs_dir, normalize_vfs_path, normalize_vfs_path_cow, validate_game_dir,
-};
+use crate::path::{normalize_vfs_dir, normalize_vfs_path_cow, validate_game_dir};
 use crate::pure::{PakInfo, PureState};
 
-/// Maximum decompressed size of a single `.pk3` entry (256 MiB).
-///
-/// Archives may come from untrusted autodownloads, so both the declared central-directory size
-/// and the actual decompressed stream are bounded to defuse forged sizes and ZIP bombs.
-pub const MAX_PK3_ENTRY_BYTES: u64 = 256 * 1024 * 1024;
+mod loose;
+mod pk3;
 
-/// Initial buffer reservation cap for a `.pk3` entry read; larger entries grow on demand.
-const PK3_ENTRY_INITIAL_CAPACITY: u64 = 1024 * 1024;
+use loose::{collect_loose_dir_files, resolve_loose_file};
+use pk3::{Pk3Layer, index_pk3, read_pk3_entry};
+pub use pk3::{MAX_PK3_ENTRY_BYTES, pk3_file_checksum};
 
 /// Configuration for mounting a Wolfenstein: Enemy Territory virtual filesystem.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -127,35 +118,6 @@ struct DirLayer {
     top_level_entries: HashMap<String, Vec<PathBuf>>,
 }
 
-#[derive(Debug, Clone)]
-struct Pk3EntryMeta {
-    zip_index: usize,
-}
-
-struct Pk3Layer {
-    tier: LayerTier,
-    sort_name: String,
-    info: PakInfo,
-    /// Contiguous little-endian CRC32 bytes of all non-empty file entries in archive order.
-    crc_bytes: Vec<u8>,
-    /// Case-insensitive normalized VFS path -> archive entry index.
-    entries: HashMap<String, Pk3EntryMeta>,
-    /// Open archive handle for lazy on-demand decompression.
-    archive: Mutex<ZipArchive<BufReader<File>>>,
-    /// Tracks whether this pak has already been recorded in `PureState::referenced_paks`.
-    referenced: AtomicBool,
-}
-
-impl std::fmt::Debug for Pk3Layer {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Pk3Layer")
-            .field("tier", &self.tier)
-            .field("info", &self.info)
-            .field("indexed_entries", &self.entries.len())
-            .finish()
-    }
-}
-
 #[derive(Debug, Clone, Copy)]
 enum LayerIndex {
     Dir(usize),
@@ -225,7 +187,6 @@ impl Vfs {
         let mut seen_dirs: HashSet<PathBuf> = HashSet::new();
         let mut seen_paks: HashSet<PathBuf> = HashSet::new();
 
-        // Helper closure to mount a game directory (loose dir + its *.pk3 archives).
         let mut mount_game_root = |root: &Path,
                                    game_name: &str,
                                    dir_tier: LayerTier,
@@ -686,7 +647,7 @@ impl Vfs {
                         .filter(|(path, _)| {
                             matches_dir_and_ext(path, &norm_dir, norm_ext.as_deref(), false)
                         })
-                        .map(|(path, meta)| (path, meta.zip_index))
+                        .map(|(path, &zip_index)| (path, zip_index))
                         .collect();
                     entries.sort_by_key(|&(_, zip_index)| zip_index);
                     for (path, _) in entries {
@@ -785,10 +746,9 @@ impl Vfs {
             .unwrap_or(0);
         self.pk3_index.reserve(max_entries);
         for (pk3_idx, pk3) in self.pk3_layers.iter().enumerate() {
-            for (path, meta) in &pk3.entries {
+            for (path, &zip_index) in &pk3.entries {
                 if !self.pk3_index.contains_key(path) {
-                    self.pk3_index
-                        .insert(path.clone(), (pk3_idx, meta.zip_index));
+                    self.pk3_index.insert(path.clone(), (pk3_idx, zip_index));
                 }
             }
         }
@@ -818,10 +778,9 @@ impl Vfs {
             .unwrap_or(0);
         self.pure_pk3_index.reserve(max_entries);
         for &pk3_idx in &self.pure_pk3_indices {
-            for (path, meta) in &self.pk3_layers[pk3_idx].entries {
+            for (path, &zip_index) in &self.pk3_layers[pk3_idx].entries {
                 if !self.pure_pk3_index.contains_key(path) {
-                    self.pure_pk3_index
-                        .insert(path.clone(), (pk3_idx, meta.zip_index));
+                    self.pure_pk3_index.insert(path.clone(), (pk3_idx, zip_index));
                 }
             }
         }
@@ -881,148 +840,6 @@ impl Vfs {
     }
 }
 
-fn index_pk3(
-    path: &Path,
-    game_dir: &str,
-    tier: LayerTier,
-    checksum_feed: u32,
-) -> Result<Pk3Layer, VfsError> {
-    let file = File::open(path)?;
-    let archive = ZipArchive::new(BufReader::new(file)).map_err(|source| VfsError::Zip {
-        path: path.to_path_buf(),
-        source,
-    })?;
-
-    let has_duplicate_names = archive.has_duplicate_names();
-    let mut crc_bytes = if has_duplicate_names {
-        let mut cd_reader = BufReader::new(File::open(path)?);
-        collect_central_dir_crc_bytes(&mut cd_reader, archive.central_directory_start())?
-    } else {
-        Vec::with_capacity(archive.len() * 4)
-    };
-    let mut entries = HashMap::with_capacity(archive.len());
-    let mut entry_count = 0usize;
-
-    for i in 0..archive.len() {
-        let entry = archive.by_index_data(i).map_err(|source| VfsError::Zip {
-            path: path.to_path_buf(),
-            source,
-        })?;
-        if entry.is_dir() {
-            continue;
-        }
-
-        // `FS_LoadZipFile`: only entries with data contribute to `fs_headerLongs`.
-        // When the archive has duplicate entry names, `crc_bytes` was already collected
-        // directly from the raw central directory so duplicate entries are not collapsed.
-        if !has_duplicate_names && counts_toward_checksum(entry.is_dir(), entry.size()) {
-            crc_bytes.extend_from_slice(&entry.crc32().to_le_bytes());
-        }
-        entry_count += 1;
-
-        let raw_name = match entry.name() {
-            Ok(name) => name,
-            Err(err) => {
-                tracing::warn!(
-                    archive = %path.display(),
-                    index = i,
-                    error = %err,
-                    "skipping PK3 entry with undecodable filename"
-                );
-                continue;
-            }
-        };
-
-        match normalize_vfs_path(&raw_name) {
-            Ok(normalized) => {
-                entries.insert(normalized, Pk3EntryMeta { zip_index: i });
-            }
-            Err(err) => {
-                tracing::warn!(
-                    archive = %path.display(),
-                    entry = %raw_name,
-                    error = %err,
-                    "skipping unsafe PK3 entry path"
-                );
-            }
-        }
-    }
-
-    let (checksum, pure_checksum) = compute_pak_checksums_from_bytes(&crc_bytes, checksum_feed);
-
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or_default()
-        .to_owned();
-    let stem = path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or(&file_name)
-        .to_owned();
-
-    Ok(Pk3Layer {
-        tier,
-        sort_name: file_name.to_ascii_lowercase(),
-        info: PakInfo {
-            name: stem,
-            game_dir: game_dir.to_owned(),
-            path: path.to_path_buf(),
-            checksum,
-            pure_checksum,
-            entry_count,
-        },
-        crc_bytes,
-        entries,
-        archive: Mutex::new(archive),
-        referenced: AtomicBool::new(false),
-    })
-}
-
-fn read_pk3_entry(pk3: &Pk3Layer, zip_index: usize) -> Result<Vec<u8>, VfsError> {
-    let mut archive = pk3
-        .archive
-        .lock()
-        .map_err(|_| VfsError::DownloadProtocol("PK3 archive lock poisoned".into()))?;
-    let mut file = archive
-        .by_index(zip_index)
-        .map_err(|source| VfsError::Zip {
-            path: pk3.info.path.clone(),
-            source,
-        })?;
-    let declared = file.size();
-    read_bounded(&mut file, declared, MAX_PK3_ENTRY_BYTES, || {
-        format!("{}#{zip_index}", pk3.info.path.display())
-    })
-}
-
-/// Reads an archive entry stream of `declared` bytes, refusing more than `limit` bytes.
-///
-/// The declared (central-directory) size is never trusted for the allocation, and decompression
-/// stops one byte past the limit, which defuses forged sizes and deflate bombs alike.
-fn read_bounded<R: Read>(
-    reader: R,
-    declared: u64,
-    limit: u64,
-    describe: impl Fn() -> String,
-) -> Result<Vec<u8>, VfsError> {
-    let too_large = |size: u64| VfsError::EntryTooLarge {
-        path: describe(),
-        size,
-        limit,
-    };
-    if declared > limit {
-        return Err(too_large(declared));
-    }
-    let capacity = usize::try_from(declared.min(PK3_ENTRY_INITIAL_CAPACITY)).unwrap_or(0);
-    let mut buf = Vec::with_capacity(capacity);
-    reader.take(limit.saturating_add(1)).read_to_end(&mut buf)?;
-    if buf.len() as u64 > limit {
-        return Err(too_large(buf.len() as u64));
-    }
-    Ok(buf)
-}
-
 /// File extensions whose reads never mark a pak as referenced.
 ///
 /// ET:Legacy `FS_FOpenFileReadDir` blacklist: these are loaded from every pk3 (`.campaign` only
@@ -1062,137 +879,12 @@ fn read_references_pak(normalized: &str) -> bool {
     !is_qagame_module
 }
 
-/// `FS_LoadZipFile` adds an entry's CRC32 to `fs_headerLongs` only when it has data
-/// (`uncompressed_size > 0`); directories and 0-byte files are excluded.
-#[inline]
-fn counts_toward_checksum(is_dir: bool, uncompressed_size: u64) -> bool {
-    !is_dir && uncompressed_size > 0
-}
-
-/// Central Directory File Header signature (`PK\x01\x02`, APPNOTE §4.3.12).
-const ZIP_CDFH_SIGNATURE: [u8; 4] = [0x50, 0x4b, 0x01, 0x02];
-
-/// Collects little-endian CRC32 bytes in raw central-directory order starting at `cd_start`.
-///
-/// `zip::ZipArchive` keys entries in an `IndexMap` by raw filename, which collapses duplicate
-/// central-directory entries (present in official archives such as ET:Legacy `legacy_v2.86.2.pk3`,
-/// which lists `ui/version_generated.h` twice). id Tech 3's `FS_LoadZipFile` walks every raw
-/// central-directory record via minizip (`unzGoToFirstFile` / `unzGoToNextFile`), so duplicate
-/// entries must remain in `fs_headerLongs` for `sv_referencedPaks` / `sv_paks` checksums to match.
-fn collect_central_dir_crc_bytes<R: Read + Seek>(
-    reader: &mut R,
-    cd_start: u64,
-) -> Result<Vec<u8>, VfsError> {
-    reader.seek(SeekFrom::Start(cd_start))?;
-    let mut crc_bytes = Vec::new();
-    let mut sig = [0u8; 4];
-    let mut fixed = [0u8; 42];
-    let mut scratch = Vec::new();
-
-    loop {
-        match reader.read_exact(&mut sig) {
-            Ok(()) => {}
-            Err(err) if err.kind() == std::io::ErrorKind::UnexpectedEof => break,
-            Err(err) => return Err(err.into()),
-        }
-        if sig != ZIP_CDFH_SIGNATURE {
-            break;
-        }
-        reader.read_exact(&mut fixed)?;
-
-        let crc32 = u32::from_le_bytes([fixed[12], fixed[13], fixed[14], fixed[15]]);
-        let uncompressed_32 = u32::from_le_bytes([fixed[20], fixed[21], fixed[22], fixed[23]]);
-        let name_len = usize::from(u16::from_le_bytes([fixed[24], fixed[25]]));
-        let extra_len = usize::from(u16::from_le_bytes([fixed[26], fixed[27]]));
-        let comment_len = u64::from(u16::from_le_bytes([fixed[28], fixed[29]]));
-
-        scratch.resize(name_len, 0);
-        reader.read_exact(&mut scratch)?;
-        let is_dir = matches!(scratch.last(), Some(b'/') | Some(b'\\'));
-
-        let uncompressed_size = if uncompressed_32 == u32::MAX && extra_len > 0 {
-            scratch.resize(extra_len, 0);
-            reader.read_exact(&mut scratch)?;
-            zip64_uncompressed_size(&scratch).unwrap_or(u64::from(uncompressed_32))
-        } else {
-            if extra_len > 0 {
-                reader.seek(SeekFrom::Current(extra_len as i64))?;
-            }
-            u64::from(uncompressed_32)
-        };
-
-        if comment_len > 0 {
-            reader.seek(SeekFrom::Current(comment_len as i64))?;
-        }
-
-        if counts_toward_checksum(is_dir, uncompressed_size) {
-            crc_bytes.extend_from_slice(&crc32.to_le_bytes());
-        }
-    }
-
-    Ok(crc_bytes)
-}
-
-/// Parses the 64-bit uncompressed size from a ZIP64 extended information extra field (`0x0001`),
-/// when `uncompressed_size` in the 32-bit central-directory header was `0xFFFF_FFFF`.
-fn zip64_uncompressed_size(extra: &[u8]) -> Option<u64> {
-    let mut pos = 0;
-    while pos + 4 <= extra.len() {
-        let header_id = u16::from_le_bytes([extra[pos], extra[pos + 1]]);
-        let data_len = usize::from(u16::from_le_bytes([extra[pos + 2], extra[pos + 3]]));
-        pos += 4;
-        if pos + data_len > extra.len() {
-            break;
-        }
-        if header_id == 0x0001 && data_len >= 8 {
-            return Some(u64::from_le_bytes([
-                extra[pos],
-                extra[pos + 1],
-                extra[pos + 2],
-                extra[pos + 3],
-                extra[pos + 4],
-                extra[pos + 5],
-                extra[pos + 6],
-                extra[pos + 7],
-            ]));
-        }
-        pos += data_len;
-    }
-    None
-}
-
-/// Validates that `path` is a readable `.pk3` (ZIP) archive and returns its unkeyed id Tech 3
-/// pak checksum (the value servers publish in `sv_referencedPaks` / `sv_paks`).
-pub fn pk3_file_checksum(path: &Path) -> Result<i32, VfsError> {
-    let zip_err = |source| VfsError::Zip {
-        path: path.to_path_buf(),
-        source,
-    };
-    let file = File::open(path)?;
-    let archive = ZipArchive::new(BufReader::new(file)).map_err(zip_err)?;
-    let crc_bytes = if archive.has_duplicate_names() {
-        let cd_start = archive.central_directory_start();
-        let mut reader = archive.into_inner();
-        collect_central_dir_crc_bytes(&mut reader, cd_start)?
-    } else {
-        let mut crc_bytes = Vec::with_capacity(archive.len() * 4);
-        for i in 0..archive.len() {
-            let entry = archive.by_index_data(i).map_err(zip_err)?;
-            if counts_toward_checksum(entry.is_dir(), entry.size()) {
-                crc_bytes.extend_from_slice(&entry.crc32().to_le_bytes());
-            }
-        }
-        crc_bytes
-    };
-    Ok(com_block_checksum(&crc_bytes) as i32)
-}
-
 fn canonical_or_owned(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 #[inline]
-fn cmp_ascii_ci(a: &str, b: &str) -> CmpOrdering {
+pub(crate) fn cmp_ascii_ci(a: &str, b: &str) -> CmpOrdering {
     for (&ab, &bb) in a.as_bytes().iter().zip(b.as_bytes().iter()) {
         match ab.to_ascii_lowercase().cmp(&bb.to_ascii_lowercase()) {
             CmpOrdering::Equal => {}
@@ -1255,439 +947,5 @@ fn matches_dir_and_ext(
     true
 }
 
-/// Resolve a normalized lowercase VFS path inside a loose directory, falling back to
-/// case-insensitive component matching on case-sensitive filesystems.
-fn resolve_loose_file(dir: &DirLayer, normalized_path: &str) -> Option<PathBuf> {
-    let mut segments = normalized_path.split('/');
-    let first_segment = segments.next()?;
-    let Some(candidates) = dir.top_level_entries.get(first_segment) else {
-        // `base_path` directories are read-only, while runtime loose writes in `home_path`
-        // read back through VFS are `.cfg` scripts (`writeconfig`). Skip the `PathBuf`
-        // allocation and `stat` syscall whenever the top-level entry did not exist at mount.
-        if dir.tier.is_home_dir() && normalized_path.ends_with(".cfg") {
-            let direct = dir.root.join(normalized_path);
-            if direct.is_file() {
-                return Some(direct);
-            }
-        }
-        return None;
-    };
-
-    let direct = dir.root.join(normalized_path);
-    if direct.is_file() {
-        return Some(direct);
-    }
-
-    let rest_segments: Vec<&str> = segments.collect();
-
-    for top_path in candidates {
-        let mut current = top_path.clone();
-        let mut matched = true;
-        for (idx, segment) in rest_segments.iter().enumerate() {
-            let is_last = idx + 1 == rest_segments.len();
-            let exact = current.join(segment);
-            if (is_last && exact.is_file()) || (!is_last && exact.is_dir()) {
-                current = exact;
-                continue;
-            }
-            if !current.is_dir() {
-                matched = false;
-                break;
-            }
-            let Ok(entries) = fs::read_dir(&current) else {
-                matched = false;
-                break;
-            };
-            let mut found = None;
-            for entry in entries.flatten() {
-                if let Some(name) = entry.file_name().to_str()
-                    && name.eq_ignore_ascii_case(segment)
-                {
-                    let p = entry.path();
-                    if (is_last && p.is_file()) || (!is_last && p.is_dir()) {
-                        found = Some(p);
-                        break;
-                    }
-                }
-            }
-            if let Some(p) = found {
-                current = p;
-            } else {
-                matched = false;
-                break;
-            }
-        }
-        if matched && current.is_file() {
-            return Some(current);
-        }
-    }
-
-    None
-}
-
-/// Resolve a normalized VFS directory inside a loose directory root (case-insensitively).
-fn resolve_loose_dir(root: &Path, norm_dir: &str) -> Option<PathBuf> {
-    if norm_dir.is_empty() {
-        return root.is_dir().then(|| root.to_path_buf());
-    }
-    let direct = root.join(norm_dir);
-    if direct.is_dir() {
-        return Some(direct);
-    }
-
-    let mut current = root.to_path_buf();
-    for segment in norm_dir.split('/') {
-        let entries = fs::read_dir(&current).ok()?;
-        let mut found = None;
-        for entry in entries.flatten() {
-            if let Some(name) = entry.file_name().to_str()
-                && name.eq_ignore_ascii_case(segment)
-                && entry.path().is_dir()
-            {
-                found = Some(entry.path());
-                break;
-            }
-        }
-        current = found?;
-    }
-
-    current.is_dir().then_some(current)
-}
-
-/// Maximum directory nesting depth visited when listing loose files.
-const MAX_LOOSE_WALK_DEPTH: usize = 32;
-
-fn collect_loose_dir_files(
-    root: &Path,
-    norm_dir: &str,
-    norm_ext: Option<&str>,
-    recursive: bool,
-    out: &mut BTreeSet<String>,
-) -> Result<(), VfsError> {
-    let Some(start_dir) = resolve_loose_dir(root, norm_dir) else {
-        return Ok(());
-    };
-    walk_loose_dir(&start_dir, norm_dir, norm_ext, recursive, 0, out)
-}
-
-fn walk_loose_dir(
-    disk_dir: &Path,
-    vfs_prefix: &str,
-    norm_ext: Option<&str>,
-    recursive: bool,
-    depth: usize,
-    out: &mut BTreeSet<String>,
-) -> Result<(), VfsError> {
-    if depth >= MAX_LOOSE_WALK_DEPTH {
-        tracing::warn!(
-            dir = %disk_dir.display(),
-            max_depth = MAX_LOOSE_WALK_DEPTH,
-            "skipping loose directory walk beyond maximum recursion depth"
-        );
-        return Ok(());
-    }
-    for entry in fs::read_dir(disk_dir)? {
-        let entry = entry?;
-        let Ok(file_type) = entry.file_type() else {
-            continue;
-        };
-        if file_type.is_symlink() {
-            continue;
-        }
-        let path = entry.path();
-        let Some(name) = entry.file_name().to_str().map(ToOwned::to_owned) else {
-            continue;
-        };
-        let lower_name = name.to_ascii_lowercase();
-        let vfs_path = if vfs_prefix.is_empty() {
-            lower_name
-        } else {
-            format!("{vfs_prefix}/{lower_name}")
-        };
-
-        if file_type.is_dir() {
-            if recursive {
-                walk_loose_dir(&path, &vfs_path, norm_ext, true, depth + 1, out)?;
-            }
-        } else if file_type.is_file() {
-            if vfs_prefix.is_empty()
-                && (vfs_path.ends_with(".pk3") || vfs_path.ends_with(".pk3.tmp"))
-            {
-                continue;
-            }
-            if let Some(ext) = norm_ext
-                && !vfs_path.ends_with(ext)
-            {
-                continue;
-            }
-            out.insert(vfs_path);
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
-mod tests {
-    use std::io::{Cursor, Write};
-
-    use flate2::Compression;
-    use flate2::read::DeflateDecoder;
-    use flate2::write::DeflateEncoder;
-
-    use super::*;
-
-    #[test]
-    fn bounded_read_rejects_forged_declared_size_without_allocating() {
-        let err =
-            read_bounded(Cursor::new(b"tiny".to_vec()), u64::MAX, 1024, || "x".into()).unwrap_err();
-        assert!(matches!(
-            err,
-            VfsError::EntryTooLarge { size: u64::MAX, .. }
-        ));
-    }
-
-    #[test]
-    fn bounded_read_stops_a_deflate_bomb_at_the_limit() {
-        // 4 MiB of zeros compresses to a few KiB; the entry claims only 16 bytes.
-        let mut encoder = DeflateEncoder::new(Vec::new(), Compression::best());
-        encoder.write_all(&vec![0u8; 4 * 1024 * 1024]).unwrap();
-        let bomb = encoder.finish().unwrap();
-        assert!(bomb.len() < 64 * 1024);
-        let limit = 64 * 1024;
-        let err = read_bounded(DeflateDecoder::new(Cursor::new(bomb)), 16, limit, || {
-            "bomb".into()
-        })
-        .unwrap_err();
-        assert!(matches!(
-            err,
-            VfsError::EntryTooLarge { size, limit: l, .. } if size == limit + 1 && l == limit
-        ));
-    }
-
-    #[test]
-    fn bounded_read_accepts_entries_within_the_limit() {
-        let data = b"textures/common/caulk".to_vec();
-        let len = data.len() as u64;
-        let out = read_bounded(Cursor::new(data.clone()), len, len, || "ok".into()).unwrap();
-        assert_eq!(out, data);
-    }
-
-    #[test]
-    fn only_asset_reads_reference_a_pak() {
-        for path in [
-            "maps/oasis.bsp",
-            "models/players/hud/head.md3",
-            "textures/common/caulk.tga",
-            "sound/world/alarm.wav",
-            "cgame.mp.x86_64.so",
-            "ui_mp_x86.dll",
-            "maps/oasis.script",
-        ] {
-            assert!(read_references_pak(path), "{path} should reference its pak");
-        }
-        for path in [
-            "scripts/common.shader",
-            "scripts/oasis.arena",
-            "maps/oasis_tc.txt",
-            "autoexec.cfg",
-            "ui/hud.config",
-            "botfiles/bot.bot",
-            "ui/main.menu",
-            "scripts/oasis.campaign",
-            "levelshots/oasis.tga",
-            "levelshots/oasis_cc_automap.tga",
-            "qagame.mp.x86_64.so",
-            "qagame_mp_x86.dll",
-        ] {
-            assert!(
-                !read_references_pak(path),
-                "{path} must not reference its pak"
-            );
-        }
-    }
-
-    #[test]
-    fn zero_byte_files_do_not_count_toward_the_pak_checksum() {
-        assert!(counts_toward_checksum(false, 1));
-        assert!(!counts_toward_checksum(false, 0));
-        assert!(!counts_toward_checksum(true, 0));
-    }
-
-    /// Builds a minimal valid stored ZIP archive preserving duplicate entry names in the central
-    /// directory (which `zip::ZipWriter` deduplicates).
-    fn build_raw_stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
-        let mut out = Vec::new();
-        let mut central = Vec::new();
-        for &(name, data) in entries {
-            let local_offset = out.len() as u32;
-            let name_bytes = name.as_bytes();
-            let crc = crate::checksum::crc32_bytes(data);
-            let size = data.len() as u32;
-
-            // Local file header (30 bytes + name + data)
-            out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
-            out.extend_from_slice(&20u16.to_le_bytes()); // version needed
-            out.extend_from_slice(&0u16.to_le_bytes()); // flags
-            out.extend_from_slice(&0u16.to_le_bytes()); // compression: stored
-            out.extend_from_slice(&0u16.to_le_bytes()); // mod time
-            out.extend_from_slice(&0u16.to_le_bytes()); // mod date
-            out.extend_from_slice(&crc.to_le_bytes());
-            out.extend_from_slice(&size.to_le_bytes());
-            out.extend_from_slice(&size.to_le_bytes());
-            out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
-            out.extend_from_slice(&0u16.to_le_bytes()); // extra len
-            out.extend_from_slice(name_bytes);
-            out.extend_from_slice(data);
-
-            // Central directory file header (46 bytes + name)
-            central.extend_from_slice(&ZIP_CDFH_SIGNATURE);
-            central.extend_from_slice(&20u16.to_le_bytes()); // version made by
-            central.extend_from_slice(&20u16.to_le_bytes()); // version needed
-            central.extend_from_slice(&0u16.to_le_bytes()); // flags
-            central.extend_from_slice(&0u16.to_le_bytes()); // compression: stored
-            central.extend_from_slice(&0u16.to_le_bytes()); // mod time
-            central.extend_from_slice(&0u16.to_le_bytes()); // mod date
-            central.extend_from_slice(&crc.to_le_bytes());
-            central.extend_from_slice(&size.to_le_bytes());
-            central.extend_from_slice(&size.to_le_bytes());
-            central.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
-            central.extend_from_slice(&0u16.to_le_bytes()); // extra len
-            central.extend_from_slice(&0u16.to_le_bytes()); // comment len
-            central.extend_from_slice(&0u16.to_le_bytes()); // disk start
-            central.extend_from_slice(&0u16.to_le_bytes()); // internal attrs
-            central.extend_from_slice(&0u32.to_le_bytes()); // external attrs
-            central.extend_from_slice(&local_offset.to_le_bytes());
-            central.extend_from_slice(name_bytes);
-        }
-
-        let cd_offset = out.len() as u32;
-        let cd_size = central.len() as u32;
-        let count = entries.len() as u16;
-        out.extend_from_slice(&central);
-
-        // End of central directory record (22 bytes)
-        out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes()); // disk num
-        out.extend_from_slice(&0u16.to_le_bytes()); // cd start disk
-        out.extend_from_slice(&count.to_le_bytes());
-        out.extend_from_slice(&count.to_le_bytes());
-        out.extend_from_slice(&cd_size.to_le_bytes());
-        out.extend_from_slice(&cd_offset.to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes()); // comment len
-        out
-    }
-
-    #[test]
-    fn duplicate_central_dir_entries_contribute_to_pak_checksum() {
-        let entries: &[(&str, &[u8])] = &[
-            ("ui/", b""),
-            ("scripts/a.shader", b"shader-a"),
-            ("ui/version_generated.h", b"#define VER 2862\n"),
-            ("empty.txt", b""),
-            ("scripts/b.shader", b"shader-b"),
-            ("ui/version_generated.h", b"#define VER 2862\n"),
-        ];
-        let zip_bytes = build_raw_stored_zip(entries);
-
-        let dir = std::env::temp_dir().join(format!(
-            "etgold-vfs-dup-cd-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let legacy_dir = dir.join("legacy");
-        fs::create_dir_all(&legacy_dir).unwrap();
-        let pk3_path = legacy_dir.join("legacy_dup.pk3");
-        fs::write(&pk3_path, &zip_bytes).unwrap();
-
-        // Expected checksum includes BOTH copies of `ui/version_generated.h`, in archive order,
-        // excluding the directory and 0-byte file — matching id Tech 3 `FS_LoadZipFile`.
-        let expected_crcs: Vec<u32> = entries
-            .iter()
-            .filter(|(name, data)| !name.ends_with('/') && !data.is_empty())
-            .map(|(_, data)| crate::checksum::crc32_bytes(data))
-            .collect();
-        assert_eq!(expected_crcs.len(), 4);
-        let expected_crc_bytes = crate::checksum::encode_crc32_table(&expected_crcs);
-        let expected_checksum = com_block_checksum(&expected_crc_bytes) as i32;
-        let feed = 0x1234_5678u32;
-        let expected_pure = com_block_checksum_key(&expected_crc_bytes, feed) as i32;
-
-        // Sanity-check that `ZipArchive` alone would have produced a different checksum.
-        let dedup_crcs = [expected_crcs[0], expected_crcs[1], expected_crcs[2]];
-        let dedup_checksum =
-            com_block_checksum(&crate::checksum::encode_crc32_table(&dedup_crcs)) as i32;
-        assert_ne!(expected_checksum, dedup_checksum);
-
-        // 1. Standalone file checksum (used by HTTP/UDP/mirror download verification).
-        assert_eq!(pk3_file_checksum(&pk3_path).unwrap(), expected_checksum);
-
-        // 2. Mounted VFS checksum, pure checksum, and file reads.
-        let mut vfs = Vfs::mount(VfsConfig::new(&dir, &dir, "legacy")).unwrap();
-        let pak = vfs
-            .paks()
-            .into_iter()
-            .find(|p| p.name == "legacy_dup")
-            .expect("mounted legacy_dup.pk3");
-        assert_eq!(pak.checksum, expected_checksum);
-
-        vfs.set_pure_server(
-            feed,
-            &[expected_checksum],
-            &["legacy/legacy_dup".to_owned()],
-        );
-        let pak_pure = vfs
-            .paks()
-            .into_iter()
-            .find(|p| p.name == "legacy_dup")
-            .expect("pure legacy_dup.pk3");
-        assert_eq!(pak_pure.pure_checksum, expected_pure);
-        assert_eq!(
-            vfs.read_string("ui/version_generated.h").unwrap(),
-            "#define VER 2862\n"
-        );
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn zip64_uncompressed_size_parses_extended_info_field() {
-        let mut extra = Vec::new();
-        // Unrelated extra field (0x5455, 4 bytes)
-        extra.extend_from_slice(&0x5455u16.to_le_bytes());
-        extra.extend_from_slice(&4u16.to_le_bytes());
-        extra.extend_from_slice(&[1, 2, 3, 4]);
-        // ZIP64 extended information extra field (0x0001, 8 bytes)
-        extra.extend_from_slice(&0x0001u16.to_le_bytes());
-        extra.extend_from_slice(&8u16.to_le_bytes());
-        extra.extend_from_slice(&5_000_000_000u64.to_le_bytes());
-
-        assert_eq!(zip64_uncompressed_size(&extra), Some(5_000_000_000));
-        assert_eq!(zip64_uncompressed_size(&[]), None);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn walk_loose_dir_skips_symlink_cycles() {
-        let dir = std::env::temp_dir().join(format!(
-            "etgold-vfs-symlink-cycle-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let sub = dir.join("etmain/a/sub");
-        fs::create_dir_all(&sub).unwrap();
-        fs::write(dir.join("etmain/a/ok.txt"), b"ok").unwrap();
-        std::os::unix::fs::symlink(dir.join("etmain/a"), sub.join("loop")).unwrap();
-
-        let vfs = Vfs::mount(VfsConfig::new(&dir, &dir, "etmain")).unwrap();
-        let files = vfs.list_files_recursive("", None).unwrap();
-        assert_eq!(files, vec!["a/ok.txt"]);
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-}
+mod tests;

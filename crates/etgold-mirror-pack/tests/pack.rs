@@ -554,6 +554,7 @@ fn wrapped_inputs_are_imported_only_when_asked() {
     write(&input, "etmain/download_page.zip", &wrapper);
     let gz = encode(&gzipped[..], MirrorEncoding::Gzip, "x.pk3");
     write(&input, "etmain/gzipped.pk3.gz", &gz);
+    write(&input, "etmain/caféabc.gz", &gz);
     let zst = encode(&zstded[..], MirrorEncoding::Zstd, "x.pk3");
     write(&input, "legacy/zstded.zst", &zst);
     let two = pk3_bytes(&[("a.pk3", &zipped[..]), ("b.pk3", &gzipped[..])]);
@@ -600,10 +601,14 @@ fn wrapped_inputs_are_imported_only_when_asked() {
         .iter()
         .map(|(p, r)| (p.file_name().unwrap().to_string_lossy().into_owned(), r))
         .collect();
-    assert_eq!(reasons.len(), 3, "{reasons:?}");
+    assert_eq!(reasons.len(), 4, "{reasons:?}");
     for (name, reason) in &reasons {
         match name.as_str() {
             "pak0.pk3.gz" => assert_eq!(*reason, &SkipReason::Stock),
+            "caféabc.gz" => assert_eq!(
+                *reason,
+                &SkipReason::InvalidName("etmain/caféabc.pk3".to_owned())
+            ),
             "two_paks.zip" | "old.xz" => {
                 assert!(matches!(reason, SkipReason::Unwrap(_)), "{name}: {reason}");
             }
