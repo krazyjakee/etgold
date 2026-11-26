@@ -48,8 +48,8 @@ use crate::ui::vfs_assets::{
 };
 use crate::ui::virtual_screen::{VRect, VirtualScreen};
 
-/// Stock `fireteam` HUD component rectangle (640x480 virtual).
-pub const FIRETEAM_RECT: VRect = VRect::new(10.0, 10.0, 350.0, 100.0);
+/// Compact `fireteam` HUD component rectangle (640x480 virtual; auto-fits active members, #318).
+pub const FIRETEAM_RECT: VRect = VRect::new(10.0, 10.0, 210.0, 76.0);
 /// Stock `votetext` rectangle, also used for fireteam prompts.
 pub const PROMPT_RECT: VRect = VRect::new(4.0, 202.0, 278.0, 28.0);
 /// `MAX_FIRETEAM_MEMBERS` (ET:Legacy).
@@ -1071,18 +1071,20 @@ pub fn render_fireteam_system(
             .order(egui::Order::Middle)
             .interactable(false)
             .show(ctx, |ui| {
-                ui.set_max_width(r.w);
+                let max_w = r.w.max(120.0);
+                ui.set_max_width(max_w);
                 egui::Frame::new()
                     .fill(egui::Color32::from_rgba_unmultiplied(0x29, 0x33, 0x2b, 128))
                     .stroke(egui::Stroke::new(1.0, egui_colors::ET_BORDER))
                     .corner_radius(egui::CornerRadius::ZERO)
-                    .inner_margin(egui::Margin::same(4))
+                    .inner_margin(egui::Margin::symmetric(5, 3))
                     .show(ui, |ui| {
-                        ui.set_width((r.w - 8.0).max(40.0));
+                        ui.set_max_width((max_w - 10.0).max(110.0));
+                        ui.spacing_mut().item_spacing.y = 1.5;
                         if style & FT_NO_HEADER == 0 {
                             ui.horizontal(|ui| {
                                 if let Some(tex) = ft_tex {
-                                    icon(ui, tex, 14.0 * ts);
+                                    icon(ui, tex, 12.0 * ts);
                                 }
                                 ui.label(
                                     egui::RichText::new(format!(
@@ -1090,13 +1092,13 @@ pub fn render_fireteam_system(
                                         ft_name.to_ascii_uppercase()
                                     ))
                                     .strong()
-                                    .size(11.0 * ts)
+                                    .size(10.5 * ts)
                                     .color(egui_colors::ACCENT_GOLD),
                                 );
                                 if ft.is_some_and(|f| f.private) {
                                     ui.label(
                                         egui::RichText::new("(private)")
-                                            .size(10.0 * ts)
+                                            .size(9.5 * ts)
                                             .color(egui_colors::TEXT_MUTED),
                                     );
                                 }

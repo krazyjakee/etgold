@@ -61,14 +61,14 @@ pub mod layout {
     pub const HEALTH_BAR: VRect = VRect::new(24.0, 388.0, 12.0, 72.0);
     /// `weaponchargebar`.
     pub const CHARGE_BAR: VRect = VRect::new(624.0, 388.0, 12.0, 72.0);
-    /// `hudhead` (class portrait).
-    pub const PORTRAIT: VRect = VRect::new(44.0, 384.0, 62.0, 80.0);
-    /// `healthtext`.
-    pub const HEALTH_TEXT: VRect = VRect::new(47.0, 465.0, 57.0, 14.0);
-    /// `xptext`.
-    pub const XP_TEXT: VRect = VRect::new(108.0, 465.0, 57.0, 14.0);
-    /// `statsdisplay` (skill columns, [`crate::ui::hud_extras`]).
-    pub const STATS: VRect = VRect::new(116.0, 394.0, 42.0, 70.0);
+    /// `hudhead` (class/3D head portrait, aligned `388..460` with bars & stats, #318).
+    pub const PORTRAIT: VRect = VRect::new(44.0, 388.0, 58.0, 72.0);
+    /// `healthtext` (aligned `464..476` with bar icons, #318).
+    pub const HEALTH_TEXT: VRect = VRect::new(44.0, 464.0, 58.0, 12.0);
+    /// `xptext` (aligned `464..476` with bar icons, #318).
+    pub const XP_TEXT: VRect = VRect::new(106.0, 464.0, 52.0, 12.0);
+    /// `statsdisplay` (skill columns, aligned `388..460` with bars & portrait, #318).
+    pub const STATS: VRect = VRect::new(110.0, 388.0, 44.0, 72.0);
     /// `weaponicon` / `weaponheatbar`.
     pub const WEAPON_ICON: VRect = VRect::new(552.0, 428.0, 60.0, 32.0);
     /// `weaponammo`.
@@ -558,10 +558,26 @@ fn spawn_bottom_right_weapon(root: &mut ChildSpawnerCommands<'_>) {
         ));
     });
     root.spawn((
-        component("weaponicon", layout::WEAPON_ICON),
-        HudDynamicIcon::Weapon,
-        vfs_image_bundle(""),
-    ));
+        HudComponentTag::new("weaponicon", layout::WEAPON_ICON),
+        HudAnchor::auto(layout::WEAPON_ICON),
+        Node {
+            position_type: PositionType::Absolute,
+            justify_content: JustifyContent::FlexEnd,
+            align_items: AlignItems::Center,
+            ..default()
+        },
+    ))
+    .with_children(|slot| {
+        slot.spawn((
+            Node {
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                ..default()
+            },
+            HudDynamicIcon::Weapon,
+            vfs_image_bundle(""),
+        ));
+    });
     root.spawn((
         HudComponentTag::new("weaponicon", layout::WEAPON_ICON),
         HudAnchor::auto(layout::WEAPON_ICON),
@@ -648,21 +664,6 @@ fn spawn_timers(root: &mut ChildSpawnerCommands<'_>) {
             },
             fill_parent(),
             Visibility::Hidden,
-        ));
-    });
-
-    root.spawn((
-        HudComponentTag::new("objectiveline", layout::OBJECTIVE),
-        HudAnchor::top_right(layout::OBJECTIVE),
-        Node {
-            position_type: PositionType::Absolute,
-            ..default()
-        },
-    ))
-    .with_children(|obj| {
-        obj.spawn((
-            HudTextRole::Objective,
-            hud_text("", TS_SMALL * 0.9, theme::TEXT_MUTED, Justify::Right),
         ));
     });
 }
@@ -1507,17 +1508,36 @@ fn dynamic_icon_path(icon: HudDynamicIcon, hud: &HudViewModel, draw_crosshair: i
     }
 }
 
-/// Updates dynamic icon paths and the portrait frame colour.
-#[allow(clippy::type_complexity)]
+/// Computes `(width_pct, height_pct)` inside `slot` so an image of `natural` pixels preserves its
+/// natural aspect ratio without stretching (e.g. square/vertical tool icons inside the 60x32
+/// weapon slot, #318).
+#[must_use]
+pub fn fit_icon_percent(natural: UVec2, slot: VRect) -> (f32, f32) {
+    if natural.x == 0 || natural.y == 0 || slot.w <= 0.0 || slot.h <= 0.0 {
+        return (100.0, 100.0);
+    }
+    let img_aspect = natural.x as f32 / natural.y as f32;
+    let box_aspect = slot.w / slot.h;
+    if img_aspect >= box_aspect {
+        (100.0, ((box_aspect / img_aspect) * 100.0).clamp(1.0, 100.0))
+    } else {
+        (((img_aspect / box_aspect) * 100.0).clamp(1.0, 100.0), 100.0)
+    }
+}
+
+/// Updates dynamic icon paths, aspect-preserving weapon icon sizing (#318), and portrait border.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn update_hud_decor_system(
     screen: Option<Res<State<UiScreen>>>,
     hud: Res<HudViewModel>,
     cvars: Res<CvarStore>,
-    mut last: Local<Option<(String, Team, PlayerClass, u8, bool, i32)>>,
+    ui_images: Option<Res<UiVfsImages>>,
+    mut last: Local<Option<(String, Team, PlayerClass, u8, bool, i32, Option<UVec2>)>>,
     mut icons: Query<(
         &HudDynamicIcon,
         Option<&mut VfsImageSlot>,
         Option<&mut VfsFallback>,
+        Option<&mut Node>,
     )>,
     mut frames: Query<&mut BorderColor, With<HudPortraitFrame>>,
 ) {
@@ -1525,13 +1545,17 @@ pub fn update_hud_decor_system(
         return;
     }
     let draw_crosshair = cvars.0.get_i32("cg_drawCrosshair").unwrap_or(0);
-    if let Some((w, t, c, r, v, d)) = last.as_ref()
+    let weapon_img_size = weapon_icon_path(&hud.weapon_name)
+        .and_then(|p| ui_images.as_deref().and_then(|imgs| imgs.get(p)))
+        .map(|img| img.size);
+    if let Some((w, t, c, r, v, d, sz)) = last.as_ref()
         && *w == hud.weapon_name
         && *t == hud.team
         && *c == hud.player_class
         && *r == hud.rank
         && *v == hud.crosshair.visible
         && *d == draw_crosshair
+        && *sz == weapon_img_size
     {
         return;
     }
@@ -1542,14 +1566,23 @@ pub fn update_hud_decor_system(
         hud.rank,
         hud.crosshair.visible,
         draw_crosshair,
+        weapon_img_size,
     ));
 
-    for (icon, slot, fallback) in &mut icons {
+    for (icon, slot, fallback, node) in &mut icons {
         let path = dynamic_icon_path(*icon, &hud, draw_crosshair);
-        if let Some(mut slot) = slot
-            && slot.path != path
-        {
-            slot.path.clone_from(&path);
+        if let Some(mut slot) = slot {
+            if slot.path != path {
+                slot.path.clone_from(&path);
+            }
+            if *icon == HudDynamicIcon::Weapon
+                && let Some(mut node) = node
+            {
+                let (w_pct, h_pct) = weapon_img_size
+                    .map_or((100.0, 100.0), |sz| fit_icon_percent(sz, layout::WEAPON_ICON));
+                node.width = Val::Percent(w_pct);
+                node.height = Val::Percent(h_pct);
+            }
         }
         if let Some(mut fallback) = fallback
             && fallback.path != path
