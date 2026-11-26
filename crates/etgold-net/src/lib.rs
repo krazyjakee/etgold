@@ -23,6 +23,7 @@ pub mod msg;
 pub mod netchan;
 pub mod netsim;
 pub mod oob;
+pub mod pacing;
 pub mod protocol;
 pub mod server_cmd;
 pub mod snapshot;
@@ -87,6 +88,11 @@ pub use oob::{
     build_oob_print, build_rcon, is_oob_packet, parse_challenge_response, parse_connect_packet,
     parse_connect_response, parse_disconnect, parse_getservers_response, parse_info_response,
     parse_oob_packet, parse_server_list, parse_status_response,
+};
+pub use pacing::{
+    DEFAULT_MAX_PACKETS, MAX_MAX_PACKETS, MIN_MAX_PACKETS, NewUserCmd,
+    PRE_GAMESTATE_PACKET_INTERVAL_MS, UserCmdPacing, create_new_usercmd, is_lan_address,
+    ready_to_send_packet, send_packet_if_ready,
 };
 pub use protocol::{
     ANIM_BITS, CMD_BACKUP, CMD_MASK, ClcOp, ENTITY_STATE_FIELDS, ENTITYNUM_NONE, EntityState,
