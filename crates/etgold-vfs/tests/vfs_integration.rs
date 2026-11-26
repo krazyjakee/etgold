@@ -731,16 +731,51 @@ fn script_config_and_levelshot_reads_do_not_reference_paks() {
     );
 }
 
+/// `SV_VerifyPaks_f` on the tokens after `@`: every one but the last is a pak checksum, the
+/// last must equal `checksum_feed ^ xor(checksums) ^ count`.
+fn sv_verify_paks_digest_ok(cp: &str, checksum_feed: i32) -> (bool, usize) {
+    let after = cp.split_once(" @ ").expect("cp has an '@' delimiter").1;
+    let tokens: Vec<i32> = after
+        .split(' ')
+        .map(|t| t.parse().expect("cp token is a whole integer"))
+        .collect();
+    let (&digest, sums) = tokens.split_last().expect("cp has a digest");
+    let expected = sums.iter().fold(checksum_feed, |acc, &s| acc ^ s) ^ sums.len() as i32;
+    (digest == expected, sums.len())
+}
+
 #[test]
-fn cp_command_is_clamped_to_max_info_value() {
-    let mut pure = PureState::new();
-    pure.set_pure_server(1, &[1], &["pak0".into()]);
-    for i in 0..200 {
-        pure.record_referenced_pak(i, -1_000_000_000 - i);
+fn cp_command_on_pak_heavy_server_fits_and_keeps_a_valid_digest() {
+    let feed = 0x1234_5678;
+    for (cgame, ui) in [(None, None), (Some(-2_000_000_001), Some(-2_000_000_002))] {
+        let mut pure = PureState::new();
+        pure.set_pure_server(feed as u32, &[1], &["pak0".into()]);
+        for i in 0..150 {
+            pure.record_referenced_pak(i, -1_000_000_000 - i);
+        }
+        let cp = pure.build_cp_command_with_modules(123_456, cgame, ui);
+        assert!(cp.len() <= etgold_vfs::MAX_CP_COMMAND_LEN, "{}", cp.len());
+        let prefix = match (cgame, ui) {
+            (Some(c), Some(u)) => format!("cp 123456 {c} {u} @ -1000000000 "),
+            _ => "cp 123456 @ -1000000000 ".to_owned(),
+        };
+        assert!(cp.starts_with(&prefix), "{cp}");
+        let (ok, emitted) = sv_verify_paks_digest_ok(&cp, feed);
+        assert!(ok, "digest must cover exactly the emitted checksums: {cp}");
+        assert!(emitted > 50 && emitted < 150, "emitted {emitted}");
+        // No room was wasted: one more checksum would not have fit.
+        assert!(cp.len() + " -1000000000".len() > etgold_vfs::MAX_CP_COMMAND_LEN);
     }
-    let cp = pure.build_cp_command(123_456);
-    assert_eq!(cp.len(), etgold_vfs::MAX_CP_COMMAND_LEN);
-    assert!(cp.starts_with("cp 123456 @ -1000000000 "));
+
+    // A short list is emitted in full.
+    let mut pure = PureState::new();
+    pure.set_pure_server(feed as u32, &[1], &["pak0".into()]);
+    for i in 0..10 {
+        pure.record_referenced_pak(i, 7_000 + i);
+    }
+    let (ok, emitted) = sv_verify_paks_digest_ok(&pure.build_cp_command(5), feed);
+    assert!(ok);
+    assert_eq!(emitted, 10);
 }
 
 #[test]
@@ -771,9 +806,85 @@ fn pure_state_standalone_api() {
     assert!(pure.referenced_paks().is_empty());
 }
 
+#[test]
+fn pure_server_still_reads_loose_cfg_files_from_every_search_dir() {
+    let tmp = TestDir::new("pure_cfg");
+    let base = tmp.path().join("base");
+    let home = tmp.path().join("home");
+    write_synthetic_pk3(
+        &base.join("legacy/legacy_v2.83.pk3"),
+        &[],
+        &[
+            ("ui/menus.txt", b"m", CompressionMethod::Stored),
+            ("pakonly.cfg", b"from-pak", CompressionMethod::Stored),
+        ],
+    );
+    write_synthetic_pk3(
+        &base.join("etmain/pak0.pk3"),
+        &[],
+        &[("maps/oasis.bsp", b"bsp", CompressionMethod::Stored)],
+    );
+    write_loose(&home.join("legacy"), "mod_home.cfg", b"legacy-home");
+    write_loose(&home.join("etmain"), "home.cfg", b"etmain-home");
+    write_loose(&home.join("etmain"), "shadow.cfg", b"etmain-home-shadow");
+    write_loose(&base.join("legacy"), "mod_base.cfg", b"legacy-base");
+    write_loose(&base.join("etmain"), "base.cfg", b"etmain-base");
+    write_loose(&base.join("etmain"), "shadow.cfg", b"etmain-base-shadow");
+    write_loose(&base.join("etmain"), "pakonly.cfg", b"loose");
+    write_loose(&home.join("etmain"), "scripts/loose.shader", b"x");
+
+    let mut vfs = Vfs::mount(VfsConfig::new(&base, &home, "legacy")).unwrap();
+    let paks = vfs.paks();
+    let sums: Vec<i32> = paks.iter().map(|p| p.checksum).collect();
+    let names: Vec<String> = paks.iter().map(|p| p.name.clone()).collect();
+    vfs.set_pure_server(77, &sums, &names);
+    assert!(vfs.is_pure());
+
+    for (file, want) in [
+        ("mod_home.cfg", "legacy-home"),
+        ("home.cfg", "etmain-home"),
+        ("mod_base.cfg", "legacy-base"),
+        ("base.cfg", "etmain-base"),
+        ("shadow.cfg", "etmain-home-shadow"),
+        ("pakonly.cfg", "from-pak"),
+    ] {
+        assert!(vfs.exists(file), "{file}");
+        assert_eq!(vfs.read_string(file).unwrap(), want, "{file}");
+    }
+    // Other loose files stay blocked, and configs never count as pak references.
+    assert!(matches!(
+        vfs.read_bytes("scripts/loose.shader"),
+        Err(VfsError::PureViolation(_))
+    ));
+    assert!(vfs.referenced_paks().is_empty());
+}
+
 // ============================================================================
 // Issue #17: Download Path Sanitization, HTTP Autodownload, UDP Reassembly
 // ============================================================================
+
+#[test]
+fn sanitize_download_path_accepts_community_pak_names() {
+    for good in [
+        "etmain/~server_pack.pk3",
+        "etmain/map+(v2).PK3",
+        "etmain/PAK0.PK3",
+        "etmain/pak0.Pk3",
+        "legacy/!first.pk3",
+        "etmain/a@b#c$d%e^f=g,h.pk3",
+    ] {
+        assert_eq!(
+            sanitize_download_path(good).unwrap(),
+            PathBuf::from(good),
+            "{good}"
+        );
+    }
+    assert!(etgold_vfs::is_valid_download_segment("~server_pack"));
+    assert!(etgold_vfs::is_valid_download_segment("map+(v2)"));
+    assert!(!etgold_vfs::is_valid_download_segment("..~"));
+    assert!(!etgold_vfs::is_valid_download_segment("a/b"));
+    assert!(!etgold_vfs::is_valid_download_segment("a\\b"));
+}
 
 #[test]
 fn sanitize_download_path_strict_security_checks() {
@@ -800,8 +911,6 @@ fn sanitize_download_path_strict_security_checks() {
         ".hidden/pak0.pk3",
         "etmain/.hidden.pk3",
         "etmain/.pk3",
-        "etmain/PAK0.PK3",
-        "etmain/pak0.Pk3",
         "etmain/cgame.so",
         "etmain/cgame.dll",
         "etmain/autoexec.cfg",
@@ -810,8 +919,18 @@ fn sanitize_download_path_strict_security_checks() {
         "C:etmain/evil.pk3",
         "etmain/evil.pk3\0",
         "etmain/evil map.pk3",
-        "etmain/evil$map.pk3",
         "etmain//pak0.pk3",
+        "etmain/evil:map.pk3",
+        "etmain/evil<map.pk3",
+        "etmain/evil>map.pk3",
+        "etmain/evil\"map.pk3",
+        "etmain/evil|map.pk3",
+        "etmain/evil?map.pk3",
+        "etmain/evil*map.pk3",
+        "etmain/evil\tmap.pk3",
+        "etmain/evil\u{1}map.pk3",
+        "etmain/évil.pk3",
+        "etmain/~server_pack.zip",
     ] {
         assert!(
             matches!(
@@ -1067,6 +1186,32 @@ fn lan_downloader() -> HttpDownloader {
         read_timeout: Duration::from_secs(5),
         ..HttpDownloadConfig::default()
     })
+}
+
+#[test]
+fn http_downloader_fetches_community_pak_names_with_percent_encoded_url() {
+    let tmp = TestDir::new("http_community_name");
+    let home = tmp.path().join("home");
+    let payload = build_pk3_bytes(&[("maps/x.bsp", b"bsp")]);
+    let (host, server) = serve_http(vec![http_ok(&payload, payload.len())]);
+    let cancel = AtomicBool::new(false);
+    let path = lan_downloader()
+        .download_pk3(
+            &format!("http://{host}/files"),
+            "etmain/~pack+(v2)#1%^.PK3",
+            &home,
+            &cancel,
+            |_| {},
+        )
+        .expect("community pak name downloads");
+    assert_eq!(path, home.join("etmain/~pack+(v2)#1%^.PK3"));
+    assert_eq!(fs::read(&path).unwrap(), payload);
+    let requests = server.join().unwrap();
+    assert!(
+        requests[0].starts_with("GET /files/etmain/~pack+(v2)%231%25%5E.PK3 HTTP/1.1"),
+        "{}",
+        requests[0]
+    );
 }
 
 #[test]

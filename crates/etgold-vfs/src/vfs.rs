@@ -433,10 +433,25 @@ impl Vfs {
             .unwrap_or_default()
     }
 
+    /// Loose `.cfg` file for `normalized` while `sv_pure 1` is active (`FS_FOpenFileReadDir`
+    /// lets config files come from the directory tree on pure servers, after the pure paks
+    /// `FS_ReorderPurePaks` moved to the front). Directory layers keep their usual precedence:
+    /// `fs_homepath/<fs_game>`, `fs_basepath/<fs_game>`, then the `etmain` folders.
+    fn pure_exempt_loose_file(&self, normalized: &str) -> Option<PathBuf> {
+        if !normalized.ends_with(".cfg") {
+            return None;
+        }
+        self.ordered_layers.iter().find_map(|&layer| match layer {
+            LayerIndex::Dir(idx) => resolve_loose_file(&self.dir_layers[idx], normalized),
+            LayerIndex::Pk3(_) => None,
+        })
+    }
+
     /// Read a file's raw bytes from the highest-precedence active layer.
     ///
-    /// When `sv_pure 1` is active, loose files and non-pure `.pk3` archives are ignored; if the
-    /// file exists only outside the pure pak list, [`VfsError::PureViolation`] is returned.
+    /// When `sv_pure 1` is active, non-pure `.pk3` archives and loose files other than `.cfg`
+    /// configs are ignored; if the file exists only outside the pure pak list,
+    /// [`VfsError::PureViolation`] is returned.
     /// Reading an asset from a `.pk3` records that archive in `referenced_paks`; script, config,
     /// text and levelshot reads do not (ET `FS_FOpenFileReadDir` blacklist).
     pub fn read_bytes(&self, path: &str) -> Result<Vec<u8>, VfsError> {
@@ -450,6 +465,10 @@ impl Vfs {
                     self.record_pk3_referenced(pk3, &normalized);
                     return Ok(bytes);
                 }
+            }
+
+            if let Some(disk_path) = self.pure_exempt_loose_file(&normalized) {
+                return Ok(fs::read(disk_path)?);
             }
 
             if self.exists_in_any_unfiltered_layer(&normalized) {
@@ -513,7 +532,8 @@ impl Vfs {
             return self
                 .pure_pk3_indices
                 .iter()
-                .any(|&idx| self.pk3_layers[idx].entries.contains_key(&normalized));
+                .any(|&idx| self.pk3_layers[idx].entries.contains_key(&normalized))
+                || self.pure_exempt_loose_file(&normalized).is_some();
         }
 
         self.exists_in_any_unfiltered_layer(&normalized)

@@ -214,7 +214,7 @@ impl HttpDownloader {
         let url = format!(
             "{}/{}",
             base_url.trim().trim_end_matches('/'),
-            remote_display
+            percent_encode_path(&remote_display)
         );
         let headers: Vec<(&str, &str)> = self
             .config
@@ -940,6 +940,44 @@ pub(crate) fn temp_path_for(target_path: &Path) -> PathBuf {
     let mut os = target_path.as_os_str().to_os_string();
     os.push(".tmp");
     PathBuf::from(os)
+}
+
+/// Percent-encodes a sanitized `<mod>/<file>.pk3` path for an HTTP request line: RFC 3986
+/// `pchar`s and `/` pass through, anything else (`#`, `%`, `^`...) becomes `%XX`.
+fn percent_encode_path(path: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(path.len());
+    for b in path.bytes() {
+        if b.is_ascii_alphanumeric()
+            || matches!(
+                b,
+                b'/' | b'-'
+                    | b'.'
+                    | b'_'
+                    | b'~'
+                    | b'!'
+                    | b'$'
+                    | b'&'
+                    | b'\''
+                    | b'('
+                    | b')'
+                    | b'*'
+                    | b'+'
+                    | b','
+                    | b';'
+                    | b'='
+                    | b':'
+                    | b'@'
+            )
+        {
+            out.push(b as char);
+        } else {
+            out.push('%');
+            out.push(HEX[(b >> 4) as usize] as char);
+            out.push(HEX[(b & 0x0f) as usize] as char);
+        }
+    }
+    out
 }
 
 /// Lowercase hexadecimal encoding of `bytes`.

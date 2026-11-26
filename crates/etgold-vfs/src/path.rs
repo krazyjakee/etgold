@@ -146,10 +146,13 @@ pub(crate) fn validate_game_dir(game_dir: &str) -> Result<String, VfsError> {
 /// Only paths of the exact form `<mod>/<filename>.pk3` are accepted:
 /// - Exact 2 forward-slash separated segments (no leading `/`, no trailing `/`, no nested subdirs,
 ///   no backslashes).
-/// - Filename must end with lowercase `.pk3` and have a non-empty stem.
-/// - Every character in both segments must be ASCII alphanumeric, `_`, `-`, or `.`.
+/// - Filename must end with `.pk3` (any case, e.g. `.PK3`) and have a non-empty stem.
+/// - Every character in both segments must pass [`is_valid_download_segment`]: ASCII
+///   alphanumeric or one of the punctuation characters common in community pak names
+///   (`_ - . ~ + ! ( ) @ # $ % ^ = ,`).
 /// - Neither segment may start with `.` or contain `..`.
-/// - No null bytes, control characters, whitespace, or drive letters (`:`).
+/// - No null bytes, control characters, whitespace, drive letters (`:`) or Windows-forbidden
+///   characters (`< > " | ? *`).
 pub fn sanitize_download_path(rel_path: &str) -> Result<PathBuf, VfsError> {
     if rel_path.is_empty() {
         return Err(VfsError::UnsafeDownloadPath {
@@ -197,10 +200,10 @@ pub fn sanitize_download_path(rel_path: &str) -> Result<PathBuf, VfsError> {
     validate_download_segment(rel_path, mod_dir, "mod directory")?;
     validate_download_segment(rel_path, file_name, "filename")?;
 
-    let Some(stem) = file_name.strip_suffix(".pk3") else {
+    let Some(stem) = strip_pk3_extension(file_name) else {
         return Err(VfsError::UnsafeDownloadPath {
             path: rel_path.to_owned(),
-            reason: "download filename must end with lowercase '.pk3'",
+            reason: "download filename must end with '.pk3'",
         });
     };
 
@@ -241,16 +244,57 @@ fn validate_download_segment(
             reason: "path segments must not contain '..'",
         });
     }
-    if !segment
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
-    {
+    if !segment.bytes().all(is_download_name_byte) {
         return Err(VfsError::UnsafeDownloadPath {
             path: full_path.to_owned(),
-            reason: "path contains disallowed characters (only ASCII alphanumeric, '_', '-', '.' allowed)",
+            reason: "path contains disallowed characters (only ASCII alphanumeric and \
+                     '_ - . ~ + ! ( ) @ # $ % ^ = ,' allowed)",
         });
     }
     Ok(())
+}
+
+/// Whether `b` may appear in a download path segment: ASCII alphanumeric or punctuation that
+/// community `.pk3` names use (`~` sorts after `z` to override `zzz*.pk3`). Separators (`/`,
+/// `\`), drive colons, whitespace, control bytes and Windows-forbidden characters are refused.
+fn is_download_name_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric()
+        || matches!(
+            b,
+            b'_' | b'-'
+                | b'.'
+                | b'~'
+                | b'+'
+                | b'!'
+                | b'('
+                | b')'
+                | b'@'
+                | b'#'
+                | b'$'
+                | b'%'
+                | b'^'
+                | b'='
+                | b','
+        )
+}
+
+/// Whether `segment` is a safe single download path segment (a mod folder or a pak name with or
+/// without its `.pk3` extension): non-empty, not starting with `.`, no `..`, and every byte
+/// allowed by [`sanitize_download_path`]. `FS_CheckDirTraversal` only refuses `../`; this is the
+/// stricter cross-platform form of it.
+#[must_use]
+pub fn is_valid_download_segment(segment: &str) -> bool {
+    !segment.is_empty()
+        && !segment.starts_with('.')
+        && !segment.contains("..")
+        && segment.bytes().all(is_download_name_byte)
+}
+
+/// `file_name` without a case-insensitive `.pk3` suffix, if it has one.
+fn strip_pk3_extension(file_name: &str) -> Option<&str> {
+    let split = file_name.len().checked_sub(4)?;
+    let (stem, ext) = (file_name.get(..split)?, file_name.get(split..)?);
+    ext.eq_ignore_ascii_case(".pk3").then_some(stem)
 }
 
 fn has_drive_prefix(s: &str) -> bool {

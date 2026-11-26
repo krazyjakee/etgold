@@ -250,14 +250,8 @@ fn safe_pak_name(name: &str, fs_game: &str) -> Option<String> {
     let (Some(dir), Some(file), None) = (parts.next(), parts.next(), parts.next()) else {
         return None;
     };
-    let ok = |s: &str| {
-        !s.is_empty()
-            && !s.starts_with('.')
-            && !s.contains("..")
-            && s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
-    };
-    if !ok(dir) || !ok(file) {
+    // Community paks use `~`, `+`, `!`, parentheses... (`~` sorts after `zzz`).
+    if !etgold_vfs::is_valid_download_segment(dir) || !etgold_vfs::is_valid_download_segment(file) {
         return None;
     }
     let dir = if dir.eq_ignore_ascii_case("etmain") {
@@ -780,7 +774,8 @@ impl DownloadDriver {
                 let Transfer::Udp(session) = &mut cur.transfer else {
                     return step;
                 };
-                // Block numbers are 16-bit on the wire.
+                // Block numbers are 16-bit on the wire; `SV_NextDownload_f` compares the ack
+                // with its full `int` counter.
                 let expected = session.expected_block();
                 if block.block != expected as u16 {
                     return step; // "Expected block %d, got %d"
@@ -788,11 +783,11 @@ impl DownloadDriver {
                 match session.receive_block(expected, &block.data) {
                     Ok(UdpBlockStatus::InProgress { bytes_received, .. }) => {
                         cur.received = bytes_received;
-                        step.commands.push(format!("nextdl {}", block.block));
+                        step.commands.push(format!("nextdl {expected}"));
                     }
                     Ok(UdpBlockStatus::Completed { path, .. }) => {
                         info!(path = %path.display(), "download complete");
-                        step.commands.push(format!("nextdl {}", block.block));
+                        step.commands.push(format!("nextdl {expected}"));
                         step.commands.extend(self.finish_current());
                     }
                     Ok(UdpBlockStatus::Duplicate { .. }) => {}
@@ -1318,6 +1313,71 @@ mod tests {
         let missing =
             missing_downloads(&refs, &HashSet::new(), "etmain", |_| false, NO_HISTORY).unwrap();
         assert_eq!(missing.len(), 1);
+    }
+
+    #[test]
+    fn community_pak_names_are_downloaded_and_traversal_is_not() {
+        let refs = vec![
+            (1, "etmain/~server_pack".to_owned()),
+            (2, "etmain/map+(v2)".to_owned()),
+            (3, "legacy/!first@#$%^=,".to_owned()),
+            (4, "etmain/../evil".to_owned()),
+            (5, "etmain/a:b".to_owned()),
+            (6, "etmain/a|b".to_owned()),
+            (7, "etmain/sub/deep".to_owned()),
+            (8, "etmain/.hidden".to_owned()),
+        ];
+        let missing =
+            missing_downloads(&refs, &HashSet::new(), "legacy", |_| false, NO_HISTORY).unwrap();
+        let remotes: Vec<&str> = missing.iter().map(|m| m.remote.as_str()).collect();
+        assert_eq!(
+            remotes,
+            [
+                "etmain/~server_pack.pk3",
+                "etmain/map+(v2).pk3",
+                "legacy/!first@#$%^=,.pk3"
+            ]
+        );
+        for file in &missing {
+            etgold_vfs::sanitize_download_path(&file.local).expect("local name is installable");
+        }
+    }
+
+    #[test]
+    fn udp_download_past_32768_blocks_stays_in_sequence() {
+        let home = temp_home("udp-many-blocks");
+        // Stored entry of incompressible-looking bytes: one byte per block > 32,768 blocks.
+        let data: Vec<u8> = (0..33_000u32).map(|i| (i * 7 + i / 251) as u8).collect();
+        let payload = pk3_bytes(&[("maps/big.bsp", &data)]);
+        let checksum = pk3_checksum(&payload, &home);
+        let mut driver = DownloadDriver::default();
+        driver.start(
+            vec![PendingDownload {
+                remote: "etmain/~big.pk3".to_owned(),
+                local: "etmain/~big.pk3".to_owned(),
+                checksum,
+            }],
+            home.clone(),
+            None,
+        );
+        let total = i32::try_from(payload.len()).unwrap();
+        for (i, byte) in payload.iter().enumerate() {
+            let n = u32::try_from(i).unwrap();
+            let size = (n == 0).then_some(total);
+            let step = driver.on_message(block(n as u16, size, std::slice::from_ref(byte)));
+            assert_eq!(step.commands, vec![format!("nextdl {n}")], "block {n}");
+        }
+        let eof = u32::try_from(payload.len()).unwrap();
+        assert!(eof > 32_768);
+        let step = driver.on_message(block(eof as u16, None, &[]));
+        assert_eq!(step.commands, vec![format!("nextdl {eof}")]);
+        assert!(step.error.is_none());
+        assert!(driver.complete);
+        assert_eq!(
+            std::fs::read(home.join("etmain/~big.pk3")).unwrap(),
+            payload
+        );
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
