@@ -22,6 +22,7 @@ use crate::i18n::tr;
 use crate::motd::MotdState;
 use crate::profile;
 use crate::render::{LoadMapRequest, RenderSettings, VisualPreset};
+use crate::ui::asset_downloader::format_eta;
 use crate::ui::connection::{ConnectionDialog, ConnectionUiState, connect_target};
 use crate::ui::credits::CreditsUiState;
 use crate::ui::state::{
@@ -3730,7 +3731,7 @@ fn render_download_modal(
             ui.add_space(6.0);
             let speed_str = format!("{}/s", format_bytes(download.speed_bytes_per_sec as u64));
             let eta_str = match download.eta_secs() {
-                Some(secs) => format_eta(secs),
+                Some(secs) => format_eta(secs.ceil().max(0.0) as u64),
                 None => "Estimating...".to_owned(),
             };
             ui.horizontal(|ui| {
@@ -3781,17 +3782,6 @@ fn format_bytes(bytes: u64) -> String {
         format!("{:.1} KiB", b / KIB)
     } else {
         format!("{bytes} B")
-    }
-}
-
-fn format_eta(secs: f64) -> String {
-    let total = secs.ceil().max(0.0) as u64;
-    let mins = total / 60;
-    let rem = total % 60;
-    if mins > 0 {
-        format!("{mins}m {rem:02}s")
-    } else {
-        format!("{rem}s")
     }
 }
 

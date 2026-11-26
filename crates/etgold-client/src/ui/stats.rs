@@ -12,7 +12,10 @@
 
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
-use etgold_cgame::{CGameState, GameStateKind, ObjectiveState, Team as CgTeam, rank_title};
+use etgold_cgame::{
+    CGameState, GameStateKind, ObjectiveState, Team as CgTeam, objectives::c_atoi as atoi,
+    rank_title,
+};
 use etgold_cvar::CmdArgs;
 
 use crate::bridge::ClientGameSession;
@@ -24,6 +27,8 @@ use crate::ui::state::{UiOverlays, UiScreen};
 use crate::ui::theme::{
     egui_colors, et_compact_titlebar, et_ingame_frame, label_quake_colored, monospace_quake_colored,
 };
+
+pub use etgold_cvar::strip_colors;
 
 /// A reliable server command line as received (`CL_GetServerCommand`), for UI-side parsers.
 #[derive(Message, Debug, Clone, PartialEq, Eq)]
@@ -104,11 +109,7 @@ pub const SKILL_NAMES: [&str; 7] = [
     "Covert Ops",
 ];
 
-/// C `atoi` / `atof` on a token.
-fn atoi(s: &str) -> i32 {
-    etgold_cgame::objectives::c_atoi(s)
-}
-
+/// C-style decimal prefix parsing on a stats token.
 fn atof(s: &str) -> f32 {
     let t = s.trim();
     let end = t
@@ -116,12 +117,6 @@ fn atof(s: &str) -> f32 {
         .find(|&(i, c)| !(c.is_ascii_digit() || c == '.' || ((c == '-' || c == '+') && i == 0)))
         .map_or(t.len(), |(i, _)| i);
     t[..end].parse().unwrap_or(0.0)
-}
-
-/// Strips `^` color codes.
-#[must_use]
-pub fn strip_colors(s: &str) -> String {
-    etgold_cvar::strip_colors(s)
 }
 
 /// Sequential `CG_Argv(iArg++)` reader.

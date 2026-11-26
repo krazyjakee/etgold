@@ -51,7 +51,8 @@ use super::material::{
     Q3_MAX_STAGE_LAYERS, Q3_META_ALLOW_FOLIAGE_SWAY, Q3EnhancedMaterial, Q3LightingModel,
     Q3MaterialAnimation, Q3MaterialAnimations, Q3MaterialBuildInputs, Q3StageAnimation,
     VertexColorEncoding, build_q3_enhanced_material, compute_exp_meta_flags,
-    generate_multiscale_normal_and_height_map, is_fog_only_shader, lighting_model, map_alpha_mode,
+    generate_multiscale_height_map, generate_multiscale_normal_and_height_map,
+    generate_multiscale_normal_map, is_fog_only_shader, lighting_model, map_alpha_mode,
     map_cull_mode, material_is_unlit, plan_stage_layers, primary_diffuse_stage,
     procedural_normal_rgba, procedural_roughness_rgba, repeating_linear_sampler,
     shader_uses_lightmap, stage_texture_frames, standard_pbr_scalars,
@@ -1127,8 +1128,8 @@ impl TextureCache {
     /// Load a drop-in normal map override (`<base>_n.{tga,png,jpg,dds}`) from VFS, or generate
     /// and cache a procedural Sobel / multi-scale normal map from `diffuse_rgba`.
     ///
-    /// When `want_height` is `false` (POM off or non-POM surface), skips uploading and caching
-    /// the procedural height map (#362).
+    /// When `want_height` is `false` (POM off or non-POM surface), skips generating, uploading,
+    /// and caching the procedural height map (#362).
     pub fn load_or_generate_normal<S: ImageSink + ?Sized>(
         &mut self,
         vfs: &Vfs,
@@ -1182,22 +1183,32 @@ impl TextureCache {
                 }
             };
             if self.multiscale_normals {
-                let (normal_img, height_img) = generate_multiscale_normal_and_height_map(rgba);
-                if want_height && !self.heights.contains_key(&base_key) {
-                    let h_handle = if let Some(sidecar_h) = self
-                        .sidecar_root
+                let need_height = want_height && !self.heights.contains_key(&base_key);
+                let sidecar_h = if need_height {
+                    self.sidecar_root
                         .as_deref()
                         .and_then(|root| resolve_cosmetic_sidecar_image(root, &base_key, "_h"))
-                    {
-                        self.sidecar_hits += 1;
-                        self.upload_sidecar_height(images, sidecar_h)
-                    } else {
-                        images.add_image(self.with_mips(height_img))
-                    };
+                } else {
+                    None
+                };
+                let (normal_img, h_handle) = if let Some(sidecar_h) = sidecar_h {
+                    self.sidecar_hits += 1;
+                    (
+                        generate_multiscale_normal_map(rgba),
+                        Some(self.upload_sidecar_height(images, sidecar_h)),
+                    )
+                } else if need_height {
+                    let (normal_img, height_img) = generate_multiscale_normal_and_height_map(rgba);
+                    let h = images.add_image(self.with_mips(height_img));
+                    (normal_img, Some(h))
+                } else {
+                    (generate_multiscale_normal_map(rgba), None)
+                };
+                if let Some(handle) = h_handle {
                     self.heights.insert(
                         base_key.clone(),
                         CachedImage {
-                            handle: h_handle,
+                            handle,
                             generation,
                         },
                     );
@@ -1265,7 +1276,7 @@ impl TextureCache {
                 &decoded_fallback
             }
         };
-        let (_, height_img) = generate_multiscale_normal_and_height_map(rgba);
+        let height_img = generate_multiscale_height_map(rgba);
         let handle = images.add_image(self.with_mips(height_img));
         self.heights.insert(
             base_key,
@@ -6950,6 +6961,14 @@ mod tests {
                 .is_some()
         );
         assert!(cache.heights.is_empty());
+        // Standalone height generation must populate only `heights`, not `normals`.
+        assert!(
+            cache
+                .load_or_generate_height(&vfs, &mut images, "textures/test/cutout", None)
+                .is_some()
+        );
+        assert!(cache.heights.contains_key("textures/test/cutout"));
+        assert!(!cache.normals.contains_key("textures/test/cutout"));
 
         // Fog-only shaders never cast shadows (#358).
         let mut lib = ShaderLibrary::new();

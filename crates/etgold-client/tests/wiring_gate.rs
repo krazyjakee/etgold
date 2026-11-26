@@ -379,11 +379,21 @@ struct SourceFile {
     strings: Vec<String>,
 }
 
+fn is_test_source(path: &Path, root: &Path) -> bool {
+    let rel = path.strip_prefix(root).unwrap_or(path);
+    rel.components().any(|c| c.as_os_str() == "tests")
+        || path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n == "tests.rs" || n.ends_with("_tests.rs"))
+}
+
 fn load(dir: &Path) -> Vec<SourceFile> {
     let mut files = Vec::new();
     collect_files_with_ext(dir, "rs", &mut files);
     files
         .into_iter()
+        .filter(|path| !is_test_source(path, dir))
         .map(|path| {
             let text = std::fs::read_to_string(&path).unwrap_or_default();
             source_file(path, &text)
@@ -931,13 +941,10 @@ fn every_registered_client_cvar_has_an_engine_reader() {
         );
     }
 
-    let mut engine_files: Vec<SourceFile> = client_files()
-        .into_iter()
-        .filter(|f| {
-            !f.path
-                .ends_with(Path::new("crates/etgold-client/src/ui/settings.rs"))
-        })
-        .collect();
+    let settings_dir = workspace().join("crates/etgold-client/src/ui/settings");
+    let settings_module = settings_dir.with_extension("rs");
+    let mut engine_files = client_files();
+    engine_files.retain(|f| f.path != settings_module && !f.path.starts_with(&settings_dir));
     engine_files.extend(load(&workspace().join("crates/etgold-cgame/src")));
     engine_files.extend(load(&workspace().join("crates/etgold-net/src")));
     engine_files.extend(load(&workspace().join("crates/etgold-cvar/src")));

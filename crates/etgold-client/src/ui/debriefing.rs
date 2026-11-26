@@ -20,7 +20,7 @@ use bevy::prelude::*;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
 use etgold_cgame::{
     CGameState, CS_SERVERINFO, CS_WOLFINFO, GameStateKind, SK_NUM_SKILLS, SKILL_XP_THRESHOLDS,
-    SkillLevelTable, Team as CgTeam, rank_title,
+    SkillLevelTable, Team as CgTeam, objectives::c_atoi as atoi, rank_title,
 };
 use etgold_cvar::{CmdArgs, InfoString};
 use etgold_vfs::Vfs;
@@ -88,10 +88,6 @@ pub const AWARD_NAMES: [&str; 22] = [
     "I Ain't Got No Friends Award",
     "Welcome Newbie! Award",
 ];
-
-fn atoi(s: &str) -> i32 {
-    etgold_cgame::objectives::c_atoi(s)
-}
 
 fn atof(s: &str) -> f32 {
     s.trim().parse().unwrap_or_else(|_| atoi(s) as f32)
