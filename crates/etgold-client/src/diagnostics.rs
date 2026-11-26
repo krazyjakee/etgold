@@ -614,6 +614,7 @@ impl Plugin for EtUpdatePlugin {
                     auto_update_check_system,
                     update_session_guard_system,
                     poll_update_system,
+                    scripted_update_dialog_system.run_if(resource_exists::<ScriptedUpdateDialog>),
                 )
                     .chain(),
             );
@@ -685,6 +686,68 @@ fn update_session_guard_system(screen: Res<State<UiScreen>>, mut state: ResMut<U
     }
     if session_active(screen) && state.cancel_download() {
         warn!("update download cancelled: a server session started");
+    }
+}
+
+/// `--update-dialog <open|download>`: opens the update dialog on the main menu once a check has
+/// finished and, with `download`, starts the offered in-place / installer download, so
+/// clean-homepath screenshot runs can capture the dialog's states (#171). Each step happens once,
+/// so the player can still close the dialog or cancel the download.
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScriptedUpdateDialog {
+    Open,
+    Download,
+}
+
+impl ScriptedUpdateDialog {
+    /// Parses a `--update-dialog` value.
+    #[must_use]
+    pub fn from_arg(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "open" | "dialog" => Some(Self::Open),
+            "download" | "install" => Some(Self::Download),
+            _ => None,
+        }
+    }
+}
+
+/// Steps of a [`ScriptedUpdateDialog`] run that already happened.
+#[derive(Default)]
+struct ScriptedUpdateSteps {
+    opened: bool,
+    downloaded: bool,
+}
+
+fn scripted_update_dialog_system(
+    mode: Res<ScriptedUpdateDialog>,
+    screen: Res<State<UiScreen>>,
+    mut state: ResMut<UpdateState>,
+    mut steps: Local<ScriptedUpdateSteps>,
+) {
+    let screen = *screen.get();
+    if screen != UiScreen::MainMenu {
+        return;
+    }
+    let phase = state.phase();
+    if matches!(phase, Phase::Idle | Phase::Checking) {
+        return;
+    }
+    if !steps.opened {
+        steps.opened = true;
+        state.dialog_open = true;
+        state.dismissed = false;
+    }
+    if *mode == ScriptedUpdateDialog::Download
+        && !steps.downloaded
+        && matches!(
+            phase,
+            Phase::Available {
+                install: Install::InPlace(_) | Install::Installer { .. },
+                ..
+            }
+        )
+    {
+        steps.downloaded = state.start_download(screen);
     }
 }
 
@@ -1000,6 +1063,62 @@ mod tests {
         assert!(state.finish(UiScreen::InGame).is_err());
         let mut state = app.world_mut().resource_mut::<UpdateState>();
         assert!(!state.start_download(UiScreen::InGame));
+    }
+
+    #[test]
+    fn scripted_update_dialog_waits_for_the_main_menu_and_never_installs_a_dev_build() {
+        assert_eq!(
+            ScriptedUpdateDialog::from_arg(" Download "),
+            Some(ScriptedUpdateDialog::Download)
+        );
+        assert_eq!(
+            ScriptedUpdateDialog::from_arg("open"),
+            Some(ScriptedUpdateDialog::Open)
+        );
+        assert_eq!(ScriptedUpdateDialog::from_arg("restart"), None);
+
+        let origin = serve_latest("v9.9.9");
+        let mut app = update_app(&format!("{origin}/o/r"));
+        app.insert_resource(ScriptedUpdateDialog::Download);
+        app.world_mut()
+            .resource_mut::<NextState<UiScreen>>()
+            .set(UiScreen::InGame);
+        app.update();
+        app.world_mut()
+            .write_message(LocalCommandEvent(CmdArgs::tokenize("update")));
+        run_until(&mut app, |app| {
+            app.world()
+                .resource::<UpdateState>()
+                .phase()
+                .version()
+                .is_some()
+        });
+        // A match is running: the update is announced on the console only.
+        for _ in 0..3 {
+            app.update();
+        }
+        assert!(!app.world().resource::<UpdateState>().dialog_open);
+
+        app.world_mut()
+            .resource_mut::<NextState<UiScreen>>()
+            .set(UiScreen::MainMenu);
+        app.update();
+        app.update();
+        let state = app.world().resource::<UpdateState>();
+        assert!(state.dialog_open);
+        // The test binary is a Cargo developer build: offered for a manual install only, so
+        // the scripted download never starts and nothing is replaced.
+        assert!(
+            matches!(
+                state.phase(),
+                Phase::Available {
+                    install: Install::Manual(_),
+                    ..
+                }
+            ),
+            "{:?}",
+            state.phase()
+        );
     }
 
     #[test]

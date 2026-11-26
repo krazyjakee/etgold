@@ -99,6 +99,8 @@ struct LaunchArgs {
     cam_look_et: Option<glam::Vec3>,
     /// Options page selected at startup and opened with Options (`--options-tab <tab>`).
     options_tab: Option<crate::ui::settings::SettingsTab>,
+    /// `--update-dialog <open|download>`: scripted update dialog for screenshots (#171).
+    update_dialog: Option<diagnostics::ScriptedUpdateDialog>,
     /// `+cmd args...` console lines (`+set name Foo`, `+exec x`, `+connect host:port`).
     console_lines: Vec<String>,
     /// Resolved `fs_homepath` (default `~/.etgold`, or `+set fs_homepath`).
@@ -308,6 +310,11 @@ fn parse_launch_args_from(argv: impl IntoIterator<Item = String>) -> LaunchArgs 
                     args.options_tab = crate::ui::settings::SettingsTab::from_arg(&v);
                 }
             }
+            "--update-dialog" => {
+                if let Some(v) = it.next() {
+                    args.update_dialog = diagnostics::ScriptedUpdateDialog::from_arg(&v);
+                }
+            }
             flag if flag.starts_with("--") && !in_command => {
                 if args.early_action.is_none() {
                     args.early_action = Some(CliEarlyAction::UnknownFlag(flag.to_owned()));
@@ -506,6 +513,9 @@ fn main() {
             idle_frames: 0,
             ready: false,
         });
+    }
+    if let Some(mode) = launch.update_dialog {
+        app.insert_resource(mode);
     }
     let track_pipelines_idle =
         launch.screenshot_path.is_some() || launch.benchmark_frames.is_some();
