@@ -1368,7 +1368,7 @@ pub fn local_round_outcome(
 
 /// Stock W:ET VFS textures registered with egui for the debriefing screen (#317).
 #[derive(Debug, Clone, Copy, Default)]
-struct DebriefIcons {
+pub struct DebriefIcons {
     axis_win_flag: Option<(egui::TextureId, egui::Vec2)>,
     allies_win_flag: Option<(egui::TextureId, egui::Vec2)>,
     axis_flag: Option<(egui::TextureId, egui::Vec2)>,
