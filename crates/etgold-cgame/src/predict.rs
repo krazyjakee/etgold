@@ -107,7 +107,10 @@ pub const PREDICTION_STRINGS: [&str; 28] = [
 /// Prediction cvars (`cg_optimizePrediction`, `cg_nopredict`, `cg_showmiss`), set by callers.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PredictionConfig {
-    /// `cg_optimizePrediction`: reuse saved states and only predict new commands.
+    /// `cg_optimizePrediction`: reuse saved states and only predict new commands. ET:Legacy
+    /// only: vanilla 2.60b `cg_predict.c` has no such cvar (its `CG_PredictionOk` is never
+    /// called) and replays every command from the snapshot, so a server state within the
+    /// 0.1-unit tolerance always replaces the client's own.
     pub optimize_prediction: bool,
     /// `cg_nopredict`: show the snapshot state with the latest command's view angles.
     pub no_predict: bool,
@@ -128,6 +131,11 @@ pub struct PredictionStats {
     pub num_played_back: usize,
     /// Last non-zero [`prediction_ok`] code that forced a full predict (`0` if none).
     pub last_mismatch: i32,
+    /// The last pass could not replay from the snapshot: the commands right after its
+    /// `commandTime` already left the `CMD_BACKUP` ring ("exceeded PACKET_BACKUP on commands",
+    /// e.g. while a map change stalls the snapshots). Like ET:Legacy (and vanilla, which
+    /// comments the freeze out), prediction still runs from the oldest buffered command.
+    pub exceeded_cmd_backup: bool,
     /// `cg_showmiss` messages produced by the last pass.
     pub messages: Vec<String>,
 }
@@ -993,6 +1001,7 @@ impl PredictionState {
         self.stats.num_predicted = 0;
         self.stats.num_played_back = 0;
         self.stats.last_mismatch = 0;
+        self.stats.exceeded_cmd_backup = false;
         self.stats.messages.clear();
 
         // `cg.thisFrameTeleport` (`CG_TransitionSnapshot`): the teleport bit flipped between the
@@ -1102,6 +1111,20 @@ impl PredictionState {
         let old_origin = self.predicted_ps.origin;
         let current = self.cmd_number;
 
+        // If we don't have the commands right after the snapshot, we can't accurately predict a
+        // current position. ET:Legacy only reports it (`cg_showmiss`) and predicts on from the
+        // oldest command; the map_restart check keeps commands newer than `cg.time` out.
+        let oldest_buffered = current - CMD_BACKUP as i32 + 1;
+        if oldest_buffered >= 1 {
+            let oldest = self.cmd_buffer[(oldest_buffered as usize) & CMD_MASK].server_time;
+            if oldest > authoritative_ps.command_time && oldest < cg_time {
+                self.stats.exceeded_cmd_backup = true;
+                self.miss(SHOWMISS_ERRORS, || {
+                    "CG_PredictPlayerState: exceeded PACKET_BACKUP on commands".to_owned()
+                });
+            }
+        }
+
         // Fill in the current cmd with the latest prediction from `cg.pmext` (#166), once per
         // command number. `cg.pmext` is the state after the last predicted command, i.e. the
         // one every command recorded since then starts from (several commands may have been
@@ -1158,11 +1181,12 @@ impl PredictionState {
         pm_state.ext = self.latest_ext;
         let physics_time = frame.physics_time;
 
-        // `cg_optimizePrediction`: decide which command to start predicting from.
+        // `cg_optimizePrediction` (ET:Legacy): decide which command to start predicting from.
+        let optimize = self.config.optimize_prediction && game.is_legacy();
         let mut predict_cmd = 0;
         let mut state_index = 0;
         let full_predict_from = current - CMD_BACKUP as i32 + 1;
-        if self.config.optimize_prediction {
+        if optimize {
             if teleported {
                 self.last_predicted_command = 0;
                 self.backup_state_tail = self.backup_state_top;
@@ -1217,10 +1241,7 @@ impl PredictionState {
         let mut moved = false;
         let mut predict_error = self.valid && !teleported;
         let mut replayed = 0usize;
-        let mut snapshot_ps = self
-            .config
-            .optimize_prediction
-            .then(|| authoritative_ps.clone());
+        let mut snapshot_ps = optimize.then(|| authoritative_ps.clone());
         let oldest = full_predict_from.max(1);
         let mut ext_seeded = false;
         for cmd_num in oldest..=current.max(0) {
@@ -1267,7 +1288,7 @@ impl PredictionState {
 
             // A missing saved state (never recorded) is predicted like a new command, so the
             // edge-triggered buttons and the saved-state queue stay in step.
-            let run = !self.config.optimize_prediction
+            let run = !optimize
                 || cmd_num >= predict_cmd
                 || (state_index + 1) % MAX_BACKUP_STATES == self.backup_state_top
                 || self.backup_states[state_index].is_none();
@@ -2197,6 +2218,52 @@ mod tests {
         }
     }
 
+    /// #306: with more than `CMD_BACKUP` usercmds after the snapshot (snapshots stalled by a
+    /// slow map load), the commands right after its `commandTime` are gone. Vanilla 2.60b and
+    /// ET:Legacy `cg_predict.c` only report "exceeded PACKET_BACKUP on commands" and predict on;
+    /// the pass is flagged so the live oracles can tell it apart from a real miss.
+    #[test]
+    fn exceeding_the_command_backup_is_reported() {
+        let clipmap = ClipMap::empty();
+        let mut pred = PredictionState::default();
+        pred.config.show_miss = SHOWMISS_ERRORS;
+        let ps = standing_player_state(Vec3::new(0.0, 0.0, 24.0), 1000);
+        let walk = |t: i32| UserCmd {
+            server_time: t,
+            forward_move: 127,
+            ..UserCmd::default()
+        };
+        // `cmdNum = current - CMD_BACKUP + 1` must still be at or before the snapshot.
+        let mut t = 1000;
+        pred.record_usercmd(walk(t));
+        for _ in 1..CMD_BACKUP {
+            t += 8;
+            pred.record_usercmd(walk(t));
+        }
+        pred.predict_player_state(&ps, t, &clipmap, &[]);
+        assert!(!pred.stats.exceeded_cmd_backup, "{:?}", pred.stats.messages);
+
+        t += 8;
+        pred.record_usercmd(walk(t));
+        pred.predict_player_state(&ps, t, &clipmap, &[]);
+        assert!(pred.stats.exceeded_cmd_backup);
+        assert!(
+            pred.stats
+                .messages
+                .iter()
+                .any(|m| m.contains("exceeded PACKET_BACKUP on commands")),
+            "{:?}",
+            pred.stats.messages
+        );
+        // Still predicted from the oldest buffered command, not frozen at the snapshot.
+        assert_eq!(pred.predicted_player_state().command_time, t);
+
+        // A newer snapshot brings the commands back into the ring.
+        let ps = standing_player_state(Vec3::new(0.0, 0.0, 24.0), t - 80);
+        pred.predict_player_state(&ps, t, &clipmap, &[]);
+        assert!(!pred.stats.exceeded_cmd_backup);
+    }
+
     #[test]
     fn etmain_usercmd_weapons_are_recorded_in_the_internal_numbering() {
         let cfg = PmoveConfig {
@@ -2255,6 +2322,42 @@ mod tests {
         // Synthetic states without a player box still get spawn defaults.
         let pm = player_state_to_pmove(&PlayerState::default());
         assert_eq!((pm.speed, pm.gravity), (320, 800));
+    }
+
+    /// #306: vanilla 2.60b `cg_predict.c` never calls `CG_PredictionOk`: every frame replays
+    /// from the snapshot, so a server state within the 0.1-unit tolerance still replaces the
+    /// client's own instead of letting tiny differences pile up. ET:Legacy keeps the saved one.
+    #[test]
+    fn etmain_always_replays_from_the_snapshot() {
+        let cm = ClipMap::empty();
+        let frame = |physics_time, cg_time| PredictionFrame {
+            physics_time,
+            cg_time,
+            entities: &[],
+        };
+        for (game, reused) in [(GameProfile::Legacy, true), (GameProfile::Etmain, false)] {
+            let mut predictor = PredictionState::new(PmoveConfig {
+                game,
+                ..PmoveConfig::default()
+            });
+            predictor.config.optimize_prediction = true;
+            let snap = standing_player_state(Vec3::new(0.0, 0.0, 500.0), 1000);
+            predictor.predict(&snap, &frame(1000, 1000), &cm, &[]);
+            predictor.record_usercmd(idle_cmd(1008));
+            let saved = predictor
+                .predict(&snap, &frame(1000, 1008), &cm, &[])
+                .clone();
+
+            // The server acknowledges 1008 0.05 units away from the prediction.
+            let mut next = saved.clone();
+            next.origin.x += 0.05;
+            predictor.record_usercmd(idle_cmd(1016));
+            let ps = predictor
+                .predict(&next, &frame(1050, 1016), &cm, &[])
+                .clone();
+            let from_server = ps.origin.x - saved.origin.x > 0.04;
+            assert_eq!(from_server, !reused, "{game:?}: {:?}", ps.origin);
+        }
     }
 
     #[test]

@@ -1846,6 +1846,8 @@ impl CGameRuntime {
         let et_events = et_events_base(self.events.profile());
         self.frame_looping.clear();
         let mut entity_renders = Vec::with_capacity(interpolated.len());
+        self.events
+            .begin_entity_frame(self.interpolator.snap().map_or(time, |s| s.server_time));
         for ent in &interpolated {
             self.events
                 .dispatch_entity_events(&ent.state, ent.origin, &ev_ctx, &mut out);
@@ -1909,6 +1911,7 @@ impl CGameRuntime {
                 e_type: ent.e_type,
             });
         }
+        self.events.end_entity_frame();
         if !self.active_looping_entities.is_empty() {
             for &stale_entity_num in &self.active_looping_entities {
                 if !self.frame_looping.contains(&stale_entity_num) {

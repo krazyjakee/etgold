@@ -189,27 +189,28 @@ pub enum GameStateKind {
     Playing,
     /// Waiting for players / ready up (`GS_WARMUP = 2`).
     Warmup,
-    /// Pre-match countdown (`GS_WARMUP_COUNTDOWN = 3`).
+    /// Pre-match countdown (`GS_WARMUP_COUNTDOWN = 1`).
     WarmupCountdown,
-    /// End-of-round intermission (`GS_INTERMISSION = 4`).
+    /// End-of-round intermission (`GS_INTERMISSION = 3`).
     Intermission,
-    /// Waiting for initial players (`GS_WAITING_FOR_PLAYERS = 5`).
+    /// Waiting for initial players (`GS_WAITING_FOR_PLAYERS = 4`).
     WaitingForPlayers,
-    /// Match reset transition (`GS_RESET = 1`).
+    /// Match reset transition (`GS_RESET = 5`).
     Reset,
 }
 
 impl GameStateKind {
-    /// Decode W:ET `gamestate_t` integer.
+    /// Decode W:ET `gamestate_t` (`q_shared.h`; the same order in vanilla 2.60b and ET:Legacy:
+    /// `GS_INITIALIZE = -1, GS_PLAYING, GS_WARMUP_COUNTDOWN, GS_WARMUP, GS_INTERMISSION,
+    /// GS_WAITING_FOR_PLAYERS, GS_RESET`).
     #[must_use]
     pub const fn from_i32(v: i32) -> Self {
         match v {
-            0 => Self::Playing,
-            1 => Self::Reset,
+            1 => Self::WarmupCountdown,
             2 => Self::Warmup,
-            3 => Self::WarmupCountdown,
-            4 => Self::Intermission,
-            5 => Self::WaitingForPlayers,
+            3 => Self::Intermission,
+            4 => Self::WaitingForPlayers,
+            5 => Self::Reset,
             _ => Self::Playing,
         }
     }
@@ -2111,6 +2112,26 @@ mod tests {
                 assert_eq!(allies_offset_ms, None);
             }
             other => panic!("unexpected decode: {other:?}"),
+        }
+
+        // `gamestate_t` (q_shared.h, vanilla 2.60b and ET:Legacy): intermission is 3, so the
+        // HUD does not show "WARMUP" then and the debriefing opens.
+        for (raw, want) in [
+            (-1, GameStateKind::Playing), // GS_INITIALIZE
+            (0, GameStateKind::Playing),
+            (1, GameStateKind::WarmupCountdown),
+            (2, GameStateKind::Warmup),
+            (3, GameStateKind::Intermission),
+            (4, GameStateKind::WaitingForPlayers),
+            (5, GameStateKind::Reset),
+        ] {
+            assert_eq!(GameStateKind::from_i32(raw), want, "gamestate {raw}");
+            match ConfigstringDecoder::decode(CS_WOLFINFO, &format!(r"\gamestate\{raw}")) {
+                DecodedConfigstring::WolfInfo { game_state, .. } => {
+                    assert_eq!(game_state, want, "CS_WOLFINFO gamestate {raw}");
+                }
+                other => panic!("unexpected decode: {other:?}"),
+            }
         }
 
         match ConfigstringDecoder::decode(CS_OID_TRIGGERS + 2, "Old City Wall") {

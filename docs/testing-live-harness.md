@@ -39,7 +39,18 @@ authoritative snapshot from `etlded` for that command. Every compared snapshot m
 - `PredictionState::last_prediction_error < 0.01`.
 
 Comparisons are skipped for 600 ms after a teleport, respawn or `map_restart`, and when the
-prediction clipped against another player or a moving non-ground entity. Standing on a mover
+prediction clipped against another player or a moving non-ground entity. They are also skipped
+(`skipped_cmd_backup`, and left out of `last_prediction_error`) when more than `CMD_BACKUP` (64)
+usercmds follow the snapshot. This happens while a slow map load stalls the snapshots: the
+commands right after the snapshot are overwritten, and every client, vanilla 2.60b
+`cg_predict.c` included, only reports "exceeded PACKET_BACKUP on commands"
+(`PredictionStats::exceeded_cmd_backup`) and predicts on from the oldest buffered command, one
+command later every frame. After a `map_restart` the scripts send neutral movement and buttons
+until the comparison resumes. Vanilla's spawn snapshot carries `gravity 0` / `speed 0`
+(`ClientSpawn`'s `ClientThink` returns at `msec < 1` before setting them), so every client
+predicts the first commands frozen. A jump the server runs meanwhile, for example after the
+automatic warmup-end restart, sets its un-networked `pmext.jumpTime`, and the jump delay stays
+out of step afterwards. Standing on a mover
 is compared after aligning the mover timestamps (`mover_compared`, and `moving` when the mover's
 trajectory was not stationary). `event_sequence` is compared in its 8 networked bits. Snapshots
 are compared in the internal numbering (`normalize_snapshot`), so `etmain` servers use the same
@@ -55,7 +66,7 @@ server's `EV_*` dialect (`event_profile`), and no chat line may keep the `\x19` 
 | `live_matrix_{legacy,etmain}_pure1_fps{20,40}_fixed{0,1}` | handshake, spawn, gameplay, `map_restart`, map change to goldrush (new gamestate and clipmap), `reconnect`, `disconnect` (slot freed), plus the prediction and clock oracles |
 | `live_matrix_legacy_pure0_fps20_fixed0`, `live_matrix_legacy_stopwatch_fps20` | `sv_pure 0` and `g_gametype 3` |
 | `live_stock_map_{oasis,goldrush,fueldump,battery}` | full trajectory set on each stock map |
-| `live_clock_sync_sv_fps_{20,40}` | #50: over 15 s, `cg_time` must fall inside `[snap.server_time, next_snap.server_time]` on at least 99% of frames |
+| `live_clock_sync_sv_fps_{20,40}` | #50: over 15 s, `cg_time` must fall inside `[snap.server_time, next_snap.server_time]` on at least 99% of frames. Frames where the server is overdue are not counted (`server_overdue`): the newest snapshot arrived more than one snapshot interval plus one client frame ago, and every client extrapolates there. A fast client clock still fails, because it passes the newest snapshot before the next one is due |
 | `live_netsim_loss_jitter_reorder` | UDP proxy built on `etgold_net::netsim::PacketSimulator`: 10% loss in each direction, 30 ms latency plus 0–60 ms jitter (reorders packets). Requires zero disconnects, zero Netchan / XOR / Huffman errors, and valid delta snapshots again afterwards |
 | `live_mover_goldrush_tank_{legacy,etmain}` | #249: stand on goldrush's tank; requires `mover_compared > 0`. The tank is parked on its spline until an Engineer repairs it, so the mover does not move (`moving 0`) |
 | `live_two_clients_events_chat_tinfo_{legacy,etmain}` | #249: a second scripted client on the same team (`g_teamForceBalance 0` via rcon) runs, jumps, fires, `say`s, `say_team`s, `vsay Medic`s and `/kill`s. The observer must see its `ET_PLAYER` entity, `EV_FIRE_WEAPON` and `EV_OBITUARY`, exactly one `MOD_SUICIDE` kill-feed entry, the chat lines from its slot without markers, the voice chat, and `tinfo` entries for both slots |
@@ -95,14 +106,19 @@ server (124 `sv_paks`), standing on the tank (45 mover snapshots, error 0) and c
 `tinfo` decoding. Since the vanilla 2.60b event table (`EV_JUMP` and the shifted numbering from
 24 on, #306) and the vanilla patch-plane clipmap (#261, also used for live play and demos of
 servers without `cm_optimizePatchPlanes 0`), prediction is exact: the `live_matrix_etmain_*`
-cells compare their snapshots with 0 `event_sequence` mismatches and origin error <= 0.0013,
+cells compare their snapshots with 0 `event_sequence` mismatches and origin error < 0.01
+(typically <= 0.0005),
 and `live_two_clients_*_etmain` decodes jumps, weapon fire and the actor's `/kill` obituary.
-What can still fail:
-
-- **Clock** (`live_matrix_etmain_*`): under wine the server's snapshot cadence jitters, and the
-  in-sync clock check reads 93-99.6% in one or two cells per run.
-- **Predictor error** (`live_matrix_etmain_fps20_fixed0`): the predictor-error check can still
-  trip in this cell; the cause is unknown (the origin comparison itself stays exact).
+The `fps20_fixed0` predictor-error failures (0.03-47 units) came from the two client blind spots
+described above (more than `CMD_BACKUP` commands during the wine map load, and a jump during
+the frozen post-restart prediction). On `etmain` the client always replays from the snapshot,
+like vanilla's `cg_predict.c`, which has no `cg_optimizePrediction` and never calls its
+`CG_PredictionOk`. ET:Legacy's optimization keeps the client's own saved state whenever the
+server's is within 0.1 units, so tiny float differences pile up until a step or edge turns them
+into a 0.05-2.3 unit miss (seen about once in 10 runs in `run_sprint_turn` on oasis). The
+`legacy` cells keep ET:Legacy's behaviour, so that rare miss can still show up there.
+Snapshots that wine `etded` delivers late under host load no longer fail the clock check
+(`server_overdue`, see `live_clock_sync_sv_fps_*`).
 
 ### Gating
 
