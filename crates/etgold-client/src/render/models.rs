@@ -521,15 +521,36 @@ pub fn md3_parts_q3(
         let Ok(eval) = model.evaluate_surface(idx, frame, frame, 0.0) else {
             continue;
         };
-        let Some(material) = model
-            .resolve_shader(idx, skin)
-            .and_then(|shader| model_material_q3(ctx, shader))
-        else {
+        let shader = model.resolve_shader(idx, skin);
+        let Some(material) = shader.and_then(|shader| model_material_q3(ctx, shader)) else {
             continue;
         };
-        parts.push((ctx.meshes.add(evaluated_mesh_to_bevy_mesh(&eval)), material));
+        let mesh = ctx.meshes.add(evaluated_mesh_to_bevy_mesh(&eval));
+        register_model_deform(ctx, shader, &mesh, &eval);
+        parts.push((mesh, material));
     }
     parts
+}
+
+/// Registers CPU `deformVertexes` (#283) for a model surface mesh whose shader animates its
+/// vertices (e.g. `models/mapobjects/cmarker/cflag_*` checkpoint flags).
+fn register_model_deform(
+    ctx: &mut Q3ModelAssetCtx<'_>,
+    shader: Option<&str>,
+    mesh: &Handle<Mesh>,
+    eval: &EvaluatedMesh,
+) {
+    let Some(def) = shader.and_then(|name| ctx.shaders.and_then(|lib| lib.get(name))) else {
+        return;
+    };
+    if let Some(surface) = crate::render::bsp_loader::Q3DeformedSurface::for_model(
+        &def.deform_vertexes,
+        &eval.positions,
+        &eval.normals,
+        &eval.uvs,
+    ) {
+        ctx.material_animations.register_model_deform(mesh, surface);
+    }
 }
 
 /// Evaluates an `.mds` skeletal model at `frame` into Bevy meshes + [`ModelMaterial`]s.
@@ -909,6 +930,95 @@ mod tests {
             &positions,
             &normals[..1]
         ));
+    }
+
+    #[test]
+    fn md3_surfaces_with_deform_shaders_register_model_deforms() {
+        use etgold_models::{Md3Frame, Md3Shader, Md3Surface, Md3Vertex};
+        let mut lib = ShaderLibrary::new();
+        lib.add_script(
+            r"
+            models/mapobjects/cmarker/cflag_axis
+            {
+                cull disable
+                deformVertexes wave 194 sin 0 3 0 0.4
+                {
+                    map models/mapobjects/cmarker/cflag_axis.tga
+                    rgbGen lightingDiffuse
+                }
+            }
+            models/mapobjects/cmarker/pole
+            {
+                { map models/mapobjects/cmarker/pole.tga }
+            }
+            ",
+        );
+        let surface = |name: &str, shader: &str| Md3Surface {
+            name: name.to_owned(),
+            flags: 0,
+            num_frames: 1,
+            num_verts: 3,
+            shaders: vec![Md3Shader {
+                name: shader.to_owned(),
+                shader_index: 0,
+            }],
+            triangles: vec![[0, 1, 2]],
+            uvs: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+            vertices: [[0, 0, 0], [640, 0, 0], [0, 0, 640]]
+                .map(|xyz| Md3Vertex {
+                    xyz,
+                    normal_encoded: 0,
+                })
+                .to_vec(),
+        };
+        let model = Md3Model {
+            name: "flag".to_owned(),
+            flags: 0,
+            num_tags: 0,
+            frames: vec![Md3Frame {
+                mins: glam::Vec3::ZERO,
+                maxs: glam::Vec3::splat(10.0),
+                local_origin: glam::Vec3::ZERO,
+                radius: 10.0,
+                name: "frame0".to_owned(),
+            }],
+            tag_names: Vec::new(),
+            tag_poses: Vec::new(),
+            surfaces: vec![
+                surface("flag", "models/mapobjects/cmarker/cflag_axis"),
+                surface("pole", "models/mapobjects/cmarker/pole"),
+            ],
+        };
+
+        let mut meshes = Assets::<Mesh>::default();
+        let mut std_mats = Assets::<StandardMaterial>::default();
+        let mut q3_mats = Assets::<Q3EnhancedMaterial>::default();
+        let mut anims = Q3MaterialAnimations::default();
+        let mut images = Assets::<Image>::default();
+        let mut textures = TextureCache::default();
+        let settings = RenderSettings::default();
+        let mut ctx = Q3ModelAssetCtx {
+            meshes: &mut meshes,
+            materials: &mut std_mats,
+            q3_materials: &mut q3_mats,
+            material_animations: &mut anims,
+            images: &mut images,
+            textures: &mut textures,
+            vfs: None,
+            shaders: Some(&lib),
+            settings: &settings,
+            material_cache: None,
+        };
+        let parts = md3_parts_q3(&model, 0, None, &mut ctx);
+        assert_eq!(parts.len(), 2);
+        // Only the waving flag surface is driven by the CPU deform system.
+        assert_eq!(anims.model_deforms.len(), 1);
+        let deform = anims
+            .model_deforms
+            .get(&parts[0].0.id())
+            .expect("flag surface registered");
+        assert_eq!(deform.surface.et_positions.len(), 3);
+        assert!(!anims.model_deforms.contains_key(&parts[1].0.id()));
     }
 
     #[test]

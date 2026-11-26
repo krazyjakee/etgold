@@ -36,12 +36,12 @@ use bevy::pbr::wireframe::{WireframeConfig, WireframePlugin};
 use bevy::prelude::*;
 
 pub use bsp_loader::{
-    CrosshairShaderInfo, EtViewAxes, ImageSink, InlineBrushModel, LoadMapRequest, LoadedMapAssets,
-    MapLoadState, MapVfsResource, PvsCluster, Q3DeformedSurface, StagedImages, SubmodelMeshPart,
-    TextureCache, apply_latched_render_cvars, build_shader_material, create_missing_texture_image,
-    evict_stale_map_textures_system, find_map_spawn_transform, foliage_radix,
-    handle_load_map_requests_system, handle_vid_restart_system, pvs_visibility_system,
-    raycast_bsp_shader, resolve_pvs_cluster, update_crosshair_shader_system,
+    AreaMask, CrosshairShaderInfo, EtViewAxes, ImageSink, InlineBrushModel, LoadMapRequest,
+    LoadedMapAssets, MapLoadState, MapVfsResource, PvsCluster, Q3DeformedSurface, StagedImages,
+    SubmodelMeshPart, TextureCache, apply_latched_render_cvars, build_shader_material,
+    create_missing_texture_image, evict_stale_map_textures_system, find_map_spawn_transform,
+    foliage_radix, handle_load_map_requests_system, handle_vid_restart_system,
+    pvs_visibility_system, raycast_bsp_shader, resolve_pvs_cluster, update_crosshair_shader_system,
     update_q3_deforms_system,
 };
 pub use characters::{
@@ -153,6 +153,7 @@ impl Plugin for EtRenderPlugin {
         }
         app.insert_resource(RenderSettings::with_preset(self.initial_preset))
             .init_resource::<LoadedMapAssets>()
+            .init_resource::<AreaMask>()
             .init_resource::<TextureCache>()
             .init_resource::<Q3MaterialAnimations>()
             .init_resource::<LightmapDebugState>()
@@ -183,11 +184,15 @@ impl Plugin for EtRenderPlugin {
             .add_systems(
                 Update,
                 (
+                    image_quality::apply_startup_render_latches_system
+                        .before(image_quality::sync_render_cvars_system),
                     image_quality::sync_render_cvars_system,
                     visual_lab::sync_visual_lab_cvars_system,
                     image_quality::apply_brightness_system
                         .after(image_quality::sync_render_cvars_system),
                     image_quality::apply_texture_filter_system
+                        .after(image_quality::sync_render_cvars_system),
+                    bsp_loader::apply_draw_foliage_system
                         .after(image_quality::sync_render_cvars_system),
                     sync_dev_debug_cvars_system,
                 ),

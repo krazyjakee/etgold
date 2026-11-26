@@ -170,6 +170,49 @@ pub struct FlareBillboard {
     pub last_trace: Option<(Vec3, bool)>,
 }
 
+/// Marks a [`FlareBillboard`] spawned as the child of a networked `ET_CORONA` entity (#286):
+/// [`update_flares_system`] takes its origin (and `scale`) from the parent's propagated
+/// transform each frame, so dynamic coronas share the static ones' `cg_coronas` /
+/// `cg_coronafardist` / occlusion-fade / screen-size pipeline.
+#[derive(Component, Debug, Clone, Copy, Default)]
+pub struct FlareFollowsParent;
+
+/// Components of a dynamic corona billboard of `color` (`CG_Corona`, [`FlareFollowsParent`]);
+/// the caller parents it (`ChildOf`) to the corona entity. `quad` is a 2×2 rectangle mesh and
+/// `texture` the flare image.
+pub fn corona_billboard_bundle(
+    color: Vec3,
+    scale: f32,
+    quad: Handle<Mesh>,
+    texture: &Handle<Image>,
+    materials: &mut Assets<StandardMaterial>,
+) -> impl Bundle {
+    let material = materials.add(flare_material(color, 0.0, texture));
+    (
+        Name::new("Corona"),
+        FlareBillboard {
+            source: FlareSource {
+                origin: Vec3::ZERO,
+                color,
+                scale,
+                kind: FlareKind::Corona,
+            },
+            fade: FlareFade::default(),
+            material: material.clone(),
+            applied: 0.0,
+            shared: None,
+            last_trace: None,
+        },
+        FlareFollowsParent,
+        Mesh3d(quad),
+        MeshMaterial3d(material),
+        Transform::IDENTITY,
+        Visibility::Hidden,
+        NotShadowCaster,
+        NotShadowReceiver,
+    )
+}
+
 /// Intensity at which a flare switches to its colour's shared full-intensity material (the
 /// private material is only rewritten past a `1e-3` change, so this is visually identical).
 const FLARE_FULL_INTENSITY: f32 = 1.0 - 1e-3;
@@ -316,9 +359,11 @@ pub fn update_flares_system(
             &mut Visibility,
             Option<&PvsCluster>,
             Option<&mut MeshMaterial3d<StandardMaterial>>,
+            Option<&ChildOf>,
         ),
-        Without<Camera3d>,
+        (Without<Camera3d>, With<FlareBillboard>),
     >,
+    parents: Query<&GlobalTransform, (Without<FlareBillboard>, Without<Camera3d>)>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut plumes: Local<Vec<ActiveSmokePlume>>,
 ) {
@@ -343,7 +388,19 @@ pub fn update_flares_system(
     plumes.clear();
     plumes.extend(smoke_plumes.iter().copied());
 
-    for (mut flare, mut transform, global, mut visibility, pvs, mesh_material) in &mut flares {
+    for (mut flare, mut transform, global, mut visibility, pvs, mesh_material, parent) in
+        &mut flares
+    {
+        // Dynamic coronas follow their networked entity (origin and `scale`).
+        if let Some(parent_tf) = parent.and_then(|p| parents.get(p.parent()).ok()) {
+            let (scale, _, translation) = parent_tf.to_scale_rotation_translation();
+            let origin = bevy_to_et_pos(translation);
+            if flare.source.origin != origin || flare.source.scale != scale.x {
+                flare.source.origin = origin;
+                flare.source.scale = scale.x;
+                flare.last_trace = None;
+            }
+        }
         let source = flare.source;
         let enabled = match source.kind {
             FlareKind::Corona => cvars.coronas > 0,

@@ -72,6 +72,8 @@ pub const SKY_FLAG_EXP_ATMOSPHERE: u32 = 1 << 4;
 ///
 /// [`RenderSettings::sdr_shader_grading`]: super::presets::RenderSettings::sdr_shader_grading
 pub const SKY_FLAG_SDR_GRADING: u32 = 1 << 5;
+/// `skyParms` nearbox (inner box) composited over the cloud layers (`DrawSkyBoxInner`, #282).
+pub const SKY_FLAG_NEARBOX: u32 = 1 << 6;
 
 /// Render layer of the main view's sky (seen only by non-portal cameras).
 pub const SKY_MAIN_LAYER: usize = 21;
@@ -170,6 +172,10 @@ pub struct SkyMaterial {
     #[texture(9)]
     #[sampler(10)]
     pub portal: Option<Handle<Image>>,
+    /// 3×2 `skyParms` nearbox atlas (transparent where faces are missing, #282).
+    #[texture(11)]
+    #[sampler(12)]
+    pub nearbox: Option<Handle<Image>>,
 }
 
 impl Material for SkyMaterial {
@@ -296,7 +302,10 @@ pub fn sky_uniform_for_shader(def: &ShaderDef, has_farbox: bool) -> SkyUniform {
     if has_farbox {
         u.flags |= SKY_FLAG_FARBOX;
     }
-    if let Some(fog) = def.sky_fog {
+    // `skyfogvars` fogs every sky stage unless the shader is `nofog` and no stage asks for
+    // `fog on` (`RB_IterateStagesGeneric` per-stage `isFogged` only matters with `noFog`).
+    let fogged = !def.no_fog || def.stages.iter().any(|st| st.fog == Some(true));
+    if let Some(fog) = def.sky_fog.filter(|_| fogged) {
         let c = Color::srgb(fog.color.x, fog.color.y, fog.color.z).to_linear();
         u.fog = Vec4::new(c.red, c.green, c.blue, fog.density.clamp(0.0, 1.0));
         u.flags |= SKY_FLAG_FOG;
@@ -308,13 +317,19 @@ pub fn sky_uniform_for_shader(def: &ShaderDef, has_farbox: bool) -> SkyUniform {
 /// Missing faces are left black; returns `None` if every face is missing.
 #[must_use]
 pub fn build_farbox_atlas(faces: &[Option<RgbaImage>; 6]) -> Option<RgbaImage> {
+    build_skybox_atlas(faces, [0, 0, 0, 255])
+}
+
+/// [`build_farbox_atlas`] with missing faces filled with `fill` (transparent for nearboxes).
+#[must_use]
+pub fn build_skybox_atlas(faces: &[Option<RgbaImage>; 6], fill: [u8; 4]) -> Option<RgbaImage> {
     let cell = faces
         .iter()
         .flatten()
         .map(|f| f.width().max(f.height()))
         .max()?
         .clamp(1, MAX_FARBOX_FACE);
-    let mut atlas = RgbaImage::from_pixel(cell * 3, cell * 2, image::Rgba([0, 0, 0, 255]));
+    let mut atlas = RgbaImage::from_pixel(cell * 3, cell * 2, image::Rgba(fill));
     for (idx, face) in faces.iter().enumerate() {
         let Some(face) = face else {
             continue;
@@ -490,6 +505,19 @@ pub struct SkySurface {
     /// Cloud stages, for per-frame CPU `rgbGen` / `alphaGen` `noise` evaluation (other waves
     /// run on the GPU).
     pub stages: Vec<ShaderStage>,
+    /// `animMap` cloud layers and their frames, swapped by [`update_sky_system`] (#282).
+    pub anim_frames: Vec<SkyAnimLayer>,
+}
+
+/// One `animMap` cloud layer of a [`SkySurface`].
+#[derive(Debug, Clone)]
+pub struct SkyAnimLayer {
+    /// Cloud layer index (`0..SKY_MAX_LAYERS`).
+    pub layer: usize,
+    /// `animMap` frames per second.
+    pub frequency: f32,
+    /// Loaded frames.
+    pub frames: Vec<Handle<Image>>,
 }
 
 /// Runtime sky resources of the loaded map.
@@ -530,13 +558,48 @@ pub fn portal_target_size(window: UVec2) -> UVec2 {
 }
 
 fn load_farbox(vfs: &Vfs, base: &str) -> Option<RgbaImage> {
+    load_skybox_atlas(vfs, base, [0, 0, 0, 255])
+}
+
+fn load_skybox_atlas(vfs: &Vfs, base: &str, fill: [u8; 4]) -> Option<RgbaImage> {
     let paths = skybox_face_paths(base);
     let faces: [Option<RgbaImage>; 6] =
         std::array::from_fn(|i| decode_rgba_from_vfs(vfs, &paths[i]));
     if faces.iter().all(Option::is_none) {
-        tracing::debug!(farbox = base, suffixes = ?SKYBOX_SUFFIXES, "sky farbox images missing");
+        tracing::debug!(skybox = base, suffixes = ?SKYBOX_SUFFIXES, "sky box images missing");
     }
-    build_farbox_atlas(&faces)
+    build_skybox_atlas(&faces, fill)
+}
+
+/// GPU image of a 3×2 sky box atlas (clamped, linear, GPU-only) and its half-texel inset.
+fn skybox_atlas_image(atlas: &RgbaImage, images: &mut Assets<Image>) -> (Handle<Image>, f32) {
+    let cell = (atlas.width() / 3).max(1);
+    let mut image = build_texture_image(atlas, TextureFormat::Rgba8UnormSrgb, false);
+    // Never read back on the CPU: GPU-only after upload (#204).
+    image.asset_usage = RenderAssetUsages::RENDER_WORLD;
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        label: None,
+        address_mode_u: ImageAddressMode::ClampToEdge,
+        address_mode_v: ImageAddressMode::ClampToEdge,
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        ..default()
+    });
+    (images.add(image), 0.5 / cell as f32)
+}
+
+/// Current frame of an `animMap` stage at `time_sec` (`RB_BindAnimatedImage`:
+/// `floor(time * frequency) % frames`).
+#[must_use]
+pub fn anim_map_frame(time_sec: f32, frequency: f32, frames: usize) -> usize {
+    if frames == 0 {
+        return 0;
+    }
+    let index = (time_sec * frequency).floor();
+    if !index.is_finite() || index < 0.0 {
+        return 0;
+    }
+    (index as u64 % frames as u64) as usize
 }
 
 /// Spawns the sky (main + portal-view cubes) whenever a new BSP is loaded.
@@ -593,23 +656,19 @@ pub fn spawn_map_sky_system(
                 _ => load_farbox(&vfs_res.vfs, base),
             }
         })
-        .map(|atlas| {
-            let cell = (atlas.width() / 3).max(1);
-            let mut image = build_texture_image(&atlas, TextureFormat::Rgba8UnormSrgb, false);
-            // Never read back on the CPU: GPU-only after upload (#204).
-            image.asset_usage = RenderAssetUsages::RENDER_WORLD;
-            image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-                label: None,
-                address_mode_u: ImageAddressMode::ClampToEdge,
-                address_mode_v: ImageAddressMode::ClampToEdge,
-                mag_filter: ImageFilterMode::Linear,
-                min_filter: ImageFilterMode::Linear,
-                ..default()
-            });
-            (images.add(image), 0.5 / cell as f32)
-        });
+        .map(|atlas| skybox_atlas_image(&atlas, &mut images));
+    // `skyParms` nearbox (`DrawSkyBoxInner`): alpha-blended over the clouds (#282).
+    let nearbox = def
+        .sky_parms
+        .as_ref()
+        .and_then(|p| p.nearbox.as_deref())
+        .and_then(|base| load_skybox_atlas(&vfs_res.vfs, base, [0, 0, 0, 0]))
+        .map(|atlas| skybox_atlas_image(&atlas, &mut images).0);
 
     let mut params = sky_uniform_for_shader(&def, farbox.is_some());
+    if nearbox.is_some() {
+        params.flags |= SKY_FLAG_NEARBOX;
+    }
     if let Some((_, inset)) = &farbox {
         params.params.z = *inset;
     }
@@ -619,8 +678,33 @@ pub fn spawn_map_sky_system(
     };
     let stages: Vec<ShaderStage> = sky_cloud_stages(&def).into_iter().cloned().collect();
     let mut layers: [Option<Handle<Image>>; SKY_MAX_LAYERS] = Default::default();
+    let mut anim_frames = Vec::new();
     for (i, (slot, stage)) in layers.iter_mut().zip(stages.iter()).enumerate() {
         let clamped = matches!(stage.map, Some(MapSource::ClampMap(_)));
+        // `animMap` cloud layers cycle through every frame (#282).
+        if let Some(MapSource::AnimMap { frequency, frames }) = &stage.map
+            && frames.len() > 1
+        {
+            let handles: Option<Vec<Handle<Image>>> = frames
+                .iter()
+                .map(|path| {
+                    texture_cache.load_diffuse_if_present(
+                        &vfs_res.vfs,
+                        &mut images,
+                        path,
+                        false,
+                        flags,
+                    )
+                })
+                .collect();
+            if let Some(handles) = handles {
+                anim_frames.push(SkyAnimLayer {
+                    layer: i,
+                    frequency: *frequency,
+                    frames: handles,
+                });
+            }
+        }
         let loaded = stage
             .map
             .as_ref()
@@ -648,6 +732,7 @@ pub fn spawn_map_sky_system(
         layer1,
         layer2,
         portal: None,
+        nearbox,
     };
     let main = sky_materials.add(material.clone());
     let portal = sky_materials.add(material);
@@ -667,6 +752,7 @@ pub fn spawn_map_sky_system(
             SkySurface {
                 portal_view,
                 stages: stages.clone(),
+                anim_frames: anim_frames.clone(),
             },
             Mesh3d(mesh.clone()),
             MeshMaterial3d(handle),
@@ -1026,6 +1112,23 @@ pub fn update_sky_system(
             }
         }
 
+        let layer_slot = |m: &SkyMaterial, layer: usize| match layer {
+            0 => m.layer0.clone(),
+            1 => m.layer1.clone(),
+            _ => m.layer2.clone(),
+        };
+        let mut new_frames: [Option<Handle<Image>>; SKY_MAX_LAYERS] = Default::default();
+        let mut frames_changed = false;
+        for anim in &surface.anim_frames {
+            let frame = &anim.frames[anim_map_frame(elapsed, anim.frequency, anim.frames.len())];
+            if anim.layer < SKY_MAX_LAYERS
+                && layer_slot(mat_ref, anim.layer).as_ref() != Some(frame)
+            {
+                new_frames[anim.layer] = Some(frame.clone());
+                frames_changed = true;
+            }
+        }
+
         if new_flags == p_ref.flags
             && new_fog == p_ref.fog
             && new_exp_sun == p_ref.exp_sun
@@ -1033,6 +1136,7 @@ pub fn update_sky_system(
             && new_exp_sun_col == p_ref.exp_sun_color
             && !portal_changed
             && !color_changed
+            && !frames_changed
         {
             continue;
         }
@@ -1052,6 +1156,16 @@ pub fn update_sky_system(
         }
         if portal_changed {
             mat.portal = portal_tex.cloned();
+        }
+        let [f0, f1, f2] = new_frames;
+        if let Some(f) = f0 {
+            mat.layer0 = Some(f);
+        }
+        if let Some(f) = f1 {
+            mat.layer1 = Some(f);
+        }
+        if let Some(f) = f2 {
+            mat.layer2 = Some(f);
         }
     }
 }
@@ -1299,6 +1413,7 @@ textures/skies/waves
                 SkySurface {
                     portal_view: false,
                     stages: Vec::new(),
+                    anim_frames: Vec::new(),
                 },
                 Transform::default(),
                 MeshMaterial3d(material.clone()),
@@ -1421,6 +1536,7 @@ textures/skies/waves
                 SkySurface {
                     portal_view,
                     stages: Vec::new(),
+                    anim_frames: Vec::new(),
                 },
                 Transform::default(),
                 MeshMaterial3d(handle),
@@ -1530,5 +1646,54 @@ textures/skies/waves
         let p = sky_params(&app, &main);
         assert_eq!(p.flags & SKY_FLAG_EXP_ATMOSPHERE, 0);
         assert_eq!(p.exp_horizon, Vec4::ZERO);
+    }
+
+    #[test]
+    fn anim_map_sky_frames_advance_at_their_frequency() {
+        assert_eq!(anim_map_frame(0.0, 2.0, 3), 0);
+        assert_eq!(anim_map_frame(0.49, 2.0, 3), 0);
+        assert_eq!(anim_map_frame(0.5, 2.0, 3), 1);
+        assert_eq!(anim_map_frame(1.0, 2.0, 3), 2);
+        assert_eq!(anim_map_frame(1.5, 2.0, 3), 0);
+        assert_eq!(anim_map_frame(5.0, 2.0, 0), 0);
+        assert_eq!(anim_map_frame(-1.0, 2.0, 3), 0);
+    }
+
+    #[test]
+    fn nearbox_atlas_keeps_missing_faces_transparent() {
+        let face = RgbaImage::from_pixel(4, 4, image::Rgba([255, 0, 0, 128]));
+        let faces = [Some(face), None, None, None, None, None];
+        let near = build_skybox_atlas(&faces, [0, 0, 0, 0]).expect("atlas");
+        let far = build_farbox_atlas(&faces).expect("atlas");
+        let (col, row) = skybox_atlas_cell(1);
+        let (x, y) = (col * 4 + 1, row * 4 + 1);
+        assert_eq!(near.get_pixel(x, y).0[3], 0);
+        assert_eq!(far.get_pixel(x, y).0[3], 255);
+        let (col0, row0) = skybox_atlas_cell(0);
+        assert_eq!(
+            near.get_pixel(col0 * 4 + 1, row0 * 4 + 1).0,
+            [255, 0, 0, 128]
+        );
+    }
+
+    #[test]
+    fn skyfogvars_respects_nofog_with_per_stage_fog_on() {
+        let fogged = lib(GOLDRUSH_SKY);
+        let def = fogged.get("textures/skies/sd_goldrush").expect("sky");
+        // Without `nofog`, ET fogs every sky stage even when they say `fog off`.
+        assert_ne!(sky_uniform_for_shader(def, true).flags & SKY_FLAG_FOG, 0);
+
+        let nofog = lib(
+            "textures/skies/nofog_sky\n{\n\tnofog\n\tskyfogvars ( 0.5 0.5 0.6 ) 0.2\n\t{\n\t\tfog off\n\t\tmap textures/skies/a.tga\n\t}\n}\n",
+        );
+        let def = nofog.get("textures/skies/nofog_sky").expect("sky");
+        assert!(def.no_fog);
+        assert_eq!(sky_uniform_for_shader(def, true).flags & SKY_FLAG_FOG, 0);
+
+        let fog_on = lib(
+            "textures/skies/fog_on_sky\n{\n\tnofog\n\tskyfogvars ( 0.5 0.5 0.6 ) 0.2\n\t{\n\t\tfog on\n\t\tmap textures/skies/a.tga\n\t}\n}\n",
+        );
+        let def = fog_on.get("textures/skies/fog_on_sky").expect("sky");
+        assert_ne!(sky_uniform_for_shader(def, true).flags & SKY_FLAG_FOG, 0);
     }
 }
