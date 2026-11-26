@@ -932,6 +932,8 @@ struct PredSample {
     touched_moving: bool,
     /// Largest usercmd spacing (ms) inside this prediction's replay window.
     max_cmd_gap: i32,
+    /// The replay could not start at the snapshot (`PredictionStats::exceeded_cmd_backup`).
+    exceeded_cmd_backup: bool,
 }
 
 impl PredSample {
@@ -948,6 +950,7 @@ impl PredSample {
             cg_time: ps.command_time,
             touched_moving: false,
             max_cmd_gap: 0,
+            exceeded_cmd_backup: false,
         }
     }
 }
@@ -969,6 +972,10 @@ pub struct ParityStats {
     /// Snapshots skipped because a usercmd in the prediction's replay window was spaced
     /// `>= ANTIWARP_SPLIT_GAP_MS` after its predecessor (etlded antiwarp may split it).
     pub skipped_antiwarp: usize,
+    /// Snapshots skipped because their prediction ran with more than `CMD_BACKUP` usercmds
+    /// after the snapshot (the oldest were already overwritten: "exceeded PACKET_BACKUP on
+    /// commands", e.g. a slow map load under wine stalls the snapshots for > 0.5 s).
+    pub skipped_cmd_backup: usize,
     /// Largest origin divergence (Quake units).
     pub max_origin_error: f32,
     /// Largest `PredictionState::last_prediction_error` while comparing.
@@ -1006,14 +1013,15 @@ impl ParityStats {
     pub fn summary(&self) -> String {
         let mut s = format!(
             "compared={} mover_compared={} (moving {}) unmatched={} skipped_mover={} \
-             skipped_antiwarp={} max_origin_error={:.5} max_last_prediction_error={:.5} \
-             mismatches={:?}",
+             skipped_antiwarp={} skipped_cmd_backup={} max_origin_error={:.5} \
+             max_last_prediction_error={:.5} mismatches={:?}",
             self.compared,
             self.mover_compared,
             self.moving_mover_compared,
             self.unmatched,
             self.skipped_mover,
             self.skipped_antiwarp,
+            self.skipped_cmd_backup,
             self.max_origin_error,
             self.max_reported_error,
             self.mismatches_by_field
@@ -1041,6 +1049,12 @@ pub struct ClockStats {
     pub worst_ahead_ms: i32,
     /// Largest lag of `cg_time` behind the newest snapshot (ms).
     pub worst_behind_ms: i32,
+    /// Frames not evaluated because the server was overdue: the newest snapshot arrived more
+    /// than one snapshot interval plus one client frame ago (wall clock), so the next one is
+    /// late and every client extrapolates past the newest. Under host load wine-hosted `etded`
+    /// delivers snapshots 10-300 ms late. A fast client clock still fails: it passes the newest
+    /// snapshot before the next one is due.
+    pub server_overdue: usize,
 }
 
 impl ClockStats {
@@ -1219,6 +1233,8 @@ pub struct LiveSession {
     /// Newest valid snapshot.
     pub latest: Option<Snapshot>,
     first_snap_time: Option<i32>,
+    /// Wall-clock arrival of the newest valid snapshot (clock oracle: server overdue).
+    last_snapshot_at: Option<Instant>,
     predictions: BTreeMap<i32, PredSample>,
     pub parity: ParityStats,
     pub clock: ClockStats,
@@ -1251,6 +1267,15 @@ pub struct LiveSession {
     /// Previous frame's exclusion state (moving contact or antiwarp-sized command gap), for
     /// `last_prediction_error`, which compares that frame's prediction with this frame's.
     prev_frame_excluded: bool,
+    /// `cg_time` until which scenario scripts send neutral movement / buttons after a
+    /// `map_restart` (e.g. vanilla's automatic warmup-end restart, which can land mid-script).
+    /// Vanilla 2.60b `ClientSpawn` runs `ClientThink` with the pre-restart usercmd, whose
+    /// `serverTime` is older than the new `commandTime` (`msec < 1`: `g_active.c` returns before
+    /// setting `ps.gravity` / `ps.speed`), so the spawn snapshot carries gravity 0 / speed 0 and
+    /// every client, vanilla's `cg_predict.c` included, predicts the first post-restart commands
+    /// frozen. A jump the server runs meanwhile sets its `pmext.jumpTime`, which is never
+    /// networked: the jump delay then stays out of step for the rest of the session.
+    neutral_until: i32,
     /// Server times of the usercmds sent (oldest first, bounded).
     cmd_times: std::collections::VecDeque<i32>,
     /// A server-side level transition (`map_restart` / `map` / `devmap` via rcon) is pending:
@@ -1292,6 +1317,7 @@ impl LiveSession {
             cg_time: 0,
             latest: None,
             first_snap_time: None,
+            last_snapshot_at: None,
             predictions: BTreeMap::new(),
             parity: ParityStats::default(),
             clock: ClockStats::default(),
@@ -1317,6 +1343,7 @@ impl LiveSession {
             last_compared_time: None,
             frame_touched_moving: false,
             prev_frame_excluded: false,
+            neutral_until: i32::MIN,
             cmd_times: std::collections::VecDeque::new(),
             clock_suspended: false,
             next_frame: None,
@@ -1368,7 +1395,16 @@ impl LiveSession {
             }
         };
         let cg_time = clock.as_ref().map(|c| c.server_time);
-        let (input, weapon) = (self.input, self.weapon);
+        let (mut input, weapon) = (self.input, self.weapon);
+        // Checked after `poll_network`: the frame that receives `map_restart` is neutral too.
+        if self.cg_time < self.neutral_until {
+            input = Input {
+                pitch: input.pitch,
+                yaw: input.yaw,
+                weapon: input.weapon,
+                ..Input::default()
+            };
+        }
         let game = self.runtime.game_profile();
         let new_cmd = create_new_usercmd(
             &mut self.client,
@@ -1442,6 +1478,7 @@ impl LiveSession {
                     if command.starts_with("map_restart") {
                         self.map_restarts += 1;
                         self.settle(2 * SETTLE_MS);
+                        self.neutral_until = self.settle_until;
                         // Same 2 s clock warm-up as after a fresh gamestate (see `rcon`).
                         self.clock_suspended = false;
                         self.clock_warmup_until = Some(Instant::now() + Duration::from_secs(2));
@@ -1549,10 +1586,12 @@ impl LiveSession {
         self.predictions.clear();
         self.latest = None;
         self.first_snap_time = None;
+        self.last_snapshot_at = None;
         self.last_teleport_bit = None;
         self.last_compared_time = None;
         self.clock_suspended = false;
         self.settle_until = i32::MAX;
+        self.neutral_until = i32::MIN;
         self.clock_warmup_until = None;
         // `finish_loading_system`: the map is loaded and `cp` queued -> `LinkPhase::Active`.
         self.cmd_pacing = UserCmdPacing::default();
@@ -1577,6 +1616,7 @@ impl LiveSession {
         self.last_teleport_bit = Some(tb);
         self.check_parity(&snap);
         self.first_snap_time.get_or_insert(snap.server_time);
+        self.last_snapshot_at = Some(Instant::now());
         if let Err(err) = self.runtime.on_snapshot(wire) {
             self.cgame_errors.push(format!("snapshot: {err}"));
         }
@@ -1620,6 +1660,10 @@ impl LiveSession {
         }
         if pred.touched_moving {
             self.parity.skipped_mover += 1;
+            return;
+        }
+        if pred.exceeded_cmd_backup {
+            self.parity.skipped_cmd_backup += 1;
             return;
         }
         // When standing on a brush mover (tank, door, lift), `predict_interpolated` carried
@@ -1840,18 +1884,24 @@ impl LiveSession {
         let ps = self.runtime.prediction.predicted_player_state();
         let cg_time = self.cg_time;
         let max_cmd_gap = self.max_cmd_gap(base, ps.command_time);
+        let exceeded_cmd_backup = self.runtime.prediction.stats.exceeded_cmd_backup;
         self.predictions
             .entry(ps.command_time)
             .or_insert_with(|| PredSample {
                 cg_time,
                 touched_moving,
                 max_cmd_gap,
+                exceeded_cmd_backup,
                 ..PredSample::of(ps)
             });
         // `last_prediction_error` is the gap between last frame's prediction and this frame's
         // replay of the same command time (ET's "Prediction miss"); it inherits the same
         // ET-client blind spots as the parity oracle, so exclude it under the same conditions.
-        let excluded = touched_moving || max_cmd_gap >= ANTIWARP_SPLIT_GAP_MS;
+        // Past `CMD_BACKUP` usercmds the replay starts one command later every frame, so every
+        // frame reports a miss (vanilla `cg_predict.c` and ET:Legacy only print "exceeded
+        // PACKET_BACKUP on commands" and predict on).
+        let excluded =
+            touched_moving || max_cmd_gap >= ANTIWARP_SPLIT_GAP_MS || exceeded_cmd_backup;
         if self.comparing() && !excluded && !self.prev_frame_excluded {
             let e = self.runtime.prediction.last_prediction_error;
             self.parity.max_reported_error = self.parity.max_reported_error.max(e);
@@ -1907,6 +1957,14 @@ impl LiveSession {
         ) else {
             return;
         };
+        let interval = Duration::from_millis(u64::from(1000 / self.opts.snaps.max(1)));
+        if self
+            .last_snapshot_at
+            .is_some_and(|t| t.elapsed() > interval + FRAME)
+        {
+            self.clock.server_overdue += 1;
+            return;
+        }
         let cg = self.cg_time;
         self.clock.frames += 1;
         if cg >= first && cg <= newest {
@@ -2302,14 +2360,16 @@ impl LiveSession {
     pub fn assert_clock(&self, min_frames: usize) {
         let c = &self.clock;
         eprintln!(
-            "[{}] clock: frames={} within={} ({:.3}%) extrapolating={} worst_ahead={}ms worst_behind={}ms",
+            "[{}] clock: frames={} within={} ({:.3}%) extrapolating={} worst_ahead={}ms \
+             worst_behind={}ms server_overdue={}",
             self.opts.name,
             c.frames,
             c.within,
             c.within_fraction() * 100.0,
             c.extrapolating,
             c.worst_ahead_ms,
-            c.worst_behind_ms
+            c.worst_behind_ms,
+            c.server_overdue
         );
         assert!(
             c.frames >= min_frames,

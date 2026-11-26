@@ -73,7 +73,8 @@ impl Default for CvarStore {
         let _ = reg.register_f32("m_yaw", 0.022, CvarFlags::ARCHIVE);
         let _ = reg.register_f32("cl_mouseAccel", 0.0, CvarFlags::ARCHIVE);
         let _ = reg.register_bool("in_raw", true, CvarFlags::ARCHIVE);
-        let _ = reg.register_i32("cg_fov", 95, CvarFlags::ARCHIVE);
+        // ET:Legacy / vanilla default (matches CGAME_CVARS).
+        let _ = reg.register_i32("cg_fov", 90, CvarFlags::ARCHIVE);
 
         // HUD & Crosshair
         let _ = reg.register_f32("cg_hudScale", 1.0, CvarFlags::ARCHIVE);

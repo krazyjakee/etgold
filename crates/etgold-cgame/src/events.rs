@@ -941,6 +941,18 @@ fn bullet_impact_surface(ctx: &EventContext<'_>, shooter: i32, end: Vec3) -> Opt
 
 type TempEventKey = (i32, i32, i32, i32);
 
+/// A fired temp event: its key and the snapshot server time it was first seen at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FiredTempEvent {
+    key: TempEventKey,
+    since: i32,
+}
+
+/// `G_Spawn` does not reuse a slot within 1000 ms of `G_FreeEntity` (and a temp entity lives
+/// `EVENT_VALID_MSEC` = 300 ms), so the same slot and key seen this much later is a new event
+/// even if the snapshots that showed the slot empty were lost.
+const TEMP_EVENT_REUSE_MS: i32 = 1000;
+
 /// The impact half of `CG_Bullet`: blood on flesh, otherwise a bullet hole (unless
 /// `SURF_NOMARKS`) and sparks (unless `SURF_NOIMPACT`).
 fn emit_bullet_impact(
@@ -1009,8 +1021,12 @@ pub struct EventDispatcher {
     extra_single_event: HashMap<i32, i32>,
     last_entity_sequence: Box<[Option<i32>; MAX_GENTITIES]>,
     extra_sequence: HashMap<i32, i32>,
-    last_temp_event: Box<[Option<TempEventKey>; MAX_GENTITIES]>,
-    extra_temp_event: HashMap<i32, TempEventKey>,
+    last_temp_event: Box<[Option<FiredTempEvent>; MAX_GENTITIES]>,
+    extra_temp_event: HashMap<i32, FiredTempEvent>,
+    /// Temp-event slots dispatched since the last [`EventDispatcher::end_entity_frame`].
+    temp_seen: Box<[bool; MAX_GENTITIES]>,
+    /// Server time of the snapshot being dispatched ([`EventDispatcher::begin_entity_frame`]).
+    snapshot_time: i32,
     /// Previous local playerstate event window (`ops` in `CG_CheckPlayerstateEvents`).
     last_ps: Option<PlayerEventWindow>,
     /// Events issued per predicted sequence (`cg.predictableEvents[MAX_PREDICTED_EVENTS]`).
@@ -1041,6 +1057,11 @@ impl Default for EventDispatcher {
             extra_sequence: HashMap::new(),
             last_temp_event: boxed_none_array(),
             extra_temp_event: HashMap::new(),
+            temp_seen: vec![false; MAX_GENTITIES]
+                .into_boxed_slice()
+                .try_into()
+                .expect("boxed array length matches MAX_GENTITIES"),
+            snapshot_time: 0,
             last_ps: None,
             predictable_events: [0; MAX_PREDICTED_EVENTS],
             issued_event_sequence: 0,
@@ -1154,6 +1175,7 @@ impl EventDispatcher {
         self.extra_sequence.clear();
         self.last_temp_event.fill(None);
         self.extra_temp_event.clear();
+        self.temp_seen.fill(false);
         self.last_ps = None;
         self.predictable_events = [0; MAX_PREDICTED_EVENTS];
         self.issued_event_sequence = 0;
@@ -1222,6 +1244,27 @@ impl EventDispatcher {
         }
     }
 
+    /// Start dispatching the entities of the snapshot taken at `snapshot_server_time`.
+    pub const fn begin_entity_frame(&mut self, snapshot_server_time: i32) {
+        self.snapshot_time = snapshot_server_time;
+    }
+
+    /// Every entity of the frame went through [`Self::dispatch_entity_events`]: forget the
+    /// temp events of slots that were not in it (`CG_ResetEntity` clears `previousEvent` when
+    /// an entity enters the snapshot again), so the server reusing a freed slot for an
+    /// identical event (another bullet impact from the same shooter) fires again.
+    pub fn end_entity_frame(&mut self) {
+        for (fired, seen) in self
+            .last_temp_event
+            .iter_mut()
+            .zip(self.temp_seen.iter_mut())
+        {
+            if !std::mem::take(seen) {
+                *fired = None;
+            }
+        }
+    }
+
     /// Decode and dispatch any new single-shot or ring-buffered events on `ent`.
     pub fn dispatch_entity_events(
         &mut self,
@@ -1242,22 +1285,26 @@ impl EventDispatcher {
                 ent.other_entity_num,
                 ent.other_entity_num2,
             );
+            let now = self.snapshot_time;
+            let fired = FiredTempEvent { key, since: now };
+            let is_new = |prev: Option<&FiredTempEvent>| {
+                prev.is_none_or(|p| p.key != key || now - p.since >= TEMP_EVENT_REUSE_MS)
+            };
             let changed = match slot {
                 Some(idx) => {
-                    if self.last_temp_event[idx] != Some(key) {
-                        self.last_temp_event[idx] = Some(key);
-                        true
-                    } else {
-                        false
+                    self.temp_seen[idx] = true;
+                    let new = is_new(self.last_temp_event[idx].as_ref());
+                    if new {
+                        self.last_temp_event[idx] = Some(fired);
                     }
+                    new
                 }
                 None => {
-                    if self.extra_temp_event.get(&ent.number) != Some(&key) {
-                        self.extra_temp_event.insert(ent.number, key);
-                        true
-                    } else {
-                        false
+                    let new = is_new(self.extra_temp_event.get(&ent.number));
+                    if new {
+                        self.extra_temp_event.insert(ent.number, fired);
                     }
+                    new
                 }
             };
             if changed {
@@ -1928,10 +1975,12 @@ impl EventDispatcher {
                 });
             }
             EntityEvent::GibPlayer => {
+                // `CG_GibPlayer(body, lerpOrigin, ByteToDir(eventParm), ...)`.
+                let dir = decode_byte_dir(parm);
                 out.vfx.push(CGameVfxEvent {
                     kind: VfxKind::Gibs,
                     origin,
-                    direction_or_end: Vec3::Z,
+                    direction_or_end: dir,
                     scale: 1.2,
                     color: [0.6, 0.04, 0.04, 1.0],
                     duration_ms: 800,
@@ -1939,7 +1988,7 @@ impl EventDispatcher {
                 out.vfx.push(CGameVfxEvent {
                     kind: VfxKind::BloodImpact,
                     origin,
-                    direction_or_end: Vec3::Z,
+                    direction_or_end: dir,
                     scale: 1.6,
                     color: [0.62, 0.03, 0.03, 0.98],
                     duration_ms: 450,
@@ -4022,15 +4071,25 @@ mod tests {
                 .any(|d| d.kind == DecalKind::BloodSplatter)
         );
 
-        // 4. GibPlayer -> Gibs + BloodImpact + BloodSplatter.
+        // 4. GibPlayer -> Gibs + BloodImpact + BloodSplatter, thrown along
+        //    `ByteToDir(eventParm)`.
         let gib = EntityState {
             number: 603,
             event: EntityEvent::GibPlayer.as_raw(),
+            event_parm: 2,
             ..EntityState::default()
         };
         let mut out_gib = CGameOutput::new();
         dispatcher.dispatch_entity_events(&gib, Vec3::new(8.0, 9.0, 10.0), &ctx, &mut out_gib);
-        assert!(out_gib.vfx.iter().any(|v| v.kind == VfxKind::Gibs));
+        assert!(
+            out_gib
+                .vfx
+                .iter()
+                .any(|v| v.kind == VfxKind::Gibs && v.direction_or_end == decode_byte_dir(2)),
+            "{:?}",
+            out_gib.vfx
+        );
+        assert_ne!(decode_byte_dir(2), Vec3::Z);
         assert!(out_gib.vfx.iter().any(|v| v.kind == VfxKind::BloodImpact));
         assert!(
             out_gib
@@ -4074,6 +4133,42 @@ mod tests {
             event_parm: parm,
             ..EntityState::default()
         }
+    }
+
+    /// #267: the server reuses a freed slot for an identical bullet impact (same shooter,
+    /// same direction byte); it must fire again once the slot was absent from a snapshot,
+    /// while a temp entity that persists across snapshots fires once.
+    #[test]
+    fn identical_temp_events_in_a_reused_slot_fire_again() {
+        let sounds = BTreeMap::new();
+        let players = BTreeMap::new();
+        let ctx = names_ctx(&sounds, &players);
+        let mut dispatcher = EventDispatcher::new();
+        let mut bullet = temp_event(200, EntityEvent::BulletHitWall, 12);
+        bullet.other_entity_num = 3;
+        let frame = |d: &mut EventDispatcher, snap_time: i32, ents: &[&EntityState]| {
+            d.begin_entity_frame(snap_time);
+            let fired = ents
+                .iter()
+                .filter(|e| !fire(d, &ctx, e).decals.is_empty())
+                .count();
+            d.end_entity_frame();
+            fired
+        };
+
+        assert_eq!(frame(&mut dispatcher, 1000, &[&bullet]), 1);
+        // Same entity persisting (two frames of one snapshot, then the next snapshot).
+        assert_eq!(frame(&mut dispatcher, 1000, &[&bullet]), 0);
+        assert_eq!(frame(&mut dispatcher, 1050, &[&bullet]), 0);
+        // Freed: the slot is missing from a snapshot, then reused for the same event.
+        assert_eq!(frame(&mut dispatcher, 1100, &[]), 0);
+        assert_eq!(frame(&mut dispatcher, 2200, &[&bullet]), 1);
+        assert_eq!(frame(&mut dispatcher, 2250, &[&bullet]), 0);
+
+        // The empty snapshot was lost: `G_Spawn` reuses no slot within 1000 ms, so the same
+        // key that much later is a new event.
+        assert_eq!(frame(&mut dispatcher, 3200, &[&bullet]), 1);
+        assert_eq!(frame(&mut dispatcher, 3500, &[&bullet]), 0);
     }
 
     #[test]

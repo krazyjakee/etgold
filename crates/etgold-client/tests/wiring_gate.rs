@@ -76,11 +76,6 @@ const ALLOW: &[(&str, &str)] = &[
          shoutcaster HUD-name selection is not implemented yet (found by the #259 reader gate)",
     ),
     (
-        "CvarDefault::cg_fov",
-        "CvarStore::default registers ETGold's 95 before any Startup system, so the later \
-         CGAME_CVARS registration (ET:Legacy 90, for other hosts) never applies in the client",
-    ),
-    (
         "Cvar::cl_defaultProfile",
         "read-only compatibility cvar mirrored from profiles/defaultprofile.dat via force_set",
     ),
