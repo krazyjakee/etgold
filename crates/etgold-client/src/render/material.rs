@@ -107,6 +107,12 @@ pub const Q3_FLAG_NODRAW: u32 = 1 << 24;
 /// Uniform flag: stageless `fogparms` shader (the fog brush's own surfaces): ET draws only its
 /// fog pass, so the surface shows the projected fog colour / alpha and is otherwise invisible.
 pub const Q3_FLAG_FOG_ONLY: u32 = 1 << 25;
+/// Uniform flag: base stage has `tcMod` (scale/scroll/rotate/turb/stretch/affine) or `tcGen`
+/// lightmap/vector overrides.
+pub const Q3_FLAG_HAS_TC_MOD: u32 = 1 << 26;
+/// Uniform flag: material uses `AlphaMode::Mask` (Bevy already enables `MAY_DISCARD`, so
+/// `distanceCull` shares the masked shader permutation without adding `Q3_DISTANCE_CULL`).
+pub const Q3_FLAG_ALPHA_MASK: u32 = 1 << 27;
 
 /// Maximum number of localized BSP fog volumes (`LUMP_FOGS` brushes) a material projects.
 pub const Q3_MAX_FOG_VOLUMES: usize = 8;
@@ -442,10 +448,13 @@ impl Q3EnhancedUniform {
 
 /// Compact pipeline specialization key of [`Q3EnhancedExtension`] (#203).
 ///
-/// Every bit selects an optional block of `q3_enhanced.wgsl` through a shader def, so plain
-/// opaque world surfaces compile a lean permutation without `discard` (full Early-Z), extra layer
-/// bindings, water/glass, Visual Lab or gamma-space math. Derived from the material uniform, so
-/// live uniform changes (preset switch, Visual Lab toggles) re-specialize automatically.
+/// Specialization key of [`Q3EnhancedExtension`], carrying only true pipeline-state differences
+/// (`depthWrite` / `depthFunc`, `nodraw`) and `Q3_DISTANCE_CULL` (for non-`Mask` surfaces using
+/// `distanceCull`, keeping plain opaque walls `discard`-free for hardware Early-Z).
+///
+/// All other Q3 / Visual Lab features are evaluated under uniform control flow (`var<uniform> q3`)
+/// in `q3_enhanced.wgsl` so map opening compiles a handful of shared pipelines instead of dozens
+/// of serial shader permutations.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Q3EnhancedKey {
     /// `Q3EnhancedKey::*` bits.
@@ -453,86 +462,30 @@ pub struct Q3EnhancedKey {
 }
 
 impl Q3EnhancedKey {
-    /// `distanceCull` foliage fade: the only Q3-specific `discard` (`Q3_DISTANCE_CULL`).
+    /// `distanceCull` foliage fade on a non-`Mask` surface: the only Q3-specific `discard`
+    /// (`Q3_DISTANCE_CULL`). `AlphaMode::Mask` surfaces already have `MAY_DISCARD` and reuse it.
     pub const DISTANCE_CULL: u32 = 1 << 0;
-    /// Composited extra stage layers (`Q3_EXTRA_LAYERS`).
-    pub const EXTRA_LAYERS: u32 = 1 << 1;
-    /// Reflective water / glass Fresnel (`Q3_WATER_GLASS`).
-    pub const WATER_OR_GLASS: u32 = 1 << 2;
-    /// Base stage `tcMod` scale / scroll / rotate / turb (`Q3_TC_MOD`).
-    pub const TC_MOD: u32 = 1 << 3;
-    /// Classic ET gamma-space `texture * light` (`Q3_CLASSIC_GAMMA`).
-    pub const CLASSIC_GAMMA: u32 = 1 << 4;
-    /// Any Visual Lab (M7) experimental flag active on the material (`Q3_VISUAL_LAB`).
-    pub const VISUAL_LAB: u32 = 1 << 5;
-    /// In-shader `r_gamma` / `r_intensity` grading for SDR cameras (`Q3_SDR_GRADING`, #208).
-    pub const SDR_GRADING: u32 = 1 << 6;
-    /// GPU-evaluated `rgbGen wave` / `alphaGen wave` (`Q3_GPU_WAVES`).
-    pub const GPU_WAVES: u32 = 1 << 7;
     /// Pipeline state (no shader def): force depth writes on a translucent surface.
     pub const DEPTH_WRITE_ON: u32 = 1 << 8;
     /// Pipeline state (no shader def): disable depth writes on an opaque surface.
     pub const DEPTH_WRITE_OFF: u32 = 1 << 9;
     /// Pipeline state (no shader def): `depthFunc equal`.
     pub const DEPTH_EQUAL: u32 = 1 << 10;
-    /// Brush fog volumes projected onto the surface (`Q3_FOG_VOLUMES`, #279).
-    pub const FOG_VOLUMES: u32 = 1 << 11;
-    /// `rgbGen` / `alphaGen entity` read from the instance [`MeshTag`] (`Q3_ENTITY_COLOR`).
-    pub const ENTITY_COLOR: u32 = 1 << 12;
     /// Pipeline state (no shader def): draw nothing ([`Q3_FLAG_NODRAW`]).
     pub const NODRAW: u32 = 1 << 13;
 
     /// `(bit, shader def)` table consumed by [`Self::shader_defs`].
-    pub const SHADER_DEFS: [(u32, &'static str); 10] = [
-        (Self::DISTANCE_CULL, "Q3_DISTANCE_CULL"),
-        (Self::EXTRA_LAYERS, "Q3_EXTRA_LAYERS"),
-        (Self::WATER_OR_GLASS, "Q3_WATER_GLASS"),
-        (Self::TC_MOD, "Q3_TC_MOD"),
-        (Self::CLASSIC_GAMMA, "Q3_CLASSIC_GAMMA"),
-        (Self::VISUAL_LAB, "Q3_VISUAL_LAB"),
-        (Self::SDR_GRADING, "Q3_SDR_GRADING"),
-        (Self::GPU_WAVES, "Q3_GPU_WAVES"),
-        (Self::FOG_VOLUMES, "Q3_FOG_VOLUMES"),
-        (Self::ENTITY_COLOR, "Q3_ENTITY_COLOR"),
-    ];
+    pub const SHADER_DEFS: [(u32, &'static str); 1] = [(Self::DISTANCE_CULL, "Q3_DISTANCE_CULL")];
 
     /// Derives the key from a material uniform.
     #[must_use]
     pub fn from_params(p: &Q3EnhancedUniform) -> Self {
         let mut bits = 0;
-        if (p.flags & Q3_FLAG_DISTANCE_CULL) != 0 {
+        // `AlphaMode::Mask` materials already compile with Bevy's `MAY_DISCARD` (which enables
+        // the `distanceCull` block in `q3_enhanced.wgsl`), so only non-masked `distanceCull`
+        // materials need an extra `Q3_DISTANCE_CULL` permutation.
+        if (p.flags & Q3_FLAG_DISTANCE_CULL) != 0 && (p.flags & Q3_FLAG_ALPHA_MASK) == 0 {
             bits |= Self::DISTANCE_CULL;
-        }
-        if p.light_params.y > 0.5 {
-            bits |= Self::EXTRA_LAYERS;
-        }
-        if (p.flags & (Q3_FLAG_IS_WATER | Q3_FLAG_IS_GLASS)) != 0 {
-            bits |= Self::WATER_OR_GLASS;
-        }
-        if (p.flags & Q3_FLAG_HAS_TC_TURB) != 0
-            || p.tc_mod_a.truncate() != Vec3::ZERO
-            || p.tc_mod_b.z != 1.0
-            || p.tc_mod_b.w != 1.0
-            || p.base_tc_matrix != Vec4::new(1.0, 0.0, 0.0, 1.0)
-            || p.base_tc_offset.x != 0.0
-            || p.base_tc_offset.y != 0.0
-            || (p.stage_ext[0].modes.x
-                & (Q3_EXT_TCGEN_VECTOR | Q3_EXT_TCGEN_LIGHTMAP | Q3_EXT_STRETCH))
-                != 0
-        {
-            bits |= Self::TC_MOD;
-        }
-        if (p.flags & Q3_FLAG_ET_GAMMA_LIGHT) != 0 {
-            bits |= Self::CLASSIC_GAMMA;
-        }
-        if p.exp_info.x != 0 {
-            bits |= Self::VISUAL_LAB;
-        }
-        if (p.flags & Q3_FLAG_SDR_GRADING) != 0 {
-            bits |= Self::SDR_GRADING;
-        }
-        if p.wave_funcs != UVec4::ZERO {
-            bits |= Self::GPU_WAVES;
         }
         if (p.flags & Q3_FLAG_DEPTH_WRITE_ON) != 0 {
             bits |= Self::DEPTH_WRITE_ON;
@@ -542,15 +495,6 @@ impl Q3EnhancedKey {
         }
         if (p.flags & Q3_FLAG_DEPTH_EQUAL) != 0 {
             bits |= Self::DEPTH_EQUAL;
-        }
-        if (p.flags & Q3_FLAG_FOG_PASS) != 0 && p.fog_info.x > 0 {
-            bits |= Self::FOG_VOLUMES;
-        }
-        if p.stage_ext
-            .iter()
-            .any(|e| (e.modes.x & Q3_EXT_ENTITY_MASK) != 0)
-        {
-            bits |= Self::ENTITY_COLOR;
         }
         if (p.flags & Q3_FLAG_NODRAW) != 0 {
             bits |= Self::NODRAW;
@@ -654,9 +598,56 @@ impl MaterialExtension for Q3EnhancedExtension {
             // Main forward pass or the deferred G-buffer pass (the full material shader).
             main_pass = !has_def(&fragment.shader_defs, "PREPASS_PIPELINE")
                 || has_def(&fragment.shader_defs, "DEFERRED_PREPASS");
-            fragment
-                .shader_defs
-                .extend(key.shader_defs().map(Into::into));
+            let has_tangents = has_def(&fragment.shader_defs, "VERTEX_TANGENTS");
+            if main_pass {
+                // Bevy PBR only samples `normal_map_texture` under `VERTEX_TANGENTS`; keeping
+                // `STANDARD_MATERIAL_NORMAL_MAP` without tangents (e.g. `.md3` props) compiles a
+                // redundant shader permutation and skips double-sided normal flipping.
+                if !has_tangents {
+                    fragment.shader_defs.retain(|d| {
+                        !matches!(d, ShaderDefVal::Bool(n, _) if n == "STANDARD_MATERIAL_NORMAL_MAP")
+                    });
+                }
+                // Only the main / deferred pass evaluates `Q3_DISTANCE_CULL`, and `MAY_DISCARD`
+                // pipelines already compile that block in (`@if(Q3_DISTANCE_CULL || MAY_DISCARD)`).
+                if !has_def(&fragment.shader_defs, "MAY_DISCARD") {
+                    fragment
+                        .shader_defs
+                        .extend(key.shader_defs().map(Into::into));
+                }
+            } else if !has_def(&fragment.shader_defs, "NORMAL_PREPASS") {
+                // Depth-only / shadow prepasses only run `q3_prepass_alpha_discard`, which never
+                // reads lightmaps, normal maps, tangents, or UV_1 (explicit `@location`s in
+                // `prepass::io::VertexOutput` stay aligned when unused inputs are omitted).
+                fragment.shader_defs.retain(|d| {
+                    !matches!(
+                        d,
+                        ShaderDefVal::Bool(n, _)
+                            if matches!(
+                                &**n,
+                                "STANDARD_MATERIAL_NORMAL_MAP"
+                                    | "LIGHTMAP"
+                                    | "VERTEX_TANGENTS"
+                                    | "VERTEX_UVS_B"
+                                    | "RELIEF_MAPPING"
+                                    | "STANDARD_MATERIAL_DIFFUSE_TRANSMISSION"
+                                    | "STANDARD_MATERIAL_SPECULAR_TRANSMISSION"
+                            )
+                    )
+                });
+                // Bevy pushes `"VERTEX_UVS"` once for UV_0 and again for UV_1; deduplicate so
+                // meshes with and without UV_1 hash to the exact same `ShaderCache` entry.
+                let mut seen_defs: Vec<ShaderDefVal> =
+                    Vec::with_capacity(fragment.shader_defs.len());
+                fragment.shader_defs.retain(|d| {
+                    if seen_defs.contains(d) {
+                        false
+                    } else {
+                        seen_defs.push(d.clone());
+                        true
+                    }
+                });
+            }
         }
         // Stage `depthWrite` / `depthFunc` (#278), main / deferred pass only: prepass and shadow
         // pipelines keep Bevy's depth state.
@@ -828,8 +819,10 @@ pub fn depth_bias_from_shader(shader: &ShaderDef) -> f32 {
     }
     let key = shader.sort.as_f32();
     if key > 3.5 {
-        // Subtle ordering hint for decals / banners / translucent layers.
-        ((key - 3.0) * 0.25).clamp(0.0, 4.0)
+        // Subtle ordering hint for decals / banners / translucent layers. Keep strictly below 1.0
+        // so `depth_bias as i32 == 0` in Bevy's `StandardMaterialKey` (avoiding extra Vulkan
+        // pipelines per translucent sort key) while still biasing `Transparent3d` float sorting.
+        ((key - 3.0) * 0.05).clamp(0.0, 0.95)
     } else {
         0.0
     }
@@ -1518,6 +1511,22 @@ pub fn extract_q3_uniform(
         u.tc_mod_a.y = 0.02;
     }
 
+    if matches!(map_alpha_mode(shader), AlphaMode::Mask(_)) {
+        u.flags |= Q3_FLAG_ALPHA_MASK;
+    }
+    if (u.flags & Q3_FLAG_HAS_TC_TURB) != 0
+        || u.tc_mod_a.truncate() != Vec3::ZERO
+        || u.tc_mod_b.z != 1.0
+        || u.tc_mod_b.w != 1.0
+        || u.base_tc_matrix != Vec4::new(1.0, 0.0, 0.0, 1.0)
+        || u.base_tc_offset.x != 0.0
+        || u.base_tc_offset.y != 0.0
+        || (u.stage_ext[0].modes.x & (Q3_EXT_TCGEN_VECTOR | Q3_EXT_TCGEN_LIGHTMAP | Q3_EXT_STRETCH))
+            != 0
+    {
+        u.flags |= Q3_FLAG_HAS_TC_MOD;
+    }
+
     u
 }
 
@@ -2042,30 +2051,90 @@ pub fn generate_multiscale_normal_and_height_map(diffuse: &image::RgbaImage) -> 
                 / 255.0;
     }
 
-    // Separable wrapping 1D box/Gaussian blur helper for multi-scale height extraction.
-    let blur = |input: &[f32], radius: isize| -> Vec<f32> {
+    // Separable wrapping 1D box blur using an O(1) sliding window per pixel (no per-tap modulo).
+    let blur = |input: &[f32], radius: usize| -> Vec<f32> {
         let mut tmp = vec![0.0_f32; w * h];
         let mut out = vec![0.0_f32; w * h];
-        let kernel_len = (radius * 2 + 1) as f32;
-        for y in 0..h {
-            let row = y * w;
-            for x in 0..w {
+        let inv_kernel = 1.0 / (radius * 2 + 1) as f32;
+        let wrap = |i: isize, n: usize| -> usize { i.rem_euclid(n as isize) as usize };
+        let r = radius as isize;
+
+        // Horizontal pass.
+        if w > radius * 2 + 1 {
+            for y in 0..h {
+                let row = y * w;
                 let mut acc = 0.0_f32;
-                for d in -radius..=radius {
-                    let sx = (x as isize + d).rem_euclid(w as isize) as usize;
-                    acc += input[row + sx];
+                for d in -r..=r {
+                    acc += input[row + wrap(d, w)];
                 }
-                tmp[row + x] = acc / kernel_len;
+                tmp[row] = acc * inv_kernel;
+                for x in 1..w {
+                    let sub_x = if x > radius {
+                        x - radius - 1
+                    } else {
+                        x + w - radius - 1
+                    };
+                    let add_x = if x + radius < w {
+                        x + radius
+                    } else {
+                        x + radius - w
+                    };
+                    acc += input[row + add_x] - input[row + sub_x];
+                    tmp[row + x] = acc * inv_kernel;
+                }
+            }
+        } else {
+            for y in 0..h {
+                let row = y * w;
+                for x in 0..w {
+                    let mut acc = 0.0_f32;
+                    for d in -r..=r {
+                        acc += input[row + wrap(x as isize + d, w)];
+                    }
+                    tmp[row + x] = acc * inv_kernel;
+                }
             }
         }
-        for y in 0..h {
-            for x in 0..w {
-                let mut acc = 0.0_f32;
-                for d in -radius..=radius {
-                    let sy = (y as isize + d).rem_euclid(h as isize) as usize;
-                    acc += tmp[sy * w + x];
+
+        // Vertical pass (cache-friendly row-major accumulation).
+        if h > radius * 2 + 1 {
+            let mut col_acc = vec![0.0_f32; w];
+            for d in -r..=r {
+                let sy = wrap(d, h) * w;
+                for x in 0..w {
+                    col_acc[x] += tmp[sy + x];
                 }
-                out[y * w + x] = acc / kernel_len;
+            }
+            for x in 0..w {
+                out[x] = col_acc[x] * inv_kernel;
+            }
+            for y in 1..h {
+                let sub_row = (if y > radius {
+                    y - radius - 1
+                } else {
+                    y + h - radius - 1
+                }) * w;
+                let add_row = (if y + radius < h {
+                    y + radius
+                } else {
+                    y + radius - h
+                }) * w;
+                let dst_row = y * w;
+                for x in 0..w {
+                    col_acc[x] += tmp[add_row + x] - tmp[sub_row + x];
+                    out[dst_row + x] = col_acc[x] * inv_kernel;
+                }
+            }
+        } else {
+            for y in 0..h {
+                let dst_row = y * w;
+                for x in 0..w {
+                    let mut acc = 0.0_f32;
+                    for d in -r..=r {
+                        acc += tmp[wrap(y as isize + d, h) * w + x];
+                    }
+                    out[dst_row + x] = acc * inv_kernel;
+                }
             }
         }
         out
@@ -2105,31 +2174,47 @@ pub fn generate_multiscale_normal_and_height_map(diffuse: &image::RgbaImage) -> 
         height_bytes[base + 3] = 255;
     }
 
-    let sample = |buf: &[f32], x: isize, y: isize| -> f32 {
-        let sx = x.rem_euclid(w as isize) as usize;
-        let sy = y.rem_euclid(h as isize) as usize;
-        buf[sy * w + sx]
+    // Precompute wrapping +/-1 and +/-2 indices once per axis (zero divisions in inner loop).
+    let wrap_step = |len: usize, delta: isize| -> Vec<usize> {
+        (0..len)
+            .map(|i| (i as isize + delta).rem_euclid(len as isize) as usize)
+            .collect()
     };
+    let xm1 = wrap_step(w, -1);
+    let xp1 = wrap_step(w, 1);
+    let xm2 = wrap_step(w, -2);
+    let xp2 = wrap_step(w, 2);
+    let ym1 = wrap_step(h, -1);
+    let yp1 = wrap_step(h, 1);
+    let ym2 = wrap_step(h, -2);
+    let yp2 = wrap_step(h, 2);
 
     let mut normal_bytes = vec![0_u8; w * h * 4];
     for y in 0..h {
-        let yi = y as isize;
+        let row = y * w;
+        let row_m1 = ym1[y] * w;
+        let row_p1 = yp1[y] * w;
+        let row_m2 = ym2[y] * w;
+        let row_p2 = yp2[y] * w;
         for x in 0..w {
-            let xi = x as isize;
+            let xl1 = xm1[x];
+            let xr1 = xp1[x];
+            let xl2 = xm2[x];
+            let xr2 = xp2[x];
             // Blend fine, medium, and broad gradients for crisp mortar + smooth macro curvature.
-            let gx_f = sample(&luma, xi + 1, yi) - sample(&luma, xi - 1, yi);
-            let gy_f = sample(&luma, xi, yi + 1) - sample(&luma, xi, yi - 1);
-            let gx_m = sample(&med, xi + 1, yi) - sample(&med, xi - 1, yi);
-            let gy_m = sample(&med, xi, yi + 1) - sample(&med, xi, yi - 1);
-            let gx_b = sample(&broad, xi + 2, yi) - sample(&broad, xi - 2, yi);
-            let gy_b = sample(&broad, xi, yi + 2) - sample(&broad, xi, yi - 2);
+            let gx_f = luma[row + xr1] - luma[row + xl1];
+            let gy_f = luma[row_p1 + x] - luma[row_m1 + x];
+            let gx_m = med[row + xr1] - med[row + xl1];
+            let gy_m = med[row_p1 + x] - med[row_m1 + x];
+            let gx_b = broad[row + xr2] - broad[row + xl2];
+            let gy_b = broad[row_p2 + x] - broad[row_m2 + x];
 
             let nx = -(gx_f * 0.55 + gx_m * 0.75 + gx_b * 0.95);
             let ny = -(gy_f * 0.55 + gy_m * 0.75 + gy_b * 0.95);
             let nz = 1.0_f32;
             let inv_len = 1.0 / (nx * nx + ny * ny + nz * nz).sqrt();
 
-            let base = (y * w + x) * 4;
+            let base = (row + x) * 4;
             normal_bytes[base] = ((nx * inv_len * 0.5 + 0.5) * 255.0)
                 .round()
                 .clamp(0.0, 255.0) as u8;
@@ -3651,7 +3736,8 @@ mod tests {
         assert_eq!(ext.modes.y, Q3_WAVE_SIN);
         assert_eq!(ext.tc_stretch, Vec4::new(1.0, 0.2, 0.0, 0.5));
         assert!(u.is_animated());
-        assert!(Q3EnhancedKey::from_params(&u).contains(Q3EnhancedKey::TC_MOD));
+        assert_ne!(u.flags & Q3_FLAG_HAS_TC_MOD, 0);
+        assert_eq!(Q3EnhancedKey::from_params(&u), Q3EnhancedKey::default());
         // Layers carry the same extension.
         let layered = library(
             r"
@@ -4276,26 +4362,31 @@ mod tests {
         let enhanced = RenderSettings::default();
         let classic = RenderSettings::with_preset(VisualPreset::Classic);
 
-        // Plain lightmapped opaque wall: no shader defs -> no `discard`, no extra layer
-        // bindings, no gamma / water / Visual Lab code.
+        // Plain lightmapped opaque wall: no shader defs -> no `discard` (full Early-Z).
         let wall = ShaderLibrary::default_for_texture("textures/test/plain");
         let key = key_of(&build_test_material(&wall, true, &enhanced));
         assert_eq!(key, Q3EnhancedKey::default());
         assert_eq!(key.shader_defs().count(), 0);
 
-        // Multi-stage terrain composites extra layers.
+        // Multi-stage terrain, Classic gamma/SDR grading, water, tcMod, GPU waves and Visual Lab
+        // all branch uniformly on `q3` so they share the default pipeline key without triggering
+        // extra shader compilations on map open.
         let lib = library(TERRAIN_SCRIPT);
         let terrain = lib.get("textures/mp_siwa/lmterrain_0to1").expect("terrain");
-        let key = key_of(&build_test_material(terrain, true, &enhanced));
-        assert_eq!(key.bits, Q3EnhancedKey::EXTRA_LAYERS);
-        assert_eq!(key.shader_defs().collect::<Vec<_>>(), ["Q3_EXTRA_LAYERS"]);
+        let terrain_mat = build_test_material(terrain, true, &enhanced);
+        assert!(terrain_mat.extension.params.light_params.y > 0.5);
+        assert_eq!(key_of(&terrain_mat), Q3EnhancedKey::default());
 
-        // Classic baked surfaces use ET gamma-space light and SDR in-shader grading.
-        let key = key_of(&build_test_material(&wall, true, &classic));
-        assert!(key.contains(Q3EnhancedKey::CLASSIC_GAMMA | Q3EnhancedKey::SDR_GRADING));
-        assert!(!key.contains(Q3EnhancedKey::DISTANCE_CULL));
+        let classic_wall = build_test_material(&wall, true, &classic);
+        assert_ne!(
+            classic_wall.extension.params.flags & (Q3_FLAG_ET_GAMMA_LIGHT | Q3_FLAG_SDR_GRADING),
+            0
+        );
+        assert_eq!(key_of(&classic_wall), Q3EnhancedKey::default());
 
-        // Alpha-tested fences rely on Bevy's `MAY_DISCARD`, never on `Q3_DISTANCE_CULL`.
+        // Alpha-tested fences and `AlphaMode::Mask` distanceCull grass already get Bevy's
+        // `MAY_DISCARD`, so neither needs `Q3_DISTANCE_CULL`; only a non-masked `distanceCull`
+        // surface requests `Q3_DISTANCE_CULL` so plain opaque walls stay `discard`-free.
         let mut fences = ShaderLibrary::new();
         fences.add_script(
             r"
@@ -4310,6 +4401,11 @@ mod tests {
                 distanceCull 256 1024 0.49
                 { map textures/test/grass.tga
                   alphaFunc GE128 }
+            }
+            textures/test/opaque_cull
+            {
+                distanceCull 256 1024 0.49
+                { map textures/test/grass.tga }
             }
             textures/test/pool
             {
@@ -4328,20 +4424,30 @@ mod tests {
         );
         let grass = fences.get("textures/test/grass").expect("grass");
         assert!(grass.distance_cull.is_some());
-        let key = key_of(&build_test_material(grass, false, &enhanced));
+        let grass_mat = build_test_material(grass, false, &enhanced);
+        assert_ne!(grass_mat.extension.params.flags & Q3_FLAG_DISTANCE_CULL, 0);
+        assert_ne!(grass_mat.extension.params.flags & Q3_FLAG_ALPHA_MASK, 0);
+        assert_eq!(key_of(&grass_mat), Q3EnhancedKey::default());
+
+        let opaque_cull = fences
+            .get("textures/test/opaque_cull")
+            .expect("opaque_cull");
+        let key = key_of(&build_test_material(opaque_cull, false, &enhanced));
         assert!(key.contains(Q3EnhancedKey::DISTANCE_CULL));
+        assert_eq!(key.shader_defs().collect::<Vec<_>>(), ["Q3_DISTANCE_CULL"]);
 
-        // Water: Fresnel block, default scroll (tcMod) and a GPU-evaluated wave.
+        // Water: uniform flags set, shared pipeline key.
         let pool = fences.get("textures/test/pool").expect("pool");
-        let key = key_of(&build_test_material(pool, false, &enhanced));
-        assert!(key.contains(
-            Q3EnhancedKey::WATER_OR_GLASS | Q3EnhancedKey::TC_MOD | Q3EnhancedKey::GPU_WAVES
-        ));
+        let pool_mat = build_test_material(pool, false, &enhanced);
+        assert_ne!(pool_mat.extension.params.flags & Q3_FLAG_IS_WATER, 0);
+        assert_ne!(pool_mat.extension.params.flags & Q3_FLAG_HAS_TC_MOD, 0);
+        assert_ne!(pool_mat.extension.params.wave_funcs, UVec4::ZERO);
+        assert_eq!(key_of(&pool_mat), Q3EnhancedKey::default());
 
-        // Visual Lab flags re-specialize into the experimental permutation.
+        // Visual Lab flags stay in the uniform without splitting pipelines.
         let mut lab = build_test_material(&wall, true, &enhanced);
         lab.extension.params.exp_info.x = Q3_EXP_MICRO_DETAIL;
-        assert_eq!(key_of(&lab).bits, Q3EnhancedKey::VISUAL_LAB);
+        assert_eq!(key_of(&lab), Q3EnhancedKey::default());
 
         // Every shader def is consumed by `q3_enhanced.wgsl`.
         for (_, def) in Q3EnhancedKey::SHADER_DEFS {
@@ -4379,9 +4485,12 @@ mod tests {
         assert_eq!(mat.base.base_color, base.base_color);
         assert_eq!(mat.base.alpha_mode, base.alpha_mode);
         assert_eq!(mat.base.perceptual_roughness, base.perceptual_roughness);
-        // Only the SDR grading block is compiled in: no stages, waves, tcMod or gamma math.
-        let key = Q3EnhancedKey::from(&mat.extension);
-        assert_eq!(key.bits, Q3EnhancedKey::SDR_GRADING);
+        // SDR grading is toggled via uniform flag without splitting shader permutations.
+        assert_ne!(mat.extension.params.flags & Q3_FLAG_SDR_GRADING, 0);
+        assert_eq!(
+            Q3EnhancedKey::from(&mat.extension),
+            Q3EnhancedKey::default()
+        );
         assert!(q3_receives_lightgrid(&mat));
         assert_ne!(
             mat.extension.params.exp_info.z & Q3_META_IS_DYNAMIC_MODEL,
@@ -4389,6 +4498,7 @@ mod tests {
         );
 
         let enhanced = plain_q3_material(base, &RenderSettings::default());
+        assert_eq!(enhanced.extension.params.flags & Q3_FLAG_SDR_GRADING, 0);
         assert_eq!(Q3EnhancedKey::from(&enhanced.extension).bits, 0);
     }
 
@@ -4994,8 +5104,8 @@ mod tests {
         let settings = RenderSettings::with_preset(VisualPreset::Classic);
         let wall = build_test_material(get("textures/test/wall"), true, &settings);
         assert_ne!(wall.extension.params.flags & Q3_FLAG_FOG_PASS, 0);
-        // No fog volumes on the map: the permutation is unchanged (stock maps).
-        assert!(!key_of(&wall).contains(Q3EnhancedKey::FOG_VOLUMES));
+        assert_eq!(wall.extension.params.fog_info.x, 0);
+        assert_eq!(key_of(&wall), Q3EnhancedKey::default());
 
         // Global (distance) fog: `nofog` shaders are fogged only through `fog on` stages.
         assert!(shader_uses_global_fog(get("textures/test/wall")));
@@ -5057,14 +5167,14 @@ mod tests {
         assert_eq!(w.extension.params.fog_info.x, 1);
         assert_eq!(w.extension.params.fog_volumes[0], vol);
         assert_eq!(w.extension.params.light_params.z, 1.0);
-        assert!(key_of(w).contains(Q3EnhancedKey::FOG_VOLUMES));
+        assert_eq!(key_of(w), Q3EnhancedKey::default());
         let g = materials.get(glow.id()).unwrap();
         assert_eq!(
             g.extension.params.fog_info,
             UVec4::ZERO,
             "additive: no fog pass"
         );
-        assert!(!key_of(g).contains(Q3EnhancedKey::FOG_VOLUMES));
+        assert_eq!(key_of(g), Q3EnhancedKey::default());
 
         // Materials created later (models, remap targets) pick the shared values up.
         let late = materials.add(build_test_material(
@@ -5100,7 +5210,7 @@ mod tests {
         let w = materials.get(wall.id()).unwrap();
         assert_eq!(w.extension.params.fog_info, UVec4::ZERO);
         assert_eq!(w.extension.params.light_params.z, 0.0);
-        assert_eq!(key_of(w).bits & Q3EnhancedKey::FOG_VOLUMES, 0);
+        assert_eq!(key_of(w), Q3EnhancedKey::default());
     }
 
     #[test]
@@ -5215,20 +5325,20 @@ mod tests {
         // The CPU terms are neutral: the shader multiplies the entity colour itself.
         assert_eq!(u.base_color_mod, Vec4::ONE);
         assert_eq!(u.layers[0].color, Vec4::ONE);
-        assert!(Q3EnhancedKey::from_params(&u).contains(Q3EnhancedKey::ENTITY_COLOR));
+        assert_eq!(Q3EnhancedKey::from_params(&u), Q3EnhancedKey::default());
         // Untagged meshes read opaque white (the previous assumption).
         assert_eq!(entity_color_from_mesh_tag(0), Vec4::ONE);
         let tag = entity_color_mesh_tag([255, 128, 0, 64]);
         let c = entity_color_from_mesh_tag(tag.value);
         assert!((c - Vec4::new(1.0, 128.0 / 255.0, 0.0, 64.0 / 255.0)).length() < 1e-6);
-        // Shaders without entity terms keep the lean permutation.
+        // Shaders without entity terms leave entity flags clear.
         let wall = library(FOG_SCRIPT);
         let w = extract_q3_uniform(
             wall.get("textures/test/wall").unwrap(),
             true,
             &RenderSettings::default(),
         );
-        assert!(!Q3EnhancedKey::from_params(&w).contains(Q3EnhancedKey::ENTITY_COLOR));
+        assert_eq!(w.stage_ext[0].modes.x & Q3_EXT_ENTITY_MASK, 0);
     }
 
     #[test]

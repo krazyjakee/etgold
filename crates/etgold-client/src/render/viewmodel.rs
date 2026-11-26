@@ -1411,13 +1411,16 @@ mod tests {
             assert!(mat.base.unlit);
             let base_texture = mat.base.base_color_texture.as_ref().expect("base texture");
             assert!(ctx.images.get(base_texture).is_some());
-            // Lightgrid shading is compiled in and active.
+            // Lightgrid shading is active via uniform flags without splitting shader permutations.
             assert_ne!(mat.extension.params.exp_info.x & Q3_EXP_DIR_LIGHTGRID, 0);
             assert_eq!(
                 mat.extension.params.exp_lg_ambient,
                 Vec4::new(0.3, 0.3, 0.3, 1.0)
             );
-            assert!(Q3EnhancedKey::from(&mat.extension).contains(Q3EnhancedKey::VISUAL_LAB));
+            assert_eq!(
+                Q3EnhancedKey::from(&mat.extension),
+                Q3EnhancedKey::default()
+            );
         }
         // The scripted gun keeps its composited texture stage.
         let ModelMaterial::Enhanced(gun) = &lit[0].0 else {

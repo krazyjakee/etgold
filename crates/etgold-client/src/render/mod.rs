@@ -23,6 +23,7 @@ pub mod models;
 pub mod multiview;
 pub mod occlusion;
 pub mod overhead;
+pub mod pipeline_warmup;
 pub mod presets;
 pub mod shader_remap;
 pub mod sky;
@@ -146,6 +147,7 @@ impl Plugin for EtRenderPlugin {
             MaterialPlugin::<SkyMaterial>::default(),
             overhead::OverheadSpritesPlugin,
             occlusion::WorldOcclusionPlugin,
+            pipeline_warmup::PipelineWarmupPlugin,
             visual_lab::underwater::UnderwaterLensRipplePlugin,
         ));
         if !app.is_plugin_added::<WireframePlugin>() {
@@ -210,7 +212,12 @@ impl Plugin for EtRenderPlugin {
                     apply_render_settings_system
                         .after(sync_graphics_cvars_system)
                         .after(image_quality::apply_brightness_system),
-                    update_q3_materials_system.after(apply_render_settings_system),
+                    update_q3_materials_system
+                        .after(apply_render_settings_system)
+                        .after(handle_load_map_requests_system)
+                        .after(fog::refresh_map_fog_system)
+                        .after(gamemodels::spawn_misc_gamemodels_system)
+                        .after(shader_remap::apply_shader_remaps_system),
                     sync_lightmap_debug_system
                         .after(update_q3_materials_system)
                         .after(handle_load_map_requests_system),
@@ -249,7 +256,12 @@ impl Plugin for EtRenderPlugin {
                         .after(sky::spawn_map_sky_system),
                     visual_lab::apply_visual_lab_camera_system
                         .after(apply_render_settings_system)
-                        .after(visual_lab::refresh_visual_lab_map_assets_system),
+                        .after(visual_lab::refresh_visual_lab_map_assets_system)
+                        .before(bevy::pbr::generate::generate_environment_map_light),
+                    pipeline_warmup::prepare_canonical_pipeline_warmup_system
+                        .after(handle_load_map_requests_system)
+                        .after(apply_render_settings_system)
+                        .after(visual_lab::apply_visual_lab_camera_system),
                     visual_lab::update_visual_lab_lights_system
                         .after(apply_render_settings_system)
                         .after(freecam_movement_system),
@@ -296,6 +308,9 @@ impl Plugin for EtRenderPlugin {
                 (
                     visual_lab::sync_visual_lab_materials_system
                         .after(fog::update_underwater_system),
+                    pipeline_warmup::spawn_map_pipeline_warmup_system
+                        .after(visual_lab::sync_visual_lab_materials_system)
+                        .before(VisibilitySystems::VisibilityPropagate),
                     visual_lab::update_foliage_sway_system.after(pvs_visibility_system),
                 ),
             )

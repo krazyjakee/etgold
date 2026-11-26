@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use bevy::asset::{AssetHandleProvider, RenderAssetUsages};
 use bevy::camera::primitives::Aabb;
@@ -18,7 +19,7 @@ use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use bevy::pbr::Lightmap;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-use bevy::tasks::{AsyncComputeTaskPool, Task};
+use bevy::tasks::{AsyncComputeTaskPool, ComputeTaskPool, Task};
 use etgold_bsp::{BspFace, BspMap, DEFAULT_PATCH_SUBDIVISIONS, FaceType};
 use etgold_cvar::CvarRegistry;
 use etgold_physics::{ClipMap, MASK_ALL};
@@ -382,6 +383,10 @@ pub struct LoadedMapAssets {
     pub sky_clusters: Vec<i32>,
     /// Collision model of [`Self::bsp`], built by the background map load (#211).
     pub clip: Option<Arc<ClipMap>>,
+    /// Client-side `misc_gamemodel` `.md3`/`.mdc` LOD sets prefetched by the background map load,
+    /// keyed by lowercase VFS path so [`super::gamemodels::spawn_misc_gamemodels_system`] avoids
+    /// re-reading and re-parsing them on the main thread.
+    pub prefetched_gamemodels: HashMap<String, Arc<etgold_models::Md3LodSet>>,
 }
 
 /// Destination of decoded texture images: [`Assets<Image>`] on the main thread, or
@@ -430,6 +435,20 @@ impl StagedImages {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.pending.is_empty()
+    }
+
+    /// Creates an empty staging sink sharing the same handle provider for parallel worker shards.
+    #[must_use]
+    pub fn fork(&self) -> Self {
+        Self {
+            provider: self.provider.clone(),
+            pending: Vec::new(),
+        }
+    }
+
+    /// Appends every staged image from `other` into `self`.
+    pub fn extend(&mut self, other: Self) {
+        self.pending.extend(other.pending);
     }
 
     /// Inserts every staged image under its reserved handle.
@@ -1773,22 +1792,19 @@ impl MeshBatchBuilder {
         // batches) get MikkTSpace, then patch vertices get their analytic tangents back.
         let all_explicit = self.explicit_tangents == vertex_count && vertex_count > 0;
         let any_explicit = self.explicit_tangents > 0 && self.tangents.len() == vertex_count;
-        // `COLOR` is only uploaded when some vertex differs from neutral white (the shader
-        // treats a missing attribute as `vec4(1.0)`).
-        let neutral_colors = self.colors.iter().all(|c| *c == [1.0; 4]);
-
+        // Always upload `ATTRIBUTE_COLOR` (even when neutral white) so every world/inline batch
+        // and `.md3` model shares the `VERTEX_COLORS` shader layout instead of compiling duplicate
+        // `q3_enhanced.wgsl` permutations with and without `VERTEX_COLORS`.
         let mut mesh = Mesh::new(
             PrimitiveTopology::TriangleList,
             RenderAssetUsages::default(),
         )
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.positions)
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, self.uv0s);
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, self.uv0s)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, self.colors);
         if self.keep_uv1 {
             mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, self.uv1s);
-        }
-        if !neutral_colors {
-            mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, self.colors);
         }
         mesh.insert_indices(compact_indices(self.indices, vertex_count));
 
@@ -2934,6 +2950,9 @@ pub fn handle_vid_restart_system(
 pub struct MapLoadState {
     task: Option<Task<Option<PreparedMap>>>,
     map_name: Option<String>,
+    /// Published by `prepare_map` immediately after parsing the BSP (~15 ms in):
+    /// `0` = pending, `1` = map has no global distance fog, `2` = map has global distance fog.
+    fog_hint: Arc<AtomicU8>,
 }
 
 impl MapLoadState {
@@ -2949,6 +2968,17 @@ impl MapLoadState {
         self.map_name.as_deref()
     }
 
+    /// Early global-fog hint published once the background task parses the BSP: `None` while
+    /// still parsing, `Some(true)` when the map enables `DistanceFog`, `Some(false)` otherwise.
+    #[must_use]
+    pub fn loading_map_has_fog(&self) -> Option<bool> {
+        match self.fog_hint.load(Ordering::Acquire) {
+            1 => Some(false),
+            2 => Some(true),
+            _ => None,
+        }
+    }
+
     /// Cancels the running background load (disconnect / unload); its staged assets are
     /// dropped without ever being uploaded.
     pub fn cancel(&mut self) {
@@ -2956,6 +2986,7 @@ impl MapLoadState {
             tracing::debug!(map = ?self.map_name, "cancelled background map load");
         }
         self.map_name = None;
+        self.fog_hint.store(0, Ordering::Release);
     }
 }
 
@@ -2971,6 +3002,7 @@ struct MapLoadJob {
     images: StagedImages,
     characters: Option<CharacterCache>,
     weapons: Option<WeaponAssetCache>,
+    fog_hint: Arc<AtomicU8>,
 }
 
 /// One worldspawn batch built off the main thread.
@@ -3040,6 +3072,7 @@ pub struct PreparedMap {
     spawn_transform: Transform,
     characters: Option<CharacterCache>,
     weapons: Option<WeaponAssetCache>,
+    prefetched_gamemodels: HashMap<String, Arc<etgold_models::Md3LodSet>>,
 }
 
 /// System listening for [`LoadMapRequest`] messages to load or switch IBSP v47 maps live.
@@ -3064,6 +3097,7 @@ pub fn handle_load_map_requests_system(
     };
     params.map_load.task = None;
     params.map_load.map_name = None;
+    params.map_load.fog_hint.store(0, Ordering::Release);
     if let Some(prepared) = result {
         commit_prepared_map(prepared, &mut params);
     }
@@ -3102,6 +3136,9 @@ fn start_map_load(map_name: &str, params: &mut MapLoaderParams) {
     texture_cache.set_quality(cvars.texture, &mut params.images);
     texture_cache.begin_map_generation();
 
+    let fog_hint = Arc::new(AtomicU8::new(0));
+    params.map_load.fog_hint = Arc::clone(&fog_hint);
+
     let job = MapLoadJob {
         map_name: map_name.to_owned(),
         vfs,
@@ -3119,6 +3156,7 @@ fn start_map_load(map_name: &str, params: &mut MapLoaderParams) {
             .weapons
             .as_deref()
             .map(WeaponAssetCache::staging_copy),
+        fog_hint,
     };
     params.map_load.map_name = Some(map_name.to_owned());
     if let Some(pool) = AsyncComputeTaskPool::try_get() {
@@ -3131,8 +3169,45 @@ fn start_map_load(map_name: &str, params: &mut MapLoaderParams) {
     }
 }
 
+/// Splits `items` round-robin across `ComputeTaskPool` worker threads when available, running
+/// `f` on each chunk in parallel and collecting all results. Falls back to sequential execution
+/// in minimal/headless worlds without a task pool.
+fn parallel_map_chunks<T: Send, R: Send + 'static>(
+    items: Vec<T>,
+    f: impl Fn(Vec<T>) -> Vec<R> + Sync,
+) -> Vec<R> {
+    let Some(pool) = ComputeTaskPool::try_get() else {
+        return f(items);
+    };
+    let workers = pool.thread_num().clamp(1, items.len().max(1));
+    if workers <= 1 || items.len() <= 2 {
+        return f(items);
+    }
+    let mut buckets: Vec<Vec<T>> = (0..workers)
+        .map(|_| Vec::with_capacity(items.len().div_ceil(workers)))
+        .collect();
+    for (idx, item) in items.into_iter().enumerate() {
+        buckets[idx % workers].push(item);
+    }
+    let f = &f;
+    let chunks = pool.scope(|scope| {
+        for bucket in buckets {
+            if !bucket.is_empty() {
+                scope.spawn(async move { f(bucket) });
+            }
+        }
+    });
+    let total: usize = chunks.iter().map(Vec::len).sum();
+    let mut out = Vec::with_capacity(total);
+    for chunk in chunks {
+        out.extend(chunk);
+    }
+    out
+}
+
 /// Worker half of a map load: everything that does not need the ECS world.
 fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
+    let t_start = std::time::Instant::now();
     let MapLoadJob {
         map_name,
         vfs,
@@ -3144,6 +3219,7 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
         mut images,
         mut characters,
         mut weapons,
+        fog_hint,
     } = job;
 
     let mut bsp = match BspMap::load_from_vfs(&vfs, &map_name) {
@@ -3154,30 +3230,91 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
         }
     };
 
+    // Publish global distance-fog presence immediately (~15 ms in) so canonical pipeline warmup
+    // compiles with the exact `DISTANCE_FOG` state this map needs (e.g. off on `fueldump`, on on
+    // `oasis` / `radar` / `goldrush` / `battery`).
+    let has_global_fog = super::fog::map_fog_sources(&bsp, &shaders).0.is_some();
+    fog_hint.store(if has_global_fog { 2 } else { 1 }, Ordering::Release);
+
     // Map weather (`worldspawn` "atmosphere", e.g. radar `T=RAIN,...`) and the roof-clipping
     // ceiling map used by the rain / snow particles in `vfx::weather`.
     let weather = crate::vfx::detect_map_weather(&bsp);
-    let ceiling = if weather != crate::vfx::WeatherKind::None {
-        tracing::info!(map = %map_name, ?weather, "map weather enabled");
-        crate::vfx::SkyCeilingMap::from_bsp(&bsp, crate::vfx::DEFAULT_SKY_CELL_SIZE)
-    } else {
-        crate::vfx::SkyCeilingMap::empty()
-    };
-    let clip = Arc::new(ClipMap::from_bsp(&bsp));
-
     let patch_subdiv = adaptive_patch_subdivisions(&bsp, patch_subdivisions_tier);
-    let lightmaps = build_map_lightmaps(
-        &bsp,
-        &vfs,
-        &map_name,
-        &mut images,
-        settings.lightmap_overbright,
-    );
+
+    // Run independent BSP preprocessing passes concurrently across `ComputeTaskPool`:
+    // weather ceiling map, collision `ClipMap`, face-to-PVS-cluster table, and lightmap atlas.
+    let (ceiling, clip, face_clusters, lightmaps) = if let Some(pool) = ComputeTaskPool::try_get()
+        && pool.thread_num() > 1
+    {
+        let bsp_ref = &*bsp;
+        let vfs_ref = &*vfs;
+        let map_name_ref = map_name.as_str();
+        let overbright = settings.lightmap_overbright;
+        let mut lm_images = images.fork();
+        let mut ceiling_out = None;
+        let mut clip_out = None;
+        let mut clusters_out = None;
+        let mut lightmaps_out = None;
+        pool.scope(|scope| {
+            scope.spawn(async {
+                if weather != crate::vfx::WeatherKind::None {
+                    tracing::info!(map = %map_name_ref, ?weather, "map weather enabled");
+                    ceiling_out = Some(crate::vfx::SkyCeilingMap::from_bsp(
+                        bsp_ref,
+                        crate::vfx::DEFAULT_SKY_CELL_SIZE,
+                    ));
+                } else {
+                    ceiling_out = Some(crate::vfx::SkyCeilingMap::empty());
+                }
+            });
+            scope.spawn(async {
+                clip_out = Some(Arc::new(ClipMap::from_bsp(bsp_ref)));
+            });
+            scope.spawn(async {
+                clusters_out = Some(build_face_cluster_map(bsp_ref));
+            });
+            scope.spawn(async {
+                lightmaps_out = Some(build_map_lightmaps(
+                    bsp_ref,
+                    vfs_ref,
+                    map_name_ref,
+                    &mut lm_images,
+                    overbright,
+                ));
+            });
+        });
+        images.extend(lm_images);
+        (
+            ceiling_out.expect("ceiling task"),
+            clip_out.expect("clip task"),
+            clusters_out.expect("clusters task"),
+            lightmaps_out.expect("lightmaps task"),
+        )
+    } else {
+        let ceiling = if weather != crate::vfx::WeatherKind::None {
+            tracing::info!(map = %map_name, ?weather, "map weather enabled");
+            crate::vfx::SkyCeilingMap::from_bsp(&bsp, crate::vfx::DEFAULT_SKY_CELL_SIZE)
+        } else {
+            crate::vfx::SkyCeilingMap::empty()
+        };
+        let clip = Arc::new(ClipMap::from_bsp(&bsp));
+        let face_clusters = build_face_cluster_map(&bsp);
+        let lightmaps = build_map_lightmaps(
+            &bsp,
+            &vfs,
+            &map_name,
+            &mut images,
+            settings.lightmap_overbright,
+        );
+        (ceiling, clip, face_clusters, lightmaps)
+    };
     // The decoded pages own the lightmap texels now; drop the raw RGB8 lump (#214).
     if let Some(map) = Arc::get_mut(&mut bsp) {
         map.lightmaps = Vec::new();
     }
-    // Tangents only feed normal / height maps, which exist only with procedural PBR maps.
+    // Tangents only feed normal / height maps, which exist only with procedural PBR maps on
+    // lit non-water surfaces (skipping unlit / foliage / water saves MikkTSpace CPU time and
+    // avoids unnecessary `VERTEX_TANGENTS` pipeline permutations).
     let want_tangents = settings.profile().procedural_normals;
 
     // Borrow each ShaderDef from the library instead of cloning it (#211).
@@ -3191,6 +3328,7 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
         |face: &BspFace, shader_def: &ShaderDef| face_lightmap_key(&lightmaps, face, shader_def);
     let overbright = settings.lightmap_overbright;
 
+    let t_pre = t_start.elapsed().as_millis();
     // 1. Batch worldspawn (*0) faces by `(spatial_cell, shader_idx, lightmap_num)`, unioning
     // all leaves' PVS clusters per batch so draw-call / entity count drops ~8x while retaining
     // tight spatial frustum & PVS bounds.
@@ -3239,7 +3377,6 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
             || shader.pbr_hint.is_glass
     };
 
-    let face_clusters = build_face_cluster_map(&bsp);
     // Key: `(cell, shader, lightmap binding, unclustered)`. Faces referenced by no clustered
     // leaf get their own always-visible batch instead of poisoning a clustered batch with `-1`
     // (which `BspVisData` treats as visible from everywhere, #214).
@@ -3278,11 +3415,13 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
             let batch = world_batches
                 .entry((cell, shader_idx, lm_key, unclustered, foliage))
                 .or_insert_with(|| {
-                    let mut builder =
-                        MeshBatchBuilder::for_shader(shader_def, lm_key.has_lightmap(), overbright);
+                    let has_lm = lm_key.has_lightmap();
+                    let mut builder = MeshBatchBuilder::for_shader(shader_def, has_lm, overbright);
                     builder.foliage_height_scale = Some(foliage_scale);
                     builder.patch_subdivisions = patch_subdiv;
-                    builder.want_tangents = want_tangents;
+                    builder.want_tangents = want_tangents
+                        && !shader_def.pbr_hint.is_water
+                        && !material_is_unlit(shader_def, has_lm);
                     builder
                 });
             batch.clusters.extend(clusters_for_face.iter().copied());
@@ -3293,7 +3432,6 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
 
     // Every `(shader, has_lightmap)` material the map needs: its textures are decoded here.
     let mut material_keys: BTreeSet<(usize, bool)> = BTreeSet::new();
-    let mut prepared_batches = Vec::with_capacity(world_batches.len());
     let mut shadow_groups: HashMap<
         (
             [i32; 3],
@@ -3303,7 +3441,21 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
         ShadowCasterBuilder,
     > = HashMap::new();
     let mut foliage_instances = 0usize;
-    for ((cell, shader_idx, lm_key, unclustered, foliage), mut builder) in world_batches {
+
+    struct WorldBatchWork {
+        name: String,
+        shader_idx: usize,
+        has_lightmap: bool,
+        lightmap: Option<(Handle<Image>, Rect)>,
+        pvs: PvsCluster,
+        builder: MeshBatchBuilder,
+        allow_sway: bool,
+        deform_vertexes: Option<Vec<DeformVertexes>>,
+        casts_shadows: bool,
+        foliage: bool,
+    }
+    let mut world_work = Vec::with_capacity(world_batches.len());
+    for ((cell, shader_idx, lm_key, unclustered, foliage), builder) in world_batches {
         foliage_instances += builder.foliage_instances;
         if builder.is_empty() {
             continue;
@@ -3314,25 +3466,16 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
         let has_lightmap = lightmap.is_some();
         material_keys.insert((shader_idx, has_lightmap));
         let def = shader_defs.get(shader_idx).map(|d| &**d);
-        let deform_def = def.filter(|_| builder.deform.is_some());
-        let deform_aabb = deform_def.and_then(|def| builder.deform_aabb(&def.deform_vertexes));
-        let deform = builder.deform.take();
-        // #195 Capture rest positions ONLY for explicitly non-solid / alpha-masked / distanceCull
-        // foliage and banner batches (never solid brushwork, never competing with Q3DeformedSurface).
-        let sway = if deform.is_none()
+        let has_deform = builder.deform.is_some() && def.is_some();
+        let allow_sway = !has_deform
             && def.is_some_and(|def| {
                 (compute_exp_meta_flags(def, has_lightmap, None) & Q3_META_ALLOW_FOLIAGE_SWAY) != 0
-            }) {
-            Some(VisualLabFoliageSway::from_geometry(
-                &builder.positions,
-                &builder.uv0s,
-            ))
+            });
+        let deform_vertexes = if has_deform {
+            def.map(|d| d.deform_vertexes.clone())
         } else {
             None
         };
-        let deform = deform.zip(deform_def).map(|(capture, def)| {
-            Q3DeformedSurface::from_capture(def.deform_vertexes.clone(), capture)
-        });
         // Foliage-only batches (grass / bushes) skip the alpha-tested CSM passes (#213).
         let foliage_only = builder.solid_faces == 0;
         let mut casts_shadows = !foliage_only
@@ -3340,8 +3483,8 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
         // Static opaque casters merge into their cell's depth-only sun caster (#213); alpha-tested
         // (cut-out), deformed and swaying batches keep casting with their own material.
         if casts_shadows
-            && deform.is_none()
-            && sway.is_none()
+            && !has_deform
+            && !allow_sway
             && let Some(def) = def
             && map_alpha_mode(def) == AlphaMode::Opaque
         {
@@ -3351,12 +3494,7 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
                 .append_batch(&builder);
             casts_shadows = false;
         }
-        let mut mesh = builder.build_mesh();
-        if deform.is_none() && sway.is_none() {
-            // Static geometry is never touched on the CPU again: GPU-only after upload (#204).
-            mesh.asset_usage = RenderAssetUsages::RENDER_WORLD;
-        }
-        prepared_batches.push(PreparedBatch {
+        world_work.push(WorldBatchWork {
             name: format!(
                 "WorldBatch_{}_{}_{}_s{shader_idx}_lm{}",
                 cell[0],
@@ -3368,14 +3506,51 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
             has_lightmap,
             lightmap,
             pvs,
-            mesh,
-            sway,
-            deform,
-            deform_aabb,
+            builder,
+            allow_sway,
+            deform_vertexes,
             casts_shadows,
             foliage,
         });
     }
+
+    // Build all world batch meshes (including MikkTSpace tangent generation) in parallel.
+    let prepared_batches: Vec<PreparedBatch> = parallel_map_chunks(world_work, |chunk| {
+        chunk
+            .into_iter()
+            .map(|mut work| {
+                let deform_aabb = work
+                    .deform_vertexes
+                    .as_deref()
+                    .and_then(|deforms| work.builder.deform_aabb(deforms));
+                let deform =
+                    work.builder.deform.take().zip(work.deform_vertexes).map(
+                        |(capture, deforms)| Q3DeformedSurface::from_capture(deforms, capture),
+                    );
+                let sway = work.allow_sway.then(|| {
+                    VisualLabFoliageSway::from_geometry(&work.builder.positions, &work.builder.uv0s)
+                });
+                let mut mesh = work.builder.build_mesh();
+                if deform.is_none() && sway.is_none() {
+                    // Static geometry is never touched on the CPU again: GPU-only after upload (#204).
+                    mesh.asset_usage = RenderAssetUsages::RENDER_WORLD;
+                }
+                PreparedBatch {
+                    name: work.name,
+                    shader_idx: work.shader_idx,
+                    has_lightmap: work.has_lightmap,
+                    lightmap: work.lightmap,
+                    pvs: work.pvs,
+                    mesh,
+                    sway,
+                    deform,
+                    deform_aabb,
+                    casts_shadows: work.casts_shadows,
+                    foliage: work.foliage,
+                }
+            })
+            .collect()
+    });
 
     let shadow_casters: Vec<PreparedShadowCaster> = shadow_groups
         .into_iter()
@@ -3391,7 +3566,17 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
         .collect();
 
     // 2. Build inline brush submodels (*1, *2, ...) as separate mesh parts stored in LoadedMapAssets.
-    let mut inline_parts: Vec<(usize, Vec<PreparedPart>)> = Vec::new();
+    struct InlinePartWork {
+        model_idx: usize,
+        shader_idx: usize,
+        has_lightmap: bool,
+        lightmap: Option<Handle<Image>>,
+        lightmap_uv_rect: Rect,
+        builder: MeshBatchBuilder,
+        deform_vertexes: Option<Vec<DeformVertexes>>,
+        casts_shadows: bool,
+    }
+    let mut inline_work: Vec<InlinePartWork> = Vec::new();
     for sub in bsp.inline_models() {
         let mut sub_batches: HashMap<(usize, BatchLightmap), MeshBatchBuilder> = HashMap::new();
         for face_idx in sub.face_range {
@@ -3407,18 +3592,19 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
             }
             let (lm_key, lm_tile) = lightmap_key(face, shader_def);
             let batch = sub_batches.entry((shader_idx, lm_key)).or_insert_with(|| {
-                let mut b =
-                    MeshBatchBuilder::for_shader(shader_def, lm_key.has_lightmap(), overbright);
+                let has_lm = lm_key.has_lightmap();
+                let mut b = MeshBatchBuilder::for_shader(shader_def, has_lm, overbright);
                 b.patch_subdivisions = patch_subdiv;
-                b.want_tangents = want_tangents;
+                b.want_tangents = want_tangents
+                    && !shader_def.pbr_hint.is_water
+                    && !material_is_unlit(shader_def, has_lm);
                 b
             });
             batch.uv1_tile = lm_tile;
             batch.append_face(&bsp, face_idx, face);
         }
 
-        let mut parts = Vec::new();
-        for ((shader_idx, lm_key), mut builder) in sub_batches {
+        for ((shader_idx, lm_key), builder) in sub_batches {
             if builder.is_empty() {
                 continue;
             }
@@ -3426,36 +3612,68 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
             let has_lightmap = lm_binding.is_some();
             material_keys.insert((shader_idx, has_lightmap));
             let def = shader_defs.get(shader_idx).map(|d| &**d);
-            let deform_aabb = def.and_then(|def| builder.deform_aabb(&def.deform_vertexes));
-            let deform = builder.deform.take().and_then(|capture| {
-                def.map(|def| Q3DeformedSurface::from_capture(def.deform_vertexes.clone(), capture))
-            });
+            let deform_vertexes = if builder.deform.is_some() {
+                def.map(|d| d.deform_vertexes.clone())
+            } else {
+                None
+            };
             let casts_shadows = builder.solid_faces > 0
                 && !def.is_some_and(|def| should_skip_world_shadow_caster(def, has_lightmap));
-            let mut mesh = builder.build_mesh();
-            if deform.is_none() {
-                // Deformed parts are cloned per placement on the CPU; static ones never (#204).
-                mesh.asset_usage = RenderAssetUsages::RENDER_WORLD;
-            }
             let (lightmap, lightmap_uv_rect) = match lm_binding {
                 Some((image, rect)) => (Some(image), rect),
                 None => (None, Rect::new(0.0, 0.0, 1.0, 1.0)),
             };
-            parts.push(PreparedPart {
+            inline_work.push(InlinePartWork {
+                model_idx: sub.index,
                 shader_idx,
                 has_lightmap,
                 lightmap,
                 lightmap_uv_rect,
-                mesh,
-                deform,
-                deform_aabb,
+                builder,
+                deform_vertexes,
                 casts_shadows,
             });
         }
-        if !parts.is_empty() {
-            inline_parts.push((sub.index, parts));
-        }
     }
+
+    let built_inline: Vec<(usize, PreparedPart)> = parallel_map_chunks(inline_work, |chunk| {
+        chunk
+            .into_iter()
+            .map(|mut work| {
+                let deform_aabb = work
+                    .deform_vertexes
+                    .as_deref()
+                    .and_then(|deforms| work.builder.deform_aabb(deforms));
+                let deform =
+                    work.builder.deform.take().zip(work.deform_vertexes).map(
+                        |(capture, deforms)| Q3DeformedSurface::from_capture(deforms, capture),
+                    );
+                let mut mesh = work.builder.build_mesh();
+                if deform.is_none() {
+                    // Deformed parts are cloned per placement on the CPU; static ones never (#204).
+                    mesh.asset_usage = RenderAssetUsages::RENDER_WORLD;
+                }
+                (
+                    work.model_idx,
+                    PreparedPart {
+                        shader_idx: work.shader_idx,
+                        has_lightmap: work.has_lightmap,
+                        lightmap: work.lightmap,
+                        lightmap_uv_rect: work.lightmap_uv_rect,
+                        mesh,
+                        deform,
+                        deform_aabb,
+                        casts_shadows: work.casts_shadows,
+                    },
+                )
+            })
+            .collect()
+    });
+    let mut inline_by_model: HashMap<usize, Vec<PreparedPart>> = HashMap::new();
+    for (model_idx, part) in built_inline {
+        inline_by_model.entry(model_idx).or_default().push(part);
+    }
+    let inline_parts: Vec<(usize, Vec<PreparedPart>)> = inline_by_model.into_iter().collect();
 
     // Initial placement for visible inline brush entities (doors, bridges, props).
     let mut placements = Vec::new();
@@ -3495,84 +3713,259 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
         });
     }
 
-    // 3. Decode / generate every map texture (diffuse, animMap frames, stage layers, PBR maps).
-    for &(shader_idx, has_lightmap) in &material_keys {
-        let fallback;
-        let def = match shader_defs.get(shader_idx) {
-            Some(def) => &**def,
-            None => {
-                fallback = ShaderLibrary::default_for_texture("missing");
-                &fallback
-            }
-        };
-        load_shader_textures(
-            def,
-            has_lightmap,
-            false,
-            &vfs,
-            &settings,
-            &mut textures,
-            &mut images,
-        );
-    }
-    drop(shader_defs);
-
-    // 4. Sky farbox atlas (decoded here instead of on the frame the sky spawns).
-    let sky_farbox =
-        super::sky::prefetch_sky_farbox(&bsp, &shaders, &vfs, &mut textures, &mut images);
-
-    // 5. Pre-warm stock characters and held weapons so their first sight mid-combat does not
-    // parse models / decode textures on the main thread.
-    if let Some(characters) = characters.as_mut() {
-        characters.prewarm_stock(&vfs);
-        for model_shader in characters.stock_surface_shaders() {
-            super::models::prewarm_model_shader_textures(
-                &model_shader,
-                &vfs,
-                &shaders,
-                &settings,
-                &mut textures,
-                &mut images,
-            );
-        }
-    }
-    if let Some(weapons) = weapons.as_mut() {
-        for model_shader in weapons.prewarm_stock(&vfs) {
-            super::models::prewarm_model_shader_textures(
-                &model_shader,
-                &vfs,
-                &shaders,
-                &settings,
-                &mut textures,
-                &mut images,
-            );
-        }
-    }
-
-    // `misc_gamemodel` textures (the models spawn on the commit frame).
+    let t_meshes = t_start.elapsed().as_millis();
+    // 3. Pre-warm stock characters, held weapons, and `misc_gamemodel` LOD sets concurrently so
+    // we have the full set of map + model shader textures to decode in parallel, and keep the
+    // parsed `Md3LodSet`s so `spawn_misc_gamemodels_system` does zero VFS/MD3 parsing on main.
     let mut gamemodel_paths: Vec<String> = super::gamemodels::extract_misc_gamemodels(&bsp)
         .into_iter()
         .map(|spawn| spawn.model)
         .collect();
     gamemodel_paths.sort_unstable();
     gamemodel_paths.dedup();
-    for path in gamemodel_paths {
-        let Ok(model) = etgold_models::Md3Model::load_from_vfs(&vfs, &path) else {
-            continue;
-        };
-        for idx in 0..model.surfaces.len() {
-            if let Some(shader) = model.resolve_shader(idx, None) {
-                super::models::prewarm_model_shader_textures(
-                    shader,
-                    &vfs,
-                    &shaders,
-                    &settings,
-                    &mut textures,
-                    &mut images,
-                );
+
+    let mut model_shader_names: BTreeSet<String> = BTreeSet::new();
+    let loaded_gamemodels: Vec<(String, Arc<etgold_models::Md3LodSet>)> = if let Some(pool) =
+        ComputeTaskPool::try_get()
+        && pool.thread_num() > 1
+    {
+        let vfs_ref = &*vfs;
+        let mut char_shaders = Vec::new();
+        let mut weap_shaders = Vec::new();
+        let mut gm_loaded = Vec::new();
+        pool.scope(|scope| {
+            if let Some(chars) = characters.as_mut() {
+                scope.spawn(async {
+                    chars.prewarm_stock(vfs_ref);
+                    char_shaders = chars.stock_surface_shaders();
+                });
+            }
+            if let Some(weaps) = weapons.as_mut() {
+                scope.spawn(async {
+                    weap_shaders = weaps.prewarm_stock(vfs_ref);
+                });
+            }
+            scope.spawn(async {
+                gm_loaded = parallel_map_chunks(gamemodel_paths, |chunk| {
+                    chunk
+                        .into_iter()
+                        .filter_map(|path| {
+                            let set =
+                                etgold_models::Md3LodSet::load_from_vfs(vfs_ref, &path).ok()?;
+                            Some((path.to_ascii_lowercase(), Arc::new(set)))
+                        })
+                        .collect()
+                });
+            });
+        });
+        model_shader_names.extend(char_shaders);
+        model_shader_names.extend(weap_shaders);
+        gm_loaded
+    } else {
+        if let Some(characters) = characters.as_mut() {
+            characters.prewarm_stock(&vfs);
+            model_shader_names.extend(characters.stock_surface_shaders());
+        }
+        if let Some(weapons) = weapons.as_mut() {
+            model_shader_names.extend(weapons.prewarm_stock(&vfs));
+        }
+        gamemodel_paths
+            .into_iter()
+            .filter_map(|path| {
+                let set = etgold_models::Md3LodSet::load_from_vfs(&vfs, &path).ok()?;
+                Some((path.to_ascii_lowercase(), Arc::new(set)))
+            })
+            .collect()
+    };
+    let mut prefetched_gamemodels: HashMap<String, Arc<etgold_models::Md3LodSet>> =
+        HashMap::with_capacity(loaded_gamemodels.len());
+    for (lower, set) in loaded_gamemodels {
+        for lod in &set.lods {
+            for idx in 0..lod.surfaces.len() {
+                if let Some(shader) = lod.resolve_shader(idx, None) {
+                    model_shader_names.insert(shader.to_owned());
+                }
             }
         }
+        prefetched_gamemodels.insert(lower, set);
     }
+
+    let t_models = t_start.elapsed().as_millis();
+    // 4. Decode / generate every map & model texture (diffuse, animMap frames, stage layers,
+    // procedural PBR maps) plus the sky farbox in parallel across `ComputeTaskPool`.
+    // Ensure the checkerboard fallback handle exists once before forking per-worker caches.
+    let _ = textures.missing_fallback(&mut images);
+    enum TextureWorkItem {
+        MapShader {
+            shader_idx: usize,
+            has_lightmap: bool,
+        },
+        ModelShader(String),
+    }
+
+    let workers = ComputeTaskPool::try_get()
+        .map_or(1, |p| p.thread_num())
+        .max(1);
+    let sky_farbox: Option<PrefetchedSkyFarbox> = if workers <= 1 {
+        for &(shader_idx, has_lightmap) in &material_keys {
+            let fallback;
+            let def = match shader_defs.get(shader_idx) {
+                Some(def) => &**def,
+                None => {
+                    fallback = ShaderLibrary::default_for_texture("missing");
+                    &fallback
+                }
+            };
+            load_shader_textures(
+                def,
+                has_lightmap,
+                false,
+                &vfs,
+                &settings,
+                &mut textures,
+                &mut images,
+            );
+        }
+        for model_shader in &model_shader_names {
+            super::models::prewarm_model_shader_textures(
+                model_shader,
+                &vfs,
+                &shaders,
+                &settings,
+                &mut textures,
+                &mut images,
+            );
+        }
+        super::sky::prefetch_sky_farbox(&bsp, &shaders, &vfs, &mut textures, &mut images)
+    } else {
+        // Group work items by normalized primary diffuse texture so two workers never decode
+        // the same diffuse image or generate duplicate PBR maps.
+        let mut diffuse_bucket: HashMap<String, usize> = HashMap::new();
+        let mut next_bucket = 0usize;
+        let mut buckets: Vec<Vec<TextureWorkItem>> = (0..workers).map(|_| Vec::new()).collect();
+        let mut assign_bucket = |key: String| -> usize {
+            *diffuse_bucket.entry(key).or_insert_with(|| {
+                let b = next_bucket % workers;
+                next_bucket += 1;
+                b
+            })
+        };
+        for &(shader_idx, has_lightmap) in &material_keys {
+            let primary = shader_defs
+                .get(shader_idx)
+                .map(|def| {
+                    normalize_shader_name(
+                        def.primary_diffuse_texture().unwrap_or(def.name.as_str()),
+                    )
+                })
+                .unwrap_or_else(|| "missing".to_owned());
+            let b = assign_bucket(primary);
+            buckets[b].push(TextureWorkItem::MapShader {
+                shader_idx,
+                has_lightmap,
+            });
+        }
+        for model_shader in model_shader_names {
+            let def = shaders.get_or_default_cow(&model_shader);
+            let primary =
+                normalize_shader_name(def.primary_diffuse_texture().unwrap_or(def.name.as_str()));
+            let b = assign_bucket(primary);
+            buckets[b].push(TextureWorkItem::ModelShader(model_shader));
+        }
+
+        let base_sidecar_hits = textures.sidecar_hits;
+        let pool = ComputeTaskPool::get();
+        let shader_defs_ref = &shader_defs;
+        let vfs_ref = &*vfs;
+        let shaders_ref = &*shaders;
+        let settings_ref = &settings;
+        let bsp_ref = &*bsp;
+        let base_textures_ref = &textures;
+        let base_images_ref = &images;
+        let mut sky_farbox_out: Option<PrefetchedSkyFarbox> = None;
+
+        let shards = pool.scope(|scope| {
+            scope.spawn(async {
+                let mut local_tex = base_textures_ref.staging_copy();
+                let mut local_img = base_images_ref.fork();
+                let fb = super::sky::prefetch_sky_farbox(
+                    bsp_ref,
+                    shaders_ref,
+                    vfs_ref,
+                    &mut local_tex,
+                    &mut local_img,
+                );
+                sky_farbox_out = fb;
+                (local_tex, local_img)
+            });
+            for bucket in buckets {
+                if bucket.is_empty() {
+                    continue;
+                }
+                scope.spawn(async move {
+                    let mut local_tex = base_textures_ref.staging_copy();
+                    let mut local_img = base_images_ref.fork();
+                    for item in bucket {
+                        match item {
+                            TextureWorkItem::MapShader {
+                                shader_idx,
+                                has_lightmap,
+                            } => {
+                                let fallback;
+                                let def = match shader_defs_ref.get(shader_idx) {
+                                    Some(def) => &**def,
+                                    None => {
+                                        fallback = ShaderLibrary::default_for_texture("missing");
+                                        &fallback
+                                    }
+                                };
+                                load_shader_textures(
+                                    def,
+                                    has_lightmap,
+                                    false,
+                                    vfs_ref,
+                                    settings_ref,
+                                    &mut local_tex,
+                                    &mut local_img,
+                                );
+                            }
+                            TextureWorkItem::ModelShader(model_shader) => {
+                                super::models::prewarm_model_shader_textures(
+                                    &model_shader,
+                                    vfs_ref,
+                                    shaders_ref,
+                                    settings_ref,
+                                    &mut local_tex,
+                                    &mut local_img,
+                                );
+                            }
+                        }
+                    }
+                    (local_tex, local_img)
+                });
+            }
+        });
+
+        let mut added_sidecar_hits = 0usize;
+        for (local_tex, local_img) in shards {
+            added_sidecar_hits += local_tex.sidecar_hits.saturating_sub(base_sidecar_hits);
+            textures.absorb_staged(local_tex);
+            images.extend(local_img);
+        }
+        textures.sidecar_hits = base_sidecar_hits + added_sidecar_hits;
+        sky_farbox_out
+    };
+    drop(shader_defs);
+
+    tracing::debug!(
+        map = %map_name,
+        preprocess_ms = t_pre,
+        meshes_ms = t_meshes.saturating_sub(t_pre),
+        models_ms = t_models.saturating_sub(t_meshes),
+        textures_ms = t_start.elapsed().as_millis().saturating_sub(t_models),
+        total_ms = t_start.elapsed().as_millis(),
+        "prepared IBSP map off-thread"
+    );
 
     let spawn_transform = find_map_spawn_transform(&bsp);
     Some(PreparedMap {
@@ -3597,6 +3990,7 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
         spawn_transform,
         characters,
         weapons,
+        prefetched_gamemodels,
     })
 }
 
@@ -3625,6 +4019,7 @@ fn commit_prepared_map(prepared: PreparedMap, params: &mut MapLoaderParams) {
         spawn_transform,
         characters,
         weapons,
+        prefetched_gamemodels,
     } = prepared;
     // Despawn all entities belonging to the previously loaded map.
     for entity in &params.existing_map_entities {
@@ -3841,6 +4236,7 @@ fn commit_prepared_map(prepared: PreparedMap, params: &mut MapLoaderParams) {
     loaded.spawn_transform = spawn_transform;
     loaded.foliage_instances = foliage_instances;
     loaded.sky_clusters = sky_clusters;
+    loaded.prefetched_gamemodels = prefetched_gamemodels;
 }
 
 /// Prunes animation entries of dropped materials and runs the scheduled [`TextureCache`]
@@ -4701,8 +5097,8 @@ mod tests {
         assert!(mesh.attribute(Mesh::ATTRIBUTE_NORMAL).is_some());
         assert!(mesh.attribute(Mesh::ATTRIBUTE_UV_0).is_some());
         assert!(mesh.attribute(Mesh::ATTRIBUTE_UV_1).is_some());
-        // Neutral white vertex colours are not uploaded (#213).
-        assert!(mesh.attribute(Mesh::ATTRIBUTE_COLOR).is_none());
+        // Unified `VERTEX_COLORS` layout avoids compiling duplicate shader permutations.
+        assert!(mesh.attribute(Mesh::ATTRIBUTE_COLOR).is_some());
         // 3 planar verts + adaptive patch: curved along U (7 columns), extruded along V
         // (2 rows) = 14 verts (instead of the fixed 7*7 = 49).
         assert_eq!(mesh.count_vertices(), 17);
@@ -4722,7 +5118,7 @@ mod tests {
         let lean = lean.build_mesh();
         assert!(lean.attribute(Mesh::ATTRIBUTE_TANGENT).is_none());
         assert!(lean.attribute(Mesh::ATTRIBUTE_UV_1).is_none());
-        assert!(lean.attribute(Mesh::ATTRIBUTE_COLOR).is_none());
+        assert!(lean.attribute(Mesh::ATTRIBUTE_COLOR).is_some());
 
         // Verify PvsCluster visibility queries.
         let c0 = PvsCluster::single(0);

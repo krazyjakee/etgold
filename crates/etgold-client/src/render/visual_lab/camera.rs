@@ -7,7 +7,9 @@ use bevy::anti_alias::smaa::{Smaa, SmaaPreset};
 use bevy::anti_alias::taa::TemporalAntiAliasing;
 use bevy::camera::Hdr;
 use bevy::core_pipeline::prepass::{DeferredPrepass, DepthPrepass, MotionVectorPrepass};
-use bevy::light::{FogVolume, GeneratedEnvironmentMapLight, VolumetricFog, VolumetricLight};
+use bevy::light::{
+    EnvironmentMapLight, FogVolume, GeneratedEnvironmentMapLight, VolumetricFog, VolumetricLight,
+};
 use bevy::pbr::ScreenSpaceReflections;
 use bevy::prelude::*;
 use bevy::render::camera::{MipBias, TemporalJitter};
@@ -16,9 +18,10 @@ use super::{
     EffectiveVisualLab, IblProbeMode, VisualLabAaMode, VisualLabConfig, VisualLabDiagnostics,
     VisualLabRuntimeAssets,
 };
-use crate::render::bsp_loader::LoadedMapAssets;
+use crate::render::bsp_loader::{LoadedMapAssets, MapLoadState};
 use crate::render::fog::{FogSpec, GlobalFogState};
 use crate::render::lighting::{MapEntity, MapSunLight};
+use crate::render::pipeline_warmup::WarmupPlaceholderIbl;
 use crate::render::presets::{RenderSettings, VisualPreset};
 use crate::render::sky::SkyPortalCamera;
 
@@ -78,11 +81,17 @@ pub fn apply_visual_lab_camera_system(
     config: Res<VisualLabConfig>,
     settings: Res<RenderSettings>,
     loaded_map: Res<LoadedMapAssets>,
+    map_load: Option<Res<MapLoadState>>,
     fog_state: Res<GlobalFogState>,
     mut runtime: ResMut<VisualLabRuntimeAssets>,
     mut diag: ResMut<VisualLabDiagnostics>,
-    cameras: Query<
-        (Entity, Ref<Camera3d>),
+    mut cameras: Query<
+        (
+            Entity,
+            Ref<Camera3d>,
+            Has<WarmupPlaceholderIbl>,
+            Option<&mut EnvironmentMapLight>,
+        ),
         (
             Without<SkyPortalCamera>,
             Without<crate::render::multiview::MultiviewCamera>,
@@ -103,7 +112,7 @@ pub fn apply_visual_lab_camera_system(
     let profile = settings.profile();
     let ibl_id = runtime.ibl_cubemap.as_ref().map(Handle::id);
     let state_key = (eff, settings.preset, runtime.has_sun, ibl_id);
-    let has_new_camera = cameras.iter().any(|(_, cam)| cam.is_added());
+    let has_new_camera = cameras.iter().any(|(_, cam, _, _)| cam.is_added());
     // The volume is a `MapEntity`: a map change despawns it (and spawns a new sun).
     let volume_lost = runtime
         .volumetric_volume
@@ -163,7 +172,7 @@ pub fn apply_visual_lab_camera_system(
         }
     }
     // The volume rides on the (first) game camera so it always surrounds the view.
-    let fog_anchor = cameras.iter().next().map(|(e, _)| e);
+    let fog_anchor = cameras.iter().next().map(|(e, _, _, _)| e);
     if volumetric_eligible && let Some(anchor) = fog_anchor {
         let density = volumetric_density(eff.volumetric_intensity, fog_state.effective());
         // Pure scattering (air): out-scattering only, white albedo (the sun's own colour tints
@@ -206,7 +215,8 @@ pub fn apply_visual_lab_camera_system(
     let taa = eff.aa_mode == VisualLabAaMode::Taa;
 
     // Apply per-camera Visual Lab components cleanly.
-    for (cam_entity, _) in &cameras {
+    let map_loading = map_load.as_deref().is_some_and(MapLoadState::is_loading);
+    for (cam_entity, _, has_placeholder_ibl, mut env_map_light) in &mut cameras {
         let mut ec = commands.entity(cam_entity);
 
         if needs_hdr {
@@ -221,14 +231,33 @@ pub fn apply_visual_lab_camera_system(
         {
             // Calibrated for Quake-unit exposure (~300–1200 cd/m^2).
             let intensity = (eff.ibl_intensity * 650.0).clamp(0.0, 2000.0);
+            // Keep pre-allocated 32x32 `EnvironmentMapLight` targets in place so Bevy never drops
+            // `ENVIRONMENT_MAP` for a frame while waiting for fresh GPU cubemap images; just update
+            // intensity so `extract_generated_environment_map_entities` filters directly into them.
+            if has_placeholder_ibl {
+                ec.remove::<WarmupPlaceholderIbl>();
+            }
+            if let Some(env) = env_map_light.as_deref_mut() {
+                env.intensity = intensity;
+                env.rotation = Quat::IDENTITY;
+                env.affects_lightmapped_mesh_diffuse = false;
+            }
             ec.insert(GeneratedEnvironmentMapLight {
                 environment_map: cubemap,
                 intensity,
                 rotation: Quat::IDENTITY,
                 affects_lightmapped_mesh_diffuse: false,
             });
-        } else {
+        } else if eff.ibl && has_placeholder_ibl && map_loading {
+            // Keep the zero-intensity pre-allocated `EnvironmentMapLight` while the background map
+            // load is still running so prewarmed pipelines keep `ENVIRONMENT_MAP` enabled.
             ec.remove::<GeneratedEnvironmentMapLight>();
+        } else {
+            ec.remove::<(
+                GeneratedEnvironmentMapLight,
+                EnvironmentMapLight,
+                WarmupPlaceholderIbl,
+            )>();
         }
 
         // #190 VolumetricFog on camera
