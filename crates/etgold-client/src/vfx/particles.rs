@@ -5374,7 +5374,9 @@ mod tests {
         // Dry MP40 shot with `cg_muzzleFlashDlight 1` suppresses muzzle dlight.
         app.world_mut().remove_resource::<MapCollision>();
         let mut store = crate::ui::CvarStore::default();
-        let _ = store.0.register("cg_muzzleFlashDlight", "1", etgold_cvar::CvarFlags::ARCHIVE);
+        let _ = store
+            .0
+            .register("cg_muzzleFlashDlight", "1", etgold_cvar::CvarFlags::ARCHIVE);
         app.insert_resource(store);
         app.world_mut()
             .resource_mut::<Messages<SpawnVfxEvent>>()

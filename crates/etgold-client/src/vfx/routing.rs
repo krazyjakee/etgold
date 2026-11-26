@@ -866,8 +866,7 @@ pub fn route_cgame_vfx(out: &CGameOutput, ctx: &VfxRouteCtx<'_>, rng: &mut u32) 
                             let right = forward.cross(Vec3::Y).normalize_or(Vec3::X);
                             SpawnVfxEvent::ShellCasing {
                                 pos: muzzle - forward * 12.0 + right * 2.0,
-                                vel: right * (55.0 + roll * 50.0)
-                                    + Vec3::Y * (95.0 + roll * 60.0)
+                                vel: right * (55.0 + roll * 50.0) + Vec3::Y * (95.0 + roll * 60.0)
                                     - forward * 10.0
                                     + carrier_vel,
                                 model: BrassModel::SmallGun,
@@ -910,10 +909,7 @@ pub fn route_cgame_vfx(out: &CGameOutput, ctx: &VfxRouteCtx<'_>, rng: &mut u32) 
             match ev.kind {
                 VfxKind::MuzzleFlash | VfxKind::BrassEject => continue,
                 VfxKind::FlameStream => {
-                    if let Some(idx) = explicit_flame_origins
-                        .iter()
-                        .position(|o| *o == ev.origin)
-                    {
+                    if let Some(idx) = explicit_flame_origins.iter().position(|o| *o == ev.origin) {
                         explicit_flame_origins.swap_remove(idx);
                         continue;
                     }
@@ -1698,8 +1694,12 @@ mod tests {
 
         let shared_origin = glam::Vec3::new(100.0, 200.0, 24.0);
         let mut anchors = MuzzleAnchors::default();
-        anchors.entities.insert(4, (Vec3::new(10.0, 2.0, 3.0), Vec3::X));
-        anchors.entities.insert(5, (Vec3::new(20.0, 2.0, 3.0), Vec3::Z));
+        anchors
+            .entities
+            .insert(4, (Vec3::new(10.0, 2.0, 3.0), Vec3::X));
+        anchors
+            .entities
+            .insert(5, (Vec3::new(20.0, 2.0, 3.0), Vec3::Z));
         anchors.first_person = Some((1, Vec3::new(1.0, 2.0, 3.0), Vec3::NEG_Z));
         anchors.first_person_b = Some((Vec3::new(-1.0, 2.0, 3.0), Vec3::NEG_Z));
         anchors.first_person_brass = Some(FirstPersonBrass {
@@ -1781,8 +1781,14 @@ mod tests {
             vec![
                 (Vec3::new(10.0, 2.0, 3.0), WeaponId::Mp40.as_i32() as u16),
                 (Vec3::new(20.0, 2.0, 3.0), WeaponId::Kar98.as_i32() as u16),
-                (Vec3::new(1.0, 2.0, 3.0), WeaponId::AkimboColt.as_i32() as u16),
-                (Vec3::new(-1.0, 2.0, 3.0), WeaponId::AkimboColt.as_i32() as u16),
+                (
+                    Vec3::new(1.0, 2.0, 3.0),
+                    WeaponId::AkimboColt.as_i32() as u16
+                ),
+                (
+                    Vec3::new(-1.0, 2.0, 3.0),
+                    WeaponId::AkimboColt.as_i32() as u16
+                ),
             ]
         );
         let local_brass: Vec<Vec3> = routed

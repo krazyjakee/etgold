@@ -1971,7 +1971,10 @@ mod tests {
         // pos.z = 100 + 40*2 - 0.5*(800*0.2)*2 = 100 + 80 - 160 = 20.0
         // (quadratic would have subtracted 320 instead of 160).
         let pos = bg_evaluate_trajectory_with_gravity(&tr, 3_000, DEFAULT_GRAVITY);
-        assert!((pos - Vec3::new(20.0, 16.0, 20.0)).length() < 1e-4, "{pos:?}");
+        assert!(
+            (pos - Vec3::new(20.0, 16.0, 20.0)).length() < 1e-4,
+            "{pos:?}"
+        );
         // vel.z = 40 - (800*0.2)*2 = 40 - 320 = -280.0
         let vel = bg_evaluate_trajectory_delta_with_gravity(&tr, 3_000, DEFAULT_GRAVITY);
         assert!(

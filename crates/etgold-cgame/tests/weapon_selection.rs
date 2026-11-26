@@ -413,14 +413,22 @@ fn weapon_bank_cycles_adjacent_eligible_slots_and_restores_last_used() {
     let (w, _) = step(&mut sel, &mut ps, &mut t, |s, c, con| {
         s.weapon_bank(c, 3, con)
     });
-    assert_eq!(w, W::Thompson, "restores last-used weapon when re-entering bank 3");
+    assert_eq!(
+        w,
+        W::Thompson,
+        "restores last-used weapon when re-entering bank 3"
+    );
 }
 
 #[test]
 fn weapon_bank_cycles_two_entry_bank_without_sticking() {
     use WeaponId as W;
     // Bank 7 has exactly two entries: [Landmine, Adrenaline] (#384).
-    let mut ps = player(AXIS, &[W::Knife, W::Luger, W::Landmine, W::Adrenaline], W::Luger);
+    let mut ps = player(
+        AXIS,
+        &[W::Knife, W::Luger, W::Landmine, W::Adrenaline],
+        W::Luger,
+    );
     let mut sel = selection(W::Luger);
     let mut t = 1000;
 
@@ -476,7 +484,11 @@ fn weapon_bank_cycling_handles_dry_slots_and_disallowed_alternates() {
     assert_eq!(w, W::Mp40, "wraps past empty trailing slots to MP40");
 
     // Disallowed alternate (`cg_weapaltSwitches 0`): holding Kar98, GPG40, and MP40 skips GPG40.
-    let mut ps = player(AXIS, &[W::Knife, W::Luger, W::Mp40, W::Kar98, W::Gpg40], W::Kar98);
+    let mut ps = player(
+        AXIS,
+        &[W::Knife, W::Luger, W::Mp40, W::Kar98, W::Gpg40],
+        W::Kar98,
+    );
     let mut sel = selection(W::Kar98);
     sel.config.weap_bank_collisions = true;
     sel.config.weapalt_switches = false;
@@ -573,7 +585,10 @@ fn cg_weap_switch_no_ammo_sounds_controls_explicit_bank_and_alt_cues() {
     let out = rt
         .weapon_command(&CmdArgs::tokenize("weaponbank 8"))
         .expect("owned command");
-    assert!(out.audio.is_empty(), "unowned non-grenade bank stays silent");
+    assert!(
+        out.audio.is_empty(),
+        "unowned non-grenade bank stays silent"
+    );
 
     // Disabling `cg_weapSwitchNoAmmoSounds` silences the explicit bank failure.
     let mut cvars = BTreeMap::new();
@@ -583,10 +598,17 @@ fn cg_weap_switch_no_ammo_sounds_controls_explicit_bank_and_alt_cues() {
     let out = rt
         .weapon_command(&CmdArgs::tokenize("weaponbank 3"))
         .expect("owned command");
-    assert!(out.audio.is_empty(), "cvar=0 must suppress switch no-ammo sound");
+    assert!(
+        out.audio.is_empty(),
+        "cvar=0 must suppress switch no-ammo sound"
+    );
 
     // If another weapon in bank 3 IS loaded, the switch succeeds silently without a failure cue.
-    let mut ps_mixed = player(AXIS, &[W::Knife, W::Luger, W::Mp40, W::MobileMg42], W::Luger);
+    let mut ps_mixed = player(
+        AXIS,
+        &[W::Knife, W::Luger, W::Mp40, W::MobileMg42],
+        W::Luger,
+    );
     empty(&mut ps_mixed, W::Mp40);
     let mut rt_mixed = runtime_with_ps(ps_mixed);
     rt_mixed.weapon_selection.config.weap_bank_collisions = true;
@@ -594,7 +616,10 @@ fn cg_weap_switch_no_ammo_sounds_controls_explicit_bank_and_alt_cues() {
         .weapon_command(&CmdArgs::tokenize("weaponbank 3"))
         .expect("owned command");
     assert_eq!(rt_mixed.weapon_selection.selected(), W::MobileMg42);
-    assert!(out.audio.is_empty(), "successful bank switch must stay silent");
+    assert!(
+        out.audio.is_empty(),
+        "successful bank switch must stay silent"
+    );
 
     // `weapalt` onto an empty rifle grenade also respects `cg_weapSwitchNoAmmoSounds`.
     let mut ps_eng = player(AXIS, &[W::Knife, W::Luger, W::Kar98, W::Gpg40], W::Kar98);

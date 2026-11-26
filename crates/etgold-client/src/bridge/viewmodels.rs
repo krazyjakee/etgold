@@ -181,11 +181,7 @@ fn skill_available_level(
 ) -> bool {
     let idx = skill as usize;
     let enabled = level == 0
-        || table.is_none_or(|t| {
-            t[idx]
-                .get(usize::from(level - 1))
-                .is_none_or(|&xp| xp >= 0)
-        });
+        || table.is_none_or(|t| t[idx].get(usize::from(level - 1)).is_none_or(|&xp| xp >= 0));
     enabled && skills[idx] >= level
 }
 
@@ -1342,13 +1338,8 @@ fn sync_hud(
         if due {
             tracker.last_target_scan_ms = Some(t);
             let view = crosshair_view_from_render(&frame.output.render, predicted);
-            let target = crosshair_target(
-                hud,
-                snap,
-                view,
-                session,
-                &mut tracker.crosshair_colliders,
-            );
+            let target =
+                crosshair_target(hud, snap, view, session, &mut tracker.crosshair_colliders);
             if hud.feedback.crosshair_target != target {
                 hud.feedback.crosshair_target = target;
             }
@@ -1450,7 +1441,14 @@ fn hud_signature(hud: &HudViewModel) -> u64 {
         (v.time_left_secs.max(0.0).round() as u32).hash(&mut h);
     }
     let fb = &hud.feedback;
-    (fb.free_spectating, fb.airborne, fb.crosshair_suppressed, fb.playing, fb.warmup).hash(&mut h);
+    (
+        fb.free_spectating,
+        fb.airborne,
+        fb.crosshair_suppressed,
+        fb.playing,
+        fb.warmup,
+    )
+        .hash(&mut h);
     (fb.warmup_countdown_secs, fb.time_limit_ms, fb.lives_left).hash(&mut h);
     (
         fb.enemy_reinforce_secs,
@@ -1459,7 +1457,15 @@ fn hud_signature(hud: &HudViewModel) -> u64 {
     )
         .hash(&mut h);
     if let Some(t) = &fb.crosshair_target {
-        (t.client_num, &t.name, t.health, t.max_health, t.rank, t.is_player).hash(&mut h);
+        (
+            t.client_num,
+            &t.name,
+            t.health,
+            t.max_health,
+            t.rank,
+            t.is_player,
+        )
+            .hash(&mut h);
         discriminant(&t.class).hash(&mut h);
         discriminant(&t.team).hash(&mut h);
     }
@@ -2357,11 +2363,17 @@ mod tests {
         ps.ammoclip[35] = 5;
         ps.ammo[7] = 32;
         let val = player_ammo_value(&ps, &state, None);
-        assert_eq!((val.akimbo, val.ammo, val.clips, val.max_ammo), (6, 5, 32, 16));
+        assert_eq!(
+            (val.akimbo, val.ammo, val.clips, val.max_ammo),
+            (6, 5, 32, 16)
+        );
         assert_eq!(val.format_text(), "6:5/32");
         assert!((val.clip_fraction(ps.weapon).unwrap() - 11.0 / 16.0).abs() < 1e-6);
         apply_player_state(&mut hud, &ps, &state, 10_000);
-        assert_eq!((hud.ammo_akimbo, hud.ammo_clip, hud.ammo_reserve), (6, 5, 32));
+        assert_eq!(
+            (hud.ammo_akimbo, hud.ammo_clip, hud.ammo_reserve),
+            (6, 5, 32)
+        );
 
         // Unequal silenced Akimbo Luger pair: Luger (slot 2) = 3, akimbo (slot 36) = 7, reserve = 24.
         ps.weapon = WeaponId::AkimboSilencedLuger.as_i32();
@@ -2435,12 +2447,18 @@ mod tests {
         let supply = TeamLandmineSupply::from_entities(&[gm]);
         let mut hud = HudViewModel::default();
         apply_player_state_with_context(&mut hud, &ps, &state, 10_000, None, supply);
-        assert_eq!((hud.ammo_clip, hud.ammo_reserve, hud.ammo_akimbo), (3, -1, -1));
+        assert_eq!(
+            (hud.ammo_clip, hud.ammo_reserve, hud.ammo_akimbo),
+            (3, -1, -1)
+        );
 
         // Team switch to Axis shows Axis mine count (8).
         ps.persistant[PERS_TEAM] = 1; // Axis
         apply_player_state_with_context(&mut hud, &ps, &state, 10_000, None, supply);
-        assert_eq!((hud.ammo_clip, hud.ammo_reserve, hud.ammo_akimbo), (8, -1, -1));
+        assert_eq!(
+            (hud.ammo_clip, hud.ammo_reserve, hud.ammo_akimbo),
+            (8, -1, -1)
+        );
 
         // Arming/removing a mine updates the count.
         let gm_armed = EntityState {
@@ -2454,7 +2472,10 @@ mod tests {
 
         // Absent game manager (e.g. map change / before broadcast) degrades cleanly to 0.
         apply_player_state_with_context(&mut hud, &ps, &state, 10_000, None, None);
-        assert_eq!((hud.ammo_clip, hud.ammo_reserve, hud.ammo_akimbo), (0, -1, -1));
+        assert_eq!(
+            (hud.ammo_clip, hud.ammo_reserve, hud.ammo_akimbo),
+            (0, -1, -1)
+        );
     }
 
     #[test]
@@ -2462,7 +2483,10 @@ mod tests {
         // #378: closed door occludes teammate; open door restores teammate; named tank &
         // constructible marker report display name and applicable health.
         let mut state = recorded_state();
-        state.apply_configstring(CS_PLAYERS + 3, r"\n\^2TeammateThree\t\2\c\2\w\8\r\5\s\0000000");
+        state.apply_configstring(
+            CS_PLAYERS + 3,
+            r"\n\^2TeammateThree\t\2\c\2\w\8\r\5\s\0000000",
+        );
         state.objective_cs.apply_configstring(
             etgold_cgame::objectives::CS_SCRIPT_MOVER_NAMES,
             r"\120\the Tank",

@@ -683,9 +683,11 @@ impl MuzzleAnchors {
     #[must_use]
     pub fn anchor_for_hand(&self, entity_num: i32, left_hand: bool) -> Option<(Vec3, Vec3)> {
         match self.first_person {
-            Some((client, pos, dir)) if client == entity_num => {
-                Some(self.first_person_b.filter(|_| left_hand).unwrap_or((pos, dir)))
-            }
+            Some((client, pos, dir)) if client == entity_num => Some(
+                self.first_person_b
+                    .filter(|_| left_hand)
+                    .unwrap_or((pos, dir)),
+            ),
             _ => left_hand
                 .then(|| self.entities_b.get(&entity_num))
                 .flatten()
@@ -1056,11 +1058,7 @@ pub fn skill_available(
 ) -> bool {
     let idx = skill as usize;
     let enabled = level == 0
-        || table.is_none_or(|t| {
-            t[idx]
-                .get(usize::from(level - 1))
-                .is_none_or(|&xp| xp >= 0)
-        });
+        || table.is_none_or(|t| t[idx].get(usize::from(level - 1)).is_none_or(|&xp| xp >= 0));
     enabled && skills[idx] >= level
 }
 
@@ -1794,10 +1792,22 @@ mod tests {
         }
 
         // MG42 / Browning bipod: frame 0 deployed (`WEAPON_TYPE_SET`), frame 1 stowed.
-        assert_eq!(third_person_mod(30), Some(ThirdPersonMod::MgBipod { frame: 1 }));
-        assert_eq!(third_person_mod(47), Some(ThirdPersonMod::MgBipod { frame: 0 }));
-        assert_eq!(third_person_mod(49), Some(ThirdPersonMod::MgBipod { frame: 1 }));
-        assert_eq!(third_person_mod(50), Some(ThirdPersonMod::MgBipod { frame: 0 }));
+        assert_eq!(
+            third_person_mod(30),
+            Some(ThirdPersonMod::MgBipod { frame: 1 })
+        );
+        assert_eq!(
+            third_person_mod(47),
+            Some(ThirdPersonMod::MgBipod { frame: 0 })
+        );
+        assert_eq!(
+            third_person_mod(49),
+            Some(ThirdPersonMod::MgBipod { frame: 1 })
+        );
+        assert_eq!(
+            third_person_mod(50),
+            Some(ThirdPersonMod::MgBipod { frame: 0 })
+        );
 
         // Ordinary SMG carries no 3P mod attachment.
         assert_eq!(third_person_mod(3), None);
@@ -1903,7 +1913,10 @@ mod tests {
         syringe.mod_models[1] = Some("models/multiplayer/syringe/recovery".to_owned());
 
         let mut skills = [0u8; 7];
-        assert_eq!(syringe_custom_shader(&syringe, None, 1000, &skills, None), None);
+        assert_eq!(
+            syringe_custom_shader(&syringe, None, 1000, &skills, None),
+            None
+        );
         // Recovery window (0..650 ms) takes precedence over base and upgraded shaders.
         assert_eq!(
             syringe_custom_shader(&syringe, Some(1000), 1000, &skills, None),
@@ -1959,7 +1972,13 @@ mod tests {
             select_team_skin(2, Some("def"), Some("axis"), Some("allied")),
             Some("allied")
         );
-        assert_eq!(select_team_skin(2, Some("def"), Some("axis"), None), Some("def"));
-        assert_eq!(select_team_skin(3, Some("def"), Some("axis"), Some("allied")), Some("def"));
+        assert_eq!(
+            select_team_skin(2, Some("def"), Some("axis"), None),
+            Some("def")
+        );
+        assert_eq!(
+            select_team_skin(3, Some("def"), Some("axis"), Some("allied")),
+            Some("def")
+        );
     }
 }

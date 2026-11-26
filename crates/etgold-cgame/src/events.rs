@@ -1110,7 +1110,13 @@ fn muzzle_point(ctx: &EventContext<'_>, shooter: i32) -> Option<Vec3> {
             && let Some(aagun) = find_attached_mounted_weapon(ctx, shooter, EF_AAGUN_ACTIVE)
         {
             let barrel = (aagun.state.modelindex2 + 3).rem_euclid(4);
-            return Some(adjust_aa_gun_muzzle(aagun.origin, forward, right, up, barrel));
+            return Some(adjust_aa_gun_muzzle(
+                aagun.origin,
+                forward,
+                right,
+                up,
+                barrel,
+            ));
         }
         if ctx.view_e_flags & EF_MOUNTEDTANK != 0 {
             return Some(ctx.view_origin + forward * 48.0 + right * 8.0);
@@ -1148,7 +1154,13 @@ fn muzzle_point(ctx: &EventContext<'_>, shooter: i32) -> Option<Vec3> {
         if let Some(aagun) = aagun {
             let (forward, right, up) = etgold_physics::angle_vectors(aagun.angles);
             let barrel = (aagun.state.modelindex2 + 3).rem_euclid(4);
-            return Some(adjust_aa_gun_muzzle(aagun.origin, forward, right, up, barrel));
+            return Some(adjust_aa_gun_muzzle(
+                aagun.origin,
+                forward,
+                right,
+                up,
+                barrel,
+            ));
         }
     }
     if e.e_flags & EF_MOUNTEDTANK != 0 {
@@ -1193,8 +1205,7 @@ fn bullet_impact_surface(ctx: &EventContext<'_>, shooter: i32, end: Vec3) -> Opt
         return Some(SoundSurface::Water);
     }
     // `CG_MissileHitWall`: nothing at all on sky.
-    (solid.surface_flags & SURF_SKY == 0)
-        .then(|| sound_surface_from_flags(solid.surface_flags))
+    (solid.surface_flags & SURF_SKY == 0).then(|| sound_surface_from_flags(solid.surface_flags))
 }
 
 type TempEventKey = (i32, i32, i32, i32);
@@ -1800,14 +1811,12 @@ impl EventDispatcher {
                 // corrections for sequence numbers we already observed, and across batched
                 // weapon switches (`ChangeWeapon` / `ChangeWeapon2` / `WeaponSwitched`, #387).
                 let (stored_seq, stored_weapon) = self.predictable_event_weapons[slot];
-                let event_weapon = if seq < ops.event_sequence
-                    && stored_seq == seq
-                    && stored_weapon != 0
-                {
-                    stored_weapon
-                } else {
-                    active_weapon
-                };
+                let event_weapon =
+                    if seq < ops.event_sequence && stored_seq == seq && stored_weapon != 0 {
+                        stored_weapon
+                    } else {
+                        active_weapon
+                    };
                 self.predictable_event_weapons[slot] = (seq, event_weapon);
 
                 if matches!(ev, EntityEvent::ChangeWeapon | EntityEvent::ChangeWeapon2) {
@@ -2080,8 +2089,7 @@ impl EventDispatcher {
                 let mounted = matches!(event, EntityEvent::Mg42Fire | EntityEvent::MountedMg42Fire)
                     || is_player_mounted(ent.e_flags);
                 let browning_tank = mounted
-                    && (ent.e_flags & EF_MOUNTEDTANK != 0
-                        || event == EntityEvent::MountedMg42Fire)
+                    && (ent.e_flags & EF_MOUNTEDTANK != 0 || event == EntityEvent::MountedMg42Fire)
                     && is_mounted_tank_browning(ctx, ent.number);
                 let weapon = if mounted {
                     if browning_tank {
@@ -3174,10 +3182,9 @@ fn weapon_switch_sound_path(weapon: WeaponId) -> Option<&'static str> {
         | WeaponId::SilencedColt
         | WeaponId::AkimboSilencedLuger
         | WeaponId::AkimboSilencedColt => Some("sound/weapons/misc/silence_on.wav"),
-        WeaponId::Luger
-        | WeaponId::Colt
-        | WeaponId::AkimboLuger
-        | WeaponId::AkimboColt => Some("sound/weapons/misc/silence_off.wav"),
+        WeaponId::Luger | WeaponId::Colt | WeaponId::AkimboLuger | WeaponId::AkimboColt => {
+            Some("sound/weapons/misc/silence_off.wav")
+        }
         WeaponId::MortarSet | WeaponId::Mortar2Set => Some("sound/weapons/mortar/mortar_on.wav"),
         WeaponId::Mortar | WeaponId::Mortar2 => Some("sound/weapons/mortar/mortar_off.wav"),
         WeaponId::Gpg40 => Some("sound/weapons/k43/k43_grenade_on.wav"),
