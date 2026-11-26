@@ -958,7 +958,7 @@ mod tests {
         );
         assert_eq!(
             mp40.third_person.model.as_deref(),
-            Some("models/weapons2/mp40/mp40.md3")
+            Some("models/weapons2/mp40/ss_mp40.md3")
         );
         assert_eq!(
             fallback_weapon_file(4).missile_model.as_deref(),
@@ -973,7 +973,10 @@ mod tests {
             file: mp40,
             anims: Vec::new(),
         };
-        assert_eq!(assets.pickup_model(), Some("models/weapons2/mp40/mp40.md3"));
+        assert_eq!(
+            assets.pickup_model(),
+            Some("models/weapons2/mp40/ss_mp40.md3")
+        );
     }
 
     #[test]
