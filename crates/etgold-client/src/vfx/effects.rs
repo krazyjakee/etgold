@@ -16,6 +16,8 @@ use bevy_hanabi::{
     SizeOverLifetimeModifier, SpawnerSettings,
 };
 
+use crate::vfx::soft_particles::SoftDepthParams;
+
 /// Initial particle velocity distribution.
 #[derive(Debug, Clone, Copy)]
 enum Velocity {
@@ -85,6 +87,10 @@ const DEFAULT_SPEC: FxSpec = FxSpec {
 };
 
 fn build(spec: &FxSpec) -> EffectAsset {
+    build_with_depth(spec, None)
+}
+
+fn build_with_depth(spec: &FxSpec, depth: Option<SoftDepthParams>) -> EffectAsset {
     let mut colors = Gradient::new();
     for &(t, c) in spec.colors {
         colors.add_key(t, Vec4::from_array(c));
@@ -207,8 +213,15 @@ fn build(spec: &FxSpec) -> EffectAsset {
         || SpawnerSettings::once(8.0.into()),
         |r| SpawnerSettings::rate(r.into()),
     );
-    let mut asset = EffectAsset::new(spec.capacity, spawner, writer.finish())
-        .with_name(spec.name)
+    let mut module = writer.finish();
+    let depth_fade = depth.map(|d| d.attach(&mut module, spec.additive));
+    let name = if depth_fade.is_some() {
+        format!("{}_soft_depth", spec.name)
+    } else {
+        spec.name.to_owned()
+    };
+    let mut asset = EffectAsset::new(spec.capacity, spawner, module)
+        .with_name(name)
         .with_simulation_space(SimulationSpace::Global)
         .with_alpha_mode(if spec.additive {
             HanabiAlphaMode::Add
@@ -276,6 +289,9 @@ fn build(spec: &FxSpec) -> EffectAsset {
             inner: 0.3,
             additive: spec.additive,
         });
+    }
+    if let Some(fade) = depth_fade {
+        asset = asset.render(fade);
     }
     asset
 }
@@ -602,16 +618,20 @@ const BUBBLES: FxSpec = FxSpec {
 const BLOOD_TRAIL: FxSpec = FxSpec {
     name: "et_blood_trail",
     capacity: 192,
-    spawner_rate: Some(28.0),
+    spawner_rate: Some(36.0),
     colors: &[
-        (0.0, [0.50, 0.03, 0.03, 0.95]),
-        (1.0, [0.30, 0.02, 0.02, 0.0]),
+        (0.0, [0.28, 0.008, 0.008, 0.94]),
+        (0.55, [0.16, 0.004, 0.004, 0.78]),
+        (1.0, [0.08, 0.002, 0.002, 0.0]),
     ],
-    size: Size::Gradient(&[(0.0, [1.8, 1.8, 1.0]), (1.0, [1.0, 1.0, 1.0])]),
-    pos_radius: 1.0,
-    velocity: Velocity::Box(Vec3::new(-6.0, -4.0, -6.0), Vec3::new(6.0, 8.0, 6.0)),
-    lifetime: (0.3, 0.55),
-    accel: Vec3::new(0.0, -420.0, 0.0),
+    size: Size::Gradient(&[(0.0, [2.2, 0.55, 1.0]), (1.0, [1.0, 0.30, 1.0])]),
+    pos_radius: 1.2,
+    velocity: Velocity::Box(Vec3::new(-14.0, -8.0, -14.0), Vec3::new(14.0, 14.0, 14.0)),
+    lifetime: (0.28, 0.55),
+    accel: Vec3::new(0.0, -480.0, 0.0),
+    along_velocity: true,
+    round: false,
+    lit: true,
     ..DEFAULT_SPEC
 };
 
@@ -626,12 +646,17 @@ pub struct EffectLibrary {
     pub debris_tinted: Handle<EffectAsset>,
     pub shockwave: Handle<EffectAsset>,
     pub blast_smoke: Handle<EffectAsset>,
+    pub blast_smoke_soft_depth: Handle<EffectAsset>,
     pub blast_dirt: Handle<EffectAsset>,
     pub smoke_puff: Handle<EffectAsset>,
+    pub smoke_puff_soft_depth: Handle<EffectAsset>,
     pub smoke_column: Handle<EffectAsset>,
+    pub smoke_column_soft_depth: Handle<EffectAsset>,
     pub rocket_trail: Handle<EffectAsset>,
     pub fire: Handle<EffectAsset>,
+    pub fire_soft_depth: Handle<EffectAsset>,
     pub flame_stream: Handle<EffectAsset>,
+    pub flame_stream_soft_depth: Handle<EffectAsset>,
     pub bubbles: Handle<EffectAsset>,
     pub blood_trail: Handle<EffectAsset>,
 }
@@ -640,6 +665,8 @@ impl EffectLibrary {
     /// Builds and registers every effect.
     pub fn new(effects: &mut Assets<EffectAsset>) -> Self {
         let mut add = |spec: &FxSpec| effects.add(build(spec));
+        let mut add_soft =
+            |spec: &FxSpec| effects.add(build_with_depth(spec, Some(SoftDepthParams::FIRE)));
         Self {
             impact_dust: add(&IMPACT_DUST),
             impact_dirt: add(&IMPACT_DIRT),
@@ -649,12 +676,17 @@ impl EffectLibrary {
             debris_tinted: add(&DEBRIS_TINTED),
             shockwave: add(&SHOCKWAVE),
             blast_smoke: add(&BLAST_SMOKE),
+            blast_smoke_soft_depth: add_soft(&BLAST_SMOKE),
             blast_dirt: add(&BLAST_DIRT),
             smoke_puff: add(&SMOKE_PUFF),
+            smoke_puff_soft_depth: add_soft(&SMOKE_PUFF),
             smoke_column: add(&SMOKE_COLUMN),
+            smoke_column_soft_depth: add_soft(&SMOKE_COLUMN),
             rocket_trail: add(&ROCKET_TRAIL),
             fire: add(&FIRE),
+            fire_soft_depth: add_soft(&FIRE),
             flame_stream: add(&FLAME_STREAM),
+            flame_stream_soft_depth: add_soft(&FLAME_STREAM),
             bubbles: add(&BUBBLES),
             blood_trail: add(&BLOOD_TRAIL),
         }
@@ -722,6 +754,21 @@ mod tests {
                 spec.lit,
                 "{}",
                 spec.name
+            );
+        }
+
+        // `#200` depth-soft variants bind the scene-depth slot while keeping their properties.
+        for spec in [&BLAST_SMOKE, &SMOKE_PUFF, &SMOKE_COLUMN, &FIRE, &FLAME_STREAM] {
+            let asset = build_with_depth(spec, Some(SoftDepthParams::FIRE));
+            assert!(asset.name.ends_with("_soft_depth"), "{}", asset.name);
+            assert!(
+                asset
+                    .module()
+                    .texture_layout()
+                    .get_slot_by_name(crate::vfx::soft_particles::SOFT_DEPTH_SLOT)
+                    .is_some(),
+                "{}: missing scene-depth texture slot",
+                asset.name
             );
         }
     }

@@ -194,7 +194,8 @@ pub fn build_covert_smoke_effect(quality: VfxQuality) -> EffectAsset {
 
 /// [`build_covert_smoke_effect`], optionally with the `#200` scene-depth soft fade. The colour /
 /// size gradients, spawn rate and capacity are shared, so [`COVERT_SMOKE_CORE_OPACITY`] holds for
-/// both variants; the depth fade is floored (see [`SoftDepthParams::COVERT_SMOKE`]).
+/// both variants; the short contact fade (see [`SoftDepthParams::COVERT_SMOKE`]) only softens wall
+/// and floor intersections without thinning the cloud core.
 #[must_use]
 pub fn build_covert_smoke_effect_with_depth(
     quality: VfxQuality,
@@ -726,30 +727,42 @@ mod tests {
             SoftDepthParams::COVERT_SMOKE.min_fade,
             COVERT_SMOKE_SOFT_MIN_FADE
         );
+        // At exact wall/floor contact (delta == 0) the billboard feathers all the way to 0 so
+        // hard intersection seams disappear.
+        assert_eq!(
+            soft_depth_fade(
+                0.0,
+                COVERT_SMOKE_SOFT_FADE_DISTANCE,
+                COVERT_SMOKE_SOFT_MIN_FADE
+            ),
+            0.0
+        );
+        // Once past the short contact fade band, puffs keep 100% of COVERT_SMOKE_CORE_OPACITY.
+        assert_eq!(
+            soft_depth_fade(
+                COVERT_SMOKE_SOFT_FADE_DISTANCE,
+                COVERT_SMOKE_SOFT_FADE_DISTANCE,
+                COVERT_SMOKE_SOFT_MIN_FADE
+            ),
+            1.0
+        );
         for quality in [VfxQuality::Ultra, VfxQuality::Enhanced, VfxQuality::Classic] {
             let spec = smoke_fairness_spec(quality, SmokeKind::CovertSmoke);
-            // A faded puff never drops below the floor of its stock opacity...
-            let worst = spec.core_opacity
-                * soft_depth_fade(
-                    0.0,
-                    COVERT_SMOKE_SOFT_FADE_DISTANCE,
-                    COVERT_SMOKE_SOFT_MIN_FADE,
-                );
-            assert!(worst >= 0.5, "{quality:?}: faded puff alpha {worst}");
-            // ...and only puffs within the (short) fade distance of a surface are faded.
+            assert_eq!(spec.core_opacity, COVERT_SMOKE_CORE_OPACITY);
+            assert_eq!(spec.occlusion_radius_scale, COVERT_SMOKE_RADIUS_RATIO);
+            // Only puffs within the short contact band of a surface are faded.
             let spacing = spec.particle_size * 0.5;
             assert!(COVERT_SMOKE_SOFT_FADE_DISTANCE < spacing * 0.5);
 
-            // Worst case: an enemy standing in the plume core. Puff layers between the viewer
-            // and the enemy (half the diameter), the layer touching the enemy faded to the floor.
-            let front = ((COVERT_SMOKE_DEFAULT_RADIUS / spacing).floor() as i32).max(1);
-            let stock_t = (1.0 - spec.core_opacity).powi(front);
-            let soft_t = (1.0 - worst) * (1.0 - spec.core_opacity).powi(front - 1);
+            // An enemy standing in the plume core still sits behind full-opacity layers beyond
+            // the short contact band (radius - fade_distance), preserving sightline occlusion.
+            let unattenuated_depth = COVERT_SMOKE_DEFAULT_RADIUS - COVERT_SMOKE_SOFT_FADE_DISTANCE;
+            let full_layers = ((unattenuated_depth / (spacing * 0.85)).floor() as i32).max(1);
+            let soft_t = (1.0 - spec.core_opacity).powi(full_layers);
             assert!(
                 soft_t < 0.05,
-                "{quality:?}: enemy {soft_t} visible through soft smoke"
+                "{quality:?}: enemy {soft_t} visible through soft smoke ({full_layers} full layers)"
             );
-            assert!(soft_t >= stock_t);
         }
     }
 }

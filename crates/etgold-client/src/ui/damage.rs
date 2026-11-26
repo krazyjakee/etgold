@@ -201,6 +201,21 @@ impl DamageSector {
         }
     }
 
+    /// Index into [`Self::ALL`] (`0..8`) for per-sector texture lookup.
+    #[must_use]
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Top => 0,
+            Self::TopRight => 1,
+            Self::Right => 2,
+            Self::BottomRight => 3,
+            Self::Bottom => 4,
+            Self::BottomLeft => 5,
+            Self::Left => 6,
+            Self::TopLeft => 7,
+        }
+    }
+
     /// Screen-space rectangle computed via [`VirtualScreen`] (uniform scale, aspect preserved).
     #[must_use]
     pub fn screen_rect(self, vs: &VirtualScreen) -> ScreenRect {
@@ -329,14 +344,310 @@ pub fn additive_to_alpha(mut rgba: Vec<u8>) -> Vec<u8> {
     rgba
 }
 
-/// Blood splat and fire overlay textures of the mounted VFS.
+/// Smooth fade-out multiplier (`1.0 -> 0.0`) over the final 40 % of a [`ViewDamage`] splat's
+/// lifetime so screen blood blobs dissolve organically instead of popping off.
+#[must_use]
+pub fn view_damage_fade(frac: f32) -> f32 {
+    if frac <= 0.6 {
+        return 1.0;
+    }
+    let t = ((frac - 0.6) / 0.4).clamp(0.0, 1.0);
+    1.0 - t * t * (3.0 - 2.0 * t)
+}
+
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn splat_hash(mut x: u32) -> f32 {
+    x ^= x >> 16;
+    x = x.wrapping_mul(0x7feb_352d);
+    x ^= x >> 15;
+    x = x.wrapping_mul(0x846c_a68b);
+    x ^= x >> 16;
+    (x & 0x00ff_ffff) as f32 / (1u32 << 24) as f32
+}
+
+/// Lifts crushed dark-red stock W:ET blood splat TGAs (`models/weaphits/blood201..205.tga` have
+/// mean sRGB red ~22, which collapses to near-black in linear UI blending) into rich translucent
+/// wet arterial crimson while preserving alpha transparency and internal detail.
+pub fn enhance_view_blood_rgba(rgba: &mut [u8]) {
+    let mut opaque_count = 0u32;
+    let mut sum_r = 0u64;
+    let mut sum_g = 0u64;
+    let mut sum_b = 0u64;
+    let mut max_r = 0u8;
+    for px in rgba.as_chunks::<4>().0 {
+        if px[3] >= 32 {
+            opaque_count += 1;
+            sum_r += u64::from(px[0]);
+            sum_g += u64::from(px[1]);
+            sum_b += u64::from(px[2]);
+            max_r = max_r.max(px[0]);
+        }
+    }
+    if opaque_count == 0 {
+        return;
+    }
+    let mean_r = sum_r as f32 / opaque_count as f32;
+    let mean_g = sum_g as f32 / opaque_count as f32;
+    let mean_b = sum_b as f32 / opaque_count as f32;
+    if mean_r >= 72.0 || mean_g >= 22.0 || mean_b >= 22.0 {
+        return;
+    }
+    let denom = f32::from(max_r).max(40.0);
+    for px in rgba.as_chunks_mut::<4>().0 {
+        if px[3] == 0 {
+            continue;
+        }
+        let r_norm = (f32::from(px[0]) / denom).clamp(0.0, 1.0);
+        px[0] = (64.0 + r_norm.powf(0.75) * 116.0).clamp(0.0, 255.0) as u8;
+        px[1] = (5.0 + r_norm * 12.0 + f32::from(px[1]) * 0.35).clamp(0.0, 255.0) as u8;
+        px[2] = (6.0 + r_norm * 10.0 + f32::from(px[2]) * 0.35).clamp(0.0, 255.0) as u8;
+    }
+}
+
+/// Builds a smooth `128x128` radial elliptical blood vignette texture for low-health feedback:
+/// completely clear center for unobstructed aiming, organic feathered crimson mist along the
+/// screen perimeter (never a hard-edged solid border frame).
+#[must_use]
+pub fn procedural_vignette_image() -> Image {
+    const SIZE: u32 = 128;
+    let mut data = Vec::with_capacity((SIZE * SIZE * 4) as usize);
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let dx = (x as f32 + 0.5) / SIZE as f32 * 2.0 - 1.0;
+            let dy = (y as f32 + 0.5) / SIZE as f32 * 2.0 - 1.0;
+            let r = (dx * dx + dy * dy).sqrt();
+            let ang = dy.atan2(dx);
+            let organic = 0.055 * (ang * 5.0 + 0.7).sin()
+                + 0.035 * (ang * 9.0 - 1.1).cos()
+                + 0.020 * (ang * 15.0 + 0.3).sin();
+            let band = smoothstep(0.56, 1.24, r + organic);
+            if band <= 0.004 {
+                data.extend_from_slice(&[0, 0, 0, 0]);
+                continue;
+            }
+            let mist = 0.5
+                + 0.28 * (dx * 7.0 + 0.4).sin() * (dy * 6.0 - 0.8).cos()
+                + 0.22 * ((dx - dy) * 11.0).sin();
+            let alpha = (band.powf(1.35) * (0.84 + 0.16 * mist) * 235.0).clamp(0.0, 240.0) as u8;
+            let red = (108.0 + band * 52.0 + (mist - 0.5) * 16.0).clamp(72.0, 174.0) as u8;
+            let green = (6.0 + band * 6.0).clamp(4.0, 16.0) as u8;
+            let blue = (8.0 + band * 5.0).clamp(5.0, 16.0) as u8;
+            data.extend_from_slice(&[red, green, blue, alpha]);
+        }
+    }
+    let mut image = Image::new(
+        Extent3d {
+            width: SIZE,
+            height: SIZE,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        data,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    image.sampler = ImageSampler::linear();
+    image
+}
+
+/// Builds a `64x64` feathered directional crimson blood-mist gradient for `sector`, peaking at its
+/// screen edge/corner and fading smoothly to `0` inward (never a flat solid red oval).
+#[must_use]
+pub fn procedural_sector_flash_image(sector: DamageSector) -> Image {
+    const SIZE: u32 = 64;
+    let mut data = Vec::with_capacity((SIZE * SIZE * 4) as usize);
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let u = (x as f32 + 0.5) / SIZE as f32;
+            let v = (y as f32 + 0.5) / SIZE as f32;
+            let base = match sector {
+                DamageSector::Top => {
+                    let edge = 1.0 - smoothstep(0.0, 1.0, v);
+                    let ends = (u * std::f32::consts::PI).sin().max(0.0).powf(0.65);
+                    edge.powf(1.45) * ends
+                }
+                DamageSector::Bottom => {
+                    let edge = 1.0 - smoothstep(0.0, 1.0, 1.0 - v);
+                    let ends = (u * std::f32::consts::PI).sin().max(0.0).powf(0.65);
+                    edge.powf(1.45) * ends
+                }
+                DamageSector::Left => {
+                    let edge = 1.0 - smoothstep(0.0, 1.0, u);
+                    let ends = (v * std::f32::consts::PI).sin().max(0.0).powf(0.65);
+                    edge.powf(1.45) * ends
+                }
+                DamageSector::Right => {
+                    let edge = 1.0 - smoothstep(0.0, 1.0, 1.0 - u);
+                    let ends = (v * std::f32::consts::PI).sin().max(0.0).powf(0.65);
+                    edge.powf(1.45) * ends
+                }
+                DamageSector::TopLeft => {
+                    let d = (u * u + v * v).sqrt();
+                    (1.0 - smoothstep(0.0, 1.0, d)).powf(1.4)
+                }
+                DamageSector::TopRight => {
+                    let du = 1.0 - u;
+                    let d = (du * du + v * v).sqrt();
+                    (1.0 - smoothstep(0.0, 1.0, d)).powf(1.4)
+                }
+                DamageSector::BottomLeft => {
+                    let dv = 1.0 - v;
+                    let d = (u * u + dv * dv).sqrt();
+                    (1.0 - smoothstep(0.0, 1.0, d)).powf(1.4)
+                }
+                DamageSector::BottomRight => {
+                    let du = 1.0 - u;
+                    let dv = 1.0 - v;
+                    let d = (du * du + dv * dv).sqrt();
+                    (1.0 - smoothstep(0.0, 1.0, d)).powf(1.4)
+                }
+            };
+            if base <= 0.004 {
+                data.extend_from_slice(&[0, 0, 0, 0]);
+                continue;
+            }
+            let mist = 0.5
+                + 0.25 * (u * 14.0 + 0.5).sin() * (v * 12.0 - 0.3).cos()
+                + 0.25 * ((u + v) * 19.0).sin();
+            let alpha = (base * (0.85 + 0.15 * mist) * 235.0).clamp(0.0, 240.0) as u8;
+            let red = (134.0 + base * 52.0 + (mist - 0.5) * 14.0).clamp(96.0, 196.0) as u8;
+            let green = (8.0 + base * 8.0).clamp(4.0, 20.0) as u8;
+            let blue = (8.0 + base * 6.0).clamp(4.0, 18.0) as u8;
+            data.extend_from_slice(&[red, green, blue, alpha]);
+        }
+    }
+    let mut image = Image::new(
+        Extent3d {
+            width: SIZE,
+            height: SIZE,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        data,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    image.sampler = ImageSampler::linear();
+    image
+}
+
+/// Builds a `128x128` organic procedural screen-blood splat fallback for `viewBloodBlend`
+/// frame `0..5` (expanding arterial splat with radiating tendrils and satellite droplets).
+#[must_use]
+pub fn procedural_view_blood_image(frame: usize) -> Image {
+    const SIZE: u32 = 128;
+    let f = frame.min(4);
+    let growth = 0.68 + (f as f32) * 0.08;
+    let seed = (f as u32).wrapping_mul(521).wrapping_add(73);
+
+    let tendrils: [(f32, f32, f32); 7] = std::array::from_fn(|i| {
+        let s = seed + (i as u32) * 17;
+        let ang = (i as f32 / 7.0) * std::f32::consts::TAU + (splat_hash(s) - 0.5) * 0.5;
+        let len = (0.44 + splat_hash(s + 1) * 0.36) * growth;
+        let width = 0.036 + splat_hash(s + 2) * 0.032;
+        (ang, len, width)
+    });
+    let droplets: [(f32, f32, f32, f32, f32); 14] = std::array::from_fn(|i| {
+        let s = seed + 200 + (i as u32) * 29;
+        let ang = splat_hash(s) * std::f32::consts::TAU;
+        let dist = (0.40 + splat_hash(s + 1) * 0.44) * growth;
+        let rmin = 0.018 + splat_hash(s + 2) * 0.034;
+        let rmaj = rmin * (1.25 + splat_hash(s + 3) * 1.1);
+        (ang.cos() * dist, ang.sin() * dist, rmaj, rmin, ang)
+    });
+
+    let p1 = splat_hash(seed + 3) * std::f32::consts::TAU;
+    let p2 = splat_hash(seed + 5) * std::f32::consts::TAU;
+    let mut data = Vec::with_capacity((SIZE * SIZE * 4) as usize);
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let dx = (x as f32 + 0.5) / SIZE as f32 * 2.0 - 1.0;
+            let dy = (y as f32 + 0.5) / SIZE as f32 * 2.0 - 1.0;
+            let r = (dx * dx + dy * dy).sqrt();
+            if r > 0.94 {
+                data.extend_from_slice(&[0, 0, 0, 0]);
+                continue;
+            }
+            let ang = dy.atan2(dx);
+            let warp = 0.085 * (ang * 4.0 + p1).sin()
+                + 0.055 * (ang * 7.0 + p2).cos()
+                + 0.03 * (ang * 13.0 + p1).sin();
+            let core_r = 0.36 * growth;
+            let pool = 1.0 - smoothstep(core_r - 0.06, core_r + 0.07, r + warp);
+
+            let mut tendril_m = 0.0_f32;
+            for &(a, len, w) in &tendrils {
+                let (s, c) = a.sin_cos();
+                let along = dx * c + dy * s;
+                let perp = (-dx * s + dy * c).abs();
+                if along > 0.08 && along < len {
+                    let t = (along - 0.08) / (len - 0.08).max(1e-3);
+                    let hw = w * (1.0 - 0.68 * t);
+                    let tip = 1.0 - smoothstep(len - 0.05, len, along);
+                    let edge = 1.0 - smoothstep(hw * 0.5, hw + 0.018, perp);
+                    tendril_m = tendril_m.max(edge * tip);
+                }
+            }
+
+            let mut drop_m = 0.0_f32;
+            for &(cx, cy, rmaj, rmin, a) in &droplets {
+                let (s, c) = a.sin_cos();
+                let lx = (dx - cx) * c + (dy - cy) * s;
+                let ly = -(dx - cx) * s + (dy - cy) * c;
+                let d = ((lx / rmaj).powi(2) + (ly / rmin).powi(2)).sqrt();
+                if d < 1.25 {
+                    drop_m = drop_m.max(1.0 - smoothstep(0.68, 1.06, d));
+                }
+            }
+
+            let cov = pool
+                .max(tendril_m * 0.92)
+                .max(drop_m * 0.9)
+                * (1.0 - smoothstep(0.84, 0.94, r));
+            if cov <= 0.01 {
+                data.extend_from_slice(&[0, 0, 0, 0]);
+                continue;
+            }
+            let core_shade = (1.0 - smoothstep(0.0, core_r * 1.1, r)) * pool;
+            let red = (76.0 + (1.0 - core_shade) * 86.0 + drop_m * 16.0).clamp(54.0, 186.0) as u8;
+            let green = (5.0 + (1.0 - core_shade) * 10.0).clamp(3.0, 20.0) as u8;
+            let blue = (6.0 + (1.0 - core_shade) * 8.0).clamp(4.0, 18.0) as u8;
+            let alpha = (cov * 224.0).clamp(0.0, 236.0) as u8;
+            data.extend_from_slice(&[red, green, blue, alpha]);
+        }
+    }
+    let mut image = Image::new(
+        Extent3d {
+            width: SIZE,
+            height: SIZE,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        data,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    image.sampler = ImageSampler::linear();
+    image
+}
+
+/// Blood splat, directional blood mist, low-health vignette and fire overlay textures.
 #[derive(Resource, Debug, Default)]
 pub struct DamageOverlayImages {
+    initialized: bool,
     source: Option<usize>,
-    /// `viewBloodBlend1..5`.
+    /// `viewBloodBlend1..5` (VFS-loaded with crimson lift, or procedural organic splat fallback).
     pub blood: [Option<Handle<Image>>; 5],
     /// `viewFlashFire1..16`.
     pub fire: Vec<Handle<Image>>,
+    /// Soft radial crimson vignette for low-health feedback.
+    pub vignette: Option<Handle<Image>>,
+    /// Directional feathered blood-mist textures matching [`DamageSector::ALL`].
+    pub sectors: [Option<Handle<Image>>; 8],
 }
 
 /// Hit / damage feedback timers.
@@ -401,11 +712,12 @@ impl Plugin for DamagePlugin {
             .add_systems(
                 Update,
                 (
+                    load_damage_overlay_images_system,
                     // Gamepad rumble reads `hud.feedback.damage` before this system drains it.
                     update_damage_feedback_system
                         .after(crate::ui::hud::update_hud_crosshair_system)
-                        .after(crate::input::controller::gamepad_rumble_system),
-                    load_damage_overlay_images_system,
+                        .after(crate::input::controller::gamepad_rumble_system)
+                        .after(load_damage_overlay_images_system),
                     update_view_overlays_system
                         .after(update_damage_feedback_system)
                         .after(load_damage_overlay_images_system),
@@ -457,11 +769,13 @@ fn spawn_damage_overlay_system(mut commands: Commands, root: Query<Entity, With<
         }
         hud.spawn((
             LowHealthVignette,
-            Node {
-                border: UiRect::all(Val::Px(28.0)),
-                ..full()
+            full(),
+            ImageNode {
+                color: Color::NONE,
+                image_mode: NodeImageMode::Stretch,
+                ..default()
             },
-            BorderColor::all(Color::NONE),
+            Visibility::Hidden,
             ZIndex(-1),
         ));
         let default_vs = VirtualScreen::new(640.0, 480.0, 1.0);
@@ -475,10 +789,14 @@ fn spawn_damage_overlay_system(mut commands: Commands, root: Query<Entity, With<
                     top: Val::Px(r.y),
                     width: Val::Px(r.w),
                     height: Val::Px(r.h),
-                    border_radius: BorderRadius::all(Val::Percent(50.0)),
                     ..default()
                 },
-                BackgroundColor(Color::NONE),
+                ImageNode {
+                    color: Color::NONE,
+                    image_mode: NodeImageMode::Stretch,
+                    ..default()
+                },
+                Visibility::Hidden,
                 ZIndex(-1),
             ));
         }
@@ -491,6 +809,7 @@ fn update_damage_feedback_system(
     screen: Option<Res<State<UiScreen>>>,
     cvars: Res<CvarStore>,
     ui_scale: Res<UiScale>,
+    overlay: Res<DamageOverlayImages>,
     windows: Query<&Window, With<PrimaryWindow>>,
     mut hud: ResMut<HudViewModel>,
     mut state: ResMut<DamageFeedbackState>,
@@ -501,17 +820,24 @@ fn update_damage_feedback_system(
         (
             &DamageSector,
             &mut Node,
-            &mut BackgroundColor,
+            &mut ImageNode,
             &mut Visibility,
         ),
-        (Without<LowHealthVignette>, Without<HudHitmarker>),
+        (
+            Without<LowHealthVignette>,
+            Without<HudHitmarker>,
+            Without<FireFlashOverlay>,
+            Without<ViewDamageBlob>,
+        ),
     >,
     mut vignette: Query<
-        (&mut Node, &mut BorderColor, &mut Visibility),
+        (&mut ImageNode, &mut Visibility),
         (
             With<LowHealthVignette>,
             Without<HudHitmarker>,
             Without<DamageSector>,
+            Without<FireFlashOverlay>,
+            Without<ViewDamageBlob>,
         ),
     >,
 ) {
@@ -586,7 +912,7 @@ fn update_damage_feedback_system(
         0.0
     };
     let active = state.flash_angle.map(DamageSector::from_angle);
-    for (sector, mut node, mut bg, mut vis) in &mut sectors {
+    for (sector, mut node, mut image, mut vis) in &mut sectors {
         if viewport_changed && let Some(vs) = &vs {
             let r = sector.screen_rect(vs);
             let (left, top, width, height) = (
@@ -604,41 +930,54 @@ fn update_damage_feedback_system(
             }
         }
         let a = if active.is_none_or(|s| s == *sector) {
-            flash_alpha * 0.6
+            flash_alpha * 0.78
         } else {
             0.0
         };
-        let color = Color::srgba(0.6, 0.0, 0.0, a);
-        if bg.0 != color {
-            bg.0 = color;
+        if let Some(handle) = &overlay.sectors[sector.index()] {
+            if image.image != *handle {
+                image.image = handle.clone();
+            }
+            let color = Color::srgba(1.0, 1.0, 1.0, a);
+            if image.color != color {
+                image.color = color;
+            }
+            vis.set_if_neq(visible_if(a));
+        } else {
+            vis.set_if_neq(Visibility::Hidden);
         }
-        vis.set_if_neq(visible_if(a));
     }
 
-    // Low-health pulse (<= 25 % health, alive players only).
-    let low =
-        hud.team != Team::Spectator && hud.health > 0 && hud.health * 4 <= hud.max_health.max(1);
+    // Low-health pulse (<= 25 % health, alive players only): smooth radial blood vignette scaled
+    // by how critically low health has dropped.
+    let max_hp = hud.max_health.max(1);
+    let low = hud.team != Team::Spectator && hud.health > 0 && hud.health * 4 <= max_hp;
     let pulse = if low {
-        0.18 + 0.12 * (time.elapsed_secs() * 5.0).sin()
+        let hp_frac = (hud.health as f32 / (max_hp as f32 * 0.25)).clamp(0.0, 1.0);
+        let severity = 1.0 - hp_frac;
+        let wave = 0.72 + 0.28 * (time.elapsed_secs() * 4.5).sin();
+        (0.28 + 0.34 * severity) * wave
     } else {
         0.0
     };
-    let vignette_border = vs.map(|vs| UiRect::all(Val::Px(vs.px(28.0) * inv)));
-    for (mut node, mut border, mut vis) in &mut vignette {
-        if let Some(desired) = vignette_border
-            && node.border != desired
-        {
-            node.border = desired;
+    for (mut image, mut vis) in &mut vignette {
+        if let Some(handle) = &overlay.vignette {
+            if image.image != *handle {
+                image.image = handle.clone();
+            }
+            let color = Color::srgba(1.0, 1.0, 1.0, pulse);
+            if image.color != color {
+                image.color = color;
+            }
+            vis.set_if_neq(visible_if(pulse));
+        } else {
+            vis.set_if_neq(Visibility::Hidden);
         }
-        let color = Color::srgba(0.55, 0.0, 0.0, pulse);
-        if border.top != color {
-            border.set_all(color);
-        }
-        vis.set_if_neq(visible_if(pulse));
     }
 }
 
-/// (Re)loads the blood splat and flame textures whenever the mounted VFS changes.
+/// Loads (or synthesizes fallbacks for) the blood splat, directional blood mist, low-health
+/// vignette, and on-fire overlay textures whenever the mounted VFS changes.
 fn load_damage_overlay_images_system(
     vfs: Option<Res<MapVfsResource>>,
     mut overlay: ResMut<DamageOverlayImages>,
@@ -648,44 +987,79 @@ fn load_damage_overlay_images_system(
         return;
     };
     let source = vfs.as_ref().map(|v| Arc::as_ptr(&v.vfs) as usize);
-    if source == overlay.source {
+    if overlay.initialized && source == overlay.source {
         return;
     }
-    *overlay = DamageOverlayImages {
-        source,
-        ..DamageOverlayImages::default()
-    };
-    let Some(vfs) = vfs else {
-        return;
-    };
-    for (slot, path) in overlay.blood.iter_mut().zip(VIEW_BLOOD_IMAGES) {
-        *slot =
-            crate::ui::vfs_assets::load_vfs_image(&vfs.vfs, path, &mut images).map(|i| i.handle);
+    if !overlay.initialized {
+        overlay.vignette = Some(images.add(procedural_vignette_image()));
+        for sector in DamageSector::ALL {
+            overlay.sectors[sector.index()] =
+                Some(images.add(procedural_sector_flash_image(sector)));
+        }
+        overlay.initialized = true;
     }
-    for i in 0..16 {
-        let path = view_flash_fire_image(i);
-        let Some(rgba) = crate::ui::vfs_assets::resolve_image_path(&path, |p| vfs.vfs.exists(p))
-            .and_then(|resolved| {
-                let bytes = vfs.vfs.read_bytes(&resolved).ok()?;
-                crate::ui::vfs_assets::decode_rgba(&bytes, &resolved)
-            })
-        else {
-            break;
-        };
-        let (w, h) = (rgba.width(), rgba.height());
-        let mut image = Image::new(
-            Extent3d {
-                width: w.max(1),
-                height: h.max(1),
-                depth_or_array_layers: 1,
-            },
-            TextureDimension::D2,
-            additive_to_alpha(rgba.into_raw()),
-            TextureFormat::Rgba8UnormSrgb,
-            RenderAssetUsages::RENDER_WORLD,
-        );
-        image.sampler = ImageSampler::linear();
-        overlay.fire.push(images.add(image));
+    overlay.source = source;
+    overlay.blood = [None, None, None, None, None];
+    overlay.fire.clear();
+
+    if let Some(vfs) = vfs {
+        for (slot, path) in overlay.blood.iter_mut().zip(VIEW_BLOOD_IMAGES) {
+            *slot = crate::ui::vfs_assets::resolve_image_path(path, |p| vfs.vfs.exists(p))
+                .and_then(|resolved| {
+                    let bytes = vfs.vfs.read_bytes(&resolved).ok()?;
+                    let rgba = crate::ui::vfs_assets::decode_rgba(&bytes, &resolved)?;
+                    let (w, h) = (rgba.width(), rgba.height());
+                    let mut raw = rgba.into_raw();
+                    enhance_view_blood_rgba(&mut raw);
+                    let mut image = Image::new(
+                        Extent3d {
+                            width: w.max(1),
+                            height: h.max(1),
+                            depth_or_array_layers: 1,
+                        },
+                        TextureDimension::D2,
+                        raw,
+                        TextureFormat::Rgba8UnormSrgb,
+                        RenderAssetUsages::RENDER_WORLD,
+                    );
+                    image.sampler = ImageSampler::linear();
+                    Some(images.add(image))
+                });
+        }
+        for i in 0..16 {
+            let path = view_flash_fire_image(i);
+            let Some(rgba) =
+                crate::ui::vfs_assets::resolve_image_path(&path, |p| vfs.vfs.exists(p)).and_then(
+                    |resolved| {
+                        let bytes = vfs.vfs.read_bytes(&resolved).ok()?;
+                        crate::ui::vfs_assets::decode_rgba(&bytes, &resolved)
+                    },
+                )
+            else {
+                break;
+            };
+            let (w, h) = (rgba.width(), rgba.height());
+            let mut image = Image::new(
+                Extent3d {
+                    width: w.max(1),
+                    height: h.max(1),
+                    depth_or_array_layers: 1,
+                },
+                TextureDimension::D2,
+                additive_to_alpha(rgba.into_raw()),
+                TextureFormat::Rgba8UnormSrgb,
+                RenderAssetUsages::RENDER_WORLD,
+            );
+            image.sampler = ImageSampler::linear();
+            overlay.fire.push(images.add(image));
+        }
+    }
+
+    // Fill any missing `viewBloodBlend` frames with crisp organic procedural blood splatters.
+    for (idx, slot) in overlay.blood.iter_mut().enumerate() {
+        if slot.is_none() {
+            *slot = Some(images.add(procedural_view_blood_image(idx)));
+        }
     }
 }
 
@@ -799,7 +1173,9 @@ fn update_view_overlays_system(
         if image.image != *handle {
             image.image = handle.clone();
         }
-        image.color = Color::srgba(1.0, 1.0, 1.0, blend);
+        let vd = state.view_damage[blob.0];
+        let frac = ((now - vd.time_ms) / vd.duration_ms.max(1.0)) as f32;
+        image.color = Color::srgba(1.0, 1.0, 1.0, blend * view_damage_fade(frac));
         vis.set_if_neq(Visibility::Inherited);
     }
 }
@@ -1005,5 +1381,44 @@ mod tests {
         assert!((top.x + top.w * 0.5 - 1280.0).abs() < 1e-2);
         let right = DamageSector::Right.screen_rect(&vs_21_9);
         assert!((right.x + right.w - 2560.0).abs() < 1e-2);
+    }
+
+    #[test]
+    fn screen_blood_overlays_are_feathered_and_lifted_from_dark_stock_tgas() {
+        // Low-health vignette keeps the screen center clear and feathers crimson at the corners.
+        let vig = procedural_vignette_image();
+        let vig_px = vig.data.as_ref().unwrap();
+        let center = ((64 * 128 + 64) * 4) as usize;
+        assert_eq!(vig_px[center + 3], 0, "vignette center must stay unobstructed");
+        assert!(vig_px[0] > 90 && vig_px[3] > 140, "vignette corner carries crimson mist");
+
+        // Directional sector flashes peak along their edge and feather out smoothly inward.
+        let top = procedural_sector_flash_image(DamageSector::Top);
+        let top_px = top.data.as_ref().unwrap();
+        let top_edge = ((1 * 64 + 32) * 4) as usize;
+        let inner_edge = ((62 * 64 + 32) * 4) as usize;
+        assert!(top_px[top_edge + 3] > 120);
+        assert!(top_px[inner_edge + 3] < 20);
+
+        // Procedural viewBloodBlend fallbacks keep transparent corners and crimson cores.
+        for frame in 0..5 {
+            let splat = procedural_view_blood_image(frame);
+            let px = splat.data.as_ref().unwrap();
+            assert_eq!(px[3], 0, "frame {frame} corner must be transparent");
+            let c = ((64 * 128 + 64) * 4) as usize;
+            assert!(px[c] > 50 && px[c + 3] > 160, "frame {frame} center crimson");
+        }
+
+        // Crushed dark stock blood201..205 TGAs lift into rich crimson while keeping alpha 0.
+        let mut raw = vec![0, 0, 0, 0, 22, 0, 0, 240, 44, 0, 0, 255];
+        enhance_view_blood_rgba(&mut raw);
+        assert_eq!(&raw[0..4], &[0, 0, 0, 0]);
+        assert!(raw[4] >= 100 && raw[8] >= 160);
+
+        // Tail fade dissolves blobs smoothly over the final 40 %.
+        assert_eq!(view_damage_fade(0.0), 1.0);
+        assert_eq!(view_damage_fade(0.6), 1.0);
+        assert!(view_damage_fade(0.8) > 0.3 && view_damage_fade(0.8) < 0.7);
+        assert_eq!(view_damage_fade(1.0), 0.0);
     }
 }

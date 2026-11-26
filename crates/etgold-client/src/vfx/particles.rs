@@ -28,13 +28,18 @@ use crate::vfx::lights::{
     CombatLightKind, EXPLOSION_DECAY_SEC, FLAMETHROWER_DECAY_SEC, MUZZLE_FLASH_DECAY_SEC,
     SpawnCombatLightEvent,
 };
-use crate::vfx::particle_lighting::{LitParticleEmitter, LitParticleKind, PARTICLE_LIGHT_PROP};
+use crate::vfx::particle_lighting::{
+    LitParticleEmitter, LitParticleKind, PARTICLE_LIGHT_PROP, add_particle_light_property,
+    build_particle_light_color_expr,
+};
 use crate::vfx::smoke::{
     ActiveSmokePlume, MAX_ACTIVE_SMOKE_PLUMES, SmokeFairnessSpec,
     build_burning_tank_smoke_effect_with_depth, build_covert_smoke_effect_with_depth,
     smoke_fairness_spec, smoke_pvs_cluster, spawn_smoke_plume_with,
 };
-use crate::vfx::soft_particles::{SoftDepthParams, SoftDepthParticle, SoftParticleDepth};
+use crate::vfx::soft_particles::{
+    SoftDepthParams, SoftDepthParticle, SoftParticleDepth, SoftPuffModifier,
+};
 
 /// Global VFX fidelity tier controlling particle density, soft-fade blending,
 /// combat dynamic-light budgets, and weather density.
@@ -436,6 +441,7 @@ pub struct VfxEffectPresets {
     pub impact_sparks: Handle<EffectAsset>,
     pub blood_puff: Handle<EffectAsset>,
     pub blood_puff_classic: Handle<EffectAsset>,
+    pub blood_droplets: Handle<EffectAsset>,
     pub gib_burst: Handle<EffectAsset>,
     pub gib_burst_classic: Handle<EffectAsset>,
     pub flamethrower_jet: Handle<EffectAsset>,
@@ -570,6 +576,37 @@ impl VfxEffectPresets {
             self.gib_burst_classic.clone()
         }
     }
+
+    /// Maps a hard smoke/fire/explosion effect handle to its `#200` scene-depth soft variant.
+    #[must_use]
+    pub fn soft_depth_variant_for(
+        &self,
+        handle: &Handle<EffectAsset>,
+    ) -> Option<Handle<EffectAsset>> {
+        if *handle == self.smoke_covert_enhanced {
+            Some(self.smoke_covert_enhanced_soft_depth.clone())
+        } else if *handle == self.smoke_covert_classic {
+            Some(self.smoke_covert_classic_soft_depth.clone())
+        } else if *handle == self.smoke_burning_tank {
+            Some(self.smoke_burning_tank_soft_depth.clone())
+        } else if *handle == self.explosion_fireball || *handle == self.explosion_fireball_classic {
+            Some(self.explosion_fireball_soft_depth.clone())
+        } else if *handle == self.flamethrower_jet || *handle == self.flamethrower_jet_classic {
+            Some(self.flamethrower_jet_soft_depth.clone())
+        } else if *handle == self.fx.blast_smoke {
+            Some(self.fx.blast_smoke_soft_depth.clone())
+        } else if *handle == self.fx.smoke_puff {
+            Some(self.fx.smoke_puff_soft_depth.clone())
+        } else if *handle == self.fx.smoke_column {
+            Some(self.fx.smoke_column_soft_depth.clone())
+        } else if *handle == self.fx.fire {
+            Some(self.fx.fire_soft_depth.clone())
+        } else if *handle == self.fx.flame_stream {
+            Some(self.fx.flame_stream_soft_depth.clone())
+        } else {
+            None
+        }
+    }
 }
 
 /// Lifetime tracker for temporary VFX entities (burst emitters, tracers, brass casings).
@@ -629,6 +666,7 @@ pub fn init_vfx_presets(
     let impact_sparks = effects.add(build_impact_sparks_effect());
     let blood_puff = effects.add(build_blood_puff_effect(true));
     let blood_puff_classic = effects.add(build_blood_puff_effect(false));
+    let blood_droplets = effects.add(build_blood_droplets_effect());
     let gib_burst = effects.add(build_gib_burst_effect(true));
     let gib_burst_classic = effects.add(build_gib_burst_effect(false));
     let flamethrower_jet = effects.add(build_flamethrower_jet_effect_with_soft(true));
@@ -678,8 +716,8 @@ pub fn init_vfx_presets(
     });
     let gib_chunk_mesh = meshes.add(Cuboid::new(3.2, 2.4, 3.8));
     let gib_chunk_material = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.38, 0.03, 0.03),
-        perceptual_roughness: 0.42,
+        base_color: Color::srgb(0.32, 0.025, 0.025),
+        perceptual_roughness: 0.25,
         ..default()
     });
     let tracer_mesh = meshes.add(Cuboid::new(0.45, 0.45, 1.0));
@@ -693,6 +731,7 @@ pub fn init_vfx_presets(
         impact_sparks,
         blood_puff,
         blood_puff_classic,
+        blood_droplets,
         gib_burst,
         gib_burst_classic,
         flamethrower_jet,
@@ -770,7 +809,6 @@ pub fn build_explosion_fireball_effect_variant(
     );
     let update_drag = LinearDragModifier::new(writer.lit(3.2).expr());
     let update_buoyancy = AccelModifier::new(writer.lit(Vec3::new(0.0, 65.0, 0.0)).expr());
-    let roundness = soft.then(|| writer.lit(1.0).expr());
     let mut module = writer.finish();
     let depth_fade = depth.map(|d| d.attach(&mut module, false));
 
@@ -799,8 +837,11 @@ pub fn build_explosion_fireball_effect_variant(
         })
         .render(OrientModifier::new(OrientMode::FaceCameraPosition));
 
-    let asset = if let Some(roundness) = roundness {
-        asset.render(RoundModifier { roundness })
+    let asset = if soft || depth_fade.is_some() {
+        asset.render(SoftPuffModifier {
+            inner: 0.25,
+            additive: false,
+        })
     } else {
         asset
     };
@@ -985,46 +1026,55 @@ pub fn build_impact_sparks_effect() -> EffectAsset {
         .render(OrientModifier::new(OrientMode::AlongVelocity))
 }
 
-/// Builds a deep-crimson blood puff burst for flesh impacts (alpha-blended, never additive
-/// metallic sparks).
+/// Builds a deep arterial-crimson blood mist burst for flesh impacts (feathered alpha-blended
+/// mist with scene lighting, never flat cutout discs or additive metallic sparks).
 #[must_use]
 pub fn build_blood_puff_effect(soft: bool) -> EffectAsset {
+    // Linear RGB: deep arterial crimson darkening as the mist disperses (avoids neon-pink sRGB
+    // blow-out when rendered in Bevy's linear pipeline).
     let mut color_gradient = Gradient::new();
-    color_gradient.add_key(0.0, Vec4::new(0.55, 0.03, 0.03, 0.92));
+    color_gradient.add_key(0.0, Vec4::new(0.32, 0.009, 0.009, 0.0));
     color_gradient.add_key(
-        0.55,
-        Vec4::new(0.36, 0.02, 0.02, if soft { 0.68 } else { 0.82 }),
+        0.10,
+        Vec4::new(0.28, 0.008, 0.008, if soft { 0.78 } else { 0.86 }),
     );
-    color_gradient.add_key(1.0, Vec4::new(0.18, 0.01, 0.01, 0.0));
+    color_gradient.add_key(
+        0.52,
+        Vec4::new(0.15, 0.004, 0.005, if soft { 0.46 } else { 0.60 }),
+    );
+    color_gradient.add_key(1.0, Vec4::new(0.06, 0.002, 0.002, 0.0));
 
     let mut size_gradient = Gradient::new();
-    size_gradient.add_key(0.0, Vec3::splat(3.5));
-    size_gradient.add_key(0.4, Vec3::splat(9.5));
-    size_gradient.add_key(1.0, Vec3::splat(13.5));
+    size_gradient.add_key(0.0, Vec3::splat(2.4));
+    size_gradient.add_key(0.35, Vec3::splat(7.8));
+    size_gradient.add_key(1.0, Vec3::splat(11.8));
 
     let writer = ExprWriter::new();
+    let light_prop = add_particle_light_property(&writer);
+    let light_expr = build_particle_light_color_expr(&writer, light_prop, None);
     let init_pos = SetPositionSphereModifier {
         center: writer.lit(Vec3::ZERO).expr(),
-        radius: writer.lit(3.0).expr(),
+        radius: writer.lit(2.4).expr(),
         dimension: ShapeDimension::Volume,
     };
     let init_vel = SetAttributeModifier::new(
         Attribute::VELOCITY,
         writer
-            .lit(Vec3::new(-38.0, 15.0, -38.0))
-            .uniform(writer.lit(Vec3::new(38.0, 75.0, 38.0)))
+            .lit(Vec3::new(-32.0, 14.0, -32.0))
+            .uniform(writer.lit(Vec3::new(32.0, 72.0, 32.0)))
             .expr(),
     );
     let init_age = SetAttributeModifier::new(Attribute::AGE, writer.lit(0.0).expr());
     let init_lifetime = SetAttributeModifier::new(
         Attribute::LIFETIME,
-        writer.lit(0.22).uniform(writer.lit(0.48)).expr(),
+        writer.lit(0.24).uniform(writer.lit(0.52)).expr(),
     );
-    let update_gravity = AccelModifier::new(writer.lit(Vec3::new(0.0, -220.0, 0.0)).expr());
-    let update_drag = LinearDragModifier::new(writer.lit(2.4).expr());
-    let roundness = soft.then(|| writer.lit(1.0).expr());
+    let init_light = SetAttributeModifier::new(Attribute::HDR_COLOR, light_expr);
+    let update_light = SetAttributeModifier::new(Attribute::HDR_COLOR, light_expr);
+    let update_gravity = AccelModifier::new(writer.lit(Vec3::new(0.0, -140.0, 0.0)).expr());
+    let update_drag = LinearDragModifier::new(writer.lit(3.2).expr());
 
-    let asset = EffectAsset::new(96, SpawnerSettings::once(20.0.into()), writer.finish())
+    EffectAsset::new(96, SpawnerSettings::once(18.0.into()), writer.finish())
         .with_name(if soft {
             "et_blood_puff"
         } else {
@@ -1036,62 +1086,131 @@ pub fn build_blood_puff_effect(soft: bool) -> EffectAsset {
         .init(init_vel)
         .init(init_age)
         .init(init_lifetime)
+        .init(init_light)
         .update(update_gravity)
         .update(update_drag)
+        .update(update_light)
         .render(ColorOverLifetimeModifier {
             gradient: color_gradient,
-            blend: ColorBlendMode::Overwrite,
+            blend: ColorBlendMode::Modulate,
             mask: ColorBlendMask::RGBA,
         })
         .render(SizeOverLifetimeModifier {
             gradient: size_gradient,
             screen_space_size: false,
         })
-        .render(OrientModifier::new(OrientMode::FaceCameraPosition));
+        .render(OrientModifier::new(OrientMode::FaceCameraPosition))
+        .render(SoftPuffModifier {
+            inner: if soft { 0.18 } else { 0.40 },
+            additive: false,
+        })
+}
 
-    if let Some(roundness) = roundness {
-        asset.render(RoundModifier { roundness })
-    } else {
-        asset
-    }
+/// Builds fast, velocity-aligned arterial blood droplets spraying out of flesh impacts and gibs.
+#[must_use]
+pub fn build_blood_droplets_effect() -> EffectAsset {
+    let mut color_gradient = Gradient::new();
+    color_gradient.add_key(0.0, Vec4::new(0.36, 0.010, 0.010, 0.96));
+    color_gradient.add_key(0.55, Vec4::new(0.18, 0.004, 0.004, 0.84));
+    color_gradient.add_key(1.0, Vec4::new(0.08, 0.002, 0.002, 0.0));
+
+    let mut size_gradient = Gradient::new();
+    size_gradient.add_key(0.0, Vec3::new(2.6, 0.48, 1.0));
+    size_gradient.add_key(0.5, Vec3::new(1.8, 0.38, 1.0));
+    size_gradient.add_key(1.0, Vec3::new(0.95, 0.25, 1.0));
+
+    let writer = ExprWriter::new();
+    let light_prop = add_particle_light_property(&writer);
+    let light_expr = build_particle_light_color_expr(&writer, light_prop, None);
+    let init_pos = SetPositionSphereModifier {
+        center: writer.lit(Vec3::ZERO).expr(),
+        radius: writer.lit(1.6).expr(),
+        dimension: ShapeDimension::Volume,
+    };
+    let init_vel = SetAttributeModifier::new(
+        Attribute::VELOCITY,
+        writer
+            .lit(Vec3::new(-78.0, 35.0, -78.0))
+            .uniform(writer.lit(Vec3::new(78.0, 175.0, 78.0)))
+            .expr(),
+    );
+    let init_age = SetAttributeModifier::new(Attribute::AGE, writer.lit(0.0).expr());
+    let init_lifetime = SetAttributeModifier::new(
+        Attribute::LIFETIME,
+        writer.lit(0.22).uniform(writer.lit(0.50)).expr(),
+    );
+    let init_light = SetAttributeModifier::new(Attribute::HDR_COLOR, light_expr);
+    let update_light = SetAttributeModifier::new(Attribute::HDR_COLOR, light_expr);
+    let update_gravity = AccelModifier::new(writer.lit(Vec3::new(0.0, -560.0, 0.0)).expr());
+    let update_drag = LinearDragModifier::new(writer.lit(0.6).expr());
+
+    EffectAsset::new(128, SpawnerSettings::once(22.0.into()), writer.finish())
+        .with_name("et_blood_droplets")
+        .with_simulation_space(SimulationSpace::Global)
+        .with_alpha_mode(HanabiAlphaMode::Blend)
+        .init(init_pos)
+        .init(init_vel)
+        .init(init_age)
+        .init(init_lifetime)
+        .init(init_light)
+        .update(update_gravity)
+        .update(update_drag)
+        .update(update_light)
+        .render(ColorOverLifetimeModifier {
+            gradient: color_gradient,
+            blend: ColorBlendMode::Modulate,
+            mask: ColorBlendMask::RGBA,
+        })
+        .render(SizeOverLifetimeModifier {
+            gradient: size_gradient,
+            screen_space_size: false,
+        })
+        .render(OrientModifier::new(OrientMode::AlongVelocity))
 }
 
 /// Builds a heavier crimson gore spray burst for player gibbing (`EV_GIB_PLAYER`).
 #[must_use]
 pub fn build_gib_burst_effect(soft: bool) -> EffectAsset {
     let mut color_gradient = Gradient::new();
-    color_gradient.add_key(0.0, Vec4::new(0.58, 0.025, 0.025, 0.96));
+    color_gradient.add_key(0.0, Vec4::new(0.30, 0.008, 0.008, 0.0));
     color_gradient.add_key(
-        0.5,
-        Vec4::new(0.32, 0.015, 0.015, if soft { 0.78 } else { 0.88 }),
+        0.08,
+        Vec4::new(0.26, 0.007, 0.007, if soft { 0.88 } else { 0.94 }),
     );
-    color_gradient.add_key(1.0, Vec4::new(0.14, 0.01, 0.01, 0.0));
+    color_gradient.add_key(
+        0.52,
+        Vec4::new(0.14, 0.004, 0.004, if soft { 0.56 } else { 0.72 }),
+    );
+    color_gradient.add_key(1.0, Vec4::new(0.05, 0.001, 0.002, 0.0));
 
     let mut size_gradient = Gradient::new();
-    size_gradient.add_key(0.0, Vec3::splat(6.5));
-    size_gradient.add_key(0.45, Vec3::splat(16.0));
-    size_gradient.add_key(1.0, Vec3::splat(22.0));
+    size_gradient.add_key(0.0, Vec3::splat(4.5));
+    size_gradient.add_key(0.45, Vec3::splat(13.5));
+    size_gradient.add_key(1.0, Vec3::splat(19.0));
 
     let writer = ExprWriter::new();
+    let light_prop = add_particle_light_property(&writer);
+    let light_expr = build_particle_light_color_expr(&writer, light_prop, None);
     let init_pos = SetPositionSphereModifier {
         center: writer.lit(Vec3::ZERO).expr(),
-        radius: writer.lit(10.0).expr(),
+        radius: writer.lit(8.0).expr(),
         dimension: ShapeDimension::Volume,
     };
     let init_vel = SetVelocitySphereModifier {
         center: writer.lit(Vec3::ZERO).expr(),
-        speed: writer.lit(55.0).uniform(writer.lit(175.0)).expr(),
+        speed: writer.lit(48.0).uniform(writer.lit(155.0)).expr(),
     };
     let init_age = SetAttributeModifier::new(Attribute::AGE, writer.lit(0.0).expr());
     let init_lifetime = SetAttributeModifier::new(
         Attribute::LIFETIME,
-        writer.lit(0.40).uniform(writer.lit(0.85)).expr(),
+        writer.lit(0.38).uniform(writer.lit(0.82)).expr(),
     );
-    let update_gravity = AccelModifier::new(writer.lit(Vec3::new(0.0, -420.0, 0.0)).expr());
-    let update_drag = LinearDragModifier::new(writer.lit(1.5).expr());
-    let roundness = soft.then(|| writer.lit(1.0).expr());
+    let init_light = SetAttributeModifier::new(Attribute::HDR_COLOR, light_expr);
+    let update_light = SetAttributeModifier::new(Attribute::HDR_COLOR, light_expr);
+    let update_gravity = AccelModifier::new(writer.lit(Vec3::new(0.0, -340.0, 0.0)).expr());
+    let update_drag = LinearDragModifier::new(writer.lit(1.9).expr());
 
-    let asset = EffectAsset::new(192, SpawnerSettings::once(48.0.into()), writer.finish())
+    EffectAsset::new(192, SpawnerSettings::once(42.0.into()), writer.finish())
         .with_name(if soft {
             "et_gib_burst"
         } else {
@@ -1103,24 +1222,24 @@ pub fn build_gib_burst_effect(soft: bool) -> EffectAsset {
         .init(init_vel)
         .init(init_age)
         .init(init_lifetime)
+        .init(init_light)
         .update(update_gravity)
         .update(update_drag)
+        .update(update_light)
         .render(ColorOverLifetimeModifier {
             gradient: color_gradient,
-            blend: ColorBlendMode::Overwrite,
+            blend: ColorBlendMode::Modulate,
             mask: ColorBlendMask::RGBA,
         })
         .render(SizeOverLifetimeModifier {
             gradient: size_gradient,
             screen_space_size: false,
         })
-        .render(OrientModifier::new(OrientMode::FaceCameraPosition));
-
-    if let Some(roundness) = roundness {
-        asset.render(RoundModifier { roundness })
-    } else {
-        asset
-    }
+        .render(OrientModifier::new(OrientMode::FaceCameraPosition))
+        .render(SoftPuffModifier {
+            inner: if soft { 0.22 } else { 0.42 },
+            additive: false,
+        })
 }
 
 /// Builds a directional flamethrower fire stream projected along the emitter's local `+Z` axis.
@@ -1173,7 +1292,6 @@ pub fn build_flamethrower_jet_effect_variant(
     );
     let update_drag = LinearDragModifier::new(writer.lit(1.6).expr());
     let update_lift = AccelModifier::new(writer.lit(Vec3::new(0.0, 85.0, 0.0)).expr());
-    let roundness = soft.then(|| writer.lit(1.0).expr());
     let mut module = writer.finish();
     let depth_fade = depth.map(|d| d.attach(&mut module, true));
 
@@ -1202,8 +1320,11 @@ pub fn build_flamethrower_jet_effect_variant(
         })
         .render(OrientModifier::new(OrientMode::FaceCameraPosition));
 
-    let asset = if let Some(roundness) = roundness {
-        asset.render(RoundModifier { roundness })
+    let asset = if soft || depth_fade.is_some() {
+        asset.render(SoftPuffModifier {
+            inner: 0.25,
+            additive: true,
+        })
     } else {
         asset
     };
@@ -1226,6 +1347,7 @@ enum BurstArchetype {
     MuzzleFlash,
     ImpactSparks,
     BloodPuff,
+    BloodDroplets,
     GibBurst,
     FlamethrowerJet,
     ImpactDust,
@@ -1244,7 +1366,7 @@ impl BurstArchetype {
         match self {
             Self::ExplosionFireball | Self::ExplosionEmbers | Self::MuzzleFlash => 8,
             Self::ImpactSparks | Self::ImpactDust | Self::Bubbles => 16,
-            Self::BloodPuff | Self::FlamethrowerJet => 12,
+            Self::BloodPuff | Self::BloodDroplets | Self::FlamethrowerJet => 12,
             Self::ImpactDirt | Self::ImpactWood | Self::ImpactSnow | Self::ImpactGlass => 12,
             Self::GibBurst | Self::Shockwave | Self::BlastSmoke | Self::BlastDirt => 6,
         }
@@ -1258,13 +1380,14 @@ impl BurstArchetype {
             | Self::ImpactDust
             | Self::ImpactDirt
             | Self::ImpactWood
-            | Self::ImpactSnow => Some(LitParticleKind::DustOrDebris),
+            | Self::ImpactSnow
+            | Self::BloodPuff
+            | Self::BloodDroplets
+            | Self::GibBurst => Some(LitParticleKind::DustOrDebris),
             Self::ExplosionFireball
             | Self::ExplosionEmbers
             | Self::MuzzleFlash
             | Self::ImpactSparks
-            | Self::BloodPuff
-            | Self::GibBurst
             | Self::FlamethrowerJet
             | Self::ImpactGlass
             | Self::Bubbles => None,
@@ -1648,12 +1771,18 @@ pub fn handle_spawn_vfx_events(
                     let mut stages = vec![
                         (
                             BurstArchetype::BlastSmoke,
-                            presets.fx.blast_smoke.clone(),
+                            if depth_material.is_some() {
+                                presets.fx.blast_smoke_soft_depth.clone()
+                            } else {
+                                presets.fx.blast_smoke.clone()
+                            },
+                            depth_material.as_ref(),
                             scaled_burst_count(24.0 * weight, *quality, 64),
                         ),
                         (
                             BurstArchetype::BlastDirt,
                             presets.fx.blast_dirt.clone(),
+                            None,
                             scaled_burst_count(64.0 * weight, *quality, 128),
                         ),
                     ];
@@ -1661,17 +1790,18 @@ pub fn handle_spawn_vfx_events(
                         stages.push((
                             BurstArchetype::Shockwave,
                             presets.fx.shockwave.clone(),
+                            None,
                             scaled_burst_count(56.0, *quality, 96),
                         ));
                     }
-                    for (archetype, handle, count) in stages {
+                    for (archetype, handle, mat, count) in stages {
                         emit_pooled_burst(
                             &mut commands,
                             burst_pool,
                             &mut pooled,
                             archetype,
                             handle,
-                            None,
+                            mat,
                             count,
                             tf,
                         );
@@ -1737,7 +1867,7 @@ pub fn handle_spawn_vfx_events(
                     if !gore.blood_puff_enabled() {
                         continue;
                     }
-                    let count = scaled_burst_count(20.0, *quality, 96);
+                    let tf = Transform::from_translation(*pos).with_rotation(rot);
                     emit_pooled_burst(
                         &mut commands,
                         burst_pool,
@@ -1745,8 +1875,18 @@ pub fn handle_spawn_vfx_events(
                         BurstArchetype::BloodPuff,
                         presets.blood_puff_for(*quality),
                         None,
-                        count,
-                        Transform::from_translation(*pos).with_rotation(rot),
+                        scaled_burst_count(18.0, *quality, 96),
+                        tf,
+                    );
+                    emit_pooled_burst(
+                        &mut commands,
+                        burst_pool,
+                        &mut pooled,
+                        BurstArchetype::BloodDroplets,
+                        presets.blood_droplets.clone(),
+                        None,
+                        scaled_burst_count(22.0, *quality, 128),
+                        tf,
                     );
                     continue;
                 }
@@ -1827,8 +1967,10 @@ pub fn handle_spawn_vfx_events(
                 }
                 let up = normal.normalize_or(Vec3::Y);
                 let rot = Quat::from_rotation_arc(Vec3::Y, up);
-                let count = scaled_burst_count(20.0, *quality, 96);
                 let s = scale.clamp(0.4, 2.5);
+                let tf = Transform::from_translation(*pos)
+                    .with_rotation(rot)
+                    .with_scale(Vec3::splat(s));
                 emit_pooled_burst(
                     &mut commands,
                     burst_pool,
@@ -1836,10 +1978,18 @@ pub fn handle_spawn_vfx_events(
                     BurstArchetype::BloodPuff,
                     presets.blood_puff_for(*quality),
                     None,
-                    count,
-                    Transform::from_translation(*pos)
-                        .with_rotation(rot)
-                        .with_scale(Vec3::splat(s)),
+                    scaled_burst_count(18.0, *quality, 96),
+                    tf,
+                );
+                emit_pooled_burst(
+                    &mut commands,
+                    burst_pool,
+                    &mut pooled,
+                    BurstArchetype::BloodDroplets,
+                    presets.blood_droplets.clone(),
+                    None,
+                    scaled_burst_count(22.0, *quality, 128),
+                    tf,
                 );
             }
             SpawnVfxEvent::GibBurst { pos, normal, scale } => {
@@ -1848,8 +1998,10 @@ pub fn handle_spawn_vfx_events(
                 }
                 let up = normal.normalize_or(Vec3::Y);
                 let rot = Quat::from_rotation_arc(Vec3::Y, up);
-                let count = scaled_burst_count(48.0, *quality, 192);
                 let s = scale.clamp(0.5, 2.5);
+                let tf = Transform::from_translation(*pos)
+                    .with_rotation(rot)
+                    .with_scale(Vec3::splat(s));
                 emit_pooled_burst(
                     &mut commands,
                     burst_pool,
@@ -1857,10 +2009,18 @@ pub fn handle_spawn_vfx_events(
                     BurstArchetype::GibBurst,
                     presets.gib_burst_for(*quality),
                     None,
-                    count,
-                    Transform::from_translation(*pos)
-                        .with_rotation(rot)
-                        .with_scale(Vec3::splat(s)),
+                    scaled_burst_count(42.0, *quality, 192),
+                    tf,
+                );
+                emit_pooled_burst(
+                    &mut commands,
+                    burst_pool,
+                    &mut pooled,
+                    BurstArchetype::BloodDroplets,
+                    presets.blood_droplets.clone(),
+                    None,
+                    scaled_burst_count(48.0, *quality, 128),
+                    tf,
                 );
 
                 // `CG_GibPlayer`: the gibbed character's `.gibs` models from its body tags,
@@ -1931,7 +2091,12 @@ pub fn handle_spawn_vfx_events(
                     ec.with_children(|child| {
                         child.spawn((
                             ParticleEffect::new(presets.fx.blood_trail.clone()),
-                            EffectSpawner::new(&SpawnerSettings::rate(28.0.into())),
+                            EffectSpawner::new(&SpawnerSettings::rate(36.0.into())),
+                            EffectProperties::default().with_properties([(
+                                PARTICLE_LIGHT_PROP.to_owned(),
+                                Vec4::ONE.into(),
+                            )]),
+                            LitParticleEmitter::new(LitParticleKind::DustOrDebris),
                             Transform::default(),
                         ));
                     });
@@ -2090,7 +2255,12 @@ pub fn handle_spawn_vfx_events(
                 spawn_tinted_burst(
                     &mut commands,
                     &mut rings.tinted,
-                    presets.fx.smoke_puff.clone(),
+                    if depth_material.is_some() {
+                        presets.fx.smoke_puff_soft_depth.clone()
+                    } else {
+                        presets.fx.smoke_puff.clone()
+                    },
+                    depth_material.as_ref(),
                     scaled_burst_count(6.0, *quality, 48),
                     Transform::from_translation(*pos),
                     props,
@@ -2115,6 +2285,7 @@ pub fn handle_spawn_vfx_events(
                     &mut commands,
                     &mut rings.tinted,
                     presets.fx.debris_tinted.clone(),
+                    None,
                     scaled_burst_count(14.0 * s, *quality, 96),
                     Transform::from_translation(*pos).with_rotation(rot),
                     chunks,
@@ -2135,7 +2306,12 @@ pub fn handle_spawn_vfx_events(
                 spawn_tinted_burst(
                     &mut commands,
                     &mut rings.tinted,
-                    presets.fx.smoke_puff.clone(),
+                    if depth_material.is_some() {
+                        presets.fx.smoke_puff_soft_depth.clone()
+                    } else {
+                        presets.fx.smoke_puff.clone()
+                    },
+                    depth_material.as_ref(),
                     scaled_burst_count(5.0, *quality, 48),
                     Transform::from_translation(*pos),
                     puff,
@@ -2222,6 +2398,7 @@ fn spawn_tinted_burst(
     commands: &mut Commands,
     ring: &mut VfxEntityRing,
     handle: Handle<EffectAsset>,
+    depth_material: Option<&EffectMaterial>,
     count: f32,
     transform: Transform,
     props: EffectProperties,
@@ -2237,6 +2414,9 @@ fn spawn_tinted_burst(
             remaining_sec: lifetime_sec,
         },
     ));
+    if let Some(material) = depth_material {
+        ec.insert((material.clone(), SoftDepthParticle));
+    }
     if let Some(kind) = lit_kind {
         ec.insert(LitParticleEmitter::new(kind));
     }
@@ -2623,7 +2803,29 @@ mod tests {
             .resource::<VfxEffectPresets>()
             .blood_puff
             .clone();
+        let droplets_handle = app
+            .world()
+            .resource::<VfxEffectPresets>()
+            .blood_droplets
+            .clone();
         let gib_handle = app.world().resource::<VfxEffectPresets>().gib_burst.clone();
+
+        // Blood mist, droplets, and gib bursts declare scene-lighting properties so they react
+        // naturally to map shadows instead of glowing flat red in dark rooms.
+        {
+            let effects = app.world().resource::<Assets<EffectAsset>>();
+            for h in [&blood_handle, &droplets_handle, &gib_handle] {
+                let asset = effects.get(h).expect("blood/gib effect asset");
+                assert!(
+                    asset
+                        .properties()
+                        .iter()
+                        .any(|p| p.name() == PARTICLE_LIGHT_PROP),
+                    "{}: missing {PARTICLE_LIGHT_PROP}",
+                    asset.name
+                );
+            }
+        }
 
         app.world_mut()
             .resource_mut::<Messages<SpawnVfxEvent>>()
@@ -2651,6 +2853,7 @@ mod tests {
         let mut q = app.world_mut().query::<&ParticleEffect>();
         let handles: Vec<_> = q.iter(app.world()).map(|e| e.handle.clone()).collect();
         assert!(handles.contains(&blood_handle));
+        assert!(handles.contains(&droplets_handle));
         assert!(handles.contains(&gib_handle));
         assert!(
             !handles.contains(&sparks_handle),
