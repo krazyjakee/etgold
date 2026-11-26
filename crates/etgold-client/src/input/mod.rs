@@ -961,8 +961,12 @@ pub enum InputSets {
     Poll,
 }
 
-/// Pixels of smooth (touchpad) scrolling per `MWHEELUP` / `MWHEELDOWN` notch.
-pub const PIXELS_PER_WHEEL_NOTCH: f32 = 40.0;
+/// Pixels of pixel-unit scrolling per `MWHEELUP` / `MWHEELDOWN` notch.
+///
+/// Wayland/libinput and macOS report discrete physical mouse-wheel detents as `15` px pixel
+/// scrolls, so `15.0` fires a single scroll-wheel `+moveup` jump immediately on the first click
+/// while still accumulating fine touchpad motion cleanly.
+pub const PIXELS_PER_WHEEL_NOTCH: f32 = 15.0;
 /// Most wheel notches fired in one frame.
 const MAX_WHEEL_NOTCHES: i32 = 4;
 
@@ -1926,15 +1930,17 @@ mod tests {
     #[test]
     fn pixel_scroll_accumulates_to_whole_notches() {
         let mut wheel = WheelNotches::default();
-        // Smooth touchpad scrolling: 10 px per frame is one notch every four frames.
-        let fired: Vec<i32> = (0..8)
-            .map(|_| wheel.feed(MouseScrollUnit::Pixel, -10.0))
+        // Smooth touchpad scrolling: 5 px per frame is one notch every three frames.
+        let fired: Vec<i32> = (0..6)
+            .map(|_| wheel.feed(MouseScrollUnit::Pixel, -5.0))
             .collect();
-        assert_eq!(fired, vec![0, 0, 0, -1, 0, 0, 0, -1]);
+        assert_eq!(fired, vec![0, 0, -1, 0, 0, -1]);
+        // A single Wayland/macOS discrete wheel detent (15 px) fires immediately.
+        assert_eq!(wheel.feed(MouseScrollUnit::Pixel, 15.0), 1);
         // A direction change drops the partial notch; line units are one notch per line.
-        assert_eq!(wheel.feed(MouseScrollUnit::Pixel, -30.0), 0);
-        assert_eq!(wheel.feed(MouseScrollUnit::Pixel, 30.0), 0);
-        assert_eq!(wheel.feed(MouseScrollUnit::Pixel, 10.0), 1);
+        assert_eq!(wheel.feed(MouseScrollUnit::Pixel, -10.0), 0);
+        assert_eq!(wheel.feed(MouseScrollUnit::Pixel, 10.0), 0);
+        assert_eq!(wheel.feed(MouseScrollUnit::Pixel, 5.0), 1);
         assert_eq!(wheel.feed(MouseScrollUnit::Line, 1.0), 1);
         assert_eq!(wheel.feed(MouseScrollUnit::Line, -2.0), -2);
         assert_eq!(wheel.feed(MouseScrollUnit::Line, 0.4), 0);
@@ -1947,10 +1953,10 @@ mod tests {
     fn touchpad_scroll_does_not_fire_wheel_binds_every_frame() {
         let mut app = poll_app();
         let mut weapnext = 0;
-        for _ in 0..8 {
+        for _ in 0..6 {
             app.insert_resource(AccumulatedMouseScroll {
                 unit: MouseScrollUnit::Pixel,
-                delta: Vec2::new(0.0, -10.0),
+                delta: Vec2::new(0.0, -5.0),
             });
             let sent = key_frame(&mut app, &[]);
             weapnext += sent.iter().filter(|c| *c == "weapnext").count();

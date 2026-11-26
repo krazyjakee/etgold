@@ -25,10 +25,10 @@ use etgold_net::{
 };
 use etgold_physics::{
     Buttons, ClipMap, CompositeWorld, DynamicEntityCollider, EntityFlags, ForcedWeaponSelect,
-    GameProfile, HOLDBREATHTIME, MAX_PERSISTANT, MAX_SPRINT_TIME, MAX_STATS, MAX_WEAPONS, PmFlags,
-    PmType, PmoveConfig, PmoveExt, PmoveInput, PmovePlayerState, STAND_MAXS, STAND_MINS,
-    STAND_VIEWHEIGHT, STAT_AIRLEFT, STAT_HEALTH, STAT_SPRINTTIME, WButtons, WP_NUM_WEAPONS, pmove,
-    pmove_final_time, weapon_has_type,
+    GameProfile, HOLDBREATHTIME, MAX_PERSISTANT, MAX_SPRINT_TIME, MAX_STATS, MAX_WEAPONS,
+    PM_JUMP_DELAY, PmFlags, PmType, PmoveConfig, PmoveExt, PmoveInput, PmovePlayerState,
+    STAND_MAXS, STAND_MINS, STAND_VIEWHEIGHT, STAT_AIRLEFT, STAT_HEALTH, STAT_SPRINTTIME, WButtons,
+    WP_NUM_WEAPONS, pmove, pmove_final_time, weapon_has_type,
 };
 use glam::Vec3;
 use tracing::info;
@@ -723,6 +723,9 @@ pub struct PredictionState {
     last_snapshot_dead: bool,
     /// Whether the last snapshot's playerstate had `PMF_RESPAWNED`.
     last_snapshot_respawned: bool,
+    /// Whether `CS_MODINFO` explicitly supplied `fp` (`g_fixedphysics`), taking precedence over
+    /// `CS_SERVERINFO` mod keys (`b_fixedphysics` / `g_fixedphysics`).
+    modinfo_sets_fixed_physics: bool,
 }
 
 /// Mounted-weapon view limits refreshed before every command (`CG_PredictPlayerState` sets
@@ -812,6 +815,7 @@ impl PredictionState {
             forced_weapon_select: None,
             last_snapshot_dead: false,
             last_snapshot_respawned: false,
+            modinfo_sets_fixed_physics: false,
         }
     }
 
@@ -861,18 +865,65 @@ impl PredictionState {
     /// `fpv` (`g_fixedphysicsfps`) and `pd` (`g_pronedelay`) feed `Pmove`. Absent keys (e.g.
     /// vanilla `etmain`) mean `0`, like `Q_atoi("")`.
     pub fn apply_modinfo(&mut self, info: &str) {
-        let get = |key: &str| -> i32 {
+        let find = |key: &str| -> Option<&str> {
             let mut it = info.trim_start_matches('\\').split('\\');
             while let (Some(k), Some(v)) = (it.next(), it.next()) {
                 if k.eq_ignore_ascii_case(key) {
-                    return atoi(v);
+                    return Some(v);
                 }
             }
-            0
+            None
         };
+        let get = |key: &str| find(key).map_or(0, atoi);
+        self.modinfo_sets_fixed_physics = find("fp").is_some();
         self.pmove_config.fixed_physics = get("fp") != 0;
         self.pmove_config.fixed_physics_fps = get("fpv");
         self.pmove_config.pronedelay = get("pd");
+    }
+
+    /// Apply mod-specific movement physics hints from `CS_SERVERINFO` (`b_fixedphysics` /
+    /// `g_fixedphysics` / `g_fixedphysicsfps`, ETJump no-jump-delay, and explicit `g_jumpDelay` /
+    /// `b_jumpDelay`) without altering stock `etmain` or ET:Legacy (`CS_MODINFO` `fp`) behavior.
+    pub fn apply_serverinfo(&mut self, info: &str, gamename: Option<&str>, fs_game: Option<&str>) {
+        let find = |key: &str| -> Option<&str> {
+            let mut it = info.trim_start_matches('\\').split('\\');
+            while let (Some(k), Some(v)) = (it.next(), it.next()) {
+                if k.eq_ignore_ascii_case(key) {
+                    return Some(v);
+                }
+            }
+            None
+        };
+        if !self.modinfo_sets_fixed_physics
+            && let Some(fp) = find("g_fixedphysics").or_else(|| find("b_fixedphysics"))
+        {
+            let enabled = atoi(fp) != 0;
+            self.pmove_config.fixed_physics = enabled;
+            if enabled {
+                let fps = find("g_fixedphysicsfps")
+                    .or_else(|| find("b_fixedphysicsfps"))
+                    .map(atoi)
+                    .filter(|&v| v > 0)
+                    .unwrap_or(125);
+                self.pmove_config.fixed_physics_fps = fps;
+            }
+        }
+        let is_etjump = gamename
+            .into_iter()
+            .chain(fs_game)
+            .any(|g| g.trim().eq_ignore_ascii_case("etjump"));
+        self.pmove_config.jump_delay_ms =
+            if let Some(delay) = find("g_jumpDelay").or_else(|| find("b_jumpDelay")) {
+                atoi(delay).max(0)
+            } else if is_etjump
+                || find("g_noJumpDelay")
+                    .or_else(|| find("b_noJumpDelay"))
+                    .is_some_and(|v| atoi(v) != 0)
+            {
+                0
+            } else {
+                PM_JUMP_DELAY
+            };
     }
 
     /// Record a locally generated [`UserCmd`] into the 64-slot ring buffer, returning its

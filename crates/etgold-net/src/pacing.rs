@@ -205,8 +205,7 @@ pub fn send_packet_if_ready(
     cgame_running: bool,
     max_packets: i32,
 ) -> Result<bool, NetError> {
-    let since_last_send_ms =
-        u64::try_from(net.time_since_last_send().as_millis()).unwrap_or(u64::MAX);
+    let since_last_send_ms = net.ms_since_last_send();
     let lan = net.server_addr().is_some_and(|a| is_lan_address(a.ip()));
     if !ready_to_send_packet(
         net.state(),

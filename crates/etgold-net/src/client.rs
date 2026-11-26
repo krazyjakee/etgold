@@ -340,6 +340,11 @@ pub struct NetClient {
     auth_commands: Vec<String>,
     last_handshake_send: Instant,
     last_packet_sent: Instant,
+    /// Latest integer-ms client clock passed to [`Self::set_cgame_time`] (`cls.realtime`).
+    frame_realtime_ms: Option<i32>,
+    /// `cls.realtime` when the last packet was sent (`clc.lastPacketSentTime`), so
+    /// `CL_ReadyToSendPacket` compares on the same integer-ms clock as the frame limiter.
+    last_packet_realtime_ms: Option<i32>,
     last_packet_recv: Instant,
     recv_buf: Vec<u8>,
     tx_writer: MsgWriter,
@@ -392,6 +397,8 @@ impl NetClient {
             auth_commands: Vec::new(),
             last_handshake_send: now,
             last_packet_sent: now,
+            frame_realtime_ms: None,
+            last_packet_realtime_ms: None,
             last_packet_recv: now,
             recv_buf: vec![0u8; MAX_MSGLEN],
             tx_writer: MsgWriter::new(MAX_MSGLEN),
@@ -532,6 +539,17 @@ impl NetClient {
         self.last_packet_sent.elapsed()
     }
 
+    /// Milliseconds elapsed since the last packet was sent, using the caller's integer-ms
+    /// `cls.realtime` clock from [`Self::set_cgame_time`] when available so `cl_maxpackets 125`
+    /// at `com_maxfps 125` (`8 ms`) never misses a frame due to `7.99 ms` wall-clock truncation.
+    #[must_use]
+    pub fn ms_since_last_send(&self) -> u64 {
+        if let (Some(now), Some(last)) = (self.frame_realtime_ms, self.last_packet_realtime_ms) {
+            return u64::from(now.wrapping_sub(last).max(0).unsigned_abs());
+        }
+        u64::try_from(self.last_packet_sent.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
     /// Round-trip ping of the latest snapshot in milliseconds (`cl.snap.ping`), measured when it
     /// arrived against our sent packet ring (`CL_ParseSnapshot`).
     #[must_use]
@@ -578,6 +596,7 @@ impl NetClient {
         frame_msec: i32,
         timescale: f32,
     ) -> Result<Option<ClockFrame>, NetError> {
+        self.frame_realtime_ms = Some(realtime_ms);
         if self.state < ConnectionState::Primed {
             return Ok(None);
         }
@@ -1055,6 +1074,7 @@ impl NetClient {
             self.send_raw(&dgram, server_addr)?;
         }
         self.last_packet_sent = Instant::now();
+        self.last_packet_realtime_ms = self.frame_realtime_ms;
         Ok(())
     }
 
@@ -1306,6 +1326,7 @@ impl NetClient {
                     // `CL_ClearState`: a new gamestate restarts the client's view of time and
                     // forgets the previous map's usercmds and outgoing packet history.
                     self.clock.reset();
+                    self.last_packet_realtime_ms = None;
                     self.last_snapshot_message_num = None;
                     for cmd in &mut self.usercmds {
                         *cmd = UserCmd::default();
@@ -1869,6 +1890,7 @@ impl NetClient {
         self.last_snapshot_message_num = None;
         self.snapshot_stats.clear();
         self.clock.reset();
+        self.last_packet_realtime_ms = None;
         for cmd in &mut self.usercmds {
             *cmd = UserCmd::default();
         }

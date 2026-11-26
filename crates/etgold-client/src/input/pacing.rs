@@ -11,11 +11,13 @@
 //! frames and the CPU wait is skipped (see [`limiter_msec`]). While a demo video is captured the
 //! capture owns the clock; the limiter only naps through its held-back steps.
 
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bevy::platform::time::Instant;
 use bevy::prelude::*;
-use bevy::time::TimeUpdateStrategy;
+use bevy::render::{Render, RenderApp, RenderSystems};
+use bevy::time::{TimeSystems, TimeUpdateStrategy};
 use bevy::window::{Monitor, PresentMode, PrimaryWindow, WindowOccluded};
 
 use crate::demo_play::VideoCapture;
@@ -162,6 +164,43 @@ pub struct FramePacer {
     speeds_last_print_ms: u64,
 }
 
+/// Request handed from Main `Last` to `RenderApp` `PostCleanup` so the sleep/spin runs *after*
+/// the swapchain frame is submitted and presented (zero artificial sleep between simulation and
+/// rendering, and fresh OS inputs right after wake-up, matching ET:Legacy `Com_Frame`).
+#[derive(Debug, Clone, Copy)]
+enum RenderPaceRequest {
+    /// Video capture owns `TimeUpdateStrategy`; nap through its backpressure stall only.
+    VideoStall(Duration),
+    /// Wait until `frame_start + min_msec` on whole-msec boundaries from `origin`.
+    Pace {
+        origin: Instant,
+        frame_start: Instant,
+        min_msec: u32,
+        spin_margin: Duration,
+    },
+}
+
+/// Measurement produced by `RenderApp` `PostCleanup` and consumed in the next frame's `First`
+/// before [`TimeSystems`].
+#[derive(Debug, Clone, Copy)]
+struct RenderPaceResult {
+    release: Instant,
+    release_ms: u64,
+    frame_msec: u32,
+    min_msec: u32,
+    work_ms: f32,
+    wait_ms: f32,
+}
+
+#[derive(Debug, Default)]
+struct RenderPaceState {
+    request: Option<RenderPaceRequest>,
+    result: Option<RenderPaceResult>,
+}
+
+#[derive(Resource, Clone, Default)]
+struct RenderPaceBridge(Arc<Mutex<RenderPaceState>>);
+
 /// Registers frame pacing systems.
 pub struct FramePacingPlugin;
 
@@ -173,8 +212,21 @@ impl Plugin for FramePacingPlugin {
         // beats against VSync.
         app.insert_resource(bevy::winit::WinitSettings::continuous())
             .init_resource::<FramePacer>()
-            .add_systems(PostUpdate, apply_swap_interval_system)
-            .add_systems(Last, frame_limiter_system);
+            .add_systems(PostUpdate, apply_swap_interval_system);
+
+        if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
+            let bridge = RenderPaceBridge::default();
+            render_app.insert_resource(bridge.clone()).add_systems(
+                Render,
+                render_frame_limiter_system.in_set(RenderSystems::PostCleanup),
+            );
+            app.insert_resource(bridge)
+                .add_systems(First, apply_render_pace_system.before(TimeSystems))
+                .add_systems(Last, prepare_render_pace_system);
+        } else {
+            // Headless apps without a render sub-app pace directly in `Last`.
+            app.add_systems(Last, frame_limiter_system);
+        }
     }
 }
 
@@ -213,37 +265,125 @@ fn cvar_i32(cvars: Option<&CvarStore>, name: &str, default: i32) -> i32 {
     cvars.and_then(|c| c.0.get_i32(name)).unwrap_or(default)
 }
 
-/// `Last`: sleeps / spins until the next whole-msec frame boundary and pins the next
-/// frame's [`Time<Real>`] to the release instant.
-#[allow(clippy::too_many_arguments)]
-fn frame_limiter_system(
-    real_time: Res<Time<Real>>,
-    cvars: Option<Res<CvarStore>>,
-    screen: Option<Res<State<UiScreen>>>,
-    video: Option<Res<VideoCapture>>,
-    windows: Query<&Window, With<PrimaryWindow>>,
-    monitors: Query<&Monitor>,
-    mut occluded: MessageReader<WindowOccluded>,
-    mut strategy: ResMut<TimeUpdateStrategy>,
-    mut pacer: ResMut<FramePacer>,
-    console: Option<ResMut<ConsoleState>>,
-) {
-    for ev in occluded.read() {
-        pacer.minimized = ev.occluded;
-    }
-    if let Some(video) = video.as_deref().filter(|v| v.recording()) {
-        // The capture runs its own fixed step. While it holds a step back (audio pacing or
-        // encoder backpressure) nap instead of rendering identical frames flat out.
-        let stall = video.stall();
-        if !stall.is_zero() {
-            std::thread::sleep(stall);
+/// Runs the whole-millisecond sleep/spin loop and returns the release timestamp and timings.
+fn run_pace_wait(
+    origin: Instant,
+    frame_start: Instant,
+    min_msec: u32,
+    spin_margin: Duration,
+) -> RenderPaceResult {
+    let ms_since = |instant: Instant| instant.saturating_duration_since(origin).as_millis() as u64;
+    let work_start = Instant::now();
+    let mut limiter = FrameLimiter::starting_at(ms_since(frame_start));
+
+    if let Some(target_ms) = limiter.target_ms(min_msec) {
+        let target = origin + Duration::from_millis(target_ms);
+        loop {
+            let now = Instant::now();
+            if ms_since(now) >= target_ms {
+                break;
+            }
+            let remaining = target.saturating_duration_since(now);
+            if remaining > spin_margin {
+                std::thread::sleep(remaining - spin_margin);
+            } else {
+                std::hint::spin_loop();
+                std::thread::yield_now();
+            }
         }
-        return;
     }
-    let Some(origin) = real_time.first_update() else {
-        return;
+
+    let release = Instant::now();
+    let release_ms = ms_since(release);
+    let frame_msec = limiter.release(release_ms);
+    let work_ms = work_start
+        .saturating_duration_since(frame_start)
+        .as_secs_f32()
+        * 1000.0;
+    let wait_ms = release.saturating_duration_since(work_start).as_secs_f32() * 1000.0;
+
+    RenderPaceResult {
+        release,
+        release_ms,
+        frame_msec,
+        min_msec,
+        work_ms,
+        wait_ms,
+    }
+}
+
+/// Applies a finished [`RenderPaceResult`] to [`TimeUpdateStrategy`], [`FramePacer`] and
+/// `com_speeds`.
+fn record_pace_result(
+    res: RenderPaceResult,
+    cvars: Option<&CvarStore>,
+    strategy: &mut TimeUpdateStrategy,
+    pacer: &mut FramePacer,
+    console: Option<&mut ConsoleState>,
+) {
+    pacer.limiter = FrameLimiter::starting_at(res.release_ms);
+    *strategy = TimeUpdateStrategy::ManualInstant(res.release);
+
+    let fps = if res.frame_msec > 0 {
+        1000.0 / res.frame_msec as f32
+    } else {
+        pacer.timings.fps
     };
-    let cvars = cvars.as_deref();
+    pacer.timings = FrameTimings {
+        frame_msec: res.frame_msec,
+        min_msec: res.min_msec,
+        work_ms: res.work_ms,
+        wait_ms: res.wait_ms,
+        fps: pacer.timings.fps * 0.9 + fps * 0.1,
+    };
+
+    // `com_speeds`: once a second, summarize frame msec and time split.
+    if cvar_i32(cvars, "com_speeds", 0) != 0 {
+        let acc = &mut pacer.speeds_accum;
+        acc.0 += 1;
+        acc.1 += res.work_ms;
+        acc.2 += res.wait_ms;
+        acc.3 = if acc.0 == 1 {
+            res.frame_msec
+        } else {
+            acc.3.min(res.frame_msec)
+        };
+        acc.4 = acc.4.max(res.frame_msec);
+        if res.release_ms.saturating_sub(pacer.speeds_last_print_ms) >= 1000 {
+            let (frames, work, wait, min, max) = pacer.speeds_accum;
+            let elapsed = res
+                .release_ms
+                .saturating_sub(pacer.speeds_last_print_ms)
+                .max(1);
+            if let Some(console) = console {
+                console.push_line(format!(
+                    "frames:{frames} fps:{:.1} msec min:{min} max:{max} work:{:.2} wait:{:.2} cap:{}",
+                    frames as f32 * 1000.0 / elapsed as f32,
+                    work / frames as f32,
+                    wait / frames as f32,
+                    res.min_msec,
+                ));
+            }
+            pacer.speeds_accum = Default::default();
+            pacer.speeds_last_print_ms = res.release_ms;
+        }
+    }
+}
+
+/// Computes the pacing request for the current frame without sleeping.
+fn build_pace_request(
+    real_time: &Time<Real>,
+    cvars: Option<&CvarStore>,
+    screen: Option<&State<UiScreen>>,
+    video: Option<&VideoCapture>,
+    windows: &Query<'_, '_, &Window, With<PrimaryWindow>>,
+    monitors: &Query<'_, '_, &Monitor>,
+    pacer: &FramePacer,
+) -> Option<RenderPaceRequest> {
+    if let Some(video) = video.filter(|v| v.recording()) {
+        return Some(RenderPaceRequest::VideoStall(video.stall()));
+    }
+    let origin = real_time.first_update()?;
     let (focused, zero_size) = windows.single().map_or((true, false), |w| {
         (
             w.focused,
@@ -268,86 +408,166 @@ fn frame_limiter_system(
         present_mode,
         refresh_millihertz,
     );
-    let in_game = screen
-        .as_deref()
-        .is_none_or(|s| *s.get() == UiScreen::InGame);
+    let in_game = screen.is_none_or(|s| *s.get() == UiScreen::InGame);
     let spin_margin = if focused && !pacer.minimized && !zero_size && in_game {
         SPIN_MARGIN
     } else {
         Duration::ZERO
     };
-
-    let ms_since = |instant: Instant| instant.saturating_duration_since(origin).as_millis() as u64;
     let frame_start = origin + real_time.elapsed();
-    let work_start = Instant::now();
-    // `lastTime`: this frame started at the previous release (see `ManualInstant` below).
-    pacer.limiter = FrameLimiter::starting_at(ms_since(frame_start));
+    Some(RenderPaceRequest::Pace {
+        origin,
+        frame_start,
+        min_msec,
+        spin_margin,
+    })
+}
 
-    if let Some(target_ms) = pacer.limiter.target_ms(min_msec) {
-        let target = origin + Duration::from_millis(target_ms);
-        loop {
-            let now = Instant::now();
-            if ms_since(now) >= target_ms {
-                break;
-            }
-            let remaining = target.saturating_duration_since(now);
-            if remaining > spin_margin {
-                std::thread::sleep(remaining - spin_margin);
-            } else {
-                std::hint::spin_loop();
-                std::thread::yield_now();
+/// `First` (before [`TimeSystems`]): pins this frame's [`Time<Real>`] to the whole-msec instant
+/// released by [`render_frame_limiter_system`] right after the previous frame presented.
+fn apply_render_pace_system(
+    bridge: Res<RenderPaceBridge>,
+    cvars: Option<Res<CvarStore>>,
+    mut strategy: ResMut<TimeUpdateStrategy>,
+    mut pacer: ResMut<FramePacer>,
+    mut console: Option<ResMut<ConsoleState>>,
+) {
+    let result = bridge
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .result
+        .take();
+    if let Some(res) = result {
+        record_pace_result(
+            res,
+            cvars.as_deref(),
+            &mut strategy,
+            &mut pacer,
+            console.as_deref_mut(),
+        );
+    }
+}
+
+/// `Last`: records this frame's pacing parameters without blocking extraction or rendering.
+#[allow(clippy::too_many_arguments)]
+fn prepare_render_pace_system(
+    real_time: Res<Time<Real>>,
+    cvars: Option<Res<CvarStore>>,
+    screen: Option<Res<State<UiScreen>>>,
+    video: Option<Res<VideoCapture>>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    monitors: Query<&Monitor>,
+    mut occluded: MessageReader<WindowOccluded>,
+    mut pacer: ResMut<FramePacer>,
+    bridge: Res<RenderPaceBridge>,
+) {
+    for ev in occluded.read() {
+        pacer.minimized = ev.occluded;
+    }
+    let request = build_pace_request(
+        &real_time,
+        cvars.as_deref(),
+        screen.as_deref(),
+        video.as_deref(),
+        &windows,
+        &monitors,
+        &pacer,
+    );
+    let mut state = bridge
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    state.request = request;
+    if matches!(request, Some(RenderPaceRequest::VideoStall(_))) {
+        state.result = None;
+    }
+}
+
+/// `Render` (`RenderSystems::PostCleanup`): sleeps/spins until the next whole-msec frame boundary
+/// *after* the current frame has been submitted and presented, right before `winit` polls fresh
+/// input for the next frame.
+fn render_frame_limiter_system(bridge: Res<RenderPaceBridge>) {
+    let request = bridge
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .request
+        .take();
+    let Some(request) = request else {
+        return;
+    };
+    match request {
+        RenderPaceRequest::VideoStall(stall) => {
+            if !stall.is_zero() {
+                std::thread::sleep(stall);
             }
         }
+        RenderPaceRequest::Pace {
+            origin,
+            frame_start,
+            min_msec,
+            spin_margin,
+        } => {
+            let res = run_pace_wait(origin, frame_start, min_msec, spin_margin);
+            bridge
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .result = Some(res);
+        }
     }
+}
 
-    let release = Instant::now();
-    let release_ms = ms_since(release);
-    let frame_msec = pacer.limiter.release(release_ms);
-    *strategy = TimeUpdateStrategy::ManualInstant(release);
-
-    let work_ms = work_start
-        .saturating_duration_since(frame_start)
-        .as_secs_f32()
-        * 1000.0;
-    let wait_ms = release.saturating_duration_since(work_start).as_secs_f32() * 1000.0;
-    let fps = if frame_msec > 0 {
-        1000.0 / frame_msec as f32
-    } else {
-        pacer.timings.fps
+/// `Last` fallback for headless apps without [`RenderApp`]: sleeps / spins until the next
+/// whole-msec frame boundary and pins the next frame's [`Time<Real>`] to the release instant.
+#[allow(clippy::too_many_arguments)]
+fn frame_limiter_system(
+    real_time: Res<Time<Real>>,
+    cvars: Option<Res<CvarStore>>,
+    screen: Option<Res<State<UiScreen>>>,
+    video: Option<Res<VideoCapture>>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    monitors: Query<&Monitor>,
+    mut occluded: MessageReader<WindowOccluded>,
+    mut strategy: ResMut<TimeUpdateStrategy>,
+    mut pacer: ResMut<FramePacer>,
+    mut console: Option<ResMut<ConsoleState>>,
+) {
+    for ev in occluded.read() {
+        pacer.minimized = ev.occluded;
+    }
+    let Some(request) = build_pace_request(
+        &real_time,
+        cvars.as_deref(),
+        screen.as_deref(),
+        video.as_deref(),
+        &windows,
+        &monitors,
+        &pacer,
+    ) else {
+        return;
     };
-    pacer.timings = FrameTimings {
-        frame_msec,
-        min_msec,
-        work_ms,
-        wait_ms,
-        fps: pacer.timings.fps * 0.9 + fps * 0.1,
-    };
-
-    // `com_speeds`: once a second, summarize frame msec and time split.
-    if cvar_i32(cvars, "com_speeds", 0) != 0 {
-        let acc = &mut pacer.speeds_accum;
-        acc.0 += 1;
-        acc.1 += work_ms;
-        acc.2 += wait_ms;
-        acc.3 = if acc.0 == 1 {
-            frame_msec
-        } else {
-            acc.3.min(frame_msec)
-        };
-        acc.4 = acc.4.max(frame_msec);
-        if release_ms.saturating_sub(pacer.speeds_last_print_ms) >= 1000 {
-            let (frames, work, wait, min, max) = pacer.speeds_accum;
-            let elapsed = release_ms.saturating_sub(pacer.speeds_last_print_ms).max(1);
-            if let Some(mut console) = console {
-                console.push_line(format!(
-                    "frames:{frames} fps:{:.1} msec min:{min} max:{max} work:{:.2} wait:{:.2} cap:{min_msec}",
-                    frames as f32 * 1000.0 / elapsed as f32,
-                    work / frames as f32,
-                    wait / frames as f32,
-                ));
+    match request {
+        RenderPaceRequest::VideoStall(stall) => {
+            if !stall.is_zero() {
+                std::thread::sleep(stall);
             }
-            pacer.speeds_accum = Default::default();
-            pacer.speeds_last_print_ms = release_ms;
+        }
+        RenderPaceRequest::Pace {
+            origin,
+            frame_start,
+            min_msec,
+            spin_margin,
+        } => {
+            let res = run_pace_wait(origin, frame_start, min_msec, spin_margin);
+            record_pace_result(
+                res,
+                cvars.as_deref(),
+                &mut strategy,
+                &mut pacer,
+                console.as_deref_mut(),
+            );
         }
     }
 }
