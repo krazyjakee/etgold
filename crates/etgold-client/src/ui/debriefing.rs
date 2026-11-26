@@ -28,7 +28,7 @@ use etgold_vfs::Vfs;
 use crate::audio::{MusicCommand, intermission_music_command};
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
-use crate::bridge::viewmodels::{ui_class, ui_team};
+use crate::bridge::viewmodels::ui_class;
 use crate::cmd::{ForwardToServerCommand, LocalCommandEvent};
 use crate::input::InputState;
 use crate::ui::chat::{IncomingChat, format_chat_line, hidden_by_team_chats_only};
@@ -1004,10 +1004,15 @@ fn take_debrief_chat(db: &mut DebriefingState) -> Option<ChatSubmitEvent> {
     })
 }
 
-/// `CG_Debriefing_PlayerSkills_Draw`: the selected player's 7 skills with level stars (levels
-/// the server's `CS_UPGRADERANGE` disables are dimmed red) and, for the local player, the
-/// levels gained this map.
-fn skills_panel(ui: &mut egui::Ui, state: &CGameState, db: &DebriefingState) {
+/// `CG_Debriefing_PlayerSkills_Draw`: the selected player's 7 skills with stock W:ET medal
+/// icons (`gfx/limbo/medals00..06`), level stars (levels the server's `CS_UPGRADERANGE` disables
+/// are dimmed red), XP progress bars, and, for the local player, the levels gained this map.
+fn skills_panel(
+    ui: &mut egui::Ui,
+    state: &CGameState,
+    db: &DebriefingState,
+    icons: &DebriefIcons,
+) {
     let Some(p) = state.players.get(&db.selected_client) else {
         return;
     };
@@ -1016,12 +1021,26 @@ fn skills_panel(ui: &mut egui::Ui, state: &CGameState, db: &DebriefingState) {
         .flatten();
     let points = db.skill_points.get(&p.client_num);
     egui::Grid::new("db_skills_grid")
-        .num_columns(4)
-        .spacing([8.0, 2.0])
+        .num_columns(5)
+        .spacing([6.0, 3.0])
         .show(ui, |ui| {
             for (i, name) in SKILL_NAMES.iter().enumerate() {
                 let level = p.skill_levels.get(i).copied().unwrap_or(0);
-                ui.label(egui::RichText::new(*name).size(11.0));
+                if let Some(medal) = icons.medal(i) {
+                    let _ = draw_icon(ui, medal, egui::vec2(16.0, 16.0));
+                } else {
+                    ui.label(
+                        egui::RichText::new(SKILL_SHORT[i])
+                            .size(10.0)
+                            .monospace()
+                            .color(egui_colors::ACCENT_GOLD),
+                    );
+                }
+                ui.label(
+                    egui::RichText::new(*name)
+                        .size(11.0)
+                        .color(egui_colors::TEXT_PARCHMENT),
+                );
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 1.0;
                     for star in 1..=4u8 {
@@ -1047,7 +1066,7 @@ fn skills_panel(ui: &mut egui::Ui, state: &CGameState, db: &DebriefingState) {
                         .strong()
                         .color(egui_colors::ACCENT_GOLD)
                 } else {
-                    egui::RichText::new(format!("Level {level}"))
+                    egui::RichText::new(format!("Lvl {level}"))
                         .size(10.5)
                         .color(egui_colors::TEXT_MUTED)
                 });
@@ -1082,8 +1101,9 @@ fn skill_xp_cell(
     });
 }
 
-/// `CG_Debriefing_TeamSkillXP_Draw`: per-skill XP of both teams (winner first) and the total.
-fn team_xp_panel(ui: &mut egui::Ui, state: &CGameState) {
+/// `CG_Debriefing_TeamSkillXP_Draw`: per-skill XP of both teams (winner first) with faction
+/// flags and the total.
+fn team_xp_panel(ui: &mut egui::Ui, state: &CGameState, icons: &DebriefIcons) {
     let gametype = state.match_info.gametype;
     let winner = state.match_info.winner;
     let order = if winner == Some(CgTeam::Allies) {
@@ -1092,62 +1112,115 @@ fn team_xp_panel(ui: &mut egui::Ui, state: &CGameState) {
         [CgTeam::Axis, CgTeam::Allies]
     };
     egui::Grid::new("db_team_xp_grid")
-        .spacing([6.0, 2.0])
+        .striped(true)
+        .spacing([6.0, 3.0])
         .show(ui, |ui| {
-            ui.label("");
-            for h in SKILL_SHORT.iter().chain(["Total"].iter()) {
+            ui.label(
+                egui::RichText::new("TEAM")
+                    .size(10.5)
+                    .strong()
+                    .color(egui_colors::TEXT_MUTED),
+            );
+            for h in SKILL_SHORT.iter().chain(["TOTAL"].iter()) {
                 ui.label(
                     egui::RichText::new(*h)
                         .size(10.5)
+                        .strong()
                         .color(egui_colors::TEXT_MUTED),
                 );
             }
             ui.end_row();
             for team in order {
                 let (name, color) = team_label(team);
-                let size = if winner == Some(team) { 12.0 } else { 11.0 };
-                ui.label(egui::RichText::new(name).size(size).strong().color(color));
-                for xp in team_skill_xp(state, team, gametype) {
-                    ui.label(egui::RichText::new(xp.to_string()).size(size));
+                let is_winner = winner == Some(team);
+                let size = if is_winner { 12.0 } else { 11.0 };
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    if let Some(flag) = icons.flag(team) {
+                        let _ = draw_icon(ui, flag, egui::vec2(22.0, 12.0));
+                    }
+                    ui.label(
+                        egui::RichText::new(name.to_ascii_uppercase())
+                            .size(size)
+                            .strong()
+                            .color(color),
+                    );
+                });
+                for (col_idx, xp) in team_skill_xp(state, team, gametype).into_iter().enumerate() {
+                    let rt = egui::RichText::new(xp.to_string()).monospace().size(size);
+                    ui.label(if col_idx == SK_NUM_SKILLS && is_winner {
+                        rt.strong().color(egui_colors::ACCENT_GOLD)
+                    } else if col_idx == SK_NUM_SKILLS {
+                        rt.strong().color(egui_colors::TEXT_PARCHMENT)
+                    } else {
+                        rt
+                    });
                 }
                 ui.end_row();
             }
         });
 }
 
-/// `CG_Debriefing_Maps_Draw`: the campaign's maps with each played map's result.
-fn campaign_panel(ui: &mut egui::Ui, state: &CGameState, db: &DebriefingState) {
+/// `CG_Debriefing_Maps_Draw`: the campaign's maps with each played map's faction flag & result.
+fn campaign_panel(
+    ui: &mut egui::Ui,
+    state: &CGameState,
+    db: &DebriefingState,
+    icons: &DebriefIcons,
+) {
     let Some(campaign) = &db.campaign else {
         return;
     };
     let (_, current) = db.campaign_progress();
     ui.label(
-        egui::RichText::new(format!("Campaign: {}", campaign.name))
+        egui::RichText::new(campaign.name.to_ascii_uppercase())
             .size(11.5)
             .strong()
-            .color(egui_colors::TEXT_PARCHMENT),
+            .color(egui_colors::ACCENT_GOLD),
     );
+    ui.add_space(2.0);
     egui::Grid::new("db_campaign_grid")
-        .num_columns(2)
-        .spacing([12.0, 1.0])
+        .num_columns(3)
+        .striped(true)
+        .spacing([8.0, 2.0])
         .show(ui, |ui| {
             for (i, (name, result)) in campaign_map_rows(campaign, current, state)
                 .into_iter()
                 .enumerate()
             {
                 let is_current = i32::try_from(i).is_ok_and(|i| i == current);
-                let color = if is_current {
-                    egui_colors::ACCENT_GOLD
-                } else {
-                    egui_colors::TEXT_PARCHMENT
-                };
-                let marker = if is_current { ">" } else { " " };
-                label_quake_colored(ui, &format!("{marker} {}. {name}", i + 1));
+                let map_winner = state.match_info.campaign_map_winner(i);
+                let marker = if is_current { "▶" } else { " " };
                 ui.label(
-                    egui::RichText::new(result.unwrap_or("-"))
+                    egui::RichText::new(format!("{marker} {}", i + 1))
                         .size(11.0)
-                        .color(color),
+                        .monospace()
+                        .color(if is_current {
+                            egui_colors::ACCENT_GOLD
+                        } else {
+                            egui_colors::TEXT_MUTED
+                        }),
                 );
+                label_quake_colored(ui, &name);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    if let Some(winner_team) = map_winner
+                        && let Some(flag) = icons.flag(winner_team)
+                    {
+                        let _ = draw_icon(ui, flag, egui::vec2(20.0, 11.0));
+                    }
+                    let color = match map_winner {
+                        Some(t) => team_label(t).1,
+                        None if is_current => egui_colors::ACCENT_GOLD,
+                        None => egui_colors::TEXT_MUTED,
+                    };
+                    ui.label(
+                        egui::RichText::new(result.unwrap_or("UPCOMING"))
+                            .size(10.5)
+                            .strong()
+                            .color(color),
+                    );
+                });
                 ui.end_row();
             }
         });
@@ -1179,11 +1252,141 @@ fn fmt_time(secs: i32) -> String {
     format!("{}:{:02}", s / 60, s % 60)
 }
 
-/// Draws the debriefing window at intermission.
+/// Human-readable W:ET gametype label for the debriefing banner (`cg_debriefing.c`).
+#[must_use]
+pub fn gametype_label(gametype: i32) -> &'static str {
+    match gametype {
+        2 => "OBJECTIVE",
+        3 => "STOPWATCH",
+        GT_WOLF_CAMPAIGN => "CAMPAIGN",
+        GT_WOLF_LMS => "LAST MAN STANDING",
+        GT_WOLF_MAPVOTE => "MAP VOTING",
+        _ => "MATCH",
+    }
+}
+
+/// Local player's personal round outcome badge (`VICTORY` / `DEFEAT`) when playing on Axis/Allies.
+#[must_use]
+pub fn local_round_outcome(
+    winner: Option<CgTeam>,
+    local_team: Option<CgTeam>,
+) -> Option<(&'static str, egui::Color32)> {
+    let winner = winner.filter(|t| matches!(t, CgTeam::Axis | CgTeam::Allies))?;
+    let local = local_team.filter(|t| matches!(t, CgTeam::Axis | CgTeam::Allies))?;
+    if winner == local {
+        Some(("VICTORY", egui_colors::ACCENT_COMPATIBLE))
+    } else {
+        Some(("DEFEAT", egui_colors::ACCENT_CRIMSON))
+    }
+}
+
+/// Stock W:ET VFS textures registered with egui for the debriefing screen (#317).
+#[derive(Debug, Clone, Copy, Default)]
+struct DebriefIcons {
+    axis_win_flag: Option<(egui::TextureId, egui::Vec2)>,
+    allies_win_flag: Option<(egui::TextureId, egui::Vec2)>,
+    axis_flag: Option<(egui::TextureId, egui::Vec2)>,
+    allies_flag: Option<(egui::TextureId, egui::Vec2)>,
+    text_axis: Option<(egui::TextureId, egui::Vec2)>,
+    text_allies: Option<(egui::TextureId, egui::Vec2)>,
+    text_win: Option<(egui::TextureId, egui::Vec2)>,
+    classes: [Option<(egui::TextureId, egui::Vec2)>; 5],
+    ranks: [Option<(egui::TextureId, egui::Vec2)>; 10],
+    medals: [Option<(egui::TextureId, egui::Vec2)>; SK_NUM_SKILLS],
+}
+
+impl DebriefIcons {
+    fn register(contexts: &mut EguiContexts, ui_images: &UiVfsImages) -> Self {
+        let mut out = Self::default();
+        if ui_images.is_empty() {
+            return out;
+        }
+        out.axis_win_flag =
+            team_win_flag_path(Team::Axis).and_then(|p| egui_texture(contexts, ui_images, p));
+        out.allies_win_flag =
+            team_win_flag_path(Team::Allies).and_then(|p| egui_texture(contexts, ui_images, p));
+        out.axis_flag =
+            team_flag_path(Team::Axis).and_then(|p| egui_texture(contexts, ui_images, p));
+        out.allies_flag =
+            team_flag_path(Team::Allies).and_then(|p| egui_texture(contexts, ui_images, p));
+        out.text_axis =
+            team_win_text_path(Team::Axis).and_then(|p| egui_texture(contexts, ui_images, p));
+        out.text_allies =
+            team_win_text_path(Team::Allies).and_then(|p| egui_texture(contexts, ui_images, p));
+        out.text_win = egui_texture(contexts, ui_images, "ui/assets/portraits/text_win");
+        for (slot, class) in out.classes.iter_mut().zip(PlayerClass::ALL) {
+            *slot = egui_texture(contexts, ui_images, class_icon_path(class));
+        }
+        for (idx, slot) in out.ranks.iter_mut().enumerate() {
+            let rank = (idx + 1) as u8;
+            *slot = rank_icon_path(rank).and_then(|p| egui_texture(contexts, ui_images, &p));
+        }
+        for (idx, slot) in out.medals.iter_mut().enumerate() {
+            *slot = skill_medal_path(idx).and_then(|p| egui_texture(contexts, ui_images, p));
+        }
+        out
+    }
+
+    fn win_flag(&self, team: CgTeam) -> Option<(egui::TextureId, egui::Vec2)> {
+        match team {
+            CgTeam::Axis => self.axis_win_flag.or(self.axis_flag),
+            CgTeam::Allies => self.allies_win_flag.or(self.allies_flag),
+            _ => None,
+        }
+    }
+
+    fn flag(&self, team: CgTeam) -> Option<(egui::TextureId, egui::Vec2)> {
+        match team {
+            CgTeam::Axis => self.axis_flag,
+            CgTeam::Allies => self.allies_flag,
+            _ => None,
+        }
+    }
+
+    fn win_text(&self, team: CgTeam) -> Option<(egui::TextureId, egui::Vec2)> {
+        match team {
+            CgTeam::Axis => self.text_axis,
+            CgTeam::Allies => self.text_allies,
+            _ => None,
+        }
+    }
+
+    fn class(&self, class: PlayerClass) -> Option<(egui::TextureId, egui::Vec2)> {
+        let idx = PlayerClass::ALL.iter().position(|c| *c == class)?;
+        self.classes[idx]
+    }
+
+    fn rank(&self, rank: u8) -> Option<(egui::TextureId, egui::Vec2)> {
+        let idx = usize::from(rank.checked_sub(1)?);
+        self.ranks.get(idx).copied().flatten()
+    }
+
+    fn medal(&self, skill: usize) -> Option<(egui::TextureId, egui::Vec2)> {
+        self.medals.get(skill).copied().flatten()
+    }
+}
+
+fn draw_icon(
+    ui: &mut egui::Ui,
+    (id, natural): (egui::TextureId, egui::Vec2),
+    max_box: egui::Vec2,
+) -> egui::Response {
+    let size = if natural.x > 0.0 && natural.y > 0.0 {
+        let scale = (max_box.x / natural.x).min(max_box.y / natural.y);
+        egui::vec2((natural.x * scale).max(1.0), (natural.y * scale).max(1.0))
+    } else {
+        max_box
+    };
+    ui.add(egui::Image::new(egui::load::SizedTexture::new(id, size)))
+}
+
+/// Draws the debriefing window at intermission (`cg_debriefing.c` layout & stock W:ET banners).
+#[allow(clippy::too_many_arguments)]
 pub fn render_debriefing_system(
     mut contexts: EguiContexts,
     screen: Res<State<UiScreen>>,
     session: Res<ClientGameSession>,
+    ui_images: Option<Res<UiVfsImages>>,
     mut db: ResMut<DebriefingState>,
     mut forward: MessageWriter<ForwardToServerCommand>,
     mut chat_writer: MessageWriter<ChatSubmitEvent>,
@@ -1191,6 +1394,10 @@ pub fn render_debriefing_system(
     if *screen.get() != UiScreen::InGame || !db.intermission {
         return;
     }
+    let icons = ui_images
+        .as_deref()
+        .map(|imgs| DebriefIcons::register(&mut contexts, imgs))
+        .unwrap_or_default();
     let Ok(ctx) = contexts.ctx_mut() else {
         return;
     };
@@ -1201,8 +1408,8 @@ pub fn render_debriefing_system(
     let mut chat_out: Vec<ChatSubmitEvent> = Vec::new();
     let state = &session.cgame.state;
     let viewport = ctx.content_rect().size();
-    let win_w = (viewport.x - 32.0).clamp(560.0, 880.0);
-    let win_h = (viewport.y - 64.0).clamp(380.0, 580.0);
+    let win_w = (viewport.x - 24.0).clamp(620.0, 980.0);
+    let win_h = (viewport.y - 40.0).clamp(440.0, 680.0);
     let mut sends: Vec<String> = Vec::new();
     let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
     let db = &mut *db;
@@ -1210,8 +1417,9 @@ pub fn render_debriefing_system(
         "DEBRIEFING".to_owned()
     } else {
         format!(
-            "DEBRIEFING — {}",
-            state.match_info.map_name.trim().to_ascii_uppercase()
+            "DEBRIEFING — {} ({})",
+            state.match_info.map_name.trim().to_ascii_uppercase(),
+            gametype_label(state.match_info.gametype)
         )
     };
     egui::Window::new("DEBRIEFING")
@@ -1230,62 +1438,32 @@ pub fn render_debriefing_system(
                 }
             });
             ui.add_space(6.0);
-            // Result & campaign.
-            ui.horizontal(|ui| {
-                let (text, color) = match state.match_info.winner {
-                    Some(t @ (CgTeam::Axis | CgTeam::Allies)) => (
-                        format!("{} WIN!", t.display_name().to_ascii_uppercase()),
-                        team_label(t).1,
-                    ),
-                    _ => ("ROUND OVER".to_owned(), egui_colors::ACCENT_GOLD),
-                };
-                ui.label(egui::RichText::new(text).strong().size(20.0).color(color));
-                if state.match_info.gametype == GT_WOLF_CAMPAIGN {
-                    let (shortname, map) = db.campaign_progress();
-                    let name = db
-                        .campaign
-                        .as_ref()
-                        .map_or(shortname.as_str(), |c| c.name.as_str());
-                    let map_num = map + 1;
-                    let summary = if name.is_empty() {
-                        format!("  •  Campaign  -  Map {map_num}")
-                    } else {
-                        format!("  •  Campaign {name}  -  Map {map_num}")
-                    };
-                    ui.label(egui::RichText::new(summary).color(egui_colors::TEXT_PARCHMENT));
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let ready_label = if db.ready_sent { "READY ✔" } else { "READY" };
-                    if et_primary_button(ui, ready_label, egui::vec2(96.0, 24.0)).clicked() {
-                        db.ready_sent = true;
-                        sends.push("imready".to_owned());
-                    }
-                });
-            });
+            // Stock W:ET Victory Banner: team flag portrait, victory title & READY button.
+            render_victory_banner(ui, state, db, &icons, &mut sends);
             ui.add_space(6.0);
 
             ui.columns(2, |cols| {
                 et_subwindow(&mut cols[0], "PLAYERS", |ui| {
-                    player_list(ui, state, db, &mut sends);
+                    player_list(ui, state, db, &icons, &mut sends);
                 });
                 cols[0].add_space(6.0);
-                et_subwindow(&mut cols[0], "SKILLS", |ui| {
-                    skills_panel(ui, state, db);
+                et_subwindow(&mut cols[0], "SKILLS & MEDALS", |ui| {
+                    skills_panel(ui, state, db, &icons);
                 });
                 if db.campaign.is_some() {
-                    et_subwindow(&mut cols[1], "CAMPAIGN", |ui| {
-                        campaign_panel(ui, state, db);
+                    et_subwindow(&mut cols[1], "CAMPAIGN PROGRESS", |ui| {
+                        campaign_panel(ui, state, db, &icons);
                     });
                     cols[1].add_space(6.0);
                 }
                 if state.match_info.gametype != GT_WOLF_LMS {
-                    et_subwindow(&mut cols[1], "TEAM XP", |ui| {
-                        team_xp_panel(ui, state);
+                    et_subwindow(&mut cols[1], "TEAM SKILL XP", |ui| {
+                        team_xp_panel(ui, state, &icons);
                     });
                     cols[1].add_space(6.0);
                 }
-                et_subwindow(&mut cols[1], "AWARDS", |ui| {
-                    awards_panel(ui, state, db);
+                et_subwindow(&mut cols[1], "MATCH AWARDS", |ui| {
+                    awards_panel(ui, state, db, &icons);
                 });
                 if !db.map_vote.maps.is_empty() {
                     cols[1].add_space(6.0);
@@ -1305,7 +1483,7 @@ pub fn render_debriefing_system(
                 }
             });
             ui.add_space(6.0);
-            et_subwindow(ui, "CHAT", |ui| {
+            et_subwindow(ui, "INTERMISSION CHAT", |ui| {
                 chat_panel(ui, db, &mut chat_out);
             });
         });
@@ -1320,10 +1498,145 @@ pub fn render_debriefing_system(
     }
 }
 
+/// Stock W:ET intermission victory header banner (`axis_win_flag` / `allies_win_flag`,
+/// `text_axis` / `text_allies` + `text_win`, campaign progress, and `READY` action).
+fn render_victory_banner(
+    ui: &mut egui::Ui,
+    state: &CGameState,
+    db: &mut DebriefingState,
+    icons: &DebriefIcons,
+    sends: &mut Vec<String>,
+) {
+    let winner = state.match_info.winner;
+    let accent = winner
+        .filter(|t| matches!(t, CgTeam::Axis | CgTeam::Allies))
+        .map_or(egui_colors::ACCENT_GOLD, |t| team_label(t).1);
+    let local_team = state.local_player().map(|p| p.team);
+    egui::Frame::new()
+        .fill(egui_colors::ET_HEADER_OLIVE)
+        .stroke(egui::Stroke::new(1.5, accent))
+        .corner_radius(egui::CornerRadius::ZERO)
+        .inner_margin(egui::Margin::symmetric(10, 6))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                if let Some(win_team) = winner
+                    && let Some(flag_tex) = icons.win_flag(win_team)
+                {
+                    egui::Frame::new()
+                        .fill(egui_colors::BG_DARK)
+                        .stroke(egui::Stroke::new(1.0, accent))
+                        .corner_radius(egui::CornerRadius::ZERO)
+                        .inner_margin(egui::Margin::same(2))
+                        .show(ui, |ui| {
+                            let _ = draw_icon(ui, flag_tex, egui::vec2(84.0, 52.0));
+                        });
+                    ui.add_space(6.0);
+                }
+
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.horizontal(|ui| {
+                        let used_stock_wordmark = winner.is_some_and(|t| {
+                            if let (Some(team_tex), Some(win_tex)) =
+                                (icons.win_text(t), icons.text_win)
+                            {
+                                let _ = draw_icon(ui, team_tex, egui::vec2(96.0, 26.0));
+                                let _ = draw_icon(ui, win_tex, egui::vec2(64.0, 26.0));
+                                true
+                            } else {
+                                false
+                            }
+                        });
+                        if !used_stock_wordmark {
+                            let headline = match winner {
+                                Some(t @ (CgTeam::Axis | CgTeam::Allies)) => {
+                                    format!("{} WIN!", t.display_name().to_ascii_uppercase())
+                                }
+                                _ => "ROUND OVER".to_owned(),
+                            };
+                            ui.label(
+                                egui::RichText::new(headline)
+                                    .strong()
+                                    .size(22.0)
+                                    .color(accent),
+                            );
+                        }
+                        if let Some((badge, badge_color)) =
+                            local_round_outcome(winner, local_team)
+                        {
+                            ui.add_space(6.0);
+                            egui::Frame::new()
+                                .fill(egui_colors::BG_DARK)
+                                .stroke(egui::Stroke::new(1.0, badge_color))
+                                .corner_radius(egui::CornerRadius::ZERO)
+                                .inner_margin(egui::Margin::symmetric(6, 2))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        egui::RichText::new(badge)
+                                            .strong()
+                                            .size(11.0)
+                                            .color(badge_color),
+                                    );
+                                });
+                        }
+                    });
+                    if state.match_info.gametype == GT_WOLF_CAMPAIGN {
+                        let (shortname, map) = db.campaign_progress();
+                        let name = db
+                            .campaign
+                            .as_ref()
+                            .map_or(shortname.as_str(), |c| c.name.as_str());
+                        let total = db.campaign.as_ref().map_or(0, |c| c.maps.len());
+                        let map_num = map + 1;
+                        let summary = if name.is_empty() {
+                            format!("CAMPAIGN — MAP {map_num}")
+                        } else if total > 0 {
+                            format!(
+                                "CAMPAIGN: {} — MAP {map_num}/{total}",
+                                name.to_ascii_uppercase()
+                            )
+                        } else {
+                            format!("CAMPAIGN: {} — MAP {map_num}", name.to_ascii_uppercase())
+                        };
+                        ui.label(
+                            egui::RichText::new(summary)
+                                .size(11.0)
+                                .color(egui_colors::TEXT_PARCHMENT),
+                        );
+                    } else if !state.match_info.map_name.trim().is_empty() {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "MAP: {}  •  {}",
+                                state.match_info.map_name.trim().to_ascii_uppercase(),
+                                gametype_label(state.match_info.gametype)
+                            ))
+                            .size(11.0)
+                            .color(egui_colors::TEXT_MUTED),
+                        );
+                    }
+                });
+
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let ready_label = if db.ready_sent {
+                        "READY ✔"
+                    } else {
+                        "NEXT MAP / READY"
+                    };
+                    if et_primary_button(ui, ready_label, egui::vec2(132.0, 28.0)).clicked() {
+                        db.ready_sent = true;
+                        sends.push("imready".to_owned());
+                    }
+                });
+            });
+        });
+}
+
 fn player_list(
     ui: &mut egui::Ui,
     state: &CGameState,
     db: &mut DebriefingState,
+    icons: &DebriefIcons,
     sends: &mut Vec<String>,
 ) {
     let mut players: Vec<_> = state
@@ -1334,24 +1647,36 @@ fn player_list(
     players.sort_by(|a, b| b.score.cmp(&a.score).then(a.client_num.cmp(&b.client_num)));
     egui::ScrollArea::vertical()
         .id_salt("db_players")
-        .max_height(300.0)
+        .max_height(260.0)
         .show(ui, |ui| {
             egui::Grid::new("db_players_grid")
                 .striped(true)
-                .spacing([8.0, 3.0])
+                .spacing([6.0, 3.0])
                 .show(ui, |ui| {
-                    for h in ["Name", "Rank", "XP", "K", "D", "Acc", "Time"] {
+                    for h in ["TEAM", "PLAYER", "CLS", "RNK", "XP", "K", "D", "ACC", "TIME"] {
                         ui.label(
                             egui::RichText::new(h)
-                                .size(11.0)
+                                .size(10.5)
+                                .strong()
                                 .color(egui_colors::TEXT_MUTED),
                         );
                     }
                     ui.end_row();
                     for p in players {
                         let selected = db.selected_client == p.client_num;
+                        if let Some(flag) = icons.flag(p.team) {
+                            let _ = draw_icon(ui, flag, egui::vec2(20.0, 11.0));
+                        } else {
+                            let (tname, tcolor) = team_label(p.team);
+                            ui.label(
+                                egui::RichText::new(&tname[..2.min(tname.len())])
+                                    .size(10.5)
+                                    .strong()
+                                    .color(tcolor),
+                            );
+                        }
                         let name = if selected {
-                            format!("> {}", p.name)
+                            format!("^3> ^7{}", p.name)
                         } else {
                             p.name.clone()
                         };
@@ -1362,24 +1687,46 @@ fn player_list(
                         {
                             sends.extend(db.select_client(p.client_num));
                         }
-                        ui.label(
-                            egui::RichText::new(rank_title(p.team, p.rank))
-                                .size(11.0)
-                                .color(team_label(p.team).1),
-                        );
-                        ui.label(p.score.to_string());
+                        let cls = ui_class(p.class);
+                        if let Some(cls_tex) = icons.class(cls) {
+                            let _ = draw_icon(ui, cls_tex, egui::vec2(15.0, 15.0));
+                        } else {
+                            ui.label(
+                                egui::RichText::new(cls.short_code())
+                                    .size(10.5)
+                                    .monospace()
+                                    .color(egui_colors::ACCENT_GOLD),
+                            );
+                        }
+                        if let Some(rank_tex) = icons.rank(p.rank) {
+                            draw_icon(ui, rank_tex, egui::vec2(15.0, 15.0))
+                                .on_hover_text(rank_title(p.team, p.rank));
+                        } else {
+                            ui.label(
+                                egui::RichText::new(rank_title(p.team, p.rank))
+                                    .size(10.5)
+                                    .color(team_label(p.team).1),
+                            );
+                        }
+                        ui.label(egui::RichText::new(p.score.to_string()).monospace());
                         let kd = db.kills.get(&p.client_num).copied().unwrap_or_default();
-                        ui.label(kd.kills.to_string());
-                        ui.label(kd.deaths.to_string());
+                        ui.label(egui::RichText::new(kd.kills.to_string()).monospace());
+                        ui.label(egui::RichText::new(kd.deaths.to_string()).monospace());
                         ui.label(
-                            db.accuracies
-                                .get(&p.client_num)
-                                .map_or_else(|| "-".to_owned(), |(a, _)| format!("{a:.1}")),
+                            egui::RichText::new(
+                                db.accuracies
+                                    .get(&p.client_num)
+                                    .map_or_else(|| "-".to_owned(), |(a, _)| format!("{a:.1}%")),
+                            )
+                            .monospace(),
                         );
                         ui.label(
-                            db.times
-                                .get(&p.client_num)
-                                .map_or_else(|| "-".to_owned(), |t| fmt_time(t.2)),
+                            egui::RichText::new(
+                                db.times
+                                    .get(&p.client_num)
+                                    .map_or_else(|| "-".to_owned(), |t| fmt_time(t.2)),
+                            )
+                            .monospace(),
                         );
                         ui.end_row();
                     }
@@ -1389,34 +1736,39 @@ fn player_list(
         ui.separator();
         ui.label(
             egui::RichText::new(format!(
-                "Hits: head {}  arms {}  body {}  legs {}",
+                "HIT REGIONS — Head: {}  Arms: {}  Body: {}  Legs: {}",
                 ws.hit_regions[0], ws.hit_regions[1], ws.hit_regions[2], ws.hit_regions[3]
             ))
-            .size(11.5),
+            .size(11.0)
+            .color(egui_colors::TEXT_PARCHMENT),
         );
         egui::ScrollArea::vertical()
             .id_salt("db_weapons_scroll")
-            .max_height(150.0)
+            .max_height(130.0)
             .show(ui, |ui| {
                 egui::Grid::new("db_weapons").striped(true).show(ui, |ui| {
-                    for h in ["Weapon", "Shots", "Hits", "Acc", "Kills"] {
+                    for h in ["WEAPON", "SHOTS", "HITS", "ACC", "KILLS"] {
                         ui.label(
                             egui::RichText::new(h)
-                                .size(11.0)
+                                .size(10.5)
+                                .strong()
                                 .color(egui_colors::TEXT_MUTED),
                         );
                     }
                     ui.end_row();
                     for &(w, shots, hits, kills) in &ws.weapons {
                         ui.label(WEAPON_STATS_INFO[w].1);
-                        ui.label(shots.to_string());
-                        ui.label(hits.to_string());
-                        ui.label(if shots > 0 {
-                            format!("{:.1}", hits as f32 * 100.0 / shots as f32)
-                        } else {
-                            "-".to_owned()
-                        });
-                        ui.label(kills.to_string());
+                        ui.label(egui::RichText::new(shots.to_string()).monospace());
+                        ui.label(egui::RichText::new(hits.to_string()).monospace());
+                        ui.label(
+                            egui::RichText::new(if shots > 0 {
+                                format!("{:.1}%", hits as f32 * 100.0 / shots as f32)
+                            } else {
+                                "-".to_owned()
+                            })
+                            .monospace(),
+                        );
+                        ui.label(egui::RichText::new(kills.to_string()).monospace());
                         ui.end_row();
                     }
                 });
@@ -1424,7 +1776,12 @@ fn player_list(
     }
 }
 
-fn awards_panel(ui: &mut egui::Ui, state: &CGameState, db: &DebriefingState) {
+fn awards_panel(
+    ui: &mut egui::Ui,
+    state: &CGameState,
+    db: &DebriefingState,
+    icons: &DebriefIcons,
+) {
     let rows = select_awards(&parse_endgame_awards(&db.endgame), state);
     if rows.is_empty() {
         ui.label(egui::RichText::new("Awards pending...").color(egui_colors::TEXT_MUTED));
@@ -1432,23 +1789,39 @@ fn awards_panel(ui: &mut egui::Ui, state: &CGameState, db: &DebriefingState) {
     }
     egui::ScrollArea::vertical()
         .id_salt("db_awards")
-        .max_height(220.0)
+        .max_height(210.0)
         .show(ui, |ui| {
             egui::Grid::new("db_awards_grid")
-                .num_columns(2)
-                .spacing([10.0, 3.0])
+                .num_columns(3)
+                .striped(true)
+                .spacing([8.0, 3.0])
                 .show(ui, |ui| {
                     for row in rows {
+                        if let Some(flag) = icons.flag(row.team) {
+                            let _ = draw_icon(ui, flag, egui::vec2(20.0, 11.0));
+                        } else {
+                            ui.label(
+                                egui::RichText::new("★")
+                                    .size(11.0)
+                                    .color(team_label(row.team).1),
+                            );
+                        }
                         ui.label(
                             egui::RichText::new(row.title)
-                                .size(11.5)
+                                .size(11.0)
+                                .strong()
                                 .color(team_label(row.team).1),
                         );
                         ui.horizontal(|ui| {
                             label_quake_colored(ui, &row.winner);
-                            ui.label(
-                                egui::RichText::new(row.detail).color(egui_colors::TEXT_MUTED),
-                            );
+                            if !row.detail.is_empty() {
+                                ui.label(
+                                    egui::RichText::new(row.detail)
+                                        .size(10.5)
+                                        .monospace()
+                                        .color(egui_colors::ACCENT_GOLD),
+                                );
+                            }
                         });
                         ui.end_row();
                     }
@@ -1853,5 +2226,28 @@ mod tests {
         // A new intermission keeps the map's starting skill levels for promotions.
         db.reset_round(0);
         assert_eq!(db.map_start_skills, Some([1, 0, 0, 0, 0, 0, 0]));
+    }
+
+    #[test]
+    fn round_outcome_and_gametype_labels_match_stock_et() {
+        assert_eq!(gametype_label(2), "OBJECTIVE");
+        assert_eq!(gametype_label(3), "STOPWATCH");
+        assert_eq!(gametype_label(GT_WOLF_CAMPAIGN), "CAMPAIGN");
+        assert_eq!(gametype_label(GT_WOLF_LMS), "LAST MAN STANDING");
+        assert_eq!(gametype_label(GT_WOLF_MAPVOTE), "MAP VOTING");
+
+        assert_eq!(
+            local_round_outcome(Some(CgTeam::Axis), Some(CgTeam::Axis)).map(|(s, _)| s),
+            Some("VICTORY")
+        );
+        assert_eq!(
+            local_round_outcome(Some(CgTeam::Axis), Some(CgTeam::Allies)).map(|(s, _)| s),
+            Some("DEFEAT")
+        );
+        assert_eq!(
+            local_round_outcome(Some(CgTeam::Axis), Some(CgTeam::Spectator)),
+            None
+        );
+        assert_eq!(local_round_outcome(None, Some(CgTeam::Axis)), None);
     }
 }

@@ -81,6 +81,20 @@ pub const UI_VFS_IMAGE_PATHS: &[&str] = &[
     "gfx/limbo/ic_covertops",
     "gfx/limbo/flag_axis",
     "gfx/limbo/flag_allied",
+    // Debriefing victory banners & skill medals (`cg_debriefing.c`, #317).
+    "ui/assets/portraits/axis_win_flag",
+    "ui/assets/portraits/allies_win_flag",
+    "ui/assets/portraits/text_axis",
+    "ui/assets/portraits/text_allies",
+    "ui/assets/portraits/text_win",
+    "gfx/limbo/medal_back",
+    "gfx/limbo/medals00",
+    "gfx/limbo/medals01",
+    "gfx/limbo/medals02",
+    "gfx/limbo/medals03",
+    "gfx/limbo/medals04",
+    "gfx/limbo/medals05",
+    "gfx/limbo/medals06",
     // Weapon silhouettes.
     "icons/iconw_knife_1_select",
     "icons/iconw_luger_1_select",
@@ -118,9 +132,7 @@ pub const UI_VFS_IMAGE_PATHS: &[&str] = &[
     "ui/assets/clouds",
     "ui/assets/background_mask",
     "ui/assets/blackgrad",
-    "ui/assets/etl_logo_huge",
     "ui/assets/et_logo_huge",
-    "ui/assets/etl_logo",
     "ui/assets/et_logo",
     "ui/assets/logo_sd",
     "ui/assets/logo_atvi",
@@ -468,25 +480,50 @@ impl UiVfsImages {
     }
 }
 
-/// Preferred large backdrop logo (`ui/assets/etl_logo_huge` when ET:Legacy PK3 is mounted, else
-/// stock `ui/assets/et_logo_huge`).
+/// Preferred large backdrop logo (always stock `ui/assets/et_logo_huge`; never ET:Legacy).
 #[must_use]
-pub fn preferred_huge_logo(ui_images: &UiVfsImages) -> &'static str {
-    if ui_images.contains("ui/assets/etl_logo_huge") {
-        "ui/assets/etl_logo_huge"
-    } else {
-        "ui/assets/et_logo_huge"
+pub fn preferred_huge_logo(_ui_images: &UiVfsImages) -> &'static str {
+    "ui/assets/et_logo_huge"
+}
+
+/// Preferred compact menu logo (always stock `ui/assets/et_logo`; never ET:Legacy).
+#[must_use]
+pub fn preferred_small_logo(_ui_images: &UiVfsImages) -> &'static str {
+    "ui/assets/et_logo"
+}
+
+/// Stock W:ET debriefing victory flag portrait (`ui/assets/portraits/{axis,allies}_win_flag`).
+#[must_use]
+pub fn team_win_flag_path(team: Team) -> Option<&'static str> {
+    match team {
+        Team::Axis => Some("ui/assets/portraits/axis_win_flag"),
+        Team::Allies => Some("ui/assets/portraits/allies_win_flag"),
+        Team::Spectator => None,
     }
 }
 
-/// Preferred compact menu logo (`ui/assets/etl_logo` when ET:Legacy PK3 is mounted, else stock
-/// `ui/assets/et_logo`).
+/// Stock W:ET debriefing team wordmark (`ui/assets/portraits/text_{axis,allies}`).
 #[must_use]
-pub fn preferred_small_logo(ui_images: &UiVfsImages) -> &'static str {
-    if ui_images.contains("ui/assets/etl_logo") {
-        "ui/assets/etl_logo"
-    } else {
-        "ui/assets/et_logo"
+pub fn team_win_text_path(team: Team) -> Option<&'static str> {
+    match team {
+        Team::Axis => Some("ui/assets/portraits/text_axis"),
+        Team::Allies => Some("ui/assets/portraits/text_allies"),
+        Team::Spectator => None,
+    }
+}
+
+/// Stock W:ET skill medal icon (`gfx/limbo/medals00`..`gfx/limbo/medals06`).
+#[must_use]
+pub fn skill_medal_path(skill: usize) -> Option<&'static str> {
+    match skill {
+        0 => Some("gfx/limbo/medals00"),
+        1 => Some("gfx/limbo/medals01"),
+        2 => Some("gfx/limbo/medals02"),
+        3 => Some("gfx/limbo/medals03"),
+        4 => Some("gfx/limbo/medals04"),
+        5 => Some("gfx/limbo/medals05"),
+        6 => Some("gfx/limbo/medals06"),
+        _ => None,
     }
 }
 
@@ -1095,18 +1132,19 @@ mod tests {
     }
 
     #[test]
-    fn etlegacy_menu_asset_helpers_prefer_legacy_and_fall_back() {
+    fn menu_asset_helpers_never_select_etlegacy_logo() {
         let mut images = UiVfsImages::default();
         assert_eq!(preferred_huge_logo(&images), "ui/assets/et_logo_huge");
         assert_eq!(preferred_small_logo(&images), "ui/assets/et_logo");
         assert_eq!(preferred_clouds_path(&images), "ui/assets/clouds");
 
         let dummy = || UiVfsImage::shared(Handle::default(), UVec2::new(128, 128));
+        // Even if ET:Legacy PK3s are mounted, ETGold never displays ET:Legacy logos (#317).
         images.insert("ui/assets/etl_logo_huge", dummy());
         images.insert("ui/assets/etl_logo", dummy());
         images.insert("textures/skies_sd/wurzburg_clouds", dummy());
-        assert_eq!(preferred_huge_logo(&images), "ui/assets/etl_logo_huge");
-        assert_eq!(preferred_small_logo(&images), "ui/assets/etl_logo");
+        assert_eq!(preferred_huge_logo(&images), "ui/assets/et_logo_huge");
+        assert_eq!(preferred_small_logo(&images), "ui/assets/et_logo");
         assert_eq!(
             preferred_clouds_path(&images),
             "textures/skies_sd/wurzburg_clouds"

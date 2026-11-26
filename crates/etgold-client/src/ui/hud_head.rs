@@ -1,0 +1,651 @@
+//! 3D HUD character face portrait (`CG_DrawHead`, #317): renders the local player's animated
+//! `.char` `hudhead.md3` + skin + head accessories (`md3_hat`, `md3_rank`, etc.) into a small
+//! offscreen render target displayed inside [`crate::ui::hud::HudPortraitFrame`].
+//!
+//! - Isolated on [`HUD_HEAD_LAYER`] far below the map with its own key light + ambient fill so
+//!   main-world lighting, fog, and sun shadow cascades never interfere.
+//! - Uses [`MultiviewCamera`] (`HUD_HEAD_CLIENT_NUM`) so every main-camera query skips it.
+//! - Falls back cleanly to the 2D class icon when headless, spectating, or before VFS mounts.
+
+use std::sync::Arc;
+
+use bevy::camera::RenderTarget;
+use bevy::camera::visibility::RenderLayers;
+use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
+use bevy::ecs::system::SystemParam;
+use bevy::light::NotShadowCaster;
+use bevy::prelude::*;
+use bevy::render::render_resource::TextureFormat;
+use etgold_cgame::Team as CgTeam;
+use etgold_models::{AccessoryKind, LoadedCharacter};
+
+use crate::bridge::world::player_character;
+use crate::render::characters::rank_badge_shader;
+use crate::render::models::{md3_parts_q3_custom, update_bevy_mesh_in_place};
+use crate::render::multiview::MultiviewCamera;
+use crate::render::{
+    CharacterCache, MapVfsResource, ModelMaterial, ModelMaterialCache, Q3EnhancedMaterial,
+    Q3MaterialAnimations, Q3ModelAssetCtx, RenderSettings, TextureCache, et_to_bevy_pos,
+    tag_pose_to_bevy,
+};
+use crate::ui::hud::{HudHeadPortraitImage, HudPortraitClassFallback};
+use crate::ui::state::{HudViewModel, PlayerClass, Team, UiScreen};
+
+/// Render layer dedicated to the HUD 3D head camera, light, and head rig (unused elsewhere).
+pub const HUD_HEAD_LAYER: usize = 20;
+/// Offscreen portrait render target size (matches `layout::PORTRAIT` 62x80 aspect).
+pub const HUD_HEAD_SIZE: UVec2 = UVec2::new(128, 160);
+/// Render order (before limbo preview, PIPs, sky portals, and main view).
+const HUD_HEAD_CAMERA_ORDER: isize = -4;
+/// Sentinel [`MultiviewCamera::pid`] so all main-camera queries ignore the HUD head camera.
+const HUD_HEAD_CLIENT_NUM: i32 = i32::MIN + 2;
+/// World position of the HUD head rig in ET Z-up units (isolated far below any map).
+const HUD_HEAD_ORIGIN_ET: glam::Vec3 = glam::Vec3::new(0.0, 1000.0, -60_000.0);
+/// Vertical FOV (degrees) framing the chin-to-helmet head bounds cleanly.
+const HUD_HEAD_FOV_Y_DEG: f32 = 34.0;
+/// Pain expression duration in seconds after taking damage.
+const PAIN_FLASH_SECS: f32 = 0.65;
+/// Health threshold below which the head uses `HD_DAMAGED_IDLE1`.
+const DAMAGED_HEALTH_THRESHOLD: i32 = 40;
+
+/// One clip parsed from a W:ET `hudheadanims` file (`animations/human/heads/base.anim`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HudHeadAnimClip {
+    /// First MD3 frame index.
+    pub first: usize,
+    /// Number of frames in this clip.
+    pub length: usize,
+    /// Playback speed in frames per second.
+    pub fps: f32,
+}
+
+/// Parses a stock W:ET `hudheadanims` table (`first length fps looping`).
+#[must_use]
+pub fn parse_hud_head_anims(text: &str) -> Vec<HudHeadAnimClip> {
+    let mut clips = Vec::new();
+    for raw_line in text.lines() {
+        let line = raw_line.split("//").next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let (Some(first), Some(length), Some(fps)) = (
+            parts.next().and_then(|s| s.parse::<usize>().ok()),
+            parts.next().and_then(|s| s.parse::<usize>().ok()),
+            parts.next().and_then(|s| s.parse::<f32>().ok()),
+        ) else {
+            continue;
+        };
+        if length > 0 && fps.is_finite() && fps > 0.0 {
+            clips.push(HudHeadAnimClip { first, length, fps });
+        }
+    }
+    clips
+}
+
+/// Selects the active animation frame pair `(old_frame, frame, backlerp)` for the HUD head.
+#[must_use]
+pub fn select_hud_head_frame(
+    clips: &[HudHeadAnimClip],
+    num_frames: usize,
+    health: i32,
+    pain_timer: f32,
+    elapsed_secs: f32,
+) -> (usize, usize, f32) {
+    if num_frames <= 1 {
+        return (0, 0, 0.0);
+    }
+    // Stock `animations/human/heads/base.anim` indices:
+    //   0 = HD_IDLE1, 8 = HD_DAMAGED_IDLE1, 15 = HD_PAIN1
+    let clip = if pain_timer > 0.0 {
+        clips.get(15).or_else(|| clips.get(8)).or_else(|| clips.first())
+    } else if health > 0 && health < DAMAGED_HEALTH_THRESHOLD {
+        clips.get(8).or_else(|| clips.first())
+    } else {
+        clips.first()
+    };
+    let Some(clip) = clip else {
+        return (0, 0, 0.0);
+    };
+    let max_frame = num_frames - 1;
+    let total = clip.length.max(1);
+    let pos = (elapsed_secs.max(0.0) * clip.fps) % (total as f32);
+    let idx = pos.floor() as usize;
+    let frac = pos - (idx as f32);
+    let f0 = (clip.first + idx % total).min(max_frame);
+    let f1 = (clip.first + (idx + 1) % total).min(max_frame);
+    (f0, f1, 1.0 - frac)
+}
+
+/// Identifies which local player head is currently rendered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HudHeadKey {
+    /// Stock `.char` path.
+    pub char_path: &'static str,
+    /// Player rank (for `md3_rank` helmet insignia).
+    pub rank: u8,
+}
+
+/// Derives the [`HudHeadKey`] for the current [`HudViewModel`] (`None` for spectators).
+#[must_use]
+pub fn hud_head_key(hud: &HudViewModel) -> Option<HudHeadKey> {
+    let team = match hud.team {
+        Team::Axis => CgTeam::Axis,
+        Team::Allies => CgTeam::Allies,
+        Team::Spectator => return None,
+    };
+    let class = match hud.player_class {
+        PlayerClass::Soldier => 0,
+        PlayerClass::Medic => 1,
+        PlayerClass::Engineer => 2,
+        PlayerClass::FieldOps => 3,
+        PlayerClass::CovertOps => 4,
+    };
+    Some(HudHeadKey {
+        char_path: player_character(team, class, 0)?,
+        rank: hud.rank,
+    })
+}
+
+/// Marks the HUD 3D head rig root entity.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct HudHeadRigRoot;
+
+/// Resource managing the HUD 3D character head camera, light, render target, and animation state.
+#[derive(Resource, Default)]
+pub struct HudHeadPreview {
+    /// Offscreen render target displayed in [`HudHeadPortraitImage`].
+    pub image: Option<Handle<Image>>,
+    /// Currently spawned character head key.
+    pub key: Option<HudHeadKey>,
+    /// Whether the 3D head rig is spawned and ready for display.
+    pub rig_ready: bool,
+    camera: Option<Entity>,
+    light: Option<Entity>,
+    root: Option<Entity>,
+    character: Option<Arc<LoadedCharacter>>,
+    head_surfaces: Vec<(usize, Handle<Mesh>)>,
+    mouth_accessories: Vec<Entity>,
+    clips: Vec<HudHeadAnimClip>,
+    last_health: i32,
+    pain_timer: f32,
+    anim_elapsed: f32,
+    last_frame_key: Option<(usize, usize, u8)>,
+}
+
+/// Optional renderer asset stores required to spawn the 3D HUD head (absent in headless apps).
+#[derive(SystemParam)]
+pub struct HudHeadAssets<'w> {
+    meshes: Option<ResMut<'w, Assets<Mesh>>>,
+    materials: Option<ResMut<'w, Assets<StandardMaterial>>>,
+    q3_materials: Option<ResMut<'w, Assets<Q3EnhancedMaterial>>>,
+    material_animations: Option<ResMut<'w, Q3MaterialAnimations>>,
+    images: Option<ResMut<'w, Assets<Image>>>,
+    textures: Option<ResMut<'w, TextureCache>>,
+    settings: Option<Res<'w, RenderSettings>>,
+    material_cache: Option<ResMut<'w, ModelMaterialCache>>,
+    characters: Option<ResMut<'w, CharacterCache>>,
+    vfs: Option<Res<'w, MapVfsResource>>,
+}
+
+fn hud_head_layers() -> RenderLayers {
+    RenderLayers::layer(HUD_HEAD_LAYER)
+}
+
+fn teardown_hud_head(
+    commands: &mut Commands,
+    preview: &mut HudHeadPreview,
+    images: Option<&mut Assets<Image>>,
+) {
+    for entity in [
+        preview.camera.take(),
+        preview.light.take(),
+        preview.root.take(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        commands.entity(entity).try_despawn();
+    }
+    if let (Some(image), Some(images)) = (preview.image.take(), images) {
+        images.remove(&image);
+    }
+    preview.key = None;
+    preview.rig_ready = false;
+    preview.character = None;
+    preview.head_surfaces.clear();
+    preview.mouth_accessories.clear();
+    preview.clips.clear();
+    preview.last_frame_key = None;
+}
+
+fn spawn_model_material_child(
+    commands: &mut Commands,
+    parent: Entity,
+    mesh: Handle<Mesh>,
+    material: ModelMaterial,
+    layer: RenderLayers,
+) {
+    let mut ent = commands.spawn((
+        Mesh3d(mesh),
+        Transform::default(),
+        Visibility::Inherited,
+        NotShadowCaster,
+        layer,
+    ));
+    match material {
+        ModelMaterial::Standard(h) => {
+            ent.insert(MeshMaterial3d(h));
+        }
+        ModelMaterial::Enhanced(h) => {
+            ent.insert(MeshMaterial3d(h));
+        }
+    }
+    let id = ent.id();
+    commands.entity(parent).add_child(id);
+}
+
+/// Keeps the 3D HUD character head in sync with the local player's team, class, rank, and health.
+#[allow(clippy::too_many_arguments)]
+pub fn sync_hud_head_system(
+    mut commands: Commands,
+    screen: Option<Res<State<UiScreen>>>,
+    hud: Res<HudViewModel>,
+    time: Res<Time<Real>>,
+    mut preview: ResMut<HudHeadPreview>,
+    mut assets: HudHeadAssets,
+    mut roots: Query<&mut Transform, With<HudHeadRigRoot>>,
+    mut acc_transforms: Query<&mut Transform, Without<HudHeadRigRoot>>,
+) {
+    let preview = &mut *preview;
+    let in_game = screen.is_some_and(|s| *s.get() == UiScreen::InGame);
+    let wanted = if in_game { hud_head_key(&hud) } else { None };
+    let Some(wanted) = wanted else {
+        if preview.camera.is_some() || preview.image.is_some() {
+            teardown_hud_head(&mut commands, preview, assets.images.as_deref_mut());
+        }
+        return;
+    };
+
+    let a = &mut assets;
+    let (
+        Some(meshes),
+        Some(materials),
+        Some(q3_materials),
+        Some(material_animations),
+        Some(images),
+        Some(textures),
+        Some(settings),
+        Some(characters),
+        Some(vfs),
+    ) = (
+        a.meshes.as_deref_mut(),
+        a.materials.as_deref_mut(),
+        a.q3_materials.as_deref_mut(),
+        a.material_animations.as_deref_mut(),
+        a.images.as_deref_mut(),
+        a.textures.as_deref_mut(),
+        a.settings.as_deref(),
+        a.characters.as_deref_mut(),
+        a.vfs.as_deref(),
+    )
+    else {
+        return;
+    };
+
+    // Detect damage flinch from HP drop.
+    let dt = time.delta_secs().clamp(0.0, 0.1);
+    if preview.last_health > 0 && hud.health < preview.last_health {
+        preview.pain_timer = PAIN_FLASH_SECS;
+    } else if preview.pain_timer > 0.0 {
+        preview.pain_timer = (preview.pain_timer - dt).max(0.0);
+    }
+    preview.last_health = hud.health;
+    preview.anim_elapsed += dt;
+
+    // Respawn rig on team/class/rank change.
+    if preview.key != Some(wanted) {
+        if let Some(root) = preview.root.take() {
+            commands.entity(root).try_despawn();
+        }
+        preview.head_surfaces.clear();
+        preview.mouth_accessories.clear();
+        preview.clips.clear();
+        preview.last_frame_key = None;
+        preview.rig_ready = false;
+        preview.character = None;
+
+        characters.sync_vfs(&vfs.vfs);
+        let Some(character) = characters.get_or_load(&vfs.vfs, wanted.char_path) else {
+            preview.key = Some(wanted);
+            return;
+        };
+        let Some((head_model, head_skin)) = &character.head else {
+            preview.key = Some(wanted);
+            return;
+        };
+
+        // Parse optional `hudheadanims` table (e.g. `animations/human/heads/base.anim`).
+        if let Some(anims_path) = character.def.hud_head_anims.as_deref()
+            && let Ok(text) = vfs.vfs.read_to_string(anims_path)
+        {
+            preview.clips = parse_hud_head_anims(&text);
+        }
+
+        // Compute framing center from frame 0 bounds.
+        let (center_z, dist) = head_model.frames.first().map_or((4.2, 24.0), |f| {
+            let cz = (f.min_bounds.z + f.max_bounds.z) * 0.5 + 0.6;
+            let height = (f.max_bounds.z - f.min_bounds.z).max(10.0) + 3.0;
+            let half_fov = (HUD_HEAD_FOV_Y_DEG * 0.5).to_radians();
+            let d = (height * 0.5) / half_fov.tan();
+            (cz, d.clamp(18.0, 36.0))
+        });
+
+        // Spawn camera, key light, and render target once.
+        if preview.camera.is_none() {
+            let image = images.add(Image::new_target_texture(
+                HUD_HEAD_SIZE.x,
+                HUD_HEAD_SIZE.y,
+                TextureFormat::Rgba8UnormSrgb,
+                None,
+            ));
+            let look_at = HUD_HEAD_ORIGIN_ET + glam::Vec3::new(0.0, 0.0, center_z);
+            let eye = look_at + glam::Vec3::new(dist, 0.0, 0.4);
+            let camera = commands
+                .spawn((
+                    Name::new("HudHeadCamera"),
+                    MultiviewCamera {
+                        pid: HUD_HEAD_CLIENT_NUM,
+                    },
+                    Camera3d::default(),
+                    Camera {
+                        order: HUD_HEAD_CAMERA_ORDER,
+                        clear_color: ClearColorConfig::Custom(Color::NONE),
+                        ..default()
+                    },
+                    RenderTarget::Image(image.clone().into()),
+                    Msaa::Sample4,
+                    Tonemapping::None,
+                    DebandDither::Disabled,
+                    bevy::render::view::NoIndirectDrawing,
+                    bevy::light::cluster::ClusterConfig::None,
+                    Projection::Perspective(PerspectiveProjection {
+                        fov: HUD_HEAD_FOV_Y_DEG.to_radians(),
+                        aspect_ratio: HUD_HEAD_SIZE.x as f32 / HUD_HEAD_SIZE.y as f32,
+                        near: 2.0,
+                        far: 256.0,
+                        ..default()
+                    }),
+                    Transform::from_translation(et_to_bevy_pos(eye))
+                        .looking_at(et_to_bevy_pos(look_at), Vec3::Y),
+                    AmbientLight {
+                        color: Color::WHITE,
+                        brightness: 1400.0,
+                        affects_lightmapped_meshes: false,
+                    },
+                    hud_head_layers(),
+                ))
+                .id();
+            let key_dir = et_to_bevy_pos(glam::Vec3::new(-1.0, -0.5, -0.7));
+            let light = commands
+                .spawn((
+                    Name::new("HudHeadKeyLight"),
+                    DirectionalLight {
+                        illuminance: 6_500.0,
+                        shadow_maps_enabled: false,
+                        ..default()
+                    },
+                    Transform::default().looking_to(key_dir, Vec3::Y),
+                    hud_head_layers(),
+                ))
+                .id();
+            preview.camera = Some(camera);
+            preview.light = Some(light);
+            preview.image = Some(image);
+        }
+
+        let root = commands
+            .spawn((
+                Name::new("HudHeadRig"),
+                HudHeadRigRoot,
+                Transform::from_translation(et_to_bevy_pos(HUD_HEAD_ORIGIN_ET)),
+                Visibility::Inherited,
+                hud_head_layers(),
+            ))
+            .id();
+
+        let mut ctx = Q3ModelAssetCtx {
+            meshes,
+            materials,
+            q3_materials,
+            material_animations,
+            images,
+            textures,
+            vfs: Some(&*vfs.vfs),
+            shaders: Some(&*vfs.shaders),
+            settings,
+            material_cache: a.material_cache.as_deref_mut(),
+        };
+
+        let layer = hud_head_layers();
+        let initial_frame = preview
+            .clips
+            .first()
+            .map_or(0, |c| c.first)
+            .min(head_model.frames.len().saturating_sub(1));
+        let head_parts = md3_parts_q3_custom(
+            head_model,
+            initial_frame,
+            head_skin.as_ref(),
+            None,
+            &mut ctx,
+        );
+        for (surf_idx, mesh, mat) in head_parts {
+            preview.head_surfaces.push((surf_idx, mesh.clone()));
+            spawn_model_material_child(&mut commands, root, mesh, mat, layer.clone());
+        }
+
+        // Attach head accessories (`Hat`, `Mouth2`, `Mouth3`, `Rank`) to `tag_mouth`.
+        let mouth_tf = head_model
+            .interpolate_tag_pose("tag_mouth", initial_frame, initial_frame, 0.0)
+            .map_or(Transform::IDENTITY, |pose| tag_pose_to_bevy(&pose));
+        for acc in &character.accessories {
+            if !acc.kind.on_head() {
+                continue;
+            }
+            let custom_shader = if acc.kind == AccessoryKind::Rank {
+                let Some(shader) = rank_badge_shader(wanted.rank) else {
+                    continue;
+                };
+                Some(shader)
+            } else {
+                None
+            };
+            let parts = md3_parts_q3_custom(
+                &acc.model,
+                0,
+                acc.skin.as_ref(),
+                custom_shader.as_deref(),
+                &mut ctx,
+            );
+            if parts.is_empty() {
+                continue;
+            }
+            let pivot = commands
+                .spawn((mouth_tf, Visibility::Inherited, layer.clone()))
+                .id();
+            commands.entity(root).add_child(pivot);
+            for (_, mesh, mat) in parts {
+                spawn_model_material_child(&mut commands, pivot, mesh, mat, layer.clone());
+            }
+            preview.mouth_accessories.push(pivot);
+        }
+
+        preview.rig_ready = !preview.head_surfaces.is_empty();
+        preview.root = Some(root);
+        preview.character = Some(character);
+        preview.key = Some(wanted);
+    }
+
+    // Animate subtle `CG_DrawHead` yaw sway, dead tilt, and MD3 facial expression frames.
+    if let Some(root) = preview.root
+        && let Ok(mut tf) = roots.get_mut(root)
+    {
+        let (yaw_deg, pitch_deg) = if hud.health <= 0 {
+            (0.0, -22.0)
+        } else {
+            let sway = (preview.anim_elapsed * 0.85).sin() * 14.0;
+            let flinch = if preview.pain_timer > 0.0 {
+                (preview.pain_timer / PAIN_FLASH_SECS) * 10.0
+            } else {
+                0.0
+            };
+            (sway, flinch)
+        };
+        tf.rotation = Quat::from_euler(
+            EulerRot::YXZ,
+            yaw_deg.to_radians(),
+            0.0,
+            pitch_deg.to_radians(),
+        );
+    }
+
+    if preview.rig_ready
+        && let Some(character) = &preview.character
+        && let Some((head_model, _)) = &character.head
+    {
+        let num_frames = head_model.frames.len();
+        let (f0, f1, backlerp) = select_hud_head_frame(
+            &preview.clips,
+            num_frames,
+            hud.health,
+            preview.pain_timer,
+            preview.anim_elapsed,
+        );
+        let q = (backlerp * 8.0).round().clamp(0.0, 8.0) as u8;
+        let frame_key = (f0, f1, q);
+        if preview.last_frame_key != Some(frame_key) {
+            preview.last_frame_key = Some(frame_key);
+            let frac = f32::from(q) / 8.0;
+            for (surf_idx, mesh_handle) in &preview.head_surfaces {
+                if let Ok(eval) = head_model.evaluate_surface(*surf_idx, f0, f1, frac)
+                    && let Some(mesh) = meshes.get_mut(mesh_handle)
+                {
+                    update_bevy_mesh_in_place(mesh, &eval);
+                }
+            }
+            if let Some(pose) = head_model.interpolate_tag_pose("tag_mouth", f0, f1, frac) {
+                let mouth_tf = tag_pose_to_bevy(&pose);
+                for &acc_ent in &preview.mouth_accessories {
+                    if let Ok(mut tf) = acc_transforms.get_mut(acc_ent) {
+                        *tf = mouth_tf;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Displays the rendered 3D HUD head image inside `HudPortraitFrame` when ready, otherwise falls
+/// back to the 2D class icon.
+pub fn sync_hud_head_portrait_node_system(
+    preview: Res<HudHeadPreview>,
+    mut portrait_nodes: Query<(&mut ImageNode, &mut Visibility), With<HudHeadPortraitImage>>,
+    mut fallbacks: Query<
+        &mut Visibility,
+        (
+            With<HudPortraitClassFallback>,
+            Without<HudHeadPortraitImage>,
+        ),
+    >,
+) {
+    let active_image = preview.rig_ready.then(|| preview.image.clone()).flatten();
+    for (mut img_node, mut vis) in &mut portrait_nodes {
+        if let Some(ref handle) = active_image {
+            if img_node.image != *handle {
+                img_node.image = handle.clone();
+            }
+            vis.set_if_neq(Visibility::Inherited);
+        } else {
+            vis.set_if_neq(Visibility::Hidden);
+        }
+    }
+    let fallback_vis = if active_image.is_some() {
+        Visibility::Hidden
+    } else {
+        Visibility::Inherited
+    };
+    for mut vis in &mut fallbacks {
+        vis.set_if_neq(fallback_vis);
+    }
+}
+
+/// Bevy plugin for the 3D HUD character head portrait (#317).
+pub struct HudHeadPlugin;
+
+impl Plugin for HudHeadPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<HudHeadPreview>().add_systems(
+            Update,
+            (sync_hud_head_system, sync_hud_head_portrait_node_system).chain(),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_stock_hud_head_anims_and_selects_idle_damaged_pain() {
+        let sample = "\
+// Base head anim
+148\t40\t8\t40 // HD_IDLE1
+63\t5\t10\t0  // HD_IDLE2
+68\t13\t10\t0 // HD_IDLE3
+5\t46\t10\t41 // HD_IDLE4
+80\t27\t10\t0 // HD_IDLE5
+107\t25\t10\t0 // HD_IDLE6
+131\t18\t5\t0 // HD_IDLE7
+178\t2\t10\t0 // HD_IDLE8
+203\t50\t10\t50 // HD_DAMAGED_IDLE1
+253\t75\t10\t0
+238\t37\t10\t0
+68\t13\t10\t0
+131\t18\t5\t0
+51\t9\t30\t2
+59\t6\t20\t0
+191\t7\t15\t0 // HD_PAIN 1
+";
+        let clips = parse_hud_head_anims(sample);
+        assert_eq!(clips.len(), 16);
+        assert_eq!(clips[0].first, 148);
+        assert_eq!(clips[8].first, 203);
+        assert_eq!(clips[15].first, 191);
+
+        let (idle_f0, _, _) = select_hud_head_frame(&clips, 401, 100, 0.0, 0.0);
+        assert_eq!(idle_f0, 148);
+
+        let (dmg_f0, _, _) = select_hud_head_frame(&clips, 401, 25, 0.0, 0.0);
+        assert_eq!(dmg_f0, 203);
+
+        let (pain_f0, _, _) = select_hud_head_frame(&clips, 401, 80, 0.5, 0.0);
+        assert_eq!(pain_f0, 191);
+    }
+
+    #[test]
+    fn hud_head_key_skips_spectators() {
+        let mut hud = HudViewModel {
+            team: Team::Allies,
+            player_class: PlayerClass::Medic,
+            rank: 3,
+            ..HudViewModel::default()
+        };
+        let key = hud_head_key(&hud).expect("allied medic");
+        assert_eq!(key.char_path, "characters/temperate/allied/medic.char");
+        assert_eq!(key.rank, 3);
+
+        hud.team = Team::Spectator;
+        assert_eq!(hud_head_key(&hud), None);
+    }
+}

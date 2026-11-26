@@ -122,7 +122,7 @@ fn json_escape(s: &str) -> String {
 /// Measured rendered geometry and source texture dimensions for `BackdropLayer::Logo`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LogoLayoutMeta {
-    /// Loaded VFS image key (e.g. `ui/assets/et_logo_huge` or `ui/assets/etl_logo_huge`).
+    /// Loaded VFS image key (e.g. `ui/assets/et_logo_huge`).
     pub path: String,
     /// Natural texture width in pixels.
     pub texture_width: u32,
