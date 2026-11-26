@@ -60,7 +60,11 @@ pub const MAP_ICON_PATHS: &[&str] = &[
     "sprites/landmine_allied",
     "sprites/cm_medic_revive",
     "sprites/fireteam",
+    MORTAR_HIT_ICON,
 ];
+
+/// `cgs.media.ccMortarHit`.
+pub const MORTAR_HIT_ICON: &str = "gfx/limbo/cm_mort_hit";
 
 /// Parses `CG_SpawnVector2D` text (`"x y"`).
 #[must_use]
@@ -713,6 +717,10 @@ pub enum MapIconKind {
     SpawnFlag,
     /// Objective (`CS_OID_DATA`).
     Objective,
+    /// Own mortar shell impact (`CG_DrawMortarMarker`).
+    MortarImpact,
+    /// Own mortar shell that left the map (half alpha).
+    MortarImpactOutOfMap,
 }
 
 impl MapIconKind {
@@ -730,6 +738,7 @@ impl MapIconKind {
             Self::Landmine if axis => "sprites/landmine_axis",
             Self::Landmine => "sprites/landmine_allied",
             Self::Revive => "sprites/cm_medic_revive",
+            Self::MortarImpact | Self::MortarImpactOutOfMap => MORTAR_HIT_ICON,
             _ => return None,
         })
     }
@@ -747,6 +756,7 @@ impl MapIconKind {
             Self::Tank => "T",
             Self::Marker => "!",
             Self::SpawnFlag => "S",
+            Self::MortarImpact | Self::MortarImpactOutOfMap => "X",
         }
     }
 
@@ -758,6 +768,8 @@ impl MapIconKind {
             Self::LocalPlayer => 1.4,
             Self::Landmine => 1.2,
             Self::ObjectiveCarrier => 1.5,
+            // `MARKSIZE` 16 against the 5-unit automap icon.
+            Self::MortarImpact | Self::MortarImpactOutOfMap => 3.2,
             _ => 2.4,
         }
     }
@@ -797,6 +809,19 @@ pub struct MapIcon {
 }
 
 impl MapIcon {
+    /// `CG_DrawMortarMarker` icon for `marker` (rotated by the fire yaw).
+    #[must_use]
+    pub fn mortar_impact(marker: &crate::ui::hud_extras::MortarImpactMarker, team: CgTeam) -> Self {
+        let kind = if marker.out_of_map {
+            MapIconKind::MortarImpactOutOfMap
+        } else {
+            MapIconKind::MortarImpact
+        };
+        let mut icon = Self::new(marker.pos.truncate(), kind, team);
+        icon.yaw = Some(marker.fire_yaw);
+        icon
+    }
+
     fn new(world: Vec2, kind: MapIconKind, team: CgTeam) -> Self {
         Self {
             world,
@@ -1384,12 +1409,37 @@ fn paint_icon(
             egui::Stroke::new(2.0, egui_colors::ACCENT_GOLD),
         );
     }
+    let mortar = matches!(
+        icon.kind,
+        MapIconKind::MortarImpact | MapIconKind::MortarImpactOutOfMap
+    );
+    let tint = if icon.kind == MapIconKind::MortarImpactOutOfMap {
+        egui::Color32::from_white_alpha(128)
+    } else {
+        egui::Color32::WHITE
+    };
     if let Some(tex) = icon
         .kind
         .art_path(icon.team)
         .and_then(|path| textures.icons.get(path))
     {
         let rect = egui::Rect::from_center_size(p, egui::vec2(size, size));
+        if mortar {
+            // `CG_DrawRotatedPic(..., .5 - (mortarFireAngles[YAW] + 45) / 360)`: the art
+            // follows the fire direction on screen (+135 degrees maps north-up yaw 90 to 45).
+            let yaw = icon.yaw.unwrap_or(0.0).to_radians();
+            let dir = proj.world_dir_to_screen(Vec2::new(yaw.cos(), yaw.sin()));
+            let angle = dir.y.atan2(dir.x) + 135_f32.to_radians();
+            let mut mesh = egui::Mesh::with_texture(*tex);
+            mesh.add_rect_with_uv(
+                rect,
+                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                tint,
+            );
+            mesh.rotate(egui::emath::Rot2::from_angle(angle), p);
+            painter.add(egui::Shape::mesh(mesh));
+            return;
+        }
         painter.image(
             *tex,
             rect,

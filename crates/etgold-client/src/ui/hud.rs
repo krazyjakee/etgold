@@ -6,7 +6,8 @@
 //! nearest screen edge so 16:9 / ultrawide keep the classic quadrant layout:
 //!
 //! * bottom-left: vertical stamina + health bars with `ic_stamina` / `ic_health`, class
-//!   portrait, HP / XP readouts and rank insignia,
+//!   portrait with the rank insignia, HP / XP readouts and the `statsdisplay` skill columns
+//!   ([`crate::ui::hud_extras`]),
 //! * bottom-right: weapon silhouette with overheat gauge, `clip/reserve` ammo, class charge bar,
 //! * top-right: round / reinforcement timer under the compass ([`crate::ui::compass`]),
 //! * left: vote text and `vsay` menu; centre-bottom chat ([`crate::ui::chat`]),
@@ -64,7 +65,7 @@ pub mod layout {
     pub const HEALTH_TEXT: VRect = VRect::new(47.0, 465.0, 57.0, 14.0);
     /// `xptext`.
     pub const XP_TEXT: VRect = VRect::new(108.0, 465.0, 57.0, 14.0);
-    /// `statsdisplay` (rank insignia / skill column).
+    /// `statsdisplay` (skill columns, [`crate::ui::hud_extras`]).
     pub const STATS: VRect = VRect::new(116.0, 394.0, 42.0, 70.0);
     /// `weaponicon` / `weaponheatbar`.
     pub const WEAPON_ICON: VRect = VRect::new(552.0, 428.0, 60.0, 32.0);
@@ -205,9 +206,6 @@ pub enum HudDynamicIcon {
     Crosshair,
     CrosshairAlt,
 }
-
-#[derive(Component, Clone, Copy, PartialEq, Eq)]
-pub struct HudRankPip(u8);
 
 /// Container of the local player's vitals (health / stamina / weapon / ammo / charge).
 #[derive(Component)]
@@ -444,6 +442,19 @@ fn spawn_bottom_left_vitals(root: &mut ChildSpawnerCommands<'_>) {
                     hud_text("", TS_HUD, theme::TEXT_PARCHMENT, Justify::Center),
                 ));
             });
+        // Rank insignia badge (the `statsdisplay` slot holds the skill columns).
+        frame.spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                right: Val::Percent(2.0),
+                top: Val::Percent(2.0),
+                width: Val::Percent(25.0),
+                height: Val::Percent(19.375),
+                ..default()
+            },
+            HudDynamicIcon::Rank,
+            vfs_image_bundle(""),
+        ));
     });
 
     spawn_readout(
@@ -463,41 +474,7 @@ fn spawn_bottom_left_vitals(root: &mut ChildSpawnerCommands<'_>) {
         Justify::Center,
     );
 
-    // `statsdisplay`: rank insignia, five procedural pips when the insignia is unavailable.
-    let stats = layout::STATS;
-    root.spawn((
-        component(
-            "statsdisplay",
-            VRect::new(stats.x + 5.0, stats.y + 24.0, 32.0, 32.0),
-        ),
-        HudDynamicIcon::Rank,
-        vfs_image_bundle(""),
-    ));
-    root.spawn((
-        component(
-            "statsdisplay",
-            VRect::new(stats.x + 2.0, stats.y + 58.0, 38.0, 5.0),
-        ),
-        HudDynamicIcon::Rank,
-        VfsFallback::new(""),
-    ))
-    .with_children(|pips| {
-        for idx in 0..5 {
-            pips.spawn((
-                HudRankPip(idx),
-                Node {
-                    position_type: PositionType::Absolute,
-                    left: Val::Percent(f32::from(idx) * 20.0 + 1.0),
-                    width: Val::Percent(18.0),
-                    height: Val::Percent(100.0),
-                    border: UiRect::all(Val::Px(1.0)),
-                    ..default()
-                },
-                BackgroundColor(theme::BG_DARK),
-                BorderColor::all(theme::BORDER_GUNMETAL),
-            ));
-        }
-    });
+    // `statsdisplay` draws the three skill columns ([`crate::ui::hud_extras`]).
 }
 
 /// Readout box with a TTF [`Text`] twin and a VFS glyph-font [`HudBitmapLabel`].
@@ -1161,7 +1138,11 @@ fn role_text(role: HudTextRole, hud: &HudViewModel, overlays: &UiOverlays) -> Op
             if !overlays.show_chat_input {
                 return None;
             }
-            format!("{}: {}_", overlays.chat_channel.label(), hud.chat_draft)
+            format!(
+                "{}: {}",
+                overlays.chat_channel.label(),
+                crate::ui::chat::draft_with_cursor(&hud.chat_draft, hud.chat_cursor)
+            )
         }
     })
 }
@@ -1199,6 +1180,7 @@ pub struct HudMetricsCache {
     objective_summary: String,
     center_print: Option<String>,
     chat_draft: String,
+    chat_cursor: usize,
     show_chat_input: bool,
     chat_channel: ChatChannel,
     vote_key: Option<(u32, u32, u32, Option<bool>, String)>,
@@ -1248,8 +1230,8 @@ pub fn update_hud_metrics_system(
     mut hud: ResMut<HudViewModel>,
     mut texts: Query<(&HudTextRole, &mut Text, &mut TextColor)>,
     mut labels: Query<&mut HudBitmapLabel>,
-    mut bars: Query<(&HudBarRole, &mut Node, &mut BackgroundColor), Without<HudRankPip>>,
-    mut pips: Query<(&HudRankPip, &mut BackgroundColor), Without<HudBarRole>>,
+    extras: Option<Res<crate::ui::hud_extras::HudExtrasState>>,
+    mut bars: Query<(&HudBarRole, &mut Node, &mut BackgroundColor)>,
     mut panels: Query<(&HudPanelRole, &mut Visibility), Without<HudVitalsGroup>>,
     mut vitals: Query<&mut Visibility, (With<HudVitalsGroup>, Without<HudPanelRole>)>,
 ) {
@@ -1276,7 +1258,11 @@ pub fn update_hud_metrics_system(
         hud.set_changed();
     }
 
-    if cache.initialized && !hud.is_changed() && !overlays.is_changed() {
+    if cache.initialized
+        && !hud.is_changed()
+        && !overlays.is_changed()
+        && !extras.as_ref().is_some_and(|e| e.is_changed())
+    {
         return;
     }
 
@@ -1316,7 +1302,8 @@ pub fn update_hud_metrics_system(
     let chat_input_changed = first
         || cache.show_chat_input != overlays.show_chat_input
         || cache.chat_channel != overlays.chat_channel
-        || cache.chat_draft != hud.chat_draft;
+        || cache.chat_draft != hud.chat_draft
+        || cache.chat_cursor != hud.chat_cursor;
 
     let role_dirty = |role: HudTextRole, bitmap: bool| match role {
         HudTextRole::Timer => timer_changed || (bitmap && (reinforce_changed || team_changed)),
@@ -1396,6 +1383,7 @@ pub fn update_hud_metrics_system(
     }
     if chat_input_changed {
         cache.chat_draft.clone_from(&hud.chat_draft);
+        cache.chat_cursor = hud.chat_cursor;
         cache.show_chat_input = overlays.show_chat_input;
         cache.chat_channel = overlays.chat_channel;
     }
@@ -1416,15 +1404,26 @@ pub fn update_hud_metrics_system(
                 ),
                 true,
             ),
-            HudBarRole::Charge => (
-                hud.charge_fraction,
-                lerp_color(
-                    Color::srgba(1.0, 1.0, 0.1, 0.25),
-                    Color::srgba(1.0, 1.0, 1.0, 0.75),
+            // `CG_DrawWeapRecharge`: the followed player's charge, red below the ability cost.
+            HudBarRole::Charge => match extras.as_deref().filter(|e| e.player_hud) {
+                Some(e) => {
+                    let c = crate::ui::hud_extras::charge_bar_color(&e.charge);
+                    (
+                        e.charge.fraction,
+                        Color::srgba(c[0], c[1], c[2], c[3]),
+                        true,
+                    )
+                }
+                None => (
                     hud.charge_fraction,
+                    lerp_color(
+                        Color::srgba(1.0, 1.0, 0.1, 0.25),
+                        Color::srgba(1.0, 1.0, 1.0, 0.75),
+                        hud.charge_fraction,
+                    ),
+                    true,
                 ),
-                true,
-            ),
+            },
             HudBarRole::Overheat => (
                 hud.weapon_heat,
                 lerp_color(
@@ -1445,18 +1444,6 @@ pub fn update_hud_metrics_system(
         }
         if bg.0 != color {
             bg.0 = color;
-        }
-    }
-
-    let filled_pips = hud.rank.min(5);
-    for (pip, mut bg) in &mut pips {
-        let target = if pip.0 < filled_pips {
-            theme::ACCENT_GOLD
-        } else {
-            theme::BG_DARK
-        };
-        if bg.0 != target {
-            bg.0 = target;
         }
     }
 
@@ -2100,6 +2087,7 @@ pub fn update_hud_bitmap_text_system(
 /// Quick-voice (`vsay`) menus are handled by [`crate::ui::quickmessage`]; vote keys flow
 /// exclusively through the Quake keybind table (`bind F1 "vote yes"`, `bind F2 "vote no"`)
 /// and authoritative server `CS_VOTE_*` configstrings.
+#[allow(clippy::too_many_arguments)]
 pub fn handle_hud_interactive_input_system(
     screen: Res<State<UiScreen>>,
     mut key_messages: MessageReader<KeyboardInput>,
@@ -2107,7 +2095,11 @@ pub fn handle_hud_interactive_input_system(
     mut hud: ResMut<HudViewModel>,
     mut chat_writer: MessageWriter<ChatSubmitEvent>,
     mut was_typing: Local<bool>,
+    mut editor: Local<crate::ui::chat::ChatLineEditor>,
+    keys: Option<Res<ButtonInput<KeyCode>>>,
+    mut clipboard: Option<ResMut<bevy_egui::EguiClipboard>>,
 ) {
+    use crate::ui::chat::ChatLineEditor;
     let typing = *screen.get() == UiScreen::InGame
         && !overlays.show_console
         && !overlays.show_settings
@@ -2118,23 +2110,48 @@ pub fn handle_hud_interactive_input_system(
     // consume it while the prompt is not taking text, and drop the frame it opens on: that
     // frame holds the `T` / `Y` / `U` trigger and any gameplay keys pressed alongside it.
     if !typing || just_opened {
+        if just_opened {
+            hud.chat_cursor = hud.chat_draft.chars().count();
+            editor.reset_browse();
+        }
         key_messages.clear();
         return;
     }
 
-    // Active chat input typing capture
+    if key_messages.is_empty() {
+        return;
+    }
+    let held = |codes: [KeyCode; 2]| keys.as_deref().is_some_and(|k| k.any_pressed(codes));
+    let ctrl = held([KeyCode::ControlLeft, KeyCode::ControlRight]);
+    let shift = held([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    // Active chat input typing capture (`Field_KeyDownEvent` / `Field_CharEvent`).
+    let hud = &mut *hud;
+    let (draft, cursor) = (&mut hud.chat_draft, &mut hud.chat_cursor);
+    ChatLineEditor::clamp(draft, cursor);
     for ev in key_messages.read() {
         if ev.state != ButtonState::Pressed {
+            continue;
+        }
+        let paste = (ctrl
+            && matches!(&ev.logical_key, Key::Character(c) if c.eq_ignore_ascii_case("v")))
+            || (shift && ev.logical_key == Key::Insert);
+        if paste {
+            if let Some(text) = clipboard.as_deref_mut().and_then(|c| c.get_text()) {
+                ChatLineEditor::insert(draft, cursor, text.lines().next().unwrap_or(""));
+            }
             continue;
         }
         match &ev.logical_key {
             Key::Escape => {
                 overlays.show_chat_input = false;
-                hud.chat_draft.clear();
+                draft.clear();
+                *cursor = 0;
             }
             Key::Enter => {
-                let text = std::mem::take(&mut hud.chat_draft);
+                let text = std::mem::take(draft);
+                *cursor = 0;
                 let trimmed = text.trim();
+                editor.push_history(trimmed);
                 if !trimmed.is_empty() {
                     let channel = overlays.chat_channel;
                     // The server echoes the line back as `chat` / `tchat`.
@@ -2145,19 +2162,19 @@ pub fn handle_hud_interactive_input_system(
                 }
                 overlays.show_chat_input = false;
             }
-            Key::Backspace => {
-                hud.chat_draft.pop();
+            Key::Backspace => ChatLineEditor::backspace(draft, cursor),
+            Key::Delete => ChatLineEditor::delete(draft, *cursor),
+            Key::ArrowLeft => *cursor = cursor.saturating_sub(1),
+            Key::ArrowRight => {
+                *cursor += 1;
+                ChatLineEditor::clamp(draft, cursor);
             }
-            Key::Space => {
-                if hud.chat_draft.len() < 160 {
-                    hud.chat_draft.push(' ');
-                }
-            }
-            Key::Character(s) if hud.chat_draft.len() < 160 => {
-                for ch in s.chars().filter(|c| !c.is_control()) {
-                    hud.chat_draft.push(ch);
-                }
-            }
+            Key::Home => *cursor = 0,
+            Key::End => *cursor = draft.chars().count(),
+            Key::ArrowUp => editor.recall(true, draft, cursor),
+            Key::ArrowDown => editor.recall(false, draft, cursor),
+            Key::Space => ChatLineEditor::insert(draft, cursor, " "),
+            Key::Character(s) if !ctrl => ChatLineEditor::insert(draft, cursor, s),
             _ => {}
         }
     }
@@ -2215,6 +2232,49 @@ mod tests {
         type_key(&mut app, KeyCode::KeyI, "i");
         app.update();
         assert_eq!(app.world().resource::<HudViewModel>().chat_draft, "hi");
+    }
+
+    fn press_named(app: &mut App, key_code: KeyCode, logical_key: Key) {
+        app.world_mut().write_message(KeyboardInput {
+            key_code,
+            logical_key,
+            state: ButtonState::Pressed,
+            text: None,
+            repeat: false,
+            window: Entity::PLACEHOLDER,
+        });
+    }
+
+    #[test]
+    fn chat_prompt_edits_at_the_cursor_and_recalls_history() {
+        let mut app = chat_app();
+        app.world_mut().resource_mut::<UiOverlays>().show_chat_input = true;
+        app.update();
+        for (code, ch) in [(KeyCode::KeyA, "a"), (KeyCode::KeyC, "c")] {
+            type_key(&mut app, code, ch);
+        }
+        press_named(&mut app, KeyCode::ArrowLeft, Key::ArrowLeft);
+        type_key(&mut app, KeyCode::KeyB, "b");
+        app.update();
+        let hud = app.world().resource::<HudViewModel>();
+        assert_eq!((hud.chat_draft.as_str(), hud.chat_cursor), ("abc", 2));
+        press_named(&mut app, KeyCode::Home, Key::Home);
+        press_named(&mut app, KeyCode::Delete, Key::Delete);
+        press_named(&mut app, KeyCode::End, Key::End);
+        app.update();
+        let hud = app.world().resource::<HudViewModel>();
+        assert_eq!((hud.chat_draft.as_str(), hud.chat_cursor), ("bc", 2));
+
+        press_named(&mut app, KeyCode::Enter, Key::Enter);
+        app.update();
+        assert!(!app.world().resource::<UiOverlays>().show_chat_input);
+        // Reopen: `Up` brings the sent line back.
+        app.world_mut().resource_mut::<UiOverlays>().show_chat_input = true;
+        app.update();
+        press_named(&mut app, KeyCode::ArrowUp, Key::ArrowUp);
+        app.update();
+        let hud = app.world().resource::<HudViewModel>();
+        assert_eq!((hud.chat_draft.as_str(), hud.chat_cursor), ("bc", 2));
     }
 
     #[test]

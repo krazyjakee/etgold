@@ -2,6 +2,7 @@
 //! complaint question (`complaint <client>`), its result banner (`complaint <code>`) and the
 //! tap-out request (`reqforcespawn`, `UIMENU_WM_TAPOUT[_LMS]`).
 
+use bevy::ecs::message::MessageCursor;
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
 use etgold_cgame::CGamePrompt;
@@ -9,6 +10,7 @@ use etgold_cgame::CGamePrompt;
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
 use crate::cmd::ForwardToServerCommand;
+use crate::input::{InputKey, KeyBindTable};
 use crate::ui::state::{CvarStore, HudViewModel, UiScreen};
 use crate::ui::theme::{
     egui_colors, et_cancel_button, et_compact_titlebar, et_ingame_frame, et_primary_button,
@@ -70,6 +72,14 @@ impl ServerPromptState {
         });
     }
 
+    /// Whether the prompt is a mouse-interactive modal that releases the cursor (the tap-out
+    /// popup, `UIMENU_WM_TAPOUT[_LMS]`). The complaint question stays keyboard-only, answered
+    /// with the vote keys like `CG_DrawVote`.
+    #[must_use]
+    pub fn is_modal(&self) -> bool {
+        matches!(self.active, Some(ActivePrompt::TapOut { .. }))
+    }
+
     /// Drops prompts that have lapsed.
     pub fn expire(&mut self, now_secs: f64, server_time_ms: i32) {
         let lapsed = match &self.active {
@@ -127,12 +137,26 @@ pub fn server_prompt_top_offset(vs: &VirtualScreen) -> f32 {
         .y
 }
 
-/// Draws the active prompt with accept/decline buttons (the vote keys also answer).
+/// Key bound to `command` (`Binding_ForCommand`-style hint), or `fallback`.
+fn bound_key_name(
+    binds: Option<&KeyBindTable>,
+    command: &str,
+    fallback: &'static str,
+) -> &'static str {
+    binds
+        .and_then(|b| b.key_for_command(command))
+        .map_or(fallback, InputKey::to_quake_name)
+}
+
+/// Draws the active prompt. The tap-out popup is a modal with clickable YES / NO buttons (the
+/// cursor is released for it; `F1` / `Enter` answer yes and `F2` / `Esc` no); the complaint
+/// question is keyboard-only and answered with the vote keys (`vote yes` / `vote no`).
 pub fn render_server_prompts_system(
     mut contexts: EguiContexts,
     screen: Res<State<UiScreen>>,
     cvars: Option<Res<CvarStore>>,
     hud: Option<Res<HudViewModel>>,
+    binds: Option<Res<KeyBindTable>>,
     mut state: ResMut<ServerPromptState>,
     mut forward: MessageWriter<ForwardToServerCommand>,
 ) {
@@ -174,7 +198,21 @@ pub fn render_server_prompts_system(
             },
         ),
     };
+    let tap_out = matches!(prompt, ActivePrompt::TapOut { .. });
     let mut answer = None;
+    if tap_out {
+        ctx.input(|i| {
+            if i.key_pressed(egui::Key::F1) || i.key_pressed(egui::Key::Enter) {
+                answer = Some(true);
+            } else if i.key_pressed(egui::Key::F2) || i.key_pressed(egui::Key::Escape) {
+                answer = Some(false);
+            }
+        });
+    }
+    let (yes_key, no_key) = (
+        bound_key_name(binds.as_deref(), "vote yes", "F1"),
+        bound_key_name(binds.as_deref(), "vote no", "F2"),
+    );
     egui::Window::new(title)
         .id(egui::Id::new("etgold_server_prompt"))
         .title_bar(false)
@@ -190,7 +228,7 @@ pub fn render_server_prompts_system(
                 egui::FontId::proportional(14.0),
                 egui_colors::ACCENT_GOLD,
             ));
-            if !matches!(prompt, ActivePrompt::Status { .. }) {
+            if tap_out {
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     if et_primary_button(ui, "YES (F1)", egui::vec2(88.0, 22.0)).clicked() {
@@ -200,6 +238,13 @@ pub fn render_server_prompts_system(
                         answer = Some(false);
                     }
                 });
+            } else if matches!(prompt, ActivePrompt::Complaint { .. }) {
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(format!("Press '{yes_key}' for YES, or '{no_key}' for NO"))
+                        .size(12.0)
+                        .color(egui_colors::TEXT_MUTED),
+                );
             }
         });
     if let Some(yes) = answer {
@@ -210,16 +255,31 @@ pub fn render_server_prompts_system(
     }
 }
 
-/// Clears an open prompt once the player answers with the vote keys (`vote yes/no`).
+/// Clears an open prompt once the player answers with the vote keys (`vote yes/no`); a
+/// `vote yes` answering the tap-out question also sends `forcetapout`.
 pub fn clear_prompt_on_vote_system(
-    mut forwarded: MessageReader<ForwardToServerCommand>,
+    mut forwarded: ResMut<Messages<ForwardToServerCommand>>,
+    mut cursor: Local<MessageCursor<ForwardToServerCommand>>,
     mut state: ResMut<ServerPromptState>,
 ) {
-    for ForwardToServerCommand(text) in forwarded.read() {
+    let mut tap_out = false;
+    for ForwardToServerCommand(text) in cursor.read(&forwarded) {
         let lower = text.trim().to_ascii_lowercase();
-        if lower.starts_with("vote ") || lower == "forcetapout" {
-            state.active = None;
+        let Some(choice) = lower.strip_prefix("vote ").map(str::trim) else {
+            if lower == "forcetapout" {
+                state.active = None;
+            }
+            continue;
+        };
+        if matches!(state.active, Some(ActivePrompt::TapOut { .. }))
+            && matches!(choice, "yes" | "y" | "1")
+        {
+            tap_out = true;
         }
+        state.active = None;
+    }
+    if tap_out {
+        forwarded.write(ForwardToServerCommand("forcetapout".to_owned()));
     }
 }
 
@@ -292,6 +352,72 @@ mod tests {
         };
         assert_eq!(answer_command(&tap, true), Some("forcetapout"));
         assert_eq!(answer_command(&tap, false), None);
+    }
+
+    fn prompt_app(prompt: ActivePrompt) -> App {
+        let mut app = App::new();
+        app.add_message::<ForwardToServerCommand>()
+            .insert_resource(ServerPromptState {
+                active: Some(prompt),
+            })
+            .add_systems(Update, clear_prompt_on_vote_system);
+        app
+    }
+
+    fn sent(app: &App) -> Vec<String> {
+        app.world()
+            .resource::<Messages<ForwardToServerCommand>>()
+            .iter_current_update_messages()
+            .map(|m| m.0.clone())
+            .collect()
+    }
+
+    #[test]
+    fn vote_yes_answers_tap_out_with_forcetapout() {
+        // #298: F1 (`vote yes`) on `reqforcespawn` taps out.
+        let mut app = prompt_app(ActivePrompt::TapOut {
+            last_man_standing: false,
+        });
+        assert!(app.world().resource::<ServerPromptState>().is_modal());
+        app.world_mut()
+            .write_message(ForwardToServerCommand("vote yes".to_owned()));
+        app.update();
+        assert!(app.world().resource::<ServerPromptState>().active.is_none());
+        assert!(sent(&app).contains(&"forcetapout".to_owned()));
+        // The emitted `forcetapout` is not re-answered next frame.
+        app.update();
+        assert!(sent(&app).is_empty());
+
+        // `vote no` just dismisses.
+        let mut app = prompt_app(ActivePrompt::TapOut {
+            last_man_standing: true,
+        });
+        app.world_mut()
+            .write_message(ForwardToServerCommand("vote no".to_owned()));
+        app.update();
+        assert!(app.world().resource::<ServerPromptState>().active.is_none());
+        assert!(!sent(&app).contains(&"forcetapout".to_owned()));
+
+        // A complaint is keyboard-only (no cursor release) and never taps out.
+        let mut app = prompt_app(ActivePrompt::Complaint {
+            name: "x".into(),
+            expires_at_ms: 10,
+        });
+        assert!(!app.world().resource::<ServerPromptState>().is_modal());
+        app.world_mut()
+            .write_message(ForwardToServerCommand("vote yes".to_owned()));
+        app.update();
+        assert!(app.world().resource::<ServerPromptState>().active.is_none());
+        assert!(!sent(&app).contains(&"forcetapout".to_owned()));
+    }
+
+    #[test]
+    fn complaint_hint_names_the_bound_vote_keys() {
+        let mut binds = KeyBindTable::empty();
+        binds.bind(InputKey::Key(KeyCode::KeyY), "vote yes");
+        assert_eq!(bound_key_name(Some(&binds), "vote yes", "F1"), "Y");
+        assert_eq!(bound_key_name(Some(&binds), "vote no", "F2"), "F2");
+        assert_eq!(bound_key_name(None, "vote yes", "F1"), "F1");
     }
 
     #[test]

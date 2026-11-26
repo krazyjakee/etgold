@@ -97,6 +97,11 @@ impl Plugin for EtDemoPlaybackPlugin {
             .add_systems(
                 Update,
                 (
+                    ui::release_cursor_for_demo_bar_system
+                        .after(crate::ui::ingame_menu::release_gameplay_input_system)
+                        .after(crate::ui::debriefing::release_cursor_for_panels_system)
+                        .after(crate::ui::hud_editor::release_cursor_while_editing_system)
+                        .before(crate::input::InputSets::Gate),
                     ui::demo_keys_system.before(CmdSystems::Execute),
                     demo_command_system.after(CmdSystems::Execute),
                     player::demo_loading_system.after(demo_command_system),
@@ -142,7 +147,7 @@ fn register_demo_commands_system(
 
 /// Demo and video cvars.
 pub fn register_demo_cvars(reg: &mut CvarRegistry) {
-    let _ = reg.register("timescale", "1", CvarFlags::TEMP);
+    let _ = reg.register("timescale", "1", CvarFlags::TEMP | CvarFlags::CHEAT);
     let _ = reg.register("timedemo", "0", CvarFlags::TEMP);
     let _ = reg.register("cl_freezeDemo", "0", CvarFlags::ROM);
     let backups = etgold_net::DEFAULT_MAX_REWIND_BACKUPS.to_string();
@@ -348,6 +353,8 @@ fn democlip_command(
             Err(e) => format!("^1democlip: {e}"),
         }];
     }
+    // Demo playback is a local cheat session (`timescale`, freecam) like `devmap`.
+    crate::cmd::exec::set_local_cheats(cvars, true);
     let _ = cvars.set("timescale", "1");
     let _ = cvars.set("cl_aviFrameRate", &fps.to_string());
     match demo.start(session, cvars, reader, bare_demo_name(&demo_name), now) {
@@ -409,6 +416,8 @@ fn demo_command_system(
                     match open_demo(session, &cvars.0, &demo_name) {
                         Ok(reader) => {
                             let info = reader.info().clone();
+                            // Demo speed controls (`timescale`) are cheat-protected.
+                            crate::cmd::exec::set_local_cheats(&mut cvars.0, true);
                             match demo.start(session, &cvars.0, reader, &demo_name, now) {
                                 Ok(mut effects) => {
                                     player::emit_effects(&mut effects, out.music, out.load_map);

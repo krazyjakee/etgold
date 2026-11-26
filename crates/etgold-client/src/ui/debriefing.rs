@@ -11,15 +11,21 @@ use std::collections::BTreeMap;
 
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
-use etgold_cgame::{CGameState, CS_SERVERINFO, GameStateKind, Team as CgTeam, rank_title};
+use etgold_cgame::{
+    CGameState, CS_SERVERINFO, GameStateKind, SK_NUM_SKILLS, Team as CgTeam, rank_title,
+};
 use etgold_cvar::{CmdArgs, InfoString};
 
 use crate::bridge::ClientGameSession;
-use crate::cmd::ForwardToServerCommand;
+use crate::bridge::net_loop::LiveFrame;
+use crate::cmd::{ForwardToServerCommand, LocalCommandEvent};
 use crate::input::InputState;
+use crate::ui::chat::{IncomingChat, format_chat_line, hidden_by_team_chats_only};
 use crate::ui::fireteam::FireteamUiState;
-use crate::ui::state::{CvarStore, UiScreen};
-use crate::ui::stats::{StatsState, UiServerCommand, WEAPON_STATS_INFO, request_statsdump};
+use crate::ui::state::{ChatChannel, ChatSubmitEvent, CvarStore, UiScreen};
+use crate::ui::stats::{
+    SKILL_NAMES, StatsState, UiServerCommand, WEAPON_STATS_INFO, request_statsdump,
+};
 use crate::ui::theme::{
     egui_colors, et_cancel_button, et_ingame_frame, et_primary_button, et_subwindow, et_titlebar,
     label_quake_colored,
@@ -329,6 +335,14 @@ pub struct DebriefingState {
     pub serverinfo: String,
     /// Map vote.
     pub map_vote: MapVoteState,
+    /// Chat received during this intermission (formatted, Quake colours), oldest first.
+    pub chat: Vec<(ChatChannel, String)>,
+    /// Debriefing chat input line.
+    pub chat_draft: String,
+    /// Channel the debriefing chat input sends on (`say` / `say_team` / `say_buddy`).
+    pub chat_channel: ChatChannel,
+    /// Local skill levels when the map started, for the promotions column.
+    pub map_start_skills: Option<[u8; SK_NUM_SKILLS]>,
     got_maplist: bool,
     got_history: bool,
     got_tally: bool,
@@ -343,15 +357,17 @@ pub struct DebriefingState {
 
 impl DebriefingState {
     fn reset_round(&mut self, local: i32) {
-        let (endgame, serverinfo, key) = (
+        let (endgame, serverinfo, key, start_skills) = (
             std::mem::take(&mut self.endgame),
             std::mem::take(&mut self.serverinfo),
             self.gamestate_key,
+            self.map_start_skills,
         );
         *self = Self {
             endgame,
             serverinfo,
             gamestate_key: key,
+            map_start_skills: start_skills,
             selected_client: local,
             ..Self::default()
         };
@@ -451,6 +467,8 @@ pub fn update_debriefing_system(
     let key = gs.map(|g| (g.checksum_feed, g.server_command_sequence));
     if key != db.gamestate_key {
         db.gamestate_key = key;
+        // New map: promotions count from its first known skill levels.
+        db.map_start_skills = None;
         if let Some(gs) = gs {
             db.endgame = gs
                 .configstrings
@@ -470,6 +488,9 @@ pub fn update_debriefing_system(
 
     let intermission =
         session.is_connected() && state.match_info.game_state == GameStateKind::Intermission;
+    if !intermission && db.map_start_skills.is_none() {
+        db.map_start_skills = state.local_player().map(|p| p.skill_levels);
+    }
     if intermission && !db.intermission {
         db.reset_round(state.local_client_num);
         db.intermission = true;
@@ -487,6 +508,184 @@ pub fn update_debriefing_system(
             forward.write(ForwardToServerCommand(cmd));
         }
     }
+}
+
+/// Longest intermission chat history kept.
+const MAX_DEBRIEF_CHAT: usize = 64;
+
+/// Collects chat during intermission for the debriefing's chat log (the HUD chat is hidden
+/// while the debriefing is up), formatted like the HUD (`CG_AddToTeamChat`).
+pub fn collect_intermission_chat_system(
+    frame: Option<Res<LiveFrame>>,
+    session: Res<ClientGameSession>,
+    cvars: Res<CvarStore>,
+    mut db: ResMut<DebriefingState>,
+) {
+    let Some(frame) = frame else {
+        return;
+    };
+    if !db.intermission || frame.output.chat.is_empty() {
+        return;
+    }
+    let state = &session.cgame.state;
+    let local = state.local_client_num;
+    let local_player = state.local_player();
+    let local_name = local_player.map_or("", |p| p.name.as_str());
+    let spectator = local_player.is_none_or(|p| matches!(p.team, CgTeam::Spectator | CgTeam::Free));
+    let reg = &cvars.0;
+    let mention = reg.get_i32("cg_teamChatMention").unwrap_or(1) != 0;
+    let team_only = reg.get_i32("cg_teamChatsOnly").unwrap_or(0) != 0;
+    for chat in &frame.output.chat {
+        let sender = chat.client_num.and_then(|c| state.players.get(&c));
+        let line = format_chat_line(
+            &IncomingChat {
+                text: chat.text.trim_end(),
+                client_num: chat.client_num,
+                team_only: chat.team_only,
+                sender_name: sender.map_or("console", |p| p.name.as_str()),
+                location: chat.location.as_deref(),
+            },
+            local,
+            local_name,
+            mention,
+        );
+        if hidden_by_team_chats_only(line.channel, team_only, spectator) {
+            continue;
+        }
+        db.chat.push((line.channel, line.text));
+    }
+    let excess = db.chat.len().saturating_sub(MAX_DEBRIEF_CHAT);
+    db.chat.drain(..excess);
+}
+
+/// `+scores` / `openlimbomenu` reopen a closed debriefing during intermission (the keys work
+/// again once the window is closed and gameplay input is captured).
+pub fn reopen_debriefing_system(
+    mut reader: MessageReader<LocalCommandEvent>,
+    mut db: ResMut<DebriefingState>,
+) {
+    for ev in reader.read() {
+        if db.intermission && !db.show && matches!(ev.name().as_str(), "+scores" | "openlimbomenu")
+        {
+            db.show = true;
+        }
+    }
+}
+
+/// "Press TAB to reopen" hint while a closed debriefing can be reopened.
+fn render_reopen_hint(ctx: &egui::Context) {
+    egui::Area::new(egui::Id::new("etgold_debriefing_reopen"))
+        .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 48.0))
+        .interactable(false)
+        .show(ctx, |ui| {
+            ui.label(
+                egui::RichText::new("INTERMISSION - press TAB or L to open the debriefing")
+                    .size(13.0)
+                    .strong()
+                    .color(egui_colors::ACCENT_GOLD),
+            );
+        });
+}
+
+/// Intermission chat log + input (`say` / `say_team` / `say_buddy`).
+fn chat_panel(ui: &mut egui::Ui, db: &mut DebriefingState, chat_out: &mut Vec<ChatSubmitEvent>) {
+    egui::ScrollArea::vertical()
+        .id_salt("db_chat")
+        .max_height(110.0)
+        .stick_to_bottom(true)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            if db.chat.is_empty() {
+                ui.label(egui::RichText::new("No messages yet.").color(egui_colors::TEXT_MUTED));
+            }
+            for (_, line) in &db.chat {
+                label_quake_colored(ui, line);
+            }
+        });
+    ui.horizontal(|ui| {
+        for channel in [
+            ChatChannel::Global,
+            ChatChannel::Team,
+            ChatChannel::Fireteam,
+        ] {
+            ui.selectable_value(&mut db.chat_channel, channel, channel.label());
+        }
+        let edit = ui.add(
+            egui::TextEdit::singleline(&mut db.chat_draft)
+                .char_limit(crate::ui::chat::MAX_CHAT_INPUT_CHARS)
+                .desired_width((ui.available_width() - 70.0).max(80.0))
+                .hint_text("Chat..."),
+        );
+        let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        if (et_primary_button(ui, "SEND", egui::vec2(60.0, 20.0)).clicked() || enter)
+            && let Some(event) = take_debrief_chat(db)
+        {
+            chat_out.push(event);
+            if enter {
+                edit.request_focus();
+            }
+        }
+    });
+}
+
+/// The chat event for the debriefing's draft (cleared), if it holds text.
+fn take_debrief_chat(db: &mut DebriefingState) -> Option<ChatSubmitEvent> {
+    let text = std::mem::take(&mut db.chat_draft);
+    let text = text.trim();
+    (!text.is_empty()).then(|| ChatSubmitEvent {
+        channel: db.chat_channel,
+        text: text.to_owned(),
+    })
+}
+
+/// `CG_Debriefing_PlayerSkills_Draw`: the selected player's 7 skills with level stars (levels
+/// the server's `CS_UPGRADERANGE` disables are dimmed red) and, for the local player, the
+/// levels gained this map.
+fn skills_panel(ui: &mut egui::Ui, state: &CGameState, db: &DebriefingState) {
+    let Some(p) = state.players.get(&db.selected_client) else {
+        return;
+    };
+    let promoted = (p.client_num == state.local_client_num)
+        .then_some(db.map_start_skills)
+        .flatten();
+    egui::Grid::new("db_skills_grid")
+        .num_columns(3)
+        .spacing([8.0, 2.0])
+        .show(ui, |ui| {
+            for (i, name) in SKILL_NAMES.iter().enumerate() {
+                let level = p.skill_levels.get(i).copied().unwrap_or(0);
+                ui.label(egui::RichText::new(*name).size(11.0));
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 1.0;
+                    for star in 1..=4u8 {
+                        let disabled = state
+                            .skill_levels
+                            .as_ref()
+                            .is_some_and(|t| t[i][usize::from(star - 1)] < 0);
+                        let color = if disabled {
+                            egui::Color32::from_rgba_unmultiplied(255, 0, 0, 60)
+                        } else if level >= star {
+                            egui_colors::ACCENT_GOLD
+                        } else {
+                            egui_colors::TEXT_MUTED.gamma_multiply(0.4)
+                        };
+                        ui.label(egui::RichText::new("★").size(12.0).color(color));
+                    }
+                });
+                let gained = promoted.map_or(0, |start| level.saturating_sub(start[i]));
+                ui.label(if gained > 0 {
+                    egui::RichText::new(format!("PROMOTED +{gained}"))
+                        .size(10.5)
+                        .strong()
+                        .color(egui_colors::ACCENT_GOLD)
+                } else {
+                    egui::RichText::new(format!("Level {level}"))
+                        .size(10.5)
+                        .color(egui_colors::TEXT_MUTED)
+                });
+                ui.end_row();
+            }
+        });
 }
 
 /// Releases the mouse for the debriefing and the fireteam menu (runs after the UI's
@@ -522,13 +721,19 @@ pub fn render_debriefing_system(
     session: Res<ClientGameSession>,
     mut db: ResMut<DebriefingState>,
     mut forward: MessageWriter<ForwardToServerCommand>,
+    mut chat_writer: MessageWriter<ChatSubmitEvent>,
 ) {
-    if *screen.get() != UiScreen::InGame || !db.intermission || !db.show {
+    if *screen.get() != UiScreen::InGame || !db.intermission {
         return;
     }
     let Ok(ctx) = contexts.ctx_mut() else {
         return;
     };
+    if !db.show {
+        render_reopen_hint(ctx);
+        return;
+    }
+    let mut chat_out: Vec<ChatSubmitEvent> = Vec::new();
     let state = &session.cgame.state;
     let viewport = ctx.content_rect().size();
     let win_w = (viewport.x - 32.0).clamp(560.0, 880.0);
@@ -597,6 +802,10 @@ pub fn render_debriefing_system(
                 et_subwindow(&mut cols[0], "PLAYERS", |ui| {
                     player_list(ui, state, db, &mut sends);
                 });
+                cols[0].add_space(6.0);
+                et_subwindow(&mut cols[0], "SKILLS", |ui| {
+                    skills_panel(ui, state, db);
+                });
                 et_subwindow(&mut cols[1], "AWARDS", |ui| {
                     awards_panel(ui, state, db);
                 });
@@ -617,12 +826,19 @@ pub fn render_debriefing_system(
                     });
                 }
             });
+            ui.add_space(6.0);
+            et_subwindow(ui, "CHAT", |ui| {
+                chat_panel(ui, db, &mut chat_out);
+            });
         });
     if close {
         db.show = false;
     }
     for s in sends {
         forward.write(ForwardToServerCommand(s));
+    }
+    for event in chat_out {
+        chat_writer.write(event);
     }
 }
 
@@ -833,7 +1049,14 @@ pub struct DebriefingPlugin;
 impl Plugin for DebriefingPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<DebriefingState>()
-            .add_systems(Update, update_debriefing_system)
+            .add_systems(
+                Update,
+                (
+                    update_debriefing_system,
+                    collect_intermission_chat_system,
+                    reopen_debriefing_system,
+                ),
+            )
             .add_systems(EguiPrimaryContextPass, render_debriefing_system);
     }
 }
@@ -956,5 +1179,47 @@ mod tests {
         assert_eq!(db.next_info_request(2), None);
         db.apply_server_command(&tok("cs 37 1 2 3"));
         assert_eq!(db.endgame, "1 2 3");
+    }
+
+    #[test]
+    fn closed_debriefing_reopens_on_scores_or_limbo_during_intermission() {
+        let mut app = App::new();
+        app.init_resource::<DebriefingState>()
+            .add_message::<LocalCommandEvent>()
+            .add_systems(Update, reopen_debriefing_system);
+        let send = |app: &mut App, cmd: &str| {
+            app.world_mut()
+                .write_message(LocalCommandEvent(CmdArgs::tokenize(cmd)));
+            app.update();
+            app.world().resource::<DebriefingState>().show
+        };
+        // Outside intermission nothing opens.
+        assert!(!send(&mut app, "+scores \"TAB\""));
+        app.world_mut()
+            .resource_mut::<DebriefingState>()
+            .intermission = true;
+        assert!(send(&mut app, "+scores \"TAB\""));
+        app.world_mut().resource_mut::<DebriefingState>().show = false;
+        assert!(send(&mut app, "openlimbomenu"));
+    }
+
+    #[test]
+    fn debriefing_chat_sends_on_the_picked_channel_and_keeps_start_skills() {
+        let mut db = DebriefingState {
+            chat_draft: "  gg  ".to_owned(),
+            chat_channel: ChatChannel::Team,
+            map_start_skills: Some([1, 0, 0, 0, 0, 0, 0]),
+            ..DebriefingState::default()
+        };
+        let ev = take_debrief_chat(&mut db).expect("text");
+        assert_eq!((ev.channel, ev.text.as_str()), (ChatChannel::Team, "gg"));
+        assert!(db.chat_draft.is_empty());
+        assert!(
+            take_debrief_chat(&mut db).is_none(),
+            "empty drafts are not sent"
+        );
+        // A new intermission keeps the map's starting skill levels for promotions.
+        db.reset_round(0);
+        assert_eq!(db.map_start_skills, Some([1, 0, 0, 0, 0, 0, 0]));
     }
 }

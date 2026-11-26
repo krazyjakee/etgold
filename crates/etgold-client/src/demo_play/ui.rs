@@ -15,7 +15,10 @@ use super::player::{DemoPhase, DemoPlayback, clamp_timescale};
 use super::video::VideoCapture;
 use crate::bridge::ClientGameSession;
 use crate::cmd::home_game_dir;
-use crate::input::{BindKeyInput, ConsoleCommandEvent, GameplayKeyGate};
+use crate::input::{
+    BindKeyInput, ConsoleCommandEvent, GameplayKeyGate, InputKey, InputState, KeyBindTable,
+    bind_press_commands,
+};
 use crate::ui::theme::{
     egui_colors, et_button, et_cancel_button, et_ingame_frame, et_primary_button, et_subwindow,
     et_tab_button, et_titlebar,
@@ -37,6 +40,108 @@ pub struct DemoUiState {
     scrub: Option<f32>,
     /// The list must be rebuilt.
     pub dirty: bool,
+    /// The mouse cursor is released for the control bar (`CGAME_EVENT_DEMO`): set by
+    /// [`release_cursor_for_demo_bar_system`] while a demo plays outside freecam with no menu
+    /// or modal open. Demo keys and the other keys' binds (`CG_RunBinding`) keep working
+    /// through [`demo_keys_system`].
+    pub demo_cursor: bool,
+    /// Demo awaiting delete confirmation.
+    pub confirm_delete: Option<String>,
+    /// Last delete failure, shown in the browser.
+    pub delete_error: Option<String>,
+}
+
+/// Whether demo playback wants a free cursor for the control bar (`CG_DemoClick`): a demo is
+/// playing outside freecam and the bar is drawn (not hidden by `demo_drawTimeline 0`, video
+/// capture or `cl_avidemo`).
+#[must_use]
+pub fn demo_wants_cursor(demo: &DemoPlayback, capture: &VideoCapture, cvars: &CvarStore) -> bool {
+    demo.phase == DemoPhase::Playing
+        && !demo.freecam
+        && !capture.recording()
+        && cvars.0.get_i32("cl_avidemo").unwrap_or(0) == 0
+        && cvars.0.get_i32("demo_drawTimeline").unwrap_or(1) != 0
+}
+
+/// `Update`, after every system finalizing [`InputState::capture_gameplay_input`] and before
+/// [`crate::input::InputSets::Gate`]: while a demo plays outside freecam and nothing else took
+/// the input, releases the cursor so the control bar and timeline scrubber can be clicked and
+/// dragged (`CG_EventHandling(CGAME_EVENT_DEMO)` draws a cursor in ET:Legacy).
+pub fn release_cursor_for_demo_bar_system(
+    demo: Res<DemoPlayback>,
+    capture: Res<VideoCapture>,
+    cvars: Res<CvarStore>,
+    mut input: ResMut<InputState>,
+    mut ui_state: ResMut<DemoUiState>,
+) {
+    let release = input.capture_gameplay_input && demo_wants_cursor(&demo, &capture, &cvars);
+    if release {
+        input.capture_gameplay_input = false;
+    }
+    if ui_state.demo_cursor != release {
+        ui_state.demo_cursor = release;
+    }
+}
+
+/// Keys [`demo_keys_system`] handles itself (`CG_DemoClick`) instead of their binds.
+fn is_demo_control_key(code: KeyCode) -> bool {
+    matches!(
+        code,
+        KeyCode::KeyP
+            | KeyCode::Space
+            | KeyCode::Numpad2
+            | KeyCode::Numpad4
+            | KeyCode::Numpad5
+            | KeyCode::Numpad6
+            | KeyCode::Numpad8
+            | KeyCode::ArrowLeft
+            | KeyCode::ArrowRight
+            | KeyCode::Home
+            | KeyCode::NumpadEnter
+            | KeyCode::Escape
+    )
+}
+
+/// Deletes the local replay `name` (relative to `home_demos`, without extension) from the
+/// user's homepath `demos/` directory. Names leaving that directory (`..`, absolute paths) are
+/// refused; the extension is matched case-insensitively like [`list_demos`].
+pub fn delete_home_demo(home_demos: &std::path::Path, name: &str) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind};
+    let rel = std::path::Path::new(name);
+    let safe = !name.is_empty()
+        && rel
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)));
+    if !safe {
+        return Err(Error::new(ErrorKind::InvalidInput, "invalid demo name"));
+    }
+    let ext = demo_extension();
+    let exact = home_demos.join(format!("{name}.{ext}"));
+    let path = if exact.is_file() {
+        exact
+    } else {
+        let parent = exact.parent().unwrap_or(home_demos);
+        let stem = rel.file_name().map(|f| f.to_string_lossy().into_owned());
+        std::fs::read_dir(parent)?
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| {
+                p.is_file()
+                    && p.extension()
+                        .is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case(&ext))
+                    && p.file_stem().map(|f| f.to_string_lossy().into_owned()) == stem
+            })
+            .ok_or_else(|| Error::new(ErrorKind::NotFound, "demo not found in homepath"))?
+    };
+    // Symlinks must not lead outside the demos directory.
+    let root = home_demos.canonicalize()?;
+    if !path.canonicalize()?.starts_with(&root) {
+        return Err(Error::new(
+            ErrorKind::PermissionDenied,
+            "demo is outside the homepath demos directory",
+        ));
+    }
+    std::fs::remove_file(path)
 }
 
 /// `mm:ss` (or `h:mm:ss`).
@@ -78,6 +183,31 @@ pub fn collect_demo_names(
     out
 }
 
+/// Whether `name` is a replay file in the homepath `demos/` directory (VFS / `.pk3` demos
+/// cannot be deleted).
+fn home_demo_exists(home_demos: &std::path::Path, name: &str) -> bool {
+    let Some(parent) = home_demos
+        .join(name)
+        .parent()
+        .map(std::path::Path::to_path_buf)
+    else {
+        return false;
+    };
+    let ext = demo_extension();
+    let stem = std::path::Path::new(name)
+        .file_name()
+        .map(|f| f.to_string_lossy().into_owned());
+    std::fs::read_dir(parent).is_ok_and(|entries| {
+        entries.flatten().any(|e| {
+            let p = e.path();
+            p.is_file()
+                && p.extension()
+                    .is_some_and(|x| x.to_string_lossy().eq_ignore_ascii_case(&ext))
+                && p.file_stem().map(|f| f.to_string_lossy().into_owned()) == stem
+        })
+    })
+}
+
 /// Quotes a demo name for the command line.
 fn quoted(name: &str) -> String {
     format!("\"{}\"", name.replace('"', ""))
@@ -87,20 +217,48 @@ fn quoted(name: &str) -> String {
 /// read from the layout-aware [`BindKeyInput`] and gated like the binds, so nothing
 /// typed into the console, chat, Esc menu (Rcon / Ref fields), IRC pane, a modal or the
 /// quick-message menu pauses or seeks the demo.
+///
+/// While the cursor is released for the control bar ([`DemoUiState::demo_cursor`]) the binds
+/// are not polled, so every other just-pressed key runs its bind here (`CG_RunBinding`: `TAB`
+/// scores, screenshots, ...); releases are always dispatched by the bind poll.
+#[allow(clippy::too_many_arguments)]
 pub fn demo_keys_system(
     bind_keys: Res<BindKeyInput>,
     gate: GameplayKeyGate<'_>,
     demo: Res<DemoPlayback>,
     cvars: Res<CvarStore>,
+    ui_state: Option<Res<DemoUiState>>,
+    quick_message: Option<Res<crate::ui::quickmessage::QuickMessageMenu>>,
+    binds: Option<Res<KeyBindTable>>,
     mut commands: MessageWriter<ConsoleCommandEvent>,
 ) {
-    if demo.phase != DemoPhase::Playing || !gate.keys_free() {
+    let demo_cursor = ui_state.as_deref().is_some_and(|u| u.demo_cursor)
+        && quick_message.as_deref().is_none_or(|qm| qm.open.is_none());
+    if demo.phase != DemoPhase::Playing || !(gate.keys_free() || demo_cursor) {
         return;
     }
     let keys = &bind_keys.keys;
     let mut send = |text: String| {
         commands.write(ConsoleCommandEvent(text));
     };
+    if demo_cursor && let Some(binds) = binds.as_deref() {
+        for &code in keys.get_just_pressed() {
+            if is_demo_control_key(code) {
+                continue;
+            }
+            let key = InputKey::Key(code);
+            let Some(binding) = binds.get(key) else {
+                continue;
+            };
+            // The console key toggles the console from the bind poll regardless of capture.
+            if binding.trim().eq_ignore_ascii_case("toggleconsole") {
+                continue;
+            }
+            for line in bind_press_commands(binding, key.to_quake_name()) {
+                send(line);
+            }
+        }
+    }
     let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
     let timescale = clamp_timescale(cvars.0.get_f32("timescale").unwrap_or(1.0));
     if keys.just_pressed(KeyCode::KeyP) || (keys.just_pressed(KeyCode::Space) && !demo.freecam) {
@@ -280,9 +438,10 @@ pub fn demo_browser_system(
     if !ui_state.show_browser {
         return;
     }
+    let home_demos = home_game_dir(&cvars.0).map(|d| d.join(DEMO_DIR));
     if ui_state.dirty {
         ui_state.dirty = false;
-        let home = home_game_dir(&cvars.0).map(|d| d.join(DEMO_DIR));
+        let home = home_demos.clone();
         let vfs_files = session
             .vfs
             .as_deref()
@@ -390,10 +549,55 @@ pub fn demo_browser_system(
                 {
                     out.push(format!("timedemo 1; demo {}", quoted(name)));
                 }
+                let can_delete = state.selected.as_ref().is_some_and(|n| {
+                    home_demos
+                        .as_deref()
+                        .is_some_and(|h| home_demo_exists(h, n))
+                });
+                if ui
+                    .add_enabled_ui(can_delete, |ui| {
+                        et_cancel_button(ui, "DELETE", egui::vec2(88.0, 24.0))
+                    })
+                    .inner
+                    .on_disabled_hover_text("Only replays in your homepath demos/ can be deleted")
+                    .clicked()
+                {
+                    state.confirm_delete.clone_from(&state.selected);
+                    state.delete_error = None;
+                }
                 if et_cancel_button(ui, "CLOSE", egui::vec2(88.0, 24.0)).clicked() {
                     open = false;
                 }
             });
+            if let Some(name) = state.confirm_delete.clone() {
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(format!("Delete \"{name}\" permanently?"))
+                            .color(egui_colors::ACCENT_GOLD),
+                    );
+                    if et_primary_button(ui, "YES", egui::vec2(56.0, 22.0)).clicked() {
+                        state.confirm_delete = None;
+                        match home_demos.as_deref().map(|h| delete_home_demo(h, &name)) {
+                            Some(Ok(())) => {
+                                state.selected = None;
+                                state.delete_error = None;
+                                state.dirty = true;
+                            }
+                            Some(Err(e)) => {
+                                state.delete_error = Some(format!("Could not delete {name}: {e}"));
+                            }
+                            None => state.delete_error = Some("No homepath set".to_owned()),
+                        }
+                    }
+                    if et_cancel_button(ui, "NO", egui::vec2(56.0, 22.0)).clicked() {
+                        state.confirm_delete = None;
+                    }
+                });
+            }
+            if let Some(err) = &state.delete_error {
+                ui.label(egui::RichText::new(err).color(egui_colors::TEXT_MUTED));
+            }
         });
     if !out.is_empty() {
         state.show_browser = false;
@@ -447,6 +651,136 @@ mod tests {
         assert_eq!(press_p(&mut app), vec!["pausedemo".to_owned()]);
         app.world_mut().resource_mut::<QuickMessageMenu>().open = Some("main".to_owned());
         assert!(press_p(&mut app).is_empty());
+    }
+
+    #[test]
+    fn released_demo_cursor_keeps_demo_keys_and_runs_other_binds() {
+        // #298: with the cursor free for the control bar the binds are not polled, so
+        // `demo_keys_system` handles the demo keys and runs the rest (`CG_RunBinding`).
+        let demo = DemoPlayback {
+            phase: DemoPhase::Playing,
+            ..Default::default()
+        };
+        let mut app = App::new();
+        app.init_resource::<BindKeyInput>()
+            .init_resource::<crate::input::InputState>()
+            .init_resource::<crate::ui::quickmessage::QuickMessageMenu>()
+            .init_resource::<CvarStore>()
+            .insert_resource(KeyBindTable::default_et())
+            .insert_resource(DemoUiState {
+                demo_cursor: true,
+                ..Default::default()
+            })
+            .insert_resource(demo)
+            .add_message::<ConsoleCommandEvent>()
+            .add_systems(Update, demo_keys_system);
+        let press = |app: &mut App, code: KeyCode| -> Vec<String> {
+            let mut input = app.world_mut().resource_mut::<BindKeyInput>();
+            input.keys.release_all();
+            input.keys.clear();
+            input.keys.press(code);
+            app.update();
+            app.world()
+                .resource::<Messages<ConsoleCommandEvent>>()
+                .iter_current_update_messages()
+                .map(|ev| ev.0.clone())
+                .collect()
+        };
+        assert_eq!(press(&mut app, KeyCode::KeyP), vec!["pausedemo".to_owned()]);
+        assert_eq!(
+            press(&mut app, KeyCode::Tab),
+            vec!["+scores \"TAB\"".to_owned()]
+        );
+        // Escape is the Esc menu's; unbound keys send nothing.
+        assert!(press(&mut app, KeyCode::Escape).is_empty());
+        app.world_mut()
+            .resource_mut::<crate::ui::quickmessage::QuickMessageMenu>()
+            .open = Some("wm_quickmessage".to_owned());
+        assert!(press(&mut app, KeyCode::Tab).is_empty());
+    }
+
+    #[test]
+    fn demo_bar_releases_cursor_only_when_gameplay_had_it() {
+        let mut app = App::new();
+        app.init_resource::<InputState>()
+            .init_resource::<CvarStore>()
+            .init_resource::<VideoCapture>()
+            .init_resource::<DemoUiState>()
+            .insert_resource(DemoPlayback {
+                phase: DemoPhase::Playing,
+                ..Default::default()
+            })
+            .add_systems(Update, release_cursor_for_demo_bar_system);
+        app.world_mut()
+            .resource_mut::<InputState>()
+            .capture_gameplay_input = true;
+        app.update();
+        assert!(!app.world().resource::<InputState>().capture_gameplay_input);
+        assert!(app.world().resource::<DemoUiState>().demo_cursor);
+        // A menu already released the input: the demo keys stay gated off behind it.
+        app.update();
+        assert!(!app.world().resource::<DemoUiState>().demo_cursor);
+        // Freecam keeps mouse look.
+        app.world_mut().resource_mut::<DemoPlayback>().freecam = true;
+        app.world_mut()
+            .resource_mut::<InputState>()
+            .capture_gameplay_input = true;
+        app.update();
+        assert!(app.world().resource::<InputState>().capture_gameplay_input);
+        assert!(!app.world().resource::<DemoUiState>().demo_cursor);
+    }
+
+    #[test]
+    fn demo_cursor_only_outside_freecam_and_capture() {
+        let cvars = CvarStore::default();
+        let capture = VideoCapture::default();
+        let mut demo = DemoPlayback {
+            phase: DemoPhase::Playing,
+            ..Default::default()
+        };
+        assert!(demo_wants_cursor(&demo, &capture, &cvars));
+        demo.freecam = true;
+        assert!(!demo_wants_cursor(&demo, &capture, &cvars));
+        demo.freecam = false;
+        let mut hidden = CvarStore::default();
+        let _ = hidden
+            .0
+            .register("demo_drawTimeline", "0", etgold_cvar::CvarFlags::ARCHIVE);
+        assert!(!demo_wants_cursor(&demo, &capture, &hidden));
+        demo.phase = DemoPhase::Idle;
+        assert!(!demo_wants_cursor(&demo, &capture, &cvars));
+    }
+
+    #[test]
+    fn delete_home_demo_removes_only_homepath_replays() {
+        let root = std::env::temp_dir().join(format!("etgold-demo-delete-{}", std::process::id()));
+        let demos = root.join("demos");
+        let ext = demo_extension();
+        std::fs::create_dir_all(demos.join("2026-11")).unwrap();
+        std::fs::write(demos.join(format!("a.{ext}")), b"x").unwrap();
+        std::fs::write(
+            demos
+                .join("2026-11")
+                .join(format!("B.{}", ext.to_ascii_uppercase())),
+            b"x",
+        )
+        .unwrap();
+        std::fs::write(root.join(format!("outside.{ext}")), b"x").unwrap();
+
+        assert!(home_demo_exists(&demos, "a"));
+        delete_home_demo(&demos, "a").unwrap();
+        assert!(!demos.join(format!("a.{ext}")).exists());
+        assert!(!home_demo_exists(&demos, "a"));
+        // Upper-case extension in a sub-directory (as listed by `list_demos`).
+        assert!(home_demo_exists(&demos, "2026-11/B"));
+        delete_home_demo(&demos, "2026-11/B").unwrap();
+        assert!(list_demos(&demos).is_empty());
+        // Path escapes and missing files are refused.
+        assert!(delete_home_demo(&demos, "../outside").is_err());
+        assert!(delete_home_demo(&demos, "").is_err());
+        assert!(delete_home_demo(&demos, "missing").is_err());
+        assert!(root.join(format!("outside.{ext}")).exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

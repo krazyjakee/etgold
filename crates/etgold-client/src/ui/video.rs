@@ -70,11 +70,33 @@ pub const VIDEO_CVAR_NAMES: &[&str] = &[
 /// `(name, default, flags)` of the display cvars. ETGold keeps its 1280x720 window by default
 /// (ET:Legacy defaults to `r_mode -2`, `r_fullscreen 1`).
 pub const VIDEO_CVARS: &[(&str, &str, CvarFlags)] = &[
-    ("r_mode", "-1", CvarFlags::ARCHIVE.union(CvarFlags::UNSAFE)),
-    ("r_customwidth", "1280", CvarFlags::ARCHIVE),
-    ("r_customheight", "720", CvarFlags::ARCHIVE),
-    ("r_fullscreen", "0", CvarFlags::ARCHIVE),
-    ("r_noborder", "0", CvarFlags::ARCHIVE_ND),
+    (
+        "r_mode",
+        "-1",
+        CvarFlags::ARCHIVE
+            .union(CvarFlags::UNSAFE)
+            .union(CvarFlags::LATCH),
+    ),
+    (
+        "r_customwidth",
+        "1280",
+        CvarFlags::ARCHIVE.union(CvarFlags::LATCH),
+    ),
+    (
+        "r_customheight",
+        "720",
+        CvarFlags::ARCHIVE.union(CvarFlags::LATCH),
+    ),
+    (
+        "r_fullscreen",
+        "0",
+        CvarFlags::ARCHIVE.union(CvarFlags::LATCH),
+    ),
+    (
+        "r_noborder",
+        "0",
+        CvarFlags::ARCHIVE_ND.union(CvarFlags::LATCH),
+    ),
     ("r_centerWindow", "0", CvarFlags::ARCHIVE),
     ("r_displayRefresh", "0", CvarFlags::empty()),
     ("r_windowLocation", "0,-1,-1", CvarFlags::ARCHIVE),
@@ -89,6 +111,13 @@ pub fn register_video_cvars(reg: &mut CvarRegistry) {
     }
     let _ = reg.register("r_overBrightBits", "0", CvarFlags::ARCHIVE);
     let _ = reg.register("r_textureAnisotropy", "8", CvarFlags::ARCHIVE);
+}
+
+/// The configs set the `CVAR_LATCH` mode cvars after registration; the first mode set uses
+/// them like `GLimp_Init` reading the cvars after `exec`.
+pub fn apply_latched_video_cvars(reg: &mut CvarRegistry) {
+    let _ =
+        reg.apply_latched_matching(|n| VIDEO_CVAR_NAMES.iter().any(|v| v.eq_ignore_ascii_case(n)));
 }
 
 /// Computes the Bevy [`bevy::window::WindowResolution`] scale-factor override for `r_scale`.
@@ -339,9 +368,22 @@ pub fn snapshot_video_cvars(reg: &CvarRegistry) -> Vec<(String, String)> {
 }
 
 impl VideoState {
-    /// Records the current display cvars, lets the caller change them, applies them now and
-    /// arms the revert timer.
-    pub fn begin_change(&mut self, reg: &CvarRegistry, previous: Vec<(String, String)>, now: f64) {
+    /// `vid_restart` from a menu: applies the latched renderer cvars (`r_mode`, `r_fullscreen`,
+    /// ...) like the console command and re-applies the window on the next update.
+    pub fn request_vid_restart(&mut self, reg: &mut CvarRegistry) {
+        let _ = crate::cmd::exec::apply_restart_latches(reg, "vid_restart");
+        self.restart_requested = true;
+    }
+
+    /// Records the current display cvars, lets the caller change them, applies them now (a
+    /// `vid_restart`, since the mode cvars are `CVAR_LATCH`) and arms the revert timer.
+    pub fn begin_change(
+        &mut self,
+        reg: &mut CvarRegistry,
+        previous: Vec<(String, String)>,
+        now: f64,
+    ) {
+        let _ = crate::cmd::exec::apply_restart_latches(reg, "vid_restart");
         let changed = previous
             .iter()
             .any(|(k, v)| reg.get_str(k).unwrap_or_default() != v.as_str());
@@ -368,7 +410,7 @@ impl VideoState {
             for (k, v) in &p.previous {
                 let _ = reg.set(k, v);
             }
-            self.restart_requested = true;
+            self.request_vid_restart(reg);
         }
     }
 
@@ -455,7 +497,7 @@ fn video_confirm_timeout_system(
 /// `Update`: applies the display cvars once the configs are loaded and on `vid_restart`.
 pub fn apply_video_settings_system(
     mut state: ResMut<VideoState>,
-    cvars: Res<CvarStore>,
+    mut cvars: ResMut<CvarStore>,
     config: Option<Res<ConfigState>>,
     mut windows: Query<&mut Window, With<PrimaryWindow>>,
     monitors: Query<(Entity, &Monitor, Has<PrimaryMonitor>)>,
@@ -468,6 +510,12 @@ pub fn apply_video_settings_system(
         }
         state.startup_done = true;
         state.restart_requested = true;
+        if VIDEO_CVAR_NAMES
+            .iter()
+            .any(|n| cvars.0.get(n).is_some_and(|c| c.latched_value().is_some()))
+        {
+            apply_latched_video_cvars(&mut cvars.0);
+        }
     }
     if !state.restart_requested {
         return;
@@ -648,6 +696,8 @@ mod tests {
                 reg.set(&name, &value).unwrap();
             }
         }
+        // Startup applies the latched config values.
+        apply_latched_video_cvars(&mut reg);
         VideoSettings::from_cvars(&reg)
     }
 
@@ -748,7 +798,17 @@ mod tests {
         let mut state = VideoState::default();
         let previous = snapshot_video_cvars(&reg);
         reg.set("r_mode", "6").unwrap();
-        state.begin_change(&reg, previous, 10.0);
+        assert_eq!(
+            reg.get_i32("r_mode"),
+            Some(-1),
+            "CVAR_LATCH until vid_restart"
+        );
+        state.begin_change(&mut reg, previous, 10.0);
+        assert_eq!(
+            reg.get_i32("r_mode"),
+            Some(6),
+            "the menu apply is a vid_restart"
+        );
         assert!(state.restart_requested && state.pending.is_some());
         state.restart_requested = false;
         assert!(!state.tick(&mut reg, 10.0 + CONFIRM_SECONDS - 1.0));
@@ -760,7 +820,7 @@ mod tests {
         // Confirmed changes stay.
         let previous = snapshot_video_cvars(&reg);
         reg.set("r_mode", "16").unwrap();
-        state.begin_change(&reg, previous, 0.0);
+        state.begin_change(&mut reg, previous, 0.0);
         state.confirm();
         assert!(!state.tick(&mut reg, 100.0));
         assert_eq!(reg.get_i32("r_mode"), Some(16));

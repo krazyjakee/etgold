@@ -164,6 +164,81 @@ impl MapExplorerState {
     }
 }
 
+/// One installed mod folder (`FS_GetModList`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModEntry {
+    /// Game directory (`fs_game` value).
+    pub dir: String,
+    /// First line of its `description.txt` (48 bytes max), else the directory name.
+    pub description: String,
+}
+
+/// Main Menu dialogs: the `ui/quit.menu` confirmation and the `ui/mods.menu` switcher.
+#[derive(Resource, Debug, Default)]
+pub struct PregameMenuState {
+    /// Quit confirmation open.
+    pub confirm_quit: bool,
+    /// Mods window open.
+    pub mods_open: bool,
+    /// Installed mods (scanned when the window opens).
+    pub mods: Vec<ModEntry>,
+    /// Highlighted mod directory.
+    pub selected_mod: Option<String>,
+}
+
+/// `FS_GetModList`: sub-directories of `fs_homepath` and `fs_basepath` (deduplicated, case
+/// insensitive) holding at least one `.pk3`, excluding the base game and dot folders. The
+/// description is read from `<dir>/description.txt` (home path first, 48 bytes).
+#[must_use]
+pub fn list_mods(base_path: Option<&Path>, home_path: Option<&Path>) -> Vec<ModEntry> {
+    let roots: Vec<&Path> = [home_path, base_path].into_iter().flatten().collect();
+    let mut names: Vec<String> = Vec::new();
+    for root in &roots {
+        let Ok(entries) = std::fs::read_dir(root) else {
+            continue;
+        };
+        let mut found: Vec<String> = entries
+            .filter_map(Result::ok)
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .filter_map(|e| e.file_name().into_string().ok())
+            .collect();
+        found.sort();
+        for name in found {
+            if !names.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
+                names.push(name);
+            }
+        }
+    }
+    let has_pk3 = |dir: &Path| {
+        std::fs::read_dir(dir).is_ok_and(|entries| {
+            entries.filter_map(Result::ok).any(|e| {
+                Path::new(&e.file_name())
+                    .extension()
+                    .is_some_and(|x| x.eq_ignore_ascii_case("pk3"))
+            })
+        })
+    };
+    names
+        .into_iter()
+        .filter(|n| {
+            !n.starts_with('.') && !n.eq_ignore_ascii_case(crate::net_features::sysinfo::BASE_GAME)
+        })
+        .filter(|n| roots.iter().any(|r| has_pk3(&r.join(n))))
+        .map(|dir| {
+            let description = roots
+                .iter()
+                .find_map(|r| std::fs::read(r.join(&dir).join("description.txt")).ok())
+                .map(|bytes| {
+                    let text = String::from_utf8_lossy(&bytes[..bytes.len().min(48)]).into_owned();
+                    text.lines().next().unwrap_or_default().trim().to_owned()
+                })
+                .filter(|d| !d.is_empty())
+                .unwrap_or_else(|| dir.clone());
+            ModEntry { dir, description }
+        })
+        .collect()
+}
+
 /// Bundled optional VFS, texture, MOTD, and Map Explorer resources for
 /// [`render_main_menu_and_browser_system`].
 #[derive(SystemParam)]
@@ -176,6 +251,7 @@ pub struct BrowserRenderAssets<'w> {
     render_settings: Option<ResMut<'w, RenderSettings>>,
     preset_events: MessageWriter<'w, GraphicsPresetChangedEvent>,
     load_map: MessageWriter<'w, LoadMapRequest>,
+    pregame: ResMut<'w, PregameMenuState>,
 }
 
 /// Registered egui texture handles for the current Server Browser frame.
@@ -370,11 +446,12 @@ pub fn render_main_menu_and_browser_system(
                 &cvars,
                 credits.as_deref_mut(),
                 &mut assets.map_explorer,
+                &mut assets.pregame,
                 &mut next_screen,
                 &mut overlays,
-                &mut app_exit,
                 &mut console_cmds,
             );
+            render_pregame_dialogs(ctx, &mut assets.pregame, &mut cvars, &mut app_exit);
             if assets.map_explorer.open {
                 render_map_explorer_modal(
                     ctx,
@@ -454,15 +531,168 @@ pub fn main_menu_profile_label(cvars: &etgold_cvar::CvarRegistry) -> Option<Stri
     Some(active.to_owned())
 }
 
+impl PregameMenuState {
+    /// Opens the Mods window, rescanning `fs_homepath` / `fs_basepath`.
+    pub fn open_mods(&mut self, cvars: &etgold_cvar::CvarRegistry) {
+        let path = |name: &str| {
+            cvars
+                .get_str(name)
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .map(PathBuf::from)
+        };
+        self.mods = list_mods(
+            path("fs_basepath").as_deref(),
+            path("fs_homepath").as_deref(),
+        );
+        self.selected_mod = None;
+        self.mods_open = true;
+        self.confirm_quit = false;
+    }
+}
+
+/// `fs_game` value applied by the Mods window for `dir` (the base game resets to `etmain`).
+#[must_use]
+pub fn mod_fs_game(dir: Option<&str>) -> &str {
+    dir.map(str::trim)
+        .filter(|d| !d.is_empty())
+        .unwrap_or(crate::net_features::sysinfo::BASE_GAME)
+}
+
+/// Quit confirmation (`ui/quit.menu`) and Mods (`ui/mods.menu`) windows.
+fn render_pregame_dialogs(
+    ctx: &egui::Context,
+    pregame: &mut PregameMenuState,
+    cvars: &mut CvarStore,
+    app_exit: &mut MessageWriter<AppExit>,
+) {
+    if !pregame.confirm_quit && !pregame.mods_open {
+        return;
+    }
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        pregame.confirm_quit = false;
+        pregame.mods_open = false;
+        return;
+    }
+    if pregame.confirm_quit {
+        egui::Window::new("etgold_quit_confirm")
+            .id(egui::Id::new("etgold_quit_confirm"))
+            .title_bar(false)
+            .frame(et_ingame_frame())
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                et_titlebar(ui, &tr("EXIT"), |_| {});
+                ui.add_space(6.0);
+                et_subwindow(ui, &tr("CONFIRM EXIT"), |ui| {
+                    ui.set_min_width(280.0);
+                    ui.label(tr("Exit Wolfenstein: Enemy Territory?"));
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if et_primary_button(ui, &tr("YES"), egui::vec2(100.0, 24.0)).clicked() {
+                            app_exit.write(AppExit::Success);
+                            pregame.confirm_quit = false;
+                        }
+                        if et_button(ui, &tr("NO"), egui::vec2(100.0, 24.0)).clicked() {
+                            pregame.confirm_quit = false;
+                        }
+                    });
+                });
+            });
+        return;
+    }
+
+    let current = cvars
+        .0
+        .get_str("fs_game")
+        .map(str::trim)
+        .filter(|g| !g.is_empty())
+        .unwrap_or(crate::net_features::sysinfo::BASE_GAME)
+        .to_owned();
+    let mut load: Option<String> = None;
+    egui::Window::new("etgold_mods_menu")
+        .id(egui::Id::new("etgold_mods_menu"))
+        .title_bar(false)
+        .frame(et_ingame_frame())
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+        .collapsible(false)
+        .resizable(false)
+        .fixed_size(egui::vec2(360.0, 300.0))
+        .show(ctx, |ui| {
+            et_titlebar(ui, &tr("MODS"), |ui| {
+                if et_button(ui, &tr("BACK"), egui::vec2(64.0, 18.0)).clicked() {
+                    pregame.mods_open = false;
+                }
+            });
+            ui.add_space(6.0);
+            ui.label(
+                egui::RichText::new(format!("{} {current}", tr("Current game:")))
+                    .size(11.5)
+                    .color(egui_colors::TEXT_MUTED),
+            );
+            ui.add_space(4.0);
+            et_subwindow(ui, &tr("INSTALLED MODS"), |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("etgold_mods_list")
+                    .max_height(180.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        let base = crate::net_features::sysinfo::BASE_GAME;
+                        let base_selected = pregame.selected_mod.is_none();
+                        let base_label = format!("Wolfenstein: Enemy Territory ({base})");
+                        if ui.selectable_label(base_selected, base_label).clicked() {
+                            pregame.selected_mod = None;
+                        }
+                        for m in &pregame.mods {
+                            let selected = pregame.selected_mod.as_deref() == Some(m.dir.as_str());
+                            let label = if m.description.eq_ignore_ascii_case(&m.dir) {
+                                m.dir.clone()
+                            } else {
+                                format!("{} ({})", m.description, m.dir)
+                            };
+                            if ui.selectable_label(selected, label).clicked() {
+                                pregame.selected_mod = Some(m.dir.clone());
+                            }
+                        }
+                        if pregame.mods.is_empty() {
+                            ui.label(
+                                egui::RichText::new(tr("No mods with .pk3 files found."))
+                                    .size(11.0)
+                                    .color(egui_colors::TEXT_MUTED),
+                            );
+                        }
+                    });
+            });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let target = mod_fs_game(pregame.selected_mod.as_deref()).to_owned();
+                let can_load = !target.eq_ignore_ascii_case(&current);
+                let resp = ui.add_enabled_ui(can_load, |ui| {
+                    et_primary_button(ui, &tr("LOAD"), egui::vec2(100.0, 24.0))
+                });
+                if resp.inner.clicked() {
+                    load = Some(target);
+                }
+            });
+        });
+    if let Some(game) = load {
+        // `fs_game` is `CVAR_INIT`: the config system remounts the VFS and re-executes the
+        // game folder's `etconfig.cfg` (`FS_Restart`) when it changes.
+        let _ = cvars.0.force_set("fs_game", &game);
+        pregame.mods_open = false;
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_main_menu(
     ctx: &egui::Context,
     cvars: &CvarStore,
     mut credits: Option<&mut CreditsUiState>,
     map_explorer: &mut MapExplorerState,
+    pregame: &mut PregameMenuState,
     next_screen: &mut NextState<UiScreen>,
     overlays: &mut UiOverlays,
-    app_exit: &mut MessageWriter<AppExit>,
     console_cmds: &mut MessageWriter<crate::input::ConsoleCommandEvent>,
 ) {
     let profile_label = main_menu_profile_label(&cvars.0);
@@ -512,6 +742,10 @@ fn render_main_menu(
                 console_cmds.write(crate::input::ConsoleCommandEvent("profiles".to_owned()));
             }
             ui.add_space(3.0);
+            if et_button(ui, &tr("MODS"), btn_size).clicked() {
+                pregame.open_mods(&cvars.0);
+            }
+            ui.add_space(3.0);
             if et_button(ui, &tr("CREDITS"), btn_size).clicked()
                 && let Some(credits) = credits.as_mut()
             {
@@ -519,7 +753,8 @@ fn render_main_menu(
             }
             ui.add_space(7.0);
             if et_button(ui, &tr("EXIT"), btn_size).clicked() {
-                app_exit.write(AppExit::Success);
+                pregame.confirm_quit = true;
+                pregame.mods_open = false;
             }
         });
 
@@ -886,6 +1121,26 @@ impl TriFilter {
         }
     }
 
+    /// `ui_browserShow*` cvar value (`0` any, `1` only with, `2` only without).
+    #[must_use]
+    pub const fn from_cvar(value: i32) -> Self {
+        match value {
+            1 => Self::With,
+            2 => Self::Without,
+            _ => Self::Any,
+        }
+    }
+
+    /// Inverse of [`Self::from_cvar`].
+    #[must_use]
+    pub const fn to_cvar(self) -> i32 {
+        match self {
+            Self::Any => 0,
+            Self::With => 1,
+            Self::Without => 2,
+        }
+    }
+
     const fn suffix(self) -> &'static str {
         match self {
             Self::Any => ": any",
@@ -954,6 +1209,8 @@ pub struct BrowserFilters {
     pub weapons_restricted: TriFilter,
     /// `ui_browserShowTeamBalanced`.
     pub balanced_teams: TriFilter,
+    /// `ui_browserShowPure` (`sv_pure`).
+    pub pure: TriFilter,
     /// Comma-separated map substrings; a server must match one (empty = all).
     pub map_include: String,
     /// Comma-separated map substrings; matching servers are hidden.
@@ -1008,12 +1265,278 @@ impl BrowserFilters {
             && self.maxlives.passes(info_flag(info, "maxlives"))
             && self.weapons_restricted.passes(weaprestrict != 100)
             && self.balanced_teams.passes(info_flag(info, "balancedteams"))
+            && self.pure.passes(entry.pure)
             && matches_include_exclude(&entry.map_name, &self.map_include, &self.map_exclude)
             && matches_include_exclude(
                 &strip_colors(&entry.hostname),
                 &self.name_include,
                 &self.name_exclude,
             )
+    }
+}
+
+/// `ui_browserShow*` tri-state cvars, in [`BrowserFilters::tri_filters_mut`] order.
+pub const BROWSER_TRI_CVARS: [&str; 8] = [
+    "ui_browserShowHumans",
+    "ui_browserShowPasswordProtected",
+    "ui_browserShowFriendlyFire",
+    "ui_browserShowAntilag",
+    "ui_browserShowMaxlives",
+    "ui_browserShowWeaponsRestricted",
+    "ui_browserShowTeamBalanced",
+    "ui_browserShowPure",
+];
+
+/// Free-text filter cvars (`ui_browserMapFilter` is ET:Legacy's; the rest are ETGold's), in
+/// [`BrowserFilters::text_filters_mut`] order.
+pub const BROWSER_TEXT_CVARS: [&str; 4] = [
+    "ui_browserMapFilter",
+    "ui_browserMapExclude",
+    "ui_browserNameFilter",
+    "ui_browserNameExclude",
+];
+
+impl BrowserFilters {
+    /// The tri-state filters, in [`BROWSER_TRI_CVARS`] order.
+    pub fn tri_filters_mut(&mut self) -> [&mut TriFilter; 8] {
+        [
+            &mut self.humans,
+            &mut self.password,
+            &mut self.friendly_fire,
+            &mut self.antilag,
+            &mut self.maxlives,
+            &mut self.weapons_restricted,
+            &mut self.balanced_teams,
+            &mut self.pure,
+        ]
+    }
+
+    /// The include / exclude text filters, in [`BROWSER_TEXT_CVARS`] order.
+    pub fn text_filters_mut(&mut self) -> [&mut String; 4] {
+        [
+            &mut self.map_include,
+            &mut self.map_exclude,
+            &mut self.name_include,
+            &mut self.name_exclude,
+        ]
+    }
+}
+
+/// `ui_netSource` value of a source tab (`AS_LOCAL` 0, `AS_GLOBAL` 1, `AS_FAVORITES` 2; ETGold
+/// adds 3 for Recent).
+#[must_use]
+pub const fn net_source_cvar(source: BrowserSource) -> i32 {
+    match source {
+        BrowserSource::Lan => 0,
+        BrowserSource::Internet => 1,
+        BrowserSource::Favourites => 2,
+        BrowserSource::Recent => 3,
+    }
+}
+
+/// Inverse of [`net_source_cvar`] (unknown values fall back to Internet, the ET:Legacy default).
+#[must_use]
+pub const fn net_source_from_cvar(value: i32) -> BrowserSource {
+    match value {
+        0 => BrowserSource::Lan,
+        2 => BrowserSource::Favourites,
+        3 => BrowserSource::Recent,
+        _ => BrowserSource::Internet,
+    }
+}
+
+/// Server browser settings persisted in archived `ui_*` cvars across restarts (ET:Legacy
+/// `ui_netSource`, `ui_joinGametype`, `ui_browserShow*`, `ui_browserMapFilter`, plus ETGold's
+/// empty/full, compatibility, ping and name filters).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct BrowserPrefs {
+    /// Source tab.
+    pub source: BrowserSource,
+    /// Extra filters (gametype, tri-states, include / exclude lists).
+    pub filters: BrowserFilters,
+    /// `ui_browserHideEmpty`.
+    pub hide_empty: bool,
+    /// `ui_browserHideFull`.
+    pub hide_full: bool,
+    /// `ui_browserCompatibleOnly`.
+    pub compatible_only: bool,
+    /// `ui_browserMaxPing` (`0` = unlimited).
+    pub max_ping_ms: u32,
+}
+
+impl BrowserPrefs {
+    /// Registers the archived cvars with the ETGold browser defaults.
+    pub fn register_cvars(reg: &mut etgold_cvar::CvarRegistry) {
+        let a = etgold_cvar::CvarFlags::ARCHIVE;
+        let defaults = Self::from_state(&ServerBrowserState::default(), &BrowserExtras::default());
+        let _ = reg.register_i32("ui_netSource", net_source_cvar(defaults.source), a);
+        let _ = reg.register_i32("ui_joinGametype", -1, a);
+        for name in BROWSER_TRI_CVARS {
+            let _ = reg.register_i32(name, 0, a);
+        }
+        for name in BROWSER_TEXT_CVARS {
+            let _ = reg.register(name, "", a);
+        }
+        let _ = reg.register_i32("ui_browserHideEmpty", i32::from(defaults.hide_empty), a);
+        let _ = reg.register_i32("ui_browserHideFull", i32::from(defaults.hide_full), a);
+        let _ = reg.register_i32(
+            "ui_browserCompatibleOnly",
+            i32::from(defaults.compatible_only),
+            a,
+        );
+        let max_ping = i32::try_from(defaults.max_ping_ms).unwrap_or(i32::MAX);
+        let _ = reg.register_i32("ui_browserMaxPing", max_ping, a);
+    }
+
+    /// Reads the persisted settings.
+    #[must_use]
+    pub fn from_cvars(reg: &etgold_cvar::CvarRegistry) -> Self {
+        let int = |name: &str, default: i32| reg.get_i32(name).unwrap_or(default);
+        let mut filters = BrowserFilters {
+            gametype: Some(int("ui_joinGametype", -1))
+                .filter(|g| usize::try_from(*g).is_ok_and(|g| g < GAMETYPES.len())),
+            ..BrowserFilters::default()
+        };
+        for (slot, name) in filters.tri_filters_mut().into_iter().zip(BROWSER_TRI_CVARS) {
+            *slot = TriFilter::from_cvar(int(name, 0));
+        }
+        for (slot, name) in filters
+            .text_filters_mut()
+            .into_iter()
+            .zip(BROWSER_TEXT_CVARS)
+        {
+            reg.get_str(name).unwrap_or_default().clone_into(slot);
+        }
+        Self {
+            source: net_source_from_cvar(int("ui_netSource", 1)),
+            filters,
+            hide_empty: int("ui_browserHideEmpty", 0) != 0,
+            hide_full: int("ui_browserHideFull", 0) != 0,
+            compatible_only: int("ui_browserCompatibleOnly", 1) != 0,
+            max_ping_ms: int("ui_browserMaxPing", 250).max(0).unsigned_abs(),
+        }
+    }
+
+    /// Captures the live browser settings.
+    #[must_use]
+    pub fn from_state(browser: &ServerBrowserState, extras: &BrowserExtras) -> Self {
+        Self {
+            source: extras.source,
+            filters: extras.filters.clone(),
+            hide_empty: browser.filter_non_empty,
+            hide_full: browser.filter_not_full,
+            compatible_only: browser.filter_compatible_only,
+            max_ping_ms: browser.max_ping_ms,
+        }
+    }
+
+    /// Applies the settings to the live browser state.
+    pub fn apply_to(&self, browser: &mut ServerBrowserState, extras: &mut BrowserExtras) {
+        extras.source = self.source;
+        browser.lan_mode = self.source == BrowserSource::Lan;
+        extras.filters.clone_from(&self.filters);
+        browser.filter_non_empty = self.hide_empty;
+        browser.filter_not_full = self.hide_full;
+        browser.filter_compatible_only = self.compatible_only;
+        browser.max_ping_ms = self.max_ping_ms;
+    }
+
+    /// Writes every setting that differs from `previous` into the cvars.
+    pub fn write_cvars(&self, previous: &Self, reg: &mut etgold_cvar::CvarRegistry) {
+        if self.source != previous.source {
+            let _ = reg.set_i32("ui_netSource", net_source_cvar(self.source));
+        }
+        if self.filters.gametype != previous.filters.gametype {
+            let _ = reg.set_i32("ui_joinGametype", self.filters.gametype.unwrap_or(-1));
+        }
+        let mut now = self.filters.clone();
+        let mut before = previous.filters.clone();
+        for ((cur, old), name) in now
+            .tri_filters_mut()
+            .into_iter()
+            .zip(before.tri_filters_mut())
+            .zip(BROWSER_TRI_CVARS)
+        {
+            if cur != old {
+                let _ = reg.set_i32(name, cur.to_cvar());
+            }
+        }
+        for ((cur, old), name) in now
+            .text_filters_mut()
+            .into_iter()
+            .zip(before.text_filters_mut())
+            .zip(BROWSER_TEXT_CVARS)
+        {
+            if cur != old {
+                let _ = reg.set(name, cur);
+            }
+        }
+        for (cur, old, name) in [
+            (self.hide_empty, previous.hide_empty, "ui_browserHideEmpty"),
+            (self.hide_full, previous.hide_full, "ui_browserHideFull"),
+            (
+                self.compatible_only,
+                previous.compatible_only,
+                "ui_browserCompatibleOnly",
+            ),
+        ] {
+            if cur != old {
+                let _ = reg.set_i32(name, i32::from(cur));
+            }
+        }
+        if self.max_ping_ms != previous.max_ping_ms {
+            let max_ping = i32::try_from(self.max_ping_ms).unwrap_or(i32::MAX);
+            let _ = reg.set_i32("ui_browserMaxPing", max_ping);
+        }
+    }
+}
+
+/// `Startup`: registers the archived browser `ui_*` cvars ([`BrowserPrefs`]).
+fn register_browser_cvars_system(mut cvars: ResMut<CvarStore>) {
+    BrowserPrefs::register_cvars(&mut cvars.0);
+}
+
+/// Last [`BrowserPrefs`] exchanged with the cvars and the cvar generation it was read at.
+#[derive(Default)]
+pub struct BrowserPrefsSync {
+    synced: Option<(u64, BrowserPrefs)>,
+}
+
+/// `Update`: loads the browser source / filters from the archived `ui_*` cvars once the configs
+/// ran (and whenever the console / a profile changes them), and writes UI changes back.
+pub fn sync_browser_prefs_system(
+    mut cvars: ResMut<CvarStore>,
+    config: Option<Res<ConfigState>>,
+    mut browser: ResMut<ServerBrowserState>,
+    mut extras: ResMut<BrowserExtras>,
+    mut sync: Local<BrowserPrefsSync>,
+) {
+    if !config.is_some_and(|c| c.is_loaded()) {
+        return;
+    }
+    let generation = cvars.0.generation();
+    let Some((seen, synced)) = sync.synced.as_mut() else {
+        let prefs = BrowserPrefs::from_cvars(&cvars.0);
+        prefs.apply_to(&mut browser, &mut extras);
+        sync.synced = Some((generation, prefs));
+        return;
+    };
+    if *seen != generation {
+        *seen = generation;
+        let from_cvars = BrowserPrefs::from_cvars(&cvars.0);
+        if from_cvars != *synced {
+            from_cvars.apply_to(&mut browser, &mut extras);
+            *synced = from_cvars;
+            return;
+        }
+    }
+    if browser.is_changed() || extras.is_changed() {
+        let now = BrowserPrefs::from_state(&browser, &extras);
+        if now != *synced {
+            now.write_cvars(synced, &mut cvars.0);
+            *seen = cvars.0.generation();
+            *synced = now;
+        }
     }
 }
 
@@ -1189,8 +1712,15 @@ impl Plugin for BrowserUiPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<BrowserExtras>()
             .init_resource::<MapExplorerState>()
+            .init_resource::<PregameMenuState>()
             .add_message::<BrowserPingRequest>()
-            .add_systems(Startup, register_browser_commands_system)
+            .add_systems(
+                Startup,
+                (
+                    register_browser_commands_system,
+                    register_browser_cvars_system,
+                ),
+            )
             .add_systems(
                 OnEnter(UiScreen::ServerBrowser),
                 auto_refresh_server_browser_on_enter_system,
@@ -1205,6 +1735,7 @@ impl Plugin for BrowserUiPlugin {
                     crate::bridge::master::handle_browser_ping_requests_system,
                     track_recent_server_system,
                     persist_browser_lists_system,
+                    sync_browser_prefs_system,
                 )
                     .chain(),
             );
@@ -1409,9 +1940,78 @@ fn placeholder_entry(addr: SocketAddr, name: Option<&str>) -> ServerEntry {
     }
 }
 
+/// `gametype` of `addr` from its `getinfo` reply.
+fn server_gametype(extras: &BrowserExtras, addr: SocketAddr) -> Option<i32> {
+    extras
+        .infos
+        .get(&addr)
+        .and_then(|i| i.get("gametype"))
+        .and_then(|v| v.trim().parse::<i32>().ok())
+}
+
+/// Stable sort of browser rows by `column` (every column, every source tab); `gametype` looks up
+/// a server's `g_gametype` (unknown types sort last when ascending).
+pub fn sort_rows(
+    rows: &mut [ServerEntry],
+    column: ServerSortColumn,
+    ascending: bool,
+    gametype: impl Fn(SocketAddr) -> Option<i32>,
+) {
+    let order = |ord: std::cmp::Ordering| if ascending { ord } else { ord.reverse() };
+    match column {
+        ServerSortColumn::Ping => rows.sort_by(|a, b| order(a.ping_ms.cmp(&b.ping_ms))),
+        ServerSortColumn::Players => rows.sort_by(|a, b| {
+            order(
+                a.human_players
+                    .cmp(&b.human_players)
+                    .then_with(|| a.total_players().cmp(&b.total_players())),
+            )
+        }),
+        ServerSortColumn::Name => {
+            rows.sort_by_cached_key(|s| strip_colors(&s.hostname).to_ascii_lowercase());
+            if !ascending {
+                rows.reverse();
+            }
+        }
+        ServerSortColumn::Map => {
+            rows.sort_by_cached_key(|s| s.map_name.to_ascii_lowercase());
+            if !ascending {
+                rows.reverse();
+            }
+        }
+        ServerSortColumn::Mod => {
+            rows.sort_by_cached_key(|s| s.fs_game.to_ascii_lowercase());
+            if !ascending {
+                rows.reverse();
+            }
+        }
+        ServerSortColumn::GameType => {
+            rows.sort_by_cached_key(|s| gametype(s.address).unwrap_or(i32::MAX));
+            if !ascending {
+                rows.reverse();
+            }
+        }
+    }
+}
+
 /// Rows shown for the active tab, after every filter and the active sort.
 #[must_use]
 pub fn visible_rows(browser: &ServerBrowserState, extras: &BrowserExtras) -> Vec<ServerEntry> {
+    let mut rows = unsorted_visible_rows(browser, extras);
+    // Internet / LAN rows arrive sorted by `filtered_and_sorted` except for the gametype column,
+    // which needs the `getinfo` replies; Favourites / Recent are sorted here.
+    if extras.source == BrowserSource::Favourites
+        || extras.source == BrowserSource::Recent
+        || browser.sort_by == ServerSortColumn::GameType
+    {
+        sort_rows(&mut rows, browser.sort_by, browser.sort_ascending, |addr| {
+            server_gametype(extras, addr)
+        });
+    }
+    rows
+}
+
+fn unsorted_visible_rows(browser: &ServerBrowserState, extras: &BrowserExtras) -> Vec<ServerEntry> {
     match extras.source {
         BrowserSource::Internet | BrowserSource::Lan => {
             let want_lan = extras.source == BrowserSource::Lan;
@@ -2261,6 +2861,13 @@ fn render_server_browser(
                                         &tr("Max Lives"),
                                         &mut extras.filters.maxlives,
                                     );
+                                    tri_filter_row(
+                                        &mut cols[1],
+                                        textures,
+                                        "ui/assets/filter_pure",
+                                        &tr("Pure"),
+                                        &mut extras.filters.pure,
+                                    );
 
                                     // Col 3: Weapon Limits, Antilag, Team Balance, Humans + More...
                                     tri_filter_row(
@@ -2505,7 +3112,18 @@ fn render_server_browser(
                         {
                             browser.set_sort(ServerSortColumn::Players);
                         }
-                        column_header_tab(ui, &tr("TYPE"), w_type, false, false, false);
+                        if column_header_tab(
+                            ui,
+                            &tr("TYPE"),
+                            w_type,
+                            sort_by == ServerSortColumn::GameType,
+                            asc,
+                            true,
+                        )
+                        .clicked()
+                        {
+                            browser.set_sort(ServerSortColumn::GameType);
+                        }
                         if column_header_tab(
                             ui,
                             &tr("PING"),
@@ -2518,7 +3136,18 @@ fn render_server_browser(
                         {
                             browser.set_sort(ServerSortColumn::Ping);
                         }
-                        column_header_tab(ui, &tr("MOD"), w_mod, false, false, false);
+                        if column_header_tab(
+                            ui,
+                            &tr("MOD"),
+                            w_mod,
+                            sort_by == ServerSortColumn::Mod,
+                            asc,
+                            true,
+                        )
+                        .clicked()
+                        {
+                            browser.set_sort(ServerSortColumn::Mod);
+                        }
                         column_header_tab(ui, &tr("FAV"), w_fav, false, false, false);
                     });
 
@@ -2638,6 +3267,16 @@ fn render_server_browser(
                                                     .color(egui_colors::ACCENT_GOLD),
                                             );
                                         }
+                                    }
+                                    if srv.pure {
+                                        cell.label(
+                                            egui::RichText::new("P")
+                                                .size(10.5)
+                                                .strong()
+                                                .monospace()
+                                                .color(egui_colors::ACCENT_COMPATIBLE),
+                                        )
+                                        .on_hover_text("Pure server (sv_pure 1)");
                                     }
                                     cell.label(quake_colored_layout_job(
                                         &srv.hostname,
@@ -3522,5 +4161,231 @@ mod tests {
         assert!((r_cc.width() - r_cc.height()).abs() < 1e-3);
         assert!((r_cc.height() - 124.0).abs() < 1e-3);
         assert!((r_cc.center() - bounds.center()).length() < 1e-3);
+    }
+
+    #[test]
+    fn favourites_and_recent_tabs_honour_every_sort_column() {
+        let mut browser = ServerBrowserState::default();
+        let mut extras = BrowserExtras::default();
+        let a = entry("192.0.2.1:27960", "Bravo", 5, 0);
+        let mut b = entry("192.0.2.2:27960", "alpha", 1, 0);
+        b.fs_game = "etmain".to_owned();
+        b.ping_ms = 90;
+        browser.servers = vec![a.clone(), b.clone()];
+        browser.favorites = [a.address, b.address].into_iter().collect();
+        extras.source = BrowserSource::Favourites;
+        extras
+            .infos
+            .insert(a.address, InfoString::parse("\\gametype\\3"));
+        extras
+            .infos
+            .insert(b.address, InfoString::parse("\\gametype\\2"));
+
+        let names = |browser: &ServerBrowserState, extras: &BrowserExtras| {
+            visible_rows(browser, extras)
+                .into_iter()
+                .map(|r| r.hostname)
+                .collect::<Vec<_>>()
+        };
+        browser.sort_by = ServerSortColumn::Name;
+        browser.sort_ascending = true;
+        assert_eq!(names(&browser, &extras), ["alpha", "Bravo"]);
+        browser.sort_ascending = false;
+        assert_eq!(names(&browser, &extras), ["Bravo", "alpha"]);
+        browser.sort_by = ServerSortColumn::Ping;
+        browser.sort_ascending = true;
+        assert_eq!(names(&browser, &extras), ["Bravo", "alpha"]);
+        browser.sort_by = ServerSortColumn::Mod;
+        assert_eq!(names(&browser, &extras), ["alpha", "Bravo"]);
+        browser.sort_by = ServerSortColumn::GameType;
+        assert_eq!(names(&browser, &extras), ["alpha", "Bravo"]);
+
+        // Recent keeps its own list but sorts the same way.
+        extras.source = BrowserSource::Recent;
+        extras.recent = vec![(b.address, String::new()), (a.address, String::new())];
+        browser.sort_by = ServerSortColumn::Players;
+        browser.sort_ascending = false;
+        assert_eq!(names(&browser, &extras), ["Bravo", "alpha"]);
+
+        // Internet tab: the gametype column sorts with the `getinfo` replies too.
+        extras.source = BrowserSource::Internet;
+        browser.sort_by = ServerSortColumn::GameType;
+        browser.sort_ascending = false;
+        browser.max_ping_ms = 0;
+        assert_eq!(names(&browser, &extras), ["Bravo", "alpha"]);
+        browser.set_sort(ServerSortColumn::Mod);
+        assert_eq!(browser.sort_by, ServerSortColumn::Mod);
+        assert_eq!(names(&browser, &extras), ["alpha", "Bravo"]);
+    }
+
+    #[test]
+    fn pure_tri_filter_uses_sv_pure() {
+        let mut pure = entry("192.0.2.1:27960", "pure", 1, 0);
+        pure.pure = true;
+        let unpure = entry("192.0.2.2:27960", "unpure", 1, 0);
+        let mut filters = BrowserFilters::default();
+        assert!(filters.passes(&pure, None) && filters.passes(&unpure, None));
+        filters.pure = TriFilter::With;
+        assert!(filters.passes(&pure, None) && !filters.passes(&unpure, None));
+        filters.pure = TriFilter::Without;
+        assert!(!filters.passes(&pure, None) && filters.passes(&unpure, None));
+    }
+
+    #[test]
+    fn browser_prefs_round_trip_through_archived_ui_cvars() {
+        let mut reg = etgold_cvar::CvarRegistry::new();
+        BrowserPrefs::register_cvars(&mut reg);
+        for name in BROWSER_TRI_CVARS
+            .iter()
+            .chain(BROWSER_TEXT_CVARS.iter())
+            .chain(["ui_netSource", "ui_joinGametype", "ui_browserMaxPing"].iter())
+        {
+            let flags = reg.get(name).expect("registered").flags();
+            assert!(flags.contains(etgold_cvar::CvarFlags::ARCHIVE), "{name}");
+        }
+        let defaults =
+            BrowserPrefs::from_state(&ServerBrowserState::default(), &BrowserExtras::default());
+        assert_eq!(BrowserPrefs::from_cvars(&reg), defaults);
+
+        let mut browser = ServerBrowserState::default();
+        let mut extras = BrowserExtras {
+            source: BrowserSource::Recent,
+            ..BrowserExtras::default()
+        };
+        extras.filters.gametype = Some(3);
+        extras.filters.pure = TriFilter::With;
+        extras.filters.password = TriFilter::Without;
+        extras.filters.map_include = "oasis, goldrush".to_owned();
+        browser.filter_non_empty = true;
+        browser.filter_compatible_only = false;
+        browser.max_ping_ms = 120;
+        let prefs = BrowserPrefs::from_state(&browser, &extras);
+        prefs.write_cvars(&defaults, &mut reg);
+        assert_eq!(reg.get_i32("ui_netSource"), Some(3));
+        assert_eq!(reg.get_i32("ui_joinGametype"), Some(3));
+        assert_eq!(reg.get_i32("ui_browserShowPure"), Some(1));
+        assert_eq!(reg.get_i32("ui_browserShowPasswordProtected"), Some(2));
+        assert_eq!(reg.get_str("ui_browserMapFilter"), Some("oasis, goldrush"));
+
+        // "Restart": a fresh browser picks everything back up from the cvars.
+        let loaded = BrowserPrefs::from_cvars(&reg);
+        assert_eq!(loaded, prefs);
+        let mut browser2 = ServerBrowserState::default();
+        let mut extras2 = BrowserExtras::default();
+        loaded.apply_to(&mut browser2, &mut extras2);
+        assert_eq!(BrowserPrefs::from_state(&browser2, &extras2), prefs);
+        assert!(!browser2.lan_mode);
+
+        // Out-of-range values fall back to the defaults.
+        reg.set_i32("ui_joinGametype", 42).unwrap();
+        reg.set_i32("ui_netSource", 9).unwrap();
+        let odd = BrowserPrefs::from_cvars(&reg);
+        assert_eq!(odd.filters.gametype, None);
+        assert_eq!(odd.source, BrowserSource::Internet);
+        assert_eq!(
+            net_source_from_cvar(net_source_cvar(BrowserSource::Lan)),
+            BrowserSource::Lan
+        );
+    }
+
+    #[test]
+    fn browser_prefs_system_loads_after_config_and_persists_edits() {
+        let mut app = App::new();
+        let mut config = ConfigState::default();
+        config.phase = crate::config::ConfigPhase::Loaded;
+        app.insert_resource(config)
+            .init_resource::<CvarStore>()
+            .init_resource::<ServerBrowserState>()
+            .init_resource::<BrowserExtras>()
+            .add_systems(Startup, register_browser_cvars_system)
+            .add_systems(Update, sync_browser_prefs_system);
+        app.update();
+        app.world_mut()
+            .resource_mut::<CvarStore>()
+            .0
+            .set_i32("ui_browserShowHumans", 1)
+            .unwrap();
+        app.update();
+        assert_eq!(
+            app.world().resource::<BrowserExtras>().filters.humans,
+            TriFilter::With,
+            "console / config edits reach the browser"
+        );
+        app.world_mut().resource_mut::<BrowserExtras>().source = BrowserSource::Lan;
+        app.update();
+        assert_eq!(
+            app.world()
+                .resource::<CvarStore>()
+                .0
+                .get_i32("ui_netSource"),
+            Some(0),
+            "UI edits are written back"
+        );
+        app.update();
+        assert_eq!(
+            app.world().resource::<BrowserExtras>().source,
+            BrowserSource::Lan
+        );
+    }
+
+    #[test]
+    fn mods_menu_lists_pk3_game_dirs_with_descriptions() {
+        let root = std::env::temp_dir().join(format!("etgold_mods_{}", std::process::id()));
+        let base = root.join("base");
+        let home = root.join("home");
+        for (dir, pk3) in [
+            (base.join("etmain"), true),
+            (base.join("legacy"), true),
+            (base.join("empty_mod"), false),
+            (home.join("jaymod"), true),
+            (home.join(".hidden"), true),
+            (home.join("legacy"), false),
+        ] {
+            std::fs::create_dir_all(&dir).unwrap();
+            if pk3 {
+                std::fs::write(dir.join("z.PK3"), b"").unwrap();
+            }
+        }
+        std::fs::write(
+            home.join("jaymod").join("description.txt"),
+            "Jaymod 2.2.0\nsecond line",
+        )
+        .unwrap();
+        let mods = list_mods(Some(&base), Some(&home));
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(
+            mods,
+            vec![
+                ModEntry {
+                    dir: "jaymod".to_owned(),
+                    description: "Jaymod 2.2.0".to_owned(),
+                },
+                // Found in the home path without paks; the base path copy validates it.
+                ModEntry {
+                    dir: "legacy".to_owned(),
+                    description: "legacy".to_owned(),
+                },
+            ]
+        );
+        assert_eq!(mod_fs_game(None), "etmain");
+        assert_eq!(mod_fs_game(Some("legacy")), "legacy");
+    }
+
+    #[test]
+    fn main_menu_exit_and_mods_open_dialogs_instead_of_quitting() {
+        let mut state = PregameMenuState {
+            confirm_quit: true,
+            ..PregameMenuState::default()
+        };
+        let mut reg = etgold_cvar::CvarRegistry::new();
+        reg.register(
+            "fs_basepath",
+            "/nonexistent/etgold",
+            etgold_cvar::CvarFlags::empty(),
+        )
+        .unwrap();
+        state.open_mods(&reg);
+        assert!(state.mods_open && !state.confirm_quit);
+        assert!(state.mods.is_empty());
     }
 }

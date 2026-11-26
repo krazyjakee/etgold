@@ -15,7 +15,9 @@ use std::collections::hash_map::Entry;
 
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui};
-use etgold_cgame::{CGameState, Team as CgTeam};
+use etgold_cgame::{
+    CGameState, PlayerClass as CgClass, Team as CgTeam, TeamRestrictions, WeaponId,
+};
 
 use crate::audio::UiAudioCue;
 use crate::bridge::ClientGameSession;
@@ -137,10 +139,17 @@ pub fn render_limbo_menu_system(
     fireteams: Res<FireteamTable>,
     ui_images: Option<Res<UiVfsImages>>,
     mut console_cmds: MessageWriter<ConsoleCommandEvent>,
+    mut was_open: Local<bool>,
 ) {
     if *screen.get() != UiScreen::InGame || !overlays.show_limbo {
+        *was_open = false;
         return;
     }
+    if !*was_open && frame.active {
+        // `CG_LimboPanel_Setup`: start from the server's loadout, dropping cancelled edits.
+        sync_limbo_from_server(&mut limbo, &session.cgame.state);
+    }
+    *was_open = true;
 
     let live_map = frame.active.then(|| {
         let state = &session.cgame.state;
@@ -168,6 +177,14 @@ pub fn render_limbo_menu_system(
         .as_deref()
         .map(|imgs| LimboIcons::register(&mut contexts, imgs, &limbo))
         .unwrap_or_default();
+
+    let availability = live_map
+        .as_ref()
+        .map(|live| LimboAvailability::compute(live.state, &limbo));
+    let live_state = live_map.as_ref().map(|live| live.state);
+    let skills: &[u8] = live_state
+        .and_then(CGameState::local_player)
+        .map_or(&[], |p| p.skill_levels.as_slice());
 
     let Ok(ctx) = contexts.ctx_mut() else {
         return;
@@ -267,12 +284,24 @@ pub fn render_limbo_menu_system(
                     ui.set_max_width(right_width);
                     let is_spectator = limbo.selected_team == Team::Spectator;
                     et_subwindow(ui, "TEAM", |ui| {
-                        render_team_selector(ui, &mut limbo, &icons, &mut actions);
+                        render_team_selector(
+                            ui,
+                            &mut limbo,
+                            &icons,
+                            availability.as_ref(),
+                            &mut actions,
+                        );
                     });
                     ui.add_space(5.0);
                     et_subwindow(ui, "CLASS", |ui| {
                         ui.add_enabled_ui(!is_spectator, |ui| {
-                            render_class_selector(ui, &mut limbo, &icons, &mut actions);
+                            render_class_selector(
+                                ui,
+                                &mut limbo,
+                                &icons,
+                                availability.as_ref(),
+                                &mut actions,
+                            );
                         });
                     });
                     ui.add_space(5.0);
@@ -286,7 +315,15 @@ pub fn render_limbo_menu_system(
                                 .color(egui_colors::TEXT_MUTED),
                             );
                         } else {
-                            render_weapon_selector(ui, &mut limbo, &icons, &mut actions);
+                            render_weapon_selector(
+                                ui,
+                                &mut limbo,
+                                &icons,
+                                live_state,
+                                &mut actions,
+                            );
+                            ui.add_space(4.0);
+                            render_secondary_selector(ui, &mut limbo, skills);
                         }
                     });
                     ui.add_space(5.0);
@@ -677,6 +714,7 @@ fn render_team_selector(
     ui: &mut egui::Ui,
     limbo: &mut LimboViewModel,
     icons: &LimboIcons,
+    availability: Option<&LimboAvailability>,
     actions: &mut MessageWriter<LimboActionEvent>,
 ) {
     let spacing = ui.spacing().item_spacing.x;
@@ -689,6 +727,14 @@ fn render_team_selector(
             (Team::Spectator, egui_colors::ACCENT_GOLD),
         ] {
             let selected = limbo.selected_team == team;
+            let slot = match team {
+                Team::Axis => 0,
+                Team::Allies => 1,
+                Team::Spectator => 2,
+            };
+            let full =
+                availability.is_some_and(|a| a.team_full.get(slot).copied().unwrap_or(false));
+            let count = availability.map(|a| a.team_counts[slot]);
             let fill = if selected {
                 selected_team_fill(team)
             } else {
@@ -706,29 +752,42 @@ fn render_team_selector(
                 .corner_radius(egui::CornerRadius::ZERO)
                 .inner_margin(egui::Margin::symmetric(6, 4));
 
-            let resp = frame
-                .show(ui, |ui| {
-                    ui.set_width((btn_width - 14.0).max(60.0));
-                    ui.set_min_height(22.0);
-                    ui.horizontal(|ui| {
-                        if let Some((tex, nat)) = icons.team_flag(team) {
-                            let sz = fit_image_size(nat, egui::vec2(26.0, 18.0));
-                            ui.add(egui::Image::new(egui::load::SizedTexture::new(tex, sz)));
-                        }
-                        ui.label(
-                            egui::RichText::new(team.label().to_ascii_uppercase())
-                                .size(11.5)
-                                .strong()
-                                .color(if selected {
+            let resp =
+                frame
+                    .show(ui, |ui| {
+                        ui.set_width((btn_width - 14.0).max(60.0));
+                        ui.set_min_height(22.0);
+                        ui.horizontal(|ui| {
+                            if let Some((tex, nat)) = icons.team_flag(team) {
+                                let sz = fit_image_size(nat, egui::vec2(26.0, 18.0));
+                                ui.add(egui::Image::new(egui::load::SizedTexture::new(tex, sz)));
+                            }
+                            let label = match (count, full) {
+                                (Some(_), true) => {
+                                    format!("{} FULL", team.label().to_ascii_uppercase())
+                                }
+                                (Some(n), false) => {
+                                    format!("{} ({n})", team.label().to_ascii_uppercase())
+                                }
+                                (None, _) => team.label().to_ascii_uppercase(),
+                            };
+                            ui.label(egui::RichText::new(label).size(11.5).strong().color(
+                                if full {
+                                    egui_colors::TEXT_MUTED
+                                } else if selected {
                                     egui_colors::TEXT_PARCHMENT
                                 } else {
                                     egui_colors::ET_TEXT_BUTTON
-                                }),
-                        );
+                                },
+                            ));
+                        });
+                    })
+                    .response
+                    .interact(if full {
+                        egui::Sense::hover()
+                    } else {
+                        egui::Sense::click()
                     });
-                })
-                .response
-                .interact(egui::Sense::click());
             if !selected && resp.hovered() {
                 ui.painter().rect_stroke(
                     resp.rect,
@@ -751,10 +810,13 @@ fn render_class_selector(
     ui: &mut egui::Ui,
     limbo: &mut LimboViewModel,
     icons: &LimboIcons,
+    availability: Option<&LimboAvailability>,
     actions: &mut MessageWriter<LimboActionEvent>,
 ) {
     for (idx, class) in PlayerClass::ALL.into_iter().enumerate() {
         let selected = limbo.selected_class == class;
+        let limit = availability.map(|a| a.classes[class_index(class)]);
+        let disabled = !selected && limit.is_some_and(|l| l.disabled);
         let fill = if selected {
             egui_colors::ET_BUTTON_PRIMARY
         } else {
@@ -791,12 +853,19 @@ fn render_class_selector(
                         );
                     }
                     ui.vertical(|ui| {
-                        ui.label(
-                            egui::RichText::new(class.label())
-                                .size(12.0)
-                                .strong()
-                                .color(egui_colors::TEXT_PARCHMENT),
-                        );
+                        let badge = limit.as_ref().map(limit_badge).unwrap_or_default();
+                        let title = if badge.is_empty() {
+                            class.label().to_owned()
+                        } else {
+                            format!("{}  {badge}", class.label())
+                        };
+                        ui.label(egui::RichText::new(title).size(12.0).strong().color(
+                            if disabled {
+                                egui_colors::TEXT_MUTED
+                            } else {
+                                egui_colors::TEXT_PARCHMENT
+                            },
+                        ));
                         ui.label(
                             egui::RichText::new(class.role_summary())
                                 .size(10.5)
@@ -806,8 +875,12 @@ fn render_class_selector(
                 });
             })
             .response
-            .interact(egui::Sense::click());
-        if !selected && resp.hovered() && ui.is_enabled() {
+            .interact(if disabled {
+                egui::Sense::hover()
+            } else {
+                egui::Sense::click()
+            });
+        if !selected && resp.hovered() && ui.is_enabled() && !disabled {
             ui.painter().rect_stroke(
                 resp.rect,
                 egui::CornerRadius::ZERO,
@@ -831,12 +904,16 @@ fn render_weapon_selector(
     ui: &mut egui::Ui,
     limbo: &mut LimboViewModel,
     icons: &LimboIcons,
+    state: Option<&CGameState>,
     actions: &mut MessageWriter<LimboActionEvent>,
 ) {
     let weapons = limbo.primary_weapons();
     ui.horizontal_wrapped(|ui| {
         for &weapon in weapons {
             let selected = limbo.selected_weapon == weapon;
+            let limit = state.and_then(|s| weapon_limit(s, limbo, weapon));
+            let disabled = !selected && limit.is_some_and(|l| l.disabled);
+            let badge = limit.as_ref().map(limit_badge).unwrap_or_default();
             let fill = if selected {
                 egui_colors::ET_BUTTON_PRIMARY
             } else {
@@ -861,8 +938,15 @@ fn render_weapon_selector(
                             let sz = fit_image_size(nat, egui::vec2(44.0, 18.0));
                             ui.add(egui::Image::new(egui::load::SizedTexture::new(tex, sz)));
                         }
-                        ui.label(egui::RichText::new(weapon).size(11.5).strong().color(
-                            if selected {
+                        let text = if badge.is_empty() {
+                            weapon.to_owned()
+                        } else {
+                            format!("{weapon} {badge}")
+                        };
+                        ui.label(egui::RichText::new(text).size(11.5).strong().color(
+                            if disabled {
+                                egui_colors::TEXT_MUTED
+                            } else if selected {
                                 egui_colors::ACCENT_GOLD
                             } else {
                                 egui_colors::ET_TEXT_BUTTON
@@ -871,8 +955,12 @@ fn render_weapon_selector(
                     });
                 })
                 .response
-                .interact(egui::Sense::click());
-            if !selected && resp.hovered() {
+                .interact(if disabled {
+                    egui::Sense::hover()
+                } else {
+                    egui::Sense::click()
+                });
+            if !selected && !disabled && resp.hovered() {
                 ui.painter().rect_stroke(
                     resp.rect,
                     egui::CornerRadius::ZERO,
@@ -885,6 +973,47 @@ fn render_weapon_selector(
             if resp.clicked() {
                 limbo.selected_weapon = weapon.to_owned();
                 actions.write(LimboActionEvent::SelectWeapon(weapon.to_owned()));
+            }
+        }
+    });
+}
+
+/// Secondary weapon row (`cgs.ccSelectedSecondaryWeapon`): the class pistol, akimbo pistols at
+/// Light Weapons 4 and, for soldiers, the team SMG at Heavy Weapons 4 (`classSecondaryWeapons`).
+fn render_secondary_selector(ui: &mut egui::Ui, limbo: &mut LimboViewModel, skills: &[u8]) {
+    use crate::bridge::cgame_cmds::{secondary_unlocked, secondary_weapons_for};
+    let team = cg_team(limbo.selected_team);
+    let class = cg_class(limbo.selected_class);
+    let primary = weapon_number_in_game(limbo, &limbo.selected_weapon).unwrap_or(WeaponId::None);
+    let current = crate::bridge::limbo_secondary(limbo, team, class, primary, skills);
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            egui::RichText::new("SECONDARY")
+                .size(10.5)
+                .color(egui_colors::TEXT_MUTED),
+        );
+        for entry in secondary_weapons_for(team, class) {
+            let weapon = entry.0;
+            let unlocked = secondary_unlocked(&entry, skills) && weapon != primary;
+            let selected = weapon == current;
+            let mut text = etgold_cgame::weapon_def(weapon).name.to_owned();
+            if !secondary_unlocked(&entry, skills) {
+                text.push_str(&format!(" (Lv{})", entry.2));
+            }
+            let resp = ui.add_enabled(
+                unlocked,
+                egui::Button::new(egui::RichText::new(text).size(11.0).color(if selected {
+                    egui_colors::ACCENT_GOLD
+                } else {
+                    egui_colors::ET_TEXT_BUTTON
+                }))
+                .selected(selected)
+                .corner_radius(egui::CornerRadius::ZERO),
+            );
+            wire_ui_button_audio(ui, &resp, UiAudioCue::Select);
+            if resp.clicked() {
+                limbo.selected_secondary = weapon;
+                limbo.secondary_manually_set = true;
             }
         }
     });
@@ -1017,6 +1146,8 @@ fn select_class(limbo: &mut LimboViewModel, class: PlayerClass) -> bool {
         return false;
     }
     limbo.selected_class = class;
+    // `CG_LimboPanel_SetDefaultWeapon(SECONDARY_SLOT)` on a class change.
+    limbo.secondary_manually_set = false;
     ensure_valid_weapon(limbo);
     true
 }
@@ -1028,6 +1159,221 @@ fn ensure_valid_weapon(limbo: &mut LimboViewModel) {
     {
         limbo.selected_weapon = first.to_owned();
     }
+}
+
+/// UI team -> cgame team.
+const fn cg_team(team: Team) -> CgTeam {
+    match team {
+        Team::Axis => CgTeam::Axis,
+        Team::Allies => CgTeam::Allies,
+        Team::Spectator => CgTeam::Spectator,
+    }
+}
+
+/// UI class -> cgame class.
+const fn cg_class(class: PlayerClass) -> CgClass {
+    match class {
+        PlayerClass::Soldier => CgClass::Soldier,
+        PlayerClass::Medic => CgClass::Medic,
+        PlayerClass::Engineer => CgClass::Engineer,
+        PlayerClass::FieldOps => CgClass::FieldOps,
+        PlayerClass::CovertOps => CgClass::CovertOps,
+    }
+}
+
+const fn class_index(class: PlayerClass) -> usize {
+    match class {
+        PlayerClass::Soldier => 0,
+        PlayerClass::Medic => 1,
+        PlayerClass::Engineer => 2,
+        PlayerClass::FieldOps => 3,
+        PlayerClass::CovertOps => 4,
+    }
+}
+
+/// `CG_LimboPanel_SelectLoadout` on opening: the menu starts from the team, (latched) class
+/// and primary weapon the server has for the local player (`CS_PLAYERS` `t` / `lc` / `lw`)
+/// and its spawn point, so edits that were cancelled are discarded and OK without changes
+/// never switches loadout. The secondary stays when it is still valid for that loadout.
+pub fn sync_limbo_from_server(limbo: &mut LimboViewModel, state: &CGameState) {
+    let Some(local) = state.local_player() else {
+        return;
+    };
+    let team = crate::bridge::viewmodels::ui_team(local.team);
+    let changed_loadout = limbo.selected_team != team;
+    limbo.selected_team = team;
+    if team != Team::Spectator {
+        let class = crate::bridge::viewmodels::ui_class(local.latched_class);
+        let class_changed = limbo.selected_class != class;
+        limbo.selected_class = class;
+        // `CS_PLAYERS` weapons are the server's `weapon_t`.
+        let wire = local.latched_weapon.as_i32();
+        let weapon = WeaponId::from_i32(limbo.server_game.weapon_from_wire(wire));
+        if weapon.is_some()
+            && let Some(&label) = limbo
+                .primary_weapons()
+                .iter()
+                .find(|&&w| weapon_number_in_game(limbo, w) == weapon)
+        {
+            label.clone_into(&mut limbo.selected_weapon);
+        }
+        if changed_loadout || class_changed {
+            limbo.secondary_manually_set = false;
+            limbo.selected_secondary = WeaponId::None;
+        }
+    }
+    ensure_valid_weapon(limbo);
+    limbo.selected_spawn_id = u32::from(state.limbo.selected_spawn_point);
+}
+
+/// The selected label's weapon on the menu's server game (`Panzerfaust` is the Bazooka on
+/// ET:Legacy Allies).
+fn weapon_number_in_game(limbo: &LimboViewModel, label: &str) -> Option<WeaponId> {
+    crate::bridge::weapon_number(label).map(|w| {
+        crate::bridge::cgame_cmds::game_primary_weapon(
+            limbo.server_game,
+            cg_team(limbo.selected_team),
+            w,
+        )
+    })
+}
+
+/// A limbo count against a `CS_TEAMRESTRICTIONS` limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LimboLimit {
+    /// Other players already using it (`CG_LimboPanel_ClassCount` / `TeamCount(weap)`).
+    pub count: usize,
+    /// Limit for the team's size (`CG_LimboPanel_MaxCount`), `None` when unlimited.
+    pub max: Option<i32>,
+    /// The selection is unavailable (`CG_LimboPanel_*IsDisabled`).
+    pub disabled: bool,
+}
+
+/// Live team counts and `CS_TEAMRESTRICTIONS` limits for the limbo selection.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LimboAvailability {
+    /// Players on Axis / Allies / Spectator, the local player included.
+    pub team_counts: [usize; 3],
+    /// Axis / Allies is full for the local player (`CG_LimboPanel_TeamIsFull`).
+    pub team_full: [bool; 2],
+    /// Per class (Soldier .. Covert Ops) on the selected team.
+    pub classes: [LimboLimit; 5],
+}
+
+impl LimboAvailability {
+    /// `CG_LimboPanel_TeamCount` / `ClassIsDisabled` / `TeamIsFull` for `limbo`'s team.
+    #[must_use]
+    pub fn compute(state: &CGameState, limbo: &LimboViewModel) -> Self {
+        let local = state.local_client_num;
+        let local_team = state.local_player().map(|p| p.team);
+        let others = || {
+            state
+                .players
+                .values()
+                .filter(move |p| p.client_num != local)
+        };
+        let mut out = Self::default();
+        for p in state.players.values() {
+            let slot = match p.team {
+                CgTeam::Axis => 0,
+                CgTeam::Allies => 1,
+                CgTeam::Spectator | CgTeam::Free => 2,
+            };
+            out.team_counts[slot] += 1;
+        }
+        let limits = &state.team_restrictions;
+        for (slot, team) in [CgTeam::Axis, CgTeam::Allies].into_iter().enumerate() {
+            let on_team = others().filter(|p| p.team == team).count();
+            out.team_full[slot] = limits.max_players > 0
+                && usize::try_from(limits.max_players).is_ok_and(|m| m <= on_team)
+                && local_team != Some(team);
+        }
+        let team = cg_team(limbo.selected_team);
+        if team == CgTeam::Spectator {
+            for c in &mut out.classes {
+                c.disabled = true;
+            }
+            return out;
+        }
+        let team_size = i32::try_from(1 + others().filter(|p| p.team == team).count()).unwrap_or(0);
+        for class in PlayerClass::ALL {
+            let cg = cg_class(class);
+            let count = others()
+                .filter(|p| p.team == team && (p.class == cg || p.latched_class == cg))
+                .count();
+            let max =
+                TeamRestrictions::max_count(&limits.max_classes[class_index(class)], team_size);
+            let own = state
+                .local_player()
+                .is_some_and(|p| p.team == team && p.class == cg);
+            out.classes[class_index(class)] = LimboLimit {
+                count,
+                max: (max < UNLIMITED).then_some(max),
+                disabled: !own && i32::try_from(count).unwrap_or(i32::MAX) >= max,
+            };
+        }
+        out
+    }
+}
+
+/// `MAX_CLIENTS`: the `-1` (unlimited) restriction value.
+const UNLIMITED: i32 = 64;
+
+/// `CG_LimboPanel_RealWeaponIsDisabled`: other players on `limbo`'s team carrying a heavy or
+/// rifle-grenade `label` weapon against its `CS_TEAMRESTRICTIONS` `w0..w4` limit; `None` for
+/// weapons that are never restricted.
+#[must_use]
+pub fn weapon_limit(state: &CGameState, limbo: &LimboViewModel, label: &str) -> Option<LimboLimit> {
+    let weapon = weapon_number_in_game(limbo, label)?;
+    let limits = &state.team_restrictions;
+    let (limit, alt) = match weapon {
+        WeaponId::Panzerfaust | WeaponId::Bazooka => (&limits.max_rockets, None),
+        WeaponId::Mortar | WeaponId::Mortar2 => (&limits.max_mortars, None),
+        WeaponId::MobileMg42 | WeaponId::MobileBrowning => (&limits.max_machineguns, None),
+        WeaponId::Flamethrower => (&limits.max_flamers, None),
+        WeaponId::Kar98 => (&limits.max_rifle_grenades, Some(WeaponId::Gpg40)),
+        WeaponId::Carbine => (&limits.max_rifle_grenades, Some(WeaponId::M7)),
+        _ => return None,
+    };
+    let team = cg_team(limbo.selected_team);
+    if team == CgTeam::Spectator {
+        return Some(LimboLimit {
+            disabled: true,
+            ..LimboLimit::default()
+        });
+    }
+    let game = limbo.server_game;
+    let local = state.local_client_num;
+    let others: Vec<_> = state
+        .players
+        .values()
+        .filter(|p| p.client_num != local && p.team == team)
+        .collect();
+    let internal = |w: WeaponId| WeaponId::from_i32(game.weapon_from_wire(w.as_i32()));
+    let count = others
+        .iter()
+        .filter(|p| {
+            [internal(p.weapon), internal(p.latched_weapon)]
+                .into_iter()
+                .flatten()
+                .any(|w| w == weapon || Some(w) == alt)
+        })
+        .count();
+    let team_size = i32::try_from(1 + others.len()).unwrap_or(0);
+    let max = TeamRestrictions::max_count(limit, team_size);
+    Some(LimboLimit {
+        count,
+        max: (max < UNLIMITED).then_some(max),
+        disabled: i32::try_from(count).unwrap_or(i32::MAX) >= max,
+    })
+}
+
+/// `count/max` badge for a restricted selection (empty when unlimited).
+#[must_use]
+pub fn limit_badge(limit: &LimboLimit) -> String {
+    limit
+        .max
+        .map_or_else(String::new, |max| format!("{}/{max}", limit.count))
 }
 
 /// Column label (`A`–`H`) for the tactical command map grid.
@@ -1098,6 +1444,104 @@ fn selected_team_fill(team: Team) -> egui::Color32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn state_with(players: &[(i32, &str)], local: i32, restrictions: &str) -> CGameState {
+        let mut state = CGameState::default();
+        for &(num, info) in players {
+            let p = etgold_cgame::PlayerInfo::parse_configstring(num, info).expect("player");
+            state.players.insert(num, p);
+        }
+        state.local_client_num = local;
+        state.team_restrictions = TeamRestrictions::parse(restrictions);
+        state
+    }
+
+    #[test]
+    fn opening_limbo_starts_from_the_servers_loadout() {
+        // Local: Axis engineer (latched), K43 rifle (wire 23), spawn 3.
+        let mut state = state_with(&[(2, "\\n\\me\\t\\1\\c\\0\\lc\\2\\w\\3\\lw\\23")], 2, "");
+        state.limbo.selected_spawn_point = 3;
+        let mut limbo = LimboViewModel::default();
+        assert_eq!(limbo.selected_team, Team::Allies, "stale default");
+        limbo.selected_secondary = WeaponId::Colt;
+        limbo.secondary_manually_set = true;
+        sync_limbo_from_server(&mut limbo, &state);
+        assert_eq!(limbo.selected_team, Team::Axis);
+        assert_eq!(limbo.selected_class, PlayerClass::Engineer);
+        assert_eq!(limbo.selected_weapon, "K43 Rifle Grenade");
+        assert_eq!(limbo.selected_spawn_id, 3);
+        assert!(
+            !limbo.secondary_manually_set,
+            "another team's pistol is dropped"
+        );
+
+        // A cancelled edit is discarded on the next open.
+        assert!(select_class(&mut limbo, PlayerClass::Medic));
+        sync_limbo_from_server(&mut limbo, &state);
+        assert_eq!(limbo.selected_class, PlayerClass::Engineer);
+
+        // Vanilla wire numbers: the etmain Mortar is 35.
+        let state = state_with(&[(0, "\\n\\me\\t\\2\\c\\0\\w\\35")], 0, "");
+        sync_limbo_from_server(&mut limbo, &state);
+        assert_eq!(
+            (limbo.selected_team, limbo.selected_weapon.as_str()),
+            (Team::Allies, "Mortar")
+        );
+    }
+
+    #[test]
+    fn limbo_counts_teams_and_applies_cs_teamrestrictions() {
+        // Local spectator 0; Axis: 1 soldier w/ panzer (5), 2 latched soldier; 3 Allies medic.
+        let state = state_with(
+            &[
+                (0, "\\n\\me\\t\\3"),
+                (1, "\\n\\a\\t\\1\\c\\0\\w\\5"),
+                (2, "\\n\\b\\t\\1\\c\\1\\lc\\0\\w\\3"),
+                (3, "\\n\\c\\t\\2\\c\\1\\w\\8"),
+            ],
+            0,
+            "\\c0\\2\\c1\\-1\\c2\\-1\\c3\\-1\\c4\\-1\\w0\\-1\\w1\\-1\\w2\\-1\\w3\\1\\w4\\-1\\w5\\-1\\m\\2",
+        );
+        let limbo = LimboViewModel {
+            selected_team: Team::Axis,
+            selected_class: PlayerClass::Soldier,
+            selected_weapon: "MP40".to_owned(),
+            ..LimboViewModel::default()
+        };
+        let a = LimboAvailability::compute(&state, &limbo);
+        assert_eq!(a.team_counts, [2, 1, 1]);
+        assert_eq!(
+            a.team_full,
+            [true, false],
+            "m 2: Axis is full for a spectator"
+        );
+        let soldier = a.classes[0];
+        assert_eq!(
+            (soldier.count, soldier.max, soldier.disabled),
+            (2, Some(2), true)
+        );
+        assert_eq!(a.classes[1].max, None, "unlimited medics");
+        assert_eq!(limit_badge(&soldier), "2/2");
+
+        let panzer = weapon_limit(&state, &limbo, "Panzerfaust").expect("restricted");
+        assert_eq!(
+            (panzer.count, panzer.max, panzer.disabled),
+            (1, Some(1), true)
+        );
+        assert!(
+            weapon_limit(&state, &limbo, "MP40").is_none(),
+            "never restricted"
+        );
+        let allies = LimboViewModel {
+            selected_team: Team::Allies,
+            ..limbo
+        };
+        assert!(
+            !weapon_limit(&state, &allies, "Panzerfaust")
+                .expect("w3")
+                .disabled
+        );
+    }
 
     #[test]
     fn ensure_valid_weapon_resets_incompatible_weapon() {

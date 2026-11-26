@@ -10,6 +10,7 @@ use bevy_egui::{EguiContexts, egui};
 use bevy_seedling::platform::cpal::default_host_enumerator;
 use etgold_cvar::{ConfigCommand, CvarFlags, CvarRegistry, parse_cfg};
 
+use crate::bridge::ClientGameSession;
 use crate::input::{
     BindKeyInput, ControllerRumbleQueue, GamepadTelemetry, InputKey, InputSettings, KeyBindTable,
     PadKeyInput,
@@ -23,8 +24,9 @@ use crate::render::{
 };
 use crate::ui::controller_ui::{self, ControllerUiState};
 use crate::ui::crosshair::parse_et_color;
+use crate::ui::hud_layout::HudLayout;
 use crate::ui::state::{
-    CvarStore, GraphicsPreset, GraphicsPresetChangedEvent, HudViewModel, UiOverlays,
+    CvarStore, GraphicsPreset, GraphicsPresetChangedEvent, HudViewModel, UiOverlays, UiScreen,
 };
 use crate::ui::theme::{
     egui_colors, et_button, et_cancel_button, et_ingame_frame, et_primary_button, et_subwindow,
@@ -1030,7 +1032,12 @@ pub fn render_settings_window_system(
     mut rumble_queue: Option<ResMut<ControllerRumbleQueue>>,
     visual_lab_diag: Option<Res<VisualLabDiagnostics>>,
     render_settings: Option<Res<RenderSettings>>,
-    time: Res<Time>,
+    (time, screen, mut hud_layout, session): (
+        Res<Time>,
+        Option<Res<State<UiScreen>>>,
+        Option<ResMut<HudLayout>>,
+        Option<Res<ClientGameSession>>,
+    ),
     monitors: Query<(
         Entity,
         &bevy::window::Monitor,
@@ -1051,11 +1058,21 @@ pub fn render_settings_window_system(
         sync_hud_from_cvars(&mut hud, &cvars.0);
         draft.display = None;
         draft.refresh_audio_devices();
+        draft.languages =
+            crate::i18n::available_languages(session.as_deref().and_then(|s| s.vfs.as_deref()));
         *was_open = true;
     } else if cvars.is_changed() {
         draft.sync_from_cvars(&cvars.0);
         input_settings.sync_from_cvars(&cvars.0);
         sync_hud_from_cvars(&mut hud, &cvars.0);
+    }
+
+    draft.hud_editor_available = hud_layout.is_some()
+        && screen
+            .as_deref()
+            .is_some_and(|s| *s.get() == UiScreen::InGame);
+    if let Some(layout) = hud_layout.as_deref() {
+        refresh_hud_profiles(&mut draft.hud_profiles, layout);
     }
 
     let Ok(ctx) = contexts.ctx_mut() else {
@@ -1170,6 +1187,15 @@ pub fn render_settings_window_system(
             });
         });
 
+    if std::mem::take(&mut draft.open_hud_editor)
+        && draft.hud_editor_available
+        && let Some(layout) = hud_layout.as_deref_mut()
+    {
+        // Same effect as the `edithud` console command; Options closes so the editor is usable.
+        layout.editing = true;
+        close_requested = true;
+    }
+
     if close_requested {
         overlays.show_settings = false;
         draft.listening_for_command = None;
@@ -1274,7 +1300,7 @@ fn render_active_settings_page(
             render_display_tab(ui, draft, cvars, video, now, &monitor_names);
         }
         SettingsTab::Network => render_network_tab(ui, cvars),
-        SettingsTab::Game => render_game_tab(ui, cvars),
+        SettingsTab::Game => render_game_tab(ui, draft, cvars),
         SettingsTab::Downloads => render_downloads_tab(ui, cvars),
         SettingsTab::Screenshots => render_screenshots_tab(ui, cvars),
         SettingsTab::Console => render_console_tab(ui, cvars),
@@ -1293,7 +1319,7 @@ fn render_active_settings_page(
             telemetry,
             rumble_queue,
         ),
-        SettingsTab::Hud => render_hud_tab(ui, hud, cvars),
+        SettingsTab::Hud => render_hud_tab(ui, draft, hud, cvars),
         SettingsTab::ConfigImport => {
             render_import_tab(ui, draft, cvars, binds, input_settings, hud);
         }
@@ -2040,7 +2066,11 @@ fn render_audio_tab(ui: &mut egui::Ui, draft: &mut SettingsDraft, cvars: &mut Cv
                                 let selected = val.eq_ignore_ascii_case(&draft.audio_device);
                                 if ui.selectable_label(selected, label).clicked() {
                                     draft.audio_device = val.clone();
+                                    // `s_device` is `CVAR_LATCH`: the menu applies it like
+                                    // `snd_restart`, and the output stream restarts on the
+                                    // new device (`apply_output_device`).
                                     let _ = cvars.set("s_device", val);
+                                    cvars.apply_latched_cvar("s_device");
                                 }
                             }
                         });
@@ -2069,6 +2099,73 @@ fn render_audio_tab(ui: &mut egui::Ui, draft: &mut SettingsDraft, cvars: &mut Cv
     if refresh_devices {
         draft.refresh_audio_devices();
     }
+
+    ui.add_space(6.0);
+    render_gameplay_audio(ui, cvars);
+}
+
+/// Gameplay audio cues: hit sounds, announcer, voice chats and reinforcement warning.
+fn render_gameplay_audio(ui: &mut egui::Ui, cvars: &mut CvarRegistry) {
+    use crate::ui::damage::{
+        HITSOUNDS_NOBODYSHOT, HITSOUNDS_NOHEADSHOT, HITSOUNDS_NOTEAMSHOT, HITSOUNDS_ON,
+    };
+    et_subwindow(ui, "GAMEPLAY AUDIO", |ui| {
+        egui::Grid::new("settings_audio_gameplay_grid")
+            .num_columns(2)
+            .spacing([20.0, 8.0])
+            .show(ui, |ui| {
+                ui.label("Hit Sounds (cg_hitSounds)");
+                ui.horizontal_wrapped(|ui| {
+                    let flags = cvars.get_i32("cg_hitSounds").unwrap_or(HITSOUNDS_ON);
+                    let mut on = flags & HITSOUNDS_ON != 0;
+                    if ui.checkbox(&mut on, "Enabled").changed() {
+                        let next = if on {
+                            flags | HITSOUNDS_ON
+                        } else {
+                            flags & !HITSOUNDS_ON
+                        };
+                        let _ = cvars.set_i32("cg_hitSounds", next);
+                    }
+                    ui.add_enabled_ui(on, |ui| {
+                        cvar_bit_inverted(ui, cvars, "cg_hitSounds", HITSOUNDS_NOBODYSHOT, "Body");
+                        cvar_bit_inverted(ui, cvars, "cg_hitSounds", HITSOUNDS_NOHEADSHOT, "Head");
+                        cvar_bit_inverted(ui, cvars, "cg_hitSounds", HITSOUNDS_NOTEAMSHOT, "Team");
+                    });
+                });
+                ui.end_row();
+
+                ui.label("Announcer (cg_announcer)");
+                cvar_checkbox(ui, cvars, "cg_announcer", "Enabled");
+                ui.end_row();
+
+                ui.label("Voice Chats (cg_voiceChats)");
+                cvar_checkbox(ui, cvars, "cg_voiceChats", "Play voice chats");
+                ui.end_row();
+
+                ui.label("Voice Chat Text (cg_voiceText)");
+                cvar_checkbox(ui, cvars, "cg_voiceText", "Show text");
+                ui.end_row();
+
+                ui.label("Team Voice Only (cg_teamVoiceChatsOnly)");
+                cvar_checkbox(ui, cvars, "cg_teamVoiceChatsOnly", "Team only");
+                ui.end_row();
+
+                ui.label("Reinforcement Warning (cg_reinforceWarningAudio)");
+                cvar_checkbox(ui, cvars, "cg_reinforceWarningAudio", "Beep");
+                ui.end_row();
+
+                ui.label("Warning Time (cg_reinforceWarningTime)");
+                ui.horizontal(|ui| {
+                    cvar_slider_i32(ui, cvars, "cg_reinforceWarningTime", 0..=30);
+                    ui.label(
+                        egui::RichText::new("s before respawn (0 = off)")
+                            .size(11.0)
+                            .color(egui_colors::TEXT_MUTED),
+                    );
+                });
+                ui.end_row();
+            });
+    });
 }
 
 fn render_controls_tab(
@@ -2242,7 +2339,12 @@ const CUSTOM_CROSSHAIR_CHOICES: &[(&str, i32)] = &[
     ("Full Cross", 4),
 ];
 
-fn render_hud_tab(ui: &mut egui::Ui, hud: &mut HudViewModel, cvars: &mut CvarRegistry) {
+fn render_hud_tab(
+    ui: &mut egui::Ui,
+    draft: &mut SettingsDraft,
+    hud: &mut HudViewModel,
+    cvars: &mut CvarRegistry,
+) {
     et_subwindow(ui, "HUD LAYOUT", |ui| {
         egui::Grid::new("settings_hud_scale_grid")
             .num_columns(2)
@@ -2256,8 +2358,44 @@ fn render_hud_tab(ui: &mut egui::Ui, hud: &mut HudViewModel, cvars: &mut CvarReg
                     let _ = cvars.set("cg_hudScale", &format!("{:.2}", hud.hud_scale));
                 }
                 ui.end_row();
+
+                ui.label("HUD Profile (cg_altHud)");
+                ui.horizontal(|ui| {
+                    let current = cvars.get_str("cg_altHud").unwrap_or("0").to_owned();
+                    let active = hud_profile_index(&draft.hud_profiles, &current);
+                    let label = active
+                        .and_then(|i| draft.hud_profiles.get(i))
+                        .cloned()
+                        .unwrap_or_else(|| current.clone());
+                    egui::ComboBox::from_id_salt("settings_cg_altHud")
+                        .selected_text(label)
+                        .show_ui(ui, |ui| {
+                            for (i, name) in draft.hud_profiles.iter().enumerate() {
+                                if ui.selectable_label(active == Some(i), name).clicked() {
+                                    let _ = cvars.set("cg_altHud", &hud_profile_value(i, name));
+                                }
+                            }
+                        });
+                    let edit = ui
+                        .add_enabled_ui(draft.hud_editor_available, |ui| {
+                            et_button(ui, "EDIT HUD", egui::vec2(76.0, 20.0))
+                        })
+                        .inner
+                        .on_disabled_hover_text("The HUD editor (edithud) is available in game.");
+                    if edit.clicked() {
+                        draft.open_hud_editor = true;
+                    }
+                });
+                ui.end_row();
+
+                ui.label("Draw 2D HUD (cg_draw2D)");
+                cvar_checkbox(ui, cvars, "cg_draw2D", "Enabled");
+                ui.end_row();
             });
     });
+
+    ui.add_space(6.0);
+    render_view_settings(ui, cvars);
 
     ui.add_space(6.0);
 
@@ -2367,6 +2505,37 @@ fn render_hud_tab(ui: &mut egui::Ui, hud: &mut HudViewModel, cvars: &mut CvarReg
                 {
                     let _ = cvars.set_bool("cg_crosshairPulse", hud.crosshair.dynamic_spread);
                 }
+                ui.end_row();
+
+                ui.label("Crosshair Opacity (cg_crosshairAlpha)");
+                cvar_slider_f32(ui, cvars, "cg_crosshairAlpha", 0.0..=1.0);
+                ui.end_row();
+
+                ui.label("Health Tint (cg_crosshairHealth)");
+                cvar_checkbox(ui, cvars, "cg_crosshairHealth", "Colour by health");
+                ui.end_row();
+
+                ui.label("Target Names (cg_drawCrosshairNames)");
+                cvar_checkbox(ui, cvars, "cg_drawCrosshairNames", "Enabled");
+                ui.end_row();
+
+                ui.label("Target Info (cg_drawCrosshairInfo)");
+                cvar_bits(
+                    ui,
+                    cvars,
+                    "cg_drawCrosshairInfo",
+                    7,
+                    &[(1, "Health bar"), (2, "Class"), (4, "Rank")],
+                );
+                ui.end_row();
+
+                ui.label("Weapon Stability (cg_drawSpreadScale)");
+                cvar_choice(
+                    ui,
+                    cvars,
+                    "cg_drawSpreadScale",
+                    &[("Off", 0), ("Scoped weapons", 1), ("Always", 2)],
+                );
                 ui.end_row();
 
                 ui.label("Crosshair Color Preset");
@@ -2555,6 +2724,7 @@ pub const KEYBIND_CATEGORIES: &[(&str, &[(&str, &str)])] = &[
             ("Prone", "+prone"),
             ("Walk", "+speed"),
             ("Sprint", "+sprint"),
+            ("Center View", "centerview"),
         ],
     ),
     (
@@ -2577,6 +2747,10 @@ pub const KEYBIND_CATEGORIES: &[(&str, &[(&str, &str)])] = &[
             ("Slot 6 - Special 2", "weaponbank 6"),
             ("Slot 7 - Special 3", "weaponbank 7"),
             ("Slot 8 - Binoculars", "weaponbank 8"),
+            ("Slot 9", "weaponbank 9"),
+            ("Slot 10", "weaponbank 10"),
+            ("Zoom In", "zoomin"),
+            ("Zoom Out", "zoomout"),
         ],
     ),
     (
@@ -2695,6 +2869,8 @@ pub fn register_settings_cvars(reg: &mut CvarRegistry) {
         ),
         ("cg_autoswitch", "1", CvarFlags::ARCHIVE),
         ("cg_autoFolders", "0", CvarFlags::ARCHIVE),
+        // `cg_drawGun` (ET:Legacy `cg_cvars.c`; read by `render::viewmodel`).
+        ("cg_drawGun", "1", CvarFlags::ARCHIVE),
         ("cg_customCrosshair", "0", CvarFlags::ARCHIVE),
         ("cg_customCrosshairCrossWidth", "2.0", CvarFlags::ARCHIVE),
         ("cg_customCrosshairCrossGap", "4.0", CvarFlags::ARCHIVE),
@@ -2884,6 +3060,170 @@ fn cvar_choice(ui: &mut egui::Ui, reg: &mut CvarRegistry, name: &str, choices: &
         });
 }
 
+/// One checkbox per bit of a bitmask cvar (`cg_drawCrosshairInfo`, `cg_hitSounds`, ...).
+fn cvar_bits(
+    ui: &mut egui::Ui,
+    reg: &mut CvarRegistry,
+    name: &str,
+    default: i32,
+    bits: &[(i32, &str)],
+) {
+    ui.horizontal_wrapped(|ui| {
+        let mut flags = reg.get_i32(name).unwrap_or(default);
+        let mut changed = false;
+        for &(bit, label) in bits {
+            let mut on = flags & bit != 0;
+            if ui.checkbox(&mut on, label).changed() {
+                flags = if on { flags | bit } else { flags & !bit };
+                changed = true;
+            }
+        }
+        if changed {
+            let _ = reg.set_i32(name, flags);
+        }
+    });
+}
+
+/// Like [`cvar_checkbox`] but the checkbox shows the *inverse* of a "disable" bit.
+fn cvar_bit_inverted(ui: &mut egui::Ui, reg: &mut CvarRegistry, name: &str, bit: i32, label: &str) {
+    let flags = reg.get_i32(name).unwrap_or(0);
+    let mut on = flags & bit == 0;
+    if ui.checkbox(&mut on, label).changed() {
+        let _ = reg.set_i32(name, if on { flags & !bit } else { flags | bit });
+    }
+}
+
+/// `cg_altHud` value -> index into `HudLayout::huds` names (`hud_layout::select_hud_index`).
+#[must_use]
+pub fn hud_profile_index(names: &[String], value: &str) -> Option<usize> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Some(0);
+    }
+    names
+        .iter()
+        .position(|n| n.eq_ignore_ascii_case(value))
+        .or_else(|| value.parse::<usize>().ok().filter(|&i| i < names.len()))
+}
+
+/// `cg_altHud` value written when picking HUD `index` (`0` for the stock HUD, else its name).
+#[must_use]
+pub fn hud_profile_value(index: usize, name: &str) -> String {
+    if index == 0 {
+        "0".to_owned()
+    } else {
+        name.to_owned()
+    }
+}
+
+/// Copies the HUD profile names out of [`HudLayout`] without reallocating when unchanged.
+fn refresh_hud_profiles(names: &mut Vec<String>, layout: &HudLayout) {
+    let same = names.len() == layout.huds.len()
+        && names.iter().zip(&layout.huds).all(|(n, h)| *n == h.name);
+    if !same {
+        names.clear();
+        names.extend(layout.huds.iter().map(|h| h.name.clone()));
+    }
+}
+
+/// View & HUD page: weapon model, compass, readouts, damage feedback and hints
+/// (`options_customise_hud.menu` / ET:Legacy `cg_cvars.c`).
+fn render_view_settings(ui: &mut egui::Ui, cvars: &mut CvarRegistry) {
+    et_subwindow(ui, "VIEW & COMPASS", |ui| {
+        egui::Grid::new("settings_view_grid")
+            .num_columns(2)
+            .spacing([20.0, 8.0])
+            .show(ui, |ui| {
+                ui.label("Weapon Model (cg_drawGun)");
+                cvar_choice(
+                    ui,
+                    cvars,
+                    "cg_drawGun",
+                    &[("Hidden", 0), ("Shown", 1), ("Melee & grenades only", 2)],
+                );
+                ui.end_row();
+
+                ui.label("Compass (cg_drawCompass)");
+                cvar_checkbox(ui, cvars, "cg_drawCompass", "Enabled");
+                ui.end_row();
+
+                ui.label("Compass Style (cg_compassStyle)");
+                cvar_bits(
+                    ui,
+                    cvars,
+                    "cg_compassStyle",
+                    crate::ui::compass::COMPASS_DECOR | crate::ui::compass::COMPASS_CARDINAL_POINTS,
+                    &[
+                        (crate::ui::compass::COMPASS_SQUARE, "Square"),
+                        (crate::ui::compass::COMPASS_DECOR, "Decor"),
+                        (crate::ui::compass::COMPASS_CARDINAL_POINTS, "Cardinals"),
+                        (crate::ui::compass::COMPASS_POINT_TOWARD_NORTH, "North up"),
+                    ],
+                );
+                ui.end_row();
+
+                ui.label("Environmental Awareness (cg_drawEnvAwareness)");
+                cvar_bits(
+                    ui,
+                    cvars,
+                    "cg_drawEnvAwareness",
+                    7,
+                    &[(1, "Items"), (2, "Secondary"), (4, "Primary")],
+                );
+                ui.end_row();
+
+                ui.label("Cursor Hints (cg_cursorHints)");
+                cvar_checkbox(ui, cvars, "cg_cursorHints", "Enabled");
+                ui.end_row();
+            });
+    });
+
+    ui.add_space(6.0);
+
+    et_subwindow(ui, "READOUTS", |ui| {
+        egui::Grid::new("settings_readouts_grid")
+            .num_columns(2)
+            .spacing([20.0, 8.0])
+            .show(ui, |ui| {
+                for (name, label) in [
+                    ("cg_drawFPS", "Frame Rate (cg_drawFPS)"),
+                    ("cg_drawSpeed", "Speed (cg_drawSpeed)"),
+                    ("cg_drawTime", "Clock (cg_drawTime)"),
+                    ("cg_drawPing", "Ping (cg_drawPing)"),
+                    ("cg_drawSnapshot", "Snapshot Info (cg_drawSnapshot)"),
+                    ("cg_lagometer", "Lagometer (cg_lagometer)"),
+                    (
+                        "cg_drawReinforcementTime",
+                        "Reinforcement Timer (cg_drawReinforcementTime)",
+                    ),
+                ] {
+                    ui.label(label);
+                    cvar_checkbox(ui, cvars, name, "Show");
+                    ui.end_row();
+                }
+            });
+    });
+
+    ui.add_space(6.0);
+
+    et_subwindow(ui, "DAMAGE FEEDBACK", |ui| {
+        egui::Grid::new("settings_damage_grid")
+            .num_columns(2)
+            .spacing([20.0, 8.0])
+            .show(ui, |ui| {
+                ui.label("Blood Flash (cg_bloodFlash)");
+                cvar_slider_f32(ui, cvars, "cg_bloodFlash", 0.0..=1.0);
+                ui.end_row();
+
+                ui.label("Damage Blend (cg_bloodDamageBlend)");
+                cvar_slider_f32(ui, cvars, "cg_bloodDamageBlend", 0.0..=1.0);
+                ui.end_row();
+            });
+    });
+
+    ui.add_space(6.0);
+}
+
 #[allow(clippy::too_many_lines)]
 fn render_display_tab(
     ui: &mut egui::Ui,
@@ -2983,7 +3323,7 @@ fn render_display_tab(
             if et_button(ui, "VID_RESTART", egui::vec2(110.0, 24.0)).clicked()
                 && let Some(video) = video
             {
-                video.restart_requested = true;
+                video.request_vid_restart(cvars);
             }
             if et_cancel_button(ui, "RESET", egui::vec2(82.0, 24.0)).clicked() {
                 *display = DisplayDraft::from_cvars(cvars);
@@ -3110,7 +3450,7 @@ fn render_network_tab(ui: &mut egui::Ui, cvars: &mut CvarRegistry) {
     });
 }
 
-fn render_game_tab(ui: &mut egui::Ui, cvars: &mut CvarRegistry) {
+fn render_game_tab(ui: &mut egui::Ui, draft: &SettingsDraft, cvars: &mut CvarRegistry) {
     et_subwindow(ui, "PLAYER IDENTITY", |ui| {
         ui.horizontal(|ui| {
             ui.label("Name");
@@ -3168,6 +3508,59 @@ fn render_game_tab(ui: &mut egui::Ui, cvars: &mut CvarRegistry) {
                 });
                 ui.end_row();
             });
+    });
+    ui.add_space(6.0);
+    et_subwindow(ui, "CHAT & QUICK MESSAGES", |ui| {
+        egui::Grid::new("settings_game_chat_grid")
+            .num_columns(2)
+            .spacing([20.0, 8.0])
+            .show(ui, |ui| {
+                ui.label("Quick Chat Keys (cg_quickMessageAlt)");
+                cvar_choice(
+                    ui,
+                    cvars,
+                    "cg_quickMessageAlt",
+                    &[("Letters", 0), ("Numbers", 1)],
+                );
+                ui.end_row();
+                ui.label("Team Chats Only (cg_teamChatsOnly)");
+                cvar_checkbox(ui, cvars, "cg_teamChatsOnly", "Hide global chat");
+                ui.end_row();
+                ui.label("Name Mentions (cg_teamChatMention)");
+                cvar_checkbox(ui, cvars, "cg_teamChatMention", "Highlight & beep");
+                ui.end_row();
+                ui.label("Chat Line Time (cg_teamChatTime)");
+                ui.horizontal(|ui| {
+                    cvar_slider_i32(ui, cvars, "cg_teamChatTime", 1000..=30000);
+                    ui.label(egui::RichText::new("ms").size(11.0));
+                });
+                ui.end_row();
+            });
+    });
+    ui.add_space(6.0);
+    et_subwindow(ui, "LANGUAGE", |ui| {
+        ui.horizontal(|ui| {
+            ui.label("UI Language (cl_lang)");
+            let current = cvars
+                .get_str("cl_lang")
+                .unwrap_or(crate::i18n::DEFAULT_LANGUAGE)
+                .to_owned();
+            egui::ComboBox::from_id_salt("settings_cl_lang")
+                .selected_text(crate::i18n::language_name(&current))
+                .show_ui(ui, |ui| {
+                    for code in &draft.languages {
+                        let selected = code.eq_ignore_ascii_case(&current);
+                        if ui
+                            .selectable_label(selected, crate::i18n::language_name(code))
+                            .clicked()
+                            && !selected
+                        {
+                            // Applied next frame by `i18n::apply_language_system`.
+                            let _ = cvars.set("cl_lang", code);
+                        }
+                    }
+                });
+        });
     });
 }
 
@@ -3596,7 +3989,7 @@ seta cl_guid "ABCDEF"
         cvars.set("s_volume", "0.32").unwrap();
         cvars.set("s_musicvolume", "0.15").unwrap();
         cvars.set_bool("s_muteWhenUnfocused", true).unwrap();
-        cvars.set("s_device", "USB DAC").unwrap();
+        cvars.force_set("s_device", "USB DAC").unwrap();
         cvars.set_i32("r_shadowQuality", 3).unwrap();
 
         let mut draft = SettingsDraft::default();
@@ -3713,5 +4106,132 @@ seta cl_guid "ABCDEF"
         // While listening, Esc never closes Options directly.
         draft.listening_for_command = Some("+back".to_owned());
         assert!(!escape_closes_options(&mut draft, true));
+    }
+
+    /// Cvars bound by the View & HUD, Audio and Game pages added for #302.
+    const ISSUE_302_CVARS: &[&str] = &[
+        "cg_altHud",
+        "cg_draw2D",
+        "cg_drawGun",
+        "cg_drawEnvAwareness",
+        "cg_cursorHints",
+        "cg_drawFPS",
+        "cg_drawSpeed",
+        "cg_drawTime",
+        "cg_drawPing",
+        "cg_drawSnapshot",
+        "cg_lagometer",
+        "cg_drawReinforcementTime",
+        "cg_crosshairAlpha",
+        "cg_crosshairHealth",
+        "cg_drawCrosshairNames",
+        "cg_drawCrosshairInfo",
+        "cg_drawSpreadScale",
+        "cg_announcer",
+        "cg_voiceChats",
+        "cg_voiceText",
+        "cg_teamVoiceChatsOnly",
+        "cg_reinforceWarningAudio",
+        "cg_reinforceWarningTime",
+        "cg_quickMessageAlt",
+        "cg_teamChatsOnly",
+        "cg_teamChatMention",
+        "cg_teamChatTime",
+        "cl_lang",
+    ];
+
+    fn registry_with_option_cvars() -> CvarStore {
+        let mut store = CvarStore::default();
+        crate::ui::hud_timers::register_timer_cvars(&mut store);
+        crate::ui::chat::register_chat_cvars(&mut store);
+        let reg = &mut store.0;
+        register_settings_cvars(reg);
+        crate::ui::crosshair::register_crosshair_cvars(reg);
+        crate::ui::hazards::register_env_awareness_cvars(reg);
+        crate::ui::overlays::register_overlay_cvars(reg);
+        crate::ui::hud_layout::register_hud_layout_cvars(reg);
+        crate::audio::settings::register_audio_cvars(reg);
+        crate::i18n::register_i18n_cvars(reg);
+        store
+    }
+
+    #[test]
+    fn options_pages_bind_registered_archived_cvars() {
+        let store = registry_with_option_cvars();
+        for name in ISSUE_302_CVARS {
+            let cvar = store
+                .0
+                .get(name)
+                .unwrap_or_else(|| panic!("{name} is not registered"));
+            assert!(
+                cvar.flags().contains(CvarFlags::ARCHIVE),
+                "{name} must be archived so Options changes persist"
+            );
+        }
+    }
+
+    #[test]
+    fn rendering_hud_audio_and_game_pages_never_writes_cvars() {
+        let mut store = registry_with_option_cvars();
+        let mut draft = SettingsDraft {
+            hud_profiles: vec!["0".to_owned(), "1".to_owned(), "custom1".to_owned()],
+            languages: vec!["en".to_owned(), "de".to_owned()],
+            ..SettingsDraft::default()
+        };
+        let mut hud = HudViewModel::default();
+        let before = store.0.generation();
+        let ctx = egui::Context::default();
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                render_hud_tab(ui, &mut draft, &mut hud, &mut store.0);
+                render_audio_tab(ui, &mut draft, &mut store.0);
+                render_game_tab(ui, &draft, &mut store.0);
+            });
+            out.textures_delta.clear();
+        }
+        assert_eq!(
+            store.0.generation(),
+            before,
+            "idle pages must not touch cvars"
+        );
+        assert!(!draft.open_hud_editor);
+    }
+
+    #[test]
+    fn hud_profile_selection_round_trips_cg_alt_hud() {
+        let names = vec!["0".to_owned(), "1".to_owned(), "Custom1".to_owned()];
+        assert_eq!(hud_profile_index(&names, ""), Some(0));
+        assert_eq!(hud_profile_index(&names, "0"), Some(0));
+        assert_eq!(hud_profile_index(&names, "custom1"), Some(2));
+        assert_eq!(hud_profile_index(&names, "1"), Some(1));
+        assert_eq!(hud_profile_index(&names, "missing"), None);
+        assert_eq!(hud_profile_value(0, "0"), "0");
+        assert_eq!(hud_profile_value(2, "Custom1"), "Custom1");
+        for (i, name) in names.iter().enumerate() {
+            assert_eq!(
+                hud_profile_index(&names, &hud_profile_value(i, name)),
+                Some(i)
+            );
+        }
+    }
+
+    #[test]
+    fn new_weapon_and_view_binds_have_remap_rows() {
+        let all: Vec<&str> = KEYBIND_CATEGORIES
+            .iter()
+            .flat_map(|(_, actions)| actions.iter().map(|(_, c)| *c))
+            .collect();
+        for cmd in [
+            "weaponbank 9",
+            "weaponbank 10",
+            "zoomin",
+            "zoomout",
+            "centerview",
+            "MapZoomIn",
+            "+stats",
+            "+topshots",
+        ] {
+            assert!(all.contains(&cmd), "{cmd} has no Controls remap row");
+        }
     }
 }

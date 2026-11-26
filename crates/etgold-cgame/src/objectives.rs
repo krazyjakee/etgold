@@ -1,6 +1,8 @@
 //! Wolfenstein: Enemy Territory configstring indices, map objective & spawnpoint models,
 //! fireteam/vote/match timer state, and [`ConfigstringDecoder`] for Issue #27.
 
+use std::collections::BTreeMap;
+
 use etgold_cvar::{CmdArgs, InfoString, strip_colors};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
@@ -1478,11 +1480,378 @@ impl DlightStyle {
     }
 }
 
+/// `MAX_MAPS_PER_CAMPAIGN` (`bg_public.h`).
+pub const MAX_MAPS_PER_CAMPAIGN: usize = 10;
+/// `MAX_OBJECTIVES` (`bg_public.h`): `CS_MULTI_OBJECTIVE` keys `x1..x8` / `a1..a8`.
+pub const MAX_OBJECTIVES: usize = 8;
+
+/// One `CS_MULTI_OBJECTIVE` entry (`G_ScriptAction_ObjectiveStatus`: `0` default, `1`
+/// complete, `2` failed).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ObjectiveStatus {
+    /// Not yet resolved (`0`, or the key is absent).
+    #[default]
+    Default,
+    /// Objective accomplished (`1`).
+    Complete,
+    /// Objective failed (`2`).
+    Failed,
+}
+
+impl ObjectiveStatus {
+    /// `Q_atoi(Info_ValueForKey(cs, "x<N>"))` → status.
+    #[must_use]
+    pub fn from_i32(v: i32) -> Self {
+        match v {
+            1 => Self::Complete,
+            2 => Self::Failed,
+            _ => Self::Default,
+        }
+    }
+}
+
+/// `CS_MULTI_OBJECTIVE` (`15`): per-team limbo objective status (`x<N>` Axis, `a<N>` Allies,
+/// `N = 1..=MAX_OBJECTIVES`; `cg_limbopanel.c` / `cg_info.c`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MultiObjectiveStatus {
+    /// Axis objective status, objective `N` at index `N - 1`.
+    pub axis: [ObjectiveStatus; MAX_OBJECTIVES],
+    /// Allied objective status.
+    pub allies: [ObjectiveStatus; MAX_OBJECTIVES],
+}
+
+impl MultiObjectiveStatus {
+    /// Decode the `CS_MULTI_OBJECTIVE` info string.
+    #[must_use]
+    pub fn parse(value: &str) -> Self {
+        let info = InfoString::parse(value);
+        let read = |prefix: char| {
+            std::array::from_fn(|i| {
+                ObjectiveStatus::from_i32(c_atoi(
+                    info.get(&format!("{prefix}{}", i + 1)).unwrap_or(""),
+                ))
+            })
+        };
+        Self {
+            axis: read('x'),
+            allies: read('a'),
+        }
+    }
+
+    /// Status of 0-based objective `index` for `team` (`Default` for spectators / out of range).
+    #[must_use]
+    pub fn status(&self, team: Team, index: usize) -> ObjectiveStatus {
+        let table = match team {
+            Team::Axis => &self.axis,
+            Team::Allies => &self.allies,
+            Team::Spectator | Team::Free => return ObjectiveStatus::Default,
+        };
+        table.get(index).copied().unwrap_or_default()
+    }
+}
+
+/// Full `CS_OID_DATA` entry (`oidInfo_t`, `CG_ParseOIDInfo`). Absent keys keep the reference's
+/// memset defaults (`0`, empty name, no custom image).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct OidInfo {
+    /// `e`: entity number of the objective's target (`entityNum`).
+    pub entity_num: i32,
+    /// `o`: objective flags (`objflags`, e.g. `CONSTRUCTIBLE_*` / `OBJECTIVE_*` bits).
+    pub objflags: i32,
+    /// `s`: `trigger_objective_info` spawnflags.
+    pub spawnflags: i32,
+    /// `cix`: `CS_SHADERS` index of the Axis custom command-map icon.
+    pub custom_image_axis: Option<i32>,
+    /// `cia`: `CS_SHADERS` index of the Allied custom command-map icon.
+    pub custom_image_allies: Option<i32>,
+    /// `n`: display name (`track`).
+    pub name: String,
+    /// `x` / `y` / `z` origin (integer `Q_atoi` units, Z-up).
+    pub origin: Vec3,
+}
+
+impl OidInfo {
+    /// Decode a `CS_OID_DATA + i` string; `None` when cleared (`!info || !*info`).
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        if value.is_empty() {
+            return None;
+        }
+        let info = InfoString::parse(value);
+        let int = |key: &str| info.get(key).filter(|v| !v.is_empty()).map(c_atoi);
+        Some(Self {
+            entity_num: int("e").unwrap_or(0),
+            objflags: int("o").unwrap_or(0),
+            spawnflags: int("s").unwrap_or(0),
+            custom_image_axis: int("cix"),
+            custom_image_allies: int("cia"),
+            name: info.get("n").unwrap_or("").to_owned(),
+            origin: Vec3::new(
+                int("x").unwrap_or(0) as f32,
+                int("y").unwrap_or(0) as f32,
+                int("z").unwrap_or(0) as f32,
+            ),
+        })
+    }
+}
+
+/// Per-team campaign XP table `[map][skill]` (`cgs.tdbAxisMapsXP` / `tdbAlliedMapsXP`).
+pub type CampaignMapsXp = [[i32; SK_NUM_SKILLS]; MAX_MAPS_PER_CAMPAIGN];
+
+/// `CG_ParseTeamXPs`: whitespace tokens, map-major (`SK_NUM_SKILLS` values per map), stopping at
+/// the first missing token.
+#[must_use]
+pub fn parse_team_maps_xp(value: &str) -> CampaignMapsXp {
+    let mut table = [[0; SK_NUM_SKILLS]; MAX_MAPS_PER_CAMPAIGN];
+    let mut tokens = value.split_ascii_whitespace();
+    for map in &mut table {
+        for skill in map.iter_mut() {
+            let Some(token) = tokens.next() else {
+                return table;
+            };
+            *skill = c_atoi(token);
+        }
+    }
+    table
+}
+
+/// `"<entnum>\<description>"` info strings (`CS_SCRIPT_MOVER_NAMES` / `CS_CONSTRUCTION_NAMES`)
+/// keyed by entity number.
+#[must_use]
+pub fn parse_entity_names(value: &str) -> BTreeMap<i32, String> {
+    InfoString::parse(value)
+        .iter()
+        .filter_map(|(k, v)| Some((k.trim().parse::<i32>().ok()?, v.to_owned())))
+        .collect()
+}
+
+/// Configstrings that [`ConfigstringDecoder::decode`] still reports as
+/// [`DecodedConfigstring::Other`] (or, for `CS_OID_DATA`, only partially), decoded in full by
+/// [`ConfigstringDecoder::decode_extended`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum ExtendedConfigstring {
+    /// `CS_MULTI_OBJECTIVE` (`15`).
+    MultiObjective(MultiObjectiveStatus),
+    /// `CS_ROUNDSCORES1` (Axis) / `CS_ROUNDSCORES2` (Allies): bitmask of campaign maps won
+    /// (`g_axiswins` / `g_alliedwins`, bit `i` = map `i`; `cg.teamWonRounds`).
+    RoundScores {
+        /// Team the mask belongs to.
+        team: Team,
+        /// Won-maps bitmask.
+        won_maps: i32,
+    },
+    /// `CS_SCRIPT_MOVER_NAMES` (`28`): `script_mover` `description` by entity number.
+    ScriptMoverNames(BTreeMap<i32, String>),
+    /// `CS_CONSTRUCTION_NAMES` (`29`): constructible marker `description` by entity number.
+    ConstructionNames(BTreeMap<i32, String>),
+    /// `CS_AXIS_MAPS_XP` / `CS_ALLIED_MAPS_XP` (`34` / `35`).
+    TeamMapsXp {
+        /// Team the table belongs to.
+        team: Team,
+        /// `[map][skill]` XP.
+        xp: Box<CampaignMapsXp>,
+    },
+    /// `CS_INTERMISSION_START_TIME` (`36`): server time intermission began
+    /// (`cgs.intermissionStartTime`).
+    IntermissionStartTime(i32),
+    /// `CS_FILTERCAMS` (`39`): `g_filtercams` (`cg.filtercams`).
+    FilterCams(bool),
+    /// `CS_CUSTMOTD + line` (`905..911`): `server_motd0..5`.
+    CustomMotd {
+        /// Line (`0..MAX_MOTDLINES`).
+        line: u8,
+        /// Line text (empty when unset).
+        text: String,
+    },
+    /// `CS_OID_DATA + index`: full `oidInfo_t` (`None` when cleared).
+    OidData {
+        /// Objective index (`0..MAX_OID_TRIGGERS`).
+        index: u8,
+        /// Decoded entry.
+        info: Option<OidInfo>,
+    },
+}
+
+/// Objective / campaign / name-table configstring state kept beside
+/// [`crate::state::CGameState`] (applied via [`Self::apply_configstring`] for every
+/// configstring).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ObjectiveConfigState {
+    /// `CS_MULTI_OBJECTIVE`.
+    pub multi_objective: MultiObjectiveStatus,
+    /// `[Axis, Allies]` won-campaign-maps bitmasks (`CS_ROUNDSCORES1` / `2`).
+    pub won_maps: [i32; 2],
+    /// `CS_SCRIPT_MOVER_NAMES`.
+    pub script_mover_names: BTreeMap<i32, String>,
+    /// `CS_CONSTRUCTION_NAMES`.
+    pub construction_names: BTreeMap<i32, String>,
+    /// `CS_AXIS_MAPS_XP`.
+    pub axis_maps_xp: CampaignMapsXp,
+    /// `CS_ALLIED_MAPS_XP`.
+    pub allied_maps_xp: CampaignMapsXp,
+    /// `CS_INTERMISSION_START_TIME` (`0` when unset).
+    pub intermission_start_time_ms: i32,
+    /// `CS_FILTERCAMS`.
+    pub filter_cams: bool,
+    /// `CS_CUSTMOTD + 0..6`.
+    pub custom_motd: [String; MAX_MOTDLINES as usize],
+    /// Full `CS_OID_DATA` entries by objective index.
+    pub oid_info: BTreeMap<u8, OidInfo>,
+}
+
+impl ObjectiveConfigState {
+    /// Decode and apply `(index, value)`; returns `true` when the index is one of
+    /// [`ExtendedConfigstring`]'s.
+    pub fn apply_configstring(&mut self, index: u16, value: &str) -> bool {
+        let Some(decoded) = ConfigstringDecoder::decode_extended(index, value) else {
+            return false;
+        };
+        match decoded {
+            ExtendedConfigstring::MultiObjective(status) => self.multi_objective = status,
+            ExtendedConfigstring::RoundScores { team, won_maps } => {
+                self.won_maps[usize::from(team == Team::Allies)] = won_maps;
+            }
+            ExtendedConfigstring::ScriptMoverNames(names) => self.script_mover_names = names,
+            ExtendedConfigstring::ConstructionNames(names) => self.construction_names = names,
+            ExtendedConfigstring::TeamMapsXp { team, xp } => match team {
+                Team::Allies => self.allied_maps_xp = *xp,
+                _ => self.axis_maps_xp = *xp,
+            },
+            ExtendedConfigstring::IntermissionStartTime(t) => self.intermission_start_time_ms = t,
+            ExtendedConfigstring::FilterCams(on) => self.filter_cams = on,
+            ExtendedConfigstring::CustomMotd { line, text } => {
+                if let Some(slot) = self.custom_motd.get_mut(usize::from(line)) {
+                    *slot = text;
+                }
+            }
+            ExtendedConfigstring::OidData { index, info } => match info {
+                Some(info) => {
+                    self.oid_info.insert(index, info);
+                }
+                None => {
+                    self.oid_info.remove(&index);
+                }
+            },
+        }
+        true
+    }
+
+    /// Display name of a `script_mover` / constructible marker under the crosshair
+    /// (`CG_DrawCrosshairNames`): movers first, then construction names.
+    #[must_use]
+    pub fn entity_display_name(&self, entity_num: i32) -> Option<&str> {
+        self.script_mover_names
+            .get(&entity_num)
+            .or_else(|| self.construction_names.get(&entity_num))
+            .map(String::as_str)
+    }
+
+    /// Winner of campaign map `map` (`cg_debriefing.c`: Axis bit checked first).
+    #[must_use]
+    pub fn campaign_map_winner(&self, map: usize) -> Option<Team> {
+        let bit = 1_i32.checked_shl(u32::try_from(map).ok()?)?;
+        if self.won_maps[0] & bit != 0 {
+            Some(Team::Axis)
+        } else if self.won_maps[1] & bit != 0 {
+            Some(Team::Allies)
+        } else {
+            None
+        }
+    }
+
+    /// Campaign maps won by `[Axis, Allies]` over the first `map_count` maps.
+    #[must_use]
+    pub fn campaign_wins(&self, map_count: usize) -> [usize; 2] {
+        (0..map_count.min(MAX_MAPS_PER_CAMPAIGN)).fold([0, 0], |mut acc, map| {
+            match self.campaign_map_winner(map) {
+                Some(Team::Axis) => acc[0] += 1,
+                Some(Team::Allies) => acc[1] += 1,
+                _ => {}
+            }
+            acc
+        })
+    }
+
+    /// Total campaign XP per skill for `team` (summed over maps).
+    #[must_use]
+    pub fn team_campaign_xp(&self, team: Team) -> [i32; SK_NUM_SKILLS] {
+        let table = match team {
+            Team::Allies => &self.allied_maps_xp,
+            _ => &self.axis_maps_xp,
+        };
+        let mut total = [0_i32; SK_NUM_SKILLS];
+        for map in table {
+            for (sum, xp) in total.iter_mut().zip(map) {
+                *sum = sum.saturating_add(*xp);
+            }
+        }
+        total
+    }
+
+    /// Custom MOTD lines up to the first empty one (`CG_createMOTDWindow`).
+    pub fn motd_lines(&self) -> impl Iterator<Item = &str> {
+        self.custom_motd
+            .iter()
+            .map(String::as_str)
+            .take_while(|line| !line.is_empty())
+    }
+}
+
 /// Stateless decoder translating raw Protocol 84 `(index, value)` configstrings into typed
 /// [`DecodedConfigstring`] updates.
 pub struct ConfigstringDecoder;
 
 impl ConfigstringDecoder {
+    /// Decode the objective / campaign / name-table configstrings of [`ExtendedConfigstring`]
+    /// (`None` for every other index).
+    #[must_use]
+    pub fn decode_extended(index: u16, value: &str) -> Option<ExtendedConfigstring> {
+        Some(match index {
+            CS_MULTI_OBJECTIVE => {
+                ExtendedConfigstring::MultiObjective(MultiObjectiveStatus::parse(value))
+            }
+            CS_ROUNDSCORES1 | CS_ROUNDSCORES2 => ExtendedConfigstring::RoundScores {
+                team: if index == CS_ROUNDSCORES1 {
+                    Team::Axis
+                } else {
+                    Team::Allies
+                },
+                won_maps: c_atoi(value),
+            },
+            CS_SCRIPT_MOVER_NAMES => {
+                ExtendedConfigstring::ScriptMoverNames(parse_entity_names(value))
+            }
+            CS_CONSTRUCTION_NAMES => {
+                ExtendedConfigstring::ConstructionNames(parse_entity_names(value))
+            }
+            CS_AXIS_MAPS_XP | CS_ALLIED_MAPS_XP => ExtendedConfigstring::TeamMapsXp {
+                team: if index == CS_AXIS_MAPS_XP {
+                    Team::Axis
+                } else {
+                    Team::Allies
+                },
+                xp: Box::new(parse_team_maps_xp(value)),
+            },
+            CS_INTERMISSION_START_TIME => {
+                ExtendedConfigstring::IntermissionStartTime(c_atoi(value))
+            }
+            CS_FILTERCAMS => ExtendedConfigstring::FilterCams(c_atoi(value) != 0),
+            i if (CS_CUSTMOTD..(CS_CUSTMOTD + MAX_MOTDLINES)).contains(&i) => {
+                ExtendedConfigstring::CustomMotd {
+                    line: (i - CS_CUSTMOTD) as u8,
+                    text: value.to_owned(),
+                }
+            }
+            i if (CS_OID_DATA..(CS_OID_DATA + MAX_OID_TRIGGERS)).contains(&i) => {
+                ExtendedConfigstring::OidData {
+                    index: (i - CS_OID_DATA) as u8,
+                    info: OidInfo::parse(value),
+                }
+            }
+            _ => return None,
+        })
+    }
+
     /// Decode a single configstring entry `(index, value)`.
     #[must_use]
     pub fn decode(index: u16, value: &str) -> DecodedConfigstring {
@@ -2037,5 +2406,115 @@ mod tests {
         );
         assert_eq!(strip_localization_markers("plain"), "plain");
         assert_eq!(strip_localization_markers("end[lon]"), "end");
+    }
+
+    #[test]
+    fn extended_configstrings_decode_objective_campaign_and_name_tables() {
+        // #305: every index below used to fall through to `DecodedConfigstring::Other`.
+        let mut st = ObjectiveConfigState::default();
+        assert!(st.apply_configstring(CS_MULTI_OBJECTIVE, r"\x1\1\a1\2\x3\2"));
+        assert_eq!(
+            st.multi_objective.status(Team::Axis, 0),
+            ObjectiveStatus::Complete
+        );
+        assert_eq!(
+            st.multi_objective.status(Team::Allies, 0),
+            ObjectiveStatus::Failed
+        );
+        assert_eq!(
+            st.multi_objective.status(Team::Axis, 2),
+            ObjectiveStatus::Failed
+        );
+        assert_eq!(
+            st.multi_objective.status(Team::Allies, 1),
+            ObjectiveStatus::Default
+        );
+        assert_eq!(
+            st.multi_objective.status(Team::Spectator, 0),
+            ObjectiveStatus::Default
+        );
+
+        // `g_axiswins` / `g_alliedwins` bitmasks: Axis won map 0 and 2, Allies map 1.
+        assert!(st.apply_configstring(CS_ROUNDSCORES1, "5"));
+        assert!(st.apply_configstring(CS_ROUNDSCORES2, "2"));
+        assert_eq!(st.won_maps, [5, 2]);
+        assert_eq!(st.campaign_map_winner(0), Some(Team::Axis));
+        assert_eq!(st.campaign_map_winner(1), Some(Team::Allies));
+        assert_eq!(st.campaign_map_winner(3), None);
+        assert_eq!(st.campaign_map_winner(64), None);
+        assert_eq!(st.campaign_wins(3), [2, 1]);
+
+        assert!(st.apply_configstring(CS_SCRIPT_MOVER_NAMES, r"\120\the Tank\121\Truck"));
+        assert!(st.apply_configstring(CS_CONSTRUCTION_NAMES, r"\300\Command Post"));
+        assert_eq!(st.entity_display_name(120), Some("the Tank"));
+        assert_eq!(st.entity_display_name(121), Some("Truck"));
+        assert_eq!(st.entity_display_name(300), Some("Command Post"));
+        assert_eq!(st.entity_display_name(5), None);
+        // `g_main.c` clears the mover names on map start.
+        assert!(st.apply_configstring(CS_SCRIPT_MOVER_NAMES, ""));
+        assert_eq!(st.entity_display_name(120), None);
+
+        // Two maps of 7 skills; a truncated third map stops parsing (`CG_ParseTeamXPs`).
+        assert!(st.apply_configstring(CS_AXIS_MAPS_XP, "1 2 3 4 5 6 7 10 20 30 40 50 60 70 99"));
+        assert!(st.apply_configstring(CS_ALLIED_MAPS_XP, "8 0 0 0 0 0 1"));
+        assert_eq!(st.axis_maps_xp[1], [10, 20, 30, 40, 50, 60, 70]);
+        assert_eq!(st.axis_maps_xp[2][0], 99);
+        assert_eq!(
+            st.team_campaign_xp(Team::Axis),
+            [11 + 99, 22, 33, 44, 55, 66, 77]
+        );
+        assert_eq!(st.team_campaign_xp(Team::Allies), [8, 0, 0, 0, 0, 0, 1]);
+
+        assert!(st.apply_configstring(CS_INTERMISSION_START_TIME, "123456"));
+        assert_eq!(st.intermission_start_time_ms, 123_456);
+        assert!(st.apply_configstring(CS_FILTERCAMS, "1"));
+        assert!(st.filter_cams);
+        assert!(st.apply_configstring(CS_FILTERCAMS, "0"));
+        assert!(!st.filter_cams);
+
+        assert!(st.apply_configstring(CS_CUSTMOTD, "Welcome"));
+        assert!(st.apply_configstring(CS_CUSTMOTD + 1, "^1Rules"));
+        assert!(st.apply_configstring(CS_CUSTMOTD + 3, "hidden after gap"));
+        assert_eq!(st.motd_lines().collect::<Vec<_>>(), ["Welcome", "^1Rules"]);
+        assert_eq!(st.custom_motd[3], "hidden after gap");
+
+        // Unrelated slots are not claimed.
+        assert!(!st.apply_configstring(CS_MESSAGE, "Goldrush"));
+        assert!(!st.apply_configstring(CS_STRINGS, "x"));
+        assert!(ConfigstringDecoder::decode_extended(CS_CHARGETIMES, "").is_none());
+    }
+
+    #[test]
+    fn oid_data_keeps_entity_owner_custom_images_and_name() {
+        // #305: `CG_ParseOIDInfo` fields `e`, `o`, `cix`, `cia`, `n`.
+        let raw = r"\e\212\o\3\cix\4\cia\5\n\Old City Wall\s\1\x\-1024\y\512\z\64";
+        let mut st = ObjectiveConfigState::default();
+        assert!(st.apply_configstring(CS_OID_DATA + 2, raw));
+        let info = &st.oid_info[&2];
+        assert_eq!(info.entity_num, 212);
+        assert_eq!(info.objflags, 3);
+        assert_eq!(info.custom_image_axis, Some(4));
+        assert_eq!(info.custom_image_allies, Some(5));
+        assert_eq!(info.name, "Old City Wall");
+        assert_eq!(info.spawnflags, OID_AXIS_OBJECTIVE);
+        assert_eq!(info.origin, Vec3::new(-1024.0, 512.0, 64.0));
+
+        // No custom images → `None`; clearing removes the slot.
+        let bare = OidInfo::parse(r"\e\7\x\1\y\2").unwrap();
+        assert_eq!(bare.custom_image_axis, None);
+        assert_eq!(bare.objflags, 0);
+        assert!(bare.name.is_empty());
+        assert!(st.apply_configstring(CS_OID_DATA + 2, ""));
+        assert!(!st.oid_info.contains_key(&2));
+
+        // The legacy decoder output is unchanged for `CGameState`.
+        assert!(matches!(
+            ConfigstringDecoder::decode(CS_OID_DATA + 2, raw),
+            DecodedConfigstring::OidData {
+                index: 2,
+                owner: Team::Axis,
+                ..
+            }
+        ));
     }
 }

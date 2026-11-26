@@ -376,6 +376,7 @@ fn handle_bridge_local_commands_system(
     mut console: MessageWriter<ConsolePrintEvent>,
     mut offline: ResMut<OfflinePlayer>,
     loaded: Option<Res<LoadedMapAssets>>,
+    mut input: ResMut<crate::input::InputState>,
 ) {
     let now = time.elapsed_secs_f64();
     for ev in reader.read() {
@@ -451,8 +452,22 @@ fn handle_bridge_local_commands_system(
             }
             // `CG_ConsoleCommand` weapon / zoom subset; queued output (reload, `-zoom`, sounds)
             // is delivered with the next cgame frame.
+            // `CL_CenterView_f`: `cl.viewangles[PITCH] = -SHORT2ANGLE(ps.delta_angles[PITCH])`.
+            "centerview" => {
+                let delta_pitch = if let Some(ps) = offline.player_state() {
+                    ps.delta_angles.x
+                } else {
+                    session.cgame.interpolator.snap().map_or(0.0, |snap| {
+                        etgold_net::short2angle(snap.player_state.delta_angles[0] as i16)
+                    })
+                };
+                input.center_view(delta_pitch);
+                Ok(())
+            }
             "weaponbank" | "weapon" | "weapnext" | "weapprev" | "weapnextinbank"
-            | "weapprevinbank" | "weaplastused" | "weapalt" | "zoomin" | "zoomout" => {
+            | "weapprevinbank" | "weaplastused" | "weapalt" | "zoomin" | "zoomout"
+            // ET:Legacy `+weapzoom` family: cgame-owned like `zoomin` (`cg.weapzoomActive`).
+            | "+weapzoom" | "-weapzoom" | "toggleweapzoom" => {
                 if let Some(out) = session.cgame.weapon_command(args) {
                     session.link.pending_output.extend(out);
                 }
@@ -549,7 +564,10 @@ fn handle_browser_and_match_actions_system(
         match ev {
             LimboActionEvent::ConfirmAndClose => {
                 let game = server_game(&session, Some(&cvars.0));
-                for command in limbo_commit_commands(&limbo, game) {
+                let local = session.cgame.state.local_player();
+                let skills: &[u8] = local.map_or(&[], |p| p.skill_levels.as_slice());
+                let current = local.map(|p| viewmodels::ui_team(p.team));
+                for command in limbo_commit_commands(&limbo, game, skills, current) {
                     queue(command);
                 }
             }
@@ -611,27 +629,76 @@ fn sync_limbo_server_game_system(
     }
 }
 
-/// Limbo "Deploy": `team <t> <class> <weapon>` (`Cmd_Team_f`) plus `setspawnpt <id>`, with the
-/// weapon number from `game`'s class tables (`Cmd_Team_f` latches it as given).
-fn limbo_commit_commands(limbo: &LimboViewModel, game: ServerGame) -> Vec<String> {
+/// Limbo "OK" (`CG_LimboPanel_SendSetupMsg`): `team <r|b> <class> <weapon1> <weapon2>` with
+/// the weapon numbers from `game`'s class tables (`Cmd_Team_f` latches them as given), or
+/// `team s 0 0 0` when going spectator from a team. The spawn point is not resent: the command
+/// map sends `setspawnpt` when a spawn is clicked (`CG_CommandMap_...`).
+///
+/// `skills` are the local player's skill levels (for the default secondary) and `current` the
+/// team the server has the player on.
+pub(crate) fn limbo_commit_commands(
+    limbo: &LimboViewModel,
+    game: ServerGame,
+    skills: &[u8],
+    current: Option<Team>,
+) -> Vec<String> {
     let team = team_letter(limbo.selected_team);
     let cg_team = match limbo.selected_team {
         Team::Axis => etgold_cgame::Team::Axis,
         Team::Allies => etgold_cgame::Team::Allies,
-        Team::Spectator => return vec![format!("team {team}")],
+        Team::Spectator => {
+            return if current == Some(Team::Spectator) {
+                Vec::new()
+            } else {
+                vec![format!("team {team} 0 0 0")]
+            };
+        }
     };
     let class = class_number(limbo.selected_class);
-    let mut team_cmd = format!("team {team} {class}");
-    if let Some(weapon) = weapon_number(&limbo.selected_weapon) {
-        let weapon = cgame_cmds::game_primary_weapon(game, cg_team, weapon);
-        // Internal numbering is ET:Legacy's; etmain servers expect vanilla `weapon_t` (#227).
-        team_cmd.push_str(&format!(" {}", game.weapon_to_wire(weapon.as_i32())));
+    let cg_class = etgold_cgame::PlayerClass::from_i32(i32::from(class)).unwrap_or_default();
+    let weapon1 = weapon_number(&limbo.selected_weapon)
+        .map(|w| cgame_cmds::game_primary_weapon(game, cg_team, w))
+        .or_else(|| {
+            cgame_cmds::class_primary_weapons(game, cg_team, cg_class)
+                .first()
+                .copied()
+        })
+        .unwrap_or(WeaponId::None);
+    let weapon2 = limbo_secondary(limbo, cg_team, cg_class, weapon1, skills);
+    // Internal numbering is ET:Legacy's; etmain servers expect vanilla `weapon_t` (#227).
+    vec![format!(
+        "team {team} {class} {} {}",
+        game.weapon_to_wire(weapon1.as_i32()),
+        game.weapon_to_wire(weapon2.as_i32())
+    )]
+}
+
+/// The limbo secondary weapon: the hand-picked one while the skills still allow it and it is
+/// not the primary, else `BG_GetBestSecondaryWeapon` (`CG_LimboPanel_SetDefaultWeapon`).
+#[must_use]
+pub(crate) fn limbo_secondary(
+    limbo: &LimboViewModel,
+    team: etgold_cgame::Team,
+    class: etgold_cgame::PlayerClass,
+    weapon1: WeaponId,
+    skills: &[u8],
+) -> WeaponId {
+    let secondaries = cgame_cmds::secondary_weapons_for(team, class);
+    let picked = limbo.secondary_manually_set.then(|| {
+        secondaries.iter().find(|e| {
+            e.0 == limbo.selected_secondary
+                && e.0 != weapon1
+                && cgame_cmds::secondary_unlocked(e, skills)
+        })
+    });
+    match picked.flatten() {
+        Some(entry) => entry.0,
+        None => cgame_cmds::best_secondary(&secondaries, weapon1, skills),
     }
-    vec![team_cmd, format!("setspawnpt {}", limbo.selected_spawn_id)]
 }
 
 /// `weapon_t` for a limbo primary weapon label (`bg_public.h`).
-fn weapon_number(name: &str) -> Option<WeaponId> {
+pub(crate) fn weapon_number(name: &str) -> Option<WeaponId> {
     Some(match name {
         "MP40" => WeaponId::Mp40,
         "Panzerfaust" => WeaponId::Panzerfaust,
@@ -715,7 +782,7 @@ mod tests {
     }
 
     #[test]
-    fn limbo_deploy_builds_team_class_weapon_and_spawn_commands() {
+    fn limbo_deploy_builds_team_class_and_both_weapons() {
         let limbo = LimboViewModel {
             selected_team: Team::Axis,
             selected_class: PlayerClass::Engineer,
@@ -723,18 +790,65 @@ mod tests {
             selected_spawn_id: 2,
             ..LimboViewModel::default()
         };
+        // `team r 2 <K43 rifle (23)> <Luger (2)>`; `setspawnpt` went out on the map click.
         assert_eq!(
-            limbo_commit_commands(&limbo, ServerGame::Etmain),
-            vec!["team r 2 23".to_owned(), "setspawnpt 2".to_owned()]
+            limbo_commit_commands(&limbo, ServerGame::Etmain, &[], Some(Team::Allies)),
+            vec!["team r 2 23 2".to_owned()]
         );
         let spectator = LimboViewModel {
             selected_team: Team::Spectator,
             ..LimboViewModel::default()
         };
         assert_eq!(
-            limbo_commit_commands(&spectator, ServerGame::Legacy),
-            vec!["team s".to_owned()]
+            limbo_commit_commands(&spectator, ServerGame::Legacy, &[], Some(Team::Axis)),
+            vec!["team s 0 0 0".to_owned()]
         );
+        // Already spectating: nothing to send.
+        assert!(
+            limbo_commit_commands(&spectator, ServerGame::Legacy, &[], Some(Team::Spectator))
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn limbo_secondary_offers_akimbo_and_soldier_smg_at_level_four() {
+        use etgold_cgame::{SK_NUM_SKILLS, SkillCategory};
+        let mut skills = [0u8; SK_NUM_SKILLS];
+        let mut limbo = LimboViewModel {
+            selected_team: Team::Allies,
+            selected_class: PlayerClass::Medic,
+            selected_weapon: "Thompson".to_owned(),
+            ..LimboViewModel::default()
+        };
+        let sent = |limbo: &LimboViewModel, skills: &[u8]| {
+            limbo_commit_commands(limbo, ServerGame::Legacy, skills, Some(Team::Allies)).remove(0)
+        };
+        // No skills: the Colt (7).
+        assert_eq!(sent(&limbo, &skills), "team b 1 8 7");
+        // Light Weapons 4: the best default becomes the akimbo Colts (ET:Legacy 35).
+        skills[SkillCategory::LightWeapons as usize] = 4;
+        assert_eq!(sent(&limbo, &skills), "team b 1 8 35");
+        // A hand-picked single Colt is kept.
+        limbo.selected_secondary = WeaponId::Colt;
+        limbo.secondary_manually_set = true;
+        assert_eq!(sent(&limbo, &skills), "team b 1 8 7");
+        // Soldier with Heavy Weapons 4 and a heavy primary: the Thompson as secondary.
+        skills[SkillCategory::HeavyWeapons as usize] = 4;
+        let soldier = LimboViewModel {
+            selected_team: Team::Allies,
+            selected_class: PlayerClass::Soldier,
+            selected_weapon: "Bazooka".to_owned(),
+            selected_secondary: WeaponId::Thompson,
+            secondary_manually_set: true,
+            ..LimboViewModel::default()
+        };
+        assert_eq!(sent(&soldier, &skills), "team b 0 53 8");
+        // ... but never the primary itself.
+        let smg = LimboViewModel {
+            selected_weapon: "Thompson".to_owned(),
+            ..soldier
+        };
+        assert_ne!(sent(&smg, &skills), "team b 0 8 8");
     }
 
     #[test]
@@ -746,7 +860,10 @@ mod tests {
                 selected_weapon: weapon.to_owned(),
                 ..LimboViewModel::default()
             };
-            limbo_commit_commands(&limbo, game).remove(0)
+            let cmd = limbo_commit_commands(&limbo, game, &[], None).remove(0);
+            // Drop the secondary: this test is about the primary numbering.
+            cmd.rsplit_once(' ')
+                .map_or(cmd.clone(), |(head, _)| head.to_owned())
         };
         let (ax, al) = (Team::Axis, Team::Allies);
         let (sol, cov) = (PlayerClass::Soldier, PlayerClass::CovertOps);

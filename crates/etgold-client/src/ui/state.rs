@@ -629,6 +629,8 @@ pub struct HudViewModel {
     pub chat_log: Vec<ChatEntry>,
     /// Draft text in the chat input bar.
     pub chat_draft: String,
+    /// Cursor in [`Self::chat_draft`] (character index).
+    pub chat_cursor: usize,
     /// Currently active callvote, if any.
     pub active_vote: Option<ActiveVote>,
     /// Global HUD scale multiplier (`0.5..=2.0`).
@@ -666,6 +668,7 @@ impl Default for HudViewModel {
             center_print_ttl: 0.0,
             chat_log: Vec::new(),
             chat_draft: String::new(),
+            chat_cursor: 0,
             active_vote: None,
             hud_scale: 1.0,
             feedback: HudFeedback::default(),
@@ -721,6 +724,11 @@ pub struct LimboViewModel {
     pub selected_class: PlayerClass,
     /// Currently selected primary weapon name.
     pub selected_weapon: String,
+    /// Selected secondary weapon (`cgs.ccSelectedSecondaryWeapon`, internal numbering);
+    /// [`etgold_cgame::WeaponId::None`] picks the best one the skills allow.
+    pub selected_secondary: etgold_cgame::WeaponId,
+    /// The secondary was picked by hand (`cgs.ccManuallySetSecondaryWeapon`).
+    pub secondary_manually_set: bool,
     /// Server game whose class weapon tables the menu offers.
     pub server_game: ServerGame,
     /// Selected spawn point ID (`0` = default auto-spawn).
@@ -742,6 +750,8 @@ impl Default for LimboViewModel {
             selected_team: Team::Allies,
             selected_class: PlayerClass::Soldier,
             selected_weapon: "Thompson".to_owned(),
+            selected_secondary: etgold_cgame::WeaponId::None,
+            secondary_manually_set: false,
             server_game: ServerGame::Etmain,
             selected_spawn_id: 0,
             map_name: String::new(),
@@ -912,6 +922,10 @@ pub enum ServerSortColumn {
     Name,
     /// Sort alphabetically by map name.
     Map,
+    /// Sort by `g_gametype` (needs the `getinfo` reply, see `browser::sort_rows`).
+    GameType,
+    /// Sort alphabetically by mod directory (`fs_game`).
+    Mod,
 }
 
 /// Single server row in [`ServerBrowserState`].
@@ -1197,6 +1211,14 @@ impl ServerBrowserState {
                     list.reverse();
                 }
             }
+            ServerSortColumn::Mod => {
+                list.sort_by_cached_key(|s| s.fs_game.to_ascii_lowercase());
+                if !self.sort_ascending {
+                    list.reverse();
+                }
+            }
+            // The gametype lives in the per-server `getinfo` reply held by the browser extras.
+            ServerSortColumn::GameType => {}
         }
         list
     }

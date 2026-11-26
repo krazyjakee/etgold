@@ -322,9 +322,18 @@ pub fn render_scoreboard_and_fireteam_system(
     } else {
         (scoreboard.axis_score, scoreboard.allies_score)
     };
+    let header = if frame.active {
+        live_header(state, &debriefing.serverinfo)
+    } else {
+        (
+            scoreboard.campaign_name.clone(),
+            scoreboard.gametype.clone(),
+        )
+    };
     render_scoreboard_window(
         ctx,
         &scoreboard,
+        &header,
         &rows,
         (axis_score, allies_score),
         &awards,
@@ -374,9 +383,54 @@ fn offline_rows(sb: &ScoreboardViewModel) -> Vec<ScoreRow> {
         .collect()
 }
 
+/// `CG_DrawScoreboard` header metadata from `CS_SERVERINFO`: the campaign and map number
+/// (`g_currentCampaign` / `g_currentCampaignMap`) and the gametype, with the Stopwatch round
+/// (`g_currentRound`) and defending team.
+#[must_use]
+pub fn live_header(state: &CGameState, serverinfo: &str) -> (String, String) {
+    use crate::ui::debriefing::GT_WOLF_CAMPAIGN;
+    const GT_WOLF_STOPWATCH: i32 = 3;
+    let info = etgold_cvar::InfoString::parse(serverinfo);
+    let int = |key: &str| info.get(key).and_then(|v| v.trim().parse::<i32>().ok());
+    let gametype = state.match_info.gametype;
+    let campaign = if gametype == GT_WOLF_CAMPAIGN {
+        let map = int("g_currentCampaignMap").unwrap_or(0) + 1;
+        match info
+            .get("g_currentCampaign")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(name) => format!("Campaign {name} (Map {map})"),
+            None => format!("Campaign Map {map}"),
+        }
+    } else {
+        String::new()
+    };
+    let name = usize::try_from(gametype)
+        .ok()
+        .and_then(|g| crate::ui::browser::GAMETYPES.get(g))
+        .map_or("", |(name, _)| *name);
+    let mut label = name.to_owned();
+    if gametype == GT_WOLF_STOPWATCH {
+        let round = int("g_currentRound").unwrap_or(0).clamp(0, 1) + 1;
+        label.push_str(&format!(" - Round {round}/2"));
+        if matches!(
+            state.match_info.defender_team,
+            CgTeam::Axis | CgTeam::Allies
+        ) {
+            label.push_str(&format!(
+                " - {} defending",
+                state.match_info.defender_team.display_name()
+            ));
+        }
+    }
+    (campaign, label)
+}
+
 fn render_scoreboard_window(
     ctx: &egui::Context,
     sb: &ScoreboardViewModel,
+    (campaign, gametype): &(String, String),
     rows: &[ScoreRow],
     scores: (i32, i32),
     awards: &[(String, String, String)],
@@ -390,11 +444,11 @@ fn render_scoreboard_window(
     if !map_upper.is_empty() {
         header_parts.push(map_upper);
     }
-    if !sb.campaign_name.trim().is_empty() {
-        header_parts.push(sb.campaign_name.trim().to_owned());
+    if !campaign.trim().is_empty() {
+        header_parts.push(campaign.trim().to_owned());
     }
-    if !sb.gametype.trim().is_empty() {
-        header_parts.push(sb.gametype.trim().to_owned());
+    if !gametype.trim().is_empty() {
+        header_parts.push(gametype.trim().to_owned());
     }
     let header_meta = header_parts.join("  •  ");
 
@@ -753,5 +807,23 @@ mod tests {
         // 1:1 class/rank icons stay 1:1.
         let cls = fit_scoreboard_icon_size(egui::vec2(64.0, 64.0), egui::vec2(16.0, 16.0));
         assert_eq!(cls, egui::vec2(16.0, 16.0));
+    }
+
+    #[test]
+    fn live_header_shows_campaign_and_stopwatch_round() {
+        let mut state = CGameState::default();
+        state.match_info.gametype = 4;
+        let (campaign, gametype) = live_header(
+            &state,
+            "\\g_currentCampaign\\cmpgn_northafrica\\g_currentCampaignMap\\1",
+        );
+        assert_eq!(campaign, "Campaign cmpgn_northafrica (Map 2)");
+        assert_eq!(gametype, "Campaign");
+
+        state.match_info.gametype = 3;
+        state.match_info.defender_team = CgTeam::Axis;
+        let (campaign, gametype) = live_header(&state, "\\g_currentRound\\1");
+        assert!(campaign.is_empty());
+        assert_eq!(gametype, "Stopwatch - Round 2/2 - Axis defending");
     }
 }
