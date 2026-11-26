@@ -29,9 +29,9 @@ use tracing::debug;
 use super::ClientGameSession;
 use super::net_loop::LiveFrame;
 use crate::audio::ClearLoopingSoundsEvent;
-use crate::render::bsp_loader::{LoadedMapAssets, PvsCluster};
+use crate::render::bsp_loader::{LoadedMapAssets, PvsCluster, spawn_inline_model_part};
 use crate::render::characters::player_capsule_material;
-use crate::render::flares::FLARE_TEXTURE;
+use crate::render::flares::{FLARE_TEXTURE, corona_billboard_bundle};
 use crate::render::gamemodels::ModelLods;
 use crate::render::lighting::LightgridLit;
 use crate::render::material::{ModelMaterialCache, Q3EnhancedMaterial, Q3MaterialAnimations};
@@ -632,7 +632,6 @@ struct LiveAssets {
     smoke_materials: HashMap<[u8; 3], Handle<StandardMaterial>>,
     corona_quad_mesh: Option<Handle<Mesh>>,
     corona_texture: Option<Handle<Image>>,
-    corona_materials: HashMap<[u8; 3], Handle<StandardMaterial>>,
     landmine_ring_mesh: Option<Handle<Mesh>>,
     landmine_ring_material: Option<Handle<StandardMaterial>>,
     mds_models: HashMap<String, Option<Arc<MdsModel>>>,
@@ -661,7 +660,6 @@ impl LiveAssets {
             self.tag_models.clear();
             self.static_models.clear();
             self.corona_texture = None;
-            self.corona_materials.clear();
             self.beam_materials.clear();
             self.spotlight_materials.clear();
             self.smoke_materials.clear();
@@ -734,7 +732,12 @@ impl LiveAssets {
 pub struct LiveSyncScratch {
     interpolated: HashMap<i32, usize>,
     seen: HashSet<i32>,
-    brush_poses: HashMap<usize, Transform>,
+    /// `(inline model index, entity number, pose)` of every brush drawn this frame.
+    brush_poses: Vec<(usize, i32, Transform)>,
+    /// Pose of the BSP-placed (pre-spawned) [`InlineBrushModel`] parts by model index.
+    placed_brush_poses: HashMap<usize, Transform>,
+    /// Model indices with pre-spawned [`InlineBrushModel`] parts.
+    placed_brushes: HashSet<usize>,
     /// `EntitySync` index by entity number.
     syncs: HashMap<i32, usize>,
     /// Resolved `CS_TAGCONNECTS` poses (`None`: hidden, like `CG_AddEntityToTag` failing).
@@ -751,9 +754,35 @@ pub struct LiveWorld {
     dlights: HashMap<i32, Entity>,
     /// ET origin each live entity's [`PvsCluster`] was last computed at.
     pvs_anchors: HashMap<i32, glam::Vec3>,
+    /// Live-only inline brush instances (#281) by `(entity number, model index)`: extra
+    /// entities sharing a `*N` submodel, or `*N` models without a BSP-lump placement.
+    brush_instances: HashMap<(i32, usize), Vec<Entity>>,
+    /// Map (`Arc<BspMap>` address) [`Self::brush_instances`] were spawned for.
+    brush_instances_map: usize,
     assets: LiveAssets,
     was_active: bool,
 }
+
+/// Marker of a live-only inline brush submodel part spawned by [`sync_live_brush_instances`].
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LiveBrushInstance {
+    /// Server entity number drawing the submodel.
+    pub entity_num: i32,
+    /// Inline model index (`*N`).
+    pub model_index: usize,
+}
+
+/// Transforms of [`LiveBrushInstance`] parts (disjoint from every other live query).
+type LiveBrushInstanceQuery<'w, 's> = Query<
+    'w,
+    's,
+    (&'static LiveBrushInstance, &'static mut Transform),
+    (
+        Without<LiveEntity>,
+        Without<InlineBrushModel>,
+        Without<ScriptedDlight>,
+    ),
+>;
 
 /// Bevy rotation for a model whose local ET forward (`+X`) should face `angles_deg`.
 #[must_use]
@@ -862,6 +891,8 @@ pub struct WorldModelAssets<'w> {
     material_cache: ResMut<'w, ModelMaterialCache>,
     /// BSP for live entity PVS clusters (#214).
     loaded_map: Option<Res<'w, LoadedMapAssets>>,
+    /// `r_dynamiclight` (#286).
+    render_cvars: Option<Res<'w, crate::render::image_quality::RenderCvarState>>,
 }
 
 /// Static frame-0 meshes of `path` and its LODs (`Md3LodSet`) routed through
@@ -1306,9 +1337,12 @@ fn spawn_visual(
             }
         }
         LiveVisual::Corona { color_rgb } => {
+            // `CG_Corona`: the shared flare pipeline (`render/flares.rs`) sizes, cone-tests,
+            // traces (`MASK_SOLID` + smoke), fades (`r_flareFade`) and gates it with
+            // `cg_coronas` / `cg_coronafardist` from this entity's pose and scale (#286).
             let quad = assets
                 .corona_quad_mesh
-                .get_or_insert_with(|| ctx.meshes.add(Rectangle::new(24.0, 24.0)))
+                .get_or_insert_with(|| ctx.meshes.add(Rectangle::new(2.0, 2.0)))
                 .clone();
             let tex = assets
                 .corona_texture
@@ -1322,39 +1356,11 @@ fn spawn_visual(
                     }
                 })
                 .clone();
-            let mat = assets
-                .corona_materials
-                .entry(*color_rgb)
-                .or_insert_with(|| {
-                    let [r, g, b] = color_rgb.map(|c| f32::from(c) / 255.0);
-                    ctx.materials.add(StandardMaterial {
-                        base_color: Color::LinearRgba(LinearRgba::new(r, g, b, 0.85)),
-                        base_color_texture: Some(tex),
-                        emissive: LinearRgba::rgb(r * 1.4, g * 1.4, b * 1.4),
-                        alpha_mode: AlphaMode::Add,
-                        unlit: true,
-                        fog_enabled: false,
-                        cull_mode: None,
-                        double_sided: true,
-                        ..default()
-                    })
-                })
-                .clone();
-            // Three orthogonal additive flare planes give consistent omni-directional visibility
-            // across main and multiview cameras without modifying `render/flares.rs`.
-            for rot in [
-                Quat::IDENTITY,
-                Quat::from_rotation_y(FRAC_PI_2),
-                Quat::from_rotation_x(FRAC_PI_2),
-            ] {
-                commands.spawn((
-                    Mesh3d(quad.clone()),
-                    MeshMaterial3d(mat.clone()),
-                    Transform::from_rotation(rot),
-                    NotShadowCaster,
-                    ChildOf(root),
-                ));
-            }
+            let color = Vec3::from_array(color_rgb.map(|c| f32::from(c) / 255.0));
+            commands.spawn((
+                corona_billboard_bundle(color, 1.0, quad, &tex, ctx.materials),
+                ChildOf(root),
+            ));
         }
     }
     root
@@ -1566,6 +1572,7 @@ pub fn sync_live_entities_system(
     mut mds_instances: Query<(&mut MdsModelInstance, &InheritedVisibility)>,
     mut transforms: Query<(&mut Transform, &mut PvsCluster), With<LiveEntity>>,
     mut brushes: Query<(&InlineBrushModel, &mut Transform, &mut Visibility), Without<LiveEntity>>,
+    mut brush_instances: LiveBrushInstanceQuery<'_, '_>,
     mut dlights: ScriptedDlightQuery<'_, '_>,
     mut clear_loops: MessageWriter<ClearLoopingSoundsEvent>,
     mut scratch: Local<LiveSyncScratch>,
@@ -1582,6 +1589,11 @@ pub fn sync_live_entities_system(
             }
             for (_, _, mut vis) in &mut brushes {
                 vis.set_if_neq(Visibility::Inherited);
+            }
+            for (_, parts) in world.brush_instances.drain() {
+                for part in parts {
+                    commands.entity(part).try_despawn();
+                }
             }
             clear_loops.write(ClearLoopingSoundsEvent);
             world.was_active = false;
@@ -1704,7 +1716,7 @@ pub fn sync_live_entities_system(
         let brush_pose =
             Transform::from_translation(translation).with_rotation(model_rotation(*angles_deg));
         if let Some(index) = inline_model {
-            scratch.brush_poses.insert(*index, brush_pose);
+            scratch.brush_poses.push((*index, *entity_num, brush_pose));
         }
         if kind == EntityVisualKind::Constructible {
             for index in state
@@ -1712,7 +1724,9 @@ pub fn sync_live_entities_system(
                 .flat_map(|s| [s.modelindex, s.modelindex2])
                 .filter(|i| *i > 0)
             {
-                scratch.brush_poses.insert(index as usize, brush_pose);
+                scratch
+                    .brush_poses
+                    .push((index as usize, *entity_num, brush_pose));
             }
             continue;
         }
@@ -2103,22 +2117,139 @@ pub fn sync_live_entities_system(
 
     // Scripted `CS_DLIGHTS` light styles: one pooled point light per lit entity, despawned as
     // soon as the cgame stops emitting it (switched off, out of the snapshot, map change).
+    let dynamic_lights = model_assets
+        .render_cvars
+        .as_deref()
+        .is_none_or(|c| c.dynamic_lights);
     sync_scripted_dlights(
         &mut commands,
-        &frame.output.render,
+        if dynamic_lights {
+            &frame.output.render
+        } else {
+            &[]
+        },
         &mut world.dlights,
         &mut dlights,
         &mut scratch.lit,
     );
 
-    // Brush entities only render while present in the snapshot, at their networked pose.
+    // Brush entities only render while present in the snapshot, at their networked pose
+    // (`CG_Mover` draws `cgs.inlineDrawModel[modelindex]` once per entity, #281): the first
+    // entity of a BSP-placed `*N` drives the pre-spawned parts, every other one gets its own
+    // live instance.
+    scratch.placed_brushes.clear();
+    scratch
+        .placed_brushes
+        .extend(brushes.iter().map(|(brush, _, _)| brush.model_index));
+    let extra = assign_brush_poses(
+        &mut scratch.brush_poses,
+        &scratch.placed_brushes,
+        &mut scratch.placed_brush_poses,
+    );
     for (brush, mut transform, mut vis) in &mut brushes {
-        if let Some(pose) = scratch.brush_poses.get(&brush.model_index) {
+        if let Some(pose) = scratch.placed_brush_poses.get(&brush.model_index) {
             transform.set_if_neq(*pose);
             vis.set_if_neq(Visibility::Inherited);
         } else {
             vis.set_if_neq(Visibility::Hidden);
         }
+    }
+    sync_live_brush_instances(
+        &mut commands,
+        &mut model_assets.meshes,
+        model_assets.loaded_map.as_deref(),
+        world,
+        &scratch.brush_poses[..extra],
+        &mut brush_instances,
+    );
+}
+
+/// Sorts `poses` by `(model index, entity number)` (deduplicated) and splits them: the first
+/// entity of every model in `placed` is written to `placed_poses`; the remaining poses (extra
+/// instances and unplaced models) are moved to the front of `poses`. Returns their count.
+fn assign_brush_poses(
+    poses: &mut Vec<(usize, i32, Transform)>,
+    placed: &HashSet<usize>,
+    placed_poses: &mut HashMap<usize, Transform>,
+) -> usize {
+    poses.sort_by_key(|(model, entity, _)| (*model, *entity));
+    poses.dedup_by_key(|(model, entity, _)| (*model, *entity));
+    placed_poses.clear();
+    let mut extra = 0;
+    for i in 0..poses.len() {
+        let (model, _, pose) = poses[i];
+        if placed.contains(&model) && !placed_poses.contains_key(&model) {
+            placed_poses.insert(model, pose);
+        } else {
+            poses.swap(extra, i);
+            extra += 1;
+        }
+    }
+    extra
+}
+
+/// Spawns / places / despawns the live-only inline brush instances of `extra` from
+/// [`LoadedMapAssets::inline_models`] (#281).
+fn sync_live_brush_instances(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    loaded_map: Option<&LoadedMapAssets>,
+    world: &mut LiveWorld,
+    extra: &[(usize, i32, Transform)],
+    instances: &mut LiveBrushInstanceQuery<'_, '_>,
+) {
+    let map_key = loaded_map
+        .and_then(|m| m.bsp.as_ref())
+        .map_or(0, |bsp| Arc::as_ptr(bsp) as usize);
+    if world.brush_instances_map != map_key {
+        // The previous map's parts were despawned with its `MapEntity`s.
+        world.brush_instances.clear();
+        world.brush_instances_map = map_key;
+    }
+    world.brush_instances.retain(|key, parts| {
+        let keep = extra.iter().any(|(m, e, _)| (*e, *m) == *key);
+        if !keep {
+            for part in parts.drain(..) {
+                commands.entity(part).try_despawn();
+            }
+        }
+        keep
+    });
+    for &(model_index, entity_num, pose) in extra {
+        let key = (entity_num, model_index);
+        if let Some(parts) = world.brush_instances.get(&key) {
+            for &part in parts {
+                if let Ok((_, mut transform)) = instances.get_mut(part) {
+                    transform.set_if_neq(pose);
+                }
+            }
+            continue;
+        }
+        let parts = loaded_map
+            .and_then(|m| m.inline_models.get(&model_index))
+            .map(|parts| {
+                parts
+                    .iter()
+                    .enumerate()
+                    .map(|(part_idx, part)| {
+                        let mut ec = spawn_inline_model_part(
+                            commands,
+                            meshes,
+                            model_index,
+                            part_idx,
+                            part,
+                            pose,
+                        );
+                        ec.insert(LiveBrushInstance {
+                            entity_num,
+                            model_index,
+                        });
+                        ec.id()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        world.brush_instances.insert(key, parts);
     }
 }
 
@@ -2608,6 +2739,97 @@ pub fn populate_devtools_inspector_system(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn brush_poses_drive_placed_parts_once_and_spawn_extra_instances() {
+        let pose = |x: f32| Transform::from_xyz(x, 0.0, 0.0);
+        // `*3` is BSP-placed; entities 40 and 12 share it, entity 7 draws unplaced `*9`.
+        let mut poses = vec![
+            (3, 40, pose(40.0)),
+            (9, 7, pose(7.0)),
+            (3, 12, pose(12.0)),
+            (3, 12, pose(12.0)),
+        ];
+        let placed: HashSet<usize> = [3].into();
+        let mut placed_poses = HashMap::new();
+        let extra = assign_brush_poses(&mut poses, &placed, &mut placed_poses);
+        // The lowest entity number keeps the pre-spawned parts.
+        assert_eq!(placed_poses.get(&3), Some(&pose(12.0)));
+        let mut extra_keys: Vec<(usize, i32)> =
+            poses[..extra].iter().map(|(m, e, _)| (*m, *e)).collect();
+        extra_keys.sort_unstable();
+        assert_eq!(extra_keys, vec![(3, 40), (9, 7)]);
+    }
+
+    #[test]
+    fn live_brush_instances_spawn_per_entity_and_despawn_when_gone() {
+        use crate::render::SubmodelMeshPart;
+        let mut app = App::new();
+        app.init_resource::<Assets<Mesh>>();
+        let mut loaded = LoadedMapAssets::default();
+        loaded.inline_models.insert(
+            5,
+            vec![SubmodelMeshPart {
+                mesh: Handle::default(),
+                material: Handle::default(),
+                lightmap: None,
+                lightmap_uv_rect: Rect::new(0.0, 0.0, 1.0, 1.0),
+                deform: None,
+                deform_aabb: None,
+                casts_shadows: true,
+            }],
+        );
+        app.insert_resource(loaded);
+
+        #[derive(Resource, Default)]
+        struct Extra(Vec<(usize, i32, Transform)>);
+        #[derive(Resource, Default)]
+        struct WorldRes(LiveWorld);
+        fn run(
+            mut commands: Commands,
+            mut meshes: ResMut<Assets<Mesh>>,
+            loaded: Res<LoadedMapAssets>,
+            extra: Res<Extra>,
+            mut world: ResMut<WorldRes>,
+            mut q: LiveBrushInstanceQuery<'_, '_>,
+        ) {
+            sync_live_brush_instances(
+                &mut commands,
+                &mut meshes,
+                Some(&loaded),
+                &mut world.0,
+                &extra.0,
+                &mut q,
+            );
+        }
+        app.init_resource::<WorldRes>()
+            .insert_resource(Extra(vec![
+                (5, 20, Transform::from_xyz(1.0, 0.0, 0.0)),
+                (5, 21, Transform::from_xyz(2.0, 0.0, 0.0)),
+            ]))
+            .add_systems(Update, run);
+        app.update();
+        let count = |app: &mut App| {
+            app.world_mut()
+                .query::<&LiveBrushInstance>()
+                .iter(app.world())
+                .count()
+        };
+        assert_eq!(count(&mut app), 2, "one instance per entity sharing *5");
+
+        app.world_mut().resource_mut::<Extra>().0 =
+            vec![(5, 21, Transform::from_xyz(3.0, 0.0, 0.0))];
+        app.update();
+        app.update();
+        assert_eq!(count(&mut app), 1);
+        let moved = app
+            .world_mut()
+            .query::<(&LiveBrushInstance, &Transform)>()
+            .iter(app.world())
+            .map(|(b, t)| (b.entity_num, t.translation.x))
+            .collect::<Vec<_>>();
+        assert_eq!(moved, vec![(21, 3.0)]);
+    }
 
     #[test]
     fn model_rotation_keeps_et_forward_on_the_view_direction() {

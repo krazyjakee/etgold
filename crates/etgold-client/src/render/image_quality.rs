@@ -32,10 +32,11 @@ pub const DEFAULT_GAMMA: f32 = 1.3;
 /// Highest supported anisotropy clamp (`r_ext_max_anisotropy`).
 pub const MAX_ANISOTROPY: u16 = 16;
 
-/// Renderer cvars registered by [`register_render_cvars_system`] (`name`, default, flags).
+/// Renderer cvars registered by [`register_render_cvars_system`] (`name`, default), archived.
 ///
-/// Latched behaviour is implemented by the renderer itself (values are applied at the next
-/// map load) rather than with [`CvarFlags::LATCH`], so console changes stay visible.
+/// Names in [`LATCHED_RENDER_CVARS`] are additionally [`CvarFlags::LATCH`]: console changes
+/// stay pending until `vid_restart` applies them (then [`super::apply_latched_render_cvars`]
+/// rebuilds textures / lightmaps).
 pub const RENDER_CVAR_DEFAULTS: &[(&str, &str)] = &[
     // #64 image quality & brightness
     ("r_picmip", "0"),
@@ -45,6 +46,9 @@ pub const RENDER_CVAR_DEFAULTS: &[(&str, &str)] = &[
     ("r_gamma", "1.3"),
     ("r_intensity", "1"),
     ("r_mapOverBrightBits", "2"),
+    ("r_overBrightBits", "0"),
+    // #286 dynamic lights (`R_AddLightToScene` drops every dlight at `0`)
+    ("r_dynamiclight", "1"),
     // #38 / #66 sky, foliage, flares & coronas
     ("r_fastsky", "0"),
     ("cg_skybox", "1"),
@@ -57,6 +61,15 @@ pub const RENDER_CVAR_DEFAULTS: &[(&str, &str)] = &[
     // #81 / #213 `.md3` / `.mdm` level of detail
     ("r_lodbias", "0"),
     ("r_lodscale", "5"),
+];
+
+/// [`RENDER_CVAR_DEFAULTS`] entries registered with [`CvarFlags::LATCH`] (`vid_restart`).
+pub const LATCHED_RENDER_CVARS: &[&str] = &[
+    "r_picmip",
+    "r_mapOverBrightBits",
+    "r_overBrightBits",
+    "r_textureMode",
+    "r_ext_max_anisotropy",
 ];
 
 /// GL texture filter modes accepted by `r_textureMode`.
@@ -472,7 +485,8 @@ pub fn build_texture_image(rgba: &RgbaImage, format: TextureFormat, mipmaps: boo
     build_texture_image_from_raw(width, height, data, format, mipmaps)
 }
 
-/// Brightness settings from `r_gamma`, `r_intensity` and `r_mapOverBrightBits`.
+/// Brightness settings from `r_gamma`, `r_intensity`, `r_mapOverBrightBits` and
+/// `r_overBrightBits`.
 #[derive(Debug, Clone, Copy, PartialEq, Reflect)]
 pub struct BrightnessSettings {
     /// `r_gamma` (`0.5..=3.0`, `1.0` = neutral).
@@ -481,6 +495,8 @@ pub struct BrightnessSettings {
     pub intensity: f32,
     /// `r_mapOverBrightBits` (`0..=4`, default 2).
     pub map_overbright_bits: i32,
+    /// `r_overBrightBits` (`tr.overbrightBits`, `0..=2`, default 0).
+    pub overbright_bits: i32,
 }
 
 impl Default for BrightnessSettings {
@@ -489,6 +505,7 @@ impl Default for BrightnessSettings {
             gamma: DEFAULT_GAMMA,
             intensity: 1.0,
             map_overbright_bits: DEFAULT_MAP_OVERBRIGHT_BITS,
+            overbright_bits: 0,
         }
     }
 }
@@ -509,7 +526,16 @@ impl BrightnessSettings {
                 1.0
             },
             map_overbright_bits: self.map_overbright_bits.clamp(0, 4),
+            overbright_bits: self.overbright_bits.clamp(0, 2),
         }
+    }
+
+    /// Lightmap shift `r_mapOverBrightBits - r_overBrightBits` (`R_ColorShiftLightingBytes`,
+    /// clamped to `0..=4`).
+    #[must_use]
+    pub fn effective_lightmap_bits(&self) -> i32 {
+        let c = self.clamped();
+        (c.map_overbright_bits - c.overbright_bits).clamp(0, 4)
     }
 
     /// Whether gamma / intensity leave the image untouched.
@@ -519,11 +545,11 @@ impl BrightnessSettings {
         (c.gamma - 1.0).abs() < 1e-3 && (c.intensity - 1.0).abs() < 1e-3
     }
 
-    /// Lightmap overbright scale for the active `r_mapOverBrightBits` (see
+    /// Lightmap overbright scale for the active `r_mapOverBrightBits - r_overBrightBits` (see
     /// [`lightmap_overbright_from_bits`]).
     #[must_use]
     pub fn lightmap_overbright(&self) -> f32 {
-        lightmap_overbright_from_bits(self.map_overbright_bits)
+        lightmap_overbright_from_bits(self.effective_lightmap_bits())
     }
 
     /// Post-tonemap-input colour grading reproducing ET's gamma table on linear HDR colour:
@@ -591,6 +617,8 @@ pub struct RenderCvarState {
     pub lod_bias: i32,
     /// `r_lodscale`: projected-radius LOD scale (`R_ComputeLOD` caps it at 20).
     pub lod_scale: f32,
+    /// `r_dynamiclight`: `0` drops every dynamic light (`R_AddLightToScene`).
+    pub dynamic_lights: bool,
 }
 
 impl Default for RenderCvarState {
@@ -608,6 +636,7 @@ impl Default for RenderCvarState {
             corona_far_dist: 1536.0,
             lod_bias: 0,
             lod_scale: etgold_models::lod::DEFAULT_LOD_SCALE,
+            dynamic_lights: true,
         }
     }
 }
@@ -648,6 +677,7 @@ impl RenderCvarState {
                 gamma: f("r_gamma", DEFAULT_GAMMA),
                 intensity: f("r_intensity", 1.0),
                 map_overbright_bits: i("r_mapOverBrightBits", DEFAULT_MAP_OVERBRIGHT_BITS),
+                overbright_bits: i("r_overBrightBits", 0),
             }
             .clamped(),
             fast_sky: i("r_fastsky", 0) != 0,
@@ -660,14 +690,21 @@ impl RenderCvarState {
             corona_far_dist: f("cg_coronafardist", 1536.0).max(0.0),
             lod_bias: i("r_lodbias", 0).clamp(-2, 2),
             lod_scale: f("r_lodscale", d.lod_scale).clamp(0.0, 20.0),
+            dynamic_lights: i("r_dynamiclight", 1) != 0,
         }
     }
 }
 
-/// Registers [`RENDER_CVAR_DEFAULTS`] into `reg` (archived; existing values are kept).
+/// Registers [`RENDER_CVAR_DEFAULTS`] into `reg` (archived, [`LATCHED_RENDER_CVARS`] latched;
+/// existing values are kept).
 pub fn register_render_cvars(reg: &mut CvarRegistry) {
     for (name, default) in RENDER_CVAR_DEFAULTS {
-        if let Err(err) = reg.register(name, default, CvarFlags::ARCHIVE) {
+        let flags = if LATCHED_RENDER_CVARS.contains(name) {
+            CvarFlags::ARCHIVE | CvarFlags::LATCH
+        } else {
+            CvarFlags::ARCHIVE
+        };
+        if let Err(err) = reg.register(name, default, flags) {
             tracing::warn!(cvar = name, error = %err, "failed to register renderer cvar");
         }
     }
@@ -677,6 +714,37 @@ pub fn register_render_cvars(reg: &mut CvarRegistry) {
 pub fn register_render_cvars_system(cvars: Option<ResMut<CvarStore>>) {
     if let Some(mut cvars) = cvars {
         register_render_cvars(&mut cvars.0);
+    }
+}
+
+/// Applies pending [`LATCHED_RENDER_CVARS`] once the startup configs are loaded: `exec`
+/// `etconfig.cfg` runs after the renderer registered them, and ET's renderer reads them at
+/// `R_Init` after the configs (later changes wait for `vid_restart`).
+pub fn apply_startup_render_latches_system(
+    cvars: Option<ResMut<CvarStore>>,
+    config: Option<Res<crate::config::ConfigState>>,
+    mut done: Local<bool>,
+) {
+    if *done || config.is_some_and(|c| !c.is_loaded()) {
+        return;
+    }
+    let Some(mut cvars) = cvars else {
+        return;
+    };
+    *done = true;
+    let pending = LATCHED_RENDER_CVARS.iter().any(|n| {
+        cvars
+            .bypass_change_detection()
+            .0
+            .get(n)
+            .is_some_and(|c| c.latched_value().is_some())
+    });
+    if pending {
+        let _ = cvars.0.apply_latched_matching(|n| {
+            LATCHED_RENDER_CVARS
+                .iter()
+                .any(|l| l.eq_ignore_ascii_case(n))
+        });
     }
 }
 
@@ -700,7 +768,8 @@ pub fn sync_render_cvars_system(
     }
 }
 
-/// Propagates `r_mapOverBrightBits` into [`super::RenderSettings::lightmap_overbright`]
+/// Propagates `r_mapOverBrightBits - r_overBrightBits` into
+/// [`super::RenderSettings::lightmap_overbright`]
 /// (latched: lightmaps are decoded with it at the next map load) and whether `r_gamma` /
 /// `r_intensity` are non-neutral into [`super::RenderSettings::brightness_graded`]. Live gamma /
 /// intensity grading is applied to cameras by [`super::presets::apply_render_settings_system`]
@@ -926,6 +995,9 @@ mod tests {
             .expect("set");
         reg.set("r_fastsky", "1").expect("set");
         reg.set("r_drawfoliage", "5").expect("set");
+        // `r_picmip` / `r_textureMode` are latched until `vid_restart`.
+        assert_eq!(RenderCvarState::from_registry(&reg).texture.picmip, 0);
+        reg.apply_latched();
         let s = RenderCvarState::from_registry(&reg);
         assert_eq!(s.texture.picmip, 2);
         assert!((s.brightness.gamma - 1.6).abs() < 1e-6);
@@ -933,5 +1005,53 @@ mod tests {
         assert_eq!(s.texture.anisotropy, 1);
         assert!(s.fast_sky);
         assert_eq!(s.draw_foliage, 2.0);
+    }
+
+    #[test]
+    fn r_overbrightbits_is_tracked_and_latched_with_the_lightmap_cvars() {
+        let mut reg = CvarRegistry::new();
+        register_render_cvars(&mut reg);
+        for name in LATCHED_RENDER_CVARS {
+            assert!(
+                reg.get(name)
+                    .is_some_and(|c| c.flags().contains(CvarFlags::LATCH)),
+                "{name} must be latched"
+            );
+        }
+        assert!(
+            !reg.get("r_gamma")
+                .is_some_and(|c| c.flags().contains(CvarFlags::LATCH))
+        );
+        let stock = RenderCvarState::from_registry(&reg);
+        assert_eq!(stock.brightness.effective_lightmap_bits(), 2);
+
+        // `r_overBrightBits 1` shifts lightmaps by `2 - 1` on the first load too (no clobber).
+        reg.set("r_overBrightBits", "1").expect("set");
+        reg.apply_latched();
+        let s = RenderCvarState::from_registry(&reg);
+        assert_eq!(s.brightness.overbright_bits, 1);
+        assert_eq!(s.brightness.effective_lightmap_bits(), 1);
+        assert!(
+            (s.brightness.lightmap_overbright() - 0.5 * stock.brightness.lightmap_overbright())
+                .abs()
+                < 1e-6
+        );
+        reg.set("r_overBrightBits", "9").expect("set");
+        reg.apply_latched();
+        assert_eq!(
+            RenderCvarState::from_registry(&reg)
+                .brightness
+                .effective_lightmap_bits(),
+            0
+        );
+    }
+
+    #[test]
+    fn r_dynamiclight_is_registered_and_read() {
+        let mut reg = CvarRegistry::new();
+        register_render_cvars(&mut reg);
+        assert!(RenderCvarState::from_registry(&reg).dynamic_lights);
+        reg.set("r_dynamiclight", "0").expect("set");
+        assert!(!RenderCvarState::from_registry(&reg).dynamic_lights);
     }
 }

@@ -1,7 +1,8 @@
 // ETGold W:ET sky material (Bevy 0.20 WESL fragment shader over the default mesh vertex shader).
 //
 // Draws the `skyParms` farbox, the curved cloud-dome stages (ET:Legacy `R_InitSkyTexCoords`
-// texture coordinates + per-stage `tcMod` / `blendFunc` / `rgbGen`), `skyfogvars` fog,
+// texture coordinates + per-stage `tcMod` / `blendFunc` / `rgbGen`), the `skyParms` nearbox
+// (alpha-blended over the clouds), `skyfogvars` fog,
 // `r_fastsky`, and opt-in Visual Lab (#201) sky-to-fog horizon blending + `q3map_sun` halo
 // analytically from the view direction, so the geometry only has to surround the camera.
 // In sky-portal mode it instead shows the `CS_SKYBOXORG` portal camera's render.
@@ -59,6 +60,7 @@ const SKY_FLAG_FAST: u32 = 1u << 2u;
 const SKY_FLAG_FOG: u32 = 1u << 3u;
 const SKY_FLAG_EXP_ATMOSPHERE: u32 = 1u << 4u;
 const SKY_FLAG_SDR_GRADING: u32 = 1u << 5u;
+const SKY_FLAG_NEARBOX: u32 = 1u << 6u;
 
 const Q3_WAVE_SIN: u32 = 1u;
 const Q3_WAVE_TRIANGLE: u32 = 2u;
@@ -94,6 +96,10 @@ var sky_layer2_sampler: sampler;
 var sky_portal_texture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(10)
 var sky_portal_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(11)
+var sky_nearbox_texture: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(12)
+var sky_nearbox_sampler: sampler;
 
 fn sky_bevy_to_et(v: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(v.x, -v.z, v.y);
@@ -390,6 +396,17 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
                     color = sky_apply_layer(sky.layers[2], c2, t2, color);
                 }
             }
+        }
+
+        // `skyParms` nearbox (`DrawSkyBoxInner`): alpha-blended over the cloud layers.
+        if (sky.flags & SKY_FLAG_NEARBOX) != 0u {
+            let nearbox = textureSampleLevel(
+                sky_nearbox_texture,
+                sky_nearbox_sampler,
+                sky_farbox_uv(side_st, sky.params.z),
+                0.0,
+            );
+            color = vec4<f32>(mix(color.rgb, nearbox.rgb, nearbox.a), 1.0);
         }
 
         if (sky.flags & SKY_FLAG_FOG) != 0u {

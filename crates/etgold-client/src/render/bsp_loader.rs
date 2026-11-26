@@ -23,8 +23,8 @@ use etgold_bsp::{BspFace, BspMap, DEFAULT_PATCH_SUBDIVISIONS, FaceType};
 use etgold_cvar::CvarRegistry;
 use etgold_physics::{ClipMap, MASK_ALL};
 use etgold_shader::eval::{
-    AUTOSPRITE_QUAD_UVS, apply_vertex_deforms, autosprite_quad, autosprite2_quad, has_autosprite,
-    has_positional_deform,
+    AUTOSPRITE_QUAD_UVS, apply_vertex_deforms, apply_vertex_deforms_with_normals, autosprite_quad,
+    autosprite2_quad, deform_hides_surface, has_animated_deform, has_autosprite, has_normal_deform,
 };
 use etgold_shader::{
     DeformVertexes, MapSource, ShaderDef, ShaderLibrary, ShaderStage, TcGen, normalize_shader_name,
@@ -39,8 +39,8 @@ use super::coords::{
 };
 use super::freecam::FreeCamController;
 use super::image_quality::{
-    DEFAULT_MAP_OVERBRIGHT_BITS, MAX_ANISOTROPY, RenderCvarState, TextureLoadFlags, TextureQuality,
-    apply_picmip, build_texture_image, build_texture_image_from_raw, lightmap_overbright_from_bits,
+    MAX_ANISOTROPY, RenderCvarState, TextureLoadFlags, TextureQuality, apply_picmip,
+    build_texture_image, build_texture_image_from_raw, lightmap_overbright_from_bits,
 };
 use super::lighting::{
     LightmapTile, MapEntity, MapLightmaps, build_map_lightmaps, spawn_map_lighting,
@@ -157,6 +157,81 @@ impl PvsCluster {
             .iter()
             .any(|&c| bsp.is_cluster_visible(camera_cluster, c))
     }
+
+    /// [`Self::is_visible_from`] that also skips clusters whose areas the server's area mask
+    /// seals off (`R_MarkLeaves` "check for door connection", #280).
+    #[must_use]
+    pub fn is_visible_through_areas(
+        &self,
+        bsp: &BspMap,
+        camera_cluster: i32,
+        areas: &ClusterAreas,
+        mask: &AreaMask,
+    ) -> bool {
+        if mask.0.is_empty() {
+            return self.is_visible_from(bsp, camera_cluster);
+        }
+        if camera_cluster < 0 || self.clusters.is_empty() {
+            return true;
+        }
+        self.clusters
+            .iter()
+            .any(|&c| bsp.is_cluster_visible(camera_cluster, c) && areas.is_open(c, mask))
+    }
+}
+
+/// Server area-portal visibility (`snapshot.areamask`, #280): bit `area` set means the area is
+/// sealed off from the viewer (closed `areaportal` door), as in `R_MarkLeaves`. Empty (offline,
+/// disconnected) culls nothing.
+#[derive(Resource, Debug, Clone, Default, PartialEq, Eq)]
+pub struct AreaMask(pub Vec<u8>);
+
+impl AreaMask {
+    /// `areamask[area >> 3] & (1 << (area & 7))`: whether `area` is closed. Negative areas and
+    /// bits past the transmitted mask are open.
+    #[must_use]
+    pub fn is_closed(&self, area: i32) -> bool {
+        usize::try_from(area).is_ok_and(|a| {
+            self.0
+                .get(a >> 3)
+                .is_some_and(|byte| byte & (1 << (a & 7)) != 0)
+        })
+    }
+}
+
+/// Areas of the leaves of every PVS cluster (`BspLeaf::area` per `BspLeaf::cluster`, #280).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClusterAreas(Vec<Vec<i32>>);
+
+impl ClusterAreas {
+    /// Collects the sorted unique leaf areas of every cluster of `bsp`.
+    #[must_use]
+    pub fn from_bsp(bsp: &BspMap) -> Self {
+        let mut out: Vec<Vec<i32>> = Vec::new();
+        for leaf in &bsp.leaves {
+            let (Ok(cluster), true) = (usize::try_from(leaf.cluster), leaf.area >= 0) else {
+                continue;
+            };
+            if out.len() <= cluster {
+                out.resize_with(cluster + 1, Vec::new);
+            }
+            if !out[cluster].contains(&leaf.area) {
+                out[cluster].push(leaf.area);
+                out[cluster].sort_unstable();
+            }
+        }
+        Self(out)
+    }
+
+    /// Whether `cluster` has a leaf in an area `mask` leaves open (clusters without area data
+    /// stay open).
+    #[must_use]
+    pub fn is_open(&self, cluster: i32, mask: &AreaMask) -> bool {
+        match usize::try_from(cluster).ok().and_then(|c| self.0.get(c)) {
+            Some(areas) if !areas.is_empty() => areas.iter().any(|&a| !mask.is_closed(a)),
+            _ => true,
+        }
+    }
 }
 
 /// Marks [`PvsCluster`] entities whose [`Visibility`] is owned by another system (static map
@@ -189,6 +264,35 @@ pub fn scene_layers(main: bool, portal: bool, multiview: bool) -> RenderLayers {
         layers = layers.with(MULTIVIEW_SCENE_LAYER);
     }
     layers
+}
+
+/// World batch of BSP foliage surfaces (`MST_FOLIAGE`): `r_drawfoliage 0` removes its
+/// [`Mesh3d`] live (ET `R_CullSurface` skips `SF_FOLIAGE` every frame, #285).
+#[derive(Component, Debug, Clone)]
+pub struct FoliageBatch {
+    /// Mesh restored when foliage is re-enabled.
+    pub mesh: Handle<Mesh>,
+}
+
+/// `r_drawfoliage` live toggle of [`FoliageBatch`] meshes (the height scale stays baked at map
+/// load, like ET's `R_LoadFoliage`).
+pub fn apply_draw_foliage_system(
+    mut commands: Commands,
+    cvars: Res<RenderCvarState>,
+    batches: Query<(Entity, &FoliageBatch, Has<Mesh3d>)>,
+    added: Query<(), Added<FoliageBatch>>,
+) {
+    if !cvars.is_changed() && added.is_empty() {
+        return;
+    }
+    let show = cvars.draw_foliage > 0.0;
+    for (entity, batch, has_mesh) in &batches {
+        if show && !has_mesh {
+            commands.entity(entity).insert(Mesh3d(batch.mesh.clone()));
+        } else if !show && has_mesh {
+            commands.entity(entity).remove::<Mesh3d>();
+        }
+    }
 }
 
 /// Component tagging a spawned inline brush submodel entity (`*1`, `*2`, ...) so gameplay
@@ -1272,6 +1376,8 @@ struct MeshBatchBuilder {
     want_tangents: bool,
     /// Number of appended non-foliage faces (foliage-only batches cast no shadows, #213).
     solid_faces: usize,
+    /// `deformVertexes text0..7`: ET draws nothing (empty `refdef.text`), so faces are skipped.
+    deform_hidden: bool,
 }
 
 /// ET `RB_SurfaceFoliage` "radix" distance multiplier thinning out every other instance
@@ -1349,8 +1455,9 @@ impl MeshBatchBuilder {
     /// Creates a batch for faces using `shader` with/without an attached lightmap.
     fn for_shader(shader: &ShaderDef, has_lightmap: bool, overbright: f32) -> Self {
         let autosprite = has_autosprite(&shader.deform_vertexes);
-        let deformed = autosprite || has_positional_deform(&shader.deform_vertexes);
+        let deformed = autosprite || has_animated_deform(&shader.deform_vertexes);
         Self {
+            deform_hidden: deform_hides_surface(&shader.deform_vertexes),
             keep_uv1: has_lightmap || shader_reads_lightmap_uv(shader),
             color_encoding: VertexColorEncoding::for_shader(shader, has_lightmap, overbright),
             deform: deformed.then(|| DeformCapture {
@@ -1387,6 +1494,9 @@ impl MeshBatchBuilder {
     }
 
     fn append_face(&mut self, bsp: &BspMap, face_idx: usize, face: &BspFace) {
+        if self.deform_hidden {
+            return;
+        }
         if face.face_type != FaceType::Foliage {
             self.solid_faces += 1;
         }
@@ -1434,22 +1544,30 @@ impl MeshBatchBuilder {
             self.capture_deform_vertex(v.position, v.normal, v.uv0);
         }
 
-        // Autosprite quads are rebuilt as camera-facing stamps (ET `RB_AddQuadStamp`):
-        // standard square UVs and a fixed CCW triangulation for the per-frame re-projection.
+        // Autosprite faces are runs of 4-vertex quads (ET `AutospriteDeform` /
+        // `Autosprite2Deform` walk every 4 vertices). `autosprite` quads are rebuilt as
+        // camera-facing stamps (`RB_AddQuadStamp`): standard square UVs and a fixed CCW
+        // triangulation per quad; `autosprite2` keeps the face's own triangles.
         if let Some(capture) = self.deform.as_mut()
-            && verts.len() == 4
-            && face_indices.len() == 6
+            && !verts.is_empty()
+            && verts.len() % 4 == 0
+            && (capture.autosprite || face_indices.len() == verts.len() / 4 * 6)
         {
-            capture.quads.push(base_vertex);
+            let quad_count = (verts.len() / 4) as u32;
+            capture
+                .quads
+                .extend((0..quad_count).map(|q| base_vertex + q * 4));
             if capture.autosprite {
-                let first_uv = base_vertex as usize;
-                for (offset, uv) in AUTOSPRITE_QUAD_UVS.iter().enumerate() {
-                    if let Some(slot) = self.uv0s.get_mut(first_uv + offset) {
-                        *slot = uv.to_array();
+                for q in 0..quad_count {
+                    let first = base_vertex + q * 4;
+                    for (offset, uv) in AUTOSPRITE_QUAD_UVS.iter().enumerate() {
+                        if let Some(slot) = self.uv0s.get_mut(first as usize + offset) {
+                            *slot = uv.to_array();
+                        }
                     }
-                }
-                for i in [0_u32, 3, 1, 1, 3, 2] {
-                    self.indices.push(base_vertex + i);
+                    for i in [0_u32, 3, 1, 1, 3, 2] {
+                        self.indices.push(first + i);
+                    }
                 }
                 return;
             }
@@ -1704,7 +1822,17 @@ fn deform_padding(deforms: &[DeformVertexes], capture: &DeformCapture) -> f32 {
             DeformVertexes::Move { offset, wave } => pad += offset.length() * wave_peak(wave),
             DeformVertexes::Bulge { height, .. } => pad += height.abs() * max_normal,
             DeformVertexes::AutoSprite | DeformVertexes::AutoSprite2 => sprite = true,
-            DeformVertexes::Normal { .. } | DeformVertexes::ProjectionShadow => {}
+            // Projection shadows flatten onto `z = 0` (world entity): at most `2 * |z|` away.
+            DeformVertexes::ProjectionShadow => {
+                pad += 2.0
+                    * capture
+                        .et_positions
+                        .iter()
+                        .map(|p| p.z.abs())
+                        .fold(0.0_f32, f32::max);
+            }
+            // `normal` only perturbs normals; `text*` surfaces are never drawn.
+            DeformVertexes::Normal { .. } | DeformVertexes::Text(_) => {}
         }
     }
     if sprite {
@@ -1807,6 +1935,79 @@ fn is_sky_face(bsp: &BspMap, face: &BspFace, shader_def: &ShaderDef) -> bool {
             .ok()
             .and_then(|idx| bsp.shaders.get(idx))
             .is_some_and(|sh| (sh.surface_flags & SURF_SKY) != 0)
+}
+
+/// Spawns one [`SubmodelMeshPart`] of inline brush model `*model_idx` at `transform` (Bevy
+/// space): mesh (a private copy for CPU-deformed parts), material, lightmap, deform state,
+/// shadow flag and every scene layer. Callers add their own marker (BSP placements carry
+/// [`InlineBrushModel`]; live-only instances their own).
+pub fn spawn_inline_model_part<'a>(
+    commands: &'a mut Commands,
+    meshes: &mut Assets<Mesh>,
+    model_idx: usize,
+    part_idx: usize,
+    part: &SubmodelMeshPart,
+    transform: Transform,
+) -> EntityCommands<'a> {
+    let mesh_handle = if part.deform.is_some() {
+        meshes
+            .get(&part.mesh)
+            .cloned()
+            .map_or_else(|| part.mesh.clone(), |cloned| meshes.add(cloned))
+    } else {
+        part.mesh.clone()
+    };
+    let mut ec = commands.spawn((
+        Name::new(format!("InlineModel_{model_idx}_p{part_idx}")),
+        MapEntity,
+        Mesh3d(mesh_handle),
+        MeshMaterial3d(part.material.clone()),
+        transform,
+        Visibility::Inherited,
+        all_scene_layers(),
+    ));
+    if !part.casts_shadows {
+        ec.insert(NotShadowCaster);
+    }
+    if let Some(lm_image) = &part.lightmap {
+        ec.insert(Lightmap {
+            image: lm_image.clone(),
+            uv_rect: part.lightmap_uv_rect,
+            ..default()
+        });
+    }
+    if let Some(deform) = &part.deform {
+        ec.insert(deform.clone());
+        if let Some(aabb) = part.deform_aabb {
+            ec.insert((aabb, NoAutoAabb));
+        }
+    }
+    ec
+}
+
+/// Bevy rotation of an inline brush submodel (`*N`) whose mesh is authored in ET world space:
+/// identity at `angles = (0, 0, 0)` (cgame `AnglesToAxis(cent->lerpAngles)` on the model).
+#[must_use]
+pub fn inline_brush_rotation(angles_deg: glam::Vec3) -> Quat {
+    // `et_angles_to_bevy_quat` faces the camera's `-Z`; ET model forward `+X` stays on `+X`.
+    et_angles_to_bevy_quat(angles_deg) * Quat::from_rotation_y(std::f32::consts::FRAC_PI_2)
+}
+
+/// Initial (pre-snapshot) rotation of a BSP brush entity in offline / Explore Map mode.
+///
+/// The game only seeds `s.apos` from the spawn `angles` / `angle` key for `script_mover`
+/// (`G_SetAngle`), `func_pendulum` and `func_train_rotating`. Every other mover keeps a zero
+/// `apos`: `func_door` / `func_button` / `func_plat` / `func_secret` turn `angle` into a
+/// movement direction (`G_SetMovedir` clears `s.angles`), `func_door_rotating` swings from
+/// zero, and static brushes ignore it.
+fn initial_inline_brush_rotation(ent: &etgold_bsp::BspEntity) -> Quat {
+    const ANGLED_CLASSES: [&str; 3] = ["script_mover", "func_pendulum", "func_train_rotating"];
+    let angled = ent
+        .classname()
+        .is_some_and(|c| ANGLED_CLASSES.iter().any(|a| a.eq_ignore_ascii_case(c)));
+    ent.angles()
+        .filter(|_| angled)
+        .map_or(Quat::IDENTITY, inline_brush_rotation)
 }
 
 /// Inline brush classes the server never moves (only shows / hides), so their placed bounds
@@ -1924,8 +2125,32 @@ impl Q3DeformedSurface {
         }
     }
 
+    /// CPU deform state of a `.md3` / `.mdc` model surface whose shader has time-varying
+    /// deforms (`wave` / `move` / `bulge` / `normal`, e.g. waving checkpoint flags), from its
+    /// Z-up model-space vertices; `None` when the shader does not animate the mesh.
+    /// Camera-facing autosprites are not applied to shared model meshes.
+    #[must_use]
+    pub fn for_model(
+        deforms: &[DeformVertexes],
+        positions: &[glam::Vec3],
+        normals: &[glam::Vec3],
+        uvs: &[glam::Vec2],
+    ) -> Option<Self> {
+        if !has_animated_deform(deforms) || positions.is_empty() {
+            return None;
+        }
+        Some(Self {
+            deforms: deforms.to_vec(),
+            et_positions: positions.to_vec(),
+            et_normals: normals.to_vec(),
+            uvs: uvs.to_vec(),
+            quads: Vec::new(),
+        })
+    }
+
     /// Evaluates all deforms at `time_sec` into caller-provided Z-up scratch buffers, avoiding
-    /// per-frame allocations. Returns `true` when `normals` were written (autosprite deforms).
+    /// per-frame allocations. Returns `true` when `normals` were written (autosprite or
+    /// `deformVertexes normal`).
     pub fn evaluate_into(
         &self,
         time_sec: f32,
@@ -1935,15 +2160,28 @@ impl Q3DeformedSurface {
     ) -> bool {
         positions.clear();
         positions.extend_from_slice(&self.et_positions);
-        apply_vertex_deforms(
-            &self.deforms,
-            positions,
-            &self.et_normals,
-            &self.uvs,
-            time_sec,
-        );
-
         let mut wrote_normals = false;
+        if has_normal_deform(&self.deforms) {
+            normals.clear();
+            normals.extend_from_slice(&self.et_normals);
+            apply_vertex_deforms_with_normals(
+                &self.deforms,
+                positions,
+                normals,
+                &self.uvs,
+                time_sec,
+            );
+            wrote_normals = true;
+        } else {
+            apply_vertex_deforms(
+                &self.deforms,
+                positions,
+                &self.et_normals,
+                &self.uvs,
+                time_sec,
+            );
+        }
+
         if let Some(view) = view {
             for deform in &self.deforms {
                 let sprite2 = match deform {
@@ -2003,6 +2241,87 @@ impl Q3DeformedSurface {
     }
 }
 
+/// CPU deform state of one shared `.md3` / `.mdc` model mesh (#283), registered by
+/// `render::models::md3_parts_q3` in [`super::material::Q3MaterialAnimations::model_deforms`]
+/// and evaluated by [`update_q3_deforms_system`]. Every instance of the model shares the mesh;
+/// the deforms only depend on model-space vertices and time, so all instances wave alike (as in
+/// ET, where they are evaluated in model space).
+#[derive(Debug, Clone)]
+pub struct Q3ModelDeform {
+    /// Undeformed model-space source and the shader deforms.
+    pub surface: Q3DeformedSurface,
+    /// Bevy positions written last frame. A mismatch means another system re-posed the mesh
+    /// (vertex animation / skinning); the undeformed source is then re-captured from it so the
+    /// deform composes with the animation instead of freezing it.
+    last_written: Vec<[f32; 3]>,
+}
+
+impl Q3ModelDeform {
+    /// Wraps the deform state of a model surface.
+    #[must_use]
+    pub fn new(surface: Q3DeformedSurface) -> Self {
+        Self {
+            surface,
+            last_written: Vec::new(),
+        }
+    }
+
+    /// Deforms `mesh` at `time_sec` using the scratch buffers.
+    pub fn apply(
+        &mut self,
+        mesh: &mut Mesh,
+        time_sec: f32,
+        positions: &mut Vec<glam::Vec3>,
+        normals: &mut Vec<glam::Vec3>,
+    ) {
+        let count = self.surface.et_positions.len();
+        if let Some(VertexAttributeValues::Float32x3(buf)) =
+            mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+            && buf.len() == count
+            && !self.last_written.is_empty()
+            && buf.as_slice() != self.last_written.as_slice()
+        {
+            self.surface.et_positions.clear();
+            self.surface
+                .et_positions
+                .extend(buf.iter().map(|&p| bevy_to_et_pos(Vec3::from_array(p))));
+            if let Some(VertexAttributeValues::Float32x3(nbuf)) =
+                mesh.attribute(Mesh::ATTRIBUTE_NORMAL)
+                && nbuf.len() == count
+            {
+                self.surface.et_normals.clear();
+                self.surface
+                    .et_normals
+                    .extend(nbuf.iter().map(|&n| bevy_to_et_normal(Vec3::from_array(n))));
+            }
+        }
+        let wrote_normals = self
+            .surface
+            .evaluate_into(time_sec, None, positions, normals);
+        let Some(VertexAttributeValues::Float32x3(buf)) =
+            mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION)
+        else {
+            return;
+        };
+        if buf.len() != positions.len() {
+            return;
+        }
+        for (dst, &src) in buf.iter_mut().zip(positions.iter()) {
+            *dst = et_to_bevy_pos(src).to_array();
+        }
+        self.last_written.clone_from(buf);
+        if wrote_normals
+            && let Some(VertexAttributeValues::Float32x3(nbuf)) =
+                mesh.attribute_mut(Mesh::ATTRIBUTE_NORMAL)
+            && nbuf.len() == normals.len()
+        {
+            for (dst, &src) in nbuf.iter_mut().zip(normals.iter()) {
+                *dst = et_to_bevy_normal(src).to_array();
+            }
+        }
+    }
+}
+
 /// Reusable scratch buffers and dirty-check state for [`update_q3_deforms_system`].
 #[derive(Default)]
 pub struct Q3DeformScratch {
@@ -2035,7 +2354,26 @@ pub fn update_q3_deforms_system(
     )>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut scratch: Local<Q3DeformScratch>,
+    model_deforms: Option<ResMut<super::material::Q3MaterialAnimations>>,
 ) {
+    if let Some(mut registry) = model_deforms
+        && !registry.model_deforms.is_empty()
+    {
+        let time_sec = time.elapsed_secs();
+        let Q3DeformScratch {
+            et_positions,
+            et_normals,
+            ..
+        } = &mut *scratch;
+        // Meshes dropped with their model are pruned here.
+        registry.model_deforms.retain(|id, deform| {
+            let Some(mut mesh) = meshes.get_mut(*id) else {
+                return false;
+            };
+            deform.apply(&mut mesh, time_sec, et_positions, et_normals);
+            true
+        });
+    }
     if surfaces.is_empty() {
         scratch.last_autosprite_views.clear();
         return;
@@ -2061,7 +2399,7 @@ pub fn update_q3_deforms_system(
         };
         // Autosprite-only batches depend purely on camera/entity orientation: skip rebuild &
         // GPU re-upload whenever the view axes did not change.
-        if !has_positional_deform(&surface.deforms) {
+        if !has_animated_deform(&surface.deforms) {
             if scratch.last_autosprite_views.get(&entity) == Some(&view) {
                 continue;
             }
@@ -2479,15 +2817,9 @@ pub fn apply_latched_render_cvars(
         }
     }
 
-    // ET shifts lightmap bytes by `r_mapOverBrightBits - r_overBrightBits` (clamped 0..=4).
-    let map_bits = reg
-        .get_i32("r_mapOverBrightBits")
-        .unwrap_or(DEFAULT_MAP_OVERBRIGHT_BITS);
-    let overbright_bits = reg.get_i32("r_overBrightBits").unwrap_or(0).clamp(0, 2);
-    let effective_bits = (map_bits - overbright_bits).clamp(0, 4);
-    next.brightness.map_overbright_bits = effective_bits;
-
-    let overbright = lightmap_overbright_from_bits(effective_bits);
+    // ET shifts lightmap bytes by `r_mapOverBrightBits - r_overBrightBits` (clamped 0..=4);
+    // `RenderCvarState` tracks both, exactly as `sync_render_cvars_system` does (#285).
+    let overbright = lightmap_overbright_from_bits(next.brightness.effective_lightmap_bits());
     if (settings.lightmap_overbright - overbright).abs() > 1e-4 {
         settings.lightmap_overbright = overbright;
     }
@@ -2597,6 +2929,8 @@ struct PreparedBatch {
     deform: Option<Q3DeformedSurface>,
     deform_aabb: Option<Aabb>,
     casts_shadows: bool,
+    /// Foliage-only batch, shown / hidden live by `r_drawfoliage` ([`FoliageBatch`]).
+    foliage: bool,
 }
 
 /// One inline brush submodel part built off the main thread.
@@ -2843,8 +3177,15 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
     // Key: `(cell, shader, lightmap binding, unclustered)`. Faces referenced by no clustered
     // leaf get their own always-visible batch instead of poisoning a clustered batch with `-1`
     // (which `BspVisData` treats as visible from everywhere, #214).
-    let mut world_batches: HashMap<([i32; 3], usize, BatchLightmap, bool), MeshBatchBuilder> =
+    // Foliage faces batch apart (last key field) so `r_drawfoliage` can toggle them live (#285).
+    let mut world_batches: HashMap<([i32; 3], usize, BatchLightmap, bool, bool), MeshBatchBuilder> =
         HashMap::new();
+    // ET bakes the `r_drawfoliage` height scale at load; `0` only hides foliage (per frame).
+    let foliage_scale = if cvars.draw_foliage > 0.0 {
+        cvars.draw_foliage
+    } else {
+        1.0
+    };
     let mut sky_clusters: BTreeSet<i32> = BTreeSet::new();
 
     if let Some(ws_model) = bsp.worldspawn_model() {
@@ -2862,22 +3203,18 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
             if should_skip_face(&bsp, face, shader_def) {
                 continue;
             }
-            // `r_drawfoliage 0` disables foliage (#66).
-            if face.face_type == FaceType::Foliage && cvars.draw_foliage <= 0.0 {
-                continue;
-            }
-
             let clusters_for_face = &face_clusters[face_idx];
             let cell = face_spatial_cell(face);
             let (lm_key, lm_tile) = lightmap_key(face, shader_def);
             let unclustered = clusters_for_face.is_empty();
 
+            let foliage = face.face_type == FaceType::Foliage;
             let batch = world_batches
-                .entry((cell, shader_idx, lm_key, unclustered))
+                .entry((cell, shader_idx, lm_key, unclustered, foliage))
                 .or_insert_with(|| {
                     let mut builder =
                         MeshBatchBuilder::for_shader(shader_def, lm_key.has_lightmap(), overbright);
-                    builder.foliage_height_scale = Some(cvars.draw_foliage);
+                    builder.foliage_height_scale = Some(foliage_scale);
                     builder.patch_subdivisions = patch_subdiv;
                     builder.want_tangents = want_tangents;
                     builder
@@ -2892,7 +3229,7 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
     let mut material_keys: BTreeSet<(usize, bool)> = BTreeSet::new();
     let mut prepared_batches = Vec::with_capacity(world_batches.len());
     let mut foliage_instances = 0usize;
-    for ((cell, shader_idx, lm_key, _), mut builder) in world_batches {
+    for ((cell, shader_idx, lm_key, _, foliage), mut builder) in world_batches {
         foliage_instances += builder.foliage_instances;
         if builder.is_empty() {
             continue;
@@ -2948,6 +3285,7 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
             deform,
             deform_aabb,
             casts_shadows,
+            foliage,
         });
     }
 
@@ -3037,10 +3375,7 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
             continue;
         }
         let origin_bevy = ent.origin().map(et_to_bevy_pos).unwrap_or(Vec3::ZERO);
-        let rot_bevy = ent
-            .angles()
-            .map(et_angles_to_bevy_quat)
-            .unwrap_or(Quat::IDENTITY);
+        let rot_bevy = initial_inline_brush_rotation(ent);
         let transform = Transform::from_translation(origin_bevy).with_rotation(rot_bevy);
         // Static brush models (never moved by the server) get PVS clusters from their placed
         // bounds (#214); movers keep being drawn from everywhere.
@@ -3251,12 +3586,15 @@ fn commit_prepared_map(prepared: PreparedMap, params: &mut MapLoaderParams) {
             Name::new(batch.name),
             MapEntity,
             batch.pvs,
-            Mesh3d(mesh),
+            Mesh3d(mesh.clone()),
             MeshMaterial3d(material),
             Transform::IDENTITY,
             Visibility::Inherited,
             all_scene_layers(),
         ));
+        if batch.foliage {
+            ec.insert(FoliageBatch { mesh });
+        }
         if let Some(sway) = batch.sway {
             // Bounds covering every swayed pose (#195): culling stays correct and Bevy never
             // recomputes the Aabb from the rewritten vertices.
@@ -3306,46 +3644,20 @@ fn commit_prepared_map(prepared: PreparedMap, params: &mut MapLoaderParams) {
         };
         let model_idx = placement.model_idx;
         for (part_idx, part) in parts.iter().enumerate() {
-            let mesh_handle = if part.deform.is_some() {
-                params
-                    .meshes
-                    .get(&part.mesh)
-                    .cloned()
-                    .map_or_else(|| part.mesh.clone(), |cloned| params.meshes.add(cloned))
-            } else {
-                part.mesh.clone()
-            };
-            let mut ec = params.commands.spawn((
-                Name::new(format!("InlineModel_{model_idx}_p{part_idx}")),
-                MapEntity,
-                InlineBrushModel {
-                    model_index: model_idx,
-                },
-                Mesh3d(mesh_handle),
-                MeshMaterial3d(part.material.clone()),
+            let mut ec = spawn_inline_model_part(
+                &mut params.commands,
+                &mut params.meshes,
+                model_idx,
+                part_idx,
+                part,
                 placement.transform,
-                Visibility::Inherited,
-                all_scene_layers(),
-            ));
+            );
+            ec.insert(InlineBrushModel {
+                model_index: model_idx,
+            });
             if let Some(pvs) = &placement.static_pvs {
                 // `Visibility` stays owned by the live entity sync (destroyed / hidden brushes).
                 ec.insert((pvs.clone(), PvsCullByLayers));
-            }
-            if !part.casts_shadows {
-                ec.insert(NotShadowCaster);
-            }
-            if let Some(lm_image) = &part.lightmap {
-                ec.insert(Lightmap {
-                    image: lm_image.clone(),
-                    uv_rect: part.lightmap_uv_rect,
-                    ..default()
-                });
-            }
-            if let Some(deform) = &part.deform {
-                ec.insert(deform.clone());
-                if let Some(aabb) = part.deform_aabb {
-                    ec.insert((aabb, NoAutoAabb));
-                }
             }
         }
     }
@@ -3459,6 +3771,9 @@ pub struct PvsScratch {
     locked_cluster: Option<i32>,
     /// Cached `(portal origin, portal cluster)`.
     portal_cache: Option<(Vec3, i32)>,
+    /// Leaf areas per cluster of the loaded map (#280) and its `Arc<BspMap>` address.
+    cluster_areas: ClusterAreas,
+    cluster_areas_map: usize,
 }
 
 /// PVS clusters of every scene view (#207): each view only renders what its own PVS reaches.
@@ -3467,13 +3782,17 @@ struct PvsViews<'a> {
     main: i32,
     portal: Option<i32>,
     multiview: &'a [i32],
+    /// Server area mask of the main view and the cluster areas it is tested against (#280).
+    areas: &'a ClusterAreas,
+    area_mask: &'a AreaMask,
 }
 
 impl PvsViews<'_> {
-    /// `(main, sky portal, multiview)` potential visibility of `cluster`.
+    /// `(main, sky portal, multiview)` potential visibility of `cluster`. Only the main view
+    /// is gated by the server's area mask, which is computed for the client's own viewpoint.
     fn visible(&self, cluster: &PvsCluster) -> (bool, bool, bool) {
         (
-            cluster.is_visible_from(self.bsp, self.main),
+            cluster.is_visible_through_areas(self.bsp, self.main, self.areas, self.area_mask),
             self.portal
                 .is_some_and(|c| cluster.is_visible_from(self.bsp, c)),
             self.multiview
@@ -3554,9 +3873,13 @@ pub fn pvs_visibility_system(
     )>,
     mut changed_buf: Local<Vec<Entity>>,
     sky_state: Option<ResMut<SkyRenderState>>,
+    area_mask: Option<Res<AreaMask>>,
     mut scratch: Local<PvsScratch>,
 ) {
     let scratch = &mut *scratch;
+    let no_mask = AreaMask::default();
+    let mask_changed = area_mask.as_ref().is_some_and(|m| m.is_changed());
+    let area_mask = area_mask.as_deref().unwrap_or(&no_mask);
     let Some(bsp) = loaded_map.bsp.as_deref() else {
         scratch.last_key = None;
         scratch.locked_cluster = None;
@@ -3565,6 +3888,12 @@ pub fn pvs_visibility_system(
     if loaded_map.is_changed() {
         scratch.locked_cluster = None;
         scratch.portal_cache = None;
+    }
+    if let Some(arc) = loaded_map.bsp.as_ref()
+        && scratch.cluster_areas_map != Arc::as_ptr(arc) as usize
+    {
+        scratch.cluster_areas = ClusterAreas::from_bsp(bsp);
+        scratch.cluster_areas_map = Arc::as_ptr(arc) as usize;
     }
 
     if !settings.pvs_culling_enabled {
@@ -3637,6 +3966,7 @@ pub fn pvs_visibility_system(
     let views_changed = !scratch.enabled
         || scratch.last_key != Some(key)
         || scratch.multiview != scratch.last_multiview
+        || mask_changed
         || loaded_map.is_changed();
     if views_changed {
         scratch.enabled = true;
@@ -3648,6 +3978,8 @@ pub fn pvs_visibility_system(
         main: current_cluster,
         portal: portal_cluster,
         multiview: &scratch.last_multiview,
+        areas: &scratch.cluster_areas,
+        area_mask,
     };
 
     if views_changed {
@@ -4341,6 +4673,11 @@ mod tests {
             .add_systems(Update, (handle_vid_restart_system, collect_loads).chain());
 
         // Without a loaded map, vid_restart still applies latched cvars and emits no map reload.
+        // `vid_restart` applies the latched values before the renderer restarts.
+        app.world_mut()
+            .resource_mut::<CvarStore>()
+            .0
+            .apply_latched();
         app.world_mut().write_message(VidRestartEvent);
         app.update();
 
@@ -4370,6 +4707,11 @@ mod tests {
             .0
             .set("r_overBrightBits", "0")
             .unwrap();
+        // `vid_restart` applies the latched values before the renderer restarts.
+        app.world_mut()
+            .resource_mut::<CvarStore>()
+            .0
+            .apply_latched();
         app.world_mut().write_message(VidRestartEvent);
         app.update();
 
@@ -4674,6 +5016,256 @@ mod tests {
         }
         // Static batches carry no deform bounds (Bevy computes their Aabb).
         assert!(MeshBatchBuilder::default().deform_aabb(&deforms).is_none());
+    }
+
+    fn mesh_face_map(verts: Vec<etgold_bsp::BspDrawVert>, indexes: Vec<i32>) -> (BspMap, BspFace) {
+        let mut bsp = two_cluster_map();
+        let face = BspFace {
+            shader_num: 0,
+            fog_num: -1,
+            face_type: FaceType::Mesh,
+            first_vert: 0,
+            num_verts: verts.len() as i32,
+            first_index: 0,
+            num_indexes: indexes.len() as i32,
+            lightmap_num: -1,
+            lightmap_x: 0,
+            lightmap_y: 0,
+            lightmap_width: 0,
+            lightmap_height: 0,
+            lightmap_origin: glam::Vec3::ZERO,
+            lightmap_vecs: [glam::Vec3::ZERO; 3],
+            patch_width: 0,
+            patch_height: 0,
+        };
+        bsp.draw_verts = verts;
+        bsp.draw_indexes = indexes;
+        bsp.faces = vec![face];
+        (bsp, face)
+    }
+
+    fn quad_verts(origins: &[glam::Vec3]) -> Vec<etgold_bsp::BspDrawVert> {
+        origins
+            .iter()
+            .flat_map(|o| {
+                [
+                    [-8.0, 0.0, -8.0],
+                    [8.0, 0.0, -8.0],
+                    [8.0, 0.0, 8.0],
+                    [-8.0, 0.0, 8.0],
+                ]
+                .map(|c| etgold_bsp::BspDrawVert {
+                    position: *o + glam::Vec3::from_array(c),
+                    uv0: glam::Vec2::new(0.3, 0.7),
+                    uv1: glam::Vec2::ZERO,
+                    normal: glam::Vec3::NEG_Y,
+                    color: [255; 4],
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn multi_quad_autosprite_mesh_faces_capture_every_quad() {
+        let origins = [
+            glam::Vec3::new(0.0, 0.0, 0.0),
+            glam::Vec3::new(64.0, 0.0, 0.0),
+            glam::Vec3::new(0.0, 64.0, 32.0),
+        ];
+        let indexes: Vec<i32> = (0..3)
+            .flat_map(|q| [0, 1, 2, 0, 2, 3].map(|i| q * 4 + i))
+            .collect();
+        let (bsp, face) = mesh_face_map(quad_verts(&origins), indexes.clone());
+        let mut sprite = MeshBatchBuilder::for_shader(
+            &ShaderDef {
+                deform_vertexes: vec![DeformVertexes::AutoSprite],
+                ..ShaderLibrary::default_for_texture("textures/test/flare")
+            },
+            false,
+            1.0,
+        );
+        sprite.append_face(&bsp, 0, &face);
+        let capture = sprite.deform.clone().expect("autosprite capture");
+        assert_eq!(capture.quads, vec![0, 4, 8]);
+        // Every quad is rebuilt as an `RB_AddQuadStamp` stamp with square UVs.
+        assert_eq!(sprite.indices.len(), 18);
+        assert_eq!(sprite.uv0s[4], AUTOSPRITE_QUAD_UVS[0].to_array());
+        assert_eq!(sprite.uv0s[11], AUTOSPRITE_QUAD_UVS[3].to_array());
+
+        // Each quad faces the camera around its own centroid.
+        let surface = Q3DeformedSurface::from_capture(vec![DeformVertexes::AutoSprite], capture);
+        let view = EtViewAxes {
+            forward: glam::Vec3::X,
+            left: glam::Vec3::Y,
+            up: glam::Vec3::Z,
+        };
+        let (positions, normals) = surface.evaluate(0.0, Some(view));
+        for (q, origin) in origins.iter().enumerate() {
+            let quad: Vec<glam::Vec3> = positions[q * 4..q * 4 + 4]
+                .iter()
+                .map(|p| bevy_to_et_pos(Vec3::from_array(*p)))
+                .collect();
+            let mid = quad.iter().copied().sum::<glam::Vec3>() * 0.25;
+            assert!((mid - *origin).length() < 1e-3, "quad {q} centroid {mid}");
+            for corner in &quad {
+                assert!(
+                    (corner.x - origin.x).abs() < 1e-3,
+                    "quad {q} not camera facing"
+                );
+            }
+        }
+        assert_eq!(normals.expect("sprite normals").len(), 12);
+
+        // autosprite2 keeps the face triangles but still captures all quads.
+        let mut sprite2 = MeshBatchBuilder::for_shader(
+            &ShaderDef {
+                deform_vertexes: vec![DeformVertexes::AutoSprite2],
+                ..ShaderLibrary::default_for_texture("textures/test/beam")
+            },
+            false,
+            1.0,
+        );
+        sprite2.append_face(&bsp, 0, &face);
+        assert_eq!(sprite2.deform.expect("capture").quads, vec![0, 4, 8]);
+        assert_eq!(sprite2.indices.len(), indexes.len());
+    }
+
+    #[test]
+    fn deform_text_faces_are_not_drawn() {
+        let (bsp, face) = mesh_face_map(quad_verts(&[glam::Vec3::ZERO]), vec![0, 1, 2, 0, 2, 3]);
+        let mut builder = MeshBatchBuilder::for_shader(
+            &ShaderDef {
+                deform_vertexes: vec![DeformVertexes::Text(0)],
+                ..ShaderLibrary::default_for_texture("textures/test/scoreboard")
+            },
+            false,
+            1.0,
+        );
+        builder.append_face(&bsp, 0, &face);
+        assert!(builder.is_empty());
+    }
+
+    #[test]
+    fn normal_deform_surfaces_rewrite_normals_every_frame() {
+        let surface = Q3DeformedSurface {
+            deforms: vec![DeformVertexes::Normal {
+                amplitude: 0.4,
+                frequency: 3.0,
+            }],
+            et_positions: vec![glam::Vec3::new(12.5, 3.25, 40.0); 2],
+            et_normals: vec![glam::Vec3::Z; 2],
+            uvs: vec![glam::Vec2::ZERO; 2],
+            quads: Vec::new(),
+        };
+        let mut builder = MeshBatchBuilder::for_shader(
+            &ShaderDef {
+                deform_vertexes: surface.deforms.clone(),
+                ..ShaderLibrary::default_for_texture("textures/test/rippled")
+            },
+            false,
+            1.0,
+        );
+        assert!(builder.deform.is_some(), "normal deforms are captured");
+        builder.positions.clear();
+        let (positions, normals) = surface.evaluate(0.5, None);
+        assert_eq!(
+            positions[0],
+            et_to_bevy_pos(surface.et_positions[0]).to_array()
+        );
+        let normals = normals.expect("normal deform writes normals");
+        let n = Vec3::from_array(normals[0]);
+        assert!((n.length() - 1.0).abs() < 1e-4);
+        assert!(n.dot(Vec3::Y) < 0.9999, "normal perturbed: {n}");
+    }
+
+    #[test]
+    fn model_deforms_wave_shared_meshes_and_follow_external_reposing() {
+        let wave = etgold_shader::WaveForm {
+            func: etgold_shader::WaveFunc::Sin,
+            base: 0.0,
+            amplitude: 0.0,
+            phase: 0.0,
+            freq: 0.0,
+        };
+        // Static `wave` deforms do not animate the mesh: nothing to register.
+        assert!(
+            Q3DeformedSurface::for_model(
+                &[DeformVertexes::AutoSprite],
+                &[glam::Vec3::ZERO],
+                &[],
+                &[]
+            )
+            .is_none()
+        );
+        let deforms = [DeformVertexes::Move {
+            offset: glam::Vec3::new(0.0, 0.0, 4.0),
+            wave: etgold_shader::WaveForm { base: 1.0, ..wave },
+        }];
+        let rest = [glam::Vec3::new(1.0, 2.0, 3.0)];
+        let surface =
+            Q3DeformedSurface::for_model(&deforms, &rest, &[glam::Vec3::Z], &[glam::Vec2::ZERO])
+                .expect("move deform animates");
+
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<crate::render::material::Q3MaterialAnimations>()
+            .add_systems(Update, update_q3_deforms_system);
+        let mesh = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::default(),
+        )
+        .with_inserted_attribute(
+            Mesh::ATTRIBUTE_POSITION,
+            vec![et_to_bevy_pos(rest[0]).to_array()],
+        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0_f32, 1.0, 0.0]]);
+        let handle = app.world_mut().resource_mut::<Assets<Mesh>>().add(mesh);
+        app.world_mut()
+            .resource_mut::<crate::render::material::Q3MaterialAnimations>()
+            .register_model_deform(&handle, surface);
+        let position = |app: &App| -> glam::Vec3 {
+            match app
+                .world()
+                .resource::<Assets<Mesh>>()
+                .get(&handle)
+                .and_then(|m| m.attribute(Mesh::ATTRIBUTE_POSITION))
+            {
+                Some(VertexAttributeValues::Float32x3(p)) => bevy_to_et_pos(Vec3::from_array(p[0])),
+                _ => panic!("positions"),
+            }
+        };
+        // No entity carries `Q3DeformedSurface`: the registry alone drives the model mesh.
+        app.update();
+        assert!((position(&app) - glam::Vec3::new(1.0, 2.0, 7.0)).length() < 1e-4);
+        app.update();
+        assert!((position(&app) - glam::Vec3::new(1.0, 2.0, 7.0)).length() < 1e-4);
+
+        // Another system re-poses the mesh (vertex animation): the deform composes with it.
+        if let Some(mut mesh) = app
+            .world_mut()
+            .resource_mut::<Assets<Mesh>>()
+            .get_mut(&handle)
+        {
+            mesh.insert_attribute(
+                Mesh::ATTRIBUTE_POSITION,
+                vec![et_to_bevy_pos(glam::Vec3::new(-5.0, 0.0, 0.0)).to_array()],
+            );
+        }
+        app.update();
+        assert!((position(&app) - glam::Vec3::new(-5.0, 0.0, 4.0)).length() < 1e-4);
+
+        // Dropping the mesh prunes the registry entry.
+        app.world_mut()
+            .resource_mut::<Assets<Mesh>>()
+            .remove(&handle);
+        app.update();
+        assert!(
+            app.world()
+                .resource::<crate::render::material::Q3MaterialAnimations>()
+                .model_deforms
+                .is_empty()
+        );
     }
 
     #[test]
@@ -5632,5 +6224,234 @@ mod tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod world_parity_tests {
+    use super::*;
+    use etgold_bsp::{
+        BSP_MAGIC, BSP_VERSION, BspHeader, BspLeaf, BspNode, BspPlane, BspVisData, LUMP_COUNT,
+        LightGrid, LumpDirEntry,
+    };
+
+    /// Two leaves split at `x = 0`: `+X` = cluster 0 / area 0, `-X` = cluster 1 / area 1 (no
+    /// vis data, so every cluster sees every other one).
+    fn two_area_bsp() -> BspMap {
+        let leaf = |cluster: i32, area: i32, mins: [i32; 3], maxs: [i32; 3]| BspLeaf {
+            cluster,
+            area,
+            mins,
+            maxs,
+            first_leaf_face: 0,
+            num_leaf_faces: 0,
+            first_leaf_brush: 0,
+            num_leaf_brushes: 0,
+        };
+        BspMap {
+            header: BspHeader {
+                magic: BSP_MAGIC,
+                version: BSP_VERSION,
+                lumps: [LumpDirEntry {
+                    offset: 0,
+                    length: 0,
+                }; LUMP_COUNT],
+            },
+            entities: Vec::new(),
+            shaders: Vec::new(),
+            planes: vec![BspPlane {
+                normal: glam::Vec3::X,
+                dist: 0.0,
+            }],
+            nodes: vec![BspNode {
+                plane: 0,
+                children: [-1, -2],
+                mins: [-128, -128, -128],
+                maxs: [128, 128, 128],
+            }],
+            leaves: vec![
+                leaf(0, 0, [0, -128, -128], [128, 128, 128]),
+                leaf(1, 1, [-128, -128, -128], [0, 128, 128]),
+            ],
+            leaf_faces: Vec::new(),
+            leaf_brushes: Vec::new(),
+            models: Vec::new(),
+            brushes: Vec::new(),
+            brush_sides: Vec::new(),
+            draw_verts: Vec::new(),
+            draw_indexes: Vec::new(),
+            fogs: Vec::new(),
+            faces: Vec::new(),
+            lightmaps: Vec::new(),
+            light_grid: LightGrid {
+                origin: glam::Vec3::ZERO,
+                cell_size: glam::Vec3::new(64.0, 64.0, 128.0),
+                bounds: [0, 0, 0],
+                cells: Vec::new(),
+            },
+            vis_data: BspVisData::default(),
+        }
+    }
+
+    fn entity(pairs: &[(&str, &str)]) -> etgold_bsp::BspEntity {
+        let text = pairs
+            .iter()
+            .map(|(k, v)| format!("\"{k}\" \"{v}\"\n"))
+            .collect::<String>();
+        etgold_bsp::parse_entities(&format!("{{\n{text}}}\n"))
+            .expect("entity")
+            .remove(0)
+    }
+
+    #[test]
+    fn inline_brush_rotation_is_identity_at_zero_angles_and_turns_model_forward() {
+        let zero = inline_brush_rotation(glam::Vec3::ZERO);
+        for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+            assert!(
+                (zero * axis - axis).length() < 1e-5,
+                "identity at (0, 0, 0)"
+            );
+        }
+        // Yaw 90: ET +X (Bevy +X) turns to ET +Y (Bevy -Z).
+        let q = inline_brush_rotation(glam::Vec3::new(0.0, 90.0, 0.0));
+        assert!((q * Vec3::X - Vec3::NEG_Z).length() < 1e-5);
+        // Same convention as the live brush pose (`bridge::world::model_rotation`).
+        let a = glam::Vec3::new(10.0, 33.0, -5.0);
+        assert!(
+            inline_brush_rotation(a).abs_diff_eq(crate::bridge::world::model_rotation(a), 1e-5)
+        );
+    }
+
+    #[test]
+    fn movedir_brushes_keep_identity_while_scripted_movers_use_their_angles() {
+        for class in [
+            "func_door",
+            "func_button",
+            "func_plat",
+            "func_door_rotating",
+        ] {
+            let ent = entity(&[("classname", class), ("model", "*3"), ("angle", "90")]);
+            assert!(
+                initial_inline_brush_rotation(&ent).abs_diff_eq(Quat::IDENTITY, 1e-6),
+                "{class} angle is a movement direction / swing, not a mesh rotation"
+            );
+        }
+        let mover = entity(&[
+            ("classname", "script_mover"),
+            ("model", "*4"),
+            ("angle", "90"),
+        ]);
+        let q = initial_inline_brush_rotation(&mover);
+        assert!((q * Vec3::X - Vec3::NEG_Z).length() < 1e-5);
+
+        // Static PVS bounds use the corrected (identity) placement.
+        let t = Transform::from_translation(et_to_bevy_pos(glam::Vec3::new(100.0, 0.0, 0.0)));
+        let (lo, hi) = placed_bounds_et(glam::Vec3::splat(-8.0), glam::Vec3::splat(8.0), &t);
+        assert!((lo - glam::Vec3::new(91.0, -9.0, -9.0)).length() < 1e-4);
+        assert!((hi - glam::Vec3::new(109.0, 9.0, 9.0)).length() < 1e-4);
+    }
+
+    #[test]
+    fn area_mask_bits_follow_r_mark_leaves() {
+        let mask = AreaMask(vec![0b0000_0010, 0b1000_0000]);
+        assert!(!mask.is_closed(0));
+        assert!(mask.is_closed(1));
+        assert!(mask.is_closed(15));
+        assert!(!mask.is_closed(16), "areas past the mask stay open");
+        assert!(!mask.is_closed(-1));
+
+        let bsp = two_area_bsp();
+        let areas = ClusterAreas::from_bsp(&bsp);
+        let behind_door = PvsCluster::single(1);
+        assert!(behind_door.is_visible_through_areas(&bsp, 0, &areas, &AreaMask::default()));
+        assert!(!behind_door.is_visible_through_areas(&bsp, 0, &areas, &AreaMask(vec![0b10])));
+        assert!(PvsCluster::single(0).is_visible_through_areas(
+            &bsp,
+            0,
+            &areas,
+            &AreaMask(vec![0b10])
+        ));
+        // Outside the clustered world (`viewCluster == -1`) ET draws everything.
+        assert!(behind_door.is_visible_through_areas(&bsp, -1, &areas, &AreaMask(vec![0b10])));
+    }
+
+    #[test]
+    fn closed_area_portal_culls_geometry_and_reopening_shows_it_immediately() {
+        let mut app = App::new();
+        app.insert_resource(LoadedMapAssets {
+            bsp: Some(Arc::new(two_area_bsp())),
+            ..default()
+        })
+        .insert_resource(RenderSettings::default())
+        .init_resource::<AreaMask>()
+        .add_systems(Update, pvs_visibility_system);
+        // Camera in area 0 (+X), batch behind the door in area 1.
+        app.world_mut().spawn((
+            Camera3d::default(),
+            GlobalTransform::from_translation(et_to_bevy_pos(glam::Vec3::new(64.0, 0.0, 0.0))),
+        ));
+        let batch = app
+            .world_mut()
+            .spawn((
+                PvsCluster::single(1),
+                Visibility::Inherited,
+                all_scene_layers(),
+            ))
+            .id();
+        let near = app
+            .world_mut()
+            .spawn((PvsCluster::single(0), Visibility::Inherited))
+            .id();
+        app.update();
+        assert_eq!(
+            app.world().get::<Visibility>(batch),
+            Some(&Visibility::Inherited)
+        );
+
+        app.world_mut().resource_mut::<AreaMask>().0 = vec![0b10];
+        app.update();
+        assert_eq!(
+            app.world().get::<Visibility>(batch),
+            Some(&Visibility::Hidden)
+        );
+        assert_eq!(
+            app.world().get::<Visibility>(near),
+            Some(&Visibility::Inherited)
+        );
+        assert_eq!(
+            app.world().get::<RenderLayers>(batch),
+            Some(&RenderLayers::none())
+        );
+
+        app.world_mut().resource_mut::<AreaMask>().0 = vec![0];
+        app.update();
+        assert_eq!(
+            app.world().get::<Visibility>(batch),
+            Some(&Visibility::Inherited)
+        );
+    }
+
+    #[test]
+    fn r_drawfoliage_toggles_foliage_batches_live() {
+        let mut app = App::new();
+        app.init_resource::<RenderCvarState>()
+            .add_systems(Update, apply_draw_foliage_system);
+        let mesh = Handle::<Mesh>::default();
+        let batch = app
+            .world_mut()
+            .spawn((FoliageBatch { mesh: mesh.clone() }, Mesh3d(mesh)))
+            .id();
+        app.update();
+        assert!(app.world().get::<Mesh3d>(batch).is_some());
+        app.world_mut()
+            .resource_mut::<RenderCvarState>()
+            .draw_foliage = 0.0;
+        app.update();
+        assert!(app.world().get::<Mesh3d>(batch).is_none());
+        app.world_mut()
+            .resource_mut::<RenderCvarState>()
+            .draw_foliage = 1.0;
+        app.update();
+        assert!(app.world().get::<Mesh3d>(batch).is_some());
     }
 }

@@ -1,5 +1,6 @@
 //! Server-driven renderer state: `CS_FOGVARS` / `CS_SKYBOXORG` / `CS_GLOBALFOGVARS` configstrings
-//! and cgame shader remaps (`CS_SHADERSTATE` / `remapShader`), cleared on disconnect.
+//! cgame shader remaps (`CS_SHADERSTATE` / `remapShader`) and the snapshot area mask, cleared on
+//! disconnect.
 
 use std::collections::BTreeMap;
 
@@ -8,7 +9,7 @@ use etgold_cgame::CGameShaderRemap;
 use etgold_net::ConnectionState;
 
 use super::ClientGameSession;
-use crate::render::{GlobalFogState, ShaderRemapEvent, ShaderRemapState, SkyPortalState};
+use crate::render::{AreaMask, GlobalFogState, ShaderRemapEvent, ShaderRemapState, SkyPortalState};
 
 /// `CS_FOGVARS`.
 pub const CS_FOGVARS: u16 = 18;
@@ -57,12 +58,22 @@ pub fn sync_server_render_state_system(
     mut fog: ResMut<GlobalFogState>,
     mut remap_state: ResMut<ShaderRemapState>,
     mut remaps: MessageWriter<ShaderRemapEvent>,
+    area_mask: Option<ResMut<AreaMask>>,
 ) {
     let gamestate = session
         .net
         .as_ref()
         .filter(|n| n.state() >= ConnectionState::Primed)
         .and_then(|n| n.gamestate());
+    // `cg.refdef.areamask = cg.snap->areamask` (closed area-portal doors, #280).
+    if let Some(mut area_mask) = area_mask {
+        let mask = gamestate
+            .and(session.cgame.interpolator.snap())
+            .map_or(&[][..], |snap| snap.area_mask.as_slice());
+        if area_mask.0 != mask {
+            area_mask.0 = mask.to_vec();
+        }
+    }
     let Some(gs) = gamestate else {
         if applied.connected {
             sky.clear_server();

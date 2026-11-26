@@ -13,7 +13,7 @@ use std::sync::Arc;
 use bevy::pbr::{DistanceFog, FogFalloff};
 use bevy::prelude::*;
 use etgold_bsp::BspMap;
-use etgold_physics::{CONTENTS_WATER, ClipMap};
+use etgold_physics::{CONTENTS_LAVA, CONTENTS_SLIME, CONTENTS_WATER, ClipMap};
 use etgold_shader::{FogParms, FogVars, ShaderLibrary};
 
 use super::bsp_loader::{LoadedMapAssets, MapVfsResource};
@@ -97,6 +97,29 @@ impl FogSpec {
         }
     }
 
+    /// `R_SetFrameFog` transition from `from` to `self` at `t` (`0..=1`): like modes lerp
+    /// near / far and colour and take the target density; dissimilar modes switch at once.
+    #[must_use]
+    pub fn lerp_from(&self, from: &Self, t: f32) -> Self {
+        let t = t.clamp(0.0, 1.0);
+        let mode = match (from.mode, self.mode) {
+            (FogMode::Linear { start: s0, end: e0 }, FogMode::Linear { start, end }) => {
+                FogMode::Linear {
+                    start: s0 + (start - s0) * t,
+                    end: e0 + (end - e0) * t,
+                }
+            }
+            (FogMode::Exponential { .. }, FogMode::Exponential { density }) => {
+                FogMode::Exponential { density }
+            }
+            _ => return *self,
+        };
+        Self {
+            color: from.color.lerp(self.color, t),
+            mode,
+        }
+    }
+
     /// Bevy [`DistanceFog`] equivalent.
     #[must_use]
     pub fn to_distance_fog(&self) -> DistanceFog {
@@ -126,17 +149,53 @@ pub struct GlobalFogState {
     pub server: Option<FogSpec>,
     /// Global fog override from `CS_GLOBALFOGVARS` (`None` = map global fog).
     pub global_override: Option<FogSpec>,
-    /// Whether the viewer is currently inside a water volume.
+    /// Whether the viewer is currently inside a water / slime / lava volume (`RDF_UNDERWATER`).
     pub underwater: bool,
+    /// Localized BSP fog volumes (`LUMP_FOGS` entries with `brushNum >= 0`, #279).
+    pub volumes: Vec<FogVolume>,
+    /// Fog of the volume containing the viewer (fogs the whole view while inside it).
+    pub inside_volume: Option<FogSpec>,
+    /// Transition time (ms) requested by the last `CS_FOGVARS` / `CS_GLOBALFOGVARS` change,
+    /// consumed by [`sync_global_fog_system`] (`R_SetFog(FOG_CMD_SWITCHFOG)` /
+    /// `RE_SetGlobalFog` duration).
+    pub pending_transition_ms: Option<u32>,
+}
+
+/// A localized BSP fog brush (`R_LoadFogs`): axial bounds and its shader's `fogParms`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FogVolume {
+    /// Z-up minimum corner.
+    pub mins: glam::Vec3,
+    /// Z-up maximum corner.
+    pub maxs: glam::Vec3,
+    /// Fog of the volume.
+    pub spec: FogSpec,
+}
+
+impl FogVolume {
+    /// Whether the Z-up point `p` lies inside the volume.
+    #[must_use]
+    pub fn contains(&self, p: glam::Vec3) -> bool {
+        p.cmpge(self.mins).all() && p.cmple(self.maxs).all()
+    }
 }
 
 impl GlobalFogState {
-    /// Fog that applies to the main view (underwater > server > global override > map).
+    /// Fog that applies to the main view (underwater > containing fog volume > server >
+    /// global override > map).
     #[must_use]
     pub fn effective(&self) -> Option<FogSpec> {
         if self.underwater && self.water.is_some() {
             return self.water;
         }
+        self.inside_volume
+            .or(self.server)
+            .or(self.global_override)
+            .or(self.map)
+    }
+
+    /// The server / map fog without viewer-dependent overrides (the transition target).
+    fn scene_fog(&self) -> Option<FogSpec> {
         self.server.or(self.global_override).or(self.map)
     }
 
@@ -145,6 +204,8 @@ impl GlobalFogState {
         self.map = map;
         self.water = water;
         self.underwater = false;
+        self.inside_volume = None;
+        self.pending_transition_ms = None;
     }
 
     /// Applies `CS_FOGVARS` (`"near far density r g b time"`, `CG_ParseFog`): a far of `0`
@@ -161,6 +222,7 @@ impl GlobalFogState {
         } else {
             None
         };
+        self.pending_transition_ms = Some(get(6).max(0.0) as u32);
     }
 
     /// Applies `CS_GLOBALFOGVARS` (`"restore duration [r g b depthForOpaque]"`,
@@ -171,6 +233,7 @@ impl GlobalFogState {
             .map(|t| t.parse::<f32>().unwrap_or(0.0))
             .collect();
         let get = |i: usize| v.get(i).copied().unwrap_or(0.0);
+        self.pending_transition_ms = Some(get(1).max(0.0) as u32);
         if configstring.trim().is_empty() || get(0) != 0.0 {
             self.global_override = None;
             return;
@@ -185,6 +248,7 @@ impl GlobalFogState {
     pub fn clear_server(&mut self) {
         self.server = None;
         self.global_override = None;
+        self.pending_transition_ms = None;
     }
 }
 
@@ -219,6 +283,33 @@ pub fn map_fog_sources(
             .and_then(|p| FogSpec::from_fog_parms(&p));
     }
     (map, water)
+}
+
+/// Localized fog brushes of `bsp` (`R_LoadFogs`: `brushNum >= 0`, bounds from the brush's
+/// first six axial sides, the fog shader's `fogParms`).
+#[must_use]
+pub fn map_fog_volumes(bsp: &BspMap, shaders: &ShaderLibrary) -> Vec<FogVolume> {
+    bsp.fogs
+        .iter()
+        .filter_map(|fog| {
+            let brush = bsp.brushes.get(usize::try_from(fog.brush_num).ok()?)?;
+            if brush.num_sides < 6 {
+                return None;
+            }
+            let first = usize::try_from(brush.first_side).ok()?;
+            let dist = |i: usize| -> Option<f32> {
+                let side = bsp.brush_sides.get(first + i)?;
+                Some(bsp.planes.get(usize::try_from(side.plane_num).ok()?)?.dist)
+            };
+            let mins = glam::Vec3::new(-dist(0)?, -dist(2)?, -dist(4)?);
+            let maxs = glam::Vec3::new(dist(1)?, dist(3)?, dist(5)?);
+            let spec = shaders
+                .get(&fog.shader)
+                .and_then(|d| d.fog_parms)
+                .and_then(|p| FogSpec::from_fog_parms(&p))?;
+            (mins.cmple(maxs).all()).then_some(FogVolume { mins, maxs, spec })
+        })
+        .collect()
 }
 
 /// Collision model of the loaded map shared by renderer-side traces (corona occlusion,
@@ -260,14 +351,19 @@ pub fn refresh_map_fog_system(
         .as_ref()
         .map_or((None, None), |res| map_fog_sources(bsp, &res.shaders));
     fog.set_map_sources(map, water);
+    fog.volumes = vfs_res
+        .as_ref()
+        .map_or_else(Vec::new, |res| map_fog_volumes(bsp, &res.shaders));
     tracing::info!(
         map_fog = map.is_some(),
         water_fog = water.is_some(),
+        fog_volumes = fog.volumes.len(),
         "resolved map fog sources"
     );
 }
 
-/// Tracks whether the main camera is underwater (`CONTENTS_WATER`).
+/// Tracks whether the main camera is underwater (`CONTENTS_WATER | CONTENTS_SLIME |
+/// CONTENTS_LAVA`, `CG_CalcViewValues`) and which localized fog volume contains it.
 ///
 /// Like ET's `RDF_UNDERWATER`, this is independent of `waterfogvars`: maps without a water fog
 /// colour (e.g. *Battery*) still report submersion (Visual Lab underwater FX, `#196`), while
@@ -288,32 +384,115 @@ pub fn update_underwater_system(
     >,
     mut fog: ResMut<GlobalFogState>,
 ) {
-    let underwater = match (collision.clip.as_ref(), cameras.iter().next()) {
-        (Some(clip), Some(cam)) => {
-            (clip.point_contents(bevy_to_et_pos(cam.translation), 0) & CONTENTS_WATER) != 0
-        }
+    let cam_et = cameras
+        .iter()
+        .next()
+        .map(|cam| bevy_to_et_pos(cam.translation));
+    let underwater = match (collision.clip.as_ref(), cam_et) {
+        (Some(clip), Some(p)) => is_submerged(clip.point_contents(p, 0)),
         _ => false,
     };
     if fog.underwater != underwater {
         fog.underwater = underwater;
     }
+    let inside = cam_et.and_then(|p| fog.volumes.iter().find(|v| v.contains(p)).map(|v| v.spec));
+    if fog.inside_volume != inside {
+        fog.inside_volume = inside;
+    }
+}
+
+/// `CG_CalcViewValues` `RDF_UNDERWATER`: the view point is in water, slime or lava.
+#[must_use]
+pub fn is_submerged(contents: u32) -> bool {
+    contents & (CONTENTS_WATER | CONTENTS_SLIME | CONTENTS_LAVA) != 0
+}
+
+/// An in-flight `CS_FOGVARS` / `CS_GLOBALFOGVARS` transition.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FogTransition {
+    from: FogSpec,
+    start_secs: f64,
+    duration_secs: f64,
+}
+
+/// [`sync_global_fog_system`] state: last pushed fog, the scene fog shown last frame and the
+/// active transition.
+#[derive(Debug, Default)]
+pub struct FogSyncState {
+    last: Option<Option<FogSpec>>,
+    shown_scene: Option<FogSpec>,
+    transition: Option<FogTransition>,
+}
+
+/// Displayed scene (server / map) fog at `now_secs`: a requested transition starts from the
+/// fog shown last frame (`FOG_LAST`) toward `target`; `None` endpoints switch immediately.
+fn transitioned_scene_fog(
+    state: &mut FogSyncState,
+    target: Option<FogSpec>,
+    request_ms: Option<u32>,
+    now_secs: f64,
+) -> Option<FogSpec> {
+    if let Some(ms) = request_ms {
+        state.transition = match (state.shown_scene, target) {
+            (Some(from), Some(_)) if ms > 0 => Some(FogTransition {
+                from,
+                start_secs: now_secs,
+                duration_secs: f64::from(ms) / 1000.0,
+            }),
+            _ => None,
+        };
+    }
+    let shown = match (state.transition, target) {
+        (Some(tr), Some(target)) => {
+            let t = ((now_secs - tr.start_secs) / tr.duration_secs) as f32;
+            if t >= 1.0 {
+                state.transition = None;
+                Some(target)
+            } else {
+                Some(target.lerp_from(&tr.from, t))
+            }
+        }
+        _ => {
+            state.transition = None;
+            target
+        }
+    };
+    state.shown_scene = shown;
+    shown
 }
 
 /// Pushes the effective fog into the existing distance-fog pipeline
 /// ([`MapFogSettings`] → `DistanceFog` on cameras).
+///
+/// `CS_FOGVARS` / `CS_GLOBALFOGVARS` changes fade over their requested time (#279).
 pub fn sync_global_fog_system(
-    fog: Res<GlobalFogState>,
+    mut fog: ResMut<GlobalFogState>,
+    time: Res<Time>,
     map_fog: Option<ResMut<MapFogSettings>>,
-    mut last: Local<Option<Option<FogSpec>>>,
+    mut state: Local<FogSyncState>,
 ) {
+    let request = fog.pending_transition_ms;
+    if request.is_some() {
+        fog.bypass_change_detection().pending_transition_ms = None;
+    }
+    let scene = transitioned_scene_fog(
+        &mut state,
+        fog.scene_fog(),
+        request,
+        time.elapsed_secs_f64(),
+    );
     let Some(mut map_fog) = map_fog else {
         return;
     };
-    let effective = fog.effective();
-    if *last == Some(effective) && !map_fog.is_added() {
+    let effective = if fog.underwater && fog.water.is_some() {
+        fog.water
+    } else {
+        fog.inside_volume.or(scene)
+    };
+    if state.last == Some(effective) && !map_fog.is_added() {
         return;
     }
-    *last = Some(effective);
+    state.last = Some(effective);
     map_fog.fog = effective.map(|f| f.to_distance_fog());
 }
 
@@ -409,5 +588,84 @@ mod tests {
         state.apply_cs_fogvars("0 900 1 1 1 1 0");
         state.clear_server();
         assert_eq!(state.effective(), map);
+    }
+
+    #[test]
+    fn fog_transitions_lerp_like_modes_and_snap_dissimilar_ones() {
+        let a = FogSpec::from_gl(0.0, 1000.0, Vec3::ZERO, 1.1).unwrap();
+        let b = FogSpec::from_gl(100.0, 3000.0, Vec3::ONE, 1.1).unwrap();
+        let mid = b.lerp_from(&a, 0.5);
+        assert_eq!(
+            mid.mode,
+            FogMode::Linear {
+                start: 50.0,
+                end: 2000.0
+            }
+        );
+        assert!((mid.color - Vec3::splat(0.5)).length() < 1e-6);
+        let exp = FogSpec::from_gl(0.0, 5.0, Vec3::ONE, 0.2).unwrap();
+        assert_eq!(exp.lerp_from(&a, 0.25), exp);
+
+        // `CS_FOGVARS` time 1000 ms: halfway after 0.5 s, done after 1 s.
+        let mut sync = FogSyncState::default();
+        assert_eq!(
+            transitioned_scene_fog(&mut sync, Some(a), None, 0.0),
+            Some(a)
+        );
+        let shown = transitioned_scene_fog(&mut sync, Some(b), Some(1000), 10.0);
+        assert_eq!(shown, Some(a));
+        let shown = transitioned_scene_fog(&mut sync, Some(b), None, 10.5).unwrap();
+        assert_eq!(shown.mode, mid.mode);
+        assert_eq!(
+            transitioned_scene_fog(&mut sync, Some(b), None, 11.0),
+            Some(b)
+        );
+        // Time 0 switches immediately.
+        assert_eq!(
+            transitioned_scene_fog(&mut sync, Some(a), Some(0), 12.0),
+            Some(a)
+        );
+    }
+
+    #[test]
+    fn configstrings_request_their_transition_time() {
+        let mut state = GlobalFogState::default();
+        state.apply_cs_fogvars("0 1500 1 0.5 0.5 0.5 2500");
+        assert_eq!(state.pending_transition_ms, Some(2500));
+        state.apply_cs_globalfogvars("0 750 0.2 0.3 0.4 4096");
+        assert_eq!(state.pending_transition_ms, Some(750));
+        state.apply_cs_globalfogvars("1 300");
+        assert_eq!(state.pending_transition_ms, Some(300));
+    }
+
+    #[test]
+    fn localized_fog_volume_fogs_the_view_while_inside() {
+        let vol = FogVolume {
+            mins: glam::Vec3::new(-64.0, -64.0, -128.0),
+            maxs: glam::Vec3::new(64.0, 64.0, 0.0),
+            spec: FogSpec::from_fog_parms(&FogParms {
+                color: Vec3::new(0.1, 0.2, 0.3),
+                depth_for_opaque: 256.0,
+            })
+            .unwrap(),
+        };
+        assert!(vol.contains(glam::Vec3::new(0.0, 0.0, -10.0)));
+        assert!(!vol.contains(glam::Vec3::new(0.0, 0.0, 10.0)));
+        let map = FogSpec::from_gl(0.0, 8000.0, Vec3::ONE, 1.1);
+        let mut state = GlobalFogState::default();
+        state.set_map_sources(map, None);
+        state.volumes = vec![vol];
+        state.inside_volume = Some(vol.spec);
+        assert_eq!(state.effective(), Some(vol.spec));
+        state.inside_volume = None;
+        assert_eq!(state.effective(), map);
+    }
+
+    #[test]
+    fn slime_and_lava_count_as_underwater() {
+        assert!(is_submerged(CONTENTS_WATER));
+        assert!(is_submerged(CONTENTS_SLIME));
+        assert!(is_submerged(CONTENTS_LAVA | 1));
+        assert!(!is_submerged(1));
     }
 }
