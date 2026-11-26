@@ -1,12 +1,12 @@
 //! Loader and skeletal pose evaluator for Wolfenstein: Enemy Territory `.mdx` skeletons.
 
 use etgold_vfs::Vfs;
-use glam::{Mat4, Vec3};
+use glam::{Mat3, Mat4, Quat, Vec3};
 
 use crate::error::ModelError;
 use crate::types::{
     BinReader, MAX_QPATH, SkeletonPose, angle_forward, angles_to_axis, checked_offset,
-    checked_span, lerp_angle_deg, non_negative_count, short_to_angle_deg,
+    checked_span, non_negative_count, short_to_angle_deg,
 };
 
 /// `.mdx` magic identifier (`"MDXW"`).
@@ -242,7 +242,7 @@ impl MdxSkeleton {
                 continue;
             };
             let b = &f_bones[bone_idx];
-            let rot = angles_to_axis(decode_compressed_angles3(b.angles));
+            let rot = bone_angles_to_mat3(decode_compressed_angles3(b.angles));
             let translation = if info.parent < 0 {
                 root_translation
             } else {
@@ -623,20 +623,34 @@ impl FrameLerpMode {
     }
 
     #[inline]
-    fn eval3(self, old: [i16; 3], new: [i16; 3]) -> Vec3 {
+    fn eval_rot(self, old: [i16; 3], new: [i16; 3]) -> Mat3 {
         match self {
-            Self::UseNew => decode_compressed_angles3(new),
-            Self::UseOld => decode_compressed_angles3(old),
-            Self::Blend(front) => lerp_compressed_angles3(old, new, front),
+            Self::UseNew => bone_angles_to_mat3(decode_compressed_angles3(new)),
+            Self::UseOld => bone_angles_to_mat3(decode_compressed_angles3(old)),
+            Self::Blend(front) => slerp_mat3(
+                bone_angles_to_mat3(decode_compressed_angles3(old)),
+                bone_angles_to_mat3(decode_compressed_angles3(new)),
+                front,
+            ),
         }
     }
 
     #[inline]
-    fn eval2(self, old: [i16; 2], new: [i16; 2]) -> (f32, f32) {
+    fn eval_dir(self, old: [i16; 2], new: [i16; 2]) -> Vec3 {
         match self {
-            Self::UseNew => decode_compressed_angles2(new),
-            Self::UseOld => decode_compressed_angles2(old),
-            Self::Blend(front) => lerp_compressed_angles2(old, new, front),
+            Self::UseNew => {
+                let (p, y) = decode_compressed_angles2(new);
+                angle_forward(p, y)
+            }
+            Self::UseOld => {
+                let (p, y) = decode_compressed_angles2(old);
+                angle_forward(p, y)
+            }
+            Self::Blend(front) => {
+                let (op, oy) = decode_compressed_angles2(old);
+                let (np, ny) = decode_compressed_angles2(new);
+                lerp_unit_dir(angle_forward(op, oy), angle_forward(np, ny), front)
+            }
         }
     }
 }
@@ -686,74 +700,60 @@ fn evaluate_skeleton_frames_into(
         let w = info.torso_weight.clamp(0.0, 1.0);
         let is_root = info.parent < 0;
 
-        let (angles, ofs_angles) = if w >= 1.0 {
+        let (rot, dir) = if w >= 1.0 {
             let torso_old_b = &f_torso_old.bones[bone_idx];
             let torso_new_b = &f_torso_new.bones[bone_idx];
-            let angles = torso_mode.eval3(torso_old_b.angles, torso_new_b.angles);
-            let ofs_angles = if is_root {
-                (0.0, 0.0)
+            let mut rot = torso_mode.eval_rot(torso_old_b.angles, torso_new_b.angles);
+            let mut dir = if is_root {
+                Vec3::ZERO
             } else {
-                torso_mode.eval2(torso_old_b.ofs_angles, torso_new_b.ofs_angles)
+                torso_mode.eval_dir(torso_old_b.ofs_angles, torso_new_b.ofs_angles)
             };
-            (angles, ofs_angles)
+            if let Some(full_rot) = full_torso_rot {
+                rot = full_rot * rot;
+                if !is_root {
+                    dir = full_rot * dir;
+                }
+            }
+            (rot, dir)
         } else if w <= 0.0 {
             let legs_old_b = &f_legs_old.bones[bone_idx];
             let legs_new_b = &f_legs_new.bones[bone_idx];
-            let angles = legs_mode.eval3(legs_old_b.angles, legs_new_b.angles);
-            let ofs_angles = if is_root {
-                (0.0, 0.0)
+            let rot = legs_mode.eval_rot(legs_old_b.angles, legs_new_b.angles);
+            let dir = if is_root {
+                Vec3::ZERO
             } else {
-                legs_mode.eval2(legs_old_b.ofs_angles, legs_new_b.ofs_angles)
+                legs_mode.eval_dir(legs_old_b.ofs_angles, legs_new_b.ofs_angles)
             };
-            (angles, ofs_angles)
+            (rot, dir)
         } else {
             let legs_old_b = &f_legs_old.bones[bone_idx];
             let legs_new_b = &f_legs_new.bones[bone_idx];
             let torso_old_b = &f_torso_old.bones[bone_idx];
             let torso_new_b = &f_torso_new.bones[bone_idx];
-            let legs_angles = legs_mode.eval3(legs_old_b.angles, legs_new_b.angles);
-            let torso_angles = torso_mode.eval3(torso_old_b.angles, torso_new_b.angles);
-            let angles = Vec3::new(
-                lerp_angle_deg(legs_angles.x, torso_angles.x, w),
-                lerp_angle_deg(legs_angles.y, torso_angles.y, w),
-                lerp_angle_deg(legs_angles.z, torso_angles.z, w),
-            );
-            let ofs_angles = if is_root {
-                (0.0, 0.0)
+            let legs_rot = legs_mode.eval_rot(legs_old_b.angles, legs_new_b.angles);
+            let mut torso_rot = torso_mode.eval_rot(torso_old_b.angles, torso_new_b.angles);
+            if let Some(full_rot) = full_torso_rot {
+                torso_rot = full_rot * torso_rot;
+            }
+            let rot = slerp_mat3(legs_rot, torso_rot, w);
+            let dir = if is_root {
+                Vec3::ZERO
             } else {
-                let legs_ofs = legs_mode.eval2(legs_old_b.ofs_angles, legs_new_b.ofs_angles);
-                let torso_ofs = torso_mode.eval2(torso_old_b.ofs_angles, torso_new_b.ofs_angles);
-                (
-                    lerp_angle_deg(legs_ofs.0, torso_ofs.0, w),
-                    lerp_angle_deg(legs_ofs.1, torso_ofs.1, w),
-                )
+                let legs_dir = legs_mode.eval_dir(legs_old_b.ofs_angles, legs_new_b.ofs_angles);
+                let mut torso_dir =
+                    torso_mode.eval_dir(torso_old_b.ofs_angles, torso_new_b.ofs_angles);
+                if let Some(full_rot) = full_torso_rot {
+                    torso_dir = full_rot * torso_dir;
+                }
+                lerp_unit_dir(legs_dir, torso_dir, w)
             };
-            (angles, ofs_angles)
-        };
-
-        let mut rot = angles_to_axis(angles);
-
-        let weighted_torso_rot = if w > 0.0
-            && let Some(full_rot) = full_torso_rot
-        {
-            let weighted_rot = if (w - 1.0).abs() < 1e-5 {
-                full_rot
-            } else {
-                angles_to_axis(torso_angles_offset * w)
-            };
-            rot = weighted_rot * rot;
-            Some(weighted_rot)
-        } else {
-            None
+            (rot, dir)
         };
 
         let translation = if is_root {
             root_translation
         } else {
-            let mut dir = angle_forward(ofs_angles.0, ofs_angles.1);
-            if let Some(weighted_rot) = weighted_torso_rot {
-                dir = weighted_rot * dir;
-            }
             let parent_origin = out_matrices[info.parent as usize].w_axis.truncate();
             parent_origin + dir * info.parent_dist
         };
@@ -764,6 +764,36 @@ fn evaluate_skeleton_frames_into(
             rot.z_axis.extend(0.0),
             translation.extend(1.0),
         );
+    }
+}
+
+/// Convert `.mdx`/`.mds` compressed bone Euler angles `(pitch, yaw, roll)` in degrees into the
+/// model-space 3×3 bone rotation matrix matching Wolf:ET `R_CalcBone` + `RB_MDM_SurfaceAnim`.
+///
+/// In Wolf:ET `tr_animation_mdm.c`, `AnglesToAxis(angles, bone->matrix)` writes `[forward, left,
+/// up]` into the **rows** of `bone->matrix[3][4]`, and skinning/tag evaluation dots each row with
+/// bone-local offsets (`DotProduct(bone->matrix[row], offset)`). Because [`angles_to_axis`] places
+/// `[forward, left, up]` in columns, the column-vector transform matrix is its transpose.
+#[inline]
+fn bone_angles_to_mat3(angles_deg: Vec3) -> Mat3 {
+    angles_to_axis(angles_deg).transpose()
+}
+
+#[inline]
+fn slerp_mat3(a: Mat3, b: Mat3, t: f32) -> Mat3 {
+    let q0 = Quat::from_mat3(&a).normalize();
+    let q1 = Quat::from_mat3(&b).normalize();
+    Mat3::from_quat(q0.slerp(q1, t))
+}
+
+#[inline]
+fn lerp_unit_dir(a: Vec3, b: Vec3, t: f32) -> Vec3 {
+    let blended = a.lerp(b, t);
+    let len_sq = blended.length_squared();
+    if len_sq > 1e-10 {
+        blended / len_sq.sqrt()
+    } else {
+        b
     }
 }
 
@@ -779,41 +809,4 @@ fn decode_compressed_angles3(b: [i16; 3]) -> Vec3 {
 #[inline]
 fn decode_compressed_angles2(b: [i16; 2]) -> (f32, f32) {
     (short_to_angle_deg(b[0]), short_to_angle_deg(b[1]))
-}
-
-#[inline]
-fn lerp_compressed_angles3(old: [i16; 3], new: [i16; 3], frontlerp: f32) -> Vec3 {
-    Vec3::new(
-        lerp_angle_deg(
-            short_to_angle_deg(old[0]),
-            short_to_angle_deg(new[0]),
-            frontlerp,
-        ),
-        lerp_angle_deg(
-            short_to_angle_deg(old[1]),
-            short_to_angle_deg(new[1]),
-            frontlerp,
-        ),
-        lerp_angle_deg(
-            short_to_angle_deg(old[2]),
-            short_to_angle_deg(new[2]),
-            frontlerp,
-        ),
-    )
-}
-
-#[inline]
-fn lerp_compressed_angles2(old: [i16; 2], new: [i16; 2], frontlerp: f32) -> (f32, f32) {
-    (
-        lerp_angle_deg(
-            short_to_angle_deg(old[0]),
-            short_to_angle_deg(new[0]),
-            frontlerp,
-        ),
-        lerp_angle_deg(
-            short_to_angle_deg(old[1]),
-            short_to_angle_deg(new[1]),
-            frontlerp,
-        ),
-    )
 }
