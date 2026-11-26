@@ -197,7 +197,7 @@ fn enable_all_visual_lab_cvars(reg: &mut etgold_cvar::CvarRegistry) {
             "r_expSharpen" => {
                 reg.set(name, "0.50").unwrap();
             }
-            "r_expPatchSubdivisions" => {
+            "r_expPatchSubdivisions" | "r_expWaterTessellation" => {
                 reg.set(name, "2").unwrap();
             }
             "r_expIblIntensity" | "r_expVolumetricIntensity" => {
@@ -205,6 +205,18 @@ fn enable_all_visual_lab_cvars(reg: &mut etgold_cvar::CvarRegistry) {
             }
             "r_expMicroDetailStrength" => {
                 reg.set(name, "0.60").unwrap();
+            }
+            "r_expMipBias" => {
+                reg.set(name, "-0.50").unwrap();
+            }
+            "r_expMotionBlur" => {
+                reg.set(name, "0.40").unwrap();
+            }
+            "r_expShadowFilter" => {
+                reg.set(name, "gaussian").unwrap();
+            }
+            "r_expMoodPreset" => {
+                reg.set(name, "golden_hour").unwrap();
             }
             _ => {
                 reg.set(name, "1").unwrap();
@@ -487,8 +499,9 @@ fn camera_components_lights_and_materials_react_safely_on_custom_maps() {
     app.update();
     app.update();
 
-    // Verify camera components: IBL uses FallbackHemisphere (no farbox), Volumetric auto-bypasses (no q3map_sun),
-    // SSR, SMAA, CAS, and DepthPrepass are all cleanly attached.
+    // Verify camera components: IBL uses FallbackHemisphere (no farbox), sun shafts auto-bypass
+    // (no q3map_sun) while local point-light volumetrics (#310) still run on indoor fire lights,
+    // and SSR, SMAA, CAS, and DepthPrepass are all cleanly attached.
     let w = app.world();
     assert!(w.get::<GeneratedEnvironmentMapLight>(cam).is_some());
     assert!(w.get::<ScreenSpaceReflections>(cam).is_some());
@@ -496,14 +509,35 @@ fn camera_components_lights_and_materials_react_safely_on_custom_maps() {
     assert!(w.get::<ContrastAdaptiveSharpening>(cam).is_some());
     assert!(w.get::<DepthPrepass>(cam).is_some());
     assert!(
-        w.get::<VolumetricFog>(cam).is_none(),
-        "volumetric fog must auto-bypass on no-sun custom map"
+        w.get::<VolumetricFog>(cam).is_some(),
+        "local point-light volumetrics (#310) activate on indoor fire lights without q3map_sun"
     );
     assert!(w.get::<VolumetricLight>(sun).is_none());
     let diag = w.resource::<VisualLabDiagnostics>();
     assert_eq!(diag.ibl_mode, IblProbeMode::FallbackHemisphere);
     assert!(!diag.volumetric_active);
     assert!(diag.volumetric_note.contains("no q3map_sun"));
+
+    // Turning off r_expVolumetricLocalLights proves sun shafts alone still auto-bypass on no-sun map.
+    app.world_mut()
+        .resource_mut::<CvarStore>()
+        .0
+        .set("r_expVolumetricLocalLights", "0")
+        .unwrap();
+    app.update();
+    app.update();
+    assert!(
+        app.world().get::<VolumetricFog>(cam).is_none(),
+        "sun volumetric fog must auto-bypass on no-sun custom map when local volumetrics are off"
+    );
+    app.world_mut()
+        .resource_mut::<CvarStore>()
+        .0
+        .set("r_expVolumetricLocalLights", "1")
+        .unwrap();
+    app.update();
+    app.update();
+    let w = app.world();
 
     // Verify hard dynamic shadow cap <= MAX_DYNAMIC_SHADOW_LIGHTS (2) even with 8 nearby fire lights.
     let shadow_casters = fire_lights

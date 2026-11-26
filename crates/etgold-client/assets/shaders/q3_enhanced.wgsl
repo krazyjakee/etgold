@@ -212,6 +212,7 @@ const Q3_EXP_WEATHER_SNOW: u32        = 1u << 5u;
 const Q3_EXP_FOLIAGE_BACKLIGHT: u32   = 1u << 7u;
 const Q3_EXP_WATER_DEPTH: u32         = 1u << 8u;
 const Q3_EXP_UNDERWATER_CAUSTICS: u32 = 1u << 9u;
+const Q3_EXP_WATER_WAVES: u32         = 1u << 10u;
 
 const Q3_META_BAKED_METAL: u32 = 1u << 5u;
 
@@ -1300,7 +1301,23 @@ fn fragment(
     if (q3.flags & Q3_FLAG_IS_WATER) != 0u {
         let water_quality = q3.runtime.z;
         if water_quality > 0.05 {
-            let ripple = sample_water_ripple_offset(in.world_position.xz, time_sec, water_quality);
+            var ripple = sample_water_ripple_offset(in.world_position.xz, time_sec, water_quality);
+            // #308 Enhanced multi-octave wave normal perturbation & crest factor (complements
+            // geometric vertex waves on subdivided water and improves un-tessellated water too).
+            var wave_crest = 0.0;
+            if (exp_flags & Q3_EXP_WATER_WAVES) != 0u {
+                let w1 = in.world_position.x * 0.018 + in.world_position.z * 0.011 + time_sec * 1.45;
+                let w2 = -in.world_position.x * 0.027 + in.world_position.z * 0.023 + time_sec * 1.95;
+                let w3 = in.world_position.x * 0.052 - in.world_position.z * 0.044 - time_sec * 2.65;
+                let gx = cos(w1) * 0.048 - cos(w2) * 0.036 + cos(w3) * 0.022;
+                let gz = cos(w1) * 0.030 + cos(w2) * 0.031 - cos(w3) * 0.019;
+                ripple += vec2<f32>(gx, gz);
+                wave_crest = clamp(
+                    (sin(w1) * 0.5 + sin(w2) * 0.35 + sin(w3) * 0.15) * 0.5 + 0.5,
+                    0.0,
+                    1.0,
+                );
+            }
             let perturbed = normalize(vec3<f32>(
                 pbr_input.N.x + ripple.x,
                 max(pbr_input.N.y, 0.35),
@@ -1321,6 +1338,11 @@ fn fragment(
                 (exp_flags & Q3_EXP_IBL) != 0u,
             );
             var tinted = mix(pbr_input.material.base_color.rgb * q3.water_tint.rgb, sky_reflect, fresnel * 0.65);
+            if (exp_flags & Q3_EXP_WATER_WAVES) != 0u {
+                let crest_hl = smoothstep(0.62, 0.98, wave_crest) * (0.18 + fresnel * 0.55);
+                let crest_tint = mix(sky_reflect, vec3<f32>(0.90, 0.95, 0.98), 0.35);
+                tinted = mix(tinted, crest_tint, clamp(crest_hl * 0.42, 0.0, 0.38));
+            }
             var water_alpha = clamp(max(pbr_input.material.base_color.a, 0.58) + fresnel * 0.35, 0.0, 0.96);
 
             // #196 Depth-aware shoreline foam & Beer-Lambert absorption using DepthPrepass.

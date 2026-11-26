@@ -70,6 +70,26 @@ pub struct VisualLabRuntimeAssets {
     /// Map world bounds in Bevy space (used to size `FogVolume`).
     pub world_center_bevy: Vec3,
     pub world_extents_bevy: Vec3,
+    /// `#308`: Added vertices from adaptive water mesh subdivision on the current map.
+    pub water_subdivided_vertices: usize,
+    /// `#308`: Number of horizontal water batches on the current map.
+    pub water_batches: usize,
+    /// `#309`: Eligible `AlphaMode::Mask` world batches on the current map.
+    pub alpha_shadow_batches: usize,
+    /// `#309`: Currently shadow-casting `AlphaMode::Mask` world batches.
+    pub alpha_shadow_active: usize,
+    /// `#310`: Active PVS-budgeted volumetric local point lights.
+    pub volumetric_local_lights_active: usize,
+    /// `#314`: Detected sunlit tinted/stained-glass surfaces on the current map.
+    pub tinted_glass_surfaces: usize,
+    /// `#314`: Active projected stained-glass light cookies.
+    pub tinted_glass_cookies: usize,
+    /// `#316`: Whether the active GPU adapter reports hardware ray-query / BVH capability.
+    pub rt_supported: bool,
+    /// `#316`: Active GPU adapter name captured by the capability probe.
+    pub rt_adapter_name: String,
+    /// `#316`: Concise hardware RT capability / ADR bypass note.
+    pub rt_status_reason: String,
 }
 
 impl Default for VisualLabRuntimeAssets {
@@ -92,6 +112,16 @@ impl Default for VisualLabRuntimeAssets {
             sidecar_hits: 0,
             world_center_bevy: Vec3::ZERO,
             world_extents_bevy: Vec3::splat(4096.0),
+            water_subdivided_vertices: 0,
+            water_batches: 0,
+            alpha_shadow_batches: 0,
+            alpha_shadow_active: 0,
+            volumetric_local_lights_active: 0,
+            tinted_glass_surfaces: 0,
+            tinted_glass_cookies: 0,
+            rt_supported: false,
+            rt_adapter_name: String::new(),
+            rt_status_reason: String::new(),
         }
     }
 }

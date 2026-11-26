@@ -53,9 +53,21 @@ fn all_visual_lab_cvars_default_off_and_classic_bypasses_all() {
         combat_debris: true,
         sky_atmosphere: true,
         pbr_sidecars: true,
+        particle_lighting: true,
+        water_tessellation: 2,
+        water_waves: true,
+        alpha_shadows: true,
+        volumetric_local_lights: true,
+        mip_bias: -0.5,
+        motion_blur: 0.4,
+        shadow_filter: VisualLabShadowFilter::Gaussian,
+        contact_shadows: true,
+        tinted_glass_shadows: true,
+        mood_preset: VisualLabMoodPreset::GoldenHour,
+        ray_tracing: true,
         ..Default::default()
     };
-    assert_eq!(all_on.enabled_feature_count(), 20);
+    assert_eq!(all_on.enabled_feature_count(), 32);
     assert!(
         all_on
             .effective(VisualPreset::Enhanced, Some("oasis"))
@@ -511,6 +523,18 @@ fn all_on_config() -> VisualLabConfig {
         combat_debris: true,
         sky_atmosphere: true,
         pbr_sidecars: true,
+        particle_lighting: true,
+        water_tessellation: 2,
+        water_waves: true,
+        alpha_shadows: true,
+        volumetric_local_lights: true,
+        mip_bias: -0.5,
+        motion_blur: 0.4,
+        shadow_filter: VisualLabShadowFilter::Gaussian,
+        contact_shadows: true,
+        tinted_glass_shadows: true,
+        mood_preset: VisualLabMoodPreset::GoldenHour,
+        ray_tracing: true,
         ..Default::default()
     }
 }
@@ -569,15 +593,27 @@ fn feature_notes_cover_every_enabled_feature_and_report_bypasses() {
         patch_count: 12,
         patch_subdivisions_used: 6,
         sidecar_hits: 2,
+        water_batches: 2,
+        water_subdivided_vertices: 1024,
+        alpha_shadow_batches: 3,
+        alpha_shadow_active: 2,
+        volumetric_local_lights_active: 2,
+        tinted_glass_surfaces: 2,
+        tinted_glass_cookies: 2,
         loaded_with: Some(ReloadOnlySnapshot::from_effective(&eff)),
         ..notes_inputs()
     };
     let notes = compute_feature_notes(&cfg, &eff, &rich);
     for n in &notes {
-        assert!(
-            matches!(n.status, FeatureStatus::Active | FeatureStatus::Idle),
-            "{n:?}"
-        );
+        if n.cvar == "r_expRayTracing" {
+            // Feasibility spike (#316): intentionally auto-bypassed per ADR.
+            assert_eq!(n.status, FeatureStatus::Bypassed, "{n:?}");
+        } else {
+            assert!(
+                matches!(n.status, FeatureStatus::Active | FeatureStatus::Idle),
+                "{n:?}"
+            );
+        }
     }
 
     // Reload-only features flag a pending reload when toggled after the map loaded.
@@ -590,6 +626,7 @@ fn feature_notes_cover_every_enabled_feature_and_report_bypasses() {
         "r_expMultiScaleNormals",
         "r_expPatchSubdivisions",
         "r_expPbrSidecars",
+        "r_expWaterTessellation",
     ] {
         let n = notes.iter().find(|n| n.cvar == cvar).unwrap();
         assert_eq!(n.status, FeatureStatus::PendingReload, "{cvar}");

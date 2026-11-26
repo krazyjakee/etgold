@@ -1,5 +1,7 @@
 //! Visual presets (`Ultra`, `Enhanced`, `Classic`), HDR post-processing, and live-apply systems.
 
+use std::collections::HashMap;
+
 use bevy::anti_alias::fxaa::Fxaa;
 use bevy::camera::Hdr;
 use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
@@ -10,9 +12,12 @@ use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use etgold_cvar::CvarRegistry;
 
+use super::bsp_loader::LoadedMapAssets;
 use super::image_quality::{BrightnessSettings, RenderCvarState};
 use super::lighting::{MapPointLight, MapSunLight};
 use super::sky::SkyPortalCamera;
+use super::visual_lab::mood::{apply_mood_to_sun_color, compose_color_grading, mood_params};
+use super::visual_lab::{VisualLabConfig, VisualLabMoodPreset};
 use crate::ui::video::scale_factor_override_for;
 use crate::ui::{CvarStore, UiOverlays};
 
@@ -530,25 +535,30 @@ impl CameraPresetKey {
     }
 }
 
-/// What [`apply_render_settings_system`] last applied to every camera.
+/// What [`apply_render_settings_system`] last applied to every camera and map sun light.
 #[derive(Debug, Default)]
 pub struct AppliedRenderSettings {
     camera: Option<CameraPresetKey>,
     brightness: Option<BrightnessSettings>,
+    mood: Option<VisualLabMoodPreset>,
+    sun_base_colors: HashMap<Entity, Color>,
 }
 
 /// Live-apply system synchronizing [`RenderSettings`] changes to cameras, shadows,
 /// ambient lighting, and atmospheric point lights without restarting.
 ///
 /// Every write is diffed (#218): camera components are only re-inserted when their
-/// [`CameraPresetKey`] changes (or a camera is new), a brightness-only change only swaps the
-/// [`ColorGrading`](bevy::render::view::ColorGrading), and light / shadow fields are written
-/// only when they differ.
+/// [`CameraPresetKey`] changes (or a camera is new), a brightness- or mood-only change only swaps
+/// the [`ColorGrading`](bevy::render::view::ColorGrading) (and subtle sun tint/illuminance for
+/// mood, never altering sun direction), and light / shadow fields are written only when they
+/// differ.
 #[allow(clippy::too_many_arguments)]
 pub fn apply_render_settings_system(
     mut commands: Commands,
     settings: Res<RenderSettings>,
     cvars: Option<Res<RenderCvarState>>,
+    visual_lab: Option<Res<VisualLabConfig>>,
+    loaded_map: Option<Res<LoadedMapAssets>>,
     mut ambient: ResMut<GlobalAmbientLight>,
     mut shadow_map: ResMut<DirectionalLightShadowMap>,
     cameras: Query<
@@ -559,6 +569,7 @@ pub fn apply_render_settings_system(
         ),
     >,
     mut sun_lights: Query<(
+        Entity,
         &mut DirectionalLight,
         &MapSunLight,
         Option<&mut CascadeShadowConfig>,
@@ -568,31 +579,83 @@ pub fn apply_render_settings_system(
 ) {
     let settings_changed = settings.is_changed();
     let brightness_changed = cvars.as_ref().is_some_and(|c| c.is_changed());
+    let mood_inputs_changed = visual_lab.as_ref().is_some_and(|v| v.is_changed())
+        || loaded_map.as_ref().is_some_and(|m| m.is_changed());
     let has_new_camera = cameras.iter().any(|(_, cam)| cam.is_added());
-    if !settings_changed && !has_new_camera && !brightness_changed {
+    let has_new_sun = sun_lights
+        .iter()
+        .any(|(entity, ..)| !applied.sun_base_colors.contains_key(&entity));
+    if !settings_changed
+        && !has_new_camera
+        && !brightness_changed
+        && !mood_inputs_changed
+        && !has_new_sun
+    {
         return;
     }
 
     let brightness = cvars
         .as_ref()
         .map_or_else(BrightnessSettings::default, |c| c.brightness);
+    let map_name = loaded_map.as_deref().and_then(|m| m.map_name.as_deref());
+    let mood = visual_lab
+        .as_deref()
+        .map_or(VisualLabMoodPreset::Map, |cfg| {
+            cfg.effective(settings.preset, map_name).mood_preset
+        });
     let profile = settings.profile();
     let camera_key = CameraPresetKey::from_profile(&profile);
     let preset_dirty = applied.camera != Some(camera_key);
     let brightness_dirty = applied.brightness != Some(brightness);
+    let mood_dirty = applied.mood != Some(mood);
     applied.camera = Some(camera_key);
     applied.brightness = Some(brightness);
+    applied.mood = Some(mood);
 
     for (cam_entity, cam_ref) in &cameras {
         let is_new = cam_ref.is_added();
-        if !is_new && !preset_dirty && !brightness_dirty {
+        if !is_new && !preset_dirty && !brightness_dirty && !mood_dirty {
             continue;
         }
         let mut ec = commands.entity(cam_entity);
         if is_new || preset_dirty {
             apply_preset_to_camera(&mut ec, &profile);
         }
-        apply_brightness_to_camera(&mut ec, &profile, &brightness);
+        ec.insert(compose_color_grading(&brightness, mood));
+    }
+
+    if settings_changed || mood_dirty || has_new_sun {
+        if has_new_sun {
+            applied
+                .sun_base_colors
+                .retain(|entity, _| sun_lights.contains(*entity));
+        }
+        let mood_sun_scale = mood_params(mood).map_or(1.0, |p| p.sun_illuminance_scale);
+        for (sun_entity, mut dir_light, sun_meta, cascade_cfg) in &mut sun_lights {
+            let base_color = *applied
+                .sun_base_colors
+                .entry(sun_entity)
+                .or_insert(dir_light.color);
+            let illuminance =
+                sun_meta.base_illuminance * profile.sun_illuminance_scale * mood_sun_scale;
+            let color = apply_mood_to_sun_color(base_color, mood);
+            if dir_light.shadow_maps_enabled != profile.directional_shadows
+                || dir_light.illuminance != illuminance
+                || dir_light.color != color
+            {
+                dir_light.shadow_maps_enabled = profile.directional_shadows;
+                dir_light.illuminance = illuminance;
+                dir_light.color = color;
+            }
+            if settings_changed && let Some(mut cfg) = cascade_cfg {
+                let far = cfg.bounds.last().copied().unwrap_or(0.0);
+                if cfg.bounds.len() != profile.cascade_count.max(1)
+                    || (far - profile.shadow_max_distance).abs() > 1.0
+                {
+                    *cfg = sun_cascade_config(&profile);
+                }
+            }
+        }
     }
 
     if !settings_changed {
@@ -606,24 +669,6 @@ pub fn apply_render_settings_system(
 
     if shadow_map.size != profile.shadow_map_size {
         shadow_map.size = profile.shadow_map_size;
-    }
-
-    for (mut dir_light, sun_meta, cascade_cfg) in &mut sun_lights {
-        let illuminance = sun_meta.base_illuminance * profile.sun_illuminance_scale;
-        if dir_light.shadow_maps_enabled != profile.directional_shadows
-            || dir_light.illuminance != illuminance
-        {
-            dir_light.shadow_maps_enabled = profile.directional_shadows;
-            dir_light.illuminance = illuminance;
-        }
-        if let Some(mut cfg) = cascade_cfg {
-            let far = cfg.bounds.last().copied().unwrap_or(0.0);
-            if cfg.bounds.len() != profile.cascade_count.max(1)
-                || (far - profile.shadow_max_distance).abs() > 1.0
-            {
-                *cfg = sun_cascade_config(&profile);
-            }
-        }
     }
 
     for (point_meta, mut vis) in &mut point_lights {

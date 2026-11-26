@@ -1,5 +1,5 @@
-//! Visual Lab dynamic lights (`#191`): organic flame flicker and the budgeted dynamic
-//! point-light shadow casters.
+//! Visual Lab dynamic lights (`#191`, `#310`): organic flame flicker, budgeted dynamic
+//! point-light shadow casters, and budgeted local volumetric point lights.
 //!
 //! Shadow casters are chosen among fire/torch [`MapPointLight`]s and high-drama combat lights
 //! (explosions, flamethrower, burning tanks, rockets; never muzzle flashes) that are potentially
@@ -8,6 +8,11 @@
 //! shadows are independent of the sun's cascaded shadows: only `r_shadowQuality 0`, the Classic
 //! preset and `r_expEnabled 0` (via [`VisualLabConfig::effective`]) switch them off.
 //!
+//! Local volumetric point lights (`#310`, `r_expVolumetricLocalLights`) independently attach
+//! [`VolumetricLight`] to up to [`MAX_VOLUMETRIC_LOCAL_LIGHTS`] PVS-visible, within-reach
+//! fire/torch/lamp [`MapPointLight`]s and non-muzzle combat lights, working even on indoor-only
+//! and night maps without `q3map_sun` or `r_expDynamicShadows`.
+//!
 //! Static opaque world geometry casts shadows only through the merged depth-only batches on
 //! [`SUN_SHADOW_CASTER_LAYER`] (#213), which a point light skips unless that layer is in its
 //! own [`RenderLayers`]: a light this system turns into a shadow caster gets that layer added
@@ -15,10 +20,11 @@
 //! removed again with the shadow.
 
 use bevy::camera::visibility::RenderLayers;
+use bevy::light::VolumetricLight;
 use bevy::prelude::*;
 use etgold_bsp::BspMap;
 
-use super::VisualLabConfig;
+use super::{VisualLabConfig, VisualLabRuntimeAssets};
 use crate::render::bsp_loader::{LoadedMapAssets, PvsCluster};
 use crate::render::coords::bevy_to_et_pos;
 use crate::render::lighting::{MapPointLight, SUN_SHADOW_CASTER_LAYER};
@@ -29,12 +35,18 @@ use crate::vfx::{CombatLightKind, CombatLightPool};
 /// Hard cap on simultaneous shadow-casting dynamic/fire point lights (`#191`).
 pub const MAX_DYNAMIC_SHADOW_LIGHTS: usize = 2;
 
+/// Hard cap on simultaneous local volumetric scattering point lights (`#310`).
+pub const MAX_VOLUMETRIC_LOCAL_LIGHTS: usize = 2;
+
 /// Static fire lights farther than `range * DYNAMIC_SHADOW_REACH` from the viewer never cast
 /// dynamic shadows (their lit area cannot reach the view).
 const DYNAMIC_SHADOW_REACH: f32 = 1.6;
 
 /// Combat lights outrank static fire lights at equal attenuated intensity.
 const COMBAT_SHADOW_PRIORITY: f32 = 1.5;
+
+/// Fire/torch lights get a modest volumetric priority boost over steady lamps at equal intensity.
+const FIRE_VOLUMETRIC_PRIORITY: f32 = 1.15;
 
 /// Whether `r_shadowQuality` / the Visual Lab state allow dynamic point-light shadows.
 fn dynamic_shadows_allowed(dynamic_shadows: bool, settings: &RenderSettings) -> bool {
@@ -46,8 +58,9 @@ fn point_in_pvs(bsp: Option<&BspMap>, camera_cluster: i32, et_pos: glam::Vec3) -
     bsp.is_none_or(|bsp| bsp.is_cluster_visible(camera_cluster, bsp.point_cluster(et_pos)))
 }
 
-/// Applies organic flame flicker to fire/torch `MapPointLight`s (`#191`) and enforces a strict
-/// shadow-caster budget (`<= MAX_DYNAMIC_SHADOW_LIGHTS`) across PVS-visible fire and combat lights.
+/// Applies organic flame flicker to fire/torch `MapPointLight`s (`#191`), enforces a strict
+/// shadow-caster budget (`<= MAX_DYNAMIC_SHADOW_LIGHTS`), and manages local volumetric
+/// [`VolumetricLight`] point lights (`<= MAX_VOLUMETRIC_LOCAL_LIGHTS`, `#310`).
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update_visual_lab_lights_system(
     mut commands: Commands,
@@ -56,6 +69,7 @@ pub fn update_visual_lab_lights_system(
     settings: Res<RenderSettings>,
     loaded_map: Res<LoadedMapAssets>,
     combat_pool: Option<Res<CombatLightPool>>,
+    mut runtime: Option<ResMut<VisualLabRuntimeAssets>>,
     cameras: Query<
         &GlobalTransform,
         (
@@ -77,9 +91,12 @@ pub fn update_visual_lab_lights_system(
     mut was_flicker: Local<bool>,
     mut shadowed: Local<Vec<Entity>>,
     mut candidates: Local<Vec<(f32, Entity)>>,
+    mut volumetric: Local<Vec<Entity>>,
+    mut vol_candidates: Local<Vec<(f32, Entity)>>,
 ) {
     let eff = config.effective(settings.preset, loaded_map.map_name.as_deref());
     let allow_shadows = dynamic_shadows_allowed(eff.dynamic_shadows, &settings);
+    let allow_volumetric = eff.volumetric_local_lights;
     let profile = settings.profile();
 
     // 1. Flame/torch organic flicker (#191): only visible, in-budget `is_fire` lights are
@@ -119,15 +136,24 @@ pub fn update_visual_lab_lights_system(
         *was_flicker = false;
     }
 
-    // 2. Budgeted dynamic point-light shadow casters (hard cap MAX_DYNAMIC_SHADOW_LIGHTS, #191).
-    candidates.clear();
-    if allow_shadows && let Some(viewer_pos) = cameras.iter().next().map(|t| t.translation()) {
-        let bsp = loaded_map
+    let viewer_pos = if allow_shadows || allow_volumetric {
+        cameras.iter().next().map(|t| t.translation())
+    } else {
+        None
+    };
+    let bsp = viewer_pos.and_then(|_| {
+        loaded_map
             .bsp
             .as_deref()
-            .filter(|_| settings.pvs_culling_enabled);
-        let camera_cluster = bsp.map_or(-1, |b| b.point_cluster(bevy_to_et_pos(viewer_pos)));
+            .filter(|_| settings.pvs_culling_enabled)
+    });
+    let camera_cluster = viewer_pos
+        .zip(bsp)
+        .map_or(-1, |(pos, b)| b.point_cluster(bevy_to_et_pos(pos)));
 
+    // 2. Budgeted dynamic point-light shadow casters (hard cap MAX_DYNAMIC_SHADOW_LIGHTS, #191).
+    candidates.clear();
+    if allow_shadows && let Some(viewer_pos) = viewer_pos {
         if let Some(pool) = combat_pool.as_deref() {
             for active in pool.active_lights() {
                 let Some(ent) = active.entity else {
@@ -164,48 +190,122 @@ pub fn update_visual_lab_lights_system(
         candidates.truncate(MAX_DYNAMIC_SHADOW_LIGHTS);
     }
 
-    if shadowed.is_empty() && candidates.is_empty() {
-        return;
-    }
-    let caster_layer = RenderLayers::layer(SUN_SHADOW_CASTER_LAYER);
-    let mut set_shadows = |ent: Entity, on: bool| {
-        let light = if let Ok((_, _, _, light, _, _)) = map_lights.get_mut(ent) {
-            Some(light)
-        } else {
-            combat_lights.get_mut(ent).ok()
+    if !shadowed.is_empty() || !candidates.is_empty() {
+        let caster_layer = RenderLayers::layer(SUN_SHADOW_CASTER_LAYER);
+        let mut set_shadows = |ent: Entity, on: bool| {
+            let light = if let Ok((_, _, _, light, _, _)) = map_lights.get_mut(ent) {
+                Some(light)
+            } else {
+                combat_lights.get_mut(ent).ok()
+            };
+            if let Some(mut light) = light
+                && light.shadow_maps_enabled != on
+            {
+                light.shadow_maps_enabled = on;
+            }
+            // The merged world shadow casters live on the sun's caster layer only: add it to the
+            // light's own layers (map lights keep their per-view PVS layers) while it casts.
+            // Checked every frame, since the PVS system may rewrite a map light's layers.
+            if let Ok(current) = light_layers.get(ent) {
+                let current = current.cloned().unwrap_or_default();
+                let has_caster_layer = current.intersects(&caster_layer);
+                if on && !has_caster_layer {
+                    commands
+                        .entity(ent)
+                        .try_insert(current.with(SUN_SHADOW_CASTER_LAYER));
+                } else if !on && has_caster_layer {
+                    commands
+                        .entity(ent)
+                        .try_insert(current.without(SUN_SHADOW_CASTER_LAYER));
+                }
+            }
         };
-        if let Some(mut light) = light
-            && light.shadow_maps_enabled != on
-        {
-            light.shadow_maps_enabled = on;
-        }
-        // The merged world shadow casters live on the sun's caster layer only: add it to the
-        // light's own layers (map lights keep their per-view PVS layers) while it casts.
-        // Checked every frame, since the PVS system may rewrite a map light's layers.
-        if let Ok(current) = light_layers.get(ent) {
-            let current = current.cloned().unwrap_or_default();
-            let has_caster_layer = current.intersects(&caster_layer);
-            if on && !has_caster_layer {
-                commands
-                    .entity(ent)
-                    .try_insert(current.with(SUN_SHADOW_CASTER_LAYER));
-            } else if !on && has_caster_layer {
-                commands
-                    .entity(ent)
-                    .try_insert(current.without(SUN_SHADOW_CASTER_LAYER));
+        // Only lights this system switched on are ever switched off (other shadow owners untouched).
+        for &ent in shadowed.iter() {
+            if !candidates.iter().any(|&(_, e)| e == ent) {
+                set_shadows(ent, false);
             }
         }
-    };
-    // Only lights this system switched on are ever switched off (other shadow owners untouched).
-    for &ent in shadowed.iter() {
-        if !candidates.iter().any(|&(_, e)| e == ent) {
-            set_shadows(ent, false);
+        shadowed.clear();
+        for &(_, ent) in candidates.iter() {
+            set_shadows(ent, true);
+            shadowed.push(ent);
         }
     }
-    shadowed.clear();
-    for &(_, ent) in candidates.iter() {
-        set_shadows(ent, true);
-        shadowed.push(ent);
+
+    // 3. Budgeted local volumetric point lights (hard cap MAX_VOLUMETRIC_LOCAL_LIGHTS, #310).
+    //    Independent of `has_sun` and `r_expDynamicShadows`; covers fire/torch/lamp map lights
+    //    within `profile.max_point_lights` and non-muzzle combat lights.
+    vol_candidates.clear();
+    if allow_volumetric && let Some(viewer_pos) = viewer_pos {
+        if let Some(pool) = combat_pool.as_deref() {
+            for active in pool.active_lights() {
+                let Some(ent) = active.entity else {
+                    continue;
+                };
+                if active.kind == CombatLightKind::MuzzleFlash
+                    || !point_in_pvs(bsp, camera_cluster, bevy_to_et_pos(active.pos))
+                {
+                    continue;
+                }
+                vol_candidates.push((
+                    active.priority_score(viewer_pos) * COMBAT_SHADOW_PRIORITY,
+                    ent,
+                ));
+            }
+        }
+        for (ent, meta, tf, light, pvs, vis) in &map_lights {
+            if meta.budget_rank >= profile.max_point_lights
+                || matches!(vis, Some(Visibility::Hidden))
+            {
+                continue;
+            }
+            if let (Some(bsp), Some(pvs)) = (bsp, pvs)
+                && !pvs.is_visible_from(bsp, camera_cluster)
+            {
+                continue;
+            }
+            let dist_sq = tf.translation().distance_squared(viewer_pos);
+            let range_sq = (light.range * light.range).max(1.0);
+            if dist_sq > range_sq * DYNAMIC_SHADOW_REACH * DYNAMIC_SHADOW_REACH {
+                continue;
+            }
+            let fire_boost = if meta.is_fire {
+                FIRE_VOLUMETRIC_PRIORITY
+            } else {
+                1.0
+            };
+            vol_candidates.push((
+                (meta.base_intensity * fire_boost) / (1.0 + dist_sq / range_sq),
+                ent,
+            ));
+        }
+        vol_candidates.sort_by(|a, b| b.0.total_cmp(&a.0));
+        vol_candidates.truncate(MAX_VOLUMETRIC_LOCAL_LIGHTS);
+    }
+
+    if !volumetric.is_empty() || !vol_candidates.is_empty() {
+        for &ent in volumetric.iter() {
+            if !vol_candidates.iter().any(|&(_, e)| e == ent) {
+                commands.entity(ent).try_remove::<VolumetricLight>();
+            }
+        }
+        for &(_, ent) in vol_candidates.iter() {
+            if !volumetric.contains(&ent) {
+                commands.entity(ent).try_insert(VolumetricLight);
+            }
+        }
+        volumetric.clear();
+        volumetric.extend(vol_candidates.iter().map(|&(_, e)| e));
+    }
+
+    let active_volumetric = volumetric.len();
+    if runtime
+        .as_deref()
+        .is_some_and(|rt| rt.volumetric_local_lights_active != active_volumetric)
+        && let Some(rt) = runtime.as_deref_mut()
+    {
+        rt.volumetric_local_lights_active = active_volumetric;
     }
 }
 
@@ -541,6 +641,125 @@ mod tests {
             app.world().get::<PointLight>(active).unwrap().intensity,
             active_intensity_before,
             "visible in-budget fire light should still flicker"
+        );
+    }
+
+    fn volumetric_lights(app: &mut App) -> Vec<Entity> {
+        let mut q = app
+            .world_mut()
+            .query_filtered::<Entity, (With<PointLight>, With<VolumetricLight>)>();
+        q.iter(app.world()).collect()
+    }
+
+    #[test]
+    fn volumetric_local_lights_respect_pvs_budget_and_classic_without_sun_or_shadows() {
+        let mut app = lights_app();
+        app.init_resource::<VisualLabRuntimeAssets>();
+        app.world_mut().resource_mut::<LoadedMapAssets>().bsp = Some(Arc::new(two_cluster_map()));
+        {
+            let mut cfg = app.world_mut().resource_mut::<VisualLabConfig>();
+            cfg.dynamic_shadows = false;
+            cfg.volumetric_local_lights = true;
+        }
+        // Indoor map without sun (`has_sun == false`), shadows off (`r_shadowQuality 0`).
+        app.world_mut()
+            .resource_mut::<RenderSettings>()
+            .overrides
+            .shadow_quality = Some(0);
+        let cam = app
+            .world_mut()
+            .spawn((
+                Camera3d::default(),
+                GlobalTransform::from_translation(Vec3::new(100.0, 0.0, 0.0)),
+            ))
+            .id();
+
+        // Cluster 1 (hidden from cluster 0), cluster 0 fire torch, cluster 0 steady lamp,
+        // cluster 0 far lamp, cluster 0 muzzle flash (must never get VolumetricLight).
+        let hidden = spawn_map_light(&mut app, 0, true, Vec3::new(-10.0, 0.0, 0.0));
+        let torch = spawn_map_light(&mut app, 1, true, Vec3::new(140.0, 0.0, 0.0));
+        let lamp = spawn_map_light(&mut app, 2, false, Vec3::new(180.0, 0.0, 0.0));
+        let far_lamp = spawn_map_light(&mut app, 3, false, Vec3::new(350.0, 0.0, 0.0));
+        let muzzle = spawn_combat_light(
+            &mut app,
+            CombatLightKind::MuzzleFlash,
+            Vec3::new(110.0, 0.0, 0.0),
+        );
+
+        advance(&mut app, 0.016);
+        let vols = volumetric_lights(&mut app);
+        assert_eq!(vols.len(), MAX_VOLUMETRIC_LOCAL_LIGHTS);
+        assert!(vols.contains(&torch) && vols.contains(&lamp));
+        assert!(
+            !vols.contains(&hidden),
+            "PVS-hidden light got VolumetricLight"
+        );
+        assert!(!vols.contains(&far_lamp), "lower-ranked light exceeded cap");
+        assert!(!vols.contains(&muzzle), "muzzle flash got VolumetricLight");
+        assert_eq!(
+            app.world()
+                .resource::<VisualLabRuntimeAssets>()
+                .volumetric_local_lights_active,
+            MAX_VOLUMETRIC_LOCAL_LIGHTS
+        );
+        // Independent of r_expDynamicShadows: no shadow casters were turned on.
+        assert!(shadow_casters(&mut app).is_empty());
+
+        // Explosion combat light outranks steady lamp and swaps cleanly.
+        let explosion = spawn_combat_light(
+            &mut app,
+            CombatLightKind::Explosion,
+            Vec3::new(120.0, 0.0, 0.0),
+        );
+        advance(&mut app, 0.016);
+        let vols = volumetric_lights(&mut app);
+        assert_eq!(vols.len(), MAX_VOLUMETRIC_LOCAL_LIGHTS);
+        assert!(vols.contains(&explosion));
+        assert!(
+            !vols.contains(&lamp),
+            "deselected lamp kept VolumetricLight"
+        );
+
+        // Moving to cluster 1 (sees both) promotes the close hidden torch.
+        app.world_mut()
+            .entity_mut(cam)
+            .insert(GlobalTransform::from_translation(Vec3::new(
+                -15.0, 0.0, 0.0,
+            )));
+        advance(&mut app, 0.016);
+        let vols = volumetric_lights(&mut app);
+        assert!(vols.contains(&hidden));
+        assert!(vols.len() <= MAX_VOLUMETRIC_LOCAL_LIGHTS);
+
+        // Toggling off removes VolumetricLight from every light and resets runtime count.
+        app.world_mut()
+            .resource_mut::<VisualLabConfig>()
+            .volumetric_local_lights = false;
+        advance(&mut app, 0.016);
+        assert!(volumetric_lights(&mut app).is_empty());
+        assert_eq!(
+            app.world()
+                .resource::<VisualLabRuntimeAssets>()
+                .volumetric_local_lights_active,
+            0
+        );
+
+        // Re-enable, then Classic preset tears everything down cleanly.
+        app.world_mut()
+            .resource_mut::<VisualLabConfig>()
+            .volumetric_local_lights = true;
+        advance(&mut app, 0.016);
+        assert!(!volumetric_lights(&mut app).is_empty());
+        app.world_mut()
+            .resource_mut::<RenderSettings>()
+            .set_preset(VisualPreset::Classic);
+        advance(&mut app, 0.016);
+        assert!(volumetric_lights(&mut app).is_empty());
+        assert_eq!(
+            app.world()
+                .resource::<VisualLabRuntimeAssets>()
+                .volumetric_local_lights_active,
+            0
         );
     }
 }

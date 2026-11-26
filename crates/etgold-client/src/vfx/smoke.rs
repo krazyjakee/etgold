@@ -4,16 +4,20 @@
 use bevy::prelude::*;
 use bevy_hanabi::{
     AccelModifier, AlphaMode as HanabiAlphaMode, Attribute, ColorBlendMask, ColorBlendMode,
-    ColorOverLifetimeModifier, EffectAsset, EffectMaterial, EffectSpawner, ExprWriter, Gradient,
-    LinearDragModifier, OrientMode, OrientModifier, ParticleEffect, SetAttributeModifier,
-    SetPositionSphereModifier, SetVelocitySphereModifier, ShapeDimension, SimulationCondition,
-    SimulationSpace, SizeOverLifetimeModifier, SpawnerSettings,
+    ColorOverLifetimeModifier, EffectAsset, EffectMaterial, EffectProperties, EffectSpawner,
+    ExprWriter, Gradient, LinearDragModifier, OrientMode, OrientModifier, ParticleEffect,
+    SetAttributeModifier, SetPositionSphereModifier, SetVelocitySphereModifier, ShapeDimension,
+    SimulationCondition, SimulationSpace, SizeOverLifetimeModifier, SpawnerSettings,
 };
 use etgold_bsp::BspMap;
 
 use crate::render::bsp_loader::PvsCluster;
 use crate::render::coords::bevy_to_et_pos;
 use crate::render::occlusion::WorldViewOcclusion;
+use crate::vfx::particle_lighting::{
+    LitParticleEmitter, LitParticleKind, PARTICLE_LIGHT_PROP, add_particle_light_property,
+    build_particle_light_color_expr,
+};
 use crate::vfx::particles::{SmokeKind, VfxEffectPresets, VfxQuality};
 use crate::vfx::soft_particles::{SoftDepthParams, SoftDepthParticle, SoftPuffModifier};
 
@@ -258,6 +262,8 @@ pub fn build_covert_smoke_effect_with_depth(
     size_gradient.add_key(1.0, Vec3::splat(spec.particle_size * 1.15));
 
     let writer = ExprWriter::new();
+    let light_prop = add_particle_light_property(&writer);
+    let light_expr = build_particle_light_color_expr(&writer, light_prop, None);
     let init_pos = SetPositionSphereModifier {
         center: writer.lit(Vec3::ZERO).expr(),
         radius: writer.lit(COVERT_SMOKE_DEFAULT_RADIUS * 0.55).expr(),
@@ -272,6 +278,8 @@ pub fn build_covert_smoke_effect_with_depth(
         Attribute::LIFETIME,
         writer.lit(2.4).uniform(writer.lit(3.6)).expr(),
     );
+    let init_light = SetAttributeModifier::new(Attribute::HDR_COLOR, light_expr);
+    let update_light = SetAttributeModifier::new(Attribute::HDR_COLOR, light_expr);
     let update_drag = LinearDragModifier::new(writer.lit(1.8).expr());
     let update_buoyancy = AccelModifier::new(writer.lit(Vec3::new(0.0, 12.0, 0.0)).expr());
     // Soft `smokePuff`-like sprites; Classic keeps a firmer core (fewer, larger puffs).
@@ -301,11 +309,13 @@ pub fn build_covert_smoke_effect_with_depth(
         .init(init_vel)
         .init(init_age)
         .init(init_lifetime)
+        .init(init_light)
         .update(update_drag)
         .update(update_buoyancy)
+        .update(update_light)
         .render(ColorOverLifetimeModifier {
             gradient: color_gradient,
-            blend: ColorBlendMode::Overwrite,
+            blend: ColorBlendMode::Modulate,
             mask: ColorBlendMask::RGBA,
         })
         .render(SizeOverLifetimeModifier {
@@ -345,6 +355,8 @@ pub fn build_burning_tank_smoke_effect_with_depth(depth: Option<SoftDepthParams>
     size_gradient.add_key(1.0, Vec3::splat(94.0));
 
     let writer = ExprWriter::new();
+    let light_prop = add_particle_light_property(&writer);
+    let light_expr = build_particle_light_color_expr(&writer, light_prop, None);
     let init_pos = SetPositionSphereModifier {
         center: writer.lit(Vec3::ZERO).expr(),
         radius: writer.lit(18.0).expr(),
@@ -362,6 +374,8 @@ pub fn build_burning_tank_smoke_effect_with_depth(depth: Option<SoftDepthParams>
         Attribute::LIFETIME,
         writer.lit(2.8).uniform(writer.lit(4.5)).expr(),
     );
+    let init_light = SetAttributeModifier::new(Attribute::HDR_COLOR, light_expr);
+    let update_light = SetAttributeModifier::new(Attribute::HDR_COLOR, light_expr);
     let update_drag = LinearDragModifier::new(writer.lit(0.45).expr());
     let update_wind = AccelModifier::new(writer.lit(Vec3::new(14.0, 18.0, 6.0)).expr());
     let mut module = writer.finish();
@@ -380,11 +394,13 @@ pub fn build_burning_tank_smoke_effect_with_depth(depth: Option<SoftDepthParams>
         .init(init_vel)
         .init(init_age)
         .init(init_lifetime)
+        .init(init_light)
         .update(update_drag)
         .update(update_wind)
+        .update(update_light)
         .render(ColorOverLifetimeModifier {
             gradient: color_gradient,
-            blend: ColorBlendMode::Overwrite,
+            blend: ColorBlendMode::Modulate,
             mask: ColorBlendMask::RGBA,
         })
         .render(SizeOverLifetimeModifier {
@@ -501,8 +517,16 @@ pub fn spawn_smoke_plume_with(
         (SmokeKind::BurningTank, _, true) => presets.smoke_burning_tank_soft_depth.clone(),
     };
 
+    let lit_kind = match kind {
+        SmokeKind::CovertSmoke => LitParticleKind::CovertSmoke,
+        SmokeKind::BurningTank => LitParticleKind::BurningTankSmoke,
+    };
+
     let mut ec = commands.spawn((
         ParticleEffect::new(handle),
+        EffectProperties::default()
+            .with_properties([(PARTICLE_LIGHT_PROP.to_owned(), Vec4::ONE.into())]),
+        LitParticleEmitter::new(lit_kind),
         Transform::from_translation(pos).with_scale(Vec3::splat(scale)),
         ActiveSmokePlume {
             kind,

@@ -13,6 +13,7 @@ pub mod fragments;
 pub mod gore;
 pub mod lights;
 pub mod mark_fragments;
+pub mod particle_lighting;
 pub mod particles;
 pub mod routing;
 pub mod smoke;
@@ -37,6 +38,10 @@ pub use lights::{
     ActiveCombatLight, AllocationOutcome, BURNING_TANK_DECAY_SEC, CombatLightKind, CombatLightPool,
     CombatLightRequest, EXPLOSION_DECAY_SEC, FLAMETHROWER_DECAY_SEC, MUZZLE_FLASH_DECAY_SEC,
     ROCKET_DECAY_SEC, SpawnCombatLightEvent,
+};
+pub use particle_lighting::{
+    LitParticleEmitter, LitParticleKind, PARTICLE_LIGHT_PROP, compute_particle_light_tint,
+    update_particle_lighting_system,
 };
 pub use particles::{
     BrassModel, EphemeralVfx, ExplosionKind, ImpactSurface, MAX_GIB_CHUNKS, MAX_SHELL_CASINGS,
@@ -279,6 +284,11 @@ impl Plugin for EtVfxPlugin {
                     smoke::tick_smoke_plumes,
                     lights::handle_combat_light_events,
                     lights::tick_combat_light_pool,
+                    particle_lighting::update_particle_lighting_system
+                        .after(particles::handle_spawn_vfx_events)
+                        .after(entity_fx::sync_entity_fx_system)
+                        .after(lights::handle_combat_light_events)
+                        .after(lights::tick_combat_light_pool),
                     decals::handle_spawn_decal_events
                         .after(gore::sync_gore_settings_system)
                         .after(particles::handle_spawn_vfx_events),

@@ -16,8 +16,8 @@ use crate::input::{
     PadKeyInput,
 };
 use crate::render::visual_lab::{
-    FeatureStatus, VisualLabAaMode, VisualLabConfig, VisualLabDiagnostics,
-    reset_all_visual_lab_cvars, toggle_map_disabled_in_cvars,
+    FeatureStatus, VisualLabAaMode, VisualLabConfig, VisualLabDiagnostics, VisualLabMoodPreset,
+    VisualLabShadowFilter, reset_all_visual_lab_cvars, toggle_map_disabled_in_cvars,
 };
 use crate::render::{
     RenderAntiAliasing, RenderSettings, VisualPreset, write_preset_graphics_cvars,
@@ -1727,6 +1727,68 @@ fn render_visual_lab_tab(
                     let _ = cvars.set_bool("r_expDynamicShadows", cfg.dynamic_shadows);
                 }
                 ui.end_row();
+
+                ui.label("Local Volumetric Lights (r_expVolumetricLocalLights)");
+                if ui
+                    .checkbox(
+                        &mut cfg.volumetric_local_lights,
+                        "Volumetric haze on <=2 PVS-budgeted fire/combat lights (works indoors)",
+                    )
+                    .changed()
+                {
+                    let _ =
+                        cvars.set_bool("r_expVolumetricLocalLights", cfg.volumetric_local_lights);
+                }
+                ui.end_row();
+
+                ui.label("Alpha-Cutout Sun Shadows (r_expAlphaShadows)");
+                if ui
+                    .checkbox(
+                        &mut cfg.alpha_shadows,
+                        "Dappled sun shadows from fences, grates & foliage",
+                    )
+                    .changed()
+                {
+                    let _ = cvars.set_bool("r_expAlphaShadows", cfg.alpha_shadows);
+                }
+                ui.end_row();
+
+                ui.label("Shadow Filtering Mode (r_expShadowFilter)");
+                let mut sf = cfg.shadow_filter;
+                egui::ComboBox::from_id_salt("settings_vlab_shadow_filter_combo")
+                    .selected_text(sf.label())
+                    .show_ui(ui, |ui| {
+                        for mode in VisualLabShadowFilter::ALL {
+                            if ui.selectable_value(&mut sf, mode, mode.label()).changed() {
+                                let _ = cvars.set("r_expShadowFilter", sf.cvar_value());
+                            }
+                        }
+                    });
+                ui.end_row();
+
+                ui.label("Screen-Space Contact Shadows (r_expContactShadows)");
+                if ui
+                    .checkbox(
+                        &mut cfg.contact_shadows,
+                        "Short depth-prepass micro-shadows grounding props & feet",
+                    )
+                    .changed()
+                {
+                    let _ = cvars.set_bool("r_expContactShadows", cfg.contact_shadows);
+                }
+                ui.end_row();
+
+                ui.label("Tinted Glass Projections (r_expTintedGlassShadows)");
+                if ui
+                    .checkbox(
+                        &mut cfg.tinted_glass_shadows,
+                        "Colored sunlight pools projected through stained glass",
+                    )
+                    .changed()
+                {
+                    let _ = cvars.set_bool("r_expTintedGlassShadows", cfg.tinted_glass_shadows);
+                }
+                ui.end_row();
             });
     });
 
@@ -1832,6 +1894,31 @@ fn render_visual_lab_tab(
                 }
                 ui.end_row();
 
+                ui.label("Water Mesh Subdivision (r_expWaterTessellation)");
+                let mut wsub = i32::from(cfg.water_tessellation);
+                if ui
+                    .add(
+                        egui::Slider::new(&mut wsub, 0..=2)
+                            .text("0=Stock, 1=Medium, 2=High (map reload)"),
+                    )
+                    .changed()
+                {
+                    let _ = cvars.set_i32("r_expWaterTessellation", wsub);
+                }
+                ui.end_row();
+
+                ui.label("Vertex Water Surface Waves (r_expWaterWaves)");
+                if ui
+                    .checkbox(
+                        &mut cfg.water_waves,
+                        "Animated Gerstner waves & ripples (edge-damped, visual-only)",
+                    )
+                    .changed()
+                {
+                    let _ = cvars.set_bool("r_expWaterWaves", cfg.water_waves);
+                }
+                ui.end_row();
+
                 ui.label("Underwater Caustics & Ripple (r_expUnderwaterFx)");
                 if ui
                     .checkbox(
@@ -1863,6 +1950,22 @@ fn render_visual_lab_tab(
                 {
                     let _ = cvars.set_bool("r_expSkyAtmosphere", cfg.sky_atmosphere);
                 }
+                ui.end_row();
+
+                ui.label("Atmosphere / Mood Override (r_expMoodPreset)");
+                let mut mood = cfg.mood_preset;
+                egui::ComboBox::from_id_salt("settings_vlab_mood_combo")
+                    .selected_text(mood.label())
+                    .show_ui(ui, |ui| {
+                        for preset in VisualLabMoodPreset::ALL {
+                            if ui
+                                .selectable_value(&mut mood, preset, preset.label())
+                                .changed()
+                            {
+                                let _ = cvars.set("r_expMoodPreset", mood.cvar_value());
+                            }
+                        }
+                    });
                 ui.end_row();
             });
     });
@@ -1901,6 +2004,25 @@ fn render_visual_lab_tab(
                 }
                 ui.end_row();
 
+                ui.label("Texture Mip Bias (r_expMipBias)")
+                    .on_hover_text("Negative values sharpen distant surfaces & foliage; pair with MSAA/TAA/SMAA + anisotropic filtering to avoid shimmer.");
+                if ui
+                    .add(egui::Slider::new(&mut cfg.mip_bias, -1.5..=0.5))
+                    .changed()
+                {
+                    let _ = cvars.set("r_expMipBias", &format!("{:.2}", cfg.mip_bias));
+                }
+                ui.end_row();
+
+                ui.label("Camera & Object Motion Blur (r_expMotionBlur)");
+                if ui
+                    .add(egui::Slider::new(&mut cfg.motion_blur, 0.0..=1.0))
+                    .changed()
+                {
+                    let _ = cvars.set("r_expMotionBlur", &format!("{:.2}", cfg.motion_blur));
+                }
+                ui.end_row();
+
                 ui.label("Curved Patch Tessellation (r_expPatchSubdivisions)");
                 let mut subdiv = i32::from(cfg.patch_subdivisions);
                 if ui
@@ -1936,6 +2058,18 @@ fn render_visual_lab_tab(
                 }
                 ui.end_row();
 
+                ui.label("Lit Smoke & Explosion Particles (r_expParticleLighting)");
+                if ui
+                    .checkbox(
+                        &mut cfg.particle_lighting,
+                        "Lightgrid + sun + combat lights on smoke & dust (fairness-safe)",
+                    )
+                    .changed()
+                {
+                    let _ = cvars.set_bool("r_expParticleLighting", cfg.particle_lighting);
+                }
+                ui.end_row();
+
                 ui.label("3D Brass Casings & Debris (r_expCombatDebris)");
                 if ui
                     .checkbox(
@@ -1957,6 +2091,18 @@ fn render_visual_lab_tab(
                     .changed()
                 {
                     let _ = cvars.set_bool("r_expPbrSidecars", cfg.pbr_sidecars);
+                }
+                ui.end_row();
+
+                ui.label("Hardware Ray Tracing Spike (r_expRayTracing)");
+                if ui
+                    .checkbox(
+                        &mut cfg.ray_tracing,
+                        "Experimental Solari/BVH capability probe (auto-bypasses per ADR)",
+                    )
+                    .changed()
+                {
+                    let _ = cvars.set_bool("r_expRayTracing", cfg.ray_tracing);
                 }
                 ui.end_row();
             });

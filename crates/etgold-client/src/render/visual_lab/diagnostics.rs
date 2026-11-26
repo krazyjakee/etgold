@@ -7,7 +7,8 @@ use bevy::prelude::*;
 
 use super::{
     EffectiveVisualLab, MAX_ADAPTIVE_PATCH_VERTICES, MAX_DYNAMIC_SHADOW_LIGHTS, VisualLabAaMode,
-    VisualLabConfig, VisualLabFoliageSway, VisualLabRuntimeAssets,
+    VisualLabConfig, VisualLabFoliageSway, VisualLabMoodPreset, VisualLabRuntimeAssets,
+    VisualLabShadowFilter,
 };
 use crate::render::bsp_loader::LoadedMapAssets;
 use crate::render::fog::GlobalFogState;
@@ -214,6 +215,7 @@ pub struct ReloadOnlySnapshot {
     pub multi_scale_normals: bool,
     pub patch_subdivisions: u8,
     pub pbr_sidecars: bool,
+    pub water_tessellation: u8,
 }
 
 impl ReloadOnlySnapshot {
@@ -223,6 +225,7 @@ impl ReloadOnlySnapshot {
             multi_scale_normals: eff.multi_scale_normals,
             patch_subdivisions: eff.patch_subdivisions,
             pbr_sidecars: eff.pbr_sidecars,
+            water_tessellation: eff.water_tessellation,
         }
     }
 }
@@ -247,6 +250,8 @@ pub struct FeatureNoteInputs {
     pub ibl_mode: IblProbeMode,
     pub volumetric_active: bool,
     pub directional_shadows: bool,
+    pub shadow_quality_zero: bool,
+    pub water_quality_zero: bool,
     pub msaa_on: bool,
     pub underwater: bool,
     pub fire_lights: usize,
@@ -254,6 +259,14 @@ pub struct FeatureNoteInputs {
     pub shadow_casters: usize,
     pub foliage_meshes: usize,
     pub sidecar_hits: usize,
+    pub water_batches: usize,
+    pub water_subdivided_vertices: usize,
+    pub alpha_shadow_batches: usize,
+    pub alpha_shadow_active: usize,
+    pub volumetric_local_lights_active: usize,
+    pub tinted_glass_surfaces: usize,
+    pub tinted_glass_cookies: usize,
+    pub rt_supported: bool,
     pub loaded_with: Option<ReloadOnlySnapshot>,
 }
 
@@ -617,6 +630,254 @@ pub fn compute_feature_notes(
             }
         },
     );
+    push(
+        cfg.particle_lighting,
+        "Lit Smoke & Particles",
+        "r_expParticleLighting",
+        &|| {
+            let lg = if inp.has_lightgrid {
+                "BSP lightgrid"
+            } else {
+                "neutral fallback (no lightgrid)"
+            };
+            let sun = if inp.has_sun { " + sun" } else { "" };
+            (
+                Active,
+                format!("{lg}{sun} + combat lights; Covert Ops smoke keeps >=60% opacity"),
+            )
+        },
+    );
+    push(
+        cfg.water_tessellation > 0,
+        "Water Tessellation",
+        "r_expWaterTessellation",
+        &|| {
+            if inp.water_quality_zero {
+                (
+                    Bypassed,
+                    "Auto-bypassed: r_waterQuality is 0 (Classic water)".to_owned(),
+                )
+            } else if reload(
+                eff.water_tessellation > 0,
+                loaded.map(|l| l.water_tessellation > 0),
+            ) || loaded.is_some_and(|l| l.water_tessellation != eff.water_tessellation)
+            {
+                (
+                    PendingReload,
+                    "Subdivided at map load: reload the map to apply".to_owned(),
+                )
+            } else if inp.water_batches == 0 {
+                (
+                    Idle,
+                    "Idle: map has no horizontal water surfaces".to_owned(),
+                )
+            } else {
+                (
+                    Active,
+                    format!(
+                        "{} water batch(es), +{} visual-only verts (ClipMap unchanged)",
+                        inp.water_batches, inp.water_subdivided_vertices
+                    ),
+                )
+            }
+        },
+    );
+    push(cfg.water_waves, "Water Waves", "r_expWaterWaves", &|| {
+        if inp.water_quality_zero {
+            (
+                Bypassed,
+                "Auto-bypassed: r_waterQuality is 0 (Classic water)".to_owned(),
+            )
+        } else if inp.water_batches == 0 {
+            (
+                Idle,
+                "Idle: map has no horizontal water surfaces".to_owned(),
+            )
+        } else {
+            let subdiv_hint = if eff.water_tessellation == 0 {
+                " (enable r_expWaterTessellation for geometric vertex waves)"
+            } else {
+                ""
+            };
+            (
+                Active,
+                format!(
+                    "Multi-octave waves on {} water batch(es){subdiv_hint}",
+                    inp.water_batches
+                ),
+            )
+        }
+    });
+    push(
+        cfg.alpha_shadows,
+        "Alpha-Cutout Sun Shadows",
+        "r_expAlphaShadows",
+        &|| {
+            if !inp.has_sun {
+                (Bypassed, "Auto-bypassed: map has no q3map_sun".to_owned())
+            } else if !inp.directional_shadows || inp.shadow_quality_zero {
+                (
+                    Bypassed,
+                    "Auto-bypassed: dynamic sun shadows are Off".to_owned(),
+                )
+            } else if inp.alpha_shadow_batches == 0 {
+                (
+                    Idle,
+                    "Idle: map has no eligible alpha-masked world batches".to_owned(),
+                )
+            } else {
+                (
+                    Active,
+                    format!(
+                        "{} of {} alpha-masked batch(es) casting sun shadows",
+                        inp.alpha_shadow_active, inp.alpha_shadow_batches
+                    ),
+                )
+            }
+        },
+    );
+    push(
+        cfg.volumetric_local_lights,
+        "Local Volumetric Lights",
+        "r_expVolumetricLocalLights",
+        &|| {
+            if inp.point_lights == 0 && inp.volumetric_local_lights_active == 0 {
+                (
+                    Idle,
+                    "Idle: no eligible fire/torch/combat point lights on this map".to_owned(),
+                )
+            } else {
+                (
+                    Active,
+                    format!(
+                        "{} PVS-budgeted local light(s) scattering in fog volume",
+                        inp.volumetric_local_lights_active
+                    ),
+                )
+            }
+        },
+    );
+    push(
+        cfg.mip_bias.abs() > 0.001,
+        "Texture Mip Bias",
+        "r_expMipBias",
+        &|| {
+            let taa = if eff.aa_mode == VisualLabAaMode::Taa {
+                " (composed with TAA)"
+            } else {
+                ""
+            };
+            (Active, format!("Camera LOD bias {:+.2}{taa}", eff.mip_bias))
+        },
+    );
+    push(
+        cfg.motion_blur > 0.001,
+        "Motion Blur",
+        "r_expMotionBlur",
+        &|| {
+            (
+                Active,
+                format!(
+                    "Scale {:.2} (shutter {:.2}; HUD & viewmodel clear)",
+                    eff.motion_blur,
+                    eff.motion_blur * 0.5
+                ),
+            )
+        },
+    );
+    push(
+        cfg.shadow_filter != VisualLabShadowFilter::Inherit,
+        "Shadow Filtering",
+        "r_expShadowFilter",
+        &|| {
+            if !inp.directional_shadows || inp.shadow_quality_zero {
+                (Bypassed, "Auto-bypassed: shadows are Off".to_owned())
+            } else {
+                (Active, eff.shadow_filter.label().to_owned())
+            }
+        },
+    );
+    push(
+        cfg.contact_shadows,
+        "Screen-Space Contact Shadows",
+        "r_expContactShadows",
+        &|| {
+            if !inp.has_sun {
+                (Bypassed, "Auto-bypassed: map has no q3map_sun".to_owned())
+            } else if !inp.directional_shadows || inp.shadow_quality_zero {
+                (
+                    Bypassed,
+                    "Auto-bypassed: dynamic sun shadows are Off".to_owned(),
+                )
+            } else {
+                (
+                    Active,
+                    "Short depth-prepass sun contact raymarch (<=10 steps, distance-faded)"
+                        .to_owned(),
+                )
+            }
+        },
+    );
+    push(
+        cfg.tinted_glass_shadows,
+        "Tinted Glass Projections",
+        "r_expTintedGlassShadows",
+        &|| {
+            if !inp.has_sun {
+                (Bypassed, "Auto-bypassed: map has no q3map_sun".to_owned())
+            } else if !inp.directional_shadows || inp.shadow_quality_zero {
+                (
+                    Bypassed,
+                    "Auto-bypassed: dynamic sun shadows are Off".to_owned(),
+                )
+            } else if inp.tinted_glass_surfaces == 0 {
+                (
+                    Idle,
+                    "Idle: map has no sunlit colored/stained-glass surfaces".to_owned(),
+                )
+            } else {
+                (
+                    Active,
+                    format!(
+                        "{} stained-glass projection(s) from {} tinted surface(s)",
+                        inp.tinted_glass_cookies, inp.tinted_glass_surfaces
+                    ),
+                )
+            }
+        },
+    );
+    push(
+        cfg.mood_preset != VisualLabMoodPreset::Map,
+        "Atmosphere / Mood Override",
+        "r_expMoodPreset",
+        &|| {
+            (
+                Active,
+                format!(
+                    "{} (composed with r_gamma / r_intensity; lightmap direction preserved)",
+                    eff.mood_preset.label()
+                ),
+            )
+        },
+    );
+    push(
+        cfg.ray_tracing,
+        "Hardware Ray Tracing (Spike)",
+        "r_expRayTracing",
+        &|| {
+            if !inp.rt_supported {
+                (
+                    Bypassed,
+                    "Auto-bypassed: GPU/backend lacks hardware ray-query capability (see docs/adr-ray-tracing-solari.md)".to_owned(),
+                )
+            } else {
+                (
+                    Bypassed,
+                    "Auto-bypassed: Bevy 0.20 Solari incompatible with Q3EnhancedMaterial / lightmaps (see docs/adr-ray-tracing-solari.md)".to_owned(),
+                )
+            }
+        },
+    );
     out
 }
 
@@ -767,6 +1028,8 @@ pub fn update_visual_lab_diagnostics_system(
         },
         volumetric_active: diag.volumetric_active,
         directional_shadows: profile.directional_shadows,
+        shadow_quality_zero: settings.overrides.shadow_quality == Some(0),
+        water_quality_zero: settings.water_quality() <= 0.05,
         msaa_on: profile.msaa != Msaa::Off,
         underwater: fog_state.as_ref().is_some_and(|f| f.underwater),
         fire_lights,
@@ -774,6 +1037,14 @@ pub fn update_visual_lab_diagnostics_system(
         shadow_casters,
         foliage_meshes: foliage.iter().count(),
         sidecar_hits: runtime.sidecar_hits,
+        water_batches: runtime.water_batches,
+        water_subdivided_vertices: runtime.water_subdivided_vertices,
+        alpha_shadow_batches: runtime.alpha_shadow_batches,
+        alpha_shadow_active: runtime.alpha_shadow_active,
+        volumetric_local_lights_active: runtime.volumetric_local_lights_active,
+        tinted_glass_surfaces: runtime.tinted_glass_surfaces,
+        tinted_glass_cookies: runtime.tinted_glass_cookies,
+        rt_supported: runtime.rt_supported,
         loaded_with: tracker.loaded_with,
     };
     let key = (inputs, config.last_changed());
