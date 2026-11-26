@@ -20,6 +20,27 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        run: bash scripts/ci_setup_rust.sh stable --component rustfmt,clippy
+      - name: Install Linux build dependencies
+        run: |
+          set -euo pipefail
+          sudo_cmd=()
+          if [[ "$(id -u)" != 0 ]]; then
+            sudo_cmd=(sudo)
+          fi
+          for attempt in 1 2 3 4 5; do
+            if "${sudo_cmd[@]}" apt-get update; then
+              break
+            fi
+            if [[ "$attempt" == 5 ]]; then
+              exit 1
+            fi
+            sleep 10
+          done
+          "${sudo_cmd[@]}" apt-get install -y --no-install-recommends \
+            build-essential pkg-config libasound2-dev libudev-dev libx11-dev \
+            libwayland-dev libxkbcommon-dev
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Run clippy
@@ -40,10 +61,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install nightly toolchain and cargo-fuzz
-        run: |
-          rustup toolchain install nightly --profile minimal --no-self-update
-          cargo +nightly install cargo-fuzz --locked
+      - name: Install nightly toolchain
+        run: bash scripts/ci_setup_rust.sh nightly
+      - name: Install cargo-fuzz
+        run: cargo +nightly install cargo-fuzz --locked
       - name: Build fuzz targets
         working-directory: fuzz
         run: cargo +nightly fuzz build
@@ -57,6 +78,8 @@ jobs:
     runs-on: self-hosted
     steps:
       - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        run: bash scripts/ci_setup_rust.sh stable
       - name: Run live protocol and autodownload tests (skip cleanly without etlded)
         env:
           ETGOLD_LIVE: "1"
@@ -74,6 +97,8 @@ jobs:
     runs-on: self-hosted
     steps:
       - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        run: bash scripts/ci_setup_rust.sh stable
       - name: Run live etlded integration suite
         env:
           ETGOLD_REQUIRE_LIVE: "1"
