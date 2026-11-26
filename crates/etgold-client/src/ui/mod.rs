@@ -18,6 +18,7 @@ pub mod debriefing;
 pub mod fireteam;
 pub mod fonts;
 pub mod hazards;
+pub mod hd_textures;
 pub mod hud;
 pub mod hud_editor;
 pub mod hud_head;
@@ -113,6 +114,7 @@ impl Plugin for EtUiPlugin {
             .init_resource::<ConsoleState>()
             .init_resource::<SettingsDraft>()
             .init_resource::<WizardState>()
+            .init_resource::<hd_textures::HdTextures>()
             .init_resource::<vfs_assets::UiVfsImages>()
             .init_resource::<fonts::EtVfsFonts>()
             .init_resource::<hud::HudViewport>()
@@ -144,6 +146,7 @@ impl Plugin for EtUiPlugin {
                     hud::update_hud_visibility_system,
                     hud::handle_hud_interactive_input_system,
                     settings::capture_keybind_remap_system,
+                    hd_textures::update_hd_textures_system,
                 ),
             )
             .add_systems(

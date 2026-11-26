@@ -432,6 +432,36 @@ fn vfs_hot_mount_pk3_overrides_lower_paks() {
     assert_eq!(vfs.read_bytes("maps/custom.bsp").unwrap(), b"brand-new-map");
 }
 
+#[test]
+fn managed_etmain_paks_follow_overlay_and_pure_precedence() {
+    let tmp = TestDir::new("managed_etmain");
+    let base = tmp.path().join("base");
+    let home = tmp.path().join("home");
+    let managed = home.join("managed/z_textures.pk3");
+    let texture = "textures/example/wall.tga";
+    write_synthetic_pk3(
+        &base.join("etmain/pak0.pk3"),
+        &[],
+        &[(texture, b"stock", CompressionMethod::Stored)],
+    );
+    write_synthetic_pk3(&managed, &[], &[(texture, b"hd", CompressionMethod::Stored)]);
+    let config = VfsConfig::new(&base, &home, "custommod");
+    let ordinary = Vfs::mount(config.clone()).unwrap();
+    assert_eq!(ordinary.read_bytes(texture).unwrap(), b"stock");
+
+    let mut vfs = Vfs::mount_with_home_etmain_paks(config, &[managed]).unwrap();
+    let paks = vfs.paks();
+    let hd = paks.iter().find(|pak| pak.name == "z_textures").unwrap();
+    let stock = paks.iter().find(|pak| pak.name == "pak0").unwrap();
+    assert_eq!(hd.game_dir, "etmain");
+    assert_eq!(vfs.read_bytes(texture).unwrap(), b"hd");
+
+    vfs.set_pure_server(1, &[stock.checksum], &["etmain/pak0".to_owned()]);
+    assert_eq!(vfs.read_bytes(texture).unwrap(), b"stock");
+    vfs.set_pure_server(1, &[hd.checksum], &["etmain/z_textures".to_owned()]);
+    assert_eq!(vfs.read_bytes(texture).unwrap(), b"hd");
+}
+
 /// #254: ET:Legacy `FS_Startup` adds `fs_basegame` between `etmain` and `fs_game`, in both
 /// `fs_homepath` and `fs_basepath`.
 #[test]

@@ -24,6 +24,7 @@ use crate::render::{
 };
 use crate::ui::controller_ui::{self, ControllerUiState};
 use crate::ui::crosshair::parse_et_color;
+use crate::ui::hd_textures::{self, HdTextures};
 use crate::ui::hud_layout::HudLayout;
 use crate::ui::state::{
     CvarStore, GraphicsPreset, GraphicsPresetChangedEvent, HudViewModel, UiOverlays, UiScreen,
@@ -1032,11 +1033,12 @@ pub fn render_settings_window_system(
     mut rumble_queue: Option<ResMut<ControllerRumbleQueue>>,
     visual_lab_diag: Option<Res<VisualLabDiagnostics>>,
     render_settings: Option<Res<RenderSettings>>,
-    (time, screen, mut hud_layout, session): (
+    (time, screen, mut hud_layout, session, mut hd_textures): (
         Res<Time>,
         Option<Res<State<UiScreen>>>,
         Option<ResMut<HudLayout>>,
         Option<Res<ClientGameSession>>,
+        ResMut<HdTextures>,
     ),
     monitors: Query<(
         Entity,
@@ -1146,6 +1148,23 @@ pub fn render_settings_window_system(
                                     let active_preset = render_settings
                                         .as_deref()
                                         .map_or(VisualPreset::Enhanced, |s| s.preset);
+                                    if draft.active_tab == SettingsTab::Graphics {
+                                        let session = session.as_deref();
+                                        let home = session
+                                            .and_then(|s| s.vfs.as_deref())
+                                            .map(|vfs| vfs.config().home_path.as_path())
+                                            .filter(|path| !path.as_os_str().is_empty());
+                                        let can_manage = screen.as_deref().is_some_and(|screen| {
+                                            hd_textures::can_manage(*screen.get(), session)
+                                        });
+                                        hd_textures::render_options(
+                                            ui,
+                                            &mut hd_textures,
+                                            home,
+                                            can_manage,
+                                        );
+                                        ui.add_space(6.0);
+                                    }
                                     let cvar_gen_before = cvars.0.generation();
                                     render_active_settings_page(
                                         ui,
@@ -1179,7 +1198,7 @@ pub fn render_settings_window_system(
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(
-                        egui::RichText::new("Changes save automatically to etconfig.cfg")
+                        egui::RichText::new("Changes save automatically")
                             .size(11.0)
                             .color(egui_colors::TEXT_MUTED),
                     );

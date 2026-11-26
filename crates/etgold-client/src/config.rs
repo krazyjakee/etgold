@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use bevy::prelude::*;
 use etgold_cvar::{CmdArgs, ConfigCommand, CvarFlags, CvarRegistry, parse_cfg};
 use etgold_shader::ShaderLibrary;
-use etgold_vfs::{Vfs, VfsConfig};
+use etgold_vfs::{Vfs, VfsConfig, VfsError};
 
 use crate::audio::AudioVfs;
 use crate::bridge::ClientGameSession;
@@ -238,13 +238,21 @@ pub fn persisted_base_path(home: &Path, game: &str, profile: Option<&str>) -> Op
     })
 }
 
+/// Builds a client VFS with any enabled managed texture pack.
+pub(crate) fn build_vfs(config: VfsConfig) -> Result<Vfs, VfsError> {
+    match crate::ui::hd_textures::enabled_paks(&config.home_path) {
+        Some(paths) => Vfs::mount_with_home_etmain_paks(config, &paths),
+        None => Vfs::mount(config),
+    }
+}
+
 /// Mounts a VFS and publishes it to the session, renderer and audio. Returns success.
 pub fn mount_vfs(
     commands: &mut Commands,
     session: &mut ClientGameSession,
     config: &VfsConfig,
 ) -> bool {
-    match Vfs::mount(config.clone()) {
+    match build_vfs(config.clone()) {
         Ok(vfs) => {
             info!(
                 base = %config.base_path.display(),

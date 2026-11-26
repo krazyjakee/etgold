@@ -94,7 +94,7 @@ fn remount_vfs_slot(
     };
     let mut config = current.config().clone();
     fs_game.clone_into(&mut config.fs_game);
-    let mut vfs = Vfs::mount(config).map_err(|e| e.to_string())?;
+    let mut vfs = crate::config::build_vfs(config).map_err(|e| e.to_string())?;
     gamestate.apply_to_vfs(&mut vfs);
     let resource = MapVfsResource::new(vfs);
     *vfs_slot = Some(Arc::clone(&resource.vfs));

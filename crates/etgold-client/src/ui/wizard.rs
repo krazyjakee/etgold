@@ -11,7 +11,8 @@
 //! 3. **Official Game Assets** — downloads `pak0.pk3`, `pak1.pk3`, and `pak2.pk3` on a background
 //!    thread with live progress/speed/ETA, cryptographic SHA-256 verification, and atomic install
 //!    into `<fs_homepath>/etmain/`.
-//! 4. **Player Profile** — configures player name (with live Quake color-code preview), optional
+//! 4. **HD Textures** — offers the optional Splatterladder texture pack.
+//! 5. **Player Profile** — configures player name (with live Quake color-code preview), optional
 //!    existing `etkey` import, and mouse settings, then mounts the VFS and enters the Main Menu
 //!    without restarting the client.
 
@@ -27,7 +28,7 @@ use etgold_net::etkey::{
 use etgold_vfs::VfsConfig;
 
 use crate::cmd::home_game_dir;
-use crate::config::{ConfigState, DEFAULT_GAME, StartupCommands};
+use crate::config::{DEFAULT_GAME, StartupCommands};
 use crate::profile;
 use crate::ui::asset_downloader::{
     DownloadProgress, DownloadStage, DownloadUpdate, OFFICIAL_WET_EULA_TEXT,
@@ -35,6 +36,7 @@ use crate::ui::asset_downloader::{
     record_eula_accepted,
 };
 use crate::ui::brand;
+use crate::ui::hd_textures::{self, HdTextures, PackEdit, PackStatus};
 use crate::ui::state::{CvarStore, EtDataPathConfirmedEvent, UiScreen};
 use crate::ui::theme::{
     egui_colors, et_button, et_cancel_button, et_ingame_frame, et_primary_button, et_progress_bar,
@@ -356,6 +358,8 @@ pub enum OnboardingStep {
     LicenseAgreement,
     /// Live official PK3 download, SHA-256 verification, and atomic install.
     DownloadAssets,
+    /// Optional Splatterladder HD texture pack.
+    HdTextures,
     /// Player name, color preview, optional `etkey` import, and mouse setup.
     ProfileSetup,
 }
@@ -366,7 +370,8 @@ impl OnboardingStep {
             Self::Welcome => 0,
             Self::LicenseAgreement => 1,
             Self::DownloadAssets => 2,
-            Self::ProfileSetup => 3,
+            Self::HdTextures => 3,
+            Self::ProfileSetup => 4,
         }
     }
 }
@@ -422,6 +427,10 @@ pub struct WizardState {
     pub download_progress: Option<DownloadProgress>,
     /// User-readable download error message (if a download failed).
     pub download_error: Option<String>,
+    /// Whether the player opted out of the optional HD textures.
+    pub skip_hd_textures: bool,
+    /// Desired pack state while waiting to continue to profile setup.
+    pub hd_textures_pending: Option<bool>,
     /// Optional status feedback message.
     pub status_message: String,
     /// Existing `etkey` identities found on this machine.
@@ -563,7 +572,7 @@ impl WizardState {
         ));
     }
 
-    /// Polls the active background download and advances to [`OnboardingStep::ProfileSetup`] on
+    /// Polls the active background download and advances to [`OnboardingStep::HdTextures`] on
     /// verified completion. Returns `true` if the download finished cleanly on this call.
     pub fn poll_download(&mut self) -> bool {
         let Some(dl) = self.downloader.as_ref() else {
@@ -580,7 +589,7 @@ impl WizardState {
                 DownloadUpdate::Completed { base_path } => {
                     self.resolved_base_path = Some(base_path);
                     self.download_error = None;
-                    self.step = OnboardingStep::ProfileSetup;
+                    self.step = OnboardingStep::HdTextures;
                     finished_ok = true;
                     stop_downloader = true;
                 }
@@ -619,9 +628,7 @@ impl WizardState {
 pub struct LaunchDataDirOverride(pub PathBuf);
 
 /// Runs at startup to scan standard OS paths and enter [`UiScreen::FirstLaunchWizard`] if no valid
-/// W:ET installation is configured yet, or opens the initial profile creation prompt when a data
-/// directory override is supplied but `fs_homepath` has no player profiles yet.
-#[allow(clippy::too_many_arguments)]
+/// W:ET installation is configured yet, or when first-run setup is needed.
 pub fn init_wizard_scan_system(
     mut wizard: ResMut<WizardState>,
     mut cvars: ResMut<CvarStore>,
@@ -629,8 +636,6 @@ pub fn init_wizard_scan_system(
     mut confirmed_writer: MessageWriter<EtDataPathConfirmedEvent>,
     launch_override: Option<Res<LaunchDataDirOverride>>,
     startup: Option<Res<StartupCommands>>,
-    profile_manager: Option<ResMut<profile::ProfileManagerState>>,
-    config_state: Option<ResMut<ConfigState>>,
 ) {
     let home_path = startup
         .as_deref()
@@ -645,16 +650,14 @@ pub fn init_wizard_scan_system(
     if let Some(dir) = launch_override {
         let _ = cvars.0.set("fs_basepath", &dir.0.display().to_string());
         let _ = cvars.0.set("fs_homepath", &home_path.display().to_string());
+        if should_prompt_initial_profile(&home_path, &fs_game, startup.as_deref(), is_screenshot) {
+            wizard.resolved_base_path = Some(dir.0.clone());
+            wizard.step = OnboardingStep::HdTextures;
+            next_screen.set(UiScreen::FirstLaunchWizard);
+            return;
+        }
         apply_player_identity(&mut cvars.0, &home_path, None);
         next_screen.set(UiScreen::MainMenu);
-        if should_prompt_initial_profile(&home_path, &fs_game, startup.as_deref(), is_screenshot) {
-            if let Some(mut pm) = profile_manager {
-                pm.open_initial_create(&cvars.0);
-            }
-            if let Some(mut cfg) = config_state {
-                cfg.set_awaiting_initial_profile(true);
-            }
-        }
         return;
     }
 
@@ -729,6 +732,7 @@ pub fn render_first_launch_wizard_system(
     screen: Res<State<UiScreen>>,
     mut next_screen: ResMut<NextState<UiScreen>>,
     mut wizard: ResMut<WizardState>,
+    mut hd_textures: ResMut<HdTextures>,
     mut cvars: ResMut<CvarStore>,
     mut confirmed_writer: MessageWriter<EtDataPathConfirmedEvent>,
     mut emblem_tex: Local<Option<egui::TextureHandle>>,
@@ -809,7 +813,6 @@ pub fn render_first_launch_wizard_system(
             });
             ui.add_space(8.0);
 
-            // 4-step progress strip
             render_step_strip(ui, wizard.step);
             ui.add_space(10.0);
 
@@ -829,6 +832,9 @@ pub fn render_first_launch_wizard_system(
                         &mut cancel_download,
                     );
                 }
+                OnboardingStep::HdTextures => {
+                    render_hd_textures_step(ui, &mut wizard, &mut hd_textures, &home_path);
+                }
                 OnboardingStep::ProfileSetup => {
                     render_profile_step(ui, &mut wizard, &home_path, &mut finish_now);
                 }
@@ -837,7 +843,7 @@ pub fn render_first_launch_wizard_system(
 
     if let Some(detected_base) = use_detected {
         wizard.resolved_base_path = Some(detected_base);
-        wizard.step = OnboardingStep::ProfileSetup;
+        wizard.step = OnboardingStep::HdTextures;
     }
     if cancel_download {
         wizard.cancel_download();
@@ -858,7 +864,13 @@ pub fn render_first_launch_wizard_system(
 }
 
 fn render_step_strip(ui: &mut egui::Ui, active: OnboardingStep) {
-    const LABELS: [&str; 4] = ["1. WELCOME", "2. LICENSE", "3. GAME ASSETS", "4. PROFILE"];
+    const LABELS: [&str; 5] = [
+        "1. WELCOME",
+        "2. LICENSE",
+        "3. GAME ASSETS",
+        "4. HD TEXTURES",
+        "5. PROFILE",
+    ];
     let cur = active.index();
     egui::Frame::NONE
         .fill(egui_colors::ET_SUBWINDOW_BG)
@@ -866,7 +878,7 @@ fn render_step_strip(ui: &mut egui::Ui, active: OnboardingStep) {
         .corner_radius(egui::CornerRadius::ZERO)
         .inner_margin(egui::Margin::symmetric(8, 4))
         .show(ui, |ui| {
-            ui.columns(4, |cols| {
+            ui.columns(LABELS.len(), |cols| {
                 for (i, label) in LABELS.iter().enumerate() {
                     let (prefix, fg, strong) = if i == cur {
                         ("▶ ", egui_colors::ACCENT_GOLD, true)
@@ -1201,6 +1213,50 @@ fn render_download_step(
     });
 }
 
+fn render_hd_textures_step(
+    ui: &mut egui::Ui,
+    wizard: &mut WizardState,
+    pack: &mut HdTextures,
+    home: &Path,
+) {
+    let status = hd_textures::pack_status(home);
+    if !pack.is_busy()
+        && let Some(want_enabled) = wizard.hd_textures_pending.take()
+        && want_enabled == (status == PackStatus::Enabled)
+    {
+        wizard.step = OnboardingStep::ProfileSetup;
+        return;
+    }
+
+    et_subwindow(ui, "OPTIONAL HD TEXTURES", |ui| {
+        hd_textures::render_pack_info(ui);
+        ui.label("Higher-resolution textures for maps, weapons, vehicles, and soldiers.");
+        ui.add_enabled_ui(!pack.is_busy() || pack.is_cancelling(), |ui| {
+            ui.checkbox(&mut wizard.skip_hd_textures, "Skip HD textures");
+        });
+        ui.label("You can manage the pack later in Options → System → Graphics.");
+        hd_textures::render_install_status(ui, pack);
+    });
+
+    ui.add_space(10.0);
+    let can_continue = !pack.is_busy()
+        || (pack.is_cancelling() && wizard.skip_hd_textures && status != PackStatus::Enabled);
+    if can_continue && et_primary_button(ui, "NEXT", egui::vec2(120.0, 28.0)).clicked() {
+        let want_enabled = !wizard.skip_hd_textures;
+        match (want_enabled, status) {
+            (true, PackStatus::Missing | PackStatus::Incomplete) => pack.start_install(home),
+            (true, PackStatus::Disabled) => pack.request_edit(home, PackEdit::Enable),
+            (false, PackStatus::Enabled) => pack.request_edit(home, PackEdit::Disable),
+            _ => {
+                wizard.hd_textures_pending = None;
+                wizard.step = OnboardingStep::ProfileSetup;
+                return;
+            }
+        }
+        wizard.hd_textures_pending = Some(want_enabled);
+    }
+}
+
 fn render_profile_step(
     ui: &mut egui::Ui,
     wizard: &mut WizardState,
@@ -1267,7 +1323,7 @@ fn render_profile_step(
     ui.add_space(10.0);
     ui.horizontal(|ui| {
         if et_cancel_button(ui, "BACK", egui::vec2(100.0, 28.0)).clicked() {
-            wizard.step = OnboardingStep::Welcome;
+            wizard.step = OnboardingStep::HdTextures;
         }
         ui.add_space(10.0);
         if ui
@@ -1515,7 +1571,7 @@ mod tests {
     }
 
     #[test]
-    fn initial_profile_prompt_triggers_with_launch_data_dir_override() {
+    fn texture_pack_onboarding_triggers_with_launch_data_dir_override() {
         let home = unique_temp_dir("override_prompt");
         let et_dir = unique_temp_dir("override_data");
 
@@ -1525,8 +1581,6 @@ mod tests {
             .add_message::<EtDataPathConfirmedEvent>()
             .init_resource::<WizardState>()
             .init_resource::<CvarStore>()
-            .init_resource::<profile::ProfileManagerState>()
-            .init_resource::<ConfigState>()
             .insert_resource(LaunchDataDirOverride(et_dir.clone()))
             .insert_resource(StartupCommands {
                 lines: vec![format!("set fs_homepath {}", home.display())],
@@ -1534,16 +1588,12 @@ mod tests {
             .add_systems(Startup, init_wizard_scan_system);
         app.update();
 
-        let pm = app.world().resource::<profile::ProfileManagerState>();
-        assert!(pm.initial_create.is_some());
-        assert!(
-            app.world()
-                .resource::<ConfigState>()
-                .is_awaiting_initial_profile()
-        );
+        let wizard = app.world().resource::<WizardState>();
+        assert_eq!(wizard.step, OnboardingStep::HdTextures);
+        assert_eq!(wizard.resolved_base_path.as_deref(), Some(et_dir.as_path()));
         assert_eq!(
             *app.world().resource::<State<UiScreen>>().get(),
-            UiScreen::MainMenu
+            UiScreen::FirstLaunchWizard
         );
 
         let _ = fs::remove_dir_all(&home);

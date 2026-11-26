@@ -112,7 +112,7 @@ impl MapVfsResource {
 
     /// Mount a [`Vfs`] from [`VfsConfig`] and load its [`ShaderLibrary`].
     pub fn from_config(config: VfsConfig) -> Result<Self, VfsError> {
-        let vfs = Vfs::mount(config)?;
+        let vfs = crate::config::build_vfs(config)?;
         Ok(Self::new(vfs))
     }
 }

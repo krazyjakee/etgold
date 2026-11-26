@@ -160,7 +160,7 @@ fn install_vfs(
     session: &mut ClientGameSession,
     config: VfsConfig,
 ) -> Result<(), String> {
-    let vfs = Vfs::mount(config.clone()).map_err(|e| e.to_string())?;
+    let vfs = crate::config::build_vfs(config.clone()).map_err(|e| e.to_string())?;
     info!(
         base = %config.base_path.display(),
         game = %config.fs_game,
