@@ -1730,7 +1730,7 @@ mod tests {
         cache.sync_gpu_state(100, 1, VisualPreset::Enhanced);
         cache
             .parts
-            .insert(("mp40.md3".to_owned(), String::new(), 0), None);
+            .insert(("mp40.md3".to_owned(), String::new(), String::new(), 0), None);
         assert_eq!(cache.parts.len(), 1);
 
         // Same GPU state keeps cached parts intact.
@@ -1747,13 +1747,13 @@ mod tests {
         // Texture epoch bump (`vid_restart`) and preset change both flush GPU parts.
         cache
             .parts
-            .insert(("mp40.md3".to_owned(), String::new(), 0), None);
+            .insert(("mp40.md3".to_owned(), String::new(), String::new(), 0), None);
         cache.sync_gpu_state(200, 2, VisualPreset::Enhanced);
         assert!(cache.parts.is_empty());
 
         cache
             .parts
-            .insert(("mp40.md3".to_owned(), String::new(), 0), None);
+            .insert(("mp40.md3".to_owned(), String::new(), String::new(), 0), None);
         cache.sync_gpu_state(200, 2, VisualPreset::Classic);
         assert!(cache.parts.is_empty());
     }

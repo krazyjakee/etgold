@@ -142,8 +142,11 @@ impl Plugin for EtUiPlugin {
                     brand::set_primary_window_icon_system,
                     dispatch_ui_console_commands_system.after(CmdSystems::Execute),
                     coordinate_frontend_modals_system.after(dispatch_ui_console_commands_system),
+                    // Must not be `.after(dispatch_ui_console_commands_system)`: capture sync
+                    // feeds `InputSets::Gate` -> `Poll` -> `CmdSystems::Execute` -> dispatch, so
+                    // that would form a schedule cycle. Dispatch's overlay edits (e.g.
+                    // `openlimbomenu` hiding the join flow) are observed on the next frame.
                     join_flow::sync_join_flow_lifecycle_system
-                        .after(dispatch_ui_console_commands_system)
                         .before(sync_gameplay_input_capture_system),
                     sync_gameplay_input_capture_system,
                     ingame_menu::release_gameplay_input_system

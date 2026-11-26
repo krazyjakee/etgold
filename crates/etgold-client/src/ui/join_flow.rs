@@ -2091,12 +2091,12 @@ fn spectator_count_label(count: usize) -> String {
 const fn skill_label(skill: SkillCategory) -> &'static str {
     match skill {
         SkillCategory::BattleSense => "Battle Sense",
-        SkillCategory::Engineering => "Engineering",
+        SkillCategory::ExplosivesAndConstruction => "Engineering",
         SkillCategory::FirstAid => "First Aid",
         SkillCategory::Signals => "Signals",
         SkillCategory::LightWeapons => "Light Weapons",
         SkillCategory::HeavyWeapons => "Heavy Weapons",
-        SkillCategory::CovertOps => "Covert Ops",
+        SkillCategory::MilitaryIntelligence => "Covert Ops",
     }
 }
 

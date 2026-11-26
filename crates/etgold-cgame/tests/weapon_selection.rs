@@ -709,7 +709,7 @@ fn automatic_probes_stay_silent_and_actual_dry_fire_remains_audible() {
     dry_ps.client_num = 1;
     empty(&mut dry_ps, W::Mp40);
     dry_ps.event_sequence = 1;
-    dry_ps.events[0] = EntityEvent::NoAmmo as i32;
+    dry_ps.events[0] = EntityEvent::NoAmmo.as_raw();
     rt.interpolator.push_snapshot(Snapshot {
         server_time: 1400,
         valid: true,

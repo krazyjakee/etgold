@@ -4180,16 +4180,18 @@ mod tests {
     #[test]
     fn pickup_autoswitch_guards_reloads_scoped_riflenade_and_uses_bank_order() {
         // #408: `CG_ItemPickup` guards for reload, scoped, riflenade, and bank-ordered priority.
-        let make_ctx = |ps: &PlayerState| WeaponSelectContext {
-            ps,
-            snap_ps: ps,
-            time: 2_000,
-            silenced_side_arm: 0,
-            zoomed_binoc: false,
-            water_level: 0,
-            pronedelay: 0,
-            crouch_eye_in_water: false,
-        };
+        fn make_ctx(ps: &PlayerState) -> WeaponSelectContext<'_> {
+            WeaponSelectContext {
+                ps,
+                snap_ps: ps,
+                time: 2_000,
+                silenced_side_arm: 0,
+                zoomed_binoc: false,
+                water_level: 0,
+                pronedelay: 0,
+                crouch_eye_in_water: false,
+            }
+        }
         let mask_of = |weapons: &[WeaponId]| {
             let mut m = [0_i32; 2];
             for &w in weapons {
@@ -4393,7 +4395,7 @@ mod tests {
                 },
             )
             .expect("frame 1");
-        let loops = |out: &CGameOutput, ent: i32| -> Vec<&str> {
+        fn loops(out: &CGameOutput, ent: i32) -> Vec<&str> {
             out.audio
                 .iter()
                 .filter_map(|a| match a {
@@ -4405,7 +4407,7 @@ mod tests {
                     _ => None,
                 })
                 .collect()
-        };
+        }
         assert_eq!(
             loops(&out1, 1),
             ["sound/weapons/flamethrower/flame_ready.wav"]

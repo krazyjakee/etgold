@@ -2519,7 +2519,10 @@ mod tests {
                 number: 3,
                 e_type: ET_PLAYER,
                 client_num: 3,
-                solid: etgold_cgame::encode_packed_solid_bounds(18, 24, 48),
+                solid: etgold_cgame::encode_packed_solid_bounds(
+                    glam::Vec3::new(-18.0, -18.0, -24.0),
+                    glam::Vec3::new(18.0, 18.0, 48.0),
+                ),
                 ..EntityState::default()
             },
         };
