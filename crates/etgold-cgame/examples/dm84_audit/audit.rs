@@ -1025,7 +1025,10 @@ impl Auditor<'_> {
             match a {
                 CGameAudioEvent::Spatial { sound_path, .. }
                 | CGameAudioEvent::Global { sound_path, .. }
-                | CGameAudioEvent::Looping { sound_path, .. } => {
+                | CGameAudioEvent::Looping { sound_path, .. }
+                | CGameAudioEvent::ChannelSound { sound_path, .. }
+                    if !sound_path.is_empty() =>
+                {
                     self.asset_refs.insert(("sound", sound_path.clone()));
                 }
                 _ => {}

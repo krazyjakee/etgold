@@ -383,7 +383,14 @@ fn game_character(session: &ClientGameSession, index: i32) -> Option<&str> {
     let index = u16::try_from(index)
         .ok()
         .filter(|i| i32::from(*i) < MAX_CHARACTERS)?;
-    live_configstring(session, CS_CHARACTERS + index).map(str::trim)
+    // The cgame keeps `CS_CHARACTERS` (live and demo playback alike).
+    session
+        .cgame
+        .state
+        .characters
+        .get(&index)
+        .map(String::as_str)
+        .or_else(|| live_configstring(session, CS_CHARACTERS + index).map(str::trim))
 }
 
 /// `ci->character` from the client's `ch` key (`CS_CHARACTERS` index), unless a disguise
@@ -396,16 +403,20 @@ fn custom_player_character(
     if powerups & (1 << PW_OPS_DISGUISED) != 0 {
         return None;
     }
-    let slot = u16::try_from(client).ok()?;
-    let info = live_configstring(session, etgold_cgame::CS_PLAYERS + slot)?;
-    let index = info_value(info, "ch")?.trim().parse::<i32>().ok()?;
+    let index = session.cgame.state.players.get(&client)?.character?;
     game_character(session, index)
 }
 
 /// `cgs.gameModelSkins[index]`: the `.skin` of `CS_SKINS + index` (`ET_GAMEMODEL` `customSkin`).
 fn game_model_skin(session: &ClientGameSession, index: i32) -> Option<&str> {
     let index = u16::try_from(index).ok().filter(|i| *i > 0 && *i < 64)?;
-    live_configstring(session, CS_SKINS + index).map(str::trim)
+    session
+        .cgame
+        .state
+        .model_skins
+        .get(&index)
+        .map(String::as_str)
+        .or_else(|| live_configstring(session, CS_SKINS + index).map(str::trim))
 }
 
 /// `CG_MovePlane` model and `airstrikePlaneScale_*` of the airstrike plane (`axis` team), from
@@ -867,17 +878,11 @@ enum LiveVisual {
     Beam {
         color_rgb: [u8; 3],
     },
-    /// `ET_FLAMETHROWER_CHUNK` glowing flame stream chunk.
-    FlamethrowerChunk,
     /// `ET_EF_SPOTLIGHT` volumetric light cone + spotlight emitter.
     Spotlight {
         color_rgb: [u8; 3],
         radius_q: u16,
         length_q: u16,
-    },
-    /// `ET_SMOKER` / `ET_FIRE_COLUMN_SMOKE` layered smoke plume.
-    Smoke {
-        color_rgb: [u8; 3],
     },
     /// Dynamic / scripted `ET_CORONA` additive glow halo.
     Corona {
@@ -908,14 +913,10 @@ enum LiveVisualRef<'a> {
     Beam {
         color_rgb: [u8; 3],
     },
-    FlamethrowerChunk,
     Spotlight {
         color_rgb: [u8; 3],
         radius_q: u16,
         length_q: u16,
-    },
-    Smoke {
-        color_rgb: [u8; 3],
     },
     Corona {
         color_rgb: [u8; 3],
@@ -963,7 +964,6 @@ impl LiveVisual {
                 },
             ) => am.as_str() == *bm && ast.as_str() == *bst,
             (Self::Beam { color_rgb: a }, LiveVisualRef::Beam { color_rgb: b }) => a == b,
-            (Self::FlamethrowerChunk, LiveVisualRef::FlamethrowerChunk) => true,
             (
                 Self::Spotlight {
                     color_rgb: ac,
@@ -976,7 +976,6 @@ impl LiveVisual {
                     length_q: bl,
                 },
             ) => ac == bc && ar == br && al == bl,
-            (Self::Smoke { color_rgb: a }, LiveVisualRef::Smoke { color_rgb: b }) => a == b,
             (Self::Corona { color_rgb: a }, LiveVisualRef::Corona { color_rgb: b }) => a == b,
             _ => false,
         }
@@ -1017,7 +1016,6 @@ impl<'a> LiveVisualRef<'a> {
                 stand: stand.to_owned(),
             },
             Self::Beam { color_rgb } => LiveVisual::Beam { color_rgb },
-            Self::FlamethrowerChunk => LiveVisual::FlamethrowerChunk,
             Self::Spotlight {
                 color_rgb,
                 radius_q,
@@ -1027,7 +1025,6 @@ impl<'a> LiveVisualRef<'a> {
                 radius_q,
                 length_q,
             },
-            Self::Smoke { color_rgb } => LiveVisual::Smoke { color_rgb },
             Self::Corona { color_rgb } => LiveVisual::Corona { color_rgb },
         }
     }
@@ -1043,12 +1040,8 @@ struct LiveAssets {
     missile_fallback_material: Option<Handle<StandardMaterial>>,
     beam_mesh: Option<Handle<Mesh>>,
     beam_materials: HashMap<[u8; 3], Handle<StandardMaterial>>,
-    flame_mesh: Option<Handle<Mesh>>,
-    flame_material: Option<Handle<StandardMaterial>>,
     spotlight_cone_mesh: Option<Handle<Mesh>>,
     spotlight_materials: HashMap<[u8; 3], Handle<StandardMaterial>>,
-    smoke_mesh: Option<Handle<Mesh>>,
-    smoke_materials: HashMap<[u8; 3], Handle<StandardMaterial>>,
     corona_quad_mesh: Option<Handle<Mesh>>,
     corona_texture: Option<Handle<Image>>,
     mds_models: HashMap<String, Option<Arc<MdsModel>>>,
@@ -1079,7 +1072,6 @@ impl LiveAssets {
             self.corona_texture = None;
             self.beam_materials.clear();
             self.spotlight_materials.clear();
-            self.smoke_materials.clear();
         }
     }
 
@@ -1713,32 +1705,6 @@ fn spawn_visual(
                 ChildOf(root),
             ));
         }
-        LiveVisual::FlamethrowerChunk => {
-            let mesh = assets
-                .flame_mesh
-                .get_or_insert_with(|| ctx.meshes.add(Sphere::new(1.0)))
-                .clone();
-            let mat = assets
-                .flame_material
-                .get_or_insert_with(|| {
-                    ctx.materials.add(StandardMaterial {
-                        base_color: Color::srgba(1.0, 0.58, 0.12, 0.72),
-                        emissive: LinearRgba::rgb(3.6, 1.4, 0.18),
-                        alpha_mode: AlphaMode::Add,
-                        unlit: true,
-                        fog_enabled: false,
-                        ..default()
-                    })
-                })
-                .clone();
-            commands.spawn((
-                Mesh3d(mesh),
-                MeshMaterial3d(mat),
-                Transform::IDENTITY,
-                NotShadowCaster,
-                ChildOf(root),
-            ));
-        }
         LiveVisual::Spotlight {
             color_rgb,
             radius_q,
@@ -1799,38 +1765,6 @@ fn spawn_visual(
                 Transform::from_rotation(Quat::from_rotation_y(-FRAC_PI_2)),
                 ChildOf(root),
             ));
-        }
-        LiveVisual::Smoke { color_rgb } => {
-            let mesh = assets
-                .smoke_mesh
-                .get_or_insert_with(|| ctx.meshes.add(Sphere::new(1.0)))
-                .clone();
-            let mat = assets
-                .smoke_materials
-                .entry(*color_rgb)
-                .or_insert_with(|| {
-                    let [r, g, b] = color_rgb.map(|c| f32::from(c) / 255.0);
-                    ctx.materials.add(StandardMaterial {
-                        base_color: Color::srgba(r, g, b, 0.36),
-                        alpha_mode: AlphaMode::Blend,
-                        perceptual_roughness: 1.0,
-                        ..default()
-                    })
-                })
-                .clone();
-            for (offset, scale) in [
-                (Vec3::new(0.0, 14.0, 0.0), Vec3::splat(22.0)),
-                (Vec3::new(10.0, 34.0, -6.0), Vec3::splat(28.0)),
-                (Vec3::new(-8.0, 56.0, 8.0), Vec3::splat(34.0)),
-            ] {
-                commands.spawn((
-                    Mesh3d(mesh.clone()),
-                    MeshMaterial3d(mat.clone()),
-                    Transform::from_translation(offset).with_scale(scale),
-                    NotShadowCaster,
-                    ChildOf(root),
-                ));
-            }
         }
         LiveVisual::Corona { color_rgb } => {
             // `CG_Corona`: the shared flare pipeline (`render/flares.rs`) sizes, cone-tests,
@@ -2293,7 +2227,11 @@ pub fn sync_live_entities_system(
         let mut character_team = None;
         let mut dynamite = None;
         let (visual, rotation) = match kind {
-            EntityVisualKind::Hidden | EntityVisualKind::Constructible => continue,
+            // Flame chunks and smoker columns are drawn by `vfx::entity_fx` (#287 / #288).
+            EntityVisualKind::Hidden
+            | EntityVisualKind::Constructible
+            | EntityVisualKind::FlamethrowerChunk
+            | EntityVisualKind::Smoke => continue,
             EntityVisualKind::Character => {
                 let mut undressed = false;
                 let (path, team, rank, powerups) = if *e_type == ET_CORPSE {
@@ -2557,14 +2495,6 @@ pub fn sync_live_entities_system(
                 let rot = Quat::from_rotation_arc(Vec3::Y, dir);
                 (LiveVisualRef::Beam { color_rgb }, rot)
             }
-            EntityVisualKind::FlamethrowerChunk => {
-                let age_ms = state
-                    .map(|s| frame.cg_time_ms.saturating_sub(s.time).max(0) as f32)
-                    .unwrap_or(150.0);
-                let radius = (8.0 + (age_ms / 400.0).clamp(0.0, 1.0) * 18.0).clamp(8.0, 28.0);
-                scale = Vec3::splat(radius);
-                (LiveVisualRef::FlamethrowerChunk, Quat::IDENTITY)
-            }
             EntityVisualKind::Spotlight => {
                 let color_rgb = unpack_packed_rgb(
                     state.map_or(0, |s| s.dl_intensity | s.constant_light),
@@ -2600,19 +2530,6 @@ pub fn sync_live_entities_system(
                     },
                     rot,
                 )
-            }
-            EntityVisualKind::Smoke => {
-                let color_rgb =
-                    unpack_packed_rgb(state.map_or(0, |s| s.constant_light), [130, 130, 136]);
-                let density_scale = state
-                    .map(|s| s.density as f32 / 100.0)
-                    .filter(|&d| d > 0.1)
-                    .unwrap_or(1.0)
-                    .clamp(0.4, 3.0);
-                let pulse =
-                    1.0 + 0.08 * ((frame.cg_time_ms as f32 * 0.002) + *entity_num as f32).sin();
-                scale = Vec3::splat(density_scale * pulse);
-                (LiveVisualRef::Smoke { color_rgb }, Quat::IDENTITY)
             }
             EntityVisualKind::Corona => {
                 let raw_scale = state.map_or(255, |s| s.density);

@@ -2552,8 +2552,10 @@ pub struct WeaponAssetTable {
 impl WeaponAssetTable {
     /// Create an empty override table (all lookups resolve to stock defaults).
     #[must_use]
-    pub fn new() -> Self {
-        Self::default()
+    pub const fn new() -> Self {
+        Self {
+            overrides: BTreeMap::new(),
+        }
     }
 
     /// Register or replace the parsed `.weap` override for `id`.

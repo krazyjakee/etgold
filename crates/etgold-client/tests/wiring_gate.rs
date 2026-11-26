@@ -83,10 +83,6 @@ const ALLOW: &[(&str, &str)] = &[
         "read-only status mirror cvar maintained via force_set by diagnostics.rs",
     ),
     (
-        "Cvar::cl_langDebug",
-        "archived ET:Legacy i18n diagnostic compatibility cvar registered alongside cl_lang",
-    ),
-    (
         "Cvar::r_displayRefresh",
         "archived ET:Legacy video-mode compatibility cvar kept for etconfig.cfg round-trip parity",
     ),

@@ -638,6 +638,7 @@ fn apply_options_tab_system(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply_launch_args_system(
     mut commands: Commands,
     launch: Res<LaunchArgs>,
@@ -646,13 +647,16 @@ fn apply_launch_args_system(
     mut next_screen: ResMut<NextState<UiScreen>>,
     mut cmd_writer: MessageWriter<ConsoleCommandEvent>,
     mut offline: ResMut<crate::bridge::offline::OfflinePlayer>,
+    startup: Res<StartupCommands>,
 ) {
     // Screenshot / benchmark `--map` runs keep the fixed free-cam viewpoint instead of spawning
     // a local player that falls to the floor.
     offline.viewer_only = launch.screenshot_path.is_some() || launch.benchmark_frames.is_some();
     if let Some(et_dir) = &launch.et_dir {
         // `--et-dir`, `+set fs_basepath`, `ETGOLD_ET_DIR` or the persisted `fs_basepath`.
-        let vfs_config = VfsConfig::new(et_dir, &launch.home_path, &launch.fs_game);
+        // `+set fs_basegame` adds the base-game layer between etmain and fs_game (#254).
+        let vfs_config = VfsConfig::new(et_dir, &launch.home_path, &launch.fs_game)
+            .with_base_game(startup.fs_basegame());
         config::mount_vfs(&mut commands, &mut session, &vfs_config);
         config_state.record_mount(vfs_config);
     }

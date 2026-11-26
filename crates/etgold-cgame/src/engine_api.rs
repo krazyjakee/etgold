@@ -130,6 +130,41 @@ pub enum ScriptSpeakerAction {
     Off,
 }
 
+/// `soundChannel_t` `CHAN_AUTO`: never overrides a playing sound.
+pub const CHAN_AUTO: i32 = 0;
+/// `soundChannel_t` `CHAN_LOCAL`: menu sounds.
+pub const CHAN_LOCAL: i32 = 1;
+/// `soundChannel_t` `CHAN_WEAPON`.
+pub const CHAN_WEAPON: i32 = 2;
+/// `soundChannel_t` `CHAN_VOICE`.
+pub const CHAN_VOICE: i32 = 3;
+/// `soundChannel_t` `CHAN_ITEM`.
+pub const CHAN_ITEM: i32 = 4;
+/// `soundChannel_t` `CHAN_BODY`.
+pub const CHAN_BODY: i32 = 5;
+/// `soundChannel_t` `CHAN_LOCAL_SOUND`: chat messages etc.
+pub const CHAN_LOCAL_SOUND: i32 = 6;
+/// `soundChannel_t` `CHAN_ANNOUNCER`: announcer voices.
+pub const CHAN_ANNOUNCER: i32 = 7;
+
+/// `S_StartSoundEx` flag `SND_OKTOCUT`: a later sound on the slot may cut this one.
+pub const SND_OKTOCUT: u8 = 0x01;
+/// `SND_REQUESTCUT`: this sound cuts an `SND_OKTOCUT` sound on the slot.
+pub const SND_REQUESTCUT: u8 = 0x02;
+/// `SND_CUTOFF`: cut off the sounds on the slot that allow it.
+pub const SND_CUTOFF: u8 = 0x04;
+/// `SND_CUTOFF_ALL`: cut off every sound on the slot (with an empty path: just stop them).
+pub const SND_CUTOFF_ALL: u8 = 0x08;
+/// `SND_NOCUT`: never cut this sound.
+pub const SND_NOCUT: u8 = 0x10;
+/// `SND_NO_ATTENUATION`: play at full volume regardless of distance.
+pub const SND_NO_ATTENUATION: u8 = 0x20;
+/// `SND_PAUSABLE`: stopped with the entity's channel sounds (reloads killed on death).
+pub const SND_PAUSABLE: u8 = 0x40;
+
+/// `SOUND_RANGE_DEFAULT`: attenuation range of `trap_S_StartSound` and speakers.
+pub const SOUND_RANGE_DEFAULT: f32 = 1250.0;
+
 /// Spatial audio playback command emitted by `cgame`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum CGameAudioEvent {
@@ -153,6 +188,27 @@ pub enum CGameAudioEvent {
         /// Normalized volume (`0.0..=1.0`).
         volume: f32,
     },
+    /// `trap_S_StartSoundEx(origin, entnum, channel, sfx, flags)`: a sound on an explicit
+    /// `(entity, soundChannel_t)` slot with `SND_*` cut flags. A new sound replaces the one on
+    /// the same slot following the cut rules; an empty `sound_path` with [`SND_CUTOFF_ALL`]
+    /// only stops the slot (`EV_STOPSTREAMINGSOUND`). Script names (no file extension)
+    /// resolve through `.sounds`.
+    ChannelSound {
+        /// Entity owning the slot (`-1` = the local listener).
+        entity_num: i32,
+        /// `soundChannel_t` ([`CHAN_AUTO`] ..= [`CHAN_ANNOUNCER`]).
+        channel: i32,
+        /// `SND_*` flags ([`SND_OKTOCUT`] ...).
+        flags: u8,
+        /// Sound asset path or `.sounds` script name.
+        sound_path: String,
+        /// World origin (Z-up); `None` plays it locally (`S_StartLocalSound`).
+        origin: Option<Vec3>,
+        /// Normalized volume (`0.0..=1.0`, `trap_S_StartSoundVControl` volume / 255).
+        volume: f32,
+        /// Attenuation range in Quake units ([`SOUND_RANGE_DEFAULT`]).
+        max_distance: f32,
+    },
     /// Looping ambient or entity sound update (e.g. flamethrower, tank engine, dynamite beep).
     Looping {
         /// Source entity index.
@@ -161,6 +217,12 @@ pub enum CGameAudioEvent {
         sound_path: String,
         /// Source world origin (Z-up).
         origin: Vec3,
+        /// Linear loop volume: `onFireStart / 255` for speakers, movers and brush models,
+        /// else `1.0` (`DEFAULT_SPEAKER_VOLUME`).
+        volume: f32,
+        /// Attenuation range: an `ET_SPEAKER`'s `dmgFlags` when set, else
+        /// [`SOUND_RANGE_DEFAULT`] (`DEFAULT_SPEAKER_RANGE`).
+        range: f32,
     },
     /// Stop active streaming or looping sound on an entity.
     StopEntity {
@@ -634,6 +696,11 @@ pub const CGAME_CVARS: &[CGameCvarDef] = &[
     cvar("cg_zoomDefaultSniper", "20"),
     cvar("cg_zoomStepSniper", "2"),
     cvar("cg_scopedSensitivityScaler", "0.6"),
+    cvar("cg_weapzoomFov", "75"),
+    cvar("cg_weapzoomInTimeMs", "100"),
+    cvar("cg_weapzoomOutTimeMs", "100"),
+    cvar("cg_weapzoomSensitivityScale", "1.0"),
+    cvar("cg_weapzoomSensitivityOverride", "0"),
     cvar("cg_useWeapsForZoom", "1"),
     cvar("cg_cycleAllWeaps", "1"),
     cvar("cg_weapBankCollisions", "0"),

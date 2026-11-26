@@ -377,6 +377,9 @@ pub struct PlayerInfo {
     pub disguised_rank: u8,
     /// Active fireteam ID (`0..11`), if member of a fireteam.
     pub fireteam_id: Option<u8>,
+    /// Custom character (`ch` key: a `CS_CHARACTERS` index), if the server set one.
+    #[serde(default)]
+    pub character: Option<i32>,
 }
 
 impl PlayerInfo {
@@ -468,6 +471,7 @@ impl PlayerInfo {
             disguised_name,
             disguised_rank,
             fireteam_id: None,
+            character: info.get("ch").and_then(|v| v.trim().parse::<i32>().ok()),
         })
     }
 

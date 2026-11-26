@@ -21,16 +21,18 @@ use crate::classes::{
 use crate::engine_api::{
     CGameAudioEvent, CGameChatMessage, CGameError, CGameFrameInput, CGameHudAlert,
     CGameKillFeedEntry, CGameModule, CGameOutput, CGamePrompt, CGameRenderEvent, CGameShaderRemap,
-    CGameVoiceChat, CGameXpGain, ClientEngineApi, HudAlertChannel, PopupIcon, VoiceChatMode,
+    CGameVoiceChat, CGameXpGain, CHAN_ITEM, ClientEngineApi, HudAlertChannel, PopupIcon,
+    VoiceChatMode,
 };
-use crate::events::{EntityEvent, EventContext, EventDispatcher, et_events_base};
+use crate::events::{EntityEvent, EventContext, EventDispatcher, et_events_base, game_sound};
 use crate::interp::{EF_FAKEBMODEL, InterpolatedEntity, SOLID_BMODEL, SnapshotInterpolator};
 use crate::items::{ItemDef, ItemType, item_by_index_for};
 use crate::lightstyles::{DLIGHT_STYLE_RADIUS, LightStyles, ScreenFadeState};
 use crate::locations::{LOC_TCHAT, MapLocations};
 use crate::objectives::{
-    ActiveVote, CS_SHADERSTATE, ConfigstringDecoder, DecodedConfigstring, DlightStyle,
-    FireteamInfo, GT_WOLF_LMS, GameStateKind, MAX_CLIENTS, MapEntityInfo, MatchInfo,
+    ActiveVote, CS_CHARACTERS, CS_SHADERSTATE, CS_SKINS, CS_STRINGS, ConfigstringDecoder,
+    DecodedConfigstring, DlightStyle, FireteamInfo, GT_WOLF_LMS, GameStateKind, MAX_CHARACTERS,
+    MAX_CLIENTS, MAX_CS_SKINS, MAX_CSSTRINGS, MapEntityInfo, MatchInfo, ObjectiveConfigState,
     ObjectiveMarker, ObjectiveState, PlayerInfo, ScoreEntry, ScreenFade, SkillLevelTable,
     SpawnPointInfo, TeamInfoEntry, TeamRestrictions, VOTE_DURATION_MS, c_atof, chat_localized,
     parse_map_entities, parse_shader_state, parse_team_chat, parse_team_info, parse_voice_chat,
@@ -44,8 +46,8 @@ use crate::profile::{GameProfile, normalize_snapshot};
 use crate::splines::SplinePaths;
 use crate::view::{ViewInput, ViewState};
 use crate::weapons::{
-    ViewModelState, WeaponCategory, WeaponId, WeaponSelectContext, WeaponSelection,
-    weapon_selectable,
+    ViewModelState, WeaponAssetTable, WeaponCategory, WeaponId, WeaponSelectContext,
+    WeaponSelection, weap_file_path, weapon_selectable,
 };
 
 /// Maximum retained entries in the rolling HUD kill feed.
@@ -276,6 +278,20 @@ pub struct CGameState {
     /// `CS_SYSTEMINFO` `fs_game` (empty for the base game), once received.
     #[serde(default)]
     pub server_fs_game: Option<String>,
+    /// Objective / Stopwatch / name-table configstrings (`CS_MULTI_OBJECTIVE`,
+    /// `CS_ROUNDSCORES1/2`, `CS_SCRIPT_MOVER_NAMES`, `CS_CONSTRUCTION_NAMES`, campaign XP,
+    /// `CS_INTERMISSION_START_TIME`, `CS_FILTERCAMS`, `CS_CUSTMOTD`, full `CS_OID_DATA`).
+    #[serde(default)]
+    pub objective_cs: ObjectiveConfigState,
+    /// `CS_STRINGS` by offset (popup message texts, `CG_GetPMItemText`).
+    #[serde(default)]
+    pub cs_strings: BTreeMap<i32, String>,
+    /// `CS_SKINS` by offset (`cgs.gameModelSkins`: `ET_GAMEMODEL` custom skins).
+    #[serde(default)]
+    pub model_skins: BTreeMap<u16, String>,
+    /// `CS_CHARACTERS` by offset (`cgs.gameCharacters`: custom `.char` files).
+    #[serde(default)]
+    pub characters: BTreeMap<u16, String>,
 }
 
 impl CGameState {
@@ -288,6 +304,13 @@ impl CGameState {
     /// Reset all level-scoped state (players, objectives, models, sounds, votes).
     pub fn reset(&mut self) {
         *self = Self::default();
+    }
+
+    /// `CG_GetGameSound(index)` for this server's dialect ([`game_sound`]): ET:Legacy sound
+    /// indices count the `GAMESOUND_MAX` cached sounds first.
+    #[must_use]
+    pub fn game_sound(&self, index: i32) -> Option<&str> {
+        game_sound(&self.sounds, self.game_profile.is_legacy(), index)
     }
 
     /// Populate all configstrings and `local_client_num` from an initial [`Gamestate`].
@@ -344,6 +367,27 @@ impl CGameState {
 
     fn apply_configstring_inner(&mut self, index: u16, value: &str, update_fireteams: bool) {
         self.cast.apply_configstring(index, value);
+        self.objective_cs.apply_configstring(index, value);
+        for (base, len, table) in [
+            (CS_SKINS, MAX_CS_SKINS, &mut self.model_skins),
+            (CS_CHARACTERS, MAX_CHARACTERS, &mut self.characters),
+        ] {
+            if (base..base + len).contains(&index) {
+                if value.trim().is_empty() {
+                    table.remove(&(index - base));
+                } else {
+                    table.insert(index - base, value.trim().to_owned());
+                }
+            }
+        }
+        if (CS_STRINGS..CS_STRINGS + MAX_CSSTRINGS).contains(&index) {
+            let slot = i32::from(index - CS_STRINGS);
+            if value.is_empty() {
+                self.cs_strings.remove(&slot);
+            } else {
+                self.cs_strings.insert(slot, value.to_owned());
+            }
+        }
         match ConfigstringDecoder::decode(index, value) {
             DecodedConfigstring::ServerInfo(info) => {
                 self.server_gamename = Some(info.get("gamename").unwrap_or_default().to_owned());
@@ -1133,6 +1177,15 @@ pub struct CGameRuntime {
     light_styles_revision: Option<u32>,
     /// `cgs.fadeAlphaCurrent` (`CS_SCREENFADE`).
     screen_fade: ScreenFadeState,
+    /// `cg_weapons[]` sound overrides from the mounted `weapons/*.weap` scripts (the host
+    /// loads them with [`Self::load_weapon_scripts`]).
+    pub weapon_assets: WeaponAssetTable,
+    /// `CG_Speaker`: `cent->miscTime` of each auto-triggering `ET_SPEAKER`.
+    speaker_next_ms: BTreeMap<i32, i32>,
+    /// `crandom()` state for `CG_Speaker`.
+    speaker_rng: u32,
+    /// `CG_UnderwaterSounds` loop playing (the view was underwater last frame).
+    underwater_loop: bool,
 }
 
 /// `CG_PredictPlayerState` per-frame `cg_pmove` inputs for the snapshot's client `ps`: its
@@ -1164,6 +1217,45 @@ fn sync_prediction_inputs(state: &CGameState, prediction: &mut PredictionState, 
         };
     }
     prediction.local_tag_parent = state.tag_parents.get(&ps.client_num).copied();
+}
+
+/// Loop slot of the listener's underwater ambience (`ENTITYNUM_NONE`: no real entity).
+const UNDERWATER_LOOP_ENTITY: i32 = 1023;
+
+/// `ET_SPEAKER` (`entityType_t`).
+const ET_SPEAKER: i32 = 7;
+/// `ET_MOVER`.
+const ET_MOVER: i32 = 4;
+
+/// `CG_EntityEffects` loop sound volume / range: speakers (`trap_S_AddRealLoopingSound` with
+/// `dmgFlags` range, else `DEFAULT_SPEAKER_RANGE`), movers and brush models use `onFireStart`
+/// as the volume, everything else `DEFAULT_SPEAKER_VOLUME` (255). An unset `onFireStart` plays
+/// at full volume.
+fn loop_sound_volume_range(ent: &InterpolatedEntity) -> (f32, f32) {
+    let es = &ent.state;
+    let custom_volume =
+        ent.e_type == ET_SPEAKER || ent.e_type == ET_MOVER || es.solid == SOLID_BMODEL;
+    let volume = if custom_volume && es.on_fire_start > 0 {
+        (es.on_fire_start as f32 / 255.0).min(1.0)
+    } else {
+        1.0
+    };
+    let range = if ent.e_type == ET_SPEAKER && es.dmg_flags > 0 {
+        es.dmg_flags as f32
+    } else {
+        crate::engine_api::SOUND_RANGE_DEFAULT
+    };
+    (volume, range)
+}
+
+/// `crandom()`: uniform `-1.0..1.0` (xorshift32).
+fn crandom(state: &mut u32) -> f32 {
+    let mut x = *state;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    *state = x;
+    (x >> 8) as f32 / (1u32 << 23) as f32 - 1.0
 }
 
 /// `GIB_HEALTH`: at or below it the body is gone.
@@ -1265,6 +1357,25 @@ impl Default for CGameRuntime {
 }
 
 impl CGameRuntime {
+    /// `CG_RegisterWeapon` / `CG_RegisterWeaponFromWeaponFile`: replace the `.weap` sound
+    /// overrides with every `weapons/<name>.weap` `read` returns (the mounted VFS of the
+    /// current server / mod). Returns how many scripts parsed.
+    pub fn load_weapon_scripts(&mut self, read: impl Fn(&str) -> Option<String>) -> usize {
+        self.weapon_assets.clear();
+        for &id in WeaponId::ALL {
+            let Some(path) = weap_file_path(id) else {
+                continue;
+            };
+            let Some(text) = read(&path) else {
+                continue;
+            };
+            if let Err(err) = self.weapon_assets.load_weap_text(id, &text) {
+                debug!(%path, %err, "skipping unparsable weapon script");
+            }
+        }
+        self.weapon_assets.len()
+    }
+
     /// Construct a new [`CGameRuntime`] with the given [`PmoveConfig`].
     #[must_use]
     pub fn new(pmove_config: PmoveConfig) -> Self {
@@ -1291,6 +1402,10 @@ impl CGameRuntime {
             light_styles: LightStyles::default(),
             light_styles_revision: None,
             screen_fade: ScreenFadeState::default(),
+            weapon_assets: WeaponAssetTable::new(),
+            speaker_next_ms: BTreeMap::new(),
+            speaker_rng: 0x9e37_79b9,
+            underwater_loop: false,
         }
     }
 
@@ -1385,6 +1500,13 @@ impl CGameRuntime {
         vs.scoped_sensitivity_scaler =
             f("cg_scopedSensitivityScaler").unwrap_or(vs.scoped_sensitivity_scaler);
         vs.developer = b("developer", vs.developer);
+        vs.weapzoom_fov = f("cg_weapzoomFov").unwrap_or(vs.weapzoom_fov);
+        vs.weapzoom_in_time_ms = i("cg_weapzoomInTimeMs").unwrap_or(vs.weapzoom_in_time_ms);
+        vs.weapzoom_out_time_ms = i("cg_weapzoomOutTimeMs").unwrap_or(vs.weapzoom_out_time_ms);
+        vs.weapzoom_sensitivity_scale =
+            f("cg_weapzoomSensitivityScale").unwrap_or(vs.weapzoom_sensitivity_scale);
+        vs.weapzoom_sensitivity_override =
+            f("cg_weapzoomSensitivityOverride").unwrap_or(vs.weapzoom_sensitivity_override);
         let locs = &mut self.state.map_locations;
         locs.mode = i("cg_locations").unwrap_or(locs.mode);
 
@@ -1479,7 +1601,7 @@ impl CGameRuntime {
     /// issues through `trap_SendConsoleCommand` (`+reload`/`-reload`, `-zoom`, `+prone`,
     /// `followprev`) are returned in [`CGameOutput::console_commands`].
     pub fn weapon_command(&mut self, args: &CmdArgs) -> Option<CGameOutput> {
-        const OWNED: [&str; 10] = [
+        const OWNED: [&str; 13] = [
             "weaponbank",
             "weapon",
             "weapnext",
@@ -1490,6 +1612,9 @@ impl CGameRuntime {
             "weapalt",
             "zoomin",
             "zoomout",
+            "+weapzoom",
+            "-weapzoom",
+            "toggleweapzoom",
         ];
         let name = args.argv(0).to_ascii_lowercase();
         if !OWNED.contains(&name.as_str()) {
@@ -1541,6 +1666,9 @@ impl CGameRuntime {
             "weapalt" => sel.alt_weapon(&ctx, console),
             "zoomin" => self.view.zoom_in(ps.weapon),
             "zoomout" => self.view.zoom_out(ps.weapon),
+            "+weapzoom" | "-weapzoom" | "toggleweapzoom" => {
+                self.view.weapzoom_command(&name, snap_ps);
+            }
             _ => {}
         }
         Some(out)
@@ -1689,11 +1817,29 @@ impl CGameRuntime {
         self.state.update_class_state(predicted_ps, &interpolated);
 
         // Dispatch entity & local player events, and emit entity render sync commands.
+        let team_of = |c: i32| {
+            self.state
+                .players
+                .get(&c)
+                .map_or(Team::Spectator, |p| p.team)
+        };
         let ev_ctx = EventContext {
             sound_table: &self.state.sounds,
             players: &self.state.players,
             server_time_ms: time,
             target_effect: &self.state.target_effect,
+            local_client_num: snap_ps.client_num,
+            local_team: team_of(snap_ps.client_num),
+            own_team: team_of(self.state.local_client_num),
+            view_origin: predicted_ps.origin + Vec3::new(0.0, 0.0, predicted_ps.viewheight as f32),
+            view_angles: predicted_ps.viewangles,
+            view_weapon: snap_ps.weapon,
+            legacy_game_sounds: self.state.game_profile.is_legacy(),
+            weapon_assets: &self.weapon_assets,
+            objectives: &self.state.objectives,
+            cs_strings: &self.state.cs_strings,
+            entities: &interpolated,
+            clipmap: Some(clipmap),
         };
         self.events
             .dispatch_player_events(predicted_ps, &ev_ctx, &mut out);
@@ -1708,15 +1854,44 @@ impl CGameRuntime {
             // (temp-event entities reuse `loopSound` as event metadata, e.g. headshot).
             if ent.e_type < et_events
                 && ent.state.loop_sound > 0
-                && let Some(sound_path) = self.state.sounds.get(&(ent.state.loop_sound as usize))
-                && !sound_path.is_empty()
+                && let Some(sound_path) = self.state.game_sound(ent.state.loop_sound)
             {
                 self.frame_looping.push(ent.number);
+                let (volume, range) = loop_sound_volume_range(ent);
                 out.audio.push(CGameAudioEvent::Looping {
                     entity_num: ent.number,
-                    sound_path: sound_path.clone(),
+                    sound_path: sound_path.to_owned(),
                     origin: ent.origin,
+                    volume,
+                    range,
                 });
+            }
+            // `CG_Speaker`: an auto-triggering `ET_SPEAKER` (`clientNum` = random wait) plays
+            // its `eventParm` sound on `CHAN_ITEM` every `frame * 100 + clientNum * 100 *
+            // crandom()` ms.
+            if ent.e_type == ET_SPEAKER && ent.state.client_num != 0 {
+                let due = self
+                    .speaker_next_ms
+                    .get(&ent.number)
+                    .is_none_or(|&next| time >= next);
+                if due {
+                    if let Some(sound_path) = self.state.game_sound(ent.state.event_parm) {
+                        out.audio.push(CGameAudioEvent::ChannelSound {
+                            entity_num: ent.number,
+                            channel: CHAN_ITEM,
+                            flags: 0,
+                            sound_path: sound_path.to_owned(),
+                            origin: Some(ent.origin),
+                            volume: 1.0,
+                            max_distance: crate::engine_api::SOUND_RANGE_DEFAULT,
+                        });
+                    }
+                    let crandom = crandom(&mut self.speaker_rng);
+                    let next = time as f32
+                        + ent.state.frame as f32 * 100.0
+                        + ent.state.client_num as f32 * 100.0 * crandom;
+                    self.speaker_next_ms.insert(ent.number, next as i32);
+                }
             }
 
             let model_path = if ent.model_index > 0 {
@@ -1832,6 +2007,22 @@ impl CGameRuntime {
             entities: &self.dynamic_colliders_scratch,
         };
         let view = self.view.calc_view(&view_input, Some(&view_world));
+        // `CG_UnderwaterSounds`: `underwater.wav` loops at the listener while the view is
+        // submerged (#295).
+        if view.underwater {
+            out.audio.push(CGameAudioEvent::Looping {
+                entity_num: UNDERWATER_LOOP_ENTITY,
+                sound_path: "sound/player/underwater.wav".to_owned(),
+                origin: view.origin,
+                volume: 1.0,
+                range: crate::engine_api::SOUND_RANGE_DEFAULT,
+            });
+        } else if self.underwater_loop {
+            out.audio.push(CGameAudioEvent::StopEntity {
+                entity_num: UNDERWATER_LOOP_ENTITY,
+            });
+        }
+        self.underwater_loop = view.underwater;
 
         // Medic adrenaline FOV boost on top of the un-zoomed view.
         let (mut fov_x, mut fov_y) = (view.fov_x, view.fov_y);
@@ -1906,13 +2097,9 @@ impl CGameRuntime {
                 intensity: light.intensity,
                 radius: DLIGHT_STYLE_RADIUS,
             });
-            if let Some(sound_path) = light
-                .sound
-                .and_then(|i| usize::try_from(i).ok())
-                .and_then(|i| self.state.sounds.get(&i))
-            {
+            if let Some(sound_path) = light.sound.and_then(|i| self.state.game_sound(i)) {
                 out.audio.push(CGameAudioEvent::Spatial {
-                    sound_path: sound_path.clone(),
+                    sound_path: sound_path.to_owned(),
                     origin: ent.origin,
                     entity_num: Some(ent.number),
                     volume: 1.0,
@@ -2653,8 +2840,9 @@ mod tests {
                 ..PlayerState::default()
             },
             entities: vec![
-                make_ent(20, 4, 4, Vec3::new(100.0, 0.0, 0.0)),
-                make_ent(21, 3, 5, Vec3::new(200.0, 50.0, 10.0)),
+                // ET:Legacy `G_SoundIndex` = `CS_SOUNDS` slot + `GAMESOUND_MAX` (14).
+                make_ent(20, 4, 18, Vec3::new(100.0, 0.0, 0.0)),
+                make_ent(21, 3, 19, Vec3::new(200.0, 50.0, 10.0)),
                 obit,
                 speaker,
             ],
@@ -2675,11 +2863,15 @@ mod tests {
             entity_num: 20,
             sound_path: "sound/vehicles/tank/tank_move.wav".to_owned(),
             origin: Vec3::new(100.0, 0.0, 0.0),
+            volume: 1.0,
+            range: 1250.0,
         }));
         assert!(out1.audio.contains(&CGameAudioEvent::Looping {
             entity_num: 21,
             sound_path: "sound/weapons/dynamite/dynamite_timer.wav".to_owned(),
             origin: Vec3::new(200.0, 50.0, 10.0),
+            volume: 1.0,
+            range: 1250.0,
         }));
         assert!(
             !out1.audio.iter().any(|a| matches!(
@@ -2707,7 +2899,7 @@ mod tests {
                 ..PlayerState::default()
             },
             entities: vec![
-                make_ent(20, 4, 4, Vec3::new(140.0, 0.0, 0.0)),
+                make_ent(20, 4, 18, Vec3::new(140.0, 0.0, 0.0)),
                 make_ent(21, 3, 0, Vec3::new(200.0, 50.0, 10.0)),
             ],
             ..Snapshot::default()
@@ -2726,6 +2918,8 @@ mod tests {
             entity_num: 20,
             sound_path: "sound/vehicles/tank/tank_move.wav".to_owned(),
             origin: Vec3::new(140.0, 0.0, 0.0),
+            volume: 1.0,
+            range: 1250.0,
         }));
         assert!(
             out2.audio
@@ -3304,5 +3498,84 @@ mod tests {
         // Prediction resets (map restart) keep the map's splines.
         rt.prediction.reset();
         assert_eq!(rt.prediction.splines.len(), 2);
+    }
+
+    #[test]
+    fn objective_skin_and_character_configstrings_reach_cgame_state() {
+        // #305 / #272: `CS_CUSTMOTD`, `CS_FILTERCAMS`, `CS_STRINGS`, `CS_SKINS`,
+        // `CS_CHARACTERS` and the `ch` key are kept for the HUD and demo playback.
+        let mut state = CGameState::new();
+        state.apply_configstring(crate::objectives::CS_CUSTMOTD, "Welcome");
+        state.apply_configstring(39, "1"); // CS_FILTERCAMS
+        state.apply_configstring(CS_STRINGS + 2, "the Gold");
+        state.apply_configstring(CS_SKINS + 3, "models/mapobjects/tanks/tank.skin");
+        state.apply_configstring(CS_CHARACTERS + 1, "characters/temperate/axis/soldier.char");
+        state.apply_configstring(crate::objectives::CS_PLAYERS + 4, r"\n\Hans\t\1\c\0\ch\1");
+        assert_eq!(
+            state.objective_cs.motd_lines().collect::<Vec<_>>(),
+            ["Welcome"]
+        );
+        assert!(state.objective_cs.filter_cams);
+        assert_eq!(
+            state.cs_strings.get(&2).map(String::as_str),
+            Some("the Gold")
+        );
+        assert_eq!(
+            state.model_skins.get(&3).map(String::as_str),
+            Some("models/mapobjects/tanks/tank.skin")
+        );
+        assert_eq!(state.players[&4].character, Some(1));
+        assert!(state.characters.contains_key(&1));
+        state.apply_configstring(CS_SKINS + 3, "");
+        assert!(state.model_skins.is_empty());
+    }
+
+    #[test]
+    fn auto_triggering_speakers_play_on_chan_item_with_a_random_wait() {
+        // #293 `CG_Speaker`: `clientNum` != 0 auto-triggers `eventParm` every
+        // `frame * 100 + clientNum * 100 * crandom()` ms.
+        let mut rt = CGameRuntime::default();
+        let mut gs = Gamestate {
+            client_num: 1,
+            ..Gamestate::default()
+        };
+        gs.configstrings
+            .insert(CS_SOUNDS + 2, "sound/world/bird.wav".to_owned());
+        rt.on_gamestate(&gs).expect("gamestate");
+        let speaker = EntityState {
+            number: 40,
+            e_type: 7, // ET_SPEAKER
+            client_num: 2,
+            frame: 50,
+            event_parm: 2 + crate::events::GAMESOUND_MAX,
+            ..EntityState::default()
+        };
+        let clipmap = ClipMap::empty();
+        let mut plays = Vec::new();
+        for (i, t) in [1000, 1050, 7000].into_iter().enumerate() {
+            rt.on_snapshot(Snapshot {
+                server_time: t,
+                message_num: i as i32 + 1,
+                valid: true,
+                entities: vec![speaker],
+                ..Snapshot::default()
+            })
+            .expect("snap");
+            let out = rt
+                .tick_frame(
+                    &clipmap,
+                    CGameFrameInput {
+                        cg_time_ms: t,
+                        ..CGameFrameInput::default()
+                    },
+                )
+                .expect("frame");
+            plays.push(out.audio.iter().any(|a| {
+                matches!(a, CGameAudioEvent::ChannelSound { channel: CHAN_ITEM, entity_num: 40, sound_path, .. }
+                    if sound_path == "sound/world/bird.wav")
+            }));
+        }
+        // Plays at once, waits 5000 +- 200 ms, then plays again.
+        assert_eq!(plays, [true, false, true]);
     }
 }

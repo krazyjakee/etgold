@@ -16,7 +16,9 @@ use std::sync::Arc;
 
 use bevy::prelude::*;
 use etgold_bsp::{BspEntity, BspMap};
-use etgold_cgame::{EntityEvent, ViewState, usercmd_to_pmove_input};
+use etgold_cgame::{
+    CGameOutput, EntityEvent, EventContext, EventDispatcher, ViewState, usercmd_to_pmove_input,
+};
 use etgold_cvar::{CmdArgs, CvarRegistry};
 use etgold_physics::{
     ClipMap, CompositeWorld, DynamicEntityCollider, MASK_PLAYERSOLID, MAX_PS_EVENTS, PmType,
@@ -26,6 +28,7 @@ use tracing::{info, warn};
 
 use super::ClientGameSession;
 use super::net_loop::{LinkPhase, LiveFrame, normalize_map_name};
+use crate::audio::{PlaySoundEvent, play_sound_from_cgame};
 use crate::cmd::{CmdContext, CommandRegistry};
 use crate::demo_play::DemoPlayback;
 use crate::input::InputState;
@@ -87,6 +90,9 @@ struct SpawnedPlayer {
     view: ViewState,
     /// Camera transform written last frame, to notice external teleports.
     camera: Option<Transform>,
+    /// `CG_CheckPlayerstateEvents` -> `CG_EntityEvent` for the local player's movement
+    /// events (footsteps, landings, water), #295.
+    events: EventDispatcher,
 }
 
 /// First entity number given to the offline brush colliders (after the client slots).
@@ -360,6 +366,35 @@ fn smooth_view_height(view: &mut ViewState, ps: &PmovePlayerState, event_sequenc
     }
 }
 
+/// Runs the player's new `pmove` events through the cgame's entity event handler as client 0
+/// (stock `cg_event.c` sounds: `EV_FOOTSTEP*` on `CHAN_BODY`, `EV_FALL_*`, `EV_WATER_*`)
+/// and queues their sounds.
+fn movement_sounds(player: &mut SpawnedPlayer, time: i32, sounds: &mut Vec<PlaySoundEvent>) {
+    let ps = &player.ps;
+    let ent = etgold_net::EntityState {
+        number: 0,
+        client_num: 0,
+        e_type: 1, // ET_PLAYER
+        origin: ps.origin,
+        weapon: ps.weapon,
+        event_sequence: ps.event_sequence,
+        events: ps.events,
+        event_parms: ps.event_parms,
+        ..etgold_net::EntityState::default()
+    };
+    let ctx = EventContext {
+        server_time_ms: time,
+        view_origin: ps.origin + glam::Vec3::new(0.0, 0.0, ps.view_height as f32),
+        clipmap: Some(player.clip.as_ref()),
+        ..EventContext::default()
+    };
+    let mut out = CGameOutput::new();
+    player
+        .events
+        .dispatch_entity_events(&ent, ps.origin, &ctx, &mut out);
+    sounds.extend(out.audio.iter().filter_map(play_sound_from_cgame));
+}
+
 /// Camera transform at the player's eye (`CG_OffsetFirstPersonView`): `origin + viewheight`
 /// plus the step / landing offset `view_z`, rolled by `leanf / 2` and moved `leanf` along the
 /// rolled right vector.
@@ -395,6 +430,9 @@ pub fn offline_pmove_system(
     input: Res<InputState>,
     cvars: Option<Res<CvarStore>>,
     mut cameras: Query<(&mut Transform, &mut FreeCamController), With<Camera3d>>,
+    // Optional: headless apps without the audio plugin.
+    sound_writer: Option<ResMut<Messages<PlaySoundEvent>>>,
+    mut scratch: Local<Vec<PlaySoundEvent>>,
 ) {
     if offline.session.is_none() && !offline.camera_held {
         return;
@@ -415,7 +453,15 @@ pub fn offline_pmove_system(
         &input,
         cvars.as_deref().map(|c| &c.0),
         &mut cameras,
+        &mut scratch,
     );
+    if let Some(mut writer) = sound_writer {
+        for sound in scratch.drain(..) {
+            writer.write(sound);
+        }
+    } else {
+        scratch.clear();
+    }
 
     if offline.camera_held && !held {
         // Hand the view back to the free-cam where the player stood.
@@ -429,6 +475,7 @@ pub fn offline_pmove_system(
 }
 
 /// One offline frame; returns whether the camera is at the player's eye.
+#[allow(clippy::too_many_arguments)]
 fn drive_player(
     offline: &mut OfflinePlayer,
     screen: Option<&UiScreen>,
@@ -437,6 +484,7 @@ fn drive_player(
     input: &InputState,
     cvars: Option<&CvarRegistry>,
     cameras: &mut Query<'_, '_, (&mut Transform, &mut FreeCamController), With<Camera3d>>,
+    sounds: &mut Vec<PlaySoundEvent>,
 ) -> bool {
     if offline.viewer_only {
         return false;
@@ -501,6 +549,7 @@ fn drive_player(
             brushes,
             view: ViewState::default(),
             camera: None,
+            events: EventDispatcher::new(),
         });
     }
     let Some(player) = session.player.as_mut() else {
@@ -536,6 +585,7 @@ fn drive_player(
             event_sequence,
             cmd.server_time,
         );
+        movement_sounds(player, cmd.server_time, sounds);
     }
 
     let view_z = player.view.step_and_land_offset(player.ps.command_time);
@@ -706,6 +756,21 @@ mod tests {
         state.buttons.clear_was_pressed();
     }
 
+    /// Sound files the offline player made.
+    #[derive(Resource, Default)]
+    struct HeardSounds(Vec<String>);
+
+    fn hear_sounds_system(
+        mut heard: ResMut<HeardSounds>,
+        mut sounds: MessageReader<PlaySoundEvent>,
+    ) {
+        for sound in sounds.read() {
+            if let PlaySoundEvent::Entity { path, .. } = sound {
+                heard.0.push(path.clone());
+            }
+        }
+    }
+
     fn offline_app(bsp: BspMap, cheats: bool) -> (App, Entity) {
         let bsp = Arc::new(bsp);
         let clip = Arc::new(ClipMap::from_bsp(&bsp));
@@ -726,8 +791,11 @@ mod tests {
                 ..LoadedMapAssets::default()
             })
             .insert_resource(MapCollision { clip: Some(clip) })
+            .add_message::<PlaySoundEvent>()
+            .init_resource::<HeardSounds>()
             .add_systems(Update, test_usercmd_system.after(CmdSystems::Execute))
-            .add_systems(PostUpdate, offline_pmove_system);
+            .add_systems(PostUpdate, offline_pmove_system)
+            .add_systems(Last, hear_sounds_system);
         app.world_mut()
             .resource_mut::<InputState>()
             .capture_gameplay_input = true;
@@ -799,6 +867,12 @@ mod tests {
             landed.origin
         );
         assert_ne!(landed.ground_entity_num, ENTITYNUM_NONE);
+        // #295: the landing goes through the cgame's `EV_FALL_*` handler.
+        let heard = &app.world().resource::<HeardSounds>().0;
+        assert!(
+            heard.iter().any(|p| p.ends_with("_jump.wav")),
+            "landing sound: {heard:?}"
+        );
 
         // The camera sits at the player's eye.
         let tf = *app.world().get::<Transform>(cam).unwrap();
@@ -823,6 +897,14 @@ mod tests {
             walking.origin.x > 50.0,
             "+forward must walk: {:?}",
             walking.origin
+        );
+        // #295: Explore Map footsteps (`EV_FOOTSTEP` on `CHAN_BODY`).
+        let heard = &app.world().resource::<HeardSounds>().0;
+        assert!(
+            heard
+                .iter()
+                .any(|p| p.starts_with("sound/player/footsteps/") && !p.ends_with("_jump.wav")),
+            "footsteps: {heard:?}"
         );
 
         run(&mut app, 200);

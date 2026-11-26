@@ -35,6 +35,9 @@ pub struct VfsConfig {
     pub home_path: PathBuf,
     /// Active mod directory (e.g. `"etmain"`, `"legacy"`, `"etpro"`).
     pub fs_game: String,
+    /// Optional `fs_basegame` layer searched between `<fs_game>` and `etmain` (ET:Legacy
+    /// `FS_Startup`); ignored when empty or equal to `etmain` / `fs_game`.
+    pub fs_basegame: Option<String>,
 }
 
 impl Default for VfsConfig {
@@ -43,6 +46,7 @@ impl Default for VfsConfig {
             base_path: PathBuf::new(),
             home_path: PathBuf::new(),
             fs_game: "etmain".to_owned(),
+            fs_basegame: None,
         }
     }
 }
@@ -59,7 +63,16 @@ impl VfsConfig {
             base_path: base_path.into(),
             home_path: home_path.into(),
             fs_game: fs_game.into(),
+            fs_basegame: None,
         }
+    }
+
+    /// Sets the `fs_basegame` layer (an empty name clears it).
+    #[must_use]
+    pub fn with_base_game(mut self, fs_basegame: impl Into<String>) -> Self {
+        let name = fs_basegame.into();
+        self.fs_basegame = (!name.trim().is_empty()).then(|| name.trim().to_owned());
+        self
     }
 }
 
@@ -74,6 +87,14 @@ enum LayerTier {
     HomeGamePk3,
     /// 2b. `.pk3` archives in `base_path/<fs_game>/` (reverse lexicographical)
     BaseGamePk3,
+    /// 2c. Unpacked files in `home_path/<fs_basegame>/`
+    HomeBaseGameDir,
+    /// 2d. Unpacked files in `base_path/<fs_basegame>/`
+    BaseBaseGameDir,
+    /// 2e. `.pk3` archives in `home_path/<fs_basegame>/` (reverse lexicographical)
+    HomeBaseGamePk3,
+    /// 2f. `.pk3` archives in `base_path/<fs_basegame>/` (reverse lexicographical)
+    BaseBaseGamePk3,
     /// 3a. Unpacked files in `home_path/etmain/`
     HomeEtmainDir,
     /// 3b. Unpacked files in `base_path/etmain/`
@@ -155,11 +176,19 @@ impl Vfs {
     /// 1. Unpacked files in `home_path/<fs_game>/`, then `base_path/<fs_game>/`
     /// 2. `.pk3` archives in `home_path/<fs_game>/`, then `base_path/<fs_game>/` in reverse
     ///    lexicographical order (`zzz.pk3` overrides `pak0.pk3`)
-    /// 3. Unpacked files and `.pk3` archives in `home_path/etmain/`, then `base_path/etmain/`
+    /// 3. The optional `fs_basegame` folders, in the same order (ET:Legacy `FS_Startup`
+    ///    adds them between `etmain` and `fs_game`; skipped when equal to either)
+    /// 4. Unpacked files and `.pk3` archives in `home_path/etmain/`, then `base_path/etmain/`
     ///    in reverse lexicographical order.
     pub fn mount(mut config: VfsConfig) -> Result<Self, VfsError> {
         let game_dir = validate_game_dir(&config.fs_game)?;
         config.fs_game = game_dir.clone();
+        let base_game = match config.fs_basegame.as_deref().map(str::trim) {
+            Some(name) if !name.is_empty() => Some(validate_game_dir(name)?),
+            _ => None,
+        }
+        .filter(|b| !b.eq_ignore_ascii_case("etmain") && !b.eq_ignore_ascii_case(&game_dir));
+        config.fs_basegame.clone_from(&base_game);
 
         let has_distinct_mod = !game_dir.eq_ignore_ascii_case("etmain");
 
@@ -248,6 +277,21 @@ impl Vfs {
                 &game_dir,
                 LayerTier::BaseGameDir,
                 LayerTier::BaseGamePk3,
+            )?;
+        }
+
+        if let Some(base_game) = &base_game {
+            mount_game_root(
+                &config.home_path,
+                base_game,
+                LayerTier::HomeBaseGameDir,
+                LayerTier::HomeBaseGamePk3,
+            )?;
+            mount_game_root(
+                &config.base_path,
+                base_game,
+                LayerTier::BaseBaseGameDir,
+                LayerTier::BaseBaseGamePk3,
             )?;
         }
 
@@ -737,6 +781,15 @@ impl Vfs {
             }
             if matches_dir(&self.config.base_path, &self.config.fs_game) {
                 return (self.config.fs_game.clone(), LayerTier::BaseGamePk3);
+            }
+        }
+
+        if let Some(base_game) = &self.config.fs_basegame {
+            if matches_dir(&self.config.home_path, base_game) {
+                return (base_game.clone(), LayerTier::HomeBaseGamePk3);
+            }
+            if matches_dir(&self.config.base_path, base_game) {
+                return (base_game.clone(), LayerTier::BaseBaseGamePk3);
             }
         }
 

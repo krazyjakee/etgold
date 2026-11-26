@@ -9,8 +9,10 @@
 //!   without new system parameters.
 //! - Changing `cl_lang` reloads the catalog on the next frame: menu labels switch live.
 
-use std::collections::HashMap;
-use std::sync::RwLock;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, RwLock};
 
 use bevy::prelude::*;
 use etgold_cvar::{CvarFlags, CvarRegistry};
@@ -605,18 +607,107 @@ pub fn set_catalog(catalog: Option<Catalog>) {
     }
 }
 
+/// `cl_langDebug` missing-translation log (`I18N_RecordMissing`).
+///
+/// ET:Legacy appends a line on every lookup miss; the UI here is immediate-mode (every string
+/// is looked up each frame), so each msgid is written once per log file instead.
+#[derive(Debug)]
+pub struct MissingTranslationLog {
+    path: PathBuf,
+    seen: HashSet<String>,
+}
+
+impl MissingTranslationLog {
+    /// A log appending to `path` (`<fs_homepath>/<fs_game>/missing_translations_<lang>.txt`).
+    #[must_use]
+    pub fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            seen: HashSet::new(),
+        }
+    }
+
+    /// File the log appends to.
+    #[must_use]
+    pub fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+
+    /// Appends `TRANSLATE("<msgid>");` the first time `msgid` is missed (`FS_APPEND`).
+    /// Returns whether a line was written.
+    pub fn record(&mut self, msgid: &str) -> std::io::Result<bool> {
+        use std::io::Write;
+        if msgid.is_empty() || self.seen.contains(msgid) {
+            return Ok(false);
+        }
+        self.seen.insert(msgid.to_owned());
+        if let Some(parent) = self.path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)?;
+        writeln!(file, "TRANSLATE(\"{msgid}\");")?;
+        Ok(true)
+    }
+}
+
+/// Set while a [`MissingTranslationLog`] is installed, so lookups stay lock-free otherwise.
+static MISSING_ENABLED: AtomicBool = AtomicBool::new(false);
+static MISSING_LOG: Mutex<Option<MissingTranslationLog>> = Mutex::new(None);
+
+/// Installs (or with `None` removes) the `cl_langDebug` missing-translation log.
+pub fn set_missing_translation_log(log: Option<MissingTranslationLog>) {
+    if let Ok(mut current) = MISSING_LOG.lock() {
+        MISSING_ENABLED.store(log.is_some(), Ordering::Relaxed);
+        *current = log;
+    }
+}
+
+/// `I18N_RecordMissing`: a loaded catalog lacks `msgid`.
+fn record_missing(msgid: &str) {
+    if !MISSING_ENABLED.load(Ordering::Relaxed) {
+        return;
+    }
+    if let Ok(mut log) = MISSING_LOG.lock()
+        && let Some(log) = log.as_mut()
+        && let Err(err) = log.record(msgid)
+    {
+        warn!(path = %log.path.display(), "cl_langDebug: {err}");
+    }
+}
+
+/// `missing_translations_<lang>.txt` under `<fs_homepath>/<fs_game>/` for `cl_langDebug`;
+/// `None` when disabled, for English, or without a home path.
+#[must_use]
+pub fn missing_translation_log_path(cvars: &CvarRegistry, lang: &str) -> Option<PathBuf> {
+    if cvars.get_i32("cl_langDebug").unwrap_or(0) == 0
+        || is_english(lang)
+        || !lang
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '@'))
+    {
+        return None;
+    }
+    crate::cmd::home_game_dir(cvars).map(|dir| dir.join(format!("missing_translations_{lang}.txt")))
+}
+
 /// Translates a UI string (`I18N_Translate`, `__()`), falling back to `msgid`.
 #[must_use]
 pub fn tr(msgid: &str) -> String {
-    ACTIVE
-        .read()
-        .ok()
-        .and_then(|a| {
-            a.as_ref()
-                .and_then(|c| c.translate(msgid))
-                .map(str::to_owned)
-        })
-        .unwrap_or_else(|| msgid.to_owned())
+    let Ok(active) = ACTIVE.read() else {
+        return msgid.to_owned();
+    };
+    let Some(catalog) = active.as_ref() else {
+        return msgid.to_owned();
+    };
+    if let Some(text) = catalog.translate(msgid) {
+        return text.to_owned();
+    }
+    drop(active);
+    record_missing(msgid);
+    msgid.to_owned()
 }
 
 /// [`tr`] then substitutes each `%s` in order with `args`.
@@ -646,15 +737,19 @@ pub fn substitute(template: &str, args: &[&str]) -> String {
 /// Plural-aware translation (`ngettext`); English falls back to `singular` for `n == 1`.
 #[must_use]
 pub fn trn(singular: &str, plural: &str, n: u64) -> String {
-    ACTIVE
-        .read()
-        .ok()
-        .and_then(|a| {
-            a.as_ref()
-                .and_then(|c| c.translate_plural(singular, n))
-                .map(str::to_owned)
-        })
-        .unwrap_or_else(|| if n == 1 { singular } else { plural }.to_owned())
+    let fallback = || if n == 1 { singular } else { plural }.to_owned();
+    let Ok(active) = ACTIVE.read() else {
+        return fallback();
+    };
+    let Some(catalog) = active.as_ref() else {
+        return fallback();
+    };
+    if let Some(text) = catalog.translate_plural(singular, n) {
+        return text.to_owned();
+    }
+    drop(active);
+    record_missing(singular);
+    fallback()
 }
 
 /// Languages offered by the selector: English, the built-in catalogs and every
@@ -711,11 +806,13 @@ fn register_i18n_cvars_system(mut cvars: ResMut<CvarStore>) {
     register_i18n_cvars(&mut cvars.0);
 }
 
-/// Reloads the catalog when `cl_lang` (or the mounted VFS) changes.
+/// Reloads the catalog when `cl_lang` (or the mounted VFS) changes, and keeps the
+/// `cl_langDebug` missing-translation log pointed at `<fs_game>/missing_translations_<lang>.txt`.
 fn apply_language_system(
     cvars: Res<CvarStore>,
     session: Res<ClientGameSession>,
     mut applied: Local<Option<(String, bool)>>,
+    mut debug_log: Local<Option<PathBuf>>,
 ) {
     let lang = cvars
         .0
@@ -723,6 +820,14 @@ fn apply_language_system(
         .unwrap_or(DEFAULT_LANGUAGE)
         .trim()
         .to_owned();
+    let log_path = missing_translation_log_path(&cvars.0, &lang);
+    if *debug_log != log_path {
+        set_missing_translation_log(log_path.clone().map(MissingTranslationLog::new));
+        if let Some(path) = &log_path {
+            info!(path = %path.display(), "cl_langDebug: recording missing translations");
+        }
+        *debug_log = log_path;
+    }
     let key = (lang.clone(), session.vfs.is_some());
     if applied.as_ref() == Some(&key) {
         return;
@@ -871,5 +976,47 @@ msgstr[1] "%d Spielerinnen"
         assert_eq!(tr(key), key);
         assert_eq!(trn("1 thing", "many things", 3), "many things");
         assert_eq!(substitute("%s of %s (%s)", &["1", "%s"]), "1 of %s (%s)");
+    }
+    #[test]
+    fn cl_lang_debug_appends_each_missing_msgid_once() {
+        let dir = std::env::temp_dir().join(format!("etgold-langdebug-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut reg = CvarRegistry::new();
+        register_i18n_cvars(&mut reg);
+        reg.register("fs_homepath", "", CvarFlags::ARCHIVE).unwrap();
+        reg.register("fs_game", "etmain", CvarFlags::INIT).unwrap();
+        reg.set("fs_homepath", dir.to_str().unwrap()).unwrap();
+        assert_eq!(
+            missing_translation_log_path(&reg, "de"),
+            None,
+            "cl_langDebug 0"
+        );
+        reg.set("cl_langDebug", "1").unwrap();
+        assert_eq!(missing_translation_log_path(&reg, "en"), None, "English");
+        assert_eq!(missing_translation_log_path(&reg, "../x"), None);
+        let path = missing_translation_log_path(&reg, "de").unwrap();
+        assert_eq!(path, dir.join("etmain/missing_translations_de.txt"));
+
+        let mut log = MissingTranslationLog::new(path.clone());
+        assert!(log.record("QUIT TO DESKTOP").unwrap());
+        assert!(!log.record("QUIT TO DESKTOP").unwrap(), "deduplicated");
+        assert!(!log.record("").unwrap());
+        assert!(log.record("Say \"hi\"").unwrap());
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "TRANSLATE(\"QUIT TO DESKTOP\");\nTRANSLATE(\"Say \"hi\"\");\n"
+        );
+        // A new session appends (`FS_APPEND`).
+        assert!(
+            MissingTranslationLog::new(path.clone())
+                .record("Back")
+                .unwrap()
+        );
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .ends_with("TRANSLATE(\"Back\");\n")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

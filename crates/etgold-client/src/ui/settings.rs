@@ -2734,6 +2734,7 @@ pub const KEYBIND_CATEGORIES: &[(&str, &[(&str, &str)])] = &[
             ("Switch to Alternate", "weapalt"),
             ("Reload Weapon", "+reload"),
             ("Binoculars Zoom", "+zoom"),
+            ("Weapon Zoom", "+weapzoom"),
             ("Use (Activate)", "+activate"),
             ("Drop Objective", "dropobj"),
             ("Selfkill", "kill"),
@@ -2869,6 +2870,16 @@ pub fn register_settings_cvars(reg: &mut CvarRegistry) {
         ),
         ("cg_autoswitch", "1", CvarFlags::ARCHIVE),
         ("cg_autoFolders", "0", CvarFlags::ARCHIVE),
+        // `render::characters` / `render::viewmodel` / `bridge::world` readers: torso / head
+        // swing speed, vanilla `cg_gun_x/y/z` (ET:Legacy `cg_gunX/Y/Z`) and airstrike planes.
+        ("cg_swingSpeed", "0.1", CvarFlags::CHEAT),
+        ("cg_gun_x", "0", CvarFlags::CHEAT),
+        ("cg_gun_y", "0", CvarFlags::CHEAT),
+        ("cg_gun_z", "0", CvarFlags::CHEAT),
+        ("cg_gunX", "0", CvarFlags::TEMP),
+        ("cg_gunY", "0", CvarFlags::TEMP),
+        ("cg_gunZ", "0", CvarFlags::TEMP),
+        ("cg_drawAirstrikePlanes", "1", CvarFlags::ARCHIVE),
         // `cg_drawGun` (ET:Legacy `cg_cvars.c`; read by `render::viewmodel`).
         ("cg_drawGun", "1", CvarFlags::ARCHIVE),
         ("cg_customCrosshair", "0", CvarFlags::ARCHIVE),
@@ -3217,6 +3228,20 @@ fn render_view_settings(ui: &mut egui::Ui, cvars: &mut CvarRegistry) {
 
                 ui.label("Damage Blend (cg_bloodDamageBlend)");
                 cvar_slider_f32(ui, cvars, "cg_bloodDamageBlend", 0.0..=1.0);
+                ui.end_row();
+            });
+    });
+
+    ui.add_space(6.0);
+
+    et_subwindow(ui, "WEATHER", |ui| {
+        egui::Grid::new("settings_weather_grid")
+            .num_columns(2)
+            .spacing([20.0, 8.0])
+            .show(ui, |ui| {
+                // `CG_AddAtmosphericEffects`: 0 off, below 1 scales the drops (#289).
+                ui.label("Rain / Snow (cg_atmosphericEffects)");
+                cvar_slider_f32(ui, cvars, "cg_atmosphericEffects", 0.0..=1.0);
                 ui.end_row();
             });
     });
@@ -3881,6 +3906,8 @@ seta cl_guid "ABCDEF"
                     "+stats",
                     "+topshots",
                     "+objectives",
+                    // ET:Legacy `+weapzoom`: a cgame command (`CG_WeapzoomDown_f`).
+                    "+weapzoom",
                 ];
                 assert!(
                     command

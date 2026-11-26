@@ -29,13 +29,17 @@ pub const PRE_GAMESTATE_PACKET_INTERVAL_MS: u64 = 1000;
 /// ET:Legacy never runs frames shorter than a millisecond, and the server ignores a usercmd
 /// whose `serverTime` is not newer than the last one (`SV_UserMove`), so duplicates only fill
 /// `CMD_BACKUP` and `MAX_PACKET_USERCMDS`. Instead, the buttons pressed during the skipped
-/// frames are carried into the next usercmd so short taps are not lost.
+/// frames, and the strongest movement of a skipped frame (a scroll-wheel `+moveup` jump), are
+/// carried into the next usercmd so short taps are not lost.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct UserCmdPacing {
     last_server_time: Option<i32>,
     held_buttons: u8,
     held_wbuttons: u8,
     held_double_tap: u8,
+    held_forward: i8,
+    held_right: i8,
+    held_up: i8,
 }
 
 impl UserCmdPacing {
@@ -48,6 +52,15 @@ impl UserCmdPacing {
             if cmd.double_tap != 0 {
                 self.held_double_tap = cmd.double_tap;
             }
+            // Movement taps (a wheel `+moveup` jump) last one frame; keep the strongest move.
+            let keep = |held: &mut i8, v: i8| {
+                if v.unsigned_abs() > held.unsigned_abs() {
+                    *held = v;
+                }
+            };
+            keep(&mut self.held_forward, cmd.forward_move);
+            keep(&mut self.held_right, cmd.right_move);
+            keep(&mut self.held_up, cmd.up_move);
             return None;
         }
         cmd.buttons |= std::mem::take(&mut self.held_buttons);
@@ -55,6 +68,16 @@ impl UserCmdPacing {
         let double_tap = std::mem::take(&mut self.held_double_tap);
         if cmd.double_tap == 0 {
             cmd.double_tap = double_tap;
+        }
+        for (v, held) in [
+            (&mut cmd.forward_move, &mut self.held_forward),
+            (&mut cmd.right_move, &mut self.held_right),
+            (&mut cmd.up_move, &mut self.held_up),
+        ] {
+            let held = std::mem::take(held);
+            if *v == 0 {
+                *v = held;
+            }
         }
         self.last_server_time = Some(cmd.server_time);
         Some(cmd)
@@ -216,6 +239,27 @@ mod tests {
 
     use super::*;
     use crate::client::NetClientConfig;
+
+    #[test]
+    fn wheel_jump_on_a_repeated_millisecond_reaches_the_next_usercmd() {
+        let mut pacing = UserCmdPacing::default();
+        let cmd = |server_time, up_move| UserCmd {
+            server_time,
+            up_move,
+            ..UserCmd::default()
+        };
+        assert!(pacing.next(cmd(100, 0)).is_some());
+        assert!(pacing.next(cmd(100, 127)).is_none(), "same ms: held");
+        assert_eq!(pacing.next(cmd(101, 0)).unwrap().up_move, 127);
+        assert_eq!(
+            pacing.next(cmd(102, 0)).unwrap().up_move,
+            0,
+            "consumed once"
+        );
+        // A move already in the new usercmd wins over the held tap.
+        assert!(pacing.next(cmd(102, -127)).is_none());
+        assert_eq!(pacing.next(cmd(103, 64)).unwrap().up_move, 64);
+    }
 
     #[test]
     fn usercmds_are_not_duplicated_within_a_server_millisecond() {

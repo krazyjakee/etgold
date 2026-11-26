@@ -432,6 +432,64 @@ fn vfs_hot_mount_pk3_overrides_lower_paks() {
     assert_eq!(vfs.read_bytes("maps/custom.bsp").unwrap(), b"brand-new-map");
 }
 
+/// #254: ET:Legacy `FS_Startup` adds `fs_basegame` between `etmain` and `fs_game`, in both
+/// `fs_homepath` and `fs_basepath`.
+#[test]
+fn vfs_fs_basegame_layer_sits_between_fs_game_and_etmain() {
+    let tmp = TestDir::new("basegame");
+    let base = tmp.path().join("base");
+    let home = tmp.path().join("home");
+    let pk3 = |root: &Path, rel: &str, file: &str, data: &[u8]| {
+        write_synthetic_pk3(
+            &root.join(rel),
+            &[],
+            &[(file, data, CompressionMethod::Stored)],
+        );
+    };
+    // Every layer provides `a.txt`; lower ones also provide files the upper ones lack.
+    pk3(&base, "etmain/pak0.pk3", "a.txt", b"etmain-pak");
+    pk3(&base, "etmain/pak1.pk3", "b.txt", b"etmain-pak");
+    pk3(&base, "basemod/z_base.pk3", "a.txt", b"basegame-pak");
+    pk3(&base, "basemod/y_base.pk3", "b.txt", b"basegame-pak");
+    write_loose(&home, "basemod/c.txt", b"basegame-home-loose");
+    write_loose(&base, "etmain/c.txt", b"etmain-loose");
+    pk3(&base, "legacy/pak.pk3", "a.txt", b"fs_game-pak");
+
+    let mount = |basegame: &str, game: &str| {
+        Vfs::mount(VfsConfig::new(&base, &home, game).with_base_game(basegame)).unwrap()
+    };
+    let vfs = mount("basemod", "legacy");
+    assert_eq!(vfs.config().fs_basegame.as_deref(), Some("basemod"));
+    assert_eq!(vfs.read_bytes("a.txt").unwrap(), b"fs_game-pak");
+    assert_eq!(vfs.read_bytes("b.txt").unwrap(), b"basegame-pak");
+    assert_eq!(vfs.read_bytes("c.txt").unwrap(), b"basegame-home-loose");
+
+    // Also with `fs_game etmain`, the basegame overrides etmain.
+    let vfs = mount("basemod", "etmain");
+    assert_eq!(vfs.read_bytes("a.txt").unwrap(), b"basegame-pak");
+
+    // No basegame, or a basegame naming etmain / fs_game, mounts the usual layers.
+    for (basegame, game) in [("", "legacy"), ("etmain", "legacy"), ("legacy", "legacy")] {
+        let vfs = mount(basegame, game);
+        assert_eq!(vfs.config().fs_basegame, None, "{basegame}/{game}");
+        assert_eq!(vfs.read_bytes("b.txt").unwrap(), b"etmain-pak");
+        assert_eq!(vfs.read_bytes("c.txt").unwrap(), b"etmain-loose");
+    }
+    assert!(
+        Vfs::mount(VfsConfig::new(&base, &home, "legacy").with_base_game("../x")).is_err(),
+        "invalid fs_basegame is rejected like FS_InvalidGameDir"
+    );
+
+    // A pak downloaded into `<home>/<fs_basegame>` hot-mounts into the basegame tier.
+    let mut vfs = mount("basemod", "legacy");
+    let new_pk3 = home.join("basemod/zz_new.pk3");
+    pk3(&home, "basemod/zz_new.pk3", "b.txt", b"basegame-home-pak");
+    let info = vfs.mount_pk3(&new_pk3).unwrap();
+    assert_eq!(info.game_dir, "basemod");
+    assert_eq!(vfs.read_bytes("b.txt").unwrap(), b"basegame-home-pak");
+    assert_eq!(vfs.read_bytes("a.txt").unwrap(), b"fs_game-pak");
+}
+
 // ============================================================================
 // Issue #4: sv_pure 1 MD4/CRC32 Checksums, PureState, Read Filtering, `cp`
 // ============================================================================

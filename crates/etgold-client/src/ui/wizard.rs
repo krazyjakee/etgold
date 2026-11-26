@@ -673,11 +673,14 @@ pub fn init_wizard_scan_system(
         let base_str = base_path.display().to_string();
         let _ = cvars.0.set("fs_basepath", &base_str);
         let _ = cvars.0.set("fs_homepath", &home_path.display().to_string());
-        confirmed_writer.write(EtDataPathConfirmedEvent(VfsConfig::new(
-            base_path,
-            home_path.clone(),
-            fs_game,
-        )));
+        let base_game = cvars
+            .0
+            .get_str("fs_basegame")
+            .unwrap_or_default()
+            .to_owned();
+        confirmed_writer.write(EtDataPathConfirmedEvent(
+            VfsConfig::new(base_path, home_path.clone(), fs_game).with_base_game(base_game),
+        ));
         apply_player_identity(&mut cvars.0, &home_path, None);
         next_screen.set(UiScreen::MainMenu);
     } else {
@@ -707,11 +710,11 @@ pub fn complete_onboarding(
         apply_wizard_profile(cvars, identity);
     }
     if let Some(base_path) = wizard.resolved_base_path.clone() {
-        confirmed_writer.write(EtDataPathConfirmedEvent(VfsConfig::new(
-            base_path,
-            home_path.to_path_buf(),
-            fs_game.to_owned(),
-        )));
+        let base_game = cvars.get_str("fs_basegame").unwrap_or_default().to_owned();
+        confirmed_writer.write(EtDataPathConfirmedEvent(
+            VfsConfig::new(base_path, home_path.to_path_buf(), fs_game.to_owned())
+                .with_base_game(base_game),
+        ));
     }
     next_screen.set(UiScreen::MainMenu);
 }

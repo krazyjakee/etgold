@@ -127,6 +127,7 @@ impl Plugin for EtAudioPlugin {
                 ),
                 (
                     runtime::load_map_audio_scripts,
+                    runtime::load_weapon_scripts,
                     runtime::play_announcer_events,
                     runtime::flush_pending_ui_audio,
                     runtime::track_play_sound_bus_energy

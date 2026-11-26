@@ -602,11 +602,16 @@ pub fn anim_map_frame(time_sec: f32, frequency: f32, frames: usize) -> usize {
     (index as u64 % frames as u64) as usize
 }
 
-/// Spawns the sky (main + portal-view cubes) whenever a new BSP is loaded.
+/// Spawns the sky (main + portal-view cubes) whenever a new BSP is loaded, and rebuilds it
+/// when a shader remap (`CS_SHADERSTATE` / `remapShader`) swaps the sky shader (#286).
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_map_sky_system(
     mut commands: Commands,
     loaded_map: Res<LoadedMapAssets>,
+    remaps: Option<Res<crate::render::shader_remap::ShaderRemapState>>,
+    existing: Query<Entity, With<SkySurface>>,
+    mut sky_shader: Local<Option<String>>,
+    mut map_sky: Local<Option<ShaderDef>>,
     vfs_res: Option<Res<MapVfsResource>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut images: ResMut<Assets<Image>>,
@@ -617,17 +622,39 @@ pub fn spawn_map_sky_system(
     mut prefetched: Option<ResMut<PrefetchedSkyFarbox>>,
     mut last_bsp: Local<Option<usize>>,
 ) {
-    if !loaded_map.is_changed() {
+    let remaps_changed = remaps.as_ref().is_some_and(|r| r.is_changed());
+    if !loaded_map.is_changed() && !remaps_changed {
         return;
     }
     let (Some(bsp), Some(vfs_res)) = (loaded_map.bsp.as_ref(), vfs_res) else {
         return;
     };
     let ptr = Arc::as_ptr(bsp) as usize;
-    if *last_bsp == Some(ptr) {
+    let new_map = *last_bsp != Some(ptr);
+    if new_map {
+        *map_sky = select_sky_shader(bsp, &vfs_res.shaders);
+    }
+    // The sky shader actually drawn: the map's sky, through an active remap.
+    let selected = map_sky.clone();
+    let remapped = selected.as_ref().and_then(|def| {
+        let target = remaps.as_ref()?.table.resolve(&def.name);
+        (!target.eq_ignore_ascii_case(&def.name))
+            .then(|| vfs_res.shaders.get(target).cloned())
+            .flatten()
+    });
+    let resolved = remapped.or(selected);
+    let resolved_name = resolved.as_ref().map(|d| d.name.to_ascii_lowercase());
+    if !new_map && *sky_shader == resolved_name {
         return;
     }
     *last_bsp = Some(ptr);
+    *sky_shader = resolved_name;
+    if !new_map {
+        // A remap swapped the sky: replace the cubes (map entities go with the map anyway).
+        for entity in &existing {
+            commands.entity(entity).despawn();
+        }
+    }
 
     portal_state.map = bsp
         .entities
@@ -640,7 +667,7 @@ pub fn spawn_map_sky_system(
     sky_state.main_material = None;
     sky_state.portal_material = None;
 
-    let Some(def) = select_sky_shader(bsp, &vfs_res.shaders) else {
+    let Some(def) = resolved else {
         tracing::info!("map has no sky shader; keeping clear colour");
         return;
     };

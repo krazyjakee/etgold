@@ -176,6 +176,15 @@ impl StartupCommands {
             .filter(|g| valid_game_dir(g))
             .unwrap_or_else(|| DEFAULT_GAME.to_owned())
     }
+
+    /// `+set fs_basegame` when it is a valid directory name, else empty (no basegame layer).
+    #[must_use]
+    pub fn fs_basegame(&self) -> String {
+        self.variable("fs_basegame")
+            .map(|g| g.trim().to_owned())
+            .filter(|g| valid_game_dir(g))
+            .unwrap_or_default()
+    }
 }
 
 fn valid_game_dir(game: &str) -> bool {
@@ -776,6 +785,18 @@ pub fn register_profile_cvars(reg: &mut CvarRegistry) {
     let _ = reg.register("com_ignorecrash", "0", CvarFlags::empty());
     let pid = std::process::id().to_string();
     let _ = reg.register("com_pid", &pid, CvarFlags::ROM);
+    // ET:Legacy `FS_Startup`: an extra game folder between `etmain` and `fs_game`.
+    let _ = reg.register("fs_basegame", "", CvarFlags::INIT | CvarFlags::PROTECTED);
+}
+
+/// The `fs_basegame` VFS layer name (empty = none).
+fn current_base_game(cvars: &CvarRegistry) -> String {
+    cvars
+        .get_str("fs_basegame")
+        .map(str::trim)
+        .filter(|g| valid_game_dir(g))
+        .unwrap_or_default()
+        .to_owned()
 }
 
 fn apply_startup_variables_system(startup: Res<StartupCommands>, mut cvars: ResMut<CvarStore>) {
@@ -855,7 +876,8 @@ fn config_startup_system(
         let config = if let Some(current) = already_mounted {
             current
         } else {
-            let config = VfsConfig::new(mounted.base_path, mounted.home_path, game);
+            let config = VfsConfig::new(mounted.base_path, mounted.home_path, game)
+                .with_base_game(current_base_game(&cvars.0));
             mount_vfs(&mut commands, &mut session, &config);
             // The fresh mount is unpure: make the next systeminfo pass reapply `sv_pure`.
             if let Some(sysinfo) = sysinfo.as_deref_mut() {
@@ -1244,6 +1266,27 @@ mod tests {
         assert_eq!(bad.fs_game(), DEFAULT_GAME);
         assert_eq!(bad.home_path(|| PathBuf::from("/d")), PathBuf::from("/d"));
         assert_eq!(quote_arg("a b"), "\"a b\"");
+    }
+
+    #[test]
+    fn fs_basegame_is_an_init_cvar_set_from_the_command_line() {
+        let startup = StartupCommands {
+            lines: vec!["set fs_basegame basemod".into()],
+        };
+        assert_eq!(startup.fs_basegame(), "basemod");
+        let bad = StartupCommands {
+            lines: vec!["set fs_basegame ../x".into()],
+        };
+        assert_eq!(bad.fs_basegame(), "");
+
+        let mut reg = CvarRegistry::new();
+        register_profile_cvars(&mut reg);
+        assert_eq!(current_base_game(&reg), "");
+        apply_startup_variables(&mut reg, &startup);
+        assert_eq!(current_base_game(&reg), "basemod");
+        assert!(reg.set("fs_basegame", "other").is_err(), "CVAR_INIT");
+        let config = VfsConfig::new("/b", "/h", "legacy").with_base_game(current_base_game(&reg));
+        assert_eq!(config.fs_basegame.as_deref(), Some("basemod"));
         assert_eq!(quote_arg("host:27960"), "host:27960");
     }
 
