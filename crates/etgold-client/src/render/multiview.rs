@@ -44,7 +44,7 @@ use crate::cmd::{
 };
 use crate::render::bsp_loader::all_scene_layers;
 use crate::render::lighting::{MapEntity, MapSunLight};
-use crate::render::sky::SKY_PORTAL_SCENE_LAYER;
+use crate::render::sky::{SKY_MULTIVIEW_LAYER, SKY_PORTAL_SCENE_LAYER};
 use crate::render::{
     DEFAULT_CAMERA_FAR, DEFAULT_CAMERA_NEAR, SkyPortalCamera, et_angles_to_bevy_quat,
     et_to_bevy_pos,
@@ -67,6 +67,8 @@ pub const MULTIVIEW_CAMERA_ORDER: isize = -2;
 
 /// Render layer of world content inside the PIP cameras' PVS (#207).
 pub const MULTIVIEW_SCENE_LAYER: usize = 24;
+/// First private render layer of a PIP camera slot ([`pip_slot_layer`]).
+pub const PIP_SLOT_LAYER_BASE: usize = 26;
 /// Most PIP windows rendered through a camera at once (further windows show a black frame).
 pub const MAX_PIP_CAMERAS: usize = 4;
 /// Largest PIP render target (physical pixels).
@@ -129,6 +131,8 @@ pub struct MultiviewViews {
 #[derive(Debug)]
 struct PipTarget {
     camera: Entity,
+    /// Private render layer slot (`0..MAX_PIP_CAMERAS`, [`pip_slot_layer`]).
+    slot: usize,
     image: Handle<Image>,
     size: UVec2,
     texture: Option<egui::TextureId>,
@@ -143,6 +147,31 @@ pub struct MvPose {
     pub angles: glam::Vec3,
     /// Horizontal FOV (degrees).
     pub fov_x: f32,
+}
+
+/// Private render layer of PIP camera slot `slot`: the viewed player's own body leaves
+/// [`MULTIVIEW_SCENE_LAYER`] for the other slots' layers, so each PIP hides only its own
+/// player (ET draws the window's client `RF_THIRD_PERSON`, `CG_mvDraw`).
+#[must_use]
+pub const fn pip_slot_layer(slot: usize) -> usize {
+    PIP_SLOT_LAYER_BASE + slot
+}
+
+/// Render layers of a player body mesh while multiview shows that player: hidden from the main
+/// view when it is the main window's player, and from its own PIP slot `own_pip`.
+#[must_use]
+pub fn viewed_body_layers(main_view: bool, own_pip: Option<usize>) -> RenderLayers {
+    let mut layers = all_scene_layers();
+    if main_view {
+        layers = layers.without(0);
+    }
+    if let Some(own) = own_pip {
+        layers = layers.without(MULTIVIEW_SCENE_LAYER);
+        for slot in (0..MAX_PIP_CAMERAS).filter(|&s| s != own) {
+            layers = layers.with(pip_slot_layer(slot));
+        }
+    }
+    layers
 }
 
 /// Physical pixel size of a full-size PIP for a `width x height` (logical) window.
@@ -605,9 +634,13 @@ pub(crate) fn sync_multiview_cameras_system(
                 p.fov_x,
             )
         });
+        let slot = (0..MAX_PIP_CAMERAS)
+            .find(|s| views.targets.values().all(|t| t.slot != *s))
+            .unwrap_or(0);
         let camera = commands
             .spawn(pip_camera_bundle(
                 pid,
+                slot,
                 image.clone(),
                 transform,
                 perspective(fov_x, aspect),
@@ -618,6 +651,7 @@ pub(crate) fn sync_multiview_cameras_system(
             pid,
             PipTarget {
                 camera,
+                slot,
                 image,
                 size,
                 texture: None,
@@ -642,6 +676,7 @@ pub(crate) fn sync_multiview_cameras_system(
 /// Components of a PIP camera rendering client `pid` into `image`.
 fn pip_camera_bundle(
     pid: i32,
+    slot: usize,
     image: Handle<Image>,
     transform: Transform,
     projection: Projection,
@@ -664,10 +699,61 @@ fn pip_camera_bundle(
         DebandDither::Disabled,
         projection,
         transform,
-        // World only (the main view's sky cube follows the main camera), seen through the PIP
-        // scene layer so the shadow-casting map sun stays main-view only.
-        RenderLayers::layer(MULTIVIEW_SCENE_LAYER),
+        // World through the PIP scene layer (so the shadow-casting map sun stays main-view
+        // only) plus the view-centred multiview sky (the main view's sky cube follows the main
+        // camera and may show the sky-portal render in main-view screen space).
+        RenderLayers::from_layers(&[
+            MULTIVIEW_SCENE_LAYER,
+            SKY_MULTIVIEW_LAYER,
+            pip_slot_layer(slot),
+        ]),
     )
+}
+
+/// Hides each multiview window's own player body from that window (`CG_mvDraw` sets
+/// `cg.snap->ps.clientNum` to the window's client, whose model is then `RF_THIRD_PERSON`):
+/// the main window's player leaves layer `0`, a PIP's player its PIP slot. Bodies no longer
+/// viewed get every scene layer back.
+#[allow(clippy::type_complexity)]
+fn hide_viewed_bodies_system(
+    mut commands: Commands,
+    views: Res<MultiviewViews>,
+    roots: Query<(Entity, &LiveEntity)>,
+    children: Query<&Children>,
+    meshes: Query<Option<&RenderLayers>, With<Mesh3d>>,
+    mut hidden: Local<HashMap<Entity, RenderLayers>>,
+    mut wanted: Local<HashMap<Entity, RenderLayers>>,
+) {
+    wanted.clear();
+    let main = views.state.main_pid().filter(|_| views.state.is_active());
+    let pip_slot = |pid: i32| views.targets.get(&pid).map(|t| t.slot);
+    if main.is_some() || !views.targets.is_empty() {
+        for (root, live) in &roots {
+            let pid = live.entity_num;
+            let own_pip = pip_slot(pid);
+            if main != Some(pid) && own_pip.is_none() {
+                continue;
+            }
+            let layers = viewed_body_layers(main == Some(pid), own_pip);
+            for entity in std::iter::once(root).chain(children.iter_descendants(root)) {
+                if meshes.contains(entity) {
+                    wanted.insert(entity, layers.clone());
+                }
+            }
+        }
+    }
+    for (&entity, layers) in wanted.iter() {
+        if meshes.get(entity).ok().flatten() != Some(layers) {
+            commands.entity(entity).try_insert(layers.clone());
+        }
+    }
+    // Restore bodies no longer viewed (still carrying the layers written here).
+    for (&entity, layers) in hidden.iter() {
+        if !wanted.contains_key(&entity) && meshes.get(entity).ok().flatten() == Some(layers) {
+            commands.entity(entity).try_insert(all_scene_layers());
+        }
+    }
+    std::mem::swap(&mut *hidden, &mut *wanted);
 }
 
 /// Gives every untagged renderable all scene layers while a secondary (PIP / sky portal)
@@ -973,6 +1059,9 @@ impl Plugin for MultiviewPlugin {
                         .before(crate::render::occlusion::update_world_view_occlusion_system)
                         .before(TransformSystems::Propagate),
                     tag_secondary_view_layers_system.after(sync_multiview_cameras_system),
+                    hide_viewed_bodies_system
+                        .after(tag_secondary_view_layers_system)
+                        .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
                     sync_secondary_view_sun_system
                         .after(sync_multiview_cameras_system)
                         .before(TransformSystems::Propagate),
@@ -1050,6 +1139,7 @@ mod tests {
             .world_mut()
             .spawn(pip_camera_bundle(
                 1,
+                2,
                 Handle::default(),
                 Transform::default(),
                 perspective(90.0, 4.0 / 3.0),
@@ -1068,6 +1158,12 @@ mod tests {
         );
         let pip_layers = app.world().get::<RenderLayers>(pip).expect("pip layers");
         assert!(!pip_layers.intersects(&RenderLayers::layer(0)));
+        // Each PIP has a private slot layer (for hiding its own player's body).
+        assert!(pip_layers.intersects(&RenderLayers::layer(pip_slot_layer(2))));
+        assert!(!pip_layers.intersects(&RenderLayers::layer(pip_slot_layer(1))));
+        // PIPs draw their own view-centred sky, never the main view's (portal) sky.
+        assert!(pip_layers.intersects(&RenderLayers::layer(SKY_MULTIVIEW_LAYER)));
+        assert!(!pip_layers.intersects(&RenderLayers::layer(crate::render::sky::SKY_MAIN_LAYER)));
         assert_eq!(
             app.world().get::<RenderLayers>(mesh),
             Some(&all_scene_layers())
@@ -1144,5 +1240,62 @@ mod tests {
         ] {
             assert!(local.contains(&n), "{n}");
         }
+    }
+
+    #[test]
+    fn viewed_bodies_leave_their_own_window_only() {
+        let main = viewed_body_layers(true, None);
+        assert!(!main.intersects(&RenderLayers::layer(0)));
+        assert!(main.intersects(&RenderLayers::layer(MULTIVIEW_SCENE_LAYER)));
+        let pip1 = viewed_body_layers(false, Some(1));
+        assert!(pip1.intersects(&RenderLayers::layer(0)));
+        assert!(!pip1.intersects(&RenderLayers::layer(MULTIVIEW_SCENE_LAYER)));
+        assert!(!pip1.intersects(&RenderLayers::layer(pip_slot_layer(1))));
+        for other in [0, 2, 3] {
+            assert!(pip1.intersects(&RenderLayers::layer(pip_slot_layer(other))));
+        }
+        assert_eq!(viewed_body_layers(false, None), all_scene_layers());
+        // Slot layers stay clear of the sky / UI layers.
+        assert!(
+            pip_slot_layer(MAX_PIP_CAMERAS - 1) < crate::render::occlusion::UI_CAMERA_RENDER_LAYER
+        );
+        assert!(pip_slot_layer(0) > crate::render::sky::SKY_MULTIVIEW_LAYER);
+    }
+
+    #[test]
+    fn multiview_hides_the_main_players_body_from_the_main_view_and_restores_it() {
+        let mut app = App::new();
+        app.init_resource::<MultiviewViews>()
+            .add_systems(Update, hide_viewed_bodies_system);
+        let root = app
+            .world_mut()
+            .spawn((LiveEntity { entity_num: 3 }, Transform::default()))
+            .id();
+        let body = app
+            .world_mut()
+            .spawn((Mesh3d(Handle::default()), ChildOf(root)))
+            .id();
+        let other = app
+            .world_mut()
+            .spawn((LiveEntity { entity_num: 4 }, Mesh3d(Handle::default())))
+            .id();
+        let now = 0;
+        {
+            let mut views = app.world_mut().resource_mut::<MultiviewViews>();
+            views.state.process_client_list(1 << 3, now, 0);
+            views.state.tick(now + 10_000);
+        }
+        assert_eq!(
+            app.world().resource::<MultiviewViews>().state.main_pid(),
+            Some(3)
+        );
+        app.update();
+        let layers = |app: &App, e: Entity| app.world().get::<RenderLayers>(e).cloned();
+        assert_eq!(layers(&app, body), Some(viewed_body_layers(true, None)));
+        assert_eq!(layers(&app, other), None);
+
+        app.world_mut().resource_mut::<MultiviewViews>().state = MultiviewState::default();
+        app.update();
+        assert_eq!(layers(&app, body), Some(all_scene_layers()));
     }
 }

@@ -4,7 +4,16 @@
 //!   direction: `skyParms` farbox (6 faces packed into a 3×2 atlas), curved cloud-dome stages
 //!   with their `tcMod scale/scroll/transform`, `blendFunc` and `rgbGen`, `skyfogvars` fog and
 //!   `r_fastsky`. A huge inward-facing cube follows the camera, so world geometry always
-//!   occludes it; sky BSP faces stay skipped exactly like ET's sky-clipped polygons.
+//!   occludes it; sky BSP faces of the map's main sky shader stay skipped. The main view's sky
+//!   idles while no sky cluster is in its PVS (ET only draws the sky for visible sky polygons).
+//! - Per-surface skies (#282): every other sky shader is drawn on its own BSP sky faces (e.g. a
+//!   skybox room's sky next to the world sky), with the same material. Their vertices are
+//!   pushed out along the view rays ([`SKY_FLAG_RADIAL`]), so like ET's `glDepthRange(1, 1)`
+//!   sky they never hide geometry in front of the face, yet win over the cube where visible.
+//!   ET draws the sky at the far plane, so sky brushes do not occlude geometry behind them
+//!   either (the issue's "occlusion" wording; ETGold follows `tr_sky.c`).
+//! - Multiview PIPs (#207) draw a view-centred cube ([`SKY_FLAG_VIEW_CENTRED`],
+//!   [`SKY_MULTIVIEW_LAYER`]) with the plain sky shader instead of the main view's (portal) sky.
 //! - Sky portals: a `props_skyportal` entity (offline) or `CS_SKYBOXORG` (server) enables a
 //!   [`SkyPortalCamera`] rendering the portal scene from the portal origin with the main view's
 //!   rotation into a half-resolution image (HDR unless the preset is SDR), which the main sky
@@ -74,6 +83,13 @@ pub const SKY_FLAG_EXP_ATMOSPHERE: u32 = 1 << 4;
 pub const SKY_FLAG_SDR_GRADING: u32 = 1 << 5;
 /// `skyParms` nearbox (inner box) composited over the cloud layers (`DrawSkyBoxInner`, #282).
 pub const SKY_FLAG_NEARBOX: u32 = 1 << 6;
+/// Vertex placement of BSP sky faces (#282): vertices are pushed out along their view rays to at
+/// least [`SKY_FACE_RADIUS`], keeping the face's screen coverage while never drawing nearer than
+/// the face (ET's sky never occludes, `glDepthRange(1, 1)`) and staying in front of the cube.
+pub const SKY_FLAG_RADIAL: u32 = 1 << 7;
+/// Vertex placement of the multiview sky cube (#207): the unit cube is centred on the current
+/// view at [`SKY_VIEW_RADIUS`], so one cube serves every PIP camera.
+pub const SKY_FLAG_VIEW_CENTRED: u32 = 1 << 8;
 
 /// Render layer of the main view's sky (seen only by non-portal cameras).
 pub const SKY_MAIN_LAYER: usize = 21;
@@ -81,6 +97,8 @@ pub const SKY_MAIN_LAYER: usize = 21;
 pub const SKY_PORTAL_LAYER: usize = 22;
 /// Render layer of world content inside the sky portal camera's PVS (#207).
 pub const SKY_PORTAL_SCENE_LAYER: usize = 23;
+/// Render layer of the multiview PIP cameras' sky (#207).
+pub const SKY_MULTIVIEW_LAYER: usize = 25;
 
 /// Portal render target scale relative to the window's physical size (#207).
 pub const SKY_PORTAL_TARGET_SCALE: f32 = 0.5;
@@ -90,6 +108,19 @@ pub const SKY_PORTAL_TARGET_MAX: UVec2 = UVec2::new(1920, 1080);
 /// Half extent of the camera-following sky cube (inside the infinite reverse-Z frustum and
 /// beyond any stock map's playable distance).
 pub const SKY_CUBE_HALF_EXTENT: f32 = 24_000.0;
+
+/// Minimum view distance of [`SKY_FLAG_RADIAL`] sky-face vertices (inside the sky cube, whose
+/// nearest point is [`SKY_CUBE_HALF_EXTENT`] away). Mirrored in `q3_sky.wgsl`.
+pub const SKY_FACE_RADIUS: f32 = SKY_CUBE_HALF_EXTENT * 0.95;
+
+/// View distance of [`SKY_FLAG_VIEW_CENTRED`] cube corners (its face centres stay beyond any
+/// stock map's extent). Mirrored in `q3_sky.wgsl`.
+pub const SKY_VIEW_RADIUS: f32 = 200_000.0;
+
+// Face skies stay in front of the cube; the view-centred cube's face centres
+// (`SKY_VIEW_RADIUS / sqrt(3)`) stay beyond any map coordinate.
+const _: () = assert!(SKY_FACE_RADIUS < SKY_CUBE_HALF_EXTENT);
+const _: () = assert!(SKY_VIEW_RADIUS * 0.57 > 65_536.0);
 
 /// Largest farbox face edge kept in the atlas.
 const MAX_FARBOX_FACE: u32 = 1024;
@@ -179,6 +210,10 @@ pub struct SkyMaterial {
 }
 
 impl Material for SkyMaterial {
+    fn vertex_shader() -> ShaderRef {
+        Q3_SKY_SHADER_HANDLE.into()
+    }
+
     fn fragment_shader() -> ShaderRef {
         Q3_SKY_SHADER_HANDLE.into()
     }
@@ -202,10 +237,18 @@ impl Material for SkyMaterial {
     }
 }
 
+/// Whether a BSP shader entry (`def` = its script) is a drawn sky shader.
+fn is_drawn_sky_shader(def: &ShaderDef, bsp_shader: &etgold_bsp::BspShader) -> bool {
+    const SURF_SKY: i32 = 0x4;
+    let is_sky = def.sky_parms.is_some()
+        || (def.is_sky() && !def.stages.is_empty())
+        || (bsp_shader.surface_flags & SURF_SKY) != 0;
+    is_sky && !(def.is_nodraw() && def.sky_parms.is_none())
+}
+
 /// Picks the map's sky shader: the sky shader used by the most worldspawn faces.
 #[must_use]
 pub fn select_sky_shader(bsp: &BspMap, shaders: &ShaderLibrary) -> Option<ShaderDef> {
-    const SURF_SKY: i32 = 0x4;
     let mut counts: HashMap<usize, usize> = HashMap::new();
     for face in &bsp.faces {
         if let Ok(idx) = usize::try_from(face.shader_num) {
@@ -219,10 +262,7 @@ pub fn select_sky_shader(bsp: &BspMap, shaders: &ShaderLibrary) -> Option<Shader
         let Some(def) = shaders.get(&bsp_shader.name) else {
             continue;
         };
-        let is_sky = def.sky_parms.is_some()
-            || (def.is_sky() && !def.stages.is_empty())
-            || (bsp_shader.surface_flags & SURF_SKY) != 0;
-        if !is_sky || (def.is_nodraw() && def.sky_parms.is_none()) {
+        if !is_drawn_sky_shader(def, bsp_shader) {
             continue;
         }
         let n = counts.get(&idx).copied().unwrap_or(0);
@@ -231,6 +271,126 @@ pub fn select_sky_shader(bsp: &BspMap, shaders: &ShaderLibrary) -> Option<Shader
         }
     }
     best.map(|(_, def)| def.clone())
+}
+
+/// Worldspawn sky faces of every drawn sky shader other than `primary` (the camera-following
+/// cube's shader), grouped per shader in BSP shader order (#282). ET draws each sky shader on its
+/// own visible sky polygons (`RB_StageIteratorSky` per shader batch), so maps mixing sky shaders
+/// (e.g. a main-world sky and a skybox-room sky) keep both.
+#[must_use]
+pub fn secondary_sky_faces(
+    bsp: &BspMap,
+    shaders: &ShaderLibrary,
+    primary: &str,
+) -> Vec<(ShaderDef, Vec<usize>)> {
+    let world = bsp.models.first().map_or(0..bsp.faces.len(), |m| {
+        let first = usize::try_from(m.first_face).unwrap_or(0);
+        let count = usize::try_from(m.num_faces).unwrap_or(0);
+        first.min(bsp.faces.len())..(first + count).min(bsp.faces.len())
+    });
+    let mut groups: Vec<(usize, ShaderDef, Vec<usize>)> = Vec::new();
+    for face_idx in world {
+        let face = &bsp.faces[face_idx];
+        if face.face_type == etgold_bsp::FaceType::Flare || face.num_verts <= 0 {
+            continue;
+        }
+        let Some((shader_idx, bsp_shader)) = usize::try_from(face.shader_num)
+            .ok()
+            .and_then(|i| bsp.shaders.get(i).map(|sh| (i, sh)))
+        else {
+            continue;
+        };
+        if bsp_shader.name.eq_ignore_ascii_case(primary) {
+            continue;
+        }
+        if let Some((_, _, faces)) = groups.iter_mut().find(|(i, ..)| *i == shader_idx) {
+            faces.push(face_idx);
+            continue;
+        }
+        let Some(def) = shaders.get(&bsp_shader.name) else {
+            continue;
+        };
+        if is_drawn_sky_shader(def, bsp_shader) && !def.name.eq_ignore_ascii_case(primary) {
+            groups.push((shader_idx, def.clone(), vec![face_idx]));
+        }
+    }
+    groups.sort_by_key(|(i, ..)| *i);
+    groups
+        .into_iter()
+        .map(|(_, def, faces)| (def, faces))
+        .collect()
+}
+
+/// Triangle mesh of BSP faces `faces` in Bevy space (positions only; patches tessellated), or
+/// `None` without triangles.
+#[must_use]
+pub fn sky_faces_mesh(bsp: &BspMap, faces: &[usize]) -> Option<Mesh> {
+    let mut positions: Vec<[f32; 3]> = Vec::new();
+    let mut indices: Vec<u32> = Vec::new();
+    for face in faces.iter().filter_map(|&i| bsp.faces.get(i)) {
+        let (Ok(first), Ok(count)) = (
+            usize::try_from(face.first_vert),
+            usize::try_from(face.num_verts),
+        ) else {
+            continue;
+        };
+        let Some(verts) = bsp.draw_verts.get(first..first + count) else {
+            continue;
+        };
+        let base = positions.len() as u32;
+        if face.face_type == etgold_bsp::FaceType::Patch {
+            let (Ok(w), Ok(h)) = (
+                usize::try_from(face.patch_width),
+                usize::try_from(face.patch_height),
+            ) else {
+                continue;
+            };
+            let Ok(patch) = etgold_bsp::patch::tessellate_patch_adaptive(
+                verts,
+                w,
+                h,
+                etgold_bsp::patch::DEFAULT_PATCH_SUBDIVISIONS,
+            ) else {
+                continue;
+            };
+            positions.extend(
+                patch
+                    .vertices
+                    .iter()
+                    .map(|v| et_to_bevy_pos(v.position).to_array()),
+            );
+            indices.extend(patch.indices.iter().map(|i| base + i));
+            continue;
+        }
+        let (Ok(first_index), Ok(num_indexes)) = (
+            usize::try_from(face.first_index),
+            usize::try_from(face.num_indexes),
+        ) else {
+            continue;
+        };
+        let Some(idx) = bsp.draw_indexes.get(first_index..first_index + num_indexes) else {
+            continue;
+        };
+        if idx
+            .iter()
+            .any(|&i| usize::try_from(i).map_or(true, |i| i >= count))
+        {
+            continue;
+        }
+        positions.extend(verts.iter().map(|v| et_to_bevy_pos(v.position).to_array()));
+        indices.extend(idx.iter().map(|&i| base + i as u32));
+    }
+    if indices.is_empty() {
+        return None;
+    }
+    Some(
+        Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::default(),
+        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+        .with_inserted_indices(Indices::U32(indices)),
+    )
 }
 
 /// Farbox atlas of a map's sky, decoded by the background map load (#211) and consumed by
@@ -497,11 +657,25 @@ impl SkyPortalState {
 #[derive(Component, Debug, Clone, Copy)]
 pub struct SkyPortalCamera;
 
-/// Marker of a camera-following sky cube (`portal_view` = drawn by the portal camera).
+/// Which camera draws a [`SkySurface`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkyView {
+    /// Main view ([`SKY_MAIN_LAYER`]; shows the sky-portal render in portal mode).
+    Main,
+    /// Sky-portal camera ([`SKY_PORTAL_LAYER`]): the portal scene's own sky.
+    Portal,
+    /// Multiview PIP cameras ([`SKY_MULTIVIEW_LAYER`], #207): the plain sky shader.
+    Multiview,
+}
+
+/// A sky mesh: a sky cube or the BSP sky faces of a secondary sky shader (#282).
 #[derive(Component, Debug, Clone)]
 pub struct SkySurface {
-    /// `true` for the portal scene's own sky.
-    pub portal_view: bool,
+    /// Camera drawing this sky.
+    pub view: SkyView,
+    /// `true` for the cubes following their camera ([`SkyView::Main`] / [`SkyView::Portal`]);
+    /// BSP sky faces stay in place and the multiview cube is centred in the vertex shader.
+    pub follow_camera: bool,
     /// Cloud stages, for per-frame CPU `rgbGen` / `alphaGen` `noise` evaluation (other waves
     /// run on the GPU).
     pub stages: Vec<ShaderStage>,
@@ -602,8 +776,124 @@ pub fn anim_map_frame(time_sec: f32, frequency: f32, frames: usize) -> usize {
     (index as u64 % frames as u64) as usize
 }
 
-/// Spawns the sky (main + portal-view cubes) whenever a new BSP is loaded, and rebuilds it
-/// when a shader remap (`CS_SHADERSTATE` / `remapShader`) swaps the sky shader (#286).
+/// Sky material of one sky shader with its CPU-animated cloud state.
+struct BuiltSky {
+    material: SkyMaterial,
+    stages: Vec<ShaderStage>,
+    anim_frames: Vec<SkyAnimLayer>,
+}
+
+/// Loads the farbox / nearbox / cloud textures of sky shader `def` into a [`SkyMaterial`].
+fn build_sky_material(
+    def: &ShaderDef,
+    vfs: &Vfs,
+    images: &mut Assets<Image>,
+    texture_cache: &mut TextureCache,
+    prefetched: Option<&mut PrefetchedSkyFarbox>,
+) -> BuiltSky {
+    let farbox = def
+        .sky_parms
+        .as_ref()
+        .and_then(|p| p.farbox.as_deref())
+        .and_then(|base| {
+            // Prefer the atlas the background map load decoded (#211).
+            match prefetched {
+                Some(pre) if pre.base == base => pre.atlas.take(),
+                _ => load_farbox(vfs, base),
+            }
+        })
+        .map(|atlas| skybox_atlas_image(&atlas, images));
+    // `skyParms` nearbox (`DrawSkyBoxInner`): alpha-blended over the clouds (#282).
+    let nearbox = def
+        .sky_parms
+        .as_ref()
+        .and_then(|p| p.nearbox.as_deref())
+        .and_then(|base| load_skybox_atlas(vfs, base, [0, 0, 0, 0]))
+        .map(|atlas| skybox_atlas_image(&atlas, images).0);
+
+    let mut params = sky_uniform_for_shader(def, farbox.is_some());
+    if nearbox.is_some() {
+        params.flags |= SKY_FLAG_NEARBOX;
+    }
+    if let Some((_, inset)) = &farbox {
+        params.params.z = *inset;
+    }
+    let flags = TextureLoadFlags {
+        allow_picmip: !def.no_picmip,
+        mipmaps: !def.no_mipmaps,
+    };
+    let stages: Vec<ShaderStage> = sky_cloud_stages(def).into_iter().cloned().collect();
+    let mut layers: [Option<Handle<Image>>; SKY_MAX_LAYERS] = Default::default();
+    let mut anim_frames = Vec::new();
+    for (i, (slot, stage)) in layers.iter_mut().zip(stages.iter()).enumerate() {
+        let clamped = matches!(stage.map, Some(MapSource::ClampMap(_)));
+        // `animMap` cloud layers cycle through every frame (#282).
+        if let Some(MapSource::AnimMap { frequency, frames }) = &stage.map
+            && frames.len() > 1
+        {
+            let handles: Option<Vec<Handle<Image>>> = frames
+                .iter()
+                .map(|path| texture_cache.load_diffuse_if_present(vfs, images, path, false, flags))
+                .collect();
+            if let Some(handles) = handles {
+                anim_frames.push(SkyAnimLayer {
+                    layer: i,
+                    frequency: *frequency,
+                    frames: handles,
+                });
+            }
+        }
+        let loaded = stage
+            .map
+            .as_ref()
+            .and_then(MapSource::primary_texture)
+            .and_then(|path| {
+                texture_cache.load_diffuse_if_present(vfs, images, path, clamped, flags)
+            });
+        match loaded {
+            Some(handle) => *slot = Some(handle),
+            // Missing cloud image: drop the stage instead of drawing the checkerboard.
+            None => params.layers[i].modes.z &= !Q3_LAYER_ACTIVE,
+        }
+    }
+    let [layer0, layer1, layer2] = layers;
+    BuiltSky {
+        material: SkyMaterial {
+            params,
+            farbox: farbox.map(|(h, _)| h),
+            layer0,
+            layer1,
+            layer2,
+            portal: None,
+            nearbox,
+        },
+        stages,
+        anim_frames,
+    }
+}
+
+/// `def` through the active shader remaps (`CS_SHADERSTATE` / `remapShader`, #286).
+fn remap_sky_shader(
+    def: ShaderDef,
+    remaps: Option<&crate::render::shader_remap::ShaderRemapState>,
+    shaders: &ShaderLibrary,
+) -> ShaderDef {
+    let target = remaps.map(|r| r.table.resolve(&def.name).to_owned());
+    match target {
+        Some(target) if !target.eq_ignore_ascii_case(&def.name) => {
+            shaders.get(&target).cloned().unwrap_or(def)
+        }
+        _ => def,
+    }
+}
+
+/// Spawns the sky whenever a new BSP is loaded, and rebuilds it when a shader remap
+/// (`CS_SHADERSTATE` / `remapShader`) swaps a sky shader (#286):
+///
+/// - the map's main sky shader ([`select_sky_shader`]) on camera-following cubes for the main
+///   and portal views, plus a view-centred cube for the multiview PIPs (#207);
+/// - every other sky shader on its own BSP sky faces (#282), per view, so maps mixing sky
+///   shaders draw each one where its sky polygons are.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_map_sky_system(
     mut commands: Commands,
@@ -611,7 +901,7 @@ pub fn spawn_map_sky_system(
     remaps: Option<Res<crate::render::shader_remap::ShaderRemapState>>,
     existing: Query<Entity, With<SkySurface>>,
     mut sky_shader: Local<Option<String>>,
-    mut map_sky: Local<Option<ShaderDef>>,
+    mut map_sky: Local<Option<(ShaderDef, Vec<(ShaderDef, Vec<usize>)>)>>,
     vfs_res: Option<Res<MapVfsResource>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut images: ResMut<Assets<Image>>,
@@ -632,25 +922,36 @@ pub fn spawn_map_sky_system(
     let ptr = Arc::as_ptr(bsp) as usize;
     let new_map = *last_bsp != Some(ptr);
     if new_map {
-        *map_sky = select_sky_shader(bsp, &vfs_res.shaders);
+        *map_sky = select_sky_shader(bsp, &vfs_res.shaders).map(|primary| {
+            let secondary = secondary_sky_faces(bsp, &vfs_res.shaders, &primary.name);
+            (primary, secondary)
+        });
     }
-    // The sky shader actually drawn: the map's sky, through an active remap.
-    let selected = map_sky.clone();
-    let remapped = selected.as_ref().and_then(|def| {
-        let target = remaps.as_ref()?.table.resolve(&def.name);
-        (!target.eq_ignore_ascii_case(&def.name))
-            .then(|| vfs_res.shaders.get(target).cloned())
-            .flatten()
+    // The sky shaders actually drawn: the map's skies, through active remaps.
+    let remaps_ref = remaps.as_deref();
+    let resolved = map_sky.clone().map(|(primary, secondary)| {
+        let primary = remap_sky_shader(primary, remaps_ref, &vfs_res.shaders);
+        let secondary: Vec<(ShaderDef, Vec<usize>)> = secondary
+            .into_iter()
+            .map(|(def, faces)| (remap_sky_shader(def, remaps_ref, &vfs_res.shaders), faces))
+            .collect();
+        (primary, secondary)
     });
-    let resolved = remapped.or(selected);
-    let resolved_name = resolved.as_ref().map(|d| d.name.to_ascii_lowercase());
+    let resolved_name = resolved.as_ref().map(|(primary, secondary)| {
+        let mut key = primary.name.to_ascii_lowercase();
+        for (def, _) in secondary {
+            key.push('|');
+            key.push_str(&def.name.to_ascii_lowercase());
+        }
+        key
+    });
     if !new_map && *sky_shader == resolved_name {
         return;
     }
     *last_bsp = Some(ptr);
     *sky_shader = resolved_name;
     if !new_map {
-        // A remap swapped the sky: replace the cubes (map entities go with the map anyway).
+        // A remap swapped a sky: replace the skies (map entities go with the map anyway).
         for entity in &existing {
             commands.entity(entity).despawn();
         }
@@ -667,123 +968,57 @@ pub fn spawn_map_sky_system(
     sky_state.main_material = None;
     sky_state.portal_material = None;
 
-    let Some(def) = resolved else {
+    let Some((def, secondary)) = resolved else {
         tracing::info!("map has no sky shader; keeping clear colour");
         return;
     };
 
-    let farbox = def
-        .sky_parms
-        .as_ref()
-        .and_then(|p| p.farbox.as_deref())
-        .and_then(|base| {
-            // Prefer the atlas the background map load decoded (#211).
-            match prefetched.as_deref_mut() {
-                Some(pre) if pre.base == base => pre.atlas.take(),
-                _ => load_farbox(&vfs_res.vfs, base),
-            }
-        })
-        .map(|atlas| skybox_atlas_image(&atlas, &mut images));
-    // `skyParms` nearbox (`DrawSkyBoxInner`): alpha-blended over the clouds (#282).
-    let nearbox = def
-        .sky_parms
-        .as_ref()
-        .and_then(|p| p.nearbox.as_deref())
-        .and_then(|base| load_skybox_atlas(&vfs_res.vfs, base, [0, 0, 0, 0]))
-        .map(|atlas| skybox_atlas_image(&atlas, &mut images).0);
-
-    let mut params = sky_uniform_for_shader(&def, farbox.is_some());
-    if nearbox.is_some() {
-        params.flags |= SKY_FLAG_NEARBOX;
-    }
-    if let Some((_, inset)) = &farbox {
-        params.params.z = *inset;
-    }
-    let flags = TextureLoadFlags {
-        allow_picmip: !def.no_picmip,
-        mipmaps: !def.no_mipmaps,
-    };
-    let stages: Vec<ShaderStage> = sky_cloud_stages(&def).into_iter().cloned().collect();
-    let mut layers: [Option<Handle<Image>>; SKY_MAX_LAYERS] = Default::default();
-    let mut anim_frames = Vec::new();
-    for (i, (slot, stage)) in layers.iter_mut().zip(stages.iter()).enumerate() {
-        let clamped = matches!(stage.map, Some(MapSource::ClampMap(_)));
-        // `animMap` cloud layers cycle through every frame (#282).
-        if let Some(MapSource::AnimMap { frequency, frames }) = &stage.map
-            && frames.len() > 1
-        {
-            let handles: Option<Vec<Handle<Image>>> = frames
-                .iter()
-                .map(|path| {
-                    texture_cache.load_diffuse_if_present(
-                        &vfs_res.vfs,
-                        &mut images,
-                        path,
-                        false,
-                        flags,
-                    )
-                })
-                .collect();
-            if let Some(handles) = handles {
-                anim_frames.push(SkyAnimLayer {
-                    layer: i,
-                    frequency: *frequency,
-                    frames: handles,
-                });
-            }
-        }
-        let loaded = stage
-            .map
-            .as_ref()
-            .and_then(MapSource::primary_texture)
-            .and_then(|path| {
-                texture_cache.load_diffuse_if_present(
-                    &vfs_res.vfs,
-                    &mut images,
-                    path,
-                    clamped,
-                    flags,
-                )
-            });
-        match loaded {
-            Some(handle) => *slot = Some(handle),
-            // Missing cloud image: drop the stage instead of drawing the checkerboard.
-            None => params.layers[i].modes.z &= !Q3_LAYER_ACTIVE,
-        }
-    }
-    let [layer0, layer1, layer2] = layers;
-    let material = SkyMaterial {
-        params,
-        farbox: farbox.map(|(h, _)| h),
-        layer0,
-        layer1,
-        layer2,
-        portal: None,
-        nearbox,
-    };
+    let BuiltSky {
+        material,
+        stages,
+        anim_frames,
+    } = build_sky_material(
+        &def,
+        &vfs_res.vfs,
+        &mut images,
+        &mut texture_cache,
+        prefetched.as_deref_mut(),
+    );
+    let params = material.params;
+    let mut multiview_material = material.clone();
+    multiview_material.params.flags |= SKY_FLAG_VIEW_CENTRED;
     let main = sky_materials.add(material.clone());
     let portal = sky_materials.add(material);
+    let multiview = sky_materials.add(multiview_material);
     let mesh = meshes.add(inward_cube_mesh());
 
-    for (portal_view, handle, layer) in [
-        (false, main.clone(), SKY_MAIN_LAYER),
-        (true, portal.clone(), SKY_PORTAL_LAYER),
+    for (view, handle, layer) in [
+        (SkyView::Main, main.clone(), SKY_MAIN_LAYER),
+        (SkyView::Portal, portal.clone(), SKY_PORTAL_LAYER),
+        (SkyView::Multiview, multiview, SKY_MULTIVIEW_LAYER),
     ] {
+        // The multiview cube is placed around each PIP view by the vertex shader.
+        let scale = if view == SkyView::Multiview {
+            1.0
+        } else {
+            SKY_CUBE_HALF_EXTENT
+        };
         commands.spawn((
-            Name::new(if portal_view {
-                "SkyPortalViewSky"
-            } else {
-                "Sky"
+            Name::new(match view {
+                SkyView::Main => "Sky",
+                SkyView::Portal => "SkyPortalViewSky",
+                SkyView::Multiview => "SkyMultiviewSky",
             }),
             MapEntity,
             SkySurface {
-                portal_view,
+                view,
+                follow_camera: view != SkyView::Multiview,
                 stages: stages.clone(),
                 anim_frames: anim_frames.clone(),
             },
             Mesh3d(mesh.clone()),
             MeshMaterial3d(handle),
-            Transform::from_scale(Vec3::splat(SKY_CUBE_HALF_EXTENT)),
+            Transform::from_scale(Vec3::splat(scale)),
             Visibility::Inherited,
             RenderLayers::layer(layer),
             NoFrustumCulling,
@@ -791,6 +1026,44 @@ pub fn spawn_map_sky_system(
             NotShadowReceiver,
         ));
     }
+
+    // Other sky shaders: drawn on their own BSP sky faces (#282).
+    let mut secondary_names = Vec::new();
+    for (sec_def, faces) in &secondary {
+        let Some(face_mesh) = sky_faces_mesh(bsp, faces) else {
+            continue;
+        };
+        let face_mesh = meshes.add(face_mesh);
+        let built =
+            build_sky_material(sec_def, &vfs_res.vfs, &mut images, &mut texture_cache, None);
+        let mut material = built.material;
+        material.params.flags |= SKY_FLAG_RADIAL;
+        for (view, layer) in [
+            (SkyView::Main, SKY_MAIN_LAYER),
+            (SkyView::Portal, SKY_PORTAL_LAYER),
+            (SkyView::Multiview, SKY_MULTIVIEW_LAYER),
+        ] {
+            commands.spawn((
+                Name::new(format!("SkyFaces {}", sec_def.name)),
+                MapEntity,
+                SkySurface {
+                    view,
+                    follow_camera: false,
+                    stages: built.stages.clone(),
+                    anim_frames: built.anim_frames.clone(),
+                },
+                Mesh3d(face_mesh.clone()),
+                MeshMaterial3d(sky_materials.add(material.clone())),
+                Transform::IDENTITY,
+                Visibility::Inherited,
+                RenderLayers::layer(layer),
+                NotShadowCaster,
+                NotShadowReceiver,
+            ));
+        }
+        secondary_names.push(sec_def.name.clone());
+    }
+
     sky_state.main_material = Some(main);
     sky_state.portal_material = Some(portal);
     tracing::info!(
@@ -800,6 +1073,7 @@ pub fn spawn_map_sky_system(
         cloud_height = params.params.y,
         sky_fog = (params.flags & SKY_FLAG_FOG) != 0,
         portal = portal_state.effective().is_some(),
+        face_skies = ?secondary_names,
         "spawned map sky"
     );
 }
@@ -1017,7 +1291,12 @@ pub fn update_sky_system(
     >,
     portal_cameras: Query<&Transform, (With<SkyPortalCamera>, With<Camera3d>)>,
     mut skies: Query<
-        (&SkySurface, &mut Transform, &MeshMaterial3d<SkyMaterial>),
+        (
+            &SkySurface,
+            &mut Transform,
+            &MeshMaterial3d<SkyMaterial>,
+            Option<&mut Visibility>,
+        ),
         Without<Camera3d>,
     >,
     mut materials: ResMut<Assets<SkyMaterial>>,
@@ -1038,14 +1317,27 @@ pub fn update_sky_system(
         .as_deref()
         .is_some_and(|cfg| cfg.effective(preset, map_name).sky_atmosphere);
 
-    for (surface, mut transform, material) in &mut skies {
-        if surface.portal_view && !portal_active {
+    for (surface, mut transform, material, visibility) in &mut skies {
+        let portal_view = surface.view == SkyView::Portal;
+        let main_view = surface.view == SkyView::Main;
+        // ET draws the sky only while a sky surface is visible (`RB_StageIteratorSky` runs on
+        // the frame's sky polygons): the main view's skies idle while no sky cluster is in its
+        // PVS (#282 / #213).
+        if main_view && let Some(mut visibility) = visibility {
+            let wanted = if state.sky_pvs_culled {
+                Visibility::Hidden
+            } else {
+                Visibility::Inherited
+            };
+            visibility.set_if_neq(wanted);
+        }
+        if portal_view && !portal_active {
             continue;
         }
-        let follow = if surface.portal_view {
-            portal_pos
-        } else {
-            main_pos
+        let follow = match surface.view {
+            _ if !surface.follow_camera => None,
+            SkyView::Portal => portal_pos,
+            _ => main_pos,
         };
         if let Some(pos) = follow
             && transform.translation != pos
@@ -1059,9 +1351,9 @@ pub fn update_sky_system(
         let p_ref = &mat_ref.params;
         let mut new_flags = p_ref.flags;
         set_flag(&mut new_flags, SKY_FLAG_FAST, cvars.fast_sky);
-        let portal_mode = !surface.portal_view && portal_active && !cvars.fast_sky;
+        let portal_mode = main_view && portal_active && !cvars.fast_sky;
         set_flag(&mut new_flags, SKY_FLAG_PORTAL, portal_mode);
-        let atmo_active = sky_atmo_on && !portal_mode && !cvars.fast_sky && !surface.portal_view;
+        let atmo_active = sky_atmo_on && !portal_mode && !cvars.fast_sky && main_view;
         set_flag(&mut new_flags, SKY_FLAG_EXP_ATMOSPHERE, atmo_active);
         set_flag(&mut new_flags, SKY_FLAG_SDR_GRADING, sdr_grading);
 
@@ -1438,7 +1730,8 @@ textures/skies/waves
             .world_mut()
             .spawn((
                 SkySurface {
-                    portal_view: false,
+                    view: SkyView::Main,
+                    follow_camera: true,
                     stages: Vec::new(),
                     anim_frames: Vec::new(),
                 },
@@ -1558,10 +1851,14 @@ textures/skies/waves
         let mut mats = app.world_mut().resource_mut::<Assets<SkyMaterial>>();
         let main = mats.add(SkyMaterial::default());
         let portal = mats.add(SkyMaterial::default());
-        for (handle, portal_view) in [(main.clone(), false), (portal.clone(), true)] {
+        for (handle, view) in [
+            (main.clone(), SkyView::Main),
+            (portal.clone(), SkyView::Portal),
+        ] {
             app.world_mut().spawn((
                 SkySurface {
-                    portal_view,
+                    view,
+                    follow_camera: true,
                     stages: Vec::new(),
                     anim_frames: Vec::new(),
                 },
@@ -1722,5 +2019,290 @@ textures/skies/waves
         );
         let def = fog_on.get("textures/skies/fog_on_sky").expect("sky");
         assert_ne!(sky_uniform_for_shader(def, true).flags & SKY_FLAG_FOG, 0);
+    }
+
+    const DUAL_SKY: &str = r#"
+textures/skies/world_sky
+{
+	surfaceparm sky
+	surfaceparm noimpact
+	skyparms - 256 -
+	{
+		map textures/skies/world_clouds.tga
+	}
+}
+textures/skies/room_sky
+{
+	surfaceparm sky
+	skyparms textures/skies/room_env/sky - -
+}
+"#;
+
+    /// Worldspawn: three `world_sky` quads, one `room_sky` quad and one wall quad; inline model
+    /// `*1`: another `room_sky` quad.
+    fn dual_sky_map() -> BspMap {
+        use etgold_bsp::{
+            BSP_MAGIC, BSP_VERSION, BspDrawVert, BspFace, BspHeader, BspModel, BspShader,
+            BspVisData, FaceType, LUMP_COUNT, LightGrid, LumpDirEntry,
+        };
+        let shader = |name: &str, flags: i32| BspShader {
+            name: name.to_owned(),
+            surface_flags: flags,
+            content_flags: 1,
+        };
+        let mut draw_verts = Vec::new();
+        let mut faces = Vec::new();
+        for (i, shader_num) in [0, 0, 0, 1, 2, 1].into_iter().enumerate() {
+            let z = 512.0 + 64.0 * i as f32;
+            let first_vert = draw_verts.len() as i32;
+            for (x, y) in [(-64.0, -64.0), (64.0, -64.0), (64.0, 64.0), (-64.0, 64.0)] {
+                draw_verts.push(BspDrawVert {
+                    position: glam::Vec3::new(x, y, z),
+                    uv0: glam::Vec2::ZERO,
+                    uv1: glam::Vec2::ZERO,
+                    normal: glam::Vec3::NEG_Z,
+                    color: [255; 4],
+                });
+            }
+            faces.push(BspFace {
+                shader_num,
+                fog_num: -1,
+                face_type: FaceType::Planar,
+                first_vert,
+                num_verts: 4,
+                first_index: 0,
+                num_indexes: 6,
+                lightmap_num: -1,
+                lightmap_x: 0,
+                lightmap_y: 0,
+                lightmap_width: 0,
+                lightmap_height: 0,
+                lightmap_origin: glam::Vec3::ZERO,
+                lightmap_vecs: [glam::Vec3::ZERO; 3],
+                patch_width: 0,
+                patch_height: 0,
+            });
+        }
+        let model = |first_face: i32, num_faces: i32| BspModel {
+            mins: glam::Vec3::splat(-1024.0),
+            maxs: glam::Vec3::splat(1024.0),
+            first_face,
+            num_faces,
+            first_brush: 0,
+            num_brushes: 0,
+        };
+        BspMap {
+            header: BspHeader {
+                magic: BSP_MAGIC,
+                version: BSP_VERSION,
+                lumps: [LumpDirEntry {
+                    offset: 0,
+                    length: 0,
+                }; LUMP_COUNT],
+            },
+            entities: Vec::new(),
+            shaders: vec![
+                shader("textures/skies/world_sky", 0x4),
+                shader("textures/skies/room_sky", 0x4),
+                shader("textures/test/wall", 0),
+            ],
+            planes: Vec::new(),
+            nodes: Vec::new(),
+            leaves: Vec::new(),
+            leaf_faces: Vec::new(),
+            leaf_brushes: Vec::new(),
+            models: vec![model(0, 5), model(5, 1)],
+            brushes: Vec::new(),
+            brush_sides: Vec::new(),
+            draw_verts,
+            draw_indexes: vec![0, 1, 2, 0, 2, 3],
+            fogs: Vec::new(),
+            faces,
+            lightmaps: Vec::new(),
+            light_grid: LightGrid {
+                origin: glam::Vec3::ZERO,
+                cell_size: glam::Vec3::splat(64.0),
+                bounds: [0, 0, 0],
+                cells: Vec::new(),
+            },
+            vis_data: BspVisData::default(),
+        }
+    }
+
+    #[test]
+    fn secondary_sky_shaders_keep_their_own_worldspawn_faces() {
+        let bsp = dual_sky_map();
+        let shaders = lib(DUAL_SKY);
+        let primary = select_sky_shader(&bsp, &shaders).expect("primary sky");
+        assert_eq!(primary.name, "textures/skies/world_sky");
+        let secondary = secondary_sky_faces(&bsp, &shaders, &primary.name);
+        assert_eq!(secondary.len(), 1);
+        assert_eq!(secondary[0].0.name, "textures/skies/room_sky");
+        // Worldspawn face 3 only: the inline model's sky face (5) is not world geometry.
+        assert_eq!(secondary[0].1, vec![3]);
+        // The other way round, the world sky keeps its three faces; walls never become skies.
+        let other = secondary_sky_faces(&bsp, &shaders, "TEXTURES/SKIES/ROOM_SKY");
+        assert_eq!(other.len(), 1);
+        assert_eq!(other[0].1, vec![0, 1, 2]);
+
+        let mesh = sky_faces_mesh(&bsp, &secondary[0].1).expect("face mesh");
+        assert_eq!(mesh.count_vertices(), 4);
+        assert_eq!(mesh.indices().map(Indices::len), Some(6));
+        let Some(bevy::mesh::VertexAttributeValues::Float32x3(pos)) =
+            mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            panic!("positions");
+        };
+        // ET Z-up 704 (face 3) is Bevy Y-up 704.
+        assert!(pos.iter().all(|p| (p[1] - 704.0).abs() < 1e-3));
+        assert!(sky_faces_mesh(&bsp, &[]).is_none());
+    }
+
+    #[test]
+    fn dual_sky_map_spawns_face_skies_for_every_view() {
+        let root = std::env::temp_dir().join(format!("etgold_dual_sky_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("etmain")).expect("etmain dir");
+        let vfs = Vfs::mount(etgold_vfs::VfsConfig::new(&root, "", "etmain")).expect("mount");
+        let mut app = App::new();
+        app.init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<Image>>()
+            .init_resource::<Assets<SkyMaterial>>()
+            .init_resource::<TextureCache>()
+            .init_resource::<SkyRenderState>()
+            .init_resource::<SkyPortalState>()
+            .insert_resource(MapVfsResource {
+                vfs: Arc::new(vfs),
+                shaders: Arc::new(lib(DUAL_SKY)),
+            })
+            .insert_resource(LoadedMapAssets {
+                bsp: Some(Arc::new(dual_sky_map())),
+                ..Default::default()
+            })
+            .add_systems(Update, spawn_map_sky_system);
+        app.update();
+        let _ = std::fs::remove_dir_all(&root);
+
+        let world = app.world_mut();
+        let mut q = world.query::<(
+            &SkySurface,
+            &RenderLayers,
+            &Transform,
+            &MeshMaterial3d<SkyMaterial>,
+            Has<NoFrustumCulling>,
+        )>();
+        let skies: Vec<_> = q
+            .iter(world)
+            .map(|(s, l, t, m, nfc)| (s.view, s.follow_camera, l.clone(), *t, m.0.clone(), nfc))
+            .collect();
+        assert_eq!(skies.len(), 6, "3 cubes + room_sky faces for 3 views");
+        let materials = world.resource::<Assets<SkyMaterial>>();
+        let flags = |h: &Handle<SkyMaterial>| materials.get(h).expect("material").params.flags;
+        for view in [SkyView::Main, SkyView::Portal, SkyView::Multiview] {
+            let layer = match view {
+                SkyView::Main => SKY_MAIN_LAYER,
+                SkyView::Portal => SKY_PORTAL_LAYER,
+                SkyView::Multiview => SKY_MULTIVIEW_LAYER,
+            };
+            let of_view: Vec<_> = skies.iter().filter(|s| s.0 == view).collect();
+            assert_eq!(of_view.len(), 2, "{view:?}: cube + faces");
+            for (_, follow, layers, transform, handle, no_cull) in of_view {
+                assert_eq!(*layers, RenderLayers::layer(layer));
+                let f = flags(handle);
+                if *no_cull {
+                    // The world-sky cube: camera-following, except the view-centred PIP cube.
+                    assert_eq!(f & SKY_FLAG_RADIAL, 0);
+                    assert_eq!(*follow, view != SkyView::Multiview);
+                    assert_eq!(f & SKY_FLAG_VIEW_CENTRED != 0, view == SkyView::Multiview);
+                } else {
+                    // `room_sky` faces: world-placed, radially pushed out, own farbox flag.
+                    assert!(!*follow);
+                    assert_eq!(*transform, Transform::IDENTITY);
+                    assert_ne!(f & SKY_FLAG_RADIAL, 0);
+                    assert_eq!(f & SKY_FLAG_VIEW_CENTRED, 0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn main_view_skies_idle_outside_the_sky_pvs_and_face_skies_stay_in_place() {
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .init_resource::<RenderCvarState>()
+            .init_resource::<SkyRenderState>()
+            .init_resource::<Assets<SkyMaterial>>()
+            .add_systems(Update, update_sky_system);
+        app.world_mut()
+            .spawn((Camera3d::default(), Transform::from_xyz(10.0, 20.0, 30.0)));
+        let spawn = |app: &mut App, view: SkyView, follow_camera: bool| {
+            let material = app
+                .world_mut()
+                .resource_mut::<Assets<SkyMaterial>>()
+                .add(SkyMaterial::default());
+            app.world_mut()
+                .spawn((
+                    SkySurface {
+                        view,
+                        follow_camera,
+                        stages: Vec::new(),
+                        anim_frames: Vec::new(),
+                    },
+                    Transform::default(),
+                    Visibility::Inherited,
+                    MeshMaterial3d(material),
+                ))
+                .id()
+        };
+        let cube = spawn(&mut app, SkyView::Main, true);
+        let faces = spawn(&mut app, SkyView::Main, false);
+        let pip = spawn(&mut app, SkyView::Multiview, false);
+        app.update();
+        assert_eq!(
+            app.world().get::<Transform>(cube).unwrap().translation,
+            Vec3::new(10.0, 20.0, 30.0)
+        );
+        assert_eq!(
+            app.world().get::<Transform>(faces).unwrap().translation,
+            Vec3::ZERO
+        );
+        assert_eq!(
+            app.world().get::<Transform>(pip).unwrap().translation,
+            Vec3::ZERO
+        );
+
+        app.world_mut()
+            .resource_mut::<SkyRenderState>()
+            .sky_pvs_culled = true;
+        app.update();
+        let vis = |app: &App, e: Entity| *app.world().get::<Visibility>(e).unwrap();
+        assert_eq!(vis(&app, cube), Visibility::Hidden);
+        assert_eq!(vis(&app, faces), Visibility::Hidden);
+        // PIPs have their own PVS: the main view's culling never hides their sky.
+        assert_eq!(vis(&app, pip), Visibility::Inherited);
+        app.world_mut()
+            .resource_mut::<SkyRenderState>()
+            .sky_pvs_culled = false;
+        app.update();
+        assert_eq!(vis(&app, cube), Visibility::Inherited);
+    }
+
+    #[test]
+    fn sky_vertex_placement_constants_match_the_shader() {
+        for line in [
+            format!("const SKY_FACE_RADIUS: f32 = {SKY_FACE_RADIUS:.1};"),
+            format!("const SKY_VIEW_RADIUS: f32 = {SKY_VIEW_RADIUS:.1};"),
+            format!(
+                "const SKY_FLAG_RADIAL: u32 = 1u << {}u;",
+                SKY_FLAG_RADIAL.trailing_zeros()
+            ),
+            format!(
+                "const SKY_FLAG_VIEW_CENTRED: u32 = 1u << {}u;",
+                SKY_FLAG_VIEW_CENTRED.trailing_zeros()
+            ),
+        ] {
+            assert!(Q3_SKY_SHADER_SOURCE.contains(&line), "missing `{line}`");
+        }
+        assert!(Q3_SKY_SHADER_SOURCE.contains("@vertex"));
     }
 }
