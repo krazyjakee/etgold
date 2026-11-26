@@ -6,16 +6,17 @@
 use std::sync::Arc;
 
 use bevy::asset::RenderAssetUsages;
+use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use etgold_bsp::{BspEntity, BspMap, FaceType};
-use etgold_physics::MASK_SOLID;
+use etgold_physics::{ClipMap, MASK_SOLID};
 
 use super::bsp_loader::{LoadedMapAssets, MapVfsResource, PvsCluster, TextureCache};
 use super::coords::{bevy_to_et_pos, et_to_bevy_pos};
 use super::fog::MapCollision;
-use super::image_quality::{RenderCvarState, TextureLoadFlags};
+use super::image_quality::RenderCvarState;
 use super::lighting::MapEntity;
 use super::sky::SkyPortalCamera;
 use crate::vfx::smoke::{ActiveSmokePlume, smoke_occludes_sightline};
@@ -118,13 +119,20 @@ impl FlareFade {
     /// Advances the fade by `dt` seconds: intensity ramps towards `1` while visible and
     /// towards `0` while occluded at `rate` per second (`r_flareFade`).
     pub fn step(&mut self, visible: bool, dt: f32, rate: f32) {
-        self.visible = visible;
+        self.step_toward(if visible { 1.0 } else { 0.0 }, dt, rate);
+    }
+
+    /// Advances the fade by `dt` seconds smoothly toward `target` (clamped to `[0, 1]`) at
+    /// `rate` per second (`r_flareFade`).
+    pub fn step_toward(&mut self, target: f32, dt: f32, rate: f32) {
+        let target = target.clamp(0.0, 1.0);
+        self.visible = target > 0.0;
         let delta = dt.max(0.0) * rate.max(0.0);
-        self.intensity = if visible {
-            (self.intensity + delta).min(1.0)
+        if self.intensity < target {
+            self.intensity = (self.intensity + delta).min(target);
         } else {
-            (self.intensity - delta).max(0.0)
-        };
+            self.intensity = (self.intensity - delta).max(target);
+        }
     }
 
     /// ET drops flares that were not added this frame (off-screen / too far): the next time
@@ -150,6 +158,105 @@ pub fn flare_in_view_cone(to_flare: Vec3, forward: Vec3, fov_x: f32) -> bool {
     d.dot(forward) > (fov_x * 0.5).cos()
 }
 
+/// Extra angular margin (radians, ~12°) past the screen diagonal over which a corona's wide
+/// atmospheric halo smoothly fades out instead of popping at viewport edges.
+const VIEW_CONE_MARGIN_RAD: f32 = 0.21;
+
+/// Fraction of `cg_coronafardist` where coronas begin smoothly attenuating toward zero.
+const CORONA_FAR_FADE_START: f32 = 0.75;
+
+/// Smooth `[0, 1]` view-cone weight for a flare at `to_flare` (ET space) covering the full
+/// viewport diagonal (`fov_x`, `fov_y`) plus a soft outer feather margin so streetlamp glows
+/// never pop out at screen corners or grazing viewing angles.
+#[must_use]
+pub fn flare_view_cone_weight(to_flare: Vec3, forward: Vec3, fov_x: f32, fov_y: f32) -> f32 {
+    let dir = to_flare.normalize_or_zero();
+    let fwd = forward.normalize_or_zero();
+    if dir == Vec3::ZERO || fwd == Vec3::ZERO {
+        return 0.0;
+    }
+    let tan_x = (fov_x * 0.5).tan().max(1e-3);
+    let tan_y = (fov_y * 0.5).tan().max(1e-3);
+    let inner = (tan_x * tan_x + tan_y * tan_y).sqrt().atan();
+    let outer = (inner + VIEW_CONE_MARGIN_RAD).min(std::f32::consts::FRAC_PI_2 - 0.02);
+    let cos_inner = inner.cos();
+    let cos_outer = outer.cos();
+    let cos_angle = dir.dot(fwd);
+    if cos_angle >= cos_inner {
+        1.0
+    } else if cos_angle <= cos_outer || cos_inner <= cos_outer {
+        0.0
+    } else {
+        let t = ((cos_angle - cos_outer) / (cos_inner - cos_outer)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    }
+}
+
+/// Smooth `[0, 1]` distance weight for a corona at `dist` against `cg_coronafardist`.
+#[must_use]
+pub fn corona_distance_weight(dist: f32, far_dist: f32) -> f32 {
+    if far_dist <= 0.0 || dist >= far_dist {
+        return 0.0;
+    }
+    let fade_start = far_dist * CORONA_FAR_FADE_START;
+    if dist <= fade_start {
+        return 1.0;
+    }
+    let t = ((far_dist - dist) / (far_dist - fade_start)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Multi-point clearance probe cluster around `source` (ET Z-up) so lamp hoods, posts, glass
+/// cages, and wall-mounted flare surfaces do not falsely self-occlude the bulb at viewing angles.
+#[must_use]
+pub fn flare_probe_points(eye: Vec3, source: FlareSource) -> [Vec3; 6] {
+    let base = match source.kind {
+        FlareKind::Surface { normal } => source.origin + normal.normalize_or_zero() * 3.0,
+        FlareKind::Corona => source.origin,
+    };
+    let to_flare = base - eye;
+    let dist = to_flare.length();
+    let dir = to_flare.normalize_or_zero();
+    let clearance = (source.scale.clamp(0.5, 2.0) * 6.0).min(dist * 0.25);
+    let right = dir
+        .cross(Vec3::Z)
+        .try_normalize()
+        .unwrap_or_else(|| dir.cross(Vec3::Y).normalize_or(Vec3::X));
+    [
+        base,
+        base - dir * clearance,
+        base - Vec3::Z * clearance,
+        base + right * clearance,
+        base - right * clearance,
+        base + Vec3::Z * (clearance * 0.5),
+    ]
+}
+
+/// Evaluates world-geometry visibility of `source` from `eye` in `[0, 1]` using a multi-point
+/// clearance cluster. Unobstructed sources early-out on the first ray; lamp hoods/posts that
+/// graze only the center stay visible via the clearance probes, while real walls block all 6.
+#[must_use]
+pub fn flare_visibility_fraction(clip: &ClipMap, eye: Vec3, source: FlareSource) -> f32 {
+    let probes = flare_probe_points(eye, source);
+    let is_clear = |target: Vec3| {
+        let tr = clip.box_trace(eye, target, Vec3::ZERO, Vec3::ZERO, 0, MASK_SOLID);
+        tr.fraction >= 1.0 && !tr.start_solid
+    };
+    if is_clear(probes[0]) {
+        return 1.0;
+    }
+    let mut clear = 0u32;
+    for &probe in &probes[1..] {
+        if is_clear(probe) {
+            clear += 1;
+            if clear >= 2 {
+                return 1.0;
+            }
+        }
+    }
+    if clear == 1 { 0.55 } else { 0.0 }
+}
+
 /// Billboard of one [`FlareSource`].
 #[derive(Component, Debug, Clone)]
 pub struct FlareBillboard {
@@ -165,9 +272,9 @@ pub struct FlareBillboard {
     /// flares draw with it so they batch instead of each binding its own material. `None`
     /// keeps the flare on [`Self::material`].
     pub shared: Option<Handle<StandardMaterial>>,
-    /// Last world occlusion trace: `(eye, unobstructed)`. The world clip is static, so a
+    /// Last world occlusion trace: `(eye, visibility_fraction)`. The world clip is static, so a
     /// stationary eye reuses it instead of re-tracing every frame.
-    pub last_trace: Option<(Vec3, bool)>,
+    pub last_trace: Option<(Vec3, f32)>,
 }
 
 /// Marks a [`FlareBillboard`] spawned as the child of a networked `ET_CORONA` entity (#286):
@@ -217,9 +324,33 @@ pub fn corona_billboard_bundle(
 /// private material is only rewritten past a `1e-3` change, so this is visually identical).
 const FLARE_FULL_INTENSITY: f32 = 1.0 - 1e-3;
 
-fn flare_material(color: Vec3, alpha: f32, texture: &Handle<Image>) -> StandardMaterial {
+/// Linear HDR radiance multiplier for the corona's hot incandescent core; outer exponential
+/// halo texels stay soft and translucent while the center engages subtle HDR bloom.
+const CORONA_HDR_GAIN: f32 = 2.0;
+
+/// Quad expansion factor around [`flare_world_half_size`] so the wide exponential atmospheric
+/// halo has room to decay to zero without clipping against the quad boundary.
+const CORONA_HALO_EXPANSION: f32 = 1.65;
+
+/// Minimal pull toward the eye (ET units) so the glow clears the lamp bulb surface without
+/// detaching from the fixture like a floating billboard at close range.
+const MAX_BULB_PULL: f32 = 5.0;
+
+fn flare_base_color(color: Vec3, intensity: f32) -> Color {
+    // Scale RGB directly (with alpha = 1.0) so `AlphaMode::Add` (`One + One` in Bevy PBR)
+    // fades smoothly with `intensity` and drives linear HDR radiance > 1.0 at the hot core.
+    let gain = intensity.clamp(0.0, 1.0) * CORONA_HDR_GAIN;
+    Color::LinearRgba(LinearRgba::new(
+        color.x * gain,
+        color.y * gain,
+        color.z * gain,
+        1.0,
+    ))
+}
+
+fn flare_material(color: Vec3, intensity: f32, texture: &Handle<Image>) -> StandardMaterial {
     StandardMaterial {
-        base_color: Color::LinearRgba(LinearRgba::new(color.x, color.y, color.z, alpha)),
+        base_color: flare_base_color(color, intensity),
         base_color_texture: Some(texture.clone()),
         unlit: true,
         alpha_mode: AlphaMode::Add,
@@ -230,19 +361,51 @@ fn flare_material(color: Vec3, alpha: f32, texture: &Handle<Image>) -> StandardM
     }
 }
 
-fn procedural_flare_image() -> Image {
-    const SIZE: u32 = 64;
+/// Physically-inspired layered radial halo profile in linear radiance `[0, 1]` at normalized
+/// quad coordinates `(dx, dy)` in `[-1, 1]`: hot incandescent Gaussian core + soft inner optical
+/// glare + wide exponential atmospheric scattering falloff + subtle diffraction glint, windowed
+/// smoothly to exact zero at `r = 1.0`.
+#[must_use]
+pub fn corona_halo_radiance(dx: f32, dy: f32) -> f32 {
+    let r = (dx * dx + dy * dy).sqrt();
+    if r >= 1.0 {
+        return 0.0;
+    }
+    let edge = ((1.0 - r) / 0.25).clamp(0.0, 1.0);
+    let window = edge * edge * (3.0 - 2.0 * edge);
+    let core = (-r * r * 52.0).exp();
+    let inner = (-r * r * 10.0).exp();
+    let halo = (-r * 3.8).exp();
+    let glint = ((-dx.abs() * 14.0).exp() * (-dy * dy * 180.0).exp()
+        + (-dy.abs() * 14.0).exp() * (-dx * dx * 180.0).exp())
+        * 0.055;
+    ((core * 0.68 + inner * 0.22 + halo * 0.16 + glint) * window).clamp(0.0, 1.0)
+}
+
+fn linear_to_srgb_u8(linear: f32) -> u8 {
+    let l = linear.clamp(0.0, 1.0);
+    let s = if l <= 0.003_130_8 {
+        l * 12.92
+    } else {
+        1.055 * l.powf(1.0 / 2.4) - 0.055
+    };
+    (s.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+/// High-resolution sRGB-encoded simulated HDR radial halo texture (sRGB encoding allocates extra
+/// precision to the dim exponential atmospheric tail to eliminate concentric 8-bit banding).
+fn simulated_corona_image() -> Image {
+    const SIZE: u32 = 256;
     let mut data = Vec::with_capacity((SIZE * SIZE * 4) as usize);
     for y in 0..SIZE {
+        let dy = (y as f32 + 0.5) / SIZE as f32 * 2.0 - 1.0;
         for x in 0..SIZE {
             let dx = (x as f32 + 0.5) / SIZE as f32 * 2.0 - 1.0;
-            let dy = (y as f32 + 0.5) / SIZE as f32 * 2.0 - 1.0;
-            let v = (1.0 - (dx * dx + dy * dy).sqrt()).clamp(0.0, 1.0).powi(2);
-            let b = (v * 255.0) as u8;
+            let b = linear_to_srgb_u8(corona_halo_radiance(dx, dy));
             data.extend_from_slice(&[b, b, b, 255]);
         }
     }
-    Image::new(
+    let mut image = Image::new(
         Extent3d {
             width: SIZE,
             height: SIZE,
@@ -252,7 +415,17 @@ fn procedural_flare_image() -> Image {
         data,
         TextureFormat::Rgba8UnormSrgb,
         RenderAssetUsages::default(),
-    )
+    );
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::ClampToEdge,
+        address_mode_v: ImageAddressMode::ClampToEdge,
+        address_mode_w: ImageAddressMode::ClampToEdge,
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        mipmap_filter: ImageFilterMode::Linear,
+        ..default()
+    });
+    image
 }
 
 /// Spawns flare billboards when a new BSP is loaded.
@@ -260,11 +433,11 @@ fn procedural_flare_image() -> Image {
 pub fn spawn_map_flares_system(
     mut commands: Commands,
     loaded_map: Res<LoadedMapAssets>,
-    vfs_res: Option<Res<MapVfsResource>>,
+    _vfs_res: Option<Res<MapVfsResource>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    mut texture_cache: ResMut<TextureCache>,
+    _texture_cache: ResMut<TextureCache>,
     mut last_bsp: Local<Option<usize>>,
 ) {
     if !loaded_map.is_changed() {
@@ -283,16 +456,7 @@ pub fn spawn_map_flares_system(
     if sources.is_empty() {
         return;
     }
-    let flags = TextureLoadFlags {
-        allow_picmip: false,
-        mipmaps: true,
-    };
-    let texture = vfs_res
-        .as_ref()
-        .and_then(|res| {
-            texture_cache.load_diffuse_if_present(&res.vfs, &mut images, FLARE_TEXTURE, true, flags)
-        })
-        .unwrap_or_else(|| images.add(procedural_flare_image()));
+    let texture = images.add(simulated_corona_image());
     let quad = meshes.add(Rectangle::new(2.0, 2.0));
 
     let mut shared: std::collections::HashMap<[u32; 3], Handle<StandardMaterial>> =
@@ -415,8 +579,16 @@ pub fn update_flares_system(
             FlareKind::Corona => 1.0,
         };
         let trace_all = cvars.coronas == 2 && source.kind == FlareKind::Corona;
-        let in_cone = flare_in_view_cone(to_flare, forward, fov_x);
-        let too_far = matches!(source.kind, FlareKind::Corona) && dist > cvars.corona_far_dist;
+        let cone_weight = if trace_all {
+            1.0
+        } else {
+            flare_view_cone_weight(to_flare, forward, fov_x, fov_y)
+        };
+        let dist_weight = if matches!(source.kind, FlareKind::Corona) && !trace_all {
+            corona_distance_weight(dist, cvars.corona_far_dist)
+        } else {
+            1.0
+        };
         let pvs_visible = match (bsp, pvs) {
             (Some(b), Some(c)) => c.is_visible_from(b, cam_cluster),
             _ => true,
@@ -424,24 +596,25 @@ pub fn update_flares_system(
 
         let mut fade = flare.fade;
         let mut last_trace = flare.last_trace;
-        if !enabled || (!trace_all && (!in_cone || too_far || !pvs_visible)) {
+        if !enabled || (!trace_all && !pvs_visible) {
             fade.reset();
+        } else if !trace_all && (cone_weight <= 0.0 || dist_weight <= 0.0) {
+            // Smoothly fade out across view-cone and far-distance edges instead of popping.
+            fade.step_toward(0.0, dt, cvars.flare_fade);
         } else if facing > 0.0 {
-            let world_visible = match (collision.clip.as_ref(), last_trace) {
-                (None, _) => true,
-                (Some(_), Some((at, unobstructed))) if at == eye => unobstructed,
+            let world_vis = match (collision.clip.as_ref(), last_trace) {
+                (None, _) => 1.0,
+                (Some(_), Some((at, vis))) if at == eye => vis,
                 (Some(clip), _) => {
-                    let unobstructed = clip
-                        .box_trace(eye, source.origin, Vec3::ZERO, Vec3::ZERO, 0, MASK_SOLID)
-                        .fraction
-                        >= 1.0;
-                    last_trace = Some((eye, unobstructed));
-                    unobstructed
+                    let vis = flare_visibility_fraction(clip, eye, source);
+                    last_trace = Some((eye, vis));
+                    vis
                 }
             };
             let smoke_occluded = !plumes.is_empty()
                 && smoke_occludes_sightline(&plumes, eye_bevy, et_to_bevy_pos(source.origin));
-            fade.step(world_visible && !smoke_occluded, dt, cvars.flare_fade);
+            let target = if smoke_occluded { 0.0 } else { world_vis };
+            fade.step_toward(target, dt, cvars.flare_fade);
         }
         // A back-facing flare surface draws nothing: skip its trace and hold the fade.
         if fade != flare.fade || last_trace != flare.last_trace {
@@ -449,7 +622,7 @@ pub fn update_flares_system(
             flare.last_trace = last_trace;
         }
 
-        let intensity = fade.intensity * facing;
+        let intensity = fade.intensity * facing * cone_weight * dist_weight;
         let target_vis = if intensity > 1e-3 {
             Visibility::Inherited
         } else {
@@ -466,12 +639,7 @@ pub fn update_flares_system(
                 if (intensity - flare.applied).abs() > 1e-3 {
                     flare.applied = intensity;
                     if let Some(mut mat) = materials.get_mut(&flare.material) {
-                        mat.base_color = Color::LinearRgba(LinearRgba::new(
-                            source.color.x,
-                            source.color.y,
-                            source.color.z,
-                            intensity,
-                        ));
+                        mat.base_color = flare_base_color(source.color, intensity);
                     }
                 }
                 flare.material.clone()
@@ -483,12 +651,17 @@ pub fn update_flares_system(
             mesh_material.0 = target_material;
         }
 
-        // Screen-aligned billboard, pulled slightly towards the eye so the lamp geometry it
-        // sits in does not clip it (visibility is decided by the trace, as in ET).
+        // Camera-facing volumetric halo centered on the bulb with minimal clearance pull so it
+        // hugs the lamp fixture instead of floating detached in mid-air at close range.
         let depth = to_flare.dot(forward.normalize_or_zero()).max(1.0);
-        let half = flare_world_half_size(depth, cvars.flare_size, source.scale, fov_x);
-        let pull = (dist * 0.5).min(16.0);
-        let pos = source.origin - to_flare_dir * pull;
+        let half = flare_world_half_size(depth, cvars.flare_size, source.scale, fov_x)
+            * CORONA_HALO_EXPANSION;
+        let surface_offset = match source.kind {
+            FlareKind::Surface { normal } => normal.normalize_or_zero() * 2.0,
+            FlareKind::Corona => Vec3::ZERO,
+        };
+        let pull = (dist * 0.12).min(MAX_BULB_PULL);
+        let pos = source.origin + surface_offset - to_flare_dir * pull;
         let billboard = Transform {
             translation: et_to_bevy_pos(pos),
             rotation: cam_rotation,
@@ -786,5 +959,190 @@ mod tests {
             .expect("flare");
         assert!(flare.fade.visible);
         assert!(flare.fade.intensity > 0.5);
+    }
+
+    fn box_clip(mins: glam::Vec3, maxs: glam::Vec3) -> ClipMap {
+        use etgold_bsp::{
+            BSP_MAGIC, BSP_VERSION, BspBrush, BspBrushSide, BspHeader, BspLeaf, BspModel, BspNode,
+            BspPlane, BspShader, BspVisData, LUMP_COUNT, LightGrid, LumpDirEntry,
+        };
+        let mut planes = vec![BspPlane {
+            normal: glam::Vec3::X,
+            dist: 0.0,
+        }];
+        let mut brush_sides = Vec::new();
+        for (normal, dist) in [
+            (glam::Vec3::X, maxs.x),
+            (-glam::Vec3::X, -mins.x),
+            (glam::Vec3::Y, maxs.y),
+            (-glam::Vec3::Y, -mins.y),
+            (glam::Vec3::Z, maxs.z),
+            (-glam::Vec3::Z, -mins.z),
+        ] {
+            brush_sides.push(BspBrushSide {
+                plane_num: planes.len() as i32,
+                shader_num: 0,
+            });
+            planes.push(BspPlane { normal, dist });
+        }
+        let leaf = |cluster: i32, lmins: [i32; 3], lmaxs: [i32; 3]| BspLeaf {
+            cluster,
+            area: 0,
+            mins: lmins,
+            maxs: lmaxs,
+            first_leaf_face: 0,
+            num_leaf_faces: 0,
+            first_leaf_brush: 0,
+            num_leaf_brushes: 1,
+        };
+        let bsp = BspMap {
+            header: BspHeader {
+                magic: BSP_MAGIC,
+                version: BSP_VERSION,
+                lumps: [LumpDirEntry {
+                    offset: 0,
+                    length: 0,
+                }; LUMP_COUNT],
+            },
+            entities: Vec::new(),
+            shaders: vec![BspShader {
+                name: "textures/common/solid".to_owned(),
+                surface_flags: 0,
+                content_flags: etgold_physics::CONTENTS_SOLID as i32,
+            }],
+            planes,
+            nodes: vec![BspNode {
+                plane: 0,
+                children: [-1, -2],
+                mins: [-4096; 3],
+                maxs: [4096; 3],
+            }],
+            leaves: vec![
+                leaf(0, [0, -4096, -4096], [4096; 3]),
+                leaf(1, [-4096; 3], [0, 4096, 4096]),
+            ],
+            leaf_faces: Vec::new(),
+            leaf_brushes: vec![0],
+            models: vec![BspModel {
+                mins: glam::Vec3::splat(-4096.0),
+                maxs: glam::Vec3::splat(4096.0),
+                first_face: 0,
+                num_faces: 0,
+                first_brush: 0,
+                num_brushes: 1,
+            }],
+            brushes: vec![BspBrush {
+                first_side: 0,
+                num_sides: 6,
+                shader_num: 0,
+            }],
+            brush_sides,
+            draw_verts: Vec::new(),
+            draw_indexes: Vec::new(),
+            fogs: Vec::new(),
+            faces: Vec::new(),
+            lightmaps: Vec::new(),
+            light_grid: LightGrid::empty(),
+            vis_data: BspVisData::default(),
+        };
+        ClipMap::from_bsp(&bsp)
+    }
+
+    #[test]
+    fn multipoint_probe_clears_lamp_hood_and_blocks_behind_wall() {
+        let eye = Vec3::new(0.0, 0.0, 64.0);
+        let source = FlareSource {
+            origin: Vec3::new(0.0, 200.0, 64.0),
+            color: Vec3::ONE,
+            scale: 1.0,
+            kind: FlareKind::Corona,
+        };
+
+        // Thin streetlamp post/hood centered directly on the corona origin: a single point trace
+        // hits it (self-occlusion), but the multi-point clearance cluster sees around the fixture.
+        let post_clip = box_clip(
+            glam::Vec3::new(-2.0, 198.0, 62.0),
+            glam::Vec3::new(2.0, 202.0, 70.0),
+        );
+        assert!(
+            post_clip
+                .box_trace(eye, source.origin, Vec3::ZERO, Vec3::ZERO, 0, MASK_SOLID)
+                .fraction
+                < 1.0,
+            "single-point ray should hit the lamp fixture"
+        );
+        assert_eq!(
+            flare_visibility_fraction(&post_clip, eye, source),
+            1.0,
+            "multi-point clearance cluster must keep streetlamp visible past its own hood/post"
+        );
+
+        // Full solid wall between viewer and lamp blocks every probe.
+        let wall_clip = box_clip(
+            glam::Vec3::new(-128.0, 96.0, 0.0),
+            glam::Vec3::new(128.0, 104.0, 128.0),
+        );
+        assert_eq!(
+            flare_visibility_fraction(&wall_clip, eye, source),
+            0.0,
+            "solid wall must still occlude the flare completely"
+        );
+    }
+
+    #[test]
+    fn view_cone_weight_covers_screen_corners_and_fades_smoothly() {
+        let fov_y = 73.7_f32.to_radians();
+        let fov_x = 2.0 * ((fov_y * 0.5).tan() * (16.0 / 9.0)).atan();
+        // Screen corner lies outside horizontal half-FOV but inside viewport diagonal.
+        let corner_dir = Vec3::new(
+            (fov_x * 0.5).tan() * 0.98,
+            1.0,
+            (fov_y * 0.5).tan() * 0.98,
+        );
+        assert!(
+            !flare_in_view_cone(corner_dir, Vec3::Y, fov_x),
+            "old horizontal-only test cut off screen corners"
+        );
+        assert_eq!(
+            flare_view_cone_weight(corner_dir, Vec3::Y, fov_x, fov_y),
+            1.0,
+            "new diagonal cone must keep screen-corner lights at full weight"
+        );
+
+        // Just past the screen corner: smooth feather between 0 and 1.
+        let diag = (fov_x * 0.5).tan().hypot((fov_y * 0.5).tan()).atan();
+        let mid_margin = diag + VIEW_CONE_MARGIN_RAD * 0.5;
+        let margin_dir = Vec3::new(mid_margin.sin(), mid_margin.cos(), 0.0);
+        let w = flare_view_cone_weight(margin_dir, Vec3::Y, fov_x, fov_y);
+        assert!(w > 0.1 && w < 0.9, "expected smooth feather, got {w}");
+
+        // Behind camera: zero weight, and `update_flares_system` fades instead of hard-resetting.
+        assert_eq!(
+            flare_view_cone_weight(Vec3::NEG_Y, Vec3::Y, fov_x, fov_y),
+            0.0
+        );
+        let mut fade = FlareFade {
+            visible: true,
+            intensity: 1.0,
+        };
+        fade.step_toward(0.0, 1.0 / 60.0, 7.0);
+        assert!(
+            fade.intensity > 0.8 && fade.intensity < 1.0,
+            "turning away must fade smoothly rather than hard-resetting to 0"
+        );
+    }
+
+    #[test]
+    fn simulated_corona_profile_has_bright_core_smooth_halo_and_zero_edge() {
+        let center = corona_halo_radiance(0.0, 0.0);
+        let mid_core = corona_halo_radiance(0.15, 0.0);
+        let outer_halo = corona_halo_radiance(0.55, 0.0);
+        let edge = corona_halo_radiance(1.0, 0.0);
+        let corner = corona_halo_radiance(0.85, 0.85);
+        assert!((center - 1.0).abs() < 1e-5, "hot core center = {center}");
+        assert!(mid_core > outer_halo && outer_halo > 0.01);
+        assert!(mid_core < center);
+        assert_eq!(edge, 0.0, "quad edge must be exact zero");
+        assert_eq!(corner, 0.0, "quad corner must be exact zero");
     }
 }
