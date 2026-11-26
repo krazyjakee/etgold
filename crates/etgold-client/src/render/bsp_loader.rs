@@ -3575,6 +3575,25 @@ pub fn pvs_visibility_system(
     }
 }
 
+/// Slab test: whether the ray `origin + t * dir`, `t` in `(0, max_t)`, can touch the box
+/// `mins..=maxs` (cheap pre-reject before per-triangle tests).
+fn ray_hits_aabb(
+    origin: glam::Vec3,
+    dir: glam::Vec3,
+    mins: glam::Vec3,
+    maxs: glam::Vec3,
+    max_t: f32,
+) -> bool {
+    let inv = dir.recip();
+    let t0 = (mins - origin) * inv;
+    let t1 = (maxs - origin) * inv;
+    // Axes the ray is parallel to yield `NaN` / `inf`; `min` / `max` drop the `NaN`s.
+    let near = t0.min(t1).max_element().max(0.0);
+    let far = t0.max(t1).min_element().min(max_t);
+    // Inclusive with a small slack so grazing hits the triangle test would accept still pass.
+    near <= far + 1e-3
+}
+
 /// Möller–Trumbore ray-triangle intersection returning distance `t > 0.001` if hit.
 fn ray_triangle_intersect(
     origin: glam::Vec3,
@@ -3675,6 +3694,20 @@ pub fn raycast_bsp_shader(
                 };
                 if verts.is_empty() || indices.len() < 3 {
                     continue;
+                }
+                // Bounding-box pre-reject for triangle soups (#218): most worldspawn meshes
+                // are nowhere near the centre ray.
+                if face.face_type == FaceType::Mesh {
+                    let (mins, maxs) = verts.iter().fold(
+                        (
+                            glam::Vec3::splat(f32::INFINITY),
+                            glam::Vec3::splat(f32::NEG_INFINITY),
+                        ),
+                        |(lo, hi), v| (lo.min(v.position), hi.max(v.position)),
+                    );
+                    if !ray_hits_aabb(origin_et, dir, mins - 1.0, maxs + 1.0, best_t) {
+                        continue;
+                    }
                 }
                 // Fast O(1) ray-plane distance pre-reject for planar faces.
                 if face.face_type == FaceType::Planar {
@@ -3832,16 +3865,19 @@ pub fn update_crosshair_shader_system(
         ),
     >,
     mut info: ResMut<CrosshairShaderInfo>,
+    mut last_ray: Local<Option<(glam::Vec3, glam::Vec3, usize, usize)>>,
 ) {
     let enabled = devtools.as_ref().is_some_and(|d| d.show_shader_names);
     if !enabled {
+        *last_ray = None;
         if info.shader_name.is_some() {
             *info = CrosshairShaderInfo::default();
         }
         return;
     }
     let Some(bsp) = loaded_map.bsp.as_deref() else {
-        *info = CrosshairShaderInfo::default();
+        *last_ray = None;
+        info.set_if_neq(CrosshairShaderInfo::default());
         return;
     };
     let Some(cam_tf) = camera_query.iter().next() else {
@@ -3850,7 +3886,20 @@ pub fn update_crosshair_shader_system(
     let origin_et = bevy_to_et_pos(cam_tf.translation());
     let forward_et = bevy_to_et_normal(*cam_tf.forward());
     let clipmap = collision.as_ref().and_then(|c| c.clip.as_deref());
-    *info = raycast_bsp_shader(bsp, clipmap, origin_et, forward_et, 8192.0);
+    // The world is static: a still camera re-reads the same face, so skip the re-trace (#218).
+    let ray = (
+        origin_et,
+        forward_et,
+        std::ptr::from_ref(bsp) as usize,
+        clipmap.map_or(0, |c| std::ptr::from_ref(c) as usize),
+    );
+    if *last_ray == Some(ray) {
+        return;
+    }
+    *last_ray = Some(ray);
+    info.set_if_neq(raycast_bsp_shader(
+        bsp, clipmap, origin_et, forward_et, 8192.0,
+    ));
 }
 
 #[cfg(test)]
@@ -4334,6 +4383,25 @@ mod tests {
             1
         );
         assert_eq!(locked, None);
+    }
+
+    #[test]
+    fn ray_aabb_pre_reject_matches_slab_geometry() {
+        let (lo, hi) = (glam::Vec3::splat(-1.0), glam::Vec3::splat(1.0));
+        let o = glam::Vec3::new(-10.0, 0.0, 0.0);
+        assert!(ray_hits_aabb(o, glam::Vec3::X, lo, hi, 100.0));
+        // Too short, behind, or parallel outside the slab.
+        assert!(!ray_hits_aabb(o, glam::Vec3::X, lo, hi, 5.0));
+        assert!(!ray_hits_aabb(o, glam::Vec3::NEG_X, lo, hi, 100.0));
+        assert!(!ray_hits_aabb(
+            glam::Vec3::new(-10.0, 5.0, 0.0),
+            glam::Vec3::X,
+            lo,
+            hi,
+            100.0
+        ));
+        // Origin inside the box always passes.
+        assert!(ray_hits_aabb(glam::Vec3::ZERO, glam::Vec3::Y, lo, hi, 0.5));
     }
 
     #[test]

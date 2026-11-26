@@ -360,10 +360,23 @@ pub fn muzzle_flash_shooter(out: &CGameOutput, origin: glam::Vec3) -> Option<i32
 /// Returns `true` if `entity_num` fired a weapon this frame without allocating a `HashSet`.
 #[must_use]
 pub fn entity_fired_this_frame(out: &CGameOutput, entity_num: i32) -> bool {
-    out.vfx
-        .iter()
-        .filter(|v| matches!(v.kind, VfxKind::MuzzleFlash | VfxKind::FlameStream))
-        .any(|v| muzzle_flash_shooter(out, v.origin) == Some(entity_num))
+    // O(A) pre-check (#218): without a spatial sound of its own the entity cannot have fired,
+    // which skips the per-flash audio scans on almost every frame.
+    let has_own_sound = out.audio.iter().any(|a| {
+        matches!(
+            a,
+            CGameAudioEvent::Spatial {
+                entity_num: Some(n),
+                ..
+            } if *n == entity_num
+        )
+    });
+    has_own_sound
+        && out
+            .vfx
+            .iter()
+            .filter(|v| matches!(v.kind, VfxKind::MuzzleFlash | VfxKind::FlameStream))
+            .any(|v| muzzle_flash_shooter(out, v.origin) == Some(entity_num))
 }
 
 /// Populates `shooters` with every entity that fired this frame in $O(V + A)$ time using reusable
@@ -679,11 +692,14 @@ pub fn record_muzzle_anchors_system(
 ) {
     anchors.entities.clear();
     for (anchor, transform) in &nodes {
-        let (_, rotation, translation) = transform.to_scale_rotation_translation();
-        // The node's local +X is the tag's forward axis (ET +X).
+        // The node's local +X is the tag's forward axis (ET +X): the normalized first basis
+        // column, sign-corrected for mirrored bases exactly like
+        // `to_scale_rotation_translation`, without its full rotation extraction (#218).
+        let basis = transform.affine().matrix3;
+        let forward = (Vec3::from(basis.x_axis) * basis.determinant().signum()).normalize_or_zero();
         anchors
             .entities
-            .insert(anchor.entity_num, (translation, rotation * Vec3::X));
+            .insert(anchor.entity_num, (transform.translation(), forward));
     }
 }
 

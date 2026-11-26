@@ -498,8 +498,52 @@ pub fn apply_brightness_to_camera(
     entity_commands.insert(brightness.color_grading());
 }
 
+/// The camera-facing subset of a [`PresetProfile`] plus the brightness grading: the exact
+/// inputs of [`apply_preset_to_camera`] / [`apply_brightness_to_camera`]. Cached by
+/// [`apply_render_settings_system`] so unrelated `RenderSettings` / `RenderCvarState` writes
+/// (`r_fastsky`, `r_flares`, a preset switch's follow-up cvar mirror, ...) never re-insert or
+/// remove camera components (#218).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CameraPresetKey {
+    hdr_enabled: bool,
+    bloom_intensity: Option<f32>,
+    tonemapping: Tonemapping,
+    deband_dither: DebandDither,
+    ssao_quality: Option<ScreenSpaceAmbientOcclusionQualityLevel>,
+    msaa: Msaa,
+    fxaa_enabled: bool,
+}
+
+impl CameraPresetKey {
+    /// Camera-facing fields of `profile`.
+    #[must_use]
+    pub const fn from_profile(profile: &PresetProfile) -> Self {
+        Self {
+            hdr_enabled: profile.hdr_enabled,
+            bloom_intensity: profile.bloom_intensity,
+            tonemapping: profile.tonemapping,
+            deband_dither: profile.deband_dither,
+            ssao_quality: profile.ssao_quality,
+            msaa: profile.msaa,
+            fxaa_enabled: profile.fxaa_enabled,
+        }
+    }
+}
+
+/// What [`apply_render_settings_system`] last applied to every camera.
+#[derive(Debug, Default)]
+pub struct AppliedRenderSettings {
+    camera: Option<CameraPresetKey>,
+    brightness: Option<BrightnessSettings>,
+}
+
 /// Live-apply system synchronizing [`RenderSettings`] changes to cameras, shadows,
 /// ambient lighting, and atmospheric point lights without restarting.
+///
+/// Every write is diffed (#218): camera components are only re-inserted when their
+/// [`CameraPresetKey`] changes (or a camera is new), a brightness-only change only swaps the
+/// [`ColorGrading`](bevy::render::view::ColorGrading), and light / shadow fields are written
+/// only when they differ.
 #[allow(clippy::too_many_arguments)]
 pub fn apply_render_settings_system(
     mut commands: Commands,
@@ -520,66 +564,77 @@ pub fn apply_render_settings_system(
         Option<&mut CascadeShadowConfig>,
     )>,
     mut point_lights: Query<(&MapPointLight, &mut Visibility)>,
+    mut applied: Local<AppliedRenderSettings>,
 ) {
     let settings_changed = settings.is_changed();
-    let brightness = cvars
-        .as_ref()
-        .map_or_else(BrightnessSettings::default, |c| c.brightness);
     let brightness_changed = cvars.as_ref().is_some_and(|c| c.is_changed());
     let has_new_camera = cameras.iter().any(|(_, cam)| cam.is_added());
     if !settings_changed && !has_new_camera && !brightness_changed {
         return;
     }
 
+    let brightness = cvars
+        .as_ref()
+        .map_or_else(BrightnessSettings::default, |c| c.brightness);
     let profile = settings.profile();
+    let camera_key = CameraPresetKey::from_profile(&profile);
+    let preset_dirty = applied.camera != Some(camera_key);
+    let brightness_dirty = applied.brightness != Some(brightness);
+    applied.camera = Some(camera_key);
+    applied.brightness = Some(brightness);
 
-    if brightness_changed && !settings_changed {
-        // Brightness only: re-apply preset + grading (SDR presets grade in-shader, #208).
-        for (cam_entity, _) in &cameras {
-            let mut ec = commands.entity(cam_entity);
-            apply_preset_to_camera(&mut ec, &profile);
-            apply_brightness_to_camera(&mut ec, &profile, &brightness);
+    for (cam_entity, cam_ref) in &cameras {
+        let is_new = cam_ref.is_added();
+        if !is_new && !preset_dirty && !brightness_dirty {
+            continue;
         }
-        if !has_new_camera {
-            return;
+        let mut ec = commands.entity(cam_entity);
+        if is_new || preset_dirty {
+            apply_preset_to_camera(&mut ec, &profile);
+        }
+        apply_brightness_to_camera(&mut ec, &profile, &brightness);
+    }
+
+    if !settings_changed {
+        return;
+    }
+
+    if ambient.brightness != profile.ambient_brightness || ambient.affects_lightmapped_meshes {
+        ambient.brightness = profile.ambient_brightness;
+        ambient.affects_lightmapped_meshes = false;
+    }
+
+    if shadow_map.size != profile.shadow_map_size {
+        shadow_map.size = profile.shadow_map_size;
+    }
+
+    for (mut dir_light, sun_meta, cascade_cfg) in &mut sun_lights {
+        let illuminance = sun_meta.base_illuminance * profile.sun_illuminance_scale;
+        if dir_light.shadow_maps_enabled != profile.directional_shadows
+            || dir_light.illuminance != illuminance
+        {
+            dir_light.shadow_maps_enabled = profile.directional_shadows;
+            dir_light.illuminance = illuminance;
+        }
+        if let Some(mut cfg) = cascade_cfg {
+            let far = cfg.bounds.last().copied().unwrap_or(0.0);
+            if cfg.bounds.len() != profile.cascade_count.max(1)
+                || (far - profile.shadow_max_distance).abs() > 1.0
+            {
+                *cfg = sun_cascade_config(&profile);
+            }
         }
     }
 
-    if settings_changed {
-        ambient.brightness = profile.ambient_brightness;
-        ambient.affects_lightmapped_meshes = false;
+    for (point_meta, mut vis) in &mut point_lights {
+        vis.set_if_neq(if point_meta.budget_rank < profile.max_point_lights {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+    }
 
-        if shadow_map.size != profile.shadow_map_size {
-            shadow_map.size = profile.shadow_map_size;
-        }
-
-        for (mut dir_light, sun_meta, cascade_cfg) in &mut sun_lights {
-            dir_light.shadow_maps_enabled = profile.directional_shadows;
-            dir_light.illuminance = sun_meta.base_illuminance * profile.sun_illuminance_scale;
-            if let Some(mut cfg) = cascade_cfg {
-                let far = cfg.bounds.last().copied().unwrap_or(0.0);
-                if cfg.bounds.len() != profile.cascade_count.max(1)
-                    || (far - profile.shadow_max_distance).abs() > 1.0
-                {
-                    *cfg = sun_cascade_config(&profile);
-                }
-            }
-        }
-
-        for (point_meta, mut vis) in &mut point_lights {
-            *vis = if point_meta.budget_rank < profile.max_point_lights {
-                Visibility::Inherited
-            } else {
-                Visibility::Hidden
-            };
-        }
-
-        for (cam_entity, _) in &cameras {
-            let mut ec = commands.entity(cam_entity);
-            apply_preset_to_camera(&mut ec, &profile);
-            apply_brightness_to_camera(&mut ec, &profile, &brightness);
-        }
-
+    if preset_dirty {
         tracing::info!(
             preset = settings.preset.label(),
             hdr = profile.hdr_enabled,
@@ -589,14 +644,6 @@ pub fn apply_render_settings_system(
             water_quality = profile.water_quality,
             "applied visual preset"
         );
-    } else {
-        for (cam_entity, cam_ref) in &cameras {
-            if cam_ref.is_added() {
-                let mut ec = commands.entity(cam_entity);
-                apply_preset_to_camera(&mut ec, &profile);
-                apply_brightness_to_camera(&mut ec, &profile, &brightness);
-            }
-        }
     }
 }
 
@@ -666,7 +713,15 @@ pub fn sync_graphics_cvars_system(
     }
 
     if next != settings.overrides {
-        settings.overrides = next;
+        // A preset switch writes its own graphics cvars (`write_preset_graphics_cvars`), so the
+        // frame after `set_preset` mirrors them here as overrides that resolve to the very
+        // same profile. Store those silently: flagging `RenderSettings` again would rerun
+        // every preset consumer (cameras, lights, material sweeps) a second time (#218).
+        let before = settings.profile();
+        settings.bypass_change_detection().overrides = next;
+        if settings.profile() != before {
+            settings.set_changed();
+        }
     }
 }
 
@@ -1134,6 +1189,132 @@ mod tests {
         settings.overrides.bloom_intensity = Some(0.3);
         assert!(settings.profile().hdr_enabled);
         assert!(!settings.sdr_shader_grading());
+    }
+
+    /// Change flags of the camera / settings / light state, sampled after the preset systems.
+    #[derive(Resource, Default, Debug)]
+    struct PresetChurn {
+        settings_changed: bool,
+        tonemapping_changed: bool,
+        msaa_changed: bool,
+        grading_changed: bool,
+        sun_changed: bool,
+        point_light_changed: bool,
+    }
+
+    fn record_preset_churn(
+        settings: Res<RenderSettings>,
+        cams: Query<
+            (
+                Ref<Tonemapping>,
+                Ref<Msaa>,
+                Ref<bevy::render::view::ColorGrading>,
+            ),
+            With<Camera3d>,
+        >,
+        suns: Query<Ref<DirectionalLight>>,
+        points: Query<Ref<Visibility>, With<MapPointLight>>,
+        mut churn: ResMut<PresetChurn>,
+    ) {
+        let (tonemapping, msaa, grading) = cams.single().expect("one camera");
+        *churn = PresetChurn {
+            settings_changed: settings.is_changed(),
+            tonemapping_changed: tonemapping.is_changed(),
+            msaa_changed: msaa.is_changed(),
+            grading_changed: grading.is_changed(),
+            sun_changed: suns.iter().any(|s| s.is_changed()),
+            point_light_changed: points.iter().any(|v| v.is_changed()),
+        };
+    }
+
+    #[test]
+    fn steady_state_and_unrelated_cvars_leave_cameras_and_lights_untouched() {
+        // #218: no camera insert / light write unless what they derive from changed.
+        let mut app = App::new();
+        let mut store = CvarStore::default();
+        crate::ui::video::register_video_cvars(&mut store.0);
+        app.insert_resource(store)
+            .init_resource::<RenderSettings>()
+            .init_resource::<RenderCvarState>()
+            .init_resource::<GlobalAmbientLight>()
+            .init_resource::<DirectionalLightShadowMap>()
+            .init_resource::<PresetChurn>()
+            .add_systems(
+                Update,
+                (
+                    sync_graphics_cvars_system,
+                    apply_render_settings_system,
+                    record_preset_churn,
+                )
+                    .chain(),
+            );
+        app.world_mut().spawn(Camera3d::default());
+        app.world_mut().spawn((
+            DirectionalLight::default(),
+            MapSunLight {
+                base_illuminance: 26_000.0,
+            },
+            CascadeShadowConfig::default(),
+        ));
+        app.world_mut().spawn((
+            MapPointLight {
+                budget_rank: 0,
+                is_fire: false,
+                base_intensity: 1.0,
+                base_color: Color::WHITE,
+                flicker_phase: 0.0,
+            },
+            Visibility::Inherited,
+        ));
+        app.update();
+        app.update();
+        let churn = app.world().resource::<PresetChurn>();
+        assert!(!churn.settings_changed && !churn.tonemapping_changed && !churn.sun_changed);
+
+        // An unrelated `RenderCvarState` write (`r_fastsky`) re-inserts nothing.
+        app.world_mut().resource_mut::<RenderCvarState>().fast_sky = true;
+        app.update();
+        let churn = app.world().resource::<PresetChurn>();
+        assert!(!churn.tonemapping_changed && !churn.msaa_changed && !churn.grading_changed);
+
+        // A brightness change only swaps the grading.
+        app.world_mut()
+            .resource_mut::<RenderCvarState>()
+            .brightness
+            .gamma = 1.0;
+        app.update();
+        let churn = app.world().resource::<PresetChurn>();
+        assert!(churn.grading_changed);
+        assert!(!churn.tonemapping_changed && !churn.msaa_changed);
+
+        // A preset switch (UI path: `set_preset` + the preset's graphics cvars) applies once;
+        // the follow-up cvar mirror resolves to the same profile and flags nothing.
+        {
+            let world = app.world_mut();
+            world
+                .resource_mut::<RenderSettings>()
+                .set_preset(VisualPreset::Classic);
+            write_preset_graphics_cvars(
+                &mut world.resource_mut::<CvarStore>().0,
+                VisualPreset::Classic,
+            );
+        }
+        app.update();
+        let churn = app.world().resource::<PresetChurn>();
+        assert!(churn.settings_changed && churn.tonemapping_changed && churn.sun_changed);
+        assert!(
+            churn.point_light_changed,
+            "Classic has no point-light budget"
+        );
+        app.update();
+        let churn = app.world().resource::<PresetChurn>();
+        assert!(
+            !churn.settings_changed && !churn.tonemapping_changed && !churn.sun_changed,
+            "{churn:?}"
+        );
+        let settings = app.world().resource::<RenderSettings>();
+        assert_eq!(settings.overrides.shadow_quality, Some(0));
+        assert_eq!(settings.profile(), VisualPreset::Classic.profile());
     }
 
     #[test]

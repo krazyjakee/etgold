@@ -195,27 +195,32 @@ pub struct RemapBuildParams<'w> {
     texture_cache: ResMut<'w, TextureCache>,
 }
 
+/// Re-evaluates one surface. `state` and `material` stay behind their change-detecting smart
+/// pointers and are only dereferenced mutably when something actually changes (#218): a full
+/// pass over every world surface must not flag the untouched ones.
 fn apply_remap_to_surface(
     commands: &mut Commands,
-    state: &mut ShaderRemapState,
+    state: &mut ResMut<ShaderRemapState>,
     build: &mut RemapBuildParams,
     shaders: Option<&Arc<ShaderLibrary>>,
     entity: Entity,
-    material: &mut MeshMaterial3d<Q3EnhancedMaterial>,
+    material: &mut Mut<MeshMaterial3d<Q3EnhancedMaterial>>,
     remapped: Option<&RemappedSurface>,
 ) {
-    let original = remapped.map_or_else(|| material.0.clone(), |r| r.original.clone());
-    let Some((shader, has_lightmap)) = state.material_shaders.get(&original.id()).cloned() else {
+    let original_id = remapped.map_or_else(|| material.0.id(), |r| r.original.id());
+    let Some((shader, has_lightmap)) = state.material_shaders.get(&original_id) else {
         return;
     };
-    let target = state.table.resolve(&shader).to_owned();
-    if target == shader {
-        if remapped.is_some() {
-            material.0 = original;
+    let has_lightmap = *has_lightmap;
+    let target = state.table.resolve(shader);
+    if target == shader.as_str() {
+        if let Some(remapped) = remapped {
+            material.0 = remapped.original.clone();
             commands.entity(entity).remove::<RemappedSurface>();
         }
         return;
     }
+    let target = target.to_owned();
 
     let key = (target.clone(), has_lightmap);
     let handle = if let Some(handle) = state.remap_materials.get(&key) {
@@ -240,11 +245,12 @@ fn apply_remap_to_surface(
         state.remap_materials.insert(key, handle.clone());
         handle
     };
+    if remapped.is_none() {
+        let original = material.0.clone();
+        commands.entity(entity).insert(RemappedSurface { original });
+    }
     if material.0 != handle {
         material.0 = handle;
-    }
-    if remapped.is_none() {
-        commands.entity(entity).insert(RemappedSurface { original });
     }
 }
 
@@ -281,7 +287,11 @@ pub fn apply_shader_remaps_system(
     if !full_pass && state.table.is_empty() {
         return;
     }
-    state.dirty = false;
+    if full_pass {
+        // Only clear the flag when it is set: an unconditional write would flag
+        // `ShaderRemapState` changed on every frame a remap is active (#218).
+        state.dirty = false;
+    }
 
     if !full_pass && surfaces.p0().is_empty() {
         return;
@@ -349,6 +359,111 @@ mod tests {
         assert!(table.is_empty());
         assert!(!table.apply("textures/radar/door_on", "", 0.0));
         assert!(!table.apply("", "textures/a", 0.0));
+    }
+
+    #[derive(Resource, Default)]
+    struct RemapChurn {
+        state_changed: bool,
+        untouched_changed: bool,
+        remapped_changed: bool,
+    }
+
+    #[derive(Resource)]
+    struct Surfaces {
+        untouched: Entity,
+        remapped: Entity,
+    }
+
+    fn record_remap_churn(
+        state: Res<ShaderRemapState>,
+        surfaces: Res<Surfaces>,
+        materials: Query<Ref<MeshMaterial3d<Q3EnhancedMaterial>>>,
+        mut churn: ResMut<RemapChurn>,
+    ) {
+        churn.state_changed = state.is_changed();
+        churn.untouched_changed = materials.get(surfaces.untouched).unwrap().is_changed();
+        churn.remapped_changed = materials.get(surfaces.remapped).unwrap().is_changed();
+    }
+
+    #[test]
+    fn active_remaps_do_not_dirty_state_or_untouched_surfaces_each_frame() {
+        // #218: a full pass only flags the surfaces it swaps; steady frames flag nothing.
+        let mut app = App::new();
+        app.add_message::<ShaderRemapEvent>()
+            .init_resource::<ShaderRemapState>()
+            .init_resource::<RenderSettings>()
+            .init_resource::<Assets<Image>>()
+            .init_resource::<Assets<Q3EnhancedMaterial>>()
+            .init_resource::<Q3MaterialAnimations>()
+            .init_resource::<TextureCache>()
+            .init_resource::<RemapChurn>()
+            .add_systems(
+                Update,
+                (apply_shader_remaps_system, record_remap_churn).chain(),
+            );
+        let id = |n: u128| {
+            Handle::<Q3EnhancedMaterial>::Uuid(
+                bevy::asset::uuid::Uuid::from_u128(n),
+                std::marker::PhantomData,
+            )
+        };
+        let (door_off, door_on, wall) = (id(1), id(2), id(3));
+        {
+            let mut state = app.world_mut().resource_mut::<ShaderRemapState>();
+            state.register_material(&door_off, "textures/radar/door_off", true);
+            state.register_material(&wall, "textures/radar/wall", true);
+            // Pre-built target so the test needs no VFS.
+            state
+                .remap_materials
+                .insert(("textures/radar/door_on".to_owned(), true), door_on.clone());
+        }
+        let remapped = app.world_mut().spawn(MeshMaterial3d(door_off.clone())).id();
+        let untouched = app.world_mut().spawn(MeshMaterial3d(wall.clone())).id();
+        app.insert_resource(Surfaces {
+            untouched,
+            remapped,
+        });
+        app.update();
+        app.update();
+
+        app.world_mut().write_message(ShaderRemapEvent::new(
+            "textures/radar/door_off",
+            "textures/radar/door_on",
+        ));
+        app.update();
+        let churn = app.world().resource::<RemapChurn>();
+        assert!(churn.state_changed && churn.remapped_changed);
+        assert!(
+            !churn.untouched_changed,
+            "full pass must not flag untouched surfaces"
+        );
+        assert_eq!(
+            app.world()
+                .get::<MeshMaterial3d<Q3EnhancedMaterial>>(remapped)
+                .unwrap()
+                .0,
+            door_on
+        );
+
+        // Remap still active: steady frames touch nothing.
+        for _ in 0..3 {
+            app.update();
+            let churn = app.world().resource::<RemapChurn>();
+            assert!(!churn.state_changed && !churn.remapped_changed && !churn.untouched_changed);
+        }
+
+        // Reverting restores the original material.
+        app.world_mut()
+            .write_message(ShaderRemapEvent::new("textures/radar/door_off", ""));
+        app.update();
+        assert_eq!(
+            app.world()
+                .get::<MeshMaterial3d<Q3EnhancedMaterial>>(remapped)
+                .unwrap()
+                .0,
+            door_off
+        );
+        assert!(app.world().get::<RemappedSurface>(remapped).is_none());
     }
 
     #[test]
