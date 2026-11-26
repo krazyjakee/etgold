@@ -31,6 +31,8 @@ pub enum UiScreen {
 pub struct UiOverlays {
     /// Limbo team/class/weapon/spawn selection overlay (`L`).
     pub show_limbo: bool,
+    /// Guided 4-step match join overlay (Team -> Class -> Weapon -> Deploy, #377).
+    pub show_join_flow: bool,
     /// Match scoreboard overlay (`Tab`).
     pub show_scoreboard: bool,
     /// Classic drop-down console (`~`).
@@ -52,6 +54,7 @@ impl UiOverlays {
     #[must_use]
     pub const fn captures_cursor_or_keys(&self) -> bool {
         self.show_limbo
+            || self.show_join_flow
             || self.show_console
             || self.show_settings
             || self.show_dev_tools
