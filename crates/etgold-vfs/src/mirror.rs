@@ -26,6 +26,7 @@
 //! colliding entries (see [`MirrorIndex::lookup`]). Readers ignore additional trailing columns
 //! so later index revisions can append fields without breaking v1 clients.
 
+use std::cmp::Ordering;
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -47,7 +48,7 @@ use crate::download::{
 };
 use crate::error::VfsError;
 use crate::path::sanitize_download_path;
-use crate::vfs::{MAX_PK3_ENTRY_BYTES, pk3_file_checksum};
+use crate::vfs::{MAX_PK3_ENTRY_BYTES, cmp_ascii_ci, pk3_file_checksum};
 
 /// First line of every mirror index.
 pub const MIRROR_INDEX_HEADER: &str = "# etgold-mirror-index v1";
@@ -129,16 +130,15 @@ impl MirrorEntry {
         )
     }
 
-    fn sort_key(&self) -> (u32, String, &str, &str, u64, &MirrorEncoding, Option<u64>) {
-        (
-            self.checksum as u32,
-            self.canonical_name.to_ascii_lowercase(),
-            self.canonical_name.as_str(),
-            self.sha256.as_str(),
-            self.size,
-            &self.encoding,
-            self.transfer_size,
-        )
+    fn cmp_index_order(&self, other: &Self) -> Ordering {
+        (self.checksum as u32)
+            .cmp(&(other.checksum as u32))
+            .then_with(|| cmp_ascii_ci(&self.canonical_name, &other.canonical_name))
+            .then_with(|| self.canonical_name.cmp(&other.canonical_name))
+            .then_with(|| self.sha256.cmp(&other.sha256))
+            .then_with(|| self.size.cmp(&other.size))
+            .then_with(|| self.encoding.cmp(&other.encoding))
+            .then_with(|| self.transfer_size.cmp(&other.transfer_size))
     }
 
     fn name_matches(&self, name: &str) -> bool {
@@ -157,7 +157,7 @@ impl MirrorIndex {
     #[must_use]
     pub fn from_entries(entries: impl IntoIterator<Item = MirrorEntry>) -> Self {
         let mut entries: Vec<MirrorEntry> = entries.into_iter().collect();
-        entries.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
+        entries.sort_by(MirrorEntry::cmp_index_order);
         entries.dedup_by(|a, b| {
             a.checksum == b.checksum
                 && a.sha256 == b.sha256
@@ -169,24 +169,24 @@ impl MirrorIndex {
     /// Parses `index.tsv` or `index.tsv.gz` bytes (gzip is detected by its magic number).
     /// Decompressed data is limited to [`MAX_MIRROR_INDEX_BYTES`].
     pub fn parse(bytes: &[u8]) -> Result<Self, VfsError> {
+        let mut decompressed = Vec::new();
         let text = if bytes.starts_with(&[0x1f, 0x8b]) {
-            let mut out = Vec::new();
             GzDecoder::new(bytes)
                 .take(MAX_MIRROR_INDEX_BYTES + 1)
-                .read_to_end(&mut out)
+                .read_to_end(&mut decompressed)
                 .map_err(|err| VfsError::MirrorIndex(format!("gzip error: {err}")))?;
-            out
+            decompressed.as_slice()
         } else {
-            bytes.to_vec()
+            bytes
         };
         if text.len() as u64 > MAX_MIRROR_INDEX_BYTES {
             return Err(VfsError::MirrorIndex(format!(
                 "index exceeds {MAX_MIRROR_INDEX_BYTES} bytes"
             )));
         }
-        let text = String::from_utf8(text)
+        let text = std::str::from_utf8(text)
             .map_err(|_| VfsError::MirrorIndex("index is not valid UTF-8".to_owned()))?;
-        Self::parse_tsv(&text)
+        Self::parse_tsv(text)
     }
 
     /// Parses the TSV text form. Malformed records and stock paks are skipped with a warning;

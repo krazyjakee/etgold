@@ -651,8 +651,8 @@ fn wrapped_pk3_name(path: &Path) -> Option<String> {
     let lower = name.to_ascii_lowercase();
     let suffix = WRAPPED_SUFFIXES.iter().find(|s| lower.ends_with(*s))?;
     let stem = &name[..name.len() - suffix.len()];
-    let stem = match stem.len().checked_sub(4) {
-        Some(cut) if stem[cut..].eq_ignore_ascii_case(".pk3") => &stem[..cut],
+    let stem = match stem.rsplit_once('.') {
+        Some((base, ext)) if ext.eq_ignore_ascii_case("pk3") => base,
         _ => stem,
     };
     (!stem.is_empty() && !stem.starts_with('.')).then(|| format!("{stem}.pk3"))

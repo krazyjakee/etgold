@@ -1,0 +1,320 @@
+//! PK3 central directory indexing, bounded entry reads, and id Tech 3 archive checksums.
+
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::{BufReader, Read, Seek, SeekFrom};
+use std::path::Path;
+use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+
+use zip::ZipArchive;
+
+use crate::checksum::{com_block_checksum, compute_pak_checksums_from_bytes};
+use crate::error::VfsError;
+use crate::path::normalize_vfs_path;
+use crate::pure::PakInfo;
+
+use super::LayerTier;
+
+/// Maximum decompressed size of a single `.pk3` entry (256 MiB).
+///
+/// Archives may come from untrusted autodownloads, so both the declared central-directory size
+/// and the actual decompressed stream are bounded to defuse forged sizes and ZIP bombs.
+pub const MAX_PK3_ENTRY_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Initial buffer reservation cap for a `.pk3` entry read; larger entries grow on demand.
+const PK3_ENTRY_INITIAL_CAPACITY: u64 = 1024 * 1024;
+
+pub(super) struct Pk3Layer {
+    pub(super) tier: LayerTier,
+    pub(super) sort_name: String,
+    pub(super) info: PakInfo,
+    /// Contiguous little-endian CRC32 bytes of all non-empty file entries in archive order.
+    pub(super) crc_bytes: Vec<u8>,
+    /// Case-insensitive normalized VFS path -> archive entry index.
+    pub(super) entries: HashMap<String, usize>,
+    /// Open archive handle for lazy on-demand decompression.
+    archive: Mutex<ZipArchive<BufReader<File>>>,
+    /// Tracks whether this pak has already been recorded in `PureState::referenced_paks`.
+    pub(super) referenced: AtomicBool,
+}
+
+impl std::fmt::Debug for Pk3Layer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Pk3Layer")
+            .field("tier", &self.tier)
+            .field("info", &self.info)
+            .field("indexed_entries", &self.entries.len())
+            .finish()
+    }
+}
+
+pub(super) fn index_pk3(
+    path: &Path,
+    game_dir: &str,
+    tier: LayerTier,
+    checksum_feed: u32,
+) -> Result<Pk3Layer, VfsError> {
+    let file = File::open(path)?;
+    let archive = ZipArchive::new(BufReader::new(file)).map_err(|source| VfsError::Zip {
+        path: path.to_path_buf(),
+        source,
+    })?;
+
+    let has_duplicate_names = archive.has_duplicate_names();
+    let mut crc_bytes = if has_duplicate_names {
+        let mut cd_reader = BufReader::new(File::open(path)?);
+        collect_central_dir_crc_bytes(&mut cd_reader, archive.central_directory_start())?
+    } else {
+        Vec::with_capacity(archive.len() * 4)
+    };
+    let mut entries = HashMap::with_capacity(archive.len());
+    let mut entry_count = 0usize;
+
+    for i in 0..archive.len() {
+        let entry = archive.by_index_data(i).map_err(|source| VfsError::Zip {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        if entry.is_dir() {
+            continue;
+        }
+
+        // `FS_LoadZipFile`: only entries with data contribute to `fs_headerLongs`.
+        // When the archive has duplicate entry names, `crc_bytes` was already collected
+        // directly from the raw central directory so duplicate entries are not collapsed.
+        if !has_duplicate_names && counts_toward_checksum(entry.is_dir(), entry.size()) {
+            crc_bytes.extend_from_slice(&entry.crc32().to_le_bytes());
+        }
+        entry_count += 1;
+
+        let raw_name = match entry.name() {
+            Ok(name) => name,
+            Err(err) => {
+                tracing::warn!(
+                    archive = %path.display(),
+                    index = i,
+                    error = %err,
+                    "skipping PK3 entry with undecodable filename"
+                );
+                continue;
+            }
+        };
+
+        match normalize_vfs_path(&raw_name) {
+            Ok(normalized) => {
+                entries.insert(normalized, i);
+            }
+            Err(err) => {
+                tracing::warn!(
+                    archive = %path.display(),
+                    entry = %raw_name,
+                    error = %err,
+                    "skipping unsafe PK3 entry path"
+                );
+            }
+        }
+    }
+
+    let (checksum, pure_checksum) = compute_pak_checksums_from_bytes(&crc_bytes, checksum_feed);
+
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default()
+        .to_owned();
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(&file_name)
+        .to_owned();
+
+    Ok(Pk3Layer {
+        tier,
+        sort_name: file_name.to_ascii_lowercase(),
+        info: PakInfo {
+            name: stem,
+            game_dir: game_dir.to_owned(),
+            path: path.to_path_buf(),
+            checksum,
+            pure_checksum,
+            entry_count,
+        },
+        crc_bytes,
+        entries,
+        archive: Mutex::new(archive),
+        referenced: AtomicBool::new(false),
+    })
+}
+
+pub(super) fn read_pk3_entry(pk3: &Pk3Layer, zip_index: usize) -> Result<Vec<u8>, VfsError> {
+    let mut archive = pk3
+        .archive
+        .lock()
+        .map_err(|_| VfsError::DownloadProtocol("PK3 archive lock poisoned".into()))?;
+    let mut file = archive
+        .by_index(zip_index)
+        .map_err(|source| VfsError::Zip {
+            path: pk3.info.path.clone(),
+            source,
+        })?;
+    let declared = file.size();
+    read_bounded(&mut file, declared, MAX_PK3_ENTRY_BYTES, || {
+        format!("{}#{zip_index}", pk3.info.path.display())
+    })
+}
+
+/// Reads an archive entry stream of `declared` bytes, refusing more than `limit` bytes.
+///
+/// The declared (central-directory) size is never trusted for the allocation, and decompression
+/// stops one byte past the limit, which defuses forged sizes and deflate bombs alike.
+fn read_bounded<R: Read>(
+    reader: R,
+    declared: u64,
+    limit: u64,
+    describe: impl Fn() -> String,
+) -> Result<Vec<u8>, VfsError> {
+    let too_large = |size: u64| VfsError::EntryTooLarge {
+        path: describe(),
+        size,
+        limit,
+    };
+    if declared > limit {
+        return Err(too_large(declared));
+    }
+    let capacity = usize::try_from(declared.min(PK3_ENTRY_INITIAL_CAPACITY)).unwrap_or(0);
+    let mut buf = Vec::with_capacity(capacity);
+    reader.take(limit.saturating_add(1)).read_to_end(&mut buf)?;
+    if buf.len() as u64 > limit {
+        return Err(too_large(buf.len() as u64));
+    }
+    Ok(buf)
+}
+
+/// `FS_LoadZipFile` adds an entry's CRC32 to `fs_headerLongs` only when it has data
+/// (`uncompressed_size > 0`); directories and 0-byte files are excluded.
+#[inline]
+fn counts_toward_checksum(is_dir: bool, uncompressed_size: u64) -> bool {
+    !is_dir && uncompressed_size > 0
+}
+
+/// Central Directory File Header signature (`PK\x01\x02`, APPNOTE §4.3.12).
+const ZIP_CDFH_SIGNATURE: [u8; 4] = [0x50, 0x4b, 0x01, 0x02];
+
+/// Collects little-endian CRC32 bytes in raw central-directory order starting at `cd_start`.
+///
+/// `zip::ZipArchive` keys entries in an `IndexMap` by raw filename, which collapses duplicate
+/// central-directory entries (present in official archives such as ET:Legacy `legacy_v2.86.2.pk3`,
+/// which lists `ui/version_generated.h` twice). id Tech 3's `FS_LoadZipFile` walks every raw
+/// central-directory record via minizip (`unzGoToFirstFile` / `unzGoToNextFile`), so duplicate
+/// entries must remain in `fs_headerLongs` for `sv_referencedPaks` / `sv_paks` checksums to match.
+fn collect_central_dir_crc_bytes<R: Read + Seek>(
+    reader: &mut R,
+    cd_start: u64,
+) -> Result<Vec<u8>, VfsError> {
+    reader.seek(SeekFrom::Start(cd_start))?;
+    let mut crc_bytes = Vec::new();
+    let mut sig = [0u8; 4];
+    let mut fixed = [0u8; 42];
+    let mut scratch = Vec::new();
+
+    loop {
+        match reader.read_exact(&mut sig) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::UnexpectedEof => break,
+            Err(err) => return Err(err.into()),
+        }
+        if sig != ZIP_CDFH_SIGNATURE {
+            break;
+        }
+        reader.read_exact(&mut fixed)?;
+
+        let crc32 = u32::from_le_bytes([fixed[12], fixed[13], fixed[14], fixed[15]]);
+        let uncompressed_32 = u32::from_le_bytes([fixed[20], fixed[21], fixed[22], fixed[23]]);
+        let name_len = usize::from(u16::from_le_bytes([fixed[24], fixed[25]]));
+        let extra_len = usize::from(u16::from_le_bytes([fixed[26], fixed[27]]));
+        let comment_len = u64::from(u16::from_le_bytes([fixed[28], fixed[29]]));
+
+        scratch.resize(name_len, 0);
+        reader.read_exact(&mut scratch)?;
+        let is_dir = matches!(scratch.last(), Some(b'/') | Some(b'\\'));
+
+        let uncompressed_size = if uncompressed_32 == u32::MAX && extra_len > 0 {
+            scratch.resize(extra_len, 0);
+            reader.read_exact(&mut scratch)?;
+            zip64_uncompressed_size(&scratch).unwrap_or(u64::from(uncompressed_32))
+        } else {
+            if extra_len > 0 {
+                reader.seek(SeekFrom::Current(extra_len as i64))?;
+            }
+            u64::from(uncompressed_32)
+        };
+
+        if comment_len > 0 {
+            reader.seek(SeekFrom::Current(comment_len as i64))?;
+        }
+
+        if counts_toward_checksum(is_dir, uncompressed_size) {
+            crc_bytes.extend_from_slice(&crc32.to_le_bytes());
+        }
+    }
+
+    Ok(crc_bytes)
+}
+
+/// Parses the 64-bit uncompressed size from a ZIP64 extended information extra field (`0x0001`),
+/// when `uncompressed_size` in the 32-bit central-directory header was `0xFFFF_FFFF`.
+fn zip64_uncompressed_size(extra: &[u8]) -> Option<u64> {
+    let mut pos = 0;
+    while pos + 4 <= extra.len() {
+        let header_id = u16::from_le_bytes([extra[pos], extra[pos + 1]]);
+        let data_len = usize::from(u16::from_le_bytes([extra[pos + 2], extra[pos + 3]]));
+        pos += 4;
+        if pos + data_len > extra.len() {
+            break;
+        }
+        if header_id == 0x0001 && data_len >= 8 {
+            return Some(u64::from_le_bytes([
+                extra[pos],
+                extra[pos + 1],
+                extra[pos + 2],
+                extra[pos + 3],
+                extra[pos + 4],
+                extra[pos + 5],
+                extra[pos + 6],
+                extra[pos + 7],
+            ]));
+        }
+        pos += data_len;
+    }
+    None
+}
+
+/// Validates that `path` is a readable `.pk3` (ZIP) archive and returns its unkeyed id Tech 3
+/// pak checksum (the value servers publish in `sv_referencedPaks` / `sv_paks`).
+pub fn pk3_file_checksum(path: &Path) -> Result<i32, VfsError> {
+    let zip_err = |source| VfsError::Zip {
+        path: path.to_path_buf(),
+        source,
+    };
+    let file = File::open(path)?;
+    let archive = ZipArchive::new(BufReader::new(file)).map_err(zip_err)?;
+    let crc_bytes = if archive.has_duplicate_names() {
+        let cd_start = archive.central_directory_start();
+        let mut reader = archive.into_inner();
+        collect_central_dir_crc_bytes(&mut reader, cd_start)?
+    } else {
+        let mut crc_bytes = Vec::with_capacity(archive.len() * 4);
+        for i in 0..archive.len() {
+            let entry = archive.by_index_data(i).map_err(zip_err)?;
+            if counts_toward_checksum(entry.is_dir(), entry.size()) {
+                crc_bytes.extend_from_slice(&entry.crc32().to_le_bytes());
+            }
+        }
+        crc_bytes
+    };
+    Ok(com_block_checksum(&crc_bytes) as i32)
+}
+
+#[cfg(test)]
+mod tests;
