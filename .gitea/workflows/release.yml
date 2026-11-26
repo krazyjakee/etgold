@@ -205,17 +205,17 @@ jobs:
             "${{ matrix.artifact }}.dmg" \
             "${{ matrix.artifact }}.zip"
 
-      - name: Package unsigned archive (macOS manual dispatch fallback)
+      - name: Package unsigned DMG + zip (macOS manual dispatch fallback)
         if: matrix.platform == 'macos' && env.DEVID_AVAILABLE != 'true' && github.event_name == 'workflow_dispatch'
         run: |
-          STAGE="dist/${{ matrix.artifact }}"
-          mkdir -p "$STAGE/docs"
-          cp "target/${{ matrix.target }}/release/etgold-client" "$STAGE/etgold"
-          cp LICENSE THIRD_PARTY_LICENSES.md CHANGELOG.md "$STAGE/"
-          cp crates/etgold-client/assets/fonts/OFL.txt "$STAGE/OFL.txt"
-          cp docs/QUICKSTART.md "$STAGE/QUICKSTART.md"
-          cp docs/html/index.html "$STAGE/docs/manual.html"
-          tar -czf "${{ matrix.artifact }}.tgz" -C dist "${{ matrix.artifact }}"
+          ARCH="${{ matrix.target }}"
+          ARCH="${ARCH%%-apple-darwin}"
+          ./scripts/package_macos_dmg.sh \
+            --arch "$ARCH" \
+            --version "${{ steps.version.outputs.APP_VERSION }}" \
+            --binary "target/${{ matrix.target }}/release/etgold-client" \
+            --out-dir . \
+            --unsigned
 
       - name: Package with desktop integration (Linux)
         if: matrix.platform == 'linux'
