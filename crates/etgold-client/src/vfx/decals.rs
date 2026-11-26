@@ -309,6 +309,28 @@ impl DecalPool {
     }
 }
 
+/// Stock W:ET blood splatter decal variants (`sprites/blood_dot1..5`), loaded as a set so
+/// consecutive flesh impacts vary organically instead of repeating a single stamp.
+pub const BLOOD_VFS_VARIANTS: [&str; 5] = [
+    "sprites/blood_dot1",
+    "sprites/blood_dot2",
+    "sprites/blood_dot3",
+    "sprites/blood_dot4",
+    "sprites/blood_dot5",
+];
+
+/// Fallback stock W:ET blood mark variants (`models/weaphits/blood201..205`).
+const BLOOD_VFS_FALLBACK_VARIANTS: [&str; 5] = [
+    "models/weaphits/blood201",
+    "models/weaphits/blood202",
+    "models/weaphits/blood203",
+    "models/weaphits/blood204",
+    "models/weaphits/blood205",
+];
+
+/// Number of distinct procedural blood splatter variants generated when VFS art is absent.
+const PROCEDURAL_BLOOD_VARIANTS: usize = 4;
+
 /// Shared unit quad mesh and cached per-kind textured [`StandardMaterial`] handles for decals.
 #[derive(Resource, Clone)]
 pub struct DecalAssets {
@@ -318,6 +340,7 @@ pub struct DecalAssets {
     pub scorch_mark_mat: Handle<StandardMaterial>,
     pub footprint_mat: Handle<StandardMaterial>,
     pub blood_mat: Handle<StandardMaterial>,
+    blood_variants: Vec<Handle<StandardMaterial>>,
     vfs_source: Option<usize>,
     cached_materials: HashMap<DecalKind, Handle<StandardMaterial>>,
 }
@@ -340,10 +363,30 @@ impl DecalAssets {
         }
     }
 
+    /// Returns a deterministic material variant for `(kind, slot_index)` so repeated blood
+    /// splatters cycle through distinct textures instead of stamping one identical shape.
+    #[must_use]
+    pub fn material_for_slot(
+        &self,
+        kind: DecalKind,
+        slot_index: usize,
+    ) -> Handle<StandardMaterial> {
+        if kind == DecalKind::Blood && !self.blood_variants.is_empty() {
+            return self.blood_variants[slot_index % self.blood_variants.len()].clone();
+        }
+        self.material_for(kind)
+    }
+
     /// Number of cached per-kind decal materials.
     #[must_use]
     pub fn cached_material_count(&self) -> usize {
         self.cached_materials.len()
+    }
+
+    /// Number of cached blood splatter material variants (`>= 1`).
+    #[must_use]
+    pub fn blood_variant_count(&self) -> usize {
+        self.blood_variants.len()
     }
 
     /// Refreshes cached decal materials from `vfs` whenever the mounted VFS instance changes.
@@ -361,8 +404,16 @@ impl DecalAssets {
         self.vfs_source = ptr;
         self.cached_materials.clear();
 
+        let blood_variants = build_blood_decal_materials(vfs, Some(images), materials);
+        let blood_primary = blood_variants[0].clone();
+        self.blood_variants = blood_variants;
+
         for kind in DecalKind::ALL {
-            let mat = build_decal_material(kind, vfs, Some(images), materials);
+            let mat = if kind == DecalKind::Blood {
+                blood_primary.clone()
+            } else {
+                build_decal_material(kind, vfs, Some(images), materials)
+            };
             self.cached_materials.insert(kind, mat.clone());
             match kind {
                 DecalKind::BulletHole => self.bullet_hole_mat = mat,
@@ -377,12 +428,59 @@ impl DecalAssets {
     }
 }
 
+/// Lifts crushed dark-red stock W:ET blood TGAs (`sprites/blood_dot1..5.tga` have mean sRGB red
+/// ~6..22, which collapses to ~0.004 linear pitch-black under Bevy PBR) into rich arterial-to-
+/// coagulated crimson while preserving internal shade variation and alpha transparency.
+fn enhance_blood_decal_rgba(rgba: &mut RgbaImage) {
+    let mut opaque_count = 0u32;
+    let mut sum_r = 0u64;
+    let mut sum_g = 0u64;
+    let mut sum_b = 0u64;
+    let mut max_r = 0u8;
+    for p in rgba.pixels() {
+        if p[3] >= 32 {
+            opaque_count += 1;
+            sum_r += u64::from(p[0]);
+            sum_g += u64::from(p[1]);
+            sum_b += u64::from(p[2]);
+            max_r = max_r.max(p[0]);
+        }
+    }
+    if opaque_count == 0 {
+        return;
+    }
+    let mean_r = sum_r as f32 / opaque_count as f32;
+    let mean_g = sum_g as f32 / opaque_count as f32;
+    let mean_b = sum_b as f32 / opaque_count as f32;
+    // Only lift crushed dark-red stock blood sprites; leave already-calibrated custom art intact.
+    if mean_r >= 72.0 || mean_g >= 22.0 || mean_b >= 22.0 {
+        return;
+    }
+    let norm_denom = f32::from(max_r).max(48.0);
+    for p in rgba.pixels_mut() {
+        if p[3] == 0 {
+            continue;
+        }
+        let r_norm = (f32::from(p[0]) / norm_denom).clamp(0.0, 1.0);
+        let a_norm = f32::from(p[3]) / 255.0;
+        let r = (58.0 + r_norm.powf(0.75) * 114.0).clamp(0.0, 255.0) as u8;
+        let g = (4.0 + r_norm * 12.0 + f32::from(p[1]) * 0.35).clamp(0.0, 255.0) as u8;
+        let b = (5.0 + r_norm * 10.0 + f32::from(p[2]) * 0.35).clamp(0.0, 255.0) as u8;
+        let a = (a_norm.powf(0.88) * 255.0).round().clamp(0.0, 255.0) as u8;
+        p.0 = [r, g, b, a];
+    }
+}
+
 /// Converts stock opaque luminance-masked decal textures (e.g. `burn_med_mrk.jpg` and
 /// `shadow_foot.jpg`, which stock Q3/W:ET shaders blend via `GL_ZERO GL_ONE_MINUS_SRC_COLOR`)
-/// into proper alpha-blended RGBA decals. Alpha-bearing TGA decals are left untouched.
+/// into proper alpha-blended RGBA decals. Alpha-bearing blood decals get their crushed dark-red
+/// sRGB values lifted for Bevy's linear PBR pipeline; other alpha-bearing decals are untouched.
 pub fn prepare_decal_rgba(rgba: &mut RgbaImage, kind: DecalKind) {
     let has_alpha = rgba.pixels().any(|p| p[3] < 250);
     if has_alpha {
+        if kind == DecalKind::Blood {
+            enhance_blood_decal_rgba(rgba);
+        }
         return;
     }
     let tint: [u8; 3] = match kind {
@@ -392,7 +490,7 @@ pub fn prepare_decal_rgba(rgba: &mut RgbaImage, kind: DecalKind) {
         DecalKind::BulletHoleGlass => [200, 210, 220],
         DecalKind::ScorchMark => [14, 12, 10],
         DecalKind::Footprint => [36, 32, 28],
-        DecalKind::Blood => [128, 12, 12],
+        DecalKind::Blood => [142, 12, 12],
     };
     for pixel in rgba.pixels_mut() {
         let lum = ((u16::from(pixel[0]) * 77
@@ -403,10 +501,177 @@ pub fn prepare_decal_rgba(rgba: &mut RgbaImage, kind: DecalKind) {
     }
 }
 
+fn blood_hash(mut x: u32) -> f32 {
+    x ^= x >> 16;
+    x = x.wrapping_mul(0x7feb_352d);
+    x ^= x >> 15;
+    x = x.wrapping_mul(0x846c_a68b);
+    x ^= x >> 16;
+    (x & 0x00ff_ffff) as f32 / (1u32 << 24) as f32
+}
+
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Builds a crisp `128x128` organic procedural blood splatter decal for `variant` (`0..4`):
+/// multi-lobe impact pool, radiating streaks/tendrils, elongated satellite droplets, rich
+/// arterial-to-coagulated internal shading, and clean transparent margins.
+#[must_use]
+pub fn procedural_blood_decal_image(variant: usize) -> Image {
+    const SIZE: u32 = 128;
+    let v = (variant % PROCEDURAL_BLOOD_VARIANTS) as u32;
+    let seed_base = v.wrapping_mul(977).wrapping_add(131);
+
+    // 3 overlapping off-center lobes forming the irregular impact pool.
+    let lobes: [(f32, f32, f32, f32, f32); 3] = std::array::from_fn(|i| {
+        let s = seed_base + (i as u32) * 19;
+        let ang = blood_hash(s) * std::f32::consts::TAU;
+        let dist = if i == 0 {
+            0.04
+        } else {
+            0.08 + blood_hash(s + 1) * 0.14
+        };
+        let rx = if i == 0 {
+            0.34 + blood_hash(s + 2) * 0.08
+        } else {
+            0.18 + blood_hash(s + 2) * 0.12
+        };
+        let ry = rx * (0.72 + blood_hash(s + 3) * 0.42);
+        (ang.cos() * dist, ang.sin() * dist, rx, ry, ang)
+    });
+
+    // 8 radiating spatter tendrils tapering outward from the central pool.
+    let tendrils: [(f32, f32, f32); 8] = std::array::from_fn(|i| {
+        let s = seed_base + 100 + (i as u32) * 23;
+        let base_ang = (i as f32 / 8.0) * std::f32::consts::TAU;
+        let ang = base_ang + (blood_hash(s) - 0.5) * 0.52;
+        let len = 0.46 + blood_hash(s + 1) * 0.34;
+        let width = 0.032 + blood_hash(s + 2) * 0.036;
+        (ang, len, width)
+    });
+
+    // 18 elongated satellite micro-droplets scattered around the impact periphery.
+    let droplets: [(f32, f32, f32, f32, f32); 18] = std::array::from_fn(|i| {
+        let s = seed_base + 300 + (i as u32) * 31;
+        let ang = blood_hash(s) * std::f32::consts::TAU;
+        let dist = 0.42 + blood_hash(s + 1) * 0.42;
+        let r_minor = 0.018 + blood_hash(s + 2) * 0.038;
+        let r_major = r_minor * (1.25 + blood_hash(s + 3) * 1.15);
+        (ang.cos() * dist, ang.sin() * dist, r_major, r_minor, ang)
+    });
+
+    let p1 = blood_hash(seed_base + 7) * std::f32::consts::TAU;
+    let p2 = blood_hash(seed_base + 11) * std::f32::consts::TAU;
+    let p3 = blood_hash(seed_base + 13) * std::f32::consts::TAU;
+
+    let mut data = Vec::with_capacity((SIZE * SIZE * 4) as usize);
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let dx = (x as f32 + 0.5) / SIZE as f32 * 2.0 - 1.0;
+            let dy = (y as f32 + 0.5) / SIZE as f32 * 2.0 - 1.0;
+            let r = (dx * dx + dy * dy).sqrt();
+            if r > 0.94 {
+                data.extend_from_slice(&[0, 0, 0, 0]);
+                continue;
+            }
+            let angle = dy.atan2(dx);
+
+            // Multi-harmonic edge irregularity so the pool never looks geometric.
+            let warp = 0.09 * (angle * 3.0 + p1).sin()
+                + 0.06 * (angle * 5.0 + p2).cos()
+                + 0.04 * (angle * 9.0 + p3).sin()
+                + 0.025 * (angle * 15.0 + p1 * 1.7).cos();
+
+            // Distance field to main multi-lobe pool (negative inside, 0 at boundary).
+            let mut pool_d = 10.0_f32;
+            for &(cx, cy, rx, ry, rot) in &lobes {
+                let (s, c) = rot.sin_cos();
+                let lx = (dx - cx) * c + (dy - cy) * s;
+                let ly = -(dx - cx) * s + (dy - cy) * c;
+                let d = ((lx / rx).powi(2) + (ly / ry).powi(2)).sqrt() - 1.0 + warp;
+                pool_d = pool_d.min(d);
+            }
+
+            // Radiating splatter streaks/tendrils.
+            let mut tendril_mask = 0.0_f32;
+            for &(ang, len, width) in &tendrils {
+                let (s, c) = ang.sin_cos();
+                let along = dx * c + dy * s;
+                let perp = (-dx * s + dy * c).abs();
+                if along > 0.10 && along < len {
+                    let t = (along - 0.10) / (len - 0.10);
+                    // Taper toward the tip with a slight bulbous droplet bead at the end.
+                    let tip_bead = 1.0
+                        + 0.35 * smoothstep(0.72, 0.92, t) * (1.0 - smoothstep(0.92, 1.0, t));
+                    let half_w = width * (1.0 - 0.72 * t) * tip_bead;
+                    let tip_fade = 1.0 - smoothstep(len - 0.045, len, along);
+                    let edge = 1.0 - smoothstep(half_w * 0.55, half_w + 0.015, perp);
+                    tendril_mask = tendril_mask.max(edge * tip_fade);
+                }
+            }
+
+            // Satellite droplets elongated radially along impact trajectory.
+            let mut drop_mask = 0.0_f32;
+            for &(cx, cy, rmaj, rmin, ang) in &droplets {
+                let (s, c) = ang.sin_cos();
+                let lx = (dx - cx) * c + (dy - cy) * s;
+                let ly = -(dx - cx) * s + (dy - cy) * c;
+                let d = ((lx / rmaj).powi(2) + (ly / rmin).powi(2)).sqrt();
+                if d < 1.25 {
+                    let m = 1.0 - smoothstep(0.72, 1.08, d);
+                    drop_mask = drop_mask.max(m);
+                }
+            }
+
+            let pool_mask = 1.0 - smoothstep(-0.06, 0.05, pool_d);
+            let outer_fade = 1.0 - smoothstep(0.84, 0.94, r);
+            let coverage = pool_mask.max(tendril_mask * 0.95).max(drop_mask * 0.92) * outer_fade;
+
+            if coverage <= 0.01 {
+                data.extend_from_slice(&[0, 0, 0, 0]);
+                continue;
+            }
+
+            // Organic liquid shading: dark coagulated core, rich wet arterial mid-body, slightly
+            // brighter wet meniscus rim and satellite droplets, subtle internal mottling.
+            let mottle = 0.5
+                + 0.25 * (dx * 13.0 + p1).sin() * (dy * 11.0 + p2).cos()
+                + 0.25 * ((dx + dy) * 19.0 + p3).sin();
+            let core_depth = (1.0 - smoothstep(0.0, 0.48, r)) * pool_mask;
+            let rim_factor = (1.0 - core_depth).clamp(0.0, 1.0);
+            let red = (64.0 + rim_factor * 84.0 + drop_mask * 18.0 + (mottle - 0.5) * 20.0)
+                .clamp(42.0, 182.0) as u8;
+            let green = (4.0 + rim_factor * 9.0 + drop_mask * 4.0).clamp(2.0, 22.0) as u8;
+            let blue = (5.0 + rim_factor * 7.0 + drop_mask * 3.0).clamp(3.0, 18.0) as u8;
+            let alpha = (coverage * (232.0 + core_depth * 18.0)).clamp(0.0, 248.0) as u8;
+            data.extend_from_slice(&[red, green, blue, alpha]);
+        }
+    }
+
+    let mut image = Image::new(
+        Extent3d {
+            width: SIZE,
+            height: SIZE,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        data,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    image.sampler = ImageSampler::linear();
+    image
+}
+
 /// Builds a clean alpha-masked procedural fallback texture for `kind` so decals never render
 /// as solid flat colored squares when VFS art is absent.
 #[must_use]
 pub fn procedural_decal_image(kind: DecalKind) -> Image {
+    if kind == DecalKind::Blood {
+        return procedural_blood_decal_image(0);
+    }
     const SIZE: u32 = 32;
     let mut data = Vec::with_capacity((SIZE * SIZE * 4) as usize);
     for y in 0..SIZE {
@@ -471,16 +736,7 @@ pub fn procedural_decal_image(kind: DecalKind) -> Image {
                         [44, 38, 34, (a * 155.0) as u8]
                     }
                 }
-                DecalKind::Blood => {
-                    let splat = 0.14 * (angle * 6.0).sin() + 0.08 * (angle * 11.0).cos();
-                    let eff_r = r + splat;
-                    if eff_r > 0.88 {
-                        [0, 0, 0, 0]
-                    } else {
-                        let a = ((0.88 - eff_r) / 0.32).clamp(0.0, 1.0);
-                        [132, 10, 10, (a * 228.0) as u8]
-                    }
-                }
+                DecalKind::Blood => unreachable!("handled by procedural_blood_decal_image"),
             };
             data.extend_from_slice(&px);
         }
@@ -501,39 +757,92 @@ pub fn procedural_decal_image(kind: DecalKind) -> Image {
     image
 }
 
+fn load_vfs_image_candidate(
+    candidate: &str,
+    kind: DecalKind,
+    vfs: &MapVfsResource,
+    images: &mut Assets<Image>,
+) -> Option<Handle<Image>> {
+    let resolved = resolve_image_path(candidate, |p| vfs.vfs.exists(p))?;
+    let bytes = vfs.vfs.read_bytes(&resolved).ok()?;
+    let mut rgba = decode_rgba(&bytes, &resolved)?;
+    prepare_decal_rgba(&mut rgba, kind);
+    let width = rgba.width().max(1);
+    let height = rgba.height().max(1);
+    let mut image = Image::new(
+        Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        rgba.into_raw(),
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    image.sampler = ImageSampler::linear();
+    Some(images.add(image))
+}
+
 fn load_vfs_decal_texture(
     kind: DecalKind,
     vfs: &MapVfsResource,
     images: &mut Assets<Image>,
 ) -> Option<Handle<Image>> {
     for candidate in kind.vfs_candidates() {
-        let Some(resolved) = resolve_image_path(candidate, |p| vfs.vfs.exists(p)) else {
-            continue;
-        };
-        let Ok(bytes) = vfs.vfs.read_bytes(&resolved) else {
-            continue;
-        };
-        let Some(mut rgba) = decode_rgba(&bytes, &resolved) else {
-            continue;
-        };
-        prepare_decal_rgba(&mut rgba, kind);
-        let width = rgba.width().max(1);
-        let height = rgba.height().max(1);
-        let mut image = Image::new(
-            Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-            TextureDimension::D2,
-            rgba.into_raw(),
-            TextureFormat::Rgba8UnormSrgb,
-            RenderAssetUsages::RENDER_WORLD,
-        );
-        image.sampler = ImageSampler::linear();
-        return Some(images.add(image));
+        if let Some(handle) = load_vfs_image_candidate(candidate, kind, vfs, images) {
+            return Some(handle);
+        }
     }
     None
+}
+
+fn build_blood_material_from_texture(
+    texture: Option<Handle<Image>>,
+    materials: &mut Assets<StandardMaterial>,
+) -> Handle<StandardMaterial> {
+    materials.add(StandardMaterial {
+        base_color: Color::srgba(1.0, 1.0, 1.0, 0.94),
+        base_color_texture: texture,
+        perceptual_roughness: 0.18,
+        metallic: 0.0,
+        reflectance: 0.6,
+        alpha_mode: AlphaMode::Blend,
+        ..default()
+    })
+}
+
+fn build_blood_decal_materials(
+    vfs: Option<&MapVfsResource>,
+    images: Option<&mut Assets<Image>>,
+    materials: &mut Assets<StandardMaterial>,
+) -> Vec<Handle<StandardMaterial>> {
+    let Some(imgs) = images else {
+        return vec![build_blood_material_from_texture(None, materials)];
+    };
+    let mut out = Vec::new();
+    if let Some(vfs) = vfs {
+        for candidate in BLOOD_VFS_VARIANTS {
+            if let Some(tex) = load_vfs_image_candidate(candidate, DecalKind::Blood, vfs, imgs) {
+                out.push(build_blood_material_from_texture(Some(tex), materials));
+            }
+        }
+        if out.is_empty() {
+            for candidate in BLOOD_VFS_FALLBACK_VARIANTS {
+                if let Some(tex) = load_vfs_image_candidate(candidate, DecalKind::Blood, vfs, imgs)
+                {
+                    out.push(build_blood_material_from_texture(Some(tex), materials));
+                }
+            }
+        }
+    }
+    if out.is_empty() {
+        for variant in 0..PROCEDURAL_BLOOD_VARIANTS {
+            let tex = imgs.add(procedural_blood_decal_image(variant));
+            out.push(build_blood_material_from_texture(Some(tex), materials));
+        }
+    }
+    out
 }
 
 fn build_decal_material(
@@ -542,6 +851,13 @@ fn build_decal_material(
     images: Option<&mut Assets<Image>>,
     materials: &mut Assets<StandardMaterial>,
 ) -> Handle<StandardMaterial> {
+    if kind == DecalKind::Blood {
+        let tex = images.map(|imgs| {
+            vfs.and_then(|v| load_vfs_decal_texture(kind, v, imgs))
+                .unwrap_or_else(|| imgs.add(procedural_blood_decal_image(0)))
+        });
+        return build_blood_material_from_texture(tex, materials);
+    }
     let texture = images.map(|imgs| {
         vfs.and_then(|v| load_vfs_decal_texture(kind, v, imgs))
             .unwrap_or_else(|| imgs.add(procedural_decal_image(kind)))
@@ -554,7 +870,7 @@ fn build_decal_material(
         DecalKind::BulletHoleGlass => (Color::srgba(1.0, 1.0, 1.0, 0.9), 0.1, 0.0),
         DecalKind::ScorchMark => (Color::srgba(1.0, 1.0, 1.0, 0.90), 0.98, 0.0),
         DecalKind::Footprint => (Color::srgba(1.0, 1.0, 1.0, 0.62), 0.90, 0.0),
-        DecalKind::Blood => (Color::srgba(1.0, 1.0, 1.0, 0.90), 0.35, 0.0),
+        DecalKind::Blood => unreachable!(),
     };
     materials.add(StandardMaterial {
         base_color,
@@ -614,9 +930,17 @@ pub fn init_decal_assets(
     let vfs_ref = vfs.as_deref();
     let vfs_source = vfs_ref.map(|v| Arc::as_ptr(&v.vfs) as usize);
 
+    let blood_variants =
+        build_blood_decal_materials(vfs_ref, images.as_deref_mut(), &mut materials);
+    let blood_mat = blood_variants[0].clone();
+
     let mut cached_materials = HashMap::with_capacity(DecalKind::ALL.len());
     for kind in DecalKind::ALL {
-        let mat = build_decal_material(kind, vfs_ref, images.as_deref_mut(), &mut materials);
+        let mat = if kind == DecalKind::Blood {
+            blood_mat.clone()
+        } else {
+            build_decal_material(kind, vfs_ref, images.as_deref_mut(), &mut materials)
+        };
         cached_materials.insert(kind, mat);
     }
 
@@ -624,7 +948,6 @@ pub fn init_decal_assets(
     let bullet_hole_metal_mat = cached_materials[&DecalKind::BulletHoleMetal].clone();
     let scorch_mark_mat = cached_materials[&DecalKind::ScorchMark].clone();
     let footprint_mat = cached_materials[&DecalKind::Footprint].clone();
-    let blood_mat = cached_materials[&DecalKind::Blood].clone();
 
     commands.insert_resource(DecalAssets {
         quad_mesh,
@@ -633,6 +956,7 @@ pub fn init_decal_assets(
         scorch_mark_mat,
         footprint_mat,
         blood_mat,
+        blood_variants,
         vfs_source,
         cached_materials,
     });
@@ -687,7 +1011,7 @@ pub fn handle_spawn_decal_events(
             continue;
         };
         let slot_index = pool.write_cursor();
-        let mat = assets.material_for(event.kind);
+        let mat = assets.material_for_slot(event.kind, slot_index);
         // World-space projected mark mesh (identity transform), or the shared unit quad when no
         // mesh storage exists (headless tests without `Assets<Mesh>`).
         let (transform, mesh) = match meshes.as_deref_mut() {
@@ -1151,6 +1475,34 @@ mod tests {
         prepare_decal_rgba(&mut jpg, DecalKind::ScorchMark);
         assert_eq!(jpg.get_pixel(0, 0)[3], 0);
         assert!(jpg.get_pixel(1, 0)[3] > 200);
+
+        // Blood decals expose multiple distinct variants and lift crushed dark-red stock TGAs.
+        assert_eq!(assets.blood_variant_count(), PROCEDURAL_BLOOD_VARIANTS);
+        assert_ne!(
+            assets.material_for_slot(DecalKind::Blood, 0),
+            assets.material_for_slot(DecalKind::Blood, 1)
+        );
+        let blood_img = procedural_blood_decal_image(0);
+        assert_eq!(blood_img.texture_descriptor.size.width, 128);
+        assert_eq!(blood_img.texture_descriptor.size.height, 128);
+        let blood_px = blood_img.data.as_ref().unwrap();
+        assert_eq!(blood_px[3], 0, "blood corner must be transparent");
+        let center_idx = ((64 * 128 + 64) * 4) as usize;
+        assert!(blood_px[center_idx] > 40 && blood_px[center_idx + 3] > 180);
+
+        let mut dark_tga = RgbaImage::from_fn(4, 4, |x, y| {
+            if x == 0 && y == 0 {
+                image::Rgba([0, 0, 0, 0])
+            } else {
+                image::Rgba([18, 0, 0, 240])
+            }
+        });
+        prepare_decal_rgba(&mut dark_tga, DecalKind::Blood);
+        assert_eq!(dark_tga.get_pixel(0, 0)[3], 0);
+        assert!(
+            dark_tga.get_pixel(2, 2)[0] >= 80,
+            "crushed stock blood TGA must lift into rich sRGB crimson"
+        );
     }
 
     #[derive(Resource, Default)]

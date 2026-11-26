@@ -10,15 +10,18 @@
 //! scene behind it is, so puffs never cut hard seams into walls and floors.
 //!
 //! Covert Ops smoke keeps its gameplay occlusion: the CPU sightline model ([`ActiveSmokePlume`]
-//! radius / core opacity) is untouched, and its depth fade is short and floored at
-//! [`COVERT_SMOKE_SOFT_MIN_FADE`], so a soft puff is never less than that fraction of its stock
-//! opacity even where it touches geometry or a player.
+//! radius / core opacity) is untouched, and its depth fade distance
+//! ([`COVERT_SMOKE_SOFT_FADE_DISTANCE`]) stays short relative to the `160`-unit cloud radius so
+//! billboards feather smoothly to `0` where they intersect walls and floors while the deep smoke
+//! layers ahead of a player retain 100% of [`COVERT_SMOKE_CORE_OPACITY`].
 //!
 //! [`ActiveSmokePlume`]: crate::vfx::smoke::ActiveSmokePlume
+//! [`COVERT_SMOKE_CORE_OPACITY`]: crate::vfx::smoke::COVERT_SMOKE_CORE_OPACITY
 
 use std::borrow::Cow;
 
 use bevy::asset::{RenderAssetUsages, uuid_handle};
+use bevy::camera::CameraUpdateSystems;
 use bevy::core_pipeline::FullscreenShader;
 use bevy::core_pipeline::prepass::ViewPrepassTextures;
 use bevy::core_pipeline::schedule::{Core3d, Core3dSystems};
@@ -39,14 +42,16 @@ use bevy::render::texture::GpuImage;
 use bevy::render::view::ExtractedView;
 use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems};
 use bevy_hanabi::{
-    Attribute, EffectMaterial, EvalContext, ExprError, Modifier, ModifierContext, Module,
-    RenderContext as HanabiRenderContext, RenderModifier, ShaderWriter, SlotDimension,
+    Attribute, EffectMaterial, EffectSystems, EvalContext, ExprError, Modifier, ModifierContext,
+    Module, ParticleEffect, RenderContext as HanabiRenderContext, RenderModifier, ShaderWriter,
+    SlotDimension,
 };
 
 use crate::render::bsp_loader::LoadedMapAssets;
 use crate::render::presets::RenderSettings;
 use crate::render::sky::SkyPortalCamera;
 use crate::render::visual_lab::VisualLabConfig;
+use crate::vfx::particles::VfxEffectPresets;
 
 /// Name of the scene-depth texture slot of depth-soft effects.
 pub const SOFT_DEPTH_SLOT: &str = "etgold_scene_depth";
@@ -57,11 +62,13 @@ pub const SOFT_DEPTH_SCALE: f32 = 16384.0;
 /// Fade distance (Quake units) of fire / explosion / burning-tank smoke billboards.
 pub const SOFT_PARTICLE_FADE_DISTANCE: f32 = 24.0;
 
-/// Fade distance (Quake units) of Covert Ops smoke puffs (short: only the intersection seam).
-pub const COVERT_SMOKE_SOFT_FADE_DISTANCE: f32 = 12.0;
+/// Fade distance (Quake units) of Covert Ops smoke puffs (short: only the wall/floor contact seam,
+/// well below half the puff spacing so the cloud core keeps 100% of its stock opacity).
+pub const COVERT_SMOKE_SOFT_FADE_DISTANCE: f32 = 24.0;
 
-/// Minimum fraction of a Covert Ops smoke puff's opacity the depth fade may keep.
-pub const COVERT_SMOKE_SOFT_MIN_FADE: f32 = 0.6;
+/// Minimum fraction of a Covert Ops smoke puff's opacity at exact geometry contact (`0.0` so
+/// billboards feather smoothly into walls and floors instead of cutting hard seams).
+pub const COVERT_SMOKE_SOFT_MIN_FADE: f32 = 0.0;
 
 /// Stable handle of the embedded depth-copy shader.
 pub const SOFT_PARTICLE_DEPTH_SHADER_HANDLE: Handle<Shader> =
@@ -109,7 +116,16 @@ impl SoftDepthFadeModifier {
             "    // SoftDepthFadeModifier (etgold #200)
     {{
         let sd_dims = vec2<i32>(textureDimensions(material_texture_{slot}));
-        let sd_coord = clamp(vec2<i32>(in.position.xy), vec2<i32>(0), sd_dims - vec2<i32>(1));
+        let sd_uv = clamp(
+            (in.position.xy - view.viewport.xy) / max(view.viewport.zw, vec2<f32>(1.0)),
+            vec2<f32>(0.0),
+            vec2<f32>(1.0),
+        );
+        let sd_coord = clamp(
+            vec2<i32>(sd_uv * vec2<f32>(sd_dims)),
+            vec2<i32>(0),
+            max(sd_dims - vec2<i32>(1), vec2<i32>(0)),
+        );
         let sd_scene = textureLoad(material_texture_{slot}, sd_coord, 0).r / {SOFT_DEPTH_SCALE:.1};
         let sd_near = view.clip_from_view[3][2];
         let sd_particle_z = sd_near / max(in.position.z, 1e-9);
@@ -371,6 +387,12 @@ pub fn new_soft_depth_image(size: UVec2) -> Image {
 
 /// Keeps [`SoftParticleDepth`], the main camera's [`SoftParticleDepthSource`] and live soft
 /// effects' [`EffectMaterial`]s in sync with `r_expSoftParticles` and the camera size (`#200`).
+///
+/// Once allocated at a real viewport size (`> 1x1`), the depth-copy `Handle<Image>` is reused
+/// across off/on toggles and resizes because `bevy_hanabi 0.20` caches its `@group(2)` material
+/// bind group without hashing image asset IDs — swapping the handle would leave cached effects
+/// sampling a dead texture. The depth-copy and fragment shaders both map via normalized UV so the
+/// reused target stays full-frame even after a resize.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn sync_soft_particle_depth_system(
     mut commands: Commands,
@@ -388,6 +410,7 @@ pub fn sync_soft_particle_depth_system(
         ),
     >,
     mut soft_effects: Query<&mut EffectMaterial, With<SoftDepthParticle>>,
+    mut cached: Local<Option<(Handle<Image>, UVec2)>>,
 ) {
     let preset = settings
         .as_deref()
@@ -404,11 +427,24 @@ pub fn sync_soft_particle_depth_system(
             .max(UVec2::ONE)
     });
     match wanted_size {
-        Some(size) if depth.image.is_none() || depth.size != size => {
-            depth.image = Some(images.add(new_soft_depth_image(size)));
-            depth.size = size;
+        Some(size) => {
+            let reuse = cached
+                .as_ref()
+                .filter(|(_, cached_size)| *cached_size != UVec2::ONE || size == UVec2::ONE)
+                .cloned();
+            let (handle, active_size) = match reuse {
+                Some(pair) => pair,
+                None => {
+                    let handle = images.add(new_soft_depth_image(size));
+                    *cached = Some((handle.clone(), size));
+                    (handle, size)
+                }
+            };
+            if depth.image.as_ref() != Some(&handle) || depth.size != active_size {
+                depth.image = Some(handle);
+                depth.size = active_size;
+            }
         }
-        Some(_) => {}
         None if depth.image.is_some() => {
             depth.image = None;
             depth.size = UVec2::ZERO;
@@ -432,13 +468,40 @@ pub fn sync_soft_particle_depth_system(
         }
     }
 
-    // Live soft effects follow a resized target; once the feature is off they keep their last
+    // Live soft effects follow the depth target; once the feature is off they keep their last
     // (still valid) image until they are recycled into a hard variant.
     if let Some(image) = depth.image.as_ref() {
         for mut material in &mut soft_effects {
             if material.images.first() != Some(image) {
                 material.images = vec![image.clone()];
             }
+        }
+    }
+}
+
+/// Atomically upgrades newly spawned smoke/fire/explosion effects (including continuous entity
+/// plumes such as Covert Ops smoke grenades and burning wrecks from `entity_fx`) to their
+/// scene-depth soft variants before `bevy_hanabi` compiles them (`#200`).
+#[allow(clippy::type_complexity)]
+pub fn attach_soft_depth_to_new_effects_system(
+    mut commands: Commands,
+    depth: Res<SoftParticleDepth>,
+    presets: Option<Res<VfxEffectPresets>>,
+    new_effects: Query<
+        (Entity, &ParticleEffect),
+        (Added<ParticleEffect>, Without<SoftDepthParticle>),
+    >,
+) {
+    let (Some(material), Some(presets)) = (depth.material(), presets.as_deref()) else {
+        return;
+    };
+    for (entity, pe) in &new_effects {
+        if let Some(soft_handle) = presets.soft_depth_variant_for(&pe.handle) {
+            commands.entity(entity).insert((
+                ParticleEffect::new(soft_handle),
+                material.clone(),
+                SoftDepthParticle,
+            ));
         }
     }
 }
@@ -458,7 +521,15 @@ impl Plugin for SoftParticleDepthPlugin {
         }
         app.init_resource::<SoftParticleDepth>()
             .add_plugins(ExtractComponentPlugin::<SoftParticleDepthSource>::default())
-            .add_systems(PostUpdate, sync_soft_particle_depth_system);
+            .add_systems(
+                PostUpdate,
+                (
+                    sync_soft_particle_depth_system.after(CameraUpdateSystems),
+                    attach_soft_depth_to_new_effects_system
+                        .after(sync_soft_particle_depth_system)
+                        .before(EffectSystems::CompileEffects),
+                ),
+            );
 
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
@@ -574,9 +645,9 @@ fn soft_depth_copy_pass(
     let Some(target) = gpu_images.get(&source.image) else {
         return;
     };
-    // Mid-resize the copy target lags a frame: keep the previous contents.
+    // Guard against zero-sized targets; UV mapping handles mismatched sizes across resizes.
     let size = target.texture_descriptor.size;
-    if size.width != prepass.size.width || size.height != prepass.size.height {
+    if size.width == 0 || size.height == 0 || prepass.size.width == 0 || prepass.size.height == 0 {
         return;
     }
     let Some(pipeline) = pipeline_cache.get_render_pipeline(view_pipeline.0) else {
@@ -754,5 +825,68 @@ mod tests {
         app.update();
         assert!(app.world().resource::<SoftParticleDepth>().image.is_none());
         assert!(app.world().get::<SoftParticleDepthSource>(cam).is_none());
+
+        // Re-enabling reuses the cached image handle so Hanabi's material bind groups never
+        // dangle on a dropped texture after off/on toggles.
+        app.world_mut()
+            .resource_mut::<RenderSettings>()
+            .set_preset(crate::render::presets::VisualPreset::Enhanced);
+        app.update();
+        assert_eq!(
+            app.world().resource::<SoftParticleDepth>().image.as_ref(),
+            Some(&image)
+        );
+    }
+
+    #[test]
+    fn newly_spawned_hard_smoke_and_fire_upgrade_to_soft_depth_before_compile() {
+        use crate::vfx::particles::{VfxEffectPresets, init_vfx_presets};
+        use bevy_hanabi::EffectAsset;
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Image>()
+            .init_resource::<Assets<EffectAsset>>()
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .insert_resource(RenderSettings::default())
+            .init_resource::<LoadedMapAssets>()
+            .insert_resource(VisualLabConfig {
+                enabled: true,
+                soft_particles: true,
+                ..Default::default()
+            })
+            .add_plugins(SoftParticleDepthPlugin)
+            .add_systems(Startup, init_vfx_presets);
+        app.world_mut().spawn(Camera3d::default());
+        app.update();
+
+        let (covert_hard, covert_soft, fire_hard, fire_soft) = {
+            let p = app.world().resource::<VfxEffectPresets>();
+            (
+                p.smoke_covert_enhanced.clone(),
+                p.smoke_covert_enhanced_soft_depth.clone(),
+                p.fx.fire.clone(),
+                p.fx.fire_soft_depth.clone(),
+            )
+        };
+        let smoke_ent = app.world_mut().spawn(ParticleEffect::new(covert_hard)).id();
+        let fire_ent = app.world_mut().spawn(ParticleEffect::new(fire_hard)).id();
+        app.update();
+
+        let depth_img = app
+            .world()
+            .resource::<SoftParticleDepth>()
+            .image
+            .clone()
+            .expect("active depth image");
+        for (ent, expected) in [(smoke_ent, covert_soft), (fire_ent, fire_soft)] {
+            assert_eq!(app.world().get::<ParticleEffect>(ent).unwrap().handle, expected);
+            assert!(app.world().get::<SoftDepthParticle>(ent).is_some());
+            assert_eq!(
+                app.world().get::<EffectMaterial>(ent).unwrap().images,
+                vec![depth_img.clone()]
+            );
+        }
     }
 }
