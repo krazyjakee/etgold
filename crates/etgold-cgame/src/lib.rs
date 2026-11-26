@@ -14,6 +14,7 @@ pub mod locations;
 pub mod multiview;
 pub mod objectives;
 pub mod predict;
+pub mod profile;
 pub mod shoutcast;
 pub mod splines;
 pub mod state;
@@ -48,7 +49,10 @@ pub use interp::{
     entity_angles_at, entity_origin_at, interpolate_player_state, is_snapshot_teleport, lerp_angle,
     lerp_angles, normalize_angle_360, server_count_changed, shortest_angle_delta,
 };
-pub use items::{BG_ITEMLIST, ITEM_MAX_ITEMS, ItemDef, ItemType, item_by_classname, item_by_index};
+pub use items::{
+    BG_ITEMLIST, ITEM_MAX_ITEMS, ItemDef, ItemType, item_by_classname, item_by_index,
+    item_by_index_for,
+};
 pub use locations::{
     DEFAULT_LOCATIONS_MODE, LOC_FTEAM, LOC_KEEPUNKNOWN, LOC_LANDMINES, LOC_SHOWCOORDS,
     LOC_SHOWDISTANCE, LOC_TCHAT, LOC_VCHAT, LocationGrid, MapCoords, MapLocation, MapLocations,
@@ -73,6 +77,7 @@ pub use predict::{
     apply_pmove_to_player_state, net_pm_type_to_physics, physics_pm_type_to_net,
     player_state_to_pmove, pmove_input_to_usercmd, usercmd_to_pmove_input,
 };
+pub use profile::{GameProfile, event_profile, normalize_snapshot};
 pub use splines::{SplinePath, SplinePaths};
 pub use state::{
     CGameRuntime, CGameState, HQ_MESSAGES, LimboState, MAX_KILL_FEED_ENTRIES, PendingComplaint,

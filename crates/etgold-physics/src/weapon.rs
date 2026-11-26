@@ -12,16 +12,16 @@
 
 use glam::Vec3;
 
-use crate::clipmap::angle_vectors;
 use crate::contents::SURF_SLICK;
+use crate::game_profile::GameProfile;
 use crate::pm_events::{
     EV_CHANGE_WEAPON, EV_CHANGE_WEAPON_2, EV_FILL_CLIP, EV_FIRE_WEAPON, EV_FIRE_WEAPON_AAGUN,
     EV_FIRE_WEAPON_LASTSHOT, EV_FIRE_WEAPON_MG42, EV_FIRE_WEAPON_MOUNTEDMG42, EV_FIRE_WEAPONB,
     EV_NOAMMO, EV_NOFIRE_UNDERWATER, EV_SPINUP, EV_WEAP_OVERHEAT, bg_add_predictable_event,
 };
 use crate::pmove::{
-    Buttons, EntityFlags, GroundState, PERS_TEAM, PmFlags, PmType, PmoveConfig, PmoveInput,
-    PmoveLocals, PmovePlayerState, STAT_PLAYER_CLASS, TEAM_SPECTATOR, WButtons,
+    Buttons, EntityFlags, ForcedWeaponSelect, GroundState, PERS_TEAM, PmFlags, PmType, PmoveConfig,
+    PmoveInput, PmoveLocals, PmovePlayerState, STAT_PLAYER_CLASS, TEAM_SPECTATOR, WButtons,
 };
 
 /// `WP_NONE`.
@@ -38,6 +38,18 @@ pub const WP_BINOCULARS: i32 = 20;
 pub const WP_SATCHEL: i32 = 27;
 /// `WP_SATCHEL_DET`.
 pub const WP_SATCHEL_DET: i32 = 28;
+/// `WP_GRENADE_LAUNCHER` (Axis grenade).
+const WP_GRENADE_LAUNCHER: i32 = 4;
+/// `WP_PANZERFAUST`.
+const WP_PANZERFAUST: i32 = 5;
+/// `WP_GRENADE_PINEAPPLE` (Allied grenade).
+const WP_GRENADE_PINEAPPLE: i32 = 9;
+/// `WP_SMOKE_MARKER` (airstrike canister).
+const WP_SMOKE_MARKER: i32 = 22;
+/// `WP_LANDMINE`.
+const WP_LANDMINE: i32 = 26;
+/// `WP_SMOKE_BOMB`.
+const WP_SMOKE_BOMB: i32 = 29;
 /// `WP_DUMMY_MG42`: heat storage for mounted MG42s.
 pub const WP_DUMMY_MG42: i32 = 33;
 /// `WP_FG42_SCOPE`.
@@ -442,16 +454,18 @@ fn pm_begin_weapon_reload(
     if !is_valid_weapon(weapon) {
         return;
     }
-    let wd = weapon_entry(weapon);
+    let wd = weapon_entry_for(config.game, weapon);
     if !wd.use_ammo {
         return;
     }
     // No reloading with a full clip.
     if ps.ammoclip[ammo_slot(wd.clip_index)] >= wd.max_clip {
         if wd.attributes & ATTRIBUT_AKIMBO != 0 {
-            let side = weapon_entry(wd.akimbo_side_arm);
+            let side = weapon_entry_for(config.game, wd.akimbo_side_arm);
             // Reference quirk: the side arm's max clip is looked up through its clip index.
-            if ps.ammoclip[ammo_slot(side.clip_index)] >= weapon_entry(side.clip_index).max_clip {
+            if ps.ammoclip[ammo_slot(side.clip_index)]
+                >= weapon_entry_for(config.game, side.clip_index).max_clip
+            {
                 return;
             }
         } else {
@@ -488,7 +502,7 @@ fn pm_begin_weapon_reload(
 
 /// `PM_BeginWeaponChange`. `pml` supplies `pml.forward` / `pml.right`, which centre a set
 /// weapon's arcs (`mountedWeaponAngles`).
-fn pm_begin_weapon_change(
+pub(crate) fn pm_begin_weapon_change(
     ps: &mut PmovePlayerState,
     cmd: &PmoveInput,
     pml: &PmoveLocals,
@@ -616,8 +630,8 @@ fn pm_finish_weapon_change(ps: &mut PmovePlayerState, cmd: &PmoveInput) {
 }
 
 /// `PM_ReloadClip`.
-fn pm_reload_clip(ps: &mut PmovePlayerState, weapon: i32) {
-    let wd = weapon_entry(weapon);
+fn pm_reload_clip(ps: &mut PmovePlayerState, game: GameProfile, weapon: i32) {
+    let wd = weapon_entry_for(game, weapon);
     let ammo = ammo_slot(wd.ammo_index);
     let clip = ammo_slot(wd.clip_index);
     let ammo_move = (wd.max_clip - ps.ammoclip[clip]).min(ps.ammo[ammo]);
@@ -626,14 +640,14 @@ fn pm_reload_clip(ps: &mut PmovePlayerState, weapon: i32) {
         ps.ammoclip[clip] += ammo_move;
     }
     if wd.attributes & ATTRIBUT_AKIMBO != 0 {
-        pm_reload_clip(ps, wd.akimbo_side_arm);
+        pm_reload_clip(ps, game, wd.akimbo_side_arm);
     }
 }
 
 /// `PM_FinishWeaponReload`.
-fn pm_finish_weapon_reload(ps: &mut PmovePlayerState, cmd: &PmoveInput) {
+fn pm_finish_weapon_reload(ps: &mut PmovePlayerState, cmd: &PmoveInput, game: GameProfile) {
     let weapon = ps.weapon;
-    pm_reload_clip(ps, weapon);
+    pm_reload_clip(ps, game, weapon);
     ps.weaponstate = READY;
     start_weapon_anim(ps, cmd, idle_anim_for_weapon(weapon));
 }
@@ -649,7 +663,7 @@ fn pm_check_for_reload(
     if config.no_weap_clips {
         return;
     }
-    let wd = weapon_entry(weapon);
+    let wd = weapon_entry_for(config.game, weapon);
     if !wd.use_ammo
         || ps.eflags.contains(EntityFlags::ZOOMING)
         || (ps.weaponstate != READY && ps.weaponstate != FIRING)
@@ -660,7 +674,7 @@ fn pm_check_for_reload(
 
     let clip = ps.ammoclip[ammo_slot(wd.clip_index)];
     let reserve = ps.ammo[ammo_slot(wd.ammo_index)];
-    let side = weapon_entry(wd.akimbo_side_arm);
+    let side = weapon_entry_for(config.game, wd.akimbo_side_arm);
     let side_clip = ps.ammoclip[ammo_slot(side.clip_index)];
     let akimbo = wd.attributes & ATTRIBUT_AKIMBO != 0;
 
@@ -668,7 +682,7 @@ fn pm_check_for_reload(
         // Manual reload.
         reserve != 0
             && (clip < wd.max_clip
-                || (akimbo && side_clip < weapon_entry(side.clip_index).max_clip))
+                || (akimbo && side_clip < weapon_entry_for(config.game, side.clip_index).max_clip))
     } else if config.auto_reload
         || wd.firing_mode & (FIRING_MODE_AUTOMATIC | FIRING_MODE_SEMI_AUTOMATIC) == 0
     {
@@ -686,7 +700,48 @@ fn pm_check_for_reload(
     }
 }
 
-/// `PM_SwitchIfEmpty`.
+/// Vanilla `etmain` `PM_Weapon`, just before the fire event: "in multiplayer, pfaust fires once
+/// then switches to pistol since it's useless for a while" raises `EV_NOAMMO` for the one-shot
+/// weapons (ET:Legacy folds this into its `PM_SwitchIfEmpty`), and the satchel switches to its
+/// detonator. The weapon list is ET:Legacy's `WEAPON_FIRING_MODE_ONE_SHOT` explosives, which
+/// kept the vanilla list (#240).
+fn pm_etmain_one_shot_fired(ps: &mut PmovePlayerState, cmd: &PmoveInput, pml: &PmoveLocals) {
+    let weapon = ps.weapon;
+    if !matches!(
+        weapon,
+        WP_PANZERFAUST | WP_SMOKE_MARKER | WP_DYNAMITE | WP_SMOKE_BOMB | WP_LANDMINE | WP_SATCHEL
+    ) {
+        return;
+    }
+    bg_add_predictable_event(ps, EV_NOAMMO, 0);
+    if weapon == WP_SATCHEL {
+        ps.ammoclip[WP_SATCHEL_DET as usize] = 1;
+        ps.ammoclip[WP_SATCHEL as usize] = 0;
+        pm_begin_weapon_change(ps, cmd, pml, WP_SATCHEL, WP_SATCHEL_DET, false);
+    }
+}
+
+/// Vanilla `etmain` `PM_SwitchIfEmpty`: only the thrown explosives (grenades, dynamite, smoke
+/// bomb, landmine), with the clip checked unconditionally; the last grenade removes the weapon.
+fn pm_etmain_switch_if_empty(ps: &mut PmovePlayerState) {
+    let weapon = ps.weapon;
+    if !matches!(
+        weapon,
+        WP_GRENADE_LAUNCHER | WP_GRENADE_PINEAPPLE | WP_DYNAMITE | WP_SMOKE_BOMB | WP_LANDMINE
+    ) {
+        return;
+    }
+    let wd = weapon_entry(weapon);
+    if ps.ammoclip[ammo_slot(wd.clip_index)] != 0 || ps.ammo[ammo_slot(wd.ammo_index)] != 0 {
+        return;
+    }
+    if matches!(weapon, WP_GRENADE_LAUNCHER | WP_GRENADE_PINEAPPLE) {
+        clear_weapon_bit(&mut ps.weapons, weapon);
+    }
+    bg_add_predictable_event(ps, EV_NOAMMO, 0);
+}
+
+/// `PM_SwitchIfEmpty` (ET:Legacy).
 fn pm_switch_if_empty(ps: &mut PmovePlayerState, cmd: &PmoveInput, pml: &PmoveLocals) {
     let weapon = ps.weapon;
     let wd = weapon_entry(weapon);
@@ -736,7 +791,7 @@ pub fn pm_cool_weapons(ps: &mut PmovePlayerState, config: &PmoveConfig, pml: &Pm
     ps.ext.weap_heat[dummy] = ps.ammo[dummy] as f32 + ps.ext.weap_heat[dummy] % 1.0;
 
     for wp in 1..WP_NUM_WEAPONS as i32 {
-        let wd = weapon_entry(wp);
+        let wd = weapon_entry_for(config.game, wp);
         if wd.max_heat != 0 && (owns_weapon(ps.weapons, wp) || wp == WP_DUMMY_MG42) {
             let heat = &mut ps.ext.weap_heat[wp as usize];
             if *heat != 0.0 {
@@ -749,12 +804,12 @@ pub fn pm_cool_weapons(ps: &mut PmovePlayerState, config: &PmoveConfig, pml: &Pm
     }
 
     let heat_of = |w: i32| {
-        let max = f64::from(weapon_entry(w).max_heat);
+        let max = f64::from(weapon_entry_for(config.game, w).max_heat);
         ((f64::from(ps.ext.weap_heat[w as usize]) / max) * 255.0).floor() as i32
     };
     ps.cur_weap_heat = if ps.is_mounted() {
         heat_of(WP_DUMMY_MG42)
-    } else if weapon_entry(ps.weapon).max_heat != 0 {
+    } else if weapon_entry_for(config.game, ps.weapon).max_heat != 0 {
         heat_of(ps.weapon)
     } else {
         0
@@ -856,7 +911,12 @@ pub fn pm_adjust_aim_spread_scale(
 }
 
 /// Mounted MG42 / tank MG / AA-gun fire (`PM_MountedFire`). Returns `true` while mounted.
-fn pm_mounted_fire(ps: &mut PmovePlayerState, cmd: &PmoveInput, pml: &PmoveLocals) -> bool {
+fn pm_mounted_fire(
+    ps: &mut PmovePlayerState,
+    cmd: &PmoveInput,
+    config: &PmoveConfig,
+    pml: &PmoveLocals,
+) -> bool {
     if !ps.is_mounted() {
         return false;
     }
@@ -877,7 +937,7 @@ fn pm_mounted_fire(ps: &mut PmovePlayerState, cmd: &PmoveInput, pml: &PmoveLocal
             bg_add_predictable_event(ps, EV_FIRE_WEAPON_AAGUN, 0);
             ps.weapon_time += AAGUN_RATE_OF_FIRE;
         } else {
-            let mg = weapon_entry(WP_DUMMY_MG42);
+            let mg = weapon_entry_for(config.game, WP_DUMMY_MG42);
             ps.weapon_time += mg.next_shot_time;
             let event = if ps.eflags.contains(EntityFlags::MG42_ACTIVE) {
                 EV_FIRE_WEAPON_MG42
@@ -971,10 +1031,16 @@ fn pm_handle_recoil(ps: &mut PmovePlayerState, cmd: &PmoveInput, pml: &PmoveLoca
 
 /// Weapon switches forced by stance / state inside `PmoveSingle` (set MG without prone,
 /// scoped rifle while running or airborne, empty satchel detonator).
+///
+/// Each forced switch also records the reference's `#ifdef CGAMEDLL` `cg.weaponSelect` update
+/// in [`PmovePlayerState::forced_weapon_select`], so the cgame keeps requesting the weapon
+/// pmove switched to instead of fighting it (`PM_Weapon` changes weapon whenever
+/// `ps->weapon != cmd.weapon`). The scoped-rifle unscope is ET:Legacy-only; vanilla `etmain`
+/// `PmoveSingle` has no such rule.
 pub fn pm_forced_weapon_switches(
     ps: &mut PmovePlayerState,
     cmd: &PmoveInput,
-    _config: &PmoveConfig,
+    config: &PmoveConfig,
     pml: &PmoveLocals,
 ) {
     let weapon = ps.weapon;
@@ -982,8 +1048,16 @@ pub fn pm_forced_weapon_switches(
     if weapon_has_all_types(weapon, WEAPON_TYPE_MG | WEAPON_TYPE_SET) {
         if !ps.eflags.contains(EntityFlags::PRONE) {
             pm_begin_weapon_change(ps, cmd, pml, weapon, wd.weap_alts, false);
+            // Read after the (possibly refused) switch, like the reference.
+            ps.forced_weapon_select = Some(ForcedWeaponSelect {
+                weapon: wd.weap_alts,
+                during_firing: Some(ps.weaponstate == FIRING),
+            });
         }
     } else if wd.kind & WEAPON_TYPE_SCOPED != 0 {
+        if !config.game.is_legacy() {
+            return;
+        }
         if ps.weap_anim & !ANIM_TOGGLEBIT == WEAP_ALTSWITCHFROM {
             ps.ext.switch_to_scope_time = cmd.server_time;
         } else if ((ps.ext.air_time == 0 || ps.pm_flags.contains(PmFlags::JUMP_HELD))
@@ -993,9 +1067,17 @@ pub fn pm_forced_weapon_switches(
             || (ps.ext.air_time != 0 && cmd.server_time > ps.ext.air_time + 500)
         {
             pm_begin_weapon_change(ps, cmd, pml, weapon, wd.weap_alts, false);
+            ps.forced_weapon_select = Some(ForcedWeaponSelect {
+                weapon: wd.weap_alts,
+                during_firing: None,
+            });
         }
     } else if weapon == WP_SATCHEL_DET && ps.ammoclip[WP_SATCHEL_DET as usize] == 0 {
         pm_begin_weapon_change(ps, cmd, pml, WP_SATCHEL_DET, WP_SATCHEL, true);
+        ps.forced_weapon_select = Some(ForcedWeaponSelect {
+            weapon: WP_SATCHEL,
+            during_firing: Some(ps.weaponstate == FIRING),
+        });
     }
 }
 
@@ -1008,7 +1090,7 @@ pub fn pm_weapon(
     pml: &PmoveLocals,
     ground: &GroundState,
 ) {
-    let wd = *weapon_entry(ps.weapon);
+    let wd = *weapon_entry_for(config.game, ps.weapon);
     let mut add_time = wd.next_shot_time;
     let mut aim_spread_scale_add = wd.aim_spread_scale_add;
     let mut delayed_fire = false;
@@ -1033,7 +1115,7 @@ pub fn pm_weapon(
 
     pm_cool_weapons(ps, config, pml);
 
-    if pm_mounted_fire(ps, cmd, pml) {
+    if pm_mounted_fire(ps, cmd, config, pml) {
         return;
     }
 
@@ -1101,7 +1183,7 @@ pub fn pm_weapon(
     }
 
     match ps.weaponstate {
-        RELOADING => pm_finish_weapon_reload(ps, cmd),
+        RELOADING => pm_finish_weapon_reload(ps, cmd, config.game),
         DROPPING | DROPPING_TORELOAD => {
             pm_finish_weapon_change(ps, cmd);
             return;
@@ -1128,7 +1210,7 @@ pub fn pm_weapon(
         return;
     }
     // In case the weapon changed above, re-read the table row.
-    let wd = *weapon_entry(ps.weapon);
+    let wd = *weapon_entry_for(config.game, ps.weapon);
     if wd.kind & WEAPON_TYPE_PANZER != 0 && ps.eflags.contains(EntityFlags::PRONE) {
         return;
     }
@@ -1249,9 +1331,9 @@ pub fn pm_weapon(
         && ground.trace.surface_flags & SURF_SLICK != 0
         && wd.knockback > 0.0
     {
-        let (forward, _, _) = angle_vectors(ps.view_angles);
-        // Knocked backwards.
-        ps.velocity -= forward * (wd.knockback / 200.0);
+        // Knocked backwards along `pml.forward`, which `PM_WalkMove` / `PM_AirMove` flattened,
+        // clipped to the ground plane and normalized before `PM_Weapon` runs.
+        ps.velocity -= pml.forward * (wd.knockback / 200.0);
         if ps.pm_time == 0 {
             ps.pm_time = 100;
             ps.pm_flags.insert(PmFlags::TIME_KNOCKBACK);
@@ -1262,6 +1344,10 @@ pub fn pm_weapon(
     let current = ps.weapon;
     if pm_weapon_ammo_available(ps, config, current) != -1 && !ps.is_mounted() {
         pm_weapon_use_ammo(ps, config, current, wd.uses);
+    }
+
+    if !config.game.is_legacy() {
+        pm_etmain_one_shot_fired(ps, cmd, pml);
     }
 
     // Fire weapon.
@@ -1353,7 +1439,8 @@ pub fn pm_weapon(
         }
     } else if wd.attributes & ATTRIBUT_AKIMBO != 0 {
         // If you're firing an akimbo weapon and one gun is empty, the fire speed is halved.
-        let side_clip = ps.ammoclip[ammo_slot(weapon_entry(wd.akimbo_side_arm).clip_index)];
+        let side_clip =
+            ps.ammoclip[ammo_slot(weapon_entry_for(config.game, wd.akimbo_side_arm).clip_index)];
         if ps.ammoclip[ammo_slot(wd.clip_index)] == 0 {
             if !akimbo_fire_now {
                 add_time *= 2;
@@ -1390,10 +1477,85 @@ pub fn pm_weapon(
         ps.grenade_time_left = 0;
     }
 
-    pm_switch_if_empty(ps, cmd, pml);
+    if config.game.is_legacy() {
+        pm_switch_if_empty(ps, cmd, pml);
+    } else {
+        pm_etmain_switch_if_empty(ps);
+    }
 }
 
-pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
+/// ET:Legacy `weaponTable[]` (`bg_misc.c`) `bg` columns, indexed by ET:Legacy `weapon_t`.
+pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = LEGACY_WEAPON_TABLE;
+
+/// The vanilla W:ET 2.60b `etmain` values of the same table (`ammoTableMP`), still indexed by
+/// the internal ET:Legacy `weapon_t` ([`crate::GameProfile::weapon_from_wire`]).
+///
+/// ET:Legacy's `bg_misc.c` only carries its own values; the vanilla ones below are the ones the
+/// compatibility audit (#239) cites from the 2.60b `bg_misc.c`:
+/// - `DELAY_LOW` / `DELAY_HIGH` / `DELAY_PISTOL` (`fireDelayTime`) are `100` ms, not `0`, for
+///   every row ET:Legacy builds from those macros;
+/// - KAR98 and K43 (and the K43 scope, which reloads through its own row) reload in 2500 ms;
+/// - the Carbine and Garand (and the Garand scope sharing its clip) hold 8 rounds;
+/// - the STEN cools at 450, the mobile MG42 (unset and set) fires every 66 ms and cools at 300,
+///   like the mounted MG42 heat row (`WP_DUMMY_MG42`).
+pub static ETMAIN_WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = etmain_weapon_table();
+
+/// `GetWeaponTableData` for `game`'s tables: out-of-range ids map to `WP_NONE`.
+#[must_use]
+pub fn weapon_entry_for(game: GameProfile, weapon: i32) -> &'static WeaponTableEntry {
+    let table = match game {
+        GameProfile::Legacy => &WEAPON_TABLE,
+        GameProfile::Etmain => &ETMAIN_WEAPON_TABLE,
+    };
+    usize::try_from(weapon)
+        .ok()
+        .and_then(|i| table.get(i))
+        .unwrap_or(&table[0])
+}
+
+/// Builds [`ETMAIN_WEAPON_TABLE`] from the ET:Legacy rows.
+const fn etmain_weapon_table() -> [WeaponTableEntry; WP_NUM_WEAPONS] {
+    /// Vanilla `DELAY_LOW` / `DELAY_HIGH` / `DELAY_PISTOL`.
+    const VANILLA_DELAY: i32 = 100;
+    // Rows ET:Legacy fills with `DELAY_LOW` / `DELAY_HIGH` / `DELAY_PISTOL` (all `0` there):
+    // LUGER, MP40, FLAMETHROWER, COLT, THOMPSON, STEN, SILENCER, KAR98, CARBINE, GARAND,
+    // MOBILE_MG42, K43, FG42, AKIMBO_COLT, AKIMBO_LUGER, GPG40, M7, SILENCED_COLT, FG42_SCOPE,
+    // AKIMBO_SILENCEDCOLT, AKIMBO_SILENCEDLUGER, MOBILE_MG42_SET.
+    const DELAYED: [usize; 22] = [
+        2, 3, 6, 7, 8, 10, 14, 23, 24, 25, 30, 31, 32, 35, 36, 37, 38, 39, 42, 45, 46, 47,
+    ];
+    const WP_STEN: usize = 10;
+    const WP_KAR98: usize = 23;
+    const WP_CARBINE: usize = 24;
+    const WP_GARAND: usize = 25;
+    const WP_MOBILE_MG42: usize = 30;
+    const WP_K43: usize = 31;
+    const WP_GARAND_SCOPE: usize = 40;
+    const WP_K43_SCOPE: usize = 41;
+    const WP_MOBILE_MG42_SET: usize = 47;
+
+    let mut table = LEGACY_WEAPON_TABLE;
+    let mut i = 0;
+    while i < DELAYED.len() {
+        table[DELAYED[i]].fire_delay_time = VANILLA_DELAY;
+        i += 1;
+    }
+    table[WP_KAR98].reload_time = 2500;
+    table[WP_K43].reload_time = 2500;
+    table[WP_K43_SCOPE].reload_time = 2500;
+    table[WP_CARBINE].max_clip = 8;
+    table[WP_GARAND].max_clip = 8;
+    table[WP_GARAND_SCOPE].max_clip = 8;
+    table[WP_STEN].cool_rate = 450;
+    table[WP_MOBILE_MG42].next_shot_time = 66;
+    table[WP_MOBILE_MG42].cool_rate = 300;
+    table[WP_MOBILE_MG42_SET].next_shot_time = 66;
+    table[WP_MOBILE_MG42_SET].cool_rate = 300;
+    table[WP_DUMMY_MG42 as usize].cool_rate = 300;
+    table
+}
+
+const LEGACY_WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
     // WP_NONE (0)
     WeaponTableEntry {
         skill_based: 7,

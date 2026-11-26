@@ -24,17 +24,18 @@ use etgold_net::{
     short2angle,
 };
 use etgold_physics::{
-    Buttons, ClipMap, CompositeWorld, DynamicEntityCollider, EntityFlags, MAX_PERSISTANT,
-    MAX_STATS, MAX_WEAPONS, PmFlags, PmType, PmoveConfig, PmoveExt, PmoveInput, PmovePlayerState,
-    STAND_MAXS, STAND_MINS, STAND_VIEWHEIGHT, STAT_HEALTH, STAT_SPRINTTIME, WButtons,
-    WP_NUM_WEAPONS, pmove, pmove_final_time, weapon_has_type,
+    Buttons, ClipMap, CompositeWorld, DynamicEntityCollider, EntityFlags, ForcedWeaponSelect,
+    GameProfile, HOLDBREATHTIME, MAX_PERSISTANT, MAX_SPRINT_TIME, MAX_STATS, MAX_WEAPONS, PmFlags,
+    PmType, PmoveConfig, PmoveExt, PmoveInput, PmovePlayerState, STAND_MAXS, STAND_MINS,
+    STAND_VIEWHEIGHT, STAT_HEALTH, STAT_SPRINTTIME, WButtons, WP_NUM_WEAPONS, pmove,
+    pmove_final_time, weapon_has_type,
 };
 use glam::Vec3;
 use tracing::info;
 
 use crate::interp::{
     EF_TELEPORT_BIT, SOLID_BMODEL, adjust_position_for_mover_num, entity_angles_at,
-    entity_origin_at, interpolate_player_state, is_prediction_solid,
+    entity_transform_at, interpolate_player_state, is_prediction_solid,
 };
 use crate::splines::SplinePaths;
 
@@ -346,6 +347,7 @@ pub fn player_state_to_pmove(ps: &PlayerState) -> PmovePlayerState {
         stand_maxs_z: ps_maxs.z,
         jump_time: 0,
         sprint_exert_time: 0,
+        forced_weapon_select: None,
     }
 }
 
@@ -583,11 +585,17 @@ pub fn prediction_ok(ps1: &PlayerState, ps2: &PlayerState) -> i32 {
 /// saved prediction keeps the legs / torso anims and timers of the snapshot it started from;
 /// the reference's code `9` would then fail on every animation transition. Those fields are
 /// taken from the snapshot (as the final predicted state does) before comparing.
-fn saved_prediction_ok(snap: &PlayerState, saved: &PlayerState) -> i32 {
+///
+/// On vanilla `etmain` the stamina slot is prediction-only (the server never sends it), so it is
+/// taken from the snapshot too.
+fn saved_prediction_ok(snap: &PlayerState, saved: &PlayerState, game: GameProfile) -> i32 {
+    let predicted_only_stamina =
+        !game.is_legacy() && saved.stats[STAT_SPRINTTIME] != snap.stats[STAT_SPRINTTIME];
     if saved.legs_anim == snap.legs_anim
         && saved.legs_timer == snap.legs_timer
         && saved.torso_anim == snap.torso_anim
         && saved.torso_timer == snap.torso_timer
+        && !predicted_only_stamina
     {
         return prediction_ok(snap, saved);
     }
@@ -596,6 +604,9 @@ fn saved_prediction_ok(snap: &PlayerState, saved: &PlayerState) -> i32 {
     saved.legs_timer = snap.legs_timer;
     saved.torso_anim = snap.torso_anim;
     saved.torso_timer = snap.torso_timer;
+    if predicted_only_stamina {
+        saved.stats[STAT_SPRINTTIME] = snap.stats[STAT_SPRINTTIME];
+    }
     prediction_ok(snap, &saved)
 }
 
@@ -695,6 +706,11 @@ pub struct PredictionState {
     /// `cg_entities[ps.clientNum].tagParent` (`CS_TAGCONNECTS`): the tank the local player's
     /// entity is attached to, whose angles centre the tank MG (`EF_MOUNTEDTANK`).
     pub local_tag_parent: Option<i32>,
+    /// Latest forced weapon switch's `cg.weaponSelect` update from the commands predicted in
+    /// the last pass ([`Self::take_forced_weapon_select`]).
+    forced_weapon_select: Option<ForcedWeaponSelect>,
+    /// The previous snapshot's local player was dead (vanilla stamina reset on respawn).
+    last_snapshot_dead: bool,
 }
 
 /// Mounted-weapon view limits refreshed before every command (`CG_PredictPlayerState` sets
@@ -781,6 +797,8 @@ impl PredictionState {
             mover_indices_scratch: Vec::new(),
             splines: Arc::default(),
             local_tag_parent: None,
+            forced_weapon_select: None,
+            last_snapshot_dead: false,
         }
     }
 
@@ -846,7 +864,15 @@ impl PredictionState {
 
     /// Record a locally generated [`UserCmd`] into the 64-slot ring buffer, returning its
     /// monotonic command number (`1..`).
-    pub fn record_usercmd(&mut self, cmd: UserCmd) -> i32 {
+    ///
+    /// `cmd.weapon` is in the server's numbering (it is the usercmd sent on the wire); it is
+    /// stored in the internal (ET:Legacy) numbering pmove uses.
+    pub fn record_usercmd(&mut self, mut cmd: UserCmd) -> i32 {
+        let weapon = self
+            .pmove_config
+            .game
+            .weapon_from_wire(i32::from(cmd.weapon));
+        cmd.weapon = u8::try_from(weapon).unwrap_or(0);
         self.cmd_number += 1;
         let idx = (self.cmd_number as usize) & CMD_MASK;
         self.cmd_buffer[idx] = cmd;
@@ -876,6 +902,13 @@ impl PredictionState {
     #[must_use]
     pub const fn silenced_side_arm(&self) -> i32 {
         self.latest_ext.silenced_side_arm
+    }
+
+    /// The `cg.weaponSelect` update of the latest forced weapon switch (set MG without prone,
+    /// scoped rifle unscope, empty satchel detonator) the last prediction pass ran into, if
+    /// any (`PmoveSingle`'s `#ifdef CGAMEDLL` blocks). Taking it clears it.
+    pub fn take_forced_weapon_select(&mut self) -> Option<ForcedWeaponSelect> {
+        self.forced_weapon_select.take()
     }
 
     /// Borrow the latest [`PmovePlayerState`] produced by `etgold_physics::pmove`.
@@ -965,6 +998,22 @@ impl PredictionState {
         let teleported = self.valid
             && ((authoritative_ps.e_flags ^ self.last_snapshot_eflags) & EF_TELEPORT_BIT) != 0;
         self.last_snapshot_eflags = authoritative_ps.e_flags;
+        self.forced_weapon_select = None;
+        let game = self.pmove_config.game;
+
+        // Vanilla `etmain` stamina and breath only live in the predicted `pmext`; the server
+        // restores them when the player (re)spawns, so do the same when the snapshot shows the
+        // player alive again.
+        let dead = authoritative_ps.stats[STAT_HEALTH] <= 0
+            || authoritative_ps.pm_type == physics_pm_type_to_net(PmType::Dead)
+            || PmFlags::from_bits_retain(authoritative_ps.pm_flags as u32).contains(PmFlags::LIMBO);
+        if !game.is_legacy() && self.last_snapshot_dead && !dead {
+            for ext in std::iter::once(&mut self.latest_ext).chain(self.ext_history.iter_mut()) {
+                ext.sprint_time = MAX_SPRINT_TIME as f32;
+                ext.air_left = HOLDBREATHTIME;
+            }
+        }
+        self.last_snapshot_dead = dead;
 
         // First frame: guarantee a valid predicted state (`cg.validPPS`).
         if !self.valid {
@@ -1113,7 +1162,7 @@ impl PredictionState {
                     let code = self.backup_states[i]
                         .as_ref()
                         .filter(|saved| saved.ps.command_time == authoritative_ps.command_time)
-                        .map(|saved| saved_prediction_ok(authoritative_ps, &saved.ps));
+                        .map(|saved| saved_prediction_ok(authoritative_ps, &saved.ps, game));
                     if let Some(code) = code {
                         if code != 0 {
                             self.stats.last_mismatch = code;
@@ -1221,7 +1270,11 @@ impl PredictionState {
                 if etgold_physics::pm_debug::level() > 0 {
                     etgold_physics::pm_debug::clear();
                 }
+                pm_state.forced_weapon_select = None;
                 pmove(&mut pm_state, &input, &world, &cfg);
+                if let Some(forced) = pm_state.forced_weapon_select {
+                    self.forced_weapon_select = Some(forced);
+                }
                 pm_state.old_buttons = input.buttons;
                 pm_state.old_wbuttons = input.wbuttons;
                 replayed += 1;
@@ -1472,11 +1525,13 @@ fn fill_colliders_with_movers_at(
     }
     for &idx in &*mover_indices {
         let m = &entities[idx];
+        // `EF_PATH_LINK` train cars sit behind their parents (#142).
+        let (origin, angles_deg) = entity_transform_at(m, time, entities, splines);
         out.push(DynamicEntityCollider::InlineModel {
             entity_num: m.number,
             model_idx: m.modelindex as usize,
-            origin: entity_origin_at(m, time, splines),
-            angles_deg: entity_angles_at(m, time, splines),
+            origin,
+            angles_deg,
         });
     }
     true
@@ -2031,6 +2086,60 @@ mod tests {
         };
         cmd.set_view_angles(0.0, 0.0, 0.0);
         cmd
+    }
+
+    #[test]
+    fn etmain_stamina_is_predicted_from_pmext_history_not_the_stat_slot() {
+        // #228: vanilla never networks stamina; its `stats[8]` is `STAT_XP`. Prediction keeps
+        // `pmext->sprintTime` per command and replays from it.
+        let clipmap = ClipMap::empty();
+        let cfg = PmoveConfig {
+            game: GameProfile::Etmain,
+            ..PmoveConfig::default()
+        };
+        let mut pred = PredictionState::new(cfg);
+        let mut ps = standing_player_state(Vec3::new(0.0, 0.0, 24.0), 1000);
+        ps.stats[STAT_SPRINTTIME] = 0;
+        let sprint = |t: i32| UserCmd {
+            server_time: t,
+            buttons: Buttons::SPRINT.bits() as u8,
+            forward_move: 127,
+            ..UserCmd::default()
+        };
+        for t in (1008..=1400).step_by(8) {
+            pred.record_usercmd(sprint(t));
+        }
+        let first = pred.predict_player_state(&ps, 1400, &clipmap, &[]).stats[STAT_SPRINTTIME];
+        assert!((17_900..20_000).contains(&first), "{first}");
+        // The same snapshot again with more commands: replayed from the history, not reset.
+        for t in (1408..=1600).step_by(8) {
+            pred.record_usercmd(sprint(t));
+        }
+        let second = pred.predict_player_state(&ps, 1600, &clipmap, &[]).stats[STAT_SPRINTTIME];
+        assert!(second < first, "{second} vs {first}");
+
+        // ET:Legacy re-seeds from the server's stat.
+        let mut pred = PredictionState::default();
+        for t in (1008..=1400).step_by(8) {
+            pred.record_usercmd(sprint(t));
+        }
+        let legacy = pred.predict_player_state(&ps, 1400, &clipmap, &[]).stats[STAT_SPRINTTIME];
+        assert!(legacy < first, "{legacy}");
+    }
+
+    #[test]
+    fn etmain_usercmd_weapons_are_recorded_in_the_internal_numbering() {
+        let cfg = PmoveConfig {
+            game: GameProfile::Etmain,
+            ..PmoveConfig::default()
+        };
+        let mut pred = PredictionState::new(cfg);
+        let n = pred.record_usercmd(UserCmd {
+            server_time: 1008,
+            weapon: 31, // vanilla WP_MOBILE_MG42
+            ..UserCmd::default()
+        });
+        assert_eq!(pred.cmd_buffer[(n as usize) & CMD_MASK].weapon, 30);
     }
 
     #[test]

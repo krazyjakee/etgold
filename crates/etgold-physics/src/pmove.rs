@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::clipmap::{ClipMap, TraceResult, conservative_model_world_bounds};
 use crate::contents::ENTITYNUM_NONE;
+use crate::game_profile::GameProfile;
 use crate::wet_move::{
     MAX_SPRINT_TIME, PW_ADRENALINE, STAND_MAXS, STAND_MINS, STAND_VIEWHEIGHT, STAT_SPRINTTIME,
 };
@@ -141,6 +142,23 @@ pub struct PmoveExt {
     /// Mounted weapon centre angles (`centerangles`).
     #[serde(default)]
     pub centerangles: Vec3,
+    /// Vanilla `etmain` stamina (`pmext->sprintTime`): the 2.60b game never networks it, so
+    /// [`GameProfile::Etmain`] prediction carries it here (and in the per-command history)
+    /// instead of re-seeding it from `stats[STAT_SPRINTTIME]` like ET:Legacy.
+    #[serde(default = "default_ext_sprint_time")]
+    pub sprint_time: f32,
+    /// Vanilla `etmain` breath left in milliseconds: ET:Legacy's `stats[STAT_AIRLEFT]` does
+    /// not exist there, so [`GameProfile::Etmain`] prediction keeps it here.
+    #[serde(default = "default_ext_air_left")]
+    pub air_left: i32,
+}
+
+fn default_ext_sprint_time() -> f32 {
+    MAX_SPRINT_TIME as f32
+}
+
+fn default_ext_air_left() -> i32 {
+    HOLDBREATHTIME
 }
 
 impl Default for PmoveExt {
@@ -167,6 +185,8 @@ impl Default for PmoveExt {
             varc: 0.0,
             harc: 0.0,
             centerangles: Vec3::ZERO,
+            sprint_time: default_ext_sprint_time(),
+            air_left: default_ext_air_left(),
         }
     }
 }
@@ -489,6 +509,22 @@ pub struct PmovePlayerState {
     /// `ps->sprintExertTime` (not networked).
     #[serde(default)]
     pub sprint_exert_time: i32,
+    /// Output: the `#ifdef CGAMEDLL` `cg.weaponSelect` update of the last forced weapon switch
+    /// `PmoveSingle` started (deployed MG without prone, scoped rifle unscope, empty satchel
+    /// detonator). Never cleared by pmove; the cgame clears it before predicting a command.
+    #[serde(skip)]
+    pub forced_weapon_select: Option<ForcedWeaponSelect>,
+}
+
+/// A forced weapon switch's `cg.weaponSelect` / `cg.weaponSelectDuringFiring` update
+/// (`PmoveSingle`'s `#ifdef CGAMEDLL` blocks), see [`PmovePlayerState::forced_weapon_select`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ForcedWeaponSelect {
+    /// New `cg.weaponSelect`.
+    pub weapon: i32,
+    /// New `cg.weaponSelectDuringFiring` state: `Some(true)` = `cg.time` (the weapon was
+    /// firing), `Some(false)` = `0`, `None` = left alone (scoped rifle unscope).
+    pub during_firing: Option<bool>,
 }
 
 fn default_run_speed_scale() -> f32 {
@@ -588,6 +624,7 @@ impl Default for PmovePlayerState {
             stand_maxs_z: default_stand_maxs_z(),
             jump_time: 0,
             sprint_exert_time: 0,
+            forced_weapon_select: None,
         }
     }
 }
@@ -715,6 +752,10 @@ pub struct PmoveConfig {
     /// `pm->activateLean` (`cg_activateLean` / `CGF_ACTIVATELEAN`).
     #[serde(default)]
     pub activate_lean: bool,
+    /// Game module the server runs: picks the weapon tables and the `PmoveSingle` rules
+    /// (vanilla 2.60b `etmain` vs ET:Legacy `legacy`).
+    #[serde(default)]
+    pub game: GameProfile,
 }
 
 fn default_fixed_physics_fps() -> i32 {
@@ -774,6 +815,7 @@ impl Default for PmoveConfig {
             fixed_physics_fps: default_fixed_physics_fps(),
             skills: [0; 7],
             activate_lean: false,
+            game: GameProfile::Legacy,
         }
     }
 }
@@ -1188,9 +1230,10 @@ pub fn pmove_final_time(config: &PmoveConfig, server_time: i32) -> i32 {
 /// increments, producing deterministic physics regardless of client frame rate. Without it,
 /// slices are capped at 50ms like ET:Legacy (`msec > 50`).
 ///
-/// `PM_AdjustAimSpreadScale` runs before every slice against [`PmovePlayerState::old_cmd`], the
-/// previous usercmd (`cg_pmove.oldcmd = trap_GetUserCmd(cmdNum - 1)`, unrounded), exactly like
-/// the reference; `old_cmd` then becomes this command, even when no slice ran.
+/// `PM_AdjustAimSpreadScale` runs against [`PmovePlayerState::old_cmd`], the previous usercmd
+/// (`cg_pmove.oldcmd = trap_GetUserCmd(cmdNum - 1)`, unrounded): before every slice on
+/// ET:Legacy, once before the slice loop (with the whole command) on vanilla `etmain`; `old_cmd`
+/// then becomes this command, even when no slice ran.
 pub fn pmove<W: PmoveWorld + ?Sized>(
     ps: &mut PmovePlayerState,
     input: &PmoveInput,
@@ -1210,6 +1253,15 @@ pub fn pmove<W: PmoveWorld + ?Sized>(
         ps.command_time = final_time - 1000;
     }
 
+    let per_slice_aim_spread = config.game.is_legacy();
+    if !per_slice_aim_spread {
+        // Vanilla `Pmove`: `PM_AdjustAimSpreadScale()` once, before the slice loop, with the
+        // (`pmove_fixed`-rounded) command time.
+        let mut whole = *input;
+        whole.server_time = final_time;
+        crate::weapon::pm_adjust_aim_spread_scale(ps, &whole, config);
+    }
+
     let mut step_input = *input;
     while ps.command_time != final_time {
         let mut msec = final_time - ps.command_time;
@@ -1222,7 +1274,9 @@ pub fn pmove<W: PmoveWorld + ?Sized>(
         }
 
         step_input.server_time = ps.command_time + msec;
-        crate::weapon::pm_adjust_aim_spread_scale(ps, &step_input, config);
+        if per_slice_aim_spread {
+            crate::weapon::pm_adjust_aim_spread_scale(ps, &step_input, config);
+        }
         crate::bg_move::pmove_single_cmd(ps, &mut step_input, world, config);
 
         if ps.pm_flags.contains(PmFlags::JUMP_HELD) {

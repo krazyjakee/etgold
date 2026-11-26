@@ -24,17 +24,19 @@ use crate::engine_api::{
 };
 use crate::events::{EntityEvent, EventContext, EventDispatcher, et_events_base};
 use crate::interp::{InterpolatedEntity, SnapshotInterpolator};
-use crate::items::{ItemType, item_by_index};
+use crate::items::{ItemDef, ItemType, item_by_index_for};
 use crate::lightstyles::{DLIGHT_STYLE_RADIUS, LightStyles, ScreenFadeState};
 use crate::locations::{LOC_TCHAT, MapLocations};
 use crate::objectives::{
     ActiveVote, CS_SHADERSTATE, ConfigstringDecoder, DecodedConfigstring, DlightStyle,
     FireteamInfo, GT_WOLF_LMS, GameStateKind, MAX_CLIENTS, MapEntityInfo, MatchInfo,
     ObjectiveMarker, ObjectiveState, PlayerInfo, ScoreEntry, ScreenFade, SkillLevelTable,
-    SpawnPointInfo, TeamInfoEntry, TeamRestrictions, VOTE_DURATION_MS, c_atof, parse_map_entities,
-    parse_shader_state,
+    SpawnPointInfo, TeamInfoEntry, TeamRestrictions, VOTE_DURATION_MS, c_atof, chat_localized,
+    parse_map_entities, parse_shader_state, parse_team_chat, parse_team_info, parse_voice_chat,
+    strip_localization_markers,
 };
 use crate::predict::{PredictionFrame, PredictionState};
+use crate::profile::{GameProfile, event_profile, normalize_snapshot};
 use crate::splines::SplinePaths;
 use crate::view::{ViewInput, ViewState};
 use crate::weapons::{
@@ -259,6 +261,17 @@ pub struct CGameState {
     /// Bumped on every `CS_DLIGHTS` change (`CG_SetupDlightstyles` restarts all styles).
     #[serde(default)]
     pub dlight_revision: u32,
+    /// Game module the server runs (`CS_SERVERINFO` `gamename`, else `CS_SYSTEMINFO`
+    /// `fs_game`); ET:Legacy until either configstring arrives. Selects the weapon numbering,
+    /// stats layout, weapon tables and pmove rules ([`crate::profile`]).
+    #[serde(default)]
+    pub game_profile: GameProfile,
+    /// `CS_SERVERINFO` `gamename` (empty when absent), once received.
+    #[serde(default)]
+    pub server_gamename: Option<String>,
+    /// `CS_SYSTEMINFO` `fs_game` (empty for the base game), once received.
+    #[serde(default)]
+    pub server_fs_game: Option<String>,
 }
 
 impl CGameState {
@@ -309,6 +322,17 @@ impl CGameState {
         remaps
     }
 
+    /// Re-detect [`Self::game_profile`] from the server's `gamename` / `fs_game`
+    /// ([`GameProfile::detect`]) once either is known.
+    fn refresh_game_profile(&mut self) {
+        if self.server_gamename.is_some() || self.server_fs_game.is_some() {
+            self.game_profile = GameProfile::detect(
+                self.server_gamename.as_deref(),
+                self.server_fs_game.as_deref(),
+            );
+        }
+    }
+
     /// Decode and apply a single Protocol 84 configstring `(index, value)`.
     pub fn apply_configstring(&mut self, index: u16, value: &str) {
         self.apply_configstring_inner(index, value, true);
@@ -318,6 +342,8 @@ impl CGameState {
         self.cast.apply_configstring(index, value);
         match ConfigstringDecoder::decode(index, value) {
             DecodedConfigstring::ServerInfo(info) => {
+                self.server_gamename = Some(info.get("gamename").unwrap_or_default().to_owned());
+                self.refresh_game_profile();
                 if let Some(m) = info.get("mapname") {
                     self.match_info.map_name = m.to_owned();
                 }
@@ -374,6 +400,8 @@ impl CGameState {
                 }
             }
             DecodedConfigstring::SystemInfo(info) => {
+                self.server_fs_game = Some(info.get("fs_game").unwrap_or_default().to_owned());
+                self.refresh_game_profile();
                 if let Some(fps) = info
                     .get("sv_fps")
                     .and_then(|v| v.parse::<i32>().ok())
@@ -588,7 +616,11 @@ impl CGameState {
                 };
                 self.dlight_revision = self.dlight_revision.wrapping_add(1);
             }
-            DecodedConfigstring::Other { .. } => {}
+            DecodedConfigstring::Other { index, .. } => {
+                if index == crate::objectives::CS_REINFSEEDS {
+                    self.match_info.apply_reinforcement_seeds(value);
+                }
+            }
         }
     }
 
@@ -646,23 +678,11 @@ impl CGameState {
                     "vbchat" => VoiceChatMode::Fireteam,
                     _ => VoiceChatMode::All,
                 };
-                // `CG_VoiceChat`: team / fireteam variants carry the sender origin.
-                let (origin, skip) = if mode == VoiceChatMode::All {
-                    (None, 0)
-                } else {
-                    let v = |i| atoi(args.argv(i)) as f32;
-                    (Some(Vec3::new(v(4), v(5), v(6))), 3)
-                };
-                out.voice_chat.push(CGameVoiceChat {
-                    mode,
-                    client_num: atoi(args.argv(2)),
-                    voice_id: args.argv(3).to_owned(),
-                    voice_only: atoi(args.argv(1)) != 0,
-                    origin,
-                    random: c_atof(args.argv(4 + skip)),
-                    vsay_num: atoi(args.argv(5 + skip)),
-                    custom_message: clean_chat(args.argv(6 + skip)),
-                });
+                // Vanilla picks the variant client-side (`rand()`): derive one from the clock.
+                let random = (self.server_time_ms.unsigned_abs() % 997) as f32 / 997.0;
+                let mut chat = parse_voice_chat(args, mode, self.game_profile.is_legacy(), random);
+                chat.custom_message = clean_chat(&chat.custom_message);
+                out.voice_chat.push(chat);
             }
             "vschat" => {
                 let client_num = atoi(args.argv(1));
@@ -815,9 +835,13 @@ impl CGameState {
             "cp" => {
                 // `cp <text> [priority] [prefix]`: with 4 args the prefix is prepended.
                 let msg = if args.argc() == 4 {
-                    format!("{}{}", args.argv(3), args.argv(1))
+                    format!(
+                        "{}{}",
+                        args.argv(3),
+                        strip_localization_markers(args.argv(1))
+                    )
                 } else {
-                    args.argv(1).to_owned()
+                    strip_localization_markers(args.argv(1))
                 };
                 self.last_center_print = Some(msg.clone());
                 out.alerts.push(CGameHudAlert {
@@ -832,7 +856,7 @@ impl CGameState {
                 // `cpm "text" [iconType]` (`popupMessageType_t`, default `PM_MESSAGE`).
                 out.alerts.push(CGameHudAlert {
                     channel: HudAlertChannel::Popup,
-                    message: args.argv(1).to_owned(),
+                    message: strip_localization_markers(args.argv(1)),
                     team: None,
                     duration_ms: 4000,
                     icon: Some(PopupIcon::for_cpm(args.argv(1), args.argv(2))),
@@ -841,7 +865,7 @@ impl CGameState {
             "print" => {
                 out.alerts.push(CGameHudAlert {
                     channel: HudAlertChannel::Chat,
-                    message: args.argv(1).to_owned(),
+                    message: strip_localization_markers(args.argv(1)),
                     team: None,
                     duration_ms: 5000,
                     icon: None,
@@ -852,22 +876,30 @@ impl CGameState {
                 let client_num = (args.argc() >= 3)
                     .then(|| atoi(args.argv(2)))
                     .filter(|&n| n >= 0);
-                push_chat(out, client_num, clean_chat(args.argv(1)), false, None, None);
+                let mut text = clean_chat(args.argv(1));
+                if chat_localized(args) {
+                    text = strip_localization_markers(&text);
+                }
+                push_chat(out, client_num, text, false, None, None);
             }
             "tchat" => {
-                // `tchat <text> <clientNum> <x> <y> <z>`: the location is built from the sender
-                // origin unless the text (after its 2-char colour) starts with `[nol]`.
-                let client_num = atoi(args.argv(2));
-                let v = |i: usize| atoi(args.argv(i)) as f32;
-                let origin = Vec3::new(v(3), v(4), v(5));
-                let text = clean_chat(args.argv(1));
+                // `parse_team_chat`: 2.84+ `text client x y z`, 2.83 `text client localize x y
+                // z`, vanilla `text client localize` (location already in the text). The
+                // location is built from the origin unless the text (after its 2-char colour)
+                // starts with `[nol]`.
+                let tchat = parse_team_chat(args);
+                let client_num = tchat.client_num;
+                let mut text = clean_chat(args.argv(1));
+                if tchat.localize {
+                    text = strip_localization_markers(&text);
+                }
                 let no_location = text.get(2..).is_some_and(|t| t.starts_with("[nol]"));
                 let local = self.local_client_num;
                 let local_origin = self
                     .team_info
                     .get(&local)
                     .map_or(Vec3::ZERO, |t| t.location);
-                let location = (!no_location).then(|| {
+                let location = tchat.origin.filter(|_| !no_location).map(|origin| {
                     self.map_locations.build_location_string(
                         client_num,
                         origin,
@@ -876,7 +908,7 @@ impl CGameState {
                     )
                 });
                 let client_num = Some(client_num).filter(|&n| n >= 0);
-                push_chat(out, client_num, text, true, Some(origin), location);
+                push_chat(out, client_num, text, true, tchat.origin, location);
             }
             _ => {}
         }
@@ -916,29 +948,15 @@ impl CGameState {
         }
     }
 
-    /// `tinfo <n> (client x y z health powerups ping)*` (`CG_ParseTeamInfo`).
+    /// `tinfo` (`CG_ParseTeamInfo`, [`parse_team_info`]): 7 fields per player on ET:Legacy, 5
+    /// (no z / ping) on vanilla `etmain`.
     fn parse_team_info(&mut self, args: &CmdArgs) {
-        let n = atoi(args.argv(1));
-        if !(0..i32::from(MAX_CLIENTS)).contains(&n) {
-            return;
-        }
-        for i in 0..n as usize {
-            let v = |k: usize| atoi(args.argv(i * 7 + 2 + k));
-            let client_num = v(0);
-            if !(0..i32::from(MAX_CLIENTS)).contains(&client_num) {
-                return;
-            }
-            let entry = TeamInfoEntry {
-                client_num,
-                location: Vec3::new(v(1) as f32, v(2) as f32, v(3) as f32),
-                health: v(4),
-                powerups: v(5),
-                ping: v(6),
-            };
-            if let Some(p) = self.players.get_mut(&client_num) {
+        let legacy = self.game_profile.is_legacy();
+        for entry in parse_team_info(args, legacy) {
+            if legacy && let Some(p) = self.players.get_mut(&entry.client_num) {
                 p.ping = entry.ping;
             }
-            self.team_info.insert(client_num, entry);
+            self.team_info.insert(entry.client_num, entry);
         }
     }
 
@@ -1119,6 +1137,7 @@ pub struct CGameRuntime {
 /// is tagged to (`EF_MOUNTEDTANK`).
 fn sync_prediction_inputs(state: &CGameState, prediction: &mut PredictionState, ps: &PlayerState) {
     let cfg = &mut prediction.pmove_config;
+    cfg.game = state.game_profile;
     cfg.skills = state
         .players
         .get(&ps.client_num)
@@ -1205,6 +1224,22 @@ impl CGameRuntime {
         self.prediction.splines = splines;
     }
 
+    /// Game module of the connected server ([`CGameState::game_profile`]).
+    #[must_use]
+    pub const fn game_profile(&self) -> GameProfile {
+        self.state.game_profile
+    }
+
+    /// Hand [`CGameState::game_profile`] to prediction and the event dispatcher.
+    fn sync_game_profile(&mut self) {
+        let game = self.state.game_profile;
+        self.prediction.pmove_config.game = game;
+        let events = event_profile(game);
+        if self.events.profile() != events {
+            self.events = EventDispatcher::with_profile(events);
+        }
+    }
+
     /// `cg.demoPlayback`: set while a demo plays (`CG_DrawActiveFrame(.., demoPlayback)`) so
     /// prediction copies the recorded moves and the view / weapons use the snapshot
     /// playerstate as when following; clear when playback stops.
@@ -1230,8 +1265,13 @@ impl CGameRuntime {
     /// (`trap_SetUserCmdValue(cg.weaponSelect, cg.zoomSensitivity, ...)`).
     #[must_use]
     pub fn user_cmd_value(&self) -> UserCmdValue {
+        // `cg.weaponSelect` in the server's own `weapon_t` numbering.
+        let weapon = self
+            .state
+            .game_profile
+            .weapon_to_wire(self.weapon_selection.weapon_select);
         UserCmdValue {
-            weapon: u8::try_from(self.weapon_selection.weapon_select).unwrap_or(0),
+            weapon: u8::try_from(weapon).unwrap_or(0),
             sensitivity: self.view.zoom_sensitivity,
             // `MSG_WriteDeltaKey(.., identClient, 8)`: the low 8 bits go on the wire.
             ident_client: self.identify_client_request as u8,
@@ -1519,6 +1559,16 @@ impl CGameRuntime {
                 clipmap,
                 &self.dynamic_colliders_scratch,
             );
+            // `PmoveSingle`'s `#ifdef CGAMEDLL` blocks: a forced switch (set MG without prone,
+            // scoped rifle unscope, empty satchel detonator) moves `cg.weaponSelect` along so
+            // the next usercmd stops asking for the old weapon.
+            if let Some(forced) = self.prediction.take_forced_weapon_select() {
+                self.weapon_selection.weapon_select = forced.weapon;
+                if let Some(firing) = forced.during_firing {
+                    self.weapon_selection.weapon_select_during_firing =
+                        if firing { time } else { 0 };
+                }
+            }
         }
 
         let predicted_ps = self.prediction.predicted_player_state();
@@ -1631,7 +1681,8 @@ impl CGameRuntime {
                     &mut self.weapon_selection,
                     &ctx,
                     event,
-                    parm,
+                    // #235: `bg_itemlist` order differs between `etmain` and ET:Legacy.
+                    item_by_index_for(parm, self.state.game_profile.is_legacy()),
                     &mut out.console_commands,
                 );
             }
@@ -1783,7 +1834,7 @@ fn handle_pickup_autoswitch(
     weapon_selection: &mut WeaponSelection,
     ctx: &WeaponSelectContext<'_>,
     event: EntityEvent,
-    item_index: i32,
+    item: Option<&ItemDef>,
     console: &mut Vec<String>,
 ) {
     if auto_switch <= 0 {
@@ -1799,7 +1850,7 @@ fn handle_pickup_autoswitch(
     if matches!(ctx.snap_ps.pm_type, 3 | 4) {
         return;
     }
-    let Some(item) = item_by_index(item_index) else {
+    let Some(item) = item else {
         return;
     };
     if !matches!(item.item_type, ItemType::Weapon | ItemType::Ammo) {
@@ -1911,6 +1962,8 @@ impl CGameModule for CGameRuntime {
         self.interpolator.reset();
         self.prediction.reset();
         self.events.reset();
+        // A map change can switch mod: re-detect the game module on every gamestate.
+        self.sync_game_profile();
         self.weapon_selection.reset();
         self.view.reset();
         self.active_looping_entities.clear();
@@ -1932,6 +1985,7 @@ impl CGameModule for CGameRuntime {
 
     fn on_configstring(&mut self, index: u16, value: &str) -> Result<(), CGameError> {
         self.state.apply_configstring(index, value);
+        self.sync_game_profile();
         if index == crate::objectives::CS_MODINFO {
             self.prediction.apply_modinfo(value);
         }
@@ -1945,6 +1999,7 @@ impl CGameModule for CGameRuntime {
             self.map_restart();
         } else {
             self.state.apply_server_args(&args, &mut out);
+            self.sync_game_profile();
             if args.argv(0) == "cs"
                 && args.argv(1).parse::<u16>().ok() == Some(crate::objectives::CS_MODINFO)
             {
@@ -1954,12 +2009,14 @@ impl CGameModule for CGameRuntime {
         Ok(out)
     }
 
-    fn on_snapshot(&mut self, snapshot: Snapshot) -> Result<(), CGameError> {
+    fn on_snapshot(&mut self, mut snapshot: Snapshot) -> Result<(), CGameError> {
         if !snapshot.valid {
             return Err(CGameError::InvalidSnapshot(
                 "attempted to ingest invalid snapshot".to_owned(),
             ));
         }
+        // Everything downstream works in ET:Legacy numbering and stats layout.
+        normalize_snapshot(&mut snapshot, self.state.game_profile);
         self.interpolator.push_snapshot(snapshot);
         Ok(())
     }
@@ -2221,6 +2278,116 @@ mod tests {
         state.apply_configstring(CS_FIRETEAMS + 4, r"\id\-1");
         assert!(state.fireteams.is_empty());
         assert_eq!(state.players[&2].fireteam_id, None);
+    }
+
+    #[test]
+    fn game_profile_follows_the_server_and_converts_snapshots_and_usercmds() {
+        use etgold_net::ProtocolProfile;
+
+        use crate::objectives::CS_SYSTEMINFO;
+
+        let gamestate = |cs: &[(u16, &str)]| Gamestate {
+            configstrings: cs.iter().map(|&(i, v)| (i, v.to_owned())).collect(),
+            ..Gamestate::default()
+        };
+        let mut rt = CGameRuntime::default();
+        assert_eq!(rt.game_profile(), GameProfile::Legacy);
+
+        rt.on_gamestate(&gamestate(&[(
+            CS_SERVERINFO,
+            "\\mapname\\oasis\\gamename\\etmain",
+        )]))
+        .unwrap();
+        assert_eq!(rt.game_profile(), GameProfile::Etmain);
+        assert_eq!(rt.prediction.pmove_config.game, GameProfile::Etmain);
+        assert_eq!(rt.events.profile(), ProtocolProfile::Et260b);
+
+        // #227 / #228: a vanilla snapshot is stored in the internal numbering.
+        let mut ps = PlayerState {
+            weapon: 31, // vanilla WP_MOBILE_MG42
+            ..PlayerState::default()
+        };
+        ps.stats[0] = 100;
+        ps.stats[5] = 0; // vanilla STAT_PLAYER_CLASS = PC_SOLDIER
+        ps.stats[8] = 0; // vanilla STAT_XP
+        rt.on_snapshot(Snapshot {
+            server_time: 1000,
+            message_num: 1,
+            valid: true,
+            player_state: ps,
+            ..Snapshot::default()
+        })
+        .unwrap();
+        let snap_ps = &rt.interpolator.snap().unwrap().player_state;
+        assert_eq!(snap_ps.weapon, 30);
+        assert_eq!(snap_ps.stats[8], 20_000, "stamina slot, not the XP");
+        // `usercmd_t.weapon` goes out in the vanilla numbering.
+        rt.weapon_selection.weapon_select = 30;
+        assert_eq!(rt.user_cmd_value().weapon, 31);
+        rt.weapon_selection.weapon_select = 41; // WP_K43_SCOPE
+        assert_eq!(rt.user_cmd_value().weapon, 43);
+
+        // A map change to an ET:Legacy server switches back.
+        rt.on_gamestate(&gamestate(&[(CS_SERVERINFO, "\\gamename\\legacy")]))
+            .unwrap();
+        assert_eq!(rt.game_profile(), GameProfile::Legacy);
+        assert_eq!(rt.events.profile(), ProtocolProfile::EtLegacy);
+        rt.weapon_selection.weapon_select = 41;
+        assert_eq!(rt.user_cmd_value().weapon, 41);
+
+        // No `gamename`: `fs_game` decides; the base game is etmain.
+        rt.on_gamestate(&gamestate(&[(CS_SYSTEMINFO, "\\fs_game\\legacy")]))
+            .unwrap();
+        assert_eq!(rt.game_profile(), GameProfile::Legacy);
+        rt.on_gamestate(&gamestate(&[
+            (CS_SERVERINFO, "\\mapname\\oasis"),
+            (CS_SYSTEMINFO, ""),
+        ]))
+        .unwrap();
+        assert_eq!(rt.game_profile(), GameProfile::Etmain);
+    }
+
+    #[test]
+    fn forced_set_mg_drop_moves_weapon_select_along() {
+        // #241: standing up from a deployed MG42 (47) switches to the MG42 (30) and the next
+        // usercmd must ask for it instead of the set MG.
+        let clipmap = ClipMap::empty();
+        let mut rt = CGameRuntime::default();
+        let mut ps = PlayerState {
+            command_time: 1000,
+            weapon: 47,
+            ..PlayerState::default()
+        };
+        ps.stats[0] = 100;
+        ps.weapons[0] = 1 << 30;
+        ps.weapons[1] = 1 << (47 - 32);
+        ps.ammoclip[30] = 150;
+        rt.on_snapshot(Snapshot {
+            server_time: 1000,
+            message_num: 1,
+            valid: true,
+            player_state: ps,
+            ..Snapshot::default()
+        })
+        .unwrap();
+        rt.weapon_selection.weapon_select = 47;
+        rt.push_usercmd(UserCmd {
+            server_time: 1008,
+            weapon: 47,
+            ..UserCmd::default()
+        });
+        rt.tick_frame(
+            &clipmap,
+            CGameFrameInput {
+                cg_time_ms: 1008,
+                ..CGameFrameInput::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(rt.prediction.predicted_player_state().next_weapon, 30);
+        assert_eq!(rt.weapon_selection.weapon_select, 30);
+        assert_eq!(rt.weapon_selection.weapon_select_during_firing, 0);
+        assert_eq!(rt.user_cmd_value().weapon, 30);
     }
 
     #[test]

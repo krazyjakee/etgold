@@ -15,7 +15,8 @@ use crate::pmove::{
 };
 use crate::slide::{DEAD_SQUARE_MAXS, pm_step_slide_move};
 use crate::weapon::{
-    AIMSPREAD_MAXSPREAD, WEAPON_TYPE_MORTAR, WEAPON_TYPE_PANZER, WEAPON_TYPE_SET,
+    AIMSPREAD_MAXSPREAD, WEAPON_TYPE_MG, WEAPON_TYPE_MORTAR, WEAPON_TYPE_PANZER,
+    WEAPON_TYPE_SCOPED, WEAPON_TYPE_SET, pm_begin_weapon_change, weapon_entry,
     weapon_has_all_types, weapon_has_type,
 };
 use crate::wet_move::{CROUCH_MAXS, PRONE_MAXS, PRONE_VIEWHEIGHT, STAND_MINS};
@@ -287,9 +288,12 @@ fn blocked(trace: &TraceResult) -> bool {
 /// Enter / leave prone with body-part clearance checks and transition timing (`PM_CheckProne`).
 ///
 /// Sets the prone box and view height and returns `true` while prone; otherwise returns `false`
-/// so the caller runs `PM_CheckDuck`. Going prone with the legs (or head) against a wall first
-/// tries to push the player clear; if that fails, prone is refused. Every trace uses
-/// `trace_mask` (`pm->tracemask`).
+/// so the caller runs `PM_CheckDuck`. Every trace uses `trace_mask` (`pm->tracemask`).
+///
+/// ET:Legacy: going prone with the legs (or head) against a wall first tries to push the player
+/// clear; if that fails, prone is refused. Vanilla `etmain` only checks the prone body in place
+/// (`PM_TraceAll` from the origin to itself), unsets a set MG when standing up and unscopes a
+/// scoped rifle while crawling.
 #[allow(clippy::too_many_lines)]
 pub fn pm_check_prone<W: PmoveWorld + ?Sized>(
     ps: &mut PmovePlayerState,
@@ -321,7 +325,20 @@ pub fn pm_check_prone<W: PmoveWorld + ?Sized>(
 
         let wants_prone = (ps.pm_flags.contains(PmFlags::DUCKED) && input.double_tap == DT_FORWARD)
             || input.wbuttons.contains(crate::pmove::WButtons::PRONE);
-        if wants_prone && now - -ps.ext.prone_time > pronedelay {
+        if wants_prone && now - -ps.ext.prone_time > pronedelay && !config.game.is_legacy() {
+            ps.mins = STAND_MINS;
+            ps.maxs = CROUCH_MAXS;
+            ps.eflags.insert(EntityFlags::PRONE);
+            let origin = ps.origin;
+            let trace = pm_trace_all(ps, world, origin, origin, trace_mask);
+            ps.eflags.remove(EntityFlags::PRONE);
+            if !trace.start_solid && !trace.all_solid {
+                // Go prone (crouched as well).
+                ps.pm_flags.insert(PmFlags::DUCKED);
+                ps.eflags.insert(EntityFlags::PRONE);
+                ps.ext.prone_time = now;
+            }
+        } else if wants_prone && now - -ps.ext.prone_time > pronedelay {
             ps.mins = STAND_MINS;
             ps.maxs = CROUCH_MAXS;
 
@@ -400,6 +417,19 @@ pub fn pm_check_prone<W: PmoveWorld + ?Sized>(
             ps.ext.prone_time = -now;
             ps.ext.extend_prone_time = crate::pmove::EXTENDEDPRONE_TIME;
             ps.ext.jump_time = now - 650;
+            if !config.game.is_legacy()
+                && weapon_has_all_types(ps.weapon, WEAPON_TYPE_MG | WEAPON_TYPE_SET)
+            {
+                let weapon = ps.weapon;
+                pm_begin_weapon_change(
+                    ps,
+                    input,
+                    pml,
+                    weapon,
+                    weapon_entry(weapon).weap_alts,
+                    false,
+                );
+            }
         }
     }
 
@@ -412,6 +442,21 @@ pub fn pm_check_prone<W: PmoveWorld + ?Sized>(
             ps.eflags.insert(EntityFlags::PRONE_MOVING);
         } else if !user_input && spd < 20.0 && ps.eflags.contains(EntityFlags::PRONE_MOVING) {
             ps.eflags.remove(EntityFlags::PRONE_MOVING);
+        }
+        if !config.game.is_legacy()
+            && ps.eflags.contains(EntityFlags::PRONE_MOVING)
+            && weapon_has_type(ps.weapon, WEAPON_TYPE_SCOPED)
+        {
+            // Vanilla: no crawling with the scope up.
+            let weapon = ps.weapon;
+            pm_begin_weapon_change(
+                ps,
+                input,
+                pml,
+                weapon,
+                weapon_entry(weapon).weap_alts,
+                false,
+            );
         }
 
         ps.mins = STAND_MINS;
