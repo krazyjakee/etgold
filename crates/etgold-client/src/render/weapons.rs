@@ -225,9 +225,20 @@ impl WeaponAssetCache {
             return Arc::clone(w);
         }
         let fallback = fallback_weapon_file(weapon);
-        let mut file = match weap_file_path(weapon).map(|p| (WeaponFile::load_from_vfs(vfs, &p), p))
+        let mut file = match weap_file_path(weapon)
+            .map(|p| (WeaponFile::load_from_vfs_with_diagnostics(vfs, &p), p))
         {
-            Some((Ok(file), _)) => file,
+            Some((Ok(parsed), path)) => {
+                for diag in &parsed.diagnostics {
+                    debug!(
+                        path,
+                        line = diag.line,
+                        message = %diag.message,
+                        "weapon file diagnostic"
+                    );
+                }
+                parsed.file
+            }
             Some((Err(err), path)) => {
                 debug!(path, %err, "weapon file unavailable, using weapon table models");
                 fallback.clone()

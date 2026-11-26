@@ -15,6 +15,8 @@ pub const W_MAX_PARTS: usize = 7;
 pub const MAX_MOD_MODELS: usize = 6;
 /// `MAX_WP_ANIMATIONS` (`weapAnimNumber_t`).
 pub const MAX_WP_ANIMATIONS: usize = 13;
+/// `MAX_WEAPON_SOUNDS`: maximum sound variants per `.weap` sound key (ET:Legacy `cg_local.h`).
+pub const MAX_WEAPON_SOUNDS: usize = 5;
 
 /// `weapAnimNumber_t`.
 pub mod weap_anim {
@@ -93,11 +95,12 @@ pub struct WeaponViewModel {
 pub struct WeaponSounds {
     /// `pickupSound`.
     pub pickup: Option<String>,
-    /// `flashSound` entries (primary fire; ET supports up to 4 variants).
+    /// `flashSound` entries (primary fire; supports repeated lines or counted prefixes, up to
+    /// [`MAX_WEAPON_SOUNDS`] variants).
     pub flash: Vec<String>,
-    /// `flashEchoSound` entries (distant fire echo; ET supports up to 4 variants).
+    /// `flashEchoSound` entries (distant fire echo; up to [`MAX_WEAPON_SOUNDS`] variants).
     pub flash_echo: Vec<String>,
-    /// `lastShotSound` entries (final clip round; ET supports up to 4 variants).
+    /// `lastShotSound` entries (final clip round; up to [`MAX_WEAPON_SOUNDS`] variants).
     pub last_shot: Vec<String>,
     /// `readySound` (looping idle hum).
     pub ready: Option<String>,
@@ -178,6 +181,25 @@ pub struct WeaponFile {
     pub third_person: WeaponViewModel,
 }
 
+/// Non-fatal diagnostic emitted when an optional `.weap` field or sub-entry is malformed and
+/// skipped while keeping the rest of the weapon definition intact.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WeaponParseDiagnostic {
+    /// 1-based line number in the `.weap` script.
+    pub line: usize,
+    /// Human-readable description of the skipped field or entry.
+    pub message: String,
+}
+
+/// Result of parsing a `.weap` script via [`WeaponFile::parse_with_diagnostics`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ParsedWeaponFile {
+    /// Extracted `client { ... }` weapon metadata.
+    pub file: WeaponFile,
+    /// Non-fatal diagnostics for malformed optional fields or entries.
+    pub diagnostics: Vec<WeaponParseDiagnostic>,
+}
+
 /// One `weapon.cfg` animation (`animation_t` with the `newfmt` bits).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct WeaponAnimation {
@@ -236,8 +258,29 @@ pub fn part_frame(
     offset + hands_frame.saturating_sub(current.first_frame)
 }
 
-/// `COM_Parse`-style tokens (whitespace separated, `//` and `/* */` comments, quoted strings).
-fn tokenize(text: &str) -> Vec<(String, usize)> {
+struct Token {
+    text: String,
+    line: usize,
+    quoted: bool,
+}
+
+impl Token {
+    fn is_open(&self) -> bool {
+        !self.quoted && self.text == "{"
+    }
+
+    fn is_close(&self) -> bool {
+        !self.quoted && self.text == "}"
+    }
+
+    fn is_brace(&self) -> bool {
+        !self.quoted && (self.text == "{" || self.text == "}")
+    }
+}
+
+/// `COM_Parse`-style tokens (whitespace separated, standalone `{`/`}`, `//` and `/* */` comments,
+/// quoted strings).
+fn tokenize(text: &str) -> Vec<Token> {
     let b = text.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
@@ -262,41 +305,76 @@ fn tokenize(text: &str) -> Vec<(String, usize)> {
                 i += 1;
             }
             i = (i + 2).min(b.len());
+        } else if c == b'{' || c == b'}' {
+            out.push(Token {
+                text: String::from(c as char),
+                line,
+                quoted: false,
+            });
+            i += 1;
         } else if c == b'"' {
             let start = i + 1;
             i += 1;
             while i < b.len() && b[i] != b'"' && b[i] != b'\n' {
                 i += 1;
             }
-            out.push((String::from_utf8_lossy(&b[start..i]).into_owned(), line));
+            out.push(Token {
+                text: String::from_utf8_lossy(&b[start..i]).into_owned(),
+                line,
+                quoted: true,
+            });
             if i < b.len() && b[i] == b'"' {
                 i += 1;
             }
         } else {
             let start = i;
-            while i < b.len() && b[i] > b' ' {
+            while i < b.len()
+                && b[i] > b' '
+                && b[i] != b'{'
+                && b[i] != b'}'
+                && b[i] != b'"'
+                && !(b[i] == b'/' && matches!(b.get(i + 1), Some(b'/' | b'*')))
+            {
                 i += 1;
             }
-            out.push((String::from_utf8_lossy(&b[start..i]).into_owned(), line));
+            out.push(Token {
+                text: String::from_utf8_lossy(&b[start..i]).into_owned(),
+                line,
+                quoted: false,
+            });
         }
     }
     out
 }
 
 struct Tokens {
-    toks: Vec<(String, usize)>,
+    toks: Vec<Token>,
     pos: usize,
+    diagnostics: Vec<WeaponParseDiagnostic>,
 }
 
 impl Tokens {
-    fn next(&mut self) -> Option<&str> {
+    fn peek(&self) -> Option<&Token> {
+        self.toks.get(self.pos)
+    }
+
+    fn next(&mut self) -> Option<&Token> {
         let tok = self.toks.get(self.pos)?;
         self.pos += 1;
-        Some(tok.0.as_str())
+        Some(tok)
     }
 
     fn line(&self) -> usize {
-        self.toks.get(self.pos.saturating_sub(1)).map_or(0, |t| t.1)
+        self.toks
+            .get(self.pos.saturating_sub(1))
+            .map_or(0, |t| t.line)
+    }
+
+    fn warn(&mut self, line: usize, message: impl Into<String>) {
+        self.diagnostics.push(WeaponParseDiagnostic {
+            line,
+            message: message.into(),
+        });
     }
 
     fn err(&self, message: impl Into<String>) -> ModelError {
@@ -307,69 +385,207 @@ impl Tokens {
         }
     }
 
-    fn string(&mut self, key: &str) -> Result<String, ModelError> {
-        let tok = self.next().map(str::to_owned);
-        match tok {
-            Some(s) if s != "{" && s != "}" => Ok(s),
-            _ => Err(self.err(format!("expected value after '{key}'"))),
-        }
-    }
-
-    fn float(&mut self, key: &str) -> Result<f32, ModelError> {
-        let s = self.string(key)?;
-        s.parse()
-            .map_err(|_| self.err(format!("expected number after '{key}', found '{s}'")))
-    }
-
-    fn vec2(&mut self, key: &str) -> Result<[f32; 2], ModelError> {
-        Ok([self.float(key)?, self.float(key)?])
-    }
-
-    fn vec3(&mut self, key: &str) -> Result<[f32; 3], ModelError> {
-        Ok([self.float(key)?, self.float(key)?, self.float(key)?])
-    }
-
     fn expect_open(&mut self) -> Result<(), ModelError> {
-        if self.next() == Some("{") {
+        if self.next().is_some_and(Token::is_open) {
             Ok(())
         } else {
             Err(self.err("expected '{'"))
         }
     }
 
-    /// Skip the value(s) of an unknown key: a whole `{ ... }` block, or one token followed by
-    /// any further numeric tokens (vector / scale keys such as `ejectBrassOffset`).
-    fn skip_value(&mut self) {
-        let Some(first) = self.toks.get(self.pos).map(|t| t.0.clone()) else {
-            return;
-        };
-        if first == "}" {
-            return;
-        }
-        if first != "{" {
+    fn opt_open(&mut self, key: &str, key_line: usize) -> Result<bool, ModelError> {
+        if self.peek().is_some_and(Token::is_open) {
             self.pos += 1;
-            while self
-                .toks
-                .get(self.pos)
-                .is_some_and(|t| t.0.parse::<f32>().is_ok())
-            {
+            Ok(true)
+        } else {
+            self.warn(key_line, format!("expected '{{' after '{key}'"));
+            self.skip_value(key_line)?;
+            Ok(false)
+        }
+    }
+
+    fn opt_string(&mut self, key: &str, key_line: usize) -> Option<String> {
+        let tok = self.peek()?;
+        if tok.is_brace() || (tok.line != key_line && !tok.quoted) {
+            self.warn(key_line, format!("expected value after '{key}'"));
+            return None;
+        }
+        let s = tok.text.clone();
+        self.pos += 1;
+        Some(s)
+    }
+
+    fn opt_float_component(
+        &mut self,
+        key: &str,
+        key_line: usize,
+        first_component: bool,
+    ) -> Option<f32> {
+        let Some(tok) = self.peek() else {
+            self.warn(key_line, format!("expected number after '{key}'"));
+            return None;
+        };
+        if tok.is_brace()
+            || (tok.line != key_line && !tok.quoted)
+            || self.toks.get(self.pos + 1).is_some_and(Token::is_open)
+        {
+            self.warn(key_line, format!("expected number after '{key}'"));
+            return None;
+        }
+        if let Ok(v) = tok.text.parse::<f32>()
+            && v.is_finite()
+        {
+            self.pos += 1;
+            return Some(v);
+        }
+        let tok_line = tok.line;
+        let tok_text = tok.text.clone();
+        let next_numeric_on_line = self
+            .toks
+            .get(self.pos + 1)
+            .is_some_and(|n| n.line == key_line && !n.quoted && n.text.parse::<f32>().is_ok());
+        if first_component || next_numeric_on_line {
+            self.pos += 1;
+        }
+        self.warn(
+            tok_line,
+            format!("expected number after '{key}', found '{tok_text}'"),
+        );
+        None
+    }
+
+    fn skip_rest_of_numeric_line(&mut self, key_line: usize) {
+        while self
+            .peek()
+            .is_some_and(|t| t.line == key_line && !t.quoted && t.text.parse::<f32>().is_ok())
+        {
+            self.pos += 1;
+        }
+    }
+
+    fn opt_float(&mut self, key: &str, key_line: usize) -> Option<f32> {
+        self.opt_float_component(key, key_line, true)
+    }
+
+    fn opt_vec2(&mut self, key: &str, key_line: usize) -> Option<[f32; 2]> {
+        let Some(a) = self.opt_float_component(key, key_line, true) else {
+            self.skip_rest_of_numeric_line(key_line);
+            return None;
+        };
+        let Some(b) = self.opt_float_component(key, key_line, false) else {
+            self.skip_rest_of_numeric_line(key_line);
+            return None;
+        };
+        Some([a, b])
+    }
+
+    fn opt_vec3(&mut self, key: &str, key_line: usize) -> Option<[f32; 3]> {
+        let Some(a) = self.opt_float_component(key, key_line, true) else {
+            self.skip_rest_of_numeric_line(key_line);
+            return None;
+        };
+        let Some(b) = self.opt_float_component(key, key_line, false) else {
+            self.skip_rest_of_numeric_line(key_line);
+            return None;
+        };
+        let Some(c) = self.opt_float_component(key, key_line, false) else {
+            self.skip_rest_of_numeric_line(key_line);
+            return None;
+        };
+        Some([a, b, c])
+    }
+
+    /// `CG_RW_ParseWeaponSound`: either one sound path, or ET:Legacy's counted form
+    /// `<n> "<prefix>"` expanding to `<prefix>1.wav` .. `<prefix><n>.wav` (capped at
+    /// [`MAX_WEAPON_SOUNDS`]).
+    fn parse_weapon_sounds(&mut self, key: &str, key_line: usize) -> Vec<String> {
+        let Some(first) = self.peek() else {
+            self.warn(key_line, format!("expected value after '{key}'"));
+            return Vec::new();
+        };
+        if first.is_brace() || (first.line != key_line && !first.quoted) {
+            self.warn(key_line, format!("expected value after '{key}'"));
+            return Vec::new();
+        }
+        let first_text = first.text.clone();
+        let first_line = first.line;
+        let first_quoted = first.quoted;
+        self.pos += 1;
+
+        if !first_quoted && let Ok(count) = first_text.parse::<i32>() {
+            let Some(prefix) = self.opt_string(key, key_line) else {
+                return Vec::new();
+            };
+            if count <= 0 {
+                self.warn(
+                    first_line,
+                    format!("non-positive sound count {count} after '{key}'"),
+                );
+                return Vec::new();
+            }
+            let count = count as usize;
+            if count > MAX_WEAPON_SOUNDS {
+                self.warn(
+                    first_line,
+                    format!(
+                        "sound count {count} after '{key}' exceeds maximum {MAX_WEAPON_SOUNDS}; \
+                         clamping"
+                    ),
+                );
+            }
+            let Some(prefix) = opt_model(prefix) else {
+                return Vec::new();
+            };
+            return (1..=count.min(MAX_WEAPON_SOUNDS))
+                .map(|i| format!("{prefix}{i}.wav"))
+                .collect();
+        }
+        opt_model(first_text).into_iter().collect()
+    }
+
+    fn skip_braced_block(&mut self) -> Result<(), ModelError> {
+        let mut depth = 0_usize;
+        while let Some(tok) = self.next() {
+            if tok.is_open() {
+                depth += 1;
+            } else if tok.is_close() {
+                depth -= 1;
+                if depth == 0 {
+                    return Ok(());
+                }
+            }
+        }
+        Err(self.err("unexpected end of block"))
+    }
+
+    /// Skip the value(s) of an unknown key: a balanced `{ ... }` block, a bare flag with no value
+    /// on the same line, or one token followed by trailing numeric tokens (plus an optional quoted
+    /// path after a numeric count, or an attached `{ ... }` block).
+    fn skip_value(&mut self, key_line: usize) -> Result<(), ModelError> {
+        let Some(first) = self.peek() else {
+            return Ok(());
+        };
+        if first.is_close() {
+            return Ok(());
+        }
+        if first.is_open() {
+            return self.skip_braced_block();
+        }
+        if first.line != key_line && !first.quoted {
+            return Ok(());
+        }
+        let first_numeric = !first.quoted && first.text.parse::<f32>().is_ok();
+        self.pos += 1;
+        if first_numeric {
+            self.skip_rest_of_numeric_line(key_line);
+            if self.peek().is_some_and(|t| t.line == key_line && t.quoted) {
                 self.pos += 1;
             }
-            return;
         }
-        let mut depth = 0;
-        while let Some(tok) = self.next() {
-            match tok {
-                "{" => depth += 1,
-                "}" => {
-                    depth -= 1;
-                    if depth == 0 {
-                        return;
-                    }
-                }
-                _ => {}
-            }
+        if self.peek().is_some_and(Token::is_open) {
+            return self.skip_braced_block();
         }
+        Ok(())
     }
 }
 
@@ -378,256 +594,435 @@ fn opt_model(s: String) -> Option<String> {
     (!t.is_empty()).then(|| t.to_owned())
 }
 
-fn parse_part(t: &mut Tokens) -> Result<WeaponPart, ModelError> {
-    let index_tok = t.string("part")?;
-    let index: usize = index_tok
-        .parse()
-        .map_err(|_| t.err(format!("bad part number '{index_tok}'")))?;
-    if index >= W_MAX_PARTS {
-        return Err(t.err(format!("part number {index} out of range")));
+fn extend_sounds_capped(dest: &mut Vec<String>, incoming: Vec<String>) {
+    for sound in incoming {
+        if dest.len() >= MAX_WEAPON_SOUNDS {
+            break;
+        }
+        dest.push(sound);
     }
-    t.expect_open()?;
+}
+
+fn parse_part(t: &mut Tokens, part_line: usize) -> Result<Option<WeaponPart>, ModelError> {
+    let Some(index_tok) = t.opt_string("part", part_line) else {
+        if t.peek().is_some_and(Token::is_open) {
+            t.skip_braced_block()?;
+        }
+        return Ok(None);
+    };
+    let index = match index_tok.parse::<usize>() {
+        Ok(index) if index < W_MAX_PARTS => index,
+        Ok(index) => {
+            t.warn(part_line, format!("part number {index} out of range"));
+            if t.peek().is_some_and(Token::is_open) {
+                t.skip_braced_block()?;
+            }
+            return Ok(None);
+        }
+        Err(_) => {
+            t.warn(part_line, format!("bad part number '{index_tok}'"));
+            if t.peek().is_some_and(Token::is_open) {
+                t.skip_braced_block()?;
+            }
+            return Ok(None);
+        }
+    };
+    if !t.opt_open("part", part_line)? {
+        return Ok(None);
+    }
     let mut part = WeaponPart {
         index,
         ..WeaponPart::default()
     };
     loop {
-        let Some(key) = t.next().map(str::to_ascii_lowercase) else {
+        let Some(tok) = t.next() else {
             return Err(t.err("unexpected end of part block"));
         };
+        if tok.is_close() {
+            break;
+        }
+        let key_line = tok.line;
+        let key = tok.text.to_ascii_lowercase();
         match key.as_str() {
-            "}" => break,
-            "tag" => part.tag = t.string("tag")?,
-            "model" => part.model = t.string("model")?,
-            "skin" => part.skin = opt_model(t.string("skin")?),
-            "axisskin" => part.axis_skin = opt_model(t.string("axisSkin")?),
-            "alliedskin" => part.allied_skin = opt_model(t.string("alliedSkin")?),
-            _ => t.skip_value(),
+            "tag" => {
+                if let Some(s) = t.opt_string("tag", key_line) {
+                    part.tag = s;
+                }
+            }
+            "model" => {
+                if let Some(s) = t.opt_string("model", key_line) {
+                    part.model = s;
+                }
+            }
+            "skin" => {
+                if let Some(s) = t.opt_string("skin", key_line) {
+                    part.skin = opt_model(s);
+                }
+            }
+            "axisskin" => {
+                if let Some(s) = t.opt_string("axisSkin", key_line) {
+                    part.axis_skin = opt_model(s);
+                }
+            }
+            "alliedskin" => {
+                if let Some(s) = t.opt_string("alliedSkin", key_line) {
+                    part.allied_skin = opt_model(s);
+                }
+            }
+            _ => t.skip_value(key_line)?,
         }
     }
-    Ok(part)
+    Ok(Some(part))
 }
 
-fn parse_view(t: &mut Tokens) -> Result<WeaponViewModel, ModelError> {
-    t.expect_open()?;
-    let mut view = WeaponViewModel::default();
+fn parse_view(
+    t: &mut Tokens,
+    block_name: &str,
+    block_line: usize,
+    view: &mut WeaponViewModel,
+) -> Result<(), ModelError> {
+    if !t.opt_open(block_name, block_line)? {
+        return Ok(());
+    }
     loop {
-        let Some(key) = t.next().map(str::to_ascii_lowercase) else {
+        let Some(tok) = t.next() else {
             return Err(t.err("unexpected end of view block"));
         };
+        if tok.is_close() {
+            break;
+        }
+        let key_line = tok.line;
+        let key = tok.text.to_ascii_lowercase();
         match key.as_str() {
-            "}" => break,
-            "model" => view.model = opt_model(t.string("model")?),
-            "skin" => view.skin = opt_model(t.string("skin")?),
-            "axisskin" => view.axis_skin = opt_model(t.string("axisSkin")?),
-            "alliedskin" => view.allied_skin = opt_model(t.string("alliedSkin")?),
-            "flashmodel" => view.flash_model = opt_model(t.string("flashModel")?),
-            "flashscale" => view.flash_scale = Some(t.float("flashScale")?),
-            "ejectbrassoffset" => view.eject_brass_offset = Some(t.vec3("ejectBrassOffset")?),
-            "dynfov90" => view.dyn_fov_90 = Some(t.vec3("dynFov90")?),
-            "dynfov120" => view.dyn_fov_120 = Some(t.vec3("dynFov120")?),
-            "weaponlink" => {
-                t.expect_open()?;
-                loop {
-                    match t.next().map(str::to_ascii_lowercase).as_deref() {
-                        Some("}") => break,
-                        Some("part") => {
-                            let part = parse_part(t)?;
-                            view.parts.retain(|p| p.index != part.index);
-                            view.parts.push(part);
-                        }
-                        Some(other) => {
-                            return Err(t.err(format!("unexpected '{other}' in weaponLink")));
-                        }
-                        None => return Err(t.err("unexpected end of weaponLink")),
-                    }
+            "model" => {
+                if let Some(s) = t.opt_string("model", key_line) {
+                    view.model = opt_model(s);
                 }
-                view.parts.sort_by_key(|p| p.index);
             }
-            _ => t.skip_value(),
+            "skin" => {
+                if let Some(s) = t.opt_string("skin", key_line) {
+                    view.skin = opt_model(s);
+                }
+            }
+            "axisskin" => {
+                if let Some(s) = t.opt_string("axisSkin", key_line) {
+                    view.axis_skin = opt_model(s);
+                }
+            }
+            "alliedskin" => {
+                if let Some(s) = t.opt_string("alliedSkin", key_line) {
+                    view.allied_skin = opt_model(s);
+                }
+            }
+            "flashmodel" => {
+                if let Some(s) = t.opt_string("flashModel", key_line) {
+                    view.flash_model = opt_model(s);
+                }
+            }
+            "flashscale" => {
+                if let Some(v) = t.opt_float("flashScale", key_line) {
+                    view.flash_scale = Some(v);
+                }
+            }
+            "ejectbrassoffset" => {
+                if let Some(v) = t.opt_vec3("ejectBrassOffset", key_line) {
+                    view.eject_brass_offset = Some(v);
+                }
+            }
+            "dynfov90" => {
+                if let Some(v) = t.opt_vec3("dynFov90", key_line) {
+                    view.dyn_fov_90 = Some(v);
+                }
+            }
+            "dynfov120" => {
+                if let Some(v) = t.opt_vec3("dynFov120", key_line) {
+                    view.dyn_fov_120 = Some(v);
+                }
+            }
+            "weaponlink" => {
+                if t.opt_open("weaponLink", key_line)? {
+                    loop {
+                        let Some(sub) = t.next() else {
+                            return Err(t.err("unexpected end of weaponLink"));
+                        };
+                        if sub.is_close() {
+                            break;
+                        }
+                        let sub_line = sub.line;
+                        let sub_key = sub.text.to_ascii_lowercase();
+                        match sub_key.as_str() {
+                            "part" => {
+                                if let Some(part) = parse_part(t, sub_line)? {
+                                    view.parts.retain(|p| p.index != part.index);
+                                    view.parts.push(part);
+                                }
+                            }
+                            other => {
+                                t.warn(sub_line, format!("unexpected '{other}' in weaponLink"));
+                                t.skip_value(sub_line)?;
+                            }
+                        }
+                    }
+                    view.parts.sort_by_key(|p| p.index);
+                }
+            }
+            _ => t.skip_value(key_line)?,
         }
     }
-    Ok(view)
+    Ok(())
 }
 
 fn parse_client(t: &mut Tokens, weap: &mut WeaponFile) -> Result<(), ModelError> {
     t.expect_open()?;
     loop {
-        let Some(key) = t.next().map(str::to_ascii_lowercase) else {
+        let Some(tok) = t.next() else {
             return Err(t.err("unexpected end of client block"));
         };
+        if tok.is_close() {
+            return Ok(());
+        }
+        let key_line = tok.line;
+        let key = tok.text.to_ascii_lowercase();
         match key.as_str() {
-            "}" => return Ok(()),
-            "standmodel" => weap.stand_model = opt_model(t.string("standModel")?),
-            "pickupmodel" => weap.pickup_model = opt_model(t.string("pickupModel")?),
-            "weaponconfig" => weap.weapon_config = opt_model(t.string("weaponConfig")?),
-            "handsmodel" => weap.hands_model = opt_model(t.string("handsModel")?),
-            "missilemodel" => weap.missile_model = opt_model(t.string("missileModel")?),
+            "standmodel" => {
+                if let Some(s) = t.opt_string("standModel", key_line) {
+                    weap.stand_model = opt_model(s);
+                }
+            }
+            "pickupmodel" => {
+                if let Some(s) = t.opt_string("pickupModel", key_line) {
+                    weap.pickup_model = opt_model(s);
+                }
+            }
+            "weaponconfig" => {
+                if let Some(s) = t.opt_string("weaponConfig", key_line) {
+                    weap.weapon_config = opt_model(s);
+                }
+            }
+            "handsmodel" => {
+                if let Some(s) = t.opt_string("handsModel", key_line) {
+                    weap.hands_model = opt_model(s);
+                }
+            }
+            "missilemodel" => {
+                if let Some(s) = t.opt_string("missileModel", key_line) {
+                    weap.missile_model = opt_model(s);
+                }
+            }
             "droppedangleshack" => weap.dropped_angles_hack = true,
             "flashdlightcolor" => {
-                let r = t.float("flashDlightColor")?;
-                let g = t.float("flashDlightColor")?;
-                let b = t.float("flashDlightColor")?;
-                weap.flash_dlight_color = Some([r, g, b]);
+                if let Some(rgb) = t.opt_vec3("flashDlightColor", key_line) {
+                    weap.flash_dlight_color = Some(rgb);
+                }
             }
             "pickupsound" => {
-                if let Some(s) = opt_model(t.string("pickupSound")?) {
+                if let Some(s) = t.opt_string("pickupSound", key_line).and_then(opt_model) {
                     weap.sounds.pickup = Some(s);
                 }
             }
             "flashsound" => {
-                if let Some(s) = opt_model(t.string("flashSound")?) {
-                    weap.sounds.flash.push(s);
-                }
+                let sounds = t.parse_weapon_sounds("flashSound", key_line);
+                extend_sounds_capped(&mut weap.sounds.flash, sounds);
             }
             "flashechosound" => {
-                if let Some(s) = opt_model(t.string("flashEchoSound")?) {
-                    weap.sounds.flash_echo.push(s);
-                }
+                let sounds = t.parse_weapon_sounds("flashEchoSound", key_line);
+                extend_sounds_capped(&mut weap.sounds.flash_echo, sounds);
             }
             "lastshotsound" => {
-                if let Some(s) = opt_model(t.string("lastShotSound")?) {
-                    weap.sounds.last_shot.push(s);
-                }
+                let sounds = t.parse_weapon_sounds("lastShotSound", key_line);
+                extend_sounds_capped(&mut weap.sounds.last_shot, sounds);
             }
             "readysound" => {
-                if let Some(s) = opt_model(t.string("readySound")?) {
+                if let Some(s) = t.opt_string("readySound", key_line).and_then(opt_model) {
                     weap.sounds.ready = Some(s);
                 }
             }
             "firingsound" => {
-                if let Some(s) = opt_model(t.string("firingSound")?) {
+                if let Some(s) = t.opt_string("firingSound", key_line).and_then(opt_model) {
                     weap.sounds.firing = Some(s);
                 }
             }
             "overheatsound" => {
-                if let Some(s) = opt_model(t.string("overheatSound")?) {
+                if let Some(s) = t.opt_string("overheatSound", key_line).and_then(opt_model) {
                     weap.sounds.overheat = Some(s);
                 }
             }
             "reloadsound" => {
-                if let Some(s) = opt_model(t.string("reloadSound")?) {
+                if let Some(s) = t.opt_string("reloadSound", key_line).and_then(opt_model) {
                     weap.sounds.reload = Some(s);
                 }
             }
             "reloadfastsound" => {
-                if let Some(s) = opt_model(t.string("reloadFastSound")?) {
+                if let Some(s) = t.opt_string("reloadFastSound", key_line).and_then(opt_model) {
                     weap.sounds.reload_fast = Some(s);
                 }
             }
             "spinupsound" => {
-                if let Some(s) = opt_model(t.string("spinupSound")?) {
+                if let Some(s) = t.opt_string("spinupSound", key_line).and_then(opt_model) {
                     weap.sounds.spinup = Some(s);
                 }
             }
             "spindownsound" => {
-                if let Some(s) = opt_model(t.string("spindownSound")?) {
+                if let Some(s) = t.opt_string("spindownSound", key_line).and_then(opt_model) {
                     weap.sounds.spindown = Some(s);
                 }
             }
             "switchsound" => {
-                if let Some(s) = opt_model(t.string("switchSound")?) {
+                if let Some(s) = t.opt_string("switchSound", key_line).and_then(opt_model) {
                     weap.sounds.switch = Some(s);
                 }
             }
             "noammosound" => {
-                if let Some(s) = opt_model(t.string("noAmmoSound")?) {
+                if let Some(s) = t.opt_string("noAmmoSound", key_line).and_then(opt_model) {
                     weap.sounds.no_ammo = Some(s);
                 }
             }
             "missilesound" => {
-                if let Some(s) = opt_model(t.string("missileSound")?) {
+                if let Some(s) = t.opt_string("missileSound", key_line).and_then(opt_model) {
                     weap.sounds.missile = Some(s);
                 }
             }
             "missilefallsound" => {
-                if let Some(s) = opt_model(t.string("missileFallSound")?) {
+                if let Some(s) = t
+                    .parse_weapon_sounds("missileFallSound", key_line)
+                    .into_iter()
+                    .next()
+                {
                     weap.sounds.missile_fall = Some(s);
                 }
             }
             "weaponicon" => {
-                if let Some(s) = opt_model(t.string("weaponIcon")?) {
+                if let Some(s) = t.opt_string("weaponIcon", key_line).and_then(opt_model) {
                     weap.icons.icon = Some(s);
                 }
             }
             "weaponiconscale" => {
-                weap.icons.icon_scale = Some(t.float("weaponIconScale")?);
+                if let Some(v) = t.opt_float("weaponIconScale", key_line) {
+                    weap.icons.icon_scale = Some(v);
+                }
             }
             "weaponselectedicon" => {
-                if let Some(s) = opt_model(t.string("weaponSelectedIcon")?) {
+                if let Some(s) = t.opt_string("weaponSelectedIcon", key_line).and_then(opt_model) {
                     weap.icons.selected_icon = Some(s);
                 }
             }
             "weaponsimpleicon" => {
-                if let Some(s) = opt_model(t.string("weaponSimpleIcon")?) {
+                if let Some(s) = t.opt_string("weaponSimpleIcon", key_line).and_then(opt_model) {
                     weap.icons.simple_icon = Some(s);
                 }
             }
             "weaponsimpleiconscale" => {
-                weap.icons.simple_icon_scale = Some(t.vec2("weaponSimpleIconScale")?);
+                if let Some(v) = t.opt_vec2("weaponSimpleIconScale", key_line) {
+                    weap.icons.simple_icon_scale = Some(v);
+                }
             }
             "weaponcardicon" => {
-                if let Some(s) = opt_model(t.string("weaponCardIcon")?) {
+                if let Some(s) = t.opt_string("weaponCardIcon", key_line).and_then(opt_model) {
                     weap.icons.card_icon = Some(s);
                 }
             }
             "weaponcardscale" => {
-                weap.icons.card_scale = Some(t.vec2("weaponCardScale")?);
+                if let Some(v) = t.opt_vec2("weaponCardScale", key_line) {
+                    weap.icons.card_scale = Some(v);
+                }
             }
             "weaponcardpoints" => {
-                weap.icons.card_point_s = Some(t.vec2("weaponCardPointS")?);
+                if let Some(v) = t.opt_vec2("weaponCardPointS", key_line) {
+                    weap.icons.card_point_s = Some(v);
+                }
             }
             "weaponcardpointt" => {
-                weap.icons.card_point_t = Some(t.vec2("weaponCardPointT")?);
+                if let Some(v) = t.opt_vec2("weaponCardPointT", key_line) {
+                    weap.icons.card_point_t = Some(v);
+                }
             }
             "modmodel" => {
                 // `CG_RW_ParseModModel`: `modModel <n> "<path>"`.
-                let index = t.float("modModel")?;
-                let path = t.string("modModel")?;
-                if index < 0.0 || index as usize >= MAX_MOD_MODELS {
-                    return Err(t.err(format!("modModel index {index} out of range")));
+                if let Some(index_str) = t.opt_string("modModel", key_line) {
+                    let path = t.opt_string("modModel", key_line);
+                    match index_str.parse::<usize>() {
+                        Ok(index) if index < MAX_MOD_MODELS => {
+                            if let Some(path) = path {
+                                weap.mod_models[index] = opt_model(path);
+                            }
+                        }
+                        Ok(index) => {
+                            t.warn(key_line, format!("modModel index {index} out of range"));
+                        }
+                        Err(_) => {
+                            t.warn(
+                                key_line,
+                                format!("expected modModel index, found '{index_str}'"),
+                            );
+                        }
+                    }
                 }
-                weap.mod_models[index as usize] = opt_model(path);
             }
-            "ejectbrassfunc" => weap.eject_brass_func = opt_model(t.string("ejectBrassFunc")?),
-            "firstperson" => weap.first_person = parse_view(t)?,
-            "thirdperson" => weap.third_person = parse_view(t)?,
-            _ => t.skip_value(),
+            "ejectbrassfunc" => {
+                if let Some(s) = t.opt_string("ejectBrassFunc", key_line) {
+                    weap.eject_brass_func = opt_model(s);
+                }
+            }
+            "firstperson" => parse_view(t, "firstPerson", key_line, &mut weap.first_person)?,
+            "thirdperson" => parse_view(t, "thirdPerson", key_line, &mut weap.third_person)?,
+            _ => t.skip_value(key_line)?,
         }
     }
 }
 
 impl WeaponFile {
-    /// Parse `.weap` text (`weaponDef { client { ... } }`).
-    pub fn parse(text: &str) -> Result<Self, ModelError> {
+    /// Parse `.weap` text (`weaponDef { client { ... } }`), returning both the extracted metadata
+    /// and any non-fatal diagnostics for skipped optional fields.
+    pub fn parse_with_diagnostics(text: &str) -> Result<ParsedWeaponFile, ModelError> {
         let mut t = Tokens {
             toks: tokenize(text),
             pos: 0,
+            diagnostics: Vec::new(),
         };
         if !t
             .next()
-            .is_some_and(|s| s.eq_ignore_ascii_case("weaponDef"))
+            .is_some_and(|tok| !tok.quoted && tok.text.eq_ignore_ascii_case("weaponDef"))
         {
             return Err(t.err("expected 'weaponDef'"));
         }
         t.expect_open()?;
         let mut weap = Self::default();
         loop {
-            let Some(key) = t.next().map(str::to_ascii_lowercase) else {
+            let Some(tok) = t.next() else {
                 return Err(t.err("unexpected end of weaponDef"));
             };
+            if tok.is_close() {
+                return Ok(ParsedWeaponFile {
+                    file: weap,
+                    diagnostics: t.diagnostics,
+                });
+            }
+            let key_line = tok.line;
+            let key = tok.text.to_ascii_lowercase();
             match key.as_str() {
-                "}" => return Ok(weap),
                 "client" => parse_client(&mut t, &mut weap)?,
-                _ => t.skip_value(),
+                _ => t.skip_value(key_line)?,
             }
         }
     }
 
+    /// Parse `.weap` text (`weaponDef { client { ... } }`).
+    pub fn parse(text: &str) -> Result<Self, ModelError> {
+        Self::parse_with_diagnostics(text).map(|parsed| parsed.file)
+    }
+
+    /// Read and parse a `.weap` file from the VFS, preserving non-fatal parser diagnostics.
+    pub fn load_from_vfs_with_diagnostics(
+        vfs: &Vfs,
+        path: &str,
+    ) -> Result<ParsedWeaponFile, ModelError> {
+        let bytes = vfs.read_bytes(path)?;
+        Self::parse_with_diagnostics(&String::from_utf8_lossy(&bytes))
+    }
+
     /// Read and parse a `.weap` file from the VFS.
     pub fn load_from_vfs(vfs: &Vfs, path: &str) -> Result<Self, ModelError> {
-        let bytes = vfs.read_bytes(path)?;
-        Self::parse(&String::from_utf8_lossy(&bytes))
+        Self::load_from_vfs_with_diagnostics(vfs, path).map(|parsed| parsed.file)
     }
 }
 
@@ -637,17 +1032,17 @@ pub fn parse_weapon_config(text: &str) -> Result<Vec<WeaponAnimation>, ModelErro
     let toks = tokenize(text);
     let mut idx = 0;
     let mut newfmt = false;
-    while let Some((tok, line)) = toks.get(idx) {
-        if tok.eq_ignore_ascii_case("newfmt") {
+    while let Some(tok) = toks.get(idx) {
+        if tok.text.eq_ignore_ascii_case("newfmt") {
             newfmt = true;
             idx += 1;
-        } else if tok.as_bytes().first().is_some_and(u8::is_ascii_digit) {
+        } else if tok.text.as_bytes().first().is_some_and(u8::is_ascii_digit) {
             break;
         } else {
             return Err(ModelError::ParseText {
                 format: "weapon.cfg",
-                line: *line,
-                message: format!("unknown token '{tok}'"),
+                line: tok.line,
+                message: format!("unknown token '{}'", tok.text),
             });
         }
     }
@@ -662,8 +1057,8 @@ pub fn parse_weapon_config(text: &str) -> Result<Vec<WeaponAnimation>, ModelErro
     let mut anims = Vec::new();
     while anims.len() < MAX_WP_ANIMATIONS && idx + fields <= toks.len() {
         let mut v = [0.0_f32; 7];
-        for (slot, (tok, line)) in v.iter_mut().zip(&toks[idx..idx + fields]) {
-            *slot = num(tok, *line)?;
+        for (slot, tok) in v.iter_mut().zip(&toks[idx..idx + fields]) {
+            *slot = num(&tok.text, tok.line)?;
         }
         idx += fields;
         let num_frames = v[1].max(0.0) as usize;
@@ -892,7 +1287,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_missile_and_rejects_garbage() {
+    fn parses_missile_and_rejects_structural_garbage() {
         let w = WeaponFile::parse(
             "weaponDef { client { missileModel \"models/ammo/grenade1.md3\" droppedAnglesHack } }",
         )
@@ -900,10 +1295,13 @@ mod tests {
         assert_eq!(w.missile_model.as_deref(), Some("models/ammo/grenade1.md3"));
         assert!(w.dropped_angles_hack);
         assert!(WeaponFile::parse("client { }").is_err());
-        assert!(
-            WeaponFile::parse("weaponDef { client { firstPerson { weaponLink { part 9 { } } } } }")
-                .is_err()
-        );
+        assert!(WeaponFile::parse("weaponDef { client { ").is_err());
+        let bad_part = WeaponFile::parse_with_diagnostics(
+            "weaponDef { client { firstPerson { weaponLink { part 9 { } } } } }",
+        )
+        .unwrap();
+        assert!(bad_part.file.first_person.parts.is_empty());
+        assert_eq!(bad_part.diagnostics.len(), 1);
     }
 
     #[test]
@@ -938,10 +1336,16 @@ mod tests {
         assert_eq!(w.first_person.eject_brass_offset, Some([16.0, -4.0, 24.0]));
         assert_eq!(w.first_person.dyn_fov_90, Some([-1.0, 2.0, 0.5]));
         assert_eq!(w.first_person.dyn_fov_120, Some([-2.0, 4.0, 1.0]));
+        let oob = WeaponFile::parse_with_diagnostics(
+            "weaponDef { client { modModel 6 \"x.md3\" flashSound \"sound/ok.wav\" } }",
+        )
+        .unwrap();
         assert!(
-            WeaponFile::parse("weaponDef { client { modModel 6 \"x.md3\" } }").is_err(),
+            oob.file.mod_models.iter().all(Option::is_none),
             "modModel slots are 0..6"
         );
+        assert_eq!(oob.file.sounds.flash, vec!["sound/ok.wav".to_owned()]);
+        assert_eq!(oob.diagnostics.len(), 1);
     }
 
     #[test]
@@ -1023,6 +1427,97 @@ mod tests {
         assert_eq!(w.icons.card_scale, Some([1.0, 1.0]));
         assert_eq!(w.icons.card_point_s, Some([0.0, 1.0]));
         assert_eq!(w.icons.card_point_t, Some([0.625, 0.75]));
+    }
+
+    #[test]
+    fn parses_counted_sounds_quoted_paths_unknown_blocks_and_malformed_optional_fields() {
+        let script = r#"weaponDef
+        {
+            server {
+                customNested {
+                    depth 2 "ignored"
+                }
+            }
+            client{
+                unknownFlag
+                unknownVec 1 2 3
+                unknownBlock header {
+                    nested { a b c }
+                }
+                flashSound          2 "sound/mod/fire"
+                flashSound          "sound/mod/extra fire.wav"
+                flashEchoSound      2 "sound/mod/echo_"
+                lastShotSound       9 "sound/mod/last_"
+                missileFallSound    3 "sound/weapons/artillery/artillery_fly_"
+                reloadSound         "sound/mod/custom reload.wav"
+                flashDlightColor    1.0 bad 0.2
+                weaponIconScale     not_a_number
+                weaponIcon          "icons/mod_custom"
+                weaponSelectedIcon  "icons/mod_custom_sel"
+                modModel 6          "models/out_of_range.md3"
+                modModel 0          "models/valid_mod.md3"
+                firstPerson {
+                    model           "models/weapons2/mod/v_mod.md3"
+                    flashScale      bogus
+                    ejectBrassOffset 1 2
+                    weaponLink {
+                        part 9 {
+                            tag     "tag_bad"
+                            model   "models/bad.md3"
+                        }
+                        unexpectedKey "ignored"
+                        part 0 {
+                            tag     "tag_barrel"
+                            model   "models/weapons2/mod/v_barrel.md3"
+                        }
+                    }
+                }
+                thirdPerson "not_a_block"
+            }
+        }"#;
+        let parsed = WeaponFile::parse_with_diagnostics(script).unwrap();
+        let w = &parsed.file;
+        assert_eq!(
+            w.sounds.flash,
+            vec![
+                "sound/mod/fire1.wav".to_owned(),
+                "sound/mod/fire2.wav".to_owned(),
+                "sound/mod/extra fire.wav".to_owned(),
+            ]
+        );
+        assert_eq!(
+            w.sounds.flash_echo,
+            vec![
+                "sound/mod/echo_1.wav".to_owned(),
+                "sound/mod/echo_2.wav".to_owned(),
+            ]
+        );
+        assert_eq!(w.sounds.last_shot.len(), MAX_WEAPON_SOUNDS);
+        assert_eq!(w.sounds.last_shot[0], "sound/mod/last_1.wav");
+        assert_eq!(w.sounds.last_shot[4], "sound/mod/last_5.wav");
+        assert_eq!(
+            w.sounds.missile_fall.as_deref(),
+            Some("sound/weapons/artillery/artillery_fly_1.wav")
+        );
+        assert_eq!(w.sounds.reload.as_deref(), Some("sound/mod/custom reload.wav"));
+        assert_eq!(w.flash_dlight_color, None);
+        assert_eq!(w.icons.icon_scale, None);
+        assert_eq!(w.icons.icon.as_deref(), Some("icons/mod_custom"));
+        assert_eq!(w.icons.selected_icon.as_deref(), Some("icons/mod_custom_sel"));
+        assert_eq!(w.mod_models[0].as_deref(), Some("models/valid_mod.md3"));
+        assert_eq!(w.first_person.model.as_deref(), Some("models/weapons2/mod/v_mod.md3"));
+        assert_eq!(w.first_person.flash_scale, None);
+        assert_eq!(w.first_person.eject_brass_offset, None);
+        assert_eq!(w.first_person.parts.len(), 1);
+        assert_eq!(w.first_person.parts[0].index, 0);
+        assert_eq!(w.first_person.parts[0].tag, "tag_barrel");
+        assert_eq!(w.first_person.parts[0].model, "models/weapons2/mod/v_barrel.md3");
+        assert_eq!(w.third_person.model, None);
+        assert!(
+            parsed.diagnostics.len() >= 7,
+            "expected diagnostics for clamped count and malformed optional fields, got {:?}",
+            parsed.diagnostics
+        );
     }
 
     const CFG: &str = "newfmt\n// header\n0 1 20 1 0 0 0 // IDLE1\n0 1 20 1 0 0 0\n1 3 20 2 1 0 0\n1 3 20 2 0 0 0\n1 3 20 2 0 0 0\n7 5 20 0 0 0 0\n12 4 16 0 0 0 0\n17 48 20 1 3 0 4\n";
