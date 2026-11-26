@@ -650,6 +650,179 @@ fn mdx_and_mdm_independent_legs_torso_blending_skinning_and_lod() {
 }
 
 #[test]
+fn mdx_bone_rotation_matches_row_major_r_calc_bone_and_primary_normal() {
+    // Build a 2-bone MDX with non-trivial 3ds Max Biped angles (like Bip01 Pelvis in body.mdx),
+    // fractional torso_weight = 0.5 on bone 1, and an adjacent-frame Euler gimbal flip.
+    let num_frames = 2i32;
+    let num_bones = 2i32;
+    let ofs_frames = 96i32;
+    let frame_stride = 52 + num_bones * 12;
+    let ofs_bones = ofs_frames + num_frames * frame_stride;
+    let ofs_end = ofs_bones + num_bones * 80;
+
+    let pelvis_ang_deg = Vec3::new(-16.8, 105.1, 86.3);
+    let f0_spine_deg = Vec3::new(72.5, -37.7, 140.8);
+    let f1_spine_deg = Vec3::new(85.6, -152.3, 30.1);
+
+    let mut buf = Vec::with_capacity(ofs_end as usize);
+    buf.extend_from_slice(MDX_MAGIC);
+    push_i32(&mut buf, MDX_VERSION);
+    push_fixed_str(&mut buf, "animations/test/biped.mdx", 64);
+    push_i32(&mut buf, num_frames);
+    push_i32(&mut buf, num_bones);
+    push_i32(&mut buf, ofs_frames);
+    push_i32(&mut buf, ofs_bones);
+    push_i32(&mut buf, 0);
+    push_i32(&mut buf, ofs_end);
+
+    for (po, b0_deg, b1_deg) in [
+        (Vec3::new(0.0, 0.0, 10.0), pelvis_ang_deg, f0_spine_deg),
+        (Vec3::new(0.0, 0.0, 10.0), pelvis_ang_deg, f1_spine_deg),
+    ] {
+        push_vec3(&mut buf, Vec3::splat(-10.0));
+        push_vec3(&mut buf, Vec3::splat(10.0));
+        push_vec3(&mut buf, Vec3::ZERO);
+        push_f32(&mut buf, 16.0);
+        push_vec3(&mut buf, po);
+        for s in [
+            deg_to_short(b0_deg.x),
+            deg_to_short(b0_deg.y),
+            deg_to_short(b0_deg.z),
+            0,
+            0,
+            0,
+        ] {
+            push_i16(&mut buf, s);
+        }
+        for s in [
+            deg_to_short(b1_deg.x),
+            deg_to_short(b1_deg.y),
+            deg_to_short(b1_deg.z),
+            0,
+            deg_to_short(-90.0),
+            0,
+        ] {
+            push_i16(&mut buf, s);
+        }
+    }
+
+    // Bone 0: pelvis (root, torso_weight = 0.0)
+    push_fixed_str(&mut buf, "Bip01 Pelvis", 64);
+    push_i32(&mut buf, -1);
+    push_f32(&mut buf, 0.0);
+    push_f32(&mut buf, 0.0);
+    push_i32(&mut buf, 0);
+
+    // Bone 1: spine (parent = 0, torso_weight = 0.5, parent_dist = 8.0)
+    push_fixed_str(&mut buf, "Bip01 Spine1", 64);
+    push_i32(&mut buf, 0);
+    push_f32(&mut buf, 0.5);
+    push_f32(&mut buf, 8.0);
+    push_i32(&mut buf, 0);
+    assert_eq!(buf.len(), ofs_end as usize);
+
+    let skel = MdxSkeleton::from_bytes(&buf).expect("biped mdx");
+    let pose0 = skel
+        .evaluate_pose(0, 0, 0.0, 0, 0, 0.0, Vec3::ZERO)
+        .expect("pose0");
+
+    // Wolf:ET `R_CalcBone` writes `AnglesToAxis(angles)` into the rows of `bone->matrix[3][4]`,
+    // and `RB_MDM_SurfaceAnim` dots each row with the bone-local offset (`+ origin`).
+    let decoded0 = Vec3::new(
+        f32::from(deg_to_short(pelvis_ang_deg.x)) * SHORT_TO_ANGLE_DEG,
+        f32::from(deg_to_short(pelvis_ang_deg.y)) * SHORT_TO_ANGLE_DEG,
+        f32::from(deg_to_short(pelvis_ang_deg.z)) * SHORT_TO_ANGLE_DEG,
+    );
+    let axis0 = angles_to_axis(decoded0);
+    let local_offset = Vec3::new(3.0, -4.0, 5.0);
+    let expected_world = Vec3::new(
+        axis0.x_axis.dot(local_offset),
+        axis0.y_axis.dot(local_offset),
+        axis0.z_axis.dot(local_offset),
+    ) + Vec3::new(0.0, 0.0, 10.0);
+    let actual_world = pose0.bone_matrices[0].transform_point3(local_offset);
+    assert!(
+        (actual_world - expected_world).length() < 1e-4,
+        "expected {expected_world}, got {actual_world}"
+    );
+
+    // `evaluate_bone_subset_into` must agree identically with `evaluate_pose`.
+    let mut sub_mats = Vec::new();
+    skel.evaluate_bone_subset_into(0, &[0, 1], &mut sub_mats)
+        .expect("subset");
+    for (a, b) in sub_mats.iter().zip(&pose0.bone_matrices) {
+        assert!(a.abs_diff_eq(*b, 1e-5));
+    }
+
+    // Applying a 90-deg yaw `torso_angles_offset` with `torso_weight = 0.5` rotates bone 1 by
+    // 45 deg around +Z in model space (left-multiplying the transposed bone rotation).
+    let aim_pose = skel
+        .evaluate_pose(0, 0, 0.0, 0, 0, 0.0, Vec3::new(0.0, 90.0, 0.0))
+        .expect("aim");
+    let expected_rot1 = angles_to_axis(Vec3::new(0.0, 45.0, 0.0))
+        * Mat3::from_mat4(pose0.bone_matrices[1]);
+    let actual_rot1 = Mat3::from_mat4(aim_pose.bone_matrices[1]);
+    assert!(
+        (actual_rot1.x_axis - expected_rot1.x_axis).length() < 1e-3
+            && (actual_rot1.y_axis - expected_rot1.y_axis).length() < 1e-3
+            && (actual_rot1.z_axis - expected_rot1.z_axis).length() < 1e-3
+    );
+
+    // Midpoint interpolation across an Euler gimbal flip stays close to both endpoint matrices
+    // instead of swinging 180 degrees.
+    let pose1 = skel
+        .evaluate_pose(1, 1, 0.0, 1, 1, 0.0, Vec3::ZERO)
+        .expect("pose1");
+    let mid = skel
+        .evaluate_pose(0, 1, 0.5, 0, 1, 0.5, Vec3::ZERO)
+        .expect("mid");
+    let r0 = Mat3::from_mat4(pose0.bone_matrices[1]);
+    let r1 = Mat3::from_mat4(pose1.bone_matrices[1]);
+    let rm = Mat3::from_mat4(mid.bone_matrices[1]);
+    let end_dist = (r0.x_axis - r1.x_axis).length();
+    assert!((rm.x_axis - r0.x_axis).length() <= end_dist + 1e-3);
+    assert!((rm.determinant() - 1.0).abs() < 1e-4);
+
+    // Multi-weight MDM vertex: positions blend all weights, while `vert.normal` is transformed
+    // strictly by `weights[0]`'s bone matrix (`RB_MDM_SurfaceAnim`).
+    let surface = crate::mdm::MdmSurface {
+        name: "u_body".to_owned(),
+        shader: String::new(),
+        shader_index: 0,
+        min_lod: 1,
+        vertices: vec![crate::mdm::MdmVertex {
+            normal: Vec3::X,
+            uv: [0.0, 0.0],
+            first_weight: 0,
+            num_weights: 2,
+        }],
+        weights: vec![
+            MdmWeight {
+                bone_index: 0,
+                weight: 0.6,
+                offset: Vec3::new(1.0, 0.0, 0.0),
+            },
+            MdmWeight {
+                bone_index: 1,
+                weight: 0.4,
+                offset: Vec3::new(0.0, 2.0, 0.0),
+            },
+        ],
+        triangles: Vec::new(),
+        collapse_map: vec![0],
+        bone_references: vec![0, 1],
+    };
+    let skinned = skin_surface(&surface, &pose0).expect("multi-weight skin");
+    let expected_pos = pose0.bone_matrices[0].transform_point3(Vec3::new(1.0, 0.0, 0.0)) * 0.6
+        + pose0.bone_matrices[1].transform_point3(Vec3::new(0.0, 2.0, 0.0)) * 0.4;
+    let expected_norm = pose0.bone_matrices[0]
+        .transform_vector3(Vec3::X)
+        .normalize();
+    assert!((skinned.positions[0] - expected_pos).length() < 1e-5);
+    assert!((skinned.normals[0] - expected_norm).length() < 1e-5);
+}
+
+#[test]
 fn mdm_continuous_lod_matches_rb_calc_mdm_lod_and_collapse_pass() {
     let mut mdm = MdmModel::from_bytes(&build_synthetic_mdm()).expect("synthetic mdm");
     // Header lod_scale = 1, lod_bias = 0; r_lodscale 5, r_lodbias 0.

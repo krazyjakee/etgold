@@ -441,9 +441,9 @@ pub fn skin_surface_into(
 
     for vert in surface.vertices.iter().take(active_verts) {
         let mut pos = Vec3::ZERO;
-        let mut normal = Vec3::ZERO;
+        let weights = surface.vertex_weights(vert);
 
-        for w in surface.vertex_weights(vert) {
+        for w in weights {
             let bone_idx = w.bone_index as usize;
             let bone_mat = bone_matrices
                 .get(bone_idx)
@@ -453,11 +453,18 @@ pub fn skin_surface_into(
                     num_bones,
                 })?;
             pos += bone_mat.transform_point3(w.offset) * w.weight;
-            normal += bone_mat.transform_vector3(vert.normal) * w.weight;
         }
 
+        // `RB_MDM_SurfaceAnim`: `vert.normal` is stored in `weights[0]`'s bone-local frame.
+        let raw_normal = weights
+            .first()
+            .and_then(|w| bone_matrices.get(w.bone_index as usize))
+            .map_or(vert.normal, |bone_mat| {
+                bone_mat.transform_vector3(vert.normal)
+            });
+
         let unit_normal = {
-            let n = normal.normalize_or_zero();
+            let n = raw_normal.normalize_or_zero();
             if n.length_squared() > 0.0 {
                 n
             } else {

@@ -240,3 +240,72 @@ fn stock_classes_share_one_parsed_copy_of_each_mdx() {
         distinct.len()
     );
 }
+
+#[test]
+fn stock_soldier_mdm_skinning_and_tags_are_well_formed() {
+    let Some(vfs) = pak0_only_vfs() else {
+        return;
+    };
+    let skel = crate::mdx::MdxSkeleton::load_from_vfs(&vfs, "animations/human/base/body.mdx")
+        .expect("load body.mdx");
+    let mdm = crate::mdm::MdmModel::load_from_vfs(
+        &vfs,
+        "models/players/temperate/allied/soldier/body.mdm",
+    )
+    .expect("load allied soldier body.mdm");
+
+    // Frame 620 is a standing neutral pose: tag_head sits atop the neck facing +X with +Z up.
+    let pose = skel
+        .evaluate_pose(620, 620, 0.0, 620, 620, 0.0, glam::Vec3::ZERO)
+        .expect("evaluate frame 620");
+    let head = mdm.evaluate_tag("tag_head", &pose).expect("tag_head");
+    assert!(head.origin.z > 35.0, "head origin {:?}", head.origin);
+    assert!(head.axis.x_axis.x > 0.98, "head fwd {:?}", head.axis.x_axis);
+    assert!(head.axis.z_axis.z > 0.98, "head up {:?}", head.axis.z_axis);
+
+    // Multi-weight vertices must agree closely across influencing bones (transposed bone matrices
+    // produce ~14 units of disagreement and inverted hand normals).
+    let mut mw_sum = 0.0f32;
+    let mut mw_count = 0usize;
+    for surface in &mdm.surfaces {
+        for vert in &surface.vertices {
+            let ws = surface.vertex_weights(vert);
+            if ws.len() >= 2 {
+                let p0 = pose.bone_matrices[ws[0].bone_index as usize]
+                    .transform_point3(ws[0].offset);
+                for w in &ws[1..] {
+                    let pi = pose.bone_matrices[w.bone_index as usize].transform_point3(w.offset);
+                    mw_sum += (p0 - pi).length();
+                    mw_count += 1;
+                }
+            }
+        }
+        let skinned = crate::mdm::skin_surface(surface, &pose).expect("skin surface");
+        let mut dot_sum = 0.0f32;
+        let mut dot_count = 0usize;
+        for &[i0, i1, i2] in &surface.triangles {
+            let p0 = skinned.positions[i0 as usize];
+            let p1 = skinned.positions[i1 as usize];
+            let p2 = skinned.positions[i2 as usize];
+            // Stock Q3/W:ET triangles use CW winding.
+            let face_n = (p2 - p0).cross(p1 - p0).normalize_or_zero();
+            if face_n.length_squared() > 0.5 {
+                for idx in [i0, i1, i2] {
+                    dot_sum += face_n.dot(skinned.normals[idx as usize]);
+                    dot_count += 1;
+                }
+            }
+        }
+        let mean_dot = dot_sum / dot_count.max(1) as f32;
+        assert!(
+            mean_dot > 0.6,
+            "surface {} normals misaligned with geometry (mean dot {mean_dot})",
+            surface.name
+        );
+    }
+    let avg_disagreement = mw_sum / mw_count.max(1) as f32;
+    assert!(
+        avg_disagreement < 2.0,
+        "multi-weight vertex disagreement too large: {avg_disagreement}"
+    );
+}
