@@ -109,6 +109,24 @@ struct Q3EnhancedUniform {
     alpha_waves: array<vec4<f32>, 4>,
     // Q3_WAVE_* codes: x = base stage, yzw = layers 0..2; bits 0..3 rgbGen, bits 4..7 alphaGen.
     wave_funcs: vec4<u32>,
+    // Base stage static affine tcMod: u' = x*u + y*v, v' = z*u + w*v
+    base_tc_matrix: vec4<f32>,
+    // xy = base stage static translation
+    base_tc_offset: vec4<f32>,
+    // Stage extensions: [0] = base stage, [1..3] = layers 0..2
+    stage_ext: array<Q3StageExt, 4>,
+};
+
+struct Q3StageExt {
+    // x = Q3_EXT_* flags, y = tcMod stretch Q3_WAVE_* code
+    modes: vec4<u32>,
+    // tcGen vector S / T axes (id Tech 3 Z-up world space)
+    tc_vec_s: vec4<f32>,
+    tc_vec_t: vec4<f32>,
+    // tcMod stretch (base, amplitude, phase, freq)
+    tc_stretch: vec4<f32>,
+    // x = alphaGen portal range, yzw = alphaGen normalzfade (alpha, lowest, highest)
+    gen_params: vec4<f32>,
 };
 
 struct Q3StageLayer {
@@ -142,6 +160,16 @@ const Q3_FLAG_BASE_OPAQUE_ALPHA: u32 = 1u << 14u;
 const Q3_FLAG_ET_GAMMA_LIGHT: u32 = 1u << 15u;
 const Q3_FLAG_BAKED_LIGHT: u32 = 1u << 16u;
 const Q3_FLAG_NEEDS_ENV_UV: u32 = 1u << 17u;
+const Q3_FLAG_ALPHA_LT128: u32 = 1u << 19u;
+
+const Q3_EXT_TCGEN_VECTOR: u32 = 1u << 0u;
+const Q3_EXT_TCGEN_LIGHTMAP: u32 = 1u << 1u;
+const Q3_EXT_STRETCH: u32 = 1u << 2u;
+const Q3_EXT_RGB_ONE_MINUS_VERTEX: u32 = 1u << 3u;
+const Q3_EXT_ALPHA_SPECULAR: u32 = 1u << 4u;
+const Q3_EXT_ALPHA_PORTAL: u32 = 1u << 5u;
+const Q3_EXT_ALPHA_NORMALZFADE: u32 = 1u << 6u;
+const Q3_EXT_POST_BLEND: u32 = 1u << 7u;
 
 const Q3_EXP_IBL: u32                 = 1u << 0u;
 const Q3_EXP_DIR_LIGHTGRID: u32       = 1u << 1u;
@@ -256,11 +284,34 @@ fn q3_blend_factor(code: u32, src: vec4<f32>, dst: vec4<f32>) -> vec4<f32> {
     }
 }
 
+// `tcGen vector`: world-space projection onto the stage's S / T axes.
+fn q3_tcgen_vector(ext: Q3StageExt, pos_et: vec3<f32>) -> vec2<f32> {
+    return vec2<f32>(dot(pos_et, ext.tc_vec_s.xyz), dot(pos_et, ext.tc_vec_t.xyz));
+}
+
+// ET `RB_CalcStretchTexCoords`: scale by `1 / wave` about the texture centre.
+fn q3_stretch_uv(ext: Q3StageExt, uv: vec2<f32>, time_sec: f32) -> vec2<f32> {
+    if (ext.modes.x & Q3_EXT_STRETCH) == 0u {
+        return uv;
+    }
+    var w = ext.tc_stretch.x;
+    if ext.modes.y != 0u {
+        w = q3_wave_raw(ext.modes.y, ext.tc_stretch, time_sec);
+    }
+    if abs(w) < 1e-4 {
+        return uv;
+    }
+    let p = 1.0 / w;
+    return (uv - vec2<f32>(0.5)) * p + vec2<f32>(0.5);
+}
+
 fn q3_layer_uv(
     layer: Q3StageLayer,
+    ext: Q3StageExt,
     uv0: vec2<f32>,
     uv_lm: vec2<f32>,
     env_uv: vec2<f32>,
+    pos_et: vec3<f32>,
     time_sec: f32,
 ) -> vec2<f32> {
     var uv = uv0;
@@ -269,7 +320,11 @@ fn q3_layer_uv(
     } else if layer.modes.w == Q3_TCGEN_ENVIRONMENT {
         uv = env_uv;
     }
+    if (ext.modes.x & Q3_EXT_TCGEN_VECTOR) != 0u {
+        uv = q3_tcgen_vector(ext, pos_et);
+    }
     uv = vec2<f32>(dot(layer.tc_matrix.xy, uv), dot(layer.tc_matrix.zw, uv)) + layer.tc_offset.xy;
+    uv = q3_stretch_uv(ext, uv, time_sec);
 
     let angle = layer.tc_anim.x * time_sec;
     if abs(angle) > 1e-6 {
@@ -325,6 +380,90 @@ fn q3_wave(func: u32, wave: vec4<f32>, time_sec: f32) -> f32 {
     return clamp(wave.x + wave.y * v, 0.0, 1.0);
 }
 
+// Unclamped `EvalWaveForm` (`tcMod stretch`).
+fn q3_wave_raw(func: u32, wave: vec4<f32>, time_sec: f32) -> f32 {
+    let raw = wave.z + time_sec * wave.w;
+    let t = raw - floor(raw);
+    var v = 0.0;
+    switch func {
+        case Q3_WAVE_SIN: {
+            v = sin(t * TAU);
+        }
+        case Q3_WAVE_TRIANGLE: {
+            if t < 0.25 {
+                v = 4.0 * t;
+            } else if t < 0.75 {
+                v = 2.0 - 4.0 * t;
+            } else {
+                v = 4.0 * t - 4.0;
+            }
+        }
+        case Q3_WAVE_SQUARE: {
+            v = select(-1.0, 1.0, t < 0.5);
+        }
+        case Q3_WAVE_SAWTOOTH: {
+            v = t;
+        }
+        case Q3_WAVE_INVERSE_SAWTOOTH: {
+            v = 1.0 - t;
+        }
+        default: {
+            v = 0.0;
+        }
+    }
+    return wave.x + wave.y * v;
+}
+
+// Per-fragment `rgbGen` / `alphaGen` modes of a stage (CPU reference:
+// `etgold_shader::eval::evaluate_rgb_gen_with` / `evaluate_alpha_gen_with`): multiplies the
+// stage colour by `rgbGen oneMinusVertex` and `alphaGen lightingSpecular|portal|normalzfade`.
+fn q3_ext_gen(
+    ext: Q3StageExt,
+    c_in: vec4<f32>,
+    vcol: vec4<f32>,
+    pos_et: vec3<f32>,
+    n_et: vec3<f32>,
+) -> vec4<f32> {
+    var c = c_in;
+    let f = ext.modes.x;
+    if (f & Q3_EXT_RGB_ONE_MINUS_VERTEX) != 0u {
+        // ET inverts the gamma-space vertex colour.
+        let inv = vec3<f32>(1.0) - q3_srgb_encode(min(vcol.rgb, vec3<f32>(1.0)));
+        c = vec4<f32>(c.rgb * q3_srgb_decode(inv), c.a);
+    }
+    if (f & (Q3_EXT_ALPHA_SPECULAR | Q3_EXT_ALPHA_PORTAL | Q3_EXT_ALPHA_NORMALZFADE)) == 0u {
+        return c;
+    }
+    let eye = q3_bevy_to_et(view.world_position);
+    if (f & Q3_EXT_ALPHA_SPECULAR) != 0u {
+        // `RB_CalcSpecularAlpha` with its fixed light origin.
+        let light_dir = normalize(vec3<f32>(-960.0, 1980.0, 96.0) - pos_et);
+        let reflected = n_et * (2.0 * dot(n_et, light_dir)) - light_dir;
+        let viewer = eye - pos_et;
+        let l = dot(reflected, viewer) / max(length(viewer), 1e-4);
+        c.a *= select(min(l * l * l * l, 1.0), 0.0, l < 0.0);
+    }
+    if (f & Q3_EXT_ALPHA_PORTAL) != 0u && ext.gen_params.x > 0.0 {
+        c.a *= clamp(length(pos_et - eye) / ext.gen_params.x, 0.0, 1.0);
+    }
+    if (f & Q3_EXT_ALPHA_NORMALZFADE) != 0u {
+        let d = n_et.z;
+        let lowest = ext.gen_params.z;
+        let highest = ext.gen_params.w;
+        let half_range = (highest - lowest) * 0.5;
+        var a = 0.0;
+        if d > lowest && d < highest && half_range > 0.0 {
+            if d < lowest + half_range {
+                a = ext.gen_params.y * ((d - lowest) / half_range);
+            } else {
+                a = ext.gen_params.y * (1.0 - (d - lowest - half_range) / half_range);
+            }
+        }
+        c.a *= clamp(a, 0.0, 1.0);
+    }
+    return c;
+}
+
 // Stage `rgbGen` / `alphaGen` multiplier: CPU-baked constant terms, GPU-evaluated waves.
 fn q3_wave_color(
     static_color: vec4<f32>,
@@ -359,8 +498,16 @@ fn q3_layer_color(index: u32, time_sec: f32) -> vec4<f32> {
     return c;
 }
 
-fn q3_layer_src(layer: Q3StageLayer, texel: vec4<f32>, vcol: vec4<f32>, color: vec4<f32>) -> vec4<f32> {
-    var c = texel * color;
+fn q3_layer_src(
+    layer: Q3StageLayer,
+    ext: Q3StageExt,
+    texel: vec4<f32>,
+    vcol: vec4<f32>,
+    color: vec4<f32>,
+    pos_et: vec3<f32>,
+    n_et: vec3<f32>,
+) -> vec4<f32> {
+    var c = q3_ext_gen(ext, texel * color, vcol, pos_et, n_et);
     let f = layer.modes.z;
     if (f & Q3_LAYER_RGB_VERTEX) != 0u {
         c = vec4<f32>(c.rgb * min(vcol.rgb, vec3<f32>(1.0)), c.a);
@@ -377,14 +524,21 @@ fn q3_layer_src(layer: Q3StageLayer, texel: vec4<f32>, vcol: vec4<f32>, color: v
 // Composites one active layer. Albedo layers blend in ET's display (gamma) space: the running
 // composite is encoded once before the first albedo layer and stays encoded across layers
 // (`*in_gamma`); the caller decodes it once afterwards (was: encode/decode per layer).
-// Additive layers accumulate after lighting in linear space (`post_light`).
+// Plain additive post-light layers accumulate after lighting in linear space (`post_light`);
+// `Q3_EXT_POST_BLEND` layers are blended against the lit colour later (`q3_post_blend_gamma`).
+// `composite.a` tracks the framebuffer alpha (`GL_DST_ALPHA` factors); the surface coverage
+// stays the base stage alpha.
 fn q3_apply_layer(
     layer: Q3StageLayer,
+    ext: Q3StageExt,
     src: vec4<f32>,
     composite: ptr<function, vec4<f32>>,
     in_gamma: ptr<function, bool>,
     post_light: ptr<function, vec3<f32>>,
 ) {
+    if (ext.modes.x & Q3_EXT_POST_BLEND) != 0u {
+        return;
+    }
     if (layer.modes.z & Q3_LAYER_POST_LIGHT) != 0u {
         var dst = *composite;
         // Only GL_DST_COLOR / GL_ONE_MINUS_DST_COLOR read the destination colour.
@@ -402,8 +556,39 @@ fn q3_apply_layer(
     let src_g = vec4<f32>(q3_srgb_encode(src.rgb), src.a);
     let fs_g = q3_blend_factor(layer.modes.x, src_g, dst_g);
     let fd_g = q3_blend_factor(layer.modes.y, src_g, dst_g);
-    let blended = clamp(src_g * fs_g + dst_g * fd_g, vec4<f32>(0.0), vec4<f32>(1.0));
-    *composite = vec4<f32>(blended.rgb, dst_g.a);
+    *composite = clamp(src_g * fs_g + dst_g * fd_g, vec4<f32>(0.0), vec4<f32>(1.0));
+}
+
+// Ordered post-light layers (`Q3_EXT_POST_BLEND`) blended with their full `(src, dst)` GL
+// factors against the lit colour `dst_g` in ET gamma space (e.g. `GL_ONE GL_ONE_MINUS_SRC_COLOR`
+// screen blends or alpha-blended decals drawn after `$lightmap`).
+fn q3_post_blend_gamma(dst_in: vec3<f32>, srcs: array<vec4<f32>, 3>) -> vec3<f32> {
+    var dst_g = vec4<f32>(clamp(dst_in, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+    for (var i = 0u; i < 3u; i++) {
+        let layer = q3.layers[i];
+        if (layer.modes.z & Q3_LAYER_ACTIVE) == 0u
+            || (q3.stage_ext[i + 1u].modes.x & Q3_EXT_POST_BLEND) == 0u
+        {
+            continue;
+        }
+        let src_g = vec4<f32>(q3_srgb_encode(srcs[i].rgb), srcs[i].a);
+        let fs = q3_blend_factor(layer.modes.x, src_g, dst_g);
+        let fd = q3_blend_factor(layer.modes.y, src_g, dst_g);
+        dst_g = clamp(src_g * fs + dst_g * fd, vec4<f32>(0.0), vec4<f32>(1.0));
+    }
+    return dst_g.rgb;
+}
+
+fn q3_has_post_blend() -> bool {
+    return ((q3.stage_ext[1].modes.x | q3.stage_ext[2].modes.x | q3.stage_ext[3].modes.x)
+        & Q3_EXT_POST_BLEND) != 0u;
+}
+
+// [`q3_post_blend_gamma`] for a linear lit colour where ET's unit light is `unit`.
+fn q3_post_blend_linear(lit: vec3<f32>, unit: f32, srcs: array<vec4<f32>, 3>) -> vec3<f32> {
+    let u = max(unit, 1e-4);
+    let dst_g = q3_srgb_encode(lit / u);
+    return q3_srgb_decode(q3_post_blend_gamma(dst_g, srcs)) * u;
 }
 
 // `r_gamma` / `r_intensity` for SDR cameras (#208). Bevy applies `ColorGrading` only in its HDR
@@ -463,7 +648,10 @@ fn q3_apply_sdr_grading(color: vec4<f32>, straight_alpha: f32, material_flags: u
 }
 
 fn apply_q3_tcmod(uv_in: vec2<f32>, time_sec: f32) -> vec2<f32> {
-    var uv = uv_in * q3.tc_mod_b.zw;
+    var uv = vec2<f32>(dot(q3.base_tc_matrix.xy, uv_in), dot(q3.base_tc_matrix.zw, uv_in))
+        * q3.tc_mod_b.zw
+        + q3.base_tc_offset.xy;
+    uv = q3_stretch_uv(q3.stage_ext[0], uv, time_sec);
 
     let rot_speed = q3.tc_mod_a.z;
     if abs(rot_speed) > 1e-6 {
@@ -700,12 +888,22 @@ fn fragment(
     if (q3.flags & Q3_FLAG_NEEDS_ENV_UV) != 0u {
         env_uv = q3_environment_uv(in.world_position.xyz, in.world_normal);
     }
+    // id Tech 3 Z-up position / normal for `tcGen vector` and per-fragment alphaGen modes.
+    let pos_et = q3_bevy_to_et(in.world_position.xyz);
+    let n_et = normalize(q3_bevy_to_et(in.world_normal));
 @if(VERTEX_UVS_A) {
     uv0 = in.uv;
     if (q3.flags & Q3_FLAG_BASE_TCGEN_ENV) != 0u {
         in.uv = env_uv;
     }
 @if(Q3_TC_MOD) {
+    let base_ext = q3.stage_ext[0].modes.x;
+    if (base_ext & Q3_EXT_TCGEN_LIGHTMAP) != 0u {
+        in.uv = uv_lm;
+    }
+    if (base_ext & Q3_EXT_TCGEN_VECTOR) != 0u {
+        in.uv = q3_tcgen_vector(q3.stage_ext[0], pos_et);
+    }
     in.uv = apply_q3_tcmod(in.uv, time_sec);
 }
 
@@ -739,21 +937,21 @@ fn fragment(
             texel0 = textureSample(
                 q3_layer0_texture,
                 q3_layer0_sampler,
-                q3_layer_uv(q3.layers[0], uv0, uv_lm, env_uv, time_sec),
+                q3_layer_uv(q3.layers[0], q3.stage_ext[1u], uv0, uv_lm, env_uv, pos_et, time_sec),
             );
         }
         if (q3.layers[1].modes.z & Q3_LAYER_ACTIVE) != 0u {
             texel1 = textureSample(
                 q3_layer1_texture,
                 q3_layer1_sampler,
-                q3_layer_uv(q3.layers[1], uv0, uv_lm, env_uv, time_sec),
+                q3_layer_uv(q3.layers[1], q3.stage_ext[2u], uv0, uv_lm, env_uv, pos_et, time_sec),
             );
         }
         if (q3.layers[2].modes.z & Q3_LAYER_ACTIVE) != 0u {
             texel2 = textureSample(
                 q3_layer2_texture,
                 q3_layer2_sampler,
-                q3_layer_uv(q3.layers[2], uv0, uv_lm, env_uv, time_sec),
+                q3_layer_uv(q3.layers[2], q3.stage_ext[3u], uv0, uv_lm, env_uv, pos_et, time_sec),
             );
         }
     }
@@ -785,6 +983,7 @@ fn fragment(
     if (q3.flags & Q3_FLAG_BASE_ALPHA_ONE_MINUS_VERTEX) != 0u {
         base.a *= 1.0 - vcol.a;
     }
+    base = q3_ext_gen(q3.stage_ext[0], base, vcol, pos_et, n_et);
 @if(Q3_DISTANCE_CULL) {
     if (q3.flags & Q3_FLAG_DISTANCE_CULL) != 0u {
         base.a *= min(cull_fade, 1.0);
@@ -801,22 +1000,29 @@ fn fragment(
     var post_light = vec3<f32>(0.0);
     var composite = base;
     var in_gamma = false;
+    // Layer source colours, kept for the ordered post-light blends.
+    var layer_srcs = array<vec4<f32>, 3>(vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0));
+    var post_blend = false;
 @if(Q3_EXTRA_LAYERS) {
     if q3.light_params.y > 0.5 {
         if (q3.layers[0].modes.z & Q3_LAYER_ACTIVE) != 0u {
-            let src0 = q3_layer_src(q3.layers[0], texel0, vcol, q3_layer_color(0u, time_sec));
-            q3_apply_layer(q3.layers[0], src0, &composite, &in_gamma, &post_light);
+            layer_srcs[0] = q3_layer_src(q3.layers[0], q3.stage_ext[1], texel0, vcol, q3_layer_color(0u, time_sec), pos_et, n_et);
+            q3_apply_layer(q3.layers[0], q3.stage_ext[1], layer_srcs[0], &composite, &in_gamma, &post_light);
         }
         if (q3.layers[1].modes.z & Q3_LAYER_ACTIVE) != 0u {
-            let src1 = q3_layer_src(q3.layers[1], texel1, vcol, q3_layer_color(1u, time_sec));
-            q3_apply_layer(q3.layers[1], src1, &composite, &in_gamma, &post_light);
+            layer_srcs[1] = q3_layer_src(q3.layers[1], q3.stage_ext[2], texel1, vcol, q3_layer_color(1u, time_sec), pos_et, n_et);
+            q3_apply_layer(q3.layers[1], q3.stage_ext[2], layer_srcs[1], &composite, &in_gamma, &post_light);
         }
         if (q3.layers[2].modes.z & Q3_LAYER_ACTIVE) != 0u {
-            let src2 = q3_layer_src(q3.layers[2], texel2, vcol, q3_layer_color(2u, time_sec));
-            q3_apply_layer(q3.layers[2], src2, &composite, &in_gamma, &post_light);
+            layer_srcs[2] = q3_layer_src(q3.layers[2], q3.stage_ext[3], texel2, vcol, q3_layer_color(2u, time_sec), pos_et, n_et);
+            q3_apply_layer(q3.layers[2], q3.stage_ext[3], layer_srcs[2], &composite, &in_gamma, &post_light);
         }
+        post_blend = q3_has_post_blend();
     }
 }
+    // The surface coverage is the base stage alpha (layer blends update the emulated
+    // framebuffer alpha only).
+    composite.a = base.a;
     // Classic gamma-space lighting consumes the gamma composite directly when nothing between
     // here and the ET light block touches the albedo (no Visual Lab, no water/glass).
     var base_is_gamma = false;
@@ -833,6 +1039,10 @@ fn fragment(
     // this is the same test as the trailing `alpha_discard`.
 @if(MAY_DISCARD && !Q3_WATER_GLASS) {
     var test_alpha = pbr_input.material.base_color.a;
+    if (q3.flags & Q3_FLAG_ALPHA_LT128) != 0u {
+        // `alphaFunc LT128`: pass alpha < 0.5 through the Mask(0.5) test.
+        test_alpha = 1.0 - test_alpha - 1e-6;
+    }
     if (q3.flags & Q3_FLAG_BASE_OPAQUE_ALPHA) != 0u {
         test_alpha = 1.0;
     }
@@ -1085,20 +1295,25 @@ fn fragment(
         if q3.light_params.y > 0.5 {
             lit_g += q3_srgb_encode(post_light);
         }
+        if post_blend {
+            lit_g = q3_post_blend_gamma(lit_g, layer_srcs);
+        }
         pbr_input.material.base_color = vec4<f32>(
             q3_srgb_decode(clamp(lit_g, vec3<f32>(0.0), vec3<f32>(1.0))),
             pbr_input.material.base_color.a,
         );
     } else if (q3.flags & Q3_FLAG_FULLBRIGHT) != 0u {
-        pbr_input.material.base_color = vec4<f32>(
-            pbr_input.material.base_color.rgb + post_light,
-            pbr_input.material.base_color.a,
-        );
+        var lit = pbr_input.material.base_color.rgb + post_light;
+        if post_blend {
+            lit = q3_post_blend_linear(lit, 1.0, layer_srcs);
+        }
+        pbr_input.material.base_color = vec4<f32>(lit, pbr_input.material.base_color.a);
     } else if (q3.flags & Q3_FLAG_VERTEX_LIGHT) != 0u {
-        pbr_input.material.base_color = vec4<f32>(
-            (pbr_input.material.base_color.rgb * vcol.rgb + post_light) * et_unit_light,
-            pbr_input.material.base_color.a,
-        );
+        var lit = (pbr_input.material.base_color.rgb * vcol.rgb + post_light) * et_unit_light;
+        if post_blend {
+            lit = q3_post_blend_linear(lit, et_unit_light, layer_srcs);
+        }
+        pbr_input.material.base_color = vec4<f32>(lit, pbr_input.material.base_color.a);
     } else {
         pbr_input.material.emissive = vec4<f32>(
             pbr_input.material.emissive.rgb + post_light * et_unit_light,
@@ -1117,10 +1332,14 @@ fn fragment(
         pbr_input.material.base_color.a = 1.0;
     }
 
+    var discard_input = pbr_input.material.base_color;
+    if (q3.flags & Q3_FLAG_ALPHA_LT128) != 0u {
+        discard_input.a = 1.0 - discard_input.a - 1e-6;
+    }
     pbr_input.material.base_color = alpha_discard(
         pbr_input.material.flags,
         pbr_input.material.alpha_cutoff,
-        pbr_input.material.base_color,
+        discard_input,
     );
 
     apply_decals(&pbr_input);
@@ -1132,6 +1351,15 @@ fn fragment(
 @if(!PREPASS_PIPELINE)
     if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u && !et_gamma_light {
         out.color = apply_pbr_lighting(pbr_input);
+        // Lit (lightmap / real-time) surfaces blend their post-light layers here; the
+        // in-shader light paths above already did.
+        let in_shader_light = (q3.flags & (Q3_FLAG_FULLBRIGHT | Q3_FLAG_VERTEX_LIGHT)) != 0u;
+        if post_blend && !in_shader_light {
+            out.color = vec4<f32>(
+                q3_post_blend_linear(out.color.rgb, et_unit_light, layer_srcs),
+                out.color.a,
+            );
+        }
     } else {
         out.color = pbr_input.material.base_color;
     }

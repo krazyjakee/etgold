@@ -1624,3 +1624,50 @@ fn optional_local_etlegacy_pak0_mount_and_checksum() {
         format!("cp 1 @ {} {expected_digest}", updated.pure_checksum)
     );
 }
+
+/// #284: `list_files_in_search_order` follows W:ET search precedence (highest layer first:
+/// loose files, then `.pk3`s in reverse alphabetical order), so `ShaderLibrary`'s
+/// first-definition-wins merge lets higher-priority content override stock shaders.
+#[test]
+fn shader_scripts_are_listed_in_search_path_priority_order() {
+    let tmp = TestDir::new("shader_order");
+    let base = tmp.path().join("base");
+    let home = tmp.path().join("home");
+    write_synthetic_pk3(
+        &base.join("etmain/pak0.pk3"),
+        &[],
+        &[(
+            "scripts/z_stock.shader",
+            b"textures/a\n{\n}\n",
+            CompressionMethod::Stored,
+        )],
+    );
+    write_synthetic_pk3(
+        &base.join("etmain/zzz_mod.pk3"),
+        &[],
+        &[(
+            "scripts/a_override.shader",
+            b"textures/a\n{\n}\n",
+            CompressionMethod::Stored,
+        )],
+    );
+    write_loose(
+        &base,
+        "etmain/scripts/x_loose.shader",
+        b"textures/b\n{\n}\n",
+    );
+
+    let vfs = Vfs::mount(VfsConfig::new(&base, &home, "etmain")).expect("mount vfs");
+    let listed = vfs
+        .list_files_in_search_order("scripts", Some("shader"))
+        .expect("list scripts");
+    assert_eq!(
+        listed,
+        vec![
+            "scripts/x_loose.shader".to_owned(),
+            "scripts/a_override.shader".to_owned(),
+            "scripts/z_stock.shader".to_owned(),
+        ],
+        "loose first, then zzz_mod.pk3 before pak0.pk3"
+    );
+}

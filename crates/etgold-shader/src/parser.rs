@@ -1131,9 +1131,15 @@ fn parse_alpha_gen(args: &[&str], warned: &mut HashSet<String>) -> Option<AlphaG
             rest.first().and_then(|s| parse_f32(s)).unwrap_or(1.0),
         )),
         "normalzfade" => {
+            // ET:Legacy defaults: alpha 1, bounds `-1 .. 1` when the bounds are omitted.
             let alpha = rest.first().and_then(|s| parse_f32(s)).unwrap_or(1.0);
-            let threshold = rest.get(1).and_then(|s| parse_f32(s)).unwrap_or(0.0);
-            let range = rest.get(2).and_then(|s| parse_f32(s)).unwrap_or(1.0);
+            let (threshold, range) = match rest.get(1).and_then(|s| parse_f32(s)) {
+                Some(lowest) => (
+                    lowest,
+                    rest.get(2).and_then(|s| parse_f32(s)).unwrap_or(0.0),
+                ),
+                None => (-1.0, 1.0),
+            };
             Some(AlphaGen::NormalZFade {
                 alpha,
                 threshold,
@@ -1275,6 +1281,11 @@ fn parse_deform_vertexes(args: &[&str], warned: &mut HashSet<String>) -> Option<
             })
         }
         "projectionshadow" => Some(DeformVertexes::ProjectionShadow),
+        // ET:Legacy `ParseDeform`: `text<n>` with an out-of-range digit falls back to `text0`.
+        text if text.starts_with("text") => {
+            let n = text.as_bytes().get(4).map_or(0, |b| b.wrapping_sub(b'0'));
+            Some(DeformVertexes::Text(if n > 7 { 0 } else { n }))
+        }
         _ => {
             warn_once(
                 warned,

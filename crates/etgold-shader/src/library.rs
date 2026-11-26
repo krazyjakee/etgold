@@ -79,48 +79,73 @@ impl ShaderLibrary {
 
     /// Loads and parses all `scripts/*.shader` files from a mounted [`Vfs`].
     ///
+    /// Shader name collisions resolve like ET:Legacy (see [`Self::from_scripts_in_search_order`]).
     /// Unreadable scripts are logged and skipped rather than failing the entire load; unknown
     /// directives are deduplicated across all loaded scripts with a single `tracing::warn!`.
     #[must_use]
     pub fn load_from_vfs(vfs: &Vfs) -> Self {
-        let mut library = Self::new();
-        let mut warned = HashSet::new();
-
-        let script_paths = match vfs.list_files("scripts", Some("shader")) {
+        let script_paths = match vfs.list_files_in_search_order("scripts", Some("shader")) {
             Ok(paths) => paths,
             Err(err) => {
                 tracing::warn!(error = %err, "failed to enumerate scripts/*.shader from VFS");
-                return library;
+                return Self::new();
             }
         };
 
-        for path in script_paths {
-            let bytes = match vfs.read_bytes(&path) {
-                Ok(b) => b,
+        let sources = script_paths
+            .iter()
+            .filter_map(|path| match vfs.read_bytes(path) {
+                Ok(bytes) => Some(String::from_utf8_lossy(&bytes).into_owned()),
                 Err(err) => {
                     tracing::warn!(path = %path, error = %err, "skipping unreadable shader script");
-                    continue;
+                    None
                 }
-            };
-            let source = String::from_utf8_lossy(&bytes);
-            for shader in parse_shader_script_for_library(&source, &mut warned) {
-                library.insert(shader);
+            });
+        Self::from_scripts_in_search_order(sources)
+    }
+
+    /// Builds a library from shader script sources listed in VFS search order (highest priority
+    /// first, one entry per unique script path, as `FS_ListFiles("scripts", ".shader")` returns
+    /// them; each source is the highest-priority copy of that path).
+    ///
+    /// Mirrors ET:Legacy `ScanAndLoadShaderFiles` + `FindShaderInShaderText` (#284): the scripts
+    /// are concatenated in *reverse* list order and a lookup returns the *first* definition of a
+    /// name in that text. So among different script files the one listed last wins, and inside
+    /// one script the first block wins. Overriding a stock shader therefore works by shipping a
+    /// script with the same file name (it replaces the stock script wholesale), or from a pak
+    /// that sorts *below* the stock pak (e.g. a custom map pk3 named before `pak0.pk3`).
+    #[must_use]
+    pub fn from_scripts_in_search_order<I, S>(scripts: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let scripts: Vec<S> = scripts.into_iter().collect();
+        let mut library = Self::new();
+        let mut warned = HashSet::new();
+        for source in scripts.iter().rev() {
+            for shader in parse_shader_script_for_library(source.as_ref(), &mut warned) {
+                library.insert_if_absent(shader);
             }
         }
-
         library.resolve_base_shaders();
         library
     }
 
     /// Parses a shader script string and inserts all resulting shaders into this library.
     ///
+    /// Definitions from `source` replace same-named shaders already in the library (dynamic
+    /// override); duplicates inside `source` keep the first block, like `FindShaderInShaderText`.
     /// Returns the number of shader definitions parsed from `source`.
     pub fn add_script(&mut self, source: &str) -> usize {
         let mut warned = HashSet::new();
         let defs = parse_shader_script_for_library(source, &mut warned);
         let count = defs.len();
+        let mut seen = HashSet::with_capacity(count);
         for def in defs {
-            self.insert(def);
+            if seen.insert(normalize_shader_name(&def.name)) {
+                self.insert(def);
+            }
         }
         self.resolve_base_shaders();
         count
@@ -196,6 +221,19 @@ impl ShaderLibrary {
     pub fn insert(&mut self, shader: ShaderDef) {
         let key = normalize_shader_name(&shader.name);
         self.shaders.insert(key, shader);
+    }
+
+    /// Inserts `shader` unless a shader with the same normalized name is already present
+    /// (first definition wins). Returns `true` if it was inserted.
+    pub fn insert_if_absent(&mut self, shader: ShaderDef) -> bool {
+        let key = normalize_shader_name(&shader.name);
+        match self.shaders.entry(key) {
+            std::collections::hash_map::Entry::Occupied(_) => false,
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(shader);
+                true
+            }
+        }
     }
 
     /// Looks up a shader by name (case-insensitive, stripping `.tga`/`.jpg`/etc. extensions).
