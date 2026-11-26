@@ -29,7 +29,8 @@ const BUS_CVARS: [&str; 5] = [
 pub fn register_audio_cvars(reg: &mut CvarRegistry) {
     let a = CvarFlags::ARCHIVE;
     let _ = reg.register_f32("s_volume", 0.8, a);
-    let _ = reg.register_f32("s_musicvolume", 0.25, a);
+    // Same cvar as `s_musicVolume`: keep `CvarStore`'s bus default (0.45).
+    let _ = reg.register_f32("s_musicvolume", 0.45, a);
     let _ = reg.register_bool("s_muteWhenUnfocused", false, a);
     let _ = reg.register_bool("s_muteWhenMinimized", true, a);
     // `CVAR_LATCH`: a new device applies on `snd_restart` (`apply_restart_latches`).

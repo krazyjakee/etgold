@@ -3,7 +3,8 @@
 //!
 //! Every control issues the same console command a user could type (`pausedemo`, `seek`,
 //! `rewind`, `fastforward`, `timescale`, `freecam`, `demo`, `disconnect`), so binds, the bar and
-//! the browser share one code path.
+//! the browser share one code path. The demo view switch (ET:Legacy's bar `BUTTON_VIEW` and
+//! `K_ENTER`) leaves `freecam` and toggles `cg_thirdPerson`, i.e. `toggle cg_thirdPerson`.
 
 use std::collections::BTreeSet;
 
@@ -98,8 +99,21 @@ fn is_demo_control_key(code: KeyCode) -> bool {
             | KeyCode::ArrowRight
             | KeyCode::Home
             | KeyCode::NumpadEnter
+            | KeyCode::Enter
             | KeyCode::Escape
     )
+}
+
+/// Commands for the demo view switch (`BUTTON_VIEW` / `K_ENTER` in `CG_DemoClick`): back to
+/// the recorded player's camera, then first / third person.
+#[must_use]
+pub fn demo_view_commands(freecam: bool) -> Vec<String> {
+    let mut out = Vec::with_capacity(2);
+    if freecam {
+        out.push("freecam".to_owned());
+    }
+    out.push("toggle cg_thirdPerson".to_owned());
+    out
 }
 
 /// Deletes the local replay `name` (relative to `home_demos`, without extension) from the
@@ -297,6 +311,11 @@ pub fn demo_keys_system(
     if keys.just_pressed(KeyCode::NumpadEnter) {
         send("freecam".to_owned());
     }
+    if keys.just_pressed(KeyCode::Enter) {
+        for line in demo_view_commands(demo.freecam) {
+            send(line);
+        }
+    }
 }
 
 /// `EguiPrimaryContextPass`: the timeline / control bar (hidden while capturing video or when a
@@ -366,6 +385,14 @@ pub fn demo_timeline_system(
                             .clicked()
                         {
                             out.push("freecam".to_owned());
+                        }
+                        let third = cvars.0.get_i32("cg_thirdPerson").unwrap_or(0) != 0;
+                        let view = if third { "3RD PERSON" } else { "1ST PERSON" };
+                        if et_button(ui, view, egui::vec2(88.0, 20.0))
+                            .on_hover_text("Demo view (Enter)")
+                            .clicked()
+                        {
+                            out.extend(demo_view_commands(demo.freecam));
                         }
                         if et_button(ui, "+", egui::vec2(24.0, 20.0)).clicked() {
                             out.push(format!("timescale {:.2}", (timescale * 2.0).min(16.0)));
@@ -687,6 +714,11 @@ mod tests {
                 .collect()
         };
         assert_eq!(press(&mut app, KeyCode::KeyP), vec!["pausedemo".to_owned()]);
+        // Enter is the demo view switch (`K_ENTER`), not its bind.
+        assert_eq!(
+            press(&mut app, KeyCode::Enter),
+            vec!["toggle cg_thirdPerson".to_owned()]
+        );
         assert_eq!(
             press(&mut app, KeyCode::Tab),
             vec!["+scores \"TAB\"".to_owned()]
@@ -781,6 +813,15 @@ mod tests {
         assert!(delete_home_demo(&demos, "missing").is_err());
         assert!(root.join(format!("outside.{ext}")).exists());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn demo_view_leaves_freecam_then_toggles_third_person() {
+        assert_eq!(demo_view_commands(false), vec!["toggle cg_thirdPerson"]);
+        assert_eq!(
+            demo_view_commands(true),
+            vec!["freecam", "toggle cg_thirdPerson"]
+        );
     }
 
     #[test]

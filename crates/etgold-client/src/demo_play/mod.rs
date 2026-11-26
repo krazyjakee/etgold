@@ -13,6 +13,7 @@ pub mod player;
 pub mod ui;
 pub mod video;
 
+use bevy::ecs::system::SystemChangeTick;
 use bevy::prelude::*;
 use bevy_egui::EguiPrimaryContextPass;
 use bevy_seedling::prelude::RegisterNode;
@@ -27,7 +28,7 @@ use crate::cmd::{CmdContext, CmdSystems, CommandRegistry, LocalCommandEvent, hom
 use crate::render::{FreeCamController, LoadMapRequest, bevy_to_et_pos, et_to_bevy_pos};
 use crate::ui::{ConsoleState, CvarStore, UiScreen};
 
-pub use player::{DemoClock, DemoPhase, DemoPlayback, clamp_timescale};
+pub use player::{DemoClock, DemoPhase, DemoPlayback, EffectStamp, clamp_timescale};
 pub use ui::DemoUiState;
 pub use video::{AudioTap, CaptureTapNode, FrameStepper, VideoCapture, wav_header};
 
@@ -81,11 +82,15 @@ pub struct EtDemoPlaybackPlugin;
 
 impl Plugin for EtDemoPlaybackPlugin {
     fn build(&self, app: &mut App) {
+        // The `wav_record` / video audio tap needs the Firewheel graph (`EtAudioPlugin`, added
+        // first); without an audio backend (headless apps) there is no main bus to tap.
+        if app.is_plugin_added::<bevy_seedling::SeedlingCorePlugin>() {
+            app.register_simple_node::<CaptureTapNode>();
+        }
         app.init_resource::<DemoPlayback>()
             .init_resource::<VideoCapture>()
             .init_resource::<AudioTap>()
             .init_resource::<DemoUiState>()
-            .register_simple_node::<CaptureTapNode>()
             .add_systems(
                 Startup,
                 register_demo_commands_system.after(register_cgame_commands_system),
@@ -105,6 +110,10 @@ impl Plugin for EtDemoPlaybackPlugin {
                     ui::demo_keys_system.before(CmdSystems::Execute),
                     demo_command_system.after(CmdSystems::Execute),
                     player::demo_loading_system.after(demo_command_system),
+                    player::demo_exit_cleanup_system
+                        .after(demo_command_system)
+                        .after(player::demo_loading_system)
+                        .before(crate::audio::runtime::drive_music),
                     video::connect_audio_tap_system,
                 ),
             )
@@ -149,7 +158,8 @@ fn register_demo_commands_system(
 pub fn register_demo_cvars(reg: &mut CvarRegistry) {
     let _ = reg.register("timescale", "1", CvarFlags::TEMP | CvarFlags::CHEAT);
     let _ = reg.register("timedemo", "0", CvarFlags::TEMP);
-    let _ = reg.register("cl_freezeDemo", "0", CvarFlags::ROM);
+    // Vanilla 2.60b `CVAR_TEMP`: classic `toggle cl_freezeDemo` binds pause playback.
+    let _ = reg.register("cl_freezeDemo", "0", CvarFlags::TEMP);
     let backups = etgold_net::DEFAULT_MAX_REWIND_BACKUPS.to_string();
     let _ = reg.register("cl_maxRewindBackups", &backups, CvarFlags::ARCHIVE_ND);
     let _ = reg.register("demo_drawTimeline", "1", CvarFlags::ARCHIVE);
@@ -252,6 +262,7 @@ pub fn rewind_backups(cvars: &CvarRegistry) -> usize {
 
 /// Writers and resources the command handlers need.
 struct Outputs<'a, 'w1, 'w2, 'w3> {
+    stamp: player::EffectStamp,
     music: &'a mut MessageWriter<'w1, MusicCommand>,
     load_map: &'a mut MessageWriter<'w2, LoadMapRequest>,
     clear_sounds: &'a mut MessageWriter<'w3, ClearLoopingSoundsEvent>,
@@ -269,7 +280,7 @@ fn seek_to(
     }
     match demo.seek(session, cvars, target) {
         Ok(mut effects) => {
-            player::emit_effects(&mut effects, out.music, out.load_map);
+            player::emit_effects(&mut effects, demo, out.stamp, out.music, out.load_map);
             out.clear_sounds.write(ClearLoopingSoundsEvent);
             effects.ended.map(|_| "demo: reached the end".to_owned())
         }
@@ -356,9 +367,12 @@ fn democlip_command(
     // Demo playback is a local cheat session (`timescale`, freecam) like `devmap`.
     crate::cmd::exec::set_local_cheats(cvars, true);
     let _ = cvars.set("timescale", "1");
+    let _ = cvars.force_set("cl_freezeDemo", "0");
     let _ = cvars.set("cl_aviFrameRate", &fps.to_string());
     match demo.start(session, cvars, reader, bare_demo_name(&demo_name), now) {
-        Ok(mut effects) => player::emit_effects(&mut effects, out.music, out.load_map),
+        Ok(mut effects) => {
+            player::emit_effects(&mut effects, demo, out.stamp, out.music, out.load_map);
+        }
         Err(e) => return vec![e],
     }
     let frames = ((f64::from(length_ms) * f64::from(fps) / 1000.0 + 0.5).floor() as u64).max(1);
@@ -378,6 +392,7 @@ fn democlip_command(
 #[allow(clippy::too_many_arguments)]
 fn demo_command_system(
     time: Res<Time<Real>>,
+    ticks: SystemChangeTick,
     mut local: MessageReader<LocalCommandEvent>,
     mut demo: ResMut<DemoPlayback>,
     mut session: ResMut<ClientGameSession>,
@@ -397,6 +412,10 @@ fn demo_command_system(
     let session = &mut *session;
     let capture = &mut *capture;
     let mut out = Outputs {
+        stamp: player::EffectStamp {
+            tick: ticks.this_run(),
+            now_secs: now,
+        },
         music: &mut music,
         load_map: &mut load_map,
         clear_sounds: &mut clear_sounds,
@@ -418,9 +437,16 @@ fn demo_command_system(
                             let info = reader.info().clone();
                             // Demo speed controls (`timescale`) are cheat-protected.
                             crate::cmd::exec::set_local_cheats(&mut cvars.0, true);
+                            let _ = cvars.0.force_set("cl_freezeDemo", "0");
                             match demo.start(session, &cvars.0, reader, &demo_name, now) {
                                 Ok(mut effects) => {
-                                    player::emit_effects(&mut effects, out.music, out.load_map);
+                                    player::emit_effects(
+                                        &mut effects,
+                                        demo,
+                                        out.stamp,
+                                        out.music,
+                                        out.load_map,
+                                    );
                                     out.clear_sounds.write(ClearLoopingSoundsEvent);
                                     vec![format!(
                                         "Playing demo {demo_name} ({}, {:.1} s)",
@@ -642,6 +668,9 @@ mod tests {
         assert_eq!(reg.get_i32("cl_aviFrameRate"), Some(25));
         assert_eq!(reg.get_str("cl_aviPipeExtension"), Some("mp4"));
         assert_eq!(reg.get_i32("cl_maxRewindBackups"), Some(12));
+        // Vanilla `CVAR_TEMP`: `toggle cl_freezeDemo` binds must be able to write it.
+        assert!(reg.set("cl_freezeDemo", "1").is_ok());
+        assert_eq!(reg.get_i32("cl_freezeDemo"), Some(1));
         assert_eq!(rewind_backups(&reg), 12);
         let _ = reg.set("cl_maxRewindBackups", "0");
         assert_eq!(rewind_backups(&reg), etgold_net::DEFAULT_MAX_REWIND_BACKUPS);

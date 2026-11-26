@@ -21,7 +21,7 @@ use bevy::ecs::system::SystemChangeTick;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use etgold_cgame::{
-    CGameAudioEvent, CGameFrameInput, CGameModule, CGameOutput, ClientEngineApi,
+    CGameAudioEvent, CGameFrameInput, CGameModule, CGameOutput, CGameRuntime, ClientEngineApi,
     ScriptSpeakerAction, events::et_events_base,
 };
 use etgold_cvar::{CmdArgs, CvarRegistry};
@@ -678,6 +678,33 @@ pub fn loaded_map_is_current(
         && requested.is_none_or(|tick| loaded.is_changed_after(tick))
 }
 
+/// Map entity state the cgame needs once a map is loaded (live play and demo playback):
+/// `BG_BuildSplinePaths` spline / linear-path movers (`TR_SPLINE`, `TR_LINEAR_PATH`), and
+/// `SP_worldspawn` map coordinates with `CG_LoadLocations` named locations (falling back to
+/// `target_location` entities).
+pub fn load_cgame_map_entities(
+    cgame: &mut CGameRuntime,
+    vfs: Option<&etgold_vfs::Vfs>,
+    bsp: &etgold_bsp::BspMap,
+    map: &str,
+) {
+    let entities = || {
+        bsp.entities
+            .iter()
+            .map(|e| e.properties.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+    };
+    cgame.load_map_splines(entities());
+    let locations = &mut cgame.state.map_locations;
+    locations.load_map_entities(entities());
+    if let Some(text) = vfs.and_then(|vfs| {
+        ["_loc_local.dat", "_loc_override.dat", "_loc.dat"]
+            .iter()
+            .find_map(|suffix| vfs.read_string(&format!("maps/{map}{suffix}")).ok())
+    }) {
+        locations.set_location_file(&text);
+    }
+}
+
 /// `Update` (after the renderer's map load): completes the loading state once the renderer holds
 /// the server's map, then sends `cp`.
 pub fn finish_loading_system(
@@ -737,27 +764,7 @@ pub fn finish_loading_system(
     session.link.clipmap = Some(
         reused_clip.unwrap_or_else(|| Arc::new(ClipMap::from_bsp_for_server(bsp, vanilla_patches))),
     );
-    // `SP_worldspawn` map coordinates and `CG_LoadLocations` named locations (falling back to
-    // `target_location` entities).
-    // `BG_BuildSplinePaths`: spline / linear-path movers (`TR_SPLINE`, `TR_LINEAR_PATH`).
-    session.cgame.load_map_splines(
-        bsp.entities
-            .iter()
-            .map(|e| e.properties.iter().map(|(k, v)| (k.as_str(), v.as_str()))),
-    );
-    let locations = &mut session.cgame.state.map_locations;
-    locations.load_map_entities(
-        bsp.entities
-            .iter()
-            .map(|e| e.properties.iter().map(|(k, v)| (k.as_str(), v.as_str()))),
-    );
-    if let Some(text) = session.vfs.as_ref().and_then(|vfs| {
-        ["_loc_local.dat", "_loc_override.dat", "_loc.dat"]
-            .iter()
-            .find_map(|suffix| vfs.read_string(&format!("maps/{map}{suffix}")).ok())
-    }) {
-        locations.set_location_file(&text);
-    }
+    load_cgame_map_entities(&mut session.cgame, session.vfs.as_deref(), bsp, map);
     let queued = match &session.vfs {
         Some(vfs) => net.send_cp_from_vfs(vfs),
         None => {
