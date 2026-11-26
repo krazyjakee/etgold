@@ -28,6 +28,7 @@ use crate::vfx::lights::{
     CombatLightKind, EXPLOSION_DECAY_SEC, FLAMETHROWER_DECAY_SEC, MUZZLE_FLASH_DECAY_SEC,
     SpawnCombatLightEvent,
 };
+use crate::vfx::particle_lighting::{LitParticleEmitter, LitParticleKind, PARTICLE_LIGHT_PROP};
 use crate::vfx::smoke::{
     ActiveSmokePlume, MAX_ACTIVE_SMOKE_PLUMES, SmokeFairnessSpec,
     build_burning_tank_smoke_effect_with_depth, build_covert_smoke_effect_with_depth,
@@ -1248,6 +1249,27 @@ impl BurstArchetype {
             Self::GibBurst | Self::Shockwave | Self::BlastSmoke | Self::BlastDirt => 6,
         }
     }
+
+    const fn lit_kind(self) -> Option<LitParticleKind> {
+        match self {
+            Self::BlastSmoke => Some(LitParticleKind::ExplosionSmoke),
+            Self::BlastDirt
+            | Self::Shockwave
+            | Self::ImpactDust
+            | Self::ImpactDirt
+            | Self::ImpactWood
+            | Self::ImpactSnow => Some(LitParticleKind::DustOrDebris),
+            Self::ExplosionFireball
+            | Self::ExplosionEmbers
+            | Self::MuzzleFlash
+            | Self::ImpactSparks
+            | Self::BloodPuff
+            | Self::GibBurst
+            | Self::FlamethrowerJet
+            | Self::ImpactGlass
+            | Self::Bubbles => None,
+        }
+    }
 }
 
 struct BurstRing {
@@ -1450,6 +1472,13 @@ fn emit_pooled_burst(
         if let Some(material) = material {
             ec.insert((material.clone(), SoftDepthParticle));
         }
+        if let Some(lit_kind) = archetype.lit_kind() {
+            ec.insert((
+                EffectProperties::default()
+                    .with_properties([(PARTICLE_LIGHT_PROP.to_owned(), Vec4::ONE.into())]),
+                LitParticleEmitter::new(lit_kind),
+            ));
+        }
         ring.entities.push(ec.id());
         return;
     }
@@ -1481,6 +1510,13 @@ fn emit_pooled_burst(
         ));
         if let Some(material) = material {
             ec.insert((material.clone(), SoftDepthParticle));
+        }
+        if let Some(lit_kind) = archetype.lit_kind() {
+            ec.insert((
+                EffectProperties::default()
+                    .with_properties([(PARTICLE_LIGHT_PROP.to_owned(), Vec4::ONE.into())]),
+                LitParticleEmitter::new(lit_kind),
+            ));
         }
         ring.entities[slot] = ec.id();
     }
@@ -2049,6 +2085,7 @@ pub fn handle_spawn_vfx_events(
                     ("size".to_owned(), radius.clamp(2.0, 256.0).into()),
                     ("drift".to_owned(), (*drift).into()),
                     ("life".to_owned(), life.into()),
+                    (PARTICLE_LIGHT_PROP.to_owned(), Vec4::ONE.into()),
                 ]);
                 spawn_tinted_burst(
                     &mut commands,
@@ -2058,6 +2095,7 @@ pub fn handle_spawn_vfx_events(
                     Transform::from_translation(*pos),
                     props,
                     life * 1.25 + 0.1,
+                    Some(LitParticleKind::DustOrDebris),
                 );
             }
             SpawnVfxEvent::Debris {
@@ -2069,8 +2107,10 @@ pub fn handle_spawn_vfx_events(
                 let up = normal.normalize_or(Vec3::Y);
                 let rot = Quat::from_rotation_arc(Vec3::Y, up);
                 let s = scale.clamp(0.5, 3.0);
-                let chunks = EffectProperties::default()
-                    .with_properties([("tint".to_owned(), tint_value(*color).into())]);
+                let chunks = EffectProperties::default().with_properties([
+                    ("tint".to_owned(), tint_value(*color).into()),
+                    (PARTICLE_LIGHT_PROP.to_owned(), Vec4::ONE.into()),
+                ]);
                 spawn_tinted_burst(
                     &mut commands,
                     &mut rings.tinted,
@@ -2079,6 +2119,7 @@ pub fn handle_spawn_vfx_events(
                     Transform::from_translation(*pos).with_rotation(rot),
                     chunks,
                     1.8,
+                    Some(LitParticleKind::DustOrDebris),
                 );
                 let dust = color.to_srgba().mix(&Srgba::new(0.7, 0.68, 0.64, 1.0), 0.5);
                 let puff = EffectProperties::default().with_properties([
@@ -2089,6 +2130,7 @@ pub fn handle_spawn_vfx_events(
                     ("size".to_owned(), (18.0 * s).into()),
                     ("drift".to_owned(), (up * 12.0).into()),
                     ("life".to_owned(), 1.6_f32.into()),
+                    (PARTICLE_LIGHT_PROP.to_owned(), Vec4::ONE.into()),
                 ]);
                 spawn_tinted_burst(
                     &mut commands,
@@ -2098,6 +2140,7 @@ pub fn handle_spawn_vfx_events(
                     Transform::from_translation(*pos),
                     puff,
                     2.2,
+                    Some(LitParticleKind::DustOrDebris),
                 );
             }
             SpawnVfxEvent::BubbleTrail { start, end } => {
@@ -2183,18 +2226,21 @@ fn spawn_tinted_burst(
     transform: Transform,
     props: EffectProperties,
     lifetime_sec: f32,
+    lit_kind: Option<LitParticleKind>,
 ) {
-    let entity = commands
-        .spawn((
-            ParticleEffect::new(handle),
-            EffectSpawner::new(&SpawnerSettings::once(count.into())),
-            props,
-            transform,
-            EphemeralVfx {
-                remaining_sec: lifetime_sec,
-            },
-        ))
-        .id();
+    let mut ec = commands.spawn((
+        ParticleEffect::new(handle),
+        EffectSpawner::new(&SpawnerSettings::once(count.into())),
+        props,
+        transform,
+        EphemeralVfx {
+            remaining_sec: lifetime_sec,
+        },
+    ));
+    if let Some(kind) = lit_kind {
+        ec.insert(LitParticleEmitter::new(kind));
+    }
+    let entity = ec.id();
     track_capped(commands, ring, entity);
 }
 

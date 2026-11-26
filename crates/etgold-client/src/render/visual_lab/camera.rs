@@ -1,5 +1,6 @@
-//! Visual Lab camera orchestration (`#188`, `#190`, `#196`–`#198`): IBL, volumetric fog, SSR,
-//! SMAA / TAA, CAS and depth prepass components, plus the volumetric `FogVolume`.
+//! Visual Lab camera orchestration (`#188`, `#190`, `#196`–`#198`, `#310`–`#313`): IBL,
+//! volumetric fog (sun + local lights), SSR, SMAA / TAA, manual mip bias, CAS, motion blur,
+//! shadow filtering, and depth / motion-vector prepass components, plus the volumetric `FogVolume`.
 
 use bevy::anti_alias::contrast_adaptive_sharpening::ContrastAdaptiveSharpening;
 use bevy::anti_alias::fxaa::Fxaa;
@@ -8,15 +9,17 @@ use bevy::anti_alias::taa::TemporalAntiAliasing;
 use bevy::camera::Hdr;
 use bevy::core_pipeline::prepass::{DeferredPrepass, DepthPrepass, MotionVectorPrepass};
 use bevy::light::{
-    EnvironmentMapLight, FogVolume, GeneratedEnvironmentMapLight, VolumetricFog, VolumetricLight,
+    EnvironmentMapLight, FogVolume, GeneratedEnvironmentMapLight, ShadowFilteringMethod,
+    VolumetricFog, VolumetricLight,
 };
 use bevy::pbr::ScreenSpaceReflections;
+use bevy::post_process::motion_blur::MotionBlur;
 use bevy::prelude::*;
 use bevy::render::camera::{MipBias, TemporalJitter};
 
 use super::{
     EffectiveVisualLab, IblProbeMode, VisualLabAaMode, VisualLabConfig, VisualLabDiagnostics,
-    VisualLabRuntimeAssets,
+    VisualLabRuntimeAssets, VisualLabShadowFilter,
 };
 use crate::render::bsp_loader::{LoadedMapAssets, MapLoadState};
 use crate::render::fog::{FogSpec, GlobalFogState};
@@ -72,9 +75,53 @@ pub fn volumetric_density(intensity: f32, map_fog: Option<FogSpec>) -> f32 {
     target * (1.0 - map_k / VOLUMETRIC_DENSE_FOG_EXTINCTION).clamp(VOLUMETRIC_MIN_FRACTION, 1.0)
 }
 
+/// Resolves the camera [`MipBias`] value for `eff` (`#311`), composing manual `r_expMipBias`
+/// cleanly with TAA's automatic `-1.0` mip bias.
+///
+/// Returns `None` when neither TAA nor a non-zero manual bias is active so the `MipBias`
+/// component is removed cleanly.
+#[must_use]
+pub fn resolved_mip_bias(eff: &EffectiveVisualLab) -> Option<f32> {
+    let manual = if eff.mip_bias.is_finite() && eff.mip_bias.abs() > 0.001 {
+        Some(eff.mip_bias.clamp(-1.5, 0.5))
+    } else {
+        None
+    };
+    if eff.aa_mode == VisualLabAaMode::Taa {
+        Some(match manual {
+            Some(bias) => (-1.0 + bias).clamp(-2.5, 0.5),
+            None => -1.0,
+        })
+    } else {
+        manual
+    }
+}
+
+/// Resolves the [`ShadowFilteringMethod`] override for `eff` (`#313`).
+///
+/// Returns `None` when set to `Inherit` or when directional shadows are disabled so the camera
+/// restores Bevy's default filtering cleanly.
+#[must_use]
+pub const fn resolved_shadow_filter(
+    eff: &EffectiveVisualLab,
+    directional_shadows: bool,
+    shadow_quality: Option<u8>,
+) -> Option<ShadowFilteringMethod> {
+    if !directional_shadows || matches!(shadow_quality, Some(0)) {
+        return None;
+    }
+    match eff.shadow_filter {
+        VisualLabShadowFilter::Inherit => None,
+        VisualLabShadowFilter::Hardware2x2 => Some(ShadowFilteringMethod::Hardware2x2),
+        VisualLabShadowFilter::Gaussian => Some(ShadowFilteringMethod::Gaussian),
+        VisualLabShadowFilter::Temporal => Some(ShadowFilteringMethod::Temporal),
+    }
+}
+
 /// Applies Visual Lab camera components (`GeneratedEnvironmentMapLight`, `VolumetricFog`,
-/// `ScreenSpaceReflections`, `Smaa`, `TemporalAntiAliasing`, `ContrastAdaptiveSharpening`,
-/// `DepthPrepass`) and directional `VolumetricLight` + `FogVolume` live without restart.
+/// `ScreenSpaceReflections`, `Smaa`, `TemporalAntiAliasing`, `MipBias`, `MotionBlur`,
+/// `ContrastAdaptiveSharpening`, `ShadowFilteringMethod`, `DepthPrepass`, `MotionVectorPrepass`)
+/// and directional `VolumetricLight` + `FogVolume` live without restart.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn apply_visual_lab_camera_system(
     mut commands: Commands,
@@ -104,6 +151,7 @@ pub fn apply_visual_lab_camera_system(
             EffectiveVisualLab,
             VisualPreset,
             bool,
+            bool,
             Option<AssetId<Image>>,
         )>,
     >,
@@ -111,7 +159,14 @@ pub fn apply_visual_lab_camera_system(
     let eff = config.effective(settings.preset, loaded_map.map_name.as_deref());
     let profile = settings.profile();
     let ibl_id = runtime.ibl_cubemap.as_ref().map(Handle::id);
-    let state_key = (eff, settings.preset, runtime.has_sun, ibl_id);
+    let has_local_volumetric = runtime.volumetric_local_lights_active > 0;
+    let state_key = (
+        eff,
+        settings.preset,
+        runtime.has_sun,
+        has_local_volumetric,
+        ibl_id,
+    );
     let has_new_camera = cameras.iter().any(|(_, cam, _, _)| cam.is_added());
     // The volume is a `MapEntity`: a map change despawns it (and spawns a new sun).
     let volume_lost = runtime
@@ -131,10 +186,19 @@ pub fn apply_visual_lab_camera_system(
     }
     *last_applied = Some(state_key);
 
-    // Check volumetric eligibility: requires directional CSM shadows + map sun (#190).
+    // Check volumetric eligibility: sun shafts require directional CSM shadows + map sun (#190);
+    // local point-light volumetrics (#310) work independently on indoor/night maps without sun.
     let volumetric_eligible = eff.volumetric_fog && profile.directional_shadows && runtime.has_sun;
+    let local_volumetric_eligible = eff.volumetric_local_lights && has_local_volumetric;
+    let any_volumetric_eligible = volumetric_eligible || local_volumetric_eligible;
     diag.volumetric_active = volumetric_eligible;
-    diag.volumetric_note = if !eff.volumetric_fog {
+    diag.volumetric_note = if volumetric_eligible && local_volumetric_eligible {
+        "Active (sun shafts + local lights)".to_owned()
+    } else if volumetric_eligible {
+        "Active (sun shafts)".to_owned()
+    } else if !eff.volumetric_fog && local_volumetric_eligible {
+        "Active (local point lights)".to_owned()
+    } else if !eff.volumetric_fog {
         String::new()
     } else if !runtime.has_sun {
         "Auto-bypassed: map has no q3map_sun".to_owned()
@@ -162,7 +226,8 @@ pub fn apply_visual_lab_camera_system(
         IblProbeMode::Off
     };
 
-    // Synchronize VolumetricLight on MapSunLight & world-sized FogVolume (#190).
+    // Synchronize VolumetricLight on MapSunLight (strictly sun-eligible) & camera-attached
+    // FogVolume (active for sun shafts OR local volumetric point lights, #190 / #310).
     for (sun_entity, _) in &sun_lights {
         let mut ec = commands.entity(sun_entity);
         if volumetric_eligible {
@@ -173,9 +238,9 @@ pub fn apply_visual_lab_camera_system(
     }
     // The volume rides on the (first) game camera so it always surrounds the view.
     let fog_anchor = cameras.iter().next().map(|(e, _, _, _)| e);
-    if volumetric_eligible && let Some(anchor) = fog_anchor {
+    if any_volumetric_eligible && let Some(anchor) = fog_anchor {
         let density = volumetric_density(eff.volumetric_intensity, fog_state.effective());
-        // Pure scattering (air): out-scattering only, white albedo (the sun's own colour tints
+        // Pure scattering (air): out-scattering only, white albedo (each light's own colour tints
         // the in-scattered light).
         let volume = FogVolume {
             fog_color: Color::WHITE,
@@ -211,8 +276,24 @@ pub fn apply_visual_lab_camera_system(
 
     // HDR is only Visual Lab's while volumetric fog or SSR needs it; otherwise it belongs to the
     // preset (`apply_preset_to_camera`), so switching Visual Lab off restores the preset's choice.
-    let needs_hdr = volumetric_eligible || eff.ssr;
+    let needs_hdr = any_volumetric_eligible || eff.ssr;
     let taa = eff.aa_mode == VisualLabAaMode::Taa;
+    let motion_blur_scale = if eff.motion_blur.is_finite() && eff.motion_blur > 0.001 {
+        Some(eff.motion_blur.clamp(0.0, 1.0))
+    } else {
+        None
+    };
+    let motion_blur_on = motion_blur_scale.is_some();
+    let contact_shadows_on = eff.contact_shadows
+        && runtime.has_sun
+        && profile.directional_shadows
+        && settings.overrides.shadow_quality != Some(0);
+    let shadow_filter = resolved_shadow_filter(
+        &eff,
+        profile.directional_shadows,
+        settings.overrides.shadow_quality,
+    );
+    let mip_bias = resolved_mip_bias(&eff);
 
     // Apply per-camera Visual Lab components cleanly.
     let map_loading = map_load.as_deref().is_some_and(MapLoadState::is_loading);
@@ -260,8 +341,8 @@ pub fn apply_visual_lab_camera_system(
             )>();
         }
 
-        // #190 VolumetricFog on camera
-        if volumetric_eligible {
+        // #190 / #310 VolumetricFog on camera
+        if any_volumetric_eligible {
             ec.insert(VolumetricFog {
                 // Bevy's ambient term ignores the density (`exp(-length * extinction)` of the
                 // unscaled coefficients): with a scattering coefficient of 1 it is always ~0.
@@ -296,9 +377,15 @@ pub fn apply_visual_lab_camera_system(
             ec.remove::<(ScreenSpaceReflections, DeferredPrepass)>();
         }
 
-        // #196 / #200 DepthPrepass for depth-aware water / soft depth particles, and kept for
-        // SSR / TAA (which require it) and the preset's SSAO.
-        if eff.water_depth || eff.soft_particles || eff.ssr || taa {
+        // #196 / #200 / #312 / #313 DepthPrepass for depth-aware water, soft particles, motion
+        // blur, contact shadows, and kept for SSR / TAA (which require it) and the preset's SSAO.
+        if eff.water_depth
+            || eff.soft_particles
+            || eff.ssr
+            || taa
+            || motion_blur_on
+            || contact_shadows_on
+        {
             ec.insert(DepthPrepass);
         } else if profile.ssao_quality.is_none() {
             ec.remove::<DepthPrepass>();
@@ -316,7 +403,7 @@ pub fn apply_visual_lab_camera_system(
                     preset: SmaaPreset::High,
                 });
                 ec.remove::<Fxaa>();
-                remove_taa_components(&mut ec);
+                remove_taa_components(&mut ec, motion_blur_on);
             }
             VisualLabAaMode::Taa => {
                 ec.insert(TemporalAntiAliasing::default());
@@ -325,13 +412,44 @@ pub fn apply_visual_lab_camera_system(
             }
             VisualLabAaMode::Inherit => {
                 ec.remove::<Smaa>();
-                remove_taa_components(&mut ec);
+                remove_taa_components(&mut ec, motion_blur_on);
                 if profile.fxaa_enabled || (eff.ssr && profile.msaa != Msaa::Off) {
                     ec.insert(Fxaa::default());
                 } else {
                     ec.remove::<Fxaa>();
                 }
             }
+        }
+
+        // #311 Manual texture mip bias (applied after AA handling so TAA's default MipBias(-1.0)
+        // composes cleanly and disabling TAA never strips an active manual mip bias).
+        if let Some(bias) = mip_bias {
+            ec.insert(MipBias(bias));
+        } else {
+            ec.remove::<MipBias>();
+        }
+
+        // #312 Opt-in camera & object motion blur (coordinates MotionVectorPrepass with TAA).
+        if let Some(scale) = motion_blur_scale {
+            ec.insert((
+                MotionBlur {
+                    shutter_angle: scale * 0.5,
+                    samples: 2,
+                },
+                MotionVectorPrepass,
+            ));
+        } else {
+            ec.remove::<MotionBlur>();
+            if !taa {
+                ec.remove::<MotionVectorPrepass>();
+            }
+        }
+
+        // #313 Shadow softness filtering override (Hardware2x2 / Gaussian / Temporal).
+        if let Some(method) = shadow_filter {
+            ec.insert(method);
+        } else {
+            ec.remove::<ShadowFilteringMethod>();
         }
 
         // #198 Contrast Adaptive Sharpening (CAS)
@@ -347,16 +465,14 @@ pub fn apply_visual_lab_camera_system(
     }
 }
 
-/// Removes `TemporalAntiAliasing` together with the components it requires (auto-inserts):
-/// `TemporalJitter`, `MipBias` and `MotionVectorPrepass` (its `DepthPrepass` is handled by the
-/// caller), so switching TAA off leaves no jittered projection, mip bias or motion-vector pass.
-fn remove_taa_components(ec: &mut EntityCommands<'_>) {
-    ec.remove::<(
-        TemporalAntiAliasing,
-        TemporalJitter,
-        MipBias,
-        MotionVectorPrepass,
-    )>();
+/// Removes `TemporalAntiAliasing` together with `TemporalJitter`, and removes
+/// `MotionVectorPrepass` only when motion blur does not still need it. `DepthPrepass` and
+/// `MipBias` are coordinated explicitly by the caller (`#198`, `#311`, `#312`).
+fn remove_taa_components(ec: &mut EntityCommands<'_>, keep_motion_vectors: bool) {
+    ec.remove::<(TemporalAntiAliasing, TemporalJitter)>();
+    if !keep_motion_vectors {
+        ec.remove::<MotionVectorPrepass>();
+    }
 }
 
 #[cfg(test)]
@@ -707,5 +823,337 @@ mod tests {
         assert!(w.get::<Hdr>(cam).is_none());
         assert_eq!(*w.get::<Msaa>(cam).unwrap(), classic.msaa);
         assert_eq!(w.get::<Fxaa>(cam).is_some(), classic.fxaa_enabled);
+    }
+
+    #[test]
+    fn local_volumetric_lights_activate_fog_volume_without_sun_and_teardown_cleanly() {
+        let mut app = camera_app(VisualPreset::Enhanced);
+        let cam = app.world_mut().spawn(Camera3d::default()).id();
+        let sun = app
+            .world_mut()
+            .spawn((
+                DirectionalLight::default(),
+                MapSunLight {
+                    base_illuminance: 10_000.0,
+                },
+            ))
+            .id();
+        // Indoor / night map: no q3map_sun, r_shadowQuality 0, local volumetric lights active.
+        app.world_mut()
+            .resource_mut::<RenderSettings>()
+            .overrides
+            .shadow_quality = Some(0);
+        {
+            let mut rt = app.world_mut().resource_mut::<VisualLabRuntimeAssets>();
+            rt.has_sun = false;
+            rt.volumetric_local_lights_active = 2;
+        }
+        set_config(&mut app, |c| {
+            c.enabled = true;
+            c.volumetric_local_lights = true;
+        });
+        app.update();
+        {
+            let w = app.world();
+            assert!(w.get::<VolumetricFog>(cam).is_some());
+            assert!(w.get::<Hdr>(cam).is_some());
+            // Sun does NOT get VolumetricLight because sun shafts are not eligible.
+            assert!(w.get::<VolumetricLight>(sun).is_none());
+            assert!(!w.resource::<VisualLabDiagnostics>().volumetric_active);
+            assert!(
+                w.resource::<VisualLabDiagnostics>()
+                    .volumetric_note
+                    .contains("local point lights")
+            );
+        }
+        assert_eq!(fog_volumes(&mut app).len(), 1);
+
+        // Dense map fog backs off local volumetric fog volume density cleanly.
+        app.world_mut().resource_mut::<GlobalFogState>().map = Some(FogSpec {
+            color: Vec3::splat(0.5),
+            mode: FogMode::Linear {
+                start: 0.0,
+                end: 800.0,
+            },
+        });
+        app.update();
+        let vols = fog_volumes(&mut app);
+        assert_eq!(vols.len(), 1);
+        assert!(
+            (vols[0].density_factor - VOLUMETRIC_TARGET_DENSITY * 0.6 * VOLUMETRIC_MIN_FRACTION)
+                .abs()
+                < 1e-9
+        );
+
+        // When no local lights remain in PVS/range, fog volume and VolumetricFog are removed.
+        app.world_mut()
+            .resource_mut::<VisualLabRuntimeAssets>()
+            .volumetric_local_lights_active = 0;
+        app.update();
+        assert!(fog_volumes(&mut app).is_empty());
+        assert!(app.world().get::<VolumetricFog>(cam).is_none());
+
+        // Re-activate, then Classic tears down VolumetricFog, FogVolume and HDR cleanly.
+        app.world_mut()
+            .resource_mut::<VisualLabRuntimeAssets>()
+            .volumetric_local_lights_active = 1;
+        app.update();
+        assert!(app.world().get::<VolumetricFog>(cam).is_some());
+        app.world_mut()
+            .resource_mut::<RenderSettings>()
+            .set_preset(VisualPreset::Classic);
+        app.update();
+        assert!(fog_volumes(&mut app).is_empty());
+        let w = app.world();
+        assert!(w.get::<VolumetricFog>(cam).is_none());
+        assert!(w.get::<Hdr>(cam).is_none());
+    }
+
+    #[test]
+    fn mip_bias_clamps_composes_with_taa_and_removes_cleanly() {
+        let mut eff = EffectiveVisualLab {
+            active: true,
+            ..Default::default()
+        };
+        assert_eq!(resolved_mip_bias(&eff), None);
+        eff.mip_bias = -0.5;
+        assert_eq!(resolved_mip_bias(&eff), Some(-0.5));
+        eff.mip_bias = -4.0;
+        assert_eq!(resolved_mip_bias(&eff), Some(-1.5));
+        eff.mip_bias = 3.0;
+        assert_eq!(resolved_mip_bias(&eff), Some(0.5));
+        eff.mip_bias = f32::NAN;
+        assert_eq!(resolved_mip_bias(&eff), None);
+
+        eff.aa_mode = VisualLabAaMode::Taa;
+        eff.mip_bias = 0.0;
+        assert_eq!(resolved_mip_bias(&eff), Some(-1.0));
+        eff.mip_bias = -0.75;
+        assert_eq!(resolved_mip_bias(&eff), Some(-1.75));
+        eff.mip_bias = -1.5;
+        assert_eq!(resolved_mip_bias(&eff), Some(-2.5));
+        eff.mip_bias = 0.5;
+        assert_eq!(resolved_mip_bias(&eff), Some(-0.5));
+
+        let mut app = camera_app(VisualPreset::Enhanced);
+        let cam = app.world_mut().spawn(Camera3d::default()).id();
+        app.update();
+        assert!(app.world().get::<MipBias>(cam).is_none());
+
+        // Manual mip bias without TAA.
+        set_config(&mut app, |c| {
+            c.enabled = true;
+            c.mip_bias = -0.75;
+        });
+        app.update();
+        assert!((app.world().get::<MipBias>(cam).unwrap().0 - (-0.75)).abs() < 1e-6);
+
+        // Turning TAA on composes with TAA's -1.0 default (-1.75).
+        set_config(&mut app, |c| c.aa_mode = VisualLabAaMode::Taa);
+        app.update();
+        assert!((app.world().get::<MipBias>(cam).unwrap().0 - (-1.75)).abs() < 1e-6);
+
+        // Turning TAA back off preserves the manual -0.75 bias instead of clobbering it.
+        set_config(&mut app, |c| c.aa_mode = VisualLabAaMode::Inherit);
+        app.update();
+        assert!((app.world().get::<MipBias>(cam).unwrap().0 - (-0.75)).abs() < 1e-6);
+
+        // Resetting mip_bias to 0.0 removes MipBias cleanly.
+        set_config(&mut app, |c| c.mip_bias = 0.0);
+        app.update();
+        assert!(app.world().get::<MipBias>(cam).is_none());
+
+        // Classic / r_expEnabled 0 removes MipBias cleanly.
+        set_config(&mut app, |c| c.mip_bias = -0.5);
+        app.update();
+        assert!(app.world().get::<MipBias>(cam).is_some());
+        set_config(&mut app, |c| c.enabled = false);
+        app.update();
+        assert!(app.world().get::<MipBias>(cam).is_none());
+
+        set_config(&mut app, |c| c.enabled = true);
+        app.update();
+        assert!(app.world().get::<MipBias>(cam).is_some());
+        app.world_mut()
+            .resource_mut::<RenderSettings>()
+            .set_preset(VisualPreset::Classic);
+        app.update();
+        assert!(app.world().get::<MipBias>(cam).is_none());
+    }
+
+    #[test]
+    fn motion_blur_coordinates_prepasses_across_taa_ssr_ssao_and_classic() {
+        let mut app = camera_app(VisualPreset::Enhanced);
+        let cam = app.world_mut().spawn(Camera3d::default()).id();
+        app.update();
+        assert!(app.world().get::<MotionBlur>(cam).is_none());
+        assert!(app.world().get::<MotionVectorPrepass>(cam).is_none());
+        assert!(app.world().get::<DepthPrepass>(cam).is_none());
+
+        // Enable MotionBlur alone -> shutter_angle = scale * 0.5, samples = 2, plus both prepasses.
+        set_config(&mut app, |c| {
+            c.enabled = true;
+            c.motion_blur = 0.6;
+        });
+        app.update();
+        {
+            let w = app.world();
+            let mb = w.get::<MotionBlur>(cam).expect("motion blur attached");
+            assert!((mb.shutter_angle - 0.3).abs() < 1e-6);
+            assert_eq!(mb.samples, 2);
+            assert!(w.get::<MotionVectorPrepass>(cam).is_some());
+            assert!(w.get::<DepthPrepass>(cam).is_some());
+        }
+
+        // Enable TAA alongside MotionBlur, then disable TAA -> MotionVectorPrepass stays for blur.
+        set_config(&mut app, |c| c.aa_mode = VisualLabAaMode::Taa);
+        app.update();
+        set_config(&mut app, |c| c.aa_mode = VisualLabAaMode::Inherit);
+        app.update();
+        {
+            let w = app.world();
+            assert!(w.get::<TemporalAntiAliasing>(cam).is_none());
+            assert!(w.get::<MotionBlur>(cam).is_some());
+            assert!(w.get::<MotionVectorPrepass>(cam).is_some());
+            assert!(w.get::<DepthPrepass>(cam).is_some());
+        }
+
+        // Enable TAA + SSR, then disable MotionBlur -> TAA keeps MotionVectorPrepass & DepthPrepass.
+        set_config(&mut app, |c| {
+            c.aa_mode = VisualLabAaMode::Taa;
+            c.ssr = true;
+        });
+        app.update();
+        set_config(&mut app, |c| c.motion_blur = 0.0);
+        app.update();
+        {
+            let w = app.world();
+            assert!(w.get::<MotionBlur>(cam).is_none());
+            assert!(w.get::<MotionVectorPrepass>(cam).is_some());
+            assert!(w.get::<DepthPrepass>(cam).is_some());
+        }
+
+        // Disable TAA while SSR remains on -> MotionVectorPrepass removed, DepthPrepass kept.
+        set_config(&mut app, |c| c.aa_mode = VisualLabAaMode::Inherit);
+        app.update();
+        {
+            let w = app.world();
+            assert!(w.get::<MotionVectorPrepass>(cam).is_none());
+            assert!(w.get::<DepthPrepass>(cam).is_some());
+        }
+
+        // Disable SSR with SSAO enabled -> DepthPrepass kept for SSAO; Classic removes everything.
+        app.world_mut()
+            .resource_mut::<RenderSettings>()
+            .overrides
+            .ssao = Some(true);
+        set_config(&mut app, |c| {
+            c.ssr = false;
+            c.motion_blur = 0.5;
+        });
+        app.update();
+        assert!(app.world().get::<MotionBlur>(cam).is_some());
+        set_config(&mut app, |c| c.motion_blur = 0.0);
+        app.update();
+        assert!(app.world().get::<MotionVectorPrepass>(cam).is_none());
+        assert!(app.world().get::<DepthPrepass>(cam).is_some());
+
+        // Classic bypasses motion blur & prepasses completely.
+        set_config(&mut app, |c| c.motion_blur = 1.0);
+        app.update();
+        app.world_mut()
+            .resource_mut::<RenderSettings>()
+            .set_preset(VisualPreset::Classic);
+        app.update();
+        let w = app.world();
+        assert!(w.get::<MotionBlur>(cam).is_none());
+        assert!(w.get::<MotionVectorPrepass>(cam).is_none());
+        assert!(w.get::<DepthPrepass>(cam).is_none());
+    }
+
+    #[test]
+    fn shadow_filter_and_contact_shadow_depth_prepass_switch_and_bypass_cleanly() {
+        let mut app = camera_app(VisualPreset::Enhanced);
+        let cam = app.world_mut().spawn(Camera3d::default()).id();
+        app.world_mut()
+            .resource_mut::<VisualLabRuntimeAssets>()
+            .has_sun = true;
+        app.update();
+        assert!(app.world().get::<ShadowFilteringMethod>(cam).is_none());
+        assert!(app.world().get::<DepthPrepass>(cam).is_none());
+
+        // Switch through Hardware2x2, Gaussian, Temporal, and enable contact shadows.
+        for (mode, expected) in [
+            (
+                VisualLabShadowFilter::Hardware2x2,
+                ShadowFilteringMethod::Hardware2x2,
+            ),
+            (
+                VisualLabShadowFilter::Gaussian,
+                ShadowFilteringMethod::Gaussian,
+            ),
+            (
+                VisualLabShadowFilter::Temporal,
+                ShadowFilteringMethod::Temporal,
+            ),
+        ] {
+            set_config(&mut app, |c| {
+                c.enabled = true;
+                c.shadow_filter = mode;
+                c.contact_shadows = true;
+            });
+            app.update();
+            let w = app.world();
+            assert_eq!(w.get::<ShadowFilteringMethod>(cam), Some(&expected));
+            assert!(w.get::<DepthPrepass>(cam).is_some());
+        }
+
+        // No q3map_sun -> contact shadows drop DepthPrepass, while ShadowFilteringMethod remains.
+        app.world_mut()
+            .resource_mut::<VisualLabRuntimeAssets>()
+            .has_sun = false;
+        app.update();
+        assert!(app.world().get::<DepthPrepass>(cam).is_none());
+        assert_eq!(
+            app.world().get::<ShadowFilteringMethod>(cam),
+            Some(&ShadowFilteringMethod::Temporal)
+        );
+
+        // r_shadowQuality 0 -> both ShadowFilteringMethod and contact-shadow DepthPrepass bypass.
+        app.world_mut()
+            .resource_mut::<VisualLabRuntimeAssets>()
+            .has_sun = true;
+        app.world_mut()
+            .resource_mut::<RenderSettings>()
+            .overrides
+            .shadow_quality = Some(0);
+        app.update();
+        assert!(app.world().get::<ShadowFilteringMethod>(cam).is_none());
+        assert!(app.world().get::<DepthPrepass>(cam).is_none());
+
+        // Restore shadows, set Inherit -> restores Bevy default (component removed); Classic bypasses.
+        app.world_mut()
+            .resource_mut::<RenderSettings>()
+            .overrides
+            .shadow_quality = None;
+        set_config(&mut app, |c| {
+            c.shadow_filter = VisualLabShadowFilter::Inherit
+        });
+        app.update();
+        assert!(app.world().get::<ShadowFilteringMethod>(cam).is_none());
+        assert!(app.world().get::<DepthPrepass>(cam).is_some());
+
+        set_config(&mut app, |c| {
+            c.shadow_filter = VisualLabShadowFilter::Gaussian;
+            c.contact_shadows = true;
+        });
+        app.update();
+        app.world_mut()
+            .resource_mut::<RenderSettings>()
+            .set_preset(VisualPreset::Classic);
+        app.update();
+        let w = app.world();
+        assert!(w.get::<ShadowFilteringMethod>(cam).is_none());
+        assert!(w.get::<DepthPrepass>(cam).is_none());
     }
 }

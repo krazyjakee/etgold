@@ -148,6 +148,8 @@ pub const Q3_EXP_FOLIAGE_BACKLIGHT: u32 = 1 << 7;
 pub const Q3_EXP_WATER_DEPTH: u32 = 1 << 8;
 /// Visual Lab (`#196`) experimental uniform flag: procedural underwater caustics.
 pub const Q3_EXP_UNDERWATER_CAUSTICS: u32 = 1 << 9;
+/// Visual Lab (`#308`) experimental uniform flag: vertex-animated & enhanced surface waves.
+pub const Q3_EXP_WATER_WAVES: u32 = 1 << 10;
 
 /// Eligibility metadata: material may receive close-up procedural micro-detail (`#192`).
 pub const Q3_META_ALLOW_MICRO_DETAIL: u32 = 1 << 0;

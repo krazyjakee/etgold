@@ -10,9 +10,9 @@ use crate::render::bsp_loader::{LoadedMapAssets, MapVfsResource, TextureCache};
 use crate::render::fog::GlobalFogState;
 use crate::render::material::{
     Q3_EXP_FOLIAGE_BACKLIGHT, Q3_EXP_IBL, Q3_EXP_MICRO_DETAIL, Q3_EXP_POM,
-    Q3_EXP_UNDERWATER_CAUSTICS, Q3_EXP_WATER_DEPTH, Q3_EXP_WEATHER_RAIN, Q3_EXP_WEATHER_SNOW,
-    Q3_FLAG_IS_WATER, Q3_META_ALLOW_FOLIAGE_BACKLIGHT, Q3_META_ALLOW_MICRO_DETAIL,
-    Q3_META_ALLOW_POM, Q3_META_BAKED_METAL, Q3EnhancedMaterial,
+    Q3_EXP_UNDERWATER_CAUSTICS, Q3_EXP_WATER_DEPTH, Q3_EXP_WATER_WAVES, Q3_EXP_WEATHER_RAIN,
+    Q3_EXP_WEATHER_SNOW, Q3_FLAG_IS_WATER, Q3_META_ALLOW_FOLIAGE_BACKLIGHT,
+    Q3_META_ALLOW_MICRO_DETAIL, Q3_META_ALLOW_POM, Q3_META_BAKED_METAL, Q3EnhancedMaterial,
 };
 use crate::render::presets::{RenderSettings, VisualPreset};
 use crate::vfx::{WeatherConfig, WeatherKind};
@@ -29,7 +29,8 @@ pub const VISUAL_LAB_SYNC_EXP_FLAGS: u32 = Q3_EXP_IBL
     | Q3_EXP_WEATHER_SNOW
     | Q3_EXP_FOLIAGE_BACKLIGHT
     | Q3_EXP_WATER_DEPTH
-    | Q3_EXP_UNDERWATER_CAUSTICS;
+    | Q3_EXP_UNDERWATER_CAUSTICS
+    | Q3_EXP_WATER_WAVES;
 
 /// State remembered by [`sync_visual_lab_materials_system`] between runs.
 #[derive(Debug, Default)]
@@ -351,6 +352,9 @@ pub fn sync_visual_lab_materials_system(
         }
         if eff.water_depth && water_fx && (base_flags & Q3_FLAG_IS_WATER) != 0 {
             exp_flags |= Q3_EXP_WATER_DEPTH;
+        }
+        if eff.water_waves && water_fx && (base_flags & Q3_FLAG_IS_WATER) != 0 {
+            exp_flags |= Q3_EXP_WATER_WAVES;
         }
         if eff.underwater_fx && water_fx {
             exp_flags |= Q3_EXP_UNDERWATER_CAUSTICS;
@@ -820,5 +824,39 @@ mod tests {
         config(&mut app, |c| c.pom = true);
         app.update();
         assert_ne!(exp_bits(&app, &wall) & Q3_EXP_POM, 0);
+    }
+
+    #[test]
+    fn water_waves_flag_toggles_only_on_water_and_respects_water_quality_and_classic() {
+        let mut app = headless_app();
+        let water = add(&mut app, material_with_meta(0, Q3_FLAG_IS_WATER));
+        let floor = add(&mut app, material_with_meta(0, 0));
+        config(&mut app, |c| {
+            c.enabled = true;
+            c.water_waves = true;
+        });
+        app.update();
+        assert_ne!(exp_bits(&app, &water) & Q3_EXP_WATER_WAVES, 0);
+        assert_eq!(exp_bits(&app, &floor) & Q3_EXP_WATER_WAVES, 0);
+
+        // `r_waterQuality 0` clears Q3_EXP_WATER_WAVES cleanly.
+        app.world_mut()
+            .resource_mut::<RenderSettings>()
+            .overrides
+            .water_quality = Some(0);
+        app.update();
+        assert_eq!(exp_bits(&app, &water) & Q3_EXP_WATER_WAVES, 0);
+
+        // Restore water quality, then Classic preset clears it cleanly.
+        app.world_mut()
+            .resource_mut::<RenderSettings>()
+            .overrides
+            .water_quality = Some(1);
+        app.update();
+        assert_ne!(exp_bits(&app, &water) & Q3_EXP_WATER_WAVES, 0);
+        app.world_mut()
+            .insert_resource(RenderSettings::with_preset(VisualPreset::Classic));
+        app.update();
+        assert_eq!(exp_bits(&app, &water) & Q3_EXP_WATER_WAVES, 0);
     }
 }

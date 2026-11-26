@@ -482,11 +482,17 @@ fn transitioned_scene_fog(
 /// Pushes the effective fog into the existing distance-fog pipeline
 /// ([`MapFogSettings`] → `DistanceFog` on cameras).
 ///
-/// `CS_FOGVARS` / `CS_GLOBALFOGVARS` changes fade over their requested time (#279).
+/// `CS_FOGVARS` / `CS_GLOBALFOGVARS` changes fade over their requested time (#279). When an
+/// experimental Visual Lab mood preset (`r_expMoodPreset`, `#315`) is active, non-underwater fog
+/// colour is harmonized via [`super::visual_lab::mood::apply_mood_to_fog_color`] and restored
+/// identically when returning to `"map"` or `VisualPreset::Classic`.
 pub fn sync_global_fog_system(
     mut fog: ResMut<GlobalFogState>,
     time: Res<Time>,
     map_fog: Option<ResMut<MapFogSettings>>,
+    visual_lab: Option<Res<super::visual_lab::VisualLabConfig>>,
+    settings: Option<Res<super::presets::RenderSettings>>,
+    loaded_map: Option<Res<LoadedMapAssets>>,
     mut state: Local<FogSyncState>,
 ) {
     let request = fog.pending_transition_ms;
@@ -502,10 +508,24 @@ pub fn sync_global_fog_system(
     let Some(mut map_fog) = map_fog else {
         return;
     };
+    let preset = settings
+        .as_deref()
+        .map_or(super::presets::VisualPreset::Enhanced, |s| s.preset);
+    let map_name = loaded_map.as_deref().and_then(|m| m.map_name.as_deref());
+    let mood = visual_lab
+        .as_deref()
+        .map_or(super::visual_lab::VisualLabMoodPreset::Map, |cfg| {
+            cfg.effective(preset, map_name).mood_preset
+        });
     let effective = if fog.underwater && fog.water.is_some() {
         fog.water
     } else {
-        fog.inside_volume.or(scene)
+        fog.inside_volume.or(scene).map(|mut spec| {
+            if mood != super::visual_lab::VisualLabMoodPreset::Map {
+                spec.color = super::visual_lab::mood::apply_mood_to_fog_color(spec.color, mood);
+            }
+            spec
+        })
     };
     if state.last == Some(effective) && !map_fog.is_added() {
         return;
@@ -687,5 +707,70 @@ mod tests {
         assert!(is_submerged(CONTENTS_SLIME));
         assert!(is_submerged(CONTENTS_LAVA | 1));
         assert!(!is_submerged(1));
+    }
+
+    #[test]
+    fn mood_override_modulates_non_underwater_fog_and_restores_exact_baseline() {
+        use super::super::presets::{RenderSettings, VisualPreset};
+        use super::super::visual_lab::{VisualLabConfig, VisualLabMoodPreset};
+
+        let map = FogSpec::from_gl(0.0, 4000.0, Vec3::new(0.4, 0.45, 0.5), 1.1).unwrap();
+        let water = FogSpec::from_gl(0.0, 300.0, Vec3::new(0.05, 0.2, 0.25), 1.1).unwrap();
+
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .insert_resource(GlobalFogState {
+                map: Some(map),
+                water: Some(water),
+                ..Default::default()
+            })
+            .insert_resource(MapFogSettings { fog: None })
+            .insert_resource(RenderSettings::with_preset(VisualPreset::Enhanced))
+            .insert_resource(VisualLabConfig {
+                enabled: true,
+                mood_preset: VisualLabMoodPreset::GoldenHour,
+                ..Default::default()
+            })
+            .add_systems(Update, sync_global_fog_system);
+
+        // Non-underwater map fog gets modulated by GoldenHour.
+        app.update();
+        let golden_col = app
+            .world()
+            .resource::<MapFogSettings>()
+            .fog
+            .as_ref()
+            .unwrap()
+            .color;
+        assert_ne!(golden_col, map.to_distance_fog().color);
+
+        // Underwater fog stays completely untouched by mood grading.
+        app.world_mut().resource_mut::<GlobalFogState>().underwater = true;
+        app.update();
+        assert_eq!(
+            app.world()
+                .resource::<MapFogSettings>()
+                .fog
+                .as_ref()
+                .unwrap()
+                .color,
+            water.to_distance_fog().color
+        );
+
+        // Surface + Classic restores exact baseline map fog colour.
+        app.world_mut().resource_mut::<GlobalFogState>().underwater = false;
+        app.world_mut()
+            .resource_mut::<RenderSettings>()
+            .set_preset(VisualPreset::Classic);
+        app.update();
+        assert_eq!(
+            app.world()
+                .resource::<MapFogSettings>()
+                .fog
+                .as_ref()
+                .unwrap()
+                .color,
+            map.to_distance_fog().color
+        );
     }
 }

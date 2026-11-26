@@ -59,6 +59,8 @@ struct FxSpec {
     speed_prop: bool,
     /// `life` (`f32`) property multiplying the lifetime range.
     life_prop: bool,
+    /// `#307`: `etgold_particle_light` (`Vec4`) RGB-only lighting multiplier.
+    lit: bool,
 }
 
 const DEFAULT_SPEC: FxSpec = FxSpec {
@@ -79,6 +81,7 @@ const DEFAULT_SPEC: FxSpec = FxSpec {
     drift: false,
     speed_prop: false,
     life_prop: false,
+    lit: false,
 };
 
 fn build(spec: &FxSpec) -> EffectAsset {
@@ -91,6 +94,9 @@ fn build(spec: &FxSpec) -> EffectAsset {
     let tint = spec
         .tinted
         .then(|| writer.add_property("tint", Vec4::ONE.into()));
+    let light = spec
+        .lit
+        .then(|| crate::vfx::particle_lighting::add_particle_light_property(&writer));
     let size_prop = matches!(spec.size, Size::Property { .. })
         .then(|| writer.add_property("size", 1.0_f32.into()));
     let drift = spec
@@ -156,8 +162,32 @@ fn build(spec: &FxSpec) -> EffectAsset {
         lifetime = lifetime * writer.prop(l);
     }
     let init_lifetime = SetAttributeModifier::new(Attribute::LIFETIME, lifetime.expr());
-    let init_tint =
-        tint.map(|t| SetAttributeModifier::new(Attribute::HDR_COLOR, writer.prop(t).expr()));
+    let (init_color, update_color) = match (tint, light) {
+        (Some(t), Some(l)) => {
+            let expr =
+                crate::vfx::particle_lighting::build_particle_light_color_expr(&writer, l, Some(t));
+            (
+                Some(SetAttributeModifier::new(Attribute::HDR_COLOR, expr)),
+                Some(SetAttributeModifier::new(Attribute::HDR_COLOR, expr)),
+            )
+        }
+        (None, Some(l)) => {
+            let expr =
+                crate::vfx::particle_lighting::build_particle_light_color_expr(&writer, l, None);
+            (
+                Some(SetAttributeModifier::new(Attribute::HDR_COLOR, expr)),
+                Some(SetAttributeModifier::new(Attribute::HDR_COLOR, expr)),
+            )
+        }
+        (Some(t), None) => (
+            Some(SetAttributeModifier::new(
+                Attribute::HDR_COLOR,
+                writer.prop(t).expr(),
+            )),
+            None,
+        ),
+        (None, None) => (None, None),
+    };
     let update_size = match (spec.size, size_prop) {
         (Size::Property { start, end }, Some(s)) => {
             let t = writer.attr(Attribute::AGE) / writer.attr(Attribute::LIFETIME);
@@ -201,7 +231,7 @@ fn build(spec: &FxSpec) -> EffectAsset {
         asset = asset.init(m);
     }
     asset = asset.init(init_age).init(init_lifetime);
-    if let Some(m) = init_tint {
+    if let Some(m) = init_color {
         asset = asset.init(m);
     }
     if let Some(m) = accel {
@@ -213,9 +243,12 @@ fn build(spec: &FxSpec) -> EffectAsset {
     if let Some(m) = update_size {
         asset = asset.update(m);
     }
+    if let Some(m) = update_color {
+        asset = asset.update(m);
+    }
     asset = asset.render(ColorOverLifetimeModifier {
         gradient: colors,
-        blend: if spec.tinted {
+        blend: if spec.tinted || spec.lit {
             ColorBlendMode::Modulate
         } else {
             ColorBlendMode::Overwrite
@@ -262,6 +295,7 @@ const IMPACT_DUST: FxSpec = FxSpec {
     lifetime: (0.55, 1.05),
     accel: Vec3::new(0.0, 8.0, 0.0),
     drag: 2.2,
+    lit: true,
     ..DEFAULT_SPEC
 };
 
@@ -280,6 +314,7 @@ const IMPACT_DIRT: FxSpec = FxSpec {
     lifetime: (0.5, 0.95),
     accel: Vec3::new(0.0, -520.0, 0.0),
     round: false,
+    lit: true,
     ..DEFAULT_SPEC
 };
 
@@ -299,6 +334,7 @@ const IMPACT_WOOD: FxSpec = FxSpec {
     accel: Vec3::new(0.0, -430.0, 0.0),
     along_velocity: true,
     round: false,
+    lit: true,
     ..DEFAULT_SPEC
 };
 
@@ -317,6 +353,7 @@ const IMPACT_SNOW: FxSpec = FxSpec {
     lifetime: (0.6, 1.15),
     accel: Vec3::new(0.0, -45.0, 0.0),
     drag: 2.6,
+    lit: true,
     ..DEFAULT_SPEC
 };
 
@@ -358,6 +395,7 @@ const DEBRIS_TINTED: FxSpec = FxSpec {
     accel: Vec3::new(0.0, -620.0, 0.0),
     round: false,
     tinted: true,
+    lit: true,
     ..DEFAULT_SPEC
 };
 
@@ -375,6 +413,7 @@ const SHOCKWAVE: FxSpec = FxSpec {
     velocity: Velocity::Ring(360.0, 470.0),
     lifetime: (0.3, 0.45),
     drag: 3.5,
+    lit: true,
     ..DEFAULT_SPEC
 };
 
@@ -394,6 +433,7 @@ const BLAST_SMOKE: FxSpec = FxSpec {
     lifetime: (2.6, 4.6),
     accel: Vec3::new(0.0, 42.0, 0.0),
     drag: 0.8,
+    lit: true,
     ..DEFAULT_SPEC
 };
 
@@ -415,6 +455,7 @@ const BLAST_DIRT: FxSpec = FxSpec {
     lifetime: (0.9, 1.7),
     accel: Vec3::new(0.0, -720.0, 0.0),
     round: false,
+    lit: true,
     ..DEFAULT_SPEC
 };
 
@@ -439,6 +480,7 @@ const SMOKE_PUFF: FxSpec = FxSpec {
     tinted: true,
     drift: true,
     life_prop: true,
+    lit: true,
     ..DEFAULT_SPEC
 };
 
@@ -465,6 +507,7 @@ const SMOKE_COLUMN: FxSpec = FxSpec {
     tinted: true,
     drift: true,
     life_prop: true,
+    lit: true,
     ..DEFAULT_SPEC
 };
 
@@ -484,6 +527,7 @@ const ROCKET_TRAIL: FxSpec = FxSpec {
     lifetime: (0.8, 2.3),
     accel: Vec3::new(0.0, 10.0, 0.0),
     drag: 0.5,
+    lit: true,
     ..DEFAULT_SPEC
 };
 
@@ -670,6 +714,12 @@ mod tests {
             assert_eq!(
                 props.contains(&"life".to_owned()),
                 spec.life_prop,
+                "{}",
+                spec.name
+            );
+            assert_eq!(
+                props.contains(&crate::vfx::particle_lighting::PARTICLE_LIGHT_PROP.to_owned()),
+                spec.lit,
                 "{}",
                 spec.name
             );

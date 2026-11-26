@@ -78,6 +78,17 @@ softparticles|r_expSoftParticles 1|all
 debris|r_expCombatDebris 1|all
 skyatmo|r_expSkyAtmosphere 1|all
 sidecars|r_expPbrSidecars 1|all
+particlelight|r_expParticleLighting 1|all
+waterwaves|r_expWaterTessellation 2 r_expWaterWaves 1|water
+alphashadows|r_expAlphaShadows 1|foliage,radar,all
+localvolumetrics|r_expVolumetricLocalLights 1|all
+mipbias|r_expMipBias -0.75|all,foliage
+motionblur|r_expMotionBlur 0.40|all
+shadowfilter|r_expShadowFilter gaussian|all
+contactshadows|r_expContactShadows 1|all
+tintedglass|r_expTintedGlassShadows 1|all
+mood_golden|r_expMoodPreset golden_hour|all
+mood_moonlit|r_expMoodPreset moonlit|all
 all|ALL|all,water,underwater,foliage
 EOF
 )"
@@ -85,7 +96,10 @@ ALL_ON="r_expIbl 1 r_expDirLightgrid 1 r_expVolumetricFog 1 r_expLightFlicker 1 
 r_expDynamicShadows 1 r_expMicroDetail 1 r_expMultiScaleNormals 1 r_expPom 1 \
 r_expWeatherSurfaces 1 r_expFoliage 1 r_expWaterDepth 1 r_expUnderwaterFx 1 r_expSsr 1 \
 r_expAaMode smaa r_expSharpen 0.50 r_expPatchSubdivisions 2 r_expSoftParticles 1 \
-r_expCombatDebris 1 r_expSkyAtmosphere 1 r_expPbrSidecars 1"
+r_expCombatDebris 1 r_expSkyAtmosphere 1 r_expPbrSidecars 1 r_expParticleLighting 1 \
+r_expWaterTessellation 2 r_expWaterWaves 1 r_expAlphaShadows 1 r_expVolumetricLocalLights 1 \
+r_expMipBias -0.50 r_expMotionBlur 0.30 r_expShadowFilter gaussian r_expContactShadows 1 \
+r_expTintedGlassShadows 1 r_expMoodPreset golden_hour"
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 [[ -f "$ET_DIR/etmain/pak0.pk3" ]] || die "pak0.pk3 missing under $ET_DIR/etmain (set ETGOLD_ET_DIR)"

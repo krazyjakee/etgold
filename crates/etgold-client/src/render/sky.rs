@@ -1328,9 +1328,12 @@ pub fn update_sky_system(
         .as_deref()
         .is_some_and(super::presets::RenderSettings::sdr_shader_grading);
     let map_name = loaded_map.as_deref().and_then(|m| m.map_name.as_deref());
-    let sky_atmo_on = visual_lab
+    let eff = visual_lab
         .as_deref()
-        .is_some_and(|cfg| cfg.effective(preset, map_name).sky_atmosphere);
+        .map_or_else(Default::default, |cfg| cfg.effective(preset, map_name));
+    let sky_atmo_on = eff.sky_atmosphere;
+    let mood = eff.mood_preset;
+    let mood_on = mood != super::visual_lab::VisualLabMoodPreset::Map;
 
     for (surface, mut transform, material, visibility) in &mut skies {
         let portal_view = surface.view == SkyView::Portal;
@@ -1369,7 +1372,12 @@ pub fn update_sky_system(
         let portal_mode = main_view && portal_active && !cvars.fast_sky;
         set_flag(&mut new_flags, SKY_FLAG_PORTAL, portal_mode);
         let atmo_active = sky_atmo_on && !portal_mode && !cvars.fast_sky && main_view;
-        set_flag(&mut new_flags, SKY_FLAG_EXP_ATMOSPHERE, atmo_active);
+        let mood_horizon_active = mood_on && !portal_mode && !cvars.fast_sky && main_view;
+        set_flag(
+            &mut new_flags,
+            SKY_FLAG_EXP_ATMOSPHERE,
+            atmo_active || mood_horizon_active,
+        );
         set_flag(&mut new_flags, SKY_FLAG_SDR_GRADING, sdr_grading);
 
         let new_fog = if (new_flags & SKY_FLAG_FOG) == 0 && cvars.fast_sky {
@@ -1377,17 +1385,14 @@ pub fn update_sky_system(
         } else {
             p_ref.fog
         };
-        let (new_exp_sun, new_exp_horizon, new_exp_sun_col) = if atmo_active {
+        let (new_exp_sun, new_exp_horizon, new_exp_sun_col) = if atmo_active || mood_horizon_active
+        {
             let rt = vl_runtime.as_deref();
-            let (sun_dir, sun_w, sun_col) = match rt {
-                Some(r) if r.has_sun => (r.sun_dir_et, 1.0_f32, r.sun_color_linear),
-                Some(r) => (r.sun_dir_et, 0.0_f32, r.sun_color_linear),
-                None => (Vec3::new(0.45, 0.35, 0.82), 0.0_f32, Vec3::ONE),
-            };
-            // Derive horizon haze from map fogvars / skyfogvars / farbox edge — never hardcoded blue.
-            let horizon_rgb = fog_state
+            let map_fog = fog_state
                 .as_deref()
-                .and_then(|f| f.effective())
+                .and_then(super::fog::GlobalFogState::effective);
+            // Derive horizon haze from map fogvars / skyfogvars / farbox edge — never hardcoded blue.
+            let base_horizon_rgb = map_fog
                 .map(|f| {
                     let lin = Color::srgb(f.color.x, f.color.y, f.color.z).to_linear();
                     Vec3::new(lin.red, lin.green, lin.blue)
@@ -1401,21 +1406,42 @@ pub fn update_sky_system(
                 })
                 .or_else(|| rt.map(|r| r.sky_horizon_tint))
                 .unwrap_or(Vec3::splat(0.25));
-            let horizon_strength = if fog_state.as_deref().and_then(|f| f.effective()).is_some() {
-                0.78
+            let horizon_rgb =
+                super::visual_lab::mood::apply_mood_to_sky_horizon(base_horizon_rgb, mood);
+
+            if atmo_active {
+                let (sun_dir, sun_w, base_sun_col) = match rt {
+                    Some(r) if r.has_sun => (r.sun_dir_et, 1.0_f32, r.sun_color_linear),
+                    Some(r) => (r.sun_dir_et, 0.0_f32, r.sun_color_linear),
+                    None => (Vec3::new(0.45, 0.35, 0.82), 0.0_f32, Vec3::ONE),
+                };
+                let sun_col = super::visual_lab::mood::mood_params(mood)
+                    .map_or(base_sun_col, |p| base_sun_col * p.sun_color_tint);
+                let horizon_strength = if map_fog.is_some() { 0.78 } else { 0.38 };
+                (
+                    Vec4::new(sun_dir.x, sun_dir.y, sun_dir.z, sun_w),
+                    Vec4::new(
+                        horizon_rgb.x,
+                        horizon_rgb.y,
+                        horizon_rgb.z,
+                        horizon_strength,
+                    ),
+                    Vec4::new(sun_col.x, sun_col.y, sun_col.z, 1.0),
+                )
             } else {
-                0.38
-            };
-            (
-                Vec4::new(sun_dir.x, sun_dir.y, sun_dir.z, sun_w),
-                Vec4::new(
-                    horizon_rgb.x,
-                    horizon_rgb.y,
-                    horizon_rgb.z,
-                    horizon_strength,
-                ),
-                Vec4::new(sun_col.x, sun_col.y, sun_col.z, 1.0),
-            )
+                // #315: Mood horizon tint active without `r_expSkyAtmosphere` (no sun halo).
+                let horizon_strength = if map_fog.is_some() { 0.52 } else { 0.42 };
+                (
+                    Vec4::new(p_ref.exp_sun.x, p_ref.exp_sun.y, p_ref.exp_sun.z, 0.0),
+                    Vec4::new(
+                        horizon_rgb.x,
+                        horizon_rgb.y,
+                        horizon_rgb.z,
+                        horizon_strength,
+                    ),
+                    p_ref.exp_sun_color,
+                )
+            }
         } else {
             (
                 Vec4::new(p_ref.exp_sun.x, p_ref.exp_sun.y, p_ref.exp_sun.z, 0.0),

@@ -1,0 +1,1162 @@
+//! Visual Lab water mesh subdivision & vertex-animated surface waves (`#308`).
+//!
+//! - **Visual-Only Subdivision (`r_expWaterTessellation`):** At map load, large horizontal
+//!   (`|normal.y| > 0.85` in Bevy Y-up) BSP water triangles (`is_water`) are uniformly subdivided
+//!   into sub-triangles within a strict per-map budget ([`MAX_ADAPTIVE_WATER_VERTICES`]). Vertical
+//!   and angled waterfalls are skipped, and `etgold-physics::ClipMap` collision volumes are never
+//!   modified.
+//! - **Vertex Surface Waves (`r_expWaterWaves`):** Visible, in-range horizontal water meshes are
+//!   displaced with smooth multi-octave Gerstner/sinusoidal surface waves and synchronized
+//!   analytical vertex normals. Boundary edges are pinned (`0.0`) and small indoor pools/troughs
+//!   are attenuated so water never clips through pool rims, docks, or floors. Toggling off,
+//!   setting `r_waterQuality 0`, or switching to `VisualPreset::Classic` restores exact rest
+//!   positions and normals bit-for-bit.
+
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap};
+
+use bevy::camera::primitives::Aabb;
+use bevy::mesh::VertexAttributeValues;
+use bevy::prelude::*;
+
+use super::VisualLabConfig;
+use crate::render::bsp_loader::{LoadedMapAssets, PvsCluster};
+use crate::render::presets::RenderSettings;
+
+/// Strict per-map vertex budget cap for adaptive visual-only water mesh subdivision (`#308`).
+pub const MAX_ADAPTIVE_WATER_VERTICES: usize = 65_536;
+
+/// Minimum `|normal.y|` in Bevy Y-up space for a water triangle/vertex to be treated as horizontal
+/// (skips vertical and steeply angled waterfalls).
+pub const WATER_HORIZONTAL_NORMAL_Y_MIN: f32 = 0.85;
+
+/// Conservative per-axis displacement bound (Quake units) used to pad water wave batch bounds
+/// (inserted alongside `NoAutoAabb`).
+pub const WATER_WAVES_MAX_OFFSET: f32 = 5.0;
+
+/// Water batches farther than this from every active camera (Quake units) skip per-frame wave
+/// vertex updates.
+pub const WATER_WAVES_MAX_DISTANCE: f32 = 3072.0;
+
+/// Distance inward from a water mesh boundary edge (Quake units) over which wave amplitude ramps
+/// smoothly from `0.0` (pinned edge) to `1.0` (open water).
+const SHORE_DAMP_DISTANCE: f32 = 48.0;
+
+/// Maximum per-triangle uniform subdivision factor (caps any single giant ocean triangle from
+/// consuming the entire map budget).
+const MAX_TRIANGLE_SUBDIV_LEVEL: usize = 16;
+
+/// Mutable view of a water mesh batch's geometry buffers for visual-only subdivision (`#308`).
+pub struct WaterSubdivGeometry<'a> {
+    pub positions: &'a mut Vec<[f32; 3]>,
+    pub normals: &'a mut Vec<[f32; 3]>,
+    pub uv0s: &'a mut Vec<[f32; 2]>,
+    pub uv1s: &'a mut Vec<[f32; 2]>,
+    pub colors: &'a mut Vec<[f32; 4]>,
+    pub tangents: &'a mut Vec<[f32; 4]>,
+    pub indices: &'a mut Vec<u32>,
+}
+
+/// Target sub-triangle edge length (Quake units) for a `r_expWaterTessellation` tier.
+#[must_use]
+pub const fn water_tessellation_target_edge(tier: u8) -> Option<f32> {
+    match tier {
+        0 => None,
+        1 => Some(56.0),
+        _ => Some(28.0),
+    }
+}
+
+/// Smooth Hermite interpolation in `[0.0, 1.0]`.
+#[inline]
+#[must_use]
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    if (edge1 - edge0).abs() <= 1e-6 {
+        return if x >= edge1 { 1.0 } else { 0.0 };
+    }
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Returns `true` if the triangle `(p0, p1, p2)` with vertex normals `(n0, n1, n2)` in Bevy Y-up
+/// space is horizontal (`|normal.y| > WATER_HORIZONTAL_NORMAL_Y_MIN`).
+#[inline]
+#[must_use]
+fn is_horizontal_water_triangle(
+    p0: Vec3,
+    p1: Vec3,
+    p2: Vec3,
+    n0: Vec3,
+    n1: Vec3,
+    n2: Vec3,
+) -> bool {
+    let geom_n = (p1 - p0).cross(p2 - p0);
+    let geom_len_sq = geom_n.length_squared();
+    if geom_len_sq <= 1e-6 || !geom_len_sq.is_finite() {
+        return false;
+    }
+    if (geom_n.y.abs() / geom_len_sq.sqrt()) <= WATER_HORIZONTAL_NORMAL_Y_MIN {
+        return false;
+    }
+    let avg_n = n0 + n1 + n2;
+    let avg_len_sq = avg_n.length_squared();
+    !(avg_len_sq > 1e-6 && (avg_n.y.abs() / avg_len_sq.sqrt()) <= WATER_HORIZONTAL_NORMAL_Y_MIN)
+}
+
+/// Maximum new vertices needed (before shared-edge deduplication) to uniformly subdivide one
+/// triangle into `n * n` sub-triangles.
+#[inline]
+#[must_use]
+const fn subdiv_new_vertex_upper_bound(n: usize) -> usize {
+    (n + 1) * (n + 2) / 2 - 3
+}
+
+/// Subdivides horizontal (`|normal.y| > 0.85`) triangles of a water mesh batch into uniform
+/// sub-triangles at map load (`#308`), respecting the shared per-map `remaining_budget`.
+///
+/// Returns the exact number of newly added vertices (strictly `<=` initial `*remaining_budget`).
+/// Vertical/angled waterfall triangles are preserved untouched.
+pub fn subdivide_horizontal_water_mesh(
+    geom: &mut WaterSubdivGeometry<'_>,
+    tier: u8,
+    remaining_budget: &mut usize,
+) -> usize {
+    let Some(target_edge) = water_tessellation_target_edge(tier) else {
+        return 0;
+    };
+    if *remaining_budget < 3 || geom.indices.len() < 3 || geom.positions.is_empty() {
+        return 0;
+    }
+
+    let orig_vert_count = geom.positions.len();
+    let has_uv0 = geom.uv0s.len() == orig_vert_count;
+    let has_uv1 = geom.uv1s.len() == orig_vert_count;
+    let has_colors = geom.colors.len() == orig_vert_count;
+    let has_tangents = geom.tangents.len() == orig_vert_count;
+    if geom.normals.len() != orig_vert_count {
+        return 0;
+    }
+
+    let old_indices = std::mem::take(geom.indices);
+    let mut new_indices: Vec<u32> = Vec::with_capacity(old_indices.len());
+    // Canonical shared-edge vertex cache: `(min_v, max_v, step_from_min, n) -> vertex_idx`.
+    let mut edge_cache: HashMap<(u32, u32, usize, usize), u32> = HashMap::new();
+    let mut added_total: usize = 0;
+
+    for tri in old_indices.as_chunks::<3>().0 {
+        let (i0, i1, i2) = (tri[0], tri[1], tri[2]);
+        let (u0, u1, u2) = (i0 as usize, i1 as usize, i2 as usize);
+        if u0 >= orig_vert_count || u1 >= orig_vert_count || u2 >= orig_vert_count {
+            continue;
+        }
+        let p0 = Vec3::from_array(geom.positions[u0]);
+        let p1 = Vec3::from_array(geom.positions[u1]);
+        let p2 = Vec3::from_array(geom.positions[u2]);
+        let n0 = Vec3::from_array(geom.normals[u0]);
+        let n1 = Vec3::from_array(geom.normals[u1]);
+        let n2 = Vec3::from_array(geom.normals[u2]);
+
+        if !p0.is_finite()
+            || !p1.is_finite()
+            || !p2.is_finite()
+            || !is_horizontal_water_triangle(p0, p1, p2, n0, n1, n2)
+        {
+            new_indices.extend_from_slice(&[i0, i1, i2]);
+            continue;
+        }
+
+        let max_edge = (p1 - p0)
+            .length()
+            .max((p2 - p1).length())
+            .max((p0 - p2).length());
+        let mut n = ((max_edge / target_edge).ceil() as usize).clamp(1, MAX_TRIANGLE_SUBDIV_LEVEL);
+        while n > 1 && subdiv_new_vertex_upper_bound(n) > *remaining_budget {
+            n -= 1;
+        }
+        if n <= 1 {
+            new_indices.extend_from_slice(&[i0, i1, i2]);
+            continue;
+        }
+
+        let inv_n = 1.0 / (n as f32);
+        let grid_verts = (n + 1) * (n + 2) / 2;
+        let mut grid: Vec<u32> = Vec::with_capacity(grid_verts);
+        let row_offset = |b: usize| -> usize { b * (n + 1) - (b * b.saturating_sub(1)) / 2 };
+
+        let mut push_interp = |a: usize, b: usize| -> u32 {
+            // Corners reuse the original vertices.
+            if a == 0 && b == 0 {
+                return i0;
+            }
+            if a == n && b == 0 {
+                return i1;
+            }
+            if a == 0 && b == n {
+                return i2;
+            }
+
+            // Boundary edges deduplicate across adjacent triangles with matching subdivision `n`.
+            let edge_key = if b == 0 {
+                let (lo, hi, step) = if i0 < i1 {
+                    (i0, i1, a)
+                } else {
+                    (i1, i0, n - a)
+                };
+                Some((lo, hi, step, n))
+            } else if a == 0 {
+                let (lo, hi, step) = if i0 < i2 {
+                    (i0, i2, b)
+                } else {
+                    (i2, i0, n - b)
+                };
+                Some((lo, hi, step, n))
+            } else if a + b == n {
+                let (lo, hi, step) = if i1 < i2 {
+                    (i1, i2, b)
+                } else {
+                    (i2, i1, n - b)
+                };
+                Some((lo, hi, step, n))
+            } else {
+                None
+            };
+
+            if let Some(key) = edge_key
+                && let Some(&existing) = edge_cache.get(&key)
+            {
+                return existing;
+            }
+
+            let w1 = a as f32 * inv_n;
+            let w2 = b as f32 * inv_n;
+            let w0 = (1.0 - w1 - w2).max(0.0);
+
+            let pos = p0 * w0 + p1 * w1 + p2 * w2;
+            let nrm = (n0 * w0 + n1 * w1 + n2 * w2).normalize_or(Vec3::Y);
+            let idx = geom.positions.len() as u32;
+            geom.positions.push(pos.to_array());
+            geom.normals.push(nrm.to_array());
+            if has_uv0 {
+                let uv0 = Vec2::from_array(geom.uv0s[u0]) * w0
+                    + Vec2::from_array(geom.uv0s[u1]) * w1
+                    + Vec2::from_array(geom.uv0s[u2]) * w2;
+                geom.uv0s.push(uv0.to_array());
+            }
+            if has_uv1 {
+                let uv1 = Vec2::from_array(geom.uv1s[u0]) * w0
+                    + Vec2::from_array(geom.uv1s[u1]) * w1
+                    + Vec2::from_array(geom.uv1s[u2]) * w2;
+                geom.uv1s.push(uv1.to_array());
+            }
+            if has_colors {
+                let c0 = Vec4::from_array(geom.colors[u0]);
+                let c1 = Vec4::from_array(geom.colors[u1]);
+                let c2 = Vec4::from_array(geom.colors[u2]);
+                geom.colors.push((c0 * w0 + c1 * w1 + c2 * w2).to_array());
+            }
+            if has_tangents {
+                geom.tangents.push([0.0; 4]);
+            }
+            added_total += 1;
+            *remaining_budget = remaining_budget.saturating_sub(1);
+            if let Some(key) = edge_key {
+                edge_cache.insert(key, idx);
+            }
+            idx
+        };
+
+        for b in 0..=n {
+            for a in 0..=(n - b) {
+                grid.push(push_interp(a, b));
+            }
+        }
+
+        // Emit `n * n` sub-triangles preserving the original winding order.
+        for b in 0..n {
+            let r0 = row_offset(b);
+            let r1 = row_offset(b + 1);
+            let cols = n - b;
+            for a in 0..cols {
+                let v00 = grid[r0 + a];
+                let v10 = grid[r0 + a + 1];
+                let v01 = grid[r1 + a];
+                new_indices.extend_from_slice(&[v00, v10, v01]);
+                if a + 1 < cols {
+                    let v11 = grid[r1 + a + 1];
+                    new_indices.extend_from_slice(&[v10, v11, v01]);
+                }
+            }
+        }
+    }
+
+    *geom.indices = new_indices;
+    added_total
+}
+
+/// Rest-pose vertex buffer and edge/basin damping weights attached to horizontal `is_water` world
+/// batches for Visual Lab vertex-animated surface waves (`#308`).
+#[derive(Component, Debug, Clone)]
+pub struct VisualLabWaterWaves {
+    /// Undeformed Bevy Y-up vertex positions.
+    pub rest_positions: Vec<[f32; 3]>,
+    /// Undeformed Bevy Y-up vertex normals.
+    pub rest_normals: Vec<[f32; 3]>,
+    /// Per-vertex wave amplitude scale in `[0.0, 1.0]` (`0.0` at mesh boundary edges, vertical
+    /// waterfall vertices, and attenuated on small indoor pools/troughs).
+    pub edge_damping: Vec<f32>,
+    /// Whether the mesh currently holds displaced wave vertices/normals.
+    pub displaced: bool,
+    /// Mesh-space rest bounds `(min, max)`.
+    pub rest_bounds: (Vec3, Vec3),
+}
+
+impl VisualLabWaterWaves {
+    /// Captures rest geometry and computes per-vertex shoreline/boundary & small-pool damping
+    /// weights for a water batch. Returns `None` if the batch has no horizontal water triangles
+    /// (e.g., a pure vertical/angled waterfall).
+    #[must_use]
+    pub fn from_geometry(
+        positions: &[[f32; 3]],
+        normals: &[[f32; 3]],
+        indices: &[u32],
+    ) -> Option<Self> {
+        let count = positions.len();
+        if count == 0 || normals.len() != count || indices.len() < 3 {
+            return None;
+        }
+
+        // Quantize positions to 1/4 Quake unit so vertices split by UV/lightmap seams along an
+        // interior shared edge are still recognized as shared.
+        let mut q_map: HashMap<[i32; 3], usize> = HashMap::with_capacity(count);
+        let mut vert_to_q: Vec<usize> = Vec::with_capacity(count);
+        let mut q_positions: Vec<Vec3> = Vec::new();
+        for p in positions {
+            let v = Vec3::from_array(*p);
+            let key = if v.is_finite() {
+                [
+                    (v.x * 4.0).round() as i32,
+                    (v.y * 4.0).round() as i32,
+                    (v.z * 4.0).round() as i32,
+                ]
+            } else {
+                [0, 0, 0]
+            };
+            let qid = *q_map.entry(key).or_insert_with(|| {
+                let id = q_positions.len();
+                q_positions.push(if v.is_finite() { v } else { Vec3::ZERO });
+                id
+            });
+            vert_to_q.push(qid);
+        }
+
+        // Collect horizontal water triangles and undirected quantized edge incidence counts.
+        let mut horiz_edges: HashMap<(usize, usize), u32> = HashMap::new();
+        let mut q_adj: Vec<Vec<(usize, f32)>> = vec![Vec::new(); q_positions.len()];
+        let mut horiz_vert_mask = vec![false; count];
+        let mut horiz_tri_count = 0usize;
+        let mut horiz_min = Vec3::splat(f32::INFINITY);
+        let mut horiz_max = Vec3::splat(f32::NEG_INFINITY);
+
+        for tri in indices.as_chunks::<3>().0 {
+            let (u0, u1, u2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+            if u0 >= count || u1 >= count || u2 >= count {
+                continue;
+            }
+            let p0 = Vec3::from_array(positions[u0]);
+            let p1 = Vec3::from_array(positions[u1]);
+            let p2 = Vec3::from_array(positions[u2]);
+            let n0 = Vec3::from_array(normals[u0]);
+            let n1 = Vec3::from_array(normals[u1]);
+            let n2 = Vec3::from_array(normals[u2]);
+            if !p0.is_finite()
+                || !p1.is_finite()
+                || !p2.is_finite()
+                || !is_horizontal_water_triangle(p0, p1, p2, n0, n1, n2)
+            {
+                continue;
+            }
+            horiz_tri_count += 1;
+            for &u in &[u0, u1, u2] {
+                if normals[u][1].abs() > WATER_HORIZONTAL_NORMAL_Y_MIN {
+                    horiz_vert_mask[u] = true;
+                }
+                let p = Vec3::from_array(positions[u]);
+                horiz_min = horiz_min.min(p);
+                horiz_max = horiz_max.max(p);
+            }
+            let q = [vert_to_q[u0], vert_to_q[u1], vert_to_q[u2]];
+            for &(a, b) in &[(q[0], q[1]), (q[1], q[2]), (q[2], q[0])] {
+                if a == b {
+                    continue;
+                }
+                let key = if a < b { (a, b) } else { (b, a) };
+                *horiz_edges.entry(key).or_insert(0) += 1;
+                let len = (q_positions[a] - q_positions[b]).xz().length();
+                q_adj[a].push((b, len));
+                q_adj[b].push((a, len));
+            }
+        }
+
+        if horiz_tri_count == 0 {
+            return None;
+        }
+
+        // Small indoor pool / trough attenuation based on horizontal extent.
+        let extent_x = (horiz_max.x - horiz_min.x).max(0.0);
+        let extent_z = (horiz_max.z - horiz_min.z).max(0.0);
+        let min_extent = extent_x.min(extent_z);
+        let pool_scale = smoothstep(48.0, 224.0, min_extent);
+
+        // Multi-source Dijkstra over the horizontal mesh graph from every boundary edge vertex
+        // (quantized edges with incidence == 1) to compute distance inward from shorelines/rims.
+        let mut q_dist: Vec<u32> = vec![u32::MAX; q_positions.len()];
+        let mut heap: BinaryHeap<Reverse<(u32, usize)>> = BinaryHeap::new();
+        for (&(a, b), &inc) in &horiz_edges {
+            if inc == 1 {
+                for v in [a, b] {
+                    if q_dist[v] != 0 {
+                        q_dist[v] = 0;
+                        heap.push(Reverse((0, v)));
+                    }
+                }
+            }
+        }
+        while let Some(Reverse((d, u))) = heap.pop() {
+            if d > q_dist[u] {
+                continue;
+            }
+            for &(v, edge_len) in &q_adj[u] {
+                let step = (edge_len * 16.0).round().clamp(1.0, 1_000_000.0) as u32;
+                let nd = d.saturating_add(step);
+                if nd < q_dist[v] {
+                    q_dist[v] = nd;
+                    heap.push(Reverse((nd, v)));
+                }
+            }
+        }
+
+        let mut edge_damping = Vec::with_capacity(count);
+        for (i, &is_horiz) in horiz_vert_mask.iter().enumerate() {
+            if !is_horiz || normals[i][1].abs() <= WATER_HORIZONTAL_NORMAL_Y_MIN {
+                edge_damping.push(0.0);
+                continue;
+            }
+            let d_fixed = q_dist[vert_to_q[i]];
+            let shore_factor = if d_fixed == 0 {
+                0.0
+            } else if d_fixed == u32::MAX {
+                1.0
+            } else {
+                let dist_units = (d_fixed as f32) / 16.0;
+                smoothstep(0.0, SHORE_DAMP_DISTANCE, dist_units)
+            };
+            edge_damping.push((shore_factor * pool_scale).clamp(0.0, 1.0));
+        }
+
+        let rest_bounds = positions
+            .iter()
+            .map(|p| Vec3::from_array(*p))
+            .filter(|p| p.is_finite())
+            .fold(None, |acc: Option<(Vec3, Vec3)>, p| {
+                Some(acc.map_or((p, p), |(lo, hi)| (lo.min(p), hi.max(p))))
+            })
+            .unwrap_or((Vec3::ZERO, Vec3::ZERO));
+
+        Some(Self {
+            rest_positions: positions.to_vec(),
+            rest_normals: normals.to_vec(),
+            edge_damping,
+            displaced: false,
+            rest_bounds,
+        })
+    }
+
+    /// Conservative mesh-space bounds covering every displaced wave pose (insert alongside
+    /// `NoAutoAabb`).
+    #[must_use]
+    pub fn padded_aabb(&self) -> Aabb {
+        let pad = Vec3::splat(WATER_WAVES_MAX_OFFSET);
+        Aabb::from_min_max(self.rest_bounds.0 - pad, self.rest_bounds.1 + pad)
+    }
+
+    /// Squared distance from `point` (mesh space) to the rest bounds.
+    fn distance_squared_to(&self, point: Vec3) -> f32 {
+        let (lo, hi) = self.rest_bounds;
+        (point.clamp(lo, hi) - point).length_squared()
+    }
+}
+
+/// Evaluates the multi-octave Gerstner/sinusoidal wave displacement and synchronized analytical
+/// surface normal in Bevy Y-up space for a rest vertex at `(x, z)` at `time_sec`.
+#[inline]
+#[must_use]
+pub fn evaluate_water_wave(
+    x: f32,
+    z: f32,
+    time_sec: f32,
+    damping: f32,
+    rest_normal: Vec3,
+) -> (Vec3, Vec3) {
+    if !damping.is_finite() || damping <= 1e-4 || !x.is_finite() || !z.is_finite() {
+        return (Vec3::ZERO, rest_normal);
+    }
+    let w = damping.clamp(0.0, 1.0);
+    let t = if time_sec.is_finite() { time_sec } else { 0.0 };
+
+    // Three directional wave octaves (swell, cross-swell, fine chop):
+    // `(dir_x, dir_z, freq, speed, amplitude, horiz_chop)`.
+    const OCTAVES: [(f32, f32, f32, f32, f32, f32); 3] = [
+        (0.84, 0.54, 0.018, 1.45, 2.40, 0.32),
+        (-0.62, 0.78, 0.029, 1.95, 1.35, 0.25),
+        (0.38, -0.92, 0.054, 2.65, 0.65, 0.16),
+    ];
+
+    let mut dx = 0.0_f32;
+    let mut dy = 0.0_f32;
+    let mut dz = 0.0_f32;
+    let mut dh_dx = 0.0_f32;
+    let mut dh_dz = 0.0_f32;
+
+    for &(dir_x, dir_z, freq, speed, amp, chop) in &OCTAVES {
+        let kx = dir_x * freq;
+        let kz = dir_z * freq;
+        let phase = kx * x + kz * z + speed * t;
+        let (s, c) = phase.sin_cos();
+        let a = amp * w;
+        dy += a * s;
+        let h_shift = a * chop * c;
+        dx += dir_x * h_shift;
+        dz += dir_z * h_shift;
+        dh_dx += a * kx * c;
+        dh_dz += a * kz * c;
+    }
+
+    let up_sign = if rest_normal.y < 0.0 { -1.0 } else { 1.0 };
+    let normal = (Vec3::new(-dh_dx, 1.0, -dh_dz) * up_sign).normalize_or(rest_normal);
+    (Vec3::new(dx, dy, dz), normal)
+}
+
+/// Displaces visible, within-distance horizontal water meshes with smooth multi-octave surface
+/// waves and synchronized analytical normals when Visual Lab `r_expWaterWaves` is active, and
+/// restores exact rest geometry bit-for-bit when toggled off, `r_waterQuality 0`, or Classic
+/// (`#308`).
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn update_water_waves_system(
+    time: Res<Time>,
+    config: Res<VisualLabConfig>,
+    settings: Res<RenderSettings>,
+    loaded_map: Res<LoadedMapAssets>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    cameras: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
+    mut query: Query<(
+        &mut VisualLabWaterWaves,
+        &Mesh3d,
+        Option<&Visibility>,
+        Option<&ViewVisibility>,
+        Option<&GlobalTransform>,
+        Option<&PvsCluster>,
+    )>,
+    mut eyes: Local<Vec<Vec3>>,
+    mut normal_scratch: Local<Vec<[f32; 3]>>,
+) {
+    if query.is_empty() {
+        return;
+    }
+    let eff = config.effective(settings.preset, loaded_map.map_name.as_deref());
+    let active = eff.water_waves && settings.water_quality() > 0.05;
+    let t = time.elapsed_secs();
+
+    eyes.clear();
+    if active {
+        eyes.extend(
+            cameras
+                .iter()
+                .filter(|(cam, _)| cam.is_active)
+                .map(|(_, tf)| tf.translation()),
+        );
+    }
+    let max_d2 = WATER_WAVES_MAX_DISTANCE * WATER_WAVES_MAX_DISTANCE;
+
+    for (mut waves, mesh_handle, vis, view_vis, global_tf, _pvs) in &mut query {
+        if !active {
+            if waves.displaced {
+                if let Some(mut mesh) = meshes.get_mut(&mesh_handle.0) {
+                    if let Some(VertexAttributeValues::Float32x3(pos)) =
+                        mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION)
+                        && pos.len() == waves.rest_positions.len()
+                    {
+                        pos.copy_from_slice(&waves.rest_positions);
+                    }
+                    if let Some(VertexAttributeValues::Float32x3(nrm)) =
+                        mesh.attribute_mut(Mesh::ATTRIBUTE_NORMAL)
+                        && nrm.len() == waves.rest_normals.len()
+                    {
+                        nrm.copy_from_slice(&waves.rest_normals);
+                    }
+                }
+                waves.displaced = false;
+            }
+            continue;
+        }
+
+        if matches!(vis, Some(Visibility::Hidden)) || view_vis.is_some_and(|v| !v.get()) {
+            continue;
+        }
+        if !eyes.is_empty() {
+            let to_local = global_tf.map(|tf| tf.affine().inverse());
+            let near = eyes.iter().any(|&eye| {
+                let local = to_local.map_or(eye, |inv| inv.transform_point3(eye));
+                waves.distance_squared_to(local) <= max_d2
+            });
+            if !near {
+                continue;
+            }
+        }
+
+        let Some(mut mesh) = meshes.get_mut(&mesh_handle.0) else {
+            continue;
+        };
+        let count = waves.rest_positions.len();
+        if waves.rest_normals.len() != count || waves.edge_damping.len() != count {
+            continue;
+        }
+
+        normal_scratch.clear();
+        normal_scratch.reserve(count);
+        let mut wrote_positions = false;
+        if let Some(VertexAttributeValues::Float32x3(pos)) =
+            mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION)
+            && pos.len() == count
+        {
+            for i in 0..count {
+                let rest_p = waves.rest_positions[i];
+                let rest_n = Vec3::from_array(waves.rest_normals[i]);
+                let damp = waves.edge_damping[i];
+                if damp <= 1e-4 {
+                    pos[i] = rest_p;
+                    normal_scratch.push(waves.rest_normals[i]);
+                    continue;
+                }
+                let (disp, nrm) = evaluate_water_wave(rest_p[0], rest_p[2], t, damp, rest_n);
+                pos[i] = [rest_p[0] + disp.x, rest_p[1] + disp.y, rest_p[2] + disp.z];
+                normal_scratch.push(nrm.to_array());
+            }
+            wrote_positions = true;
+        }
+        if wrote_positions {
+            if let Some(VertexAttributeValues::Float32x3(nrm)) =
+                mesh.attribute_mut(Mesh::ATTRIBUTE_NORMAL)
+                && nrm.len() == normal_scratch.len()
+            {
+                nrm.copy_from_slice(&normal_scratch);
+            }
+            waves.displaced = true;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::asset::{AssetPlugin, RenderAssetUsages};
+    use bevy::mesh::{Indices, PrimitiveTopology};
+    use etgold_bsp::{
+        BSP_MAGIC, BSP_VERSION, BspBrush, BspBrushSide, BspDrawVert, BspFace, BspHeader, BspLeaf,
+        BspMap, BspModel, BspNode, BspPlane, BspShader, BspVisData, FaceType, LUMP_COUNT,
+        LightGrid, LumpDirEntry,
+    };
+    use etgold_physics::{CONTENTS_SOLID, CONTENTS_WATER, ClipMap, MASK_WATER};
+
+    use super::*;
+    use crate::render::presets::VisualPreset;
+
+    fn make_quad(
+        size: f32,
+        normal: [f32; 3],
+    ) -> (
+        Vec<[f32; 3]>,
+        Vec<[f32; 3]>,
+        Vec<[f32; 2]>,
+        Vec<[f32; 2]>,
+        Vec<[f32; 4]>,
+        Vec<[f32; 4]>,
+        Vec<u32>,
+    ) {
+        let positions = if normal[1].abs() > 0.5 {
+            vec![
+                [0.0, 0.0, 0.0],
+                [size, 0.0, 0.0],
+                [size, 0.0, size],
+                [0.0, 0.0, size],
+            ]
+        } else {
+            vec![
+                [0.0, 0.0, 0.0],
+                [size, 0.0, 0.0],
+                [size, size, 0.0],
+                [0.0, size, 0.0],
+            ]
+        };
+        let normals = vec![normal; 4];
+        let uv0s = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        let uv1s = uv0s.clone();
+        let colors = vec![[1.0, 1.0, 1.0, 1.0]; 4];
+        let tangents = vec![[0.0; 4]; 4];
+        let indices = vec![0, 2, 1, 0, 3, 2];
+        (positions, normals, uv0s, uv1s, colors, tangents, indices)
+    }
+
+    #[test]
+    fn water_subdivision_enforces_vertex_budget_and_skips_waterfalls() {
+        // Horizontal 512x512 ocean quad subdivides cleanly at tier 1 & tier 2 with finite attrs.
+        let (mut p, mut n, mut uv0, mut uv1, mut c, mut t, mut idx) =
+            make_quad(512.0, [0.0, 1.0, 0.0]);
+        let mut budget = MAX_ADAPTIVE_WATER_VERTICES;
+        let added = subdivide_horizontal_water_mesh(
+            &mut WaterSubdivGeometry {
+                positions: &mut p,
+                normals: &mut n,
+                uv0s: &mut uv0,
+                uv1s: &mut uv1,
+                colors: &mut c,
+                tangents: &mut t,
+                indices: &mut idx,
+            },
+            1,
+            &mut budget,
+        );
+        assert!(added > 0, "horizontal quad should subdivide at tier 1");
+        assert_eq!(budget, MAX_ADAPTIVE_WATER_VERTICES - added);
+        assert_eq!(p.len(), 4 + added);
+        assert_eq!(n.len(), p.len());
+        assert_eq!(uv0.len(), p.len());
+        assert!(p.iter().all(|v| Vec3::from_array(*v).is_finite()));
+        assert!(n.iter().all(|v| Vec3::from_array(*v).is_finite()));
+
+        // Vertical waterfall quad is skipped untouched.
+        let (mut wp, mut wn, mut wuv0, mut wuv1, mut wc, mut wt, mut widx) =
+            make_quad(512.0, [0.0, 0.0, 1.0]);
+        let mut wf_budget = MAX_ADAPTIVE_WATER_VERTICES;
+        let wf_added = subdivide_horizontal_water_mesh(
+            &mut WaterSubdivGeometry {
+                positions: &mut wp,
+                normals: &mut wn,
+                uv0s: &mut wuv0,
+                uv1s: &mut wuv1,
+                colors: &mut wc,
+                tangents: &mut wt,
+                indices: &mut widx,
+            },
+            2,
+            &mut wf_budget,
+        );
+        assert_eq!(wf_added, 0, "vertical waterfall must never be subdivided");
+        assert_eq!(wp.len(), 4);
+        assert!(VisualLabWaterWaves::from_geometry(&wp, &wn, &widx).is_none());
+
+        // Strict budget cap: many huge ocean quads can never exceed MAX_ADAPTIVE_WATER_VERTICES.
+        let mut cap_budget = 256usize;
+        let mut total_added = 0usize;
+        for _ in 0..40 {
+            let (mut gp, mut gn, mut gu0, mut gu1, mut gc, mut gt, mut gidx) =
+                make_quad(1024.0, [0.0, 1.0, 0.0]);
+            total_added += subdivide_horizontal_water_mesh(
+                &mut WaterSubdivGeometry {
+                    positions: &mut gp,
+                    normals: &mut gn,
+                    uv0s: &mut gu0,
+                    uv1s: &mut gu1,
+                    colors: &mut gc,
+                    tangents: &mut gt,
+                    indices: &mut gidx,
+                },
+                2,
+                &mut cap_budget,
+            );
+        }
+        assert!(
+            total_added <= 256,
+            "added {total_added} exceeded budget 256"
+        );
+    }
+
+    #[test]
+    fn edge_and_small_pool_damping_pin_boundaries_and_attenuate_basins() {
+        // Large subdivided ocean quad: boundary vertices pinned (0.0), interior vertices > 0.5.
+        let (mut p, mut n, mut uv0, mut uv1, mut c, mut t, mut idx) =
+            make_quad(512.0, [0.0, 1.0, 0.0]);
+        let mut budget = MAX_ADAPTIVE_WATER_VERTICES;
+        subdivide_horizontal_water_mesh(
+            &mut WaterSubdivGeometry {
+                positions: &mut p,
+                normals: &mut n,
+                uv0s: &mut uv0,
+                uv1s: &mut uv1,
+                colors: &mut c,
+                tangents: &mut t,
+                indices: &mut idx,
+            },
+            2,
+            &mut budget,
+        );
+        let ocean = VisualLabWaterWaves::from_geometry(&p, &n, &idx).expect("ocean waves");
+        let max_ocean_damp = ocean.edge_damping.iter().copied().fold(0.0_f32, f32::max);
+        assert!(
+            max_ocean_damp > 0.9,
+            "ocean center should have full wave amplitude"
+        );
+        for (pos, &damp) in ocean.rest_positions.iter().zip(&ocean.edge_damping) {
+            let on_border = pos[0] <= 0.1 || pos[0] >= 511.9 || pos[2] <= 0.1 || pos[2] >= 511.9;
+            if on_border {
+                assert_eq!(damp, 0.0, "boundary vertex at {pos:?} must be pinned");
+            }
+        }
+
+        // Small indoor basin (64x64): strongly attenuated even at center.
+        let (mut sp, mut sn, mut suv0, mut suv1, mut sc, mut st, mut sidx) =
+            make_quad(64.0, [0.0, 1.0, 0.0]);
+        let mut sbudget = MAX_ADAPTIVE_WATER_VERTICES;
+        subdivide_horizontal_water_mesh(
+            &mut WaterSubdivGeometry {
+                positions: &mut sp,
+                normals: &mut sn,
+                uv0s: &mut suv0,
+                uv1s: &mut suv1,
+                colors: &mut sc,
+                tangents: &mut st,
+                indices: &mut sidx,
+            },
+            2,
+            &mut sbudget,
+        );
+        let pool = VisualLabWaterWaves::from_geometry(&sp, &sn, &sidx).expect("small pool");
+        let max_pool_damp = pool.edge_damping.iter().copied().fold(0.0_f32, f32::max);
+        assert!(
+            max_pool_damp < 0.05,
+            "small indoor basin should be strongly attenuated, got {max_pool_damp}"
+        );
+    }
+
+    #[test]
+    fn water_waves_animate_live_and_restore_bit_for_bit_on_classic_or_water_quality_zero() {
+        let (mut p, mut n, mut uv0, mut uv1, mut c, mut t, mut idx) =
+            make_quad(512.0, [0.0, 1.0, 0.0]);
+        let mut budget = MAX_ADAPTIVE_WATER_VERTICES;
+        subdivide_horizontal_water_mesh(
+            &mut WaterSubdivGeometry {
+                positions: &mut p,
+                normals: &mut n,
+                uv0s: &mut uv0,
+                uv1s: &mut uv1,
+                colors: &mut c,
+                tangents: &mut t,
+                indices: &mut idx,
+            },
+            1,
+            &mut budget,
+        );
+        let waves = VisualLabWaterWaves::from_geometry(&p, &n, &idx).expect("waves");
+        let rest_pos = waves.rest_positions.clone();
+        let rest_nrm = waves.rest_normals.clone();
+
+        let mut mesh = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::default(),
+        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, p)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, n);
+        mesh.insert_indices(Indices::U32(idx));
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Mesh>()
+            .insert_resource(RenderSettings::with_preset(VisualPreset::Enhanced))
+            .init_resource::<LoadedMapAssets>()
+            .init_resource::<VisualLabConfig>()
+            .add_systems(Update, update_water_waves_system);
+
+        let mesh_handle = app.world_mut().resource_mut::<Assets<Mesh>>().add(mesh);
+        app.world_mut().spawn((waves, Mesh3d(mesh_handle.clone())));
+
+        // Enable water waves and advance time.
+        {
+            let mut cfg = app.world_mut().resource_mut::<VisualLabConfig>();
+            cfg.enabled = true;
+            cfg.water_waves = true;
+        }
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_millis(500));
+        app.update();
+
+        let displaced_pos = match app
+            .world()
+            .resource::<Assets<Mesh>>()
+            .get(&mesh_handle)
+            .unwrap()
+            .attribute(Mesh::ATTRIBUTE_POSITION)
+            .unwrap()
+        {
+            VertexAttributeValues::Float32x3(v) => v.clone(),
+            _ => panic!("expected Float32x3"),
+        };
+        assert_ne!(
+            displaced_pos, rest_pos,
+            "interior water vertices must displace"
+        );
+        assert!(
+            displaced_pos
+                .iter()
+                .all(|v| Vec3::from_array(*v).is_finite()),
+            "all displaced water positions must be finite"
+        );
+
+        // Classic preset restores exact rest positions & normals bit-for-bit.
+        app.world_mut()
+            .insert_resource(RenderSettings::with_preset(VisualPreset::Classic));
+        app.update();
+        let mesh_ref = app
+            .world()
+            .resource::<Assets<Mesh>>()
+            .get(&mesh_handle)
+            .unwrap();
+        let restored_pos = match mesh_ref.attribute(Mesh::ATTRIBUTE_POSITION).unwrap() {
+            VertexAttributeValues::Float32x3(v) => v,
+            _ => panic!("expected Float32x3"),
+        };
+        let restored_nrm = match mesh_ref.attribute(Mesh::ATTRIBUTE_NORMAL).unwrap() {
+            VertexAttributeValues::Float32x3(v) => v,
+            _ => panic!("expected Float32x3"),
+        };
+        assert_eq!(restored_pos, &rest_pos);
+        assert_eq!(restored_nrm, &rest_nrm);
+
+        // Re-enable Enhanced, then verify `r_waterQuality 0` also restores bit-for-bit.
+        app.world_mut()
+            .insert_resource(RenderSettings::with_preset(VisualPreset::Enhanced));
+        app.update();
+        app.world_mut()
+            .resource_mut::<RenderSettings>()
+            .overrides
+            .water_quality = Some(0);
+        app.update();
+        let mesh_ref = app
+            .world()
+            .resource::<Assets<Mesh>>()
+            .get(&mesh_handle)
+            .unwrap();
+        let restored_pos_wq0 = match mesh_ref.attribute(Mesh::ATTRIBUTE_POSITION).unwrap() {
+            VertexAttributeValues::Float32x3(v) => v,
+            _ => panic!("expected Float32x3"),
+        };
+        assert_eq!(restored_pos_wq0, &rest_pos);
+    }
+
+    #[test]
+    fn synthetic_ibsp_water_subdivision_leaves_clipmap_invariant() {
+        // Synthetic IBSP with a water brush volume [0..512, 0..512, -128..0].
+        let planes = vec![
+            BspPlane {
+                normal: glam::Vec3::X,
+                dist: 0.0,
+            },
+            BspPlane {
+                normal: glam::Vec3::X,
+                dist: 512.0,
+            },
+            BspPlane {
+                normal: -glam::Vec3::X,
+                dist: 0.0,
+            },
+            BspPlane {
+                normal: glam::Vec3::Y,
+                dist: 512.0,
+            },
+            BspPlane {
+                normal: -glam::Vec3::Y,
+                dist: 0.0,
+            },
+            BspPlane {
+                normal: glam::Vec3::Z,
+                dist: 0.0,
+            },
+            BspPlane {
+                normal: -glam::Vec3::Z,
+                dist: 128.0,
+            },
+        ];
+        let brush_sides: Vec<BspBrushSide> = (1..=6)
+            .map(|plane_num| BspBrushSide {
+                plane_num,
+                shader_num: 0,
+            })
+            .collect();
+        let bsp = BspMap {
+            header: BspHeader {
+                magic: BSP_MAGIC,
+                version: BSP_VERSION,
+                lumps: [LumpDirEntry {
+                    offset: 0,
+                    length: 0,
+                }; LUMP_COUNT],
+            },
+            entities: Vec::new(),
+            shaders: vec![BspShader {
+                name: "textures/liquids/ocean".to_owned(),
+                surface_flags: 0,
+                content_flags: (CONTENTS_WATER | CONTENTS_SOLID) as i32,
+            }],
+            planes,
+            nodes: vec![BspNode {
+                plane: 0,
+                children: [-1, -2],
+                mins: [-1024, -1024, -1024],
+                maxs: [1024, 1024, 1024],
+            }],
+            leaves: vec![
+                BspLeaf {
+                    cluster: 0,
+                    area: 0,
+                    mins: [0, -1024, -1024],
+                    maxs: [1024, 1024, 1024],
+                    first_leaf_face: 0,
+                    num_leaf_faces: 1,
+                    first_leaf_brush: 0,
+                    num_leaf_brushes: 1,
+                },
+                BspLeaf {
+                    cluster: 1,
+                    area: 0,
+                    mins: [-1024, -1024, -1024],
+                    maxs: [0, 1024, 1024],
+                    first_leaf_face: 0,
+                    num_leaf_faces: 1,
+                    first_leaf_brush: 0,
+                    num_leaf_brushes: 1,
+                },
+            ],
+            leaf_faces: vec![0],
+            leaf_brushes: vec![0],
+            models: vec![BspModel {
+                mins: glam::Vec3::splat(-1024.0),
+                maxs: glam::Vec3::splat(1024.0),
+                first_face: 0,
+                num_faces: 1,
+                first_brush: 0,
+                num_brushes: 1,
+            }],
+            brushes: vec![BspBrush {
+                first_side: 0,
+                num_sides: 6,
+                shader_num: 0,
+            }],
+            brush_sides,
+            draw_verts: vec![
+                BspDrawVert {
+                    position: glam::Vec3::new(0.0, 0.0, 0.0),
+                    uv0: glam::Vec2::ZERO,
+                    uv1: glam::Vec2::ZERO,
+                    normal: glam::Vec3::Z,
+                    color: [255; 4],
+                },
+                BspDrawVert {
+                    position: glam::Vec3::new(512.0, 0.0, 0.0),
+                    uv0: glam::Vec2::X,
+                    uv1: glam::Vec2::ZERO,
+                    normal: glam::Vec3::Z,
+                    color: [255; 4],
+                },
+                BspDrawVert {
+                    position: glam::Vec3::new(512.0, 512.0, 0.0),
+                    uv0: glam::Vec2::ONE,
+                    uv1: glam::Vec2::ZERO,
+                    normal: glam::Vec3::Z,
+                    color: [255; 4],
+                },
+                BspDrawVert {
+                    position: glam::Vec3::new(0.0, 512.0, 0.0),
+                    uv0: glam::Vec2::Y,
+                    uv1: glam::Vec2::ZERO,
+                    normal: glam::Vec3::Z,
+                    color: [255; 4],
+                },
+            ],
+            draw_indexes: vec![0, 1, 2, 0, 2, 3],
+            fogs: Vec::new(),
+            faces: vec![BspFace {
+                shader_num: 0,
+                fog_num: -1,
+                face_type: FaceType::Planar,
+                first_vert: 0,
+                num_verts: 4,
+                first_index: 0,
+                num_indexes: 6,
+                lightmap_num: -1,
+                lightmap_x: 0,
+                lightmap_y: 0,
+                lightmap_width: 0,
+                lightmap_height: 0,
+                lightmap_origin: glam::Vec3::ZERO,
+                lightmap_vecs: [glam::Vec3::X, glam::Vec3::Y, glam::Vec3::Z],
+                patch_width: 0,
+                patch_height: 0,
+            }],
+            lightmaps: Vec::new(),
+            light_grid: LightGrid::empty(),
+            vis_data: BspVisData::default(),
+        };
+
+        let clip_before = ClipMap::from_bsp(&bsp);
+        let trace_before = clip_before.box_trace(
+            glam::Vec3::new(256.0, 256.0, 64.0),
+            glam::Vec3::new(256.0, 256.0, -64.0),
+            glam::Vec3::ZERO,
+            glam::Vec3::ZERO,
+            0,
+            MASK_WATER,
+        );
+
+        // Perform visual-only subdivision on extracted Bevy vertices (never mutates `bsp`).
+        let mut p: Vec<[f32; 3]> = bsp
+            .draw_verts
+            .iter()
+            .map(|v| crate::render::coords::et_to_bevy_pos(v.position).to_array())
+            .collect();
+        let mut n: Vec<[f32; 3]> = bsp
+            .draw_verts
+            .iter()
+            .map(|v| crate::render::coords::et_to_bevy_normal(v.normal).to_array())
+            .collect();
+        let mut uv0 = vec![[0.0; 2]; 4];
+        let mut uv1 = vec![[0.0; 2]; 4];
+        let mut colors = vec![[1.0; 4]; 4];
+        let mut tangents = vec![[0.0; 4]; 4];
+        let mut idx = vec![0u32, 1, 2, 0, 2, 3];
+        let mut budget = MAX_ADAPTIVE_WATER_VERTICES;
+        let added = subdivide_horizontal_water_mesh(
+            &mut WaterSubdivGeometry {
+                positions: &mut p,
+                normals: &mut n,
+                uv0s: &mut uv0,
+                uv1s: &mut uv1,
+                colors: &mut colors,
+                tangents: &mut tangents,
+                indices: &mut idx,
+            },
+            2,
+            &mut budget,
+        );
+        assert!(added > 0);
+
+        let clip_after = ClipMap::from_bsp(&bsp);
+        let trace_after = clip_after.box_trace(
+            glam::Vec3::new(256.0, 256.0, 64.0),
+            glam::Vec3::new(256.0, 256.0, -64.0),
+            glam::Vec3::ZERO,
+            glam::Vec3::ZERO,
+            0,
+            MASK_WATER,
+        );
+        assert_eq!(trace_before, trace_after);
+        assert_eq!(clip_before.brush_count(), clip_after.brush_count());
+    }
+}

@@ -11,18 +11,28 @@
 //! (map-derived runtime assets, IBL / ceiling textures, patch tessellation, PBR sidecars),
 //! [`camera`], [`lights`], [`materials`], [`foliage`], [`underwater`] and [`diagnostics`].
 
+pub mod alpha_shadows;
 pub mod assets;
 pub mod camera;
 pub mod config;
+pub mod contact_shadows;
 pub mod diagnostics;
 pub mod foliage;
 pub mod lights;
 pub mod materials;
+pub mod mood;
+pub mod ray_tracing;
+pub mod tinted_glass;
 pub mod underwater;
+pub mod water_waves;
 
 #[cfg(test)]
 mod tests;
 
+pub use alpha_shadows::{
+    ALPHA_SHADOW_MAX_DISTANCE, AlphaCutoutShadowBatch, compute_batch_bounds_sphere,
+    is_alpha_cutout_shadow_eligible, update_alpha_shadows_system,
+};
 pub use assets::{
     ALLOWED_PBR_SIDECAR_SUFFIXES, MAX_ADAPTIVE_PATCH_VERTICES, PBR_SIDECAR_SUBDIR,
     VisualLabRuntimeAssets, adaptive_patch_subdivisions, build_fallback_hemisphere_cubemap,
@@ -30,11 +40,14 @@ pub use assets::{
     ensure_neutral_fallback_image, refresh_visual_lab_map_assets_system,
     resolve_cosmetic_sidecar_image,
 };
-pub use camera::{VisualLabFogVolume, apply_visual_lab_camera_system};
+pub use camera::{VisualLabFogVolume, apply_visual_lab_camera_system, resolved_mip_bias};
 pub use config::{
-    EffectiveVisualLab, VISUAL_LAB_CVARS, VisualLabAaMode, VisualLabConfig, canonical_map_stem,
-    register_visual_lab_cvars_system, reset_all_visual_lab_cvars, sync_visual_lab_cvars_system,
-    toggle_map_disabled_in_cvars,
+    EffectiveVisualLab, VISUAL_LAB_CVARS, VisualLabAaMode, VisualLabConfig, VisualLabMoodPreset,
+    VisualLabShadowFilter, canonical_map_stem, register_visual_lab_cvars_system,
+    reset_all_visual_lab_cvars, sync_visual_lab_cvars_system, toggle_map_disabled_in_cvars,
+};
+pub use contact_shadows::{
+    ContactShadowsPlugin, ContactShadowsSettings, contact_shadows_for, sync_contact_shadows_system,
 };
 pub use diagnostics::{
     FRAME_DELTA_MIN_SAMPLES, FRAME_DELTA_SETTLE_FRAMES, FeatureNoteInputs, FeatureStatus,
@@ -42,7 +55,25 @@ pub use diagnostics::{
     compute_feature_notes, update_visual_lab_diagnostics_system,
 };
 pub use foliage::{VisualLabFoliageSway, update_foliage_sway_system};
-pub use lights::{MAX_DYNAMIC_SHADOW_LIGHTS, update_visual_lab_lights_system};
+pub use lights::{
+    MAX_DYNAMIC_SHADOW_LIGHTS, MAX_VOLUMETRIC_LOCAL_LIGHTS, update_visual_lab_lights_system,
+};
 pub use materials::{
     VISUAL_LAB_SYNC_EXP_FLAGS, VisualLabMaterialSyncState, sync_visual_lab_materials_system,
+};
+pub use mood::{
+    MoodAtmosphereParams, apply_mood_to_fog_color, apply_mood_to_sky_horizon,
+    apply_mood_to_sun_color, compose_color_grading, mood_params,
+};
+pub use ray_tracing::{
+    RayTracingCapability, RayTracingProbePlugin, RayTracingProbeSlot, evaluate_rt_capability,
+    sync_ray_tracing_capability_system,
+};
+pub use tinted_glass::{
+    MAX_TINTED_GLASS_COOKIES, TintedGlassCookieEntity, TintedGlassProjectionSpec,
+    TintedGlassProjections, extract_tinted_glass_projections, update_tinted_glass_shadows_system,
+};
+pub use water_waves::{
+    MAX_ADAPTIVE_WATER_VERTICES, VisualLabWaterWaves, WaterSubdivGeometry, evaluate_water_wave,
+    subdivide_horizontal_water_mesh, update_water_waves_system, water_tessellation_target_edge,
 };

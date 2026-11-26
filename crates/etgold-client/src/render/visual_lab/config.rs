@@ -54,6 +54,28 @@ pub const VISUAL_LAB_CVARS: &[(&str, &str)] = &[
     ("r_expSkyAtmosphere", "0"),
     // #202 Local cosmetic PBR sidecar loader
     ("r_expPbrSidecars", "0"),
+    // #307 Lit smoke, dust & explosion particles
+    ("r_expParticleLighting", "0"),
+    // #308 Water mesh subdivision & vertex-animated surface waves
+    ("r_expWaterTessellation", "0"),
+    ("r_expWaterWaves", "0"),
+    // #309 Alpha-cutout & foliage sun shadows
+    ("r_expAlphaShadows", "0"),
+    // #310 Local point-light volumetric scattering
+    ("r_expVolumetricLocalLights", "0"),
+    // #311 Manual texture mip bias
+    ("r_expMipBias", "0.00"),
+    // #312 Opt-in camera & object motion blur scale
+    ("r_expMotionBlur", "0.00"),
+    // #313 Shadow softness filtering & screen-space contact shadows
+    ("r_expShadowFilter", "inherit"),
+    ("r_expContactShadows", "0"),
+    // #314 Tinted alpha / stained-glass sun light projections
+    ("r_expTintedGlassShadows", "0"),
+    // #315 Atmospheric timecycle / mood grading override
+    ("r_expMoodPreset", "map"),
+    // #316 Hardware ray-traced GI & shadows feasibility gate
+    ("r_expRayTracing", "0"),
 ];
 
 /// Experimental anti-aliasing override mode (`r_expAaMode`, `#198`).
@@ -98,6 +120,126 @@ impl VisualLabAaMode {
             Self::Taa => "TAA (Temporal)",
         }
     }
+}
+
+/// Experimental shadow filtering method override (`r_expShadowFilter`, `#313`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Reflect)]
+pub enum VisualLabShadowFilter {
+    /// Keep Bevy's default shadow filtering (`Hardware2x2` / preset default).
+    #[default]
+    Inherit,
+    /// Hardware 2x2 PCF (crisp, fastest).
+    Hardware2x2,
+    /// Smooth Gaussian 13-tap filter (Castano13).
+    Gaussian,
+    /// Jittered Temporal filter (Jimenez14; pairs best with TAA).
+    Temporal,
+}
+
+impl VisualLabShadowFilter {
+    /// Parses `r_expShadowFilter` (`"inherit"`/`"0"`, `"hardware2x2"`/`"1"`, `"gaussian"`/`"2"`, `"temporal"`/`"3"`).
+    #[must_use]
+    pub fn parse_cvar(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "hardware2x2" | "hardware" | "1" => Self::Hardware2x2,
+            "gaussian" | "castano13" | "2" => Self::Gaussian,
+            "temporal" | "jimenez14" | "3" => Self::Temporal,
+            _ => Self::Inherit,
+        }
+    }
+
+    /// Canonical cvar value.
+    #[must_use]
+    pub const fn cvar_value(self) -> &'static str {
+        match self {
+            Self::Inherit => "inherit",
+            Self::Hardware2x2 => "hardware2x2",
+            Self::Gaussian => "gaussian",
+            Self::Temporal => "temporal",
+        }
+    }
+
+    /// Human-readable label for Options UI.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Inherit => "Inherit (Default)",
+            Self::Hardware2x2 => "Hardware 2x2 (Crisp)",
+            Self::Gaussian => "Gaussian (Smooth)",
+            Self::Temporal => "Temporal (Jittered / TAA)",
+        }
+    }
+
+    /// All selectable modes in UI order.
+    pub const ALL: [Self; 4] = [
+        Self::Inherit,
+        Self::Hardware2x2,
+        Self::Gaussian,
+        Self::Temporal,
+    ];
+}
+
+/// Experimental atmospheric timecycle / mood grading preset (`r_expMoodPreset`, `#315`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Reflect)]
+pub enum VisualLabMoodPreset {
+    /// Default: untouched map atmosphere & grading.
+    #[default]
+    Map,
+    /// Warm late-afternoon sunlight, amber horizon & soft golden highlights.
+    GoldenHour,
+    /// Cool overcast daylight with softer contrast and desaturated slate haze.
+    Overcast,
+    /// Cool silver-blue moonlit atmosphere (keeps silhouettes readable).
+    Moonlit,
+    /// Desaturated high-character archival war-film colour grade.
+    WarFilm,
+}
+
+impl VisualLabMoodPreset {
+    /// Parses `r_expMoodPreset`.
+    #[must_use]
+    pub fn parse_cvar(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "golden_hour" | "golden" | "1" => Self::GoldenHour,
+            "overcast" | "2" => Self::Overcast,
+            "moonlit" | "night" | "3" => Self::Moonlit,
+            "war_film" | "warfilm" | "film" | "4" => Self::WarFilm,
+            _ => Self::Map,
+        }
+    }
+
+    /// Canonical cvar value.
+    #[must_use]
+    pub const fn cvar_value(self) -> &'static str {
+        match self {
+            Self::Map => "map",
+            Self::GoldenHour => "golden_hour",
+            Self::Overcast => "overcast",
+            Self::Moonlit => "moonlit",
+            Self::WarFilm => "war_film",
+        }
+    }
+
+    /// Human-readable label for Options UI.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Map => "Map Default",
+            Self::GoldenHour => "Golden Hour",
+            Self::Overcast => "Overcast",
+            Self::Moonlit => "Moonlit",
+            Self::WarFilm => "War Film",
+        }
+    }
+
+    /// All selectable presets in UI order.
+    pub const ALL: [Self; 5] = [
+        Self::Map,
+        Self::GoldenHour,
+        Self::Overcast,
+        Self::Moonlit,
+        Self::WarFilm,
+    ];
 }
 
 /// Live configuration mirrored from all `r_exp*` cvars (`#187`–`#202`).
@@ -154,6 +296,30 @@ pub struct VisualLabConfig {
     pub sky_atmosphere: bool,
     /// `#202`: Local client-side cosmetic PBR sidecar loader (`*_n`, `*_r`, `*_m`, `*_h`).
     pub pbr_sidecars: bool,
+    /// `#307`: Lit smoke, dust & explosion particles (BSP lightgrid + sun + combat lights).
+    pub particle_lighting: bool,
+    /// `#308`: Visual-only water mesh subdivision tier (`0` = stock, `1` = medium, `2` = high; map reload).
+    pub water_tessellation: u8,
+    /// `#308`: Vertex-animated Gerstner/sinusoidal surface waves on horizontal water.
+    pub water_waves: bool,
+    /// `#309`: Alpha-cutout (`AlphaMode::Mask`) & foliage sun shadow casting.
+    pub alpha_shadows: bool,
+    /// `#310`: Local point-light volumetric scattering on PVS-budgeted fire/combat lights.
+    pub volumetric_local_lights: bool,
+    /// `#311`: Manual camera texture mipmap LOD bias (`-1.5..=0.5`, `0.0` = disabled).
+    pub mip_bias: f32,
+    /// `#312`: Opt-in camera & object motion blur scale (`0.0..=1.0`, `0.0` = disabled).
+    pub motion_blur: f32,
+    /// `#313`: Camera shadow filtering method override (`inherit`/`hardware2x2`/`gaussian`/`temporal`).
+    pub shadow_filter: VisualLabShadowFilter,
+    /// `#313`: Screen-space depth-prepass contact shadows along sun direction.
+    pub contact_shadows: bool,
+    /// `#314`: Raster stained/tinted-glass sunlight projection cookies.
+    pub tinted_glass_shadows: bool,
+    /// `#315`: Atmospheric timecycle / mood grading preset (`map` = untouched).
+    pub mood_preset: VisualLabMoodPreset,
+    /// `#316`: Hardware ray-tracing feasibility gate (auto-bypasses when unsupported / unavailable).
+    pub ray_tracing: bool,
 }
 
 impl Default for VisualLabConfig {
@@ -184,6 +350,18 @@ impl Default for VisualLabConfig {
             combat_debris: false,
             sky_atmosphere: false,
             pbr_sidecars: false,
+            particle_lighting: false,
+            water_tessellation: 0,
+            water_waves: false,
+            alpha_shadows: false,
+            volumetric_local_lights: false,
+            mip_bias: 0.0,
+            motion_blur: 0.0,
+            shadow_filter: VisualLabShadowFilter::Inherit,
+            contact_shadows: false,
+            tinted_glass_shadows: false,
+            mood_preset: VisualLabMoodPreset::Map,
+            ray_tracing: false,
         }
     }
 }
@@ -286,6 +464,42 @@ impl VisualLabConfig {
         if let Some(v) = reg.get_bool("r_expPbrSidecars") {
             cfg.pbr_sidecars = v;
         }
+        if let Some(v) = reg.get_bool("r_expParticleLighting") {
+            cfg.particle_lighting = v;
+        }
+        if let Some(v) = reg.get_i32("r_expWaterTessellation") {
+            cfg.water_tessellation = v.clamp(0, 2) as u8;
+        }
+        if let Some(v) = reg.get_bool("r_expWaterWaves") {
+            cfg.water_waves = v;
+        }
+        if let Some(v) = reg.get_bool("r_expAlphaShadows") {
+            cfg.alpha_shadows = v;
+        }
+        if let Some(v) = reg.get_bool("r_expVolumetricLocalLights") {
+            cfg.volumetric_local_lights = v;
+        }
+        if let Some(v) = reg.get_f32("r_expMipBias").filter(|v| v.is_finite()) {
+            cfg.mip_bias = v.clamp(-1.5, 0.5);
+        }
+        if let Some(v) = reg.get_f32("r_expMotionBlur").filter(|v| v.is_finite()) {
+            cfg.motion_blur = v.clamp(0.0, 1.0);
+        }
+        if let Some(v) = reg.get_str("r_expShadowFilter") {
+            cfg.shadow_filter = VisualLabShadowFilter::parse_cvar(v);
+        }
+        if let Some(v) = reg.get_bool("r_expContactShadows") {
+            cfg.contact_shadows = v;
+        }
+        if let Some(v) = reg.get_bool("r_expTintedGlassShadows") {
+            cfg.tinted_glass_shadows = v;
+        }
+        if let Some(v) = reg.get_str("r_expMoodPreset") {
+            cfg.mood_preset = VisualLabMoodPreset::parse_cvar(v);
+        }
+        if let Some(v) = reg.get_bool("r_expRayTracing") {
+            cfg.ray_tracing = v;
+        }
         cfg
     }
 
@@ -338,6 +552,18 @@ impl VisualLabConfig {
             combat_debris: self.combat_debris,
             sky_atmosphere: self.sky_atmosphere,
             pbr_sidecars: self.pbr_sidecars,
+            particle_lighting: self.particle_lighting,
+            water_tessellation: self.water_tessellation,
+            water_waves: self.water_waves,
+            alpha_shadows: self.alpha_shadows,
+            volumetric_local_lights: self.volumetric_local_lights,
+            mip_bias: self.mip_bias,
+            motion_blur: self.motion_blur,
+            shadow_filter: self.shadow_filter,
+            contact_shadows: self.contact_shadows,
+            tinted_glass_shadows: self.tinted_glass_shadows,
+            mood_preset: self.mood_preset,
+            ray_tracing: self.ray_tracing,
         }
     }
 
@@ -364,6 +590,18 @@ impl VisualLabConfig {
             + usize::from(self.combat_debris)
             + usize::from(self.sky_atmosphere)
             + usize::from(self.pbr_sidecars)
+            + usize::from(self.particle_lighting)
+            + usize::from(self.water_tessellation > 0)
+            + usize::from(self.water_waves)
+            + usize::from(self.alpha_shadows)
+            + usize::from(self.volumetric_local_lights)
+            + usize::from(self.mip_bias.abs() > 0.001)
+            + usize::from(self.motion_blur > 0.001)
+            + usize::from(self.shadow_filter != VisualLabShadowFilter::Inherit)
+            + usize::from(self.contact_shadows)
+            + usize::from(self.tinted_glass_shadows)
+            + usize::from(self.mood_preset != VisualLabMoodPreset::Map)
+            + usize::from(self.ray_tracing)
     }
 }
 
@@ -395,6 +633,18 @@ pub struct EffectiveVisualLab {
     pub combat_debris: bool,
     pub sky_atmosphere: bool,
     pub pbr_sidecars: bool,
+    pub particle_lighting: bool,
+    pub water_tessellation: u8,
+    pub water_waves: bool,
+    pub alpha_shadows: bool,
+    pub volumetric_local_lights: bool,
+    pub mip_bias: f32,
+    pub motion_blur: f32,
+    pub shadow_filter: VisualLabShadowFilter,
+    pub contact_shadows: bool,
+    pub tinted_glass_shadows: bool,
+    pub mood_preset: VisualLabMoodPreset,
+    pub ray_tracing: bool,
 }
 
 /// Resets every `r_exp*` cvar to its safe off-by-default value (`#187`).

@@ -62,6 +62,18 @@ use super::shader_remap::ShaderRemapState;
 use super::sky::{
     PrefetchedSkyFarbox, SKY_PORTAL_SCENE_LAYER, SkyPortalCamera, SkyPortalState, SkyRenderState,
 };
+pub use super::visual_lab::alpha_shadows::AlphaCutoutShadowBatch;
+use super::visual_lab::alpha_shadows::{
+    compute_batch_bounds_sphere, is_alpha_cutout_shadow_eligible,
+};
+use super::visual_lab::tinted_glass::{
+    TintedGlassProjections, evaluate_tinted_glass_color, extract_tinted_glass_projections,
+    is_translucent_glass_shader,
+};
+use super::visual_lab::water_waves::{
+    MAX_ADAPTIVE_WATER_VERTICES, VisualLabWaterWaves, WaterSubdivGeometry,
+    subdivide_horizontal_water_mesh,
+};
 use super::visual_lab::{
     VisualLabConfig, VisualLabFoliageSway, VisualLabRuntimeAssets, adaptive_patch_subdivisions,
     resolve_cosmetic_sidecar_image,
@@ -2998,6 +3010,7 @@ struct MapLoadJob {
     settings: RenderSettings,
     cvars: RenderCvarState,
     patch_subdivisions_tier: u8,
+    water_tessellation_tier: u8,
     textures: TextureCache,
     images: StagedImages,
     characters: Option<CharacterCache>,
@@ -3014,6 +3027,8 @@ struct PreparedBatch {
     pvs: PvsCluster,
     mesh: Mesh,
     sway: Option<VisualLabFoliageSway>,
+    water_waves: Option<VisualLabWaterWaves>,
+    alpha_cutout: Option<AlphaCutoutShadowBatch>,
     deform: Option<Q3DeformedSurface>,
     deform_aabb: Option<Aabb>,
     casts_shadows: bool,
@@ -3069,6 +3084,10 @@ pub struct PreparedMap {
     sky_clusters: Vec<i32>,
     sky_farbox: Option<PrefetchedSkyFarbox>,
     foliage_instances: usize,
+    water_batches: usize,
+    water_subdivided_vertices: usize,
+    alpha_shadow_batches: usize,
+    tinted_glass: TintedGlassProjections,
     spawn_transform: Transform,
     characters: Option<CharacterCache>,
     weapons: Option<WeaponAssetCache>,
@@ -3143,6 +3162,11 @@ fn start_map_load(map_name: &str, params: &mut MapLoaderParams) {
         map_name: map_name.to_owned(),
         vfs,
         shaders,
+        water_tessellation_tier: if settings.water_quality() > 0.05 {
+            eff_vl.water_tessellation
+        } else {
+            0
+        },
         settings,
         cvars,
         patch_subdivisions_tier: eff_vl.patch_subdivisions,
@@ -3215,6 +3239,7 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
         settings,
         cvars,
         patch_subdivisions_tier,
+        water_tessellation_tier,
         mut textures,
         mut images,
         mut characters,
@@ -3450,12 +3475,16 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
         pvs: PvsCluster,
         builder: MeshBatchBuilder,
         allow_sway: bool,
+        is_water: bool,
+        alpha_cutout_eligible: bool,
         deform_vertexes: Option<Vec<DeformVertexes>>,
         casts_shadows: bool,
         foliage: bool,
     }
+    let mut remaining_water_verts = MAX_ADAPTIVE_WATER_VERTICES;
+    let mut water_subdivided_vertices = 0usize;
     let mut world_work = Vec::with_capacity(world_batches.len());
-    for ((cell, shader_idx, lm_key, unclustered, foliage), builder) in world_batches {
+    for ((cell, shader_idx, lm_key, unclustered, foliage), mut builder) in world_batches {
         foliage_instances += builder.foliage_instances;
         if builder.is_empty() {
             continue;
@@ -3471,6 +3500,25 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
             && def.is_some_and(|def| {
                 (compute_exp_meta_flags(def, has_lightmap, None) & Q3_META_ALLOW_FOLIAGE_SWAY) != 0
             });
+        let is_water = !has_deform && def.is_some_and(|def| def.pbr_hint.is_water);
+        if is_water && water_tessellation_tier > 0 && remaining_water_verts >= 3 {
+            // Visual-only horizontal water subdivision (#308); ClipMap is never touched.
+            let added = subdivide_horizontal_water_mesh(
+                &mut WaterSubdivGeometry {
+                    positions: &mut builder.positions,
+                    normals: &mut builder.normals,
+                    uv0s: &mut builder.uv0s,
+                    uv1s: &mut builder.uv1s,
+                    colors: &mut builder.colors,
+                    tangents: &mut builder.tangents,
+                    indices: &mut builder.indices,
+                },
+                water_tessellation_tier,
+                &mut remaining_water_verts,
+            );
+            water_subdivided_vertices += added;
+        }
+        let alpha_cutout_eligible = def.is_some_and(is_alpha_cutout_shadow_eligible);
         let deform_vertexes = if has_deform {
             def.map(|d| d.deform_vertexes.clone())
         } else {
@@ -3508,6 +3556,8 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
             pvs,
             builder,
             allow_sway,
+            is_water,
+            alpha_cutout_eligible,
             deform_vertexes,
             casts_shadows,
             foliage,
@@ -3530,8 +3580,26 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
                 let sway = work.allow_sway.then(|| {
                     VisualLabFoliageSway::from_geometry(&work.builder.positions, &work.builder.uv0s)
                 });
+                let water_waves = work
+                    .is_water
+                    .then(|| {
+                        VisualLabWaterWaves::from_geometry(
+                            &work.builder.positions,
+                            &work.builder.normals,
+                            &work.builder.indices,
+                        )
+                    })
+                    .flatten();
+                let alpha_cutout = work.alpha_cutout_eligible.then(|| {
+                    let (center, radius) = compute_batch_bounds_sphere(&work.builder.positions);
+                    AlphaCutoutShadowBatch {
+                        default_casts_shadows: work.casts_shadows,
+                        center,
+                        radius,
+                    }
+                });
                 let mut mesh = work.builder.build_mesh();
-                if deform.is_none() && sway.is_none() {
+                if deform.is_none() && sway.is_none() && water_waves.is_none() {
                     // Static geometry is never touched on the CPU again: GPU-only after upload (#204).
                     mesh.asset_usage = RenderAssetUsages::RENDER_WORLD;
                 }
@@ -3543,6 +3611,8 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
                     pvs: work.pvs,
                     mesh,
                     sway,
+                    water_waves,
+                    alpha_cutout,
                     deform,
                     deform_aabb,
                     casts_shadows: work.casts_shadows,
@@ -3551,6 +3621,14 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
             })
             .collect()
     });
+    let water_batches = prepared_batches
+        .iter()
+        .filter(|b| b.water_waves.is_some())
+        .count();
+    let alpha_shadow_batches = prepared_batches
+        .iter()
+        .filter(|b| b.alpha_cutout.is_some())
+        .count();
 
     let shadow_casters: Vec<PreparedShadowCaster> = shadow_groups
         .into_iter()
@@ -3955,6 +4033,45 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
         textures.sidecar_hits = base_sidecar_hits + added_sidecar_hits;
         sky_farbox_out
     };
+    // 5. Extract sunlit stained/tinted-glass interior sunlight projections (#314).
+    let tinted_glass = if let Some(sun) = super::lighting::find_map_sun_light(&bsp, &shaders) {
+        let mut shader_tints: HashMap<usize, (Vec3, f32)> = HashMap::new();
+        for (shader_idx, def) in shader_defs.iter().enumerate() {
+            if !is_translucent_glass_shader(def) {
+                continue;
+            }
+            let diffuse_path = def.primary_diffuse_texture().unwrap_or(def.name.as_str());
+            let rgba = decode_rgba_from_vfs(&vfs, diffuse_path);
+            if let Some(tint) = evaluate_tinted_glass_color(rgba.as_ref(), def) {
+                shader_tints.insert(shader_idx, tint);
+            }
+        }
+        if shader_tints.is_empty() {
+            TintedGlassProjections::default()
+        } else {
+            let max_c = sun.color.x.max(sun.color.y).max(sun.color.z).max(1e-4);
+            let norm = if max_c > 1.0 {
+                sun.color / max_c
+            } else {
+                sun.color
+            };
+            let lin = Color::srgb(
+                norm.x.clamp(0.0, 1.0),
+                norm.y.clamp(0.0, 1.0),
+                norm.z.clamp(0.0, 1.0),
+            )
+            .to_linear();
+            extract_tinted_glass_projections(
+                &bsp,
+                &clip,
+                &shader_tints,
+                sun.sun_direction_zup(),
+                Vec3::new(lin.red, lin.green, lin.blue),
+            )
+        }
+    } else {
+        TintedGlassProjections::default()
+    };
     drop(shader_defs);
 
     tracing::debug!(
@@ -3987,6 +4104,10 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
         sky_clusters: sky_clusters.into_iter().collect(),
         sky_farbox,
         foliage_instances,
+        water_batches,
+        water_subdivided_vertices,
+        alpha_shadow_batches,
+        tinted_glass,
         spawn_transform,
         characters,
         weapons,
@@ -4016,11 +4137,16 @@ fn commit_prepared_map(prepared: PreparedMap, params: &mut MapLoaderParams) {
         sky_clusters,
         sky_farbox,
         foliage_instances,
+        water_batches,
+        water_subdivided_vertices,
+        alpha_shadow_batches,
+        tinted_glass,
         spawn_transform,
         characters,
         weapons,
         prefetched_gamemodels,
     } = prepared;
+    let tinted_glass_surfaces = tinted_glass.surface_count;
     // Despawn all entities belonging to the previously loaded map.
     for entity in &params.existing_map_entities {
         params.commands.entity(entity).despawn();
@@ -4033,6 +4159,7 @@ fn commit_prepared_map(prepared: PreparedMap, params: &mut MapLoaderParams) {
     params
         .commands
         .insert_resource(sky_farbox.unwrap_or_default());
+    params.commands.insert_resource(tinted_glass);
 
     images.commit(&mut params.images);
     params.texture_cache.absorb_staged(textures);
@@ -4097,6 +4224,14 @@ fn commit_prepared_map(prepared: PreparedMap, params: &mut MapLoaderParams) {
             // Bounds covering every swayed pose (#195): culling stays correct and Bevy never
             // recomputes the Aabb from the rewritten vertices.
             ec.insert((sway.padded_aabb(), NoAutoAabb, sway));
+        }
+        if let Some(waves) = batch.water_waves {
+            // Bounds covering every displaced wave pose (#308): culling stays correct and Bevy
+            // never recomputes the Aabb from the rewritten vertices.
+            ec.insert((waves.padded_aabb(), NoAutoAabb, waves));
+        }
+        if let Some(alpha_cutout) = batch.alpha_cutout {
+            ec.insert(alpha_cutout);
         }
         if !batch.casts_shadows {
             ec.insert(NotShadowCaster);
@@ -4223,6 +4358,12 @@ fn commit_prepared_map(prepared: PreparedMap, params: &mut MapLoaderParams) {
 
     if let Some(rt) = params.vl_runtime.as_deref_mut() {
         rt.sidecar_hits = params.texture_cache.sidecar_hits();
+        rt.water_batches = water_batches;
+        rt.water_subdivided_vertices = water_subdivided_vertices;
+        rt.alpha_shadow_batches = alpha_shadow_batches;
+        rt.alpha_shadow_active = 0;
+        rt.tinted_glass_surfaces = tinted_glass_surfaces;
+        rt.tinted_glass_cookies = 0;
     }
     // Previous-map textures are swept once its materials have been dropped (#204).
     params.texture_cache.schedule_eviction();
