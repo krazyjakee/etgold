@@ -8,7 +8,7 @@ use std::sync::Arc;
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use etgold_cgame::weapons::WeaponId;
-use etgold_cgame::{CGameAudioEvent, CGameOutput, VfxKind};
+use etgold_cgame::{CGameAudioEvent, CGameModule, CGameOutput, VfxKind};
 use etgold_models::{Md3Model, SkinMapping, WeaponAnimation, WeaponFile, load_weapon_config};
 use etgold_vfs::Vfs;
 use tracing::debug;
@@ -423,22 +423,123 @@ pub fn frame_shooters(out: &CGameOutput) -> HashSet<i32> {
     shooters
 }
 
+/// `cent->akimboFire` from a raw `entity_event_t` value: `Some(true)` for `EV_FIRE_WEAPONB`,
+/// `Some(false)` for `EV_FIRE_WEAPON` (`CG_EntityEvent`), `None` for any other event.
+#[must_use]
+pub fn akimbo_fire_from_event(raw_event: i32) -> Option<bool> {
+    use etgold_cgame::events::{EV_EVENT_MASK, EntityEvent};
+    match EntityEvent::from_raw(raw_event & EV_EVENT_MASK) {
+        EntityEvent::FireWeapon => Some(false),
+        EntityEvent::FireWeaponB => Some(true),
+        _ => None,
+    }
+}
+
+/// The hand of the newest fire event in a playerstate event ring (`ps->events`), newest first.
+#[must_use]
+pub fn akimbo_fire_from_ps(ps: &etgold_net::PlayerState) -> Option<bool> {
+    let n = ps.events.len() as i32;
+    (1..=n).find_map(|back| {
+        let slot = (ps.event_sequence - back).rem_euclid(n) as usize;
+        akimbo_fire_from_event(ps.events[slot])
+    })
+}
+
+/// `ejectBrassFunc` of a `.weap` (`CG_MachineGunEjectBrass` / `CG_PanzerFaustEjectBrass`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EjectBrassFunc {
+    MachineGun,
+    PanzerFaust,
+}
+
+impl EjectBrassFunc {
+    /// `CG_RW_ParseClient` `ejectBrassFunc` names (case-insensitive); anything else ejects
+    /// nothing.
+    #[must_use]
+    pub fn parse(name: Option<&str>) -> Option<Self> {
+        let name = name?;
+        if name.eq_ignore_ascii_case("MachineGunEjectBrass") {
+            Some(Self::MachineGun)
+        } else if name.eq_ignore_ascii_case("PanzerFaustEjectBrass") {
+            Some(Self::PanzerFaust)
+        } else {
+            None
+        }
+    }
+}
+
+/// A third-person shooter's brass ejection data (`weaponInfo_t` of its held weapon).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ThirdPersonBrass {
+    pub func: EjectBrassFunc,
+    /// Held weapon (`WEAPON_TYPE_MG | WEAPON_TYPE_RIFLE` throw the long machinegun shell).
+    pub weapon: i32,
+    /// `thirdPerson.ejectBrassOffset` (forward, left, up).
+    pub offset: glam::Vec3,
+}
+
+/// The local viewmodel's brass ejection points (`handRefEnt` `tag_brass` / `tag_brass2` plus
+/// `firstPerson.ejectBrassOffset` along the view axes), native Z-up.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FirstPersonBrass {
+    pub client: i32,
+    pub func: EjectBrassFunc,
+    pub weapon: i32,
+    /// `[EV_FIRE_WEAPON hand, EV_FIRE_WEAPONB hand]`: `tag_brass2` / `tag_brass` on akimbos,
+    /// `tag_brass` twice otherwise.
+    pub points: [glam::Vec3; 2],
+    /// View axes (`AnglesToAxis(lerpAngles)`: forward, left, up).
+    pub axis: glam::Mat3,
+    /// Player velocity (`pos.trDelta`).
+    pub velocity: glam::Vec3,
+    /// Player origin (`lerpOrigin`) and `thirdPerson.ejectBrassOffset` (the panzerfaust tube
+    /// leaves from the body even in first person).
+    pub origin: glam::Vec3,
+    pub third_person_offset: glam::Vec3,
+}
+
 /// World-space (Bevy) muzzle positions / directions from `tag_flash`, for muzzle flash VFX.
 #[derive(Resource, Debug, Default, Clone)]
 pub struct MuzzleAnchors {
-    /// Third-person weapons by entity number (refreshed after transform propagation).
+    /// Third-person weapons by entity number (refreshed after transform propagation): the
+    /// right hand (`tag_weapon`), or the only gun.
     pub entities: HashMap<i32, (Vec3, Vec3)>,
-    /// First-person viewmodel muzzle of the local client (`(client, pos, dir)`).
+    /// Third-person left-hand (`tag_weapon2`) akimbo pistols.
+    pub entities_b: HashMap<i32, (Vec3, Vec3)>,
+    /// First-person viewmodel muzzle of the local client (`(client, pos, dir)`): the
+    /// `EV_FIRE_WEAPON` hand (`tag_flash2` on akimbos).
     pub first_person: Option<(i32, Vec3, Vec3)>,
+    /// First-person `EV_FIRE_WEAPONB` hand of an akimbo viewmodel (`tag_flash`).
+    pub first_person_b: Option<(Vec3, Vec3)>,
+    /// `cent->akimboFire` by entity number: the latest fire event was `EV_FIRE_WEAPONB`.
+    pub akimbo_fire: HashMap<i32, bool>,
+    /// Third-person brass sources by entity number.
+    pub third_person_brass: HashMap<i32, ThirdPersonBrass>,
+    /// The local viewmodel's brass ejection.
+    pub first_person_brass: Option<FirstPersonBrass>,
 }
 
 impl MuzzleAnchors {
-    /// Muzzle of `entity_num`, preferring the first-person viewmodel.
+    /// `cent->akimboFire` of `entity_num`.
+    #[must_use]
+    pub fn akimbo_fire(&self, entity_num: i32) -> bool {
+        self.akimbo_fire.get(&entity_num).copied().unwrap_or(false)
+    }
+
+    /// Muzzle of `entity_num`, preferring the first-person viewmodel; akimbos use the hand of
+    /// the latest fire event (`CG_AddPlayerWeapon` flash placement).
     #[must_use]
     pub fn anchor(&self, entity_num: i32) -> Option<(Vec3, Vec3)> {
+        let b = self.akimbo_fire(entity_num);
         match self.first_person {
-            Some((client, pos, dir)) if client == entity_num => Some((pos, dir)),
-            _ => self.entities.get(&entity_num).copied(),
+            Some((client, pos, dir)) if client == entity_num => {
+                Some(self.first_person_b.filter(|_| b).unwrap_or((pos, dir)))
+            }
+            _ => b
+                .then(|| self.entities_b.get(&entity_num))
+                .flatten()
+                .or_else(|| self.entities.get(&entity_num))
+                .copied(),
         }
     }
 }
@@ -448,6 +549,50 @@ impl MuzzleAnchors {
 pub struct MuzzleAnchor {
     /// Server entity number.
     pub entity_num: i32,
+    /// `true` on the left-hand (`tag_weapon2`) akimbo pistol.
+    pub left_hand: bool,
+}
+
+/// `PostUpdate`, between the cgame frame and the VFX routing: records `cent->akimboFire` for
+/// every entity that fired this frame from its `EV_FIRE_WEAPON` / `EV_FIRE_WEAPONB` event (the
+/// predicted playerstate's ring for the local client, the entity state otherwise).
+pub fn record_fire_hands_system(
+    frame: Option<Res<LiveFrame>>,
+    session: Option<Res<crate::bridge::ClientGameSession>>,
+    anchors: Option<ResMut<MuzzleAnchors>>,
+    mut scratch: Local<HeldWeaponScratch>,
+) {
+    let (Some(frame), Some(session), Some(mut anchors)) = (frame, session, anchors) else {
+        return;
+    };
+    if !frame.active {
+        return;
+    }
+    let scratch = &mut *scratch;
+    collect_frame_shooters_into(
+        &frame.output,
+        &mut scratch.shooters,
+        &mut scratch.spatial_origins,
+    );
+    if scratch.shooters.is_empty() {
+        return;
+    }
+    let ps = session.cgame.prediction.predicted_player_state();
+    let entities = session.cgame.interpolated_entities();
+    for &n in &scratch.shooters {
+        let hand = if n == ps.client_num {
+            akimbo_fire_from_ps(ps)
+        } else {
+            entities
+                .iter()
+                .find(|e| e.number == n)
+                .and_then(|e| akimbo_fire_from_event(e.state.event))
+        };
+        // `EV_FIRE_WEAPON_LASTSHOT` / mounted guns leave `akimboFire` as it was.
+        if let Some(hand) = hand {
+            anchors.akimbo_fire.insert(n, hand);
+        }
+    }
 }
 
 /// Third-person held weapon state on a character root.
@@ -457,7 +602,12 @@ pub struct HeldWeapon {
     /// Uniform team the skins were chosen for.
     team: i32,
     holders: Vec<Entity>,
-    flashes: Vec<Entity>,
+    /// Flash nodes and whether each rides the left-hand (`tag_weapon2`) akimbo pistol.
+    flashes: Vec<(Entity, bool)>,
+    /// Both hands hold a gun (akimbo pistols): only the firing hand flashes.
+    akimbo: bool,
+    /// `.weap` brass ejection of the held weapon.
+    brass: Option<ThirdPersonBrass>,
     fired_ms: Option<i32>,
 }
 
@@ -496,7 +646,7 @@ pub const fn held_weapon_sockets(weapon: i32) -> (bool, bool) {
 }
 
 /// Spawn a static model (and its `tag_flash` flash model, scaled by `flashScale`) under
-/// `parent`; returns `(holder, flash node)`.
+/// `parent`; returns `(holder, flash node)`. `anchor` is `(entity number, left hand)`.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_weapon_model(
     commands: &mut Commands,
@@ -507,7 +657,7 @@ pub fn spawn_weapon_model(
     skin: Option<&str>,
     flash_path: Option<&str>,
     flash_scale: f32,
-    anchor: Option<i32>,
+    anchor: Option<(i32, bool)>,
 ) -> Option<(Entity, Option<Entity>)> {
     let vfs = ctx.vfs?;
     let parts = cache.static_parts(model_path, skin, ctx)?;
@@ -536,8 +686,11 @@ pub fn spawn_weapon_model(
                 ChildOf(holder),
             ))
             .id();
-        if let Some(entity_num) = anchor {
-            commands.entity(node).insert(MuzzleAnchor { entity_num });
+        if let Some((entity_num, left_hand)) = anchor {
+            commands.entity(node).insert(MuzzleAnchor {
+                entity_num,
+                left_hand,
+            });
         }
         if let Some(parts) = flash_path.and_then(|p| cache.static_parts(p, None, ctx)) {
             for (mesh, material) in parts.iter() {
@@ -562,6 +715,24 @@ pub struct HeldWeaponAssetParams<'w> {
     textures: ResMut<'w, TextureCache>,
     settings: Res<'w, RenderSettings>,
     material_cache: Option<ResMut<'w, ModelMaterialCache>>,
+}
+
+impl HeldWeaponAssetParams<'_> {
+    /// Model asset context over these resources and `vfs` (shared material templates).
+    pub fn ctx<'a>(&'a mut self, vfs: &'a MapVfsResource) -> Q3ModelAssetCtx<'a> {
+        Q3ModelAssetCtx {
+            meshes: &mut self.meshes,
+            materials: &mut self.materials,
+            q3_materials: &mut self.q3_materials,
+            material_animations: &mut self.material_animations,
+            images: &mut self.images,
+            textures: &mut self.textures,
+            vfs: Some(&*vfs.vfs),
+            shaders: Some(&*vfs.shaders),
+            settings: &self.settings,
+            material_cache: self.material_cache.as_deref_mut(),
+        }
+    }
 }
 
 /// Reusable scratch collections for [`update_held_weapons_system`].
@@ -589,11 +760,15 @@ pub fn update_held_weapons_system(
     )>,
     mut visibility: Query<&mut Visibility>,
     mut scratch: Local<HeldWeaponScratch>,
+    mut anchors: Option<ResMut<MuzzleAnchors>>,
 ) {
     let Some(vfs) = vfs else {
         return;
     };
     cache.sync_vfs(&vfs.vfs);
+    if let Some(anchors) = anchors.as_deref_mut() {
+        anchors.third_person_brass.clear();
+    }
     let p = &mut asset_params;
     let mut ctx = Q3ModelAssetCtx {
         meshes: &mut p.meshes,
@@ -640,17 +815,33 @@ pub fn update_held_weapons_system(
             held.fired_ms = None;
             held.weapon = state.weapon;
             held.team = state.team;
+            held.akimbo = false;
+            held.brass = None;
             if state.weapon > 0 {
                 let assets = cache.weapon(&vfs.vfs, state.weapon);
                 let tp = &assets.file.third_person;
+                held.brass =
+                    EjectBrassFunc::parse(assets.file.eject_brass_func.as_deref()).map(|func| {
+                        ThirdPersonBrass {
+                            func,
+                            weapon: state.weapon,
+                            offset: tp
+                                .eject_brass_offset
+                                .map_or(glam::Vec3::ZERO, glam::Vec3::from),
+                        }
+                    });
                 let flash_path = tp.flash_model.clone();
                 // `CG_AddPlayerWeapon`: team gun skins of the (disguise-flipped) uniform team.
                 let skin = third_person_skin(state.team, tp).map(str::to_owned);
                 let flash_scale = super::viewmodel::flash_scale(tp.flash_scale);
                 if let Some(model) = assets.third_person_model().map(str::to_owned) {
                     let (right, left) = held_weapon_sockets(state.weapon);
-                    let sockets = [(right, rig.weapon_slot), (left, rig.weapon_slot2)];
-                    for (_, slot) in sockets.into_iter().filter(|(used, _)| *used) {
+                    held.akimbo = right && left;
+                    let sockets = [
+                        (right, rig.weapon_slot, false),
+                        (left, rig.weapon_slot2, held.akimbo),
+                    ];
+                    for (_, slot, left_hand) in sockets.into_iter().filter(|(used, ..)| *used) {
                         if let Some((holder, flash)) = spawn_weapon_model(
                             &mut commands,
                             &mut cache,
@@ -660,10 +851,10 @@ pub fn update_held_weapons_system(
                             skin.as_deref(),
                             flash_path.as_deref(),
                             flash_scale,
-                            Some(state.client_num),
+                            Some((state.client_num, left_hand)),
                         ) {
                             held.holders.push(holder);
-                            held.flashes.extend(flash);
+                            held.flashes.extend(flash.map(|f| (f, left_hand)));
                         }
                     }
                 }
@@ -672,6 +863,13 @@ pub fn update_held_weapons_system(
         if shooters.contains(&state.client_num) {
             held.fired_ms = Some(now_ms);
         }
+        if let (Some(anchors), Some(brass)) = (anchors.as_deref_mut(), held.brass) {
+            anchors.third_person_brass.insert(state.client_num, brass);
+        }
+        // Akimbos flash only the firing hand: `EV_FIRE_WEAPONB` the left (`tag_weapon2`) gun.
+        let fire_left = anchors
+            .as_deref()
+            .is_some_and(|a| a.akimbo_fire(state.client_num));
         let hidden = held_weapon_hidden(state.weapon, state.e_flags);
         for &holder in &held.holders {
             if let Ok(mut vis) = visibility.get_mut(holder) {
@@ -687,9 +885,10 @@ pub fn update_held_weapons_system(
             && held.fired_ms.is_some_and(|t| {
                 now_ms.wrapping_sub(t) < MUZZLE_FLASH_TIME_MS.max(1) || t == now_ms
             });
-        for &flash in &held.flashes {
+        for &(flash, left_hand) in &held.flashes {
+            let this_hand = !held.akimbo || left_hand == fire_left;
             if let Ok(mut vis) = visibility.get_mut(flash) {
-                vis.set_if_neq(if flash_on {
+                vis.set_if_neq(if flash_on && this_hand {
                     Visibility::Inherited
                 } else {
                     Visibility::Hidden
@@ -709,15 +908,19 @@ pub fn record_muzzle_anchors_system(
     nodes: Query<(&MuzzleAnchor, &GlobalTransform)>,
 ) {
     anchors.entities.clear();
+    anchors.entities_b.clear();
     for (anchor, transform) in &nodes {
         // The node's local +X is the tag's forward axis (ET +X): the normalized first basis
         // column, sign-corrected for mirrored bases exactly like
         // `to_scale_rotation_translation`, without its full rotation extraction (#218).
         let basis = transform.affine().matrix3;
         let forward = (Vec3::from(basis.x_axis) * basis.determinant().signum()).normalize_or_zero();
-        anchors
-            .entities
-            .insert(anchor.entity_num, (transform.translation(), forward));
+        let map = if anchor.left_hand {
+            &mut anchors.entities_b
+        } else {
+            &mut anchors.entities
+        };
+        map.insert(anchor.entity_num, (transform.translation(), forward));
     }
 }
 
@@ -785,6 +988,54 @@ mod tests {
         assert_eq!(held_weapon_sockets(3), (true, false));
         assert_eq!(held_weapon_sockets(34), (false, true));
         assert_eq!(held_weapon_sockets(35), (true, true));
+    }
+
+    #[test]
+    fn akimbo_hands_follow_fire_weapon_b() {
+        use etgold_cgame::events::EntityEvent;
+        let b = EntityEvent::FireWeaponB.as_raw();
+        let a = EntityEvent::FireWeapon.as_raw();
+        assert_eq!(akimbo_fire_from_event(b | 0x200), Some(true));
+        assert_eq!(akimbo_fire_from_event(a), Some(false));
+        assert_eq!(
+            akimbo_fire_from_event(EntityEvent::FireWeaponLastShot.as_raw()),
+            None
+        );
+        // Newest fire event of the playerstate ring wins.
+        let mut ps = etgold_net::PlayerState {
+            event_sequence: 6,
+            ..Default::default()
+        };
+        ps.events = [b, EntityEvent::Jump.as_raw(), a, 0];
+        assert_eq!(
+            akimbo_fire_from_ps(&ps),
+            Some(true),
+            "slot 1 is newest: jump"
+        );
+        ps.events[0] = 0;
+        assert_eq!(akimbo_fire_from_ps(&ps), Some(false));
+        assert_eq!(
+            EjectBrassFunc::parse(Some("machinegunejectbrass")),
+            Some(EjectBrassFunc::MachineGun)
+        );
+        assert_eq!(
+            EjectBrassFunc::parse(Some("PanzerFaustEjectBrass")),
+            Some(EjectBrassFunc::PanzerFaust)
+        );
+        assert_eq!(EjectBrassFunc::parse(None), None);
+        // Third person: `EV_FIRE_WEAPONB` flashes the left (`tag_weapon2`) pistol.
+        let mut anchors = MuzzleAnchors::default();
+        anchors.entities.insert(5, (Vec3::X, Vec3::X));
+        anchors.entities_b.insert(5, (Vec3::Y, Vec3::X));
+        assert_eq!(anchors.anchor(5), Some((Vec3::X, Vec3::X)));
+        anchors.akimbo_fire.insert(5, true);
+        assert_eq!(anchors.anchor(5), Some((Vec3::Y, Vec3::X)));
+        // First person: `tag_flash` for `EV_FIRE_WEAPONB`, `tag_flash2` otherwise.
+        anchors.first_person = Some((5, Vec3::Z, Vec3::X));
+        anchors.first_person_b = Some((Vec3::NEG_Z, Vec3::X));
+        assert_eq!(anchors.anchor(5), Some((Vec3::NEG_Z, Vec3::X)));
+        anchors.akimbo_fire.insert(5, false);
+        assert_eq!(anchors.anchor(5), Some((Vec3::Z, Vec3::X)));
     }
 
     #[test]

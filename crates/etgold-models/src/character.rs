@@ -141,8 +141,31 @@ pub struct LoadedCharacter {
     pub skeletons: Vec<Option<Arc<MdxSkeleton>>>,
     /// Parsed `.script` (`None` if missing).
     pub script: Option<AnimScript>,
+    /// `<mesh>.gibs` model paths (`CG_ParseGibModels`; empty when the file is missing, as on
+    /// stock 2.60b `etmain`).
+    pub gib_models: Vec<String>,
     /// Non-fatal load diagnostics.
     pub warnings: Vec<String>,
+}
+
+/// Most `.gibs` entries a character keeps (`MAX_GIB_MODELS`).
+pub const MAX_GIB_MODELS: usize = 16;
+
+/// `CG_ParseGibModels`: the whitespace-separated model paths of a `<mesh>.gibs` file (at most
+/// [`MAX_GIB_MODELS`]).
+#[must_use]
+pub fn parse_gib_models(text: &str) -> Vec<String> {
+    text.split_whitespace()
+        .map(|t| t.trim_matches('"').to_owned())
+        .filter(|t| !t.is_empty())
+        .take(MAX_GIB_MODELS)
+        .collect()
+}
+
+/// `<mesh without extension>.gibs` for a `.char` `mesh` path.
+#[must_use]
+pub fn gibs_path(mesh_path: &str) -> String {
+    format!("{}.gibs", strip_extension(mesh_path))
 }
 
 /// Parsed `.mdx` skeletons shared between every [`LoadedCharacter`] loaded through it, keyed by
@@ -315,6 +338,12 @@ impl LoadedCharacter {
             None => None,
         };
 
+        // `CG_ParseGibModels(<mesh>)`: optional; models are resolved when a gib is launched.
+        let gib_models = vfs
+            .read_bytes(&gibs_path(&mesh_path))
+            .map(|bytes| parse_gib_models(&String::from_utf8_lossy(&bytes)))
+            .unwrap_or_default();
+
         let mut character = Self {
             char_path: char_path.to_owned(),
             def,
@@ -326,6 +355,7 @@ impl LoadedCharacter {
             animations,
             skeletons,
             script,
+            gib_models,
             warnings,
         };
         character.calc_move_speeds();
@@ -1056,6 +1086,29 @@ impl PlayerAngles {
 mod tests {
     use super::*;
     use crate::anim::AnimGroup;
+
+    #[test]
+    fn gib_models_parse_like_cg_parse_gib_models() {
+        // ET:Legacy `models/players/temperate/axis/soldier/body.gibs` (tab separated).
+        let text = "models/gibs/foot.md3\tmodels/gibs/foot.md3\tmodels/gibs/leg.md3\n\
+                    \"models/gibs/skull.md3\"\r\n";
+        assert_eq!(
+            parse_gib_models(text),
+            [
+                "models/gibs/foot.md3",
+                "models/gibs/foot.md3",
+                "models/gibs/leg.md3",
+                "models/gibs/skull.md3"
+            ]
+        );
+        assert!(parse_gib_models("").is_empty());
+        let many = "a.md3 ".repeat(40);
+        assert_eq!(parse_gib_models(&many).len(), MAX_GIB_MODELS);
+        assert_eq!(
+            gibs_path("models/players/temperate/axis/soldier/body.mdm"),
+            "models/players/temperate/axis/soldier/body.gibs"
+        );
+    }
 
     fn anims() -> CharacterAnimations {
         let group = AnimGroup::parse(

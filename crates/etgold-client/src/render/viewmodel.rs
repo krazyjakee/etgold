@@ -23,8 +23,8 @@ use etgold_models::{
     Md3Model, SkinMapping, TagPose, TagTransform, WeapLerpFrame, angles_to_axis, part_frame,
 };
 use etgold_physics::weapon::{
-    WEAPON_TYPE_GRENADE, WEAPON_TYPE_MELEE, WEAPON_TYPE_RIFLE, WEAPON_TYPE_SCOPABLE,
-    WEAPON_TYPE_SCOPED, WEAPON_TYPE_SYRINGUE, WP_SATCHEL,
+    ATTRIBUT_AKIMBO, WEAPON_TYPE_GRENADE, WEAPON_TYPE_MELEE, WEAPON_TYPE_RIFLE,
+    WEAPON_TYPE_SCOPABLE, WEAPON_TYPE_SCOPED, WEAPON_TYPE_SYRINGUE, WP_SATCHEL,
 };
 use etgold_physics::{PERS_HWEAPON_USE, PERS_TEAM, weapon_entry};
 
@@ -37,8 +37,9 @@ use super::models::{
 };
 use super::presets::RenderSettings;
 use super::weapons::{
-    EF_AAGUN_ACTIVE, EF_MG42_ACTIVE, EF_MOUNTEDTANK, EF_ZOOMING, MUZZLE_FLASH_TIME_MS,
-    MuzzleAnchors, WeaponAssetCache, WeaponAssets, entity_fired_this_frame, et_anchor_to_bevy,
+    EF_AAGUN_ACTIVE, EF_MG42_ACTIVE, EF_MOUNTEDTANK, EF_ZOOMING, EjectBrassFunc, FirstPersonBrass,
+    MUZZLE_FLASH_TIME_MS, MuzzleAnchors, WeaponAssetCache, WeaponAssets, entity_fired_this_frame,
+    et_anchor_to_bevy,
 };
 use super::{TextureCache, et_to_bevy_pos};
 use crate::bridge::ClientGameSession;
@@ -432,11 +433,53 @@ struct ViewModelContent {
     /// The gun's (static) `tag_flash` pose.
     flash_tag: Option<TagPose>,
     flash_node: Entity,
+    /// Akimbo pistols: both muzzles are hands tags (`tag_flash2` for `EV_FIRE_WEAPON`,
+    /// `tag_flash` for `EV_FIRE_WEAPONB`) with one flash node each, children of the content.
+    akimbo: Option<AkimboFlashes>,
+    /// Hands `tag_brass` indices by fire hand (`[EV_FIRE_WEAPON, EV_FIRE_WEAPONB]`).
+    hands_tag_brass: [Option<usize>; 2],
+    /// `ejectBrassFunc` and `firstPerson.ejectBrassOffset` (forward, right, up).
+    brass: Option<(EjectBrassFunc, glam::Vec3)>,
     parts: Vec<PartRig>,
     /// Lit viewmodel surface materials (hands, gun, parts; excludes additive flashes) paired
     /// with their base albedo tint for per-frame BSP lightgrid modulation.
     lit_materials: Vec<(ModelMaterial, Color)>,
     last_lightgrid: Option<LightgridVariantKey>,
+}
+
+/// First-person akimbo muzzles on the hands model (`CG_AddPlayerWeapon`: `tag_flash2` /
+/// `tag_flash` of `parent`).
+#[derive(Debug, Clone, Copy)]
+struct AkimboFlashes {
+    /// Hands tag indices by fire hand (`[EV_FIRE_WEAPON, EV_FIRE_WEAPONB]`).
+    tags: [Option<usize>; 2],
+    nodes: [Entity; 2],
+}
+
+/// Hands tags of the first-person muzzle / brass ejection by fire hand
+/// (`[EV_FIRE_WEAPON, EV_FIRE_WEAPONB]`, i.e. indexed by `cent->akimboFire`): akimbo pistols
+/// flash `tag_flash2` and eject from `tag_brass2` on `EV_FIRE_WEAPON`; every other weapon ejects
+/// from the hands' `tag_brass` (its flash rides the gun's own `tag_flash`).
+#[must_use]
+pub const fn first_person_hand_tags(akimbo: bool) -> ([&'static str; 2], [&'static str; 2]) {
+    if akimbo {
+        (["tag_flash2", "tag_flash"], ["tag_brass2", "tag_brass"])
+    } else {
+        (["tag_flash", "tag_flash"], ["tag_brass", "tag_brass"])
+    }
+}
+
+/// `CG_MachineGunEjectBrass` first-person origin: the hands' brass tag origin pushed by
+/// `firstPerson.ejectBrassOffset` along the view's forward / right / up (`view_axis` columns
+/// are forward, left, up).
+#[must_use]
+pub fn first_person_brass_point(
+    tag_origin: glam::Vec3,
+    view_axis: glam::Mat3,
+    offset: glam::Vec3,
+) -> glam::Vec3 {
+    tag_origin + view_axis.x_axis * offset.x - view_axis.y_axis * offset.y
+        + view_axis.z_axis * offset.z
 }
 
 /// Built viewmodels kept (hidden) for quick weapon switches before the cache is flushed.
@@ -651,6 +694,49 @@ impl ViewModelRig {
             }
         }
 
+        // Akimbo flashes hang on the hands' `tag_flash` / `tag_flash2`, not the (tagless) gun.
+        let is_akimbo = weapon_entry(weapon).attributes & ATTRIBUT_AKIMBO != 0;
+        let (flash_tags, brass_tags) = first_person_hand_tags(is_akimbo);
+        let akimbo = is_akimbo.then(|| {
+            let nodes = [0, 1].map(|hand| {
+                let node = commands
+                    .spawn((
+                        Name::new(format!("ViewModelFlash{hand}")),
+                        Transform::IDENTITY,
+                        Visibility::Hidden,
+                        ChildOf(content),
+                    ))
+                    .id();
+                if let Some(flash_model) =
+                    fp.flash_model.as_deref().and_then(|p| cache.model(vfs, p))
+                {
+                    for (mesh, material) in md3_parts_q3(&flash_model, 0, None, ctx) {
+                        material.spawn_child(
+                            commands,
+                            mesh,
+                            Transform::IDENTITY,
+                            node,
+                            false,
+                            None,
+                        );
+                    }
+                }
+                node
+            });
+            AkimboFlashes {
+                tags: flash_tags.map(hands_tag),
+                nodes,
+            }
+        });
+        let hands_tag_brass = brass_tags.map(hands_tag);
+        let brass = EjectBrassFunc::parse(file.eject_brass_func.as_deref()).map(|func| {
+            (
+                func,
+                fp.eject_brass_offset
+                    .map_or(glam::Vec3::ZERO, glam::Vec3::from),
+            )
+        });
+
         let mut parts = Vec::new();
         for part in &fp.parts {
             let Some(model) = cache.model(vfs, &part.model) else {
@@ -694,6 +780,9 @@ impl ViewModelRig {
             gun_node,
             flash_tag,
             flash_node,
+            akimbo,
+            hands_tag_brass,
+            brass,
             parts,
             lit_materials,
             last_lightgrid: None,
@@ -747,6 +836,8 @@ pub fn sync_viewmodel_system(
         return;
     };
     anchors.first_person = None;
+    anchors.first_person_b = None;
+    anchors.first_person_brass = None;
     if !frame.active {
         if rig.content.is_some() {
             rig.release(&mut commands);
@@ -956,18 +1047,45 @@ pub fn sync_viewmodel_system(
     let flash_tag = content.flash_tag;
     let flash_on =
         fired_ms.is_some_and(|t| t == now_ms || now_ms.wrapping_sub(t) < MUZZLE_FLASH_TIME_MS);
-    if let Some(tag) = flash_tag.as_ref()
+    // `cent->akimboFire`: `EV_FIRE_WEAPONB` fired the hands' `tag_flash` / `tag_brass`.
+    let fire_hand = usize::from(anchors.akimbo_fire(ps.client_num));
+    // `angles[ROLL] = crandom() * 10`.
+    let roll = ((now_ms.wrapping_mul(7919)).rem_euclid(2001) as f32) / 100.0 - 10.0;
+    let flash_pose = |tag: &TagPose| {
+        let rolled = tag.compose(&TagPose {
+            origin: glam::Vec3::ZERO,
+            axis: angles_to_axis(glam::Vec3::new(0.0, 0.0, roll)),
+        });
+        let scale = flash_scale(assets.file.first_person.flash_scale);
+        tag_pose_to_bevy(&rolled).with_scale(Vec3::splat(scale))
+    };
+    let akimbo_tags = content.akimbo.map(|a| {
+        a.tags.map(|i| {
+            content
+                .hands
+                .as_ref()
+                .and_then(|h| h.tag(i, old, cur, backlerp))
+        })
+    });
+    if let (Some(akimbo), Some(tags)) = (content.akimbo, akimbo_tags) {
+        for hand in 0..2 {
+            if let Ok((mut t, mut v)) = nodes.get_mut(akimbo.nodes[hand]) {
+                match &tags[hand] {
+                    Some(tag) if flash_on && hand == fire_hand => {
+                        t.set_if_neq(flash_pose(tag));
+                        v.set_if_neq(Visibility::Inherited);
+                    }
+                    _ => {
+                        v.set_if_neq(Visibility::Hidden);
+                    }
+                }
+            }
+        }
+    } else if let Some(tag) = flash_tag.as_ref()
         && let Ok((mut t, mut v)) = nodes.get_mut(content.flash_node)
     {
         if flash_on {
-            // `angles[ROLL] = crandom() * 10`.
-            let roll = ((now_ms.wrapping_mul(7919)).rem_euclid(2001) as f32) / 100.0 - 10.0;
-            let rolled = tag.compose(&TagPose {
-                origin: glam::Vec3::ZERO,
-                axis: angles_to_axis(glam::Vec3::new(0.0, 0.0, roll)),
-            });
-            let scale = flash_scale(assets.file.first_person.flash_scale);
-            t.set_if_neq(tag_pose_to_bevy(&rolled).with_scale(Vec3::splat(scale)));
+            t.set_if_neq(flash_pose(tag));
             v.set_if_neq(Visibility::Inherited);
         } else {
             v.set_if_neq(Visibility::Hidden);
@@ -995,10 +1113,42 @@ pub fn sync_viewmodel_system(
         Some(tag) => hand.compose(tag),
         None => hand,
     };
-    if let Some(tag) = &flash_tag {
-        let muzzle = gun.compose(tag);
-        let (pos, dir) = et_anchor_to_bevy(muzzle.origin, muzzle.axis.x_axis);
+    let bevy_muzzle = |pose: TagPose| et_anchor_to_bevy(pose.origin, pose.axis.x_axis);
+    if let Some(tags) = &akimbo_tags {
+        if let Some(tag) = &tags[0] {
+            let (pos, dir) = bevy_muzzle(hand.compose(tag));
+            anchors.first_person = Some((ps.client_num, pos, dir));
+        }
+        anchors.first_person_b = tags[1].as_ref().map(|tag| bevy_muzzle(hand.compose(tag)));
+    } else if let Some(tag) = &flash_tag {
+        let (pos, dir) = bevy_muzzle(gun.compose(tag));
         anchors.first_person = Some((ps.client_num, pos, dir));
+    }
+    // `CG_MachineGunEjectBrass` (`isSelfFirstPerson`): the hands' `tag_brass` (`tag_brass2` for
+    // the akimbo `EV_FIRE_WEAPON` hand) plus `firstPerson.ejectBrassOffset`.
+    if let Some((func, offset)) = content.brass {
+        let points = content.hands_tag_brass.map(|i| {
+            let tag = content
+                .hands
+                .as_ref()
+                .and_then(|h| h.tag(i, old, cur, backlerp));
+            let origin = tag.map_or(hand.origin, |t| hand.compose(&t).origin);
+            first_person_brass_point(origin, view_axis, offset)
+        });
+        anchors.first_person_brass = Some(FirstPersonBrass {
+            client: ps.client_num,
+            func,
+            weapon,
+            points,
+            axis: view_axis,
+            velocity: ps.velocity,
+            origin: ps.origin,
+            third_person_offset: assets
+                .file
+                .third_person
+                .eject_brass_offset
+                .map_or(glam::Vec3::ZERO, glam::Vec3::from),
+        });
     }
 }
 
@@ -1014,6 +1164,22 @@ mod tests {
             weapon: 3,
             ..ViewModelHideInput::default()
         }
+    }
+
+    #[test]
+    fn first_person_flash_and_brass_tags_follow_cg_add_player_weapon() {
+        // Akimbos: `EV_FIRE_WEAPON` (slot 0) uses `tag_flash2` / `tag_brass2`.
+        assert_eq!(
+            first_person_hand_tags(true),
+            (["tag_flash2", "tag_flash"], ["tag_brass2", "tag_brass"])
+        );
+        assert_eq!(first_person_hand_tags(false).1, ["tag_brass", "tag_brass"]);
+        // `firstPerson.ejectBrassOffset` is forward / right / up of the view.
+        let axis = angles_to_axis(glam::Vec3::new(0.0, 90.0, 0.0));
+        let p = first_person_brass_point(glam::Vec3::ZERO, axis, glam::Vec3::new(2.0, 3.0, 4.0));
+        assert!((p - glam::Vec3::new(3.0, 2.0, 4.0)).length() < 1e-4, "{p}");
+        assert!(weapon_entry(35).attributes & ATTRIBUT_AKIMBO != 0);
+        assert!(weapon_entry(2).attributes & ATTRIBUT_AKIMBO == 0);
     }
 
     #[test]

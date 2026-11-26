@@ -9,6 +9,7 @@
 pub mod decals;
 pub mod effects;
 pub mod entity_fx;
+pub mod fragments;
 pub mod gore;
 pub mod lights;
 pub mod mark_fragments;
@@ -38,9 +39,9 @@ pub use lights::{
     ROCKET_DECAY_SEC, SpawnCombatLightEvent,
 };
 pub use particles::{
-    EphemeralVfx, ExplosionKind, ImpactSurface, MAX_GIB_CHUNKS, MAX_SHELL_CASINGS, MAX_TRACERS,
-    ShellCasingPhysics, SmokeKind, SpawnVfxEvent, TracerBeam, VfxEffectPresets, VfxEntityRing,
-    VfxQuality,
+    BrassModel, EphemeralVfx, ExplosionKind, ImpactSurface, MAX_GIB_CHUNKS, MAX_SHELL_CASINGS,
+    MAX_TRACERS, ShellCasingPhysics, SmokeKind, SpawnVfxEvent, TracerBeam, VfxEffectPresets,
+    VfxEntityRing, VfxQuality,
 };
 pub use smoke::{
     ActiveSmokePlume, BURNING_TANK_CORE_OPACITY, BURNING_TANK_DEFAULT_RADIUS,
@@ -300,6 +301,14 @@ impl Plugin for EtVfxPlugin {
                     weather::sync_map_fog_to_cameras
                         .after(crate::render::fog::sync_global_fog_system)
                         .before(crate::render::sky::update_sky_portal_camera_system),
+                    // `cent->akimboFire` of this frame's shooters, before the VFX routing and
+                    // the held / first-person weapons place their flashes and brass.
+                    crate::render::weapons::record_fire_hands_system
+                        .after(crate::bridge::net_loop::net_frame_system)
+                        .before(crate::bridge::net_loop::route_cgame_output_system),
+                    fragments::spawn_lost_hats_system
+                        .after(crate::bridge::net_loop::net_frame_system),
+                    fragments::attach_fragment_models_system,
                 ),
             );
     }
