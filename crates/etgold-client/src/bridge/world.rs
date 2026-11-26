@@ -21,7 +21,7 @@ use etgold_cgame::{
     CGameModule, CGameRenderEvent, EF_TAGCONNECT, InterpolatedEntity, ItemType, Team as CgTeam,
     angles_to_axis, attach_to_tag, item_by_index_for,
 };
-use etgold_models::{Md3LodSet, Md3Model, MdsModel, SkeletonPose};
+use etgold_models::{Md3LodSet, Md3Model, MdsModel, SkeletonPose, TagFile};
 use etgold_net::EntityState;
 use etgold_physics::{PERS_TEAM, STAT_PLAYER_CLASS};
 use tracing::debug;
@@ -36,8 +36,8 @@ use crate::render::gamemodels::ModelLods;
 use crate::render::lighting::LightgridLit;
 use crate::render::material::{ModelMaterialCache, Q3EnhancedMaterial, Q3MaterialAnimations};
 use crate::render::models::{
-    ModelMaterial, Q3ModelAssetCtx, et_scale_to_bevy, evaluated_mesh_to_bevy_mesh,
-    md3_parts_q3_custom, mds_parts_q3, model_material_q3,
+    ModelMaterial, Q3ModelAssetCtx, et_axis_to_bevy_rotation, et_scale_to_bevy,
+    evaluated_mesh_to_bevy_mesh, md3_parts_q3_custom, mds_parts_q3, model_material_q3,
     update_bevy_mesh_positions_normals_in_place,
 };
 use crate::render::presets::RenderSettings;
@@ -1050,6 +1050,8 @@ struct LiveAssets {
     mds_models: HashMap<String, Option<Arc<MdsModel>>>,
     /// Parsed `.md3` / `.mdc` models whose tags carry `CS_TAGCONNECTS` children.
     tag_models: HashMap<String, Option<Arc<Md3Model>>>,
+    /// Parsed `.tag` files carrying `CS_TAGCONNECTS` vehicle tags (e.g. `churchhill.tag`).
+    tag_files: HashMap<String, Option<Arc<TagFile>>>,
     /// Cached frame-0 static MD3/MDC LOD meshes and template materials keyed by
     /// `(lowercase_model_path, lowercase_skin_path)`.
     static_models: HashMap<(String, String), Arc<LiveModelParts>>,
@@ -1071,6 +1073,7 @@ impl LiveAssets {
             self.vfs_id = id;
             self.mds_models.clear();
             self.tag_models.clear();
+            self.tag_files.clear();
             self.static_models.clear();
             self.corona_texture = None;
             self.beam_materials.clear();
@@ -1101,14 +1104,22 @@ impl LiveAssets {
             .clone()
     }
 
-    /// `trap_R_LerpTag`: `tag` of `path` (`.md3` / `.mdc` / `.mds`) lerped between the
+    fn tag_file(&mut self, vfs: &etgold_vfs::Vfs, path: &str) -> Option<Arc<TagFile>> {
+        self.tag_files
+            .entry(path.to_ascii_lowercase())
+            .or_insert_with(|| {
+                TagFile::load_from_vfs(vfs, path)
+                    .map_err(|err| debug!(path, %err, "failed to load .tag file"))
+                    .ok()
+                    .map(Arc::new)
+            })
+            .clone()
+    }
+
+    /// `trap_R_LerpTag`: `tag` of `path` (`.md3` / `.mdc` / `.mds` / `.tag`) lerped between the
     /// `(old_frame, frame, backlerp)` the parent is drawn with, in model space (`None` when the
-    /// model or the tag is missing).
-    ///
-    /// Tags always come from the parent's render model, like `CG_AddEntityToTag`
-    /// (`centParent->refEnt`): the stock vehicle `.tag` files (`churchhill.tag`,
-    /// `blitzbody.tag`, ...) mirror tags the models embed and are only read by the game module
-    /// (`trap_LoadTag` for `G_TagLinkEntity`), never by the cgame.
+    /// model or the tag is missing). Also falls back to a sibling `.tag` file when an `.md3`/`.mdc`
+    /// vehicle model does not embed the requested tag (e.g. `tag_player`).
     fn tag_pose(
         &mut self,
         vfs: &etgold_vfs::Vfs,
@@ -1118,6 +1129,11 @@ impl LiveAssets {
     ) -> Option<(glam::Vec3, glam::Mat3)> {
         if tag.is_empty() {
             return None;
+        }
+        if is_tag_file_path(path) {
+            let file = self.tag_file(vfs, path)?;
+            let found = file.get(tag)?;
+            return Some((found.origin, found.axis));
         }
         let old_frame = old_frame.max(0) as usize;
         let frame = frame.max(0) as usize;
@@ -1139,11 +1155,21 @@ impl LiveAssets {
                     .ok()
                     .map(Arc::new)
             })
-            .clone()?;
-        let last = model.frames.len().saturating_sub(1);
-        let tag =
-            model.interpolate_tag_pose(tag, old_frame.min(last), frame.min(last), backlerp)?;
-        Some((tag.origin, tag.axis))
+            .clone();
+        if let Some(model) = model {
+            let last = model.frames.len().saturating_sub(1);
+            if let Some(pose) =
+                model.interpolate_tag_pose(tag, old_frame.min(last), frame.min(last), backlerp)
+            {
+                return Some((pose.origin, pose.axis));
+            }
+        }
+        // Fallback: companion `.tag` file sharing the model's stem (`churchhill.md3` -> `.tag`).
+        let stem = path.rsplit_once('.').map_or(path, |(s, _)| s);
+        let sibling = format!("{stem}.tag");
+        let file = self.tag_file(vfs, &sibling)?;
+        let found = file.get(tag)?;
+        Some((found.origin, found.axis))
     }
 }
 
@@ -1227,6 +1253,39 @@ pub fn model_rotation(angles_deg: glam::Vec3) -> Quat {
     et_angles_to_bevy_quat(angles_deg) * Quat::from_rotation_y(FRAC_PI_2)
 }
 
+/// Orthonormal ET Z-up basis (`[forward, left, up]`) for a landmine marker flag
+/// (`CG_DrawMineMarkerFlag`, #318): the server encodes `vectoangles(groundNormal)` in the mine's
+/// angles so `axis[0]` is `groundNormal` (laying the mine disc flat), while the marker flag
+/// stands upright with `axis[2] = groundNormal` and horizontal axes perpendicular to it.
+#[must_use]
+pub fn mine_flag_axis(angles_deg: glam::Vec3) -> glam::Mat3 {
+    let up = angles_to_axis(angles_deg)
+        .x_axis
+        .normalize_or(glam::Vec3::Z);
+    let (sy, cy) = angles_deg.y.to_radians().sin_cos();
+    let ref_fwd = glam::Vec3::new(cy, sy, 0.0);
+    let left = up.cross(ref_fwd);
+    let left = if left.length_squared() > 1e-6 {
+        left.normalize()
+    } else {
+        let fallback = if up.z.abs() < 0.9 {
+            glam::Vec3::Z
+        } else {
+            glam::Vec3::X
+        };
+        up.cross(fallback).normalize()
+    };
+    let forward = left.cross(up).normalize();
+    glam::Mat3::from_cols(forward, left, up)
+}
+
+/// Bevy rotation placing a landmine marker flag upright along the ground normal encoded in
+/// `angles_deg` (`CG_DrawMineMarkerFlag`, #318).
+#[must_use]
+pub fn mine_flag_rotation(angles_deg: glam::Vec3) -> Quat {
+    et_axis_to_bevy_rotation(mine_flag_axis(angles_deg))
+}
+
 /// Vertical FOV (radians) for a horizontal FOV (degrees) at `aspect` (width / height).
 #[must_use]
 pub fn vertical_fov_rad(fov_x_deg: f32, aspect: f32) -> f32 {
@@ -1275,6 +1334,12 @@ pub fn is_mds_model_path(path: &str) -> bool {
 #[must_use]
 pub fn is_renderable_model_path(path: &str) -> bool {
     is_vertex_model_path(path) || is_mds_model_path(path)
+}
+
+/// Whether a server model path is a W:ET `.tag` file (`churchhill.tag`, `blitzbody.tag`, ...).
+#[must_use]
+pub fn is_tag_file_path(path: &str) -> bool {
+    ends_with_ignore_ascii_case(path, ".tag")
 }
 
 /// Unpack a Q3 packed RGB integer (`dl_intensity` / `constant_light`) into `[r, g, b]`,
@@ -1877,10 +1942,70 @@ const MAX_TAG_DEPTH: usize = 8;
 /// `MAX_CLIENTS`: entity numbers below this are clients, never tag parents.
 const MAX_CLIENTS: i32 = 64;
 
+/// Renderable model or `.tag` path for a `CS_MODELS` index (for `CS_TAGCONNECTS` tag lookup).
+fn cs_tag_model_ref(session: &ClientGameSession, index: i32) -> Option<&str> {
+    (index > 0)
+        .then(|| session.cgame.state.models.get(&(index as usize)))
+        .flatten()
+        .map(String::as_str)
+        .filter(|p| is_renderable_model_path(p) || is_tag_file_path(p))
+}
+
+/// Candidate tag-bearing model/tag paths on `entity` (preferring `modelindex2` even when
+/// `density & 2 != 0` hides `modelindex2` visually on an `ET_MOVER`, then `model_path`, then
+/// `modelindex`).
+fn entity_tag_model_paths<'a>(
+    session: &'a ClientGameSession,
+    state: Option<&EntityState>,
+    model_path: Option<&'a str>,
+) -> [Option<&'a str>; 3] {
+    let m2 = state.and_then(|s| cs_tag_model_ref(session, s.modelindex2));
+    let mp = model_path.filter(|p| is_renderable_model_path(p) || is_tag_file_path(p));
+    let m1 = state.and_then(|s| cs_tag_model_ref(session, s.modelindex));
+    [m2, mp, m1]
+}
+
+/// Evaluates `tag_name` on `target`'s render model / `.tag` file at its animated frame.
+fn lookup_entity_tag_pose(
+    ctx: &TagAttachCtx<'_>,
+    assets: &mut LiveAssets,
+    target: i32,
+    tag_name: &str,
+) -> Option<(glam::Vec3, glam::Mat3)> {
+    let vfs = ctx.vfs?;
+    let &sync_idx = ctx.syncs.get(&target)?;
+    let CGameRenderEvent::EntitySync { model_path, .. } = &ctx.render[sync_idx] else {
+        return None;
+    };
+    let target_state = ctx.interp_index.get(&target).map(|&i| &ctx.interp[i].state);
+    let frame = ctx.frames.get(&target).copied().unwrap_or_else(|| {
+        let f = target_state.map_or(0, |s| s.frame);
+        (f, f, 0.0)
+    });
+    let candidates = entity_tag_model_paths(ctx.session, target_state, model_path.as_deref());
+    let mut tried = [None::<&str>; 3];
+    let mut n = 0;
+    for path in candidates.into_iter().flatten() {
+        if tried[..n].contains(&Some(path)) {
+            continue;
+        }
+        tried[n] = Some(path);
+        n += 1;
+        if let Some(pose) = assets.tag_pose(vfs, path, frame, tag_name) {
+            return Some(pose);
+        }
+    }
+    None
+}
+
 /// The render pose `(origin, angles)` of `entity_num` this frame: its `EntitySync` pose, or
 /// the pose on its parent's tag when it is `EF_TAGCONNECT`ed (`CG_AddEntityToTag`, parents
-/// first so chains resolve). `None` when it is not drawn: not in the snapshot, a client
-/// parent (`tagParent < MAX_CLIENTS`), an invisible parent, or a cycle.
+/// first so chains resolve).
+///
+/// For `ET_PLAYER` riders (`EF_MOUNTEDTANK`, #318), missing/out-of-snapshot parents or missing
+/// client-side tag geometry fall back to the server-computed networked pose (`origin`, `angles`)
+/// instead of hiding the player or collapsing them inside the tank hull. Non-player attachments
+/// return `None` when their parent is missing, a client (`tagParent < MAX_CLIENTS`), or cyclic.
 fn resolve_tag_attachment(
     ctx: &TagAttachCtx<'_>,
     assets: &mut LiveAssets,
@@ -1898,14 +2023,16 @@ fn resolve_tag_attachment(
     else {
         return None;
     };
+    let own_pose = (*origin, *angles_deg);
+    let is_player = *e_type == ET_PLAYER;
     let cg_state = &ctx.session.cgame.state;
     let ent = ctx.interp_index.get(&entity_num).map(|&i| &ctx.interp[i]);
     let tag_parent = cg_state.tag_parents.get(&entity_num).copied();
     let (Some(ent), Some(parent)) = (ent, tag_parent) else {
-        return Some((*origin, *angles_deg));
+        return Some(own_pose);
     };
     if ent.e_flags & EF_TAGCONNECT == 0 {
-        return Some((*origin, *angles_deg));
+        return Some(own_pose);
     }
     if let Some(resolved) = out.get(&entity_num) {
         return *resolved;
@@ -1913,47 +2040,79 @@ fn resolve_tag_attachment(
     // Placeholder first: a cycle back to this entity resolves as hidden.
     out.insert(entity_num, None);
     if parent < MAX_CLIENTS || parent == entity_num || depth >= MAX_TAG_DEPTH {
+        if is_player {
+            out.insert(entity_num, Some(own_pose));
+            return Some(own_pose);
+        }
         return None;
     }
-    let (parent_origin, parent_angles) =
-        resolve_tag_attachment(ctx, assets, out, parent, depth + 1)?;
+    let Some((parent_origin, parent_angles)) =
+        resolve_tag_attachment(ctx, assets, out, parent, depth + 1)
+    else {
+        if is_player {
+            out.insert(entity_num, Some(own_pose));
+            return Some(own_pose);
+        }
+        return None;
+    };
 
-    // `trap_R_LerpTag` on the parent's render model at its networked frame.
-    let tag = ctx.syncs.get(&parent).and_then(|&i| {
-        let CGameRenderEvent::EntitySync {
-            e_type,
-            inline_model,
-            model_path,
-            ..
-        } = &ctx.render[i]
-        else {
-            return None;
-        };
-        let parent_state = ctx.interp_index.get(&parent).map(|&i| &ctx.interp[i].state);
-        let path = entity_model_path(
-            ctx.session,
-            *e_type,
-            parent_state,
-            *inline_model,
-            model_path.as_deref(),
-        )?;
-        let tag_name = cg_state.tag_names.get(&entity_num)?;
-        let frame = ctx.frames.get(&parent).copied().unwrap_or_else(|| {
-            let f = parent_state.map_or(0, |s| s.frame);
-            (f, f, 0.0)
-        });
-        assets.tag_pose(ctx.vfs?, path, frame, tag_name)
-    });
+    // `trap_R_LerpTag` on the parent's model (including `modelindex2` with `density & 2` and
+    // companion `.tag` files), falling back to tag-attached children of `parent` (e.g. a tank
+    // turret/shell whose model carries `tag_player` when `parent` is a clip-only `script_mover`).
+    let tag_name = cg_state.tag_names.get(&entity_num).map(String::as_str);
+    let mut anchor = (parent_origin, parent_angles);
+    let mut tag = tag_name.and_then(|name| lookup_entity_tag_pose(ctx, assets, parent, name));
+    if tag.is_none()
+        && let Some(name) = tag_name
+        && !name.is_empty()
+        && depth + 1 < MAX_TAG_DEPTH
+    {
+        for child in ctx.interp {
+            if child.number == entity_num
+                || child.number == parent
+                || child.e_flags & EF_TAGCONNECT == 0
+                || cg_state.tag_parents.get(&child.number).copied() != Some(parent)
+            {
+                continue;
+            }
+            if let Some(child_tag) = lookup_entity_tag_pose(ctx, assets, child.number, name)
+                && let Some(child_pose) =
+                    resolve_tag_attachment(ctx, assets, out, child.number, depth + 1)
+            {
+                anchor = child_pose;
+                tag = Some(child_tag);
+                break;
+            }
+        }
+    }
+    if tag.is_none() && is_player {
+        // Never collapse a mounted player into `parent_origin` inside the solid tank hull:
+        // W:ET's server already networks the player's `tag_player` world position in `origin`.
+        out.insert(entity_num, Some(own_pose));
+        return Some(own_pose);
+    }
     let pose = attach_to_tag(
-        parent_origin,
-        angles_to_axis(parent_angles),
+        anchor.0,
+        angles_to_axis(anchor.1),
         tag,
         *angles_deg,
         ent.state.density != 0,
-        *e_type == ET_PLAYER,
+        is_player,
     );
     out.insert(entity_num, Some(pose));
     Some(pose)
+}
+
+/// Unions two [`PvsCluster`] sets: an empty set means "outside clustered BSP / always visible",
+/// so unioning with it stays visible everywhere.
+fn merge_pvs_clusters(mut base: PvsCluster, extra: PvsCluster) -> PvsCluster {
+    if base.clusters.is_empty() || extra.clusters.is_empty() {
+        return PvsCluster::from_clusters(Vec::new());
+    }
+    base.clusters.extend(extra.clusters);
+    base.clusters.sort_unstable();
+    base.clusters.dedup();
+    PvsCluster::from_clusters(base.clusters)
 }
 
 /// Padding (Quake units) of a live entity's PVS box: its clusters stay conservative while it
@@ -1973,6 +2132,23 @@ fn live_pvs_cluster(
     PvsCluster::from_clusters(bsp.box_clusters(origin + mins - pad, origin + maxs + pad))
 }
 
+/// PVS clusters of a live entity, unioned with its `CS_TAGCONNECTS` parent's PVS clusters so a
+/// rider (e.g. a player manning a tank) stays visible whenever its parent is visible (#318).
+fn live_pvs_with_parent(
+    bsp: &BspMap,
+    origin: glam::Vec3,
+    bounds: (glam::Vec3, glam::Vec3),
+    parent_box: Option<(glam::Vec3, (glam::Vec3, glam::Vec3))>,
+) -> PvsCluster {
+    let own = live_pvs_cluster(bsp, origin, bounds);
+    match parent_box {
+        Some((p_origin, p_bounds)) => {
+            merge_pvs_clusters(own, live_pvs_cluster(bsp, p_origin, p_bounds))
+        }
+        None => own,
+    }
+}
+
 /// Recomputes `pvs` in place once the entity moved [`LIVE_PVS_REFRESH_DIST`] from its anchor,
 /// writing (and so flagging `Changed<PvsCluster>`) only when the clusters differ.
 fn refresh_live_pvs(
@@ -1981,6 +2157,7 @@ fn refresh_live_pvs(
     entity_num: i32,
     origin: glam::Vec3,
     bounds: (glam::Vec3, glam::Vec3),
+    parent_box: Option<(glam::Vec3, (glam::Vec3, glam::Vec3))>,
     pvs: &mut Mut<PvsCluster>,
 ) {
     let anchor = anchors.entry(entity_num).or_insert(origin);
@@ -1988,7 +2165,7 @@ fn refresh_live_pvs(
         return;
     }
     *anchor = origin;
-    let next = live_pvs_cluster(bsp, origin, bounds);
+    let next = live_pvs_with_parent(bsp, origin, bounds, parent_box);
     if pvs.clusters != next.clusters {
         **pvs = next;
     }
@@ -2374,7 +2551,7 @@ pub fn sync_live_entities_system(
                     .vfs
                     .map(|vfs| &**weapon_assets_holder.insert(weapons.weapon(vfs, w)));
                 pending_translation = Some(translation);
-                let visual = match (look, assets) {
+                let (visual, rot) = match (look, assets) {
                     (LandmineLook::Flag, Some(assets)) => {
                         let team = ent.map_or(0, |e| e.team_num);
                         match assets.file.mod_models[mine_flag_slot(team)].as_deref() {
@@ -2387,11 +2564,12 @@ pub fn sync_live_entities_system(
                                     stop_at_end: false,
                                     hold_last: false,
                                 });
-                                LiveVisualRef::model(flag)
+                                (LiveVisualRef::model(flag), mine_flag_rotation(*angles_deg))
                             }
-                            None => {
-                                LiveVisualRef::Missile(assets.file.missile_model.as_deref(), None)
-                            }
+                            None => (
+                                LiveVisualRef::Missile(assets.file.missile_model.as_deref(), None),
+                                model_rotation(*angles_deg),
+                            ),
                         }
                     }
                     _ => {
@@ -2401,10 +2579,13 @@ pub fn sync_live_entities_system(
                             assets.and_then(|a| a.file.missile_model.as_deref())
                         };
                         let shader = (look == LandmineLook::Ghost).then_some(CONSTRUCTION_SHADER);
-                        LiveVisualRef::Missile(path, shader)
+                        (
+                            LiveVisualRef::Missile(path, shader),
+                            model_rotation(*angles_deg),
+                        )
                     }
                 };
-                (visual, model_rotation(*angles_deg))
+                (visual, rot)
             }
             EntityVisualKind::Cabinet(health) => {
                 let path = if health {
@@ -2553,12 +2734,38 @@ pub fn sync_live_entities_system(
         scratch.seen.insert(*entity_num);
 
         // PVS box of the entity (#214): beams and spotlight cones reach far beyond it.
+        // Tag-attached riders (e.g. players manning a tank) also inherit their parent's PVS
+        // clusters so they stay visible whenever the parent vehicle is visible (#318).
         let long_range = matches!(kind, EntityVisualKind::Beam | EntityVisualKind::Spotlight);
         let pvs_bounds = (!long_range).then(|| {
             state.map_or((glam::Vec3::splat(-8.0), glam::Vec3::splat(8.0)), |s| {
                 unpack_entity_bbox(s, bsp)
             })
         });
+        let parent_pvs_box = attached
+            .is_some()
+            .then(|| session.cgame.state.tag_parents.get(entity_num).copied())
+            .flatten()
+            .and_then(|parent| {
+                let p_origin = scratch
+                    .attached
+                    .get(&parent)
+                    .copied()
+                    .flatten()
+                    .map(|(o, _)| o)
+                    .or_else(|| {
+                        scratch.syncs.get(&parent).and_then(|&idx| match &frame.output.render[idx] {
+                            CGameRenderEvent::EntitySync { origin, .. } => Some(*origin),
+                            _ => None,
+                        })
+                    })?;
+                let p_bounds = scratch
+                    .interpolated
+                    .get(&parent)
+                    .map(|&i| unpack_entity_bbox(&interp_slice[i].state, bsp))
+                    .unwrap_or((glam::Vec3::splat(-8.0), glam::Vec3::splat(8.0)));
+                Some((p_origin, p_bounds))
+            });
         let needs_spawn = match world.spawned.get(entity_num) {
             Some((entity, existing)) if existing.matches(&visual) => {
                 if let Ok((mut t, mut pvs)) = transforms.get_mut(*entity) {
@@ -2570,6 +2777,7 @@ pub fn sync_live_entities_system(
                             *entity_num,
                             *origin,
                             (mins, maxs),
+                            parent_pvs_box,
                             &mut pvs,
                         );
                     }
@@ -2586,7 +2794,9 @@ pub fn sync_live_entities_system(
             let owned_visual = visual.into_owned();
             world.pvs_anchors.insert(*entity_num, *origin);
             let pvs = match (bsp, pvs_bounds) {
-                (Some(bsp), Some(bounds)) => live_pvs_cluster(bsp, *origin, bounds),
+                (Some(bsp), Some(bounds)) => {
+                    live_pvs_with_parent(bsp, *origin, bounds, parent_pvs_box)
+                }
                 _ => PvsCluster::from_clusters(Vec::new()),
             };
             // Projectiles, landmines and pickups are too small for the shadow cascades (#213).
@@ -4318,5 +4528,183 @@ mod tests {
     fn horizontal_fov_converts_to_vertical() {
         let fov_y = vertical_fov_rad(90.0, 4.0 / 3.0);
         assert!((fov_y.to_degrees() - 73.74).abs() < 0.01);
+    }
+
+    #[test]
+    fn mine_flag_rotation_stands_upright_along_ground_normal() {
+        use crate::render::et_to_bevy_normal;
+
+        // #318 item 19: flat ground encodes `vectoangles((0, 0, 1)) = (-90 / 270, yaw, 0)`.
+        // `model_rotation` laid the flag sideways; `mine_flag_rotation` stands local +Y upright.
+        let flat_rot = mine_flag_rotation(glam::Vec3::new(270.0, 0.0, 0.0));
+        let flat_up = flat_rot * Vec3::Y;
+        assert!(
+            (flat_up - Vec3::Y).length() < 1e-4,
+            "flat flag up must point +Y, got {flat_up:?}"
+        );
+        // Yaw rotates the flag's forward (+X in model space) around the vertical pole.
+        let north_rot = mine_flag_rotation(glam::Vec3::new(270.0, 90.0, 0.0));
+        assert!(((north_rot * Vec3::Y) - Vec3::Y).length() < 1e-4);
+        assert!(((north_rot * Vec3::X) - Vec3::NEG_Z).length() < 1e-4);
+
+        // 30-degree slope facing +X: `groundNormal = (0.5, 0, cos 30°)` -> pitch = -60° (300°).
+        let slope_angles = glam::Vec3::new(300.0, 0.0, 0.0);
+        let slope_normal = angles_to_axis(slope_angles).x_axis.normalize();
+        let slope_axis = mine_flag_axis(slope_angles);
+        assert!((slope_axis.determinant() - 1.0).abs() < 1e-4);
+        assert!((slope_axis.z_axis - slope_normal).length() < 1e-4);
+        let slope_up = mine_flag_rotation(slope_angles) * Vec3::Y;
+        assert!((slope_up - et_to_bevy_normal(slope_normal)).length() < 1e-4);
+
+        // Vertical wall normal `(1, 0, 0)` (pitch = 0, yaw = 0) stays finite and orthonormal.
+        let wall_axis = mine_flag_axis(glam::Vec3::ZERO);
+        assert!((wall_axis.determinant() - 1.0).abs() < 1e-4);
+        assert!((wall_axis.z_axis - glam::Vec3::X).length() < 1e-4);
+    }
+
+    #[test]
+    fn mounted_tank_player_stays_visible_and_resolves_tag_attachments() {
+        use etgold_models::{TAG_MAGIC_WET, TAG_VERSION};
+
+        let sync = |entity_num: i32, e_type: i32, origin: glam::Vec3, yaw: f32| {
+            CGameRenderEvent::EntitySync {
+                entity_num,
+                origin,
+                angles_deg: glam::Vec3::new(0.0, yaw, 0.0),
+                inline_model: (e_type == ET_MOVER).then_some(1),
+                model_path: None,
+                weapon: None,
+                e_type,
+            }
+        };
+        let interp = |number: i32, e_type: i32, e_flags: i32, modelindex2: i32, density: i32| {
+            InterpolatedEntity {
+                number,
+                e_type,
+                e_flags,
+                origin: glam::Vec3::ZERO,
+                angles: glam::Vec3::ZERO,
+                velocity: glam::Vec3::ZERO,
+                inline_model_index: (e_type == ET_MOVER).then_some(1),
+                model_index: 0,
+                weapon: 0,
+                client_num: if e_type == ET_PLAYER { number } else { 0 },
+                team_num: 0,
+                teleported: false,
+                state: EntityState {
+                    number,
+                    e_type,
+                    e_flags,
+                    modelindex2,
+                    density,
+                    solid: if e_type == ET_MOVER { SOLID_BMODEL } else { 0 },
+                    ..EntityState::default()
+                },
+            }
+        };
+
+        // Write a tiny `.tag` fixture with `tag_player` at `(0, 0, 64)` in an isolated temp VFS.
+        let root = std::env::temp_dir().join(format!("etgold_tank_tag_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let tag_rel = "models/mapobjects/tanks_sd/test_tank.tag";
+        let tag_full = root.join("etmain").join(tag_rel);
+        std::fs::create_dir_all(tag_full.parent().expect("parent")).expect("mkdir");
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(TAG_MAGIC_WET);
+        bytes.extend_from_slice(&TAG_VERSION.to_le_bytes());
+        bytes.extend_from_slice(&1_i32.to_le_bytes());
+        bytes.extend_from_slice(&(16_i32 + 112_i32).to_le_bytes());
+        let mut name = [0_u8; 64];
+        name[..10].copy_from_slice(b"tag_player");
+        bytes.extend_from_slice(&name);
+        for v in [0.0_f32, 0.0, 64.0] {
+            bytes.extend_from_slice(&v.to_le_bytes());
+        }
+        for v in [1.0_f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0] {
+            bytes.extend_from_slice(&v.to_le_bytes());
+        }
+        std::fs::write(&tag_full, &bytes).expect("write .tag");
+        let vfs = etgold_vfs::Vfs::mount(etgold_vfs::VfsConfig::new(&root, "", "etmain"))
+            .expect("mount temp VFS");
+
+        // Player 3 rides tank 120 (ET_MOVER with `density & 2` + `.tag` in `modelindex2`);
+        // Player 4 rides tank 121 (no model/tag -> must keep own networked pose, not vanish or
+        // collapse into tank origin); Player 5 rides out-of-snapshot tank 900 -> stays visible.
+        let render = vec![
+            sync(120, ET_MOVER, glam::Vec3::new(100.0, 200.0, 10.0), 90.0),
+            sync(121, ET_MOVER, glam::Vec3::new(300.0, 400.0, 10.0), 0.0),
+            sync(3, ET_PLAYER, glam::Vec3::new(1.0, 2.0, 3.0), 45.0),
+            sync(4, ET_PLAYER, glam::Vec3::new(300.0, 400.0, 74.0), 30.0),
+            sync(5, ET_PLAYER, glam::Vec3::new(500.0, 600.0, 74.0), 15.0),
+        ];
+        let entities = vec![
+            interp(120, ET_MOVER, 0, 7, 2),
+            interp(121, ET_MOVER, 0, 0, 0),
+            interp(3, ET_PLAYER, EF_TAGCONNECT, 0, 0),
+            interp(4, ET_PLAYER, EF_TAGCONNECT, 0, 0),
+            interp(5, ET_PLAYER, EF_TAGCONNECT, 0, 0),
+        ];
+        let mut session = ClientGameSession::default();
+        session.cgame.state.models.insert(7, tag_rel.to_owned());
+        for (child, parent) in [(3, 120), (4, 121), (5, 900)] {
+            session.cgame.state.tag_parents.insert(child, parent);
+            session
+                .cgame
+                .state
+                .tag_names
+                .insert(child, "tag_player".to_owned());
+        }
+        let interp_index = entities
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (e.number, i))
+            .collect();
+        let syncs = render
+            .iter()
+            .enumerate()
+            .filter_map(|(i, ev)| match ev {
+                CGameRenderEvent::EntitySync { entity_num, .. } => Some((*entity_num, i)),
+                _ => None,
+            })
+            .collect();
+        let ctx = TagAttachCtx {
+            render: &render,
+            session: &session,
+            interp: &entities,
+            interp_index: &interp_index,
+            syncs: &syncs,
+            vfs: Some(&vfs),
+            frames: &HashMap::new(),
+        };
+        let mut assets = LiveAssets::default();
+        let mut out = HashMap::new();
+
+        // Player 3 resolves onto tank 120's `tag_player` (+64 Z) even with `density & 2`.
+        let (p3_origin, p3_angles) =
+            resolve_tag_attachment(&ctx, &mut assets, &mut out, 3, 0).expect("player 3 visible");
+        assert!(
+            (p3_origin - glam::Vec3::new(100.0, 200.0, 74.0)).length() < 1e-3,
+            "got {p3_origin:?}"
+        );
+        assert!((p3_angles.y - 45.0).abs() < 1e-3);
+
+        // Player 4 keeps its networked `tag_player` pose instead of sinking into tank 121's origin.
+        let (p4_origin, _) =
+            resolve_tag_attachment(&ctx, &mut assets, &mut out, 4, 0).expect("player 4 visible");
+        assert!((p4_origin - glam::Vec3::new(300.0, 400.0, 74.0)).length() < 1e-3);
+
+        // Player 5 stays visible at its networked pose even when tank 900 is absent from snapshot.
+        let (p5_origin, _) =
+            resolve_tag_attachment(&ctx, &mut assets, &mut out, 5, 0).expect("player 5 visible");
+        assert!((p5_origin - glam::Vec3::new(500.0, 600.0, 74.0)).length() < 1e-3);
+
+        // PVS cluster union keeps both rider and parent clusters.
+        let merged = merge_pvs_clusters(
+            PvsCluster::from_clusters(vec![2, 5]),
+            PvsCluster::from_clusters(vec![1, 5, 9]),
+        );
+        assert_eq!(merged.clusters, vec![1, 2, 5, 9]);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
