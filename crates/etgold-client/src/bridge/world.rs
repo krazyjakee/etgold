@@ -584,7 +584,10 @@ pub struct ScriptedDlight {
 pub struct ScreenFadeOverlay;
 
 /// Bevy point-light lumens per unit of light-style brightness (`'m'` is about `0.86`).
-const SCRIPTED_DLIGHT_LUMENS: f32 = 60_000.0;
+/// Peak intensity (lumens in Quake-unit space) of a scripted `dlight` at `intensity = 1.0`.
+/// Scaled by [`crate::vfx::lights::COMBAT_LIGHT_QUAKE_UNIT_SCALE`] (~1296x) so scripted map
+/// dlights match combat dynamic lights at Quake-unit world scale (#191).
+const SCRIPTED_DLIGHT_LUMENS: f32 = 60_000.0 * crate::vfx::lights::COMBAT_LIGHT_QUAKE_UNIT_SCALE;
 
 /// Runtime animation state for a spawned legacy `.mds` skeletal entity so frame updates skin
 /// vertex buffers in place without reallocating `Mesh` assets or scratch buffers (#205).

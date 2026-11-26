@@ -13,7 +13,7 @@ use tracing::debug;
 use super::bsp_loader::{LoadedMapAssets, MapVfsResource, PvsCluster, TextureCache};
 use super::coords::et_to_bevy_pos;
 use super::image_quality::RenderCvarState;
-use super::lighting::{MapEntity, lightgrid_et_tint};
+use super::lighting::{LightgridLit, LightgridTemplate, MapEntity, lightgrid_et_tint};
 use super::material::{
     LightgridVariantKey, ModelMaterialCache, Q3EnhancedMaterial, Q3MaterialAnimations,
 };
@@ -29,6 +29,8 @@ use super::sky::SkyPortalCamera;
 pub struct MiscGameModelSpawn {
     /// Model path (`.md3`, `.mdc` fallback by magic).
     pub model: String,
+    /// Optional `.skin` path from the entity's `"skin"` key.
+    pub skin: Option<String>,
     /// Origin (ET Z-up).
     pub origin: glam::Vec3,
     /// `angles` or `(0, angle, 0)`.
@@ -54,12 +56,14 @@ pub fn misc_gamemodel_from_entity(ent: &BspEntity) -> Option<MiscGameModelSpawn>
         return None;
     }
     let model = ent.get("model").filter(|m| !m.is_empty())?.to_owned();
+    let skin = ent.get("skin").filter(|s| !s.is_empty()).map(str::to_owned);
     let scale = ent
         .get_vec3("modelscale_vec")
         .or_else(|| ent.get_f32("modelscale").map(glam::Vec3::splat))
         .unwrap_or(glam::Vec3::ONE);
     Some(MiscGameModelSpawn {
         model,
+        skin,
         origin: ent.origin().unwrap_or(glam::Vec3::ZERO),
         angles: ent.angles().unwrap_or(glam::Vec3::ZERO),
         scale,
@@ -132,11 +136,15 @@ pub struct MiscGameModel {
 /// Shared per-path LOD parts (built once per map).
 pub type LodParts = Arc<(Vec<Vec<(Handle<Mesh>, ModelMaterial)>>, Arc<Md3LodSet>)>;
 
-fn build_lod_parts(set: Arc<Md3LodSet>, ctx: &mut Q3ModelAssetCtx<'_>) -> Option<LodParts> {
+fn build_lod_parts_with_skin(
+    set: Arc<Md3LodSet>,
+    skin: Option<&etgold_models::SkinMapping>,
+    ctx: &mut Q3ModelAssetCtx<'_>,
+) -> Option<LodParts> {
     let parts: Vec<_> = set
         .lods
         .iter()
-        .map(|m| md3_parts_q3(m, 0, None, ctx))
+        .map(|m| md3_parts_q3(m, 0, skin, ctx))
         .collect();
     parts
         .first()
@@ -144,20 +152,32 @@ fn build_lod_parts(set: Arc<Md3LodSet>, ctx: &mut Q3ModelAssetCtx<'_>) -> Option
         .then(|| Arc::new((parts, set)))
 }
 
-fn load_lod_parts(path: &str, ctx: &mut Q3ModelAssetCtx<'_>) -> Option<LodParts> {
+fn build_lod_parts(set: Arc<Md3LodSet>, ctx: &mut Q3ModelAssetCtx<'_>) -> Option<LodParts> {
+    build_lod_parts_with_skin(set, None, ctx)
+}
+
+fn load_lod_parts_with_skin(
+    path: &str,
+    skin_path: Option<&str>,
+    ctx: &mut Q3ModelAssetCtx<'_>,
+) -> Option<LodParts> {
     let vfs = ctx.vfs?;
     let set = Md3LodSet::load_from_vfs(vfs, path)
         .map_err(|err| debug!(path, %err, "failed to load model"))
         .ok()?;
-    build_lod_parts(Arc::new(set), ctx)
+    let skin = skin_path
+        .and_then(|sp| vfs.read_to_string(sp).ok())
+        .map(|txt| etgold_models::SkinMapping::parse(&txt));
+    build_lod_parts_with_skin(Arc::new(set), skin.as_ref(), ctx)
 }
 
 /// Spawn a (possibly multi-LOD) `.md3`/`.mdc` model root at `transform`; missing models get a
 /// magenta debug placeholder. `scale` is the ET-space model scale used for the LOD radius.
-/// When `lightgrid_tint` is provided, each lit surface uses the shared
-/// [`ModelMaterialCache`] lightgrid variant of its template (#206), so static props reflect
-/// indoor/outdoor BSP lightgrid shading without per-frame overhead and identical props in the
-/// same lightgrid bucket share material handles.
+/// When `lightgrid_tint` is provided, each lit surface starts on the shared
+/// [`ModelMaterialCache`] flat lightgrid variant (#206) and also carries [`LightgridTemplate`]
+/// under a root [`LightgridLit`] so `update_dynamic_lightgrid_system` switches props live
+/// between flat and Visual Lab directional BSP lightgrid shading (`r_expDirLightgrid`, #189)
+/// with zero per-frame work while stationary.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_md3_lod_model(
     commands: &mut Commands,
@@ -168,10 +188,40 @@ pub fn spawn_md3_lod_model(
     scale: glam::Vec3,
     lightgrid_tint: Option<Color>,
 ) -> Entity {
-    let lower = path.to_ascii_lowercase();
+    spawn_md3_lod_model_with_skin(
+        commands,
+        ctx,
+        cache,
+        path,
+        None,
+        transform,
+        scale,
+        lightgrid_tint,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_md3_lod_model_with_skin(
+    commands: &mut Commands,
+    ctx: &mut Q3ModelAssetCtx<'_>,
+    cache: &mut HashMap<String, Option<LodParts>>,
+    path: &str,
+    skin_path: Option<&str>,
+    transform: Transform,
+    scale: glam::Vec3,
+    lightgrid_tint: Option<Color>,
+) -> Entity {
+    let cache_key = match skin_path {
+        Some(skin) => format!(
+            "{}#{}",
+            path.to_ascii_lowercase(),
+            skin.to_ascii_lowercase()
+        ),
+        None => path.to_ascii_lowercase(),
+    };
     let parts = cache
-        .entry(lower)
-        .or_insert_with(|| load_lod_parts(path, ctx))
+        .entry(cache_key)
+        .or_insert_with(|| load_lod_parts_with_skin(path, skin_path, ctx))
         .clone();
     let key = lightgrid_tint.map(LightgridVariantKey::flat);
 
@@ -186,6 +236,7 @@ pub fn spawn_md3_lod_model(
         Some(parts) => {
             let (lod_parts, set) = &*parts;
             let mut levels = Vec::with_capacity(lod_parts.len());
+            let mut any_lit = false;
             for (lod, meshes) in lod_parts.iter().enumerate() {
                 let level = commands
                     .spawn((
@@ -199,8 +250,10 @@ pub fn spawn_md3_lod_model(
                     ))
                     .id();
                 for (mesh, template) in meshes {
+                    let receives_lg = lightgrid_tint.is_some()
+                        && template.receives_lightgrid(ctx.materials, ctx.q3_materials);
                     let material = match (key, ctx.material_cache.as_deref_mut()) {
-                        (Some(key), Some(model_cache)) => template.lightgrid_variant(
+                        (Some(key), Some(model_cache)) if receives_lg => template.lightgrid_variant(
                             key,
                             key,
                             model_cache,
@@ -210,7 +263,7 @@ pub fn spawn_md3_lod_model(
                         ),
                         _ => template.clone(),
                     };
-                    material.spawn_child(
+                    let child = material.spawn_child(
                         commands,
                         mesh.clone(),
                         Transform::IDENTITY,
@@ -218,8 +271,17 @@ pub fn spawn_md3_lod_model(
                         false,
                         None,
                     );
+                    if receives_lg {
+                        any_lit = true;
+                        commands
+                            .entity(child)
+                            .insert(LightgridTemplate(template.clone()));
+                    }
                 }
                 levels.push(level);
+            }
+            if any_lit {
+                commands.entity(root).insert(LightgridLit::new());
             }
             commands.entity(root).insert(ModelLods {
                 levels,
@@ -303,11 +365,12 @@ pub fn spawn_misc_gamemodels_system(
     for spawn in &spawns {
         let transform = et_model_transform(spawn.origin, spawn.angles, spawn.scale);
         let lightgrid_tint = Some(lightgrid_et_tint(bsp, spawn.origin));
-        let root = spawn_md3_lod_model(
+        let root = spawn_md3_lod_model_with_skin(
             &mut commands,
             &mut ctx,
             &mut cache,
             &spawn.model,
+            spawn.skin.as_deref(),
             transform,
             spawn.scale,
             lightgrid_tint,

@@ -1136,17 +1136,35 @@ fn fragment(
     // Layer source colours, kept for the ordered post-light blends.
     var layer_srcs = array<vec4<f32>, 3>(vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0));
     var post_blend = false;
+    // Dynamic model flat lightgrid tint lives in `pbr_bindings::material.base_color.rgb` (applied
+    // to Stage 0 by `pbr_input_from_standard_material`). Pre-light albedo layers on multi-stage
+    // model shaders (e.g. `churchill_flat`, `mg42turret`, `blitz_sd_windows` envmap + diffuse
+    // coat) must inherit that same entity lightgrid tint so Stage 1 does not wipe it out (#317).
+    let is_dyn_model = (q3.exp_info.z & Q3_META_IS_DYNAMIC_MODEL) != 0u;
+    let dyn_tint = pbr_bindings::material.base_color.rgb;
     if q3.light_params.y > 0.5 {
         if (q3.layers[0].modes.z & Q3_LAYER_ACTIVE) != 0u {
-            layer_srcs[0] = q3_layer_src(q3.layers[0], q3.stage_ext[1], texel0, vcol, q3_layer_color(0u, time_sec), pos_et, n_et, ent_rgba);
+            var s0 = q3_layer_src(q3.layers[0], q3.stage_ext[1], texel0, vcol, q3_layer_color(0u, time_sec), pos_et, n_et, ent_rgba);
+            if is_dyn_model && (q3.layers[0].modes.z & Q3_LAYER_POST_LIGHT) == 0u && (q3.stage_ext[1].modes.x & Q3_EXT_POST_BLEND) == 0u {
+                s0 = vec4<f32>(s0.rgb * dyn_tint, s0.a);
+            }
+            layer_srcs[0] = s0;
             q3_apply_layer(q3.layers[0], q3.stage_ext[1], layer_srcs[0], &composite, &in_gamma, &post_light);
         }
         if (q3.layers[1].modes.z & Q3_LAYER_ACTIVE) != 0u {
-            layer_srcs[1] = q3_layer_src(q3.layers[1], q3.stage_ext[2], texel1, vcol, q3_layer_color(1u, time_sec), pos_et, n_et, ent_rgba);
+            var s1 = q3_layer_src(q3.layers[1], q3.stage_ext[2], texel1, vcol, q3_layer_color(1u, time_sec), pos_et, n_et, ent_rgba);
+            if is_dyn_model && (q3.layers[1].modes.z & Q3_LAYER_POST_LIGHT) == 0u && (q3.stage_ext[2].modes.x & Q3_EXT_POST_BLEND) == 0u {
+                s1 = vec4<f32>(s1.rgb * dyn_tint, s1.a);
+            }
+            layer_srcs[1] = s1;
             q3_apply_layer(q3.layers[1], q3.stage_ext[2], layer_srcs[1], &composite, &in_gamma, &post_light);
         }
         if (q3.layers[2].modes.z & Q3_LAYER_ACTIVE) != 0u {
-            layer_srcs[2] = q3_layer_src(q3.layers[2], q3.stage_ext[3], texel2, vcol, q3_layer_color(2u, time_sec), pos_et, n_et, ent_rgba);
+            var s2 = q3_layer_src(q3.layers[2], q3.stage_ext[3], texel2, vcol, q3_layer_color(2u, time_sec), pos_et, n_et, ent_rgba);
+            if is_dyn_model && (q3.layers[2].modes.z & Q3_LAYER_POST_LIGHT) == 0u && (q3.stage_ext[3].modes.x & Q3_EXT_POST_BLEND) == 0u {
+                s2 = vec4<f32>(s2.rgb * dyn_tint, s2.a);
+            }
+            layer_srcs[2] = s2;
             q3_apply_layer(q3.layers[2], q3.stage_ext[3], layer_srcs[2], &composite, &in_gamma, &post_light);
         }
         post_blend = q3_has_post_blend();

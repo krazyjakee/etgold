@@ -676,6 +676,21 @@ fn lightgrid_sample_to_color(ambient: glam::Vec3, directed: glam::Vec3) -> Color
     )
 }
 
+/// Sample the BSP volumetric lightgrid at `et_pos`, falling back to `et_pos + (0, 0, 32)`
+/// (entity hull/crate midpoint, matching W:ET `R_SetupEntityLighting`) when a ground-level
+/// origin sits inside an unlit/solid voxel (#317).
+#[inline]
+fn sample_lightgrid_for_entity(bsp: &BspMap, et_pos: glam::Vec3) -> etgold_bsp::LightGridSample {
+    let sample = bsp.sample_lightgrid(et_pos);
+    if sample.ambient.length_squared() <= 1e-6 && sample.directed.length_squared() <= 1e-6 {
+        let raised = bsp.sample_lightgrid(et_pos + glam::Vec3::new(0.0, 0.0, 32.0));
+        if raised.ambient.length_squared() > 1e-6 || raised.directed.length_squared() > 1e-6 {
+            return raised;
+        }
+    }
+    sample
+}
+
 /// Sample the BSP volumetric lightgrid at a native id Tech 3 Z-up position (`et_pos`)
 /// and return a Bevy [`Color`] for lighting dynamic entities, weapons, and player models.
 #[must_use]
@@ -684,7 +699,7 @@ pub fn sample_lightgrid_color(bsp: &BspMap, et_pos: glam::Vec3) -> Color {
         return Color::srgb(0.65, 0.65, 0.65);
     }
 
-    let sample = bsp.sample_lightgrid(et_pos);
+    let sample = sample_lightgrid_for_entity(bsp, et_pos);
     lightgrid_sample_to_color(sample.ambient, sample.directed)
 }
 
@@ -696,7 +711,7 @@ pub fn sample_lightgrid_bevy(bsp: &BspMap, bevy_pos: Vec3) -> (Color, Vec3) {
         return (Color::srgb(0.65, 0.65, 0.65), Vec3::Y);
     }
     let et_pos = bevy_to_et_pos(bevy_pos);
-    let sample = bsp.sample_lightgrid(et_pos);
+    let sample = sample_lightgrid_for_entity(bsp, et_pos);
     let color = lightgrid_sample_to_color(sample.ambient, sample.directed);
     let dir_bevy = et_to_bevy_normal(sample.direction);
     let safe_dir = if dir_bevy.length_squared() > 1e-6 {
@@ -737,7 +752,7 @@ pub fn sample_lightgrid_directional_et(
     if bsp.light_grid.is_empty() {
         return None;
     }
-    let sample = bsp.sample_lightgrid(et_pos);
+    let sample = sample_lightgrid_for_entity(bsp, et_pos);
     let to_lin = |v: glam::Vec3, floor: f32| -> Vec3 {
         let s = Color::srgb(
             v.x.clamp(floor, 1.0),
@@ -818,7 +833,7 @@ pub fn sample_viewmodel_lightgrid_et(
     if bsp.light_grid.is_empty() {
         return None;
     }
-    let sample = bsp.sample_lightgrid(et_pos);
+    let sample = sample_lightgrid_for_entity(bsp, et_pos);
     let (ambient, directed) =
         et_lighting_diffuse_linear(sample.ambient, sample.directed, overbright);
     let raw_dir = et_to_bevy_normal(sample.direction);
@@ -1278,12 +1293,11 @@ pub fn spawn_map_lighting(
                 norm_c.y.clamp(0.0, 1.0),
                 norm_c.z.clamp(0.0, 1.0),
             );
-            // Calibrate sun illuminance to Bevy's default camera exposure (`ET_UNIT_LIGHT_EXPOSURE`
-            // = 998.1; `illuminance / pi * view.exposure = 1.0` at ~3,136 lux) so sunlit dynamic
-            // models (vehicles, characters, props) match adjacent lightmapped BSP walls (~1.0–1.2x)
-            // instead of blowing out under 30k–60k lux specular/diffuse glare.
+            // Calibrate sun illuminance together with `AmbientLight` (`~0.90` linear) so shaded
+            // dynamic models (buildable crates, vehicles, characters) match adjacent lightmapped
+            // walls instead of double-darkening in shadow, while sunlit faces reach ~1.4x (#317).
             let intensity_factor = (sun.intensity / 150.0).clamp(0.6, 1.5);
-            let base_lux = 3_200.0 * intensity_factor;
+            let base_lux = 1_650.0 * intensity_factor;
             let transform = sun_transform_from_zup_dir(sun.sun_direction_zup());
             tracing::info!(
                 yaw = sun.yaw_deg,
@@ -1298,7 +1312,7 @@ pub fn spawn_map_lighting(
             let default_dir = glam::Vec3::new(0.45, 0.35, 0.82).normalize();
             (
                 Color::srgb(1.0, 0.96, 0.88),
-                3_000.0,
+                1_600.0,
                 sun_transform_from_zup_dir(default_dir),
             )
         }
@@ -1901,13 +1915,17 @@ mod tests {
         assert_finite_sample((amb, Vec3::ZERO, Vec3::Y));
 
         // Verify calibrated sun + ambient against Bevy's default camera exposure matches
-        // lightmapped world brightness (~1.0–1.5x) rather than 10x–20x overexposure.
+        // lightmapped world brightness (~1.0–1.5x) in both sun and shadow (#317).
         let exposure = bevy::camera::Exposure::default().exposure();
         let enhanced = super::super::presets::VisualPreset::Enhanced.profile();
         let sun_diffuse =
-            (3_200.0 * enhanced.sun_illuminance_scale / std::f32::consts::PI) * exposure;
+            (1_650.0 * enhanced.sun_illuminance_scale / std::f32::consts::PI) * exposure;
         let ambient_fill = enhanced.ambient_brightness * exposure;
         let total = sun_diffuse + ambient_fill;
+        assert!(
+            ambient_fill >= 0.85,
+            "shaded dynamic models must not double-darken below lightmaps, got {ambient_fill}"
+        );
         assert!(
             (1.2..=1.8).contains(&total),
             "calibrated outdoor sun+ambient factor should match world lightmaps, got {total}"
