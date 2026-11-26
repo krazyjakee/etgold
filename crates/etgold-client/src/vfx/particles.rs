@@ -1425,7 +1425,7 @@ fn emit_pooled_burst(
     commands: &mut Commands,
     pool: &mut BurstEffectPool,
     pooled: &mut Query<
-        (&mut ParticleEffect, &mut EffectSpawner, &mut Transform),
+        (&ParticleEffect, &mut EffectSpawner, &mut Transform),
         With<PooledBurstEffect>,
     >,
     archetype: BurstArchetype,
@@ -1457,20 +1457,14 @@ fn emit_pooled_burst(
     let slot = ring.cursor;
     ring.cursor = (ring.cursor + 1) % ring.capacity;
     let entity = ring.entities[slot];
-    if let Ok((mut pe, mut spawner, mut tf)) = pooled.get_mut(entity) {
-        if pe.handle != handle {
-            pe.handle = handle;
-            // `#200`: depth-soft variants carry the scene-depth material, hard ones none.
-            if let Some(material) = material {
-                commands
-                    .entity(entity)
-                    .insert((material.clone(), SoftDepthParticle));
-            } else {
-                commands
-                    .entity(entity)
-                    .remove::<(EffectMaterial, SoftDepthParticle)>();
-            }
-        }
+    // Same effect asset: restart the pooled emitter in place. A different asset (the
+    // `r_expSoftParticles` depth-soft / hard variant or a VFX quality change) gets a fresh
+    // entity instead: swapping `ParticleEffect::handle` in place while the deferred
+    // `EffectMaterial` insert / remove lands a frame apart let Hanabi dispatch the old
+    // pipeline with the new material's bind group (wgpu validation error, client quits).
+    if let Ok((pe, mut spawner, mut tf)) = pooled.get_mut(entity)
+        && pe.handle == handle
+    {
         if spawner.settings != settings {
             spawner.settings = settings;
         }
@@ -1512,7 +1506,7 @@ pub fn handle_spawn_vfx_events(
     soft_depth: Option<Res<SoftParticleDepth>>,
     existing_debris: Query<Entity, With<ExpCombatDebris>>,
     mut pooled: Query<
-        (&mut ParticleEffect, &mut EffectSpawner, &mut Transform),
+        (&ParticleEffect, &mut EffectSpawner, &mut Transform),
         With<PooledBurstEffect>,
     >,
     session: Option<Res<ClientGameSession>>,
@@ -2253,9 +2247,11 @@ pub fn tick_shell_casings(
     let clip = collision.as_deref().and_then(|c| c.clip.as_deref());
     for (mut transform, mut phys, debris, world_bounce, gib) in &mut query {
         // A fragment that used up its bounces rests where it landed until it expires.
-        if world_bounce
+        if (world_bounce
             .as_ref()
-            .is_some_and(|b| b.bounces_remaining == 0 && phys.velocity == Vec3::ZERO)
+            .is_some_and(|b| b.bounces_remaining == 0)
+            || debris.as_ref().is_some_and(|d| d.bounces_remaining == 0))
+            && phys.velocity == Vec3::ZERO
         {
             continue;
         }
@@ -2311,6 +2307,12 @@ pub fn tick_shell_casings(
                 phys.angular_velocity *= 0.6;
                 transform.translation = hit_pos + n * 0.8;
                 debris.bounces_remaining = debris.bounces_remaining.saturating_sub(1);
+                if debris.bounces_remaining == 0 || phys.velocity.length_squared() < 400.0 {
+                    // Come to rest on the last bounce instead of falling through the floor.
+                    debris.bounces_remaining = 0;
+                    phys.velocity = Vec3::ZERO;
+                    phys.angular_velocity = Vec3::ZERO;
+                }
                 continue;
             }
         }
@@ -3029,6 +3031,70 @@ mod tests {
         assert_eq!(count_with::<SoftDepthParticle>(&mut app), 0);
     }
 
+    /// `#200` regression: turning `r_expSoftParticles` on mid-match recycled hard pooled
+    /// bursts by swapping their effect handle in place, and Hanabi dispatched the old pipeline
+    /// with the new depth material's bind group (wgpu validation error, the client quit). A
+    /// variant change must respawn the emitter: no entity ever changes its effect asset.
+    #[test]
+    fn pooled_bursts_respawn_instead_of_swapping_the_effect_variant_in_place() {
+        let mut app = setup_vfx_test_app(VfxQuality::Enhanced, GoreSettings::default());
+        enable_visual_lab(&mut app, false, false, false);
+        let explode = |app: &mut App| {
+            let mut msgs = app.world_mut().resource_mut::<Messages<SpawnVfxEvent>>();
+            for i in 0..BurstArchetype::ExplosionFireball.ring_capacity() {
+                msgs.write(SpawnVfxEvent::Explosion {
+                    pos: Vec3::new(i as f32, 0.0, 0.0),
+                    radius: 128.0,
+                    kind: ExplosionKind::Grenade,
+                });
+            }
+        };
+        let snapshot = |app: &mut App| {
+            let mut q = app
+                .world_mut()
+                .query_filtered::<(Entity, &ParticleEffect), With<PooledBurstEffect>>();
+            q.iter(app.world())
+                .map(|(e, pe)| (e, pe.handle.id()))
+                .collect::<std::collections::HashMap<_, _>>()
+        };
+        explode(&mut app);
+        app.update();
+        let hard = snapshot(&mut app);
+        assert!(!hard.is_empty());
+
+        for soft in [true, false] {
+            enable_visual_lab(&mut app, soft, false, soft);
+            app.update();
+            explode(&mut app);
+            app.update();
+            app.update();
+            let now = snapshot(&mut app);
+            for (entity, handle) in &now {
+                if let Some(before) = hard.get(entity) {
+                    assert_eq!(
+                        before, handle,
+                        "pooled burst {entity} changed its effect asset"
+                    );
+                }
+            }
+            let mut q = app.world_mut().query_filtered::<(
+                &ParticleEffect,
+                Option<&EffectMaterial>,
+                Has<SoftDepthParticle>,
+            ), With<PooledBurstEffect>>();
+            let fireball = app
+                .world()
+                .resource::<VfxEffectPresets>()
+                .explosion_fireball
+                .clone();
+            for (pe, mat, tagged) in q.iter(app.world()) {
+                if pe.handle == fireball {
+                    assert!(mat.is_none() && !tagged, "hard burst with a depth material");
+                }
+            }
+        }
+    }
+
     #[test]
     fn combat_debris_pool_is_capped_and_unknown_surfaces_fall_back_to_neutral_chips() {
         let mut app = setup_vfx_test_app(VfxQuality::Enhanced, GoreSettings::default());
@@ -3187,6 +3253,175 @@ mod tests {
         let gibs: Vec<_> = all.iter().filter(|(_, _, g)| *g).collect();
         assert!(!gibs.is_empty());
         assert!(gibs.iter().all(|(b, life, _)| *b > 0 && *life >= 5.0));
+    }
+
+    /// Clip map of one solid floor slab whose top is at ET `z = 0`.
+    fn floor_clip() -> etgold_physics::ClipMap {
+        use etgold_bsp::{
+            BSP_MAGIC, BSP_VERSION, BspBrush, BspBrushSide, BspHeader, BspLeaf, BspModel, BspNode,
+            BspPlane, BspShader, BspVisData, LUMP_COUNT, LightGrid, LumpDirEntry,
+        };
+        let (mins, maxs) = (
+            glam::Vec3::new(-512.0, -512.0, -64.0),
+            glam::Vec3::splat(512.0),
+        );
+        let maxs = glam::Vec3::new(maxs.x, maxs.y, 0.0);
+        let mut planes = vec![BspPlane {
+            normal: glam::Vec3::X,
+            dist: 0.0,
+        }];
+        let mut brush_sides = Vec::new();
+        for (normal, dist) in [
+            (glam::Vec3::X, maxs.x),
+            (-glam::Vec3::X, -mins.x),
+            (glam::Vec3::Y, maxs.y),
+            (-glam::Vec3::Y, -mins.y),
+            (glam::Vec3::Z, maxs.z),
+            (-glam::Vec3::Z, -mins.z),
+        ] {
+            brush_sides.push(BspBrushSide {
+                plane_num: planes.len() as i32,
+                shader_num: 0,
+            });
+            planes.push(BspPlane { normal, dist });
+        }
+        let leaf = |cluster: i32, mins: [i32; 3], maxs: [i32; 3]| BspLeaf {
+            cluster,
+            area: 0,
+            mins,
+            maxs,
+            first_leaf_face: 0,
+            num_leaf_faces: 0,
+            first_leaf_brush: 0,
+            num_leaf_brushes: 1,
+        };
+        let bsp = etgold_bsp::BspMap {
+            header: BspHeader {
+                magic: BSP_MAGIC,
+                version: BSP_VERSION,
+                lumps: [LumpDirEntry {
+                    offset: 0,
+                    length: 0,
+                }; LUMP_COUNT],
+            },
+            entities: Vec::new(),
+            shaders: vec![BspShader {
+                name: "textures/common/stone".to_owned(),
+                surface_flags: 0,
+                content_flags: etgold_physics::CONTENTS_SOLID as i32,
+            }],
+            planes,
+            nodes: vec![BspNode {
+                plane: 0,
+                children: [-1, -2],
+                mins: [-4096; 3],
+                maxs: [4096; 3],
+            }],
+            leaves: vec![
+                leaf(0, [0, -4096, -4096], [4096; 3]),
+                leaf(1, [-4096; 3], [0, 4096, 4096]),
+            ],
+            leaf_faces: Vec::new(),
+            leaf_brushes: vec![0],
+            models: vec![BspModel {
+                mins: glam::Vec3::splat(-4096.0),
+                maxs: glam::Vec3::splat(4096.0),
+                first_face: 0,
+                num_faces: 0,
+                first_brush: 0,
+                num_brushes: 1,
+            }],
+            brushes: vec![BspBrush {
+                first_side: 0,
+                num_sides: 6,
+                shader_num: 0,
+            }],
+            brush_sides,
+            draw_verts: Vec::new(),
+            draw_indexes: Vec::new(),
+            fogs: Vec::new(),
+            faces: Vec::new(),
+            lightmaps: Vec::new(),
+            light_grid: LightGrid::empty(),
+            vis_data: BspVisData::default(),
+        };
+        etgold_physics::ClipMap::from_bsp(&bsp)
+    }
+
+    /// `#200` regression: Visual Lab brass / impact debris used to keep falling after its last
+    /// bounce and sink through the floor; it must come to rest on it like default brass.
+    #[test]
+    fn combat_debris_comes_to_rest_on_the_floor_after_its_bounces() {
+        let mut app = App::new();
+        app.add_message::<SpawnDecalEvent>()
+            .init_resource::<Time>()
+            .insert_resource(MapCollision {
+                clip: Some(std::sync::Arc::new(floor_clip())),
+            })
+            .add_systems(Update, tick_shell_casings);
+        let debris = app
+            .world_mut()
+            .spawn((
+                Transform::from_translation(Vec3::new(0.0, 40.0, 0.0)),
+                ShellCasingPhysics {
+                    velocity: Vec3::new(60.0, 120.0, 0.0),
+                    angular_velocity: Vec3::new(14.0, 9.0, 18.0),
+                },
+                ExpCombatDebris {
+                    bounces_remaining: 3,
+                },
+            ))
+            .id();
+        for _ in 0..360 {
+            app.world_mut()
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_millis(8));
+            app.update();
+        }
+        let default_brass = app
+            .world_mut()
+            .spawn((
+                Transform::from_translation(Vec3::new(0.0, 40.0, 0.0)),
+                ShellCasingPhysics {
+                    velocity: Vec3::new(60.0, 120.0, 0.0),
+                    angular_velocity: Vec3::ZERO,
+                },
+                WorldBounce {
+                    bounces_remaining: 3,
+                    bounce_factor: 0.4,
+                },
+            ))
+            .id();
+        for _ in 0..360 {
+            app.world_mut()
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_millis(8));
+            app.update();
+        }
+        let brass_y = app
+            .world()
+            .get::<Transform>(default_brass)
+            .unwrap()
+            .translation
+            .y;
+        assert!(
+            (0.0..4.0).contains(&brass_y),
+            "default brass rests (y = {brass_y})"
+        );
+        let y = app.world().get::<Transform>(debris).unwrap().translation.y;
+        let phys = app.world().get::<ShellCasingPhysics>(debris).unwrap();
+        assert!(
+            (0.0..4.0).contains(&y),
+            "debris rests on the floor (y = {y})"
+        );
+        assert_eq!(phys.velocity, Vec3::ZERO);
+        assert_eq!(
+            app.world()
+                .get::<ExpCombatDebris>(debris)
+                .unwrap()
+                .bounces_remaining,
+            0
+        );
     }
 
     #[test]
