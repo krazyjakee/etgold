@@ -1,18 +1,16 @@
 name: Release Packaging & Signing
 
-# Tag-driven release pipeline for ETGold (ported from daccord's fail-closed
-# release signing architecture; see docs/release-signing.md).
+# Tag-driven full multi-platform release pipeline for ETGold on Gitea Actions.
 #
-# Tagged macOS and Windows artifacts fail closed: missing signing credentials
-# or failed signature/notarization/trust verification blocks publication.
+# Runs completely on `ubuntu-latest` (the local Forgejo runner), producing:
+#   - etgold-linux-x86_64.tgz      (native Linux x86_64 + desktop integration)
+#   - etgold-windows-x86_64.zip    (cross-built Windows x86_64 portable archive)
+#   - etgold-macos-x86_64.dmg/.zip (cross-built Intel Mac HFS+ UDZO DMG + updater ZIP)
+#   - etgold-macos-aarch64.dmg/.zip (cross-built Apple Silicon Mac HFS+ UDZO DMG + updater ZIP)
+#   - SHA256SUMS.txt, optional checksums.asc, and etgold-update.txt
 #
-# Public releases ship from .github/workflows/release.yml to GitHub Releases;
-# this Gitea pipeline stays as a rehearsal host with the same assets (point
-# `com_updatefeed` at the Gitea repository URL to exercise the in-app updater
-# against it). Keep both workflows' asset names in sync with crates/etgold-update.
-# SHA256SUMS.txt, optional detached checksums.asc, and etgold-update.txt are
-# generated post-signing, uploaded as workflow artifacts, and published to the
-# tagged Gitea Release automatically on `v*` tag pushes.
+# Public signed/notarized releases ship from .github/workflows/release.yml on GitHub.
+# Asset names stay in sync with crates/etgold-update.
 
 on:
   push:
@@ -30,7 +28,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: https://github.com/actions/checkout@v4
       - name: Validate tag matches Cargo.toml, CHANGELOG.md, and in-app credits
         run: |
           set -euo pipefail
@@ -50,182 +48,43 @@ jobs:
           fi
           echo "Tag v$TAG matches Cargo.toml, CHANGELOG.md, and in-app credits."
 
-  build:
-    name: Build ${{ matrix.name }}
+  build-linux:
+    name: Build linux-x86_64
     needs: [verify]
     if: always() && (needs.verify.result == 'success' || github.event_name == 'workflow_dispatch')
-    runs-on: ${{ matrix.os }}
-    env:
-      # Fail-closed credential presence flags resolved once per job.
-      DEVID_AVAILABLE: ${{ secrets.DEVELOPER_ID_CERT_P12 != '' && secrets.CERT_P12_PASSWORD != '' && secrets.ASC_KEY_ID != '' && secrets.ASC_ISSUER_ID != '' && secrets.ASC_KEY_P8_BASE64 != '' && secrets.APPLE_TEAM_ID != '' }}
-      WINDOWS_SIGN_AVAILABLE: ${{ secrets.WINDOWS_CERT_PFX_BASE64 != '' || (secrets.SIMPLYSIGN_USER != '' && secrets.SIMPLYSIGN_TOTP_SECRET != '') }}
-      SIMPLYSIGN_AVAILABLE: ${{ secrets.WINDOWS_CERT_PFX_BASE64 == '' && secrets.SIMPLYSIGN_USER != '' && secrets.SIMPLYSIGN_TOTP_SECRET != '' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: linux-x86_64
-            platform: linux
-            os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            ext: ""
-            artifact: etgold-linux-x86_64
-          - name: linux-aarch64
-            platform: linux
-            os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
-            ext: ""
-            artifact: etgold-linux-aarch64
-          - name: windows-x86_64
-            platform: windows
-            os: windows-2022
-            target: x86_64-pc-windows-msvc
-            ext: ".exe"
-            artifact: etgold-windows-x86_64
-          - name: macos-aarch64
-            platform: macos
-            os: macos-15
-            target: aarch64-apple-darwin
-            ext: ""
-            artifact: etgold-macos-aarch64
-          - name: macos-x86_64
-            platform: macos
-            os: macos-15
-            target: x86_64-apple-darwin
-            ext: ""
-            artifact: etgold-macos-x86_64
-
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: https://github.com/actions/checkout@v4
 
-      - name: Require stable release-signing credentials
-        if: ${{ github.event_name == 'push' && ((matrix.platform == 'macos' && env.DEVID_AVAILABLE != 'true') || (matrix.platform == 'windows' && env.WINDOWS_SIGN_AVAILABLE != 'true')) }}
-        shell: bash
+      - name: Install Linux build dependencies & Rust toolchain
         run: |
-          echo "::error::Complete stable signing credentials are required for tagged ${{ matrix.platform }} artifacts. See docs/release-signing.md."
-          exit 1
-
-      - name: Resolve version
-        id: version
-        shell: bash
-        run: |
-          if [[ "${GITHUB_REF_NAME:-}" == v* ]]; then
-            echo "APP_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
-          else
-            VERSION=$(awk -F'"' '/^version = / {print $2; exit}' Cargo.toml)
-            echo "APP_VERSION=$VERSION" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          SUDO=""; [ "$(id -u)" -ne 0 ] && SUDO="sudo"
+          $SUDO apt-get update
+          $SUDO apt-get install -y build-essential pkg-config curl ca-certificates \
+            libasound2-dev libudev-dev libx11-dev libwayland-dev libxkbcommon-dev
+          export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal --default-toolchain stable
           fi
+          echo "${CARGO_HOME:-$HOME/.cargo}/bin" >> "$GITHUB_PATH"
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustup target add x86_64-unknown-linux-gnu
 
-      - name: Install Linux audio/window dev headers
-        if: matrix.platform == 'linux'
+      - name: Build & package Linux release archive
         run: |
-          sudo apt-get update
-          sudo apt-get install -y pkg-config libasound2-dev libudev-dev libx11-dev libwayland-dev libxkbcommon-dev
-
-      - name: Import Developer ID certificate (macOS)
-        if: matrix.platform == 'macos' && env.DEVID_AVAILABLE == 'true'
-        uses: apple-actions/import-codesign-certs@5142e029c445c10ffc7149d172e540235a065466 # v7.0.0
-        with:
-          p12-file-base64: ${{ secrets.DEVELOPER_ID_CERT_P12 }}
-          p12-password: ${{ secrets.CERT_P12_PASSWORD }}
-
-      - name: Ensure Rust target installed
-        shell: bash
-        run: rustup target add ${{ matrix.target }}
-
-      - name: Build release binary
-        shell: bash
-        run: cargo build --release -p etgold-client --target ${{ matrix.target }}
-
-      - name: Open SimplySign session (Windows)
-        if: matrix.platform == 'windows' && env.SIMPLYSIGN_AVAILABLE == 'true'
-        shell: pwsh
-        env:
-          SIMPLYSIGN_USER: ${{ secrets.SIMPLYSIGN_USER }}
-          SIMPLYSIGN_TOTP_SECRET: ${{ secrets.SIMPLYSIGN_TOTP_SECRET }}
-        run: ./dist/simplysign-login.ps1 -Required
-
-      - name: Sign & package portable zip + Inno Setup installer (Windows)
-        if: matrix.platform == 'windows'
-        shell: pwsh
-        env:
-          WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
-          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
-          WINDOWS_TIMESTAMP_URL: ${{ vars.WINDOWS_TIMESTAMP_URL }}
-          APP_VERSION: ${{ steps.version.outputs.APP_VERSION }}
-        run: |
-          $stage = "dist/${{ matrix.artifact }}"
-          New-Item -ItemType Directory -Force -Path "$stage/docs" | Out-Null
-          Copy-Item "target/${{ matrix.target }}/release/etgold-client.exe" "$stage/etgold.exe"
-          Copy-Item "LICENSE" "$stage/"
-          Copy-Item "crates/etgold-client/assets/fonts/OFL.txt" "$stage/OFL.txt"
-          Copy-Item "THIRD_PARTY_LICENSES.md" "$stage/"
-          Copy-Item "CHANGELOG.md" "$stage/"
-          Copy-Item "docs/QUICKSTART.md" "$stage/QUICKSTART.md"
-          Copy-Item "docs/html/index.html" "$stage/docs/manual.html"
-
-          if ($env:WINDOWS_SIGN_AVAILABLE -eq 'true') {
-            ./dist/sign-windows.ps1 -Required "$stage/etgold.exe"
-          } else {
-            ./dist/sign-windows.ps1 "$stage/etgold.exe"
-          }
-
-          Compress-Archive -Path "$stage/*" -DestinationPath "${{ matrix.artifact }}.zip" -Force
-
-          # Build Inno Setup installer when iscc is available (standard on windows-2022 runners)
-          $iscc = Get-Command iscc.exe -ErrorAction SilentlyContinue
-          if (-not $iscc -and (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
-            $iscc = Get-Item "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
-          }
-          if ($iscc) {
-            & $iscc "/DAppVersion=$env:APP_VERSION" "/DStageDir=$stage" "dist\windows\etgold.iss"
-            if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
-            if ($env:WINDOWS_SIGN_AVAILABLE -eq 'true') {
-              ./dist/sign-windows.ps1 -Required "${{ matrix.artifact }}-setup.exe"
-            } else {
-              ./dist/sign-windows.ps1 "${{ matrix.artifact }}-setup.exe"
-            }
-          } else {
-            Write-Host "::warning::Inno Setup (iscc.exe) not found; skipping Windows installer build."
-          }
-
-      - name: Sign, notarize & package styled DMG + update zip (macOS)
-        if: matrix.platform == 'macos' && env.DEVID_AVAILABLE == 'true'
-        env:
-          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
-          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
-          ASC_KEY_P8_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          APP_BUNDLE_ID: com.cattrall.etgold
-        run: |
-          ./dist/sign-macos.sh \
-            "target/${{ matrix.target }}/release/etgold-client" \
-            "${{ steps.version.outputs.APP_VERSION }}" \
-            "${{ matrix.artifact }}.dmg" \
-            "${{ matrix.artifact }}.zip"
-
-      - name: Package unsigned DMG + zip (macOS manual dispatch fallback)
-        if: matrix.platform == 'macos' && env.DEVID_AVAILABLE != 'true' && github.event_name == 'workflow_dispatch'
-        run: |
-          ARCH="${{ matrix.target }}"
-          ARCH="${ARCH%%-apple-darwin}"
-          ./scripts/package_macos_dmg.sh \
-            --arch "$ARCH" \
-            --version "${{ steps.version.outputs.APP_VERSION }}" \
-            --binary "target/${{ matrix.target }}/release/etgold-client" \
-            --out-dir . \
-            --unsigned
-
-      - name: Package with desktop integration (Linux)
-        if: matrix.platform == 'linux'
-        run: |
-          STAGE="dist/${{ matrix.artifact }}"
+          set -euo pipefail
+          cargo build --release -p etgold-client --target x86_64-unknown-linux-gnu
+          STAGE="dist/etgold-linux-x86_64"
+          rm -rf "$STAGE"
           mkdir -p "$STAGE/docs" \
             "$STAGE/share/applications" \
             "$STAGE/share/metainfo" \
             "$STAGE/share/icons/hicolor/scalable/apps"
-          cp "target/${{ matrix.target }}/release/etgold-client" "$STAGE/etgold"
+          cp "target/x86_64-unknown-linux-gnu/release/etgold-client" "$STAGE/etgold"
           chmod +x "$STAGE/etgold"
           cp dist/linux/install.sh "$STAGE/install.sh"
           chmod +x "$STAGE/install.sh"
@@ -237,28 +96,174 @@ jobs:
           cp crates/etgold-client/assets/fonts/OFL.txt "$STAGE/OFL.txt"
           cp docs/QUICKSTART.md "$STAGE/QUICKSTART.md"
           cp docs/html/index.html "$STAGE/docs/manual.html"
-          tar -czf "${{ matrix.artifact }}.tgz" -C dist "${{ matrix.artifact }}"
+          tar -czf "etgold-linux-x86_64.tgz" -C dist "etgold-linux-x86_64"
+          ls -lh etgold-linux-x86_64.tgz
 
-      - name: Upload artifact
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - name: Upload Linux artifact
+        uses: https://github.com/actions/upload-artifact@v3
         with:
-          name: ${{ matrix.artifact }}
+          name: etgold-linux-x86_64
+          path: etgold-linux-x86_64.tgz
+          if-no-files-found: error
+
+  build-windows:
+    name: Build windows-x86_64 (cross)
+    needs: [verify]
+    if: always() && (needs.verify.result == 'success' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: https://github.com/actions/checkout@v4
+
+      - name: Install MinGW-w64 & Rust toolchain
+        run: |
+          set -euo pipefail
+          SUDO=""; [ "$(id -u)" -ne 0 ] && SUDO="sudo"
+          $SUDO apt-get update
+          $SUDO apt-get install -y build-essential mingw-w64 zip curl ca-certificates
+          export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal --default-toolchain stable
+          fi
+          echo "${CARGO_HOME:-$HOME/.cargo}/bin" >> "$GITHUB_PATH"
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustup target add x86_64-pc-windows-gnu
+
+      - name: Build & package Windows portable zip
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: x86_64-w64-mingw32-gcc
+          CC_x86_64_pc_windows_gnu: x86_64-w64-mingw32-gcc
+          AR_x86_64_pc_windows_gnu: x86_64-w64-mingw32-ar
+        run: |
+          set -euo pipefail
+          cargo build --release -p etgold-client --target x86_64-pc-windows-gnu
+          STAGE="dist/etgold-windows-x86_64"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE/docs"
+          cp "target/x86_64-pc-windows-gnu/release/etgold-client.exe" "$STAGE/etgold.exe"
+          cp LICENSE THIRD_PARTY_LICENSES.md CHANGELOG.md "$STAGE/"
+          cp crates/etgold-client/assets/fonts/OFL.txt "$STAGE/OFL.txt"
+          cp docs/QUICKSTART.md "$STAGE/QUICKSTART.md"
+          cp docs/html/index.html "$STAGE/docs/manual.html"
+          (cd "$STAGE" && zip -9 -r "$GITHUB_WORKSPACE/etgold-windows-x86_64.zip" .)
+          ls -lh etgold-windows-x86_64.zip
+
+      - name: Upload Windows artifact
+        uses: https://github.com/actions/upload-artifact@v3
+        with:
+          name: etgold-windows-x86_64
+          path: etgold-windows-x86_64.zip
+          if-no-files-found: error
+
+  build-macos:
+    name: Build macOS Intel (x86_64) & Apple Silicon (aarch64) DMGs
+    needs: [verify]
+    if: always() && (needs.verify.result == 'success' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: https://github.com/actions/checkout@v4
+
+      - name: Resolve version
+        id: version
+        run: |
+          if [[ "${GITHUB_REF_NAME:-}" == v* ]]; then
+            echo "APP_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            VERSION=$(awk -F'"' '/^version = / {print $2; exit}' Cargo.toml)
+            echo "APP_VERSION=$VERSION" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install Linux macOS cross-build & DMG prerequisites
+        run: |
+          set -euo pipefail
+          SUDO=""; [ "$(id -u)" -ne 0 ] && SUDO="sudo"
+          $SUDO apt-get update
+          $SUDO apt-get install -y build-essential pkg-config clang llvm cmake \
+            zlib1g-dev libbz2-dev hfsprogs p7zip-full cpio python3 curl ca-certificates git
+          export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal --default-toolchain stable
+          fi
+          echo "${CARGO_HOME:-$HOME/.cargo}/bin" >> "$GITHUB_PATH"
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+
+      - name: Provision verified Apple macOS SDK and rcodesign
+        run: |
+          set -euo pipefail
+          python3 scripts/prepare_macos_cross.py \
+            --output "$RUNNER_TEMP/macos-toolchain" \
+            --github-env "$GITHUB_ENV"
+
+      - name: Build userspace HFS+ and UDZO DMG tools
+        run: |
+          set -euo pipefail
+          DMG_TOOLS="$RUNNER_TEMP/dmg-tools"
+          mkdir -p "$DMG_TOOLS"
+          git clone --depth 1 https://github.com/fanquake/libdmg-hfsplus.git "$DMG_TOOLS/fanquake"
+          cmake -S "$DMG_TOOLS/fanquake" -B "$DMG_TOOLS/build-dmg" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$DMG_TOOLS/build-dmg" -j"$(nproc)"
+          DMG_BIN="$(find "$DMG_TOOLS/build-dmg" -type f -name dmg -executable | head -n 1)"
+
+          git clone --depth 1 https://github.com/hamstergene/libdmg-hfsplus.git "$DMG_TOOLS/hamster"
+          cmake -S "$DMG_TOOLS/hamster" -B "$DMG_TOOLS/build-hfs" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$DMG_TOOLS/build-hfs" -j"$(nproc)" --target hfsplus
+          HFS_BIN="$(find "$DMG_TOOLS/build-hfs" -type f -name hfsplus -executable | head -n 1)"
+
+          echo "ETGOLD_DMG=$DMG_BIN" >> "$GITHUB_ENV"
+          echo "ETGOLD_HFSPLUS=$HFS_BIN" >> "$GITHUB_ENV"
+
+      - name: Build & package Intel Mac (x86_64) DMG + ZIP
+        run: |
+          set -euo pipefail
+          ./scripts/package_macos_cross.sh \
+            --arch x86_64 \
+            --version "${{ steps.version.outputs.APP_VERSION }}" \
+            --min-macos 12.0 \
+            --out-dir "$GITHUB_WORKSPACE/macos-out"
+
+      - name: Build & package Apple Silicon Mac (aarch64) DMG + ZIP
+        run: |
+          set -euo pipefail
+          ./scripts/package_macos_cross.sh \
+            --arch aarch64 \
+            --version "${{ steps.version.outputs.APP_VERSION }}" \
+            --min-macos 12.0 \
+            --out-dir "$GITHUB_WORKSPACE/macos-out"
+
+      - name: Upload macOS artifacts
+        uses: https://github.com/actions/upload-artifact@v3
+        with:
+          name: etgold-macos
           path: |
-            ${{ matrix.artifact }}.zip
-            ${{ matrix.artifact }}-setup.exe
-            ${{ matrix.artifact }}.tgz
-            ${{ matrix.artifact }}.dmg
-          if-no-files-found: ignore
+            macos-out/etgold-macos-x86_64.dmg
+            macos-out/etgold-macos-x86_64.zip
+            macos-out/etgold-macos-aarch64.dmg
+            macos-out/etgold-macos-aarch64.zip
+          if-no-files-found: error
 
   release:
-    name: Checksums, Update Feed & Publish Release
-    needs: build
+    name: Checksums, Update Feed & Publish Gitea Release
+    needs: [build-linux, build-windows, build-macos]
     runs-on: ubuntu-latest
     env:
       GPG_AVAILABLE: ${{ secrets.GPG_PRIVATE_KEY != '' }}
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: https://github.com/actions/checkout@v4
+
+      - name: Install release helper tools
+        run: |
+          set -euo pipefail
+          SUDO=""; [ "$(id -u)" -ne 0 ] && SUDO="sudo"
+          if ! command -v jq >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1; then
+            $SUDO apt-get update
+            $SUDO apt-get install -y jq curl ca-certificates
+          fi
 
       - name: Resolve version
         id: version
@@ -273,23 +278,39 @@ jobs:
           fi
 
       - name: Download all artifacts
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: https://github.com/actions/download-artifact@v3
         with:
-          path: artifacts
-          pattern: etgold-*
-          merge-multiple: true
+          path: downloaded
+
+      - name: Flatten and verify release assets
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          find downloaded -type f -exec mv -t artifacts {} +
+          ls -lh artifacts/
+          missing=0
+          for asset in \
+            etgold-linux-x86_64.tgz \
+            etgold-windows-x86_64.zip \
+            etgold-macos-x86_64.dmg \
+            etgold-macos-x86_64.zip \
+            etgold-macos-aarch64.dmg \
+            etgold-macos-aarch64.zip; do
+            if [ ! -s "artifacts/$asset" ]; then
+              echo "::error::Missing release asset $asset"
+              missing=1
+            fi
+          done
+          exit "$missing"
 
       - name: Generate SHA256SUMS.txt
         run: |
+          set -euo pipefail
           cd artifacts
           mapfile -t files < <(
             find . -maxdepth 1 -type f \
               ! -name 'SHA256SUMS.txt' ! -name '*.asc' ! -name 'etgold-update.txt' -printf '%P\n' | sort
           )
-          if [ "${#files[@]}" -eq 0 ]; then
-            echo "::error::No artifacts were downloaded — nothing to checksum."
-            exit 1
-          fi
           sha256sum "${files[@]}" > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
@@ -310,7 +331,6 @@ jobs:
             echo "::warning::GPG_PRIVATE_KEY imported no secret key — publishing unsigned checksums."
             exit 0
           fi
-          echo "Signing SHA256SUMS.txt with key $KEY"
           gpg --batch --yes --pinentry-mode loopback \
             --passphrase "${GPG_PASSPHRASE:-}" \
             --local-user "$KEY" --armor --detach-sign \
@@ -336,7 +356,7 @@ jobs:
           cat artifacts/etgold-update.txt
 
       - name: Upload checksums and update feed artifact
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: https://github.com/actions/upload-artifact@v3
         with:
           name: release-checksums-and-feed
           path: |
@@ -348,37 +368,64 @@ jobs:
       - name: Publish Gitea Release and upload assets
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         env:
-          GITEA_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITEA_TOKEN: ${{ github.token }}
           TAG_NAME: ${{ steps.version.outputs.TAG_NAME }}
           APP_VERSION: ${{ steps.version.outputs.APP_VERSION }}
         run: |
           set -euo pipefail
           API="${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/releases"
 
-          # Extract section for APP_VERSION from CHANGELOG.md (fallback to summary text)
-          NOTES=$(awk -v ver="$APP_VERSION" '
+          NOTES_FILE="$RUNNER_TEMP/release-notes.md"
+          awk -v ver="$APP_VERSION" '
             $0 ~ "^## \\[" ver "\\]" { found=1; next }
             found && /^## \[/ { exit }
             found { print }
-          ' CHANGELOG.md)
-          if [ -z "$NOTES" ]; then
-            NOTES="ETGold ${APP_VERSION} signed release. Verify downloads with SHA256SUMS.txt and checksums.asc."
+          ' CHANGELOG.md > "$NOTES_FILE"
+          if [ ! -s "$NOTES_FILE" ]; then
+            echo "ETGold ${APP_VERSION} release. Verify downloads with SHA256SUMS.txt." > "$NOTES_FILE"
           fi
+          cat >> "$NOTES_FILE" <<'NOTES_EOF'
 
-          # Reuse existing release for tag if re-run, otherwise create it
+          ### Downloads & Verification
+          - **macOS Intel (`x86_64`):** `etgold-macos-x86_64.dmg` (ad-hoc signed; if Gatekeeper prompts after dragging to `/Applications`, run `xattr -cr /Applications/ETGold.app`).
+          - **macOS Apple Silicon (`aarch64`):** `etgold-macos-aarch64.dmg` (ad-hoc signed).
+          - **Linux (`x86_64`):** `etgold-linux-x86_64.tgz` (extract and run `./install.sh`).
+          - **Windows (`x86_64`):** `etgold-windows-x86_64.zip` (portable archive).
+          - **Verify integrity:** `sha256sum --check --ignore-missing SHA256SUMS.txt`
+          NOTES_EOF
+          sed -i 's/^          //' "$NOTES_FILE"
+          NOTES="$(cat "$NOTES_FILE")"
+
+          # Reuse existing release for tag (including drafts) if present, otherwise create it
           RELEASE_ID=$(curl -sS -H "Authorization: token ${GITEA_TOKEN}" \
-            "${API}/tags/${TAG_NAME}" | jq -r '.id // empty')
+            "${API}?limit=50" | jq -r --arg tag "$TAG_NAME" '.[] | select(.tag_name == $tag) | .id' | head -n 1)
+          IS_PRERELEASE=false
+          if [[ "$APP_VERSION" == *-* ]]; then
+            IS_PRERELEASE=true
+          fi
           if [ -z "$RELEASE_ID" ]; then
             PAYLOAD=$(jq -n \
               --arg tag "$TAG_NAME" \
               --arg name "ETGold ${APP_VERSION}" \
               --arg body "$NOTES" \
-              '{tag_name: $tag, name: $name, body: $body, draft: false, prerelease: false}')
+              --argjson pre "$IS_PRERELEASE" \
+              '{tag_name: $tag, name: $name, body: $body, draft: false, prerelease: $pre}')
             RELEASE_ID=$(curl -fsSL -X POST \
               -H "Authorization: token ${GITEA_TOKEN}" \
               -H "Content-Type: application/json" \
               -d "$PAYLOAD" \
               "$API" | jq -r '.id')
+          else
+            PAYLOAD=$(jq -n \
+              --arg name "ETGold ${APP_VERSION}" \
+              --arg body "$NOTES" \
+              --argjson pre "$IS_PRERELEASE" \
+              '{name: $name, body: $body, draft: false, prerelease: $pre}')
+            curl -fsSL -X PATCH \
+              -H "Authorization: token ${GITEA_TOKEN}" \
+              -H "Content-Type: application/json" \
+              -d "$PAYLOAD" \
+              "${API}/${RELEASE_ID}" >/dev/null
           fi
           if [ -z "$RELEASE_ID" ] || [ "$RELEASE_ID" = "null" ]; then
             echo "::error::Failed to create or locate Gitea release for ${TAG_NAME}"
@@ -389,7 +436,6 @@ jobs:
           for file in artifacts/*; do
             [ -f "$file" ] || continue
             fname="$(basename "$file")"
-            # Remove stale asset with same name if re-uploading
             OLD_ID=$(curl -sS -H "Authorization: token ${GITEA_TOKEN}" \
               "${API}/${RELEASE_ID}/assets" | jq -r --arg n "$fname" '.[] | select(.name == $n) | .id' | head -n 1)
             if [ -n "$OLD_ID" ]; then
