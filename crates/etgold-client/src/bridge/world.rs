@@ -24,8 +24,8 @@ use etgold_cgame::{
     CGameModule, CGameRenderEvent, EF_TAGCONNECT, EF_TELEPORT_BIT, InterpolatedEntity, ItemType,
     Team as CgTeam, angles_to_axis, attach_to_tag, item_by_index_for,
 };
-use etgold_models::{Md3LodSet, Md3Model, MdsModel, SkeletonPose, TagFile};
-use etgold_net::EntityState;
+use etgold_models::{Md3LodSet, Md3Model, MdsModel, SkeletonPose, TagFile, TagPose};
+use etgold_net::{EntityState, TrajectoryType};
 use etgold_physics::{PERS_TEAM, STAT_PLAYER_CLASS};
 use tracing::debug;
 
@@ -41,7 +41,7 @@ use crate::render::material::{ModelMaterialCache, Q3EnhancedMaterial, Q3Material
 use crate::render::models::{
     ModelMaterial, Q3ModelAssetCtx, et_axis_to_bevy_rotation, et_scale_to_bevy,
     evaluated_mesh_to_bevy_mesh, md3_parts_q3_custom, mds_parts_q3, model_material_q3,
-    update_bevy_mesh_positions_normals_in_place,
+    tag_pose_to_bevy, update_bevy_mesh_positions_normals_in_place,
 };
 use crate::render::presets::RenderSettings;
 use crate::render::visual_lab::camera::{
@@ -153,6 +153,46 @@ const OBJECTIVE_MODEL: &str = "models/multiplayer/secretdocs/secretdocs.md3";
 const CABINET_HEALTH_MODEL: &str = "models/mapobjects/supplystands/stand_health.md3";
 /// `cabinetInfo[CT_AMMO].modelName`.
 const CABINET_AMMO_MODEL: &str = "models/mapobjects/supplystands/stand_ammo.md3";
+/// `cabinetInfo[CT_HEALTH].itemnames`.
+const CABINET_HEALTH_ITEM_MODEL: &str = "models/multiplayer/supplies/healthbox_wm.md3";
+/// `cabinetInfo[CT_AMMO].itemnames`.
+const CABINET_AMMO_ITEM_MODEL: &str = "models/multiplayer/supplies/ammobox_wm.md3";
+/// Number of supply pack attachment tags on a health or ammo cabinet (`MAX_CABINET_TAGS`).
+pub const MAX_CABINET_TAGS: usize = 6;
+/// Sentinel `onFireStart` value for an infinite-stock supply cabinet (`CG_Cabinet`).
+pub const CABINET_INFINITE_STOCK: i32 = -9999;
+/// `cabinetInfo[CT_HEALTH].tagsnames`.
+const CABINET_HEALTH_TAGS: [&str; MAX_CABINET_TAGS] = [
+    "tag_Medikit_01",
+    "tag_Medikit_02",
+    "tag_Medikit_03",
+    "tag_Medikit_04",
+    "tag_Medikit_05",
+    "tag_Medikit_06",
+];
+/// `cabinetInfo[CT_AMMO].tagsnames`.
+const CABINET_AMMO_TAGS: [&str; MAX_CABINET_TAGS] = [
+    "tag_ammo01",
+    "tag_ammo02",
+    "tag_ammo03",
+    "tag_ammo04",
+    "tag_ammo05",
+    "tag_ammo06",
+];
+/// `CG_Trap` `multi_flagpoleAnims` frame interval (`1000 / 15` ms).
+const TRAP_FLAGPOLE_FRAME_MS: i32 = 1000 / 15;
+/// `CG_Trap` `multi_flagpoleAnims`: `(first_frame, num_frames, loops)`.
+const MULTI_FLAGPOLE_ANIMS: [(i32, i32, bool); 9] = [
+    (0, 1, false),    // 0: no flags, idle
+    (0, 15, false),   // 1: axis flag rising
+    (490, 15, false), // 2: allied flag rising
+    (20, 211, true),  // 3: axis flag raised
+    (255, 211, true), // 4: allied flag raised
+    (235, 15, false), // 5: axis switching to allied
+    (470, 15, false), // 6: allied switching to axis
+    (510, 15, false), // 7: axis flag falling
+    (530, 15, false), // 8: allied flag falling
+];
 
 /// Player placeholder radius (bbox is 36 units wide).
 const PLAYER_RADIUS: f32 = 15.0;
@@ -328,10 +368,24 @@ pub fn corpse_character(modelindex: i32, modelindex2: i32) -> Option<&'static st
     character_file(team == CgTeam::Axis as i32, modelindex2.max(0) as usize)
 }
 
-/// `WP_LANDMINE`.
-const WP_LANDMINE: i32 = 26;
 /// `WP_DYNAMITE`.
 const WP_DYNAMITE: i32 = 15;
+/// `WP_MAPMORTAR`.
+const WP_MAPMORTAR: i32 = 17;
+/// `WP_LANDMINE`.
+const WP_LANDMINE: i32 = 26;
+/// `WP_MORTAR`.
+const WP_MORTAR: i32 = 34;
+/// `WP_GPG40` (Axis Kar98 rifle grenade).
+const WP_GPG40: i32 = 37;
+/// `WP_M7` (Allied M1 Garand rifle grenade).
+const WP_M7: i32 = 38;
+/// `WP_MORTAR_SET`.
+const WP_MORTAR_SET: i32 = 43;
+/// `WP_MORTAR2` (ET:Legacy Axis mortar).
+const WP_MORTAR2: i32 = 51;
+/// `WP_MORTAR2_SET` (ET:Legacy Axis mortar deployed).
+const WP_MORTAR2_SET: i32 = 52;
 
 /// `BG_PlayerStateToEntityState` powerup bits: bit `i` set for every running
 /// `ps->powerups[i]` (only the first 32 fit `entityState_t::powerups`).
@@ -555,6 +609,44 @@ pub const fn mine_flag_slot(mine_team: i32) -> usize {
     }
 }
 
+/// Stand model, supply pack model, and tag names for a health (`true`) or ammo (`false`) cabinet
+/// (`CG_Cabinet`, #380).
+#[must_use]
+pub const fn cabinet_assets(health: bool) -> (&'static str, &'static str, &'static [&'static str]) {
+    if health {
+        (
+            CABINET_HEALTH_MODEL,
+            CABINET_HEALTH_ITEM_MODEL,
+            &CABINET_HEALTH_TAGS,
+        )
+    } else {
+        (
+            CABINET_AMMO_MODEL,
+            CABINET_AMMO_ITEM_MODEL,
+            &CABINET_AMMO_TAGS,
+        )
+    }
+}
+
+/// Number of occupied supply tags (`0..=MAX_CABINET_TAGS`) on a health or ammo cabinet
+/// (`CG_Cabinet`, #380): reads `onFireStart` / `onFireEnd` and handles the `-9999` infinite-stock
+/// sentinel without dividing by zero or overflowing on untrusted values.
+#[must_use]
+pub fn cabinet_stock_count(on_fire_start: i32, on_fire_end: i32) -> usize {
+    if on_fire_start == 0 || on_fire_end == 0 {
+        return 0;
+    }
+    if on_fire_start == CABINET_INFINITE_STOCK {
+        return MAX_CABINET_TAGS;
+    }
+    if on_fire_start < 0 || on_fire_end < 0 {
+        return 0;
+    }
+    let ratio = on_fire_start as f32 / on_fire_end as f32;
+    let scaled = (MAX_CABINET_TAGS as f32 * ratio).clamp(0.0, MAX_CABINET_TAGS as f32);
+    (scaled as usize).clamp(1, MAX_CABINET_TAGS)
+}
+
 /// Zoom / view flags from the latest `CameraUpdate`, for HUD overlays (scope, binoculars).
 #[derive(Resource, Debug, Clone, Copy, PartialEq, Default)]
 pub struct ZoomOverlayState {
@@ -662,14 +754,35 @@ impl MdsModelInstance {
     }
 }
 
+/// `CG_Trap` capture-and-hold flagpole animation for `teamNum == 1` (#381).
+/// Out-of-range `frame` values fall back safely to fixed frame 0.
+#[must_use]
+pub fn trap_flagpole_anim(frame: i32) -> FrameAnim {
+    let Some(&(first, count, loops)) = usize::try_from(frame)
+        .ok()
+        .and_then(|idx| MULTI_FLAGPOLE_ANIMS.get(idx))
+    else {
+        return FrameAnim::Fixed(0);
+    };
+    FrameAnim::Loop {
+        first,
+        count,
+        frame_ms: TRAP_FLAGPOLE_FRAME_MS,
+        offset: 0,
+        stop_at_end: false,
+        hold_last: !loops,
+        restart_token: 0,
+    }
+}
+
 /// How a live vertex model picks its frames (`refEntity_t` `frame` / `oldframe` / `backlerp`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrameAnim {
     /// `ent.frame = s->frame` (`CG_General`, `CG_Mover` without `torsoAnim`).
     Fixed(i32),
     /// A `cent->lerpFrame` loop: `count` frames from `first` at `frame_ms` per frame, shown
-    /// `offset` frames ahead (`CG_Mover` / `CG_Gamemodel` `torsoAnim` loops, propellers, mine
-    /// marker flags).
+    /// `offset` frames ahead (`CG_Mover` / `CG_Gamemodel` `torsoAnim` loops, `CG_Trap` capture
+    /// flags, propellers, mine marker flags).
     Loop {
         first: i32,
         count: i32,
@@ -677,16 +790,27 @@ pub enum FrameAnim {
         offset: i32,
         /// `ET_GAMEMODEL` `teamNum == 1`: stop advancing at the end of the loop.
         stop_at_end: bool,
-        /// `ET_GAMEMODEL` `clientNum != 0`: hold the last frame instead of looping.
+        /// `ET_GAMEMODEL` `clientNum != 0` or one-shot `ET_TRAP` flag transitions: hold the
+        /// last frame instead of looping.
         hold_last: bool,
+        /// Restart token (`s.anim_movetype` for scripted movers / game models); changing this
+        /// while not stopped restarts the clip from `first` even when the frame range is
+        /// unchanged (`CG_Mover` / `CG_Gamemodel`, #390).
+        restart_token: i32,
     },
 }
 
 impl FrameAnim {
-    /// `torsoAnim` loop of `CG_Mover` / `CG_General` (`ET_GAMEMODEL`): `legsAnim` first frame,
-    /// `torsoAnim` frames, `weapon` ms per frame, `frame` offset.
+    /// Animation sequence for `e_type` and `s`:
+    /// - `ET_TRAP` with `teamNum == 1`: `CG_Trap` `multi_flagpoleAnims[frame]` (#381).
+    /// - `ET_GAMEMODEL` / `ET_MOVER` / `ET_ALARMBOX` / `ET_CONSTRUCTIBLE_MARKER` with
+    ///   `torsoAnim > 0 && weapon > 0`: `CG_Mover` / `CG_Gamemodel` `torsoAnim` loop (#390).
+    /// - Everything else: fixed `s.frame`.
     #[must_use]
     pub fn for_entity(e_type: i32, s: &EntityState) -> Self {
+        if e_type == ET_TRAP && s.team_num == 1 {
+            return trap_flagpole_anim(s.frame);
+        }
         let looping = s.torso_anim > 0
             && s.weapon > 0
             && matches!(
@@ -704,8 +828,21 @@ impl FrameAnim {
             offset: s.frame,
             stop_at_end: gamemodel && s.team_num == 1,
             hold_last: gamemodel && s.client_num != 0,
+            restart_token: s.anim_movetype,
         }
     }
+}
+
+/// Active loop clip identity tracked by [`ModelFrameLerp`] to detect range changes and
+/// `animMovetype` restarts without resetting continuous loops (#381, #390).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ActiveLoop {
+    first: i32,
+    count: i32,
+    frame_ms: i32,
+    offset: i32,
+    hold_last: bool,
+    restart_token: i32,
 }
 
 /// `cent->lerpFrame` of a looping live vertex model.
@@ -715,16 +852,16 @@ pub struct ModelFrameLerp {
     old_frame: i32,
     frame_time: i32,
     old_frame_time: i32,
-    started: bool,
+    active: Option<ActiveLoop>,
 }
 
 impl ModelFrameLerp {
     /// Advances the lerp to `now_ms` and returns `(old_frame, frame, backlerp)` (mirrors the
-    /// `cg.time >= cent->lerpFrame.frameTime` loops of `CG_Mover` / `CG_General`).
+    /// `cg.time >= cent->lerpFrame.frameTime` loops of `CG_Mover` / `CG_Gamemodel` / `CG_Trap`).
     pub fn advance(&mut self, anim: FrameAnim, now_ms: i32) -> (i32, i32, f32) {
-        let (first, count, frame_ms, offset, stop_at_end, hold_last) = match anim {
+        let (first, count, frame_ms, offset, stop_at_end, hold_last, restart_token) = match anim {
             FrameAnim::Fixed(frame) => {
-                self.started = false;
+                self.active = None;
                 return (frame.max(0), frame.max(0), 0.0);
             }
             FrameAnim::Loop {
@@ -734,42 +871,110 @@ impl ModelFrameLerp {
                 offset,
                 stop_at_end,
                 hold_last,
-            } => (first, count, frame_ms, offset, stop_at_end, hold_last),
+                restart_token,
+            } => (
+                first.max(0),
+                count.max(1),
+                frame_ms.max(1),
+                offset,
+                stop_at_end,
+                hold_last,
+                restart_token,
+            ),
         };
-        let (count, frame_ms) = (count.max(1), frame_ms.max(1));
-        let end = first + count;
-        if !self.started {
+        let end = first.saturating_add(count);
+        let norm_offset = offset.rem_euclid(count);
+        let terminal = if stop_at_end && !hold_last && norm_offset > 0 {
+            end - norm_offset
+        } else {
+            end - 1
+        };
+        let next_active = ActiveLoop {
+            first,
+            count,
+            frame_ms,
+            offset,
+            hold_last,
+            restart_token,
+        };
+        let should_reset = match self.active {
+            None => true,
+            Some(prev) => {
+                let range_changed = prev.first != next_active.first
+                    || prev.count != next_active.count
+                    || prev.frame_ms != next_active.frame_ms
+                    || prev.offset != next_active.offset
+                    || prev.hold_last != next_active.hold_last;
+                let restarted = !stop_at_end && prev.restart_token != next_active.restart_token;
+                range_changed || restarted
+            }
+        };
+        if should_reset {
             *self = Self {
                 frame: first,
                 old_frame: first,
                 frame_time: now_ms,
                 old_frame_time: now_ms,
-                started: true,
+                active: Some(next_active),
             };
+        } else if !stop_at_end
+            && let Some(active) = &mut self.active
+        {
+            active.restart_token = restart_token;
         }
+        // Guard against clock rewind (demo seek / server restart).
+        if now_ms < self.old_frame_time {
+            self.frame_time = now_ms;
+            self.old_frame_time = now_ms;
+            self.old_frame = self.frame;
+        }
+        let stops = hold_last || stop_at_end;
         // Skip whole missed loops (PVS culling, long pauses) instead of replaying every frame.
-        let period = frame_ms.saturating_mul(count);
-        let gap = now_ms.saturating_sub(self.frame_time);
+        let period = i64::from(frame_ms) * i64::from(count);
+        let gap = i64::from(now_ms) - i64::from(self.frame_time);
         if gap > period {
-            if hold_last {
-                self.frame = end - 1;
-                self.old_frame = end - 1;
+            if stops {
+                self.frame = terminal;
+                self.old_frame = terminal;
                 self.frame_time = now_ms;
-            } else if !stop_at_end {
-                self.frame_time += gap / period * period;
+                self.old_frame_time = now_ms;
+            } else {
+                let skip = (gap / period) * period;
+                self.frame_time = (i64::from(self.frame_time) + skip)
+                    .clamp(i64::from(i32::MIN), i64::from(i32::MAX))
+                    as i32;
             }
         }
         if now_ms >= self.frame_time {
-            self.old_frame_time = self.frame_time;
-            self.old_frame = self.frame;
-            while now_ms >= self.frame_time && !(stop_at_end && self.frame + offset == end) {
-                self.frame_time += frame_ms;
-                self.frame += 1;
-                if self.frame >= end {
-                    if hold_last {
-                        self.frame = end - 1;
-                        self.old_frame = end - 1;
-                    } else {
+            if stops && self.frame == terminal {
+                self.old_frame = terminal;
+                self.frame_time = now_ms;
+                self.old_frame_time = now_ms;
+            } else {
+                while now_ms >= self.frame_time {
+                    if stops && self.frame == terminal {
+                        self.old_frame = terminal;
+                        self.frame_time = now_ms;
+                        self.old_frame_time = now_ms;
+                        break;
+                    }
+                    self.old_frame_time = self.frame_time;
+                    self.old_frame = self.frame;
+                    let Some(next_time) = self.frame_time.checked_add(frame_ms) else {
+                        self.frame_time = now_ms;
+                        self.old_frame_time = now_ms;
+                        break;
+                    };
+                    self.frame_time = next_time;
+                    self.frame += 1;
+                    if self.frame >= end {
+                        if hold_last {
+                            self.frame = end - 1;
+                            self.old_frame = end - 1;
+                            self.frame_time = now_ms;
+                            self.old_frame_time = now_ms;
+                            break;
+                        }
                         self.frame = first;
                     }
                 }
@@ -778,13 +983,14 @@ impl ModelFrameLerp {
         let backlerp = if self.frame_time == self.old_frame_time {
             0.0
         } else {
-            1.0 - (now_ms - self.old_frame_time) as f32
-                / (self.frame_time - self.old_frame_time) as f32
+            let num = (i64::from(now_ms) - i64::from(self.old_frame_time)) as f32;
+            let den = (i64::from(self.frame_time) - i64::from(self.old_frame_time)) as f32;
+            1.0 - num / den
         };
-        let wrap = |f: i32| if f >= end { f - count } else { f };
+        let wrap = |f: i32| first + (f - first).rem_euclid(count);
         (
-            wrap(self.old_frame + offset).max(0),
-            wrap(self.frame + offset).max(0),
+            wrap(self.old_frame + norm_offset).max(0),
+            wrap(self.frame + norm_offset).max(0),
             backlerp.clamp(0.0, 1.0),
         )
     }
@@ -886,6 +1092,12 @@ enum LiveVisual {
         model: String,
         stand: String,
     },
+    /// Health (`true`) or ammo (`false`) supply cabinet stand plus `0..=6` stocked packs
+    /// attached to the stand's tags (`CG_Cabinet`, #380).
+    Cabinet {
+        health: bool,
+        stock: u8,
+    },
     /// `ET_BEAM` / `ET_BEAM_2` energy/cable beam (`packed RGB8` color).
     Beam {
         color_rgb: [u8; 3],
@@ -923,6 +1135,10 @@ enum LiveVisualRef<'a> {
     OnStand {
         model: &'a str,
         stand: &'a str,
+    },
+    Cabinet {
+        health: bool,
+        stock: u8,
     },
     Beam {
         color_rgb: [u8; 3],
@@ -980,6 +1196,16 @@ impl LiveVisual {
                     stand: bst,
                 },
             ) => am.as_str() == *bm && ast.as_str() == *bst,
+            (
+                Self::Cabinet {
+                    health: ah,
+                    stock: as_,
+                },
+                LiveVisualRef::Cabinet {
+                    health: bh,
+                    stock: bs,
+                },
+            ) => ah == bh && as_ == bs,
             (Self::Beam { color_rgb: a }, LiveVisualRef::Beam { color_rgb: b }) => a == b,
             (
                 Self::Spotlight {
@@ -1041,6 +1267,7 @@ impl<'a> LiveVisualRef<'a> {
                 model: model.to_owned(),
                 stand: stand.to_owned(),
             },
+            Self::Cabinet { health, stock } => LiveVisual::Cabinet { health, stock },
             Self::Beam { color_rgb } => LiveVisual::Beam { color_rgb },
             Self::Spotlight {
                 color_rgb,
@@ -1100,6 +1327,9 @@ struct LiveAssets {
     /// Cached frame-0 static MD3/MDC LOD meshes and template materials keyed by
     /// `(lowercase_model_path, lowercase_skin_path)`.
     static_models: HashMap<(String, String), Arc<LiveModelParts>>,
+    /// Cached per-VFS availability of external `.md3` / `.mdc` / `.mds` models with drawable
+    /// surfaces (#382 graceful fallback on missing art).
+    model_available: HashMap<String, bool>,
 }
 
 /// Frame-0 meshes and shared template materials of a vertex model and its `_1` / `_2` LODs.
@@ -1120,6 +1350,7 @@ impl LiveAssets {
             self.tag_models.clear();
             self.tag_files.clear();
             self.static_models.clear();
+            self.model_available.clear();
             self.corona_texture = None;
             self.corona_materials.clear();
             self.beam_materials.clear();
@@ -1257,6 +1488,8 @@ pub struct LiveSyncScratch {
     dynamite: Vec<(i32, glam::Vec3, i32)>,
     /// Scripted (`CS_DLIGHTS`) and dynamite (`CG_DynamiteTrail`) lights this frame.
     lights: Vec<FrameLight>,
+    /// Rifle grenade entity numbers seen this frame (prunes [`LiveWorld::rifle_grenade_dirs`]).
+    seen_riflenades: HashSet<i32>,
 }
 
 /// Spawned live entities and cached render assets.
@@ -1288,6 +1521,8 @@ pub struct LiveWorld {
     construction_brushes: HashMap<(i32, usize), Entity>,
     /// `cg.time` each dynamite entity was first drawn (`cent->trailTime`).
     dynamite_seen: HashMap<i32, i32>,
+    /// Per-entity smoothed travel direction for rifle grenades (`CG_LerpRifleGrenadeDir`, #393).
+    rifle_grenade_dirs: HashMap<i32, RifleGrenadeDirState>,
 }
 
 /// Marker of a live-only inline brush submodel part spawned by [`sync_live_brush_instances`].
@@ -1367,6 +1602,200 @@ pub fn mine_flag_axis(angles_deg: glam::Vec3) -> glam::Mat3 {
 #[must_use]
 pub fn mine_flag_rotation(angles_deg: glam::Vec3) -> Quat {
     et_axis_to_bevy_rotation(mine_flag_axis(angles_deg))
+}
+
+/// Minimum squared magnitude for an ET-space travel direction vector to be considered non-zero.
+const MIN_TRAVEL_LEN_SQ: f32 = 1e-6;
+
+/// Whether `weapon` is a mortar shell (`CG_Missile` travel-direction alignment, #393).
+#[must_use]
+pub const fn is_mortar_weapon(weapon: i32) -> bool {
+    matches!(
+        weapon,
+        WP_MAPMORTAR | WP_MORTAR | WP_MORTAR_SET | WP_MORTAR2 | WP_MORTAR2_SET
+    )
+}
+
+/// Whether `weapon` is a rifle grenade (`WEAPON_TYPE_RIFLENADE`, `CG_LerpRifleGrenadeDir`, #393).
+#[must_use]
+pub const fn is_riflenade_weapon(weapon: i32) -> bool {
+    matches!(weapon, WP_GPG40 | WP_M7)
+}
+
+/// Per-entity smoothed travel direction for airborne rifle grenades (`CG_LerpRifleGrenadeDir`,
+/// #393): snaps to the new velocity vector whenever `pos.tr_time` changes (launch or bounce) and
+/// smoothly tracks gravity curvature in 10 ms steps between bounces.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct RifleGrenadeDirState {
+    tr_time: i32,
+    last_time_ms: i32,
+    dir: glam::Vec3,
+}
+
+impl RifleGrenadeDirState {
+    /// Updates the tracked ET-space unit travel direction and returns it (`None` when no valid
+    /// travel vector has been observed).
+    pub fn update(
+        &mut self,
+        tr_time: i32,
+        now_ms: i32,
+        velocity_et: glam::Vec3,
+    ) -> Option<glam::Vec3> {
+        const STEP_MS: i32 = 10;
+        const STEP_FRAC: f32 = 0.1;
+        const MAX_STEPS: i32 = 20;
+
+        let target = (velocity_et.is_finite() && velocity_et.length_squared() > MIN_TRAVEL_LEN_SQ)
+            .then(|| velocity_et.normalize());
+
+        let has_dir = self.dir.is_finite() && self.dir.length_squared() > MIN_TRAVEL_LEN_SQ;
+        if self.tr_time != tr_time || !has_dir {
+            self.tr_time = tr_time;
+            self.last_time_ms = now_ms;
+            if let Some(target_dir) = target {
+                self.dir = target_dir;
+            }
+        }
+
+        let Some(target_dir) = target else {
+            return (self.dir.is_finite() && self.dir.length_squared() > MIN_TRAVEL_LEN_SQ)
+                .then(|| self.dir.normalize());
+        };
+
+        let elapsed = now_ms.saturating_sub(self.last_time_ms);
+        if elapsed < 0 {
+            self.last_time_ms = now_ms;
+            return Some(self.dir);
+        }
+        if elapsed >= STEP_MS {
+            let steps = (elapsed / STEP_MS).min(MAX_STEPS);
+            for _ in 0..steps {
+                let blended = self.dir * (1.0 - STEP_FRAC) + target_dir * STEP_FRAC;
+                if blended.is_finite() && blended.length_squared() > MIN_TRAVEL_LEN_SQ {
+                    self.dir = blended.normalize();
+                } else {
+                    self.dir = target_dir;
+                    break;
+                }
+            }
+            self.last_time_ms = now_ms;
+        }
+        Some(self.dir)
+    }
+}
+
+/// Orthonormal ET Z-up basis (`[forward, left, up]`) whose local `+X` (`forward`) points along
+/// `forward_et`, with an optional axial roll `spin_deg` around `forward_et` (matching Q3 /
+/// ET:Legacy `RotateAroundDirection`, #393).
+#[must_use]
+pub fn missile_axis_from_forward(forward_et: glam::Vec3, spin_deg: f32) -> glam::Mat3 {
+    let forward = if forward_et.is_finite() && forward_et.length_squared() > MIN_TRAVEL_LEN_SQ {
+        forward_et.normalize()
+    } else {
+        glam::Vec3::Z
+    };
+    let ref_up = if forward.z.abs() < 0.99 {
+        glam::Vec3::Z
+    } else {
+        glam::Vec3::X
+    };
+    let left_base = ref_up.cross(forward).normalize();
+    let up_base = forward.cross(left_base).normalize();
+    let (left, up) = if spin_deg.is_finite() && spin_deg != 0.0 {
+        let (s, c) = spin_deg.to_radians().sin_cos();
+        let left = (left_base * c + up_base * s).normalize();
+        let up = forward.cross(left).normalize();
+        (left, up)
+    } else {
+        (left_base, up_base)
+    };
+    glam::Mat3::from_cols(forward, left, up)
+}
+
+/// Picks a finite, non-zero ET-space travel direction vector from evaluated trajectory velocity,
+/// falling back to `origin - pos.tr_base` (when allowed) and `pos.tr_delta`.
+fn pick_travel_vector(
+    velocity_et: glam::Vec3,
+    state: Option<&EntityState>,
+    origin_et: glam::Vec3,
+    allow_origin_delta: bool,
+) -> Option<glam::Vec3> {
+    if velocity_et.is_finite() && velocity_et.length_squared() > MIN_TRAVEL_LEN_SQ {
+        return Some(velocity_et);
+    }
+    if let Some(s) = state {
+        if allow_origin_delta {
+            let delta = origin_et - s.pos.tr_base;
+            if delta.is_finite() && delta.length_squared() > MIN_TRAVEL_LEN_SQ {
+                return Some(delta);
+            }
+        }
+        if s.pos.tr_delta.is_finite() && s.pos.tr_delta.length_squared() > MIN_TRAVEL_LEN_SQ {
+            return Some(s.pos.tr_delta);
+        }
+    }
+    None
+}
+
+/// Computes the Bevy rotation for a missile entity (`CG_Missile`, #393).
+///
+/// Airborne mortar shells and rifle grenades align their local `+X` axis to their ET-space travel
+/// direction (with smoothed direction tracking and bounce snaps for rifle grenades, and safe
+/// fallbacks for unset or near-zero velocity/delta). Planted/stationary items (dynamite, mines)
+/// and other projectiles keep [`model_rotation`].
+#[must_use]
+pub fn missile_model_rotation(
+    weapon: i32,
+    angles_deg: glam::Vec3,
+    origin_et: glam::Vec3,
+    velocity_et: glam::Vec3,
+    state: Option<&EntityState>,
+    cg_time_ms: i32,
+    riflenade_state: Option<&mut RifleGrenadeDirState>,
+) -> Quat {
+    let tr_type = state.map_or(TrajectoryType::Stationary, |s| s.pos.tr_type);
+    let airborne = tr_type != TrajectoryType::Stationary;
+
+    if is_riflenade_weapon(weapon) {
+        let travel = pick_travel_vector(velocity_et, state, origin_et, false);
+        let dir = if let Some(rg) = riflenade_state {
+            let tr_time = state.map_or(0, |s| s.pos.tr_time);
+            rg.update(tr_time, cg_time_ms, travel.unwrap_or(glam::Vec3::ZERO))
+        } else {
+            travel.map(glam::Vec3::normalize)
+        };
+        if let Some(dir) = dir {
+            let spin = if airborne {
+                cg_time_ms as f32 * 0.25
+            } else {
+                state.map_or(0.0, |s| s.time as f32)
+            };
+            return et_axis_to_bevy_rotation(missile_axis_from_forward(dir, spin));
+        }
+        return model_rotation(angles_deg);
+    }
+
+    if is_mortar_weapon(weapon) && airborne {
+        let dir = pick_travel_vector(velocity_et, state, origin_et, true)
+            .map(glam::Vec3::normalize)
+            .or_else(|| {
+                let angles_set = angles_deg.is_finite() && angles_deg.length_squared() > 1e-6;
+                if angles_set {
+                    None
+                } else {
+                    Some(glam::Vec3::Z)
+                }
+            });
+        return match dir {
+            Some(dir) => {
+                let spin = cg_time_ms as f32 * 0.25;
+                et_axis_to_bevy_rotation(missile_axis_from_forward(dir, spin))
+            }
+            None => model_rotation(angles_deg),
+        };
+    }
+
+    model_rotation(angles_deg)
 }
 
 /// Vertical FOV (radians) for a horizontal FOV (degrees) at `aspect` (width / height).
@@ -1612,6 +2041,54 @@ fn spawn_model_children(
         commands.entity(root).insert(LightgridLit::new());
     }
     true
+}
+
+/// Spawns a cabinet stand and up to `stock` supply packs placed on the stand's resolved tags
+/// (`CG_Cabinet`, #380). Always spawns the stand even when supply art is missing, and bounds
+/// spawned packs to the available tag poses.
+#[allow(clippy::too_many_arguments)]
+fn spawn_cabinet_parts(
+    commands: &mut Commands,
+    root: Entity,
+    ctx: &Q3ModelAssetCtx<'_>,
+    stand_parts: &LiveModelParts,
+    item_parts: &LiveModelParts,
+    tag_poses: &[Transform],
+    stock: usize,
+    root_scale: Vec3,
+    shadow_caster: bool,
+) -> usize {
+    spawn_model_children(
+        commands,
+        root,
+        ctx,
+        stand_parts,
+        Transform::IDENTITY,
+        root_scale,
+        shadow_caster,
+    );
+    if item_parts.lods.first().is_none_or(Vec::is_empty) {
+        return 0;
+    }
+    let count = stock.min(tag_poses.len());
+    let mut spawned = 0;
+    for &local in &tag_poses[..count] {
+        let slot = commands
+            .spawn((local, Visibility::Inherited, ChildOf(root)))
+            .id();
+        if spawn_model_children(
+            commands,
+            slot,
+            ctx,
+            item_parts,
+            Transform::IDENTITY,
+            root_scale,
+            shadow_caster,
+        ) {
+            spawned += 1;
+        }
+    }
+    spawned
 }
 
 /// Conservative Bevy Y-up [`Aabb`](bevy::camera::primitives::Aabb) enclosing every finite ET-space
@@ -1904,6 +2381,40 @@ fn spawn_visual(
             let scale = transform.scale;
             spawn_model_children(commands, root, ctx, &parts, local, scale, shadow_caster);
         }
+        LiveVisual::Cabinet { health, stock } => {
+            let (stand_path, item_path, tag_names) = cabinet_assets(*health);
+            let stand_parts = model_parts_q3(assets, weapons, ctx, stand_path, None, None);
+            let count = usize::from(*stock).min(tag_names.len());
+            let item_parts = if count > 0 {
+                model_parts_q3(assets, weapons, ctx, item_path, None, None)
+            } else {
+                Arc::default()
+            };
+            let mut tag_poses = Vec::with_capacity(count);
+            if count > 0
+                && item_parts.lods.first().is_some_and(|lod| !lod.is_empty())
+                && let Some(vfs) = ctx.vfs
+            {
+                for &tag_name in &tag_names[..count] {
+                    if let Some((origin, axis)) =
+                        assets.tag_pose(vfs, stand_path, (0, 0, 0.0), tag_name)
+                    {
+                        tag_poses.push(tag_pose_to_bevy(&TagPose { origin, axis }));
+                    }
+                }
+            }
+            spawn_cabinet_parts(
+                commands,
+                root,
+                ctx,
+                &stand_parts,
+                &item_parts,
+                &tag_poses,
+                count,
+                transform.scale,
+                shadow_caster,
+            );
+        }
         LiveVisual::Beam { color_rgb } => {
             let mesh = assets
                 .beam_mesh
@@ -2073,32 +2584,85 @@ fn cs_model_ref(session: &ClientGameSession, index: i32) -> Option<&str> {
         .filter(|p| is_renderable_model_path(p))
 }
 
-/// The `.md3` / `.mdc` / `.mds` model an entity renders with (`CG_General` / `CG_Mover` /
-/// `CG_Explosive`): `modelindex2` replaces the primary model of movers, alarm boxes,
-/// constructible markers and explosives; brush entities have none.
-fn entity_model_path<'a>(
+/// Single resolved visual representation for a non-constructible model or brush entity
+/// (`CG_Mover` / `CG_Explosive` / `CG_General`, #382).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntityRenderModel<'a> {
+    /// No drawable model (missing art or non-renderable entity).
+    None,
+    /// Inline BSP brush submodel (`cgs.inlineDrawModel[index]`).
+    InlineBrush(usize),
+    /// External `.md3` / `.mdc` / `.mds` model (`cgs.gameModels[...]`).
+    External(&'a str),
+}
+
+/// Whether `path` resolves to a loadable `.md3` / `.mdc` / `.mds` model with at least one
+/// drawable surface, cached per VFS in [`LiveAssets::model_available`] (#382).
+fn external_model_available(
+    assets: &mut LiveAssets,
+    weapons: &mut WeaponAssetCache,
+    vfs: Option<&etgold_vfs::Vfs>,
+    path: &str,
+) -> bool {
+    let Some(vfs) = vfs else {
+        return false;
+    };
+    if let Some(&avail) = assets.model_available.get(path) {
+        return avail;
+    }
+    let avail = if is_mds_model_path(path) {
+        assets
+            .mds_model(vfs, path)
+            .is_some_and(|m| !m.surfaces.is_empty())
+    } else if is_vertex_model_path(path) {
+        weapons
+            .model(vfs, path)
+            .is_some_and(|m| !m.surfaces.is_empty())
+    } else {
+        false
+    };
+    assets.model_available.insert(path.to_owned(), avail);
+    avail
+}
+
+/// Resolves the single visual model for a non-constructible model/brush entity (`CG_Mover` /
+/// `CG_Explosive` / `CG_General`, #382).
+///
+/// Ordinary movers and breakables draw either their visible secondary external model
+/// (`modelindex2`) OR their primary inline BSP brush / model — never both at once. If a
+/// secondary external model is missing or unreadable, this falls back gracefully to the primary
+/// brush or model (or [`EntityRenderModel::None`] when neither exists).
+pub fn resolve_entity_render_model<'a>(
     session: &'a ClientGameSession,
     e_type: i32,
     state: Option<&EntityState>,
     inline_model: Option<usize>,
     model_path: Option<&'a str>,
-) -> Option<&'a str> {
+    mut external_available: impl FnMut(&str) -> bool,
+) -> EntityRenderModel<'a> {
     let modelindex2 = state.map_or(0, |s| s.modelindex2);
     let density = state.map_or(0, |s| s.density);
-    let secondary = matches!(
+    let secondary_allowed = matches!(
         e_type,
         ET_MOVER | ET_ALARMBOX | ET_CONSTRUCTIBLE_MARKER | ET_EXPLOSIVE
     ) && !(e_type != ET_EXPLOSIVE && density & 2 != 0);
-    secondary
-        .then(|| cs_model_ref(session, modelindex2))
-        .flatten()
-        .or_else(|| {
-            let bmodel = inline_model.is_some() || state.is_some_and(|s| s.solid == SOLID_BMODEL);
-            (!bmodel)
-                .then_some(model_path)
-                .flatten()
-                .filter(|p| is_renderable_model_path(p))
-        })
+    if secondary_allowed
+        && let Some(path) = cs_model_ref(session, modelindex2)
+        && external_available(path)
+    {
+        return EntityRenderModel::External(path);
+    }
+    if let Some(index) = inline_model {
+        return EntityRenderModel::InlineBrush(index);
+    }
+    let bmodel = state.is_some_and(|s| s.solid == SOLID_BMODEL);
+    if !bmodel
+        && let Some(path) = model_path.filter(|p| is_renderable_model_path(p))
+        && external_available(path)
+    {
+        return EntityRenderModel::External(path);
+    }
+    EntityRenderModel::None
 }
 
 /// Inputs of [`resolve_tag_attachment`].
@@ -2392,6 +2956,7 @@ pub fn sync_live_entities_system(
             world.placed_brushes_map = None;
             world.model_frames.clear();
             world.dynamite_seen.clear();
+            world.rifle_grenade_dirs.clear();
             // Release match-scoped GPU model/material caches on disconnect to menus (#372).
             world.assets.sync_map(None);
             weapons.sync_gpu_state(
@@ -2473,6 +3038,7 @@ pub fn sync_live_entities_system(
     scratch.brush_poses.clear();
     scratch.construction_brushes.clear();
     scratch.dynamite.clear();
+    scratch.seen_riflenades.clear();
 
     // `CS_TAGCONNECTS` attachments (`attachtotag`): place riders on their parent's tag.
     scratch.syncs.clear();
@@ -2565,15 +3131,34 @@ pub fn sync_live_entities_system(
             }
             continue;
         }
-        if let Some(index) = inline_model {
-            let pose = (*index, *entity_num, brush_pose);
-            if under_construction && matches!(*e_type, ET_MOVER | ET_ALARMBOX) {
-                // `CG_Mover`: the whole entity is drawn with the construction shader.
-                scratch.construction_brushes.push(pose);
-            } else {
-                scratch.brush_poses.push(pose);
+        // `CG_Mover` / `CG_Explosive` / `CG_General`: resolve the single render model once so
+        // ordinary movers and breakables draw either their visible secondary external model OR
+        // their inline BSP brush, never both at once (#382).
+        let resolved_model = if kind == EntityVisualKind::Model {
+            match resolve_entity_render_model(
+                &session,
+                *e_type,
+                state,
+                *inline_model,
+                model_path.as_deref(),
+                |p| external_model_available(&mut world.assets, &mut weapons, ctx.vfs, p),
+            ) {
+                EntityRenderModel::InlineBrush(index) => {
+                    let pose = (index, *entity_num, brush_pose);
+                    if under_construction && matches!(*e_type, ET_MOVER | ET_ALARMBOX) {
+                        // `CG_Mover`: the whole entity is drawn with the construction shader.
+                        scratch.construction_brushes.push(pose);
+                    } else {
+                        scratch.brush_poses.push(pose);
+                    }
+                    continue;
+                }
+                EntityRenderModel::External(path) => Some(path),
+                EntityRenderModel::None => continue,
             }
-        }
+        } else {
+            None
+        };
         // `CG_Item` / `CG_Player`: "if set to invisible, skip".
         if e_flags & EF_NODRAW != 0 {
             continue;
@@ -2743,6 +3328,22 @@ pub fn sync_live_entities_system(
                     .vfs
                     .map(|vfs| &**weapon_assets_holder.insert(weapons.weapon(vfs, w)));
                 pending_translation = Some(translation);
+                let velocity_et = ent.map_or(glam::Vec3::ZERO, |e| e.velocity);
+                let riflenade_state = if is_riflenade_weapon(w) {
+                    scratch.seen_riflenades.insert(*entity_num);
+                    Some(world.rifle_grenade_dirs.entry(*entity_num).or_default())
+                } else {
+                    None
+                };
+                let missile_rot = missile_model_rotation(
+                    w,
+                    *angles_deg,
+                    *origin,
+                    velocity_et,
+                    state,
+                    frame.cg_time_ms,
+                    riflenade_state,
+                );
                 let (visual, rot) = match (look, assets) {
                     (LandmineLook::Flag, Some(assets)) => {
                         let team = ent.map_or(0, |e| e.team_num);
@@ -2755,12 +3356,13 @@ pub fn sync_live_entities_system(
                                     offset: state.map_or(0, |s| s.frame),
                                     stop_at_end: false,
                                     hold_last: false,
+                                    restart_token: 0,
                                 });
                                 (LiveVisualRef::model(flag), mine_flag_rotation(*angles_deg))
                             }
                             None => (
                                 LiveVisualRef::Missile(assets.file.missile_model.as_deref(), None),
-                                model_rotation(*angles_deg),
+                                missile_rot,
                             ),
                         }
                     }
@@ -2771,21 +3373,18 @@ pub fn sync_live_entities_system(
                             assets.and_then(|a| a.file.missile_model.as_deref())
                         };
                         let shader = (look == LandmineLook::Ghost).then_some(CONSTRUCTION_SHADER);
-                        (
-                            LiveVisualRef::Missile(path, shader),
-                            model_rotation(*angles_deg),
-                        )
+                        (LiveVisualRef::Missile(path, shader), missile_rot)
                     }
                 };
                 (visual, rot)
             }
             EntityVisualKind::Cabinet(health) => {
-                let path = if health {
-                    CABINET_HEALTH_MODEL
-                } else {
-                    CABINET_AMMO_MODEL
-                };
-                (LiveVisualRef::model(path), model_rotation(*angles_deg))
+                let stock =
+                    state.map_or(0, |s| cabinet_stock_count(s.on_fire_start, s.on_fire_end)) as u8;
+                (
+                    LiveVisualRef::Cabinet { health, stock },
+                    model_rotation(*angles_deg),
+                )
             }
             EntityVisualKind::AirstrikePlane => {
                 // `CG_MovePlane`: removable, and hidden once `time < 0`.
@@ -2804,15 +3403,13 @@ pub fn sync_live_entities_system(
                     offset: state.map_or(0, |s| s.frame),
                     stop_at_end: false,
                     hold_last: false,
+                    restart_token: 0,
                 });
                 (LiveVisualRef::model(path), model_rotation(*angles_deg))
             }
             EntityVisualKind::Model => {
                 let s = state;
-                // `CG_Mover` / `CG_Explosive`: `modelindex2` replaces the primary model.
-                let path =
-                    entity_model_path(&session, *e_type, s, *inline_model, model_path.as_deref());
-                let Some(path) = path else {
+                let Some(path) = resolved_model else {
                     continue;
                 };
                 if let Some(s) = s
@@ -3106,6 +3703,9 @@ pub fn sync_live_entities_system(
     world
         .pvs_anchors
         .retain(|num, _| world.spawned.contains_key(num));
+    world
+        .rifle_grenade_dirs
+        .retain(|num, _| scratch.seen_riflenades.contains(num));
 
     // Scripted `CS_DLIGHTS` light styles: one pooled point light per lit entity, despawned as
     // soon as the cgame stops emitting it (switched off, out of the snapshot, map change).
@@ -4497,6 +5097,7 @@ mod tests {
                 offset: 1,
                 stop_at_end: false,
                 hold_last: false,
+                restart_token: 0,
             }
         );
         let mut lerp = ModelFrameLerp::default();
@@ -4608,6 +5209,7 @@ mod tests {
             offset: 0,
             stop_at_end: false,
             hold_last: false,
+            restart_token: 0,
         };
         inst.animate(anim, 1000, &mut meshes);
         let (old, frame, back) = inst.animate(anim, 1050, &mut meshes);
@@ -5521,5 +6123,639 @@ mod tests {
                 .unwrap()
                 .0
         ));
+    }
+
+    #[test]
+    fn health_and_ammo_cabinets_track_stock_tags_and_missing_item_art() {
+        use bevy::ecs::world::CommandQueue;
+
+        // #380: verify full, partial, empty, refill, infinite-stock, and untrusted values.
+        assert_eq!(cabinet_stock_count(100, 100), MAX_CABINET_TAGS);
+        assert_eq!(cabinet_stock_count(50, 100), 3);
+        assert_eq!(cabinet_stock_count(1, 100), 1);
+        assert_eq!(cabinet_stock_count(0, 100), 0);
+        assert_eq!(cabinet_stock_count(0, 0), 0);
+        assert_eq!(cabinet_stock_count(50, 0), 0);
+        assert_eq!(cabinet_stock_count(250, 100), MAX_CABINET_TAGS);
+        assert_eq!(cabinet_stock_count(-5, 100), 0);
+        assert_eq!(cabinet_stock_count(10, -5), 0);
+        assert_eq!(
+            cabinet_stock_count(CABINET_INFINITE_STOCK, CABINET_INFINITE_STOCK),
+            MAX_CABINET_TAGS
+        );
+        assert_eq!(
+            cabinet_stock_count(CABINET_INFINITE_STOCK, 20),
+            MAX_CABINET_TAGS
+        );
+        assert_eq!(cabinet_stock_count(CABINET_INFINITE_STOCK, 0), 0);
+
+        // Refill sequence: empty -> partial -> full.
+        assert_eq!(cabinet_stock_count(0, 60), 0);
+        assert_eq!(cabinet_stock_count(20, 60), 2);
+        assert_eq!(cabinet_stock_count(60, 60), 6);
+
+        // Both cabinet types expose exact ET:Legacy stand/item paths and 6 tags.
+        let (h_stand, h_item, h_tags) = cabinet_assets(true);
+        assert_eq!(h_stand, "models/mapobjects/supplystands/stand_health.md3");
+        assert_eq!(h_item, "models/multiplayer/supplies/healthbox_wm.md3");
+        assert_eq!(h_tags.len(), MAX_CABINET_TAGS);
+        assert_eq!(h_tags[0], "tag_Medikit_01");
+        assert_eq!(h_tags[5], "tag_Medikit_06");
+
+        let (a_stand, a_item, a_tags) = cabinet_assets(false);
+        assert_eq!(a_stand, "models/mapobjects/supplystands/stand_ammo.md3");
+        assert_eq!(a_item, "models/multiplayer/supplies/ammobox_wm.md3");
+        assert_eq!(a_tags.len(), MAX_CABINET_TAGS);
+        assert_eq!(a_tags[0], "tag_ammo01");
+        assert_eq!(a_tags[5], "tag_ammo06");
+
+        // Visual reconciliation detects stock depletion/refill and cabinet type switches.
+        let full_health = LiveVisual::Cabinet {
+            health: true,
+            stock: 6,
+        };
+        assert!(full_health.matches(&LiveVisualRef::Cabinet {
+            health: true,
+            stock: 6,
+        }));
+        assert!(!full_health.matches(&LiveVisualRef::Cabinet {
+            health: true,
+            stock: 3,
+        }));
+        assert!(!full_health.matches(&LiveVisualRef::Cabinet {
+            health: false,
+            stock: 6,
+        }));
+
+        // Spawning verifies full, partial, empty, refill, tag-count bounding, and missing item art.
+        let mut meshes = Assets::<Mesh>::default();
+        let mut std_mats = Assets::<StandardMaterial>::default();
+        let mut q3_mats = Assets::<Q3EnhancedMaterial>::default();
+        let mut anims = Q3MaterialAnimations::default();
+        let mut images = Assets::<Image>::default();
+        let mut textures = TextureCache::default();
+        let settings = RenderSettings::default();
+        let mesh = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
+        let mat = ModelMaterial::Standard(std_mats.add(StandardMaterial::default()));
+        let ctx = Q3ModelAssetCtx {
+            meshes: &mut meshes,
+            materials: &mut std_mats,
+            q3_materials: &mut q3_mats,
+            material_animations: &mut anims,
+            images: &mut images,
+            textures: &mut textures,
+            vfs: None,
+            shaders: None,
+            settings: &settings,
+            material_cache: None,
+        };
+        let stand_parts = LiveModelParts {
+            lods: vec![vec![(mesh.clone(), mat.clone())]],
+            radius: 16.0,
+        };
+        let item_parts = LiveModelParts {
+            lods: vec![vec![(mesh, mat)]],
+            radius: 6.0,
+        };
+        let missing_parts = LiveModelParts::default();
+        let six_tags: Vec<Transform> = (0..MAX_CABINET_TAGS)
+            .map(|i| Transform::from_xyz(i as f32 * 8.0, 12.0, 0.0))
+            .collect();
+        let two_tags = &six_tags[..2];
+
+        let mut ecs = World::new();
+        let mut queue = CommandQueue::default();
+        let (full_root, partial_root, empty_root, bounded_root, missing_item_root) = {
+            let mut commands = Commands::new(&mut queue, &ecs);
+            let spawn_case =
+                |commands: &mut Commands, item: &LiveModelParts, tags: &[Transform], stock: usize| {
+                    let root = commands.spawn(Transform::IDENTITY).id();
+                    let packs = spawn_cabinet_parts(
+                        commands,
+                        root,
+                        &ctx,
+                        &stand_parts,
+                        item,
+                        tags,
+                        stock,
+                        Vec3::ONE,
+                        true,
+                    );
+                    (root, packs)
+                };
+            let (full_root, full_packs) = spawn_case(&mut commands, &item_parts, &six_tags, 6);
+            assert_eq!(full_packs, 6);
+            let (partial_root, partial_packs) =
+                spawn_case(&mut commands, &item_parts, &six_tags, 3);
+            assert_eq!(partial_packs, 3);
+            let (empty_root, empty_packs) = spawn_case(&mut commands, &item_parts, &six_tags, 0);
+            assert_eq!(empty_packs, 0);
+            let (bounded_root, bounded_packs) =
+                spawn_case(&mut commands, &item_parts, two_tags, 6);
+            assert_eq!(bounded_packs, 2, "stock bounded to available tags");
+            let (missing_item_root, missing_packs) =
+                spawn_case(&mut commands, &missing_parts, &six_tags, 6);
+            assert_eq!(missing_packs, 0, "missing supply art spawns zero packs");
+            (
+                full_root,
+                partial_root,
+                empty_root,
+                bounded_root,
+                missing_item_root,
+            )
+        };
+        queue.apply(&mut ecs);
+
+        let count_meshes = |ecs: &mut World, root: Entity| -> usize {
+            let mut stack = vec![root];
+            let mut total = 0;
+            while let Some(e) = stack.pop() {
+                if ecs.get::<Mesh3d>(e).is_some() {
+                    total += 1;
+                }
+                if let Some(children) = ecs.get::<Children>(e) {
+                    stack.extend_from_slice(children);
+                }
+            }
+            total
+        };
+        // Stand (1 mesh) + N supply pack meshes.
+        assert_eq!(count_meshes(&mut ecs, full_root), 1 + 6);
+        assert_eq!(count_meshes(&mut ecs, partial_root), 1 + 3);
+        assert_eq!(count_meshes(&mut ecs, empty_root), 1);
+        assert_eq!(count_meshes(&mut ecs, bounded_root), 1 + 2);
+        assert_eq!(
+            count_meshes(&mut ecs, missing_item_root),
+            1,
+            "stand remains visible when supply item art is missing"
+        );
+    }
+
+    #[test]
+    fn capture_flag_trap_animations_track_states_and_pvs_entry() {
+        let trap_state = |team_num: i32, frame: i32| EntityState {
+            e_type: ET_TRAP,
+            team_num,
+            frame,
+            ..EntityState::default()
+        };
+
+        // Neutral (state 0): fixed on frame 0.
+        let neutral = FrameAnim::for_entity(ET_TRAP, &trap_state(1, 0));
+        let mut lerp = ModelFrameLerp::default();
+        assert_eq!(lerp.advance(neutral, 1000), (0, 0, 0.0));
+        assert_eq!(lerp.advance(neutral, 2000), (0, 0, 0.0));
+
+        // Axis flag rising (state 1): plays frames 0..=14 and holds frame 14 on same lerp.
+        let axis_raise = FrameAnim::for_entity(ET_TRAP, &trap_state(1, 1));
+        assert_eq!(lerp.advance(axis_raise, 2000), (0, 1, 1.0));
+        assert_eq!(lerp.advance(axis_raise, 2000 + 14 * 66), (14, 14, 0.0));
+        assert_eq!(lerp.advance(axis_raise, 5000), (14, 14, 0.0));
+
+        // Axis flag raised loop (state 3): resets to frame 20 and loops 20..231.
+        let axis_raised = FrameAnim::for_entity(ET_TRAP, &trap_state(1, 3));
+        assert_eq!(lerp.advance(axis_raised, 5000), (20, 21, 1.0));
+        assert_eq!(lerp.advance(axis_raised, 5000 + 210 * 66), (230, 20, 1.0));
+        assert_eq!(lerp.advance(axis_raised, 5000 + 211 * 66), (20, 21, 1.0));
+
+        // Team switch Axis -> Allies (state 5): resets to 235 and holds 249.
+        let switch_to_allies = FrameAnim::for_entity(ET_TRAP, &trap_state(1, 5));
+        assert_eq!(lerp.advance(switch_to_allies, 20_000), (235, 236, 1.0));
+        assert_eq!(
+            lerp.advance(switch_to_allies, 20_000 + 14 * 66),
+            (249, 249, 0.0)
+        );
+
+        // Allies raised loop (state 4): resets to 255 and loops 255..466.
+        let allies_raised = FrameAnim::for_entity(ET_TRAP, &trap_state(1, 4));
+        assert_eq!(lerp.advance(allies_raised, 25_000), (255, 256, 1.0));
+        assert_eq!(
+            lerp.advance(allies_raised, 25_000 + 210 * 66),
+            (465, 255, 1.0)
+        );
+
+        // Captured flag entering PVS mid-state starts immediately in its raised loop.
+        let mut pvs_axis = ModelFrameLerp::default();
+        assert_eq!(pvs_axis.advance(axis_raised, 90_000), (20, 21, 1.0));
+        let mut pvs_allies = ModelFrameLerp::default();
+        assert_eq!(pvs_allies.advance(allies_raised, 90_000), (255, 256, 1.0));
+
+        // Out-of-bounds frame or non-flag teamNum degrades safely without panicking.
+        assert_eq!(
+            FrameAnim::for_entity(ET_TRAP, &trap_state(1, -1)),
+            FrameAnim::Fixed(0)
+        );
+        assert_eq!(
+            FrameAnim::for_entity(ET_TRAP, &trap_state(1, 99)),
+            FrameAnim::Fixed(0)
+        );
+        assert_eq!(
+            FrameAnim::for_entity(ET_TRAP, &trap_state(0, 5)),
+            FrameAnim::Fixed(5)
+        );
+    }
+
+    #[test]
+    fn brush_movers_and_breakables_resolve_one_visual_model_while_constructibles_keep_two_stages() {
+        let mut session = ClientGameSession::default();
+        session
+            .cgame
+            .state
+            .set_model_path(7, Some("models/mapobjects/tanks_sd/jagdtiger.md3".to_owned()));
+        session
+            .cgame
+            .state
+            .set_model_path(8, Some("models/mapobjects/missing_prop.md3".to_owned()));
+        session
+            .cgame
+            .state
+            .set_model_path(9, Some("models/mapobjects/tanks_sd/tank.tag".to_owned()));
+
+        let available = |path: &str| path != "models/mapobjects/missing_prop.md3";
+
+        // 1. Mover with inline brush + visible secondary MD3 draws ONLY the MD3.
+        let mover_visible_md3 = EntityState {
+            e_type: ET_MOVER,
+            solid: SOLID_BMODEL,
+            modelindex: 3,
+            modelindex2: 7,
+            density: 0,
+            ..EntityState::default()
+        };
+        assert_eq!(
+            resolve_entity_render_model(
+                &session,
+                ET_MOVER,
+                Some(&mover_visible_md3),
+                Some(3),
+                None,
+                available,
+            ),
+            EntityRenderModel::External("models/mapobjects/tanks_sd/jagdtiger.md3"),
+        );
+
+        // 2. Mover with `density & 2` hides secondary MD3 and draws ONLY the inline brush.
+        let mover_hidden_secondary = EntityState {
+            density: 2,
+            ..mover_visible_md3
+        };
+        assert_eq!(
+            resolve_entity_render_model(
+                &session,
+                ET_MOVER,
+                Some(&mover_hidden_secondary),
+                Some(3),
+                None,
+                available,
+            ),
+            EntityRenderModel::InlineBrush(3),
+        );
+
+        // 3. Breakable (`ET_EXPLOSIVE`) with secondary MD3 draws ONLY the MD3 (ignores density&2).
+        let explosive_md3 = EntityState {
+            e_type: ET_EXPLOSIVE,
+            solid: SOLID_BMODEL,
+            modelindex: 4,
+            modelindex2: 7,
+            density: 2,
+            ..EntityState::default()
+        };
+        assert_eq!(
+            resolve_entity_render_model(
+                &session,
+                ET_EXPLOSIVE,
+                Some(&explosive_md3),
+                Some(4),
+                None,
+                available,
+            ),
+            EntityRenderModel::External("models/mapobjects/tanks_sd/jagdtiger.md3"),
+        );
+
+        // 4. Missing secondary art (unloaded MD3 or `.tag` or unmapped index) falls back to brush,
+        // or to `None` when no inline brush exists.
+        let missing_secondary = EntityState {
+            modelindex2: 8,
+            ..mover_visible_md3
+        };
+        assert_eq!(
+            resolve_entity_render_model(
+                &session,
+                ET_MOVER,
+                Some(&missing_secondary),
+                Some(3),
+                None,
+                available,
+            ),
+            EntityRenderModel::InlineBrush(3),
+        );
+        assert_eq!(
+            resolve_entity_render_model(
+                &session,
+                ET_MOVER,
+                Some(&missing_secondary),
+                None,
+                None,
+                available,
+            ),
+            EntityRenderModel::None,
+        );
+        let tag_secondary = EntityState {
+            modelindex2: 9,
+            ..mover_visible_md3
+        };
+        assert_eq!(
+            resolve_entity_render_model(
+                &session,
+                ET_MOVER,
+                Some(&tag_secondary),
+                Some(3),
+                None,
+                available,
+            ),
+            EntityRenderModel::InlineBrush(3),
+        );
+
+        // 5. Intentional two-stage constructibles keep both inline stages independently drawn.
+        let constructible = EntityState {
+            e_type: ET_CONSTRUCTIBLE,
+            solid: SOLID_BMODEL,
+            modelindex: 5,
+            modelindex2: 6,
+            powerups: STATE_UNDERCONSTRUCTION,
+            ..EntityState::default()
+        };
+        assert_eq!(
+            entity_visual_kind(ET_CONSTRUCTIBLE),
+            EntityVisualKind::Constructible
+        );
+        assert_eq!(
+            constructible_stages(&constructible),
+            [Some((5, false)), Some((6, true))]
+        );
+    }
+
+    #[test]
+    fn scripted_mover_animation_restarts_stops_cleanly_and_handles_visibility_gaps() {
+        // 1. Loop-to-loop frame range change resets immediately to the new clip's first frame.
+        let clip_a = FrameAnim::for_entity(
+            ET_MOVER,
+            &EntityState {
+                legs_anim: 0,
+                torso_anim: 10,
+                weapon: 100,
+                frame: 0,
+                anim_movetype: 1,
+                ..EntityState::default()
+            },
+        );
+        let clip_b = FrameAnim::for_entity(
+            ET_MOVER,
+            &EntityState {
+                legs_anim: 20,
+                torso_anim: 6,
+                weapon: 100,
+                frame: 0,
+                anim_movetype: 1,
+                ..EntityState::default()
+            },
+        );
+        let mut lerp = ModelFrameLerp::default();
+        assert_eq!(lerp.advance(clip_a, 1000), (0, 1, 1.0));
+        assert_eq!(lerp.advance(clip_a, 1450), (4, 5, 0.5));
+        assert_eq!(
+            lerp.advance(clip_b, 1500),
+            (20, 21, 1.0),
+            "changing frame range resets cleanly to the new range"
+        );
+
+        // 2. Unchanged loop stays continuous, while bumping `anim_movetype` restarts same range.
+        assert_eq!(lerp.advance(clip_b, 1750), (22, 23, 0.5));
+        let clip_b_restarted = FrameAnim::for_entity(
+            ET_MOVER,
+            &EntityState {
+                legs_anim: 20,
+                torso_anim: 6,
+                weapon: 100,
+                frame: 0,
+                anim_movetype: 2,
+                ..EntityState::default()
+            },
+        );
+        assert_eq!(
+            lerp.advance(clip_b_restarted, 1800),
+            (20, 21, 1.0),
+            "animMovetype change restarts the same range from frame 20"
+        );
+        assert_eq!(lerp.advance(clip_b_restarted, 1850), (20, 21, 0.5));
+
+        // 3. Zero-offset `stop_at_end` clip (`ET_GAMEMODEL` with `team_num == 1`) reaches and
+        // holds its terminal pose without wrapping back to `first`.
+        let stop_zero_offset = FrameAnim::for_entity(
+            ET_GAMEMODEL,
+            &EntityState {
+                legs_anim: 10,
+                torso_anim: 4,
+                weapon: 100,
+                frame: 0,
+                team_num: 1,
+                anim_movetype: 1,
+                ..EntityState::default()
+            },
+        );
+        let mut stop_lerp = ModelFrameLerp::default();
+        assert_eq!(stop_lerp.advance(stop_zero_offset, 0), (10, 11, 1.0));
+        assert_eq!(stop_lerp.advance(stop_zero_offset, 200), (12, 13, 1.0));
+        assert_eq!(stop_lerp.advance(stop_zero_offset, 250), (12, 13, 0.5));
+        assert_eq!(
+            stop_lerp.advance(stop_zero_offset, 300),
+            (13, 13, 0.0),
+            "hits terminal frame 13"
+        );
+        assert_eq!(
+            stop_lerp.advance(stop_zero_offset, 9000),
+            (13, 13, 0.0),
+            "holds terminal pose without wrapping"
+        );
+
+        // 4. Returning after a long visibility gap: looping clips stay cleanly in-phase,
+        // stop-at-end clips snap to terminal pose without spinning.
+        let mut gap_loop = ModelFrameLerp::default();
+        assert_eq!(gap_loop.advance(clip_b, 0), (20, 21, 1.0));
+        let (old, frame, back) = gap_loop.advance(clip_b, 60_250);
+        // Period = 600 ms -> 60_250 mod 600 = 250 ms -> halfway between frame 22 and 23.
+        assert_eq!((old, frame), (22, 23));
+        assert!((back - 0.5).abs() < 1e-4, "got backlerp {back}");
+
+        let mut gap_stop = ModelFrameLerp::default();
+        assert_eq!(gap_stop.advance(stop_zero_offset, 0), (10, 11, 1.0));
+        assert_eq!(gap_stop.advance(stop_zero_offset, 120_000), (13, 13, 0.0));
+    }
+
+    #[test]
+    fn airborne_mortar_and_rifle_grenades_align_with_trajectory_while_planted_items_keep_angles() {
+        use crate::render::et_to_bevy_normal;
+
+        let airborne_state =
+            |weapon: i32, tr_time: i32, tr_base: glam::Vec3, tr_delta: glam::Vec3| {
+                let mut s = EntityState {
+                    e_type: ET_MISSILE,
+                    weapon,
+                    ..EntityState::default()
+                };
+                s.pos.tr_type = TrajectoryType::Gravity;
+                s.pos.tr_time = tr_time;
+                s.pos.tr_base = tr_base;
+                s.pos.tr_delta = tr_delta;
+                s
+            };
+
+        // 1. Ascending and descending mortar shells align model +X with ET travel direction.
+        let mortar_state = airborne_state(
+            WP_MORTAR_SET,
+            1000,
+            glam::Vec3::ZERO,
+            glam::Vec3::new(300.0, 0.0, 700.0),
+        );
+        let asc_vel = glam::Vec3::new(300.0, 0.0, 700.0);
+        let asc_rot = missile_model_rotation(
+            WP_MORTAR_SET,
+            glam::Vec3::ZERO,
+            glam::Vec3::new(30.0, 0.0, 70.0),
+            asc_vel,
+            Some(&mortar_state),
+            1100,
+            None,
+        );
+        let asc_fwd = asc_rot * Vec3::X;
+        assert!(
+            (asc_fwd - et_to_bevy_normal(asc_vel)).length() < 1e-4,
+            "ascending mortar forward {asc_fwd:?} != {:?}",
+            et_to_bevy_normal(asc_vel)
+        );
+        assert!(asc_fwd.y > 0.5, "ascending mortar must point upward");
+
+        let desc_vel = glam::Vec3::new(300.0, 0.0, -700.0);
+        let desc_rot = missile_model_rotation(
+            WP_MAPMORTAR,
+            glam::Vec3::ZERO,
+            glam::Vec3::new(600.0, 0.0, 100.0),
+            desc_vel,
+            Some(&mortar_state),
+            3000,
+            None,
+        );
+        let desc_fwd = desc_rot * Vec3::X;
+        assert!(
+            (desc_fwd - et_to_bevy_normal(desc_vel)).length() < 1e-4,
+            "descending mortar forward {desc_fwd:?} != {:?}",
+            et_to_bevy_normal(desc_vel)
+        );
+        assert!(desc_fwd.y < -0.5, "descending mortar must point downward");
+
+        // Near-zero velocity & delta fallback on mortar: uses valid angles or +Z up when unset.
+        let zero_mortar = airborne_state(WP_MORTAR2_SET, 1000, glam::Vec3::ZERO, glam::Vec3::ZERO);
+        let unset_rot = missile_model_rotation(
+            WP_MORTAR2_SET,
+            glam::Vec3::ZERO,
+            glam::Vec3::ZERO,
+            glam::Vec3::ZERO,
+            Some(&zero_mortar),
+            1000,
+            None,
+        );
+        assert!(((unset_rot * Vec3::X) - Vec3::Y).length() < 1e-4);
+
+        // 2. Rifle grenade flight and bounce: aligns on launch, curves with gravity, snaps on
+        // bounce.
+        let mut rg_state = RifleGrenadeDirState::default();
+        let rg_launch = airborne_state(
+            WP_M7,
+            2000,
+            glam::Vec3::ZERO,
+            glam::Vec3::new(500.0, 0.0, 250.0),
+        );
+        let launch_vel = glam::Vec3::new(500.0, 0.0, 250.0);
+        let launch_rot = missile_model_rotation(
+            WP_M7,
+            glam::Vec3::ZERO,
+            glam::Vec3::ZERO,
+            launch_vel,
+            Some(&rg_launch),
+            2000,
+            Some(&mut rg_state),
+        );
+        assert!(((launch_rot * Vec3::X) - et_to_bevy_normal(launch_vel)).length() < 1e-4);
+
+        // Mid-flight downward curve smoothly pitches below the launch angle.
+        let fall_vel = glam::Vec3::new(500.0, 0.0, -350.0);
+        let mid_rot = missile_model_rotation(
+            WP_M7,
+            glam::Vec3::ZERO,
+            glam::Vec3::new(200.0, 0.0, 50.0),
+            fall_vel,
+            Some(&rg_launch),
+            2200,
+            Some(&mut rg_state),
+        );
+        let mid_fwd = mid_rot * Vec3::X;
+        assert!(
+            mid_fwd.y < (launch_rot * Vec3::X).y,
+            "gravity must pitch rifle grenade nose downward"
+        );
+
+        // Bounce: new `pos.tr_time` snaps immediately to the reflected velocity direction.
+        let bounce_vel = glam::Vec3::new(-200.0, 300.0, 180.0);
+        let rg_bounce = airborne_state(WP_M7, 2500, glam::Vec3::new(300.0, 0.0, 10.0), bounce_vel);
+        let bounce_rot = missile_model_rotation(
+            WP_M7,
+            glam::Vec3::ZERO,
+            glam::Vec3::new(300.0, 0.0, 10.0),
+            bounce_vel,
+            Some(&rg_bounce),
+            2500,
+            Some(&mut rg_state),
+        );
+        assert!(
+            ((bounce_rot * Vec3::X) - et_to_bevy_normal(bounce_vel)).length() < 1e-4,
+            "bounce must snap rifle grenade orientation to reflected velocity"
+        );
+
+        // 3. Stationary planted dynamite and landmines keep their existing `model_rotation` path.
+        let planted_angles = glam::Vec3::new(0.0, 135.0, 0.0);
+        let mut dyno_state = EntityState {
+            e_type: ET_MISSILE,
+            weapon: WP_DYNAMITE,
+            ..EntityState::default()
+        };
+        dyno_state.pos.tr_type = TrajectoryType::Stationary;
+        let dyno_rot = missile_model_rotation(
+            WP_DYNAMITE,
+            planted_angles,
+            glam::Vec3::new(10.0, 20.0, 0.0),
+            glam::Vec3::ZERO,
+            Some(&dyno_state),
+            4000,
+            None,
+        );
+        assert!(dyno_rot.angle_between(model_rotation(planted_angles)) < 1e-5);
+
+        let mine_angles = glam::Vec3::new(270.0, 45.0, 0.0);
+        let mut mine_state = EntityState {
+            e_type: ET_MISSILE,
+            weapon: WP_LANDMINE,
+            ..EntityState::default()
+        };
+        mine_state.pos.tr_type = TrajectoryType::Stationary;
+        let mine_rot = missile_model_rotation(
+            WP_LANDMINE,
+            mine_angles,
+            glam::Vec3::new(10.0, 20.0, 0.0),
+            glam::Vec3::ZERO,
+            Some(&mine_state),
+            4000,
+            None,
+        );
+        assert!(mine_rot.angle_between(model_rotation(mine_angles)) < 1e-5);
     }
 }
