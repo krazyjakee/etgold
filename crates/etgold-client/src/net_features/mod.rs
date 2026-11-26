@@ -91,7 +91,8 @@ fn register_net_features_system(
     let _ = reg.register("cl_demofilename", "", CvarFlags::ROM);
     let _ = reg.register("cl_demooffset", "0", CvarFlags::ROM);
     // `cg_cvars.c`.
-    let _ = reg.register("cg_autoAction", "0", CvarFlags::ARCHIVE);
+    // ET:Legacy default (4: end-of-match stats dump), matching the cgame cvar table.
+    let _ = reg.register("cg_autoAction", "4", CvarFlags::ARCHIVE);
     let _ = reg.register("cg_autoFolders", "0", CvarFlags::ARCHIVE);
     // `auth.c`.
     let _ = reg.register(

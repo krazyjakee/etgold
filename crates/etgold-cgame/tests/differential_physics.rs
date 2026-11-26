@@ -848,6 +848,7 @@ fn jump_and_land_events_fire_once_under_100ms_latency() {
             players: &names,
             server_time_ms: T0,
             target_effect: "",
+            ..EventContext::default()
         },
         &mut CGameOutput::new(),
     );
@@ -888,6 +889,7 @@ fn jump_and_land_events_fire_once_under_100ms_latency() {
                 players: &names,
                 server_time_ms: cmd.server_time,
                 target_effect: "",
+                ..EventContext::default()
             },
             &mut CGameOutput::new(),
         );

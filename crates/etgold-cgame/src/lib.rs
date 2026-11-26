@@ -33,8 +33,10 @@ pub use engine_api::{
     CGAME_CVARS, CGameAudioEvent, CGameChatMessage, CGameCvarDef, CGameDecalEvent, CGameError,
     CGameFrameInput, CGameHudAlert, CGameKillFeedEntry, CGameLightEvent, CGameModule, CGameOutput,
     CGamePrompt, CGameRenderEvent, CGameShaderRemap, CGameVfxEvent, CGameVoiceChat, CGameXpGain,
-    ClientEngineApi, DecalKind, HudAlertChannel, PopupIcon, RecordingEngineApi,
-    ScriptSpeakerAction, VfxKind, VoiceChatMode,
+    CHAN_ANNOUNCER, CHAN_AUTO, CHAN_BODY, CHAN_ITEM, CHAN_LOCAL, CHAN_LOCAL_SOUND, CHAN_VOICE,
+    CHAN_WEAPON, ClientEngineApi, DecalKind, HudAlertChannel, PopupIcon, RecordingEngineApi,
+    SND_CUTOFF, SND_CUTOFF_ALL, SND_NO_ATTENUATION, SND_NOCUT, SND_OKTOCUT, SND_PAUSABLE,
+    SND_REQUESTCUT, SOUND_RANGE_DEFAULT, ScriptSpeakerAction, VfxKind, VoiceChatMode,
 };
 pub use events::{
     DebrisMaterial, EV_EVENT_BITS, EV_EVENT_MASK, EntityEvent, EventContext, EventDispatcher,

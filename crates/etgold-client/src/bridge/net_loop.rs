@@ -710,21 +710,33 @@ pub fn finish_loading_system(
             && clip.model_bounds(last_idx) == Some((last.mins, last.maxs))
             && clip.model_bounds(bsp.models.len()).is_none()
     };
+    // #261: a vanilla 2.60b server (no `cm_optimizePatchPlanes 0` in `CS_SYSTEMINFO`) builds
+    // its patch bevels with the vanilla optimization; prediction must collide with the same
+    // curves. The render-side `MapCollision` clip uses the ET:Legacy planes, so it is only
+    // reused when the two agree (ET:Legacy server, or a map without patches).
+    let vanilla_patches = etgold_physics::vanilla_patch_planes_for_server(
+        net.gamestate()
+            .and_then(|gs| gs.configstrings.get(&1))
+            .map_or("", String::as_str),
+    );
     let reused_clip = map_collision
         .as_deref()
         .and_then(|mc| mc.clip.as_ref())
-        .filter(|clip| clip_matches_bsp(clip))
+        .filter(|clip| clip_matches_bsp(clip) && (!vanilla_patches || clip.patch_count() == 0))
         .cloned();
     // If `LoadedMapAssets` just changed this frame and `MapCollision` exists in this app but has
     // not been refreshed by `refresh_map_fog_system` yet, wait one tick so we reuse its `ClipMap`
     // instead of building a duplicate from scratch.
     if reused_clip.is_none()
+        && !vanilla_patches
         && loaded.is_changed()
         && map_collision.as_ref().is_some_and(|mc| !mc.is_changed())
     {
         return;
     }
-    session.link.clipmap = Some(reused_clip.unwrap_or_else(|| Arc::new(ClipMap::from_bsp(bsp))));
+    session.link.clipmap = Some(
+        reused_clip.unwrap_or_else(|| Arc::new(ClipMap::from_bsp_for_server(bsp, vanilla_patches))),
+    );
     // `SP_worldspawn` map coordinates and `CG_LoadLocations` named locations (falling back to
     // `target_location` entities).
     // `BG_BuildSplinePaths`: spline / linear-path movers (`TR_SPLINE`, `TR_LINEAR_PATH`).
@@ -809,7 +821,9 @@ pub fn net_frame_system(
     // CL_SetCGameTime.
     let realtime_ms = time.elapsed().as_millis() as i32;
     let frame_msec = ((time.delta_secs() * 1000.0).round() as i32).max(1);
-    let clock = match net.set_cgame_time(realtime_ms, frame_msec, 1.0) {
+    // `com_timescale` (`CVAR_CHEAT`: forced back to 1 unless the server allows cheats, #252).
+    let timescale = cvars.0.get_f32("timescale").unwrap_or(1.0);
+    let clock = match net.set_cgame_time(realtime_ms, frame_msec, timescale) {
         Ok(clock) => clock,
         Err(err) => {
             let _ = net.disconnect();

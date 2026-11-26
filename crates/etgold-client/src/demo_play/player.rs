@@ -550,7 +550,15 @@ pub fn demo_loading_system(
         }
         return;
     };
-    demo.clipmap = Some(Arc::new(ClipMap::from_bsp(bsp)));
+    // #261: demos of vanilla 2.60b servers predict / trace against the vanilla patch planes.
+    let vanilla_patches = etgold_physics::vanilla_patch_planes_for_server(
+        demo.reader
+            .as_ref()
+            .and_then(|r| r.gamestate())
+            .and_then(|gs| gs.configstrings.get(&1))
+            .map_or("", String::as_str),
+    );
+    demo.clipmap = Some(Arc::new(ClipMap::from_bsp_for_server(bsp, vanilla_patches)));
     demo.phase = DemoPhase::Playing;
 
     // Load up to the first snapshot and start the clock there.

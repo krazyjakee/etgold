@@ -94,8 +94,9 @@ pub enum PlaySoundEvent {
     StopEntity { entity_num: i32 },
 }
 
-/// Maps a cgame audio event to playback. Until the cgame reports `soundChannel_t` / `SND_*`
-/// flags, entity-attached sounds use the stock-asset channel table of [`infer_channel`].
+/// Maps a cgame audio event to playback. [`CGameAudioEvent::ChannelSound`] carries the
+/// cgame's `soundChannel_t` / `SND_*` flags; entity-attached [`CGameAudioEvent::Spatial`]
+/// sounds (weapon fire) fall back to the stock-asset channel table of [`infer_channel`].
 /// Returns `None` for non-playback control events routed elsewhere (such as
 /// [`CGameAudioEvent::AlertSpeaker`]).
 #[must_use]
@@ -138,17 +139,35 @@ pub fn play_sound_from_cgame(ev: &CGameAudioEvent) -> Option<PlaySoundEvent> {
             volume: *volume,
             bus: AudioBus::Effects,
         }),
+        CGameAudioEvent::ChannelSound {
+            entity_num,
+            channel,
+            flags,
+            sound_path,
+            origin,
+            volume,
+            max_distance,
+        } => Some(cgame_channel_sound(
+            *entity_num,
+            SoundChannel::from_i32(*channel),
+            SoundFlags(*flags),
+            sound_path,
+            *origin,
+            *volume,
+            *max_distance,
+        )),
         CGameAudioEvent::Looping {
             entity_num,
             sound_path,
             origin,
-            ..
+            volume,
+            range,
         } => Some(PlaySoundEvent::LoopingEntity {
             entity_num: u16::try_from(*entity_num).unwrap_or(u16::MAX),
             path: sound_path.clone(),
             pos: et_pos_to_bevy(*origin),
-            volume: 1.0,
-            range: SOUND_RANGE_DEFAULT,
+            volume: *volume,
+            range: *range,
             active: true,
         }),
         CGameAudioEvent::StopEntity { entity_num } => Some(PlaySoundEvent::StopEntity {
@@ -1085,18 +1104,48 @@ mod tests {
             play_sound_from_cgame(&CGameAudioEvent::StopEntity { entity_num: 9 }),
             Some(PlaySoundEvent::StopEntity { entity_num: 9 })
         ));
-        assert!(matches!(
-            play_sound_from_cgame(&CGameAudioEvent::Looping {
-                entity_num: 12,
-                sound_path: "sound/vehicles/tank/tank_move.wav".into(),
-                origin: glam::Vec3::new(4.0, 5.0, 6.0),
-            }),
-            Some(PlaySoundEvent::LoopingEntity {
-                entity_num: 12,
-                active: true,
-                ..
-            })
-        ));
+        // `trap_S_AddRealLoopingSound(.., range = dmgFlags, volume = onFireStart)`.
+        let Some(PlaySoundEvent::LoopingEntity {
+            entity_num: 12,
+            active: true,
+            volume,
+            range,
+            ..
+        }) = play_sound_from_cgame(&CGameAudioEvent::Looping {
+            entity_num: 12,
+            sound_path: "sound/vehicles/tank/tank_move.wav".into(),
+            origin: glam::Vec3::new(4.0, 5.0, 6.0),
+            volume: 0.5,
+            range: 600.0,
+        })
+        else {
+            panic!("expected looping sound");
+        };
+        assert_eq!((volume, range), (0.5, 600.0));
+        // #292: the cgame's explicit channel and `SND_*` flags win over the path heuristic
+        // (landing would otherwise infer `CHAN_AUTO` too, medic calls `CHAN_AUTO`).
+        let Some(PlaySoundEvent::Entity {
+            entity_num: 3,
+            channel,
+            flags,
+            origin: None,
+            range,
+            ..
+        }) = play_sound_from_cgame(&CGameAudioEvent::ChannelSound {
+            entity_num: 3,
+            channel: etgold_cgame::CHAN_WEAPON,
+            flags: etgold_cgame::SND_CUTOFF_ALL,
+            sound_path: String::new(),
+            origin: None,
+            volume: 1.0,
+            max_distance: 900.0,
+        })
+        else {
+            panic!("expected channel sound");
+        };
+        assert_eq!(channel, SoundChannel::Weapon);
+        assert_eq!(flags, SoundFlags::CUTOFF_ALL);
+        assert_eq!(range, 900.0);
         assert!(
             play_sound_from_cgame(&CGameAudioEvent::AlertSpeaker {
                 speaker_index: 2,

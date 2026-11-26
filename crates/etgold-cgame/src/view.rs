@@ -99,6 +99,21 @@ pub struct ViewSettings {
     pub scoped_sensitivity_scaler: f32,
     /// `developer`: lifts the `cg_fov` clamp.
     pub developer: bool,
+    /// ET:Legacy `cg_weapzoomFov` (default `75`, clamped to `75..=160` unless `developer`).
+    #[serde(default = "default_weapzoom_fov")]
+    pub weapzoom_fov: f32,
+    /// `cg_weapzoomInTimeMs` (default `100`).
+    #[serde(default = "default_weapzoom_time")]
+    pub weapzoom_in_time_ms: i32,
+    /// `cg_weapzoomOutTimeMs` (default `100`).
+    #[serde(default = "default_weapzoom_time")]
+    pub weapzoom_out_time_ms: i32,
+    /// `cg_weapzoomSensitivityScale` (default `1.0`).
+    #[serde(default = "default_weapzoom_scale")]
+    pub weapzoom_sensitivity_scale: f32,
+    /// `cg_weapzoomSensitivityOverride` (default `0` = derive from the FOV ratio).
+    #[serde(default)]
+    pub weapzoom_sensitivity_override: f32,
     /// Render viewport width in pixels (`cgs.glconfig.vidWidth`).
     pub viewport_width: f32,
     /// Render viewport height in pixels (`cgs.glconfig.vidHeight`).
@@ -117,6 +132,11 @@ impl Default for ViewSettings {
             zoom_step_sniper: 2.0,
             scoped_sensitivity_scaler: 0.6,
             developer: false,
+            weapzoom_fov: default_weapzoom_fov(),
+            weapzoom_in_time_ms: default_weapzoom_time(),
+            weapzoom_out_time_ms: default_weapzoom_time(),
+            weapzoom_sensitivity_scale: default_weapzoom_scale(),
+            weapzoom_sensitivity_override: 0.0,
             viewport_width: 640.0,
             viewport_height: 480.0,
         }
@@ -167,6 +187,32 @@ pub struct ViewOutput {
     pub underwater: bool,
 }
 
+const fn default_weapzoom_fov() -> f32 {
+    75.0
+}
+
+const fn default_weapzoom_time() -> i32 {
+    100
+}
+
+const fn default_weapzoom_scale() -> f32 {
+    1.0
+}
+
+/// ET:Legacy `+weapzoom` state (`cg.weapzoom*`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct WeapZoom {
+    /// `cg.weapzoomActive` (`+weapzoom` held / `toggleweapzoom`).
+    pub active: bool,
+    was_active: bool,
+    start_fov: f32,
+    current_fov: f32,
+    start_valid: bool,
+    time: i32,
+    /// `cg.weapzoomLerp`: `0` = off, `1` = fully zoomed.
+    pub lerp: f32,
+}
+
 /// Camera state carried across frames (`cg.zoom*`, `cg.bob*`, `cg.v_dmg_*`, `cg.cameraShake*`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ViewState {
@@ -212,6 +258,9 @@ pub struct ViewState {
     /// `cg.landTime`.
     #[serde(default)]
     land_time: i32,
+    /// ET:Legacy `+weapzoom`.
+    #[serde(default)]
+    pub weapzoom: WeapZoom,
 }
 
 /// Eye-height reaction to a local playerstate event (`CG_EntityEvent` for the predicted
@@ -252,6 +301,7 @@ impl Default for ViewState {
             step_time: 0,
             land_change: 0.0,
             land_time: 0,
+            weapzoom: WeapZoom::default(),
         }
     }
 }
@@ -564,7 +614,87 @@ impl ViewState {
         }
     }
 
-    /// `CG_CalcFov` (without `+weapzoom`): returns `(fov_x, fov_y, underwater)` and updates
+    /// `CG_WeapzoomAllowed_f`: not while scoped / binocular zoomed, on a mounted or set MG, an
+    /// AA gun or a tank.
+    #[must_use]
+    pub fn weapzoom_allowed(&self, snap: &PlayerState) -> bool {
+        !(self.zoomed || self.zoomed_binoc || self.zoom_val != 0.0)
+            && snap.persistant[PERS_HWEAPON_USE] == 0
+            && !eflags(snap).intersects(
+                EntityFlags::MG42_ACTIVE | EntityFlags::AAGUN_ACTIVE | EntityFlags::MOUNTEDTANK,
+            )
+            && !weapon_has_all_types(snap.weapon, WEAPON_TYPE_MG | WEAPON_TYPE_SET)
+    }
+
+    /// `+weapzoom` / `-weapzoom` / `toggleweapzoom` (`CG_WeapzoomDown_f` / `Up_f` /
+    /// `CG_ToggleWeapzoom_f`).
+    pub fn weapzoom_command(&mut self, command: &str, snap: &PlayerState) {
+        match command {
+            "+weapzoom" if self.weapzoom_allowed(snap) => self.weapzoom.active = true,
+            "-weapzoom" => self.weapzoom.active = false,
+            "toggleweapzoom" if self.weapzoom_allowed(snap) => {
+                self.weapzoom.active = !self.weapzoom.active;
+            }
+            _ => {}
+        }
+    }
+
+    /// `CG_CalcFov`'s ET:Legacy `+weapzoom` block: lerps `fov_x` to `cg_weapzoomFov` over
+    /// `cg_weapzoomInTimeMs` (back over `cg_weapzoomOutTimeMs`); returns `cg.weapzoomLerp`.
+    fn apply_weapzoom(&mut self, snap: &PlayerState, time: i32, fov_x: &mut f32) -> f32 {
+        let s = self.settings;
+        let allowed = self.weapzoom_allowed(snap);
+        let w = &mut self.weapzoom;
+        let mut lerp = 0.0;
+        if allowed {
+            let target = if s.developer {
+                s.weapzoom_fov
+            } else {
+                s.weapzoom_fov.clamp(75.0, 160.0)
+            };
+            let mut frac = 1.0;
+            if w.active != w.was_active {
+                w.start_fov = if w.active || w.current_fov <= 0.0 {
+                    *fov_x
+                } else {
+                    w.current_fov
+                };
+                w.start_valid = true;
+                w.time = time;
+                w.was_active = w.active;
+                frac = 0.0;
+            }
+            if w.start_valid {
+                let duration = if w.active {
+                    s.weapzoom_in_time_ms
+                } else {
+                    s.weapzoom_out_time_ms
+                };
+                if duration > 0 {
+                    frac = ((time - w.time) as f32 / duration as f32).clamp(0.0, 1.0);
+                }
+                lerp = if w.active { frac } else { 1.0 - frac };
+                if frac < 1.0 {
+                    let end = if w.active { target } else { *fov_x };
+                    *fov_x = w.start_fov + frac * (end - w.start_fov);
+                    w.current_fov = *fov_x;
+                } else if w.active {
+                    *fov_x = target;
+                    w.start_fov = target;
+                    w.current_fov = target;
+                } else {
+                    w.start_valid = false;
+                    w.current_fov = *fov_x;
+                }
+            }
+        } else {
+            w.start_valid = false;
+        }
+        w.lerp = lerp;
+        lerp
+    }
+
+    /// `CG_CalcFov` (with ET:Legacy `+weapzoom`): returns `(fov_x, fov_y, underwater)` and updates
     /// [`Self::zoom_sensitivity`].
     pub fn calc_fov(
         &mut self,
@@ -617,6 +747,11 @@ impl ViewState {
                 fov_x = MOUNTED_TANK_FOV;
             }
         }
+        let weapzoom_lerp = if ps.pm_type == PM_INTERMISSION {
+            0.0
+        } else {
+            self.apply_weapzoom(snap, input.time, &mut fov_x)
+        };
         if ps.pm_type == PM_INTERMISSION {
             fov_x = 90.0;
         }
@@ -651,6 +786,26 @@ impl ViewState {
         } else {
             fov_y / 75.0
         };
+        // `cg_weapzoomSensitivityScale` / `cg_weapzoomSensitivityOverride` (`cg_view.c`).
+        if weapzoom_lerp > 0.0 {
+            let base = s.fov;
+            let zoom_fov = if self.weapzoom.current_fov > 0.0 {
+                self.weapzoom.current_fov
+            } else {
+                s.weapzoom_fov
+            };
+            let fov_scale = if base > 0.0 && zoom_fov > 0.0 {
+                (zoom_fov * 0.5).to_radians().tan() / (base * 0.5).to_radians().tan()
+            } else {
+                1.0
+            };
+            let target = if s.weapzoom_sensitivity_override > 0.0 {
+                s.weapzoom_sensitivity_override
+            } else {
+                s.weapzoom_sensitivity_scale.max(0.0) * fov_scale
+            };
+            self.zoom_sensitivity *= 1.0 + weapzoom_lerp * (target - 1.0);
+        }
 
         (fov_x, fov_y, underwater)
     }
@@ -1133,6 +1288,34 @@ mod tests {
         ps.weapon = WeaponId::GarandScope.as_i32();
         let out = view.calc_view(&view_input(&ps, &ps, 1100), None);
         assert!((out.zoom_sensitivity - 0.5 * 20.0 / 90.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn weapzoom_lerps_to_cg_weapzoom_fov_and_scales_sensitivity() {
+        // #265: ET:Legacy `+weapzoom` (`cg_view.c`): 90 -> 75 over 100 ms and back.
+        let mut view = ViewState::default();
+        let mut ps = moving_ps(0);
+        ps.weapon = WeaponId::Mp40.as_i32();
+        view.calc_view(&view_input(&ps, &ps, 900), None);
+        view.weapzoom_command("+weapzoom", &ps);
+        assert!(view.weapzoom.active);
+        let start = view.calc_view(&view_input(&ps, &ps, 1000), None);
+        assert!((start.fov_x - 90.0).abs() < 1e-3, "{}", start.fov_x);
+        let half = view.calc_view(&view_input(&ps, &ps, 1050), None);
+        assert!((half.fov_x - 82.5).abs() < 1e-3, "{}", half.fov_x);
+        let full = view.calc_view(&view_input(&ps, &ps, 1100), None);
+        assert!((full.fov_x - 75.0).abs() < 1e-3, "{}", full.fov_x);
+        let expect = (37.5_f32).to_radians().tan() / 45.0_f32.to_radians().tan();
+        assert!((full.zoom_sensitivity - expect).abs() < 1e-4);
+        view.weapzoom_command("-weapzoom", &ps);
+        view.calc_view(&view_input(&ps, &ps, 1200), None);
+        let back = view.calc_view(&view_input(&ps, &ps, 1300), None);
+        assert!((back.fov_x - 90.0).abs() < 1e-3, "{}", back.fov_x);
+        assert_eq!(back.zoom_sensitivity, 1.0);
+        // `CG_WeapzoomAllowed_f`: not on a set MG.
+        ps.weapon = WeaponId::MobileMg42Set.as_i32();
+        view.weapzoom_command("toggleweapzoom", &ps);
+        assert!(!view.weapzoom.active);
     }
 
     #[test]

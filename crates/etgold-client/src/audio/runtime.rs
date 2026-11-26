@@ -364,6 +364,31 @@ pub fn load_map_audio_scripts(
     }
 }
 
+/// `CG_RegisterWeapon`: feeds the mounted `weapons/*.weap` scripts' sounds (`flashSound`
+/// variants, `flashEchoSound`, `lastShotSound`, `reloadFastSound`, ...) to the cgame when the
+/// VFS changes or a map loads (#291).
+pub fn load_weapon_scripts(
+    mut map_requests: MessageReader<LoadMapRequest>,
+    vfs: Option<Res<AudioVfs>>,
+    mut session: ResMut<ClientGameSession>,
+    mut loaded_for: Local<Option<usize>>,
+) {
+    let map_loaded = map_requests.read().count() > 0;
+    let Some(vfs) = vfs else {
+        *loaded_for = None;
+        return;
+    };
+    let key = Arc::as_ptr(&vfs.0) as usize;
+    if !map_loaded && *loaded_for == Some(key) {
+        return;
+    }
+    *loaded_for = Some(key);
+    let count = session
+        .cgame
+        .load_weapon_scripts(|path| vfs.0.read_string(path).ok());
+    tracing::debug!(count, "weapon scripts loaded");
+}
+
 /// `CG_AddScriptSpeakers`: spawns / stops looping emitters and fires timed one-shots, culling
 /// positional speakers by listener distance, BSP PVS (`broadcast "no"`), and voice budget.
 #[allow(clippy::too_many_arguments)]

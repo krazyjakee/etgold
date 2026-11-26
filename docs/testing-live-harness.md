@@ -92,20 +92,17 @@ ETGOLD_WINE=/usr/bin/wine ETGOLD_REQUIRE_LIVE=1 ETGOLD_REQUIRE_ETMAIN=1 \
 Against wine 9.0 and Steam's 2.60b `etded.exe` on 2026-11-26, these all worked: handshake,
 `sv_pure` `cp`, spawn, `map_restart`, map change, `reconnect`, `disconnect`, the 120-pak pure
 server (124 `sv_paks`), standing on the tank (45 mover snapshots, error 0) and chat / `vsay` /
-`tinfo` decoding. The cells still fail, on client divergences they exist to catch:
+`tinfo` decoding. Since the vanilla 2.60b event table (`EV_JUMP` and the shifted numbering from
+24 on, #306) and the vanilla patch-plane clipmap (#261, also used for live play and demos of
+servers without `cm_optimizePatchPlanes 0`), prediction is exact: the `live_matrix_etmain_*`
+cells compare their snapshots with 0 `event_sequence` mismatches and origin error <= 0.0013,
+and `live_two_clients_*_etmain` decodes jumps, weapon fire and the actor's `/kill` obituary.
+What can still fail:
 
-- **Prediction** (`live_matrix_etmain_*`): the fps40 cells compared about 1330 snapshots each
-  with origin error <= 0.0005, but had 24 or 25 `event_sequence` mismatches. In those, the
-  server's playerstate carries vanilla event 24 (`EV_JUMP`, which ET:Legacy dropped) that the
-  client never predicts. The fps20 cells also had 5 or 6 origin / `pm_flags` (`JUMP_HELD`)
-  divergences of up to 20 units in `strafe_jump`: the client predicts a jump that the 2.60b
-  server refuses (it stays on the ground), with 8-9 ms usercmd spacing.
-- **Event dialect** (`live_two_clients_*_etmain`): the vanilla events are decoded with the
-  ET:Legacy table cut at `EV_MAX_EVENTS`, but vanilla numbering shifts from 24 (`EV_JUMP`) on.
-  So vanilla jumps decode as `EV_WATER_TOUCH`, weapon fire as `EV_FIRE_WEAPONB`, there are
-  `EV_ARTYMESSAGE` / `EV_AIRSTRIKEMESSAGE` / `EV_MISSILE_HIT` look-alikes, and raw 70 / 71 are
-  unknown. The actor's `/kill` obituary never shows up: the kill feed instead gets a
-  `MOD_MACHINEGUN` entry with the observer as victim.
+- **Clock** (`live_matrix_etmain_*`): under wine the server's snapshot cadence jitters, and the
+  in-sync clock check reads 93-99.6% in one or two cells per run.
+- **Predictor error** (`live_matrix_etmain_fps20_fixed0`): the predictor-error check can still
+  trip in this cell; the cause is unknown (the origin comparison itself stays exact).
 
 ### Gating
 

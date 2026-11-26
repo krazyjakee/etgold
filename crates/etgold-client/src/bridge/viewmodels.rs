@@ -8,7 +8,7 @@ use std::hash::{Hash, Hasher};
 use bevy::prelude::*;
 use etgold_cgame::{
     CGameModule, CGameOutput, CGameState, FireteamInfo, GameStateKind, HudAlertChannel,
-    MeansOfDeath, PlayerClass as CgClass, PopupIcon, Team as CgTeam, WeaponId,
+    MeansOfDeath, PlayerClass as CgClass, PopupIcon, SkillCategory, Team as CgTeam, WeaponId,
     calculate_charge_fraction, class_recharge_time_ms, rank_for_xp, rank_title,
 };
 use etgold_net::{ENTITYNUM_NONE, PlayerState, Snapshot};
@@ -25,7 +25,7 @@ use crate::ui::state::{
     PopupRequest, XpGainRequest,
 };
 use crate::ui::{
-    ActiveVote, ChatChannel, ChatEntry, CvarStore, FireteamMember, FireteamViewModel, HudViewModel,
+    ActiveVote, ChatEntry, CvarStore, FireteamMember, FireteamViewModel, HudViewModel,
     LimboViewModel, MapMarker, MapMarkerKind, PlayerClass, ScoreboardPlayer, ScoreboardViewModel,
     SpawnPointPin, Team, UiOverlays,
 };
@@ -148,9 +148,19 @@ pub fn apply_player_state(
         .map_or(0, i32::from);
     hud.weapon_heat = (ps.cur_weap_heat as f32 / 255.0).clamp(0.0, 1.0);
 
-    let local = state.local_player();
+    // #299: the playerstate client (the followed player while spectating), with its team's
+    // `CS_CHARGETIMES` (the `CS_SERVERINFO` times until it arrives).
+    let local = state.players.get(&ps.client_num);
     let skill = local.map_or(0, |p| p.active_class_skill_level());
-    let recharge_ms = class_recharge_time_ms(class, skill, &state.match_info.charge_config);
+    let charge = match team {
+        CgTeam::Axis | CgTeam::Allies => state
+            .team_charge_times
+            .map_or(state.match_info.charge_config, |t| {
+                t[usize::from(team == CgTeam::Allies)]
+            }),
+        _ => state.match_info.charge_config,
+    };
+    let recharge_ms = class_recharge_time_ms(class, skill, &charge);
     hud.charge_fraction =
         calculate_charge_fraction(ps.class_weapon_time, server_time_ms, recharge_ms);
 
@@ -387,14 +397,9 @@ pub fn apply_cgame_feeds(hud: &mut HudViewModel, out: &CGameOutput) -> Vec<Strin
                     text: message,
                 });
             }
+            // `bp` renders in the HUD `banner` component (`CG_DrawBannerPrint`), not the chat.
             HudAlertChannel::Banner => {
                 console.push(format!("{SKIP_NOTIFY}{message}"));
-                hud.chat_log.push(ChatEntry {
-                    channel: ChatChannel::Global,
-                    sender: String::new(),
-                    message,
-                    ttl_secs: ttl,
-                });
             }
         }
     }
@@ -695,17 +700,35 @@ pub fn scan_crosshair_client(
     players: impl IntoIterator<Item = (i32, glam::Vec3)>,
     world_dist: f32,
 ) -> Option<i32> {
+    scan_crosshair_boxes(
+        eye,
+        view_angles,
+        players
+            .into_iter()
+            .map(|(client, origin)| (client, origin, PLAYER_MAXS.z)),
+        world_dist,
+    )
+}
+
+/// [`scan_crosshair_client`] with each player's bbox top (`maxs[2]`: standing 48, crouched
+/// and prone `crouchMaxZ` 24).
+fn scan_crosshair_boxes(
+    eye: glam::Vec3,
+    view_angles: glam::Vec3,
+    players: impl IntoIterator<Item = (i32, glam::Vec3, f32)>,
+    world_dist: f32,
+) -> Option<i32> {
     let (sp, cp) = view_angles.x.to_radians().sin_cos();
     let (sy, cy) = view_angles.y.to_radians().sin_cos();
     let dir = glam::Vec3::new(cp * cy, cp * sy, -sp);
     players
         .into_iter()
-        .filter_map(|(client, origin)| {
+        .filter_map(|(client, origin, max_z)| {
             ray_box(
                 eye,
                 dir,
                 origin + PLAYER_MINS,
-                origin + PLAYER_MAXS,
+                origin + glam::Vec3::new(PLAYER_MAXS.x, PLAYER_MAXS.y, max_z),
                 world_dist,
             )
             .map(|t| (client, t))
@@ -1125,11 +1148,10 @@ fn apply_hit_and_damage(
     let ps = &snap.player_state;
     // Temp entities only change with the snapshot: scan once per snapshot, not per frame.
     let snap_key = (snap.server_time, snap.message_num, ps.client_num);
-    if let Some(net) = session.net.as_ref()
-        && tracker.last_hit_snap != Some(snap_key)
-    {
+    // #296: also during `.dm_84` playback (no `NetClient`): the dialect is the cgame's.
+    if tracker.last_hit_snap != Some(snap_key) {
         tracker.last_hit_snap = Some(snap_key);
-        let base = etgold_cgame::events::et_events_base(net.config().profile);
+        let base = etgold_cgame::events::et_events_base(session.cgame.events.profile());
         let hits = detect_new_player_hits(snap, base, ps.client_num, &mut tracker.last_hits);
         let following_as_player =
             ps.client_num != session.cgame.state.local_client_num && hud.team != Team::Spectator;
@@ -1176,19 +1198,63 @@ fn crosshair_target(
         .fraction
             * CROSSHAIR_RANGE
     });
-    let players = session
-        .cgame
-        .interpolated_entities()
+    let entities = session.cgame.interpolated_entities();
+    let players = entities
         .iter()
         .filter(|e| e.e_type == ET_PLAYER && e.client_num != ps.client_num)
-        .map(|e| (e.client_num, e.origin));
-    let client = scan_crosshair_client(eye, predicted.viewangles, players, world_dist)?;
+        .map(|e| {
+            let max_z = if e.e_flags & (EF_CROUCHING | EF_PRONE) != 0 {
+                CROUCH_MAX_Z
+            } else {
+                PLAYER_MAXS.z
+            };
+            (e.client_num, e.origin, max_z)
+        });
+    let client = scan_crosshair_boxes(eye, predicted.viewangles, players, world_dist)?;
     let p = state.players.get(&client)?;
     let spectator = hud.team == Team::Spectator;
+    let mut shown = CrosshairIdentity {
+        name: p.name.clone(),
+        class: p.class,
+        rank: p.rank,
+        team: p.team,
+    };
     if !spectator && ui_team(p.team) != hud.team {
-        return None;
+        // #272 (`CG_DrawCrosshairNames`): a disguised Covert Ops shows his disguise; a Field
+        // Ops with enemy recognition (Signals 4) reads "Disguised Enemy!" instead.
+        let powerups = entities
+            .iter()
+            .find(|e| e.e_type == ET_PLAYER && e.client_num == client)
+            .map_or(0, |e| e.state.powerups);
+        if powerups & (1 << PW_OPS_DISGUISED) == 0 {
+            return None;
+        }
+        let viewer = state.players.get(&ps.client_num);
+        let recognises = viewer.is_some_and(|v| {
+            v.class == CgClass::FieldOps
+                && v.skill_levels[SkillCategory::Signals as usize] >= SK_FIELDOPS_ENEMY_RECOGNITION
+        });
+        if recognises {
+            return Some(CrosshairTarget {
+                client_num: client,
+                name: "Disguised Enemy!".to_owned(),
+                health: 0,
+                max_health: 0,
+                class: ui_class(p.class),
+                rank: p.rank,
+                team: ui_team(p.team),
+            });
+        }
+        shown = disguise_identity(state, p, powerups, viewer.map_or(CgTeam::Free, |v| v.team));
     }
-    let max_health = 100
+    // `CG_GetPlayerMaxHealth`: 100, +10 per Medic on the team (125 cap), +15 with Battle
+    // Sense 3.
+    let medics = state
+        .players
+        .values()
+        .filter(|m| m.team == p.team && m.class == CgClass::Medic)
+        .count() as i32;
+    let max_health = (100 + 10 * medics).min(125)
         + if p.skill_levels.first().copied().unwrap_or(0) >= 3 {
             15
         } else {
@@ -1208,13 +1274,60 @@ fn crosshair_target(
     };
     Some(CrosshairTarget {
         client_num: client,
-        name: p.name.clone(),
+        name: shown.name,
         health,
         max_health: max_health.max(health),
-        class: ui_class(p.class),
-        rank: p.rank,
-        team: ui_team(p.team),
+        class: ui_class(shown.class),
+        rank: shown.rank,
+        team: ui_team(shown.team),
     })
+}
+
+/// `PW_OPS_DISGUISED` (`powerup_t`); the disguise class follows in `PW_OPS_CLASS_1..3`.
+const PW_OPS_DISGUISED: i32 = 7;
+/// `SK_FIELDOPS_ENEMY_RECOGNITION` (Signals level).
+const SK_FIELDOPS_ENEMY_RECOGNITION: u8 = 4;
+/// `EF_CROUCHING`.
+const EF_CROUCHING: i32 = 0x0000_0010;
+/// `EF_PRONE`.
+const EF_PRONE: i32 = 0x0008_0000;
+/// `crouchMaxZ`: bbox top of crouched / prone players.
+const CROUCH_MAX_Z: f32 = 24.0;
+
+/// Name, class, rank and team a player appears with under the crosshair.
+struct CrosshairIdentity {
+    name: String,
+    class: CgClass,
+    rank: u8,
+    team: CgTeam,
+}
+
+/// The identity a disguised Covert Ops wears: `disguiseClientNum` (ET:Legacy `dn` = a client
+/// number) or vanilla's spoofed `dn` name / `dr` rank, the class in the powerups and the
+/// viewer's team.
+fn disguise_identity(
+    state: &CGameState,
+    p: &etgold_cgame::PlayerInfo,
+    powerups: i32,
+    viewer_team: CgTeam,
+) -> CrosshairIdentity {
+    let class = CgClass::from_i32((powerups >> (PW_OPS_DISGUISED + 1)) & 7).unwrap_or(p.class);
+    let victim = p
+        .disguised_name
+        .as_deref()
+        .and_then(|dn| dn.parse::<i32>().ok())
+        .and_then(|n| state.players.get(&n));
+    let (name, rank) = match (victim, &p.disguised_name) {
+        (Some(v), _) => (v.name.clone(), v.rank),
+        (None, Some(name)) => (name.clone(), p.disguised_rank),
+        (None, None) => (p.name.clone(), p.rank),
+    };
+    CrosshairIdentity {
+        name,
+        class,
+        rank,
+        team: viewer_team,
+    }
 }
 
 #[cfg(test)]
@@ -1226,6 +1339,7 @@ mod tests {
     use etgold_net::EntityState;
 
     use super::*;
+    use crate::ui::ChatChannel;
 
     fn recorded_snapshot() -> Snapshot {
         let mut ps = PlayerState {
@@ -1452,6 +1566,81 @@ mod tests {
             hud.chat_log[1]
                 .message
                 .starts_with(crate::ui::chat::MENTION_PREFIX)
+        );
+    }
+
+    #[test]
+    fn followed_player_uses_its_team_charge_times_and_banner_skips_chat() {
+        // #299: the playerstate client (here followed client 2, Axis Medic) and its team's
+        // `CS_CHARGETIMES`, not the local player and the serverinfo times.
+        let mut state = recorded_state();
+        let mut times = [state.match_info.charge_config; 2];
+        times[0].medic_ms = 10_000;
+        times[1].medic_ms = 40_000;
+        state.team_charge_times = Some(times);
+        let mut ps = recorded_snapshot().player_state;
+        ps.client_num = 2;
+        ps.persistant[PERS_TEAM] = 1; // TEAM_AXIS
+        ps.class_weapon_time = 55_000;
+        let mut hud = HudViewModel::default();
+        apply_player_state(&mut hud, &ps, &state, 60_000);
+        assert!(
+            (hud.charge_fraction - 0.5).abs() < 1e-3,
+            "{}",
+            hud.charge_fraction
+        );
+        assert_eq!(hud.rank, 2, "followed player's rank");
+
+        let out = CGameOutput {
+            alerts: vec![CGameHudAlert {
+                channel: HudAlertChannel::Banner,
+                message: "Server restarting".to_owned(),
+                team: None,
+                duration_ms: 4000,
+                icon: None,
+            }],
+            ..CGameOutput::default()
+        };
+        let _ = apply_cgame_hud_feeds(&mut hud, &out, &state, &FeedContext::default());
+        assert!(
+            hud.chat_log.is_empty(),
+            "bannerprints render in the banner component"
+        );
+    }
+
+    #[test]
+    fn disguised_covert_ops_wear_their_victims_identity() {
+        // #272: ET:Legacy `dn` = disguiseClientNum; vanilla `dn` / `dr` = name / rank.
+        let mut state = recorded_state();
+        let mut spy = state.players[&2].clone();
+        spy.disguised_name = Some("1".to_owned());
+        let engineer = 2 << (PW_OPS_DISGUISED + 1);
+        let shown = disguise_identity(
+            &state,
+            &spy,
+            engineer | 1 << PW_OPS_DISGUISED,
+            CgTeam::Allies,
+        );
+        assert_eq!(shown.name, "^2PlayerOne");
+        assert_eq!(shown.rank, 4);
+        assert_eq!(shown.class, CgClass::Engineer);
+        assert_eq!(shown.team, CgTeam::Allies);
+        spy.disguised_name = Some("Fake".to_owned());
+        spy.disguised_rank = 3;
+        state.players.insert(2, spy.clone());
+        let shown = disguise_identity(&state, &spy, 1 << PW_OPS_DISGUISED, CgTeam::Allies);
+        assert_eq!((shown.name.as_str(), shown.rank), ("Fake", 3));
+        // A crouched player's box ends at `crouchMaxZ`: a shot over the head misses.
+        let eye = glam::Vec3::new(-100.0, 0.0, 30.0);
+        let target = [(7, glam::Vec3::ZERO, CROUCH_MAX_Z)];
+        assert_eq!(
+            scan_crosshair_boxes(eye, glam::Vec3::ZERO, target, 8192.0),
+            None
+        );
+        let target = [(7, glam::Vec3::ZERO, PLAYER_MAXS.z)];
+        assert_eq!(
+            scan_crosshair_boxes(eye, glam::Vec3::ZERO, target, 8192.0),
+            Some(7)
         );
     }
 
