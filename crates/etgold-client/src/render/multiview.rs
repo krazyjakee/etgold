@@ -697,6 +697,8 @@ fn pip_camera_bundle(
         // Small SDR PIPs skip the tonemapping LUT and debanding passes (#207).
         Tonemapping::None,
         DebandDither::Disabled,
+        bevy::render::view::NoIndirectDrawing,
+        bevy::light::cluster::ClusterConfig::Single,
         projection,
         transform,
         // World through the PIP scene layer (so the shadow-casting map sun stays main-view

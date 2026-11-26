@@ -243,6 +243,9 @@ pub fn sync_limbo_preview_system(
                 Msaa::Sample4,
                 Tonemapping::None,
                 DebandDither::Disabled,
+                bevy::render::view::NoIndirectDrawing,
+                // Lit only by a single directional key light + ambient fill (no clustered lights).
+                bevy::light::cluster::ClusterConfig::None,
                 Projection::Perspective(PerspectiveProjection {
                     fov: PREVIEW_FOV_Y_DEG.to_radians(),
                     aspect_ratio: LIMBO_PREVIEW_SIZE.x as f32 / LIMBO_PREVIEW_SIZE.y as f32,

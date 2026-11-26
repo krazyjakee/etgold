@@ -70,6 +70,7 @@ pub fn update_visual_lab_lights_system(
         &GlobalTransform,
         &mut PointLight,
         Option<&PvsCluster>,
+        Option<&Visibility>,
     )>,
     mut combat_lights: Query<&mut PointLight, Without<MapPointLight>>,
     light_layers: Query<Option<&RenderLayers>, With<PointLight>>,
@@ -79,12 +80,17 @@ pub fn update_visual_lab_lights_system(
 ) {
     let eff = config.effective(settings.preset, loaded_map.map_name.as_deref());
     let allow_shadows = dynamic_shadows_allowed(eff.dynamic_shadows, &settings);
+    let profile = settings.profile();
 
-    // 1. Flame/torch organic flicker (#191): only `is_fire` lights are ever modulated.
+    // 1. Flame/torch organic flicker (#191): only visible, in-budget `is_fire` lights are
+    //    modulated so hidden / over-budget lights avoid per-frame `PointLight` change churn.
     if eff.light_flicker {
         let t = time.elapsed_secs();
-        for (_, meta, _, mut light, _) in &mut map_lights {
-            if !meta.is_fire {
+        for (_, meta, _, mut light, _, vis) in &mut map_lights {
+            if !meta.is_fire
+                || meta.budget_rank >= profile.max_point_lights
+                || matches!(vis, Some(Visibility::Hidden))
+            {
                 continue;
             }
             let p = meta.flicker_phase;
@@ -104,7 +110,7 @@ pub fn update_visual_lab_lights_system(
         }
         *was_flicker = true;
     } else if *was_flicker {
-        for (_, meta, _, mut light, _) in &mut map_lights {
+        for (_, meta, _, mut light, _, _) in &mut map_lights {
             if meta.is_fire {
                 light.intensity = meta.base_intensity;
                 light.color = meta.base_color;
@@ -116,7 +122,6 @@ pub fn update_visual_lab_lights_system(
     // 2. Budgeted dynamic point-light shadow casters (hard cap MAX_DYNAMIC_SHADOW_LIGHTS, #191).
     candidates.clear();
     if allow_shadows && let Some(viewer_pos) = cameras.iter().next().map(|t| t.translation()) {
-        let profile = settings.profile();
         let bsp = loaded_map
             .bsp
             .as_deref()
@@ -139,7 +144,7 @@ pub fn update_visual_lab_lights_system(
                 ));
             }
         }
-        for (ent, meta, tf, light, pvs) in &map_lights {
+        for (ent, meta, tf, light, pvs, _) in &map_lights {
             if !meta.is_fire || meta.budget_rank >= profile.max_point_lights {
                 continue;
             }
@@ -164,7 +169,7 @@ pub fn update_visual_lab_lights_system(
     }
     let caster_layer = RenderLayers::layer(SUN_SHADOW_CASTER_LAYER);
     let mut set_shadows = |ent: Entity, on: bool| {
-        let light = if let Ok((_, _, _, light, _)) = map_lights.get_mut(ent) {
+        let light = if let Ok((_, _, _, light, _, _)) = map_lights.get_mut(ent) {
             Some(light)
         } else {
             combat_lights.get_mut(ent).ok()
@@ -493,5 +498,49 @@ mod tests {
         settings.preset = VisualPreset::Classic;
         advance(&mut app, 0.016);
         assert!(shadow_casters(&mut app).is_empty());
+    }
+
+    #[test]
+    fn hidden_and_over_budget_fire_lights_skip_flicker_mutations() {
+        let mut app = lights_app();
+        // Budget rank 999 is beyond Enhanced's max_point_lights budget.
+        let over_budget = spawn_map_light(&mut app, 999, true, Vec3::ZERO);
+        // Budget rank 0 but hidden by PVS / visibility.
+        let hidden = spawn_map_light(&mut app, 0, true, Vec3::new(10.0, 0.0, 0.0));
+        app.world_mut()
+            .entity_mut(hidden)
+            .insert(Visibility::Hidden);
+        // Active visible fire light within budget.
+        let active = spawn_map_light(&mut app, 1, true, Vec3::new(20.0, 0.0, 0.0));
+
+        // First tick stabilizes baseline state; second tick advances time so flicker changes.
+        advance(&mut app, 0.016);
+        let over_intensity_before = app
+            .world()
+            .get::<PointLight>(over_budget)
+            .unwrap()
+            .intensity;
+        let hidden_intensity_before = app.world().get::<PointLight>(hidden).unwrap().intensity;
+        let active_intensity_before = app.world().get::<PointLight>(active).unwrap().intensity;
+
+        advance(&mut app, 0.25);
+        assert_eq!(
+            app.world()
+                .get::<PointLight>(over_budget)
+                .unwrap()
+                .intensity,
+            over_intensity_before,
+            "over-budget fire light should not flicker per frame"
+        );
+        assert_eq!(
+            app.world().get::<PointLight>(hidden).unwrap().intensity,
+            hidden_intensity_before,
+            "hidden fire light should not flicker per frame"
+        );
+        assert_ne!(
+            app.world().get::<PointLight>(active).unwrap().intensity,
+            active_intensity_before,
+            "visible in-budget fire light should still flicker"
+        );
     }
 }

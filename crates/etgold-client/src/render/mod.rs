@@ -312,6 +312,20 @@ impl Plugin for EtRenderPlugin {
             );
         app.add_plugins(LiveWeaponsPlugin);
     }
+
+    fn finish(&self, app: &mut App) {
+        // Disable Bevy 0.20's GPU light clustering: ETGold caps active dynamic point lights to a
+        // small pool (<= 32 static + <= 16 combat), whereas Bevy's GPU clustering allocates,
+        // zeroes, and uploads fresh Vulkan storage/readback buffers every frame per active camera.
+        // CPU clustering paired with `ClusterConfig::Single` on world cameras eliminates that
+        // per-frame buffer and bind-group churn while keeping identical lighting output.
+        if let Some(mut cluster_settings) =
+            app.world_mut()
+                .get_resource_mut::<bevy::light::cluster::GlobalClusterSettings>()
+        {
+            cluster_settings.gpu_clustering = None;
+        }
+    }
 }
 
 /// Applies `r_wireframe` and `r_showtris` flags to Bevy's [`WireframeConfig`].

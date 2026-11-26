@@ -112,10 +112,11 @@ pub fn count_render_workload_system(
         &bevy::camera::visibility::CubemapVisibleEntities,
     )>,
     spot_lights: Query<(&SpotLight, &bevy::camera::visibility::VisibleMeshEntities)>,
+    mut active: Local<Vec<Entity>>,
 ) {
     let mesh = std::any::TypeId::of::<Mesh3d>();
     let mut w = RenderWorkload::default();
-    let mut active = Vec::new();
+    active.clear();
     for (entity, camera, visible, portal, multiview) in &cameras {
         if !camera.is_active {
             continue;

@@ -519,6 +519,15 @@ fn main() {
     }
     let track_pipelines_idle =
         launch.screenshot_path.is_some() || launch.benchmark_frames.is_some();
+    // Cap `ComputeTaskPool` threads on high-core-count CPUs: Bevy's default spawns one compute
+    // worker per remaining logical core (e.g. 16 on a 24-thread CPU), which causes heavy futex
+    // wakeup/park contention across hundreds of micro-systems every frame. Four compute workers
+    // preserve parallel ECS scheduling and map texture decoding while cutting CPU usage and
+    // improving frame times substantially.
+    const MAX_COMPUTE_TASK_POOL_THREADS: usize = 4;
+    let mut task_pool_options = bevy::app::TaskPoolOptions::default();
+    task_pool_options.compute.max_threads = MAX_COMPUTE_TASK_POOL_THREADS;
+
     app.insert_resource(ClearColor(crate::ui::brand::STARTUP_CLEAR_COLOR))
         .insert_resource(launch)
         .insert_resource(startup)
@@ -544,6 +553,7 @@ fn main() {
                     custom_layer: crash::log_layers,
                     ..default()
                 })
+                .set(bevy::app::TaskPoolPlugin { task_pool_options })
                 .disable::<BevyDefaultAudioPlugin>(),
         )
         .add_plugins((
