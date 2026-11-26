@@ -452,7 +452,11 @@ fn build_model_material_q3(
             alpha_mode: AlphaMode::Mask(0.5),
             cull_mode: None,
             double_sided: true,
-            perceptual_roughness: 0.85,
+            // Unscripted model skins (character uniforms, faces, matte props) should not carry
+            // Bevy's default 0.5 dielectric reflectance, which adds a milky Fresnel haze over
+            // dark olive/grey cloth and painted military surfaces.
+            perceptual_roughness: 0.90,
+            reflectance: 0.20,
             ..default()
         },
         ctx.settings,

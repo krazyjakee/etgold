@@ -30,6 +30,7 @@
 
 import bevy_pbr::{
     render::{
+        pbr_bindings,
         pbr_types,
         pbr_functions::alpha_discard,
         pbr_fragment::pbr_input_from_standard_material,
@@ -46,7 +47,6 @@ import bevy_pbr::prepass::io::{VertexOutput, FragmentOutput};
 import bevy_pbr::deferred::functions::deferred_output;
 @if(PREPASS_PIPELINE && !DEFERRED_PREPASS)
 import bevy_pbr::render::{
-    pbr_bindings,
     pbr_functions,
     pbr_prepass_functions,
     mesh_bindings::mesh,
@@ -214,6 +214,7 @@ const Q3_EXP_WATER_DEPTH: u32         = 1u << 8u;
 const Q3_EXP_UNDERWATER_CAUSTICS: u32 = 1u << 9u;
 const Q3_EXP_WATER_WAVES: u32         = 1u << 10u;
 
+const Q3_META_IS_DYNAMIC_MODEL: u32 = 1u << 4u;
 const Q3_META_BAKED_METAL: u32 = 1u << 5u;
 
 const Q3_SURF_NEUTRAL: u32 = 0u;
@@ -1398,20 +1399,53 @@ fn fragment(
         pbr_input.material.reflectance = vec3<f32>(clamp(0.70 + fresnel * 0.25, 0.0, 1.0));
     }
 
+    var use_lg_irradiance = false;
+    var lg_irradiance = vec3<f32>(0.0);
     if exp_flags != 0u {
-        // #189 Directional BSP lightgrid shading for characters, viewmodels & dynamic props.
+        // Unified directional BSP lightgrid shading for characters, vehicles, weapons & dynamic
+        // props: `LUMP_LIGHTGRID` is baked by `q3map2` in the same radiosity pass as wall
+        // lightmaps (`LUMP_LIGHTMAPS`).
         if (exp_flags & Q3_EXP_DIR_LIGHTGRID) != 0u && q3.exp_lg_ambient.a > 0.5 {
             let lg_dir = normalize(q3.exp_lg_dir.xyz);
-            let ndl = clamp(dot(pbr_input.N, lg_dir) * 0.5 + 0.5, 0.0, 1.0);
-            let lg_diffuse = clamp(
-                q3.exp_lg_ambient.rgb + q3.exp_lg_directed.rgb * ndl,
-                vec3<f32>(0.045),
-                vec3<f32>(1.0),
-            );
-            pbr_input.material.base_color = vec4<f32>(
-                pbr_input.material.base_color.rgb * lg_diffuse,
-                pbr_input.material.base_color.a,
-            );
+            // Clamped Lambert (`RB_CalcDiffuseColor`) so shadow faces stay deep and saturated
+            // instead of washing out under a half-Lambert floor.
+            let ndl = clamp(dot(pbr_input.N, lg_dir), 0.0, 1.0);
+            var lg_is_unlit = true;
+@if(!PREPASS_PIPELINE) {
+            lg_is_unlit = (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) != 0u
+                || et_gamma_light;
+}
+            if lg_is_unlit {
+                // Viewmodels (`unlit = true`) and Classic gamma-lit paths modulate albedo directly.
+                let lg_diffuse = clamp(
+                    q3.exp_lg_ambient.rgb + q3.exp_lg_directed.rgb * ndl,
+                    vec3<f32>(0.045),
+                    vec3<f32>(1.0),
+                );
+                pbr_input.material.base_color = vec4<f32>(
+                    pbr_input.material.base_color.rgb * lg_diffuse,
+                    pbr_input.material.base_color.a,
+                );
+            } else {
+                // Lit PBR dynamic models (characters, vehicles, crates, props): feed the BSP
+                // lightgrid as diffuse irradiance in the exact same exposure space as baked BSP
+                // wall lightmaps, and suppress Bevy's flat `GlobalAmbientLight` (matching
+                // `ambient.affects_lightmapped_meshes = false` on lightmapped walls) so dark
+                // uniform/vehicle paint colors are never washed out by a 900-lux ambient veil.
+                use_lg_irradiance = true;
+                pbr_input.diffuse_occlusion = vec3<f32>(0.0);
+                let lg_lum = dot(
+                    q3.exp_lg_ambient.rgb + q3.exp_lg_directed.rgb * 0.5,
+                    vec3<f32>(0.2126, 0.7152, 0.0722),
+                );
+                pbr_input.specular_occlusion *= clamp(lg_lum * 1.4, 0.10, 1.0);
+                // Enhanced/Ultra pair baked lightgrid bounce with the real-time CSM sun (~0.52
+                // linear on sunlit faces, 0 in shadow), so weight `lg_directed` to avoid
+                // double-counting sunlight while preserving indoor lamp directionality. Classic
+                // uses a dim 0.35x sun and relies primarily on baked `lg_directed`.
+                let dir_weight = select(0.40, 0.82, (q3.flags & Q3_FLAG_SDR_GRADING) != 0u);
+                lg_irradiance = q3.exp_lg_ambient.rgb + q3.exp_lg_directed.rgb * (dir_weight * ndl);
+            }
         }
 
         // #188 Attenuate the (camera-global) sky environment probe by local baked light: metal
@@ -1513,6 +1547,14 @@ fn fragment(
 @if(!PREPASS_PIPELINE)
     if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u && !et_gamma_light {
         out.color = apply_pbr_lighting(pbr_input);
+        if use_lg_irradiance {
+            let lg_diffuse_color =
+                pbr_input.material.base_color.rgb * (1.0 - pbr_input.material.metallic);
+            out.color = vec4<f32>(
+                out.color.rgb + lg_diffuse_color * lg_irradiance * overbright_lin * et_unit_light,
+                out.color.a,
+            );
+        }
         // Lit (lightmap / real-time) surfaces blend their post-light layers here; the
         // in-shader light paths above already did.
         let in_shader_light = (q3.flags & (Q3_FLAG_FULLBRIGHT | Q3_FLAG_VERTEX_LIGHT)) != 0u;
