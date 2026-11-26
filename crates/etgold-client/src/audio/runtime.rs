@@ -18,9 +18,10 @@ use crate::audio::channels::{LOCAL_SOUND_ENTITY, SOUND_RANGE_DEFAULT, SoundChann
 use crate::audio::et_pos_to_bevy;
 use crate::audio::music::{MusicAction, MusicCommand, MusicState};
 use crate::audio::playback::{
-    ChannelRequest, ChannelSounds, ClearLoopingSoundsEvent, LoopingEntitySounds, PlaySoundEvent,
-    SoundLoader, despawn_sound, resolve_sound, resolve_vsay_sound_path,
-    spawn_ambient_spatial_player, spawn_global_player, spawn_spatial_player, start_channel_sound,
+    BufferedSoundScripts, ChannelRequest, ChannelSounds, ClearLoopingSoundsEvent,
+    LoopingEntitySounds, PlaySoundEvent, SoundLoader, despawn_sound, resolve_sound,
+    resolve_vsay_sound_path, spawn_ambient_spatial_player, spawn_global_player,
+    spawn_spatial_player, start_channel_sound,
 };
 use crate::audio::scripts::{AudioRng, SoundScripts};
 use crate::audio::settings::voice_cvars;
@@ -138,6 +139,7 @@ pub fn track_play_sound_bus_energy(
             PlaySoundEvent::LoopingEntity {
                 entity_num,
                 path,
+                volume,
                 active: true,
                 ..
             } => {
@@ -150,7 +152,7 @@ pub fn track_play_sound_bus_energy(
                     continue;
                 }
                 let resolved = resolve_sound(&scripts, &norm, 0);
-                tap.tap_sound(AudioBus::Effects, &resolved.file, 1.0);
+                tap.tap_sound(AudioBus::Effects, &resolved.file, *volume);
             }
             PlaySoundEvent::Vsay { voice_id, .. } => {
                 let path = voices
@@ -416,11 +418,7 @@ pub fn tick_script_speakers(
                     continue;
                 };
                 tap.tap_sound(AudioBus::Effects, &def.noise, def.gain());
-                let range = if looping {
-                    def.range as f32
-                } else {
-                    SOUND_RANGE_DEFAULT
-                };
+                let range = def.playback_range();
                 let entity = if def.is_global() {
                     spawn_global_player(
                         &mut commands,
@@ -456,18 +454,20 @@ pub fn tick_script_speakers(
     }
 }
 
-/// Received voice chats: team `.voice` sound, chat text, and voice sprite timer.
+/// Received voice chats: team `.voice` sound, chat text, and voice sprite timer. Voice chats
+/// play at once (`CG_AddBufferedVoiceChat` overwrites its one-slot buffer and calls
+/// `CG_PlayVoiceChat`: `trap_S_StartLocalSound(snd, CHAN_VOICE)`); HQ `vschat` scripts are
+/// buffered (`CG_SoundPlaySoundScript(wav, NULL, -1, qtrue)`, see [`BufferedSoundScripts`]).
 #[allow(clippy::too_many_arguments)]
 pub fn handle_voice_chats(
     mut commands: Commands,
     time: Res<Time<Real>>,
     mut events: MessageReader<VoiceChatEvent>,
     lists: Res<VoiceChatLists>,
-    scripts: Res<SoundScripts>,
     cvars: Res<CvarStore>,
     mut channels: ResMut<ChannelSounds>,
+    mut buffered: ResMut<BufferedSoundScripts>,
     mut loader: SoundLoader<'_>,
-    mut rng: ResMut<AudioRng>,
     mut sprites: ResMut<VoiceSpriteTimers>,
     mut hud: ResMut<HudViewModel>,
     mut console: MessageWriter<ConsolePrintEvent>,
@@ -481,12 +481,11 @@ pub fn handle_voice_chats(
     let cv = voice_cvars(&cvars.0);
     for ev in events.read() {
         // HQ messages (`vschat`) are `.sounds` script names; their text comes from the cgame.
-        let (sound, origin) = if ev.chat.mode == VoiceChatMode::Hq {
-            if !cv.voice_chats {
-                continue;
+        let sound = if ev.chat.mode == VoiceChatMode::Hq {
+            if cv.voice_chats {
+                buffered.push(&ev.chat.voice_id);
             }
-            let r = resolve_sound(&scripts, &ev.chat.voice_id, rng.next_u32());
-            (Some(r.file), None)
+            continue;
         } else {
             let Some(out) = resolve_voice_chat(ev, &lists, cv) else {
                 continue;
@@ -510,12 +509,10 @@ pub fn handle_voice_chats(
                     ttl_secs: VOICE_CHAT_TTL_SECS,
                 });
             }
-            let origin = (ev.chat.mode == VoiceChatMode::All)
-                .then_some(ev.sender_pos)
-                .flatten();
-            (out.sound, origin)
+            out.sound
         };
-        // New voice chats replace the previous one (`CG_AddBufferedVoiceChat` on CHAN_VOICE).
+        // `trap_S_StartLocalSound(snd, CHAN_VOICE)`: unpositioned on the listener's voice slot;
+        // a different line overlaps the playing one, the same line restarts it (`SND_NORMAL`).
         if let Some(sound) = sound {
             tap.tap_sound(AudioBus::Voice, &sound, 1.0);
             start_channel_sound(
@@ -527,12 +524,13 @@ pub fn handle_voice_chats(
                     channel: SoundChannel::Voice,
                     flags: SoundFlags::NONE,
                     file: &sound,
-                    origin,
+                    origin: None,
                     volume: 1.0,
                     range: SOUND_RANGE_DEFAULT,
                     bus: AudioBus::Voice,
                     looping: false,
                     frame: *frame,
+                    handle: None,
                 },
             );
         }
@@ -1244,6 +1242,7 @@ mod tests {
             .init_resource::<VoiceChatLists>()
             .init_resource::<VoiceSpriteTimers>()
             .init_resource::<ChannelSounds>()
+            .init_resource::<BufferedSoundScripts>()
             .init_resource::<AudioRng>()
             .init_resource::<CvarStore>()
             .init_resource::<HudViewModel>()
@@ -1322,6 +1321,7 @@ mod tests {
             sender_class: (CgPlayerClass::Soldier, CgPlayerClass::Soldier),
             local_team: Team::Allies,
             sender_pos: None,
+            sender_location: None,
         });
         app.world_mut()
             .resource_mut::<PendingUiAudio>()

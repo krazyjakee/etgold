@@ -4,7 +4,9 @@
 use bevy::prelude::*;
 use etgold_bsp::BspMap;
 
-use crate::audio::channels::{FULL_VOLUME_RANGE_FRACTION, effective_range, et_distance_gain};
+use crate::audio::channels::{
+    FULL_VOLUME_RANGE_FRACTION, SOUND_RANGE_DEFAULT, effective_range, et_distance_gain,
+};
 use crate::audio::scripts::tokenize_script;
 
 /// Maximum simultaneous looping map `.sps` emitters kept live around the listener.
@@ -91,6 +93,18 @@ impl SpeakerDef {
             256.0
         };
         (self.volume as f32 / scale).clamp(0.0, 1.0)
+    }
+
+    /// Attenuation range used at playback (`CG_PlayScriptSpeaker`): loops use the speaker's
+    /// `range` (`trap_S_AddRealLoopingSound`), one-shots `trap_S_StartSoundVControl`, which
+    /// always attenuates over `SOUND_RANGE_DEFAULT`.
+    #[must_use]
+    pub fn playback_range(&self) -> f32 {
+        if self.looped == SpeakerLoop::No {
+            SOUND_RANGE_DEFAULT
+        } else {
+            effective_range(self.range as f32)
+        }
     }
 
     /// Whether the speaker plays without spatialization.
@@ -342,7 +356,8 @@ impl ScriptSpeakers {
                 None => (true, s.def.gain()),
                 Some(_) if is_global => (true, s.def.gain()),
                 Some(l) => {
-                    let range = effective_range(s.def.range as f32);
+                    // Cull with the range the speaker is actually heard over.
+                    let range = s.def.playback_range();
                     let max_dist = range * (1.0 + FULL_VOLUME_RANGE_FRACTION);
                     let cutoff = if s.emitter.is_some() {
                         max_dist * LOOP_STOP_HYSTERESIS
@@ -464,6 +479,36 @@ mod tests {
 		random 1000
 	}
 }"#;
+
+    #[test]
+    fn one_shot_speakers_cull_and_play_over_the_default_range() {
+        // `CG_PlayScriptSpeaker`: one-shots use `trap_S_StartSoundVControl` (SOUND_RANGE_DEFAULT),
+        // only loops pass the speaker `range` (`trap_S_AddRealLoopingSound`).
+        let one_shot = SpeakerDef {
+            range: 300,
+            ..SpeakerDef::default()
+        };
+        assert_eq!(one_shot.playback_range(), SOUND_RANGE_DEFAULT);
+        let looped = SpeakerDef {
+            looped: SpeakerLoop::On,
+            range: 300,
+            ..SpeakerDef::default()
+        };
+        assert_eq!(looped.playback_range(), 300.0);
+        // A one-shot 800 units away is heard (inside 1250) even with `range 300`.
+        let mut speakers = ScriptSpeakers::default();
+        speakers.load(vec![SpeakerDef {
+            noise: "sound/world/bird.wav".to_owned(),
+            origin: glam::Vec3::new(800.0, 0.0, 0.0),
+            wait: 1000,
+            range: 300,
+            broadcast: SpeakerBroadcast::NoPvs,
+            ..SpeakerDef::default()
+        }]);
+        let listener = SpeakerListener::new(glam::Vec3::ZERO, None);
+        let cues = speakers.tick_for_listener(0.0, Some(listener), || 0.0);
+        assert_eq!(cues, vec![SpeakerCue::PlayOnce(0)]);
+    }
 
     #[test]
     fn parses_sps_and_spawns_ambient_emitters() {

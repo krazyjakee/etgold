@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use bevy::prelude::*;
-use etgold_cgame::{CGameState, CGameVoiceChat, PlayerClass, Team, VoiceChatMode};
+use etgold_cgame::{CGameState, CGameVoiceChat, LOC_VCHAT, PlayerClass, Team, VoiceChatMode};
 use etgold_cvar::CmdArgs;
 use etgold_vfs::Vfs;
 
@@ -178,8 +178,12 @@ pub struct VoiceChatEvent {
     pub sender_class: (PlayerClass, PlayerClass),
     /// Local player's team (`cg_teamVoiceChatsOnly` lets spectators hear global chats).
     pub local_team: Team,
-    /// Sender position in Bevy space; when set, global chats play positionally.
+    /// Sender position in Bevy space (the team / fireteam `vtchat` / `vbchat` origin). Voice
+    /// chats still play unpositioned like `CG_PlayVoiceChat` (`trap_S_StartLocalSound`).
     pub sender_pos: Option<Vec3>,
+    /// Sender location for team / fireteam chats (`CG_BuildLocationString(.., LOC_VCHAT)`, with
+    /// colour codes); `None` prints the blank `( )` location.
+    pub sender_location: Option<String>,
 }
 
 impl VoiceChatEvent {
@@ -188,6 +192,22 @@ impl VoiceChatEvent {
     pub fn from_cgame(chat: &CGameVoiceChat, state: &CGameState) -> Self {
         let sender = state.players.get(&chat.client_num);
         let local = state.players.get(&state.local_client_num);
+        // `CG_VoiceChatLocal`: `if (mode != SAY_ALL) loc = CG_BuildLocationString(clientNum,
+        // origin, LOC_VCHAT)`, using the origin the server sent with the chat.
+        let team_mode = matches!(chat.mode, VoiceChatMode::Team | VoiceChatMode::Fireteam);
+        let sender_location = chat.origin.filter(|_| team_mode).map(|origin| {
+            let local_num = state.local_client_num;
+            let local_origin = state
+                .team_info
+                .get(&local_num)
+                .map_or(glam::Vec3::ZERO, |t| t.location);
+            state.map_locations.build_location_string(
+                chat.client_num,
+                origin,
+                LOC_VCHAT,
+                (local_num, local_origin),
+            )
+        });
         Self {
             chat: chat.clone(),
             sender_team: sender.map_or(Team::Allies, |p| p.team),
@@ -196,7 +216,8 @@ impl VoiceChatEvent {
                 (p.class, p.latched_class)
             }),
             local_team: local.map_or(Team::Spectator, |p| p.team),
-            sender_pos: None,
+            sender_pos: chat.origin.map(crate::audio::et_pos_to_bevy),
+            sender_location,
         }
     }
 }
@@ -258,6 +279,11 @@ pub fn resolve_voice_chat(
         chat.custom_message.as_str()
     };
     let name = &ev.sender_name;
+    let loc = ev
+        .sender_location
+        .as_deref()
+        .filter(|l| !l.is_empty())
+        .unwrap_or(" ");
     let line = match chat.mode {
         VoiceChatMode::Team => {
             let (class, latched) = ev.sender_class;
@@ -266,9 +292,9 @@ pub fn resolve_voice_chat(
             } else {
                 String::new()
             };
-            format!("^7({name}^7)^3( ^3): ^5{text}{next}")
+            format!("^7({name}^7)^3({loc}^3): ^5{text}{next}")
         }
-        VoiceChatMode::Fireteam => format!("^7({name}^7)^3( ^3): ^3{text}"),
+        VoiceChatMode::Fireteam => format!("^7({name}^7)^3({loc}^3): ^3{text}"),
         _ => format!("^7{name}^3: ^2{text}"),
     };
     let sprite = variant.sprite.to_ascii_lowercase();
@@ -378,6 +404,7 @@ Medic
             sender_class: (PlayerClass::Medic, PlayerClass::Medic),
             local_team: Team::Allies,
             sender_pos: None,
+            sender_location: None,
         }
     }
 
@@ -432,6 +459,65 @@ Medic
         let out = resolve_voice_chat(&global, &lists, VoiceCvars::default()).unwrap();
         assert_eq!(out.sound.as_deref(), Some("sound/chat/allies/11a.wav"));
         assert_eq!(out.text.as_deref(), Some("^7Bob^3: ^2Path cleared."));
+    }
+
+    #[test]
+    fn team_and_fireteam_vsay_print_the_sender_location() {
+        let lists = VoiceChatLists {
+            axis: parse_voice_script(VOICE).unwrap(),
+            allies: parse_voice_script(VOICE).unwrap(),
+        };
+        let mut state = CGameState {
+            local_client_num: 0,
+            ..CGameState::default()
+        };
+        state.map_locations.load_map_entities(vec![
+            vec![
+                ("classname", "worldspawn"),
+                ("mapcoordsmins", "-4200 4200"),
+                ("mapcoordsmaxs", "4200 -4200"),
+            ],
+            vec![
+                ("classname", "target_location"),
+                ("message", "Water Pump"),
+                ("origin", "100 200 30"),
+            ],
+        ]);
+        let chat = |mode| CGameVoiceChat {
+            mode,
+            client_num: 3,
+            voice_id: "Medic".to_owned(),
+            voice_only: false,
+            origin: Some(glam::Vec3::new(110.0, 190.0, 30.0)),
+            random: 0.0,
+            vsay_num: 0,
+            custom_message: String::new(),
+        };
+        let team = VoiceChatEvent::from_cgame(&chat(VoiceChatMode::Team), &state);
+        assert_eq!(team.sender_location.as_deref(), Some("^3Water Pump"));
+        assert_eq!(team.sender_pos, Some(Vec3::new(110.0, 30.0, -190.0)));
+        let line = resolve_voice_chat(&team, &lists, VoiceCvars::default())
+            .unwrap()
+            .text
+            .unwrap();
+        assert_eq!(line, "^7(^7)^3(^3Water Pump^3): ^5Need a medic!");
+        let ft = VoiceChatEvent::from_cgame(&chat(VoiceChatMode::Fireteam), &state);
+        let line = resolve_voice_chat(&ft, &lists, VoiceCvars::default())
+            .unwrap()
+            .text
+            .unwrap();
+        assert_eq!(line, "^7(^7)^3(^3Water Pump^3): ^3Need a medic!");
+        // SAY_ALL never shows a location; without an origin the location stays blank.
+        let global = VoiceChatEvent::from_cgame(&chat(VoiceChatMode::All), &state);
+        assert!(global.sender_location.is_none());
+        let mut no_origin = chat(VoiceChatMode::Team);
+        no_origin.origin = None;
+        let ev = VoiceChatEvent::from_cgame(&no_origin, &state);
+        let line = resolve_voice_chat(&ev, &lists, VoiceCvars::default())
+            .unwrap()
+            .text
+            .unwrap();
+        assert!(line.starts_with("^7(^7)^3( ^3): "), "{line}");
     }
 
     #[test]

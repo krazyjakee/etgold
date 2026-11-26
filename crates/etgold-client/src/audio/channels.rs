@@ -68,12 +68,12 @@ impl SoundChannel {
     }
 }
 
-/// `SND_*` start flags controlling channel cut-off.
+/// `SND_*` start flags controlling channel cut-off (`q_shared.h`, same bit values).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct SoundFlags(pub u8);
 
 impl SoundFlags {
-    /// No flags: the sound replaces whatever plays on its `(entity, channel)` slot.
+    /// `SND_NORMAL`: only a restart of the same sound on this channel cuts it.
     pub const NONE: Self = Self(0);
     /// `SND_OKTOCUT`: may be cut by any following sound on this channel.
     pub const OK_TO_CUT: Self = Self(1);
@@ -85,6 +85,10 @@ impl SoundFlags {
     pub const CUTOFF_ALL: Self = Self(1 << 3);
     /// `SND_NOCUT`: never cut (except by [`SoundFlags::CUTOFF_ALL`]).
     pub const NO_CUT: Self = Self(1 << 4);
+    /// `SND_NO_ATTENUATION`: played without distance attenuation.
+    pub const NO_ATTENUATION: Self = Self(1 << 5);
+    /// `SND_PAUSABLE`: paused while sounds are paused.
+    pub const PAUSABLE: Self = Self(1 << 6);
 
     /// Whether every bit of `other` is set.
     #[must_use]
@@ -100,9 +104,9 @@ impl SoundFlags {
 }
 
 /// Whether a sound already playing with `old` flags is stopped by a new sound with `new` flags
-/// started on the same entity and non-auto channel (`S_Base_StartSoundEx`).
-///
-/// Unflagged sounds follow the Quake III channel rule: the new sound replaces the old one.
+/// started on the same entity and channel: the cut loop of `S_Base_StartSoundEx` (applies to
+/// `CHAN_AUTO` too). Unflagged (`SND_NORMAL`) sounds are not cut by a *different* sound; see
+/// [`ChannelSlots::begin`] for the same-sound restart.
 #[must_use]
 pub const fn new_sound_cuts(old: SoundFlags, new: SoundFlags) -> bool {
     if new.contains(SoundFlags::CUTOFF_ALL) {
@@ -111,10 +115,10 @@ pub const fn new_sound_cuts(old: SoundFlags, new: SoundFlags) -> bool {
     if old.contains(SoundFlags::NO_CUT) {
         return false;
     }
-    if old.contains(SoundFlags::REQUEST_CUT) {
-        return new.contains(SoundFlags::CUTOFF);
+    if old.contains(SoundFlags::OK_TO_CUT) {
+        return true;
     }
-    true
+    old.contains(SoundFlags::REQUEST_CUT) && new.contains(SoundFlags::CUTOFF)
 }
 
 /// A playing sound tracked in a [`ChannelSlots`] table.
@@ -162,7 +166,10 @@ impl<H> Default for ChannelSlots<H> {
 }
 
 impl<H: Clone + PartialEq> ChannelSlots<H> {
-    /// Decides whether a sound may start and removes the sounds it replaces.
+    /// Decides whether a sound may start and removes the sounds it replaces
+    /// (`S_Base_StartSoundEx`): the flag cut rules of [`new_sound_cuts`] on the same
+    /// `(entity, channel)`, then the channel re-use rule — the *same* sound restarted on a
+    /// non-auto channel replaces its previous instance unless that one is `SND_NOCUT`.
     pub fn begin(
         &mut self,
         entity_num: i32,
@@ -179,17 +186,19 @@ impl<H: Clone + PartialEq> ChannelSlots<H> {
             return ChannelStart::Duplicate;
         }
         let mut cut = Vec::new();
-        if channel != SoundChannel::Auto {
-            self.active.retain(|s| {
-                let replaced = s.entity_num == entity_num
-                    && s.channel == channel
-                    && new_sound_cuts(s.flags, flags);
-                if replaced {
-                    cut.push(s.handle.clone());
-                }
-                !replaced
-            });
-        }
+        self.active.retain(|s| {
+            if s.entity_num != entity_num || s.channel != channel {
+                return true;
+            }
+            let restarted = channel != SoundChannel::Auto
+                && s.sound == sound
+                && !s.flags.contains(SoundFlags::NO_CUT);
+            let replaced = new_sound_cuts(s.flags, flags) || restarted;
+            if replaced {
+                cut.push(s.handle.clone());
+            }
+            !replaced
+        });
         ChannelStart::Play { cut }
     }
 
@@ -341,83 +350,104 @@ mod tests {
         assert_eq!(effective_range(0.0), SOUND_RANGE_DEFAULT);
     }
 
+    fn start(
+        slots: &mut ChannelSlots<u32>,
+        ent: i32,
+        ch: SoundChannel,
+        flags: SoundFlags,
+        snd: &str,
+        frame: u64,
+        h: u32,
+    ) -> ChannelStart<u32> {
+        let r = slots.begin(ent, ch, flags, snd, frame);
+        if let ChannelStart::Play { .. } = &r {
+            slots.insert(ChannelSound {
+                entity_num: ent,
+                channel: ch,
+                flags,
+                sound: snd.to_owned(),
+                frame,
+                spatial: true,
+                handle: h,
+            });
+        }
+        r
+    }
+
     #[test]
-    fn same_entity_and_channel_replaces() {
+    fn channel_slots_follow_s_base_start_sound_ex() {
         let mut slots = ChannelSlots::<u32>::default();
-        let start = |slots: &mut ChannelSlots<u32>, ent, ch, flags, snd: &str, frame, h| {
-            let r = slots.begin(ent, ch, flags, snd, frame);
-            if let ChannelStart::Play { .. } = &r {
-                slots.insert(ChannelSound {
-                    entity_num: ent,
-                    channel: ch,
-                    flags,
-                    sound: snd.to_owned(),
-                    frame,
-                    spatial: true,
-                    handle: h,
-                });
-            }
-            r
-        };
         let w = SoundChannel::Weapon;
+        let n = SoundFlags::NONE;
         assert_eq!(
-            start(&mut slots, 3, w, SoundFlags::NONE, "a.wav", 1, 10),
+            start(&mut slots, 3, w, n, "a.wav", 1, 10),
             ChannelStart::Play { cut: vec![] }
         );
-        // Second CHAN_WEAPON sound on the same entity stops the first.
+        // SND_NORMAL: a different sound on the same slot does not cut the first...
         assert_eq!(
-            start(&mut slots, 3, w, SoundFlags::NONE, "b.wav", 2, 11),
+            start(&mut slots, 3, w, n, "b.wav", 2, 11),
+            ChannelStart::Play { cut: vec![] }
+        );
+        // ...but restarting the same sound re-uses (replaces) its channel.
+        assert_eq!(
+            start(&mut slots, 3, w, n, "a.wav", 3, 12),
             ChannelStart::Play { cut: vec![10] }
         );
-        // Other entity / other channel / CHAN_AUTO do not interfere.
-        start(&mut slots, 4, w, SoundFlags::NONE, "b.wav", 2, 12);
-        start(
-            &mut slots,
-            3,
-            SoundChannel::Body,
-            SoundFlags::NONE,
-            "c.wav",
-            2,
-            13,
-        );
+        // SND_OKTOCUT sounds are cut by any following sound on the channel, even CHAN_AUTO.
+        let a = SoundChannel::Auto;
+        start(&mut slots, 4, a, SoundFlags::OK_TO_CUT, "fall.wav", 3, 20);
         assert_eq!(
-            start(
-                &mut slots,
-                3,
-                SoundChannel::Auto,
-                SoundFlags::NONE,
-                "d.wav",
-                3,
-                14
-            ),
-            ChannelStart::Play { cut: vec![] }
+            start(&mut slots, 4, a, n, "other.wav", 4, 21),
+            ChannelStart::Play { cut: vec![20] }
         );
+        // CHAN_AUTO never re-uses: the same sound twice (other frames) overlaps.
         assert_eq!(
-            start(
-                &mut slots,
-                3,
-                SoundChannel::Auto,
-                SoundFlags::NONE,
-                "e.wav",
-                3,
-                15
-            ),
+            start(&mut slots, 4, a, n, "other.wav", 5, 22),
             ChannelStart::Play { cut: vec![] }
         );
         // Same sound twice in one frame on one entity is dropped.
         assert_eq!(
-            slots.begin(3, SoundChannel::Auto, SoundFlags::NONE, "e.wav", 3),
+            slots.begin(4, a, n, "other.wav", 5),
             ChannelStart::Duplicate
         );
-        assert_eq!(slots.len(), 5);
+        // SND_NOCUT survives restarts; SND_CUTOFF_ALL (EV_FIRE_WEAPON reload kill) clears all.
+        start(&mut slots, 5, w, SoundFlags::NO_CUT, "echo.wav", 1, 30);
+        assert_eq!(
+            start(&mut slots, 5, w, n, "echo.wav", 2, 31),
+            ChannelStart::Play { cut: vec![] }
+        );
+        let ChannelStart::Play { mut cut } = slots.begin(5, w, SoundFlags::CUTOFF_ALL, "", 3)
+        else {
+            panic!("cutoff-all must play");
+        };
+        cut.sort_unstable();
+        assert_eq!(cut, vec![30, 31]);
+        // SND_REQUESTCUT is cut only by SND_CUTOFF.
+        start(
+            &mut slots,
+            6,
+            w,
+            SoundFlags::REQUEST_CUT,
+            "reload.wav",
+            1,
+            40,
+        );
+        assert_eq!(
+            start(&mut slots, 6, w, n, "x.wav", 2, 41),
+            ChannelStart::Play { cut: vec![] }
+        );
+        assert_eq!(
+            start(&mut slots, 6, w, SoundFlags::CUTOFF, "y.wav", 3, 42),
+            ChannelStart::Play { cut: vec![40] }
+        );
         let mut stopped = slots.stop_entity(3);
         stopped.sort_unstable();
-        assert_eq!(stopped, vec![11, 13, 14, 15]);
+        assert_eq!(stopped, vec![11, 12]);
     }
 
     #[test]
     fn cut_flags_follow_s_start_sound_ex() {
-        assert!(new_sound_cuts(SoundFlags::NONE, SoundFlags::NONE));
+        assert!(!new_sound_cuts(SoundFlags::NONE, SoundFlags::NONE));
         assert!(!new_sound_cuts(SoundFlags::NO_CUT, SoundFlags::NONE));
         assert!(new_sound_cuts(SoundFlags::NO_CUT, SoundFlags::CUTOFF_ALL));
         assert!(new_sound_cuts(SoundFlags::OK_TO_CUT, SoundFlags::NONE));
