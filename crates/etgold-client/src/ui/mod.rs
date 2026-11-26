@@ -28,6 +28,7 @@ pub mod hud_timers;
 pub mod ingame_menu;
 pub mod input_hints;
 pub mod irc;
+pub mod join_flow;
 pub mod limbo;
 pub mod limbo_preview;
 pub mod menu_backdrop;
@@ -58,6 +59,7 @@ use crate::input::InputState;
 
 pub use browser::MapExplorerState;
 pub use console::ConsoleState;
+pub use join_flow::{DeployStatus, JoinFlowState, JoinStep};
 pub use settings::{EtConfigImportReport, SettingsDraft, import_etconfig_cfg};
 pub use state::{
     ActiveVote, ChatChannel, ChatEntry, ChatSubmitEvent, CrosshairConfig, CvarStore, DevToolsState,
@@ -105,6 +107,7 @@ impl Plugin for EtUiPlugin {
             .init_resource::<CvarStore>()
             .init_resource::<HudViewModel>()
             .init_resource::<LimboViewModel>()
+            .init_resource::<JoinFlowState>()
             .init_resource::<ScoreboardViewModel>()
             .init_resource::<FireteamViewModel>()
             .init_resource::<ServerBrowserState>()
@@ -139,6 +142,9 @@ impl Plugin for EtUiPlugin {
                     brand::set_primary_window_icon_system,
                     dispatch_ui_console_commands_system.after(CmdSystems::Execute),
                     coordinate_frontend_modals_system.after(dispatch_ui_console_commands_system),
+                    join_flow::sync_join_flow_lifecycle_system
+                        .after(dispatch_ui_console_commands_system)
+                        .before(sync_gameplay_input_capture_system),
                     sync_gameplay_input_capture_system,
                     ingame_menu::release_gameplay_input_system
                         .after(sync_gameplay_input_capture_system)
@@ -174,6 +180,7 @@ impl Plugin for EtUiPlugin {
                     wizard::render_first_launch_wizard_system,
                     browser::render_main_menu_and_browser_system,
                     hud::render_map_explorer_overlay_system,
+                    join_flow::render_join_flow_system,
                     limbo::render_limbo_menu_system,
                     scoreboard::render_scoreboard_and_fireteam_system,
                     settings::render_settings_window_system,
@@ -310,6 +317,9 @@ fn dispatch_ui_console_commands_system(
             "openlimbomenu" => {
                 if in_game {
                     overlays.show_limbo = !overlays.show_limbo;
+                    if overlays.show_limbo {
+                        overlays.show_join_flow = false;
+                    }
                 }
             }
             "+scores" => {
@@ -372,6 +382,7 @@ fn dispatch_ui_console_commands_system(
             }
             "disconnect" => {
                 overlays.show_limbo = false;
+                overlays.show_join_flow = false;
                 overlays.show_scoreboard = false;
                 overlays.show_chat_input = false;
                 next_screen.set(UiScreen::MainMenu);
@@ -539,7 +550,7 @@ fn coordinate_frontend_modals_system(
 
 /// Synchronizes [`InputState::capture_gameplay_input`] from UI focus.
 #[allow(clippy::too_many_arguments)]
-fn sync_gameplay_input_capture_system(
+pub(crate) fn sync_gameplay_input_capture_system(
     screen: Res<State<UiScreen>>,
     overlays: Res<UiOverlays>,
     profiles: Option<Res<crate::profile::ProfileManagerState>>,

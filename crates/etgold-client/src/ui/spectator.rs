@@ -16,11 +16,15 @@ use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
 use crate::bridge::world::ET_PLAYER;
 use crate::cmd::{CmdSystems, LocalCommandEvent};
-use crate::input::KeyBindTable;
+use crate::demo_play::DemoPlayback;
+use crate::input::{InputKey, KeyBindTable};
 use crate::render::SkyPortalCamera;
 use crate::render::multiview::{MultiviewCamera, MultiviewViews};
 use crate::ui::CvarStore;
-use crate::ui::theme::quake_colored_layout_job;
+use crate::ui::join_flow::JoinFlowState;
+use crate::ui::theme::{
+    egui_colors, et_ingame_frame, et_primary_button, quake_colored_layout_job,
+};
 
 /// `persEnum_t::PERS_RESPAWNS_LEFT` (`-1` = unlimited).
 pub const PERS_RESPAWNS_LEFT: usize = 7;
@@ -424,12 +428,93 @@ fn text_block(ui: &mut egui::Ui, lines: &[String], size: f32) {
     }
 }
 
+/// Whether the spectator UI should show an obvious Deploy action so a spectating player can
+/// enter the match at any time without knowing a keybind (#377).
+#[must_use]
+pub fn show_spectator_deploy_prompt(
+    view: &SpectatorView,
+    live_connected: bool,
+    demo_active: bool,
+) -> bool {
+    live_connected
+        && !demo_active
+        && !view.shoutcaster
+        && view.local_team == CgTeam::Spectator
+}
+
+/// Optional UI/session resources grouped for [`render_spectator_hud_system`] so it stays compact.
+#[derive(bevy::ecs::system::SystemParam)]
+struct SpectatorDeployParams<'w> {
+    overlays: Option<ResMut<'w, crate::ui::UiOverlays>>,
+    debriefing: Option<Res<'w, crate::ui::debriefing::DebriefingState>>,
+    join_flow: Option<ResMut<'w, JoinFlowState>>,
+    demo: Option<Res<'w, DemoPlayback>>,
+}
+
+/// `Update`: pressing unbound `Enter` while spectating a live match reopens the guided join
+/// flow (`#377`), complementing the visible bottom-center Deploy action bar.
+#[allow(clippy::too_many_arguments)]
+pub fn spectator_deploy_shortcut_system(
+    keys: Option<Res<ButtonInput<KeyCode>>>,
+    screen: Option<Res<State<crate::ui::UiScreen>>>,
+    frame: Option<Res<LiveFrame>>,
+    session: Option<Res<ClientGameSession>>,
+    binds: Option<Res<KeyBindTable>>,
+    demo: Option<Res<DemoPlayback>>,
+    overlays: Option<ResMut<crate::ui::UiOverlays>>,
+    join_flow: Option<ResMut<JoinFlowState>>,
+    ingame_menu: Option<Res<crate::ui::ingame_menu::IngameMenuState>>,
+    debriefing: Option<Res<crate::ui::debriefing::DebriefingState>>,
+    quick_message: Option<Res<crate::ui::quickmessage::QuickMessageMenu>>,
+) {
+    let Some(keys) = keys else {
+        return;
+    };
+    if !keys.just_pressed(KeyCode::Enter) {
+        return;
+    }
+    if screen
+        .as_deref()
+        .is_some_and(|s| *s.get() != crate::ui::UiScreen::InGame)
+    {
+        return;
+    }
+    let Some(frame) = frame.filter(|f| f.active) else {
+        return;
+    };
+    let (Some(session), Some(mut overlays), Some(mut join_flow)) = (session, overlays, join_flow)
+    else {
+        return;
+    };
+    if overlays.captures_cursor_or_keys()
+        || overlays.show_scoreboard
+        || ingame_menu.as_deref().is_some_and(|m| m.open)
+        || debriefing.as_deref().is_some_and(|d| d.show)
+        || quick_message.as_deref().is_some_and(|qm| qm.open.is_some())
+    {
+        return;
+    }
+    if binds
+        .as_deref()
+        .is_some_and(|b| b.get(InputKey::Key(KeyCode::Enter)).is_some())
+    {
+        return;
+    }
+    let demo_active = demo.as_deref().is_some_and(DemoPlayback::active);
+    let Some(view) = decode_view(&session, frame.cg_time_ms, None) else {
+        return;
+    };
+    if show_spectator_deploy_prompt(&view, session.is_connected(), demo_active) {
+        join_flow.reopen_for_deploy();
+        overlays.show_join_flow = true;
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_spectator_hud_system(
     mut contexts: EguiContexts,
     screen: Option<Res<State<crate::ui::UiScreen>>>,
-    overlays: Option<Res<crate::ui::UiOverlays>>,
-    debriefing: Option<Res<crate::ui::debriefing::DebriefingState>>,
+    mut deploy: SpectatorDeployParams<'_>,
     hud: Option<Res<crate::ui::HudViewModel>>,
     frame: Res<LiveFrame>,
     session: Res<ClientGameSession>,
@@ -456,16 +541,19 @@ fn render_spectator_hud_system(
         || screen
             .as_deref()
             .is_some_and(|s| *s.get() != crate::ui::UiScreen::InGame)
-        || overlays
+        || deploy
+            .overlays
             .as_deref()
-            .is_some_and(|o| o.show_limbo || o.show_scoreboard)
-        || debriefing.as_deref().is_some_and(|d| d.show)
+            .is_some_and(|o| o.show_limbo || o.show_scoreboard || o.show_join_flow)
+        || deploy.debriefing.as_deref().is_some_and(|d| d.show)
     {
         return;
     }
     let Some(view) = decode_view(&session, frame.cg_time_ms, mv.as_deref()) else {
         return;
     };
+    let demo_active = deploy.demo.as_deref().is_some_and(DemoPlayback::active);
+    let show_deploy = show_spectator_deploy_prompt(&view, session.is_connected(), demo_active);
     // Alive playing client with no spectator/limbo/multiview banner: skip keybind scans and egui.
     if view.health > 0
         && !view.shoutcaster
@@ -473,6 +561,7 @@ fn render_spectator_hud_system(
         && !view.is_spectator()
         && !view.mv_active
         && !view.is_following()
+        && !show_deploy
     {
         return;
     }
@@ -569,6 +658,56 @@ fn render_spectator_hud_system(
                     });
                 }
             });
+    }
+    if show_deploy {
+        let enter_unbound = binds.get(InputKey::Key(KeyCode::Enter)).is_none();
+        let mut trigger_deploy = false;
+        let deploy_r = vs.to_screen(
+            crate::ui::virtual_screen::VRect::new(190.0, 384.0, 260.0, 34.0),
+            crate::ui::virtual_screen::HAnchor::Center,
+            crate::ui::virtual_screen::VAnchor::Bottom,
+        );
+        egui::Area::new(egui::Id::new("etgold_spectator_deploy_action"))
+            .order(egui::Order::Middle)
+            .interactable(true)
+            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, deploy_r.y))
+            .show(ctx, |ui| {
+                et_ingame_frame()
+                    .stroke(egui::Stroke::new(1.2, egui_colors::ACCENT_GOLD))
+                    .inner_margin(egui::Margin::symmetric(10, 6))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 10.0;
+                            let btn_scale = text_scale.clamp(0.85, 1.35);
+                            if et_primary_button(
+                                ui,
+                                "DEPLOY — JOIN MATCH",
+                                egui::vec2(174.0 * btn_scale, 24.0 * btn_scale),
+                            )
+                            .clicked()
+                            {
+                                trigger_deploy = true;
+                            }
+                            let hint_size = 11.5 * text_scale;
+                            if enter_unbound {
+                                crate::ui::input_hints::render_input_hint(
+                                    ui, "ENTER", "Deploy", hint_size,
+                                );
+                            }
+                            crate::ui::input_hints::render_input_hint(
+                                ui, &keys.limbo, "Limbo", hint_size,
+                            );
+                        });
+                    });
+            });
+        if trigger_deploy {
+            if let Some(join_flow) = deploy.join_flow.as_deref_mut() {
+                join_flow.reopen_for_deploy();
+            }
+            if let Some(overlays) = deploy.overlays.as_deref_mut() {
+                overlays.show_join_flow = true;
+            }
+        }
     }
     if let Some(status) = &text.status {
         let status_r = vs.to_screen(
@@ -677,7 +816,11 @@ impl Plugin for SpectatorHudPlugin {
             .add_systems(Startup, register_spectator_cvars_system)
             .add_systems(
                 Update,
-                handle_spechelp_command_system.after(CmdSystems::Execute),
+                (
+                    handle_spechelp_command_system.after(CmdSystems::Execute),
+                    spectator_deploy_shortcut_system
+                        .before(crate::ui::sync_gameplay_input_capture_system),
+                ),
             )
             .add_systems(EguiPrimaryContextPass, render_spectator_hud_system);
     }
@@ -887,5 +1030,32 @@ mod tests {
     fn nameplates_follow_cg_draw_spectator_names() {
         assert_eq!(nameplate_text("^1Bo^7b", 1), "Bob");
         assert_eq!(nameplate_text("^1Bo^7b", 2), "^1Bo^7b");
+    }
+
+    #[test]
+    fn spectator_deploy_prompt_shows_only_for_live_non_shoutcaster_spectators() {
+        let free_spec = SpectatorView {
+            ps_team: TEAM_SPECTATOR,
+            local_team: CgTeam::Spectator,
+            ..view()
+        };
+        let follow_spec = SpectatorView {
+            ps_client_num: 4,
+            pm_flags: FOLLOW,
+            ps_team: 1,
+            local_team: CgTeam::Spectator,
+            ..view()
+        };
+        assert!(show_spectator_deploy_prompt(&free_spec, true, false));
+        assert!(show_spectator_deploy_prompt(&follow_spec, true, false));
+        assert!(!show_spectator_deploy_prompt(&free_spec, false, false));
+        assert!(!show_spectator_deploy_prompt(&free_spec, true, true));
+
+        let caster = SpectatorView {
+            shoutcaster: true,
+            ..free_spec
+        };
+        assert!(!show_spectator_deploy_prompt(&caster, true, false));
+        assert!(!show_spectator_deploy_prompt(&view(), true, false));
     }
 }

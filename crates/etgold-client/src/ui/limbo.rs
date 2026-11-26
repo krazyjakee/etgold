@@ -79,7 +79,7 @@ pub struct LimboCache {
 
 /// Pre-registered egui texture handles for Limbo VFS art (flags, class emblems, weapon silhouettes).
 #[derive(Default)]
-struct LimboIcons {
+pub(crate) struct LimboIcons {
     axis_flag: Option<(egui::TextureId, egui::Vec2)>,
     allies_flag: Option<(egui::TextureId, egui::Vec2)>,
     classes: [Option<(egui::TextureId, egui::Vec2)>; 5],
@@ -88,7 +88,7 @@ struct LimboIcons {
 
 impl LimboIcons {
     /// Registers every Limbo icon needed for the current frame before borrowing `contexts.ctx_mut()`.
-    fn register(
+    pub(crate) fn register(
         contexts: &mut EguiContexts,
         ui_images: &UiVfsImages,
         limbo: &LimboViewModel,
@@ -104,25 +104,31 @@ impl LimboIcons {
         for (slot, class) in out.classes.iter_mut().zip(PlayerClass::ALL) {
             *slot = egui_texture(contexts, ui_images, class_icon_path(class));
         }
-        for &weapon in limbo.primary_weapons() {
-            if let Some(path) = weapon_icon_path(weapon)
+        let mut register_weapon = |name: &str| {
+            if let Some(path) = weapon_icon_path(name)
                 && let Entry::Vacant(slot) = out.weapons.entry(path)
                 && let Some(tex) = egui_texture(contexts, ui_images, path)
             {
                 slot.insert(tex);
             }
+        };
+        for &weapon in limbo.primary_weapons() {
+            register_weapon(weapon);
         }
-        if let Some(path) = weapon_icon_path(&limbo.selected_weapon)
-            && let Entry::Vacant(slot) = out.weapons.entry(path)
-            && let Some(tex) = egui_texture(contexts, ui_images, path)
-        {
-            slot.insert(tex);
+        register_weapon(&limbo.selected_weapon);
+        if limbo.selected_team != Team::Spectator {
+            for (secondary, ..) in crate::bridge::cgame_cmds::secondary_weapons_for(
+                cg_team(limbo.selected_team),
+                cg_class(limbo.selected_class),
+            ) {
+                register_weapon(etgold_cgame::weapon_def(secondary).name);
+            }
         }
         out
     }
 
     #[must_use]
-    fn team_flag(&self, team: Team) -> Option<(egui::TextureId, egui::Vec2)> {
+    pub(crate) fn team_flag(&self, team: Team) -> Option<(egui::TextureId, egui::Vec2)> {
         match team {
             Team::Axis => self.axis_flag,
             Team::Allies => self.allies_flag,
@@ -131,7 +137,7 @@ impl LimboIcons {
     }
 
     #[must_use]
-    fn class_icon(&self, class: PlayerClass) -> Option<(egui::TextureId, egui::Vec2)> {
+    pub(crate) fn class_icon(&self, class: PlayerClass) -> Option<(egui::TextureId, egui::Vec2)> {
         let idx = match class {
             PlayerClass::Soldier => 0,
             PlayerClass::Medic => 1,
@@ -143,7 +149,7 @@ impl LimboIcons {
     }
 
     #[must_use]
-    fn weapon_icon(&self, weapon_name: &str) -> Option<(egui::TextureId, egui::Vec2)> {
+    pub(crate) fn weapon_icon(&self, weapon_name: &str) -> Option<(egui::TextureId, egui::Vec2)> {
         let path = weapon_icon_path(weapon_name)?;
         self.weapons.get(path).copied()
     }
@@ -1239,7 +1245,7 @@ fn active_spawn_label(live_map: Option<&LiveMap<'_>>, limbo: &LimboViewModel) ->
 
 /// Applies a team selection change to `limbo`, ensuring the primary weapon remains valid.
 /// Returns `true` when the team changed.
-fn select_team(limbo: &mut LimboViewModel, team: Team) -> bool {
+pub(crate) fn select_team(limbo: &mut LimboViewModel, team: Team) -> bool {
     if limbo.selected_team == team {
         return false;
     }
@@ -1250,7 +1256,7 @@ fn select_team(limbo: &mut LimboViewModel, team: Team) -> bool {
 
 /// Applies a class selection change to `limbo`, ensuring the primary weapon remains valid.
 /// Returns `true` when the class changed.
-fn select_class(limbo: &mut LimboViewModel, class: PlayerClass) -> bool {
+pub(crate) fn select_class(limbo: &mut LimboViewModel, class: PlayerClass) -> bool {
     if limbo.selected_class == class {
         return false;
     }
@@ -1261,7 +1267,7 @@ fn select_class(limbo: &mut LimboViewModel, class: PlayerClass) -> bool {
     true
 }
 
-fn ensure_valid_weapon(limbo: &mut LimboViewModel) {
+pub(crate) fn ensure_valid_weapon(limbo: &mut LimboViewModel) {
     let valid = limbo.primary_weapons();
     if !valid.iter().any(|&w| w == limbo.selected_weapon)
         && let Some(&first) = valid.first()
@@ -1271,7 +1277,7 @@ fn ensure_valid_weapon(limbo: &mut LimboViewModel) {
 }
 
 /// UI team -> cgame team.
-const fn cg_team(team: Team) -> CgTeam {
+pub(crate) const fn cg_team(team: Team) -> CgTeam {
     match team {
         Team::Axis => CgTeam::Axis,
         Team::Allies => CgTeam::Allies,
@@ -1280,7 +1286,7 @@ const fn cg_team(team: Team) -> CgTeam {
 }
 
 /// UI class -> cgame class.
-const fn cg_class(class: PlayerClass) -> CgClass {
+pub(crate) const fn cg_class(class: PlayerClass) -> CgClass {
     match class {
         PlayerClass::Soldier => CgClass::Soldier,
         PlayerClass::Medic => CgClass::Medic,
@@ -1290,7 +1296,7 @@ const fn cg_class(class: PlayerClass) -> CgClass {
     }
 }
 
-const fn class_index(class: PlayerClass) -> usize {
+pub(crate) const fn class_index(class: PlayerClass) -> usize {
     match class {
         PlayerClass::Soldier => 0,
         PlayerClass::Medic => 1,
@@ -1337,7 +1343,7 @@ pub fn sync_limbo_from_server(limbo: &mut LimboViewModel, state: &CGameState) {
 
 /// The selected label's weapon on the menu's server game (`Panzerfaust` is the Bazooka on
 /// ET:Legacy Allies).
-fn weapon_number_in_game(limbo: &LimboViewModel, label: &str) -> Option<WeaponId> {
+pub(crate) fn weapon_number_in_game(limbo: &LimboViewModel, label: &str) -> Option<WeaponId> {
     crate::bridge::weapon_number(label).map(|w| {
         crate::bridge::cgame_cmds::game_primary_weapon(
             limbo.server_game,
@@ -1505,7 +1511,7 @@ pub fn grid_coord_label(col: usize, row: usize) -> Option<String> {
 
 /// Compact `[S]`/`[M]`/`[E]`/`[F]`/`[C]` fallback emblem when stock `gfx/limbo/ic_*` art is absent.
 #[must_use]
-const fn class_fallback_badge(class: PlayerClass) -> &'static str {
+pub(crate) const fn class_fallback_badge(class: PlayerClass) -> &'static str {
     match class {
         PlayerClass::Soldier => "[S]",
         PlayerClass::Medic => "[M]",
@@ -1516,7 +1522,7 @@ const fn class_fallback_badge(class: PlayerClass) -> &'static str {
 }
 
 #[must_use]
-fn fit_image_size(natural: egui::Vec2, max_size: egui::Vec2) -> egui::Vec2 {
+pub(crate) fn fit_image_size(natural: egui::Vec2, max_size: egui::Vec2) -> egui::Vec2 {
     if natural.x <= 0.0 || natural.y <= 0.0 {
         return max_size;
     }
@@ -1533,7 +1539,7 @@ fn map_norm_to_screen(rect: egui::Rect, norm_pos: [f32; 2]) -> egui::Pos2 {
 }
 
 #[must_use]
-const fn team_egui_color(team: Team) -> egui::Color32 {
+pub(crate) const fn team_egui_color(team: Team) -> egui::Color32 {
     match team {
         Team::Axis => egui_colors::ACCENT_CRIMSON,
         Team::Allies => egui_colors::ACCENT_ALLIES,
@@ -1542,7 +1548,7 @@ const fn team_egui_color(team: Team) -> egui::Color32 {
 }
 
 #[must_use]
-fn selected_team_fill(team: Team) -> egui::Color32 {
+pub(crate) fn selected_team_fill(team: Team) -> egui::Color32 {
     match team {
         Team::Axis => egui::Color32::from_rgba_unmultiplied(120, 26, 22, 185),
         Team::Allies => egui::Color32::from_rgba_unmultiplied(34, 72, 118, 185),
