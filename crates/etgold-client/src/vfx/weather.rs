@@ -13,7 +13,7 @@ use bevy_hanabi::{
     ColorOverLifetimeModifier, EffectAsset, EffectMaterial, EffectProperties, EffectSpawner,
     EvalContext, ExprError, ExprHandle, ExprWriter, Gradient, KillAabbModifier, LinearDragModifier,
     Modifier, ModifierContext, Module, OrientMode, OrientModifier, ParticleEffect,
-    RenderContext as HanabiRenderContext, RenderModifier, RoundModifier, SetAttributeModifier,
+    RenderContext as HanabiRenderContext, RenderModifier, SetAttributeModifier,
     SetPositionCircleModifier, ShaderWriter, ShapeDimension, SimulationSpace,
     SizeOverLifetimeModifier, SlotDimension, SpawnerSettings,
 };
@@ -1251,7 +1251,6 @@ pub fn build_snow_effect() -> EffectAsset {
         writer.prop(kill_center).expr(),
         writer.prop(kill_half_size).expr(),
     );
-    let roundness = writer.lit(1.0).expr();
     let ceiling_bounds_expr = writer.prop(ceiling_bounds).expr();
 
     let mut module = writer.finish();
@@ -1289,7 +1288,7 @@ pub fn build_snow_effect() -> EffectAsset {
             screen_space_size: false,
         })
         .render(OrientModifier::new(OrientMode::FaceCameraPosition))
-        .render(RoundModifier { roundness })
+        .render(crate::vfx::soft_particles::SoftPuffModifier::SOFT)
 }
 
 /// Startup system building GPU `bevy_hanabi` weather [`EffectAsset`] presets (gracefully skipped

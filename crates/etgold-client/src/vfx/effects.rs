@@ -324,12 +324,12 @@ const IMPACT_DIRT: FxSpec = FxSpec {
         (0.8, [0.30, 0.23, 0.15, 0.9]),
         (1.0, [0.28, 0.22, 0.14, 0.0]),
     ],
-    size: Size::Gradient(&[(0.0, [2.2, 2.2, 1.0]), (1.0, [1.4, 1.4, 1.0])]),
+    size: Size::Gradient(&[(0.0, [2.6, 2.6, 1.0]), (1.0, [1.5, 1.5, 1.0])]),
     pos_radius: 1.0,
     velocity: Velocity::Box(Vec3::new(-45.0, 95.0, -45.0), Vec3::new(45.0, 200.0, 45.0)),
     lifetime: (0.5, 0.95),
     accel: Vec3::new(0.0, -520.0, 0.0),
-    round: false,
+    round: true,
     lit: true,
     ..DEFAULT_SPEC
 };
@@ -401,7 +401,7 @@ const DEBRIS_TINTED: FxSpec = FxSpec {
         (0.85, [0.9, 0.9, 0.9, 1.0]),
         (1.0, [0.9, 0.9, 0.9, 0.0]),
     ],
-    size: Size::Gradient(&[(0.0, [2.8, 2.8, 1.0]), (1.0, [2.0, 2.0, 1.0])]),
+    size: Size::Gradient(&[(0.0, [3.2, 3.2, 1.0]), (1.0, [2.0, 2.0, 1.0])]),
     pos_radius: 4.0,
     velocity: Velocity::Box(
         Vec3::new(-120.0, 110.0, -120.0),
@@ -409,7 +409,7 @@ const DEBRIS_TINTED: FxSpec = FxSpec {
     ),
     lifetime: (0.8, 1.6),
     accel: Vec3::new(0.0, -620.0, 0.0),
-    round: false,
+    round: true,
     tinted: true,
     lit: true,
     ..DEFAULT_SPEC
@@ -420,34 +420,35 @@ const SHOCKWAVE: FxSpec = FxSpec {
     name: "et_explosion_shockwave",
     capacity: 96,
     colors: &[
-        (0.0, [0.86, 0.82, 0.74, 0.55]),
-        (0.5, [0.74, 0.70, 0.64, 0.35]),
-        (1.0, [0.70, 0.66, 0.60, 0.0]),
+        (0.0, [0.96, 0.88, 0.74, 0.62]),
+        (0.35, [0.78, 0.73, 0.66, 0.42]),
+        (1.0, [0.68, 0.64, 0.58, 0.0]),
     ],
-    size: Size::Gradient(&[(0.0, [14.0, 14.0, 1.0]), (1.0, [34.0, 34.0, 1.0])]),
+    size: Size::Gradient(&[(0.0, [14.0, 14.0, 1.0]), (1.0, [38.0, 38.0, 1.0])]),
     pos_radius: 8.0,
-    velocity: Velocity::Ring(360.0, 470.0),
-    lifetime: (0.3, 0.45),
-    drag: 3.5,
+    velocity: Velocity::Ring(360.0, 480.0),
+    lifetime: (0.32, 0.48),
+    drag: 3.4,
     lit: true,
     ..DEFAULT_SPEC
 };
 
-/// Lingering dark blast smoke rising after the fireball.
+/// Lingering dark blast smoke rising after the fireball (warm ember core cooling into soot).
 const BLAST_SMOKE: FxSpec = FxSpec {
     name: "et_explosion_smoke",
     capacity: 64,
     colors: &[
-        (0.0, [0.18, 0.17, 0.16, 0.0]),
-        (0.12, [0.16, 0.15, 0.14, 0.72]),
-        (0.7, [0.22, 0.21, 0.20, 0.45]),
+        (0.0, [0.55, 0.28, 0.14, 0.0]),
+        (0.10, [0.24, 0.18, 0.15, 0.78]),
+        (0.38, [0.16, 0.15, 0.15, 0.64]),
+        (0.75, [0.22, 0.21, 0.20, 0.42]),
         (1.0, [0.26, 0.25, 0.24, 0.0]),
     ],
-    size: Size::Gradient(&[(0.0, [28.0, 28.0, 1.0]), (1.0, [120.0, 120.0, 1.0])]),
+    size: Size::Gradient(&[(0.0, [28.0, 28.0, 1.0]), (1.0, [126.0, 126.0, 1.0])]),
     pos_radius: 22.0,
-    velocity: Velocity::Sphere(18.0, 70.0),
+    velocity: Velocity::Sphere(18.0, 72.0),
     lifetime: (2.6, 4.6),
-    accel: Vec3::new(0.0, 42.0, 0.0),
+    accel: Vec3::new(0.0, 44.0, 0.0),
     drag: 0.8,
     lit: true,
     ..DEFAULT_SPEC
@@ -462,7 +463,7 @@ const BLAST_DIRT: FxSpec = FxSpec {
         (0.85, [0.28, 0.22, 0.15, 0.95]),
         (1.0, [0.26, 0.20, 0.14, 0.0]),
     ],
-    size: Size::Gradient(&[(0.0, [4.0, 4.0, 1.0]), (1.0, [2.6, 2.6, 1.0])]),
+    size: Size::Gradient(&[(0.0, [4.6, 4.6, 1.0]), (1.0, [2.8, 2.8, 1.0])]),
     pos_radius: 12.0,
     velocity: Velocity::Box(
         Vec3::new(-150.0, 260.0, -150.0),
@@ -470,7 +471,7 @@ const BLAST_DIRT: FxSpec = FxSpec {
     ),
     lifetime: (0.9, 1.7),
     accel: Vec3::new(0.0, -720.0, 0.0),
-    round: false,
+    round: true,
     lit: true,
     ..DEFAULT_SPEC
 };
@@ -527,17 +528,19 @@ const SMOKE_COLUMN: FxSpec = FxSpec {
     ..DEFAULT_SPEC
 };
 
-/// Rocket / mortar flight smoke trail (`CG_RocketTrail` `blacksmokeanim`).
+/// Rocket / mortar flight smoke trail (`CG_RocketTrail` `blacksmokeanim`), hot exhaust
+/// transitioning into dense expanding grey-black contrail smoke.
 const ROCKET_TRAIL: FxSpec = FxSpec {
     name: "et_rocket_trail",
     capacity: 256,
     spawner_rate: Some(70.0),
     colors: &[
-        (0.0, [0.30, 0.28, 0.26, 0.0]),
-        (0.08, [0.20, 0.19, 0.18, 0.65]),
+        (0.0, [0.85, 0.45, 0.18, 0.0]),
+        (0.06, [0.42, 0.28, 0.20, 0.70]),
+        (0.20, [0.22, 0.21, 0.20, 0.64]),
         (1.0, [0.30, 0.29, 0.28, 0.0]),
     ],
-    size: Size::Gradient(&[(0.0, [5.0, 5.0, 1.0]), (1.0, [30.0, 30.0, 1.0])]),
+    size: Size::Gradient(&[(0.0, [5.0, 5.0, 1.0]), (1.0, [32.0, 32.0, 1.0])]),
     pos_radius: 2.0,
     velocity: Velocity::Sphere(3.0, 12.0),
     lifetime: (0.8, 2.3),

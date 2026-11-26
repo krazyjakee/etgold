@@ -665,14 +665,14 @@ pub fn procedural_blood_decal_image(variant: usize) -> Image {
     image
 }
 
-/// Builds a clean alpha-masked procedural fallback texture for `kind` so decals never render
-/// as solid flat colored squares when VFS art is absent.
+/// Builds a crisp `128x128` production-grade procedural fallback texture for `kind` so decals
+/// never render as flat blocks or low-res `32x32` placeholders when VFS art is absent (#332).
 #[must_use]
 pub fn procedural_decal_image(kind: DecalKind) -> Image {
     if kind == DecalKind::Blood {
         return procedural_blood_decal_image(0);
     }
-    const SIZE: u32 = 32;
+    const SIZE: u32 = 128;
     let mut data = Vec::with_capacity((SIZE * SIZE * 4) as usize);
     for y in 0..SIZE {
         for x in 0..SIZE {
@@ -680,60 +680,115 @@ pub fn procedural_decal_image(kind: DecalKind) -> Image {
             let dy = (y as f32 + 0.5) / SIZE as f32 * 2.0 - 1.0;
             let r = (dx * dx + dy * dy).sqrt();
             let angle = dy.atan2(dx);
+            let grit = 0.5
+                + 0.25 * (dx * 27.0 + dy * 13.0).sin()
+                + 0.25 * (dx * 19.0 - dy * 31.0).cos();
             let px = match kind {
-                DecalKind::BulletHole | DecalKind::BulletHoleWood => {
-                    let rim_jitter = 0.08 * (angle * 7.0).sin() + 0.05 * (angle * 13.0).cos();
-                    let eff_r = r + rim_jitter;
-                    if eff_r > 0.82 {
+                DecalKind::BulletHole => {
+                    let jitter = 0.08 * (angle * 7.0).sin()
+                        + 0.05 * (angle * 13.0 + 0.6).cos()
+                        + 0.03 * (angle * 21.0 - 0.4).sin();
+                    let eff_r = r + jitter;
+                    let cracks = (angle * 6.0 + 0.4 * r).cos().abs().powf(18.0)
+                        * (1.0 - smoothstep(0.32, 0.90, r));
+                    let pit = 1.0 - smoothstep(0.24, 0.40, eff_r);
+                    let spall = (1.0 - smoothstep(0.38, 0.82, eff_r)) * (0.78 + 0.22 * grit);
+                    let alpha = (pit.max(spall * 0.88).max(cracks * 0.72) * 244.0)
+                        .clamp(0.0, 248.0) as u8;
+                    if alpha <= 2 {
                         [0, 0, 0, 0]
-                    } else if eff_r < 0.42 {
-                        [14, 14, 16, 240]
                     } else {
-                        let t = ((0.82 - eff_r) / 0.40).clamp(0.0, 1.0);
-                        [54, 52, 50, (t * 200.0) as u8]
+                        let tone = 16.0 + (1.0 - pit) * (46.0 + grit * 26.0) - cracks * 20.0;
+                        let v = tone.clamp(10.0, 108.0) as u8;
+                        [v, v.saturating_sub(2), v.saturating_sub(5), alpha]
+                    }
+                }
+                DecalKind::BulletHoleWood => {
+                    // Elongated splintered wood-grain tear along horizontal fibers.
+                    let grain = (dy * 34.0 + 0.9 * (dx * 6.0).sin()).sin() * 0.5 + 0.5;
+                    let stretched = ((dx * 0.85).powi(2) + (dy * 1.35).powi(2)).sqrt();
+                    let jitter = 0.09 * (angle * 9.0).sin() + 0.04 * grain;
+                    let eff_r = stretched + jitter;
+                    let pit = 1.0 - smoothstep(0.22, 0.36, eff_r);
+                    let tear = (1.0 - smoothstep(0.34, 0.86, eff_r)) * (0.7 + 0.3 * grain);
+                    let alpha = (pit.max(tear * 0.9) * 242.0).clamp(0.0, 246.0) as u8;
+                    if alpha <= 2 {
+                        [0, 0, 0, 0]
+                    } else {
+                        let base = 1.0 - pit;
+                        let r_c = (18.0 + base * (56.0 + grain * 24.0)).clamp(12.0, 110.0) as u8;
+                        let g_c = (12.0 + base * (36.0 + grain * 18.0)).clamp(8.0, 78.0) as u8;
+                        let b_c = (8.0 + base * (20.0 + grain * 10.0)).clamp(6.0, 48.0) as u8;
+                        [r_c, g_c, b_c, alpha]
                     }
                 }
                 DecalKind::BulletHoleMetal => {
-                    let rim_jitter = 0.05 * (angle * 9.0).cos();
-                    let eff_r = r + rim_jitter;
-                    if eff_r > 0.78 {
+                    let jitter =
+                        0.05 * (angle * 9.0).cos() + 0.03 * (angle * 17.0 + 0.5).sin();
+                    let eff_r = r + jitter;
+                    let hole = 1.0 - smoothstep(0.26, 0.36, eff_r);
+                    let burr =
+                        smoothstep(0.30, 0.42, eff_r) * (1.0 - smoothstep(0.46, 0.66, eff_r));
+                    let halo = (1.0 - smoothstep(0.56, 0.86, eff_r)) * 0.55;
+                    let alpha = (hole.max(burr * 0.95).max(halo) * 246.0).clamp(0.0, 248.0) as u8;
+                    if alpha <= 2 {
                         [0, 0, 0, 0]
-                    } else if eff_r < 0.36 {
-                        [10, 12, 14, 245]
                     } else {
-                        let t = ((0.78 - eff_r) / 0.42).clamp(0.0, 1.0);
-                        [130, 136, 144, (t * 210.0) as u8]
+                        let sheen = burr * (132.0 + grit * 44.0);
+                        let dark = 14.0 + (1.0 - hole) * 26.0;
+                        let r_c = (dark + sheen * 0.96).clamp(10.0, 210.0) as u8;
+                        let g_c = (dark + sheen * 1.00).clamp(10.0, 216.0) as u8;
+                        let b_c = (dark + 4.0 + sheen * 1.06).clamp(12.0, 226.0) as u8;
+                        [r_c, g_c, b_c, alpha]
                     }
                 }
                 DecalKind::BulletHoleGlass => {
-                    // Star-cracked pane: bright hole rim with radial fracture lines.
-                    let cracks = (angle * 6.0).cos().abs().powf(24.0);
-                    if r < 0.18 {
-                        [20, 22, 26, 230]
-                    } else if r < 0.95 && cracks > 0.5 {
-                        [225, 232, 240, ((1.0 - r) * 230.0) as u8]
-                    } else if r < 0.32 {
-                        [210, 220, 230, 170]
-                    } else {
+                    let radial = (angle * 7.0 + 0.25 * (r * 9.0).sin()).cos().abs().powf(28.0)
+                        * (1.0 - smoothstep(0.18, 0.94, r));
+                    let web_ring = ((r * 15.0 + 0.6 * (angle * 7.0).sin()).sin().abs())
+                        .powf(18.0)
+                        * smoothstep(0.18, 0.26, r)
+                        * (1.0 - smoothstep(0.55, 0.82, r));
+                    let core = 1.0 - smoothstep(0.12, 0.20, r);
+                    let frost = (1.0 - smoothstep(0.16, 0.34, r)) * 0.65;
+                    let crack_m = radial.max(web_ring * 0.72);
+                    let alpha = (core.max(crack_m * 0.92).max(frost) * 238.0).clamp(0.0, 244.0)
+                        as u8;
+                    if alpha <= 2 {
                         [0, 0, 0, 0]
+                    } else if core > 0.6 {
+                        [18, 22, 26, alpha]
+                    } else {
+                        [218, 228, 238, alpha]
                     }
                 }
                 DecalKind::ScorchMark => {
-                    let wobble = 0.08 * (angle * 5.0).sin();
+                    let wobble = 0.08 * (angle * 5.0).sin()
+                        + 0.05 * (angle * 11.0 - 0.7).cos()
+                        + 0.03 * (angle * 19.0).sin();
+                    let streaks = 0.82 + 0.18 * (angle * 12.0 + 0.4).sin().abs();
                     let eff_r = (r + wobble).clamp(0.0, 1.0);
-                    let falloff = (1.0 - eff_r * eff_r).max(0.0).powi(2);
-                    [16, 14, 12, (falloff * 225.0) as u8]
-                }
-                DecalKind::Footprint => {
-                    // Elongated boot silhouette (heel + forefoot).
-                    let heel = ((dx * 2.3).powi(2) + ((dy + 0.42) * 3.0).powi(2)).sqrt();
-                    let sole = ((dx * 2.0).powi(2) + ((dy - 0.25) * 2.2).powi(2)).sqrt();
-                    let d = heel.min(sole);
-                    if d > 0.95 {
+                    let core = (1.0 - eff_r * eff_r).max(0.0).powf(2.1) * streaks;
+                    let alpha = (core * (0.86 + 0.14 * grit) * 232.0).clamp(0.0, 238.0) as u8;
+                    if alpha <= 2 {
                         [0, 0, 0, 0]
                     } else {
-                        let a = ((0.95 - d) / 0.35).clamp(0.0, 1.0);
-                        [44, 38, 34, (a * 155.0) as u8]
+                        let ash = (12.0 + (1.0 - core) * 18.0 + grit * 8.0).clamp(8.0, 42.0) as u8;
+                        [ash, ash.saturating_sub(2), ash.saturating_sub(4), alpha]
+                    }
+                }
+                DecalKind::Footprint => {
+                    // Detailed combat-boot sole + heel silhouette with tread lugs.
+                    let heel = ((dx * 2.35).powi(2) + ((dy + 0.44) * 3.1).powi(2)).sqrt();
+                    let sole = ((dx * 1.95).powi(2) + ((dy - 0.24) * 2.15).powi(2)).sqrt();
+                    let d = heel.min(sole);
+                    if d > 0.96 {
+                        [0, 0, 0, 0]
+                    } else {
+                        let edge = 1.0 - smoothstep(0.68, 0.96, d);
+                        let tread = 0.72 + 0.28 * ((dy * 26.0).sin() * 0.5 + 0.5);
+                        let a = (edge * tread * 168.0).clamp(0.0, 178.0) as u8;
+                        [38, 33, 28, a]
                     }
                 }
                 DecalKind::Blood => unreachable!("handled by procedural_blood_decal_image"),

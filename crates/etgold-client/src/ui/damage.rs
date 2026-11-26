@@ -408,12 +408,12 @@ pub fn enhance_view_blood_rgba(rgba: &mut [u8]) {
     }
 }
 
-/// Builds a smooth `128x128` radial elliptical blood vignette texture for low-health feedback:
-/// completely clear center for unobstructed aiming, organic feathered crimson mist along the
-/// screen perimeter (never a hard-edged solid border frame).
+/// Builds a smooth `256x256` radial elliptical blood vignette texture for low-health and
+/// omnidirectional-impact feedback: completely clear central sightline, deep burgundy-to-crimson
+/// feathered arterial mist with subtle capillary veining along the screen perimeter (#332).
 #[must_use]
 pub fn procedural_vignette_image() -> Image {
-    const SIZE: u32 = 128;
+    const SIZE: u32 = 256;
     let mut data = Vec::with_capacity((SIZE * SIZE * 4) as usize);
     for y in 0..SIZE {
         for x in 0..SIZE {
@@ -421,21 +421,30 @@ pub fn procedural_vignette_image() -> Image {
             let dy = (y as f32 + 0.5) / SIZE as f32 * 2.0 - 1.0;
             let r = (dx * dx + dy * dy).sqrt();
             let ang = dy.atan2(dx);
-            let organic = 0.055 * (ang * 5.0 + 0.7).sin()
-                + 0.035 * (ang * 9.0 - 1.1).cos()
-                + 0.020 * (ang * 15.0 + 0.3).sin();
-            let band = smoothstep(0.56, 1.24, r + organic);
-            if band <= 0.004 {
+            let organic = 0.048 * (ang * 5.0 + 0.7).sin()
+                + 0.030 * (ang * 9.0 - 1.1).cos()
+                + 0.018 * (ang * 15.0 + 0.3).sin()
+                + 0.010 * (ang * 23.0 - 0.5).cos();
+            let band = smoothstep(0.58, 1.26, r + organic);
+            if band <= 0.003 {
                 data.extend_from_slice(&[0, 0, 0, 0]);
                 continue;
             }
             let mist = 0.5
-                + 0.28 * (dx * 7.0 + 0.4).sin() * (dy * 6.0 - 0.8).cos()
-                + 0.22 * ((dx - dy) * 11.0).sin();
-            let alpha = (band.powf(1.35) * (0.84 + 0.16 * mist) * 235.0).clamp(0.0, 240.0) as u8;
-            let red = (108.0 + band * 52.0 + (mist - 0.5) * 16.0).clamp(72.0, 174.0) as u8;
-            let green = (6.0 + band * 6.0).clamp(4.0, 16.0) as u8;
-            let blue = (8.0 + band * 5.0).clamp(5.0, 16.0) as u8;
+                + 0.24 * (dx * 7.0 + 0.4).sin() * (dy * 6.0 - 0.8).cos()
+                + 0.16 * ((dx - dy) * 12.0 + 0.9).sin()
+                + 0.10 * ((dx + dy) * 19.0 - 0.3).cos();
+            // Subtle arterial capillary wisps near the outer perimeter.
+            let vein_wave = (ang * 14.0 + r * 6.5 + 0.4 * (ang * 5.0).sin()).sin().abs();
+            let vein = (1.0 - smoothstep(0.0, 0.14, vein_wave)) * smoothstep(0.28, 0.85, band);
+            let alpha = (band.powf(1.42) * (0.82 + 0.14 * mist + 0.12 * vein) * 238.0)
+                .clamp(0.0, 244.0) as u8;
+            let outer_darken = smoothstep(0.60, 1.0, band);
+            let red = (132.0 + band * 44.0 - outer_darken * 42.0 - vein * 18.0
+                + (mist - 0.5) * 16.0)
+                .clamp(68.0, 178.0) as u8;
+            let green = (6.0 + band * 5.0 - outer_darken * 3.0).clamp(3.0, 14.0) as u8;
+            let blue = (8.0 + band * 4.0 - outer_darken * 3.0).clamp(4.0, 14.0) as u8;
             data.extend_from_slice(&[red, green, blue, alpha]);
         }
     }
@@ -454,11 +463,11 @@ pub fn procedural_vignette_image() -> Image {
     image
 }
 
-/// Builds a `64x64` feathered directional crimson blood-mist gradient for `sector`, peaking at its
-/// screen edge/corner and fading smoothly to `0` inward (never a flat solid red oval).
+/// Builds a `128x128` feathered directional crimson blood-mist arc for `sector`, peaking cleanly
+/// along its screen edge/corner and dissolving organically inward with zero hard box seams (#332).
 #[must_use]
 pub fn procedural_sector_flash_image(sector: DamageSector) -> Image {
-    const SIZE: u32 = 64;
+    const SIZE: u32 = 128;
     let mut data = Vec::with_capacity((SIZE * SIZE * 4) as usize);
     for y in 0..SIZE {
         for x in 0..SIZE {
@@ -466,57 +475,58 @@ pub fn procedural_sector_flash_image(sector: DamageSector) -> Image {
             let v = (y as f32 + 0.5) / SIZE as f32;
             let base = match sector {
                 DamageSector::Top => {
-                    let edge = 1.0 - smoothstep(0.0, 1.0, v);
-                    let ends = (u * std::f32::consts::PI).sin().max(0.0).powf(0.65);
-                    edge.powf(1.45) * ends
+                    let edge = 1.0 - smoothstep(0.0, 0.96, v);
+                    let ends = (u * std::f32::consts::PI).sin().max(0.0).powf(0.85);
+                    edge.powf(1.55) * ends
                 }
                 DamageSector::Bottom => {
-                    let edge = 1.0 - smoothstep(0.0, 1.0, 1.0 - v);
-                    let ends = (u * std::f32::consts::PI).sin().max(0.0).powf(0.65);
-                    edge.powf(1.45) * ends
+                    let edge = 1.0 - smoothstep(0.0, 0.96, 1.0 - v);
+                    let ends = (u * std::f32::consts::PI).sin().max(0.0).powf(0.85);
+                    edge.powf(1.55) * ends
                 }
                 DamageSector::Left => {
-                    let edge = 1.0 - smoothstep(0.0, 1.0, u);
-                    let ends = (v * std::f32::consts::PI).sin().max(0.0).powf(0.65);
-                    edge.powf(1.45) * ends
+                    let edge = 1.0 - smoothstep(0.0, 0.96, u);
+                    let ends = (v * std::f32::consts::PI).sin().max(0.0).powf(0.85);
+                    edge.powf(1.55) * ends
                 }
                 DamageSector::Right => {
-                    let edge = 1.0 - smoothstep(0.0, 1.0, 1.0 - u);
-                    let ends = (v * std::f32::consts::PI).sin().max(0.0).powf(0.65);
-                    edge.powf(1.45) * ends
+                    let edge = 1.0 - smoothstep(0.0, 0.96, 1.0 - u);
+                    let ends = (v * std::f32::consts::PI).sin().max(0.0).powf(0.85);
+                    edge.powf(1.55) * ends
                 }
                 DamageSector::TopLeft => {
                     let d = (u * u + v * v).sqrt();
-                    (1.0 - smoothstep(0.0, 1.0, d)).powf(1.4)
+                    (1.0 - smoothstep(0.0, 0.96, d)).powf(1.5)
                 }
                 DamageSector::TopRight => {
                     let du = 1.0 - u;
                     let d = (du * du + v * v).sqrt();
-                    (1.0 - smoothstep(0.0, 1.0, d)).powf(1.4)
+                    (1.0 - smoothstep(0.0, 0.96, d)).powf(1.5)
                 }
                 DamageSector::BottomLeft => {
                     let dv = 1.0 - v;
                     let d = (u * u + dv * dv).sqrt();
-                    (1.0 - smoothstep(0.0, 1.0, d)).powf(1.4)
+                    (1.0 - smoothstep(0.0, 0.96, d)).powf(1.5)
                 }
                 DamageSector::BottomRight => {
                     let du = 1.0 - u;
                     let dv = 1.0 - v;
                     let d = (du * du + dv * dv).sqrt();
-                    (1.0 - smoothstep(0.0, 1.0, d)).powf(1.4)
+                    (1.0 - smoothstep(0.0, 0.96, d)).powf(1.5)
                 }
             };
-            if base <= 0.004 {
+            if base <= 0.003 {
                 data.extend_from_slice(&[0, 0, 0, 0]);
                 continue;
             }
             let mist = 0.5
-                + 0.25 * (u * 14.0 + 0.5).sin() * (v * 12.0 - 0.3).cos()
-                + 0.25 * ((u + v) * 19.0).sin();
-            let alpha = (base * (0.85 + 0.15 * mist) * 235.0).clamp(0.0, 240.0) as u8;
-            let red = (134.0 + base * 52.0 + (mist - 0.5) * 14.0).clamp(96.0, 196.0) as u8;
-            let green = (8.0 + base * 8.0).clamp(4.0, 20.0) as u8;
-            let blue = (8.0 + base * 6.0).clamp(4.0, 18.0) as u8;
+                + 0.22 * (u * 13.0 + 0.5).sin() * (v * 11.0 - 0.3).cos()
+                + 0.16 * ((u + v) * 21.0).sin()
+                + 0.12 * ((u - v) * 29.0 + 1.1).cos();
+            let alpha = (base * (0.84 + 0.16 * mist) * 235.0).clamp(0.0, 240.0) as u8;
+            let red = (138.0 + base * 50.0 + (mist - 0.5) * 16.0).clamp(96.0, 198.0) as u8;
+            let green = (7.0 + base * 7.0).clamp(4.0, 18.0) as u8;
+            let blue = (8.0 + base * 5.0).clamp(4.0, 16.0) as u8;
             data.extend_from_slice(&[red, green, blue, alpha]);
         }
     }
@@ -904,10 +914,12 @@ fn update_damage_feedback_system(
         }
     }
 
-    // `CG_DrawFlashDamage`.
+    // `CG_DrawFlashDamage` with smooth ease-out decay. Omnidirectional hits (`flash_angle == None`)
+    // drive the seamless full-perimeter radial vignette instead of stacking 8 overlapping boxes.
     let flash = reg.get_f32("cg_bloodFlash").unwrap_or(1.0).clamp(0.0, 1.0);
     let flash_alpha = if flash > 0.0 && flash_time > 0.0 && state.flash_until_ms > now {
-        ((state.flash_until_ms - now) / flash_time) as f32 * flash
+        let t = (((state.flash_until_ms - now) / flash_time) as f32).clamp(0.0, 1.0);
+        t.powf(1.55) * flash
     } else {
         0.0
     };
@@ -929,8 +941,8 @@ fn update_damage_feedback_system(
                 node.height = height;
             }
         }
-        let a = if active.is_none_or(|s| s == *sector) {
-            flash_alpha * 0.78
+        let a = if active == Some(*sector) {
+            flash_alpha * 0.80
         } else {
             0.0
         };
@@ -948,11 +960,11 @@ fn update_damage_feedback_system(
         }
     }
 
-    // Low-health pulse (<= 25 % health, alive players only): smooth radial blood vignette scaled
-    // by how critically low health has dropped.
+    // Low-health pulse (<= 25 % health, alive players only) blended seamlessly with any
+    // omnidirectional hit surround flash (`flash_angle == None`).
     let max_hp = hud.max_health.max(1);
     let low = hud.team != Team::Spectator && hud.health > 0 && hud.health * 4 <= max_hp;
-    let pulse = if low {
+    let low_pulse = if low {
         let hp_frac = (hud.health as f32 / (max_hp as f32 * 0.25)).clamp(0.0, 1.0);
         let severity = 1.0 - hp_frac;
         let wave = 0.72 + 0.28 * (time.elapsed_secs() * 4.5).sin();
@@ -960,6 +972,12 @@ fn update_damage_feedback_system(
     } else {
         0.0
     };
+    let omni_flash = if active.is_none() {
+        flash_alpha * 0.68
+    } else {
+        0.0
+    };
+    let pulse = low_pulse.max(omni_flash);
     for (mut image, mut vis) in &mut vignette {
         if let Some(handle) = &overlay.vignette {
             if image.image != *handle {
@@ -1388,15 +1406,15 @@ mod tests {
         // Low-health vignette keeps the screen center clear and feathers crimson at the corners.
         let vig = procedural_vignette_image();
         let vig_px = vig.data.as_ref().unwrap();
-        let center = ((64 * 128 + 64) * 4) as usize;
+        let center = ((128 * 256 + 128) * 4) as usize;
         assert_eq!(vig_px[center + 3], 0, "vignette center must stay unobstructed");
-        assert!(vig_px[0] > 90 && vig_px[3] > 140, "vignette corner carries crimson mist");
+        assert!(vig_px[0] > 65 && vig_px[3] > 140, "vignette corner carries crimson mist");
 
         // Directional sector flashes peak along their edge and feather out smoothly inward.
         let top = procedural_sector_flash_image(DamageSector::Top);
         let top_px = top.data.as_ref().unwrap();
-        let top_edge = ((1 * 64 + 32) * 4) as usize;
-        let inner_edge = ((62 * 64 + 32) * 4) as usize;
+        let top_edge = ((1 * 128 + 64) * 4) as usize;
+        let inner_edge = ((126 * 128 + 64) * 4) as usize;
         assert!(top_px[top_edge + 3] > 120);
         assert!(top_px[inner_edge + 3] < 20);
 
