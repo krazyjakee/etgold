@@ -24,8 +24,10 @@ use etgold_cgame::{
     CGameModule, CGameRenderEvent, EF_TAGCONNECT, EF_TELEPORT_BIT, InterpolatedEntity, ItemType,
     Team as CgTeam, angles_to_axis, attach_to_tag, item_by_index_for,
 };
-use etgold_models::{Md3LodSet, Md3Model, MdsModel, SkeletonPose, TagFile, TagPose};
-use etgold_net::{EntityState, TrajectoryType};
+use etgold_models::{
+    Md3LodSet, Md3Model, MdsModel, SkeletonPose, TagFile, TagPose, TagTransform, WeaponFile,
+};
+use etgold_net::{ENTITYNUM_NONE, EntityState, TrajectoryType};
 use etgold_physics::{PERS_TEAM, STAT_PLAYER_CLASS};
 use tracing::debug;
 
@@ -374,6 +376,8 @@ const WP_DYNAMITE: i32 = 15;
 const WP_MAPMORTAR: i32 = 17;
 /// `WP_LANDMINE`.
 const WP_LANDMINE: i32 = 26;
+/// `WP_SATCHEL`.
+const WP_SATCHEL: i32 = 27;
 /// `WP_MORTAR`.
 const WP_MORTAR: i32 = 34;
 /// `WP_GPG40` (Axis Kar98 rifle grenade).
@@ -386,6 +390,8 @@ const WP_MORTAR_SET: i32 = 43;
 const WP_MORTAR2: i32 = 51;
 /// `WP_MORTAR2_SET` (ET:Legacy Axis mortar deployed).
 const WP_MORTAR2_SET: i32 = 52;
+/// `EF_SPINNING` (`CG_Item` auto-rotating items).
+pub const EF_SPINNING: i32 = 0x0000_0100;
 
 /// `BG_PlayerStateToEntityState` powerup bits: bit `i` set for every running
 /// `ps->powerups[i]` (only the first 32 fit `entityState_t::powerups`).
@@ -411,6 +417,141 @@ pub fn uniform_team(team: CgTeam, powerups: i32) -> i32 {
         CgTeam::Allies as i32
     } else {
         CgTeam::Axis as i32
+    }
+}
+
+/// Team whose gun skin a third-person held weapon wears (`CG_AddPlayerWeapon`,
+/// `cg_weapons.c:1680-1696`): flips while disguised (`PW_OPS_DISGUISED`), except `WP_SATCHEL`
+/// which keeps the player's true team skin in third person as in first person (#397).
+#[must_use]
+pub fn held_weapon_skin_team(team: CgTeam, weapon: i32, powerups: i32) -> i32 {
+    if weapon == WP_SATCHEL {
+        return team as i32;
+    }
+    uniform_team(team, powerups)
+}
+
+/// Team `.skin` for a missile / planted explosive (`CG_Missile`, `cg_ents.c:1363-1373`):
+/// `missileAxisSkin` for Axis and `missileAlliedSkin` for Allies (#397).
+#[must_use]
+pub fn missile_team_skin(team_num: i32, file: &WeaponFile) -> Option<&str> {
+    if team_num == CgTeam::Axis as i32 {
+        file.missile_axis_skin.as_deref()
+    } else if team_num == CgTeam::Allies as i32 {
+        file.missile_allied_skin.as_deref()
+    } else {
+        None
+    }
+}
+
+/// `cg.autoAnglesSlow` (`cg_ents.c:3200-3202`): slow yaw rotation for `EF_SPINNING` items.
+#[must_use]
+pub fn auto_angles_slow(cg_time_ms: i32) -> glam::Vec3 {
+    let yaw = (cg_time_ms & 4095) as f32 * (360.0 / 4095.0);
+    glam::Vec3::new(0.0, yaw, 0.0)
+}
+
+/// Stand attachment tag name for a dropped weapon (`CG_Item`, `cg_ents.c:856-863`):
+/// `"tag_stand{frame}"` when `frame != 0`, otherwise `"tag_stand"` (#404).
+#[must_use]
+pub fn stand_tag_name(frame: i32) -> Cow<'static, str> {
+    if frame != 0 {
+        Cow::Owned(format!("tag_stand{frame}"))
+    } else {
+        Cow::Borrowed("tag_stand")
+    }
+}
+
+/// Resolves `"tag_stand{stand_frame}"` on `model`, falling back to `"tag_stand"` when
+/// `stand_frame != 0` and the numbered tag is absent (#404).
+#[must_use]
+pub fn resolve_stand_tag(model: &Md3Model, stand_frame: i32) -> Option<TagTransform> {
+    let primary = stand_tag_name(stand_frame);
+    model.interpolate_tag(&primary, 0, 0, 0.0).or_else(|| {
+        (stand_frame != 0)
+            .then(|| model.interpolate_tag("tag_stand", 0, 0, 0.0))
+            .flatten()
+    })
+}
+
+/// Resolved presentation of a dropped / spinning `ET_ITEM` (`CG_Item`, `cg_ents.c:823-934`, #404).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ItemPresentation<'a> {
+    pub model: &'a str,
+    pub stand: Option<&'a str>,
+    pub stand_frame: i32,
+    pub angles_deg: glam::Vec3,
+    pub scale: Vec3,
+}
+
+/// Resolves model path, stand placement, `EF_SPINNING` yaw, `droppedAnglesHack` roll, and `1.5x`
+/// weapon item scale for an `ET_ITEM` (`CG_Item`, `cg_ents.c:823-934`, #404).
+///
+/// When `model2` (`state.modelindex2 != 0`) is present on an `ItemType::Weapon` item, it overrides
+/// only the rendered model path while preserving `1.5x` scale, stand placement, and
+/// `droppedAnglesHack`.
+#[allow(clippy::too_many_arguments)]
+#[must_use]
+pub fn resolve_item_presentation<'a>(
+    item_type: ItemType,
+    default_model: Option<&'a str>,
+    model2: Option<&'a str>,
+    weapon_file: Option<&'a WeaponFile>,
+    e_flags: i32,
+    ground_entity_num: i32,
+    frame: i32,
+    angles_deg: glam::Vec3,
+    cg_time_ms: i32,
+    last_spin_angles: Option<&mut Option<glam::Vec3>>,
+) -> Option<ItemPresentation<'a>> {
+    let mut angles = angles_deg;
+    let spinning = e_flags & EF_SPINNING != 0;
+    if item_type == ItemType::Weapon {
+        let pickup = weapon_file
+            .and_then(|f| {
+                f.pickup_model
+                    .as_deref()
+                    .or(f.third_person.model.as_deref())
+            })
+            .or(default_model);
+        let model = model2.or(pickup)?;
+        let stand = (!is_mds_model_path(model))
+            .then(|| weapon_file.and_then(|f| f.stand_model.as_deref()))
+            .flatten();
+        if spinning {
+            if ground_entity_num == ENTITYNUM_NONE {
+                angles = auto_angles_slow(cg_time_ms);
+                if let Some(saved) = last_spin_angles {
+                    *saved = Some(angles);
+                }
+            } else if let Some(saved) = last_spin_angles.and_then(|s| *s) {
+                angles = saved;
+            }
+        }
+        if stand.is_none() && weapon_file.is_some_and(|f| f.dropped_angles_hack) {
+            angles.z += 90.0;
+        }
+        Some(ItemPresentation {
+            model,
+            stand,
+            stand_frame: if stand.is_some() { frame } else { 0 },
+            angles_deg: angles,
+            scale: Vec3::splat(1.5),
+        })
+    } else {
+        if spinning {
+            angles = auto_angles_slow(cg_time_ms);
+        }
+        let model = model2
+            .or(default_model)
+            .or_else(|| (item_type == ItemType::Team).then_some(OBJECTIVE_MODEL))?;
+        Some(ItemPresentation {
+            model,
+            stand: None,
+            stand_frame: 0,
+            angles_deg: angles,
+            scale: Vec3::ONE,
+        })
     }
 }
 
@@ -1073,9 +1214,14 @@ enum LiveVisual {
         rank: u8,
         undressed: bool,
     },
-    /// Projectile model (a small sphere when the model is missing), optionally drawn with a
-    /// `customShader` (the [`CONSTRUCTION_SHADER`] of a [`LandmineLook::Ghost`] mine).
-    Missile(Option<String>, Option<&'static str>),
+    /// Projectile model (a small sphere when the model is missing), optionally with a team `.skin`
+    /// (`missileAxisSkin` / `missileAlliedSkin`) or `customShader` (`CONSTRUCTION_SHADER` for
+    /// [`LandmineLook::Ghost`]).
+    Missile {
+        path: Option<String>,
+        skin: Option<String>,
+        shader: Option<&'static str>,
+    },
     /// Vertex model (`.md3` / `.mdc`) with an optional `customSkin` (`CS_SKINS`),
     /// `customShader` ([`CONSTRUCTION_SHADER`]), and whether the entity requires per-entity
     /// frame animation (`VertexModelInstance`, #356) rather than shared static LOD meshes.
@@ -1087,10 +1233,11 @@ enum LiveVisual {
     },
     /// Legacy skeletal `.mds` model.
     MdsModel(String),
-    /// Dropped weapon positioned on its stand model's `tag_stand` (`CG_Item`).
+    /// Dropped weapon positioned on its stand model's `tag_stand` / `tag_stand{frame}` (`CG_Item`).
     OnStand {
         model: String,
         stand: String,
+        stand_frame: i32,
     },
     /// Health (`true`) or ammo (`false`) supply cabinet stand plus `0..=6` stocked packs
     /// attached to the stand's tags (`CG_Cabinet`, #380).
@@ -1124,7 +1271,11 @@ enum LiveVisualRef<'a> {
         rank: u8,
         undressed: bool,
     },
-    Missile(Option<&'a str>, Option<&'static str>),
+    Missile {
+        path: Option<&'a str>,
+        skin: Option<&'a str>,
+        shader: Option<&'static str>,
+    },
     Model {
         path: &'a str,
         skin: Option<&'a str>,
@@ -1135,6 +1286,7 @@ enum LiveVisualRef<'a> {
     OnStand {
         model: &'a str,
         stand: &'a str,
+        stand_frame: i32,
     },
     Cabinet {
         health: bool,
@@ -1170,7 +1322,18 @@ impl LiveVisual {
                     undressed: ub,
                 },
             ) => ra == rb && ua == ub && a.as_str() == b.as_ref(),
-            (Self::Missile(a, sa), LiveVisualRef::Missile(b, sb)) => a.as_deref() == *b && sa == sb,
+            (
+                Self::Missile {
+                    path: a,
+                    skin: ka,
+                    shader: sa,
+                },
+                LiveVisualRef::Missile {
+                    path: b,
+                    skin: kb,
+                    shader: sb,
+                },
+            ) => a.as_deref() == *b && ka.as_deref() == *kb && sa == sb,
             (
                 Self::Model {
                     path: a,
@@ -1190,12 +1353,14 @@ impl LiveVisual {
                 Self::OnStand {
                     model: am,
                     stand: ast,
+                    stand_frame: af,
                 },
                 LiveVisualRef::OnStand {
                     model: bm,
                     stand: bst,
+                    stand_frame: bf,
                 },
-            ) => am.as_str() == *bm && ast.as_str() == *bst,
+            ) => am.as_str() == *bm && ast.as_str() == *bst && af == bf,
             (
                 Self::Cabinet {
                     health: ah,
@@ -1250,7 +1415,11 @@ impl<'a> LiveVisualRef<'a> {
                 rank,
                 undressed,
             },
-            Self::Missile(p, shader) => LiveVisual::Missile(p.map(str::to_owned), shader),
+            Self::Missile { path, skin, shader } => LiveVisual::Missile {
+                path: path.map(str::to_owned),
+                skin: skin.map(str::to_owned),
+                shader,
+            },
             Self::Model {
                 path,
                 skin,
@@ -1263,9 +1432,14 @@ impl<'a> LiveVisualRef<'a> {
                 animated,
             },
             Self::MdsModel(p) => LiveVisual::MdsModel(p.to_owned()),
-            Self::OnStand { model, stand } => LiveVisual::OnStand {
+            Self::OnStand {
+                model,
+                stand,
+                stand_frame,
+            } => LiveVisual::OnStand {
                 model: model.to_owned(),
                 stand: stand.to_owned(),
+                stand_frame,
             },
             Self::Cabinet { health, stock } => LiveVisual::Cabinet { health, stock },
             Self::Beam { color_rgb } => LiveVisual::Beam { color_rgb },
@@ -1523,6 +1697,8 @@ pub struct LiveWorld {
     dynamite_seen: HashMap<i32, i32>,
     /// Per-entity smoothed travel direction for rifle grenades (`CG_LerpRifleGrenadeDir`, #393).
     rifle_grenade_dirs: HashMap<i32, RifleGrenadeDirState>,
+    /// Last airborne spin angles (`cent->lastLerpAngles`) of `EF_SPINNING` weapon items (#404).
+    item_spin_angles: HashMap<i32, Option<glam::Vec3>>,
 }
 
 /// Marker of a live-only inline brush submodel part spawned by [`sync_live_brush_instances`].
@@ -2271,9 +2447,9 @@ fn spawn_visual(
                 Some(LightgridLit::new()),
             );
         }
-        LiveVisual::Missile(path, shader) => {
+        LiveVisual::Missile { path, skin, shader } => {
             let spawned = path.as_deref().is_some_and(|p| {
-                let parts = model_parts_q3(assets, weapons, ctx, p, None, *shader);
+                let parts = model_parts_q3(assets, weapons, ctx, p, skin.as_deref(), *shader);
                 let local = Transform::IDENTITY;
                 spawn_model_children(commands, root, ctx, &parts, local, transform.scale, false)
             });
@@ -2370,12 +2546,16 @@ fn spawn_visual(
                 }
             }
         }
-        LiveVisual::OnStand { model, stand } => {
-            // `CG_PositionEntityOnTag(&ent, &stand, "tag_stand")`.
+        LiveVisual::OnStand {
+            model,
+            stand,
+            stand_frame,
+        } => {
+            // `CG_PositionEntityOnTag(&ent, &stand, "tag_stand" / "tag_stand<frame>")`.
             let local = ctx
                 .vfs
                 .and_then(|vfs| weapons.model(vfs, stand))
-                .and_then(|m| m.interpolate_tag("tag_stand", 0, 0, 0.0))
+                .and_then(|m| resolve_stand_tag(&m, *stand_frame))
                 .map_or(Transform::IDENTITY, |tag| tag_transform_to_bevy(&tag));
             let parts = model_parts_q3(assets, weapons, ctx, model, None, None);
             let scale = transform.scale;
@@ -2957,6 +3137,7 @@ pub fn sync_live_entities_system(
             world.model_frames.clear();
             world.dynamite_seen.clear();
             world.rifle_grenade_dirs.clear();
+            world.item_spin_angles.clear();
             // Release match-scoped GPU model/material caches on disconnect to menus (#372).
             world.assets.sync_map(None);
             weapons.sync_gpu_state(
@@ -3245,7 +3426,12 @@ pub fn sync_live_entities_system(
                         .or_else(|| player_character(team, class, powerups));
                     (path, team, rank, powerups)
                 };
-                character_team = Some(uniform_team(team, powerups));
+                let held_weapon = if is_local && ent.is_none() {
+                    ps.weapon
+                } else {
+                    ent.map_or(0, |e| e.weapon)
+                };
+                character_team = Some(held_weapon_skin_team(team, held_weapon, powerups));
                 match path {
                     Some(path) => (
                         LiveVisualRef::Character {
@@ -3267,35 +3453,48 @@ pub fn sync_live_entities_system(
                     continue;
                 };
                 let model2 = state.and_then(|s| cs_model_ref(&session, s.modelindex2));
-                let mut angles = *angles_deg;
-                let visual = match (model2, item.item_type, ctx.vfs) {
-                    (Some(path), ..) if is_mds_model_path(path) => LiveVisualRef::MdsModel(path),
-                    (Some(path), ..) => LiveVisualRef::model(path),
-                    (None, ItemType::Weapon, Some(vfs)) => {
-                        let assets =
-                            &**weapon_assets_holder.insert(weapons.weapon(vfs, item.weapon as i32));
-                        scale = Vec3::splat(1.5);
-                        let pickup = assets.pickup_model().or(item.model());
-                        match (pickup, assets.file.stand_model.as_deref()) {
-                            (Some(model), Some(stand)) => LiveVisualRef::OnStand { model, stand },
-                            (Some(model), None) => {
-                                if assets.file.dropped_angles_hack {
-                                    angles.z += 90.0;
-                                }
-                                LiveVisualRef::model(model)
-                            }
-                            (None, _) => continue,
-                        }
-                    }
-                    (None, ItemType::Team, _) => {
-                        LiveVisualRef::model(item.model().unwrap_or(OBJECTIVE_MODEL))
-                    }
-                    (None, _, _) => match item.model() {
-                        Some(path) => LiveVisualRef::model(path),
-                        None => continue,
-                    },
+                let weapon_file = if item.item_type == ItemType::Weapon
+                    && let Some(vfs) = ctx.vfs
+                {
+                    Some(
+                        &weapon_assets_holder
+                            .insert(weapons.weapon(vfs, item.weapon as i32))
+                            .file,
+                    )
+                } else {
+                    None
                 };
-                (visual, model_rotation(angles))
+                let ground_entity_num = state.map_or(ENTITYNUM_NONE, |s| s.ground_entity_num);
+                let item_frame = state.map_or(0, |s| s.frame);
+                let last_spin = (item.item_type == ItemType::Weapon && e_flags & EF_SPINNING != 0)
+                    .then(|| world.item_spin_angles.entry(*entity_num).or_insert(None));
+                let Some(pres) = resolve_item_presentation(
+                    item.item_type,
+                    item.model(),
+                    model2,
+                    weapon_file,
+                    e_flags,
+                    ground_entity_num,
+                    item_frame,
+                    *angles_deg,
+                    frame.cg_time_ms,
+                    last_spin,
+                ) else {
+                    continue;
+                };
+                scale = pres.scale;
+                let visual = if is_mds_model_path(pres.model) {
+                    LiveVisualRef::MdsModel(pres.model)
+                } else if let Some(stand) = pres.stand {
+                    LiveVisualRef::OnStand {
+                        model: pres.model,
+                        stand,
+                        stand_frame: pres.stand_frame,
+                    }
+                } else {
+                    LiveVisualRef::model(pres.model)
+                };
+                (visual, model_rotation(pres.angles_deg))
             }
             EntityVisualKind::Missile => {
                 let w = weapon.map_or_else(|| ent.map_or(0, |e| e.weapon), |w| w as i32);
@@ -3361,19 +3560,27 @@ pub fn sync_live_entities_system(
                                 (LiveVisualRef::model(flag), mine_flag_rotation(*angles_deg))
                             }
                             None => (
-                                LiveVisualRef::Missile(assets.file.missile_model.as_deref(), None),
+                                LiveVisualRef::Missile {
+                                    path: assets.file.missile_model.as_deref(),
+                                    skin: missile_team_skin(team, &assets.file),
+                                    shader: None,
+                                },
                                 missile_rot,
                             ),
                         }
                     }
                     _ => {
-                        let path = if *e_type == ET_FLAMEBARREL {
-                            Some(FLAMEBARREL_MODEL)
+                        let (path, skin) = if *e_type == ET_FLAMEBARREL {
+                            (Some(FLAMEBARREL_MODEL), None)
                         } else {
-                            assets.and_then(|a| a.file.missile_model.as_deref())
+                            let team = ent.map_or(0, |e| e.team_num);
+                            (
+                                assets.and_then(|a| a.file.missile_model.as_deref()),
+                                assets.and_then(|a| missile_team_skin(team, &a.file)),
+                            )
                         };
                         let shader = (look == LandmineLook::Ghost).then_some(CONSTRUCTION_SHADER);
-                        (LiveVisualRef::Missile(path, shader), missile_rot)
+                        (LiveVisualRef::Missile { path, skin, shader }, missile_rot)
                     }
                 };
                 (visual, rot)
@@ -3706,31 +3913,21 @@ pub fn sync_live_entities_system(
     world
         .rifle_grenade_dirs
         .retain(|num, _| scratch.seen_riflenades.contains(num));
+    world
+        .item_spin_angles
+        .retain(|num, _| world.spawned.contains_key(num));
 
-    // Scripted `CS_DLIGHTS` light styles: one pooled point light per lit entity, despawned as
-    // soon as the cgame stops emitting it (switched off, out of the snapshot, map change).
-    scratch.lights.clear();
-    if dynamic_lights {
-        scratch
-            .lights
-            .extend(scripted_frame_lights(&frame.output.render));
-        world
-            .dynamite_seen
-            .retain(|num, _| scratch.dynamite.iter().any(|(n, ..)| n == num));
-        for &(entity_num, origin, effect1_time) in &scratch.dynamite {
-            let seen = *world
-                .dynamite_seen
-                .entry(entity_num)
-                .or_insert(frame.cg_time_ms);
-            scratch.lights.push(dynamite_light(
-                entity_num,
-                origin,
-                effect1_time,
-                seen,
-                frame.cg_time_ms,
-            ));
-        }
-    }
+    // Scripted `CS_DLIGHTS` light styles are gated by `r_dynamiclight`, while dynamite fuse glow
+    // (`CG_DynamiteTrail`, `REF_FORCE_DLIGHT`) is always emitted even under `r_dynamiclight 0`
+    // (#396).
+    collect_frame_lights(
+        &frame.output.render,
+        &scratch.dynamite,
+        &mut world.dynamite_seen,
+        frame.cg_time_ms,
+        dynamic_lights,
+        &mut scratch.lights,
+    );
     sync_scripted_dlights(
         &mut commands,
         &scratch.lights,
@@ -4069,6 +4266,34 @@ pub fn dynamite_light(
         color,
         intensity,
         radius: 320.0,
+    }
+}
+
+/// Collects this frame's dynamic lights into `out`: ordinary scripted `CS_DLIGHTS` obey
+/// `dynamic_lights` (`r_dynamiclight`), while dynamite fuse glow (`REF_FORCE_DLIGHT` in
+/// `CG_DynamiteTrail`) is always preserved even when `r_dynamiclight 0` (#396).
+pub fn collect_frame_lights(
+    render: &[CGameRenderEvent],
+    dynamite: &[(i32, glam::Vec3, i32)],
+    dynamite_seen: &mut HashMap<i32, i32>,
+    cg_time_ms: i32,
+    dynamic_lights: bool,
+    out: &mut Vec<FrameLight>,
+) {
+    out.clear();
+    if dynamic_lights {
+        out.extend(scripted_frame_lights(render));
+    }
+    dynamite_seen.retain(|num, _| dynamite.iter().any(|(n, ..)| n == num));
+    for &(entity_num, origin, effect1_time) in dynamite {
+        let seen = *dynamite_seen.entry(entity_num).or_insert(cg_time_ms);
+        out.push(dynamite_light(
+            entity_num,
+            origin,
+            effect1_time,
+            seen,
+            cg_time_ms,
+        ));
     }
 }
 
@@ -6757,5 +6982,207 @@ mod tests {
             None,
         );
         assert!(mine_rot.angle_between(model_rotation(mine_angles)) < 1e-5);
+    }
+
+    #[test]
+    fn r_dynamiclight_zero_preserves_dynamite_glow_while_suppressing_normal_dlights() {
+        let render = vec![CGameRenderEvent::ScriptedLight {
+            entity_num: 12,
+            origin: glam::Vec3::new(10.0, 20.0, 30.0),
+            color: [1.0, 0.8, 0.4],
+            intensity: 0.9,
+            radius: 250.0,
+        }];
+        let dynamite = vec![
+            (55, glam::Vec3::new(100.0, 0.0, 0.0), 10_000), // armed -> red
+            (56, glam::Vec3::new(200.0, 0.0, 0.0), 0),      // unarmed -> yellow
+        ];
+        let mut seen = HashMap::new();
+        let mut out = Vec::new();
+
+        // `r_dynamiclight 0`: suppresses ordinary scripted dlights, preserves both dynamite glows.
+        collect_frame_lights(&render, &dynamite, &mut seen, 11_000, false, &mut out);
+        assert_eq!(out.len(), 2);
+        assert!(out.iter().all(|l| l.key < 0), "only dynamite lights remain");
+        assert_eq!(out[0].color, [1.0, 0.0, 0.0]);
+        assert_eq!(out[1].color, [1.0, 1.0, 0.0]);
+
+        // `r_dynamiclight 1`: includes both ordinary scripted dlights and dynamite glows.
+        collect_frame_lights(&render, &dynamite, &mut seen, 11_000, true, &mut out);
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[0].key, 12);
+    }
+
+    #[test]
+    fn missile_team_skins_and_disguised_satchel_exemption() {
+        let satchel = WeaponFile {
+            missile_axis_skin: Some("models/multiplayer/satchel/satchel_axis.skin".into()),
+            missile_allied_skin: Some("models/multiplayer/satchel/satchel_allied.skin".into()),
+            ..WeaponFile::default()
+        };
+
+        assert_eq!(
+            missile_team_skin(CgTeam::Axis as i32, &satchel),
+            Some("models/multiplayer/satchel/satchel_axis.skin")
+        );
+        assert_eq!(
+            missile_team_skin(CgTeam::Allies as i32, &satchel),
+            Some("models/multiplayer/satchel/satchel_allied.skin")
+        );
+        assert_eq!(missile_team_skin(CgTeam::Spectator as i32, &satchel), None);
+
+        // `LiveVisual::matches` distinguishes missiles whose team skins differ.
+        let axis_vis = LiveVisual::Missile {
+            path: Some("satchel.md3".into()),
+            skin: Some("satchel_axis.skin".into()),
+            shader: None,
+        };
+        let allied_ref = LiveVisualRef::Missile {
+            path: Some("satchel.md3"),
+            skin: Some("satchel_allied.skin"),
+            shader: None,
+        };
+        assert!(!axis_vis.matches(&allied_ref));
+
+        // Disguised Covert Ops holding `WP_SATCHEL` keeps their true team skin in 3P, whereas
+        // any other weapon flips to the disguised uniform team.
+        let disguised = 1 << PW_OPS_DISGUISED;
+        assert_eq!(
+            held_weapon_skin_team(CgTeam::Allies, WP_SATCHEL, disguised),
+            CgTeam::Allies as i32
+        );
+        assert_eq!(
+            held_weapon_skin_team(CgTeam::Axis, WP_SATCHEL, disguised),
+            CgTeam::Axis as i32
+        );
+        assert_eq!(
+            held_weapon_skin_team(CgTeam::Allies, 10, disguised),
+            CgTeam::Axis as i32
+        );
+        assert_eq!(
+            held_weapon_skin_team(CgTeam::Axis, 10, disguised),
+            CgTeam::Allies as i32
+        );
+    }
+
+    #[test]
+    fn dropped_item_stand_tag_spinning_and_modelindex2_weapon_rules() {
+        // `tag_stand{frame}` resolution with fallback to `tag_stand`.
+        assert_eq!(stand_tag_name(0), "tag_stand");
+        assert_eq!(stand_tag_name(2), "tag_stand2");
+        let stand_model = Md3Model {
+            name: "stand".to_owned(),
+            flags: 0,
+            num_tags: 2,
+            frames: vec![etgold_models::Md3Frame {
+                mins: glam::Vec3::ZERO,
+                maxs: glam::Vec3::ONE,
+                local_origin: glam::Vec3::ZERO,
+                radius: 1.0,
+                name: String::new(),
+            }],
+            tag_names: vec!["tag_stand".to_owned(), "tag_stand2".to_owned()],
+            tag_poses: vec![
+                TagPose {
+                    origin: glam::Vec3::new(1.0, 0.0, 0.0),
+                    axis: glam::Mat3::IDENTITY,
+                },
+                TagPose {
+                    origin: glam::Vec3::new(5.0, 0.0, 0.0),
+                    axis: glam::Mat3::IDENTITY,
+                },
+            ],
+            surfaces: Vec::new(),
+        };
+        let t0 = resolve_stand_tag(&stand_model, 0).expect("tag_stand");
+        assert!((t0.origin.x - 1.0).abs() < 1e-4);
+        let t2 = resolve_stand_tag(&stand_model, 2).expect("tag_stand2");
+        assert!((t2.origin.x - 5.0).abs() < 1e-4);
+        let fallback = resolve_stand_tag(&stand_model, 9).expect("fallback to tag_stand");
+        assert!((fallback.origin.x - 1.0).abs() < 1e-4);
+
+        // `ItemType::Weapon` with `modelindex2 != 0` overrides only the model path while
+        // preserving 1.5x scale, stand placement, and `droppedAnglesHack`.
+        let with_stand = WeaponFile {
+            stand_model: Some("models/weapons2/mp40/mp40_stand.mdc".into()),
+            pickup_model: Some("models/weapons2/mp40/ss_mp40.md3".into()),
+            ..WeaponFile::default()
+        };
+        let mut spin_cache = None;
+        let pres = resolve_item_presentation(
+            ItemType::Weapon,
+            Some("default.md3"),
+            Some("models/custom/alt_mp40.md3"),
+            Some(&with_stand),
+            EF_SPINNING,
+            ENTITYNUM_NONE,
+            2,
+            glam::Vec3::ZERO,
+            1024,
+            Some(&mut spin_cache),
+        )
+        .expect("weapon item");
+        assert_eq!(pres.model, "models/custom/alt_mp40.md3");
+        assert_eq!(pres.stand, Some("models/weapons2/mp40/mp40_stand.mdc"));
+        assert_eq!(pres.stand_frame, 2);
+        assert_eq!(pres.scale, Vec3::splat(1.5));
+        assert!((pres.angles_deg.y - auto_angles_slow(1024).y).abs() < 1e-4);
+
+        // Once landed (`ground_entity_num != ENTITYNUM_NONE`), tossed weapon keeps its last yaw.
+        let landed = resolve_item_presentation(
+            ItemType::Weapon,
+            Some("default.md3"),
+            Some("models/custom/alt_mp40.md3"),
+            Some(&with_stand),
+            EF_SPINNING,
+            0,
+            2,
+            glam::Vec3::ZERO,
+            2048,
+            Some(&mut spin_cache),
+        )
+        .expect("landed weapon item");
+        assert!((landed.angles_deg.y - auto_angles_slow(1024).y).abs() < 1e-4);
+
+        // Standless weapon with `droppedAnglesHack` and `modelindex2 != 0` still gets +90 roll
+        // and 1.5x scale.
+        let hacked = WeaponFile {
+            dropped_angles_hack: true,
+            ..WeaponFile::default()
+        };
+        let flat = resolve_item_presentation(
+            ItemType::Weapon,
+            None,
+            Some("models/custom/kar98.md3"),
+            Some(&hacked),
+            0,
+            0,
+            0,
+            glam::Vec3::new(0.0, 45.0, 0.0),
+            0,
+            None,
+        )
+        .expect("standless weapon");
+        assert_eq!(flat.model, "models/custom/kar98.md3");
+        assert_eq!(flat.stand, None);
+        assert_eq!(flat.scale, Vec3::splat(1.5));
+        assert!((flat.angles_deg.z - 90.0).abs() < 1e-4);
+
+        // Non-weapon `EF_SPINNING` item always rotates with `auto_angles_slow` at 1.0x scale.
+        let spinning_item = resolve_item_presentation(
+            ItemType::Team,
+            Some("models/multiplayer/secretdocs/secretdocs.md3"),
+            None,
+            None,
+            EF_SPINNING,
+            0,
+            0,
+            glam::Vec3::ZERO,
+            2048,
+            None,
+        )
+        .expect("spinning objective");
+        assert_eq!(spinning_item.scale, Vec3::ONE);
+        assert!((spinning_item.angles_deg.y - auto_angles_slow(2048).y).abs() < 1e-4);
     }
 }
