@@ -697,6 +697,10 @@ pub struct PredictionState {
     predicted_pmove: PmovePlayerState,
     predicted_error: Vec3,
     predicted_error_time: i32,
+    /// Raw reconciliation shift measured by the latest prediction pass (`old - new` at the
+    /// previous prediction's command time; zero when no error was measured). Lets render-side
+    /// sub-tick interpolation move its cached previous-tick origin onto the corrected chain.
+    frame_correction: Vec3,
     /// Smoothing decay window in milliseconds (`cg_errordecay`, default `100`).
     pub error_decay_ms: i32,
     /// Magnitude (Quake units) of the latest server-vs-client prediction error (for netgraph).
@@ -807,6 +811,7 @@ impl PredictionState {
             predicted_pmove: PmovePlayerState::default(),
             predicted_error: Vec3::ZERO,
             predicted_error_time: 0,
+            frame_correction: Vec3::ZERO,
             error_decay_ms: DEFAULT_ERROR_DECAY_MS,
             last_prediction_error: 0.0,
             pmove_config,
@@ -1057,6 +1062,17 @@ impl PredictionState {
         self.predicted_error
     }
 
+    /// Raw origin shift (`old - new`) the latest prediction pass applied when it reconciled
+    /// last frame's prediction with the replay (zero if nothing was measured this pass).
+    ///
+    /// The visible part of this shift is hidden by [`Self::decayed_error_offset`]; render-side
+    /// caches of earlier predicted origins (sub-tick interpolation) must subtract it so they
+    /// stay on the same chain as [`Self::predicted_player_state`]. Taking it clears it, so a
+    /// frame without a prediction pass never re-applies a stale shift.
+    pub fn take_frame_correction(&mut self) -> Vec3 {
+        std::mem::take(&mut self.frame_correction)
+    }
+
     /// Reconcile against `authoritative_ps` and replay all buffered `UserCmd`s with
     /// `cmd.server_time > authoritative_ps.command_time` through `etgold_physics::pmove`.
     ///
@@ -1124,6 +1140,7 @@ impl PredictionState {
         self.stats.last_mismatch = 0;
         self.stats.exceeded_cmd_backup = false;
         self.stats.messages.clear();
+        self.frame_correction = Vec3::ZERO;
 
         // `cg.thisFrameTeleport` (`CG_TransitionSnapshot`): the teleport bit flipped between the
         // previous snapshot and this one. A snapshot keeps its `eFlags` for every frame it is
@@ -1701,6 +1718,7 @@ impl PredictionState {
         if old_origin != adjusted {
             self.miss(SHOWMISS_ERRORS, || "Prediction error.".to_owned());
         }
+        self.frame_correction = old_origin - adjusted;
         self.apply_error(old_origin - adjusted, frame.cg_time, cg_old_time);
     }
 
