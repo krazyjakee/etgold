@@ -160,6 +160,13 @@ impl PureState {
     ///
     /// Canonical id Tech 3 order: `"cp <server_id> <cgame_pure> <ui_pure> @ [<ref_pure>...] <digest>"`
     /// where `digest = checksum_feed ^ xor(ref_pures) ^ num_ref_pures`.
+    ///
+    /// `CL_SendPureChecksums` formats into `cMsg[MAX_INFO_VALUE]`, so the command never exceeds
+    /// [`MAX_CP_COMMAND_LEN`] bytes. The engine simply truncates there, which on pak-heavy servers
+    /// cuts off the trailing digest and gets the client kicked as unpure. Instead, referenced
+    /// checksums that would not fit are left out and the digest covers only the emitted ones:
+    /// `SV_VerifyPaks_f` only requires every sent checksum to be a server pak and the digest to
+    /// match what was sent.
     #[must_use]
     pub fn build_cp_command_with_modules(
         &self,
@@ -167,23 +174,33 @@ impl PureState {
         cgame_pure_checksum: Option<i32>,
         ui_pure_checksum: Option<i32>,
     ) -> String {
-        let mut digest = self.checksum_feed as i32;
-        let mut tokens = Vec::with_capacity(self.referenced_pure_checksums.len() + 4);
-        if let Some(cgame_pure) = cgame_pure_checksum {
-            tokens.push(cgame_pure.to_string());
+        let mut command = format!("cp {server_id}");
+        for pure in [cgame_pure_checksum, ui_pure_checksum]
+            .into_iter()
+            .flatten()
+        {
+            command.push_str(&format!(" {pure}"));
         }
-        if let Some(ui_pure) = ui_pure_checksum {
-            tokens.push(ui_pure.to_string());
-        }
-        tokens.push("@".to_owned());
+        command.push_str(" @");
+
+        let checksum_feed = self.checksum_feed as i32;
+        let mut xor = 0i32;
+        let mut emitted = 0usize;
         for &pure in &self.referenced_pure_checksums {
-            digest ^= pure;
-            tokens.push(pure.to_string());
+            let next_xor = xor ^ pure;
+            let next_digest = checksum_feed ^ next_xor ^ (emitted as i32 + 1);
+            let token = format!(" {pure}");
+            let tail = format!(" {next_digest}");
+            if command.len() + token.len() + tail.len() > MAX_CP_COMMAND_LEN {
+                break;
+            }
+            command.push_str(&token);
+            xor = next_xor;
+            emitted += 1;
         }
-        digest ^= self.referenced_pure_checksums.len() as i32;
-        tokens.push(digest.to_string());
-        let mut command = format!("cp {server_id} {}", tokens.join(" "));
-        // `CL_SendPureChecksums` formats into `cMsg[MAX_INFO_VALUE]`; the command is ASCII.
+        let digest = checksum_feed ^ xor ^ emitted as i32;
+        command.push_str(&format!(" {digest}"));
+        // Only reachable with an absurd prefix; never emit more than the engine buffer holds.
         command.truncate(MAX_CP_COMMAND_LEN);
         command
     }

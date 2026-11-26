@@ -157,7 +157,7 @@ impl DownloadBlock {
 /// Decoded `svc_download` payload (UDP block, WWW redirect, or server download error).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DownloadMessage {
-    /// Legacy UDP block transfer (`block >= 0`).
+    /// Legacy UDP block transfer (any block index other than `DLTYPE_WWW`).
     Block(DownloadBlock),
     /// ET `DLTYPE_WWW` (`block == -1`) HTTP redirect (`sv_wwwBaseURL`).
     WwwRedirect {
@@ -531,12 +531,8 @@ pub fn parse_download(reader: &mut MsgReader<'_>) -> Result<DownloadMessage, Net
         return Ok(DownloadMessage::WwwRedirect { url, size, flags });
     }
 
-    if block_raw < 0 {
-        return Err(NetError::Protocol(format!(
-            "invalid svc_download block index {block_raw}"
-        )));
-    }
-
+    // `SV_WriteDownloadToClient` writes its `int` block counter as a 16-bit short: past -1
+    // (`DLTYPE_WWW`) the index is unsigned, so `.pk3`s beyond 32,768 blocks stay in sequence.
     let block = block_raw as u16;
     let total_size = if block == 0 {
         let size = reader.read_long()?;
@@ -904,11 +900,28 @@ mod tests {
     }
 
     #[test]
-    fn malformed_downloads_are_rejected() {
-        // Only -1 is a valid negative block number.
-        let bad_block = bitstream(|w| w.write_short(-2).unwrap());
-        assert!(matches!(download(&bad_block), Err(NetError::Protocol(_))));
+    fn download_block_indices_past_i16_max_are_unsigned() {
+        for block in [32_767u16, 32_768, 40_000, 65_534] {
+            let bytes = bitstream(|w| {
+                w.write_short(block as i16).unwrap();
+                w.write_short(2).unwrap();
+                w.write_data(b"ab").unwrap();
+            });
+            let expected = DownloadBlock {
+                block,
+                total_size: None,
+                data: b"ab".to_vec(),
+            };
+            assert_eq!(
+                download(&bytes).unwrap(),
+                DownloadMessage::Block(expected),
+                "{block}"
+            );
+        }
+    }
 
+    #[test]
+    fn malformed_downloads_are_rejected() {
         // Negative chunk length.
         let bad_len = bitstream(|w| {
             w.write_short(3).unwrap();
