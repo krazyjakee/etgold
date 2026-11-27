@@ -3291,6 +3291,9 @@ fn render_console_tab(ui: &mut egui::Ui, cvars: &mut CvarRegistry) {
                 ui.label("Open speed (con_openspeed)");
                 cvar_slider_f32(ui, cvars, "con_openspeed", 1.0..=10.0);
                 ui.end_row();
+                ui.label("Draw notify lines (con_drawnotify)");
+                cvar_checkbox(ui, cvars, "con_drawnotify", "Enabled");
+                ui.end_row();
                 ui.label("Notify time (con_notifytime)");
                 cvar_slider_f32(ui, cvars, "con_notifytime", 0.0..=15.0);
                 ui.end_row();

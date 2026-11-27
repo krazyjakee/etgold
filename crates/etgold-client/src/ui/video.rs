@@ -787,16 +787,22 @@ pub fn render_video_confirm_system(
     let left = (deadline - time.elapsed_secs_f64()).max(0.0).ceil();
     let mut keep = ctx.input(|i| i.key_pressed(egui::Key::Enter));
     let mut revert = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+    let modal_w = 360.0;
+    let modal_frame =
+        et_ingame_frame().fill(egui::Color32::from_rgba_premultiplied(12, 15, 13, 246));
     egui::Window::new("KEEP DISPLAY SETTINGS?")
         .id(egui::Id::new("etgold_video_confirm_window"))
         .title_bar(false)
-        .frame(et_ingame_frame())
+        .frame(modal_frame)
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .collapsible(false)
         .resizable(false)
         .order(egui::Order::Foreground)
+        .default_width(modal_w)
+        .min_width(modal_w)
+        .max_width(modal_w)
         .show(ctx, |ui| {
-            ui.set_min_width(340.0);
+            ui.set_width(modal_w - 14.0);
             et_titlebar(ui, "KEEP DISPLAY SETTINGS?", |_| {});
             ui.add_space(8.0);
             ui.label(

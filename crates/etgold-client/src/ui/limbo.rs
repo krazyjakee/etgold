@@ -318,7 +318,7 @@ pub fn render_limbo_menu_system(
     let win_w = (viewport.x * 0.92).clamp(540.0, 1000.0);
     let win_h = (viewport.y * 0.90).clamp(420.0, 640.0);
 
-    egui::Window::new("LIMBO MENU")
+    let limbo_win = egui::Window::new("LIMBO MENU")
         .id(egui::Id::new("etgold_limbo_menu"))
         .title_bar(false)
         .frame(et_limbo_frame())
@@ -327,8 +327,6 @@ pub fn render_limbo_menu_system(
         .resizable(false)
         .fixed_size(egui::vec2(win_w, win_h))
         .show(ctx, |ui| {
-            paint_bevel_and_rivets(ui.painter(), ui.max_rect(), true);
-
             // Top brushed-steel Limbo header strip (`13_limbo_menu.png`):
             // COMMAND MAP + MISSION TIME / REINFORCEMENTS split-flap counters | PLAYER SETUP + XP.
             let spacing = ui.spacing().item_spacing.x;
@@ -521,6 +519,14 @@ pub fn render_limbo_menu_system(
                 });
             });
         });
+
+    if let Some(inner) = limbo_win {
+        paint_bevel_and_rivets(
+            &ctx.layer_painter(inner.response.layer_id),
+            inner.response.rect.shrink(1.0),
+            true,
+        );
+    }
 
     if let Some(id) = spawn_cmd {
         limbo.selected_spawn_id = id;
