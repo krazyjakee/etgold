@@ -218,6 +218,9 @@ fn enable_all_visual_lab_cvars(reg: &mut etgold_cvar::CvarRegistry) {
             "r_expMoodPreset" => {
                 reg.set(name, "golden_hour").unwrap();
             }
+            "r_expCrtCurvature" | "r_expCrtScanlines" => {
+                reg.set(name, "0.50").unwrap();
+            }
             _ => {
                 reg.set(name, "1").unwrap();
             }

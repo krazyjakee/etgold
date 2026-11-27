@@ -68,9 +68,10 @@ fn all_visual_lab_cvars_default_off_and_classic_bypasses_all() {
         vrr: true,
         motion_vectors: true,
         smooth_animations: true,
+        crt: true,
         ..Default::default()
     };
-    assert_eq!(all_on.enabled_feature_count(), 35);
+    assert_eq!(all_on.enabled_feature_count(), 36);
     assert!(
         all_on
             .effective(VisualPreset::Enhanced, Some("oasis"))
@@ -541,6 +542,7 @@ fn all_on_config() -> VisualLabConfig {
         vrr: true,
         motion_vectors: true,
         smooth_animations: true,
+        crt: true,
         ..Default::default()
     }
 }
@@ -551,7 +553,7 @@ fn feature_notes_cover_every_enabled_feature_and_report_bypasses() {
     let eff = cfg.effective(VisualPreset::Enhanced, Some("custom"));
     let notes = compute_feature_notes(&cfg, &eff, &notes_inputs());
     // One note per toggleable feature: every r_exp* cvar except the master switch, the per-map
-    // opt-out and the three intensity/strength sliders.
+    // opt-out and the intensity/strength/tuning sub-sliders.
     let expected: Vec<&str> = VISUAL_LAB_CVARS
         .iter()
         .map(|&(n, _)| n)
@@ -563,6 +565,8 @@ fn feature_notes_cover_every_enabled_feature_and_report_bypasses() {
                     | "r_expIblIntensity"
                     | "r_expVolumetricIntensity"
                     | "r_expMicroDetailStrength"
+                    | "r_expCrtCurvature"
+                    | "r_expCrtScanlines"
             )
         })
         .collect();
