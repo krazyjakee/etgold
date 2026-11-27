@@ -438,13 +438,13 @@ pub fn held_weapon_skin_team(team: CgTeam, weapon: i32, powerups: i32) -> i32 {
 /// Field Ops Signals Lv1 ammo packs (`item->giWeapon == WP_AMMO`, `density == 2`, no alternate
 /// `modelindex2`) apply `cg_weapons[WP_AMMO].modModels[0]`.
 #[must_use]
-pub fn dropped_item_custom_shader<'a>(
+pub fn dropped_item_custom_shader(
     item_type: ItemType,
     weapon: WeaponId,
     modelindex2: i32,
     density: i32,
-    weapon_file: Option<&'a WeaponFile>,
-) -> Option<&'a str> {
+    weapon_file: Option<&WeaponFile>,
+) -> Option<&str> {
     if modelindex2 == 0
         && item_type == ItemType::Weapon
         && weapon == WeaponId::AmmoPack

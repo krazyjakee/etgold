@@ -1897,9 +1897,11 @@ mod tests {
         assert!(!shooters.contains(&6));
 
         // Explicit hand selection (`anchor_for_hand`) resolves both hands independently.
-        let mut anchors = MuzzleAnchors::default();
-        anchors.first_person = Some((5, Vec3::X, Vec3::Z));
-        anchors.first_person_b = Some((Vec3::NEG_X, Vec3::Z));
+        let anchors = MuzzleAnchors {
+            first_person: Some((5, Vec3::X, Vec3::Z)),
+            first_person_b: Some((Vec3::NEG_X, Vec3::Z)),
+            ..MuzzleAnchors::default()
+        };
         assert_eq!(anchors.anchor_for_hand(5, false), Some((Vec3::X, Vec3::Z)));
         assert_eq!(
             anchors.anchor_for_hand(5, true),

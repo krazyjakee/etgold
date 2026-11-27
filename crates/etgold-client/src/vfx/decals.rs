@@ -624,8 +624,9 @@ fn build_decal_image(width: u32, height: u32, level0_srgba: Vec<u8>) -> Image {
     // Working buffer in linear RGB + linear alpha for halo-free alpha-weighted mip generation.
     let mut cur_w = w as usize;
     let mut cur_h = h as usize;
-    let mut cur_lin: Vec<[f32; 4]> = data
-        .chunks_exact(4)
+    let (pixels, _) = data.as_chunks::<4>();
+    let mut cur_lin: Vec<[f32; 4]> = pixels
+        .iter()
         .map(|px| {
             [
                 srgb_u8_to_linear(px[0]),

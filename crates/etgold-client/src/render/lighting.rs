@@ -1171,7 +1171,7 @@ fn lightgrid_keys(
         (lightgrid_tint_from_sample(sample), Some(sample))
     };
     let quantized = quantize_lightgrid_color(tint);
-    let current: &LightgridLit = &**lit;
+    let current: &LightgridLit = lit;
     if !force_refresh
         && current.keys.is_some()
         && current.last_quantized == quantized

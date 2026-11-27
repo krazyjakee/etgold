@@ -413,7 +413,7 @@ pub fn set_weapon_part_pose(
             }),
             _ => tag,
         }
-    } else if is_set_mg(weapon) && matches!(part_index, 1 | 2 | 3 | 4) {
+    } else if is_set_mg(weapon) && matches!(part_index, 1..=4) {
         // Deployed MG tripod `W_PART_2..=W_PART_5`: realign along `viewaxis[2]`.
         let world_delta = view_axis.z_axis * (0.6 * delta_pitch);
         TagPose {
