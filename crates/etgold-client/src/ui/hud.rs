@@ -1628,14 +1628,9 @@ pub fn update_hud_decor_system(
         }
     }
 
-    let frame_color = match hud.team {
-        Team::Axis => theme::ACCENT_CRIMSON,
-        Team::Allies => theme::ACCENT_ALLIES,
-        Team::Spectator => HUD_BORDER,
-    };
     for mut border in &mut frames {
-        if border.top != frame_color {
-            border.set_all(frame_color);
+        if border.top != Color::NONE && border.top != HUD_BORDER {
+            border.set_all(HUD_BORDER);
         }
     }
 }

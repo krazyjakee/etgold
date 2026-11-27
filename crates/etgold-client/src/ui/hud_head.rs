@@ -625,7 +625,9 @@ pub fn sync_hud_head_system(
 }
 
 /// Displays the rendered 3D HUD head image inside `HudPortraitFrame` when ready, otherwise falls
-/// back to the 2D class icon.
+/// back to the 2D class icon. When the 3D head is visible, clears the portrait frame's box
+/// background/border so the 3D head floats cleanly like stock W:ET (`14_ingame_hud_alive.png`).
+#[allow(clippy::type_complexity)]
 pub fn sync_hud_head_portrait_node_system(
     preview: Res<HudHeadPreview>,
     mut portrait_nodes: Query<(&mut ImageNode, &mut Visibility), With<HudHeadPortraitImage>>,
@@ -636,8 +638,13 @@ pub fn sync_hud_head_portrait_node_system(
             Without<HudHeadPortraitImage>,
         ),
     >,
+    mut frames: Query<
+        (&mut BackgroundColor, &mut BorderColor),
+        With<crate::ui::hud::HudPortraitFrame>,
+    >,
 ) {
     let active_image = preview.rig_ready.then(|| preview.image.clone()).flatten();
+    let head_visible = active_image.is_some();
     for (mut img_node, mut vis) in &mut portrait_nodes {
         if let Some(ref handle) = active_image {
             if img_node.image != *handle {
@@ -648,13 +655,26 @@ pub fn sync_hud_head_portrait_node_system(
             vis.set_if_neq(Visibility::Hidden);
         }
     }
-    let fallback_vis = if active_image.is_some() {
+    let fallback_vis = if head_visible {
         Visibility::Hidden
     } else {
         Visibility::Inherited
     };
     for mut vis in &mut fallbacks {
         vis.set_if_neq(fallback_vis);
+    }
+    for (mut bg, mut border) in &mut frames {
+        let (desired_bg, desired_border) = if head_visible {
+            (Color::NONE, Color::NONE)
+        } else {
+            (crate::ui::theme::HUD_BG, crate::ui::theme::HUD_BORDER)
+        };
+        if bg.0 != desired_bg {
+            bg.0 = desired_bg;
+        }
+        if border.top != desired_border {
+            border.set_all(desired_border);
+        }
     }
 }
 

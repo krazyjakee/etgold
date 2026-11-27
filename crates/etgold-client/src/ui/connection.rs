@@ -10,8 +10,9 @@ use crate::render::MapVfsResource;
 use crate::ui::browser::fit_rect_preserving_aspect;
 use crate::ui::state::UiScreen;
 use crate::ui::theme::{
-    egui_colors, et_cancel_button, et_close_x_button, et_ingame_frame, et_primary_button,
-    et_progress_bar, et_titlebar, label_quake_colored,
+    egui_colors, et_cancel_button, et_close_x_button, et_dossier_plate_frame, et_ingame_frame,
+    et_limbo_frame, et_parchment_frame, et_primary_button, et_progress_bar, et_titlebar,
+    label_quake_colored, paint_bevel_and_rivets,
 };
 use crate::ui::vfs_assets::{UiVfsImages, egui_texture, ensure_levelshot_loaded};
 
@@ -247,19 +248,24 @@ pub fn render_connection_ui_system(
     mut levelshot: Local<Option<(String, egui::TextureHandle)>>,
     mut password_focused: Local<bool>,
 ) {
-    // Resolve VFS map levelshot before borrowing `ctx_mut()` so we can register its egui texture.
+    // Resolve VFS map levelshot (or vintage Europe campaign map fallback) before `ctx_mut()`.
     let mut vfs_levelshot: Option<(egui::TextureId, egui::Vec2)> = None;
-    if *screen.get() == UiScreen::Connecting
-        && state.levelshot.is_none()
-        && !state.map.is_empty()
-        && let (Some(vfs), Some(images), Some(ui_images)) = (
-            vfs.as_deref(),
-            images.as_deref_mut(),
-            ui_images.as_deref_mut(),
-        )
-        && let Some(key) = ensure_levelshot_loaded(&vfs.vfs, &state.map, images, ui_images)
-    {
-        vfs_levelshot = egui_texture(&mut contexts, ui_images, &key);
+    let mut camp_map_tex: Option<(egui::TextureId, egui::Vec2)> = None;
+    if *screen.get() == UiScreen::Connecting {
+        if state.levelshot.is_none()
+            && !state.map.is_empty()
+            && let (Some(vfs), Some(images), Some(ui_images)) = (
+                vfs.as_deref(),
+                images.as_deref_mut(),
+                ui_images.as_deref_mut(),
+            )
+            && let Some(key) = ensure_levelshot_loaded(&vfs.vfs, &state.map, images, ui_images)
+        {
+            vfs_levelshot = egui_texture(&mut contexts, ui_images, &key);
+        }
+        if let Some(ui_images) = ui_images.as_deref() {
+            camp_map_tex = egui_texture(&mut contexts, ui_images, "gfx/loading/camp_map");
+        }
     }
 
     let Ok(ctx) = contexts.ctx_mut() else {
@@ -282,7 +288,8 @@ pub fn render_connection_ui_system(
             .as_ref()
             .filter(|(map, _)| *map == state.map)
             .map(|(_, h)| (h.id(), h.size_vec2()))
-            .or(vfs_levelshot);
+            .or(vfs_levelshot)
+            .or(camp_map_tex);
         if render_connecting_screen(ctx, &state, preview_tex) {
             actions.write(ConnectionUiAction::Abort);
         }
@@ -305,6 +312,7 @@ pub fn render_connection_ui_system(
 }
 
 /// Returns `true` when the user aborts.
+#[allow(clippy::too_many_lines)]
 fn render_connecting_screen(
     ctx: &egui::Context,
     state: &ConnectionUiState,
@@ -318,153 +326,288 @@ fn render_connecting_screen(
         .interactable(false)
         .show(ctx, |ui| {
             ui.painter()
-                .rect_filled(screen, egui::CornerRadius::ZERO, egui_colors::BG_DARK);
+                .rect_filled(screen, egui::CornerRadius::ZERO, egui::Color32::BLACK);
             ui.set_min_size(screen.size());
         });
 
-    let panel_w = (screen.width() - 64.0).clamp(380.0, 540.0);
+    let win_w = (screen.width() - 48.0).clamp(580.0, 960.0);
+    let win_h = (screen.height() - 56.0).clamp(380.0, 620.0);
     let header_title = match state.stage {
-        Some(ConnectStage::Loading | ConnectStage::WarmingPipelines) => "LOADING MAP",
-        Some(ConnectStage::Downloading) => "DOWNLOADING",
-        _ => "CONNECTING",
+        Some(ConnectStage::Loading | ConnectStage::WarmingPipelines) => "LOADING MAP...",
+        Some(ConnectStage::Downloading) => "DOWNLOADING...",
+        _ => "CONNECTING...",
     };
+
+    // Classic W:ET `ui_loadpanel.c` dossier split:
+    // Left (~63%): vintage Europe campaign map / map levelshot.
+    // Right (~37%): riveted gunmetal side panel with dark navy-slate header, aged parchment log,
+    // and recessed progress/control tray.
     egui::Window::new(header_title)
         .id(egui::Id::new("etgold_connecting_screen"))
         .title_bar(false)
-        .frame(et_ingame_frame())
+        .frame(et_limbo_frame())
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .collapsible(false)
         .resizable(false)
-        .default_width(panel_w)
-        .min_width(panel_w)
-        .max_width(panel_w)
+        .fixed_size(egui::vec2(win_w, win_h))
         .show(ctx, |ui| {
-            et_titlebar(ui, header_title, |ui| {
-                if state.elapsed_secs >= 2.0 {
-                    ui.label(
-                        egui::RichText::new(format!("{:.0}s", state.elapsed_secs))
-                            .monospace()
-                            .size(11.5)
-                            .color(egui_colors::TEXT_MUTED),
+            paint_bevel_and_rivets(ui.painter(), ui.max_rect(), true);
+            let gap = 8.0;
+            let total_w = ui.available_width();
+            let total_h = ui.available_height();
+            let left_w = ((total_w - gap) * 0.63).floor().max(260.0);
+            let right_w = (total_w - gap - left_w).max(200.0);
+
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+
+                // Left pane: vintage Europe map or map levelshot inside a recessed dark bevel.
+                let (map_rect, _) =
+                    ui.allocate_exact_size(egui::vec2(left_w, total_h), egui::Sense::hover());
+                ui.painter().rect_filled(
+                    map_rect,
+                    egui::CornerRadius::ZERO,
+                    egui_colors::ET_FLAP_BG,
+                );
+                if let Some((tex_id, nat_size)) = levelshot {
+                    let dst = fit_rect_preserving_aspect(map_rect.shrink(2.0), nat_size);
+                    ui.painter().image(
+                        tex_id,
+                        dst,
+                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                        egui::Color32::WHITE,
+                    );
+                } else {
+                    let placeholder = if !state.map_title.is_empty() {
+                        state.map_title.as_str()
+                    } else if !state.map.is_empty() {
+                        state.map.as_str()
+                    } else {
+                        "WOLFENSTEIN: ENEMY TERRITORY"
+                    };
+                    ui.painter().text(
+                        map_rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        placeholder,
+                        egui::FontId::monospace(15.0),
+                        egui_colors::ET_TEXT_HEADER,
                     );
                 }
-            });
-            ui.add_space(6.0);
-
-            // Clean centered map preview + title when map info is available.
-            let preview_w = ui.available_width().max(220.0);
-            let preview_h = (preview_w * 0.48).clamp(150.0, 230.0);
-            let (rect, _) =
-                ui.allocate_exact_size(egui::vec2(preview_w, preview_h), egui::Sense::hover());
-            ui.painter()
-                .rect_filled(rect, egui::CornerRadius::ZERO, egui_colors::BG_DARK);
-            if let Some((tex_id, nat_size)) = levelshot {
-                let dst = fit_rect_preserving_aspect(rect.shrink(1.0), nat_size);
-                ui.painter().image(
-                    tex_id,
-                    dst,
-                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                    egui::Color32::WHITE,
+                ui.painter().rect_stroke(
+                    map_rect,
+                    egui::CornerRadius::ZERO,
+                    egui::Stroke::new(1.5, egui_colors::ET_LIMBO_BEVEL_DARK),
+                    egui::StrokeKind::Inside,
                 );
-            } else {
-                let placeholder = if !state.map_title.is_empty() {
-                    state.map_title.as_str()
-                } else if !state.map.is_empty() {
-                    state.map.as_str()
-                } else {
-                    "CONNECTING"
-                };
-                ui.painter().text(
-                    rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    placeholder,
-                    egui::FontId::proportional(16.0),
-                    egui_colors::TEXT_MUTED,
-                );
-            }
-            ui.painter().rect_stroke(
-                rect,
-                egui::CornerRadius::ZERO,
-                egui::Stroke::new(1.0, egui_colors::ET_BORDER),
-                egui::StrokeKind::Inside,
-            );
 
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                let map_label = if !state.map_title.is_empty() {
-                    state.map_title.as_str()
-                } else if !state.map.is_empty() {
-                    state.map.as_str()
-                } else {
-                    ""
-                };
-                if !map_label.is_empty() {
-                    ui.label(
-                        egui::RichText::new(map_label)
-                            .size(14.0)
-                            .strong()
-                            .color(egui_colors::TEXT_PARCHMENT),
-                    );
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if !state.hostname.is_empty() {
-                        label_quake_colored(ui, &state.hostname);
-                    } else if !state.server.is_empty() {
-                        ui.label(
-                            egui::RichText::new(&state.server)
-                                .monospace()
-                                .size(11.5)
-                                .color(egui_colors::TEXT_MUTED),
+                // Right pane: riveted header plaque + parchment dossier log + recessed tray.
+                ui.allocate_ui_with_layout(
+                    egui::vec2(right_w, total_h),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_width(right_w);
+
+                        // Riveted dark navy-slate `CONNECTING...` plaque (`camp_side`).
+                        let (hdr_rect, _) = ui.allocate_exact_size(
+                            egui::vec2(right_w, 38.0),
+                            egui::Sense::hover(),
                         );
-                    }
-                });
-            });
+                        ui.painter().rect_filled(
+                            hdr_rect,
+                            egui::CornerRadius::ZERO,
+                            egui_colors::ET_LOAD_HEADER_BG,
+                        );
+                        paint_bevel_and_rivets(ui.painter(), hdr_rect, true);
+                        ui.painter().text(
+                            hdr_rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            header_title,
+                            egui::FontId::monospace(15.0),
+                            egui_colors::ET_TEXT_HOVER,
+                        );
 
-            ui.add_space(6.0);
-            let frac = stage_progress(state.stage);
-            let status_text = state.stage.map_or("Connecting...", ConnectStage::label);
-            et_progress_bar(
-                ui,
-                frac,
-                18.0,
-                egui::RichText::new(format!("{}  ({:.0}%)", status_text, frac * 100.0))
-                    .monospace()
-                    .size(11.0),
-            );
+                        ui.add_space(6.0);
 
-            // Show concise extra details only during active downloads or slow handshakes (#320).
-            let slow_handshake = state.elapsed_secs >= 6.0
-                && !matches!(
-                    state.stage,
-                    Some(ConnectStage::Loading | ConnectStage::WarmingPipelines)
-                );
-            if state.stage == Some(ConnectStage::Downloading) {
-                ui.add_space(4.0);
-                ui.label(
-                    egui::RichText::new("Fetching required server archives...")
-                        .size(11.5)
-                        .color(egui_colors::ACCENT_GOLD),
-                );
-            } else if slow_handshake && !state.server.is_empty() {
-                ui.add_space(4.0);
-                ui.label(
-                    egui::RichText::new(format!(
-                        "Waiting for server response from {}...",
-                        state.server
-                    ))
-                    .size(11.5)
-                    .color(egui_colors::TEXT_MUTED),
-                );
-            }
+                        // Middle: aged parchment paper log (`#b2a492`) with dark typewriter ink.
+                        let bottom_tray_h = 92.0;
+                        let parchment_h = (ui.available_height() - bottom_tray_h - 6.0).max(120.0);
+                        et_parchment_frame().show(ui, |ui| {
+                            ui.set_min_size(egui::vec2(
+                                (right_w - 16.0).max(120.0),
+                                (parchment_h - 12.0).max(100.0),
+                            ));
+                            ui.set_max_size(egui::vec2(
+                                (right_w - 16.0).max(120.0),
+                                (parchment_h - 12.0).max(100.0),
+                            ));
+                            egui::ScrollArea::vertical()
+                                .id_salt("etgold_connect_parchment")
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    if !state.server.is_empty() {
+                                        ui.label(
+                                            egui::RichText::new("Connecting to:")
+                                                .monospace()
+                                                .size(11.5)
+                                                .strong()
+                                                .color(egui_colors::ET_PARCHMENT_TEXT),
+                                        );
+                                        ui.label(
+                                            egui::RichText::new(format!("  {}", state.server))
+                                                .monospace()
+                                                .size(11.5)
+                                                .color(egui_colors::ET_PARCHMENT_TEXT),
+                                        );
+                                        ui.add_space(4.0);
+                                    }
+                                    if !state.hostname.is_empty() {
+                                        let clean_host = etgold_cvar::strip_colors(&state.hostname);
+                                        ui.label(
+                                            egui::RichText::new(clean_host)
+                                                .monospace()
+                                                .size(11.5)
+                                                .strong()
+                                                .color(egui_colors::ET_PARCHMENT_TEXT),
+                                        );
+                                        ui.add_space(4.0);
+                                    }
+                                    let map_label = if !state.map_title.is_empty() {
+                                        state.map_title.as_str()
+                                    } else if !state.map.is_empty() {
+                                        state.map.as_str()
+                                    } else {
+                                        ""
+                                    };
+                                    if !map_label.is_empty() {
+                                        ui.label(
+                                            egui::RichText::new(format!("Map: {map_label}"))
+                                                .monospace()
+                                                .size(11.5)
+                                                .strong()
+                                                .color(egui_colors::ET_PARCHMENT_TEXT),
+                                        );
+                                    }
+                                    if let Some(pure_line) = pure_status_text(state.pure) {
+                                        ui.label(
+                                            egui::RichText::new(pure_line)
+                                                .monospace()
+                                                .size(11.0)
+                                                .color(egui_colors::ET_PARCHMENT_MUTED),
+                                        );
+                                    }
+                                    if !state.motd.trim().is_empty() {
+                                        ui.add_space(4.0);
+                                        ui.label(
+                                            egui::RichText::new(etgold_cvar::strip_colors(
+                                                state.motd.trim(),
+                                            ))
+                                            .monospace()
+                                            .size(11.0)
+                                            .color(egui_colors::ET_PARCHMENT_TEXT),
+                                        );
+                                    }
+                                    ui.add_space(6.0);
+                                    let status_text =
+                                        state.stage.map_or("Connecting...", ConnectStage::label);
+                                    ui.label(
+                                        egui::RichText::new(status_text)
+                                            .monospace()
+                                            .size(11.5)
+                                            .strong()
+                                            .color(egui_colors::ET_PARCHMENT_TEXT),
+                                    );
+                                    if state.elapsed_secs >= 2.0 {
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "Elapsed: {:.0}s",
+                                                state.elapsed_secs
+                                            ))
+                                            .monospace()
+                                            .size(10.5)
+                                            .color(egui_colors::ET_PARCHMENT_MUTED),
+                                        );
+                                    }
+                                    let slow_handshake = state.elapsed_secs >= 6.0
+                                        && !matches!(
+                                            state.stage,
+                                            Some(
+                                                ConnectStage::Loading
+                                                    | ConnectStage::WarmingPipelines
+                                            )
+                                        );
+                                    if state.stage == Some(ConnectStage::Downloading) {
+                                        ui.add_space(4.0);
+                                        ui.label(
+                                            egui::RichText::new(
+                                                "Fetching required server archives...",
+                                            )
+                                            .monospace()
+                                            .size(11.0)
+                                            .color(egui_colors::ET_PARCHMENT_TEXT),
+                                        );
+                                    } else if slow_handshake && !state.server.is_empty() {
+                                        ui.add_space(4.0);
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "Awaiting response from {}...",
+                                                state.server
+                                            ))
+                                            .monospace()
+                                            .size(11.0)
+                                            .color(egui_colors::ET_PARCHMENT_MUTED),
+                                        );
+                                    }
+                                    if !state.briefing.trim().is_empty() {
+                                        ui.add_space(6.0);
+                                        ui.label(
+                                            egui::RichText::new(state.briefing.trim())
+                                                .monospace()
+                                                .size(10.5)
+                                                .color(egui_colors::ET_PARCHMENT_TEXT),
+                                        );
+                                    }
+                                });
+                        });
 
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                crate::ui::input_hints::render_input_hint(ui, "ESCAPE", "Cancel", 11.5);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if et_cancel_button(ui, "ABORT", egui::vec2(96.0, 22.0)).clicked() {
-                        abort = true;
-                    }
-                });
+                        ui.add_space(6.0);
+
+                        // Bottom recessed gunmetal progress & abort tray.
+                        et_dossier_plate_frame().show(ui, |ui| {
+                            ui.set_width((right_w - 14.0).max(120.0));
+                            let frac = stage_progress(state.stage);
+                            let status_text =
+                                state.stage.map_or("Connecting...", ConnectStage::label);
+                            et_progress_bar(
+                                ui,
+                                frac,
+                                18.0,
+                                egui::RichText::new(format!(
+                                    "{} ({:.0}%)",
+                                    status_text,
+                                    frac * 100.0
+                                ))
+                                .monospace()
+                                .size(10.5),
+                            );
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                crate::ui::input_hints::render_input_hint(
+                                    ui, "ESCAPE", "Cancel", 11.0,
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if et_cancel_button(ui, "ABORT", egui::vec2(88.0, 22.0))
+                                            .clicked()
+                                        {
+                                            abort = true;
+                                        }
+                                    },
+                                );
+                            });
+                        });
+                    },
+                );
             });
         });
     abort

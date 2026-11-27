@@ -1065,7 +1065,7 @@ fn render_dropdown_console(
         .show(ctx, |ui| {
             egui::Frame::default()
                 .fill(view.background)
-                .stroke(egui::Stroke::new(1.5, egui_colors::BORDER_GUNMETAL))
+                .stroke(egui::Stroke::new(1.0, egui_colors::ET_CONSOLE_DIVIDER))
                 .inner_margin(egui::Margin::same(10))
                 .show(ui, |ui| {
                     ui.set_min_size(egui::vec2(viewport.width() - 20.0, height));
@@ -1074,10 +1074,13 @@ fn render_dropdown_console(
                     // Header bar
                     ui.horizontal(|ui| {
                         ui.label(
-                            egui::RichText::new("ETGOLD CONSOLE")
-                                .monospace()
-                                .strong()
-                                .color(egui_colors::ACCENT_GOLD),
+                            egui::RichText::new(format!(
+                                "ETGOLD CONSOLE  v{}",
+                                env!("CARGO_PKG_VERSION")
+                            ))
+                            .monospace()
+                            .strong()
+                            .color(egui_colors::ET_TEXT_HEADER),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if et_cancel_button(ui, "CLOSE (~)", egui::vec2(78.0, 20.0)).clicked() {
@@ -1178,12 +1181,12 @@ fn render_dropdown_console(
                                 let selected = console.completion_index == Some(i);
                                 let text =
                                     egui::RichText::new(cand).monospace().color(if selected {
-                                        egui_colors::BG_DARK
+                                        egui_colors::ET_TEXT_HOVER
                                     } else {
                                         egui_colors::TEXT_MUTED
                                     });
                                 let text = if selected {
-                                    text.background_color(egui_colors::ACCENT_GOLD)
+                                    text.background_color(egui_colors::ET_COLUMN_ACTIVE_HOVER)
                                 } else {
                                     text
                                 };
@@ -1200,7 +1203,7 @@ fn render_dropdown_console(
                             egui::RichText::new("]")
                                 .monospace()
                                 .strong()
-                                .color(egui_colors::ACCENT_GOLD),
+                                .color(egui_colors::ET_TEXT_HOVER),
                         );
                         let hint = if view.connected {
                             "Chat, or /command (Tab to complete)..."

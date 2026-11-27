@@ -586,10 +586,17 @@ fn render_pregame_dialogs(
                 ui.set_min_width(280.0);
                 et_titlebar(ui, &tr("EXIT"), |_| {});
                 ui.add_space(8.0);
-                ui.label(tr("Exit Wolfenstein: Enemy Territory?"));
+                ui.vertical_centered(|ui| {
+                    ui.label(
+                        egui::RichText::new(tr("Exit Wolfenstein: Enemy Territory?"))
+                            .monospace()
+                            .size(12.0)
+                            .color(egui_colors::ET_TEXT_HOVER),
+                    );
+                });
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    if et_primary_button(ui, &tr("YES"), egui::vec2(100.0, 24.0)).clicked() {
+                    if et_button(ui, &tr("YES"), egui::vec2(100.0, 24.0)).clicked() {
                         app_exit.write(AppExit::Success);
                         pregame.confirm_quit = false;
                     }
@@ -712,15 +719,15 @@ fn render_main_menu(
                 ui.vertical_centered(|ui| {
                     ui.label(quake_colored_layout_job(
                         label,
-                        egui::FontId::proportional(12.5),
-                        egui_colors::ACCENT_GOLD,
+                        egui::FontId::monospace(12.0),
+                        egui_colors::ET_TEXT_HOVER,
                     ));
                 });
             }
             ui.add_space(5.0);
 
             let btn_size = egui::vec2(ui.available_width().max(168.0), 23.0);
-            if et_primary_button(ui, &tr("PLAY"), btn_size).clicked() {
+            if et_button(ui, &tr("PLAY"), btn_size).clicked() {
                 next_screen.set(UiScreen::ServerBrowser);
             }
             ui.add_space(3.0);
@@ -2225,12 +2232,15 @@ fn tri_filter_row(
             let text_color = if *value == TriFilter::Any {
                 egui_colors::ET_TEXT_BUTTON
             } else {
-                egui_colors::TEXT_PARCHMENT
+                egui_colors::ET_TEXT_HOVER
             };
             if ui
                 .selectable_label(
                     *value != TriFilter::Any,
-                    egui::RichText::new(label).size(11.5).color(text_color),
+                    egui::RichText::new(label)
+                        .monospace()
+                        .size(11.0)
+                        .color(text_color),
                 )
                 .on_hover_text(&tooltip)
                 .clicked()
@@ -2241,7 +2251,8 @@ fn tri_filter_row(
             .selectable_label(
                 *value != TriFilter::Any,
                 egui::RichText::new(format!("{} {label}", tri_filter_fallback_glyph(*value)))
-                    .size(11.5),
+                    .monospace()
+                    .size(11.0),
             )
             .on_hover_text(&tooltip)
             .clicked()
@@ -2274,12 +2285,18 @@ fn bool_check_toggle(
             toggled = true;
         }
         let color = if *checked {
-            egui_colors::TEXT_PARCHMENT
+            egui_colors::ET_TEXT_HOVER
         } else {
             egui_colors::ET_TEXT_BUTTON
         };
         if ui
-            .selectable_label(*checked, egui::RichText::new(label).size(11.5).color(color))
+            .selectable_label(
+                *checked,
+                egui::RichText::new(label)
+                    .monospace()
+                    .size(11.0)
+                    .color(color),
+            )
             .clicked()
         {
             toggled = true;
@@ -2288,7 +2305,8 @@ fn bool_check_toggle(
         .selectable_label(
             *checked,
             egui::RichText::new(format!("{} {label}", if *checked { "[✔]" } else { "[ ]" }))
-                .size(11.5),
+                .monospace()
+                .size(11.0),
         )
         .clicked()
     {
@@ -2718,8 +2736,8 @@ fn render_server_browser(
                                 .unwrap_or(DEFAULT_MOTD);
                             ui.label(quake_colored_layout_job(
                                 text,
-                                egui::FontId::proportional(12.0),
-                                egui_colors::TEXT_PARCHMENT,
+                                egui::FontId::monospace(11.5),
+                                egui_colors::ET_TEXT_HOVER,
                             ));
                         });
                         ui.add_space(4.0);
@@ -3227,12 +3245,12 @@ fn render_server_browser(
                                     ui.painter().rect_filled(
                                         row_rect,
                                         egui::CornerRadius::ZERO,
-                                        egui_colors::ET_COLUMN_ACTIVE,
+                                        egui_colors::ET_COLUMN_ACTIVE_HOVER,
                                     );
                                     ui.painter().rect_stroke(
                                         row_rect,
                                         egui::CornerRadius::ZERO,
-                                        egui::Stroke::new(1.0, egui_colors::ACCENT_GOLD),
+                                        egui::Stroke::new(1.0, egui_colors::ET_BORDER_HOVER),
                                         egui::StrokeKind::Inside,
                                     );
                                 } else if row_resp.hovered() {
@@ -3241,11 +3259,15 @@ fn render_server_browser(
                                         egui::CornerRadius::ZERO,
                                         egui_colors::BG_HOVER,
                                     );
-                                } else if idx % 2 == 1 {
+                                } else {
                                     ui.painter().rect_filled(
                                         row_rect,
                                         egui::CornerRadius::ZERO,
-                                        egui_colors::ET_ROW_ALT,
+                                        if idx % 2 == 1 {
+                                            egui_colors::ET_ROW_ALT
+                                        } else {
+                                            egui_colors::ET_ROW_DARK
+                                        },
                                     );
                                 }
 
@@ -3304,8 +3326,8 @@ fn render_server_browser(
                                     }
                                     cell.label(quake_colored_layout_job(
                                         &srv.hostname,
-                                        egui::FontId::proportional(12.5),
-                                        egui_colors::TEXT_PARCHMENT,
+                                        egui::FontId::monospace(11.5),
+                                        egui_colors::ET_TEXT_HOVER,
                                     ));
                                 }
                                 x += w_name;

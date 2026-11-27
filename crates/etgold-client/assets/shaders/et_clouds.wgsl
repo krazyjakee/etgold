@@ -2,7 +2,7 @@
 // shader replacing the former 30 Hz CPU compositor. Executes `scripts/ui_assets.shader ::
 // ui/assets/et_clouds` over the `background_1` parchment tan (`.70 .63 .49`) at full frame rate:
 //
-// 1. `wurzburg_clouds` (`tcMod scale 0.65 0.75`, `tcMod scroll 0.0025 -0.002`), 85% over the tan
+// 1. `wurzburg_clouds` (`tcMod scale 0.65 0.75`, `tcMod scroll 0.0025 -0.002`), opaque base stage
 // 2. `wurzburg_clouds` (`blendFunc GL_DST_COLOR GL_ONE`, `tcMod scale 1.35 0.96`, `scroll 0.055 -0.04`)
 // 3. `ydnar_lightning` (`blendFunc GL_SRC_ALPHA GL_ONE`, `tcMod scale 1.275 -1.2`, `scroll 0.0025 -0.002`)
 // 4. `ydnar_lightning` (`blendFunc GL_SRC_ALPHA GL_ONE`, `tcMod scale 1 0.85`, `scroll 0.0025 0.002`)
@@ -46,7 +46,6 @@ const FLAG_LIGHTNING: u32 = 2u;
 const FLAG_MASK: u32 = 4u;
 
 const TAN: vec3<f32> = vec3<f32>(0.70, 0.63, 0.49);
-const CLOUD_OPACITY: f32 = 0.85;
 const MIN_WAVE: f32 = 0.001;
 
 // sRGB-encoded -> linear for Bevy's UI render target.
@@ -71,7 +70,9 @@ fn fragment(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
             clouds_sampler,
             vec2<f32>(u * 0.65 + cs.x, v * 0.75 + cs.y),
         ).rgb;
-        rgb = c0 * CLOUD_OPACITY + TAN * (1.0 - CLOUD_OPACITY);
+        // Stage 1 in `scripts/ui_assets.shader :: ui/assets/et_clouds` has no blendFunc
+        // (opaque replace), preserving the cool stormy charcoal sky rather than tinting tan.
+        rgb = c0;
         let c1 = textureSample(
             clouds_tex,
             clouds_sampler,

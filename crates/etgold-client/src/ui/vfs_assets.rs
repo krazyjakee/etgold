@@ -141,6 +141,8 @@ pub const UI_VFS_IMAGE_PATHS: &[&str] = &[
     "ui/assets/logo_sd",
     "ui/assets/logo_atvi",
     "ui/assets/logo_id",
+    // Connecting / loading screen vintage Europe campaign map (`ui_loadpanel.c`).
+    "gfx/loading/camp_map",
     // Server browser filter & tri-state checkbox icons (`ui/playonline.menu`).
     "ui/assets/check",
     "ui/assets/check_no",
