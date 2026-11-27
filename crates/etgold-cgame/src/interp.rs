@@ -32,6 +32,13 @@ pub const MAX_BUFFERED_SNAPSHOTS: usize = 32;
 /// `entityType_t::ET_MOVER`.
 pub const ET_MOVER: i32 = 4;
 
+/// `entityType_t::ET_BEAM`.
+pub const ET_BEAM: i32 = 5;
+
+/// `entityType_t::ET_BEAM_2` (`misc_beam`: start trajectory in `pos` / `effect1Time`,
+/// end trajectory in `apos` / `effect2Time`).
+pub const ET_BEAM_2: i32 = 37;
+
 /// Entity flag linking trains together (`EF_PATH_LINK`).
 pub const EF_PATH_LINK: i32 = 0x0002_0000;
 
@@ -335,6 +342,41 @@ pub fn entity_angles_at(ent: &EntityState, at_time_ms: i32, splines: &SplinePath
         splines,
         DEFAULT_GRAVITY,
     )
+}
+
+/// Start and end world points (id Tech 3 Z-up) of an `ET_BEAM` (`CG_Beam`) or `ET_BEAM_2`
+/// (`CG_Beam_2` / `misc_beam`) entity at `at_time_ms`.
+///
+/// - `ET_BEAM_2`: evaluates `pos` with spline `effect1Time` and `apos` (as a world position,
+///   `isAngle = qfalse`) with spline `effect2Time`; `origin2` is unused on `misc_beam`.
+/// - `ET_BEAM`: uses `pos.trBase` and `origin2`.
+#[must_use]
+pub fn beam_endpoints_at(
+    ent: &EntityState,
+    at_time_ms: i32,
+    splines: &SplinePaths,
+) -> (Vec3, Vec3) {
+    if ent.e_type == ET_BEAM_2 {
+        let start = bg_evaluate_trajectory_ex(
+            &ent.pos,
+            at_time_ms,
+            false,
+            ent.effect1_time,
+            splines,
+            DEFAULT_GRAVITY,
+        );
+        let end = bg_evaluate_trajectory_ex(
+            &ent.apos,
+            at_time_ms,
+            false,
+            ent.effect2_time,
+            splines,
+            DEFAULT_GRAVITY,
+        );
+        (start, end)
+    } else {
+        (ent.pos.tr_base, ent.origin2)
+    }
 }
 
 /// Exact id Tech 3 / W:ET `BG_EvaluateTrajectory` using [`DEFAULT_GRAVITY`] (`800.0`).
@@ -946,8 +988,19 @@ impl SnapshotInterpolator {
                         && (0..MAX_CLIENT_ENTITIES).contains(&ent.number)));
 
             let splines = &*self.splines;
-            let spline = ent.effect2_time;
+            // `CG_Beam_2` (`ET_BEAM_2` / `misc_beam`) tracks the start endpoint's spline in
+            // `effect1Time` and the end endpoint (`apos`) in `effect2Time`.
+            let pos_spline = if ent.e_type == ET_BEAM_2 {
+                ent.effect1_time
+            } else {
+                ent.effect2_time
+            };
             let eval = |tr: &Trajectory, time: i32, is_angle: bool| {
+                let spline = if is_angle {
+                    ent.effect2_time
+                } else {
+                    pos_spline
+                };
                 bg_evaluate_trajectory_ex(tr, time, is_angle, spline, splines, self.gravity)
             };
             let (origin, velocity) = if lerp_pos {
@@ -1981,6 +2034,57 @@ mod tests {
         assert!(
             (vel - Vec3::new(5.0, -2.0, -280.0)).length() < 1e-4,
             "{vel:?}"
+        );
+    }
+
+    #[test]
+    fn beam_endpoints_match_cg_beam_and_cg_beam_2() {
+        let splines = SplinePaths::default();
+
+        // `ET_BEAM_2` (`misc_beam`, e.g. `railgun` crane cable): start = `pos`, end = `apos`
+        // (both evaluated as world positions, ignoring `origin2`).
+        let beam2 = EntityState {
+            number: 90,
+            e_type: ET_BEAM_2,
+            pos: Trajectory {
+                tr_type: TrajectoryType::LinearStop,
+                tr_type_raw: TrajectoryType::LinearStop.as_i32(),
+                tr_time: 1_000,
+                tr_duration: 2_000,
+                tr_base: Vec3::new(100.0, 200.0, 50.0),
+                tr_delta: Vec3::new(0.0, 0.0, 20.0),
+            },
+            apos: Trajectory {
+                tr_type: TrajectoryType::Stationary,
+                tr_type_raw: TrajectoryType::Stationary.as_i32(),
+                tr_time: 0,
+                tr_duration: 0,
+                tr_base: Vec3::new(100.0, 200.0, 350.0),
+                tr_delta: Vec3::ZERO,
+            },
+            origin2: Vec3::ZERO,
+            ..EntityState::default()
+        };
+        let (start, end) = beam_endpoints_at(&beam2, 2_000, &splines);
+        assert!((start - Vec3::new(100.0, 200.0, 70.0)).length() < 1e-4);
+        assert!((end - Vec3::new(100.0, 200.0, 350.0)).length() < 1e-4);
+
+        // `ET_BEAM` (`CG_Beam`): `pos.trBase` -> `origin2`.
+        let beam = EntityState {
+            number: 91,
+            e_type: ET_BEAM,
+            pos: Trajectory {
+                tr_type: TrajectoryType::Stationary,
+                tr_type_raw: TrajectoryType::Stationary.as_i32(),
+                tr_base: Vec3::new(10.0, 20.0, 30.0),
+                ..Trajectory::default()
+            },
+            origin2: Vec3::new(40.0, 50.0, 60.0),
+            ..EntityState::default()
+        };
+        assert_eq!(
+            beam_endpoints_at(&beam, 2_000, &splines),
+            (Vec3::new(10.0, 20.0, 30.0), Vec3::new(40.0, 50.0, 60.0))
         );
     }
 }
