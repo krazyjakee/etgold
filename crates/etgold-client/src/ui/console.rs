@@ -758,14 +758,15 @@ fn longest_common_prefix(items: &[String]) -> String {
     first[..prefix_len].to_owned()
 }
 
-/// Optional UI/gameplay resources inspected by the console notify overlay to suppress or offset
-/// top-left notify lines cleanly when modal menus or the Map Explorer badge are active.
+/// Optional UI/gameplay resources inspected by the console notify overlay to suppress or hand off
+/// notify lines cleanly when modal menus or the combat HUD chat feed are active.
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct ConsoleOverlayContext<'w> {
     ingame_menu: Option<Res<'w, crate::ui::ingame_menu::IngameMenuState>>,
     debriefing: Option<Res<'w, crate::ui::debriefing::DebriefingState>>,
     live_frame: Option<Res<'w, crate::bridge::net_loop::LiveFrame>>,
     hud: Option<Res<'w, crate::ui::HudViewModel>>,
+    hud_layout: Option<Res<'w, crate::ui::hud_layout::HudLayout>>,
 }
 
 /// Renders the drop-down console (`~`), Lagometer / Netgraph, and BSP/Entity Dev Tools.
@@ -825,8 +826,35 @@ pub fn render_console_and_devtools_system(
     let draw_notify = cvars.0.get_bool("con_drawnotify").unwrap_or(false);
     let console_active = overlays.show_console || console.open_fraction > 0.01;
     let shader_hud_active = devtools.show_shader_names && crosshair_shader.is_some();
+    let offline_explorer = crate::ui::hud::is_offline_map_explorer(
+        Some(&session),
+        overlay_ctx.live_frame.as_deref(),
+    ) && !overlay_ctx
+        .hud
+        .as_deref()
+        .is_some_and(|h| h.feedback.playing);
+    let ui_menu_open = *screen.get() != UiScreen::InGame
+        || overlays.show_limbo
+        || overlays.show_scoreboard
+        || overlays.show_settings
+        || overlay_ctx.ingame_menu.as_deref().is_some_and(|m| m.open)
+        || overlay_ctx.debriefing.as_deref().is_some_and(|d| d.show);
+    let chat_hud_active = !offline_explorer
+        && overlay_ctx
+            .hud_layout
+            .as_deref()
+            .is_none_or(|l| l.draws("chat"));
+    // During live gameplay the bottom-middle HUD chat feed (`HudChatLogContainer`) renders
+    // console notify lines alongside chat; keep the egui fallback only when that feed is hidden
+    // (offline Map Explorer, `cg_draw2D 0`, or a custom HUD with `chat` disabled).
+    let draw_egui_notify = draw_notify
+        && !overlays.show_console
+        && console.open_fraction <= 0.01
+        && !console.notify.is_empty()
+        && !ui_menu_open
+        && !chat_hud_active;
     if !console_active
-        && (!draw_notify || console.notify.is_empty())
+        && !draw_egui_notify
         && !overlays.show_netgraph
         && !overlays.show_dev_tools
         && !shader_hud_active
@@ -880,26 +908,15 @@ pub fn render_console_and_devtools_system(
         if !console.notify.is_empty() {
             console.clear_notify();
         }
-    } else if draw_notify && console.open_fraction <= 0.01 && !console.notify.is_empty() {
-        let ui_menu_open = *screen.get() != UiScreen::InGame
-            || overlays.show_limbo
-            || overlays.show_scoreboard
-            || overlays.show_settings
-            || overlay_ctx.ingame_menu.as_deref().is_some_and(|m| m.open)
-            || overlay_ctx.debriefing.as_deref().is_some_and(|d| d.show);
-        if !ui_menu_open {
-            let offline_explorer = crate::ui::hud::is_offline_map_explorer(
-                Some(&session),
-                overlay_ctx.live_frame.as_deref(),
-            ) && !overlay_ctx
-                .hud
-                .as_deref()
-                .is_some_and(|h| h.feedback.playing);
-            // `Con_DrawNotify` suppresses notify text while a menu catches input (`KEYCATCH_UI`),
-            // and shifts cleanly below the Map Explorer HUD badge during offline map exploration.
-            let top_y = if offline_explorer { 104.0 } else { 4.0 };
-            render_notify_lines(ctx, &console, &cvars.0, time.elapsed_secs_f64(), top_y);
-        }
+    } else if draw_egui_notify {
+        let bottom_offset = if offline_explorer { 44.0 } else { 14.0 };
+        render_notify_lines(
+            ctx,
+            &console,
+            &cvars.0,
+            time.elapsed_secs_f64(),
+            bottom_offset,
+        );
     }
 
     if console.open_fraction > 0.01 {
@@ -954,14 +971,14 @@ pub fn render_console_and_devtools_system(
     }
 }
 
-/// `Con_DrawNotify`: the last `con_numNotifies` lines younger than `con_notifytime` seconds,
-/// drawn top-left while the console is closed.
+/// Fallback `Con_DrawNotify` overlay drawn bottom-middle while the console is closed and the
+/// combat HUD's bottom-middle chat feed is hidden (e.g. offline Map Explorer or `cg_draw2D 0`).
 fn render_notify_lines(
     ctx: &egui::Context,
     console: &ConsoleState,
     cvars: &CvarRegistry,
     now: f64,
-    top_y: f32,
+    bottom_offset: f32,
 ) {
     let notify_time = cvars
         .get_f32("con_notifytime")
@@ -974,17 +991,26 @@ fn render_notify_lines(
     if lines.is_empty() {
         return;
     }
+    let width = (ctx.viewport_rect().width() * 0.56).clamp(320.0, 760.0);
     egui::Area::new(egui::Id::new("etgold_console_notify"))
-        .fixed_pos(egui::pos2(14.0, top_y))
+        .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -bottom_offset))
+        .default_width(width)
         .order(egui::Order::Foreground)
         .interactable(false)
         .show(ctx, |ui| {
             egui::Frame::new()
                 .fill(egui::Color32::from_black_alpha(145))
-                .inner_margin(egui::Margin::symmetric(6, 3))
+                .inner_margin(egui::Margin::symmetric(8, 4))
                 .show(ui, |ui| {
+                    ui.set_width(width);
                     for line in lines {
-                        monospace_quake_colored(ui, line, 12.0);
+                        let mut job = crate::ui::theme::quake_colored_layout_job(
+                            line,
+                            egui::FontId::monospace(12.0),
+                            egui_colors::TEXT_PARCHMENT,
+                        );
+                        job.wrap.max_width = width;
+                        ui.add(egui::Label::new(job).wrap_mode(egui::TextWrapMode::Wrap));
                     }
                 });
         });
