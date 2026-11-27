@@ -43,6 +43,16 @@ pub const CREDITS: &[(&str, &[&str])] = &[
 /// Built-in changelog: `(version, entries)`, newest first.
 pub const CHANGELOG: &[(&str, &[&str])] = &[
     (
+        "0.1.3",
+        &[
+            "Aligned menus, Limbo, loading dossier, scoreboard, and backdrop with original W:ET style",
+            "Guided team, class, and weapon join flow for live servers",
+            "Consolidated .weap script parsing, weapon bank cycling, and no-ammo switch sounds",
+            "Fixes for HUD crosshair/hints, mortar tracker, akimbo/landmine ammo, and viewmodels",
+            "Fixes for cabinet stock, capture flags, mover animations, mounted guns, and flamethrower",
+        ],
+    ),
+    (
         "0.1.2",
         &[
             "Optional Splatterladder HD textures in onboarding and Graphics settings",
