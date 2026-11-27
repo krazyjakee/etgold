@@ -12,17 +12,19 @@ use std::collections::{HashMap, HashSet};
 use std::f32::consts::FRAC_PI_2;
 use std::sync::Arc;
 
+use bevy::asset::RenderAssetUsages;
 use bevy::core_pipeline::prepass::PreviousViewData;
 use bevy::ecs::system::SystemParam;
 use bevy::light::NotShadowCaster;
 use bevy::math::Affine3A;
+use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::pbr::PreviousGlobalTransform;
 use bevy::prelude::*;
 use etgold_bsp::BspMap;
 use etgold_cgame::classes::SkillCategory;
 use etgold_cgame::{
     CGameModule, CGameRenderEvent, EF_TAGCONNECT, EF_TELEPORT_BIT, InterpolatedEntity, ItemType,
-    Team as CgTeam, WeaponId, angles_to_axis, attach_to_tag, item_by_index_for,
+    Team as CgTeam, WeaponId, angles_to_axis, attach_to_tag, beam_endpoints_at, item_by_index_for,
 };
 use etgold_models::{
     Md3LodSet, Md3Model, MdsModel, SkeletonPose, TagFile, TagPose, TagTransform, WeaponFile,
@@ -38,7 +40,7 @@ use crate::render::bsp_loader::{LoadedMapAssets, PvsCluster, spawn_inline_model_
 use crate::render::characters::{LeanInput, player_capsule_material};
 use crate::render::flares::{FLARE_TEXTURE, FlareMaterials, corona_billboard_bundle};
 use crate::render::gamemodels::ModelLods;
-use crate::render::lighting::LightgridLit;
+use crate::render::lighting::{LightgridLit, multiply_srgb_colors};
 use crate::render::material::{ModelMaterialCache, Q3EnhancedMaterial, Q3MaterialAnimations};
 use crate::render::models::{
     ModelMaterial, Q3ModelAssetCtx, et_axis_to_bevy_rotation, et_scale_to_bevy,
@@ -137,6 +139,14 @@ const PROPELLER_FRAME_MS: i32 = 1000 / PROPELLER_FRAMES;
 /// `CG_DrawMineMarkerFlag`: 20 frame flag loop at 20 fps.
 const MINE_FLAG_FRAMES: i32 = 20;
 const MINE_FLAG_FRAME_MS: i32 = 50;
+/// `CS_SHADERS` (`576`): game shader table (`cgs.gameShaders`, e.g. `ET_BEAM_2` `modelindex2`).
+const CS_SHADERS: u16 = etgold_cgame::objectives::CS_SHADERS;
+/// `MAX_CS_SHADERS` (`32`).
+const MAX_CS_SHADERS: usize = etgold_cgame::objectives::MAX_CS_SHADERS as usize;
+/// `cgs.media.ropeShader`: `ET_BEAM` shader when `legsAnim == 1` (`CG_Beam`).
+const BEAM_ROPE_SHADER: &str = "textures/props/cable_m01";
+/// `cgs.media.railCoreShader`: default `ET_BEAM` shader (`CG_Beam`).
+const BEAM_RAIL_CORE_SHADER: &str = "railCore";
 /// `CS_SKINS` (`609`): `.skin` paths of `ET_GAMEMODEL` `customSkin` (`modelindex2`).
 const CS_SKINS: u16 = etgold_cgame::objectives::CS_SKINS;
 /// `CS_CHARACTERS` (`673`): map / mod `.char` sets (`ch` client key, corpse `onFireStart`).
@@ -644,6 +654,162 @@ fn game_model_skin(session: &ClientGameSession, index: i32) -> Option<&str> {
         .get(&index)
         .map(String::as_str)
         .or_else(|| live_configstring(session, CS_SKINS + index).map(str::trim))
+}
+
+/// `cgs.gameShaders[index]`: shader name from `CS_SHADERS + index`, stripping a leading `*`
+/// (`CG_RegisterGraphics`, `cg_main.c`).
+fn game_shader(session: &ClientGameSession, index: i32) -> Option<&str> {
+    let index = usize::try_from(index)
+        .ok()
+        .filter(|&i| i > 0 && i < MAX_CS_SHADERS)?;
+    let raw = session
+        .cgame
+        .state
+        .shaders
+        .get(&index)
+        .map(String::as_str)
+        .or_else(|| live_configstring(session, CS_SHADERS + index as u16))?;
+    let trimmed = raw.trim();
+    let stripped = trimmed.strip_prefix('*').unwrap_or(trimmed).trim();
+    (!stripped.is_empty()).then_some(stripped)
+}
+
+/// Shader name for `ET_BEAM_2` (`cgs.gameShaders[modelindex2]`) or `ET_BEAM` (`ropeShader` when
+/// `legsAnim == 1`, otherwise `railCoreShader`).
+fn beam_shader_name<'a>(
+    session: &'a ClientGameSession,
+    e_type: i32,
+    state: Option<&EntityState>,
+) -> Option<&'a str> {
+    if e_type == ET_BEAM_2 {
+        state.and_then(|s| game_shader(session, s.modelindex2))
+    } else if e_type == ET_BEAM {
+        Some(if state.is_some_and(|s| s.legs_anim == 1) {
+            BEAM_ROPE_SHADER
+        } else {
+            BEAM_RAIL_CORE_SHADER
+        })
+    } else {
+        None
+    }
+}
+
+/// `CG_Beam` / `CG_Beam_2` vertex tint from `s1->angles2` (`0..=1` RGB); defaults to white when
+/// unset (`Vec3::ZERO`).
+fn beam_color_rgb(angles2: glam::Vec3) -> [u8; 3] {
+    if angles2 == glam::Vec3::ZERO {
+        [255, 255, 255]
+    } else {
+        [
+            (angles2.x.clamp(0.0, 1.0) * 255.0).round() as u8,
+            (angles2.y.clamp(0.0, 1.0) * 255.0).round() as u8,
+            (angles2.z.clamp(0.0, 1.0) * 255.0).round() as u8,
+        ]
+    }
+}
+
+/// Quantize `DoRailCore`'s lengthwise UV repeat (`len / tile_period`) to a power-of-two bucket in
+/// `1..=64` so beams share a tiny set of ribbon meshes without respawning as lengths vary.
+fn beam_tile_u_bucket(len: f32, tile_period: f32) -> u16 {
+    let raw = (len / tile_period.max(1.0)).clamp(1.0, 64.0);
+    let pow2 = 1_u16 << (raw.log2().round() as u32).min(6);
+    pow2.clamp(1, 64)
+}
+
+/// Crossed-quad unit beam mesh spanning `[-1, +1]` in width (`X` and `Z`) and `[-0.5, +0.5]` along
+/// `Y`, emitting both front and back faces (`+Z`, `-Z`, `+X`, `-X`) with outward normals so Q3
+/// shaders with default backface culling stay visible from every angle. UV matches
+/// `RB_SurfaceRailCore` (`DoRailCore`): `u` runs `0..tile_u` along the beam length (`Y`) and `v`
+/// runs `0..1` across the ribbon width.
+fn beam_ribbon_mesh(tile_u: u16) -> Mesh {
+    let tu = f32::from(tile_u.max(1));
+    let positions: Vec<[f32; 3]> = vec![
+        // +Z quad
+        [-1.0, -0.5, 0.0],
+        [1.0, -0.5, 0.0],
+        [1.0, 0.5, 0.0],
+        [-1.0, 0.5, 0.0],
+        // -Z quad
+        [1.0, -0.5, 0.0],
+        [-1.0, -0.5, 0.0],
+        [-1.0, 0.5, 0.0],
+        [1.0, 0.5, 0.0],
+        // +X quad
+        [0.0, -0.5, 1.0],
+        [0.0, -0.5, -1.0],
+        [0.0, 0.5, -1.0],
+        [0.0, 0.5, 1.0],
+        // -X quad
+        [0.0, -0.5, -1.0],
+        [0.0, -0.5, 1.0],
+        [0.0, 0.5, 1.0],
+        [0.0, 0.5, -1.0],
+    ];
+    let normals: Vec<[f32; 3]> = vec![
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, -1.0],
+        [0.0, 0.0, -1.0],
+        [0.0, 0.0, -1.0],
+        [0.0, 0.0, -1.0],
+        [1.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [-1.0, 0.0, 0.0],
+        [-1.0, 0.0, 0.0],
+        [-1.0, 0.0, 0.0],
+        [-1.0, 0.0, 0.0],
+    ];
+    let uvs: Vec<[f32; 2]> = [[0.0, 0.0], [0.0, 1.0], [tu, 1.0], [tu, 0.0]].repeat(4);
+    let indices: Vec<u32> = (0_u32..4)
+        .flat_map(|q| {
+            let b = q * 4;
+            [b, b + 1, b + 2, b, b + 2, b + 3]
+        })
+        .collect();
+    let colors = vec![[1.0_f32; 4]; positions.len()];
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
+    mesh.insert_indices(Indices::U32(indices));
+    mesh
+}
+
+/// Clones `base` and modulates its `base_color` by `q_rgb` (`CG_Beam` / `CG_Beam_2` `shaderRGBA`),
+/// preserving any Q3 shader animation registration.
+fn tint_beam_material(
+    base: &ModelMaterial,
+    q_rgb: [u8; 3],
+    ctx: &mut Q3ModelAssetCtx<'_>,
+) -> ModelMaterial {
+    let [r, g, b] = q_rgb.map(|c| f32::from(c) / 255.0);
+    let tint = Color::srgb(r, g, b);
+    match base {
+        ModelMaterial::Enhanced(h) => {
+            let Some(mut cloned) = ctx.q3_materials.get(h).cloned() else {
+                return base.clone();
+            };
+            cloned.base.base_color = multiply_srgb_colors(cloned.base.base_color, tint);
+            let handle = ctx.q3_materials.add(cloned);
+            ctx.material_animations.clone_entry(h, &handle);
+            ModelMaterial::Enhanced(handle)
+        }
+        ModelMaterial::Standard(h) => {
+            let Some(mut cloned) = ctx.materials.get(h).cloned() else {
+                return base.clone();
+            };
+            cloned.base_color = multiply_srgb_colors(cloned.base_color, tint);
+            ModelMaterial::Standard(ctx.materials.add(cloned))
+        }
+    }
 }
 
 /// `CG_MovePlane` model and `airstrikePlaneScale_*` of the airstrike plane (`axis` team), from
@@ -1269,9 +1435,12 @@ enum LiveVisual {
         health: bool,
         stock: u8,
     },
-    /// `ET_BEAM` / `ET_BEAM_2` energy/cable beam (`packed RGB8` color).
+    /// `ET_BEAM` / `ET_BEAM_2` cable or energy beam (`CS_SHADERS` / `ropeShader` / `railCore`,
+    /// `angles2` RGB tint, and quantized `DoRailCore` lengthwise UV repeat).
     Beam {
+        shader: Option<String>,
         color_rgb: [u8; 3],
+        tile_u: u16,
     },
     /// `ET_EF_SPOTLIGHT` volumetric light cone + optional dynamic spotlight emitter (#366).
     Spotlight {
@@ -1317,7 +1486,9 @@ enum LiveVisualRef<'a> {
         stock: u8,
     },
     Beam {
+        shader: Option<&'a str>,
         color_rgb: [u8; 3],
+        tile_u: u16,
     },
     Spotlight {
         color_rgb: [u8; 3],
@@ -1400,7 +1571,18 @@ impl LiveVisual {
                     stock: bs,
                 },
             ) => ah == bh && as_ == bs,
-            (Self::Beam { color_rgb: a }, LiveVisualRef::Beam { color_rgb: b }) => a == b,
+            (
+                Self::Beam {
+                    shader: sa,
+                    color_rgb: ca,
+                    tile_u: ta,
+                },
+                LiveVisualRef::Beam {
+                    shader: sb,
+                    color_rgb: cb,
+                    tile_u: tb,
+                },
+            ) => sa.as_deref() == *sb && ca == cb && ta == tb,
             (
                 Self::Spotlight {
                     color_rgb: ac,
@@ -1471,7 +1653,15 @@ impl<'a> LiveVisualRef<'a> {
                 stand_frame,
             },
             Self::Cabinet { health, stock } => LiveVisual::Cabinet { health, stock },
-            Self::Beam { color_rgb } => LiveVisual::Beam { color_rgb },
+            Self::Beam {
+                shader,
+                color_rgb,
+                tile_u,
+            } => LiveVisual::Beam {
+                shader: shader.map(str::to_owned),
+                color_rgb,
+                tile_u,
+            },
             Self::Spotlight {
                 color_rgb,
                 radius_q,
@@ -1514,8 +1704,9 @@ struct LiveAssets {
     player_mesh: Option<Handle<Mesh>>,
     missile_mesh: Option<Handle<Mesh>>,
     missile_fallback_material: Option<Handle<StandardMaterial>>,
-    beam_mesh: Option<Handle<Mesh>>,
+    beam_meshes: HashMap<u16, Handle<Mesh>>,
     beam_materials: HashMap<[u8; 3], Handle<StandardMaterial>>,
+    beam_tinted_materials: HashMap<(String, [u8; 3]), ModelMaterial>,
     spotlight_cone_mesh: Option<Handle<Mesh>>,
     spotlight_materials: HashMap<[u8; 3], Handle<StandardMaterial>>,
     corona_quad_mesh: Option<Handle<Mesh>>,
@@ -1557,6 +1748,7 @@ impl LiveAssets {
             self.corona_texture = None;
             self.corona_materials.clear();
             self.beam_materials.clear();
+            self.beam_tinted_materials.clear();
             self.spotlight_materials.clear();
         }
     }
@@ -1570,6 +1762,7 @@ impl LiveAssets {
             self.static_models.clear();
             self.mds_models.clear();
             self.beam_materials.clear();
+            self.beam_tinted_materials.clear();
             self.spotlight_materials.clear();
             self.corona_materials.clear();
         }
@@ -1583,6 +1776,7 @@ impl LiveAssets {
             self.corona_texture = None;
             self.corona_materials.clear();
             self.beam_materials.clear();
+            self.beam_tinted_materials.clear();
             self.spotlight_materials.clear();
         }
     }
@@ -2740,38 +2934,77 @@ fn spawn_visual(
                 shadow_caster,
             );
         }
-        LiveVisual::Beam { color_rgb } => {
+        LiveVisual::Beam {
+            shader,
+            color_rgb,
+            tile_u,
+        } => {
             let mesh = assets
-                .beam_mesh
-                .get_or_insert_with(|| ctx.meshes.add(Cylinder::new(1.0, 1.0)))
+                .beam_meshes
+                .entry(*tile_u)
+                .or_insert_with(|| ctx.meshes.add(beam_ribbon_mesh(*tile_u)))
                 .clone();
             let q_rgb = quantize_rgb5(*color_rgb);
-            let mat = if let Some(existing) = assets.beam_materials.get(&q_rgb) {
-                existing.clone()
-            } else {
-                let [r, g, b] = q_rgb.map(|c| f32::from(c) / 255.0);
-                let handle = ctx.materials.add(StandardMaterial {
-                    base_color: Color::srgba(r, g, b, 0.85),
-                    emissive: LinearRgba::rgb(r * 2.5, g * 2.5, b * 2.5),
-                    alpha_mode: AlphaMode::Add,
-                    unlit: true,
-                    cull_mode: None,
-                    double_sided: true,
-                    ..default()
-                });
-                if assets.beam_materials.len() >= MAX_CACHED_EFFECT_MATERIALS {
-                    assets.beam_materials.clear();
+            if let Some(shader_name) = shader.as_deref()
+                && ctx.vfs.is_some()
+            {
+                if let Some(base_mat) = model_material_q3(ctx, shader_name) {
+                    let mat = if q_rgb == [248, 248, 248] {
+                        base_mat
+                    } else {
+                        let key = (shader_name.to_ascii_lowercase(), q_rgb);
+                        if let Some(existing) = assets.beam_tinted_materials.get(&key) {
+                            existing.clone()
+                        } else {
+                            let tinted = tint_beam_material(&base_mat, q_rgb, ctx);
+                            if assets.beam_tinted_materials.len() >= MAX_CACHED_EFFECT_MATERIALS {
+                                assets.beam_tinted_materials.clear();
+                            }
+                            assets.beam_tinted_materials.insert(key, tinted.clone());
+                            tinted
+                        }
+                    };
+                    let lit = mat.receives_lightgrid(ctx.materials, ctx.q3_materials);
+                    if lit {
+                        commands.entity(root).insert(LightgridLit::new());
+                    }
+                    mat.spawn_lightgrid_child(
+                        commands,
+                        mesh,
+                        Transform::IDENTITY,
+                        root,
+                        false,
+                        lit,
+                    );
                 }
-                assets.beam_materials.insert(q_rgb, handle.clone());
-                handle
-            };
-            commands.spawn((
-                Mesh3d(mesh),
-                MeshMaterial3d(mat),
-                Transform::IDENTITY,
-                NotShadowCaster,
-                ChildOf(root),
-            ));
+            } else {
+                let mat = if let Some(existing) = assets.beam_materials.get(&q_rgb) {
+                    existing.clone()
+                } else {
+                    let [r, g, b] = q_rgb.map(|c| f32::from(c) / 255.0);
+                    let handle = ctx.materials.add(StandardMaterial {
+                        base_color: Color::srgba(r, g, b, 0.85),
+                        emissive: LinearRgba::rgb(r * 2.5, g * 2.5, b * 2.5),
+                        alpha_mode: AlphaMode::Add,
+                        unlit: true,
+                        cull_mode: None,
+                        double_sided: true,
+                        ..default()
+                    });
+                    if assets.beam_materials.len() >= MAX_CACHED_EFFECT_MATERIALS {
+                        assets.beam_materials.clear();
+                    }
+                    assets.beam_materials.insert(q_rgb, handle.clone());
+                    handle
+                };
+                commands.spawn((
+                    Mesh3d(mesh),
+                    MeshMaterial3d(mat),
+                    Transform::IDENTITY,
+                    NotShadowCaster,
+                    ChildOf(root),
+                ));
+            }
         }
         LiveVisual::Spotlight {
             color_rgb,
@@ -3814,26 +4047,43 @@ pub fn sync_live_entities_system(
                 (visual, model_rotation(angles))
             }
             EntityVisualKind::Beam => {
-                let end_et = state.map_or(*origin + glam::Vec3::X * 32.0, |s| s.origin2);
-                let start_bevy = translation;
+                let (start_et, end_et) = match state {
+                    Some(s) => beam_endpoints_at(
+                        s,
+                        frame.cg_time_ms,
+                        session.cgame.interpolator.splines(),
+                    ),
+                    None => (*origin, *origin + glam::Vec3::X * 32.0),
+                };
+                let start_bevy = et_to_bevy_pos(start_et);
                 let end_bevy = et_to_bevy_pos(end_et);
                 let delta = end_bevy - start_bevy;
                 let len = delta.length();
                 if len < 0.5 {
                     continue;
                 }
-                let radius = state
-                    .map(|s| s.frame as f32)
-                    .filter(|&r| r > 0.1)
-                    .unwrap_or(2.0)
-                    .clamp(0.5, 32.0);
-                let color_rgb =
-                    unpack_packed_rgb(state.map_or(0, |s| s.constant_light), [180, 225, 255]);
+                // `CG_Beam_2` (`ET_BEAM_2`): `frame = 2` (`spanWidth = 2`), `radius = 8` UV tile;
+                // `CG_Beam` (`ET_BEAM`): `frame = 0` (`spanWidth = 1`), `256`-unit UV tile.
+                let (radius, tile_period) = if *e_type == ET_BEAM_2 {
+                    (2.0_f32, 8.0_f32)
+                } else {
+                    (1.0_f32, 256.0_f32)
+                };
+                let color_rgb = state.map_or([255, 255, 255], |s| beam_color_rgb(s.angles2));
+                let shader = beam_shader_name(&session, *e_type, state);
+                let tile_u = beam_tile_u_bucket(len, tile_period);
                 pending_translation = Some((start_bevy + end_bevy) * 0.5);
                 scale = Vec3::new(radius, len, radius);
                 let dir = delta / len;
                 let rot = Quat::from_rotation_arc(Vec3::Y, dir);
-                (LiveVisualRef::Beam { color_rgb }, rot)
+                (
+                    LiveVisualRef::Beam {
+                        shader,
+                        color_rgb,
+                        tile_u,
+                    },
+                    rot,
+                )
             }
             EntityVisualKind::Spotlight => {
                 let color_rgb = unpack_packed_rgb(
@@ -7529,5 +7779,31 @@ mod tests {
             dropped_item_custom_shader(ItemType::Weapon, WeaponId::Medpack, 0, 2, Some(&ammo)),
             None
         );
+    }
+
+    #[test]
+    fn beam_helpers_match_cg_beam_2_and_do_rail_core() {
+        // `angles2` color tint (`0..=1` RGB), defaulting to white when unset.
+        assert_eq!(beam_color_rgb(glam::Vec3::ZERO), [255, 255, 255]);
+        assert_eq!(beam_color_rgb(glam::Vec3::ONE), [255, 255, 255]);
+        assert_eq!(
+            beam_color_rgb(glam::Vec3::new(0.5, 0.25, 1.0)),
+            [128, 64, 255]
+        );
+
+        // Power-of-two UV tiling buckets for `ET_BEAM_2` (8-unit period) and `ET_BEAM` (256-unit).
+        assert_eq!(beam_tile_u_bucket(8.0, 8.0), 1);
+        assert_eq!(beam_tile_u_bucket(64.0, 8.0), 8);
+        assert_eq!(beam_tile_u_bucket(200.0, 8.0), 32);
+        assert_eq!(beam_tile_u_bucket(1024.0, 8.0), 64);
+        assert_eq!(beam_tile_u_bucket(200.0, 256.0), 1);
+        assert_eq!(beam_tile_u_bucket(512.0, 256.0), 2);
+
+        // Crossed-quad ribbon mesh carries 4 outward-facing quads (16 verts, 24 indices) with
+        // `ATTRIBUTE_COLOR` for shared `q3_enhanced.wgsl` pipelines.
+        let mesh = beam_ribbon_mesh(16);
+        assert_eq!(mesh.count_vertices(), 16);
+        assert!(mesh.attribute(Mesh::ATTRIBUTE_COLOR).is_some());
+        assert_eq!(mesh.indices().map(|i| i.len()), Some(24));
     }
 }
