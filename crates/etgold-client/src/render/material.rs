@@ -676,10 +676,14 @@ impl MaterialExtension for Q3EnhancedExtension {
                         !matches!(d, ShaderDefVal::Bool(n, _) if n == "STANDARD_MATERIAL_NORMAL_MAP")
                     });
                 }
-            } else if !has_def(&fragment.shader_defs, "NORMAL_PREPASS") {
-                // Depth-only / shadow prepasses only run `q3_prepass_alpha_discard`, which never
-                // reads lightmaps, normal maps, or tangents (explicit `@location`s in
-                // `prepass::io::VertexOutput` stay aligned when unused inputs are omitted).
+            } else {
+                // Non-deferred prepasses (depth-only, shadow, and SSAO `NORMAL_PREPASS`) never
+                // need lightmaps, tangents, relief mapping, or procedural normal-map fetches:
+                // - Depth/shadow prepasses only run `q3_prepass_alpha_discard`.
+                // - `NORMAL_PREPASS` is used solely by SSAO (`Ultra`), where smooth geometric
+                //   vertex normals avoid Sobel bump speckling while eliminating normal-map
+                //   fetches, TBN math, and pipeline splits across opaque world/model batches.
+                //   (Visual Lab SSR uses `DeferredPrepass`, where `main_pass == true`.)
                 // Keep `VERTEX_UVS_B` so `distanceCull` radix (`UV_1.x`) and `tcGen lightmap`
                 // work in depth and shadow prepasses (#345).
                 fragment.shader_defs.retain(|d| {

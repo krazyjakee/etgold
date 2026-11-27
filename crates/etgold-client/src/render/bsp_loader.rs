@@ -3880,6 +3880,11 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
     // 1. Batch worldspawn (*0) faces by `(spatial_cell, shader_idx, lightmap_num)`, unioning
     // all leaves' PVS clusters per batch so draw-call / entity count drops substantially while
     // retaining spatial frustum & PVS bounds.
+    // Static opaque and alpha-masked non-deformed non-foliage geometry coalesces map-wide into
+    // `[0, 0, 0]` (ET BSPs are ~30k–100k triangles total, so halving draw calls and shadow
+    // casters beats cell splitting on both CPU submission and GPU preprocessing). Foliage,
+    // transparent/blended, water, and CPU-deformed faces keep 4096-unit spatial cells for
+    // back-to-front sorting, frustum culling, and localized vertex updates.
     const WORLD_BATCH_CELL_SIZE: f32 = 4096.0;
     let face_spatial_cell = |face: &BspFace| -> [i32; 3] {
         let center = if let Some(verts) = bsp.face_vertices(face)
@@ -3955,11 +3960,22 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
                 continue;
             }
             let clusters_for_face = &face_clusters[face_idx];
-            let cell = face_spatial_cell(face);
+            let foliage = face.face_type == FaceType::Foliage;
+            let needs_spatial_cell = foliage
+                || !shader_def.deform_vertexes.is_empty()
+                || shader_def.pbr_hint.is_water
+                || !matches!(
+                    map_alpha_mode(shader_def),
+                    AlphaMode::Opaque | AlphaMode::Mask(_)
+                );
+            let cell = if needs_spatial_cell {
+                face_spatial_cell(face)
+            } else {
+                [0, 0, 0]
+            };
             let (lm_key, lm_tile) = lightmap_key(face, shader_def);
             let unclustered = clusters_for_face.is_empty();
 
-            let foliage = face.face_type == FaceType::Foliage;
             let batch = world_batches
                 .entry((cell, shader_idx, lm_key, unclustered, foliage))
                 .or_insert_with(|| {

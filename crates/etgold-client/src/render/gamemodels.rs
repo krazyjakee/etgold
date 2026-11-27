@@ -1,10 +1,13 @@
 //! Client-side static `misc_gamemodel` entities (`SP_misc_gamemodel` / `CG_DrawMiscGamemodels`)
 //! and `.md3` / `.mdc` LOD switching (`R_ComputeLOD`, `r_lodbias`, `r_lodscale`) (#81).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
+use bevy::asset::{AssetId, RenderAssetUsages};
 use bevy::camera::visibility::RenderLayers;
+use bevy::light::NotShadowCaster;
+use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use bevy::prelude::*;
 use etgold_bsp::{BspEntity, BspMap};
 use etgold_models::lod::DEFAULT_LOD_SCALE;
@@ -359,8 +362,148 @@ pub fn et_model_transform(origin: glam::Vec3, angles: glam::Vec3, scale: glam::V
     }
 }
 
+/// Hashable identity of a resolved [`ModelMaterial`] for static `misc_gamemodel` batching.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum StaticGameModelMatKey {
+    Standard(AssetId<StandardMaterial>),
+    Enhanced(AssetId<Q3EnhancedMaterial>),
+}
+
+impl StaticGameModelMatKey {
+    fn from_material(mat: &ModelMaterial) -> Self {
+        match mat {
+            ModelMaterial::Standard(h) => Self::Standard(h.id()),
+            ModelMaterial::Enhanced(h) => Self::Enhanced(h.id()),
+        }
+    }
+}
+
+/// One static single-LOD `misc_gamemodel` surface queued for optional mesh merging.
+struct StaticGameModelSurface {
+    mesh: Handle<Mesh>,
+    transform: Transform,
+    cluster: i32,
+    model_path: String,
+    template: ModelMaterial,
+    receives_lg: bool,
+    flat_key: LightgridVariantKey,
+    q3_key: LightgridVariantKey,
+    quantized: [u8; 3],
+}
+
+/// Bucket of static `misc_gamemodel` surfaces sharing a `(cell, material, unclustered)` key.
+struct StaticGameModelBucket {
+    material: ModelMaterial,
+    entries: Vec<StaticGameModelSurface>,
+}
+
+fn is_static_batchable_material(
+    mat: &ModelMaterial,
+    std_mats: &Assets<StandardMaterial>,
+    q3_mats: &Assets<Q3EnhancedMaterial>,
+) -> bool {
+    let alpha = match mat {
+        ModelMaterial::Standard(h) => std_mats.get(h).map(|m| m.alpha_mode),
+        ModelMaterial::Enhanced(h) => q3_mats.get(h).map(|m| m.base.alpha_mode),
+    };
+    matches!(alpha, Some(AlphaMode::Opaque | AlphaMode::Mask(_)))
+}
+
+/// Merges `>= 2` static MD3/MDC surface instances into a single GPU-only Bevy [`Mesh`], baking
+/// each instance's world [`Transform`] into positions and normals.
+fn merge_static_gamemodel_meshes(
+    entries: &[StaticGameModelSurface],
+    meshes: &Assets<Mesh>,
+) -> Option<(Mesh, PvsCluster)> {
+    let mut positions: Vec<[f32; 3]> = Vec::new();
+    let mut normals: Vec<[f32; 3]> = Vec::new();
+    let mut uvs: Vec<[f32; 2]> = Vec::new();
+    let mut colors: Vec<[f32; 4]> = Vec::new();
+    let mut indices: Vec<u32> = Vec::new();
+    let mut clusters: BTreeSet<i32> = BTreeSet::new();
+
+    for entry in entries {
+        let mesh = meshes.get(&entry.mesh)?;
+        let Some(VertexAttributeValues::Float32x3(src_pos)) =
+            mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            return None;
+        };
+        let Some(VertexAttributeValues::Float32x3(src_norm)) =
+            mesh.attribute(Mesh::ATTRIBUTE_NORMAL)
+        else {
+            return None;
+        };
+        let Some(VertexAttributeValues::Float32x2(src_uv)) = mesh.attribute(Mesh::ATTRIBUTE_UV_0)
+        else {
+            return None;
+        };
+        let src_col = match mesh.attribute(Mesh::ATTRIBUTE_COLOR) {
+            Some(VertexAttributeValues::Float32x4(c)) if c.len() == src_pos.len() => Some(c),
+            _ => None,
+        };
+        let src_indices = mesh.indices()?;
+        let base = u32::try_from(positions.len()).ok()?;
+        let added = u32::try_from(src_pos.len()).ok()?;
+        base.checked_add(added)?;
+
+        let affine = entry.transform.compute_affine();
+        let det = affine.matrix3.determinant();
+        let flip_winding = det < 0.0;
+        let normal_mat = if det.abs() > 1e-8 {
+            affine.matrix3.inverse().transpose()
+        } else {
+            Mat3A::from_quat(entry.transform.rotation)
+        };
+
+        for (i, (&p, &n)) in src_pos.iter().zip(src_norm.iter()).enumerate() {
+            let wp = affine.transform_point3(Vec3::from_array(p));
+            let wn = (normal_mat * Vec3::from_array(n)).normalize_or_zero();
+            positions.push(wp.to_array());
+            normals.push(wn.to_array());
+            uvs.push(src_uv[i]);
+            colors.push(src_col.map_or([1.0; 4], |c| c[i]));
+        }
+
+        let mut iter = src_indices.iter();
+        while let (Some(a), Some(b), Some(c)) = (iter.next(), iter.next(), iter.next()) {
+            let a = base + a as u32;
+            let b = base + b as u32;
+            let c = base + c as u32;
+            if flip_winding {
+                indices.extend_from_slice(&[a, c, b]);
+            } else {
+                indices.extend_from_slice(&[a, b, c]);
+            }
+        }
+        if entry.cluster >= 0 {
+            clusters.insert(entry.cluster);
+        }
+    }
+
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    let vert_count = positions.len();
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
+    if vert_count <= usize::from(u16::MAX) {
+        mesh.insert_indices(Indices::U16(indices.into_iter().map(|i| i as u16).collect()));
+    } else {
+        mesh.insert_indices(Indices::U32(indices));
+    }
+    Some((mesh, PvsCluster::from_clusters(clusters.into_iter().collect())))
+}
+
 /// Spawns client-side `misc_gamemodel`s when a new BSP is loaded (tagged [`MapEntity`] so the
 /// map loader despawns them on the next map change).
+///
+/// Static single-LOD, non-deformed, opaque/alpha-masked surfaces sharing the same resolved
+/// material and 4096-unit spatial cell are merged into one static mesh per bucket (e.g. cutting
+/// `goldrush`'s 217 street-lamp entities down to a handful of draw calls).
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_misc_gamemodels_system(
     mut commands: Commands,
@@ -410,6 +553,13 @@ pub fn spawn_misc_gamemodels_system(
         .map(|(lower, set)| (lower.clone(), build_lod_parts(Arc::clone(set), &mut ctx)))
         .collect();
     let use_directional = !bsp.light_grid.is_empty();
+
+    const STATIC_GM_CELL_SIZE: f32 = 4096.0;
+    let mut static_buckets: HashMap<([i32; 3], StaticGameModelMatKey, bool), StaticGameModelBucket> =
+        HashMap::new();
+    let mut merged_instances = 0usize;
+    let mut merged_batches = 0usize;
+
     for spawn in &spawns {
         let transform = et_model_transform(spawn.origin, spawn.angles, spawn.scale);
         let (tint, dir_sample) = sample_lightgrid_et_combined(bsp, spawn.origin);
@@ -418,6 +568,80 @@ pub fn spawn_misc_gamemodels_system(
         let q3_key = dir_sample.map_or(flat_key, |(amb, dir_col, dir_bevy)| {
             LightgridVariantKey::directional(amb, dir_col, dir_bevy)
         });
+        let cluster = bsp.point_cluster(spawn.origin);
+
+        let cache_key = match spawn.skin.as_deref() {
+            Some(skin) => format!(
+                "{}#{}",
+                spawn.model.to_ascii_lowercase(),
+                skin.to_ascii_lowercase()
+            ),
+            None => spawn.model.to_ascii_lowercase(),
+        };
+        let parts = cache
+            .entry(cache_key)
+            .or_insert_with(|| load_lod_parts_with_skin(&spawn.model, spawn.skin.as_deref(), &mut ctx))
+            .clone();
+
+        // Single-LOD models with only static opaque/masked non-deformed surfaces can merge
+        // across repeated map placements sharing the same quantized lightgrid material.
+        if let Some(parts) = parts.as_ref()
+            && parts.0.len() == 1
+        {
+            let surfaces = &parts.0[0];
+            let all_batchable = !surfaces.is_empty()
+                && surfaces.iter().all(|(mesh, template)| {
+                    !ctx.material_animations.model_deforms.contains_key(&mesh.id())
+                        && is_static_batchable_material(template, ctx.materials, ctx.q3_materials)
+                });
+            if all_batchable {
+                let cell = if spawn.origin.is_finite() {
+                    [
+                        (spawn.origin.x / STATIC_GM_CELL_SIZE).floor() as i32,
+                        (spawn.origin.y / STATIC_GM_CELL_SIZE).floor() as i32,
+                        (spawn.origin.z / STATIC_GM_CELL_SIZE).floor() as i32,
+                    ]
+                } else {
+                    [0, 0, 0]
+                };
+                let unclustered = cluster < 0;
+                for (mesh, template) in surfaces {
+                    let receives_lg =
+                        template.receives_lightgrid(ctx.materials, ctx.q3_materials);
+                    let material = match ctx.material_cache.as_deref_mut() {
+                        Some(model_cache) if receives_lg => template.lightgrid_variant(
+                            flat_key,
+                            q3_key,
+                            model_cache,
+                            ctx.materials,
+                            ctx.q3_materials,
+                            ctx.material_animations,
+                        ),
+                        _ => template.clone(),
+                    };
+                    let mat_key = StaticGameModelMatKey::from_material(&material);
+                    let bucket = static_buckets
+                        .entry((cell, mat_key, unclustered))
+                        .or_insert_with(|| StaticGameModelBucket {
+                            material,
+                            entries: Vec::new(),
+                        });
+                    bucket.entries.push(StaticGameModelSurface {
+                        mesh: mesh.clone(),
+                        transform,
+                        cluster,
+                        model_path: spawn.model.clone(),
+                        template: template.clone(),
+                        receives_lg,
+                        flat_key,
+                        q3_key,
+                        quantized,
+                    });
+                }
+                continue;
+            }
+        }
+
         let root = spawn_md3_lod_model_inner(
             &mut commands,
             &mut ctx,
@@ -431,7 +655,6 @@ pub fn spawn_misc_gamemodels_system(
             use_directional,
             Some(quantized),
         );
-        let cluster = bsp.point_cluster(spawn.origin);
         commands.entity(root).insert((
             MapEntity,
             PvsCluster::single(cluster),
@@ -441,7 +664,80 @@ pub fn spawn_misc_gamemodels_system(
             },
         ));
     }
-    debug!(count = spawns.len(), "spawned client-side misc_gamemodels");
+
+    for (_key, bucket) in static_buckets {
+        if bucket.entries.len() >= 2
+            && let Some((merged_mesh, pvs)) =
+                merge_static_gamemodel_meshes(&bucket.entries, ctx.meshes)
+        {
+            let count = bucket.entries.len();
+            let model_label = bucket.entries[0].model_path.clone();
+            let mesh_handle = ctx.meshes.add(merged_mesh);
+            let mut entity = commands.spawn((
+                Name::new(format!("MiscGameModelBatch {model_label} x{count}")),
+                Mesh3d(mesh_handle),
+                Transform::IDENTITY,
+                Visibility::Inherited,
+                NotShadowCaster,
+                MapEntity,
+                pvs,
+                all_scene_layers(),
+                MiscGameModel { model: model_label },
+            ));
+            match &bucket.material {
+                ModelMaterial::Standard(h) => {
+                    entity.insert(MeshMaterial3d(h.clone()));
+                }
+                ModelMaterial::Enhanced(h) => {
+                    entity.insert(MeshMaterial3d(h.clone()));
+                }
+            }
+            merged_instances += count;
+            merged_batches += 1;
+        } else {
+            for entry in bucket.entries {
+                let root = commands
+                    .spawn((
+                        Name::new(format!("Model {}", entry.model_path)),
+                        entry.transform,
+                        Visibility::Inherited,
+                        MapEntity,
+                        PvsCluster::single(entry.cluster),
+                        all_scene_layers(),
+                        MiscGameModel {
+                            model: entry.model_path,
+                        },
+                    ))
+                    .id();
+                let child = bucket.material.spawn_child(
+                    &mut commands,
+                    entry.mesh,
+                    Transform::IDENTITY,
+                    root,
+                    false,
+                    None,
+                );
+                commands.entity(child).insert(RenderLayers::layer(0));
+                if entry.receives_lg {
+                    commands
+                        .entity(child)
+                        .insert(LightgridTemplate(entry.template));
+                    commands.entity(root).insert(LightgridLit::with_keys(
+                        entry.quantized,
+                        use_directional,
+                        (entry.flat_key, entry.q3_key),
+                    ));
+                }
+            }
+        }
+    }
+
+    debug!(
+        count = spawns.len(),
+        merged_instances,
+        merged_batches,
+        "spawned client-side misc_gamemodels"
+    );
 }
 
 /// Picks the visible LOD of every [`ModelLods`] from the main camera (`R_ComputeLOD`).
