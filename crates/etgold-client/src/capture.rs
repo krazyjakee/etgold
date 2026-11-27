@@ -697,6 +697,7 @@ fn benchmark_frames_system(
     pipelines_idle: Res<PipelinesIdle>,
     bench: Option<ResMut<BenchmarkState>>,
     mut workload: Option<ResMut<crate::diagnostics::RenderWorkloadStats>>,
+    mut phase_telemetry: Option<ResMut<crate::input::FramePhaseTelemetry>>,
     mut exit_writer: MessageWriter<AppExit>,
 ) {
     let Some(mut bench) = bench else {
@@ -722,6 +723,9 @@ fn benchmark_frames_system(
         bench.ready = true;
         if let Some(workload) = workload.as_deref_mut() {
             workload.reset_peak();
+        }
+        if let Some(pt) = phase_telemetry.as_deref_mut() {
+            pt.reset_window();
         }
     }
 
@@ -765,6 +769,40 @@ fn benchmark_frames_system(
                 peak_shadow_meshes = peak.shadow_meshes,
                 peak_phase_draw_commands = peak.phase_draw_commands,
                 "Benchmark draw workload"
+            );
+        }
+        if let Some(pt) = phase_telemetry.as_deref() {
+            let s = pt.summary();
+            info!(
+                preset,
+                samples = s.samples,
+                total_ms = format_args!("{:.2}", s.total_ms),
+                main_ms = format_args!("{:.2}", s.main_ms),
+                pre_ms = format_args!("{:.2}", s.pre_ms),
+                update_ms = format_args!("{:.2}", s.update_ms),
+                post_ms = format_args!("{:.2}", s.post_ms),
+                p_pre_xf = format_args!("{:.2}", s.post_pre_xform_ms),
+                p_xf_vis = format_args!("{:.2}", s.post_xform_vis_ms),
+                p_post_vis = format_args!("{:.2}", s.post_after_vis_ms),
+                gap_ms = format_args!("{:.2}", s.gap_ms),
+                render_total_ms = format_args!("{:.2}", s.render_total_ms),
+                r_prep_assets_ms = format_args!("{:.2}", s.render_prep_assets_ms),
+                r_queue_ms = format_args!("{:.2}", s.render_queue_ms),
+                r_prepare_gpu_ms = format_args!("{:.2}", s.render_prepare_gpu_ms),
+                r_prep_res_ms = format_args!("{:.2}", s.render_prep_res_ms),
+                r_prep_bg_ms = format_args!("{:.2}", s.render_prep_bg_ms),
+                r_draw_present_ms = format_args!("{:.2}", s.render_draw_present_ms),
+                c3d_pre = format_args!("{:.2}", s.render_c3d_prepass_ms),
+                c3d_main = format_args!("{:.2}", s.render_c3d_main_ms),
+                c3d_post = format_args!("{:.2}", s.render_c3d_post_ms),
+                rg_ren = format_args!("{:.2}", s.render_rg_render_ms),
+                rg_sub = format_args!("{:.2}", s.render_rg_submit_ms),
+                present = format_args!("{:.2}", s.render_present_ms),
+                r_cleanup_ms = format_args!("{:.2}", s.render_cleanup_ms),
+                max_total_ms = format_args!("{:.1}", s.max_total_ms),
+                max_gap_ms = format_args!("{:.1}", s.max_gap_ms),
+                max_render_ms = format_args!("{:.1}", s.max_render_ms),
+                "Benchmark phase breakdown"
             );
         }
         if let Some(out_path) = &launch.benchmark_out {

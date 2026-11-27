@@ -584,6 +584,501 @@ struct RenderPaceState {
 #[derive(Resource, Clone, Default)]
 struct RenderPaceBridge(Arc<Mutex<RenderPaceState>>);
 
+/// Latest per-phase timings recorded by the `RenderApp` schedule (in milliseconds).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RenderPhaseTimings {
+    /// `ExtractCommands` + `PrepareAssets` + `PrepareMeshes` + `CreateViews` + `Specialize` + `PrepareViews`.
+    pub prep_assets_ms: f32,
+    /// `Queue` + `QueueMeshes` + `QueueSweep` + `PhaseSort`.
+    pub queue_sort_ms: f32,
+    /// `Prepare` (`PrepareResources*` + `PrepareBindGroups`).
+    pub prepare_gpu_ms: f32,
+    /// Sub-split of `Prepare`: `PrepareResources*` before `PrepareBindGroups`.
+    pub prepare_res_ms: f32,
+    /// Sub-split of `Prepare`: `PrepareBindGroups`.
+    pub prepare_bg_ms: f32,
+    /// `Render` (render graph execution, `wgpu` command submission, swapchain present).
+    pub draw_present_ms: f32,
+    /// Sub-split of `Render` (`Core3d` schedule): `Prepass` (depth/normal/SSAO).
+    pub c3d_prepass_ms: f32,
+    /// Sub-split of `Render` (`Core3d` schedule): `MainPass` (opaque/alpha/transparent).
+    pub c3d_main_ms: f32,
+    /// Sub-split of `Render` (`Core3d` schedule): `EarlyPostProcess` + `PostProcess` (bloom/tonemap/FXAA).
+    pub c3d_post_ms: f32,
+    /// Sub-split of `Render`: `RenderGraph::Begin..Render` (Core3d + Core2d + Hanabi).
+    pub rg_render_ms: f32,
+    /// Sub-split of `Render`: `RenderGraph::Submit` (`wgpu::Queue::submit`).
+    pub rg_submit_ms: f32,
+    /// Sub-split of `Render`: post-`RenderGraph` (`window.present()`).
+    pub present_ms: f32,
+    /// `Cleanup` + `PostCleanup`.
+    pub cleanup_ms: f32,
+    /// Total `Render` schedule duration.
+    pub total_ms: f32,
+}
+
+#[derive(Debug, Default)]
+struct RenderPhaseMarks {
+    t_start: Option<Instant>,
+    t_queue: Option<Instant>,
+    t_prepare: Option<Instant>,
+    t_prep_bg: Option<Instant>,
+    t_render: Option<Instant>,
+    t_rg_submit_start: Option<Instant>,
+    t_rg_submit_end: Option<Instant>,
+    t_after_render: Option<Instant>,
+    c3d_t0: Option<Instant>,
+    c3d_t1: Option<Instant>,
+    c3d_t2: Option<Instant>,
+    c3d_prepass_ms: f32,
+    c3d_main_ms: f32,
+    c3d_post_ms: f32,
+    last: RenderPhaseTimings,
+}
+
+#[derive(Resource, Debug, Clone, Default)]
+struct RenderPhaseShared(Arc<Mutex<RenderPhaseMarks>>);
+
+/// Running Main + Render phase timing breakdown for `com_speeds` and `--benchmark-frames`.
+#[derive(Resource, Debug, Clone)]
+pub struct FramePhaseTelemetry {
+    render_shared: RenderPhaseShared,
+    prev_last_at: Option<Instant>,
+    first_at: Option<Instant>,
+    update_at: Option<Instant>,
+    post_update_at: Option<Instant>,
+    post_xform_at: Option<Instant>,
+    post_vis_at: Option<Instant>,
+    /// Latest measured frame phase timings (ms).
+    pub last_total_ms: f32,
+    pub last_main_ms: f32,
+    pub last_pre_ms: f32,
+    pub last_update_ms: f32,
+    pub last_post_ms: f32,
+    pub last_gap_ms: f32,
+    pub last_render: RenderPhaseTimings,
+    // Accumulator over the current window (benchmark or 1s speeds window).
+    samples: u32,
+    sum_total: f64,
+    sum_main: f64,
+    sum_pre: f64,
+    sum_update: f64,
+    sum_post: f64,
+    sum_post_pre_xform: f64,
+    sum_post_xform_vis: f64,
+    sum_post_after_vis: f64,
+    sum_gap: f64,
+    sum_r_total: f64,
+    sum_r_prep_assets: f64,
+    sum_r_queue: f64,
+    sum_r_prepare_gpu: f64,
+    sum_r_prep_res: f64,
+    sum_r_prep_bg: f64,
+    sum_r_draw: f64,
+    sum_r_c3d_prepass: f64,
+    sum_r_c3d_main: f64,
+    sum_r_c3d_post: f64,
+    sum_r_rg_render: f64,
+    sum_r_rg_submit: f64,
+    sum_r_present: f64,
+    sum_r_clean: f64,
+    max_total_ms: f32,
+    max_gap_ms: f32,
+    max_render_ms: f32,
+    last_hitch_log_at: Option<Instant>,
+}
+
+impl Default for FramePhaseTelemetry {
+    fn default() -> Self {
+        Self {
+            render_shared: RenderPhaseShared::default(),
+            prev_last_at: None,
+            first_at: None,
+            update_at: None,
+            post_update_at: None,
+            post_xform_at: None,
+            post_vis_at: None,
+            last_total_ms: 0.0,
+            last_main_ms: 0.0,
+            last_pre_ms: 0.0,
+            last_update_ms: 0.0,
+            last_post_ms: 0.0,
+            last_gap_ms: 0.0,
+            last_render: RenderPhaseTimings::default(),
+            samples: 0,
+            sum_total: 0.0,
+            sum_main: 0.0,
+            sum_pre: 0.0,
+            sum_update: 0.0,
+            sum_post: 0.0,
+            sum_post_pre_xform: 0.0,
+            sum_post_xform_vis: 0.0,
+            sum_post_after_vis: 0.0,
+            sum_gap: 0.0,
+            sum_r_total: 0.0,
+            sum_r_prep_assets: 0.0,
+            sum_r_queue: 0.0,
+            sum_r_prepare_gpu: 0.0,
+            sum_r_prep_res: 0.0,
+            sum_r_prep_bg: 0.0,
+            sum_r_draw: 0.0,
+            sum_r_c3d_prepass: 0.0,
+            sum_r_c3d_main: 0.0,
+            sum_r_c3d_post: 0.0,
+            sum_r_rg_render: 0.0,
+            sum_r_rg_submit: 0.0,
+            sum_r_present: 0.0,
+            sum_r_clean: 0.0,
+            max_total_ms: 0.0,
+            max_gap_ms: 0.0,
+            max_render_ms: 0.0,
+            last_hitch_log_at: None,
+        }
+    }
+}
+
+/// Aggregated mean/max phase timings over a telemetry window.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FramePhaseSummary {
+    pub samples: u32,
+    pub total_ms: f64,
+    pub main_ms: f64,
+    pub pre_ms: f64,
+    pub update_ms: f64,
+    pub post_ms: f64,
+    pub post_pre_xform_ms: f64,
+    pub post_xform_vis_ms: f64,
+    pub post_after_vis_ms: f64,
+    pub gap_ms: f64,
+    pub render_total_ms: f64,
+    pub render_prep_assets_ms: f64,
+    pub render_queue_ms: f64,
+    pub render_prepare_gpu_ms: f64,
+    pub render_prep_res_ms: f64,
+    pub render_prep_bg_ms: f64,
+    pub render_draw_present_ms: f64,
+    pub render_c3d_prepass_ms: f64,
+    pub render_c3d_main_ms: f64,
+    pub render_c3d_post_ms: f64,
+    pub render_rg_render_ms: f64,
+    pub render_rg_submit_ms: f64,
+    pub render_present_ms: f64,
+    pub render_cleanup_ms: f64,
+    pub max_total_ms: f32,
+    pub max_gap_ms: f32,
+    pub max_render_ms: f32,
+}
+
+impl FramePhaseTelemetry {
+    /// Resets the running averages/peaks (called when benchmark warmup completes).
+    pub fn reset_window(&mut self) {
+        self.samples = 0;
+        self.sum_total = 0.0;
+        self.sum_main = 0.0;
+        self.sum_pre = 0.0;
+        self.sum_update = 0.0;
+        self.sum_post = 0.0;
+        self.sum_post_pre_xform = 0.0;
+        self.sum_post_xform_vis = 0.0;
+        self.sum_post_after_vis = 0.0;
+        self.sum_gap = 0.0;
+        self.sum_r_total = 0.0;
+        self.sum_r_prep_assets = 0.0;
+        self.sum_r_queue = 0.0;
+        self.sum_r_prepare_gpu = 0.0;
+        self.sum_r_prep_res = 0.0;
+        self.sum_r_prep_bg = 0.0;
+        self.sum_r_draw = 0.0;
+        self.sum_r_c3d_prepass = 0.0;
+        self.sum_r_c3d_main = 0.0;
+        self.sum_r_c3d_post = 0.0;
+        self.sum_r_rg_render = 0.0;
+        self.sum_r_rg_submit = 0.0;
+        self.sum_r_present = 0.0;
+        self.sum_r_clean = 0.0;
+        self.max_total_ms = 0.0;
+        self.max_gap_ms = 0.0;
+        self.max_render_ms = 0.0;
+    }
+
+    /// Mean/max breakdown across all samples recorded since [`Self::reset_window`].
+    #[must_use]
+    pub fn summary(&self) -> FramePhaseSummary {
+        let n = f64::from(self.samples.max(1));
+        FramePhaseSummary {
+            samples: self.samples,
+            total_ms: self.sum_total / n,
+            main_ms: self.sum_main / n,
+            pre_ms: self.sum_pre / n,
+            update_ms: self.sum_update / n,
+            post_ms: self.sum_post / n,
+            post_pre_xform_ms: self.sum_post_pre_xform / n,
+            post_xform_vis_ms: self.sum_post_xform_vis / n,
+            post_after_vis_ms: self.sum_post_after_vis / n,
+            gap_ms: self.sum_gap / n,
+            render_total_ms: self.sum_r_total / n,
+            render_prep_assets_ms: self.sum_r_prep_assets / n,
+            render_queue_ms: self.sum_r_queue / n,
+            render_prepare_gpu_ms: self.sum_r_prepare_gpu / n,
+            render_prep_res_ms: self.sum_r_prep_res / n,
+            render_prep_bg_ms: self.sum_r_prep_bg / n,
+            render_draw_present_ms: self.sum_r_draw / n,
+            render_c3d_prepass_ms: self.sum_r_c3d_prepass / n,
+            render_c3d_main_ms: self.sum_r_c3d_main / n,
+            render_c3d_post_ms: self.sum_r_c3d_post / n,
+            render_rg_render_ms: self.sum_r_rg_render / n,
+            render_rg_submit_ms: self.sum_r_rg_submit / n,
+            render_present_ms: self.sum_r_present / n,
+            render_cleanup_ms: self.sum_r_clean / n,
+            max_total_ms: self.max_total_ms,
+            max_gap_ms: self.max_gap_ms,
+            max_render_ms: self.max_render_ms,
+        }
+    }
+
+    fn finish_main_frame(&mut self, now: Instant) {
+        let r = self
+            .render_shared
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .last;
+        self.last_render = r;
+        let Some(first) = self.first_at else {
+            self.prev_last_at = Some(now);
+            return;
+        };
+        let main_ms = now.saturating_duration_since(first).as_secs_f32() * 1000.0;
+        let pre_end = self.update_at.unwrap_or(now);
+        let post_start = self.post_update_at.unwrap_or(now);
+        let post_xform = self.post_xform_at.unwrap_or(now);
+        let post_vis = self.post_vis_at.unwrap_or(now);
+        let pre_ms = pre_end.saturating_duration_since(first).as_secs_f32() * 1000.0;
+        let update_ms = post_start.saturating_duration_since(pre_end).as_secs_f32() * 1000.0;
+        let post_ms = now.saturating_duration_since(post_start).as_secs_f32() * 1000.0;
+        let post_pre_xform_ms = post_xform.saturating_duration_since(post_start).as_secs_f32() * 1000.0;
+        let post_xform_vis_ms = post_vis.saturating_duration_since(post_xform).as_secs_f32() * 1000.0;
+        let post_after_vis_ms = now.saturating_duration_since(post_vis).as_secs_f32() * 1000.0;
+        let gap_ms = self
+            .prev_last_at
+            .map_or(0.0, |p| first.saturating_duration_since(p).as_secs_f32() * 1000.0);
+        let total_ms = self
+            .prev_last_at
+            .map_or(main_ms, |p| now.saturating_duration_since(p).as_secs_f32() * 1000.0);
+
+        self.prev_last_at = Some(now);
+        self.last_total_ms = total_ms;
+        self.last_main_ms = main_ms;
+        self.last_pre_ms = pre_ms;
+        self.last_update_ms = update_ms;
+        self.last_post_ms = post_ms;
+        self.last_gap_ms = gap_ms;
+
+        self.samples = self.samples.saturating_add(1);
+        self.sum_total += f64::from(total_ms);
+        self.sum_main += f64::from(main_ms);
+        self.sum_pre += f64::from(pre_ms);
+        self.sum_update += f64::from(update_ms);
+        self.sum_post += f64::from(post_ms);
+        self.sum_post_pre_xform += f64::from(post_pre_xform_ms);
+        self.sum_post_xform_vis += f64::from(post_xform_vis_ms);
+        self.sum_post_after_vis += f64::from(post_after_vis_ms);
+        self.sum_gap += f64::from(gap_ms);
+        self.sum_r_total += f64::from(r.total_ms);
+        self.sum_r_prep_assets += f64::from(r.prep_assets_ms);
+        self.sum_r_queue += f64::from(r.queue_sort_ms);
+        self.sum_r_prepare_gpu += f64::from(r.prepare_gpu_ms);
+        self.sum_r_prep_res += f64::from(r.prepare_res_ms);
+        self.sum_r_prep_bg += f64::from(r.prepare_bg_ms);
+        self.sum_r_draw += f64::from(r.draw_present_ms);
+        self.sum_r_c3d_prepass += f64::from(r.c3d_prepass_ms);
+        self.sum_r_c3d_main += f64::from(r.c3d_main_ms);
+        self.sum_r_c3d_post += f64::from(r.c3d_post_ms);
+        self.sum_r_rg_render += f64::from(r.rg_render_ms);
+        self.sum_r_rg_submit += f64::from(r.rg_submit_ms);
+        self.sum_r_present += f64::from(r.present_ms);
+        self.sum_r_clean += f64::from(r.cleanup_ms);
+        self.max_total_ms = self.max_total_ms.max(total_ms);
+        self.max_gap_ms = self.max_gap_ms.max(gap_ms);
+        self.max_render_ms = self.max_render_ms.max(r.total_ms);
+    }
+}
+
+fn phase_mark_first_system(mut telemetry: ResMut<FramePhaseTelemetry>) {
+    telemetry.first_at = Some(Instant::now());
+    telemetry.update_at = None;
+    telemetry.post_update_at = None;
+    telemetry.post_xform_at = None;
+    telemetry.post_vis_at = None;
+}
+
+fn phase_mark_update_start_system(mut telemetry: ResMut<FramePhaseTelemetry>) {
+    if telemetry.update_at.is_none() {
+        telemetry.update_at = Some(Instant::now());
+    }
+}
+
+fn phase_mark_post_update_start_system(mut telemetry: ResMut<FramePhaseTelemetry>) {
+    if telemetry.post_update_at.is_none() {
+        telemetry.post_update_at = Some(Instant::now());
+    }
+}
+
+fn phase_mark_post_xform_system(mut telemetry: ResMut<FramePhaseTelemetry>) {
+    telemetry.post_xform_at = Some(Instant::now());
+}
+
+fn phase_mark_post_vis_system(mut telemetry: ResMut<FramePhaseTelemetry>) {
+    telemetry.post_vis_at = Some(Instant::now());
+}
+
+fn render_phase_mark_start(shared: Res<RenderPhaseShared>) {
+    let mut m = shared
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    m.t_start = Some(Instant::now());
+    m.c3d_prepass_ms = 0.0;
+    m.c3d_main_ms = 0.0;
+    m.c3d_post_ms = 0.0;
+}
+
+fn render_phase_mark_queue(shared: Res<RenderPhaseShared>) {
+    shared
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .t_queue = Some(Instant::now());
+}
+
+fn render_phase_mark_prepare(shared: Res<RenderPhaseShared>) {
+    shared
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .t_prepare = Some(Instant::now());
+}
+
+fn render_phase_mark_prep_bg(shared: Res<RenderPhaseShared>) {
+    shared
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .t_prep_bg = Some(Instant::now());
+}
+
+fn render_phase_mark_render(shared: Res<RenderPhaseShared>) {
+    shared
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .t_render = Some(Instant::now());
+}
+
+fn render_phase_mark_after_render(shared: Res<RenderPhaseShared>) {
+    shared
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .t_after_render = Some(Instant::now());
+}
+
+fn c3d_mark_prepass(shared: Res<RenderPhaseShared>) {
+    shared
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .c3d_t0 = Some(Instant::now());
+}
+
+fn c3d_mark_main(shared: Res<RenderPhaseShared>) {
+    let now = Instant::now();
+    let mut m = shared
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(t0) = m.c3d_t0.take() {
+        m.c3d_prepass_ms += now.saturating_duration_since(t0).as_secs_f32() * 1000.0;
+    }
+    m.c3d_t1 = Some(now);
+}
+
+fn c3d_mark_post(shared: Res<RenderPhaseShared>) {
+    let now = Instant::now();
+    let mut m = shared
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(t1) = m.c3d_t1.take() {
+        m.c3d_main_ms += now.saturating_duration_since(t1).as_secs_f32() * 1000.0;
+    }
+    m.c3d_t2 = Some(now);
+}
+
+fn c3d_mark_end(shared: Res<RenderPhaseShared>) {
+    let now = Instant::now();
+    let mut m = shared
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(t2) = m.c3d_t2.take() {
+        m.c3d_post_ms += now.saturating_duration_since(t2).as_secs_f32() * 1000.0;
+    }
+}
+
+fn rg_mark_submit_start(shared: Res<RenderPhaseShared>) {
+    shared
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .t_rg_submit_start = Some(Instant::now());
+}
+
+fn rg_mark_submit_end(shared: Res<RenderPhaseShared>) {
+    shared
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .t_rg_submit_end = Some(Instant::now());
+}
+
+fn render_phase_mark_end(shared: Res<RenderPhaseShared>) {
+    let now = Instant::now();
+    let mut m = shared
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(t0) = m.t_start.take() else {
+        return;
+    };
+    let t1 = m.t_queue.take().unwrap_or(now);
+    let t2 = m.t_prepare.take().unwrap_or(now);
+    let t2b = m.t_prep_bg.take().unwrap_or(t2);
+    let t3 = m.t_render.take().unwrap_or(now);
+    let t3a = m.t_rg_submit_start.take().unwrap_or(t3);
+    let t3b = m.t_rg_submit_end.take().unwrap_or(t3a);
+    let t4 = m.t_after_render.take().unwrap_or(now);
+    let c3d_prepass_ms = m.c3d_prepass_ms;
+    let c3d_main_ms = m.c3d_main_ms;
+    let c3d_post_ms = m.c3d_post_ms;
+    m.last = RenderPhaseTimings {
+        prep_assets_ms: t1.saturating_duration_since(t0).as_secs_f32() * 1000.0,
+        queue_sort_ms: t2.saturating_duration_since(t1).as_secs_f32() * 1000.0,
+        prepare_gpu_ms: t3.saturating_duration_since(t2).as_secs_f32() * 1000.0,
+        prepare_res_ms: t2b.saturating_duration_since(t2).as_secs_f32() * 1000.0,
+        prepare_bg_ms: t3.saturating_duration_since(t2b).as_secs_f32() * 1000.0,
+        draw_present_ms: t4.saturating_duration_since(t3).as_secs_f32() * 1000.0,
+        c3d_prepass_ms,
+        c3d_main_ms,
+        c3d_post_ms,
+        rg_render_ms: t3a.saturating_duration_since(t3).as_secs_f32() * 1000.0,
+        rg_submit_ms: t3b.saturating_duration_since(t3a).as_secs_f32() * 1000.0,
+        present_ms: t4.saturating_duration_since(t3b).as_secs_f32() * 1000.0,
+        cleanup_ms: now.saturating_duration_since(t4).as_secs_f32() * 1000.0,
+        total_ms: now.saturating_duration_since(t0).as_secs_f32() * 1000.0,
+    };
+}
+
 /// Registers frame pacing systems.
 pub struct FramePacingPlugin;
 
@@ -593,9 +1088,78 @@ impl Plugin for FramePacingPlugin {
         // `com_maxfpsMinimized`). Bevy's default `WinitSettings::game()` would also drop an
         // unfocused window to a 60 Hz low-power reactive loop, which ignores those cvars and
         // beats against VSync.
+        let telemetry = FramePhaseTelemetry::default();
+        let render_shared = telemetry.render_shared.clone();
         app.insert_resource(bevy::winit::WinitSettings::continuous())
             .init_resource::<FramePacer>()
-            .add_systems(PostUpdate, apply_swap_interval_system);
+            .insert_resource(telemetry)
+            .add_systems(First, phase_mark_first_system.before(TimeSystems))
+            .add_systems(Update, phase_mark_update_start_system)
+            .add_systems(
+                PostUpdate,
+                (
+                    phase_mark_post_update_start_system
+                        .before(crate::bridge::net_loop::net_frame_system)
+                        .before(bevy::transform::TransformSystems::Propagate),
+                    phase_mark_post_xform_system
+                        .after(bevy::transform::TransformSystems::Propagate)
+                        .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
+                    phase_mark_post_vis_system
+                        .after(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
+                    apply_swap_interval_system,
+                ),
+            );
+
+        if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
+            render_app
+                .insert_resource(render_shared)
+                .add_systems(
+                    Render,
+                    (
+                        render_phase_mark_start.before(RenderSystems::ExtractCommands),
+                        render_phase_mark_queue
+                            .after(RenderSystems::PrepareViews)
+                            .before(RenderSystems::Queue),
+                        render_phase_mark_prepare
+                            .after(RenderSystems::PhaseSort)
+                            .before(RenderSystems::Prepare),
+                        render_phase_mark_prep_bg
+                            .after(RenderSystems::PrepareResourcesFlush)
+                            .before(RenderSystems::PrepareBindGroups),
+                        render_phase_mark_render
+                            .after(RenderSystems::Prepare)
+                            .before(RenderSystems::Render),
+                        render_phase_mark_after_render
+                            .after(RenderSystems::Render)
+                            .before(RenderSystems::Cleanup),
+                        render_phase_mark_end.after(RenderSystems::Cleanup),
+                    ),
+                )
+                .add_systems(
+                    bevy::render::renderer::RenderGraph,
+                    (
+                        rg_mark_submit_start
+                            .after(bevy::render::renderer::RenderGraphSystems::Render)
+                            .before(bevy::render::renderer::RenderGraphSystems::Submit),
+                        rg_mark_submit_end
+                            .after(bevy::render::renderer::RenderGraphSystems::Submit)
+                            .before(bevy::render::renderer::RenderGraphSystems::Finish),
+                    ),
+                )
+                .add_systems(
+                    bevy::core_pipeline::schedule::Core3d,
+                    (
+                        c3d_mark_prepass.before(bevy::core_pipeline::schedule::Core3dSystems::Prepass),
+                        c3d_mark_main
+                            .after(bevy::core_pipeline::schedule::Core3dSystems::Prepass)
+                            .before(bevy::core_pipeline::schedule::Core3dSystems::MainPass),
+                        c3d_mark_post
+                            .after(bevy::core_pipeline::schedule::Core3dSystems::MainPass)
+                            .before(bevy::core_pipeline::schedule::Core3dSystems::EarlyPostProcess),
+                        c3d_mark_end.after(bevy::core_pipeline::schedule::Core3dSystems::PostProcess),
+                    ),
+                );
+        }
 
         let pipelined =
             app.is_plugin_added::<bevy::render::pipelined_rendering::PipelinedRenderingPlugin>();
@@ -810,6 +1374,8 @@ fn record_pace_result(
     strategy: &mut TimeUpdateStrategy,
     pacer: &mut FramePacer,
     console: Option<&mut ConsoleState>,
+    mut telemetry: Option<&mut FramePhaseTelemetry>,
+    workload: Option<&crate::diagnostics::RenderWorkloadStats>,
 ) {
     pacer.limiter = FrameLimiter::starting_at(res.release_ms);
     if res.paced {
@@ -833,17 +1399,52 @@ fn record_pace_result(
     };
 
     // `com_speeds`: once a second, summarize frame msec and time split.
-    if cvar_i32(cvars, "com_speeds", 0) != 0 {
+    let speeds = cvar_i32(cvars, "com_speeds", 0);
+    if speeds != 0 {
+        let true_frame_msec = telemetry
+            .as_deref()
+            .filter(|t| t.last_total_ms > 0.0)
+            .map_or(res.frame_msec, |t| t.last_total_ms.round() as u32);
         let acc = &mut pacer.speeds_accum;
         acc.0 += 1;
         acc.1 += res.work_ms;
         acc.2 += res.wait_ms;
         acc.3 = if acc.0 == 1 {
-            res.frame_msec
+            true_frame_msec
         } else {
-            acc.3.min(res.frame_msec)
+            acc.3.min(true_frame_msec)
         };
-        acc.4 = acc.4.max(res.frame_msec);
+        acc.4 = acc.4.max(true_frame_msec);
+
+        // Log individual hitches (>25 ms) with exact Main/Gap/Render breakdown (rate-limited).
+        if let Some(t) = telemetry.as_deref_mut()
+            && t.last_total_ms >= 25.0
+            && t.last_hitch_log_at
+                .is_none_or(|prev| res.release.saturating_duration_since(prev) >= Duration::from_millis(250))
+        {
+            t.last_hitch_log_at = Some(res.release);
+            let r = t.last_render;
+            let w = workload.map(|s| s.last).unwrap_or_default();
+            warn!(
+                total_ms = format_args!("{:.1}", t.last_total_ms),
+                main_ms = format_args!("{:.1}", t.last_main_ms),
+                pre_ms = format_args!("{:.1}", t.last_pre_ms),
+                upd_ms = format_args!("{:.1}", t.last_update_ms),
+                post_ms = format_args!("{:.1}", t.last_post_ms),
+                gap_ms = format_args!("{:.1}", t.last_gap_ms),
+                render_ms = format_args!("{:.1}", r.total_ms),
+                r_prep_assets = format_args!("{:.1}", r.prep_assets_ms),
+                r_queue = format_args!("{:.1}", r.queue_sort_ms),
+                r_prep_gpu = format_args!("{:.1}", r.prepare_gpu_ms),
+                r_draw_present = format_args!("{:.1}", r.draw_present_ms),
+                r_clean = format_args!("{:.1}", r.cleanup_ms),
+                meshes = w.main_view_meshes,
+                shadows = w.shadow_meshes,
+                draws = w.phase_draw_commands,
+                "Frame hitch"
+            );
+        }
+
         if res.release_ms.saturating_sub(pacer.speeds_last_print_ms) >= 1000 {
             let (frames, work, wait, min, max) = pacer.speeds_accum;
             let elapsed = res
@@ -851,13 +1452,38 @@ fn record_pace_result(
                 .saturating_sub(pacer.speeds_last_print_ms)
                 .max(1);
             if let Some(console) = console {
-                console.push_line(format!(
-                    "frames:{frames} fps:{:.1} msec min:{min} max:{max} work:{:.2} wait:{:.2} cap:{}",
-                    frames as f32 * 1000.0 / elapsed as f32,
-                    work / frames as f32,
-                    wait / frames as f32,
-                    res.min_msec,
-                ));
+                if let Some(t) = telemetry.as_deref() {
+                    let s = t.summary();
+                    console.push_line(format!(
+                        "frames:{frames} fps:{:.1} msec min:{min} max:{max} work:{:.2} wait:{:.2} cap:{} | main:{:.1}(p:{:.1} u:{:.1} po:{:.1}) gap:{:.1} rend:{:.1}(pa:{:.1} q:{:.1} pg:{:.1} dp:{:.1} c:{:.1})",
+                        frames as f32 * 1000.0 / elapsed as f32,
+                        work / frames as f32,
+                        wait / frames as f32,
+                        res.min_msec,
+                        s.main_ms,
+                        s.pre_ms,
+                        s.update_ms,
+                        s.post_ms,
+                        s.gap_ms,
+                        s.render_total_ms,
+                        s.render_prep_assets_ms,
+                        s.render_queue_ms,
+                        s.render_prepare_gpu_ms,
+                        s.render_draw_present_ms,
+                        s.render_cleanup_ms,
+                    ));
+                } else {
+                    console.push_line(format!(
+                        "frames:{frames} fps:{:.1} msec min:{min} max:{max} work:{:.2} wait:{:.2} cap:{}",
+                        frames as f32 * 1000.0 / elapsed as f32,
+                        work / frames as f32,
+                        wait / frames as f32,
+                        res.min_msec,
+                    ));
+                }
+            }
+            if let Some(t) = telemetry {
+                t.reset_window();
             }
             pacer.speeds_accum = Default::default();
             pacer.speeds_last_print_ms = res.release_ms;
@@ -924,6 +1550,8 @@ fn apply_render_pace_system(
     mut strategy: ResMut<TimeUpdateStrategy>,
     mut pacer: ResMut<FramePacer>,
     mut console: Option<ResMut<ConsoleState>>,
+    mut telemetry: Option<ResMut<FramePhaseTelemetry>>,
+    workload: Option<Res<crate::diagnostics::RenderWorkloadStats>>,
 ) {
     let result = bridge
         .0
@@ -938,6 +1566,8 @@ fn apply_render_pace_system(
             &mut strategy,
             &mut pacer,
             console.as_deref_mut(),
+            telemetry.as_deref_mut(),
+            workload.as_deref(),
         );
     }
 }
@@ -955,8 +1585,12 @@ fn prepare_render_pace_system(
     mut monitor_buf: Local<Vec<MonitorSnapshot>>,
     mut occluded: MessageReader<WindowOccluded>,
     mut pacer: ResMut<FramePacer>,
+    mut telemetry: Option<ResMut<FramePhaseTelemetry>>,
     bridge: Res<RenderPaceBridge>,
 ) {
+    if let Some(t) = telemetry.as_deref_mut() {
+        t.finish_main_frame(Instant::now());
+    }
     for ev in occluded.read() {
         pacer.minimized = ev.occluded;
     }
@@ -1032,7 +1666,12 @@ fn frame_limiter_system(
     mut strategy: ResMut<TimeUpdateStrategy>,
     mut pacer: ResMut<FramePacer>,
     mut console: Option<ResMut<ConsoleState>>,
+    mut telemetry: Option<ResMut<FramePhaseTelemetry>>,
+    workload: Option<Res<crate::diagnostics::RenderWorkloadStats>>,
 ) {
+    if let Some(t) = telemetry.as_deref_mut() {
+        t.finish_main_frame(Instant::now());
+    }
     for ev in occluded.read() {
         pacer.minimized = ev.occluded;
     }
@@ -1068,6 +1707,8 @@ fn frame_limiter_system(
                 &mut strategy,
                 &mut pacer,
                 console.as_deref_mut(),
+                telemetry.as_deref_mut(),
+                workload.as_deref(),
             );
         }
     }

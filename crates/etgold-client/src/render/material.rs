@@ -120,6 +120,18 @@ pub const Q3_FLAG_HAS_TC_MOD: u32 = 1 << 26;
 /// Uniform flag: material uses `AlphaMode::Mask` (Bevy already enables `MAY_DISCARD`, so
 /// `distanceCull` shares the masked shader permutation without adding `Q3_DISTANCE_CULL`).
 pub const Q3_FLAG_ALPHA_MASK: u32 = 1 << 27;
+/// Uniform flag (pipeline key): shader `polygonOffset` (decals such as `snow_track03` on
+/// fueldump's non-planar terrain): pull the surface toward the camera with a slope-scaled depth
+/// bias like ET's `glPolygonOffset(r_offsetFactor -1, r_offsetUnits -2)`.
+pub const Q3_FLAG_POLYGON_OFFSET: u32 = 1 << 28;
+
+/// `glPolygonOffset` factor equivalent: wgpu's `slope_scale` multiplies the same per-pixel depth
+/// slope as GL's factor. Reverse-Z flips the sign (positive = toward the camera).
+pub const Q3_POLYGON_OFFSET_SLOPE_SCALE: f32 = 1.0;
+/// `glPolygonOffset` units equivalent. GL's `-2` units are absolute steps of a 24-bit fixed-point
+/// depth buffer; a `Depth32Float` reverse-Z constant bias is in float ULPs of the primitive's
+/// depth (`2^(exponent - 23)`), so it takes ~256 of them to match ET at typical view distances.
+pub const Q3_POLYGON_OFFSET_CONSTANT: i32 = 256;
 
 /// Maximum number of localized BSP fog volumes (`LUMP_FOGS` brushes) a material projects.
 pub const Q3_MAX_FOG_VOLUMES: usize = 8;
@@ -479,6 +491,8 @@ impl Q3EnhancedKey {
     pub const DEPTH_EQUAL: u32 = 1 << 10;
     /// Pipeline state (no shader def): draw nothing ([`Q3_FLAG_NODRAW`]).
     pub const NODRAW: u32 = 1 << 13;
+    /// Pipeline state (no shader def): `polygonOffset` depth bias ([`Q3_FLAG_POLYGON_OFFSET`]).
+    pub const POLYGON_OFFSET: u32 = 1 << 14;
 
     /// `(bit, shader def)` table consumed by [`Self::shader_defs`].
     pub const SHADER_DEFS: [(u32, &'static str); 1] = [(Self::DISTANCE_CULL, "Q3_DISTANCE_CULL")];
@@ -505,6 +519,9 @@ impl Q3EnhancedKey {
         if (p.flags & Q3_FLAG_NODRAW) != 0 {
             bits |= Self::NODRAW;
         }
+        if (p.flags & Q3_FLAG_POLYGON_OFFSET) != 0 {
+            bits |= Self::POLYGON_OFFSET;
+        }
         Self { bits }
     }
 
@@ -530,11 +547,17 @@ impl From<&Q3EnhancedExtension> for Q3EnhancedKey {
 }
 
 /// Bevy [`MaterialExtension`] extending [`StandardMaterial`] with Quake 3 / W:ET shader effects.
+///
+/// Uses Bevy's bindless `#[data(...)]` + `#[bindless(index_table(...))]` layout so all
+/// `Q3EnhancedMaterial` meshes share bindless slabs and merge via multi-draw-indirect on Vulkan,
+/// DX12, and Metal, while falling back transparently to per-material `@binding(100..=109)` bind
+/// groups on non-bindless GPUs.
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
 #[bind_group_data(Q3EnhancedKey)]
+#[data(100, Q3EnhancedUniform, binding_array(101))]
+#[bindless(index_table(range(100..110), binding(100)))]
 pub struct Q3EnhancedExtension {
     /// Uniform parameters controlling `tcMod`, waves, lightmap balance, and reflective water.
-    #[uniform(100)]
     pub params: Q3EnhancedUniform,
     /// Texture of composited stage layer 0 (white fallback when unused).
     #[texture(101)]
@@ -558,6 +581,17 @@ pub struct Q3EnhancedExtension {
     /// (`#343`).
     #[texture(109)]
     pub height_texture: Option<Handle<Image>>,
+}
+
+impl bevy::render::render_resource::AsBindGroupShaderType<Q3EnhancedUniform>
+    for Q3EnhancedExtension
+{
+    fn as_bind_group_shader_type(
+        &self,
+        _images: &bevy::render::render_asset::RenderAssets<bevy::render::texture::GpuImage>,
+    ) -> Q3EnhancedUniform {
+        self.params
+    }
 }
 
 impl Q3EnhancedExtension {
@@ -693,6 +727,13 @@ impl MaterialExtension for Q3EnhancedExtension {
                 apply_q3_depth_state(key, depth);
             } else if !is_shadow_pass && key.contains(Q3EnhancedKey::DEPTH_WRITE_OFF) {
                 depth.depth_write_enabled = Some(false);
+            }
+            // `polygonOffset` (camera passes only; shadow maps keep Bevy's own bias). Bevy's
+            // `StandardMaterial::depth_bias` sets only a constant, which in reverse-Z float depth
+            // is a few ULPs and lets coplanar / intersecting terrain poke through decals.
+            if !is_shadow_pass && key.contains(Q3EnhancedKey::POLYGON_OFFSET) {
+                depth.bias.constant = depth.bias.constant.max(Q3_POLYGON_OFFSET_CONSTANT);
+                depth.bias.slope_scale = Q3_POLYGON_OFFSET_SLOPE_SCALE;
             }
         }
         if key.contains(Q3EnhancedKey::NODRAW) {
@@ -1648,6 +1689,9 @@ pub fn extract_q3_uniform(
 
     if matches!(map_alpha_mode(shader), AlphaMode::Mask(_)) {
         u.flags |= Q3_FLAG_ALPHA_MASK;
+    }
+    if shader.polygon_offset {
+        u.flags |= Q3_FLAG_POLYGON_OFFSET;
     }
     if (u.flags & Q3_FLAG_HAS_TC_TURB) != 0
         || u.tc_mod_a.truncate() != Vec3::ZERO
