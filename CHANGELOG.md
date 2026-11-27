@@ -3,6 +3,22 @@
 All notable changes to **ETGold** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.1.3]
+
+### Added
+
+- Guided team, class, and weapon join flow when entering live multiplayer matches.
+
+### Changed
+
+- Aligned main menus, dialogs, Limbo and Loading dossier screens, scoreboard, and backdrop styling with the original Wolfenstein: Enemy Territory / ET:Legacy look.
+
+### Fixed
+
+- Consolidated `.weap` script parsing and fixed weapon bank cycling, no-ammo switch sounds, rifle grenade and akimbo/landmine ammo handling, and deployed viewmodels.
+- Fixed crosshair cover/names, cursor hints, reticles, mortar impact tracker, cabinet stock, capture flags, mover animations, mounted guns, and flamethrower audio/VFX.
+- Fixed `TeamRestrictions` default limits, `SkyPortal` non-finite fog sanitization, `r_antialiasing` preset default alignment, and headless window message initialization.
+
 ## [0.1.2]
 
 ### Added
