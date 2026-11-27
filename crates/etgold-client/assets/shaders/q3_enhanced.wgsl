@@ -28,17 +28,23 @@
 // The same module is the material's prepass shader (depth / normal prepass and shadows): the
 // prepass entry points at the end cut alpha-tested surfaces out exactly like the main pass.
 
+@if(BINDLESS)
+import bevy_render::bindless::{bindless_samplers_filtering, bindless_textures_2d};
+
 import bevy_pbr::{
     render::{
         pbr_bindings,
         pbr_types,
         pbr_functions::alpha_discard,
         pbr_fragment::pbr_input_from_standard_material,
+        mesh_bindings::mesh,
         mesh_view_bindings::{view, globals},
         mesh_functions,
     },
     decal::clustered::apply_decals,
 };
+@if(BINDLESS)
+import bevy_pbr::render::pbr_bindings::material_indices;
 import bevy_render::globals::Globals;
 
 @if(PREPASS_PIPELINE)
@@ -49,7 +55,6 @@ import bevy_pbr::deferred::functions::deferred_output;
 import bevy_pbr::render::{
     pbr_functions,
     pbr_prepass_functions,
-    mesh_bindings::mesh,
 };
 @if(!PREPASS_PIPELINE)
 import bevy_pbr::render::{
@@ -242,8 +247,31 @@ const Q3_WAVE_INVERSE_SAWTOOTH: u32 = 5u;
 
 const TAU: f32 = 6.28318530718;
 
+@if(BINDLESS) {
+struct Q3EnhancedBindings {
+    params: u32,          // 100
+    layer0_texture: u32,  // 101
+    layer0_sampler: u32,  // 102
+    layer1_texture: u32,  // 103
+    layer1_sampler: u32,  // 104
+    layer2_texture: u32,  // 105
+    layer2_sampler: u32,  // 106
+    ceiling_texture: u32, // 107
+    _pad_108: u32,        // 108 (unused)
+    height_texture: u32,  // 109
+}
+
 @group(constants::MATERIAL_BIND_GROUP) @binding(100)
-var<uniform> q3: Q3EnhancedUniform;
+var<storage> q3_indices: array<Q3EnhancedBindings>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(101)
+var<storage> q3_array: array<Q3EnhancedUniform>;
+
+var<private> q3_slot: u32 = 0u;
+var<private> q3_data_idx: u32 = 0u;
+}
+@else {
+@group(constants::MATERIAL_BIND_GROUP) @binding(100)
+var<uniform> q3_uniform: Q3EnhancedUniform;
 @group(constants::MATERIAL_BIND_GROUP) @binding(101)
 var q3_layer0_texture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(102)
@@ -260,6 +288,7 @@ var q3_layer2_sampler: sampler;
 var q3_ceiling_texture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(109)
 var q3_height_texture: texture_2d<f32>;
+}
 
 // Prepass / deferred view layout: globals live at binding 1 (`prepass_view_layout_*`), not at
 // the forward pass's `mesh_view_bindings::globals` slot.
@@ -269,23 +298,31 @@ var q3_height_texture: texture_2d<f32>;
 // Stage clock: `globals.time` (or the material's frozen `runtime.x`) minus the `remapShader`
 // `timeOffset` (`light_params.w`, #286).
 fn q3_stage_time() -> f32 {
+@if(BINDLESS)
+    let q3 = &q3_array[q3_data_idx];
+@else
+    let q3 = &q3_uniform;
     var t = 0.0;
 @if(PREPASS_PIPELINE)
     t = q3_prepass_globals.time;
 @if(!PREPASS_PIPELINE)
     t = globals.time;
-    return select(t, q3.runtime.x, q3.runtime.x >= 0.0) - q3.light_params.w;
+    return select(t, (*q3).runtime.x, (*q3).runtime.x >= 0.0) - (*q3).light_params.w;
 }
 
 // Entity `shaderRGBA` of the instance (`MeshTag`, stored bit-inverted so untagged meshes read
 // opaque white; CPU mirror: `entity_color_from_mesh_tag`).
 fn q3_entity_color(instance_index: u32) -> vec4<f32> {
+@if(BINDLESS)
+    let q3 = &q3_array[q3_data_idx];
+@else
+    let q3 = &q3_uniform;
     var c = vec4<f32>(1.0);
 @if(VERTEX_OUTPUT_INSTANCE_INDEX)
-    if ((q3.stage_ext[0].modes.x
-        | q3.stage_ext[1].modes.x
-        | q3.stage_ext[2].modes.x
-        | q3.stage_ext[3].modes.x)
+    if (((*q3).stage_ext[0].modes.x
+        | (*q3).stage_ext[1].modes.x
+        | (*q3).stage_ext[2].modes.x
+        | (*q3).stage_ext[3].modes.x)
         & Q3_EXT_ENTITY_MASK) != 0u
     {
         c = unpack4x8unorm(~mesh_functions::get_tag(instance_index));
@@ -323,9 +360,13 @@ fn q3_fog_image(st: vec2<f32>) -> f32 {
 // rgb = fog colour, a = blend alpha (0 outside every volume, or while the viewer is inside the
 // volume: the camera fog of `render/fog.rs` covers that case). CPU mirror: `brush_fog`.
 fn q3_brush_fog(pos_et: vec3<f32>, eye_et: vec3<f32>, forward_et: vec3<f32>) -> vec4<f32> {
-    let count = min(q3.fog_info.x, 8u);
+@if(BINDLESS)
+    let q3 = &q3_array[q3_data_idx];
+@else
+    let q3 = &q3_uniform;
+    let count = min((*q3).fog_info.x, 8u);
     for (var i = 0u; i < count; i++) {
-        let v = q3.fog_volumes[i];
+        let v = (*q3).fog_volumes[i];
         if any(pos_et < v.mins.xyz - vec3<f32>(1.0)) || any(pos_et > v.maxs.xyz + vec3<f32>(1.0)) {
             continue;
         }
@@ -627,14 +668,18 @@ fn q3_wave_color(
 }
 
 fn q3_layer_color(index: u32, time_sec: f32) -> vec4<f32> {
-    var c = q3.layers[index].color;
-    let funcs = q3.wave_funcs[index + 1u];
+@if(BINDLESS)
+    let q3 = &q3_array[q3_data_idx];
+@else
+    let q3 = &q3_uniform;
+    var c = (*q3).layers[index].color;
+    let funcs = (*q3).wave_funcs[index + 1u];
     if funcs != 0u {
         c = q3_wave_color(
             c,
             funcs,
-            q3.rgb_waves[index + 1u],
-            q3.alpha_waves[index + 1u],
+            (*q3).rgb_waves[index + 1u],
+            (*q3).alpha_waves[index + 1u],
             time_sec,
         );
     }
@@ -707,11 +752,15 @@ fn q3_apply_layer(
 // factors against the lit colour `dst_g` in ET gamma space (e.g. `GL_ONE GL_ONE_MINUS_SRC_COLOR`
 // screen blends or alpha-blended decals drawn after `$lightmap`).
 fn q3_post_blend_gamma(dst_in: vec3<f32>, srcs: array<vec4<f32>, 3>) -> vec3<f32> {
+@if(BINDLESS)
+    let q3 = &q3_array[q3_data_idx];
+@else
+    let q3 = &q3_uniform;
     var dst_g = vec4<f32>(clamp(dst_in, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
     for (var i = 0u; i < 3u; i++) {
-        let layer = q3.layers[i];
+        let layer = (*q3).layers[i];
         if (layer.modes.z & Q3_LAYER_ACTIVE) == 0u
-            || (q3.stage_ext[i + 1u].modes.x & Q3_EXT_POST_BLEND) == 0u
+            || ((*q3).stage_ext[i + 1u].modes.x & Q3_EXT_POST_BLEND) == 0u
         {
             continue;
         }
@@ -724,7 +773,11 @@ fn q3_post_blend_gamma(dst_in: vec3<f32>, srcs: array<vec4<f32>, 3>) -> vec3<f32
 }
 
 fn q3_has_post_blend() -> bool {
-    return ((q3.stage_ext[1].modes.x | q3.stage_ext[2].modes.x | q3.stage_ext[3].modes.x)
+@if(BINDLESS)
+    let q3 = &q3_array[q3_data_idx];
+@else
+    let q3 = &q3_uniform;
+    return (((*q3).stage_ext[1].modes.x | (*q3).stage_ext[2].modes.x | (*q3).stage_ext[3].modes.x)
         & Q3_EXT_POST_BLEND) != 0u;
 }
 
@@ -793,12 +846,16 @@ fn q3_apply_sdr_grading(color: vec4<f32>, straight_alpha: f32, material_flags: u
 }
 
 fn apply_q3_tcmod(uv_in: vec2<f32>, time_sec: f32) -> vec2<f32> {
-    var uv = vec2<f32>(dot(q3.base_tc_matrix.xy, uv_in), dot(q3.base_tc_matrix.zw, uv_in))
-        * q3.tc_mod_b.zw
-        + q3.base_tc_offset.xy;
-    uv = q3_stretch_uv(q3.stage_ext[0], uv, time_sec);
+@if(BINDLESS)
+    let q3 = &q3_array[q3_data_idx];
+@else
+    let q3 = &q3_uniform;
+    var uv = vec2<f32>(dot((*q3).base_tc_matrix.xy, uv_in), dot((*q3).base_tc_matrix.zw, uv_in))
+        * (*q3).tc_mod_b.zw
+        + (*q3).base_tc_offset.xy;
+    uv = q3_stretch_uv((*q3).stage_ext[0], uv, time_sec);
 
-    let rot_speed = q3.tc_mod_a.z;
+    let rot_speed = (*q3).tc_mod_a.z;
     if abs(rot_speed) > 1e-6 {
         let angle = rot_speed * time_sec;
         let c = cos(angle);
@@ -810,12 +867,12 @@ fn apply_q3_tcmod(uv_in: vec2<f32>, time_sec: f32) -> vec2<f32> {
         ) + vec2<f32>(0.5, 0.5);
     }
 
-    uv += q3.tc_mod_a.xy * time_sec;
+    uv += (*q3).tc_mod_a.xy * time_sec;
 
-    if (q3.flags & Q3_FLAG_HAS_TC_TURB) != 0u {
-        let amp = q3.tc_mod_a.w;
-        let freq = q3.tc_mod_b.x;
-        let phase = q3.tc_mod_b.y;
+    if ((*q3).flags & Q3_FLAG_HAS_TC_TURB) != 0u {
+        let amp = (*q3).tc_mod_a.w;
+        let freq = (*q3).tc_mod_b.x;
+        let phase = (*q3).tc_mod_b.y;
         let now = (phase + time_sec * freq) * TAU;
         uv.x += sin((uv.y * 2.0) * TAU + now) * amp;
         uv.y += sin((uv.x * 2.0) * TAU + now * 1.13) * amp;
@@ -960,15 +1017,19 @@ fn q3_caustics(world_xz: vec2<f32>, time_sec: f32) -> f32 {
 // CPU reference: `ibl_local_weight` in `render/visual_lab/materials.rs`. Surfaces without any
 // baked light information keep the full probe (weight 1).
 fn q3_ibl_local_weight(lightmap_light: vec3<f32>, vcol: vec3<f32>) -> f32 {
+@if(BINDLESS)
+    let q3 = &q3_array[q3_data_idx];
+@else
+    let q3 = &q3_uniform;
     var baked = vec3<f32>(-1.0);
-    if (q3.flags & Q3_FLAG_HAS_LIGHTMAP) != 0u {
+    if ((*q3).flags & Q3_FLAG_HAS_LIGHTMAP) != 0u {
         baked = lightmap_light * view.exposure;
-    } else if (q3.flags & Q3_FLAG_VERTEX_LIGHT) != 0u {
-        baked = vcol * q3.light_params.x * view.exposure;
-    } else if q3.exp_lg_ambient.a > 0.75 {
-        baked = q3.exp_lg_ambient.rgb + q3.exp_lg_directed.rgb * 0.5;
-    } else if q3.exp_lg_ambient.a > 0.1 {
-        baked = q3.exp_lg_ambient.rgb;
+    } else if ((*q3).flags & Q3_FLAG_VERTEX_LIGHT) != 0u {
+        baked = vcol * (*q3).light_params.x * view.exposure;
+    } else if (*q3).exp_lg_ambient.a > 0.75 {
+        baked = (*q3).exp_lg_ambient.rgb + (*q3).exp_lg_directed.rgb * 0.5;
+    } else if (*q3).exp_lg_ambient.a > 0.1 {
+        baked = (*q3).exp_lg_ambient.rgb;
     }
     if baked.x < 0.0 {
         return 1.0;
@@ -1014,9 +1075,17 @@ fn q3_pom_uv_offset(
     var cur_uv = uv;
     var prev_uv = uv;
     var cur_layer = 0.0;
+@if(BINDLESS)
+    let height_tex = bindless_textures_2d[q3_indices[q3_slot].height_texture];
+@else
+    let height_tex = q3_height_texture;
+@if(BINDLESS)
+    let height_samp = bindless_samplers_filtering[material_indices[q3_slot].base_color_sampler];
+@else
+    let height_samp = pbr_bindings::base_color_sampler;
     var cur_h = 1.0 - textureSampleGrad(
-        q3_height_texture,
-        pbr_bindings::base_color_sampler,
+        height_tex,
+        height_samp,
         cur_uv,
         uv_dx,
         uv_dy,
@@ -1030,8 +1099,8 @@ fn q3_pom_uv_offset(
         prev_h = cur_h;
         cur_uv -= step_uv;
         cur_h = 1.0 - textureSampleGrad(
-            q3_height_texture,
-            pbr_bindings::base_color_sampler,
+            height_tex,
+            height_samp,
             cur_uv,
             uv_dx,
             uv_dy,
@@ -1056,8 +1125,16 @@ fn fragment(
     @builtin(front_facing) is_front: bool,
 ) -> FragmentOutput {
     var in = vertex_output;
+@if(BINDLESS) {
+    q3_slot = mesh[in.instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
+    q3_data_idx = q3_indices[q3_slot].params;
+}
+@if(BINDLESS)
+    let q3 = &q3_array[q3_data_idx];
+@else
+    let q3 = &q3_uniform;
     let time_sec = q3_stage_time();
-    let exp_flags = q3.exp_info.x;
+    let exp_flags = (*q3).exp_info.x;
     var cam_dist = 1e9;
     if (exp_flags & (Q3_EXP_POM | Q3_EXP_MICRO_DETAIL | Q3_EXP_WEATHER_SNOW | Q3_EXP_UNDERWATER_CAUSTICS)) != 0u {
         cam_dist = length(view.world_position - in.world_position.xyz);
@@ -1086,17 +1163,17 @@ fn fragment(
     var cull_fade = 1.0;
     var culled = false;
 @if(Q3_DISTANCE_CULL || MAY_DISCARD) {
-    if (q3.flags & Q3_FLAG_DISTANCE_CULL) != 0u {
+    if ((*q3).flags & Q3_FLAG_DISTANCE_CULL) != 0u {
         let view_forward = -q3_safe_normalize(view.world_from_view[2].xyz, vec3<f32>(0.0, 0.0, -1.0));
         let radix = max(uv_lm.x, 1.0);
         let z = dot(in.world_position.xyz - view.world_position, view_forward) * radix;
-        cull_fade = (q3.fade_params.x - z) * q3.fade_params.y;
-        culled = cull_fade < q3.fade_params.z;
+        cull_fade = ((*q3).fade_params.x - z) * (*q3).fade_params.y;
+        culled = cull_fade < (*q3).fade_params.z;
     }
 }
 
     var env_uv = vec2<f32>(0.0);
-    if (q3.flags & Q3_FLAG_NEEDS_ENV_UV) != 0u {
+    if ((*q3).flags & Q3_FLAG_NEEDS_ENV_UV) != 0u {
         env_uv = q3_environment_uv(in.world_position.xyz, in.world_normal);
     }
     // id Tech 3 Z-up position / normal for `tcGen vector` and per-fragment alphaGen modes
@@ -1105,16 +1182,16 @@ fn fragment(
     let n_et = q3_bevy_to_et(in.world_normal);
 @if(VERTEX_UVS_A) {
     uv0 = in.uv;
-    if (q3.flags & Q3_FLAG_BASE_TCGEN_ENV) != 0u {
+    if ((*q3).flags & Q3_FLAG_BASE_TCGEN_ENV) != 0u {
         in.uv = env_uv;
     }
-    if (q3.flags & Q3_FLAG_HAS_TC_MOD) != 0u {
-        let base_ext = q3.stage_ext[0].modes.x;
+    if ((*q3).flags & Q3_FLAG_HAS_TC_MOD) != 0u {
+        let base_ext = (*q3).stage_ext[0].modes.x;
         if (base_ext & Q3_EXT_TCGEN_LIGHTMAP) != 0u {
             in.uv = uv_lm;
         }
         if (base_ext & Q3_EXT_TCGEN_VECTOR) != 0u {
-            in.uv = q3_tcgen_vector(q3.stage_ext[0], pos_et);
+            in.uv = q3_tcgen_vector((*q3).stage_ext[0], pos_et);
         }
         in.uv = apply_q3_tcmod(in.uv, time_sec);
     }
@@ -1139,7 +1216,7 @@ fn fragment(
                 view_dir,
                 in.world_normal,
                 in.world_tangent,
-                q3.exp_params.y * dist_fade,
+                (*q3).exp_params.y * dist_fade,
             );
             in.uv += pom_delta;
             uv0 += pom_delta;
@@ -1153,26 +1230,50 @@ fn fragment(
     var texel0 = vec4<f32>(1.0);
     var texel1 = vec4<f32>(1.0);
     var texel2 = vec4<f32>(1.0);
-    if q3.light_params.y > 0.5 {
-        if (q3.layers[0].modes.z & Q3_LAYER_ACTIVE) != 0u {
+    if (*q3).light_params.y > 0.5 {
+        if ((*q3).layers[0].modes.z & Q3_LAYER_ACTIVE) != 0u {
+@if(BINDLESS)
+            let l0_tex = bindless_textures_2d[q3_indices[q3_slot].layer0_texture];
+@else
+            let l0_tex = q3_layer0_texture;
+@if(BINDLESS)
+            let l0_samp = bindless_samplers_filtering[q3_indices[q3_slot].layer0_sampler];
+@else
+            let l0_samp = q3_layer0_sampler;
             texel0 = textureSample(
-                q3_layer0_texture,
-                q3_layer0_sampler,
-                q3_layer_uv(q3.layers[0], q3.stage_ext[1u], uv0, uv_lm, env_uv, pos_et, time_sec),
+                l0_tex,
+                l0_samp,
+                q3_layer_uv((*q3).layers[0], (*q3).stage_ext[1u], uv0, uv_lm, env_uv, pos_et, time_sec),
             );
         }
-        if (q3.layers[1].modes.z & Q3_LAYER_ACTIVE) != 0u {
+        if ((*q3).layers[1].modes.z & Q3_LAYER_ACTIVE) != 0u {
+@if(BINDLESS)
+            let l1_tex = bindless_textures_2d[q3_indices[q3_slot].layer1_texture];
+@else
+            let l1_tex = q3_layer1_texture;
+@if(BINDLESS)
+            let l1_samp = bindless_samplers_filtering[q3_indices[q3_slot].layer1_sampler];
+@else
+            let l1_samp = q3_layer1_sampler;
             texel1 = textureSample(
-                q3_layer1_texture,
-                q3_layer1_sampler,
-                q3_layer_uv(q3.layers[1], q3.stage_ext[2u], uv0, uv_lm, env_uv, pos_et, time_sec),
+                l1_tex,
+                l1_samp,
+                q3_layer_uv((*q3).layers[1], (*q3).stage_ext[2u], uv0, uv_lm, env_uv, pos_et, time_sec),
             );
         }
-        if (q3.layers[2].modes.z & Q3_LAYER_ACTIVE) != 0u {
+        if ((*q3).layers[2].modes.z & Q3_LAYER_ACTIVE) != 0u {
+@if(BINDLESS)
+            let l2_tex = bindless_textures_2d[q3_indices[q3_slot].layer2_texture];
+@else
+            let l2_tex = q3_layer2_texture;
+@if(BINDLESS)
+            let l2_samp = bindless_samplers_filtering[q3_indices[q3_slot].layer2_sampler];
+@else
+            let l2_samp = q3_layer2_sampler;
             texel2 = textureSample(
-                q3_layer2_texture,
-                q3_layer2_sampler,
-                q3_layer_uv(q3.layers[2], q3.stage_ext[3u], uv0, uv_lm, env_uv, pos_et, time_sec),
+                l2_tex,
+                l2_samp,
+                q3_layer_uv((*q3).layers[2], (*q3).stage_ext[3u], uv0, uv_lm, env_uv, pos_et, time_sec),
             );
         }
     }
@@ -1186,32 +1287,32 @@ fn fragment(
 }
 
     // Scale baked lightmap contribution according to active visual preset.
-    pbr_input.lightmap_light *= q3.runtime.y;
+    pbr_input.lightmap_light *= (*q3).runtime.y;
 
     // Base stage rgbGen / alphaGen: constant terms CPU-baked, waves evaluated from the clock.
-    var base_mod = q3.base_color_mod;
-    if q3.wave_funcs.x != 0u {
-        base_mod = q3_wave_color(base_mod, q3.wave_funcs.x, q3.rgb_waves[0], q3.alpha_waves[0], time_sec);
+    var base_mod = (*q3).base_color_mod;
+    if (*q3).wave_funcs.x != 0u {
+        base_mod = q3_wave_color(base_mod, (*q3).wave_funcs.x, (*q3).rgb_waves[0], (*q3).alpha_waves[0], time_sec);
     }
     var base = pbr_input.material.base_color * base_mod;
-    if (q3.flags & Q3_FLAG_VERTEX_TINT) != 0u {
+    if ((*q3).flags & Q3_FLAG_VERTEX_TINT) != 0u {
         base = vec4<f32>(base.rgb * min(vcol.rgb, vec3<f32>(1.0)), base.a);
     }
-    if (q3.flags & Q3_FLAG_BASE_ALPHA_VERTEX) != 0u {
+    if ((*q3).flags & Q3_FLAG_BASE_ALPHA_VERTEX) != 0u {
         base.a *= vcol.a;
     }
-    if (q3.flags & Q3_FLAG_BASE_ALPHA_ONE_MINUS_VERTEX) != 0u {
+    if ((*q3).flags & Q3_FLAG_BASE_ALPHA_ONE_MINUS_VERTEX) != 0u {
         base.a *= 1.0 - vcol.a;
     }
-    base = q3_ext_gen(q3.stage_ext[0], base, vcol, pos_et, n_et, ent_rgba);
+    base = q3_ext_gen((*q3).stage_ext[0], base, vcol, pos_et, n_et, ent_rgba);
 @if(Q3_DISTANCE_CULL || MAY_DISCARD) {
-    if (q3.flags & Q3_FLAG_DISTANCE_CULL) != 0u {
+    if ((*q3).flags & Q3_FLAG_DISTANCE_CULL) != 0u {
         base.a *= min(cull_fade, 1.0);
     }
 }
-    if (q3.flags & Q3_FLAG_IS_EMISSIVE) != 0u {
+    if ((*q3).flags & Q3_FLAG_IS_EMISSIVE) != 0u {
         pbr_input.material.emissive = vec4<f32>(
-            pbr_input.material.emissive.rgb * base_mod.rgb * q3.runtime.w,
+            pbr_input.material.emissive.rgb * base_mod.rgb * (*q3).runtime.w,
             pbr_input.material.emissive.a,
         );
     }
@@ -1227,32 +1328,35 @@ fn fragment(
     // to Stage 0 by `pbr_input_from_standard_material`). Pre-light albedo layers on multi-stage
     // model shaders (e.g. `churchill_flat`, `mg42turret`, `blitz_sd_windows` envmap + diffuse
     // coat) must inherit that same entity lightgrid tint so Stage 1 does not wipe it out (#317).
-    let is_dyn_model = (q3.exp_info.z & Q3_META_IS_DYNAMIC_MODEL) != 0u;
+    let is_dyn_model = ((*q3).exp_info.z & Q3_META_IS_DYNAMIC_MODEL) != 0u;
+@if(BINDLESS)
+    let dyn_tint = pbr_bindings::material_array[material_indices[q3_slot].material].base_color.rgb;
+@else
     let dyn_tint = pbr_bindings::material.base_color.rgb;
-    if q3.light_params.y > 0.5 {
-        if (q3.layers[0].modes.z & Q3_LAYER_ACTIVE) != 0u {
-            var s0 = q3_layer_src(q3.layers[0], q3.stage_ext[1], texel0, vcol, q3_layer_color(0u, time_sec), pos_et, n_et, ent_rgba);
-            if is_dyn_model && (q3.layers[0].modes.z & Q3_LAYER_POST_LIGHT) == 0u && (q3.stage_ext[1].modes.x & Q3_EXT_POST_BLEND) == 0u {
+    if (*q3).light_params.y > 0.5 {
+        if ((*q3).layers[0].modes.z & Q3_LAYER_ACTIVE) != 0u {
+            var s0 = q3_layer_src((*q3).layers[0], (*q3).stage_ext[1], texel0, vcol, q3_layer_color(0u, time_sec), pos_et, n_et, ent_rgba);
+            if is_dyn_model && ((*q3).layers[0].modes.z & Q3_LAYER_POST_LIGHT) == 0u && ((*q3).stage_ext[1].modes.x & Q3_EXT_POST_BLEND) == 0u {
                 s0 = vec4<f32>(s0.rgb * dyn_tint, s0.a);
             }
             layer_srcs[0] = s0;
-            q3_apply_layer(q3.layers[0], q3.stage_ext[1], layer_srcs[0], &composite, &in_gamma, &post_light);
+            q3_apply_layer((*q3).layers[0], (*q3).stage_ext[1], layer_srcs[0], &composite, &in_gamma, &post_light);
         }
-        if (q3.layers[1].modes.z & Q3_LAYER_ACTIVE) != 0u {
-            var s1 = q3_layer_src(q3.layers[1], q3.stage_ext[2], texel1, vcol, q3_layer_color(1u, time_sec), pos_et, n_et, ent_rgba);
-            if is_dyn_model && (q3.layers[1].modes.z & Q3_LAYER_POST_LIGHT) == 0u && (q3.stage_ext[2].modes.x & Q3_EXT_POST_BLEND) == 0u {
+        if ((*q3).layers[1].modes.z & Q3_LAYER_ACTIVE) != 0u {
+            var s1 = q3_layer_src((*q3).layers[1], (*q3).stage_ext[2], texel1, vcol, q3_layer_color(1u, time_sec), pos_et, n_et, ent_rgba);
+            if is_dyn_model && ((*q3).layers[1].modes.z & Q3_LAYER_POST_LIGHT) == 0u && ((*q3).stage_ext[2].modes.x & Q3_EXT_POST_BLEND) == 0u {
                 s1 = vec4<f32>(s1.rgb * dyn_tint, s1.a);
             }
             layer_srcs[1] = s1;
-            q3_apply_layer(q3.layers[1], q3.stage_ext[2], layer_srcs[1], &composite, &in_gamma, &post_light);
+            q3_apply_layer((*q3).layers[1], (*q3).stage_ext[2], layer_srcs[1], &composite, &in_gamma, &post_light);
         }
-        if (q3.layers[2].modes.z & Q3_LAYER_ACTIVE) != 0u {
-            var s2 = q3_layer_src(q3.layers[2], q3.stage_ext[3], texel2, vcol, q3_layer_color(2u, time_sec), pos_et, n_et, ent_rgba);
-            if is_dyn_model && (q3.layers[2].modes.z & Q3_LAYER_POST_LIGHT) == 0u && (q3.stage_ext[3].modes.x & Q3_EXT_POST_BLEND) == 0u {
+        if ((*q3).layers[2].modes.z & Q3_LAYER_ACTIVE) != 0u {
+            var s2 = q3_layer_src((*q3).layers[2], (*q3).stage_ext[3], texel2, vcol, q3_layer_color(2u, time_sec), pos_et, n_et, ent_rgba);
+            if is_dyn_model && ((*q3).layers[2].modes.z & Q3_LAYER_POST_LIGHT) == 0u && ((*q3).stage_ext[3].modes.x & Q3_EXT_POST_BLEND) == 0u {
                 s2 = vec4<f32>(s2.rgb * dyn_tint, s2.a);
             }
             layer_srcs[2] = s2;
-            q3_apply_layer(q3.layers[2], q3.stage_ext[3], layer_srcs[2], &composite, &in_gamma, &post_light);
+            q3_apply_layer((*q3).layers[2], (*q3).stage_ext[3], layer_srcs[2], &composite, &in_gamma, &post_light);
         }
         post_blend = q3_has_post_blend();
     }
@@ -1261,11 +1365,11 @@ fn fragment(
     composite.a = base.a;
     // Classic gamma-space lighting consumes the gamma composite directly when nothing between
     // here and the ET light block touches the albedo (no Visual Lab, no water/glass).
-    let et_gamma_light = (q3.flags & Q3_FLAG_ET_GAMMA_LIGHT) != 0u;
+    let et_gamma_light = ((*q3).flags & Q3_FLAG_ET_GAMMA_LIGHT) != 0u;
     let base_is_gamma = in_gamma
         && et_gamma_light
         && exp_flags == 0u
-        && (q3.flags & (Q3_FLAG_IS_WATER | Q3_FLAG_IS_GLASS)) == 0u;
+        && ((*q3).flags & (Q3_FLAG_IS_WATER | Q3_FLAG_IS_GLASS)) == 0u;
     if in_gamma && !base_is_gamma {
         composite = vec4<f32>(q3_srgb_decode(composite.rgb), composite.a);
     }
@@ -1275,13 +1379,13 @@ fn fragment(
     // final here unless water/glass adjusts it (`BASE_OPAQUE_ALPHA` is applied at the end), so
     // this is the same test as the trailing `alpha_discard`.
 @if(MAY_DISCARD) {
-    if (q3.flags & (Q3_FLAG_IS_WATER | Q3_FLAG_IS_GLASS)) == 0u {
+    if ((*q3).flags & (Q3_FLAG_IS_WATER | Q3_FLAG_IS_GLASS)) == 0u {
         var test_alpha = pbr_input.material.base_color.a;
-        if (q3.flags & Q3_FLAG_ALPHA_LT128) != 0u {
+        if ((*q3).flags & Q3_FLAG_ALPHA_LT128) != 0u {
             // `alphaFunc LT128`: pass alpha < 0.5 through the Mask(0.5) test.
             test_alpha = 1.0 - test_alpha - 1e-6;
         }
-        if (q3.flags & Q3_FLAG_BASE_OPAQUE_ALPHA) != 0u {
+        if ((*q3).flags & Q3_FLAG_BASE_OPAQUE_ALPHA) != 0u {
             test_alpha = 1.0;
         }
         let early_alpha = alpha_discard(
@@ -1299,8 +1403,8 @@ fn fragment(
     if exp_flags != 0u {
         // #192 World-space procedural micro-detail grain (close range only, excluded on decals/signs/HD).
         if (exp_flags & Q3_EXP_MICRO_DETAIL) != 0u && cam_dist < 340.0 {
-            let dist_fade = (1.0 - smoothstep(110.0, 340.0, cam_dist)) * q3.exp_params.x;
-            let md = q3_micro_detail(in.world_position.xyz, pbr_input.N, q3.exp_info.y, is_pbr_lit);
+            let dist_fade = (1.0 - smoothstep(110.0, 340.0, cam_dist)) * (*q3).exp_params.x;
+            let md = q3_micro_detail(in.world_position.xyz, pbr_input.N, (*q3).exp_info.y, is_pbr_lit);
             if is_pbr_lit {
                 pbr_input.N = q3_safe_normalize(
                     pbr_input.N + md.normal_delta * dist_fade * 2.2,
@@ -1320,15 +1424,19 @@ fn fragment(
 
         // #194 Weather-driven surface wetness / raindrop ripples & snow frost glint via SkyCeilingMap.
         if (exp_flags & (Q3_EXP_WEATHER_RAIN | Q3_EXP_WEATHER_SNOW)) != 0u
-            && (q3.flags & (Q3_FLAG_IS_WATER | Q3_FLAG_IS_GLASS | Q3_FLAG_FULLBRIGHT)) == 0u
+            && ((*q3).flags & (Q3_FLAG_IS_WATER | Q3_FLAG_IS_GLASS | Q3_FLAG_FULLBRIGHT)) == 0u
         {
             // Direct texel load at mip 0: valid after discards, requires no sampler (#343),
             // and prevents bilinear blending across 0.0 open-sky sentinel cells.
-            let ceil_dims = vec2<i32>(textureDimensions(q3_ceiling_texture));
+@if(BINDLESS)
+            let ceil_tex = bindless_textures_2d[q3_indices[q3_slot].ceiling_texture];
+@else
+            let ceil_tex = q3_ceiling_texture;
+            let ceil_dims = vec2<i32>(textureDimensions(ceil_tex));
             let ceil_uv = clamp(
                 vec2<f32>(
-                    (in.world_position.x - q3.exp_ceiling_bounds.x) * q3.exp_ceiling_bounds.z,
-                    (in.world_position.z - q3.exp_ceiling_bounds.y) * q3.exp_ceiling_bounds.w,
+                    (in.world_position.x - (*q3).exp_ceiling_bounds.x) * (*q3).exp_ceiling_bounds.z,
+                    (in.world_position.z - (*q3).exp_ceiling_bounds.y) * (*q3).exp_ceiling_bounds.w,
                 ),
                 vec2<f32>(0.0),
                 vec2<f32>(1.0),
@@ -1338,12 +1446,12 @@ fn fragment(
                 vec2<i32>(0),
                 max(ceil_dims - vec2<i32>(1), vec2<i32>(0)),
             );
-            let ceiling_sample = textureLoad(q3_ceiling_texture, ceil_coord, 0);
+            let ceiling_sample = textureLoad(ceil_tex, ceil_coord, 0);
             // CPU reference: `weather_surface_exposed` / `WEATHER_EXPOSURE_MARGIN` (visual_lab/materials.rs).
             let exposed = ceiling_sample.g < 0.5 || in.world_position.y >= ceiling_sample.r - 12.0;
             let up_mask = smoothstep(0.58, 0.85, pbr_input.N.y);
             if exposed && up_mask > 0.01 {
-                let w_amt = up_mask * clamp(q3.exp_params.z, 0.0, 1.0);
+                let w_amt = up_mask * clamp((*q3).exp_params.z, 0.0, 1.0);
                 if (exp_flags & Q3_EXP_WEATHER_RAIN) != 0u {
                     // Darken wet stone/dirt up to 16%; lower roughness to wet sheen and add
                     // ripple normals on PBR-lit surfaces only (#347).
@@ -1392,9 +1500,9 @@ fn fragment(
         }
 
         // #195 Foliage sun backlight wrap translucency.
-        if (exp_flags & Q3_EXP_FOLIAGE_BACKLIGHT) != 0u && q3.exp_sun_dir.w > 0.5 {
-            let back = pow(clamp(dot(-pbr_input.V, q3.exp_sun_dir.xyz), 0.0, 1.0), 3.0);
-            let wrap = clamp(dot(pbr_input.N, q3.exp_sun_dir.xyz) * 0.5 + 0.5, 0.0, 1.0);
+        if (exp_flags & Q3_EXP_FOLIAGE_BACKLIGHT) != 0u && (*q3).exp_sun_dir.w > 0.5 {
+            let back = pow(clamp(dot(-pbr_input.V, (*q3).exp_sun_dir.xyz), 0.0, 1.0), 3.0);
+            let wrap = clamp(dot(pbr_input.N, (*q3).exp_sun_dir.xyz) * 0.5 + 0.5, 0.0, 1.0);
             let glow = pbr_input.material.base_color.rgb * (back * 0.35 + wrap * 0.08);
             pbr_input.material.emissive = vec4<f32>(
                 pbr_input.material.emissive.rgb + glow,
@@ -1404,28 +1512,28 @@ fn fragment(
 
         // #196 Procedural sunlit caustics when camera is underwater.
         if (exp_flags & Q3_EXP_UNDERWATER_CAUSTICS) != 0u
-            && q3.exp_sky_tint.a > 0.5
-            && q3.runtime.z > 0.05
-            && (q3.flags & Q3_FLAG_IS_WATER) == 0u
+            && (*q3).exp_sky_tint.a > 0.5
+            && (*q3).runtime.z > 0.05
+            && ((*q3).flags & Q3_FLAG_IS_WATER) == 0u
             && cam_dist < 768.0
         {
             let c_fade = (1.0 - smoothstep(220.0, 768.0, cam_dist)) * clamp(pbr_input.N.y * 0.5 + 0.5, 0.15, 1.0);
             let caust = q3_caustics(in.world_position.xz, time_sec) * c_fade * 0.28;
-            let tint = mix(vec3<f32>(0.35, 0.65, 0.75), max(q3.exp_water_fog.rgb * 1.8, vec3<f32>(0.25)), 0.5);
+            let tint = mix(vec3<f32>(0.35, 0.65, 0.75), max((*q3).exp_water_fog.rgb * 1.8, vec3<f32>(0.25)), 0.5);
             pbr_input.material.emissive = vec4<f32>(
                 pbr_input.material.emissive.rgb + tint * caust,
                 pbr_input.material.emissive.a,
             );
         }
 
-        if (exp_flags & Q3_EXP_IBL) != 0u && (is_pbr_lit || (q3.flags & Q3_FLAG_IS_WATER) != 0u) {
+        if (exp_flags & Q3_EXP_IBL) != 0u && (is_pbr_lit || ((*q3).flags & Q3_FLAG_IS_WATER) != 0u) {
             ibl_w = q3_ibl_local_weight(pbr_input.lightmap_light, vcol.rgb);
         }
     }
 
     // Animated dual-normal reflective Fresnel water (`surfaceparm water`).
-    if (q3.flags & Q3_FLAG_IS_WATER) != 0u {
-        let water_quality = q3.runtime.z;
+    if ((*q3).flags & Q3_FLAG_IS_WATER) != 0u {
+        let water_quality = (*q3).runtime.z;
         if water_quality > 0.05 {
             var ripple = sample_water_ripple_offset(in.world_position.xz, time_sec, water_quality);
             // #308 Enhanced multi-octave wave normal perturbation & crest factor (complements
@@ -1452,18 +1560,18 @@ fn fragment(
             pbr_input.N = perturbed;
 
             let n_dot_v = clamp(dot(pbr_input.N, pbr_input.V), 0.0, 1.0);
-            let fresnel = pow(1.0 - n_dot_v, 5.0) * q3.water_tint.w;
+            let fresnel = pow(1.0 - n_dot_v, 5.0) * (*q3).water_tint.w;
             // #188 Use map-derived sky reflection tint when IBL is active instead of hardcoded blue,
             // scaled by `r_expIblIntensity` (`exp_params.w`) and dimmed in dark baked light.
-            let ibl_reflect = q3.exp_sky_tint.rgb
-                * clamp(0.5 + 0.5 * q3.exp_params.w, 0.0, 1.5)
+            let ibl_reflect = (*q3).exp_sky_tint.rgb
+                * clamp(0.5 + 0.5 * (*q3).exp_params.w, 0.0, 1.5)
                 * mix(0.2, 1.0, ibl_w);
             let sky_reflect = select(
                 vec3<f32>(0.55, 0.72, 0.88),
                 ibl_reflect,
                 (exp_flags & Q3_EXP_IBL) != 0u,
             );
-            var tinted = mix(pbr_input.material.base_color.rgb * q3.water_tint.rgb, sky_reflect, fresnel * 0.65);
+            var tinted = mix(pbr_input.material.base_color.rgb * (*q3).water_tint.rgb, sky_reflect, fresnel * 0.65);
             if (exp_flags & Q3_EXP_WATER_WAVES) != 0u {
                 let crest_hl = smoothstep(0.62, 0.98, wave_crest) * (0.18 + fresnel * 0.55);
                 let crest_tint = mix(sky_reflect, vec3<f32>(0.90, 0.95, 0.98), 0.35);
@@ -1486,9 +1594,9 @@ fn fragment(
                 }
 }
 }
-                let depth_scale = max(q3.exp_wind.w, 0.004);
+                let depth_scale = max((*q3).exp_wind.w, 0.004);
                 let absorb = 1.0 - exp(-depth_units * depth_scale);
-                let deep_tint = mix(vec3<f32>(0.06, 0.14, 0.18), q3.exp_water_fog.rgb, step(0.01, q3.exp_water_fog.a));
+                let deep_tint = mix(vec3<f32>(0.06, 0.14, 0.18), (*q3).exp_water_fog.rgb, step(0.01, (*q3).exp_water_fog.a));
                 tinted = mix(tinted, deep_tint, absorb * 0.62);
                 water_alpha = clamp(mix(0.28, 0.94, absorb) + fresnel * 0.30, 0.18, 0.97);
 
@@ -1503,7 +1611,7 @@ fn fragment(
             pbr_input.material.perceptual_roughness = mix(0.16, 0.06, water_quality);
             pbr_input.material.reflectance = vec3<f32>(clamp(0.55 + fresnel * 0.4, 0.0, 1.0));
         }
-    } else if (q3.flags & Q3_FLAG_IS_GLASS) != 0u {
+    } else if ((*q3).flags & Q3_FLAG_IS_GLASS) != 0u {
         let n_dot_v = clamp(dot(pbr_input.N, pbr_input.V), 0.0, 1.0);
         let fresnel = pow(1.0 - n_dot_v, 4.0);
         pbr_input.material.base_color.a = clamp(pbr_input.material.base_color.a + fresnel * 0.30, 0.0, 1.0);
@@ -1516,8 +1624,8 @@ fn fragment(
         // Unified directional BSP lightgrid shading for characters, vehicles, weapons & dynamic
         // props: `LUMP_LIGHTGRID` is baked by `q3map2` in the same radiosity pass as wall
         // lightmaps (`LUMP_LIGHTMAPS`).
-        if (exp_flags & Q3_EXP_DIR_LIGHTGRID) != 0u && q3.exp_lg_ambient.a > 0.5 {
-            let lg_dir = q3_safe_normalize(q3.exp_lg_dir.xyz, vec3<f32>(0.0, 1.0, 0.0));
+        if (exp_flags & Q3_EXP_DIR_LIGHTGRID) != 0u && (*q3).exp_lg_ambient.a > 0.5 {
+            let lg_dir = q3_safe_normalize((*q3).exp_lg_dir.xyz, vec3<f32>(0.0, 1.0, 0.0));
             // Clamped Lambert (`RB_CalcDiffuseColor`) so shadow faces stay deep and saturated
             // instead of washing out under a half-Lambert floor.
             let ndl = clamp(dot(pbr_input.N, lg_dir), 0.0, 1.0);
@@ -1529,7 +1637,7 @@ fn fragment(
             if lg_is_unlit {
                 // Viewmodels (`unlit = true`) and Classic gamma-lit paths modulate albedo directly.
                 let lg_diffuse = clamp(
-                    q3.exp_lg_ambient.rgb + q3.exp_lg_directed.rgb * ndl,
+                    (*q3).exp_lg_ambient.rgb + (*q3).exp_lg_directed.rgb * ndl,
                     vec3<f32>(0.045),
                     vec3<f32>(1.0),
                 );
@@ -1546,7 +1654,7 @@ fn fragment(
                 use_lg_irradiance = true;
                 pbr_input.diffuse_occlusion = vec3<f32>(0.0);
                 let lg_lum = dot(
-                    q3.exp_lg_ambient.rgb + q3.exp_lg_directed.rgb * 0.5,
+                    (*q3).exp_lg_ambient.rgb + (*q3).exp_lg_directed.rgb * 0.5,
                     vec3<f32>(0.2126, 0.7152, 0.0722),
                 );
                 pbr_input.specular_occlusion *= clamp(lg_lum * 1.4, 0.10, 1.0);
@@ -1554,8 +1662,8 @@ fn fragment(
                 // linear on sunlit faces, 0 in shadow), so weight `lg_directed` to avoid
                 // double-counting sunlight while preserving indoor lamp directionality. Classic
                 // uses a dim 0.35x sun and relies primarily on baked `lg_directed`.
-                let dir_weight = select(0.40, 0.82, (q3.flags & Q3_FLAG_SDR_GRADING) != 0u);
-                lg_irradiance = q3.exp_lg_ambient.rgb + q3.exp_lg_directed.rgb * (dir_weight * ndl);
+                let dir_weight = select(0.40, 0.82, ((*q3).flags & Q3_FLAG_SDR_GRADING) != 0u);
+                lg_irradiance = (*q3).exp_lg_ambient.rgb + (*q3).exp_lg_directed.rgb * (dir_weight * ndl);
             }
         }
 
@@ -1567,27 +1675,27 @@ fn fragment(
             // wins in `apply_pbr_lighting`) and is already darkened by the lightgrid tint on models,
             // while `diffuse_occlusion` would also dim `AmbientLight` (player readability).
             pbr_input.specular_occlusion *= ibl_w;
-            if (q3.exp_info.z & Q3_META_BAKED_METAL) != 0u {
+            if ((*q3).exp_info.z & Q3_META_BAKED_METAL) != 0u {
                 pbr_input.material.metallic *= mix(0.3 / 0.85, 1.0, ibl_w);
             }
         }
     }
 
-    let et_unit_light = q3.light_params.x * view.exposure;
+    let et_unit_light = (*q3).light_params.x * view.exposure;
     // `r_overBrightBits` (#285): ET shifts baked light down by `tr.overbrightBits` and scales the
     // display back up by `2^bits` (`R_SetColorMappings`), so lit surfaces saturate at `2^bits`
     // instead of 1. Non-baked surfaces (`identityLighting` = `1 / 2^bits`) are unchanged.
     var overbright_gain = 1.0;
     var overbright_lin = 1.0;
-    if q3.light_params.z != 0.0 {
-        overbright_gain = exp2(q3.light_params.z);
+    if (*q3).light_params.z != 0.0 {
+        overbright_gain = exp2((*q3).light_params.z);
         overbright_lin = pow(overbright_gain, 2.2);
     }
     if et_gamma_light {
         var light_lin = vec3<f32>(1.0);
-        if (q3.flags & Q3_FLAG_VERTEX_LIGHT) != 0u {
+        if ((*q3).flags & Q3_FLAG_VERTEX_LIGHT) != 0u {
             light_lin = vcol.rgb * et_unit_light;
-        } else if (q3.flags & Q3_FLAG_HAS_LIGHTMAP) != 0u {
+        } else if ((*q3).flags & Q3_FLAG_HAS_LIGHTMAP) != 0u {
             light_lin = pbr_input.lightmap_light * view.exposure;
         }
         let light_g = pow(clamp(light_lin, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2));
@@ -1596,10 +1704,10 @@ fn fragment(
             albedo_g = q3_srgb_encode(albedo_g);
         }
         var lit_g = albedo_g * light_g;
-        if q3.light_params.z > 0.0 {
+        if (*q3).light_params.z > 0.0 {
             lit_g = min(lit_g, vec3<f32>(1.0)) * overbright_gain;
         }
-        if q3.light_params.y > 0.5 {
+        if (*q3).light_params.y > 0.5 {
             lit_g += q3_srgb_encode(post_light);
         }
         if post_blend {
@@ -1609,13 +1717,13 @@ fn fragment(
             q3_srgb_decode(clamp(lit_g, vec3<f32>(0.0), vec3<f32>(1.0))),
             pbr_input.material.base_color.a,
         );
-    } else if (q3.flags & Q3_FLAG_FULLBRIGHT) != 0u {
+    } else if ((*q3).flags & Q3_FLAG_FULLBRIGHT) != 0u {
         var lit = pbr_input.material.base_color.rgb + post_light;
         if post_blend {
             lit = q3_post_blend_linear(lit, 1.0, layer_srcs);
         }
         pbr_input.material.base_color = vec4<f32>(lit, pbr_input.material.base_color.a);
-    } else if (q3.flags & Q3_FLAG_VERTEX_LIGHT) != 0u {
+    } else if ((*q3).flags & Q3_FLAG_VERTEX_LIGHT) != 0u {
         var lit = (pbr_input.material.base_color.rgb * vcol.rgb * overbright_lin + post_light)
             * et_unit_light;
         if post_blend {
@@ -1623,7 +1731,7 @@ fn fragment(
         }
         pbr_input.material.base_color = vec4<f32>(lit, pbr_input.material.base_color.a);
     } else {
-        if (q3.flags & Q3_FLAG_HAS_LIGHTMAP) != 0u {
+        if ((*q3).flags & Q3_FLAG_HAS_LIGHTMAP) != 0u {
             pbr_input.lightmap_light *= overbright_lin;
         }
         pbr_input.material.emissive = vec4<f32>(
@@ -1632,19 +1740,19 @@ fn fragment(
         );
     }
 
-    if (q3.flags & Q3_FLAG_BASE_INVERT_FILTER) != 0u {
+    if ((*q3).flags & Q3_FLAG_BASE_INVERT_FILTER) != 0u {
         let src_gamma = clamp(q3_srgb_encode(pbr_input.material.base_color.rgb), vec3<f32>(0.0), vec3<f32>(1.0));
         pbr_input.material.base_color = vec4<f32>(
             q3_srgb_decode(vec3<f32>(1.0) - src_gamma),
             pbr_input.material.base_color.a,
         );
     }
-    if (q3.flags & Q3_FLAG_BASE_OPAQUE_ALPHA) != 0u {
+    if ((*q3).flags & Q3_FLAG_BASE_OPAQUE_ALPHA) != 0u {
         pbr_input.material.base_color.a = 1.0;
     }
 
     var discard_input = pbr_input.material.base_color;
-    if (q3.flags & Q3_FLAG_ALPHA_LT128) != 0u {
+    if ((*q3).flags & Q3_FLAG_ALPHA_LT128) != 0u {
         discard_input.a = 1.0 - discard_input.a - 1e-6;
     }
     pbr_input.material.base_color = alpha_discard(
@@ -1672,7 +1780,7 @@ fn fragment(
         }
         // Lit (lightmap / real-time) surfaces blend their post-light layers here; the
         // in-shader light paths above already did.
-        let in_shader_light = (q3.flags & (Q3_FLAG_FULLBRIGHT | Q3_FLAG_VERTEX_LIGHT)) != 0u;
+        let in_shader_light = ((*q3).flags & (Q3_FLAG_FULLBRIGHT | Q3_FLAG_VERTEX_LIGHT)) != 0u;
         if post_blend && !in_shader_light {
             out.color = vec4<f32>(
                 q3_post_blend_linear(out.color.rgb, et_unit_light, layer_srcs),
@@ -1681,7 +1789,7 @@ fn fragment(
         }
     } else {
         out.color = pbr_input.material.base_color;
-        if !et_gamma_light && (q3.flags & Q3_FLAG_BASE_OPAQUE_ALPHA) == 0u {
+        if !et_gamma_light && ((*q3).flags & Q3_FLAG_BASE_OPAQUE_ALPHA) == 0u {
             out.color = vec4<f32>(
                 out.color.rgb + pbr_input.material.emissive.rgb,
                 out.color.a,
@@ -1694,11 +1802,11 @@ fn fragment(
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
 @if(!PREPASS_PIPELINE) {
     // `RB_FogPass`: blend the volume's fog colour over the finished surface in display space.
-    if (q3.flags & Q3_FLAG_FOG_PASS) != 0u && q3.fog_info.x > 0u {
+    if ((*q3).flags & Q3_FLAG_FOG_PASS) != 0u && (*q3).fog_info.x > 0u {
         let eye_et = q3_bevy_to_et(view.world_position);
         let forward_et = q3_bevy_to_et(-q3_safe_normalize(view.world_from_view[2].xyz, vec3<f32>(0.0, 0.0, -1.0)));
         let brush_fog = q3_brush_fog(pos_et, eye_et, forward_et);
-        if (q3.flags & Q3_FLAG_FOG_ONLY) != 0u {
+        if ((*q3).flags & Q3_FLAG_FOG_ONLY) != 0u {
             // Stageless fog shader surface: nothing but the fog pass.
             out.color = vec4<f32>(q3_srgb_decode(brush_fog.rgb), brush_fog.a);
         } else if brush_fog.a > 0.0 {
@@ -1709,7 +1817,7 @@ fn fragment(
             );
         }
     }
-    if (q3.flags & Q3_FLAG_SDR_GRADING) != 0u {
+    if ((*q3).flags & Q3_FLAG_SDR_GRADING) != 0u {
         out.color = q3_apply_sdr_grading(out.color, straight_alpha, pbr_input.material.flags);
     }
 }
@@ -1726,10 +1834,14 @@ fn fragment(
 @if(PREPASS_PIPELINE && !DEFERRED_PREPASS)
 fn q3_prepass_alpha_discard(in: VertexOutput) {
 @if(Q3_DISTANCE_CULL || MAY_DISCARD) {
+@if(BINDLESS)
+    let q3 = &q3_array[q3_data_idx];
+@else
+    let q3 = &q3_uniform;
     var cull_fade = 1.0;
     var culled = false;
 @if(VIEW_PROJECTION_NONSTANDARD) {
-    if (q3.flags & Q3_FLAG_DISTANCE_CULL) != 0u {
+    if ((*q3).flags & Q3_FLAG_DISTANCE_CULL) != 0u {
         let view_forward = -q3_safe_normalize(
             view.world_from_view[2].xyz,
             vec3<f32>(0.0, 0.0, -1.0),
@@ -1739,8 +1851,8 @@ fn q3_prepass_alpha_discard(in: VertexOutput) {
         radix = max(in.uv_b.x, 1.0);
 }
         let z = dot(in.world_position.xyz - view.world_position, view_forward) * radix;
-        cull_fade = (q3.fade_params.x - z) * q3.fade_params.y;
-        culled = cull_fade < q3.fade_params.z;
+        cull_fade = ((*q3).fade_params.x - z) * (*q3).fade_params.y;
+        culled = cull_fade < (*q3).fade_params.z;
     }
 }
 @if(MAY_DISCARD) {
@@ -1756,30 +1868,42 @@ fn q3_prepass_alpha_discard(in: VertexOutput) {
     prepass_normal = q3_safe_normalize(cross(dpdy_p, dpdx_p), vec3<f32>(0.0, 1.0, 0.0));
 }
     let n_et = q3_bevy_to_et(prepass_normal);
-    let flags = pbr_bindings::material.flags;
-    var color = pbr_bindings::material.base_color;
+@if(BINDLESS)
+    let pbr_mat = &pbr_bindings::material_array[material_indices[q3_slot].material];
+@else
+    let pbr_mat = &pbr_bindings::material;
+    let flags = (*pbr_mat).flags;
+    var color = (*pbr_mat).base_color;
 @if(VERTEX_UVS_A) {
     var uv = in.uv;
-    if (q3.flags & Q3_FLAG_BASE_TCGEN_ENV) != 0u {
+    if ((*q3).flags & Q3_FLAG_BASE_TCGEN_ENV) != 0u {
         uv = q3_environment_uv(in.world_position.xyz, prepass_normal);
     }
-    if (q3.flags & Q3_FLAG_HAS_TC_MOD) != 0u {
-        let base_ext = q3.stage_ext[0].modes.x;
+    if ((*q3).flags & Q3_FLAG_HAS_TC_MOD) != 0u {
+        let base_ext = (*q3).stage_ext[0].modes.x;
 @if(VERTEX_UVS_B) {
         if (base_ext & Q3_EXT_TCGEN_LIGHTMAP) != 0u {
             uv = in.uv_b;
         }
 }
         if (base_ext & Q3_EXT_TCGEN_VECTOR) != 0u {
-            uv = q3_tcgen_vector(q3.stage_ext[0], pos_et);
+            uv = q3_tcgen_vector((*q3).stage_ext[0], pos_et);
         }
         uv = apply_q3_tcmod(uv, time_sec);
     }
-    uv = (pbr_bindings::material.uv_transform * vec3<f32>(uv, 1.0)).xy;
+    uv = ((*pbr_mat).uv_transform * vec3<f32>(uv, 1.0)).xy;
     if (flags & pbr_types::STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT) != 0u {
+@if(BINDLESS)
+        let base_tex = bindless_textures_2d[material_indices[q3_slot].base_color_texture];
+@else
+        let base_tex = pbr_bindings::base_color_texture;
+@if(BINDLESS)
+        let base_samp = bindless_samplers_filtering[material_indices[q3_slot].base_color_sampler];
+@else
+        let base_samp = pbr_bindings::base_color_sampler;
         color = color * textureSampleBias(
-            pbr_bindings::base_color_texture,
-            pbr_bindings::base_color_sampler,
+            base_tex,
+            base_samp,
             uv,
             view.mip_bias,
         );
@@ -1788,9 +1912,9 @@ fn q3_prepass_alpha_discard(in: VertexOutput) {
     if culled {
         discard;
     }
-    var base_mod = q3.base_color_mod;
-    if q3.wave_funcs.x != 0u {
-        base_mod = q3_wave_color(base_mod, q3.wave_funcs.x, q3.rgb_waves[0], q3.alpha_waves[0], time_sec);
+    var base_mod = (*q3).base_color_mod;
+    if (*q3).wave_funcs.x != 0u {
+        base_mod = q3_wave_color(base_mod, (*q3).wave_funcs.x, (*q3).rgb_waves[0], (*q3).alpha_waves[0], time_sec);
     }
     var vcol = vec4<f32>(1.0);
 @if(VERTEX_COLORS) {
@@ -1801,27 +1925,27 @@ fn q3_prepass_alpha_discard(in: VertexOutput) {
     ent = q3_entity_color(in.instance_index);
 }
     var c = color * base_mod;
-    if (q3.flags & Q3_FLAG_BASE_ALPHA_VERTEX) != 0u {
+    if ((*q3).flags & Q3_FLAG_BASE_ALPHA_VERTEX) != 0u {
         c.a *= vcol.a;
     }
-    if (q3.flags & Q3_FLAG_BASE_ALPHA_ONE_MINUS_VERTEX) != 0u {
+    if ((*q3).flags & Q3_FLAG_BASE_ALPHA_ONE_MINUS_VERTEX) != 0u {
         c.a *= 1.0 - vcol.a;
     }
-    c = q3_ext_gen(q3.stage_ext[0], c, vcol, pos_et, n_et, ent);
+    c = q3_ext_gen((*q3).stage_ext[0], c, vcol, pos_et, n_et, ent);
 @if(VIEW_PROJECTION_NONSTANDARD) {
-    if (q3.flags & Q3_FLAG_DISTANCE_CULL) != 0u {
+    if ((*q3).flags & Q3_FLAG_DISTANCE_CULL) != 0u {
         c.a *= min(cull_fade, 1.0);
     }
 }
-    if (q3.flags & Q3_FLAG_ALPHA_LT128) != 0u {
+    if ((*q3).flags & Q3_FLAG_ALPHA_LT128) != 0u {
         c.a = 1.0 - c.a - 1e-6;
     }
-    if (q3.flags & Q3_FLAG_BASE_OPAQUE_ALPHA) != 0u {
+    if ((*q3).flags & Q3_FLAG_BASE_OPAQUE_ALPHA) != 0u {
         c.a = 1.0;
     }
     pbr_prepass_functions::prepass_alpha_discard(
         flags,
-        pbr_bindings::material.alpha_cutoff,
+        (*pbr_mat).alpha_cutoff,
         c,
     );
 }
@@ -1839,8 +1963,20 @@ fn fragment(
     in: VertexOutput,
     @builtin(front_facing) is_front: bool,
 ) -> FragmentOutput {
-    let flags = pbr_bindings::material.flags;
-    let uv_transform = pbr_bindings::material.uv_transform;
+@if(BINDLESS) {
+    q3_slot = mesh[in.instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
+    q3_data_idx = q3_indices[q3_slot].params;
+}
+@if(BINDLESS)
+    let q3 = &q3_array[q3_data_idx];
+@else
+    let q3 = &q3_uniform;
+@if(BINDLESS)
+    let pbr_mat = &pbr_bindings::material_array[material_indices[q3_slot].material];
+@else
+    let pbr_mat = &pbr_bindings::material;
+    let flags = (*pbr_mat).flags;
+    let uv_transform = (*pbr_mat).uv_transform;
 
 @if(VISIBILITY_RANGE_DITHER)
     pbr_functions::visibility_range_dither(in.position, in.visibility_range_dither);
@@ -1874,26 +2010,34 @@ fn fragment(
 @if(VERTEX_UVS_A) {
         base_uv = in.uv;
 }
-        if (q3.flags & Q3_FLAG_BASE_TCGEN_ENV) != 0u {
+        if ((*q3).flags & Q3_FLAG_BASE_TCGEN_ENV) != 0u {
             base_uv = q3_environment_uv(in.world_position.xyz, in.world_normal);
         }
-        if (q3.flags & Q3_FLAG_HAS_TC_MOD) != 0u {
-            let base_ext = q3.stage_ext[0].modes.x;
+        if ((*q3).flags & Q3_FLAG_HAS_TC_MOD) != 0u {
+            let base_ext = (*q3).stage_ext[0].modes.x;
 @if(VERTEX_UVS_B) {
             if (base_ext & Q3_EXT_TCGEN_LIGHTMAP) != 0u {
                 base_uv = in.uv_b;
             }
 }
             if (base_ext & Q3_EXT_TCGEN_VECTOR) != 0u {
-                base_uv = q3_tcgen_vector(q3.stage_ext[0], q3_bevy_to_et(in.world_position.xyz));
+                base_uv = q3_tcgen_vector((*q3).stage_ext[0], q3_bevy_to_et(in.world_position.xyz));
             }
             base_uv = apply_q3_tcmod(base_uv, q3_stage_time());
         }
 }
         let uv = (uv_transform * vec3(base_uv, 1.0)).xy;
+@if(BINDLESS)
+        let norm_tex = bindless_textures_2d[material_indices[q3_slot].normal_map_texture];
+@else
+        let norm_tex = pbr_bindings::normal_map_texture;
+@if(BINDLESS)
+        let norm_samp = bindless_samplers_filtering[material_indices[q3_slot].normal_map_sampler];
+@else
+        let norm_samp = pbr_bindings::normal_map_sampler;
         let Nt = textureSampleBias(
-            pbr_bindings::normal_map_texture,
-            pbr_bindings::normal_map_sampler,
+            norm_tex,
+            norm_samp,
             uv,
             view.mip_bias,
         ).rgb;
@@ -1922,5 +2066,9 @@ fn fragment(
 @if(PREPASS_PIPELINE && !DEFERRED_PREPASS && !PREPASS_FRAGMENT)
 @fragment
 fn fragment(in: VertexOutput) {
+@if(BINDLESS) {
+    q3_slot = mesh[in.instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
+    q3_data_idx = q3_indices[q3_slot].params;
+}
     q3_prepass_alpha_discard(in);
 }

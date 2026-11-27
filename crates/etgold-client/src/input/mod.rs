@@ -39,7 +39,7 @@ pub use controller::{
 pub use gamepad::PadKeyInput;
 pub use keyboard::BindKeyInput;
 pub use movement::{DoubleTapState, JoystickSettings, MouseFilter};
-pub use pacing::{FramePacer, FrameTimings};
+pub use pacing::{FramePacer, FramePhaseSummary, FramePhaseTelemetry, FrameTimings, RenderPhaseTimings};
 
 /// Command text appended to the shared [`crate::cmd::CommandBuffer`] (`Cbuf_AddText`).
 ///
