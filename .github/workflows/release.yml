@@ -129,7 +129,7 @@ jobs:
         if: matrix.platform == 'linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libasound2-dev libudev-dev libx11-dev libwayland-dev libxkbcommon-dev
+          sudo apt-get install -y lld pkg-config libasound2-dev libudev-dev libx11-dev libwayland-dev libxkbcommon-dev
 
       - name: Import Developer ID certificate (macOS)
         if: matrix.platform == 'macos' && env.DEVID_AVAILABLE == 'true'
@@ -147,6 +147,10 @@ jobs:
 
       - name: Build release binary
         shell: bash
+        env:
+          CARGO_INCREMENTAL: "0"
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
         run: cargo build --release -p etgold-client --target ${{ matrix.target }}
 
       - name: Open SimplySign session (Windows)
