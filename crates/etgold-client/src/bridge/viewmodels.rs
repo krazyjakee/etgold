@@ -220,9 +220,9 @@ pub fn bg_max_ammo_for_weapon(
         };
         if class == CgClass::Engineer {
             max_ammo += 4;
-        } else if class == CgClass::Medic && has(SkillCategory::FirstAid, 1) {
-            max_ammo += 1;
-        } else if class == CgClass::FieldOps && has(SkillCategory::Signals, 1) {
+        } else if (class == CgClass::Medic && has(SkillCategory::FirstAid, 1))
+            || (class == CgClass::FieldOps && has(SkillCategory::Signals, 1))
+        {
             max_ammo += 1;
         }
     } else if weapon == WeaponId::MedicSyringe.as_i32() {

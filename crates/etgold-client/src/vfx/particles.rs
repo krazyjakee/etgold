@@ -1520,7 +1520,7 @@ impl BurstArchetype {
         }
     }
 
-    const fn sprite<'a>(self, sprites: &'a VfxSpriteTextures) -> Option<&'a Handle<Image>> {
+    const fn sprite(self, sprites: &VfxSpriteTextures) -> Option<&Handle<Image>> {
         match self {
             Self::ExplosionFireball => Some(&sprites.explosion_fire),
             Self::ExplosionEmbers | Self::ImpactSparks | Self::ToolSparks => Some(&sprites.spark),

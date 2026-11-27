@@ -1428,7 +1428,7 @@ mod tests {
         // Directional sector flashes peak along their edge and feather out smoothly inward.
         let top = procedural_sector_flash_image(DamageSector::Top);
         let top_px = top.data.as_ref().unwrap();
-        let top_edge = ((1 * 128 + 64) * 4) as usize;
+        let top_edge = ((128 + 64) * 4) as usize;
         let inner_edge = ((126 * 128 + 64) * 4) as usize;
         assert!(top_px[top_edge + 3] > 120);
         assert!(top_px[inner_edge + 3] < 20);

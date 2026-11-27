@@ -527,7 +527,7 @@ struct CachedDiffuse {
 }
 
 fn rgba_has_alpha(rgba: &RgbaImage) -> bool {
-    rgba.as_raw().chunks_exact(4).any(|px| px[3] < 255)
+    rgba.as_raw().as_chunks::<4>().0.iter().any(|px| px[3] < 255)
 }
 
 #[derive(Clone)]

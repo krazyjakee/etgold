@@ -726,7 +726,7 @@ pub fn complete_onboarding(
 
 /// Renders the polished, multi-step first-run onboarding wizard when [`UiScreen::FirstLaunchWizard`]
 /// is active.
-#[allow(clippy::too_many_lines)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub fn render_first_launch_wizard_system(
     mut contexts: EguiContexts,
     screen: Res<State<UiScreen>>,

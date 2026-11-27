@@ -567,10 +567,9 @@ fn brass_shot_for_hand(
                 ctx.local.velocity,
                 base_e_flags,
             )
-        } else if let Some(e) = ctx.entities.iter().find(|e| e.number == entity_num) {
-            (e.origin, e.angles, e.velocity, e.e_flags)
         } else {
-            return None;
+            let e = ctx.entities.iter().find(|e| e.number == entity_num)?;
+            (e.origin, e.angles, e.velocity, e.e_flags)
         };
         let e_flags = if (base_e_flags | ent_e_flags) & mounted_flags != 0 {
             base_e_flags | ent_e_flags
@@ -1589,19 +1588,21 @@ mod tests {
 
         let prev_muzzle_bevy = et_pos_to_bevy(prev_eye + glam::Vec3::new(4.0, 22.0, -3.0));
         let prev_brass_et = prev_eye + glam::Vec3::new(6.0, 12.0, -4.0);
-        let mut anchors = MuzzleAnchors::default();
-        anchors.first_person = Some((1, prev_muzzle_bevy, Vec3::NEG_Z));
-        anchors.first_person_brass = Some(FirstPersonBrass {
-            client: 1,
-            func: EjectBrassFunc::MachineGun,
-            weapon: 3,
-            e_flags: 0,
-            points: [prev_brass_et, prev_brass_et],
-            axis: etgold_models::angles_to_axis(angles),
-            velocity: glam::Vec3::ZERO,
-            origin: glam::Vec3::ZERO,
-            third_person_offset: glam::Vec3::ZERO,
-        });
+        let anchors = MuzzleAnchors {
+            first_person: Some((1, prev_muzzle_bevy, Vec3::NEG_Z)),
+            first_person_brass: Some(FirstPersonBrass {
+                client: 1,
+                func: EjectBrassFunc::MachineGun,
+                weapon: 3,
+                e_flags: 0,
+                points: [prev_brass_et, prev_brass_et],
+                axis: etgold_models::angles_to_axis(angles),
+                velocity: glam::Vec3::ZERO,
+                origin: glam::Vec3::ZERO,
+                third_person_offset: glam::Vec3::ZERO,
+            }),
+            ..MuzzleAnchors::default()
+        };
 
         let lagged_snapshot_origin = glam::Vec3::new(-40.0, 0.0, 24.0);
         let mut out = CGameOutput::new();
@@ -1822,18 +1823,20 @@ mod tests {
 
         // #399: 1P mounted tank MG passes real `EF_MOUNTEDTANK` flags so `eject_brass` hits the
         // mounted belt-fed `BrassModel::MachineGun` branch in first person.
-        let mut tank_anchors = MuzzleAnchors::default();
-        tank_anchors.first_person_brass = Some(FirstPersonBrass {
-            client: 1,
-            func: EjectBrassFunc::MachineGun,
-            weapon: WeaponId::MobileMg42.as_i32(),
-            e_flags: EF_MOUNTEDTANK,
-            points: [glam::Vec3::new(99.0, 99.0, 99.0); 2],
-            axis: glam::Mat3::IDENTITY,
-            velocity: glam::Vec3::ZERO,
-            origin: shared_origin,
-            third_person_offset: glam::Vec3::ZERO,
-        });
+        let tank_anchors = MuzzleAnchors {
+            first_person_brass: Some(FirstPersonBrass {
+                client: 1,
+                func: EjectBrassFunc::MachineGun,
+                weapon: WeaponId::MobileMg42.as_i32(),
+                e_flags: EF_MOUNTEDTANK,
+                points: [glam::Vec3::new(99.0, 99.0, 99.0); 2],
+                axis: glam::Mat3::IDENTITY,
+                velocity: glam::Vec3::ZERO,
+                origin: shared_origin,
+                third_person_offset: glam::Vec3::ZERO,
+            }),
+            ..MuzzleAnchors::default()
+        };
         let mut tank_out = CGameOutput::new();
         tank_out.shots.push(CGameShotEvent {
             shooter_entity_num: 1,

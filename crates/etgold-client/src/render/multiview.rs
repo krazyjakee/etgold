@@ -845,7 +845,7 @@ fn sync_pvs_hierarchy_layers_system(
 /// the main window's player leaves layer `0`, a PIP's player its PIP slot. Bodies no longer
 /// viewed return to their root's PVS layers (or [`dynamic_scene_layers`]), never exposing
 /// player bodies to `SkyPortalCamera` (#357).
-#[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn hide_viewed_bodies_system(
     mut commands: Commands,
     views: Res<MultiviewViews>,
