@@ -90,6 +90,10 @@ const OVERHEAT_SMOKE_SECS: f32 = 3.0;
 /// World size of a `scale == 1` non-tactical smoke puff.
 const BASE_PUFF_RADIUS: f32 = 32.0;
 
+/// Maximum `CGameVfxEvent::scale` on `VfxKind::ImpactSparks` routed as a subtle melee knife
+/// surface hit (`SpawnVfxEvent::MeleeImpact`, `melee.particle`) rather than a firearm bullet hit.
+const MELEE_IMPACT_SCALE_MAX: f32 = 0.35;
+
 /// The local client as seen by the routing (predicted playerstate + live camera).
 #[derive(Debug, Clone, Copy)]
 pub struct LocalShooter {
@@ -329,6 +333,14 @@ pub fn water_crossing(clip: &ClipMap, start: glam::Vec3, end: glam::Vec3) -> Opt
 #[must_use]
 pub fn is_fire_tint(color: [f32; 4]) -> bool {
     color[0] >= 0.9 && (0.45..=0.8).contains(&color[1]) && color[2] <= 0.4
+}
+
+/// `true` for the cgame's pure ambient/electric/gun spark tint (`EV_SPARKS`,
+/// `EV_SPARKS_ELECTRIC`, `EV_GUNSPARKS`) that should always spawn sparks rather than re-tracing
+/// into BSP surface dust/debris.
+#[must_use]
+pub fn is_pure_spark_tint(color: [f32; 4]) -> bool {
+    color[0] >= 0.95 && color[1] >= 0.9 && (0.6..=0.85).contains(&color[2])
 }
 
 /// `true` for the cgame's bullet-spark tint (`CG_Bullet` impacts) as opposed to material debris.
@@ -1005,6 +1017,10 @@ pub fn route_cgame_vfx(out: &CGameOutput, ctx: &VfxRouteCtx<'_>, rng: &mut u32) 
                     color: Color::srgba(1.0, 0.9, 0.6, 0.8),
                 }
             }
+            VfxKind::ImpactSparks if is_pure_spark_tint(ev.color) => SpawnVfxEvent::ToolSparks {
+                pos,
+                normal: dir,
+            },
             VfxKind::ImpactSparks if !is_spark_tint(ev.color) => SpawnVfxEvent::Debris {
                 pos,
                 normal: dir,
@@ -1022,12 +1038,21 @@ pub fn route_cgame_vfx(out: &CGameOutput, ctx: &VfxRouteCtx<'_>, rng: &mut u32) 
                 let (pos, normal) = hit.map_or((pos, dir), |h| {
                     (et_pos_to_bevy(h.pos), et_dir_to_bevy(h.normal))
                 });
-                SpawnVfxEvent::ImpactSparks {
-                    pos,
-                    normal,
-                    surface: hit.map_or(ImpactSurface::Stone, |h| {
-                        impact_surface_from_flags(h.surface_flags)
-                    }),
+                let surface = hit.map_or(ImpactSurface::Stone, |h| {
+                    impact_surface_from_flags(h.surface_flags)
+                });
+                if ev.scale <= MELEE_IMPACT_SCALE_MAX {
+                    SpawnVfxEvent::MeleeImpact {
+                        pos,
+                        normal,
+                        surface,
+                    }
+                } else {
+                    SpawnVfxEvent::ImpactSparks {
+                        pos,
+                        normal,
+                        surface,
+                    }
                 }
             }
             VfxKind::BloodImpact => SpawnVfxEvent::BloodPuff {
@@ -1862,5 +1887,33 @@ mod tests {
             .expect("1P mounted tank MG must eject belt-fed brass");
         assert_eq!(tank_casing.1, BrassModel::MachineGun);
         assert!((tank_casing.0 - expected_tank_breech).length() < 1e-3);
+    }
+
+    #[test]
+    fn melee_scale_impacts_route_to_subtle_melee_impact_while_bullets_keep_impact_sparks() {
+        let mut out = CGameOutput::default();
+        out.vfx
+            .push(vfx(VfxKind::ImpactSparks, 0.25, [1.0, 0.85, 0.4, 1.0]));
+        out.vfx
+            .push(vfx(VfxKind::ImpactSparks, 0.8, [1.0, 0.85, 0.4, 1.0]));
+        out.vfx
+            .push(vfx(VfxKind::ImpactSparks, 1.0, [1.0, 0.92, 0.65, 1.0]));
+        let routed = route_cgame_vfx(&out, &ctx(), &mut 1);
+        assert_eq!(routed.vfx.len(), 3);
+        assert!(matches!(
+            routed.vfx[0],
+            SpawnVfxEvent::MeleeImpact {
+                surface: ImpactSurface::Stone,
+                ..
+            }
+        ));
+        assert!(matches!(
+            routed.vfx[1],
+            SpawnVfxEvent::ImpactSparks {
+                surface: ImpactSurface::Stone,
+                ..
+            }
+        ));
+        assert!(matches!(routed.vfx[2], SpawnVfxEvent::ToolSparks { .. }));
     }
 }

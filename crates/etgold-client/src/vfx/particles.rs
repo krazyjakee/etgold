@@ -335,6 +335,14 @@ pub enum SpawnVfxEvent {
         pos: Vec3,
         normal: Vec3,
     },
+    /// Subtle melee knife ground/wall impact (`melee.particle` / `CG_AddBulletParticles`):
+    /// emits a tiny dust puff (plus a few delicate sparks on metal) with no explosion,
+    /// no 3D debris chunks, and no dynamic combat light.
+    MeleeImpact {
+        pos: Vec3,
+        normal: Vec3,
+        surface: ImpactSurface,
+    },
     ImpactSparks {
         pos: Vec3,
         normal: Vec3,
@@ -2829,6 +2837,90 @@ pub fn handle_spawn_vfx_events(
                     None,
                     now_secs,
                 );
+            }
+            SpawnVfxEvent::MeleeImpact {
+                pos,
+                normal,
+                surface,
+            } => {
+                // `melee.particle` (`CG_ParticleImpactSmokePuff` + `CG_AddBulletParticles` at
+                // speed 20, count 3..8): tiny low-energy dust puff, optional delicate sparks on
+                // metal, never an explosion, 3D debris burst, or dynamic light.
+                let up = normal.normalize_or(Vec3::Y);
+                let rot = Quat::from_rotation_arc(Vec3::Y, up);
+                match surface {
+                    ImpactSurface::Flesh => {}
+                    ImpactSurface::Metal => {
+                        emit_pooled_burst(
+                            &mut commands,
+                            burst_pool,
+                            &mut pooled,
+                            BurstArchetype::ToolSparks,
+                            presets.tool_sparks.clone(),
+                            &presets.sprites,
+                            None,
+                            scaled_burst_count(3.0, *quality, 16),
+                            Transform::from_translation(*pos)
+                                .with_rotation(rot)
+                                .with_scale(Vec3::splat(0.55)),
+                            None,
+                            now_secs,
+                        );
+                        emit_pooled_burst(
+                            &mut commands,
+                            burst_pool,
+                            &mut pooled,
+                            BurstArchetype::ImpactDust,
+                            presets.fx.impact_dust.clone(),
+                            &presets.sprites,
+                            None,
+                            scaled_burst_count(2.0, *quality, 16),
+                            Transform::from_translation(*pos)
+                                .with_rotation(rot)
+                                .with_scale(Vec3::splat(0.4)),
+                            None,
+                            now_secs,
+                        );
+                    }
+                    ImpactSurface::Snow => {
+                        emit_pooled_burst(
+                            &mut commands,
+                            burst_pool,
+                            &mut pooled,
+                            BurstArchetype::ImpactSnow,
+                            presets.fx.impact_snow.clone(),
+                            &presets.sprites,
+                            None,
+                            scaled_burst_count(3.0, *quality, 16),
+                            Transform::from_translation(*pos)
+                                .with_rotation(rot)
+                                .with_scale(Vec3::splat(0.45)),
+                            None,
+                            now_secs,
+                        );
+                    }
+                    ImpactSurface::Stone
+                    | ImpactSurface::Dirt
+                    | ImpactSurface::Wood
+                    | ImpactSurface::Glass
+                    | ImpactSurface::Carpet => {
+                        emit_pooled_burst(
+                            &mut commands,
+                            burst_pool,
+                            &mut pooled,
+                            BurstArchetype::ImpactDust,
+                            presets.fx.impact_dust.clone(),
+                            &presets.sprites,
+                            None,
+                            scaled_burst_count(3.0, *quality, 16),
+                            Transform::from_translation(*pos)
+                                .with_rotation(rot)
+                                .with_scale(Vec3::splat(0.45)),
+                            None,
+                            now_secs,
+                        );
+                    }
+                }
             }
             SpawnVfxEvent::ImpactSparks {
                 pos,
@@ -5409,6 +5501,57 @@ mod tests {
         assert!(
             cvar_lights.is_empty(),
             "cg_muzzleFlashDlight 1 must suppress muzzle dlight"
+        );
+    }
+
+    #[test]
+    fn melee_impact_spawns_subtle_dust_without_explosion_debris_or_light() {
+        let mut app = setup_vfx_test_app(VfxQuality::Enhanced, GoreSettings::default());
+        let impact_dust = app
+            .world()
+            .resource::<VfxEffectPresets>()
+            .fx
+            .impact_dust
+            .clone();
+        let fireball = app
+            .world()
+            .resource::<VfxEffectPresets>()
+            .explosion_fireball
+            .clone();
+
+        app.world_mut()
+            .resource_mut::<Messages<SpawnVfxEvent>>()
+            .write(SpawnVfxEvent::MeleeImpact {
+                pos: Vec3::new(10.0, 0.0, 20.0),
+                normal: Vec3::Y,
+                surface: ImpactSurface::Dirt,
+            });
+        app.update();
+
+        let handles = effect_handles(&mut app);
+        assert!(
+            handles.contains(&impact_dust),
+            "melee ground hit must spawn a subtle dust puff"
+        );
+        assert!(
+            !handles.contains(&fireball),
+            "melee ground hit must never spawn an explosion fireball"
+        );
+        let lights: Vec<_> = app
+            .world()
+            .resource::<Messages<SpawnCombatLightEvent>>()
+            .iter_current_update_messages()
+            .cloned()
+            .collect();
+        assert!(
+            lights.is_empty(),
+            "melee ground hit must emit zero dynamic combat lights, got {lights:?}"
+        );
+        let mut debris_q = app.world_mut().query::<&ExpCombatDebris>();
+        let debris_count = debris_q.iter(app.world()).count();
+        assert_eq!(
+            debris_count, 0,
+            "melee ground hit must not spawn 3D bouncing debris chunks"
         );
     }
 }

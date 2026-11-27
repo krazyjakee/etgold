@@ -787,6 +787,63 @@ fn stock_bullet_impact_sound(surface: SoundSurface, variant: u32) -> String {
     format!("sound/weapons/impact/{name}{}.wav", variant % 5 + 1)
 }
 
+/// `WEAPON_TYPE_MELEE` (`WP_KNIFE`, `WP_KNIFE_KABAR`).
+const fn is_melee_weapon(weapon: WeaponId) -> bool {
+    matches!(weapon, WeaponId::Knife | WeaponId::KnifeKabar)
+}
+
+/// Explosive ordnance whose `EV_MISSILE_MISS` / `EV_MISSILE_HIT` detonates in WolfET 2.60b /
+/// ET:Legacy `CG_MissileHitWall` (`weapons/*.weap` with `*_explosion.particle`).
+const fn is_explosive_missile_weapon(weapon: WeaponId) -> bool {
+    matches!(
+        weapon,
+        WeaponId::GrenadeLauncher
+            | WeaponId::GrenadePineapple
+            | WeaponId::Panzerfaust
+            | WeaponId::Bazooka
+            | WeaponId::Artillery
+            | WeaponId::Dynamite
+            | WeaponId::MapMortar
+            | WeaponId::VeryBigExplosion
+            | WeaponId::SmokeMarker
+            | WeaponId::Landmine
+            | WeaponId::Satchel
+            | WeaponId::Mortar
+            | WeaponId::MortarSet
+            | WeaponId::Mortar2
+            | WeaponId::Mortar2Set
+            | WeaponId::Gpg40
+            | WeaponId::M7
+            | WeaponId::Airstrike
+    )
+}
+
+/// `weapons/knife.weap`: `impactMarkMaxRange 384`.
+const MELEE_IMPACT_MARK_MAX_RANGE: f32 = 384.0;
+
+/// Resolve melee knife impact sound and volume from `.weap` `impactSound` / `impactSoundVolume`,
+/// falling back to stock `knife_hitwall1.wav` (world) or `knife_hit{1..4}.wav` (flesh) at volume
+/// `127` (`weapons/knife.weap`, WolfET 2.60b `CG_MissileHitWall`).
+fn resolve_knife_impact_sound(
+    assets: &WeaponAssetTable,
+    weapon: WeaponId,
+    surface: SoundSurface,
+    variant: u32,
+) -> (String, f32) {
+    let sound = assets
+        .impact_sound(weapon, surface, variant as usize, true)
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            if surface == SoundSurface::Flesh {
+                format!("sound/weapons/knife/knife_hit{}.wav", variant % 4 + 1)
+            } else {
+                "sound/weapons/knife/knife_hitwall1.wav".to_owned()
+            }
+        });
+    let volume = vcontrol_volume(assets.impact_sound_volume(weapon).unwrap_or(127));
+    (sound, volume)
+}
+
 /// Resolve bullet impact sound and volume from `.weap` `impactSound` / `impactSoundVolume`,
 /// falling back to [`stock_bullet_impact_sound`] and volume `64`.
 fn resolve_bullet_impact_sound(
@@ -2306,6 +2363,112 @@ impl EventDispatcher {
             | EntityEvent::MissileMissSmall
             | EntityEvent::MissileMissLarge => {
                 let normal = decode_byte_dir(parm);
+                let raw_weapon = WeaponId::from_i32(ent.weapon).unwrap_or(WeaponId::None);
+                // `Weapon_Knife` sends `EV_MISSILE_MISS` (ground/wall) and `EV_MISSILE_HIT`
+                // (player). In both WolfET 2.60b (`CG_MissileHitWall` / `CG_MissileHitPlayer`)
+                // and ET:Legacy (`weapons/knife.weap` + `particles/melee.particle`), melee
+                // impacts never produce an explosion, scorch mark, or dynamic light.
+                if matches!(event, EntityEvent::MissileHit | EntityEvent::MissileMiss)
+                    && is_melee_weapon(raw_weapon)
+                {
+                    if event == EntityEvent::MissileHit {
+                        out.vfx.push(CGameVfxEvent {
+                            kind: VfxKind::BloodImpact,
+                            origin,
+                            direction_or_end: normal,
+                            scale: 0.9,
+                            color: [0.7, 0.05, 0.05, 0.95],
+                            duration_ms: 250,
+                        });
+                        out.decals.push(CGameDecalEvent {
+                            kind: DecalKind::BloodSplatter,
+                            origin,
+                            normal,
+                            radius: 8.0,
+                        });
+                        let (sound, volume) = resolve_knife_impact_sound(
+                            ctx.weapon_assets,
+                            raw_weapon,
+                            SoundSurface::Flesh,
+                            self.rand(),
+                        );
+                        start_fixed_sound(out, &sound, origin, volume);
+                        return;
+                    }
+                    let underwater = ctx
+                        .clipmap
+                        .is_some_and(|c| c.point_contents(origin, 0) & CONTENTS_WATER != 0);
+                    if underwater {
+                        out.vfx.push(CGameVfxEvent {
+                            kind: VfxKind::WaterSplash,
+                            origin,
+                            direction_or_end: if normal.length_squared() > 0.0 {
+                                normal
+                            } else {
+                                Vec3::Z
+                            },
+                            scale: 0.75,
+                            color: [0.85, 0.92, 1.0, 0.6],
+                            duration_ms: 250,
+                        });
+                    } else {
+                        // Subtle melee surface puff (`melee.particle`: `CG_ParticleImpactSmokePuff`
+                        // + `CG_AddBulletParticles` at speed 20, count 3..8; routed by
+                        // `vfx::routing` via its low scale to `SpawnVfxEvent::MeleeImpact`).
+                        out.vfx.push(CGameVfxEvent {
+                            kind: VfxKind::ImpactSparks,
+                            origin,
+                            direction_or_end: normal,
+                            scale: 0.25,
+                            color: [1.0, 0.85, 0.4, 1.0],
+                            duration_ms: 200,
+                        });
+                        // `knife.weap`: `impactMark "gfx/damage/bullet_mrk"`, `impactMarkRadius 1`
+                        // (`1 + crandom()`), `impactMarkMaxRange 384`; 2.60b: `1 + rand() % 2`.
+                        if (origin - ctx.view_origin).length_squared()
+                            < MELEE_IMPACT_MARK_MAX_RANGE * MELEE_IMPACT_MARK_MAX_RANGE
+                        {
+                            out.decals.push(CGameDecalEvent {
+                                kind: DecalKind::BulletHole,
+                                origin,
+                                normal,
+                                radius: 1.5,
+                            });
+                        }
+                    }
+                    let surface = if underwater {
+                        SoundSurface::Water
+                    } else {
+                        SoundSurface::Default
+                    };
+                    let (sound, volume) = resolve_knife_impact_sound(
+                        ctx.weapon_assets,
+                        raw_weapon,
+                        surface,
+                        self.rand(),
+                    );
+                    start_fixed_sound(out, &sound, origin, volume);
+                    return;
+                }
+                // `CG_MissileHitWall` / `CG_MissileHitPlayer`: only explosive ordnance detonates
+                // on `EV_MISSILE_MISS` / `EV_MISSILE_HIT` (`default: break;` in WolfET 2.60b;
+                // non-explosive tools, supplies, smokebombs, flamethrower, and unknown weapons
+                // never trigger an explosion, scorch decal, or light).
+                if matches!(event, EntityEvent::MissileHit | EntityEvent::MissileMiss)
+                    && !is_explosive_missile_weapon(raw_weapon)
+                {
+                    if event == EntityEvent::MissileHit {
+                        out.vfx.push(CGameVfxEvent {
+                            kind: VfxKind::BloodImpact,
+                            origin,
+                            direction_or_end: normal,
+                            scale: 0.9,
+                            color: [0.7, 0.05, 0.05, 0.95],
+                            duration_ms: 250,
+                        });
+                    }
+                    return;
+                }
                 out.vfx.push(CGameVfxEvent {
                     kind: VfxKind::Explosion,
                     origin,
@@ -2435,21 +2598,8 @@ impl EventDispatcher {
                 );
             }
             EntityEvent::Pain => {
-                // `CG_PainEvent`: "there are no pain sounds in ET" (only the twitch timer).
-                out.vfx.push(CGameVfxEvent {
-                    kind: VfxKind::BloodImpact,
-                    origin,
-                    direction_or_end: Vec3::Z,
-                    scale: if parm <= 25 { 1.15 } else { 0.85 },
-                    color: [0.68, 0.04, 0.04, 0.92],
-                    duration_ms: 240,
-                });
-                out.decals.push(CGameDecalEvent {
-                    kind: DecalKind::BloodSplatter,
-                    origin,
-                    normal: Vec3::Z,
-                    radius: if parm <= 25 { 12.0 } else { 9.0 },
-                });
+                // `CG_PainEvent`: only updates the twitch animation timer (`pe.painTime`,
+                // `pe.painDirection`); no sound, no blood puff, and no blood decals in ET.
             }
             EntityEvent::GibPlayer => {
                 // `CG_GibPlayer(body, lerpOrigin, ByteToDir(eventParm), ...)`.
@@ -2490,12 +2640,20 @@ impl EventDispatcher {
                 });
             }
             EntityEvent::Spark | EntityEvent::SparksElectric => {
+                // `CG_ParticleSparks` / `EV_SPARKS_ELECTRIC`: pure ambient/electric sparks
+                // (distinct hot-gold tint so `vfx::routing` routes them directly to sparks
+                // without re-tracing into BSP stone dust or 3D debris chunks).
+                let dir = if ent.angles.length_squared() > 0.0 {
+                    ent.angles.normalize_or_zero()
+                } else {
+                    decode_byte_dir(parm)
+                };
                 out.vfx.push(CGameVfxEvent {
                     kind: VfxKind::ImpactSparks,
                     origin,
-                    direction_or_end: decode_byte_dir(parm),
+                    direction_or_end: dir,
                     scale: 1.0,
-                    color: [1.0, 0.88, 0.45, 1.0],
+                    color: [1.0, 0.92, 0.65, 1.0],
                     duration_ms: 250,
                 });
             }
@@ -2591,7 +2749,11 @@ impl EventDispatcher {
                 }
             }
             EntityEvent::GunSparks => {
-                let dir = if ent.angles2.length_squared() > 0.0 {
+                // `CG_AddBulletParticles(origin, angles, ...)`: pure sparks (routed via hot-gold
+                // tint so mid-air/gun sparks never turn into BSP stone dust or 3D debris).
+                let dir = if ent.angles.length_squared() > 0.0 {
+                    ent.angles.normalize_or_zero()
+                } else if ent.angles2.length_squared() > 0.0 {
                     ent.angles2.normalize_or_zero()
                 } else {
                     decode_byte_dir(parm)
@@ -2601,7 +2763,7 @@ impl EventDispatcher {
                     origin,
                     direction_or_end: dir,
                     scale: 0.9,
-                    color: [1.0, 0.85, 0.35, 1.0],
+                    color: [1.0, 0.92, 0.65, 1.0],
                     duration_ms: 220,
                 });
             }
@@ -2675,7 +2837,7 @@ impl EventDispatcher {
                 });
             }
             EntityEvent::Mg42Fixed => {
-                // `GAMESOUND_WORLD_MG_CONSTRUCTED` on `CHAN_WEAPON`.
+                // `cg_event.c:2366`: `GAMESOUND_WORLD_MG_CONSTRUCTED` on `CHAN_WEAPON` only.
                 start_sound(
                     out,
                     ent.number,
@@ -2685,45 +2847,36 @@ impl EventDispatcher {
                     origin,
                     1.0,
                 );
-                out.vfx.push(CGameVfxEvent {
-                    kind: VfxKind::ImpactSparks,
-                    origin,
-                    direction_or_end: Vec3::Z,
-                    scale: 0.7,
-                    color: [1.0, 0.85, 0.4, 1.0],
-                    duration_ms: 200,
-                });
             }
             EntityEvent::MortarEfx => {
-                out.audio.push(CGameAudioEvent::Spatial {
-                    sound_path: "sound/weapons/mortar/mortar_fire.wav".to_owned(),
-                    origin,
-                    entity_num: Some(ent.number),
-                    volume: 1.0,
-                    max_distance: 2560.0,
-                });
-                out.vfx.push(CGameVfxEvent {
-                    kind: VfxKind::MuzzleFlash,
-                    origin,
-                    direction_or_end: Vec3::Z,
-                    scale: 1.6,
-                    color: [1.0, 0.75, 0.35, 1.0],
-                    duration_ms: 120,
-                });
-                out.vfx.push(CGameVfxEvent {
-                    kind: VfxKind::SmokePlume,
-                    origin,
-                    direction_or_end: Vec3::Z,
-                    scale: 1.2,
-                    color: [0.8, 0.8, 0.8, 0.75],
-                    duration_ms: 1400,
-                });
-                out.lights.push(CGameLightEvent {
-                    origin,
-                    color: [1.0, 0.7, 0.3],
-                    radius: 260.0,
-                    duration_ms: 120,
-                });
+                // `CG_MortarEFX` (`cg_weapons.c:4629`): `density & 1` spawns a subtle smoke puff,
+                // `density & 2` spawns the muzzle flash + 320-unit white dlight; no sound.
+                if ent.density & 1 != 0 {
+                    out.vfx.push(CGameVfxEvent {
+                        kind: VfxKind::SmokePlume,
+                        origin,
+                        direction_or_end: Vec3::Z,
+                        scale: 0.4,
+                        color: [0.8, 0.8, 0.8, 0.45],
+                        duration_ms: 500,
+                    });
+                }
+                if ent.density & 2 != 0 {
+                    out.vfx.push(CGameVfxEvent {
+                        kind: VfxKind::MuzzleFlash,
+                        origin,
+                        direction_or_end: Vec3::Z,
+                        scale: 1.4,
+                        color: [1.0, 1.0, 1.0, 1.0],
+                        duration_ms: 120,
+                    });
+                    out.lights.push(CGameLightEvent {
+                        origin,
+                        color: [1.0, 1.0, 1.0],
+                        radius: 320.0,
+                        duration_ms: 120,
+                    });
+                }
             }
             EntityEvent::PlayerHit => {
                 // #296: `CG_PlayHitSound(es->clientNum, es->eventParm)` only: the attacker's
@@ -2755,23 +2908,8 @@ impl EventDispatcher {
                 );
             }
             EntityEvent::LoseHat => {
-                start_sound(
-                    out,
-                    ent.number,
-                    CHAN_AUTO,
-                    0,
-                    "sound/weapons/impact/metal1.wav",
-                    origin,
-                    1.0,
-                );
-                out.vfx.push(CGameVfxEvent {
-                    kind: VfxKind::ImpactSparks,
-                    origin,
-                    direction_or_end: decode_byte_dir(parm),
-                    scale: 0.7,
-                    color: [1.0, 0.9, 0.5, 1.0],
-                    duration_ms: 220,
-                });
+                // `CG_LoseHat` (`cg_effects.c:457`): launches the character's helmet fragment
+                // directly in `etgold-client::vfx::fragments`; emits no sound or sparks.
             }
             EntityEvent::Shake | EntityEvent::RumbleEfx => {
                 // Camera shake / rumble is queued by `note_entity_event` into `shake_log` and
@@ -2928,41 +3066,32 @@ impl EventDispatcher {
                 );
             }
             EntityEvent::Explode => {
+                // `CG_Explode` -> `CG_Explodef` (`cg_event.c:708, 1155`): `func_explosive`
+                // shattering into material debris (wood/glass/metal/gibs/brick/stone/fabric in
+                // `ent.frame`, mass in `ent.density`, sound via `CG_GetSoundFx`). Never a
+                // fireball explosion, scorch crater, or dynamic light.
+                let dir = decode_byte_dir(parm);
+                let dir = if dir == Vec3::ZERO { Vec3::Z } else { dir };
+                let material = DebrisMaterial::from_fx_type(ent.frame);
+                let mass = ent.density.max(0) as f32;
                 out.vfx.push(CGameVfxEvent {
-                    kind: VfxKind::Explosion,
+                    kind: VfxKind::MortarBlast,
                     origin,
-                    direction_or_end: Vec3::Z,
-                    scale: 1.8,
-                    color: [1.0, 0.65, 0.2, 1.0],
-                    duration_ms: 750,
+                    direction_or_end: dir,
+                    scale: (0.8 + mass / 250.0).clamp(0.8, 2.5),
+                    color: material.tint(),
+                    duration_ms: 700,
                 });
-                out.vfx.push(CGameVfxEvent {
-                    kind: VfxKind::SmokePlume,
-                    origin,
-                    direction_or_end: Vec3::Z,
-                    scale: 2.0,
-                    color: [0.55, 0.55, 0.55, 0.85],
-                    duration_ms: 2500,
-                });
-                out.decals.push(CGameDecalEvent {
-                    kind: DecalKind::BlastScorch,
-                    origin,
-                    normal: Vec3::Z,
-                    radius: 48.0,
-                });
-                out.lights.push(CGameLightEvent {
-                    origin,
-                    color: [1.0, 0.55, 0.18],
-                    radius: 420.0,
-                    duration_ms: 320,
-                });
-                out.audio.push(CGameAudioEvent::Spatial {
-                    sound_path: "sound/maps/expl_med.wav".to_owned(),
-                    origin,
-                    entity_num: None,
-                    volume: 1.0,
-                    max_distance: 3200.0,
-                });
+                let sound = if ent.dl_intensity < 0 {
+                    None
+                } else if ent.dl_intensity == 0 {
+                    Some(fx_sound_path(ent.frame, self.rand()))
+                } else {
+                    ctx.game_sound(ent.dl_intensity)
+                };
+                if let Some(sound) = sound {
+                    start_fixed_sound(out, sound, origin, 1.0);
+                }
             }
             EntityEvent::Rubble => {
                 out.vfx.push(CGameVfxEvent {
@@ -3075,14 +3204,7 @@ impl EventDispatcher {
                 });
             }
             EntityEvent::OilSlickRemove => {
-                out.vfx.push(CGameVfxEvent {
-                    kind: VfxKind::SmokePlume,
-                    origin,
-                    direction_or_end: Vec3::Z,
-                    scale: 0.5,
-                    color: [0.25, 0.22, 0.2, 0.45],
-                    duration_ms: 600,
-                });
+                // `CG_OilSlickRemove`: removes/fades an active oil slick; emits no smoke plume.
             }
             EntityEvent::SnowFlurry => {
                 out.vfx.push(CGameVfxEvent {
@@ -3105,13 +3227,8 @@ impl EventDispatcher {
                 });
             }
             EntityEvent::BodyDp => {
-                // `EV_BODY_DP` only resets the body's `playerEntity_t` (no sound).
-                out.decals.push(CGameDecalEvent {
-                    kind: DecalKind::BloodSplatter,
-                    origin,
-                    normal: Vec3::Z,
-                    radius: 18.0,
-                });
+                // `cg_event.c:2164`: only zeroes `cg_entities[otherEntityNum2].pe` (no sound,
+                // no VFX, and no blood decal).
             }
             EntityEvent::Step4 | EntityEvent::Step8 | EntityEvent::Step12 | EntityEvent::Step16 => {
                 // Silent: footsteps come from `EV_FOOTSTEP` with the surface; the step only
@@ -4342,6 +4459,7 @@ mod tests {
                 other_entity_num: 1,
                 other_entity_num2: 2,
                 on_fire_start: 300,
+                density: if ev == EntityEvent::MortarEfx { 3 } else { 0 },
                 angles: Vec3::new(1.5, 0.5, 0.0),
                 angles2: Vec3::new(0.0, 1.0, 0.0),
                 team_num: 1,
@@ -4350,11 +4468,21 @@ mod tests {
             let mut out = CGameOutput::new();
             dispatcher.dispatch_entity_events(&ent, Vec3::new(10.0, 20.0, 30.0), &ctx, &mut out);
             let shakes = dispatcher.take_shakes();
-            // #296: `EV_PLAYER_HIT` is the attacker's private hit sound (client HUD) only.
-            if ev == EntityEvent::PlayerHit {
+            // Events that intentionally emit no `CGameOutput` (handled elsewhere or state-only):
+            // - `EV_PLAYER_HIT` (#296): attacker's private hit sound in the client HUD
+            // - `EV_LOSE_HAT`: helmet fragment launched in `etgold-client::vfx::fragments`
+            // - `EV_BODY_DP`: resets `playerEntity_t` only (`cg_event.c:2164`)
+            // - `EV_OILSLICKREMOVE`: removes/fades an existing slick
+            if matches!(
+                ev,
+                EntityEvent::PlayerHit
+                    | EntityEvent::LoseHat
+                    | EntityEvent::BodyDp
+                    | EntityEvent::OilSlickRemove
+            ) {
                 assert!(
                     out.is_empty(),
-                    "EV_PLAYER_HIT must not emit blood/flesh: {out:?}"
+                    "EntityEvent::{ev:?} must not emit phantom CGameOutput: {out:?}"
                 );
                 continue;
             }
@@ -4576,7 +4704,7 @@ mod tests {
                 .any(|v| v.kind == VfxKind::ImpactSparks)
         );
 
-        // 3. Pain -> BloodImpact + BloodSplatter.
+        // 3. Pain -> silent with no phantom blood/decals (`CG_PainEvent` only twitches).
         let pain = EntityState {
             number: 602,
             event: EntityEvent::Pain.as_raw(),
@@ -4585,13 +4713,7 @@ mod tests {
         };
         let mut out_pain = CGameOutput::new();
         dispatcher.dispatch_entity_events(&pain, Vec3::new(4.0, 5.0, 6.0), &ctx, &mut out_pain);
-        assert!(out_pain.vfx.iter().any(|v| v.kind == VfxKind::BloodImpact));
-        assert!(
-            out_pain
-                .decals
-                .iter()
-                .any(|d| d.kind == DecalKind::BloodSplatter)
-        );
+        assert!(out_pain.is_empty());
 
         // 4. GibPlayer -> Gibs + BloodImpact + BloodSplatter, thrown along
         //    `ByteToDir(eventParm)`.
@@ -5716,5 +5838,179 @@ mod tests {
         assert_eq!(dispatcher.last_revive_time_ms(), Some(4200));
         assert_eq!(dispatcher.take_last_revive_time_ms(), Some(4200));
         assert_eq!(dispatcher.last_revive_time_ms(), None);
+    }
+
+    #[test]
+    fn knife_ground_and_player_stabs_emit_subtle_melee_impact_not_explosion() {
+        let ctx = EventContext::default();
+        let mut dispatcher = EventDispatcher::new();
+
+        for (slot, weapon) in [(260, WeaponId::Knife), (261, WeaponId::KnifeKabar)] {
+            // Stabbing ground/wall sends `EV_MISSILE_MISS` with `WP_KNIFE` / `WP_KNIFE_KABAR`.
+            let mut ground_stab = temp_event(slot, EntityEvent::MissileMiss, 5); // +Z normal
+            ground_stab.weapon = weapon.as_i32();
+            ground_stab.origin = Vec3::new(16.0, 0.0, 0.0);
+            let out = fire(&mut dispatcher, &ctx, &ground_stab);
+
+            assert!(
+                !out.vfx.iter().any(|v| v.kind == VfxKind::Explosion),
+                "{weapon:?} ground stab must never emit an explosion"
+            );
+            assert!(
+                out.lights.is_empty(),
+                "{weapon:?} ground stab must emit no dynamic light"
+            );
+            assert!(
+                !out.decals.iter().any(|d| d.kind == DecalKind::BlastScorch),
+                "{weapon:?} ground stab must emit no blast scorch mark"
+            );
+            assert_eq!(out.vfx.len(), 1);
+            assert_eq!(out.vfx[0].kind, VfxKind::ImpactSparks);
+            assert!(
+                out.vfx[0].scale <= 0.35,
+                "{weapon:?} melee impact must stay subtle (got scale {})",
+                out.vfx[0].scale
+            );
+            assert_eq!(out.decals.len(), 1);
+            assert_eq!(out.decals[0].kind, DecalKind::BulletHole);
+            assert!(
+                out.decals[0].radius <= 2.0,
+                "{weapon:?} knife mark radius must stay 1..2 units (got {})",
+                out.decals[0].radius
+            );
+            assert_eq!(sounds_of(&out), ["sound/weapons/knife/knife_hitwall1.wav"]);
+
+            // Beyond `impactMarkMaxRange` (384 units), skip the tiny wall mark.
+            let mut far_stab = temp_event(slot + 10, EntityEvent::MissileMiss, 5);
+            far_stab.weapon = weapon.as_i32();
+            far_stab.origin = Vec3::new(500.0, 0.0, 0.0);
+            let far_out = fire(&mut dispatcher, &ctx, &far_stab);
+            assert!(
+                far_out.decals.is_empty(),
+                "{weapon:?} far stab (>384 u) must skip bullet hole mark"
+            );
+
+            // Stabbing a player sends `EV_MISSILE_HIT`: blood + flesh sound, never explosion.
+            let mut player_stab = temp_event(slot + 20, EntityEvent::MissileHit, 5);
+            player_stab.weapon = weapon.as_i32();
+            let flesh_out = fire(&mut dispatcher, &ctx, &player_stab);
+            assert!(
+                !flesh_out.vfx.iter().any(|v| v.kind == VfxKind::Explosion),
+                "{weapon:?} player stab must never emit an explosion"
+            );
+            assert!(flesh_out.lights.is_empty());
+            assert!(
+                flesh_out
+                    .vfx
+                    .iter()
+                    .any(|v| v.kind == VfxKind::BloodImpact)
+            );
+            assert!(
+                flesh_out
+                    .decals
+                    .iter()
+                    .all(|d| d.kind == DecalKind::BloodSplatter)
+            );
+            assert!(
+                sounds_of(&flesh_out)[0].starts_with("sound/weapons/knife/knife_hit"),
+                "expected knife flesh hit clip, got {:?}",
+                sounds_of(&flesh_out)
+            );
+        }
+    }
+
+    #[test]
+    fn explode_non_explosive_missiles_and_lightweight_events_match_etlegacy() {
+        let sounds = test_sound_table(&[(7, "sound/custom/crate_break.wav")]);
+        let names = BTreeMap::new();
+        let ctx = names_ctx(&sounds, &names);
+        let mut dispatcher = EventDispatcher::new();
+
+        // `EV_EXPLODE` (`func_explosive` -> `CG_Explode` / `CG_Explodef`): material debris +
+        // `CG_GetSoundFx`, never a fireball explosion, scorch crater, or dynamic light.
+        let mut glass_break = temp_event(290, EntityEvent::Explode, 5);
+        glass_break.frame = 1; // FXTYPE_GLASS
+        glass_break.density = 100;
+        let out = fire(&mut dispatcher, &ctx, &glass_break);
+        assert!(
+            !out.vfx.iter().any(|v| v.kind == VfxKind::Explosion),
+            "EV_EXPLODE must emit material debris, not a fireball"
+        );
+        assert!(out.decals.is_empty());
+        assert!(out.lights.is_empty());
+        assert_eq!(out.vfx.len(), 1);
+        assert_eq!(out.vfx[0].kind, VfxKind::MortarBlast);
+        assert_eq!(out.vfx[0].color, DebrisMaterial::Glass.tint());
+        assert!(sounds_of(&out)[0].starts_with("sound/world/glassbreak"));
+
+        // `dl_intensity == -1` suppresses sound; `dl_intensity > 0` plays `CS_SOUNDS`.
+        let mut silent_break = temp_event(291, EntityEvent::Explode, 5);
+        silent_break.dl_intensity = -1;
+        assert!(fire(&mut dispatcher, &ctx, &silent_break).audio.is_empty());
+
+        let mut custom_break = temp_event(292, EntityEvent::Explode, 5);
+        custom_break.dl_intensity = 7;
+        assert_eq!(
+            sounds_of(&fire(&mut dispatcher, &ctx, &custom_break)),
+            ["sound/custom/crate_break.wav"]
+        );
+
+        // Non-explosive weapons on `EV_MISSILE_MISS` never detonate.
+        for (slot, weapon) in [
+            (293, WeaponId::None),
+            (294, WeaponId::Pliers),
+            (295, WeaponId::Medpack),
+            (296, WeaponId::SmokeGrenade),
+            (297, WeaponId::Flamethrower),
+        ] {
+            let mut ev = temp_event(slot, EntityEvent::MissileMiss, 5);
+            ev.weapon = weapon.as_i32();
+            assert!(
+                fire(&mut dispatcher, &ctx, &ev).is_empty(),
+                "non-explosive {weapon:?} on EV_MISSILE_MISS must not explode"
+            );
+        }
+
+        // `EV_MG42_FIXED` plays `mg_constructed.wav` with zero phantom sparks.
+        let mg_fixed = fire(
+            &mut dispatcher,
+            &ctx,
+            &temp_event(298, EntityEvent::Mg42Fixed, 0),
+        );
+        assert_eq!(sounds_of(&mg_fixed), ["sound/world/mg_constructed.wav"]);
+        assert!(mg_fixed.vfx.is_empty());
+
+        // `EV_MORTAREFX` gates smoke (`density & 1`) and flash/dlight (`density & 2`), no sound.
+        let mut mortar_none = temp_event(299, EntityEvent::MortarEfx, 0);
+        mortar_none.density = 0;
+        assert!(fire(&mut dispatcher, &ctx, &mortar_none).is_empty());
+
+        let mut mortar_smoke = temp_event(300, EntityEvent::MortarEfx, 0);
+        mortar_smoke.density = 1;
+        let ms = fire(&mut dispatcher, &ctx, &mortar_smoke);
+        assert!(ms.audio.is_empty() && ms.lights.is_empty());
+        assert_eq!(ms.vfx.len(), 1);
+        assert_eq!(ms.vfx[0].kind, VfxKind::SmokePlume);
+
+        let mut mortar_flash = temp_event(301, EntityEvent::MortarEfx, 0);
+        mortar_flash.density = 2;
+        let mf = fire(&mut dispatcher, &ctx, &mortar_flash);
+        assert!(mf.audio.is_empty());
+        assert_eq!(mf.lights.len(), 1);
+        assert_eq!(mf.vfx.len(), 1);
+        assert_eq!(mf.vfx[0].kind, VfxKind::MuzzleFlash);
+
+        // `EV_LOSE_HAT`, `EV_BODY_DP`, `EV_OILSLICKREMOVE`, and `EV_PAIN` emit no phantom VFX.
+        for (slot, ev) in [
+            (302, EntityEvent::LoseHat),
+            (303, EntityEvent::BodyDp),
+            (304, EntityEvent::OilSlickRemove),
+            (305, EntityEvent::Pain),
+        ] {
+            assert!(
+                fire(&mut dispatcher, &ctx, &temp_event(slot, ev, 5)).is_empty(),
+                "{ev:?} must emit no phantom CGameOutput"
+            );
+        }
     }
 }
