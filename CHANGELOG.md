@@ -3,6 +3,26 @@
 All notable changes to **ETGold** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.1.4]
+
+### Added
+
+- CRT monitor post-process shader option in Visual Lab.
+- `path` console command to inspect active VFS search paths and layer order.
+
+### Changed
+
+- Redesigned the intermission debriefing screen to match the original W:ET / ET:Legacy 4-panel layout (Scoreboard, Awards, Stats, Map Vote) with levelshots, map history bars, and fixed footer.
+- Centered and simplified the wounded reinforce HUD prompt.
+- Significantly improved rendering performance with bindless `Q3EnhancedMaterial`, coalesced static world and gamemodel batches, merged inline shadow casters, reduced lightgrid churn, tuned SSAO normal prepass, and frame-phase telemetry.
+
+### Fixed
+
+- Enforced VFS layer precedence for Splatterladder HD textures and preserved shader-alias VFS decode keys for UI icons.
+- Matched original W:ET VFX and audio for knife melee hits, `func_explosive` breakables, `ET_BEAM_2` beams, mortar effects, sparks, and lightweight events.
+- Fixed long-uptime tick interpolation precision, fog-cleared skies, and `polygonOffset` depth bias.
+- Fixed Limbo/connection window bevels, centered modal sizing and backgrounds, `con_drawnotify` gating, and routing of live console notify lines to the bottom-middle HUD chat feed.
+
 ## [0.1.3]
 
 ### Added
