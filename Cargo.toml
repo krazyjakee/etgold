@@ -34,7 +34,9 @@ debug = false
 [profile.release]
 opt-level = 3
 lto = "thin"
-codegen-units = 1
+# ThinLTO performs cross-CGU optimization in parallel; keeping 16 codegen units
+# avoids single-core stalls on Bevy/wgpu and cuts release build times ~2-3x.
+codegen-units = 16
 strip = "symbols"
 
 [workspace.lints.rust]

@@ -21,6 +21,14 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
 jobs:
   verify:
     name: Verify tag version & changelog
@@ -54,9 +62,29 @@ jobs:
     if: always() && (needs.verify.result == 'success' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    env:
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
     steps:
       - name: Checkout
         uses: https://github.com/actions/checkout@v4
+
+      - name: Restore Cargo cache
+        uses: https://github.com/actions/cache@v3
+        continue-on-error: true
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target/x86_64-unknown-linux-gnu/release/deps
+            target/x86_64-unknown-linux-gnu/release/build
+            target/x86_64-unknown-linux-gnu/release/.fingerprint
+            target/release/deps
+            target/release/build
+            target/release/.fingerprint
+          key: cargo-rel-linux-x86_64-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
+          restore-keys: |
+            cargo-rel-linux-x86_64-
 
       - name: Install Linux build dependencies & Rust toolchain
         run: |
@@ -67,7 +95,7 @@ jobs:
             echo "apt-get update failed (attempt $attempt), retrying in 10s..."
             sleep 10
           done
-          $SUDO apt-get install -y --no-install-recommends build-essential pkg-config curl ca-certificates \
+          $SUDO apt-get install -y --no-install-recommends build-essential lld pkg-config curl ca-certificates \
             libasound2-dev libudev-dev libx11-dev libwayland-dev libxkbcommon-dev
           export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
           if ! command -v rustup >/dev/null 2>&1; then
@@ -119,6 +147,24 @@ jobs:
     steps:
       - name: Checkout
         uses: https://github.com/actions/checkout@v4
+
+      - name: Restore Cargo cache
+        uses: https://github.com/actions/cache@v3
+        continue-on-error: true
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target/x86_64-pc-windows-gnu/release/deps
+            target/x86_64-pc-windows-gnu/release/build
+            target/x86_64-pc-windows-gnu/release/.fingerprint
+            target/release/deps
+            target/release/build
+            target/release/.fingerprint
+          key: cargo-rel-windows-x86_64-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
+          restore-keys: |
+            cargo-rel-windows-x86_64-
 
       - name: Install MinGW-w64 & Rust toolchain
         run: |
@@ -179,6 +225,33 @@ jobs:
       - name: Checkout
         uses: https://github.com/actions/checkout@v4
 
+      - name: Restore macOS cross-tooling cache
+        uses: https://github.com/actions/cache@v3
+        continue-on-error: true
+        with:
+          path: ~/.cache/etgold-macos-cross
+          key: macos-cross-tools-v1-${{ hashFiles('scripts/prepare_macos_cross.py') }}
+          restore-keys: |
+            macos-cross-tools-v1-
+
+      - name: Restore Cargo cache
+        uses: https://github.com/actions/cache@v3
+        continue-on-error: true
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target/${{ matrix.arch }}-apple-darwin/release/deps
+            target/${{ matrix.arch }}-apple-darwin/release/build
+            target/${{ matrix.arch }}-apple-darwin/release/.fingerprint
+            target/release/deps
+            target/release/build
+            target/release/.fingerprint
+          key: cargo-rel-macos-${{ matrix.arch }}-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
+          restore-keys: |
+            cargo-rel-macos-${{ matrix.arch }}-
+
       - name: Resolve version
         id: version
         run: |
@@ -211,27 +284,45 @@ jobs:
       - name: Provision verified Apple macOS SDK and rcodesign
         run: |
           set -euo pipefail
-          python3 scripts/prepare_macos_cross.py \
-            --output "$RUNNER_TEMP/macos-toolchain" \
-            --github-env "$GITHUB_ENV"
+          TOOLCHAIN_DIR="$HOME/.cache/etgold-macos-cross/macos-toolchain"
+          SDK_DIR=""
+          if [ -d "$TOOLCHAIN_DIR/sdk/Library/Developer/CommandLineTools/SDKs" ]; then
+            SDK_DIR="$(find "$TOOLCHAIN_DIR/sdk/Library/Developer/CommandLineTools/SDKs" -maxdepth 1 -type d -name 'MacOSX*.sdk' | head -n 1 || true)"
+          fi
+          if [ -x "$TOOLCHAIN_DIR/rcodesign" ] && [ -n "$SDK_DIR" ] && [ -f "$SDK_DIR/SDKSettings.json" ]; then
+            echo "Reusing cached macOS SDK ($SDK_DIR) and rcodesign."
+            echo "SDKROOT=$SDK_DIR" >> "$GITHUB_ENV"
+            echo "ETGOLD_RCODESIGN=$TOOLCHAIN_DIR/rcodesign" >> "$GITHUB_ENV"
+          else
+            python3 scripts/prepare_macos_cross.py \
+              --output "$TOOLCHAIN_DIR" \
+              --github-env "$GITHUB_ENV"
+          fi
 
       - name: Build userspace HFS+ and UDZO DMG tools
         run: |
           set -euo pipefail
-          DMG_TOOLS="$RUNNER_TEMP/dmg-tools"
-          mkdir -p "$DMG_TOOLS"
-          git clone --depth 1 https://github.com/fanquake/libdmg-hfsplus.git "$DMG_TOOLS/fanquake"
-          cmake -S "$DMG_TOOLS/fanquake" -B "$DMG_TOOLS/build-dmg" -DCMAKE_BUILD_TYPE=Release
-          cmake --build "$DMG_TOOLS/build-dmg" -j"$(nproc)"
-          DMG_BIN="$(find "$DMG_TOOLS/build-dmg" -type f -name dmg -executable | head -n 1)"
+          BIN_CACHE="$HOME/.cache/etgold-macos-cross/dmg-tools-bin"
+          mkdir -p "$BIN_CACHE"
+          if [ -x "$BIN_CACHE/dmg" ] && [ -x "$BIN_CACHE/hfsplus" ]; then
+            echo "Reusing cached dmg and hfsplus binaries."
+          else
+            DMG_TOOLS="$RUNNER_TEMP/dmg-tools"
+            rm -rf "$DMG_TOOLS"
+            mkdir -p "$DMG_TOOLS"
+            git clone --depth 1 https://github.com/fanquake/libdmg-hfsplus.git "$DMG_TOOLS/fanquake"
+            cmake -S "$DMG_TOOLS/fanquake" -B "$DMG_TOOLS/build-dmg" -DCMAKE_BUILD_TYPE=Release
+            cmake --build "$DMG_TOOLS/build-dmg" -j"$(nproc)"
+            cp "$(find "$DMG_TOOLS/build-dmg" -type f -name dmg -executable | head -n 1)" "$BIN_CACHE/dmg"
 
-          git clone --depth 1 https://github.com/hamstergene/libdmg-hfsplus.git "$DMG_TOOLS/hamster"
-          cmake -S "$DMG_TOOLS/hamster" -B "$DMG_TOOLS/build-hfs" -DCMAKE_BUILD_TYPE=Release
-          cmake --build "$DMG_TOOLS/build-hfs" -j"$(nproc)" --target hfsplus
-          HFS_BIN="$(find "$DMG_TOOLS/build-hfs" -type f -name hfsplus -executable | head -n 1)"
-
-          echo "ETGOLD_DMG=$DMG_BIN" >> "$GITHUB_ENV"
-          echo "ETGOLD_HFSPLUS=$HFS_BIN" >> "$GITHUB_ENV"
+            git clone --depth 1 https://github.com/hamstergene/libdmg-hfsplus.git "$DMG_TOOLS/hamster"
+            cmake -S "$DMG_TOOLS/hamster" -B "$DMG_TOOLS/build-hfs" -DCMAKE_BUILD_TYPE=Release
+            cmake --build "$DMG_TOOLS/build-hfs" -j"$(nproc)" --target hfsplus
+            cp "$(find "$DMG_TOOLS/build-hfs" -type f -name hfsplus -executable | head -n 1)" "$BIN_CACHE/hfsplus"
+            chmod +x "$BIN_CACHE/dmg" "$BIN_CACHE/hfsplus"
+          fi
+          echo "ETGOLD_DMG=$BIN_CACHE/dmg" >> "$GITHUB_ENV"
+          echo "ETGOLD_HFSPLUS=$BIN_CACHE/hfsplus" >> "$GITHUB_ENV"
 
       - name: Build & package macOS DMG + ZIP
         env:

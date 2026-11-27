@@ -9,8 +9,13 @@ on:
     - cron: '0 4 * * *'
   workflow_dispatch:
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
   # Never contact the public release repository from automated runs.
   ETGOLD_NO_UPDATE: "1"
 
@@ -18,8 +23,22 @@ jobs:
   check:
     name: Format, Lint & Test
     runs-on: ubuntu-latest
+    env:
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
     steps:
       - uses: actions/checkout@v4
+      - name: Restore Cargo cache
+        uses: https://github.com/actions/cache@v3
+        continue-on-error: true
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: cargo-ci-check-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
+          restore-keys: |
+            cargo-ci-check-
       - name: Install Rust toolchain
         run: bash scripts/ci_setup_rust.sh stable --component rustfmt,clippy
       - name: Install Linux build dependencies
@@ -39,7 +58,7 @@ jobs:
             sleep 10
           done
           "${sudo_cmd[@]}" apt-get install -y --no-install-recommends \
-            build-essential pkg-config libasound2-dev libudev-dev libx11-dev \
+            build-essential lld pkg-config libasound2-dev libudev-dev libx11-dev \
             libwayland-dev libxkbcommon-dev
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -61,6 +80,18 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Restore fuzz Cargo cache
+        uses: https://github.com/actions/cache@v3
+        continue-on-error: true
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            fuzz/target
+          key: cargo-ci-fuzz-${{ hashFiles('fuzz/Cargo.lock', 'fuzz/Cargo.toml') }}
+          restore-keys: |
+            cargo-ci-fuzz-
       - name: Install nightly toolchain
         run: bash scripts/ci_setup_rust.sh nightly
       - name: Install cargo-fuzz

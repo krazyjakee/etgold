@@ -14,8 +14,13 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
   # Never contact the public release repository from automated runs.
   ETGOLD_NO_UPDATE: "1"
 
@@ -23,6 +28,8 @@ jobs:
   check:
     name: Format, Lint & Test
     runs-on: ubuntu-latest
+    env:
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -33,7 +40,7 @@ jobs:
       - name: Install Linux audio/window dev headers
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libasound2-dev libudev-dev libx11-dev libwayland-dev libxkbcommon-dev
+          sudo apt-get install -y lld pkg-config libasound2-dev libudev-dev libx11-dev libwayland-dev libxkbcommon-dev
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Run clippy
