@@ -630,6 +630,37 @@ pub(super) fn render_visual_lab_tab(
                     let _ = cvars.set_i32("r_expPatchSubdivisions", subdiv);
                 }
                 ui.end_row();
+
+                ui.label("CRT Monitor Shader (r_expCrt)")
+                    .on_hover_text("Curved CRT glass bezel, soft analogue phosphor beam, bloom halo, Gaussian scanlines, and RGB aperture grille.");
+                if ui
+                    .checkbox(
+                        &mut cfg.crt,
+                        "CRT phosphor beam, scanlines, aperture grille & curved glass",
+                    )
+                    .changed()
+                {
+                    let _ = cvars.set_bool("r_expCrt", cfg.crt);
+                }
+                ui.end_row();
+
+                ui.label("CRT Glass Curvature (r_expCrtCurvature)");
+                if ui
+                    .add(egui::Slider::new(&mut cfg.crt_curvature, 0.0..=1.0))
+                    .changed()
+                {
+                    let _ = cvars.set("r_expCrtCurvature", &format!("{:.2}", cfg.crt_curvature));
+                }
+                ui.end_row();
+
+                ui.label("CRT Scanlines (r_expCrtScanlines)");
+                if ui
+                    .add(egui::Slider::new(&mut cfg.crt_scanlines, 0.0..=1.0))
+                    .changed()
+                {
+                    let _ = cvars.set("r_expCrtScanlines", &format!("{:.2}", cfg.crt_scanlines));
+                }
+                ui.end_row();
             });
     });
 

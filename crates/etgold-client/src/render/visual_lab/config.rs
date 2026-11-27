@@ -83,6 +83,10 @@ pub const VISUAL_LAB_CVARS: &[(&str, &str)] = &[
     ("r_expMotionVectors", "0"),
     // #376 Frame-rate-independent smooth VFX, viewmodel & character sub-frame animations
     ("r_expSmoothAnimations", "0"),
+    // CRT monitor post-process shader (ported from ninja-master crt.frag)
+    ("r_expCrt", "0"),
+    ("r_expCrtCurvature", "0.25"),
+    ("r_expCrtScanlines", "0.35"),
 ];
 
 /// Experimental anti-aliasing override mode (`r_expAaMode`, `#198`).
@@ -334,6 +338,12 @@ pub struct VisualLabConfig {
     /// `#376`: Frame-rate-independent smooth VFX, viewmodel & character sub-frame animations
     /// (`r_expSmoothAnimations`).
     pub smooth_animations: bool,
+    /// CRT monitor post-process shader (`r_expCrt`).
+    pub crt: bool,
+    /// CRT glass barrel curvature (`r_expCrtCurvature`, `0.0..=1.0`, default `0.25`).
+    pub crt_curvature: f32,
+    /// CRT scanline darkness / beam narrowing (`r_expCrtScanlines`, `0.0..=1.0`, default `0.35`).
+    pub crt_scanlines: f32,
 }
 
 impl Default for VisualLabConfig {
@@ -379,6 +389,9 @@ impl Default for VisualLabConfig {
             vrr: false,
             motion_vectors: false,
             smooth_animations: false,
+            crt: false,
+            crt_curvature: super::crt::CRT_DEFAULT_CURVATURE,
+            crt_scanlines: super::crt::CRT_DEFAULT_SCANLINES,
         }
     }
 }
@@ -540,6 +553,15 @@ impl VisualLabConfig {
         if let Some(v) = reg.get_bool("r_expSmoothAnimations") {
             cfg.smooth_animations = v;
         }
+        if let Some(v) = reg.get_bool("r_expCrt") {
+            cfg.crt = v;
+        }
+        if let Some(v) = reg.get_f32("r_expCrtCurvature").filter(|v| v.is_finite()) {
+            cfg.crt_curvature = v.clamp(0.0, 1.0);
+        }
+        if let Some(v) = reg.get_f32("r_expCrtScanlines").filter(|v| v.is_finite()) {
+            cfg.crt_scanlines = v.clamp(0.0, 1.0);
+        }
         cfg
     }
 
@@ -622,6 +644,9 @@ impl VisualLabConfig {
             vrr: self.vrr,
             motion_vectors: self.motion_vectors,
             smooth_animations: self.smooth_animations,
+            crt: self.crt,
+            crt_curvature: self.crt_curvature,
+            crt_scanlines: self.crt_scanlines,
         }
     }
 
@@ -663,6 +688,7 @@ impl VisualLabConfig {
             + usize::from(self.vrr)
             + usize::from(self.motion_vectors)
             + usize::from(self.smooth_animations)
+            + usize::from(self.crt)
     }
 }
 
@@ -709,6 +735,9 @@ pub struct EffectiveVisualLab {
     pub vrr: bool,
     pub motion_vectors: bool,
     pub smooth_animations: bool,
+    pub crt: bool,
+    pub crt_curvature: f32,
+    pub crt_scanlines: f32,
 }
 
 /// Cached per-frame resolved [`EffectiveVisualLab`] resource (`#337`), refreshed only when

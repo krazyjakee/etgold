@@ -16,6 +16,7 @@ pub mod assets;
 pub mod camera;
 pub mod config;
 pub mod contact_shadows;
+pub mod crt;
 pub mod diagnostics;
 pub mod foliage;
 pub mod lights;
@@ -51,6 +52,10 @@ pub use config::{
 };
 pub use contact_shadows::{
     ContactShadowsPlugin, ContactShadowsSettings, contact_shadows_for, sync_contact_shadows_system,
+};
+pub use crt::{
+    CRT_DEFAULT_BEAM_LINES, CRT_DEFAULT_CURVATURE, CRT_DEFAULT_SCANLINES, CRT_MAX_CURVATURE,
+    CrtMonitor, CrtMonitorPlugin, crt_monitor_for, sync_crt_monitor_system,
 };
 pub use diagnostics::{
     FRAME_DELTA_MIN_SAMPLES, FRAME_DELTA_SETTLE_FRAMES, FeatureNoteInputs, FeatureStatus,

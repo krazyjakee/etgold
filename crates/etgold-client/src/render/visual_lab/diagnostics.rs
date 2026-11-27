@@ -967,6 +967,16 @@ pub fn compute_feature_notes(
             )
         },
     );
+    push(cfg.crt, "CRT Monitor", "r_expCrt", &|| {
+        (
+            Active,
+            format!(
+                "Curvature {:.0}%, scanlines {:.0}% (phosphor beam, aperture grille & rounded glass)",
+                eff.crt_curvature * 100.0,
+                eff.crt_scanlines * 100.0
+            ),
+        )
+    });
     out
 }
 

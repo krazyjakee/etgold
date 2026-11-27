@@ -152,6 +152,7 @@ impl Plugin for EtRenderPlugin {
             pipeline_warmup::PipelineWarmupPlugin,
             visual_lab::underwater::UnderwaterLensRipplePlugin,
             visual_lab::contact_shadows::ContactShadowsPlugin,
+            visual_lab::crt::CrtMonitorPlugin,
             visual_lab::ray_tracing::RayTracingProbePlugin,
         ));
         if !app.is_plugin_added::<WireframePlugin>() {
@@ -335,6 +336,7 @@ impl Plugin for EtRenderPlugin {
                         .before(sky::update_sky_system)
                         .before(visual_lab::sync_visual_lab_materials_system)
                         .before(visual_lab::underwater::sync_underwater_lens_ripple_system)
+                        .before(visual_lab::crt::sync_crt_monitor_system)
                         .before(TransformSystems::Propagate),
                     visual_lab::sync_visual_lab_materials_system
                         .after(fog::update_underwater_system),
