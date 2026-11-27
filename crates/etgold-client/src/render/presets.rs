@@ -143,7 +143,9 @@ impl VisualPreset {
                 bloom_intensity: Some(0.18),
                 tonemapping: Tonemapping::TonyMcMapface,
                 deband_dither: DebandDither::Enabled,
-                ssao_quality: Some(ScreenSpaceAmbientOcclusionQualityLevel::High),
+                // Medium (8 spp + spatial denoise) cuts SSAO GPU sample work 2.25x at 1440p while
+                // pairing cleanly with baked Q3Map2 radiosity lightmaps.
+                ssao_quality: Some(ScreenSpaceAmbientOcclusionQualityLevel::Medium),
                 // Bevy 0.20 SSAO strictly requires Msaa::Off; pair with FXAA.
                 msaa: Msaa::Off,
                 fxaa_enabled: true,
@@ -322,7 +324,7 @@ impl RenderSettings {
 
         if let Some(ssao) = self.overrides.ssao {
             if ssao {
-                profile.ssao_quality = Some(ScreenSpaceAmbientOcclusionQualityLevel::High);
+                profile.ssao_quality = Some(ScreenSpaceAmbientOcclusionQualityLevel::Medium);
                 profile.hdr_enabled = true;
                 if profile.tonemapping == Tonemapping::None {
                     profile.tonemapping = Tonemapping::AcesFitted;

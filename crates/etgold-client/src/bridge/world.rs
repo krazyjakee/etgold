@@ -5557,6 +5557,7 @@ mod tests {
                 deform: None,
                 deform_aabb: None,
                 casts_shadows: true,
+                shadow_only_material: None,
             }],
         );
         app.insert_resource(loaded);

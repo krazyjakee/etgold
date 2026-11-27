@@ -376,6 +376,11 @@ pub struct SubmodelMeshPart {
     pub deform_aabb: Option<Aabb>,
     /// `false` for glass / water / blended / decal / fullbright / foliage parts (#213).
     pub casts_shadows: bool,
+    /// When `Some`, this part is a merged depth-only shadow caster for the inline submodel's
+    /// opaque parts: spawned on [`SUN_SHADOW_CASTER_LAYER`] with [`SunShadowCasterBatch`] so
+    /// main/prepass cameras skip it while sun cascades draw one merged mesh instead of one per
+    /// shader.
+    pub shadow_only_material: Option<Handle<StandardMaterial>>,
 }
 
 /// Center-ray BSP surface readout populated while Dev Tools' Shader Overlay is enabled (#124).
@@ -2374,6 +2379,18 @@ pub fn spawn_inline_model_part<'a>(
     part: &SubmodelMeshPart,
     transform: Transform,
 ) -> EntityCommands<'a> {
+    if let Some(shadow_mat) = &part.shadow_only_material {
+        return commands.spawn((
+            Name::new(format!("InlineModel_{model_idx}_shadow_{part_idx}")),
+            MapEntity,
+            SunShadowCasterBatch,
+            Mesh3d(part.mesh.clone()),
+            MeshMaterial3d(shadow_mat.clone()),
+            transform,
+            Visibility::Inherited,
+            sun_shadow_caster_layers(true),
+        ));
+    }
     let mesh_handle = if part.deform.is_some() {
         meshes
             .get(&part.mesh)
@@ -3535,6 +3552,7 @@ struct PreparedPart {
     deform: Option<Q3DeformedSurface>,
     deform_aabb: Option<Aabb>,
     casts_shadows: bool,
+    shadow_only_cull: Option<(Option<bevy::render::render_resource::Face>, bool)>,
 }
 
 /// Initial placement of a visible inline brush entity.
@@ -3860,9 +3878,9 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
 
     let t_pre = t_start.elapsed().as_millis();
     // 1. Batch worldspawn (*0) faces by `(spatial_cell, shader_idx, lightmap_num)`, unioning
-    // all leaves' PVS clusters per batch so draw-call / entity count drops ~8x while retaining
-    // tight spatial frustum & PVS bounds.
-    const WORLD_BATCH_CELL_SIZE: f32 = 2048.0;
+    // all leaves' PVS clusters per batch so draw-call / entity count drops substantially while
+    // retaining spatial frustum & PVS bounds.
+    const WORLD_BATCH_CELL_SIZE: f32 = 4096.0;
     let face_spatial_cell = |face: &BspFace| -> [i32; 3] {
         let center = if let Some(verts) = bsp.face_vertices(face)
             && !verts.is_empty()
@@ -4182,6 +4200,7 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
         casts_shadows: bool,
     }
     let mut inline_work: Vec<InlinePartWork> = Vec::new();
+    let mut inline_shadow_parts: Vec<(usize, PreparedPart)> = Vec::new();
     for sub in bsp.inline_models() {
         let mut sub_batches: HashMap<(usize, BatchLightmap), MeshBatchBuilder> = HashMap::new();
         for face_idx in sub.face_range {
@@ -4211,6 +4230,17 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
             batch.append_face(&bsp, face_idx, face);
         }
 
+        // Skip shadow casting on tiny non-structural inline brush models (switches/buttons) and
+        // merge >= 2 opaque shadow-casting parts of the same submodel & cull mode into a single
+        // depth-only shadow caster mesh (just like worldspawn `SunShadowCasterBatch`).
+        let sub_extent = (sub.maxs - sub.mins).abs().max_element();
+        let sub_casts_shadows = sub_extent.is_finite() && sub_extent >= 16.0;
+        let start_idx = inline_work.len();
+        let mut opaque_cull_counts: HashMap<
+            (Option<bevy::render::render_resource::Face>, bool),
+            usize,
+        > = HashMap::new();
+
         for ((shader_idx, lm_key), builder) in sub_batches {
             if builder.is_empty() {
                 continue;
@@ -4224,8 +4254,16 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
             } else {
                 None
             };
-            let casts_shadows = builder.solid_faces > 0
+            let casts_shadows = sub_casts_shadows
+                && builder.solid_faces > 0
                 && !def.is_some_and(|def| should_skip_shadow_caster(def, has_lightmap));
+            if casts_shadows
+                && deform_vertexes.is_none()
+                && let Some(def) = def
+                && map_alpha_mode(def) == AlphaMode::Opaque
+            {
+                *opaque_cull_counts.entry(map_cull_mode(def.cull)).or_insert(0) += 1;
+            }
             let (lightmap, lightmap_uv_rect) = match lm_binding {
                 Some((image, rect)) => (Some(image), rect),
                 None => (None, Rect::new(0.0, 0.0, 1.0, 1.0)),
@@ -4240,6 +4278,47 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
                 deform_vertexes,
                 casts_shadows,
             });
+        }
+
+        // Merge any cull group with >= 2 opaque shadow-casting parts into one depth-only caster.
+        let mut merged_shadow_builders: HashMap<
+            (Option<bevy::render::render_resource::Face>, bool),
+            ShadowCasterBuilder,
+        > = HashMap::new();
+        for work in &mut inline_work[start_idx..] {
+            if !work.casts_shadows || work.deform_vertexes.is_some() {
+                continue;
+            }
+            let Some(def) = shader_defs.get(work.shader_idx).map(|d| &**d) else {
+                continue;
+            };
+            if map_alpha_mode(def) != AlphaMode::Opaque {
+                continue;
+            }
+            let cull = map_cull_mode(def.cull);
+            if opaque_cull_counts.get(&cull).copied().unwrap_or(0) >= 2 {
+                merged_shadow_builders
+                    .entry(cull)
+                    .or_default()
+                    .append_batch(&work.builder);
+                work.casts_shadows = false;
+            }
+        }
+        for (cull, sb) in merged_shadow_builders {
+            inline_shadow_parts.push((
+                sub.index,
+                PreparedPart {
+                    shader_idx: 0,
+                    has_lightmap: false,
+                    lightmap: None,
+                    lightmap_uv_rect: Rect::new(0.0, 0.0, 1.0, 1.0),
+                    mesh: sb.build_mesh(),
+                    deform: None,
+                    deform_aabb: None,
+                    casts_shadows: true,
+                    shadow_only_cull: Some(cull),
+                },
+            ));
         }
     }
 
@@ -4271,13 +4350,14 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
                         deform,
                         deform_aabb,
                         casts_shadows: work.casts_shadows,
+                        shadow_only_cull: None,
                     },
                 )
             })
             .collect()
     });
     let mut inline_by_model: HashMap<usize, Vec<PreparedPart>> = HashMap::new();
-    for (model_idx, part) in built_inline {
+    for (model_idx, part) in built_inline.into_iter().chain(inline_shadow_parts) {
         inline_by_model.entry(model_idx).or_default().push(part);
     }
     let inline_parts: Vec<(usize, Vec<PreparedPart>)> = inline_by_model.into_iter().collect();
@@ -4845,14 +4925,33 @@ fn commit_prepared_map(prepared: PreparedMap, params: &mut MapLoaderParams) {
     for (model_idx, parts) in inline_parts {
         let parts = parts
             .into_iter()
-            .map(|part| SubmodelMeshPart {
-                material: get_or_build_material(part.shader_idx, part.has_lightmap),
-                mesh: params.meshes.add(part.mesh),
-                lightmap: part.lightmap,
-                lightmap_uv_rect: part.lightmap_uv_rect,
-                deform: part.deform,
-                deform_aabb: part.deform_aabb,
-                casts_shadows: part.casts_shadows,
+            .map(|part| {
+                let (material, shadow_only_material) = if let Some(cull) = part.shadow_only_cull {
+                    let shadow_mat = caster_materials
+                        .entry(cull)
+                        .or_insert_with(|| {
+                            params.std_materials.add(StandardMaterial {
+                                cull_mode: cull.0,
+                                double_sided: cull.1,
+                                unlit: true,
+                                ..default()
+                            })
+                        })
+                        .clone();
+                    (Handle::default(), Some(shadow_mat))
+                } else {
+                    (get_or_build_material(part.shader_idx, part.has_lightmap), None)
+                };
+                SubmodelMeshPart {
+                    material,
+                    mesh: params.meshes.add(part.mesh),
+                    lightmap: part.lightmap,
+                    lightmap_uv_rect: part.lightmap_uv_rect,
+                    deform: part.deform,
+                    deform_aabb: part.deform_aabb,
+                    casts_shadows: part.casts_shadows,
+                    shadow_only_material,
+                }
             })
             .collect();
         inline_models.insert(model_idx, parts);

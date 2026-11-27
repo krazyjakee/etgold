@@ -2394,11 +2394,12 @@ pub enum LightgridVariantKey {
 }
 
 impl LightgridVariantKey {
-    /// Quantization steps for linear ambient/directed colours (`1/64` step: `< 0.008` max error
-    /// while allowing nearby props/characters to share cached material handles and batch).
-    const LINEAR_STEPS: f32 = 64.0;
-    /// Quantization steps per axis for incoming light direction (`1/16` step: `~3.5°` resolution).
-    const DIR_STEPS: f32 = 16.0;
+    /// Quantization steps for linear ambient/directed colours (`1/20` step: `<= 0.025` max error
+    /// while letting moving characters and props reuse cached bindless material slots instead of
+    /// thrashing Vulkan descriptor sets every frame).
+    const LINEAR_STEPS: f32 = 20.0;
+    /// Quantization steps per axis for incoming light direction (`1/8` step: `~7°` resolution).
+    const DIR_STEPS: f32 = 8.0;
 
     /// Flat-tint key for a lightgrid `tint`.
     #[must_use]
