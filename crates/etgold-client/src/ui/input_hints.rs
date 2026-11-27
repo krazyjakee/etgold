@@ -188,18 +188,76 @@ pub fn render_glyph(ui: &mut egui::Ui, glyph: &InputGlyph, font_size: f32) {
     }
 }
 
-/// Renders one compact `[icon/key] Label` input hint inline.
+/// Renders one compact `[icon/key] Label` input hint inline as a single non-wrapping item,
+/// so it aligns cleanly inside horizontal strips, vertical stacks, and `vertical_centered`
+/// layouts.
 pub fn render_input_hint(ui: &mut egui::Ui, binding: &str, label: &str, font_size: f32) {
     let glyph = InputGlyph::parse(binding);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 5.0;
-        render_glyph(ui, &glyph, font_size);
-        ui.label(
-            egui::RichText::new(label)
-                .size(font_size)
-                .color(egui_colors::TEXT_PARCHMENT),
-        );
-    });
+    let label_galley = ui.painter().layout_no_wrap(
+        label.to_owned(),
+        egui::FontId::proportional(font_size),
+        egui_colors::TEXT_PARCHMENT,
+    );
+    let spacing = 5.0;
+    match glyph {
+        InputGlyph::Mouse(btn) => {
+            let gh = (font_size * 1.25).clamp(13.0, 22.0);
+            let gw = (gh * 0.72).max(10.0);
+            let total = egui::vec2(
+                gw + spacing + label_galley.size().x,
+                gh.max(label_galley.size().y),
+            );
+            let (rect, _) = ui.allocate_exact_size(total, egui::Sense::hover());
+            let painter = ui.painter();
+            let glyph_rect = egui::Rect::from_min_size(
+                egui::pos2(rect.left(), rect.center().y - gh * 0.5),
+                egui::vec2(gw, gh),
+            );
+            paint_mouse_icon(painter, glyph_rect, btn, egui_colors::ACCENT_GOLD);
+            let label_pos = egui::pos2(
+                glyph_rect.right() + spacing,
+                rect.center().y - label_galley.size().y * 0.5,
+            );
+            painter.galley(label_pos, label_galley, egui_colors::TEXT_PARCHMENT);
+        }
+        InputGlyph::Keycap(key_label) => {
+            let key_font = egui::FontId::monospace((font_size * 0.85).max(9.0));
+            let key_galley =
+                ui.painter()
+                    .layout_no_wrap(key_label, key_font, egui_colors::ACCENT_GOLD);
+            let pad_x = (font_size * 0.36).max(3.5);
+            let gh = (font_size * 1.22).clamp(13.0, 22.0);
+            let gw = (key_galley.size().x + pad_x * 2.0).max(gh);
+            let total = egui::vec2(
+                gw + spacing + label_galley.size().x,
+                gh.max(label_galley.size().y),
+            );
+            let (rect, _) = ui.allocate_exact_size(total, egui::Sense::hover());
+            let painter = ui.painter();
+            let glyph_rect = egui::Rect::from_min_size(
+                egui::pos2(rect.left(), rect.center().y - gh * 0.5),
+                egui::vec2(gw, gh),
+            );
+            painter.rect_filled(
+                glyph_rect,
+                egui::CornerRadius::same(2),
+                egui::Color32::from_rgb(0x23, 0x2a, 0x22),
+            );
+            painter.rect_stroke(
+                glyph_rect,
+                egui::CornerRadius::same(2),
+                egui::Stroke::new(1.0, egui_colors::ACCENT_GOLD.gamma_multiply(0.75)),
+                egui::StrokeKind::Inside,
+            );
+            let key_pos = glyph_rect.center() - key_galley.size() * 0.5;
+            painter.galley(key_pos, key_galley, egui_colors::ACCENT_GOLD);
+            let label_pos = egui::pos2(
+                glyph_rect.right() + spacing,
+                rect.center().y - label_galley.size().y * 0.5,
+            );
+            painter.galley(label_pos, label_galley, egui_colors::TEXT_PARCHMENT);
+        }
+    }
 }
 
 /// Renders a horizontal row of compact `[icon/key] Label` hints with consistent spacing.

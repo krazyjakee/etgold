@@ -251,23 +251,22 @@ pub fn spectator_hud_text(
     // CG_DrawLimboMessage: only while wounded (dead but not yet in limbo).
     if view.health <= 0 && !view.in_limbo() && view.local_team != CgTeam::Spectator {
         if view.lms {
-            text.limbo
-                .push("You are wounded and waiting for a medic.".to_owned());
+            text.limbo.push("Waiting for medic".to_owned());
         } else {
-            text.limbo.push(if view.respawns_left == 0 {
-                "No more reinforcements this round.".to_owned()
+            let status = if view.respawns_left == 0 {
+                "Waiting for medic · No reinforcements".to_owned()
             } else {
                 let n = view.local_reinf_secs;
                 let color = if n > 2 { "^3" } else { "^1" };
-                format!("Deploying in {color}{n} ^*{}", seconds(n))
-            });
-            text.limbo
-                .push("You are wounded and waiting for a medic.".to_owned());
-            text.limbo.push(format!(
-                "Press {} to go into reinforcement queue.",
-                keys.moveup
-            ));
-            text.limbo_hint = Some((keys.moveup.clone(), "Reinforce now".to_owned()));
+                format!("Waiting for medic · Deploying in {color}{n}s")
+            };
+            text.limbo.push(status);
+            let action = if view.respawns_left == 0 {
+                "Tap out"
+            } else {
+                "Reinforce"
+            };
+            text.limbo_hint = Some((keys.moveup.clone(), action.to_owned()));
         }
     }
     text
@@ -418,11 +417,14 @@ fn handle_spechelp_command_system(
 
 fn text_block(ui: &mut egui::Ui, lines: &[String], size: f32) {
     for line in lines {
-        ui.label(quake_colored_layout_job(
-            line,
-            egui::FontId::proportional(size),
-            egui::Color32::WHITE,
-        ));
+        ui.add(
+            egui::Label::new(quake_colored_layout_job(
+                line,
+                egui::FontId::proportional(size),
+                egui::Color32::WHITE,
+            ))
+            .extend(),
+        );
     }
 }
 
@@ -610,10 +612,35 @@ fn render_spectator_hud_system(
             });
     }
 
-    // Limbo status and compact icon-oriented key hints remain in the left column (#322).
-    let has_limbo = !text.limbo.is_empty();
-    let has_help = !text.help_hints.is_empty();
-    if has_limbo || has_help {
+    // Centered, simplified wounded status + tap-out prompt (`CG_DrawLimboMessage`).
+    if !text.limbo.is_empty() {
+        let wounded_frame = egui::Frame::new()
+            .fill(egui::Color32::from_black_alpha(150))
+            .inner_margin(egui::Margin::symmetric(12, 8));
+        egui::Area::new(egui::Id::new("etgold_spectator_limbo"))
+            .order(egui::Order::Background)
+            .interactable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                wounded_frame.show(ui, |ui| {
+                    ui.vertical_centered(|ui| {
+                        text_block(ui, &text.limbo, 13.0 * text_scale);
+                        if let Some((key, label)) = &text.limbo_hint {
+                            ui.add_space(5.0);
+                            crate::ui::input_hints::render_input_hint(
+                                ui,
+                                key,
+                                label,
+                                11.5 * text_scale,
+                            );
+                        }
+                    });
+                });
+            });
+    }
+
+    // Compact icon-oriented spectator key hints remain in the left column (#322).
+    if !text.help_hints.is_empty() {
         let left_r = vs.to_screen(
             crate::ui::virtual_screen::VRect::new(4.0, 124.0, 278.0, 38.0),
             crate::ui::virtual_screen::HAnchor::Left,
@@ -628,30 +655,12 @@ fn render_spectator_hud_system(
             ))
             .show(ctx, |ui| {
                 let hint_size = 12.0 * text_scale;
-                if has_limbo {
-                    frame_style.show(ui, |ui| {
-                        // Replace the verbose trailing tap-out line with a compact badge.
-                        let status_lines = if text.limbo_hint.is_some() && text.limbo.len() >= 2 {
-                            &text.limbo[..text.limbo.len() - 1]
-                        } else {
-                            &text.limbo[..]
-                        };
-                        text_block(ui, status_lines, 13.0 * text_scale);
-                        if let Some((key, label)) = &text.limbo_hint {
-                            ui.add_space(3.0);
-                            crate::ui::input_hints::render_input_hint(ui, key, label, hint_size);
-                        }
-                    });
-                    ui.add_space(4.0);
-                }
-                if has_help {
-                    frame_style.show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 3.0;
-                        for (key, label) in &text.help_hints {
-                            crate::ui::input_hints::render_input_hint(ui, key, label, hint_size);
-                        }
-                    });
-                }
+                frame_style.show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    for (key, label) in &text.help_hints {
+                        crate::ui::input_hints::render_input_hint(ui, key, label, hint_size);
+                    }
+                });
             });
     }
     if show_deploy {
@@ -904,32 +913,42 @@ mod tests {
             ..view()
         };
         let t = spectator_hud_text(&v, &keys(), true);
+        assert_eq!(t.limbo, ["Waiting for medic · Deploying in ^37s"]);
         assert_eq!(
-            t.limbo,
-            [
-                "Deploying in ^37 ^*seconds",
-                "You are wounded and waiting for a medic.",
-                "Press SPACE to go into reinforcement queue.",
-            ]
+            t.limbo_hint,
+            Some(("SPACE".to_owned(), "Reinforce".to_owned()))
         );
+
+        let urgent = SpectatorView {
+            health: 0,
+            local_reinf_secs: 2,
+            ..view()
+        };
+        assert_eq!(
+            spectator_hud_text(&urgent, &keys(), true).limbo,
+            ["Waiting for medic · Deploying in ^12s"]
+        );
+
         let last = SpectatorView {
             health: 0,
             respawns_left: 0,
             ..view()
         };
+        let t = spectator_hud_text(&last, &keys(), true);
+        assert_eq!(t.limbo, ["Waiting for medic · No reinforcements"]);
         assert_eq!(
-            spectator_hud_text(&last, &keys(), true).limbo[0],
-            "No more reinforcements this round."
+            t.limbo_hint,
+            Some(("SPACE".to_owned(), "Tap out".to_owned()))
         );
+
         let lms = SpectatorView {
             health: 0,
             lms: true,
             ..view()
         };
-        assert_eq!(
-            spectator_hud_text(&lms, &keys(), true).limbo,
-            ["You are wounded and waiting for a medic."]
-        );
+        let t = spectator_hud_text(&lms, &keys(), true);
+        assert_eq!(t.limbo, ["Waiting for medic"]);
+        assert_eq!(t.limbo_hint, None);
     }
 
     #[test]
