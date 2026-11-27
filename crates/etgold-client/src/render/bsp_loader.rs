@@ -1485,28 +1485,53 @@ fn decode_image_bytes(bytes: &[u8], path: &str) -> Option<RgbaImage> {
 }
 
 /// Attempt to read and decode an image (`.tga`, `.jpg`, `.jpeg`, `.png`, `.dds`) from `Vfs`.
+///
+/// Resolves across VFS layers in precedence order first so higher-priority paks (such as HD
+/// texture packs or mods shipping `.jpg` overrides for stock `.tga` textures) always win over
+/// lower-priority paks, while ties within the same layer prefer the requested extension and then
+/// [`TEXTURE_EXTENSIONS`].
 pub(crate) fn decode_rgba_from_vfs(vfs: &Vfs, path: &str) -> Option<RgbaImage> {
     let trimmed = path.trim().replace('\\', "/");
     if trimmed.is_empty() || trimmed.starts_with('$') {
         return None;
     }
 
-    // Try exact path first if it already has an extension.
-    if trimmed.contains('.')
-        && vfs.exists(&trimmed)
-        && let Ok(bytes) = vfs.read_bytes(&trimmed)
-        && let Some(rgba) = decode_image_bytes(&bytes, &trimmed)
-    {
-        return Some(rgba);
-    }
-
-    // Try standard W:ET texture extensions in precedence order.
     let stem = normalize_shader_name(&trimmed);
+    let mut candidates = Vec::with_capacity(TEXTURE_EXTENSIONS.len() + 1);
+    if trimmed.contains('.') {
+        candidates.push(trimmed.clone());
+    }
     for ext in TEXTURE_EXTENSIONS {
         let candidate = format!("{stem}.{ext}");
-        if vfs.exists(&candidate)
-            && let Ok(bytes) = vfs.read_bytes(&candidate)
-            && let Some(rgba) = decode_image_bytes(&bytes, &candidate)
+        if !candidates
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(&candidate))
+        {
+            candidates.push(candidate);
+        }
+    }
+
+    // Prefer highest-precedence VFS layer across all candidate extensions.
+    let mut failed_candidate: Option<String> = None;
+    if let Ok((resolved, bytes)) = vfs.read_first_by_layer_precedence(&candidates) {
+        if let Some(rgba) = decode_image_bytes(&bytes, resolved) {
+            return Some(rgba);
+        }
+        failed_candidate = Some(resolved.to_owned());
+    }
+
+    // Fallback: if the winning override failed to decode, try the remaining candidates so a
+    // malformed override degrades gracefully to another extension.
+    for candidate in &candidates {
+        if failed_candidate
+            .as_deref()
+            .is_some_and(|failed| failed.eq_ignore_ascii_case(candidate))
+        {
+            continue;
+        }
+        if vfs.exists(candidate)
+            && let Ok(bytes) = vfs.read_bytes(candidate)
+            && let Some(rgba) = decode_image_bytes(&bytes, candidate)
         {
             return Some(rgba);
         }

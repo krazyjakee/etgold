@@ -829,6 +829,36 @@ fn sharpen_command_map(img: &mut RgbaImage, strength: f32) {
     }
 }
 
+/// Resolves and reads an image reference from `vfs` in layer-precedence order (so a higher-priority
+/// pak shipping `.jpg` overrides a lower-priority pak's `.tga`), decoding it to RGBA.
+fn read_and_decode_vfs_image(vfs: &Vfs, path: &str) -> Option<RgbaImage> {
+    let candidates = candidate_image_paths(path);
+    if candidates.is_empty() {
+        return None;
+    }
+    let mut failed: Option<String> = None;
+    if let Ok((resolved, bytes)) = vfs.read_first_by_layer_precedence(&candidates) {
+        if let Some(rgba) = decode_rgba(&bytes, resolved) {
+            return Some(rgba);
+        }
+        failed = Some(resolved.to_owned());
+    }
+    for candidate in &candidates {
+        if failed
+            .as_deref()
+            .is_some_and(|f| f.eq_ignore_ascii_case(candidate))
+        {
+            continue;
+        }
+        if let Ok(bytes) = vfs.read_bytes(candidate)
+            && let Some(rgba) = decode_rgba(&bytes, candidate)
+        {
+            return Some(rgba);
+        }
+    }
+    None
+}
+
 /// Loads a main-menu `et_clouds` backdrop texture as non-sRGB `Rgba8Unorm` with a full mip chain
 /// and hardware linear filtering (`Repeat` for clouds/lightning, `ClampToEdge` for the vignette
 /// mask), allowing `et_clouds.wgsl` to filter and blend directly in sRGB-encoded space (#373).
@@ -838,9 +868,7 @@ pub fn load_et_clouds_image(
     repeat: bool,
     images: &mut Assets<Image>,
 ) -> Option<UiVfsImage> {
-    let resolved = resolve_image_path(path, |p| vfs.exists(p))?;
-    let bytes = vfs.read_bytes(&resolved).ok()?;
-    let rgba = decode_rgba(&bytes, &resolved)?;
+    let rgba = read_and_decode_vfs_image(vfs, path)?;
     let size = UVec2::new(rgba.width(), rgba.height());
     let mut image = build_texture_image_from_raw(
         size.x,
@@ -869,9 +897,7 @@ pub fn load_command_map_image(
     path: &str,
     images: &mut Assets<Image>,
 ) -> Option<UiVfsImage> {
-    let resolved = resolve_image_path(path, |p| vfs.exists(p))?;
-    let bytes = vfs.read_bytes(&resolved).ok()?;
-    let mut rgba = decode_rgba(&bytes, &resolved)?;
+    let mut rgba = read_and_decode_vfs_image(vfs, path)?;
     if rgba.width() > 0 && rgba.height() > 0 && rgba.width() <= 1024 && rgba.height() <= 1024 {
         rgba = image::imageops::resize(
             &rgba,
@@ -936,9 +962,7 @@ fn load_vfs_image_with(
     images: &mut Assets<Image>,
     lazy: bool,
 ) -> Option<UiVfsImage> {
-    let resolved = resolve_image_path(path, |p| vfs.exists(p))?;
-    let bytes = vfs.read_bytes(&resolved).ok()?;
-    let rgba = decode_rgba(&bytes, &resolved)?;
+    let rgba = read_and_decode_vfs_image(vfs, path)?;
     Some(upload_rgba(images, rgba, lazy))
 }
 
@@ -1019,10 +1043,7 @@ pub fn materialize_requested_egui_images(
         if images.get(id).is_some() {
             return false;
         }
-        let decoded = resolve_image_path(key, |p| vfs.exists(p)).and_then(|resolved| {
-            let bytes = vfs.read_bytes(&resolved).ok()?;
-            decode_rgba(&bytes, &resolved)
-        });
+        let decoded = read_and_decode_vfs_image(vfs, key);
         match decoded {
             Some(rgba) => {
                 let size = UVec2::new(rgba.width(), rgba.height());
