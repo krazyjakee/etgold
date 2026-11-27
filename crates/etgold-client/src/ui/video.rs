@@ -514,6 +514,7 @@ impl Plugin for VideoSettingsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<VideoState>()
             .add_message::<VidRestartEvent>()
+            .add_message::<WindowResized>()
             .add_systems(Startup, register_video_cvars_and_commands_system)
             .add_systems(
                 Update,

@@ -477,6 +477,9 @@ mod tests {
 
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                std::time::Duration::ZERO,
+            ))
             .init_asset::<Mesh>()
             .insert_resource(RenderSettings::with_preset(VisualPreset::Enhanced))
             .init_resource::<LoadedMapAssets>()
@@ -499,18 +502,18 @@ mod tests {
         let live_sway = VisualLabFoliageSway::from_geometry(&rest_pos, &movable_uvs);
         app.world_mut().spawn((live_sway, Mesh3d(live_mesh)));
 
-        app.world_mut()
-            .resource_mut::<Time>()
-            .advance_by(std::time::Duration::from_millis(500));
+        *app.world_mut()
+            .resource_mut::<bevy::time::TimeUpdateStrategy>() =
+            bevy::time::TimeUpdateStrategy::ManualDuration(std::time::Duration::from_millis(500));
         app.update();
         assert_eq!(app.world().resource::<MeshModifiedCount>().0, 1);
 
         // With `smooth_animations = false`, 3 frames at 240 Hz (~4 ms) stay throttled at 60 Hz.
         app.world_mut().resource_mut::<MeshModifiedCount>().0 = 0;
+        *app.world_mut()
+            .resource_mut::<bevy::time::TimeUpdateStrategy>() =
+            bevy::time::TimeUpdateStrategy::ManualDuration(std::time::Duration::from_millis(4));
         for _ in 0..3 {
-            app.world_mut()
-                .resource_mut::<Time>()
-                .advance_by(std::time::Duration::from_millis(4));
             app.update();
         }
         assert_eq!(app.world().resource::<MeshModifiedCount>().0, 0);
@@ -520,15 +523,15 @@ mod tests {
             .resource_mut::<VisualLabConfig>()
             .smooth_animations = true;
         for _ in 0..3 {
-            app.world_mut()
-                .resource_mut::<Time>()
-                .advance_by(std::time::Duration::from_millis(4));
             app.update();
         }
         assert_eq!(app.world().resource::<MeshModifiedCount>().0, 3);
 
         // Paused frames (dt == 0) still emit zero uploads.
         app.world_mut().resource_mut::<MeshModifiedCount>().0 = 0;
+        *app.world_mut()
+            .resource_mut::<bevy::time::TimeUpdateStrategy>() =
+            bevy::time::TimeUpdateStrategy::ManualDuration(std::time::Duration::ZERO);
         for _ in 0..3 {
             app.update();
         }

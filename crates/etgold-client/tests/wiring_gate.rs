@@ -1301,6 +1301,8 @@ fn tests_and_scripts_isolate_fs_homepath() {
                 || active.starts_with("echo ")
                 || active.starts_with("die ")
                 || active.starts_with("[[ ")
+                || active.starts_with("if [[ ")
+                || active.starts_with("BINARY=")
                 || active.starts_with("ETGOLD_BIN=")
                 || active.starts_with("CARGO_FLAGS=");
             if mentions_client && !is_non_launch {

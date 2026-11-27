@@ -929,6 +929,9 @@ mod tests {
         });
         app.update();
         assert_ne!(exp_bits(&app, &wall) & Q3_EXP_IBL, 0);
+        // Drain the `AssetEvent::Added` emitted by `Assets::track_assets` in frame 1's
+        // `PostUpdate` before testing steady-state diagnostic counter updates.
+        app.update();
 
         // Clear the bit directly on the existing asset (`AssetEvent::Modified` is not an `Added`
         // event), then mutate live diagnostic counters on `VisualLabRuntimeAssets`: because none

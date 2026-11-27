@@ -489,19 +489,16 @@ fn render_scoreboard_window(
                                     .color(egui_colors::ET_TEXT_BUTTON),
                             );
                         }
-                        ui.with_layout(
-                            egui::Layout::right_to_left(egui::Align::Center),
-                            |ui| {
-                                if !map_upper.is_empty() {
-                                    ui.label(
-                                        egui::RichText::new(format!("MAP: {map_upper}"))
-                                            .size(13.0)
-                                            .strong()
-                                            .color(egui_colors::ET_TEXT_HOVER),
-                                    );
-                                }
-                            },
-                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if !map_upper.is_empty() {
+                                ui.label(
+                                    egui::RichText::new(format!("MAP: {map_upper}"))
+                                        .size(13.0)
+                                        .strong()
+                                        .color(egui_colors::ET_TEXT_HOVER),
+                                );
+                            }
+                        });
                     });
                     if !sb.server_name.trim().is_empty() {
                         ui.add_space(2.0);

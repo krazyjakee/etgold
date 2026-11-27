@@ -745,7 +745,12 @@ impl TeamRestrictions {
     #[must_use]
     pub fn parse(raw: &str) -> Self {
         let info = InfoString::parse(raw);
-        let get = |k: &str| info.get(k).unwrap_or("").to_owned();
+        let get = |k: &str| {
+            info.get(k)
+                .filter(|v| !v.is_empty())
+                .unwrap_or("-1")
+                .to_owned()
+        };
         Self {
             max_classes: std::array::from_fn(|i| get(&format!("c{i}"))),
             max_mortars: get("w0"),

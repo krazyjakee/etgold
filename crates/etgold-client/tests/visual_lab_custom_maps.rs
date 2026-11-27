@@ -711,6 +711,7 @@ fn foliage_sway_displaces_and_restores_exact_rest_positions() {
         VisualLabFoliageSway::from_geometry(&rest, &uvs),
         Visibility::Inherited,
         // No visibility pass runs headless: mark the batch as on screen last frame.
+        InheritedVisibility::VISIBLE,
         ViewVisibility::VISIBLE,
     ));
 

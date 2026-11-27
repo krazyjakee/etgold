@@ -110,6 +110,13 @@ pub fn update_alpha_shadows_system(
         && profile.directional_shadows
         && settings.overrides.shadow_quality != Some(0);
     if !active && !*was_active {
+        let total_batches = batches.iter().len();
+        if let Some(mut rt) = runtime
+            && (rt.alpha_shadow_batches != total_batches || rt.alpha_shadow_active != 0)
+        {
+            rt.alpha_shadow_batches = total_batches;
+            rt.alpha_shadow_active = 0;
+        }
         return;
     }
     *was_active = active;

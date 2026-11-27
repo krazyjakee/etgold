@@ -191,8 +191,7 @@ pub fn apply_et_egui_theme(ctx: &egui::Context) {
     visuals.widgets.noninteractive.bg_fill = egui::Color32::from_rgb(0x20, 0x24, 0x21);
     visuals.widgets.noninteractive.weak_bg_fill = egui::Color32::from_rgb(0x1b, 0x1f, 0x1c);
     visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, egui_colors::ET_BORDER);
-    visuals.widgets.noninteractive.fg_stroke =
-        egui::Stroke::new(1.0, egui_colors::ET_TEXT_BUTTON);
+    visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0, egui_colors::ET_TEXT_BUTTON);
     visuals.widgets.noninteractive.corner_radius = egui::CornerRadius::ZERO;
     visuals.widgets.noninteractive.expansion = 0.0;
 
@@ -917,9 +916,10 @@ mod tests {
         };
 
         let mut btn_rect = egui::Rect::NOTHING;
-        let resting = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let mut resting = ctx.run_ui(egui::RawInput::default(), |ui| {
             btn_rect = et_button(ui, "PLAY", egui::vec2(140.0, 26.0)).rect;
         });
+        resting.textures_delta.clear();
         let resting_fills = collect_rect_fills(&resting.shapes);
         assert!(
             resting_fills.contains(&egui_colors::ET_BUTTON_BG),
@@ -933,12 +933,14 @@ mod tests {
         hover_input
             .events
             .push(egui::Event::PointerMoved(btn_rect.center()));
-        let _ = ctx.run_ui(hover_input.clone(), |ui| {
+        let mut hover_init = ctx.run_ui(hover_input.clone(), |ui| {
             let _ = et_button(ui, "PLAY", egui::vec2(140.0, 26.0));
         });
-        let hovered = ctx.run_ui(hover_input, |ui| {
+        hover_init.textures_delta.clear();
+        let mut hovered = ctx.run_ui(hover_input, |ui| {
             let _ = et_button(ui, "PLAY", egui::vec2(140.0, 26.0));
         });
+        hovered.textures_delta.clear();
         let hovered_fills = collect_rect_fills(&hovered.shapes);
         assert!(
             hovered_fills.contains(&egui_colors::ET_BUTTON_HOVER),

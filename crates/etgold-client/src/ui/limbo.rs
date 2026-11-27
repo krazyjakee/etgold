@@ -347,14 +347,11 @@ pub fn render_limbo_menu_system(
                                 .strong()
                                 .color(egui_colors::ET_TEXT_HOVER),
                         );
-                        ui.with_layout(
-                            egui::Layout::right_to_left(egui::Align::Center),
-                            |ui| {
-                                et_split_flap_counter(ui, "REINFORCEMENTS", &reinforce_digits);
-                                ui.add_space(6.0);
-                                et_split_flap_counter(ui, "MISSION TIME", &mission_time_digits);
-                            },
-                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            et_split_flap_counter(ui, "REINFORCEMENTS", &reinforce_digits);
+                            ui.add_space(6.0);
+                            et_split_flap_counter(ui, "MISSION TIME", &mission_time_digits);
+                        });
                     },
                 );
                 ui.allocate_ui_with_layout(
@@ -367,20 +364,17 @@ pub fn render_limbo_menu_system(
                                 .strong()
                                 .color(egui_colors::ET_TEXT_HOVER),
                         );
-                        ui.with_layout(
-                            egui::Layout::right_to_left(egui::Align::Center),
-                            |ui| {
-                                et_split_flap_counter(ui, "XP", &xp_digits);
-                                ui.add_space(6.0);
-                                ui.label(
-                                    egui::RichText::new(map_title)
-                                        .monospace()
-                                        .size(11.0)
-                                        .strong()
-                                        .color(egui_colors::ET_TEXT_HEADER),
-                                );
-                            },
-                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            et_split_flap_counter(ui, "XP", &xp_digits);
+                            ui.add_space(6.0);
+                            ui.label(
+                                egui::RichText::new(map_title)
+                                    .monospace()
+                                    .size(11.0)
+                                    .strong()
+                                    .color(egui_colors::ET_TEXT_HEADER),
+                            );
+                        });
                     },
                 );
             });
@@ -417,31 +411,28 @@ pub fn render_limbo_menu_system(
                                 .strong()
                                 .color(egui_colors::ET_TEXT_HOVER),
                         );
-                        ui.with_layout(
-                            egui::Layout::right_to_left(egui::Align::Center),
-                            |ui| {
-                                ui.label(
-                                    egui::RichText::new(if auto_spawn {
-                                        "AUTO SPAWNPOINT".to_owned()
-                                    } else {
-                                        format!("SPAWN: {}", spawn_label.to_ascii_uppercase())
-                                    })
-                                    .monospace()
-                                    .size(10.5)
-                                    .strong()
-                                    .color(egui_colors::ET_TEXT_HOVER),
-                                );
-                                et_led_lamp(
-                                    ui,
-                                    if auto_spawn {
-                                        egui_colors::ET_LED_RED_ON
-                                    } else {
-                                        egui_colors::ET_LED_GREEN_ON
-                                    },
-                                    true,
-                                );
-                            },
-                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(
+                                egui::RichText::new(if auto_spawn {
+                                    "AUTO SPAWNPOINT".to_owned()
+                                } else {
+                                    format!("SPAWN: {}", spawn_label.to_ascii_uppercase())
+                                })
+                                .monospace()
+                                .size(10.5)
+                                .strong()
+                                .color(egui_colors::ET_TEXT_HOVER),
+                            );
+                            et_led_lamp(
+                                ui,
+                                if auto_spawn {
+                                    egui_colors::ET_LED_RED_ON
+                                } else {
+                                    egui_colors::ET_LED_GREEN_ON
+                                },
+                                true,
+                            );
+                        });
                     });
                     ui.add_space(2.0);
                     et_parchment_frame().show(ui, |ui| {
@@ -503,13 +494,7 @@ pub fn render_limbo_menu_system(
                                 .color(egui_colors::ET_TEXT_BUTTON),
                             );
                         } else {
-                            render_weapon_selector(
-                                ui,
-                                &mut limbo,
-                                icons,
-                                live_state,
-                                &mut actions,
-                            );
+                            render_weapon_selector(ui, &mut limbo, icons, live_state, &mut actions);
                             ui.add_space(4.0);
                             render_secondary_selector(ui, &mut limbo, skills);
                         }
@@ -928,47 +913,46 @@ fn render_team_selector(
                 .corner_radius(egui::CornerRadius::ZERO)
                 .inner_margin(egui::Margin::symmetric(6, 4));
 
-            let resp =
-                frame
-                    .show(ui, |ui| {
-                        ui.set_width((btn_width - 14.0).max(60.0));
-                        ui.set_min_height(24.0);
-                        ui.horizontal(|ui| {
-                            et_led_lamp(ui, egui_colors::ET_LED_RED_ON, selected);
-                            if let Some((tex, nat)) = icons.team_flag(team) {
-                                let sz = fit_image_size(nat, egui::vec2(26.0, 18.0));
-                                ui.add(egui::Image::new(egui::load::SizedTexture::new(tex, sz)));
+            let resp = frame
+                .show(ui, |ui| {
+                    ui.set_width((btn_width - 14.0).max(60.0));
+                    ui.set_min_height(24.0);
+                    ui.horizontal(|ui| {
+                        et_led_lamp(ui, egui_colors::ET_LED_RED_ON, selected);
+                        if let Some((tex, nat)) = icons.team_flag(team) {
+                            let sz = fit_image_size(nat, egui::vec2(26.0, 18.0));
+                            ui.add(egui::Image::new(egui::load::SizedTexture::new(tex, sz)));
+                        }
+                        let label = match (count, full) {
+                            (Some(_), true) => {
+                                format!("{} FULL", team.label().to_ascii_uppercase())
                             }
-                            let label = match (count, full) {
-                                (Some(_), true) => {
-                                    format!("{} FULL", team.label().to_ascii_uppercase())
-                                }
-                                (Some(n), false) => {
-                                    format!("{} {:02}", team.label().to_ascii_uppercase(), n)
-                                }
-                                (None, _) => team.label().to_ascii_uppercase(),
-                            };
-                            ui.label(
-                                egui::RichText::new(label)
-                                    .monospace()
-                                    .size(11.0)
-                                    .strong()
-                                    .color(if full {
-                                        egui_colors::TEXT_MUTED
-                                    } else if selected {
-                                        egui_colors::ET_TEXT_HOVER
-                                    } else {
-                                        egui_colors::ET_TEXT_BUTTON
-                                    }),
-                            );
-                        });
-                    })
-                    .response
-                    .interact(if full {
-                        egui::Sense::hover()
-                    } else {
-                        egui::Sense::click()
+                            (Some(n), false) => {
+                                format!("{} {:02}", team.label().to_ascii_uppercase(), n)
+                            }
+                            (None, _) => team.label().to_ascii_uppercase(),
+                        };
+                        ui.label(
+                            egui::RichText::new(label)
+                                .monospace()
+                                .size(11.0)
+                                .strong()
+                                .color(if full {
+                                    egui_colors::TEXT_MUTED
+                                } else if selected {
+                                    egui_colors::ET_TEXT_HOVER
+                                } else {
+                                    egui_colors::ET_TEXT_BUTTON
+                                }),
+                        );
                     });
+                })
+                .response
+                .interact(if full {
+                    egui::Sense::hover()
+                } else {
+                    egui::Sense::click()
+                });
             if !selected && resp.hovered() {
                 ui.painter().rect_stroke(
                     resp.rect,
@@ -1194,16 +1178,13 @@ fn render_secondary_selector(ui: &mut egui::Ui, limbo: &mut LimboViewModel, skil
             }
             let resp = ui.add_enabled(
                 unlocked,
-                egui::Button::new(
-                    egui::RichText::new(text)
-                        .monospace()
-                        .size(10.5)
-                        .color(if selected {
-                            egui_colors::ET_TEXT_HOVER
-                        } else {
-                            egui_colors::ET_TEXT_BUTTON
-                        }),
-                )
+                egui::Button::new(egui::RichText::new(text).monospace().size(10.5).color(
+                    if selected {
+                        egui_colors::ET_TEXT_HOVER
+                    } else {
+                        egui_colors::ET_TEXT_BUTTON
+                    },
+                ))
                 .selected(selected)
                 .corner_radius(egui::CornerRadius::ZERO),
             );

@@ -424,8 +424,9 @@ fn extract_entity_event_variants(pattern: &str) -> Vec<String> {
 /// `EntityEvent::*` match arms whose body is an empty no-op (`{}` or `()`) and that have no
 /// non-empty handler arm elsewhere in the file.
 ///
-/// `EntityEvent::None` (`EV_NONE`) and `EntityEvent::Unknown` (caught separately by
-/// [`AuditReport::unknown_events`]) are exempt.
+/// `EntityEvent::None` (`EV_NONE`), `EntityEvent::Unknown` (caught separately by
+/// [`AuditReport::unknown_events`]), and `EntityEvent::MortarImpact` / `EntityEvent::MortarMiss`
+/// (HUD-only mortar markers whose blast/sound arrive via `EV_MISSILE_MISS`, `#406`) are exempt.
 pub fn scan_noop_entity_events(src: &str) -> BTreeSet<String> {
     let code = strip_comments_and_strings(strip_test_module(src));
     let bytes = code.as_bytes();
@@ -488,7 +489,12 @@ pub fn scan_noop_entity_events(src: &str) -> BTreeSet<String> {
     }
 
     noop.into_iter()
-        .filter(|v| v != "None" && v != "Unknown" && !handled.contains(v))
+        .filter(|v| {
+            !matches!(
+                v.as_str(),
+                "None" | "Unknown" | "MortarImpact" | "MortarMiss"
+            ) && !handled.contains(v)
+        })
         .collect()
 }
 
