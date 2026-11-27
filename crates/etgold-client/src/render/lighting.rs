@@ -1241,8 +1241,8 @@ fn apply_lightgrid_to_root(
     }
 }
 
-/// Frames between [`ModelMaterialCache::prune_unused_variants`] passes.
-const LIGHTGRID_VARIANT_PRUNE_FRAMES: u32 = 256;
+/// Frames between [`ModelMaterialCache::prune_unused_variants`] checks.
+const LIGHTGRID_VARIANT_PRUNE_FRAMES: u32 = 1024;
 
 /// All [`LightgridLit`] roots (used on full map/mode refresh and ancestor lookup).
 type LightgridAllRootsQuery<'w, 's> =
@@ -1280,7 +1280,9 @@ pub fn update_dynamic_lightgrid_system(
     mut frames: Local<u32>,
 ) {
     *frames = frames.wrapping_add(1);
-    if frames.is_multiple_of(LIGHTGRID_VARIANT_PRUNE_FRAMES) {
+    if frames.is_multiple_of(LIGHTGRID_VARIANT_PRUNE_FRAMES)
+        && assets.cache.variant_count() >= ModelMaterialCache::VARIANT_SOFT_LIMIT / 2
+    {
         assets.cache.prune_unused_variants();
     }
     let Some(bsp) = loaded_map.bsp.as_deref() else {
