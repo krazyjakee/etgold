@@ -584,7 +584,7 @@ fn render_main_docked(
                 et_titlebar(ui, if connected { "MENU" } else { "MAP EXPLORER" }, |_| {});
                 ui.add_space(6.0);
 
-                if et_primary_button(ui, "RESUME", MAIN_BUTTON_SIZE).clicked() {
+                if et_button(ui, "RESUME", MAIN_BUTTON_SIZE).clicked() {
                     *close = true;
                 }
                 if connected {

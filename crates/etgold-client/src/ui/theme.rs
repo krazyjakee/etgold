@@ -42,12 +42,12 @@ pub mod egui_colors {
     pub const BG_DARK: Color32 = Color32::from_rgb(0x13, 0x17, 0x12);
     /// `#191e17`
     pub const BG_PANEL: Color32 = Color32::from_rgb(0x19, 0x1e, 0x17);
-    /// Translucent drop-down console background (`#121711`, alpha 234).
-    pub const BG_CONSOLE: Color32 = Color32::from_rgba_premultiplied(16, 21, 15, 234);
+    /// Translucent drop-down console background (`#121614`, alpha 228).
+    pub const BG_CONSOLE: Color32 = Color32::from_rgba_premultiplied(16, 20, 18, 228);
     /// `#22291f`
     pub const BG_ELEVATED: Color32 = Color32::from_rgb(0x22, 0x29, 0x1f);
-    /// `#2b3428`
-    pub const BG_HOVER: Color32 = Color32::from_rgb(0x2b, 0x34, 0x28);
+    /// Subtle neutral hover row fill (`rgba(118, 122, 118, 86)`).
+    pub const BG_HOVER: Color32 = rgba(118, 122, 118, 86);
     /// `#343d30`
     pub const BORDER_GUNMETAL: Color32 = Color32::from_rgb(0x34, 0x3d, 0x30);
     /// `#b8221e`
@@ -77,45 +77,85 @@ pub mod egui_colors {
     /// Original W:ET / ET:Legacy front-end menu window fill (`ui/menumacros.h` `0 0 0 .2`).
     pub const ET_WINDOW_BG: Color32 = rgba(0, 0, 0, 51);
     /// ET:Legacy in-game menu/overlay window fill (`WINDOW_INGAME` `0 0 0 .88`).
-    pub const ET_WINDOW_INGAME_BG: Color32 = rgba(8, 10, 8, 226);
+    pub const ET_WINDOW_INGAME_BG: Color32 = rgba(6, 8, 7, 224);
     /// Original W:ET / ET:Legacy `SUBWINDOW` subtle inset fill (`0 0 0 .15`).
     pub const ET_SUBWINDOW_BG: Color32 = rgba(0, 0, 0, 38);
-    /// ET:Legacy crisp 1px panel/button border (`.5 .5 .5 .5`).
-    pub const ET_BORDER: Color32 = rgba(128, 128, 128, 140);
-    /// ET:Legacy titlebar / subwindow header olive-slate fill (`.16 .20 .17 .85`).
-    pub const ET_HEADER_OLIVE: Color32 = rgba(41, 51, 43, 218);
+    /// ET:Legacy crisp 1px window/subwindow border (`.5 .5 .5 .5`).
+    pub const ET_BORDER: Color32 = rgba(136, 136, 136, 136);
+    /// Original W:ET `BUTTON` recessed dark hairline border (`ui/menumacros.h` `.1 .1 .1 .5`).
+    pub const ET_BUTTON_BORDER: Color32 = rgba(26, 26, 26, 148);
+    /// Subtle silver border highlight on hovered/focused neutral controls.
+    pub const ET_BORDER_HOVER: Color32 = rgba(182, 184, 180, 168);
+    /// ET:Legacy titlebar / subwindow header sage-olive (`.16 .20 .17 .8` under `r_gamma 1.3`).
+    pub const ET_HEADER_OLIVE: Color32 = rgba(62, 74, 65, 214);
     /// ET:Legacy titlebar gradient right-edge fade.
-    pub const ET_HEADER_OLIVE_FADE: Color32 = rgba(41, 51, 43, 28);
+    pub const ET_HEADER_OLIVE_FADE: Color32 = rgba(62, 74, 65, 18);
     /// ET:Legacy titlebar inner border (`.1 .1 .1 .2`).
-    pub const ET_TITLE_BORDER: Color32 = rgba(26, 26, 26, 80);
-    /// ET:Legacy `BUTTON` resting fill (`.3 .3 .3 .45`).
-    pub const ET_BUTTON_BG: Color32 = rgba(76, 76, 76, 124);
-    /// ET:Legacy `BUTTON` hover fill.
-    pub const ET_BUTTON_HOVER: Color32 = rgba(92, 114, 88, 225);
-    /// ET:Legacy `BUTTON` active/pressed fill.
-    pub const ET_BUTTON_ACTIVE: Color32 = rgba(150, 42, 34, 225);
-    /// ET:Legacy primary CTA tint (subtle olive-gold).
-    pub const ET_BUTTON_PRIMARY: Color32 = rgba(64, 80, 62, 200);
-    /// ET:Legacy primary CTA hover tint.
-    pub const ET_BUTTON_PRIMARY_HOVER: Color32 = rgba(98, 124, 90, 235);
-    /// Brightened gold border used on hovered primary / active buttons.
-    pub const ET_BORDER_GOLD_HOVER: Color32 = Color32::from_rgb(0xf0, 0xc8, 0x60);
-    /// ET:Legacy titlebar text (`.85 .85 .80`).
-    pub const ET_TEXT_HEADER: Color32 = Color32::from_rgb(0xd8, 0xd8, 0xcc);
-    /// ET:Legacy button label text (`.80 .80 .77`).
-    pub const ET_TEXT_BUTTON: Color32 = Color32::from_rgb(0xcc, 0xcc, 0xc4);
-    /// Highlighted warm parchment text for hovered / active UI items.
-    pub const ET_TEXT_HOVER: Color32 = Color32::from_rgb(0xf4, 0xf0, 0xe2);
+    pub const ET_TITLE_BORDER: Color32 = rgba(26, 26, 26, 68);
+    /// Original W:ET `BUTTON` resting fill (`ui/menumacros.h` `.3 .3 .3 .4` neutral grey glass).
+    pub const ET_BUTTON_BG: Color32 = rgba(77, 77, 77, 112);
+    /// Original W:ET `BUTTON` hover fill (`ui/menumacros.h` `.5 .5 .5 .4` lighter neutral grey).
+    pub const ET_BUTTON_HOVER: Color32 = rgba(132, 132, 132, 128);
+    /// Original W:ET `BUTTON` active/pressed fill (crisp neutral silver press, no red flash).
+    pub const ET_BUTTON_ACTIVE: Color32 = rgba(156, 156, 156, 148);
+    /// Restrained primary action fill (slightly brighter neutral steel, matching W:ET uniformity).
+    pub const ET_BUTTON_PRIMARY: Color32 = rgba(96, 100, 96, 128);
+    /// Restrained primary action hover fill.
+    pub const ET_BUTTON_PRIMARY_HOVER: Color32 = rgba(144, 148, 142, 146);
+    /// Highlight border used on hovered primary / active buttons (crisp light silver).
+    pub const ET_BORDER_GOLD_HOVER: Color32 = Color32::from_rgb(0xc8, 0xcc, 0xc4);
+    /// ET:Legacy titlebar text (`.6 .6 .6 1` lifted for `r_gamma 1.3` -> cool muted silver).
+    pub const ET_TEXT_HEADER: Color32 = Color32::from_rgb(0xb6, 0xba, 0xb4);
+    /// ET:Legacy button label text (`.6 .6 .6 1` lifted for `r_gamma 1.3` -> cool muted silver).
+    pub const ET_TEXT_BUTTON: Color32 = Color32::from_rgb(0xbc, 0xbc, 0xb8);
+    /// Original W:ET hovered / active UI text (`.9 .9 .9 1` -> crisp near-white).
+    pub const ET_TEXT_HOVER: Color32 = Color32::from_rgb(0xec, 0xec, 0xe8);
+    /// ET:Legacy server-browser / scoreboard darker zebra row (`0 0 0 .5`).
+    pub const ET_ROW_DARK: Color32 = rgba(0, 0, 0, 118);
     /// ET:Legacy server-browser alternating zebra row tint (`.2 .2 .2 .4`).
-    pub const ET_ROW_ALT: Color32 = rgba(51, 51, 51, 102);
-    /// ET:Legacy column tab fill (`.1 .1 .1 .35`).
-    pub const ET_TAB_BG: Color32 = rgba(26, 26, 26, 115);
+    pub const ET_ROW_ALT: Color32 = rgba(54, 54, 54, 104);
+    /// ET:Legacy column tab fill (`.1 .1 .1 .3`).
+    pub const ET_TAB_BG: Color32 = rgba(26, 26, 26, 94);
     /// ET:Legacy column tab hover fill.
-    pub const ET_TAB_HOVER: Color32 = rgba(82, 98, 78, 205);
-    /// ET:Legacy active sort column / tab highlight (`.35 .35 .35 .28`).
-    pub const ET_COLUMN_ACTIVE: Color32 = rgba(96, 106, 94, 82);
+    pub const ET_TAB_HOVER: Color32 = rgba(94, 96, 94, 120);
+    /// ET:Legacy active sort column / tab highlight (`.35 .35 .35 .2`).
+    pub const ET_COLUMN_ACTIVE: Color32 = rgba(94, 96, 92, 86);
     /// ET:Legacy active sort column / tab hover highlight.
-    pub const ET_COLUMN_ACTIVE_HOVER: Color32 = rgba(116, 130, 110, 155);
+    pub const ET_COLUMN_ACTIVE_HOVER: Color32 = rgba(124, 128, 122, 122);
+
+    // ── WWII Field-Dossier / Limbo / Loading / Scoreboard Palette ───────────────────────────────
+    /// Brushed metallic olive-steel Limbo & loading-panel chassis (`#424b44`).
+    pub const ET_LIMBO_CHASSIS: Color32 = Color32::from_rgb(0x42, 0x4b, 0x44);
+    /// Recessed dark gunmetal sub-plate inside Limbo & loading chassis (`#2e3530`).
+    pub const ET_LIMBO_PLATE: Color32 = Color32::from_rgb(0x2e, 0x35, 0x30);
+    /// Top/left metallic steel bevel highlight (`#6c756e`).
+    pub const ET_LIMBO_BEVEL_LIGHT: Color32 = Color32::from_rgb(0x6c, 0x75, 0x6e);
+    /// Bottom/right metallic steel bevel shadow (`#1a1f1b`).
+    pub const ET_LIMBO_BEVEL_DARK: Color32 = Color32::from_rgb(0x1a, 0x1f, 0x1b);
+    /// Warm aged dossier parchment paper (`#b2a492`) used for objectives, nameplate, and load log.
+    pub const ET_PARCHMENT_BG: Color32 = Color32::from_rgb(0xb2, 0xa4, 0x92);
+    /// Dark typewriter ink on aged parchment paper (`#221f1a`).
+    pub const ET_PARCHMENT_TEXT: Color32 = Color32::from_rgb(0x22, 0x1f, 0x1a);
+    /// Secondary muted ink on aged parchment paper (`#4f483e`).
+    pub const ET_PARCHMENT_MUTED: Color32 = Color32::from_rgb(0x4f, 0x48, 0x3e);
+    /// Riveted dark slate-navy `CONNECTING...` header plate (`#1c232b`).
+    pub const ET_LOAD_HEADER_BG: Color32 = Color32::from_rgb(0x1c, 0x23, 0x2b);
+    /// Mechanical split-flap counter digit tile background (`#121513`).
+    pub const ET_FLAP_BG: Color32 = Color32::from_rgb(0x12, 0x15, 0x13);
+    /// Glowing red glass LED indicator lamp (active).
+    pub const ET_LED_RED_ON: Color32 = Color32::from_rgb(0xdc, 0x34, 0x2c);
+    /// Dim red glass LED indicator lamp (inactive).
+    pub const ET_LED_RED_OFF: Color32 = Color32::from_rgb(0x48, 0x22, 0x20);
+    /// Glowing green glass LED indicator lamp (auto spawn / active).
+    pub const ET_LED_GREEN_ON: Color32 = Color32::from_rgb(0x4a, 0xc8, 0x54);
+    /// Translucent olive top scoreboard banner (`#39423b`).
+    pub const ET_SCOREBOARD_BANNER: Color32 = rgba(57, 66, 59, 218);
+    /// Muted sage team header strip (`#545b56`) on the scoreboard.
+    pub const ET_SCOREBOARD_TEAM_HDR: Color32 = rgba(84, 91, 86, 206);
+    /// Muted olive-khaki highlight (`#5e5f45`) for the local player's scoreboard row.
+    pub const ET_SCOREBOARD_SELF_ROW: Color32 = rgba(94, 95, 69, 186);
+    /// Console bottom hairline separator (`10_console.png`).
+    pub const ET_CONSOLE_DIVIDER: Color32 = Color32::from_rgb(0x9a, 0x9e, 0x98);
 }
 
 /// Converts a canonical Wolfenstein: Enemy Territory [`EtColor`] (`^0`–`^z`) to a Bevy [`Color`].
@@ -130,54 +170,56 @@ pub const fn et_color_to_egui(color: EtColor) -> egui::Color32 {
     egui::Color32::from_rgb(color.r, color.g, color.b)
 }
 
-/// Applies the authentic W:ET / ET:Legacy sharp-bordered olive-charcoal theme to an egui context.
+/// Applies the authentic W:ET / ET:Legacy sharp-bordered neutral-glass & olive-slate theme to an
+/// egui context (`ui/menumacros.h` monochrome steel buttons, sage-olive titlebars, dark hairlines).
 pub fn apply_et_egui_theme(ctx: &egui::Context) {
     let mut visuals = egui::Visuals::dark();
     visuals.window_fill = egui_colors::BG_PANEL;
     visuals.panel_fill = egui_colors::BG_DARK;
-    visuals.faint_bg_color = egui_colors::BG_ELEVATED;
-    visuals.extreme_bg_color = egui_colors::BG_DARK;
+    visuals.faint_bg_color = egui_colors::ET_ROW_ALT;
+    visuals.extreme_bg_color = egui::Color32::from_rgba_premultiplied(12, 14, 12, 210);
     visuals.window_stroke = egui::Stroke::new(1.0, egui_colors::ET_BORDER);
     visuals.window_corner_radius = egui::CornerRadius::ZERO;
     visuals.menu_corner_radius = egui::CornerRadius::ZERO;
     visuals.override_text_color = None;
     visuals.interact_cursor = Some(egui::CursorIcon::PointingHand);
 
-    visuals.selection.bg_fill = egui::Color32::from_rgb(0x4a, 0x56, 0x38);
-    visuals.selection.stroke = egui::Stroke::new(1.0, egui_colors::ACCENT_GOLD);
+    visuals.selection.bg_fill = egui::Color32::from_rgb(0x46, 0x52, 0x46);
+    visuals.selection.stroke = egui::Stroke::new(1.0, egui_colors::ET_BORDER_HOVER);
     visuals.slider_trailing_fill = true;
 
-    visuals.widgets.noninteractive.bg_fill = egui::Color32::from_rgb(0x22, 0x2a, 0x22);
-    visuals.widgets.noninteractive.weak_bg_fill = egui::Color32::from_rgb(0x1f, 0x26, 0x1f);
+    visuals.widgets.noninteractive.bg_fill = egui::Color32::from_rgb(0x20, 0x24, 0x21);
+    visuals.widgets.noninteractive.weak_bg_fill = egui::Color32::from_rgb(0x1b, 0x1f, 0x1c);
     visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, egui_colors::ET_BORDER);
-    visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0, egui_colors::TEXT_PARCHMENT);
+    visuals.widgets.noninteractive.fg_stroke =
+        egui::Stroke::new(1.0, egui_colors::ET_TEXT_BUTTON);
     visuals.widgets.noninteractive.corner_radius = egui::CornerRadius::ZERO;
     visuals.widgets.noninteractive.expansion = 0.0;
 
-    visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(0x36, 0x3e, 0x36);
+    visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(0x32, 0x35, 0x33);
     visuals.widgets.inactive.weak_bg_fill = egui_colors::ET_BUTTON_BG;
-    visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, egui_colors::ET_BORDER);
+    visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, egui_colors::ET_BUTTON_BORDER);
     visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, egui_colors::ET_TEXT_BUTTON);
     visuals.widgets.inactive.corner_radius = egui::CornerRadius::ZERO;
     visuals.widgets.inactive.expansion = 0.0;
 
     visuals.widgets.hovered.bg_fill = egui_colors::ET_BUTTON_HOVER;
     visuals.widgets.hovered.weak_bg_fill = egui_colors::ET_BUTTON_HOVER;
-    visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, egui_colors::ACCENT_GOLD);
+    visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, egui_colors::ET_BORDER_HOVER);
     visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0, egui_colors::ET_TEXT_HOVER);
     visuals.widgets.hovered.corner_radius = egui::CornerRadius::ZERO;
     visuals.widgets.hovered.expansion = 0.0;
 
     visuals.widgets.active.bg_fill = egui_colors::ET_BUTTON_ACTIVE;
     visuals.widgets.active.weak_bg_fill = egui_colors::ET_BUTTON_ACTIVE;
-    visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0, egui_colors::ACCENT_GOLD);
+    visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0, egui_colors::ET_BORDER_HOVER);
     visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0, egui_colors::ET_TEXT_HOVER);
     visuals.widgets.active.corner_radius = egui::CornerRadius::ZERO;
     visuals.widgets.active.expansion = 0.0;
 
     visuals.widgets.open.bg_fill = egui_colors::ET_BUTTON_HOVER;
     visuals.widgets.open.weak_bg_fill = egui_colors::ET_BUTTON_HOVER;
-    visuals.widgets.open.bg_stroke = egui::Stroke::new(1.0, egui_colors::ACCENT_GOLD);
+    visuals.widgets.open.bg_stroke = egui::Stroke::new(1.0, egui_colors::ET_BORDER_HOVER);
     visuals.widgets.open.fg_stroke = egui::Stroke::new(1.0, egui_colors::ET_TEXT_HOVER);
     visuals.widgets.open.corner_radius = egui::CornerRadius::ZERO;
     visuals.widgets.open.expansion = 0.0;
@@ -215,6 +257,130 @@ pub fn et_subwindow_frame() -> egui::Frame {
         .stroke(egui::Stroke::new(1.0, egui_colors::ET_BORDER))
         .corner_radius(egui::CornerRadius::ZERO)
         .inner_margin(egui::Margin::same(4))
+}
+
+/// Brushed metallic olive-steel chassis frame matching original W:ET Limbo & Loading screens.
+pub fn et_limbo_frame() -> egui::Frame {
+    egui::Frame::new()
+        .fill(egui_colors::ET_LIMBO_CHASSIS)
+        .stroke(egui::Stroke::new(1.5, egui_colors::ET_LIMBO_BEVEL_DARK))
+        .corner_radius(egui::CornerRadius::ZERO)
+        .inner_margin(egui::Margin::same(8))
+}
+
+/// Recessed dark gunmetal sub-plate inside the Limbo / Loading metallic dossier chassis.
+pub fn et_dossier_plate_frame() -> egui::Frame {
+    egui::Frame::new()
+        .fill(egui_colors::ET_LIMBO_PLATE)
+        .stroke(egui::Stroke::new(1.0, egui_colors::ET_LIMBO_BEVEL_DARK))
+        .corner_radius(egui::CornerRadius::ZERO)
+        .inner_margin(egui::Margin::same(6))
+}
+
+/// Warm aged dossier parchment container (`#b2a492`) with dark inset frame for Limbo objectives,
+/// player nameplate, and connecting/loading status logs.
+pub fn et_parchment_frame() -> egui::Frame {
+    egui::Frame::new()
+        .fill(egui_colors::ET_PARCHMENT_BG)
+        .stroke(egui::Stroke::new(1.5, egui_colors::ET_LIMBO_BEVEL_DARK))
+        .corner_radius(egui::CornerRadius::ZERO)
+        .inner_margin(egui::Margin::symmetric(7, 5))
+}
+
+/// Paints a classic W:ET 3D metallic steel bevel (top/left highlight, bottom/right shadow) and
+/// optional corner screw rivets inside `rect`.
+pub fn paint_bevel_and_rivets(painter: &egui::Painter, rect: egui::Rect, rivets: bool) {
+    let light = egui::Stroke::new(1.0, egui_colors::ET_LIMBO_BEVEL_LIGHT);
+    let dark = egui::Stroke::new(1.0, egui_colors::ET_LIMBO_BEVEL_DARK);
+    let r = rect.shrink(1.0);
+    painter.line_segment([r.left_top(), r.right_top()], light);
+    painter.line_segment([r.left_top(), r.left_bottom()], light);
+    painter.line_segment([r.left_bottom(), r.right_bottom()], dark);
+    painter.line_segment([r.right_top(), r.right_bottom()], dark);
+    if rivets && r.width() > 32.0 && r.height() > 20.0 {
+        let inset = 5.0;
+        for pos in [
+            egui::pos2(r.left() + inset, r.top() + inset),
+            egui::pos2(r.right() - inset, r.top() + inset),
+            egui::pos2(r.left() + inset, r.bottom() - inset),
+            egui::pos2(r.right() - inset, r.bottom() - inset),
+        ] {
+            painter.circle_filled(pos, 2.3, egui_colors::ET_LIMBO_BEVEL_DARK);
+            painter.circle_filled(
+                pos - egui::vec2(0.5, 0.5),
+                1.3,
+                egui_colors::ET_LIMBO_BEVEL_LIGHT,
+            );
+        }
+    }
+}
+
+/// Draws a mechanical W:ET Limbo split-flap counter (`MISSION TIME 30 00`, `REINFORCEMENTS 21`,
+/// `XP 0000`) with individual black digit tiles and center horizontal split hairlines.
+pub fn et_split_flap_counter(ui: &mut egui::Ui, label: &str, digits: &str) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        if !label.is_empty() {
+            ui.label(
+                egui::RichText::new(label)
+                    .size(10.5)
+                    .strong()
+                    .color(egui_colors::ET_TEXT_HOVER),
+            );
+            ui.add_space(3.0);
+        }
+        for ch in digits.chars() {
+            if ch == ' ' {
+                ui.add_space(3.0);
+                continue;
+            }
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(13.0, 17.0), egui::Sense::hover());
+            let painter = ui.painter();
+            painter.rect_filled(rect, egui::CornerRadius::ZERO, egui_colors::ET_FLAP_BG);
+            painter.rect_stroke(
+                rect,
+                egui::CornerRadius::ZERO,
+                egui::Stroke::new(1.0, egui_colors::ET_LIMBO_BEVEL_LIGHT),
+                egui::StrokeKind::Inside,
+            );
+            let mid_y = rect.center().y;
+            painter.line_segment(
+                [
+                    egui::pos2(rect.left() + 1.0, mid_y),
+                    egui::pos2(rect.right() - 1.0, mid_y),
+                ],
+                egui::Stroke::new(1.0, egui::Color32::from_rgba_premultiplied(0, 0, 0, 140)),
+            );
+            painter.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                ch.to_string(),
+                egui::FontId::monospace(11.5),
+                egui_colors::ET_TEXT_HOVER,
+            );
+        }
+    });
+}
+
+/// Draws a recessed glass indicator LED lamp matching W:ET Limbo's red/green status bulbs.
+pub fn et_led_lamp(ui: &mut egui::Ui, lit_color: egui::Color32, on: bool) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(11.0, 11.0), egui::Sense::hover());
+    let painter = ui.painter();
+    let center = rect.center();
+    painter.circle_filled(center, 5.2, egui_colors::ET_LIMBO_BEVEL_DARK);
+    let fill = if on {
+        lit_color
+    } else {
+        egui_colors::ET_LED_RED_OFF
+    };
+    painter.circle_filled(center, 3.8, fill);
+    if on {
+        painter.circle_filled(
+            center - egui::vec2(1.1, 1.1),
+            1.3,
+            egui::Color32::from_rgba_unmultiplied(255, 240, 230, 190),
+        );
+    }
 }
 
 /// Paints an ET:Legacy olive-slate horizontal gradient titlebar (`titlebar` + `titlebargradient`)
@@ -398,29 +564,32 @@ pub struct EtButtonPalette {
 }
 
 impl EtButtonPalette {
-    /// Standard ET:Legacy rectangular button palette.
+    /// Standard W:ET / ET:Legacy rectangular button palette (`ui/menumacros.h` `BUTTON`):
+    /// neutral translucent grey glass (`.3 .3 .3 .4` -> `.5 .5 .5 .4`), dark recessed border
+    /// (`.1 .1 .1 .5`), and muted silver -> crisp white text (`.6` -> `.9`).
     pub const STANDARD: Self = Self {
         bg: egui_colors::ET_BUTTON_BG,
         bg_hover: egui_colors::ET_BUTTON_HOVER,
         bg_active: egui_colors::ET_BUTTON_ACTIVE,
-        stroke: egui_colors::ET_BORDER,
-        stroke_hover: egui_colors::ACCENT_GOLD,
+        stroke: egui_colors::ET_BUTTON_BORDER,
+        stroke_hover: egui_colors::ET_BORDER_HOVER,
         text: egui_colors::ET_TEXT_BUTTON,
         text_hover: egui_colors::ET_TEXT_HOVER,
     };
 
-    /// Primary CTA button palette (`PLAY`, `JOIN SERVER`, `OK`).
+    /// Primary action button palette (`JOIN SERVER`, `OK`, `APPLY`): subtly brighter neutral steel
+    /// matching W:ET's restrained monochrome look without breaking into bright green/gold.
     pub const PRIMARY: Self = Self {
         bg: egui_colors::ET_BUTTON_PRIMARY,
         bg_hover: egui_colors::ET_BUTTON_PRIMARY_HOVER,
         bg_active: egui_colors::ET_BUTTON_ACTIVE,
-        stroke: egui_colors::ACCENT_GOLD,
+        stroke: egui_colors::ET_BORDER,
         stroke_hover: egui_colors::ET_BORDER_GOLD_HOVER,
-        text: egui_colors::TEXT_PARCHMENT,
-        text_hover: egui_colors::ET_TEXT_HOVER,
+        text: egui_colors::ET_TEXT_HOVER,
+        text_hover: egui::Color32::WHITE,
     };
 
-    /// Resting / active tab or column header palette.
+    /// Resting / active tab or column header palette (`ui/playonline.menu` `grpTabs`).
     #[must_use]
     pub const fn tab(active: bool) -> Self {
         if active {
@@ -428,18 +597,18 @@ impl EtButtonPalette {
                 bg: egui_colors::ET_COLUMN_ACTIVE,
                 bg_hover: egui_colors::ET_COLUMN_ACTIVE_HOVER,
                 bg_active: egui_colors::ET_BUTTON_ACTIVE,
-                stroke: egui_colors::ACCENT_GOLD,
+                stroke: egui_colors::ET_BORDER,
                 stroke_hover: egui_colors::ET_BORDER_GOLD_HOVER,
-                text: egui_colors::TEXT_PARCHMENT,
-                text_hover: egui_colors::ET_TEXT_HOVER,
+                text: egui_colors::ET_TEXT_HOVER,
+                text_hover: egui::Color32::WHITE,
             }
         } else {
             Self {
                 bg: egui_colors::ET_TAB_BG,
                 bg_hover: egui_colors::ET_TAB_HOVER,
                 bg_active: egui_colors::ET_BUTTON_ACTIVE,
-                stroke: egui_colors::ET_BORDER,
-                stroke_hover: egui_colors::ACCENT_GOLD,
+                stroke: egui_colors::ET_BUTTON_BORDER,
+                stroke_hover: egui_colors::ET_BORDER_HOVER,
                 text: egui_colors::ET_TEXT_BUTTON,
                 text_hover: egui_colors::ET_TEXT_HOVER,
             }
@@ -447,8 +616,9 @@ impl EtButtonPalette {
     }
 }
 
-/// Renders an ET:Legacy framed rectangular button using stateful `egui` widget visuals (so hover
-/// and pressed states visibly highlight fill, border, and label text without layout jitter).
+/// Renders an ET:Legacy framed rectangular button using stateful `egui` widget visuals and bold
+/// typewriter monospace (`UI_FONT_COURBD_30` parity) so hover and pressed states highlight cleanly
+/// without layout jitter.
 pub fn et_styled_button(
     ui: &mut egui::Ui,
     label: &str,
@@ -492,9 +662,14 @@ pub fn et_styled_button(
         w.noninteractive.expansion = 0.0;
     }
 
-    let mut btn = egui::Button::new(egui::RichText::new(label).strong().size(font_size))
-        .corner_radius(egui::CornerRadius::ZERO)
-        .min_size(size);
+    let mut btn = egui::Button::new(
+        egui::RichText::new(label)
+            .monospace()
+            .strong()
+            .size(font_size),
+    )
+    .corner_radius(egui::CornerRadius::ZERO)
+    .min_size(size);
     if let Some(sense) = sense {
         btn = btn.sense(sense);
     }
@@ -527,7 +702,7 @@ pub fn et_close_x_button(ui: &mut egui::Ui) -> egui::Response {
 }
 
 /// Draws a sharp-cornered ET:Legacy progress bar with a dark track, 1px tactical border,
-/// and readable muted-gold fill.
+/// and muted sage-olive military fill.
 pub fn et_progress_bar(
     ui: &mut egui::Ui,
     fraction: f32,
@@ -536,12 +711,12 @@ pub fn et_progress_bar(
 ) -> egui::Response {
     let response = ui
         .scope(|ui| {
-            ui.visuals_mut().extreme_bg_color = egui_colors::BG_DARK;
+            ui.visuals_mut().extreme_bg_color = egui_colors::ET_FLAP_BG;
             ui.add(
                 egui::ProgressBar::new(fraction.clamp(0.0, 1.0))
                     .corner_radius(egui::CornerRadius::ZERO)
                     .desired_height(height)
-                    .fill(egui_colors::ACCENT_GOLD.gamma_multiply(0.55))
+                    .fill(egui::Color32::from_rgb(0x4e, 0x5d, 0x51))
                     .text(text),
             )
         })

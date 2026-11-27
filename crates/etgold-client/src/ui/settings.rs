@@ -30,8 +30,8 @@ use crate::ui::state::{
     CvarStore, GraphicsPreset, GraphicsPresetChangedEvent, HudViewModel, UiOverlays, UiScreen,
 };
 use crate::ui::theme::{
-    egui_colors, et_button, et_cancel_button, et_ingame_frame, et_primary_button, et_subwindow,
-    et_subwindow_with_header, et_tab_button, et_titlebar, label_quake_colored,
+    egui_colors, et_button, et_cancel_button, et_ingame_frame, et_menu_frame, et_primary_button,
+    et_subwindow, et_subwindow_with_header, et_tab_button, et_titlebar, label_quake_colored,
 };
 use crate::ui::video::{
     self, VideoSettings, VideoState, mode_label, parse_window_location, snapshot_video_cvars,
@@ -1087,10 +1087,19 @@ pub fn render_settings_window_system(
     let esc_pressed = ctx.input(|i| i.key_pressed(egui::Key::Escape));
     let mut close_requested = escape_closes_options(&mut draft, esc_pressed);
 
+    let in_game = screen
+        .as_deref()
+        .is_some_and(|s| *s.get() == UiScreen::InGame);
+    let options_frame = if in_game {
+        et_ingame_frame()
+    } else {
+        et_menu_frame()
+    };
+
     egui::Window::new("OPTIONS")
         .id(egui::Id::new("etgold_options_window"))
         .title_bar(false)
-        .frame(et_ingame_frame())
+        .frame(options_frame)
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .collapsible(false)
         .resizable(false)
@@ -1104,9 +1113,10 @@ pub fn render_settings_window_system(
                 ui.add_space(6.0);
                 ui.label(
                     egui::RichText::new(breadcrumb)
-                        .size(11.5)
+                        .monospace()
+                        .size(11.0)
                         .strong()
-                        .color(egui_colors::ACCENT_GOLD),
+                        .color(egui_colors::ET_TEXT_HOVER),
                 );
             });
             ui.add_space(6.0);
@@ -1150,8 +1160,8 @@ pub fn render_settings_window_system(
                                         .map_or(VisualPreset::Enhanced, |s| s.preset);
                                     if draft.active_tab == SettingsTab::Graphics {
                                         let session = session.as_deref();
-                                        let home = session
-                                            .and_then(|s| s.vfs.as_deref())
+                                        let vfs = session.and_then(|s| s.vfs.as_deref());
+                                        let home = vfs
                                             .map(|vfs| vfs.config().home_path.as_path())
                                             .filter(|path| !path.as_os_str().is_empty());
                                         let can_manage = screen.as_deref().is_some_and(|screen| {
@@ -1161,6 +1171,7 @@ pub fn render_settings_window_system(
                                             ui,
                                             &mut hd_textures,
                                             home,
+                                            vfs,
                                             can_manage,
                                         );
                                         ui.add_space(6.0);
