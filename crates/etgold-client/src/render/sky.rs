@@ -92,6 +92,11 @@ pub const SKY_FLAG_RADIAL: u32 = 1 << 7;
 /// Vertex placement of the multiview sky cube (#207): the unit cube is centred on the current
 /// view at [`SKY_VIEW_RADIUS`], so one cube serves every PIP camera.
 pub const SKY_FLAG_VIEW_CENTRED: u32 = 1 << 8;
+/// Sky flag: initialize sky colour to `sky.fog.rgb` instead of black when the sky shader has
+/// no farbox, nearbox, active cloud stages, or `skyfogvars` (e.g. stock `railgun`'s
+/// `textures/mp_railgun/sky`), matching W:ET's `RB_BeginDrawingView` clearing to the active
+/// global fog colour.
+pub const SKY_FLAG_CLEAR_FOG: u32 = 1 << 9;
 
 /// Render layer of the main view's sky (seen only by non-portal cameras).
 pub const SKY_MAIN_LAYER: usize = 21;
@@ -1438,11 +1443,13 @@ pub fn update_sky_system(
     time: Res<Time>,
     cvars: Res<RenderCvarState>,
     state: Res<SkyRenderState>,
+    portal_state: Option<Res<SkyPortalState>>,
     visual_lab: Option<Res<super::visual_lab::VisualLabConfig>>,
     cached_vl: Option<Res<super::visual_lab::CachedEffectiveVisualLab>>,
     vl_runtime: Option<Res<super::visual_lab::VisualLabRuntimeAssets>>,
     settings: Option<Res<super::presets::RenderSettings>>,
     loaded_map: Option<Res<LoadedMapAssets>>,
+    map_fog: Option<Res<crate::vfx::MapFogSettings>>,
     fog_state: Option<Res<super::fog::GlobalFogState>>,
     main_cameras: Query<
         &Transform,
@@ -1483,6 +1490,45 @@ pub fn update_sky_system(
     let mood = eff.mood_preset;
     let mood_on = mood != super::visual_lab::VisualLabMoodPreset::Map;
 
+    // Active global fog colour in linear space (for stageless/boxless skies like `railgun`
+    // and `r_fastsky 1`, matching W:ET `RB_BeginDrawingView` `glClearColor(fog)`).
+    let main_fog_linear = map_fog
+        .as_deref()
+        .and_then(|m| m.fog.as_ref())
+        .map(|f| {
+            let c = f.color.to_linear();
+            Vec4::new(c.red, c.green, c.blue, 1.0)
+        })
+        .or_else(|| {
+            fog_state.as_deref().and_then(|fs| {
+                let mut spec = fs.effective()?;
+                if !(fs.underwater && fs.water.is_some()) && mood_on {
+                    spec.color =
+                        super::visual_lab::mood::apply_mood_to_fog_color(spec.color, mood);
+                }
+                let c = Color::srgb(
+                    spec.color.x.clamp(0.0, 1.0),
+                    spec.color.y.clamp(0.0, 1.0),
+                    spec.color.z.clamp(0.0, 1.0),
+                )
+                .to_linear();
+                Some(Vec4::new(c.red, c.green, c.blue, 1.0))
+            })
+        });
+    let portal_fog_linear = portal_state
+        .as_deref()
+        .and_then(SkyPortalState::effective)
+        .and_then(|p| p.fog)
+        .map(|f| {
+            let c = Color::srgb(
+                f.color.x.clamp(0.0, 1.0),
+                f.color.y.clamp(0.0, 1.0),
+                f.color.z.clamp(0.0, 1.0),
+            )
+            .to_linear();
+            Vec4::new(c.red, c.green, c.blue, 1.0)
+        });
+
     for (surface, mut transform, material) in &mut skies {
         let portal_view = surface.view == SkyView::Portal;
         let main_view = surface.view == SkyView::Main;
@@ -1517,10 +1563,31 @@ pub fn update_sky_system(
         );
         set_flag(&mut new_flags, SKY_FLAG_SDR_GRADING, sdr_grading);
 
-        let new_fog = if (new_flags & SKY_FLAG_FOG) == 0 && cvars.fast_sky {
-            Vec4::ZERO
+        let view_fog_linear = if portal_view {
+            portal_fog_linear
         } else {
+            main_fog_linear
+        };
+        let has_sky_fog = (p_ref.flags & SKY_FLAG_FOG) != 0;
+        let has_sky_content = (p_ref.flags & (SKY_FLAG_FARBOX | SKY_FLAG_NEARBOX)) != 0
+            || (p_ref.params.w > 0.5
+                && p_ref
+                    .layers
+                    .iter()
+                    .any(|l| (l.modes.z & Q3_LAYER_ACTIVE) != 0));
+        let clear_fog = !has_sky_fog
+            && !has_sky_content
+            && !portal_mode
+            && !cvars.fast_sky
+            && view_fog_linear.is_some();
+        set_flag(&mut new_flags, SKY_FLAG_CLEAR_FOG, clear_fog);
+
+        let new_fog = if has_sky_fog {
             p_ref.fog
+        } else if clear_fog || cvars.fast_sky {
+            view_fog_linear.unwrap_or(Vec4::ZERO)
+        } else {
+            Vec4::ZERO
         };
         let (new_exp_sun, new_exp_horizon, new_exp_sun_col) = if atmo_active || mood_horizon_active
         {
@@ -2602,9 +2669,106 @@ textures/skies/room_sky
                 "const SKY_FLAG_VIEW_CENTRED: u32 = 1u << {}u;",
                 SKY_FLAG_VIEW_CENTRED.trailing_zeros()
             ),
+            format!(
+                "const SKY_FLAG_CLEAR_FOG: u32 = 1u << {}u;",
+                SKY_FLAG_CLEAR_FOG.trailing_zeros()
+            ),
         ] {
             assert!(Q3_SKY_SHADER_SOURCE.contains(&line), "missing `{line}`");
         }
         assert!(Q3_SKY_SHADER_SOURCE.contains("@vertex"));
+    }
+
+    #[test]
+    fn stageless_boxless_sky_uses_global_fog_clear_color() {
+        // Stock `railgun`: `skyparms - 200 -`, no stages, no `skyfogvars`, global `_fog` (0.6).
+        let shaders = lib(r#"
+textures/mp_railgun/sky
+{
+    skyparms - 200 -
+    surfaceparm sky
+}
+"#);
+        let def = shaders.get("textures/mp_railgun/sky").expect("sky");
+        let empty_params = sky_uniform_for_shader(def, false);
+        assert_eq!(empty_params.flags & (SKY_FLAG_FARBOX | SKY_FLAG_FOG), 0);
+        assert_eq!(empty_params.params.w, 0.0);
+
+        let mut app = App::new();
+        app.insert_resource(Time::<()>::default())
+            .init_resource::<RenderCvarState>()
+            .init_resource::<SkyRenderState>()
+            .init_resource::<Assets<SkyMaterial>>()
+            .init_resource::<super::super::fog::GlobalFogState>()
+            .add_systems(Update, update_sky_system);
+
+        let fog_srgb = Color::srgb(0.6, 0.6, 0.6);
+        let fog_lin = fog_srgb.to_linear();
+        app.world_mut()
+            .resource_mut::<super::super::fog::GlobalFogState>()
+            .map = super::super::fog::FogSpec::from_fog_parms(&etgold_shader::FogParms {
+            color: Vec3::splat(0.6),
+            depth_for_opaque: 2560.0,
+        });
+
+        let empty_mat = app
+            .world_mut()
+            .resource_mut::<Assets<SkyMaterial>>()
+            .add(SkyMaterial {
+                params: empty_params,
+                ..default()
+            });
+        let farbox_mat = app
+            .world_mut()
+            .resource_mut::<Assets<SkyMaterial>>()
+            .add(SkyMaterial {
+                params: sky_uniform_for_shader(def, true),
+                ..default()
+            });
+        app.world_mut().spawn((
+            SkySurface {
+                view: SkyView::Main,
+                follow_camera: false,
+                stages: Vec::new(),
+                anim_frames: Vec::new(),
+            },
+            Transform::IDENTITY,
+            MeshMaterial3d(empty_mat.clone()),
+        ));
+        app.world_mut().spawn((
+            SkySurface {
+                view: SkyView::Main,
+                follow_camera: false,
+                stages: Vec::new(),
+                anim_frames: Vec::new(),
+            },
+            Transform::IDENTITY,
+            MeshMaterial3d(farbox_mat.clone()),
+        ));
+
+        app.update();
+        let mats = app.world().resource::<Assets<SkyMaterial>>();
+        let empty = &mats.get(&empty_mat).expect("empty sky").params;
+        assert_ne!(empty.flags & SKY_FLAG_CLEAR_FOG, 0);
+        assert!((empty.fog.x - fog_lin.red).abs() < 1e-5);
+        assert!((empty.fog.y - fog_lin.green).abs() < 1e-5);
+        assert!((empty.fog.z - fog_lin.blue).abs() < 1e-5);
+
+        // A sky with a farbox keeps drawing its farbox instead of filling with clear fog.
+        let farbox = &mats.get(&farbox_mat).expect("farbox sky").params;
+        assert_eq!(farbox.flags & SKY_FLAG_CLEAR_FOG, 0);
+
+        // `r_fastsky 1` also fills with the active global fog colour when `skyfogvars` is absent.
+        app.world_mut().resource_mut::<RenderCvarState>().fast_sky = true;
+        app.update();
+        let empty_fast = &app
+            .world()
+            .resource::<Assets<SkyMaterial>>()
+            .get(&empty_mat)
+            .expect("empty fast sky")
+            .params;
+        assert_ne!(empty_fast.flags & SKY_FLAG_FAST, 0);
+        assert_eq!(empty_fast.flags & SKY_FLAG_CLEAR_FOG, 0);
+        assert!((empty_fast.fog.x - fog_lin.red).abs() < 1e-5);
     }
 }

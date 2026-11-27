@@ -1279,8 +1279,11 @@ impl LocalTickInterp {
         } else {
             0.0
         };
-        let render_time = render_time_ms as f32 + sub;
-        let alpha = ((render_time - self.curr_time_ms as f32) / span as f32).clamp(0.0, 1.0);
+        // Subtract in integer milliseconds first: server times on a long-running server are
+        // ~1e9 ms, where `f32` resolution is 64 ms, which collapsed `alpha` to 0 / 1 (the view
+        // froze for a frame then jumped a whole tick while moving).
+        let since_tick = render_time_ms.saturating_sub(self.curr_time_ms) as f32 + sub;
+        let alpha = (since_tick / span as f32).clamp(0.0, 1.0);
         prev.lerp(curr, alpha)
     }
 }

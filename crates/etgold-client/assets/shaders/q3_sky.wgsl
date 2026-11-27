@@ -72,6 +72,7 @@ const SKY_FLAG_SDR_GRADING: u32 = 1u << 5u;
 const SKY_FLAG_NEARBOX: u32 = 1u << 6u;
 const SKY_FLAG_RADIAL: u32 = 1u << 7u;
 const SKY_FLAG_VIEW_CENTRED: u32 = 1u << 8u;
+const SKY_FLAG_CLEAR_FOG: u32 = 1u << 9u;
 
 // Mirrors `SKY_FACE_RADIUS` / `SKY_VIEW_RADIUS` in `render/sky.rs`.
 const SKY_FACE_RADIUS: f32 = 22800.0;
@@ -372,6 +373,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     } else if (sky.flags & SKY_FLAG_FAST) != 0u {
         color = vec4<f32>(sky.fog.rgb, 1.0);
     } else {
+        if (sky.flags & SKY_FLAG_CLEAR_FOG) != 0u {
+            color = vec4<f32>(sky.fog.rgb, 1.0);
+        }
         let time_sec = select(globals.time, sky.params.x, sky.params.x >= 0.0);
         let dir = normalize(sky_bevy_to_et(in.world_position.xyz - view.world_position));
         let side_st = sky_side_st(dir);
