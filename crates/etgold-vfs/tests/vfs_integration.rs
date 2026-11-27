@@ -475,15 +475,23 @@ fn layer_precedence_extension_override_and_pure_pak_status() {
     write_synthetic_pk3(
         &base.join("etmain/pak0.pk3"),
         &[],
-        &[("textures/snow/ground.tga", b"stock-tga", CompressionMethod::Stored)],
+        &[(
+            "textures/snow/ground.tga",
+            b"stock-tga",
+            CompressionMethod::Stored,
+        )],
     );
     write_synthetic_pk3(
         &managed,
         &[],
-        &[("textures/snow/ground.jpg", b"hd-jpg", CompressionMethod::Stored)],
+        &[(
+            "textures/snow/ground.jpg",
+            b"hd-jpg",
+            CompressionMethod::Stored,
+        )],
     );
     let config = VfsConfig::new(&base, &home, "etmain");
-    let mut vfs = Vfs::mount_with_home_etmain_paks(config, &[managed.clone()]).unwrap();
+    let mut vfs = Vfs::mount_with_home_etmain_paks(config, std::slice::from_ref(&managed)).unwrap();
     let candidates = ["textures/snow/ground.tga", "textures/snow/ground.jpg"];
 
     // Unpure: higher-precedence HD pack's .jpg overrides stock pak0's .tga.

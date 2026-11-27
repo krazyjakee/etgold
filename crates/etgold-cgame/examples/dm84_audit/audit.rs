@@ -425,8 +425,11 @@ fn extract_entity_event_variants(pattern: &str) -> Vec<String> {
 /// non-empty handler arm elsewhere in the file.
 ///
 /// `EntityEvent::None` (`EV_NONE`), `EntityEvent::Unknown` (caught separately by
-/// [`AuditReport::unknown_events`]), and `EntityEvent::MortarImpact` / `EntityEvent::MortarMiss`
-/// (HUD-only mortar markers whose blast/sound arrive via `EV_MISSILE_MISS`, `#406`) are exempt.
+/// [`AuditReport::unknown_events`]), `EntityEvent::MortarImpact` / `EntityEvent::MortarMiss`
+/// (HUD-only mortar markers whose blast/sound arrive via `EV_MISSILE_MISS`, `#406`), and
+/// `EntityEvent::BodyDp` / `EntityEvent::LoseHat` / `EntityEvent::OilSlickRemove` /
+/// `EntityEvent::Pain` (handled outside `EventDispatcher` or silent/VFX-free in ET:Legacy
+/// `cg_event.c`) are exempt.
 pub fn scan_noop_entity_events(src: &str) -> BTreeSet<String> {
     let code = strip_comments_and_strings(strip_test_module(src));
     let bytes = code.as_bytes();
@@ -492,7 +495,14 @@ pub fn scan_noop_entity_events(src: &str) -> BTreeSet<String> {
         .filter(|v| {
             !matches!(
                 v.as_str(),
-                "None" | "Unknown" | "MortarImpact" | "MortarMiss"
+                "None"
+                    | "Unknown"
+                    | "MortarImpact"
+                    | "MortarMiss"
+                    | "BodyDp"
+                    | "LoseHat"
+                    | "OilSlickRemove"
+                    | "Pain"
             ) && !handled.contains(v)
         })
         .collect()

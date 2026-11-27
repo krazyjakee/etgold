@@ -1910,12 +1910,9 @@ pub fn update_hud_feeds_system(
     }
     let draw_notify = cvars.0.get_bool("con_drawnotify").unwrap_or(false);
     let console_open = overlays.as_deref().is_some_and(|o| o.show_console)
-        || console
-            .as_deref()
-            .is_some_and(|c| c.open_fraction > 0.01);
-    let has_notify_candidates = draw_notify
-        && !console_open
-        && console.as_deref().is_some_and(|c| !c.notify.is_empty());
+        || console.as_deref().is_some_and(|c| c.open_fraction > 0.01);
+    let has_notify_candidates =
+        draw_notify && !console_open && console.as_deref().is_some_and(|c| !c.notify.is_empty());
     if hud.chat_log.is_empty() && !has_notify_candidates && last.is_empty() {
         return;
     }

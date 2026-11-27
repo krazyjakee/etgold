@@ -4048,11 +4048,9 @@ pub fn sync_live_entities_system(
             }
             EntityVisualKind::Beam => {
                 let (start_et, end_et) = match state {
-                    Some(s) => beam_endpoints_at(
-                        s,
-                        frame.cg_time_ms,
-                        session.cgame.interpolator.splines(),
-                    ),
+                    Some(s) => {
+                        beam_endpoints_at(s, frame.cg_time_ms, session.cgame.interpolator.splines())
+                    }
                     None => (*origin, *origin + glam::Vec3::X * 32.0),
                 };
                 let start_bevy = et_to_bevy_pos(start_et);

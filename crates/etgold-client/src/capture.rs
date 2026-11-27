@@ -690,6 +690,7 @@ fn screenshot_capture_system(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn benchmark_frames_system(
     launch: Res<LaunchArgs>,
     time: Res<Time<Real>>,

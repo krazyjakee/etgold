@@ -135,7 +135,10 @@ fn cmd_path(ctx: &mut CmdContext<'_>, _args: &CmdArgs) {
     };
     let cfg = vfs.config();
     let mode = if vfs.is_pure() { "sv_pure 1" } else { "unpure" };
-    ctx.print(format!("Current search path ({mode}, fs_game={}):", cfg.fs_game));
+    ctx.print(format!(
+        "Current search path ({mode}, fs_game={}):",
+        cfg.fs_game
+    ));
     if !cfg.home_path.as_os_str().is_empty() {
         ctx.print(format!("  home: {}", cfg.home_path.display()));
     }
@@ -162,7 +165,11 @@ fn cmd_path(ctx: &mut CmdContext<'_>, _args: &CmdArgs) {
         paks.len()
     ));
     for (pak, active) in paks {
-        let suffix = if active { "" } else { " ^3[blocked by sv_pure]" };
+        let suffix = if active {
+            ""
+        } else {
+            " ^3[blocked by sv_pure]"
+        };
         ctx.print(format!(
             "  {}/{}.pk3 ({} files){suffix}",
             pak.game_dir, pak.name, pak.entry_count

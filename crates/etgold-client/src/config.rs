@@ -254,8 +254,7 @@ pub fn mount_vfs(
 ) -> bool {
     match build_vfs(config.clone()) {
         Ok(vfs) => {
-            let hd_textures =
-                crate::ui::hd_textures::active_pack_state(&config.home_path, &vfs);
+            let hd_textures = crate::ui::hd_textures::active_pack_state(&config.home_path, &vfs);
             info!(
                 base = %config.base_path.display(),
                 home = %config.home_path.display(),
