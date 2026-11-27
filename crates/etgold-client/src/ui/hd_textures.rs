@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use bevy::prelude::*;
 use bevy_egui::egui;
 use etgold_net::ConnectionState;
+use etgold_vfs::Vfs;
 use zip::ZipArchive;
 
 use crate::bridge::ClientGameSession;
@@ -69,6 +70,39 @@ pub(crate) fn enabled_paks(home: &Path) -> Option<[PathBuf; 2]> {
     (!home.as_os_str().is_empty() && pack_status(home) == PackStatus::Enabled).then(|| {
         let installed = pack_root(home).join("installed");
         PAKS.map(|(name, _)| installed.join(name))
+    })
+}
+
+/// Live mount / `sv_pure` status of an enabled HD texture pack in the currently mounted VFS.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ActivePackState {
+    /// All pack archives are mounted and active in the current VFS.
+    Active,
+    /// Pack archives are mounted, but `sv_pure 1` on the connected server does not allow them.
+    BlockedByPureServer,
+    /// Pack is enabled on disk, but not mounted in the current VFS.
+    NotMounted,
+}
+
+/// Inspects whether the enabled HD pack archives are actually active in `vfs`.
+#[must_use]
+pub(crate) fn active_pack_state(home: &Path, vfs: &Vfs) -> Option<ActivePackState> {
+    let paks = enabled_paks(home)?;
+    let mut all_mounted = true;
+    let mut any_blocked = false;
+    for path in &paks {
+        match vfs.is_pak_path_active(path) {
+            Some(true) => {}
+            Some(false) => any_blocked = true,
+            None => all_mounted = false,
+        }
+    }
+    Some(if !all_mounted {
+        ActivePackState::NotMounted
+    } else if any_blocked {
+        ActivePackState::BlockedByPureServer
+    } else {
+        ActivePackState::Active
     })
 }
 
@@ -474,6 +508,7 @@ pub(super) fn render_options(
     ui: &mut egui::Ui,
     pack: &mut HdTextures,
     home: Option<&Path>,
+    vfs: Option<&Vfs>,
     can_manage: bool,
 ) {
     et_subwindow(ui, "HD TEXTURES", |ui| {
@@ -486,12 +521,40 @@ pub(super) fn render_options(
 
         let status = pack_status(home);
         if pack.job.is_none() {
-            ui.label(match status {
-                PackStatus::Missing => "Not installed",
-                PackStatus::Incomplete => "Installation incomplete",
-                PackStatus::Disabled => "Installed · Disabled",
-                PackStatus::Enabled => "Installed · Enabled",
-            });
+            match status {
+                PackStatus::Missing => {
+                    ui.label("Not installed");
+                }
+                PackStatus::Incomplete => {
+                    ui.colored_label(egui_colors::ACCENT_GOLD, "Installation incomplete");
+                }
+                PackStatus::Disabled => {
+                    ui.label("Installed · Disabled");
+                }
+                PackStatus::Enabled => match vfs.and_then(|v| active_pack_state(home, v)) {
+                    Some(ActivePackState::Active) => {
+                        ui.colored_label(
+                            egui_colors::ACCENT_COMPATIBLE,
+                            "Installed · Enabled · Active",
+                        );
+                    }
+                    Some(ActivePackState::BlockedByPureServer) => {
+                        ui.colored_label(
+                            egui_colors::ACCENT_GOLD,
+                            "Installed · Enabled · Blocked by pure server",
+                        );
+                    }
+                    Some(ActivePackState::NotMounted) => {
+                        ui.colored_label(
+                            egui_colors::ACCENT_GOLD,
+                            "Installed · Enabled · Not loaded (restart to apply)",
+                        );
+                    }
+                    None => {
+                        ui.label("Installed · Enabled");
+                    }
+                },
+            }
         }
         render_install_status(ui, pack);
         if !can_manage {

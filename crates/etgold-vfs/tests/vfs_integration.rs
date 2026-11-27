@@ -466,6 +466,45 @@ fn managed_etmain_paks_follow_overlay_and_pure_precedence() {
     assert_eq!(vfs.read_bytes(texture).unwrap(), b"hd");
 }
 
+#[test]
+fn layer_precedence_extension_override_and_pure_pak_status() {
+    let tmp = TestDir::new("hd_ext_precedence");
+    let base = tmp.path().join("base");
+    let home = tmp.path().join("home");
+    let managed = home.join("managed/z_hdet.pk3");
+    write_synthetic_pk3(
+        &base.join("etmain/pak0.pk3"),
+        &[],
+        &[("textures/snow/ground.tga", b"stock-tga", CompressionMethod::Stored)],
+    );
+    write_synthetic_pk3(
+        &managed,
+        &[],
+        &[("textures/snow/ground.jpg", b"hd-jpg", CompressionMethod::Stored)],
+    );
+    let config = VfsConfig::new(&base, &home, "etmain");
+    let mut vfs = Vfs::mount_with_home_etmain_paks(config, &[managed.clone()]).unwrap();
+    let candidates = ["textures/snow/ground.tga", "textures/snow/ground.jpg"];
+
+    // Unpure: higher-precedence HD pack's .jpg overrides stock pak0's .tga.
+    assert_eq!(vfs.is_pak_path_active(&managed), Some(true));
+    let (resolved, bytes) = vfs.read_first_by_layer_precedence(&candidates).unwrap();
+    assert_eq!(resolved, "textures/snow/ground.jpg");
+    assert_eq!(bytes, b"hd-jpg");
+
+    // Pure server allowing only pak0: HD pack is reported blocked and stock .tga is used.
+    let stock = vfs
+        .paks()
+        .into_iter()
+        .find(|pak| pak.name == "pak0")
+        .unwrap();
+    vfs.set_pure_server(42, &[stock.checksum], &["etmain/pak0".to_owned()]);
+    assert_eq!(vfs.is_pak_path_active(&managed), Some(false));
+    let (resolved, bytes) = vfs.read_first_by_layer_precedence(&candidates).unwrap();
+    assert_eq!(resolved, "textures/snow/ground.tga");
+    assert_eq!(bytes, b"stock-tga");
+}
+
 /// #254: ET:Legacy `FS_Startup` adds `fs_basegame` between `etmain` and `fs_game`, in both
 /// `fs_homepath` and `fs_basepath`.
 #[test]

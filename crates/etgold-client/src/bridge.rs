@@ -161,9 +161,11 @@ fn install_vfs(
     config: VfsConfig,
 ) -> Result<(), String> {
     let vfs = crate::config::build_vfs(config.clone()).map_err(|e| e.to_string())?;
+    let hd_textures = crate::ui::hd_textures::active_pack_state(&config.home_path, &vfs);
     info!(
         base = %config.base_path.display(),
         game = %config.fs_game,
+        ?hd_textures,
         "Mounted ETGold VFS"
     );
     let shaders = Arc::new(ShaderLibrary::load_from_vfs(&vfs));

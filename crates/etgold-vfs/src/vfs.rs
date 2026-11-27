@@ -401,6 +401,34 @@ impl Vfs {
         self.pk3_layers.iter().map(|p| p.info.clone()).collect()
     }
 
+    /// Snapshot of all mounted `.pk3` archives in precedence order paired with whether each pak is
+    /// active under the current `sv_pure` state (`true` when unpure or allowed by `sv_paks`).
+    #[must_use]
+    pub fn pak_statuses(&self) -> Vec<(PakInfo, bool)> {
+        self.pk3_layers
+            .iter()
+            .enumerate()
+            .map(|(idx, p)| {
+                let active = !self.is_pure || self.pure_pk3_indices.contains(&idx);
+                (p.info.clone(), active)
+            })
+            .collect()
+    }
+
+    /// Returns whether a `.pk3` at `path` is mounted and active in this VFS:
+    /// - `None`: not mounted in this VFS
+    /// - `Some(true)`: mounted and active (`sv_pure 0`, or allowed by `sv_paks`)
+    /// - `Some(false)`: mounted, but blocked by `sv_pure 1`.
+    #[must_use]
+    pub fn is_pak_path_active(&self, path: &Path) -> Option<bool> {
+        let target = canonical_or_owned(path);
+        self.pk3_layers
+            .iter()
+            .enumerate()
+            .find(|(_, p)| canonical_or_owned(&p.info.path) == target)
+            .map(|(idx, _)| !self.is_pure || self.pure_pk3_indices.contains(&idx))
+    }
+
     /// Snapshot of the current [`PureState`].
     #[must_use]
     pub fn pure_state(&self) -> PureState {
@@ -542,6 +570,80 @@ impl Vfs {
         }
 
         Err(VfsError::NotFound(normalized.into_owned()))
+    }
+
+    /// Reads the highest-precedence match among `candidates` (e.g. a texture stem with multiple
+    /// image extensions).
+    ///
+    /// Evaluates layers in W:ET precedence order first (so a higher-priority pak such as an HD
+    /// texture pack or mod shipping `.jpg` overrides a lower-priority pak's `.tga`), breaking ties
+    /// within the same layer by `candidates` order. Respects `sv_pure 1` and `sv_paks` ordering.
+    pub fn read_first_by_layer_precedence<'a, S: AsRef<str>>(
+        &self,
+        candidates: &'a [S],
+    ) -> Result<(&'a str, Vec<u8>), VfsError> {
+        let normalized: Vec<(usize, _)> = candidates
+            .iter()
+            .enumerate()
+            .filter_map(|(i, c)| {
+                normalize_vfs_path_cow(c.as_ref())
+                    .ok()
+                    .map(|norm| (i, norm))
+            })
+            .collect();
+        if normalized.is_empty() {
+            return Err(VfsError::NotFound(String::new()));
+        }
+
+        if self.is_pure {
+            for &pk3_idx in &self.pure_pk3_indices {
+                let pk3 = &self.pk3_layers[pk3_idx];
+                for &(orig_idx, ref key) in &normalized {
+                    if let Some(&zip_index) = pk3.entries.get(key.as_ref()) {
+                        let bytes = read_pk3_entry(pk3, zip_index)?;
+                        self.record_pk3_referenced(pk3, key.as_ref());
+                        return Ok((candidates[orig_idx].as_ref(), bytes));
+                    }
+                }
+            }
+            for &(orig_idx, ref key) in &normalized {
+                if let Some(disk_path) = self.pure_exempt_loose_file(key.as_ref()) {
+                    return Ok((candidates[orig_idx].as_ref(), fs::read(disk_path)?));
+                }
+            }
+            if let Some((_, key)) = normalized
+                .iter()
+                .find(|(_, key)| self.exists_in_any_unfiltered_layer(key.as_ref()))
+            {
+                return Err(VfsError::PureViolation(key.as_ref().to_owned()));
+            }
+            return Err(VfsError::NotFound(normalized[0].1.as_ref().to_owned()));
+        }
+
+        for &layer in &self.ordered_layers {
+            match layer {
+                LayerIndex::Dir(idx) => {
+                    let dir = &self.dir_layers[idx];
+                    for &(orig_idx, ref key) in &normalized {
+                        if let Some(disk_path) = resolve_loose_file(dir, key.as_ref()) {
+                            return Ok((candidates[orig_idx].as_ref(), fs::read(disk_path)?));
+                        }
+                    }
+                }
+                LayerIndex::Pk3(idx) => {
+                    let pk3 = &self.pk3_layers[idx];
+                    for &(orig_idx, ref key) in &normalized {
+                        if let Some(&zip_index) = pk3.entries.get(key.as_ref()) {
+                            let bytes = read_pk3_entry(pk3, zip_index)?;
+                            self.record_pk3_referenced(pk3, key.as_ref());
+                            return Ok((candidates[orig_idx].as_ref(), bytes));
+                        }
+                    }
+                }
+            }
+        }
+
+        Err(VfsError::NotFound(normalized[0].1.as_ref().to_owned()))
     }
 
     #[inline]
