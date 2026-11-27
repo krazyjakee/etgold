@@ -43,6 +43,16 @@ pub const CREDITS: &[(&str, &[&str])] = &[
 /// Built-in changelog: `(version, entries)`, newest first.
 pub const CHANGELOG: &[(&str, &[&str])] = &[
     (
+        "0.1.4",
+        &[
+            "Redesigned intermission debriefing and map vote to match W:ET 4-panel layout",
+            "Rendering performance gains: bindless materials, batched world/models, tuned SSAO",
+            "Added Visual Lab CRT monitor shader, VFS path command, and simplified wounded prompt",
+            "Fixed HD texture VFS precedence, fog-cleared skies, beam UVs, and tick interp",
+            "Matched W:ET knife, breakable, spark, and mortar VFX; fixed modals and chat notify",
+        ],
+    ),
+    (
         "0.1.3",
         &[
             "Aligned menus, Limbo, loading dossier, scoreboard, and backdrop with original W:ET style",
