@@ -577,8 +577,7 @@ fn connect_to_hostname_and_reconnect() {
 
 #[test]
 fn connect_to_ipv6_literal_rebinds_socket_family() {
-    let Ok(server) =
-        UdpTransport::bind("[::1]:0".parse().unwrap(), UdpTransportConfig::default())
+    let Ok(server) = UdpTransport::bind("[::1]:0".parse().unwrap(), UdpTransportConfig::default())
     else {
         eprintln!("SKIP: IPv6 loopback unavailable");
         return;

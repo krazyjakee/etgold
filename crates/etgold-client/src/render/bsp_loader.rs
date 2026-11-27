@@ -1210,13 +1210,8 @@ impl TextureCache {
                     (generate_multiscale_normal_map(rgba), None)
                 };
                 if let Some(handle) = h_handle {
-                    self.heights.insert(
-                        base_key.clone(),
-                        CachedImage {
-                            handle,
-                            generation,
-                        },
-                    );
+                    self.heights
+                        .insert(base_key.clone(), CachedImage { handle, generation });
                 }
                 images.add_image(self.with_mips(normal_img))
             } else {
@@ -4278,7 +4273,9 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
                 && let Some(def) = def
                 && map_alpha_mode(def) == AlphaMode::Opaque
             {
-                *opaque_cull_counts.entry(map_cull_mode(def.cull)).or_insert(0) += 1;
+                *opaque_cull_counts
+                    .entry(map_cull_mode(def.cull))
+                    .or_insert(0) += 1;
             }
             let (lightmap, lightmap_uv_rect) = match lm_binding {
                 Some((image, rect)) => (Some(image), rect),
@@ -4956,7 +4953,10 @@ fn commit_prepared_map(prepared: PreparedMap, params: &mut MapLoaderParams) {
                         .clone();
                     (Handle::default(), Some(shadow_mat))
                 } else {
-                    (get_or_build_material(part.shader_idx, part.has_lightmap), None)
+                    (
+                        get_or_build_material(part.shader_idx, part.has_lightmap),
+                        None,
+                    )
                 };
                 SubmodelMeshPart {
                     material,

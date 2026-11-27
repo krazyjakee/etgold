@@ -40,9 +40,8 @@ use crate::ui::stats::{
     PlayerStats, SKILL_NAMES, StatsState, UiServerCommand, WEAPON_STATS_INFO, request_statsdump,
 };
 use crate::ui::theme::{
-    egui_colors, et_button, et_close_x_button, et_ingame_frame, et_primary_button,
-    et_progress_bar, et_subwindow, et_tab_button, et_titlebar, label_quake_colored,
-    paint_et_titlebar_bg,
+    egui_colors, et_button, et_close_x_button, et_primary_button, et_progress_bar, et_tab_button,
+    label_quake_colored, paint_et_titlebar_bg,
 };
 use crate::ui::vfs_assets::{
     UiVfsImages, class_icon_path, egui_texture, ensure_levelshot_loaded, rank_icon_path,
@@ -1363,8 +1362,8 @@ fn chat_panel(
 
         // `CG_Debriefing_ReadyButton_Draw`: READY (M:SS) or (M:SS) when ready / mapvote.
         let mapvote = state.match_info.gametype == GT_WOLF_MAPVOTE;
-        let timer_str = intermission_time_left_secs(state)
-            .map(|s| format!("({}:{:02})", s / 60, s % 60));
+        let timer_str =
+            intermission_time_left_secs(state).map(|s| format!("({}:{:02})", s / 60, s % 60));
         let ready_w = 98.0;
         let send_w = 54.0;
         let edit_w = (avail_w - 86.0 - send_w - ready_w - 16.0).max(90.0);
@@ -1450,8 +1449,8 @@ fn skills_panel(ui: &mut egui::Ui, state: &CGameState, db: &DebriefingState, ico
     let name_w = if compact { 24.0 } else { 88.0 };
     const STARS_W: f32 = 46.0;
     let lvl_w = if compact { 32.0 } else { 52.0 };
-    let bar_w = (avail_w - (MEDAL_W + name_w + STARS_W + lvl_w) - COL_SPACING_X * 4.0 - 4.0)
-        .max(48.0);
+    let bar_w =
+        (avail_w - (MEDAL_W + name_w + STARS_W + lvl_w) - COL_SPACING_X * 4.0 - 4.0).max(48.0);
     egui::Grid::new("db_skills_grid")
         .num_columns(5)
         .min_col_width(14.0)
@@ -2008,15 +2007,7 @@ pub fn render_debriefing_system(
                     render_scoreboard_panel(ui, state, db, &icons, inner_w, main_h, &mut sends);
                 }
                 DebriefPanel::Awards => {
-                    render_awards_panel(
-                        ui,
-                        state,
-                        db,
-                        &icons,
-                        preview_levelshot,
-                        inner_w,
-                        main_h,
-                    );
+                    render_awards_panel(ui, state, db, &icons, preview_levelshot, inner_w, main_h);
                 }
                 DebriefPanel::Stats => {
                     render_stats_panel(ui, state, db, &icons, inner_w, main_h, &mut sends);
@@ -2044,9 +2035,14 @@ pub fn render_debriefing_system(
                 db_panel_window(ui, "CHAT", egui::vec2(chat_w, BOTTOM_H), |ui, body_h| {
                     chat_panel(ui, state, db, ready, body_h, &mut chat_out, &mut sends);
                 });
-                db_panel_window(ui, "PANELS", egui::vec2(panels_w, BOTTOM_H), |ui, body_h| {
-                    render_panels_nav(ui, db, show_map_vote, voted, pulse_secs, body_h);
-                });
+                db_panel_window(
+                    ui,
+                    "PANELS",
+                    egui::vec2(panels_w, BOTTOM_H),
+                    |ui, body_h| {
+                        render_panels_nav(ui, db, show_map_vote, voted, pulse_secs, body_h);
+                    },
+                );
             });
         });
     if close {
@@ -2087,7 +2083,10 @@ fn render_title_bar(
     let meta = if map_upper.is_empty() {
         gametype_label(state.match_info.gametype).to_owned()
     } else {
-        format!("{map_upper}  •  {}", gametype_label(state.match_info.gametype))
+        format!(
+            "{map_upper}  •  {}",
+            gametype_label(state.match_info.gametype)
+        )
     };
 
     ui.allocate_ui_with_layout(
@@ -2497,9 +2496,14 @@ fn render_awards_panel(
         } else {
             "MISSION"
         };
-        db_panel_window(ui, mission_title, egui::vec2(left_w, height), |ui, body_h| {
-            render_mission_panel(ui, state, db, icons, preview_levelshot, body_h);
-        });
+        db_panel_window(
+            ui,
+            mission_title,
+            egui::vec2(left_w, height),
+            |ui, body_h| {
+                render_mission_panel(ui, state, db, icons, preview_levelshot, body_h);
+            },
+        );
 
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
@@ -2626,9 +2630,14 @@ fn render_stats_panel(
 
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = COL_GAP;
-        db_panel_window(ui, "PLAYER STATS", egui::vec2(left_w, height), |ui, body_h| {
-            render_player_stats_card(ui, state, db, icons, body_h);
-        });
+        db_panel_window(
+            ui,
+            "PLAYER STATS",
+            egui::vec2(left_w, height),
+            |ui, body_h| {
+                render_player_stats_card(ui, state, db, icons, body_h);
+            },
+        );
         db_panel_window(ui, "PLAYERS", egui::vec2(right_w, height), |ui, body_h| {
             player_list(ui, state, db, icons, body_h, sends);
         });
@@ -2763,9 +2772,7 @@ fn render_player_stats_card(
                             });
                             fixed_cell(ui, HITS_W, 15.0, |ui| {
                                 ui.label(
-                                    egui::RichText::new(hits.to_string())
-                                        .monospace()
-                                        .size(10.5),
+                                    egui::RichText::new(hits.to_string()).monospace().size(10.5),
                                 );
                             });
                             fixed_cell(ui, KILLS_W, 15.0, |ui| {
@@ -2908,9 +2915,7 @@ fn player_list(
                         ] {
                             fixed_cell(ui, STAT_W, 16.0, |ui| {
                                 ui.label(
-                                    egui::RichText::new(val.to_string())
-                                        .monospace()
-                                        .size(10.5),
+                                    egui::RichText::new(val.to_string()).monospace().size(10.5),
                                 );
                             });
                         }
@@ -3348,10 +3353,7 @@ fn render_map_vote_info_pane(
     width: f32,
     height: f32,
 ) {
-    let sel_idx = mv
-        .selected_map
-        .filter(|&i| i < mv.maps.len())
-        .unwrap_or(0);
+    let sel_idx = mv.selected_map.filter(|&i| i < mv.maps.len()).unwrap_or(0);
     let Some(entry) = mv.maps.get(sel_idx) else {
         return;
     };
@@ -3404,10 +3406,7 @@ fn render_map_vote_info_pane(
                                                 .color(egui_colors::TEXT_MUTED),
                                         );
                                         ui.label(
-                                            egui::RichText::new(v)
-                                                .size(10.5)
-                                                .monospace()
-                                                .color(c),
+                                            egui::RichText::new(v).size(10.5).monospace().color(c),
                                         );
                                         ui.end_row();
                                     };
@@ -3904,9 +3903,7 @@ mod tests {
             db.modinfo.contains(r"\R\2"),
             "reset_round must keep CS_MODINFO for the intermission"
         );
-        db.apply_server_command(&tok(
-            "immaplist 16 oasis 0 2 5 0.512 goldrush 3 4 9 0.487",
-        ));
+        db.apply_server_command(&tok("immaplist 16 oasis 0 2 5 0.512 goldrush 3 4 9 0.487"));
         assert!(db.map_vote.multi);
         assert_eq!(db.map_vote.maps.len(), 2);
         assert_eq!(db.map_vote.maps[0].bsp, "oasis");
@@ -3958,9 +3955,7 @@ mod tests {
         // History, min_age, biases, and popularity fraction.
         let mut db = DebriefingState::default();
         db.apply_server_command(&tok(r"cs 40 \R\2"));
-        db.apply_server_command(&tok(
-            "immaplist 0 oasis 0 2 5 0.540 goldrush 1 4 10 0.430",
-        ));
+        db.apply_server_command(&tok("immaplist 0 oasis 0 2 5 0.540 goldrush 1 4 10 0.430"));
         db.apply_server_command(&tok("immaphistory 0 1 1 0 1 1"));
         db.apply_server_command(&tok("imvotetally 2 6 3 1 1"));
         assert_eq!(db.map_vote.min_age, 3);

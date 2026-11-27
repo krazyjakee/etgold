@@ -856,15 +856,19 @@ impl FramePhaseTelemetry {
         let pre_ms = pre_end.saturating_duration_since(first).as_secs_f32() * 1000.0;
         let update_ms = post_start.saturating_duration_since(pre_end).as_secs_f32() * 1000.0;
         let post_ms = now.saturating_duration_since(post_start).as_secs_f32() * 1000.0;
-        let post_pre_xform_ms = post_xform.saturating_duration_since(post_start).as_secs_f32() * 1000.0;
-        let post_xform_vis_ms = post_vis.saturating_duration_since(post_xform).as_secs_f32() * 1000.0;
+        let post_pre_xform_ms = post_xform
+            .saturating_duration_since(post_start)
+            .as_secs_f32()
+            * 1000.0;
+        let post_xform_vis_ms =
+            post_vis.saturating_duration_since(post_xform).as_secs_f32() * 1000.0;
         let post_after_vis_ms = now.saturating_duration_since(post_vis).as_secs_f32() * 1000.0;
-        let gap_ms = self
-            .prev_last_at
-            .map_or(0.0, |p| first.saturating_duration_since(p).as_secs_f32() * 1000.0);
-        let total_ms = self
-            .prev_last_at
-            .map_or(main_ms, |p| now.saturating_duration_since(p).as_secs_f32() * 1000.0);
+        let gap_ms = self.prev_last_at.map_or(0.0, |p| {
+            first.saturating_duration_since(p).as_secs_f32() * 1000.0
+        });
+        let total_ms = self.prev_last_at.map_or(main_ms, |p| {
+            now.saturating_duration_since(p).as_secs_f32() * 1000.0
+        });
 
         self.prev_last_at = Some(now);
         self.last_total_ms = total_ms;
@@ -1149,14 +1153,16 @@ impl Plugin for FramePacingPlugin {
                 .add_systems(
                     bevy::core_pipeline::schedule::Core3d,
                     (
-                        c3d_mark_prepass.before(bevy::core_pipeline::schedule::Core3dSystems::Prepass),
+                        c3d_mark_prepass
+                            .before(bevy::core_pipeline::schedule::Core3dSystems::Prepass),
                         c3d_mark_main
                             .after(bevy::core_pipeline::schedule::Core3dSystems::Prepass)
                             .before(bevy::core_pipeline::schedule::Core3dSystems::MainPass),
                         c3d_mark_post
                             .after(bevy::core_pipeline::schedule::Core3dSystems::MainPass)
                             .before(bevy::core_pipeline::schedule::Core3dSystems::EarlyPostProcess),
-                        c3d_mark_end.after(bevy::core_pipeline::schedule::Core3dSystems::PostProcess),
+                        c3d_mark_end
+                            .after(bevy::core_pipeline::schedule::Core3dSystems::PostProcess),
                     ),
                 );
         }
@@ -1419,8 +1425,9 @@ fn record_pace_result(
         // Log individual hitches (>25 ms) with exact Main/Gap/Render breakdown (rate-limited).
         if let Some(t) = telemetry.as_deref_mut()
             && t.last_total_ms >= 25.0
-            && t.last_hitch_log_at
-                .is_none_or(|prev| res.release.saturating_duration_since(prev) >= Duration::from_millis(250))
+            && t.last_hitch_log_at.is_none_or(|prev| {
+                res.release.saturating_duration_since(prev) >= Duration::from_millis(250)
+            })
         {
             t.last_hitch_log_at = Some(res.release);
             let r = t.last_render;

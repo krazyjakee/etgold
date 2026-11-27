@@ -1503,8 +1503,7 @@ pub fn update_sky_system(
             fog_state.as_deref().and_then(|fs| {
                 let mut spec = fs.effective()?;
                 if !(fs.underwater && fs.water.is_some()) && mood_on {
-                    spec.color =
-                        super::visual_lab::mood::apply_mood_to_fog_color(spec.color, mood);
+                    spec.color = super::visual_lab::mood::apply_mood_to_fog_color(spec.color, mood);
                 }
                 let c = Color::srgb(
                     spec.color.x.clamp(0.0, 1.0),

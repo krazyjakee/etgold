@@ -1017,10 +1017,9 @@ pub fn route_cgame_vfx(out: &CGameOutput, ctx: &VfxRouteCtx<'_>, rng: &mut u32) 
                     color: Color::srgba(1.0, 0.9, 0.6, 0.8),
                 }
             }
-            VfxKind::ImpactSparks if is_pure_spark_tint(ev.color) => SpawnVfxEvent::ToolSparks {
-                pos,
-                normal: dir,
-            },
+            VfxKind::ImpactSparks if is_pure_spark_tint(ev.color) => {
+                SpawnVfxEvent::ToolSparks { pos, normal: dir }
+            }
             VfxKind::ImpactSparks if !is_spark_tint(ev.color) => SpawnVfxEvent::Debris {
                 pos,
                 normal: dir,

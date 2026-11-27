@@ -5899,12 +5899,7 @@ mod tests {
                 "{weapon:?} player stab must never emit an explosion"
             );
             assert!(flesh_out.lights.is_empty());
-            assert!(
-                flesh_out
-                    .vfx
-                    .iter()
-                    .any(|v| v.kind == VfxKind::BloodImpact)
-            );
+            assert!(flesh_out.vfx.iter().any(|v| v.kind == VfxKind::BloodImpact));
             assert!(
                 flesh_out
                     .decals

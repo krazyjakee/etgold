@@ -491,11 +491,16 @@ fn merge_static_gamemodel_meshes(
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
     mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
     if vert_count <= usize::from(u16::MAX) {
-        mesh.insert_indices(Indices::U16(indices.into_iter().map(|i| i as u16).collect()));
+        mesh.insert_indices(Indices::U16(
+            indices.into_iter().map(|i| i as u16).collect(),
+        ));
     } else {
         mesh.insert_indices(Indices::U32(indices));
     }
-    Some((mesh, PvsCluster::from_clusters(clusters.into_iter().collect())))
+    Some((
+        mesh,
+        PvsCluster::from_clusters(clusters.into_iter().collect()),
+    ))
 }
 
 /// Spawns client-side `misc_gamemodel`s when a new BSP is loaded (tagged [`MapEntity`] so the
@@ -555,8 +560,10 @@ pub fn spawn_misc_gamemodels_system(
     let use_directional = !bsp.light_grid.is_empty();
 
     const STATIC_GM_CELL_SIZE: f32 = 4096.0;
-    let mut static_buckets: HashMap<([i32; 3], StaticGameModelMatKey, bool), StaticGameModelBucket> =
-        HashMap::new();
+    let mut static_buckets: HashMap<
+        ([i32; 3], StaticGameModelMatKey, bool),
+        StaticGameModelBucket,
+    > = HashMap::new();
     let mut merged_instances = 0usize;
     let mut merged_batches = 0usize;
 
@@ -580,7 +587,9 @@ pub fn spawn_misc_gamemodels_system(
         };
         let parts = cache
             .entry(cache_key)
-            .or_insert_with(|| load_lod_parts_with_skin(&spawn.model, spawn.skin.as_deref(), &mut ctx))
+            .or_insert_with(|| {
+                load_lod_parts_with_skin(&spawn.model, spawn.skin.as_deref(), &mut ctx)
+            })
             .clone();
 
         // Single-LOD models with only static opaque/masked non-deformed surfaces can merge
@@ -591,7 +600,9 @@ pub fn spawn_misc_gamemodels_system(
             let surfaces = &parts.0[0];
             let all_batchable = !surfaces.is_empty()
                 && surfaces.iter().all(|(mesh, template)| {
-                    !ctx.material_animations.model_deforms.contains_key(&mesh.id())
+                    !ctx.material_animations
+                        .model_deforms
+                        .contains_key(&mesh.id())
                         && is_static_batchable_material(template, ctx.materials, ctx.q3_materials)
                 });
             if all_batchable {
@@ -606,8 +617,7 @@ pub fn spawn_misc_gamemodels_system(
                 };
                 let unclustered = cluster < 0;
                 for (mesh, template) in surfaces {
-                    let receives_lg =
-                        template.receives_lightgrid(ctx.materials, ctx.q3_materials);
+                    let receives_lg = template.receives_lightgrid(ctx.materials, ctx.q3_materials);
                     let material = match ctx.material_cache.as_deref_mut() {
                         Some(model_cache) if receives_lg => template.lightgrid_variant(
                             flat_key,
@@ -734,9 +744,7 @@ pub fn spawn_misc_gamemodels_system(
 
     debug!(
         count = spawns.len(),
-        merged_instances,
-        merged_batches,
-        "spawned client-side misc_gamemodels"
+        merged_instances, merged_batches, "spawned client-side misc_gamemodels"
     );
 }
 

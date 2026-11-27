@@ -1741,15 +1741,17 @@ mod tests {
             ..default()
         };
 
-        let img =
-            ensure_ui_image(&res, "sprites/cm_medic_revive", &mut assets, &mut ui).unwrap();
+        let img = ensure_ui_image(&res, "sprites/cm_medic_revive", &mut assets, &mut ui).unwrap();
         assert_ne!(img.handle, img.egui_handle);
         assert!(ui.egui_pending("sprites/cm_medic_revive"));
 
         let egui_id = img.egui_handle.id();
         let built =
             materialize_requested_egui_images(&res.vfs, &mut assets, &mut ui, |id| id == egui_id);
-        assert_eq!(built, 1, "must re-decode from gfx/glow, not the shader alias");
+        assert_eq!(
+            built, 1,
+            "must re-decode from gfx/glow, not the shader alias"
+        );
         assert!(!ui.egui_pending("sprites/cm_medic_revive"));
         let expected = premultiply_srgb_for_egui(&glow).unwrap();
         assert_eq!(

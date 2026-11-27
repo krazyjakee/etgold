@@ -826,13 +826,12 @@ pub fn render_console_and_devtools_system(
     let draw_notify = cvars.0.get_bool("con_drawnotify").unwrap_or(false);
     let console_active = overlays.show_console || console.open_fraction > 0.01;
     let shader_hud_active = devtools.show_shader_names && crosshair_shader.is_some();
-    let offline_explorer = crate::ui::hud::is_offline_map_explorer(
-        Some(&session),
-        overlay_ctx.live_frame.as_deref(),
-    ) && !overlay_ctx
-        .hud
-        .as_deref()
-        .is_some_and(|h| h.feedback.playing);
+    let offline_explorer =
+        crate::ui::hud::is_offline_map_explorer(Some(&session), overlay_ctx.live_frame.as_deref())
+            && !overlay_ctx
+                .hud
+                .as_deref()
+                .is_some_and(|h| h.feedback.playing);
     let ui_menu_open = *screen.get() != UiScreen::InGame
         || overlays.show_limbo
         || overlays.show_scoreboard

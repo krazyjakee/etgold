@@ -16,8 +16,8 @@ mod loose;
 mod pk3;
 
 use loose::{collect_loose_dir_files, resolve_loose_file};
-use pk3::{Pk3Layer, index_pk3, read_pk3_entry};
 pub use pk3::{MAX_PK3_ENTRY_BYTES, pk3_file_checksum};
+use pk3::{Pk3Layer, index_pk3, read_pk3_entry};
 
 /// Configuration for mounting a Wolfenstein: Enemy Territory virtual filesystem.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -882,7 +882,8 @@ impl Vfs {
         for &pk3_idx in &self.pure_pk3_indices {
             for (path, &zip_index) in &self.pk3_layers[pk3_idx].entries {
                 if !self.pure_pk3_index.contains_key(path) {
-                    self.pure_pk3_index.insert(path.clone(), (pk3_idx, zip_index));
+                    self.pure_pk3_index
+                        .insert(path.clone(), (pk3_idx, zip_index));
                 }
             }
         }
