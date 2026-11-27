@@ -465,8 +465,18 @@ impl UiVfsImages {
         let key = image_key(path);
         self.missing.remove(&key);
         if image.egui_handle != image.handle {
-            self.egui_queue.insert(image.egui_handle.id(), key.clone());
+            self.egui_queue
+                .entry(image.egui_handle.id())
+                .or_insert_with(|| key.clone());
         }
+        self.images.insert(key, image);
+    }
+
+    /// Registers an alternate key (e.g. a shader name) for an already-loaded image without
+    /// overwriting or re-queueing its VFS decode source in [`Self::egui_queue`].
+    fn insert_alias(&mut self, alias: &str, image: UiVfsImage) {
+        let key = image_key(alias);
+        self.missing.remove(&key);
         self.images.insert(key, image);
     }
 
@@ -970,25 +980,27 @@ pub fn ensure_ui_image(
     if ui_images.is_known_missing(path) {
         return None;
     }
-    let loaded = load_vfs_image(&vfs.vfs, path, images).or_else(|| {
-        let aliased = resolve_shader_map_path(vfs, path)?;
-        if let Some(existing) = ui_images.get(aliased) {
-            return Some(existing.clone());
-        }
-        let img = load_vfs_image(&vfs.vfs, aliased, images)?;
-        ui_images.insert(aliased, img.clone());
-        Some(img)
-    });
-    match loaded {
-        Some(image) => {
-            ui_images.insert(path, image.clone());
-            Some(image)
-        }
-        None => {
-            ui_images.mark_missing(path);
-            None
-        }
+    if let Some(image) = load_vfs_image(&vfs.vfs, path, images) {
+        ui_images.insert(path, image.clone());
+        return Some(image);
     }
+    if let Some(aliased) = resolve_shader_map_path(vfs, path) {
+        let image = if let Some(existing) = ui_images.get(aliased) {
+            existing.clone()
+        } else if let Some(img) = load_vfs_image(&vfs.vfs, aliased, images) {
+            ui_images.insert(aliased, img.clone());
+            img
+        } else {
+            ui_images.mark_missing(path);
+            return None;
+        };
+        // Keep `egui_queue` keyed by the resolved VFS file path (`aliased`), not the shader name,
+        // so lazy egui premultiplication can re-decode it (e.g. `sprites/cm_medic_revive`).
+        ui_images.insert_alias(path, image.clone());
+        return Some(image);
+    }
+    ui_images.mark_missing(path);
+    None
 }
 
 /// Builds the premultiplied egui textures of cached images that egui has registered
@@ -1673,6 +1685,63 @@ mod tests {
             !ui.is_known_missing("levelshots/map1"),
             "evicted entry must remain reloadable"
         );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn shader_aliased_image_materializes_egui_copy_from_target_path() {
+        let root = std::env::temp_dir().join(format!(
+            "etgold-vfs-assets-shader-alias-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let (base, home) = (root.join("base"), root.join("home"));
+        std::fs::create_dir_all(base.join("etmain/gfx")).unwrap();
+        std::fs::create_dir_all(base.join("etmain/scripts")).unwrap();
+        std::fs::create_dir_all(home.join("etmain")).unwrap();
+
+        let mut glow = RgbaImage::new(2, 1);
+        glow.put_pixel(0, 0, image::Rgba([255, 255, 255, 0]));
+        glow.put_pixel(1, 0, image::Rgba([255, 128, 0, 128]));
+        glow.save(base.join("etmain/gfx/glow.png")).unwrap();
+        std::fs::write(
+            base.join("etmain/scripts/test_ui.shader"),
+            "sprites/cm_medic_revive\n{\n\t{\n\t\tmap gfx/glow.png\n\t}\n}\n\
+             sprites/cm_medic_revive_alt\n{\n\t{\n\t\tmap gfx/glow.png\n\t}\n}\n",
+        )
+        .unwrap();
+
+        let vfs = Vfs::mount(etgold_vfs::VfsConfig::new(&base, &home, "etmain")).unwrap();
+        let res = MapVfsResource::new(vfs);
+        let mut assets = Assets::<Image>::default();
+        let mut ui = UiVfsImages {
+            source: Some(Arc::as_ptr(&res.vfs) as usize),
+            ..default()
+        };
+
+        let img =
+            ensure_ui_image(&res, "sprites/cm_medic_revive", &mut assets, &mut ui).unwrap();
+        assert_ne!(img.handle, img.egui_handle);
+        assert!(ui.egui_pending("sprites/cm_medic_revive"));
+
+        let egui_id = img.egui_handle.id();
+        let built =
+            materialize_requested_egui_images(&res.vfs, &mut assets, &mut ui, |id| id == egui_id);
+        assert_eq!(built, 1, "must re-decode from gfx/glow, not the shader alias");
+        assert!(!ui.egui_pending("sprites/cm_medic_revive"));
+        let expected = premultiply_srgb_for_egui(&glow).unwrap();
+        assert_eq!(
+            assets.get(&img.egui_handle).unwrap().data.as_deref(),
+            Some(&expected[..])
+        );
+
+        // A second shader alias pointing at the same target reuses the materialized egui handle
+        // without re-queueing it.
+        let alt =
+            ensure_ui_image(&res, "sprites/cm_medic_revive_alt", &mut assets, &mut ui).unwrap();
+        assert_eq!(alt.egui_handle, img.egui_handle);
+        assert!(!ui.egui_pending("sprites/cm_medic_revive_alt"));
 
         let _ = std::fs::remove_dir_all(&root);
     }

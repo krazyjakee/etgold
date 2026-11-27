@@ -1890,53 +1890,111 @@ pub fn update_hud_crosshair_system(
     }
 }
 
-/// Rebuilds the chat rows (`CG_DrawTeamInfo`): the newest `cg_teamChatHeight` lines, team and
-/// fireteam chat on a team-coloured background.
+/// Rebuilds the bottom-middle short-messaging / chat rows (`CG_DrawTeamInfo` + `Con_DrawNotify`):
+/// recent console notify lines (respecting `con_notifytime` / `con_numNotifies`) together with the
+/// newest `cg_teamChatHeight` chat lines, team and fireteam chat on a team-coloured background.
+#[allow(clippy::too_many_arguments)]
 pub fn update_hud_feeds_system(
     mut commands: Commands,
     screen: Option<Res<State<UiScreen>>>,
+    time: Option<Res<Time>>,
+    overlays: Option<Res<UiOverlays>>,
+    console: Option<Res<crate::ui::console::ConsoleState>>,
     hud: Res<HudViewModel>,
     cvars: Res<CvarStore>,
-    mut last: Local<Vec<(ChatChannel, String)>>,
+    mut last: Local<Vec<(Option<ChatChannel>, String)>>,
     chat_log_root: Query<Entity, With<HudChatLogContainer>>,
 ) {
     if screen.is_some_and(|s| *s.get() != UiScreen::InGame) {
         return;
     }
-    if hud.chat_log.is_empty() && last.is_empty() {
+    let draw_notify = cvars.0.get_bool("con_drawnotify").unwrap_or(false);
+    let console_open = overlays.as_deref().is_some_and(|o| o.show_console)
+        || console
+            .as_deref()
+            .is_some_and(|c| c.open_fraction > 0.01);
+    let has_notify_candidates = draw_notify
+        && !console_open
+        && console.as_deref().is_some_and(|c| !c.notify.is_empty());
+    if hud.chat_log.is_empty() && !has_notify_candidates && last.is_empty() {
         return;
     }
-    if !hud.is_changed() && !cvars.is_changed() && !last.is_empty() {
+    let console_changed = console.as_ref().is_some_and(|c| c.is_changed());
+    let overlays_changed = overlays.as_ref().is_some_and(|o| o.is_changed());
+    if !hud.is_changed()
+        && !cvars.is_changed()
+        && !console_changed
+        && !overlays_changed
+        && !has_notify_candidates
+        && !last.is_empty()
+    {
         return;
     }
+
+    let now = time.as_deref().map_or_else(
+        || console.as_deref().map_or(0.0, |c| c.now),
+        Time::elapsed_secs_f64,
+    );
+    let notify_time = cvars
+        .0
+        .get_f32("con_notifytime")
+        .unwrap_or(crate::ui::console::DEFAULT_NOTIFY_TIME);
+    let max_notifies = cvars
+        .0
+        .get_i32("con_numNotifies")
+        .map_or(crate::ui::console::DEFAULT_NUM_NOTIFIES, |n| {
+            usize::try_from(n).unwrap_or(0)
+        })
+        .min(crate::ui::console::MAX_NOTIFY_LINES);
+    let notify_lines: Vec<&str> = if has_notify_candidates {
+        console
+            .as_deref()
+            .map(|c| c.notify_lines(now, notify_time, max_notifies))
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
     let height = cvars
         .0
         .get_i32("cg_teamChatHeight")
         .unwrap_or(crate::ui::chat::DEFAULT_TEAM_CHAT_HEIGHT)
         .clamp(0, 32) as usize;
-    let start = hud.chat_log.len().saturating_sub(height);
-    let visible = &hud.chat_log[start..];
+    let chat_start = hud.chat_log.len().saturating_sub(height);
+    let visible_chat = &hud.chat_log[chat_start..];
+    let total_limit = height.max(max_notifies);
+    let notify_cap = total_limit.saturating_sub(visible_chat.len());
+    let notify_start = notify_lines.len().saturating_sub(notify_cap);
+    let visible_notify = &notify_lines[notify_start..];
+
     // Compare against the drawn rows before formatting / cloning anything.
-    if last.len() == visible.len()
-        && last
+    if last.len() == visible_notify.len() + visible_chat.len()
+        && last[..visible_notify.len()]
             .iter()
-            .zip(visible)
-            .all(|((channel, text), entry)| *channel == entry.channel && chat_row_is(text, entry))
+            .zip(visible_notify)
+            .all(|((ch, text), line)| ch.is_none() && text.as_str() == *line)
+        && last[visible_notify.len()..]
+            .iter()
+            .zip(visible_chat)
+            .all(|((ch, text), entry)| *ch == Some(entry.channel) && chat_row_is(text, entry))
     {
         return;
     }
-    let rows: Vec<(ChatChannel, String)> = visible
-        .iter()
-        .map(|entry| {
-            // Server chat lines arrive pre-formatted (`name^7: text`) with no sender.
-            let text = if entry.sender.is_empty() {
-                entry.message.clone()
-            } else {
-                format!("{}^7: {}", entry.sender, entry.message)
-            };
-            (entry.channel, text)
-        })
-        .collect();
+
+    let mut rows: Vec<(Option<ChatChannel>, String)> =
+        Vec::with_capacity(visible_notify.len() + visible_chat.len());
+    for &line in visible_notify {
+        rows.push((None, line.to_owned()));
+    }
+    for entry in visible_chat {
+        // Server chat lines arrive pre-formatted (`name^7: text`) with no sender.
+        let text = if entry.sender.is_empty() {
+            entry.message.clone()
+        } else {
+            format!("{}^7: {}", entry.sender, entry.message)
+        };
+        rows.push((Some(entry.channel), text));
+    }
     if *last == rows {
         return;
     }
@@ -1951,8 +2009,8 @@ pub fn update_hud_feeds_system(
         commands.entity(chat_entity).with_children(|parent| {
             for (channel, text) in &rows {
                 let bg = match channel {
-                    ChatChannel::Global => Color::NONE,
-                    ChatChannel::Team | ChatChannel::Fireteam => team_bg,
+                    None | Some(ChatChannel::Global) => Color::NONE,
+                    Some(ChatChannel::Team | ChatChannel::Fireteam) => team_bg,
                 };
                 parent
                     .spawn((Node::default(), BackgroundColor(bg)))
@@ -2780,5 +2838,53 @@ mod tests {
             ..entry
         };
         assert!(chat_row_is("Bob^7: hi", &server));
+    }
+
+    #[test]
+    fn hud_chat_feed_includes_console_notify_lines_when_enabled() {
+        let mut app = App::new();
+        let mut cvars = CvarStore::default();
+        let _ = cvars
+            .0
+            .register("con_drawnotify", "1", etgold_cvar::CvarFlags::TEMP);
+        let mut console = crate::ui::console::ConsoleState::default();
+        console.push_line("^3[BOT]^7 Merki entered the game");
+        let mut hud = HudViewModel::default();
+        hud.chat_log.push(crate::ui::state::ChatEntry {
+            channel: ChatChannel::Global,
+            sender: String::new(),
+            message: "Alice^7: ^2hi".to_owned(),
+            ttl_secs: 8.0,
+        });
+
+        app.insert_resource(cvars)
+            .insert_resource(console)
+            .insert_resource(hud)
+            .add_systems(Update, update_hud_feeds_system);
+
+        let container = app
+            .world_mut()
+            .spawn((HudChatLogContainer, Node::default()))
+            .id();
+        app.update();
+
+        let rows = app
+            .world()
+            .get::<Children>(container)
+            .map_or(0, |c| c.len());
+        assert_eq!(rows, 2, "notify line + chat line share bottom-middle feed");
+
+        // Disabling `con_drawnotify` removes the notify row while keeping chat.
+        app.world_mut()
+            .resource_mut::<CvarStore>()
+            .0
+            .set("con_drawnotify", "0")
+            .unwrap();
+        app.update();
+        let rows = app
+            .world()
+            .get::<Children>(container)
+            .map_or(0, |c| c.len());
+        assert_eq!(rows, 1, "only chat row remains when con_drawnotify is 0");
     }
 }
