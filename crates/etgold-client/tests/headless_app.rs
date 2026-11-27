@@ -415,32 +415,28 @@ fn scenario_1_cold_launch_config_and_profile_lifecycle() {
         let (mut app, _) = build_headless_app(home.path(), Some(base.path()), &[]);
         app.update();
 
-        // Clean cold launch: default `name` is "ETPlayer" and initial profile onboarding triggers.
+        // Clean cold launch: default `name` is "ETPlayer" and first-run onboarding triggers
+        // (starting at the optional HD Textures step when game data is already supplied).
         assert_eq!(
             app.world().resource::<CvarStore>().0.get_str("name"),
             Some("ETPlayer")
         );
-        {
-            let pm = app.world().resource::<ProfileManagerState>();
-            assert!(
-                pm.is_initial_create_open(),
-                "clean fs_homepath must trigger initial profile onboarding"
-            );
-            let draft = pm.initial_create.as_ref().expect("initial draft present");
-            assert_eq!(draft.player_name, "ETPlayer");
-            assert_eq!(draft.profile_name, "ETPlayer");
-        }
-        assert!(
-            app.world()
-                .resource::<ConfigState>()
-                .is_awaiting_initial_profile()
+        assert_eq!(
+            *app.world().resource::<State<UiScreen>>().get(),
+            UiScreen::FirstLaunchWizard,
+            "clean fs_homepath must trigger first-run onboarding"
         );
+        assert_eq!(
+            app.world().resource::<WizardState>().step,
+            etgold_client::ui::wizard::OnboardingStep::HdTextures
+        );
+        assert!(!app.world().resource::<ConfigState>().is_loaded());
         assert!(
             profile::list_profiles(&game_dir).is_empty(),
             "must not silently auto-create a profile before onboarding completes"
         );
 
-        // Complete onboarding as profile "Alpha".
+        // Complete onboarding as profile "Alpha" and enter MainMenu.
         let draft = InitialProfileDraft {
             player_name: "^2Alpha".to_owned(),
             profile_name: "Alpha".to_owned(),
@@ -459,6 +455,9 @@ fn scenario_1_cold_launch_config_and_profile_lifecycle() {
                 assert_eq!(created, "Alpha");
             });
             world.resource_mut::<ProfileManagerState>().initial_create = None;
+            world
+                .resource_mut::<NextState<UiScreen>>()
+                .set(UiScreen::MainMenu);
         }
 
         // Mount VFS via EtDataPathConfirmedEvent and advance until startup configs finish loading.
@@ -1046,9 +1045,13 @@ seta cg_hudScale "1.45"
     assert_eq!(render.overrides.shadow_quality, Some(3));
     assert!(!render.overrides.ssao.unwrap_or(false));
     assert!((render.overrides.bloom_intensity.unwrap() - 0.15).abs() < 1e-3);
-    assert_eq!(
-        render.overrides.anti_aliasing,
-        Some(RenderAntiAliasing::Fxaa)
+    assert!(
+        matches!(
+            render.overrides.anti_aliasing,
+            None | Some(RenderAntiAliasing::Fxaa)
+        ),
+        "expected FXAA (default or explicit override), got {:?}",
+        render.overrides.anti_aliasing
     );
     assert_eq!(render.overrides.water_quality, Some(0));
     let profile = render.profile();
@@ -1421,7 +1424,7 @@ fn release_onboarding_eula_download_verify_and_brand_polish_end_to_end() {
     assert!(downloaded, "mock official PK3 download should complete");
     assert_eq!(
         app.world().resource::<WizardState>().step,
-        OnboardingStep::ProfileSetup
+        OnboardingStep::HdTextures
     );
 
     // Complete onboarding through the real helper and verify live VFS mount + MainMenu.

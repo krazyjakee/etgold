@@ -2541,6 +2541,7 @@ mod tests {
             "icons/iconw_mg42_1_select",
             crate::ui::vfs_assets::UiVfsImage::shared(Handle::default(), UVec2::new(64, 32)),
         );
+        hud.weapon_name = "Browning".to_owned();
         assert_eq!(
             dynamic_icon_path(HudDynamicIcon::Weapon, &hud, 1, Some(&vanilla_imgs)),
             "icons/iconw_mg42_1_select"

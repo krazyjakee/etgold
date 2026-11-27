@@ -1554,7 +1554,7 @@ impl WeaponSelection {
         }
         let mut new_weapon = new_weapon;
         let ne = weapon_entry(new_weapon);
-        if last_weapon != ne.weap_alts {
+        if last_weapon != ne.weap_alts && ne.weap_alts != 0 && Self::selectable(ctx, ne.weap_alts) {
             let ssa = ctx.silenced_side_arm;
             let single_pistol =
                 ne.kind & WEAPON_TYPE_PISTOL != 0 && ne.attributes & ATTRIBUT_AKIMBO == 0;

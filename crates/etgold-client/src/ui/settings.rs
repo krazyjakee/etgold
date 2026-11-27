@@ -1160,8 +1160,8 @@ pub fn render_settings_window_system(
                                         .map_or(VisualPreset::Enhanced, |s| s.preset);
                                     if draft.active_tab == SettingsTab::Graphics {
                                         let session = session.as_deref();
-                                        let vfs = session.and_then(|s| s.vfs.as_deref());
-                                        let home = vfs
+                                        let home = session
+                                            .and_then(|s| s.vfs.as_deref())
                                             .map(|vfs| vfs.config().home_path.as_path())
                                             .filter(|path| !path.as_os_str().is_empty());
                                         let can_manage = screen.as_deref().is_some_and(|screen| {
@@ -1171,7 +1171,6 @@ pub fn render_settings_window_system(
                                             ui,
                                             &mut hd_textures,
                                             home,
-                                            vfs,
                                             can_manage,
                                         );
                                         ui.add_space(6.0);

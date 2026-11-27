@@ -4366,7 +4366,8 @@ mod tests {
             );
         }
 
-        // Feature on but no depth copy yet (no camera): the old hard/round presets are used.
+        // Feature on but no depth copy yet (no camera): the old hard/round presets are used
+        // (sprite-only `EffectMaterial` with 1 image, no depth texture slot or `SoftDepthParticle`).
         let mut app = setup_vfx_test_app(VfxQuality::Enhanced, GoreSettings::default());
         enable_visual_lab(&mut app, true, false, false);
         app.world_mut()
@@ -4378,7 +4379,13 @@ mod tests {
             });
         app.update();
         assert_eq!(count_with::<SoftDepthParticle>(&mut app), 0);
-        assert_eq!(count_with::<EffectMaterial>(&mut app), 0);
+        {
+            let mut mats = app.world_mut().query::<&EffectMaterial>();
+            assert!(
+                mats.iter(app.world()).all(|m| m.images.len() <= 1),
+                "hard explosion emitters must not bind a depth texture"
+            );
+        }
     }
 
     #[test]
@@ -4417,7 +4424,10 @@ mod tests {
             );
         for (pe, mat) in q.iter(app.world()) {
             if pe.handle == fireball {
-                assert!(mat.is_none(), "recycled hard burst kept the depth material");
+                assert!(
+                    mat.is_none_or(|m| m.images.len() <= 1),
+                    "recycled hard burst kept the depth material"
+                );
             }
         }
         assert_eq!(count_with::<SoftDepthParticle>(&mut app), 0);
@@ -4481,7 +4491,10 @@ mod tests {
                 .clone();
             for (pe, mat, tagged) in q.iter(app.world()) {
                 if pe.handle == fireball {
-                    assert!(mat.is_none() && !tagged, "hard burst with a depth material");
+                    assert!(
+                        mat.is_none_or(|m| m.images.len() <= 1) && !tagged,
+                        "hard burst with a depth material"
+                    );
                 }
             }
         }

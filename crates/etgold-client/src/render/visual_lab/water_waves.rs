@@ -1498,6 +1498,9 @@ mod tests {
 
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                std::time::Duration::ZERO,
+            ))
             .init_asset::<Mesh>()
             .insert_resource(RenderSettings::with_preset(VisualPreset::Enhanced))
             .init_resource::<LoadedMapAssets>()
@@ -1515,19 +1518,19 @@ mod tests {
         app.world_mut().spawn((waves, Mesh3d(handle)));
 
         // Initial upload at t = 0.5 s.
-        app.world_mut()
-            .resource_mut::<Time>()
-            .advance_by(std::time::Duration::from_millis(500));
+        *app.world_mut()
+            .resource_mut::<bevy::time::TimeUpdateStrategy>() =
+            bevy::time::TimeUpdateStrategy::ManualDuration(std::time::Duration::from_millis(500));
         app.update();
         assert_eq!(app.world().resource::<SmoothWaterModCount>().0, 1);
 
         // With `smooth_animations = false`, 3 frames at 240 Hz (~4 ms each = 12 ms < 16.67 ms)
         // stay throttled at 60 Hz (0 extra uploads).
         app.world_mut().resource_mut::<SmoothWaterModCount>().0 = 0;
+        *app.world_mut()
+            .resource_mut::<bevy::time::TimeUpdateStrategy>() =
+            bevy::time::TimeUpdateStrategy::ManualDuration(std::time::Duration::from_millis(4));
         for _ in 0..3 {
-            app.world_mut()
-                .resource_mut::<Time>()
-                .advance_by(std::time::Duration::from_millis(4));
             app.update();
         }
         assert_eq!(app.world().resource::<SmoothWaterModCount>().0, 0);
@@ -1538,15 +1541,15 @@ mod tests {
             .resource_mut::<VisualLabConfig>()
             .smooth_animations = true;
         for _ in 0..3 {
-            app.world_mut()
-                .resource_mut::<Time>()
-                .advance_by(std::time::Duration::from_millis(4));
             app.update();
         }
         assert_eq!(app.world().resource::<SmoothWaterModCount>().0, 3);
 
         // Paused frames (dt == 0) still emit zero uploads even with `smooth_animations = true`.
         app.world_mut().resource_mut::<SmoothWaterModCount>().0 = 0;
+        *app.world_mut()
+            .resource_mut::<bevy::time::TimeUpdateStrategy>() =
+            bevy::time::TimeUpdateStrategy::ManualDuration(std::time::Duration::ZERO);
         for _ in 0..3 {
             app.update();
         }

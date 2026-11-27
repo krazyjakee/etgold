@@ -96,7 +96,7 @@ impl Default for CvarStore {
         let _ = reg.register_i32("r_shadowQuality", 2, CvarFlags::ARCHIVE);
         let _ = reg.register_bool("r_ssao", false, CvarFlags::ARCHIVE);
         let _ = reg.register_f32("r_bloomIntensity", 0.10, CvarFlags::ARCHIVE);
-        let _ = reg.register("r_antialiasing", "msaa4x", CvarFlags::ARCHIVE);
+        let _ = reg.register("r_antialiasing", "fxaa", CvarFlags::ARCHIVE);
         let _ = reg.register_i32("r_waterQuality", 1, CvarFlags::ARCHIVE);
         let _ = reg.register_i32("r_particleQuality", 2, CvarFlags::ARCHIVE);
 

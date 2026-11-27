@@ -408,10 +408,8 @@ fn render_connecting_screen(
                         ui.set_width(right_w);
 
                         // Riveted dark navy-slate `CONNECTING...` plaque (`camp_side`).
-                        let (hdr_rect, _) = ui.allocate_exact_size(
-                            egui::vec2(right_w, 38.0),
-                            egui::Sense::hover(),
-                        );
+                        let (hdr_rect, _) =
+                            ui.allocate_exact_size(egui::vec2(right_w, 38.0), egui::Sense::hover());
                         ui.painter().rect_filled(
                             hdr_rect,
                             egui::CornerRadius::ZERO,

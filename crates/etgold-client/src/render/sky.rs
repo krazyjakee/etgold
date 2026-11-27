@@ -646,24 +646,35 @@ impl SkyPortal {
         let has_fog = ent.get("fogcolor").is_some()
             || ent.get("fognear").is_some()
             || ent.get("fogfar").is_some();
-        let fog = has_fog
-            .then(|| SkyPortalFog {
-                color: ent
-                    .get_vec3("fogcolor")
+        let fog = if has_fog {
+            let color = if ent.get("fogcolor").is_some() {
+                ent.get_vec3("fogcolor")
                     .filter(|c| c.is_finite())
-                    .unwrap_or(Vec3::ZERO)
-                    .clamp(Vec3::ZERO, Vec3::ONE),
-                near: ent
-                    .get_f32("fognear")
+                    .map(|c| c.clamp(Vec3::ZERO, Vec3::ONE))
+            } else {
+                Some(Vec3::ZERO)
+            };
+            let near = if ent.get("fognear").is_some() {
+                ent.get_f32("fognear")
                     .filter(|v| v.is_finite())
-                    .unwrap_or(0.0)
-                    .max(0.0),
-                far: ent
-                    .get_f32("fogfar")
-                    .filter(|v| v.is_finite())
-                    .unwrap_or(300.0),
-            })
-            .filter(|fog| fog.far.is_finite() && fog.far > fog.near);
+                    .map(|v| v.max(0.0))
+            } else {
+                Some(0.0)
+            };
+            let far = if ent.get("fogfar").is_some() {
+                ent.get_f32("fogfar").filter(|v| v.is_finite())
+            } else {
+                Some(300.0)
+            };
+            match (color, near, far) {
+                (Some(color), Some(near), Some(far)) if far > near => {
+                    Some(SkyPortalFog { color, near, far })
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
         Some(Self { origin, fov, fog })
     }
 }

@@ -1827,7 +1827,7 @@ mod tests {
         let poly = shape.polygon();
         assert_eq!(poly.len(), CIRCLE_SEGMENTS);
         for (i, p) in poly.iter().enumerate() {
-            let a = i as f32 / 48.0 * std::f32::consts::TAU;
+            let a = i as f32 / CIRCLE_SEGMENTS as f32 * std::f32::consts::TAU;
             assert_eq!(
                 *p,
                 egui::pos2(10.0, 20.0) + egui::vec2(a.cos(), a.sin()) * 30.0
