@@ -822,10 +822,11 @@ pub fn render_console_and_devtools_system(
         console.prune_notify(now, notify_time);
     }
 
+    let draw_notify = cvars.0.get_bool("con_drawnotify").unwrap_or(false);
     let console_active = overlays.show_console || console.open_fraction > 0.01;
     let shader_hud_active = devtools.show_shader_names && crosshair_shader.is_some();
     if !console_active
-        && console.notify.is_empty()
+        && (!draw_notify || console.notify.is_empty())
         && !overlays.show_netgraph
         && !overlays.show_dev_tools
         && !shader_hud_active
@@ -879,7 +880,7 @@ pub fn render_console_and_devtools_system(
         if !console.notify.is_empty() {
             console.clear_notify();
         }
-    } else if console.open_fraction <= 0.01 && !console.notify.is_empty() {
+    } else if draw_notify && console.open_fraction <= 0.01 && !console.notify.is_empty() {
         let ui_menu_open = *screen.get() != UiScreen::InGame
             || overlays.show_limbo
             || overlays.show_scoreboard

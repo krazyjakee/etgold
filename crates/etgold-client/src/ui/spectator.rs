@@ -443,6 +443,7 @@ pub fn show_spectator_deploy_prompt(
 #[derive(bevy::ecs::system::SystemParam)]
 struct SpectatorDeployParams<'w> {
     overlays: Option<ResMut<'w, crate::ui::UiOverlays>>,
+    ingame_menu: Option<Res<'w, crate::ui::ingame_menu::IngameMenuState>>,
     debriefing: Option<Res<'w, crate::ui::debriefing::DebriefingState>>,
     join_flow: Option<ResMut<'w, JoinFlowState>>,
     demo: Option<Res<'w, DemoPlayback>>,
@@ -538,10 +539,15 @@ fn render_spectator_hud_system(
         || screen
             .as_deref()
             .is_some_and(|s| *s.get() != crate::ui::UiScreen::InGame)
-        || deploy
-            .overlays
-            .as_deref()
-            .is_some_and(|o| o.show_limbo || o.show_scoreboard || o.show_join_flow)
+        || deploy.overlays.as_deref().is_some_and(|o| {
+            o.show_limbo
+                || o.show_scoreboard
+                || o.show_join_flow
+                || o.show_settings
+                || o.show_console
+                || o.show_dev_tools
+        })
+        || deploy.ingame_menu.as_deref().is_some_and(|m| m.open)
         || deploy.debriefing.as_deref().is_some_and(|d| d.show)
     {
         return;

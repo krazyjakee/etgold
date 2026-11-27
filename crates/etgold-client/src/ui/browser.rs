@@ -576,15 +576,22 @@ fn render_pregame_dialogs(
         return;
     }
     if pregame.confirm_quit {
+        let modal_w = 320.0;
+        let modal_frame =
+            et_ingame_frame().fill(egui::Color32::from_rgba_premultiplied(12, 15, 13, 246));
         egui::Window::new("etgold_quit_confirm")
             .id(egui::Id::new("etgold_quit_confirm"))
             .title_bar(false)
-            .frame(et_ingame_frame())
+            .frame(modal_frame)
+            .order(egui::Order::Foreground)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .collapsible(false)
             .resizable(false)
+            .default_width(modal_w)
+            .min_width(modal_w)
+            .max_width(modal_w)
             .show(ctx, |ui| {
-                ui.set_min_width(280.0);
+                ui.set_width(modal_w - 14.0);
                 et_titlebar(ui, &tr("EXIT"), |_| {});
                 ui.add_space(8.0);
                 ui.vertical_centered(|ui| {
@@ -596,12 +603,13 @@ fn render_pregame_dialogs(
                     );
                 });
                 ui.add_space(10.0);
+                let btn_w = ((ui.available_width() - 8.0) * 0.5).clamp(100.0, 148.0);
                 ui.horizontal(|ui| {
-                    if et_button(ui, &tr("YES"), egui::vec2(100.0, 24.0)).clicked() {
+                    if et_button(ui, &tr("YES"), egui::vec2(btn_w, 24.0)).clicked() {
                         app_exit.write(AppExit::Success);
                         pregame.confirm_quit = false;
                     }
-                    if et_button(ui, &tr("NO"), egui::vec2(100.0, 24.0)).clicked() {
+                    if et_button(ui, &tr("NO"), egui::vec2(btn_w, 24.0)).clicked() {
                         pregame.confirm_quit = false;
                     }
                 });

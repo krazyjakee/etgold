@@ -342,7 +342,7 @@ fn render_connecting_screen(
     // Left (~63%): vintage Europe campaign map / map levelshot.
     // Right (~37%): riveted gunmetal side panel with dark navy-slate header, aged parchment log,
     // and recessed progress/control tray.
-    egui::Window::new(header_title)
+    let connect_win = egui::Window::new(header_title)
         .id(egui::Id::new("etgold_connecting_screen"))
         .title_bar(false)
         .frame(et_limbo_frame())
@@ -351,7 +351,6 @@ fn render_connecting_screen(
         .resizable(false)
         .fixed_size(egui::vec2(win_w, win_h))
         .show(ctx, |ui| {
-            paint_bevel_and_rivets(ui.painter(), ui.max_rect(), true);
             let gap = 8.0;
             let total_w = ui.available_width();
             let total_h = ui.available_height();
@@ -608,6 +607,13 @@ fn render_connecting_screen(
                 );
             });
         });
+    if let Some(inner) = connect_win {
+        paint_bevel_and_rivets(
+            &ctx.layer_painter(inner.response.layer_id),
+            inner.response.rect.shrink(1.0),
+            true,
+        );
+    }
     abort
 }
 

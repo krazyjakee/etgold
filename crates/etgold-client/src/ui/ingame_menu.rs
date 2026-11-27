@@ -727,16 +727,34 @@ fn render_subpage_window(
         menu.page,
         IngamePage::ConfirmDisconnect | IngamePage::ConfirmQuit
     );
+    let viewport_w = ctx.content_rect().width();
+    let win_w = match menu.page {
+        IngamePage::ConfirmDisconnect | IngamePage::ConfirmQuit => 320.0,
+        IngamePage::Vote => 300.0,
+        IngamePage::VoteMisc | IngamePage::ServerInfo => (viewport_w - 48.0).clamp(380.0, 500.0),
+        IngamePage::VoteMap
+        | IngamePage::VotePlayers
+        | IngamePage::Referee
+        | IngamePage::SwitchMap => (viewport_w - 48.0).clamp(440.0, 580.0),
+        IngamePage::Main => 300.0,
+    };
+    let modal_frame =
+        et_ingame_frame().fill(egui::Color32::from_rgba_premultiplied(12, 15, 13, 246));
     let mut go_back = false;
 
     egui::Window::new(title)
-        .id(egui::Id::new("ingame_menu_subpage"))
+        .id(egui::Id::new(("ingame_menu_subpage", title)))
         .title_bar(false)
-        .frame(et_ingame_frame())
+        .frame(modal_frame)
+        .order(egui::Order::Foreground)
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .collapsible(false)
         .resizable(false)
+        .default_width(win_w)
+        .min_width(win_w)
+        .max_width(win_w)
         .show(ctx, |ui| {
+            ui.set_width((win_w - 14.0).max(240.0));
             et_titlebar(ui, title, |ui| {
                 if show_back && et_button(ui, "BACK", egui::vec2(64.0, 18.0)).clicked() {
                     go_back = true;
@@ -1278,29 +1296,41 @@ fn render_subpage_window(
                     });
                 }
                 IngamePage::ConfirmDisconnect => {
-                    ui.set_min_width(280.0);
-                    ui.label("Return to the main menu?");
-                    ui.add_space(10.0);
+                    ui.add_space(4.0);
+                    ui.vertical_centered(|ui| {
+                        ui.label(
+                            egui::RichText::new("Return to the main menu?")
+                                .color(egui_colors::TEXT_PARCHMENT),
+                        );
+                    });
+                    ui.add_space(12.0);
+                    let btn_w = ((ui.available_width() - 8.0) * 0.5).clamp(100.0, 148.0);
                     ui.horizontal(|ui| {
-                        if et_primary_button(ui, "YES", egui::vec2(100.0, 24.0)).clicked() {
+                        if et_primary_button(ui, "YES", egui::vec2(btn_w, 24.0)).clicked() {
                             local.push("disconnect".to_owned());
                             *close = true;
                         }
-                        if et_button(ui, "NO", egui::vec2(100.0, 24.0)).clicked() {
+                        if et_button(ui, "NO", egui::vec2(btn_w, 24.0)).clicked() {
                             menu.page = IngamePage::Main;
                         }
                     });
                 }
                 IngamePage::ConfirmQuit => {
-                    ui.set_min_width(280.0);
-                    ui.label("Exit Wolfenstein: Enemy Territory?");
-                    ui.add_space(10.0);
+                    ui.add_space(4.0);
+                    ui.vertical_centered(|ui| {
+                        ui.label(
+                            egui::RichText::new("Exit Wolfenstein: Enemy Territory?")
+                                .color(egui_colors::TEXT_PARCHMENT),
+                        );
+                    });
+                    ui.add_space(12.0);
+                    let btn_w = ((ui.available_width() - 8.0) * 0.5).clamp(100.0, 148.0);
                     ui.horizontal(|ui| {
-                        if et_primary_button(ui, "YES", egui::vec2(100.0, 24.0)).clicked() {
+                        if et_primary_button(ui, "YES", egui::vec2(btn_w, 24.0)).clicked() {
                             local.push("quit".to_owned());
                             *close = true;
                         }
-                        if et_button(ui, "NO", egui::vec2(100.0, 24.0)).clicked() {
+                        if et_button(ui, "NO", egui::vec2(btn_w, 24.0)).clicked() {
                             menu.page = IngamePage::Main;
                         }
                     });

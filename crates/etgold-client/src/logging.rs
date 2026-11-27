@@ -231,6 +231,7 @@ fn register_console_cvars_system(mut cvars: ResMut<CvarStore>) {
     let reg = &mut cvars.0;
     let _ = reg.register("developer", "0", CvarFlags::TEMP);
     let _ = reg.register("logfile", "0", CvarFlags::TEMP | CvarFlags::PROTECTED);
+    let _ = reg.register("con_drawnotify", "0", CvarFlags::ARCHIVE_ND);
     let _ = reg.register_f32("con_notifytime", DEFAULT_NOTIFY_TIME, CvarFlags::ARCHIVE_ND);
     let notifies = DEFAULT_NUM_NOTIFIES.to_string();
     let _ = reg.register("con_numNotifies", &notifies, CvarFlags::ARCHIVE_ND);

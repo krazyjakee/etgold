@@ -537,7 +537,7 @@ pub fn handle_voice_chats(
                 );
             }
             if let Some(line) = out.text {
-                console.write(ConsolePrintEvent(line.clone()));
+                console.write(ConsolePrintEvent(format!("[skipnotify]{line}")));
                 hud.chat_log.push(ChatEntry {
                     channel: match ev.chat.mode {
                         VoiceChatMode::Team => ChatChannel::Team,
