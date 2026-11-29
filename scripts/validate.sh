@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Local quality gate: the same checks as CI (.gitea/workflows/ci.yml), tuned for fast reruns.
+# Local quality gate: the same checks as CI (.github/workflows/ci.yml), tuned for fast reruns.
 #
 #   scripts/validate.sh            fmt, clippy -D warnings, tests (nextest when installed), Bevy-free check
 #   scripts/validate.sh --fuzz     ... plus `cargo +nightly fuzz build` and a seed-corpus replay

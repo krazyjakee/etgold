@@ -1,8 +1,6 @@
 name: CI
 
-# GitHub mirror of .gitea/workflows/ci.yml (format, lint, test, Bevy-free crate boundary).
-# The live etlded / reference-demo audit needs a self-hosted runner with ET data and stays on
-# the Gitea pipeline.
+# Format, lint, test, Bevy-free domain crate boundary, and fuzz target check.
 
 on:
   push:

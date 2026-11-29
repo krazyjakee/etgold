@@ -6,7 +6,7 @@
 
 .DESCRIPTION
   Ported from daccord's release signing pipeline and called by
-  .gitea/workflows/release.yml. Everything is driven by env vars so no secret
+  .github/workflows/release.yml. Everything is driven by env vars so no secret
   ever appears on a command line (and therefore never in a log).
 
   Two credential modes, checked in this order:
