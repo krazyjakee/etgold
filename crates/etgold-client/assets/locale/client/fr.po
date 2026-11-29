@@ -32,9 +32,6 @@ msgstr "CRÉDITS"
 msgid "CHANGELOG"
 msgstr "NOTES DE VERSION"
 
-msgid "IRC CHAT"
-msgstr "CHAT IRC"
-
 msgid "Language"
 msgstr "Langue"
 

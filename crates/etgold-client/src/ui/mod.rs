@@ -27,7 +27,6 @@ pub mod hud_layout;
 pub mod hud_timers;
 pub mod ingame_menu;
 pub mod input_hints;
-pub mod irc;
 pub mod join_flow;
 pub mod limbo;
 pub mod limbo_preview;
@@ -85,7 +84,7 @@ impl Plugin for EtUiPlugin {
         }
         app.add_plugins(connection::ConnectionUiPlugin);
         app.add_plugins(menu_backdrop::MenuBackdropPlugin);
-        app.add_plugins((credits::CreditsUiPlugin, irc::IrcUiPlugin));
+        app.add_plugins(credits::CreditsUiPlugin);
         app.add_plugins(quickmessage::QuickMessagePlugin);
         app.add_plugins((
             spectator::SpectatorHudPlugin,
@@ -408,15 +407,13 @@ struct FrontendModalSnapshot {
     demos: bool,
     credits: bool,
     changelog: bool,
-    irc: bool,
 }
 
 /// Coordinates centered front-end modals on `UiScreen::MainMenu`:
-/// 1. Enforces mutual exclusion so Options, Explore Map, Profiles, Replays, Credits, Changelog,
-///    and IRC Chat never stack on top of each other.
+/// 1. Enforces mutual exclusion so Options, Explore Map, Profiles, Replays, Credits, and Changelog
+///    never stack on top of each other.
 /// 2. Closes any open Main Menu modal when genuinely leaving `UiScreen::MainMenu` for another
 ///    screen (e.g., `ServerBrowser` or `InGame`), without misfiring on same-state transitions.
-#[allow(clippy::too_many_arguments)]
 fn coordinate_frontend_modals_system(
     screen: Res<State<UiScreen>>,
     mut overlays: ResMut<UiOverlays>,
@@ -424,7 +421,6 @@ fn coordinate_frontend_modals_system(
     mut profiles: Option<ResMut<crate::profile::ProfileManagerState>>,
     mut demos: Option<ResMut<crate::demo_play::DemoUiState>>,
     mut credits: Option<ResMut<credits::CreditsUiState>>,
-    mut irc: Option<ResMut<crate::irc::IrcClient>>,
     mut prev: Local<FrontendModalSnapshot>,
 ) {
     let current_screen = *screen.get();
@@ -444,9 +440,6 @@ fn coordinate_frontend_modals_system(
                 c.show_credits = false;
                 c.show_changelog = false;
             }
-            if let Some(i) = irc.as_deref_mut() {
-                i.show_pane = false;
-            }
         }
         *prev = FrontendModalSnapshot {
             prev_screen: Some(current_screen),
@@ -463,7 +456,6 @@ fn coordinate_frontend_modals_system(
         demos: demos.as_deref().is_some_and(|d| d.show_browser),
         credits: credits.as_deref().is_some_and(|c| c.show_credits),
         changelog: credits.as_deref().is_some_and(|c| c.show_changelog),
-        irc: irc.as_deref().is_some_and(|i| i.show_pane),
     };
 
     let open_count = usize::from(cur.settings)
@@ -471,8 +463,7 @@ fn coordinate_frontend_modals_system(
         + usize::from(cur.profiles)
         + usize::from(cur.demos)
         + usize::from(cur.credits)
-        + usize::from(cur.changelog)
-        + usize::from(cur.irc);
+        + usize::from(cur.changelog);
 
     if open_count > 1 {
         // Keep whichever modal was newly opened this frame (preferring the newest trigger).
@@ -488,8 +479,6 @@ fn coordinate_frontend_modals_system(
             4
         } else if cur.changelog && !prev.changelog {
             5
-        } else if cur.irc && !prev.irc {
-            6
         } else if cur.settings {
             0
         } else if cur.map_explorer {
@@ -500,10 +489,8 @@ fn coordinate_frontend_modals_system(
             3
         } else if cur.credits {
             4
-        } else if cur.changelog {
-            5
         } else {
-            6
+            5
         };
 
         if keep != 0 {
@@ -532,11 +519,6 @@ fn coordinate_frontend_modals_system(
                 c.show_changelog = false;
             }
         }
-        if keep != 6
-            && let Some(i) = irc.as_deref_mut()
-        {
-            i.show_pane = false;
-        }
     }
 
     *prev = FrontendModalSnapshot {
@@ -547,7 +529,6 @@ fn coordinate_frontend_modals_system(
         demos: demos.as_deref().is_some_and(|d| d.show_browser),
         credits: credits.as_deref().is_some_and(|c| c.show_credits),
         changelog: credits.as_deref().is_some_and(|c| c.show_changelog),
-        irc: irc.as_deref().is_some_and(|i| i.show_pane),
     };
 }
 
@@ -559,7 +540,6 @@ pub(crate) fn sync_gameplay_input_capture_system(
     profiles: Option<Res<crate::profile::ProfileManagerState>>,
     demos: Option<Res<crate::demo_play::DemoUiState>>,
     credits: Option<Res<credits::CreditsUiState>>,
-    irc: Option<Res<crate::irc::IrcClient>>,
     connection: Option<Res<connection::ConnectionUiState>>,
     video: Option<Res<video::VideoState>>,
     prompts: Option<Res<server_prompts::ServerPromptState>>,
@@ -572,7 +552,6 @@ pub(crate) fn sync_gameplay_input_capture_system(
         || credits
             .as_deref()
             .is_some_and(|c| c.show_credits || c.show_changelog)
-        || irc.as_deref().is_some_and(|i| i.show_pane)
         || connection.as_deref().is_some_and(|c| c.dialog.is_some())
         || video.as_deref().is_some_and(|v| v.pending.is_some())
         // The tap-out question is a modal popup with a free cursor (`ingame_tapout.menu`).
