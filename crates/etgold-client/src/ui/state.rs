@@ -430,6 +430,16 @@ impl HitKind {
     }
 }
 
+impl From<etgold_cgame::HitEventKind> for HitKind {
+    fn from(kind: etgold_cgame::HitEventKind) -> Self {
+        match kind {
+            etgold_cgame::HitEventKind::Team => Self::Team,
+            etgold_cgame::HitEventKind::Head => Self::Head,
+            etgold_cgame::HitEventKind::Body => Self::Body,
+        }
+    }
+}
+
 /// Damage taken this frame (`CG_DamageFeedback`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DamageHit {
