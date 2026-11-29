@@ -16,7 +16,11 @@ use std::sync::{Arc, LazyLock};
 
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui};
-use etgold_cgame::{CGameModule, CGameState, MapEntityInfo, Team as CgTeam, map_entity_type};
+use etgold_cgame::objectives::{MAX_OBJECTIVES, ObjectiveStatus, OidInfo};
+use etgold_cgame::{
+    CGameModule, CGameState, MAX_OID_TRIGGERS, MapEntityInfo, ObjectiveState, Team as CgTeam,
+    WeaponId, map_entity_type,
+};
 use etgold_cvar::{CmdArgs, CvarFlags};
 use glam::{Vec2, Vec3};
 
@@ -37,8 +41,22 @@ pub const AUTOMAP_ZOOM_MIN: f32 = std::f32::consts::SQRT_2 * 0.5;
 pub const FLAGSIZE_NORMAL: f32 = 32.0;
 /// `ET_PLAYER` entity type.
 const ET_PLAYER: i32 = 1;
+/// `ET_MISSILE` entity type (armed dynamite tracking).
+const ET_MISSILE: i32 = 3;
+/// `ET_EXPLOSIVE_INDICATOR` entity type.
+const ET_EXPLOSIVE_INDICATOR: i32 = 13;
+/// `ET_CONSTRUCTIBLE_INDICATOR` entity type.
+const ET_CONSTRUCTIBLE_INDICATOR: i32 = 32;
+/// `ET_TANK_INDICATOR` entity type.
+const ET_TANK_INDICATOR: i32 = 38;
+/// `ET_TANK_INDICATOR_DEAD` entity type.
+const ET_TANK_INDICATOR_DEAD: i32 = 39;
 /// `persEnum_t::PERS_TEAM`.
 const PERS_TEAM: usize = 3;
+/// `UNIT_TO_METER` (Quake units to metres).
+const UNIT_TO_METER: f32 = 0.0254;
+/// `UNIT_TO_FEET` (Quake units to feet).
+const UNIT_TO_FEET: f32 = 0.083_333_3;
 
 /// `cg_locations` bit: show location names in the fireteam overlay (`LOC_FTEAM`).
 pub const LOC_FTEAM: i32 = 1;
@@ -364,7 +382,7 @@ pub fn load_command_map_system(
         data.map_name.clear();
         data.bsp_key = None;
         if let Some(v) = &vfs {
-            // Shared with the HUD / hazards / popups through `UiVfsImages` (decoded once).
+            // Shared with the HUD / popups through `UiVfsImages` (decoded once).
             for &path in MAP_ICON_PATHS {
                 if let Some(img) = ensure_ui_image(v, path, &mut images, &mut ui_images) {
                     data.icons.insert(path, img);
@@ -789,6 +807,18 @@ impl MapIconKind {
     }
 }
 
+/// Visual priority of a command-map / minimap icon.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum MapIconPriority {
+    /// Standard entity or secondary marker.
+    #[default]
+    Normal,
+    /// Team's active primary / next mission objective (subtle gold pulse & rim beacon).
+    Primary,
+    /// Urgent tactical objective (armed dynamite, objective carrier, active critical target).
+    Urgent,
+}
+
 /// One icon to draw on a map view.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MapIcon {
@@ -806,6 +836,8 @@ pub struct MapIcon {
     pub spawn_id: Option<u8>,
     /// Highlighted (selected spawn / selected buddy).
     pub selected: bool,
+    /// Visual priority for objective highlighting and subtle animations.
+    pub priority: MapIconPriority,
 }
 
 impl MapIcon {
@@ -831,6 +863,7 @@ impl MapIcon {
             yaw: None,
             spawn_id: None,
             selected: false,
+            priority: MapIconPriority::Normal,
         }
     }
 }
@@ -884,6 +917,10 @@ pub struct LiveMapView {
     pub yaw: f32,
     /// Exact player origins / yaws: interpolated entities, else `tinfo`.
     pub players: HashMap<i32, (Vec3, Option<f32>)>,
+    /// Live objective indicator entity positions (`ET_*_INDICATOR`), `(e_type, origin)`.
+    pub indicators: Vec<(i32, Vec3)>,
+    /// Live armed dynamite positions (`ET_MISSILE`, `WeaponId::Dynamite`, `effect1_time != 0`).
+    pub armed_dynamite: Vec<(CgTeam, Vec3)>,
 }
 
 impl LiveMapView {
@@ -900,6 +937,8 @@ impl LiveMapView {
         let cg = &session.cgame;
         let ps = cg.prediction.predicted_player_state();
         self.players.clear();
+        self.indicators.clear();
+        self.armed_dynamite.clear();
         self.players.extend(
             cg.state
                 .team_info
@@ -907,9 +946,24 @@ impl LiveMapView {
                 .map(|t| (t.client_num, (t.location, None))),
         );
         for e in cg.interpolated_entities() {
-            if e.e_type == ET_PLAYER {
-                self.players
-                    .insert(e.client_num, (e.origin, Some(e.angles.y)));
+            match e.e_type {
+                ET_PLAYER => {
+                    self.players
+                        .insert(e.client_num, (e.origin, Some(e.angles.y)));
+                }
+                ET_EXPLOSIVE_INDICATOR
+                | ET_CONSTRUCTIBLE_INDICATOR
+                | ET_TANK_INDICATOR
+                | ET_TANK_INDICATOR_DEAD => {
+                    self.indicators.push((e.e_type, e.origin));
+                }
+                ET_MISSILE
+                    if e.weapon == WeaponId::Dynamite as i32 && e.state.effect1_time != 0 =>
+                {
+                    self.armed_dynamite
+                        .push((CgTeam::from_i32(e.team_num), e.origin));
+                }
+                _ => {}
             }
         }
         self.local_client = ps.client_num;
@@ -919,9 +973,263 @@ impl LiveMapView {
     }
 }
 
+/// Returns `true` if `oid` is an active (non-destroyed, non-cabinet) objective slot.
+fn is_eligible_primary_oid(
+    oid: &OidInfo,
+    marker: Option<&etgold_cgame::ObjectiveMarker>,
+) -> bool {
+    !oid.is_destroyed()
+        && !oid.is_cabinet()
+        && marker.is_none_or(|m| m.state != ObjectiveState::Destroyed)
+}
+
+/// Resolves a bitmask of `CS_OID_DATA` indices (`0..MAX_OID_TRIGGERS`) representing the active
+/// primary / next mission objective(s) for `viewer_team`.
+///
+/// Resolution order:
+/// 1. Explicit `CS_MAIN_AXIS_OBJECTIVE` / `CS_MAIN_ALLIES_OBJECTIVE` matched against non-destroyed
+///    `OidInfo::matches_objective_bit` (excluding health/ammo cabinets), falling back to direct
+///    1-based OID slot lookup when `objflags` are unset.
+/// 2. First unresolved (`ObjectiveStatus::Default`) objective in `CS_MULTI_OBJECTIVE`
+///    (`1..=num_objectives`) matched via `objflags`.
+/// 3. Active non-destroyed OIDs flagged with `OID_IS_OBJECTIVE` or `OID_TANK` (excluding
+///    health/ammo cabinets and command posts).
+#[must_use]
+pub fn primary_objective_oids(state: &CGameState, viewer_team: CgTeam) -> u32 {
+    let oid_info = &state.objective_cs.oid_info;
+    let main_obj = match viewer_team {
+        CgTeam::Axis => state.match_info.main_axis_objective,
+        CgTeam::Allies => state.match_info.main_allies_objective,
+        CgTeam::Spectator | CgTeam::Free => state
+            .match_info
+            .main_allies_objective
+            .max(state.match_info.main_axis_objective),
+    };
+
+    if main_obj > 0 {
+        let mut mask = 0_u32;
+        for (&idx, oid) in oid_info {
+            if idx < MAX_OID_TRIGGERS as u8
+                && is_eligible_primary_oid(oid, state.objectives.get(&idx))
+                && oid.matches_objective_bit(main_obj)
+            {
+                mask |= 1_u32 << idx;
+            }
+        }
+        if mask != 0 {
+            return mask;
+        }
+        let direct = main_obj - 1;
+        if direct < MAX_OID_TRIGGERS as u8 {
+            if let Some(oid) = oid_info.get(&direct) {
+                if is_eligible_primary_oid(oid, state.objectives.get(&direct)) {
+                    return 1_u32 << direct;
+                }
+            } else if state
+                .objectives
+                .get(&direct)
+                .is_some_and(|m| m.state != ObjectiveState::Destroyed && m.origin != Vec3::ZERO)
+            {
+                return 1_u32 << direct;
+            }
+        }
+    }
+
+    if matches!(viewer_team, CgTeam::Axis | CgTeam::Allies) && !oid_info.is_empty() {
+        let count = usize::from(state.match_info.num_objectives).min(MAX_OBJECTIVES);
+        for slot in 0..count {
+            if state.objective_cs.multi_objective.status(viewer_team, slot)
+                == ObjectiveStatus::Default
+            {
+                let mut mask = 0_u32;
+                let obj_num = (slot + 1) as u8;
+                for (&idx, oid) in oid_info {
+                    if idx < MAX_OID_TRIGGERS as u8
+                        && is_eligible_primary_oid(oid, state.objectives.get(&idx))
+                        && oid.matches_objective_bit(obj_num)
+                    {
+                        mask |= 1_u32 << idx;
+                    }
+                }
+                if mask != 0 {
+                    return mask;
+                }
+            }
+        }
+    }
+
+    let mut fallback = 0_u32;
+    for (&idx, oid) in oid_info {
+        if idx < MAX_OID_TRIGGERS as u8
+            && is_eligible_primary_oid(oid, state.objectives.get(&idx))
+            && !oid.is_command_post()
+            && (oid.is_mission_objective() || oid.is_tank())
+        {
+            fallback |= 1_u32 << idx;
+        }
+    }
+    fallback
+}
+
+/// Resolves the `CS_OID_DATA` / `state.objectives` slot for an objective `entnfo` entry.
+fn resolve_map_entity_oid(state: &CGameState, e: &MapEntityInfo) -> Option<u8> {
+    if e.data >= 0 && e.data < i32::from(MAX_OID_TRIGGERS) {
+        let cand = e.data as u8;
+        if state.objective_cs.oid_info.contains_key(&cand) || state.objectives.contains_key(&cand) {
+            return Some(cand);
+        }
+    }
+    if e.origin == Vec3::ZERO {
+        return None;
+    }
+    let pos = e.origin.truncate();
+    const MAX_DIST_SQ: f32 = 256.0 * 256.0;
+    state
+        .objectives
+        .values()
+        .filter(|o| o.origin != Vec3::ZERO && o.state != ObjectiveState::Destroyed)
+        .filter_map(|o| {
+            let d2 = o.origin.truncate().distance_squared(pos);
+            (d2 <= MAX_DIST_SQ).then_some((o.index, d2))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(idx, _)| idx)
+}
+
+/// Objective name for OID slot `idx`, preferring `OidInfo::name` over `ObjectiveMarker::name`.
+fn oid_display_name(state: &CGameState, idx: u8) -> Option<&str> {
+    state
+        .objective_cs
+        .oid_info
+        .get(&idx)
+        .map(|o| o.name.as_str())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            state
+                .objectives
+                .get(&idx)
+                .map(|o| o.name.as_str())
+                .filter(|s| !s.is_empty())
+        })
+}
+
+/// Exact objective origin for OID slot `idx`, when non-zero.
+fn oid_origin(state: &CGameState, idx: u8) -> Option<Vec2> {
+    state
+        .objective_cs
+        .oid_info
+        .get(&idx)
+        .map(|o| o.origin)
+        .filter(|p| *p != Vec3::ZERO)
+        .or_else(|| {
+            state
+                .objectives
+                .get(&idx)
+                .map(|o| o.origin)
+                .filter(|p| *p != Vec3::ZERO)
+        })
+        .map(Vec3::truncate)
+}
+
+/// Nearest live indicator position matching `kind` within `max_dist` XY units.
+fn nearest_live_indicator(
+    indicators: &[(i32, Vec3)],
+    kind: MapIconKind,
+    approx: Vec2,
+    max_dist: f32,
+) -> Option<Vec2> {
+    let max_d2 = max_dist * max_dist;
+    indicators
+        .iter()
+        .filter(|(et, _)| match kind {
+            MapIconKind::Tank => matches!(*et, ET_TANK_INDICATOR | ET_TANK_INDICATOR_DEAD),
+            MapIconKind::Destruct => *et == ET_EXPLOSIVE_INDICATOR,
+            MapIconKind::Construct => *et == ET_CONSTRUCTIBLE_INDICATOR,
+            _ => false,
+        })
+        .filter_map(|(_, pos)| {
+            let p = pos.truncate();
+            let d2 = p.distance_squared(approx);
+            (d2 <= max_d2).then_some((p, d2))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(p, _)| p)
+}
+
+/// Resolved active / next objective for compact map captions (compass & expanded automap).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PrimaryObjectiveSummary {
+    /// Clean objective name (Quake color codes stripped).
+    pub name: String,
+    /// Concise tactical action tag (`"CARRIER"`, `"DYNAMITE"`, `"ESCORT"`, `"BUILD"`, `"DESTROY"`,
+    /// `"OBJ"`).
+    pub tag: &'static str,
+    /// World XY position.
+    pub world: Vec2,
+    /// 2D world distance from the viewer (Quake units).
+    pub distance_units: f32,
+    /// Priority (`Primary` or `Urgent`).
+    pub priority: MapIconPriority,
+}
+
+/// Selects the highest-priority active objective from `icons` (urgent before primary, ties broken
+/// by proximity to `viewer_pos`).
+#[must_use]
+pub fn primary_objective_summary(
+    icons: &[MapIcon],
+    viewer_pos: Vec2,
+) -> Option<PrimaryObjectiveSummary> {
+    let best = icons
+        .iter()
+        .filter(|icon| icon.priority >= MapIconPriority::Primary)
+        .min_by(|a, b| {
+            // Higher priority first, then nearer to the viewer.
+            b.priority.cmp(&a.priority).then_with(|| {
+                a.world
+                    .distance_squared(viewer_pos)
+                    .total_cmp(&b.world.distance_squared(viewer_pos))
+            })
+        })?;
+    let stripped = etgold_cvar::strip_colors(&best.label);
+    let clean = stripped.trim();
+    let (tag, fallback_name) = match best.kind {
+        MapIconKind::ObjectiveCarrier => ("CARRIER", "Objective Carrier"),
+        MapIconKind::Destruct if best.priority == MapIconPriority::Urgent => {
+            ("DYNAMITE", "Armed Dynamite")
+        }
+        MapIconKind::Destruct => ("DESTROY", "Destroy Objective"),
+        MapIconKind::Construct => ("BUILD", "Construct Objective"),
+        MapIconKind::Tank => ("ESCORT", "Escort Vehicle"),
+        _ => ("OBJ", "Primary Objective"),
+    };
+    let name = if clean.is_empty() {
+        fallback_name.to_owned()
+    } else {
+        clean.to_owned()
+    };
+    Some(PrimaryObjectiveSummary {
+        name,
+        tag,
+        world: best.world,
+        distance_units: best.world.distance(viewer_pos),
+        priority: best.priority,
+    })
+}
+
+/// Human-readable map distance for compass captions (`cg_drawUnit`: `2` = feet, otherwise metres).
+#[must_use]
+pub fn format_map_distance(units: f32, draw_unit: i32) -> String {
+    let d = units.max(0.0);
+    if draw_unit == 2 {
+        format!("{:.0}ft", (d * UNIT_TO_FEET).round())
+    } else {
+        format!("{:.0}m", (d * UNIT_TO_METER).round())
+    }
+}
+
 /// Builds the icon list for a map view: `entnfo` entities (players at their exact positions
-/// when known, `fireteam` members highlighted), active spawn flags, and (for the limbo map)
-/// objectives.
+/// when known, `fireteam` members highlighted), active spawn flags, primary/urgent objectives,
+/// and (for the limbo map) all active objectives.
 #[must_use]
 pub fn collect_map_icons(
     state: &CGameState,
@@ -959,6 +1267,7 @@ fn next_icon<'a>(
         icon.yaw = None;
         icon.spawn_id = None;
         icon.selected = false;
+        icon.priority = MapIconPriority::Normal;
     } else {
         out.push(MapIcon::new(world, kind, team));
     }
@@ -976,7 +1285,10 @@ pub fn collect_map_icons_into(
     include_objectives: bool,
 ) {
     let spectator = matches!(live.team, CgTeam::Spectator | CgTeam::Free);
+    let primary_oids = primary_objective_oids(state, live.team);
+    let mut covered_oids: u32 = 0;
     let mut n = 0;
+
     if include_spawns {
         let selected = state.limbo.selected_spawn_point;
         for s in state.spawn_points.values() {
@@ -996,38 +1308,128 @@ pub fn collect_map_icons_into(
             icon.selected = s.index == selected;
         }
     }
-    if include_objectives {
-        for o in state.objectives.values().filter(|o| o.origin != Vec3::ZERO) {
-            let icon = next_icon(
-                out,
-                &mut n,
-                o.origin.truncate(),
-                MapIconKind::Objective,
-                o.owner,
-            );
-            icon.label.push_str(&o.name);
-        }
-    }
+
     for e in &state.map_entities {
         let Some(mut kind) = classify_map_entity(e, live.team, live.local_client) else {
             continue;
         };
         let icon = next_icon(out, &mut n, e.origin.truncate(), kind, e.team);
         icon.yaw = e.yaw.map(|y| y as f32);
-        if kind == MapIconKind::Teammate
-            || kind == MapIconKind::Disguised
-            || kind == MapIconKind::Revive
-        {
-            if let Some((origin, yaw)) = live.players.get(&e.data) {
-                icon.world = origin.truncate();
-                icon.yaw = yaw.or(icon.yaw);
+        match kind {
+            MapIconKind::Teammate
+            | MapIconKind::Disguised
+            | MapIconKind::Revive
+            | MapIconKind::ObjectiveCarrier => {
+                if let Some((origin, yaw)) = live.players.get(&e.data) {
+                    icon.world = origin.truncate();
+                    icon.yaw = yaw.or(icon.yaw);
+                }
+                if kind == MapIconKind::Teammate && fireteam.contains(&e.data) {
+                    kind = MapIconKind::FireteamMate;
+                    icon.kind = kind;
+                } else if kind == MapIconKind::ObjectiveCarrier {
+                    icon.priority = MapIconPriority::Urgent;
+                    if let Some(p) = state.players.get(&e.data) {
+                        icon.label.push_str(&p.clean_name);
+                    }
+                }
             }
-            if kind == MapIconKind::Teammate && fireteam.contains(&e.data) {
-                kind = MapIconKind::FireteamMate;
-                icon.kind = kind;
+            MapIconKind::Construct
+            | MapIconKind::Destruct
+            | MapIconKind::Tank
+            | MapIconKind::Marker => {
+                if let Some(oid_idx) = resolve_map_entity_oid(state, e) {
+                    if oid_idx < 32 {
+                        covered_oids |= 1_u32 << oid_idx;
+                        if (primary_oids & (1_u32 << oid_idx)) != 0 {
+                            icon.priority = MapIconPriority::Primary;
+                        }
+                    }
+                    if let Some(name) = oid_display_name(state, oid_idx) {
+                        icon.label.push_str(name);
+                    }
+                    // Refine 128-unit quantized `entnfo` positions with exact static OID coords.
+                    if kind != MapIconKind::Tank
+                        && let Some(exact) = oid_origin(state, oid_idx)
+                        && exact.distance_squared(icon.world) <= 256.0 * 256.0
+                    {
+                        icon.world = exact;
+                    }
+                }
+                // Refine moving vehicles / indicators with smooth live entity coordinates.
+                if let Some(exact) =
+                    nearest_live_indicator(&live.indicators, kind, icon.world, 320.0)
+                {
+                    icon.world = exact;
+                }
+                // On escort maps without explicit `CS_MAIN_*_OBJECTIVE`, highlight the vehicle.
+                if kind == MapIconKind::Tank && primary_oids == 0 {
+                    icon.priority = MapIconPriority::Primary;
+                }
+                if e.kind == map_entity_type::DESTRUCT_2 {
+                    icon.priority = MapIconPriority::Urgent;
+                }
             }
+            _ => {}
         }
     }
+
+    // Add uncovered active objectives (all on Limbo, or unresolved primary objectives on compass).
+    for o in state.objectives.values().filter(|o| o.origin != Vec3::ZERO) {
+        if o.state == ObjectiveState::Destroyed {
+            continue;
+        }
+        let bit = if o.index < 32 { 1_u32 << o.index } else { 0 };
+        let is_primary = (primary_oids & bit) != 0;
+        if !include_objectives && !is_primary {
+            continue;
+        }
+        if (covered_oids & bit) != 0 {
+            continue;
+        }
+        if let Some(oid) = state.objective_cs.oid_info.get(&o.index)
+            && (oid.is_destroyed() || (!include_objectives && oid.is_cabinet()))
+        {
+            continue;
+        }
+        let world = o.origin.truncate();
+        if !include_objectives
+            && out[..n].iter().any(|existing| {
+                matches!(
+                    existing.kind,
+                    MapIconKind::Construct
+                        | MapIconKind::Destruct
+                        | MapIconKind::Tank
+                        | MapIconKind::Marker
+                        | MapIconKind::Objective
+                ) && existing.world.distance_squared(world) <= 160.0 * 160.0
+            })
+        {
+            continue;
+        }
+        let icon = next_icon(out, &mut n, world, MapIconKind::Objective, o.owner);
+        icon.label
+            .push_str(oid_display_name(state, o.index).unwrap_or(&o.name));
+        if is_primary {
+            icon.priority = MapIconPriority::Primary;
+        }
+    }
+
+    // Reflect live armed dynamite as an urgent minimap marker (upgrading a nearby Destruct icon).
+    for &(dyn_team, origin) in &live.armed_dynamite {
+        let world = origin.truncate();
+        if let Some(existing) = out[..n].iter_mut().find(|existing| {
+            existing.kind == MapIconKind::Destruct
+                && existing.world.distance_squared(world) <= 192.0 * 192.0
+        }) {
+            existing.priority = MapIconPriority::Urgent;
+        } else {
+            let icon = next_icon(out, &mut n, world, MapIconKind::Destruct, dyn_team);
+            icon.priority = MapIconPriority::Urgent;
+            icon.label.push_str("Dynamite");
+        }
+    }
+
     let me = next_icon(
         out,
         &mut n,
@@ -1164,6 +1566,15 @@ impl MapShape {
         }
     }
 
+    /// Centre of the map shape in screen pixels.
+    #[must_use]
+    pub fn center(self) -> egui::Pos2 {
+        match self {
+            Self::Circle { center, .. } => center,
+            Self::Rect(r) => r.center(),
+        }
+    }
+
     /// Whether `p` lies inside the shape.
     #[must_use]
     pub fn contains(self, p: egui::Pos2) -> bool {
@@ -1295,6 +1706,68 @@ pub fn paint_map_background_with(
     }
 }
 
+/// Animation and visual polish options for [`paint_map_icons_with_options`].
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct MapPaintOptions {
+    /// Elapsed real time in seconds for subtle objective pulse animations.
+    pub now_secs: f64,
+    /// Draw a subtle directional FOV view-cone ahead of the local player icon.
+    pub draw_fov_cone: bool,
+    /// Draw compact pill labels for `Primary` / `Urgent` objectives even when `labels` is `false`.
+    pub label_primary_objectives: bool,
+    /// Draw dark-backed labels for all labelled icons (spawns, objectives).
+    pub labels: bool,
+}
+
+/// Subtle expanding radar-ring sample `(radius_factor, alpha)` for a highlighted objective.
+#[must_use]
+pub fn objective_pulse_ring(now_secs: f64, urgent: bool) -> (f32, f32) {
+    let freq = if urgent { 0.85 } else { 0.45 };
+    let t = if now_secs.is_finite() {
+        now_secs.max(0.0)
+    } else {
+        0.0
+    };
+    let phase = (t * freq).fract() as f32;
+    let ease = 1.0 - (1.0 - phase).powi(2);
+    let radius_factor = 0.58 + ease * 1.05;
+    let max_alpha = if urgent { 0.65 } else { 0.50 };
+    let alpha = (1.0 - phase).powi(2) * max_alpha;
+    (radius_factor, alpha)
+}
+
+/// Subtle breathing glow alpha (`0.0..=1.0`) for an active objective's inner highlight ring.
+#[must_use]
+pub fn objective_breathe_alpha(now_secs: f64, urgent: bool) -> f32 {
+    let freq = if urgent { 1.4 } else { 0.75 };
+    let t = if now_secs.is_finite() {
+        now_secs.max(0.0)
+    } else {
+        0.0
+    };
+    let wave = 0.5 + 0.5 * (t * freq * std::f64::consts::TAU).sin() as f32;
+    if urgent {
+        0.45 + 0.45 * wave
+    } else {
+        0.35 + 0.40 * wave
+    }
+}
+
+/// Accent colour for a highlighted objective priority (`Primary` gold, `Urgent` crimson-amber).
+#[must_use]
+pub fn priority_accent_color(priority: MapIconPriority) -> egui::Color32 {
+    match priority {
+        MapIconPriority::Urgent => egui::Color32::from_rgb(0xe8, 0x5c, 0x3f),
+        MapIconPriority::Primary => egui_colors::ACCENT_GOLD,
+        MapIconPriority::Normal => egui_colors::TEXT_PARCHMENT,
+    }
+}
+
+fn color_with_alpha(c: egui::Color32, alpha: f32) -> egui::Color32 {
+    let a = (alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
+    egui::Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)
+}
+
 /// Draws the icons of a view; out-of-shape icons are culled, or pulled onto the rim scaled by
 /// `edge_scale` when they [`MapIconKind::clamps_to_edge`]. Returns the spawn flag screen
 /// positions for click tests.
@@ -1338,54 +1811,280 @@ pub fn paint_map_icons_with(
     labels: bool,
     scratch: &mut MapPaintScratch,
 ) {
+    paint_map_icons_with_options(
+        painter,
+        shape,
+        proj,
+        textures,
+        icons,
+        icon_px,
+        edge_scale,
+        MapPaintOptions {
+            labels,
+            ..MapPaintOptions::default()
+        },
+        scratch,
+    );
+}
+
+/// [`paint_map_icons_with`] with subtle objective pulse animations, player view-cone, off-compass
+/// rim beacons, and dark-backed tactical pill labels.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_map_icons_with_options(
+    painter: &egui::Painter,
+    shape: MapShape,
+    proj: &MapProjection,
+    textures: &MapTextures,
+    icons: &[MapIcon],
+    icon_px: f32,
+    edge_scale: Option<f32>,
+    options: MapPaintOptions,
+    scratch: &mut MapPaintScratch,
+) {
     scratch.flags.clear();
-    // Draw order: objectives & entities, spawn flags, then players on top, local player last.
-    let order = |k: MapIconKind| match k {
-        MapIconKind::LocalPlayer => 3,
+    // Draw order: secondary entities, spawn flags, primary/urgent objectives, teammates, local
+    // player on top.
+    let order = |icon: &MapIcon| match icon.kind {
+        MapIconKind::LocalPlayer => 4,
         MapIconKind::Teammate
         | MapIconKind::FireteamMate
         | MapIconKind::Disguised
-        | MapIconKind::Revive => 2,
+        | MapIconKind::Revive => 3,
+        _ if icon.priority >= MapIconPriority::Primary => 2,
         MapIconKind::SpawnFlag => 1,
         _ => 0,
     };
     scratch.order.clear();
     scratch.order.extend(0..icons.len() as u32);
     // Stable sort, same order as sorting the icon references.
-    scratch
-        .order
-        .sort_by_key(|&i| order(icons[i as usize].kind));
+    scratch.order.sort_by_key(|&i| order(&icons[i as usize]));
     for &i in &scratch.order {
         let icon = &icons[i as usize];
-        let mut p = pos(proj.world_to_screen(icon.world));
+        let raw_p = pos(proj.world_to_screen(icon.world));
+        let mut p = raw_p;
+        let highlighted = icon.priority >= MapIconPriority::Primary;
         let mut size = icon_px * icon.kind.size_factor();
+        if highlighted {
+            size *= 1.15;
+        }
+        let mut clamped = false;
         if !shape.contains(p) {
             match edge_scale {
                 Some(s) if icon.kind.clamps_to_edge() && s > 0.0 => {
-                    size *= s;
+                    let eff_scale = if highlighted { s.max(0.88) } else { s };
+                    size *= eff_scale;
                     p = shape.clamp(p, size * 0.5);
+                    clamped = true;
                 }
                 _ => continue,
             }
         }
+        if options.draw_fov_cone
+            && icon.kind == MapIconKind::LocalPlayer
+            && let Some(yaw) = icon.yaw
+        {
+            paint_player_fov_cone(painter, shape, proj, p, yaw);
+        }
+        if highlighted {
+            paint_objective_highlight(painter, p, size, icon.priority, options.now_secs, clamped);
+        }
         paint_icon(painter, proj, textures, p, icon, size);
+        if clamped && highlighted {
+            paint_rim_beacon(painter, shape, raw_p, p, size, icon.priority, options.now_secs);
+        }
         if let (Some(id), MapIconKind::SpawnFlag) = (icon.spawn_id, icon.kind) {
             scratch.flags.push((id, vec(p)));
         }
-        if labels && !icon.label.is_empty() {
-            painter.text(
-                p + egui::vec2(0.0, size * 0.5 + 6.0),
-                egui::Align2::CENTER_CENTER,
-                etgold_cvar::strip_colors(&icon.label),
-                egui::FontId::proportional(10.5),
-                if icon.selected {
-                    egui_colors::ACCENT_GOLD
-                } else {
-                    egui_colors::TEXT_PARCHMENT
-                },
-            );
+        let show_label =
+            options.labels || (options.label_primary_objectives && highlighted && !clamped);
+        if show_label && !icon.label.is_empty() {
+            paint_map_label_pill(painter, shape, p, size, icon);
         }
     }
+}
+
+/// Subtle translucent view-cone fanning ahead of the local player icon on the minimap / map.
+fn paint_player_fov_cone(
+    painter: &egui::Painter,
+    shape: MapShape,
+    proj: &MapProjection,
+    p: egui::Pos2,
+    yaw_deg: f32,
+) {
+    let dir = proj.world_dir_to_screen(Vec2::new(
+        yaw_deg.to_radians().cos(),
+        yaw_deg.to_radians().sin(),
+    ));
+    let dir = if dir.length_squared() > 1e-6 {
+        dir.normalize()
+    } else {
+        Vec2::NEG_Y
+    };
+    let cone_len = match shape {
+        MapShape::Circle { radius, .. } => (radius * 0.44).clamp(16.0, 48.0),
+        MapShape::Rect(r) => (r.width() * 0.09).clamp(18.0, 46.0),
+    };
+    const HALF_FOV_RAD: f32 = 36.0_f32 * std::f32::consts::PI / 180.0;
+    const STEPS: usize = 8;
+    let c = vec(p);
+    let mut pts = Vec::with_capacity(STEPS + 2);
+    pts.push(p);
+    for s in 0..=STEPS {
+        let t = s as f32 / STEPS as f32;
+        let a = -HALF_FOV_RAD + t * (2.0 * HALF_FOV_RAD);
+        let tip = pos(c + rotate(dir, a) * cone_len);
+        pts.push(shape.clamp(tip, 1.0));
+    }
+    let left = pts.get(1).copied();
+    let right = pts.last().copied();
+    painter.add(egui::Shape::convex_polygon(
+        pts,
+        egui::Color32::from_rgba_unmultiplied(220, 224, 210, 26),
+        egui::Stroke::NONE,
+    ));
+    let edge_stroke = egui::Stroke::new(
+        0.8,
+        egui::Color32::from_rgba_unmultiplied(220, 224, 210, 48),
+    );
+    if let (Some(left), Some(right)) = (left, right) {
+        painter.line_segment([p, left], edge_stroke);
+        painter.line_segment([p, right], edge_stroke);
+    }
+}
+
+/// Subtle dark backing disc, breathing inner halo, and expanding radar ripple for primary / urgent
+/// objectives.
+fn paint_objective_highlight(
+    painter: &egui::Painter,
+    p: egui::Pos2,
+    size: f32,
+    priority: MapIconPriority,
+    now_secs: f64,
+    clamped: bool,
+) {
+    let urgent = priority == MapIconPriority::Urgent;
+    let accent = priority_accent_color(priority);
+    let breathe = objective_breathe_alpha(now_secs, urgent);
+
+    // Crisp dark disc ensures objective art stays legible over light terrain.
+    painter.circle_filled(
+        p,
+        size * 0.56,
+        egui::Color32::from_rgba_unmultiplied(10, 14, 10, 185),
+    );
+
+    let (ring_r, ring_a) = objective_pulse_ring(now_secs, urgent);
+    if clamped {
+        // Softer, tighter ripple on the compass rim so it never bleeds far outside the bezel.
+        let compact_r = 0.55 + (ring_r - 0.58) * 0.45;
+        if ring_a > 0.01 {
+            painter.circle_stroke(
+                p,
+                size * compact_r,
+                egui::Stroke::new(1.4, color_with_alpha(accent, ring_a * 0.85)),
+            );
+        }
+    } else if ring_a > 0.01 {
+        painter.circle_stroke(
+            p,
+            size * ring_r,
+            egui::Stroke::new(1.5, color_with_alpha(accent, ring_a)),
+        );
+    }
+
+    painter.circle_stroke(
+        p,
+        size * 0.58,
+        egui::Stroke::new(1.6, color_with_alpha(accent, breathe)),
+    );
+}
+
+/// Subtle outward-pointing directional chevron on the compass rim for off-compass primary / urgent
+/// objectives.
+fn paint_rim_beacon(
+    painter: &egui::Painter,
+    shape: MapShape,
+    raw_p: egui::Pos2,
+    clamped_p: egui::Pos2,
+    size: f32,
+    priority: MapIconPriority,
+    now_secs: f64,
+) {
+    let delta = raw_p - shape.center();
+    if delta.length() < 1e-2 {
+        return;
+    }
+    let dir = delta.normalized();
+    let side = egui::vec2(-dir.y, dir.x);
+    let urgent = priority == MapIconPriority::Urgent;
+    let accent = priority_accent_color(priority);
+    let alpha = 0.72 + 0.28 * objective_breathe_alpha(now_secs, urgent);
+    let base = clamped_p + dir * (size * 0.62);
+    let tip = base + dir * 5.0;
+    painter.add(egui::Shape::convex_polygon(
+        vec![tip, base + side * 3.8, base - side * 3.8],
+        color_with_alpha(accent, alpha),
+        egui::Stroke::new(0.8, egui::Color32::from_black_alpha(210)),
+    ));
+}
+
+/// Dark translucent tactical pill label clamped inside rectangular map views.
+fn paint_map_label_pill(
+    painter: &egui::Painter,
+    shape: MapShape,
+    p: egui::Pos2,
+    size: f32,
+    icon: &MapIcon,
+) {
+    let stripped = etgold_cvar::strip_colors(&icon.label);
+    let text = stripped.trim();
+    if text.is_empty() {
+        return;
+    }
+    let highlighted = icon.priority >= MapIconPriority::Primary;
+    let fg = if highlighted {
+        priority_accent_color(icon.priority)
+    } else if icon.selected {
+        egui_colors::ACCENT_GOLD
+    } else {
+        egui_colors::TEXT_PARCHMENT
+    };
+    let font = egui::FontId::proportional(if highlighted || icon.selected { 10.5 } else { 10.0 });
+    let galley = painter.layout_no_wrap(text.to_owned(), font, fg);
+    let pad = egui::vec2(4.0, 1.5);
+    let sz = galley.size() + pad * 2.0;
+    let desired = p + egui::vec2(0.0, size * 0.5 + sz.y * 0.5 + 3.0);
+    let center = match shape {
+        MapShape::Rect(r) => egui::pos2(
+            desired.x.clamp(
+                r.left() + sz.x * 0.5 + 2.0,
+                (r.right() - sz.x * 0.5 - 2.0).max(r.left() + sz.x * 0.5 + 2.0),
+            ),
+            desired.y.clamp(
+                r.top() + sz.y * 0.5 + 2.0,
+                (r.bottom() - sz.y * 0.5 - 2.0).max(r.top() + sz.y * 0.5 + 2.0),
+            ),
+        ),
+        MapShape::Circle { .. } => desired,
+    };
+    let pill = egui::Rect::from_center_size(center, sz);
+    painter.rect_filled(
+        pill,
+        egui::CornerRadius::ZERO,
+        egui::Color32::from_rgba_unmultiplied(10, 14, 10, 200),
+    );
+    if highlighted {
+        painter.rect_stroke(
+            pill,
+            egui::CornerRadius::ZERO,
+            egui::Stroke::new(
+                1.0,
+                color_with_alpha(priority_accent_color(icon.priority), 0.7),
+            ),
+            egui::StrokeKind::Inside,
+        );
+    }
+    painter.galley(pill.min + pad, galley, fg);
 }
 
 fn paint_icon(
@@ -1520,6 +2219,20 @@ pub fn limbo_command_map_with(
     icons: &[MapIcon],
     scratch: &mut MapPaintScratch,
 ) -> Option<u8> {
+    limbo_command_map_with_time(ui, size, coords, textures, icons, 0.0, scratch)
+}
+
+/// [`limbo_command_map_with`] with real-time subtle animations for primary objectives and hover
+/// feedback on spawns / objectives.
+pub fn limbo_command_map_with_time(
+    ui: &mut egui::Ui,
+    size: egui::Vec2,
+    coords: Option<&MapCoords>,
+    textures: &MapTextures,
+    icons: &[MapIcon],
+    now_secs: f64,
+    scratch: &mut MapPaintScratch,
+) -> Option<u8> {
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     let painter = ui.painter_at(rect);
     let shape = MapShape::Rect(rect);
@@ -1539,9 +2252,65 @@ pub fn limbo_command_map_with(
     let proj = MapProjection::full_map(coords, vec(rect.min), size_px);
     paint_map_background_with(&painter, shape, &proj, Some(coords), textures, 1.0, scratch);
     let icon_px = (rect.width() / 352.0 * 6.0 * 2.0).max(8.0);
-    paint_map_icons_with(
-        &painter, shape, &proj, textures, icons, icon_px, None, true, scratch,
+    paint_map_icons_with_options(
+        &painter,
+        shape,
+        &proj,
+        textures,
+        icons,
+        icon_px,
+        None,
+        MapPaintOptions {
+            now_secs,
+            draw_fov_cone: true,
+            label_primary_objectives: true,
+            labels: true,
+        },
+        scratch,
     );
+    let half = FLAGSIZE_NORMAL * 0.5 * (rect.width() / 352.0).max(0.5);
+    let mut hover_tip: Option<String> = None;
+    if let Some(hp) = response.hover_pos() {
+        if let Some(spawn_id) = hit_spawn(&scratch.flags, vec(hp), half)
+            && let Some((_, flag_pos)) = scratch.flags.iter().find(|(id, _)| *id == spawn_id)
+        {
+            painter.circle_stroke(
+                pos(*flag_pos),
+                half * 0.85,
+                egui::Stroke::new(1.5, egui_colors::TEXT_PARCHMENT),
+            );
+            if let Some(flag_icon) = icons.iter().find(|ic| ic.spawn_id == Some(spawn_id)) {
+                let clean = etgold_cvar::strip_colors(&flag_icon.label);
+                hover_tip = Some(format!(
+                    "Spawn #{spawn_id}: {}\nClick to deploy here",
+                    clean.trim()
+                ));
+            }
+        } else if let Some(obj) = icons
+            .iter()
+            .filter(|ic| {
+                !ic.label.is_empty()
+                    && matches!(
+                        ic.kind,
+                        MapIconKind::Objective
+                            | MapIconKind::Construct
+                            | MapIconKind::Destruct
+                            | MapIconKind::Tank
+                            | MapIconKind::Marker
+                            | MapIconKind::ObjectiveCarrier
+                    )
+            })
+            .find(|ic| pos(proj.world_to_screen(ic.world)).distance(hp) <= half * 0.9)
+        {
+            let clean = etgold_cvar::strip_colors(&obj.label);
+            let prefix = match obj.priority {
+                MapIconPriority::Urgent => "[URGENT] ",
+                MapIconPriority::Primary => "[PRIMARY OBJECTIVE] ",
+                MapIconPriority::Normal => "",
+            };
+            hover_tip = Some(format!("{prefix}{}", clean.trim()));
+        }
+    }
     painter.rect_stroke(
         rect,
         2.0,
@@ -1551,9 +2320,11 @@ pub fn limbo_command_map_with(
     let click = response
         .clicked()
         .then(|| response.interact_pointer_pos())
-        .flatten()?;
-    let half = FLAGSIZE_NORMAL * 0.5 * (rect.width() / 352.0).max(0.5);
-    hit_spawn(&scratch.flags, vec(click), half)
+        .flatten();
+    if let Some(tip) = hover_tip {
+        let _ = response.on_hover_text(tip);
+    }
+    hit_spawn(&scratch.flags, vec(click?), half)
 }
 
 /// Bevy plugin: map asset loading, automap commands/cvars.
@@ -1887,5 +2658,96 @@ mod tests {
         let ft = UiVfsImage::shared(assets.add(Image::default()), UVec2::ONE);
         data.icons.insert("sprites/fireteam", ft);
         assert!(textures.needs_sync(&data));
+    }
+
+    #[test]
+    fn primary_objective_resolution_and_icon_enrichment() {
+        use etgold_cgame::{
+            CS_MAIN_ALLIES_OBJECTIVE, CS_MULTI_INFO, CS_MULTI_OBJECTIVE, CS_OID_DATA,
+        };
+        use map_entity_type as me;
+
+        let mut state = CGameState::new();
+        state.apply_configstring(CS_MULTI_INFO, r"\d\0\numobjectives\3");
+        // Slot 0: primary wall (`objflags` bit 0 = objective 1), slot 1: health cabinet,
+        // slot 2: tank (`objflags` bit 1 = objective 2, `OID_TANK | OID_IS_OBJECTIVE`).
+        state.apply_configstring(
+            CS_OID_DATA,
+            r"\e\100\o\1\s\17\n\Old City Wall\x\512\y\256\z\0",
+        );
+        state.apply_configstring(
+            CS_OID_DATA + 1,
+            r"\e\101\o\1\s\32\n\Health Cabinet\x\100\y\100\z\0",
+        );
+        state.apply_configstring(
+            CS_OID_DATA + 2,
+            r"\e\102\o\2\s\26\n\the Tank\x\900\y\-300\z\0",
+        );
+        state.apply_configstring(CS_MAIN_ALLIES_OBJECTIVE, "1");
+
+        // Explicit main objective selects slot 0 and excludes the health cabinet.
+        assert_eq!(primary_objective_oids(&state, CgTeam::Allies), 1_u32 << 0);
+
+        // Once objective 1 is completed and main_allies_objective clears, falls back to the first
+        // unresolved `CS_MULTI_OBJECTIVE` entry (slot 2 -> objective 2).
+        state.apply_configstring(CS_MAIN_ALLIES_OBJECTIVE, "0");
+        state.apply_configstring(CS_MULTI_OBJECTIVE, r"\a1\1\a2\0\a3\0");
+        assert_eq!(primary_objective_oids(&state, CgTeam::Allies), 1_u32 << 2);
+
+        // `entnfo` tank entity gets its OID name, primary priority, and live indicator position.
+        state.map_entities.push(MapEntityInfo {
+            kind: me::TANK,
+            team: CgTeam::Allies,
+            origin: Vec3::new(896.0, -256.0, 0.0),
+            yaw: None,
+            data: 2,
+        });
+        let mut live = LiveMapView {
+            team: CgTeam::Allies,
+            origin: Vec3::new(0.0, 0.0, 0.0),
+            ..default()
+        };
+        live.indicators
+            .push((ET_TANK_INDICATOR, Vec3::new(912.0, -272.0, 10.0)));
+
+        let icons = collect_map_icons(&state, &live, &[], false, false);
+        let tank = icons
+            .iter()
+            .find(|i| i.kind == MapIconKind::Tank)
+            .expect("tank icon present");
+        assert_eq!(tank.label, "the Tank");
+        assert_eq!(tank.priority, MapIconPriority::Primary);
+        assert_eq!(tank.world, Vec2::new(912.0, -272.0));
+        // Deduplicated: no duplicate `MapIconKind::Objective` at slot 2.
+        assert!(!icons.iter().any(|i| i.kind == MapIconKind::Objective));
+
+        let summary = primary_objective_summary(&icons, Vec2::ZERO).expect("primary summary");
+        assert_eq!(summary.name, "the Tank");
+        assert_eq!(summary.tag, "ESCORT");
+        assert_eq!(summary.priority, MapIconPriority::Primary);
+
+        // Armed dynamite promotes priority to `Urgent` and wins the summary.
+        live.armed_dynamite
+            .push((CgTeam::Allies, Vec3::new(500.0, 250.0, 0.0)));
+        let icons = collect_map_icons(&state, &live, &[], false, false);
+        let summary = primary_objective_summary(&icons, Vec2::ZERO).expect("urgent summary");
+        assert_eq!(summary.tag, "DYNAMITE");
+        assert_eq!(summary.priority, MapIconPriority::Urgent);
+    }
+
+    #[test]
+    fn objective_pulse_and_distance_helpers_are_bounded() {
+        for t in [-1.0, 0.0, 0.37, 1.5, 42.9, f64::NAN] {
+            for urgent in [false, true] {
+                let (r, a) = objective_pulse_ring(t, urgent);
+                assert!(r.is_finite() && (0.5..=1.7).contains(&r));
+                assert!(a.is_finite() && (0.0..=1.0).contains(&a));
+                let b = objective_breathe_alpha(t, urgent);
+                assert!(b.is_finite() && (0.0..=1.0).contains(&b));
+            }
+        }
+        assert_eq!(format_map_distance(1000.0, 0), "25m");
+        assert_eq!(format_map_distance(1000.0, 1), "25m");
+        assert_eq!(format_map_distance(120.0, 2), "10ft");
     }
 }

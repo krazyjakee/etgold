@@ -17,7 +17,6 @@ pub mod damage;
 pub mod debriefing;
 pub mod fireteam;
 pub mod fonts;
-pub mod hazards;
 pub mod hd_textures;
 pub mod hud;
 pub mod hud_editor;
@@ -104,7 +103,6 @@ impl Plugin for EtUiPlugin {
             shoutcaster::ShoutcasterPlugin,
             crate::render::multiview::MultiviewPlugin,
         ));
-        app.add_plugins(hazards::EnvAwarenessPlugin);
         app.add_plugins((
             browser::BrowserUiPlugin,
             ingame_menu::IngameMenuPlugin,
