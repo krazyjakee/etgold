@@ -4416,6 +4416,20 @@ pub fn sync_live_entities_system(
                     ps.velocity,
                 );
             } else if let Some(ent) = ent {
+                // When `next_snap` is temporarily absent for a `TR_INTERPOLATE` player,
+                // `ent.velocity` drops to zero; fall back to the server's `pos.trDelta` velocity
+                // so travel lean and locomotion speed do not snap to zero on a late snapshot.
+                let velocity = if ent.velocity == glam::Vec3::ZERO
+                    && ent.state.pos.tr_type == TrajectoryType::Interpolate
+                    && ent.state.pos.tr_delta.is_finite()
+                {
+                    ent.state.pos.tr_delta
+                } else {
+                    ent.velocity
+                };
+                if ent.teleported {
+                    anim.reset_velocity_smoothing();
+                }
                 anim.set_entity_state(
                     ent.state.legs_anim,
                     ent.state.torso_anim,
@@ -4423,7 +4437,7 @@ pub fn sync_live_entities_system(
                     ent.state.angles2.y,
                     ent.e_flags,
                     ent.weapon,
-                    ent.velocity,
+                    velocity,
                 );
             }
         }

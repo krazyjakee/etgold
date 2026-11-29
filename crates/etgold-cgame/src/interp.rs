@@ -858,8 +858,10 @@ impl SnapshotInterpolator {
             Some(next)
                 if next.server_time > prev.server_time && !is_snapshot_teleport(prev, next) =>
             {
-                let frac = (i64::from(self.cg_time) - i64::from(prev.server_time)) as f32
-                    / (i64::from(next.server_time) - i64::from(prev.server_time)) as f32;
+                let frac = (((i64::from(self.cg_time) - i64::from(prev.server_time)) as f32
+                    + self.cg_time_sub_ms)
+                    / (i64::from(next.server_time) - i64::from(prev.server_time)) as f32)
+                    .clamp(0.0, 1.0);
                 Some(interpolate_player_state(
                     &prev.player_state,
                     &next.player_state,

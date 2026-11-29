@@ -1988,6 +1988,19 @@ fn render_hud_tab(
                 }
                 ui.end_row();
 
+                ui.label("Arm Length (cg_customCrosshairCrossLength)");
+                let mut cross_len = cvars
+                    .get_f32("cg_customCrosshairCrossLength")
+                    .unwrap_or(8.0)
+                    .clamp(1.0, 32.0);
+                if ui
+                    .add(egui::Slider::new(&mut cross_len, 1.0..=32.0).suffix(" px"))
+                    .changed()
+                {
+                    let _ = cvars.set("cg_customCrosshairCrossLength", &format!("{cross_len:.1}"));
+                }
+                ui.end_row();
+
                 ui.label("Center Gap (cg_customCrosshairCrossGap)");
                 if ui
                     .add(egui::Slider::new(&mut hud.crosshair.gap, 0.0..=20.0).suffix(" px"))
@@ -1997,6 +2010,33 @@ fn render_hud_tab(
                         "cg_customCrosshairCrossGap",
                         &format!("{:.1}", hud.crosshair.gap),
                     );
+                }
+                ui.end_row();
+
+                ui.label("Outline Width (cg_customCrosshairCrossOutlineWidth)");
+                let mut outline_w = cvars
+                    .get_f32("cg_customCrosshairCrossOutlineWidth")
+                    .unwrap_or(1.0)
+                    .clamp(0.0, 4.0);
+                if ui
+                    .add(egui::Slider::new(&mut outline_w, 0.0..=4.0).suffix(" px"))
+                    .changed()
+                {
+                    let val = format!("{outline_w:.1}");
+                    let _ = cvars.set("cg_customCrosshairCrossOutlineWidth", &val);
+                    let _ = cvars.set("cg_customCrosshairDotOutlineWidth", &val);
+                }
+                ui.end_row();
+
+                ui.label("Rounded Outline");
+                let mut rounded = cvars
+                    .get_i32("cg_customCrosshairCrossOutlineRounded")
+                    .unwrap_or(1)
+                    != 0;
+                if ui.checkbox(&mut rounded, "Smooth Rounded").changed() {
+                    let v = i32::from(rounded);
+                    let _ = cvars.set_i32("cg_customCrosshairCrossOutlineRounded", v);
+                    let _ = cvars.set_i32("cg_customCrosshairDotOutlineRounded", v);
                 }
                 ui.end_row();
 
