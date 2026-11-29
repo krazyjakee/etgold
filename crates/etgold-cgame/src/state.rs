@@ -1338,7 +1338,10 @@ fn resolve_tag_mover(
     let mut cur = state.tag_parents.get(&client_num).copied()?;
     let mut best = cur;
     for _ in 0..8 {
-        if entities.iter().any(|e| e.number == cur && e.e_type == ET_MOVER) {
+        if entities
+            .iter()
+            .any(|e| e.number == cur && e.e_type == ET_MOVER)
+        {
             best = cur;
         }
         let Some(&next) = state.tag_parents.get(&cur) else {
@@ -2090,7 +2093,12 @@ impl CGameRuntime {
             } else {
                 next_snap.map(|n| (&n.player_state, n.server_time))
             };
-            sync_prediction_inputs(&self.state, &mut self.prediction, auth_ps, &pred_snap.entities);
+            sync_prediction_inputs(
+                &self.state,
+                &mut self.prediction,
+                auth_ps,
+                &pred_snap.entities,
+            );
             let frame = PredictionFrame {
                 physics_time: pred_snap.server_time,
                 cg_time: time,
@@ -2482,11 +2490,8 @@ impl CGameRuntime {
         self.view
             .check_damage(predicted_ps, predicted_ps.viewangles, time);
         if self.interpolator.snap().is_some() {
-            self.view.check_viewheight(
-                predicted_ps,
-                time,
-                self.interpolator.this_frame_teleport(),
-            );
+            self.view
+                .check_viewheight(predicted_ps, time, self.interpolator.this_frame_teleport());
         }
 
         // `CG_CalcViewValues`: camera pose, FOV, zoom and mouse sensitivity.

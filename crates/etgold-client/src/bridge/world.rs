@@ -3794,9 +3794,7 @@ pub fn sync_live_entities_system(
     // cupola height and never drift or jitter relative to the tank / turret underneath.
     if let Some(tag_origin) = mounted_camera_tag {
         let delta = tag_origin - session.cgame.latest_view_base_origin();
-        if delta != glam::Vec3::ZERO
-            && delta.is_finite()
-            && delta.length_squared() < 128.0 * 128.0
+        if delta != glam::Vec3::ZERO && delta.is_finite() && delta.length_squared() < 128.0 * 128.0
         {
             for ev in frame.output.render.iter_mut().rev() {
                 if let CGameRenderEvent::CameraUpdate { origin, .. } = ev {
@@ -6873,7 +6871,10 @@ mod tests {
         let chained = mounted_tank_player_origin(
             Some(&vfs_with_nest),
             &mut nest_assets,
-            (glam::Vec3::new(10.0, 20.0, 30.0), glam::Vec3::new(0.0, 90.0, 0.0)),
+            (
+                glam::Vec3::new(10.0, 20.0, 30.0),
+                glam::Vec3::new(0.0, 90.0, 0.0),
+            ),
             (glam::Vec3::new(0.0, 0.0, 50.0), glam::Mat3::IDENTITY),
             glam::Vec3::new(0.0, 0.0, 0.0),
         );

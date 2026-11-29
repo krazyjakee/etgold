@@ -749,9 +749,7 @@ pub fn apply_visual_lab_camera_system(
             if !depth_inserted {
                 ec.insert(DepthPrepass);
             }
-        } else if profile.ssao_quality.is_none()
-            && profile.water_quality < 0.9
-            && has_depth_prepass
+        } else if profile.ssao_quality.is_none() && profile.water_quality < 0.9 && has_depth_prepass
         {
             ec.remove::<DepthPrepass>();
         }

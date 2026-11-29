@@ -1290,7 +1290,10 @@ fn upload_rgba(images: &mut Assets<Image>, rgba: RgbaImage, lazy: bool) -> UiVfs
 /// `blendFunc filter` / `GL_ZERO GL_SRC_COLOR`.
 fn is_known_filter_reticle_path(path: &str) -> bool {
     let key = image_key(path);
-    matches!(key.as_str(), "gfx/misc/reticlesimple" | "gfx/misc/binocsimple")
+    matches!(
+        key.as_str(),
+        "gfx/misc/reticlesimple" | "gfx/misc/binocsimple"
+    )
 }
 
 /// `true` when every pixel in `rgba` has full alpha (`255`).
@@ -1428,9 +1431,14 @@ pub fn ensure_ui_image(
     if ui_images.is_known_missing(path) {
         return None;
     }
-    if let Some(image) =
-        load_vfs_ui_image_for_shader(vfs, path, shader_filter, known_filter_fallback, images, true)
-    {
+    if let Some(image) = load_vfs_ui_image_for_shader(
+        vfs,
+        path,
+        shader_filter,
+        known_filter_fallback,
+        images,
+        true,
+    ) {
         ui_images.insert(path, image.clone());
         return Some(image);
     }

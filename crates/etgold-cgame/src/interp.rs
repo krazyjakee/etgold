@@ -2238,7 +2238,11 @@ mod tests {
         // At 1050.5 ms: 256 u/s along +Y => y = 0.0505 * 256 = 12.928, yaw halfway across 350->10.
         interp.advance_time_sub_ms(1_050, 0.5);
         let ents = interp.interpolate_entities();
-        assert!((ents[0].origin.y - 12.928).abs() < 1e-3, "{:?}", ents[0].origin);
+        assert!(
+            (ents[0].origin.y - 12.928).abs() < 1e-3,
+            "{:?}",
+            ents[0].origin
+        );
         assert!(
             shortest_angle_delta(ents[0].angles.y, 0.1).abs() < 1e-2,
             "{:?}",
@@ -2283,12 +2287,8 @@ mod tests {
         for (tr_time, at_time, tr_duration) in cases {
             for tr_type in types {
                 let tr = make_tr(tr_type, tr_time, tr_duration, base, delta);
-                let pos = bg_evaluate_trajectory_with_gravity_sub_ms(
-                    &tr,
-                    at_time,
-                    0.5,
-                    DEFAULT_GRAVITY,
-                );
+                let pos =
+                    bg_evaluate_trajectory_with_gravity_sub_ms(&tr, at_time, 0.5, DEFAULT_GRAVITY);
                 let vel = bg_evaluate_trajectory_delta_with_gravity(&tr, at_time, DEFAULT_GRAVITY);
                 assert!(pos.is_finite(), "{tr_type:?} pos={pos:?}");
                 assert!(vel.is_finite(), "{tr_type:?} vel={vel:?}");

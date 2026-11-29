@@ -760,13 +760,7 @@ pub fn scope_reticle_quads(
                 line,
                 color,
             ));
-            q.push(fill(
-                w - x * 0.80,
-                y - line,
-                x * 0.80,
-                line * 2.0,
-                color,
-            ));
+            q.push(fill(w - x * 0.80, y - line, x * 0.80, line * 2.0, color));
             q.push(fill(
                 x - line,
                 0.0,
@@ -2969,11 +2963,20 @@ mod tests {
         assert!(optical_magnification(f32::NAN, 0.0).is_finite());
 
         // Variable zoom applies to K43, Garand, and Binoculars; FG42 is fixed-zoom.
-        assert_eq!(zoom_progress_fraction(Some(WeaponId::K43Scope), 32.0), Some(0.0));
-        assert_eq!(zoom_progress_fraction(Some(WeaponId::GarandScope), 4.0), Some(1.0));
+        assert_eq!(
+            zoom_progress_fraction(Some(WeaponId::K43Scope), 32.0),
+            Some(0.0)
+        );
+        assert_eq!(
+            zoom_progress_fraction(Some(WeaponId::GarandScope), 4.0),
+            Some(1.0)
+        );
         let half = zoom_progress_fraction(Some(WeaponId::Binoculars), 18.0).unwrap();
         assert!((half - 0.5).abs() < 1e-4);
-        assert_eq!(zoom_progress_fraction(Some(WeaponId::Fg42Scope), 20.0), None);
+        assert_eq!(
+            zoom_progress_fraction(Some(WeaponId::Fg42Scope), 20.0),
+            None
+        );
 
         // Compass bearing matches Q3 yaw-to-North convention (90° yaw = North 000°).
         assert_eq!(format_compass_bearing(90.0), "N 000°");

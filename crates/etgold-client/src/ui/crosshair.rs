@@ -1179,8 +1179,7 @@ mod tests {
         assert_ne!(flags & CROSSHAIR_FLAG_CROSS_ROUNDED, 0);
         assert_ne!(flags & CROSSHAIR_FLAG_DOT_ROUNDED, 0);
 
-        let (fb, fb_box) =
-            CrosshairUniform::from_fallback(4.0, 14.0, 8.0, 0.0, 2.0, Color::WHITE);
+        let (fb, fb_box) = CrosshairUniform::from_fallback(4.0, 14.0, 8.0, 0.0, 2.0, Color::WHITE);
         assert_eq!(fb_box as i32 % 2, 0);
         assert_ne!(fb.flags.x & CROSSHAIR_FLAG_HAS_CROSS, 0);
         assert_eq!(fb.flags.x & CROSSHAIR_FLAG_HAS_DOT, 0);

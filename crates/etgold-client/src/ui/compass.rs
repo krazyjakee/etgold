@@ -168,7 +168,10 @@ fn paint_compass_objective_caption(
     painter.rect_stroke(
         rect,
         egui::CornerRadius::ZERO,
-        egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(120, 124, 118, 128)),
+        egui::Stroke::new(
+            1.0,
+            egui::Color32::from_rgba_unmultiplied(120, 124, 118, 128),
+        ),
         egui::StrokeKind::Inside,
     );
     // Subtle left accent bar indicating primary (gold) or urgent (crimson-amber) priority.
@@ -470,7 +473,10 @@ pub fn render_compass_system(
         let map_rect =
             egui::Rect::from_min_size(content.min + egui::vec2(r.x, r.y), egui::vec2(r.w, r.h));
         let header_rect = egui::Rect::from_min_max(
-            egui::pos2(map_rect.left(), (map_rect.top() - header_h).max(content.top() + 2.0)),
+            egui::pos2(
+                map_rect.left(),
+                (map_rect.top() - header_h).max(content.top() + 2.0),
+            ),
             egui::pos2(map_rect.right(), map_rect.top()),
         );
         let frame_rect = header_rect.union(map_rect);
@@ -486,7 +492,11 @@ pub fn render_compass_system(
         ));
 
         // Tactical olive header bar with map title and active next-objective callout.
-        painter.rect_filled(header_rect, egui::CornerRadius::ZERO, egui_colors::ET_HEADER_OLIVE);
+        painter.rect_filled(
+            header_rect,
+            egui::CornerRadius::ZERO,
+            egui_colors::ET_HEADER_OLIVE,
+        );
         let title_font = egui::FontId::proportional(vs.px(7.5).clamp(10.0, 14.0));
         let map_title = if data.map_name.is_empty() {
             "COMMAND MAP".to_owned()

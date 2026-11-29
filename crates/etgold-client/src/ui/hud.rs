@@ -1744,9 +1744,8 @@ fn apply_sdf_crosshair(
         updated = true;
     }
     if !updated {
-        *sdf_handle = Some(materials.add(crate::ui::crosshair::CrosshairMaterial {
-            params: uniform,
-        }));
+        *sdf_handle =
+            Some(materials.add(crate::ui::crosshair::CrosshairMaterial { params: uniform }));
     }
     let Some(handle) = sdf_handle.as_ref() else {
         return false;

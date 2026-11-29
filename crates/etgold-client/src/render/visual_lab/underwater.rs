@@ -225,9 +225,10 @@ pub fn compute_underwater_shaft_screen(
         return (Vec2::new(0.5, 0.08), base);
     };
     let light_dir = match sun_dir_bevy {
-        Some(sun) if sun.is_finite() && sun.y > 0.12 => {
-            sun.normalize_or_zero().lerp(Vec3::Y, 0.35).normalize_or_zero()
-        }
+        Some(sun) if sun.is_finite() && sun.y > 0.12 => sun
+            .normalize_or_zero()
+            .lerp(Vec3::Y, 0.35)
+            .normalize_or_zero(),
         _ => Vec3::Y,
     };
     let local = cam_tf.rotation.inverse() * light_dir;
@@ -280,11 +281,11 @@ fn build_underwater_ripple(
 
     let tint_srgb = match medium {
         SubmersionMedium::Slime | SubmersionMedium::Lava => medium.default_tint_srgb(),
-        SubmersionMedium::Water | SubmersionMedium::None => fog
-            .water
-            .map_or(medium.default_tint_srgb(), |w| {
+        SubmersionMedium::Water | SubmersionMedium::None => {
+            fog.water.map_or(medium.default_tint_srgb(), |w| {
                 w.color.clamp(Vec3::splat(0.04), Vec3::ONE)
-            }),
+            })
+        }
     };
     let lin = Color::srgb(tint_srgb.x, tint_srgb.y, tint_srgb.z).to_linear();
     let tint_lin = Vec3::new(lin.red, lin.green, lin.blue);
@@ -295,8 +296,8 @@ fn build_underwater_ripple(
         SubmersionMedium::Lava => 0.30 + 0.12 * depth_norm,
     };
     let base_strength = UNDERWATER_RIPPLE_MAX_STRENGTH * q_curve * vl_boost;
-    let strength = (base_strength + UNDERWATER_ENTRY_SURGE_STRENGTH * entry_surge * q_curve)
-        * submerge;
+    let strength =
+        (base_strength + UNDERWATER_ENTRY_SURGE_STRENGTH * entry_surge * q_curve) * submerge;
     let caustic = (0.18 * q_curve * vl_boost).min(0.32) * submerge;
     let chromatic = (0.0026 + 0.0038 * entry_surge) * q_curve * submerge;
     let vignette = match medium {
@@ -343,9 +344,7 @@ pub fn underwater_ripple_for(
     let eff = config.effective(settings.preset, map_name);
     let medium = fog.active_medium();
     let (sun_uv, shaft) = compute_underwater_shaft_screen(None, None, medium);
-    build_underwater_ripple(
-        eff, settings, fog, time, 1.0, 0.0, 0.0, 0.25, sun_uv, shaft,
-    )
+    build_underwater_ripple(eff, settings, fog, time, 1.0, 0.0, 0.0, 0.25, sun_uv, shaft)
 }
 
 /// Attaches / updates / removes [`UnderwaterLensRipple`] on the main camera (`#196`).
@@ -361,7 +360,11 @@ pub fn sync_underwater_lens_ripple_system(
     collision: Option<Res<MapCollision>>,
     fog_state: Res<GlobalFogState>,
     mut cameras: Query<
-        (Entity, Option<&Transform>, Option<&mut UnderwaterLensRipple>),
+        (
+            Entity,
+            Option<&Transform>,
+            Option<&mut UnderwaterLensRipple>,
+        ),
         (
             With<Camera3d>,
             Without<SkyPortalCamera>,
@@ -664,7 +667,10 @@ mod tests {
             })
             .insert_resource(VisualLabConfig::default())
             .add_plugins(UnderwaterLensRipplePlugin);
-        let cam = app.world_mut().spawn((Camera3d::default(), Transform::IDENTITY)).id();
+        let cam = app
+            .world_mut()
+            .spawn((Camera3d::default(), Transform::IDENTITY))
+            .id();
         (app, cam)
     }
 
@@ -747,9 +753,7 @@ mod tests {
         assert!(r2 > r1);
 
         // Visual Lab `r_expUnderwaterFx` boosts intensity further on top of Enhanced/Ultra.
-        app.world_mut()
-            .resource_mut::<VisualLabConfig>()
-            .enabled = true;
+        app.world_mut().resource_mut::<VisualLabConfig>().enabled = true;
         app.world_mut()
             .resource_mut::<VisualLabConfig>()
             .underwater_fx = true;

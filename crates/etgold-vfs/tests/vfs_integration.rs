@@ -1880,7 +1880,11 @@ fn dlcache_paks_are_quarantined_by_default_but_indexed_for_checksums() {
         &xmas_path,
         &[],
         &[
-            ("maps/radar_xmas.bsp", b"XMAS_BSP", CompressionMethod::Stored),
+            (
+                "maps/radar_xmas.bsp",
+                b"XMAS_BSP",
+                CompressionMethod::Stored,
+            ),
             (
                 "models/mapobjects/tree_temperate_sd/pine.tga",
                 b"SNOWY_PINE",
@@ -1952,7 +1956,11 @@ fn sv_pure_with_referenced_paks_excludes_unreferenced_custom_map_paks() {
         &xmas_path,
         &[],
         &[
-            ("maps/radar_xmas.bsp", b"XMAS_BSP", CompressionMethod::Stored),
+            (
+                "maps/radar_xmas.bsp",
+                b"XMAS_BSP",
+                CompressionMethod::Stored,
+            ),
             (
                 "models/mapobjects/tree_temperate_sd/pine.tga",
                 b"SNOWY_PINE",
@@ -2008,7 +2016,10 @@ fn sv_pure_with_referenced_paks_excludes_unreferenced_custom_map_paks() {
         .1,
         b"GREEN_PINE"
     );
-    assert_eq!(vfs.read_bytes("gfx/hud/server_logo.tga").unwrap(), b"SERVER_LOGO");
+    assert_eq!(
+        vfs.read_bytes("gfx/hud/server_logo.tga").unwrap(),
+        b"SERVER_LOGO"
+    );
     assert_eq!(
         vfs.list_files_in_search_order("scripts", Some("shader"))
             .unwrap(),
@@ -2090,7 +2101,11 @@ fn local_map_scope_isolates_custom_map_paks_and_activates_dlcache_maps() {
         &dlcache_xmas,
         &[],
         &[
-            ("maps/radar_xmas.bsp", b"XMAS_BSP", CompressionMethod::Stored),
+            (
+                "maps/radar_xmas.bsp",
+                b"XMAS_BSP",
+                CompressionMethod::Stored,
+            ),
             (
                 "models/mapobjects/tree_temperate_sd/pine.tga",
                 b"XMAS_PINE",
@@ -2101,7 +2116,11 @@ fn local_map_scope_isolates_custom_map_paks_and_activates_dlcache_maps() {
     write_synthetic_pk3(
         &hd_pack,
         &[],
-        &[("textures/common/hd_test.tga", b"HD_TEX", CompressionMethod::Stored)],
+        &[(
+            "textures/common/hd_test.tga",
+            b"HD_TEX",
+            CompressionMethod::Stored,
+        )],
     );
 
     let mut vfs = Vfs::mount(VfsConfig::new(&base, &home, "etmain")).expect("mount vfs");
@@ -2120,7 +2139,10 @@ fn local_map_scope_isolates_custom_map_paks_and_activates_dlcache_maps() {
             .unwrap(),
         b"GREEN_PINE"
     );
-    assert_eq!(vfs.read_bytes("textures/common/hd_test.tga").unwrap(), b"HD_TEX");
+    assert_eq!(
+        vfs.read_bytes("textures/common/hd_test.tga").unwrap(),
+        b"HD_TEX"
+    );
 
     // Offline `/map radar_xmas`: activates the quarantined `dlcache` map pak and keeps
     // `z_radar_winter.pk3` excluded.
@@ -2187,7 +2209,11 @@ fn unpure_server_scope_activates_referenced_dlcache_and_excludes_other_maps() {
     write_synthetic_pk3(
         &dlcache_mod,
         &[],
-        &[("sound/server/hello.wav", b"HELLO", CompressionMethod::Stored)],
+        &[(
+            "sound/server/hello.wav",
+            b"HELLO",
+            CompressionMethod::Stored,
+        )],
     );
 
     let pak0_sum = pk3_file_checksum(&pak0_path).unwrap();

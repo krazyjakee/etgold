@@ -23,9 +23,7 @@ pub mod voice;
 use bevy::prelude::*;
 use bevy_seedling::SeedlingCorePlugin;
 use bevy_seedling::context::AudioContextConfig;
-use bevy_seedling::prelude::{
-    DefaultSpatialScale, FirewheelConfig, RegisterNode, SeedlingPlugins,
-};
+use bevy_seedling::prelude::{DefaultSpatialScale, FirewheelConfig, RegisterNode, SeedlingPlugins};
 
 use crate::cmd::CmdSystems;
 
@@ -154,8 +152,7 @@ impl Plugin for EtAudioPlugin {
         )
         .add_systems(
             PostUpdate,
-            buses::sync_underwater_audio_filter
-                .after(crate::render::fog::update_underwater_system),
+            buses::sync_underwater_audio_filter.after(crate::render::fog::update_underwater_system),
         );
     }
 }
