@@ -237,7 +237,6 @@ pub fn ingame_menu_escape_system(
     mut demos: Option<ResMut<crate::demo_play::DemoUiState>>,
     mut profiles: Option<ResMut<crate::profile::ProfileManagerState>>,
     mut credits: Option<ResMut<crate::ui::credits::CreditsUiState>>,
-    mut irc: Option<ResMut<crate::irc::IrcClient>>,
 ) {
     menu.escape_consumed_this_frame = false;
     if *screen.get() != UiScreen::InGame {
@@ -257,8 +256,7 @@ pub fn ingame_menu_escape_system(
         || profiles.as_deref().is_some_and(|p| p.open)
         || credits
             .as_deref()
-            .is_some_and(|c| c.show_credits || c.show_changelog)
-        || irc.as_deref().is_some_and(|i| i.show_pane);
+            .is_some_and(|c| c.show_credits || c.show_changelog);
     // Shift+Esc toggles the console instead (`CL_KeyDownEvent`), never the Esc menu.
     let esc_pressed = keys.just_pressed(KeyCode::Escape)
         && !keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
@@ -322,12 +320,6 @@ pub fn ingame_menu_escape_system(
     {
         c.show_credits = false;
         c.show_changelog = false;
-        return;
-    }
-    if let Some(i) = irc.as_deref_mut()
-        && i.show_pane
-    {
-        i.show_pane = false;
         return;
     }
     if overlays.show_dev_tools {

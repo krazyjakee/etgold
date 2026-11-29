@@ -229,7 +229,7 @@ fn quoted(name: &str) -> String {
 
 /// `Update`, after [`crate::input::InputSets::Gate`]: ET:Legacy demo keys while a demo plays,
 /// read from the layout-aware [`BindKeyInput`] and gated like the binds, so nothing
-/// typed into the console, chat, Esc menu (Rcon / Ref fields), IRC pane, a modal or the
+/// typed into the console, chat, Esc menu (Rcon / Ref fields), a modal or the
 /// quick-message menu pauses or seeks the demo.
 ///
 /// While the cursor is released for the control bar ([`DemoUiState::demo_cursor`]) the binds
@@ -682,7 +682,7 @@ mod tests {
                 .map(|ev| ev.0.clone())
                 .collect()
         };
-        // Esc menu (Rcon / Ref text fields), console, IRC pane or another modal is open.
+        // Esc menu (Rcon / Ref text fields), console or another modal is open.
         assert!(press_p(&mut app).is_empty());
         app.world_mut()
             .resource_mut::<InputState>()

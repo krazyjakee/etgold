@@ -542,7 +542,6 @@ pub struct BackdropModalState<'w> {
     profile_manager: Option<Res<'w, crate::profile::ProfileManagerState>>,
     credits: Option<Res<'w, crate::ui::credits::CreditsUiState>>,
     demo_ui: Option<Res<'w, crate::demo_play::DemoUiState>>,
-    irc: Option<Res<'w, crate::irc::IrcClient>>,
 }
 
 impl BackdropModalState<'_> {
@@ -558,7 +557,6 @@ impl BackdropModalState<'_> {
                 .as_deref()
                 .is_some_and(|c| c.show_credits || c.show_changelog)
             || self.demo_ui.as_deref().is_some_and(|d| d.show_browser)
-            || self.irc.as_deref().is_some_and(|i| i.show_pane)
     }
 }
 

@@ -6,7 +6,7 @@
 
 // Import the library modules under their `crate::<module>` paths so each is compiled once.
 use etgold_client::{
-    audio, bridge, cmd, config, crash, demo_play, diagnostics, i18n, input, irc, logging, motd,
+    audio, bridge, cmd, config, crash, demo_play, diagnostics, i18n, input, logging, motd,
     net_features, profile, render, roq, screenshot, ui, vfx,
 };
 
@@ -27,7 +27,6 @@ use crate::crash::EtCrashPlugin;
 use crate::diagnostics::EtDiagnosticsPlugin;
 use crate::i18n::EtI18nPlugin;
 use crate::input::{ConsoleCommandEvent, EtInputPlugin};
-use crate::irc::EtIrcPlugin;
 use crate::logging::EtConsoleIoPlugin;
 use crate::motd::EtMotdPlugin;
 use crate::profile::EtProfilePlugin;
@@ -496,7 +495,6 @@ fn main() {
             EtCrashPlugin,
             EtDiagnosticsPlugin,
             EtI18nPlugin,
-            EtIrcPlugin,
             EtMotdPlugin,
             net_features::EtNetFeaturesPlugin,
             demo_play::EtDemoPlaybackPlugin,

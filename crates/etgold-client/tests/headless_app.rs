@@ -5,7 +5,7 @@
 //! `EtInputPlugin` + `EtBridgePlugin` + `EtNetFeaturesPlugin` + `BrowserUiPlugin` +
 //! `IngameMenuPlugin` + `ConnectionUiPlugin` + `EtConsoleIoPlugin` + `EtScreenshotPlugin` +
 //! `EtCrashPlugin` + `EtDiagnosticsPlugin` (with `EtUpdatePlugin`) + `EtI18nPlugin` +
-//! `EtIrcPlugin` + `EtMotdPlugin` + `EtDemoPlaybackPlugin` + `VideoSettingsPlugin` + headless
+//! `EtMotdPlugin` + `EtDemoPlaybackPlugin` + `VideoSettingsPlugin` + headless
 //! UI/Render/VFX/Audio state systems)
 //! without requiring a GPU, windowing server, or audio hardware device.
 //!
@@ -52,7 +52,6 @@ use etgold_client::i18n::EtI18nPlugin;
 use etgold_client::input::{
     ConsoleCommandEvent, EtInputPlugin, InputSettings, InputState, KeyBindTable,
 };
-use etgold_client::irc::EtIrcPlugin;
 use etgold_client::logging::EtConsoleIoPlugin;
 use etgold_client::motd::EtMotdPlugin;
 use etgold_client::net_features::EtNetFeaturesPlugin;
@@ -342,7 +341,6 @@ fn build_headless_app(
         EtCrashPlugin,
         EtDiagnosticsPlugin,
         EtI18nPlugin,
-        EtIrcPlugin,
         EtMotdPlugin,
         EtDemoPlaybackPlugin,
         VideoSettingsPlugin,

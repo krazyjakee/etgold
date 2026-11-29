@@ -887,7 +887,6 @@ fn is_safe_import_cvar(
         "cl_",
         "con_",
         "ui_",
-        "irc_",
         "m_",
         "s_",
         "sensitivity",
@@ -3410,7 +3409,6 @@ bind k echo "hello; world"
 seta con_notifytime "5"
 seta r_picmip "1"
 seta ui_browserShowFull "1"
-seta irc_channel "etlegacy"
 set cl_note "one shot"
 setu cl_wwwDownloadAlias "x"
 seta fs_game "legacy"
@@ -3448,7 +3446,6 @@ seta cl_guid "ABCDEF"
         assert_eq!(cvars.get_i32("con_notifytime"), Some(5));
         assert_eq!(cvars.get_i32("r_picmip"), Some(1));
         assert_eq!(cvars.get_i32("ui_browserShowFull"), Some(1));
-        assert_eq!(cvars.get_str("irc_channel"), Some("etlegacy"));
 
         // `set` / `setu` keep their own flags instead of being forced to ARCHIVE.
         let note = cvars.get("cl_note").unwrap();

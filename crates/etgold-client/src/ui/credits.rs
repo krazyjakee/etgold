@@ -1,9 +1,9 @@
 //! Credits and changelog screens plus the main-menu extras bar (#107), after ET:Legacy
 //! `credits_*.menu`, `changelog.menu` and `options_system_language.menu`.
 //!
-//! The extras bar (bottom-center of the main menu) opens the changelog and the IRC chat pane,
-//! and selects the UI language (`cl_lang`, applied live by [`crate::i18n`]); `CREDITS` lives in
-//! the primary top-left main menu matching original W:ET `ui/main.menu`.
+//! The extras bar (bottom-center of the main menu) opens the changelog and selects the UI
+//! language (`cl_lang`, applied live by [`crate::i18n`]); `CREDITS` lives in the primary top-left
+//! main menu matching original W:ET `ui/main.menu`.
 //! Commands: `credits`, `changelog`.
 
 use bevy::prelude::*;
@@ -13,7 +13,6 @@ use etgold_cvar::CmdArgs;
 use crate::bridge::ClientGameSession;
 use crate::cmd::{CmdContext, CmdSystems, CommandRegistry, LocalCommandEvent};
 use crate::i18n::{self, tr};
-use crate::irc::IrcClient;
 use crate::ui::theme::{
     egui_colors, et_button, et_close_x_button, et_ingame_frame, et_menu_frame, et_titlebar,
 };
@@ -136,12 +135,11 @@ fn credits_command_system(
     }
 }
 
-/// Bottom-center main-menu extras bar: changelog, IRC chat, and the language selector.
+/// Bottom-center main-menu extras bar: changelog and the language selector.
 fn render_extras_bar_system(
     mut contexts: EguiContexts,
     screen: Res<State<UiScreen>>,
     mut state: ResMut<CreditsUiState>,
-    mut irc: Option<ResMut<IrcClient>>,
     mut cvars: ResMut<CvarStore>,
     session: Res<ClientGameSession>,
 ) {
@@ -164,18 +162,6 @@ fn render_extras_bar_system(
                 ui.horizontal(|ui| {
                     if et_button(ui, &tr("CHANGELOG"), egui::vec2(92.0, 22.0)).clicked() {
                         state.show_changelog = !state.show_changelog;
-                    }
-                    if let Some(irc) = irc.as_mut() {
-                        let mut label = tr("IRC CHAT");
-                        if irc.unread > 0 {
-                            let unread = i18n::trn("%d new message", "%d new messages", irc.unread)
-                                .replace("%d", &irc.unread.to_string());
-                            label = format!("{label} ({unread})");
-                        }
-                        if et_button(ui, &label, egui::vec2(82.0, 22.0)).clicked() {
-                            irc.show_pane = !irc.show_pane;
-                            irc.unread = 0;
-                        }
                     }
                     ui.separator();
                     ui.label(

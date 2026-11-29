@@ -32,9 +32,6 @@ msgstr "MITWIRKENDE"
 msgid "CHANGELOG"
 msgstr "ÄNDERUNGEN"
 
-msgid "IRC CHAT"
-msgstr "IRC-CHAT"
-
 msgid "Language"
 msgstr "Sprache"
 

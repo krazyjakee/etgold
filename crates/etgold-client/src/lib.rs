@@ -15,7 +15,6 @@ pub mod demo_play;
 pub mod diagnostics;
 pub mod i18n;
 pub mod input;
-pub mod irc;
 pub mod logging;
 pub mod motd;
 pub mod net_features;
