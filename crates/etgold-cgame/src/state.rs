@@ -30,6 +30,7 @@ use crate::engine_api::{
 use crate::events::{EntityEvent, EventContext, EventDispatcher, et_events_base, game_sound};
 use crate::interp::{
     EF_FAKEBMODEL, EF_TELEPORT_BIT, InterpolatedEntity, SOLID_BMODEL, SnapshotInterpolator,
+    carry_point_with_mover,
 };
 use crate::items::{ItemDef, ItemType, item_by_index_for};
 use crate::lightstyles::{DLIGHT_STYLE_RADIUS, LightStyles, ScreenFadeState};
@@ -44,7 +45,7 @@ use crate::objectives::{
     parse_voice_chat, strip_localization_markers,
 };
 use crate::predict::{
-    ET_CONSTRUCTIBLE, ET_OID_TRIGGER, PredictionFrame, PredictionState, TriggerVolume,
+    ET_CONSTRUCTIBLE, ET_OID_TRIGGER, MoverPose, PredictionFrame, PredictionState, TriggerVolume,
     can_touch_triggers, net_pm_type_to_physics, trigger_volume_touched,
 };
 use crate::profile::{GameProfile, normalize_snapshot};
@@ -1183,6 +1184,10 @@ pub struct CGameRuntime {
     /// Sub-tick translational interpolation state for the local predicted player when rendering
     /// faster than `com_maxfps`.
     local_tick_interp: LocalTickInterp,
+    /// Pre-viewheight player origin fed into [`ViewState::calc_view`] on the latest frame
+    /// (`view_origin`), so the client renderer can anchor `EF_MOUNTEDTANK` cameras to the
+    /// rendered tank's `tag_player` while preserving viewheight and camera shake.
+    latest_view_base_origin: Vec3,
     /// Cached `CG_PointContents(snap_ps.origin + crouchViewHeight, clientNum) & MASK_WATER != 0`
     /// evaluated against the latest frame's collision world for `weapalt` mortar deployment (#412).
     crouch_eye_in_water: bool,
@@ -1210,6 +1215,11 @@ impl LocalTickInterp {
     /// and are shifted onto the new one. Without that, `prev` stays on the old chain while `curr`
     /// and the `cg_errordecay` offset both account for the correction, popping the view by up to
     /// the full error every corrected snapshot while moving.
+    ///
+    /// `mover_step` is [`PredictionState::take_frame_mover_step`]: applied *after* `correction`
+    /// (which is measured in the previous frame's mover pose) so cached tick origins ride along
+    /// with the vehicle's continuous rendered motion instead of lagging or beat-aliasing by one
+    /// `com_maxfps` tick against the vehicle underneath.
     fn sample(
         &mut self,
         ps: &PlayerState,
@@ -1217,13 +1227,24 @@ impl LocalTickInterp {
         sub_ms: f32,
         tick_interval_ms: i32,
         correction: Vec3,
+        mover_step: Option<(MoverPose, MoverPose)>,
     ) -> Vec3 {
         if correction != Vec3::ZERO && correction.is_finite() {
             self.prev_origin = self.prev_origin.map(|o| o - correction);
             self.curr_origin = self.curr_origin.map(|o| o - correction);
         }
+        if let Some((old_pose, new_pose)) = mover_step {
+            self.prev_origin = self
+                .prev_origin
+                .map(|o| carry_point_with_mover(o, old_pose, new_pose).0);
+            self.curr_origin = self
+                .curr_origin
+                .map(|o| carry_point_with_mover(o, old_pose, new_pose).0);
+        }
         let raw_origin = ps.origin;
         let cmd_time = ps.command_time;
+        let mounted_tank =
+            EntityFlags::from_bits_truncate(ps.e_flags as u32).contains(EntityFlags::MOUNTEDTANK);
         let teleported = self.curr_origin.is_some()
             && (((ps.e_flags ^ self.last_eflags) & EF_TELEPORT_BIT) != 0
                 || ps.client_num != self.last_client_num
@@ -1234,7 +1255,10 @@ impl LocalTickInterp {
         self.last_eflags = ps.e_flags;
         self.last_client_num = ps.client_num;
 
-        if self.curr_origin.is_none() || teleported {
+        // Mounted tank gunners have zero local pmove translation; their origin is already driven
+        // continuously by the tank's rendered pose at `(render_time_ms, sub_ms)`, so bypass the
+        // 1-tick (`tick_interval_ms`) pmove blend to keep zero lag against the tank underneath.
+        if self.curr_origin.is_none() || teleported || mounted_tank {
             self.prev_origin = Some(raw_origin);
             self.curr_origin = Some(raw_origin);
             self.prev_time_ms = cmd_time;
@@ -1304,11 +1328,40 @@ fn live_render_view_angles(live_deg: [f32; 3], delta_angles: [i32; 3]) -> Vec3 {
     )
 }
 
+/// Walk `CS_TAGCONNECTS` parents from `client_num` to find the root `ET_MOVER` (tank hull)
+/// carrying a mounted tank gunner (`EF_MOUNTEDTANK`), falling back to the direct `tagParent`.
+fn resolve_tag_mover(
+    state: &CGameState,
+    entities: &[etgold_net::EntityState],
+    client_num: i32,
+) -> Option<i32> {
+    let mut cur = state.tag_parents.get(&client_num).copied()?;
+    let mut best = cur;
+    for _ in 0..8 {
+        if entities.iter().any(|e| e.number == cur && e.e_type == ET_MOVER) {
+            best = cur;
+        }
+        let Some(&next) = state.tag_parents.get(&cur) else {
+            break;
+        };
+        if next == cur {
+            break;
+        }
+        cur = next;
+    }
+    Some(best)
+}
+
 /// `CG_PredictPlayerState` per-frame `cg_pmove` inputs for the snapshot's client `ps`: its
 /// skills (`cgs.clientinfo[].skill`), its team's class charge times (only on a playing team;
 /// `CS_CHARGETIMES`, or the `CS_SERVERINFO` / default times until it arrives) and the entity it
 /// is tagged to (`EF_MOUNTEDTANK`).
-fn sync_prediction_inputs(state: &CGameState, prediction: &mut PredictionState, ps: &PlayerState) {
+fn sync_prediction_inputs(
+    state: &CGameState,
+    prediction: &mut PredictionState,
+    ps: &PlayerState,
+    entities: &[etgold_net::EntityState],
+) {
     let cfg = &mut prediction.pmove_config;
     cfg.game = state.game_profile;
     cfg.skills = state
@@ -1333,6 +1386,7 @@ fn sync_prediction_inputs(state: &CGameState, prediction: &mut PredictionState, 
         };
     }
     prediction.local_tag_parent = state.tag_parents.get(&ps.client_num).copied();
+    prediction.local_tag_mover = resolve_tag_mover(state, entities, ps.client_num);
 }
 
 /// Loop slot of the listener's underwater ambience (`ENTITYNUM_NONE`: no real entity).
@@ -1591,8 +1645,15 @@ impl CGameRuntime {
             triggered_mines: Vec::new(),
             frame_triggered_mines: Vec::new(),
             local_tick_interp: LocalTickInterp::default(),
+            latest_view_base_origin: Vec3::ZERO,
             crouch_eye_in_water: false,
         }
+    }
+
+    /// Pre-viewheight player origin fed into `ViewState::calc_view` on the latest frame.
+    #[must_use]
+    pub const fn latest_view_base_origin(&self) -> Vec3 {
+        self.latest_view_base_origin
     }
 
     /// Read the map's spline paths from the BSP entity lump (one key / value iterator per
@@ -1944,6 +2005,7 @@ impl CGameRuntime {
         self.triggered_mines.clear();
         self.frame_triggered_mines.clear();
         self.local_tick_interp.reset();
+        self.latest_view_base_origin = Vec3::ZERO;
         self.crouch_eye_in_water = false;
         self.grenade_last_time = 0;
         self.dynamic_colliders_scratch.clear();
@@ -2028,16 +2090,17 @@ impl CGameRuntime {
             } else {
                 next_snap.map(|n| (&n.player_state, n.server_time))
             };
-            sync_prediction_inputs(&self.state, &mut self.prediction, auth_ps);
+            sync_prediction_inputs(&self.state, &mut self.prediction, auth_ps, &pred_snap.entities);
             let frame = PredictionFrame {
                 physics_time: pred_snap.server_time,
                 cg_time: time,
                 entities: &pred_snap.entities,
             };
-            self.prediction.predict_interpolated(
+            self.prediction.predict_interpolated_with_rendered(
                 auth_ps,
                 next,
                 &frame,
+                &interpolated,
                 clipmap,
                 &self.dynamic_colliders_scratch,
             );
@@ -2053,9 +2116,10 @@ impl CGameRuntime {
             }
         }
 
-        // Reconciliation shift from this frame's prediction pass (zero without one) for the
-        // sub-tick view interpolation below.
+        // Reconciliation shift and frame-to-frame mover step from this frame's prediction pass
+        // (zero / none without one) for the sub-tick view interpolation below.
         let frame_correction = self.prediction.take_frame_correction();
+        let frame_mover_step = self.prediction.take_frame_mover_step();
         let predicted_ps = self.prediction.predicted_player_state();
 
         // `CG_TouchTriggerPrediction`: next to an objective trigger or an unbuilt
@@ -2434,11 +2498,13 @@ impl CGameRuntime {
                 input.sub_ms,
                 input.tick_interval_ms,
                 frame_correction,
+                frame_mover_step,
             ) + self.prediction.decayed_error_offset(time)
         } else {
             self.local_tick_interp.reset();
             self.prediction.smoothed_origin(time)
         };
+        self.latest_view_base_origin = view_origin;
         // Prediction diagnostics: per-frame view trace
         // (`RUST_LOG=etgold_cgame::predtrace=trace`; `cg_showmiss` is printed by the client).
         if tracing::enabled!(target: "etgold_cgame::predtrace", tracing::Level::TRACE) {
@@ -2790,6 +2856,7 @@ impl CGameModule for CGameRuntime {
         self.triggered_mines.clear();
         self.frame_triggered_mines.clear();
         self.local_tick_interp.reset();
+        self.latest_view_base_origin = Vec3::ZERO;
         self.crouch_eye_in_water = false;
         self.grenade_last_time = 0;
         self.dynamic_colliders_scratch.clear();
@@ -2818,6 +2885,7 @@ impl CGameModule for CGameRuntime {
         self.triggered_mines.clear();
         self.frame_triggered_mines.clear();
         self.local_tick_interp.reset();
+        self.latest_view_base_origin = Vec3::ZERO;
         self.crouch_eye_in_water = false;
         self.grenade_last_time = 0;
         self.dynamic_colliders_scratch.clear();
@@ -4735,5 +4803,47 @@ mod tests {
         )
         .expect("revive tick");
         assert_eq!(rt.state.last_revive_time_ms, Some(3100));
+    }
+
+    #[test]
+    fn local_tick_interp_tracks_mover_without_tick_beat_jitter() {
+        let mut interp = LocalTickInterp::default();
+        let mut ps = PlayerState {
+            client_num: 1,
+            command_time: 1000,
+            origin: Vec3::new(100.0, 0.0, 24.0),
+            ..PlayerState::default()
+        };
+        let p0 = interp.sample(&ps, 1000, 0.0, 8, Vec3::ZERO, None);
+        assert!((p0.x - 100.0).abs() < 1e-4);
+
+        // Standing still on a vehicle moving at 100 u/s (0.1 u/ms) while rendering at 250 FPS
+        // (4 ms steps) with 8 ms usercmd ticks: view must track the vehicle 1:1 with zero lag.
+        for &(render_ms, sub_ms, cmd_ms, prev_x, curr_x) in &[
+            (1004, 0.0, 1000, 100.0, 100.4),
+            (1008, 0.0, 1008, 100.4, 100.8),
+            (1012, 0.5, 1008, 100.8, 101.25),
+            (1016, 0.5, 1016, 101.25, 101.65),
+        ] {
+            ps.command_time = cmd_ms;
+            ps.origin.x = curr_x;
+            let step = Some((
+                (Vec3::new(prev_x, 0.0, 0.0), Vec3::ZERO),
+                (Vec3::new(curr_x, 0.0, 0.0), Vec3::ZERO),
+            ));
+            let view = interp.sample(&ps, render_ms, sub_ms, 8, Vec3::ZERO, step);
+            assert!(
+                (view.x - curr_x).abs() < 1e-4,
+                "render={render_ms}+{sub_ms} cmd={cmd_ms}: view={} expected={curr_x}",
+                view.x
+            );
+        }
+
+        // Mounted tank gunner (`EF_MOUNTEDTANK`) bypasses 1-tick pmove lag even without a step.
+        ps.e_flags = EntityFlags::MOUNTEDTANK.bits() as i32;
+        ps.command_time = 1024;
+        ps.origin.x = 105.0;
+        let mounted_view = interp.sample(&ps, 1024, 0.0, 8, Vec3::ZERO, None);
+        assert!((mounted_view.x - 105.0).abs() < 1e-4, "{mounted_view:?}");
     }
 }

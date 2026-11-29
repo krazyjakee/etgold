@@ -3401,6 +3401,49 @@ fn resolve_tag_attachment(
     Some(pose)
 }
 
+/// World-space `tag_player` origin of a mounted tank gunner (`EF_MOUNTEDTANK`) from their
+/// `CS_TAGCONNECTS` parent tank (or an `EF_TAGCONNECT` turret/shell child carrying the tag),
+/// matching ET:Legacy `CG_CalcViewValues`'s `tank->mountedMG42Player.origin`.
+fn resolve_mounted_tank_tag_origin(
+    ctx: &TagAttachCtx<'_>,
+    assets: &mut LiveAssets,
+    out: &mut HashMap<i32, Option<(glam::Vec3, glam::Vec3)>>,
+    client_num: i32,
+) -> Option<glam::Vec3> {
+    let cg_state = &ctx.session.cgame.state;
+    let parent = cg_state.tag_parents.get(&client_num).copied()?;
+    if parent < MAX_CLIENTS || parent == client_num {
+        return None;
+    }
+    let tag_name = cg_state
+        .tag_names
+        .get(&client_num)
+        .map(String::as_str)
+        .filter(|n| !n.is_empty())?;
+    let mut anchor = resolve_tag_attachment(ctx, assets, out, parent, 0)?;
+    let mut tag = lookup_entity_tag_pose(ctx, assets, parent, tag_name);
+    if tag.is_none() {
+        for child in ctx.interp {
+            if child.number == client_num
+                || child.number == parent
+                || child.e_flags & EF_TAGCONNECT == 0
+                || cg_state.tag_parents.get(&child.number).copied() != Some(parent)
+            {
+                continue;
+            }
+            if let Some(child_tag) = lookup_entity_tag_pose(ctx, assets, child.number, tag_name)
+                && let Some(child_pose) = resolve_tag_attachment(ctx, assets, out, child.number, 1)
+            {
+                anchor = child_pose;
+                tag = Some(child_tag);
+                break;
+            }
+        }
+    }
+    let (tag_origin, _) = tag?;
+    Some(anchor.0 + angles_to_axis(anchor.1) * tag_origin)
+}
+
 /// Unions two [`PvsCluster`] sets: an empty set means "outside clustered BSP / always visible",
 /// so unioning with it stays visible everywhere.
 fn merge_pvs_clusters(mut base: PvsCluster, extra: PvsCluster) -> PvsCluster {
@@ -3474,7 +3517,7 @@ fn refresh_live_pvs(
 #[allow(clippy::too_many_arguments)]
 pub fn sync_live_entities_system(
     mut commands: Commands,
-    frame: Res<LiveFrame>,
+    mut frame: ResMut<LiveFrame>,
     session: Res<ClientGameSession>,
     vfs: Option<Res<MapVfsResource>>,
     mut world: ResMut<LiveWorld>,
@@ -3608,7 +3651,7 @@ pub fn sync_live_entities_system(
             scratch.syncs.insert(*entity_num, idx);
         }
     }
-    {
+    let mounted_camera_tag = {
         let tag_ctx = TagAttachCtx {
             render: &frame.output.render,
             session: &session,
@@ -3630,6 +3673,33 @@ pub fn sync_live_entities_system(
                     0,
                 );
                 scratch.attached.insert(e.number, pose);
+            }
+        }
+        (!third_person && (ps.e_flags & EF_MOUNTEDTANK != 0))
+            .then(|| {
+                resolve_mounted_tank_tag_origin(
+                    &tag_ctx,
+                    &mut world.assets,
+                    &mut scratch.attached,
+                    ps.client_num,
+                )
+            })
+            .flatten()
+    };
+    // ET:Legacy `CG_CalcViewValues` (`cg_view.c`): lock first-person `EF_MOUNTEDTANK` cameras
+    // directly onto the rendered tank's `tag_player` world origin so the view and mounted tank MG
+    // viewmodel never drift or jitter relative to the tank / turret underneath.
+    if let Some(tag_origin) = mounted_camera_tag {
+        let delta = tag_origin - session.cgame.latest_view_base_origin();
+        if delta != glam::Vec3::ZERO
+            && delta.is_finite()
+            && delta.length_squared() < 128.0 * 128.0
+        {
+            for ev in frame.output.render.iter_mut().rev() {
+                if let CGameRenderEvent::CameraUpdate { origin, .. } = ev {
+                    *origin += delta;
+                    break;
+                }
             }
         }
     }
