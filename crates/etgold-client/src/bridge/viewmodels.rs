@@ -7,8 +7,8 @@ use std::hash::{Hash, Hasher};
 
 use bevy::prelude::*;
 use etgold_cgame::{
-    CGameModule, CGameOutput, CGameRenderEvent, CGameState, EF_TAGCONNECT, FireteamInfo,
-    GameStateKind, HudAlertChannel, InterpolatedEntity, MAX_CLIENTS, MeansOfDeath,
+    CGameHitEvent, CGameModule, CGameOutput, CGameRenderEvent, CGameState, EF_TAGCONNECT,
+    FireteamInfo, GameStateKind, HudAlertChannel, InterpolatedEntity, MAX_CLIENTS, MeansOfDeath,
     PlayerClass as CgClass, PopupIcon, SkillCategory, SkillLevelTable, Team as CgTeam,
     TeamLandmineSupply, WeaponId, calculate_charge_fraction, class_recharge_time_ms, entity_types,
     rank_for_xp, rank_title,
@@ -56,12 +56,16 @@ pub const STAT_SPRINTTIME: usize = 8;
 pub const PERS_TEAM: usize = 3;
 /// Full sprint bar (`SPRINTTIME`).
 pub const SPRINT_TIME_MAX: f32 = 20_000.0;
+/// `EV_BULLET` (`entity_event_t`).
+pub const EV_BULLET: i32 = 61;
 /// `EV_PLAYER_HIT` (`entity_event_t`).
 pub const EV_PLAYER_HIT: i32 = 132;
 /// Chat line lifetime.
 pub const CHAT_TTL_SECS: f32 = 10.0;
 /// `PMF_FOLLOW` (`pmoveFlags`).
 pub const PMF_FOLLOW: i32 = 4096;
+/// `PMF_LIMBO` (`pmoveFlags`).
+pub const PMF_LIMBO: i32 = 16_384;
 /// `ET_PLAYER` (`entityType_t`).
 const ET_PLAYER: i32 = entity_types::ET_PLAYER;
 /// `ET_MOVER` (`entityType_t`).
@@ -910,28 +914,38 @@ pub fn detect_level_ups(
     out
 }
 
-/// `EV_PLAYER_HIT` temp entities fired by `local_client` that were not in the previous
-/// snapshot, with their hit type (`eventParm`, `HIT_NONE` dropped).
+/// `EV_BULLET` (`otherEntityNum` + `modelindex`) and `EV_PLAYER_HIT` (`clientNum` + `eventParm`)
+/// temp entities fired by `local_client` that were not in the previous snapshot, with their hit
+/// type (`HIT_NONE` dropped).
 pub fn detect_new_player_hits(
     snap: &Snapshot,
     et_events_base: i32,
     local_client: i32,
     previous: &mut Vec<i32>,
 ) -> Vec<HitKind> {
-    let event = et_events_base + EV_PLAYER_HIT;
-    let is_hit = |e_type: i32, client: i32| e_type == event && client == local_client;
+    let bullet_event = et_events_base + EV_BULLET;
+    let player_hit_event = et_events_base + EV_PLAYER_HIT;
+    let hit_kind_for = |e: &etgold_net::EntityState| -> Option<HitKind> {
+        if e.e_type == bullet_event && e.other_entity_num == local_client {
+            HitKind::from_event_parm(e.modelindex)
+        } else if e.e_type == player_hit_event && e.client_num == local_client {
+            HitKind::from_event_parm(e.event_parm)
+        } else {
+            None
+        }
+    };
     let hits = snap
         .entities
         .iter()
-        .filter(|e| is_hit(e.e_type, e.client_num) && !previous.contains(&e.number))
-        .filter_map(|e| HitKind::from_event_parm(e.event_parm))
+        .filter(|e| !previous.contains(&e.number))
+        .filter_map(hit_kind_for)
         .collect();
     // Reuse the previous-number buffer instead of collecting fresh `Vec`s.
     previous.clear();
     previous.extend(
         snap.entities
             .iter()
-            .filter(|e| is_hit(e.e_type, e.client_num))
+            .filter(|e| hit_kind_for(e).is_some())
             .map(|e| e.number),
     );
     hits
@@ -1086,9 +1100,6 @@ pub fn apply_feedback_state(
 /// Per-session edge detection for the bridge feedback.
 #[derive(Default)]
 pub struct FeedbackTracker {
-    last_hits: Vec<i32>,
-    /// `(server_time, message_num, client_num)` of the snapshot last scanned for hits.
-    last_hit_snap: Option<(i32, i32, i32)>,
     /// `cg.time` of the last crosshair-target trace.
     last_target_scan_ms: Option<i32>,
     /// Reusable dynamic entity collider buffer for the scene-aware crosshair query.
@@ -1329,7 +1340,7 @@ fn sync_hud(
         let latest = cgame.interpolator.next_snap().unwrap_or(snap);
         hud.feedback.snapshot_time_ms = latest.server_time;
         hud.feedback.lag_frame_offset_ms = Some(t - latest.server_time);
-        apply_hit_and_damage(hud, tracker, snap, predicted, session);
+        apply_hit_and_damage(hud, tracker, snap, predicted, &frame.output.hits, session);
         // `CG_ScanForCrosshairEntity`: the 8192-unit trace against world + dynamic solids runs at
         // ~30 Hz along the rendered camera ray.
         let due = tracker
@@ -1480,28 +1491,49 @@ fn hud_signature(hud: &HudViewModel) -> u64 {
     h.finish()
 }
 
-/// `EV_PLAYER_HIT` for the viewed player (`CG_PlayHitSound` skips while following someone
-/// else as a non-spectator) and `CG_DamageFeedback` on `damageEvent` changes.
+/// Filters cgame hit confirmations (`EV_BULLET` `modelindex` and `EV_PLAYER_HIT` `eventParm`)
+/// using ET:Legacy's `CG_PlayHitSound` rules (`cg_event.c:2036-2046`).
+fn filter_viewed_hits(
+    hits: &[CGameHitEvent],
+    viewed_client: i32,
+    local_client: i32,
+    local_team: CgTeam,
+    pm_flags: i32,
+) -> impl Iterator<Item = HitKind> + '_ {
+    let skip_followed_hits = viewed_client != local_client
+        && local_team != CgTeam::Spectator
+        && pm_flags & PMF_LIMBO == 0;
+    hits.iter()
+        .filter(move |hit| !skip_followed_hits && hit.attacker_client_num == viewed_client)
+        .map(|hit| HitKind::from(hit.kind))
+}
+
+/// Attacker hit feedback (`EV_BULLET` and `EV_PLAYER_HIT` from `CGameOutput::hits`) for the
+/// viewed player and `CG_DamageFeedback` on `damageEvent` changes.
 fn apply_hit_and_damage(
     hud: &mut HudViewModel,
     tracker: &mut FeedbackTracker,
     snap: &Snapshot,
     predicted: &PlayerState,
+    hits: &[CGameHitEvent],
     session: &ClientGameSession,
 ) {
     let ps = &snap.player_state;
-    // Temp entities only change with the snapshot: scan once per snapshot, not per frame.
-    let snap_key = (snap.server_time, snap.message_num, ps.client_num);
-    // #296: also during `.dm_84` playback (no `NetClient`): the dialect is the cgame's.
-    if tracker.last_hit_snap != Some(snap_key) {
-        tracker.last_hit_snap = Some(snap_key);
-        let base = etgold_cgame::events::et_events_base(session.cgame.events.profile());
-        let hits = detect_new_player_hits(snap, base, ps.client_num, &mut tracker.last_hits);
-        let following_as_player =
-            ps.client_num != session.cgame.state.local_client_num && hud.team != Team::Spectator;
-        if !following_as_player {
-            hud.feedback.hits.extend(hits);
-        }
+    if !hits.is_empty() {
+        let local_client = session.cgame.state.local_client_num;
+        let local_team = session
+            .cgame
+            .state
+            .players
+            .get(&local_client)
+            .map_or(CgTeam::Spectator, |p| p.team);
+        hud.feedback.hits.extend(filter_viewed_hits(
+            hits,
+            ps.client_num,
+            local_client,
+            local_team,
+            ps.pm_flags,
+        ));
     }
     let previous = tracker.last_damage_event.replace(ps.damage_event);
     if previous.is_some_and(|p| p != ps.damage_event) && ps.damage_count > 0 {
@@ -2223,14 +2255,47 @@ mod tests {
             event_parm: 2, // HIT_HEADSHOT
             ..EntityState::default()
         });
+        snap.entities.push(EntityState {
+            number: 701,
+            e_type: base + EV_BULLET,
+            other_entity_num: 1,
+            modelindex: 3, // HIT_BODYSHOT
+            ..EntityState::default()
+        });
         assert_eq!(
             detect_new_player_hits(&snap, base, 1, &mut Vec::new()),
-            vec![HitKind::Head]
+            vec![HitKind::Head, HitKind::Body]
         );
         let mut seen = Vec::new();
         assert!(detect_new_hits(&snap, base, 1, &mut seen));
         assert!(!detect_new_hits(&snap, base, 1, &mut seen));
         assert!(!detect_new_hits(&snap, base, 2, &mut Vec::new()));
+    }
+
+    #[test]
+    fn filter_viewed_hits_matches_cg_play_hit_sound_rules() {
+        let hits = [
+            CGameHitEvent {
+                attacker_client_num: 3,
+                kind: etgold_cgame::HitEventKind::Head,
+            },
+            CGameHitEvent {
+                attacker_client_num: 7,
+                kind: etgold_cgame::HitEventKind::Body,
+            },
+        ];
+        // Own hit plays.
+        let own: Vec<_> = filter_viewed_hits(&hits, 3, 3, CgTeam::Axis, 0).collect();
+        assert_eq!(own, vec![HitKind::Head]);
+        // Following another player as a spectator plays the followed player's hits.
+        let spec: Vec<_> = filter_viewed_hits(&hits, 3, 1, CgTeam::Spectator, 0).collect();
+        assert_eq!(spec, vec![HitKind::Head]);
+        // Following a teammate while in limbo also plays their hits (`PMF_LIMBO`).
+        let limbo: Vec<_> = filter_viewed_hits(&hits, 3, 1, CgTeam::Axis, PMF_LIMBO).collect();
+        assert_eq!(limbo, vec![HitKind::Head]);
+        // Following someone else while neither spectator nor in limbo suppresses hits.
+        let non_limbo: Vec<_> = filter_viewed_hits(&hits, 3, 1, CgTeam::Axis, 0).collect();
+        assert!(non_limbo.is_empty());
     }
 
     #[test]

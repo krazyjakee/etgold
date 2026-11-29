@@ -26,10 +26,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::classes::{SkillCategory, Team};
 use crate::engine_api::{
-    CGameAudioEvent, CGameDecalEvent, CGameHudAlert, CGameKillFeedEntry, CGameLightEvent,
-    CGameOutput, CGameShotEvent, CGameVfxEvent, CHAN_AUTO, CHAN_BODY, CHAN_VOICE, CHAN_WEAPON,
-    DecalKind, HudAlertChannel, PopupIcon, SND_CUTOFF_ALL, SND_OKTOCUT, SND_PAUSABLE,
-    SOUND_RANGE_DEFAULT, ScriptSpeakerAction, ShotHand, VfxKind,
+    CGameAudioEvent, CGameDecalEvent, CGameHitEvent, CGameHudAlert, CGameKillFeedEntry,
+    CGameLightEvent, CGameOutput, CGameShotEvent, CGameVfxEvent, CHAN_AUTO, CHAN_BODY, CHAN_VOICE,
+    CHAN_WEAPON, DecalKind, HitEventKind, HudAlertChannel, PopupIcon, SND_CUTOFF_ALL, SND_OKTOCUT,
+    SND_PAUSABLE, SOUND_RANGE_DEFAULT, ScriptSpeakerAction, ShotHand, VfxKind,
 };
 use crate::interp::InterpolatedEntity;
 use crate::items::item_by_index_for;
@@ -1265,7 +1265,7 @@ fn bullet_impact_surface(ctx: &EventContext<'_>, shooter: i32, end: Vec3) -> Opt
     (solid.surface_flags & SURF_SKY == 0).then(|| sound_surface_from_flags(solid.surface_flags))
 }
 
-type TempEventKey = (i32, i32, i32, i32);
+type TempEventKey = (i32, i32, i32, i32, i32);
 
 /// A fired temp event: its key and the snapshot server time it was first seen at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1705,6 +1705,7 @@ impl EventDispatcher {
                 ent.event_parm,
                 ent.other_entity_num,
                 ent.other_entity_num2,
+                ent.modelindex,
             );
             let now = self.snapshot_time;
             let fired = FiredTempEvent { key, since: now };
@@ -2264,6 +2265,16 @@ impl EventDispatcher {
                 );
             }
             EntityEvent::Bullet => {
+                // `cg_event.c:2548-2550`: `Bullet_Fire_Extended` passes `&hitType` to
+                // `G_DamageExt` and carries the attacker's hit confirmation directly on the
+                // `EV_BULLET` temp entity (`otherEntityNum` = shooter, `modelindex` = hitType)
+                // instead of emitting `EV_PLAYER_HIT`. Play it before `CG_Bullet`.
+                if let Some(kind) = HitEventKind::from_wire(ent.modelindex) {
+                    out.hits.push(CGameHitEvent {
+                        attacker_client_num: ent.other_entity_num,
+                        kind,
+                    });
+                }
                 // `CG_Bullet(weapon, es->pos.trBase, otherEntityNum, otherEntityNum2)`: the
                 // impact is the temp entity itself, the shooter `otherEntityNum`, the victim
                 // `otherEntityNum2` (a client = flesh). Nothing while the shooter is zoomed in
@@ -2879,16 +2890,16 @@ impl EventDispatcher {
                 }
             }
             EntityEvent::PlayerHit => {
-                // #296: `CG_PlayHitSound(es->clientNum, es->eventParm)` only: the attacker's
-                // private `cg_hitSounds` cue, played by the client HUD straight from the
-                // snapshot's temp entities (also in demos). World blood and flesh impacts
-                // belong to `EV_BULLET`.
-                tracing::trace!(
-                    target: "cg_events",
-                    client = ent.client_num,
-                    kind = parm,
-                    "EV_PLAYER_HIT: hit sound left to the HUD"
-                );
+                // `cg_event.c:3025-3027`: `CG_PlayHitSound(es->clientNum, es->eventParm)` for
+                // non-bullet damage (`G_DamageExt` calls `G_AddEvent(attacker, EV_PLAYER_HIT,
+                // hitEventType)`, which arrives on `ps.events[]` for the attacker/spectator).
+                // World blood and flesh impacts belong to `EV_BULLET`.
+                if let Some(kind) = HitEventKind::from_wire(parm) {
+                    out.hits.push(CGameHitEvent {
+                        attacker_client_num: ent.client_num,
+                        kind,
+                    });
+                }
             }
             EntityEvent::PlayerRevive => {
                 // `cg_event.c:3028-3044`: record `cg.lastReviveTime` when the viewed client is the
@@ -4468,17 +4479,25 @@ mod tests {
             let mut out = CGameOutput::new();
             dispatcher.dispatch_entity_events(&ent, Vec3::new(10.0, 20.0, 30.0), &ctx, &mut out);
             let shakes = dispatcher.take_shakes();
+            // `EV_PLAYER_HIT` (#296) emits only a `CGameHitEvent` (no world blood/flesh audio/VFX).
+            if ev == EntityEvent::PlayerHit {
+                assert_eq!(
+                    out.hits,
+                    vec![CGameHitEvent {
+                        attacker_client_num: ent.client_num,
+                        kind: HitEventKind::Head,
+                    }]
+                );
+                assert!(out.audio.is_empty() && out.vfx.is_empty() && out.decals.is_empty());
+                continue;
+            }
             // Events that intentionally emit no `CGameOutput` (handled elsewhere or state-only):
-            // - `EV_PLAYER_HIT` (#296): attacker's private hit sound in the client HUD
             // - `EV_LOSE_HAT`: helmet fragment launched in `etgold-client::vfx::fragments`
             // - `EV_BODY_DP`: resets `playerEntity_t` only (`cg_event.c:2164`)
             // - `EV_OILSLICKREMOVE`: removes/fades an existing slick
             if matches!(
                 ev,
-                EntityEvent::PlayerHit
-                    | EntityEvent::LoseHat
-                    | EntityEvent::BodyDp
-                    | EntityEvent::OilSlickRemove
+                EntityEvent::LoseHat | EntityEvent::BodyDp | EntityEvent::OilSlickRemove
             ) {
                 assert!(
                     out.is_empty(),
@@ -5216,6 +5235,52 @@ mod tests {
         assert_eq!(
             stock_bullet_impact_sound(sound_surface_from_flags(SURF_WOOD), 4),
             "sound/weapons/impact/wood5.wav"
+        );
+    }
+
+    #[test]
+    fn bullet_modelindex_and_playerstate_player_hit_emit_hit_events() {
+        let ctx = EventContext::default();
+        let mut dispatcher = EventDispatcher::new();
+
+        // Bullet hits carry `hitEvent_t` in `EV_BULLET`'s `modelindex` with shooter in
+        // `otherEntityNum` (`g_weapon.c:3688-3692`, `cg_event.c:2548-2550`).
+        let mut bullet = temp_event(151, EntityEvent::Bullet, 0);
+        bullet.other_entity_num = 4;
+        bullet.other_entity_num2 = 7;
+        bullet.modelindex = 2; // HIT_HEADSHOT
+        let mut out = CGameOutput::new();
+        dispatcher.dispatch_entity_events(&bullet, Vec3::ZERO, &ctx, &mut out);
+        assert_eq!(
+            out.hits,
+            vec![CGameHitEvent {
+                attacker_client_num: 4,
+                kind: HitEventKind::Head,
+            }]
+        );
+
+        // Non-bullet hits (`G_AddEvent(attacker, EV_PLAYER_HIT, hitType)`) arrive on
+        // `ps.events[]` and are emitted by `dispatch_player_events`.
+        let mut ps = PlayerState {
+            client_num: 4,
+            event_sequence: 1,
+            ..PlayerState::default()
+        };
+        let mut prime_out = CGameOutput::new();
+        dispatcher.dispatch_player_events(&ps, &ctx, &mut prime_out);
+        assert!(prime_out.hits.is_empty());
+
+        ps.events[1] = EntityEvent::PlayerHit.as_raw();
+        ps.event_parms[1] = 3; // HIT_BODYSHOT
+        ps.event_sequence = 2;
+        let mut ps_out = CGameOutput::new();
+        dispatcher.dispatch_player_events(&ps, &ctx, &mut ps_out);
+        assert_eq!(
+            ps_out.hits,
+            vec![CGameHitEvent {
+                attacker_client_num: 4,
+                kind: HitEventKind::Body,
+            }]
         );
     }
 

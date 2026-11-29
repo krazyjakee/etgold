@@ -595,6 +595,42 @@ pub struct CGameShotEvent {
     pub mounted: bool,
 }
 
+/// Hit-feedback classification matching ET:Legacy `hitEvent_t` (`bg_public.h`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum HitEventKind {
+    /// `HIT_TEAMSHOT = 1`.
+    Team,
+    /// `HIT_HEADSHOT = 2`.
+    Head,
+    /// `HIT_BODYSHOT = 3`.
+    Body,
+}
+
+impl HitEventKind {
+    /// Decodes an ET:Legacy `hitEvent_t` wire value (`EV_BULLET` `modelindex` or
+    /// `EV_PLAYER_HIT` `eventParm`); `HIT_NONE` (`0`) and unknown values return `None`.
+    #[must_use]
+    pub const fn from_wire(value: i32) -> Option<Self> {
+        match value {
+            1 => Some(Self::Team),
+            2 => Some(Self::Head),
+            3 => Some(Self::Body),
+            _ => None,
+        }
+    }
+}
+
+/// Attacker hit confirmation emitted by `EV_BULLET` (`es->otherEntityNum`, `es->modelindex`)
+/// and `EV_PLAYER_HIT` (`es->clientNum`, `es->eventParm`) matching ET:Legacy `CG_PlayHitSound`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct CGameHitEvent {
+    /// Attacker client slot (`es->otherEntityNum` for `EV_BULLET`, `es->clientNum` for
+    /// `EV_PLAYER_HIT`).
+    pub attacker_client_num: i32,
+    /// Hit classification (`HIT_TEAMSHOT`, `HIT_HEADSHOT`, or `HIT_BODYSHOT`).
+    pub kind: HitEventKind,
+}
+
 /// Aggregated typed output produced by a single `cgame` frame or event batch.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CGameOutput {
@@ -610,6 +646,8 @@ pub struct CGameOutput {
     pub lights: Vec<CGameLightEvent>,
     /// Explicit per-shot presentation records (`EV_FIRE_WEAPON*`, `EV_FIRE_WEAPON_MG42`, ...).
     pub shots: Vec<CGameShotEvent>,
+    /// Attacker hit confirmations (`EV_BULLET` `modelindex` and `EV_PLAYER_HIT` `eventParm`).
+    pub hits: Vec<CGameHitEvent>,
     /// Newly recorded obituary / killfeed entries.
     pub kill_feed: Vec<CGameKillFeedEntry>,
     /// HUD notifications and alerts.
@@ -646,6 +684,7 @@ impl CGameOutput {
         self.decals.clear();
         self.lights.clear();
         self.shots.clear();
+        self.hits.clear();
         self.kill_feed.clear();
         self.alerts.clear();
         self.chat.clear();
@@ -666,6 +705,7 @@ impl CGameOutput {
             && self.decals.is_empty()
             && self.lights.is_empty()
             && self.shots.is_empty()
+            && self.hits.is_empty()
             && self.kill_feed.is_empty()
             && self.alerts.is_empty()
             && self.chat.is_empty()
@@ -685,6 +725,7 @@ impl CGameOutput {
         self.decals.append(&mut other.decals);
         self.lights.append(&mut other.lights);
         self.shots.append(&mut other.shots);
+        self.hits.append(&mut other.hits);
         self.kill_feed.append(&mut other.kill_feed);
         self.alerts.append(&mut other.alerts);
         self.chat.append(&mut other.chat);

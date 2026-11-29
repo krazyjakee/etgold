@@ -29,13 +29,13 @@ pub use classes::{
 };
 pub use engine_api::{
     CGAME_CVARS, CGameAudioEvent, CGameChatMessage, CGameCvarDef, CGameDecalEvent, CGameError,
-    CGameFrameInput, CGameHudAlert, CGameKillFeedEntry, CGameLightEvent, CGameModule, CGameOutput,
-    CGamePrompt, CGameRenderEvent, CGameShaderRemap, CGameShotEvent, CGameVfxEvent, CGameVoiceChat,
-    CGameXpGain, CHAN_ANNOUNCER, CHAN_AUTO, CHAN_BODY, CHAN_ITEM, CHAN_LOCAL, CHAN_LOCAL_SOUND,
-    CHAN_VOICE, CHAN_WEAPON, ClientEngineApi, DecalKind, HudAlertChannel, PopupIcon,
-    RecordingEngineApi, SND_CUTOFF, SND_CUTOFF_ALL, SND_NO_ATTENUATION, SND_NOCUT, SND_OKTOCUT,
-    SND_PAUSABLE, SND_REQUESTCUT, SOUND_RANGE_DEFAULT, ScriptSpeakerAction, ShotHand, VfxKind,
-    VoiceChatMode,
+    CGameFrameInput, CGameHitEvent, CGameHudAlert, CGameKillFeedEntry, CGameLightEvent,
+    CGameModule, CGameOutput, CGamePrompt, CGameRenderEvent, CGameShaderRemap, CGameShotEvent,
+    CGameVfxEvent, CGameVoiceChat, CGameXpGain, CHAN_ANNOUNCER, CHAN_AUTO, CHAN_BODY, CHAN_ITEM,
+    CHAN_LOCAL, CHAN_LOCAL_SOUND, CHAN_VOICE, CHAN_WEAPON, ClientEngineApi, DecalKind,
+    HitEventKind, HudAlertChannel, PopupIcon, RecordingEngineApi, SND_CUTOFF, SND_CUTOFF_ALL,
+    SND_NO_ATTENUATION, SND_NOCUT, SND_OKTOCUT, SND_PAUSABLE, SND_REQUESTCUT, SOUND_RANGE_DEFAULT,
+    ScriptSpeakerAction, ShotHand, VfxKind, VoiceChatMode,
 };
 pub use events::{
     DebrisMaterial, EV_EVENT_BITS, EV_EVENT_MASK, EntityEvent, EventContext, EventDispatcher,
@@ -86,7 +86,10 @@ pub use state::{
     CGameRuntime, CGameState, HQ_MESSAGES, LimboState, MAX_KILL_FEED_ENTRIES, PendingComplaint,
     UserCmdValue, unescape_unicode,
 };
-pub use view::{ViewHeightEvent, ViewInput, ViewOutput, ViewSettings, ViewState, hor_plus_fov};
+pub use view::{
+    DUCK_TIME, PRONE_TIME, ViewHeightEvent, ViewInput, ViewOutput, ViewSettings, ViewState,
+    hor_plus_fov,
+};
 pub use weapons::{
     MAX_WEAP_BANKS_MP, MAX_WEAPS_IN_BANK_MP, SoundSurface, ViewModelState, W_MAX_SND_SURF,
     WEAPON_BANKS_MP, WeaponAnimState, WeaponCategory, WeaponDef, WeaponId, WeaponSelectConfig,

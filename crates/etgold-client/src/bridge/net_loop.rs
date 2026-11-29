@@ -22,7 +22,7 @@ use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use etgold_cgame::{
     CGameAudioEvent, CGameFrameInput, CGameModule, CGameOutput, CGameRuntime, ClientEngineApi,
-    ScriptSpeakerAction, events::et_events_base,
+    ScriptSpeakerAction,
 };
 use etgold_cvar::{CmdArgs, CvarRegistry};
 // The `CL_CreateNewCommands` / `CL_ReadyToSendPacket` pacing lives in `etgold_net::pacing`
@@ -33,8 +33,7 @@ pub use etgold_net::pacing::{
 };
 use etgold_net::{
     AddressFamily, ClientEvent, ConnectionState, NetClient, NetClientConfig, OobPacket,
-    SNAPFLAG_NOT_ACTIVE, ServerTarget, create_new_usercmds_with_interval, send_packet_if_ready,
-    userinfo_from_cvars,
+    ServerTarget, create_new_usercmds_with_interval, send_packet_if_ready, userinfo_from_cvars,
 };
 use etgold_physics::ClipMap;
 use glam::Vec2;
@@ -87,8 +86,6 @@ pub struct LinkState {
     pub phase_started_secs: f64,
     /// Output from server commands, delivered with the next cgame frame.
     pub pending_output: CGameOutput,
-    /// `EV_PLAYER_HIT` temp entities seen in the previous snapshot (hitmarker edge detection).
-    pub last_hit_entities: Vec<i32>,
     /// View angles from the previous frame, for weapon sway.
     pub last_view_angles: [f32; 2],
     /// Connection error raised during the frame, handled by the next [`net_receive_system`].
@@ -413,7 +410,6 @@ pub fn net_receive_system(
     cvars: Res<CvarStore>,
     mut session: ResMut<ClientGameSession>,
     mut console: MessageWriter<ConsolePrintEvent>,
-    mut hud: ResMut<HudViewModel>,
     mut netgraph: ResMut<NetGraphHistory>,
     mut browser: ResMut<ServerBrowserState>,
     mut load_map: MessageWriter<LoadMapRequest>,
@@ -558,18 +554,6 @@ pub fn net_receive_system(
                 ClientEvent::Snapshot(snap) => {
                     if !snap.valid {
                         continue;
-                    }
-                    if snap.snap_flags & SNAPFLAG_NOT_ACTIVE == 0 {
-                        let et_events = et_events_base(net.config().profile);
-                        let local = snap.player_state.client_num;
-                        if viewmodels::detect_new_hits(
-                            &snap,
-                            et_events,
-                            local,
-                            &mut session.link.last_hit_entities,
-                        ) {
-                            hud.crosshair.hitmarker_alpha = 1.0;
-                        }
                     }
                     if let Err(err) = session.cgame.on_snapshot(snap) {
                         debug!(%err, "cgame rejected snapshot");
