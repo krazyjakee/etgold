@@ -13,6 +13,7 @@ use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerD
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy_egui::{EguiContexts, EguiTextureHandle, EguiUserTextures, egui};
+use etgold_shader::{BlendFactor, BlendFunc};
 use etgold_vfs::Vfs;
 use image::{ImageFormat, ImageReader, Limits, RgbaImage};
 
@@ -1284,6 +1285,69 @@ fn upload_rgba(images: &mut Assets<Image>, rgba: RgbaImage, lazy: bool) -> UiVfs
     }
 }
 
+/// `true` for stock multiplicative reticle masks (`gfx/misc/reticlesimple`,
+/// `gfx/misc/binocsimple`) whose `.tga`/`.jpg` assets have no alpha channel and rely on Q3
+/// `blendFunc filter` / `GL_ZERO GL_SRC_COLOR`.
+fn is_known_filter_reticle_path(path: &str) -> bool {
+    let key = image_key(path);
+    matches!(key.as_str(), "gfx/misc/reticlesimple" | "gfx/misc/binocsimple")
+}
+
+/// `true` when every pixel in `rgba` has full alpha (`255`).
+fn is_fully_opaque(rgba: &RgbaImage) -> bool {
+    rgba.as_raw().as_chunks::<4>().0.iter().all(|p| p[3] == 255)
+}
+
+/// Converts a Q3 multiplicative filter mask (`blendFunc filter` / `GL_ZERO GL_SRC_COLOR`:
+/// white = transparent lens, black = opaque mask) into an equivalent straight-alpha texture
+/// (`rgb = 0, alpha = 1 - linear_luma`) for `bevy_ui`'s standard `SRC_ALPHA, ONE_MINUS_SRC_ALPHA`
+/// pipeline (`out = dst * linear_luma`).
+#[must_use]
+pub fn convert_filter_mask_to_alpha(mut rgba: RgbaImage) -> RgbaImage {
+    let lut = &*SRGB_TO_LINEAR;
+    for px in rgba.as_mut().as_chunks_mut::<4>().0 {
+        let lum = 0.2126 * lut[px[0] as usize]
+            + 0.7152 * lut[px[1] as usize]
+            + 0.0722 * lut[px[2] as usize];
+        px[0] = 0;
+        px[1] = 0;
+        px[2] = 0;
+        px[3] = ((1.0 - lum).clamp(0.0, 1.0) * 255.0).round() as u8;
+    }
+    rgba
+}
+
+/// `true` when the shader registered at `path` uses a multiplicative filter blend
+/// (`GL_DST_COLOR GL_ZERO` or `GL_ZERO GL_SRC_COLOR`) on its primary mapped stage.
+fn shader_uses_filter_mask(vfs: &MapVfsResource, path: &str) -> bool {
+    let Some(shader) = vfs.shaders.get(path) else {
+        return false;
+    };
+    shader
+        .stages
+        .iter()
+        .find(|stage| {
+            stage
+                .map
+                .as_ref()
+                .and_then(|m| m.primary_texture())
+                .is_some()
+        })
+        .and_then(|stage| stage.blend_func)
+        .is_some_and(|bf| {
+            matches!(
+                bf,
+                BlendFunc {
+                    src: BlendFactor::DstColor,
+                    dst: BlendFactor::Zero,
+                } | BlendFunc {
+                    src: BlendFactor::Zero,
+                    dst: BlendFactor::SrcColor,
+                }
+            )
+        })
+}
+
 fn load_vfs_image_with(
     vfs: &Vfs,
     path: &str,
@@ -1291,6 +1355,21 @@ fn load_vfs_image_with(
     lazy: bool,
 ) -> Option<UiVfsImage> {
     let rgba = read_and_decode_vfs_image(vfs, path)?;
+    Some(upload_rgba(images, rgba, lazy))
+}
+
+fn load_vfs_ui_image_for_shader(
+    vfs: &MapVfsResource,
+    tex_path: &str,
+    shader_filter: bool,
+    known_filter_fallback: bool,
+    images: &mut Assets<Image>,
+    lazy: bool,
+) -> Option<UiVfsImage> {
+    let mut rgba = read_and_decode_vfs_image(&vfs.vfs, tex_path)?;
+    if shader_filter || (known_filter_fallback && is_fully_opaque(&rgba)) {
+        rgba = convert_filter_mask_to_alpha(rgba);
+    }
     Some(upload_rgba(images, rgba, lazy))
 }
 
@@ -1318,12 +1397,29 @@ pub fn ensure_ui_image(
     images: &mut Assets<Image>,
     ui_images: &mut UiVfsImages,
 ) -> Option<UiVfsImage> {
+    let shader_filter = shader_uses_filter_mask(vfs, path);
+    let known_filter_fallback = is_known_filter_reticle_path(path);
     if ui_images.source != Some(Arc::as_ptr(&vfs.vfs) as usize) {
         // The cache belongs to another mount and is about to be reset: load standalone, with
         // an eager egui copy since this image cannot be materialized through the cache.
-        return load_vfs_image_with(&vfs.vfs, path, images, false).or_else(|| {
+        return load_vfs_ui_image_for_shader(
+            vfs,
+            path,
+            shader_filter,
+            known_filter_fallback,
+            images,
+            false,
+        )
+        .or_else(|| {
             let aliased = resolve_shader_map_path(vfs, path)?;
-            load_vfs_image_with(&vfs.vfs, aliased, images, false)
+            load_vfs_ui_image_for_shader(
+                vfs,
+                aliased,
+                shader_filter,
+                known_filter_fallback,
+                images,
+                false,
+            )
         });
     }
     if let Some(image) = ui_images.get(path) {
@@ -1332,11 +1428,30 @@ pub fn ensure_ui_image(
     if ui_images.is_known_missing(path) {
         return None;
     }
-    if let Some(image) = load_vfs_image(&vfs.vfs, path, images) {
+    if let Some(image) =
+        load_vfs_ui_image_for_shader(vfs, path, shader_filter, known_filter_fallback, images, true)
+    {
         ui_images.insert(path, image.clone());
         return Some(image);
     }
     if let Some(aliased) = resolve_shader_map_path(vfs, path) {
+        // Filter-blend shaders transform the source texture into a black alpha mask, so keep
+        // them isolated under `path` rather than overwriting the raw `aliased` texture slot.
+        if shader_filter || known_filter_fallback {
+            if let Some(img) = load_vfs_ui_image_for_shader(
+                vfs,
+                aliased,
+                shader_filter,
+                known_filter_fallback,
+                images,
+                true,
+            ) {
+                ui_images.insert(path, img.clone());
+                return Some(img);
+            }
+            ui_images.mark_missing(path);
+            return None;
+        }
         let image = if let Some(existing) = ui_images.get(aliased) {
             existing.clone()
         } else if let Some(img) = load_vfs_image(&vfs.vfs, aliased, images) {
@@ -1458,7 +1573,14 @@ pub fn load_ui_vfs_assets_system(
             }
             "ui/assets/background_mask" => load_et_clouds_image(&vfs.vfs, path, false, &mut images),
             p if is_crosshair_image_path(p) => load_crosshair_image(&vfs.vfs, path, &mut images),
-            _ => load_vfs_image(&vfs.vfs, path, &mut images),
+            _ => load_vfs_ui_image_for_shader(
+                &vfs,
+                path,
+                shader_uses_filter_mask(&vfs, path),
+                is_known_filter_reticle_path(path),
+                &mut images,
+                true,
+            ),
         };
         if let Some(image) = loaded {
             ui_images.insert(path, image);
@@ -2136,5 +2258,71 @@ mod tests {
         assert_eq!(image.texture_descriptor.mip_level_count, 10);
         let data = image.data.as_deref().unwrap();
         assert_eq!(data.len(), mip_chain_total_bytes(512, 512));
+    }
+
+    #[test]
+    fn filter_blend_reticle_masks_convert_white_center_to_transparent_alpha() {
+        let mut mask = RgbaImage::new(3, 1);
+        mask.put_pixel(0, 0, image::Rgba([0, 0, 0, 255]));
+        mask.put_pixel(1, 0, image::Rgba([188, 188, 188, 255]));
+        mask.put_pixel(2, 0, image::Rgba([255, 255, 255, 255]));
+        let converted = convert_filter_mask_to_alpha(mask);
+        assert_eq!(converted.get_pixel(0, 0).0, [0, 0, 0, 255]);
+        assert_eq!(converted.get_pixel(2, 0).0, [0, 0, 0, 0]);
+        let mid = converted.get_pixel(1, 0).0;
+        assert_eq!([mid[0], mid[1], mid[2]], [0, 0, 0]);
+        assert!(
+            (100..=155).contains(&mid[3]),
+            "mid-grey sRGB must convert to partial vignette alpha, got {}",
+            mid[3]
+        );
+
+        let root = std::env::temp_dir().join(format!(
+            "etgold-vfs-assets-filter-mask-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let (base, home) = (root.join("base"), root.join("home"));
+        std::fs::create_dir_all(base.join("etmain/gfx/misc")).unwrap();
+        std::fs::create_dir_all(base.join("etmain/scripts")).unwrap();
+        std::fs::create_dir_all(home.join("etmain")).unwrap();
+
+        let mut scope_tex = RgbaImage::new(2, 1);
+        scope_tex.put_pixel(0, 0, image::Rgba([0, 0, 0, 255]));
+        scope_tex.put_pixel(1, 0, image::Rgba([255, 255, 255, 255]));
+        scope_tex
+            .save(base.join("etmain/gfx/misc/reticlesimple.png"))
+            .unwrap();
+        scope_tex
+            .save(base.join("etmain/gfx/misc/binocsimple.png"))
+            .unwrap();
+        std::fs::write(
+            base.join("etmain/scripts/reticle_test.shader"),
+            "gfx/misc/reticlesimple\n{\n\t{\n\t\tmap gfx/misc/reticlesimple.png\n\
+             \t\tblendFunc GL_ZERO GL_SRC_COLOR\n\t}\n}\n",
+        )
+        .unwrap();
+
+        let vfs = Vfs::mount(etgold_vfs::VfsConfig::new(&base, &home, "etmain")).unwrap();
+        let res = MapVfsResource::new(vfs);
+        let mut assets = Assets::<Image>::default();
+        let mut ui = UiVfsImages {
+            source: Some(Arc::as_ptr(&res.vfs) as usize),
+            ..default()
+        };
+
+        // Explicit `blendFunc GL_ZERO GL_SRC_COLOR` shader converts white interior to alpha 0.
+        let scope = ensure_ui_image(&res, "gfx/misc/reticlesimple", &mut assets, &mut ui).unwrap();
+        let scope_px = assets.get(&scope.handle).unwrap().data.as_deref().unwrap();
+        assert_eq!(&scope_px[0..4], &[0, 0, 0, 255]);
+        assert_eq!(&scope_px[4..8], &[0, 0, 0, 0]);
+
+        // Stock opaque `gfx/misc/binocsimple` without a shader script still converts safely.
+        let binoc = ensure_ui_image(&res, "gfx/misc/binocsimple", &mut assets, &mut ui).unwrap();
+        let binoc_px = assets.get(&binoc.handle).unwrap().data.as_deref().unwrap();
+        assert_eq!(&binoc_px[0..4], &[0, 0, 0, 255]);
+        assert_eq!(&binoc_px[4..8], &[0, 0, 0, 0]);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

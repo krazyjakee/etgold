@@ -13,9 +13,13 @@
 
 use std::sync::Arc;
 
+use bevy::asset::uuid_handle;
 use bevy::prelude::*;
+use bevy::render::render_resource::{AsBindGroup, ShaderType};
+use bevy::shader::ShaderRef;
+use bevy::ui_render::prelude::{MaterialNode, UiMaterial, UiMaterialPlugin};
 use bevy::window::PrimaryWindow;
-use etgold_cgame::{CGameModule, InterpolatedEntity, MAX_CLIENTS, WeaponId};
+use etgold_cgame::{CGameModule, InterpolatedEntity, MAX_CLIENTS, WeaponId, zoom_limits};
 use etgold_cvar::{CvarFlags, CvarRegistry};
 use etgold_physics::contents::{CONTENTS_WATER, MASK_PLAYERSOLID, SURF_LADDER};
 use etgold_physics::weapon::WEAPON_TYPE_MELEE;
@@ -750,16 +754,16 @@ pub fn scope_reticle_quads(
                 color,
             ));
             q.push(fill(
-                x,
+                x + line * 0.5,
                 y - line * 0.5,
-                (x - line * 0.5) * 0.80,
+                (x - line * 0.5) * 0.20,
                 line,
                 color,
             ));
             q.push(fill(
                 w - x * 0.80,
                 y - line,
-                (x - line * 0.5) * 0.80,
+                x * 0.80,
                 line * 2.0,
                 color,
             ));
@@ -1173,6 +1177,173 @@ pub const RETICLE_SCOPE: &str = "gfx/misc/reticlesimple";
 /// `binocShaderSimple`.
 pub const RETICLE_BINOC: &str = "gfx/misc/binocsimple";
 
+/// Stable handle of the embedded `scope_reticle.wgsl` GPU SDF optics shader.
+pub const SCOPE_RETICLE_SHADER_HANDLE: Handle<Shader> =
+    uuid_handle!("e7601d00-93a1-4b22-8f64-000000002103");
+/// Embedded GPU SDF sniper scope & binocular optics fragment shader source (WGSL).
+pub const SCOPE_RETICLE_SHADER_SOURCE: &str =
+    include_str!("../../assets/shaders/scope_reticle.wgsl");
+
+/// [`ScopeReticleUniform`] mode: circular WWII rifle scope.
+pub const SCOPE_MODE_SCOPE: u32 = 0;
+/// [`ScopeReticleUniform`] mode: dual overlapping binocular lenses.
+pub const SCOPE_MODE_BINOC: u32 = 1;
+
+/// [`ScopeReticleUniform`] flag: draw the precision centre dot.
+pub const SCOPE_FLAG_SHOW_DOT: u32 = 1 << 0;
+/// [`ScopeReticleUniform`] flag: draw the etched variable-zoom rim arc gauge.
+pub const SCOPE_FLAG_SHOW_ZOOM_ARC: u32 = 1 << 1;
+/// [`ScopeReticleUniform`] flag: draw fine optical mil-stadia ticks.
+pub const SCOPE_FLAG_SHOW_STADIA: u32 = 1 << 2;
+
+/// True angular optical magnification (`tan(base_fov/2) / tan(zoom_fov/2)`).
+#[must_use]
+pub fn optical_magnification(base_fov_deg: f32, zoom_fov_deg: f32) -> f32 {
+    let base = if base_fov_deg.is_finite() && base_fov_deg > 0.0 {
+        base_fov_deg.clamp(40.0, 140.0)
+    } else {
+        90.0
+    };
+    let zoom = if zoom_fov_deg.is_finite() && zoom_fov_deg > 0.0 {
+        zoom_fov_deg.clamp(1.0, 120.0)
+    } else {
+        20.0
+    };
+    ((base * 0.5).to_radians().tan() / (zoom * 0.5).to_radians().tan()).clamp(1.0, 99.9)
+}
+
+/// Normalised variable-zoom progression in `0.0..=1.0` (`0.0` widest, `1.0` tightest).
+/// Returns `None` for fixed-zoom optics (e.g. FG42 scope).
+#[must_use]
+pub fn zoom_progress_fraction(weapon: Option<WeaponId>, zoom_fov_deg: f32) -> Option<f32> {
+    let w = weapon?;
+    if !matches!(
+        w,
+        WeaponId::GarandScope | WeaponId::K43Scope | WeaponId::Binoculars
+    ) {
+        return None;
+    }
+    let (out_fov, in_fov) = zoom_limits(w);
+    let span = out_fov - in_fov;
+    if span <= 1e-3 || !zoom_fov_deg.is_finite() || zoom_fov_deg <= 0.0 {
+        return None;
+    }
+    Some(((out_fov - zoom_fov_deg) / span).clamp(0.0, 1.0))
+}
+
+/// Formats a Q3 view yaw into a binocular compass bearing string (e.g. `"NE 045°"`).
+#[must_use]
+pub fn format_compass_bearing(yaw_deg: f32) -> String {
+    let heading = crate::ui::compass::heading_deg(yaw_deg);
+    let deg = (heading.round() as i32).rem_euclid(360);
+    let octant = (((heading + 22.5).rem_euclid(360.0) / 45.0).floor() as usize) % 8;
+    const CARDINALS: [&str; 8] = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
+    format!("{} {:03}°", CARDINALS[octant], deg)
+}
+
+fn srgba_to_linear_vec4(c: [f32; 4]) -> Vec4 {
+    let lin = Color::srgba(c[0], c[1], c[2], c[3]).to_linear();
+    Vec4::new(lin.red, lin.green, lin.blue, lin.alpha)
+}
+
+const fn scope_style_code(style: ScopeStyle) -> u32 {
+    match style {
+        ScopeStyle::Plain => 0,
+        ScopeStyle::Cross => 1,
+        ScopeStyle::Post => 2,
+        ScopeStyle::Dot => 3,
+    }
+}
+
+/// GPU parameters of [`ScopeReticleMaterial`] (mirrors `ScopeParams` in `scope_reticle.wgsl`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Reflect, ShaderType)]
+pub struct ScopeReticleUniform {
+    /// `x` = viewport width (px), `y` = viewport height (px), `z` = line thickness (px),
+    /// `w` = centre dot diameter (px).
+    pub viewport_and_thickness: Vec4,
+    /// `x` = aim spread (`0..=1`), `y` = zoom fraction (`0..=1`, or `-1` for fixed zoom),
+    /// `z` = optical rim vignette strength (`0..=1`), `w` = unused.
+    pub optics: Vec4,
+    /// Linear RGBA of reticle lines / posts.
+    pub reticle_color: Vec4,
+    /// Linear RGBA of centre dot.
+    pub dot_color: Vec4,
+    /// `x` = mode (`0` scope / `1` binoc), `y` = style (`0..=3`), `z` = `SCOPE_FLAG_*`, `w` = `0`.
+    pub mode_style_flags: UVec4,
+}
+
+impl ScopeReticleUniform {
+    /// Builds the GPU uniform for a scoped rifle view.
+    #[must_use]
+    #[allow(clippy::too_many_arguments)]
+    pub fn for_scope(
+        style: ScopeStyle,
+        w: f32,
+        h: f32,
+        line: f32,
+        dot: f32,
+        color: [f32; 4],
+        dot_color: [f32; 4],
+        aim_spread: f32,
+        zoom_fraction: Option<f32>,
+    ) -> Self {
+        let mut flags = SCOPE_FLAG_SHOW_STADIA;
+        let show_dot = match style {
+            ScopeStyle::Cross | ScopeStyle::Dot => true,
+            ScopeStyle::Post => dot_color != color,
+            ScopeStyle::Plain => false,
+        };
+        if show_dot {
+            flags |= SCOPE_FLAG_SHOW_DOT;
+        }
+        if zoom_fraction.is_some() {
+            flags |= SCOPE_FLAG_SHOW_ZOOM_ARC;
+        }
+        Self {
+            viewport_and_thickness: Vec4::new(w.max(1.0), h.max(1.0), line.max(1.0), dot.max(1.0)),
+            optics: Vec4::new(
+                aim_spread.clamp(0.0, 1.0),
+                zoom_fraction.unwrap_or(-1.0),
+                1.0,
+                0.0,
+            ),
+            reticle_color: srgba_to_linear_vec4(color),
+            dot_color: srgba_to_linear_vec4(dot_color),
+            mode_style_flags: UVec4::new(SCOPE_MODE_SCOPE, scope_style_code(style), flags, 0),
+        }
+    }
+
+    /// Builds the GPU uniform for a dual-lens binocular view.
+    #[must_use]
+    pub fn for_binoculars(w: f32, h: f32, zoom_fraction: Option<f32>) -> Self {
+        let mut flags = SCOPE_FLAG_SHOW_STADIA;
+        if zoom_fraction.is_some() {
+            flags |= SCOPE_FLAG_SHOW_ZOOM_ARC;
+        }
+        Self {
+            viewport_and_thickness: Vec4::new(w.max(1.0), h.max(1.0), 1.5, 2.0),
+            optics: Vec4::new(0.0, zoom_fraction.unwrap_or(-1.0), 1.0, 0.0),
+            reticle_color: srgba_to_linear_vec4([0.0, 0.0, 0.0, 0.92]),
+            dot_color: Vec4::ZERO,
+            mode_style_flags: UVec4::new(SCOPE_MODE_BINOC, 0, flags, 0),
+        }
+    }
+}
+
+/// `bevy_ui` material drawing crisp resolution-independent WWII sniper scope & binocular optics.
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
+pub struct ScopeReticleMaterial {
+    /// Optical aperture, vignette, zoom arc and reticle SDF parameters.
+    #[uniform(0)]
+    pub params: ScopeReticleUniform,
+}
+
+impl UiMaterial for ScopeReticleMaterial {
+    fn fragment_shader() -> ShaderRef {
+        SCOPE_RETICLE_SHADER_HANDLE.into()
+    }
+}
+
 /// Every VFS image the overlays may use.
 fn overlay_image_paths() -> Vec<&'static str> {
     let mut out = vec![
@@ -1201,11 +1372,14 @@ pub fn register_overlay_cvars(reg: &mut CvarRegistry) {
     let _ = reg.register_i32("cg_cursorHints", 1, CvarFlags::ARCHIVE);
     let _ = reg.register_i32("cg_cursorHintsFade", 50, CvarFlags::ARCHIVE);
     let _ = reg.register_f32("cg_cursorHintsAlpha", 1.0, CvarFlags::ARCHIVE);
+    let _ = reg.register_i32("cg_scopeOptics", 1, CvarFlags::ARCHIVE);
     let _ = reg.register_i32("cg_scopeReticleStyle", 0, CvarFlags::ARCHIVE);
     let _ = reg.register("cg_scopeReticleColor", "#000000FF", CvarFlags::ARCHIVE);
     let _ = reg.register("cg_scopeReticleDotColor", "#000000FF", CvarFlags::ARCHIVE);
     let _ = reg.register_f32("cg_scopeReticleLineThickness", 2.0, CvarFlags::ARCHIVE);
     let _ = reg.register_f32("cg_scopeReticleDotThickness", 2.0, CvarFlags::ARCHIVE);
+    let _ = reg.register_f32("cg_zoomDefaultSniper", 20.0, CvarFlags::ARCHIVE);
+    let _ = reg.register_f32("cg_scopedSensitivityScaler", 0.6, CvarFlags::ARCHIVE);
 }
 
 #[derive(Component)]
@@ -1220,14 +1394,25 @@ struct PowerupIcon;
 struct BreathBar;
 #[derive(Component)]
 struct BreathBarFill;
-/// Full-screen reticle layer (below the HUD).
+/// Full-screen reticle layer (below the HUD) for classic VFS reticles and mortar scales.
 #[derive(Component)]
 pub struct ReticleRoot;
+/// Full-screen GPU SDF optics layer (below the HUD) for enhanced sniper scope & binoculars.
+#[derive(Component)]
+struct ScopeGpuRoot;
+#[derive(Component)]
+struct ScopeGpuSurface;
+#[derive(Component)]
+struct ScopeZoomLabel;
+#[derive(Component)]
+struct ScopeBearingLabel;
 
 const CURSORHINT_RECT: VRect = VRect::new(296.0, 260.0, 48.0, 48.0);
 const CURSORHINTBAR_RECT: VRect = VRect::new(296.0, 316.0, 48.0, 8.0);
 const POWERUPS_RECT: VRect = VRect::new(600.0, 344.0, 36.0, 36.0);
 const BREATHBAR_RECT: VRect = VRect::new(4.0, 388.0, 12.0, 72.0);
+/// Warm muted brass colour for etched optical rim readouts (magnification, bearing).
+const OPTICS_READOUT_COLOR: Color = Color::srgba(0.84, 0.78, 0.64, 0.86);
 
 fn abs_node() -> Node {
     Node {
@@ -1236,7 +1421,11 @@ fn abs_node() -> Node {
     }
 }
 
-fn spawn_overlays_system(mut commands: Commands, root: Query<Entity, With<HudRoot>>) {
+fn spawn_overlays_system(
+    mut commands: Commands,
+    root: Query<Entity, With<HudRoot>>,
+    mut scope_materials: Option<ResMut<Assets<ScopeReticleMaterial>>>,
+) {
     commands.spawn((
         ReticleRoot,
         Node {
@@ -1248,6 +1437,50 @@ fn spawn_overlays_system(mut commands: Commands, root: Query<Entity, With<HudRoo
         Visibility::Hidden,
         GlobalZIndex(9),
     ));
+    if let Some(materials) = scope_materials.as_deref_mut() {
+        let handle = materials.add(ScopeReticleMaterial::default());
+        commands
+            .spawn((
+                ScopeGpuRoot,
+                Node {
+                    position_type: PositionType::Absolute,
+                    width: Val::Percent(100.0),
+                    height: Val::Percent(100.0),
+                    ..default()
+                },
+                Visibility::Hidden,
+                GlobalZIndex(9),
+            ))
+            .with_children(|layer| {
+                layer.spawn((
+                    ScopeGpuSurface,
+                    Node {
+                        position_type: PositionType::Absolute,
+                        width: Val::Percent(100.0),
+                        height: Val::Percent(100.0),
+                        ..default()
+                    },
+                    MaterialNode(handle),
+                ));
+                layer.spawn((
+                    ScopeZoomLabel,
+                    abs_node(),
+                    Text::new(""),
+                    TextFont::from_font_size(FontSize::Px(13.0)),
+                    TextColor(OPTICS_READOUT_COLOR),
+                    Visibility::Hidden,
+                ));
+                layer.spawn((
+                    ScopeBearingLabel,
+                    abs_node(),
+                    Text::new(""),
+                    TextFont::from_font_size(FontSize::Px(13.0)),
+                    TextColor(OPTICS_READOUT_COLOR),
+                    TextLayout::justify(Justify::Center),
+                    Visibility::Hidden,
+                ));
+            });
+    }
     let Ok(root) = root.single() else {
         return;
     };
@@ -1337,7 +1570,7 @@ fn load_overlay_images_system(
     let Some(vfs) = vfs else {
         return;
     };
-    // Shared with the popups / hazards / stock UI loads: each VFS image is decoded once.
+    // Shared with the popups / command map / stock UI loads: each VFS image is decoded once.
     for path in overlay_image_paths() {
         let _ = ensure_ui_image(&vfs, path, &mut images, &mut ui_images);
     }
@@ -1359,6 +1592,9 @@ struct PsView {
     pm_flags: i32,
     pitch: f32,
     yaw: f32,
+    aim_spread: f32,
+    zoom_fov: f32,
+    base_fov: f32,
 }
 
 fn ps_view(session: &ClientGameSession) -> Option<PsView> {
@@ -1386,6 +1622,9 @@ fn ps_view(session: &ClientGameSession) -> Option<PsView> {
         pm_flags: snap.pm_flags,
         pitch: pred.viewangles.x,
         yaw: pred.viewangles.y,
+        aim_spread: (pred.aim_spread_scale as f32 / 255.0).clamp(0.0, 1.0),
+        zoom_fov: session.cgame.view.zoom_val,
+        base_fov: session.cgame.view.settings.fov,
     })
 }
 
@@ -1709,7 +1948,48 @@ fn marker_signature(m: &crate::ui::hud_extras::MortarReticleMarkers) -> u64 {
     h.finish()
 }
 
-/// Rebuilds the reticle layer when the reticle (or the window) changes.
+/// Resolves the active [`Reticle`] and optical weapon for the current frame.
+fn active_reticle_state(
+    in_game: bool,
+    ps: Option<PsView>,
+    zoom: Option<&ZoomOverlayState>,
+    reg: &CvarRegistry,
+) -> (Reticle, Option<WeaponId>) {
+    match (ps, zoom) {
+        (Some(p), Some(z)) if in_game => {
+            let following = p.pm_flags & PMF_FOLLOW != 0 || p.team == TEAM_SPECTATOR;
+            let weapon = select_reticle_weapon(
+                z.scoped,
+                following || p.demo_playback,
+                p.snap_weapon,
+                p.weapon,
+                p.weapon_select,
+            );
+            let kind = reticle_for(&ReticleInputs {
+                scoped: z.scoped,
+                binoculars: z.binoculars,
+                third_person: z.third_person,
+                alive: p.health > 0,
+                following,
+                weapon,
+                weaponstate: p.weaponstate,
+                e_flags: p.e_flags,
+                scope_style: reg.get_i32("cg_scopeReticleStyle").unwrap_or(0),
+            });
+            let opt_weapon = if matches!(kind, Reticle::Binoculars) {
+                Some(WeaponId::Binoculars)
+            } else {
+                WeaponId::from_i32(weapon)
+            };
+            (kind, opt_weapon)
+        }
+        _ => (Reticle::None, None),
+    }
+}
+
+/// Rebuilds the classic reticle / mortar scale layer when the reticle (or window) changes.
+/// When enhanced GPU optics (`cg_scopeOptics != 0`) are active and available, sniper scope
+/// and binocular views are rendered by [`update_gpu_scope_optics_system`] instead.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn update_reticle_system(
     mut commands: Commands,
@@ -1718,6 +1998,7 @@ fn update_reticle_system(
     cvars: Res<CvarStore>,
     ui_scale: Res<UiScale>,
     ui_images: Res<UiVfsImages>,
+    scope_materials: Option<Res<Assets<ScopeReticleMaterial>>>,
     zoom: Option<Res<ZoomOverlayState>>,
     session: Option<Res<ClientGameSession>>,
     mortar: Option<Res<crate::ui::hud_extras::MortarTracker>>,
@@ -1751,30 +2032,11 @@ fn update_reticle_system(
     };
     let reg = &cvars.0;
     let ps = session.as_deref().and_then(ps_view);
-    let kind = match (ps, zoom.as_deref()) {
-        (Some(p), Some(z)) if in_game => {
-            let following = p.pm_flags & PMF_FOLLOW != 0 || p.team == TEAM_SPECTATOR;
-            let weapon = select_reticle_weapon(
-                z.scoped,
-                following || p.demo_playback,
-                p.snap_weapon,
-                p.weapon,
-                p.weapon_select,
-            );
-            reticle_for(&ReticleInputs {
-                scoped: z.scoped,
-                binoculars: z.binoculars,
-                third_person: z.third_person,
-                alive: p.health > 0,
-                following,
-                weapon,
-                weaponstate: p.weaponstate,
-                e_flags: p.e_flags,
-                scope_style: reg.get_i32("cg_scopeReticleStyle").unwrap_or(0),
-            })
-        }
-        _ => Reticle::None,
-    };
+    let (mut kind, _) = active_reticle_state(in_game, ps, zoom.as_deref(), reg);
+    let gpu_optics = reg.get_i32("cg_scopeOptics").unwrap_or(1) != 0 && scope_materials.is_some();
+    if gpu_optics && matches!(kind, Reticle::Scope(_) | Reticle::Binoculars) {
+        kind = Reticle::None;
+    }
     let (w, h) = (window.width(), window.height());
     // Skip rebuilding (cvar colour parsing + quad allocation) while nothing feeding the reticle
     // changed; the mortar scales also follow the view angles.
@@ -1972,6 +2234,197 @@ fn update_reticle_system(
     *last = quads;
 }
 
+/// Updates the resolution-independent GPU SDF scope / binocular optics layer and its etched
+/// rim readouts (magnification and binocular compass bearing).
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn update_gpu_scope_optics_system(
+    screen: Res<State<UiScreen>>,
+    overlays: Res<UiOverlays>,
+    cvars: Res<CvarStore>,
+    ui_scale: Res<UiScale>,
+    zoom: Option<Res<ZoomOverlayState>>,
+    session: Option<Res<ClientGameSession>>,
+    mut scope_materials: Option<ResMut<Assets<ScopeReticleMaterial>>>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    mut gpu_root: Query<
+        &mut Visibility,
+        (
+            With<ScopeGpuRoot>,
+            Without<ScopeZoomLabel>,
+            Without<ScopeBearingLabel>,
+        ),
+    >,
+    gpu_surface: Query<&MaterialNode<ScopeReticleMaterial>, With<ScopeGpuSurface>>,
+    mut zoom_label: Query<
+        (&mut Node, &mut Text, &mut TextFont, &mut Visibility),
+        (
+            With<ScopeZoomLabel>,
+            Without<ScopeGpuRoot>,
+            Without<ScopeBearingLabel>,
+        ),
+    >,
+    mut bearing_label: Query<
+        (&mut Node, &mut Text, &mut TextFont, &mut Visibility),
+        (
+            With<ScopeBearingLabel>,
+            Without<ScopeGpuRoot>,
+            Without<ScopeZoomLabel>,
+        ),
+    >,
+) {
+    let Ok(mut root_vis) = gpu_root.single_mut() else {
+        return;
+    };
+    let Some(materials) = scope_materials.as_deref_mut() else {
+        root_vis.set_if_neq(Visibility::Hidden);
+        return;
+    };
+    let in_game = *screen.get() == UiScreen::InGame && !overlays.show_limbo;
+    let reg = &cvars.0;
+    let gpu_optics = reg.get_i32("cg_scopeOptics").unwrap_or(1) != 0;
+    if !in_game || !gpu_optics {
+        root_vis.set_if_neq(Visibility::Hidden);
+        return;
+    }
+    let ps = session.as_deref().and_then(ps_view);
+    let (kind, opt_weapon) = active_reticle_state(in_game, ps, zoom.as_deref(), reg);
+    if !matches!(kind, Reticle::Scope(_) | Reticle::Binoculars) {
+        root_vis.set_if_neq(Visibility::Hidden);
+        return;
+    }
+    let Ok(window) = windows.single() else {
+        return;
+    };
+    let (w, h) = (window.width(), window.height());
+    let p = ps.unwrap_or_default();
+    let zoom_fov = if p.zoom_fov > 0.0 {
+        p.zoom_fov
+    } else {
+        reg.get_f32("cg_zoomDefaultSniper").unwrap_or(20.0)
+    };
+    let base_fov = if p.base_fov > 0.0 {
+        p.base_fov
+    } else {
+        reg.get_f32("cg_fov").unwrap_or(90.0)
+    };
+    let zoom_frac = zoom_progress_fraction(opt_weapon, zoom_fov);
+
+    let uniform = match kind {
+        Reticle::Scope(style) => {
+            let color = reg
+                .get_str("cg_scopeReticleColor")
+                .and_then(parse_et_color)
+                .unwrap_or(BLACK);
+            let dot_color = reg
+                .get_str("cg_scopeReticleDotColor")
+                .and_then(parse_et_color)
+                .unwrap_or(BLACK);
+            let line = reg
+                .get_f32("cg_scopeReticleLineThickness")
+                .unwrap_or(2.0)
+                .clamp(1.0, 5.0);
+            let dot = reg
+                .get_f32("cg_scopeReticleDotThickness")
+                .unwrap_or(2.0)
+                .clamp(1.0, 5.0);
+            ScopeReticleUniform::for_scope(
+                style,
+                w,
+                h,
+                line,
+                dot,
+                color,
+                dot_color,
+                p.aim_spread,
+                zoom_frac,
+            )
+        }
+        Reticle::Binoculars => ScopeReticleUniform::for_binoculars(w, h, zoom_frac),
+        _ => return,
+    };
+
+    root_vis.set_if_neq(Visibility::Inherited);
+    if let Ok(mat_node) = gpu_surface.single()
+        && let Some(mut mat) = materials.get_mut(&mat_node.0)
+        && mat.params != uniform
+    {
+        mat.params = uniform;
+    }
+
+    let inv = 1.0 / ui_scale.0.max(0.01);
+    let font_px = ((h * 0.018).clamp(11.0, 18.0) * inv).max(1.0);
+    let desired_font = FontSize::Px(font_px);
+
+    // Variable-zoom magnification readout tucked alongside the etched lower-right zoom arc.
+    if let Ok((mut node, mut text, mut font, mut vis)) = zoom_label.single_mut() {
+        if zoom_frac.is_some() {
+            let mag = optical_magnification(base_fov, zoom_fov);
+            let label = format!("{mag:.1}x");
+            if text.0 != label {
+                text.0 = label;
+            }
+            if font.font_size != desired_font {
+                font.font_size = desired_font;
+            }
+            let (lx, ly) = match kind {
+                Reticle::Binoculars => {
+                    let r_binoc = (h * 0.43).min(w * 0.30);
+                    let sep = r_binoc * 0.62;
+                    let bevel = (r_binoc * 0.017).max(2.5);
+                    let rad = r_binoc + bevel * 4.2;
+                    (
+                        (w * 0.5 + sep + rad * 0.78).min(w - 58.0),
+                        (h * 0.5 + rad * 0.54).min(h - 28.0),
+                    )
+                }
+                _ => {
+                    let r = w.min(h) * 0.485;
+                    let bevel = (r * 0.016).max(2.5);
+                    let rad = r + bevel * 4.2;
+                    (
+                        (w * 0.5 + rad * 0.79).min(w - 58.0),
+                        (h * 0.5 + rad * 0.56).min(h - 28.0),
+                    )
+                }
+            };
+            let (left, top) = (Val::Px(lx.max(4.0) * inv), Val::Px(ly.max(4.0) * inv));
+            if node.left != left || node.top != top {
+                node.left = left;
+                node.top = top;
+            }
+            vis.set_if_neq(Visibility::Inherited);
+        } else {
+            vis.set_if_neq(Visibility::Hidden);
+        }
+    }
+
+    // Compass bearing tucked neatly beneath the lower binocular bridge.
+    if let Ok((mut node, mut text, mut font, mut vis)) = bearing_label.single_mut() {
+        if matches!(kind, Reticle::Binoculars) {
+            let bearing = format_compass_bearing(p.yaw);
+            if text.0 != bearing {
+                text.0 = bearing;
+            }
+            if font.font_size != desired_font {
+                font.font_size = desired_font;
+            }
+            let r_binoc = (h * 0.43).min(w * 0.30);
+            let box_w = 96.0;
+            let left = Val::Px((w * 0.5 - box_w * 0.5) * inv);
+            let top = Val::Px((h * 0.5 + r_binoc * 0.86).min(h - 28.0) * inv);
+            let width = Val::Px(box_w * inv);
+            if node.left != left || node.top != top || node.width != width {
+                node.left = left;
+                node.top = top;
+                node.width = width;
+            }
+            vis.set_if_neq(Visibility::Inherited);
+        } else {
+            vis.set_if_neq(Visibility::Hidden);
+        }
+    }
+}
+
 /// Context overlays plugin (#95).
 pub struct ContextOverlaysPlugin;
 
@@ -1979,6 +2432,19 @@ impl Plugin for ContextOverlaysPlugin {
     fn build(&self, app: &mut App) {
         if let Some(mut cvars) = app.world_mut().get_resource_mut::<CvarStore>() {
             register_overlay_cvars(&mut cvars.0);
+        }
+        if let Some(mut shaders) = app.world_mut().get_resource_mut::<Assets<Shader>>() {
+            let shader = Shader::from_wgsl(
+                SCOPE_RETICLE_SHADER_SOURCE,
+                "embedded://etgold_client/scope_reticle.wgsl",
+            );
+            let _ = shaders.insert(&SCOPE_RETICLE_SHADER_HANDLE, shader);
+        }
+        // `UiMaterialPlugin` needs the asset server; headless apps keep the classic quad fallback.
+        if app.world().contains_resource::<AssetServer>()
+            && !app.is_plugin_added::<UiMaterialPlugin<ScopeReticleMaterial>>()
+        {
+            app.add_plugins(UiMaterialPlugin::<ScopeReticleMaterial>::default());
         }
         app.init_resource::<ResolvedCursorHint>()
             .add_plugins(crate::ui::hud_extras::HudExtrasPlugin);
@@ -1999,6 +2465,7 @@ impl Plugin for ContextOverlaysPlugin {
                     .after(resolve_cursor_hint_system)
                     .before(crate::ui::hud::layout_hud_system),
                 update_reticle_system,
+                update_gpu_scope_optics_system,
             ),
         );
     }
@@ -2490,5 +2957,64 @@ mod tests {
             arrows[1].color[3] > 0.0 && arrows[1].flip_x,
             "right arrow mirrors to point right"
         );
+    }
+
+    #[test]
+    fn gpu_scope_optics_uniform_and_readout_math() {
+        // Optical magnification grows monotonically as zoom FOV narrows.
+        let wide = optical_magnification(90.0, 32.0);
+        let mid = optical_magnification(90.0, 20.0);
+        let tight = optical_magnification(90.0, 4.0);
+        assert!(wide > 3.0 && mid > wide && tight > mid);
+        assert!(optical_magnification(f32::NAN, 0.0).is_finite());
+
+        // Variable zoom applies to K43, Garand, and Binoculars; FG42 is fixed-zoom.
+        assert_eq!(zoom_progress_fraction(Some(WeaponId::K43Scope), 32.0), Some(0.0));
+        assert_eq!(zoom_progress_fraction(Some(WeaponId::GarandScope), 4.0), Some(1.0));
+        let half = zoom_progress_fraction(Some(WeaponId::Binoculars), 18.0).unwrap();
+        assert!((half - 0.5).abs() < 1e-4);
+        assert_eq!(zoom_progress_fraction(Some(WeaponId::Fg42Scope), 20.0), None);
+
+        // Compass bearing matches Q3 yaw-to-North convention (90° yaw = North 000°).
+        assert_eq!(format_compass_bearing(90.0), "N 000°");
+        assert_eq!(format_compass_bearing(0.0), "E 090°");
+        assert_eq!(format_compass_bearing(270.0), "S 180°");
+        assert_eq!(format_compass_bearing(180.0), "W 270°");
+
+        // Post style omits center dot when dot color matches reticle color, enables when distinct.
+        let post_same = ScopeReticleUniform::for_scope(
+            ScopeStyle::Post,
+            1920.0,
+            1080.0,
+            2.0,
+            2.0,
+            BLACK,
+            BLACK,
+            0.25,
+            Some(0.5),
+        );
+        assert_eq!(post_same.mode_style_flags.x, SCOPE_MODE_SCOPE);
+        assert_eq!(post_same.mode_style_flags.y, 2);
+        assert_eq!(post_same.mode_style_flags.z & SCOPE_FLAG_SHOW_DOT, 0);
+        assert_ne!(post_same.mode_style_flags.z & SCOPE_FLAG_SHOW_ZOOM_ARC, 0);
+        assert!((post_same.optics.x - 0.25).abs() < 1e-6);
+
+        let post_dot = ScopeReticleUniform::for_scope(
+            ScopeStyle::Post,
+            1920.0,
+            1080.0,
+            2.0,
+            3.0,
+            BLACK,
+            [1.0, 0.0, 0.0, 1.0],
+            0.0,
+            None,
+        );
+        assert_ne!(post_dot.mode_style_flags.z & SCOPE_FLAG_SHOW_DOT, 0);
+        assert_eq!(post_dot.mode_style_flags.z & SCOPE_FLAG_SHOW_ZOOM_ARC, 0);
+
+        let binoc = ScopeReticleUniform::for_binoculars(1920.0, 1080.0, Some(0.4));
+        assert_eq!(binoc.mode_style_flags.x, SCOPE_MODE_BINOC);
+        assert_ne!(binoc.mode_style_flags.z & SCOPE_FLAG_SHOW_ZOOM_ARC, 0);
     }
 }
