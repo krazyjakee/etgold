@@ -30,10 +30,10 @@ use std::time::{Duration, Instant};
 use etgold_cvar::{CvarFlags, CvarRegistry, InfoString};
 use etgold_net::{DL_FLAG_DISCON, DL_FLAG_URL, DownloadMessage};
 use etgold_vfs::{
-    DEFAULT_MAX_DOWNLOAD_BYTES, DEFAULT_MIRROR_URLS, DownloadProgress, ETLEGACY_OFFICIAL_BASE_URL,
-    HttpDownloadConfig, HttpDownloader, MirrorEntry, MirrorIndex, Pk3DownloadTarget,
-    UdpBlockStatus, UdpDownloadSession, VfsError, is_public_ip, mirror_cache_dir,
-    parse_mirror_urls, parse_official_etlegacy_pk3, validate_http_url,
+    DEFAULT_MAX_DOWNLOAD_BYTES, DEFAULT_MIRROR_URLS, DLCACHE_DIR, DownloadProgress,
+    ETLEGACY_OFFICIAL_BASE_URL, HttpDownloadConfig, HttpDownloader, MirrorEntry, MirrorIndex,
+    Pk3DownloadTarget, UdpBlockStatus, UdpDownloadSession, VfsError, is_public_ip,
+    mirror_cache_dir, parse_mirror_urls, parse_official_etlegacy_pk3, validate_http_url,
 };
 use tracing::{info, warn};
 
@@ -251,9 +251,10 @@ fn is_id_pak(name: &str) -> bool {
 }
 
 /// `FS_CheckDirTraversal` plus the `<mod>/<file>` shape required for a download target, limited
-/// to `etmain` or the server's (already validated) `fs_game`. Returns the name with the folder
-/// spelled as mounted locally, which is used for the destination path.
-fn safe_pak_name(name: &str, fs_game: &str) -> Option<String> {
+/// to `etmain` or the server's (already validated) `fs_game`. Returns `(dir, file)` with `dir`
+/// spelled as mounted locally, used to place the downloaded archive inside
+/// `<dir>/dlcache/<file>.pk3`.
+fn safe_pak_name<'a>(name: &'a str, fs_game: &'a str) -> Option<(&'a str, &'a str)> {
     let mut parts = name.split('/');
     let (Some(dir), Some(file), None) = (parts.next(), parts.next(), parts.next()) else {
         return None;
@@ -269,7 +270,7 @@ fn safe_pak_name(name: &str, fs_game: &str) -> Option<String> {
     } else {
         return None;
     };
-    Some(format!("{dir}/{file}"))
+    Some((dir, file))
 }
 
 /// Paks fetched on one connection (kept across `DL_FLAG_DISCON` reconnects).
@@ -328,12 +329,13 @@ impl DownloadHistory {
 /// `FS_ComparePaks(dlstring = qtrue)`: the paks to download, in server order.
 ///
 /// `have` holds the checksums of mounted paks; `fs_game` is the server's mounted game folder
-/// (downloads may only target it or `etmain`); `exists(local)` reports whether a file named
-/// `<mod>/<file>.pk3` already exists in `fs_homepath`, in which case the download goes to
-/// `<name>.<checksum hex>.pk3` instead. `history` holds the paks fetched earlier on this
-/// connection: one verified in the still-running batch counts as present (it is mounted with the
-/// rest of the batch), while needing a pak again after its batch was mounted means the server's
-/// checksum never matched, which is reported as an error instead of looping forever.
+/// (downloads may only target `<mod>/dlcache/` for it or `etmain`, matching ET:Legacy 2.77+'s
+/// download container isolation); `exists(local)` reports whether a file named
+/// `<mod>/dlcache/<file>.pk3` already exists in `fs_homepath`, in which case the download goes to
+/// `<mod>/dlcache/<file>.<checksum hex>.pk3` instead. `history` holds the paks fetched earlier on
+/// this connection: one verified in the still-running batch counts as present (it is mounted with
+/// the rest of the batch), while needing a pak again after its batch was mounted means the
+/// server's checksum never matched, which is reported as an error instead of looping forever.
 pub fn missing_downloads(
     referenced: &[(i32, String)],
     have: &HashSet<i32>,
@@ -346,7 +348,7 @@ pub fn missing_downloads(
         if is_id_pak(name) || have.contains(checksum) || history.awaits_mount(*checksum) {
             continue;
         }
-        let Some(local_name) = safe_pak_name(name, fs_game) else {
+        let Some((local_dir, local_file)) = safe_pak_name(name, fs_game) else {
             warn!(name = %name, "invalid download name");
             continue;
         };
@@ -356,9 +358,10 @@ pub fn missing_downloads(
                 "Downloaded {remote}, but it does not match the server's checksum."
             ));
         }
-        let local = format!("{local_name}.pk3");
+        let local_base = format!("{local_dir}/{DLCACHE_DIR}/{local_file}");
+        let local = format!("{local_base}.pk3");
         let local = if exists(&local) {
-            format!("{local_name}.{:08x}.pk3", *checksum as u32)
+            format!("{local_base}.{:08x}.pk3", *checksum as u32)
         } else {
             local
         };
@@ -1262,7 +1265,7 @@ mod tests {
             missing,
             vec![PendingDownload {
                 remote: "legacy/legacy_v2.83.pk3".to_owned(),
-                local: "legacy/legacy_v2.83.pk3".to_owned(),
+                local: "legacy/dlcache/legacy_v2.83.pk3".to_owned(),
                 checksum: -333,
             }]
         );
@@ -1313,7 +1316,11 @@ mod tests {
         let locals: Vec<&str> = missing.iter().map(|m| m.local.as_str()).collect();
         assert_eq!(
             locals,
-            ["etmain/map_a.pk3", "legacy/mod_b.pk3", "legacy/mod_c.pk3"]
+            [
+                "etmain/dlcache/map_a.pk3",
+                "legacy/dlcache/mod_b.pk3",
+                "legacy/dlcache/mod_c.pk3"
+            ]
         );
         // The server-side name is requested verbatim.
         assert_eq!(missing[2].remote, "LEGACY/mod_c.pk3");
@@ -1347,7 +1354,8 @@ mod tests {
             ]
         );
         for file in &missing {
-            etgold_vfs::sanitize_download_path(&file.local).expect("local name is installable");
+            etgold_vfs::sanitize_local_download_path(&file.local)
+                .expect("local name is installable");
         }
     }
 
@@ -1398,7 +1406,7 @@ mod tests {
             NO_HISTORY,
         )
         .unwrap();
-        assert_eq!(missing[0].local, "etmain/goldrush_te.000000de.pk3");
+        assert_eq!(missing[0].local, "etmain/dlcache/goldrush_te.000000de.pk3");
         assert_eq!(missing[0].remote, "etmain/goldrush_te.pk3");
         assert_eq!(missing[0].checksum, 222);
     }
@@ -1739,11 +1747,18 @@ mod tests {
             &refs,
             &HashSet::new(),
             "etmain",
-            |rel| rel == "etmain/one.pk3",
+            |rel| rel == "etmain/dlcache/one.pk3",
             driver.downloaded(),
         )
         .unwrap();
-        assert_eq!(files, vec![pending("etmain/two.pk3", two_sum)]);
+        assert_eq!(
+            files,
+            vec![PendingDownload {
+                remote: "etmain/two.pk3".to_owned(),
+                local: "etmain/dlcache/two.pk3".to_owned(),
+                checksum: two_sum,
+            }]
+        );
 
         // `Com_NextDownload` again: the server falls back to UDP for two.pk3.
         assert_eq!(
@@ -1760,7 +1775,10 @@ mod tests {
             driver.downloaded().names(),
             ["etmain/one.pk3", "etmain/two.pk3"]
         );
-        assert_eq!(std::fs::read(home.join("etmain/two.pk3")).unwrap(), two);
+        assert_eq!(
+            std::fs::read(home.join("etmain/dlcache/two.pk3")).unwrap(),
+            two
+        );
 
         // Once the batch is mounted, still needing one.pk3 is a real checksum mismatch.
         let err = missing_downloads(

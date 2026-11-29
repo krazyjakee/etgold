@@ -17,19 +17,19 @@ use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use etgold_cgame::{CGameFrameInput, CGameModule, CGameOutput, CGameRenderEvent, ClientEngineApi};
 use etgold_cvar::CvarRegistry;
-use etgold_net::{ClientEvent, DemoInfo, DemoReader, NetError};
+use etgold_net::{ClientEvent, DemoInfo, DemoReader, Gamestate, NetError};
 use etgold_physics::ClipMap;
 use tracing::{debug, info, warn};
 
 use crate::audio::{
-    ClearLoopingSoundsEvent, MENU_MUSIC_TRACK, MusicCommand, ScriptSpeakers, is_menu_music_screen,
-    music_from_configstrings, parse_music_server_command,
+    AudioVfs, ClearLoopingSoundsEvent, MENU_MUSIC_TRACK, MusicCommand, ScriptSpeakers,
+    is_menu_music_screen, music_from_configstrings, parse_music_server_command,
 };
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::{
     LinkPhase, LiveFrame, load_cgame_map_entities, loaded_map_is_current, normalize_map_name,
 };
-use crate::render::{FreeCamController, LoadMapRequest, LoadedMapAssets};
+use crate::render::{FreeCamController, LoadMapRequest, LoadedMapAssets, MapVfsResource};
 use crate::ui::{ConsoleState, CvarStore, UiScreen};
 
 /// `timescale` lower clamp (`0` freezes the demo clock).
@@ -139,6 +139,8 @@ impl TimedemoStats {
 pub struct ApplyEffects {
     /// Music changes (`CS_MUSIC` / `mu_*` commands).
     pub music: Vec<MusicCommand>,
+    /// Gamestate that triggered a map load (used to scope the VFS / `dlcache` before loading).
+    pub gamestate: Option<Box<Gamestate>>,
     /// Map to load (first gamestate or a map change).
     pub load_map: Option<String>,
     /// The demo ended (`disconnect` in the stream).
@@ -148,6 +150,9 @@ pub struct ApplyEffects {
 impl ApplyEffects {
     fn merge(&mut self, other: Self) {
         self.music.extend(other.music);
+        if other.gamestate.is_some() {
+            self.gamestate = other.gamestate;
+        }
         if other.load_map.is_some() {
             self.load_map = other.load_map;
         }
@@ -381,6 +386,7 @@ impl DemoPlayback {
                         self.map.clone_from(&map);
                         self.clipmap = None;
                         self.phase = DemoPhase::Loading { map: map.clone() };
+                        effects.gamestate = Some(Box::new(gs));
                         effects.load_map = Some(map);
                     }
                 }
@@ -464,17 +470,39 @@ impl DemoPlayback {
     }
 }
 
-/// Writes [`ApplyEffects`] music and map loads; a map load restarts the load timeout and
-/// records the request tick for the stale-map check.
+/// Optional VFS resources updated synchronously when a demo mounts or clears its gamestate scope.
+///
+/// Holds `&mut ResMut<...>` rather than `&mut T` so Bevy change detection on `MapVfsResource` and
+/// `AudioVfs` is only triggered when a gamestate actually remounts the VFS.
+pub struct DemoVfsTargets<'a, 'w, 's, 'wm, 'wa> {
+    pub commands: &'a mut Commands<'w, 's>,
+    pub vfs_slot: &'a mut Option<Arc<etgold_vfs::Vfs>>,
+    pub map_vfs: Option<&'a mut ResMut<'wm, MapVfsResource>>,
+    pub audio_vfs: Option<&'a mut ResMut<'wa, AudioVfs>>,
+}
+
+/// Writes [`ApplyEffects`] music and map loads; a map load mounts the demo's VFS scope (so
+/// referenced `dlcache` paks activate and unrelated custom map paks are excluded), restarts the
+/// load timeout, and records the request tick for the stale-map check.
 pub fn emit_effects(
     effects: &mut ApplyEffects,
     demo: &mut DemoPlayback,
     stamp: EffectStamp,
+    vfs: DemoVfsTargets<'_, '_, '_, '_, '_>,
     music: &mut MessageWriter<MusicCommand>,
     load_map: &mut MessageWriter<LoadMapRequest>,
 ) {
     for m in effects.music.drain(..) {
         music.write(m);
+    }
+    if let Some(gs) = effects.gamestate.take() {
+        crate::net_features::sysinfo::mount_for_demo_gamestate(
+            vfs.commands,
+            vfs.vfs_slot,
+            vfs.map_vfs.map(|r| &mut **r),
+            vfs.audio_vfs.map(|r| &mut **r),
+            &gs,
+        );
     }
     if let Some(map) = effects.load_map.take() {
         info!(map = %map, "demo: loading map");
@@ -514,6 +542,11 @@ pub fn demo_exit_cleanup_system(
     mut commands: Commands,
     mut demo: ResMut<DemoPlayback>,
     mut cvars: ResMut<CvarStore>,
+    (session, mut map_vfs, mut audio_vfs): (
+        Option<ResMut<ClientGameSession>>,
+        Option<ResMut<MapVfsResource>>,
+        Option<ResMut<AudioVfs>>,
+    ),
     screen: Option<Res<State<UiScreen>>>,
     speakers: Option<ResMut<ScriptSpeakers>>,
     decals: Option<ResMut<crate::vfx::decals::DecalPool>>,
@@ -524,6 +557,17 @@ pub fn demo_exit_cleanup_system(
         return;
     }
     demo.exit_cleanup = false;
+    if let Some(mut session) = session
+        && !session.is_connected()
+        && session.link.phase == LinkPhase::Idle
+    {
+        crate::net_features::sysinfo::reset_vfs_to_unscoped(
+            &mut commands,
+            &mut session.vfs,
+            map_vfs.as_deref_mut(),
+            audio_vfs.as_deref_mut(),
+        );
+    }
     if let Some(mut speakers) = speakers {
         speakers.clear(&mut commands);
     }
@@ -554,6 +598,11 @@ pub fn demo_advance_system(
     cvars: Res<CvarStore>,
     mut demo: ResMut<DemoPlayback>,
     mut session: ResMut<ClientGameSession>,
+    (mut commands, mut map_vfs, mut audio_vfs): (
+        Commands,
+        Option<ResMut<MapVfsResource>>,
+        Option<ResMut<AudioVfs>>,
+    ),
     mut console: ResMut<ConsoleState>,
     mut music: MessageWriter<MusicCommand>,
     mut load_map: MessageWriter<LoadMapRequest>,
@@ -613,7 +662,19 @@ pub fn demo_advance_system(
         tick: ticks.this_run(),
         now_secs: time.elapsed_secs_f64(),
     };
-    emit_effects(&mut effects, &mut demo, stamp, &mut music, &mut load_map);
+    emit_effects(
+        &mut effects,
+        &mut demo,
+        stamp,
+        DemoVfsTargets {
+            commands: &mut commands,
+            vfs_slot: &mut session.vfs,
+            map_vfs: map_vfs.as_mut(),
+            audio_vfs: audio_vfs.as_mut(),
+        },
+        &mut music,
+        &mut load_map,
+    );
     if let Some(reason) = effects.ended {
         finish_demo(&mut demo, session, &mut console, &mut next_screen, &reason);
     } else if finished {
@@ -631,6 +692,11 @@ pub fn demo_loading_system(
     loaded: Res<LoadedMapAssets>,
     mut demo: ResMut<DemoPlayback>,
     mut session: ResMut<ClientGameSession>,
+    (mut commands, mut map_vfs, mut audio_vfs): (
+        Commands,
+        Option<ResMut<MapVfsResource>>,
+        Option<ResMut<AudioVfs>>,
+    ),
     mut console: ResMut<ConsoleState>,
     mut music: MessageWriter<MusicCommand>,
     mut load_map: MessageWriter<LoadMapRequest>,
@@ -678,7 +744,19 @@ pub fn demo_loading_system(
         tick: ticks.this_run(),
         now_secs: time.elapsed_secs_f64(),
     };
-    emit_effects(&mut effects, &mut demo, stamp, &mut music, &mut load_map);
+    emit_effects(
+        &mut effects,
+        &mut demo,
+        stamp,
+        DemoVfsTargets {
+            commands: &mut commands,
+            vfs_slot: &mut session.vfs,
+            map_vfs: map_vfs.as_mut(),
+            audio_vfs: audio_vfs.as_mut(),
+        },
+        &mut music,
+        &mut load_map,
+    );
     match start {
         Some(t) => demo.clock.set(t),
         None => {

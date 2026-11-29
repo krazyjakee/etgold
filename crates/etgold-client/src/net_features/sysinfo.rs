@@ -25,14 +25,60 @@ use crate::ui::{ConsoleState, CvarStore};
 /// Base game folder used when the server sets no `fs_game`.
 pub const BASE_GAME: &str = "etmain";
 
+/// Server VFS manifest the mounted VFS was last set up for: covers both `sv_pure 1`
+/// (`checksum_feed`, `sv_paks`, `sv_referencedPaks`, `mapname`) and `sv_pure 0`
+/// (`sv_referencedPaks`, `mapname`) so map changes remount with updated map-pak scoping.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct VfsManifest {
+    pure: bool,
+    checksum_feed: i32,
+    sv_paks: String,
+    sv_referenced_paks: String,
+    map_name: String,
+}
+
+fn vfs_manifest_for_gamestate(gamestate: &etgold_net::Gamestate) -> Option<VfsManifest> {
+    let info = gamestate.system_info();
+    let pure = info
+        .get("sv_pure")
+        .and_then(|v| v.trim().parse::<i32>().ok())
+        .unwrap_or(0)
+        != 0;
+    let sv_paks = if pure {
+        info.get("sv_paks").unwrap_or_default().to_owned()
+    } else {
+        String::new()
+    };
+    let sv_referenced_paks = info
+        .get("sv_referencedPaks")
+        .unwrap_or_default()
+        .to_owned();
+    let map_name = gamestate.map_name().unwrap_or_default();
+    let effective_pure = pure && !sv_paks.is_empty();
+    if effective_pure || !sv_referenced_paks.is_empty() || !map_name.is_empty() {
+        Some(VfsManifest {
+            pure: effective_pure,
+            checksum_feed: if effective_pure {
+                gamestate.checksum_feed
+            } else {
+                0
+            },
+            sv_paks,
+            sv_referenced_paks,
+            map_name,
+        })
+    } else {
+        None
+    }
+}
+
 /// Per-connection systeminfo / `sv_cvar` state.
 #[derive(Resource, Debug, Default)]
 pub struct SystemInfoState {
     /// Last applied `CS_SYSTEMINFO` string.
     last_systeminfo: Option<String>,
-    /// Pure manifest the mounted VFS was last set up for: `(checksum_feed, sv_paks)` while
-    /// connected to a pure server (`cl_connectedToPureServer`), `None` otherwise.
-    pure_manifest: Option<(i32, String)>,
+    /// Server manifest the mounted VFS was last set up for (`None` while disconnected/unscoped).
+    vfs_manifest: Option<VfsManifest>,
     /// `sv_cvar` rules and the user's backed-up values.
     pub sv_cvars: SvCvarEnforcer,
     /// Monotonically incremented whenever `sv_cvars` rules change or are restored.
@@ -40,14 +86,14 @@ pub struct SystemInfoState {
 }
 
 impl SystemInfoState {
-    /// Forgets which systeminfo / pure manifest the mounted VFS was set up for.
+    /// Forgets which systeminfo / VFS manifest the mounted VFS was set up for.
     ///
     /// Call after mounting a fresh (unpure) VFS outside this module, e.g. once autodownloads
     /// finish: the next systeminfo pass or (re)sent gamestate then remounts with `sv_pure 1`
     /// and the current checksum feed instead of assuming the old mount is still in place.
     pub fn invalidate_vfs_mount(&mut self) {
         self.last_systeminfo = None;
-        self.pure_manifest = None;
+        self.vfs_manifest = None;
     }
 }
 
@@ -103,9 +149,99 @@ fn remount_vfs_slot(
     Ok(())
 }
 
-/// Mounts the server's `fs_game` and pure manifest as soon as a gamestate arrives, before the
-/// referenced-pak comparison (`CL_SystemInfoChanged` + `FS_ConditionalRestart` run before
-/// `Com_InitDownloads` in ET). Without this the download check runs against the previously
+fn publish_vfs(
+    commands: &mut Commands,
+    vfs_slot: &mut Option<Arc<Vfs>>,
+    map_vfs: Option<&mut MapVfsResource>,
+    audio_vfs: Option<&mut AudioVfs>,
+    resource: MapVfsResource,
+) {
+    let shared = Arc::clone(&resource.vfs);
+    *vfs_slot = Some(Arc::clone(&shared));
+    match audio_vfs {
+        Some(audio) => audio.0 = shared,
+        None => commands.insert_resource(AudioVfs(shared)),
+    }
+    match map_vfs {
+        Some(slot) => *slot = resource,
+        None => commands.insert_resource(resource),
+    }
+}
+
+/// Mounts the VFS for a demo gamestate in unpure scoped mode (activates `dlcache` paks listed in
+/// `sv_referencedPaks` and excludes unrelated custom map paks without pure-checksum lockouts).
+pub(crate) fn mount_for_demo_gamestate(
+    commands: &mut Commands,
+    vfs_slot: &mut Option<Arc<Vfs>>,
+    map_vfs: Option<&mut MapVfsResource>,
+    audio_vfs: Option<&mut AudioVfs>,
+    gamestate: &etgold_net::Gamestate,
+) {
+    let Some(current) = vfs_slot.as_deref() else {
+        return;
+    };
+    let info = gamestate.system_info();
+    let game = info
+        .get("fs_game")
+        .map(str::trim)
+        .filter(|g| !g.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| current.config().fs_game.clone());
+    let mut config = current.config().clone();
+    config.fs_game.clone_from(&game);
+    match crate::config::build_vfs(config) {
+        Ok(mut vfs) => {
+            gamestate.apply_demo_to_vfs(&mut vfs);
+            publish_vfs(
+                commands,
+                vfs_slot,
+                map_vfs,
+                audio_vfs,
+                MapVfsResource::new(vfs),
+            );
+            info!(
+                fs_game = %game,
+                map = ?gamestate.map_name(),
+                "mounted VFS for demo gamestate"
+            );
+        }
+        Err(err) => warn!(%err, fs_game = %game, "VFS mount for demo gamestate failed"),
+    }
+}
+
+/// Remounts a clean unscoped VFS (re-quarantining `dlcache` archives and clearing any server,
+/// demo, or local map scope) when returning to the main menu or switching from server play into
+/// a local map.
+pub(crate) fn reset_vfs_to_unscoped(
+    commands: &mut Commands,
+    vfs_slot: &mut Option<Arc<Vfs>>,
+    map_vfs: Option<&mut MapVfsResource>,
+    audio_vfs: Option<&mut AudioVfs>,
+) {
+    let Some(current) = vfs_slot.as_deref() else {
+        return;
+    };
+    if !current.is_server_scoped() && current.active_map_scope().is_none() {
+        return;
+    }
+    let config = current.config().clone();
+    match crate::config::build_vfs(config) {
+        Ok(vfs) => {
+            publish_vfs(
+                commands,
+                vfs_slot,
+                map_vfs,
+                audio_vfs,
+                MapVfsResource::new(vfs),
+            );
+        }
+        Err(err) => warn!(%err, "VFS reset to unscoped state failed"),
+    }
+}
+
+/// Mounts the server's `fs_game` and pure/referenced manifest as soon as a gamestate arrives,
+/// before the referenced-pak comparison (`CL_SystemInfoChanged` + `FS_ConditionalRestart` run
+/// before `Com_InitDownloads` in ET). Without this the download check runs against the previously
 /// mounted game folder and fetches paks the install already has.
 pub(crate) fn mount_for_gamestate(
     commands: &mut Commands,
@@ -113,31 +249,18 @@ pub(crate) fn mount_for_gamestate(
     state: &mut SystemInfoState,
     gamestate: &etgold_net::Gamestate,
 ) {
-    let sysinfo = gamestate
-        .configstrings
-        .get(&CS_SYSTEMINFO)
-        .map_or("", String::as_str);
-    let info = etgold_cvar::InfoString::parse(sysinfo);
+    let info = gamestate.system_info();
     let game = target_game_dir(info.get("fs_game").unwrap_or_default());
-    let pure = info
-        .get("sv_pure")
-        .and_then(|v| v.trim().parse::<i32>().ok())
-        .unwrap_or(0)
-        != 0;
-    let manifest = pure.then(|| {
-        (
-            gamestate.checksum_feed,
-            info.get("sv_paks").unwrap_or_default().to_owned(),
-        )
-    });
+    let manifest = vfs_manifest_for_gamestate(gamestate);
+    let pure = manifest.as_ref().is_some_and(|m| m.pure);
     let game_changed = vfs_slot
         .as_deref()
         .is_some_and(|v| !v.config().fs_game.eq_ignore_ascii_case(game));
-    if game_changed || manifest != state.pure_manifest {
+    if game_changed || manifest != state.vfs_manifest {
         match remount_vfs_slot(commands, vfs_slot, game, gamestate) {
             Ok(()) => {
                 info!(fs_game = game, pure, "mounted VFS for server gamestate");
-                state.pure_manifest = manifest;
+                state.vfs_manifest = manifest;
             }
             // Keep the old manifest so the next gamestate retries the mount.
             Err(err) => warn!(%err, fs_game = game, "VFS mount for server gamestate failed"),
@@ -181,10 +304,10 @@ pub fn systeminfo_system(
 
     if !connected {
         *last_svcvar_check = None;
-        // `pure_manifest` alone is enough: a drop right after the gamestate mounted a pure VFS
-        // (before systeminfo was applied) must still unlock the filesystem.
+        // `vfs_manifest` alone is enough: a drop right after the gamestate mounted a scoped/pure
+        // VFS (before systeminfo was applied) must still restore the clean unscoped filesystem.
         if state.last_systeminfo.is_some()
-            || state.pure_manifest.is_some()
+            || state.vfs_manifest.is_some()
             || !state.sv_cvars.backups().is_empty()
         {
             let restored = state.sv_cvars.restore(&mut cvars.0);
@@ -196,8 +319,8 @@ pub fn systeminfo_system(
                 }
             }
             state.last_systeminfo = None;
-            // Leaving a pure server unrestricts the filesystem again.
-            if state.pure_manifest.take().is_some() {
+            // Leaving a server unrestricts the filesystem and re-quarantines `dlcache`.
+            if state.vfs_manifest.take().is_some() {
                 let game = session
                     .vfs
                     .as_deref()
@@ -224,7 +347,10 @@ pub fn systeminfo_system(
             .configstrings
             .get(&CS_SYSTEMINFO)
             .map_or("", String::as_str);
-        if state.last_systeminfo.as_deref() != Some(sysinfo) {
+        let next_manifest = vfs_manifest_for_gamestate(gs);
+        if state.last_systeminfo.as_deref() != Some(sysinfo)
+            || next_manifest != state.vfs_manifest
+        {
             let sysinfo = sysinfo.to_owned();
             let change = apply_system_info(&mut cvars.0, &sysinfo);
             reset_unset_server_game(&mut cvars.0, &change);
@@ -239,21 +365,8 @@ pub fn systeminfo_system(
             let game_changed = mounted
                 .as_deref()
                 .is_some_and(|m| !m.eq_ignore_ascii_case(game));
-            // `CL_PurgeCache` on a pure change; a new pure map also brings a new checksum feed.
-            let checksum_feed = session
-                .net
-                .as_ref()
-                .and_then(|n| n.gamestate())
-                .map_or(0, |g| g.checksum_feed);
-            let manifest = change.pure.then(|| {
-                let paks = etgold_cvar::InfoString::parse(&sysinfo)
-                    .get("sv_paks")
-                    .unwrap_or_default()
-                    .to_owned();
-                (checksum_feed, paks)
-            });
-            let pure_changed = manifest != state.pure_manifest;
-            if game_changed || pure_changed {
+            let manifest_changed = next_manifest != state.vfs_manifest;
+            if game_changed || manifest_changed {
                 let gs = session.net.as_ref().and_then(|n| n.gamestate()).cloned();
                 let gs = gs.unwrap_or_default();
                 match remount_vfs(&mut commands, &mut session, game, &gs) {
@@ -263,7 +376,7 @@ pub fn systeminfo_system(
                             pure = change.pure,
                             "remounted VFS for server"
                         );
-                        state.pure_manifest = manifest;
+                        state.vfs_manifest = next_manifest;
                     }
                     Err(err) => warn!(%err, fs_game = game, "VFS remount for server failed"),
                 }
@@ -353,12 +466,64 @@ mod tests {
     fn invalidating_the_mount_forces_pure_reapply() {
         let mut state = SystemInfoState {
             last_systeminfo: Some(r"\sv_pure\1\sv_paks\123".to_owned()),
-            pure_manifest: Some((42, "123".to_owned())),
+            vfs_manifest: Some(VfsManifest {
+                pure: true,
+                checksum_feed: 42,
+                sv_paks: "123".to_owned(),
+                sv_referenced_paks: String::new(),
+                map_name: "radar".to_owned(),
+            }),
             ..SystemInfoState::default()
         };
         state.invalidate_vfs_mount();
         assert!(state.last_systeminfo.is_none());
-        assert!(state.pure_manifest.is_none());
+        assert!(state.vfs_manifest.is_none());
+    }
+
+    #[test]
+    fn vfs_manifest_tracks_referenced_paks_and_map_changes() {
+        let mut gs_radar = etgold_net::Gamestate {
+            checksum_feed: 100,
+            ..etgold_net::Gamestate::default()
+        };
+        gs_radar
+            .configstrings
+            .insert(0, r"\mapname\radar".to_owned());
+        gs_radar.configstrings.insert(
+            1,
+            r"\sv_pure\1\sv_paks\10 20\sv_referencedPaks\10".to_owned(),
+        );
+
+        let mut gs_xmas = gs_radar.clone();
+        gs_xmas
+            .configstrings
+            .insert(0, r"\mapname\radar_xmas".to_owned());
+        gs_xmas.configstrings.insert(
+            1,
+            r"\sv_pure\1\sv_paks\10 20\sv_referencedPaks\10 20".to_owned(),
+        );
+
+        let m_radar = vfs_manifest_for_gamestate(&gs_radar);
+        let m_xmas = vfs_manifest_for_gamestate(&gs_xmas);
+        assert_ne!(
+            m_radar, m_xmas,
+            "map or sv_referencedPaks change must trigger VFS remount even with identical sv_paks"
+        );
+
+        // Unpure server with sv_referencedPaks still produces a scoped manifest.
+        let mut gs_unpure = etgold_net::Gamestate::default();
+        gs_unpure
+            .configstrings
+            .insert(0, r"\mapname\radar".to_owned());
+        gs_unpure
+            .configstrings
+            .insert(1, r"\sv_pure\0\sv_referencedPaks\10".to_owned());
+        let m_unpure = vfs_manifest_for_gamestate(&gs_unpure).expect("unpure server scoped");
+        assert!(!m_unpure.pure);
+        assert_eq!(m_unpure.sv_referenced_paks, "10");
+        assert_eq!(m_unpure.map_name, "radar");
+
+        assert!(vfs_manifest_for_gamestate(&etgold_net::Gamestate::default()).is_none());
     }
 
     #[test]

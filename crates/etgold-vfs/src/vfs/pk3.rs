@@ -29,6 +29,16 @@ pub(super) struct Pk3Layer {
     pub(super) tier: LayerTier,
     pub(super) sort_name: String,
     pub(super) info: PakInfo,
+    /// `true` when loaded from a quarantined `<homepath>/<mod>/dlcache/` folder.
+    ///
+    /// Quarantined archives are indexed (so checksum matching / autodownload deduplication sees
+    /// them), but remain inactive in unpure / menu sessions unless explicitly activated by a
+    /// server's pak manifest or a matching local map scope.
+    pub(super) quarantined: bool,
+    /// `true` when this archive ships at least one `maps/<name>.bsp`, is not one of the stock
+    /// W:ET base paks (`etmain/pak0..pak2`, `etmain/mp_bin`), and does not ship a root-level
+    /// game/UI module (`cgame`, `ui`, `qagame`).
+    pub(super) is_custom_map_pak: bool,
     /// Contiguous little-endian CRC32 bytes of all non-empty file entries in archive order.
     pub(super) crc_bytes: Vec<u8>,
     /// Case-insensitive normalized VFS path -> archive entry index.
@@ -39,14 +49,54 @@ pub(super) struct Pk3Layer {
     pub(super) referenced: AtomicBool,
 }
 
+impl Pk3Layer {
+    /// Returns `true` if this archive contains the normalized map BSP path (e.g. `"maps/radar.bsp"`).
+    #[inline]
+    pub(super) fn has_map(&self, norm_map_bsp: &str) -> bool {
+        self.entries.contains_key(norm_map_bsp)
+    }
+}
+
 impl std::fmt::Debug for Pk3Layer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Pk3Layer")
             .field("tier", &self.tier)
             .field("info", &self.info)
+            .field("quarantined", &self.quarantined)
+            .field("is_custom_map_pak", &self.is_custom_map_pak)
             .field("indexed_entries", &self.entries.len())
             .finish()
     }
+}
+
+/// Returns `true` for the four stock base W:ET archives in `etmain/` (`pak0..pak2`, `mp_bin`),
+/// which supply core shared assets and must never be excluded as custom map paks.
+fn is_stock_id_pak(game_dir: &str, pak_name: &str) -> bool {
+    game_dir.eq_ignore_ascii_case("etmain")
+        && matches!(
+            pak_name.to_ascii_lowercase().as_str(),
+            "pak0" | "pak1" | "pak2" | "mp_bin"
+        )
+}
+
+/// Returns `true` if `normalized_entry` is a direct `maps/<stem>.bsp` map file.
+#[inline]
+fn is_direct_map_bsp(normalized_entry: &str) -> bool {
+    normalized_entry
+        .strip_prefix("maps/")
+        .is_some_and(|rest| !rest.is_empty() && !rest.contains('/') && rest.ends_with(".bsp"))
+}
+
+/// Returns `true` if `normalized_entry` is an archive-root `cgame`, `ui`, or `qagame` module.
+#[inline]
+fn is_root_module_entry(normalized_entry: &str) -> bool {
+    !normalized_entry.contains('/')
+        && (normalized_entry.starts_with("cgame.mp.")
+            || normalized_entry.starts_with("cgame_mp_")
+            || normalized_entry.starts_with("ui.mp.")
+            || normalized_entry.starts_with("ui_mp_")
+            || normalized_entry.starts_with("qagame.mp.")
+            || normalized_entry.starts_with("qagame_mp_"))
 }
 
 pub(super) fn index_pk3(
@@ -54,6 +104,7 @@ pub(super) fn index_pk3(
     game_dir: &str,
     tier: LayerTier,
     checksum_feed: u32,
+    quarantined: bool,
 ) -> Result<Pk3Layer, VfsError> {
     let file = File::open(path)?;
     let archive = ZipArchive::new(BufReader::new(file)).map_err(|source| VfsError::Zip {
@@ -70,6 +121,8 @@ pub(super) fn index_pk3(
     };
     let mut entries = HashMap::with_capacity(archive.len());
     let mut entry_count = 0usize;
+    let mut has_map_bsp = false;
+    let mut has_root_module = false;
 
     for i in 0..archive.len() {
         let entry = archive.by_index_data(i).map_err(|source| VfsError::Zip {
@@ -103,6 +156,12 @@ pub(super) fn index_pk3(
 
         match normalize_vfs_path(&raw_name) {
             Ok(normalized) => {
+                if is_direct_map_bsp(&normalized) {
+                    has_map_bsp = true;
+                }
+                if is_root_module_entry(&normalized) {
+                    has_root_module = true;
+                }
                 entries.insert(normalized, i);
             }
             Err(err) => {
@@ -128,6 +187,8 @@ pub(super) fn index_pk3(
         .and_then(|s| s.to_str())
         .unwrap_or(&file_name)
         .to_owned();
+    let is_custom_map_pak =
+        has_map_bsp && !has_root_module && !is_stock_id_pak(game_dir, &stem);
 
     Ok(Pk3Layer {
         tier,
@@ -140,6 +201,8 @@ pub(super) fn index_pk3(
             pure_checksum,
             entry_count,
         },
+        quarantined,
+        is_custom_map_pak,
         crc_bytes,
         entries,
         archive: Mutex::new(archive),

@@ -9,7 +9,7 @@ use std::sync::atomic::Ordering;
 
 use crate::checksum::com_block_checksum_key;
 use crate::error::VfsError;
-use crate::path::{normalize_vfs_dir, normalize_vfs_path_cow, validate_game_dir};
+use crate::path::{DLCACHE_DIR, normalize_vfs_dir, normalize_vfs_path_cow, validate_game_dir};
 use crate::pure::{PakInfo, PureState};
 
 mod loose;
@@ -137,14 +137,32 @@ pub struct Vfs {
     pk3_layers: Vec<Pk3Layer>,
     /// Precomputed unified precedence order indexing into `dir_layers` and `pk3_layers`.
     ordered_layers: Vec<LayerIndex>,
+    /// Precomputed indices into `pk3_layers` that are active in unpure mode (excludes quarantined
+    /// `dlcache` archives and unrelated custom map paks when a map/server scope is active).
+    active_pk3_indices: Vec<usize>,
+    /// Per-layer active mask in unpure mode (parallel to `pk3_layers`).
+    active_pk3_mask: Vec<bool>,
     /// Merged overlay index mapping normalized VFS path -> winning `(pk3_idx, zip_index)`
-    /// across all mounted `.pk3` archives in precedence order.
+    /// across all currently active unpure `.pk3` archives in precedence order.
     pk3_index: HashMap<String, (usize, usize)>,
-    /// Precomputed indices into `pk3_layers` in `sv_paks` server precedence order.
+    /// Precomputed indices into `pk3_layers` in `sv_paks` server precedence order that are active
+    /// for asset reads (excludes unreferenced custom map paks when `sv_referencedPaks` is set).
     pure_pk3_indices: Vec<usize>,
+    /// Per-layer active mask in pure mode (parallel to `pk3_layers`).
+    pure_pk3_mask: Vec<bool>,
+    /// All `sv_paks`-authorized `.pk3` indices (including unreferenced map paks), used so server
+    /// map discovery (e.g. Call Vote -> Map) still sees every map hosted by the server.
+    pure_all_pk3_indices: Vec<usize>,
     /// Merged overlay index mapping normalized VFS path -> winning `(pk3_idx, zip_index)`
-    /// across `sv_paks`-authorized `.pk3` archives in server precedence order.
+    /// across active `sv_paks`-authorized `.pk3` archives in server precedence order.
     pure_pk3_index: HashMap<String, (usize, usize)>,
+    /// Server-announced `sv_referencedPaks` used to activate referenced `dlcache` paks and filter
+    /// unrelated custom map paks on `sv_pure 0` servers and demos.
+    server_referenced_paks: Vec<i32>,
+    /// Normalized `"maps/<stem>.bsp"` path for the active server/demo/local map scope, if any.
+    active_map_bsp: Option<String>,
+    /// `true` when configured for a connected server or demo (rather than offline/menu browsing).
+    server_scoped: bool,
     /// Cached `sv_pure 1` flag (kept in sync with `pure` on `&mut self` updates).
     is_pure: bool,
     /// `sv_pure 1` enforcement and referenced pak state.
@@ -239,7 +257,7 @@ impl Vfs {
                 if !seen_paks.insert(canon_pak) {
                     continue;
                 }
-                match index_pk3(&pk3_path, game_name, pk3_tier, 0) {
+                match index_pk3(&pk3_path, game_name, pk3_tier, 0, false) {
                     Ok(layer) => pk3_layers.push(layer),
                     Err(err) => {
                         tracing::warn!(
@@ -247,6 +265,54 @@ impl Vfs {
                             error = %err,
                             "skipping unreadable PK3 archive during VFS mount"
                         );
+                    }
+                }
+            }
+
+            // Index quarantined autodownloads under `<homepath>/<game>/dlcache/` without
+            // activating them in unpure / menu sessions (`ET:Legacy 2.77+` container isolation).
+            if dir_tier.is_home_dir() {
+                let dlcache_path = game_path.join(DLCACHE_DIR);
+                if dlcache_path.is_dir() {
+                    let mut dlcache_paks = Vec::new();
+                    match fs::read_dir(&dlcache_path) {
+                        Ok(entries) => {
+                            for entry in entries.flatten() {
+                                let path = entry.path();
+                                if path.is_file()
+                                    && path
+                                        .extension()
+                                        .and_then(|e| e.to_str())
+                                        .is_some_and(|e| e.eq_ignore_ascii_case("pk3"))
+                                {
+                                    dlcache_paks.push(path);
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            tracing::warn!(
+                                path = %dlcache_path.display(),
+                                error = %err,
+                                "skipping unreadable dlcache directory during VFS mount"
+                            );
+                        }
+                    }
+                    sort_pk3_paths_desc(&mut dlcache_paks);
+                    for pk3_path in dlcache_paks {
+                        let canon_pak = canonical_or_owned(&pk3_path);
+                        if !seen_paks.insert(canon_pak) {
+                            continue;
+                        }
+                        match index_pk3(&pk3_path, game_name, pk3_tier, 0, true) {
+                            Ok(layer) => pk3_layers.push(layer),
+                            Err(err) => {
+                                tracing::warn!(
+                                    path = %pk3_path.display(),
+                                    error = %err,
+                                    "skipping unreadable dlcache PK3 archive during VFS mount"
+                                );
+                            }
+                        }
                     }
                 }
             }
@@ -301,7 +367,7 @@ impl Vfs {
             let group: Result<Vec<_>, _> = paths
                 .iter()
                 .filter(|path| seen_paks.insert(canonical_or_owned(path)))
-                .map(|path| index_pk3(path, "etmain", LayerTier::HomeEtmainPk3, 0))
+                .map(|path| index_pk3(path, "etmain", LayerTier::HomeEtmainPk3, 0, false))
                 .collect();
             match group {
                 Ok(group) => pk3_layers.extend(group),
@@ -314,9 +380,16 @@ impl Vfs {
             dir_layers,
             pk3_layers,
             ordered_layers: Vec::new(),
+            active_pk3_indices: Vec::new(),
+            active_pk3_mask: Vec::new(),
             pk3_index: HashMap::new(),
             pure_pk3_indices: Vec::new(),
+            pure_pk3_mask: Vec::new(),
+            pure_all_pk3_indices: Vec::new(),
             pure_pk3_index: HashMap::new(),
+            server_referenced_paks: Vec::new(),
+            active_map_bsp: None,
+            server_scoped: false,
             is_pure: false,
             pure: RwLock::new(PureState::new()),
         };
@@ -337,14 +410,14 @@ impl Vfs {
     /// preserves W:ET layer precedence.
     pub fn mount_pk3(&mut self, path: impl AsRef<Path>) -> Result<PakInfo, VfsError> {
         let path = path.as_ref();
-        let (game_dir, tier) = self.classify_pk3_path(path);
+        let (game_dir, tier, quarantined) = self.classify_pk3_path(path);
         let checksum_feed = self
             .pure
             .read()
             .map(|p| p.checksum_feed())
             .unwrap_or_default();
 
-        let layer = index_pk3(path, &game_dir, tier, checksum_feed)?;
+        let layer = index_pk3(path, &game_dir, tier, checksum_feed, quarantined)?;
         let info = layer.info.clone();
 
         let target_canon = canonical_or_owned(path);
@@ -364,19 +437,56 @@ impl Vfs {
         sv_paks: &[i32],
         sv_pak_names: &[String],
     ) {
+        self.set_pure_server_with_referenced(checksum_feed, sv_paks, sv_pak_names, &[], None);
+    }
+
+    /// Enable or update `sv_pure 1` enforcement with optional `sv_referencedPaks` and `active_map`
+    /// map-pak scoping.
+    ///
+    /// When `sv_referenced_paks` is non-empty or `active_map` is `Some`, custom map `.pk3`s
+    /// (archives containing `maps/*.bsp` other than stock `pak0..pak2`/`mp_bin` and mod binary
+    /// paks) that are neither in `sv_referenced_paks` nor shipping `active_map` are excluded from
+    /// active reads and shader enumeration so seasonal/custom maps hosted on the same server
+    /// cannot override stock textures, models, or shaders on other maps.
+    pub fn set_pure_server_with_referenced(
+        &mut self,
+        checksum_feed: u32,
+        sv_paks: &[i32],
+        sv_pak_names: &[String],
+        sv_referenced_paks: &[i32],
+        active_map: Option<&str>,
+    ) {
         for pak in &mut self.pk3_layers {
             pak.info.pure_checksum = com_block_checksum_key(&pak.crc_bytes, checksum_feed) as i32;
             *pak.referenced.get_mut() = false;
         }
         if let Ok(mut pure) = self.pure.write() {
-            pure.set_pure_server(checksum_feed, sv_paks, sv_pak_names);
+            pure.set_pure_server_with_referenced(
+                checksum_feed,
+                sv_paks,
+                sv_pak_names,
+                sv_referenced_paks,
+            );
         }
         self.is_pure = !sv_paks.is_empty();
+        self.server_scoped = self.is_pure;
+        self.server_referenced_paks.clear();
+        self.active_map_bsp = active_map.and_then(normalize_map_bsp_path);
+        self.rebuild_active_pk3_indices();
         self.rebuild_pure_pk3_indices();
     }
 
-    /// Disable `sv_pure 1` enforcement and clear tracked referenced paks.
-    pub fn clear_pure_server(&mut self) {
+    /// Configure `sv_pure 0` server or demo scoping from `sv_referencedPaks` and `active_map`.
+    ///
+    /// Activates quarantined `dlcache` archives whose checksum appears in `sv_referenced_paks`
+    /// (or that supply `active_map` when no non-quarantined layer does) and excludes unrelated
+    /// custom map `.pk3`s so downloaded or manually installed maps do not bleed assets into the
+    /// active map.
+    pub fn set_unpure_server_scope(
+        &mut self,
+        sv_referenced_paks: &[i32],
+        active_map: Option<&str>,
+    ) {
         for pak in &mut self.pk3_layers {
             pak.info.pure_checksum = com_block_checksum_key(&pak.crc_bytes, 0) as i32;
             *pak.referenced.get_mut() = false;
@@ -386,7 +496,49 @@ impl Vfs {
         }
         self.is_pure = false;
         self.pure_pk3_indices.clear();
+        self.pure_pk3_mask.clear();
+        self.pure_all_pk3_indices.clear();
         self.pure_pk3_index.clear();
+        self.server_referenced_paks = sv_referenced_paks.to_vec();
+        self.active_map_bsp = active_map.and_then(normalize_map_bsp_path);
+        self.server_scoped = true;
+        self.rebuild_active_pk3_indices();
+    }
+
+    /// Scope an offline (unpure) VFS to a specific map (e.g. `/map radar` or Map Explorer), or
+    /// pass `None` to return to unscoped menu mode.
+    ///
+    /// When `Some(map_name)` is set, unrelated custom map `.pk3`s are excluded from reads and
+    /// shader loading, while a quarantined `dlcache` archive supplying `map_name` is activated if
+    /// no regular layer already provides that BSP. Ignored while `sv_pure 1` is active.
+    pub fn set_local_map_scope(&mut self, map_name: Option<&str>) {
+        if self.is_pure {
+            return;
+        }
+        self.server_referenced_paks.clear();
+        self.server_scoped = false;
+        self.active_map_bsp = map_name.and_then(normalize_map_bsp_path);
+        self.rebuild_active_pk3_indices();
+    }
+
+    /// Disable `sv_pure 1` enforcement and clear server/map scoping and tracked referenced paks.
+    pub fn clear_pure_server(&mut self) {
+        for pak in &mut self.pk3_layers {
+            pak.info.pure_checksum = com_block_checksum_key(&pak.crc_bytes, 0) as i32;
+            *pak.referenced.get_mut() = false;
+        }
+        if let Ok(mut pure) = self.pure.write() {
+            pure.clear_pure_server();
+        }
+        self.is_pure = false;
+        self.server_scoped = false;
+        self.server_referenced_paks.clear();
+        self.active_map_bsp = None;
+        self.pure_pk3_indices.clear();
+        self.pure_pk3_mask.clear();
+        self.pure_all_pk3_indices.clear();
+        self.pure_pk3_index.clear();
+        self.rebuild_active_pk3_indices();
     }
 
     /// Returns `true` if `sv_pure 1` enforcement is currently active.
@@ -395,30 +547,61 @@ impl Vfs {
         self.is_pure
     }
 
-    /// Snapshot of all mounted `.pk3` archives in precedence order.
+    /// Returns `true` when this VFS is scoped to a connected server or demo.
+    #[must_use]
+    pub fn is_server_scoped(&self) -> bool {
+        self.is_pure || self.server_scoped
+    }
+
+    /// Normalized `"maps/<stem>.bsp"` path currently scoped to this VFS, if any.
+    #[must_use]
+    pub fn active_map_scope(&self) -> Option<&str> {
+        self.active_map_bsp.as_deref()
+    }
+
+    /// Returns `true` if applying a local map scope for `map_name` would change the set of active
+    /// `.pk3` archives (e.g. excluding unrelated custom map paks or activating a `dlcache` map).
+    ///
+    /// Always returns `false` when already server/demo scoped, or when no custom/quarantined map
+    /// pak would change activation state.
+    #[must_use]
+    pub fn needs_local_map_scope(&self, map_name: &str) -> bool {
+        if self.is_server_scoped() {
+            return false;
+        }
+        let Some(norm_bsp) = normalize_map_bsp_path(map_name) else {
+            return false;
+        };
+        if self.active_map_bsp.as_deref() == Some(norm_bsp.as_str()) {
+            return false;
+        }
+        let next_mask = self.compute_unpure_active_mask(&[], Some(norm_bsp.as_str()));
+        next_mask != self.active_pk3_mask
+    }
+
+    /// Snapshot of all indexed `.pk3` archives in precedence order (including quarantined
+    /// `dlcache` archives so checksum checks recognize already-downloaded paks).
     #[must_use]
     pub fn paks(&self) -> Vec<PakInfo> {
         self.pk3_layers.iter().map(|p| p.info.clone()).collect()
     }
 
-    /// Snapshot of all mounted `.pk3` archives in precedence order paired with whether each pak is
-    /// active under the current `sv_pure` state (`true` when unpure or allowed by `sv_paks`).
+    /// Snapshot of all indexed `.pk3` archives in precedence order paired with whether each pak is
+    /// currently active under the current `sv_pure`, `dlcache`, and map-scope state.
     #[must_use]
     pub fn pak_statuses(&self) -> Vec<(PakInfo, bool)> {
         self.pk3_layers
             .iter()
             .enumerate()
-            .map(|(idx, p)| {
-                let active = !self.is_pure || self.pure_pk3_indices.contains(&idx);
-                (p.info.clone(), active)
-            })
+            .map(|(idx, p)| (p.info.clone(), self.is_layer_active(idx)))
             .collect()
     }
 
     /// Returns whether a `.pk3` at `path` is mounted and active in this VFS:
     /// - `None`: not mounted in this VFS
-    /// - `Some(true)`: mounted and active (`sv_pure 0`, or allowed by `sv_paks`)
-    /// - `Some(false)`: mounted, but blocked by `sv_pure 1`.
+    /// - `Some(true)`: mounted and active
+    /// - `Some(false)`: mounted, but currently inactive (`sv_pure 1`, quarantined in `dlcache`,
+    ///   or excluded by map-pak scoping).
     #[must_use]
     pub fn is_pak_path_active(&self, path: &Path) -> Option<bool> {
         let target = canonical_or_owned(path);
@@ -426,7 +609,16 @@ impl Vfs {
             .iter()
             .enumerate()
             .find(|(_, p)| canonical_or_owned(&p.info.path) == target)
-            .map(|(idx, _)| !self.is_pure || self.pure_pk3_indices.contains(&idx))
+            .map(|(idx, _)| self.is_layer_active(idx))
+    }
+
+    #[inline]
+    fn is_layer_active(&self, idx: usize) -> bool {
+        if self.is_pure {
+            self.pure_pk3_mask.get(idx).copied().unwrap_or(false)
+        } else {
+            self.active_pk3_mask.get(idx).copied().unwrap_or(false)
+        }
     }
 
     /// Snapshot of the current [`PureState`].
@@ -631,6 +823,9 @@ impl Vfs {
                     }
                 }
                 LayerIndex::Pk3(idx) => {
+                    if !self.active_pk3_mask.get(idx).copied().unwrap_or(false) {
+                        continue;
+                    }
                     let pk3 = &self.pk3_layers[idx];
                     for &(orig_idx, ref key) in &normalized {
                         if let Some(&zip_index) = pk3.entries.get(key.as_ref()) {
@@ -666,7 +861,8 @@ impl Vfs {
         })
     }
 
-    /// Returns `true` if `path` exists in any active layer (respecting `sv_pure 1`).
+    /// Returns `true` if `path` exists in any active layer (respecting `sv_pure 1`, `dlcache`
+    /// quarantine, and map-pak scoping).
     ///
     /// Invalid paths return `false`.
     #[must_use]
@@ -681,7 +877,11 @@ impl Vfs {
                 || self.pure_exempt_loose_file(key).is_some();
         }
 
-        self.exists_in_any_unfiltered_layer(key)
+        self.pk3_index.contains_key(key)
+            || self
+                .dir_layers
+                .iter()
+                .any(|dir| resolve_loose_file(dir, key).is_some())
     }
 
     /// List deduplicated, sorted normalized VFS file paths directly inside `dir`.
@@ -690,8 +890,7 @@ impl Vfs {
     ///   `"scripts/"`.
     /// - `ext` optionally filters by case-insensitive file extension (accepting either `".bsp"`
     ///   or `"bsp"`, or `None` / `Some("")` for all files).
-    /// - When `sv_pure 1` is active, only entries from authorized pure `.pk3` archives are
-    ///   included.
+    /// - Respects `sv_pure 1`, `dlcache` quarantine, and active map-pak scoping.
     pub fn list_files(&self, dir: &str, ext: Option<&str>) -> Result<Vec<String>, VfsError> {
         self.list_files_inner(dir, ext, false)
     }
@@ -705,11 +904,47 @@ impl Vfs {
         self.list_files_inner(dir, ext, true)
     }
 
+    /// List deduplicated, sorted `"maps/<name>.bsp"` paths available for map pickers, `/map`
+    /// completion, and Call Vote -> Map menus.
+    ///
+    /// Unlike [`Self::list_files`], this intentionally looks past per-map asset scoping and
+    /// `dlcache` quarantine:
+    /// - When `sv_pure 1` is active, it scans every `sv_paks`-authorized pak present on disk
+    ///   (so players can still vote for other maps hosted on the server).
+    /// - When unpure, it scans all loose directories and all indexed `.pk3` archives (including
+    ///   `dlcache` and currently excluded custom map paks), so Map Explorer and `/map` can launch
+    ///   any installed or downloaded map without letting those paks bleed assets into other maps.
+    pub fn list_discoverable_maps(&self) -> Result<Vec<String>, VfsError> {
+        let mut results = BTreeSet::new();
+        if self.is_pure {
+            for &idx in &self.pure_all_pk3_indices {
+                let pk3 = &self.pk3_layers[idx];
+                for entry_path in pk3.entries.keys() {
+                    if matches_dir_and_ext(entry_path, "maps", Some(".bsp"), false) {
+                        results.insert(entry_path.clone());
+                    }
+                }
+            }
+            return Ok(results.into_iter().collect());
+        }
+
+        for dir_layer in &self.dir_layers {
+            collect_loose_dir_files(&dir_layer.root, "maps", Some(".bsp"), false, &mut results)?;
+        }
+        for pk3 in &self.pk3_layers {
+            for entry_path in pk3.entries.keys() {
+                if matches_dir_and_ext(entry_path, "maps", Some(".bsp"), false) {
+                    results.insert(entry_path.clone());
+                }
+            }
+        }
+        Ok(results.into_iter().collect())
+    }
+
     /// List normalized file paths directly inside `dir` in W:ET search-path priority order
     /// (ET `FS_ListFilteredFiles`): highest-precedence layer first, loose files in sorted order,
     /// `.pk3` entries in archive (central directory) order; each path is listed once, at its
-    /// highest-precedence layer. Honours `sv_pure 1` like [`Self::list_files`] (pure paks only,
-    /// in search order).
+    /// highest-precedence layer. Honours `sv_pure 1`, `dlcache` quarantine, and map-pak scoping.
     pub fn list_files_in_search_order(
         &self,
         dir: &str,
@@ -719,12 +954,29 @@ impl Vfs {
         let norm_ext = normalize_extension(ext);
         let mut seen = HashSet::new();
         let mut out = Vec::new();
+        if self.is_pure {
+            for &idx in &self.pure_pk3_indices {
+                let mut entries: Vec<(&String, usize)> = self.pk3_layers[idx]
+                    .entries
+                    .iter()
+                    .filter(|(path, _)| {
+                        matches_dir_and_ext(path, &norm_dir, norm_ext.as_deref(), false)
+                    })
+                    .map(|(path, &zip_index)| (path, zip_index))
+                    .collect();
+                entries.sort_by_key(|&(_, zip_index)| zip_index);
+                for (path, _) in entries {
+                    if seen.insert(path.clone()) {
+                        out.push(path.clone());
+                    }
+                }
+            }
+            return Ok(out);
+        }
+
         for &layer in &self.ordered_layers {
             match layer {
                 LayerIndex::Dir(idx) => {
-                    if self.is_pure {
-                        continue;
-                    }
                     let mut files = BTreeSet::new();
                     collect_loose_dir_files(
                         &self.dir_layers[idx].root,
@@ -740,7 +992,7 @@ impl Vfs {
                     }
                 }
                 LayerIndex::Pk3(idx) => {
-                    if self.is_pure && !self.pure_pk3_indices.contains(&idx) {
+                    if !self.active_pk3_mask.get(idx).copied().unwrap_or(false) {
                         continue;
                     }
                     let mut entries: Vec<(&String, usize)> = self.pk3_layers[idx]
@@ -795,7 +1047,8 @@ impl Vfs {
             )?;
         }
 
-        for pk3 in &self.pk3_layers {
+        for &idx in &self.active_pk3_indices {
+            let pk3 = &self.pk3_layers[idx];
             for entry_path in pk3.entries.keys() {
                 if matches_dir_and_ext(entry_path, &norm_dir, norm_ext.as_deref(), recursive) {
                     results.insert(entry_path.clone());
@@ -807,7 +1060,9 @@ impl Vfs {
     }
 
     fn exists_in_any_unfiltered_layer(&self, normalized: &str) -> bool {
-        self.pk3_index.contains_key(normalized)
+        self.pk3_layers
+            .iter()
+            .any(|pk3| pk3.entries.contains_key(normalized))
             || self
                 .dir_layers
                 .iter()
@@ -821,6 +1076,7 @@ impl Vfs {
                 .cmp(&b.tier)
                 .then_with(|| b.sort_name.cmp(&a.sort_name))
                 .then_with(|| b.info.name.cmp(&a.info.name))
+                .then_with(|| a.quarantined.cmp(&b.quarantined))
         });
 
         let mut layers: Vec<(LayerTier, LayerIndex)> =
@@ -835,20 +1091,69 @@ impl Vfs {
         // each PK3 tier.
         layers.sort_by_key(|(tier, _)| *tier);
         self.ordered_layers = layers.into_iter().map(|(_, layer)| layer).collect();
-        self.rebuild_pk3_index();
+        self.rebuild_active_pk3_indices();
     }
 
-    fn rebuild_pk3_index(&mut self) {
+    fn compute_unpure_active_mask(
+        &self,
+        referenced_paks: &[i32],
+        active_map_bsp: Option<&str>,
+    ) -> Vec<bool> {
+        let map_scoping = active_map_bsp.is_some() || !referenced_paks.is_empty();
+        let regular_has_map = active_map_bsp.is_some_and(|bsp| {
+            self.dir_layers
+                .iter()
+                .any(|dir| resolve_loose_file(dir, bsp).is_some())
+                || self
+                    .pk3_layers
+                    .iter()
+                    .any(|pk3| !pk3.quarantined && pk3.has_map(bsp))
+        });
+        let mut activated_quarantined_map = false;
+        let mut mask = Vec::with_capacity(self.pk3_layers.len());
+        for pk3 in &self.pk3_layers {
+            let active = if pk3.quarantined {
+                if referenced_paks.contains(&pk3.info.checksum) {
+                    true
+                } else if !regular_has_map
+                    && !activated_quarantined_map
+                    && active_map_bsp.is_some_and(|bsp| pk3.has_map(bsp))
+                {
+                    activated_quarantined_map = true;
+                    true
+                } else {
+                    false
+                }
+            } else if map_scoping && pk3.is_custom_map_pak {
+                referenced_paks.contains(&pk3.info.checksum)
+                    || active_map_bsp.is_some_and(|bsp| pk3.has_map(bsp))
+            } else {
+                true
+            };
+            mask.push(active);
+        }
+        mask
+    }
+
+    fn rebuild_active_pk3_indices(&mut self) {
+        self.active_pk3_mask =
+            self.compute_unpure_active_mask(&self.server_referenced_paks, self.active_map_bsp.as_deref());
+        self.active_pk3_indices.clear();
+        for (idx, &active) in self.active_pk3_mask.iter().enumerate() {
+            if active {
+                self.active_pk3_indices.push(idx);
+            }
+        }
         self.pk3_index.clear();
         let max_entries = self
-            .pk3_layers
+            .active_pk3_indices
             .iter()
-            .map(|p| p.entries.len())
+            .map(|&idx| self.pk3_layers[idx].entries.len())
             .max()
             .unwrap_or(0);
         self.pk3_index.reserve(max_entries);
-        for (pk3_idx, pk3) in self.pk3_layers.iter().enumerate() {
-            for (path, &zip_index) in &pk3.entries {
+        for &pk3_idx in &self.active_pk3_indices {
+            for (path, &zip_index) in &self.pk3_layers[pk3_idx].entries {
                 if !self.pk3_index.contains_key(path) {
                     self.pk3_index.insert(path.clone(), (pk3_idx, zip_index));
                 }
@@ -858,6 +1163,8 @@ impl Vfs {
 
     fn rebuild_pure_pk3_indices(&mut self) {
         self.pure_pk3_indices.clear();
+        self.pure_all_pk3_indices.clear();
+        self.pure_pk3_mask.clear();
         self.pure_pk3_index.clear();
         if !self.is_pure {
             return;
@@ -865,11 +1172,33 @@ impl Vfs {
         let Ok(pure) = self.pure.read() else {
             return;
         };
+        let sv_referenced = pure.sv_referenced_paks();
+        let filter_map_paks = !sv_referenced.is_empty() || self.active_map_bsp.is_some();
+        self.pure_pk3_mask.resize(self.pk3_layers.len(), false);
+
         for &pak_checksum in pure.sv_paks() {
             for (idx, pk3) in self.pk3_layers.iter().enumerate() {
-                if pk3.info.checksum == pak_checksum && !self.pure_pk3_indices.contains(&idx) {
-                    self.pure_pk3_indices.push(idx);
+                if pk3.info.checksum != pak_checksum || self.pure_all_pk3_indices.contains(&idx) {
+                    continue;
                 }
+                self.pure_all_pk3_indices.push(idx);
+                let excluded_map_pak = filter_map_paks
+                    && pk3.is_custom_map_pak
+                    && !sv_referenced.contains(&pak_checksum)
+                    && !self
+                        .active_map_bsp
+                        .as_deref()
+                        .is_some_and(|bsp| pk3.has_map(bsp));
+                if excluded_map_pak {
+                    tracing::debug!(
+                        pak = %pk3.info.name,
+                        map = ?self.active_map_bsp,
+                        "excluding unreferenced custom map pak in sv_pure 1 mode"
+                    );
+                    continue;
+                }
+                self.pure_pk3_indices.push(idx);
+                self.pure_pk3_mask[idx] = true;
             }
         }
         let max_entries = self
@@ -889,7 +1218,7 @@ impl Vfs {
         }
     }
 
-    fn classify_pk3_path(&self, path: &Path) -> (String, LayerTier) {
+    fn classify_pk3_path(&self, path: &Path) -> (String, LayerTier, bool) {
         let parent = path.parent().map(canonical_or_owned);
         let has_distinct_mod = !self.config.fs_game.eq_ignore_ascii_case("etmain");
 
@@ -900,35 +1229,61 @@ impl Vfs {
             let expected = canonical_or_owned(&base.join(sub));
             parent.as_ref().is_some_and(|p| p == &expected)
         };
+        let matches_dlcache = |base: &Path, sub: &str| -> bool {
+            if base.as_os_str().is_empty() {
+                return false;
+            }
+            let expected = canonical_or_owned(&base.join(sub).join(DLCACHE_DIR));
+            parent.as_ref().is_some_and(|p| p == &expected)
+        };
 
         if has_distinct_mod {
+            if matches_dlcache(&self.config.home_path, &self.config.fs_game) {
+                return (self.config.fs_game.clone(), LayerTier::HomeGamePk3, true);
+            }
             if matches_dir(&self.config.home_path, &self.config.fs_game) {
-                return (self.config.fs_game.clone(), LayerTier::HomeGamePk3);
+                return (self.config.fs_game.clone(), LayerTier::HomeGamePk3, false);
             }
             if matches_dir(&self.config.base_path, &self.config.fs_game) {
-                return (self.config.fs_game.clone(), LayerTier::BaseGamePk3);
+                return (self.config.fs_game.clone(), LayerTier::BaseGamePk3, false);
             }
         }
 
         if let Some(base_game) = &self.config.fs_basegame {
+            if matches_dlcache(&self.config.home_path, base_game) {
+                return (base_game.clone(), LayerTier::HomeBaseGamePk3, true);
+            }
             if matches_dir(&self.config.home_path, base_game) {
-                return (base_game.clone(), LayerTier::HomeBaseGamePk3);
+                return (base_game.clone(), LayerTier::HomeBaseGamePk3, false);
             }
             if matches_dir(&self.config.base_path, base_game) {
-                return (base_game.clone(), LayerTier::BaseBaseGamePk3);
+                return (base_game.clone(), LayerTier::BaseBaseGamePk3, false);
             }
         }
 
+        if matches_dlcache(&self.config.home_path, "etmain") {
+            return ("etmain".to_owned(), LayerTier::HomeEtmainPk3, true);
+        }
         if matches_dir(&self.config.home_path, "etmain") {
-            return ("etmain".to_owned(), LayerTier::HomeEtmainPk3);
+            return ("etmain".to_owned(), LayerTier::HomeEtmainPk3, false);
         }
         if matches_dir(&self.config.base_path, "etmain") {
-            return ("etmain".to_owned(), LayerTier::BaseEtmainPk3);
+            return ("etmain".to_owned(), LayerTier::BaseEtmainPk3, false);
         }
 
-        // External / standalone path (e.g. direct hot-mount in tests): infer game_dir from parent.
-        let inferred_game = path
-            .parent()
+        // External / standalone path (e.g. direct hot-mount in tests): infer game_dir from parent
+        // (or grandparent when inside `dlcache/`).
+        let raw_parent = path.parent();
+        let is_dlcache = raw_parent
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case(DLCACHE_DIR));
+        let game_parent = if is_dlcache {
+            raw_parent.and_then(Path::parent)
+        } else {
+            raw_parent
+        };
+        let inferred_game = game_parent
             .and_then(|p| p.file_name())
             .and_then(|n| n.to_str())
             .map(ToOwned::to_owned)
@@ -939,8 +1294,21 @@ impl Vfs {
         } else {
             LayerTier::HomeGamePk3
         };
-        (inferred_game, tier)
+        (inferred_game, tier, is_dlcache)
     }
+}
+
+/// Normalizes a map identifier (`"radar"`, `"maps/radar.bsp"`, `"MAPS\\Radar"`) into a canonical
+/// lowercase `"maps/<stem>.bsp"` VFS path, rejecting empty or traversal names.
+fn normalize_map_bsp_path(map_name: &str) -> Option<String> {
+    let trimmed = map_name.trim().replace('\\', "/");
+    let lower = trimmed.to_ascii_lowercase();
+    let stripped = lower.strip_prefix("maps/").unwrap_or(&lower);
+    let stem = stripped.strip_suffix(".bsp").unwrap_or(stripped);
+    if stem.is_empty() || stem.contains('/') || stem.contains("..") || stem.contains('\0') {
+        return None;
+    }
+    Some(format!("maps/{stem}.bsp"))
 }
 
 /// File extensions whose reads never mark a pak as referenced.

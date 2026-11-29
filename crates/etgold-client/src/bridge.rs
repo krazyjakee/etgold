@@ -371,7 +371,11 @@ fn handle_bridge_local_commands_system(
     mut reader: MessageReader<LocalCommandEvent>,
     mut load_map_writer: MessageWriter<LoadMapRequest>,
     mut next_screen: ResMut<NextState<UiScreen>>,
-    mut session: ResMut<ClientGameSession>,
+    (mut session, mut map_vfs, mut audio_vfs): (
+        ResMut<ClientGameSession>,
+        Option<ResMut<MapVfsResource>>,
+        Option<ResMut<AudioVfs>>,
+    ),
     mut speakers: Option<ResMut<ScriptSpeakers>>,
     mut clear_sounds: MessageWriter<ClearLoopingSoundsEvent>,
     mut music: MessageWriter<MusicCommand>,
@@ -389,6 +393,20 @@ fn handle_bridge_local_commands_system(
             "map" | "devmap" if !arg.is_empty() => {
                 info!(map = arg, "Loading map via console command");
                 net_loop::disconnect(&mut session);
+                // Leaving a server directly into a local map must drop server scoping first so
+                // `start_map_load` applies local map-pak scoping cleanly.
+                if session
+                    .vfs
+                    .as_deref()
+                    .is_some_and(etgold_vfs::Vfs::is_server_scoped)
+                {
+                    crate::net_features::sysinfo::reset_vfs_to_unscoped(
+                        &mut commands,
+                        &mut session.vfs,
+                        map_vfs.as_deref_mut(),
+                        audio_vfs.as_deref_mut(),
+                    );
+                }
                 // Local `pmove` exploration once the map loads; `devmap` enables cheats.
                 offline.start(
                     arg,
@@ -423,6 +441,12 @@ fn handle_bridge_local_commands_system(
                     || !is_menu_music_screen(*screen.get());
                 net_loop::disconnect(&mut session);
                 offline.stop();
+                crate::net_features::sysinfo::reset_vfs_to_unscoped(
+                    &mut commands,
+                    &mut session.vfs,
+                    map_vfs.as_deref_mut(),
+                    audio_vfs.as_deref_mut(),
+                );
                 if let Some(speakers) = speakers.as_deref_mut() {
                     speakers.clear(&mut commands);
                 }

@@ -41,7 +41,8 @@ pub use mirror::{
     mirror_cache_dir, parse_mirror_urls, sha256_hex,
 };
 pub use path::{
-    is_valid_download_segment, normalize_vfs_dir, normalize_vfs_path, sanitize_download_path,
+    DLCACHE_DIR, is_valid_download_segment, normalize_vfs_dir, normalize_vfs_path,
+    sanitize_download_path, sanitize_local_download_path,
 };
 pub use pure::{MAX_CP_COMMAND_LEN, PakInfo, PureState};
 pub use vfs::{MAX_PK3_ENTRY_BYTES, Vfs, VfsConfig, pk3_file_checksum};

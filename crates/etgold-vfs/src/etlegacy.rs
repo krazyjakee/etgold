@@ -21,7 +21,7 @@ use crate::download::{
 };
 use crate::error::VfsError;
 use crate::mirror::is_sha256_hex;
-use crate::path::sanitize_download_path;
+use crate::path::sanitize_local_download_path;
 
 /// Official ET:Legacy website base URL hosting release listings and `etlegacy-mod-v*.zip` archives.
 pub const ETLEGACY_OFFICIAL_BASE_URL: &str = "https://www.etlegacy.com";
@@ -231,7 +231,7 @@ impl HttpDownloader {
         F: FnMut(&DownloadProgress),
     {
         validate_http_url(base_url)?;
-        let sanitized = sanitize_download_path(local_rel)?;
+        let sanitized = sanitize_local_download_path(local_rel)?;
         let rel_display = sanitized_to_forward_slash(&sanitized);
         if cancel.load(Ordering::Relaxed) {
             return Err(VfsError::DownloadCancelled);
