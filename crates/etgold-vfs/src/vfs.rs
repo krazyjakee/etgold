@@ -1136,8 +1136,10 @@ impl Vfs {
     }
 
     fn rebuild_active_pk3_indices(&mut self) {
-        self.active_pk3_mask =
-            self.compute_unpure_active_mask(&self.server_referenced_paks, self.active_map_bsp.as_deref());
+        self.active_pk3_mask = self.compute_unpure_active_mask(
+            &self.server_referenced_paks,
+            self.active_map_bsp.as_deref(),
+        );
         self.active_pk3_indices.clear();
         for (idx, &active) in self.active_pk3_mask.iter().enumerate() {
             if active {

@@ -1218,8 +1218,7 @@ fn render_step_progress_bar(ui: &mut egui::Ui, join_flow: &mut JoinFlowState) {
             } else {
                 egui::Sense::hover()
             };
-            let (rect, resp) =
-                ui.allocate_exact_size(egui::vec2(chip_w, STEP_CHIP_HEIGHT), sense);
+            let (rect, resp) = ui.allocate_exact_size(egui::vec2(chip_w, STEP_CHIP_HEIGHT), sense);
             let painter = ui.painter();
             painter.rect_filled(rect, egui::CornerRadius::ZERO, fill);
             painter.rect_stroke(
@@ -1485,8 +1484,7 @@ fn render_step_class(
             } else {
                 egui::Sense::click()
             };
-            let (rect, resp) =
-                ui.allocate_exact_size(egui::vec2(row_w, CLASS_ROW_HEIGHT), sense);
+            let (rect, resp) = ui.allocate_exact_size(egui::vec2(row_w, CLASS_ROW_HEIGHT), sense);
             let painter = ui.painter();
             painter.rect_filled(rect, egui::CornerRadius::ZERO, fill);
             painter.rect_stroke(
@@ -1501,8 +1499,7 @@ fn render_step_class(
             );
 
             let inner = rect.shrink2(egui::vec2(8.0, 6.0));
-            let icon_slot =
-                egui::Rect::from_min_size(inner.min, egui::vec2(32.0, inner.height()));
+            let icon_slot = egui::Rect::from_min_size(inner.min, egui::vec2(32.0, inner.height()));
             paint_class_icon_in_slot(painter, icon_slot, icons, class, 28.0, disabled);
 
             let text_rect = egui::Rect::from_min_max(
@@ -1537,15 +1534,13 @@ fn render_step_class(
                     } else {
                         badge
                     };
-                    ui.label(
-                        egui::RichText::new(badge_text).size(11.0).strong().color(
-                            if disabled {
-                                egui_colors::ACCENT_CRIMSON
-                            } else {
-                                egui_colors::TEXT_MUTED
-                            },
-                        ),
-                    );
+                    ui.label(egui::RichText::new(badge_text).size(11.0).strong().color(
+                        if disabled {
+                            egui_colors::ACCENT_CRIMSON
+                        } else {
+                            egui_colors::TEXT_MUTED
+                        },
+                    ));
                 }
             });
             row_ui.add(
@@ -1679,15 +1674,15 @@ fn render_step_weapon(
                         card_ui.add_space(((text_rect.height() - 16.0) * 0.5).max(0.0));
                     }
                     card_ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(weapon).size(11.5).strong().color(if disabled {
+                        egui::Label::new(egui::RichText::new(weapon).size(11.5).strong().color(
+                            if disabled {
                                 egui_colors::TEXT_MUTED
                             } else if selected {
                                 egui_colors::ACCENT_GOLD
                             } else {
                                 egui_colors::TEXT_PARCHMENT
-                            }),
-                        )
+                            },
+                        ))
                         .wrap_mode(egui::TextWrapMode::Wrap),
                     );
                     if !badge.is_empty() {
@@ -1814,15 +1809,15 @@ fn render_step_weapon(
                         card_ui.add_space(((text_rect.height() - block_h) * 0.5).max(0.0));
                     }
                     card_ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(name).size(11.5).strong().color(if !unlocked {
+                        egui::Label::new(egui::RichText::new(name).size(11.5).strong().color(
+                            if !unlocked {
                                 egui_colors::TEXT_MUTED
                             } else if selected {
                                 egui_colors::ACCENT_GOLD
                             } else {
                                 egui_colors::TEXT_PARCHMENT
-                            }),
-                        )
+                            },
+                        ))
                         .wrap_mode(egui::TextWrapMode::Wrap),
                     );
                     if let Some(sub) = subtitle {

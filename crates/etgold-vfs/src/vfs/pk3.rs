@@ -187,8 +187,7 @@ pub(super) fn index_pk3(
         .and_then(|s| s.to_str())
         .unwrap_or(&file_name)
         .to_owned();
-    let is_custom_map_pak =
-        has_map_bsp && !has_root_module && !is_stock_id_pak(game_dir, &stem);
+    let is_custom_map_pak = has_map_bsp && !has_root_module && !is_stock_id_pak(game_dir, &stem);
 
     Ok(Pk3Layer {
         tier,

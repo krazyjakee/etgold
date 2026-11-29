@@ -2948,8 +2948,8 @@ impl Q3SharedUniforms {
     pub fn apply(&self, params: &mut Q3EnhancedUniform) {
         let target_fog_info = self.fog_info_for(params.flags);
         if params.fog_info != target_fog_info {
-            let volumes_changed = params.fog_info.x != target_fog_info.x
-                || params.fog_info.y != target_fog_info.y;
+            let volumes_changed =
+                params.fog_info.x != target_fog_info.x || params.fog_info.y != target_fog_info.y;
             params.fog_info = target_fog_info;
             if volumes_changed {
                 params.fog_volumes = [Q3FogVolumeUniform::default(); Q3_MAX_FOG_VOLUMES];

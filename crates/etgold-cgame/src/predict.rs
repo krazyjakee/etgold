@@ -1736,7 +1736,8 @@ impl PredictionState {
         if mover_num <= 0 || mover_num >= ENTITYNUM_MAX_NORMAL {
             return None;
         }
-        let mover = find_entity_by_num(frame.entities, mover_num).filter(|e| e.e_type == ET_MOVER)?;
+        let mover =
+            find_entity_by_num(frame.entities, mover_num).filter(|e| e.e_type == ET_MOVER)?;
         Some(entity_transform_at(
             mover,
             frame.physics_time,
@@ -3073,7 +3074,9 @@ mod tests {
             "err={}",
             predictor.last_prediction_error
         );
-        let step = predictor.take_frame_mover_step().expect("frame mover step recorded");
+        let step = predictor
+            .take_frame_mover_step()
+            .expect("frame mover step recorded");
         assert!(((step.1.0 - step.0.0) - Vec3::new(1.0, 0.0, 0.0)).length() < 1e-3);
     }
 }

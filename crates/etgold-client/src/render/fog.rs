@@ -740,9 +740,11 @@ pub fn sync_global_fog_system(
             SubmersionMedium::Slime | SubmersionMedium::Lava if water_quality > 0.0 => {
                 medium.default_fog().or(fog.water)
             }
-            _ => fog
-                .water
-                .or_else(|| (water_quality > 0.0).then(|| medium.default_fog()).flatten()),
+            _ => fog.water.or_else(|| {
+                (water_quality > 0.0)
+                    .then(|| medium.default_fog())
+                    .flatten()
+            }),
         }
     } else {
         None

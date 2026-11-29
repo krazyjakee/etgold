@@ -1907,7 +1907,10 @@ mod tests {
         // ...while off-screen shadow-cascade-only rigs stay bounded at ~80 Hz (4 substeps x 20 fps
         // = ~160 updates in 288 frames).
         for &n in &reskins[24..] {
-            assert!((FRAMES / 2..=FRAMES * 2 / 3).contains(&n), "shadow-only: {n}");
+            assert!(
+                (FRAMES / 2..=FRAMES * 2 / 3).contains(&n),
+                "shadow-only: {n}"
+            );
         }
     }
 
@@ -2194,7 +2197,10 @@ mod tests {
             &mut selected,
         );
         assert_eq!(selected.len(), MAX_SMOOTH_ANIM_CHARACTERS);
-        assert_eq!(selected, (0..MAX_SMOOTH_ANIM_CHARACTERS).collect::<Vec<_>>());
+        assert_eq!(
+            selected,
+            (0..MAX_SMOOTH_ANIM_CHARACTERS).collect::<Vec<_>>()
+        );
 
         // Verify pose key behavior: smooth near-field distinguishes 240/360 Hz sub-frame deltas
         // (1 ms apart inside a 50 ms anim frame) while non-smooth rigs use LOD bucket cadence.
@@ -2243,11 +2249,17 @@ mod tests {
         let mut s = CharacterAnimState::new("characters/temperate/axis/soldier.char", 1);
         s.velocity = glam::Vec3::new(320.0, 0.0, 0.0);
         // First sample snaps immediately to initial velocity.
-        assert_eq!(s.update_smoothed_velocity(7.0), glam::Vec3::new(320.0, 0.0, 0.0));
+        assert_eq!(
+            s.update_smoothed_velocity(7.0),
+            glam::Vec3::new(320.0, 0.0, 0.0)
+        );
         // A sudden 1-frame drop to zero eases smoothly instead of snapping upright.
         s.velocity = glam::Vec3::ZERO;
         let after_one_frame = s.update_smoothed_velocity(7.0);
-        assert!(after_one_frame.x > 250.0 && after_one_frame.x < 300.0, "{after_one_frame:?}");
+        assert!(
+            after_one_frame.x > 250.0 && after_one_frame.x < 300.0,
+            "{after_one_frame:?}"
+        );
         // Paused frames (`dt == 0`) hold smoothed velocity unchanged.
         assert_eq!(s.update_smoothed_velocity(0.0), after_one_frame);
         // Teleport reset snaps cleanly on the next update.

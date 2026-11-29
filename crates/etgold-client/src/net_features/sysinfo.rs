@@ -49,10 +49,7 @@ fn vfs_manifest_for_gamestate(gamestate: &etgold_net::Gamestate) -> Option<VfsMa
     } else {
         String::new()
     };
-    let sv_referenced_paks = info
-        .get("sv_referencedPaks")
-        .unwrap_or_default()
-        .to_owned();
+    let sv_referenced_paks = info.get("sv_referencedPaks").unwrap_or_default().to_owned();
     let map_name = gamestate.map_name().unwrap_or_default();
     let effective_pure = pure && !sv_paks.is_empty();
     if effective_pure || !sv_referenced_paks.is_empty() || !map_name.is_empty() {
@@ -348,8 +345,7 @@ pub fn systeminfo_system(
             .get(&CS_SYSTEMINFO)
             .map_or("", String::as_str);
         let next_manifest = vfs_manifest_for_gamestate(gs);
-        if state.last_systeminfo.as_deref() != Some(sysinfo)
-            || next_manifest != state.vfs_manifest
+        if state.last_systeminfo.as_deref() != Some(sysinfo) || next_manifest != state.vfs_manifest
         {
             let sysinfo = sysinfo.to_owned();
             let change = apply_system_info(&mut cvars.0, &sysinfo);

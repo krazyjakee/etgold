@@ -14,8 +14,8 @@ use bevy_seedling::firewheel::dsp::filter::butterworth::Q_BUTTERWORTH_ORD2;
 use bevy_seedling::firewheel::dsp::filter::svf::{SvfCoeff, SvfCoeffSimd, SvfStateSimd};
 use bevy_seedling::firewheel::event::{ParamData, ProcEvents};
 use bevy_seedling::firewheel::node::{
-    AudioNode, AudioNodeInfo, AudioNodeProcessor, ConstructProcessorContext, EmptyConfig, NodeError,
-    ProcBuffers, ProcExtra, ProcInfo, ProcStreamCtx, ProcessStatus,
+    AudioNode, AudioNodeInfo, AudioNodeProcessor, ConstructProcessorContext, EmptyConfig,
+    NodeError, ProcBuffers, ProcExtra, ProcInfo, ProcStreamCtx, ProcessStatus,
 };
 use bevy_seedling::firewheel::param::smoother::{SmoothedParam, SmootherConfig};
 use bevy_seedling::firewheel::sample_resource::{SampleResource, SampleResourceInfo};
@@ -319,9 +319,8 @@ impl AudioNodeProcessor for UnderwaterLowpassProcessor {
         for cutoff in events.drain_patches::<UnderwaterLowpassNode>() {
             if cutoff.is_finite() {
                 self.cutoff_changed = true;
-                self.cutoff_hz.set_value(
-                    cutoff.clamp(UNDERWATER_FILTER_MIN_HZ, UNDERWATER_FILTER_OPEN_HZ),
-                );
+                self.cutoff_hz
+                    .set_value(cutoff.clamp(UNDERWATER_FILTER_MIN_HZ, UNDERWATER_FILTER_OPEN_HZ));
             }
         }
     }
@@ -421,7 +420,10 @@ pub fn sync_underwater_audio_filter(
     mut effects_filter: Query<&mut UnderwaterLowpassNode, With<EffectsUnderwaterFilter>>,
     mut voice_filter: Query<
         &mut UnderwaterLowpassNode,
-        (With<VoiceUnderwaterFilter>, Without<EffectsUnderwaterFilter>),
+        (
+            With<VoiceUnderwaterFilter>,
+            Without<EffectsUnderwaterFilter>,
+        ),
     >,
     mut last_medium: Local<Option<SubmersionMedium>>,
 ) {

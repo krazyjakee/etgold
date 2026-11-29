@@ -2129,8 +2129,7 @@ pub fn track_recent_server_system(
             let need_record = match last.as_ref() {
                 None => true,
                 Some((prev_addr, prev_name)) => {
-                    *prev_addr != addr
-                        || (!resolved_name.is_empty() && *prev_name != resolved_name)
+                    *prev_addr != addr || (!resolved_name.is_empty() && *prev_name != resolved_name)
                 }
             };
             if need_record {
@@ -4689,12 +4688,18 @@ mod tests {
             .join("profiles")
             .join("Tester")
             .join(RECENT_FILE);
-        assert_eq!(browser_list_file(&cvars.0, RECENT_FILE), Some(expected.clone()));
+        assert_eq!(
+            browser_list_file(&cvars.0, RECENT_FILE),
+            Some(expected.clone())
+        );
 
         // Switching to a mod (`legacy`) keeps browser lists in `etmain` so servers played on a
         // mod remain visible after returning to `etmain` or restarting.
         cvars.0.force_set("fs_game", "legacy").unwrap();
-        assert_eq!(browser_list_file(&cvars.0, RECENT_FILE), Some(expected.clone()));
+        assert_eq!(
+            browser_list_file(&cvars.0, RECENT_FILE),
+            Some(expected.clone())
+        );
 
         let mut config = ConfigState::default();
         config.phase = crate::config::ConfigPhase::Loaded;
@@ -4718,13 +4723,15 @@ mod tests {
             "^2Legacy Server",
         );
         app.update();
-        app.world_mut().resource_mut::<ConfigState>().phase =
-            crate::config::ConfigPhase::Executing;
+        app.world_mut().resource_mut::<ConfigState>().phase = crate::config::ConfigPhase::Executing;
         app.update();
         app.world_mut().resource_mut::<ConfigState>().phase = crate::config::ConfigPhase::Loaded;
         app.update();
 
-        assert_eq!(read_list(&expected), vec![(srv, "^2Legacy Server".to_owned())]);
+        assert_eq!(
+            read_list(&expected),
+            vec![(srv, "^2Legacy Server".to_owned())]
+        );
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -4735,7 +4742,9 @@ mod tests {
         let manual = entry("192.0.2.5:27960", "Recent", 2, 0);
         let lan = entry("10.0.0.5:27960", "LAN", 1, 0);
         browser.servers = vec![manual.clone(), lan.clone()];
-        extras.row_sources.insert(manual.address, ServerSource::Manual);
+        extras
+            .row_sources
+            .insert(manual.address, ServerSource::Manual);
         extras.row_sources.insert(lan.address, ServerSource::Lan);
 
         assert!(internet_servers_empty(&browser, &extras));
@@ -4748,7 +4757,9 @@ mod tests {
 
         let global = entry("192.0.2.6:27960", "Master", 10, 0);
         browser.servers.push(global.clone());
-        extras.row_sources.insert(global.address, ServerSource::Global);
+        extras
+            .row_sources
+            .insert(global.address, ServerSource::Global);
         assert!(!internet_servers_empty(&browser, &extras));
     }
 }

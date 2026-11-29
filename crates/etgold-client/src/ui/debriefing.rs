@@ -3258,9 +3258,11 @@ fn render_map_vote_list_pane(
                             );
                             let name_pos =
                                 egui::pos2(left + x_name, cy - name_galley.size().y * 0.5);
-                            painter
-                                .with_clip_rect(name_clip)
-                                .galley(name_pos, name_galley, name_color);
+                            painter.with_clip_rect(name_clip).galley(
+                                name_pos,
+                                name_galley,
+                                name_color,
+                            );
 
                             let pct = if total_votes > 0 {
                                 (votes * 100) / total_votes
@@ -3585,10 +3587,8 @@ fn render_map_vote_info_pane(
                         ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
                         let sel_i32 = sel_idx as i32;
                         for (ago, &h) in mv.history.iter().rev().take(48).enumerate() {
-                            let (sq, resp) = ui.allocate_exact_size(
-                                egui::vec2(5.0, 8.0),
-                                egui::Sense::hover(),
-                            );
+                            let (sq, resp) =
+                                ui.allocate_exact_size(egui::vec2(5.0, 8.0), egui::Sense::hover());
                             let color = if h == sel_i32 {
                                 egui_colors::ACCENT_COMPATIBLE
                             } else {
@@ -3626,10 +3626,8 @@ fn render_map_vote_info_pane(
 
                         let shot_h = (iw * 0.56).clamp(112.0, (ih * 0.62).max(112.0));
                         if let Some((tex_id, natural)) = preview_levelshot {
-                            let (rect, _) = ui.allocate_exact_size(
-                                egui::vec2(iw, shot_h),
-                                egui::Sense::hover(),
-                            );
+                            let (rect, _) = ui
+                                .allocate_exact_size(egui::vec2(iw, shot_h), egui::Sense::hover());
                             let painter = ui.painter();
                             painter.rect_filled(
                                 rect,
@@ -3664,10 +3662,8 @@ fn render_map_vote_info_pane(
                                 egui::StrokeKind::Inside,
                             );
                         } else {
-                            let (rect, _) = ui.allocate_exact_size(
-                                egui::vec2(iw, shot_h),
-                                egui::Sense::hover(),
-                            );
+                            let (rect, _) = ui
+                                .allocate_exact_size(egui::vec2(iw, shot_h), egui::Sense::hover());
                             let title_galley = ui.ctx().fonts_mut(|f| {
                                 f.layout_job(quake_colored_layout_job(
                                     display_name,
@@ -3756,8 +3752,7 @@ fn render_map_vote_info_pane(
                                     );
                                     job.wrap.max_width = desc_w;
                                     ui.add(
-                                        egui::Label::new(job)
-                                            .wrap_mode(egui::TextWrapMode::Wrap),
+                                        egui::Label::new(job).wrap_mode(egui::TextWrapMode::Wrap),
                                     );
                                 } else {
                                     ui.label(

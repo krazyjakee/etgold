@@ -974,10 +974,7 @@ impl LiveMapView {
 }
 
 /// Returns `true` if `oid` is an active (non-destroyed, non-cabinet) objective slot.
-fn is_eligible_primary_oid(
-    oid: &OidInfo,
-    marker: Option<&etgold_cgame::ObjectiveMarker>,
-) -> bool {
+fn is_eligible_primary_oid(oid: &OidInfo, marker: Option<&etgold_cgame::ObjectiveMarker>) -> bool {
     !oid.is_destroyed()
         && !oid.is_cabinet()
         && marker.is_none_or(|m| m.state != ObjectiveState::Destroyed)
@@ -1890,7 +1887,15 @@ pub fn paint_map_icons_with_options(
         }
         paint_icon(painter, proj, textures, p, icon, size);
         if clamped && highlighted {
-            paint_rim_beacon(painter, shape, raw_p, p, size, icon.priority, options.now_secs);
+            paint_rim_beacon(
+                painter,
+                shape,
+                raw_p,
+                p,
+                size,
+                icon.priority,
+                options.now_secs,
+            );
         }
         if let (Some(id), MapIconKind::SpawnFlag) = (icon.spawn_id, icon.kind) {
             scratch.flags.push((id, vec(p)));
@@ -2049,7 +2054,11 @@ fn paint_map_label_pill(
     } else {
         egui_colors::TEXT_PARCHMENT
     };
-    let font = egui::FontId::proportional(if highlighted || icon.selected { 10.5 } else { 10.0 });
+    let font = egui::FontId::proportional(if highlighted || icon.selected {
+        10.5
+    } else {
+        10.0
+    });
     let galley = painter.layout_no_wrap(text.to_owned(), font, fg);
     let pad = egui::vec2(4.0, 1.5);
     let sz = galley.size() + pad * 2.0;
