@@ -78,6 +78,8 @@ pub const FT_MINI_HEALTH_BAR: i32 = 1 << 9;
 const STAT_HEALTH: usize = 0;
 /// `ET_PLAYER`.
 const ET_PLAYER: i32 = 1;
+/// `EF_DEAD`.
+const EF_DEAD: i32 = 0x0000_0001;
 
 /// One overlay row.
 #[derive(Debug, Clone, PartialEq)]
@@ -1386,18 +1388,25 @@ pub fn render_fireteam_system(
             }
         };
         let members = ft.map_or(&[][..], |f| f.members.as_slice());
+        let viewed_client = session.cgame.prediction.predicted_player_state().client_num;
+        let target_scale = camera.target_scaling_factor().unwrap_or(1.0);
+        let pixels_per_point = ctx.pixels_per_point();
         let painter = ctx.layer_painter(egui::LayerId::new(
             egui::Order::Background,
             egui::Id::new("etgold_ft_sprites"),
         ));
         for e in session.cgame.interpolated_entities() {
             if e.e_type != ET_PLAYER
+                || e.number != e.client_num
                 || e.client_num == state.local_client_num
+                || e.client_num == viewed_client
                 || !members.contains(&e.client_num)
             {
                 continue;
             }
-            let world = crate::render::coords::et_to_bevy_pos(e.origin + Vec3::new(0.0, 0.0, 48.0));
+            let z_offset = fireteam_sprite_z_offset(e.e_flags, e.state.anim_movetype);
+            let world =
+                crate::render::coords::et_to_bevy_pos(e.origin + Vec3::new(0.0, 0.0, z_offset));
             let Ok(p) = camera.world_to_viewport(cam_tf, world) else {
                 continue;
             };
@@ -1407,7 +1416,7 @@ pub fn render_fireteam_system(
                 normal
             };
             let color = egui::Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3]);
-            let center = egui::pos2(content.min.x + p.x, content.min.y + p.y);
+            let center = viewport_to_egui_pos(p, target_scale, pixels_per_point);
             let size = 14.0 * ts;
             if let Some(tex) = sprite_tex {
                 painter.image(
@@ -1430,6 +1439,38 @@ pub fn render_fireteam_system(
                 ));
             }
         }
+    }
+}
+
+/// Converts a Bevy logical viewport coordinate (`Camera::world_to_viewport`) into `egui` points,
+/// accounting for OS DPI scaling (`target_scale_factor`) and `egui` zoom (`ctx.pixels_per_point`).
+#[must_use]
+pub fn viewport_to_egui_pos(
+    viewport_pos: Vec2,
+    target_scale_factor: f32,
+    pixels_per_point: f32,
+) -> egui::Pos2 {
+    let to_points = if pixels_per_point.is_finite()
+        && pixels_per_point > 0.0
+        && target_scale_factor.is_finite()
+        && target_scale_factor > 0.0
+    {
+        target_scale_factor / pixels_per_point
+    } else {
+        1.0
+    };
+    egui::pos2(viewport_pos.x * to_points, viewport_pos.y * to_points)
+}
+
+/// Vertical offset above a player's ET origin for the overhead fireteam sprite.
+#[must_use]
+pub const fn fireteam_sprite_z_offset(e_flags: i32, anim_movetype: i32) -> f32 {
+    if e_flags & EF_DEAD != 0 {
+        16.0
+    } else if anim_movetype != 0 {
+        38.0
+    } else {
+        56.0
     }
 }
 
@@ -2411,6 +2452,37 @@ mod tests {
         assert_eq!(parse_color("nope"), None);
         assert_eq!(status_color(0), egui_colors::ACCENT_CRIMSON);
         assert_eq!(status_color(100), egui::Color32::WHITE);
+    }
+
+    #[test]
+    fn viewport_to_egui_pos_accounts_for_zoom_and_hidpi() {
+        // 1080p @ 1x DPI, zoom 1.0 -> identity.
+        let p = viewport_to_egui_pos(Vec2::new(960.0, 540.0), 1.0, 1.0);
+        assert!((p.x - 960.0).abs() < 1e-4 && (p.y - 540.0).abs() < 1e-4);
+
+        // 1440p @ 1x DPI, auto_ui_scale zoom 1.35 -> divides logical viewport by 1.35.
+        let p = viewport_to_egui_pos(Vec2::new(1350.0, 675.0), 1.0, 1.35);
+        assert!((p.x - 1000.0).abs() < 1e-3 && (p.y - 500.0).abs() < 1e-3);
+
+        // 4K @ 2x OS DPI (logical 1920x1080), zoom 1.0 -> pixels_per_point = 2.0, ratio = 1.0.
+        let p = viewport_to_egui_pos(Vec2::new(960.0, 540.0), 2.0, 2.0);
+        assert!((p.x - 960.0).abs() < 1e-4 && (p.y - 540.0).abs() < 1e-4);
+
+        // 4K @ 1.5x OS DPI (logical 2560x1440), zoom 1.35 -> pixels_per_point = 2.025.
+        let p = viewport_to_egui_pos(Vec2::new(1350.0, 675.0), 1.5, 1.5 * 1.35);
+        assert!((p.x - 1000.0).abs() < 1e-3 && (p.y - 500.0).abs() < 1e-3);
+
+        // Degenerate scale inputs fall back safely without NaN/Inf.
+        let p = viewport_to_egui_pos(Vec2::new(100.0, 200.0), 1.0, 0.0);
+        assert_eq!(p, egui::pos2(100.0, 200.0));
+    }
+
+    #[test]
+    fn fireteam_sprite_z_offset_tracks_stance_and_death() {
+        assert_eq!(fireteam_sprite_z_offset(0, 0), 56.0);
+        assert_eq!(fireteam_sprite_z_offset(0, 1), 38.0);
+        assert_eq!(fireteam_sprite_z_offset(EF_DEAD, 0), 16.0);
+        assert_eq!(fireteam_sprite_z_offset(EF_DEAD, 1), 16.0);
     }
 
     #[test]
