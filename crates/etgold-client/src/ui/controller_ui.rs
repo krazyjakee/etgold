@@ -238,10 +238,9 @@ fn render_device_header_section(
                         });
                     ui.end_row();
 
-                    ui.label("Analog Sticks")
-                        .on_hover_text(
-                            "in_joystickUseAnalog: smooth proportional stick movement & aiming.",
-                        );
+                    ui.label("Analog Sticks").on_hover_text(
+                        "in_joystickUseAnalog: smooth proportional stick movement & aiming.",
+                    );
                     if ui
                         .checkbox(&mut input.joy.use_analog, "Proportional Movement & Aim")
                         .changed()
@@ -336,7 +335,10 @@ fn paint_visual_controller(
     let mut gx = rect.left() + step;
     while gx < rect.right() {
         painter.line_segment(
-            [Pos2::new(gx, rect.top() + 1.0), Pos2::new(gx, rect.bottom() - 1.0)],
+            [
+                Pos2::new(gx, rect.top() + 1.0),
+                Pos2::new(gx, rect.bottom() - 1.0),
+            ],
             Stroke::new(1.0, grid_col),
         );
         gx += step;
@@ -344,7 +346,10 @@ fn paint_visual_controller(
     let mut gy = rect.top() + step;
     while gy < rect.bottom() {
         painter.line_segment(
-            [Pos2::new(rect.left() + 1.0, gy), Pos2::new(rect.right() - 1.0, gy)],
+            [
+                Pos2::new(rect.left() + 1.0, gy),
+                Pos2::new(rect.right() - 1.0, gy),
+            ],
             Stroke::new(1.0, grid_col),
         );
         gy += step;
@@ -1704,10 +1709,7 @@ fn render_aim_sliders(
                 )
                 .changed()
             {
-                let _ = cvars.set(
-                    "in_joyZoomScale",
-                    &format!("{:.2}", input.joy.zoom_scale),
-                );
+                let _ = cvars.set("in_joyZoomScale", &format!("{:.2}", input.joy.zoom_scale));
             }
             ui.end_row();
 
@@ -1715,9 +1717,7 @@ fn render_aim_sliders(
                 "in_joyResponseCurve: 1.0 = Linear, 1.8 = Precision FPS, 2.5+ = Fine Aim.",
             );
             if ui
-                .add(
-                    egui::Slider::new(&mut input.joy.response_curve, 1.0..=3.5).fixed_decimals(2),
-                )
+                .add(egui::Slider::new(&mut input.joy.response_curve, 1.0..=3.5).fixed_decimals(2))
                 .changed()
             {
                 let _ = cvars.set(
