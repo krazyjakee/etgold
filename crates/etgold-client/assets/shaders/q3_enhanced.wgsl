@@ -59,18 +59,20 @@ import bevy_pbr::render::{
 @if(!PREPASS_PIPELINE)
 import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
-    mesh_view_bindings::{lights, fog},
+    mesh_view_bindings::lights,
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
     pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT,
     view_transformations::{ndc_to_uv, uv_to_ndc, position_ndc_to_world},
 };
+@if(!PREPASS_PIPELINE && DISTANCE_FOG)
+import bevy_pbr::render::mesh_view_bindings::fog;
 @if(!PREPASS_PIPELINE && VIEW_TRANSMISSION_TEXTURE)
 import bevy_pbr::render::mesh_view_bindings::{
     view_transmission_texture,
     view_transmission_sampler,
 };
 
-@if(DEPTH_PREPASS)
+@if(!PREPASS_PIPELINE && DEPTH_PREPASS)
 import bevy_pbr::{
     prepass::utils::prepass_depth,
     render::view_transformations::depth_ndc_to_view_z,
@@ -1122,9 +1124,11 @@ fn q3_water_sky_fallback(
     // Horizon color: map distance fog is already in post-exposure linear space and matches the
     // rendered horizon skybox on every fogged ET map (Battery, Fueldump, Oasis, Radar, Goldrush).
     var horizon = clamp(ambient_lin * 0.65, vec3<f32>(0.04), vec3<f32>(0.95));
+@if(DISTANCE_FOG) {
     if fog.mode != 0u {
         horizon = fog.base_color.rgb;
     }
+}
     var zenith = horizon * vec3<f32>(0.82, 0.87, 0.96);
 
     if (exp_flags & Q3_EXP_IBL) != 0u {
