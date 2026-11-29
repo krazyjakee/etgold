@@ -41,7 +41,7 @@ use crate::ui::stats::{
 };
 use crate::ui::theme::{
     egui_colors, et_button, et_close_x_button, et_primary_button, et_progress_bar, et_tab_button,
-    label_quake_colored, paint_et_titlebar_bg,
+    label_quake_colored, paint_et_titlebar_bg, quake_colored_layout_job,
 };
 use crate::ui::vfs_assets::{
     UiVfsImages, class_icon_path, egui_texture, ensure_levelshot_loaded, rank_icon_path,
@@ -952,8 +952,7 @@ pub fn update_debriefing_system(
     for args in &pending_cmds {
         db.apply_server_command(args);
     }
-    if db.map_vote.display_names.is_empty()
-        && !db.map_vote.maps.is_empty()
+    if db.map_vote.display_names.len() < db.map_vote.maps.len()
         && let Some(vfs) = session.vfs.as_deref()
     {
         resolve_map_vote_names(&mut db.map_vote, vfs);
@@ -1010,12 +1009,25 @@ fn refresh_campaign(db: &mut DebriefingState, gametype: i32, vfs: Option<&Vfs>) 
 /// Resolves `.arena` long names and descriptions for each map in `mv.maps`
 /// (`CG_parseMapVoteListInfo`).
 fn resolve_map_vote_names(mv: &mut MapVoteState, vfs: &Vfs) {
+    let mut all_arenas: Option<Vec<String>> = None;
     for entry in &mv.maps {
         if mv.display_names.contains_key(&entry.bsp) {
             continue;
         }
         let parsed = read_script(vfs, &format!("scripts/{}.arena", entry.bsp))
-            .and_then(|text| crate::bridge::lifecycle::parse_arena(&text, &entry.bsp));
+            .and_then(|text| crate::bridge::lifecycle::parse_arena(&text, &entry.bsp))
+            .or_else(|| {
+                let arenas = all_arenas.get_or_insert_with(|| {
+                    vfs.list_files("scripts", Some("arena"))
+                        .unwrap_or_default()
+                        .iter()
+                        .filter_map(|path| read_script(vfs, path))
+                        .collect()
+                });
+                arenas
+                    .iter()
+                    .find_map(|text| crate::bridge::lifecycle::parse_arena(text, &entry.bsp))
+            });
         let (longname, description) = match parsed {
             Some((long, desc)) => (
                 if long.trim().is_empty() {
@@ -1421,7 +1433,8 @@ fn fixed_cell(ui: &mut egui::Ui, width: f32, height: f32, add: impl FnOnce(&mut 
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
             let rect = ui.max_rect();
-            ui.set_max_width(width);
+            ui.set_min_size(egui::vec2(width, height));
+            ui.set_max_size(egui::vec2(width, height));
             let mut clip = ui.clip_rect();
             clip.max.x = clip.max.x.min(rect.left() + width);
             ui.set_clip_rect(clip);
@@ -1962,8 +1975,8 @@ pub fn render_debriefing_system(
     let db = &mut *db;
 
     let viewport = ctx.content_rect().size();
-    let win_w = (viewport.x - 28.0).clamp(720.0, 1140.0);
-    let win_h = (viewport.y - 28.0).clamp(480.0, 820.0);
+    let win_w = (viewport.x - 48.0).clamp(720.0, 1020.0);
+    let win_h = (viewport.y - 48.0).clamp(480.0, 660.0);
 
     // Translucent outer shell over the intermission camera (individual W:ET panels draw their own
     // dark bordered frames just like `cg_debriefing.c`).
@@ -1985,7 +1998,7 @@ pub fn render_debriefing_system(
             let inner_w = (win_w - 12.0).max(700.0);
             const TITLE_H: f32 = 28.0;
             const GAP: f32 = 6.0;
-            const BOTTOM_H: f32 = 156.0;
+            const BOTTOM_H: f32 = 152.0;
             let main_h = (win_h - 12.0 - TITLE_H - BOTTOM_H - GAP * 2.0).max(260.0);
 
             // 1. Top banner (`debriefTitleWindow`: x=10, y=4, w=620, h=22).
@@ -3101,62 +3114,62 @@ fn render_map_vote_list_pane(
                 ui.set_min_size(egui::vec2(inner_w, inner_h));
                 ui.set_max_size(egui::vec2(inner_w, inner_h));
 
-                const SP: f32 = 6.0;
-                const CHK_W: f32 = 24.0;
-                const VOTES_W: f32 = 74.0;
-                const TAG_W: f32 = 34.0;
-                const POP_W: f32 = 76.0;
-                let row_w = (inner_w - 10.0).max(240.0);
-                let name_w = (row_w - CHK_W - VOTES_W - TAG_W - POP_W - SP * 4.0).max(90.0);
+                const PAD_X: f32 = 6.0;
+                const SP: f32 = 8.0;
+                const CHK_W: f32 = 18.0;
+                const VOTES_W: f32 = 72.0;
+                const TAG_W: f32 = 36.0;
+                const POP_W: f32 = 84.0;
+                const HDR_H: f32 = 20.0;
+                const FOOTER_H: f32 = 18.0;
+                const SEND_H: f32 = 26.0;
+                let row_w = (inner_w - 8.0).max(240.0);
+                let name_w =
+                    (row_w - PAD_X * 2.0 - CHK_W - VOTES_W - TAG_W - POP_W - SP * 4.0).max(90.0);
+                let x_chk = PAD_X;
+                let x_name = x_chk + CHK_W + SP;
+                let x_votes = x_name + name_w + SP;
+                let x_tag = x_votes + VOTES_W + SP;
+                let x_pop = x_tag + TAG_W + SP;
 
-                // Column headers (`mapVoteHeadingName`, `...Votes`, `...Popularity`).
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = SP;
-                    fixed_cell(ui, CHK_W, 15.0, |_| {});
-                    fixed_cell(ui, name_w, 15.0, |ui| {
-                        ui.label(
-                            egui::RichText::new("MAP NAME")
-                                .size(10.5)
-                                .strong()
-                                .color(egui_colors::TEXT_MUTED),
-                        );
-                    });
-                    fixed_cell(ui, VOTES_W, 15.0, |ui| {
-                        ui.label(
-                            egui::RichText::new("VOTES")
-                                .size(10.5)
-                                .strong()
-                                .color(egui_colors::TEXT_MUTED),
-                        );
-                    });
-                    fixed_cell(ui, TAG_W + POP_W + SP, 15.0, |ui| {
-                        ui.label(
-                            egui::RichText::new("POPULARITY")
-                                .size(10.5)
-                                .strong()
-                                .color(egui_colors::TEXT_MUTED),
-                        );
-                    });
-                });
-                ui.separator();
+                // Column headers painted at the exact same X coordinates as the map rows below.
+                let (hdr_rect, _) =
+                    ui.allocate_exact_size(egui::vec2(row_w, HDR_H), egui::Sense::hover());
+                let hdr_painter = ui.painter();
+                hdr_painter.rect_filled(hdr_rect, egui::CornerRadius::ZERO, egui_colors::ET_TAB_BG);
+                hdr_painter.line_segment(
+                    [hdr_rect.left_bottom(), hdr_rect.right_bottom()],
+                    egui::Stroke::new(1.0, egui_colors::ET_BORDER),
+                );
+                let hdr_cy = hdr_rect.center().y;
+                let hdr_left = hdr_rect.left();
+                for (x, label) in [
+                    (x_name, "MAP NAME"),
+                    (x_votes, "VOTES"),
+                    (x_pop, "POPULARITY"),
+                ] {
+                    hdr_painter.text(
+                        egui::pos2(hdr_left + x, hdr_cy),
+                        egui::Align2::LEFT_CENTER,
+                        label,
+                        egui::FontId::proportional(10.5),
+                        egui_colors::TEXT_MUTED,
+                    );
+                }
+                ui.add_space(3.0);
 
-                let list_h = (inner_h - 50.0).max(100.0);
+                let list_h = (inner_h - HDR_H - FOOTER_H - SEND_H - 14.0).max(90.0);
                 let mut clicked_row: Option<(usize, i32)> = None;
-                const ROW_H: f32 = 21.0;
-                const CHK_BOX: f32 = 12.0;
+                const ROW_H: f32 = 26.0;
+                const CHK_BOX: f32 = 14.0;
                 egui::ScrollArea::vertical()
                     .id_salt("db_map_vote_scroll")
                     .max_height(list_h)
                     .min_scrolled_height(list_h)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.spacing_mut().item_spacing.y = 2.0;
                         ui.set_width(row_w);
-                        let x_chk = 4.0;
-                        let x_name = x_chk + CHK_W + SP;
-                        let x_votes = x_name + name_w + SP;
-                        let x_tag = x_votes + VOTES_W + SP;
-                        let x_pop = x_tag + TAG_W + SP;
                         for (i, m) in mv.maps.iter().enumerate() {
                             let votes = mv.votes.get(i).copied().unwrap_or(0);
                             let pick_rank = mv.picks.iter().position(|&p| p == m.id);
@@ -3180,17 +3193,42 @@ fn render_map_vote_list_pane(
                             );
                             let hovered = row_resp.hovered();
                             let row_bg = if selected {
-                                egui::Color32::from_rgba_premultiplied(110, 120, 108, 86)
+                                egui::Color32::from_rgba_unmultiplied(92, 112, 92, 110)
                             } else if hovered {
                                 egui_colors::BG_HOVER
+                            } else if pick_rank.is_some() {
+                                egui::Color32::from_rgba_unmultiplied(154, 128, 56, 52)
                             } else if i & 1 == 1 {
-                                egui::Color32::from_rgba_premultiplied(255, 255, 255, 10)
+                                egui::Color32::from_rgba_unmultiplied(255, 255, 255, 11)
                             } else {
                                 egui::Color32::TRANSPARENT
                             };
+                            let name_color = if selected || hovered || pick_rank.is_some() {
+                                egui_colors::ET_TEXT_HOVER
+                            } else {
+                                egui_colors::TEXT_PARCHMENT
+                            };
+                            let name_galley = ui.ctx().fonts_mut(|f| {
+                                f.layout_job(quake_colored_layout_job(
+                                    name,
+                                    egui::FontId::proportional(12.0),
+                                    name_color,
+                                ))
+                            });
                             let painter = ui.painter();
                             if row_bg != egui::Color32::TRANSPARENT {
                                 painter.rect_filled(row_rect, egui::CornerRadius::ZERO, row_bg);
+                            }
+                            if pick_rank.is_some() {
+                                let accent_rect = egui::Rect::from_min_size(
+                                    row_rect.min,
+                                    egui::vec2(2.0, row_rect.height()),
+                                );
+                                painter.rect_filled(
+                                    accent_rect,
+                                    egui::CornerRadius::ZERO,
+                                    egui_colors::ACCENT_GOLD,
+                                );
                             }
                             if selected || hovered {
                                 let stroke_col = if selected {
@@ -3218,17 +3256,11 @@ fn render_map_vote_list_pane(
                                 egui::pos2(left + x_name, row_rect.top()),
                                 egui::pos2(left + x_name + name_w, row_rect.bottom()),
                             );
-                            painter.with_clip_rect(name_clip).text(
-                                egui::pos2(left + x_name, cy),
-                                egui::Align2::LEFT_CENTER,
-                                name,
-                                egui::FontId::proportional(11.5),
-                                if selected || hovered || pick_rank.is_some() {
-                                    egui_colors::ET_TEXT_HOVER
-                                } else {
-                                    egui_colors::TEXT_PARCHMENT
-                                },
-                            );
+                            let name_pos =
+                                egui::pos2(left + x_name, cy - name_galley.size().y * 0.5);
+                            painter
+                                .with_clip_rect(name_clip)
+                                .galley(name_pos, name_galley, name_color);
 
                             let pct = if total_votes > 0 {
                                 (votes * 100) / total_votes
@@ -3239,7 +3271,7 @@ fn render_map_vote_list_pane(
                                 egui::pos2(left + x_votes, cy),
                                 egui::Align2::LEFT_CENTER,
                                 format!("{pct:>3}% ({votes})"),
-                                egui::FontId::monospace(10.5),
+                                egui::FontId::monospace(11.0),
                                 vote_color,
                             );
 
@@ -3248,7 +3280,7 @@ fn render_map_vote_list_pane(
                                     egui::pos2(left + x_tag, cy),
                                     egui::Align2::LEFT_CENTER,
                                     "LAST",
-                                    egui::FontId::proportional(9.5),
+                                    egui::FontId::proportional(10.0),
                                     egui_colors::ACCENT_GOLD,
                                 );
                             } else if m.times_played <= NEW_MAP_PLAYED_THRESHOLD {
@@ -3256,15 +3288,14 @@ fn render_map_vote_list_pane(
                                     egui::pos2(left + x_tag, cy),
                                     egui::Align2::LEFT_CENTER,
                                     "NEW",
-                                    egui::FontId::proportional(9.5),
+                                    egui::FontId::proportional(10.0),
                                     egui::Color32::from_rgb(90, 215, 235),
                                 );
                             }
 
-                            let bar_w = (POP_W - 6.0).max(24.0);
                             let bar_rect = egui::Rect::from_min_size(
                                 egui::pos2(left + x_pop, cy - 5.0),
-                                egui::vec2(bar_w, 10.0),
+                                egui::vec2(POP_W, 10.0),
                             );
                             painter.rect_filled(
                                 bar_rect,
@@ -3312,8 +3343,83 @@ fn render_map_vote_list_pane(
                     }
                 }
 
-                // Bottom full-width `SEND VOTE` button (`mapVoteSend`).
+                // Compact status strip anchoring the bottom `SEND VOTE` button to the map list.
                 ui.add_space(4.0);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(inner_w, FOOTER_H),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.set_min_size(egui::vec2(inner_w, FOOTER_H));
+                        ui.set_max_size(egui::vec2(inner_w, FOOTER_H));
+                        let map_count = mv.maps.len();
+                        let count_str = if map_count == 1 {
+                            "1 map".to_owned()
+                        } else {
+                            format!("{map_count} maps")
+                        };
+                        ui.label(
+                            egui::RichText::new(count_str)
+                                .size(10.5)
+                                .color(egui_colors::TEXT_MUTED),
+                        );
+                        ui.label(
+                            egui::RichText::new("•")
+                                .size(10.5)
+                                .color(egui_colors::TEXT_MUTED),
+                        );
+                        if voted {
+                            ui.label(
+                                egui::RichText::new("Vote submitted — waiting for next map")
+                                    .size(10.5)
+                                    .color(egui_colors::ACCENT_COMPATIBLE),
+                            );
+                        } else if mv.picks.is_empty() {
+                            let hint = if mv.multi {
+                                "Click up to 3 maps to pick your votes"
+                            } else {
+                                "Click a map to select your vote"
+                            };
+                            ui.label(
+                                egui::RichText::new(hint)
+                                    .size(10.5)
+                                    .color(egui_colors::TEXT_MUTED),
+                            );
+                        } else {
+                            let picked_names: Vec<&str> = mv
+                                .picks
+                                .iter()
+                                .filter_map(|&pid| mv.maps.iter().find(|m| m.id == pid))
+                                .map(|m| {
+                                    mv.display_names
+                                        .get(&m.bsp)
+                                        .map_or(m.bsp.as_str(), String::as_str)
+                                })
+                                .collect();
+                            let prefix = if mv.picks.len() > 1 {
+                                "Picks: "
+                            } else {
+                                "Selected: "
+                            };
+                            ui.label(
+                                egui::RichText::new(prefix)
+                                    .size(10.5)
+                                    .color(egui_colors::TEXT_MUTED),
+                            );
+                            let joined = picked_names.join(", ");
+                            ui.add(
+                                egui::Label::new(quake_colored_layout_job(
+                                    &joined,
+                                    egui::FontId::proportional(10.5),
+                                    egui_colors::ACCENT_GOLD,
+                                ))
+                                .wrap_mode(egui::TextWrapMode::Truncate),
+                            );
+                        }
+                    },
+                );
+
+                // Bottom full-width `SEND VOTE` button (`mapVoteSend`).
+                ui.add_space(3.0);
                 let send_label = if voted {
                     "VOTE CAST".to_owned()
                 } else if mv.multi {
@@ -3330,7 +3436,7 @@ fn render_map_vote_list_pane(
                 let can_send = !voted && !mv.picks.is_empty();
                 if ui
                     .add_enabled_ui(can_send, |ui| {
-                        et_primary_button(ui, &send_label, egui::vec2(inner_w, 22.0))
+                        et_primary_button(ui, &send_label, egui::vec2(inner_w, SEND_H))
                     })
                     .inner
                     .clicked()
@@ -3357,9 +3463,26 @@ fn render_map_vote_info_pane(
     let Some(entry) = mv.maps.get(sel_idx) else {
         return;
     };
+    let display_name = mv
+        .display_names
+        .get(&entry.bsp)
+        .map_or(entry.bsp.as_str(), String::as_str);
+    let total_votes: i32 = mv.votes.iter().copied().sum();
+    let votes = mv.votes.get(sel_idx).copied().unwrap_or(0);
+    let pct = if total_votes > 0 {
+        (votes * 100) / total_votes
+    } else {
+        0
+    };
+    let last_played_idx = mv
+        .maps
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.last_played > 0)
+        .min_by_key(|(_, m)| m.last_played)
+        .map(|(i, _)| i);
+
     const BOX_GAP: f32 = 6.0;
-    let info_h = (height * 0.36).clamp(108.0, 150.0).floor();
-    let preview_h = (height - info_h - BOX_GAP).max(120.0);
     let box_frame = || {
         egui::Frame::new()
             .fill(egui::Color32::from_rgba_premultiplied(0, 0, 0, 56))
@@ -3374,92 +3497,122 @@ fn render_map_vote_info_pane(
         |ui| {
             ui.set_min_size(egui::vec2(width, height));
             ui.set_max_size(egui::vec2(width, height));
+            let iw = (width - 14.0).max(150.0);
 
-            // Top info box (`mapVoteBorder1`).
-            ui.allocate_ui_with_layout(
-                egui::vec2(width, info_h),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    ui.set_min_size(egui::vec2(width, info_h));
-                    ui.set_max_size(egui::vec2(width, info_h));
-                    box_frame().show(ui, |ui| {
-                        let iw = (width - 14.0).max(150.0);
-                        let ih = (info_h - 14.0).max(80.0);
-                        ui.set_min_size(egui::vec2(iw, ih));
-                        ui.set_max_size(egui::vec2(iw, ih));
-                        let last_str = if entry.last_played <= 0 {
-                            "Never".to_owned()
-                        } else if entry.last_played == 1 {
-                            "1 map ago".to_owned()
-                        } else {
-                            format!("{} maps ago", entry.last_played)
-                        };
-                        egui::Grid::new("db_mv_info_grid")
-                            .num_columns(2)
-                            .spacing([6.0, 2.0])
-                            .show(ui, |ui| {
-                                let kv =
-                                    |ui: &mut egui::Ui, k: &str, v: String, c: egui::Color32| {
-                                        ui.label(
-                                            egui::RichText::new(k)
-                                                .size(10.5)
-                                                .color(egui_colors::TEXT_MUTED),
-                                        );
-                                        ui.label(
-                                            egui::RichText::new(v).size(10.5).monospace().color(c),
-                                        );
-                                        ui.end_row();
-                                    };
-                                kv(ui, "Last Played:", last_str, egui_colors::TEXT_PARCHMENT);
-                                kv(
-                                    ui,
-                                    "Times Played:",
-                                    entry.times_played.to_string(),
-                                    egui_colors::TEXT_PARCHMENT,
-                                );
-                                if let Some(Some(bias)) = mv.biases.get(sel_idx) {
-                                    let (bias_txt, bias_col) = format_map_bias(*bias);
-                                    kv(ui, "Map Bias:", bias_txt, bias_col);
-                                }
-                                kv(
-                                    ui,
-                                    "Voters:",
-                                    format!("{} / {}", mv.voters.0, mv.voters.1),
-                                    egui_colors::ACCENT_GOLD,
-                                );
-                            });
-                        if !mv.history.is_empty() {
-                            ui.add_space(4.0);
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
-                                ui.label(
-                                    egui::RichText::new("History:")
-                                        .size(10.0)
-                                        .color(egui_colors::TEXT_MUTED),
-                                );
-                                let sel_i32 = sel_idx as i32;
-                                for &h in mv.history.iter().rev().take(48) {
-                                    let (sq, _) = ui.allocate_exact_size(
-                                        egui::vec2(5.0, 5.0),
-                                        egui::Sense::hover(),
-                                    );
-                                    let color = if h == sel_i32 {
-                                        egui_colors::ACCENT_COMPATIBLE
-                                    } else {
-                                        egui_colors::TEXT_MUTED.gamma_multiply(0.55)
-                                    };
-                                    ui.painter()
-                                        .rect_filled(sq, egui::CornerRadius::ZERO, color);
-                                }
-                            });
+            // Top info box (`mapVoteBorder1`): sized tightly to content so there is no dead void.
+            box_frame().show(ui, |ui| {
+                ui.set_width(iw);
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::Label::new(quake_colored_layout_job(
+                            display_name,
+                            egui::FontId::proportional(13.0),
+                            egui_colors::ET_TEXT_HOVER,
+                        ))
+                        .wrap_mode(egui::TextWrapMode::Truncate),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if last_played_idx == Some(sel_idx) {
+                            ui.label(
+                                egui::RichText::new("LAST PLAYED")
+                                    .size(9.5)
+                                    .strong()
+                                    .color(egui_colors::ACCENT_GOLD),
+                            );
+                        } else if entry.times_played <= NEW_MAP_PLAYED_THRESHOLD {
+                            ui.label(
+                                egui::RichText::new("NEW")
+                                    .size(9.5)
+                                    .strong()
+                                    .color(egui::Color32::from_rgb(90, 215, 235)),
+                            );
                         }
                     });
-                },
-            );
+                });
+                ui.separator();
+                let last_str = if entry.last_played <= 0 {
+                    "Never".to_owned()
+                } else if entry.last_played == 1 {
+                    "1 map ago".to_owned()
+                } else {
+                    format!("{} maps ago", entry.last_played)
+                };
+                egui::Grid::new("db_mv_info_grid")
+                    .num_columns(2)
+                    .spacing([10.0, 2.0])
+                    .show(ui, |ui| {
+                        let kv = |ui: &mut egui::Ui, k: &str, v: String, c: egui::Color32| {
+                            ui.label(
+                                egui::RichText::new(k)
+                                    .size(10.5)
+                                    .color(egui_colors::TEXT_MUTED),
+                            );
+                            ui.label(egui::RichText::new(v).size(10.5).monospace().color(c));
+                            ui.end_row();
+                        };
+                        kv(
+                            ui,
+                            "Votes:",
+                            format!("{votes} ({pct}%)"),
+                            if votes > 0 {
+                                egui_colors::ACCENT_COMPATIBLE
+                            } else {
+                                egui_colors::TEXT_PARCHMENT
+                            },
+                        );
+                        kv(ui, "Last Played:", last_str, egui_colors::TEXT_PARCHMENT);
+                        kv(
+                            ui,
+                            "Times Played:",
+                            entry.times_played.to_string(),
+                            egui_colors::TEXT_PARCHMENT,
+                        );
+                        if let Some(Some(bias)) = mv.biases.get(sel_idx) {
+                            let (bias_txt, bias_col) = format_map_bias(*bias);
+                            kv(ui, "Map Bias:", bias_txt, bias_col);
+                        }
+                    });
+                if !mv.history.is_empty() {
+                    ui.add_space(4.0);
+                    ui.label(
+                        egui::RichText::new("RECENT HISTORY")
+                            .size(9.5)
+                            .strong()
+                            .color(egui_colors::TEXT_MUTED),
+                    );
+                    ui.add_space(2.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
+                        let sel_i32 = sel_idx as i32;
+                        for (ago, &h) in mv.history.iter().rev().take(48).enumerate() {
+                            let (sq, resp) = ui.allocate_exact_size(
+                                egui::vec2(5.0, 8.0),
+                                egui::Sense::hover(),
+                            );
+                            let color = if h == sel_i32 {
+                                egui_colors::ACCENT_COMPATIBLE
+                            } else {
+                                egui_colors::TEXT_MUTED.gamma_multiply(0.45)
+                            };
+                            ui.painter()
+                                .rect_filled(sq, egui::CornerRadius::ZERO, color);
+                            if let Ok(idx) = usize::try_from(h)
+                                && let Some(hist_map) = mv.maps.get(idx)
+                            {
+                                let n = ago + 1;
+                                let suffix = if n == 1 { "map ago" } else { "maps ago" };
+                                resp.on_hover_text(format!("{} ({n} {suffix})", hist_map.bsp));
+                            }
+                        }
+                    });
+                }
+            });
 
             ui.add_space(BOX_GAP);
 
-            // Bottom preview box (`mapVoteBorder2`: levelshot + `.arena` description).
+            // Bottom preview box (`mapVoteBorder2`: levelshot + `.arena` description) fills the
+            // remaining height cleanly.
+            let preview_h = ui.available_height().max(120.0);
             ui.allocate_ui_with_layout(
                 egui::vec2(width, preview_h),
                 egui::Layout::top_down(egui::Align::Min),
@@ -3467,57 +3620,153 @@ fn render_map_vote_info_pane(
                     ui.set_min_size(egui::vec2(width, preview_h));
                     ui.set_max_size(egui::vec2(width, preview_h));
                     box_frame().show(ui, |ui| {
-                        let iw = (width - 14.0).max(150.0);
                         let ih = (preview_h - 14.0).max(90.0);
                         ui.set_min_size(egui::vec2(iw, ih));
                         ui.set_max_size(egui::vec2(iw, ih));
 
-                        let shot_max_h = (ih * 0.66).clamp(80.0, 190.0);
-                        if let Some(shot) = preview_levelshot {
-                            ui.vertical_centered(|ui| {
-                                let _ = draw_icon(ui, shot, egui::vec2(iw, shot_max_h));
-                            });
-                        } else {
+                        let shot_h = (iw * 0.56).clamp(112.0, (ih * 0.62).max(112.0));
+                        if let Some((tex_id, natural)) = preview_levelshot {
                             let (rect, _) = ui.allocate_exact_size(
-                                egui::vec2(iw, shot_max_h.min(110.0)),
+                                egui::vec2(iw, shot_h),
                                 egui::Sense::hover(),
                             );
-                            ui.painter().rect_filled(
+                            let painter = ui.painter();
+                            painter.rect_filled(
                                 rect,
                                 egui::CornerRadius::ZERO,
                                 egui_colors::BG_DARK,
                             );
-                            ui.painter().rect_stroke(
+                            let inner = rect.shrink(2.0);
+                            let img_size = if natural.x > 0.0 && natural.y > 0.0 {
+                                let scale =
+                                    (inner.width() / natural.x).min(inner.height() / natural.y);
+                                egui::vec2(
+                                    (natural.x * scale).max(1.0),
+                                    (natural.y * scale).max(1.0),
+                                )
+                            } else {
+                                inner.size()
+                            };
+                            let img_rect = egui::Rect::from_center_size(inner.center(), img_size);
+                            painter.image(
+                                tex_id,
+                                img_rect,
+                                egui::Rect::from_min_max(
+                                    egui::pos2(0.0, 0.0),
+                                    egui::pos2(1.0, 1.0),
+                                ),
+                                egui::Color32::WHITE,
+                            );
+                            painter.rect_stroke(
                                 rect,
                                 egui::CornerRadius::ZERO,
                                 egui::Stroke::new(1.0, egui_colors::ET_BORDER),
                                 egui::StrokeKind::Inside,
                             );
-                            ui.painter().text(
-                                rect.center(),
+                        } else {
+                            let (rect, _) = ui.allocate_exact_size(
+                                egui::vec2(iw, shot_h),
+                                egui::Sense::hover(),
+                            );
+                            let title_galley = ui.ctx().fonts_mut(|f| {
+                                f.layout_job(quake_colored_layout_job(
+                                    display_name,
+                                    egui::FontId::proportional(14.0),
+                                    egui_colors::ET_TEXT_HOVER,
+                                ))
+                            });
+                            let painter = ui.painter();
+                            painter.rect_filled(
+                                rect,
+                                egui::CornerRadius::ZERO,
+                                egui_colors::BG_DARK,
+                            );
+                            painter.rect_stroke(
+                                rect,
+                                egui::CornerRadius::ZERO,
+                                egui::Stroke::new(1.0, egui_colors::ET_BORDER),
+                                egui::StrokeKind::Inside,
+                            );
+                            // Subtle tactical corner brackets inside the preview frame.
+                            let arm = 9.0;
+                            let inset = 5.0;
+                            let bracket = egui::Stroke::new(1.0, egui_colors::ET_BORDER_HOVER);
+                            let r = rect.shrink(inset);
+                            for (corner, dx, dy) in [
+                                (r.left_top(), arm, arm),
+                                (r.right_top(), -arm, arm),
+                                (r.left_bottom(), arm, -arm),
+                                (r.right_bottom(), -arm, -arm),
+                            ] {
+                                painter.line_segment(
+                                    [corner, egui::pos2(corner.x + dx, corner.y)],
+                                    bracket,
+                                );
+                                painter.line_segment(
+                                    [corner, egui::pos2(corner.x, corner.y + dy)],
+                                    bracket,
+                                );
+                            }
+                            let center = rect.center();
+                            let title_pos = egui::pos2(
+                                center.x - title_galley.size().x * 0.5,
+                                center.y - title_galley.size().y - 2.0,
+                            );
+                            painter.with_clip_rect(rect.shrink(10.0)).galley(
+                                title_pos,
+                                title_galley,
+                                egui_colors::ET_TEXT_HOVER,
+                            );
+                            painter.text(
+                                egui::pos2(center.x, center.y + 8.0),
                                 egui::Align2::CENTER_CENTER,
-                                entry.bsp.to_ascii_uppercase(),
-                                egui::FontId::proportional(12.0),
+                                format!("maps/{}.bsp", entry.bsp),
+                                egui::FontId::monospace(10.0),
                                 egui_colors::TEXT_MUTED,
                             );
+                            painter.text(
+                                egui::pos2(center.x, center.y + 24.0),
+                                egui::Align2::CENTER_CENTER,
+                                "No levelshot available",
+                                egui::FontId::proportional(9.5),
+                                egui_colors::TEXT_MUTED.gamma_multiply(0.7),
+                            );
                         }
-                        ui.add_space(4.0);
-                        let desc = mv
-                            .descriptions
-                            .get(&entry.bsp)
-                            .map_or("No description available.", String::as_str);
+                        ui.add_space(6.0);
+                        ui.label(
+                            egui::RichText::new("BRIEFING")
+                                .size(9.5)
+                                .strong()
+                                .color(egui_colors::TEXT_MUTED),
+                        );
+                        ui.add_space(2.0);
                         let desc_h = ui.available_height().max(28.0);
+                        let desc_w = (iw - 8.0).max(120.0);
                         egui::ScrollArea::vertical()
                             .id_salt("db_mv_desc_scroll")
                             .max_height(desc_h)
-                            .auto_shrink([false, true])
+                            .auto_shrink([false, false])
                             .show(ui, |ui| {
-                                ui.set_width((iw - 6.0).max(120.0));
-                                ui.label(
-                                    egui::RichText::new(desc)
-                                        .size(10.5)
-                                        .color(egui_colors::TEXT_PARCHMENT),
-                                );
+                                ui.set_width(desc_w);
+                                if let Some(desc) = mv.descriptions.get(&entry.bsp) {
+                                    let mut job = quake_colored_layout_job(
+                                        desc,
+                                        egui::FontId::proportional(11.0),
+                                        egui_colors::TEXT_PARCHMENT,
+                                    );
+                                    job.wrap.max_width = desc_w;
+                                    ui.add(
+                                        egui::Label::new(job)
+                                            .wrap_mode(egui::TextWrapMode::Wrap),
+                                    );
+                                } else {
+                                    ui.label(
+                                        egui::RichText::new("No map briefing available.")
+                                            .size(10.5)
+                                            .italics()
+                                            .color(egui_colors::TEXT_MUTED),
+                                    );
+                                }
                             });
                     });
                 },
