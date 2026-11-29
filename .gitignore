@@ -36,3 +36,8 @@ Thumbs.db
 *.swp
 *.swo
 *~
+
+# AI assistant instructions
+/AGENTS.md
+/CLAUDE.md
+/GEMINI.md

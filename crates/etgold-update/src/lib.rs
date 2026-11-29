@@ -137,7 +137,7 @@ impl Platform {
         platform.supported().then_some(platform)
     }
 
-    /// Whether `.gitea/workflows/release.yml` / `.github/workflows/release.yml` build it.
+    /// Whether `.github/workflows/release.yml` builds it.
     #[must_use]
     pub fn supported(self) -> bool {
         matches!(

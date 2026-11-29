@@ -13,4 +13,4 @@
 ./scripts/run_dev.sh
 ```
 
-Formatting, lints, and the full test suite are run by CI (`.gitea/workflows/ci.yml`). Run the full suite locally (`scripts/validate.sh`) only before a release or when explicitly needed.
+Formatting, lints, and the full test suite are run by CI (`.github/workflows/ci.yml`). Run the full suite locally (`scripts/validate.sh`) only before a release or when explicitly needed.

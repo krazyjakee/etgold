@@ -1,5 +1,5 @@
 ; ETGold Windows Installer (Inno Setup 6) — Issue #139
-; Built by .github/workflows/release.yml (and the .gitea rehearsal pipeline) and
+; Built by .github/workflows/release.yml and
 ; Authenticode-signed post-build.
 ;
 ; Compile with:

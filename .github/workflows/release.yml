@@ -1,8 +1,7 @@
 name: Release Packaging & Signing (GitHub Releases)
 
 # Tag-driven release pipeline for ETGold, published to GitHub Releases
-# (https://github.com/krazyjakee/etgold/releases). Adapted from
-# .gitea/workflows/release.yml; see docs/release-signing.md.
+# (https://github.com/krazyjakee/etgold/releases); see docs/release-signing.md.
 #
 # Tagged macOS and Windows artifacts fail closed: missing signing credentials or
 # failed signature / notarization / trust verification blocks publication.

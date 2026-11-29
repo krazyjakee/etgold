@@ -65,7 +65,7 @@ if command -v gh >/dev/null 2>&1 && [[ -z "${ETGOLD_DRY_RUN:-}" ]]; then
   set_secret DEVELOPER_ID_CERT_P12 "$(b64 "$WORK/developer_id.p12")"
   echo "==> Done. All macOS Developer ID secrets set on $REPO."
 else
-  echo "==> Exported Developer ID .p12 in $WORK (set secrets manually in Gitea/GitHub Actions):"
+  echo "==> Exported Developer ID .p12 in $WORK (set secrets manually in GitHub Actions):"
   echo "    ASC_KEY_ID=$ASC_KEY_ID"
   echo "    ASC_ISSUER_ID=$ASC_ISSUER_ID"
   echo "    APPLE_TEAM_ID=$APPLE_TEAM_ID"
