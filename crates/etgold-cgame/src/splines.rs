@@ -411,7 +411,7 @@ impl SplinePaths {
 
         let sub = if sub_ms.is_finite() { sub_ms } else { 0.0 };
         let mut delta = if tr.tr_duration != 0 {
-            ((at_time_ms - tr.tr_time) as f32 + sub) / tr.tr_duration as f32
+            ((i64::from(at_time_ms) - i64::from(tr.tr_time)) as f32 + sub) / tr.tr_duration as f32
         } else {
             0.0
         };
@@ -568,7 +568,7 @@ impl SplinePaths {
         let tr = &head.pos;
         let sub = if sub_ms.is_finite() { sub_ms } else { 0.0 };
         let mut delta = if tr.tr_duration != 0 {
-            ((at_time_ms - tr.tr_time) as f32 + sub) / tr.tr_duration as f32
+            ((i64::from(at_time_ms) - i64::from(tr.tr_time)) as f32 + sub) / tr.tr_duration as f32
         } else {
             0.0
         };

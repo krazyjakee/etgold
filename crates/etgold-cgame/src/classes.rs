@@ -347,7 +347,7 @@ pub fn calculate_charge_fraction(
     if recharge_time_ms <= 0 {
         return 1.0;
     }
-    let elapsed = server_time_ms - class_weapon_time_ms;
+    let elapsed = i64::from(server_time_ms) - i64::from(class_weapon_time_ms);
     (elapsed as f32 / recharge_time_ms as f32).clamp(0.0, 1.0)
 }
 

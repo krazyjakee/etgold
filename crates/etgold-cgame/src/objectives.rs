@@ -324,9 +324,9 @@ impl MatchInfo {
         if self.time_limit_min <= 0.0 {
             return None;
         }
-        let total_ms = (self.time_limit_min * 60_000.0).round() as i32;
-        let elapsed = (server_time_ms - self.level_start_time_ms).max(0);
-        Some((total_ms - elapsed).max(0))
+        let total_ms = i64::from((self.time_limit_min * 60_000.0).round() as i32);
+        let elapsed = (i64::from(server_time_ms) - i64::from(self.level_start_time_ms)).max(0);
+        Some((total_ms - elapsed).clamp(0, i64::from(i32::MAX)) as i32)
     }
 }
 
@@ -339,7 +339,8 @@ fn reinforce_remaining_ms(
     if interval_ms <= 0 {
         return 0;
     }
-    let elapsed = (server_time_ms - level_start_ms + offset_ms).rem_euclid(interval_ms);
+    let elapsed = (i64::from(server_time_ms) - i64::from(level_start_ms) + i64::from(offset_ms))
+        .rem_euclid(i64::from(interval_ms)) as i32;
     let rem = interval_ms - elapsed;
     if rem == interval_ms { 0 } else { rem }
 }
@@ -690,7 +691,8 @@ impl ActiveVote {
     /// Remaining vote time in milliseconds (`0` when expired).
     #[must_use]
     pub fn remaining_ms(&self, server_time_ms: i32) -> i32 {
-        (self.start_time_ms + self.duration_ms - server_time_ms).max(0)
+        (i64::from(self.start_time_ms) + i64::from(self.duration_ms) - i64::from(server_time_ms))
+            .clamp(0, i64::from(i32::MAX)) as i32
     }
 
     /// Returns `true` if the vote is still open at `server_time_ms`.
