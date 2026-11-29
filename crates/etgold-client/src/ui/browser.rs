@@ -279,6 +279,24 @@ pub struct BrowserRowCache {
     valid: bool,
 }
 
+impl BrowserRowCache {
+    /// Invalidates the cached rows whenever the browser is off-screen or its source data changed.
+    ///
+    /// Must run on every frame (including while `InGame` / `Connecting` / `MainMenu`) before any
+    /// early return so Bevy's per-system change-detection tick never swallows updates to
+    /// [`ServerBrowserState`] or [`BrowserExtras`] that happened off the Server Browser screen.
+    pub fn sync_validity(
+        &mut self,
+        current_screen: UiScreen,
+        browser_changed: bool,
+        extras_changed: bool,
+    ) {
+        if current_screen != UiScreen::ServerBrowser || browser_changed || extras_changed {
+            self.valid = false;
+        }
+    }
+}
+
 #[derive(PartialEq, Eq)]
 struct BrowserUiMutationKey {
     filter_compatible_only: bool,
@@ -386,6 +404,7 @@ pub fn render_main_menu_and_browser_system(
 ) {
     let (ref mut textures, ref mut row_cache) = *local_caches;
     let current_screen = *screen.get();
+    row_cache.sync_validity(current_screen, browser.is_changed(), extras.is_changed());
 
     // Register egui textures (and lazily load selected map levelshot) before borrowing `ctx_mut()`.
     let mut explorer_levelshot: Option<(egui::TextureId, egui::Vec2)> = None;
@@ -468,7 +487,7 @@ pub fn render_main_menu_and_browser_system(
         }
         UiScreen::ServerBrowser => {
             let motd_text = assets.motd.as_deref().and_then(|m| m.text.as_deref());
-            if !row_cache.valid || browser.is_changed() || extras.is_changed() {
+            if !row_cache.valid {
                 row_cache.rows = visible_rows(&browser, &extras);
                 row_cache.valid = true;
             }
@@ -1737,7 +1756,10 @@ impl Plugin for BrowserUiPlugin {
             )
             .add_systems(
                 OnEnter(UiScreen::ServerBrowser),
-                auto_refresh_server_browser_on_enter_system,
+                (
+                    auto_refresh_server_browser_on_enter_system,
+                    auto_ping_saved_servers_on_enter_system,
+                ),
             )
             .add_systems(
                 OnExit(UiScreen::MainMenu),
@@ -1771,8 +1793,47 @@ pub fn should_auto_refresh_master_list(
     servers_empty || elapsed_since_refresh.is_some_and(|d| d >= SERVER_LIST_STALE_AFTER)
 }
 
+/// Returns `true` when `browser.servers` holds no Internet (`Global`) rows (ignoring `Lan` and
+/// `Manual` favourite/recent rows).
+#[must_use]
+pub fn internet_servers_empty(browser: &ServerBrowserState, extras: &BrowserExtras) -> bool {
+    !browser.servers.iter().any(|s| {
+        !matches!(
+            extras.row_sources.get(&s.address),
+            Some(ServerSource::Lan | ServerSource::Manual)
+        )
+    })
+}
+
+/// Returns `true` when `browser.servers` holds no LAN rows.
+#[must_use]
+fn lan_servers_empty(browser: &ServerBrowserState, extras: &BrowserExtras) -> bool {
+    !browser
+        .servers
+        .iter()
+        .any(|s| extras.row_sources.get(&s.address) == Some(&ServerSource::Lan))
+}
+
+/// Saved addresses for `Favourites` / `Recent` that are not currently cached in `browser.servers`.
+fn uncached_saved_addresses(
+    source: BrowserSource,
+    browser: &ServerBrowserState,
+    extras: &BrowserExtras,
+) -> Vec<SocketAddr> {
+    let candidates: Vec<SocketAddr> = match source {
+        BrowserSource::Favourites => browser.favorites.iter().copied().collect(),
+        BrowserSource::Recent => extras.recent.iter().map(|(a, _)| *a).collect(),
+        BrowserSource::Internet | BrowserSource::Lan => return Vec::new(),
+    };
+    candidates
+        .into_iter()
+        .filter(|addr| !browser.servers.iter().any(|s| s.address == *addr))
+        .collect()
+}
+
 /// `OnEnter(UiScreen::ServerBrowser)`: automatically triggers a master server list refresh when
-/// the server list is empty or stale so clicking `PLAY` never opens an empty browser (#120).
+/// the Internet server list is empty or stale so clicking `PLAY` never opens an empty browser
+/// (#120).
 pub fn auto_refresh_server_browser_on_enter_system(
     mut browser: ResMut<ServerBrowserState>,
     extras: Res<BrowserExtras>,
@@ -1780,11 +1841,39 @@ pub fn auto_refresh_server_browser_on_enter_system(
 ) {
     if should_auto_refresh_master_list(
         extras.source,
-        browser.servers.is_empty(),
+        internet_servers_empty(&browser, &extras),
         extras.last_refresh.map(|at| at.elapsed()),
     ) {
         browser.status_message = "Querying Protocol 84 master servers...".to_owned();
         actions.write(ServerBrowserActionEvent::RefreshMasterList);
+    }
+}
+
+/// `OnEnter(UiScreen::ServerBrowser)`: triggers a LAN scan when entering on the Local tab with
+/// no LAN rows, or pings uncached Favourites / Recent servers so they populate live info promptly.
+pub fn auto_ping_saved_servers_on_enter_system(
+    mut browser: ResMut<ServerBrowserState>,
+    extras: Res<BrowserExtras>,
+    mut actions: MessageWriter<ServerBrowserActionEvent>,
+    mut pings: MessageWriter<BrowserPingRequest>,
+) {
+    match extras.source {
+        BrowserSource::Internet => {}
+        BrowserSource::Lan => {
+            if lan_servers_empty(&browser, &extras) {
+                browser.status_message = "Searching the local network...".to_owned();
+                actions.write(ServerBrowserActionEvent::RefreshLan);
+            }
+        }
+        BrowserSource::Favourites | BrowserSource::Recent => {
+            let missing = uncached_saved_addresses(extras.source, &browser, &extras);
+            if !missing.is_empty() {
+                pings.write(BrowserPingRequest {
+                    addresses: missing,
+                    with_status: false,
+                });
+            }
+        }
     }
 }
 
@@ -1826,12 +1915,35 @@ fn write_list(path: &Path, entries: &[(SocketAddr, String)]) {
     }
 }
 
-/// Resolves the persistence file path for browser lists (`favcache.dat` / `recent.txt`),
-/// falling back to the home game directory when no `cl_profile` is active yet so recently
-/// joined servers always persist across sessions (#318).
-fn browser_list_file(cvars: &etgold_cvar::CvarRegistry, file: &str) -> Option<PathBuf> {
+/// Resolves the persistence file path for browser lists (`favourites.dat` / `recentservers.dat`)
+/// under the base game (`etmain`) directory so favourites and recently joined servers persist
+/// across `fs_game` mod switches (e.g. joining a `legacy` server and later returning to `etmain`
+/// or restarting). Falls back to `<fs_homepath>/etmain/<file>` when no `cl_profile` is active yet
+/// (#318).
+#[must_use]
+pub fn browser_list_file(cvars: &etgold_cvar::CvarRegistry, file: &str) -> Option<PathBuf> {
+    let home = cvars
+        .get_str("fs_homepath")
+        .map(str::trim)
+        .filter(|h| !h.is_empty())?;
+    let base_dir = Path::new(home).join(crate::net_features::sysinfo::BASE_GAME);
+    if let Some(name) = profile::active_profile(cvars) {
+        Some(profile::profile_dir(&base_dir, &name).join(file))
+    } else {
+        Some(base_dir.join(file))
+    }
+}
+
+/// Legacy mod-scoped path (`<fs_homepath>/<fs_game>/profiles/<name>/<file>`) used for one-way
+/// migration when `fs_game` differs from `etmain`.
+fn legacy_mod_list_file(
+    cvars: &etgold_cvar::CvarRegistry,
+    file: &str,
+    canonical_path: &Path,
+) -> Option<PathBuf> {
     profile::active_profile_file(cvars, file)
         .or_else(|| crate::cmd::home_game_dir(cvars).map(|dir| dir.join(file)))
+        .filter(|p| p != canonical_path)
 }
 
 /// `Update`: loads the active profile's favourites / recents once the configs have run, and
@@ -1841,7 +1953,11 @@ pub fn persist_browser_lists_system(
     config: Option<Res<ConfigState>>,
     mut browser: ResMut<ServerBrowserState>,
     mut extras: ResMut<BrowserExtras>,
+    mut pending_save: Local<bool>,
 ) {
+    if browser.is_changed() || extras.is_changed() {
+        *pending_save = true;
+    }
     if !config.is_some_and(|c| c.is_loaded()) {
         return;
     }
@@ -1857,28 +1973,75 @@ pub fn persist_browser_lists_system(
         .as_ref()
         .is_none_or(|p| p.favourites_path != favourites_path || p.recent_path != recent_path);
     if stale {
-        let favourites = read_list(&favourites_path);
+        let switched_profile = extras.persisted.as_ref().is_some_and(|prev| {
+            prev.recent_path
+                .parent()
+                .and_then(|p| p.parent())
+                .and_then(|p| p.file_name())
+                == Some(std::ffi::OsStr::new(profile::PROFILES_DIR))
+        });
+
+        let disk_favourites = read_list(&favourites_path);
+        let mut favourites = disk_favourites.clone();
+        if let Some(mod_fav) =
+            legacy_mod_list_file(&cvars.0, profile::FAVOURITES_FILE, &favourites_path)
+        {
+            for (addr, name) in read_list(&mod_fav) {
+                if !favourites.iter().any(|(a, _)| *a == addr) {
+                    favourites.push((addr, name));
+                }
+            }
+        }
+
         let disk_recent = read_list(&recent_path);
-        let pre_load_recent = std::mem::take(&mut extras.recent);
-        for (addr, _) in &favourites {
-            browser.favorites.insert(*addr);
-        }
-        extras.favourite_names = favourites
-            .iter()
-            .filter(|(_, n)| !n.is_empty())
-            .cloned()
-            .collect();
-        // Preserve any server already recorded in memory before the disk list loaded (e.g.
-        // `+connect` or joining before config load settled) by merging newest-first (#318).
         let mut merged_recent = disk_recent.clone();
-        for (addr, name) in pre_load_recent.into_iter().rev() {
-            push_recent(&mut merged_recent, addr, &name);
+        if let Some(mod_recent) = legacy_mod_list_file(&cvars.0, RECENT_FILE, &recent_path) {
+            for (addr, name) in read_list(&mod_recent) {
+                if !merged_recent.iter().any(|(a, _)| *a == addr) {
+                    merged_recent.push((addr, name));
+                }
+            }
+            merged_recent.truncate(MAX_RECENT);
         }
-        extras.recent = merged_recent;
+
+        let pre_load_recent = std::mem::take(&mut extras.recent);
+        if switched_profile {
+            browser.favorites = favourites.iter().map(|(a, _)| *a).collect();
+            extras.favourite_names = favourites
+                .iter()
+                .filter(|(_, n)| !n.is_empty())
+                .cloned()
+                .collect();
+            extras.recent = merged_recent;
+        } else {
+            for (addr, _) in &favourites {
+                browser.favorites.insert(*addr);
+            }
+            for (addr, name) in &favourites {
+                if !name.is_empty() {
+                    extras
+                        .favourite_names
+                        .entry(*addr)
+                        .or_insert_with(|| name.clone());
+                }
+            }
+            // Preserve any server already recorded in memory before the disk list loaded (e.g.
+            // `+connect` or joining before config load settled) by merging newest-first (#318).
+            for (addr, name) in pre_load_recent.into_iter().rev() {
+                push_recent(&mut merged_recent, addr, &name);
+            }
+            extras.recent = merged_recent;
+        }
+
         if extras.recent != disk_recent {
             write_list(&recent_path, &extras.recent);
         }
         let favourites = extras.favourites_snapshot(&browser);
+        let mut disk_fav_addrs: Vec<SocketAddr> = disk_favourites.iter().map(|(a, _)| *a).collect();
+        disk_fav_addrs.sort_by_key(ToString::to_string);
+        if favourites.iter().map(|(a, _)| *a).ne(disk_fav_addrs) {
+            write_list(&favourites_path, &favourites);
+        }
         let recent = extras.recent.clone();
         extras.persisted = Some(PersistedLists {
             favourites_path,
@@ -1886,12 +2049,14 @@ pub fn persist_browser_lists_system(
             favourites,
             recent,
         });
+        *pending_save = false;
         return;
     }
 
-    if !browser.is_changed() && !extras.is_changed() {
+    if !*pending_save {
         return;
     }
+    *pending_save = false;
     let favourites = extras.favourites_snapshot(&browser);
     let recent = extras.recent.clone();
     let Some(saved) = extras.persisted.clone() else {
@@ -1924,8 +2089,8 @@ pub fn persist_browser_lists_system(
     }
 }
 
-/// `Update`: records the server the client joined in the recent list (as soon as primed/active,
-/// and refreshes the hostname once `CS_SERVERINFO` arrives, #318).
+/// `Update`: records the server the client joined in the recent list (as soon as connected,
+/// primed, or active, and refreshes the hostname once `CS_SERVERINFO` arrives, #318).
 pub fn track_recent_server_system(
     session: Option<Res<ClientGameSession>>,
     browser: Res<ServerBrowserState>,
@@ -1935,8 +2100,14 @@ pub fn track_recent_server_system(
     let active = session.as_deref().and_then(|s| {
         s.net
             .as_ref()
-            .filter(|n| matches!(n.state(), ConnectionState::Primed | ConnectionState::Active))
+            .filter(|n| {
+                matches!(
+                    n.state(),
+                    ConnectionState::Connected | ConnectionState::Primed | ConnectionState::Active
+                )
+            })
             .and_then(NetClient::server_addr)
+            .map(etgold_net::browser::canonical)
             .map(|addr| (addr, s.cgame.state.match_info.hostname.clone()))
     });
     match active {
@@ -1947,6 +2118,7 @@ pub fn track_recent_server_system(
                     .iter()
                     .find(|s| s.address == addr)
                     .map(|s| s.hostname.clone())
+                    .or_else(|| extras.known_name(addr).map(str::to_owned))
                     .unwrap_or_default()
             } else {
                 hostname
@@ -1954,7 +2126,8 @@ pub fn track_recent_server_system(
             let need_record = match last.as_ref() {
                 None => true,
                 Some((prev_addr, prev_name)) => {
-                    *prev_addr != addr || (prev_name.is_empty() && !resolved_name.is_empty())
+                    *prev_addr != addr
+                        || (!resolved_name.is_empty() && *prev_name != resolved_name)
                 }
             };
             if need_record {
@@ -2098,6 +2271,7 @@ fn unsorted_visible_rows(browser: &ServerBrowserState, extras: &BrowserExtras) -
                             .to_ascii_lowercase()
                             .contains(&needle)
                         || s.map_name.to_ascii_lowercase().contains(&needle)
+                        || s.fs_game.to_ascii_lowercase().contains(&needle)
                 })
                 .collect()
         }
@@ -2684,6 +2858,7 @@ fn render_server_browser(
     let mut remove_recent: Option<SocketAddr> = None;
     let mut join_entry: Option<ServerEntry> = None;
     let mut do_refresh_list = false;
+    let mut switched_source: Option<BrowserSource> = None;
 
     if ctx.input(|i| i.key_pressed(egui::Key::Escape))
         && !extras.show_connect_to_ip
@@ -2788,8 +2963,11 @@ fn render_server_browser(
                                     for (source, label) in sources {
                                         let active = extras.source == source;
                                         let size = egui::vec2(src_w, 22.0);
-                                        if et_tab_button(ui, &tr(label), active, size).clicked() {
+                                        if et_tab_button(ui, &tr(label), active, size).clicked()
+                                            && extras.source != source
+                                        {
                                             extras.source = source;
+                                            switched_source = Some(source);
                                         }
                                     }
                                 });
@@ -3601,8 +3779,9 @@ fn render_server_browser(
                 if et_button(ui, &fav_btn_label, egui::vec2(w4, 24.0)).clicked() {
                     if let Some(sel) = browser.selected {
                         toggle_fav = Some(sel);
-                    } else {
+                    } else if extras.source != BrowserSource::Favourites {
                         extras.source = BrowserSource::Favourites;
+                        switched_source = Some(BrowserSource::Favourites);
                     }
                 }
             });
@@ -3646,6 +3825,38 @@ fn render_server_browser(
 
     if do_refresh_list {
         trigger_source_refresh(extras.source, browser, extras, actions, pings);
+    } else if let Some(source) = switched_source {
+        match source {
+            BrowserSource::Internet => {
+                if should_auto_refresh_master_list(
+                    BrowserSource::Internet,
+                    internet_servers_empty(browser, extras),
+                    extras.last_refresh.map(|at| at.elapsed()),
+                ) {
+                    trigger_source_refresh(
+                        BrowserSource::Internet,
+                        browser,
+                        extras,
+                        actions,
+                        pings,
+                    );
+                }
+            }
+            BrowserSource::Lan => {
+                if lan_servers_empty(browser, extras) {
+                    trigger_source_refresh(BrowserSource::Lan, browser, extras, actions, pings);
+                }
+            }
+            BrowserSource::Favourites | BrowserSource::Recent => {
+                let missing = uncached_saved_addresses(source, browser, extras);
+                if !missing.is_empty() {
+                    pings.write(BrowserPingRequest {
+                        addresses: missing,
+                        with_status: false,
+                    });
+                }
+            }
+        }
     }
     if let Some(addr) = toggle_fav
         && !browser.toggle_favorite(addr)
@@ -4427,5 +4638,114 @@ mod tests {
         state.open_mods(&reg);
         assert!(state.mods_open && !state.confirm_quit);
         assert!(state.mods.is_empty());
+    }
+
+    #[test]
+    fn row_cache_invalidates_off_screen_and_on_state_changes() {
+        let mut cache = BrowserRowCache {
+            rows: vec![entry("192.0.2.1:27960", "Alpha", 2, 0)],
+            valid: true,
+        };
+        cache.sync_validity(UiScreen::ServerBrowser, false, false);
+        assert!(cache.valid);
+
+        // Leaving ServerBrowser (e.g. entering a match or main menu) must invalidate so
+        // mutations made while off-screen are never hidden behind stale rows on return.
+        cache.sync_validity(UiScreen::InGame, false, false);
+        assert!(!cache.valid);
+
+        cache.valid = true;
+        cache.sync_validity(UiScreen::MainMenu, false, false);
+        assert!(!cache.valid);
+
+        cache.valid = true;
+        cache.sync_validity(UiScreen::ServerBrowser, true, false);
+        assert!(!cache.valid);
+
+        cache.valid = true;
+        cache.sync_validity(UiScreen::ServerBrowser, false, true);
+        assert!(!cache.valid);
+    }
+
+    #[test]
+    fn recent_servers_persist_in_etmain_across_fs_game_and_config_reloads() {
+        let home = std::env::temp_dir().join(format!("etgold-recent-mod-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+
+        let mut cvars = CvarStore::default();
+        crate::config::register_profile_cvars(&mut cvars.0);
+        cvars
+            .0
+            .force_set("fs_homepath", &home.display().to_string())
+            .unwrap();
+        cvars.0.force_set("cl_profile", "Tester").unwrap();
+        cvars.0.force_set("fs_game", "etmain").unwrap();
+
+        let expected = home
+            .join("etmain")
+            .join("profiles")
+            .join("Tester")
+            .join(RECENT_FILE);
+        assert_eq!(browser_list_file(&cvars.0, RECENT_FILE), Some(expected.clone()));
+
+        // Switching to a mod (`legacy`) keeps browser lists in `etmain` so servers played on a
+        // mod remain visible after returning to `etmain` or restarting.
+        cvars.0.force_set("fs_game", "legacy").unwrap();
+        assert_eq!(browser_list_file(&cvars.0, RECENT_FILE), Some(expected.clone()));
+
+        let mut config = ConfigState::default();
+        config.phase = crate::config::ConfigPhase::Loaded;
+        let mut app = App::new();
+        app.insert_resource(config)
+            .insert_resource(cvars)
+            .init_resource::<ServerBrowserState>()
+            .init_resource::<BrowserExtras>()
+            .add_systems(Update, persist_browser_lists_system);
+        app.update();
+
+        // Simulate `fs_game` restarting configs while a newly joined server is recorded in memory:
+        // Bevy consumes `extras.is_changed()` while `ConfigPhase != Loaded`, yet the pending save
+        // must still flush once configs finish loading.
+        app.world_mut().resource_mut::<ConfigState>().phase =
+            crate::config::ConfigPhase::WaitingForData;
+        let srv: SocketAddr = "192.0.2.42:27960".parse().unwrap();
+        push_recent(
+            &mut app.world_mut().resource_mut::<BrowserExtras>().recent,
+            srv,
+            "^2Legacy Server",
+        );
+        app.update();
+        app.world_mut().resource_mut::<ConfigState>().phase =
+            crate::config::ConfigPhase::Executing;
+        app.update();
+        app.world_mut().resource_mut::<ConfigState>().phase = crate::config::ConfigPhase::Loaded;
+        app.update();
+
+        assert_eq!(read_list(&expected), vec![(srv, "^2Legacy Server".to_owned())]);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn internet_auto_refresh_ignores_manual_and_lan_rows() {
+        let mut browser = ServerBrowserState::default();
+        let mut extras = BrowserExtras::default();
+        let manual = entry("192.0.2.5:27960", "Recent", 2, 0);
+        let lan = entry("10.0.0.5:27960", "LAN", 1, 0);
+        browser.servers = vec![manual.clone(), lan.clone()];
+        extras.row_sources.insert(manual.address, ServerSource::Manual);
+        extras.row_sources.insert(lan.address, ServerSource::Lan);
+
+        assert!(internet_servers_empty(&browser, &extras));
+        assert!(!lan_servers_empty(&browser, &extras));
+        assert!(should_auto_refresh_master_list(
+            BrowserSource::Internet,
+            internet_servers_empty(&browser, &extras),
+            Some(Duration::from_secs(5)),
+        ));
+
+        let global = entry("192.0.2.6:27960", "Master", 10, 0);
+        browser.servers.push(global.clone());
+        extras.row_sources.insert(global.address, ServerSource::Global);
+        assert!(!internet_servers_empty(&browser, &extras));
     }
 }

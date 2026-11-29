@@ -3257,10 +3257,64 @@ fn entity_tag_model_paths<'a>(
     state: Option<&EntityState>,
     model_path: Option<&'a str>,
 ) -> [Option<&'a str>; 3] {
-    let m2 = state.and_then(|s| cs_tag_model_ref(session, s.modelindex2));
+    let m2 = state
+        .filter(|s| {
+            s.solid == SOLID_BMODEL
+                || matches!(
+                    s.e_type,
+                    ET_MOVER | ET_EXPLOSIVE | ET_ALARMBOX | ET_CONSTRUCTIBLE_MARKER
+                )
+        })
+        .and_then(|s| cs_tag_model_ref(session, s.modelindex2));
     let mp = model_path.filter(|p| is_renderable_model_path(p) || is_tag_file_path(p));
     let m1 = state.and_then(|s| cs_tag_model_ref(session, s.modelindex));
     [m2, mp, m1]
+}
+
+/// Stock W:ET tank-top MG42 base (`cgs.media.hMountedMG42Base`), whose `"tag_mg42nest"` elevates
+/// the gunner mount ~28 units above `tag_player`.
+const MOUNTED_MG42_BASE_MODEL: &str = "models/mapobjects/tanks_sd/mg42nestbase.md3";
+/// Stock W:ET tank-top MG42 nest (`cgs.media.hMountedMG42Nest`), whose `"tag_playerpo"` places
+/// the gunner behind the tank gun (~3 units above `tag_mg42nest`).
+const MOUNTED_MG42_NEST_MODEL: &str = "models/mapobjects/tanks_sd/mg42nest.md3";
+/// Exact `"tag_mg42nest"` origin from ET:Legacy `G_PositionEntityOnTag` (`g_main.c:3974`), used
+/// when `mg42nestbase.md3` is unavailable in the VFS.
+const MOUNTED_MG42_NEST_FALLBACK_ORIGIN: glam::Vec3 =
+    glam::Vec3::new(0.03125, -1.171875, 27.984375);
+/// Exact `"tag_playerpo"` origin from ET:Legacy `G_PositionEntityOnTag` (`g_main.c:3976`), used
+/// when `mg42nest.md3` is unavailable in the VFS.
+const MOUNTED_MG42_PLAYERPO_FALLBACK_ORIGIN: glam::Vec3 =
+    glam::Vec3::new(3.265625, -1.359375, 2.96875);
+
+/// Evaluates `tank->mountedMG42Player.origin` (`CG_AttachBitsToTank`, `cg_ents.c:3341-3386`):
+/// chains `tank`'s `tag_player` -> `mg42nestbase.md3` (`tag_mg42nest`) -> rotated `mg42nest.md3`
+/// (`tag_playerpo`) so mounted gunners sit in the cupola ~31 units above `tag_player` instead of
+/// inside the tank hull.
+fn mounted_tank_player_origin(
+    vfs: Option<&etgold_vfs::Vfs>,
+    assets: &mut LiveAssets,
+    tank_pose: (glam::Vec3, glam::Vec3),
+    tag_player: (glam::Vec3, glam::Mat3),
+    player_angles: glam::Vec3,
+) -> glam::Vec3 {
+    let tank_axis = angles_to_axis(tank_pose.1);
+    // 1. `CG_PositionEntityOnTag(mg42base, &ent, tagName, 0, NULL)`
+    let base_origin = tank_pose.0 + tank_axis * tag_player.0;
+    let base_axis = tank_axis * tag_player.1;
+
+    // 2. `CG_PositionRotatedEntityOnTag(mg42upper, mg42base, "tag_mg42nest")`
+    let (nest_origin, nest_axis) = vfs
+        .and_then(|vfs| assets.tag_pose(vfs, MOUNTED_MG42_BASE_MODEL, (0, 0, 0.0), "tag_mg42nest"))
+        .unwrap_or((MOUNTED_MG42_NEST_FALLBACK_ORIGIN, glam::Mat3::IDENTITY));
+    let upper_angles = glam::Vec3::new(-tank_pose.1.x, player_angles.y - tank_pose.1.y, 0.0);
+    let upper_origin = base_origin + base_axis * nest_origin;
+    let upper_axis = base_axis * nest_axis * angles_to_axis(upper_angles);
+
+    // 3. `CG_PositionEntityOnTag(player, mg42upper, "tag_playerpo", 0, NULL)`
+    let (playerpo_origin, _) = vfs
+        .and_then(|vfs| assets.tag_pose(vfs, MOUNTED_MG42_NEST_MODEL, (0, 0, 0.0), "tag_playerpo"))
+        .unwrap_or((MOUNTED_MG42_PLAYERPO_FALLBACK_ORIGIN, glam::Mat3::IDENTITY));
+    upper_origin + upper_axis * playerpo_origin
 }
 
 /// Evaluates `tag_name` on `target`'s render model / `.tag` file at its animated frame.
@@ -3383,32 +3437,43 @@ fn resolve_tag_attachment(
             }
         }
     }
-    if tag.is_none() && is_player {
-        // Never collapse a mounted player into `parent_origin` inside the solid tank hull:
-        // W:ET's server already networks the player's `tag_player` world position in `origin`.
-        out.insert(entity_num, Some(own_pose));
-        return Some(own_pose);
-    }
-    let pose = attach_to_tag(
-        anchor.0,
-        angles_to_axis(anchor.1),
-        tag,
-        *angles_deg,
-        ent.state.density != 0,
-        is_player,
-    );
+    let pose = if is_player {
+        let Some(tag_pose) = tag else {
+            // Never collapse a mounted player into `parent_origin` inside the solid tank hull:
+            // W:ET's server already networks the mounted gunner world position in `origin`.
+            out.insert(entity_num, Some(own_pose));
+            return Some(own_pose);
+        };
+        // `CG_Player` (`cg_players.c:2868`): third-person `EF_MOUNTEDTANK` gunners stand at
+        // `mountedMG42Player.origin` (`tag_player` -> `mg42nestbase` -> `mg42nest`), not raw
+        // `tag_player`.
+        (
+            mounted_tank_player_origin(ctx.vfs, assets, anchor, tag_pose, *angles_deg),
+            *angles_deg,
+        )
+    } else {
+        attach_to_tag(
+            anchor.0,
+            angles_to_axis(anchor.1),
+            tag,
+            *angles_deg,
+            ent.state.density != 0,
+            false,
+        )
+    };
     out.insert(entity_num, Some(pose));
     Some(pose)
 }
 
-/// World-space `tag_player` origin of a mounted tank gunner (`EF_MOUNTEDTANK`) from their
-/// `CS_TAGCONNECTS` parent tank (or an `EF_TAGCONNECT` turret/shell child carrying the tag),
-/// matching ET:Legacy `CG_CalcViewValues`'s `tank->mountedMG42Player.origin`.
+/// World-space `mountedMG42Player` origin of a mounted tank gunner (`EF_MOUNTEDTANK`) from their
+/// `CS_TAGCONNECTS` parent tank (or an `EF_TAGCONNECT` turret/shell child carrying `tag_player`),
+/// matching ET:Legacy `CG_AttachBitsToTank` / `CG_CalcViewValues`.
 fn resolve_mounted_tank_tag_origin(
     ctx: &TagAttachCtx<'_>,
     assets: &mut LiveAssets,
     out: &mut HashMap<i32, Option<(glam::Vec3, glam::Vec3)>>,
     client_num: i32,
+    player_angles: glam::Vec3,
 ) -> Option<glam::Vec3> {
     let cg_state = &ctx.session.cgame.state;
     let parent = cg_state.tag_parents.get(&client_num).copied()?;
@@ -3440,8 +3505,14 @@ fn resolve_mounted_tank_tag_origin(
             }
         }
     }
-    let (tag_origin, _) = tag?;
-    Some(anchor.0 + angles_to_axis(anchor.1) * tag_origin)
+    let tag_pose = tag?;
+    Some(mounted_tank_player_origin(
+        ctx.vfs,
+        assets,
+        anchor,
+        tag_pose,
+        player_angles,
+    ))
 }
 
 /// Unions two [`PvsCluster`] sets: an empty set means "outside clustered BSP / always visible",
@@ -3651,6 +3722,16 @@ pub fn sync_live_entities_system(
             scratch.syncs.insert(*entity_num, idx);
         }
     }
+    let camera_angles = frame
+        .output
+        .render
+        .iter()
+        .rev()
+        .find_map(|ev| match ev {
+            CGameRenderEvent::CameraUpdate { angles_deg, .. } => Some(*angles_deg),
+            _ => None,
+        })
+        .unwrap_or(ps.viewangles);
     let mounted_camera_tag = {
         let tag_ctx = TagAttachCtx {
             render: &frame.output.render,
@@ -3682,13 +3763,15 @@ pub fn sync_live_entities_system(
                     &mut world.assets,
                     &mut scratch.attached,
                     ps.client_num,
+                    camera_angles,
                 )
             })
             .flatten()
     };
-    // ET:Legacy `CG_CalcViewValues` (`cg_view.c`): lock first-person `EF_MOUNTEDTANK` cameras
-    // directly onto the rendered tank's `tag_player` world origin so the view and mounted tank MG
-    // viewmodel never drift or jitter relative to the tank / turret underneath.
+    // ET:Legacy `CG_CalcViewValues` (`cg_view.c:1435`): lock first-person `EF_MOUNTEDTANK` cameras
+    // directly onto the rendered tank's `mountedMG42Player.origin` (`tag_player` ->
+    // `mg42nestbase.md3` -> `mg42nest.md3`) so the view and mounted tank MG viewmodel sit at the
+    // cupola height and never drift or jitter relative to the tank / turret underneath.
     if let Some(tag_origin) = mounted_camera_tag {
         let delta = tag_origin - session.cgame.latest_view_base_origin();
         if delta != glam::Vec3::ZERO
@@ -6676,14 +6759,35 @@ mod tests {
         let mut assets = LiveAssets::default();
         let mut out = HashMap::new();
 
-        // Player 3 resolves onto tank 120's `tag_player` (+64 Z) even with `density & 2`.
+        // Player 3 resolves onto tank 120's `mountedMG42Player` (`tag_player` + `mg42nestbase`
+        // `tag_mg42nest` + rotated `mg42nest` `tag_playerpo`, ~31 units above `tag_player`) even
+        // with `density & 2`.
+        let expected_p3 = glam::Vec3::new(100.0, 200.0, 74.0)
+            + angles_to_axis(glam::Vec3::new(0.0, 90.0, 0.0)) * MOUNTED_MG42_NEST_FALLBACK_ORIGIN
+            + angles_to_axis(glam::Vec3::new(0.0, 45.0, 0.0))
+                * MOUNTED_MG42_PLAYERPO_FALLBACK_ORIGIN;
         let (p3_origin, p3_angles) =
             resolve_tag_attachment(&ctx, &mut assets, &mut out, 3, 0).expect("player 3 visible");
         assert!(
-            (p3_origin - glam::Vec3::new(100.0, 200.0, 74.0)).length() < 1e-3,
-            "got {p3_origin:?}"
+            (p3_origin - expected_p3).length() < 1e-3,
+            "got {p3_origin:?}, expected {expected_p3:?}"
         );
+        assert!((p3_origin.z - 104.953_125).abs() < 1e-3);
         assert!((p3_angles.y - 45.0).abs() < 1e-3);
+
+        // First-person `EF_MOUNTEDTANK` camera anchor matches `mountedMG42Player.origin` too.
+        let cam_origin = resolve_mounted_tank_tag_origin(
+            &ctx,
+            &mut assets,
+            &mut out,
+            3,
+            glam::Vec3::new(-10.0, 45.0, 0.0),
+        )
+        .expect("mounted tank camera origin");
+        assert!(
+            (cam_origin - expected_p3).length() < 1e-3,
+            "got {cam_origin:?}, expected {expected_p3:?}"
+        );
 
         // Player 4 keeps its networked `tag_player` pose instead of sinking into tank 121's origin.
         let (p4_origin, _) =
@@ -6694,6 +6798,52 @@ mod tests {
         let (p5_origin, _) =
             resolve_tag_attachment(&ctx, &mut assets, &mut out, 5, 0).expect("player 5 visible");
         assert!((p5_origin - glam::Vec3::new(500.0, 600.0, 74.0)).length() < 1e-3);
+
+        // When VFS carries `mg42nestbase` / `mg42nest` tag data, `mounted_tank_player_origin`
+        // evaluates both tags in sequence rather than the fallback offsets.
+        let write_single_tag = |rel: &str, tag_name: &str, origin: [f32; 3]| {
+            let mut buf = Vec::new();
+            buf.extend_from_slice(TAG_MAGIC_WET);
+            buf.extend_from_slice(&TAG_VERSION.to_le_bytes());
+            buf.extend_from_slice(&1_i32.to_le_bytes());
+            buf.extend_from_slice(&(16_i32 + 112_i32).to_le_bytes());
+            let mut tname = [0_u8; 64];
+            tname[..tag_name.len()].copy_from_slice(tag_name.as_bytes());
+            buf.extend_from_slice(&tname);
+            for v in origin {
+                buf.extend_from_slice(&v.to_le_bytes());
+            }
+            for v in [1.0_f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0] {
+                buf.extend_from_slice(&v.to_le_bytes());
+            }
+            std::fs::write(root.join("etmain").join(rel), &buf).expect("write sibling .tag");
+        };
+        write_single_tag(
+            "models/mapobjects/tanks_sd/mg42nestbase.tag",
+            "tag_mg42nest",
+            [0.0, 0.0, 28.0],
+        );
+        write_single_tag(
+            "models/mapobjects/tanks_sd/mg42nest.tag",
+            "tag_playerpo",
+            [4.0, 0.0, 3.0],
+        );
+        let vfs_with_nest = etgold_vfs::Vfs::mount(etgold_vfs::VfsConfig::new(&root, "", "etmain"))
+            .expect("remount temp VFS");
+        let mut nest_assets = LiveAssets::default();
+        let chained = mounted_tank_player_origin(
+            Some(&vfs_with_nest),
+            &mut nest_assets,
+            (glam::Vec3::new(10.0, 20.0, 30.0), glam::Vec3::new(0.0, 90.0, 0.0)),
+            (glam::Vec3::new(0.0, 0.0, 50.0), glam::Mat3::IDENTITY),
+            glam::Vec3::new(0.0, 0.0, 0.0),
+        );
+        // Tank at (10,20,30) yaw 90 + tag_player (0,0,50) + tag_mg42nest (0,0,28) +
+        // player aiming yaw 0 so tag_playerpo (4,0,3) shifts +4 X, +3 Z -> (14, 20, 111).
+        assert!(
+            (chained - glam::Vec3::new(14.0, 20.0, 111.0)).length() < 1e-3,
+            "got {chained:?}"
+        );
 
         // PVS cluster union keeps both rider and parent clusters.
         let merged = merge_pvs_clusters(
