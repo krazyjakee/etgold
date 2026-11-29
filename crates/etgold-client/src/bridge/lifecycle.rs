@@ -161,7 +161,13 @@ pub fn parse_arena(text: &str, map: &str) -> Option<(String, String)> {
                     .map(|(_, v)| v.replace('*', "\n"))
                     .unwrap_or_default()
             };
-            return Some((get("longname"), get("briefing")));
+            let briefing = get("briefing");
+            let description = if briefing.is_empty() {
+                get("description")
+            } else {
+                briefing
+            };
+            return Some((get("longname"), description));
         }
     }
     None
