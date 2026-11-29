@@ -51,6 +51,37 @@ pub const DEPLOY_SUBMIT_TIMEOUT_SECS: f64 = 3.0;
 /// Fallback message shown when a deploy submission times out without an explicit server reason.
 const DEFAULT_DEPLOY_REJECT_REASON: &str =
     "Server did not accept this deployment. Revise your choice and try again.";
+/// Minimum outer width of the guided Join Match modal (divides cleanly into 2, 3, and 4 columns).
+const JOIN_FLOW_MIN_WIDTH: f32 = 522.0;
+/// Maximum outer width of the guided Join Match modal (divides cleanly into 2, 3, and 4 columns).
+const JOIN_FLOW_MAX_WIDTH: f32 = 738.0;
+/// Horizontal padding consumed by `et_ingame_frame()` (`Margin::same(6)` -> 6px left + 6px right).
+const JOIN_FLOW_WINDOW_INSET: f32 = 12.0;
+/// Fixed column count for primary and secondary weapon cards so every class shares one grid.
+const WEAPON_GRID_COLS: usize = 3;
+/// Uniform gap between cards in the team and weapon grids.
+const CARD_GRID_GAP: f32 = 8.0;
+/// Uniform height of Step 1 team cards.
+const TEAM_CARD_HEIGHT: f32 = 158.0;
+/// Uniform height of Step 2 class rows.
+const CLASS_ROW_HEIGHT: f32 = 48.0;
+/// Uniform height of Step 3 primary weapon cards across all classes.
+const PRIMARY_CARD_HEIGHT: f32 = 88.0;
+/// Uniform height of Step 3 secondary weapon cards across all classes.
+const SECONDARY_CARD_HEIGHT: f32 = 52.0;
+/// Uniform height of top step progress chips.
+const STEP_CHIP_HEIGHT: f32 = 24.0;
+/// Uniform height of footer navigation buttons across all steps.
+const FOOTER_BUTTON_HEIGHT: f32 = 28.0;
+
+/// Computes a uniform integer-pixel card width for `cols` equal columns with `gap` spacing inside
+/// `available_width`, guaranteed never to overflow `available_width`.
+#[must_use]
+fn fixed_grid_card_width(available_width: f32, cols: usize, gap: f32) -> f32 {
+    let cols_f = cols.max(1) as f32;
+    let total_gap = gap * (cols.saturating_sub(1) as f32);
+    ((available_width - total_gap) / cols_f).floor().max(1.0)
+}
 
 /// Stable identity of one live server connection (unchanged across respawns and map transitions
 /// within the same connection, changed on disconnect or a fresh `connect`).
@@ -1045,7 +1076,10 @@ pub fn render_join_flow_system(
 
     let icons = &cache.icons;
     let viewport = ctx.content_rect().size();
-    let win_w = (viewport.x * 0.72).clamp(520.0, 740.0);
+    let win_w = (viewport.x * 0.72)
+        .clamp(JOIN_FLOW_MIN_WIDTH, JOIN_FLOW_MAX_WIDTH)
+        .floor();
+    let content_w = win_w - JOIN_FLOW_WINDOW_INSET;
     let mut open_classic_limbo = false;
     let mut emit_confirm = false;
 
@@ -1056,10 +1090,12 @@ pub fn render_join_flow_system(
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .collapsible(false)
         .resizable(false)
+        .default_width(win_w)
         .min_width(win_w)
         .max_width(win_w)
         .show(ctx, |ui| {
-            ui.set_width(win_w - 12.0);
+            ui.set_width(content_w);
+            ui.set_max_width(content_w);
             et_titlebar(ui, "JOIN MATCH", |ui| {
                 if et_button(ui, "LIMBO & MAP", egui::vec2(104.0, 18.0)).clicked() {
                     open_classic_limbo = true;
@@ -1146,10 +1182,11 @@ pub fn render_join_flow_system(
 /// Top 4-step breadcrumb strip (`1. TEAM > 2. CLASS > 3. WEAPON > 4. DEPLOY`).
 fn render_step_progress_bar(ui: &mut egui::Ui, join_flow: &mut JoinFlowState) {
     let active_num = join_flow.step.number();
-    let spacing = ui.spacing().item_spacing.x;
-    let chip_w = ((ui.available_width() - 3.0 * spacing) / 4.0).max(90.0);
+    let gap = 6.0;
+    let chip_w = fixed_grid_card_width(ui.available_width(), JoinStep::ALL.len(), gap);
 
     ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = gap;
         for step in JoinStep::ALL {
             let num = step.number();
             let is_active = step == join_flow.step;
@@ -1175,34 +1212,50 @@ fn render_step_progress_bar(ui: &mut egui::Ui, join_flow: &mut JoinFlowState) {
             } else {
                 egui_colors::TEXT_MUTED
             };
-            let text = if is_done {
-                format!("{num}. {} ✓", step.label())
-            } else {
-                format!("{num}. {}", step.label())
-            };
 
-            let resp = egui::Frame::new()
-                .fill(fill)
-                .stroke(stroke)
-                .corner_radius(egui::CornerRadius::ZERO)
-                .inner_margin(egui::Margin::symmetric(6, 4))
-                .show(ui, |ui| {
-                    ui.set_width((chip_w - 14.0).max(70.0));
-                    ui.vertical_centered(|ui| {
-                        ui.label(
-                            egui::RichText::new(text)
-                                .size(11.0)
-                                .strong()
-                                .color(text_color),
-                        );
-                    });
-                })
-                .response
-                .interact(if is_done {
-                    egui::Sense::click()
+            let sense = if is_done {
+                egui::Sense::click()
+            } else {
+                egui::Sense::hover()
+            };
+            let (rect, resp) =
+                ui.allocate_exact_size(egui::vec2(chip_w, STEP_CHIP_HEIGHT), sense);
+            let painter = ui.painter();
+            painter.rect_filled(rect, egui::CornerRadius::ZERO, fill);
+            painter.rect_stroke(
+                rect,
+                egui::CornerRadius::ZERO,
+                if is_done && resp.hovered() {
+                    egui::Stroke::new(1.0, egui_colors::ACCENT_GOLD)
                 } else {
-                    egui::Sense::hover()
-                });
+                    stroke
+                },
+                egui::StrokeKind::Inside,
+            );
+
+            let label = format!("{num}. {}", step.label());
+            let galley =
+                painter.layout_no_wrap(label, egui::FontId::proportional(11.0), text_color);
+            let text_w = galley.size().x;
+            let text_h = galley.size().y;
+            let check_w = if is_done { 10.0 } else { 0.0 };
+            let check_gap = if is_done { 5.0 } else { 0.0 };
+            let total_w = text_w + check_gap + check_w;
+            let start_x = rect.center().x - total_w * 0.5;
+            let text_pos = egui::pos2(start_x, rect.center().y - text_h * 0.5);
+            painter.galley(text_pos, galley, text_color);
+            if is_done {
+                // Bundled Noto Sans lacks the Unicode checkmark glyph, so draw a crisp vector tick.
+                let cx = start_x + text_w + check_gap;
+                let cy = rect.center().y;
+                let check_stroke = egui::Stroke::new(1.6, egui_colors::ACCENT_COMPATIBLE);
+                let p1 = egui::pos2(cx + 1.0, cy + 0.5);
+                let p2 = egui::pos2(cx + 3.8, cy + 3.5);
+                let p3 = egui::pos2(cx + 9.0, cy - 3.5);
+                painter.line_segment([p1, p2], check_stroke);
+                painter.line_segment([p2, p3], check_stroke);
+            }
+
             if is_done {
                 wire_ui_button_audio(ui, &resp, UiAudioCue::Select);
                 if resp.clicked() {
@@ -1252,10 +1305,11 @@ fn render_step_team(
         }
         ui.add_space(8.0);
 
-        let spacing = ui.spacing().item_spacing.x;
-        let card_w = ((ui.available_width() - 2.0 * spacing) / 3.0).max(140.0);
+        let gap = CARD_GRID_GAP;
+        let card_w = fixed_grid_card_width(ui.available_width(), 3, gap);
 
-        ui.horizontal_top(|ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
             for (team, accent, subtitle) in [
                 (
                     Team::Allies,
@@ -1285,84 +1339,88 @@ fn render_step_team(
                     egui::Stroke::new(1.0, egui_colors::ET_BORDER)
                 };
 
-                let resp = egui::Frame::new()
-                    .fill(fill)
-                    .stroke(stroke)
-                    .corner_radius(egui::CornerRadius::ZERO)
-                    .inner_margin(egui::Margin::same(10))
-                    .show(ui, |ui| {
-                        ui.set_width((card_w - 22.0).max(115.0));
-                        ui.set_min_height(142.0);
-                        ui.vertical_centered(|ui| {
-                            if let Some((tex, nat)) = icons.team_flag(team) {
-                                let sz = fit_image_size(nat, egui::vec2(68.0, 44.0));
-                                ui.add(egui::Image::new(egui::load::SizedTexture::new(tex, sz)));
-                            } else {
-                                let fallback = match team {
-                                    Team::Allies => "[ ALLIES ]",
-                                    Team::Axis => "[ AXIS ]",
-                                    Team::Spectator => "[ OBSERVER ]",
-                                };
-                                ui.add_space(10.0);
-                                ui.label(
-                                    egui::RichText::new(fallback)
-                                        .monospace()
-                                        .size(13.0)
-                                        .strong()
-                                        .color(accent),
-                                );
-                                ui.add_space(10.0);
-                            }
-                            ui.add_space(6.0);
-                            ui.label(
-                                egui::RichText::new(team.label().to_ascii_uppercase())
-                                    .size(14.5)
-                                    .strong()
-                                    .color(if blocked {
-                                        egui_colors::TEXT_MUTED
-                                    } else {
-                                        egui_colors::TEXT_PARCHMENT
-                                    }),
-                            );
-                            let count_label = match status {
-                                Some(s) => match s.max_players {
-                                    Some(cap) => format!("{} / {cap} players", s.count),
-                                    None => player_count_label(s.count),
-                                },
-                                None => spectator_count_label(avail.spectator_count),
-                            };
-                            ui.label(egui::RichText::new(count_label).size(11.5).color(accent));
-                            ui.add_space(4.0);
-                            if let Some(reason) = status.and_then(|s| s.reason.as_deref()) {
-                                ui.label(
-                                    egui::RichText::new(reason)
-                                        .size(10.5)
-                                        .color(egui_colors::ACCENT_CRIMSON),
-                                );
-                            } else {
-                                ui.label(
-                                    egui::RichText::new(subtitle)
-                                        .size(10.5)
-                                        .color(egui_colors::TEXT_MUTED),
-                                );
-                            }
-                        });
-                    })
-                    .response
-                    .interact(if blocked {
-                        egui::Sense::hover()
+                let sense = if blocked {
+                    egui::Sense::hover()
+                } else {
+                    egui::Sense::click()
+                };
+                let (rect, resp) =
+                    ui.allocate_exact_size(egui::vec2(card_w, TEAM_CARD_HEIGHT), sense);
+                let painter = ui.painter();
+                painter.rect_filled(rect, egui::CornerRadius::ZERO, fill);
+                painter.rect_stroke(
+                    rect,
+                    egui::CornerRadius::ZERO,
+                    if !blocked && !selected && resp.hovered() {
+                        egui::Stroke::new(1.5, accent)
                     } else {
-                        egui::Sense::click()
-                    });
+                        stroke
+                    },
+                    egui::StrokeKind::Inside,
+                );
 
-                if !blocked && !selected && resp.hovered() {
-                    ui.painter().rect_stroke(
-                        resp.rect,
-                        egui::CornerRadius::ZERO,
-                        egui::Stroke::new(1.5, accent),
-                        egui::StrokeKind::Inside,
+                let inner = rect.shrink(10.0);
+                let flag_slot =
+                    egui::Rect::from_min_size(inner.min, egui::vec2(inner.width(), 46.0));
+                paint_team_flag_in_slot(
+                    painter,
+                    flag_slot,
+                    icons,
+                    team,
+                    egui::vec2(68.0, 44.0),
+                    accent,
+                    blocked,
+                );
+
+                let text_rect = egui::Rect::from_min_max(
+                    egui::pos2(inner.left(), flag_slot.bottom() + 6.0),
+                    inner.max,
+                );
+                let mut card_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(text_rect)
+                        .layout(egui::Layout::top_down(egui::Align::Center)),
+                );
+                card_ui.set_clip_rect(rect.intersect(ui.clip_rect()));
+                card_ui.label(
+                    egui::RichText::new(team.label().to_ascii_uppercase())
+                        .size(14.5)
+                        .strong()
+                        .color(if blocked {
+                            egui_colors::TEXT_MUTED
+                        } else {
+                            egui_colors::TEXT_PARCHMENT
+                        }),
+                );
+                let count_label = match status {
+                    Some(s) => match s.max_players {
+                        Some(cap) => format!("{} / {cap} players", s.count),
+                        None => player_count_label(s.count),
+                    },
+                    None => spectator_count_label(avail.spectator_count),
+                };
+                card_ui.label(egui::RichText::new(count_label).size(11.5).color(accent));
+                card_ui.add_space(4.0);
+                if let Some(reason) = status.and_then(|s| s.reason.as_deref()) {
+                    card_ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(reason)
+                                .size(10.5)
+                                .color(egui_colors::ACCENT_CRIMSON),
+                        )
+                        .wrap_mode(egui::TextWrapMode::Wrap),
+                    );
+                } else {
+                    card_ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(subtitle)
+                                .size(10.5)
+                                .color(egui_colors::TEXT_MUTED),
+                        )
+                        .wrap_mode(egui::TextWrapMode::Wrap),
                     );
                 }
+
                 wire_ui_button_audio(ui, &resp, UiAudioCue::Select);
 
                 if resp.clicked() {
@@ -1380,7 +1438,8 @@ fn render_step_team(
         ui.add_space(6.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let next_label = format!("CONTINUE AS {} >", team.label().to_ascii_uppercase());
-            if et_primary_button(ui, &next_label, egui::vec2(190.0, 26.0)).clicked() {
+            if et_primary_button(ui, &next_label, egui::vec2(190.0, FOOTER_BUTTON_HEIGHT)).clicked()
+            {
                 join_flow.advance_step(limbo, cgame_state, avail);
             }
         });
@@ -1405,6 +1464,7 @@ fn render_step_class(
     ui.add_space(5.0);
 
     et_subwindow(ui, "STEP 2 — CHOOSE YOUR CLASS", |ui| {
+        let row_w = ui.available_width();
         for (idx, class) in PlayerClass::ALL.into_iter().enumerate() {
             let selected = limbo.selected_class == class;
             let limit = limbo_avail.map(|a| a.classes[class_index(class)]);
@@ -1420,84 +1480,83 @@ fn render_step_class(
                 egui::Stroke::new(1.0, egui_colors::ET_BORDER)
             };
 
-            let resp = egui::Frame::new()
-                .fill(fill)
-                .stroke(stroke)
-                .corner_radius(egui::CornerRadius::ZERO)
-                .inner_margin(egui::Margin::symmetric(8, 6))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        if let Some((tex, _)) = icons.class_icon(class) {
-                            ui.add(egui::Image::new(egui::load::SizedTexture::new(
-                                tex,
-                                egui::vec2(28.0, 28.0),
-                            )));
-                        } else {
-                            ui.label(
-                                egui::RichText::new(class_fallback_badge(class))
-                                    .monospace()
-                                    .size(14.0)
-                                    .strong()
-                                    .color(egui_colors::ACCENT_GOLD),
-                            );
-                        }
-                        ui.add_space(6.0);
-                        ui.vertical(|ui| {
-                            let badge = limit.as_ref().map(limit_badge).unwrap_or_default();
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    egui::RichText::new(class.label())
-                                        .size(13.0)
-                                        .strong()
-                                        .color(if disabled {
-                                            egui_colors::TEXT_MUTED
-                                        } else if selected {
-                                            egui_colors::ACCENT_GOLD
-                                        } else {
-                                            egui_colors::TEXT_PARCHMENT
-                                        }),
-                                );
-                                if !badge.is_empty() {
-                                    let badge_text = if disabled {
-                                        format!("FULL ({badge})")
-                                    } else {
-                                        badge
-                                    };
-                                    ui.label(
-                                        egui::RichText::new(badge_text).size(11.0).strong().color(
-                                            if disabled {
-                                                egui_colors::ACCENT_CRIMSON
-                                            } else {
-                                                egui_colors::TEXT_MUTED
-                                            },
-                                        ),
-                                    );
-                                }
-                            });
-                            ui.label(
-                                egui::RichText::new(class.role_summary())
-                                    .size(11.0)
-                                    .color(egui_colors::TEXT_MUTED),
-                            );
-                        });
-                    });
-                })
-                .response
-                .interact(if disabled {
-                    egui::Sense::hover()
+            let sense = if disabled {
+                egui::Sense::hover()
+            } else {
+                egui::Sense::click()
+            };
+            let (rect, resp) =
+                ui.allocate_exact_size(egui::vec2(row_w, CLASS_ROW_HEIGHT), sense);
+            let painter = ui.painter();
+            painter.rect_filled(rect, egui::CornerRadius::ZERO, fill);
+            painter.rect_stroke(
+                rect,
+                egui::CornerRadius::ZERO,
+                if !selected && !disabled && resp.hovered() {
+                    egui::Stroke::new(1.0, egui_colors::ACCENT_GOLD)
                 } else {
-                    egui::Sense::click()
-                });
+                    stroke
+                },
+                egui::StrokeKind::Inside,
+            );
 
-            if !selected && !disabled && resp.hovered() {
-                ui.painter().rect_stroke(
-                    resp.rect,
-                    egui::CornerRadius::ZERO,
-                    egui::Stroke::new(1.0, egui_colors::ACCENT_GOLD),
-                    egui::StrokeKind::Inside,
+            let inner = rect.shrink2(egui::vec2(8.0, 6.0));
+            let icon_slot =
+                egui::Rect::from_min_size(inner.min, egui::vec2(32.0, inner.height()));
+            paint_class_icon_in_slot(painter, icon_slot, icons, class, 28.0, disabled);
+
+            let text_rect = egui::Rect::from_min_max(
+                egui::pos2(icon_slot.right() + 8.0, inner.top()),
+                inner.max,
+            );
+            let mut row_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(text_rect)
+                    .layout(egui::Layout::top_down(egui::Align::Min)),
+            );
+            row_ui.set_clip_rect(rect.intersect(ui.clip_rect()));
+            row_ui.spacing_mut().item_spacing.y = 2.0;
+
+            let badge = limit.as_ref().map(limit_badge).unwrap_or_default();
+            row_ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(class.label())
+                        .size(13.0)
+                        .strong()
+                        .color(if disabled {
+                            egui_colors::TEXT_MUTED
+                        } else if selected {
+                            egui_colors::ACCENT_GOLD
+                        } else {
+                            egui_colors::TEXT_PARCHMENT
+                        }),
                 );
-            }
+                if !badge.is_empty() {
+                    let badge_text = if disabled {
+                        format!("FULL ({badge})")
+                    } else {
+                        badge
+                    };
+                    ui.label(
+                        egui::RichText::new(badge_text).size(11.0).strong().color(
+                            if disabled {
+                                egui_colors::ACCENT_CRIMSON
+                            } else {
+                                egui_colors::TEXT_MUTED
+                            },
+                        ),
+                    );
+                }
+            });
+            row_ui.add(
+                egui::Label::new(
+                    egui::RichText::new(class.role_summary())
+                        .size(11.0)
+                        .color(egui_colors::TEXT_MUTED),
+                )
+                .wrap_mode(egui::TextWrapMode::Wrap),
+            );
+
             wire_ui_button_audio(ui, &resp, UiAudioCue::Select);
 
             if resp.clicked() {
@@ -1514,11 +1573,17 @@ fn render_step_class(
 
     ui.add_space(6.0);
     ui.horizontal(|ui| {
-        if et_button(ui, "< BACK", egui::vec2(110.0, 26.0)).clicked() {
+        if et_button(ui, "< BACK", egui::vec2(110.0, FOOTER_BUTTON_HEIGHT)).clicked() {
             join_flow.go_back();
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if et_primary_button(ui, "NEXT: WEAPON >", egui::vec2(160.0, 26.0)).clicked() {
+            if et_primary_button(
+                ui,
+                "NEXT: WEAPON >",
+                egui::vec2(160.0, FOOTER_BUTTON_HEIGHT),
+            )
+            .clicked()
+            {
                 join_flow.advance_step(limbo, cgame_state, team_avail);
             }
         });
@@ -1542,81 +1607,121 @@ fn render_step_weapon(
 
     et_subwindow(ui, "STEP 3 — PRIMARY WEAPON", |ui| {
         let weapons = limbo.primary_weapons();
-        ui.horizontal_wrapped(|ui| {
-            for &weapon in weapons {
-                let selected = limbo.selected_weapon == weapon;
-                let limit = cgame_state.and_then(|s| weapon_limit(s, limbo, weapon));
-                let disabled = !selected && limit.is_some_and(|l| l.disabled);
-                let badge = limit.as_ref().map(limit_badge).unwrap_or_default();
-                let fill = if selected {
-                    egui_colors::ET_BUTTON_PRIMARY
-                } else {
-                    egui_colors::ET_BUTTON_BG
-                };
-                let stroke = if selected {
-                    egui::Stroke::new(1.5, egui_colors::ACCENT_GOLD)
-                } else {
-                    egui::Stroke::new(1.0, egui_colors::ET_BORDER)
-                };
+        let gap = CARD_GRID_GAP;
+        let card_w = fixed_grid_card_width(ui.available_width(), WEAPON_GRID_COLS, gap);
 
-                let resp = egui::Frame::new()
-                    .fill(fill)
-                    .stroke(stroke)
-                    .corner_radius(egui::CornerRadius::ZERO)
-                    .inner_margin(egui::Margin::symmetric(10, 7))
-                    .show(ui, |ui| {
-                        ui.set_min_width(150.0);
-                        ui.vertical_centered(|ui| {
-                            render_weapon_graphic_or_fallback(
-                                ui,
-                                icons,
-                                weapon,
-                                egui::vec2(72.0, 28.0),
-                            );
-                            ui.add_space(4.0);
-                            let label = if badge.is_empty() {
-                                weapon.to_owned()
-                            } else if disabled {
-                                format!("{weapon} (FULL {badge})")
-                            } else {
-                                format!("{weapon} ({badge})")
-                            };
-                            ui.label(egui::RichText::new(label).size(11.5).strong().color(
-                                if disabled {
-                                    egui_colors::TEXT_MUTED
-                                } else if selected {
-                                    egui_colors::ACCENT_GOLD
-                                } else {
-                                    egui_colors::TEXT_PARCHMENT
-                                },
-                            ));
-                        });
-                    })
-                    .response
-                    .interact(if disabled {
+        for (row_idx, row_weapons) in weapons.chunks(WEAPON_GRID_COLS).enumerate() {
+            if row_idx > 0 {
+                ui.add_space(gap);
+            }
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for &weapon in row_weapons {
+                    let selected = limbo.selected_weapon == weapon;
+                    let limit = cgame_state.and_then(|s| weapon_limit(s, limbo, weapon));
+                    let disabled = !selected && limit.is_some_and(|l| l.disabled);
+                    let badge = limit.as_ref().map(limit_badge).unwrap_or_default();
+                    let fill = if selected {
+                        egui_colors::ET_BUTTON_PRIMARY
+                    } else {
+                        egui_colors::ET_BUTTON_BG
+                    };
+                    let stroke = if selected {
+                        egui::Stroke::new(1.5, egui_colors::ACCENT_GOLD)
+                    } else {
+                        egui::Stroke::new(1.0, egui_colors::ET_BORDER)
+                    };
+
+                    let sense = if disabled {
                         egui::Sense::hover()
                     } else {
                         egui::Sense::click()
-                    });
-
-                if !selected && !disabled && resp.hovered() {
-                    ui.painter().rect_stroke(
-                        resp.rect,
+                    };
+                    let (rect, resp) =
+                        ui.allocate_exact_size(egui::vec2(card_w, PRIMARY_CARD_HEIGHT), sense);
+                    let painter = ui.painter();
+                    painter.rect_filled(rect, egui::CornerRadius::ZERO, fill);
+                    painter.rect_stroke(
+                        rect,
                         egui::CornerRadius::ZERO,
-                        egui::Stroke::new(1.0, egui_colors::ACCENT_GOLD),
+                        if !selected && !disabled && resp.hovered() {
+                            egui::Stroke::new(1.0, egui_colors::ACCENT_GOLD)
+                        } else {
+                            stroke
+                        },
                         egui::StrokeKind::Inside,
                     );
-                }
-                wire_ui_button_audio(ui, &resp, UiAudioCue::Select);
 
-                if resp.clicked() {
-                    join_flow.select_weapon(weapon, limbo, cgame_state);
+                    let inner = rect.shrink2(egui::vec2(8.0, 8.0));
+                    let icon_slot =
+                        egui::Rect::from_min_size(inner.min, egui::vec2(inner.width(), 34.0));
+                    paint_weapon_graphic_in_slot(
+                        painter,
+                        icon_slot,
+                        icons,
+                        weapon,
+                        egui::vec2(84.0, 30.0),
+                        disabled,
+                    );
+
+                    let text_rect = egui::Rect::from_min_max(
+                        egui::pos2(inner.left(), icon_slot.bottom() + 4.0),
+                        inner.max,
+                    );
+                    let mut card_ui = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(text_rect)
+                            .layout(egui::Layout::top_down(egui::Align::Center)),
+                    );
+                    card_ui.set_clip_rect(rect.intersect(ui.clip_rect()));
+                    card_ui.spacing_mut().item_spacing.y = 2.0;
+                    if badge.is_empty() && text_rect.width() >= 170.0 {
+                        card_ui.add_space(((text_rect.height() - 16.0) * 0.5).max(0.0));
+                    }
+                    card_ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(weapon).size(11.5).strong().color(if disabled {
+                                egui_colors::TEXT_MUTED
+                            } else if selected {
+                                egui_colors::ACCENT_GOLD
+                            } else {
+                                egui_colors::TEXT_PARCHMENT
+                            }),
+                        )
+                        .wrap_mode(egui::TextWrapMode::Wrap),
+                    );
+                    if !badge.is_empty() {
+                        let badge_text = if disabled {
+                            format!("FULL ({badge})")
+                        } else {
+                            badge
+                        };
+                        card_ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(badge_text).size(10.0).strong().color(
+                                    if disabled {
+                                        egui_colors::ACCENT_CRIMSON
+                                    } else {
+                                        egui_colors::TEXT_MUTED
+                                    },
+                                ),
+                            )
+                            .wrap_mode(egui::TextWrapMode::Wrap),
+                        );
+                    }
+
+                    wire_ui_button_audio(ui, &resp, UiAudioCue::Select);
+
+                    if resp.clicked() {
+                        join_flow.select_weapon(weapon, limbo, cgame_state);
+                    }
+                    if resp.double_clicked() && join_flow.select_weapon(weapon, limbo, cgame_state)
+                    {
+                        join_flow.advance_step(limbo, cgame_state, team_avail);
+                    }
                 }
-                if resp.double_clicked() && join_flow.select_weapon(weapon, limbo, cgame_state) {
-                    join_flow.advance_step(limbo, cgame_state, team_avail);
-                }
-            }
-        });
+            });
+        }
     });
 
     ui.add_space(5.0);
@@ -1626,97 +1731,133 @@ fn render_step_weapon(
         let primary =
             weapon_number_in_game(limbo, &limbo.selected_weapon).unwrap_or(WeaponId::None);
         let current = limbo_secondary(limbo, team, class, primary, skills);
+        let secondaries = secondary_weapons_for(team, class);
+        let gap = CARD_GRID_GAP;
+        let card_w = fixed_grid_card_width(ui.available_width(), WEAPON_GRID_COLS, gap);
 
-        ui.horizontal_wrapped(|ui| {
-            for entry in secondary_weapons_for(team, class) {
-                let weapon = entry.0;
-                let skill_ok = secondary_unlocked(&entry, skills);
-                let same_as_primary = weapon == primary;
-                let unlocked = skill_ok && !same_as_primary;
-                let selected = weapon == current;
-                let name = weapon_def(weapon).name;
-                let fill = if selected {
-                    egui_colors::ET_BUTTON_PRIMARY
-                } else {
-                    egui_colors::ET_BUTTON_BG
-                };
-                let stroke = if selected {
-                    egui::Stroke::new(1.5, egui_colors::ACCENT_GOLD)
-                } else {
-                    egui::Stroke::new(1.0, egui_colors::ET_BORDER)
-                };
+        for (row_idx, row_entries) in secondaries.chunks(WEAPON_GRID_COLS).enumerate() {
+            if row_idx > 0 {
+                ui.add_space(gap);
+            }
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for &entry in row_entries {
+                    let weapon = entry.0;
+                    let skill_ok = secondary_unlocked(&entry, skills);
+                    let same_as_primary = weapon == primary;
+                    let unlocked = skill_ok && !same_as_primary;
+                    let selected = weapon == current;
+                    let name = weapon_def(weapon).name;
+                    let fill = if selected {
+                        egui_colors::ET_BUTTON_PRIMARY
+                    } else {
+                        egui_colors::ET_BUTTON_BG
+                    };
+                    let stroke = if selected {
+                        egui::Stroke::new(1.5, egui_colors::ACCENT_GOLD)
+                    } else {
+                        egui::Stroke::new(1.0, egui_colors::ET_BORDER)
+                    };
 
-                let resp = egui::Frame::new()
-                    .fill(fill)
-                    .stroke(stroke)
-                    .corner_radius(egui::CornerRadius::ZERO)
-                    .inner_margin(egui::Margin::symmetric(8, 5))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            if let Some((tex, nat)) = icons.weapon_icon(name) {
-                                let sz = fit_image_size(nat, egui::vec2(44.0, 18.0));
-                                ui.add(egui::Image::new(egui::load::SizedTexture::new(tex, sz)));
-                            }
-                            ui.vertical(|ui| {
-                                ui.label(egui::RichText::new(name).size(11.5).strong().color(
-                                    if !unlocked {
-                                        egui_colors::TEXT_MUTED
-                                    } else if selected {
-                                        egui_colors::ACCENT_GOLD
-                                    } else {
-                                        egui_colors::TEXT_PARCHMENT
-                                    },
-                                ));
-                                if !skill_ok {
-                                    ui.label(
-                                        egui::RichText::new(format!(
-                                            "Requires {} Lv{}",
-                                            skill_label(entry.1),
-                                            entry.2
-                                        ))
-                                        .size(9.5)
-                                        .color(egui_colors::TEXT_MUTED),
-                                    );
-                                } else if same_as_primary {
-                                    ui.label(
-                                        egui::RichText::new("Equipped as primary")
-                                            .size(9.5)
-                                            .color(egui_colors::TEXT_MUTED),
-                                    );
-                                }
-                            });
-                        });
-                    })
-                    .response
-                    .interact(if unlocked {
+                    let sense = if unlocked {
                         egui::Sense::click()
                     } else {
                         egui::Sense::hover()
-                    });
-
-                if unlocked && !selected && resp.hovered() {
-                    ui.painter().rect_stroke(
-                        resp.rect,
+                    };
+                    let (rect, resp) =
+                        ui.allocate_exact_size(egui::vec2(card_w, SECONDARY_CARD_HEIGHT), sense);
+                    let painter = ui.painter();
+                    painter.rect_filled(rect, egui::CornerRadius::ZERO, fill);
+                    painter.rect_stroke(
+                        rect,
                         egui::CornerRadius::ZERO,
-                        egui::Stroke::new(1.0, egui_colors::ACCENT_GOLD),
+                        if unlocked && !selected && resp.hovered() {
+                            egui::Stroke::new(1.0, egui_colors::ACCENT_GOLD)
+                        } else {
+                            stroke
+                        },
                         egui::StrokeKind::Inside,
                     );
+
+                    let inner = rect.shrink2(egui::vec2(8.0, 6.0));
+                    let icon_slot =
+                        egui::Rect::from_min_size(inner.min, egui::vec2(42.0, inner.height()));
+                    paint_weapon_graphic_in_slot(
+                        painter,
+                        icon_slot,
+                        icons,
+                        name,
+                        egui::vec2(40.0, 20.0),
+                        !unlocked,
+                    );
+
+                    let subtitle = if !skill_ok {
+                        Some(format!("Requires {} Lv{}", skill_label(entry.1), entry.2))
+                    } else if same_as_primary {
+                        Some("Equipped as primary".to_owned())
+                    } else {
+                        None
+                    };
+                    let text_rect = egui::Rect::from_min_max(
+                        egui::pos2(icon_slot.right() + 6.0, inner.top()),
+                        inner.max,
+                    );
+                    let mut card_ui = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(text_rect)
+                            .layout(egui::Layout::top_down(egui::Align::Min)),
+                    );
+                    card_ui.set_clip_rect(rect.intersect(ui.clip_rect()));
+                    card_ui.spacing_mut().item_spacing.y = 2.0;
+                    if text_rect.width() >= 130.0 {
+                        let block_h = if subtitle.is_some() { 29.0 } else { 15.0 };
+                        card_ui.add_space(((text_rect.height() - block_h) * 0.5).max(0.0));
+                    }
+                    card_ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(name).size(11.5).strong().color(if !unlocked {
+                                egui_colors::TEXT_MUTED
+                            } else if selected {
+                                egui_colors::ACCENT_GOLD
+                            } else {
+                                egui_colors::TEXT_PARCHMENT
+                            }),
+                        )
+                        .wrap_mode(egui::TextWrapMode::Wrap),
+                    );
+                    if let Some(sub) = subtitle {
+                        card_ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(sub)
+                                    .size(9.5)
+                                    .color(egui_colors::TEXT_MUTED),
+                            )
+                            .wrap_mode(egui::TextWrapMode::Wrap),
+                        );
+                    }
+
+                    wire_ui_button_audio(ui, &resp, UiAudioCue::Select);
+                    if unlocked && resp.clicked() {
+                        join_flow.select_secondary(weapon, limbo);
+                    }
                 }
-                wire_ui_button_audio(ui, &resp, UiAudioCue::Select);
-                if unlocked && resp.clicked() {
-                    join_flow.select_secondary(weapon, limbo);
-                }
-            }
-        });
+            });
+        }
     });
 
     ui.add_space(6.0);
     ui.horizontal(|ui| {
-        if et_button(ui, "< BACK", egui::vec2(110.0, 26.0)).clicked() {
+        if et_button(ui, "< BACK", egui::vec2(110.0, FOOTER_BUTTON_HEIGHT)).clicked() {
             join_flow.go_back();
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if et_primary_button(ui, "NEXT: DEPLOY >", egui::vec2(160.0, 26.0)).clicked() {
+            if et_primary_button(
+                ui,
+                "NEXT: DEPLOY >",
+                egui::vec2(160.0, FOOTER_BUTTON_HEIGHT),
+            )
+            .clicked()
+            {
                 join_flow.advance_step(limbo, cgame_state, team_avail);
             }
         });
@@ -1754,99 +1895,187 @@ fn render_step_deploy(
     let blocker = deploy_blocker_reason(limbo, chosen_team, cgame_state, team_avail);
 
     et_subwindow(ui, "STEP 4 — REVIEW & DEPLOY", |ui| {
+        let col_gap = 12.0;
+        let col_w = fixed_grid_card_width(ui.available_width(), 2, col_gap);
+
         ui.horizontal(|ui| {
-            if let Some((tex, nat)) = icons.team_flag(chosen_team) {
-                let sz = fit_image_size(nat, egui::vec2(38.0, 26.0));
-                ui.add(egui::Image::new(egui::load::SizedTexture::new(tex, sz)));
-            }
-            ui.vertical(|ui| {
-                ui.label(
-                    egui::RichText::new("TEAM")
-                        .size(9.5)
-                        .color(egui_colors::TEXT_MUTED),
-                );
-                ui.label(
-                    egui::RichText::new(chosen_team.label().to_ascii_uppercase())
-                        .size(13.5)
-                        .strong()
-                        .color(team_egui_color(chosen_team)),
-                );
-            });
-            ui.add_space(16.0);
-            if let Some((tex, _)) = icons.class_icon(limbo.selected_class) {
-                ui.add(egui::Image::new(egui::load::SizedTexture::new(
-                    tex,
-                    egui::vec2(28.0, 28.0),
-                )));
-            } else {
-                ui.label(
-                    egui::RichText::new(class_fallback_badge(limbo.selected_class))
-                        .monospace()
-                        .size(13.5)
-                        .strong()
-                        .color(egui_colors::ACCENT_GOLD),
-                );
-            }
-            ui.vertical(|ui| {
-                ui.label(
-                    egui::RichText::new("CLASS")
-                        .size(9.5)
-                        .color(egui_colors::TEXT_MUTED),
-                );
-                ui.label(
-                    egui::RichText::new(limbo.selected_class.label())
-                        .size(13.5)
-                        .strong()
-                        .color(egui_colors::TEXT_PARCHMENT),
-                );
-            });
+            ui.spacing_mut().item_spacing.x = col_gap;
+
+            // Left column: TEAM
+            let (team_rect, _) =
+                ui.allocate_exact_size(egui::vec2(col_w, 36.0), egui::Sense::hover());
+            let flag_slot =
+                egui::Rect::from_min_size(team_rect.min, egui::vec2(42.0, team_rect.height()));
+            paint_team_flag_in_slot(
+                ui.painter(),
+                flag_slot,
+                icons,
+                chosen_team,
+                egui::vec2(38.0, 26.0),
+                team_egui_color(chosen_team),
+                false,
+            );
+            let mut team_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(egui::Rect::from_min_max(
+                        egui::pos2(flag_slot.right() + 8.0, team_rect.top()),
+                        team_rect.max,
+                    ))
+                    .layout(egui::Layout::top_down(egui::Align::Min)),
+            );
+            team_ui.set_clip_rect(team_rect.intersect(ui.clip_rect()));
+            team_ui.spacing_mut().item_spacing.y = 1.0;
+            team_ui.label(
+                egui::RichText::new("TEAM")
+                    .size(9.5)
+                    .color(egui_colors::TEXT_MUTED),
+            );
+            team_ui.label(
+                egui::RichText::new(chosen_team.label().to_ascii_uppercase())
+                    .size(13.5)
+                    .strong()
+                    .color(team_egui_color(chosen_team)),
+            );
+
+            // Right column: CLASS
+            let (class_rect, _) =
+                ui.allocate_exact_size(egui::vec2(col_w, 36.0), egui::Sense::hover());
+            let class_slot =
+                egui::Rect::from_min_size(class_rect.min, egui::vec2(32.0, class_rect.height()));
+            paint_class_icon_in_slot(
+                ui.painter(),
+                class_slot,
+                icons,
+                limbo.selected_class,
+                28.0,
+                false,
+            );
+            let mut class_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(egui::Rect::from_min_max(
+                        egui::pos2(class_slot.right() + 8.0, class_rect.top()),
+                        class_rect.max,
+                    ))
+                    .layout(egui::Layout::top_down(egui::Align::Min)),
+            );
+            class_ui.set_clip_rect(class_rect.intersect(ui.clip_rect()));
+            class_ui.spacing_mut().item_spacing.y = 1.0;
+            class_ui.label(
+                egui::RichText::new("CLASS")
+                    .size(9.5)
+                    .color(egui_colors::TEXT_MUTED),
+            );
+            class_ui.label(
+                egui::RichText::new(limbo.selected_class.label())
+                    .size(13.5)
+                    .strong()
+                    .color(egui_colors::TEXT_PARCHMENT),
+            );
         });
 
         ui.add_space(6.0);
         ui.separator();
         ui.add_space(6.0);
 
-        ui.horizontal_wrapped(|ui| {
-            ui.vertical(|ui| {
-                ui.label(
-                    egui::RichText::new("PRIMARY WEAPON")
-                        .size(9.5)
-                        .color(egui_colors::TEXT_MUTED),
-                );
-                ui.horizontal(|ui| {
-                    render_weapon_graphic_or_fallback(
-                        ui,
-                        icons,
-                        &limbo.selected_weapon,
-                        egui::vec2(56.0, 22.0),
-                    );
-                    ui.label(
-                        egui::RichText::new(&limbo.selected_weapon)
-                            .size(12.5)
-                            .strong()
-                            .color(egui_colors::ACCENT_GOLD),
-                    );
-                });
-            });
-            ui.add_space(20.0);
-            ui.vertical(|ui| {
-                ui.label(
-                    egui::RichText::new("SECONDARY WEAPON")
-                        .size(9.5)
-                        .color(egui_colors::TEXT_MUTED),
-                );
-                ui.horizontal(|ui| {
-                    if let Some((tex, nat)) = icons.weapon_icon(secondary_name) {
-                        let sz = fit_image_size(nat, egui::vec2(44.0, 18.0));
-                        ui.add(egui::Image::new(egui::load::SizedTexture::new(tex, sz)));
-                    }
-                    ui.label(
-                        egui::RichText::new(secondary_name)
-                            .size(12.0)
-                            .color(egui_colors::TEXT_PARCHMENT),
-                    );
-                });
-            });
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = col_gap;
+
+            // Left column: PRIMARY WEAPON
+            let (pri_rect, _) =
+                ui.allocate_exact_size(egui::vec2(col_w, 44.0), egui::Sense::hover());
+            let mut pri_hdr = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(egui::Rect::from_min_size(
+                        pri_rect.min,
+                        egui::vec2(pri_rect.width(), 14.0),
+                    ))
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            );
+            pri_hdr.label(
+                egui::RichText::new("PRIMARY WEAPON")
+                    .size(9.5)
+                    .color(egui_colors::TEXT_MUTED),
+            );
+            let pri_body = egui::Rect::from_min_max(
+                egui::pos2(pri_rect.left(), pri_rect.top() + 16.0),
+                pri_rect.max,
+            );
+            let pri_slot =
+                egui::Rect::from_min_size(pri_body.min, egui::vec2(60.0, pri_body.height()));
+            paint_weapon_graphic_in_slot(
+                ui.painter(),
+                pri_slot,
+                icons,
+                &limbo.selected_weapon,
+                egui::vec2(56.0, 22.0),
+                false,
+            );
+            let mut pri_text = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(egui::Rect::from_min_max(
+                        egui::pos2(pri_slot.right() + 8.0, pri_body.top()),
+                        pri_body.max,
+                    ))
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            );
+            pri_text.set_clip_rect(pri_rect.intersect(ui.clip_rect()));
+            pri_text.add(
+                egui::Label::new(
+                    egui::RichText::new(&limbo.selected_weapon)
+                        .size(12.5)
+                        .strong()
+                        .color(egui_colors::ACCENT_GOLD),
+                )
+                .wrap_mode(egui::TextWrapMode::Wrap),
+            );
+
+            // Right column: SECONDARY WEAPON
+            let (sec_rect, _) =
+                ui.allocate_exact_size(egui::vec2(col_w, 44.0), egui::Sense::hover());
+            let mut sec_hdr = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(egui::Rect::from_min_size(
+                        sec_rect.min,
+                        egui::vec2(sec_rect.width(), 14.0),
+                    ))
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            );
+            sec_hdr.label(
+                egui::RichText::new("SECONDARY WEAPON")
+                    .size(9.5)
+                    .color(egui_colors::TEXT_MUTED),
+            );
+            let sec_body = egui::Rect::from_min_max(
+                egui::pos2(sec_rect.left(), sec_rect.top() + 16.0),
+                sec_rect.max,
+            );
+            let sec_slot =
+                egui::Rect::from_min_size(sec_body.min, egui::vec2(48.0, sec_body.height()));
+            paint_weapon_graphic_in_slot(
+                ui.painter(),
+                sec_slot,
+                icons,
+                secondary_name,
+                egui::vec2(44.0, 18.0),
+                false,
+            );
+            let mut sec_text = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(egui::Rect::from_min_max(
+                        egui::pos2(sec_slot.right() + 8.0, sec_body.top()),
+                        sec_body.max,
+                    ))
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            );
+            sec_text.set_clip_rect(sec_rect.intersect(ui.clip_rect()));
+            sec_text.add(
+                egui::Label::new(
+                    egui::RichText::new(secondary_name)
+                        .size(12.0)
+                        .color(egui_colors::TEXT_PARCHMENT),
+                )
+                .wrap_mode(egui::TextWrapMode::Wrap),
+            );
         });
 
         ui.add_space(6.0);
@@ -1923,15 +2152,19 @@ fn render_step_deploy(
     let is_rejected = matches!(join_flow.deploy_status, DeployStatus::Rejected { .. });
 
     ui.horizontal(|ui| {
-        if et_button(ui, "< BACK", egui::vec2(104.0, 28.0)).clicked() {
+        if et_button(ui, "< BACK", egui::vec2(110.0, FOOTER_BUTTON_HEIGHT)).clicked() {
             join_flow.go_back();
         }
-        if is_rejected && et_button(ui, "CHANGE TEAM", egui::vec2(126.0, 28.0)).clicked() {
+        if is_rejected
+            && et_button(ui, "CHANGE TEAM", egui::vec2(126.0, FOOTER_BUTTON_HEIGHT)).clicked()
+        {
             join_flow.go_to_step(JoinStep::Team);
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if is_waiting {
-                if et_primary_button(ui, "CLOSE & WATCH", egui::vec2(150.0, 28.0)).clicked() {
+                if et_primary_button(ui, "CLOSE & WATCH", egui::vec2(150.0, FOOTER_BUTTON_HEIGHT))
+                    .clicked()
+                {
                     join_flow.close();
                 }
             } else {
@@ -1942,7 +2175,8 @@ fn render_step_deploy(
                     "DEPLOY"
                 };
                 ui.add_enabled_ui(can_deploy, |ui| {
-                    if et_primary_button(ui, deploy_label, egui::vec2(150.0, 28.0)).clicked()
+                    if et_primary_button(ui, deploy_label, egui::vec2(150.0, FOOTER_BUTTON_HEIGHT))
+                        .clicked()
                         && join_flow.begin_deploy(limbo, cgame_state, team_avail, now_secs)
                     {
                         emit_confirm = true;
@@ -1968,6 +2202,7 @@ fn render_selected_team_strip(
         .inner_margin(egui::Margin::symmetric(8, 4))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
+            ui.set_min_height(20.0);
             ui.horizontal(|ui| {
                 ui.label(
                     egui::RichText::new("SELECTED:")
@@ -2011,30 +2246,117 @@ fn render_selected_team_strip(
         });
 }
 
-fn render_weapon_graphic_or_fallback(
-    ui: &mut egui::Ui,
+fn paint_team_flag_in_slot(
+    painter: &egui::Painter,
+    slot: egui::Rect,
+    icons: &LimboIcons,
+    team: Team,
+    max_size: egui::Vec2,
+    accent: egui::Color32,
+    muted: bool,
+) {
+    let full_uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+    if let Some((tex, nat)) = icons.team_flag(team) {
+        let sz = fit_image_size(nat, max_size);
+        let img_rect = egui::Rect::from_center_size(slot.center(), sz);
+        let tint = if muted {
+            egui::Color32::from_rgba_unmultiplied(170, 170, 170, 150)
+        } else {
+            egui::Color32::WHITE
+        };
+        painter.image(tex, img_rect, full_uv, tint);
+    } else {
+        let fallback = match team {
+            Team::Allies => "[ ALLIES ]",
+            Team::Axis => "[ AXIS ]",
+            Team::Spectator => "[ OBSERVER ]",
+        };
+        let font_size = if max_size.x < 48.0 { 9.5 } else { 13.0 };
+        painter.text(
+            slot.center(),
+            egui::Align2::CENTER_CENTER,
+            fallback,
+            egui::FontId::monospace(font_size),
+            if muted {
+                egui_colors::TEXT_MUTED
+            } else {
+                accent
+            },
+        );
+    }
+}
+
+fn paint_class_icon_in_slot(
+    painter: &egui::Painter,
+    slot: egui::Rect,
+    icons: &LimboIcons,
+    class: PlayerClass,
+    size: f32,
+    muted: bool,
+) {
+    let full_uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+    if let Some((tex, _)) = icons.class_icon(class) {
+        let img_rect = egui::Rect::from_center_size(slot.center(), egui::vec2(size, size));
+        let tint = if muted {
+            egui::Color32::from_rgba_unmultiplied(170, 170, 170, 150)
+        } else {
+            egui::Color32::WHITE
+        };
+        painter.image(tex, img_rect, full_uv, tint);
+    } else {
+        painter.text(
+            slot.center(),
+            egui::Align2::CENTER_CENTER,
+            class_fallback_badge(class),
+            egui::FontId::monospace(13.0),
+            if muted {
+                egui_colors::TEXT_MUTED
+            } else {
+                egui_colors::ACCENT_GOLD
+            },
+        );
+    }
+}
+
+fn paint_weapon_graphic_in_slot(
+    painter: &egui::Painter,
+    slot: egui::Rect,
     icons: &LimboIcons,
     weapon_name: &str,
     max_size: egui::Vec2,
+    muted: bool,
 ) {
+    let full_uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
     if let Some((tex, nat)) = icons.weapon_icon(weapon_name) {
         let sz = fit_image_size(nat, max_size);
-        ui.add(egui::Image::new(egui::load::SizedTexture::new(tex, sz)));
+        let img_rect = egui::Rect::from_center_size(slot.center(), sz);
+        let tint = if muted {
+            egui::Color32::from_rgba_unmultiplied(180, 180, 180, 150)
+        } else {
+            egui::Color32::WHITE
+        };
+        painter.image(tex, img_rect, full_uv, tint);
     } else {
-        egui::Frame::new()
-            .fill(egui_colors::BG_DARK)
-            .stroke(egui::Stroke::new(1.0, egui_colors::ET_BORDER))
-            .corner_radius(egui::CornerRadius::ZERO)
-            .inner_margin(egui::Margin::symmetric(6, 3))
-            .show(ui, |ui| {
-                ui.label(
-                    egui::RichText::new(weapon_fallback_tag(weapon_name))
-                        .monospace()
-                        .size(10.5)
-                        .strong()
-                        .color(egui_colors::ACCENT_GOLD),
-                );
-            });
+        let tag_size = egui::vec2(slot.width().min(54.0), slot.height().min(20.0));
+        let tag_rect = egui::Rect::from_center_size(slot.center(), tag_size);
+        painter.rect_filled(tag_rect, egui::CornerRadius::ZERO, egui_colors::BG_DARK);
+        painter.rect_stroke(
+            tag_rect,
+            egui::CornerRadius::ZERO,
+            egui::Stroke::new(1.0, egui_colors::ET_BORDER),
+            egui::StrokeKind::Inside,
+        );
+        painter.text(
+            tag_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            weapon_fallback_tag(weapon_name),
+            egui::FontId::monospace(10.0),
+            if muted {
+                egui_colors::TEXT_MUTED
+            } else {
+                egui_colors::ACCENT_GOLD
+            },
+        );
     }
 }
 
@@ -2046,11 +2368,14 @@ fn render_notice_banner(ui: &mut egui::Ui, accent: egui::Color32, message: &str)
         .inner_margin(egui::Margin::symmetric(8, 6))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(
-                egui::RichText::new(message)
-                    .size(11.5)
-                    .strong()
-                    .color(accent),
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(message)
+                        .size(11.5)
+                        .strong()
+                        .color(accent),
+                )
+                .wrap_mode(egui::TextWrapMode::Wrap),
             );
         });
 }
@@ -2534,5 +2859,51 @@ mod tests {
             None
         );
         assert_eq!(classify_deploy_rejection("Objective destroyed!"), None);
+    }
+
+    #[test]
+    fn fixed_grid_widths_never_overflow_and_cover_every_class_loadout() {
+        for win_w in [JOIN_FLOW_MIN_WIDTH, 630.0, JOIN_FLOW_MAX_WIDTH] {
+            let content_w = win_w - JOIN_FLOW_WINDOW_INSET;
+            let sub_w = content_w - 8.0;
+
+            for (avail, cols, gap) in [
+                (content_w, JoinStep::ALL.len(), 6.0),
+                (sub_w, 3, CARD_GRID_GAP),
+                (sub_w, WEAPON_GRID_COLS, CARD_GRID_GAP),
+                (sub_w, 2, 12.0),
+            ] {
+                let card_w = fixed_grid_card_width(avail, cols, gap);
+                let row_w = card_w * (cols as f32) + gap * ((cols - 1) as f32);
+                assert!(
+                    row_w <= avail,
+                    "row width {row_w} must not exceed available width {avail}"
+                );
+            }
+        }
+
+        // Exact pixel alignment at min and max modal widths.
+        let max_sub_w = JOIN_FLOW_MAX_WIDTH - JOIN_FLOW_WINDOW_INSET - 8.0;
+        let max_card_w = fixed_grid_card_width(max_sub_w, WEAPON_GRID_COLS, CARD_GRID_GAP);
+        assert_eq!(
+            max_card_w * (WEAPON_GRID_COLS as f32)
+                + CARD_GRID_GAP * ((WEAPON_GRID_COLS - 1) as f32),
+            max_sub_w
+        );
+
+        // Every class/team/game loadout fits cleanly into 1..=2 primary rows and 1 secondary row.
+        for game in [ServerGame::Etmain, ServerGame::Legacy] {
+            for team in [Team::Allies, Team::Axis] {
+                for class in PlayerClass::ALL {
+                    let primaries = class.primary_weapons_in(team, game);
+                    assert!(!primaries.is_empty());
+                    assert!(primaries.chunks(WEAPON_GRID_COLS).count() <= 2);
+
+                    let secondaries = secondary_weapons_for(cg_team(team), cg_class(class));
+                    assert!(!secondaries.is_empty());
+                    assert_eq!(secondaries.chunks(WEAPON_GRID_COLS).count(), 1);
+                }
+            }
+        }
     }
 }
