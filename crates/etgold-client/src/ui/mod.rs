@@ -49,9 +49,10 @@ pub mod virtual_screen;
 pub mod vote_menu;
 pub mod wizard;
 
+use bevy::camera::CameraUpdateSystems;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
-use bevy_egui::{EguiContexts, EguiPlugin, EguiPrimaryContextPass};
+use bevy_egui::{EguiContexts, EguiPlugin, EguiPostUpdateSet, EguiPrimaryContextPass};
 
 use crate::cmd::{CmdSystems, LocalCommandEvent};
 use crate::input::InputState;
@@ -82,6 +83,15 @@ impl Plugin for EtUiPlugin {
         if !app.is_plugin_added::<EguiPlugin>() {
             app.add_plugins(EguiPlugin::default());
         }
+        // Run egui passes after transform propagation and camera updates so world-projected
+        // overlays (fireteam sprites, spectator nameplates, shoutcaster trails) use the current
+        // frame's camera `GlobalTransform` and projection matrix.
+        app.configure_sets(
+            PostUpdate,
+            EguiPostUpdateSet::EndPass
+                .after(TransformSystems::Propagate)
+                .after(CameraUpdateSystems),
+        );
         app.add_plugins(connection::ConnectionUiPlugin);
         app.add_plugins(menu_backdrop::MenuBackdropPlugin);
         app.add_plugins(credits::CreditsUiPlugin);
