@@ -68,6 +68,12 @@ impl DemoClock {
         self.server_time
     }
 
+    /// Sub-millisecond fractional carry in `[0.0, 1.0)` for smooth high-FPS interpolation.
+    #[must_use]
+    pub fn sub_ms(&self) -> f32 {
+        (self.frac as f32).clamp(0.0, 0.9999)
+    }
+
     /// Jumps to `server_time` (seek).
     pub fn set(&mut self, server_time: i32) {
         self.server_time = server_time;
@@ -722,8 +728,10 @@ pub fn demo_frame_system(
             reg.get_str(name)
         }
     });
+    let sub_ms = demo.clock.sub_ms();
     let input = CGameFrameInput {
         cg_time_ms: demo.clock.server_time(),
+        sub_ms,
         dt_sec: demo.frame_ms as f32 / 1000.0,
         look_delta_deg: glam::Vec2::ZERO,
         base_fov_deg: cvars.0.get_f32("cg_fov").unwrap_or(90.0),
@@ -742,6 +750,7 @@ pub fn demo_frame_system(
     }
     frame.active = true;
     frame.cg_time_ms = demo.clock.server_time();
+    frame.cg_time_sub_ms = sub_ms;
     frame.local_client_num = session.cgame.state.local_client_num;
     frame.interrupted = false;
     frame.output = out;

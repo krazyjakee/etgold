@@ -679,7 +679,28 @@ impl LerpFrame {
         move_speed: Option<f32>,
         other: Option<&LerpFrame>,
     ) {
-        self.run_inner(anims, new_animation, time, part, move_speed, other, 0);
+        self.run_sub_ms(anims, new_animation, time, 0.0, part, move_speed, other);
+    }
+
+    /// [`Self::run`] evaluated at `time + sub_ms` (`sub_ms` in `[0.0, 1.0)`), keeping `backlerp`
+    /// continuous at high frame rates (> 100 FPS) instead of stepping on integer milliseconds.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_sub_ms(
+        &mut self,
+        anims: &CharacterAnimations,
+        new_animation: i32,
+        time: i32,
+        sub_ms: f32,
+        part: LerpPart,
+        move_speed: Option<f32>,
+        other: Option<&LerpFrame>,
+    ) {
+        let sub = if sub_ms.is_finite() {
+            sub_ms.clamp(0.0, 0.9999)
+        } else {
+            0.0
+        };
+        self.run_inner(anims, new_animation, time, sub, part, move_speed, other, 0);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -688,6 +709,7 @@ impl LerpFrame {
         anims: &CharacterAnimations,
         new_animation: i32,
         time: i32,
+        sub_ms: f32,
         part: LerpPart,
         move_speed: Option<f32>,
         other: Option<&LerpFrame>,
@@ -769,6 +791,7 @@ impl LerpFrame {
                 && anim.flags & ANIMFL_FIRINGANIM == 0
                 && same_anim
                 && anim.move_speed == 0
+                && o.frame_time >= time
             {
                 f = o.frame - oa.first_frame;
                 if f >= anim.num_frames || f < 0 {
@@ -779,6 +802,7 @@ impl LerpFrame {
                 && anim.flags & ANIMFL_FIRINGANIM == 0
                 && same_anim
                 && oa.move_speed != 0
+                && o.frame_time >= time
             {
                 f = o.frame - oa.first_frame;
                 if f >= anim.num_frames || f < 0 {
@@ -786,16 +810,14 @@ impl LerpFrame {
                 }
                 self.frame_time = o.frame_time;
             } else {
-                self.frame_time = self.old_frame_time
+                let next_time = self.old_frame_time
                     + (frame_lerp as f32 * (1.0 / self.anim_speed_scale)) as i32;
-                if self.frame_time < time {
-                    self.frame_time = time;
-                }
-                let skip = if time > self.frame_time && anim.move_speed == 0 {
-                    (time - self.frame_time) / frame_lerp
+                let skip = if time > next_time && anim.move_speed == 0 {
+                    (time - next_time) / frame_lerp
                 } else {
                     0
                 };
+                self.frame_time = next_time.max(time);
                 f = if anim.flags & ANIMFL_REVERSED != 0 {
                     (anim.num_frames - 1) - ((self.frame - anim.first_frame) - (1 + skip))
                 } else {
@@ -830,6 +852,7 @@ impl LerpFrame {
                         anims,
                         new_animation,
                         time,
+                        sub_ms,
                         part,
                         move_speed,
                         other,
@@ -846,11 +869,12 @@ impl LerpFrame {
         if self.old_frame_time > time {
             self.old_frame_time = time;
         }
-        self.backlerp = if self.frame_time == self.old_frame_time {
+        self.backlerp = if self.frame_time <= self.old_frame_time {
             0.0
         } else {
-            1.0 - (time - self.old_frame_time) as f32
-                / (self.frame_time - self.old_frame_time) as f32
+            let elapsed = (i64::from(time) - i64::from(self.old_frame_time)) as f32 + sub_ms;
+            let span = (i64::from(self.frame_time) - i64::from(self.old_frame_time)) as f32;
+            (1.0 - elapsed / span).clamp(0.0, 1.0)
         };
     }
 }
@@ -1014,7 +1038,9 @@ impl PlayerAngles {
                 &mut self.torso_yawing,
             );
             if input.idle {
-                self.legs_yawing = Swing::None;
+                // Preserve `self.legs_yawing` across frames so once the view yaw exceeds the 20°
+                // tolerance, `swing_angles` completes the turn smoothly to `legs_dest` instead of
+                // strobing between idle and TURNLEFT/TURNRIGHT at the 20° boundary.
                 swing_angles(
                     legs_dest,
                     20.0,
@@ -1283,5 +1309,75 @@ mod tests {
         };
         let (legs, torso, _) = pa.update(&dead);
         assert!((legs.y - torso.y).abs() < 1e-3);
+    }
+
+    #[test]
+    fn lerp_frame_sub_ms_interpolates_continuously_and_syncs_idle_legs_to_torso() {
+        let a = anims();
+        let mut torso = LerpFrame::default();
+        let mut legs = LerpFrame::default();
+        // Start both on the same non-locomotion clip (`idle`, move_speed == 0).
+        torso.run_sub_ms(&a, 0, 1000, 0.0, LerpPart::Torso, None, Some(&legs));
+        legs.run_sub_ms(&a, 0, 1000, 0.0, LerpPart::Legs, None, Some(&torso));
+        // Advance past the initial frame boundary in 4.167 ms (240 Hz) steps: torso and legs
+        // must stay locked on identical frames and sub-ms `backlerp` with zero 1-frame stall.
+        let mut prev_t = 1000.0_f64;
+        for step in 1..=60 {
+            let now = 1000.0 + f64::from(step) * (1000.0 / 240.0);
+            let ms = now.floor() as i32;
+            let sub = (now - now.floor()) as f32;
+            torso.run_sub_ms(&a, 0, ms, sub, LerpPart::Torso, None, Some(&legs));
+            legs.run_sub_ms(&a, 0, ms, sub, LerpPart::Legs, None, Some(&torso));
+            assert_eq!(legs.frame, torso.frame, "step {step} t={now}");
+            assert_eq!(legs.frame_time, torso.frame_time, "step {step} t={now}");
+            assert!(
+                (legs.backlerp - torso.backlerp).abs() < 1e-5,
+                "step {step}: legs={} torso={}",
+                legs.backlerp,
+                torso.backlerp
+            );
+            assert!(now > prev_t);
+            prev_t = now;
+        }
+        // Within the same integer millisecond, increasing `sub_ms` strictly decreases `backlerp`.
+        let t_mid = torso.old_frame_time + 20;
+        torso.run_sub_ms(&a, 0, t_mid, 0.1, LerpPart::Torso, None, None);
+        let b1 = torso.backlerp;
+        torso.run_sub_ms(&a, 0, t_mid, 0.9, LerpPart::Torso, None, None);
+        let b2 = torso.backlerp;
+        assert!(b2 < b1, "expected b2 ({b2}) < b1 ({b1})");
+    }
+
+    #[test]
+    fn idle_player_angles_complete_turn_without_strobing() {
+        let mut pa = PlayerAngles::default();
+        // Turn view past the 20° idle threshold and hold it at 25°: legs must stay swinging
+        // continuously until they reach 25° instead of halting at 20° and strobing.
+        let input = PlayerAngleInput {
+            view_angles: Vec3::new(0.0, 25.0, 0.0),
+            idle: true,
+            swing_speed: 0.2,
+            frametime_ms: 10.0,
+            ..Default::default()
+        };
+        let mut saw_swing = false;
+        let mut stopped_at = None;
+        for step in 0..400 {
+            let (legs, _, _) = pa.update(&input);
+            if pa.legs_yawing != Swing::None {
+                assert!(
+                    stopped_at.is_none(),
+                    "legs_yawing strobed back on after stopping at step {stopped_at:?}"
+                );
+                saw_swing = true;
+            } else if saw_swing && stopped_at.is_none() {
+                stopped_at = Some((step, legs.y));
+            }
+        }
+        let (_, final_yaw) = stopped_at.expect("idle legs should finish swinging to destination");
+        assert!(
+            angle_subtract(final_yaw, 25.0).abs() < 0.05,
+            "idle legs stopped early at {final_yaw}° instead of completing turn to 25°"
+        );
     }
 }

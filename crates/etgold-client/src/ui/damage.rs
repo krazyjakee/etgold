@@ -643,7 +643,52 @@ pub fn procedural_view_blood_image(frame: usize) -> Image {
     image
 }
 
-/// Blood splat, directional blood mist, low-health vignette and fire overlay textures.
+/// Builds a crisp `128x128` anti-aliased diagonal `X` tactical hitmarker texture with a dark
+/// contrast outline and halo-free trilinear mipmaps (tinted by `ImageNode.color` per hit kind).
+#[must_use]
+pub fn procedural_hitmarker_image() -> Image {
+    const SIZE: u32 = 128;
+    const HALF: f32 = SIZE as f32 * 0.5;
+    const INNER_R: f32 = 17.0;
+    const OUTER_R: f32 = 50.0;
+    const HALF_LEN: f32 = (OUTER_R - INNER_R) * 0.5;
+    const MID_R: f32 = (INNER_R + OUTER_R) * 0.5;
+    const HALF_W: f32 = 3.2;
+    const OUTLINE_W: f32 = 2.6;
+    const AA: f32 = 1.25;
+
+    let mut data = Vec::with_capacity((SIZE * SIZE * 4) as usize);
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let px = (x as f32 + 0.5 - HALF).abs();
+            let py = (y as f32 + 0.5 - HALF).abs();
+            let along = (px + py) * std::f32::consts::FRAC_1_SQRT_2;
+            let perp = (px - py).abs() * std::f32::consts::FRAC_1_SQRT_2;
+            let da = (along - MID_R).abs() - HALF_LEN;
+            let dp = perp - HALF_W;
+            let d_fill = da.max(0.0).hypot(dp.max(0.0)) + da.max(dp).min(0.0);
+            let d_outer = d_fill - OUTLINE_W;
+
+            let fill_cov = (0.5 - d_fill / AA).clamp(0.0, 1.0);
+            let outer_cov = (0.5 - d_outer / AA).clamp(0.0, 1.0);
+            let out_a = 0.85 * (outer_cov - fill_cov).max(0.0);
+            let total_a = fill_cov + out_a;
+            if total_a <= 0.002 {
+                data.extend_from_slice(&[18, 18, 18, 0]);
+                continue;
+            }
+            let shade = ((fill_cov * 255.0 + out_a * 18.0) / total_a)
+                .clamp(0.0, 255.0)
+                .round() as u8;
+            let alpha = (total_a * 255.0).clamp(0.0, 255.0).round() as u8;
+            data.extend_from_slice(&[shade, shade, shade, alpha]);
+        }
+    }
+    let rgba = image::RgbaImage::from_raw(SIZE, SIZE, data).expect("exact hitmarker RGBA buffer");
+    crate::ui::vfs_assets::build_alpha_weighted_mip_image(rgba)
+}
+
+/// Blood splat, directional blood mist, low-health vignette, hitmarker and fire overlay textures.
 #[derive(Resource, Debug, Default)]
 pub struct DamageOverlayImages {
     initialized: bool,
@@ -656,6 +701,8 @@ pub struct DamageOverlayImages {
     pub vignette: Option<Handle<Image>>,
     /// Directional feathered blood-mist textures matching [`DamageSector::ALL`].
     pub sectors: [Option<Handle<Image>>; 8],
+    /// Crisp diagonal `X` hitmarker texture with dark contrast outline.
+    pub hitmarker: Option<Handle<Image>>,
 }
 
 /// Hit / damage feedback timers.
@@ -823,7 +870,16 @@ fn update_damage_feedback_system(
     mut state: ResMut<DamageFeedbackState>,
     mut sounds: MessageWriter<PlaySoundEvent>,
     mut last_viewport: Local<(f32, f32, f32)>,
-    mut hitmarker: Query<(&mut BorderColor, &mut Visibility), With<HudHitmarker>>,
+    mut hitmarker: Query<
+        (&mut Node, &mut ImageNode, &mut Visibility),
+        (
+            With<HudHitmarker>,
+            Without<LowHealthVignette>,
+            Without<DamageSector>,
+            Without<FireFlashOverlay>,
+            Without<ViewDamageBlob>,
+        ),
+    >,
     mut sectors: Query<
         (&DamageSector, &mut Node, &mut ImageNode, &mut Visibility),
         (
@@ -893,15 +949,32 @@ fn update_damage_feedback_system(
     let rgb = match state.last_hit {
         Some(HitKind::Head) => (1.0, 0.85, 0.1),
         Some(HitKind::Team) => (0.3, 0.55, 1.0),
-        _ => (0.85, 0.16, 0.14),
+        _ => (0.95, 0.22, 0.18),
     };
-    for (mut border, mut vis) in &mut hitmarker {
-        if alpha > 0.01 {
-            vis.set_if_neq(Visibility::Inherited);
-            let color = Color::srgba(rgb.0, rgb.1, rgb.2, alpha);
-            if border.top != color {
-                border.set_all(color);
+    let hit_px = vs.as_ref().map_or(1.0, |v| v.scale) * hud.hud_scale.clamp(0.5, 2.0) * inv;
+    let hit_size = (26.0 * hit_px * (1.0 + 0.24 * alpha * alpha))
+        .round()
+        .max(12.0);
+    let hit_half = hit_size * 0.5;
+    for (mut node, mut image, mut vis) in &mut hitmarker {
+        if alpha > 0.01
+            && let Some(handle) = &overlay.hitmarker
+        {
+            if image.image != *handle {
+                image.image = handle.clone();
             }
+            let color = Color::srgba(rgb.0, rgb.1, rgb.2, alpha);
+            if image.color != color {
+                image.color = color;
+            }
+            let (l, t, sz) = (Val::Px(-hit_half), Val::Px(-hit_half), Val::Px(hit_size));
+            if node.left != l || node.top != t || node.width != sz || node.height != sz {
+                node.left = l;
+                node.top = t;
+                node.width = sz;
+                node.height = sz;
+            }
+            vis.set_if_neq(Visibility::Inherited);
         } else {
             vis.set_if_neq(Visibility::Hidden);
         }
@@ -1003,6 +1076,7 @@ fn load_damage_overlay_images_system(
     }
     if !overlay.initialized {
         overlay.vignette = Some(images.add(procedural_vignette_image()));
+        overlay.hitmarker = Some(images.add(procedural_hitmarker_image()));
         for sector in DamageSector::ALL {
             overlay.sectors[sector.index()] =
                 Some(images.add(procedural_sector_flash_image(sector)));
@@ -1456,5 +1530,14 @@ mod tests {
         assert_eq!(view_damage_fade(0.6), 1.0);
         assert!(view_damage_fade(0.8) > 0.3 && view_damage_fade(0.8) < 0.7);
         assert_eq!(view_damage_fade(1.0), 0.0);
+
+        // Diagonal X hitmarker keeps the aim centre clear and renders crisp white ticks with mips.
+        let hm = procedural_hitmarker_image();
+        assert_eq!(hm.texture_descriptor.mip_level_count, 8);
+        let hm_px = hm.data.as_ref().unwrap();
+        let hm_center = ((64 * 128 + 64) * 4) as usize;
+        assert_eq!(hm_px[hm_center + 3], 0);
+        let hm_tick = ((88 * 128 + 88) * 4) as usize;
+        assert_eq!(&hm_px[hm_tick..hm_tick + 4], &[255, 255, 255, 255]);
     }
 }

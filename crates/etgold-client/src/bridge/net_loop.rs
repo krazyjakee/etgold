@@ -124,6 +124,9 @@ pub struct LiveFrame {
     pub active: bool,
     /// `cg.time` for this frame.
     pub cg_time_ms: i32,
+    /// Sub-millisecond fractional offset (`[0.0, 1.0)`) added to [`Self::cg_time_ms`] for smooth
+    /// high-FPS interpolation.
+    pub cg_time_sub_ms: f32,
     /// Local client slot.
     pub local_client_num: i32,
     /// `CG_DrawDisconnect` "Connection Interrupted" condition.
@@ -816,6 +819,7 @@ pub fn net_frame_system(
 ) {
     if frame.active || frame.interrupted || !frame.output.is_empty() {
         frame.active = false;
+        frame.cg_time_sub_ms = 0.0;
         frame.interrupted = false;
         frame.output.clear();
     }
@@ -980,6 +984,7 @@ pub fn net_frame_system(
 
     frame.active = true;
     frame.cg_time_ms = cg_time;
+    frame.cg_time_sub_ms = sub_ms;
     frame.local_client_num = session.cgame.state.local_client_num;
     frame.interrupted = net.connection_interrupted(cg_time);
     frame.output = out;

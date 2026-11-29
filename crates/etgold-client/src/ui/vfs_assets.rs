@@ -17,7 +17,9 @@ use etgold_vfs::Vfs;
 use image::{ImageFormat, ImageReader, Limits, RgbaImage};
 
 use crate::render::MapVfsResource;
-use crate::render::image_quality::build_texture_image_from_raw;
+use crate::render::image_quality::{
+    build_texture_image_from_raw, mip_chain_total_bytes, mip_level_count,
+};
 use crate::ui::fonts::{
     ET_HUD_FONT_DAT, ET_HUD_SMALL_FONT_DAT, ET_MENU_FONT_DAT, ET_MENU_SMALL_FONT_DAT, EtVfsFonts,
     LoadedEtFont, parse_et_font_dat,
@@ -699,23 +701,31 @@ static SRGB_TO_LINEAR: LazyLock<[f32; 256]> = LazyLock::new(|| {
     })
 });
 
+#[inline]
+fn linear_to_srgb_u8(l: f32) -> u8 {
+    let s = if l <= 0.003_130_8 {
+        l * 12.92
+    } else {
+        1.055 * l.powf(1.0 / 2.4) - 0.055
+    };
+    (s.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+#[inline]
+fn smoothstep_f32(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 /// `PREMUL_SRGB[a * 256 + c]`: channel `c` premultiplied by alpha `a` in linear space and
 /// re-encoded to sRGB. Built once from [`SRGB_TO_LINEAR`] with the same formula the per-pixel
 /// path used, so the output is bit-identical without any per-pixel `powf`.
 static PREMUL_SRGB: LazyLock<Box<[u8]>> = LazyLock::new(|| {
-    let linear_to_srgb = |l: f32| -> u8 {
-        let s = if l <= 0.003_130_8 {
-            l * 12.92
-        } else {
-            1.055 * l.powf(1.0 / 2.4) - 0.055
-        };
-        (s.clamp(0.0, 1.0) * 255.0).round() as u8
-    };
     let mut table = vec![0_u8; 256 * 256].into_boxed_slice();
     for (a, row) in table.as_chunks_mut::<256>().0.iter_mut().enumerate() {
         let af = a as f32 / 255.0;
         for (dst, linear) in row.iter_mut().zip(SRGB_TO_LINEAR.iter()) {
-            *dst = linear_to_srgb(linear * af);
+            *dst = linear_to_srgb_u8(linear * af);
         }
     }
     table
@@ -888,6 +898,324 @@ pub fn load_et_clouds_image(
     Some(UiVfsImage::shared(images.add(image), size))
 }
 
+/// Target resolution for upscaled stock crosshair textures (`gfx/2d/crosshair[a-j]` + `_alt`).
+const CROSSHAIR_TARGET_DIM: u32 = 512;
+
+/// `true` for stock or mod crosshair shader paths (`gfx/2d/crosshair*`).
+#[must_use]
+pub fn is_crosshair_image_path(path: &str) -> bool {
+    let trimmed = path.trim_start_matches('/');
+    trimmed
+        .get(..16)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("gfx/2d/crosshair"))
+}
+
+/// Propagates RGB from opaque/translucent pixels into adjacent fully-transparent (`a == 0`)
+/// neighbours so Catmull-Rom upscaling, GPU bilinear filtering, and mipmaps never bleed black
+/// fringes around white or coloured crosshair strokes.
+fn bleed_transparent_rgb(img: &mut RgbaImage, passes: usize) {
+    let (w, h) = (img.width() as usize, img.height() as usize);
+    if w == 0 || h == 0 || passes == 0 {
+        return;
+    }
+    let raw = img.as_mut();
+    let mut filled = vec![false; w * h];
+    for (i, px) in raw.as_chunks::<4>().0.iter().enumerate() {
+        filled[i] = px[3] > 0;
+    }
+    let mut next_filled = filled.clone();
+    let mut src = raw.to_vec();
+    for pass in 0..passes {
+        let mut changed = false;
+        for y in 0..h {
+            let y0 = y.saturating_sub(1);
+            let y1 = (y + 1).min(h - 1);
+            for x in 0..w {
+                let idx = y * w + x;
+                if filled[idx] {
+                    continue;
+                }
+                let x0 = x.saturating_sub(1);
+                let x1 = (x + 1).min(w - 1);
+                let mut sr = 0.0_f32;
+                let mut sg = 0.0_f32;
+                let mut sb = 0.0_f32;
+                let mut sw = 0.0_f32;
+                for ny in y0..=y1 {
+                    for nx in x0..=x1 {
+                        let nidx = ny * w + nx;
+                        if !filled[nidx] {
+                            continue;
+                        }
+                        let base = nidx * 4;
+                        let spatial = if nx == x || ny == y { 2.0 } else { 1.0 };
+                        let weight = if pass == 0 {
+                            spatial * (f32::from(src[base + 3]) / 255.0).max(0.05)
+                        } else {
+                            spatial
+                        };
+                        sr += f32::from(src[base]) * weight;
+                        sg += f32::from(src[base + 1]) * weight;
+                        sb += f32::from(src[base + 2]) * weight;
+                        sw += weight;
+                    }
+                }
+                if sw > 0.0 {
+                    let dst_base = idx * 4;
+                    raw[dst_base] = (sr / sw).clamp(0.0, 255.0).round() as u8;
+                    raw[dst_base + 1] = (sg / sw).clamp(0.0, 255.0).round() as u8;
+                    raw[dst_base + 2] = (sb / sw).clamp(0.0, 255.0).round() as u8;
+                    next_filled[idx] = true;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+        filled.copy_from_slice(&next_filled);
+        src.copy_from_slice(raw);
+    }
+}
+
+/// Reconstructs low-resolution (`32x32` / `64x64`) stock crosshair textures into crisp
+/// anti-aliased `512x512` assets via RGB edge bleeding, Catmull-Rom upscaling, and
+/// local-peak-normalized contour tightening (preserving semi-transparent rings and soft glows
+/// while keeping thin strokes, circles, dots, and baked dark outlines sharp).
+#[must_use]
+pub fn enhance_crosshair_rgba(mut rgba: RgbaImage) -> RgbaImage {
+    let (w, h) = rgba.dimensions();
+    if w == 0 || h == 0 {
+        return rgba;
+    }
+    bleed_transparent_rgb(&mut rgba, 6);
+    let max_dim = w.max(h);
+    if max_dim >= CROSSHAIR_TARGET_DIM {
+        return rgba;
+    }
+
+    let scale = (CROSSHAIR_TARGET_DIM as f32 / max_dim as f32).clamp(1.0, 16.0);
+    let tw = ((w as f32 * scale).round() as u32).clamp(1, CROSSHAIR_TARGET_DIM);
+    let th = ((h as f32 * scale).round() as u32).clamp(1, CROSSHAIR_TARGET_DIM);
+
+    // Pack local 3x3 source statistics into RGBA: [peak_alpha, alpha_edge, luma_min, luma_max].
+    let src = rgba.as_raw();
+    let (wu, hu) = (w as usize, h as usize);
+    let mut stats_buf = vec![0_u8; wu * hu * 4];
+    for y in 0..hu {
+        let y0 = y.saturating_sub(1);
+        let y1 = (y + 1).min(hu - 1);
+        for x in 0..wu {
+            let x0 = x.saturating_sub(1);
+            let x1 = (x + 1).min(wu - 1);
+            let mut min_a = 255_u8;
+            let mut max_a = 0_u8;
+            let mut min_l = 255_u8;
+            let mut max_l = 0_u8;
+            let mut has_opaque = false;
+            for ny in y0..=y1 {
+                for nx in x0..=x1 {
+                    let base = (ny * wu + nx) * 4;
+                    let a = src[base + 3];
+                    min_a = min_a.min(a);
+                    max_a = max_a.max(a);
+                    if a >= 96 {
+                        let l = (0.299 * f32::from(src[base])
+                            + 0.587 * f32::from(src[base + 1])
+                            + 0.114 * f32::from(src[base + 2]))
+                        .round()
+                        .clamp(0.0, 255.0) as u8;
+                        min_l = min_l.min(l);
+                        max_l = max_l.max(l);
+                        has_opaque = true;
+                    }
+                }
+            }
+            let edge_a = if max_a > 0 {
+                smoothstep_f32(
+                    0.25,
+                    0.70,
+                    f32::from(max_a - min_a) / f32::from(max_a).max(5.0),
+                )
+            } else {
+                0.0
+            };
+            let (lmin, lmax) = if has_opaque { (min_l, max_l) } else { (0, 0) };
+            let out = (y * wu + x) * 4;
+            stats_buf[out] = max_a;
+            stats_buf[out + 1] = (edge_a * 255.0).round() as u8;
+            stats_buf[out + 2] = lmin;
+            stats_buf[out + 3] = lmax;
+        }
+    }
+    let stats_src = RgbaImage::from_raw(w, h, stats_buf).expect("exact crosshair stats buffer");
+    let stats = image::imageops::resize(&stats_src, tw, th, image::imageops::FilterType::Triangle);
+    let mut upscaled =
+        image::imageops::resize(&rgba, tw, th, image::imageops::FilterType::CatmullRom);
+
+    let hw_a = (1.15 / scale).clamp(0.04, 0.25);
+    let hw_rgb = (1.35 / scale).clamp(0.06, 0.28);
+    let stats_raw = stats.as_raw();
+    let dst = upscaled.as_mut();
+    for (i, px) in dst.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let sb = i * 4;
+        let peak = f32::from(stats_raw[sb]) / 255.0;
+        if peak < 0.015 {
+            px[3] = 0;
+            continue;
+        }
+        let edge_a = f32::from(stats_raw[sb + 1]) / 255.0;
+        let a = f32::from(px[3]) / 255.0;
+        let t = (a / peak).clamp(0.0, 1.0);
+        let crisp_t = smoothstep_f32(0.5 - hw_a, 0.5 + hw_a, t);
+        let a_out = ((t + (crisp_t - t) * edge_a) * peak).clamp(0.0, 1.0);
+        px[3] = (a_out * 255.0).round() as u8;
+
+        let lmin = f32::from(stats_raw[sb + 2]) / 255.0;
+        let lmax = f32::from(stats_raw[sb + 3]) / 255.0;
+        let lrange = lmax - lmin;
+        if a_out > 0.15 && lrange > 0.35 {
+            let edge_rgb = smoothstep_f32(0.35, 0.70, lrange);
+            let r = f32::from(px[0]) / 255.0;
+            let g = f32::from(px[1]) / 255.0;
+            let b = f32::from(px[2]) / 255.0;
+            let luma = 0.299 * r + 0.587 * g + 0.114 * b;
+            let lt = ((luma - lmin) / lrange).clamp(0.0, 1.0);
+            let crisp_lt = smoothstep_f32(0.5 - hw_rgb, 0.5 + hw_rgb, lt);
+            let target = lmin + (lt + (crisp_lt - lt) * edge_rgb) * lrange;
+            let delta = target - luma;
+            px[0] = ((r + delta).clamp(0.0, 1.0) * 255.0).round() as u8;
+            px[1] = ((g + delta).clamp(0.0, 1.0) * 255.0).round() as u8;
+            px[2] = ((b + delta).clamp(0.0, 1.0) * 255.0).round() as u8;
+        }
+    }
+
+    bleed_transparent_rgb(&mut upscaled, 2);
+    upscaled
+}
+
+/// Builds a clamped, trilinear-filtered sRGB [`Image`] with a gamma-correct alpha-weighted
+/// mipmap chain so transparent borders never darken at any downscale level.
+#[must_use]
+pub fn build_alpha_weighted_mip_image(rgba: RgbaImage) -> Image {
+    let (width, height) = rgba.dimensions();
+    if width == 0 || height == 0 {
+        return build_ui_image(UVec2::ONE, vec![0, 0, 0, 0]);
+    }
+    let levels = mip_level_count(width, height);
+    let mut data = Vec::with_capacity(mip_chain_total_bytes(width, height));
+    data.extend_from_slice(rgba.as_raw());
+    let mut w = width;
+    let mut h = height;
+    let mut prev_start = 0usize;
+    let mut prev_len = (w as usize) * (h as usize) * 4;
+    let lut = &*SRGB_TO_LINEAR;
+    for _ in 1..levels {
+        let nw = (w / 2).max(1);
+        let nh = (h / 2).max(1);
+        let next_len = (nw as usize) * (nh as usize) * 4;
+        let prev_end = prev_start + prev_len;
+        data.resize(prev_end + next_len, 0);
+        let (prev_buf, dst) = data.split_at_mut(prev_end);
+        let src = &prev_buf[prev_start..prev_end];
+        let max_x = (w as usize).saturating_sub(1);
+        let max_y = (h as usize).saturating_sub(1);
+        let stride = (w as usize) * 4;
+        for y in 0..(nh as usize) {
+            let y0 = (y * 2).min(max_y) * stride;
+            let y1 = (y * 2 + 1).min(max_y) * stride;
+            let drow = y * (nw as usize) * 4;
+            for x in 0..(nw as usize) {
+                let x0 = (x * 2).min(max_x) * 4;
+                let x1 = (x * 2 + 1).min(max_x) * 4;
+                let coords = [y0 + x0, y0 + x1, y1 + x0, y1 + x1];
+                let mut a_sum = 0.0_f32;
+                let mut lr = 0.0_f32;
+                let mut lg = 0.0_f32;
+                let mut lb = 0.0_f32;
+                let mut ur = 0.0_f32;
+                let mut ug = 0.0_f32;
+                let mut ub = 0.0_f32;
+                for idx in coords {
+                    let a = f32::from(src[idx + 3]) / 255.0;
+                    let r = lut[usize::from(src[idx])];
+                    let g = lut[usize::from(src[idx + 1])];
+                    let b = lut[usize::from(src[idx + 2])];
+                    a_sum += a;
+                    lr += r * a;
+                    lg += g * a;
+                    lb += b * a;
+                    ur += r;
+                    ug += g;
+                    ub += b;
+                }
+                let d = drow + x * 4;
+                if a_sum > 1e-4 {
+                    let inv = 1.0 / a_sum;
+                    dst[d] = linear_to_srgb_u8(lr * inv);
+                    dst[d + 1] = linear_to_srgb_u8(lg * inv);
+                    dst[d + 2] = linear_to_srgb_u8(lb * inv);
+                } else {
+                    dst[d] = linear_to_srgb_u8(ur * 0.25);
+                    dst[d + 1] = linear_to_srgb_u8(ug * 0.25);
+                    dst[d + 2] = linear_to_srgb_u8(ub * 0.25);
+                }
+                dst[d + 3] = (a_sum * 0.25 * 255.0).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+        prev_start = prev_end;
+        prev_len = next_len;
+        w = nw;
+        h = nh;
+    }
+
+    let mut image = Image::new_uninit(
+        Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    image.texture_descriptor.mip_level_count = levels;
+    image.data = Some(data);
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        label: None,
+        address_mode_u: ImageAddressMode::ClampToEdge,
+        address_mode_v: ImageAddressMode::ClampToEdge,
+        address_mode_w: ImageAddressMode::ClampToEdge,
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        mipmap_filter: ImageFilterMode::Linear,
+        anisotropy_clamp: 8,
+        ..Default::default()
+    });
+    image
+}
+
+/// Loads a stock or mod crosshair (`gfx/2d/crosshair*`), reconstructing classic `32x32` / `64x64`
+/// assets into crisp anti-aliased `512x512` textures with halo-free trilinear mipmaps.
+pub fn load_crosshair_image(
+    vfs: &Vfs,
+    path: &str,
+    images: &mut Assets<Image>,
+) -> Option<UiVfsImage> {
+    let rgba = enhance_crosshair_rgba(read_and_decode_vfs_image(vfs, path)?);
+    let size = UVec2::new(rgba.width(), rgba.height());
+    let needs_egui = needs_egui_premultiply(rgba.as_raw());
+    let handle = images.add(build_alpha_weighted_mip_image(rgba));
+    if !needs_egui {
+        return Some(UiVfsImage::shared(handle, size));
+    }
+    Some(UiVfsImage {
+        handle,
+        egui_handle: images.reserve_handle(),
+        size,
+    })
+}
+
 /// Loads a tactical command-map / compass background (`levelshots/<map>_cc`) exempt from
 /// `r_picmip`, upscaling classic 512px maps 2× via Catmull-Rom with gentle luminance
 /// sharpening, a full mipmap chain, and clamped linear/anisotropic filtering so the rotated
@@ -1043,7 +1371,13 @@ pub fn materialize_requested_egui_images(
         if images.get(id).is_some() {
             return false;
         }
-        let decoded = read_and_decode_vfs_image(vfs, key);
+        let decoded = read_and_decode_vfs_image(vfs, key).map(|rgba| {
+            if is_crosshair_image_path(key) {
+                enhance_crosshair_rgba(rgba)
+            } else {
+                rgba
+            }
+        });
         match decoded {
             Some(rgba) => {
                 let size = UVec2::new(rgba.width(), rgba.height());
@@ -1123,6 +1457,7 @@ pub fn load_ui_vfs_assets_system(
                 load_et_clouds_image(&vfs.vfs, path, true, &mut images)
             }
             "ui/assets/background_mask" => load_et_clouds_image(&vfs.vfs, path, false, &mut images),
+            p if is_crosshair_image_path(p) => load_crosshair_image(&vfs.vfs, path, &mut images),
             _ => load_vfs_image(&vfs.vfs, path, &mut images),
         };
         if let Some(image) = loaded {
@@ -1767,5 +2102,39 @@ mod tests {
         assert!(!ui.egui_pending("sprites/cm_medic_revive_alt"));
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn enhance_crosshair_upscales_bleeds_and_builds_mip_chain() {
+        assert!(is_crosshair_image_path("gfx/2d/crosshairb"));
+        assert!(is_crosshair_image_path("GFX/2D/CrosshairB_Alt"));
+        assert!(!is_crosshair_image_path("gfx/2d/compass"));
+
+        // 64x64 stock-like crosshair: crisp white cross + transparent black background.
+        let mut src = RgbaImage::from_pixel(64, 64, image::Rgba([0, 0, 0, 0]));
+        for i in 24..40 {
+            src.put_pixel(32, i, image::Rgba([255, 255, 255, 255]));
+            src.put_pixel(i, 32, image::Rgba([255, 255, 255, 255]));
+        }
+        // Semi-transparent accent dot off to the side must keep its opacity.
+        src.put_pixel(10, 10, image::Rgba([255, 255, 255, 128]));
+
+        let enhanced = enhance_crosshair_rgba(src);
+        assert_eq!(enhanced.dimensions(), (512, 512));
+        // Centre of the cross stays opaque white.
+        let center = enhanced.get_pixel(260, 260);
+        assert_eq!(center.0, [255, 255, 255, 255]);
+        // Semi-transparent dot centre keeps ~128 alpha instead of being thresholded away.
+        let dot = enhanced.get_pixel(84, 84);
+        assert!((96..=160).contains(&dot[3]), "dot alpha={}", dot[3]);
+        // Transparent pixels adjacent to the white stroke carry bled white RGB (no dark halo).
+        let near = enhanced.get_pixel(260, 180);
+        assert_eq!(near[3], 0);
+        assert_eq!([near[0], near[1], near[2]], [255, 255, 255]);
+
+        let image = build_alpha_weighted_mip_image(enhanced);
+        assert_eq!(image.texture_descriptor.mip_level_count, 10);
+        let data = image.data.as_deref().unwrap();
+        assert_eq!(data.len(), mip_chain_total_bytes(512, 512));
     }
 }

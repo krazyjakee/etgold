@@ -18,7 +18,7 @@ use bevy::camera::primitives::{Frustum, Sphere as BoundingSphere};
 use bevy::math::Vec3A;
 use bevy::mesh::Indices;
 use bevy::prelude::*;
-use etgold_models::animscript::{cond, movetype};
+use etgold_models::animscript::{ANIMFL_FIRINGANIM, cond, movetype};
 use etgold_models::character::angle_subtract;
 use etgold_models::{
     AccessoryKind, AnimConditions, BodyPart, LerpFrame, LerpPart, LoadedCharacter, MdmModel,
@@ -74,6 +74,9 @@ const LEAN_TIME_TO: f32 = 200.0;
 const LEAN_TIME_FR: f32 = 300.0;
 /// `cg_swingSpeed` default.
 const DEFAULT_SWING_SPEED: f32 = 0.1;
+/// Exponential smoothing time constant (ms) for character velocity feeding `travel_lean` and
+/// locomotion playback speed, removing 20 Hz snapshot-boundary lean snaps.
+const VELOCITY_SMOOTH_TAU_MS: f32 = 45.0;
 
 /// Stock ET classes of both teams, pre-warmed at map load (#211) so the first sight of each
 /// class mid-combat does not parse `.char` / `.mdm` / `.anim` / `.script` on the main thread.
@@ -300,6 +303,9 @@ pub struct CharacterAnimState {
     pub lean: f32,
     lean_dir: i32,
     lean_time: Option<i32>,
+    /// Low-pass filtered velocity used for `travel_lean` and locomotion speed scaling.
+    smoothed_velocity: glam::Vec3,
+    velocity_initialized: bool,
     /// Output: legs yaw (degrees).
     pub legs_yaw: f32,
     /// Output: torso yaw (degrees).
@@ -334,6 +340,8 @@ impl CharacterAnimState {
             lean: 0.0,
             lean_dir: 0,
             lean_time: None,
+            smoothed_velocity: glam::Vec3::ZERO,
+            velocity_initialized: false,
             legs_yaw: 0.0,
             torso_yaw: 0.0,
             torso_pitch: 0.0,
@@ -356,6 +364,9 @@ impl CharacterAnimState {
         weapon: i32,
         velocity: glam::Vec3,
     ) {
+        if (self.e_flags ^ e_flags) & EF_DEAD != 0 {
+            self.velocity_initialized = false;
+        }
         self.legs_anim = legs_anim;
         self.torso_anim = torso_anim;
         self.view_angles = view_angles;
@@ -363,6 +374,38 @@ impl CharacterAnimState {
         self.e_flags = e_flags;
         self.weapon = weapon;
         self.velocity = velocity;
+    }
+
+    /// Resets velocity smoothing so the next frame snaps directly to [`Self::velocity`]
+    /// (used on teleports and respawns).
+    pub fn reset_velocity_smoothing(&mut self) {
+        self.velocity_initialized = false;
+    }
+
+    /// Low-pass filters [`Self::velocity`] over `frametime_ms` so 20 Hz snapshot velocity steps
+    /// and brief packet jitter do not snap `travel_lean` or locomotion animation rate.
+    pub fn update_smoothed_velocity(&mut self, frametime_ms: f32) -> glam::Vec3 {
+        let target = if self.velocity.is_finite() {
+            self.velocity
+        } else {
+            glam::Vec3::ZERO
+        };
+        if !self.velocity_initialized
+            || !self.smoothed_velocity.is_finite()
+            || frametime_ms >= 250.0
+        {
+            self.smoothed_velocity = target;
+            self.velocity_initialized = true;
+            return self.smoothed_velocity;
+        }
+        if frametime_ms > 0.0 && frametime_ms.is_finite() {
+            let alpha = 1.0 - (-frametime_ms / VELOCITY_SMOOTH_TAU_MS).exp();
+            self.smoothed_velocity = self.smoothed_velocity.lerp(target, alpha);
+            if target == glam::Vec3::ZERO && self.smoothed_velocity.length_squared() < 1e-2 {
+                self.smoothed_velocity = glam::Vec3::ZERO;
+            }
+        }
+        self.smoothed_velocity
     }
 
     /// Per-frame presentation inputs beside the networked entity fields: the uniform `team`,
@@ -376,6 +419,16 @@ impl CharacterAnimState {
     /// `CG_PredictLean` (without the wall trace): advances [`Self::lean`] toward the networked
     /// lean direction at `now_ms` and returns it.
     pub fn update_lean(&mut self, now_ms: i32) -> f32 {
+        let dt = self
+            .lean_time
+            .map_or(0.0, |last| now_ms.saturating_sub(last).clamp(0, 200) as f32);
+        self.lean_time = Some(now_ms);
+        self.update_lean_dt(dt)
+    }
+
+    /// Frame-rate-independent `CG_PredictLean`: advances [`Self::lean`] over `frametime_ms`
+    /// (with sub-millisecond precision, freezing cleanly when `frametime_ms == 0.0`).
+    pub fn update_lean_dt(&mut self, frametime_ms: f32) -> f32 {
         let flags = match self.lean_input {
             LeanInput::None => {
                 self.lean = 0.0;
@@ -404,14 +457,11 @@ impl CharacterAnimState {
         if self.e_flags & (mounted | EF_FIRING | EF_DEAD | EF_PRONE) != 0 {
             leaning = 0;
         }
-        if leaning != self.lean_dir {
-            self.lean_time = Some(now_ms);
-            self.lean_dir = leaning;
+        self.lean_dir = leaning;
+        if !frametime_ms.is_finite() || frametime_ms <= 0.0 {
+            return self.lean;
         }
-        let dt = now_ms
-            .saturating_sub(self.lean_time.unwrap_or(now_ms))
-            .clamp(1, 200) as f32;
-        self.lean_time = Some(now_ms);
+        let dt = frametime_ms.clamp(0.0, 200.0);
         let mut ofs = self.lean;
         if leaning > 0 {
             ofs = (ofs + dt / LEAN_TIME_TO * LEAN_MAX).min(LEAN_MAX);
@@ -498,25 +548,39 @@ fn quantize_angle(deg: f32) -> i16 {
         .clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16
 }
 
-/// `backlerp` buckets per animation frame for characters drawn at full rate (4 sub-frame steps
-/// at 20 fps animations = 80 Hz pose cadence, avoiding per-frame 144 Hz GPU mesh re-uploads, #355).
-const FULL_RATE_BACKLERP_STEPS: u16 = 4;
-/// Fine `backlerp` buckets per animation frame for visible near-field characters when Visual Lab
-/// `r_expSmoothAnimations` is enabled (256 substeps -> continuous sub-frame skinning on 144–360+
-/// Hz displays while still skipping paused/identical frames, #376).
+/// Fine angle quantization (1/64 degree ≈ 0.0156°) for cheap transform-only updates (`pivot` and
+/// head attachments) so rotations stay silky-smooth while skipping stationary frames.
+#[inline]
+fn quantize_angle_fine(deg: f32) -> i32 {
+    if !deg.is_finite() {
+        return 0;
+    }
+    (deg * 64.0)
+        .round()
+        .clamp(i32::MIN as f32 * 0.5, i32::MAX as f32 * 0.5) as i32
+}
+
+/// `backlerp` buckets per animation frame for visible close-up characters outside the continuous
+/// near-field smooth budget (16 sub-frame steps at 20 fps animations = 320 Hz pose cadence).
+const FULL_RATE_BACKLERP_STEPS: u16 = 16;
+/// Fine `backlerp` buckets per animation frame for visible near-field characters (256 substeps ->
+/// continuous sub-frame skinning on 60–360+ Hz displays while still skipping paused/identical
+/// frames, #376).
 pub const SMOOTH_BACKLERP_STEPS: u16 = 256;
-/// Maximum camera distance (Quake units) for continuous sub-frame character skinning when
-/// `r_expSmoothAnimations` is enabled (#376).
-pub const SMOOTH_ANIM_MAX_DIST: f32 = 768.0;
-/// Maximum number of closest visible near-field characters skinned smoothly per frame when
-/// `r_expSmoothAnimations` is enabled, bounding CPU/GPU upload cost in 24–32 player combat
-/// (#376).
-pub const MAX_SMOOTH_ANIM_CHARACTERS: usize = 8;
-/// `backlerp` buckets per animation frame for mid-distance characters (60 Hz pose cadence).
-const MID_RATE_BACKLERP_STEPS: u16 = 3;
-/// `backlerp` buckets per animation frame for distant characters and for characters only seen
-/// by shadow cascades (outside the main camera frustum; 40 Hz pose cadence).
-const LOW_RATE_BACKLERP_STEPS: u16 = 2;
+/// Default maximum camera distance (Quake units) for continuous sub-frame character skinning.
+pub const SMOOTH_ANIM_MAX_DIST: f32 = 1536.0;
+/// Default maximum number of closest visible near-field characters skinned smoothly per frame,
+/// bounding CPU/GPU upload cost in 24–32 player combat.
+pub const MAX_SMOOTH_ANIM_CHARACTERS: usize = 16;
+/// `backlerp` buckets per animation frame for visible mid-distance characters (240 Hz pose
+/// cadence at 20 fps).
+const MID_RATE_BACKLERP_STEPS: u16 = 12;
+/// `backlerp` buckets per animation frame for distant visible characters (160 Hz pose cadence at
+/// 20 fps).
+const LOW_RATE_BACKLERP_STEPS: u16 = 8;
+/// `backlerp` buckets per animation frame for characters only seen by shadow cascades (outside
+/// the main camera frustum; 80 Hz shadow cadence).
+const SHADOW_ONLY_BACKLERP_STEPS: u16 = 4;
 /// Projected bounding radius (fraction of the half view height) at or above which a character
 /// animates at full rate (~360 Quake units at 90° FOV).
 const FULL_RATE_MIN_PROJECTED_RADIUS: f32 = 0.10;
@@ -564,7 +628,7 @@ impl RigView {
     /// small or only casting a shadow into view.
     fn backlerp_steps(self) -> u16 {
         if !self.in_main_view {
-            LOW_RATE_BACKLERP_STEPS
+            SHADOW_ONLY_BACKLERP_STEPS
         } else if self.projected_radius == 0.0
             || self.projected_radius >= FULL_RATE_MIN_PROJECTED_RADIUS
         {
@@ -681,25 +745,39 @@ fn character_pose_key_with_smooth(
     } else {
         view.backlerp_steps()
     };
-    // Full-rate and smooth near-field rigs aim in 1/16 degree steps; reduced-rate rigs use whole
-    // degrees.
-    let angle_div = if steps >= FULL_RATE_BACKLERP_STEPS {
+    // Visible near/mid rigs aim in 1/16 degree steps, distant visible rigs in 1/4 degree steps,
+    // and shadow-cascade-only rigs in whole degrees.
+    let angle_div = if steps >= MID_RATE_BACKLERP_STEPS {
         1
+    } else if steps >= LOW_RATE_BACKLERP_STEPS {
+        4
     } else {
         16
     };
     let angle_q = |deg: f32| quantize_angle(deg) / angle_div;
+    // When old and new frames are identical (e.g. a held pose or finished death animation),
+    // `backlerp` has no effect on the evaluated skeleton; fold to 0 so static poses never reskin.
+    let legs_same = legs.old_frame == legs.frame && legs.old_frame_model == legs.frame_model;
+    let torso_same = torso.old_frame == torso.frame && torso.old_frame_model == torso.frame_model;
     CharacterPoseKey {
         legs_old_model: legs.old_frame_model,
         legs_old: legs.old_frame,
         legs_model: legs.frame_model,
         legs_frame: legs.frame,
-        legs_backlerp_q: quantize_backlerp(legs.backlerp, steps),
+        legs_backlerp_q: if legs_same {
+            0
+        } else {
+            quantize_backlerp(legs.backlerp, steps)
+        },
         torso_old_model: torso.old_frame_model,
         torso_old: torso.old_frame,
         torso_model: torso.frame_model,
         torso_frame: torso.frame,
-        torso_backlerp_q: quantize_backlerp(torso.backlerp, steps),
+        torso_backlerp_q: if torso_same {
+            0
+        } else {
+            quantize_backlerp(torso.backlerp, steps)
+        },
         backlerp_steps: steps,
         lod_q: view.lod_q(),
         torso_pitch_q: angle_q(torso_offset.x),
@@ -744,8 +822,8 @@ pub struct CharacterRig {
     weapon_tag2_idx: Option<usize>,
     last_pose: Option<CharacterPoseKey>,
     last_head_tag_base: Option<TagPose>,
-    last_legs_angles_q: Option<[i16; 3]>,
-    last_head_rel_q: Option<[i16; 3]>,
+    last_legs_angles_q: Option<[i32; 3]>,
+    last_head_rel_q: Option<[i32; 3]>,
 }
 
 impl CharacterRig {
@@ -1237,9 +1315,10 @@ pub struct CharacterSkinScratch {
     pose: SkeletonPose,
     positions: Vec<glam::Vec3>,
     normals: Vec<glam::Vec3>,
-    /// `cg.time` of the previous live frame (`cg.frametime` source).
-    last_cg_time_ms: Option<i32>,
-    /// Reusable near-field smooth-animation candidate buffer (`r_expSmoothAnimations`, #376).
+    /// `(cg.time, sub_ms)` of the previous live frame (`cg.frametime` source with sub-ms
+    /// precision).
+    last_cg_time: Option<(i32, f32)>,
+    /// Reusable near-field smooth-animation candidate buffer (#376).
     smooth_candidates: Vec<(Entity, f32)>,
     /// Winning closest visible near-field rig entities (at most [`MAX_SMOOTH_ANIM_CHARACTERS`]).
     smooth_selected: Vec<Entity>,
@@ -1253,7 +1332,7 @@ impl Default for CharacterSkinScratch {
             },
             positions: Vec::new(),
             normals: Vec::new(),
-            last_cg_time_ms: None,
+            last_cg_time: None,
             smooth_candidates: Vec::new(),
             smooth_selected: Vec::new(),
         }
@@ -1265,10 +1344,11 @@ impl Default for CharacterSkinScratch {
 /// Pose evaluation, CPU skinning and the mesh re-upload only run when the rig's
 /// [`CharacterPoseKey`] changes; the key's `backlerp` resolution and the skinned continuous-LOD
 /// vertex prefix come from the main camera (shadow-cascade-only rigs update at reduced rate).
-/// When Visual Lab `r_expSmoothAnimations` is active, up to [`MAX_SMOOTH_ANIM_CHARACTERS`]
-/// closest visible near-field characters within [`SMOOTH_ANIM_MAX_DIST`] switch to fine
-/// sub-frame `backlerp` interpolation ([`SMOOTH_BACKLERP_STEPS`]) while distant and off-screen
-/// characters stay on the LOD-budgeted quantized cadence (#376).
+/// By default, up to [`MAX_SMOOTH_ANIM_CHARACTERS`] closest visible near-field characters within
+/// [`SMOOTH_ANIM_MAX_DIST`] use continuous sub-frame `backlerp` interpolation
+/// ([`SMOOTH_BACKLERP_STEPS`]), while distant visible rigs use smooth high-cadence buckets and
+/// off-screen shadow casters stay on the reduced shadow cadence. Enabling Visual Lab
+/// `r_expSmoothAnimations` lifts the distance and count cap for all visible main-view rigs (#376).
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn animate_characters_system(
     time: Res<Time>,
@@ -1299,21 +1379,30 @@ pub fn animate_characters_system(
     mut scratch: Local<CharacterSkinScratch>,
 ) {
     let scratch = &mut *scratch;
-    // `cg.time` / `cg.frametime`: live and demo bodies follow the cgame clock (pause and
-    // `timescale` included); only cgame-less previews run on the wall clock.
-    let (now_ms, frametime_ms) = match frame.as_deref().filter(|f| f.active) {
+    // `cg.time` / `cg.frametime` with sub-millisecond fractional carry: live and demo bodies
+    // follow the cgame clock (pause and `timescale` included); only cgame-less previews run on
+    // the wall clock.
+    let (now_ms, now_sub_ms, frametime_ms) = match frame.as_deref().filter(|f| f.active) {
         Some(f) => {
             let now = f.cg_time_ms;
-            let dt = scratch
-                .last_cg_time_ms
-                .map_or(0, |last| now.saturating_sub(last).max(0));
-            scratch.last_cg_time_ms = Some(now);
-            (now, dt as f32)
+            let sub = if f.cg_time_sub_ms.is_finite() {
+                f.cg_time_sub_ms.clamp(0.0, 0.9999)
+            } else {
+                0.0
+            };
+            let dt = scratch.last_cg_time.map_or(0.0, |(last_ms, last_sub)| {
+                ((i64::from(now) - i64::from(last_ms)) as f32 + (sub - last_sub)).max(0.0)
+            });
+            scratch.last_cg_time = Some((now, sub));
+            (now, sub, dt)
         }
         None => {
-            scratch.last_cg_time_ms = None;
+            scratch.last_cg_time = None;
             let dt_sec = crate::vfx::clamp_visual_dt(time.delta_secs());
-            ((time.elapsed_secs_f64() * 1000.0) as i32, dt_sec * 1000.0)
+            let elapsed_ms = time.elapsed_secs_f64() * 1000.0;
+            let whole = elapsed_ms.floor() as i32;
+            let sub = (elapsed_ms - elapsed_ms.floor()).clamp(0.0, 0.9999) as f32;
+            (whole, sub, dt_sec * 1000.0)
         }
     };
     let swing_speed = cvars
@@ -1324,10 +1413,12 @@ pub fn animate_characters_system(
     let smooth_animations = cached_vl.as_deref().is_some_and(|c| c.0.smooth_animations);
     let camera = cameras.iter().next().map(MainCameraView::new);
 
-    // Zero overhead when `r_expSmoothAnimations` is off: only select near-field smooth rigs
-    // when Visual Lab smooth animations are active (#376).
+    // Select up to `MAX_SMOOTH_ANIM_CHARACTERS` closest visible near-field rigs within
+    // `SMOOTH_ANIM_MAX_DIST` for continuous sub-frame skinning by default. When Visual Lab
+    // `r_expSmoothAnimations` is enabled, every visible main-view character upgrades to
+    // continuous sub-frame skinning without a distance or count cap (#376).
     scratch.smooth_selected.clear();
-    if smooth_animations && let Some(cam) = &camera {
+    if !smooth_animations && let Some(cam) = &camera {
         scratch.smooth_candidates.clear();
         for (entity, state, rig, inh_vis, root_transform, preview) in rigs.iter() {
             if preview || inh_vis.is_some_and(|v| !v.get()) {
@@ -1423,11 +1514,15 @@ pub fn animate_characters_system(
             frametime_ms,
         };
         let (mut legs_angles, mut torso_angles, mut head_angles) = state.angles.update(&input);
-        // Lean towards the direction of travel, then `CG_PredictLean` rolls torso and head.
-        let (travel_pitch, travel_roll) = travel_lean(state.velocity, legs_angles.y);
-        legs_angles.x += travel_pitch;
-        legs_angles.z += travel_roll;
-        let lean = state.update_lean(now_ms);
+        let smoothed_vel = state.update_smoothed_velocity(frametime_ms);
+        // Lean towards the direction of travel (standing/crouching locomotion only), then
+        // `CG_PredictLean` rolls torso and head.
+        if !dead && !state.corpse && state.e_flags & (EF_PRONE | EF_MOUNTEDTANK) == 0 {
+            let (travel_pitch, travel_roll) = travel_lean(smoothed_vel, legs_angles.y);
+            legs_angles.x += travel_pitch;
+            legs_angles.z += travel_roll;
+        }
+        let lean = state.update_lean_dt(frametime_ms);
         torso_angles.z += lean * 1.25;
         head_angles.z += lean;
         state.legs_yaw = legs_angles.y;
@@ -1459,24 +1554,55 @@ pub fn animate_characters_system(
             }
         }
 
-        let speed = glam::Vec2::new(state.velocity.x, state.velocity.y).length();
+        let speed = glam::Vec2::new(smoothed_vel.x, smoothed_vel.y).length();
+        // When legs and torso play the same non-locomotion clip (`move_speed == 0`), legs sync to
+        // torso — advance torso first so legs lock onto the new keyframe on the same frame
+        // instead of stalling for a frame against stale torso state.
+        let legs_syncs_to_torso = (legs_anim & !etgold_models::ANIM_TOGGLEBIT)
+            == (state.torso_anim & !etgold_models::ANIM_TOGGLEBIT)
+            && anims
+                .get(legs_anim)
+                .is_some_and(|a| a.move_speed == 0 && (a.flags & ANIMFL_FIRINGANIM) == 0);
         let (legs, torso) = (&mut state.legs, &mut state.torso);
-        legs.run(
-            anims,
-            legs_anim,
-            now_ms,
-            LerpPart::Legs,
-            Some(speed),
-            Some(&*torso),
-        );
-        torso.run(
-            anims,
-            state.torso_anim,
-            now_ms,
-            LerpPart::Torso,
-            Some(speed),
-            Some(&*legs),
-        );
+        if legs_syncs_to_torso {
+            torso.run_sub_ms(
+                anims,
+                state.torso_anim,
+                now_ms,
+                now_sub_ms,
+                LerpPart::Torso,
+                Some(speed),
+                Some(&*legs),
+            );
+            legs.run_sub_ms(
+                anims,
+                legs_anim,
+                now_ms,
+                now_sub_ms,
+                LerpPart::Legs,
+                Some(speed),
+                Some(&*torso),
+            );
+        } else {
+            legs.run_sub_ms(
+                anims,
+                legs_anim,
+                now_ms,
+                now_sub_ms,
+                LerpPart::Legs,
+                Some(speed),
+                Some(&*torso),
+            );
+            torso.run_sub_ms(
+                anims,
+                state.torso_anim,
+                now_ms,
+                now_sub_ms,
+                LerpPart::Torso,
+                Some(speed),
+                Some(&*legs),
+            );
+        }
 
         let torso_offset = glam::Vec3::new(
             angle_subtract(torso_angles.x, legs_angles.x),
@@ -1495,8 +1621,9 @@ pub fn animate_characters_system(
             ),
             _ => RigView::FULL,
         };
-        let smooth_rig =
-            smooth_animations && (preview || scratch.smooth_selected.contains(&entity));
+        let smooth_rig = preview
+            || (view.in_main_view
+                && (smooth_animations || scratch.smooth_selected.contains(&entity)));
         let pose_key = character_pose_key_with_smooth(
             &state.legs,
             &state.torso,
@@ -1507,9 +1634,9 @@ pub fn animate_characters_system(
 
         // `AnglesToAxis(legsAngles, legs)`: the whole body hangs under the legs axis.
         let legs_angles_q = [
-            quantize_angle(legs_angles.x),
-            quantize_angle(legs_angles.y),
-            quantize_angle(legs_angles.z),
+            quantize_angle_fine(legs_angles.x),
+            quantize_angle_fine(legs_angles.y),
+            quantize_angle_fine(legs_angles.z),
         ];
         if rig.last_legs_angles_q != Some(legs_angles_q)
             && let Ok(mut pivot) = transforms.get_mut(rig.pivot)
@@ -1603,9 +1730,9 @@ pub fn animate_characters_system(
             angle_subtract(head_angles.z, torso_angles.z),
         );
         let head_rel_q = [
-            quantize_angle(head_rel.x),
-            quantize_angle(head_rel.y),
-            quantize_angle(head_rel.z),
+            quantize_angle_fine(head_rel.x),
+            quantize_angle_fine(head_rel.y),
+            quantize_angle_fine(head_rel.z),
         ];
         if pose_changed || rig.last_head_rel_q != Some(head_rel_q) {
             rig.last_head_rel_q = Some(head_rel_q);
@@ -1772,23 +1899,16 @@ mod tests {
         }
         // An unquantized `backlerp` key re-skins and re-uploads every character every frame.
         assert!(exact_reskins >= 31 * FRAMES, "{exact_reskins}");
-        // Close-up characters animate at ~80 Hz (4 substeps x 20 fps = ~160 updates in 288 frames),
-        // skipping redundant per-frame 144 Hz GPU uploads (#355)...
-        for &n in &reskins[..8] {
-            assert!((FRAMES / 2..=FRAMES * 2 / 3).contains(&n), "near: {n}");
+        // Visible main-view characters animate smoothly across 144 Hz displays (near 320 Hz,
+        // mid 240 Hz, far 160 Hz at 20 fps anim)...
+        for &n in &reskins[..24] {
+            assert!(n >= FRAMES * 5 / 6, "visible main-view: {n}");
         }
-        // ...mid-distance ones at ~60 Hz, distant and shadow-only ones at ~40 Hz (20 fps anim).
-        for &n in &reskins[8..16] {
-            assert!(n <= FRAMES / 2, "mid: {n}");
+        // ...while off-screen shadow-cascade-only rigs stay bounded at ~80 Hz (4 substeps x 20 fps
+        // = ~160 updates in 288 frames).
+        for &n in &reskins[24..] {
+            assert!((FRAMES / 2..=FRAMES * 2 / 3).contains(&n), "shadow-only: {n}");
         }
-        for &n in &reskins[16..] {
-            assert!(n <= FRAMES / 3, "far / shadow-only: {n}");
-        }
-        let total: u32 = reskins.iter().sum();
-        assert!(
-            total <= 15 * FRAMES,
-            "{total} mesh updates in {FRAMES} frames"
-        );
     }
 
     #[test]
@@ -1816,16 +1936,16 @@ mod tests {
         let near = RigView::from_projection(true, pr, &mesh, &lod);
         assert_eq!(near.lod_q(), 32);
         assert_eq!(near.backlerp_steps(), FULL_RATE_BACKLERP_STEPS);
-        // Distant characters bottom out at the surface's `min_lod` and the lowest rate.
+        // Distant characters bottom out at the surface's `min_lod` and the lowest visible rate.
         assert_eq!(prev_verts, 200);
         assert_eq!(prev_steps, LOW_RATE_BACKLERP_STEPS);
         // Near-plane intersection (projected radius 0) and no camera are full detail.
         assert_eq!(RigView::from_projection(true, 0.0, &mesh, &lod).lod_q(), 32);
         assert_eq!(RigView::FULL.lod_q(), 32);
         assert_eq!(RigView::FULL.backlerp_steps(), FULL_RATE_BACKLERP_STEPS);
-        // Shadow-cascade-only rigs keep updating, at the low rate.
+        // Shadow-cascade-only rigs keep updating, at the shadow-only rate.
         let shadow = RigView::from_projection(false, 0.5, &mesh, &lod);
-        assert_eq!(shadow.backlerp_steps(), LOW_RATE_BACKLERP_STEPS);
+        assert_eq!(shadow.backlerp_steps(), SHADOW_ONLY_BACKLERP_STEPS);
         // `r_lodbias` lowers detail.
         let mut biased = lod;
         biased.lod_bias = 2;
@@ -1840,15 +1960,36 @@ mod tests {
         let lod = ModelLodSettings::default();
         let near = RigView::FULL;
         let far = RigView::from_projection(true, 0.01, &mesh, &lod);
+        let shadow = RigView {
+            in_main_view: false,
+            ..near
+        };
         let zero = glam::Vec3::ZERO;
-        let a = lerp_at(1010);
-        let sub = lerp_at(1011);
-        let b = lerp_at(1015);
+        let a = lerp_at(1008);
+        let sub = lerp_at(1009);
+        let b = lerp_at(1011);
         // Paused / unchanged inputs never re-skin.
         let first = character_pose_key(&a, &a, zero, near);
         let again = character_pose_key(&a, &a, zero, near);
         assert_eq!(first, again);
-        // 1 ms sub-step stays inside the 80 Hz full-rate bucket; crossing the 12.5 ms bucket
+        // Static held frames (`old_frame == frame`) ignore `backlerp` changes completely.
+        let held_a = LerpFrame {
+            frame: 5,
+            old_frame: 5,
+            backlerp: 0.9,
+            ..LerpFrame::default()
+        };
+        let held_b = LerpFrame {
+            frame: 5,
+            old_frame: 5,
+            backlerp: 0.1,
+            ..LerpFrame::default()
+        };
+        assert_eq!(
+            character_pose_key_with_smooth(&held_a, &held_a, zero, near, true),
+            character_pose_key_with_smooth(&held_b, &held_b, zero, near, true)
+        );
+        // 1 ms sub-step stays inside the 320 Hz full-rate bucket; crossing a 3.125 ms bucket
         // boundary re-skins a close-up rig but not a distant one.
         assert_eq!(
             character_pose_key(&a, &a, zero, near),
@@ -1862,7 +2003,8 @@ mod tests {
             character_pose_key(&a, &a, zero, far),
             character_pose_key(&b, &b, zero, far)
         );
-        // Sub-quantum aim jitter is ignored; half a degree only matters at full rate.
+        // Sub-quantum aim jitter is ignored; half a degree matters for visible rigs but not
+        // shadow-only rigs (1 degree shadow quantization).
         let jitter = glam::Vec3::new(0.01, 0.01, 0.0);
         assert_eq!(
             character_pose_key(&a, &a, zero, near),
@@ -1874,14 +2016,10 @@ mod tests {
             character_pose_key(&a, &a, half_degree, near)
         );
         assert_eq!(
-            character_pose_key(&a, &a, zero, far),
-            character_pose_key(&a, &a, half_degree, far)
+            character_pose_key(&a, &a, zero, shadow),
+            character_pose_key(&a, &a, half_degree, shadow)
         );
         // Entering the main view from a shadow-only state re-skins immediately.
-        let shadow = RigView {
-            in_main_view: false,
-            ..near
-        };
         assert_ne!(
             character_pose_key(&a, &a, zero, shadow),
             character_pose_key(&a, &a, zero, near)
@@ -2034,11 +2172,11 @@ mod tests {
 
     #[test]
     fn smooth_character_budget_caps_near_field_count_and_keeps_far_and_classic_quantized() {
-        // 12 visible near rigs (within 768u) + 4 distant rigs (> 768u): only the 8 closest
-        // near-field rigs may be selected for continuous sub-frame skinning.
-        let mut candidates: Vec<(usize, f32)> = (0..16)
+        // 20 visible near rigs (within 1536u) + 4 distant rigs (> 1536u): only the 16 closest
+        // near-field rigs are selected for continuous sub-frame skinning by default.
+        let mut candidates: Vec<(usize, f32)> = (0..24)
             .map(|i| {
-                let dist = if i < 12 {
+                let dist = if i < 20 {
                     100.0 + (i as f32) * 50.0
                 } else {
                     SMOOTH_ANIM_MAX_DIST + 64.0 + (i as f32) * 100.0
@@ -2056,10 +2194,10 @@ mod tests {
             &mut selected,
         );
         assert_eq!(selected.len(), MAX_SMOOTH_ANIM_CHARACTERS);
-        assert_eq!(selected, vec![0, 1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(selected, (0..MAX_SMOOTH_ANIM_CHARACTERS).collect::<Vec<_>>());
 
         // Verify pose key behavior: smooth near-field distinguishes 240/360 Hz sub-frame deltas
-        // (1 ms apart inside a 50 ms anim frame) while Classic / smooth=false stays quantized.
+        // (1 ms apart inside a 50 ms anim frame) while non-smooth rigs use LOD bucket cadence.
         let mesh = lod_test_mesh(100, 50);
         let lod = ModelLodSettings::default();
         let near = RigView::from_projection(true, 0.25, &mesh, &lod);
@@ -2068,7 +2206,7 @@ mod tests {
         let a = lerp_at(1010);
         let sub = lerp_at(1011);
 
-        // Classic / disabled (`smooth = false`): 1 ms step stays in the same 80 Hz bucket.
+        // Non-smooth (`smooth = false`): 1 ms step stays inside the same 320 Hz bucket.
         assert_eq!(
             character_pose_key_with_smooth(&a, &a, glam::Vec3::ZERO, near, false),
             character_pose_key_with_smooth(&sub, &sub, glam::Vec3::ZERO, near, false)
@@ -2091,12 +2229,29 @@ mod tests {
         assert_eq!(
             character_pose_key_with_smooth(&a, &a, glam::Vec3::ZERO, shadow_only, true)
                 .backlerp_steps,
-            LOW_RATE_BACKLERP_STEPS
+            SHADOW_ONLY_BACKLERP_STEPS
         );
         // Distant rig (outside smooth budget -> `smooth = false`) stays on low LOD cadence.
         assert_eq!(
             character_pose_key_with_smooth(&a, &a, glam::Vec3::ZERO, far, false).backlerp_steps,
             LOW_RATE_BACKLERP_STEPS
         );
+    }
+
+    #[test]
+    fn velocity_smoothing_dampens_snapshot_steps_and_resets_on_teleport() {
+        let mut s = CharacterAnimState::new("characters/temperate/axis/soldier.char", 1);
+        s.velocity = glam::Vec3::new(320.0, 0.0, 0.0);
+        // First sample snaps immediately to initial velocity.
+        assert_eq!(s.update_smoothed_velocity(7.0), glam::Vec3::new(320.0, 0.0, 0.0));
+        // A sudden 1-frame drop to zero eases smoothly instead of snapping upright.
+        s.velocity = glam::Vec3::ZERO;
+        let after_one_frame = s.update_smoothed_velocity(7.0);
+        assert!(after_one_frame.x > 250.0 && after_one_frame.x < 300.0, "{after_one_frame:?}");
+        // Paused frames (`dt == 0`) hold smoothed velocity unchanged.
+        assert_eq!(s.update_smoothed_velocity(0.0), after_one_frame);
+        // Teleport reset snaps cleanly on the next update.
+        s.reset_velocity_smoothing();
+        assert_eq!(s.update_smoothed_velocity(7.0), glam::Vec3::ZERO);
     }
 }

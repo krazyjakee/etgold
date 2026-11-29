@@ -24,6 +24,7 @@
 use bevy::input::ButtonState;
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::prelude::*;
+use bevy::ui_render::prelude::MaterialNode;
 use bevy::window::PrimaryWindow;
 use bevy_egui::{EguiContexts, egui};
 use etgold_cvar::{EtColor, parse_color_spans};
@@ -224,6 +225,11 @@ pub struct HudHeadPortraitImage;
 
 #[derive(Component)]
 pub struct HudCrosshairRoot;
+
+/// GPU SDF procedural crosshair layer (takes over from the rectangle arms/dot whenever
+/// [`crate::ui::crosshair::CrosshairMaterial`] is registered).
+#[derive(Component)]
+pub struct HudCrosshairSdf;
 
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
 pub struct HudCrosshairArm(pub CrosshairArm);
@@ -735,6 +741,20 @@ fn spawn_crosshair_and_center_print(root: &mut ChildSpawnerCommands<'_>) {
     // Procedural crosshair container (screen centre).
     root.spawn((HudCrosshairRoot, component("crosshair", layout::CENTER)))
         .with_children(|ch| {
+            ch.spawn((
+                HudCrosshairSdf,
+                MaterialNode::<crate::ui::crosshair::CrosshairMaterial>::default(),
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(-32.0),
+                    top: Val::Px(-32.0),
+                    width: Val::Px(64.0),
+                    height: Val::Px(64.0),
+                    ..default()
+                },
+                Visibility::Hidden,
+            ));
+
             for arm in [
                 CrosshairArm::Top,
                 CrosshairArm::Bottom,
@@ -772,14 +792,17 @@ fn spawn_crosshair_and_center_print(root: &mut ChildSpawnerCommands<'_>) {
                 HudHitmarker,
                 Node {
                     position_type: PositionType::Absolute,
-                    left: Val::Px(-11.0),
-                    top: Val::Px(-11.0),
-                    width: Val::Px(22.0),
-                    height: Val::Px(22.0),
-                    border: UiRect::all(Val::Px(2.0)),
+                    left: Val::Px(-13.0),
+                    top: Val::Px(-13.0),
+                    width: Val::Px(26.0),
+                    height: Val::Px(26.0),
                     ..default()
                 },
-                BorderColor::all(theme::ACCENT_CRIMSON),
+                ImageNode {
+                    color: Color::NONE,
+                    image_mode: NodeImageMode::Stretch,
+                    ..default()
+                },
                 Visibility::Hidden,
             ));
         });
@@ -1642,9 +1665,122 @@ pub fn crosshair_px_scale(vs: &VirtualScreen, ui_scale: f32) -> f32 {
     vs.scale / ui_scale.max(0.01)
 }
 
+/// Local cache for [`update_hud_crosshair_system`].
+#[derive(Default)]
+pub struct HudCrosshairCache {
+    initialized: bool,
+    custom_cvars: Option<(u64, Option<crate::ui::crosshair::CustomCrosshairCvars>)>,
+    sdf_handle: Option<Handle<crate::ui::crosshair::CrosshairMaterial>>,
+}
+
+#[allow(clippy::type_complexity)]
+fn hide_crosshair_nodes(
+    arms: &mut Query<
+        (
+            &HudCrosshairArm,
+            &mut Node,
+            &mut BackgroundColor,
+            &mut BorderColor,
+            &mut Visibility,
+        ),
+        (Without<HudCrosshairDot>, Without<HudCrosshairSdf>),
+    >,
+    dot: &mut Query<
+        (
+            &mut Node,
+            &mut BackgroundColor,
+            &mut BorderColor,
+            &mut Visibility,
+        ),
+        (
+            With<HudCrosshairDot>,
+            Without<HudCrosshairArm>,
+            Without<HudCrosshairSdf>,
+        ),
+    >,
+) {
+    for (_, _, _, _, mut vis) in arms.iter_mut() {
+        vis.set_if_neq(Visibility::Hidden);
+    }
+    for (_, _, _, mut vis) in dot.iter_mut() {
+        vis.set_if_neq(Visibility::Hidden);
+    }
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn apply_sdf_crosshair(
+    sdf_materials: &mut Option<ResMut<Assets<crate::ui::crosshair::CrosshairMaterial>>>,
+    sdf_handle: &mut Option<Handle<crate::ui::crosshair::CrosshairMaterial>>,
+    sdf_layer: &mut Query<
+        (
+            &mut MaterialNode<crate::ui::crosshair::CrosshairMaterial>,
+            &mut Node,
+            &mut Visibility,
+        ),
+        (
+            With<HudCrosshairSdf>,
+            Without<HudCrosshairArm>,
+            Without<HudCrosshairDot>,
+        ),
+    >,
+    uniform: crate::ui::crosshair::CrosshairUniform,
+    box_size: f32,
+    off: Vec2,
+    visible: bool,
+) -> bool {
+    let Some(materials) = sdf_materials.as_deref_mut() else {
+        return false;
+    };
+    if sdf_layer.is_empty() {
+        return false;
+    }
+    let mut updated = false;
+    if let Some(handle) = sdf_handle.as_ref()
+        && let Some(mat) = materials.get_mut(handle)
+    {
+        if mat.params != uniform {
+            mat.params = uniform;
+        }
+        updated = true;
+    }
+    if !updated {
+        *sdf_handle = Some(materials.add(crate::ui::crosshair::CrosshairMaterial {
+            params: uniform,
+        }));
+    }
+    let Some(handle) = sdf_handle.as_ref() else {
+        return false;
+    };
+    let half = box_size * 0.5;
+    let (l, t, sz) = (
+        Val::Px(off.x.round() - half),
+        Val::Px(off.y.round() - half),
+        Val::Px(box_size),
+    );
+    let target_vis = if visible {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    };
+    for (mut mat_node, mut node, mut vis) in sdf_layer.iter_mut() {
+        if mat_node.0 != *handle {
+            mat_node.0 = handle.clone();
+        }
+        if node.left != l || node.top != t || node.width != sz || node.height != sz {
+            node.left = l;
+            node.top = t;
+            node.width = sz;
+            node.height = sz;
+        }
+        vis.set_if_neq(target_vis);
+    }
+    true
+}
+
 /// Updates the procedural crosshair: the ET:Legacy custom crosshair (`cg_customCrosshair`,
-/// outlined / rounded arms and dot, spread coefficient) or, when the stock
-/// `cg_drawCrosshair` image is missing, the fallback arms + dot. The hitmarker is driven by
+/// rendered via the GPU SDF [`crate::ui::crosshair::CrosshairMaterial`] when available, with
+/// `bevy_ui` rectangle fallback for headless apps) or, when the stock `cg_drawCrosshair` image
+/// is missing, the crisp outlined fallback crosshair. The hitmarker is driven by
 /// [`crate::ui::damage`].
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update_hud_crosshair_system(
@@ -1655,8 +1791,20 @@ pub fn update_hud_crosshair_system(
     viewport: Res<HudViewport>,
     ui_scale: Res<UiScale>,
     zoom: Option<Res<crate::bridge::world::ZoomOverlayState>>,
-    mut initialized: Local<bool>,
-    mut custom_cvars: Local<Option<(u64, Option<crate::ui::crosshair::CustomCrosshairCvars>)>>,
+    mut sdf_materials: Option<ResMut<Assets<crate::ui::crosshair::CrosshairMaterial>>>,
+    mut cache: Local<HudCrosshairCache>,
+    mut sdf_layer: Query<
+        (
+            &mut MaterialNode<crate::ui::crosshair::CrosshairMaterial>,
+            &mut Node,
+            &mut Visibility,
+        ),
+        (
+            With<HudCrosshairSdf>,
+            Without<HudCrosshairArm>,
+            Without<HudCrosshairDot>,
+        ),
+    >,
     mut arms: Query<
         (
             &HudCrosshairArm,
@@ -1665,7 +1813,7 @@ pub fn update_hud_crosshair_system(
             &mut BorderColor,
             &mut Visibility,
         ),
-        Without<HudCrosshairDot>,
+        (Without<HudCrosshairDot>, Without<HudCrosshairSdf>),
     >,
     mut dot: Query<
         (
@@ -1674,13 +1822,22 @@ pub fn update_hud_crosshair_system(
             &mut BorderColor,
             &mut Visibility,
         ),
-        (With<HudCrosshairDot>, Without<HudCrosshairArm>),
+        (
+            With<HudCrosshairDot>,
+            Without<HudCrosshairArm>,
+            Without<HudCrosshairSdf>,
+        ),
     >,
 ) {
+    use crate::ui::crosshair::{
+        CROSSHAIR_FLAG_HAS_CROSS, CROSSHAIR_FLAG_HAS_DOT, CrosshairUniform, CustomCrosshairCvars,
+        crosshair_drawn,
+    };
+
     if screen.is_some_and(|s| *s.get() != UiScreen::InGame) {
         return;
     }
-    if *initialized
+    if cache.initialized
         && !hud.is_changed()
         && !cvars.is_changed()
         && !ui_images.is_changed()
@@ -1690,19 +1847,19 @@ pub fn update_hud_crosshair_system(
     {
         return;
     }
-    *initialized = true;
+    cache.initialized = true;
 
     let reg = &cvars.0;
     let cfg = hud.crosshair;
     let draw = reg.get_i32("cg_drawCrosshair").unwrap_or(0);
-    let drawn = crate::ui::crosshair::crosshair_drawn(&hud, draw, zoom.as_deref());
+    let drawn = crosshair_drawn(&hud, draw, zoom.as_deref());
     // `cg_customCrosshair*` cvars (colours included) are parsed once per cvar generation.
     let generation = reg.generation();
-    let parsed = match *custom_cvars {
+    let parsed = match cache.custom_cvars {
         Some((cached, parsed)) if cached == generation && !cvars.is_added() => parsed,
         _ => {
-            let parsed = crate::ui::crosshair::CustomCrosshairCvars::from_cvars(reg);
-            *custom_cvars = Some((generation, parsed));
+            let parsed = CustomCrosshairCvars::from_cvars(reg);
+            cache.custom_cvars = Some((generation, parsed));
             parsed
         }
     };
@@ -1719,20 +1876,35 @@ pub fn update_hud_crosshair_system(
     };
 
     if let Some(style) = custom {
+        let (uniform, box_size) = CrosshairUniform::from_custom_style(&style, px);
+        let has_any = (uniform.flags.x & (CROSSHAIR_FLAG_HAS_CROSS | CROSSHAIR_FLAG_HAS_DOT)) != 0;
+        if apply_sdf_crosshair(
+            &mut sdf_materials,
+            &mut cache.sdf_handle,
+            &mut sdf_layer,
+            uniform,
+            box_size,
+            style.offset * px,
+            drawn && has_any,
+        ) {
+            hide_crosshair_nodes(&mut arms, &mut dot);
+            return;
+        }
+
+        for (_, _, mut vis) in &mut sdf_layer {
+            vis.set_if_neq(Visibility::Hidden);
+        }
         let (w, len, o) = (
-            style.cross_width * px,
-            style.cross_length * px,
-            style.cross_outline_width * px,
+            (style.cross_width * px).round().max(1.0),
+            (style.cross_length * px).round().max(1.0),
+            (style.cross_outline_width * px).round().max(0.0),
         );
-        let gap = w * 0.5 + style.cross_gap * px;
+        let gap = (w * 0.5 + style.cross_gap * px).round();
         let (thick, long) = (w + 2.0 * o, len + 2.0 * o);
-        let off = style.offset * px;
+        let off = (style.offset * px).round();
         let arm_border = UiRect::all(Val::Px(o));
-        let arm_radius = if style.cross_rounded
-            && style.cross_outline_width > 0.0
-            && style.cross_outline_width <= 1.0
-        {
-            BorderRadius::all(Val::Px(o))
+        let arm_radius = if style.cross_rounded && o > 0.0 {
+            BorderRadius::all(Val::Px(o.min(thick * 0.5)))
         } else {
             BorderRadius::ZERO
         };
@@ -1773,11 +1945,11 @@ pub fn update_hud_crosshair_system(
                 border.set_all(arm_outline);
             }
         }
-        let dot_outline = style.dot_outline_width * px;
-        let d = style.dot_width * px + 2.0 * dot_outline;
+        let dot_outline = (style.dot_outline_width * px).round().max(0.0);
+        let d = (style.dot_width * px).round().max(1.0) + 2.0 * dot_outline;
         let dot_border = UiRect::all(Val::Px(dot_outline));
-        let dot_radius = if style.dot_rounded && style.dot_outline_width <= 1.0 {
-            BorderRadius::all(Val::Px(dot_outline))
+        let dot_radius = if style.dot_rounded {
+            BorderRadius::all(Val::Percent(50.0))
         } else {
             BorderRadius::ZERO
         };
@@ -1815,78 +1987,112 @@ pub fn update_hud_crosshair_system(
         return;
     }
 
-    // Fallback arms while the stock shader image is unavailable.
+    // Fallback crosshair while the stock shader image is unavailable.
     let stock = crosshair_path(draw).is_some_and(|p| ui_images.contains(&p));
     let procedural = drawn && !stock;
+    if !procedural {
+        for (_, _, mut vis) in &mut sdf_layer {
+            vis.set_if_neq(Visibility::Hidden);
+        }
+        hide_crosshair_nodes(&mut arms, &mut dot);
+        return;
+    }
+
     let spread = if cfg.dynamic_spread {
         hud.spread_px.clamp(0.0, 48.0)
     } else {
         0.0
     };
     let gap = (cfg.gap + spread) * px;
-    let arm_len = cfg.size.clamp(2.0, 96.0) * px;
+    let arm_len = (cfg.size * 0.22).clamp(4.0, 24.0) * px;
     let thick = cfg.thickness.clamp(1.0, 8.0) * px;
-    let half_t = thick * 0.5;
+    let dot_sz = if cfg.center_dot { 2.5 * px } else { 0.0 };
+    let outline = (1.0 * px).max(1.0);
+    let (uniform, box_size) =
+        CrosshairUniform::from_fallback(thick, arm_len, gap, dot_sz, outline, cfg.color);
+    if apply_sdf_crosshair(
+        &mut sdf_materials,
+        &mut cache.sdf_handle,
+        &mut sdf_layer,
+        uniform,
+        box_size,
+        Vec2::ZERO,
+        true,
+    ) {
+        hide_crosshair_nodes(&mut arms, &mut dot);
+        return;
+    }
+
+    for (_, _, mut vis) in &mut sdf_layer {
+        vis.set_if_neq(Visibility::Hidden);
+    }
+    let fb_border = UiRect::all(Val::Px(outline));
+    let fb_outline = Color::srgba(0.0, 0.0, 0.0, 0.85);
+    let fb_radius = BorderRadius::all(Val::Px(outline.min(thick * 0.5)));
 
     for (arm, mut node, mut bg, mut border, mut vis) in &mut arms {
-        vis.set_if_neq(show(procedural));
+        vis.set_if_neq(Visibility::Inherited);
         if bg.0 != cfg.color {
             bg.0 = cfg.color;
         }
-        if border.top != Color::NONE {
-            border.set_all(Color::NONE);
+        if border.top != fb_outline {
+            border.set_all(fb_outline);
         }
+        let (nw, nh) = (thick + 2.0 * outline, arm_len + 2.0 * outline);
         let (left, top, w, h) = match arm.0 {
-            CrosshairArm::Top => (-half_t, -(gap + arm_len), thick, arm_len),
-            CrosshairArm::Bottom => (-half_t, gap, thick, arm_len),
-            CrosshairArm::Left => (-(gap + arm_len), -half_t, arm_len, thick),
-            CrosshairArm::Right => (gap, -half_t, arm_len, thick),
+            CrosshairArm::Top => (-nw * 0.5, -(gap + nh), nw, nh),
+            CrosshairArm::Bottom => (-nw * 0.5, gap, nw, nh),
+            CrosshairArm::Left => (-(gap + nh), -nw * 0.5, nh, nw),
+            CrosshairArm::Right => (gap, -nw * 0.5, nh, nw),
         };
         let (l, t, nw, nh) = (Val::Px(left), Val::Px(top), Val::Px(w), Val::Px(h));
         if node.left != l
             || node.top != t
             || node.width != nw
             || node.height != nh
-            || node.border != UiRect::ZERO
-            || node.border_radius != BorderRadius::ZERO
+            || node.border != fb_border
+            || node.border_radius != fb_radius
         {
             node.left = l;
             node.top = t;
             node.width = nw;
             node.height = nh;
-            node.border = UiRect::ZERO;
-            node.border_radius = BorderRadius::ZERO;
+            node.border = fb_border;
+            node.border_radius = fb_radius;
         }
     }
 
-    let dot_sz = 3.0 * px;
-    let half_dot = dot_sz * 0.5;
+    let d = dot_sz + 2.0 * outline;
+    let half_dot = d * 0.5;
     let (dl, dt, dw, dh) = (
         Val::Px(-half_dot),
         Val::Px(-half_dot),
-        Val::Px(dot_sz),
-        Val::Px(dot_sz),
+        Val::Px(d),
+        Val::Px(d),
     );
+    let dot_radius = BorderRadius::all(Val::Percent(50.0));
     for (mut node, mut bg, mut border, mut vis) in &mut dot {
         if bg.0 != cfg.color {
             bg.0 = cfg.color;
         }
-        if border.top != Color::NONE {
-            border.set_all(Color::NONE);
+        if border.top != fb_outline {
+            border.set_all(fb_outline);
         }
         if node.left != dl
             || node.top != dt
             || node.width != dw
             || node.height != dh
-            || node.border != UiRect::ZERO
+            || node.border != fb_border
+            || node.border_radius != dot_radius
         {
             node.left = dl;
             node.top = dt;
             node.width = dw;
             node.height = dh;
-            node.border = UiRect::ZERO;
+            node.border = fb_border;
+            node.border_radius = dot_radius;
         }
-        vis.set_if_neq(show(procedural && cfg.center_dot));
+        vis.set_if_neq(show(cfg.center_dot));
     }
 }
 
