@@ -857,8 +857,9 @@ pub enum LandmineLook {
     Hidden,
     /// The landmine model itself (unarmed, or a shoutcaster's unspotted enemy mine).
     Mine,
-    /// The buried mine drawn with [`CONSTRUCTION_SHADER`]: the enemy who planted it, or a
-    /// Battle Sense trap-awareness reveal within [`BATTLE_SENSE_MINE_REVEAL_DIST`].
+    /// The buried mine drawn with [`CONSTRUCTION_SHADER`]: a Covert Ops binoculars spot
+    /// (`density - 1 == ps.clientNum`), or a Battle Sense trap-awareness reveal within
+    /// [`BATTLE_SENSE_MINE_REVEAL_DIST`].
     Ghost,
     /// `CG_DrawMineMarkerFlag`: the team marker flag (`modModel 0` Allied / `1` Axis) replaces
     /// the mine for friendly and team-spotted armed mines.
@@ -880,8 +881,8 @@ pub struct LandmineViewer {
     pub spectator_hidden: bool,
 }
 
-/// `CG_Missile` landmine rules (`effect1Time` `1` = armed, `modelindex2` = spotted by the
-/// viewer's team, `density - 1` = planter).
+/// `CG_Missile` landmine rules (`effect1Time` `1` = armed, `2` = triggered, `modelindex2` =
+/// spotted by the viewer's team, `density - 1` = Covert Ops binoculars spotter).
 #[must_use]
 pub fn landmine_look(
     effect1_time: i32,
@@ -2247,8 +2248,13 @@ fn pick_travel_vector(
 ///
 /// Airborne mortar shells and rifle grenades align their local `+X` axis to their ET-space travel
 /// direction (with smoothed direction tracking and bounce snaps for rifle grenades, and safe
-/// fallbacks for unset or near-zero velocity/delta). Planted/stationary items (dynamite, mines)
-/// and other projectiles keep [`model_rotation`].
+/// fallbacks for unset or near-zero velocity/delta). Any other missile whose networked
+/// `lerpAngles` are zero (stationary planted landmines, dynamite, satchels, rockets, grenades)
+/// follows `CG_Missile`'s `VectorNormalize2(s1->pos.trDelta, ent.axis[0])` fallback to `+Z` up
+/// with `RotateAroundDirection` spin (`cg.time / 4` airborne, `s1->time` stationary), standing
+/// `landmine.md3`'s local `+X` height axis upright so buried / triggered mines (`origin.z -= 8`)
+/// poke above the ground instead of sinking sideways below it. Missiles with explicit non-zero
+/// `angles_deg` keep [`model_rotation`].
 #[must_use]
 pub fn missile_model_rotation(
     weapon: i32,
@@ -2299,6 +2305,20 @@ pub fn missile_model_rotation(
             }
             None => model_rotation(angles_deg),
         };
+    }
+
+    let angles_set = angles_deg.is_finite() && angles_deg.length_squared() > MIN_TRAVEL_LEN_SQ;
+    if !angles_set {
+        let dir = state
+            .map(|s| s.pos.tr_delta)
+            .filter(|d| d.is_finite() && d.length_squared() > MIN_TRAVEL_LEN_SQ)
+            .map_or(glam::Vec3::Z, glam::Vec3::normalize);
+        let spin = if airborne {
+            cg_time_ms as f32 * 0.25
+        } else {
+            state.map_or(0.0, |s| s.time as f32)
+        };
+        return et_axis_to_bevy_rotation(missile_axis_from_forward(dir, spin));
     }
 
     model_rotation(angles_deg)
@@ -5882,6 +5902,11 @@ mod tests {
             landmine_look(0, axis, false, false, 9e3, &allies(0)),
             L::Mine
         );
+        // Triggered (stepped-on) mines are always visible as plain models so they can be defused.
+        assert_eq!(
+            landmine_look(2, axis, false, false, 10.0, &allies(0)),
+            L::Mine
+        );
         // Armed friendly mines show the team marker flag instead of the buried mine.
         assert_eq!(
             landmine_look(1, allied, false, false, 9e3, &allies(0)),
@@ -7733,6 +7758,59 @@ mod tests {
             None,
         );
         assert!(mine_rot.angle_between(model_rotation(mine_angles)) < 1e-5);
+
+        // 4. Stationary landmines with zero `angles_deg` (the real ET server state for both
+        // thrown and `misc_landmine` entities) stand model `+X` straight up (`+Y` in Bevy),
+        // matching `CG_Missile`'s `ent.axis[0][2] = 1` + `RotateAroundDirection(axis, s.time)`.
+        let mut thrown_mine = EntityState {
+            e_type: ET_MISSILE,
+            weapon: WP_LANDMINE,
+            time: 90,
+            ..EntityState::default()
+        };
+        thrown_mine.pos.tr_type = TrajectoryType::Stationary;
+        let thrown_rot = missile_model_rotation(
+            WP_LANDMINE,
+            glam::Vec3::ZERO,
+            glam::Vec3::new(10.0, 20.0, 0.0),
+            glam::Vec3::ZERO,
+            Some(&thrown_mine),
+            4000,
+            None,
+        );
+        assert!(
+            ((thrown_rot * Vec3::X) - Vec3::Y).length() < 1e-4,
+            "stationary zero-angle landmine must point model +X straight up, got {:?}",
+            thrown_rot * Vec3::X
+        );
+
+        // Map `misc_landmine` sends `pos.tr_delta = (0, 0, 1)` with zero `angles_deg`.
+        let mut map_mine = thrown_mine;
+        map_mine.pos.tr_delta = glam::Vec3::Z;
+        let map_rot = missile_model_rotation(
+            WP_LANDMINE,
+            glam::Vec3::ZERO,
+            glam::Vec3::ZERO,
+            glam::Vec3::ZERO,
+            Some(&map_mine),
+            4000,
+            None,
+        );
+        assert!(((map_rot * Vec3::X) - Vec3::Y).length() < 1e-4);
+
+        // Airborne rocket with zero `angles_deg` aligns model `+X` along `pos.tr_delta`.
+        let rocket_vel = glam::Vec3::new(0.0, 900.0, 0.0);
+        let rocket_state = airborne_state(5, 1000, glam::Vec3::ZERO, rocket_vel);
+        let rocket_rot = missile_model_rotation(
+            5,
+            glam::Vec3::ZERO,
+            glam::Vec3::ZERO,
+            rocket_vel,
+            Some(&rocket_state),
+            1200,
+            None,
+        );
+        assert!(((rocket_rot * Vec3::X) - et_to_bevy_normal(rocket_vel)).length() < 1e-4);
     }
 
     #[test]
