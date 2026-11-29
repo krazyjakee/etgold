@@ -46,6 +46,12 @@ pub const MAX_STEP_CHANGE: f32 = 32.0;
 pub const LAND_DEFLECT_TIME: i32 = 150;
 /// `LAND_RETURN_TIME`: ms for the view to rise back after a landing dip.
 pub const LAND_RETURN_TIME: i32 = 300;
+/// `DUCK_TIME`: ms to smooth out a crouch / stand viewheight change (`cg.duckChange`).
+pub const DUCK_TIME: i32 = 100;
+/// `PRONE_TIME`: ms to smooth out a prone viewheight change (`cg.duckChange`).
+pub const PRONE_TIME: i32 = 500;
+
+const PERS_SPAWN_COUNT: usize = 4;
 
 const ZOOM_PITCH_AMPLITUDE: f32 = 0.13;
 const ZOOM_PITCH_FREQUENCY: f32 = 0.24;
@@ -258,6 +264,18 @@ pub struct ViewState {
     /// `cg.landTime`.
     #[serde(default)]
     land_time: i32,
+    /// `cg.duckChange`: viewheight delta smoothed over `DUCK_TIME` / `PRONE_TIME`.
+    #[serde(default)]
+    duck_change: f32,
+    /// `cg.duckTime`: timestamp (`cg.time`) when `duck_change` began.
+    #[serde(default)]
+    duck_time: i32,
+    /// Duration (`DUCK_TIME` or `PRONE_TIME`) of the active `duck_change` transition.
+    #[serde(default)]
+    duck_duration: i32,
+    /// Last `(client_num, spawn_count, viewheight)` seen by `check_viewheight`.
+    #[serde(default)]
+    last_viewheight: Option<(i32, i32, i32)>,
     /// ET:Legacy `+weapzoom`.
     #[serde(default)]
     pub weapzoom: WeapZoom,
@@ -301,6 +319,10 @@ impl Default for ViewState {
             step_time: 0,
             land_change: 0.0,
             land_time: 0,
+            duck_change: 0.0,
+            duck_time: 0,
+            duck_duration: 0,
+            last_viewheight: None,
             weapzoom: WeapZoom::default(),
         }
     }
@@ -328,6 +350,8 @@ impl ViewState {
     pub fn on_server_restart(&mut self) {
         self.damage_time = 0;
         self.last_damage_event = None;
+        self.clear_duck();
+        self.last_viewheight = None;
     }
 
     /// `crandom()` in `-1.0..=1.0` (deterministic xorshift).
@@ -468,6 +492,96 @@ impl ViewState {
             z -= self.step_change * (STEP_TIME - step_delta) as f32 / STEP_TIME as f32;
         }
         z
+    }
+
+    // -- crouch / prone viewheight smoothing ---------------------------------------------------
+
+    /// Cancels any active crouch / prone viewheight transition (teleport, respawn, follow switch).
+    pub fn clear_duck(&mut self) {
+        self.duck_change = 0.0;
+        self.duck_duration = 0;
+    }
+
+    /// Starts (or seamlessly retargets) a crouch / prone viewheight transition
+    /// (`CG_TransitionPlayerState` `cg.duckChange` / `cg.duckTime`).
+    ///
+    /// Preserves the remaining offset if a previous transition is still in flight so rapid
+    /// stance reversals (e.g. stand -> crouch -> stand or crouch -> prone) never pop.
+    pub fn on_viewheight_change(
+        &mut self,
+        prev_viewheight: i32,
+        new_viewheight: i32,
+        prone: bool,
+        time: i32,
+    ) {
+        if prev_viewheight == new_viewheight {
+            return;
+        }
+        let prev_offset = if self.duck_duration > 0 && self.duck_change != 0.0 {
+            let delta = time - self.duck_time;
+            if delta >= 0 && delta < self.duck_duration {
+                -self.duck_change * (self.duck_duration - delta) as f32 / self.duck_duration as f32
+            } else {
+                0.0
+            }
+        } else {
+            0.0
+        };
+        self.duck_change = (new_viewheight - prev_viewheight) as f32 - prev_offset;
+        self.duck_time = time;
+        self.duck_duration = if prone { PRONE_TIME } else { DUCK_TIME };
+    }
+
+    /// `CG_TransitionPlayerState` viewheight check: detects changes in `ps.viewheight` and
+    /// triggers `DUCK_TIME` / `PRONE_TIME` eye smoothing. First state, teleports, follow-target
+    /// switches and respawns only prime the tracker without smoothing.
+    pub fn check_viewheight(&mut self, ps: &PlayerState, time: i32, teleported: bool) {
+        let spawn_count = i32::from(ps.persistant[PERS_SPAWN_COUNT]);
+        let next = (ps.client_num, spawn_count, ps.viewheight);
+        let prev = self.last_viewheight.replace(next);
+        if teleported {
+            self.clear_duck();
+            return;
+        }
+        let Some((prev_client, prev_spawn, prev_vh)) = prev else {
+            return;
+        };
+        if prev_client != ps.client_num || prev_spawn != spawn_count {
+            self.clear_duck();
+            return;
+        }
+        if prev_vh != ps.viewheight {
+            let prone = eflags(ps).contains(EntityFlags::PRONE);
+            self.on_viewheight_change(prev_vh, ps.viewheight, prone, time);
+        }
+    }
+
+    /// `CG_OffsetFirstPersonView` crouch / prone eye offset at integer `time` (`cg.time`).
+    pub fn duck_offset(&mut self, prone: bool, time: i32) -> f32 {
+        self.duck_offset_sub(prone, time, 0.0)
+    }
+
+    /// `CG_OffsetFirstPersonView` crouch / prone eye offset at `time + sub_ms` (used by
+    /// decoupled fixed-tick offline physics so high-refresh renders glide between ticks).
+    pub fn duck_offset_sub(&mut self, prone: bool, time: i32, sub_ms: f32) -> f32 {
+        let duration = if prone { PRONE_TIME } else { DUCK_TIME };
+        let sub = if sub_ms.is_finite() && sub_ms > 0.0 {
+            sub_ms
+        } else {
+            0.0
+        };
+        let delta = (time - self.duck_time) as f32 + sub;
+        if delta < 0.0 {
+            self.duck_time = time - duration;
+            self.clear_duck();
+            return 0.0;
+        }
+        let dur = duration as f32;
+        if delta < dur && self.duck_change != 0.0 {
+            -self.duck_change * (dur - delta) / dur
+        } else {
+            0.0
+        }
     }
 
     // -- camera shake --------------------------------------------------------------------------
@@ -1010,7 +1124,9 @@ impl ViewState {
                 self.first_person_offsets(ps, angles, input.time, input.frametime_ms);
             origin = input.origin + Vec3::new(0.0, 0.0, ps.viewheight as f32);
             origin.z += bob;
-            // Landing dip and stair step smoothing (`cg.landChange`, `CG_StepOffset`).
+            // Smooth crouch / prone viewheight changes (`cg.duckChange`, `DUCK_TIME` /
+            // `PRONE_TIME`), landing dip (`cg.landChange`), and stair steps (`CG_StepOffset`).
+            origin.z += self.duck_offset(eflags(ps).contains(EntityFlags::PRONE), input.time);
             origin.z += self.step_and_land_offset(input.time);
             angles = offset_angles + self.zoom_sway(snap, input.time);
             // Lean: `PM_UpdateLean` already traced and clamped `leanf`; the view rolls by
@@ -1393,6 +1509,70 @@ mod tests {
         assert!((eye_z(&mut view, 1150) + 16.0).abs() < 1e-4);
         assert!((eye_z(&mut view, 1300) + 8.0).abs() < 1e-4);
         assert!(eye_z(&mut view, 1450).abs() < 1e-4);
+    }
+
+    #[test]
+    fn crouch_and_prone_viewheight_changes_are_smoothed() {
+        let mut ps = still_ps();
+        let mut view = ViewState::default();
+
+        // Prime on first state: standing at 40 without smoothing.
+        view.check_viewheight(&ps, 1000, false);
+        assert!((view.calc_view(&view_input(&ps, &ps, 1000), None).origin.z - 40.0).abs() < 1e-4);
+
+        // Stand (40) -> crouch (16) smooths linearly over `DUCK_TIME` (100 ms).
+        ps.viewheight = 16;
+        view.check_viewheight(&ps, 1000, false);
+        assert!((view.calc_view(&view_input(&ps, &ps, 1000), None).origin.z - 40.0).abs() < 1e-4);
+        assert!((view.calc_view(&view_input(&ps, &ps, 1050), None).origin.z - 28.0).abs() < 1e-4);
+        assert!((view.calc_view(&view_input(&ps, &ps, 1100), None).origin.z - 16.0).abs() < 1e-4);
+
+        // Crouch (16) -> prone (-8) smooths over `PRONE_TIME` (500 ms).
+        ps.viewheight = -8;
+        ps.e_flags |= EntityFlags::PRONE.bits() as i32;
+        view.check_viewheight(&ps, 2000, false);
+        assert!((view.calc_view(&view_input(&ps, &ps, 2000), None).origin.z - 16.0).abs() < 1e-4);
+        assert!((view.calc_view(&view_input(&ps, &ps, 2250), None).origin.z - 4.0).abs() < 1e-4);
+        assert!((view.calc_view(&view_input(&ps, &ps, 2500), None).origin.z + 8.0).abs() < 1e-4);
+
+        // Prone (-8) -> stand (40) clears `EF_PRONE` and rises over `DUCK_TIME` (100 ms).
+        ps.viewheight = 40;
+        ps.e_flags &= !(EntityFlags::PRONE.bits() as i32);
+        view.check_viewheight(&ps, 3000, false);
+        assert!((view.calc_view(&view_input(&ps, &ps, 3000), None).origin.z + 8.0).abs() < 1e-4);
+        assert!((view.calc_view(&view_input(&ps, &ps, 3050), None).origin.z - 16.0).abs() < 1e-4);
+        assert!((view.calc_view(&view_input(&ps, &ps, 3100), None).origin.z - 40.0).abs() < 1e-4);
+
+        // Mid-transition reversal (stand -> crouch, then stand at 50 ms) has no pop: starts from 28.
+        ps.viewheight = 16;
+        view.check_viewheight(&ps, 4000, false);
+        assert!((view.calc_view(&view_input(&ps, &ps, 4050), None).origin.z - 28.0).abs() < 1e-4);
+        ps.viewheight = 40;
+        view.check_viewheight(&ps, 4050, false);
+        assert!((view.calc_view(&view_input(&ps, &ps, 4050), None).origin.z - 28.0).abs() < 1e-4);
+        assert!((view.calc_view(&view_input(&ps, &ps, 4100), None).origin.z - 34.0).abs() < 1e-4);
+        assert!((view.calc_view(&view_input(&ps, &ps, 4150), None).origin.z - 40.0).abs() < 1e-4);
+
+        // Teleport, follow switch, and respawn snap immediately without smoothing.
+        ps.viewheight = 16;
+        view.check_viewheight(&ps, 5000, true);
+        assert!((view.calc_view(&view_input(&ps, &ps, 5000), None).origin.z - 16.0).abs() < 1e-4);
+
+        ps.client_num = 3;
+        ps.viewheight = 40;
+        view.check_viewheight(&ps, 5100, false);
+        assert!((view.calc_view(&view_input(&ps, &ps, 5100), None).origin.z - 40.0).abs() < 1e-4);
+
+        ps.persistant[PERS_SPAWN_COUNT] += 1;
+        ps.viewheight = -8;
+        ps.e_flags |= EntityFlags::PRONE.bits() as i32;
+        view.check_viewheight(&ps, 5200, false);
+        assert!((view.calc_view(&view_input(&ps, &ps, 5200), None).origin.z + 8.0).abs() < 1e-4);
+
+        // Backward clock jump clears cleanly without overshooting.
+        view.on_viewheight_change(40, 16, false, 6000);
+        assert_eq!(view.duck_offset(false, 5950), 0.0);
+        assert_eq!(view.duck_offset_sub(false, 5950, 4.0), 0.0);
     }
 
     #[test]

@@ -2481,6 +2481,13 @@ impl CGameRuntime {
         }
         self.view
             .check_damage(predicted_ps, predicted_ps.viewangles, time);
+        if self.interpolator.snap().is_some() {
+            self.view.check_viewheight(
+                predicted_ps,
+                time,
+                self.interpolator.this_frame_teleport(),
+            );
+        }
 
         // `CG_CalcViewValues`: camera pose, FOV, zoom and mouse sensitivity.
         let viewlock_target = (predicted_ps.viewlocked != 0)

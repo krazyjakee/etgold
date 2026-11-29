@@ -85,7 +85,6 @@ struct SpawnedPlayer {
     ps: PmovePlayerState,
     /// Previous tick pose for smooth sub-tick interpolation when rendering faster than `com_maxfps`.
     prev_origin: glam::Vec3,
-    prev_view_height: f32,
     prev_leanf: f32,
     /// Fractional accumulator (seconds) for decoupled fixed-step offline `pmove`.
     tick_accum_secs: f32,
@@ -93,7 +92,8 @@ struct SpawnedPlayer {
     clip: Arc<ClipMap>,
     /// The map's solid inline brush entities ([`offline_brush_colliders`]).
     brushes: Vec<DynamicEntityCollider>,
-    /// Stair-step / landing eye smoothing (`cg.stepChange`, `cg.landChange`).
+    /// Stair-step, landing, and crouch / prone eye smoothing (`cg.stepChange`, `cg.landChange`,
+    /// `cg.duckChange`).
     view: ViewState,
     /// Camera transform written last frame, to notice external teleports.
     camera: Option<Transform>,
@@ -383,9 +383,19 @@ fn offline_pmove_config(cvars: Option<&CvarRegistry>) -> PmoveConfig {
     config
 }
 
-/// Feeds the predictable events `pmove` raised since `event_sequence` to the eye smoothing
-/// (`CG_CheckPlayerstateEvents` -> `EV_STEP_*` / `EV_FALL_*`).
-fn smooth_view_height(view: &mut ViewState, ps: &PmovePlayerState, event_sequence: i32, time: i32) {
+/// Feeds crouch / prone viewheight changes (`CG_TransitionPlayerState` `cg.duckChange`) and the
+/// predictable events `pmove` raised since `event_sequence` (`CG_CheckPlayerstateEvents` ->
+/// `EV_STEP_*` / `EV_FALL_*`) to the eye smoothing.
+fn smooth_view_height(
+    view: &mut ViewState,
+    prev_view_height: i32,
+    ps: &PmovePlayerState,
+    event_sequence: i32,
+    time: i32,
+) {
+    if ps.view_height != prev_view_height {
+        view.on_viewheight_change(prev_view_height, ps.view_height, ps.is_prone(), time);
+    }
     let first = event_sequence.max(ps.event_sequence - MAX_PS_EVENTS as i32);
     for seq in first..ps.event_sequence {
         let event = ps.events[(seq as usize) & (MAX_PS_EVENTS - 1)];
@@ -592,12 +602,10 @@ fn drive_player(
             "offline player spawned"
         );
         let init_origin = ps.origin;
-        let init_vh = ps.view_height as f32;
         let init_lean = ps.leanf;
         session.player = Some(SpawnedPlayer {
             ps,
             prev_origin: init_origin,
-            prev_view_height: init_vh,
             prev_leanf: init_lean,
             tick_accum_secs: 0.0,
             bsp: Arc::clone(bsp),
@@ -620,9 +628,9 @@ fn drive_player(
         player.ps.origin = origin;
         player.ps.velocity = glam::Vec3::ZERO;
         player.prev_origin = origin;
-        player.prev_view_height = player.ps.view_height as f32;
         player.prev_leanf = player.ps.leanf;
         player.tick_accum_secs = 0.0;
+        player.view.clear_duck();
         set_view_angles(&mut player.ps, angles, cmd.angles);
     }
 
@@ -635,7 +643,6 @@ fn drive_player(
         // Menus and the console pause the local game (`cl_paused`).
         player.ps.command_time = cmd.server_time;
         player.prev_origin = player.ps.origin;
-        player.prev_view_height = player.ps.view_height as f32;
         player.prev_leanf = player.ps.leanf;
         player.tick_accum_secs = 0.0;
         1.0
@@ -650,8 +657,8 @@ fn drive_player(
         while player.tick_accum_secs >= tick_secs && steps < etgold_net::MAX_USERCMDS_PER_FRAME {
             player.tick_accum_secs -= tick_secs;
             player.prev_origin = player.ps.origin;
-            player.prev_view_height = player.ps.view_height as f32;
             player.prev_leanf = player.ps.leanf;
+            let prev_view_height = player.ps.view_height;
             let mut step_cmd = cmd;
             step_cmd.weapon = player.ps.weapon;
             step_cmd.server_time = player.ps.command_time.wrapping_add(tick_msec as i32);
@@ -663,6 +670,7 @@ fn drive_player(
             pmove(&mut player.ps, &step_cmd, &world, &pmove_cfg);
             smooth_view_height(
                 &mut player.view,
+                prev_view_height,
                 &player.ps,
                 event_sequence,
                 step_cmd.server_time,
@@ -674,8 +682,8 @@ fn drive_player(
     } else {
         // Headless test without `Time<Real>` or `com_maxfps 0`: step directly on `cmd.server_time`.
         player.prev_origin = player.ps.origin;
-        player.prev_view_height = player.ps.view_height as f32;
         player.prev_leanf = player.ps.leanf;
+        let prev_view_height = player.ps.view_height;
         let mut cmd = cmd;
         cmd.weapon = player.ps.weapon;
         let world = CompositeWorld {
@@ -686,6 +694,7 @@ fn drive_player(
         pmove(&mut player.ps, &cmd, &world, &offline_pmove_config(cvars));
         smooth_view_height(
             &mut player.view,
+            prev_view_height,
             &player.ps,
             event_sequence,
             cmd.server_time,
@@ -696,8 +705,6 @@ fn drive_player(
 
     // Instantaneous 0 ms mouse look on every render frame; smooth sub-tick translation.
     let render_origin = player.prev_origin.lerp(player.ps.origin, alpha);
-    let render_vh =
-        player.prev_view_height + (player.ps.view_height as f32 - player.prev_view_height) * alpha;
     let render_lean = player.prev_leanf + (player.ps.leanf - player.prev_leanf) * alpha;
     let render_angles = if paused {
         player.ps.view_angles
@@ -717,9 +724,19 @@ fn drive_player(
             etgold_net::short2angle(roll_short),
         )
     };
-    let view_z = player.view.step_and_land_offset(player.ps.command_time);
-    let eye =
-        eye_transform_interpolated(render_origin, render_vh, render_lean, render_angles, view_z);
+    let view_z = player.view.step_and_land_offset(player.ps.command_time)
+        + player.view.duck_offset_sub(
+            player.ps.is_prone(),
+            player.ps.command_time,
+            player.tick_accum_secs * 1000.0,
+        );
+    let eye = eye_transform_interpolated(
+        render_origin,
+        player.ps.view_height as f32,
+        render_lean,
+        render_angles,
+        view_z,
+    );
     for (mut transform, _) in cameras.iter_mut() {
         if transform.translation != eye.translation || transform.rotation != eye.rotation {
             transform.translation = eye.translation;
@@ -1215,10 +1232,24 @@ mod tests {
 
         let mut view = ViewState::default();
         bg_add_predictable_event(&mut ps, etgold_physics::EV_STEP_16, 0);
-        smooth_view_height(&mut view, &ps, 0, 1000);
+        smooth_view_height(&mut view, ps.view_height, &ps, 0, 1000);
         let dip = view.step_and_land_offset(1000);
         assert!((dip + 16.0).abs() < 1e-3, "{dip}");
         assert_eq!(view.step_and_land_offset(1500), 0.0);
+
+        // Crouch (`DUCK_TIME` = 100 ms) and prone (`PRONE_TIME` = 500 ms) smooth viewheight.
+        ps.view_height = 16;
+        smooth_view_height(&mut view, 40, &ps, ps.event_sequence, 2000);
+        assert!((view.duck_offset_sub(false, 2000, 0.0) - 24.0).abs() < 1e-3);
+        assert!((view.duck_offset_sub(false, 2048, 2.0) - 12.0).abs() < 1e-3);
+        assert_eq!(view.duck_offset_sub(false, 2100, 0.0), 0.0);
+
+        ps.view_height = -8;
+        ps.eflags.insert(etgold_physics::EntityFlags::PRONE);
+        smooth_view_height(&mut view, 16, &ps, ps.event_sequence, 3000);
+        assert!((view.duck_offset_sub(true, 3000, 0.0) - 24.0).abs() < 1e-3);
+        assert!((view.duck_offset_sub(true, 3250, 0.0) - 12.0).abs() < 1e-3);
+        assert_eq!(view.duck_offset_sub(true, 3500, 0.0), 0.0);
     }
 
     /// #263: `cg_activateLean` and the local game's fixed physics reach offline `Pmove`.
