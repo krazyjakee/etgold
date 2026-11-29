@@ -63,7 +63,7 @@ pub const MIRROR_INDEX_GZ: &str = "index.tsv.gz";
 pub const MAX_MIRROR_INDEX_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Default `cl_mirrorURLs`: the ETGold community mirror.
-pub const DEFAULT_MIRROR_URLS: &str = "https://mirror.etgold.net/pk3";
+pub const DEFAULT_MIRROR_URLS: &str = "https://mirror.etgold.app/pk3";
 
 /// File names of the stock W:ET archives that are never mirrored or fetched from a mirror.
 pub const STOCK_PAK_FILES: [&str; 4] = ["pak0.pk3", "pak1.pk3", "pak2.pk3", "mp_bin.pk3"];

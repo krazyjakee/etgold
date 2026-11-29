@@ -24,7 +24,7 @@ Client cvars:
 | Cvar | Default | Meaning |
 | :--- | :--- | :--- |
 | `cl_mirrorFallback` | `1` | `0` turns mirror fallback off |
-| `cl_mirrorURLs` | `https://mirror.etgold.net/pk3` | Space- or comma-separated mirror base URLs, tried in order. An empty value turns mirrors off |
+| `cl_mirrorURLs` | `https://mirror.etgold.app/pk3` | Space- or comma-separated mirror base URLs, tried in order. An empty value turns mirrors off |
 
 A mirrored file is installed only if **both** checks pass: its SHA-256 matches the mirror
 index, and its `Com_BlockChecksum` matches the value the game server lists in

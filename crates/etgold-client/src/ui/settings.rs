@@ -1157,24 +1157,6 @@ pub fn render_settings_window_system(
                                     let active_preset = render_settings
                                         .as_deref()
                                         .map_or(VisualPreset::Enhanced, |s| s.preset);
-                                    if draft.active_tab == SettingsTab::Graphics {
-                                        let session = session.as_deref();
-                                        let vfs = session.and_then(|s| s.vfs.as_deref());
-                                        let home = vfs
-                                            .map(|vfs| vfs.config().home_path.as_path())
-                                            .filter(|path| !path.as_os_str().is_empty());
-                                        let can_manage = screen.as_deref().is_some_and(|screen| {
-                                            hd_textures::can_manage(*screen.get(), session)
-                                        });
-                                        hd_textures::render_options(
-                                            ui,
-                                            &mut hd_textures,
-                                            home,
-                                            vfs,
-                                            can_manage,
-                                        );
-                                        ui.add_space(6.0);
-                                    }
                                     let cvar_gen_before = cvars.0.generation();
                                     render_active_settings_page(
                                         ui,
@@ -1194,6 +1176,24 @@ pub fn render_settings_window_system(
                                     );
                                     if cvars.0.generation() != cvar_gen_before {
                                         cvars.set_changed();
+                                    }
+                                    if draft.active_tab == SettingsTab::Graphics {
+                                        ui.add_space(6.0);
+                                        let session = session.as_deref();
+                                        let vfs = session.and_then(|s| s.vfs.as_deref());
+                                        let home = vfs
+                                            .map(|vfs| vfs.config().home_path.as_path())
+                                            .filter(|path| !path.as_os_str().is_empty());
+                                        let can_manage = screen.as_deref().is_some_and(|screen| {
+                                            hd_textures::can_manage(*screen.get(), session)
+                                        });
+                                        hd_textures::render_options(
+                                            ui,
+                                            &mut hd_textures,
+                                            home,
+                                            vfs,
+                                            can_manage,
+                                        );
                                     }
                                 });
                         },
