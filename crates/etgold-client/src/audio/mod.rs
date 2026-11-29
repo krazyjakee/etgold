@@ -79,8 +79,8 @@ impl Plugin for EtAudioPlugin {
 
         // Size Firewheel's node graph and immediate event buffer for busy 32-player matches and
         // map speaker transitions so rapid voice spawns never overflow the audio thread queue.
-        app.register_node::<buses::UnderwaterLowpassNode>()
-            .insert_resource(AudioContextConfig(FirewheelConfig {
+        app.register_node::<buses::UnderwaterLowpassNode>();
+        app.insert_resource(AudioContextConfig(FirewheelConfig {
             channel_capacity: 256,
             initial_node_capacity: 256,
             initial_edge_capacity: 512,
@@ -151,6 +151,7 @@ impl Plugin for EtAudioPlugin {
                     .chain(),
             )
                 .chain(),
+        )
         .add_systems(
             PostUpdate,
             buses::sync_underwater_audio_filter

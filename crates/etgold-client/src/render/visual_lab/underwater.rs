@@ -95,43 +95,43 @@ impl UnderwaterLensRipple {
 
     /// UV-space refraction amplitude.
     #[must_use]
-    pub const fn strength(&self) -> f32 {
+    pub fn strength(&self) -> f32 {
         self.params0.x
     }
 
     /// Shader animation clock (seconds).
     #[must_use]
-    pub const fn time(&self) -> f32 {
+    pub fn time(&self) -> f32 {
         self.params0.y
     }
 
     /// Caustic shimmer strength.
     #[must_use]
-    pub const fn caustic(&self) -> f32 {
+    pub fn caustic(&self) -> f32 {
         self.params0.z
     }
 
     /// Submersion blend (`0..=1`).
     #[must_use]
-    pub const fn submerge(&self) -> f32 {
+    pub fn submerge(&self) -> f32 {
         self.params0.w
     }
 
     /// Post-surfacing lens droplet wetness (`0..=1`).
     #[must_use]
-    pub const fn wetness(&self) -> f32 {
+    pub fn wetness(&self) -> f32 {
         self.params1.z
     }
 
     /// Normalized submersion depth (`0..=1`).
     #[must_use]
-    pub const fn depth(&self) -> f32 {
+    pub fn depth(&self) -> f32 {
         self.params1.w
     }
 
     /// Volumetric crepuscular sun-shaft intensity (`0..=1`).
     #[must_use]
-    pub const fn shaft_intensity(&self) -> f32 {
+    pub fn shaft_intensity(&self) -> f32 {
         self.sun_screen.z
     }
 }
