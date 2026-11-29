@@ -90,11 +90,13 @@ pub fn interpolate_player_state(
     grab_angles: bool,
 ) -> PlayerState {
     let mut out = prev.clone();
-    let mut next_bob = next.bob_cycle;
-    if next_bob < prev.bob_cycle {
+    let mut next_bob = i64::from(next.bob_cycle);
+    if next_bob < i64::from(prev.bob_cycle) {
         next_bob += 256; // handle wraparound
     }
-    out.bob_cycle = prev.bob_cycle + (frac * (next_bob - prev.bob_cycle) as f32) as i32;
+    out.bob_cycle = prev
+        .bob_cycle
+        .wrapping_add((frac * (next_bob - i64::from(prev.bob_cycle)) as f32) as i32);
     out.origin = prev.origin + (next.origin - prev.origin) * frac;
     if !grab_angles {
         out.viewangles = Vec3::new(
@@ -480,7 +482,10 @@ pub fn bg_evaluate_trajectory_with_gravity_sub_ms(
     gravity: f32,
 ) -> Vec3 {
     let sub = if sub_ms.is_finite() { sub_ms } else { 0.0 };
-    let elapsed_ms = (at_time_ms - tr.tr_time) as f32 + sub;
+    // Subtract in `i64` before casting to `f32`: repurposed/bit-packed `tr_time` fields (e.g.
+    // `ET_EBS_FIRETEAM` / `ET_EBS_SHOUTCAST` or extreme timestamps) can differ from `at_time_ms`
+    // by more than `i32::MAX`, while normal high-uptime timestamps keep full `f32` precision.
+    let elapsed_ms = (i64::from(at_time_ms) - i64::from(tr.tr_time)) as f32 + sub;
     match tr.tr_type {
         TrajectoryType::Stationary
         | TrajectoryType::Interpolate
@@ -584,24 +589,21 @@ pub fn bg_evaluate_trajectory_delta_with_gravity(
     at_time_ms: i32,
     gravity: f32,
 ) -> Vec3 {
+    let elapsed_ms = i64::from(at_time_ms) - i64::from(tr.tr_time);
     match tr.tr_type {
         TrajectoryType::Stationary
         | TrajectoryType::Interpolate
         | TrajectoryType::GravityPaused => Vec3::ZERO,
         TrajectoryType::Linear => tr.tr_delta,
         TrajectoryType::LinearStop => {
-            if at_time_ms < tr.tr_time
-                || (tr.tr_duration > 0 && at_time_ms >= tr.tr_time + tr.tr_duration)
-            {
+            if elapsed_ms < 0 || (tr.tr_duration > 0 && elapsed_ms >= i64::from(tr.tr_duration)) {
                 Vec3::ZERO
             } else {
                 tr.tr_delta
             }
         }
         TrajectoryType::LinearStopBack => {
-            if at_time_ms < tr.tr_time
-                || (tr.tr_duration > 0 && at_time_ms >= tr.tr_time + tr.tr_duration)
-            {
+            if elapsed_ms < 0 || (tr.tr_duration > 0 && elapsed_ms >= i64::from(tr.tr_duration)) {
                 Vec3::ZERO
             } else {
                 -tr.tr_delta
@@ -612,33 +614,33 @@ pub fn bg_evaluate_trajectory_delta_with_gravity(
                 return Vec3::ZERO;
             }
             let duration_s = tr.tr_duration as f32 * 0.001;
-            let delta_time = (at_time_ms - tr.tr_time) as f32 / tr.tr_duration as f32;
+            let delta_time = elapsed_ms as f32 / tr.tr_duration as f32;
             let phase = (delta_time * TAU).cos() * (TAU / duration_s);
             tr.tr_delta * phase
         }
         TrajectoryType::Gravity => {
-            let delta_time = (at_time_ms - tr.tr_time) as f32 * 0.001;
+            let delta_time = elapsed_ms as f32 * 0.001;
             let mut vel = tr.tr_delta;
             vel.z -= gravity * delta_time;
             vel
         }
         TrajectoryType::GravityLow => {
-            let delta_time = (at_time_ms - tr.tr_time) as f32 * 0.001;
+            let delta_time = elapsed_ms as f32 * 0.001;
             let mut vel = tr.tr_delta;
             vel.z -= (gravity * 0.3) * delta_time;
             vel
         }
         TrajectoryType::GravityFloat => {
-            let delta_time = (at_time_ms - tr.tr_time) as f32 * 0.001;
+            let delta_time = elapsed_ms as f32 * 0.001;
             let mut vel = tr.tr_delta;
             vel.z -= (gravity * 0.2) * delta_time;
             vel
         }
         TrajectoryType::Accelerate => {
-            if at_time_ms < tr.tr_time {
+            if elapsed_ms < 0 {
                 return Vec3::ZERO;
             }
-            let delta_time = (at_time_ms - tr.tr_time) as f32 * 0.001;
+            let delta_time = elapsed_ms as f32 * 0.001;
             if tr.tr_duration > 0 {
                 let duration_s = tr.tr_duration as f32 * 0.001;
                 if delta_time >= duration_s {
@@ -650,10 +652,10 @@ pub fn bg_evaluate_trajectory_delta_with_gravity(
             }
         }
         TrajectoryType::Decelerate => {
-            if at_time_ms < tr.tr_time {
+            if elapsed_ms < 0 {
                 return Vec3::ZERO;
             }
-            let delta_time = (at_time_ms - tr.tr_time) as f32 * 0.001;
+            let delta_time = elapsed_ms as f32 * 0.001;
             if tr.tr_duration > 0 {
                 let duration_s = tr.tr_duration as f32 * 0.001;
                 if delta_time >= duration_s {
@@ -665,10 +667,7 @@ pub fn bg_evaluate_trajectory_delta_with_gravity(
             }
         }
         TrajectoryType::Spline | TrajectoryType::LinearPath => {
-            if tr.tr_duration <= 0
-                || at_time_ms < tr.tr_time
-                || at_time_ms >= tr.tr_time + tr.tr_duration
-            {
+            if tr.tr_duration <= 0 || elapsed_ms < 0 || elapsed_ms >= i64::from(tr.tr_duration) {
                 Vec3::ZERO
             } else {
                 tr.tr_delta / (tr.tr_duration as f32 * 0.001)
@@ -859,8 +858,8 @@ impl SnapshotInterpolator {
             Some(next)
                 if next.server_time > prev.server_time && !is_snapshot_teleport(prev, next) =>
             {
-                let frac = (self.cg_time - prev.server_time) as f32
-                    / (next.server_time - prev.server_time) as f32;
+                let frac = (i64::from(self.cg_time) - i64::from(prev.server_time)) as f32
+                    / (i64::from(next.server_time) - i64::from(prev.server_time)) as f32;
                 Some(interpolate_player_state(
                     &prev.player_state,
                     &next.player_state,
@@ -973,9 +972,10 @@ impl SnapshotInterpolator {
         self.cg_time_sub_ms = sub;
         match (&self.snap, &self.next_snap) {
             (Some(s0), Some(s1)) => {
-                let span = s1.server_time - s0.server_time;
+                let span = i64::from(s1.server_time) - i64::from(s0.server_time);
                 if span > 0 {
-                    let frac = ((self.cg_time - s0.server_time) as f32 + sub) / span as f32;
+                    let frac = ((i64::from(self.cg_time) - i64::from(s0.server_time)) as f32 + sub)
+                        / span as f32;
                     self.frame_interpolation = frac.clamp(0.0, 1.0);
                 } else {
                     self.frame_interpolation = 0.0;
@@ -1016,7 +1016,10 @@ impl SnapshotInterpolator {
         let snap_dt_sec = self
             .next_snap
             .as_ref()
-            .map(|ns| ((ns.server_time - snap.server_time) as f32 * 0.001).max(0.001))
+            .map(|ns| {
+                ((i64::from(ns.server_time) - i64::from(snap.server_time)) as f32 * 0.001)
+                    .max(0.001)
+            })
             .unwrap_or(0.05);
 
         let frac = self.frame_interpolation;
@@ -2248,5 +2251,55 @@ mod tests {
         );
         assert!((delta.y - 2.0).abs() < 1e-4, "{delta:?}");
         assert!(carried.x > 14.9 && carried.y > 0.3, "{carried:?}");
+    }
+
+    #[test]
+    fn extreme_trajectory_timestamps_do_not_overflow() {
+        let base = Vec3::new(10.0, 20.0, 30.0);
+        let delta = Vec3::new(1.0, 2.0, 3.0);
+        let cases = [
+            (i32::MIN, i32::MAX, 1_000),
+            (i32::MAX, i32::MIN, i32::MAX),
+            (-2_000_000_000, 1_500_000_000, i32::MAX),
+        ];
+        let types = [
+            TrajectoryType::Stationary,
+            TrajectoryType::Interpolate,
+            TrajectoryType::GravityPaused,
+            TrajectoryType::Linear,
+            TrajectoryType::LinearStop,
+            TrajectoryType::LinearStopBack,
+            TrajectoryType::Sine,
+            TrajectoryType::Gravity,
+            TrajectoryType::GravityLow,
+            TrajectoryType::GravityFloat,
+            TrajectoryType::Accelerate,
+            TrajectoryType::Decelerate,
+            TrajectoryType::Spline,
+            TrajectoryType::LinearPath,
+        ];
+        for (tr_time, at_time, tr_duration) in cases {
+            for tr_type in types {
+                let tr = make_tr(tr_type, tr_time, tr_duration, base, delta);
+                let pos = bg_evaluate_trajectory_with_gravity_sub_ms(
+                    &tr,
+                    at_time,
+                    0.5,
+                    DEFAULT_GRAVITY,
+                );
+                let vel = bg_evaluate_trajectory_delta_with_gravity(&tr, at_time, DEFAULT_GRAVITY);
+                assert!(pos.is_finite(), "{tr_type:?} pos={pos:?}");
+                assert!(vel.is_finite(), "{tr_type:?} vel={vel:?}");
+                if matches!(
+                    tr_type,
+                    TrajectoryType::Stationary
+                        | TrajectoryType::Interpolate
+                        | TrajectoryType::GravityPaused
+                ) {
+                    assert_eq!(pos, base);
+                    assert_eq!(vel, Vec3::ZERO);
+                }
+            }
+        }
     }
 }
