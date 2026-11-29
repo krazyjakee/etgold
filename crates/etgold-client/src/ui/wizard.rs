@@ -11,7 +11,7 @@
 //! 3. **Official Game Assets** — downloads `pak0.pk3`, `pak1.pk3`, and `pak2.pk3` on a background
 //!    thread with live progress/speed/ETA, cryptographic SHA-256 verification, and atomic install
 //!    into `<fs_homepath>/etmain/`.
-//! 4. **HD Textures** — offers the optional Splatterladder texture pack.
+//! 4. **HD Textures** — offers the optional ETGold AI HD texture pack.
 //! 5. **Player Profile** — configures player name (with live Quake color-code preview), optional
 //!    existing `etkey` import, and mouse settings, then mounts the VFS and enters the Main Menu
 //!    without restarting the client.
@@ -358,7 +358,7 @@ pub enum OnboardingStep {
     LicenseAgreement,
     /// Live official PK3 download, SHA-256 verification, and atomic install.
     DownloadAssets,
-    /// Optional Splatterladder HD texture pack.
+    /// Optional ETGold AI HD texture pack.
     HdTextures,
     /// Player name, color preview, optional `etkey` import, and mouse setup.
     ProfileSetup,
@@ -1220,6 +1220,7 @@ fn render_hd_textures_step(
     home: &Path,
 ) {
     let status = hd_textures::pack_status(home);
+    let has_download = hd_textures::has_configured_release();
     if !pack.is_busy()
         && let Some(want_enabled) = wizard.hd_textures_pending.take()
         && want_enabled == (status == PackStatus::Enabled)
@@ -1228,12 +1229,21 @@ fn render_hd_textures_step(
         return;
     }
 
+    let can_install_or_toggle =
+        has_download || matches!(status, PackStatus::Disabled | PackStatus::Enabled);
+
     et_subwindow(ui, "OPTIONAL HD TEXTURES", |ui| {
         hd_textures::render_pack_info(ui);
-        ui.label("Higher-resolution textures for maps, weapons, vehicles, and soldiers.");
-        ui.add_enabled_ui(!pack.is_busy() || pack.is_cancelling(), |ui| {
-            ui.checkbox(&mut wizard.skip_hd_textures, "Skip HD textures");
-        });
+        if can_install_or_toggle {
+            ui.add_enabled_ui(!pack.is_busy() || pack.is_cancelling(), |ui| {
+                ui.checkbox(&mut wizard.skip_hd_textures, "Skip HD textures");
+            });
+        } else {
+            ui.label(
+                "Continue setup to finish creating your profile; you can install the pack later \
+                 once hosted.",
+            );
+        }
         ui.label("You can manage the pack later in Options → System → Graphics.");
         hd_textures::render_install_status(ui, pack);
     });
@@ -1242,6 +1252,11 @@ fn render_hd_textures_step(
     let can_continue = !pack.is_busy()
         || (pack.is_cancelling() && wizard.skip_hd_textures && status != PackStatus::Enabled);
     if can_continue && et_primary_button(ui, "NEXT", egui::vec2(120.0, 28.0)).clicked() {
+        if !can_install_or_toggle {
+            wizard.hd_textures_pending = None;
+            wizard.step = OnboardingStep::ProfileSetup;
+            return;
+        }
         let want_enabled = !wizard.skip_hd_textures;
         match (want_enabled, status) {
             (true, PackStatus::Missing | PackStatus::Incomplete) => pack.start_install(home),

@@ -1,4 +1,4 @@
-//! Optional Splatterladder HD texture pack, downloaded directly from its Wolffiles release.
+//! Optional ETGold AI-upscaled HD texture pack, downloaded from a configured release host.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, Read, Write};
@@ -21,13 +21,65 @@ use crate::ui::theme::{
     egui_colors, et_button, et_cancel_button, et_primary_button, et_progress_bar, et_subwindow,
 };
 
-const RELEASE_PAGE: &str = "https://www.wolffiles.de/index.php?filebase&fid=5089";
-const CREDITS_PAGE: &str = "https://www.moddb.com/mods/splatterladder-wolfet-hd-pack";
-const DOWNLOAD_URL: &str = "https://wolffiles.de/filebase/ET/Mods/sl-hdet2.6.zip";
-const ARCHIVE_BYTES: u64 = 683_206_931;
-const ARCHIVE_SHA256: &str = "5c956a7bb37b196800ccb15f7cffaed26774db7deb29c80d469bde7edc6d0d90";
-const PAKS: [(&str, u64); 2] = [("z_axis.pk3", 14_956_455), ("z_hdet2.6.pk3", 668_451_576)];
+const PACK_DIR_NAME: &str = "etgold-hd";
+const PAK_FILENAME: &str = "z_etgold_hd_v1.pk3";
+
+/// Hosted HTTPS URL for `z_etgold_hd_v1.pk3` on ETGold's Cloudflare R2 mirror.
+/// Override with `ETGOLD_HD_PACK_URL` at runtime for local/staging testing.
+const HOSTED_DOWNLOAD_URL: Option<&str> =
+    Some("https://mirror.etgold.app/packs/z_etgold_hd_v1.pk3");
+const HOSTED_PACK_BYTES: Option<u64> = Some(567_525_513);
+const HOSTED_PACK_SHA256: Option<&str> =
+    Some("9e21ad6d1a1318721a03182049dcd60f5f2bdf4c6f6ee032d6d49f5b1a655dac");
+
+const ENV_DOWNLOAD_URL: &str = "ETGOLD_HD_PACK_URL";
+const ENV_PACK_BYTES: &str = "ETGOLD_HD_PACK_BYTES";
+const ENV_PACK_SHA256: &str = "ETGOLD_HD_PACK_SHA256";
+
 const MIB: f64 = 1024.0 * 1024.0;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct PackRelease {
+    pub(super) url: String,
+    pub(super) bytes: u64,
+    pub(super) sha256: String,
+}
+
+pub(super) fn configured_release() -> Option<PackRelease> {
+    let url = std::env::var(ENV_DOWNLOAD_URL)
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .or_else(|| HOSTED_DOWNLOAD_URL.map(str::to_owned))?;
+
+    let bytes = std::env::var(ENV_PACK_BYTES)
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .or(HOSTED_PACK_BYTES)
+        .filter(|&size| size > 0)?;
+
+    let sha256 = std::env::var(ENV_PACK_SHA256)
+        .ok()
+        .map(|value| value.trim().to_ascii_lowercase())
+        .filter(|value| value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()))
+        .or_else(|| HOSTED_PACK_SHA256.map(str::to_ascii_lowercase))?;
+
+    Some(PackRelease { url, bytes, sha256 })
+}
+
+pub(super) fn has_configured_release() -> bool {
+    configured_release().is_some()
+}
+
+fn expected_pak_bytes() -> Option<u64> {
+    configured_release()
+        .map(|release| release.bytes)
+        .or(HOSTED_PACK_BYTES)
+}
+
+fn is_local_dev_http_url(url: &str) -> bool {
+    url.starts_with("http://127.0.0.1:") || url.starts_with("http://localhost:")
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum PackStatus {
@@ -38,7 +90,7 @@ pub(super) enum PackStatus {
 }
 
 fn pack_root(home: &Path) -> PathBuf {
-    home.join("etgold-packs").join("splatterladder-2.6")
+    home.join("etgold-packs").join(PACK_DIR_NAME)
 }
 
 pub(super) fn pack_status(home: &Path) -> PackStatus {
@@ -51,12 +103,11 @@ pub(super) fn pack_status(home: &Path) -> PackStatus {
             PackStatus::Missing
         };
     }
-    if !PAKS.iter().all(|&(name, size)| {
-        installed
-            .join(name)
-            .metadata()
-            .is_ok_and(|meta| meta.is_file() && meta.len() == size)
-    }) {
+    let expected = expected_pak_bytes();
+    let pak_valid = installed.join(PAK_FILENAME).metadata().is_ok_and(|meta| {
+        meta.is_file() && expected.map_or(meta.len() > 0, |size| meta.len() == size)
+    });
+    if !pak_valid {
         return PackStatus::Incomplete;
     }
     if root.join("enabled").is_file() {
@@ -66,11 +117,9 @@ pub(super) fn pack_status(home: &Path) -> PackStatus {
     }
 }
 
-pub(crate) fn enabled_paks(home: &Path) -> Option<[PathBuf; 2]> {
-    (!home.as_os_str().is_empty() && pack_status(home) == PackStatus::Enabled).then(|| {
-        let installed = pack_root(home).join("installed");
-        PAKS.map(|(name, _)| installed.join(name))
-    })
+pub(crate) fn enabled_paks(home: &Path) -> Option<[PathBuf; 1]> {
+    (!home.as_os_str().is_empty() && pack_status(home) == PackStatus::Enabled)
+        .then(|| [pack_root(home).join("installed").join(PAK_FILENAME)])
 }
 
 /// Live mount / `sv_pure` status of an enabled HD texture pack in the currently mounted VFS.
@@ -84,7 +133,7 @@ pub(crate) enum ActivePackState {
     NotMounted,
 }
 
-/// Inspects whether the enabled HD pack archives are actually active in `vfs`.
+/// Inspects whether the enabled HD pack archive is actually active in `vfs`.
 #[must_use]
 pub(crate) fn active_pack_state(home: &Path, vfs: &Vfs) -> Option<ActivePackState> {
     let paks = enabled_paks(home)?;
@@ -156,7 +205,7 @@ impl PackEdit {
 
 #[derive(Clone, Copy)]
 enum InstallProgress {
-    Downloading(u64),
+    Downloading { bytes: u64, total: u64 },
     Verifying,
     Installing,
 }
@@ -207,16 +256,21 @@ impl HdTextures {
         if self.is_busy() {
             return;
         }
+        let Some(release) = configured_release() else {
+            self.error = Some("HD texture pack download URL is not configured yet.".to_owned());
+            return;
+        };
         self.error = None;
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
         let home = home.to_path_buf();
         let worker_home = home.clone();
+        let total = release.bytes;
         let worker = std::thread::Builder::new()
             .name("etgold-hd-textures".into())
             .spawn(move || {
-                let result = install_pack(&worker_home, &worker_cancel, &tx);
+                let result = install_pack(&worker_home, &release, &worker_cancel, &tx);
                 let _ = tx.send(InstallUpdate::Finished(result));
             });
         match worker {
@@ -225,7 +279,7 @@ impl HdTextures {
                     home,
                     rx: Mutex::new(rx),
                     cancel,
-                    progress: InstallProgress::Downloading(0),
+                    progress: InstallProgress::Downloading { bytes: 0, total },
                 });
             }
             Err(err) => self.report_error("Could not start texture download", &err),
@@ -307,6 +361,7 @@ fn copy_exact(
 
 fn install_pack(
     home: &Path,
+    release: &PackRelease,
     cancel: &AtomicBool,
     tx: &mpsc::Sender<InstallUpdate>,
 ) -> io::Result<()> {
@@ -322,9 +377,9 @@ fn install_pack(
     missing_ok(fs::remove_dir_all(&staging))?;
     fs::create_dir(&staging)?;
     let result = (|| {
-        download_and_unpack(&staging, cancel, tx)?;
+        download_and_verify(&staging, release, cancel, tx)?;
         check_cancel(cancel)?;
-        // Publish both archives together. The frontend enables them once it can remount safely.
+        let _ = tx.send(InstallUpdate::Progress(InstallProgress::Installing));
         let installed = root.join("installed");
         missing_ok(fs::remove_file(root.join("enabled")))?;
         missing_ok(fs::remove_dir_all(&installed))?;
@@ -336,62 +391,61 @@ fn install_pack(
     result
 }
 
-fn download_and_unpack(
+fn download_and_verify(
     staging: &Path,
+    release: &PackRelease,
     cancel: &AtomicBool,
     tx: &mpsc::Sender<InstallUpdate>,
 ) -> io::Result<()> {
     check_cancel(cancel)?;
+    let allow_local_http =
+        std::env::var_os(ENV_DOWNLOAD_URL).is_some() && is_local_dev_http_url(&release.url);
     let agent = ureq::Agent::config_builder()
-        .https_only(true)
-        .max_redirects(0)
+        .https_only(!allow_local_http)
+        .max_redirects(5)
         .timeout_connect(Some(Duration::from_secs(15)))
         .timeout_recv_response(Some(Duration::from_secs(30)))
         .timeout_recv_body(Some(Duration::from_secs(3600)))
         .build()
         .new_agent();
-    let mut response = agent.get(DOWNLOAD_URL).call().map_err(io::Error::other)?;
+    let mut response = agent.get(&release.url).call().map_err(io::Error::other)?;
     if !response.status().is_success() {
         return Err(io::Error::other(format!(
-            "Wolffiles returned {}",
+            "Texture pack host returned {}",
             response.status()
         )));
     }
-    let zip_path = staging.join("download.zip");
+    let pak_path = staging.join(PAK_FILENAME);
     let mut last_update = Instant::now();
+    let total = release.bytes;
     copy_exact(
         response.body_mut().as_reader(),
-        &zip_path,
-        ARCHIVE_BYTES,
+        &pak_path,
+        total,
         cancel,
         |bytes| {
             if last_update.elapsed() >= Duration::from_millis(100) {
-                let _ = tx.send(InstallUpdate::Progress(InstallProgress::Downloading(bytes)));
+                let _ = tx.send(InstallUpdate::Progress(InstallProgress::Downloading {
+                    bytes,
+                    total,
+                }));
                 last_update = Instant::now();
             }
         },
     )?;
     let _ = tx.send(InstallUpdate::Progress(InstallProgress::Verifying));
-    if file_sha256_hex(&zip_path)? != ARCHIVE_SHA256 {
+    if file_sha256_hex(&pak_path)? != release.sha256 {
         return Err(io::Error::other(
-            "Wolffiles ZIP failed SHA-256 verification.",
+            "HD texture pack failed SHA-256 verification.",
         ));
     }
-    let _ = tx.send(InstallUpdate::Progress(InstallProgress::Installing));
-    let mut archive =
-        ZipArchive::new(BufReader::new(File::open(&zip_path)?)).map_err(io::Error::other)?;
-    for (name, size) in PAKS {
-        let entry = archive.by_name(name).map_err(io::Error::other)?;
-        if !entry.is_file() || entry.size() != size {
-            return Err(io::Error::other(format!(
-                "Unexpected ZIP entry for {name}."
-            )));
-        }
-        // The expected filenames are constants, never paths supplied by the archive.
-        copy_exact(entry, &staging.join(name), size, cancel, |_| {})?;
+    // Validate the downloaded .pk3 is a readable ZIP archive before installing.
+    let archive =
+        ZipArchive::new(BufReader::new(File::open(&pak_path)?)).map_err(io::Error::other)?;
+    if archive.is_empty() {
+        return Err(io::Error::other("Downloaded HD texture pack is empty."));
     }
-    drop(archive);
-    fs::remove_file(zip_path)
+    Ok(())
 }
 
 pub(super) fn can_manage(screen: UiScreen, session: Option<&ClientGameSession>) -> bool {
@@ -454,16 +508,19 @@ pub(super) fn update_hd_textures_system(
 }
 
 pub(super) fn render_pack_info(ui: &mut egui::Ui) {
-    ui.label("Splatterladder Wolf:ET HD Pack 2.6");
-    ui.label("By Wolf Enstein for Splatterladder, with textures and skins from contributors.");
-    ui.horizontal_wrapped(|ui| {
-        ui.hyperlink_to("Wolffiles release", RELEASE_PAGE);
-        ui.hyperlink_to("Contributor credits", CREDITS_PAGE);
-    });
-    ui.label(format!(
-        "Download size · {:.1} MiB",
-        ARCHIVE_BYTES as f64 / MIB
-    ));
+    ui.label("ETGold AI HD Texture Pack");
+    ui.label("Seamless AI-upscaled textures for stock Wolf:ET maps, models, and HUD.");
+    if let Some(release) = configured_release() {
+        ui.label(format!(
+            "Download size · {:.1} MiB",
+            release.bytes as f64 / MIB
+        ));
+    } else {
+        ui.colored_label(
+            egui_colors::TEXT_MUTED,
+            "Hosted download URL not configured yet.",
+        );
+    }
 }
 
 pub(super) fn render_install_status(ui: &mut egui::Ui, pack: &HdTextures) {
@@ -473,15 +530,20 @@ pub(super) fn render_install_status(ui: &mut egui::Ui, pack: &HdTextures) {
             ui.label("Cancelling download…");
         } else {
             match job.progress {
-                InstallProgress::Downloading(bytes) => {
+                InstallProgress::Downloading { bytes, total } => {
+                    let frac = if total > 0 {
+                        bytes as f32 / total as f32
+                    } else {
+                        0.0
+                    };
                     et_progress_bar(
                         ui,
-                        bytes as f32 / ARCHIVE_BYTES as f32,
+                        frac,
                         20.0,
                         format!(
                             "Downloading {:.1} / {:.1} MiB",
                             bytes as f64 / MIB,
-                            ARCHIVE_BYTES as f64 / MIB,
+                            total as f64 / MIB,
                         ),
                     );
                 }
@@ -520,6 +582,7 @@ pub(super) fn render_options(
         };
 
         let status = pack_status(home);
+        let has_download = has_configured_release();
         if pack.job.is_none() {
             match status {
                 PackStatus::Missing => {
@@ -565,9 +628,11 @@ pub(super) fn render_options(
                 let size = egui::vec2(152.0, 24.0);
                 match status {
                     PackStatus::Missing | PackStatus::Incomplete => {
-                        if et_primary_button(ui, "INSTALL & ENABLE", size).clicked() {
-                            pack.start_install(home);
-                        }
+                        ui.add_enabled_ui(has_download, |ui| {
+                            if et_primary_button(ui, "INSTALL & ENABLE", size).clicked() {
+                                pack.start_install(home);
+                            }
+                        });
                     }
                     PackStatus::Disabled => {
                         if et_primary_button(ui, "ENABLE", size).clicked() {
