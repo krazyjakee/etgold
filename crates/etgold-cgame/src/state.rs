@@ -3965,7 +3965,7 @@ mod tests {
         ps.persistant[PERS_TEAM] = 2;
 
         // Until `CS_CHARGETIMES` arrives the server-info / stock charge times apply.
-        sync_prediction_inputs(&rt.state, &mut rt.prediction, &ps);
+        sync_prediction_inputs(&rt.state, &mut rt.prediction, &ps, &[]);
         let cfg = rt.prediction.pmove_config;
         assert_eq!(cfg.skills, [0, 1, 2, 3, 4, 0, 1]);
         assert_eq!(cfg.charge_times.soldier, 20_000);
@@ -3978,7 +3978,7 @@ mod tests {
         rt.state.apply_configstring(CS_CHARGETIMES, times);
         rt.state
             .apply_configstring(CS_TAGCONNECTS + 2, "3 120 tag_player");
-        sync_prediction_inputs(&rt.state, &mut rt.prediction, &ps);
+        sync_prediction_inputs(&rt.state, &mut rt.prediction, &ps, &[]);
         let charge = rt.prediction.pmove_config.charge_times;
         assert_eq!(
             (charge.soldier, charge.medic, charge.engineer),
@@ -3993,10 +3993,10 @@ mod tests {
 
         // Axis uses the `x` keys; spectators keep the last playing team's times.
         ps.persistant[PERS_TEAM] = 1;
-        sync_prediction_inputs(&rt.state, &mut rt.prediction, &ps);
+        sync_prediction_inputs(&rt.state, &mut rt.prediction, &ps, &[]);
         assert_eq!(rt.prediction.pmove_config.charge_times.soldier, 10_000);
         ps.persistant[PERS_TEAM] = 3;
-        sync_prediction_inputs(&rt.state, &mut rt.prediction, &ps);
+        sync_prediction_inputs(&rt.state, &mut rt.prediction, &ps, &[]);
         assert_eq!(rt.prediction.pmove_config.charge_times.soldier, 10_000);
 
         // `cg_activateLean` reaches `pm->activateLean`.

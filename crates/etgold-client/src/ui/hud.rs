@@ -1736,7 +1736,7 @@ fn apply_sdf_crosshair(
     }
     let mut updated = false;
     if let Some(handle) = sdf_handle.as_ref()
-        && let Some(mat) = materials.get_mut(handle)
+        && let Some(mut mat) = materials.get_mut(handle)
     {
         if mat.params != uniform {
             mat.params = uniform;
