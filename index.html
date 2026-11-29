@@ -3,789 +3,232 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ETGold — Modern Wolfenstein: Enemy Territory Client</title>
-  <meta name="description" content="ETGold is a modern, clean-architecture Wolfenstein: Enemy Territory (Protocol 84) client built in Rust and Bevy with hybrid PBR lighting, exact bg_pmove physics, and signed native builds for Windows, macOS, and Linux." />
+  <title>ETGold — Wolfenstein: Enemy Territory, Modernized</title>
+  <meta name="description" content="Play Wolfenstein: Enemy Territory on modern Windows, macOS, and Linux with upgraded or classic graphics, instant setup, and live multiplayer servers." />
   <meta name="theme-color" content="#131712" />
-  <meta property="og:title" content="ETGold — Modern Wolfenstein: Enemy Territory Client" />
-  <meta property="og:description" content="Connect to live ET:Legacy and ET 2.60b Protocol 84 servers with revitalized lighting, authentic bg_pmove physics, and native Windows, macOS, and Linux builds." />
+  <meta property="og:title" content="ETGold — Wolfenstein: Enemy Territory, Modernized" />
+  <meta property="og:description" content="Free, open-source Wolfenstein: Enemy Territory client with upgraded lighting, classic movement, and instant setup on Windows, macOS, and Linux." />
   <meta property="og:type" content="website" />
-  <meta property="og:image" content="assets/etgold-512.png" />
+  <meta property="og:image" content="https://etgold.app/assets/etgold-512.png" />
   <link rel="icon" href="assets/favicon.ico" sizes="any" />
   <link rel="icon" type="image/svg+xml" href="assets/etgold.svg" />
   <link rel="apple-touch-icon" href="assets/etgold-256.png" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-  <a class="skip-link" href="#downloads">Skip to Downloads</a>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a href="#top" class="brand" aria-label="ETGold Home">
+        <img src="assets/etgold.svg" alt="" width="34" height="34" />
+        <span class="brand-title">ET<span>GOLD</span></span>
+      </a>
 
-  <!-- ====================================================================
-       TOP COMMAND BAR
-       ==================================================================== -->
-  <header class="topbar" role="banner">
-    <div class="topbar-inner">
-      <div class="topbar-left">
-        <a href="#top" class="brand" aria-label="ETGold Home">
-          <img class="brand-logo" src="assets/etgold.svg" alt="" width="36" height="36" />
-          <span class="brand-text">
-            <span class="brand-title">ET<span>GOLD</span></span>
-            <span class="brand-sub">Protocol 84 // Rust + Bevy</span>
-          </span>
-        </a>
-      </div>
-
-      <nav class="topnav" id="topnav" aria-label="Primary Navigation">
-        <a href="#downloads">Downloads</a>
-        <a href="#presets">Presets</a>
-        <a href="#guidelines">Design</a>
-        <a href="#architecture">Architecture</a>
-        <a href="#install">Install</a>
-        <a href="manual.html">Field Manual</a>
+      <nav class="topnav" aria-label="Primary">
+        <a href="#downloads">Download</a>
+        <a href="#features">Features</a>
+        <a href="manual.html">Player Guide</a>
+        <a class="nav-cta" id="repo-nav-link" href="https://github.com/krazyjakee/etgold" target="_blank" rel="noopener noreferrer">GitHub</a>
       </nav>
-
-      <div class="topbar-right">
-        <span class="hud-pill" id="release-pill" title="Current ETGold release version">
-          <span class="dot" aria-hidden="true"></span>
-          <span id="release-version-pill">v0.1.0</span>
-        </span>
-        <button type="button" class="console-btn" id="console-toggle" aria-expanded="false" aria-controls="et-console">
-          Console <kbd>~</kbd>
-        </button>
-        <a class="source-btn" id="repo-nav-link" href="https://github.com/krazyjakee/etgold" target="_blank" rel="noopener noreferrer">
-          Source
-        </a>
-        <button type="button" class="menu-toggle" id="menu-toggle" aria-expanded="false" aria-controls="topnav" aria-label="Toggle navigation menu">
-          ☰
-        </button>
-      </div>
     </div>
   </header>
 
-  <!-- ====================================================================
-       QUAKE / W:ET DROP-DOWN DEVELOPER CONSOLE (~)
-       ==================================================================== -->
-  <section class="et-console" id="et-console" aria-label="ETGold Interactive Console" aria-hidden="true">
-    <div class="et-console-bar">
-      <span>ETGOLD CONSOLE // PROTOCOL 84 // PRESS <kbd>~</kbd> OR <kbd>ESC</kbd> TO CLOSE</span>
-      <button type="button" class="et-console-close" id="console-close">CLOSE [ESC]</button>
-    </div>
-    <div class="et-console-log" id="console-log" role="log" aria-live="polite">
-      <div><span class="q3">ETGold</span> <span class="q7">0.1.0</span> — Rust + Bevy 0.20.1 (Protocol 84 // ET:Legacy &amp; etmain)</div>
-      <div><span class="q2">Ready.</span> Type <span class="q3">help</span> for commands, or <span class="q3">r_visualPreset classic</span> / <span class="q3">enhanced</span> / <span class="q3">ultra</span>.</div>
-    </div>
-    <form class="et-console-input-row" id="console-form" autocomplete="off">
-      <label class="et-console-prompt" for="console-input">]</label>
-      <input type="text" class="et-console-input" id="console-input" placeholder="Enter command (help, download, presets, versionInfo, status, manual, clear)..." spellcheck="false" />
-    </form>
-  </section>
-
   <main id="top">
-    <!-- ====================================================================
-         HERO + TOP PER-PLATFORM DOWNLOAD DECK
-         ==================================================================== -->
-    <section class="hero" id="downloads" aria-labelledby="hero-heading">
+    <section class="hero" id="downloads">
       <div class="container">
-        <div class="hero-frame">
-          <!-- Tactical Corner Brackets (matching brand.rs) -->
+        <div class="hero-card">
           <span class="corner tl" aria-hidden="true"></span>
           <span class="corner tr" aria-hidden="true"></span>
           <span class="corner bl" aria-hidden="true"></span>
           <span class="corner br" aria-hidden="true"></span>
 
-          <div class="et-titlebar">
-            <span class="et-titlebar-label">DEPLOYMENT BRIEFING // OFFICIAL CLIENT RELEASES</span>
-            <span class="et-titlebar-meta">
-              <span class="status-dot" aria-hidden="true"></span>
-              <span id="detected-os-label">CROSS-PLATFORM NATIVE BUILDS</span>
+          <div class="hero-head">
+            <img class="hero-emblem" src="assets/etgold.svg" alt="ETGold emblem" width="76" height="76" />
+            <div>
+              <h1>Wolfenstein: Enemy Territory, <span class="gold">Modernized.</span></h1>
+              <p class="hero-lead">
+                Drop straight into live Enemy Territory servers with upgraded lighting, crisp widescreen visuals, and the exact classic movement you remember. Free &amp; open source.
+              </p>
+            </div>
+          </div>
+
+          <div class="platform-grid" aria-label="Download ETGold">
+            <article class="platform-card" data-platform="windows">
+              <div class="platform-head">
+                <div class="platform-name">
+                  <svg class="os-icon" viewBox="0 0 24 24" aria-hidden="true">
+                    <path fill="currentColor" d="M2 3.6 10.8 2.4v8.9H2V3.6zm9.9-1.3L22 1v10.3H11.9V2.3zM2 12.6h8.8v9L2 20.4v-7.8zm9.9 0H22V23l-10.1-1.4v-9z"/>
+                  </svg>
+                  <h2>Windows</h2>
+                </div>
+                <span class="detected-badge" hidden>Your OS</span>
+              </div>
+              <div class="platform-actions">
+                <a class="dl-btn dl-primary"
+                   data-asset="etgold-windows-x86_64-setup.exe"
+                   href="https://github.com/krazyjakee/etgold/releases/latest/download/etgold-windows-x86_64-setup.exe">
+                  <span class="dl-label">Installer</span>
+                  <span class="dl-meta">Windows 10/11 · .exe</span>
+                </a>
+                <a class="dl-btn dl-secondary"
+                   data-asset="etgold-windows-x86_64.zip"
+                   href="https://github.com/krazyjakee/etgold/releases/latest/download/etgold-windows-x86_64.zip">
+                  <span class="dl-label">Portable</span>
+                  <span class="dl-meta">64-bit · .zip</span>
+                </a>
+              </div>
+            </article>
+
+            <article class="platform-card" data-platform="macos">
+              <div class="platform-head">
+                <div class="platform-name">
+                  <svg class="os-icon" viewBox="0 0 24 24" aria-hidden="true">
+                    <path fill="currentColor" d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M15.96 6.33c.68-.83 1.14-1.98 1.01-3.13-.98.04-2.17.65-2.87 1.48-.63.72-1.18 1.89-1.03 3.01 1.1.08 2.21-.53 2.89-1.36z"/>
+                  </svg>
+                  <h2>macOS</h2>
+                </div>
+                <span class="detected-badge" hidden>Your OS</span>
+              </div>
+              <div class="platform-actions">
+                <a class="dl-btn dl-primary"
+                   data-asset="etgold-macos-aarch64.dmg"
+                   data-arch="arm64"
+                   href="https://github.com/krazyjakee/etgold/releases/latest/download/etgold-macos-aarch64.dmg">
+                  <span class="dl-label">Apple Silicon</span>
+                  <span class="dl-meta">M1–M4 · .dmg</span>
+                </a>
+                <a class="dl-btn dl-secondary"
+                   data-asset="etgold-macos-x86_64.dmg"
+                   data-arch="x86_64"
+                   href="https://github.com/krazyjakee/etgold/releases/latest/download/etgold-macos-x86_64.dmg">
+                  <span class="dl-label">Intel Mac</span>
+                  <span class="dl-meta">x86_64 · .dmg</span>
+                </a>
+              </div>
+            </article>
+
+            <article class="platform-card" data-platform="linux">
+              <div class="platform-head">
+                <div class="platform-name">
+                  <svg class="os-icon" viewBox="0 0 24 24" aria-hidden="true">
+                    <path fill="currentColor" d="M12 2C9.24 2 7.5 4.24 7.5 7.4c0 1.4.28 2.52.52 3.35-.98 1.24-2.02 3.04-2.02 5.05 0 1.38.48 2.54 1.3 3.33-.44.36-.8.82-.8 1.42 0 .92.95 1.45 2.4 1.45 1.15 0 2.08-.44 2.58-.95.17.02.35.03.52.03s.35-.01.52-.03c.5.51 1.43.95 2.58.95 1.45 0 2.4-.53 2.4-1.45 0-.6-.36-1.06-.8-1.42.82-.79 1.3-1.95 1.3-3.33 0-2.01-1.04-3.81-2.02-5.05.24-.83.52-1.95.52-3.35C16.5 4.24 14.76 2 12 2zm-1.6 4.8a.9.9 0 1 1 0 1.8.9.9 0 0 1 0-1.8zm3.2 0a.9.9 0 1 1 0 1.8.9.9 0 0 1 0-1.8zM12 9.4c1.1 0 2 .52 2 1.05 0 .45-.9 1.15-2 1.15s-2-.7-2-1.15c0-.53.9-1.05 2-1.05zm0 3.35c2.2 0 3.7 1.78 3.7 4.05 0 1.56-.88 2.75-2.25 3.15-.44-.36-1-.55-1.45-.55s-1.01.19-1.45.55c-1.37-.4-2.25-1.59-2.25-3.15 0-2.27 1.5-4.05 3.7-4.05z"/>
+                  </svg>
+                  <h2>Linux</h2>
+                </div>
+                <span class="detected-badge" hidden>Your OS</span>
+              </div>
+              <div class="platform-actions">
+                <a class="dl-btn dl-primary"
+                   data-asset="etgold-linux-x86_64.tgz"
+                   data-arch="x86_64"
+                   href="https://github.com/krazyjakee/etgold/releases/latest/download/etgold-linux-x86_64.tgz">
+                  <span class="dl-label">Linux x86_64</span>
+                  <span class="dl-meta">64-bit · .tgz</span>
+                </a>
+                <a class="dl-btn dl-secondary"
+                   data-asset="etgold-linux-aarch64.tgz"
+                   data-arch="arm64"
+                   href="https://github.com/krazyjakee/etgold/releases/latest/download/etgold-linux-aarch64.tgz">
+                  <span class="dl-label">Linux ARM64</span>
+                  <span class="dl-meta">aarch64 · .tgz</span>
+                </a>
+              </div>
+            </article>
+          </div>
+
+          <div class="release-bar">
+            <span class="version-pill">
+              <span class="dot" aria-hidden="true"></span>
+              <span id="release-version">v0.1.4</span>
             </span>
-          </div>
-
-          <div class="hero-body">
-            <div class="hero-header">
-              <div class="hero-brand-col">
-                <img class="hero-emblem" src="assets/etgold.svg" alt="ETGold octagonal tactical emblem" width="88" height="88" />
-                <div class="hero-copy">
-                  <div class="hero-badges">
-                    <span class="stamp">PROTOCOL 84</span>
-                    <span class="meta-chip">ET:LEGACY &amp; ET 2.60B</span>
-                    <span class="meta-chip">RUST + BEVY 0.20</span>
-                    <span class="meta-chip">GPL-3.0-OR-LATER</span>
-                  </div>
-                  <h1 id="hero-heading">Wolfenstein: Enemy Territory, <span class="gold-text">Rebuilt for Modern Hardware</span></h1>
-                  <p class="hero-lead">
-                    A clean-architecture game client built in <strong>Rust</strong> and <strong>Bevy</strong> that connects directly to live
-                    Enemy Territory servers—combining revitalized hybrid PBR lighting and GPU effects with bit-exact wire compatibility and authentic <code>bg_pmove</code> physics.
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            <!-- PER-PLATFORM DOWNLOAD BUTTONS AT THE TOP -->
-            <div class="download-deck" aria-label="Download ETGold by Platform">
-              <div class="download-deck-bar">
-                <span class="deck-title">DOWNLOAD ETGOLD <span id="deck-version" class="deck-version">v0.1.0</span></span>
-                <span class="deck-note">Signed &amp; verified native packages — zero bundled proprietary <code>.pk3</code> files</span>
-              </div>
-
-              <div class="platform-grid">
-                <!-- WINDOWS -->
-                <article class="platform-card" data-platform="windows">
-                  <div class="platform-card-head">
-                    <div class="platform-id">
-                      <svg class="os-icon" viewBox="0 0 24 24" aria-hidden="true">
-                        <path fill="currentColor" d="M2 3.6 10.8 2.4v8.9H2V3.6zm9.9-1.3L22 1v10.3H11.9V2.3zM2 12.6h8.8v9L2 20.4v-7.8zm9.9 0H22V23l-10.1-1.4v-9z"/>
-                      </svg>
-                      <div>
-                        <h2>Windows</h2>
-                        <span class="platform-meta">Windows 10/11 · Authenticode Signed</span>
-                      </div>
-                    </div>
-                    <span class="detected-badge" hidden>YOUR SYSTEM</span>
-                  </div>
-
-                  <div class="platform-actions">
-                    <a class="dl-btn dl-btn-primary"
-                       data-asset="etgold-windows-x86_64-setup.exe"
-                       href="https://github.com/krazyjakee/etgold/releases/latest/download/etgold-windows-x86_64-setup.exe">
-                      <span class="dl-btn-top">
-                        <span class="dl-btn-title">Installer</span>
-                        <span class="dl-btn-arch">x86_64 · .exe</span>
-                      </span>
-                      <span class="dl-btn-sub">etgold-windows-x86_64-setup.exe</span>
-                    </a>
-
-                    <a class="dl-btn dl-btn-secondary"
-                       data-asset="etgold-windows-x86_64.zip"
-                       href="https://github.com/krazyjakee/etgold/releases/latest/download/etgold-windows-x86_64.zip">
-                      <span class="dl-btn-top">
-                        <span class="dl-btn-title">Portable ZIP</span>
-                        <span class="dl-btn-arch">x86_64 · .zip</span>
-                      </span>
-                      <span class="dl-btn-sub">etgold-windows-x86_64.zip</span>
-                    </a>
-                  </div>
-                </article>
-
-                <!-- MACOS -->
-                <article class="platform-card" data-platform="macos">
-                  <div class="platform-card-head">
-                    <div class="platform-id">
-                      <svg class="os-icon" viewBox="0 0 24 24" aria-hidden="true">
-                        <path fill="currentColor" d="M16.36 1.43c0 1.14-.49 2.21-1.29 2.97-.85.81-2.06 1.38-3.17 1.29-.12-1.1.43-2.25 1.21-3.03.85-.86 2.2-1.46 3.25-1.23zm4.18 15.65c-.55 1.27-.82 1.84-1.53 2.96-.99 1.54-2.38 3.46-4.12 3.48-1.54.02-1.94-1-4.03-.99-2.09.01-2.53 1.01-4.07.99-1.74-.02-3.06-1.75-4.05-3.29-2.77-4.29-3.06-9.33-1.35-11.98 1.21-1.87 3.13-2.97 4.94-2.97 1.84 0 3 1.01 4.52 1.01 1.48 0 2.38-1.01 4.51-1.01 1.61 0 3.32.88 4.53 2.4-3.98 2.18-3.33 7.86.65 9.4z"/>
-                      </svg>
-                      <div>
-                        <h2>macOS</h2>
-                        <span class="platform-meta">Developer ID Signed &amp; Notarized</span>
-                      </div>
-                    </div>
-                    <span class="detected-badge" hidden>YOUR SYSTEM</span>
-                  </div>
-
-                  <div class="platform-actions">
-                    <a class="dl-btn dl-btn-primary"
-                       data-asset="etgold-macos-aarch64.dmg"
-                       data-arch="arm64"
-                       href="https://github.com/krazyjakee/etgold/releases/latest/download/etgold-macos-aarch64.dmg">
-                      <span class="dl-btn-top">
-                        <span class="dl-btn-title">Apple Silicon</span>
-                        <span class="dl-btn-arch">ARM64 · .dmg</span>
-                      </span>
-                      <span class="dl-btn-sub">etgold-macos-aarch64.dmg</span>
-                    </a>
-
-                    <a class="dl-btn dl-btn-secondary"
-                       data-asset="etgold-macos-x86_64.dmg"
-                       data-arch="x86_64"
-                       href="https://github.com/krazyjakee/etgold/releases/latest/download/etgold-macos-x86_64.dmg">
-                      <span class="dl-btn-top">
-                        <span class="dl-btn-title">Intel Mac</span>
-                        <span class="dl-btn-arch">x86_64 · .dmg</span>
-                      </span>
-                      <span class="dl-btn-sub">etgold-macos-x86_64.dmg</span>
-                    </a>
-                  </div>
-                </article>
-
-                <!-- LINUX -->
-                <article class="platform-card" data-platform="linux">
-                  <div class="platform-card-head">
-                    <div class="platform-id">
-                      <svg class="os-icon" viewBox="0 0 24 24" aria-hidden="true">
-                        <path fill="currentColor" d="M12 2C9.24 2 7.5 4.24 7.5 7.4c0 1.4.28 2.52.52 3.35-.98 1.24-2.02 3.04-2.02 5.05 0 1.38.48 2.54 1.3 3.33-.44.36-.8.82-.8 1.42 0 .92.95 1.45 2.4 1.45 1.15 0 2.08-.44 2.58-.95.17.02.35.03.52.03s.35-.01.52-.03c.5.51 1.43.95 2.58.95 1.45 0 2.4-.53 2.4-1.45 0-.6-.36-1.06-.8-1.42.82-.79 1.3-1.95 1.3-3.33 0-2.01-1.04-3.81-2.02-5.05.24-.83.52-1.95.52-3.35C16.5 4.24 14.76 2 12 2zm-1.6 4.8a.9.9 0 1 1 0 1.8.9.9 0 0 1 0-1.8zm3.2 0a.9.9 0 1 1 0 1.8.9.9 0 0 1 0-1.8zM12 9.4c1.1 0 2 .52 2 1.05 0 .45-.9 1.15-2 1.15s-2-.7-2-1.15c0-.53.9-1.05 2-1.05zm0 3.35c2.2 0 3.7 1.78 3.7 4.05 0 1.56-.88 2.75-2.25 3.15-.44-.36-1-.55-1.45-.55s-1.01.19-1.45.55c-1.37-.4-2.25-1.59-2.25-3.15 0-2.27 1.5-4.05 3.7-4.05z"/>
-                      </svg>
-                      <div>
-                        <h2>Linux</h2>
-                        <span class="platform-meta">Wayland &amp; X11 · install.sh</span>
-                      </div>
-                    </div>
-                    <span class="detected-badge" hidden>YOUR SYSTEM</span>
-                  </div>
-
-                  <div class="platform-actions">
-                    <a class="dl-btn dl-btn-primary"
-                       data-asset="etgold-linux-x86_64.tgz"
-                       data-arch="x86_64"
-                       href="https://github.com/krazyjakee/etgold/releases/latest/download/etgold-linux-x86_64.tgz">
-                      <span class="dl-btn-top">
-                        <span class="dl-btn-title">Linux x86_64</span>
-                        <span class="dl-btn-arch">x86_64 · .tgz</span>
-                      </span>
-                      <span class="dl-btn-sub">etgold-linux-x86_64.tgz</span>
-                    </a>
-
-                    <a class="dl-btn dl-btn-secondary"
-                       data-asset="etgold-linux-aarch64.tgz"
-                       data-arch="arm64"
-                       href="https://github.com/krazyjakee/etgold/releases/latest/download/etgold-linux-aarch64.tgz">
-                      <span class="dl-btn-top">
-                        <span class="dl-btn-title">Linux ARM64</span>
-                        <span class="dl-btn-arch">aarch64 · .tgz</span>
-                      </span>
-                      <span class="dl-btn-sub">etgold-linux-aarch64.tgz</span>
-                    </a>
-                  </div>
-                </article>
-              </div>
-
-              <!-- Verification & First-Run Strip -->
-              <div class="verify-strip">
-                <div class="verify-links">
-                  <span class="verify-label">INTEGRITY:</span>
-                  <a data-asset="SHA256SUMS.txt" href="https://github.com/krazyjakee/etgold/releases/latest/download/SHA256SUMS.txt">SHA256SUMS.txt</a>
-                  <span class="sep" aria-hidden="true">·</span>
-                  <a data-asset="checksums.asc" href="https://github.com/krazyjakee/etgold/releases/latest/download/checksums.asc">checksums.asc (GPG)</a>
-                  <span class="sep" aria-hidden="true">·</span>
-                  <a id="all-releases-link" href="https://github.com/krazyjakee/etgold/releases" target="_blank" rel="noopener noreferrer">All Releases →</a>
-                  <span class="sep" aria-hidden="true">·</span>
-                  <a href="#install">Verification Commands ↓</a>
-                </div>
-                <div class="first-run-note">
-                  <strong>Seamless First Launch:</strong> Auto-detects Steam, GOG, Flatpak, W:ET, and ET:Legacy installs—or reviews the official id Software EULA and SHA-256-verifies <code>pak0–2.pk3</code> inside the app.
-                </div>
-              </div>
+            <div class="release-links">
+              <a id="all-releases-link" href="https://github.com/krazyjakee/etgold/releases" target="_blank" rel="noopener noreferrer">All Releases</a>
+              <span aria-hidden="true">·</span>
+              <a data-asset="SHA256SUMS.txt" href="https://github.com/krazyjakee/etgold/releases/latest/download/SHA256SUMS.txt">Checksums</a>
+              <span aria-hidden="true">·</span>
+              <a href="manual.html">Player Guide</a>
             </div>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- ====================================================================
-         INTERACTIVE VISUAL PRESETS (DESIGN GUIDELINE §3.1)
-         ==================================================================== -->
-    <section class="section" id="presets" aria-labelledby="presets-heading">
+    <section class="section" id="features">
       <div class="container">
-        <div class="section-head">
-          <div class="section-kicker">RENDERING &amp; VFX // DESIGN GUIDELINE §3.1</div>
-          <h2 id="presets-heading">Modernized Visuals by Default, Competitive Clarity Always</h2>
-          <p class="section-intro">
-            Switch live in <strong>Options → Graphics</strong> or via <code>r_visualPreset</code> without restarting—from atmospheric hybrid PBR lighting to stripped-back 250+ FPS esports readability.
+        <div class="feature-grid">
+          <article class="feature-card">
+            <h3>Enhanced or Classic Look</h3>
+            <p>Switch live between <strong>Enhanced</strong>, <strong>Ultra</strong>, and pure <strong>Classic</strong> visuals—dynamic shadows and lighting, or clean stock readability.</p>
+          </article>
+
+          <article class="feature-card">
+            <h3>Play on Live Servers</h3>
+            <p>Join active vanilla and ET:Legacy servers right out of the box, with automatic custom map downloads and demo playback.</p>
+          </article>
+
+          <article class="feature-card">
+            <h3>Authentic ET Feel</h3>
+            <p>True strafe-jumping, leaning, proning, all 5 classes, limbo menu, command map, voice chats, and 3D spatial audio.</p>
+          </article>
+
+          <article class="feature-card">
+            <h3>Zero-Hassle Setup</h3>
+            <p>Detects your existing Steam, GOG, or ET:Legacy install automatically—or grabs the free official game files inside the app.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="start">
+      <div class="container">
+        <div class="steps-card">
+          <div class="steps-grid">
+            <div class="step">
+              <span class="step-num">1</span>
+              <div>
+                <h3>Download</h3>
+                <p>Grab the installer or archive for your OS above.</p>
+              </div>
+            </div>
+            <div class="step">
+              <span class="step-num">2</span>
+              <div>
+                <h3>Launch</h3>
+                <p>Use an existing ET install or download the free base files in-app.</p>
+              </div>
+            </div>
+            <div class="step">
+              <span class="step-num">3</span>
+              <div>
+                <h3>Drop In</h3>
+                <p>Pick a server from the browser and play.</p>
+              </div>
+            </div>
+          </div>
+          <p class="compat-note">
+            Supports vanilla (<code>etmain</code>) and <strong>ET:Legacy</strong> servers. Closed-source mods (ETPro, Jaymod, SilEnT, N!tmod) and PunkBuster are not supported.
           </p>
-        </div>
-
-        <div class="et-window">
-          <div class="et-titlebar">
-            <span class="et-titlebar-label">GRAPHICS PRESET INSPECTOR</span>
-            <div class="preset-tabs" role="tablist" aria-label="Visual Presets">
-              <button type="button" class="et-tab active" role="tab" aria-selected="true" data-preset="enhanced">Enhanced [Default]</button>
-              <button type="button" class="et-tab" role="tab" aria-selected="false" data-preset="ultra">Ultra</button>
-              <button type="button" class="et-tab" role="tab" aria-selected="false" data-preset="classic">Classic / Competitive</button>
-            </div>
-          </div>
-
-          <div class="preset-layout">
-            <!-- Stylized Tactical Viewport Simulation -->
-            <div class="preset-viewport" id="preset-viewport" data-mode="enhanced">
-              <div class="vp-sky"></div>
-              <div class="vp-sun-shafts"></div>
-              <div class="vp-silhouettes">
-                <svg viewBox="0 0 640 320" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
-                  <!-- Distant bunker ridge / Oasis wall silhouette -->
-                  <path class="vp-far" d="M0,210 L85,175 L150,185 L235,140 L310,162 L390,128 L495,155 L575,135 L640,165 L640,320 L0,320 Z"/>
-                  <!-- Stone archway & fortification -->
-                  <path class="vp-mid" d="M0,245 L75,245 L75,165 L195,165 L195,245 L245,245 L245,190 C245,145 395,145 395,190 L395,245 L460,245 L460,150 L585,150 L585,245 L640,245 L640,320 L0,320 Z"/>
-                  <!-- Ground plane -->
-                  <rect class="vp-ground" x="0" y="245" width="640" height="75"/>
-                  <!-- Dynamic combat glow (explosion / muzzle flash) -->
-                  <circle class="vp-glow" cx="320" cy="215" r="76"/>
-                  <circle class="vp-spark" cx="298" cy="192" r="2.2"/>
-                  <circle class="vp-spark" cx="342" cy="184" r="1.8"/>
-                  <circle class="vp-spark" cx="325" cy="172" r="2.0"/>
-                  <circle class="vp-spark" cx="278" cy="208" r="1.5"/>
-                  <circle class="vp-spark" cx="360" cy="202" r="1.6"/>
-                  <!-- Reticle center -->
-                  <g class="vp-reticle" stroke="#d8ae48" stroke-width="1.4" opacity="0.78">
-                    <line x1="306" y1="160" x2="315" y2="160"/>
-                    <line x1="325" y1="160" x2="334" y2="160"/>
-                    <line x1="320" y1="146" x2="320" y2="155"/>
-                    <line x1="320" y1="165" x2="320" y2="174"/>
-                    <circle cx="320" cy="160" r="1.5" fill="#d8ae48"/>
-                  </g>
-                </svg>
-              </div>
-              <div class="vp-hud-top">
-                <span class="vp-tag" id="vp-preset-tag">r_visualPreset enhanced</span>
-                <span class="vp-fps" id="vp-fps-tag">≥ 144 FPS // P99 &lt; 7.0 ms</span>
-              </div>
-              <div class="vp-hud-bottom">
-                <span>MAP: <strong>oasis</strong> (IBSP v47)</span>
-                <span id="vp-pipeline-tag">HYBRID PBR + LIGHTMAP + CSM + GPU VFX</span>
-              </div>
-            </div>
-
-            <!-- Preset Specification Panel -->
-            <div class="preset-details">
-              <div class="preset-cvar-row">
-                <code id="preset-cvar">r_visualPreset enhanced</code>
-                <span class="badge badge-adopt" id="preset-badge">DEFAULT</span>
-              </div>
-              <h3 id="preset-title">Enhanced — Balanced Modern Fidelity</h3>
-              <p id="preset-desc">
-                Preserves the warmth and bounce of original baked BSP lightmaps while layering real-time directional sun shadows, dynamic combat point lights, material-aware PBR surface response, subtle SSAO, and GPU-accelerated particles—without obscuring player silhouettes.
-              </p>
-
-              <dl class="spec-grid" id="preset-specs">
-                <div class="spec-cell">
-                  <dt>Target Frame Rate</dt>
-                  <dd id="spec-fps">≥ 144 FPS (1080p)</dd>
-                </div>
-                <div class="spec-cell">
-                  <dt>Frame Time P99</dt>
-                  <dd id="spec-p99">&lt; 7.0 ms</dd>
-                </div>
-                <div class="spec-cell">
-                  <dt>Lighting &amp; Shadows</dt>
-                  <dd id="spec-lighting">Baked Lightmaps + CSM Sun + Combat Lights</dd>
-                </div>
-                <div class="spec-cell">
-                  <dt>Post &amp; Effects</dt>
-                  <dd id="spec-vfx">SSAO, Subtle HDR Bloom, bevy_hanabi VFX</dd>
-                </div>
-              </dl>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- ====================================================================
-         CORE DESIGN GUIDELINES & PILLARS
-         ==================================================================== -->
-    <section class="section" id="guidelines" aria-labelledby="guidelines-heading">
-      <div class="container">
-        <div class="section-head">
-          <div class="section-kicker">ENGINEERING PRINCIPLES // DESIGN GUIDELINES</div>
-          <h2 id="guidelines-heading">Built Without Compromising What Makes ET Timeless</h2>
-          <p class="section-intro">
-            Every crate, renderer pass, and physics tick in ETGold is governed by strict fidelity, modularity, and testability rules.
-          </p>
-        </div>
-
-        <div class="pillar-grid">
-          <article class="subwindow">
-            <div class="subwindow-head">01 // WIRE COMPATIBILITY</div>
-            <div class="subwindow-body">
-              <h3>Bit-Exact Protocol 84 &amp; <code>sv_pure 1</code></h3>
-              <p>
-                LSB-first adaptive Huffman coding, Netchan fragmentation and XOR scrambling, exact <code>entityState_t</code> / <code>playerState_t</code> delta tables, MD4/CRC32 pak checksums, and HTTP/UDP custom map autodownloads for live <strong>ET:Legacy</strong> and <strong>etmain</strong> servers.
-              </p>
-            </div>
-          </article>
-
-          <article class="subwindow">
-            <div class="subwindow-head">02 // MOVEMENT FIDELITY</div>
-            <div class="subwindow-body">
-              <h3>Exact <code>bg_pmove</code> &amp; Z-Up Math</h3>
-              <p>
-                No generic rigid-body substitutes. Strafe-jumping, leaning, proning, ladders, swimming, step-sliding, <code>SnapVector</code> rounding, and <code>pmove_fixed</code> (125 Hz) run natively in id Tech 3 Z-up units against the IBSP v47 clipmap—converting to Bevy Y-up strictly at the render boundary.
-              </p>
-            </div>
-          </article>
-
-          <article class="subwindow">
-            <div class="subwindow-head">03 // FULL GAMEPLAY PARITY</div>
-            <div class="subwindow-body">
-              <h3>All 5 Classes, Campaigns &amp; <code>.dm_84</code> Demos</h3>
-              <p>
-                Soldier, Medic, Engineer, Field Ops, and Covert Ops mechanics, Limbo Menu, interactive Command Map, Scoreboard, Fireteams, Voting (<code>F1</code>/<code>F2</code>), <code>vsay</code> quick-chat, Debriefing, IRC chat, live <code>cl_lang</code> localization, and full <code>.dm_84</code> demo recording &amp; playback.
-              </p>
-            </div>
-          </article>
-
-          <article class="subwindow">
-            <div class="subwindow-head">04 // MODERN HARDWARE</div>
-            <div class="subwindow-body">
-              <h3><code>wgpu</code> Graphics, Spatial Audio &amp; HiDPI</h3>
-              <p>
-                Native Vulkan, DX12, and Metal rendering with crisp 4K/ultrawide HiDPI scaling, native Wayland &amp; Apple Silicon support, <code>bevy_seedling</code> Firewheel spatial 3D audio with <code>.sps</code> ambient speakers, and full interactive controller support.
-              </p>
-            </div>
-          </article>
-
-          <article class="subwindow">
-            <div class="subwindow-head">05 // GRACEFUL RESILIENCE</div>
-            <div class="subwindow-body">
-              <h3>Never Panic on Custom Community Mods</h3>
-              <p>
-                Case-insensitive canonical VFS lookups, deduplicated shader warnings, checkerboard texture fallbacks, and plain-English connection error messages keep decades of quirky community maps playable without mid-match crashes.
-              </p>
-            </div>
-          </article>
-
-          <article class="subwindow">
-            <div class="subwindow-head">06 // VERIFIED ENGINEERING</div>
-            <div class="subwindow-body">
-              <h3>Fuzzed Parsers &amp; Live <code>etlded</code> Harness</h3>
-              <p>
-                Binary parsers (<code>.bsp</code>, <code>.md3</code>, <code>.mdm</code>/<code>.mdx</code>, <code>.shader</code>, UDP packets) are continuously fuzzed, and automated headless tests verify differential physics (&lt; 0.01 Quake units) and full handshakes against a real <code>etlded</code> server.
-              </p>
-            </div>
-          </article>
-        </div>
-      </div>
-    </section>
-
-    <!-- ====================================================================
-         PERFORMANCE & RESPONSIVENESS STANDARDS (SERVER-BROWSER TABLE)
-         ==================================================================== -->
-    <section class="section" id="performance" aria-labelledby="perf-heading">
-      <div class="container">
-        <div class="section-head">
-          <div class="section-kicker">TELEMETRY TARGETS // DESIGN GUIDELINE §4</div>
-          <h2 id="perf-heading">Performance &amp; Responsiveness Standards</h2>
-          <p class="section-intro">
-            Engineered with zero GC pauses, batched static BSP draw calls (&lt; 350 on stock maps), PVS cluster culling, and pooled GPU particle budgets so artillery barrages never spike frame times.
-          </p>
-        </div>
-
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Metric</th>
-                <th>Target</th>
-                <th>Verification &amp; Engineering Notes</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><strong>Frame Rate (Enhanced Default)</strong></td>
-                <td><span class="badge badge-adopt">≥ 144 FPS</span></td>
-                <td>1080p mid-range GPU with hybrid PBR/lightmap lighting, dynamic shadows, SSAO, HDR bloom, and GPU particles.</td>
-              </tr>
-              <tr>
-                <td><strong>Frame Rate (Competitive / Classic)</strong></td>
-                <td><span class="badge badge-warn">≥ 250 FPS</span></td>
-                <td>Stripped-back esports preset matching classic W:ET readability; zero garbage-collection stalls.</td>
-              </tr>
-              <tr>
-                <td><strong>Frame Time P99</strong></td>
-                <td><span class="badge badge-info">&lt; 7 ms / &lt; 4.5 ms</span></td>
-                <td>Enhanced / Competitive budgets; zero per-frame heap allocations in hot simulation and VFX loops.</td>
-              </tr>
-              <tr>
-                <td><strong>Map Load Time</strong></td>
-                <td><span class="badge badge-adopt">&lt; 2.5 seconds</span></td>
-                <td>Stock maps (<em>Oasis</em>, <em>Gold Rush</em>); parallel texture decode, procedural normal generation, and mesh build on Bevy task pools.</td>
-              </tr>
-              <tr>
-                <td><strong>Cold Startup</strong></td>
-                <td><span class="badge badge-adopt">&lt; 1.5 seconds</span></td>
-                <td>To main menu; indexes <code>.pk3</code> headers lazily on boot without decompressing unused assets.</td>
-              </tr>
-              <tr>
-                <td><strong>Physics Differential Accuracy</strong></td>
-                <td><span class="badge badge-warn">&lt; 0.01 Quake units</span></td>
-                <td>Differential replay verified against live <code>etlded</code> including mover contacts, ladders, and strafe-jumping.</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </section>
-
-    <!-- ====================================================================
-         MODULAR 9-CRATE ARCHITECTURE (DESIGN GUIDELINE §1)
-         ==================================================================== -->
-    <section class="section" id="architecture" aria-labelledby="arch-heading">
-      <div class="container">
-        <div class="section-head">
-          <div class="section-kicker">WORKSPACE LAYOUT // DESIGN GUIDELINE §1.1 &amp; §1.2</div>
-          <h2 id="arch-heading">Bevy-Agnostic Core, Clean Engine Boundary</h2>
-          <p class="section-intro">
-            8 of 9 workspace crates are 100% pure Rust with zero Bevy dependency—compiling in seconds, running headless fuzzers and <code>etlded</code> tests without a GPU, and insulating protocol and physics code from engine churn. Select any crate to inspect its role.
-          </p>
-        </div>
-
-        <div class="et-window">
-          <div class="et-titlebar">
-            <span class="et-titlebar-label">CARGO WORKSPACE TOPOLOGY (9 CRATES)</span>
-            <span class="et-titlebar-meta">EDITION 2024 // BEVY 0.20.1</span>
-          </div>
-
-          <div class="arch-body">
-            <div class="arch-layer">
-              <div class="arch-layer-label">APPLICATION SHELL (BEVY 0.20)</div>
-              <div class="crate-row single">
-                <button type="button" class="crate-node crate-bevy active" data-crate="etgold-client">
-                  <span class="crate-name">etgold-client</span>
-                  <span class="crate-tag">Bevy 0.20 · wgpu · bevy_hanabi · bevy_seedling · bevy_egui</span>
-                </button>
-              </div>
-            </div>
-
-            <div class="arch-connector" aria-hidden="true"><span>CLIENT ENGINE API BOUNDARY</span></div>
-
-            <div class="arch-layer">
-              <div class="arch-layer-label">GAME LOGIC (PURE RUST)</div>
-              <div class="crate-row single">
-                <button type="button" class="crate-node crate-pure" data-crate="etgold-cgame">
-                  <span class="crate-name">etgold-cgame</span>
-                  <span class="crate-tag">etmain &amp; ET:Legacy state · events · weapons · HUD view-models</span>
-                </button>
-              </div>
-            </div>
-
-            <div class="arch-connector" aria-hidden="true"><span>PURE-RUST DOMAIN CRATES (ZERO BEVY DEPENDENCY)</span></div>
-
-            <div class="arch-layer">
-              <div class="crate-grid">
-                <button type="button" class="crate-node crate-pure" data-crate="etgold-net">
-                  <span class="crate-name">etgold-net</span>
-                  <span class="crate-tag">Protocol 84 · Huffman · Netchan</span>
-                </button>
-                <button type="button" class="crate-node crate-pure" data-crate="etgold-physics">
-                  <span class="crate-name">etgold-physics</span>
-                  <span class="crate-tag">bg_pmove · ClipMap · CM_BoxTrace</span>
-                </button>
-                <button type="button" class="crate-node crate-pure" data-crate="etgold-bsp">
-                  <span class="crate-name">etgold-bsp</span>
-                  <span class="crate-tag">IBSP v47 · Lightmaps · Patches · PVS</span>
-                </button>
-                <button type="button" class="crate-node crate-pure" data-crate="etgold-models">
-                  <span class="crate-name">etgold-models</span>
-                  <span class="crate-tag">.md3 · .mds · .mdm/.mdx · .tag</span>
-                </button>
-                <button type="button" class="crate-node crate-pure" data-crate="etgold-shader">
-                  <span class="crate-name">etgold-shader</span>
-                  <span class="crate-tag">Q3 .shader AST &amp; Material IR</span>
-                </button>
-                <button type="button" class="crate-node crate-pure" data-crate="etgold-vfs">
-                  <span class="crate-name">etgold-vfs</span>
-                  <span class="crate-tag">.pk3 Overlay · sv_pure · Autodownload</span>
-                </button>
-                <button type="button" class="crate-node crate-pure" data-crate="etgold-cvar">
-                  <span class="crate-name">etgold-cvar</span>
-                  <span class="crate-tag">Cvars · InfoStrings · ^Colors · .cfg</span>
-                </button>
-              </div>
-            </div>
-
-            <div class="crate-inspector" id="crate-inspector" aria-live="polite">
-              <div class="inspector-head">
-                <strong id="inspector-name">etgold-client</strong>
-                <span class="badge badge-warn" id="inspector-dep">DEPENDS ON BEVY</span>
-              </div>
-              <p id="inspector-desc">
-                Bevy 0.20 application shell: single Z-up → Y-up coordinate bridge, IBSP/model mesh builders, Q3 shader-to-WGSL hybrid PBR material pipeline, PVS culling, bevy_hanabi GPU VFX, bevy_seedling spatial audio, ET:Legacy-styled UI, drop-down console, and raw mouse + controller input.
-              </p>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- ====================================================================
-         INSTALLATION, VERIFICATION & ESSENTIAL CONTROLS
-         ==================================================================== -->
-    <section class="section" id="install" aria-labelledby="install-heading">
-      <div class="container">
-        <div class="section-head">
-          <div class="section-kicker">DEPLOYMENT &amp; VERIFICATION // QUICK START</div>
-          <h2 id="install-heading">Install, Verify Signatures &amp; Drop Into Match</h2>
-          <p class="section-intro">
-            Tagged macOS and Windows releases fail closed if code-signing or notarization credentials are missing, and every release publishes <code>SHA256SUMS.txt</code> with detached GPG signatures.
-          </p>
-        </div>
-
-        <div class="two-col-wide">
-          <!-- Install & Verify Tabs -->
-          <div class="et-window">
-            <div class="et-titlebar">
-              <span class="et-titlebar-label">PLATFORM SETUP &amp; INTEGRITY</span>
-              <div class="install-tabs" role="tablist" aria-label="Platform Installation Guides">
-                <button type="button" class="et-tab active" role="tab" aria-selected="true" data-install="windows">Windows</button>
-                <button type="button" class="et-tab" role="tab" aria-selected="false" data-install="macos">macOS</button>
-                <button type="button" class="et-tab" role="tab" aria-selected="false" data-install="linux">Linux</button>
-                <button type="button" class="et-tab" role="tab" aria-selected="false" data-install="source">Source</button>
-              </div>
-            </div>
-
-            <div class="install-panels">
-              <div class="install-panel active" data-install-panel="windows">
-                <ol class="step-list">
-                  <li>Run <code>etgold-windows-x86_64-setup.exe</code> (Authenticode-signed Inno Setup installer with Start Menu shortcuts and <code>et://</code> URI handler) or extract the portable <code>etgold-windows-x86_64.zip</code>.</li>
-                  <li>Launch <strong>ETGold</strong> and follow the first-run setup to link an existing W:ET/ET:Legacy install or download &amp; SHA-256-verify official <code>pak0–2.pk3</code> files.</li>
-                </ol>
-                <div class="code-box">
-                  <div class="code-box-head">
-                    <span>POWERSHELL — VERIFY CHECKSUM &amp; AUTHENTICODE</span>
-                    <button type="button" class="copy-btn" data-copy="Get-FileHash etgold-windows-x86_64-setup.exe -Algorithm SHA256&#10;Get-AuthenticodeSignature etgold-windows-x86_64-setup.exe">Copy</button>
-                  </div>
-                  <pre><code>Get-FileHash etgold-windows-x86_64-setup.exe -Algorithm SHA256
-Get-AuthenticodeSignature etgold-windows-x86_64-setup.exe</code></pre>
-                </div>
-              </div>
-
-              <div class="install-panel" data-install-panel="macos">
-                <ol class="step-list">
-                  <li>Open <code>etgold-macos-aarch64.dmg</code> (Apple Silicon) or <code>etgold-macos-x86_64.dmg</code> (Intel).</li>
-                  <li>Drag <strong>ETGold.app</strong> into <strong>Applications</strong> and launch. Both the app bundle and DMG are Developer-ID signed and Apple-notarized.</li>
-                </ol>
-                <div class="code-box">
-                  <div class="code-box-head">
-                    <span>TERMINAL — VERIFY SIGNATURE &amp; NOTARIZATION</span>
-                    <button type="button" class="copy-btn" data-copy="codesign --verify --strict --verbose=2 etgold-macos-aarch64.dmg&#10;xcrun stapler validate etgold-macos-aarch64.dmg&#10;spctl -a -t open --context context:primary-signature -v etgold-macos-aarch64.dmg">Copy</button>
-                  </div>
-                  <pre><code>codesign --verify --strict --verbose=2 etgold-macos-aarch64.dmg
-xcrun stapler validate etgold-macos-aarch64.dmg
-spctl -a -t open --context context:primary-signature -v etgold-macos-aarch64.dmg</code></pre>
-                </div>
-              </div>
-
-              <div class="install-panel" data-install-panel="linux">
-                <ol class="step-list">
-                  <li>Extract <code>etgold-linux-x86_64.tgz</code> (or <code>etgold-linux-aarch64.tgz</code>) and run <code>./install.sh</code> to install the binary, <code>.desktop</code> launcher, icons, AppStream metainfo, and <code>et://</code> handler under <code>~/.local</code>.</li>
-                  <li>Verify release integrity with GPG and SHA-256 before installing:</li>
-                </ol>
-                <div class="code-box">
-                  <div class="code-box-head">
-                    <span>BASH — VERIFY &amp; INSTALL</span>
-                    <button type="button" class="copy-btn" data-copy="gpg --verify checksums.asc SHA256SUMS.txt&#10;sha256sum -c --ignore-missing SHA256SUMS.txt&#10;tar -xzf etgold-linux-x86_64.tgz&#10;cd etgold-linux-x86_64 &amp;&amp; ./install.sh">Copy</button>
-                  </div>
-                  <pre><code>gpg --verify checksums.asc SHA256SUMS.txt
-sha256sum -c --ignore-missing SHA256SUMS.txt
-tar -xzf etgold-linux-x86_64.tgz
-cd etgold-linux-x86_64 &amp;&amp; ./install.sh</code></pre>
-                </div>
-              </div>
-
-              <div class="install-panel" data-install-panel="source">
-                <ol class="step-list">
-                  <li>Requires Rust toolchain (Edition 2024) and platform audio/window dev headers on Linux (<code>libasound2-dev</code>, <code>libudev-dev</code>, <code>libx11-dev</code>, <code>libwayland-dev</code>, <code>libxkbcommon-dev</code>).</li>
-                  <li>Clone, verify the full workspace, and build or package a local native archive:</li>
-                </ol>
-                <div class="code-box">
-                  <div class="code-box-head">
-                    <span>BASH — BUILD &amp; TEST FROM SOURCE</span>
-                    <button type="button" class="copy-btn" data-copy="git clone https://github.com/krazyjakee/etgold.git&#10;cd etgold&#10;cargo test --workspace&#10;./scripts/package_release.sh">Copy</button>
-                  </div>
-                  <pre><code>git clone https://github.com/krazyjakee/etgold.git
-cd etgold
-cargo test --workspace
-./scripts/package_release.sh</code></pre>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <!-- Essential W:ET Controls Reference -->
-          <div class="et-window">
-            <div class="et-titlebar">
-              <span class="et-titlebar-label">MUSCLE MEMORY // DEFAULT CONTROLS</span>
-              <span class="et-titlebar-meta">ETCONFIG.CFG IMPORT</span>
-            </div>
-            <div class="controls-body">
-              <div class="controls-grid">
-                <div class="ctrl-row"><span>Move / Sprint</span><span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> / <kbd>Shift</kbd></span></div>
-                <div class="ctrl-row"><span>Jump / Crouch / Prone</span><span><kbd>Space</kbd> / <kbd>C</kbd> / <kbd>X</kbd></span></div>
-                <div class="ctrl-row"><span>Lean Left / Right</span><span><kbd>Q</kbd> / <kbd>E</kbd></span></div>
-                <div class="ctrl-row"><span>Fire / Alternate</span><span><kbd>M1</kbd> / <kbd>M2</kbd></span></div>
-                <div class="ctrl-row"><span>Reload / Activate</span><span><kbd>R</kbd> / <kbd>F</kbd></span></div>
-                <div class="ctrl-row"><span>Limbo Menu (Class &amp; Spawn)</span><span><kbd>L</kbd></span></div>
-                <div class="ctrl-row"><span>Command Map / Scoreboard</span><span><kbd>G</kbd> / <kbd>Tab</kbd></span></div>
-                <div class="ctrl-row"><span>Quick-Chat (<code>vsay</code>)</span><span><kbd>V</kbd></span></div>
-                <div class="ctrl-row"><span>Vote Yes / No</span><span><kbd>F1</kbd> / <kbd>F2</kbd></span></div>
-                <div class="ctrl-row"><span>Drop-Down Console</span><span><kbd>~</kbd> / <kbd>`</kbd></span></div>
-              </div>
-              <div class="controls-uri">
-                Join servers directly from your browser via <code>et://server.example.org:27960</code>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- ====================================================================
-         DOCUMENTATION & FIELD MANUAL DOSSIER LINKS
-         ==================================================================== -->
-    <section class="section" id="docs" aria-labelledby="docs-heading">
-      <div class="container">
-        <div class="section-head">
-          <div class="section-kicker">INTELLIGENCE // DOCUMENTATION SUITE</div>
-          <h2 id="docs-heading">Explore the Technical Dossier</h2>
-        </div>
-
-        <div class="doc-grid">
-          <a class="doc-card doc-card-featured" href="manual.html">
-            <span class="doc-tag">INTERACTIVE WEB MANUAL</span>
-            <h3>ETGold Tactical Field Manual</h3>
-            <p>Browse the complete self-contained Mission Statement, Design Guidelines, Product Specification, and Technical Specification right in your browser.</p>
-            <span class="doc-cta">Open Field Manual →</span>
-          </a>
-
-          <a class="doc-card" id="doc-quickstart" href="https://github.com/krazyjakee/etgold/blob/main/docs/QUICKSTART.md" target="_blank" rel="noopener noreferrer">
-            <span class="doc-tag">PLAYER GUIDE</span>
-            <h3>Quick Start &amp; Troubleshooting</h3>
-            <p>First-run setup walkthrough, visual presets, CLI flags, crash recovery Safe Mode, and console commands.</p>
-            <span class="doc-cta">Read Guide →</span>
-          </a>
-
-          <a class="doc-card" id="doc-signing" href="https://github.com/krazyjakee/etgold/blob/main/docs/release-signing.md" target="_blank" rel="noopener noreferrer">
-            <span class="doc-tag">SECURITY &amp; TRUST</span>
-            <h3>Release Signing &amp; Checksums</h3>
-            <p>Fail-closed Authenticode, Apple Developer ID notarization, GPG checksum signing, and opt-in update feeds.</p>
-            <span class="doc-cta">Inspect Security →</span>
-          </a>
-
-          <a class="doc-card" id="doc-changelog" href="https://github.com/krazyjakee/etgold/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer">
-            <span class="doc-tag">RELEASE HISTORY</span>
-            <h3>Changelog &amp; Contributing</h3>
-            <p>Track v0.1.0 milestones, workspace quality gates, and how to contribute code or test against live servers.</p>
-            <span class="doc-cta">View Changelog →</span>
-          </a>
         </div>
       </div>
     </section>
   </main>
 
-  <!-- ====================================================================
-       FOOTER — LEGAL & LICENSING POSTURE
-       ==================================================================== -->
-  <footer class="site-footer" role="contentinfo">
+  <footer class="site-footer">
     <div class="container">
-      <div class="footer-top">
+      <div class="footer-row">
         <div class="footer-brand">
-          <img src="assets/etgold.svg" alt="" width="30" height="30" />
-          <div>
-            <div class="footer-title">ET<span>GOLD</span></div>
-            <div class="footer-sub">Modern Wolfenstein: Enemy Territory Client // Rust + Bevy</div>
-          </div>
+          <img src="assets/etgold.svg" alt="" width="24" height="24" />
+          <span class="brand-title">ET<span>GOLD</span></span>
         </div>
         <div class="footer-links">
-          <a href="#downloads">Downloads</a>
-          <a href="manual.html">Field Manual</a>
-          <a id="footer-repo" href="https://github.com/krazyjakee/etgold" target="_blank" rel="noopener noreferrer">Repository</a>
-          <a id="footer-issues" href="https://github.com/krazyjakee/etgold/issues" target="_blank" rel="noopener noreferrer">Issue Tracker</a>
-          <a id="footer-license" href="https://github.com/krazyjakee/etgold/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">GPL-3.0 License</a>
+          <a href="manual.html">Player Guide</a>
+          <a id="footer-repo" href="https://github.com/krazyjakee/etgold" target="_blank" rel="noopener noreferrer">GitHub</a>
+          <a id="footer-issues" href="https://github.com/krazyjakee/etgold/issues" target="_blank" rel="noopener noreferrer">Report a Bug</a>
+          <a id="footer-license" href="https://github.com/krazyjakee/etgold/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">GPL-3.0</a>
         </div>
       </div>
-
-      <div class="footer-legal">
-        <p>
-          <strong>Code License:</strong> GNU General Public License v3.0 or later.
-          <strong>Asset Notice:</strong> ETGold distributes zero copyrighted Wolfenstein: Enemy Territory <code>.pk3</code> files. Official W:ET 2.60b base archives are obtained by players only after reviewing and accepting the official id Software Limited Use Software License Agreement. Wolfenstein: Enemy Territory is a trademark of id Software.
-        </p>
-      </div>
+      <p class="legal">
+        Free &amp; open-source software (GPL-3.0). ETGold does not bundle copyrighted game files; official base files are downloaded only after accepting id Software's free license inside the app. Wolfenstein: Enemy Territory is a trademark of id Software / ZeniMax Media.
+      </p>
     </div>
   </footer>
 
