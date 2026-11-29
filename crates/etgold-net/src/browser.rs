@@ -831,7 +831,29 @@ impl ServerBrowser {
     }
 
     fn insert(&mut self, addr: SocketAddr, source: ServerSource) -> bool {
-        if self.index.contains_key(&addr) || addr.port() == 0 || addr.ip().is_unspecified() {
+        if addr.port() == 0 || addr.ip().is_unspecified() {
+            return false;
+        }
+        if let Some(&i) = self.index.get(&addr) {
+            // A server previously pinged manually (e.g. from Favourites/Recent) that is also
+            // reported by a master server or LAN scan belongs to that discovered source too.
+            if source != ServerSource::Manual && self.servers[i].source == ServerSource::Manual {
+                let old_slot = source_slot(ServerSource::Manual);
+                let new_slot = source_slot(source);
+                if self.source_counts[new_slot] < source_cap(source) {
+                    self.source_counts[old_slot] = self.source_counts[old_slot].saturating_sub(1);
+                    self.source_counts[new_slot] += 1;
+                    self.servers[i].source = source;
+                    if !self.servers[i].blocked
+                        && self.family_enabled(&addr)
+                        && self.servers[i].ping_finished()
+                    {
+                        self.servers[i].ping = PingState::Queued;
+                        self.ping_queue.push_back(addr);
+                        self.refreshing = true;
+                    }
+                }
+            }
             return false;
         }
         let slot = source_slot(source);
@@ -1788,5 +1810,34 @@ mod tests {
             resolve_master("127.0.0.1", true, false).unwrap(),
             vec![v4([127, 0, 0, 1], PORT_MASTER)]
         );
+    }
+
+    #[test]
+    fn master_list_promotes_manual_row_to_global_and_repings() {
+        let mut b = ServerBrowser::default();
+        let t0 = Instant::now();
+        let srv = v4([10, 0, 0, 9], 27960);
+        b.ping_server(srv);
+        b.poll(t0);
+        b.take_outgoing();
+        let ch = b.challenge().to_owned();
+        assert!(b.handle_packet(srv, &info(&ch, "RecentSrv"), t0 + Duration::from_millis(25)));
+        b.poll(t0 + Duration::from_millis(25));
+        b.take_events();
+        assert_eq!(b.server(srv).unwrap().source, ServerSource::Manual);
+
+        let master = v4([1, 1, 1, 1], PORT_MASTER);
+        let t1 = t0 + Duration::from_secs(1);
+        b.refresh_global(&[master], None, t1);
+        b.take_outgoing();
+        assert!(b.handle_packet(
+            master,
+            &master_list("getserversResponse", &[srv], &[], true),
+            t1,
+        ));
+        let row = b.server(srv).unwrap();
+        assert_eq!(row.source, ServerSource::Global);
+        assert_eq!(row.ping, PingState::Queued);
+        assert_eq!(b.pending_pings(), 1);
     }
 }
