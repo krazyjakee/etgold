@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::bridge::ClientGameSession;
 use crate::render::bsp_loader::LoadedMapAssets;
 use crate::render::coords::bevy_to_et_pos;
-use crate::render::fog::{GlobalFogState, MapCollision};
+use crate::render::fog::{GlobalFogState, MapCollision, SubmersionMedium, is_submerged};
 use crate::render::presets::{RenderSettings, VisualPreset};
 use crate::render::sky::SkyPortalCamera;
 use crate::render::visual_lab::VisualLabConfig;
@@ -534,11 +534,12 @@ pub struct GibChunk;
 /// Concurrent property-tinted one-shot puffs / debris bursts (unpooled: per-instance tint).
 pub const MAX_TINTED_BURSTS: usize = 48;
 
-/// Marker for subtle rising underwater bubble particles (`#196`).
+/// Marker for rising underwater bubbles and drifting suspended motes (`#196`).
 #[derive(Component, Debug, Clone, Copy)]
 pub struct UnderwaterBubble {
     pub rise_speed: f32,
     pub wobble_phase: f32,
+    pub wobble_amp: f32,
 }
 
 impl VfxEffectPresets {
@@ -758,10 +759,10 @@ pub fn init_vfx_presets(
         perceptual_roughness: 0.72,
         ..default()
     });
-    let bubble_mesh = meshes.add(Sphere::new(0.9).mesh().ico(1).expect("ico(1) sphere mesh"));
+    let bubble_mesh = meshes.add(Sphere::new(0.85).mesh().ico(2).expect("ico(2) sphere mesh"));
     let bubble_material = materials.add(StandardMaterial {
-        base_color: Color::srgba(0.75, 0.92, 0.98, 0.42),
-        emissive: LinearRgba::rgb(0.18, 0.32, 0.40),
+        base_color: Color::srgba(0.80, 0.95, 1.0, 0.38),
+        emissive: LinearRgba::rgb(0.24, 0.44, 0.54),
         alpha_mode: AlphaMode::Blend,
         unlit: true,
         ..default()
@@ -3781,13 +3782,15 @@ fn trace_bounce(clip: &etgold_physics::ClipMap, from: Vec3, to: Vec3) -> Option<
     })
 }
 
-/// Spawns and animates subtle rising underwater bubble particles around the camera when submerged
-/// and Visual Lab `r_expUnderwaterFx` is enabled (`#196`).
+/// Spawns and animates rising underwater bubbles, plunge bursts, and suspended underwater motes
+/// around the camera when submerged in `Enhanced` / `Ultra` (`r_waterQuality > 0`, boosted by
+/// Visual Lab `r_expUnderwaterFx`, `#196`). Bubbles pop immediately upon breaching the surface.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn tick_underwater_bubbles_system(
     mut commands: Commands,
     time: Res<Time>,
     fog_state: Option<Res<GlobalFogState>>,
+    collision: Option<Res<MapCollision>>,
     visual_lab: Option<Res<VisualLabConfig>>,
     render_settings: Option<Res<RenderSettings>>,
     loaded_map: Option<Res<LoadedMapAssets>>,
@@ -3800,14 +3803,16 @@ pub fn tick_underwater_bubbles_system(
             Without<crate::render::multiview::MultiviewCamera>,
         ),
     >,
-    mut bubbles: Query<(&mut Transform, &UnderwaterBubble)>,
+    mut bubbles: Query<(Entity, &mut Transform, &UnderwaterBubble)>,
     mut spawn_accum: Local<f32>,
     mut rng_seq: Local<u32>,
+    mut was_underwater: Local<bool>,
 ) {
-    const BUBBLE_SPAWN_INTERVAL_SEC: f32 = 0.14;
-    const MAX_UNDERWATER_BUBBLES: usize = 24;
+    const BUBBLE_SPAWN_INTERVAL_SEC: f32 = 0.095;
+    const BASE_MAX_UNDERWATER_BUBBLES: usize = 38;
 
     let dt = crate::vfx::clamp_visual_dt(time.delta_secs());
+    let clip = collision.as_deref().and_then(|c| c.clip.as_ref());
     let t_f64 = time.elapsed_secs_f64();
     let phase_x = if t_f64.is_finite() {
         (t_f64 * 3.1).rem_euclid(std::f64::consts::TAU) as f32
@@ -3820,52 +3825,143 @@ pub fn tick_underwater_bubbles_system(
         0.0
     };
     if dt > 0.0 {
-        for (mut tf, b) in &mut bubbles {
+        for (entity, mut tf, b) in &mut bubbles {
             tf.translation.y += b.rise_speed * dt;
-            tf.translation.x += (phase_x + b.wobble_phase).sin() * 6.0 * dt;
-            tf.translation.z += (phase_z + b.wobble_phase).cos() * 6.0 * dt;
+            tf.translation.x += (phase_x + b.wobble_phase).sin() * b.wobble_amp * dt;
+            tf.translation.z += (phase_z + b.wobble_phase).cos() * b.wobble_amp * dt;
+            if let Some(clip) = clip
+                && !is_submerged(clip.point_contents(bevy_to_et_pos(tf.translation), 0))
+            {
+                commands.entity(entity).despawn();
+            }
         }
     }
 
     let underwater = fog_state.as_deref().is_some_and(|f| f.underwater);
-    if !underwater {
+    let medium = fog_state
+        .as_deref()
+        .map_or(SubmersionMedium::None, GlobalFogState::active_medium);
+    let just_submerged = underwater && !*was_underwater;
+    *was_underwater = underwater;
+
+    if !underwater || medium == SubmersionMedium::Lava {
         *spawn_accum = 0.0;
         return;
     }
+
+    let water_quality = render_settings
+        .as_deref()
+        .map_or(0.55, RenderSettings::water_quality);
+    if water_quality <= 0.0 {
+        *spawn_accum = 0.0;
+        return;
+    }
+
     let preset = render_settings
         .as_deref()
         .map_or(VisualPreset::Enhanced, |s| s.preset);
     let map_name = loaded_map.as_deref().and_then(|m| m.map_name.as_deref());
-    let enabled = visual_lab
+    let vl_boost = visual_lab
         .as_deref()
         .is_some_and(|cfg| cfg.effective(preset, map_name).underwater_fx);
-    if !enabled {
-        return;
-    }
     let (Some(presets), Some(cam_tf)) = (presets.as_deref(), cameras.iter().next()) else {
         return;
     };
+
+    let q_scale = (0.60 + 0.40 * water_quality.clamp(0.0, 1.0)) * if vl_boost { 1.18 } else { 1.0 };
+    let max_bubbles = ((BASE_MAX_UNDERWATER_BUBBLES as f32) * q_scale).round() as usize;
     let active_bubbles = bubbles.iter().count();
-    let remaining_slots = MAX_UNDERWATER_BUBBLES.saturating_sub(active_bubbles);
+    let remaining_slots = max_bubbles.saturating_sub(active_bubbles);
     if remaining_slots == 0 {
         return;
     }
 
+    let mut next_rand = || -> (f32, f32, f32) {
+        *rng_seq = rng_seq.wrapping_add(1);
+        let s = *rng_seq as f32;
+        let h1 = ((s * 12.9898).sin() * 43_758.547).fract().abs();
+        let h2 = ((s * 78.233).sin() * 23_421.63).fract().abs();
+        let h3 = ((s * 39.425).sin() * 17_813.29).fract().abs();
+        (h1, h2, h3)
+    };
+
+    let cam_pos = cam_tf.translation();
+    let forward = *cam_tf.forward();
+    let right = *cam_tf.right();
+    let up = *cam_tf.up();
+
+    let mut spawned = 0usize;
+
+    // Dramatic plunge burst on entering water/slime.
+    if just_submerged {
+        let burst = (((16.0 * q_scale).round() as usize).min(remaining_slots)).min(22);
+        for _ in 0..burst {
+            let (h1, h2, h3) = next_rand();
+            let angle = h1 * std::f32::consts::TAU;
+            let ring_r = 12.0 + h2 * 38.0;
+            let depth_fwd = 26.0 + h3 * 46.0;
+            let pos = cam_pos
+                + forward * depth_fwd
+                + right * (angle.cos() * ring_r)
+                + up * (angle.sin() * ring_r * 0.7 - 12.0);
+            if let Some(clip) = clip
+                && !is_submerged(clip.point_contents(bevy_to_et_pos(pos), 0))
+            {
+                continue;
+            }
+            let scale = 0.35 + h3 * 0.75;
+            commands.spawn((
+                Mesh3d(presets.bubble_mesh.clone()),
+                MeshMaterial3d(presets.bubble_material.clone()),
+                Transform::from_translation(pos).with_scale(Vec3::splat(scale)),
+                NotShadowCaster,
+                NotShadowReceiver,
+                UnderwaterBubble {
+                    rise_speed: 30.0 + h2 * 28.0,
+                    wobble_phase: h1 * std::f32::consts::TAU,
+                    wobble_amp: 9.5 + h3 * 6.0,
+                },
+                EphemeralVfx {
+                    remaining_sec: 1.0 + h2 * 0.9,
+                },
+            ));
+            spawned += 1;
+        }
+    }
+
+    let steady_slots = remaining_slots.saturating_sub(spawned);
+    if steady_slots == 0 {
+        return;
+    }
+
+    let interval = BUBBLE_SPAWN_INTERVAL_SEC / q_scale.max(0.5);
     let to_spawn = crate::vfx::advance_spawn_accumulator(
         &mut spawn_accum,
         dt,
-        BUBBLE_SPAWN_INTERVAL_SEC,
-        remaining_slots.min(4) as u32,
+        interval,
+        steady_slots.min(4) as u32,
     );
     for _ in 0..to_spawn {
-        *rng_seq = rng_seq.wrapping_add(1);
-        let h1 = ((*rng_seq as f32 * 12.9898).sin() * 43_758.547)
-            .fract()
-            .abs();
-        let h2 = ((*rng_seq as f32 * 78.233).sin() * 23_421.63).fract().abs();
-        let offset = Vec3::new((h1 - 0.5) * 90.0, -28.0, (h2 - 0.5) * 90.0);
-        let pos = cam_tf.translation() + *cam_tf.forward() * 48.0 + offset;
-        let scale = 0.45 + h1 * 0.75;
+        let (h1, h2, h3) = next_rand();
+        let is_mote = h3 < 0.42;
+        let lateral = (h1 - 0.5) * 125.0;
+        let depth_fwd = 28.0 + h2 * 96.0;
+        let vertical = if is_mote {
+            (h3 / 0.42 - 0.5) * 78.0
+        } else {
+            -26.0 - h2 * 18.0
+        };
+        let pos = cam_pos + forward * depth_fwd + right * lateral + Vec3::Y * vertical;
+        if let Some(clip) = clip
+            && !is_submerged(clip.point_contents(bevy_to_et_pos(pos), 0))
+        {
+            continue;
+        }
+        let (scale, rise_speed, wobble_amp, life) = if is_mote {
+            (0.15 + h1 * 0.14, 2.5 + h2 * 4.0, 3.8, 2.2 + h2 * 1.4)
+        } else {
+            (0.38 + h1 * 0.68, 22.0 + h2 * 20.0, 6.8, 1.5 + h2 * 1.0)
+        };
         commands.spawn((
             Mesh3d(presets.bubble_mesh.clone()),
             MeshMaterial3d(presets.bubble_material.clone()),
@@ -3873,11 +3969,12 @@ pub fn tick_underwater_bubbles_system(
             NotShadowCaster,
             NotShadowReceiver,
             UnderwaterBubble {
-                rise_speed: 22.0 + h2 * 18.0,
+                rise_speed,
                 wobble_phase: h1 * std::f32::consts::TAU,
+                wobble_amp,
             },
             EphemeralVfx {
-                remaining_sec: 1.6 + h2 * 0.9,
+                remaining_sec: life,
             },
         ));
     }

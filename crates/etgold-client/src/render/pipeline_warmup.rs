@@ -675,11 +675,10 @@ pub struct HanabiWarmupAssets<'w, 's> {
     weather_emitters: Query<'w, 's, &'static EffectMaterial, With<WeatherEmitter>>,
 }
 
-/// Optional Visual Lab / occlusion resources for post-process warmup (#348).
+/// Optional render-settings / occlusion resources for post-process warmup (#348).
 #[derive(SystemParam)]
 pub struct PostPassWarmupInputs<'w> {
     settings: Option<Res<'w, RenderSettings>>,
-    visual_lab: Option<Res<'w, VisualLabConfig>>,
     occlusion: Option<Res<'w, WorldViewOcclusion>>,
 }
 
@@ -1004,24 +1003,14 @@ pub fn spawn_map_pipeline_warmup_system(
             .as_deref()
             .is_some_and(WorldViewOcclusion::is_occluded);
         if occluded
-            && let (Some(settings), Some(vl)) = (
-                post_pass.settings.as_deref(),
-                post_pass.visual_lab.as_deref(),
-            )
+            && let Some(settings) = post_pass.settings.as_deref()
             && settings.water_quality() > 0.0
-            && vl
-                .effective(settings.preset, loaded_map.map_name.as_deref())
-                .underwater_fx
         {
             for (cam_entity, cam, has_ripple) in &cameras.primary {
                 if cam.is_active && !has_ripple {
-                    commands.entity(cam_entity).insert(UnderwaterLensRipple {
-                        strength: 0.0,
-                        time: 0.0,
-                        caustic: 0.0,
-                        _pad: 0.0,
-                        tint: Vec4::ZERO,
-                    });
+                    commands
+                        .entity(cam_entity)
+                        .insert(UnderwaterLensRipple::warmup_noop());
                 }
             }
         }
