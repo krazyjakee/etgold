@@ -2139,6 +2139,108 @@ fn render_hud_tab(
             .color(egui_colors::TEXT_MUTED),
         );
     });
+
+    ui.add_space(8.0);
+
+    et_subwindow(ui, "SNIPER SCOPE & OPTICS", |ui| {
+        egui::Grid::new("settings_scope_grid")
+            .num_columns(2)
+            .spacing([12.0, 6.0])
+            .show(ui, |ui| {
+                ui.label("Scope Optics (cg_scopeOptics)");
+                cvar_choice(
+                    ui,
+                    cvars,
+                    "cg_scopeOptics",
+                    &[("Enhanced (GPU)", 1), ("Classic (Stock VFS)", 0)],
+                );
+                ui.end_row();
+
+                ui.label("Reticle Style (cg_scopeReticleStyle)");
+                cvar_choice(
+                    ui,
+                    cvars,
+                    "cg_scopeReticleStyle",
+                    &[
+                        ("Auto (Per Weapon)", 0),
+                        ("Cross (FG42)", 1),
+                        ("Post (K43 / Garand)", 2),
+                        ("Dot Only", 3),
+                    ],
+                );
+                ui.end_row();
+
+                ui.label("Reticle Line Thickness");
+                cvar_slider_f32(ui, cvars, "cg_scopeReticleLineThickness", 1.0..=5.0);
+                ui.end_row();
+
+                ui.label("Center Dot Thickness");
+                cvar_slider_f32(ui, cvars, "cg_scopeReticleDotThickness", 1.0..=5.0);
+                ui.end_row();
+
+                ui.label("Reticle Color");
+                let active_ret = cvars
+                    .get_str("cg_scopeReticleColor")
+                    .unwrap_or("#000000FF")
+                    .trim()
+                    .to_ascii_uppercase();
+                ui.horizontal_wrapped(|ui| {
+                    for (name, hex) in [
+                        ("Black", "#000000FF"),
+                        ("Red", "#E83830FF"),
+                        ("Green", "#4EE04EFF"),
+                        ("Gold", "#D8AE48FF"),
+                        ("White", "#F4F2E8FF"),
+                    ] {
+                        let selected = active_ret == hex || active_ret.eq_ignore_ascii_case(name);
+                        let resp = if selected {
+                            et_primary_button(ui, name, egui::vec2(54.0, 20.0))
+                        } else {
+                            et_button(ui, name, egui::vec2(54.0, 20.0))
+                        };
+                        if resp.clicked() {
+                            let _ = cvars.set("cg_scopeReticleColor", hex);
+                        }
+                    }
+                });
+                ui.end_row();
+
+                ui.label("Center Dot Color");
+                let active_dot = cvars
+                    .get_str("cg_scopeReticleDotColor")
+                    .unwrap_or("#000000FF")
+                    .trim()
+                    .to_ascii_uppercase();
+                ui.horizontal_wrapped(|ui| {
+                    for (name, hex) in [
+                        ("Black", "#000000FF"),
+                        ("Red", "#E83830FF"),
+                        ("Green", "#4EE04EFF"),
+                        ("Gold", "#D8AE48FF"),
+                        ("Cyan", "#40E8F0FF"),
+                    ] {
+                        let selected = active_dot == hex || active_dot.eq_ignore_ascii_case(name);
+                        let resp = if selected {
+                            et_primary_button(ui, name, egui::vec2(54.0, 20.0))
+                        } else {
+                            et_button(ui, name, egui::vec2(54.0, 20.0))
+                        };
+                        if resp.clicked() {
+                            let _ = cvars.set("cg_scopeReticleDotColor", hex);
+                        }
+                    }
+                });
+                ui.end_row();
+
+                ui.label("Default Sniper Zoom FOV");
+                cvar_slider_f32(ui, cvars, "cg_zoomDefaultSniper", 4.0..=32.0);
+                ui.end_row();
+
+                ui.label("Scoped Sensitivity Scale");
+                cvar_slider_f32(ui, cvars, "cg_scopedSensitivityScaler", 0.1..=1.5);
+                ui.end_row();
+            });
+    });
 }
 
 fn render_import_tab(
