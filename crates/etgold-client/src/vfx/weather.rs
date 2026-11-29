@@ -862,7 +862,7 @@ impl RainStreakRenderModifier {
         "    // RainStreakRenderModifier (near/far camera distance attenuation)
     {
         let rain_dist = length(position - get_camera_position_effect_space());
-        let rain_near = smoothstep(26.0, 96.0, rain_dist);
+        let rain_near = smoothstep(48.0, 136.0, rain_dist);
         let rain_far = 1.0 - smoothstep(260.0, 440.0, rain_dist);
         color.a = color.a * rain_near * rain_far;
     }
@@ -883,7 +883,7 @@ impl RainStreakRenderModifier {
             discard;
         }
         color = vec4<f32>(
-            color.rgb + vec3<f32>(0.16, 0.19, 0.23) * rain_core,
+            color.rgb + vec3<f32>(0.07, 0.09, 0.11) * rain_core,
             rain_alpha,
         );
     }
@@ -1123,7 +1123,7 @@ pub fn weather_spawn_rate(kind: WeatherKind, quality: VfxQuality, intensity: f32
     }
     match kind {
         WeatherKind::None => 0.0,
-        WeatherKind::Rain => (budget / 0.55).clamp(1.0, 4000.0),
+        WeatherKind::Rain => (budget / 0.90).clamp(1.0, 2400.0),
         WeatherKind::Snow => (budget / 5.5).clamp(1.0, 600.0),
     }
 }
@@ -1132,14 +1132,14 @@ pub fn weather_spawn_rate(kind: WeatherKind, quality: VfxQuality, intensity: f32
 #[must_use]
 pub fn build_rain_effect() -> EffectAsset {
     let mut color_gradient = Gradient::new();
-    color_gradient.add_key(0.0, Vec4::new(0.76, 0.83, 0.90, 0.0));
-    color_gradient.add_key(0.10, Vec4::new(0.76, 0.83, 0.90, 0.36));
-    color_gradient.add_key(0.86, Vec4::new(0.74, 0.81, 0.89, 0.34));
-    color_gradient.add_key(1.0, Vec4::new(0.74, 0.81, 0.89, 0.0));
+    color_gradient.add_key(0.0, Vec4::new(0.52, 0.59, 0.66, 0.0));
+    color_gradient.add_key(0.10, Vec4::new(0.52, 0.59, 0.66, 0.20));
+    color_gradient.add_key(0.86, Vec4::new(0.50, 0.57, 0.64, 0.18));
+    color_gradient.add_key(1.0, Vec4::new(0.50, 0.57, 0.64, 0.0));
 
     let mut size_gradient = Gradient::new();
-    size_gradient.add_key(0.0, Vec3::new(34.0, 0.95, 1.0));
-    size_gradient.add_key(1.0, Vec3::new(30.0, 0.85, 1.0));
+    size_gradient.add_key(0.0, Vec3::new(26.0, 0.68, 1.0));
+    size_gradient.add_key(1.0, Vec3::new(22.0, 0.60, 1.0));
 
     let writer = ExprWriter::new();
     let spawn_radius = writer.add_property("spawn_radius", 420.0_f32.into());
@@ -1195,7 +1195,7 @@ pub fn build_rain_effect() -> EffectAsset {
         margin: 18.0,
     };
 
-    EffectAsset::new(4096, SpawnerSettings::rate(1400.0.into()), module)
+    EffectAsset::new(4096, SpawnerSettings::rate(900.0.into()), module)
         .with_name("et_weather_rain")
         .with_simulation_space(SimulationSpace::Global)
         .with_alpha_mode(HanabiAlphaMode::Blend)
@@ -1529,11 +1529,11 @@ pub fn tick_weather_particles(
 #[must_use]
 pub fn build_rain_splash_effect() -> EffectAsset {
     let mut colors = Gradient::new();
-    colors.add_key(0.0, Vec4::new(0.80, 0.86, 0.92, 0.55));
-    colors.add_key(1.0, Vec4::new(0.80, 0.86, 0.92, 0.0));
+    colors.add_key(0.0, Vec4::new(0.56, 0.63, 0.70, 0.28));
+    colors.add_key(1.0, Vec4::new(0.56, 0.63, 0.70, 0.0));
     let mut sizes = Gradient::new();
-    sizes.add_key(0.0, Vec3::new(1.1, 1.1, 1.0));
-    sizes.add_key(1.0, Vec3::new(0.6, 0.6, 1.0));
+    sizes.add_key(0.0, Vec3::new(0.9, 0.9, 1.0));
+    sizes.add_key(1.0, Vec3::new(0.45, 0.45, 1.0));
     let writer = ExprWriter::new();
     let init_pos = SetPositionCircleModifier {
         center: writer.lit(Vec3::ZERO).expr(),
@@ -1544,8 +1544,8 @@ pub fn build_rain_splash_effect() -> EffectAsset {
     let init_vel = SetAttributeModifier::new(
         Attribute::VELOCITY,
         writer
-            .lit(Vec3::new(-28.0, 35.0, -28.0))
-            .uniform(writer.lit(Vec3::new(28.0, 70.0, 28.0)))
+            .lit(Vec3::new(-20.0, 26.0, -20.0))
+            .uniform(writer.lit(Vec3::new(20.0, 52.0, 20.0)))
             .expr(),
     );
     let init_age = SetAttributeModifier::new(Attribute::AGE, writer.lit(0.0).expr());
@@ -1573,6 +1573,7 @@ pub fn build_rain_splash_effect() -> EffectAsset {
             screen_space_size: false,
         })
         .render(OrientModifier::new(OrientMode::FaceCameraPosition))
+        .render(crate::vfx::soft_particles::SoftPuffModifier::SOFT)
 }
 
 /// Pooled splash emitter marker.
@@ -1588,7 +1589,7 @@ pub fn rain_splash_rate(kind: WeatherKind, quality: VfxQuality, intensity: f32) 
     if kind != WeatherKind::Rain {
         return 0.0;
     }
-    90.0 * quality.particle_density_scale() * intensity.clamp(0.0, 2.0)
+    55.0 * quality.particle_density_scale() * intensity.clamp(0.0, 2.0)
 }
 
 /// Splash state: round-robin emitter ring and the fractional spawn accumulator.
@@ -2239,6 +2240,17 @@ mod tests {
                 .contains("textureLoad(material_texture_0")
         );
         assert!(!snow.render_shader_source.contains("properties_array_index"));
+
+        let splash_asset = build_rain_splash_effect();
+        let splash = bevy_hanabi::EffectShaderSources::generate(&splash_asset, None, 0)
+            .expect("rain splash shaders must generate cleanly");
+        assert!(
+            splash
+                .layout_flags
+                .contains(bevy_hanabi::LayoutFlags::NEEDS_UV)
+        );
+        let splash_src = &splash.render_shader_source;
+        assert!(!splash_src.contains("properties_array_index"));
     }
 }
 
