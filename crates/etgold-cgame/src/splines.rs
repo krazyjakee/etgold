@@ -386,6 +386,20 @@ impl SplinePaths {
         is_angle: bool,
         spline_path: i32,
     ) -> Option<Vec3> {
+        self.evaluate_sub_ms(tr, at_time_ms, 0.0, is_angle, spline_path)
+    }
+
+    /// [`Self::evaluate`] at `at_time_ms + sub_ms` (`sub_ms` in `[0.0, 1.0)`), keeping integer
+    /// millisecond subtraction before adding `sub_ms` so high-uptime servers keep full precision.
+    #[must_use]
+    pub fn evaluate_sub_ms(
+        &self,
+        tr: &Trajectory,
+        at_time_ms: i32,
+        sub_ms: f32,
+        is_angle: bool,
+        spline_path: i32,
+    ) -> Option<Vec3> {
         if !matches!(
             tr.tr_type,
             TrajectoryType::Spline | TrajectoryType::LinearPath
@@ -395,8 +409,9 @@ impl SplinePaths {
         let (mut index, backwards) = self.get(spline_path)?;
         self.paths[index].next?;
 
+        let sub = if sub_ms.is_finite() { sub_ms } else { 0.0 };
         let mut delta = if tr.tr_duration != 0 {
-            (at_time_ms - tr.tr_time) as f32 / tr.tr_duration as f32
+            ((at_time_ms - tr.tr_time) as f32 + sub) / tr.tr_duration as f32
         } else {
             0.0
         };
@@ -491,6 +506,18 @@ impl SplinePaths {
         at_time_ms: i32,
         lookup: impl Fn(i32) -> Option<&'a EntityState>,
     ) -> Option<(Vec3, Vec3)> {
+        self.linked_entity_transform_sub_ms(ent, at_time_ms, 0.0, lookup)
+    }
+
+    /// [`Self::linked_entity_transform`] evaluated at `at_time_ms + sub_ms`.
+    #[must_use]
+    pub fn linked_entity_transform_sub_ms<'a>(
+        &self,
+        ent: &'a EntityState,
+        at_time_ms: i32,
+        sub_ms: f32,
+        lookup: impl Fn(i32) -> Option<&'a EntityState>,
+    ) -> Option<(Vec3, Vec3)> {
         if ent.e_flags & EF_PATH_LINK == 0 {
             return None;
         }
@@ -511,7 +538,7 @@ impl SplinePaths {
         let mut transform = (Vec3::ZERO, Vec3::ZERO);
         for (step, car) in chain.iter().rev().enumerate() {
             let front = if step == 0 {
-                self.train_head_point(head, at_time_ms)?
+                self.train_head_point(head, at_time_ms, sub_ms)?
             } else {
                 back
             };
@@ -528,14 +555,20 @@ impl SplinePaths {
 
     /// The point a train head hands to its first car: `Some(None)` when the head is not on
     /// `TR_LINEAR_PATH` (stopped train), `None` for an unknown spline.
-    fn train_head_point(&self, head: &EntityState, at_time_ms: i32) -> Option<Option<LinkBack>> {
+    fn train_head_point(
+        &self,
+        head: &EntityState,
+        at_time_ms: i32,
+        sub_ms: f32,
+    ) -> Option<Option<LinkBack>> {
         if head.pos.tr_type != TrajectoryType::LinearPath {
             return Some(None);
         }
         let (mut index, backwards) = self.get(head.effect2_time)?;
         let tr = &head.pos;
+        let sub = if sub_ms.is_finite() { sub_ms } else { 0.0 };
         let mut delta = if tr.tr_duration != 0 {
-            (at_time_ms - tr.tr_time) as f32 / tr.tr_duration as f32
+            ((at_time_ms - tr.tr_time) as f32 + sub) / tr.tr_duration as f32
         } else {
             0.0
         };

@@ -140,37 +140,65 @@ pub fn adjust_position_for_mover(
     pivot: Vec3,
     splines: &SplinePaths,
 ) -> (Vec3, Vec3) {
+    adjust_position_for_mover_sub_ms(input, mover, from_time, to_time, 0.0, pivot, splines)
+}
+
+fn adjust_position_for_mover_sub_ms(
+    input: Vec3,
+    mover: &EntityState,
+    from_time: i32,
+    to_time: i32,
+    to_sub_ms: f32,
+    pivot: Vec3,
+    splines: &SplinePaths,
+) -> (Vec3, Vec3) {
     let old = (
         entity_origin_at(mover, from_time, splines),
         entity_angles_at(mover, from_time, splines),
     );
     let new = (
-        entity_origin_at(mover, to_time, splines),
-        entity_angles_at(mover, to_time, splines),
+        entity_origin_at_sub_ms(mover, to_time, to_sub_ms, splines),
+        entity_angles_at_sub_ms(mover, to_time, to_sub_ms, splines),
     );
     carry_with_mover(input, old, new, pivot)
 }
 
 /// `CG_AdjustPositionForMover` once the mover's `(origin, angles)` at both times are known.
-fn carry_with_mover(
+///
+/// Wraps angular deltas along the shortest circular arc so crossing the `0° / 360°` seam never
+/// introduces a ±360° jump, and composes the full 3D orientation delta (`new_axis * old_axis^T`)
+/// so pitched / rolled vehicles carry riders without rotational slip.
+pub(crate) fn carry_with_mover(
     input: Vec3,
     (old_origin, old_angles): (Vec3, Vec3),
     (origin, angles): (Vec3, Vec3),
     pivot: Vec3,
 ) -> (Vec3, Vec3) {
-    let mut delta_origin = origin - old_origin;
-    let delta_angles = angles - old_angles;
-
-    // `CreateRotationMatrix` + `TransposeMatrix` + `RotatePoint` around the pivot.
-    if delta_angles != Vec3::ZERO {
-        let (forward, right, up) = angle_vectors(delta_angles);
-        let left = -right;
-        let org = pivot - origin;
-        let rotated = forward * org.x + left * org.y + up * org.z;
-        delta_origin += rotated - org;
+    let delta_angles = Vec3::new(
+        shortest_angle_delta(old_angles.x, angles.x),
+        shortest_angle_delta(old_angles.y, angles.y),
+        shortest_angle_delta(old_angles.z, angles.z),
+    );
+    if delta_angles == Vec3::ZERO {
+        return (input + (origin - old_origin), Vec3::ZERO);
     }
 
-    (input + delta_origin, delta_angles)
+    let old_axis = angles_to_axis(old_angles);
+    let new_axis = angles_to_axis(angles);
+    let local = old_axis.transpose() * (pivot - old_origin);
+    let rotated = origin + new_axis * local;
+    (input + (rotated - pivot), delta_angles)
+}
+
+/// [`carry_with_mover`] pivoting directly on `input` (the rider's actual point on the mover).
+#[inline]
+#[must_use]
+pub(crate) fn carry_point_with_mover(
+    input: Vec3,
+    old_pose: (Vec3, Vec3),
+    new_pose: (Vec3, Vec3),
+) -> (Vec3, Vec3) {
+    carry_with_mover(input, old_pose, new_pose, input)
 }
 
 /// [`adjust_position_for_mover`] looking `mover_num` up in `entities`; non-movers and
@@ -186,7 +214,7 @@ pub fn adjust_position_for_mover_num(
     splines: &SplinePaths,
 ) -> (Vec3, Vec3) {
     adjust_position_for_mover_num_sorted(
-        input, mover_num, entities, false, from_time, to_time, pivot, splines,
+        input, mover_num, entities, false, from_time, to_time, 0.0, pivot, splines,
     )
 }
 
@@ -198,6 +226,7 @@ fn adjust_position_for_mover_num_sorted(
     sorted: bool,
     from_time: i32,
     to_time: i32,
+    to_sub_ms: f32,
     pivot: Vec3,
     splines: &SplinePaths,
 ) -> (Vec3, Vec3) {
@@ -208,11 +237,13 @@ fn adjust_position_for_mover_num_sorted(
         // `CG_AddLinkedEntity(cent, qtrue, fromTime / toTime)` for train cars.
         Some(mover) if mover.e_flags & EF_PATH_LINK != 0 => carry_with_mover(
             input,
-            entity_transform_at_sorted(mover, from_time, entities, sorted, splines),
-            entity_transform_at_sorted(mover, to_time, entities, sorted, splines),
+            entity_transform_at_sorted(mover, from_time, 0.0, entities, sorted, splines),
+            entity_transform_at_sorted(mover, to_time, to_sub_ms, entities, sorted, splines),
             pivot,
         ),
-        Some(mover) => adjust_position_for_mover(input, mover, from_time, to_time, pivot, splines),
+        Some(mover) => adjust_position_for_mover_sub_ms(
+            input, mover, from_time, to_time, to_sub_ms, pivot, splines,
+        ),
         None => (input, Vec3::ZERO),
     }
 }
@@ -242,22 +273,25 @@ pub fn entity_transform_at(
     entities: &[EntityState],
     splines: &SplinePaths,
 ) -> (Vec3, Vec3) {
-    entity_transform_at_sorted(ent, at_time_ms, entities, false, splines)
+    entity_transform_at_sorted(ent, at_time_ms, 0.0, entities, false, splines)
 }
 
 fn entity_transform_at_sorted(
     ent: &EntityState,
     at_time_ms: i32,
+    sub_ms: f32,
     entities: &[EntityState],
     sorted: bool,
     splines: &SplinePaths,
 ) -> (Vec3, Vec3) {
     splines
-        .linked_entity_transform(ent, at_time_ms, |n| find_entity_sorted(entities, n, sorted))
+        .linked_entity_transform_sub_ms(ent, at_time_ms, sub_ms, |n| {
+            find_entity_sorted(entities, n, sorted)
+        })
         .unwrap_or_else(|| {
             (
-                entity_origin_at(ent, at_time_ms, splines),
-                entity_angles_at(ent, at_time_ms, splines),
+                entity_origin_at_sub_ms(ent, at_time_ms, sub_ms, splines),
+                entity_angles_at_sub_ms(ent, at_time_ms, sub_ms, splines),
             )
         })
 }
@@ -313,17 +347,45 @@ pub fn bg_evaluate_trajectory_ex(
     splines: &SplinePaths,
     gravity: f32,
 ) -> Vec3 {
+    bg_evaluate_trajectory_ex_sub_ms(tr, at_time_ms, 0.0, is_angle, spline_path, splines, gravity)
+}
+
+/// [`bg_evaluate_trajectory_ex`] evaluated at `at_time_ms + sub_ms` (`sub_ms` in `[0.0, 1.0)`).
+#[must_use]
+pub fn bg_evaluate_trajectory_ex_sub_ms(
+    tr: &Trajectory,
+    at_time_ms: i32,
+    sub_ms: f32,
+    is_angle: bool,
+    spline_path: i32,
+    splines: &SplinePaths,
+    gravity: f32,
+) -> Vec3 {
     splines
-        .evaluate(tr, at_time_ms, is_angle, spline_path)
-        .unwrap_or_else(|| bg_evaluate_trajectory_with_gravity(tr, at_time_ms, gravity))
+        .evaluate_sub_ms(tr, at_time_ms, sub_ms, is_angle, spline_path)
+        .unwrap_or_else(|| {
+            bg_evaluate_trajectory_with_gravity_sub_ms(tr, at_time_ms, sub_ms, gravity)
+        })
 }
 
 /// `BG_EvaluateTrajectory(&es->pos, time, .., qfalse, es->effect2Time)`.
 #[must_use]
 pub fn entity_origin_at(ent: &EntityState, at_time_ms: i32, splines: &SplinePaths) -> Vec3 {
-    bg_evaluate_trajectory_ex(
+    entity_origin_at_sub_ms(ent, at_time_ms, 0.0, splines)
+}
+
+/// [`entity_origin_at`] evaluated at `at_time_ms + sub_ms`.
+#[must_use]
+pub fn entity_origin_at_sub_ms(
+    ent: &EntityState,
+    at_time_ms: i32,
+    sub_ms: f32,
+    splines: &SplinePaths,
+) -> Vec3 {
+    bg_evaluate_trajectory_ex_sub_ms(
         &ent.pos,
         at_time_ms,
+        sub_ms,
         false,
         ent.effect2_time,
         splines,
@@ -334,9 +396,21 @@ pub fn entity_origin_at(ent: &EntityState, at_time_ms: i32, splines: &SplinePath
 /// `BG_EvaluateTrajectory(&es->apos, time, .., qtrue, es->effect2Time)`.
 #[must_use]
 pub fn entity_angles_at(ent: &EntityState, at_time_ms: i32, splines: &SplinePaths) -> Vec3 {
-    bg_evaluate_trajectory_ex(
+    entity_angles_at_sub_ms(ent, at_time_ms, 0.0, splines)
+}
+
+/// [`entity_angles_at`] evaluated at `at_time_ms + sub_ms`.
+#[must_use]
+pub fn entity_angles_at_sub_ms(
+    ent: &EntityState,
+    at_time_ms: i32,
+    sub_ms: f32,
+    splines: &SplinePaths,
+) -> Vec3 {
+    bg_evaluate_trajectory_ex_sub_ms(
         &ent.apos,
         at_time_ms,
+        sub_ms,
         true,
         ent.effect2_time,
         splines,
@@ -392,66 +466,75 @@ pub fn bg_evaluate_trajectory(tr: &Trajectory, at_time_ms: i32) -> Vec3 {
 /// `TR_GRAVITY_PAUSED`, `TR_ACCELERATE`, `TR_DECCELERATE`, `TR_SPLINE`, and `TR_LINEAR_PATH`.
 #[must_use]
 pub fn bg_evaluate_trajectory_with_gravity(tr: &Trajectory, at_time_ms: i32, gravity: f32) -> Vec3 {
+    bg_evaluate_trajectory_with_gravity_sub_ms(tr, at_time_ms, 0.0, gravity)
+}
+
+/// [`bg_evaluate_trajectory_with_gravity`] evaluated at `at_time_ms + sub_ms` (`sub_ms` in
+/// `[0.0, 1.0)`), subtracting integer timestamps before adding `sub_ms` so high-uptime servers
+/// keep full `f32` precision.
+#[must_use]
+pub fn bg_evaluate_trajectory_with_gravity_sub_ms(
+    tr: &Trajectory,
+    at_time_ms: i32,
+    sub_ms: f32,
+    gravity: f32,
+) -> Vec3 {
+    let sub = if sub_ms.is_finite() { sub_ms } else { 0.0 };
+    let elapsed_ms = (at_time_ms - tr.tr_time) as f32 + sub;
     match tr.tr_type {
         TrajectoryType::Stationary
         | TrajectoryType::Interpolate
         | TrajectoryType::GravityPaused => tr.tr_base,
         TrajectoryType::Linear => {
-            let delta_time = (at_time_ms - tr.tr_time) as f32 * 0.001;
+            let delta_time = elapsed_ms * 0.001;
             tr.tr_base + tr.tr_delta * delta_time
         }
         TrajectoryType::LinearStop => {
-            let mut clamped_time = at_time_ms;
-            if tr.tr_duration > 0 && clamped_time > tr.tr_time + tr.tr_duration {
-                clamped_time = tr.tr_time + tr.tr_duration;
+            let mut clamped = elapsed_ms;
+            if tr.tr_duration > 0 {
+                clamped = clamped.min(tr.tr_duration as f32);
             }
-            let mut delta_time = (clamped_time - tr.tr_time) as f32 * 0.001;
-            if delta_time < 0.0 {
-                delta_time = 0.0;
-            }
+            let delta_time = (clamped * 0.001).max(0.0);
             tr.tr_base + tr.tr_delta * delta_time
         }
         TrajectoryType::LinearStopBack => {
-            let mut clamped_time = at_time_ms;
-            if tr.tr_duration > 0 && clamped_time > tr.tr_time + tr.tr_duration {
-                clamped_time = tr.tr_time + tr.tr_duration;
+            let mut clamped = elapsed_ms;
+            if tr.tr_duration > 0 {
+                clamped = clamped.min(tr.tr_duration as f32);
             }
-            let mut delta_time = (tr.tr_time + tr.tr_duration - clamped_time) as f32 * 0.001;
-            if delta_time < 0.0 {
-                delta_time = 0.0;
-            }
+            let delta_time = ((tr.tr_duration as f32 - clamped) * 0.001).max(0.0);
             tr.tr_base + tr.tr_delta * delta_time
         }
         TrajectoryType::Sine => {
             if tr.tr_duration <= 0 {
                 return tr.tr_base;
             }
-            let delta_time = (at_time_ms - tr.tr_time) as f32 / tr.tr_duration as f32;
+            let delta_time = elapsed_ms / tr.tr_duration as f32;
             let phase = (delta_time * TAU).sin();
             tr.tr_base + tr.tr_delta * phase
         }
         TrajectoryType::Gravity => {
-            let delta_time = (at_time_ms - tr.tr_time) as f32 * 0.001;
+            let delta_time = elapsed_ms * 0.001;
             let mut result = tr.tr_base + tr.tr_delta * delta_time;
             result.z -= 0.5 * gravity * delta_time * delta_time;
             result
         }
         TrajectoryType::GravityLow => {
-            let delta_time = (at_time_ms - tr.tr_time) as f32 * 0.001;
+            let delta_time = elapsed_ms * 0.001;
             let mut result = tr.tr_base + tr.tr_delta * delta_time;
             // Exact W:ET `TR_GRAVITY_LOW` uses 30% of default gravity.
             result.z -= 0.5 * (gravity * 0.3) * delta_time * delta_time;
             result
         }
         TrajectoryType::GravityFloat => {
-            let delta_time = (at_time_ms - tr.tr_time) as f32 * 0.001;
+            let delta_time = elapsed_ms * 0.001;
             let mut result = tr.tr_base + tr.tr_delta * delta_time;
             // Exact W:ET `TR_GRAVITY_FLOAT` (`bg_misc.c`): 20% gravity with linear `delta_time`.
             result.z -= 0.5 * (gravity * 0.2) * delta_time;
             result
         }
         TrajectoryType::Accelerate => {
-            let mut delta_time = ((at_time_ms - tr.tr_time) as f32 * 0.001).max(0.0);
+            let mut delta_time = (elapsed_ms * 0.001).max(0.0);
             if tr.tr_duration > 0 {
                 let max_dt = tr.tr_duration as f32 * 0.001;
                 delta_time = delta_time.min(max_dt);
@@ -466,7 +549,7 @@ pub fn bg_evaluate_trajectory_with_gravity(tr: &Trajectory, at_time_ms: i32, gra
             tr.tr_base + accel * (0.5 * delta_time * delta_time)
         }
         TrajectoryType::Decelerate => {
-            let mut delta_time = ((at_time_ms - tr.tr_time) as f32 * 0.001).max(0.0);
+            let mut delta_time = (elapsed_ms * 0.001).max(0.0);
             if tr.tr_duration > 0 {
                 let duration_s = tr.tr_duration as f32 * 0.001;
                 delta_time = delta_time.min(duration_s);
@@ -481,7 +564,7 @@ pub fn bg_evaluate_trajectory_with_gravity(tr: &Trajectory, at_time_ms: i32, gra
             if tr.tr_duration <= 0 {
                 return tr.tr_base;
             }
-            let frac = ((at_time_ms - tr.tr_time) as f32 / tr.tr_duration as f32).clamp(0.0, 1.0);
+            let frac = (elapsed_ms / tr.tr_duration as f32).clamp(0.0, 1.0);
             tr.tr_base + tr.tr_delta * frac
         }
     }
@@ -657,6 +740,7 @@ pub struct SnapshotInterpolator {
     next_snap: Option<Snapshot>,
     queue: VecDeque<Snapshot>,
     cg_time: i32,
+    cg_time_sub_ms: f32,
     frame_interpolation: f32,
     this_frame_teleport: bool,
     skipped_snaps: Vec<Snapshot>,
@@ -679,6 +763,7 @@ impl SnapshotInterpolator {
             next_snap: None,
             queue: VecDeque::with_capacity(MAX_BUFFERED_SNAPSHOTS),
             cg_time: 0,
+            cg_time_sub_ms: 0.0,
             frame_interpolation: 0.0,
             this_frame_teleport: false,
             skipped_snaps: Vec::new(),
@@ -705,6 +790,7 @@ impl SnapshotInterpolator {
         self.next_snap = None;
         self.queue.clear();
         self.cg_time = 0;
+        self.cg_time_sub_ms = 0.0;
         self.frame_interpolation = 0.0;
         self.this_frame_teleport = false;
         self.skipped_snaps.clear();
@@ -884,6 +970,7 @@ impl SnapshotInterpolator {
         } else {
             0.0
         };
+        self.cg_time_sub_ms = sub;
         match (&self.snap, &self.next_snap) {
             (Some(s0), Some(s1)) => {
                 let span = s1.server_time - s0.server_time;
@@ -934,6 +1021,7 @@ impl SnapshotInterpolator {
 
         let frac = self.frame_interpolation;
         let cg_time = self.cg_time;
+        let cg_sub_ms = self.cg_time_sub_ms;
         let next_time = self
             .next_snap
             .as_ref()
@@ -986,6 +1074,8 @@ impl SnapshotInterpolator {
                 && (ent.pos.tr_type == TrajectoryType::Interpolate
                     || (ent.pos.tr_type == TrajectoryType::LinearStop
                         && (0..MAX_CLIENT_ENTITIES).contains(&ent.number)));
+            let lerp_apos =
+                can_lerp && (lerp_pos || ent.apos.tr_type == TrajectoryType::Interpolate);
 
             let splines = &*self.splines;
             // `CG_Beam_2` (`ET_BEAM_2` / `misc_beam`) tracks the start endpoint's spline in
@@ -995,21 +1085,29 @@ impl SnapshotInterpolator {
             } else {
                 ent.effect2_time
             };
-            let eval = |tr: &Trajectory, time: i32, is_angle: bool| {
+            let eval = |tr: &Trajectory, time: i32, sub_ms: f32, is_angle: bool| {
                 let spline = if is_angle {
                     ent.effect2_time
                 } else {
                     pos_spline
                 };
-                bg_evaluate_trajectory_ex(tr, time, is_angle, spline, splines, self.gravity)
+                bg_evaluate_trajectory_ex_sub_ms(
+                    tr,
+                    time,
+                    sub_ms,
+                    is_angle,
+                    spline,
+                    splines,
+                    self.gravity,
+                )
             };
             let (origin, velocity) = if lerp_pos {
                 let next = next_ent.expect("checked is_some above");
-                let a = eval(&ent.pos, snap.server_time, false);
-                let b = eval(&next.pos, next_time, false);
+                let a = eval(&ent.pos, snap.server_time, 0.0, false);
+                let b = eval(&next.pos, next_time, 0.0, false);
                 (a.lerp(b, frac), (b - a) / snap_dt_sec)
             } else {
-                let mut origin = eval(&ent.pos, cg_time, false);
+                let mut origin = eval(&ent.pos, cg_time, cg_sub_ms, false);
                 // Adjust for riding a mover if it wasn't rolled into the predicted player state.
                 if ent.number != snap.player_state.client_num {
                     origin = adjust_position_for_mover_num_sorted(
@@ -1019,6 +1117,7 @@ impl SnapshotInterpolator {
                         snap_sorted,
                         snap.server_time,
                         cg_time,
+                        cg_sub_ms,
                         snap.player_state.origin,
                         splines,
                     )
@@ -1031,7 +1130,7 @@ impl SnapshotInterpolator {
             };
 
             // `CG_AddLinkedEntity(cent, qfalse, cg.time)`: train cars follow their parents.
-            let linked = splines.linked_entity_transform(ent, cg_time, |n| {
+            let linked = splines.linked_entity_transform_sub_ms(ent, cg_time, cg_sub_ms, |n| {
                 find_entity_sorted(&snap.entities, n, snap_sorted)
             });
             let origin = linked.map_or(origin, |(o, _)| o);
@@ -1042,15 +1141,15 @@ impl SnapshotInterpolator {
                     normalize_angle_360(raw.y),
                     normalize_angle_360(raw.z),
                 )
-            } else if lerp_pos {
+            } else if lerp_apos {
                 let next = next_ent.expect("checked is_some above");
                 lerp_angles(
-                    eval(&ent.apos, snap.server_time, true),
-                    eval(&next.apos, next_time, true),
+                    eval(&ent.apos, snap.server_time, 0.0, true),
+                    eval(&next.apos, next_time, 0.0, true),
                     frac,
                 )
             } else {
-                let raw = eval(&ent.apos, cg_time, true);
+                let raw = eval(&ent.apos, cg_time, cg_sub_ms, true);
                 Vec3::new(
                     normalize_angle_360(raw.x),
                     normalize_angle_360(raw.y),
@@ -2086,5 +2185,68 @@ mod tests {
             beam_endpoints_at(&beam, 2_000, &splines),
             (Vec3::new(10.0, 20.0, 30.0), Vec3::new(40.0, 50.0, 60.0))
         );
+    }
+
+    #[test]
+    fn sub_ms_mover_trajectories_and_wrapped_carry_stay_smooth() {
+        let splines = straight_splines();
+        let tank = EntityState {
+            number: 60,
+            e_type: ET_MOVER,
+            effect2_time: 1,
+            pos: make_tr(
+                TrajectoryType::LinearPath,
+                1_000,
+                1_000,
+                Vec3::ZERO,
+                Vec3::ZERO,
+            ),
+            apos: make_tr(
+                TrajectoryType::Interpolate,
+                1_000,
+                0,
+                Vec3::new(0.0, 350.0, 0.0),
+                Vec3::ZERO,
+            ),
+            ..EntityState::default()
+        };
+        let mut tank_next = tank;
+        tank_next.apos.tr_base = Vec3::new(0.0, 10.0, 0.0);
+
+        let mut interp = SnapshotInterpolator::new();
+        interp.set_splines(Arc::clone(&splines));
+        interp.push_snapshot(Snapshot {
+            server_time: 1_000,
+            message_num: 1,
+            valid: true,
+            entities: vec![tank],
+            ..Snapshot::default()
+        });
+        interp.push_snapshot(Snapshot {
+            server_time: 1_100,
+            message_num: 2,
+            valid: true,
+            entities: vec![tank_next],
+            ..Snapshot::default()
+        });
+
+        // At 1050.5 ms: 256 u/s along +Y => y = 0.0505 * 256 = 12.928, yaw halfway across 350->10.
+        interp.advance_time_sub_ms(1_050, 0.5);
+        let ents = interp.interpolate_entities();
+        assert!((ents[0].origin.y - 12.928).abs() < 1e-3, "{:?}", ents[0].origin);
+        assert!(
+            shortest_angle_delta(ents[0].angles.y, 0.1).abs() < 1e-2,
+            "{:?}",
+            ents[0].angles
+        );
+
+        // Crossing the 359 -> 1 yaw seam yields a +2 deg delta (never -358 deg).
+        let (carried, delta) = carry_point_with_mover(
+            Vec3::new(10.0, 0.0, 0.0),
+            (Vec3::ZERO, Vec3::new(0.0, 359.0, 0.0)),
+            (Vec3::new(5.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)),
+        );
+        assert!((delta.y - 2.0).abs() < 1e-4, "{delta:?}");
+        assert!(carried.x > 14.9 && carried.y > 0.3, "{carried:?}");
     }
 }

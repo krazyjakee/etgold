@@ -34,8 +34,9 @@ use glam::Vec3;
 use tracing::info;
 
 use crate::interp::{
-    EF_TELEPORT_BIT, SOLID_BMODEL, adjust_position_for_mover_num, entity_angles_at,
-    entity_transform_at, interpolate_player_state, is_prediction_solid,
+    EF_TELEPORT_BIT, ENTITYNUM_MAX_NORMAL, ET_MOVER, InterpolatedEntity, SOLID_BMODEL,
+    adjust_position_for_mover_num, carry_point_with_mover, entity_angles_at, entity_transform_at,
+    interpolate_player_state, is_prediction_solid,
 };
 use crate::splines::SplinePaths;
 
@@ -683,6 +684,9 @@ struct BackupState {
     pm: PmovePlayerState,
 }
 
+/// World-space `(origin, angles_deg)` pose of a moving brush entity (id Tech 3 Z-up).
+pub type MoverPose = (Vec3, Vec3);
+
 /// Client-side movement predictor with a 64-slot `UserCmd` ring buffer (`CMD_BACKUP = 64`),
 /// authoritative snapshot reconciliation, and `cg_errordecay` smoothing.
 #[derive(Debug, Clone)]
@@ -701,6 +705,13 @@ pub struct PredictionState {
     /// previous prediction's command time; zero when no error was measured). Lets render-side
     /// sub-tick interpolation move its cached previous-tick origin onto the corrected chain.
     frame_correction: Vec3,
+    /// `(mover_num, render_origin, render_angles)` used to carry the predicted player at the end
+    /// of the previous prediction pass. Keeps error measurement and sub-tick interpolation
+    /// aligned across snapshot promotions, spline node transitions, and sub-ms render steps.
+    last_mover_pose: Option<(i32, Vec3, Vec3)>,
+    /// Frame-to-frame `(prev_pose, curr_pose)` of the mover the player rode on both the previous
+    /// and current prediction passes, for [`Self::take_frame_mover_step`].
+    frame_mover_step: Option<(MoverPose, MoverPose)>,
     /// Smoothing decay window in milliseconds (`cg_errordecay`, default `100`).
     pub error_decay_ms: i32,
     /// Magnitude (Quake units) of the latest server-vs-client prediction error (for netgraph).
@@ -733,6 +744,10 @@ pub struct PredictionState {
     /// `cg_entities[ps.clientNum].tagParent` (`CS_TAGCONNECTS`): the tank the local player's
     /// entity is attached to, whose angles centre the tank MG (`EF_MOUNTEDTANK`).
     pub local_tag_parent: Option<i32>,
+    /// Root `ET_MOVER` entity carrying [`Self::local_tag_parent`] (usually the same entity, or
+    /// the tank hull when the player is tag-connected to a turret child). Used to carry an
+    /// `EF_MOUNTEDTANK` gunner smoothly when `ground_entity_num` is `ENTITYNUM_NONE`.
+    pub local_tag_mover: Option<i32>,
     /// Latest forced weapon switch's `cg.weaponSelect` update from the commands predicted in
     /// the last pass ([`Self::take_forced_weapon_select`]).
     forced_weapon_select: Option<ForcedWeaponSelect>,
@@ -812,6 +827,8 @@ impl PredictionState {
             predicted_error: Vec3::ZERO,
             predicted_error_time: 0,
             frame_correction: Vec3::ZERO,
+            last_mover_pose: None,
+            frame_mover_step: None,
             error_decay_ms: DEFAULT_ERROR_DECAY_MS,
             last_prediction_error: 0.0,
             pmove_config,
@@ -833,6 +850,7 @@ impl PredictionState {
             cached_movers_key: None,
             splines: Arc::default(),
             local_tag_parent: None,
+            local_tag_mover: None,
             forced_weapon_select: None,
             last_snapshot_dead: false,
             last_snapshot_respawned: false,
@@ -847,11 +865,13 @@ impl PredictionState {
         let error_decay_ms = self.error_decay_ms;
         let splines = std::mem::take(&mut self.splines);
         let local_tag_parent = self.local_tag_parent;
+        let local_tag_mover = self.local_tag_mover;
         *self = Self::new(pmove_config);
         self.config = config;
         self.error_decay_ms = error_decay_ms;
         self.splines = splines;
         self.local_tag_parent = local_tag_parent;
+        self.local_tag_mover = local_tag_mover;
     }
 
     /// Invalidate cached `SOLID_BMODEL` prediction colliders (call when a new snapshot arrives
@@ -909,9 +929,14 @@ impl PredictionState {
     }
 
     /// The mounted weapon's view limits for `ps` (`BG_PlayerMounted`), if any.
-    fn mounted_arcs(&self, ps: &PlayerState, frame: &PredictionFrame<'_>) -> Option<MountedArcs> {
+    fn mounted_arcs(
+        &self,
+        ps: &PlayerState,
+        frame: &PredictionFrame<'_>,
+        rendered_entities: &[InterpolatedEntity],
+    ) -> Option<MountedArcs> {
         let flags = EntityFlags::from_bits_truncate(ps.e_flags as u32);
-        let find = |num: i32| frame.entities.iter().find(|e| e.number == num);
+        let find = |num: i32| find_entity_by_num(frame.entities, num);
         if flags.intersects(EntityFlags::MG42_ACTIVE | EntityFlags::AAGUN_ACTIVE) {
             let gun = find(ps.viewlocked_ent_num)?;
             let a = gun.angles2;
@@ -926,8 +951,12 @@ impl PredictionState {
             });
         }
         if flags.contains(EntityFlags::MOUNTEDTANK) {
-            let tank = find(self.local_tag_parent?)?;
-            let angles = entity_angles_at(tank, frame.cg_time, &self.splines);
+            let parent = self.local_tag_parent?;
+            let angles = find_interpolated_by_num(rendered_entities, parent)
+                .map(|e| e.angles)
+                .or_else(|| {
+                    find(parent).map(|tank| entity_angles_at(tank, frame.cg_time, &self.splines))
+                })?;
             return Some(MountedArcs::Tank {
                 yaw: angles.y,
                 pitch: angles.x,
@@ -1073,6 +1102,16 @@ impl PredictionState {
         std::mem::take(&mut self.frame_correction)
     }
 
+    /// Frame-to-frame `(prev_pose, curr_pose)` of the mover the player rode on both the previous
+    /// and current prediction passes (`None` when not riding a mover or when switching movers).
+    ///
+    /// Render-side sub-tick interpolation carries its cached tick origins by this step so the
+    /// vehicle's continuous motion is never lagged or beat-aliased by `com_maxfps` tick blending
+    /// while the player's own movement on the vehicle stays sub-tick smooth. Taking it clears it.
+    pub fn take_frame_mover_step(&mut self) -> Option<(MoverPose, MoverPose)> {
+        self.frame_mover_step.take()
+    }
+
     /// Reconcile against `authoritative_ps` and replay all buffered `UserCmd`s with
     /// `cmd.server_time > authoritative_ps.command_time` through `etgold_physics::pmove`.
     ///
@@ -1119,12 +1158,41 @@ impl PredictionState {
     /// two snapshots (`CG_InterpolatePlayerState`) instead of showing `authoritative_ps` as is.
     /// Pass `None` across a hard cut (`cg.nextFrameTeleport`: follow switch, server restart or
     /// teleport). Following never replays usercmds.
-    #[allow(clippy::too_many_lines)]
     pub fn predict_interpolated(
         &mut self,
         authoritative_ps: &PlayerState,
         next: Option<(&PlayerState, i32)>,
         frame: &PredictionFrame<'_>,
+        clipmap: &ClipMap,
+        dynamic_colliders: &[DynamicEntityCollider],
+    ) -> &PlayerState {
+        self.predict_interpolated_with_rendered(
+            authoritative_ps,
+            next,
+            frame,
+            &[],
+            clipmap,
+            dynamic_colliders,
+        )
+    }
+
+    /// [`Self::predict_interpolated`] using the frame's already-interpolated `rendered_entities`
+    /// (`SnapshotInterpolator::interpolate_entities_into`) as the target mover poses for
+    /// `CG_AdjustPositionForMover`.
+    ///
+    /// Aligning mover carry with `rendered_entities` eliminates:
+    /// - spline-node / `TR_LINEAR_STOP` backwards-carry clamping when `pred_snap == next_snap`
+    ///   (`cg_time < physics_time`) and the vehicle started a new trajectory at `next_snap`;
+    /// - 1 ms staircase mismatch against sub-ms rendered movers;
+    /// - missing carry on `TR_INTERPOLATE` movers;
+    /// - 20 Hz snapshot stepping for `EF_MOUNTEDTANK` gunners (`ground_entity_num == NONE`).
+    #[allow(clippy::too_many_lines)]
+    pub fn predict_interpolated_with_rendered(
+        &mut self,
+        authoritative_ps: &PlayerState,
+        next: Option<(&PlayerState, i32)>,
+        frame: &PredictionFrame<'_>,
+        rendered_entities: &[InterpolatedEntity],
         clipmap: &ClipMap,
         dynamic_colliders: &[DynamicEntityCollider],
     ) -> &PlayerState {
@@ -1141,6 +1209,7 @@ impl PredictionState {
         self.stats.exceeded_cmd_backup = false;
         self.stats.messages.clear();
         self.frame_correction = Vec3::ZERO;
+        self.frame_mover_step = None;
 
         // `cg.thisFrameTeleport` (`CG_TransitionSnapshot`): the teleport bit flipped between the
         // previous snapshot and this one. A snapshot keeps its `eFlags` for every frame it is
@@ -1181,11 +1250,13 @@ impl PredictionState {
             self.predicted_error = Vec3::ZERO;
             self.predicted_error_time = cg_time;
             self.last_prediction_error = 0.0;
+            self.last_mover_pose = None;
         }
         if teleported {
             self.predicted_error = Vec3::ZERO;
             self.predicted_error_time = cg_time;
             self.last_prediction_error = 0.0;
+            self.last_mover_pose = None;
             self.miss(SHOWMISS_ERRORS, || {
                 "CG_PredictPlayerState: PredictionTeleport".to_owned()
             });
@@ -1221,7 +1292,7 @@ impl PredictionState {
                 let input = usercmd_to_pmove_input(&cmd);
                 let mut pm = player_state_to_pmove(&ps);
                 pm.ext = self.latest_ext;
-                if let Some(mount) = self.mounted_arcs(authoritative_ps, frame) {
+                if let Some(mount) = self.mounted_arcs(authoritative_ps, frame, rendered_entities) {
                     mount.apply(&mut pm.ext);
                 }
                 // The latest command covers everything since the snapshot's last processed
@@ -1237,6 +1308,7 @@ impl PredictionState {
                 ps.viewangles = pm.view_angles;
                 self.latest_ext = pm.ext;
             }
+            self.last_mover_pose = None;
             self.predicted_pmove = player_state_to_pmove(&ps);
             self.predicted_ps = ps;
             self.last_replayed_count = 0;
@@ -1279,7 +1351,7 @@ impl PredictionState {
             }
             self.ext_captured_cmd = current;
         }
-        let mount = self.mounted_arcs(authoritative_ps, frame);
+        let mount = self.mounted_arcs(authoritative_ps, frame, rendered_entities);
 
         // Brush models collide at the snapshot time (`CG_ClipMoveToEntities` evaluates them at
         // `cg.physicsTime`); boxes such as players use their interpolated origin.
@@ -1610,7 +1682,7 @@ impl PredictionState {
             // Every command is acknowledged: show the snapshot, still carried along with the
             // ground mover to `cg.time` so riders do not snap back to `cg.physicsTime` on the
             // frames where no new command was recorded.
-            self.carry_with_ground_mover(&mut pm_state, frame, authoritative_ps.origin);
+            self.apply_mover_carry(&mut pm_state, frame, rendered_entities);
             self.predicted_ps.clone_from(authoritative_ps);
             self.predicted_ps.origin = pm_state.origin;
             if pm_state.delta_angles.y != delta_angles_of(authoritative_ps).y {
@@ -1624,8 +1696,8 @@ impl PredictionState {
         // Restore pmext.
         self.latest_ext = pm_state.ext;
 
-        // Adjust for the movement of the ground entity.
-        self.carry_with_ground_mover(&mut pm_state, frame, authoritative_ps.origin);
+        // Adjust for the movement of the ground entity (or mounted tank hull).
+        self.apply_mover_carry(&mut pm_state, frame, rendered_entities);
 
         self.predicted_ps.clone_from(authoritative_ps);
         apply_pmove_to_player_state(&pm_state, &mut self.predicted_ps);
@@ -1633,31 +1705,111 @@ impl PredictionState {
         &self.predicted_ps
     }
 
-    /// `CG_AdjustPositionForMover` from `cg.physicsTime` to `cg.time` for the predicted
-    /// player's ground entity (origin, plus the mover's yaw on `delta_angles` / view angles).
+    /// Active mover `(entity_num, apply_yaw)` carrying `pm_state`: the ground entity when standing
+    /// on a mover, or the tank's root mover when `EF_MOUNTEDTANK` leaves `ground_entity_num` as
+    /// `ENTITYNUM_NONE` (tank gunners aim in world yaw, so `apply_yaw` is `false`).
+    fn active_rider_mover(
+        &self,
+        eflags: EntityFlags,
+        ground_entity_num: i32,
+    ) -> Option<(i32, bool)> {
+        let mounted_tank = eflags.contains(EntityFlags::MOUNTEDTANK);
+        if ground_entity_num > 0 && ground_entity_num < ENTITYNUM_MAX_NORMAL {
+            Some((ground_entity_num, !mounted_tank))
+        } else if mounted_tank {
+            self.local_tag_mover
+                .or(self.local_tag_parent)
+                .filter(|&n| n > 0 && n < ENTITYNUM_MAX_NORMAL)
+                .map(|n| (n, false))
+        } else {
+            None
+        }
+    }
+
+    /// Mover `(origin, angles)` at `frame.physics_time` from `frame.entities` (where `pmove`
+    /// collided and `authoritative_ps` originated).
+    fn mover_pose_at_physics_time(
+        &self,
+        mover_num: i32,
+        frame: &PredictionFrame<'_>,
+    ) -> Option<MoverPose> {
+        if mover_num <= 0 || mover_num >= ENTITYNUM_MAX_NORMAL {
+            return None;
+        }
+        let mover = find_entity_by_num(frame.entities, mover_num).filter(|e| e.e_type == ET_MOVER)?;
+        Some(entity_transform_at(
+            mover,
+            frame.physics_time,
+            frame.entities,
+            &self.splines,
+        ))
+    }
+
+    /// `(old_pose_at_physics_time, new_pose_at_render_time)` for `mover_num`.
+    ///
+    /// Prefers the frame's already-interpolated `rendered_entities` pose so riders stay locked to
+    /// the rendered vehicle across spline node transitions, `TR_INTERPOLATE` movers, and sub-ms
+    /// render frames; falls back to evaluating `frame.entities` at `frame.cg_time` when no
+    /// rendered list was supplied.
+    fn resolve_mover_poses(
+        &self,
+        mover_num: i32,
+        frame: &PredictionFrame<'_>,
+        rendered_entities: &[InterpolatedEntity],
+    ) -> Option<(MoverPose, MoverPose)> {
+        let old_pose = self.mover_pose_at_physics_time(mover_num, frame)?;
+        let new_pose = find_interpolated_by_num(rendered_entities, mover_num)
+            .filter(|e| e.e_type == ET_MOVER)
+            .map(|e| (e.origin, e.angles))
+            .unwrap_or_else(|| {
+                let mover = find_entity_by_num(frame.entities, mover_num)
+                    .expect("validated in mover_pose_at_physics_time");
+                entity_transform_at(mover, frame.cg_time, frame.entities, &self.splines)
+            });
+        Some((old_pose, new_pose))
+    }
+
+    /// Carry `pm_state` along with its ground mover / mounted tank to the rendered pose and record
+    /// the frame-to-frame mover step for sub-tick interpolation.
+    fn apply_mover_carry(
+        &mut self,
+        pm_state: &mut PmovePlayerState,
+        frame: &PredictionFrame<'_>,
+        rendered_entities: &[InterpolatedEntity],
+    ) {
+        let current_mover = self.carry_with_ground_mover(pm_state, frame, rendered_entities);
+        self.frame_mover_step = match (self.last_mover_pose, current_mover) {
+            (Some((prev_num, prev_orig, prev_ang)), Some((curr_num, curr_orig, curr_ang)))
+                if prev_num == curr_num =>
+            {
+                Some(((prev_orig, prev_ang), (curr_orig, curr_ang)))
+            }
+            _ => None,
+        };
+        self.last_mover_pose = current_mover;
+    }
+
+    /// `CG_AdjustPositionForMover` from `cg.physicsTime` to the rendered mover pose for the
+    /// predicted player's ground entity or mounted tank hull.
     fn carry_with_ground_mover(
         &self,
         pm_state: &mut PmovePlayerState,
         frame: &PredictionFrame<'_>,
-        pivot: Vec3,
-    ) {
+        rendered_entities: &[InterpolatedEntity],
+    ) -> Option<(i32, Vec3, Vec3)> {
         if frame.entities.is_empty() {
-            return;
+            return None;
         }
-        let (origin, delta_angles) = adjust_position_for_mover_num(
-            pm_state.origin,
-            pm_state.ground_entity_num,
-            frame.entities,
-            frame.physics_time,
-            frame.cg_time,
-            pivot,
-            &self.splines,
-        );
+        let (mover_num, apply_yaw) =
+            self.active_rider_mover(pm_state.eflags, pm_state.ground_entity_num)?;
+        let (old_pose, new_pose) = self.resolve_mover_poses(mover_num, frame, rendered_entities)?;
+        let (origin, delta_angles) = carry_point_with_mover(pm_state.origin, old_pose, new_pose);
         pm_state.origin = origin;
-        if delta_angles.y != 0.0 {
+        if apply_yaw && delta_angles.y != 0.0 {
             pm_state.delta_angles.y += delta_angles.y;
             pm_state.view_angles.y += delta_angles.y;
         }
+        Some((mover_num, new_pose.0, new_pose.1))
     }
 
     /// `cg_errordecay` bookkeeping shared by both error paths.
@@ -1706,15 +1858,23 @@ impl PredictionState {
             self.last_prediction_error = 0.0;
             return;
         }
-        let (adjusted, _) = adjust_position_for_mover_num(
-            origin,
-            ground_entity_num,
-            frame.entities,
-            frame.physics_time,
-            cg_old_time,
-            authoritative_ps.origin,
-            &self.splines,
-        );
+        let adjusted = if let Some((prev_mover, prev_origin, prev_angles)) = self.last_mover_pose
+            && prev_mover == ground_entity_num
+            && let Some(old_pose) = self.mover_pose_at_physics_time(ground_entity_num, frame)
+        {
+            carry_point_with_mover(origin, old_pose, (prev_origin, prev_angles)).0
+        } else {
+            adjust_position_for_mover_num(
+                origin,
+                ground_entity_num,
+                frame.entities,
+                frame.physics_time,
+                cg_old_time,
+                authoritative_ps.origin,
+                &self.splines,
+            )
+            .0
+        };
         if old_origin != adjusted {
             self.miss(SHOWMISS_ERRORS, || "Prediction error.".to_owned());
         }
@@ -1743,6 +1903,23 @@ impl PredictionState {
     #[must_use]
     pub fn smoothed_origin(&self, cg_time_ms: i32) -> Vec3 {
         self.predicted_ps.origin + self.decayed_error_offset(cg_time_ms)
+    }
+}
+
+fn find_entity_by_num(entities: &[EntityState], number: i32) -> Option<&EntityState> {
+    match entities.binary_search_by_key(&number, |e| e.number) {
+        Ok(idx) => Some(&entities[idx]),
+        Err(_) => entities.iter().find(|e| e.number == number),
+    }
+}
+
+fn find_interpolated_by_num(
+    entities: &[InterpolatedEntity],
+    number: i32,
+) -> Option<&InterpolatedEntity> {
+    match entities.binary_search_by_key(&number, |e| e.number) {
+        Ok(idx) => Some(&entities[idx]),
+        Err(_) => entities.iter().find(|e| e.number == number),
     }
 }
 
@@ -1818,7 +1995,7 @@ mod tests {
     use etgold_physics::{ENTITYNUM_NONE, MAX_SPRINT_TIME};
 
     use super::*;
-    use crate::interp::{ET_MOVER, normalize_angle_360};
+    use crate::interp::normalize_angle_360;
 
     fn standing_player_state(origin: Vec3, command_time: i32) -> PlayerState {
         let mut ps = PlayerState {
@@ -2753,5 +2930,150 @@ mod tests {
             "{:?}",
             ps.origin
         );
+    }
+
+    #[test]
+    fn mounted_tank_gunner_rides_tank_mover_without_turning_view_yaw() {
+        let cm = ClipMap::empty();
+        let tank = EntityState {
+            number: 70,
+            e_type: ET_MOVER,
+            pos: Trajectory {
+                tr_type: TrajectoryType::Linear,
+                tr_type_raw: TrajectoryType::Linear.as_i32(),
+                tr_time: 1000,
+                tr_duration: 0,
+                tr_base: Vec3::ZERO,
+                tr_delta: Vec3::new(100.0, 0.0, 0.0),
+            },
+            apos: Trajectory {
+                tr_type: TrajectoryType::Linear,
+                tr_type_raw: TrajectoryType::Linear.as_i32(),
+                tr_time: 1000,
+                tr_duration: 0,
+                tr_base: Vec3::ZERO,
+                tr_delta: Vec3::new(0.0, 90.0, 0.0),
+            },
+            ..EntityState::default()
+        };
+        let entities = [tank];
+        let mut snap = mounted(EntityFlags::MOUNTEDTANK, Vec3::new(0.0, 45.0, 0.0));
+        snap.origin = Vec3::new(0.0, 0.0, 64.0);
+        snap.ground_entity_num = ENTITYNUM_NONE;
+        let mut predictor = PredictionState::new(PmoveConfig::default());
+        predictor.local_tag_parent = Some(70);
+        predictor.record_usercmd(aim(1008, 0.0, 45.0));
+
+        let frame = PredictionFrame {
+            physics_time: 1000,
+            cg_time: 1050,
+            entities: &entities,
+        };
+        let ps = predictor.predict(&snap, &frame, &cm, &[]).clone();
+        // Carried +5 units along +X with the tank despite `ground_entity_num == ENTITYNUM_NONE`,
+        // while keeping the gunner's world aim yaw (not spun by the hull's yaw).
+        assert!(
+            (ps.origin - Vec3::new(5.0, 0.0, 64.0)).length() < 1e-3,
+            "{:?}",
+            ps.origin
+        );
+        assert!(
+            (normalize_angle_360(ps.viewangles.y) - 45.0).abs() < 0.1,
+            "{:?}",
+            ps.viewangles
+        );
+    }
+
+    #[test]
+    fn mover_carry_uses_rendered_pose_across_spline_node_transition() {
+        // When `pred_snap == next_snap` (`physics_time = 1050`) starts a new `TR_LINEAR_STOP` /
+        // spline node at `tr_time = 1050`, evaluating `next_snap` backwards to `cg_time = 1020`
+        // would clamp at `t = 1050` and freeze the rider. Using the rendered entity pose from
+        // `snap` carries smoothly and measures zero phantom error across the boundary.
+        let cm = ClipMap::empty();
+        let next_tank = EntityState {
+            number: 60,
+            e_type: ET_MOVER,
+            pos: Trajectory {
+                tr_type: TrajectoryType::LinearStop,
+                tr_type_raw: TrajectoryType::LinearStop.as_i32(),
+                tr_time: 1050,
+                tr_duration: 1000,
+                tr_base: Vec3::new(105.0, 0.0, 0.0),
+                tr_delta: Vec3::new(100.0, 0.0, 0.0),
+            },
+            ..EntityState::default()
+        };
+        let entities = [next_tank];
+        let mut next_ps = standing_player_state(Vec3::new(105.0, 0.0, 24.0), 1000);
+        next_ps.ground_entity_num = 60;
+        let rendered_at = |x: f32| {
+            [InterpolatedEntity {
+                number: 60,
+                e_type: ET_MOVER,
+                e_flags: 0,
+                origin: Vec3::new(x, 0.0, 0.0),
+                angles: Vec3::ZERO,
+                velocity: Vec3::new(100.0, 0.0, 0.0),
+                inline_model_index: None,
+                model_index: 0,
+                weapon: 0,
+                client_num: 0,
+                team_num: 0,
+                teleported: false,
+                state: next_tank,
+            }]
+        };
+        let mut predictor = PredictionState::new(PmoveConfig::default());
+        predictor.record_usercmd(idle_cmd(1000));
+
+        let frame1 = PredictionFrame {
+            physics_time: 1050,
+            cg_time: 1020,
+            entities: &entities,
+        };
+        let ps1 = predictor
+            .predict_interpolated_with_rendered(
+                &next_ps,
+                None,
+                &frame1,
+                &rendered_at(102.0),
+                &cm,
+                &[],
+            )
+            .clone();
+        assert!(
+            (ps1.origin - Vec3::new(102.0, 0.0, 24.0)).length() < 1e-3,
+            "{:?}",
+            ps1.origin
+        );
+
+        let frame2 = PredictionFrame {
+            physics_time: 1050,
+            cg_time: 1030,
+            entities: &entities,
+        };
+        let ps2 = predictor
+            .predict_interpolated_with_rendered(
+                &next_ps,
+                None,
+                &frame2,
+                &rendered_at(103.0),
+                &cm,
+                &[],
+            )
+            .clone();
+        assert!(
+            (ps2.origin - Vec3::new(103.0, 0.0, 24.0)).length() < 1e-3,
+            "{:?}",
+            ps2.origin
+        );
+        assert!(
+            predictor.last_prediction_error < 1e-3,
+            "err={}",
+            predictor.last_prediction_error
+        );
+        let step = predictor.take_frame_mover_step().expect("frame mover step recorded");
+        assert!(((step.1.0 - step.0.0) - Vec3::new(1.0, 0.0, 0.0)).length() < 1e-3);
     }
 }
