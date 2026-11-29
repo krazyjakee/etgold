@@ -23,6 +23,8 @@ const ET_PLAYER: i32 = 1;
 const ET_MISSILE: i32 = 3;
 /// `ET_CORPSE`.
 const ET_CORPSE: i32 = 41;
+/// `WP_LANDMINE` (same ID in vanilla `etmain` and ET:Legacy).
+const WP_LANDMINE: i32 = 26;
 
 /// The wire entity-event dialect of `game`'s module, for decoding un-normalized snapshots
 /// ([`EntityEvent::from_raw_for_profile`], [`crate::EventDispatcher::with_profile`]).
@@ -155,6 +157,20 @@ pub fn normalize_entity_state(es: &mut EntityState, game: GameProfile) {
         es.e_type == 0 && es.weapon != 0 && (es.event != 0 || es.event_sequence != 0);
     if player || es.e_type == ET_MISSILE || es.e_type >= ET_EVENTS_ETMAIN || exploding_general {
         es.weapon = game.weapon_from_wire(es.weapon);
+    }
+    // Vanilla W:ET 2.60b / `etmain` encodes landmine state in `s.teamNum` rather than
+    // ET:Legacy's `s.effect1Time`: `< 4` armed (`effect1Time = 1`), `4..8` unarmed (`0`),
+    // `>= 8` triggered (`2`), with the owning team in `teamNum % 4` (`G_LandmineArmed` /
+    // `G_LandmineTriggered` / `CG_Missile`).
+    if es.e_type == ET_MISSILE && es.weapon == WP_LANDMINE {
+        es.effect1_time = if (0..4).contains(&es.team_num) {
+            1
+        } else if es.team_num >= 8 {
+            2
+        } else {
+            0
+        };
+        es.team_num = es.team_num.rem_euclid(4);
     }
     if player {
         es.next_weapon = game.weapon_from_wire(es.next_weapon);
@@ -352,5 +368,60 @@ mod tests {
         };
         normalize_player_state(&mut legacy_ps, GameProfile::Legacy);
         assert_eq!(legacy_ps.server_cursor_hint, 48);
+    }
+
+    #[test]
+    fn etmain_landmines_normalize_team_num_state_to_legacy_effect1_time() {
+        let mine = |team_num: i32| EntityState {
+            e_type: ET_MISSILE,
+            weapon: WP_LANDMINE,
+            team_num,
+            effect1_time: 0,
+            ..EntityState::default()
+        };
+
+        // Armed Axis (`1`) / Allies (`2`) -> `effect1_time = 1`, team preserved.
+        let mut armed_axis = mine(1);
+        normalize_entity_state(&mut armed_axis, GameProfile::Etmain);
+        assert_eq!((armed_axis.effect1_time, armed_axis.team_num), (1, 1));
+
+        let mut armed_allies = mine(2);
+        normalize_entity_state(&mut armed_allies, GameProfile::Etmain);
+        assert_eq!((armed_allies.effect1_time, armed_allies.team_num), (1, 2));
+
+        // Unarmed Axis (`1 + 4 = 5`) / Allies (`2 + 4 = 6`) -> `effect1_time = 0`, team `% 4`.
+        let mut unarmed_axis = mine(5);
+        normalize_entity_state(&mut unarmed_axis, GameProfile::Etmain);
+        assert_eq!((unarmed_axis.effect1_time, unarmed_axis.team_num), (0, 1));
+
+        let mut unarmed_allies = mine(6);
+        normalize_entity_state(&mut unarmed_allies, GameProfile::Etmain);
+        assert_eq!(
+            (unarmed_allies.effect1_time, unarmed_allies.team_num),
+            (0, 2)
+        );
+
+        // Triggered Axis (`1 + 8 = 9`) / Allies (`2 + 8 = 10`) -> `effect1_time = 2`, team `% 4`.
+        let mut triggered_axis = mine(9);
+        normalize_entity_state(&mut triggered_axis, GameProfile::Etmain);
+        assert_eq!(
+            (triggered_axis.effect1_time, triggered_axis.team_num),
+            (2, 1)
+        );
+
+        let mut triggered_allies = mine(10);
+        normalize_entity_state(&mut triggered_allies, GameProfile::Etmain);
+        assert_eq!(
+            (triggered_allies.effect1_time, triggered_allies.team_num),
+            (2, 2)
+        );
+
+        // ET:Legacy landmines already use `effect1_time` directly and remain untouched.
+        let mut legacy_unarmed = mine(1);
+        normalize_entity_state(&mut legacy_unarmed, GameProfile::Legacy);
+        assert_eq!(
+            (legacy_unarmed.effect1_time, legacy_unarmed.team_num),
+            (0, 1)
+        );
     }
 }
