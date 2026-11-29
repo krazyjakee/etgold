@@ -1459,6 +1459,14 @@ pub const OID_AXIS_OBJECTIVE: i32 = 1;
 pub const OID_ALLIED_OBJECTIVE: i32 = 2;
 /// `OBJECTIVE_DESTROYED` spawnflag set when the objective is blown (`CS_OID_DATA` `s`).
 pub const OID_OBJECTIVE_DESTROYED: i32 = 4;
+/// `trigger_objective_info` spawnflag `TANK` (`CS_OID_DATA` `s`).
+pub const OID_TANK: i32 = 8;
+/// `trigger_objective_info` spawnflag `IS_OBJECTIVE` (`CS_OID_DATA` `s`).
+pub const OID_IS_OBJECTIVE: i32 = 16;
+/// `trigger_objective_info` spawnflag `IS_HEALTHAMMOCABINET` (`CS_OID_DATA` `s`).
+pub const OID_IS_HEALTHAMMOCABINET: i32 = 32;
+/// `trigger_objective_info` spawnflag `IS_COMMANDPOST` (`CS_OID_DATA` `s`).
+pub const OID_IS_COMMANDPOST: i32 = 64;
 
 /// `CS_SCREENFADE`: `"alpha startTime duration"` (`cgs.fadeAlpha`, `cgs.fadeStartTime`,
 /// `cgs.fadeDuration`); the fade colour is always black.
@@ -1657,6 +1665,46 @@ impl OidInfo {
                 int("z").unwrap_or(0) as f32,
             ),
         })
+    }
+
+    /// Returns `true` when this objective has been marked destroyed (`OID_OBJECTIVE_DESTROYED`).
+    #[must_use]
+    pub const fn is_destroyed(&self) -> bool {
+        self.spawnflags & OID_OBJECTIVE_DESTROYED != 0
+    }
+
+    /// Returns `true` when this objective tracks a tank or escort vehicle (`OID_TANK`).
+    #[must_use]
+    pub const fn is_tank(&self) -> bool {
+        self.spawnflags & OID_TANK != 0
+    }
+
+    /// Returns `true` when flagged as a mission objective (`OID_IS_OBJECTIVE`).
+    #[must_use]
+    pub const fn is_mission_objective(&self) -> bool {
+        self.spawnflags & OID_IS_OBJECTIVE != 0
+    }
+
+    /// Returns `true` when this trigger marks a health/ammo cabinet (`OID_IS_HEALTHAMMOCABINET`).
+    #[must_use]
+    pub const fn is_cabinet(&self) -> bool {
+        self.spawnflags & OID_IS_HEALTHAMMOCABINET != 0
+    }
+
+    /// Returns `true` when this trigger marks a command post (`OID_IS_COMMANDPOST`).
+    #[must_use]
+    pub const fn is_command_post(&self) -> bool {
+        self.spawnflags & OID_IS_COMMANDPOST != 0
+    }
+
+    /// Returns `true` when `objflags` includes the bit for 1-based limbo objective `objective_num`
+    /// (`1..=31`).
+    #[must_use]
+    pub const fn matches_objective_bit(&self, objective_num: u8) -> bool {
+        if objective_num == 0 || objective_num > 31 {
+            return false;
+        }
+        (self.objflags & (1_i32 << (objective_num - 1))) != 0
     }
 }
 
@@ -2583,6 +2631,24 @@ mod tests {
         assert_eq!(info.name, "Old City Wall");
         assert_eq!(info.spawnflags, OID_AXIS_OBJECTIVE);
         assert_eq!(info.origin, Vec3::new(-1024.0, 512.0, 64.0));
+        assert!(!info.is_destroyed());
+        assert!(info.matches_objective_bit(1));
+        assert!(info.matches_objective_bit(2));
+        assert!(!info.matches_objective_bit(3));
+        assert!(!info.matches_objective_bit(0));
+
+        let tank = OidInfo::parse(r"\e\44\o\4\s\26\n\the Tank\x\0\y\0\z\0").unwrap();
+        assert!(tank.is_tank());
+        assert!(tank.is_mission_objective());
+        assert!(!tank.is_cabinet());
+        assert!(!tank.is_command_post());
+        assert!(tank.matches_objective_bit(3));
+
+        let cab = OidInfo::parse(r"\e\45\o\0\s\32\n\Health Cabinet").unwrap();
+        assert!(cab.is_cabinet());
+        let cp = OidInfo::parse(r"\e\46\o\0\s\68\n\Command Post").unwrap();
+        assert!(cp.is_command_post());
+        assert!(cp.is_destroyed());
 
         // No custom images → `None`; clearing removes the slot.
         let bare = OidInfo::parse(r"\e\7\x\1\y\2").unwrap();

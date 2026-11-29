@@ -24,8 +24,8 @@ use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
 use crate::input::ConsoleCommandEvent;
 use crate::ui::command_map::{
-    CommandMapData, LiveMapView, MapIcon, MapPaintScratch, MapTextures, collect_map_icons_into,
-    limbo_command_map_with,
+    CommandMapData, LiveMapView, MapIcon, MapPaintScratch, MapTextures, PrimaryObjectiveSummary,
+    collect_map_icons_into, limbo_command_map_with_time, primary_objective_summary,
 };
 use crate::ui::fireteam::{FireteamTable, fireteam_of};
 use crate::ui::limbo_preview::{LIMBO_PREVIEW_SIZE, LimboPreview, preview_key};
@@ -173,6 +173,7 @@ pub fn render_limbo_menu_system(
     hud: Option<Res<HudViewModel>>,
     mut console_cmds: MessageWriter<ConsoleCommandEvent>,
     mut preview: Option<ResMut<LimboPreview>>,
+    time: Option<Res<Time<Real>>>,
     mut cache: Local<LimboCache>,
 ) {
     let cache = &mut *cache;
@@ -282,6 +283,11 @@ pub fn render_limbo_menu_system(
             .filter(|_| preview.wanted.is_some())
     });
 
+    let now_secs = time.as_deref().map_or(0.0, Time::elapsed_secs_f64);
+    let primary_obj = live_map
+        .as_ref()
+        .and_then(|lm| primary_objective_summary(lm.icons, lm.live.origin.truncate()));
+
     let Ok(ctx) = contexts.ctx_mut() else {
         return;
     };
@@ -389,7 +395,8 @@ pub fn render_limbo_menu_system(
                         ui.set_width((left_width - 14.0).max(200.0));
                         match &live_map {
                             Some(live) => {
-                                spawn_cmd = render_live_command_map(ui, live, &limbo, scratch);
+                                spawn_cmd =
+                                    render_live_command_map(ui, live, &limbo, now_secs, scratch);
                             }
                             None => {
                                 render_offline_command_map(
@@ -435,7 +442,7 @@ pub fn render_limbo_menu_system(
                     ui.add_space(2.0);
                     et_parchment_frame().show(ui, |ui| {
                         ui.set_width((left_width - 16.0).max(200.0));
-                        render_objectives_briefing(ui, &limbo);
+                        render_objectives_briefing(ui, &limbo, primary_obj.as_ref());
                     });
                 });
 
@@ -544,6 +551,7 @@ fn render_live_command_map(
     ui: &mut egui::Ui,
     map: &LiveMap<'_>,
     limbo: &LimboViewModel,
+    now_secs: f64,
     scratch: &mut MapPaintScratch,
 ) -> Option<u32> {
     let side = ui.available_width().clamp(220.0, 352.0);
@@ -551,12 +559,13 @@ fn render_live_command_map(
     let mut picked = None;
 
     ui.vertical_centered(|ui| {
-        picked = limbo_command_map_with(
+        picked = limbo_command_map_with_time(
             ui,
             egui::vec2(side, side),
             coords.as_ref(),
             map.textures,
             map.icons,
+            now_secs,
             scratch,
         )
         .map(u32::from);
@@ -832,12 +841,26 @@ fn spawn_chip_button(ui: &mut egui::Ui, label: &str, selected: bool) -> bool {
 }
 
 /// Scrollable mission briefing and objective summary on aged dossier parchment (`#b2a492`).
-fn render_objectives_briefing(ui: &mut egui::Ui, limbo: &LimboViewModel) {
+fn render_objectives_briefing(
+    ui: &mut egui::Ui,
+    limbo: &LimboViewModel,
+    primary_obj: Option<&PrimaryObjectiveSummary>,
+) {
     egui::ScrollArea::vertical()
         .id_salt("limbo_briefing_scroll")
         .min_scrolled_height(78.0)
         .max_height(92.0)
         .show(ui, |ui| {
+            if let Some(obj) = primary_obj {
+                ui.label(
+                    egui::RichText::new(format!("NEXT OBJECTIVE [{}]: {}", obj.tag, obj.name))
+                        .monospace()
+                        .size(11.0)
+                        .strong()
+                        .color(egui::Color32::from_rgb(0x6b, 0x20, 0x16)),
+                );
+                ui.add_space(3.0);
+            }
             if limbo.map_briefing.trim().is_empty() {
                 ui.label(
                     egui::RichText::new("No mission briefing available for this operation.")

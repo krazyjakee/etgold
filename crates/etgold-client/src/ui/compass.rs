@@ -18,8 +18,10 @@ use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
 use crate::ui::command_map::{
     AUTOMAP_ZOOM_DEFAULT, AutomapState, CommandMapData, LiveMapView, MapIcon, MapIconKind,
-    MapPaintScratch, MapProjection, MapShape, MapTextures, collect_map_icons_into,
-    paint_map_background_with, paint_map_icons_with,
+    MapIconPriority, MapPaintOptions, MapPaintScratch, MapProjection, MapShape, MapTextures,
+    PrimaryObjectiveSummary, collect_map_icons_into, format_map_distance, objective_breathe_alpha,
+    paint_map_background_with, paint_map_icons_with_options, primary_objective_summary,
+    priority_accent_color,
 };
 use crate::ui::fireteam::{FireteamTable, fireteam_of};
 use crate::ui::state::{CvarStore, HudViewModel, UiOverlays, UiScreen};
@@ -117,6 +119,102 @@ pub struct CompassCache {
     scratch: MapPaintScratch,
 }
 
+/// Truncates a map caption cleanly to at most `max_chars` characters, appending an ellipsis when
+/// clipped.
+#[must_use]
+pub fn truncate_caption(text: &str, max_chars: usize) -> String {
+    let trimmed = text.trim();
+    if max_chars == 0 {
+        return String::new();
+    }
+    let count = trimmed.chars().count();
+    if count <= max_chars {
+        return trimmed.to_owned();
+    }
+    if max_chars == 1 {
+        return "…".to_owned();
+    }
+    let mut out: String = trimmed.chars().take(max_chars - 1).collect();
+    out.push('…');
+    out
+}
+
+/// Draws a sleek, minimal primary-objective caption directly below the compass bezel (fits within
+/// the 20-virtual-px gap between the stock compass and round timer without cluttering the world).
+fn paint_compass_objective_caption(
+    painter: &egui::Painter,
+    outer: egui::Rect,
+    obj: &PrimaryObjectiveSummary,
+    draw_unit: i32,
+    now_secs: f64,
+    vs: &VirtualScreen,
+) {
+    let h = vs.px(14.0).max(16.0);
+    let w = outer.width().max(vs.px(116.0));
+    let top = outer.bottom() + vs.px(2.0);
+    let rect = egui::Rect::from_min_size(egui::pos2(outer.right() - w, top), egui::vec2(w, h));
+    let urgent = obj.priority == MapIconPriority::Urgent;
+    let accent = priority_accent_color(obj.priority);
+    let breathe = objective_breathe_alpha(now_secs, urgent);
+    let accent_a = (breathe.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let accent_live =
+        egui::Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), accent_a);
+
+    painter.rect_filled(
+        rect,
+        egui::CornerRadius::ZERO,
+        egui::Color32::from_rgba_unmultiplied(10, 14, 10, 188),
+    );
+    painter.rect_stroke(
+        rect,
+        egui::CornerRadius::ZERO,
+        egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(120, 124, 118, 128)),
+        egui::StrokeKind::Inside,
+    );
+    // Subtle left accent bar indicating primary (gold) or urgent (crimson-amber) priority.
+    let bar = egui::Rect::from_min_max(
+        rect.left_top(),
+        egui::pos2(rect.left() + 2.5, rect.bottom()),
+    );
+    painter.rect_filled(bar, egui::CornerRadius::ZERO, accent_live);
+
+    // Breathing tactical dot.
+    let dot_center = egui::pos2(rect.left() + 8.5, rect.center().y);
+    painter.circle_filled(dot_center, 2.3, accent_live);
+
+    let font_px = vs.px(6.6).clamp(9.0, 13.0);
+    let font = egui::FontId::proportional(font_px);
+    let dist_text = format_map_distance(obj.distance_units, draw_unit);
+    let dist_galley = painter.layout_no_wrap(dist_text, font.clone(), egui_colors::ET_TEXT_HEADER);
+    let dist_w = dist_galley.size().x;
+    let pad_r = 5.0;
+    let name_x = dot_center.x + 6.0;
+    let avail_name_w = (rect.right() - pad_r - dist_w - 6.0 - name_x).max(20.0);
+    let approx_chars = ((avail_name_w / (font_px * 0.56)).floor() as usize).clamp(6, 26);
+    let label = truncate_caption(&obj.name, approx_chars);
+    let name_color = if urgent {
+        accent
+    } else {
+        egui_colors::TEXT_PARCHMENT
+    };
+
+    painter.text(
+        egui::pos2(name_x, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        font,
+        name_color,
+    );
+    painter.galley(
+        egui::pos2(
+            rect.right() - pad_r - dist_w,
+            rect.center().y - dist_galley.size().y * 0.5,
+        ),
+        dist_galley,
+        egui_colors::ET_TEXT_HEADER,
+    );
+}
+
 /// Draws the compass minimap and, while `+mapexpand` is held, the expanded automap.
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub fn render_compass_system(
@@ -132,6 +230,7 @@ pub fn render_compass_system(
     fireteams: Res<FireteamTable>,
     layout: Res<crate::ui::hud_layout::HudLayout>,
     mortar: Option<Res<crate::ui::hud_extras::MortarTracker>>,
+    time: Option<Res<Time<Real>>>,
     mut cache: Local<CompassCache>,
 ) {
     if data.is_changed() {
@@ -169,6 +268,8 @@ pub fn render_compass_system(
     let content = ctx.content_rect();
     let hud_scale = compass_hud_scale(&cvars.0, hud.as_deref());
     let vs = VirtualScreen::new(content.width(), content.height(), hud_scale);
+    let now_secs = time.as_deref().map_or(0.0, Time::elapsed_secs_f64);
+    let draw_unit = cvars.0.get_i32("cg_drawUnit").unwrap_or(0);
     let painter = ctx.layer_painter(egui::LayerId::new(
         egui::Order::Background,
         egui::Id::new("etgold_compass"),
@@ -190,12 +291,13 @@ pub fn render_compass_system(
     let fireteams = fireteams.fireteams(state);
     let fireteam =
         fireteam_of(&fireteams, live.local_client).map_or(&[][..], |f| f.members.as_slice());
+    let mortar_marker = mortar.as_deref().and_then(|m| m.impact_marker());
     collect_map_icons_into(icons, state, live, fireteam, spawns, false);
     // `CG_DrawMortarMarker`: where the followed Soldier's last shell landed.
-    if let Some(marker) = mortar.as_deref().and_then(|m| m.impact_marker()) {
-        icons.push(MapIcon::mortar_impact(&marker, live.team));
+    if let Some(marker) = mortar_marker.as_ref() {
+        icons.push(MapIcon::mortar_impact(marker, live.team));
     }
-    let icons = &*icons;
+    let primary = primary_objective_summary(icons, live.origin.truncate());
     let icon_px = vs.px(AUTOMAP_ICON_SIZE).max(4.0);
 
     if draw_compass {
@@ -257,9 +359,15 @@ pub fn render_compass_system(
                 north_up,
             )
         });
+        let paint_opts = MapPaintOptions {
+            now_secs,
+            draw_fov_cone: true,
+            label_primary_objectives: false,
+            labels: false,
+        };
         if let (Some(c), Some(proj)) = (coords.as_ref(), proj.as_ref()) {
             paint_map_background_with(&painter, shape, proj, Some(c), textures, 1.0, scratch);
-            paint_map_icons_with(
+            paint_map_icons_with_options(
                 &painter,
                 shape,
                 proj,
@@ -267,7 +375,7 @@ pub fn render_compass_system(
                 icons,
                 icon_px,
                 Some(edge_scale),
-                false,
+                paint_opts,
                 scratch,
             );
         } else {
@@ -288,8 +396,8 @@ pub fn render_compass_system(
                 .iter()
                 .find(|i| i.kind == MapIconKind::LocalPlayer)
                 .map_or(&[][..], std::slice::from_ref);
-            paint_map_icons_with(
-                &painter, shape, &fallback, textures, me, icon_px, None, false, scratch,
+            paint_map_icons_with_options(
+                &painter, shape, &fallback, textures, me, icon_px, None, paint_opts, scratch,
             );
         }
 
@@ -308,27 +416,46 @@ pub fn render_compass_system(
 
         if style & COMPASS_CARDINAL_POINTS != 0 {
             let radius = inner.width() * 0.5 + (outer.width() - inner.width()) * 0.25;
+            let font = egui::FontId::proportional(vs.px(7.0).max(8.0));
             for (label, bearing) in CARDINALS.iter().step_by(2) {
                 let dir = screen_dir(compass_screen_angle(*bearing, live.yaw, north_up));
-                let p = centre + dir * radius;
+                let p = egui_pos(centre + dir * radius);
                 painter.text(
-                    egui_pos(p),
+                    p + egui::vec2(0.8, 0.8),
                     egui::Align2::CENTER_CENTER,
                     *label,
-                    egui::FontId::proportional(vs.px(7.0).max(8.0)),
+                    font.clone(),
+                    egui::Color32::from_black_alpha(190),
+                );
+                painter.text(
+                    p,
+                    egui::Align2::CENTER_CENTER,
+                    *label,
+                    font.clone(),
                     if *label == "N" {
                         egui_colors::ACCENT_CRIMSON
                     } else {
-                        egui::Color32::from_gray(200)
+                        egui::Color32::from_gray(210)
                     },
                 );
             }
+        }
+
+        if let Some(obj) = primary.as_ref() {
+            paint_compass_objective_caption(&painter, outer, obj, draw_unit, now_secs, &vs);
         }
     }
 
     if automap.expanded
         && let Some(c) = coords.as_ref()
     {
+        // Include all active objectives on the full tactical map (`+mapexpand`).
+        collect_map_icons_into(icons, state, live, fireteam, spawns, true);
+        if let Some(marker) = mortar_marker.as_ref() {
+            icons.push(MapIcon::mortar_impact(marker, live.team));
+        }
+        let expanded_primary = primary_objective_summary(icons, live.origin.truncate());
+
         let r = vs.to_screen(
             VRect::new(
                 640.0 - EXPANDED_SIZE - 20.0,
@@ -339,32 +466,95 @@ pub fn render_compass_system(
             HAnchor::Right,
             VAnchor::Top,
         );
-        let rect =
+        let header_h = vs.px(16.0).max(20.0);
+        let map_rect =
             egui::Rect::from_min_size(content.min + egui::vec2(r.x, r.y), egui::vec2(r.w, r.h));
+        let header_rect = egui::Rect::from_min_max(
+            egui::pos2(map_rect.left(), (map_rect.top() - header_h).max(content.top() + 2.0)),
+            egui::pos2(map_rect.right(), map_rect.top()),
+        );
+        let frame_rect = header_rect.union(map_rect);
+
         let proj = MapProjection::full_map(
             c,
-            Vec2::new(rect.min.x, rect.min.y),
-            Vec2::new(rect.width(), rect.height()),
+            Vec2::new(map_rect.min.x, map_rect.min.y),
+            Vec2::new(map_rect.width(), map_rect.height()),
         );
         let painter = ctx.layer_painter(egui::LayerId::new(
             egui::Order::Middle,
             egui::Id::new("etgold_expanded_automap"),
         ));
-        let shape = MapShape::Rect(rect);
-        paint_map_background_with(&painter, shape, &proj, Some(c), textures, 0.7, scratch);
-        paint_map_icons_with(
-            &painter,
+
+        // Tactical olive header bar with map title and active next-objective callout.
+        painter.rect_filled(header_rect, egui::CornerRadius::ZERO, egui_colors::ET_HEADER_OLIVE);
+        let title_font = egui::FontId::proportional(vs.px(7.5).clamp(10.0, 14.0));
+        let map_title = if data.map_name.is_empty() {
+            "COMMAND MAP".to_owned()
+        } else {
+            data.map_name.to_ascii_uppercase()
+        };
+        painter.text(
+            egui::pos2(header_rect.left() + 8.0, header_rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            map_title,
+            title_font.clone(),
+            egui_colors::ET_TEXT_HOVER,
+        );
+        if let Some(obj) = expanded_primary.as_ref() {
+            let urgent = obj.priority == MapIconPriority::Urgent;
+            let accent = priority_accent_color(obj.priority);
+            let breathe = objective_breathe_alpha(now_secs, urgent);
+            let dot_color = egui::Color32::from_rgba_unmultiplied(
+                accent.r(),
+                accent.g(),
+                accent.b(),
+                (breathe.clamp(0.0, 1.0) * 255.0).round() as u8,
+            );
+            let callout = format!(
+                "{}: {} · {}",
+                obj.tag,
+                truncate_caption(&obj.name, 26),
+                format_map_distance(obj.distance_units, draw_unit),
+            );
+            let galley = painter.layout_no_wrap(callout, title_font, accent);
+            let text_left = header_rect.right() - 8.0 - galley.size().x;
+            painter.circle_filled(
+                egui::pos2(text_left - 7.0, header_rect.center().y),
+                3.0,
+                dot_color,
+            );
+            painter.galley(
+                egui::pos2(text_left, header_rect.center().y - galley.size().y * 0.5),
+                galley,
+                accent,
+            );
+        }
+
+        let map_painter = painter.with_clip_rect(map_rect);
+        let shape = MapShape::Rect(map_rect);
+        paint_map_background_with(&map_painter, shape, &proj, Some(c), textures, 0.86, scratch);
+        paint_map_icons_with_options(
+            &map_painter,
             shape,
             &proj,
             textures,
             icons,
             vs.px(6.0).max(5.0),
             None,
-            false,
+            MapPaintOptions {
+                now_secs,
+                draw_fov_cone: true,
+                label_primary_objectives: true,
+                labels: true,
+            },
             scratch,
         );
+        painter.line_segment(
+            [map_rect.left_top(), map_rect.right_top()],
+            egui::Stroke::new(1.0, egui_colors::ET_BORDER),
+        );
         painter.rect_stroke(
-            rect,
+            frame_rect,
             0.0,
             egui::Stroke::new(1.5, egui_colors::BORDER_GUNMETAL),
             egui::StrokeKind::Outside,
@@ -448,5 +638,14 @@ mod tests {
         let r0 = vs_default.to_screen_auto(COMPASS_RECT);
         let r1 = vs_scaled.to_screen_auto(COMPASS_RECT);
         assert!((r1.w - r0.w * 1.25).abs() < 1e-2);
+    }
+
+    #[test]
+    fn truncate_caption_clips_safely_on_char_boundaries() {
+        assert_eq!(truncate_caption("Old City Wall", 20), "Old City Wall");
+        assert_eq!(truncate_caption("Old City Water Pump", 10), "Old City …");
+        assert_eq!(truncate_caption("  Tank  ", 4), "Tank");
+        assert_eq!(truncate_caption("Tank", 1), "…");
+        assert_eq!(truncate_caption("Tank", 0), "");
     }
 }

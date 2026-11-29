@@ -2739,16 +2739,6 @@ fn render_view_settings(ui: &mut egui::Ui, cvars: &mut CvarRegistry) {
                 );
                 ui.end_row();
 
-                ui.label("Environmental Awareness (cg_drawEnvAwareness)");
-                cvar_bits(
-                    ui,
-                    cvars,
-                    "cg_drawEnvAwareness",
-                    7,
-                    &[(1, "Items"), (2, "Secondary"), (4, "Primary")],
-                );
-                ui.end_row();
-
                 ui.label("Cursor Hints (cg_cursorHints)");
                 cvar_checkbox(ui, cvars, "cg_cursorHints", "Enabled");
                 ui.end_row();
@@ -3807,7 +3797,6 @@ seta cl_guid "ABCDEF"
         "cg_altHud",
         "cg_draw2D",
         "cg_drawGun",
-        "cg_drawEnvAwareness",
         "cg_cursorHints",
         "cg_drawFPS",
         "cg_drawSpeed",
@@ -3841,7 +3830,6 @@ seta cl_guid "ABCDEF"
         let reg = &mut store.0;
         register_settings_cvars(reg);
         crate::ui::crosshair::register_crosshair_cvars(reg);
-        crate::ui::hazards::register_env_awareness_cvars(reg);
         crate::ui::overlays::register_overlay_cvars(reg);
         crate::ui::hud_layout::register_hud_layout_cvars(reg);
         crate::audio::settings::register_audio_cvars(reg);
