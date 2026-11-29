@@ -27,8 +27,8 @@ use crate::ui::state::{
     CvarStore, GraphicsPreset, GraphicsPresetChangedEvent, HudViewModel, UiOverlays, UiScreen,
 };
 use crate::ui::theme::{
-    egui_colors, et_button, et_cancel_button, et_ingame_frame, et_menu_frame, et_primary_button,
-    et_subwindow, et_subwindow_with_header, et_tab_button, et_titlebar, label_quake_colored,
+    egui_colors, et_button, et_cancel_button, et_ingame_frame, et_primary_button, et_subwindow,
+    et_subwindow_with_header, et_tab_button, et_titlebar, label_quake_colored,
 };
 use crate::ui::video::{
     self, VideoSettings, VideoState, mode_label, parse_window_location, snapshot_video_cvars,
@@ -1080,19 +1080,15 @@ pub fn render_settings_window_system(
     };
 
     let viewport = ctx.content_rect().size();
-    let win_w = (viewport.x - 24.0).min((viewport.x * 0.88).clamp(640.0, 820.0));
-    let win_h = (viewport.y - 116.0).clamp(420.0, 580.0);
+    let win_w = (viewport.x - 24.0).min((viewport.x * 0.88).clamp(640.0, 860.0));
+    let win_h = (viewport.y - 116.0).clamp(420.0, 600.0);
     let esc_pressed = ctx.input(|i| i.key_pressed(egui::Key::Escape));
     let mut close_requested = escape_closes_options(&mut draft, esc_pressed);
 
-    let in_game = screen
-        .as_deref()
-        .is_some_and(|s| *s.get() == UiScreen::InGame);
-    let options_frame = if in_game {
-        et_ingame_frame()
-    } else {
-        et_menu_frame()
-    };
+    // Always use a dark, high-contrast tactical panel backdrop so text never washes out
+    // over the bright main-menu Wolfenstein emblem.
+    let options_frame =
+        et_ingame_frame().fill(egui::Color32::from_rgba_premultiplied(12, 15, 13, 240));
 
     egui::Window::new("OPTIONS")
         .id(egui::Id::new("etgold_options_window"))
@@ -1103,6 +1099,10 @@ pub fn render_settings_window_system(
         .resizable(false)
         .fixed_size(egui::vec2(win_w, win_h))
         .show(ctx, |ui| {
+            let inner_w = ui.available_width().max(400.0);
+            ui.set_min_width(inner_w);
+            ui.set_max_width(inner_w);
+
             let breadcrumb = draft.active_tab.breadcrumb();
             et_titlebar(ui, "OPTIONS", |ui| {
                 if et_cancel_button(ui, "X", egui::vec2(24.0, 18.0)).clicked() {
@@ -1122,31 +1122,45 @@ pub fn render_settings_window_system(
             let footer_h = 34.0;
             let body_h = (ui.available_height() - footer_h).max(200.0);
             let sidebar_w = 176.0;
+            let col_gap = 6.0;
+            let content_w = (inner_w - sidebar_w - col_gap).max(240.0);
+            let default_spacing_x = ui.spacing().item_spacing.x;
 
             ui.allocate_ui_with_layout(
-                egui::vec2(ui.available_width(), body_h),
+                egui::vec2(inner_w, body_h),
                 egui::Layout::left_to_right(egui::Align::Min),
                 |ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
                     // Left grouped category navigation sidebar.
                     ui.allocate_ui_with_layout(
                         egui::vec2(sidebar_w, body_h),
                         egui::Layout::top_down(egui::Align::Min),
                         |ui| {
+                            ui.spacing_mut().item_spacing.x = default_spacing_x;
+                            ui.set_min_width(sidebar_w);
+                            ui.set_max_width(sidebar_w);
                             render_category_sidebar(ui, &mut draft, &cvars.0);
                         },
                     );
-                    ui.add_space(6.0);
+                    ui.add_space(col_gap);
 
-                    // Right content area (scrollable).
-                    let content_w = ui.available_width().max(240.0);
+                    // Right content area (scrollable, strictly bounded to `content_w` so no page
+                    // can widen the window past the top titlebar).
                     ui.allocate_ui_with_layout(
                         egui::vec2(content_w, body_h),
                         egui::Layout::top_down(egui::Align::Min),
                         |ui| {
+                            ui.spacing_mut().item_spacing.x = default_spacing_x;
+                            ui.set_min_width(content_w);
+                            ui.set_max_width(content_w);
                             egui::ScrollArea::vertical()
                                 .id_salt("etgold_options_content_scroll")
+                                .max_width(content_w)
                                 .auto_shrink([false, false])
                                 .show(ui, |ui| {
+                                    let page_w = ui.available_width().min(content_w).max(200.0);
+                                    ui.set_min_width(page_w);
+                                    ui.set_max_width(page_w);
                                     let default_telemetry = GamepadTelemetry::default();
                                     let telemetry_ref =
                                         telemetry.as_deref().unwrap_or(&default_telemetry);

@@ -436,21 +436,34 @@ pub fn et_titlebar(ui: &mut egui::Ui, title: &str, right_content: impl FnOnce(&m
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
     paint_et_titlebar_bg(ui.painter(), rect, 0.35);
 
-    let mut child_ui = ui.new_child(
+    let inner = rect.shrink2(egui::vec2(6.0, 2.0));
+    let mut left_ui = ui.new_child(
         egui::UiBuilder::new()
-            .max_rect(rect.shrink2(egui::vec2(6.0, 2.0)))
+            .max_rect(inner)
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
-    child_ui.label(
-        egui::RichText::new(title)
-            .size(15.0)
-            .strong()
-            .color(egui_colors::ET_TEXT_HEADER),
+    left_ui.set_clip_rect(inner.intersect(ui.clip_rect()));
+    let title_resp = left_ui.add(
+        egui::Label::new(
+            egui::RichText::new(title)
+                .size(15.0)
+                .strong()
+                .color(egui_colors::ET_TEXT_HEADER),
+        )
+        .truncate(),
     );
-    child_ui.with_layout(
-        egui::Layout::right_to_left(egui::Align::Center),
-        right_content,
-    );
+
+    let right_min_x = (title_resp.rect.right() + 8.0).min(inner.right());
+    if right_min_x < inner.right() {
+        let right_rect = egui::Rect::from_min_max(egui::pos2(right_min_x, inner.top()), inner.max);
+        let mut right_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(right_rect)
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+        );
+        right_ui.set_clip_rect(right_rect.intersect(ui.clip_rect()));
+        right_content(&mut right_ui);
+    }
 }
 
 /// Draws a compact W:ET / ET:Legacy header strip (`21px` tall) for the top-left main menu box.
@@ -464,21 +477,34 @@ pub fn et_compact_titlebar(
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
     paint_et_titlebar_bg(ui.painter(), rect, 0.42);
 
-    let mut child_ui = ui.new_child(
+    let inner = rect.shrink2(egui::vec2(5.0, 1.0));
+    let mut left_ui = ui.new_child(
         egui::UiBuilder::new()
-            .max_rect(rect.shrink2(egui::vec2(5.0, 1.0)))
+            .max_rect(inner)
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
-    child_ui.label(
-        egui::RichText::new(title)
-            .size(13.0)
-            .strong()
-            .color(egui_colors::ET_TEXT_HEADER),
+    left_ui.set_clip_rect(inner.intersect(ui.clip_rect()));
+    let title_resp = left_ui.add(
+        egui::Label::new(
+            egui::RichText::new(title)
+                .size(13.0)
+                .strong()
+                .color(egui_colors::ET_TEXT_HEADER),
+        )
+        .truncate(),
     );
-    child_ui.with_layout(
-        egui::Layout::right_to_left(egui::Align::Center),
-        right_content,
-    );
+
+    let right_min_x = (title_resp.rect.right() + 6.0).min(inner.right());
+    if right_min_x < inner.right() {
+        let right_rect = egui::Rect::from_min_max(egui::pos2(right_min_x, inner.top()), inner.max);
+        let mut right_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(right_rect)
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+        );
+        right_ui.set_clip_rect(right_rect.intersect(ui.clip_rect()));
+        right_content(&mut right_ui);
+    }
 }
 
 /// Draws an ET:Legacy `SUBWINDOW` box with its compact olive-slate header strip (`18px`) and
@@ -493,22 +519,37 @@ pub fn et_subwindow_with_header(
         let width = ui.available_width().max(40.0);
         let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 19.0), egui::Sense::hover());
         paint_et_titlebar_bg(ui.painter(), rect, 0.45);
-        let mut hdr = ui.new_child(
+        let inner = rect.shrink2(egui::vec2(5.0, 1.0));
+        let mut left_ui = ui.new_child(
             egui::UiBuilder::new()
-                .max_rect(rect.shrink2(egui::vec2(5.0, 1.0)))
+                .max_rect(inner)
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
-        hdr.label(
-            egui::RichText::new(title)
-                .size(11.5)
-                .strong()
-                .color(egui_colors::ET_TEXT_HEADER),
+        left_ui.set_clip_rect(inner.intersect(ui.clip_rect()));
+        let title_resp = left_ui.add(
+            egui::Label::new(
+                egui::RichText::new(title)
+                    .size(11.5)
+                    .strong()
+                    .color(egui_colors::ET_TEXT_HEADER),
+            )
+            .truncate(),
         );
-        hdr.with_layout(
-            egui::Layout::right_to_left(egui::Align::Center),
-            header_right,
-        );
+
+        let right_min_x = (title_resp.rect.right() + 8.0).min(inner.right());
+        if right_min_x < inner.right() {
+            let right_rect =
+                egui::Rect::from_min_max(egui::pos2(right_min_x, inner.top()), inner.max);
+            let mut right_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(right_rect)
+                    .layout(egui::Layout::right_to_left(egui::Align::Center)),
+            );
+            right_ui.set_clip_rect(right_rect.intersect(ui.clip_rect()));
+            header_right(&mut right_ui);
+        }
         ui.add_space(4.0);
+        ui.set_max_width(width);
         add_body(ui);
     });
 }
