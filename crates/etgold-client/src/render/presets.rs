@@ -4,9 +4,13 @@ use std::collections::HashMap;
 
 use bevy::anti_alias::fxaa::Fxaa;
 use bevy::camera::Hdr;
+use bevy::core_pipeline::prepass::DepthPrepass;
 use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
 use bevy::light::{CascadeShadowConfig, CascadeShadowConfigBuilder, DirectionalLightShadowMap};
-use bevy::pbr::{ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityLevel};
+use bevy::pbr::{
+    ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityLevel, ScreenSpaceTransmission,
+    ScreenSpaceTransmissionQuality,
+};
 use bevy::post_process::bloom::{Bloom, BloomCompositeMode, BloomPrefilter};
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
@@ -491,6 +495,26 @@ pub fn apply_preset_to_camera(entity_commands: &mut EntityCommands<'_>, profile:
     } else {
         entity_commands.remove::<Fxaa>();
     }
+
+    // Screen-space opaque scene copy for refractive / reflective water (`r_waterQuality >= 1`).
+    // `steps: 1` performs a single copy before the `Transmissive3d` water pass (zero cost when
+    // no water is visible or in Classic / `r_waterQuality 0`).
+    if profile.water_quality > 0.05 {
+        entity_commands.insert(ScreenSpaceTransmission {
+            steps: 1,
+            quality: ScreenSpaceTransmissionQuality::Low,
+        });
+    } else {
+        entity_commands.remove::<ScreenSpaceTransmission>();
+    }
+
+    // `r_waterQuality 2` (Ultra / High water) enables `DepthPrepass` for exact water depth,
+    // foreground-safe refraction, above-water caustics, shoreline foam, and water SSR.
+    if profile.water_quality >= 0.9 {
+        entity_commands.insert(DepthPrepass);
+    } else if profile.ssao_quality.is_none() {
+        entity_commands.remove::<DepthPrepass>();
+    }
 }
 
 /// Applies the live `r_gamma` / `r_intensity` brightness grading (#64) to a camera after its
@@ -523,6 +547,8 @@ pub struct CameraPresetKey {
     ssao_quality: Option<ScreenSpaceAmbientOcclusionQualityLevel>,
     msaa: Msaa,
     fxaa_enabled: bool,
+    water_transmission: bool,
+    water_depth_prepass: bool,
 }
 
 impl CameraPresetKey {
@@ -537,6 +563,8 @@ impl CameraPresetKey {
             ssao_quality: profile.ssao_quality,
             msaa: profile.msaa,
             fxaa_enabled: profile.fxaa_enabled,
+            water_transmission: profile.water_quality > 0.05,
+            water_depth_prepass: profile.water_quality >= 0.9,
         }
     }
 }

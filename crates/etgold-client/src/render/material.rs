@@ -402,7 +402,9 @@ pub struct Q3EnhancedUniform {
     pub base_tc_offset: Vec4,
     /// Stage extensions: `[0]` = base stage, `[1..=3]` = composited layers 0..2.
     pub stage_ext: [Q3StageExtUniform; Q3_MAX_STAGE_LAYERS + 1],
-    /// `x`: active [`Self::fog_volumes`] count, `y`: volume set generation, `zw`: reserved.
+    /// `x`: active [`Self::fog_volumes`] count, `y`: volume set generation,
+    /// `z`: camera submersion medium (`0` = air, `1` = water, `2` = slime, `3` = lava),
+    /// `w`: reserved.
     pub fog_info: UVec4,
     /// Localized fog volumes of the map (only read under [`Q3_FLAG_FOG_PASS`]).
     pub fog_volumes: [Q3FogVolumeUniform; Q3_MAX_FOG_VOLUMES],
@@ -2159,6 +2161,14 @@ pub fn build_q3_enhanced_material(inputs: Q3MaterialBuildInputs<'_>) -> Q3Enhanc
     } else {
         base_color
     };
+    let water_transmission = if hint.is_water
+        && alpha_mode == AlphaMode::Blend
+        && inputs.settings.water_quality() > 0.05
+    {
+        1.0
+    } else {
+        0.0
+    };
     let base = StandardMaterial {
         base_color,
         base_color_texture: Some(inputs.diffuse_texture),
@@ -2168,6 +2178,7 @@ pub fn build_q3_enhanced_material(inputs: Q3MaterialBuildInputs<'_>) -> Q3Enhanc
         metallic,
         metallic_roughness_texture,
         reflectance,
+        specular_transmission: water_transmission,
         normal_map_texture: inputs.normal_texture,
         cull_mode,
         double_sided,
@@ -2891,7 +2902,7 @@ pub fn brush_fog(volumes: &[Q3FogVolumeUniform], pos: Vec3, eye: Vec3, forward: 
 }
 
 /// Map- / cvar-wide uniforms every [`Q3EnhancedMaterial`] carries: the localized fog volumes
-/// (#279) and the `r_overBrightBits` display gain (#285).
+/// (#279), the `r_overBrightBits` display gain (#285), and the camera's active liquid medium.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Q3SharedUniforms {
     /// Packed fog volumes.
@@ -2900,22 +2911,29 @@ pub struct Q3SharedUniforms {
     pub fog_generation: u32,
     /// `tr.overbrightBits` (`r_overBrightBits`, `0..=2`).
     pub overbright_bits: f32,
+    /// Camera submersion medium shader code (`0` = air, `1` = water, `2` = slime, `3` = lava).
+    pub underwater_medium: u32,
 }
 
 impl Q3SharedUniforms {
-    /// Whether any value differs from the stock defaults (no fog volumes, no overbright).
+    /// Whether any value differs from the stock defaults (no fog volumes, no overbright, air).
     #[must_use]
     pub fn is_default(&self) -> bool {
-        self.fog_volumes.is_empty() && self.overbright_bits == 0.0
+        self.fog_volumes.is_empty() && self.overbright_bits == 0.0 && self.underwater_medium == 0
     }
 
     /// `fog_info` a material with `flags` should carry.
     #[must_use]
     pub fn fog_info_for(&self, flags: u32) -> UVec4 {
         if (flags & Q3_FLAG_FOG_PASS) != 0 && !self.fog_volumes.is_empty() {
-            UVec4::new(self.fog_volumes.len() as u32, self.fog_generation, 0, 0)
+            UVec4::new(
+                self.fog_volumes.len() as u32,
+                self.fog_generation,
+                self.underwater_medium,
+                0,
+            )
         } else {
-            UVec4::ZERO
+            UVec4::new(0, 0, self.underwater_medium, 0)
         }
     }
 
@@ -2930,11 +2948,15 @@ impl Q3SharedUniforms {
     pub fn apply(&self, params: &mut Q3EnhancedUniform) {
         let target_fog_info = self.fog_info_for(params.flags);
         if params.fog_info != target_fog_info {
+            let volumes_changed = params.fog_info.x != target_fog_info.x
+                || params.fog_info.y != target_fog_info.y;
             params.fog_info = target_fog_info;
-            params.fog_volumes = [Q3FogVolumeUniform::default(); Q3_MAX_FOG_VOLUMES];
-            if params.fog_info.x > 0 {
-                for (slot, volume) in params.fog_volumes.iter_mut().zip(&self.fog_volumes) {
-                    *slot = *volume;
+            if volumes_changed {
+                params.fog_volumes = [Q3FogVolumeUniform::default(); Q3_MAX_FOG_VOLUMES];
+                if params.fog_info.x > 0 {
+                    for (slot, volume) in params.fog_volumes.iter_mut().zip(&self.fog_volumes) {
+                        *slot = *volume;
+                    }
                 }
             }
         }
@@ -2989,6 +3011,11 @@ fn sync_shared_uniforms_inner(
         let bits = render_cvars.map_or(0.0, |c| c.brightness.clamped().overbright_bits as f32);
         if bits != sync.shared.overbright_bits {
             sync.shared.overbright_bits = bits;
+            changed = true;
+        }
+        let underwater_medium = fog.map_or(0, |f| f.active_medium().shader_code());
+        if underwater_medium != sync.shared.underwater_medium {
+            sync.shared.underwater_medium = underwater_medium;
             changed = true;
         }
     }
@@ -3100,23 +3127,41 @@ pub fn update_q3_materials_system(
         for (id, material) in materials.iter() {
             let p = &material.extension.params;
             let want_flags = preset_shader_flags(p.flags, &settings);
+            let want_transmission = if (p.flags & Q3_FLAG_IS_WATER) != 0
+                && material.base.alpha_mode == AlphaMode::Blend
+                && water_quality > 0.05
+            {
+                1.0
+            } else {
+                0.0
+            };
             if p.runtime.y != 1.0
                 || p.runtime.z != water_quality
                 || p.light_params.x != lightmap_exposure
                 || p.flags != want_flags
                 || material.base.lightmap_exposure != lightmap_exposure
+                || (material.base.specular_transmission - want_transmission).abs() > 1e-4
             {
                 scratch_ids.push(id);
             }
         }
         for id in scratch_ids.drain(..) {
             if let Some(mut material) = materials.get_mut(id) {
+                let want_transmission = if (material.extension.params.flags & Q3_FLAG_IS_WATER) != 0
+                    && material.base.alpha_mode == AlphaMode::Blend
+                    && water_quality > 0.05
+                {
+                    1.0
+                } else {
+                    0.0
+                };
                 material.extension.params.runtime.y = 1.0;
                 material.extension.params.runtime.z = water_quality;
                 material.extension.params.light_params.x = lightmap_exposure;
                 material.extension.params.flags =
                     preset_shader_flags(material.extension.params.flags, &settings);
                 material.base.lightmap_exposure = lightmap_exposure;
+                material.base.specular_transmission = want_transmission;
             }
         }
     }

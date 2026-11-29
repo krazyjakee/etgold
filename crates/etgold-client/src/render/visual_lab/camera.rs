@@ -736,18 +736,23 @@ pub fn apply_visual_lab_camera_system(
         }
 
         // #196 / #200 / #312 / #313 DepthPrepass for depth-aware water, soft particles, motion
-        // blur, contact shadows, and kept for SSR / TAA (which require it) and the preset's SSAO.
+        // blur, contact shadows, and kept for SSR / TAA (which require it), high-quality water
+        // (`r_waterQuality 2`), and the preset's SSAO.
         if eff.water_depth
             || eff.soft_particles
             || eff.ssr
             || taa
             || motion_blur_on
             || contact_shadows_on
+            || profile.water_quality >= 0.9
         {
             if !depth_inserted {
                 ec.insert(DepthPrepass);
             }
-        } else if profile.ssao_quality.is_none() && has_depth_prepass {
+        } else if profile.ssao_quality.is_none()
+            && profile.water_quality < 0.9
+            && has_depth_prepass
+        {
             ec.remove::<DepthPrepass>();
         }
 

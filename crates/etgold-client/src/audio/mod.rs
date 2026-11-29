@@ -23,16 +23,19 @@ pub mod voice;
 use bevy::prelude::*;
 use bevy_seedling::SeedlingCorePlugin;
 use bevy_seedling::context::AudioContextConfig;
-use bevy_seedling::prelude::{DefaultSpatialScale, FirewheelConfig, SeedlingPlugins};
+use bevy_seedling::prelude::{
+    DefaultSpatialScale, FirewheelConfig, RegisterNode, SeedlingPlugins,
+};
 
 use crate::cmd::CmdSystems;
 
 pub use announcer::{AnnouncerCue, AnnouncerEvent, AnnouncerState};
 pub use buses::{
     AmbientSpatialPool, AudioBus, AudioBusEnergy, AudioBusEnergyTracker, AudioBusVolumes,
-    AudioMixGains, EffectsBusNode, EffectsBusPool, EffectsSpatialPool, MusicBusNode, MusicBusPool,
-    UiBusNode, UiBusPool, VoiceBusNode, VoiceBusPool, VoiceSpatialPool, setup_audio_buses,
-    sync_bus_volumes,
+    AudioMixGains, EffectsBusNode, EffectsBusPool, EffectsSpatialPool, EffectsUnderwaterFilter,
+    MusicBusNode, MusicBusPool, UiBusNode, UiBusPool, UnderwaterLowpassNode, VoiceBusNode,
+    VoiceBusPool, VoiceSpatialPool, VoiceUnderwaterFilter, setup_audio_buses, sync_bus_volumes,
+    sync_underwater_audio_filter, underwater_filter_cutoffs,
 };
 pub use cache::{AudioVfs, SoundCache, normalize_sound_path};
 pub use channels::{SOUND_RANGE_DEFAULT, SoundChannel, SoundFlags, et_distance_gain};
@@ -76,7 +79,8 @@ impl Plugin for EtAudioPlugin {
 
         // Size Firewheel's node graph and immediate event buffer for busy 32-player matches and
         // map speaker transitions so rapid voice spawns never overflow the audio thread queue.
-        app.insert_resource(AudioContextConfig(FirewheelConfig {
+        app.register_node::<buses::UnderwaterLowpassNode>()
+            .insert_resource(AudioContextConfig(FirewheelConfig {
             channel_capacity: 256,
             initial_node_capacity: 256,
             initial_edge_capacity: 512,
@@ -147,6 +151,10 @@ impl Plugin for EtAudioPlugin {
                     .chain(),
             )
                 .chain(),
+        .add_systems(
+            PostUpdate,
+            buses::sync_underwater_audio_filter
+                .after(crate::render::fog::update_underwater_system),
         );
     }
 }

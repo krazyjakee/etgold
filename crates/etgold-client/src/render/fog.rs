@@ -200,6 +200,76 @@ impl FogSpec {
     }
 }
 
+/// Liquid medium containing the viewer camera (`CONTENTS_WATER` / `CONTENTS_SLIME` /
+/// `CONTENTS_LAVA`, `CG_CalcViewValues`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Reflect)]
+pub enum SubmersionMedium {
+    /// Camera is in air (not submerged).
+    #[default]
+    None,
+    /// Camera is submerged in water (`CONTENTS_WATER`).
+    Water,
+    /// Camera is submerged in toxic slime (`CONTENTS_SLIME`).
+    Slime,
+    /// Camera is submerged in lava (`CONTENTS_LAVA`).
+    Lava,
+}
+
+impl SubmersionMedium {
+    /// Shader code written to `Q3EnhancedUniform::fog_info.z` (`0` = air, `1` = water,
+    /// `2` = slime, `3` = lava).
+    #[must_use]
+    pub const fn shader_code(self) -> u32 {
+        match self {
+            Self::None => 0,
+            Self::Water => 1,
+            Self::Slime => 2,
+            Self::Lava => 3,
+        }
+    }
+
+    /// Default display-space sRGB tint used when the map defines no `waterfogvars` (or for
+    /// slime / lava volumes, which ET's single per-map `waterfogvars` does not distinguish).
+    #[must_use]
+    pub const fn default_tint_srgb(self) -> Vec3 {
+        match self {
+            Self::None | Self::Water => Vec3::new(0.08, 0.24, 0.30),
+            Self::Slime => Vec3::new(0.11, 0.30, 0.08),
+            Self::Lava => Vec3::new(0.58, 0.17, 0.04),
+        }
+    }
+
+    /// Fallback underwater distance fog used in Enhanced / Ultra (`r_waterQuality > 0`) when a
+    /// map lacks `waterfogvars` (e.g. *Battery*), or when submerged in slime / lava.
+    #[must_use]
+    pub const fn default_fog(self) -> Option<FogSpec> {
+        match self {
+            Self::None => None,
+            Self::Water => Some(FogSpec {
+                color: Vec3::new(0.06, 0.16, 0.21),
+                mode: FogMode::Linear {
+                    start: 0.0,
+                    end: 720.0,
+                },
+            }),
+            Self::Slime => Some(FogSpec {
+                color: Vec3::new(0.08, 0.21, 0.06),
+                mode: FogMode::Linear {
+                    start: 0.0,
+                    end: 420.0,
+                },
+            }),
+            Self::Lava => Some(FogSpec {
+                color: Vec3::new(0.42, 0.12, 0.03),
+                mode: FogMode::Linear {
+                    start: 0.0,
+                    end: 280.0,
+                },
+            }),
+        }
+    }
+}
+
 /// Fog sources and the effective fog applied to the main camera.
 #[derive(Resource, Debug, Clone, Default, PartialEq)]
 pub struct GlobalFogState {
@@ -213,6 +283,8 @@ pub struct GlobalFogState {
     pub global_override: Option<FogSpec>,
     /// Whether the viewer is currently inside a water / slime / lava volume (`RDF_UNDERWATER`).
     pub underwater: bool,
+    /// Specific liquid medium containing the viewer (`Water` / `Slime` / `Lava` / `None`).
+    pub submersion_medium: SubmersionMedium,
     /// Localized BSP fog volumes (`LUMP_FOGS` entries with `brushNum >= 0`, #279).
     pub volumes: Vec<FogVolume>,
     /// Fog of the volume containing the viewer (fogs the whole view while inside it).
@@ -248,6 +320,19 @@ impl FogVolume {
 }
 
 impl GlobalFogState {
+    /// Active liquid medium containing the viewer (`Water` when `underwater` is set directly
+    /// without specifying a more specific medium).
+    #[must_use]
+    pub const fn active_medium(&self) -> SubmersionMedium {
+        if !self.underwater {
+            SubmersionMedium::None
+        } else if matches!(self.submersion_medium, SubmersionMedium::None) {
+            SubmersionMedium::Water
+        } else {
+            self.submersion_medium
+        }
+    }
+
     /// Fog that applies to the main view (underwater > containing fog volume > server >
     /// global override > map).
     #[must_use]
@@ -271,6 +356,7 @@ impl GlobalFogState {
         self.map = map;
         self.water = water;
         self.underwater = false;
+        self.submersion_medium = SubmersionMedium::None;
         self.inside_volume = None;
         self.pending_transition_ms = None;
     }
@@ -479,12 +565,14 @@ pub fn update_underwater_system(
         .iter()
         .next()
         .map(|cam| bevy_to_et_pos(cam.translation));
-    let underwater = match (collision.clip.as_ref(), cam_et) {
-        (Some(clip), Some(p)) => is_submerged(clip.point_contents(p, 0)),
-        _ => false,
+    let medium = match (collision.clip.as_ref(), cam_et) {
+        (Some(clip), Some(p)) => submersion_medium(clip.point_contents(p, 0)),
+        _ => SubmersionMedium::None,
     };
-    if fog.underwater != underwater {
+    let underwater = medium != SubmersionMedium::None;
+    if fog.underwater != underwater || fog.submersion_medium != medium {
         fog.underwater = underwater;
+        fog.submersion_medium = medium;
     }
     let inside = cam_et.and_then(|p| fog.volumes.iter().find(|v| v.contains(p)).map(|v| v.spec));
     if fog.inside_volume != inside {
@@ -495,7 +583,55 @@ pub fn update_underwater_system(
 /// `CG_CalcViewValues` `RDF_UNDERWATER`: the view point is in water, slime or lava.
 #[must_use]
 pub fn is_submerged(contents: u32) -> bool {
-    contents & (CONTENTS_WATER | CONTENTS_SLIME | CONTENTS_LAVA) != 0
+    submersion_medium(contents) != SubmersionMedium::None
+}
+
+/// Classifies BSP point contents into a [`SubmersionMedium`] (`Lava > Slime > Water > None`).
+#[must_use]
+pub fn submersion_medium(contents: u32) -> SubmersionMedium {
+    if contents & CONTENTS_LAVA != 0 {
+        SubmersionMedium::Lava
+    } else if contents & CONTENTS_SLIME != 0 {
+        SubmersionMedium::Slime
+    } else if contents & CONTENTS_WATER != 0 {
+        SubmersionMedium::Water
+    } else {
+        SubmersionMedium::None
+    }
+}
+
+/// Maximum upward distance (Quake units) probed by [`estimate_submersion_depth`].
+pub const MAX_SUBMERSION_PROBE_DEPTH: f32 = 256.0;
+
+/// Estimates vertical distance (Quake units, `0..=MAX_SUBMERSION_PROBE_DEPTH`) from a submerged
+/// id Tech 3 Z-up point `pos_et` up to the liquid surface via a handful of BSP `point_contents`
+/// probes and binary refinement.
+#[must_use]
+pub fn estimate_submersion_depth(clip: &ClipMap, pos_et: glam::Vec3) -> f32 {
+    const STEPS: [f32; 5] = [16.0, 40.0, 80.0, 144.0, MAX_SUBMERSION_PROBE_DEPTH];
+    let mut lo = 0.0_f32;
+    let mut hi = None;
+    for step in STEPS {
+        let probe = glam::Vec3::new(pos_et.x, pos_et.y, pos_et.z + step);
+        if !is_submerged(clip.point_contents(probe, 0)) {
+            hi = Some(step);
+            break;
+        }
+        lo = step;
+    }
+    let Some(mut hi) = hi else {
+        return MAX_SUBMERSION_PROBE_DEPTH;
+    };
+    for _ in 0..4 {
+        let mid = 0.5 * (lo + hi);
+        let probe = glam::Vec3::new(pos_et.x, pos_et.y, pos_et.z + mid);
+        if is_submerged(clip.point_contents(probe, 0)) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    0.5 * (lo + hi)
 }
 
 /// An in-flight `CS_FOGVARS` / `CS_GLOBALFOGVARS` transition.
@@ -597,8 +733,22 @@ pub fn sync_global_fog_system(
         },
         |c| c.0.mood_preset,
     );
-    let effective = if fog.underwater && fog.water.is_some() {
-        fog.water
+    let water_quality = settings.as_deref().map_or(0.0, |s| s.water_quality());
+    let underwater_fog = if fog.underwater {
+        let medium = fog.active_medium();
+        match medium {
+            SubmersionMedium::Slime | SubmersionMedium::Lava if water_quality > 0.0 => {
+                medium.default_fog().or(fog.water)
+            }
+            _ => fog
+                .water
+                .or_else(|| (water_quality > 0.0).then(|| medium.default_fog()).flatten()),
+        }
+    } else {
+        None
+    };
+    let effective = if let Some(wf) = underwater_fog {
+        Some(wf)
     } else {
         fog.inside_volume.or(scene).map(|mut spec| {
             if mood != super::visual_lab::VisualLabMoodPreset::Map {
@@ -787,6 +937,39 @@ mod tests {
         assert!(is_submerged(CONTENTS_SLIME));
         assert!(is_submerged(CONTENTS_LAVA | 1));
         assert!(!is_submerged(1));
+        assert_eq!(submersion_medium(CONTENTS_WATER), SubmersionMedium::Water);
+        assert_eq!(submersion_medium(CONTENTS_SLIME), SubmersionMedium::Slime);
+        assert_eq!(
+            submersion_medium(CONTENTS_LAVA | CONTENTS_WATER),
+            SubmersionMedium::Lava
+        );
+        assert_eq!(submersion_medium(0), SubmersionMedium::None);
+    }
+
+    #[test]
+    fn enhanced_synthesizes_fallback_underwater_fog_when_map_has_no_waterfogvars() {
+        use super::super::presets::{RenderSettings, VisualPreset};
+
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .insert_resource(GlobalFogState {
+                underwater: true,
+                submersion_medium: SubmersionMedium::Water,
+                ..Default::default()
+            })
+            .insert_resource(MapFogSettings { fog: None })
+            .insert_resource(RenderSettings::with_preset(VisualPreset::Enhanced))
+            .add_systems(Update, sync_global_fog_system);
+
+        app.update();
+        assert!(app.world().resource::<MapFogSettings>().fog.is_some());
+
+        // Classic (`r_waterQuality 0`) keeps stock ET behaviour (no synthetic water fog).
+        app.world_mut()
+            .resource_mut::<RenderSettings>()
+            .set_preset(VisualPreset::Classic);
+        app.update();
+        assert!(app.world().resource::<MapFogSettings>().fog.is_none());
     }
 
     #[test]
