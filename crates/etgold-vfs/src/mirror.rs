@@ -47,7 +47,7 @@ use crate::download::{
     validate_http_url, verify_and_commit,
 };
 use crate::error::VfsError;
-use crate::path::sanitize_download_path;
+use crate::path::{sanitize_download_path, sanitize_local_download_path};
 use crate::vfs::{MAX_PK3_ENTRY_BYTES, cmp_ascii_ci, pk3_file_checksum};
 
 /// First line of every mirror index.
@@ -713,7 +713,7 @@ impl HttpDownloader {
         F: FnMut(&DownloadProgress),
     {
         validate_http_url(base_url)?;
-        let sanitized = sanitize_download_path(local)?;
+        let sanitized = sanitize_local_download_path(local)?;
         let rel_display = sanitized_to_forward_slash(&sanitized);
         if is_stock_pak(local) || is_stock_pak(&entry.canonical_name) {
             return Err(VfsError::UnsafeDownloadPath {

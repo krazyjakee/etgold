@@ -38,6 +38,7 @@ pub struct PureState {
     checksum_feed: u32,
     sv_paks: Vec<i32>,
     sv_pak_names: Vec<String>,
+    sv_referenced_paks: Vec<i32>,
     referenced_paks: Vec<i32>,
     referenced_pure_checksums: Vec<i32>,
 }
@@ -61,9 +62,22 @@ impl PureState {
         sv_paks: &[i32],
         sv_pak_names: &[String],
     ) {
+        self.set_pure_server_with_referenced(checksum_feed, sv_paks, sv_pak_names, &[]);
+    }
+
+    /// Configure pure server mode together with the server's `sv_referencedPaks` list for the
+    /// active map, used to prevent unreferenced custom map `.pk3`s from overriding stock assets.
+    pub fn set_pure_server_with_referenced(
+        &mut self,
+        checksum_feed: u32,
+        sv_paks: &[i32],
+        sv_pak_names: &[String],
+        sv_referenced_paks: &[i32],
+    ) {
         self.checksum_feed = checksum_feed;
         self.sv_paks = sv_paks.to_vec();
         self.sv_pak_names = sv_pak_names.to_vec();
+        self.sv_referenced_paks = sv_referenced_paks.to_vec();
         self.pure_enabled = !sv_paks.is_empty();
         self.referenced_paks.clear();
         self.referenced_pure_checksums.clear();
@@ -75,6 +89,7 @@ impl PureState {
         self.checksum_feed = 0;
         self.sv_paks.clear();
         self.sv_pak_names.clear();
+        self.sv_referenced_paks.clear();
         self.referenced_paks.clear();
         self.referenced_pure_checksums.clear();
     }
@@ -101,6 +116,12 @@ impl PureState {
     #[must_use]
     pub fn sv_pak_names(&self) -> &[String] {
         &self.sv_pak_names
+    }
+
+    /// Server-referenced pak checksums (`sv_referencedPaks`) for the current map, if announced.
+    #[must_use]
+    pub fn sv_referenced_paks(&self) -> &[i32] {
+        &self.sv_referenced_paks
     }
 
     /// Returns `true` if a pak with the given unkeyed `checksum` is permitted to be read.

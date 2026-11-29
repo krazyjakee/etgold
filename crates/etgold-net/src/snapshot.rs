@@ -105,33 +105,77 @@ impl Gamestate {
         (paks, names)
     }
 
-    /// Apply this gamestate's `sv_pure` manifest and `checksum_feed` directly to a [`Vfs`].
+    /// Extract `sv_referencedPaks` checksums from `CS_SYSTEMINFO`.
+    #[must_use]
+    pub fn referenced_pak_checksums(&self) -> Vec<i32> {
+        parse_i32_list(self.system_info().get("sv_referencedPaks"))
+    }
+
+    /// Extract the trimmed `mapname` from `CS_SERVERINFO`, if present and non-empty.
+    #[must_use]
+    pub fn map_name(&self) -> Option<String> {
+        self.server_info()
+            .get("mapname")
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .map(ToOwned::to_owned)
+    }
+
+    /// Apply this gamestate's `sv_pure` manifest, `sv_referencedPaks`, `mapname`, and
+    /// `checksum_feed` directly to a [`Vfs`].
     pub fn apply_to_vfs(&self, vfs: &mut Vfs) {
         let sys = self.system_info();
         let is_pure = sys
             .get("sv_pure")
             .and_then(|s| s.parse::<i32>().ok())
             .is_some_and(|v| v != 0);
+        let referenced = parse_i32_list(sys.get("sv_referencedPaks"));
+        let map_name = self.map_name();
         if is_pure {
-            let paks: Vec<i32> = sys
-                .get("sv_paks")
-                .map(|s| {
-                    s.split_whitespace()
-                        .filter_map(|tok| tok.parse::<i32>().ok())
-                        .collect()
-                })
-                .unwrap_or_default();
+            let paks = parse_i32_list(sys.get("sv_paks"));
             if !paks.is_empty() {
                 let names: Vec<String> = sys
                     .get("sv_pakNames")
                     .map(|s| s.split_whitespace().map(ToOwned::to_owned).collect())
                     .unwrap_or_default();
-                vfs.set_pure_server(self.checksum_feed as u32, &paks, &names);
+                vfs.set_pure_server_with_referenced(
+                    self.checksum_feed as u32,
+                    &paks,
+                    &names,
+                    &referenced,
+                    map_name.as_deref(),
+                );
                 return;
             }
         }
-        vfs.clear_pure_server();
+        if !referenced.is_empty() || map_name.is_some() {
+            vfs.set_unpure_server_scope(&referenced, map_name.as_deref());
+        } else {
+            vfs.clear_pure_server();
+        }
     }
+
+    /// Apply this demo gamestate's `sv_referencedPaks` and `mapname` to a [`Vfs`] in unpure
+    /// scoped mode (activates referenced `dlcache` paks and excludes unrelated custom map paks
+    /// without rejecting local stock paks on checksum differences).
+    pub fn apply_demo_to_vfs(&self, vfs: &mut Vfs) {
+        let referenced = self.referenced_pak_checksums();
+        let map_name = self.map_name();
+        if !referenced.is_empty() || map_name.is_some() {
+            vfs.set_unpure_server_scope(&referenced, map_name.as_deref());
+        } else {
+            vfs.clear_pure_server();
+        }
+    }
+}
+
+fn parse_i32_list(raw: Option<&str>) -> Vec<i32> {
+    raw.map(|s| {
+        s.split_whitespace()
+            .filter_map(|tok| tok.parse::<i32>().ok())
+            .collect()
+    })
+    .unwrap_or_default()
 }
 
 /// A single UDP `svc_download` data block.

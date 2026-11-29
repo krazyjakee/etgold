@@ -13,7 +13,7 @@ use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver
 use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
 
 use crate::error::VfsError;
-use crate::path::sanitize_download_path;
+use crate::path::{sanitize_download_path, sanitize_local_download_path};
 use crate::vfs::pk3_file_checksum;
 
 /// Default maximum size for a single downloaded `.pk3` (512 MiB).
@@ -196,7 +196,7 @@ impl HttpDownloader {
         validate_http_url(base_url)?;
         let remote = sanitize_download_path(target.remote)?;
         let remote_display = sanitized_to_forward_slash(&remote);
-        let sanitized = sanitize_download_path(target.local)?;
+        let sanitized = sanitize_local_download_path(target.local)?;
         let rel_display = sanitized_to_forward_slash(&sanitized);
 
         if cancel.load(Ordering::Relaxed) {
@@ -490,9 +490,10 @@ impl std::fmt::Debug for UdpDownloadSession {
 }
 
 impl UdpDownloadSession {
-    /// Begin a new UDP download session for `rel_path` (`<mod>/<filename>.pk3`) under `home_path`.
+    /// Begin a new UDP download session for `rel_path` (`<mod>/<filename>.pk3` or
+    /// `<mod>/dlcache/<filename>.pk3`) under `home_path`.
     pub fn start(home_path: &Path, rel_path: &str, max_bytes: u64) -> Result<Self, VfsError> {
-        let sanitized = sanitize_download_path(rel_path)?;
+        let sanitized = sanitize_local_download_path(rel_path)?;
         let rel_display = sanitized_to_forward_slash(&sanitized);
         let target_path = home_path.join(&sanitized);
         if let Some(parent) = target_path.parent() {

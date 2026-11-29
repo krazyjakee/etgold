@@ -249,14 +249,19 @@ pub fn file_names(
                 .filter_map(|e| e.file_name().into_string().ok()),
         );
     }
-    if let Some(vfs) = ctx.vfs
-        && let Ok(files) = vfs.list_files(dir, Some(ext))
-    {
-        names.extend(
-            files
-                .iter()
-                .map(|p| p.rsplit('/').next().unwrap_or(p).to_owned()),
-        );
+    if let Some(vfs) = ctx.vfs {
+        let files = if dir == "maps" && ext.eq_ignore_ascii_case("bsp") {
+            vfs.list_discoverable_maps()
+        } else {
+            vfs.list_files(dir, Some(ext))
+        };
+        if let Ok(files) = files {
+            names.extend(
+                files
+                    .iter()
+                    .map(|p| p.rsplit('/').next().unwrap_or(p).to_owned()),
+            );
+        }
     }
     names
         .into_iter()

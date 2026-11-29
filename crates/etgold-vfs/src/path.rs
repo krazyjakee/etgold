@@ -187,6 +187,10 @@ pub(crate) fn validate_game_dir(game_dir: &str) -> Result<String, VfsError> {
     Ok(trimmed.to_owned())
 }
 
+/// Subdirectory under `<fs_homepath>/<mod>/` where server autodownloaded `.pk3` files are
+/// quarantined (matching ET:Legacy 2.77+'s `dlcache` download container system).
+pub const DLCACHE_DIR: &str = "dlcache";
+
 /// Strictly sanitize a server-supplied autodownload relative path.
 ///
 /// Only paths of the exact form `<mod>/<filename>.pk3` are accepted:
@@ -200,6 +204,19 @@ pub(crate) fn validate_game_dir(game_dir: &str) -> Result<String, VfsError> {
 /// - No null bytes, control characters, whitespace, drive letters (`:`) or Windows-forbidden
 ///   characters (`< > " | ? *`).
 pub fn sanitize_download_path(rel_path: &str) -> Result<PathBuf, VfsError> {
+    sanitize_download_path_inner(rel_path, false)
+}
+
+/// Sanitize a local autodownload destination path under `fs_homepath`.
+///
+/// Accepts the same strict 2-segment `<mod>/<filename>.pk3` form as [`sanitize_download_path`],
+/// plus the quarantined 3-segment `<mod>/dlcache/<filename>.pk3` form used for server
+/// autodownloads. Any other subdirectory is rejected.
+pub fn sanitize_local_download_path(rel_path: &str) -> Result<PathBuf, VfsError> {
+    sanitize_download_path_inner(rel_path, true)
+}
+
+fn sanitize_download_path_inner(rel_path: &str, allow_dlcache: bool) -> Result<PathBuf, VfsError> {
     if rel_path.is_empty() {
         return Err(VfsError::UnsafeDownloadPath {
             path: rel_path.to_owned(),
@@ -233,12 +250,20 @@ pub fn sanitize_download_path(rel_path: &str) -> Result<PathBuf, VfsError> {
 
     let mut parts = rel_path.split('/');
     let mod_dir = parts.next().unwrap_or("");
-    let file_name = match parts.next() {
-        Some(name) if parts.next().is_none() => name,
+    let second = parts.next();
+    let third = parts.next();
+    let (in_dlcache, file_name) = match (second, third, parts.next()) {
+        (Some(name), None, None) => (false, name),
+        (Some(DLCACHE_DIR), Some(name), None) if allow_dlcache => (true, name),
         _ => {
             return Err(VfsError::UnsafeDownloadPath {
                 path: rel_path.to_owned(),
-                reason: "download path must have exact '<mod>/<filename>.pk3' 2-segment form",
+                reason: if allow_dlcache {
+                    "local download path must have '<mod>/<filename>.pk3' or \
+                     '<mod>/dlcache/<filename>.pk3' form"
+                } else {
+                    "download path must have exact '<mod>/<filename>.pk3' 2-segment form"
+                },
             });
         }
     };
@@ -260,7 +285,12 @@ pub fn sanitize_download_path(rel_path: &str) -> Result<PathBuf, VfsError> {
         });
     }
 
-    Ok(PathBuf::from(mod_dir).join(file_name))
+    let mut out = PathBuf::from(mod_dir);
+    if in_dlcache {
+        out.push(DLCACHE_DIR);
+    }
+    out.push(file_name);
+    Ok(out)
 }
 
 fn validate_download_segment(

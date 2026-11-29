@@ -113,7 +113,7 @@ impl MapExplorerState {
         }
         self.scanned_vfs = Some(key);
         let maps = vfs
-            .list_files("maps", Some("bsp"))
+            .list_discoverable_maps()
             .map(|paths| crate::ui::vote_menu::map_names_from_paths(&paths))
             .unwrap_or_default();
         self.set_maps(maps);
@@ -211,13 +211,16 @@ pub fn list_mods(base_path: Option<&Path>, home_path: Option<&Path>) -> Vec<ModE
         }
     }
     let has_pk3 = |dir: &Path| {
-        std::fs::read_dir(dir).is_ok_and(|entries| {
-            entries.filter_map(Result::ok).any(|e| {
-                Path::new(&e.file_name())
-                    .extension()
-                    .is_some_and(|x| x.eq_ignore_ascii_case("pk3"))
+        let dir_has_pk3 = |d: &Path| {
+            std::fs::read_dir(d).is_ok_and(|entries| {
+                entries.filter_map(Result::ok).any(|e| {
+                    Path::new(&e.file_name())
+                        .extension()
+                        .is_some_and(|x| x.eq_ignore_ascii_case("pk3"))
+                })
             })
-        })
+        };
+        dir_has_pk3(dir) || dir_has_pk3(&dir.join(etgold_vfs::DLCACHE_DIR))
     };
     names
         .into_iter()

@@ -586,6 +586,8 @@ pub struct TextureCache {
     pom_height_sources: Vec<(AssetId<Q3EnhancedMaterial>, String)>,
     /// Map generation stamped on every lookup (#204).
     generation: u32,
+    /// Pointer identity of the [`Vfs`] whose textures are currently cached (0 until first sync).
+    vfs_id: usize,
     /// Bumped by [`Self::clear`] so holders of cached handles can rebuild.
     epoch: u32,
     /// Frames left until the scheduled eviction sweep.
@@ -601,6 +603,19 @@ impl TextureCache {
         self.heights.clear();
         self.missing_paths.clear();
         self.epoch = self.epoch.wrapping_add(1);
+    }
+
+    /// Clears cached handles whenever a different [`Vfs`] mount becomes active (mod switch,
+    /// `sv_pure` manifest change, or per-map VFS scoping) so textures from one server or custom
+    /// map cannot leak into another map.
+    pub fn sync_vfs(&mut self, vfs: &Arc<Vfs>) {
+        let id = Arc::as_ptr(vfs) as usize;
+        if self.vfs_id != id {
+            if self.vfs_id != 0 {
+                self.clear();
+            }
+            self.vfs_id = id;
+        }
     }
 
     /// Number of cached diffuse / normal / roughness / height entries.
@@ -687,6 +702,9 @@ impl TextureCache {
     /// Adopts the entries a map-load worker decoded into its [`Self::staging_copy`] (their
     /// images must have been committed to `Assets<Image>` by [`StagedImages::commit`]).
     pub fn absorb_staged(&mut self, staged: Self) {
+        if staged.vfs_id != self.vfs_id {
+            return;
+        }
         fn merge<K: std::hash::Hash + Eq, V>(
             dst: &mut HashMap<K, V>,
             src: HashMap<K, V>,
@@ -3339,7 +3357,9 @@ fn build_shader_material_for(
 #[derive(SystemParam)]
 pub struct MapLoaderParams<'w, 's> {
     pub commands: Commands<'w, 's>,
-    pub vfs_res: Option<Res<'w, MapVfsResource>>,
+    pub vfs_res: Option<ResMut<'w, MapVfsResource>>,
+    pub audio_vfs: Option<ResMut<'w, crate::audio::AudioVfs>>,
+    pub session: Option<ResMut<'w, crate::bridge::ClientGameSession>>,
     pub settings: Res<'w, RenderSettings>,
     pub meshes: ResMut<'w, Assets<Mesh>>,
     pub images: ResMut<'w, Assets<Image>>,
@@ -3617,8 +3637,33 @@ pub fn handle_load_map_requests_system(
 
 /// Snapshots renderer state into a [`MapLoadJob`] and starts it (replacing any running load).
 fn start_map_load(map_name: &str, params: &mut MapLoaderParams) {
-    let Some(vfs_res) = params.vfs_res.as_ref() else {
+    let Some(vfs_ref) = params.vfs_res.as_deref() else {
         tracing::warn!(map = %map_name, "cannot load map: MapVfsResource is not inserted");
+        return;
+    };
+    if vfs_ref.vfs.needs_local_map_scope(map_name) {
+        let config = vfs_ref.vfs.config().clone();
+        match crate::config::build_vfs(config) {
+            Ok(mut scoped) => {
+                scoped.set_local_map_scope(Some(map_name));
+                let next = MapVfsResource::new(scoped);
+                if let Some(audio) = params.audio_vfs.as_deref_mut() {
+                    audio.0 = Arc::clone(&next.vfs);
+                }
+                if let Some(session) = params.session.as_deref_mut() {
+                    session.vfs = Some(Arc::clone(&next.vfs));
+                }
+                if let Some(vfs_res) = params.vfs_res.as_deref_mut() {
+                    *vfs_res = next;
+                }
+                tracing::info!(map = %map_name, "scoped local VFS to active map");
+            }
+            Err(err) => {
+                tracing::warn!(map = %map_name, %err, "failed to scope local VFS to active map");
+            }
+        }
+    }
+    let Some(vfs_res) = params.vfs_res.as_deref() else {
         return;
     };
     let vfs = Arc::clone(&vfs_res.vfs);
@@ -3642,6 +3687,7 @@ fn start_map_load(map_name: &str, params: &mut MapLoaderParams) {
         })
         .flatten();
     let texture_cache = &mut *params.texture_cache;
+    texture_cache.sync_vfs(&vfs);
     texture_cache.configure_visual_lab(eff_vl.multi_scale_normals, sidecar_root);
     texture_cache.set_pom_heights(eff_vl.pom);
     // Latched image quality (#64, #363): `r_picmip` / filtering apply from this load on.

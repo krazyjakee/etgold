@@ -409,7 +409,7 @@ fn load_map_lists(menu: &mut IngameMenuState, session: &ClientGameSession) {
         return;
     };
     menu.maps = vfs
-        .list_files("maps", Some("bsp"))
+        .list_discoverable_maps()
         .map(|paths| vote_menu::map_names_from_paths(&paths))
         .unwrap_or_default();
     let mut campaigns = Vec::new();

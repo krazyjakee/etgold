@@ -20,12 +20,14 @@ use bevy_seedling::prelude::RegisterNode;
 use etgold_cvar::{CmdArgs, CvarFlags, CvarRegistry};
 use etgold_net::{DemoReader, demo_extension, demo_relative_path, read_demo_messages};
 
-use crate::audio::{ClearLoopingSoundsEvent, MusicCommand};
+use crate::audio::{AudioVfs, ClearLoopingSoundsEvent, MusicCommand};
 use crate::bridge::cgame_cmds::register_cgame_commands_system;
 use crate::bridge::net_loop::{self, normalize_map_name};
 use crate::bridge::{ClientGameSession, world};
 use crate::cmd::{CmdSystems, CommandRegistry, LocalCommandEvent, home_game_dir};
-use crate::render::{FreeCamController, LoadMapRequest, bevy_to_et_pos, et_to_bevy_pos};
+use crate::render::{
+    FreeCamController, LoadMapRequest, MapVfsResource, bevy_to_et_pos, et_to_bevy_pos,
+};
 use crate::ui::{ConsoleState, CvarStore, UiScreen};
 
 pub use player::{DemoClock, DemoPhase, DemoPlayback, EffectStamp, clamp_timescale};
@@ -281,8 +283,11 @@ pub fn rewind_backups(cvars: &CvarRegistry) -> usize {
 }
 
 /// Writers and resources the command handlers need.
-struct Outputs<'a, 'w1, 'w2, 'w3> {
+struct Outputs<'a, 'w, 's, 'wm, 'wa, 'w1, 'w2, 'w3> {
     stamp: player::EffectStamp,
+    commands: &'a mut Commands<'w, 's>,
+    map_vfs: Option<&'a mut ResMut<'wm, MapVfsResource>>,
+    audio_vfs: Option<&'a mut ResMut<'wa, AudioVfs>>,
     music: &'a mut MessageWriter<'w1, MusicCommand>,
     load_map: &'a mut MessageWriter<'w2, LoadMapRequest>,
     clear_sounds: &'a mut MessageWriter<'w3, ClearLoopingSoundsEvent>,
@@ -293,14 +298,26 @@ fn seek_to(
     session: &mut ClientGameSession,
     cvars: &CvarRegistry,
     target: i32,
-    out: &mut Outputs<'_, '_, '_, '_>,
+    out: &mut Outputs<'_, '_, '_, '_, '_, '_, '_, '_>,
 ) -> Option<String> {
     if demo.phase != DemoPhase::Playing {
         return Some("not playing demo can't seek".to_owned());
     }
     match demo.seek(session, cvars, target) {
         Ok(mut effects) => {
-            player::emit_effects(&mut effects, demo, out.stamp, out.music, out.load_map);
+            player::emit_effects(
+                &mut effects,
+                demo,
+                out.stamp,
+                player::DemoVfsTargets {
+                    commands: out.commands,
+                    vfs_slot: &mut session.vfs,
+                    map_vfs: out.map_vfs.as_deref_mut(),
+                    audio_vfs: out.audio_vfs.as_deref_mut(),
+                },
+                out.music,
+                out.load_map,
+            );
             out.clear_sounds.write(ClearLoopingSoundsEvent);
             effects.ended.map(|_| "demo: reached the end".to_owned())
         }
@@ -317,7 +334,7 @@ fn democlip_command(
     cvars: &mut CvarRegistry,
     capture: &mut VideoCapture,
     now: f64,
-    out: &mut Outputs<'_, '_, '_, '_>,
+    out: &mut Outputs<'_, '_, '_, '_, '_, '_, '_, '_>,
 ) -> Vec<String> {
     let argc = args.argc();
     if !(5..=7).contains(&argc) {
@@ -391,7 +408,19 @@ fn democlip_command(
     let _ = cvars.set("cl_aviFrameRate", &fps.to_string());
     match demo.start(session, cvars, reader, bare_demo_name(&demo_name), now) {
         Ok(mut effects) => {
-            player::emit_effects(&mut effects, demo, out.stamp, out.music, out.load_map);
+            player::emit_effects(
+                &mut effects,
+                demo,
+                out.stamp,
+                player::DemoVfsTargets {
+                    commands: out.commands,
+                    vfs_slot: &mut session.vfs,
+                    map_vfs: out.map_vfs.as_deref_mut(),
+                    audio_vfs: out.audio_vfs.as_deref_mut(),
+                },
+                out.music,
+                out.load_map,
+            );
         }
         Err(e) => return vec![e],
     }
@@ -421,9 +450,16 @@ fn demo_command_system(
     mut capture: ResMut<VideoCapture>,
     tap: Res<AudioTap>,
     mut ui_state: ResMut<DemoUiState>,
-    mut music: MessageWriter<MusicCommand>,
-    mut load_map: MessageWriter<LoadMapRequest>,
-    mut clear_sounds: MessageWriter<ClearLoopingSoundsEvent>,
+    (mut commands, mut map_vfs, mut audio_vfs): (
+        Commands,
+        Option<ResMut<MapVfsResource>>,
+        Option<ResMut<AudioVfs>>,
+    ),
+    (mut music, mut load_map, mut clear_sounds): (
+        MessageWriter<MusicCommand>,
+        MessageWriter<LoadMapRequest>,
+        MessageWriter<ClearLoopingSoundsEvent>,
+    ),
     mut next_screen: ResMut<NextState<UiScreen>>,
     mut cameras: Query<&mut Transform, With<FreeCamController>>,
 ) {
@@ -436,6 +472,9 @@ fn demo_command_system(
             tick: ticks.this_run(),
             now_secs: now,
         },
+        commands: &mut commands,
+        map_vfs: map_vfs.as_mut(),
+        audio_vfs: audio_vfs.as_mut(),
         music: &mut music,
         load_map: &mut load_map,
         clear_sounds: &mut clear_sounds,
@@ -464,6 +503,12 @@ fn demo_command_system(
                                         &mut effects,
                                         demo,
                                         out.stamp,
+                                        player::DemoVfsTargets {
+                                            commands: out.commands,
+                                            vfs_slot: &mut session.vfs,
+                                            map_vfs: out.map_vfs.as_deref_mut(),
+                                            audio_vfs: out.audio_vfs.as_deref_mut(),
+                                        },
                                         out.music,
                                         out.load_map,
                                     );
