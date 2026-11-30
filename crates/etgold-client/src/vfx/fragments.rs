@@ -727,7 +727,7 @@ pub fn tick_fragment_fade_system(
                         unique.base_color.set_alpha(alpha);
                         mat_handle.0 = assets.add(unique);
                     }
-                } else if let Some(mat) = assets.get_mut(&mat_handle.0) {
+                } else if let Some(mut mat) = assets.get_mut(&mat_handle.0) {
                     mat.base_color.set_alpha(alpha);
                 }
             }
@@ -740,7 +740,7 @@ pub fn tick_fragment_fade_system(
                         unique.base.base_color.set_alpha(alpha);
                         mat_handle.0 = assets.add(unique);
                     }
-                } else if let Some(mat) = assets.get_mut(&mat_handle.0) {
+                } else if let Some(mut mat) = assets.get_mut(&mat_handle.0) {
                     mat.base.base_color.set_alpha(alpha);
                 }
             }
