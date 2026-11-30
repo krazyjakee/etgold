@@ -2817,12 +2817,15 @@ mod tests {
     #[test]
     fn lightgrid_irradiance_volume_computes_spatial_hull_gradient_and_skips_solid_walls() {
         // 3x3x3 grid: dark at ET x=0/y=0/z=0, bright along +X, +Y, +Z.
+        // Keep byte values in the realistic unsaturated Q3Map2 lightgrid range (under 64 so
+        // `DEFAULT_LIGHTMAP_OVERBRIGHT = 4.0` does not clamp every cell to 1.0).
         // Recall ET Z-up -> Bevy Y-up mapping: (+X, +Y, +Z)_et -> (+X, +Z, -Y)_bevy.
         let bsp = lightgrid_bsp(glam::Vec3::new(64.0, 64.0, 64.0), [3, 3, 3], |x, y, z| {
-            let base = 24 + (x as u8) * 32 + (y as u8) * 20 + (z as u8) * 28;
+            let base = 10 + (x as u8) * 12 + (y as u8) * 8 + (z as u8) * 10;
+            let dir = base / 2;
             etgold_bsp::LightGridCell {
                 ambient: [base, base, base],
-                directed: [base.saturating_add(16), base.saturating_add(12), base],
+                directed: [dir, dir, dir],
                 lat_long: [48, 32],
             }
         });
