@@ -1,0 +1,140 @@
+{
+  "preset": "etgold",
+  "presetLabel": "ET Gold",
+  "width": 1920,
+  "height": 1080,
+  "items": [
+    {
+      "id": "oasis",
+      "map": "oasis",
+      "title": "Siwa Oasis",
+      "caption": "Default spectator overlook of the Old City courtyard.",
+      "source": "spectator",
+      "etgold": "assets/gallery/oasis-etgold.webp",
+      "etgoldThumb": "assets/gallery/oasis-etgold-thumb.webp",
+      "width": 1920,
+      "height": 1080,
+      "camera": {
+        "pos": [
+          2656.0,
+          7841.0,
+          -214.0
+        ],
+        "pitch": 11.9,
+        "yaw": -73.9
+      },
+      "etlegacy": "assets/gallery/oasis-etlegacy.webp",
+      "etlegacyThumb": "assets/gallery/oasis-etlegacy-thumb.webp"
+    },
+    {
+      "id": "goldrush",
+      "map": "goldrush",
+      "title": "Gold Rush",
+      "caption": "Default spectator camera facing the Axis bank courtyard.",
+      "source": "spectator",
+      "etgold": "assets/gallery/goldrush-etgold.webp",
+      "etgoldThumb": "assets/gallery/goldrush-etgold-thumb.webp",
+      "width": 1920,
+      "height": 1080,
+      "camera": {
+        "pos": [
+          2000.0,
+          -664.0,
+          -288.0
+        ],
+        "pitch": 2.9,
+        "yaw": -120.8
+      },
+      "etlegacy": "assets/gallery/goldrush-etlegacy.webp",
+      "etlegacyThumb": "assets/gallery/goldrush-etlegacy-thumb.webp"
+    },
+    {
+      "id": "radar",
+      "map": "radar",
+      "title": "W\u00fcrzburg Radar",
+      "caption": "Default spectator overlook above the rain-soaked radar compound.",
+      "source": "spectator",
+      "etgold": "assets/gallery/radar-etgold.webp",
+      "etgoldThumb": "assets/gallery/radar-etgold-thumb.webp",
+      "width": 1920,
+      "height": 1080,
+      "camera": {
+        "pos": [
+          -1008.0,
+          -1424.0,
+          1800.0
+        ],
+        "pitch": 6.8,
+        "yaw": -94.5
+      },
+      "etlegacy": "assets/gallery/radar-etlegacy.webp",
+      "etlegacyThumb": "assets/gallery/radar-etlegacy-thumb.webp"
+    },
+    {
+      "id": "fueldump",
+      "map": "fueldump",
+      "title": "Fuel Dump",
+      "caption": "Default spectator overlook toward the snowy fuel depot valley.",
+      "source": "spectator",
+      "etgold": "assets/gallery/fueldump-etgold.webp",
+      "etgoldThumb": "assets/gallery/fueldump-etgold-thumb.webp",
+      "width": 1920,
+      "height": 1080,
+      "camera": {
+        "pos": [
+          -8960.0,
+          -4608.0,
+          352.0
+        ],
+        "pitch": 0.0,
+        "yaw": 225.0
+      },
+      "etlegacy": "assets/gallery/fueldump-etlegacy.webp",
+      "etlegacyThumb": "assets/gallery/fueldump-etlegacy-thumb.webp"
+    },
+    {
+      "id": "battery",
+      "map": "battery",
+      "title": "Seawall Battery",
+      "caption": "Default spectator view from the beach looking up at the coastal bunker.",
+      "source": "spectator",
+      "etgold": "assets/gallery/battery-etgold.webp",
+      "etgoldThumb": "assets/gallery/battery-etgold-thumb.webp",
+      "width": 1920,
+      "height": 1080,
+      "camera": {
+        "pos": [
+          2392.0,
+          648.0,
+          208.0
+        ],
+        "pitch": -18.7,
+        "yaw": -73.1
+      },
+      "etlegacy": "assets/gallery/battery-etlegacy.webp",
+      "etlegacyThumb": "assets/gallery/battery-etlegacy-thumb.webp"
+    },
+    {
+      "id": "railgun",
+      "map": "railgun",
+      "title": "Rail Gun",
+      "caption": "Default spectator overlook of the alpine railway gun yard.",
+      "source": "spectator",
+      "etgold": "assets/gallery/railgun-etgold.webp",
+      "etgoldThumb": "assets/gallery/railgun-etgold-thumb.webp",
+      "width": 1920,
+      "height": 1080,
+      "camera": {
+        "pos": [
+          683.0,
+          5813.0,
+          629.0
+        ],
+        "pitch": 12.9,
+        "yaw": -44.0
+      },
+      "etlegacy": "assets/gallery/railgun-etlegacy.webp",
+      "etlegacyThumb": "assets/gallery/railgun-etlegacy-thumb.webp"
+    }
+  ]
+}

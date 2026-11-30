@@ -25,6 +25,7 @@
 
       <nav class="topnav" aria-label="Primary">
         <a href="#downloads">Download</a>
+        <a href="#gallery">Gallery</a>
         <a href="#features">Features</a>
         <a href="manual.html">Player Guide</a>
         <a class="nav-cta" id="repo-nav-link" href="https://github.com/krazyjakee/etgold" target="_blank" rel="noopener noreferrer">GitHub</a>
@@ -152,12 +153,75 @@
       </div>
     </section>
 
+    <section class="section" id="gallery" aria-labelledby="gallery-heading">
+      <div class="container">
+        <div class="gallery-card">
+          <span class="corner tl" aria-hidden="true"></span>
+          <span class="corner tr" aria-hidden="true"></span>
+          <span class="corner bl" aria-hidden="true"></span>
+          <span class="corner br" aria-hidden="true"></span>
+
+          <div class="gallery-head">
+            <div>
+              <h2 id="gallery-heading">Screenshot <span class="gold">Gallery</span></h2>
+              <p class="gallery-lead">
+                Drag the divider to compare <strong>ETGold</strong> against stock <strong>ET:Legacy</strong> from each map's default spectator camera.
+              </p>
+            </div>
+            <div class="gallery-controls" role="group" aria-label="Comparison view mode">
+              <button type="button" class="mode-btn is-active" data-view-mode="split">Split</button>
+              <button type="button" class="mode-btn" data-view-mode="etgold">ETGold</button>
+              <button type="button" class="mode-btn" data-view-mode="etlegacy">ET:Legacy</button>
+              <button type="button" class="mode-btn mode-btn-icon" id="gallery-expand-btn" aria-label="Open fullscreen comparison" title="Fullscreen comparison">
+                <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+                  <path fill="currentColor" d="M3 3h6v2H5v4H3V3zm12 0h6v6h-2V5h-4V3zM3 15h2v4h4v2H3v-6zm16 4v-4h2v6h-6v-2h4z"/>
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          <div class="compare-stage" id="gallery-stage" style="--split: 50%;" tabindex="0" role="slider" aria-label="Compare ETGold and ET:Legacy" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50">
+            <img class="compare-img compare-img-base" id="gallery-img-etlegacy" src="assets/gallery/oasis-etlegacy.webp" alt="Siwa Oasis in stock ET:Legacy" width="1920" height="1080" draggable="false" />
+            <img class="compare-img compare-img-top" id="gallery-img-etgold" src="assets/gallery/oasis-etgold.webp" alt="Siwa Oasis in ETGold" width="1920" height="1080" draggable="false" />
+
+            <span class="compare-tag compare-tag-left" id="gallery-tag-etgold">ET Gold</span>
+            <span class="compare-tag compare-tag-right" id="gallery-tag-etlegacy">ET:Legacy</span>
+
+            <div class="compare-divider" aria-hidden="true">
+              <div class="compare-handle">
+                <svg viewBox="0 0 24 24" width="16" height="16">
+                  <path fill="currentColor" d="M8.5 7 3.5 12l5 5v-3.5h7V17l5-5-5-5v3.5h-7V7z"/>
+                </svg>
+              </div>
+            </div>
+          </div>
+
+          <div class="gallery-meta">
+            <div class="gallery-caption-wrap">
+              <div class="gallery-title-row">
+                <h3 id="gallery-title">Siwa Oasis</h3>
+                <code id="gallery-map-code">oasis</code>
+              </div>
+              <p id="gallery-caption">Default spectator overlook of the Old City courtyard.</p>
+            </div>
+            <div class="gallery-nav">
+              <button type="button" class="nav-arrow-btn" id="gallery-prev" aria-label="Previous map">&#8592;</button>
+              <span class="gallery-counter" id="gallery-counter">1 / 6</span>
+              <button type="button" class="nav-arrow-btn" id="gallery-next" aria-label="Next map">&#8594;</button>
+            </div>
+          </div>
+
+          <div class="gallery-thumbs" id="gallery-thumbs" role="listbox" aria-label="Select map screenshot"></div>
+        </div>
+      </div>
+    </section>
+
     <section class="section" id="features">
       <div class="container">
         <div class="feature-grid">
           <article class="feature-card">
-            <h3>Enhanced or Classic Look</h3>
-            <p>Switch live between <strong>Enhanced</strong>, <strong>Ultra</strong>, and pure <strong>Classic</strong> visuals—dynamic shadows and lighting, or clean stock readability.</p>
+            <h3>ET Gold or Classic Look</h3>
+            <p>Switch live between <strong>ET Gold</strong> and pure <strong>Classic</strong> visuals—dynamic shadows and lighting, or clean stock readability.</p>
           </article>
 
           <article class="feature-card">
@@ -231,6 +295,44 @@
       </p>
     </div>
   </footer>
+
+  <div class="gallery-lightbox" id="gallery-lightbox" hidden role="dialog" aria-modal="true" aria-labelledby="lightbox-title">
+    <div class="lightbox-backdrop" data-close-lightbox></div>
+    <div class="lightbox-dialog">
+      <div class="lightbox-bar">
+        <div class="lightbox-heading">
+          <h3 id="lightbox-title">Siwa Oasis</h3>
+          <code id="lightbox-map-code">oasis</code>
+        </div>
+        <div class="lightbox-actions">
+          <div class="gallery-controls" role="group" aria-label="Fullscreen comparison mode">
+            <button type="button" class="mode-btn is-active" data-lb-mode="split">Split</button>
+            <button type="button" class="mode-btn" data-lb-mode="etgold">ETGold</button>
+            <button type="button" class="mode-btn" data-lb-mode="etlegacy">ET:Legacy</button>
+          </div>
+          <button type="button" class="nav-arrow-btn" id="lightbox-prev" aria-label="Previous map">&#8592;</button>
+          <button type="button" class="nav-arrow-btn" id="lightbox-next" aria-label="Next map">&#8594;</button>
+          <button type="button" class="nav-arrow-btn lightbox-close" id="lightbox-close" aria-label="Close fullscreen">&#10005;</button>
+        </div>
+      </div>
+
+      <div class="compare-stage compare-stage-lightbox" id="lightbox-stage" style="--split: 50%;" tabindex="0" role="slider" aria-label="Fullscreen compare ETGold and ET:Legacy" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50">
+        <img class="compare-img compare-img-base" id="lightbox-img-etlegacy" src="assets/gallery/oasis-etlegacy.webp" alt="" width="1920" height="1080" draggable="false" />
+        <img class="compare-img compare-img-top" id="lightbox-img-etgold" src="assets/gallery/oasis-etgold.webp" alt="" width="1920" height="1080" draggable="false" />
+        <span class="compare-tag compare-tag-left" id="lightbox-tag-etgold">ET Gold</span>
+        <span class="compare-tag compare-tag-right" id="lightbox-tag-etlegacy">ET:Legacy</span>
+        <div class="compare-divider" aria-hidden="true">
+          <div class="compare-handle">
+            <svg viewBox="0 0 24 24" width="16" height="16">
+              <path fill="currentColor" d="M8.5 7 3.5 12l5 5v-3.5h7V17l5-5-5-5v3.5h-7V7z"/>
+            </svg>
+          </div>
+        </div>
+      </div>
+
+      <p class="lightbox-caption" id="lightbox-caption">Default spectator overlook of the Old City courtyard.</p>
+    </div>
+  </div>
 
   <script src="app.js"></script>
 </body>
