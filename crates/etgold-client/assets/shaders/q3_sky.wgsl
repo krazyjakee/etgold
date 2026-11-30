@@ -464,6 +464,87 @@ fn sky_eval_moon(
     return out_rgb;
 }
 
+// Angular radius of the drawn solar disc (rad): ~2.2x the real 0.267 deg so it still reads as a
+// disc at ET FOVs, yet small enough that its HDR core (not a flat sticker) carries the glare.
+const SUN_ANGULAR_RADIUS: f32 = 0.0102;
+// Unveiled disc radiance relative to the map sun colour (linear HDR, pre-tonemap).
+const SUN_DISC_RADIANCE: f32 = 36.0;
+const SKY_INV_4PI: f32 = 0.07957747;
+// Zenith optical depth per channel (Rayleigh + light aerosol at ~610 / 550 / 465 nm).
+const SUN_ZENITH_TAU: vec3<f32> = vec3<f32>(0.045, 0.085, 0.175);
+// Per-channel solar limb-darkening coefficients (blue darkens more toward the limb).
+const SUN_LIMB_U: vec3<f32> = vec3<f32>(0.47, 0.58, 0.72);
+
+// Henyey-Greenstein phase function (normalized over the sphere).
+fn sky_hg_phase(cos_t: f32, g: f32) -> f32 {
+    let g2 = g * g;
+    let denom = max(1.0 + g2 - 2.0 * g * cos_t, 1e-5);
+    return (1.0 - g2) * SKY_INV_4PI / (denom * sqrt(denom));
+}
+
+// Cornette-Shanks aerosol (Mie) phase function.
+fn sky_cs_phase(cos_t: f32, g: f32) -> f32 {
+    let g2 = g * g;
+    let denom = max(1.0 + g2 - 2.0 * g * cos_t, 1e-5);
+    return 3.0 * SKY_INV_4PI * 0.5 * (1.0 - g2) * (1.0 + cos_t * cos_t)
+        / ((2.0 + g2) * denom * sqrt(denom));
+}
+
+// Kasten-Young relative optical airmass for a solar elevation of `sin_elev` (clamped at the
+// horizon so a sun on or just below it stays a deep red, not black).
+fn sky_sun_airmass(sin_elev: f32) -> f32 {
+    let h_deg = max(degrees(asin(clamp(sin_elev, -1.0, 1.0))), 0.0);
+    return min(1.0 / (sin(radians(h_deg)) + 0.50572 * pow(h_deg + 6.07995, -1.6364)), 38.0);
+}
+
+// Physically motivated daytime `q3map_sun` (#201): a small limb-darkened HDR solar disc tinted by
+// elevation-dependent atmospheric extinction, a clear-air aerosol aureole, and forward scattering
+// through the cloud layers. `cloud_luma` (luminance of the composited cloud dome toward this
+// direction) is the cloud optical-depth proxy: bright/thin breaks pass a crisp disc, a grey
+// overcast veils it into a soft dimmed disc inside a wide silver glow, and dark storm decks hide
+// it entirely. Returns linear radiance to add (scaled by the halo strength by the caller).
+fn sky_eval_sun(dir: vec3<f32>, sun_dir: vec3<f32>, sun_tint: vec3<f32>, cloud_luma: f32) -> vec3<f32> {
+    let cos_t = dot(dir, sun_dir);
+    // atan2(|a x b|, a . b) keeps full precision near the disc where acos(cos) collapses.
+    let theta = atan2(length(cross(dir, sun_dir)), cos_t);
+    let r = theta / SUN_ANGULAR_RADIUS;
+    // Derivative in uniform control flow (callers branch only on uniforms).
+    let aa = clamp(fwidth(r) * 1.2, 0.02, 0.8);
+
+    let tint_max = max(max(sun_tint.r, sun_tint.g), max(sun_tint.b, 1e-4));
+    let tint = sun_tint / tint_max;
+    let airmass = sky_sun_airmass(sun_dir.z);
+    let extinction = exp(-SUN_ZENITH_TAU * max(airmass - 1.0, 0.0));
+    let sun_col = tint * extinction;
+
+    // Cloud optical depth along the sun ray, calibrated on stock ET cloud domes (linear luma:
+    // Fuel Dump's grey overcast has a median ~0.11, dark storm patches ~0.03, bright breaks
+    // 0.3+): breaks pass the full disc, grey overcast a clearly visible veiled disc (~12%),
+    // dark decks only a faint glow (~3%).
+    let veil = pow(1.0 - smoothstep(0.02, 0.32, cloud_luma), 1.5);
+    let thin = 1.0 - veil;
+    let direct = exp(-3.5 * veil);
+
+    // Disc: limb darkened, edge softened by cloud diffusion.
+    let soft = mix(aa, 0.55, smoothstep(0.1, 0.8, veil));
+    let disc = 1.0 - smoothstep(1.0 - soft, 1.0 + soft, r);
+    let rc = min(r, 1.0);
+    let mu = sqrt(max(1.0 - rc * rc, 0.0));
+    let limb = vec3<f32>(1.0) - SUN_LIMB_U * (1.0 - mu);
+    let disc_rad = sun_col * limb * (disc * direct * SUN_DISC_RADIANCE);
+
+    // Clear-air circumsolar aureole (aerosol Mie), attenuated by the same cloud transmittance.
+    let aureole = sun_col * (sky_cs_phase(cos_t, 0.76) * 0.055 * mix(direct, 1.0, 0.25));
+
+    // Forward scattering inside the cloud deck: a tight bright corona for thin veils that
+    // widens and dims as multiple scattering takes over in thicker cloud.
+    let g_cloud = mix(0.88, 0.62, smoothstep(0.2, 0.9, veil));
+    let scatter_amt = (1.0 - direct) * mix(0.25, 1.0, thin);
+    let cloud_glow = sun_col * (sky_hg_phase(cos_t, g_cloud) * 0.11 * scatter_amt);
+
+    return disc_rad + aureole + cloud_glow;
+}
+
 fn sky_apply_layer(
     layer: SkyLayer,
     layer_color: vec4<f32>,
@@ -664,17 +745,12 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
                         1.0,
                     );
                 } else {
-                    let sun_dot = max(dot(dir, sun_dir), 0.0);
-                    // Cloud transmittance lets thin/bright cloud breaks transmit crisp HDR solar core
-                    // while thicker overcast storm clouds diffuse the sun into glowing backlit silver-gold
-                    // cloud rims instead of pasting a hard sticker circle over dark clouds.
-                    let cloud_transmit = smoothstep(0.04, 0.38, cloud_luma);
-                    let cloud_rim = mix(0.35, 1.15, cloud_transmit);
-                    let mie_wide = pow(sun_dot, 9.0) * 0.11 + pow(sun_dot, 44.0) * 0.24;
-                    let mie_tight = pow(sun_dot, 260.0) * 0.85 * mix(0.30, 1.15, cloud_transmit);
-                    let sun_disk = smoothstep(0.9989, 0.9997, sun_dot) * 1.9 * mix(0.25, 1.15, cloud_transmit);
-                    let halo = sky.exp_sun_color.rgb * (mie_wide * cloud_rim + mie_tight + sun_disk) * sky.exp_sun.w;
-                    color = vec4<f32>(color.rgb + halo, 1.0);
+                    color = vec4<f32>(
+                        color.rgb
+                            + sky_eval_sun(dir, sun_dir, sky.exp_sun_color.rgb, cloud_luma)
+                                * sky.exp_sun.w,
+                        1.0,
+                    );
                 }
             }
         }

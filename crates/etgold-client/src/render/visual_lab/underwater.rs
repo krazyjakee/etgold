@@ -233,10 +233,17 @@ pub fn compute_underwater_shaft_screen(
     };
     let local = cam_tf.rotation.inverse() * light_dir;
     let sx = (0.5 + local.x * 0.48).clamp(0.10, 0.90);
-    let sy = (0.16 - local.y * 0.28).clamp(-0.22, 0.42);
+    // The shafts are a 2D angular pattern around this point, which only reads as light columns
+    // slanting down from the surface while the convergence point stays above the top edge. Keep
+    // it off-screen: on-screen (looking up) it degenerates into a pinwheel over whatever is
+    // overhead (ice lid, cave roof, the surface itself).
+    let sy = (0.16 - local.y * 0.28).clamp(-0.22, -0.06);
     let forward = *cam_tf.forward();
-    // Brightest when looking level or upward toward the surface; fades smoothly when looking down.
-    let pitch_vis = ((forward.y + 0.65) / 0.85).clamp(0.0, 1.0);
+    // Brightest when looking roughly level; fades smoothly when looking down, and out entirely
+    // when looking up along the shafts (the rendered water surface carries that view).
+    let up_t = ((forward.y - 0.40) / 0.38).clamp(0.0, 1.0);
+    let up_fade = 1.0 - up_t * up_t * (3.0 - 2.0 * up_t);
+    let pitch_vis = ((forward.y + 0.65) / 0.85).clamp(0.0, 1.0) * up_fade;
     let align_vis = ((-local.z + 0.55) / 1.35).clamp(0.28, 1.0);
     let medium_scale = if medium == SubmersionMedium::Slime {
         0.42

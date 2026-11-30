@@ -210,13 +210,22 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
             let to_sun_a = vec2<f32>(to_sun.x * aspect, to_sun.y);
             let angle = atan2(to_sun_a.y, to_sun_a.x);
             let sun_dist = length(to_sun_a);
-            let ray1 = 0.5 + 0.5 * sin(angle * 13.0 + t * 0.55 + sin(angle * 5.0 - t * 0.35) * 1.15);
-            let ray2 = 0.5 + 0.5 * sin(angle * 23.0 - t * 0.72 + cos(angle * 8.0 + t * 0.42) * 0.85);
+            // Distance-dependent angular wobble so the spokes are not a rigid symmetric pinwheel
+            // (the surface waves that cut the shafts bend them differently along their length).
+            let wobble = sin(sun_dist * 5.0 - t * 0.6 + angle * 3.0) * 0.045;
+            let a = angle + wobble;
+            let ray1 = 0.5 + 0.5 * sin(a * 13.0 + t * 0.55 + sin(a * 5.0 - t * 0.35) * 1.15);
+            let ray2 = 0.5 + 0.5 * sin(a * 23.0 - t * 0.72 + cos(a * 8.0 + t * 0.42) * 0.85);
             let ray_band = pow(max(ray1 * 0.62 + ray2 * 0.38, 0.0), 2.3);
             let vert_fade = smoothstep(1.02, 0.02, uv.y);
             let radial_fade = exp(-sun_dist * 1.05);
             let depth_fade = mix(1.0, 0.30, depth);
-            let shafts = ray_band * vert_fade * (0.35 + 0.65 * radial_fade) * shaft_int * depth_fade * submerge;
+            // The convergence point is kept above the top edge (`compute_underwater_shaft_screen`);
+            // fade the spokes out near it anyway so the collapsing angular bands never show as a
+            // pinch at the top of the frame.
+            let core_fade = smoothstep(0.03, 0.30, sun_dist);
+            let shafts = ray_band * core_fade * vert_fade * (0.35 + 0.65 * radial_fade) * shaft_int
+                * depth_fade * submerge;
             let shaft_col = mix(
                 vec3<f32>(0.34, 0.80, 0.90),
                 max(tint_rgb * 2.5, vec3<f32>(0.22, 0.52, 0.58)),

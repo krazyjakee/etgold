@@ -3314,6 +3314,16 @@ fn fragment(
                 );
                 let n_detail = q3_safe_normalize(pbr_input.N, vec3<f32>(0.0, 1.0, 0.0));
                 let view_dir = q3_safe_normalize(pbr_input.V, n_detail);
+                // Interior bounce belongs under real roofs: when the `SkyCeilingMap` shelter test
+                // ran, weight by actual shelter instead of `1 - ibl_w` (which is also high on dim
+                // or shadowed *open-sky* lightmaps), and fade out across the roughness gate rather
+                // than switching on hard. Otherwise snow crust noise crossing roughness 0.55 on
+                // dusky outdoor snow (Fueldump) stamped pale grid-aligned "bunker bounce" blobs.
+                let interior_w = select(1.0 - ibl_w, 1.0 - cached_shelter, cached_shelter >= 0.0);
+                let interior_gate = max(
+                    smoothstep(0.05, 0.15, pbr_input.material.metallic),
+                    1.0 - smoothstep(0.45, 0.55, pbr_input.material.perceptual_roughness),
+                );
                 interior_ibl_spec = q3_interior_ibl_specular(
                     n_detail,
                     view_dir,
@@ -3324,7 +3334,7 @@ fn fragment(
                     (*q3).exp_interior_probe.rgb,
                     local_baked,
                     (*q3).exp_params.w,
-                    1.0 - ibl_w,
+                    interior_w * interior_gate,
                     base_spec_occ,
                 );
             }
