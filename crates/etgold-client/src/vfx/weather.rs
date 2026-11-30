@@ -1012,35 +1012,45 @@ impl Modifier for WeatherCeilingClipModifier {
 pub struct RainStreakRenderModifier;
 
 impl RainStreakRenderModifier {
-    /// Vertex-shader WGSL fading rain streaks smoothly near the camera lens and out to ~960 units
-    /// while modulating streak length by fall/wind velocity and preventing sub-pixel far aliasing.
+    /// Vertex-shader WGSL fading rain streaks smoothly near the camera lens and out to ~960 units,
+    /// modulating streak length by fall/wind velocity, and expanding sub-pixel quads to a
+    /// resolution- and FOV-aware minimum footprint (`>= 2.8 px`) with energy-conserving coverage
+    /// attenuation so slanted streaks stay continuous without MSAA.
     #[must_use]
     pub fn vertex_code() -> &'static str {
-        "    // RainStreakRenderModifier (near/far camera distance attenuation & velocity stretch)
+        "    // RainStreakRenderModifier (near/far fade, velocity stretch & screen-space AA)
     {
         let rain_dist = length(position - get_camera_position_effect_space());
         let rain_near = smoothstep(56.0, 160.0, rain_dist);
         let rain_far = 1.0 - smoothstep(560.0, 960.0, rain_dist);
         let rain_speed_scale = clamp(length(particle.velocity) / 860.0, 0.92, 1.14);
         size.x = size.x * rain_speed_scale;
-        size.y = max(size.y, rain_dist * 0.00048);
-        color.a = color.a * rain_near * rain_far;
+        let rain_clip = transform_position_simulation_to_clip(position);
+        let rain_depth = max(rain_clip.w, 1.0);
+        let rain_px_scale = max(view.viewport.w * abs(view.clip_from_view[1][1]), 1.0);
+        let rain_world_per_px = (2.0 * rain_depth) / rain_px_scale;
+        let rain_phys_w = max(size.y, 1e-4);
+        let rain_aa_w = max(rain_phys_w, rain_world_per_px * 2.8);
+        let rain_coverage = clamp(rain_phys_w / rain_aa_w, 0.0, 1.0);
+        let rain_aa_alpha = mix(rain_coverage, sqrt(rain_coverage), 0.25);
+        size.y = rain_aa_w;
+        color.a = color.a * rain_near * rain_far * rain_aa_alpha;
     }
 "
     }
 
-    /// Fragment-shader WGSL tapering streak width and length into a razor-fine atmospheric streak
-    /// with a subdued sky-catch sheen.
+    /// Fragment-shader WGSL tapering streak width with a C1-smooth anti-aliased cross-section and
+    /// length fade with a subdued sky-catch sheen.
     #[must_use]
     pub fn fragment_code() -> &'static str {
-        "    // RainStreakRenderModifier (tapered streak cross-section & subtle droplet sheen)
+        "    // RainStreakRenderModifier (smooth AA streak cross-section & subtle droplet sheen)
     {
         let rain_across = max(0.0, 1.0 - abs(uv.y * 2.0 - 1.0));
-        let rain_width = rain_across * (0.45 + 0.55 * rain_across);
+        let rain_width = smoothstep(0.0, 1.0, rain_across);
         let rain_length = smoothstep(0.0, 0.65, uv.x) * (1.0 - smoothstep(0.86, 1.0, uv.x));
         let rain_core = rain_width * rain_width * smoothstep(0.48, 0.90, uv.x);
         let rain_alpha = color.a * rain_width * rain_length;
-        if (rain_alpha < 0.002) {
+        if (rain_alpha < 0.0005) {
             discard;
         }
         color = vec4<f32>(
@@ -1396,8 +1406,8 @@ pub fn weather_spawn_rate(kind: WeatherKind, quality: VfxQuality, intensity: f32
 pub fn build_rain_effect() -> EffectAsset {
     let mut color_gradient = Gradient::new();
     color_gradient.add_key(0.0, Vec4::new(0.56, 0.63, 0.70, 0.0));
-    color_gradient.add_key(0.08, Vec4::new(0.56, 0.63, 0.70, 0.115));
-    color_gradient.add_key(0.86, Vec4::new(0.52, 0.59, 0.66, 0.095));
+    color_gradient.add_key(0.08, Vec4::new(0.56, 0.63, 0.70, 0.14));
+    color_gradient.add_key(0.86, Vec4::new(0.52, 0.59, 0.66, 0.115));
     color_gradient.add_key(1.0, Vec4::new(0.52, 0.59, 0.66, 0.0));
 
     let writer = ExprWriter::new();
@@ -2663,7 +2673,11 @@ mod tests {
         let vert = RainStreakRenderModifier::vertex_code();
         assert!(vert.contains("smoothstep(56.0, 160.0"));
         assert!(vert.contains("smoothstep(560.0, 960.0"));
+        assert!(vert.contains("rain_world_per_px"));
+        assert!(vert.contains("rain_coverage"));
+        assert!(vert.contains("rain_aa_alpha"));
         let frag = RainStreakRenderModifier::fragment_code();
+        assert!(frag.contains("smoothstep(0.0, 1.0, rain_across)"));
         assert!(frag.contains("vec3<f32>(0.02, 0.025, 0.03)"));
         assert!(!frag.contains("vec3<f32>(0.07, 0.09, 0.11)"));
     }
