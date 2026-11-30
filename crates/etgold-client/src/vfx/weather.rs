@@ -10,11 +10,11 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy_hanabi::{
     AccelModifier, AlphaMode as HanabiAlphaMode, Attribute, ColorBlendMask, ColorBlendMode,
-    ColorOverLifetimeModifier, EffectAsset, EffectMaterial, EffectProperties, EffectSpawner,
-    EvalContext, ExprError, ExprHandle, ExprWriter, Gradient, KillAabbModifier, LinearDragModifier,
-    Modifier, ModifierContext, Module, OrientMode, OrientModifier, ParticleEffect,
-    RenderContext as HanabiRenderContext, RenderModifier, SetAttributeModifier,
-    SetPositionCircleModifier, ShaderWriter, ShapeDimension, SimulationSpace,
+    ColorOverLifetimeModifier, CompiledParticleEffect, EffectAsset, EffectMaterial,
+    EffectProperties, EffectSimulation, EffectSpawner, EvalContext, ExprError, ExprHandle,
+    ExprWriter, Gradient, KillAabbModifier, Modifier, ModifierContext, Module, OrientMode,
+    OrientModifier, ParticleEffect, RenderContext as HanabiRenderContext, RenderModifier,
+    SetAttributeModifier, SetPositionCircleModifier, ShaderWriter, ShapeDimension, SimulationSpace,
     SizeOverLifetimeModifier, SlotDimension, SpawnerSettings,
 };
 use etgold_bsp::{BspMap, FaceType};
@@ -68,21 +68,40 @@ pub enum WeatherKind {
 
 /// Default horizontal spawn radius (Quake units) for rain multi-depth layers.
 pub const DEFAULT_RAIN_SPAWN_RADIUS: f32 = 900.0;
-/// Default horizontal spawn radius (Quake units) for snow so foreground, midground, and sky
-/// remain richly populated within the 4096-particle buffer.
-pub const DEFAULT_SNOW_SPAWN_RADIUS: f32 = 680.0;
+/// Horizontal half-extent (Quake units) of the viewer-centred square snow volume. Flakes leaving
+/// one side re-enter on the opposite one, so the snowfall follows the viewer at constant density.
+pub const DEFAULT_SNOW_SPAWN_RADIUS: f32 = 540.0;
 /// GPU particle buffer capacity for rain streaks.
 pub const RAIN_EFFECT_CAPACITY: u32 = 4096;
-/// GPU particle buffer capacity for drifting snowflakes (exceeds Railgun's ~2,880 steady-state
-/// demand at `D=2400`).
-pub const SNOW_EFFECT_CAPACITY: u32 = 4096;
+/// GPU particle buffer capacity for drifting snowflakes (exceeds the 9,600-flake airborne
+/// population of an `Ultra` blizzard, and Railgun's ~5,760 at `D=2400`).
+pub const SNOW_EFFECT_CAPACITY: u32 = 10_240;
+/// Airborne snowflakes per unit of [`VfxQuality::weather_particle_budget`]: a flake is a fleck
+/// of a few pixels, far cheaper to draw than a rain streak, and snowfall only looks like
+/// snowfall when the air is full of them.
+pub const SNOW_FLAKES_PER_BUDGET: f32 = 2.0;
 /// Minimum and maximum base rain streak length (Quake units) before `W=` / wind modulation.
 pub const RAIN_STREAK_LENGTH_RANGE: (f32, f32) = (92.0, 140.0);
 /// Minimum and maximum base rain streak width (Quake units) before `W=` modulation.
 pub const RAIN_STREAK_WIDTH_RANGE: (f32, f32) = (0.18, 0.25);
-/// Minimum and maximum base snowflake diameter (Quake units) before mild distance compensation.
-pub const SNOW_FLAKE_SIZE_RANGE: (f32, f32) = (2.5, 5.0);
-/// Duration (seconds) of the initial snow column pre-fill burst on map load or camera teleport.
+/// Smallest and largest snowflake billboard (Quake units). Sizes are cubically skewed towards the
+/// small end, so most flakes are fine crystals with the occasional large clump.
+pub const SNOW_FLAKE_SIZE_RANGE: (f32, f32) = (1.0, 3.4);
+/// Still-air fall speed (Quake units / second) of the smallest and the largest flake.
+pub const SNOW_FALL_SPEED_RANGE: (f32, f32) = (38.0, 64.0);
+/// Population-weighted mean fall speed (Quake units / second), converting an airborne flake
+/// count into the top-of-column spawn rate that sustains it.
+pub const SNOW_MEAN_FALL_SPEED: f32 = 44.0;
+/// Depth (Quake units) of the slab under the emitter in which flakes appear once the column is
+/// filled; from there every flake falls all the way to the ground or a roof.
+pub const SNOW_SPAWN_SLAB_HEIGHT: f32 = 48.0;
+/// Shortest and longest flake lifetime (seconds): a backstop far longer than any fall to the
+/// ground, so flakes land instead of fading out in mid-air.
+pub const SNOW_FLAKE_LIFETIME_RANGE: (f32, f32) = (60.0, 80.0);
+/// Brightness of airborne flakes on a deep-night map relative to a daylight one.
+pub const SNOW_NIGHT_BRIGHTNESS: f32 = 0.38;
+/// Duration (seconds) of the burst that fills the whole snow column on map load, after a
+/// teleport, or when the viewer returns from deep indoors.
 pub const SNOW_PREFILL_DURATION_SEC: f32 = 0.40;
 
 /// Runtime weather configuration resource.
@@ -111,8 +130,9 @@ impl Default for WeatherConfig {
     }
 }
 
-/// Effective horizontal spawn radius for `config`, capping snow to [`DEFAULT_SNOW_SPAWN_RADIUS`]
-/// when using the wider rain default so snowflakes stay dense across foreground and midground.
+/// Effective horizontal spawn radius for `config` (for snow, the half-extent of its square
+/// volume), capping snow to [`DEFAULT_SNOW_SPAWN_RADIUS`] when using the wider rain default so
+/// snowflakes stay dense across foreground and midground.
 #[must_use]
 pub fn effective_spawn_radius(config: &WeatherConfig) -> f32 {
     let radius = config.spawn_radius.max(32.0);
@@ -1042,6 +1062,9 @@ pub struct WeatherClipVolume {
     pub kill_half_size: Vec3,
     /// Whether precipitation emission should be active (`false` when deep indoors).
     pub active: bool,
+    /// Mean height (Quake units) a particle falls from the emitter before it lands on the
+    /// ground or a roof, averaged over the spawn footprint.
+    pub mean_fall_height: f32,
 }
 
 impl WeatherClipVolume {
@@ -1315,45 +1338,301 @@ impl RenderModifier for RainStreakRenderModifier {
     }
 }
 
-/// `bevy_hanabi` render modifier giving snowflakes a crisp bright-core radial profile with smooth
-/// near/far fade and mild distance size compensation so flakes read cleanly against overcast skies.
+/// `bevy_hanabi` init modifier giving every snowflake its own character: a size skewed towards
+/// fine crystals, the matching still-air fall speed, a random flutter phase, the emitter's
+/// current reset epoch and the ambient brightness.
+///
+/// Uses [`Attribute::F32_0`] (flutter phase, `0..1`), [`Attribute::F32_1`] (reset epoch) and
+/// [`Attribute::F32_2`] (ambient brightness).
+#[derive(Debug, Clone, Copy, PartialEq, Reflect)]
+pub struct SnowFlakeInitModifier {
+    /// `Vec3` property expression for the prevailing wind velocity.
+    pub wind: ExprHandle,
+    /// `f32` property expression for the emitter's reset epoch.
+    pub epoch: ExprHandle,
+    /// `f32` property expression for the ambient flake brightness.
+    pub light: ExprHandle,
+}
+
+impl SnowFlakeInitModifier {
+    /// Generates the init-shader WGSL for one new flake.
+    #[must_use]
+    pub fn init_code(wind_expr: &str, epoch_expr: &str, light_expr: &str) -> String {
+        let (size_min, size_max) = SNOW_FLAKE_SIZE_RANGE;
+        let size_span = size_max - size_min;
+        let (fall_min, fall_max) = SNOW_FALL_SPEED_RANGE;
+        format!(
+            "    // SnowFlakeInitModifier (per-flake size class, fall speed & flutter phase)
+    {{
+        let sfi_roll = frand();
+        let sfi_class = sfi_roll * sfi_roll * sfi_roll;
+        particle.size = {size_min:.2} + {size_span:.2} * sfi_class;
+        particle.f32_0 = frand();
+        particle.f32_1 = {epoch_expr};
+        particle.f32_2 = {light_expr};
+        let sfi_jitter = (frand3() - vec3<f32>(0.5)) * vec3<f32>(14.0, 6.0, 14.0);
+        let sfi_fall = mix({fall_min:.1}, {fall_max:.1}, sfi_class);
+        particle.velocity = {wind_expr} + sfi_jitter - vec3<f32>(0.0, sfi_fall, 0.0);
+    }}
+"
+        )
+    }
+}
+
+impl Modifier for SnowFlakeInitModifier {
+    fn context(&self) -> ModifierContext {
+        ModifierContext::Init
+    }
+
+    fn attributes(&self) -> Cow<'_, [Attribute]> {
+        Cow::Borrowed(&[
+            Attribute::SIZE,
+            Attribute::VELOCITY,
+            Attribute::F32_0,
+            Attribute::F32_1,
+            Attribute::F32_2,
+        ])
+    }
+
+    fn boxed_clone(&self) -> Box<dyn Modifier> {
+        Box::new(*self)
+    }
+
+    fn apply(&self, module: &mut Module, context: &mut ShaderWriter) -> Result<(), ExprError> {
+        let wind_expr = context.eval(module, self.wind)?;
+        let epoch_expr = context.eval(module, self.epoch)?;
+        let light_expr = context.eval(module, self.light)?;
+        context.main_code += &Self::init_code(&wind_expr, &epoch_expr, &light_expr);
+        Ok(())
+    }
+}
+
+/// `bevy_hanabi` update modifier moving snowflakes the way real ones fall: each flake relaxes
+/// towards its own terminal fall speed carried by the wind, is pushed around by a slowly evolving
+/// field of large eddies and smaller swirls (so neighbouring flakes move together), and flutters
+/// from side to side at its own rhythm.
+///
+/// It also keeps the snowfall centred on the viewer without respawning it: a flake leaving the
+/// square volume around `center` re-enters on the opposite side. Flakes below the volume, and
+/// those from before the last emitter reset (teleport), are reaped.
+#[derive(Debug, Clone, Copy, PartialEq, Reflect)]
+pub struct SnowDriftModifier {
+    /// `Vec3` property expression for the prevailing wind velocity.
+    pub wind: ExprHandle,
+    /// `Vec3` property expression for the centre of the snow volume.
+    pub center: ExprHandle,
+    /// `Vec3` property expression for the half-extents of the kill volume (only `y` is used).
+    pub kill_half_size: ExprHandle,
+    /// `f32` property expression for the horizontal half-extent of the wrap volume.
+    pub half_extent: ExprHandle,
+    /// `f32` property expression for the emitter's reset epoch.
+    pub epoch: ExprHandle,
+    /// `f32` property expression for the ambient flake brightness.
+    pub light: ExprHandle,
+}
+
+impl SnowDriftModifier {
+    /// Generates the update-shader WGSL; arguments are the evaluated property expressions in
+    /// field order.
+    #[must_use]
+    pub fn update_code(
+        wind_expr: &str,
+        center_expr: &str,
+        kill_half_size_expr: &str,
+        half_extent_expr: &str,
+        epoch_expr: &str,
+        light_expr: &str,
+    ) -> String {
+        let (size_min, size_max) = SNOW_FLAKE_SIZE_RANGE;
+        let inv_size_span = 1.0 / (size_max - size_min).max(1e-3);
+        let (fall_min, fall_max) = SNOW_FALL_SPEED_RANGE;
+        format!(
+            "    // SnowDriftModifier (terminal fall, coherent eddies, flutter & viewer-volume wrap)
+    {{
+        let sd_time = sim_params.time;
+        let sd_wind = {wind_expr};
+        let sd_class = clamp((particle.size - {size_min:.2}) * {inv_size_span:.5}, 0.0, 1.0);
+        // Stronger wind breaks into stronger turbulence.
+        let sd_turb = 1.0 + clamp(length(sd_wind.xz) / 48.0, 0.0, 1.5);
+        // Large eddies (~20 m across) that slowly evolve, shared by every flake inside them.
+        let sd_p = particle.position * 0.0058;
+        let sd_eddy = vec3<f32>(
+            sin(sd_p.z * 1.31 + sd_time * 0.29)
+                + 0.55 * sin(sd_p.y * 2.17 - sd_time * 0.43 + sd_p.x * 0.9),
+            0.35 * sin(sd_p.x * 1.7 + sd_p.z * 1.4 + sd_time * 0.33),
+            cos(sd_p.x * 1.19 - sd_time * 0.25)
+                + 0.55 * sin(sd_p.y * 1.93 + sd_time * 0.37 - sd_p.z * 0.8),
+        );
+        // Smaller, faster swirls (~5 m) riding on the eddies.
+        let sd_q = particle.position * 0.031;
+        let sd_swirl = vec3<f32>(
+            sin(sd_q.z + sd_q.y * 0.7 + sd_time * 0.9),
+            0.5 * sin(sd_q.x * 0.8 - sd_q.z * 0.6 + sd_time * 0.7),
+            cos(sd_q.x - sd_q.y * 0.6 - sd_time * 0.8),
+        );
+        // Each flake rocks from side to side at its own pace; big clumps swing wider and slower,
+        // and every flake sinks a little faster through the middle of a swing.
+        let sd_swing = particle.age * mix(2.6, 1.5, sd_class) + particle.f32_0 * 6.2831853;
+        let sd_flutter = vec3<f32>(
+            sin(sd_swing),
+            0.0,
+            cos(sd_swing * 0.77 + particle.f32_0 * 11.0),
+        ) * mix(7.0, 13.0, sd_class);
+        let sd_fall = mix({fall_min:.1}, {fall_max:.1}, sd_class)
+            * (1.0 - 0.14 * sin(sd_swing * 2.0 + 1.3));
+        let sd_target = sd_wind
+            + sd_eddy * (7.0 * sd_turb)
+            + sd_swirl * (4.0 * sd_turb)
+            + sd_flutter
+            - vec3<f32>(0.0, sd_fall, 0.0);
+        // Flakes weigh almost nothing: they take up the air's motion within a fraction of a
+        // second.
+        particle.velocity = mix(
+            sd_target,
+            particle.velocity,
+            exp(-3.5 * sim_params.delta_time),
+        );
+        particle.f32_2 = {light_expr};
+
+        let sd_center = {center_expr};
+        let sd_half = max({half_extent_expr}, 32.0);
+        let sd_rel = particle.position.xz - sd_center.xz;
+        if (abs(sd_rel.x) > sd_half || abs(sd_rel.y) > sd_half) {{
+            let sd_span = 2.0 * sd_half;
+            let sd_wrapped = sd_rel - sd_span * floor((sd_rel + vec2<f32>(sd_half)) / sd_span);
+            particle.position.x = sd_center.x + sd_wrapped.x;
+            particle.position.z = sd_center.z + sd_wrapped.y;
+        }}
+        let sd_floor_y = sd_center.y - {kill_half_size_expr}.y;
+        if (particle.position.y < sd_floor_y || abs(particle.f32_1 - {epoch_expr}) > 0.5) {{
+            is_alive = false;
+        }}
+    }}
+"
+        )
+    }
+}
+
+impl Modifier for SnowDriftModifier {
+    fn context(&self) -> ModifierContext {
+        ModifierContext::Update
+    }
+
+    fn attributes(&self) -> Cow<'_, [Attribute]> {
+        Cow::Borrowed(&[
+            Attribute::POSITION,
+            Attribute::VELOCITY,
+            Attribute::AGE,
+            Attribute::SIZE,
+            Attribute::F32_0,
+            Attribute::F32_1,
+            Attribute::F32_2,
+        ])
+    }
+
+    fn boxed_clone(&self) -> Box<dyn Modifier> {
+        Box::new(*self)
+    }
+
+    fn apply(&self, module: &mut Module, context: &mut ShaderWriter) -> Result<(), ExprError> {
+        let wind_expr = context.eval(module, self.wind)?;
+        let center_expr = context.eval(module, self.center)?;
+        let kill_half_size_expr = context.eval(module, self.kill_half_size)?;
+        let half_extent_expr = context.eval(module, self.half_extent)?;
+        let epoch_expr = context.eval(module, self.epoch)?;
+        let light_expr = context.eval(module, self.light)?;
+        context.main_code += &Self::update_code(
+            &wind_expr,
+            &center_expr,
+            &kill_half_size_expr,
+            &half_extent_expr,
+            &epoch_expr,
+            &light_expr,
+        );
+        Ok(())
+    }
+}
+
+/// `bevy_hanabi` render modifier drawing snowflakes as fine, soft-edged flecks the way a camera
+/// sees them: slightly smeared along their motion, glinting as they tumble, kept small close to
+/// the viewer and thinning to faint specks in the distance.
+///
+/// Reads the per-flake attributes written by [`SnowFlakeInitModifier`] / [`SnowDriftModifier`]
+/// and replaces the billboard orientation set by a preceding [`OrientModifier`].
 #[derive(Debug, Clone, Copy, PartialEq, Default, Reflect)]
 pub struct SnowFlakeRenderModifier;
 
 impl SnowFlakeRenderModifier {
-    /// Vertex-shader WGSL applying near/far distance fade and mild distance size compensation.
+    /// Vertex-shader WGSL: distance / lifetime fades, tumbling glint, near-viewer size easing, a
+    /// resolution-aware minimum footprint with matching coverage attenuation, and a short
+    /// motion smear along the flake's on-screen velocity.
     #[must_use]
     pub fn vertex_code() -> &'static str {
-        "    // SnowFlakeRenderModifier (near/far fade & mild distance size compensation)
+        "    // SnowFlakeRenderModifier (fades, glint, size easing, screen-space AA & motion smear)
     {
-        let snow_dist = length(position - get_camera_position_effect_space());
-        let snow_near = smoothstep(24.0, 68.0, snow_dist);
-        let snow_far = 1.0 - smoothstep(540.0, 780.0, snow_dist);
-        let snow_dist_scale = 1.0 + clamp((snow_dist - 160.0) / 520.0, 0.0, 1.0) * 0.45;
-        size = size * snow_dist_scale;
-        color.a = color.a * snow_near * snow_far;
+        let snow_to = position - get_camera_position_effect_space();
+        let snow_dist = max(length(snow_to), 1.0);
+        let snow_view = snow_to / snow_dist;
+        let snow_near = smoothstep(18.0, 60.0, snow_dist);
+        // Fully faded before the edge of the viewer-centred volume, hiding the wrap-around.
+        let snow_far = 1.0 - smoothstep(360.0, 530.0, snow_dist);
+        let snow_life = smoothstep(0.0, 0.6, particle.age)
+            * (1.0 - smoothstep(particle.lifetime - 2.0, particle.lifetime, particle.age));
+        // Tumbling crystals catch and lose the light.
+        let snow_glint = 0.84 + 0.16 * sin(
+            particle.age * (2.1 + particle.f32_0 * 2.4) + particle.f32_0 * 19.0,
+        );
+        // Flakes are drawn larger than life so they still read at a distance; ease that
+        // exaggeration off towards the viewer, where it would turn them into cotton balls.
+        let snow_scale = mix(0.45, 1.0, smoothstep(30.0, 200.0, snow_dist));
+        var snow_width = size.x * snow_scale;
+        var snow_alpha = 1.0;
+        // Never let a flake shrink below a couple of pixels; dim it by the lost coverage instead
+        // so distant snow reads as a fine haze of specks rather than shimmering.
+        let snow_clip = transform_position_simulation_to_clip(position);
+        let snow_px_scale = max(view.viewport.w * abs(view.clip_from_view[1][1]), 1.0);
+        let snow_world_per_px = (2.0 * max(snow_clip.w, 1.0)) / snow_px_scale;
+        let snow_min_width = snow_world_per_px * 2.4;
+        let snow_coverage = clamp(snow_width / snow_min_width, 0.0, 1.0);
+        snow_alpha = snow_alpha * mix(snow_coverage * snow_coverage, snow_coverage, 0.35);
+        snow_width = max(snow_width, snow_min_width);
+        // Smear the flake along its on-screen motion over the exposure time.
+        var snow_length = snow_width;
+        let snow_slide = particle.velocity - snow_view * dot(particle.velocity, snow_view);
+        let snow_speed = length(snow_slide);
+        if (snow_speed > 1.0) {
+            axis_x = snow_slide / snow_speed;
+            axis_y = cross(snow_view, axis_x);
+            axis_z = -snow_view;
+            snow_length = snow_width + snow_speed * 0.011;
+            snow_alpha = snow_alpha * snow_width / snow_length;
+        }
+        size = vec3<f32>(snow_length, snow_width, 1.0);
+        color = vec4<f32>(
+            vec3<f32>(0.90, 0.93, 0.98) * (particle.f32_2 * snow_glint),
+            0.92 * snow_alpha * snow_near * snow_far * snow_life,
+        );
     }
 "
     }
 
-    /// Fragment-shader WGSL shaping each snowflake with a crisp bright-white crystal core and a
-    /// soft anti-aliased halo instead of a diffuse grey smoke puff.
+    /// Fragment-shader WGSL shaping each flake as a soft clump: dense at the heart and feathered
+    /// smoothly to nothing at the rim, with no hard disc edge.
     #[must_use]
     pub fn fragment_code() -> &'static str {
-        "    // SnowFlakeRenderModifier (crisp bright-core snowflake radial profile)
+        "    // SnowFlakeRenderModifier (soft feathered flake profile)
     {
-        let snow_d = length(uv * 2.0 - vec2<f32>(1.0));
-        if (snow_d >= 1.0) {
+        let snow_q = uv * 2.0 - vec2<f32>(1.0);
+        let snow_r2 = dot(snow_q, snow_q);
+        if (snow_r2 >= 1.0) {
             discard;
         }
-        let snow_core = 1.0 - smoothstep(0.22, 0.62, snow_d);
-        let snow_halo = 1.0 - smoothstep(0.45, 0.98, snow_d);
-        let snow_alpha = color.a * clamp(snow_core * 0.80 + snow_halo * 0.30, 0.0, 1.0);
-        if (snow_alpha < 0.008) {
+        let snow_body = (1.0 - snow_r2) * (1.0 - snow_r2);
+        let snow_alpha = color.a * snow_body;
+        if (snow_alpha < 0.004) {
             discard;
         }
-        let snow_rgb = mix(color.rgb, vec3<f32>(1.28, 1.32, 1.38), snow_core * 0.75);
-        color = vec4<f32>(snow_rgb, snow_alpha);
+        color = vec4<f32>(color.rgb, snow_alpha);
     }
 "
     }
@@ -1377,7 +1656,15 @@ impl Modifier for SnowFlakeRenderModifier {
     }
 
     fn attributes(&self) -> Cow<'_, [Attribute]> {
-        Cow::Borrowed(&[Attribute::POSITION])
+        Cow::Borrowed(&[
+            Attribute::POSITION,
+            Attribute::VELOCITY,
+            Attribute::AGE,
+            Attribute::LIFETIME,
+            Attribute::SIZE,
+            Attribute::F32_0,
+            Attribute::F32_2,
+        ])
     }
 
     fn boxed_clone(&self) -> Box<dyn Modifier> {
@@ -1501,7 +1788,7 @@ pub fn build_weather_ceiling_texture(ceiling: &SkyCeilingMap) -> (Image, Vec4) {
     (make_image(bytes), Vec4::ZERO)
 }
 
-/// Cached GPU texture state for [`SkyCeilingMap`] and snow pre-fill state inside
+/// Cached GPU texture state for [`SkyCeilingMap`] and snow pre-fill / reset state inside
 /// [`tick_weather_particles`].
 #[derive(Debug, Default)]
 pub struct WeatherCeilingGpuCache {
@@ -1510,6 +1797,11 @@ pub struct WeatherCeilingGpuCache {
     dims: (usize, usize),
     last_viewer: Option<Vec3>,
     snow_prefill_remaining: f32,
+    /// Reset epoch stamped on new flakes; bumping it reaps every older flake (teleport).
+    snow_epoch: f32,
+    /// Seconds the snow emitter has been paused with the viewer deep indoors, while the flakes
+    /// already in the air kept landing.
+    snow_idle_secs: f32,
     cached_clip: Option<(IVec3, WeatherKind, WeatherClipVolume)>,
 }
 
@@ -1583,10 +1875,42 @@ pub fn compute_weather_clip_volume(
         kill_center,
         kill_half_size,
         active: active && config.intensity > 0.0,
+        mean_fall_height: mean_fall_height(ceiling, emitter_pos, radius, min_y),
     }
 }
 
+/// Mean height (Quake units) precipitation falls from `top` (Bevy Y-up) before reaching the
+/// [`SkyCeilingMap`] surface below, sampled over the square footprint of half-extent
+/// `half_extent` around it. Columns with no recorded surface fall to `floor_y`.
+#[must_use]
+pub fn mean_fall_height(ceiling: &SkyCeilingMap, top: Vec3, half_extent: f32, floor_y: f32) -> f32 {
+    const SAMPLES_PER_AXIS: usize = 12;
+    let deepest = (top.y - floor_y).max(64.0);
+    if !deepest.is_finite() || !half_extent.is_finite() {
+        return 64.0;
+    }
+    let step = 2.0 * half_extent / SAMPLES_PER_AXIS as f32;
+    let mut sum = 0.0;
+    for iz in 0..SAMPLES_PER_AXIS {
+        let z = top.z - half_extent + (iz as f32 + 0.5) * step;
+        for ix in 0..SAMPLES_PER_AXIS {
+            let x = top.x - half_extent + (ix as f32 + 0.5) * step;
+            let fall = ceiling
+                .ceiling_height_at(x, z)
+                .map_or(deepest, |surface_y| top.y - surface_y);
+            sum += fall.clamp(0.0, deepest);
+        }
+    }
+    (sum / (SAMPLES_PER_AXIS * SAMPLES_PER_AXIS) as f32).max(64.0)
+}
+
+/// Open column height (Quake units) [`weather_spawn_rate`] assumes for snow.
+pub const SNOW_REFERENCE_COLUMN_HEIGHT: f32 = 480.0;
+
 /// Computes the GPU precipitation spawn rate (particles / second) for `(kind, quality, intensity)`.
+///
+/// Snow is quoted for a [`SNOW_REFERENCE_COLUMN_HEIGHT`] column; the emitter uses
+/// [`snow_spawn_rate`] with the actual column height around the viewer.
 #[must_use]
 pub fn weather_spawn_rate(kind: WeatherKind, quality: VfxQuality, intensity: f32) -> f32 {
     let budget = (quality.weather_particle_budget() as f32) * intensity.clamp(0.0, 2.0);
@@ -1596,8 +1920,46 @@ pub fn weather_spawn_rate(kind: WeatherKind, quality: VfxQuality, intensity: f32
     match kind {
         WeatherKind::None => 0.0,
         WeatherKind::Rain => (budget / 0.90).clamp(1.0, 2800.0),
-        WeatherKind::Snow => (budget / 5.5).clamp(1.0, 720.0),
+        WeatherKind::Snow => snow_spawn_rate(
+            snow_flake_population(quality, intensity),
+            SNOW_REFERENCE_COLUMN_HEIGHT,
+        ),
     }
+}
+
+/// Number of snowflakes kept airborne around the viewer for `(quality, intensity)`.
+#[must_use]
+pub fn snow_flake_population(quality: VfxQuality, intensity: f32) -> f32 {
+    let budget = (quality.weather_particle_budget() as f32) * intensity.clamp(0.0, 2.0);
+    if budget.is_finite() && budget > 0.0 {
+        (budget * SNOW_FLAKES_PER_BUDGET).min(SNOW_EFFECT_CAPACITY as f32 * 0.95)
+    } else {
+        0.0
+    }
+}
+
+/// Spawn rate (flakes / second) at the top of a `column_height` tall column that keeps
+/// `population` flakes airborne: every flake falls the whole column, so the rate is the
+/// population divided by the mean time a flake takes to land.
+#[must_use]
+pub fn snow_spawn_rate(population: f32, column_height: f32) -> f32 {
+    if !population.is_finite() || population <= 0.0 {
+        return 0.0;
+    }
+    let column = if column_height.is_finite() {
+        column_height.max(64.0)
+    } else {
+        SNOW_REFERENCE_COLUMN_HEIGHT
+    };
+    (population * SNOW_MEAN_FALL_SPEED / column).max(1.0)
+}
+
+/// Ambient brightness of airborne snowflakes for a map's raw night factor (`0` daylight ..
+/// `1` deep night): flakes are lit by the sky, so they dim with it instead of glowing.
+#[must_use]
+pub fn snow_flake_light(night_factor: f32) -> f32 {
+    let night = crate::render::night::night_weight(night_factor);
+    1.0 + (SNOW_NIGHT_BRIGHTNESS - 1.0) * night
 }
 
 /// Builds the `bevy_hanabi` GPU [`EffectAsset`] for per-column ceiling-clipped rain streaks.
@@ -1701,57 +2063,52 @@ pub fn build_rain_effect() -> EffectAsset {
     .render(RainStreakRenderModifier)
 }
 
-/// Builds the `bevy_hanabi` GPU [`EffectAsset`] for per-column ceiling-clipped drifting snow.
+/// Builds the `bevy_hanabi` GPU [`EffectAsset`] for snowfall: flakes enter at the top of a
+/// viewer-centred square volume, drift down through turbulent air ([`SnowDriftModifier`]) and
+/// land on the ground or a roof ([`WeatherCeilingClipModifier`]).
 #[must_use]
 pub fn build_snow_effect() -> EffectAsset {
-    let mut color_gradient = Gradient::new();
-    color_gradient.add_key(0.0, Vec4::new(0.96, 0.98, 1.0, 0.0));
-    color_gradient.add_key(0.04, Vec4::new(0.98, 0.99, 1.0, 0.94));
-    color_gradient.add_key(0.86, Vec4::new(0.94, 0.97, 1.0, 0.88));
-    color_gradient.add_key(1.0, Vec4::new(0.94, 0.97, 1.0, 0.0));
-
     let writer = ExprWriter::new();
     let spawn_radius = writer.add_property("spawn_radius", DEFAULT_SNOW_SPAWN_RADIUS.into());
-    let spawn_column_height = writer.add_property("spawn_column_height", 480.0_f32.into());
+    let spawn_column_height =
+        writer.add_property("spawn_column_height", SNOW_REFERENCE_COLUMN_HEIGHT.into());
     let wind = writer.add_property("wind", Vec3::new(18.0, 0.0, 8.0).into());
     let kill_center = writer.add_property("kill_center", Vec3::ZERO.into());
     let kill_half_size = writer.add_property("kill_half_size", Vec3::splat(768.0).into());
     let ceiling_bounds = writer.add_property("ceiling_bounds", Vec4::ZERO.into());
+    let flake_epoch = writer.add_property("flake_epoch", 0.0_f32.into());
+    let flake_light = writer.add_property("flake_light", 1.0_f32.into());
 
-    let init_pos = SetPositionCircleModifier {
-        center: writer.lit(Vec3::ZERO).expr(),
-        axis: writer.lit(Vec3::Y).expr(),
-        radius: writer.prop(spawn_radius).expr(),
-        dimension: ShapeDimension::Volume,
-    };
-    let init_vel = SetAttributeModifier::new(
-        Attribute::VELOCITY,
+    // Uniform over the square footprint that `SnowDriftModifier` wraps flakes around.
+    let init_pos = SetAttributeModifier::new(
+        Attribute::POSITION,
         (writer
-            .lit(Vec3::new(-14.0, -62.0, -14.0))
-            .uniform(writer.lit(Vec3::new(14.0, -42.0, 14.0)))
-            + writer.prop(wind))
+            .lit(Vec3::new(-1.0, 0.0, -1.0))
+            .uniform(writer.lit(Vec3::new(1.0, 0.0, 1.0)))
+            * writer.prop(spawn_radius))
         .expr(),
     );
-    let init_size = SetAttributeModifier::new(
-        Attribute::SIZE,
-        writer
-            .lit(SNOW_FLAKE_SIZE_RANGE.0)
-            .uniform(writer.lit(SNOW_FLAKE_SIZE_RANGE.1))
-            .expr(),
-    );
+    let init_flake = SnowFlakeInitModifier {
+        wind: writer.prop(wind).expr(),
+        epoch: writer.prop(flake_epoch).expr(),
+        light: writer.prop(flake_light).expr(),
+    };
     let init_age = SetAttributeModifier::new(Attribute::AGE, writer.lit(0.0).expr());
     let init_lifetime = SetAttributeModifier::new(
         Attribute::LIFETIME,
-        writer.lit(4.2).uniform(writer.lit(6.8)).expr(),
+        writer
+            .lit(SNOW_FLAKE_LIFETIME_RANGE.0)
+            .uniform(writer.lit(SNOW_FLAKE_LIFETIME_RANGE.1))
+            .expr(),
     );
-    let update_drag = LinearDragModifier::new(writer.lit(0.25).expr());
-    let update_wind = AccelModifier::new(
-        (writer.prop(wind) * writer.lit(0.25) + writer.lit(Vec3::new(0.0, -12.0, 0.0))).expr(),
-    );
-    let kill_aabb = KillAabbModifier::new(
-        writer.prop(kill_center).expr(),
-        writer.prop(kill_half_size).expr(),
-    );
+    let update_drift = SnowDriftModifier {
+        wind: writer.prop(wind).expr(),
+        center: writer.prop(kill_center).expr(),
+        kill_half_size: writer.prop(kill_half_size).expr(),
+        half_extent: writer.prop(spawn_radius).expr(),
+        epoch: writer.prop(flake_epoch).expr(),
+        light: writer.prop(flake_light).expr(),
+    };
     let ceiling_bounds_expr = writer.prop(ceiling_bounds).expr();
     let spawn_column_height_expr = writer.prop(spawn_column_height).expr();
 
@@ -1783,19 +2140,11 @@ pub fn build_snow_effect() -> EffectAsset {
     .with_alpha_mode(HanabiAlphaMode::Blend)
     .init(init_pos)
     .init(init_column)
-    .init(init_vel)
-    .init(init_size)
+    .init(init_flake)
     .init(init_age)
     .init(init_lifetime)
-    .update(update_drag)
-    .update(update_wind)
-    .update(kill_aabb)
+    .update(update_drift)
     .update(ceiling_clip)
-    .render(ColorOverLifetimeModifier {
-        gradient: color_gradient,
-        blend: ColorBlendMode::Overwrite,
-        mask: ColorBlendMask::RGBA,
-    })
     .render(OrientModifier::new(OrientMode::FaceCameraPosition))
     .render(SnowFlakeRenderModifier)
 }
@@ -1847,7 +2196,12 @@ pub fn tick_weather_particles(
         Option<&mut EffectMaterial>,
     )>,
     legacy_particles: Query<Entity, With<WeatherParticle>>,
+    (compiled_emitters, hanabi_clock): (
+        Query<&CompiledParticleEffect, With<WeatherEmitter>>,
+        Option<Res<Time<EffectSimulation>>>,
+    ),
     occlusion: Option<Res<WorldViewOcclusion>>,
+    night: Option<Res<crate::render::night::NightLighting>>,
     mut ceiling_gpu: Local<WeatherCeilingGpuCache>,
 ) {
     for entity in &legacy_particles {
@@ -1860,6 +2214,7 @@ pub fn tick_weather_particles(
         }
         ceiling_gpu.last_viewer = None;
         ceiling_gpu.snow_prefill_remaining = 0.0;
+        ceiling_gpu.snow_idle_secs = 0.0;
         ceiling_gpu.cached_clip = None;
         return;
     }
@@ -1943,36 +2298,80 @@ pub fn tick_weather_particles(
         }
     };
     let spawn_radius = effective_spawn_radius(&config);
-    let spawn_column_height = clip.spawn_column_height();
+    let column_height = clip.spawn_column_height();
     let streak_scale = rain_streak_scale(config.drop_weight, config.wind);
-    let base_spawn_rate = weather_spawn_rate(config.kind, *quality, config.intensity);
+    let is_snow = config.kind == WeatherKind::Snow;
+    let snow_population = snow_flake_population(*quality, config.intensity);
+    let base_spawn_rate = if is_snow {
+        snow_spawn_rate(snow_population, clip.mean_fall_height)
+    } else {
+        weather_spawn_rate(config.kind, *quality, config.intensity)
+    };
     let active = clip.active && base_spawn_rate > 0.0;
 
     let has_matching_emitter = emitters
         .iter()
         .any(|(_, e, _, _, _, _)| e.kind == config.kind);
-    if config.kind == WeatherKind::Snow {
+    let dt = time
+        .as_deref()
+        .map_or(1.0 / 60.0, |t| crate::vfx::clamp_visual_dt(t.delta_secs()));
+    if is_snow {
         let jumped = ceiling_gpu
             .last_viewer
             .is_some_and(|prev| prev.distance(viewer) > spawn_radius * 0.5);
+        if jumped {
+            // A teleport: the flakes wrapped around the new position no longer match its
+            // terrain, so reap them all and fill the column afresh.
+            ceiling_gpu.snow_epoch = (ceiling_gpu.snow_epoch + 1.0) % 1024.0;
+        }
         if !has_matching_emitter || jumped {
             ceiling_gpu.snow_prefill_remaining = SNOW_PREFILL_DURATION_SEC;
+            ceiling_gpu.snow_idle_secs = 0.0;
+        } else if !active {
+            ceiling_gpu.snow_idle_secs += dt;
+        } else if ceiling_gpu.snow_idle_secs > 0.0 {
+            // Back from deep indoors: top the column up by the share of flakes that landed
+            // while nothing was spawning.
+            let landed = (ceiling_gpu.snow_idle_secs * SNOW_MEAN_FALL_SPEED
+                / clip.mean_fall_height.max(64.0))
+            .clamp(0.0, 1.0);
+            ceiling_gpu.snow_prefill_remaining = ceiling_gpu
+                .snow_prefill_remaining
+                .max(SNOW_PREFILL_DURATION_SEC * landed);
+            ceiling_gpu.snow_idle_secs = 0.0;
         }
     } else {
         ceiling_gpu.snow_prefill_remaining = 0.0;
+        ceiling_gpu.snow_idle_secs = 0.0;
     }
     ceiling_gpu.last_viewer = Some(viewer);
 
-    let effective_spawn_rate =
-        if config.kind == WeatherKind::Snow && active && ceiling_gpu.snow_prefill_remaining > 0.0 {
-            let dt = time
-                .as_deref()
-                .map_or(1.0 / 60.0, |t| crate::vfx::clamp_visual_dt(t.delta_secs()));
+    // Snow normally enters through a thin slab at the top of the column and falls all the way
+    // down; only a pre-fill burst seeds the whole column at once. The burst is timed from the
+    // moment the GPU effect starts consuming spawns (its pipelines compile asynchronously),
+    // otherwise it would be spent on an effect that cannot emit yet. Without the Hanabi plugin
+    // (headless) nothing ever reports readiness, so there is nothing to wait for.
+    let prefilling = is_snow && active && ceiling_gpu.snow_prefill_remaining > 0.0;
+    let emitter_ready = has_matching_emitter
+        && (hanabi_clock.is_none()
+            || compiled_emitters
+                .iter()
+                .all(CompiledParticleEffect::is_ready));
+    let effective_spawn_rate = if prefilling {
+        if emitter_ready {
             ceiling_gpu.snow_prefill_remaining = (ceiling_gpu.snow_prefill_remaining - dt).max(0.0);
-            (base_spawn_rate * 4.0).min(2800.0)
-        } else {
-            base_spawn_rate
-        };
+        }
+        (snow_population / SNOW_PREFILL_DURATION_SEC).max(base_spawn_rate)
+    } else {
+        base_spawn_rate
+    };
+    let spawn_column_height = if is_snow && !prefilling {
+        SNOW_SPAWN_SLAB_HEIGHT
+    } else {
+        column_height
+    };
+    let flake_epoch = ceiling_gpu.snow_epoch;
+    let flake_light = snow_flake_light(night.as_deref().map_or(0.0, |n| n.night_factor));
     let spawner_settings = SpawnerSettings::rate(effective_spawn_rate.max(0.0).into());
     let ceiling_bounds = ceiling_gpu.bounds;
     let ceiling_image = ceiling_gpu.image.clone();
@@ -2004,10 +2403,16 @@ pub fn tick_weather_particles(
                 spawn_column_height.into(),
             );
             let props = EffectProperties::set_if_changed(props, "wind", config.wind.into());
-            let props = if config.kind == WeatherKind::Rain {
-                EffectProperties::set_if_changed(props, "streak_scale", streak_scale.into())
-            } else {
-                props
+            let props = match config.kind {
+                WeatherKind::Rain => {
+                    EffectProperties::set_if_changed(props, "streak_scale", streak_scale.into())
+                }
+                WeatherKind::Snow => {
+                    let props =
+                        EffectProperties::set_if_changed(props, "flake_epoch", flake_epoch.into());
+                    EffectProperties::set_if_changed(props, "flake_light", flake_light.into())
+                }
+                WeatherKind::None => props,
             };
             let props =
                 EffectProperties::set_if_changed(props, "kill_center", clip.kill_center.into());
@@ -2049,8 +2454,13 @@ pub fn tick_weather_particles(
             ("kill_half_size".to_owned(), clip.kill_half_size.into()),
             ("ceiling_bounds".to_owned(), ceiling_bounds.into()),
         ];
-        if config.kind == WeatherKind::Rain {
-            prop_list.push(("streak_scale".to_owned(), streak_scale.into()));
+        match config.kind {
+            WeatherKind::Rain => prop_list.push(("streak_scale".to_owned(), streak_scale.into())),
+            WeatherKind::Snow => {
+                prop_list.push(("flake_epoch".to_owned(), flake_epoch.into()));
+                prop_list.push(("flake_light".to_owned(), flake_light.into()));
+            }
+            WeatherKind::None => {}
         }
         let props = EffectProperties::default().with_properties(prop_list);
         let mut ec = commands.spawn((
@@ -2835,6 +3245,21 @@ mod tests {
             "snow particle buffer capacity must be >= 4096 for Railgun D=2400 (got {})",
             snow_asset.capacity()
         );
+        for attr in [
+            Attribute::POSITION,
+            Attribute::VELOCITY,
+            Attribute::AGE,
+            Attribute::LIFETIME,
+            Attribute::SIZE,
+            Attribute::F32_0,
+            Attribute::F32_1,
+            Attribute::F32_2,
+        ] {
+            assert!(
+                snow_asset.particle_layout().contains(attr),
+                "snow particle layout must store {attr:?}"
+            );
+        }
         let snow = bevy_hanabi::EffectShaderSources::generate(&snow_asset, None, 0)
             .expect("snow shaders must generate cleanly");
         assert!(
@@ -2844,24 +3269,45 @@ mod tests {
         );
         assert!(
             snow.init_shader_source.contains("spawn_column_height"),
-            "snow init shader must distribute across full sky-to-ground column"
+            "snow init shader must distribute across the spawn_column_height slab / column"
         );
         assert!(
-            snow.init_shader_source.contains("particle.size"),
-            "snow init shader must randomize per-flake Attribute::SIZE"
+            snow.init_shader_source.contains("particle.size")
+                && snow.init_shader_source.contains("sfi_class"),
+            "snow init shader must give every flake its own size class"
+        );
+        assert!(
+            snow.init_shader_source.contains("flake_epoch"),
+            "snow init shader must stamp flakes with the emitter reset epoch"
         );
         assert!(
             snow.update_shader_source
                 .contains("textureLoad(material_texture_0")
         );
-        assert!(!snow.render_shader_source.contains("properties_array_index"));
         assert!(
-            snow.render_shader_source.contains("snow_core"),
-            "snow must render with crisp bright-core SnowFlakeRenderModifier"
+            snow.update_shader_source.contains("sd_eddy")
+                && snow.update_shader_source.contains("sd_flutter"),
+            "snow update shader must drift flakes through turbulent air"
         );
         assert!(
-            snow.render_shader_source.contains("snow_dist_scale"),
-            "snow vertex shader must apply mild distance size compensation"
+            snow.update_shader_source.contains("sd_wrapped"),
+            "snow update shader must wrap flakes around the viewer-centred volume"
+        );
+        assert!(
+            snow.update_shader_source.contains("flake_epoch")
+                && snow.update_shader_source.contains("flake_light"),
+            "snow update shader must read the reset epoch and ambient brightness"
+        );
+        assert!(!snow.render_shader_source.contains("properties_array_index"));
+        assert!(
+            snow.render_shader_source.contains("snow_body"),
+            "snow must render with the soft feathered SnowFlakeRenderModifier profile"
+        );
+        assert!(
+            snow.render_shader_source.contains("snow_coverage")
+                && snow.render_shader_source.contains("snow_scale")
+                && snow.render_shader_source.contains("snow_slide"),
+            "snow vertex shader must apply screen-space AA, near size easing and motion smear"
         );
         assert!(
             !snow.render_shader_source.contains("SoftPuffModifier"),
@@ -2931,16 +3377,41 @@ mod tests {
 
     #[test]
     fn railgun_snow_capacity_column_fill_and_prefill_burst() {
-        // 1. Capacity exceeds Railgun D=2400 steady-state demand (~2,880 active flakes).
-        let railgun_rate = weather_spawn_rate(WeatherKind::Snow, VfxQuality::Ultra, 1.2);
-        let steady_demand = railgun_rate * 5.5;
+        // 1. Capacity exceeds Railgun D=2400 airborne population (~5,760 flakes) and the spawn
+        //    rate replaces exactly the flakes that land.
+        let railgun_population = snow_flake_population(VfxQuality::Ultra, 1.2);
+        assert!((railgun_population - 2880.0 * SNOW_FLAKES_PER_BUDGET).abs() < 1.0);
         assert!(
-            (build_snow_effect().capacity() as f32) > steady_demand,
-            "snow capacity must exceed Railgun steady-state demand ({steady_demand})"
+            (build_snow_effect().capacity() as f32) > railgun_population,
+            "snow capacity must exceed Railgun airborne population ({railgun_population})"
+        );
+        assert!(
+            (build_snow_effect().capacity() as f32) > snow_flake_population(VfxQuality::Ultra, 2.0)
+        );
+        assert_eq!(snow_flake_population(VfxQuality::Ultra, 0.0), 0.0);
+        let rate_480 = snow_spawn_rate(railgun_population, 480.0);
+        assert!((rate_480 * 480.0 / SNOW_MEAN_FALL_SPEED - railgun_population).abs() < 1.0);
+        assert!(snow_spawn_rate(railgun_population, 960.0) < rate_480);
+        assert_eq!(snow_spawn_rate(0.0, 480.0), 0.0);
+        assert!(snow_spawn_rate(railgun_population, f32::NAN).is_finite());
+        assert!(
+            (weather_spawn_rate(WeatherKind::Snow, VfxQuality::Ultra, 1.2)
+                - snow_spawn_rate(railgun_population, SNOW_REFERENCE_COLUMN_HEIGHT))
+            .abs()
+                < 1e-3
         );
         const {
-            assert!(SNOW_FLAKE_SIZE_RANGE.0 >= 2.5 && SNOW_FLAKE_SIZE_RANGE.1 >= 5.0);
+            assert!(SNOW_FLAKE_SIZE_RANGE.0 >= 0.5 && SNOW_FLAKE_SIZE_RANGE.1 <= 4.0);
+            assert!(SNOW_FLAKE_SIZE_RANGE.0 < SNOW_FLAKE_SIZE_RANGE.1);
+            assert!(SNOW_FALL_SPEED_RANGE.0 < SNOW_MEAN_FALL_SPEED);
+            assert!(SNOW_MEAN_FALL_SPEED < SNOW_FALL_SPEED_RANGE.1);
+            // Flakes must outlive the fall down a very tall column instead of fading mid-air.
+            assert!(SNOW_FLAKE_LIFETIME_RANGE.0 * SNOW_FALL_SPEED_RANGE.0 >= 2000.0);
         }
+        // Flakes are lit by the sky: full brightness by day, dimmed on deep-night maps.
+        assert!((snow_flake_light(0.0) - 1.0).abs() < 1e-6);
+        assert!((snow_flake_light(1.0) - SNOW_NIGHT_BRIGHTNESS).abs() < 1e-6);
+        assert!((snow_flake_light(f32::NAN) - 1.0).abs() < 1e-6);
 
         // 2. Vertical column spans sky to ground and clips under bunker roofs.
         let bsp = minimal_bsp_with_roof_and_courtyard();
@@ -2974,15 +3445,28 @@ mod tests {
         assert!(init_wgsl.contains("wci_sample.r + 2.00"));
         assert!(init_wgsl.contains("frand() * wci_span"));
 
-        // 3. SnowFlakeRenderModifier uses crisp bright core and valid ascending smoothsteps.
+        // 3. SnowFlakeRenderModifier draws soft flecks that fade out before the volume edge.
         let snow_frag = SnowFlakeRenderModifier::fragment_code();
-        assert!(snow_frag.contains("snow_core"));
+        assert!(snow_frag.contains("snow_body"));
         assert!(!snow_frag.contains("pow("));
         let snow_vert = SnowFlakeRenderModifier::vertex_code();
-        assert!(snow_vert.contains("snow_dist_scale"));
-        assert!(snow_vert.contains("smoothstep(24.0, 68.0"));
+        assert!(snow_vert.contains("snow_min_width"));
+        assert!(snow_vert.contains("smoothstep(18.0, 60.0"));
+        assert!(snow_vert.contains("smoothstep(360.0, 530.0"));
+        const {
+            assert!(DEFAULT_SNOW_SPAWN_RADIUS >= 530.0);
+        }
+        let drift = SnowDriftModifier::update_code("W", "C", "K", "H", "E", "L");
+        assert!(drift.contains("let sd_wind = W;"));
+        assert!(drift.contains("let sd_floor_y = sd_center.y - K.y;"));
+        assert!(drift.contains("abs(particle.f32_1 - E) > 0.5"));
+        assert!(drift.contains("particle.f32_2 = L;"));
+        let flake_init = SnowFlakeInitModifier::init_code("W", "E", "L");
+        assert!(flake_init.contains("particle.f32_1 = E;"));
+        assert!(flake_init.contains("sfi_roll * sfi_roll * sfi_roll"));
 
-        // 4. Fresh snow emitter triggers a short pre-fill burst and settles to steady rate.
+        // 4. Fresh snow emitter fills the whole column in a short burst, then settles to the
+        //    top-of-column rate that replaces landing flakes.
         let mut app = App::new();
         app.init_resource::<Assets<EffectAsset>>()
             .insert_resource(snow_cfg)
@@ -2998,7 +3482,12 @@ mod tests {
         ));
         app.update();
 
-        let prefill_rate = (railgun_rate * 4.0).min(2800.0);
+        // The roofed bunker shortens the mean fall, so flakes land (and are replaced) sooner.
+        assert!(clip.mean_fall_height >= 64.0);
+        assert!(clip.mean_fall_height <= clip.spawn_column_height());
+        let railgun_rate = snow_spawn_rate(railgun_population, clip.mean_fall_height);
+        let prefill_rate = railgun_population / SNOW_PREFILL_DURATION_SEC;
+        assert!(prefill_rate > railgun_rate * 4.0);
         {
             let mut q = app
                 .world_mut()
@@ -3008,7 +3497,7 @@ mod tests {
             assert_eq!(spawner.settings, SpawnerSettings::rate(prefill_rate.into()));
         }
 
-        let settle_frames = (SNOW_PREFILL_DURATION_SEC * 60.0).ceil() as usize + 2;
+        let settle_frames = (SNOW_PREFILL_DURATION_SEC * 60.0).ceil() as usize + 3;
         for _ in 0..settle_frames {
             app.update();
         }

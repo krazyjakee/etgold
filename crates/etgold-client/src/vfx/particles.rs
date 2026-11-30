@@ -90,7 +90,8 @@ impl VfxQuality {
         }
     }
 
-    /// Maximum active ceiling-clipped rain/snow particles spawned around the viewer.
+    /// Budget of active ceiling-clipped rain/snow particles spawned around the viewer (snow
+    /// keeps `SNOW_FLAKES_PER_BUDGET` fine flakes airborne per unit).
     #[must_use]
     pub const fn weather_particle_budget(self) -> usize {
         match self {
