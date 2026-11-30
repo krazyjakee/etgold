@@ -202,7 +202,8 @@ jobs:
             $iscc = Get-Item "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           }
           if ($iscc) {
-            & $iscc "/DAppVersion=$env:APP_VERSION" "/DStageDir=$stage" "dist\windows\etgold.iss"
+            $stageAbs = (Resolve-Path $stage).Path
+            & $iscc "/DAppVersion=$env:APP_VERSION" "/DStageDir=$stageAbs" "dist\windows\etgold.iss"
             if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
             if ($env:WINDOWS_SIGN_AVAILABLE -eq 'true') {
               ./dist/sign-windows.ps1 -Required "${{ matrix.artifact }}-setup.exe"
