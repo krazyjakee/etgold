@@ -32,6 +32,7 @@ pub mod presets;
 pub mod shader_remap;
 pub mod sky;
 pub mod splash;
+pub mod sun_effects;
 pub mod viewmodel;
 pub mod visual_lab;
 pub mod weapons;
@@ -169,6 +170,7 @@ impl Plugin for EtRenderPlugin {
             visual_lab::crt::CrtMonitorPlugin,
             visual_lab::ray_tracing::RayTracingProbePlugin,
             night::NightLightingPlugin,
+            sun_effects::SunEffectsPlugin,
         ));
         if !app.is_plugin_added::<WireframePlugin>() {
             app.add_plugins(WireframePlugin::default());
