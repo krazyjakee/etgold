@@ -104,6 +104,49 @@ pub fn lightmap_texel_to_linear_hdr(rgb: [u8; 3], overbright_scale: f32) -> [f32
     c.map(|v| (v / 255.0).clamp(0.0, 1.0).powf(2.2))
 }
 
+/// Maximum linear HDR peak returned by [`lightmap_texel_to_linear_hdr_unclamped`] for strongly
+/// overbright Q3Map2 lightmap texels (`#11`). Keeps sunlit snow and desert sandstone punchy above
+/// `1.0` for HDR tonemapping without blowing out diffuse albedo or triggering bloom on walls.
+pub const LIGHTMAP_HDR_MAX_PEAK: f32 = 1.55;
+
+/// Half-saturation overflow excess (`max / 255 - 1`) for the smooth HDR overbright headroom curve
+/// in [`lightmap_texel_to_linear_hdr_unclamped`] (`#11`).
+const LIGHTMAP_HDR_OVERBRIGHT_KNEE: f32 = 1.25;
+
+/// Convert a single gamma-encoded Quake 3 lightmap RGB8 texel into linear HDR RGB, preserving
+/// hue and real HDR headroom above `1.0` (up to [`LIGHTMAP_HDR_MAX_PEAK`]) when `overbright_scale`
+/// overflows `255` (`#11`).
+///
+/// Below the `255` overflow point (shadows and midtones), this is identical to
+/// [`lightmap_texel_to_linear_hdr`]. Above `255`, the hue-normalized SDR base color is scaled by
+/// a smooth monotonic factor in `(1.0, LIGHTMAP_HDR_MAX_PEAK)` so sunlit snow and sandstone keep
+/// real HDR dynamic range in `ET Gold`, while `Classic` (`Q3_FLAG_ET_GAMMA_LIGHT`) divides out
+/// `max > 1.0` in `q3_enhanced.wgsl` to stay bit-faithful to stock ET:Legacy.
+#[inline]
+#[must_use]
+pub fn lightmap_texel_to_linear_hdr_unclamped(rgb: [u8; 3], overbright_scale: f32) -> [f32; 3] {
+    let scale = if overbright_scale.is_finite() {
+        overbright_scale.max(0.0)
+    } else {
+        DEFAULT_LIGHTMAP_OVERBRIGHT
+    };
+    let c = [
+        f32::from(rgb[0]) * scale,
+        f32::from(rgb[1]) * scale,
+        f32::from(rgb[2]) * scale,
+    ];
+    let max = c[0].max(c[1]).max(c[2]);
+    if max <= 255.0 {
+        return c.map(|v| (v / 255.0).clamp(0.0, 1.0).powf(2.2));
+    }
+    let norm = 255.0 / max;
+    let base = c.map(|v| ((v * norm) / 255.0).clamp(0.0, 1.0).powf(2.2));
+    let excess = (max / 255.0 - 1.0).max(0.0);
+    let headroom =
+        1.0 + (LIGHTMAP_HDR_MAX_PEAK - 1.0) * (excess / (excess + LIGHTMAP_HDR_OVERBRIGHT_KNEE));
+    base.map(|v| v * headroom)
+}
+
 /// Encode an IEEE 754 `f32` into an IEEE 754 binary16 (`f16`) bit pattern for `Rgba16Float`
 /// GPU textures without requiring an external crate.
 #[must_use]
@@ -212,6 +255,61 @@ fn lightmap_sampler(_label: &str) -> ImageSampler {
         mipmap_filter: ImageFilterMode::Linear,
         ..Default::default()
     })
+}
+
+/// Byte stride of an `Rgba16Float` pixel (`4 × 2` bytes).
+const F16_BYTES_PER_PIXEL: usize = 8;
+
+/// `Rgba16Float` little-endian encoding of `(1.0, 1.0, 1.0, 1.0)` (`0x3C00` per channel).
+const F16_WHITE_PIXEL: [u8; F16_BYTES_PER_PIXEL] = [0x00, 0x3C, 0x00, 0x3C, 0x00, 0x3C, 0x00, 0x3C];
+
+/// Appends one RGB8 lightmap texel as an `Rgba16Float` pixel with un-clamped HDR overbright
+/// headroom (see [`lightmap_texel_to_linear_hdr_unclamped`], `#11`).
+#[inline]
+fn push_lightmap_texel_f16(bytes: &mut Vec<u8>, rgb: [u8; 3], overbright_scale: f32) {
+    let linear = lightmap_texel_to_linear_hdr_unclamped(rgb, overbright_scale);
+    let one = f32_to_f16_bits(1.0);
+    for bits in [
+        f32_to_f16_bits(linear[0]),
+        f32_to_f16_bits(linear[1]),
+        f32_to_f16_bits(linear[2]),
+        one,
+    ] {
+        bytes.extend_from_slice(&bits.to_le_bytes());
+    }
+}
+
+/// `Rgba16Float` pixels of a 128×128 IBSP lightmap slab (missing texels are unit white).
+fn bsp_lightmap_f16_bytes(lightmap: &BspLightmap, overbright_scale: f32) -> Vec<u8> {
+    let pixel_count = LIGHTMAP_WIDTH * LIGHTMAP_HEIGHT;
+    let mut bytes = Vec::with_capacity(pixel_count * F16_BYTES_PER_PIXEL);
+    for idx in 0..pixel_count {
+        let base = idx * 3;
+        let rgb = match lightmap.data.get(base..base + 3) {
+            Some(px) => [px[0], px[1], px[2]],
+            None => [255, 255, 255],
+        };
+        push_lightmap_texel_f16(&mut bytes, rgb, overbright_scale);
+    }
+    bytes
+}
+
+/// Builds an `Rgba16Float` HDR lightmap [`Image`] from encoded half-float pixels (`#11`).
+fn lightmap_hdr_image(width: u32, height: u32, bytes: Vec<u8>, label: &str) -> Image {
+    let mut image = Image::new(
+        Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        bytes,
+        TextureFormat::Rgba16Float,
+        // Lightmaps are never read back on the CPU: drop the main-world copy after upload (#204).
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    image.sampler = lightmap_sampler(label);
+    image
 }
 
 /// Builds an `Rgba8UnormSrgb` lightmap [`Image`] from encoded pixels.
@@ -329,6 +427,45 @@ fn rgba_lightmap_srgb_bytes(rgba: &RgbaImage, overbright_scale: f32) -> (u32, u3
     (width, height, bytes)
 }
 
+/// Encodes an [`RgbaImage`] into `(width, height, Rgba16Float)` bytes with un-clamped HDR
+/// overbright headroom (`#11`), downscaling if either dimension exceeds
+/// [`MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM`] and using checked buffer sizing (`#360`).
+fn rgba_lightmap_f16_bytes(rgba: &RgbaImage, overbright_scale: f32) -> (u32, u32, Vec<u8>) {
+    let downscaled;
+    let src = if rgba.width() > MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM
+        || rgba.height() > MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM
+    {
+        let scale =
+            f64::from(MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM) / f64::from(rgba.width().max(rgba.height()));
+        let nw = ((f64::from(rgba.width()) * scale).round() as u32)
+            .clamp(1, MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM);
+        let nh = ((f64::from(rgba.height()) * scale).round() as u32)
+            .clamp(1, MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM);
+        downscaled = image::imageops::resize(rgba, nw, nh, image::imageops::FilterType::Triangle);
+        &downscaled
+    } else {
+        rgba
+    };
+    let width = src.width().clamp(1, MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM);
+    let height = src.height().clamp(1, MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM);
+    let Some(byte_len) = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(F16_BYTES_PER_PIXEL))
+    else {
+        return (1, 1, F16_WHITE_PIXEL.to_vec());
+    };
+    let mut bytes = Vec::with_capacity(byte_len);
+    for px in src.pixels() {
+        push_lightmap_texel_f16(&mut bytes, [px[0], px[1], px[2]], overbright_scale);
+    }
+    // Degenerate (0-sized) sources still yield a valid 1×1 unit-white half-float texel.
+    while bytes.len() + F16_BYTES_PER_PIXEL <= byte_len {
+        bytes.extend_from_slice(&F16_WHITE_PIXEL);
+    }
+    bytes.truncate(byte_len);
+    (width, height, bytes)
+}
+
 /// Decode an arbitrary-resolution RGB/RGBA external lightmap image (such as W:ET's
 /// `maps/<map>/lm_0000.tga` 512×512 lightmaps) into an `Rgba8UnormSrgb` Bevy [`Image`].
 #[must_use]
@@ -425,10 +562,13 @@ impl MapLightmaps {
 /// One packed atlas page: `(width, height, Rgba8UnormSrgb pixels)`.
 pub type LightmapAtlasPage = (u32, u32, Vec<u8>);
 
-/// Packs `slabs` (encoded 128×128 `Rgba8UnormSrgb` pixel buffers) into atlas page images,
-/// returning the pages and each slab's tile placement.
-#[must_use]
-pub fn pack_lightmap_atlas(slabs: &[Vec<u8>]) -> (Vec<LightmapAtlasPage>, Vec<LightmapTile>) {
+/// Packs fixed 128×128 lightmap slabs with arbitrary `bpp` (`4` for `Rgba8UnormSrgb`, `8` for
+/// `Rgba16Float`) into 2048²-capped atlas pages initialized with `fill_pixel`.
+fn pack_lightmap_atlas_with_bpp(
+    slabs: &[Vec<u8>],
+    bpp: usize,
+    fill_pixel: &[u8],
+) -> (Vec<LightmapAtlasPage>, Vec<LightmapTile>) {
     const TILE: usize = LIGHTMAP_WIDTH;
     let mut pages = Vec::new();
     let mut tiles = Vec::with_capacity(slabs.len());
@@ -436,16 +576,20 @@ pub fn pack_lightmap_atlas(slabs: &[Vec<u8>]) -> (Vec<LightmapAtlasPage>, Vec<Li
         let cols = chunk.len().min(LIGHTMAP_ATLAS_TILES_PER_ROW);
         let rows = chunk.len().div_ceil(LIGHTMAP_ATLAS_TILES_PER_ROW);
         let (width, height) = (cols * TILE, rows * LIGHTMAP_HEIGHT);
-        let mut pixels = vec![255_u8; width * height * 4];
+        let mut pixels = Vec::with_capacity(width * height * bpp);
+        for _ in 0..(width * height) {
+            pixels.extend_from_slice(fill_pixel);
+        }
+        let row_bytes = TILE * bpp;
         for (i, slab) in chunk.iter().enumerate() {
             let col = i % LIGHTMAP_ATLAS_TILES_PER_ROW;
             let row = i / LIGHTMAP_ATLAS_TILES_PER_ROW;
             for y in 0..LIGHTMAP_HEIGHT {
-                let src = y * TILE * 4;
-                let dst = ((row * LIGHTMAP_HEIGHT + y) * width + col * TILE) * 4;
+                let src = y * row_bytes;
+                let dst = ((row * LIGHTMAP_HEIGHT + y) * width + col * TILE) * bpp;
                 if let (Some(s), Some(d)) = (
-                    slab.get(src..src + TILE * 4),
-                    pixels.get_mut(dst..dst + TILE * 4),
+                    slab.get(src..src + row_bytes),
+                    pixels.get_mut(dst..dst + row_bytes),
                 ) {
                     d.copy_from_slice(s);
                 }
@@ -472,40 +616,56 @@ pub fn pack_lightmap_atlas(slabs: &[Vec<u8>]) -> (Vec<LightmapAtlasPage>, Vec<Li
     (pages, tiles)
 }
 
+/// Packs `slabs` (encoded 128×128 `Rgba8UnormSrgb` pixel buffers) into atlas page images,
+/// returning the pages and each slab's tile placement.
+#[must_use]
+pub fn pack_lightmap_atlas(slabs: &[Vec<u8>]) -> (Vec<LightmapAtlasPage>, Vec<LightmapTile>) {
+    pack_lightmap_atlas_with_bpp(slabs, 4, &[255_u8; 4])
+}
+
 /// Maximum dimension of a packed external lightmap atlas page (matches the 16 × 128 = 2048 px
 /// floor used for embedded IBSP slabs).
 pub const MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM: u32 =
     (LIGHTMAP_ATLAS_TILES_PER_ROW * LIGHTMAP_WIDTH) as u32;
 
-/// Sanitizes one raw `(width, height, rgba_bytes)` atlas input so every tile stays within
+/// Sanitizes one raw `(width, height, bytes)` atlas input so every tile stays within
 /// [`MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM`] without unchecked allocation (#360).
-fn sanitize_atlas_input(w: u32, h: u32, bytes: &[u8]) -> (u32, u32, Cow<'_, [u8]>) {
+fn sanitize_atlas_input_with_bpp<'a>(
+    w: u32,
+    h: u32,
+    bytes: &'a [u8],
+    bpp: usize,
+    fill_pixel: &[u8],
+) -> (u32, u32, Cow<'a, [u8]>) {
     let w = w.max(1);
     let h = h.max(1);
     if w <= MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM && h <= MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM {
         return (w, h, Cow::Borrowed(bytes));
     }
-    let expected = (w as usize)
-        .checked_mul(h as usize)
-        .and_then(|n| n.checked_mul(4));
-    if expected == Some(bytes.len())
-        && (bytes.len() as u64) <= MAX_EXTERNAL_LIGHTMAP_DECODE_ALLOC
-        && let Some(raw) = RgbaImage::from_raw(w, h, bytes.to_vec())
-    {
-        let capped = cap_external_lightmap_rgba(raw);
-        let (cw, ch) = capped.dimensions();
-        return (cw.max(1), ch.max(1), Cow::Owned(capped.into_raw()));
+    if bpp == 4 {
+        let expected = (w as usize)
+            .checked_mul(h as usize)
+            .and_then(|n| n.checked_mul(4));
+        if expected == Some(bytes.len())
+            && (bytes.len() as u64) <= MAX_EXTERNAL_LIGHTMAP_DECODE_ALLOC
+            && let Some(raw) = RgbaImage::from_raw(w, h, bytes.to_vec())
+        {
+            let capped = cap_external_lightmap_rgba(raw);
+            let (cw, ch) = capped.dimensions();
+            return (cw.max(1), ch.max(1), Cow::Owned(capped.into_raw()));
+        }
     }
     // Untrusted oversized/mismatched buffer: degrade safely to a 1×1 white texel instead of OOM.
-    (1, 1, Cow::Owned(vec![255_u8; 4]))
+    (1, 1, Cow::Owned(fill_pixel.to_vec()))
 }
 
-/// Shelf-packs variable-sized `Rgba8UnormSrgb` lightmaps (`(width, height, rgba_bytes)`) into
-/// atlas pages capped at [`MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM`]×[`MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM`],
-/// returning the packed pages and each input lightmap's tile placement in original index order.
-#[must_use]
-pub fn pack_rgba_lightmap_atlas(
+/// Shelf-packs variable-sized lightmap buffers with byte stride `bpp` (`4` for `Rgba8UnormSrgb`,
+/// `8` for `Rgba16Float`) into atlas pages capped at
+/// [`MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM`]×[`MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM`].
+fn pack_rgba_lightmap_atlas_with_bpp(
     inputs: &[(u32, u32, Vec<u8>)],
+    bpp: usize,
+    fill_pixel: &[u8],
 ) -> (Vec<LightmapAtlasPage>, Vec<LightmapTile>) {
     struct Shelf {
         y: u32,
@@ -525,7 +685,7 @@ pub fn pack_rgba_lightmap_atlas(
 
     let sanitized: Vec<(u32, u32, Cow<'_, [u8]>)> = inputs
         .iter()
-        .map(|(w, h, bytes)| sanitize_atlas_input(*w, *h, bytes))
+        .map(|(w, h, bytes)| sanitize_atlas_input_with_bpp(*w, *h, bytes, bpp, fill_pixel))
         .collect();
 
     let mut tiles = vec![
@@ -599,14 +759,15 @@ pub fn pack_rgba_lightmap_atlas(
         let page_idx = pages_out.len();
         let pw = page.width.clamp(1, MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM);
         let ph = page.height.clamp(1, MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM);
-        let byte_len = (pw as usize)
-            .checked_mul(ph as usize)
-            .and_then(|n| n.checked_mul(4))
-            .unwrap_or(4);
-        let mut pixels = vec![255_u8; byte_len];
+        let pixel_count = (pw as usize).checked_mul(ph as usize).unwrap_or(1);
+        let byte_len = pixel_count.checked_mul(bpp).unwrap_or(bpp);
+        let mut pixels = Vec::with_capacity(byte_len);
+        for _ in 0..(byte_len / bpp) {
+            pixels.extend_from_slice(fill_pixel);
+        }
         for (idx, ox, oy, w, h) in page.placements {
             let src = sanitized[idx].2.as_ref();
-            let row_bytes = (w as usize).saturating_mul(4);
+            let row_bytes = (w as usize).saturating_mul(bpp);
             for row in 0..(h as usize) {
                 let Some(s_off) = row.checked_mul(row_bytes) else {
                     break;
@@ -615,7 +776,7 @@ pub fn pack_rgba_lightmap_atlas(
                     .checked_add(row)
                     .and_then(|y| y.checked_mul(pw as usize))
                     .and_then(|off| off.checked_add(ox as usize))
-                    .and_then(|px| px.checked_mul(4))
+                    .and_then(|px| px.checked_mul(bpp))
                 else {
                     break;
                 };
@@ -640,8 +801,18 @@ pub fn pack_rgba_lightmap_atlas(
     (pages_out, tiles)
 }
 
+/// Shelf-packs variable-sized `Rgba8UnormSrgb` lightmaps (`(width, height, rgba_bytes)`) into
+/// atlas pages capped at [`MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM`]×[`MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM`],
+/// returning the packed pages and each input lightmap's tile placement in original index order.
+#[must_use]
+pub fn pack_rgba_lightmap_atlas(
+    inputs: &[(u32, u32, Vec<u8>)],
+) -> (Vec<LightmapAtlasPage>, Vec<LightmapTile>) {
+    pack_rgba_lightmap_atlas_with_bpp(inputs, 4, &[255_u8; 4])
+}
+
 /// Decodes raw external W:ET lightmap files (`maps/<map>/lm_0000.tga`…) into
-/// `(width, height, Rgba8UnormSrgb)` buffers ready for atlas packing.
+/// `(width, height, Rgba16Float)` HDR buffers ready for atlas packing (`#11`).
 fn decode_external_map_lightmap_buffers(
     bsp: &BspMap,
     vfs: &Vfs,
@@ -682,7 +853,7 @@ fn decode_external_map_lightmap_buffers(
             }
         }
         if let Some(rgba) = decoded {
-            buffers.push(rgba_lightmap_srgb_bytes(&rgba, overbright_scale));
+            buffers.push(rgba_lightmap_f16_bytes(&rgba, overbright_scale));
         } else {
             break;
         }
@@ -691,7 +862,8 @@ fn decode_external_map_lightmap_buffers(
 }
 
 /// Decodes the map's lightmaps into [`MapLightmaps`]: both embedded IBSP slabs and external
-/// W:ET lightmaps (`maps/<map>/lm_0000.tga`…) are packed into 2048²-capped atlas pages.
+/// W:ET lightmaps (`maps/<map>/lm_0000.tga`…) are packed into 2048²-capped `Rgba16Float` HDR
+/// atlas pages preserving real overbright headroom above `1.0` (`#11`).
 pub fn build_map_lightmaps<S: ImageSink + ?Sized>(
     bsp: &BspMap,
     vfs: &Vfs,
@@ -703,23 +875,30 @@ pub fn build_map_lightmaps<S: ImageSink + ?Sized>(
         let slabs: Vec<Vec<u8>> = bsp
             .lightmaps
             .iter()
-            .map(|lm| bsp_lightmap_srgb_bytes(lm, overbright_scale))
+            .map(|lm| bsp_lightmap_f16_bytes(lm, overbright_scale))
             .collect();
-        let (pages, tiles) = pack_lightmap_atlas(&slabs);
+        let (pages, tiles) =
+            pack_lightmap_atlas_with_bpp(&slabs, F16_BYTES_PER_PIXEL, &F16_WHITE_PIXEL);
         let pages = pages
             .into_iter()
             .map(|(w, h, pixels)| {
-                images.add_image(lightmap_image(w, h, pixels, "bsp_lightmap_atlas"))
+                images.add_image(lightmap_hdr_image(w, h, pixels, "bsp_lightmap_atlas"))
             })
             .collect();
         return MapLightmaps { pages, tiles };
     }
     let externals = decode_external_map_lightmap_buffers(bsp, vfs, map_name, overbright_scale);
-    let (pages, tiles) = pack_rgba_lightmap_atlas(&externals);
+    let (pages, tiles) =
+        pack_rgba_lightmap_atlas_with_bpp(&externals, F16_BYTES_PER_PIXEL, &F16_WHITE_PIXEL);
     let pages = pages
         .into_iter()
         .map(|(w, h, pixels)| {
-            images.add_image(lightmap_image(w, h, pixels, "bsp_external_lightmap_atlas"))
+            images.add_image(lightmap_hdr_image(
+                w,
+                h,
+                pixels,
+                "bsp_external_lightmap_atlas",
+            ))
         })
         .collect();
     MapLightmaps { pages, tiles }
@@ -1522,6 +1701,32 @@ fn parse_entity_light_color(ent: &BspEntity, warm_default: bool) -> [f32; 3] {
     }
 }
 
+/// Reference `q3map_sun` intensity corresponding to standard outdoor daylight (`1_650` base lux).
+const REFERENCE_SUN_INTENSITY: f32 = 150.0;
+
+/// Calibrated base directional sun illuminance (lux) at [`REFERENCE_SUN_INTENSITY`] (`#317`).
+const REFERENCE_SUN_BASE_LUX: f32 = 1_650.0;
+
+/// Maps a sky shader's raw `q3map_sun` / `q3map_sunExt` `intensity` to a calibrated base
+/// directional illuminance in lux before preset / mood multipliers (`#11`).
+///
+/// Spans the full dynamic range of stock and custom W:ET maps smoothly without flattening night
+/// and overcast maps onto a shared floor: stormy night (`radar = 10` → ~233 lux), moonlit night
+/// (`goldrush = 60` → ~739 lux), overcast (`railgun = 90` → ~1_043 lux, `battery = 140` → ~1_549),
+/// blazing desert (`oasis = 180` → ~1_954 lux), up to bright custom skies (`250` → ~2_662 lux,
+/// capped at `1.8×` reference).
+#[must_use]
+pub fn sun_base_illuminance_from_intensity(raw_intensity: f32) -> f32 {
+    let raw = if raw_intensity.is_finite() {
+        raw_intensity.max(0.0)
+    } else {
+        REFERENCE_SUN_INTENSITY
+    };
+    let normalized = raw / REFERENCE_SUN_INTENSITY;
+    let factor = (0.08 + 0.92 * normalized).clamp(0.08, 1.80);
+    REFERENCE_SUN_BASE_LUX * factor
+}
+
 /// Spawn the complete hybrid lighting setup for a loaded [`BspMap`]:
 /// - Calibrated real-time [`DirectionalLight`] with Cascaded Shadow Maps derived from `q3map_sun`
 /// - Budgeted pool of subtle atmospheric [`PointLight`]s from BSP entities
@@ -1563,16 +1768,9 @@ pub fn spawn_map_lighting(
                 norm_c.y.clamp(0.0, 1.0),
                 norm_c.z.clamp(0.0, 1.0),
             );
-            // Calibrate sun illuminance together with `AmbientLight` (`~0.90` linear) so shaded
-            // dynamic models (buildable crates, vehicles, characters) match adjacent lightmapped
-            // walls instead of double-darkening in shadow, while sunlit faces reach ~1.4x (#317).
-            let raw_intensity = if sun.intensity.is_finite() {
-                sun.intensity
-            } else {
-                150.0
-            };
-            let intensity_factor = (raw_intensity / 150.0).clamp(0.6, 1.5);
-            let base_lux = 1_650.0 * intensity_factor;
+            // Calibrate sun illuminance smoothly across stormy night -> blazing desert (#11) so
+            // each map retains distinct specular highlights and dynamic-model shadow contrast.
+            let base_lux = sun_base_illuminance_from_intensity(sun.intensity);
             let transform = sun_transform_from_zup_dir(sun.sun_direction_zup());
             tracing::info!(
                 yaw = sun.yaw_deg,
@@ -1628,9 +1826,10 @@ pub fn spawn_map_lighting(
             Visibility::Hidden
         };
         let pos_bevy = et_to_bevy_pos(light.origin_et);
-        // Scale luminous power to Quake units (1m ≈ 36 Quake units -> distance^2 is ~1300x larger)
-        // with diffuse enabled on lightmapped geometry so lamps illuminate both nearby walls and
-        // the ground beneath them instead of only adding specular highlights on close walls.
+        // Scale luminous power to Quake units (1m ≈ 36 units -> distance^2 is ~1300x larger).
+        // Static BSP `light`/`corona` emitters are already baked into the BSP lightmap, so keep
+        // `affects_lightmapped_mesh_diffuse: false` to provide specular highlights on wet/metallic
+        // surfaces and illuminate dynamic models/players without double-lighting baked walls (#4).
         let lumens = (light.radius_et * light.radius_et * 360.0).clamp(6_000_000.0, 120_000_000.0);
 
         let base_color = Color::srgb(light.color_rgb[0], light.color_rgb[1], light.color_rgb[2]);
@@ -1660,7 +1859,7 @@ pub fn spawn_map_lighting(
                     range: light.radius_et,
                     radius: 28.0,
                     shadow_maps_enabled: false,
-                    affects_lightmapped_mesh_diffuse: true,
+                    affects_lightmapped_mesh_diffuse: false,
                     ..default()
                 },
                 Transform::from_translation(pos_bevy),
@@ -2315,5 +2514,182 @@ mod tests {
             .extension
             .params;
         assert_eq!(t.exp_info.x, 0);
+    }
+
+    #[test]
+    fn lightmap_hdr_unclamped_preserves_midtones_hue_and_overbright_headroom() {
+        let scale = DEFAULT_LIGHTMAP_OVERBRIGHT;
+        assert_eq!(
+            lightmap_texel_to_linear_hdr_unclamped([0, 0, 0], scale),
+            [0.0, 0.0, 0.0]
+        );
+        // Below overflow (max * 4 <= 255): bit-identical to SDR helper.
+        assert_eq!(
+            lightmap_texel_to_linear_hdr_unclamped([16, 32, 48], scale),
+            lightmap_texel_to_linear_hdr([16, 32, 48], scale)
+        );
+        // Above overflow: monotonic HDR headroom > 1.0 bounded by LIGHTMAP_HDR_MAX_PEAK.
+        let mid_bright = lightmap_texel_to_linear_hdr_unclamped([128, 128, 128], scale);
+        let peak = lightmap_texel_to_linear_hdr_unclamped([255, 255, 255], scale);
+        assert!(mid_bright[0] > 1.0 && mid_bright[0] < peak[0]);
+        assert!(peak[0] > 1.3 && peak[0] <= LIGHTMAP_HDR_MAX_PEAK);
+
+        // Hue-preserving: dividing out `max > 1.0` (as Classic does in-shader) recovers the exact
+        // SDR hue-normalized texel.
+        let warm_hdr = lightmap_texel_to_linear_hdr_unclamped([180, 90, 45], scale);
+        let warm_sdr = lightmap_texel_to_linear_hdr([180, 90, 45], scale);
+        assert!(warm_hdr[0] > 1.0);
+        for c in 0..3 {
+            assert!((warm_hdr[c] / warm_hdr[0] - warm_sdr[c]).abs() < 1e-5);
+        }
+
+        // Non-finite / negative scales degrade safely without NaNs.
+        let nan_safe = lightmap_texel_to_linear_hdr_unclamped([128, 64, 32], f32::NAN);
+        assert!(nan_safe.iter().all(|v| v.is_finite()) && nan_safe[0] > 1.0);
+        assert_eq!(
+            lightmap_texel_to_linear_hdr_unclamped([255, 255, 255], -2.0),
+            [0.0, 0.0, 0.0]
+        );
+    }
+
+    #[test]
+    fn build_map_lightmaps_emits_rgba16_float_hdr_atlas_with_overbright_headroom() {
+        let mut bsp = two_cell_lightgrid_bsp();
+        bsp.lightmaps.push(BspLightmap {
+            data: vec![180; LIGHTMAP_BYTES],
+        });
+        let vfs = Vfs::mount(etgold_vfs::VfsConfig::default()).expect("empty vfs");
+        let mut images = Assets::<Image>::default();
+        let lm = build_map_lightmaps(
+            &bsp,
+            &vfs,
+            "maps/fueldump.bsp",
+            &mut images,
+            DEFAULT_LIGHTMAP_OVERBRIGHT,
+        );
+        assert_eq!(lm.pages.len(), 1);
+        assert_eq!(lm.tiles.len(), 1);
+        let img = images.get(&lm.pages[0]).expect("hdr atlas page");
+        assert_eq!(img.texture_descriptor.format, TextureFormat::Rgba16Float);
+        let data = img.data.as_ref().expect("atlas bytes");
+        assert_eq!(
+            data.len(),
+            LIGHTMAP_WIDTH * LIGHTMAP_HEIGHT * F16_BYTES_PER_PIXEL
+        );
+        let r_bits = u16::from_le_bytes([data[0], data[1]]);
+        let a_bits = u16::from_le_bytes([data[6], data[7]]);
+        let expected =
+            lightmap_texel_to_linear_hdr_unclamped([180, 180, 180], DEFAULT_LIGHTMAP_OVERBRIGHT);
+        assert_eq!(r_bits, f32_to_f16_bits(expected[0]));
+        assert!(
+            r_bits > f32_to_f16_bits(1.0),
+            "overbright snow lightmap texel must exceed 1.0 linear HDR"
+        );
+        assert_eq!(a_bits, f32_to_f16_bits(1.0));
+    }
+
+    #[test]
+    fn sun_base_illuminance_spans_stock_maps_monotonically() {
+        let dark = sun_base_illuminance_from_intensity(0.0);
+        let radar = sun_base_illuminance_from_intensity(10.0);
+        let goldrush = sun_base_illuminance_from_intensity(60.0);
+        let railgun = sun_base_illuminance_from_intensity(90.0);
+        let fueldump = sun_base_illuminance_from_intensity(120.0);
+        let battery = sun_base_illuminance_from_intensity(140.0);
+        let reference = sun_base_illuminance_from_intensity(150.0);
+        let oasis = sun_base_illuminance_from_intensity(180.0);
+        let bright_custom = sun_base_illuminance_from_intensity(250.0);
+        let capped = sun_base_illuminance_from_intensity(600.0);
+
+        assert!(dark > 0.0 && dark < radar);
+        assert!(radar < goldrush && goldrush < railgun && railgun < fueldump);
+        assert!(fueldump < battery && battery < reference && reference < oasis);
+        assert!(oasis < bright_custom && bright_custom < capped);
+        assert!((reference - 1_650.0).abs() < 1e-3);
+        assert!(
+            radar < 400.0,
+            "stormy night radar should stay dim, got {radar}"
+        );
+        assert!(
+            goldrush < 900.0,
+            "moonlit goldrush should stay cool/dim, got {goldrush}"
+        );
+        assert!(
+            oasis > 1_800.0,
+            "desert oasis sun should be strong, got {oasis}"
+        );
+        assert!((sun_base_illuminance_from_intensity(f32::NAN) - 1_650.0).abs() < 1e-3);
+        assert_eq!(sun_base_illuminance_from_intensity(-40.0), dark);
+    }
+
+    #[test]
+    fn spawn_map_lighting_disables_lightmapped_diffuse_on_static_point_lights() {
+        let mut bsp = two_cell_lightgrid_bsp();
+        bsp.shaders.push(etgold_bsp::BspShader {
+            name: "textures/skies/goldrush_sky".to_owned(),
+            surface_flags: 0,
+            content_flags: 0,
+        });
+        bsp.entities = etgold_bsp::parse_entities(
+            r#"{
+"classname" "light"
+"origin" "16 32 64"
+"light" "250"
+}
+{
+"classname" "corona"
+"origin" "80 32 64"
+"scale" "2"
+"_color" "1 0.8 0.5"
+}
+"#,
+        )
+        .expect("entities");
+
+        let mut shaders = ShaderLibrary::new();
+        shaders.add_script(
+            r"
+            textures/skies/goldrush_sky
+            {
+                surfaceparm sky
+                q3map_sun 0.78 0.84 1.0 60 120 45
+            }
+            ",
+        );
+
+        let mut app = App::new();
+        let settings = RenderSettings::default();
+        let mut ambient = GlobalAmbientLight::default();
+        let mut shadow_map = DirectionalLightShadowMap::default();
+        {
+            let mut commands = app.world_mut().commands();
+            spawn_map_lighting(
+                &mut commands,
+                &bsp,
+                &shaders,
+                &settings,
+                &mut ambient,
+                &mut shadow_map,
+            );
+        }
+        app.world_mut().flush();
+
+        let world = app.world_mut();
+        let mut point_q = world.query::<(&MapPointLight, &PointLight)>();
+        let points: Vec<_> = point_q.iter(world).collect();
+        assert_eq!(points.len(), 2);
+        for (_, light) in points {
+            assert!(
+                !light.affects_lightmapped_mesh_diffuse,
+                "static BSP MapPointLights must not double-light baked walls (#4)"
+            );
+        }
+
+        let mut sun_q = world.query::<(&MapSunLight, &DirectionalLight)>();
+        let (sun_meta, dir_light) = sun_q.single(world).expect("map sun");
+        assert!(!dir_light.affects_lightmapped_mesh_diffuse);
+        assert!(
+            (sun_meta.base_illuminance - sun_base_illuminance_from_intensity(60.0)).abs() < 1e-3
+        );
     }
 }

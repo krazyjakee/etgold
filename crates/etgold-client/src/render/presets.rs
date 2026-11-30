@@ -161,6 +161,10 @@ impl VisualPreset {
             Self::EtGold => PresetProfile {
                 hdr_enabled: true,
                 bloom_intensity: Some(0.18),
+                // Neutral zero-toe-crush display transform: stays identity through Gold Rush
+                // night shadows & midtones (avoiding Khronos PBR Neutral's 0.04 dark toe crush)
+                // while rolling off un-clamped HDR lightmap peaks (> 1.0) and specular smoothly
+                // once paired with Additive bloom (#11).
                 tonemapping: Tonemapping::TonyMcMapface,
                 deband_dither: DebandDither::Enabled,
                 // Medium (8 spp + spatial denoise) cuts SSAO GPU sample work 2.25x at 1440p while
@@ -176,7 +180,10 @@ impl VisualPreset {
                 cascade_count: 3,
                 shadow_max_distance: ULTRA_SHADOW_MAX_DISTANCE,
                 sun_illuminance_scale: 1.10,
-                lightmap_exposure: 1.2 * ET_UNIT_LIGHT_EXPOSURE,
+                // Calibrated with Additive bloom (zero non-blooming darkening) + Rgba16Float HDR
+                // overbright headroom so Gold Rush blacks/midtones match Classic while Fuel Dump
+                // snow and Oasis sandstone retain bright, saturated highlights (#11).
+                lightmap_exposure: 1.08 * ET_UNIT_LIGHT_EXPOSURE,
                 ambient_brightness: 940.0,
                 water_quality: 1.0,
                 max_point_lights: 32,
@@ -443,19 +450,39 @@ pub fn sun_cascade_config(profile: &PresetProfile) -> CascadeShadowConfig {
     .build()
 }
 
-/// Construct a calibrated [`Bloom`] component for the given intensity.
+/// Scale mapping user-facing `r_bloomIntensity` (default `0.18`) to Bevy's additive [`Bloom`]
+/// intensity (`~0.10` at default) so only true >1.0 HDR highlights gently bloom without creating
+/// wide glare clouds around sconces and doorway lamps (#4, #11).
+pub const BLOOM_INTENSITY_SCALE: f32 = 0.55;
+
+/// Linear HDR prefilter threshold for [`make_bloom`]; paired with [`BLOOM_PREFILTER_SOFTNESS`]
+/// (`knee = 0.25`) so pixels at or below `1.0` linear never leak into bloom (#4, #11).
+pub const BLOOM_PREFILTER_THRESHOLD: f32 = 1.25;
+
+/// Soft-knee fraction for [`BloomPrefilter::threshold_softness`] (`threshold - knee = 1.0`).
+pub const BLOOM_PREFILTER_SOFTNESS: f32 = 0.20;
+
+/// Construct a calibrated [`Bloom`] component for the given user-facing `intensity`
+/// (`r_bloomIntensity`, default `0.18` -> `~0.10` effective additive bloom).
 #[must_use]
 pub fn make_bloom(intensity: f32) -> Bloom {
+    let effective = if intensity.is_finite() {
+        (intensity.clamp(0.0, 1.0) * BLOOM_INTENSITY_SCALE).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     Bloom {
-        intensity,
-        low_frequency_boost: 0.6,
-        low_frequency_boost_curvature: 0.9,
+        intensity: effective,
+        low_frequency_boost: 0.28,
+        low_frequency_boost_curvature: 0.80,
         high_pass_frequency: 1.0,
         prefilter: BloomPrefilter {
-            threshold: 0.9,
-            threshold_softness: 0.35,
+            threshold: BLOOM_PREFILTER_THRESHOLD,
+            threshold_softness: BLOOM_PREFILTER_SOFTNESS,
         },
-        composite_mode: BloomCompositeMode::EnergyConserving,
+        // Additive compositing is required when `prefilter.threshold > 0` so non-blooming
+        // pixels are never dimmed by `(1 - intensity)` (#11).
+        composite_mode: BloomCompositeMode::Additive,
         ..Bloom::NATURAL
     }
 }
@@ -1117,14 +1144,17 @@ mod tests {
         assert_eq!(*app.world().get::<Msaa>(cam).unwrap(), Msaa::Off);
         assert!(app.world().get::<Fxaa>(cam).is_none());
 
-        // 4. r_bloomIntensity drives camera Bloom component.
+        // 4. r_bloomIntensity drives camera Bloom component (scaled by `BLOOM_INTENSITY_SCALE`).
         app.world_mut()
             .resource_mut::<CvarStore>()
             .0
             .set_f32("r_bloomIntensity", 0.65)
             .unwrap();
         app.update();
-        assert!((app.world().get::<Bloom>(cam).unwrap().intensity - 0.65).abs() < 1e-4);
+        assert!(
+            (app.world().get::<Bloom>(cam).unwrap().intensity - make_bloom(0.65).intensity).abs()
+                < 1e-4
+        );
 
         app.world_mut()
             .resource_mut::<CvarStore>()
@@ -1421,6 +1451,43 @@ mod tests {
                 .resolution
                 .scale_factor_override(),
             Some(0.75)
+        );
+    }
+
+    #[test]
+    fn make_bloom_targets_hdr_highlights_without_darkening_ldr_scene() {
+        let et_gold = VisualPreset::EtGold.profile();
+        let default_cvar = et_gold.bloom_intensity.expect("ET Gold enables bloom");
+        let bloom = make_bloom(default_cvar);
+        assert!(
+            bloom.prefilter.threshold > 1.0,
+            "bloom threshold must exceed 1.0 HDR so LDR walls never bloom"
+        );
+        let knee_start = bloom.prefilter.threshold * (1.0 - bloom.prefilter.threshold_softness);
+        assert!(
+            knee_start >= 1.0 - 1e-5,
+            "bloom soft-knee must start at or above 1.0 linear, got {knee_start}"
+        );
+        assert!(
+            bloom.low_frequency_boost <= 0.35,
+            "low_frequency_boost must stay tight to avoid wide lamp haze, got {}",
+            bloom.low_frequency_boost
+        );
+        assert_eq!(
+            bloom.composite_mode,
+            BloomCompositeMode::Additive,
+            "prefiltered bloom must composite additively so non-blooming pixels never darken"
+        );
+        assert!(
+            (0.08..=0.12).contains(&bloom.intensity),
+            "default ET Gold bloom intensity should calibrate to ~0.10, got {}",
+            bloom.intensity
+        );
+        assert_eq!(make_bloom(f32::NAN).intensity, 0.0);
+        assert_eq!(et_gold.tonemapping, Tonemapping::TonyMcMapface);
+        assert_eq!(
+            VisualPreset::Classic.profile().tonemapping,
+            Tonemapping::None
         );
     }
 }

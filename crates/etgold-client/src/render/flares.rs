@@ -405,14 +405,14 @@ pub fn corona_billboard_bundle(
 /// private material is only rewritten past a `1e-3` change, so this is visually identical).
 const FLARE_FULL_INTENSITY: f32 = 1.0 - 1e-3;
 
-/// Linear radiance multiplier for the corona's warm incandescent core; kept below `1.0` so
-/// `unlit: true` additive billboards glow softly without flooding streetlamp corridors into
-/// heavy HDR bloom (e.g. `goldrush`).
-const CORONA_HDR_GAIN: f32 = 0.50;
+/// Linear radiance multiplier for the corona's warm incandescent core; kept compact so
+/// `unlit: true` additive billboards read as crisp bulbs without flooding dark night plaster
+/// into wide hazy glare discs or heavy bloom (e.g. `goldrush`, #4).
+const CORONA_HDR_GAIN: f32 = 0.36;
 
-/// Quad scale factor relative to [`flare_world_half_size`]: slightly tighter than ET's full
-/// square extent so wide streetlamp coronas (`scale 2`) stay focused around the fixture.
-const CORONA_HALO_EXPANSION: f32 = 0.72;
+/// Quad scale factor relative to [`flare_world_half_size`]: tightly hugs the lamp fixture so
+/// `scale 2` streetlamp / sconce coronas never wash over adjacent stonework (#4).
+const CORONA_HALO_EXPANSION: f32 = 0.52;
 
 /// Pull toward the eye (ET units) so the glow clears the lamp bulb/hood surface without
 /// detaching from the fixture like a floating billboard at close range.
@@ -444,24 +444,24 @@ fn flare_material(color: Vec3, intensity: f32, texture: &Handle<Image>) -> Stand
 }
 
 /// Physically-inspired layered radial halo profile in linear radiance `[0, 1]` at normalized
-/// quad coordinates `(dx, dy)` in `[-1, 1]`: hot incandescent Gaussian core + soft inner optical
-/// glare + wide exponential atmospheric scattering falloff + subtle diffraction glint, windowed
-/// smoothly to exact zero at `r = 1.0`.
+/// quad coordinates `(dx, dy)` in `[-1, 1]`: crisp incandescent Gaussian core + tight inner
+/// optical glow + steep exponential atmospheric falloff + subtle diffraction glint, windowed
+/// smoothly to exact zero at `r = 1.0` so dark night walls never pick up a hazy outer disc (#4).
 #[must_use]
 pub fn corona_halo_radiance(dx: f32, dy: f32) -> f32 {
     let r = (dx * dx + dy * dy).sqrt();
     if r >= 1.0 {
         return 0.0;
     }
-    let edge = ((1.0 - r) / 0.25).clamp(0.0, 1.0);
+    let edge = ((1.0 - r) / 0.30).clamp(0.0, 1.0);
     let window = edge * edge * (3.0 - 2.0 * edge);
-    let core = (-r * r * 155.0).exp();
-    let inner = (-r * r * 34.0).exp();
-    let halo = (-r * 8.2).exp();
-    let glint = ((-dx.abs() * 28.0).exp() * (-dy * dy * 420.0).exp()
-        + (-dy.abs() * 28.0).exp() * (-dx * dx * 420.0).exp())
-        * 0.02;
-    ((core * 0.815 + inner * 0.14 + halo * 0.045 + glint) * window).clamp(0.0, 1.0)
+    let core = (-r * r * 200.0).exp();
+    let inner = (-r * r * 52.0).exp();
+    let halo = (-r * 10.5).exp();
+    let glint = ((-dx.abs() * 34.0).exp() * (-dy * dy * 480.0).exp()
+        + (-dy.abs() * 34.0).exp() * (-dx * dx * 480.0).exp())
+        * 0.01;
+    ((core * 0.852 + inner * 0.11 + halo * 0.018 + glint) * window).clamp(0.0, 1.0)
 }
 
 fn linear_to_srgb_u8(linear: f32) -> u8 {
@@ -1309,12 +1309,27 @@ mod tests {
     fn simulated_corona_profile_has_bright_core_smooth_halo_and_zero_edge() {
         let center = corona_halo_radiance(0.0, 0.0);
         let mid_core = corona_halo_radiance(0.15, 0.0);
-        let outer_halo = corona_halo_radiance(0.45, 0.0);
+        let near_halo = corona_halo_radiance(0.30, 0.0);
+        let outer_halo = corona_halo_radiance(0.50, 0.0);
+        let far_halo = corona_halo_radiance(0.80, 0.0);
         let edge = corona_halo_radiance(1.0, 0.0);
         let corner = corona_halo_radiance(0.85, 0.85);
         assert!((center - 1.0).abs() < 1e-5, "hot core center = {center}");
-        assert!(mid_core > outer_halo && outer_halo > 0.001 && outer_halo < 0.02);
-        assert!(mid_core < center);
+        assert!(mid_core > near_halo && near_halo > outer_halo && outer_halo > far_halo);
+        assert!(
+            mid_core < center && mid_core > 0.02,
+            "tight inner core = {mid_core}"
+        );
+        assert!(
+            outer_halo < 5e-4 && far_halo < 1e-5,
+            "outer halo must stay tightly suppressed to prevent night-plaster haze (#4): \
+             r=0.50 -> {outer_halo}, r=0.80 -> {far_halo}"
+        );
+        // Added linear radiance at r = 0.50 must encode to < 2/255 sRGB on dark plaster.
+        assert!(
+            linear_to_srgb_u8(outer_halo * CORONA_HDR_GAIN) <= 1,
+            "outer halo sRGB code on black should be negligible"
+        );
         assert_eq!(edge, 0.0, "quad edge must be exact zero");
         assert_eq!(corner, 0.0, "quad corner must be exact zero");
 
