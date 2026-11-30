@@ -320,13 +320,14 @@ pub fn sync_visual_lab_materials_system(
     let water_fx = settings.water_quality() > 0.05;
     let (water_fog_rgb, water_fog_density) = fog_state
         .water
+        .map(crate::render::fog::sanitize_underwater_fog)
         .map(|wf| {
             let lin = Color::srgb(wf.color.x, wf.color.y, wf.color.z).to_linear();
             let dens = match wf.mode {
                 crate::render::fog::FogMode::Linear { end, .. } => {
-                    (1.0 / end.max(64.0)).clamp(0.002, 0.05)
+                    (1.0 / end.max(64.0)).clamp(0.002, 0.018)
                 }
-                crate::render::fog::FogMode::Exponential { density } => density.clamp(0.002, 0.05),
+                crate::render::fog::FogMode::Exponential { density } => density.clamp(0.002, 0.018),
             };
             (Vec3::new(lin.red, lin.green, lin.blue), dens)
         })

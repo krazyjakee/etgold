@@ -5744,6 +5744,7 @@ mod tests {
                 deform_aabb: None,
                 casts_shadows: true,
                 shadow_only_material: None,
+                is_liquid_submodel: false,
             }],
         );
         app.insert_resource(loaded);

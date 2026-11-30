@@ -16,8 +16,8 @@ use etgold_bsp::BspMap;
 use etgold_physics::{CONTENTS_LAVA, CONTENTS_SLIME, CONTENTS_WATER, ClipMap};
 use etgold_shader::{FogParms, FogVars, ShaderLibrary};
 
-use super::bsp_loader::{LoadedMapAssets, MapVfsResource};
-use super::coords::bevy_to_et_pos;
+use super::bsp_loader::{InlineLiquidVolume, LoadedMapAssets, MapVfsResource};
+use super::coords::{bevy_to_et_pos, et_to_bevy_pos};
 use crate::vfx::MapFogSettings;
 
 /// Fog falloff in world units (ET `glfog_t` modes).
@@ -408,6 +408,9 @@ pub struct GlobalFogState {
     pub underwater: bool,
     /// Specific liquid medium containing the viewer (`Water` / `Slime` / `Lava` / `None`).
     pub submersion_medium: SubmersionMedium,
+    /// Estimated Bevy-space Y elevation of the liquid surface directly above the camera while
+    /// submerged (`None` in air or when no surface was found within [`MAX_SUBMERSION_PROBE_DEPTH`]).
+    pub water_surface_y: Option<f32>,
     /// Localized BSP fog volumes (`LUMP_FOGS` entries with `brushNum >= 0`, #279).
     pub volumes: Vec<FogVolume>,
     /// Fog of the volume containing the viewer (fogs the whole view while inside it).
@@ -480,6 +483,7 @@ impl GlobalFogState {
         self.water = water;
         self.underwater = false;
         self.submersion_medium = SubmersionMedium::None;
+        self.water_surface_y = None;
         self.inside_volume = None;
         self.pending_transition_ms = None;
     }
@@ -672,7 +676,9 @@ pub fn refresh_map_fog_system(
 }
 
 /// Tracks whether the main camera is underwater (`CONTENTS_WATER | CONTENTS_SLIME |
-/// CONTENTS_LAVA`, `CG_CalcViewValues`) and which localized fog volume contains it.
+/// CONTENTS_LAVA`, `CG_CalcViewValues`) across both worldspawn (`*0`) and active inline liquid
+/// brush submodels (e.g. Oasis `script_mover` water pools & tunnels), and which localized fog
+/// volume contains it.
 ///
 /// Like ET's `RDF_UNDERWATER`, this is independent of `waterfogvars`: maps without a water fog
 /// colour (e.g. *Battery*) still report submersion (Visual Lab underwater FX, `#196`), while
@@ -681,6 +687,7 @@ pub fn refresh_map_fog_system(
 /// Runs in `PostUpdate` after every camera writer and before transform propagation (#214), so
 /// it reads the root camera's current-frame `Transform` rather than last frame's
 /// `GlobalTransform`.
+#[allow(clippy::type_complexity)]
 pub fn update_underwater_system(
     collision: Res<MapCollision>,
     cameras: Query<
@@ -691,25 +698,76 @@ pub fn update_underwater_system(
             Without<crate::render::multiview::MultiviewCamera>,
         ),
     >,
+    liquid_volumes: Query<(&InlineLiquidVolume, &Transform, Option<&Visibility>)>,
     mut fog: ResMut<GlobalFogState>,
+    mut inv_liquids: Local<Vec<(usize, bevy::math::Affine3A)>>,
 ) {
-    let cam_et = cameras
-        .iter()
-        .next()
-        .map(|cam| bevy_to_et_pos(cam.translation));
+    let cam_bevy = cameras.iter().next().map(|cam| cam.translation);
+    let cam_et = cam_bevy.map(bevy_to_et_pos);
+    inv_liquids.clear();
+    if collision.clip.is_some() && cam_et.is_some() {
+        for (vol, tf, vis) in &liquid_volumes {
+            if matches!(vis, Some(Visibility::Hidden)) {
+                continue;
+            }
+            let aff = tf.compute_affine();
+            if aff.matrix3.determinant().abs() > 1e-6 {
+                inv_liquids.push((vol.model_index, aff.inverse()));
+            }
+        }
+    }
     let medium = match (collision.clip.as_ref(), cam_et) {
-        (Some(clip), Some(p)) => submersion_medium(clip.point_contents(p, 0)),
+        (Some(clip), Some(p)) => {
+            submersion_medium(point_contents_with_liquids(clip, p, &inv_liquids))
+        }
         _ => SubmersionMedium::None,
     };
     let underwater = medium != SubmersionMedium::None;
-    if fog.underwater != underwater || fog.submersion_medium != medium {
+    let next_surface_y = if underwater
+        && let (Some(clip), Some(p_et), Some(p_bevy)) = (collision.clip.as_ref(), cam_et, cam_bevy)
+    {
+        estimate_submersion_depth_with_liquids(clip, p_et, &inv_liquids)
+            .filter(|&d| d < MAX_SUBMERSION_PROBE_DEPTH)
+            .map(|d| p_bevy.y + d)
+    } else {
+        None
+    };
+    // Hysteresis prevents per-frame material uniform churn while swimming inside one pool.
+    let surface_y_changed = match (fog.water_surface_y, next_surface_y) {
+        (None, None) => false,
+        (Some(prev), Some(next)) => (next - prev).abs() > 4.0,
+        _ => true,
+    };
+    if fog.underwater != underwater || fog.submersion_medium != medium || surface_y_changed {
         fog.underwater = underwater;
         fog.submersion_medium = medium;
+        if surface_y_changed {
+            fog.water_surface_y = next_surface_y;
+        }
     }
     let inside = cam_et.and_then(|p| fog.volumes.iter().find(|v| v.contains(p)).map(|v| v.spec));
     if fog.inside_volume != inside {
         fog.inside_volume = inside;
     }
+}
+
+/// Evaluates combined BSP `CONTENTS_*` at ET Z-up point `pos_et` across worldspawn (`*0`) and
+/// any active inline liquid brush submodels (`(model_index, inverse_bevy_affine)`).
+#[must_use]
+pub fn point_contents_with_liquids(
+    clip: &ClipMap,
+    pos_et: glam::Vec3,
+    inline_liquids: &[(usize, bevy::math::Affine3A)],
+) -> u32 {
+    let mut contents = clip.point_contents(pos_et, 0);
+    if !inline_liquids.is_empty() {
+        let pos_bevy = et_to_bevy_pos(pos_et);
+        for &(model_idx, inv_affine) in inline_liquids {
+            let local_et = bevy_to_et_pos(inv_affine.transform_point3(pos_bevy));
+            contents |= clip.point_contents(local_et, model_idx);
+        }
+    }
+    contents
 }
 
 /// `CG_CalcViewValues` `RDF_UNDERWATER`: the view point is in water, slime or lava.
@@ -740,30 +798,57 @@ pub const MAX_SUBMERSION_PROBE_DEPTH: f32 = 256.0;
 /// probes and binary refinement.
 #[must_use]
 pub fn estimate_submersion_depth(clip: &ClipMap, pos_et: glam::Vec3) -> f32 {
+    estimate_submersion_depth_with_liquids(clip, pos_et, &[]).unwrap_or(MAX_SUBMERSION_PROBE_DEPTH)
+}
+
+/// Like [`estimate_submersion_depth`], also testing active inline liquid brush submodels, and
+/// returning `None` when the camera stays submerged all the way up to
+/// [`MAX_SUBMERSION_PROBE_DEPTH`].
+#[must_use]
+pub fn estimate_submersion_depth_with_liquids(
+    clip: &ClipMap,
+    pos_et: glam::Vec3,
+    inline_liquids: &[(usize, bevy::math::Affine3A)],
+) -> Option<f32> {
     const STEPS: [f32; 5] = [16.0, 40.0, 80.0, 144.0, MAX_SUBMERSION_PROBE_DEPTH];
     let mut lo = 0.0_f32;
     let mut hi = None;
     for step in STEPS {
         let probe = glam::Vec3::new(pos_et.x, pos_et.y, pos_et.z + step);
-        if !is_submerged(clip.point_contents(probe, 0)) {
+        if !is_submerged(point_contents_with_liquids(clip, probe, inline_liquids)) {
             hi = Some(step);
             break;
         }
         lo = step;
     }
-    let Some(mut hi) = hi else {
-        return MAX_SUBMERSION_PROBE_DEPTH;
-    };
-    for _ in 0..4 {
+    let mut hi = hi?;
+    for _ in 0..6 {
         let mid = 0.5 * (lo + hi);
         let probe = glam::Vec3::new(pos_et.x, pos_et.y, pos_et.z + mid);
-        if is_submerged(clip.point_contents(probe, 0)) {
+        if is_submerged(point_contents_with_liquids(clip, probe, inline_liquids)) {
             lo = mid;
         } else {
             hi = mid;
         }
     }
-    0.5 * (lo + hi)
+    Some(0.5 * (lo + hi))
+}
+
+/// Sanitizes anomalously dense exponential `waterfogvars` values (e.g. Oasis `siwa_water`'s
+/// `waterfogvars ( 0.11 0.13 0.15 ) 0.2`, where raw `exp(-0.2 * z)` turns 99% opaque at 23 units
+/// and blinds the underwater view) into a physically usable exponential density while preserving
+/// authored linear water fogs and normal per-unit exponential densities (`<= 0.02`) verbatim.
+#[must_use]
+pub fn sanitize_underwater_fog(spec: FogSpec) -> FogSpec {
+    match spec.mode {
+        FogMode::Exponential { density } if density.is_finite() && density > 0.02 => FogSpec {
+            color: spec.color,
+            mode: FogMode::Exponential {
+                density: (density * 0.025).clamp(0.002, 0.008),
+            },
+        },
+        _ => spec,
+    }
 }
 
 /// An in-flight `CS_FOGVARS` / `CS_GLOBALFOGVARS` transition.
@@ -872,7 +957,7 @@ pub fn sync_global_fog_system(
             SubmersionMedium::Slime | SubmersionMedium::Lava if water_quality > 0.0 => {
                 medium.default_fog().or(fog.water)
             }
-            _ => fog.water.or_else(|| {
+            _ => fog.water.map(sanitize_underwater_fog).or_else(|| {
                 (water_quality > 0.0)
                     .then(|| medium.default_fog())
                     .flatten()
@@ -922,6 +1007,18 @@ mod tests {
         })
         .expect("exp fog");
         assert_eq!(exp.mode, FogMode::Exponential { density: 0.2 });
+        // Oasis `siwa_water` `waterfogvars (0.11 0.13 0.15) 0.2` is sanitized to usable density
+        // while preserving normal per-unit exponential densities (<= 0.02).
+        assert!(matches!(
+            sanitize_underwater_fog(exp).mode,
+            FogMode::Exponential { density } if (density - 0.005).abs() < 1e-6
+        ));
+        let normal_exp = FogSpec::from_fog_vars(&FogVars {
+            color: Vec3::splat(0.2),
+            value: 0.004,
+        })
+        .expect("normal exp fog");
+        assert_eq!(sanitize_underwater_fog(normal_exp), normal_exp);
         assert!(
             FogSpec::from_fog_vars(&FogVars {
                 color: Vec3::ONE,

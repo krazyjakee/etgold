@@ -90,8 +90,10 @@ struct Q3EnhancedUniform {
     flags: u32,
     // Night lighting amount, 0..=65535 fixed point (`r_expNightLighting`, shared by all materials).
     night_q: u32,
-    _pad1: u32,
-    _pad2: u32,
+    // Bevy-space Y elevation of the liquid surface above a submerged camera (valid when
+    // `fog_info.z > 0u && water_surface_valid != 0u`).
+    water_surface_y: f32,
+    water_surface_valid: u32,
     // CPU-evaluated base stage rgbGen (rgb) / alphaGen (a) multiplier
     base_color_mod: vec4<f32>,
     // x = ET unit light scale (lightmap exposure), y = active layer count
@@ -757,7 +759,11 @@ fn q3_layer_src(
 // fog) and OpenGL `GL_LINEAR` / `GL_EXP` forward-Z fog (`fogvars`, `CS_FOGVARS`, underwater fog).
 // CPU mirror: `global_fog_alpha` in `render/fog.rs`.
 @if(!PREPASS_PIPELINE && DISTANCE_FOG)
-fn q3_global_fog_alpha(world_pos: vec3<f32>) -> vec3<f32> {
+fn q3_global_fog_alpha(
+    world_pos: vec3<f32>,
+    water_surface_y: f32,
+    clip_at_surface: bool,
+) -> vec3<f32> {
     if fog.mode == 0u || fog.base_color.a <= 0.0 {
         return vec3<f32>(0.0);
     }
@@ -765,7 +771,14 @@ fn q3_global_fog_alpha(world_pos: vec3<f32>) -> vec3<f32> {
         view.world_from_view[2].xyz,
         vec3<f32>(0.0, 0.0, -1.0),
     );
-    let forward_z = max(dot(world_pos - view.world_position, view_forward), 0.0);
+    var forward_z = max(dot(world_pos - view.world_position, view_forward), 0.0);
+    if clip_at_surface {
+        let dy = world_pos.y - view.world_position.y;
+        if world_pos.y > water_surface_y && dy > 1e-3 {
+            let t_water = clamp((water_surface_y - view.world_position.y) / dy, 0.0, 1.0);
+            forward_z *= t_water;
+        }
+    }
     if fog.mode == 1u {
         let span = max(fog.be.y - fog.be.x, 1e-4);
         let s = (forward_z - fog.be.x) / span;
@@ -2694,6 +2707,7 @@ fn fragment(
     // `VIEW_TRANSMISSION_TEXTURE` is active we perform our own physically-based water
     // refraction, Beer-Lambert absorption, above-water caustics, SSR, and shoreline foam.
     var water_hq_active = false;
+    var water_from_below = false;
     var water_orig_albedo = pbr_input.material.base_color;
     var water_wave_slope = vec2<f32>(0.0);
     var water_wave_height = 0.5;
@@ -2809,30 +2823,32 @@ fn fragment(
             }
 
 @if(!PREPASS_PIPELINE && VIEW_TRANSMISSION_TEXTURE) {
-            water_hq_active = true;
-            // Compute SSR before `apply_pbr_lighting` so `specular_occlusion` can attenuate
-            // IBL cubemap reflections wherever screen-space geometry is reflected cleanly.
+            if ((*q3).flags & Q3_FLAG_ALPHA_MASK) == 0u {
+                water_hq_active = true;
+                // Compute SSR before `apply_pbr_lighting` so `specular_occlusion` can attenuate
+                // IBL cubemap reflections wherever screen-space geometry is reflected cleanly.
 @if(DEPTH_PREPASS) {
-            if water_horiz_mask > 0.2 && pbr_input.N.y > 0.0 && (exp_flags & Q3_EXP_WATER_SSR) != 0u {
-                let full_size = vec2<f32>(textureDimensions(view_transmission_texture));
-                var refl_dir = reflect(-pbr_input.V, pbr_input.N);
-                refl_dir.y = max(refl_dir.y, 0.015);
-                refl_dir = normalize(refl_dir);
-                let ssr = q3_water_ssr(
-                    in.world_position.xyz,
-                    refl_dir,
-                    in.position.xy,
-                    full_size,
-                    water_view_z,
-                );
-                water_ssr_col = ssr.rgb;
-                water_ssr_conf = ssr.a * water_horiz_mask;
-                pbr_input.specular_occlusion *= (1.0 - water_ssr_conf * 0.85);
-            }
+                if water_horiz_mask > 0.2 && pbr_input.N.y > 0.0 && (exp_flags & Q3_EXP_WATER_SSR) != 0u {
+                    let full_size = vec2<f32>(textureDimensions(view_transmission_texture));
+                    var refl_dir = reflect(-pbr_input.V, pbr_input.N);
+                    refl_dir.y = max(refl_dir.y, 0.015);
+                    refl_dir = normalize(refl_dir);
+                    let ssr = q3_water_ssr(
+                        in.world_position.xyz,
+                        refl_dir,
+                        in.position.xy,
+                        full_size,
+                        water_view_z,
+                    );
+                    water_ssr_col = ssr.rgb;
+                    water_ssr_conf = ssr.a * water_horiz_mask;
+                    pbr_input.specular_occlusion *= (1.0 - water_ssr_conf * 0.85);
+                }
 }
-            // Zero diffuse albedo during `apply_pbr_lighting` so it produces pure shadow-mapped
-            // specular glints (sun + dynamic point lights + IBL) without double-lighting water body.
-            pbr_input.material.base_color = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+                // Zero diffuse albedo during `apply_pbr_lighting` so it produces pure shadow-mapped
+                // specular glints (sun + dynamic point lights + IBL) without double-lighting water body.
+                pbr_input.material.base_color = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+            }
 }
 @else {
             // Fallback path when `VIEW_TRANSMISSION_TEXTURE` is unavailable: upgraded wave normals,
@@ -2888,8 +2904,10 @@ fn fragment(
                 water_alpha = clamp(water_alpha + shore_foam * 0.26, 0.0, 0.98) * smoothstep(0.0, 2.0, shore_depth);
             }
 
-            let viewing_from_below = (uw_medium > 0u || (*q3).exp_sky_tint.a > 0.5) && pbr_input.V.y < -0.02;
+            let viewing_from_below = (uw_medium > 0u || (*q3).exp_sky_tint.a > 0.5 || (!is_front && in.world_normal.y > 0.35))
+                && pbr_input.V.y < -0.02;
             if viewing_from_below {
+                water_from_below = true;
                 let uw_n = normalize(vec3<f32>(ripple.x * 1.35, 1.0, ripple.y * 1.35));
                 let up_cos = clamp(dot(-pbr_input.V, uw_n), 0.0, 1.0);
                 let snell_open = smoothstep(0.54, 0.74, up_cos);
@@ -3519,8 +3537,10 @@ fn fragment(
             col = vec3<f32>(water_foam_amt) * water_foam_col;
         }
 
-        let viewing_from_below = (uw_medium > 0u || (*q3).exp_sky_tint.a > 0.5) && pbr_input.V.y < -0.02;
+        let viewing_from_below = (uw_medium > 0u || (*q3).exp_sky_tint.a > 0.5 || (!is_front && in.world_normal.y > 0.35))
+            && pbr_input.V.y < -0.02;
         if viewing_from_below {
+            water_from_below = true;
             // Snell's window: water-to-air critical angle is ~48.6 deg (cos ~0.661).
             // Inside the cone, refract the live above-water world (`bg_col`) attenuated only by
             // camera-to-surface water distance; outside, show shimmering Total Internal Reflection.
@@ -3529,7 +3549,7 @@ fn fragment(
             let snell_open = smoothstep(0.54, 0.74, up_cos);
             let rim_d = (up_cos - 0.65) * 9.0;
             let snell_rim = exp(-(rim_d * rim_d));
-            let cam_trans = exp(-min(cam_dist, 512.0) * sigma * 0.55);
+            let cam_trans = exp(-min(cam_dist, 512.0) * sigma * 0.45);
             let refracted_above = bg_col * cam_trans + deep_scatter * (vec3<f32>(1.0) - cam_trans) * 0.45;
             let tir_wave = 0.78 + 0.44 * water_wave_height + water_wave_crest * 0.35;
             let tir_col = (deep_scatter * 1.35 + sky_fb * 0.14) * tir_wave
@@ -3589,10 +3609,16 @@ fn fragment(
         || (pbr_input.material.flags & pbr_types::STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT) != 0u;
     pbr_input.material.flags = pbr_input.material.flags
         & (~pbr_types::STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT);
-    let in_water_debug = ((*q3).flags & Q3_FLAG_IS_WATER) != 0u && (*q3).fog_info.w != 0u;
-    if fog.mode != 0u && !in_water_debug {
+    let skip_water_fog = ((*q3).flags & Q3_FLAG_IS_WATER) != 0u
+        && ((*q3).fog_info.w != 0u || (water_hq_active && water_from_below));
+    let clip_uw_fog = uw_medium > 0u && (*q3).water_surface_valid != 0u;
+    if fog.mode != 0u && !skip_water_fog {
         if ((*q3).flags & Q3_FLAG_ADDITIVE_FOG) != 0u {
-            let fog_alpha = q3_global_fog_alpha(in.world_position.xyz);
+            let fog_alpha = q3_global_fog_alpha(
+                in.world_position.xyz,
+                (*q3).water_surface_y,
+                clip_uw_fog,
+            );
             if any(fog_alpha > vec3<f32>(0.0)) {
                 let lit_g = q3_srgb_encode(out.color.rgb);
                 out.color = vec4<f32>(
@@ -3601,7 +3627,11 @@ fn fragment(
                 );
             }
         } else if wants_global_fog {
-            let fog_alpha = q3_global_fog_alpha(in.world_position.xyz);
+            let fog_alpha = q3_global_fog_alpha(
+                in.world_position.xyz,
+                (*q3).water_surface_y,
+                clip_uw_fog,
+            );
             if any(fog_alpha > vec3<f32>(0.0)) {
                 let lit_g = q3_srgb_encode(out.color.rgb);
                 let fog_g = q3_srgb_encode(fog.base_color.rgb);

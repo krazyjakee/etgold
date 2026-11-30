@@ -777,6 +777,10 @@ fn parses_all_pak0_shaders_when_local_etlegacy_present() {
         .expect("textures/skies/sd_goldrush missing");
     assert!(goldrush_sky.is_sky());
     assert!(goldrush_sky.sun_light.is_some());
+    assert_eq!(
+        goldrush_sky.sun_shader.as_deref(),
+        Some("textures/skies_sd/full_moon2")
+    );
     assert!(goldrush_sky.sky_parms.is_some());
     assert!(goldrush_sky.stages.len() >= 3);
 
