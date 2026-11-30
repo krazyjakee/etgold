@@ -139,6 +139,7 @@ impl Plugin for EtBridgePlugin {
                     net_loop::route_cgame_output_system,
                     viewmodels::sync_view_models_system,
                     world::sync_live_entities_system,
+                    world::spin_offline_brushes_system,
                     world::sync_live_camera_system,
                 )
                     .chain()

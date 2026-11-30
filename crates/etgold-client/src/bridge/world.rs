@@ -58,8 +58,8 @@ use crate::render::weapons::{
 };
 use crate::render::{
     CharacterAnimState, CharacterCache, DEFAULT_CAMERA_NEAR, FreeCamController, InlineBrushModel,
-    MapVfsResource, SkyPortalCamera, TextureCache, et_angles_to_bevy_quat, et_to_bevy_pos,
-    spawn_player_character, tag_transform_to_bevy,
+    MapVfsResource, OfflineSpin, SkyPortalCamera, TextureCache, et_angles_to_bevy_quat,
+    et_to_bevy_pos, spawn_player_character, tag_transform_to_bevy,
 };
 use crate::ui::CvarStore;
 use crate::ui::state::{DevToolsState, InspectedEntity, UiOverlays};
@@ -2069,6 +2069,26 @@ pub struct LiveBrushQueries<'w, 's> {
     >,
     added: Query<'w, 's, (), (Added<InlineBrushModel>, Without<LiveEntity>)>,
     instances: LiveBrushInstanceQuery<'w, 's>,
+}
+
+/// Spins BSP-placed brush movers left rotating at match start (`setrotation` / `START_ON`
+/// `func_rotating`: Battery's lighthouse beam, radar dish and fans) while no live server or demo
+/// drives entity poses (offline `/map`, Map Explore). Live snapshots own the pose otherwise.
+pub fn spin_offline_brushes_system(
+    frame: Res<LiveFrame>,
+    time: Res<Time>,
+    mut spinners: Query<
+        (&OfflineSpin, &mut Transform),
+        (With<InlineBrushModel>, Without<LiveEntity>),
+    >,
+) {
+    if frame.active {
+        return;
+    }
+    let elapsed = time.elapsed_secs_f64();
+    for (spin, mut transform) in &mut spinners {
+        transform.rotation = spin.rotation_at(elapsed);
+    }
 }
 
 /// Bevy rotation for a model whose local ET forward (`+X`) should face `angles_deg`.
@@ -5745,6 +5765,7 @@ mod tests {
                 casts_shadows: true,
                 shadow_only_material: None,
                 is_liquid_submodel: false,
+                light_beams: Vec::new(),
             }],
         );
         app.insert_resource(loaded);

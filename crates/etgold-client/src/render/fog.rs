@@ -308,7 +308,13 @@ pub fn blend_global_fog_display_space(linear_rgb: Vec3, spec: &FogSpec, forward_
 
 /// Attenuates an additive (`AlphaMode::Add`) colour toward black in display (sRGB gamma) space
 /// using the same forward-Z fog factor (`Q3_FLAG_ADDITIVE_FOG`, matching ET's
-/// `glFogfv(GL_FOG_COLOR, {0,0,0,1})` on additive stages, #1).
+/// `glFogfv(GL_FOG_COLOR, {0,0,0,1})` on additive stages, #1), returning the linear increment
+/// to add to the HDR target (mirror of the `Q3_FLAG_ADDITIVE_FOG` branch of `q3_enhanced.wgsl`).
+///
+/// ET adds in gamma space; a linear-space add over a bright fogged backdrop is several times
+/// fainter. Anything behind the fragment is at least as deep, so its display colour is at least
+/// `fog_srgb * alpha`: the glow is added on top of that lower bound in display space and the
+/// linear difference returned (never brighter than ET; plain attenuation for black fog).
 #[must_use]
 pub fn attenuate_additive_fog_display_space(
     linear_rgb: Vec3,
@@ -319,8 +325,15 @@ pub fn attenuate_additive_fog_display_space(
     if alpha <= 0.0 {
         return linear_rgb;
     }
-    let lit_srgb = srgb_encode_vec3(linear_rgb);
-    srgb_decode_vec3(lit_srgb * (1.0 - alpha))
+    let lit_srgb = srgb_encode_vec3(linear_rgb) * (1.0 - alpha);
+    // `FogSpec::color` is already display-space (see `blend_global_fog_display_space`).
+    let fog_srgb = if spec.color.is_finite() {
+        spec.color.clamp(Vec3::ZERO, Vec3::ONE)
+    } else {
+        Vec3::ZERO
+    };
+    let behind_srgb = fog_srgb * alpha;
+    (srgb_decode_vec3(behind_srgb + lit_srgb) - srgb_decode_vec3(behind_srgb)).max(Vec3::ZERO)
 }
 
 /// Liquid medium containing the viewer camera (`CONTENTS_WATER` / `CONTENTS_SLIME` /
@@ -1488,5 +1501,16 @@ mod tests {
         let att_far = attenuate_additive_fog_display_space(beam_lin, &railgun, 2560.0);
         assert!(att_mid.x > 0.0 && att_mid.x < beam_lin.x);
         assert_eq!(att_far, Vec3::ZERO);
+
+        // Over the fogged backdrop the glow keeps more of its gamma-space contrast than a plain
+        // linear add of the attenuated colour (Battery's distant lighthouse beam), but never
+        // exceeds ET's gamma-space add over that backdrop.
+        let alpha_mid = global_fog_alpha(&railgun, 1280.0);
+        let plain = srgb_decode_vec3(Vec3::splat(0.8) * (1.0 - alpha_mid));
+        assert!(att_mid.x > plain.x);
+        let behind = railgun.color * alpha_mid;
+        let et_add = srgb_decode_vec3(behind + Vec3::splat(0.8) * (1.0 - alpha_mid))
+            - srgb_decode_vec3(behind);
+        assert!((att_mid - et_add).length() < 1e-5);
     }
 }

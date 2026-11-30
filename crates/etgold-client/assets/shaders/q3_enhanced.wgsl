@@ -3880,9 +3880,20 @@ fn fragment(
                 clip_uw_fog,
             );
             if any(fog_alpha > vec3<f32>(0.0)) {
-                let lit_g = q3_srgb_encode(out.color.rgb);
+                // ET adds the fogged glow onto a gamma-space framebuffer; our HDR target blends
+                // in linear, where the same addition over a bright fogged backdrop is several
+                // times fainter (Battery's distant lighthouse beam against grey fog). Whatever
+                // lies behind this fragment is at least as deep, so its display colour is at
+                // least `fog_g * fog_alpha`: add the glow on top of that lower bound in display
+                // space and emit the linear difference. Never brighter than ET; unchanged when
+                // the fog colour is black.
+                let lit_g = q3_srgb_encode(out.color.rgb) * (vec3<f32>(1.0) - fog_alpha);
+                let behind_g = q3_srgb_encode(fog.base_color.rgb) * fog_alpha;
                 out.color = vec4<f32>(
-                    q3_srgb_decode(lit_g * (vec3<f32>(1.0) - fog_alpha)),
+                    max(
+                        q3_srgb_decode(behind_g + lit_g) - q3_srgb_decode(behind_g),
+                        vec3<f32>(0.0),
+                    ),
                     out.color.a,
                 );
             }

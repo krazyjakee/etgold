@@ -18,6 +18,7 @@ pub mod fog;
 pub mod freecam;
 pub mod gamemodels;
 pub mod image_quality;
+pub mod light_beams;
 pub mod lighting;
 pub mod map_script;
 pub mod material;
@@ -41,8 +42,8 @@ use bevy::prelude::*;
 
 pub use bsp_loader::{
     AreaMask, CrosshairShaderInfo, EtViewAxes, ImageSink, InlineBrushModel, InlineLiquidVolume,
-    LoadMapRequest, LoadedMapAssets, MapLoadState, MapVfsResource, PvsCluster, Q3DeformedSurface,
-    StagedImages, SubmodelMeshPart, TextureCache, apply_latched_render_cvars,
+    LoadMapRequest, LoadedMapAssets, MapLoadState, MapVfsResource, OfflineSpin, PvsCluster,
+    Q3DeformedSurface, StagedImages, SubmodelMeshPart, TextureCache, apply_latched_render_cvars,
     build_shader_material, create_missing_texture_image, evict_stale_map_textures_system,
     find_map_spawn_transform, foliage_radix, handle_load_map_requests_system,
     handle_vid_restart_system, pvs_visibility_system, raycast_bsp_shader, resolve_pvs_cluster,
@@ -149,11 +150,17 @@ impl Plugin for EtRenderPlugin {
                 "embedded://etgold_client/q3_sky.wesl",
             );
             let _ = shaders.insert(&sky::Q3_SKY_SHADER_HANDLE, sky);
+            let beam = Shader::from_wesl(
+                light_beams::LIGHT_BEAM_SHADER_SOURCE,
+                "embedded://etgold_client/light_beam.wesl",
+            );
+            let _ = shaders.insert(&light_beams::LIGHT_BEAM_SHADER_HANDLE, beam);
         }
 
         app.add_plugins((
             MaterialPlugin::<Q3EnhancedMaterial>::default(),
             MaterialPlugin::<SkyMaterial>::default(),
+            MaterialPlugin::<light_beams::LightBeamMaterial>::default(),
             overhead::OverheadSpritesPlugin,
             occlusion::WorldOcclusionPlugin,
             pipeline_warmup::PipelineWarmupPlugin,
@@ -576,6 +583,9 @@ impl Plugin for LiveWeaponsPlugin {
                         .before(animate_characters_system),
                     viewmodel::sync_viewmodel_system
                         .after(crate::bridge::world::sync_live_camera_system)
+                        .before(TransformSystems::Propagate),
+                    light_beams::update_light_beams_system
+                        .after(crate::bridge::world::spin_offline_brushes_system)
                         .before(TransformSystems::Propagate),
                     weapons::record_muzzle_anchors_system.after(TransformSystems::Propagate),
                 ),
