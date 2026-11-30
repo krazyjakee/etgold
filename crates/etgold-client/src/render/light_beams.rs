@@ -1,0 +1,586 @@
+//! Volumetric sweeping light beams (ET Gold preset): lighthouse / searchlight shafts.
+//!
+//! Stock W:ET fakes a lighthouse beam with a short hollow box of additive `textures/sfx/beam*`
+//! quads on a spinning `script_mover` (Battery's `lighthouse_light`): four flat walls whose glow
+//! texture dies out a fifth of the way along. On the ET Gold preset each such frustum is fitted
+//! with a cone ([`fit_beam_cones`]) and replaced by a [`LightBeamMaterial`] hull whose fragment
+//! shader (`light_beam.wgsl`) integrates in-scattered light along the view ray through the cone:
+//! a soft round shaft that thins out with distance (inverse-square spreading), reaches several
+//! times further than the stock box, and flares up as it sweeps toward the viewer (forward Mie
+//! scattering). The Classic preset keeps the stock quads.
+//!
+//! The replacement entities carry the mover's [`InlineBrushModel`](super::InlineBrushModel)
+//! marker, so live snapshots and the offline spin drive them exactly like the stock parts.
+
+use bevy::asset::{RenderAssetUsages, uuid_handle};
+use bevy::light::NotShadowCaster;
+use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::prelude::*;
+use bevy::render::render_resource::{AsBindGroup, ShaderType};
+use bevy::shader::ShaderRef;
+use etgold_shader::{CullMode, ShaderDef};
+
+use super::fog::{GlobalFogState, global_fog_alpha};
+use super::multiview::MultiviewCamera;
+use super::sky::SkyPortalCamera;
+
+/// Stable handle of the embedded `light_beam.wgsl` shader.
+pub const LIGHT_BEAM_SHADER_HANDLE: Handle<Shader> =
+    uuid_handle!("b3a94e17-2c5d-4f60-8e21-00000000be4a");
+
+/// Embedded light beam shader source (WESL).
+pub const LIGHT_BEAM_SHADER_SOURCE: &str = include_str!("../../assets/shaders/light_beam.wgsl");
+
+/// How much further than the stock beam box the volumetric shaft reaches (same divergence).
+const BEAM_REACH: f32 = 4.0;
+/// Sides of the hull drawn around the cone.
+const HULL_SIDES: usize = 20;
+/// Optical depth of a ray crossing the beam's diameter at its source.
+const BEAM_STRENGTH: f32 = 0.4;
+/// Linear HDR radiance the shaft saturates to when looking along it.
+const BEAM_PEAK: f32 = 1.25;
+/// Linear lamp tint (the warm white of stock `textures/sfx/beam_1`).
+const BEAM_COLOR: Vec3 = Vec3::new(1.0, 0.93, 0.8);
+
+/// Largest beam part (vertices) analysed; bigger meshes keep their stock look.
+const MAX_FIT_VERTICES: usize = 4096;
+/// Most beams fitted per mesh part.
+const MAX_BEAMS_PER_PART: usize = 8;
+/// Weld grid (units) merging the per-face duplicate corners of a brush frustum.
+const WELD_GRID: f32 = 0.5;
+
+/// A truncated cone of light in mesh-local Bevy space: radius `radius` at `origin` (the lamp
+/// end), widening by `slope` per unit along `axis` for `length` units.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BeamCone {
+    /// Centre of the lamp end.
+    pub origin: Vec3,
+    /// Unit direction the light travels.
+    pub axis: Vec3,
+    /// Length along [`Self::axis`].
+    pub length: f32,
+    /// Radius at [`Self::origin`].
+    pub radius: f32,
+    /// Radius gained per unit of length (`>= 0`).
+    pub slope: f32,
+}
+
+impl BeamCone {
+    /// The same cone reaching `reach` times further.
+    #[must_use]
+    pub fn extended(self, reach: f32) -> Self {
+        Self {
+            length: self.length * reach.max(1.0),
+            ..self
+        }
+    }
+
+    /// Radius at the far end.
+    #[must_use]
+    pub fn tip_radius(&self) -> f32 {
+        self.radius + self.slope * self.length
+    }
+
+    fn is_valid(&self) -> bool {
+        self.origin.is_finite()
+            && self.axis.is_finite()
+            && (self.axis.length_squared() - 1.0).abs() < 1e-3
+            && self.length.is_finite()
+            && self.radius.is_finite()
+            && self.slope.is_finite()
+            && self.radius >= 0.5
+            && self.slope >= 0.0
+            && self.length >= 3.0 * self.tip_radius()
+    }
+}
+
+/// Component of a spawned volumetric beam: its cone in the entity's local space.
+#[derive(Component, Debug, Clone, Copy, PartialEq)]
+pub struct LightBeam {
+    /// The drawn cone (already extended by the beam reach).
+    pub cone: BeamCone,
+}
+
+/// Whether `def` is a fake light-shaft shader: a two-sided additive `*beam*` glow with no
+/// vertex deformation (stock `textures/sfx/beam_dusty2` and friends).
+#[must_use]
+pub fn is_light_beam_shader(def: &ShaderDef) -> bool {
+    def.cull == CullMode::None
+        && def.deform_vertexes.is_empty()
+        && def.name.to_ascii_lowercase().contains("beam")
+        && def
+            .stages
+            .first()
+            .and_then(|stage| stage.blend_func)
+            .is_some_and(|blend| blend.is_additive())
+}
+
+/// Fits a [`BeamCone`] to every separate frustum of a beam mesh part ([`fit_beam_cones`]).
+#[must_use]
+pub fn fit_mesh_beam_cones(mesh: &Mesh) -> Vec<BeamCone> {
+    let Some(positions) = mesh
+        .attribute(Mesh::ATTRIBUTE_POSITION)
+        .and_then(|values| values.as_float3())
+    else {
+        return Vec::new();
+    };
+    let Some(indices) = mesh.indices() else {
+        return Vec::new();
+    };
+    let indices: Vec<usize> = indices.iter().collect();
+    fit_beam_cones(positions, &indices)
+}
+
+/// Fits a cone to each connected frustum of a triangle soup: the long axis runs between the
+/// centres of its two ends, the narrower end (or the one nearer the model origin) is the lamp.
+/// Shapes that are not clearly elongated are skipped (they keep their stock look).
+#[must_use]
+pub fn fit_beam_cones(positions: &[[f32; 3]], indices: &[usize]) -> Vec<BeamCone> {
+    if positions.is_empty() || positions.len() > MAX_FIT_VERTICES {
+        return Vec::new();
+    }
+    // Weld duplicate corners so faces sharing an edge connect.
+    let mut welded: Vec<Vec3> = Vec::new();
+    let mut weld_of: Vec<usize> = Vec::with_capacity(positions.len());
+    let mut by_cell: std::collections::HashMap<(i64, i64, i64), usize> =
+        std::collections::HashMap::new();
+    for p in positions {
+        let v = Vec3::from_array(*p);
+        if !v.is_finite() {
+            return Vec::new();
+        }
+        let cell = (
+            (v.x / WELD_GRID).round() as i64,
+            (v.y / WELD_GRID).round() as i64,
+            (v.z / WELD_GRID).round() as i64,
+        );
+        let id = *by_cell.entry(cell).or_insert_with(|| {
+            welded.push(v);
+            welded.len() - 1
+        });
+        weld_of.push(id);
+    }
+
+    // Union welded corners through the triangles.
+    let mut parent: Vec<usize> = (0..welded.len()).collect();
+    fn find(parent: &mut [usize], mut i: usize) -> usize {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        i
+    }
+    for tri in indices.chunks_exact(3) {
+        let (Some(&a), Some(&b), Some(&c)) = (
+            weld_of.get(tri[0]),
+            weld_of.get(tri[1]),
+            weld_of.get(tri[2]),
+        ) else {
+            return Vec::new();
+        };
+        let ra = find(&mut parent, a);
+        let rb = find(&mut parent, b);
+        parent[rb] = ra;
+        let rc = find(&mut parent, c);
+        parent[rc] = ra;
+    }
+    let mut groups: std::collections::BTreeMap<usize, Vec<Vec3>> =
+        std::collections::BTreeMap::new();
+    for i in 0..welded.len() {
+        let root = find(&mut parent, i);
+        groups.entry(root).or_default().push(welded[i]);
+    }
+
+    groups
+        .values()
+        .filter_map(|points| fit_cone(points))
+        .take(MAX_BEAMS_PER_PART)
+        .collect()
+}
+
+/// Fits one cone to the corners of a single frustum.
+fn fit_cone(points: &[Vec3]) -> Option<BeamCone> {
+    if points.len() < 6 {
+        return None;
+    }
+    let n = points.len() as f32;
+    let centroid = points.iter().copied().sum::<Vec3>() / n;
+    // Principal axis by power iteration on the covariance, seeded with the farthest corner.
+    let mut dir = points
+        .iter()
+        .map(|p| *p - centroid)
+        .max_by(|a, b| a.length_squared().total_cmp(&b.length_squared()))?
+        .try_normalize()?;
+    for _ in 0..16 {
+        let next: Vec3 = points
+            .iter()
+            .map(|p| {
+                let d = *p - centroid;
+                d * d.dot(dir)
+            })
+            .sum();
+        dir = next.try_normalize()?;
+    }
+    let along = |p: Vec3| (p - centroid).dot(dir);
+    let (t_min, t_max) = points
+        .iter()
+        .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), p| {
+            let t = along(*p);
+            (lo.min(t), hi.max(t))
+        });
+    let span = t_max - t_min;
+    if !span.is_finite() || span < 1.0 {
+        return None;
+    }
+    // The corners within a tenth of each end form its rim.
+    let end = |keep: &dyn Fn(f32) -> bool| -> Option<(Vec3, usize)> {
+        let rim: Vec<Vec3> = points.iter().copied().filter(|p| keep(along(*p))).collect();
+        (rim.len() >= 3).then(|| (rim.iter().copied().sum::<Vec3>() / rim.len() as f32, rim.len()))
+    };
+    let (centre_a, _) = end(&|t| t <= t_min + 0.1 * span)?;
+    let (centre_b, _) = end(&|t| t >= t_max - 0.1 * span)?;
+    let axis_ab = (centre_b - centre_a).try_normalize()?;
+    let length = (centre_b - centre_a).length();
+    // A rim's radius: three quarters of its mean corner distance from the axis (a round shaft
+    // of roughly the box's cross-section, rather than its circumscribed circle).
+    let rim_radius = |centre: Vec3, keep: &dyn Fn(f32) -> bool| -> f32 {
+        let (sum, count) = points
+            .iter()
+            .filter(|p| keep(along(**p)))
+            .fold((0.0_f32, 0_usize), |(sum, count), p| {
+                let d = *p - centre;
+                let radial = d - axis_ab * d.dot(axis_ab);
+                (sum + radial.length(), count + 1)
+            });
+        if count == 0 {
+            0.0
+        } else {
+            0.75 * sum / count as f32
+        }
+    };
+    let radius_a = rim_radius(centre_a, &|t| t <= t_min + 0.1 * span);
+    let radius_b = rim_radius(centre_b, &|t| t >= t_max - 0.1 * span);
+    // The lamp sits at the narrower end; for near-cylinders, at the end nearer the model origin.
+    let similar = (radius_a - radius_b).abs() <= 0.05 * radius_a.max(radius_b);
+    let a_is_lamp = if similar {
+        centre_a.length_squared() <= centre_b.length_squared()
+    } else {
+        radius_a < radius_b
+    };
+    let (origin, axis, radius, tip) = if a_is_lamp {
+        (centre_a, axis_ab, radius_a, radius_b)
+    } else {
+        (centre_b, -axis_ab, radius_b, radius_a)
+    };
+    let cone = BeamCone {
+        origin,
+        axis,
+        length,
+        radius,
+        slope: ((tip - radius) / length).max(0.0),
+    };
+    cone.is_valid().then_some(cone)
+}
+
+/// Closed hull (lamp cap, sides, tip cap) just outside `cone`, wound outward: the fragment
+/// shader only needs it to cover the cone on screen.
+#[must_use]
+pub fn beam_hull_mesh(cone: &BeamCone) -> Mesh {
+    let e1 = cone.axis.any_orthonormal_vector();
+    let e2 = cone.axis.cross(e1);
+    // Circumscribe the polygon around the round cone, plus a little slack.
+    let inflate = 1.03 / (std::f32::consts::PI / HULL_SIDES as f32).cos();
+    let tip_centre = cone.origin + cone.axis * cone.length;
+    let mut positions: Vec<Vec3> = Vec::with_capacity(2 * HULL_SIDES + 2);
+    let mut normals: Vec<Vec3> = Vec::with_capacity(2 * HULL_SIDES + 2);
+    for (centre, radius) in [(cone.origin, cone.radius), (tip_centre, cone.tip_radius())] {
+        for i in 0..HULL_SIDES {
+            let angle = std::f32::consts::TAU * i as f32 / HULL_SIDES as f32;
+            let radial = e1 * angle.cos() + e2 * angle.sin();
+            positions.push(centre + radial * (radius * inflate));
+            normals.push(radial);
+        }
+    }
+    let lamp_cap = positions.len() as u32;
+    positions.push(cone.origin);
+    normals.push(-cone.axis);
+    let tip_cap = positions.len() as u32;
+    positions.push(tip_centre);
+    normals.push(cone.axis);
+
+    let sides = HULL_SIDES as u32;
+    let mut indices: Vec<u32> = Vec::with_capacity(HULL_SIDES * 12);
+    // Pushes a triangle wound counter-clockwise as seen from the side `outward` points to.
+    let mut push = |tri: [u32; 3], outward: Vec3| {
+        let [a, b, c] = tri.map(|i| positions[i as usize]);
+        if (b - a).cross(c - a).dot(outward) >= 0.0 {
+            indices.extend(tri);
+        } else {
+            indices.extend([tri[0], tri[2], tri[1]]);
+        }
+    };
+    for i in 0..sides {
+        let j = (i + 1) % sides;
+        let outward = normals[i as usize] + normals[j as usize];
+        push([i, j, sides + j], outward);
+        push([i, sides + j, sides + i], outward);
+        push([lamp_cap, i, j], -cone.axis);
+        push([tip_cap, sides + i, sides + j], cone.axis);
+    }
+
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    );
+    mesh.insert_attribute(
+        Mesh::ATTRIBUTE_POSITION,
+        positions.iter().map(|p| p.to_array()).collect::<Vec<_>>(),
+    );
+    mesh.insert_attribute(
+        Mesh::ATTRIBUTE_NORMAL,
+        normals.iter().map(|n| n.to_array()).collect::<Vec<_>>(),
+    );
+    mesh.insert_indices(Indices::U32(indices));
+    mesh
+}
+
+/// GPU parameters of [`LightBeamMaterial`] (mirrors `LightBeamUniform` in `light_beam.wgsl`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Reflect, ShaderType)]
+pub struct LightBeamUniform {
+    /// `xyz` = world-space centre of the lamp end, `w` = length.
+    pub origin: Vec4,
+    /// `xyz` = unit world-space direction of the light.
+    pub axis: Vec4,
+    /// `x` = lamp-end radius, `y` = radius slope, `z` = strength, `w` = peak radiance.
+    pub shape: Vec4,
+    /// `rgb` = linear lamp tint.
+    pub color: Vec4,
+    /// `x` = global fog opacity at the lamp end, `y` = at the tip.
+    pub fog: Vec4,
+    /// `rgb` = display-space global fog colour.
+    pub fog_color: Vec4,
+}
+
+/// Additive material drawing one volumetric beam (see module docs).
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
+pub struct LightBeamMaterial {
+    /// Beam parameters, refreshed by [`update_light_beams_system`].
+    #[uniform(0)]
+    pub params: LightBeamUniform,
+}
+
+impl Material for LightBeamMaterial {
+    fn fragment_shader() -> ShaderRef {
+        LIGHT_BEAM_SHADER_HANDLE.into()
+    }
+
+    fn alpha_mode(&self) -> AlphaMode {
+        AlphaMode::Add
+    }
+
+    fn enable_prepass() -> bool {
+        false
+    }
+
+    fn enable_shadows() -> bool {
+        false
+    }
+}
+
+/// World-space uniform of `cone` placed by `transform`, without fog.
+fn beam_uniform(cone: &BeamCone, transform: &Transform) -> LightBeamUniform {
+    let origin = transform.transform_point(cone.origin);
+    let axis = (transform.rotation * cone.axis).normalize_or(Vec3::X);
+    LightBeamUniform {
+        origin: origin.extend(cone.length),
+        axis: axis.extend(0.0),
+        shape: Vec4::new(cone.radius, cone.slope, BEAM_STRENGTH, BEAM_PEAK),
+        color: BEAM_COLOR.extend(1.0),
+        fog: Vec4::ZERO,
+        fog_color: Vec4::ZERO,
+    }
+}
+
+/// Mesh, material and marker components of the volumetric replacement for a stock beam frustum
+/// fitted as `stock` (mesh-local space), to be spawned at the mover's `transform`.
+pub fn light_beam_bundle(
+    stock: BeamCone,
+    transform: &Transform,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<LightBeamMaterial>,
+) -> impl Bundle {
+    let cone = stock.extended(BEAM_REACH);
+    (
+        Mesh3d(meshes.add(beam_hull_mesh(&cone))),
+        MeshMaterial3d(materials.add(LightBeamMaterial {
+            params: beam_uniform(&cone, transform),
+        })),
+        LightBeam { cone },
+        NotShadowCaster,
+    )
+}
+
+/// `PostUpdate` (after the brush movers are posed): refreshes every beam's world-space cone
+/// and the global fog opacity at its two ends for the main camera.
+pub fn update_light_beams_system(
+    fog: Res<GlobalFogState>,
+    cameras: Query<
+        &GlobalTransform,
+        (
+            With<Camera3d>,
+            Without<SkyPortalCamera>,
+            Without<MultiviewCamera>,
+        ),
+    >,
+    beams: Query<(&LightBeam, &Transform, &MeshMaterial3d<LightBeamMaterial>)>,
+    mut materials: ResMut<Assets<LightBeamMaterial>>,
+) {
+    if beams.is_empty() {
+        return;
+    }
+    let fog_spec = fog.effective();
+    let camera = cameras.iter().next();
+    for (beam, transform, handle) in &beams {
+        let mut params = beam_uniform(&beam.cone, transform);
+        if let (Some(spec), Some(camera)) = (fog_spec.as_ref(), camera) {
+            let eye = camera.translation();
+            let forward = camera.forward().as_vec3();
+            let lamp = params.origin.truncate();
+            let tip = lamp + params.axis.truncate() * beam.cone.length;
+            let alpha = |p: Vec3| global_fog_alpha(spec, (p - eye).dot(forward));
+            params.fog = Vec4::new(alpha(lamp), alpha(tip), 0.0, 0.0);
+            let color = if spec.color.is_finite() {
+                spec.color.clamp(Vec3::ZERO, Vec3::ONE)
+            } else {
+                Vec3::ZERO
+            };
+            params.fog_color = color.extend(1.0);
+        }
+        if !params.origin.is_finite() || !params.axis.is_finite() {
+            continue;
+        }
+        if materials.get(&handle.0).is_some_and(|m| m.params == params) {
+            continue;
+        }
+        if let Some(mut material) = materials.get_mut(&handle.0) {
+            material.params = params;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Battery's `lighthouse_light` beam frusta (`*63`) in ET model space, one quad per wall.
+    fn lighthouse_frusta() -> (Vec<[f32; 3]>, Vec<usize>) {
+        let mut positions = Vec::new();
+        let mut indices = Vec::new();
+        for sign in [1.0_f32, -1.0] {
+            let near = [[-6.0, -19.0], [8.0, -19.0], [8.0, 19.0], [-6.0, 19.0]];
+            let far = [[-22.0, -37.0], [24.0, -37.0], [24.0, 35.0], [-22.0, 35.0]];
+            for i in 0..4 {
+                let j = (i + 1) % 4;
+                let base = positions.len();
+                for (x, yz) in [(19.0, near[i]), (19.0, near[j]), (468.0, far[j]), (468.0, far[i])] {
+                    positions.push([sign * x, yz[0], yz[1]]);
+                }
+                indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+            }
+        }
+        (positions, indices)
+    }
+
+    #[test]
+    fn fits_one_cone_per_lighthouse_frustum_with_the_lamp_at_the_narrow_end() {
+        let (positions, indices) = lighthouse_frusta();
+        let cones = fit_beam_cones(&positions, &indices);
+        assert_eq!(cones.len(), 2);
+        for cone in &cones {
+            // Lamp end 19 units from the hub, pointing straight out along +/-X.
+            assert!((cone.origin.x.abs() - 19.0).abs() < 1e-3);
+            assert!((cone.axis.x.abs() - 1.0).abs() < 1e-3);
+            assert_eq!(cone.axis.x.signum(), cone.origin.x.signum());
+            assert!((cone.length - 449.0).abs() < 1.0);
+            assert!(cone.radius > 10.0 && cone.radius < 20.0);
+            assert!(cone.tip_radius() > 25.0 && cone.tip_radius() < 43.0);
+        }
+        assert!(cones[0].axis.dot(cones[1].axis) < -0.99);
+    }
+
+    #[test]
+    fn rejects_shapes_that_are_not_beams() {
+        // A cube is not elongated.
+        let cube: Vec<[f32; 3]> = (0..8)
+            .map(|i| {
+                [
+                    if i & 1 == 0 { -8.0 } else { 8.0 },
+                    if i & 2 == 0 { -8.0 } else { 8.0 },
+                    if i & 4 == 0 { -8.0 } else { 8.0 },
+                ]
+            })
+            .collect();
+        let indices: Vec<usize> = vec![0, 1, 2, 1, 2, 3, 4, 5, 6, 5, 6, 7, 0, 1, 4, 1, 4, 5];
+        assert!(fit_beam_cones(&cube, &indices).is_empty());
+        // Non-finite and out-of-range input degrade to "no beam".
+        assert!(fit_beam_cones(&[[f32::NAN, 0.0, 0.0]], &[0, 0, 0]).is_empty());
+        assert!(fit_beam_cones(&[[0.0, 0.0, 0.0]], &[0, 1, 2]).is_empty());
+    }
+
+    #[test]
+    fn hull_is_closed_outward_and_encloses_the_cone() {
+        let cone = BeamCone {
+            origin: Vec3::new(19.0, 0.0, 0.0),
+            axis: Vec3::X,
+            length: 1800.0,
+            radius: 15.0,
+            slope: 0.04,
+        };
+        let mesh = beam_hull_mesh(&cone);
+        let positions = mesh
+            .attribute(Mesh::ATTRIBUTE_POSITION)
+            .and_then(|v| v.as_float3())
+            .unwrap();
+        let indices: Vec<usize> = mesh.indices().unwrap().iter().collect();
+        assert_eq!(indices.len(), HULL_SIDES * 12);
+        let centre = cone.origin + cone.axis * (cone.length * 0.5);
+        for tri in indices.chunks_exact(3) {
+            let [a, b, c] = [tri[0], tri[1], tri[2]].map(|i| Vec3::from_array(positions[i]));
+            let normal = (b - a).cross(c - a);
+            assert!(normal.dot((a + b + c) / 3.0 - centre) > 0.0, "outward winding");
+        }
+        // Every rim vertex lies on or outside the cone's surface.
+        for p in &positions[..2 * HULL_SIDES] {
+            let d = Vec3::from_array(*p) - cone.origin;
+            let t = d.dot(cone.axis);
+            let radial = (d - cone.axis * t).length();
+            assert!(radial >= cone.radius + cone.slope * t);
+        }
+    }
+
+    #[test]
+    fn detects_stock_beam_shader_only() {
+        let mut lib = etgold_shader::ShaderLibrary::new();
+        lib.add_script(
+            r"
+            textures/sfx/beam_dusty2
+            {
+                cull none
+                surfaceparm trans
+                {
+                    map textures/sfx/beam_1.tga
+                    blendFunc add
+                }
+            }
+            textures/sfx/beam_wall
+            {
+                {
+                    map textures/sfx/beam_1.tga
+                }
+            }
+            ",
+        );
+        assert!(is_light_beam_shader(lib.get("textures/sfx/beam_dusty2").unwrap()));
+        assert!(!is_light_beam_shader(lib.get("textures/sfx/beam_wall").unwrap()));
+    }
+}

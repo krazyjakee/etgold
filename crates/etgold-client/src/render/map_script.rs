@@ -59,6 +59,17 @@ const FUNC_CONSTRUCTIBLE_START_BUILT: u32 = 1;
 /// `SP_func_static` / `SP_func_explosive` spawnflag bit 0 (`START_INVIS`): starts hidden.
 const FUNC_START_INVIS: u32 = 1;
 
+/// `SP_func_rotating` spawnflag bit 0 (`START_ON`): spins from spawn (otherwise stationary).
+const FUNC_ROTATING_START_ON: u32 = 1;
+/// `SP_func_rotating` spawnflag bit 2 (`X_AXIS`): spin about roll (`apos.trDelta[2]`).
+const FUNC_ROTATING_X_AXIS: u32 = 4;
+/// `SP_func_rotating` spawnflag bit 3 (`Y_AXIS`): spin about pitch (`apos.trDelta[0]`).
+const FUNC_ROTATING_Y_AXIS: u32 = 8;
+/// `SP_func_rotating` default `speed` (degrees per second).
+const FUNC_ROTATING_DEFAULT_SPEED: f32 = 100.0;
+/// Largest accepted spin rate (degrees per second) from untrusted maps / scripts.
+const MAX_ANGULAR_SPEED: f32 = 36_000.0;
+
 /// Resolved initial match-start state for a single BSP entity in id Tech 3 Z-up space.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ResolvedEntityState {
@@ -72,6 +83,10 @@ pub struct ResolvedEntityState {
     /// Whether the entity's angles were explicitly initialized (either by an angled BSP class
     /// or by a script command such as `faceangles` / `followspline` / `attachtotag`).
     pub has_angles: bool,
+    /// Constant spin `[pitch, yaw, roll]` in degrees per second (`apos.trType == TR_LINEAR`)
+    /// left running at match start by `setrotation` or a `START_ON` `func_rotating` (Battery's
+    /// lighthouse beam and radar dish). Zero for still entities and tag-attached children.
+    pub angular_velocity: Vec3,
 }
 
 /// Resolved initial states for every entity in a [`BspMap`] (1:1 indexed with `bsp.entities`).
@@ -396,6 +411,51 @@ fn class_uses_spawn_angles(ent: &BspEntity) -> bool {
         .is_some_and(|c| ANGLED_CLASSES.iter().any(|a| a.eq_ignore_ascii_case(c)))
 }
 
+/// `SP_func_rotating`: the spawn spin (`apos.trDelta`, degrees per second) of a `START_ON`
+/// `func_rotating` about yaw (default), roll (`X_AXIS`) or pitch (`Y_AXIS`); zero otherwise.
+fn func_rotating_velocity(ent: &BspEntity) -> Vec3 {
+    if !ent
+        .classname()
+        .is_some_and(|c| c.eq_ignore_ascii_case("func_rotating"))
+    {
+        return Vec3::ZERO;
+    }
+    let flags = ent
+        .get("spawnflags")
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .unwrap_or(0);
+    if flags & FUNC_ROTATING_START_ON == 0 {
+        return Vec3::ZERO;
+    }
+    let speed = ent
+        .get("speed")
+        .and_then(|s| s.trim().parse::<f32>().ok())
+        .filter(|v| v.is_finite() && *v != 0.0)
+        .unwrap_or(FUNC_ROTATING_DEFAULT_SPEED)
+        .clamp(-MAX_ANGULAR_SPEED, MAX_ANGULAR_SPEED);
+    if flags & FUNC_ROTATING_X_AXIS != 0 {
+        Vec3::new(0.0, 0.0, speed)
+    } else if flags & FUNC_ROTATING_Y_AXIS != 0 {
+        Vec3::new(speed, 0.0, 0.0)
+    } else {
+        Vec3::new(0.0, speed, 0.0)
+    }
+}
+
+/// `atoi`-style parse of one `setrotation` component (degrees per second).
+fn parse_rotation_component(token: Option<&String>) -> f32 {
+    token
+        .and_then(|t| {
+            t.parse::<i32>()
+                .ok()
+                .map(|v| v as f32)
+                .or_else(|| t.parse::<f32>().ok().map(f32::trunc))
+        })
+        .filter(|v| v.is_finite())
+        .unwrap_or(0.0)
+        .clamp(-MAX_ANGULAR_SPEED, MAX_ANGULAR_SPEED)
+}
+
 /// Model path that provides tags for `ent` when another entity calls `attachtotag` on it.
 fn entity_tag_model(ent: &BspEntity) -> Option<String> {
     let class = ent.classname()?;
@@ -438,6 +498,10 @@ struct SimEntity {
     train_parent: Option<(usize, f32)>,
     /// Last `followspline` / `followpath` state (kept for `attatchtotrain` children).
     spline_end: Option<SplineEndState>,
+    /// Constant `apos.trDelta` spin in degrees per second (`setrotation` / `func_rotating`).
+    angular_velocity: Vec3,
+    /// Virtual time (ms) the current spin started (`apos.trTime`).
+    rotation_start_ms: i32,
 }
 
 /// Execution cursor for one script actor (`Option<usize>` entity index, `None` = `game_manager`).
@@ -541,6 +605,8 @@ impl MapScriptSim {
                 tag_parent: None,
                 train_parent: None,
                 spline_end: None,
+                angular_velocity: func_rotating_velocity(ent),
+                rotation_start_ms: 0,
             });
         }
 
@@ -770,6 +836,37 @@ impl MapScriptSim {
                                 return ExecOutcome::Suspended;
                             }
                         }
+                    }
+                }
+                "setrotation" => {
+                    // `G_ScriptAction_SetRotation`: `apos` becomes `TR_LINEAR` from the current
+                    // angles with `trDelta = (pitch, yaw, roll)` degrees per second.
+                    if let Some(i) = ent_idx {
+                        let e = &mut self.entities[i];
+                        e.angular_velocity = Vec3::new(
+                            parse_rotation_component(args.first()),
+                            parse_rotation_component(args.get(1)),
+                            parse_rotation_component(args.get(2)),
+                        );
+                        e.rotation_start_ms = now_ms;
+                        e.has_angles = true;
+                    }
+                }
+                "stoprotation" => {
+                    // `G_ScriptAction_StopRotation`: freeze at the angles reached so far.
+                    if let Some(i) = ent_idx {
+                        let e = &mut self.entities[i];
+                        let elapsed = now_ms.saturating_sub(e.rotation_start_ms).max(0) as f32;
+                        let reached = e.angles + e.angular_velocity * (elapsed / 1000.0);
+                        if reached.is_finite() {
+                            e.angles = Vec3::new(
+                                reached.x.rem_euclid(360.0),
+                                reached.y.rem_euclid(360.0),
+                                reached.z.rem_euclid(360.0),
+                            );
+                        }
+                        e.angular_velocity = Vec3::ZERO;
+                        e.has_angles = true;
                     }
                 }
                 "setposition" => {
@@ -1238,11 +1335,21 @@ impl MapScriptSim {
                 } else {
                     base_poses[idx]
                 };
+                // Tag / train children follow their parent's pose; only free movers spin.
+                let free = resolved_tag[idx].is_none()
+                    && e.tag_parent.is_none()
+                    && e.train_parent.is_none();
+                let angular_velocity = if free && e.angular_velocity.is_finite() {
+                    e.angular_velocity
+                } else {
+                    Vec3::ZERO
+                };
                 ResolvedEntityState {
                     origin,
                     angles,
                     visible: e.visible && !e.removed,
                     has_angles,
+                    angular_velocity,
                 }
             })
             .collect();
@@ -1633,5 +1740,69 @@ mod tests {
         "#;
         let state = evaluate_entities_initial_state(&entities, Some(script), None);
         assert_eq!(state.entity(0).unwrap().angles, Vec3::new(0.0, 90.0, 0.0));
+    }
+
+    #[test]
+    fn setrotation_and_func_rotating_spin_like_battery_lighthouse_and_radar() {
+        let entities = vec![
+            ent(&[
+                ("classname", "script_mover"),
+                ("scriptname", "lighthouse_light"),
+                ("targetname", "lighthouse_light"),
+                ("model", "*63"),
+                ("origin", "7424 -896 1563"),
+            ]),
+            ent(&[
+                ("classname", "func_rotating"),
+                ("scriptname", "radar_f_r"),
+                ("model", "*49"),
+                ("spawnflags", "1"),
+                ("speed", "10"),
+            ]),
+            ent(&[
+                ("classname", "func_rotating"),
+                ("model", "*50"),
+                ("spawnflags", "4"),
+            ]),
+            ent(&[
+                ("classname", "script_mover"),
+                ("scriptname", "fan"),
+                ("model", "*59"),
+            ]),
+        ];
+        let script = r#"
+            lighthouse_light
+            {
+                spawn
+                {
+                    wait 100
+                    setrotation 0 30 0
+                }
+            }
+            fan
+            {
+                spawn
+                {
+                    setrotation 0 0 -600
+                    wait 500
+                    stoprotation
+                }
+            }
+        "#;
+        let state = evaluate_entities_initial_state(&entities, Some(script), None);
+        let light = state.entity(0).unwrap();
+        assert_eq!(light.angular_velocity, Vec3::new(0.0, 30.0, 0.0));
+        assert!(light.has_angles);
+        // `START_ON` `func_rotating` spins about yaw at its `speed`.
+        assert_eq!(
+            state.entity(1).unwrap().angular_velocity,
+            Vec3::new(0.0, 10.0, 0.0)
+        );
+        // Not `START_ON`: stationary.
+        assert_eq!(state.entity(2).unwrap().angular_velocity, Vec3::ZERO);
+        // `stoprotation` freezes at the angle reached (-600 deg/s for 0.5 s = -300 = 60).
+        let fan = state.entity(3).unwrap();
+        assert_eq!(fan.angular_velocity, Vec3::ZERO);
+        assert!((fan.angles.z - 60.0).abs() < 1e-3);
     }
 }

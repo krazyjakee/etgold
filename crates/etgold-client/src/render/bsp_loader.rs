@@ -368,6 +368,34 @@ pub struct InlineBrushModel {
     pub model_index: usize,
 }
 
+/// Constant offline spin of a BSP-placed inline brush mover (`setrotation` / `START_ON`
+/// `func_rotating`, e.g. Battery's lighthouse beam and radar dish), animated by
+/// `bridge::world::spin_offline_brushes_system` while no live server or demo drives the pose.
+#[derive(Component, Debug, Clone, Copy, PartialEq)]
+pub struct OfflineSpin {
+    /// Angles `[pitch, yaw, roll]` in degrees at the spin's start (ET Z-up).
+    pub base_angles: glam::Vec3,
+    /// `apos.trDelta` in degrees per second (ET Z-up).
+    pub angular_velocity: glam::Vec3,
+}
+
+impl OfflineSpin {
+    /// Bevy rotation `elapsed_secs` into the spin (`BG_EvaluateTrajectory` `TR_LINEAR`).
+    #[must_use]
+    pub fn rotation_at(&self, elapsed_secs: f64) -> Quat {
+        let turn = |base: f32, rate: f32| -> f32 {
+            (f64::from(base) + f64::from(rate) * elapsed_secs).rem_euclid(360.0) as f32
+        };
+        let angles = glam::Vec3::new(
+            turn(self.base_angles.x, self.angular_velocity.x),
+            turn(self.base_angles.y, self.angular_velocity.y),
+            turn(self.base_angles.z, self.angular_velocity.z),
+        );
+        let q = inline_brush_rotation(angles);
+        if q.is_finite() { q } else { Quat::IDENTITY }
+    }
+}
+
 /// Marker attached to one entity per spawned inline brush submodel whose BSP brushes carry
 /// `CONTENTS_WATER | CONTENTS_SLIME | CONTENTS_LAVA` (e.g. Oasis `script_mover` pools/tunnels),
 /// allowing underwater detection and depth probes to query moving liquid volumes alongside `*0`.
@@ -398,6 +426,9 @@ pub struct SubmodelMeshPart {
     pub shadow_only_material: Option<Handle<StandardMaterial>>,
     /// `true` on one representative part of an inline submodel containing liquid collision brushes.
     pub is_liquid_submodel: bool,
+    /// Cones fitted to the part's fake light-shaft frusta (`textures/sfx/beam*`, ET Gold preset
+    /// only): spinning movers draw these as volumetric beams instead of the stock quads.
+    pub light_beams: Vec<super::light_beams::BeamCone>,
 }
 
 /// Center-ray BSP surface readout populated while Dev Tools' Shader Overlay is enabled (#124).
@@ -4117,6 +4148,8 @@ pub struct MapLoaderParams<'w, 's> {
     pub materials: ResMut<'w, Assets<Q3EnhancedMaterial>>,
     /// Plain materials of the depth-only [`SunShadowCasterBatch`]es.
     pub std_materials: ResMut<'w, Assets<StandardMaterial>>,
+    /// Volumetric lighthouse / searchlight beams (`light_beams`).
+    pub beam_materials: ResMut<'w, Assets<super::light_beams::LightBeamMaterial>>,
     pub material_animations: ResMut<'w, Q3MaterialAnimations>,
     pub texture_cache: ResMut<'w, TextureCache>,
     pub loaded_map: ResMut<'w, LoadedMapAssets>,
@@ -4336,6 +4369,7 @@ struct PreparedPlacement {
     transform: Transform,
     static_pvs: Option<PvsCluster>,
     initially_visible: bool,
+    spin: Option<OfflineSpin>,
 }
 
 /// Everything a background map load produced; applied by [`commit_prepared_map`].
@@ -5320,11 +5354,26 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
                 let (mins, maxs) = placed_bounds_et(info.mins, info.maxs, &transform);
                 PvsCluster::from_clusters(bsp.box_clusters(mins, maxs))
             });
+        let spin = resolved
+            .filter(|r| {
+                r.angular_velocity != glam::Vec3::ZERO
+                    && r.angular_velocity.is_finite()
+                    && r.angles.is_finite()
+            })
+            .map(|r| OfflineSpin {
+                base_angles: if r.has_angles {
+                    r.angles
+                } else {
+                    glam::Vec3::ZERO
+                },
+                angular_velocity: r.angular_velocity,
+            });
         placements.push(PreparedPlacement {
             model_idx,
             transform,
             static_pvs,
             initially_visible,
+            spin,
         });
     }
 
@@ -5945,11 +5994,24 @@ fn commit_prepared_map(prepared: PreparedMap, params: &mut MapLoaderParams) {
         }
     }
 
+    let volumetric_beams = params.settings.preset == VisualPreset::EtGold;
     let mut inline_models: HashMap<usize, Vec<SubmodelMeshPart>> = HashMap::new();
     for (model_idx, parts) in inline_parts {
         let parts = parts
             .into_iter()
             .map(|part| {
+                let light_beams = if volumetric_beams
+                    && !part.shadow_only
+                    && bsp
+                        .shaders
+                        .get(part.shader_idx)
+                        .and_then(|s| shaders.get(&s.name))
+                        .is_some_and(super::light_beams::is_light_beam_shader)
+                {
+                    super::light_beams::fit_mesh_beam_cones(&part.mesh)
+                } else {
+                    Vec::new()
+                };
                 let (material, shadow_only_material) = if part.shadow_only {
                     let shadow_mat = get_caster_material(&mut params.std_materials);
                     (Handle::default(), Some(shadow_mat))
@@ -5973,6 +6035,7 @@ fn commit_prepared_map(prepared: PreparedMap, params: &mut MapLoaderParams) {
                     casts_shadows: part.casts_shadows,
                     shadow_only_material,
                     is_liquid_submodel: part.is_liquid_submodel,
+                    light_beams,
                 }
             })
             .collect();
@@ -5985,6 +6048,37 @@ fn commit_prepared_map(prepared: PreparedMap, params: &mut MapLoaderParams) {
         };
         let model_idx = placement.model_idx;
         for (part_idx, part) in parts.iter().enumerate() {
+            // A spinning mover's fake light shafts (Battery's lighthouse) become volumetric
+            // beams; they keep the mover's markers so the same systems pose and hide them.
+            if let Some(spin) = placement.spin
+                && !part.light_beams.is_empty()
+            {
+                for (beam_idx, cone) in part.light_beams.iter().enumerate() {
+                    let beam = super::light_beams::light_beam_bundle(
+                        *cone,
+                        &placement.transform,
+                        &mut params.meshes,
+                        &mut params.beam_materials,
+                    );
+                    params.commands.spawn((
+                        Name::new(format!("InlineModel_{model_idx}_beam_{part_idx}_{beam_idx}")),
+                        MapEntity,
+                        beam,
+                        placement.transform,
+                        if placement.initially_visible {
+                            Visibility::Inherited
+                        } else {
+                            Visibility::Hidden
+                        },
+                        all_scene_layers(),
+                        InlineBrushModel {
+                            model_index: model_idx,
+                        },
+                        spin,
+                    ));
+                }
+                continue;
+            }
             let mut ec = spawn_inline_model_part(
                 &mut params.commands,
                 &mut params.meshes,
@@ -5996,6 +6090,9 @@ fn commit_prepared_map(prepared: PreparedMap, params: &mut MapLoaderParams) {
             ec.insert(InlineBrushModel {
                 model_index: model_idx,
             });
+            if let Some(spin) = placement.spin {
+                ec.insert(spin);
+            }
             if !placement.initially_visible {
                 ec.insert(Visibility::Hidden);
             }
