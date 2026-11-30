@@ -476,11 +476,11 @@ pub(super) fn render_visual_lab_tab(
                 }
                 ui.end_row();
 
-                ui.label("Underwater Caustics & Ripple (r_expUnderwaterFx)");
+                ui.label("Underwater FX & Ripple (r_expUnderwaterFx)");
                 if ui
                     .checkbox(
                         &mut cfg.underwater_fx,
-                        "Submerged caustics, subtle lens ripple & bubbles",
+                        "Submerged lens ripple, sun shafts & bubbles (caustics disabled)",
                     )
                     .changed()
                 {
