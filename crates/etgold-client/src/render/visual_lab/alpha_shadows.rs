@@ -1,12 +1,13 @@
-//! Visual Lab alpha-cutout & foliage sun shadows (`#309`).
+//! Visual Lab alpha-cutout & foliage sun shadows (`#309`, `#13`).
 //!
-//! Opt-in dynamic directional sun shadow casting for alpha-tested (`AlphaMode::Mask`) world
-//! batches — chain-link fences, grates, barbed wire, tree canopies, and grass/bush foliage —
-//! gated behind `r_expAlphaShadows`.
+//! Dynamic directional sun shadow casting for alpha-tested (`AlphaMode::Mask`) world batches —
+//! chain-link fences, grates, barbed wire, tree canopies, and grass/bush foliage — graduated into
+//! `VisualPreset::EtGold` by default (`r_expAlphaShadows = 1`).
 //!
-//! - When `r_expAlphaShadows` is `0`, or when Visual Lab is off, `VisualPreset::Classic` is
-//!   active, `r_shadowQuality 0`, or the map has no `q3map_sun`, every [`AlphaCutoutShadowBatch`]
-//!   keeps its exact stock [`NotShadowCaster`] state (`default_casts_shadows`).
+//! - When `r_expAlphaShadows` is `0`, or when `VisualPreset::Classic` is active,
+//!   `r_expDisabledMaps` opts out the map, `r_shadowQuality 0`, or the map has no `q3map_sun`,
+//!   every [`AlphaCutoutShadowBatch`] keeps its exact stock [`NotShadowCaster`] state
+//!   (`default_casts_shadows`).
 //! - When active, PVS-visible batches within [`ALPHA_SHADOW_MAX_DISTANCE`] of an active main 3D
 //!   camera cast alpha-masked sun shadows (via `q3_enhanced.wgsl`'s prepass alpha discard), while
 //!   far/hidden batches carry [`NotShadowCaster`] to protect the >= 144 FPS shadow-pass budget.
@@ -284,7 +285,35 @@ mod tests {
             ))
             .id();
 
-        // Off by default: stock NotShadowCaster state preserved.
+        // Default ET Gold (with `r_expEnabled = 0`): near visible foliage casts; far & PVS-hidden
+        // get NotShadowCaster (#13).
+        app.update();
+        assert!(!app.world().resource::<VisualLabConfig>().enabled);
+        assert!(
+            !app.world()
+                .entity(near_foliage)
+                .contains::<NotShadowCaster>()
+        );
+        assert!(
+            app.world()
+                .entity(far_foliage)
+                .contains::<NotShadowCaster>()
+        );
+        assert!(
+            app.world()
+                .entity(hidden_fence)
+                .contains::<NotShadowCaster>()
+        );
+        {
+            let rt = app.world().resource::<VisualLabRuntimeAssets>();
+            assert_eq!(rt.alpha_shadow_batches, 3);
+            assert_eq!(rt.alpha_shadow_active, 1);
+        }
+
+        // Disabling `r_expAlphaShadows` restores exact stock NotShadowCaster state.
+        app.world_mut()
+            .resource_mut::<VisualLabConfig>()
+            .alpha_shadows = false;
         app.update();
         assert!(
             app.world()
@@ -307,33 +336,22 @@ mod tests {
             assert_eq!(rt.alpha_shadow_active, 0);
         }
 
-        // Enable r_expAlphaShadows: near visible foliage casts; far & PVS-hidden get NotShadowCaster.
-        {
-            let mut cfg = app.world_mut().resource_mut::<VisualLabConfig>();
-            cfg.enabled = true;
-            cfg.alpha_shadows = true;
-        }
+        // Re-enable `r_expAlphaShadows`: near visible foliage casts again.
+        app.world_mut()
+            .resource_mut::<VisualLabConfig>()
+            .alpha_shadows = true;
         app.update();
         assert!(
             !app.world()
                 .entity(near_foliage)
                 .contains::<NotShadowCaster>()
         );
-        assert!(
+        assert_eq!(
             app.world()
-                .entity(far_foliage)
-                .contains::<NotShadowCaster>()
+                .resource::<VisualLabRuntimeAssets>()
+                .alpha_shadow_active,
+            1
         );
-        assert!(
-            app.world()
-                .entity(hidden_fence)
-                .contains::<NotShadowCaster>()
-        );
-        {
-            let rt = app.world().resource::<VisualLabRuntimeAssets>();
-            assert_eq!(rt.alpha_shadow_batches, 3);
-            assert_eq!(rt.alpha_shadow_active, 1);
-        }
 
         // Auto-bypass when `r_shadowQuality 0`: exact stock state restored.
         app.world_mut()

@@ -26,6 +26,7 @@ use etgold_cvar::{CvarFlags, CvarRegistry};
 use tracing::info;
 
 use crate::config::{ConfigState, StartupCommands};
+use crate::render::visual_lab::GraduatedEnhancements;
 use crate::render::{GraphicsOverrides, RenderAntiAliasing, RenderSettings, VisualPreset};
 use crate::ui::{CvarStore, GraphicsPreset};
 use crate::vfx::{VfxQuality, vfx_quality_from_particle_cvar};
@@ -47,6 +48,16 @@ pub const MANAGED_GRAPHICS_CVARS: &[&str] = &[
     "r_waterQuality",
     "r_particleQuality",
     "r_scale",
+    "r_expIbl",
+    "r_expDirLightgrid",
+    "r_expMicroDetail",
+    "r_expMultiScaleNormals",
+    "r_expWeatherSurfaces",
+    "r_expFoliage",
+    "r_expPbrSidecars",
+    "r_expAlphaShadows",
+    "r_expShadowFilter",
+    "r_expContactShadows",
 ];
 
 // ---------------------------------------------------------------------------------------------
@@ -366,6 +377,8 @@ pub struct HardwareRecommendation {
     pub particle_quality: i32,
     /// Recommended `r_scale` (`0.2..=4.0`).
     pub render_scale: f32,
+    /// Recommended graduated `ET Gold` enhancements (`#13`).
+    pub graduated: GraduatedEnhancements,
     /// Concise human-readable rationale for the classification.
     pub reason: String,
     /// Compact summary of the recommended settings for UI and `/versionInfo`.
@@ -383,6 +396,7 @@ impl HardwareRecommendation {
             && self.anti_aliasing == RenderAntiAliasing::Fxaa
             && self.water_quality == 2
             && self.particle_quality == 3
+            && self.graduated == GraduatedEnhancements::et_gold()
         {
             GraphicsPreset::EtGold
         } else if self.shadow_quality == 0
@@ -391,6 +405,7 @@ impl HardwareRecommendation {
             && self.anti_aliasing == RenderAntiAliasing::Off
             && self.water_quality == 0
             && self.particle_quality == 0
+            && self.graduated == GraduatedEnhancements::classic()
         {
             GraphicsPreset::Classic
         } else {
@@ -424,6 +439,7 @@ impl HardwareRecommendation {
             water_quality: 2,
             particle_quality: 3,
             render_scale: 1.0,
+            graduated: GraduatedEnhancements::et_gold(),
             reason: reason.into(),
             summary: "ET Gold (full quality)".to_owned(),
         }
@@ -446,6 +462,7 @@ impl HardwareRecommendation {
             water_quality: 1,
             particle_quality: 2,
             render_scale,
+            graduated: GraduatedEnhancements::balanced_mid(),
             reason: reason.into(),
             summary,
         }
@@ -468,6 +485,7 @@ impl HardwareRecommendation {
             water_quality: 0,
             particle_quality: 1,
             render_scale,
+            graduated: GraduatedEnhancements::lightweight_low(),
             reason: reason.into(),
             summary,
         }
@@ -490,6 +508,7 @@ impl HardwareRecommendation {
             water_quality: 0,
             particle_quality: 0,
             render_scale,
+            graduated: GraduatedEnhancements::classic(),
             reason: reason.into(),
             summary,
         }
@@ -506,6 +525,7 @@ impl HardwareRecommendation {
             water_quality: 0,
             particle_quality: 0,
             render_scale: 1.0,
+            graduated: GraduatedEnhancements::classic(),
             reason: reason.into(),
             summary: "Classic SDR fast path".to_owned(),
         }
@@ -830,7 +850,8 @@ pub fn register_hardware_profile_cvars(reg: &mut CvarRegistry) {
 }
 
 /// Applies all graphics cvars in `rec` (`r_shadowQuality`, `r_ssao`, `r_bloomIntensity`,
-/// `r_antialiasing`, `r_waterQuality`, `r_particleQuality`, `r_scale`, and `r_visualPreset`).
+/// `r_antialiasing`, `r_waterQuality`, `r_particleQuality`, `r_scale`, graduated `ET Gold`
+/// enhancements, and `r_visualPreset`).
 pub fn apply_recommendation_to_cvars(rec: &HardwareRecommendation, cvars: &mut CvarRegistry) {
     let _ = cvars.set_i32("r_shadowQuality", rec.shadow_quality.clamp(0, 3));
     let _ = cvars.set_bool("r_ssao", rec.ssao);
@@ -841,6 +862,7 @@ pub fn apply_recommendation_to_cvars(rec: &HardwareRecommendation, cvars: &mut C
     let _ = cvars.set("r_antialiasing", rec.anti_aliasing.cvar_value());
     let _ = cvars.set_i32("r_waterQuality", rec.water_quality.clamp(0, 2));
     let _ = cvars.set_i32("r_particleQuality", rec.particle_quality.clamp(0, 3));
+    rec.graduated.write_to_cvars(cvars);
 
     let clamped_scale = if rec.render_scale.is_finite() {
         rec.render_scale.clamp(0.2, 4.0)
@@ -1328,6 +1350,7 @@ mod tests {
             assert_eq!(rec.water_quality, 2);
             assert_eq!(rec.particle_quality, 3);
             assert!((rec.render_scale - 1.0).abs() < 1e-4);
+            assert_eq!(rec.graduated, GraduatedEnhancements::et_gold());
         }
     }
 
@@ -1388,6 +1411,7 @@ mod tests {
         assert_eq!(rec_mac.anti_aliasing, RenderAntiAliasing::Off);
         assert!((rec_mac.bloom_intensity - 0.0).abs() < 1e-4);
         assert!((rec_mac.render_scale - 0.75).abs() < 1e-4);
+        assert_eq!(rec_mac.graduated, GraduatedEnhancements::lightweight_low());
 
         let uhd_1080p = snapshot_with(
             "Intel(R) UHD Graphics 630",
@@ -1447,6 +1471,7 @@ mod tests {
         assert_eq!(rec_1080.water_quality, 1);
         assert_eq!(rec_1080.particle_quality, 2);
         assert!((rec_1080.render_scale - 1.0).abs() < 1e-4);
+        assert_eq!(rec_1080.graduated, GraduatedEnhancements::balanced_mid());
 
         let radeon_780m_4k = snapshot_with(
             "AMD Radeon 780M Graphics",
@@ -1543,6 +1568,7 @@ mod tests {
             assert_eq!(rec.anti_aliasing, RenderAntiAliasing::Off);
             assert_eq!(rec.water_quality, 0);
             assert_eq!(rec.particle_quality, 0);
+            assert_eq!(rec.graduated, GraduatedEnhancements::classic());
         }
     }
 

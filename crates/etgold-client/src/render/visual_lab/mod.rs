@@ -1,15 +1,17 @@
-//! Visual Lab (M7, Issues #187–#202): opt-in copyright-safe experimental visual enhancements,
-//! live custom-map diagnostics, sky-derived IBL cubemap synthesis, adaptive patch tessellation,
-//! cosmetic PBR sidecar loading, and camera/lighting/material orchestration.
+//! Visual Lab (M7, Issues #187–#202, #13): copyright-safe visual enhancements, live custom-map
+//! diagnostics, sky-derived IBL cubemap synthesis, adaptive patch tessellation, cosmetic PBR
+//! sidecar loading, and camera/lighting/material orchestration.
 //!
-//! All `r_exp*` cvars default to `0` / `"inherit"` (Off). When `r_expEnabled` is `0`, when
-//! `VisualPreset::Classic` is active, or when the current map stem is listed in
-//! `r_expDisabledMaps`, [`VisualLabConfig::effective`] returns an all-off [`EffectiveVisualLab`]
-//! with zero runtime visual mutation.
+//! Calibrated core enhancements graduated into `VisualPreset::EtGold` (`#13`) default On and run
+//! under `ET Gold` even when `r_expEnabled == 0`. Opt-in experimental features default Off and
+//! remain strictly gated behind `r_expEnabled == 1`. When `VisualPreset::Classic` is active or
+//! the current map stem is listed in `r_expDisabledMaps`, [`VisualLabConfig::effective`] returns
+//! an all-off [`EffectiveVisualLab`] with zero runtime visual mutation.
 //!
-//! Submodules: [`config`] (cvars, [`VisualLabConfig`], [`EffectiveVisualLab`]), [`assets`]
-//! (map-derived runtime assets, IBL / ceiling textures, patch tessellation, PBR sidecars),
-//! [`camera`], [`lights`], [`materials`], [`foliage`], [`underwater`] and [`diagnostics`].
+//! Submodules: [`config`] (cvars, [`GraduatedEnhancements`], [`VisualLabConfig`],
+//! [`EffectiveVisualLab`]), [`assets`] (map-derived runtime assets, IBL / ceiling textures, patch
+//! tessellation, PBR sidecars), [`camera`], [`lights`], [`materials`], [`foliage`], [`underwater`]
+//! and [`diagnostics`].
 
 pub mod alpha_shadows;
 pub mod assets;
@@ -47,10 +49,12 @@ pub use camera::{
     IblBakeState, VisualLabFogVolume, apply_visual_lab_camera_system, resolved_mip_bias,
 };
 pub use config::{
-    CachedEffectiveVisualLab, EffectiveVisualLab, VISUAL_LAB_CVARS, VisualLabAaMode,
-    VisualLabConfig, VisualLabMoodPreset, VisualLabShadowFilter, canonical_map_stem,
+    CachedEffectiveVisualLab, EffectiveVisualLab, GRADUATED_VISUAL_LAB_CVARS,
+    GraduatedEnhancements, VISUAL_LAB_CVARS, VisualLabAaMode, VisualLabConfig, VisualLabMoodPreset,
+    VisualLabShadowFilter, canonical_map_stem, is_graduated_visual_lab_cvar,
     refresh_effective_visual_lab_system, register_visual_lab_cvars_system,
     reset_all_visual_lab_cvars, sync_visual_lab_cvars_system, toggle_map_disabled_in_cvars,
+    write_graduated_visual_lab_cvars,
 };
 pub use contact_shadows::{
     ContactShadowsPlugin, ContactShadowsSettings, contact_shadows_for, sync_contact_shadows_system,

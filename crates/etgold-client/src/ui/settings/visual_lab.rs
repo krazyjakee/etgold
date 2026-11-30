@@ -34,29 +34,30 @@ pub(super) fn render_visual_lab_tab(
 
     et_subwindow_with_header(
         ui,
-        "VISUAL LAB — OPT-IN EXPERIMENTAL ENHANCEMENTS",
+        "VISUAL LAB — EXPERIMENTAL ENHANCEMENTS & GRADUATED TUNING",
         |ui| {
-            if et_cancel_button(ui, "RESET ALL TO OFF", egui::vec2(126.0, 16.0)).clicked() {
+            if et_cancel_button(ui, "RESET DEFAULTS", egui::vec2(126.0, 16.0)).clicked() {
                 reset_clicked = true;
             }
         },
         |ui| {
             ui.label(
                 egui::RichText::new(
-                    "All features below are strictly opt-in (Off by default) and 100% copyright-safe. Toggle individually to A/B test on stock and custom maps.",
+                    "Core calibrated enhancements are active by default in ET Gold (configure in System -> Graphics). Experimental opt-in features stay Off by default behind r_expEnabled. Everything is 100% copyright-safe and strictly bypassed under Classic.",
                 )
                 .size(11.0)
                 .color(egui_colors::TEXT_MUTED),
             );
             ui.add_space(4.0);
 
-            let active_count = cfg.enabled_feature_count();
+            let exp_count = cfg.experimental_feature_count();
+            let grad_count = cfg.graduated_feature_count();
             ui.horizontal_wrapped(|ui| {
                 if ui
                     .checkbox(
                         &mut cfg.enabled,
                         egui::RichText::new(format!(
-                            "Enable Visual Lab Master Switch (r_expEnabled) — {active_count} active",
+                            "Enable Experimental Master Switch (r_expEnabled) — {exp_count} experimental, {grad_count} ET Gold active",
                         ))
                         .strong(),
                     )

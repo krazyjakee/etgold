@@ -579,7 +579,7 @@ mod tests {
             .init_resource::<LoadedMapAssets>()
             .init_resource::<GlobalFogState>()
             .init_resource::<SkyPortalState>()
-            .init_resource::<VisualLabConfig>()
+            .insert_resource(VisualLabConfig::all_off())
             .init_resource::<VisualLabDiagnostics>()
             .init_resource::<VisualLabRuntimeAssets>()
             .add_systems(
@@ -772,17 +772,22 @@ mod tests {
         app.update();
         assert!((get(&app, &stone).extension.params.exp_params.x - 0.2).abs() < 1e-6);
 
-        // Feature off, then master off: bits cleared, foreign bits kept.
+        // Feature off clears its bit while preserving foreign bits; graduated micro-detail stays
+        // active when `r_expEnabled` is toggled off under `EtGold` (#13).
         config(&mut app, |c| c.micro_detail = false);
         app.update();
         assert_eq!(exp_bits(&app, &stone), 0);
+        assert_eq!(exp_bits(&app, &model), Q3_EXP_DIR_LIGHTGRID);
         config(&mut app, |c| c.micro_detail = true);
         app.update();
         assert_ne!(exp_bits(&app, &stone) & Q3_EXP_MICRO_DETAIL, 0);
         config(&mut app, |c| c.enabled = false);
         app.update();
-        assert_eq!(exp_bits(&app, &stone), 0);
-        assert_eq!(exp_bits(&app, &model), Q3_EXP_DIR_LIGHTGRID);
+        assert_ne!(exp_bits(&app, &stone) & Q3_EXP_MICRO_DETAIL, 0);
+        assert_eq!(
+            exp_bits(&app, &model),
+            Q3_EXP_DIR_LIGHTGRID | Q3_EXP_MICRO_DETAIL
+        );
 
         // Classic preset bypasses it even with every cvar on.
         config(&mut app, |c| c.enabled = true);
@@ -790,6 +795,7 @@ mod tests {
             .insert_resource(RenderSettings::with_preset(VisualPreset::Classic));
         app.update();
         assert_eq!(exp_bits(&app, &stone), 0);
+        assert_eq!(exp_bits(&app, &model), Q3_EXP_DIR_LIGHTGRID);
     }
 
     #[test]
@@ -1105,5 +1111,59 @@ mod tests {
             m.extension.params.exp_interior_probe,
             Vec4::new(0.14, 0.10, 0.06, 1.0)
         );
+    }
+
+    #[test]
+    fn graduated_et_gold_defaults_activate_without_exp_master_switch_and_classic_clears_all() {
+        let mut app = headless_app();
+        app.insert_resource(VisualLabConfig::default());
+        app.insert_resource(WeatherConfig {
+            kind: WeatherKind::Rain,
+            ..Default::default()
+        });
+        let ceil_handle = app
+            .world_mut()
+            .resource_mut::<Assets<Image>>()
+            .add(Image::default());
+        {
+            let mut rt = app.world_mut().resource_mut::<VisualLabRuntimeAssets>();
+            rt.ceiling_texture = Some(ceil_handle);
+            rt.ceiling_valid = true;
+            rt.ceiling_bounds = Vec4::new(-256.0, -256.0, 1.0 / 512.0, 1.0 / 512.0);
+        }
+        let stone = add(
+            &mut app,
+            material_with_meta(Q3_META_ALLOW_MICRO_DETAIL | Q3_META_ALLOW_POM, 0),
+        );
+        let bush = add(
+            &mut app,
+            material_with_meta(Q3_META_ALLOW_FOLIAGE_BACKLIGHT, 0),
+        );
+        let water = add(&mut app, material_with_meta(0, Q3_FLAG_IS_WATER));
+
+        app.update();
+        assert!(!app.world().resource::<VisualLabConfig>().enabled);
+        let stone_bits = exp_bits(&app, &stone);
+        assert_ne!(stone_bits & Q3_EXP_IBL, 0);
+        assert_ne!(stone_bits & Q3_EXP_MICRO_DETAIL, 0);
+        assert_ne!(stone_bits & Q3_EXP_WEATHER_RAIN, 0);
+        assert_eq!(
+            stone_bits & (Q3_EXP_POM | Q3_EXP_UNDERWATER_CAUSTICS),
+            0,
+            "experimental material flags must stay off by default"
+        );
+        assert_ne!(exp_bits(&app, &bush) & Q3_EXP_FOLIAGE_BACKLIGHT, 0);
+        assert_eq!(
+            exp_bits(&app, &water) & (Q3_EXP_WATER_DEPTH | Q3_EXP_WATER_WAVES),
+            0
+        );
+
+        // Classic strictly clears all graduated flags.
+        app.world_mut()
+            .insert_resource(RenderSettings::with_preset(VisualPreset::Classic));
+        app.update();
+        assert_eq!(exp_bits(&app, &stone), 0);
+        assert_eq!(exp_bits(&app, &bush), 0);
+        assert_eq!(exp_bits(&app, &water), 0);
     }
 }

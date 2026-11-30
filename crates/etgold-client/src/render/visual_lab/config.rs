@@ -1,6 +1,7 @@
-//! Visual Lab configuration (`#187`): the `r_exp*` cvar table, [`VisualLabConfig`] mirrored
-//! from the cvars, the resolved per-frame [`EffectiveVisualLab`] (master switch, Classic bypass,
-//! per-map opt-out) and the cvar register / sync / reset / opt-out helpers.
+//! Visual Lab configuration (`#187`, `#13`): the `r_exp*` cvar table, graduated `ET Gold`
+//! enhancement defaults ([`GraduatedEnhancements`]), [`VisualLabConfig`] mirrored from the cvars,
+//! the resolved per-frame [`EffectiveVisualLab`] (graduated vs experimental master switch,
+//! Classic bypass, per-map opt-out), and the cvar register / sync / reset / opt-out helpers.
 
 use std::path::PathBuf;
 
@@ -12,82 +13,112 @@ use crate::render::bsp_loader::LoadedMapAssets;
 use crate::render::presets::{RenderSettings, VisualPreset};
 use crate::ui::CvarStore;
 
-/// All Visual Lab experimental cvars and their safe off-by-default values (`#187`–`#202`).
+/// All Visual Lab cvars and their defaults (`#187`–`#202`, `#13`).
+///
+/// Calibrated core features graduated into `VisualPreset::EtGold` default On (`"1"` /
+/// `"gaussian"`) and run under `ET Gold` even when `r_expEnabled == 0` (strictly bypassed under
+/// `VisualPreset::Classic` or `r_expDisabledMaps`). Opt-in experimental features default Off and
+/// remain gated behind `r_expEnabled == 1`.
 pub const VISUAL_LAB_CVARS: &[(&str, &str)] = &[
-    // #187 Master switch & per-map opt-out
+    // #187 Experimental master switch & per-map opt-out
     ("r_expEnabled", "0"),
     ("r_expDisabledMaps", ""),
-    // #188 Sky-derived IBL
-    ("r_expIbl", "0"),
+    // #188 / #10 / #13 Sky-derived HDR IBL (graduated into ET Gold)
+    ("r_expIbl", "1"),
     ("r_expIblIntensity", "0.75"),
-    // #189 Directional BSP lightgrid
-    ("r_expDirLightgrid", "0"),
-    // #190 Volumetric sun shafts
+    // #189 / #12 / #13 Directional BSP lightgrid (graduated into ET Gold)
+    ("r_expDirLightgrid", "1"),
+    // #190 Volumetric sun shafts (experimental opt-in)
     ("r_expVolumetricFog", "0"),
     ("r_expVolumetricIntensity", "0.60"),
-    // #191 Organic flame flicker & budgeted dynamic shadows
+    // #191 Organic flame flicker & budgeted dynamic shadows (experimental opt-in)
     ("r_expLightFlicker", "0"),
     ("r_expDynamicShadows", "0"),
-    // #192 World-space procedural micro-detail
-    ("r_expMicroDetail", "0"),
+    // #192 / #13 World-space procedural micro-detail (graduated into ET Gold)
+    ("r_expMicroDetail", "1"),
     ("r_expMicroDetailStrength", "0.45"),
-    // #193 Multi-scale normals & POM
-    ("r_expMultiScaleNormals", "0"),
+    // #193 / #15 / #13 Multi-scale normals (graduated) & POM (experimental opt-in)
+    ("r_expMultiScaleNormals", "1"),
     ("r_expPom", "0"),
-    // #194 SkyCeilingMap weather wetness / snow glint
-    ("r_expWeatherSurfaces", "0"),
-    // #195 Foliage wind sway & backlight
-    ("r_expFoliage", "0"),
-    // #196 Depth-aware water & underwater caustics/ripple
+    // #194 / #13 SkyCeilingMap weather wetness / snow glint (graduated into ET Gold)
+    ("r_expWeatherSurfaces", "1"),
+    // #195 / #13 Foliage wind sway & backlight (graduated into ET Gold)
+    ("r_expFoliage", "1"),
+    // #196 Depth-aware water & underwater caustics/ripple (experimental opt-in)
     ("r_expWaterDepth", "0"),
     ("r_expUnderwaterFx", "0"),
-    // #197 Screen-space reflections
+    // #197 Screen-space reflections (experimental opt-in)
     ("r_expSsr", "0"),
-    // #198 SMAA / TAA & CAS sharpening
+    // #198 SMAA / TAA & CAS sharpening (experimental opt-in)
     ("r_expAaMode", "inherit"),
     ("r_expSharpen", "0.00"),
-    // #199 Adaptive Bezier patch tessellation
+    // #199 Adaptive Bezier patch tessellation (experimental opt-in)
     ("r_expPatchSubdivisions", "0"),
-    // #200 Soft depth-blended particles & 3D casings / surface debris
+    // #200 Soft depth-blended particles & 3D casings / surface debris (experimental opt-in)
     ("r_expSoftParticles", "0"),
     ("r_expCombatDebris", "0"),
-    // #201 Sky-to-fog horizon blending & sun halo
+    // #201 Sky-to-fog horizon blending & sun halo (experimental opt-in)
     ("r_expSkyAtmosphere", "0"),
-    // #202 Local cosmetic PBR sidecar loader
-    ("r_expPbrSidecars", "0"),
-    // #307 Lit smoke, dust & explosion particles
+    // #202 / #14 / #13 Local cosmetic PBR sidecar loader (graduated into ET Gold)
+    ("r_expPbrSidecars", "1"),
+    // #307 Lit smoke, dust & explosion particles (experimental opt-in)
     ("r_expParticleLighting", "0"),
-    // #308 Water mesh subdivision & vertex-animated surface waves
+    // #308 Water mesh subdivision & vertex-animated surface waves (experimental opt-in)
     ("r_expWaterTessellation", "0"),
     ("r_expWaterWaves", "0"),
-    // #309 Alpha-cutout & foliage sun shadows
-    ("r_expAlphaShadows", "0"),
-    // #310 Local point-light volumetric scattering
+    // #309 / #13 Alpha-cutout & foliage sun shadows (graduated into ET Gold)
+    ("r_expAlphaShadows", "1"),
+    // #310 Local point-light volumetric scattering (experimental opt-in)
     ("r_expVolumetricLocalLights", "0"),
-    // #311 Manual texture mip bias
+    // #311 Manual texture mip bias (experimental opt-in)
     ("r_expMipBias", "0.00"),
-    // #312 Opt-in camera & object motion blur scale
+    // #312 Opt-in camera & object motion blur scale (experimental opt-in)
     ("r_expMotionBlur", "0.00"),
-    // #313 Shadow softness filtering & screen-space contact shadows
-    ("r_expShadowFilter", "inherit"),
-    ("r_expContactShadows", "0"),
-    // #314 Tinted alpha / stained-glass sun light projections
+    // #313 / #13 Shadow softness filtering & screen-space contact shadows (graduated into ET Gold)
+    ("r_expShadowFilter", "gaussian"),
+    ("r_expContactShadows", "1"),
+    // #314 Tinted alpha / stained-glass sun light projections (experimental opt-in)
     ("r_expTintedGlassShadows", "0"),
-    // #315 Atmospheric timecycle / mood grading override
+    // #315 Atmospheric timecycle / mood grading override (experimental opt-in)
     ("r_expMoodPreset", "map"),
-    // #316 Hardware ray-traced GI & shadows feasibility gate
+    // #316 Hardware ray-traced GI & shadows feasibility gate (experimental opt-in)
     ("r_expRayTracing", "0"),
-    // #374 VRR (G-Sync / FreeSync) smart frame pacing & low-latency cap
+    // #374 VRR (G-Sync / FreeSync) smart frame pacing & low-latency cap (experimental opt-in)
     ("r_expVrr", "0"),
-    // #375 True per-object motion vectors & velocity-aware TAA / motion blur
+    // #375 True per-object motion vectors & velocity-aware TAA / motion blur (experimental opt-in)
     ("r_expMotionVectors", "0"),
-    // #376 Frame-rate-independent smooth VFX, viewmodel & character sub-frame animations
+    // #376 Smooth VFX, viewmodel & character sub-frame animations (experimental opt-in)
     ("r_expSmoothAnimations", "0"),
-    // CRT monitor post-process shader (ported from ninja-master crt.frag)
+    // CRT monitor post-process shader (ported from ninja-master crt.frag; experimental opt-in)
     ("r_expCrt", "0"),
     ("r_expCrtCurvature", "0.25"),
     ("r_expCrtScanlines", "0.35"),
 ];
+
+/// Cvars graduated into the default `VisualPreset::EtGold` preset (`#13`), as
+/// `(cvar_name, etgold_default, classic_off)`.
+pub const GRADUATED_VISUAL_LAB_CVARS: &[(&str, &str, &str)] = &[
+    ("r_expIbl", "1", "0"),
+    ("r_expDirLightgrid", "1", "0"),
+    ("r_expMicroDetail", "1", "0"),
+    ("r_expMultiScaleNormals", "1", "0"),
+    ("r_expWeatherSurfaces", "1", "0"),
+    ("r_expFoliage", "1", "0"),
+    ("r_expPbrSidecars", "1", "0"),
+    ("r_expAlphaShadows", "1", "0"),
+    ("r_expShadowFilter", "gaussian", "inherit"),
+    ("r_expContactShadows", "1", "0"),
+];
+
+/// Returns `true` when `cvar` controls one of the calibrated features graduated into default
+/// `VisualPreset::EtGold` (`#13`) rather than an opt-in experimental feature behind
+/// `r_expEnabled`.
+#[must_use]
+pub fn is_graduated_visual_lab_cvar(cvar: &str) -> bool {
+    GRADUATED_VISUAL_LAB_CVARS
+        .iter()
+        .any(|&(name, _, _)| name.eq_ignore_ascii_case(cvar))
+}
 
 /// Experimental anti-aliasing override mode (`r_expAaMode`, `#198`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Reflect)]
@@ -253,7 +284,163 @@ impl VisualLabMoodPreset {
     ];
 }
 
-/// Live configuration mirrored from all `r_exp*` cvars (`#187`–`#202`).
+/// Graduated `ET Gold` enhancement toggles (`#13`) shared across visual presets, hardware
+/// auto-configuration, and **Options → SYSTEM → Graphics**.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Reflect)]
+pub struct GraduatedEnhancements {
+    /// `r_expIbl`: HDR sky-derived IBL + local interior weighting (`#188`, `#10`).
+    pub ibl: bool,
+    /// `r_expDirLightgrid`: Directional BSP lightgrid shading on characters/props (`#189`, `#12`).
+    pub dir_lightgrid: bool,
+    /// `r_expMicroDetail`: Selective close-range procedural micro-detail (`#192`).
+    pub micro_detail: bool,
+    /// `r_expMultiScaleNormals`: Multi-scale procedural normals at map load (`#193`, `#15`).
+    pub multi_scale_normals: bool,
+    /// `r_expWeatherSurfaces`: `SkyCeilingMap` rain wetness/ripples & snow frost glint (`#194`).
+    pub weather_surfaces: bool,
+    /// `r_expFoliage`: Foliage wind sway & sun backlight translucency (`#195`).
+    pub foliage: bool,
+    /// `r_expPbrSidecars`: Auto-load installed cosmetic PBR sidecar packs (`#202`, `#14`).
+    pub pbr_sidecars: bool,
+    /// `r_expAlphaShadows`: Alpha-cutout & foliage sun shadows (`#309`).
+    pub alpha_shadows: bool,
+    /// `r_expShadowFilter`: Directional shadow softness filtering (`#313`).
+    pub shadow_filter: VisualLabShadowFilter,
+    /// `r_expContactShadows`: Screen-space sun contact shadows (`#313`).
+    pub contact_shadows: bool,
+}
+
+impl Default for GraduatedEnhancements {
+    fn default() -> Self {
+        Self::et_gold()
+    }
+}
+
+impl GraduatedEnhancements {
+    /// Full calibrated `ET Gold` defaults (all 10 graduated enhancements active).
+    #[must_use]
+    pub const fn et_gold() -> Self {
+        Self {
+            ibl: true,
+            dir_lightgrid: true,
+            micro_detail: true,
+            multi_scale_normals: true,
+            weather_surfaces: true,
+            foliage: true,
+            pbr_sidecars: true,
+            alpha_shadows: true,
+            shadow_filter: VisualLabShadowFilter::Gaussian,
+            contact_shadows: true,
+        }
+    }
+
+    /// Strict `Classic` SDR stock parity (every graduated enhancement off).
+    #[must_use]
+    pub const fn classic() -> Self {
+        Self {
+            ibl: false,
+            dir_lightgrid: false,
+            micro_detail: false,
+            multi_scale_normals: false,
+            weather_surfaces: false,
+            foliage: false,
+            pbr_sidecars: false,
+            alpha_shadows: false,
+            shadow_filter: VisualLabShadowFilter::Inherit,
+            contact_shadows: false,
+        }
+    }
+
+    /// Balanced Mid-tier profile (`HardwareTier::Mid`): keeps all core graduated `ET Gold`
+    /// enhancements active except screen-space contact shadows so iGPUs / modest discrete GPUs
+    /// avoid an extra `DepthPrepass` + raymarch pass while SSAO and High water are disabled.
+    #[must_use]
+    pub const fn balanced_mid() -> Self {
+        Self {
+            contact_shadows: false,
+            ..Self::et_gold()
+        }
+    }
+
+    /// Lightweight Low-tier profile (`HardwareTier::Low` non-classic): keeps lightweight
+    /// directional model lighting and optional installed sidecars while disabling heavier IBL,
+    /// micro-detail, weather modulation, foliage sway, alpha shadows, Gaussian shadow filtering,
+    /// and screen-space contact shadows.
+    #[must_use]
+    pub const fn lightweight_low() -> Self {
+        Self {
+            dir_lightgrid: true,
+            pbr_sidecars: true,
+            ..Self::classic()
+        }
+    }
+
+    /// Returns the graduated enhancement profile matching `preset`.
+    #[must_use]
+    pub const fn for_preset(preset: VisualPreset) -> Self {
+        match preset {
+            VisualPreset::EtGold => Self::et_gold(),
+            VisualPreset::Classic => Self::classic(),
+        }
+    }
+
+    /// Reads the graduated enhancement cvars from `reg`, leaving fields untouched when their
+    /// cvar is not yet registered.
+    pub fn sync_from_cvars(&mut self, reg: &CvarRegistry) {
+        if let Some(v) = reg.get_bool("r_expIbl") {
+            self.ibl = v;
+        }
+        if let Some(v) = reg.get_bool("r_expDirLightgrid") {
+            self.dir_lightgrid = v;
+        }
+        if let Some(v) = reg.get_bool("r_expMicroDetail") {
+            self.micro_detail = v;
+        }
+        if let Some(v) = reg.get_bool("r_expMultiScaleNormals") {
+            self.multi_scale_normals = v;
+        }
+        if let Some(v) = reg.get_bool("r_expWeatherSurfaces") {
+            self.weather_surfaces = v;
+        }
+        if let Some(v) = reg.get_bool("r_expFoliage") {
+            self.foliage = v;
+        }
+        if let Some(v) = reg.get_bool("r_expPbrSidecars") {
+            self.pbr_sidecars = v;
+        }
+        if let Some(v) = reg.get_bool("r_expAlphaShadows") {
+            self.alpha_shadows = v;
+        }
+        if let Some(v) = reg.get_str("r_expShadowFilter") {
+            self.shadow_filter = VisualLabShadowFilter::parse_cvar(v);
+        }
+        if let Some(v) = reg.get_bool("r_expContactShadows") {
+            self.contact_shadows = v;
+        }
+    }
+
+    /// Writes all 10 graduated enhancement cvars into `reg`.
+    pub fn write_to_cvars(self, reg: &mut CvarRegistry) {
+        let _ = reg.set_bool("r_expIbl", self.ibl);
+        let _ = reg.set_bool("r_expDirLightgrid", self.dir_lightgrid);
+        let _ = reg.set_bool("r_expMicroDetail", self.micro_detail);
+        let _ = reg.set_bool("r_expMultiScaleNormals", self.multi_scale_normals);
+        let _ = reg.set_bool("r_expWeatherSurfaces", self.weather_surfaces);
+        let _ = reg.set_bool("r_expFoliage", self.foliage);
+        let _ = reg.set_bool("r_expPbrSidecars", self.pbr_sidecars);
+        let _ = reg.set_bool("r_expAlphaShadows", self.alpha_shadows);
+        let _ = reg.set("r_expShadowFilter", self.shadow_filter.cvar_value());
+        let _ = reg.set_bool("r_expContactShadows", self.contact_shadows);
+    }
+}
+
+/// Writes the 10 graduated Visual Lab cvars matching `preset` (`ET Gold` defaults vs `Classic`
+/// strict Off, `#13`).
+pub fn write_graduated_visual_lab_cvars(reg: &mut CvarRegistry, preset: VisualPreset) {
+    GraduatedEnhancements::for_preset(preset).write_to_cvars(reg);
+}
+
+/// Live configuration mirrored from all `r_exp*` cvars (`#187`–`#202`, `#13`).
 #[derive(Resource, Debug, Clone, PartialEq, Reflect)]
 #[reflect(Resource)]
 pub struct VisualLabConfig {
@@ -346,8 +533,11 @@ pub struct VisualLabConfig {
     pub crt_scanlines: f32,
 }
 
-impl Default for VisualLabConfig {
-    fn default() -> Self {
+impl VisualLabConfig {
+    /// Returns a [`VisualLabConfig`] with every graduated and experimental toggle disabled,
+    /// preserving calibrated intensity/strength defaults.
+    #[must_use]
+    pub fn all_off() -> Self {
         Self {
             enabled: false,
             disabled_maps: String::new(),
@@ -392,6 +582,27 @@ impl Default for VisualLabConfig {
             crt: false,
             crt_curvature: super::crt::CRT_DEFAULT_CURVATURE,
             crt_scanlines: super::crt::CRT_DEFAULT_SCANLINES,
+        }
+    }
+}
+
+impl Default for VisualLabConfig {
+    /// Matches [`VISUAL_LAB_CVARS`]: calibrated graduated `ET Gold` features default On (`#13`),
+    /// while `r_expEnabled` and every opt-in experimental feature default Off.
+    fn default() -> Self {
+        let g = GraduatedEnhancements::et_gold();
+        Self {
+            ibl: g.ibl,
+            dir_lightgrid: g.dir_lightgrid,
+            micro_detail: g.micro_detail,
+            multi_scale_normals: g.multi_scale_normals,
+            weather_surfaces: g.weather_surfaces,
+            foliage: g.foliage,
+            pbr_sidecars: g.pbr_sidecars,
+            alpha_shadows: g.alpha_shadows,
+            shadow_filter: g.shadow_filter,
+            contact_shadows: g.contact_shadows,
+            ..Self::all_off()
         }
     }
 }
@@ -596,73 +807,136 @@ impl VisualLabConfig {
             })
     }
 
-    /// Computes the active [`EffectiveVisualLab`] state, automatically gating everything off
-    /// when `r_expEnabled == 0`, when `preset == VisualPreset::Classic`, or when `map_name` is
-    /// opted out via `r_expDisabledMaps`.
+    /// Returns the graduated enhancement toggles currently configured on `self`.
+    #[must_use]
+    pub const fn graduated_enhancements(&self) -> GraduatedEnhancements {
+        GraduatedEnhancements {
+            ibl: self.ibl,
+            dir_lightgrid: self.dir_lightgrid,
+            micro_detail: self.micro_detail,
+            multi_scale_normals: self.multi_scale_normals,
+            weather_surfaces: self.weather_surfaces,
+            foliage: self.foliage,
+            pbr_sidecars: self.pbr_sidecars,
+            alpha_shadows: self.alpha_shadows,
+            shadow_filter: self.shadow_filter,
+            contact_shadows: self.contact_shadows,
+        }
+    }
+
+    /// Returns `true` when at least one graduated `ET Gold` enhancement toggle is enabled.
+    #[must_use]
+    pub fn any_graduated_enabled(&self) -> bool {
+        self.ibl
+            || self.dir_lightgrid
+            || self.micro_detail
+            || self.multi_scale_normals
+            || self.weather_surfaces
+            || self.foliage
+            || self.pbr_sidecars
+            || self.alpha_shadows
+            || self.shadow_filter != VisualLabShadowFilter::Inherit
+            || self.contact_shadows
+    }
+
+    /// Computes the active [`EffectiveVisualLab`] state (`#187`, `#13`):
+    ///
+    /// - `VisualPreset::Classic` and any map listed in `r_expDisabledMaps` strictly bypass every
+    ///   feature (both graduated `ET Gold` enhancements and experimental opt-ins), returning an
+    ///   all-off [`EffectiveVisualLab`].
+    /// - Under `VisualPreset::EtGold`, graduated core features run whenever their individual cvar
+    ///   is enabled even when `r_expEnabled == 0`.
+    /// - Opt-in experimental features remain strictly gated behind `r_expEnabled == 1`.
     #[must_use]
     pub fn effective(&self, preset: VisualPreset, map_name: Option<&str>) -> EffectiveVisualLab {
-        if !self.enabled || preset == VisualPreset::Classic || self.is_map_disabled(map_name) {
+        if preset == VisualPreset::Classic || self.is_map_disabled(map_name) {
+            return EffectiveVisualLab::default();
+        }
+        let exp = self.enabled;
+        let active = exp || self.any_graduated_enabled();
+        if !active {
             return EffectiveVisualLab::default();
         }
         EffectiveVisualLab {
             active: true,
+            // Graduated core ET Gold features (#13): active under ET Gold regardless of
+            // `r_expEnabled`, individually overrideable via cvars / Custom graphics settings.
             ibl: self.ibl,
             ibl_intensity: self.ibl_intensity,
             dir_lightgrid: self.dir_lightgrid,
-            volumetric_fog: self.volumetric_fog,
-            volumetric_intensity: self.volumetric_intensity,
-            light_flicker: self.light_flicker,
-            dynamic_shadows: self.dynamic_shadows,
             micro_detail: self.micro_detail,
             micro_detail_strength: self.micro_detail_strength,
             multi_scale_normals: self.multi_scale_normals,
-            pom: self.pom,
             weather_surfaces: self.weather_surfaces,
             foliage: self.foliage,
-            water_depth: self.water_depth,
-            underwater_fx: self.underwater_fx,
-            ssr: self.ssr,
-            aa_mode: self.aa_mode,
-            sharpen: self.sharpen,
-            patch_subdivisions: self.patch_subdivisions,
-            soft_particles: self.soft_particles,
-            combat_debris: self.combat_debris,
-            sky_atmosphere: self.sky_atmosphere,
             pbr_sidecars: self.pbr_sidecars,
-            particle_lighting: self.particle_lighting,
-            water_tessellation: self.water_tessellation,
-            water_waves: self.water_waves,
             alpha_shadows: self.alpha_shadows,
-            volumetric_local_lights: self.volumetric_local_lights,
-            mip_bias: self.mip_bias,
-            motion_blur: self.motion_blur,
             shadow_filter: self.shadow_filter,
             contact_shadows: self.contact_shadows,
-            tinted_glass_shadows: self.tinted_glass_shadows,
-            mood_preset: self.mood_preset,
-            ray_tracing: self.ray_tracing,
-            vrr: self.vrr,
-            motion_vectors: self.motion_vectors,
-            smooth_animations: self.smooth_animations,
-            crt: self.crt,
-            crt_curvature: self.crt_curvature,
-            crt_scanlines: self.crt_scanlines,
+            // Opt-in experimental features: strictly gated behind `r_expEnabled == 1`.
+            volumetric_fog: exp && self.volumetric_fog,
+            volumetric_intensity: if exp { self.volumetric_intensity } else { 0.0 },
+            light_flicker: exp && self.light_flicker,
+            dynamic_shadows: exp && self.dynamic_shadows,
+            pom: exp && self.pom,
+            water_depth: exp && self.water_depth,
+            underwater_fx: exp && self.underwater_fx,
+            ssr: exp && self.ssr,
+            aa_mode: if exp {
+                self.aa_mode
+            } else {
+                VisualLabAaMode::Inherit
+            },
+            sharpen: if exp { self.sharpen } else { 0.0 },
+            patch_subdivisions: if exp { self.patch_subdivisions } else { 0 },
+            soft_particles: exp && self.soft_particles,
+            combat_debris: exp && self.combat_debris,
+            sky_atmosphere: exp && self.sky_atmosphere,
+            particle_lighting: exp && self.particle_lighting,
+            water_tessellation: if exp { self.water_tessellation } else { 0 },
+            water_waves: exp && self.water_waves,
+            volumetric_local_lights: exp && self.volumetric_local_lights,
+            mip_bias: if exp { self.mip_bias } else { 0.0 },
+            motion_blur: if exp { self.motion_blur } else { 0.0 },
+            tinted_glass_shadows: exp && self.tinted_glass_shadows,
+            mood_preset: if exp {
+                self.mood_preset
+            } else {
+                VisualLabMoodPreset::Map
+            },
+            ray_tracing: exp && self.ray_tracing,
+            vrr: exp && self.vrr,
+            motion_vectors: exp && self.motion_vectors,
+            smooth_animations: exp && self.smooth_animations,
+            crt: exp && self.crt,
+            crt_curvature: if exp { self.crt_curvature } else { 0.0 },
+            crt_scanlines: if exp { self.crt_scanlines } else { 0.0 },
         }
     }
 
-    /// Counts how many individual experimental toggles/overrides are currently turned on.
+    /// Counts how many graduated `ET Gold` enhancement toggles are currently turned on.
     #[must_use]
-    pub fn enabled_feature_count(&self) -> usize {
+    pub fn graduated_feature_count(&self) -> usize {
         usize::from(self.ibl)
             + usize::from(self.dir_lightgrid)
-            + usize::from(self.volumetric_fog)
-            + usize::from(self.light_flicker)
-            + usize::from(self.dynamic_shadows)
             + usize::from(self.micro_detail)
             + usize::from(self.multi_scale_normals)
-            + usize::from(self.pom)
             + usize::from(self.weather_surfaces)
             + usize::from(self.foliage)
+            + usize::from(self.pbr_sidecars)
+            + usize::from(self.alpha_shadows)
+            + usize::from(self.shadow_filter != VisualLabShadowFilter::Inherit)
+            + usize::from(self.contact_shadows)
+    }
+
+    /// Counts how many opt-in experimental toggles/overrides (gated behind `r_expEnabled`) are
+    /// currently turned on.
+    #[must_use]
+    pub fn experimental_feature_count(&self) -> usize {
+        usize::from(self.volumetric_fog)
+            + usize::from(self.light_flicker)
+            + usize::from(self.dynamic_shadows)
+            + usize::from(self.pom)
             + usize::from(self.water_depth)
             + usize::from(self.underwater_fx)
             + usize::from(self.ssr)
@@ -672,16 +946,12 @@ impl VisualLabConfig {
             + usize::from(self.soft_particles)
             + usize::from(self.combat_debris)
             + usize::from(self.sky_atmosphere)
-            + usize::from(self.pbr_sidecars)
             + usize::from(self.particle_lighting)
             + usize::from(self.water_tessellation > 0)
             + usize::from(self.water_waves)
-            + usize::from(self.alpha_shadows)
             + usize::from(self.volumetric_local_lights)
             + usize::from(self.mip_bias.abs() > 0.001)
             + usize::from(self.motion_blur > 0.001)
-            + usize::from(self.shadow_filter != VisualLabShadowFilter::Inherit)
-            + usize::from(self.contact_shadows)
             + usize::from(self.tinted_glass_shadows)
             + usize::from(self.mood_preset != VisualLabMoodPreset::Map)
             + usize::from(self.ray_tracing)
@@ -689,6 +959,13 @@ impl VisualLabConfig {
             + usize::from(self.motion_vectors)
             + usize::from(self.smooth_animations)
             + usize::from(self.crt)
+    }
+
+    /// Counts how many individual graduated + experimental toggles/overrides are currently turned
+    /// on.
+    #[must_use]
+    pub fn enabled_feature_count(&self) -> usize {
+        self.graduated_feature_count() + self.experimental_feature_count()
     }
 }
 
@@ -784,7 +1061,8 @@ pub fn refresh_effective_visual_lab_system(
     }
 }
 
-/// Resets every `r_exp*` cvar to its safe off-by-default value (`#187`).
+/// Resets every `r_exp*` cvar to its default value (`ET Gold` graduated defaults On, opt-in
+/// experimental features Off; `#187`, `#13`).
 pub fn reset_all_visual_lab_cvars(reg: &mut CvarRegistry) {
     for &(name, default_val) in VISUAL_LAB_CVARS {
         let _ = reg.set(name, default_val);
@@ -819,7 +1097,8 @@ pub fn toggle_map_disabled_in_cvars(reg: &mut CvarRegistry, map_name: &str) -> b
     now_disabled
 }
 
-/// Startup system registering all Visual Lab `r_exp*` archive cvars (all Off by default).
+/// Startup system registering all Visual Lab `r_exp*` archive cvars (graduated `ET Gold`
+/// features On by default; opt-in experimental features Off by default, `#13`).
 pub fn register_visual_lab_cvars_system(cvars: Option<ResMut<CvarStore>>) {
     let Some(mut cvars) = cvars else {
         return;

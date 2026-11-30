@@ -9,6 +9,7 @@ use super::{
     CachedEffectiveVisualLab, EffectiveVisualLab, MAX_ADAPTIVE_PATCH_VERTICES,
     MAX_DYNAMIC_SHADOW_LIGHTS, VisualLabAaMode, VisualLabConfig, VisualLabFoliageSway,
     VisualLabMoodPreset, VisualLabRuntimeAssets, VisualLabShadowFilter,
+    is_graduated_visual_lab_cvar,
 };
 use crate::render::bsp_loader::LoadedMapAssets;
 use crate::render::fog::GlobalFogState;
@@ -310,10 +311,10 @@ pub fn compute_feature_notes(
 ) -> Vec<VisualLabFeatureNote> {
     use FeatureStatus::{Active, Bypassed, Idle, PendingReload};
 
-    // Global bypass reason shared by every feature.
-    let global_bypass = if !cfg.enabled {
-        Some("master switch r_expEnabled is 0")
-    } else if inp.preset == VisualPreset::Classic {
+    // Preset and per-map opt-out bypass every feature (both graduated and experimental).
+    // `r_expEnabled == 0` only bypasses opt-in experimental features; graduated ET Gold features
+    // run whenever their own cvar is enabled under `VisualPreset::EtGold` (#13).
+    let preset_or_map_bypass = if inp.preset == VisualPreset::Classic {
         Some("Classic preset keeps stock parity")
     } else if inp.map_opted_out {
         Some("map listed in r_expDisabledMaps")
@@ -328,7 +329,11 @@ pub fn compute_feature_notes(
         if !enabled {
             return;
         }
-        let (status, note) = if let Some(reason) = global_bypass {
+        let bypass = preset_or_map_bypass.or_else(|| {
+            (!cfg.enabled && !is_graduated_visual_lab_cvar(cvar))
+                .then_some("master switch r_expEnabled is 0")
+        });
+        let (status, note) = if let Some(reason) = bypass {
             (Bypassed, format!("Bypassed: {reason}"))
         } else if !inp.map_loaded {
             (Idle, "Waiting for a map".to_owned())

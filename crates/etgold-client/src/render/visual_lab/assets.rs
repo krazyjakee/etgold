@@ -1207,7 +1207,8 @@ pub fn refresh_visual_lab_map_assets_system(
 
     let eff =
         CachedEffectiveVisualLab::resolve(cached_eff.as_deref(), &config, &settings, &loaded_map);
-    let want_ibl = eff.active && bsp_ptr.is_some() && state.ibl_bsp != bsp_ptr;
+    let need_sky_probe = eff.ibl || eff.sky_atmosphere;
+    let want_ibl = need_sky_probe && bsp_ptr.is_some() && state.ibl_bsp != bsp_ptr;
     if !bsp_changed && !want_ibl {
         return;
     }
@@ -1306,7 +1307,7 @@ pub fn refresh_visual_lab_map_assets_system(
         state.ibl_bsp = None;
     }
 
-    if eff.active && state.ibl_bsp != bsp_ptr {
+    if need_sky_probe && state.ibl_bsp != bsp_ptr {
         state.ibl_bsp = bsp_ptr;
         synthesize_sky_probe(
             bsp,
@@ -1588,7 +1589,7 @@ mod tests {
             .init_resource::<LoadedMapAssets>()
             .init_resource::<GlobalFogState>()
             .init_resource::<SkyPortalState>()
-            .init_resource::<VisualLabConfig>()
+            .insert_resource(VisualLabConfig::all_off())
             .init_resource::<VisualLabDiagnostics>()
             .init_resource::<VisualLabRuntimeAssets>()
             .add_systems(

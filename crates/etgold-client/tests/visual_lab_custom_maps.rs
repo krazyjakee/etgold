@@ -27,7 +27,7 @@ use bevy::anti_alias::taa::TemporalAntiAliasing;
 use bevy::core_pipeline::prepass::DepthPrepass;
 use bevy::light::{
     DirectionalLightShadowMap, FogVolume, GeneratedEnvironmentMapLight, GlobalAmbientLight,
-    VolumetricFog, VolumetricLight,
+    ShadowFilteringMethod, VolumetricFog, VolumetricLight,
 };
 use bevy::mesh::VertexAttributeValues;
 use bevy::pbr::{DistanceFog, ScreenSpaceReflections};
@@ -67,14 +67,14 @@ use etgold_client::render::sky::{
     update_sky_system,
 };
 use etgold_client::render::visual_lab::{
-    FeatureStatus, IblProbeMode, MAX_ADAPTIVE_PATCH_VERTICES, MAX_DYNAMIC_SHADOW_LIGHTS,
-    PBR_SIDECAR_SUBDIR, VISUAL_LAB_CVARS, VisualLabAaMode, VisualLabConfig, VisualLabDiagnostics,
-    VisualLabFoliageSway, VisualLabRuntimeAssets, adaptive_patch_subdivisions,
-    apply_visual_lab_camera_system, refresh_visual_lab_map_assets_system,
-    register_visual_lab_cvars_system, reset_all_visual_lab_cvars, resolve_cosmetic_sidecar_image,
-    sync_visual_lab_cvars_system, sync_visual_lab_materials_system, toggle_map_disabled_in_cvars,
-    update_foliage_sway_system, update_visual_lab_diagnostics_system,
-    update_visual_lab_lights_system,
+    FeatureStatus, GRADUATED_VISUAL_LAB_CVARS, IblProbeMode, MAX_ADAPTIVE_PATCH_VERTICES,
+    MAX_DYNAMIC_SHADOW_LIGHTS, PBR_SIDECAR_SUBDIR, VISUAL_LAB_CVARS, VisualLabAaMode,
+    VisualLabConfig, VisualLabDiagnostics, VisualLabFoliageSway, VisualLabRuntimeAssets,
+    adaptive_patch_subdivisions, apply_visual_lab_camera_system,
+    refresh_visual_lab_map_assets_system, register_visual_lab_cvars_system,
+    reset_all_visual_lab_cvars, resolve_cosmetic_sidecar_image, sync_visual_lab_cvars_system,
+    sync_visual_lab_materials_system, toggle_map_disabled_in_cvars, update_foliage_sway_system,
+    update_visual_lab_diagnostics_system, update_visual_lab_lights_system,
 };
 use etgold_client::render::{
     LoadMapRequest, LoadedMapAssets, MapLoadState, MapVfsResource, RenderCvarState,
@@ -241,10 +241,18 @@ fn visual_lab_tab_exists_and_cvars_roundtrip_and_reset() {
         .add_systems(Update, sync_visual_lab_cvars_system);
     app.update();
 
-    // Every Visual Lab cvar defaults Off.
+    // Experimental master switch defaults Off; calibrated ET Gold features default On (#13).
     let cfg = app.world().resource::<VisualLabConfig>();
     assert!(!cfg.enabled);
-    assert_eq!(cfg.enabled_feature_count(), 0);
+    assert_eq!(cfg.experimental_feature_count(), 0);
+    assert_eq!(
+        cfg.graduated_feature_count(),
+        GRADUATED_VISUAL_LAB_CVARS.len()
+    );
+    assert_eq!(
+        cfg.enabled_feature_count(),
+        GRADUATED_VISUAL_LAB_CVARS.len()
+    );
 
     // Enable all experimental features via cvars and verify live sync.
     {
@@ -865,20 +873,20 @@ fn visual_lab_cvars_persist_to_etconfig_and_reapply_after_restart() {
         assert_eq!(
             *app.world().resource::<VisualLabConfig>(),
             VisualLabConfig::default(),
-            "clean homepath starts with every Visual Lab feature Off"
+            "clean homepath starts with default ET Gold graduated config (experimental Off)"
         );
 
         // Toggle through the console like the Options UI / a player would.
         app.world_mut().write_message(ConsoleCommandEvent(
-            "seta r_expEnabled 1; seta r_expIbl 1; seta r_expSsr 1; seta r_expAaMode taa; \
-             seta r_expSharpen 0.35; seta r_expPatchSubdivisions 2; \
+            "seta r_expEnabled 1; seta r_expIbl 1; seta r_expContactShadows 0; seta r_expSsr 1; \
+             seta r_expAaMode taa; seta r_expSharpen 0.35; seta r_expPatchSubdivisions 2; \
              seta r_expDisabledMaps \"oasis,custom_trickjump\""
                 .to_owned(),
         ));
         app.update();
         app.update();
         let cfg = app.world().resource::<VisualLabConfig>().clone();
-        assert!(cfg.enabled && cfg.ibl && cfg.ssr);
+        assert!(cfg.enabled && cfg.ibl && !cfg.contact_shadows && cfg.ssr);
         assert_eq!(cfg.aa_mode, VisualLabAaMode::Taa);
 
         // Clean shutdown writes etconfig.cfg.
@@ -890,6 +898,7 @@ fn visual_lab_cvars_persist_to_etconfig_and_reapply_after_restart() {
     for line in [
         "seta r_expEnabled \"1\"",
         "seta r_expIbl \"1\"",
+        "seta r_expContactShadows \"0\"",
         "seta r_expSsr \"1\"",
         "seta r_expAaMode \"taa\"",
         "seta r_expPatchSubdivisions \"2\"",
@@ -910,12 +919,15 @@ fn visual_lab_cvars_persist_to_etconfig_and_reapply_after_restart() {
         );
         wait_for_configs(&mut app);
         let cfg = app.world().resource::<VisualLabConfig>();
-        assert!(cfg.enabled && cfg.ibl && cfg.ssr);
+        assert!(cfg.enabled && cfg.ibl && !cfg.contact_shadows && cfg.ssr);
         assert_eq!(cfg.aa_mode, VisualLabAaMode::Taa);
         assert!((cfg.sharpen - 0.35).abs() < 1e-4);
         assert_eq!(cfg.patch_subdivisions, 2);
         assert!(cfg.is_map_disabled(Some("maps/custom_trickjump.bsp")));
-        assert!(!cfg.volumetric_fog, "untouched features stay Off");
+        assert!(
+            !cfg.volumetric_fog,
+            "untouched experimental features stay Off"
+        );
 
         // Reset All restores defaults and the next write drops the overrides.
         {
@@ -1982,6 +1994,85 @@ fn regression_matrix_loads_edge_case_maps_with_every_flag_on_without_nan_or_pani
     assert!(exp_flags_of_all_materials(&app).iter().all(|&f| f == 0));
     assert_eq!(feature_status(&app, "r_expIbl"), FeatureStatus::Bypassed);
     assert_all_finite(&mut app, "vlab_portal (opted out)");
+}
+
+#[test]
+fn default_et_gold_graduates_core_features_and_keeps_experimental_off_and_classic_pure() {
+    let base = TempDir::new("matrix-etgold-defaults");
+    write_fixture_basedir(&base.0);
+    let vfs = Vfs::mount(VfsConfig::new(&base.0, "", DEFAULT_GAME)).expect("mount fixture VFS");
+    let (mut app, cam) = map_matrix_app(vfs);
+
+    // Zero `r_exp*` overrides: `r_expEnabled` remains 0 while graduated features run on ET Gold.
+    assert!(!app.world().resource::<VisualLabConfig>().enabled);
+    load_map_and_settle(&mut app, "vlab_sunny");
+    assert_all_finite(&mut app, "vlab_sunny (default ET Gold)");
+    {
+        let w = app.world();
+        let diag = w.resource::<VisualLabDiagnostics>();
+        assert!(diag.effective_active);
+        assert_eq!(diag.ibl_mode, IblProbeMode::FarboxCubemap);
+        assert!(w.get::<GeneratedEnvironmentMapLight>(cam).is_some());
+        assert_eq!(
+            w.get::<ShadowFilteringMethod>(cam),
+            Some(&ShadowFilteringMethod::Gaussian)
+        );
+        // Opt-in experimental camera effects stay strictly OFF by default.
+        assert!(w.get::<VolumetricFog>(cam).is_none());
+        assert!(w.get::<ScreenSpaceReflections>(cam).is_none());
+        assert!(w.get::<Smaa>(cam).is_none());
+        assert!(w.get::<TemporalAntiAliasing>(cam).is_none());
+        assert!(w.get::<ContrastAdaptiveSharpening>(cam).is_none());
+        assert!(diag.feature_note("r_expVolumetricFog").is_none());
+        assert!(diag.feature_note("r_expPom").is_none());
+        assert!(diag.feature_note("r_expCrt").is_none());
+    }
+    assert_eq!(feature_status(&app, "r_expIbl"), FeatureStatus::Active);
+    assert_eq!(
+        feature_status(&app, "r_expDirLightgrid"),
+        FeatureStatus::Active
+    );
+    assert_eq!(
+        feature_status(&app, "r_expMicroDetail"),
+        FeatureStatus::Active
+    );
+    assert_eq!(
+        feature_status(&app, "r_expShadowFilter"),
+        FeatureStatus::Active
+    );
+    assert_eq!(
+        feature_status(&app, "r_expContactShadows"),
+        FeatureStatus::Active
+    );
+    assert_eq!(atmosphere_flagged_skies(&app), 0);
+
+    let flags = exp_flags_of_all_materials(&app);
+    assert!(flags.iter().any(|&f| f & Q3_EXP_IBL != 0));
+    assert!(flags.iter().any(|&f| f & Q3_EXP_MICRO_DETAIL != 0));
+    assert!(flags.iter().any(|&f| f & Q3_EXP_FOLIAGE_BACKLIGHT != 0));
+    assert!(
+        flags
+            .iter()
+            .all(|&f| f & (Q3_EXP_POM | Q3_EXP_WATER_DEPTH | Q3_EXP_UNDERWATER_CAUSTICS) == 0),
+        "experimental material flags must stay off under default ET Gold"
+    );
+
+    // Switching to Classic disables every graduated feature 100% cleanly.
+    app.insert_resource(RenderSettings::with_preset(VisualPreset::Classic));
+    for _ in 0..4 {
+        step(&mut app);
+    }
+    assert_all_finite(&mut app, "vlab_sunny (Classic)");
+    {
+        let w = app.world();
+        assert!(!w.resource::<VisualLabDiagnostics>().effective_active);
+        assert!(w.get::<GeneratedEnvironmentMapLight>(cam).is_none());
+        assert!(w.get::<ShadowFilteringMethod>(cam).is_none());
+    }
+    assert!(
+        exp_flags_of_all_materials(&app).iter().all(|&f| f == 0),
+        "Classic must clear every graduated material flag"
+    );
 }
 
 /// Switching between two sun-lit maps with volumetric sun shafts active must not touch the

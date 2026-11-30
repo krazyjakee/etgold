@@ -19,7 +19,9 @@ use crate::input::{
     BindKeyInput, ControllerRumbleQueue, GamepadTelemetry, InputKey, InputSettings, KeyBindTable,
     PadKeyInput,
 };
-use crate::render::visual_lab::VisualLabDiagnostics;
+use crate::render::visual_lab::{
+    GraduatedEnhancements, VisualLabDiagnostics, VisualLabShadowFilter,
+};
 use crate::render::{
     RenderAntiAliasing, RenderSettings, VisualPreset, write_preset_graphics_cvars,
 };
@@ -328,6 +330,8 @@ pub struct SettingsDraft {
     pub water_quality: i32,
     /// GPU particle density (`0` = Low, `1` = Medium, `2` = High, `3` = Ultra).
     pub particle_quality: i32,
+    /// Graduated `ET Gold` rendering enhancements (`#13`).
+    pub graduated: GraduatedEnhancements,
     /// Field of view in degrees (`75..=120`).
     pub fov_deg: i32,
 
@@ -393,6 +397,7 @@ impl Default for SettingsDraft {
             anti_aliasing: AntiAliasingMode::Fxaa,
             water_quality: 2,
             particle_quality: 3,
+            graduated: GraduatedEnhancements::et_gold(),
             fov_deg: 95,
             master_volume: 0.85,
             sfx_volume: 0.9,
@@ -475,8 +480,8 @@ impl SettingsDraft {
         self.listening_for_command.is_some() || self.controller.is_listening()
     }
 
-    /// Determines whether the 6 preset-controlled graphics options match `ET Gold`,
-    /// `Classic`, or a `Custom` combination.
+    /// Determines whether the preset-controlled graphics options and graduated `ET Gold`
+    /// enhancements (`#13`) match `ET Gold`, `Classic`, or a `Custom` combination.
     #[must_use]
     pub fn detected_preset(&self) -> GraphicsPreset {
         if self.shadow_quality == 3
@@ -485,6 +490,7 @@ impl SettingsDraft {
             && self.anti_aliasing == AntiAliasingMode::Fxaa
             && self.water_quality == 2
             && self.particle_quality == 3
+            && self.graduated == GraduatedEnhancements::et_gold()
         {
             GraphicsPreset::EtGold
         } else if self.shadow_quality == 0
@@ -493,6 +499,7 @@ impl SettingsDraft {
             && self.anti_aliasing == AntiAliasingMode::Off
             && self.water_quality == 0
             && self.particle_quality == 0
+            && self.graduated == GraduatedEnhancements::classic()
         {
             GraphicsPreset::Classic
         } else {
@@ -531,6 +538,7 @@ impl SettingsDraft {
         if let Some(v) = cvars.get_i32("r_particleQuality") {
             self.particle_quality = v.clamp(0, 3);
         }
+        self.graduated.sync_from_cvars(cvars);
         self.preset = self.detected_preset();
         if let Some(v) = cvars.get_i32("cg_fov") {
             self.fov_deg = v.clamp(75, 120);
@@ -646,6 +654,81 @@ impl SettingsDraft {
     pub fn set_particle_quality(&mut self, quality: i32, cvars: &mut CvarRegistry) {
         self.particle_quality = quality.clamp(0, 3);
         let _ = cvars.set_i32("r_particleQuality", self.particle_quality);
+        self.update_preset_from_options(cvars);
+    }
+
+    /// Sets graduated `r_expIbl` and updates the active preset state (`ET Gold` / `Classic` /
+    /// `Custom`).
+    pub fn set_graduated_ibl(&mut self, enabled: bool, cvars: &mut CvarRegistry) {
+        self.graduated.ibl = enabled;
+        let _ = cvars.set_bool("r_expIbl", enabled);
+        self.update_preset_from_options(cvars);
+    }
+
+    /// Sets graduated `r_expDirLightgrid` and updates the active preset state.
+    pub fn set_graduated_dir_lightgrid(&mut self, enabled: bool, cvars: &mut CvarRegistry) {
+        self.graduated.dir_lightgrid = enabled;
+        let _ = cvars.set_bool("r_expDirLightgrid", enabled);
+        self.update_preset_from_options(cvars);
+    }
+
+    /// Sets graduated `r_expMultiScaleNormals` and updates the active preset state.
+    pub fn set_graduated_multi_scale_normals(&mut self, enabled: bool, cvars: &mut CvarRegistry) {
+        self.graduated.multi_scale_normals = enabled;
+        let _ = cvars.set_bool("r_expMultiScaleNormals", enabled);
+        self.update_preset_from_options(cvars);
+    }
+
+    /// Sets graduated `r_expMicroDetail` and updates the active preset state.
+    pub fn set_graduated_micro_detail(&mut self, enabled: bool, cvars: &mut CvarRegistry) {
+        self.graduated.micro_detail = enabled;
+        let _ = cvars.set_bool("r_expMicroDetail", enabled);
+        self.update_preset_from_options(cvars);
+    }
+
+    /// Sets graduated `r_expWeatherSurfaces` and updates the active preset state.
+    pub fn set_graduated_weather_surfaces(&mut self, enabled: bool, cvars: &mut CvarRegistry) {
+        self.graduated.weather_surfaces = enabled;
+        let _ = cvars.set_bool("r_expWeatherSurfaces", enabled);
+        self.update_preset_from_options(cvars);
+    }
+
+    /// Sets graduated `r_expFoliage` and updates the active preset state.
+    pub fn set_graduated_foliage(&mut self, enabled: bool, cvars: &mut CvarRegistry) {
+        self.graduated.foliage = enabled;
+        let _ = cvars.set_bool("r_expFoliage", enabled);
+        self.update_preset_from_options(cvars);
+    }
+
+    /// Sets graduated `r_expAlphaShadows` and updates the active preset state.
+    pub fn set_graduated_alpha_shadows(&mut self, enabled: bool, cvars: &mut CvarRegistry) {
+        self.graduated.alpha_shadows = enabled;
+        let _ = cvars.set_bool("r_expAlphaShadows", enabled);
+        self.update_preset_from_options(cvars);
+    }
+
+    /// Sets graduated `r_expContactShadows` and updates the active preset state.
+    pub fn set_graduated_contact_shadows(&mut self, enabled: bool, cvars: &mut CvarRegistry) {
+        self.graduated.contact_shadows = enabled;
+        let _ = cvars.set_bool("r_expContactShadows", enabled);
+        self.update_preset_from_options(cvars);
+    }
+
+    /// Sets graduated `r_expShadowFilter` and updates the active preset state.
+    pub fn set_graduated_shadow_filter(
+        &mut self,
+        mode: VisualLabShadowFilter,
+        cvars: &mut CvarRegistry,
+    ) {
+        self.graduated.shadow_filter = mode;
+        let _ = cvars.set("r_expShadowFilter", mode.cvar_value());
+        self.update_preset_from_options(cvars);
+    }
+
+    /// Sets graduated `r_expPbrSidecars` and updates the active preset state.
+    pub fn set_graduated_pbr_sidecars(&mut self, enabled: bool, cvars: &mut CvarRegistry) {
+        self.graduated.pbr_sidecars = enabled;
+        let _ = cvars.set_bool("r_expPbrSidecars", enabled);
         self.update_preset_from_options(cvars);
     }
 
@@ -1442,7 +1525,7 @@ fn render_graphics_tab(
     cvars: &mut CvarRegistry,
     preset_writer: &mut MessageWriter<GraphicsPresetChangedEvent>,
     hardware_profile: Option<&HardwareProfileState>,
-    render_settings: Option<&mut ResMut<'_, RenderSettings>>,
+    mut render_settings: Option<&mut ResMut<'_, RenderSettings>>,
 ) {
     et_subwindow(ui, "GRAPHICS PRESETS", |ui| {
         ui.horizontal_wrapped(|ui| {
@@ -1581,7 +1664,7 @@ fn render_graphics_tab(
     );
     if auto_detect_clicked && let Some(hp) = hardware_profile {
         let applied = draft.apply_hardware_recommendation(&hp.recommendation, cvars);
-        if let Some(rs) = render_settings {
+        if let Some(rs) = render_settings.as_deref_mut() {
             apply_recommendation_to_render_settings(&hp.recommendation, &mut **rs);
         }
         if matches!(applied, GraphicsPreset::EtGold | GraphicsPreset::Classic) {
@@ -1680,6 +1763,147 @@ fn render_graphics_tab(
                 });
         },
     );
+
+    ui.add_space(6.0);
+
+    let classic_active = render_settings
+        .as_deref()
+        .map_or(draft.preset == GraphicsPreset::Classic, |rs| {
+            rs.preset == VisualPreset::Classic
+        });
+    et_subwindow(ui, "ET GOLD ENHANCEMENTS", |ui| {
+        if classic_active {
+            ui.label(
+                egui::RichText::new(
+                    "Classic preset keeps pure SDR stock parity — switch to ET Gold to customize enhancements.",
+                )
+                .size(11.0)
+                .color(egui_colors::ACCENT_GOLD),
+            );
+            ui.add_space(4.0);
+        }
+        ui.add_enabled_ui(!classic_active, |ui| {
+            egui::Grid::new("settings_gfx_graduated_grid")
+                .num_columns(2)
+                .spacing([20.0, 6.0])
+                .show(ui, |ui| {
+                    ui.label("Sky IBL Reflections")
+                        .on_hover_text("HDR sky cubemap & interior bounce (r_expIbl)");
+                    let mut ibl = draft.graduated.ibl;
+                    if ui
+                        .checkbox(&mut ibl, "HDR sky reflections & interior bounce")
+                        .changed()
+                    {
+                        draft.set_graduated_ibl(ibl, cvars);
+                    }
+                    ui.end_row();
+
+                    ui.label("Directional Model Lighting")
+                        .on_hover_text("Directional BSP lightgrid shading (r_expDirLightgrid)");
+                    let mut dir_lg = draft.graduated.dir_lightgrid;
+                    if ui
+                        .checkbox(&mut dir_lg, "BSP lightgrid shading on characters & props")
+                        .changed()
+                    {
+                        draft.set_graduated_dir_lightgrid(dir_lg, cvars);
+                    }
+                    ui.end_row();
+
+                    ui.label("Surface Normals & Micro-Detail").on_hover_text(
+                        "Multi-scale procedural normals (r_expMultiScaleNormals, map reload) \
+                         and close-range micro-detail (r_expMicroDetail)",
+                    );
+                    ui.horizontal_wrapped(|ui| {
+                        let mut msn = draft.graduated.multi_scale_normals;
+                        if ui
+                            .checkbox(&mut msn, "Multi-scale normals (reload)")
+                            .changed()
+                        {
+                            draft.set_graduated_multi_scale_normals(msn, cvars);
+                        }
+                        let mut micro = draft.graduated.micro_detail;
+                        if ui
+                            .checkbox(&mut micro, "Close-range micro-detail")
+                            .changed()
+                        {
+                            draft.set_graduated_micro_detail(micro, cvars);
+                        }
+                    });
+                    ui.end_row();
+
+                    ui.label("Weather Wetness & Frost").on_hover_text(
+                        "SkyCeilingMap rain sheen/ripples & snow glint (r_expWeatherSurfaces)",
+                    );
+                    let mut weather = draft.graduated.weather_surfaces;
+                    if ui
+                        .checkbox(&mut weather, "Rain wetness/ripples & snow frost glint")
+                        .changed()
+                    {
+                        draft.set_graduated_weather_surfaces(weather, cvars);
+                    }
+                    ui.end_row();
+
+                    ui.label("Foliage & Alpha Shadows").on_hover_text(
+                        "Foliage wind sway & sun backlight (r_expFoliage) and alpha-cutout \
+                         foliage/fence sun shadows (r_expAlphaShadows)",
+                    );
+                    ui.horizontal_wrapped(|ui| {
+                        let mut foliage = draft.graduated.foliage;
+                        if ui.checkbox(&mut foliage, "Wind sway & backlight").changed() {
+                            draft.set_graduated_foliage(foliage, cvars);
+                        }
+                        let mut alpha = draft.graduated.alpha_shadows;
+                        if ui
+                            .checkbox(&mut alpha, "Alpha-cutout sun shadows")
+                            .changed()
+                        {
+                            draft.set_graduated_alpha_shadows(alpha, cvars);
+                        }
+                    });
+                    ui.end_row();
+
+                    ui.label("Contact Shadows").on_hover_text(
+                        "Screen-space sun contact micro-shadows (r_expContactShadows)",
+                    );
+                    let mut contact = draft.graduated.contact_shadows;
+                    if ui
+                        .checkbox(&mut contact, "Screen-space contact micro-shadows")
+                        .changed()
+                    {
+                        draft.set_graduated_contact_shadows(contact, cvars);
+                    }
+                    ui.end_row();
+
+                    ui.label("Shadow Filtering")
+                        .on_hover_text("Directional shadow softness filter (r_expShadowFilter)");
+                    let mut sf = draft.graduated.shadow_filter;
+                    egui::ComboBox::from_id_salt("settings_gfx_shadow_filter_combo")
+                        .selected_text(sf.label())
+                        .show_ui(ui, |ui| {
+                            for mode in VisualLabShadowFilter::ALL {
+                                if ui.selectable_value(&mut sf, mode, mode.label()).changed() {
+                                    draft.set_graduated_shadow_filter(sf, cvars);
+                                }
+                            }
+                        });
+                    ui.end_row();
+
+                    ui.label("Cosmetic PBR Sidecars").on_hover_text(
+                        "Auto-load installed *_n/*_r/*_m/*_h/*_ao/*_orm packs outside sv_pure \
+                         (r_expPbrSidecars, map reload)",
+                    );
+                    let mut sidecars = draft.graduated.pbr_sidecars;
+                    if ui
+                        .checkbox(&mut sidecars, "Auto-load installed PBR sidecars (reload)")
+                        .changed()
+                    {
+                        draft.set_graduated_pbr_sidecars(sidecars, cvars);
+                    }
+                    ui.end_row();
+                });
+        });
+    });
+
     if open_visual_lab {
         switch_tab(draft, SettingsTab::VisualLab, cvars);
     }
@@ -4049,6 +4273,34 @@ seta cl_guid "ABCDEF"
         draft.set_water_quality(0, &mut cvars);
         assert_eq!(draft.preset, GraphicsPreset::Classic);
         assert_eq!(cvars.get_str("r_visualPreset"), Some("classic"));
+        assert_eq!(draft.graduated, GraduatedEnhancements::classic());
+
+        // Returning to ET Gold restores all graduated enhancements; toggling any graduated
+        // control transitions ET Gold -> Custom -> ET Gold cleanly without touching FOV (#13).
+        draft.apply_preset(GraphicsPreset::EtGold, &mut cvars);
+        assert_eq!(draft.preset, GraphicsPreset::EtGold);
+        assert_eq!(draft.graduated, GraduatedEnhancements::et_gold());
+        assert_eq!(cvars.get_bool("r_expIbl"), Some(true));
+        assert_eq!(cvars.get_str("r_expShadowFilter"), Some("gaussian"));
+        assert_eq!(cvars.get_bool("r_expContactShadows"), Some(true));
+
+        draft.set_graduated_ibl(false, &mut cvars);
+        assert_eq!(draft.preset, GraphicsPreset::Custom);
+        assert_eq!(cvars.get_str("r_visualPreset"), Some("custom"));
+        assert_eq!(cvars.get_bool("r_expIbl"), Some(false));
+        assert_eq!(cvars.get_i32("cg_fov"), Some(105));
+
+        draft.set_graduated_ibl(true, &mut cvars);
+        assert_eq!(draft.preset, GraphicsPreset::EtGold);
+        assert_eq!(cvars.get_str("r_visualPreset"), Some("etgold"));
+
+        draft.set_graduated_shadow_filter(VisualLabShadowFilter::Hardware2x2, &mut cvars);
+        assert_eq!(draft.preset, GraphicsPreset::Custom);
+        draft.set_graduated_contact_shadows(false, &mut cvars);
+        assert_eq!(draft.preset, GraphicsPreset::Custom);
+        draft.apply_preset(GraphicsPreset::EtGold, &mut cvars);
+        assert_eq!(draft.preset, GraphicsPreset::EtGold);
+        assert_eq!(draft.graduated, GraduatedEnhancements::et_gold());
     }
 
     #[test]
