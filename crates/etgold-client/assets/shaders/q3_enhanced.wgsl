@@ -1121,68 +1121,195 @@ struct Q3MicroDetail {
     albedo_delta: f32,
 };
 
-// #192 / #18 World-space procedural micro-detail grain + normal perturbation keyed by surface
-// category, with distance-faded fine-octave attenuation (`fine_weight`) to avoid mid-range noise.
+// Category-specific 3-octave world-space micro-height in roughly [-0.55, 0.55] (zero-mean so
+// overall surface brightness is preserved while stretched 2003 UVs gain crisp close-up grain).
+// Spatial frequencies are tuned in Quake units (~2.5 cm/u) from coarse plates/fractures (~2-3u)
+// down to medium ridges (~0.8u) and fine pores/fibers (~0.25-0.3u), with rotated octaves to
+// eliminate axis-aligned grid artifacts.
+fn q3_detail_height_2d(p: vec2<f32>, cat: u32, med_w: f32, fine_w: f32) -> f32 {
+    let rot1 = vec2<f32>(p.x * 0.8 - p.y * 0.6, p.x * 0.6 + p.y * 0.8);
+    let rot2 = vec2<f32>(p.x * 0.52 + p.y * 0.854, -p.x * 0.854 + p.y * 0.52);
+
+    if cat == Q3_SURF_WOOD {
+        // Organic wandering pine/spruce bark plates + ridged vertical furrows + fine wood fibers.
+        let warp_x = (q3_noise2(vec2<f32>(p.x * 0.14, p.y * 0.045)) - 0.5) * 2.2
+            + (q3_noise2(vec2<f32>(p.x * 0.35 + 7.1, p.y * 0.12 + 3.4)) - 0.5) * 0.65;
+        let wp = vec2<f32>(p.x + warp_x, p.y);
+        let r0 = 1.0 - abs(q3_noise2(wp * vec2<f32>(0.42, 0.085)) * 2.0 - 1.0);
+        // Subtle horizontal bark plate breaks so furrows segment naturally instead of pinstriping.
+        let plate = q3_noise2(wp * vec2<f32>(0.24, 0.19) + vec2<f32>(5.3, 11.7));
+        var h = (r0 * r0 - 0.34) * 0.72 + (plate - 0.5) * 0.28;
+        if med_w > 0.01 {
+            let r1 = 1.0 - abs(q3_noise2(wp * vec2<f32>(1.18, 0.28) + vec2<f32>(17.3, 5.1)) * 2.0 - 1.0);
+            h += (r1 * r1 - 0.34) * 0.50 * med_w;
+        }
+        if fine_w > 0.01 {
+            let r2 = q3_noise2(wp * vec2<f32>(3.1, 0.92) + vec2<f32>(3.7, 29.4)) - 0.5;
+            h += r2 * 0.40 * fine_w;
+        }
+        return h;
+    } else if cat == Q3_SURF_STONE {
+        // Fractured stone crevices + pitted mineral grain + fine concrete/granite pores.
+        let w = (vec2<f32>(q3_noise2(p * 0.18), q3_noise2(p * 0.18 + vec2<f32>(13.4, 7.8))) - vec2<f32>(0.5)) * 1.4;
+        let wp = p + w;
+        let n0 = q3_noise2(wp * 0.42);
+        let ridge0 = 1.0 - abs(n0 * 2.0 - 1.0);
+        var h = (n0 - 0.5) * 0.48 + (ridge0 * ridge0 - 0.34) * 0.42;
+        if med_w > 0.01 {
+            let n1 = q3_noise2(rot1 * 1.25 + vec2<f32>(11.7, 23.1));
+            h += (n1 - 0.5) * 0.48 * med_w;
+        }
+        if fine_w > 0.01 {
+            let n2 = q3_noise2(rot2 * 3.1 + vec2<f32>(31.4, 7.9));
+            h += (n2 - 0.5) * 0.36 * fine_w;
+        }
+        return h;
+    } else if cat == Q3_SURF_SNOW {
+        // Soft wind-packed snow crust undulations + packed clumps + fine crystalline snow grit.
+        let n0 = q3_noise2(p * 0.26);
+        var h = (n0 - 0.5) * 0.44;
+        if med_w > 0.01 {
+            let n1 = q3_noise2(rot1 * 1.05 + vec2<f32>(9.2, 14.7));
+            h += (n1 - 0.5) * 0.40 * med_w;
+        }
+        if fine_w > 0.01 {
+            let n2 = q3_noise2(rot2 * 2.9 + vec2<f32>(27.1, 41.3));
+            h += (n2 - 0.5) * 0.34 * fine_w;
+        }
+        return h;
+    } else if cat == Q3_SURF_DIRT {
+        // Granular soil clumps + medium gravel + fine sand grit.
+        let n0 = q3_noise2(p * 0.46);
+        var h = (n0 - 0.5) * 0.54;
+        if med_w > 0.01 {
+            let n1 = q3_noise2(rot1 * 1.38 + vec2<f32>(5.4, 19.8));
+            h += (n1 - 0.5) * 0.48 * med_w;
+        }
+        if fine_w > 0.01 {
+            let n2 = q3_noise2(rot2 * 3.4 + vec2<f32>(43.2, 12.6));
+            h += (n2 - 0.5) * 0.36 * fine_w;
+        }
+        return h;
+    } else if cat == Q3_SURF_METAL {
+        // Anisotropic brushed steel streaks + subtle rolled micro-pitting.
+        let n0 = q3_noise2(p * vec2<f32>(1.05, 0.22));
+        var h = (n0 - 0.5) * 0.46;
+        if med_w > 0.01 {
+            let n1 = q3_noise2(p * vec2<f32>(2.7, 0.55) + vec2<f32>(8.3, 21.7));
+            h += (n1 - 0.5) * 0.38 * med_w;
+        }
+        if fine_w > 0.01 {
+            let n2 = q3_noise2(rot2 * 2.6 + vec2<f32>(19.1, 37.5));
+            h += (n2 - 0.5) * 0.26 * fine_w;
+        }
+        return h;
+    } else if cat == Q3_SURF_CLOTH {
+        let n0 = q3_noise2(p * 0.72);
+        var h = (n0 - 0.5) * 0.44;
+        if fine_w > 0.01 {
+            let weave = sin(p.x * 10.0) * sin(p.y * 10.0) * 0.20;
+            h += weave * fine_w;
+        }
+        return h;
+    }
+    let n0 = q3_noise2(p * 0.42);
+    var h = (n0 - 0.5) * 0.46;
+    if med_w > 0.01 {
+        h += (q3_noise2(rot1 * 1.2 + vec2<f32>(13.1, 7.3)) - 0.5) * 0.40 * med_w;
+    }
+    if fine_w > 0.01 {
+        h += (q3_noise2(rot2 * 2.9 + vec2<f32>(29.7, 17.9)) - 0.5) * 0.30 * fine_w;
+    }
+    return h;
+}
+
+// #192 / #18 Smooth triplanar world-space procedural micro-detail grain + normal perturbation
+// keyed by surface category. Projects in world space so stretched 2003 UVs (e.g. tree trunks,
+// cliffs, large walls) gain crisp non-stretched grain up close while fading cleanly at distance.
 fn q3_micro_detail(
     world_pos: vec3<f32>,
     n: vec3<f32>,
     cat: u32,
-    compute_normals: bool,
-    fine_weight: f32,
+    med_w: f32,
+    fine_w: f32,
 ) -> Q3MicroDetail {
     let an = abs(n);
-    var p = world_pos.xz;
-    var plane = 0u; // 0 = Y-dominant (XZ), 1 = X-dominant (ZY), 2 = Z-dominant (XY)
-    if an.x >= an.y && an.x >= an.z {
-        p = world_pos.zy;
-        plane = 1u;
-    } else if an.z >= an.x && an.z >= an.y {
-        p = world_pos.xy;
-        plane = 2u;
-    }
-    var scale = vec2<f32>(0.35, 0.35);
-    var amp = 0.05;
-    if cat == Q3_SURF_STONE {
-        scale = vec2<f32>(0.42, 0.42);
-        amp = 0.09;
-    } else if cat == Q3_SURF_METAL {
-        // Anisotropic brushed metal grain.
-        scale = vec2<f32>(1.35, 0.22);
-        amp = 0.06;
-    } else if cat == Q3_SURF_WOOD {
-        scale = vec2<f32>(0.85, 0.18);
-        amp = 0.08;
+    let tw_raw = pow(max(an, vec3<f32>(1e-4)), vec3<f32>(6.0));
+    let tw = tw_raw / max(tw_raw.x + tw_raw.y + tw_raw.z, 1e-5);
+
+    var amp_n = 0.62;
+    var amp_a = 0.60;
+    var amp_r = 0.16;
+    if cat == Q3_SURF_WOOD {
+        amp_n = 0.95;
+        amp_a = 1.15;
+        amp_r = 0.20;
+    } else if cat == Q3_SURF_STONE {
+        amp_n = 0.85;
+        amp_a = 0.85;
+        amp_r = 0.18;
     } else if cat == Q3_SURF_DIRT {
-        scale = vec2<f32>(0.55, 0.55);
-        amp = 0.10;
-    } else if cat == Q3_SURF_CLOTH {
-        scale = vec2<f32>(1.15, 1.15);
-        amp = 0.07;
+        amp_n = 0.80;
+        amp_a = 0.85;
+        amp_r = 0.18;
     } else if cat == Q3_SURF_SNOW {
-        scale = vec2<f32>(0.65, 0.65);
-        amp = 0.06;
+        amp_n = 0.68;
+        amp_a = 0.34;
+        amp_r = 0.20;
+    } else if cat == Q3_SURF_METAL {
+        amp_n = 0.48;
+        amp_a = 0.42;
+        amp_r = 0.22;
+    } else if cat == Q3_SURF_CLOTH {
+        amp_n = 0.45;
+        amp_a = 0.46;
+        amp_r = 0.16;
     }
-    let sp = p * scale;
-    let n0 = q3_noise2(sp);
-    var h0 = n0;
-    if fine_weight > 0.01 {
-        h0 = mix(n0, n0 * 0.65 + q3_noise2(sp * 2.37) * 0.35, fine_weight);
+
+    let eps = 0.14;
+    let inv_eps = 1.0 / eps;
+    var h_acc = 0.0;
+    var n_acc = vec3<f32>(0.0);
+
+    // Y-dominant (XZ floor / slope)
+    if tw.y > 0.02 {
+        let p = world_pos.xz;
+        let h0 = q3_detail_height_2d(p, cat, med_w, fine_w);
+        let dx = (q3_detail_height_2d(p + vec2<f32>(eps, 0.0), cat, med_w, fine_w) - h0) * inv_eps;
+        let dz = (q3_detail_height_2d(p + vec2<f32>(0.0, eps), cat, med_w, fine_w) - h0) * inv_eps;
+        let sy = select(-1.0, 1.0, n.y >= 0.0);
+        h_acc += h0 * tw.y;
+        n_acc += vec3<f32>(-dx * sy, 0.0, -dz * sy) * tw.y;
     }
-    var normal_delta = vec3<f32>(0.0);
-    if compute_normals {
-        let hx = q3_noise2(sp + vec2<f32>(0.08, 0.0));
-        let hy = q3_noise2(sp + vec2<f32>(0.0, 0.08));
-        let dx = (hx - n0) * amp;
-        let dy = (hy - n0) * amp;
-        if plane == 1u {
-            normal_delta = vec3<f32>(0.0, dy, dx);
-        } else if plane == 2u {
-            normal_delta = vec3<f32>(dx, dy, 0.0);
-        } else {
-            normal_delta = vec3<f32>(dx, 0.0, dy);
-        }
+    // X-dominant (ZY vertical wall / trunk side; .y = world vertical)
+    if tw.x > 0.02 {
+        let p = world_pos.zy;
+        let h0 = q3_detail_height_2d(p, cat, med_w, fine_w);
+        let dz = (q3_detail_height_2d(p + vec2<f32>(eps, 0.0), cat, med_w, fine_w) - h0) * inv_eps;
+        let dy = (q3_detail_height_2d(p + vec2<f32>(0.0, eps), cat, med_w, fine_w) - h0) * inv_eps;
+        let sx = select(-1.0, 1.0, n.x >= 0.0);
+        h_acc += h0 * tw.x;
+        n_acc += vec3<f32>(0.0, -dy * sx, -dz * sx) * tw.x;
     }
-    return Q3MicroDetail(normal_delta, (h0 - 0.5) * amp * 1.4, (h0 - 0.5) * amp);
+    // Z-dominant (XY vertical wall / trunk side; .y = world vertical)
+    if tw.z > 0.02 {
+        let p = world_pos.xy;
+        let h0 = q3_detail_height_2d(p, cat, med_w, fine_w);
+        let dx = (q3_detail_height_2d(p + vec2<f32>(eps, 0.0), cat, med_w, fine_w) - h0) * inv_eps;
+        let dy = (q3_detail_height_2d(p + vec2<f32>(0.0, eps), cat, med_w, fine_w) - h0) * inv_eps;
+        let sz = select(-1.0, 1.0, n.z >= 0.0);
+        h_acc += h0 * tw.z;
+        n_acc += vec3<f32>(-dx * sz, -dy * sz, 0.0) * tw.z;
+    }
+
+    // Project gradient onto the surface tangent plane and bound slope spikes on sharp ridges.
+    n_acc -= n * dot(n_acc, n);
+    let n_len = length(n_acc);
+    if n_len > 1.25 {
+        n_acc *= 1.25 / n_len;
+    }
+
+    return Q3MicroDetail(n_acc * amp_n, h_acc * amp_r, h_acc * amp_a);
 }
 
 // #194 Animated concentric raindrop ripples in world XZ space.
@@ -1728,6 +1855,9 @@ fn fragment(
     {
         cam_dist = length(view.world_position - in.world_position.xyz);
     }
+    // World-space pixel footprint evaluated in uniform control flow before any `discard`
+    // (`naga` uniformity requirement for `dpdx`/`dpdy` on `MAY_DISCARD` permutations).
+    let world_px = max(length(dpdx(in.world_position.xyz)), length(dpdy(in.world_position.xyz)));
 
     // BSP vertex colours are consumed here according to the Q3 stage semantics instead of
     // StandardMaterial's unconditional albedo multiply.
@@ -1997,38 +2127,64 @@ fn fragment(
         && !et_gamma_light;
     var ibl_w = 1.0;
     if exp_flags != 0u {
-        // #192 / #18 World-space procedural micro-detail grain: smooth close-to-mid distance fade,
-        // early fine-octave rolloff, and grazing-angle attenuation to prevent far-field shimmer.
+        // #192 / #18 Smooth triplanar world-space micro-detail: screen-space derivative AA +
+        // multi-octave distance rolloff keep point-blank bark/rock/wall/snow surfaces crisp
+        // without UV stretching or mid/far-field shimmer.
         if (exp_flags & Q3_EXP_MICRO_DETAIL) != 0u && cam_dist < 288.0 {
-            let base_fade = 1.0 - smoothstep(88.0, 288.0, cam_dist);
-            let fine_fade = 1.0 - smoothstep(56.0, 170.0, cam_dist);
+            let base_fade = 1.0 - smoothstep(96.0, 288.0, cam_dist);
+            let med_fade = (1.0 - smoothstep(72.0, 208.0, cam_dist))
+                * (1.0 - smoothstep(0.28, 0.72, world_px));
+            let fine_fade = (1.0 - smoothstep(44.0, 144.0, cam_dist))
+                * (1.0 - smoothstep(0.11, 0.30, world_px));
             let view_dir = q3_safe_normalize(
                 view.world_position - in.world_position.xyz,
                 vec3<f32>(0.0, 1.0, 0.0),
             );
-            let ndotv_fade = smoothstep(0.12, 0.48, abs(dot(pbr_input.N, view_dir)));
+            let ndotv_fade = smoothstep(0.10, 0.42, abs(dot(pbr_input.N, view_dir)));
             let dist_fade = base_fade * ndotv_fade * (*q3).exp_params.x;
             if dist_fade > 0.005 {
                 let md = q3_micro_detail(
                     in.world_position.xyz,
                     pbr_input.N,
                     (*q3).exp_info.y,
-                    is_pbr_lit,
+                    med_fade,
                     fine_fade,
                 );
+                let n_micro = q3_safe_normalize(
+                    pbr_input.N + md.normal_delta * dist_fade,
+                    pbr_input.N,
+                );
+                var micro_gain = 1.0 + md.albedo_delta * dist_fade;
                 if is_pbr_lit {
-                    pbr_input.N = q3_safe_normalize(
-                        pbr_input.N + md.normal_delta * dist_fade * 2.2,
-                        pbr_input.N,
-                    );
+                    pbr_input.N = n_micro;
                     pbr_input.material.perceptual_roughness = clamp(
                         pbr_input.material.perceptual_roughness + md.rough_delta * dist_fade,
                         0.089,
                         1.0,
                     );
+                } else {
+                    // Vertex-lit static meshes (e.g. baked BSP trees and rocks) bypass Bevy's PBR
+                    // lighting pass; apply zero-mean directional micro-relief shading from the
+                    // map sun / sky hemisphere so bark ridges and stone crevices catch 3D relief
+                    // without shifting overall exposure.
+                    let micro_l = select(
+                        vec3<f32>(0.30, 0.86, 0.41),
+                        (*q3).exp_sun_dir.xyz,
+                        (*q3).exp_sun_dir.w > 0.5,
+                    );
+                    let relief = clamp(
+                        (dot(n_micro, micro_l) - dot(pbr_input.N, micro_l)) * 1.15,
+                        -0.34,
+                        0.34,
+                    );
+                    micro_gain += relief;
                 }
                 pbr_input.material.base_color = vec4<f32>(
-                    clamp(pbr_input.material.base_color.rgb * (1.0 + md.albedo_delta * dist_fade * 0.55), vec3<f32>(0.0), vec3<f32>(1.0)),
+                    clamp(
+                        pbr_input.material.base_color.rgb * clamp(micro_gain, 0.52, 1.48),
+                        vec3<f32>(0.0),
+                        vec3<f32>(1.0),
+                    ),
                     pbr_input.material.base_color.a,
                 );
             }
