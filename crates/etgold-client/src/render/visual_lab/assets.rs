@@ -2126,7 +2126,7 @@ mod tests {
     fn cubemap_peak_linear_rgb(img: &Image) -> Vec3 {
         let data = img.data.as_ref().expect("cubemap bytes");
         let mut peak = Vec3::ZERO;
-        for px in data.chunks_exact(8) {
+        for px in data.as_chunks::<8>().0 {
             let r = f16_to_f32(u16::from_le_bytes([px[0], px[1]]));
             let g = f16_to_f32(u16::from_le_bytes([px[2], px[3]]));
             let b = f16_to_f32(u16::from_le_bytes([px[4], px[5]]));
