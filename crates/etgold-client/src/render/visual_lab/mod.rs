@@ -35,11 +35,13 @@ pub use alpha_shadows::{
     is_alpha_cutout_shadow_eligible, update_alpha_shadows_system,
 };
 pub use assets::{
-    ALLOWED_PBR_SIDECAR_SUFFIXES, MAX_ADAPTIVE_PATCH_VERTICES, PBR_SIDECAR_SUBDIR,
-    VisualLabRuntimeAssets, adaptive_patch_subdivisions, build_fallback_hemisphere_cubemap,
-    build_sky_ceiling_gpu_texture, build_sky_ibl_cubemap_from_farbox,
-    ensure_neutral_fallback_image, refresh_visual_lab_map_assets_system,
-    resolve_cosmetic_sidecar_image,
+    ALLOWED_PBR_SIDECAR_SUFFIXES, DEFAULT_INTERIOR_PROBE_RADIANCE, IBL_CUBEMAP_FACE_SIZE,
+    MAX_ADAPTIVE_PATCH_VERTICES, PBR_SIDECAR_SUBDIR, VisualLabRuntimeAssets,
+    adaptive_patch_subdivisions, build_fallback_hemisphere_cubemap,
+    build_fallback_hemisphere_cubemap_hdr, build_sky_ceiling_gpu_texture,
+    build_sky_ibl_cubemap_from_farbox, build_sky_ibl_cubemap_from_farbox_hdr,
+    derive_interior_probe_radiance, ensure_neutral_fallback_image, hdr_sun_radiance_scale,
+    refresh_visual_lab_map_assets_system, resolve_cosmetic_sidecar_image,
 };
 pub use camera::{
     IblBakeState, VisualLabFogVolume, apply_visual_lab_camera_system, resolved_mip_bias,

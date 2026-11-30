@@ -171,14 +171,14 @@ impl PipelineWarmupState {
         self.map_proxies_active = active;
     }
 
-    /// Matches `bevy_pbr::light_probe::generate::generate_environment_map_light` for 32×32 sky
-    /// cubemaps (`IBL_CUBEMAP_FACE_SIZE = 32`, `mip_count = 6`) so Bevy's compute filter writes
-    /// straight into these pre-uploaded GPU textures without dropping `ENVIRONMENT_MAP`.
+    /// Matches `bevy_pbr::light_probe::generate::generate_environment_map_light` for `64×64` HDR
+    /// sky cubemaps (`IBL_CUBEMAP_FACE_SIZE = 64`, `mip_count = 7`) so Bevy's compute filter
+    /// writes straight into these pre-uploaded GPU textures without dropping `ENVIRONMENT_MAP`.
     fn ensure_ibl_targets(&mut self, images: &mut Assets<Image>) -> (Handle<Image>, Handle<Image>) {
         self.ibl_targets
             .get_or_insert_with(|| {
-                const IBL_SIZE: u32 = 32;
-                const IBL_MIPS: u32 = 6; // 32 - 32u32.leading_zeros()
+                const IBL_SIZE: u32 = super::visual_lab::IBL_CUBEMAP_FACE_SIZE;
+                const IBL_MIPS: u32 = 32 - IBL_SIZE.leading_zeros();
 
                 let mut diffuse = Image::new_fill(
                     Extent3d {
@@ -1109,16 +1109,20 @@ mod tests {
             Some(TextureViewDimension::Cube)
         );
 
-        assert_eq!(specular.texture_descriptor.size.width, 32);
+        assert_eq!(
+            specular.texture_descriptor.size.width,
+            super::visual_lab::IBL_CUBEMAP_FACE_SIZE
+        );
         assert_eq!(specular.texture_descriptor.size.depth_or_array_layers, 6);
-        assert_eq!(specular.texture_descriptor.mip_level_count, 6);
+        let expected_mips = 32 - super::visual_lab::IBL_CUBEMAP_FACE_SIZE.leading_zeros();
+        assert_eq!(specular.texture_descriptor.mip_level_count, expected_mips);
         assert!(specular.data.is_none());
         assert_eq!(
             specular
                 .texture_view_descriptor
                 .as_ref()
                 .and_then(|v| v.mip_level_count),
-            Some(6)
+            Some(expected_mips)
         );
     }
 

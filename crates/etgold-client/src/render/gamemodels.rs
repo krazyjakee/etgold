@@ -20,7 +20,10 @@ use super::bsp_loader::{
 };
 use super::coords::et_to_bevy_pos;
 use super::image_quality::RenderCvarState;
-use super::lighting::{LightgridLit, LightgridTemplate, MapEntity, sample_lightgrid_et_combined};
+use super::lighting::{
+    LIGHTGRID_DEFAULT_HULL_RADIUS, LightgridLit, LightgridTemplate, MapEntity,
+    sample_lightgrid_volume_et_combined,
+};
 use super::material::{
     LightgridVariantKey, ModelMaterialCache, Q3EnhancedMaterial, Q3MaterialAnimations,
 };
@@ -702,11 +705,23 @@ pub fn spawn_misc_gamemodels_system(
 
     for spawn in &spawns {
         let transform = et_model_transform(spawn.origin, spawn.angles, spawn.scale);
-        let (tint, dir_sample) = sample_lightgrid_et_combined(bsp, spawn.origin);
+        let (tint, vol_sample) = sample_lightgrid_volume_et_combined(bsp, spawn.origin);
         let quantized = super::lighting::quantize_lightgrid_color(tint);
         let flat_key = LightgridVariantKey::Flat(quantized);
-        let q3_key = dir_sample.map_or(flat_key, |(amb, dir_col, dir_bevy)| {
-            LightgridVariantKey::directional(amb, dir_col, dir_bevy)
+        // Merged multi-instance batches share `Transform::IDENTITY`, so keep zero hull gradient on
+        // merged static buckets while unmerged multi-LOD props (Radar dishes, cranes, vehicles)
+        // receive the full 3D spatial irradiance gradient (#12).
+        let q3_merged_key = vol_sample.map_or(flat_key, |vol| {
+            LightgridVariantKey::directional(vol.ambient, vol.directed, vol.dir_bevy)
+        });
+        let q3_hull_key = vol_sample.map_or(flat_key, |vol| {
+            LightgridVariantKey::directional_with_gradient(
+                vol.ambient,
+                vol.directed,
+                vol.dir_bevy,
+                vol.gradient_bevy,
+                LIGHTGRID_DEFAULT_HULL_RADIUS,
+            )
         });
         let cluster = bsp.point_cluster(spawn.origin);
 
@@ -754,7 +769,7 @@ pub fn spawn_misc_gamemodels_system(
                     let material = match ctx.material_cache.as_deref_mut() {
                         Some(model_cache) if receives_lg => template.lightgrid_variant(
                             flat_key,
-                            q3_key,
+                            q3_merged_key,
                             model_cache,
                             ctx.materials,
                             ctx.q3_materials,
@@ -777,7 +792,7 @@ pub fn spawn_misc_gamemodels_system(
                         template: template.clone(),
                         receives_lg,
                         flat_key,
-                        q3_key,
+                        q3_key: q3_merged_key,
                         quantized,
                     });
                 }
@@ -794,7 +809,7 @@ pub fn spawn_misc_gamemodels_system(
             transform,
             spawn.scale,
             Some(flat_key),
-            Some(q3_key),
+            Some(q3_hull_key),
             use_directional,
             Some(quantized),
         );
@@ -897,11 +912,17 @@ pub fn spawn_misc_gamemodels_system(
             continue;
         }
         let transform = et_model_transform(spawn.origin, spawn.angles, spawn.scale);
-        let (tint, dir_sample) = sample_lightgrid_et_combined(bsp, spawn.origin);
+        let (tint, vol_sample) = sample_lightgrid_volume_et_combined(bsp, spawn.origin);
         let quantized = super::lighting::quantize_lightgrid_color(tint);
         let flat_key = LightgridVariantKey::Flat(quantized);
-        let q3_key = dir_sample.map_or(flat_key, |(amb, dir_col, dir_bevy)| {
-            LightgridVariantKey::directional(amb, dir_col, dir_bevy)
+        let q3_key = vol_sample.map_or(flat_key, |vol| {
+            LightgridVariantKey::directional_with_gradient(
+                vol.ambient,
+                vol.directed,
+                vol.dir_bevy,
+                vol.gradient_bevy,
+                LIGHTGRID_DEFAULT_HULL_RADIUS,
+            )
         });
         let cluster = bsp.point_cluster(spawn.origin);
         let root = spawn_md3_lod_model_inner(

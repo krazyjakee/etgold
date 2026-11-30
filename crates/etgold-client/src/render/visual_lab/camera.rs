@@ -643,14 +643,15 @@ pub fn apply_visual_lab_camera_system(
             ec.remove::<Hdr>();
         }
 
-        // #188 / #349 Sky-derived IBL (one-shot GPU prefilter per cubemap)
+        // #188 / #349 / #10 HDR Sky IBL (one-shot GPU prefilter per 64×64 Rgba16Float cubemap)
         if eff.ibl
             && let Some(cubemap) = runtime.ibl_cubemap.clone()
         {
             ibl_cubemap_applied = true;
-            // Calibrated for Quake-unit exposure (~300–1200 cd/m^2).
+            // Calibrated for Quake-unit exposure (~300–1200 cd/m^2) with Rgba16Float HDR sky
+            // cubemaps (sun disk peaks up to ~10x linear while sky dome stays ~0.1–0.6 linear).
             let intensity = (eff.ibl_intensity * 650.0).clamp(0.0, 2000.0);
-            // Keep pre-allocated 32x32 `EnvironmentMapLight` targets in place so Bevy never drops
+            // Keep pre-allocated 64x64 `EnvironmentMapLight` targets in place so Bevy never drops
             // `ENVIRONMENT_MAP` for a frame while waiting for fresh GPU cubemap images; just update
             // intensity so `extract_generated_environment_map_entities` filters directly into them.
             if has_placeholder_ibl {

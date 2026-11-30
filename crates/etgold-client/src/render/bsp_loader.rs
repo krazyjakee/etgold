@@ -4177,13 +4177,13 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
             scope.spawn(async {
                 if weather != crate::vfx::WeatherKind::None {
                     tracing::info!(map = %map_name_ref, ?weather, "map weather enabled");
-                    ceiling_out = Some(crate::vfx::SkyCeilingMap::from_bsp(
-                        bsp_ref,
-                        crate::vfx::DEFAULT_SKY_CELL_SIZE,
-                    ));
-                } else {
-                    ceiling_out = Some(crate::vfx::SkyCeilingMap::empty());
                 }
+                // Always rasterize `SkyCeilingMap` so HDR Sky IBL shelter masking (#10) suppresses
+                // outdoor sky reflections inside bunkers/tunnels on both dry and weather maps.
+                ceiling_out = Some(crate::vfx::SkyCeilingMap::from_bsp(
+                    bsp_ref,
+                    crate::vfx::DEFAULT_SKY_CELL_SIZE,
+                ));
             });
             scope.spawn(async {
                 clip_out = Some(Arc::new(ClipMap::from_bsp(bsp_ref)));
@@ -4209,12 +4209,10 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
             lightmaps_out.expect("lightmaps task"),
         )
     } else {
-        let ceiling = if weather != crate::vfx::WeatherKind::None {
+        if weather != crate::vfx::WeatherKind::None {
             tracing::info!(map = %map_name, ?weather, "map weather enabled");
-            crate::vfx::SkyCeilingMap::from_bsp(&bsp, crate::vfx::DEFAULT_SKY_CELL_SIZE)
-        } else {
-            crate::vfx::SkyCeilingMap::empty()
-        };
+        }
+        let ceiling = crate::vfx::SkyCeilingMap::from_bsp(&bsp, crate::vfx::DEFAULT_SKY_CELL_SIZE);
         let clip = Arc::new(ClipMap::from_bsp(&bsp));
         let face_clusters = build_face_cluster_map(&bsp);
         let lightmaps = build_map_lightmaps(

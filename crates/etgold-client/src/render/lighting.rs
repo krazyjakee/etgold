@@ -1078,6 +1078,121 @@ fn lightgrid_directional_from_sample(sample: etgold_bsp::LightGridSample) -> (Ve
     (ambient, directed, dir_bevy)
 }
 
+/// Default probe half-span (Quake units) for estimating the 3D BSP lightgrid spatial irradiance
+/// gradient around a dynamic model hull (`#12`).
+pub const LIGHTGRID_HULL_PROBE_STEP: f32 = 48.0;
+
+/// Default maximum hull offset clamp radius (Quake units) used when evaluating the per-fragment
+/// 3D spatial lightgrid irradiance gradient in `q3_enhanced.wgsl` (`#12`).
+pub const LIGHTGRID_DEFAULT_HULL_RADIUS: f32 = 128.0;
+
+/// Directional BSP lightgrid irradiance-volume sample at an entity's world origin plus its local
+/// 3D spatial irradiance gradient for smooth hull shading across shadow boundaries (`#12`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LightgridVolumeSample {
+    /// Linear ambient irradiance at the entity centre (enforcing `LIGHTGRID_MIN_FLOOR`).
+    pub ambient: Vec3,
+    /// Linear directed irradiance at the entity centre.
+    pub directed: Vec3,
+    /// Normalized incoming dominant light direction in Bevy Y-up space.
+    pub dir_bevy: Vec3,
+    /// World-space relative irradiance gradient `(dI/dx, dI/dy, dI/dz)` in Bevy Y-up space
+    /// (fractional irradiance change per Quake unit across the model hull).
+    pub gradient_bevy: Vec3,
+}
+
+/// Sample the BSP volumetric lightgrid at `et_pos` plus 6 axis-aligned hull probes (`±probe_step`
+/// along ET X/Y/Z, skipping solid/unlit zero voxels) to produce directional irradiance AND a
+/// smooth 3D spatial irradiance gradient for large dynamic models (`#12`).
+#[must_use]
+pub fn sample_lightgrid_irradiance_volume_et(
+    bsp: &BspMap,
+    et_pos: glam::Vec3,
+    probe_step: f32,
+) -> Option<LightgridVolumeSample> {
+    if bsp.light_grid.is_empty() {
+        return None;
+    }
+    let center = sample_lightgrid_for_entity(bsp, et_pos);
+    let (ambient, directed, dir_bevy) = lightgrid_directional_from_sample(center);
+
+    let lum_w = Vec3::new(0.2126, 0.7152, 0.0722);
+    let center_lum = (ambient + directed * 0.5).dot(lum_w).max(0.03);
+    let step = if probe_step.is_finite() {
+        probe_step.clamp(16.0, 96.0)
+    } else {
+        LIGHTGRID_HULL_PROBE_STEP
+    };
+
+    let probe_lum = |offset_et: glam::Vec3| -> Option<f32> {
+        let s = bsp.sample_lightgrid(et_pos + offset_et);
+        // Skip solid/unlit zero voxels inside adjacent walls so hulls standing next to walls
+        // never inherit a false black gradient.
+        if s.ambient.length_squared() <= 1e-6 && s.directed.length_squared() <= 1e-6 {
+            return None;
+        }
+        let (a, d, _) = lightgrid_directional_from_sample(s);
+        Some((a + d * 0.5).dot(lum_w))
+    };
+
+    let axis_grad = |axis: glam::Vec3| -> f32 {
+        match (probe_lum(axis * step), probe_lum(-axis * step)) {
+            (Some(pos), Some(neg)) => (pos - neg) / (2.0 * step * center_lum),
+            (Some(pos), None) => ((pos - center_lum) / (step * center_lum)) * 0.75,
+            (None, Some(neg)) => ((center_lum - neg) / (step * center_lum)) * 0.75,
+            (None, None) => 0.0,
+        }
+    };
+
+    let grad_et = glam::Vec3::new(
+        axis_grad(glam::Vec3::X),
+        axis_grad(glam::Vec3::Y),
+        axis_grad(glam::Vec3::Z),
+    );
+    let max_g = LightgridVariantKey::MAX_GRADIENT;
+    let raw_bevy = et_to_bevy_pos(grad_et);
+    let gradient_bevy = Vec3::new(
+        if raw_bevy.x.is_finite() {
+            raw_bevy.x.clamp(-max_g, max_g)
+        } else {
+            0.0
+        },
+        if raw_bevy.y.is_finite() {
+            raw_bevy.y.clamp(-max_g, max_g)
+        } else {
+            0.0
+        },
+        if raw_bevy.z.is_finite() {
+            raw_bevy.z.clamp(-max_g, max_g)
+        } else {
+            0.0
+        },
+    );
+
+    Some(LightgridVolumeSample {
+        ambient,
+        directed,
+        dir_bevy,
+        gradient_bevy,
+    })
+}
+
+/// Sample the BSP volumetric lightgrid at `et_pos`, returning both the calibrated flat tint and
+/// (when a lightgrid lump is present) the full [`LightgridVolumeSample`] with 3D hull gradient.
+#[must_use]
+pub fn sample_lightgrid_volume_et_combined(
+    bsp: &BspMap,
+    et_pos: glam::Vec3,
+) -> (Color, Option<LightgridVolumeSample>) {
+    if bsp.light_grid.is_empty() {
+        return (Color::srgb(0.65, 0.65, 0.65), None);
+    }
+    let center = sample_lightgrid_for_entity(bsp, et_pos);
+    let tint = lightgrid_tint_from_sample(center);
+    let vol = sample_lightgrid_irradiance_volume_et(bsp, et_pos, LIGHTGRID_HULL_PROBE_STEP);
+    (tint, vol)
+}
+
 /// Sample the BSP volumetric lightgrid once at a native ET Z-up position, returning both the
 /// calibrated multiplicative flat tint and (when a lightgrid lump is present) the directional
 /// shading tuple `(ambient_linear, directed_linear, dir_bevy)`.
@@ -1331,11 +1446,10 @@ impl LightgridMaterialAssets<'_> {
     }
 }
 
-/// Lightgrid variant keys at `et_pos`, or `None` while the flat bucket and mode are unchanged.
+/// Lightgrid variant keys at `et_pos`, or `None` while the quantized keys and mode are unchanged.
 ///
-/// Performs a single trilinear lightgrid lookup and inspects `&**lit` read-only before mutably
-/// dereferencing `lit`, so entities moving within the same quantized bucket never falsely mark
-/// [`LightgridLit`] as `Changed`.
+/// Inspects `&**lit` read-only before mutably dereferencing `lit`, so entities moving within the
+/// same quantized lightgrid bucket never falsely mark [`LightgridLit`] as `Changed`.
 fn lightgrid_keys(
     bsp: &BspMap,
     et_pos: glam::Vec3,
@@ -1343,33 +1457,40 @@ fn lightgrid_keys(
     use_directional: bool,
     force_refresh: bool,
 ) -> Option<(LightgridVariantKey, LightgridVariantKey)> {
-    let (tint, sample_opt) = if bsp.light_grid.is_empty() {
+    let (tint, vol_opt) = if bsp.light_grid.is_empty() {
         (Color::srgb(0.65, 0.65, 0.65), None)
+    } else if use_directional {
+        sample_lightgrid_volume_et_combined(bsp, et_pos)
     } else {
         let sample = sample_lightgrid_for_entity(bsp, et_pos);
-        (lightgrid_tint_from_sample(sample), Some(sample))
+        (lightgrid_tint_from_sample(sample), None)
     };
     let quantized = quantize_lightgrid_color(tint);
-    let current: &LightgridLit = lit;
-    if !force_refresh
-        && current.keys.is_some()
-        && current.last_quantized == quantized
-        && current.last_directional == use_directional
-    {
-        return None;
-    }
     let flat = LightgridVariantKey::Flat(quantized);
-    // Directional shading (#189) is a `Q3EnhancedMaterial` feature; `StandardMaterial`s keep
-    // the flat tint.
+    // Directional irradiance-volume shading (#189, #12) is a `Q3EnhancedMaterial` feature;
+    // `StandardMaterial`s keep the flat tint.
     let q3 = if use_directional {
-        sample_opt.map_or(flat, |sample| {
-            let (amb, dir_col, dir_bevy) = lightgrid_directional_from_sample(sample);
-            LightgridVariantKey::directional(amb, dir_col, dir_bevy)
+        vol_opt.map_or(flat, |vol| {
+            LightgridVariantKey::directional_with_gradient(
+                vol.ambient,
+                vol.directed,
+                vol.dir_bevy,
+                vol.gradient_bevy,
+                LIGHTGRID_DEFAULT_HULL_RADIUS,
+            )
         })
     } else {
         flat
     };
     let keys = (flat, q3);
+    let current: &LightgridLit = lit;
+    if !force_refresh
+        && current.keys == Some(keys)
+        && current.last_quantized == quantized
+        && current.last_directional == use_directional
+    {
+        return None;
+    }
     let lit = &mut **lit;
     lit.last_quantized = quantized;
     lit.last_directional = use_directional;
@@ -2691,5 +2812,100 @@ mod tests {
         assert!(
             (sun_meta.base_illuminance - sun_base_illuminance_from_intensity(60.0)).abs() < 1e-3
         );
+    }
+
+    #[test]
+    fn lightgrid_irradiance_volume_computes_spatial_hull_gradient_and_skips_solid_walls() {
+        // 3x3x3 grid: dark at ET x=0/y=0/z=0, bright along +X, +Y, +Z.
+        // Recall ET Z-up -> Bevy Y-up mapping: (+X, +Y, +Z)_et -> (+X, +Z, -Y)_bevy.
+        let bsp = lightgrid_bsp(glam::Vec3::new(64.0, 64.0, 64.0), [3, 3, 3], |x, y, z| {
+            let base = 24 + (x as u8) * 32 + (y as u8) * 20 + (z as u8) * 28;
+            etgold_bsp::LightGridCell {
+                ambient: [base, base, base],
+                directed: [base.saturating_add(16), base.saturating_add(12), base],
+                lat_long: [48, 32],
+            }
+        });
+        let center_et = glam::Vec3::new(64.0, 64.0, 64.0);
+        let vol = sample_lightgrid_irradiance_volume_et(&bsp, center_et, LIGHTGRID_HULL_PROBE_STEP)
+            .expect("volume sample");
+        assert!(vol.gradient_bevy.is_finite());
+        assert!(
+            vol.gradient_bevy.x > 0.001,
+            "increasing light along +X_et must yield positive Bevy +X gradient: {:?}",
+            vol.gradient_bevy
+        );
+        assert!(
+            vol.gradient_bevy.y > 0.001,
+            "increasing light along +Z_et must yield positive Bevy +Y gradient: {:?}",
+            vol.gradient_bevy
+        );
+        assert!(
+            vol.gradient_bevy.z < -0.001,
+            "increasing light along +Y_et must yield negative Bevy -Z gradient: {:?}",
+            vol.gradient_bevy
+        );
+
+        // Adjacent solid/unlit zero voxel (-X_et = 0) must be skipped instead of pulling a
+        // uniformly lit hall next to a wall toward pitch black.
+        let wall_bsp = lightgrid_bsp(glam::Vec3::new(64.0, 64.0, 64.0), [3, 1, 1], |x, _, _| {
+            if x == 0 {
+                etgold_bsp::LightGridCell {
+                    ambient: [0, 0, 0],
+                    directed: [0, 0, 0],
+                    lat_long: [0, 0],
+                }
+            } else {
+                etgold_bsp::LightGridCell {
+                    ambient: [80, 78, 72],
+                    directed: [60, 56, 50],
+                    lat_long: [0, 0],
+                }
+            }
+        });
+        let near_wall = sample_lightgrid_irradiance_volume_et(
+            &wall_bsp,
+            glam::Vec3::new(64.0, 0.0, 0.0),
+            LIGHTGRID_HULL_PROBE_STEP,
+        )
+        .expect("near wall");
+        assert!(
+            near_wall.gradient_bevy.x.abs() < 0.002,
+            "solid wall voxel must not induce a false dark gradient across uniform room: {:?}",
+            near_wall.gradient_bevy
+        );
+
+        // End-to-end ECS check: a dynamic model standing on a shadow boundary writes a non-zero
+        // `exp_lg_grad` with `hull_radius = LIGHTGRID_DEFAULT_HULL_RADIUS`.
+        let mut app = lightgrid_app(bsp);
+        let template = app
+            .world_mut()
+            .resource_mut::<Assets<Q3EnhancedMaterial>>()
+            .add(Q3EnhancedMaterial::default());
+        let entity = app
+            .world_mut()
+            .spawn((
+                GlobalTransform::from_translation(et_to_bevy_pos(center_et)),
+                LightgridLit::default(),
+                MeshMaterial3d(template),
+            ))
+            .id();
+        app.update();
+        let mat_h = &app
+            .world()
+            .get::<MeshMaterial3d<Q3EnhancedMaterial>>(entity)
+            .expect("variant")
+            .0;
+        let params = app
+            .world()
+            .resource::<Assets<Q3EnhancedMaterial>>()
+            .get(mat_h)
+            .expect("material")
+            .extension
+            .params;
+        assert_eq!(params.exp_lg_grad.w, LIGHTGRID_DEFAULT_HULL_RADIUS);
+        assert!(params.exp_lg_grad.x > 0.0);
+        assert!(params.exp_lg_grad.y > 0.0);
+        assert!(params.exp_lg_grad.z < 0.0);
     }
 }

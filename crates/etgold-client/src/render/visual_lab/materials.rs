@@ -62,6 +62,7 @@ struct VisualLabMaterialSyncKey {
     ceiling_image: Option<AssetId<Image>>,
     ceiling_bounds_bits: [u32; 4],
     sky_reflect_tint_bits: [u32; 3],
+    interior_probe_radiance_bits: [u32; 3],
     has_sun: bool,
     sun_dir_bevy_bits: [u32; 3],
 }
@@ -87,6 +88,7 @@ struct VisualLabMaterialTarget {
     exp_wind: Vec4,
     exp_water_fog: Vec4,
     exp_ceiling_bounds: Vec4,
+    exp_interior_probe: Vec4,
     ceiling_texture: Option<Handle<Image>>,
 }
 
@@ -102,6 +104,7 @@ impl VisualLabMaterialTarget {
             exp_wind: p.exp_wind,
             exp_water_fog: p.exp_water_fog,
             exp_ceiling_bounds: p.exp_ceiling_bounds,
+            exp_interior_probe: p.exp_interior_probe,
             ceiling_texture: mat.extension.ceiling_texture.clone(),
         }
     }
@@ -115,6 +118,7 @@ impl VisualLabMaterialTarget {
         p.exp_wind = self.exp_wind;
         p.exp_water_fog = self.exp_water_fog;
         p.exp_ceiling_bounds = self.exp_ceiling_bounds;
+        p.exp_interior_probe = self.exp_interior_probe;
         mat.extension.ceiling_texture = self.ceiling_texture;
         mat.base.metallic = self.metallic;
     }
@@ -124,10 +128,11 @@ impl VisualLabMaterialTarget {
 /// (bounded so the toggle never stalls a frame on texture-heavy custom maps).
 pub const POM_LAZY_HEIGHTS_PER_FRAME: usize = 4;
 
-/// CPU reference of `q3_ibl_local_weight` in `q3_enhanced.wgsl` (`#188`): the `[0, 1]` weight of
-/// the sky environment probe at a fragment whose normalized baked light (lightmap / vertex
-/// light / lightgrid, `1.0` = full bright) is `baked`; `None` (no baked light data) keeps the
-/// full probe. Dark interiors get (almost) no sky reflection, sunlit outdoor surfaces all of it.
+/// CPU reference of `q3_ibl_local_weight` luminance term in `q3_enhanced.wgsl` (`#188`): the
+/// `[0, 1]` weight of the sky environment probe at a fragment whose normalized baked light
+/// (lightmap / vertex light / lightgrid, `1.0` = full bright) is `baked`; `None` (no baked light
+/// data) keeps the full probe. Dark interiors get (almost) no sky reflection, sunlit outdoor
+/// surfaces all of it.
 #[must_use]
 pub fn ibl_local_weight(baked: Option<Vec3>) -> f32 {
     let Some(baked) = baked else {
@@ -136,6 +141,44 @@ pub fn ibl_local_weight(baked: Option<Vec3>) -> f32 {
     let lum = baked.max(Vec3::ZERO).dot(Vec3::new(0.2126, 0.7152, 0.0722));
     let t = ((lum - 0.01) / (0.35 - 0.01)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+/// Depth (Quake units) below a solid `SkyCeilingMap` roof at which outdoor sky IBL begins
+/// transitioning to sheltered interior reflection bounce (`#10`).
+pub const IBL_SHELTER_START_DEPTH: f32 = 12.0;
+
+/// Depth (Quake units) below a solid `SkyCeilingMap` roof at which outdoor sky IBL is fully
+/// suppressed and replaced by local interior probe bounce (`#10`).
+pub const IBL_SHELTER_FULL_DEPTH: f32 = 48.0;
+
+/// CPU reference of `q3_ibl_shelter_factor` in `q3_enhanced.wgsl` (`#10`): returns `1.0` for
+/// open-sky / exposed surfaces (`valid < 0.5` or within [`IBL_SHELTER_START_DEPTH`] of the column
+/// roof), transitioning smoothly to `0.0` once [`IBL_SHELTER_FULL_DEPTH`] units below a solid roof
+/// so brightly lamp-lit metallic fixtures inside bunkers never reflect the outdoor daytime sky.
+#[must_use]
+pub fn ibl_shelter_factor(ceiling_y: f32, valid: f32, surface_y: f32) -> f32 {
+    if valid < 0.5 || !ceiling_y.is_finite() || !surface_y.is_finite() {
+        return 1.0;
+    }
+    let depth_below = ceiling_y - surface_y;
+    let t = ((depth_below - IBL_SHELTER_START_DEPTH)
+        / (IBL_SHELTER_FULL_DEPTH - IBL_SHELTER_START_DEPTH))
+        .clamp(0.0, 1.0);
+    1.0 - t * t * (3.0 - 2.0 * t)
+}
+
+/// Combined outdoor sky IBL weight (`#10`): multiplies local baked-light luminance weight
+/// ([`ibl_local_weight`]) by the `SkyCeilingMap` shelter factor ([`ibl_shelter_factor`]).
+#[must_use]
+pub fn ibl_local_weight_with_shelter(
+    baked: Option<Vec3>,
+    ceiling_sample: Option<(f32, f32)>,
+    surface_y: f32,
+) -> f32 {
+    let lum_w = ibl_local_weight(baked);
+    let shelter =
+        ceiling_sample.map_or(1.0, |(cy, valid)| ibl_shelter_factor(cy, valid, surface_y));
+    lum_w * shelter
 }
 
 /// Classic hardcoded water Fresnel reflection albedo (`q3_enhanced.wgsl`, linear), used with IBL
@@ -295,6 +338,7 @@ pub fn sync_visual_lab_materials_system(
         ceiling_image: runtime.ceiling_texture.as_ref().map(Handle::id),
         ceiling_bounds_bits: vec4_bits(runtime.ceiling_bounds),
         sky_reflect_tint_bits: vec3_bits(runtime.sky_reflect_tint),
+        interior_probe_radiance_bits: vec3_bits(runtime.interior_probe_radiance),
         has_sun: runtime.has_sun,
         sun_dir_bevy_bits: vec3_bits(runtime.sun_dir_bevy),
     };
@@ -354,6 +398,13 @@ pub fn sync_visual_lab_materials_system(
         w_intensity,
         eff.ibl_intensity,
     );
+    let interior_probe = runtime.interior_probe_radiance.max(Vec3::ZERO);
+    let interior_probe_vec = Vec4::new(
+        interior_probe.x,
+        interior_probe.y,
+        interior_probe.z,
+        if runtime.ceiling_valid { 1.0 } else { 0.0 },
+    );
 
     let weather_flag = if eff.weather_surfaces && runtime.ceiling_valid {
         match w_kind {
@@ -364,6 +415,7 @@ pub fn sync_visual_lab_materials_system(
     } else {
         0
     };
+    let bind_ceiling = runtime.ceiling_valid && (weather_flag != 0 || eff.ibl);
 
     let boosted = &mut state.boosted_metallic;
     if full_rescan {
@@ -408,34 +460,31 @@ pub fn sync_visual_lab_materials_system(
             exp_flags |= Q3_EXP_UNDERWATER_CAUSTICS;
         }
 
-        // #188 Unlock fuller PBR metalness on baked-lit metal props while IBL is active; the
-        // pre-boost value is remembered and restored when IBL / Visual Lab goes off.
-        let mut metallic = mat.base.metallic;
+        // #188 / #10 Preserve full authored/hinted PBR metalness on `EtGold` materials without
+        // reducing already-full values or exceeding `1.0`. Legacy pre-attenuated inputs
+        // (`metallic < target_m`) still boost cleanly when IBL turns on and restore when off.
+        let mut metallic = mat.base.metallic.clamp(0.0, 1.0);
         if (meta & Q3_META_BAKED_METAL) != 0 {
             if eff.ibl {
                 let has_mr_tex = mat.base.metallic_roughness_texture.is_some();
                 let base_m = if has_mr_tex {
                     1.0
                 } else {
-                    mat.extension.params.exp_lg_directed.w
+                    mat.extension.params.exp_lg_directed.w.clamp(0.0, 1.0)
                 };
-                let target_m = base_m * 0.85;
-                // A copy of an already-boosted material (lightgrid variant, remap) carries the
-                // boost itself: its pre-boost value is the preset's baked-metal scalar.
-                boosted
-                    .entry(id)
-                    .or_insert(if (metallic - target_m).abs() <= 1e-3 {
-                        base_m * 0.3
-                    } else {
-                        metallic
-                    });
-                metallic = target_m;
+                let target_m = (base_m * 0.85).clamp(0.0, 1.0);
+                if metallic < target_m - 1e-4 {
+                    boosted.entry(id).or_insert(metallic);
+                    metallic = target_m;
+                } else if boosted.contains_key(&id) {
+                    metallic = target_m;
+                }
             } else if let Some(original) = boosted.remove(&id) {
                 metallic = original;
             }
         }
 
-        let ceiling_texture = if weather_flag != 0 {
+        let ceiling_texture = if bind_ceiling {
             Some(ceiling_tex.clone())
         } else {
             mat.extension
@@ -452,6 +501,7 @@ pub fn sync_visual_lab_materials_system(
             exp_wind: wind_vec,
             exp_water_fog: water_fog_vec,
             exp_ceiling_bounds: runtime.ceiling_bounds,
+            exp_interior_probe: interior_probe_vec,
             ceiling_texture,
         };
         if target != VisualLabMaterialTarget::current(mat) {
@@ -966,5 +1016,94 @@ mod tests {
         app.update();
         assert_ne!(exp_bits(&app, &wall) & Q3_EXP_IBL, 0);
         assert_eq!(get(&app, &wall).extension.params.exp_sun_dir.w, 1.0);
+    }
+
+    #[test]
+    fn full_metallic_materials_are_preserved_without_redundant_boost_or_clamp_overflow() {
+        let mut app = headless_app();
+        let mut bare_steel = material_with_meta(Q3_META_BAKED_METAL, 0);
+        bare_steel.base.metallic = 0.85;
+        bare_steel.extension.params.exp_lg_directed.w = 0.85;
+        let bare_steel = add(&mut app, bare_steel);
+
+        let mut authored_metal = material_with_meta(Q3_META_BAKED_METAL, 0);
+        authored_metal.base.metallic = 1.0;
+        authored_metal.base.metallic_roughness_texture = Some(Handle::default());
+        authored_metal.extension.params.exp_lg_directed.w = 0.9;
+        let authored_metal = add(&mut app, authored_metal);
+
+        config(&mut app, |c| {
+            c.enabled = true;
+            c.ibl = true;
+        });
+        app.update();
+        assert!(
+            (get(&app, &bare_steel).base.metallic - 0.85).abs() < 1e-6,
+            "full metallic bare steel must not be reduced or inflated"
+        );
+        assert!(
+            (get(&app, &authored_metal).base.metallic - 1.0).abs() < 1e-6,
+            "authored metallic map scalar must stay at 1.0"
+        );
+
+        config(&mut app, |c| c.ibl = false);
+        app.update();
+        assert!((get(&app, &bare_steel).base.metallic - 0.85).abs() < 1e-6);
+        assert!((get(&app, &authored_metal).base.metallic - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn ibl_shelter_factor_suppresses_outdoor_sky_inside_bunkers_even_near_lamps() {
+        // Open sky / invalid ceiling keeps full sky reflection.
+        assert_eq!(ibl_shelter_factor(256.0, 0.0, 0.0), 1.0);
+        // Courtyard ground at ceiling height gets full sky reflection.
+        assert_eq!(ibl_shelter_factor(0.0, 1.0, 0.0), 1.0);
+        // Surface 8 units under roof lip stays exposed.
+        assert_eq!(ibl_shelter_factor(256.0, 1.0, 248.0), 1.0);
+        // Deep inside a bunker (120 units below roof): outdoor sky IBL is completely suppressed,
+        // even when a bright indoor lamp gives high lightmap luminance.
+        assert_eq!(ibl_shelter_factor(256.0, 1.0, 136.0), 0.0);
+        assert_eq!(
+            ibl_local_weight_with_shelter(Some(Vec3::splat(0.8)), Some((256.0, 1.0)), 136.0),
+            0.0
+        );
+        // Sunlit outdoor steel on the roof gets full sky IBL.
+        assert_eq!(
+            ibl_local_weight_with_shelter(Some(Vec3::splat(0.8)), Some((256.0, 1.0)), 256.0),
+            1.0
+        );
+        // Mid-transition overhang (30 units below roof) blends smoothly between 0 and 1.
+        let mid = ibl_shelter_factor(256.0, 1.0, 226.0);
+        assert!(mid > 0.2 && mid < 0.8, "mid = {mid}");
+    }
+
+    #[test]
+    fn ibl_syncs_interior_probe_and_ceiling_texture_on_dry_maps() {
+        let mut app = headless_app();
+        let metal = add(&mut app, material_with_meta(Q3_META_BAKED_METAL, 0));
+        let ceil_handle = app
+            .world_mut()
+            .resource_mut::<Assets<Image>>()
+            .add(Image::default());
+        {
+            let mut rt = app.world_mut().resource_mut::<VisualLabRuntimeAssets>();
+            rt.ceiling_texture = Some(ceil_handle.clone());
+            rt.ceiling_valid = true;
+            rt.ceiling_bounds = Vec4::new(-256.0, -256.0, 1.0 / 512.0, 1.0 / 512.0);
+            rt.interior_probe_radiance = Vec3::new(0.14, 0.10, 0.06);
+        }
+        // Dry map (no WeatherConfig / WeatherKind::None): IBL alone still binds ceiling_texture
+        // and interior_probe_radiance for shelter masking.
+        config(&mut app, |c| {
+            c.enabled = true;
+            c.ibl = true;
+        });
+        app.update();
+        let m = get(&app, &metal);
+        assert_eq!(m.extension.ceiling_texture.as_ref(), Some(&ceil_handle));
+        assert_eq!(
+            m.extension.params.exp_interior_probe,
+            Vec4::new(0.14, 0.10, 0.06, 1.0)
+        );
     }
 }
