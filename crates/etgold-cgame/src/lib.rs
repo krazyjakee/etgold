@@ -6,6 +6,7 @@
 
 pub mod classes;
 pub mod engine_api;
+pub mod entity_const;
 pub mod events;
 pub mod interp;
 pub mod items;
@@ -22,10 +23,10 @@ pub mod view;
 pub mod weapons;
 
 pub use classes::{
-    ClassChargeConfig, NUM_RANKS, PlayerClass, RANK_XP_THRESHOLDS, SK_NUM_SKILLS,
+    ClassChargeConfig, NUM_RANKS, PlayerClass, RANK_XP_THRESHOLDS, SK_NUM_SKILLS, SKILL_NAMES,
     SKILL_XP_THRESHOLDS, SkillCategory, Team, adrenaline_fov_boost_deg, calculate_charge_fraction,
-    class_recharge_time_ms, cursor_hints, entity_types, primary_weapons_for, rank_for_xp,
-    rank_title, sidearm_for, skill_level_for_xp,
+    class_recharge_time_ms, cursor_hints, entity_types, is_skill_available, primary_weapons_for,
+    rank_for_xp, rank_title, sidearm_for, skill_level_for_xp,
 };
 pub use engine_api::{
     CGAME_CVARS, CGameAudioEvent, CGameChatMessage, CGameCvarDef, CGameDecalEvent, CGameError,
@@ -57,8 +58,8 @@ pub use items::{
 };
 pub use locations::{
     DEFAULT_LOCATIONS_MODE, LOC_FTEAM, LOC_KEEPUNKNOWN, LOC_LANDMINES, LOC_SHOWCOORDS,
-    LOC_SHOWDISTANCE, LOC_TCHAT, LOC_VCHAT, LocationGrid, MapCoords, MapLocation, MapLocations,
-    parse_location_file,
+    LOC_SHOWDISTANCE, LOC_TCHAT, LOC_VCHAT, LocationGrid, LocationTable, MapCoords, MapLocation,
+    MapLocations, parse_location_file, parse_vec2, raw_map_name, target_locations,
 };
 pub use multiview::{CastInfo, MultiviewState, MvClientInfo, MvWindowLayout, mv_client_list};
 pub use objectives::{

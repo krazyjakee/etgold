@@ -23,9 +23,9 @@ pub enum ItemType {
 }
 
 /// `PW_REDFLAG`.
-pub const PW_REDFLAG: i32 = 5;
+pub const PW_REDFLAG: i32 = crate::entity_const::PW_REDFLAG as i32;
 /// `PW_BLUEFLAG`.
-pub const PW_BLUEFLAG: i32 = 6;
+pub const PW_BLUEFLAG: i32 = crate::entity_const::PW_BLUEFLAG as i32;
 
 /// One `gitem_t`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

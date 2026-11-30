@@ -1092,15 +1092,19 @@ impl Auditor<'_> {
                 self.report.unreferenced_entity_types.insert(name);
             }
         }
-        // Static scan of `events.rs` for dropped no-op `EntityEvent::* => {}` arms (#133).
+        // Static scan of `events/` for dropped no-op `EntityEvent::* => {}` arms.
         for root in &self.opts.source_roots {
-            let events_rs = root.join("events.rs");
-            if events_rs.is_file()
-                && let Ok(text) = std::fs::read_to_string(&events_rs)
-            {
+            let mut combined = String::new();
+            for events_rs in events_source_files(root) {
+                if let Ok(text) = std::fs::read_to_string(&events_rs) {
+                    combined.push_str(strip_test_module(&text));
+                    combined.push('\n');
+                }
+            }
+            if !combined.is_empty() {
                 self.report
                     .noop_entity_events
-                    .extend(scan_noop_entity_events(&text));
+                    .extend(scan_noop_entity_events(&combined));
             }
         }
         // Asset lookups.
@@ -1182,22 +1186,53 @@ pub fn audit_demo_bytes(bytes: &[u8], opts: &AuditOptions) -> Result<AuditReport
     Ok(a.finish())
 }
 
+/// Non-test Rust source files for the `events` module under `root` (`events.rs` or `events/*.rs`).
+fn events_source_files(root: &Path) -> Vec<PathBuf> {
+    let single = root.join("events.rs");
+    if single.is_file() {
+        return vec![single];
+    }
+    let dir = root.join("events");
+    let Ok(rd) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut files: Vec<PathBuf> = rd
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.extension().is_some_and(|e| e == "rs")
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n != "tests.rs" && !n.ends_with("_tests.rs"))
+        })
+        .collect();
+    files.sort();
+    files
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn workspace_events_rs_has_no_noop_entity_event_arms() {
-        let events_rs = default_source_roots()
+        let files: Vec<PathBuf> = default_source_roots()
             .into_iter()
-            .map(|r| r.join("events.rs"))
-            .find(|p| p.is_file())
-            .expect("crates/etgold-cgame/src/events.rs should exist");
-        let text = std::fs::read_to_string(&events_rs).expect("read events.rs");
-        let noops = scan_noop_entity_events(&text);
+            .flat_map(|r| events_source_files(&r))
+            .collect();
+        assert!(
+            !files.is_empty(),
+            "crates/etgold-cgame/src/events/ source files should exist"
+        );
+        let mut combined = String::new();
+        for path in files {
+            let text = std::fs::read_to_string(&path).expect("read events source");
+            combined.push_str(strip_test_module(&text));
+            combined.push('\n');
+        }
+        let noops = scan_noop_entity_events(&combined);
         assert!(
             noops.is_empty(),
-            "events.rs must not contain dropped no-op EntityEvent arms: {noops:?}"
+            "events module must not contain dropped no-op EntityEvent arms: {noops:?}"
         );
     }
 

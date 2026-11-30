@@ -40,10 +40,8 @@ use etgold_physics::{
 use etgold_vfs::{Vfs, VfsConfig};
 use glam::Vec3;
 
-/// `CS_MODINFO`.
-const CS_MODINFO: u16 = 40;
-/// `ET_PLAYER`.
-const ET_PLAYER: i32 = 1;
+use etgold_cgame::entity_const::ET_PLAYER;
+use etgold_cgame::objectives::CS_MODINFO;
 /// etlded antiwarp (`DoClientThinks`, `LAG_MAX_DELTA 25`, `LAG_DECAY 1.02`) splits a usercmd
 /// into server-chosen sub-steps once `speed * timeDelta / 1.02 >= 25`, i.e. for a full-speed
 /// command spaced >= 26 ms after the previous one. The real client predicts the unsplit move.

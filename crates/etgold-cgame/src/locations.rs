@@ -2,10 +2,9 @@
 //! `BG_InitLocations` / `BG_GetLocationString` grid, and named map locations
 //! (`maps/<map>_loc*.dat`, `CG_LoadLocations`) for `CG_BuildLocationString` (`cg_locations.c`).
 
+use etgold_cvar::{c_atof, c_atoi};
 use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
-
-use crate::objectives::{c_atof, c_atoi};
 
 /// `LOC_FTEAM`: show locations in the fireteam overlay.
 pub const LOC_FTEAM: i32 = 1;
@@ -23,6 +22,15 @@ pub const LOC_SHOWCOORDS: i32 = 16;
 pub const LOC_SHOWDISTANCE: i32 = 32;
 /// `cg_locations` default (`LOC_FTEAM | LOC_TCHAT`).
 pub const DEFAULT_LOCATIONS_MODE: i32 = 3;
+
+/// Parses `CG_SpawnVector2D` text (`"x y"`), requiring two finite `f32` components.
+#[must_use]
+pub fn parse_vec2(s: &str) -> Option<Vec2> {
+    let mut it = s
+        .split_whitespace()
+        .map(|t| t.parse::<f32>().ok().filter(|v| v.is_finite()));
+    Some(Vec2::new(it.next()??, it.next()??))
+}
 
 /// Worldspawn `mapcoordsmins` (top-left) / `mapcoordsmaxs` (bottom-right) in world XY.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -44,13 +52,38 @@ impl Default for MapCoords {
 }
 
 impl MapCoords {
-    /// `cg.mapcoordsValid`: both worldspawn keys must be present (`"x y"`, `sscanf("%f %f")`).
+    /// Rejects degenerate (zero-area) coordinates.
+    #[must_use]
+    pub fn new(mins: Vec2, maxs: Vec2) -> Option<Self> {
+        ((maxs.x - mins.x).abs() > 1e-3 && (maxs.y - mins.y).abs() > 1e-3)
+            .then_some(Self { mins, maxs })
+    }
+
+    /// `cg.mapcoordsValid`: both worldspawn keys must be present (`"x y"`) with non-zero area.
     #[must_use]
     pub fn from_worldspawn(mins: Option<&str>, maxs: Option<&str>) -> Option<Self> {
-        Some(Self {
-            mins: parse_vec2(mins?),
-            maxs: parse_vec2(maxs?),
-        })
+        Self::new(parse_vec2(mins?)?, parse_vec2(maxs?)?)
+    }
+
+    /// North-up square bounding box (20% margin) around `points`, for maps without mapcoords.
+    #[must_use]
+    pub fn from_points(points: impl IntoIterator<Item = Vec2>) -> Option<Self> {
+        let (mut lo, mut hi) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN));
+        let mut any = false;
+        for p in points {
+            lo = lo.min(p);
+            hi = hi.max(p);
+            any = true;
+        }
+        if !any {
+            return None;
+        }
+        let half = ((hi - lo).max_element() * 1.2).max(512.0) * 0.5;
+        let c = (lo + hi) * 0.5;
+        Self::new(
+            Vec2::new(c.x - half, c.y + half),
+            Vec2::new(c.x + half, c.y - half),
+        )
     }
 
     /// `cg.mapcoordsScale` (signed reciprocal extent).
@@ -58,12 +91,18 @@ impl MapCoords {
     pub fn scale(&self) -> Vec2 {
         Vec2::ONE / (self.maxs - self.mins)
     }
-}
 
-/// `CG_SpawnVector2D` value parse; missing components are `0`.
-fn parse_vec2(s: &str) -> Vec2 {
-    let mut it = s.split_whitespace().map(c_atof);
-    Vec2::new(it.next().unwrap_or(0.0), it.next().unwrap_or(0.0))
+    /// World XY → normalized map / texture coordinates (`0..1`, `v` down).
+    #[must_use]
+    pub fn world_to_norm(&self, p: Vec2) -> Vec2 {
+        (p - self.mins) * self.scale()
+    }
+
+    /// Normalized map coordinates → world XY.
+    #[must_use]
+    pub fn norm_to_world(&self, n: Vec2) -> Vec2 {
+        self.mins + n * (self.maxs - self.mins)
+    }
 }
 
 /// `BG_InitLocations` / `BG_GetLocationString` grid (`"B,3"` coordinates).
@@ -99,12 +138,27 @@ impl LocationGrid {
         }
     }
 
+    /// Grid from a BSP world bounding box (`(min x, min y)` .. `(max x, max y)`).
+    #[must_use]
+    pub fn from_bounds(mins: Vec2, maxs: Vec2) -> Self {
+        Self::new(&MapCoords {
+            mins: Vec2::new(mins.x, maxs.y),
+            maxs: Vec2::new(maxs.x, mins.y),
+        })
+    }
+
     /// `BG_GetLocationString`: `"<column letter>,<row>"`.
     #[must_use]
     pub fn cell(&self, x: f32, y: f32) -> String {
         let mut out = String::with_capacity(6);
         self.write_cell(&mut out, x, y);
         out
+    }
+
+    /// Convenience wrapper over [`Self::cell`] for `Vec2` world XY coordinates.
+    #[must_use]
+    pub fn cell_xy(&self, p: Vec2) -> String {
+        self.cell(p.x, p.y)
     }
 
     fn write_cell(&self, out: &mut String, x: f32, y: f32) {
@@ -129,6 +183,60 @@ pub struct MapLocation {
     pub origin: Vec3,
     /// Area name (may contain color codes).
     pub name: String,
+}
+
+/// Location names for the current map plus the optional grid fallback.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct LocationTable {
+    /// Named areas.
+    pub locations: Vec<MapLocation>,
+    /// Grid coordinates fallback (needs map coordinates).
+    pub grid: Option<LocationGrid>,
+}
+
+impl LocationTable {
+    /// Closest named area (`CG_GetLocation`, without the PVS test).
+    #[must_use]
+    pub fn nearest(&self, origin: Vec3) -> Option<&MapLocation> {
+        self.locations.iter().min_by(|a, b| {
+            a.origin
+                .distance_squared(origin)
+                .total_cmp(&b.origin.distance_squared(origin))
+        })
+    }
+
+    /// Grid cell text, or empty without map coordinates.
+    #[must_use]
+    pub fn grid_cell(&self, origin: Vec3) -> String {
+        self.grid
+            .map(|g| g.cell(origin.x, origin.y))
+            .unwrap_or_default()
+    }
+
+    /// `CG_BuildLocationString(…, LOC_FTEAM)` for a `cg_locations` value (plain text, truncated to
+    /// `max_chars` when non-zero).
+    #[must_use]
+    pub fn describe(&self, origin: Vec3, loc_flags: i32, max_chars: usize) -> String {
+        if loc_flags & LOC_FTEAM == 0 {
+            return self.grid_cell(origin);
+        }
+        let mut valid = true;
+        let mut text = self
+            .nearest(origin)
+            .filter(|l| l.name.chars().count() > 1)
+            .map_or_else(|| "Unknown".to_owned(), |l| l.name.clone());
+        if text == "Unknown" && loc_flags & LOC_KEEPUNKNOWN == 0 {
+            text = format!("({})", self.grid_cell(origin));
+            valid = false;
+        }
+        if max_chars > 0 && text.chars().count() > max_chars {
+            text = text.chars().take(max_chars).collect();
+        }
+        if loc_flags & LOC_SHOWCOORDS != 0 && valid {
+            text.push_str(&format!(" ({})", self.grid_cell(origin)));
+        }
+        text
+    }
 }
 
 /// Parses an ET:Legacy `maps/<map>_loc*.dat` file (`CG_LoadLocations`): `x y z description`
@@ -170,6 +278,47 @@ pub fn parse_location_file(text: &str) -> Vec<MapLocation> {
         }
     }
     out
+}
+
+/// Extracts `target_location` entities (`message` + `origin`) from a BSP entity lump.
+#[must_use]
+pub fn target_locations<'a, E, P>(entities: E) -> Vec<MapLocation>
+where
+    E: IntoIterator<Item = P>,
+    P: IntoIterator<Item = (&'a str, &'a str)>,
+{
+    let mut out = Vec::new();
+    for entity in entities {
+        let (mut class, mut message, mut origin) = (None, None, None);
+        for (key, value) in entity {
+            match key.to_ascii_lowercase().as_str() {
+                "classname" => class = Some(value),
+                "message" => message = Some(value),
+                "origin" => origin = Some(value),
+                _ => {}
+            }
+        }
+        if class.is_some_and(|c| c.eq_ignore_ascii_case("target_location")) {
+            let name = message.unwrap_or("").trim();
+            if !name.is_empty() {
+                let mut v = origin.unwrap_or("").split_whitespace().map(c_atof);
+                let mut c = || v.next().unwrap_or(0.0);
+                out.push(MapLocation {
+                    origin: Vec3::new(c(), c(), c()),
+                    name: name.to_owned(),
+                });
+            }
+        }
+    }
+    out
+}
+
+/// `cgs.rawmapname` from a map request / serverinfo name (`maps/Oasis.bsp` → `oasis`).
+#[must_use]
+pub fn raw_map_name(name: &str) -> String {
+    let lower = name.trim().replace('\\', "/").to_ascii_lowercase();
+    let base = lower.rsplit('/').next().unwrap_or(&lower);
+    base.strip_suffix(".bsp").unwrap_or(base).to_owned()
 }
 
 /// Map coordinates, location grid and named locations of the current map, plus the
@@ -252,7 +401,6 @@ impl MapLocations {
         self.locations = parse_location_file(text);
     }
 
-    /// `BG_GetLocationString`.
     #[must_use]
     pub fn grid_string(&self, origin: Vec3) -> String {
         self.grid.cell(origin.x, origin.y)
@@ -370,13 +518,32 @@ mod tests {
         assert_eq!(locs.locations[0].name, "Water Pump");
         assert_eq!(locs.locations[0].origin, Vec3::new(100.0, 200.0, 30.0));
 
-        // Both keys are required for `cg.mapcoordsValid`.
+        assert_eq!(target_locations(oasis_entities()), locs.locations);
+
+        // Both keys and non-zero area are required for `cg.mapcoordsValid`.
         let mut partial = MapLocations::default();
         partial.load_map_entities(vec![vec![
             ("classname", "worldspawn"),
             ("mapcoordsmins", "-4200 4200"),
         ]]);
         assert!(partial.coords.is_none());
+        assert!(MapCoords::from_worldspawn(Some("0 0"), Some("0 5")).is_none());
+    }
+
+    #[test]
+    fn mapcoords_world_norm_roundtrip_and_from_points() {
+        let c = MapCoords::from_worldspawn(Some("-4096 4096"), Some("4096 -4096")).unwrap();
+        assert_eq!(c.world_to_norm(Vec2::new(-4096.0, 4096.0)), Vec2::ZERO);
+        assert_eq!(c.world_to_norm(Vec2::new(4096.0, -4096.0)), Vec2::ONE);
+        assert_eq!(c.world_to_norm(Vec2::ZERO), Vec2::splat(0.5));
+        let p = Vec2::new(1234.0, -567.0);
+        assert!((c.norm_to_world(c.world_to_norm(p)) - p).length() < 1e-3);
+
+        assert!(MapCoords::from_points(std::iter::empty()).is_none());
+        let fitted = MapCoords::from_points([Vec2::new(-100.0, -200.0), Vec2::new(300.0, 400.0)])
+            .expect("fitted bounds");
+        assert!(fitted.mins.x < -100.0 && fitted.maxs.x > 300.0);
+        assert!(fitted.mins.y > 400.0 && fitted.maxs.y < -200.0);
     }
 
     #[test]
@@ -387,8 +554,12 @@ mod tests {
         // 8400 / 1200 = 7 cells exactly: grid starts at the top-left corner.
         assert_eq!(grid.start, Vec2::new(-4200.0, 4200.0));
         assert_eq!(grid.cell(-4100.0, 4100.0), "A,0");
-        assert_eq!(grid.cell(-2900.0, 2900.0), "B,1");
+        assert_eq!(grid.cell_xy(Vec2::new(-2900.0, 2900.0)), "B,1");
         assert_eq!(grid.cell(-9000.0, 9000.0), "A,0");
+
+        let from_bbox =
+            LocationGrid::from_bounds(Vec2::new(-4200.0, -4200.0), Vec2::new(4200.0, 4200.0));
+        assert_eq!(from_bbox, grid);
     }
 
     #[test]
@@ -400,6 +571,26 @@ mod tests {
         assert_eq!(locs[0].name, "Main Gate");
         assert_eq!(locs[1].name, "Main Gate");
         assert_eq!(locs[1].origin, Vec3::new(40.0, 50.0, 60.0));
+    }
+
+    #[test]
+    fn location_table_describe_and_raw_map_name() {
+        let c = MapCoords::from_worldspawn(Some("-4096 4096"), Some("4096 -4096")).unwrap();
+        let mut table = LocationTable {
+            locations: vec![MapLocation {
+                origin: Vec3::ZERO,
+                name: "Pump Station".into(),
+            }],
+            grid: Some(LocationGrid::new(&c)),
+        };
+        assert_eq!(table.describe(Vec3::ZERO, LOC_FTEAM, 4), "Pump");
+        table.locations.clear();
+        assert_eq!(
+            table.describe(Vec3::new(-4000.0, 4000.0, 0.0), LOC_FTEAM, 0),
+            "(A,0)"
+        );
+        assert_eq!(raw_map_name("maps/Oasis.bsp"), "oasis");
+        assert_eq!(raw_map_name("goldrush"), "goldrush");
     }
 
     #[test]

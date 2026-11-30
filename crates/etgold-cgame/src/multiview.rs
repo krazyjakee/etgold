@@ -17,24 +17,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::objectives::{CS_MODINFO, CS_PLAYERS, MAX_CLIENTS, PlayerInfo};
 
-/// `PW_MVCLIENTLIST`: powerup slot carrying the merged-client bitmask.
-pub const PW_MVCLIENTLIST: usize = 15;
+pub use crate::entity_const::{EF_CROUCHING, EF_ZOOMING, PW_MVCLIENTLIST};
 /// `MAX_MVCLIENTS`: only client ids `0..32` fit the bitmask / packed ammo slots.
 pub const MAX_MVCLIENTS: usize = 32;
 /// `MULTIVIEW_MAXVIEWS`: server-side view slots per spectator.
 pub const MULTIVIEW_MAXVIEWS: usize = 16;
 /// Window open / close zoom duration (`w->targetTime = 100`).
 pub const MV_WINDOW_ANIM_MS: i64 = 100;
-/// `MAX_WEAPONS`.
 const MAX_WEAPONS: usize = 64;
-/// `DEFAULT_VIEWHEIGHT`.
 pub const DEFAULT_VIEWHEIGHT: f32 = 40.0;
-/// `CROUCH_VIEWHEIGHT`.
 pub const CROUCH_VIEWHEIGHT: f32 = 16.0;
-/// `EF_CROUCHING`.
-pub const EF_CROUCHING: i32 = 0x0000_0010;
-/// `EF_ZOOMING` (binoculars).
-pub const EF_ZOOMING: i32 = 0x0004_0000;
 /// Mounted-gun FOV (`fCrewgun ? 55`).
 pub const MV_CREWGUN_FOV: f32 = 55.0;
 /// Picture-in-picture window size (`w->w = 128`, `w->h = 96`, 640x480 virtual units).
@@ -119,7 +111,6 @@ pub struct MvClientInfo {
     pub sprint_time: i32,
 }
 
-/// `WSTATE_FIRE`.
 pub const MV_WSTATE_FIRE: i32 = 2;
 
 fn percent_or_idle(raw: i32, max: f32) -> i32 {
@@ -338,7 +329,6 @@ impl MultiviewState {
         self.client_list.count_ones() as usize
     }
 
-    /// `CG_mvMergedClientLocate`.
     #[must_use]
     pub fn is_merged(&self, pid: i32) -> bool {
         (0..MAX_MVCLIENTS as i32).contains(&pid) && self.client_list & (1 << pid) != 0
@@ -356,7 +346,6 @@ impl MultiviewState {
         self.main.map(|w| w.pid)
     }
 
-    /// `CG_mvClientLocate`.
     #[must_use]
     pub fn window(&self, pid: i32) -> Option<&MvWindow> {
         self.main

@@ -51,7 +51,7 @@ pub const DUCK_TIME: i32 = 100;
 /// `PRONE_TIME`: ms to smooth out a prone viewheight change (`cg.duckChange`).
 pub const PRONE_TIME: i32 = 500;
 
-const PERS_SPAWN_COUNT: usize = 4;
+use crate::entity_const::{PERS_SPAWN_COUNT, STAT_DEAD_YAW};
 
 const ZOOM_PITCH_AMPLITUDE: f32 = 0.13;
 const ZOOM_PITCH_FREQUENCY: f32 = 0.24;
@@ -61,13 +61,11 @@ const ZOOM_YAW_FREQUENCY: f32 = 0.12;
 const ZOOM_YAW_MIN_AMPLITUDE: f32 = 0.2;
 const WAVE_AMPLITUDE: f32 = 1.0;
 const WAVE_FREQUENCY: f32 = 0.4;
-const STAT_DEAD_YAW: usize = 2;
 const VIEWLOCK_MEDIC: i32 = 7;
 const PM_INTERMISSION: i32 = 5;
 const PM_DEAD: i32 = 3;
 const PM_FREEZE: i32 = 4;
 
-/// `SHORT2ANGLE`.
 #[must_use]
 pub fn short_to_angle(x: i32) -> f32 {
     x as f32 * (360.0 / 65536.0)
@@ -192,7 +190,6 @@ pub struct ViewOutput {
     pub scoped: bool,
     /// `cg.zoomedBinoc`: binocular view.
     pub binoculars: bool,
-    /// `RDF_UNDERWATER`.
     pub underwater: bool,
 }
 
@@ -677,7 +674,6 @@ impl ViewState {
 
     // -- camera shake --------------------------------------------------------------------------
 
-    /// `CG_StartShakeCamera`.
     pub fn start_shake(&mut self, scale: f32, time: i32) {
         self.shake_scale = scale;
         self.shake_length = 1000.0 * scale * scale;
@@ -721,7 +717,6 @@ impl ViewState {
 
     // -- zoom ----------------------------------------------------------------------------------
 
-    /// `CG_AdjustZoomVal`.
     pub fn adjust_zoom_val(&mut self, val: f32, zoom_out: f32, zoom_in: f32) {
         self.zoom_val = (self.zoom_val + val).min(zoom_out).max(zoom_in);
     }

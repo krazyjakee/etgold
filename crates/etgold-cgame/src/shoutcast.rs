@@ -17,10 +17,8 @@ use crate::weapons::WeaponId;
 pub const SHOUTCAST_MAX_PLAYERS: usize = 6;
 /// Follow key slots (F1-F6 Axis, F7-F12 Allies).
 pub const SHOUTCAST_FOLLOW_SLOTS: usize = SHOUTCAST_MAX_PLAYERS * 2;
-/// `DEFAULT_HEALTH`.
 pub const DEFAULT_HEALTH: i32 = 100;
-/// `STAT_HEALTH`.
-const STAT_HEALTH: usize = 0;
+use crate::entity_const::STAT_HEALTH;
 
 /// Shoutcaster cvars `(name, ET:Legacy default)` (all `CVAR_ARCHIVE`).
 pub const SHOUTCAST_CVARS: &[(&str, &str)] = &[
@@ -109,7 +107,6 @@ pub enum ScoreCommand {
     Minus(Team),
     /// `scReset{Red,Blue}Score`.
     Reset(Team),
-    /// `scSwapTeamLabels`.
     SwapLabels,
 }
 
@@ -166,13 +163,9 @@ impl ScoreCommand {
 /// `cg_shoutcastTeamName*` / `cg_shoutcastTeamScore*` override values.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ShoutcastOverrides {
-    /// `cg_shoutcastTeamNameRed`.
     pub red_name: String,
-    /// `cg_shoutcastTeamNameBlue`.
     pub blue_name: String,
-    /// `cg_shoutcastTeamScoreRed`.
     pub red_score: i32,
-    /// `cg_shoutcastTeamScoreBlue`.
     pub blue_score: i32,
 }
 

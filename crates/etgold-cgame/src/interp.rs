@@ -1,5 +1,5 @@
 //! Pure-Rust id Tech 3 / W:ET entity trajectory evaluation (`BG_EvaluateTrajectory` /
-//! `BG_EvaluateTrajectoryDelta`) and snapshot interpolation (`SnapshotInterpolator`) for Issue #18.
+//! `BG_EvaluateTrajectoryDelta`) and snapshot interpolation (`SnapshotInterpolator`).
 //!
 //! All coordinates and angles remain in native id Tech 3 **Z-up `f32`** Quake units and degrees.
 
@@ -20,42 +20,22 @@ use crate::splines::SplinePaths;
 /// Default id Tech 3 / W:ET ballistic gravity acceleration (`DEFAULT_GRAVITY`).
 pub const DEFAULT_GRAVITY: f32 = 800.0;
 
-/// Sentinel `entityState_t.solid` value indicating an inline BSP brush submodel (`SOLID_BMODEL`).
-pub const SOLID_BMODEL: i32 = 0x00ff_ffff;
-
 /// Entity flag bit flipped when an entity teleports so interpolation snaps instead of lerping.
-pub const EF_TELEPORT_BIT: i32 = 0x0000_0004;
+pub use crate::entity_const::EF_TELEPORT_BIT;
+/// Sentinel `entityState_t.solid` value indicating an inline BSP brush submodel (`SOLID_BMODEL`).
+pub use crate::entity_const::SOLID_BMODEL;
 
 /// Maximum buffered snapshots retained by [`SnapshotInterpolator`].
 pub const MAX_BUFFERED_SNAPSHOTS: usize = 32;
 
-/// `entityType_t::ET_MOVER`.
-pub const ET_MOVER: i32 = 4;
+pub use crate::entity_const::{
+    EF_FAKEBMODEL, EF_PATH_LINK, EF_TAGCONNECT, ET_BEAM, ET_BEAM_2, ET_MOVER,
+};
 
-/// `entityType_t::ET_BEAM`.
-pub const ET_BEAM: i32 = 5;
-
-/// `entityType_t::ET_BEAM_2` (`misc_beam`: start trajectory in `pos` / `effect1Time`,
-/// end trajectory in `apos` / `effect2Time`).
-pub const ET_BEAM_2: i32 = 37;
-
-/// Entity flag linking trains together (`EF_PATH_LINK`).
-pub const EF_PATH_LINK: i32 = 0x0002_0000;
-
-/// Entity flag for etpro `func_fakebrush` entities (`EF_FAKEBMODEL`): `origin2`/`angles2`
-/// carry the brush mins/maxs used by capsule (player) traces in `CG_ClipMoveToEntities`.
-pub const EF_FAKEBMODEL: i32 = 0x0001_0000;
-
-/// `EF_NONSOLID_BMODEL`: the `SOLID_BMODEL` is visible but not solid (e.g. unbuilt
-/// constructibles).
-const EF_NONSOLID_BMODEL: i32 = 0x0000_0002;
-
-/// `entityType_t` values `CG_BuildSolidList` never adds to `cg_solidEntities`.
-const ET_ITEM: i32 = 2;
-const ET_TELEPORT_TRIGGER: i32 = 9;
-const ET_OID_TRIGGER: i32 = 12;
-const ET_EBS_FIRETEAM: i32 = 57;
-const ET_EBS_SHOUTCAST: i32 = 58;
+use crate::entity_const::{
+    EF_NONSOLID_BMODEL, ET_EBS_FIRETEAM, ET_EBS_SHOUTCAST, ET_ITEM, ET_OID_TRIGGER,
+    ET_TELEPORT_TRIGGER,
+};
 
 /// Whether `CG_BuildSolidList` puts `ent` in `cg_solidEntities` (the entities prediction
 /// collides with): it must be solid and not a non-solid brush model, an item, a teleport /
@@ -310,6 +290,9 @@ pub fn normalize_angle_360(angle: f32) -> f32 {
 #[must_use]
 pub fn shortest_angle_delta(from: f32, to: f32) -> f32 {
     let mut delta = (to - from) % 360.0;
+    if !delta.is_finite() {
+        return 0.0;
+    }
     if delta > 180.0 {
         delta -= 360.0;
     } else if delta <= -180.0 {
@@ -990,7 +973,6 @@ impl SnapshotInterpolator {
     }
 
     /// Interpolate all entities from `(snap, next_snap)` at the current `cg_time` and
-    /// `frame_interpolation`.
     ///
     /// Handles both `TR_INTERPOLATE` snapshot blending (with shortest-arc angle wrap-around and
     /// `EF_TELEPORT_BIT` snap suppression) and parametric `BG_EvaluateTrajectory` motion (including
@@ -1244,10 +1226,6 @@ impl SnapshotInterpolator {
         }
     }
 }
-
-/// `EF_TAGCONNECT` (`= EF_MOUNTEDTANK`): the entity rides a tag of its `CS_TAGCONNECTS`
-/// parent (`CG_AddEntityToTag`).
-pub const EF_TAGCONNECT: i32 = 0x0000_8000;
 
 /// `AnglesToAxis`: `[forward, left, up]` columns for `[pitch, yaw, roll]` degrees.
 #[must_use]

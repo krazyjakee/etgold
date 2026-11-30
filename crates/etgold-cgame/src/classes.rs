@@ -3,6 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::objectives::SkillLevelTable;
 use crate::weapons::WeaponId;
 
 /// Player team affiliation matching W:ET `team_t`.
@@ -121,6 +122,18 @@ impl PlayerClass {
             Self::CovertOps => "Covert Ops",
         }
     }
+
+    /// Compact 3-letter HUD / scoreboard / fireteam badge code.
+    #[must_use]
+    pub const fn short_code(&self) -> &'static str {
+        match self {
+            Self::Soldier => "SOL",
+            Self::Medic => "MED",
+            Self::Engineer => "ENG",
+            Self::FieldOps => "FOP",
+            Self::CovertOps => "COV",
+        }
+    }
 }
 
 /// All 7 Wolfenstein: Enemy Territory skill tracks (`skillType_t`).
@@ -146,6 +159,17 @@ pub enum SkillCategory {
 /// Total number of W:ET skill categories (`SK_NUM_SKILLS`).
 pub const SK_NUM_SKILLS: usize = 7;
 
+/// Display names for all 7 W:ET skill tracks (`skillNames[SK_NUM_SKILLS]`).
+pub const SKILL_NAMES: [&str; SK_NUM_SKILLS] = [
+    "Battle Sense",
+    "Engineering",
+    "First Aid",
+    "Signals",
+    "Light Weapons",
+    "Heavy Weapons",
+    "Covert Ops",
+];
+
 /// XP thresholds for skill levels 1..=4 in standard `etmain` (`skillLevels[NUM_SKILL_LEVELS]`).
 pub const SKILL_XP_THRESHOLDS: [i32; 4] = [20, 50, 90, 140];
 
@@ -163,6 +187,27 @@ pub const fn skill_level_for_xp(xp: i32) -> u8 {
     } else {
         0
     }
+}
+
+/// Checks `BG_IsSkillAvailable(skills, skill, level)`: the level is enabled in `CS_UPGRADERANGE`
+/// (`skillLevels[level - 1] >= 0`, level `0` always) and reached by `skills[skill]`.
+#[must_use]
+pub fn is_skill_available(
+    skills: &[u8; SK_NUM_SKILLS],
+    skill: usize,
+    level: u8,
+    table: Option<&SkillLevelTable>,
+) -> bool {
+    if skill >= SK_NUM_SKILLS {
+        return false;
+    }
+    let enabled = level == 0
+        || table.is_none_or(|t| {
+            t[skill]
+                .get(usize::from(level - 1))
+                .is_none_or(|&xp| xp >= 0)
+        });
+    enabled && skills[skill] >= level
 }
 
 /// Number of military ranks in W:ET (`0..11`, i.e. ranks `0..=10`).
@@ -351,10 +396,6 @@ pub fn calculate_charge_fraction(
     (elapsed as f32 / recharge_time_ms as f32).clamp(0.0, 1.0)
 }
 
-// ---------------------------------------------------------------------------
-// Adrenaline FOV Boost & Entity Type Constants
-// ---------------------------------------------------------------------------
-
 /// Dynamic FOV boost (degrees) applied while Medic adrenaline (`ps.powerups[PW_ADRENALINE]`) is
 /// active.
 #[must_use]
@@ -366,20 +407,11 @@ pub const fn adrenaline_fov_boost_deg(adrenaline_end_ms: i32, server_time_ms: i3
     }
 }
 
-/// W:ET `entityType_t` constants verified against `q_shared.h` / `bg_public.h`.
+/// W:ET `entityType_t` subset re-exported from [`crate::entity_const`].
 pub mod entity_types {
-    /// Living or downed player entity (`ET_PLAYER = 1`).
-    pub const ET_PLAYER: i32 = 1;
-    /// Missile / projectile / planted explosive (`ET_MISSILE = 3`).
-    pub const ET_MISSILE: i32 = 3;
-    /// Brush mover / door / scripted vehicle (`ET_MOVER = 4`).
-    pub const ET_MOVER: i32 = 4;
-    /// Constructible objective marker (`ET_CONSTRUCTIBLE_MARKER = 34`).
-    pub const ET_CONSTRUCTIBLE_MARKER: i32 = 34;
-    /// Smoke / airstrike canister marker (`ET_SMOKER = 42`; `18` is `ET_TRAP`).
-    pub const ET_SMOKER: i32 = 42;
-    /// Map script / team landmine game manager entity (`ET_GAMEMANAGER = 49`).
-    pub const ET_GAMEMANAGER: i32 = 49;
+    pub use crate::entity_const::{
+        ET_CONSTRUCTIBLE_MARKER, ET_GAMEMANAGER, ET_MISSILE, ET_MOVER, ET_PLAYER, ET_SMOKER,
+    };
 }
 
 /// W:ET / ET:Legacy `hintType_t` cursor hint constants verified against `bg_public.h`.
@@ -387,73 +419,46 @@ pub mod entity_types {
 /// Shared across `etgold-cgame` and `etgold-client` (HUD cursor hint overlays, hint text,
 /// and Engineer pliers spark routing) so raw hint IDs are never duplicated.
 pub mod cursor_hints {
-    /// `HINT_NONE` (`0`).
     pub const HINT_NONE: i32 = 0;
-    /// `HINT_FORCENONE` (`1`): server explicitly suppresses any active or local fallback hint.
+    /// Server explicitly suppresses any active or local fallback hint.
     pub const HINT_FORCENONE: i32 = 1;
-    /// `HINT_ACTIVATE` (`3`).
     pub const HINT_ACTIVATE: i32 = 3;
-    /// `HINT_DOOR` (`4`).
     pub const HINT_DOOR: i32 = 4;
-    /// `HINT_DOOR_ROTATING` (`5`).
     pub const HINT_DOOR_ROTATING: i32 = 5;
-    /// `HINT_DOOR_LOCKED` (`6`).
     pub const HINT_DOOR_LOCKED: i32 = 6;
-    /// `HINT_DOOR_ROTATING_LOCKED` (`7`).
     pub const HINT_DOOR_ROTATING_LOCKED: i32 = 7;
-    /// `HINT_MG42` (`8`).
     pub const HINT_MG42: i32 = 8;
-    /// `HINT_BREAKABLE` (`9`).
     pub const HINT_BREAKABLE: i32 = 9;
-    /// `HINT_BREAKABLE_DYNAMITE` (`10`).
     pub const HINT_BREAKABLE_DYNAMITE: i32 = 10;
-    /// `HINT_CHAIR` (`11`).
     pub const HINT_CHAIR: i32 = 11;
-    /// `HINT_HEALTH` (`13`).
     pub const HINT_HEALTH: i32 = 13;
-    /// `HINT_KNIFE` (`15`).
     pub const HINT_KNIFE: i32 = 15;
-    /// `HINT_LADDER` (`16`).
     pub const HINT_LADDER: i32 = 16;
-    /// `HINT_BUTTON` (`17`).
     pub const HINT_BUTTON: i32 = 17;
-    /// `HINT_WATER` (`18`).
     pub const HINT_WATER: i32 = 18;
-    /// `HINT_WEAPON` (`25`).
     pub const HINT_WEAPON: i32 = 25;
-    /// `HINT_AMMO` (`26`).
     pub const HINT_AMMO: i32 = 26;
-    /// `HINT_POWERUP` (`28`).
     pub const HINT_POWERUP: i32 = 28;
-    /// `HINT_HOLDABLE` (`29`).
     pub const HINT_HOLDABLE: i32 = 29;
-    /// `HINT_BUILD` (`38`): repair tank / MG42 / vehicle.
+    /// Repair tank / MG42 / vehicle.
     pub const HINT_BUILD: i32 = 38;
-    /// `HINT_DISARM` (`39`): disarm enemy dynamite / landmine.
+    /// Disarm enemy dynamite / landmine.
     pub const HINT_DISARM: i32 = 39;
-    /// `HINT_REVIVE` (`40`).
     pub const HINT_REVIVE: i32 = 40;
-    /// `HINT_DYNAMITE` (`41`): arm friendly dynamite.
+    /// Arm friendly dynamite.
     pub const HINT_DYNAMITE: i32 = 41;
-    /// `HINT_CONSTRUCTIBLE` (`42`): build constructible objective.
+    /// Build constructible objective.
     pub const HINT_CONSTRUCTIBLE: i32 = 42;
-    /// `HINT_UNIFORM` (`43`).
     pub const HINT_UNIFORM: i32 = 43;
-    /// `HINT_LANDMINE` (`44`): arm friendly landmine.
+    /// Arm friendly landmine.
     pub const HINT_LANDMINE: i32 = 44;
-    /// `HINT_TANK` (`45`).
     pub const HINT_TANK: i32 = 45;
-    /// `HINT_SATCHELCHARGE` (`46`).
     pub const HINT_SATCHELCHARGE: i32 = 46;
-    /// `HINT_RESTRICTED` (`48`).
     pub const HINT_RESTRICTED: i32 = 48;
-    /// `HINT_BAD_USER` (`49`).
     pub const HINT_BAD_USER: i32 = 49;
-    /// `HINT_COMPLETED` (`50`): keep previous hint icon.
+    /// Keep previous hint icon.
     pub const HINT_COMPLETED: i32 = 50;
-    /// `HINT_NO_DARM_FIRST_REVIVE` (`51`).
     pub const HINT_NO_DARM_FIRST_REVIVE: i32 = 51;
-    /// `HINT_NUM_HINTS` (`52`).
     pub const HINT_NUM_HINTS: i32 = 52;
 }
 
@@ -463,7 +468,6 @@ mod tests {
 
     #[test]
     fn class_weapon_availability_ranks_and_charge_rates_match_wet_rules() {
-        // Primary weapons per team & class.
         assert!(
             primary_weapons_for(Team::Axis, PlayerClass::Soldier).contains(&WeaponId::Panzerfaust)
         );
@@ -485,7 +489,28 @@ mod tests {
             WeaponId::AkimboColt
         );
 
-        // XP & Ranks 0..11.
+        assert_eq!(PlayerClass::Soldier.short_code(), "SOL");
+        assert_eq!(PlayerClass::FieldOps.short_code(), "FOP");
+        assert_eq!(SKILL_NAMES[SkillCategory::FirstAid as usize], "First Aid");
+
+        let mut skills = [0u8; SK_NUM_SKILLS];
+        skills[SkillCategory::FirstAid as usize] = 4;
+        let mut table = [[20, 50, 90, 140]; SK_NUM_SKILLS];
+        assert!(is_skill_available(
+            &skills,
+            SkillCategory::FirstAid as usize,
+            4,
+            Some(&table)
+        ));
+        table[SkillCategory::FirstAid as usize][3] = -1;
+        assert!(!is_skill_available(
+            &skills,
+            SkillCategory::FirstAid as usize,
+            4,
+            Some(&table)
+        ));
+        assert!(!is_skill_available(&skills, 99, 1, None));
+
         assert_eq!(rank_for_xp(0), 0);
         assert_eq!(rank_for_xp(90), 3);
         assert_eq!(rank_for_xp(650), 10);
@@ -493,7 +518,6 @@ mod tests {
         assert_eq!(rank_title(Team::Axis, 10), "Generalfeldmarschall");
         assert_eq!(skill_level_for_xp(140), 4);
 
-        // Class recharge times & skill reduction.
         let cfg = ClassChargeConfig::default();
         assert_eq!(
             class_recharge_time_ms(PlayerClass::Engineer, 0, &cfg),
