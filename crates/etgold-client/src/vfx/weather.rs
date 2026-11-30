@@ -2635,8 +2635,10 @@ mod tests {
             "rain spawn_radius must cover multi-depth layers (got {})",
             cfg.spawn_radius
         );
-        assert!(RAIN_STREAK_LENGTH_RANGE.0 >= 90.0 && RAIN_STREAK_LENGTH_RANGE.1 <= 160.0);
-        assert!(RAIN_STREAK_WIDTH_RANGE.0 >= 0.18 && RAIN_STREAK_WIDTH_RANGE.1 <= 0.28);
+        const {
+            assert!(RAIN_STREAK_LENGTH_RANGE.0 >= 90.0 && RAIN_STREAK_LENGTH_RANGE.1 <= 160.0);
+            assert!(RAIN_STREAK_WIDTH_RANGE.0 >= 0.18 && RAIN_STREAK_WIDTH_RANGE.1 <= 0.28);
+        }
 
         let calm_scale = rain_streak_scale(1.0, Vec3::new(14.0, 0.0, -45.0));
         let gust_scale = rain_streak_scale(2.0, Vec3::new(40.0, 0.0, -90.0));
@@ -2675,7 +2677,9 @@ mod tests {
             (build_snow_effect().capacity() as f32) > steady_demand,
             "snow capacity must exceed Railgun steady-state demand ({steady_demand})"
         );
-        assert!(SNOW_FLAKE_SIZE_RANGE.0 >= 2.5 && SNOW_FLAKE_SIZE_RANGE.1 >= 5.0);
+        const {
+            assert!(SNOW_FLAKE_SIZE_RANGE.0 >= 2.5 && SNOW_FLAKE_SIZE_RANGE.1 >= 5.0);
+        }
 
         // 2. Vertical column spans sky to ground and clips under bunker roofs.
         let bsp = minimal_bsp_with_roof_and_courtyard();

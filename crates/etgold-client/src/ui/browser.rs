@@ -4611,12 +4611,14 @@ mod tests {
         let job = mod_entry_layout_job(&legacy, font.clone(), default_col);
         assert_eq!(job.text, "ET: LEGACY - legacy mod (legacy)");
         assert!(!job.text.contains('^'));
-        assert_eq!(job.sections.len(), 5);
+        // Adjacent `^7 legacy mod` and ` (legacy)` share `default_col`, so epaint merges them.
+        assert_eq!(job.sections.len(), 4);
         assert_ne!(job.sections[0].format.color, default_col);
         assert_eq!(job.sections[1].format.color, default_col);
         assert_ne!(job.sections[2].format.color, default_col);
         assert_eq!(job.sections[3].format.color, default_col);
-        assert_eq!(job.sections[4].format.color, default_col);
+        let tail = &job.sections[3].byte_range;
+        assert_eq!(&job.text[tail.start.0..tail.end.0], " legacy mod (legacy)");
 
         // Trailing non-white color in description must not bleed into the `(dir)` suffix.
         let trailing = ModEntry {
