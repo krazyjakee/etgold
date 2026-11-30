@@ -1205,7 +1205,7 @@ pub fn synthesize_deluxemap_pages(
                 else {
                     continue;
                 };
-                for tri in indices.chunks_exact(3) {
+                for tri in indices.as_chunks::<3>().0 {
                     let (Ok(i0), Ok(i1), Ok(i2)) = (
                         usize::try_from(tri[0]),
                         usize::try_from(tri[1]),
@@ -1239,7 +1239,7 @@ pub fn synthesize_deluxemap_pages(
                 let Ok(patch) = bsp.tessellate_face(face_idx, DELUXE_PATCH_SUBDIVISIONS) else {
                     continue;
                 };
-                for tri in patch.indices.chunks_exact(3) {
+                for tri in patch.indices.as_chunks::<3>().0 {
                     let (Some(v0), Some(v1), Some(v2)) = (
                         patch.vertices.get(tri[0] as usize),
                         patch.vertices.get(tri[1] as usize),
@@ -1295,7 +1295,7 @@ pub fn synthesize_deluxemap_pages(
         }
 
         let shade_slice = |start_idx: usize, slice: &mut [u8]| {
-            for (local_i, chunk) in slice.chunks_exact_mut(4).enumerate() {
+            for (local_i, chunk) in slice.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 let sample = gbuf[start_idx + local_i];
                 if !sample.is_covered() {
                     continue;

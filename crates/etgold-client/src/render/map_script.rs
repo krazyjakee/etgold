@@ -887,17 +887,15 @@ impl MapScriptSim {
                         AccumOutcome::ResetScript => return ExecOutcome::ResetScript,
                     }
                 }
-                "trigger" => {
-                    if args.len() >= 2 {
-                        let target_sn = args[0].to_ascii_lowercase();
-                        let action = args[1].to_ascii_lowercase();
-                        let outcome = self
-                            .exec_trigger(actor_idx, &target_sn, &action, now_ms, script, depth);
-                        match outcome {
-                            ExecOutcome::CompletedOrAborted => {}
-                            ExecOutcome::Suspended => return ExecOutcome::Suspended,
-                            ExecOutcome::ResetScript => return ExecOutcome::ResetScript,
-                        }
+                "trigger" if args.len() >= 2 => {
+                    let target_sn = args[0].to_ascii_lowercase();
+                    let action = args[1].to_ascii_lowercase();
+                    let outcome = self
+                        .exec_trigger(actor_idx, &target_sn, &action, now_ms, script, depth);
+                    match outcome {
+                        ExecOutcome::CompletedOrAborted => {}
+                        ExecOutcome::Suspended => return ExecOutcome::Suspended,
+                        ExecOutcome::ResetScript => return ExecOutcome::ResetScript,
                     }
                 }
                 _ => {}

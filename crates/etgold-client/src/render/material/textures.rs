@@ -483,6 +483,7 @@ pub fn generate_procedural_cavity_ao_map(
 /// `G = roughness`, `B = metallic`) mip-mapped [`Image`]s from a single [`MultiscaleLuma`] pyramid,
 /// renormalizing normal mip vectors and folding Toksvig normal variance into the ORM roughness mip
 /// chain (`#18`).
+#[allow(dead_code)]
 #[must_use]
 pub fn generate_procedural_normal_and_orm_with_toksvig_mips(
     diffuse: &image::RgbaImage,
