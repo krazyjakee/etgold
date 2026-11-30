@@ -88,7 +88,8 @@ struct Q3EnhancedUniform {
     // x = time_sec, y = lightmap_scale, z = water_quality (0..1), w = emissive_boost
     runtime: vec4<f32>,
     flags: u32,
-    _pad0: u32,
+    // Night lighting amount, 0..=65535 fixed point (`r_expNightLighting`, shared by all materials).
+    night_q: u32,
     _pad1: u32,
     _pad2: u32,
     // CPU-evaluated base stage rgbGen (rgb) / alphaGen (a) multiplier
@@ -1253,6 +1254,35 @@ fn q3_noise2(p: vec2<f32>) -> f32 {
     return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
 
+// Night lighting (`r_expNightLighting`): HDR glow gain at full night (1 + boost).
+const Q3_NIGHT_GLOW_BOOST: f32 = 1.6;
+
+fn q3_night_amount(q: u32) -> f32 {
+    return clamp(f32(q) / 65535.0, 0.0, 1.0);
+}
+
+// Per-window brightness / warmth of static lit windows on night maps: constant across one window
+// (base texture tile + facade plane), varying between windows and facades. ~10% of windows are
+// dimmed (curtains / lamp off) and a rare few flicker slowly (radio dial, failing bulb).
+fn q3_night_window_variation(uv: vec2<f32>, n_in: vec3<f32>, p: vec3<f32>, t: f32) -> vec3<f32> {
+    let n = q3_safe_normalize(n_in, vec3<f32>(0.0, 0.0, 1.0));
+    let cell = floor(uv + vec2<f32>(1e-3));
+    let nq = round(n * 4.0);
+    let plane = round(dot(n, p) / 8.0);
+    let seed = vec3<f32>(cell.x + nq.x * 13.0, cell.y + nq.z * 7.0 + nq.y * 3.0, plane);
+    let h0 = q3_hash31(seed);
+    let h1 = q3_hash31(seed + vec3<f32>(17.3, 5.1, 3.7));
+    let h2 = q3_hash31(seed + vec3<f32>(-4.2, 11.9, 29.1));
+    var level = mix(0.62, 1.12, h0);
+    if h1 < 0.10 {
+        level = 0.28;
+    } else if h1 > 0.965 {
+        level *= 0.86 + 0.14 * sin(t * (1.3 + h2 * 2.0) + h0 * 6.2831853);
+    }
+    let warmth = mix(vec3<f32>(1.0, 0.90, 0.78), vec3<f32>(1.0), h2);
+    return warmth * level;
+}
+
 struct Q3MicroDetail {
     normal_delta: vec3<f32>,
     rough_delta: f32,
@@ -2319,6 +2349,34 @@ fn fragment(
         }
         post_blend = q3_has_post_blend();
     }
+    // Night lighting (`r_expNightLighting`): push additive glow layers (lit windows, lamp glass,
+    // signs) and emissive surfaces into HDR (> 1.0) so the night-only, high-threshold bloom picks
+    // them up, with per-window variation on static vertical glow surfaces. Environment-mapped
+    // "shine" layers are excluded (a daytime env reflection must not glow at night).
+    let night = q3_night_amount((*q3).night_q);
+    if night > 0.0
+        && ((*q3).flags & (Q3_FLAG_ET_GAMMA_LIGHT | Q3_FLAG_NEEDS_ENV_UV | Q3_FLAG_IS_WATER)) == 0u
+    {
+        var glow_gain = vec3<f32>(1.0 + night * Q3_NIGHT_GLOW_BOOST);
+        let is_static_glow = ((*q3).flags & (Q3_FLAG_HAS_WAVE_RGB | Q3_FLAG_HAS_TC_TURB)) == 0u;
+        if is_static_glow && abs(in.world_normal.y) < 0.5 {
+            let window = q3_night_window_variation(
+                uv0,
+                in.world_normal,
+                in.world_position.xyz,
+                time_sec,
+            );
+            glow_gain *= mix(vec3<f32>(1.0), window, night);
+        }
+        post_light *= glow_gain;
+        if ((*q3).flags & Q3_FLAG_IS_EMISSIVE) != 0u {
+            pbr_input.material.emissive = vec4<f32>(
+                pbr_input.material.emissive.rgb * glow_gain,
+                pbr_input.material.emissive.a,
+            );
+        }
+    }
+
     // The surface coverage is the base stage alpha (layer blends update the emulated
     // framebuffer alpha only), except on additive-base + alpha-blended overlay shaders
     // (`battery/ocean_*`, `radios_sd/screen_*_fx`) where coverage comes from the overlay layers.
@@ -2853,6 +2911,32 @@ fn fragment(
         let fresnel = pow(1.0 - n_dot_v, 4.0);
         pbr_input.material.base_color.a = clamp(pbr_input.material.base_color.a + fresnel * 0.30, 0.0, 1.0);
         pbr_input.material.reflectance = vec3<f32>(clamp(0.70 + fresnel * 0.25, 0.0, 1.0));
+    }
+
+    // Night lighting (`r_expNightLighting`): night dew / damp ground. Up-facing stone, dirt and
+    // pavement get a patchy lower roughness so the nearest lamps (specular-only on baked walls)
+    // and the moon draw real glints and sheen across cobbles; baked diffuse is untouched.
+    if night > 0.0
+        && is_pbr_lit
+        && ((*q3).flags & (Q3_FLAG_IS_WATER | Q3_FLAG_IS_GLASS | Q3_FLAG_FULLBRIGHT | Q3_FLAG_VERTEX_LIGHT)) == 0u
+    {
+        let surf = (*q3).exp_info.y;
+        let damp_cat = surf == Q3_SURF_STONE
+            || surf == Q3_SURF_DIRT
+            || surf == Q3_SURF_NEUTRAL
+            || surf == Q3_SURF_METAL;
+        let up = smoothstep(0.62, 0.90, pbr_input.N.y);
+        if damp_cat && up > 0.01 {
+            let breakup = smoothstep(0.30, 0.75, q3_noise2(in.world_position.xz * 0.009));
+            let damp = up * night * mix(0.45, 0.85, breakup);
+            let rough = pbr_input.material.perceptual_roughness;
+            pbr_input.material.perceptual_roughness = mix(rough, min(rough, 0.40), damp);
+            pbr_input.material.reflectance = mix(
+                pbr_input.material.reflectance,
+                max(pbr_input.material.reflectance, vec3<f32>(0.55)),
+                damp * 0.5,
+            );
+        }
     }
 
     var use_lg_irradiance = false;

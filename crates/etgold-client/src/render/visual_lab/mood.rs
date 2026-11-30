@@ -165,11 +165,16 @@ pub fn compose_color_grading(
 /// instead of washing out, applies subtle daylight/night eye-adaptation exposure (`night_factor`
 /// in `0..=1`), a non-crushing filmic S-curve (`highlights.gain` + `shadows.gamma`), and natural
 /// post-tonemap saturation.
+///
+/// `night_lighting` (`0..=1`, effective `render::night::NightLighting::amount`) trims the flat
+/// night exposure lift and adds a small shadow-only lift, so deep shadows stay readable while lamp
+/// pools and lit windows are no longer brightened as much as the moonlit walls around them.
 #[must_use]
 pub fn compose_etgold_hdr_color_grading(
     brightness: &BrightnessSettings,
     mood: VisualLabMoodPreset,
     night_factor: f32,
+    night_lighting: f32,
 ) -> ColorGrading {
     let effective_brightness = BrightnessSettings {
         gamma: (brightness.gamma / DEFAULT_GAMMA).clamp(0.5, 3.0),
@@ -181,10 +186,21 @@ pub fn compose_etgold_hdr_color_grading(
     } else {
         0.0
     };
-    grading.global.exposure += 0.22 + nf * 0.50;
+    let nl = if night_lighting.is_finite() {
+        night_lighting.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    grading.global.exposure += 0.22 + nf * 0.50 * (1.0 - 0.25 * nl);
     let base_c: f32 = 1.04;
     grading.highlights.gain *= base_c;
     grading.shadows.gamma = (grading.shadows.gamma / base_c.powf(0.35)).clamp(0.5, 3.0);
+    if nl > 0.0 {
+        // Shadow-only lift (`pow(x, 1 / gamma)` brightens the darkest levels most) restoring
+        // deep-shadow readability lost with the trimmed global lift, without lifting lamp pools.
+        // The moonlit midrange itself is dimmed in the night post pass (`night_lighting.wgsl`).
+        grading.shadows.gamma = (grading.shadows.gamma * (1.0 + 0.06 * nl * nf)).clamp(0.5, 3.0);
+    }
     grading.global.post_saturation *= 1.18;
     grading
 }
@@ -473,7 +489,7 @@ mod tests {
         let baseline_grading = app.world().get::<ColorGrading>(cam).unwrap().clone();
         assert_grading_bit_identical(
             &baseline_grading,
-            &compose_etgold_hdr_color_grading(&brightness, VisualLabMoodPreset::Map, 0.0),
+            &compose_etgold_hdr_color_grading(&brightness, VisualLabMoodPreset::Map, 0.0, 0.0),
         );
         let baseline_fog_color = app
             .world()
@@ -512,7 +528,12 @@ mod tests {
         let golden_grading = app.world().get::<ColorGrading>(cam).unwrap().clone();
         assert_grading_bit_identical(
             &golden_grading,
-            &compose_etgold_hdr_color_grading(&brightness, VisualLabMoodPreset::GoldenHour, 0.0),
+            &compose_etgold_hdr_color_grading(
+                &brightness,
+                VisualLabMoodPreset::GoldenHour,
+                0.0,
+                0.0,
+            ),
         );
         let golden_fog_color = app
             .world()

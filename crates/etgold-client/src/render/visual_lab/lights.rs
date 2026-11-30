@@ -119,6 +119,11 @@ pub struct VisualLabLightsState {
     was_interior_lights: bool,
     shadowed: Vec<Entity>,
     volumetric: Vec<Entity>,
+    /// Non-fire map lamps currently casting night lamp shadows (`r_expLampShadows`): they also
+    /// light baked surfaces in real time so model shadows show up on the ground.
+    lamp_diffuse: Vec<Entity>,
+    /// [`Self::lamp_diffuse`] changed last frame: map lights must be rescanned once.
+    lamp_diffuse_dirty: bool,
 }
 
 /// Applies organic flame flicker to fire/torch `MapPointLight`s (`#191`), enforces a strict
@@ -154,15 +159,19 @@ pub fn update_visual_lab_lights_system(
     mut combat_lights: Query<&mut PointLight, Without<MapPointLight>>,
     added_map_lights: Query<(), Added<MapPointLight>>,
     light_layers: Query<Option<&RenderLayers>, With<PointLight>>,
+    night: Option<Res<crate::render::night::NightLighting>>,
     mut state: Local<VisualLabLightsState>,
 ) {
     let eff =
         CachedEffectiveVisualLab::resolve(cached_eff.as_deref(), &config, &settings, &loaded_map);
     let allow_shadows = dynamic_shadows_allowed(eff.dynamic_shadows, &settings);
+    // Night street-lamp model shadows (`r_expLampShadows`, night maps only).
+    let allow_lamp_shadows =
+        dynamic_shadows_allowed(night.as_deref().is_some_and(|n| n.lamp_shadows), &settings);
     let allow_volumetric = eff.volumetric_local_lights;
     let profile = settings.profile();
 
-    let viewer_pos = if allow_shadows || allow_volumetric {
+    let viewer_pos = if allow_shadows || allow_lamp_shadows || allow_volumetric {
         cameras.iter().next().map(|t| t.translation())
     } else {
         None
@@ -213,7 +222,9 @@ pub fn update_visual_lab_lights_system(
     let need_map_scan = eff.light_flicker
         || state.was_flicker
         || interior_lights_dirty
-        || (viewer_pos.is_some() && (allow_shadows || allow_volumetric));
+        || !state.lamp_diffuse.is_empty()
+        || state.lamp_diffuse_dirty
+        || (viewer_pos.is_some() && (allow_shadows || allow_lamp_shadows || allow_volumetric));
     if need_map_scan {
         let t = time.elapsed_secs();
         let reach_sq_mul = DYNAMIC_SHADOW_REACH * DYNAMIC_SHADOW_REACH;
@@ -224,11 +235,14 @@ pub fn update_visual_lab_lights_system(
             let hidden = matches!(vis, Some(Visibility::Hidden))
                 || layers.is_some_and(|l| *l == RenderLayers::none());
 
-            // 0. Optional real-time warm interior diffuse spill onto lightmapped walls/steps.
-            let want_diffuse = eff.interior_lights && in_budget;
+            // 0. Optional real-time warm interior diffuse spill onto lightmapped walls/steps, and
+            //    real-time diffuse of shadow-casting night lamps so model shadows land on the
+            //    baked ground (intensity trimmed since the pool is already baked).
+            let want_diffuse =
+                (eff.interior_lights && in_budget) || state.lamp_diffuse.contains(&ent);
             if light.affects_lightmapped_mesh_diffuse != want_diffuse {
                 light.affects_lightmapped_mesh_diffuse = want_diffuse;
-                if !eff.light_flicker {
+                if !eff.light_flicker || !meta.is_fire {
                     light.intensity = if want_diffuse {
                         meta.base_intensity * 0.55
                     } else {
@@ -273,7 +287,8 @@ pub fn update_visual_lab_lights_system(
             if !in_budget {
                 continue;
             }
-            let want_shadow = allow_shadows && meta.is_fire;
+            let want_shadow =
+                (allow_shadows && meta.is_fire) || (allow_lamp_shadows && !meta.is_fire);
             let want_vol = allow_volumetric && !hidden;
             if !want_shadow && !want_vol {
                 continue;
@@ -303,6 +318,7 @@ pub fn update_visual_lab_lights_system(
         }
         state.was_flicker = eff.light_flicker;
         state.was_interior_lights = eff.interior_lights;
+        state.lamp_diffuse_dirty = false;
     }
 
     let state = &mut *state;
@@ -353,6 +369,19 @@ pub fn update_visual_lab_lights_system(
             set_shadows(ent, true);
             state.shadowed.push(ent);
         }
+    }
+
+    // 2b. Night lamp shadows: shadow-casting non-fire map lamps light baked surfaces next frame.
+    let previous_lamp_diffuse = std::mem::take(&mut state.lamp_diffuse);
+    if allow_lamp_shadows {
+        for &ent in &state.shadowed {
+            if map_lights.get(ent).is_ok_and(|(_, meta, ..)| !meta.is_fire) {
+                state.lamp_diffuse.push(ent);
+            }
+        }
+    }
+    if previous_lamp_diffuse != state.lamp_diffuse {
+        state.lamp_diffuse_dirty = true;
     }
 
     // 3. Apply budgeted local volumetric point lights (hard cap MAX_VOLUMETRIC_LOCAL_LIGHTS, #310).
@@ -482,6 +511,7 @@ mod tests {
             .spawn((
                 MapPointLight {
                     budget_rank: rank,
+                    static_rank: rank,
                     is_fire,
                     base_intensity: 400_000.0,
                     base_color: Color::srgb(1.0, 0.7, 0.4),

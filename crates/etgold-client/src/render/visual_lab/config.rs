@@ -104,6 +104,12 @@ pub const VISUAL_LAB_CVARS: &[(&str, &str)] = &[
     ("r_expTonemap", "inherit"),
     ("r_expContrast", "1.00"),
     ("r_expSaturation", "1.00"),
+    // Night lighting realism (graduated into ET Gold): night-only HDR lamp/window glow + bloom,
+    // scotopic (Purkinje) night vision, shadow-lift grading, nearest-lamp specular budget,
+    // in-air lamp scattering and narrow eye adaptation. Scales `0.0..=1.0`.
+    ("r_expNightLighting", "1.00"),
+    // Player/model shadows cast by the nearest street lamps on night maps (experimental opt-in).
+    ("r_expLampShadows", "0"),
 ];
 
 /// Cvars graduated into the default `VisualPreset::EtGold` preset (`#13`), as
@@ -709,6 +715,10 @@ pub struct VisualLabConfig {
     pub contrast: f32,
     /// Post-grade saturation multiplier (`r_expSaturation`, `0.5..=1.6`).
     pub saturation: f32,
+    /// Night lighting realism strength (`r_expNightLighting`, `0.0..=1.0`, graduated).
+    pub night_lighting: f32,
+    /// Model shadows from the nearest street lamps on night maps (`r_expLampShadows`).
+    pub lamp_shadows: bool,
 }
 
 impl VisualLabConfig {
@@ -769,6 +779,8 @@ impl VisualLabConfig {
             tonemap: VisualLabTonemap::Inherit,
             contrast: 1.0,
             saturation: 1.0,
+            night_lighting: 0.0,
+            lamp_shadows: false,
         }
     }
 }
@@ -800,6 +812,7 @@ impl Default for VisualLabConfig {
             material_realism: g.material_realism,
             aerial_perspective: f32::from(g.aerial_perspective_pct) / 100.0,
             interior_lights: g.interior_lights,
+            night_lighting: 1.0,
             ..Self::all_off()
         }
     }
@@ -1001,6 +1014,15 @@ impl VisualLabConfig {
         if let Some(v) = reg.get_f32("r_expSaturation").filter(|v| v.is_finite()) {
             cfg.saturation = v.clamp(0.5, 1.6);
         }
+        if let Some(v) = reg
+            .get_f32("r_expNightLighting")
+            .filter(|v| v.is_finite())
+        {
+            cfg.night_lighting = v.clamp(0.0, 1.0);
+        }
+        if let Some(v) = reg.get_bool("r_expLampShadows") {
+            cfg.lamp_shadows = v;
+        }
         cfg
     }
 
@@ -1077,6 +1099,7 @@ impl VisualLabConfig {
             || self.lightmap_ao > 0.001
             || self.hybrid_sun > 0.001
             || self.aerial_perspective > 0.001
+            || self.night_lighting > 0.001
     }
 
     /// Computes the active [`EffectiveVisualLab`] state (`#187`, `#13`):
@@ -1114,6 +1137,7 @@ impl VisualLabConfig {
             lightmap_ao: self.lightmap_ao,
             hybrid_sun: self.hybrid_sun,
             aerial_perspective: self.aerial_perspective,
+            night_lighting: self.night_lighting,
             // Deprecated high-cost / low-payoff features: strictly gated behind `r_expEnabled == 1`.
             multi_scale_normals: exp && self.multi_scale_normals,
             pom: exp && self.pom,
@@ -1152,6 +1176,7 @@ impl VisualLabConfig {
                 VisualLabMoodPreset::Map
             },
             ray_tracing: exp && self.ray_tracing,
+            lamp_shadows: exp && self.lamp_shadows,
             vrr: exp && self.vrr,
             motion_vectors: exp && self.motion_vectors,
             smooth_animations: exp && self.smooth_animations,
@@ -1222,6 +1247,7 @@ impl VisualLabConfig {
             + usize::from(self.tonemap != VisualLabTonemap::Inherit)
             + usize::from((self.contrast - 1.0).abs() > 0.001)
             + usize::from((self.saturation - 1.0).abs() > 0.001)
+            + usize::from(self.lamp_shadows)
     }
 
     /// Counts how many individual graduated + experimental toggles/overrides are currently turned
@@ -1287,6 +1313,10 @@ pub struct EffectiveVisualLab {
     pub tonemap: VisualLabTonemap,
     pub contrast_delta: f32,
     pub saturation_delta: f32,
+    /// Night lighting realism strength (`0.0..=1.0`, graduated `r_expNightLighting`).
+    pub night_lighting: f32,
+    /// Lamp model shadows on night maps (experimental `r_expLampShadows`).
+    pub lamp_shadows: bool,
 }
 
 /// Cached per-frame resolved [`EffectiveVisualLab`] resource (`#337`), refreshed only when

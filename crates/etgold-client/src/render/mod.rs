@@ -23,6 +23,7 @@ pub mod map_script;
 pub mod material;
 pub mod models;
 pub mod multiview;
+pub mod night;
 pub mod occlusion;
 pub mod overhead;
 pub mod pipeline_warmup;
@@ -160,6 +161,7 @@ impl Plugin for EtRenderPlugin {
             visual_lab::contact_shadows::ContactShadowsPlugin,
             visual_lab::crt::CrtMonitorPlugin,
             visual_lab::ray_tracing::RayTracingProbePlugin,
+            night::NightLightingPlugin,
         ));
         if !app.is_plugin_added::<WireframePlugin>() {
             app.add_plugins(WireframePlugin::default());
@@ -223,6 +225,10 @@ impl Plugin for EtRenderPlugin {
                     preset_hotkey_system,
                     sync_graphics_cvars_system.after(preset_hotkey_system),
                     sync_render_scale_system,
+                    night::update_night_lighting_system
+                        .after(visual_lab::refresh_effective_visual_lab_system)
+                        .after(handle_load_map_requests_system)
+                        .before(apply_render_settings_system),
                     apply_render_settings_system
                         .after(sync_graphics_cvars_system)
                         .after(image_quality::apply_brightness_system),
@@ -279,6 +285,7 @@ impl Plugin for EtRenderPlugin {
                         .after(sky::spawn_map_sky_system),
                     visual_lab::update_visual_lab_lights_system
                         .after(apply_render_settings_system)
+                        .after(night::night_lamp_budget_system)
                         .after(freecam_movement_system)
                         .before(visual_lab::apply_visual_lab_camera_system),
                     visual_lab::apply_visual_lab_camera_system
@@ -295,6 +302,21 @@ impl Plugin for EtRenderPlugin {
                     visual_lab::sync_ray_tracing_capability_system
                         .before(visual_lab::update_visual_lab_diagnostics_system),
                     visual_lab::update_visual_lab_diagnostics_system
+                        .after(visual_lab::apply_visual_lab_camera_system),
+                ),
+            )
+            .add_systems(
+                Update,
+                (
+                    night::sync_night_corona_gain_system
+                        .after(night::update_night_lighting_system),
+                    night::night_lamp_budget_system
+                        .after(night::update_night_lighting_system)
+                        .after(apply_render_settings_system)
+                        .after(freecam_movement_system),
+                    night::sync_night_auto_exposure_system
+                        .after(night::update_night_lighting_system)
+                        .after(apply_render_settings_system)
                         .after(visual_lab::apply_visual_lab_camera_system),
                 ),
             )
