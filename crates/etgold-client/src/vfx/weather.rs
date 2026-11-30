@@ -153,6 +153,11 @@ pub struct SkyCeilingMap {
     depth: usize,
     /// Highest non-sky solid surface Y (Bevy Y-up) per `(gx, gz)` column, or `f32::NEG_INFINITY`.
     heights: Vec<f32>,
+    /// Highest downward-facing solid surface Y (ceiling / roof underside) per column, or
+    /// `f32::NEG_INFINITY` when nothing overhangs the column. Everything at or below it is under
+    /// a roof, including the ceiling itself, even when the roof's top face was never drawn
+    /// (`common/caulk`) and [`Self::heights`] therefore only reaches the ceiling.
+    undersides: Vec<f32>,
 }
 
 impl Default for SkyCeilingMap {
@@ -172,6 +177,7 @@ impl SkyCeilingMap {
             width: 0,
             depth: 0,
             heights: Vec::new(),
+            undersides: Vec::new(),
         }
     }
 
@@ -197,6 +203,7 @@ impl SkyCeilingMap {
             width,
             depth,
             heights: normalized,
+            undersides: vec![f32::NEG_INFINITY; expected],
         }
     }
 
@@ -240,6 +247,7 @@ impl SkyCeilingMap {
             width,
             depth,
             heights: vec![f32::NEG_INFINITY; width * depth],
+            undersides: vec![f32::NEG_INFINITY; width * depth],
         };
 
         let skip_shader: Vec<bool> = map
@@ -369,7 +377,8 @@ impl SkyCeilingMap {
                     if (p1 - p0).cross(p2 - p0).normalize_or_zero().y.abs() < 0.25 {
                         continue;
                     }
-                    ceiling.rasterize_triangle(p0, p1, p2);
+                    let underside = faces_down(v0.normal, v1.normal, v2.normal);
+                    ceiling.rasterize_triangle(p0, p1, p2, underside);
                 }
                 continue;
             }
@@ -403,7 +412,8 @@ impl SkyCeilingMap {
                     if tri_normal.y.abs() < 0.25 {
                         continue;
                     }
-                    ceiling.rasterize_triangle(p0, p1, p2);
+                    let underside = faces_down(v0.normal, v1.normal, v2.normal);
+                    ceiling.rasterize_triangle(p0, p1, p2, underside);
                 }
             } else {
                 // Fallback for patches without index triangles: stamp control-point vertices.
@@ -413,6 +423,9 @@ impl SkyCeilingMap {
                     }
                     let p = et_pos_to_bevy(v.position + origin_offset);
                     ceiling.raise_point(p.x, p.y, p.z);
+                    if v.normal.z < -0.25 {
+                        ceiling.raise_underside(p.x, p.y, p.z);
+                    }
                 }
             }
         }
@@ -490,6 +503,33 @@ impl SkyCeilingMap {
         }
     }
 
+    /// Records a downward-facing surface (ceiling / roof underside) at `(x, z)`, keeping the
+    /// maximum elevation. It is a solid surface too, so it also raises the column height.
+    pub fn raise_underside(&mut self, x: f32, y: f32, z: f32) {
+        self.raise_point(x, y, z);
+        if let Some(idx) = self.cell_index(x, z)
+            && self.undersides.get(idx).is_some_and(|u| y > *u)
+        {
+            self.undersides[idx] = y;
+        }
+    }
+
+    /// Returns the highest roof underside / ceiling elevation `Y` over Bevy `(x, z)`, if any
+    /// solid surface overhangs that column.
+    #[must_use]
+    pub fn underside_height_at(&self, x: f32, z: f32) -> Option<f32> {
+        let idx = self.cell_index(x, z)?;
+        let u = *self.undersides.get(idx)?;
+        u.is_finite().then_some(u)
+    }
+
+    /// Per-column roof underside elevations, parallel to the heights of [`Self::raw_grid`]
+    /// (`f32::NEG_INFINITY` where nothing overhangs the column).
+    #[must_use]
+    pub fn raw_undersides(&self) -> &[f32] {
+        &self.undersides
+    }
+
     fn cell_index(&self, x: f32, z: f32) -> Option<usize> {
         if self.width == 0 || self.depth == 0 {
             return None;
@@ -502,7 +542,9 @@ impl SkyCeilingMap {
         Some((gz as usize) * self.width + (gx as usize))
     }
 
-    fn rasterize_triangle(&mut self, p0: Vec3, p1: Vec3, p2: Vec3) {
+    /// Rasterizes a solid triangle into the column heights; `underside` marks a downward-facing
+    /// one (ceiling / roof underside), which is also recorded in the underside heights.
+    fn rasterize_triangle(&mut self, p0: Vec3, p1: Vec3, p2: Vec3, underside: bool) {
         if self.width == 0 || self.depth == 0 {
             return;
         }
@@ -540,6 +582,9 @@ impl SkyCeilingMap {
                     if y > self.heights[idx] {
                         self.heights[idx] = y;
                     }
+                    if underside && y > self.undersides[idx] {
+                        self.undersides[idx] = y;
+                    }
                     covered_any = true;
                 }
             }
@@ -548,11 +593,21 @@ impl SkyCeilingMap {
         // Only stamp vertices as a fallback for narrow roof strips that miss every cell center,
         // so normal sloped hills record true cell-center elevation rather than uphill peak bias.
         if !covered_any {
-            self.raise_point(p0.x, p0.y, p0.z);
-            self.raise_point(p1.x, p1.y, p1.z);
-            self.raise_point(p2.x, p2.y, p2.z);
+            for p in [p0, p1, p2] {
+                if underside {
+                    self.raise_underside(p.x, p.y, p.z);
+                } else {
+                    self.raise_point(p.x, p.y, p.z);
+                }
+            }
         }
     }
+}
+
+/// Whether a triangle with these BSP vertex normals (ET Z-up) faces down: a ceiling or roof
+/// underside rather than a floor, roof top or terrain.
+fn faces_down(n0: glam::Vec3, n1: glam::Vec3, n2: glam::Vec3) -> bool {
+    n0.z + n1.z + n2.z < -0.75
 }
 
 /// Returns `true` when `sh` should be excluded from [`SkyCeilingMap`] roof/ground rasterization
@@ -2347,6 +2402,44 @@ mod tests {
         // Hitting courtyard ground at Y <= 0 clips the raindrop.
         let courtyard_ground = et_pos_to_bevy(glam::Vec3::new(200.0, 200.0, 0.0));
         assert!(map.should_clip_particle(courtyard_ground));
+    }
+
+    #[test]
+    fn sky_ceiling_map_tracks_roof_undersides_apart_from_top_surfaces() {
+        let mut map = SkyCeilingMap::from_grid(0.0, 0.0, 16.0, 4, 4, Vec::new());
+        let near = |got: Option<f32>, want: f32| got.is_some_and(|h| (h - want).abs() < 1e-3);
+        let tri = |y: f32| {
+            [
+                Vec3::new(-100.0, y, -100.0),
+                Vec3::new(400.0, y, -100.0),
+                Vec3::new(-100.0, y, 400.0),
+            ]
+        };
+        // Ground: a top surface that nothing overhangs.
+        let [a, b, c] = tri(0.0);
+        map.rasterize_triangle(a, b, c, false);
+        assert!(near(map.ceiling_height_at(8.0, 8.0), 0.0));
+        assert_eq!(map.underside_height_at(8.0, 8.0), None);
+        // A ceiling whose roof top is never drawn: both the column's top and an underside.
+        let [a, b, c] = tri(128.0);
+        map.rasterize_triangle(a, b, c, true);
+        assert!(near(map.ceiling_height_at(8.0, 8.0), 128.0));
+        assert!(near(map.underside_height_at(8.0, 8.0), 128.0));
+        // A drawn roof top above it raises the column, not the underside.
+        let [a, b, c] = tri(144.0);
+        map.rasterize_triangle(a, b, c, false);
+        assert!(near(map.ceiling_height_at(8.0, 8.0), 144.0));
+        assert!(near(map.underside_height_at(8.0, 8.0), 128.0));
+
+        assert_eq!(map.raw_undersides().len(), 16);
+        assert!(SkyCeilingMap::empty().raw_undersides().is_empty());
+        assert!(faces_down(
+            glam::Vec3::NEG_Z,
+            glam::Vec3::NEG_Z,
+            glam::Vec3::NEG_Z
+        ));
+        assert!(!faces_down(glam::Vec3::Z, glam::Vec3::Z, glam::Vec3::Z));
+        assert!(!faces_down(glam::Vec3::X, glam::Vec3::X, glam::Vec3::X));
     }
 
     #[test]
