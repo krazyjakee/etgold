@@ -85,8 +85,9 @@ pub struct GraphicsOverrides {
 }
 
 /// Writes the 6 granular graphics cvars (`r_shadowQuality`, `r_ssao`, `r_bloomIntensity`,
-/// `r_antialiasing`, `r_waterQuality`, `r_particleQuality`) matching `preset` so the Settings UI
-/// and console stay synchronized when a preset is selected.
+/// `r_antialiasing`, `r_waterQuality`, `r_particleQuality`) and the graduated `ET Gold`
+/// enhancement cvars (`#13`) matching `preset` so the Settings UI and console stay synchronized
+/// when a preset is selected.
 pub fn write_preset_graphics_cvars(cvars: &mut CvarRegistry, preset: VisualPreset) {
     let (shadow, ssao, bloom, aa, water, particle) = match preset {
         VisualPreset::EtGold => (3, true, 0.18_f32, RenderAntiAliasing::Fxaa, 2, 3),
@@ -98,6 +99,7 @@ pub fn write_preset_graphics_cvars(cvars: &mut CvarRegistry, preset: VisualPrese
     let _ = cvars.set("r_antialiasing", aa.cvar_value());
     let _ = cvars.set_i32("r_waterQuality", water);
     let _ = cvars.set_i32("r_particleQuality", particle);
+    super::visual_lab::write_graduated_visual_lab_cvars(cvars, preset);
 }
 
 /// Selectable visual quality presets for ETGold's hybrid renderer.
@@ -1225,6 +1227,14 @@ mod tests {
         let mut reg = CvarRegistry::new();
         write_preset_graphics_cvars(&mut reg, VisualPreset::Classic);
         assert_eq!(reg.get_str("r_antialiasing"), Some("off"));
+        assert_eq!(reg.get_bool("r_expIbl"), Some(false));
+        assert_eq!(reg.get_str("r_expShadowFilter"), Some("inherit"));
+        assert_eq!(reg.get_bool("r_expContactShadows"), Some(false));
+
+        write_preset_graphics_cvars(&mut reg, VisualPreset::EtGold);
+        assert_eq!(reg.get_bool("r_expIbl"), Some(true));
+        assert_eq!(reg.get_str("r_expShadowFilter"), Some("gaussian"));
+        assert_eq!(reg.get_bool("r_expContactShadows"), Some(true));
 
         // Stock r_gamma 1.3 is non-neutral, yet the Classic camera stays SDR with no
         // tonemapping post pass and no MSAA; grading is applied in-shader instead.

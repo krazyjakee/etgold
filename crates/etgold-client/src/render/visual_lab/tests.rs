@@ -19,15 +19,65 @@ use crate::render::presets::{RenderSettings, VisualPreset};
 use crate::render::sky::SkyPortalState;
 
 #[test]
-fn all_visual_lab_cvars_default_off_and_classic_bypasses_all() {
+fn graduated_et_gold_defaults_enable_core_winners_and_classic_bypasses_all() {
     let mut reg = CvarRegistry::new();
     for &(name, val) in VISUAL_LAB_CVARS {
         let _ = reg.register(name, val, CvarFlags::ARCHIVE);
     }
     let cfg = VisualLabConfig::from_registry(&reg);
-    assert!(!cfg.enabled);
-    assert_eq!(cfg.enabled_feature_count(), 0);
-    assert!(!cfg.effective(VisualPreset::EtGold, Some("oasis")).active);
+    assert_eq!(cfg, VisualLabConfig::default());
+    assert!(
+        !cfg.enabled,
+        "experimental master switch stays Off by default"
+    );
+    assert_eq!(
+        cfg.graduated_feature_count(),
+        GRADUATED_VISUAL_LAB_CVARS.len()
+    );
+    assert_eq!(cfg.experimental_feature_count(), 0);
+    assert_eq!(
+        cfg.enabled_feature_count(),
+        GRADUATED_VISUAL_LAB_CVARS.len()
+    );
+
+    // Default ET Gold activates all 10 graduated features without requiring `r_expEnabled = 1`,
+    // while keeping every opt-in experimental feature strictly OFF (#13).
+    let eff_gold = cfg.effective(VisualPreset::EtGold, Some("oasis"));
+    assert!(eff_gold.active);
+    assert!(eff_gold.ibl);
+    assert!(eff_gold.dir_lightgrid);
+    assert!(eff_gold.micro_detail);
+    assert!(eff_gold.multi_scale_normals);
+    assert!(eff_gold.weather_surfaces);
+    assert!(eff_gold.foliage);
+    assert!(eff_gold.pbr_sidecars);
+    assert!(eff_gold.alpha_shadows);
+    assert_eq!(eff_gold.shadow_filter, VisualLabShadowFilter::Gaussian);
+    assert!(eff_gold.contact_shadows);
+    assert!(!eff_gold.volumetric_fog);
+    assert!(!eff_gold.volumetric_local_lights);
+    assert!(!eff_gold.pom);
+    assert!(!eff_gold.ssr);
+    assert!(!eff_gold.crt);
+    assert_eq!(eff_gold.mood_preset, VisualLabMoodPreset::Map);
+    assert_eq!(eff_gold.motion_blur, 0.0);
+    assert!(!eff_gold.ray_tracing);
+    assert_eq!(eff_gold.aa_mode, VisualLabAaMode::Inherit);
+
+    // Classic preset strictly disables all graduated + experimental features (pure SDR stock ET).
+    assert_eq!(
+        cfg.effective(VisualPreset::Classic, Some("oasis")),
+        EffectiveVisualLab::default()
+    );
+
+    // Turning all graduated + experimental toggles off yields an inactive all-off state.
+    let all_off = VisualLabConfig::all_off();
+    assert_eq!(all_off.enabled_feature_count(), 0);
+    assert!(
+        !all_off
+            .effective(VisualPreset::EtGold, Some("oasis"))
+            .active
+    );
 
     // Enable everything, verify Classic preset and per-map opt-out both force all-off.
     let mut all_on = VisualLabConfig {
@@ -73,24 +123,29 @@ fn all_visual_lab_cvars_default_off_and_classic_bypasses_all() {
     };
     assert_eq!(all_on.enabled_feature_count(), 36);
     assert!(all_on.effective(VisualPreset::EtGold, Some("oasis")).active);
-    assert!(
-        !all_on
-            .effective(VisualPreset::Classic, Some("oasis"))
-            .active
+    assert_eq!(
+        all_on.effective(VisualPreset::Classic, Some("oasis")),
+        EffectiveVisualLab::default()
     );
-    assert!(
-        !all_on
-            .effective(VisualPreset::EtGold, Some("maps/bremen.bsp"))
-            .active
+    assert_eq!(
+        all_on.effective(VisualPreset::EtGold, Some("maps/bremen.bsp")),
+        EffectiveVisualLab::default()
     );
-    assert!(
-        !all_on
-            .effective(VisualPreset::EtGold, Some("CUSTOM_INDOOR"))
-            .active
+    assert_eq!(
+        all_on.effective(VisualPreset::EtGold, Some("CUSTOM_INDOOR")),
+        EffectiveVisualLab::default()
     );
 
+    // Disabling `r_expEnabled` turns off every experimental opt-in while keeping graduated ET Gold
+    // enhancements active.
     all_on.enabled = false;
-    assert!(!all_on.effective(VisualPreset::EtGold, Some("oasis")).active);
+    let eff_no_exp = all_on.effective(VisualPreset::EtGold, Some("oasis"));
+    assert!(eff_no_exp.active);
+    assert!(eff_no_exp.ibl && eff_no_exp.contact_shadows && eff_no_exp.alpha_shadows);
+    assert!(!eff_no_exp.volumetric_fog && !eff_no_exp.pom && !eff_no_exp.ssr && !eff_no_exp.crt);
+    assert_eq!(eff_no_exp.mood_preset, VisualLabMoodPreset::Map);
+    assert_eq!(eff_no_exp.motion_blur, 0.0);
+    assert!(!eff_no_exp.ray_tracing);
 }
 
 #[test]
@@ -100,7 +155,8 @@ fn reset_and_map_opt_out_helpers_roundtrip_cleanly() {
         let _ = reg.register(name, val, CvarFlags::ARCHIVE);
     }
     reg.set("r_expEnabled", "1").unwrap();
-    reg.set("r_expIbl", "1").unwrap();
+    reg.set("r_expIbl", "0").unwrap();
+    reg.set("r_expShadowFilter", "hardware2x2").unwrap();
     reg.set("r_expAaMode", "smaa").unwrap();
     assert!(toggle_map_disabled_in_cvars(&mut reg, "maps/GoldRush.bsp"));
     assert!(VisualLabConfig::from_registry(&reg).is_map_disabled(Some("goldrush")));
@@ -110,6 +166,9 @@ fn reset_and_map_opt_out_helpers_roundtrip_cleanly() {
     reset_all_visual_lab_cvars(&mut reg);
     let after = VisualLabConfig::from_registry(&reg);
     assert_eq!(after, VisualLabConfig::default());
+    assert!(!after.enabled);
+    assert!(after.ibl);
+    assert_eq!(after.shadow_filter, VisualLabShadowFilter::Gaussian);
 }
 
 #[test]
@@ -158,7 +217,7 @@ fn visual_lab_test_app() -> App {
         .init_resource::<LoadedMapAssets>()
         .init_resource::<GlobalFogState>()
         .init_resource::<SkyPortalState>()
-        .init_resource::<VisualLabConfig>()
+        .insert_resource(VisualLabConfig::all_off())
         .init_resource::<VisualLabDiagnostics>()
         .init_resource::<VisualLabRuntimeAssets>()
         .init_resource::<ChangeProbe>()
@@ -315,8 +374,11 @@ fn viewmodel_keeps_directional_lightgrid_with_dir_lightgrid_cvar_off() {
         assert_ne!(flags & Q3_EXP_IBL, 0);
     }
 
-    // Switching Visual Lab off clears only its own bits.
-    set_config(&mut app, |c| c.enabled = false);
+    // Switching Visual Lab and graduated IBL off clears only their own bits.
+    set_config(&mut app, |c| {
+        c.enabled = false;
+        c.ibl = false;
+    });
     app.update();
     let flags = material(&app, &gun).extension.params.exp_info.x;
     assert_eq!(flags, Q3_EXP_DIR_LIGHTGRID);
@@ -406,17 +468,21 @@ fn toggling_visual_lab_off_restores_preset_camera_and_metallic() {
     assert!((wall_mat.base.metallic - 0.24).abs() < 1e-6);
     assert_eq!(wall_mat.extension.params.exp_info.x, 0);
 
-    // Same through the master switch on Enhanced.
+    // Same through the experimental master switch + graduated IBL toggle on ET Gold.
     app.world_mut().resource_mut::<RenderSettings>().preset = VisualPreset::EtGold;
     app.update();
     assert!((material(&app, &wall).base.metallic - 0.68).abs() < 1e-4);
     set_config(&mut app, |c| c.enabled = false);
     app.update();
-    assert!((material(&app, &wall).base.metallic - 0.24).abs() < 1e-6);
     let w = app.world();
     assert!(w.get::<ScreenSpaceReflections>(cam).is_none());
     assert!(w.get::<TemporalAntiAliasing>(cam).is_none());
     assert!(w.get::<DeferredPrepass>(cam).is_none());
+    // Graduated IBL stays active under ET Gold until disabled directly (or via Classic).
+    assert!((material(&app, &wall).base.metallic - 0.68).abs() < 1e-4);
+    set_config(&mut app, |c| c.ibl = false);
+    app.update();
+    assert!((material(&app, &wall).base.metallic - 0.24).abs() < 1e-6);
 }
 
 #[test]
@@ -645,15 +711,38 @@ fn feature_notes_cover_every_enabled_feature_and_report_bypasses() {
         assert_eq!(n.status, FeatureStatus::PendingReload, "{cvar}");
     }
 
-    // Global bypasses: master off, Classic and per-map opt-out mark every feature Bypassed.
+    // Experimental master switch off: graduated ET Gold features stay active/idle while every
+    // opt-in experimental feature is marked Bypassed (#13).
+    {
+        let exp_off = VisualLabConfig {
+            enabled: false,
+            ..all_on_config()
+        };
+        let eff = exp_off.effective(rich.preset, Some("custom"));
+        let notes = compute_feature_notes(&exp_off, &eff, &rich);
+        assert_eq!(notes.len(), expected.len());
+        for n in &notes {
+            if is_graduated_visual_lab_cvar(n.cvar) {
+                assert!(
+                    matches!(n.status, FeatureStatus::Active | FeatureStatus::Idle),
+                    "graduated feature {} should remain active when r_expEnabled=0: {n:?}",
+                    n.cvar
+                );
+            } else {
+                assert_eq!(
+                    n.status,
+                    FeatureStatus::Bypassed,
+                    "experimental feature {} must bypass when r_expEnabled=0: {n:?}",
+                    n.cvar
+                );
+                assert!(n.note.contains("r_expEnabled is 0"), "{n:?}");
+            }
+        }
+    }
+
+    // Global bypasses: Classic and per-map opt-out mark EVERY feature (graduated + experimental)
+    // Bypassed.
     for (cfg, inputs) in [
-        (
-            VisualLabConfig {
-                enabled: false,
-                ..all_on_config()
-            },
-            rich,
-        ),
         (
             all_on_config(),
             FeatureNoteInputs {
@@ -683,7 +772,7 @@ fn feature_notes_cover_every_enabled_feature_and_report_bypasses() {
     // Disabled features produce no notes at all.
     let none = VisualLabConfig {
         enabled: true,
-        ..Default::default()
+        ..VisualLabConfig::all_off()
     };
     assert!(
         compute_feature_notes(&none, &none.effective(VisualPreset::EtGold, None), &rich).is_empty()

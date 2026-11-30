@@ -1757,6 +1757,20 @@ mod tests {
             .resource_mut::<VisualLabRuntimeAssets>()
             .has_sun = true;
         app.update();
+        // Default ET Gold graduates Gaussian shadow filtering + contact shadows without requiring
+        // `r_expEnabled 1` (#13).
+        assert_eq!(
+            app.world().get::<ShadowFilteringMethod>(cam),
+            Some(&ShadowFilteringMethod::Gaussian)
+        );
+        assert!(app.world().get::<DepthPrepass>(cam).is_some());
+
+        // Disabling both graduated controls drops ShadowFilteringMethod & DepthPrepass.
+        set_config(&mut app, |c| {
+            c.shadow_filter = VisualLabShadowFilter::Inherit;
+            c.contact_shadows = false;
+        });
+        app.update();
         assert!(app.world().get::<ShadowFilteringMethod>(cam).is_none());
         assert!(app.world().get::<DepthPrepass>(cam).is_none());
 
