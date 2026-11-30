@@ -928,9 +928,10 @@ mod tests {
         let mut s = 1u32;
         for _ in 0..32 {
             let w = gib_angular_velocity_bevy(|| next_u32(&mut s));
-            assert!(w.x.to_degrees() >= -20.0 && w.x.to_degrees() <= 30.0);
-            assert!(w.y.to_degrees() >= -200.0 && w.y.to_degrees() <= 300.0);
-            assert!(w.z.to_degrees() >= -30.0 && w.z.to_degrees() <= 20.0);
+            let (wx, wy, wz) = (w.x.to_degrees(), w.y.to_degrees(), w.z.to_degrees());
+            assert!((-20.001..=30.001).contains(&wx), "wx={wx}");
+            assert!((-200.001..=300.001).contains(&wy), "wy={wy}");
+            assert!((-30.001..=20.001).contains(&wz), "wz={wz}");
         }
 
         // Blood dot rays: ray 0 straight down `-64`, rays 1..6 diagonal `±(40..=80), ±40`.
