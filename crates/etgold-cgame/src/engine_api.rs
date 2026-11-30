@@ -631,6 +631,24 @@ pub struct CGameHitEvent {
     pub kind: HitEventKind,
 }
 
+/// Explicit player-gib record emitted by `EV_GIB_PLAYER` (`CG_GibPlayer`).
+///
+/// Carries the target body entity number, decoded damage direction, and heavy-direct-gib flag
+/// so the client can sample the body's posed skeletal `gibTags[]` before `ET_INVISIBLE` removes
+/// it, project `GIB_BLOOD_DOTS`, emit junction blood clouds, and knock off the helmet.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CGameGibEvent {
+    /// Body entity number (`es->otherEntityNum` on temp-entity `EV_GIB_PLAYER`, or `es->number`
+    /// when attached directly to the player / corpse entity).
+    pub body_entity_num: i32,
+    /// World origin (Z-up) of the gib event (`es->pos.trBase`).
+    pub origin: Vec3,
+    /// Decoded damage direction (`ByteToDir(es->eventParm)`).
+    pub dir: Vec3,
+    /// `es->weapon != 0` on ET:Legacy temp-entity `EV_GIB_PLAYER` (`directHeavyScale = 1.75`).
+    pub heavy_direct_gib: bool,
+}
+
 /// Aggregated typed output produced by a single `cgame` frame or event batch.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CGameOutput {
@@ -648,6 +666,8 @@ pub struct CGameOutput {
     pub shots: Vec<CGameShotEvent>,
     /// Attacker hit confirmations (`EV_BULLET` `modelindex` and `EV_PLAYER_HIT` `eventParm`).
     pub hits: Vec<CGameHitEvent>,
+    /// Player gib records (`EV_GIB_PLAYER` -> `CG_GibPlayer`).
+    pub gibs: Vec<CGameGibEvent>,
     /// Newly recorded obituary / killfeed entries.
     pub kill_feed: Vec<CGameKillFeedEntry>,
     /// HUD notifications and alerts.
@@ -685,6 +705,7 @@ impl CGameOutput {
         self.lights.clear();
         self.shots.clear();
         self.hits.clear();
+        self.gibs.clear();
         self.kill_feed.clear();
         self.alerts.clear();
         self.chat.clear();
@@ -706,6 +727,7 @@ impl CGameOutput {
             && self.lights.is_empty()
             && self.shots.is_empty()
             && self.hits.is_empty()
+            && self.gibs.is_empty()
             && self.kill_feed.is_empty()
             && self.alerts.is_empty()
             && self.chat.is_empty()
@@ -726,6 +748,7 @@ impl CGameOutput {
         self.lights.append(&mut other.lights);
         self.shots.append(&mut other.shots);
         self.hits.append(&mut other.hits);
+        self.gibs.append(&mut other.gibs);
         self.kill_feed.append(&mut other.kill_feed);
         self.alerts.append(&mut other.alerts);
         self.chat.append(&mut other.chat);

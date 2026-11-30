@@ -47,9 +47,9 @@ pub use particle_lighting::{
     update_particle_lighting_system,
 };
 pub use particles::{
-    BrassModel, EphemeralVfx, ExplosionKind, ImpactSurface, MAX_GIB_CHUNKS, MAX_SHELL_CASINGS,
-    MAX_TRACERS, ShellCasingPhysics, SmokeKind, SpawnVfxEvent, TracerBeam, VfxEffectPresets,
-    VfxEntityRing, VfxQuality,
+    BrassModel, EphemeralVfx, ExplosionKind, GibBloodTrail, GibChunk, ImpactSurface,
+    MAX_GIB_CHUNKS, MAX_SHELL_CASINGS, MAX_TRACERS, PlayerGibChunk, ShellCasingPhysics, SmokeKind,
+    SpawnVfxEvent, TracerBeam, VfxEffectPresets, VfxEntityRing, VfxQuality,
 };
 pub use smoke::{
     ActiveSmokePlume, BURNING_TANK_CORE_OPACITY, BURNING_TANK_DEFAULT_RADIUS,
@@ -395,6 +395,7 @@ impl Plugin for EtVfxPlugin {
                     entity_fx::sync_entity_fx_system.before(lights::handle_combat_light_events),
                     particles::tick_tracers,
                     particles::tick_ephemeral_vfx,
+                    fragments::tick_fragment_fade_system.after(particles::tick_ephemeral_vfx),
                     particles::tick_shell_casings,
                     particles::tick_underwater_bubbles_system,
                     smoke::tick_smoke_plumes,
@@ -440,7 +441,13 @@ impl Plugin for EtVfxPlugin {
                         .after(crate::bridge::net_loop::net_frame_system)
                         .before(crate::bridge::net_loop::route_cgame_output_system),
                     fragments::spawn_lost_hats_system
-                        .after(crate::bridge::net_loop::net_frame_system),
+                        .after(crate::bridge::net_loop::net_frame_system)
+                        .before(crate::bridge::world::sync_live_entities_system)
+                        .before(fragments::attach_fragment_models_system),
+                    fragments::spawn_player_gibs_system
+                        .after(crate::bridge::net_loop::net_frame_system)
+                        .before(crate::bridge::world::sync_live_entities_system)
+                        .before(fragments::attach_fragment_models_system),
                     fragments::attach_fragment_models_system,
                 ),
             );
