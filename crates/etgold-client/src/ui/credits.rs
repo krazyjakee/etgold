@@ -42,6 +42,16 @@ pub const CREDITS: &[(&str, &[&str])] = &[
 /// Built-in changelog: `(version, entries)`, newest first.
 pub const CHANGELOG: &[(&str, &[&str])] = &[
     (
+        "0.1.5",
+        &[
+            "Submerged underwater visuals, refractive water, and muffled underwater audio",
+            "GPU SDF crosshairs, scopes, binoculars, and diagonal hitmarkers; smoother stance/stair motion",
+            "Isolated autodownloads in dlcache and kept base menus, audio, fonts, and locales mod-safe",
+            "Switched HD textures and map mirror to mirror.etgold.app; enhanced minimap objectives",
+            "Fixed additive fog, hit sounds, tank camera, landmines, server browser cache, and UI polish",
+        ],
+    ),
+    (
         "0.1.4",
         &[
             "Redesigned intermission debriefing and map vote to match W:ET 4-panel layout",
