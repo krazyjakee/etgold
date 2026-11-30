@@ -421,6 +421,14 @@ pub struct Q3EnhancedUniform {
     pub exp_lg_dir: Vec4,
     /// Visual Lab (M7): `SkyCeilingMap` bounds `(origin_x, origin_z, inv_width, inv_depth)`.
     pub exp_ceiling_bounds: Vec4,
+    /// Issue #10: `rgb` = linear map-derived interior reflection probe radiance for sheltered
+    /// bunkers/interiors, `a` = `SkyCeilingMap` valid flag (`1.0` when `ceiling_texture` holds
+    /// valid shelter heights for IBL masking, `0.0` otherwise).
+    pub exp_interior_probe: Vec4,
+    /// Issue #12: `xyz` = Bevy-space 3D relative BSP lightgrid irradiance gradient per Quake unit
+    /// for smooth spatial shading across large dynamic model hulls, `w` = hull clamp radius in
+    /// Quake units (`0.0` = disabled for viewmodels and merged static batches).
+    pub exp_lg_grad: Vec4,
     /// GPU `rgbGen wave` generators `(base, amplitude, phase, freq)`: `[0]` = base stage,
     /// `[1..=3]` = composited layers 0..2 (#203).
     pub rgb_waves: [Vec4; Q3_MAX_STAGE_LAYERS + 1],
@@ -469,6 +477,8 @@ impl Default for Q3EnhancedUniform {
             exp_lg_directed: Vec4::ZERO,
             exp_lg_dir: Vec4::new(0.0, 1.0, 0.0, 0.0),
             exp_ceiling_bounds: Vec4::ZERO,
+            exp_interior_probe: Vec4::new(0.08, 0.075, 0.068, 0.0),
+            exp_lg_grad: Vec4::ZERO,
             rgb_waves: [Vec4::ZERO; Q3_MAX_STAGE_LAYERS + 1],
             alpha_waves: [Vec4::ZERO; Q3_MAX_STAGE_LAYERS + 1],
             wave_funcs: UVec4::ZERO,
@@ -2211,14 +2221,14 @@ pub fn standard_pbr_scalars(
 
     // Classic reproduces ET's `texture * light` exactly: PBR hints would darken lightmapped
     // "metal" surfaces (Bevy scales lightmap diffuse by `1 - metallic`) and add sun specular.
-    // Enhanced / Ultra damp metalness (`* 0.3`) when no environment map is active: without IBL,
-    // a 0.8-metallic surface loses 80% of its diffuse albedo and reflects only harsh sun glare
-    // (Visual Lab IBL boosts baked metal back up via `Q3_META_BAKED_METAL`).
+    // Issue #10: ET Gold restores full authored/hinted `metallic` values (`0.8–1.0` on bare
+    // metal, `0.0` on painted armor / stone / wood / dirt) paired with HDR Sky IBL + interior
+    // reflection bounce.
     if settings.preset == VisualPreset::Classic {
         return (perceptual_roughness, 0.0);
     }
     let _ = has_lightmap;
-    (perceptual_roughness, metallic * 0.3)
+    (perceptual_roughness, metallic)
 }
 
 /// Assemble a complete [`Q3EnhancedMaterial`] combining Bevy [`StandardMaterial`] PBR properties
@@ -2574,8 +2584,9 @@ pub fn standard_receives_lightgrid(material: &StandardMaterial) -> bool {
 pub enum LightgridVariantKey {
     /// Flat lightgrid tint: 5-bit sRGB per channel (`lighting::quantize_lightgrid_color`).
     Flat([u8; 3]),
-    /// Visual Lab directional lightgrid (#189): ambient / directed linear colour in `1/64`
-    /// steps and the incoming Bevy-space direction in `1/16` steps.
+    /// Directional BSP lightgrid irradiance (#189, #12): ambient / directed linear colour in
+    /// `1/20` steps, incoming Bevy-space direction in `1/8` steps, and optional 3D spatial
+    /// irradiance gradient for smooth lighting across large dynamic model hulls.
     Directional {
         /// Quantized linear ambient colour.
         ambient: [u16; 3],
@@ -2583,6 +2594,11 @@ pub enum LightgridVariantKey {
         directed: [u16; 3],
         /// Quantized normalized direction.
         dir: [i8; 3],
+        /// Quantized Bevy-space 3D relative irradiance gradient (`-8..=8`, `#12`).
+        grad: [i8; 3],
+        /// Maximum hull offset clamp radius in 16-unit steps (`0` = disabled for viewmodels and
+        /// merged static batches, `8` = 128 Quake units for dynamic models / large props).
+        hull_radius_16: u8,
     },
 }
 
@@ -2593,6 +2609,10 @@ impl LightgridVariantKey {
     const LINEAR_STEPS: f32 = 20.0;
     /// Quantization steps per axis for incoming light direction (`1/8` step: `~7°` resolution).
     const DIR_STEPS: f32 = 8.0;
+    /// Quantization steps per axis for 3D hull irradiance gradient (`-8..=8`).
+    const GRAD_STEPS: f32 = 8.0;
+    /// Maximum relative irradiance gradient magnitude per Quake unit (`#12`).
+    pub const MAX_GRADIENT: f32 = 0.012;
 
     /// Flat-tint key for a lightgrid `tint`.
     #[must_use]
@@ -2600,9 +2620,24 @@ impl LightgridVariantKey {
         Self::Flat(super::lighting::quantize_lightgrid_color(tint))
     }
 
-    /// Directional key for a Visual Lab lightgrid sample `(ambient, directed, dir_bevy)`.
+    /// Directional key for a lightgrid sample `(ambient, directed, dir_bevy)` without spatial
+    /// hull gradient (used for first-person viewmodels and merged multi-instance static batches).
     #[must_use]
     pub fn directional(ambient: Vec3, directed: Vec3, dir_bevy: Vec3) -> Self {
+        Self::directional_with_gradient(ambient, directed, dir_bevy, Vec3::ZERO, 0.0)
+    }
+
+    /// Directional irradiance-volume key including a Bevy-space 3D relative irradiance gradient
+    /// `grad_bevy` and `hull_radius` (Quake units) for smooth spatial lighting across large
+    /// dynamic models (vehicles, radar dishes, cranes, constructibles, characters, `#12`).
+    #[must_use]
+    pub fn directional_with_gradient(
+        ambient: Vec3,
+        directed: Vec3,
+        dir_bevy: Vec3,
+        grad_bevy: Vec3,
+        hull_radius: f32,
+    ) -> Self {
         let lin = |v: Vec3| {
             v.to_array().map(|c| {
                 let c = if c.is_finite() { c.max(0.0) } else { 0.0 };
@@ -2610,6 +2645,26 @@ impl LightgridVariantKey {
             })
         };
         let dir = dir_bevy.normalize_or(Vec3::Y);
+        let hull_radius_16 = if hull_radius.is_finite() && hull_radius > 0.5 {
+            (hull_radius / 16.0).round().clamp(1.0, 24.0) as u8
+        } else {
+            0
+        };
+        let grad = if hull_radius_16 > 0 {
+            grad_bevy.to_array().map(|g| {
+                let g = if g.is_finite() {
+                    g.clamp(-Self::MAX_GRADIENT, Self::MAX_GRADIENT)
+                } else {
+                    0.0
+                };
+                ((g / Self::MAX_GRADIENT) * Self::GRAD_STEPS)
+                    .round()
+                    .clamp(-Self::GRAD_STEPS, Self::GRAD_STEPS) as i8
+            })
+        } else {
+            [0; 3]
+        };
+        let hull_radius_16 = if grad == [0; 3] { 0 } else { hull_radius_16 };
         Self::Directional {
             ambient: lin(ambient),
             directed: lin(directed),
@@ -2618,6 +2673,8 @@ impl LightgridVariantKey {
                     .round()
                     .clamp(-Self::DIR_STEPS, Self::DIR_STEPS) as i8
             }),
+            grad,
+            hull_radius_16,
         }
     }
 
@@ -2643,6 +2700,7 @@ impl LightgridVariantKey {
                 ambient,
                 directed,
                 dir,
+                ..
             } => {
                 let lin =
                     |v: [u16; 3]| Vec3::from_array(v.map(|c| f32::from(c) / Self::LINEAR_STEPS));
@@ -2653,23 +2711,44 @@ impl LightgridVariantKey {
         }
     }
 
+    /// De-quantized `(gradient_bevy, hull_radius)` for directional keys, or `None` for flat keys.
+    #[must_use]
+    pub fn directional_gradient(self) -> Option<(Vec3, f32)> {
+        match self {
+            Self::Flat(_) => None,
+            Self::Directional {
+                grad,
+                hull_radius_16,
+                ..
+            } => {
+                let g = Vec3::from_array(
+                    grad.map(|c| (f32::from(c) / Self::GRAD_STEPS) * Self::MAX_GRADIENT),
+                );
+                Some((g, f32::from(hull_radius_16) * 16.0))
+            }
+        }
+    }
+
     /// Applies this lightgrid sample to a [`Q3EnhancedMaterial`] whose untinted albedo is
     /// `base_tint` (same uniforms as the per-entity path in `lighting.rs`).
     pub fn apply_q3(self, material: &mut Q3EnhancedMaterial, base_tint: Color) {
         let params = &mut material.extension.params;
         if let Some((amb, dir_col, dir_bevy)) = self.directional_sample() {
+            let (grad, hull_radius) = self.directional_gradient().unwrap_or((Vec3::ZERO, 0.0));
             material.base.base_color = base_tint;
             params.exp_info.x |= Q3_EXP_DIR_LIGHTGRID;
             params.exp_lg_ambient = Vec4::new(amb.x, amb.y, amb.z, 1.0);
             params.exp_lg_directed =
                 Vec4::new(dir_col.x, dir_col.y, dir_col.z, params.exp_lg_directed.w);
             params.exp_lg_dir = Vec4::new(dir_bevy.x, dir_bevy.y, dir_bevy.z, 0.0);
+            params.exp_lg_grad = Vec4::new(grad.x, grad.y, grad.z, hull_radius);
         } else if let Some(tint) = self.flat_tint() {
             params.exp_info.x &= !Q3_EXP_DIR_LIGHTGRID;
             // Flat tint as the local-brightness hint of the Visual Lab IBL weight (#188, read
             // only behind `Q3_EXP_IBL`): `a = Q3_LG_FLAT_HINT` never enables directional shading.
             let lin = tint.to_linear();
             params.exp_lg_ambient = Vec4::new(lin.red, lin.green, lin.blue, Q3_LG_FLAT_HINT);
+            params.exp_lg_grad = Vec4::ZERO;
             material.base.base_color = super::lighting::multiply_srgb_colors(base_tint, tint);
         }
     }
@@ -6184,12 +6263,13 @@ mod tests {
         assert_eq!(r_no_m, 1.0);
         assert_eq!(m_no_m, 0.0);
 
-        // With an authored `_m`/`_orm` map, dielectric hint must NOT zero out metallic scalar (#14).
+        // With an authored `_m`/`_orm` map, dielectric hint must NOT zero out metallic scalar (#14)
+        // and EtGold preserves full `1.0` scalar without 0.3x attenuation (#10).
         let (r_with_m, m_with_m) = standard_pbr_scalars(wood, true, &enhanced, true, true);
         assert_eq!(r_with_m, 1.0);
         assert!(
-            (m_with_m - 0.3).abs() < 1e-6,
-            "expected non-zero pre-IBL metallic scalar 0.3, got {m_with_m}"
+            (m_with_m - 1.0).abs() < 1e-6,
+            "expected full authored metallic scalar 1.0 in EtGold, got {m_with_m}"
         );
 
         // Classic always forces metallic = 0.0 and omits occlusion_texture.
@@ -6218,7 +6298,7 @@ mod tests {
                 has_authored_metallic_map: true,
             },
         );
-        assert!((mat.base.metallic - 0.3).abs() < 1e-6);
+        assert!((mat.base.metallic - 1.0).abs() < 1e-6);
         assert_eq!(mat.base.occlusion_texture.as_ref(), Some(&ao_h));
         assert_ne!(
             mat.extension.params.exp_info.z & Q3_META_BAKED_METAL,
@@ -6401,5 +6481,80 @@ mod tests {
         assert!(Q3_ENHANCED_SHADER_SOURCE.contains("@binding(108)"));
         assert!(Q3_ENHANCED_SHADER_SOURCE.contains("q3_deluxemap_texture"));
         assert!(Q3_ENHANCED_SHADER_SOURCE.contains("Q3_DELUXE_ACTIVE"));
+    }
+
+    #[test]
+    fn full_metallic_in_etgold_keeps_painted_armor_dielectric_and_classic_at_zero() {
+        let lib = library(
+            r#"
+            textures/metal/bunker_grate
+            {
+                surfaceparm metalsteps
+                { map textures/metal/bunker_grate.tga }
+                { map $lightmap
+                  blendFunc filter }
+            }
+            models/mapobjects/tanks_sd/churchill_hull
+            {
+                { map models/mapobjects/tanks_sd/churchill_hull.tga
+                  rgbGen lightingDiffuse }
+            }
+            "#,
+        );
+        let enhanced = RenderSettings::with_preset(VisualPreset::EtGold);
+        let classic = RenderSettings::with_preset(VisualPreset::Classic);
+
+        let grate = lib.get("textures/metal/bunker_grate").expect("grate");
+        assert!(grate.pbr_hint.metallic >= 0.75);
+        let (_, m_untex) = standard_pbr_scalars(grate, true, &enhanced, false, false);
+        assert!(
+            (m_untex - grate.pbr_hint.metallic).abs() < 1e-6,
+            "EtGold must restore full bare-metal hint without 0.3x nerf, got {m_untex}"
+        );
+        let (_, m_tex) = standard_pbr_scalars(grate, true, &enhanced, true, false);
+        assert!((m_tex - 1.0).abs() < 1e-6);
+        let (_, m_classic) = standard_pbr_scalars(grate, true, &classic, false, false);
+        assert_eq!(m_classic, 0.0, "Classic must remain strictly non-metallic");
+
+        // Painted military armor (Gold Rush tank/truck) stays dielectric (metallic = 0.0).
+        let tank = lib
+            .get("models/mapobjects/tanks_sd/churchill_hull")
+            .expect("tank");
+        assert_eq!(tank.pbr_hint.metallic, 0.0);
+        let (_, m_tank) = standard_pbr_scalars(tank, false, &enhanced, false, false);
+        assert_eq!(m_tank, 0.0);
+        let (_, m_tank_tex) = standard_pbr_scalars(tank, false, &enhanced, true, false);
+        assert_eq!(m_tank_tex, 0.0);
+    }
+
+    #[test]
+    fn directional_lightgrid_variant_encodes_hull_gradient_and_dedups_uniform_zones() {
+        let amb = Vec3::new(0.25, 0.25, 0.25);
+        let dir_col = Vec3::new(0.6, 0.55, 0.5);
+        let dir = Vec3::new(0.0, 1.0, 0.0);
+
+        // Zero gradient normalizes hull_radius to 0 so uniform zones share the exact same key.
+        let k_plain = LightgridVariantKey::directional(amb, dir_col, dir);
+        let k_zero_grad =
+            LightgridVariantKey::directional_with_gradient(amb, dir_col, dir, Vec3::ZERO, 128.0);
+        assert_eq!(k_plain, k_zero_grad);
+
+        // Non-zero gradient round-trips into `exp_lg_grad` with hull clamp radius.
+        let grad = Vec3::new(0.006, 0.003, -0.0045);
+        let k_grad = LightgridVariantKey::directional_with_gradient(amb, dir_col, dir, grad, 128.0);
+        assert_ne!(k_grad, k_plain);
+        let (decoded_g, decoded_r) = k_grad.directional_gradient().expect("gradient");
+        assert!((decoded_r - 128.0).abs() < 1e-4);
+        assert!((decoded_g - grad).abs().max_element() < 0.002);
+
+        let mut mat = Q3EnhancedMaterial::default();
+        k_grad.apply_q3(&mut mat, Color::WHITE);
+        assert_ne!(mat.extension.params.exp_info.x & Q3_EXP_DIR_LIGHTGRID, 0);
+        assert_eq!(mat.extension.params.exp_lg_grad.w, 128.0);
+        assert!((mat.extension.params.exp_lg_grad.truncate() - decoded_g).length() < 1e-6);
+
+        // Shader mirror declares both Issue #10 and Issue #12 uniform fields.
+        assert!(Q3_ENHANCED_SHADER_SOURCE.contains("exp_interior_probe: vec4<f32>"));
+        assert!(Q3_ENHANCED_SHADER_SOURCE.contains("exp_lg_grad: vec4<f32>"));
     }
 }

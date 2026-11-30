@@ -120,6 +120,10 @@ struct Q3EnhancedUniform {
     exp_lg_dir: vec4<f32>,
     // x = ceiling origin_x, y = ceiling origin_z, z = inv_world_width, w = inv_world_depth
     exp_ceiling_bounds: vec4<f32>,
+    // Issue #10: rgb = linear interior reflection probe radiance, a = ceiling_valid (0/1)
+    exp_interior_probe: vec4<f32>,
+    // Issue #12: xyz = Bevy-space relative lightgrid irradiance gradient per unit, w = hull clamp radius
+    exp_lg_grad: vec4<f32>,
     // GPU `rgbGen wave` / `alphaGen wave` generators: [0] = base stage, [1..3] = layers 0..2,
     // each (base, amplitude, phase, freq).
     rgb_waves: array<vec4<f32>, 4>,
@@ -1371,30 +1375,145 @@ fn q3_water_ssr(
     return vec4<f32>(0.0);
 }
 
-// #188 Local IBL weight in [0, 1] from the fragment's own baked light (lightmap, vertex light,
-// or lightgrid), so dark interiors and night maps do not reflect a bright daytime sky probe.
-// CPU reference: `ibl_local_weight` in `render/visual_lab/materials.rs`. Surfaces without any
-// baked light information keep the full probe (weight 1).
-fn q3_ibl_local_weight(lightmap_light: vec3<f32>, vcol: vec3<f32>) -> f32 {
+// Direct mip-0 `SkyCeilingMap` lookup at Bevy `(x, z)` (valid after discards, requires no sampler
+// `#343`, prevents bilinear sentinel bleed).
+fn q3_sample_ceiling(world_xz: vec2<f32>) -> vec4<f32> {
 @if(BINDLESS)
     let q3 = &q3_array[q3_data_idx];
 @else
     let q3 = &q3_uniform;
-    var baked = vec3<f32>(-1.0);
-    if ((*q3).flags & Q3_FLAG_HAS_LIGHTMAP) != 0u {
-        baked = lightmap_light * view.exposure;
-    } else if ((*q3).flags & Q3_FLAG_VERTEX_LIGHT) != 0u {
-        baked = vcol * (*q3).light_params.x * view.exposure;
-    } else if (*q3).exp_lg_ambient.a > 0.75 {
-        baked = (*q3).exp_lg_ambient.rgb + (*q3).exp_lg_directed.rgb * 0.5;
-    } else if (*q3).exp_lg_ambient.a > 0.1 {
-        baked = (*q3).exp_lg_ambient.rgb;
-    }
-    if baked.x < 0.0 {
+@if(BINDLESS)
+    let ceil_tex = bindless_textures_2d[q3_indices[q3_slot].ceiling_texture];
+@else
+    let ceil_tex = q3_ceiling_texture;
+    let ceil_dims = vec2<i32>(textureDimensions(ceil_tex));
+    let ceil_uv = clamp(
+        vec2<f32>(
+            (world_xz.x - (*q3).exp_ceiling_bounds.x) * (*q3).exp_ceiling_bounds.z,
+            (world_xz.y - (*q3).exp_ceiling_bounds.y) * (*q3).exp_ceiling_bounds.w,
+        ),
+        vec2<f32>(0.0),
+        vec2<f32>(1.0),
+    );
+    let ceil_coord = clamp(
+        vec2<i32>(floor(ceil_uv * vec2<f32>(ceil_dims))),
+        vec2<i32>(0),
+        max(ceil_dims - vec2<i32>(1), vec2<i32>(0)),
+    );
+    return textureLoad(ceil_tex, ceil_coord, 0);
+}
+
+// #10 SkyCeilingMap shelter factor in [0, 1] (`1` = open sky / exposed exterior, `0` = sheltered
+// under a solid bunker/tunnel roof). Offsets slightly along the horizontal geometric normal so
+// exterior building walls probe the open street column while interior bunker walls probe inward.
+// CPU reference: `ibl_shelter_factor` in `render/visual_lab/materials.rs`.
+fn q3_ibl_shelter_factor(world_pos: vec3<f32>, world_normal: vec3<f32>) -> f32 {
+@if(BINDLESS)
+    let q3 = &q3_array[q3_data_idx];
+@else
+    let q3 = &q3_uniform;
+    if (*q3).exp_interior_probe.a < 0.5 {
         return 1.0;
     }
-    let lum = dot(max(baked, vec3<f32>(0.0)), vec3<f32>(0.2126, 0.7152, 0.0722));
-    return smoothstep(0.01, 0.35, lum);
+    let probe_xz = world_pos.xz + world_normal.xz * 10.0;
+    let ceiling_sample = q3_sample_ceiling(probe_xz);
+    if ceiling_sample.g < 0.5 {
+        return 1.0;
+    }
+    let depth_below = ceiling_sample.r - world_pos.y;
+    return 1.0 - smoothstep(12.0, 48.0, depth_below);
+}
+
+// #188 / #10 Local baked-light linear luminance sample for IBL weighting and interior bounce
+// scaling (negative `.x` when no baked light information exists).
+fn q3_local_baked_light(
+    lightmap_light: vec3<f32>,
+    vcol: vec3<f32>,
+    lg_override: vec3<f32>,
+) -> vec3<f32> {
+@if(BINDLESS)
+    let q3 = &q3_array[q3_data_idx];
+@else
+    let q3 = &q3_uniform;
+    if lg_override.x >= 0.0 {
+        return lg_override;
+    }
+    if ((*q3).flags & Q3_FLAG_HAS_LIGHTMAP) != 0u {
+        return lightmap_light * view.exposure;
+    }
+    if ((*q3).flags & Q3_FLAG_VERTEX_LIGHT) != 0u {
+        return vcol * (*q3).light_params.x * view.exposure;
+    }
+    if (*q3).exp_lg_ambient.a > 0.75 {
+        return (*q3).exp_lg_ambient.rgb + (*q3).exp_lg_directed.rgb * 0.5;
+    }
+    if (*q3).exp_lg_ambient.a > 0.1 {
+        return (*q3).exp_lg_ambient.rgb;
+    }
+    return vec3<f32>(-1.0);
+}
+
+// #188 / #10 Local outdoor sky IBL weight in [0, 1] combining local baked light luminance AND
+// `SkyCeilingMap` shelter masking so metallic surfaces inside bunkers/tunnels never leak bright
+// outdoor sky reflections (even when near indoor bunker lamps).
+// CPU reference: `ibl_local_weight_with_shelter` in `render/visual_lab/materials.rs`.
+fn q3_ibl_local_weight(
+    lightmap_light: vec3<f32>,
+    vcol: vec3<f32>,
+    world_pos: vec3<f32>,
+    world_normal: vec3<f32>,
+    lg_override: vec3<f32>,
+) -> f32 {
+    let baked = q3_local_baked_light(lightmap_light, vcol, lg_override);
+    var lum_w = 1.0;
+    if baked.x >= 0.0 {
+        let lum = dot(max(baked, vec3<f32>(0.0)), vec3<f32>(0.2126, 0.7152, 0.0722));
+        lum_w = smoothstep(0.01, 0.35, lum);
+    }
+    return lum_w * q3_ibl_shelter_factor(world_pos, world_normal);
+}
+
+// #10 Low-frequency sheltered interior reflection probe bounce specular (post-exposure linear).
+// Supplies warm/cool bunker bounce reflections driven by the map's derived interior lightgrid
+// probe + local baked irradiance when `ibl_w` is low so bunker steel reflects the bunker interior
+// instead of turning pitch black or leaking outdoor sky.
+fn q3_interior_ibl_specular(
+    n_detail: vec3<f32>,
+    view_dir: vec3<f32>,
+    perceptual_roughness: f32,
+    metallic: f32,
+    base_color: vec3<f32>,
+    reflectance: vec3<f32>,
+    probe_radiance: vec3<f32>,
+    local_baked: vec3<f32>,
+    ibl_intensity: f32,
+    shelter_weight: f32,
+    spec_occlusion: f32,
+) -> vec3<f32> {
+    if shelter_weight <= 0.005 || spec_occlusion <= 0.005 {
+        return vec3<f32>(0.0);
+    }
+    let m = clamp(metallic, 0.0, 1.0);
+    let rough = clamp(perceptual_roughness, 0.089, 1.0);
+    let ndotv = clamp(dot(n_detail, view_dir), 0.0, 1.0);
+    let f0_dielectric = 0.16 * reflectance * reflectance;
+    let f0 = mix(f0_dielectric, max(base_color, vec3<f32>(0.0)), m);
+    let one_minus_nv = 1.0 - ndotv;
+    let om2 = one_minus_nv * one_minus_nv;
+    let fresnel_env = f0 + (max(vec3<f32>(1.0 - rough), f0) - f0) * (om2 * om2 * one_minus_nv);
+
+    // Subtle ceiling-vs-floor reflection gradient so bunker steel shifts convincingly with camera angle.
+    let refl_dir = reflect(-view_dir, n_detail);
+    let hemi = mix(0.58, 1.18, clamp(refl_dir.y * 0.5 + 0.5, 0.0, 1.0));
+    let probe = max(probe_radiance, vec3<f32>(0.02));
+    var local_rad = probe;
+    if local_baked.x >= 0.0 {
+        let clamped_local = clamp(local_baked, probe * 0.45, vec3<f32>(0.45));
+        local_rad = mix(probe, clamped_local, 0.55);
+    }
+    let rough_atten = 1.0 - 0.55 * rough * rough;
+    let gain = (0.45 + 0.55 * clamp(ibl_intensity, 0.0, 2.0)) * shelter_weight * spec_occlusion;
+    return fresnel_env * local_rad * (hemi * rough_atten * gain);
 }
 
 // #193 Lightweight 6-step Parallax Occlusion Mapping offset in UV space with linear
@@ -1898,27 +2017,7 @@ fn fragment(
         if (exp_flags & (Q3_EXP_WEATHER_RAIN | Q3_EXP_WEATHER_SNOW)) != 0u
             && ((*q3).flags & (Q3_FLAG_IS_WATER | Q3_FLAG_IS_GLASS | Q3_FLAG_FULLBRIGHT)) == 0u
         {
-            // Direct texel load at mip 0: valid after discards, requires no sampler (#343),
-            // and prevents bilinear blending across 0.0 open-sky sentinel cells.
-@if(BINDLESS)
-            let ceil_tex = bindless_textures_2d[q3_indices[q3_slot].ceiling_texture];
-@else
-            let ceil_tex = q3_ceiling_texture;
-            let ceil_dims = vec2<i32>(textureDimensions(ceil_tex));
-            let ceil_uv = clamp(
-                vec2<f32>(
-                    (in.world_position.x - (*q3).exp_ceiling_bounds.x) * (*q3).exp_ceiling_bounds.z,
-                    (in.world_position.z - (*q3).exp_ceiling_bounds.y) * (*q3).exp_ceiling_bounds.w,
-                ),
-                vec2<f32>(0.0),
-                vec2<f32>(1.0),
-            );
-            let ceil_coord = clamp(
-                vec2<i32>(floor(ceil_uv * vec2<f32>(ceil_dims))),
-                vec2<i32>(0),
-                max(ceil_dims - vec2<i32>(1), vec2<i32>(0)),
-            );
-            let ceiling_sample = textureLoad(ceil_tex, ceil_coord, 0);
+            let ceiling_sample = q3_sample_ceiling(in.world_position.xz);
             // CPU reference: `weather_surface_exposed` / `WEATHER_EXPOSURE_MARGIN` (visual_lab/materials.rs).
             let exposed = ceiling_sample.g < 0.5 || in.world_position.y >= ceiling_sample.r - 12.0;
             let up_mask = smoothstep(0.58, 0.85, pbr_input.N.y);
@@ -1983,7 +2082,13 @@ fn fragment(
         }
 
         if (exp_flags & Q3_EXP_IBL) != 0u && (is_pbr_lit || ((*q3).flags & Q3_FLAG_IS_WATER) != 0u) {
-            ibl_w = q3_ibl_local_weight(pbr_input.lightmap_light, vcol.rgb);
+            ibl_w = q3_ibl_local_weight(
+                pbr_input.lightmap_light,
+                vcol.rgb,
+                in.world_position.xyz,
+                pbr_input.world_normal,
+                vec3<f32>(-1.0),
+            );
         }
     }
 
@@ -2206,24 +2311,45 @@ fn fragment(
 
     var use_lg_irradiance = false;
     var lg_irradiance = vec3<f32>(0.0);
+    var lg_local_baked = vec3<f32>(-1.0);
+    let base_spec_occ = pbr_input.specular_occlusion;
+    var interior_ibl_spec = vec3<f32>(0.0);
     if exp_flags != 0u {
-        // Unified directional BSP lightgrid shading for characters, vehicles, weapons & dynamic
-        // props: `LUMP_LIGHTGRID` is baked by `q3map2` in the same radiosity pass as wall
-        // lightmaps (`LUMP_LIGHTMAPS`).
+        // Unified directional BSP lightgrid irradiance-volume shading for characters, vehicles,
+        // weapons & dynamic props (#189, #12): `LUMP_LIGHTGRID` is baked by `q3map2` in the same
+        // radiosity pass as wall lightmaps (`LUMP_LIGHTMAPS`), with per-fragment 3D spatial
+        // irradiance gradients across large hulls so vehicles and dishes transition smoothly
+        // across sunlight/shadow boundaries.
+        var lg_lum = -1.0;
         if (exp_flags & Q3_EXP_DIR_LIGHTGRID) != 0u && (*q3).exp_lg_ambient.a > 0.5 {
             let lg_dir = q3_safe_normalize((*q3).exp_lg_dir.xyz, vec3<f32>(0.0, 1.0, 0.0));
+            // Per-fragment 3D hull irradiance gradient relative to the mesh instance origin (#12).
+            var lg_spatial_scale = 1.0;
+            let hull_radius = (*q3).exp_lg_grad.w;
+            if hull_radius > 0.5 {
+@if(VERTEX_OUTPUT_INSTANCE_INDEX) {
+                let mesh_origin = mesh_functions::get_world_from_local(in.instance_index)[3].xyz;
+                let delta = clamp(
+                    in.world_position.xyz - mesh_origin,
+                    vec3<f32>(-hull_radius),
+                    vec3<f32>(hull_radius),
+                );
+                lg_spatial_scale = clamp(1.0 + dot((*q3).exp_lg_grad.xyz, delta), 0.35, 1.85);
+}
+            }
+            // Enforce readable minimum combat silhouette floor (`0.038` linear ~= `0.22` sRGB)
+            // even on the shadowed side of a spatial gradient.
+            let lg_amb = max((*q3).exp_lg_ambient.rgb * lg_spatial_scale, vec3<f32>(0.038));
+            let lg_dir_col = (*q3).exp_lg_directed.rgb * lg_spatial_scale;
             // Clamped Lambert (`RB_CalcDiffuseColor`) so shadow faces stay deep and saturated
             // instead of washing out under a half-Lambert floor.
             let ndl = clamp(dot(pbr_input.N, lg_dir), 0.0, 1.0);
-            var lg_is_unlit = true;
-@if(!PREPASS_PIPELINE) {
-            lg_is_unlit = (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) != 0u
+            let lg_is_unlit = (pbr_input.material.flags & pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT) != 0u
                 || et_gamma_light;
-}
             if lg_is_unlit {
                 // Viewmodels (`unlit = true`) and Classic gamma-lit paths modulate albedo directly.
                 let lg_diffuse = clamp(
-                    (*q3).exp_lg_ambient.rgb + (*q3).exp_lg_directed.rgb * ndl,
+                    lg_amb + lg_dir_col * ndl,
                     vec3<f32>(0.045),
                     vec3<f32>(1.0),
                 );
@@ -2233,37 +2359,71 @@ fn fragment(
                 );
             } else {
                 // Lit PBR dynamic models (characters, vehicles, crates, props): feed the BSP
-                // lightgrid as diffuse irradiance in the exact same exposure space as baked BSP
-                // wall lightmaps, and suppress Bevy's flat `GlobalAmbientLight` (matching
-                // `ambient.affects_lightmapped_meshes = false` on lightmapped walls) so dark
-                // uniform/vehicle paint colors are never washed out by a 900-lux ambient veil.
+                // lightgrid irradiance volume as diffuse GI in the exact same exposure space as
+                // baked BSP wall lightmaps, and suppress Bevy's flat `GlobalAmbientLight`
+                // (matching `ambient.affects_lightmapped_meshes = false` on lightmapped walls)
+                // so dark uniform/vehicle paint colors never wash out in bunkers.
                 use_lg_irradiance = true;
                 pbr_input.diffuse_occlusion = vec3<f32>(0.0);
-                let lg_lum = dot(
-                    (*q3).exp_lg_ambient.rgb + (*q3).exp_lg_directed.rgb * 0.5,
-                    vec3<f32>(0.2126, 0.7152, 0.0722),
-                );
-                pbr_input.specular_occlusion *= clamp(lg_lum * 1.4, 0.10, 1.0);
-                // Enhanced/Ultra pair baked lightgrid bounce with the real-time CSM sun (~0.52
-                // linear on sunlit faces, 0 in shadow), so weight `lg_directed` to avoid
-                // double-counting sunlight while preserving indoor lamp directionality. Classic
-                // uses a dim 0.35x sun and relies primarily on baked `lg_directed`.
-                let dir_weight = select(0.40, 0.82, ((*q3).flags & Q3_FLAG_SDR_GRADING) != 0u);
-                lg_irradiance = (*q3).exp_lg_ambient.rgb + (*q3).exp_lg_directed.rgb * (dir_weight * ndl);
+                lg_local_baked = lg_amb + lg_dir_col * 0.5;
+                lg_lum = dot(lg_local_baked, vec3<f32>(0.2126, 0.7152, 0.0722));
+                // Subtle hemisphere bounce preserves 3D upper/lower form in shadow without lifting
+                // shadows into a flat ambient veil.
+                let hemi_bounce = mix(0.88, 1.08, clamp(pbr_input.N.y * 0.5 + 0.5, 0.0, 1.0));
+                // Couple lightgrid directed light with real-time CSM sun (#12): when `lg_dir`
+                // aligns with `q3map_sun` outdoors, weight `lg_directed` conservatively to avoid
+                // double-counting direct sunlight; for indoor lamps perpendicular/opposed to the
+                // sun, preserve fuller baked directionality. Classic SDR relies on baked directed.
+                var dir_weight = 0.52;
+                if ((*q3).flags & Q3_FLAG_SDR_GRADING) != 0u {
+                    dir_weight = 0.82;
+                } else if (*q3).exp_sun_dir.w > 0.5 {
+                    let sun_align = clamp(dot(lg_dir, (*q3).exp_sun_dir.xyz), 0.0, 1.0);
+                    dir_weight = mix(0.72, 0.36, sun_align);
+                }
+                lg_irradiance = lg_amb * hemi_bounce + lg_dir_col * (dir_weight * ndl);
             }
         }
 
-        // #188 Attenuate the (camera-global) sky environment probe by local baked light: metal
-        // props and glass in dark bunkers stop glowing, and the IBL metalness boost of baked-lit
-        // metal falls back to the safe non-IBL value (`0.3 / 0.85` of the boost) in the dark.
+        // #188 / #10 / #12 HDR Sky IBL specular occlusion + sheltered interior probe bounce.
+        // Outdoor sky IBL stays specular-only on lightmapped walls (via `affects_lightmapped_mesh_diffuse
+        // = false`) and lightgrid-shaded models (`diffuse_occlusion = 0`), while `ibl_w` suppresses
+        // outdoor sky reflections inside bunkers/tunnels and crossfades to warm/cool interior bounce.
         if is_pbr_lit && (exp_flags & Q3_EXP_IBL) != 0u {
-            // Specular only: environment diffuse never reaches lightmapped surfaces (the lightmap
-            // wins in `apply_pbr_lighting`) and is already darkened by the lightgrid tint on models,
-            // while `diffuse_occlusion` would also dim `AmbientLight` (player readability).
-            pbr_input.specular_occlusion *= ibl_w;
-            if ((*q3).exp_info.z & Q3_META_BAKED_METAL) != 0u {
-                pbr_input.material.metallic *= mix(0.3 / 0.85, 1.0, ibl_w);
+            if lg_local_baked.x >= 0.0 {
+                ibl_w = q3_ibl_local_weight(
+                    pbr_input.lightmap_light,
+                    vcol.rgb,
+                    in.world_position.xyz,
+                    pbr_input.world_normal,
+                    lg_local_baked,
+                );
             }
+            pbr_input.specular_occlusion = base_spec_occ * ibl_w;
+            if ((*q3).flags & Q3_FLAG_IS_WATER) == 0u {
+                let local_baked = q3_local_baked_light(
+                    pbr_input.lightmap_light,
+                    vcol.rgb,
+                    lg_local_baked,
+                );
+                let n_detail = q3_safe_normalize(pbr_input.N, vec3<f32>(0.0, 1.0, 0.0));
+                let view_dir = q3_safe_normalize(pbr_input.V, n_detail);
+                interior_ibl_spec = q3_interior_ibl_specular(
+                    n_detail,
+                    view_dir,
+                    pbr_input.material.perceptual_roughness,
+                    pbr_input.material.metallic,
+                    pbr_input.material.base_color.rgb,
+                    pbr_input.material.reflectance,
+                    (*q3).exp_interior_probe.rgb,
+                    local_baked,
+                    (*q3).exp_params.w,
+                    1.0 - ibl_w,
+                    base_spec_occ,
+                );
+            }
+        } else if use_lg_irradiance && lg_lum >= 0.0 {
+            pbr_input.specular_occlusion = base_spec_occ * clamp(lg_lum * 1.4, 0.10, 1.0);
         }
     }
 
@@ -2360,7 +2520,7 @@ fn fragment(
                 pbr_input.material.metallic,
                 pbr_input.material.base_color.rgb,
                 pbr_input.material.reflectance,
-            ) * pbr_input.specular_occlusion;
+            ) * base_spec_occ;
         }
     }
 }
@@ -2389,9 +2549,21 @@ fn fragment(
     apply_decals(&pbr_input);
 
 @if(PREPASS_PIPELINE) {
+    var deferred_extra = vec3<f32>(0.0);
     if any(deluxe_spec > vec3<f32>(0.0)) {
+        deferred_extra += deluxe_spec * view.exposure;
+    }
+    if any(interior_ibl_spec > vec3<f32>(0.0)) {
+        deferred_extra += interior_ibl_spec;
+    }
+    if use_lg_irradiance {
+        let lg_diffuse_color =
+            pbr_input.material.base_color.rgb * (1.0 - pbr_input.material.metallic);
+        deferred_extra += lg_diffuse_color * lg_irradiance * overbright_lin * et_unit_light;
+    }
+    if any(deferred_extra > vec3<f32>(0.0)) {
         pbr_input.material.emissive = vec4<f32>(
-            pbr_input.material.emissive.rgb + deluxe_spec * view.exposure,
+            pbr_input.material.emissive.rgb + deferred_extra,
             pbr_input.material.emissive.a,
         );
     }
@@ -2406,6 +2578,12 @@ fn fragment(
         if any(deluxe_spec > vec3<f32>(0.0)) {
             out.color = vec4<f32>(
                 out.color.rgb + deluxe_spec * view.exposure,
+                out.color.a,
+            );
+        }
+        if any(interior_ibl_spec > vec3<f32>(0.0)) {
+            out.color = vec4<f32>(
+                out.color.rgb + interior_ibl_spec,
                 out.color.a,
             );
         }

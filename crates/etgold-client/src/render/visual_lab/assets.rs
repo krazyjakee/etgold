@@ -26,11 +26,16 @@ use super::{
     canonical_map_stem,
 };
 use crate::render::bsp_loader::{LoadedMapAssets, MapVfsResource, decode_rgba_from_vfs};
-use crate::render::coords::et_to_bevy_normal;
+use crate::render::coords::{et_to_bevy_normal, et_to_bevy_pos};
 use crate::render::fog::GlobalFogState;
-use crate::render::lighting::{f32_to_f16_bits, find_map_sun_light};
+use crate::render::lighting::{
+    DEFAULT_LIGHTMAP_OVERBRIGHT, f32_to_f16_bits, find_map_sun_light,
+    sun_base_illuminance_from_intensity,
+};
 use crate::render::presets::RenderSettings;
-use crate::render::sky::{PrefetchedSkyFarbox, SkyPortalState, select_sky_shader};
+use crate::render::sky::{
+    PrefetchedSkyFarbox, SkyPortalState, select_sky_shader, sky_cloud_stages,
+};
 use crate::vfx::weather::build_weather_ceiling_texture;
 use crate::vfx::{HanabiTextureBindGeneration, SkyCeilingMap, WeatherConfig, WeatherKind};
 
@@ -48,10 +53,14 @@ pub const ALLOWED_PBR_SIDECAR_SUFFIXES: [&str; 6] = ["_n", "_r", "_m", "_h", "_a
 /// Subdirectory under `fs_homepath` scanned for user-installed cosmetic PBR sidecar packs (`#202`).
 pub const PBR_SIDECAR_SUBDIR: &str = "etgold_pbr";
 
+/// Default linear interior reflection probe bounce radiance for sheltered bunkers/tunnels when
+/// no BSP lightgrid is available (`#10`).
+pub const DEFAULT_INTERIOR_PROBE_RADIANCE: Vec3 = Vec3::new(0.08, 0.075, 0.068);
+
 /// Runtime GPU textures and metadata owned by Visual Lab across the active map.
 #[derive(Resource, Debug, Clone)]
 pub struct VisualLabRuntimeAssets {
-    /// Synthesized sky cubemap for `GeneratedEnvironmentMapLight` (`#188`).
+    /// Synthesized HDR sky cubemap for `GeneratedEnvironmentMapLight` (`#188`, `#10`).
     pub ibl_cubemap: Option<Handle<Image>>,
     /// Which probe mode produced [`Self::ibl_cubemap`].
     pub ibl_mode: IblProbeMode,
@@ -59,8 +68,13 @@ pub struct VisualLabRuntimeAssets {
     pub sky_reflect_tint: Vec3,
     /// Map-matched horizon haze tint (linear RGB) for sky atmosphere blending (`#201`).
     pub sky_horizon_tint: Vec3,
+    /// Map-derived warm/cool low-frequency interior reflection probe bounce radiance (linear RGB)
+    /// from sheltered BSP lightgrid cells (`#10`).
+    pub interior_probe_radiance: Vec3,
     /// Whether the loaded map defines an explicit `q3map_sun` / `q3map_sunExt`.
     pub has_sun: bool,
+    /// Raw `q3map_sun` / `q3map_sunExt` intensity for HDR sun-lobe calibration (`#10`).
+    pub sun_intensity: f32,
     /// Normalized direction toward the sun in Bevy Y-up space.
     pub sun_dir_bevy: Vec3,
     /// Normalized direction toward the sun in ET Z-up space.
@@ -115,7 +129,9 @@ impl Default for VisualLabRuntimeAssets {
             ibl_mode: IblProbeMode::Off,
             sky_reflect_tint: Vec3::new(0.55, 0.72, 0.88),
             sky_horizon_tint: Vec3::new(0.55, 0.65, 0.78),
+            interior_probe_radiance: DEFAULT_INTERIOR_PROBE_RADIANCE,
             has_sun: false,
+            sun_intensity: 0.0,
             sun_dir_bevy: Vec3::new(0.4, 0.85, 0.35).normalize(),
             sun_dir_et: Vec3::new(0.45, 0.35, 0.82).normalize(),
             sun_color_linear: Vec3::ONE,
@@ -480,8 +496,16 @@ pub fn resolve_cosmetic_sidecar_with_packs(
     packs.and_then(|p| p.resolve(texture_path, suffix))
 }
 
-/// Power-of-two edge size for runtime sky IBL cubemaps (fast CPU build + GPU prefiltering).
-const IBL_CUBEMAP_FACE_SIZE: u32 = 32;
+/// Power-of-two edge size for runtime HDR sky IBL cubemaps (`64×64×6` `Rgba16Float`, `#10`):
+/// fast CPU synthesis (~196 KiB) with crisp GPU GGX prefiltering for metallic reflections.
+pub const IBL_CUBEMAP_FACE_SIZE: u32 = 64;
+
+/// Maximum linear HDR radiance encoded into sky IBL cubemap texels (prevents f16 overflow or
+/// fireflies during GPU GGX prefiltering).
+const IBL_HDR_MAX_RADIANCE: f32 = 32.0;
+
+/// Reference daylight illuminance matching `lighting::REFERENCE_SUN_BASE_LUX` (`1_650` lux).
+const IBL_REFERENCE_SUN_LUX: f32 = 1_650.0;
 
 fn srgb_u8_to_linear(v: u8) -> f32 {
     let x = f32::from(v) / 255.0;
@@ -492,14 +516,64 @@ fn srgb_u8_to_linear(v: u8) -> f32 {
     }
 }
 
-fn linear_to_srgb_u8(v: f32) -> u8 {
-    let x = v.clamp(0.0, 1.0);
-    let s = if x <= 0.0031308 {
-        x * 12.92
-    } else {
-        1.055 * x.powf(1.0 / 2.4) - 0.055
+/// Smooth Hermite interpolation mirroring WGSL `smoothstep`.
+#[inline]
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0).max(1e-6)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Appends one linear HDR RGB texel as `Rgba16Float` (little-endian half floats, alpha = `1.0`).
+#[inline]
+fn push_f16_rgba(bytes: &mut Vec<u8>, rgb: Vec3) {
+    let sanitize = |c: f32| {
+        if c.is_finite() {
+            c.clamp(0.0, IBL_HDR_MAX_RADIANCE)
+        } else {
+            0.0
+        }
     };
-    (s * 255.0).round().clamp(0.0, 255.0) as u8
+    let one = f32_to_f16_bits(1.0);
+    for bits in [
+        f32_to_f16_bits(sanitize(rgb.x)),
+        f32_to_f16_bits(sanitize(rgb.y)),
+        f32_to_f16_bits(sanitize(rgb.z)),
+        one,
+    ] {
+        bytes.extend_from_slice(&bits.to_le_bytes());
+    }
+}
+
+/// Calibrates the HDR sun disk peak radiance injected into the sky IBL cubemap from a map's raw
+/// `q3map_sun` / `q3map_sunExt` intensity (`#10`).
+///
+/// Uses [`sun_base_illuminance_from_intensity`] so desert maps (`oasis = 180` -> `~10.0` linear)
+/// produce crisp, sparkling HDR specular highlights on bare steel while stormy night maps
+/// (`radar = 10` -> `~0.57` linear) stay moody and restrained.
+#[must_use]
+pub fn hdr_sun_radiance_scale(raw_sun_intensity: f32) -> f32 {
+    let rel = (sun_base_illuminance_from_intensity(raw_sun_intensity) / IBL_REFERENCE_SUN_LUX)
+        .clamp(0.08, 1.80);
+    (rel.powf(1.35) * 8.0).clamp(0.45, 16.0)
+}
+
+/// Evaluates the HDR solar disk + atmospheric corona radiance added to a cubemap direction `dir`.
+#[inline]
+fn eval_hdr_sun_radiance(dir: Vec3, sun: Vec3, sun_color_linear: Vec3, sun_hdr_scale: f32) -> Vec3 {
+    let scale = if sun_hdr_scale.is_finite() {
+        sun_hdr_scale.clamp(0.0, 20.0)
+    } else {
+        0.0
+    };
+    if scale <= 1e-4 {
+        return Vec3::ZERO;
+    }
+    let cos_a = dir.dot(sun).max(0.0);
+    // Compact ~3.5° solar disk (cleanly resolved on a 64×64 cubemap face without aliasing)
+    // plus soft atmospheric forward-scattering corona so rough metals show a warm sheen too.
+    let disk = smoothstep(0.9965, 0.9992, cos_a);
+    let corona = cos_a.powf(96.0) * 0.28 + cos_a.powf(14.0) * 0.06;
+    sun_color_linear.max(Vec3::ZERO) * (disk * scale + corona * (scale * 0.45 + 0.35))
 }
 
 /// Evaluates the direction vector in Bevy Y-up space for cubemap `layer` (`0..6`:
@@ -517,8 +591,63 @@ fn cubemap_layer_dir_bevy(layer: usize, u: f32, v: f32) -> Vec3 {
     raw.normalize_or_zero()
 }
 
+/// Bilinear linear-RGB sample from an [`RgbaImage`] with either clamped or wrapped UVs.
+fn sample_rgba_linear_bilinear(img: &RgbaImage, u: f32, v: f32, wrap: bool) -> Vec3 {
+    let w = img.width();
+    let h = img.height();
+    if w == 0 || h == 0 {
+        return Vec3::splat(0.18);
+    }
+    let (fu, fv) = if wrap {
+        (
+            u.rem_euclid(1.0) * w as f32 - 0.5,
+            v.rem_euclid(1.0) * h as f32 - 0.5,
+        )
+    } else {
+        (
+            u.clamp(0.0, 1.0) * (w.saturating_sub(1)) as f32,
+            v.clamp(0.0, 1.0) * (h.saturating_sub(1)) as f32,
+        )
+    };
+    let ix0 = fu.floor() as i32;
+    let iy0 = fv.floor() as i32;
+    let fx = fu - ix0 as f32;
+    let fy = fv - iy0 as f32;
+    let coord = |i: i32, limit: u32| -> u32 {
+        if wrap {
+            i.rem_euclid(limit as i32) as u32
+        } else {
+            i.clamp(0, limit.saturating_sub(1) as i32) as u32
+        }
+    };
+    let px = |x: i32, y: i32| -> Vec3 {
+        let p = img.get_pixel(coord(x, w), coord(y, h));
+        Vec3::new(
+            srgb_u8_to_linear(p[0]),
+            srgb_u8_to_linear(p[1]),
+            srgb_u8_to_linear(p[2]),
+        )
+    };
+    let c00 = px(ix0, iy0);
+    let c10 = px(ix0 + 1, iy0);
+    let c01 = px(ix0, iy0 + 1);
+    let c11 = px(ix0 + 1, iy0 + 1);
+    c00.lerp(c10, fx).lerp(c01.lerp(c11, fx), fy)
+}
+
+/// Samples a Q3 curved cloud-dome texture for an upper-hemisphere Bevy direction
+/// (`dir_bevy.y > 0`) so skyboxless cloud maps (`railgun`, `radar`, `fueldump`) produce rich
+/// cloud reflections (`#10`).
+fn sample_cloud_dome(img: &RgbaImage, dir_bevy: Vec3) -> Vec3 {
+    let elev = dir_bevy.y.max(0.0);
+    let denom = elev + 0.35;
+    let u = (dir_bevy.x / denom) * 0.45 + 0.5;
+    let v = (-dir_bevy.z / denom) * 0.45 + 0.5;
+    sample_rgba_linear_bilinear(img, u, v, true)
+}
+
 /// Samples the 6-face ET Z-up farbox array (in `SKYBOX_SUFFIXES` order:
-/// `rt, bk, lf, ft, up, dn`) for a direction vector in ET Z-up space.
+/// `rt, bk, lf, ft, up, dn`) for a direction vector in ET Z-up space using bilinear filtering.
 fn sample_et_farbox(faces: &[Option<RgbaImage>; 6], dir_et: Vec3) -> Vec3 {
     let d = dir_et.normalize_or_zero();
     let a = d.abs();
@@ -550,16 +679,7 @@ fn sample_et_farbox(faces: &[Option<RgbaImage>; 6], dir_et: Vec3) -> Vec3 {
     };
     let u = ((s + 1.0) * 0.5).clamp(0.0, 1.0);
     let v = (1.0 - (t + 1.0) * 0.5).clamp(0.0, 1.0);
-    let px = ((u * (img.width().saturating_sub(1)) as f32).round() as u32)
-        .min(img.width().saturating_sub(1));
-    let py = ((v * (img.height().saturating_sub(1)) as f32).round() as u32)
-        .min(img.height().saturating_sub(1));
-    let p = img.get_pixel(px, py);
-    Vec3::new(
-        srgb_u8_to_linear(p[0]),
-        srgb_u8_to_linear(p[1]),
-        srgb_u8_to_linear(p[2]),
-    )
+    sample_rgba_linear_bilinear(img, u, v, false)
 }
 
 fn finalize_cubemap_image(data: Vec<u8>, size: u32, label: &str) -> Image {
@@ -571,7 +691,7 @@ fn finalize_cubemap_image(data: Vec<u8>, size: u32, label: &str) -> Image {
         },
         TextureDimension::D2,
         data,
-        TextureFormat::Rgba8UnormSrgb,
+        TextureFormat::Rgba16Float,
         RenderAssetUsages::default(),
     );
     image.texture_view_descriptor = Some(TextureViewDescriptor {
@@ -591,23 +711,27 @@ fn finalize_cubemap_image(data: Vec<u8>, size: u32, label: &str) -> Image {
     image
 }
 
-/// Builds a 6-layer Bevy Y-up cubemap [`Image`] from an ET `skyParms` farbox, returning
+/// Builds a 6-layer `64×64` `Rgba16Float` HDR Bevy Y-up cubemap [`Image`] from an ET `skyParms`
+/// farbox (with optional cloud-dome blend and calibrated HDR sun disk/corona, `#10`), returning
 /// `(cubemap_image, avg_upper_sky_linear, avg_horizon_linear)`.
 #[must_use]
-pub fn build_sky_ibl_cubemap_from_farbox(
+pub fn build_sky_ibl_cubemap_from_farbox_hdr(
     faces: &[Option<RgbaImage>; 6],
+    cloud_layer: Option<&RgbaImage>,
     sun_dir_bevy: Option<Vec3>,
     sun_color_linear: Vec3,
+    sun_hdr_scale: f32,
 ) -> Option<(Image, Vec3, Vec3)> {
     if faces.iter().all(Option::is_none) {
         return None;
     }
     let size = IBL_CUBEMAP_FACE_SIZE;
-    let mut bytes = Vec::with_capacity((size * size * 6 * 4) as usize);
+    let mut bytes = Vec::with_capacity((size * size * 6 * 8) as usize);
     let mut upper_sum = Vec3::ZERO;
     let mut upper_count = 0.0_f32;
     let mut horizon_sum = Vec3::ZERO;
     let mut horizon_count = 0.0_f32;
+    let sun_norm = sun_dir_bevy.map(|s| s.normalize_or(Vec3::Y));
 
     for layer in 0..6 {
         for y in 0..size {
@@ -616,25 +740,31 @@ pub fn build_sky_ibl_cubemap_from_farbox(
                 let u = ((x as f32 + 0.5) / size as f32) * 2.0 - 1.0;
                 let dir_bevy = cubemap_layer_dir_bevy(layer, u, v);
                 let dir_et = Vec3::new(dir_bevy.x, -dir_bevy.z, dir_bevy.y);
-                let mut col = sample_et_farbox(faces, dir_et);
-                if let Some(sun) = sun_dir_bevy {
-                    let lobe = dir_bevy.dot(sun).max(0.0).powf(48.0);
-                    col += sun_color_linear * lobe * 0.65;
+                let mut base_col = sample_et_farbox(faces, dir_et);
+                if let Some(clouds) = cloud_layer
+                    && dir_bevy.y > 0.02
+                {
+                    let cloud_col = sample_cloud_dome(clouds, dir_bevy);
+                    let cloud_w = smoothstep(0.02, 0.35, dir_bevy.y) * 0.25;
+                    base_col = base_col.lerp(cloud_col.max(base_col), cloud_w);
                 }
+                let mut hdr_col = base_col;
+                if let Some(sun) = sun_norm {
+                    hdr_col +=
+                        eval_hdr_sun_radiance(dir_bevy, sun, sun_color_linear, sun_hdr_scale);
+                }
+                // Keep diffuse water/horizon tints grounded to sky-dome radiance (excluding the
+                // intense solar disk spike so water reflections keep natural sky hue).
+                let tint_sample = base_col.clamp(Vec3::ZERO, Vec3::ONE);
                 if dir_bevy.y > 0.15 {
-                    upper_sum += col;
+                    upper_sum += tint_sample;
                     upper_count += 1.0;
                 }
                 if dir_bevy.y.abs() <= 0.2 {
-                    horizon_sum += col;
+                    horizon_sum += tint_sample;
                     horizon_count += 1.0;
                 }
-                bytes.extend_from_slice(&[
-                    linear_to_srgb_u8(col.x),
-                    linear_to_srgb_u8(col.y),
-                    linear_to_srgb_u8(col.z),
-                    255,
-                ]);
+                push_f16_rgba(&mut bytes, hdr_col);
             }
         }
     }
@@ -656,18 +786,42 @@ pub fn build_sky_ibl_cubemap_from_farbox(
     ))
 }
 
-/// Builds a conservative fallback hemisphere cubemap for custom maps that lack a 6-face farbox
-/// (indoor-only maps, cloud-only skies, or `CS_SKYBOXORG` sky portals).
+/// Builds a 6-layer `64×64` `Rgba16Float` HDR Bevy Y-up cubemap [`Image`] from an ET `skyParms`
+/// farbox using reference daylight sun calibration, returning
+/// `(cubemap_image, avg_upper_sky_linear, avg_horizon_linear)`.
 #[must_use]
-pub fn build_fallback_hemisphere_cubemap(
+pub fn build_sky_ibl_cubemap_from_farbox(
+    faces: &[Option<RgbaImage>; 6],
+    sun_dir_bevy: Option<Vec3>,
+    sun_color_linear: Vec3,
+) -> Option<(Image, Vec3, Vec3)> {
+    build_sky_ibl_cubemap_from_farbox_hdr(
+        faces,
+        None,
+        sun_dir_bevy,
+        sun_color_linear,
+        hdr_sun_radiance_scale(150.0),
+    )
+}
+
+/// Builds a `64×64` `Rgba16Float` HDR fallback hemisphere cubemap for maps that lack a 6-face
+/// farbox (cloud-only skies like `railgun`/`radar`/`fueldump`, `CS_SKYBOXORG` sky portals, or
+/// indoor-only custom maps, `#10`).
+#[must_use]
+pub fn build_fallback_hemisphere_cubemap_hdr(
     zenith_linear: Vec3,
     horizon_linear: Vec3,
     ground_linear: Vec3,
+    cloud_layer: Option<&RgbaImage>,
     sun_dir_bevy: Option<Vec3>,
     sun_color_linear: Vec3,
+    sun_hdr_scale: f32,
 ) -> (Image, Vec3) {
     let size = IBL_CUBEMAP_FACE_SIZE;
-    let mut bytes = Vec::with_capacity((size * size * 6 * 4) as usize);
+    let mut bytes = Vec::with_capacity((size * size * 6 * 8) as usize);
+    let sun_norm = sun_dir_bevy.map(|s| s.normalize_or(Vec3::Y));
+    let mut upper_sum = Vec3::ZERO;
+    let mut upper_count = 0.0_f32;
 
     for layer in 0..6 {
         for y in 0..size {
@@ -676,30 +830,68 @@ pub fn build_fallback_hemisphere_cubemap(
                 let u = ((x as f32 + 0.5) / size as f32) * 2.0 - 1.0;
                 let dir = cubemap_layer_dir_bevy(layer, u, v);
                 let mut col = if dir.y >= 0.0 {
-                    horizon_linear.lerp(zenith_linear, dir.y.powf(0.65))
+                    // Physical sky gradient with subtle horizon scattering band.
+                    let grad = horizon_linear.lerp(zenith_linear, dir.y.powf(0.62));
+                    let horizon_band = (1.0 - dir.y).powf(4.0) * 0.18;
+                    grad + horizon_linear * horizon_band
                 } else {
-                    horizon_linear.lerp(ground_linear, (-dir.y).powf(0.5))
+                    horizon_linear.lerp(ground_linear, (-dir.y).powf(0.48))
                 };
-                if let Some(sun) = sun_dir_bevy {
-                    let lobe = dir.dot(sun).max(0.0).powf(32.0);
-                    col += sun_color_linear * lobe * 0.45;
+                if let Some(clouds) = cloud_layer
+                    && dir.y > 0.02
+                {
+                    let cloud_col = sample_cloud_dome(clouds, dir);
+                    // Preserve map brightness calibration: modulate sky luminance with cloud
+                    // contrast so stormy night clouds stay dark while overcast clouds stay rich.
+                    let dome_scale = (horizon_linear.max(zenith_linear) * 1.45)
+                        .clamp(Vec3::splat(0.06), Vec3::splat(1.2));
+                    let cloud_hdr = cloud_col * dome_scale;
+                    let cloud_w = smoothstep(0.02, 0.32, dir.y) * 0.55;
+                    col = col.lerp(cloud_hdr.max(col * 0.65), cloud_w);
                 }
-                bytes.extend_from_slice(&[
-                    linear_to_srgb_u8(col.x),
-                    linear_to_srgb_u8(col.y),
-                    linear_to_srgb_u8(col.z),
-                    255,
-                ]);
+                if dir.y > 0.15 {
+                    upper_sum += col.clamp(Vec3::ZERO, Vec3::ONE);
+                    upper_count += 1.0;
+                }
+                if let Some(sun) = sun_norm {
+                    col += eval_hdr_sun_radiance(dir, sun, sun_color_linear, sun_hdr_scale);
+                }
+                push_f16_rgba(&mut bytes, col);
             }
         }
     }
 
-    let sky_tint = horizon_linear
-        .lerp(zenith_linear, 0.5)
-        .clamp(Vec3::splat(0.04), Vec3::ONE);
+    let sky_tint = if cloud_layer.is_some() && upper_count > 0.0 {
+        (upper_sum / upper_count).clamp(Vec3::splat(0.04), Vec3::ONE)
+    } else {
+        horizon_linear
+            .lerp(zenith_linear, 0.5)
+            .clamp(Vec3::splat(0.04), Vec3::ONE)
+    };
     (
         finalize_cubemap_image(bytes, size, "etgold_sky_ibl_fallback"),
         sky_tint,
+    )
+}
+
+/// Builds a conservative `64×64` `Rgba16Float` HDR fallback hemisphere cubemap for custom maps
+/// that lack a 6-face farbox using reference daylight sun calibration.
+#[must_use]
+pub fn build_fallback_hemisphere_cubemap(
+    zenith_linear: Vec3,
+    horizon_linear: Vec3,
+    ground_linear: Vec3,
+    sun_dir_bevy: Option<Vec3>,
+    sun_color_linear: Vec3,
+) -> (Image, Vec3) {
+    build_fallback_hemisphere_cubemap_hdr(
+        zenith_linear,
+        horizon_linear,
+        ground_linear,
+        None,
+        sun_dir_bevy,
+        sun_color_linear,
+        hdr_sun_radiance_scale(150.0),
     )
 }
 
@@ -788,6 +980,110 @@ pub fn ensure_neutral_fallback_image(
     let handle = images.add(image);
     runtime.neutral_fallback = Some(handle.clone());
     handle
+}
+
+/// Hue-preserving overbright linear decode for a lightgrid RGB8 colour (matching ET's
+/// `R_ColorShiftLightingBytes` at `DEFAULT_LIGHTMAP_OVERBRIGHT`), used to calibrate interior
+/// reflection probe radiance so warm tungsten bunkers stay warm and cool moonlit bunkers cool.
+#[inline]
+fn lightgrid_rgb8_to_linear(rgb: [u8; 3]) -> Vec3 {
+    let mut c = Vec3::new(
+        f32::from(rgb[0]) * DEFAULT_LIGHTMAP_OVERBRIGHT / 255.0,
+        f32::from(rgb[1]) * DEFAULT_LIGHTMAP_OVERBRIGHT / 255.0,
+        f32::from(rgb[2]) * DEFAULT_LIGHTMAP_OVERBRIGHT / 255.0,
+    );
+    let max_c = c.max_element();
+    if max_c > 1.0 {
+        c /= max_c;
+    }
+    let to_lin = |v: f32| v.clamp(0.0, 1.0).powf(2.2);
+    Vec3::new(to_lin(c.x), to_lin(c.y), to_lin(c.z))
+}
+
+/// Derives a map-matched warm/cool low-frequency **interior reflection probe bounce radiance**
+/// (linear RGB, `#10`) from sheltered/indoor BSP `LUMP_LIGHTGRID` cells so metallic surfaces inside
+/// dark bunkers and tunnels reflect the bunker's ambient lighting instead of turning pitch black
+/// or leaking outdoor daytime sky reflections.
+///
+/// Prefers cells explicitly sheltered beneath `ceiling` (`SkyCeilingMap`) when available, falling
+/// back to the lower-luminance indoor subset of the lightgrid (excluding solid/unlit zero voxels).
+#[must_use]
+pub fn derive_interior_probe_radiance(bsp: &BspMap, ceiling: Option<&SkyCeilingMap>) -> Vec3 {
+    let grid = &bsp.light_grid;
+    if grid.cells.is_empty() {
+        return DEFAULT_INTERIOR_PROBE_RADIANCE;
+    }
+    let [bx, by, bz] = grid.bounds;
+    let total = grid.cells.len();
+    let step = (total / 512).max(1);
+    let has_ceiling = ceiling.is_some_and(|c| c.dimensions().0 > 0 && c.dimensions().1 > 0);
+    let lum_w = Vec3::new(0.2126, 0.7152, 0.0722);
+
+    let mut sheltered_sum = Vec3::ZERO;
+    let mut sheltered_count = 0.0_f32;
+    let mut dim_sum = Vec3::ZERO;
+    let mut dim_count = 0.0_f32;
+    let mut all_sum = Vec3::ZERO;
+    let mut all_count = 0.0_f32;
+
+    let slice_xy = bx.saturating_mul(by).max(1);
+    for idx in (0..total).step_by(step) {
+        let cell = &grid.cells[idx];
+        // Skip solid/unlit zero voxels inside walls so they never pull the probe to pure black.
+        if cell.ambient == [0, 0, 0] && cell.directed == [0, 0, 0] {
+            continue;
+        }
+        let amb = lightgrid_rgb8_to_linear(cell.ambient) * 0.5;
+        let dir = lightgrid_rgb8_to_linear(cell.directed);
+        let bounce = amb + dir * 0.22;
+        let lum = bounce.dot(lum_w);
+        all_sum += bounce;
+        all_count += 1.0;
+
+        if lum <= 0.32 {
+            dim_sum += bounce;
+            dim_count += 1.0;
+        }
+
+        if has_ceiling
+            && bx > 0
+            && by > 0
+            && bz > 0
+            && let Some(c) = ceiling
+        {
+            let gz = idx / slice_xy;
+            let rem = idx % slice_xy;
+            let gy = rem / bx;
+            let gx = rem % bx;
+            let et_pos = grid.origin
+                + glam::Vec3::new(
+                    gx as f32 * grid.cell_size.x,
+                    gy as f32 * grid.cell_size.y,
+                    gz as f32 * grid.cell_size.z,
+                );
+            let bevy_pos = et_to_bevy_pos(et_pos);
+            // Require meaningful roof clearance (> 16 units below ceiling) so courtyard ground
+            // cells don't count as sheltered bunker interiors.
+            if c.ceiling_height_at(bevy_pos.x, bevy_pos.z)
+                .is_some_and(|cy| bevy_pos.y < cy - 16.0)
+            {
+                sheltered_sum += bounce;
+                sheltered_count += 1.0;
+            }
+        }
+    }
+
+    let raw = if sheltered_count >= 2.0 {
+        sheltered_sum / sheltered_count
+    } else if dim_count >= 1.0 {
+        dim_sum / dim_count
+    } else if all_count >= 1.0 {
+        all_sum / all_count
+    } else {
+        return DEFAULT_INTERIOR_PROBE_RADIANCE;
+    };
+    // Calibrate into subtle low-frequency reflection bounce range while preserving warm/cool hue.
+    (raw * 0.42).clamp(Vec3::splat(0.025), Vec3::splat(0.28))
 }
 
 /// Estimates an average linear ambient tint from a map's BSP lightgrid (used to keep fallback IBL
@@ -903,6 +1199,10 @@ pub fn refresh_visual_lab_map_assets_system(
             runtime.ceiling_bounds = Vec4::ZERO;
             runtime.ceiling_valid = false;
         }
+        if let Some(bsp) = loaded_map.bsp.as_deref() {
+            runtime.interior_probe_radiance =
+                derive_interior_probe_radiance(bsp, ceiling.as_deref());
+        }
     }
 
     let eff =
@@ -916,7 +1216,9 @@ pub fn refresh_visual_lab_map_assets_system(
     let Some(bsp) = loaded_map.bsp.as_ref() else {
         runtime.ibl_cubemap = None;
         runtime.ibl_mode = IblProbeMode::Off;
+        runtime.interior_probe_radiance = DEFAULT_INTERIOR_PROBE_RADIANCE;
         runtime.has_sun = false;
+        runtime.sun_intensity = 0.0;
         state.ibl_bsp = None;
         state.last_raw_map_name = None;
         state.cached_map_stem.clear();
@@ -951,39 +1253,48 @@ pub fn refresh_visual_lab_map_assets_system(
         let sun_def = vfs_res
             .as_ref()
             .and_then(|res| find_map_sun_light(bsp, &res.shaders));
-        let (has_sun, sun_dir_et, sun_dir_bevy, sun_color_linear) = if let Some(sun) = sun_def {
-            let dir_et = sun.sun_direction_zup();
-            let dir_bevy = et_to_bevy_normal(dir_et).normalize_or(Vec3::Y);
-            let max_c = sun.color.x.max(sun.color.y).max(sun.color.z).max(1e-4);
-            let norm = if max_c > 1.0 {
-                sun.color / max_c
+        let (has_sun, sun_intensity, sun_dir_et, sun_dir_bevy, sun_color_linear) =
+            if let Some(sun) = sun_def {
+                let dir_et = sun.sun_direction_zup();
+                let dir_bevy = et_to_bevy_normal(dir_et).normalize_or(Vec3::Y);
+                let max_c = sun.color.x.max(sun.color.y).max(sun.color.z).max(1e-4);
+                let norm = if max_c > 1.0 {
+                    sun.color / max_c
+                } else {
+                    sun.color
+                };
+                let lin = Color::srgb(
+                    norm.x.clamp(0.0, 1.0),
+                    norm.y.clamp(0.0, 1.0),
+                    norm.z.clamp(0.0, 1.0),
+                )
+                .to_linear();
+                (
+                    true,
+                    if sun.intensity.is_finite() {
+                        sun.intensity.max(0.0)
+                    } else {
+                        150.0
+                    },
+                    Vec3::new(dir_et.x, dir_et.y, dir_et.z),
+                    dir_bevy,
+                    Vec3::new(lin.red, lin.green, lin.blue),
+                )
             } else {
-                sun.color
+                (
+                    false,
+                    0.0,
+                    Vec3::new(0.45, 0.35, 0.82).normalize(),
+                    Vec3::new(0.4, 0.85, 0.35).normalize(),
+                    Vec3::new(0.95, 0.92, 0.85),
+                )
             };
-            let lin = Color::srgb(
-                norm.x.clamp(0.0, 1.0),
-                norm.y.clamp(0.0, 1.0),
-                norm.z.clamp(0.0, 1.0),
-            )
-            .to_linear();
-            (
-                true,
-                Vec3::new(dir_et.x, dir_et.y, dir_et.z),
-                dir_bevy,
-                Vec3::new(lin.red, lin.green, lin.blue),
-            )
-        } else {
-            (
-                false,
-                Vec3::new(0.45, 0.35, 0.82).normalize(),
-                Vec3::new(0.4, 0.85, 0.35).normalize(),
-                Vec3::new(0.95, 0.92, 0.85),
-            )
-        };
         runtime.has_sun = has_sun;
+        runtime.sun_intensity = sun_intensity;
         runtime.sun_dir_et = sun_dir_et;
         runtime.sun_dir_bevy = sun_dir_bevy;
         runtime.sun_color_linear = sun_color_linear;
+        runtime.interior_probe_radiance = derive_interior_probe_radiance(bsp, ceiling.as_deref());
 
         // The previous map's probe is stale: rebuilt below if Visual Lab is active, otherwise
         // on the frame it is switched on.
@@ -1039,9 +1350,11 @@ pub fn refresh_visual_lab_map_assets_system(
     diag.sidecar_hits = runtime.sidecar_hits;
 }
 
-/// Synthesizes the map's sky probe (`#188`) into `runtime`: a cubemap of the `skyParms` farbox
-/// when its faces decode, else a conservative hemisphere calibrated to the map fog / sky fog and
-/// the average lightgrid (cloud-only, sky-portal and indoor-only custom maps).
+/// Synthesizes the map's HDR sky probe (`#188`, `#10`) into `runtime`: a `64×64` `Rgba16Float`
+/// cubemap of the `skyParms` farbox when its faces decode (with calibrated HDR sun disk), else a
+/// cloud-layer / calibrated hemisphere probe tuned to the map fog, sky fog, cloud dome, and
+/// average lightgrid (cloud-only maps like `railgun`/`radar`/`fueldump`, sky portals, and
+/// indoor-only custom maps).
 fn synthesize_sky_probe(
     bsp: &BspMap,
     vfs_res: Option<&MapVfsResource>,
@@ -1054,6 +1367,19 @@ fn synthesize_sky_probe(
     let has_sun = runtime.has_sun;
     let sun_dir_bevy = runtime.sun_dir_bevy;
     let sun_color_linear = runtime.sun_color_linear;
+    let sun_hdr_scale = if has_sun {
+        hdr_sun_radiance_scale(runtime.sun_intensity)
+    } else {
+        0.0
+    };
+    let cloud_layer = sky_def.and_then(|def| {
+        let res = vfs_res?;
+        sky_cloud_stages(def)
+            .into_iter()
+            .find_map(|st| st.map.as_ref()?.primary_texture())
+            .and_then(|path| decode_rgba_from_vfs(&res.vfs, path))
+    });
+
     let farbox_result = sky_def
         .and_then(|d| d.sky_parms.as_ref()?.farbox.as_deref())
         .and_then(|base| {
@@ -1069,10 +1395,12 @@ fn synthesize_sky_probe(
                     decode_rgba_from_vfs(&res.vfs, &paths[i])
                 }))
             })?;
-            build_sky_ibl_cubemap_from_farbox(
+            build_sky_ibl_cubemap_from_farbox_hdr(
                 &faces,
+                cloud_layer.as_ref(),
                 has_sun.then_some(sun_dir_bevy),
                 sun_color_linear,
+                sun_hdr_scale,
             )
         });
 
@@ -1082,7 +1410,8 @@ fn synthesize_sky_probe(
         runtime.sky_reflect_tint = sky_tint;
         runtime.sky_horizon_tint = horizon_tint;
     } else {
-        // Fallback hemisphere probe calibrated to fog / lightgrid so night & indoor maps stay dark.
+        // Fallback HDR hemisphere probe calibrated to fog / lightgrid / cloud dome so night &
+        // indoor maps stay dark while skyboxless cloud maps keep rich reflections.
         let lg_avg = average_lightgrid_linear(bsp).unwrap_or(Vec3::splat(0.18));
         let fog_col = fog_state
             .map
@@ -1103,12 +1432,14 @@ fn synthesize_sky_probe(
             (horizon * 0.85).clamp(Vec3::splat(0.03), Vec3::splat(0.6))
         };
         let ground = (lg_avg * 0.45).clamp(Vec3::splat(0.02), Vec3::splat(0.35));
-        let (cubemap, sky_tint) = build_fallback_hemisphere_cubemap(
+        let (cubemap, sky_tint) = build_fallback_hemisphere_cubemap_hdr(
             zenith,
             horizon,
             ground,
+            cloud_layer.as_ref(),
             has_sun.then_some(sun_dir_bevy),
             sun_color_linear,
+            sun_hdr_scale,
         );
         runtime.ibl_cubemap = Some(images.add(cubemap));
         runtime.ibl_mode = IblProbeMode::FallbackHemisphere;
@@ -1293,7 +1624,14 @@ mod tests {
             .resource::<Assets<Image>>()
             .get(h)
             .expect("image");
+        assert_eq!(img.texture_descriptor.size.width, IBL_CUBEMAP_FACE_SIZE);
+        assert_eq!(img.texture_descriptor.size.height, IBL_CUBEMAP_FACE_SIZE);
         assert_eq!(img.texture_descriptor.size.depth_or_array_layers, 6);
+        assert_eq!(img.texture_descriptor.format, TextureFormat::Rgba16Float);
+        assert_eq!(
+            img.data.as_ref().map(Vec::len),
+            Some((IBL_CUBEMAP_FACE_SIZE * IBL_CUBEMAP_FACE_SIZE * 6 * 8) as usize)
+        );
         assert_eq!(
             img.texture_view_descriptor
                 .as_ref()
@@ -1782,5 +2120,131 @@ mod tests {
         assert!(vfs.referenced_paks().is_empty());
 
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    fn cubemap_peak_linear_rgb(img: &Image) -> Vec3 {
+        let data = img.data.as_ref().expect("cubemap bytes");
+        let mut peak = Vec3::ZERO;
+        for px in data.chunks_exact(8) {
+            let r = f16_to_f32(u16::from_le_bytes([px[0], px[1]]));
+            let g = f16_to_f32(u16::from_le_bytes([px[2], px[3]]));
+            let b = f16_to_f32(u16::from_le_bytes([px[4], px[5]]));
+            let a = f16_to_f32(u16::from_le_bytes([px[6], px[7]]));
+            assert!(r.is_finite() && g.is_finite() && b.is_finite());
+            assert!((a - 1.0).abs() < 1e-3);
+            peak = peak.max(Vec3::new(r, g, b));
+        }
+        peak
+    }
+
+    #[test]
+    fn hdr_sky_cubemap_is_64x64_rgba16f_with_calibrated_sun_disk_radiance() {
+        assert_eq!(IBL_CUBEMAP_FACE_SIZE, 64);
+
+        let face = RgbaImage::from_pixel(16, 16, image::Rgba([90, 120, 175, 255]));
+        let faces: [Option<RgbaImage>; 6] = std::array::from_fn(|_| Some(face.clone()));
+        let sun_dir = Vec3::new(0.25, 0.85, 0.45).normalize();
+
+        // Blazing desert sun (Oasis, intensity 180): true HDR sun disk >> 1.0 linear.
+        let (oasis_cube, _, _) = build_sky_ibl_cubemap_from_farbox_hdr(
+            &faces,
+            None,
+            Some(sun_dir),
+            Vec3::new(1.0, 0.94, 0.82),
+            hdr_sun_radiance_scale(180.0),
+        )
+        .expect("oasis cubemap");
+        assert_eq!(oasis_cube.texture_descriptor.size.width, 64);
+        assert_eq!(oasis_cube.texture_descriptor.size.height, 64);
+        assert_eq!(oasis_cube.texture_descriptor.size.depth_or_array_layers, 6);
+        assert_eq!(
+            oasis_cube.texture_descriptor.format,
+            TextureFormat::Rgba16Float
+        );
+        let oasis_peak = cubemap_peak_linear_rgb(&oasis_cube);
+        assert!(
+            oasis_peak.x > 6.0 && oasis_peak.x > oasis_peak.z,
+            "desert sun disk must exceed HDR 1.0 with warm tint, got {oasis_peak:?}"
+        );
+
+        // Stormy night sky (Radar, intensity 10): moody and restrained compared to Oasis.
+        let (radar_cube, _) = build_fallback_hemisphere_cubemap_hdr(
+            Vec3::new(0.05, 0.06, 0.09),
+            Vec3::new(0.07, 0.08, 0.11),
+            Vec3::new(0.02, 0.02, 0.03),
+            Some(&RgbaImage::from_pixel(
+                16,
+                16,
+                image::Rgba([80, 95, 120, 255]),
+            )),
+            Some(sun_dir),
+            Vec3::new(0.75, 0.82, 1.0),
+            hdr_sun_radiance_scale(10.0),
+        );
+        assert_eq!(
+            radar_cube.texture_descriptor.format,
+            TextureFormat::Rgba16Float
+        );
+        assert_eq!(radar_cube.texture_descriptor.size.width, 64);
+        let radar_peak = cubemap_peak_linear_rgb(&radar_cube);
+        assert!(
+            radar_peak.max_element() < oasis_peak.max_element() * 0.25
+                && radar_peak.max_element() < 1.8,
+            "stormy night Radar HDR probe must stay moody/restrained, got {radar_peak:?}"
+        );
+    }
+
+    #[test]
+    fn interior_probe_radiance_tracks_sheltered_bunker_lightgrid_palette() {
+        // 2x1x1 lightgrid: x=0 is a warm tungsten bunker cell under a roof at Y=256; x=1 is a
+        // bright blue sunlit outdoor cell at ground Y=0.
+        let mut bsp = map("textures/skies/test_farbox", true, 0);
+        bsp.light_grid = LightGrid {
+            origin: glam::Vec3::new(0.0, 0.0, 0.0),
+            cell_size: glam::Vec3::new(64.0, 64.0, 128.0),
+            bounds: [4, 1, 1],
+            cells: vec![
+                LightGridCell {
+                    ambient: [70, 42, 18],
+                    directed: [55, 32, 12],
+                    lat_long: [0, 0],
+                },
+                LightGridCell {
+                    ambient: [65, 38, 16],
+                    directed: [50, 30, 12],
+                    lat_long: [0, 0],
+                },
+                LightGridCell {
+                    ambient: [140, 170, 220],
+                    directed: [200, 215, 250],
+                    lat_long: [0, 0],
+                },
+                LightGridCell {
+                    ambient: [140, 170, 220],
+                    directed: [200, 215, 250],
+                    lat_long: [0, 0],
+                },
+            ],
+        };
+        // First two X columns (`x` in `[0, 128)`) have a bunker roof at Y=256; last two are open
+        // ground at Y=0.
+        let ceiling =
+            SkyCeilingMap::from_grid(-32.0, -32.0, 64.0, 4, 1, vec![256.0, 256.0, 0.0, 0.0]);
+        let warm_probe = derive_interior_probe_radiance(&bsp, Some(&ceiling));
+        assert!(
+            warm_probe.x > warm_probe.z * 1.4,
+            "sheltered tungsten bunker cells should yield warm interior probe, got {warm_probe:?}"
+        );
+        assert!(
+            warm_probe.min_element() >= 0.025 && warm_probe.max_element() <= 0.28,
+            "interior probe must stay in subtle bounce range, got {warm_probe:?}"
+        );
+
+        // Empty lightgrid falls back cleanly to DEFAULT_INTERIOR_PROBE_RADIANCE.
+        bsp.light_grid.cells.clear();
+        assert_eq!(
+            derive_interior_probe_radiance(&bsp, Some(&ceiling)),
+            DEFAULT_INTERIOR_PROBE_RADIANCE
+        );
     }
 }
