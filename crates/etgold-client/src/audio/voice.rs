@@ -146,7 +146,7 @@ impl VoiceChatLists {
 
     /// Loads both team scripts (`CG_LoadVoiceChats`); missing files leave empty lists.
     pub fn load(&mut self, vfs: &Vfs) {
-        let load = |path: &str| match vfs.read_string(path).map(|t| parse_voice_script(&t)) {
+        let load = |path: &str| match vfs.read_text(path).map(|t| parse_voice_script(&t)) {
             Ok(Ok(list)) => list,
             Ok(Err(err)) => {
                 tracing::warn!(path, %err, "invalid voice chat file");

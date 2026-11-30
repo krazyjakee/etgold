@@ -250,7 +250,7 @@ fn load_quick_message_menus(vfs: Option<Res<AudioVfs>>, mut qm: ResMut<QuickMess
     qm.menus.clear();
     qm.extend(parse_quick_message_menus(DEFAULT_MENUS));
     for file in QUICK_MESSAGE_MENU_FILES {
-        if let Ok(text) = vfs.0.read_base_string(file) {
+        if let Ok(text) = vfs.0.read_base_text(file) {
             qm.extend(parse_quick_message_menus(&text));
         }
     }

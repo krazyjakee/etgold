@@ -434,7 +434,7 @@ pub fn load_command_map_system(
     }
     let file = ["_loc_local.dat", "_loc_override.dat", "_loc.dat"]
         .iter()
-        .find_map(|suffix| v.vfs.read_string(&format!("maps/{map_name}{suffix}")).ok());
+        .find_map(|suffix| v.vfs.read_text(&format!("maps/{map_name}{suffix}")).ok());
     data.locations.locations = match file {
         Some(text) => parse_location_file(&text),
         None => bsp

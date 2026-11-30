@@ -446,7 +446,7 @@ pub fn parse_connect_packet(packet: &[u8]) -> Result<InfoString, NetError> {
         ));
     }
     let decompressed = huffman::decompress_at_offset(packet, CONNECT_HUFFMAN_OFFSET, 4096)?;
-    let body = String::from_utf8_lossy(&decompressed[CONNECT_HUFFMAN_OFFSET..]);
+    let body = etgold_vfs::decode_et_wire_text(&decompressed[CONNECT_HUFFMAN_OFFSET..]);
     let trimmed = body
         .trim_matches(['\0', '\r', '\n', ' ', '\t'])
         .trim_matches('"');
@@ -692,7 +692,7 @@ fn strip_oob_text(packet: &[u8]) -> Result<String, NetError> {
             "missing 0xFFFFFFFF OOB header".to_owned(),
         ));
     }
-    Ok(String::from_utf8_lossy(&packet[4..]).into_owned())
+    Ok(etgold_vfs::decode_et_wire_text(&packet[4..]).into_owned())
 }
 
 #[cfg(test)]
@@ -826,5 +826,18 @@ mod tests {
             None,
             "missing OOB header"
         );
+    }
+
+    #[test]
+    fn status_response_decodes_windows_1252_and_mixed_utf8() {
+        let mut pkt = OOB_HEADER.to_vec();
+        pkt.extend_from_slice(b"statusResponse\n\\sv_hostname\\W\xfcrzburg Server\\mapname\\radar\n");
+        pkt.extend_from_slice(b"12 35 \"J\xf6rg\"\n");
+        pkt.extend_from_slice("10 28 \"Müller\"\n".as_bytes());
+        let parsed = parse_status_response(&pkt).expect("status response");
+        assert_eq!(parsed.info.get("sv_hostname"), Some("Würzburg Server"));
+        assert_eq!(parsed.players.len(), 2);
+        assert_eq!(parsed.players[0].name, "Jörg");
+        assert_eq!(parsed.players[1].name, "Müller");
     }
 }

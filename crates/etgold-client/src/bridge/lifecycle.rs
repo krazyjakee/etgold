@@ -174,11 +174,10 @@ pub fn parse_arena(text: &str, map: &str) -> Option<(String, String)> {
 }
 
 fn load_arena(vfs: &Vfs, map: &str) -> Option<(String, String)> {
-    // Stock arena files contain stray Windows-1252 bytes (e.g. 0x92 in oasis.arena), so read
-    // bytes and decode lossily instead of failing on invalid UTF-8.
-    if let Ok(text) = vfs
-        .read_bytes(&format!("scripts/{map}.arena"))
-        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+    // Stock arena files use Windows-1252 bytes (e.g. 0xFC `ü` in radar.arena, 0x92 `’` in
+    // oasis.arena), so decode UTF-8 with Windows-1252 fallback rather than failing or inserting
+    // U+FFFD replacement characters.
+    if let Ok(text) = vfs.read_text(&format!("scripts/{map}.arena"))
         && let Some(found) = parse_arena(&text, map)
     {
         return Some(found);
@@ -186,11 +185,7 @@ fn load_arena(vfs: &Vfs, map: &str) -> Option<(String, String)> {
     vfs.list_files("scripts", Some("arena"))
         .ok()?
         .iter()
-        .filter_map(|path| {
-            vfs.read_bytes(path)
-                .ok()
-                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-        })
+        .filter_map(|path| vfs.read_text(path).ok())
         .find_map(|text| parse_arena(&text, map))
 }
 
@@ -624,25 +619,34 @@ mod tests {
         assert_eq!(parse_arena(text, "fueldump"), None);
     }
 
-    /// Stock `oasis.arena` contains a stray Windows-1252 byte (0x92); the arena must still load.
+    /// Stock `oasis.arena` (0x92 `’`) and `radar.arena` (0xFC `ü`) use Windows-1252 bytes; both
+    /// must decode to their proper Unicode characters rather than failing or emitting U+FFFD.
     #[test]
     fn arena_with_non_utf8_bytes_still_loads() {
         let tmp = std::env::temp_dir().join(format!("etgold_arena_{}", std::process::id()));
         let scripts = tmp.join("base/etmain/scripts");
         std::fs::create_dir_all(&scripts).unwrap();
-        let mut bytes = b"{\n map \"oasis\"\n longname \"Siwa Oasis\"\n briefing \"Axis".to_vec();
-        bytes.push(0x92);
-        bytes.extend_from_slice(b"s defend.\"\n}\n");
-        std::fs::write(scripts.join("oasis.arena"), &bytes).unwrap();
+        let mut oasis = b"{\n map \"oasis\"\n longname \"Siwa Oasis\"\n briefing \"Axis".to_vec();
+        oasis.push(0x92);
+        oasis.extend_from_slice(b"s defend.\"\n}\n");
+        std::fs::write(scripts.join("oasis.arena"), &oasis).unwrap();
+        let mut radar = b"{\n map \"radar\"\n longname \"W".to_vec();
+        radar.extend_from_slice(
+            b"\xfcrzburg Radar\"\n briefing \"Axis W\xfcrzburg 62A radar.\"\n}\n",
+        );
+        std::fs::write(scripts.join("radar.arena"), &radar).unwrap();
         let vfs = Vfs::mount(etgold_vfs::VfsConfig::new(
             tmp.join("base"),
             tmp.join("home"),
             "etmain",
         ))
         .unwrap();
-        let (title, briefing) = load_arena(&vfs, "oasis").expect("arena loads");
+        let (title, briefing) = load_arena(&vfs, "oasis").expect("oasis arena loads");
         assert_eq!(title, "Siwa Oasis");
-        assert!(briefing.starts_with("Axis"), "{briefing}");
+        assert_eq!(briefing, "Axis\u{2019}s defend.");
+        let (radar_title, radar_briefing) = load_arena(&vfs, "radar").expect("radar arena loads");
+        assert_eq!(radar_title, "Würzburg Radar");
+        assert_eq!(radar_briefing, "Axis Würzburg 62A radar.");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

@@ -232,7 +232,7 @@ pub fn list_mods(base_path: Option<&Path>, home_path: Option<&Path>) -> Vec<ModE
                 .iter()
                 .find_map(|r| std::fs::read(r.join(&dir).join("description.txt")).ok())
                 .map(|bytes| {
-                    let text = String::from_utf8_lossy(&bytes[..bytes.len().min(48)]).into_owned();
+                    let text = etgold_vfs::decode_et_text(&bytes[..bytes.len().min(48)]);
                     text.lines().next().unwrap_or_default().trim().to_owned()
                 })
                 .filter(|d| !d.is_empty())

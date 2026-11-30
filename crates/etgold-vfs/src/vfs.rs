@@ -869,6 +869,14 @@ impl Vfs {
         })
     }
 
+    /// Read a W:ET text file from the highest-precedence active layer, decoding valid UTF-8
+    /// zero-copy and falling back to Windows-1252 for legacy game assets (`.arena`, `.campaign`,
+    /// `.cfg`, `_loc.dat`, etc.).
+    pub fn read_text(&self, path: &str) -> Result<String, VfsError> {
+        let bytes = self.read_bytes(path)?;
+        Ok(crate::text::decode_et_text_owned(bytes))
+    }
+
     /// Read a file's raw bytes from base `etmain` layers only (stock `pak0..pak2` / `mp_bin`,
     /// client-managed packs, and loose `etmain/` directories when unpure), excluding `<fs_game>` /
     /// `<fs_basegame>` mod layers, quarantined `dlcache` archives, and non-stock third-party
@@ -914,6 +922,13 @@ impl Vfs {
             path: path.to_owned(),
             source,
         })
+    }
+
+    /// Read a W:ET text file from base `etmain` layers only, decoding valid UTF-8 zero-copy and
+    /// falling back to Windows-1252 for legacy game assets.
+    pub fn read_base_text(&self, path: &str) -> Result<String, VfsError> {
+        let bytes = self.read_base_bytes(path)?;
+        Ok(crate::text::decode_et_text_owned(bytes))
     }
 
     /// Reads the highest-precedence match among `candidates` from base `etmain` layers only

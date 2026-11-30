@@ -604,17 +604,11 @@ impl<'a> MsgReader<'a> {
                 len += 1;
             }
             let slice = &buf[..len];
-            return Ok(match std::str::from_utf8(slice) {
-                Ok(s) => s.to_owned(),
-                Err(_) => String::from_utf8_lossy(slice).into_owned(),
-            });
+            return Ok(etgold_vfs::decode_et_wire_text(slice).into_owned());
         }
 
         let bytes = self.read_bounded_bytes(limit, stop_at_newline);
-        Ok(match String::from_utf8(bytes) {
-            Ok(s) => s,
-            Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned(),
-        })
+        Ok(etgold_vfs::decode_et_wire_text_owned(bytes))
     }
 
     /// Bytes of a string terminated by NUL (or `\n`), sanitized like `MSG_ReadString` and capped
@@ -954,9 +948,11 @@ mod tests {
         assert_eq!(r.read_string_bytes().unwrap(), raw);
         // '%' is still sanitized exactly like `MSG_ReadString`.
         assert_eq!(r.read_string_bytes().unwrap(), b"100.");
-        // The text reader is lossy, so its bytes (and hash) differ from the server's.
+        // The text reader decodes invalid UTF-8 as Windows-1252, so its UTF-8 bytes (and hash)
+        // differ from the server's raw wire bytes.
         let mut r = MsgReader::new(&bytes);
         let text = r.read_string().unwrap();
+        assert_eq!(text, "n\\Jörg\\xÃ");
         assert_ne!(text.as_bytes(), raw);
         assert_ne!(msg_hash_key(&text, 32, false), msg_hash_key(raw, 32, false));
 

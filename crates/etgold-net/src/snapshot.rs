@@ -601,7 +601,7 @@ pub(crate) fn parse_server_message_shared(
                     *server_command_sequence = seq;
                     events.push(SharedServerEvent::ServerCommand {
                         sequence: seq,
-                        command: String::from_utf8_lossy(&raw).into_owned(),
+                        command: etgold_vfs::decode_et_wire_text(&raw).into_owned(),
                         raw,
                     });
                 }
@@ -1534,7 +1534,7 @@ mod tests {
             panic!("expected a server command, got {:?}", msg.events);
         };
         assert_eq!(got.as_slice(), raw);
-        assert_eq!(command, "cs 689 \"n\\J\u{fffd}rg\"");
+        assert_eq!(command, "cs 689 \"n\\Jörg\"");
     }
 
     #[test]

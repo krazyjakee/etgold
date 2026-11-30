@@ -415,7 +415,7 @@ fn load_map_lists(menu: &mut IngameMenuState, session: &ClientGameSession) {
         .list_files("scripts", Some("campaign"))
         .unwrap_or_default()
     {
-        if let Ok(text) = vfs.read_string(&path) {
+        if let Ok(text) = vfs.read_text(&path) {
             campaigns.extend(vote_menu::parse_campaign_shortnames(&text));
         }
     }
