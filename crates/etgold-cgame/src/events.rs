@@ -1731,8 +1731,9 @@ impl EventDispatcher {
 
     /// Every entity of the frame went through [`Self::dispatch_entity_events`]: forget the
     /// tracked event state of slots that were not in it (`CG_ResetEntity` clears `previousEvent`
-    /// and `previousEventSequence` when an entity leaves and later re-enters the snapshot), so
-    /// freed slots reused by grenades, landmines, rockets, or temp events always fire again.
+    /// and restarts `previousEventSequence` when an entity leaves and later re-enters the
+    /// snapshot), so freed slots reused by temp events always fire again and a re-entering
+    /// entity's ring is re-primed at its current sequence instead of being replayed.
     pub fn end_entity_frame(&mut self) {
         for &slot in &self.active_slots {
             let idx = usize::from(slot);
@@ -1865,11 +1866,17 @@ impl EventDispatcher {
         // 2. Ring-buffered `ent.events[0..4]` tracked by `ent.event_sequence`.
         // `entityState_t.eventSequence` is an 8-bit unsigned netfield (`0..255`), so handle
         // wraparound identically to ET:Legacy `CG_CheckEvents`.
-        let mut prev_seq = match slot {
+        //
+        // An entity that was not in the previous snapshot starts from its current sequence
+        // (`CG_ResetEntity`: `previousEventSequence = currentState.eventSequence`). The server
+        // never clears the ring, so a mover or player coming back into the PVS still carries its
+        // last four events from whenever they happened; replaying them played phantom door,
+        // footstep and gunfire sounds on re-entry.
+        let tracked = match slot {
             Some(idx) => self.last_entity_sequence[idx],
             None => self.extra_sequence.get(&ent.number).copied(),
-        }
-        .unwrap_or_else(|| (ent.event_sequence - MAX_PS_EVENTS as i32).max(0));
+        };
+        let mut prev_seq = tracked.unwrap_or(ent.event_sequence);
 
         if ent.event_sequence < prev_seq {
             prev_seq -= 1 << 8;
@@ -4175,7 +4182,16 @@ mod tests {
         ent.events[2] = EntityEvent::MortarImpact.as_raw();
         ent.event_parms[2] = 0;
 
+        // The entity was already in the previous snapshot with an empty ring, so all three
+        // ring events are new.
+        let idle = EntityState {
+            number: 1,
+            weapon: WeaponId::Mp40.as_i32(),
+            ..EntityState::default()
+        };
         let mut out = CGameOutput::new();
+        dispatcher.dispatch_entity_events(&idle, Vec3::new(10.0, 20.0, 30.0), &ctx, &mut out);
+        assert!(out.is_empty());
         dispatcher.dispatch_entity_events(&ent, Vec3::new(10.0, 20.0, 30.0), &ctx, &mut out);
 
         // Fire + global sound; `EV_MORTAR_IMPACT` only marks the shot (no sound, blast VFX,
@@ -4196,6 +4212,57 @@ mod tests {
         let mut out_dup = CGameOutput::new();
         dispatcher.dispatch_entity_events(&ent, Vec3::new(10.0, 20.0, 30.0), &ctx, &mut out_dup);
         assert!(out_dup.is_empty());
+    }
+
+    /// `CG_ResetEntity`: a mover whose ring still holds its last open / close sounds must not
+    /// replay them when it comes back into the snapshot (phantom door sound walking past a
+    /// closed door), while events raised after that still play.
+    #[test]
+    fn entity_entering_the_snapshot_does_not_replay_stale_ring_events() {
+        let mut dispatcher = EventDispatcher::new();
+        let sound_table = test_sound_table(&[(7, "sound/movers/doors/door6_open.wav")]);
+        let players = BTreeMap::new();
+        let ctx = EventContext {
+            sound_table: &sound_table,
+            players: &players,
+            server_time_ms: 60_000,
+            target_effect: "",
+            ..EventContext::default()
+        };
+        let mut door = EntityState {
+            number: 300,
+            e_type: crate::classes::entity_types::ET_MOVER,
+            event_sequence: 2,
+            ..EntityState::default()
+        };
+        door.events[0] = EntityEvent::GeneralSound.as_raw();
+        door.event_parms[0] = 7;
+        door.events[1] = EntityEvent::GeneralSound.as_raw();
+        door.event_parms[1] = 7;
+
+        // First sight (connect, or the door entering the PVS): the ring is history.
+        let mut out = CGameOutput::new();
+        dispatcher.begin_entity_frame(60_000);
+        dispatcher.dispatch_entity_events(&door, Vec3::ZERO, &ctx, &mut out);
+        dispatcher.end_entity_frame();
+        assert!(out.is_empty(), "{:?}", out.audio);
+
+        // Out of the PVS for a frame, then back in with the same ring: still nothing.
+        dispatcher.begin_entity_frame(60_050);
+        dispatcher.end_entity_frame();
+        dispatcher.begin_entity_frame(60_100);
+        dispatcher.dispatch_entity_events(&door, Vec3::ZERO, &ctx, &mut out);
+        dispatcher.end_entity_frame();
+        assert!(out.is_empty(), "{:?}", out.audio);
+
+        // The door really opens while in view: exactly that one event plays.
+        door.events[2] = EntityEvent::GeneralSound.as_raw();
+        door.event_parms[2] = 7;
+        door.event_sequence = 3;
+        dispatcher.begin_entity_frame(60_150);
+        dispatcher.dispatch_entity_events(&door, Vec3::ZERO, &ctx, &mut out);
+        dispatcher.end_entity_frame();
+        assert_eq!(out.audio.len(), 1, "{:?}", out.audio);
     }
 
     fn names_ctx<'a>(

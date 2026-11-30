@@ -644,7 +644,8 @@ fn drive_player(
         );
         let init_origin = ps.origin;
         let init_lean = ps.leanf;
-        session.player = Some(SpawnedPlayer {
+        let spawn_time = ps.command_time;
+        let mut player = SpawnedPlayer {
             ps,
             prev_origin: init_origin,
             prev_leanf: init_lean,
@@ -655,7 +656,11 @@ fn drive_player(
             view: ViewState::default(),
             camera: None,
             events: EventDispatcher::new(),
-        });
+        };
+        // Start tracking the event ring at the spawn sequence (`CG_ResetEntity`): a first-seen
+        // entity only primes the dispatcher, so the first `pmove` tick's events count as new.
+        movement_sounds(&mut player, spawn_time, &mut Vec::new());
+        session.player = Some(player);
     }
     let Some(player) = session.player.as_mut() else {
         return false;
