@@ -129,7 +129,7 @@ fn demo_recording_waits_for_uncompressed_snapshot_and_frames_messages() {
         ..Snapshot::default()
     });
     client.record_demo_message(51, &[1, 2, 3], std::slice::from_ref(&delta));
-    // A map change before the first uncompressed snapshot is kept (#185).
+    // A map change before the first uncompressed snapshot is kept.
     let new_map = ServerEvent::Gamestate(Gamestate::default());
     client.record_demo_message(52, &[9], std::slice::from_ref(&new_map));
     assert!(client.demo_status().is_some_and(|s| s.waiting));
@@ -709,7 +709,7 @@ fn cl_www_download_zero_overrides_userinfo_and_declines_http_redirect() {
         )),
         "HTTP redirect must not be emitted when cl_wwwDownload is 0"
     );
-    // `wwwdl ack` first: the server drops a client sending `fail` before `ack` (#244).
+    // `wwwdl ack` first: the server drops a client sending `fail` before `ack`.
     assert_eq!(client.reliable_sequence, 2);
     assert_eq!(client.reliable_commands[1], "wwwdl ack");
     assert_eq!(client.reliable_commands[2], "wwwdl fail");
@@ -871,7 +871,7 @@ fn invalid_utf8_server_command_keys_usercmds_and_scramble_with_raw_bytes() {
     use crate::netchan::netchan_encode;
 
     // A Latin-1 name relayed by an ET:Legacy server, which does not strip high-ASCII for a
-    // compatible client (#229).
+    // compatible client.
     let raw: &[u8] = b"print \"J\xf6rg entered the game\"";
     let server = SocketAddr::from(([127, 0, 0, 1], 27960));
     let mut client = connected_client(server, ConnectionState::Active);
@@ -923,7 +923,7 @@ fn disconnect_is_transmitted_three_times() {
     client.disconnect().unwrap();
     assert_eq!(client.state(), ConnectionState::Disconnected);
 
-    // `CL_Disconnect` writes the packet three times in case one is dropped (#234).
+    // `CL_Disconnect` writes the packet three times in case one is dropped.
     let mut sv_in = Netchan::new(NetSource::Server, 0);
     for i in 0..DISCONNECT_PACKET_COUNT {
         let (pkt, _) = recv(&server).unwrap_or_else(|| panic!("disconnect packet {i}"));
@@ -950,7 +950,7 @@ fn primed_client_stamps_usercmds_before_the_clock_starts() {
         "no usercmds before the gamestate"
     );
 
-    // ET:Legacy sends a primed client no snapshot until its first usercmd (#225).
+    // ET:Legacy sends a primed client no snapshot until its first usercmd.
     client.state = ConnectionState::Primed;
     assert!(!client.clock().is_active());
     assert_eq!(client.usercmd_server_time(), Some(0));

@@ -11,9 +11,7 @@ use glam::Vec3;
 use crate::contents::MASK_PLAYERSOLID;
 use crate::pmove::{PmFlags, PmType, PmoveInput, PmovePlayerState, PmoveWorld};
 
-// ---------------------------------------------------------------------------
-// W:ET Stance Bounds & View Heights (native id Tech 3 Z-up Quake units)
-// ---------------------------------------------------------------------------
+// W:ET Stance Bounds & View Heights (native id Tech 3 Z-up Quake units).
 
 /// Standing bounding box minimum (`[-18, -18, -24]`).
 pub const STAND_MINS: Vec3 = Vec3::new(-18.0, -18.0, -24.0);
@@ -41,9 +39,7 @@ pub const DEAD_MAXS: Vec3 = Vec3::new(18.0, 18.0, -8.0);
 /// Dead eye height above origin.
 pub const DEAD_VIEWHEIGHT: i32 = -16;
 
-// ---------------------------------------------------------------------------
-// W:ET Stamina & Powerup Indices
-// ---------------------------------------------------------------------------
+// W:ET Stamina & Powerup Indices.
 
 /// Index of sprint stamina milliseconds inside `PmovePlayerState::stats` (`STAT_SPRINTTIME`).
 pub const STAT_SPRINTTIME: usize = 8;

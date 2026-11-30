@@ -248,6 +248,69 @@ pub fn strip_colors(input: &str) -> String {
     out
 }
 
+/// `Q_ParseColor`: named colors (`OSP_Colortable`, US/UK grey spellings, and `gold`),
+/// `0xRRGGBB[AA]` / `#RRGGBB[AA]` / bare 6- or 8-digit hex, and `r g b [a]` floats (`0..1`)
+/// or integers (`0..255`).
+#[must_use]
+pub fn parse_et_color(s: &str) -> Option<[f32; 4]> {
+    let s = s.trim();
+    let named = match s.to_ascii_lowercase().as_str() {
+        "white" => Some([1.0, 1.0, 1.0]),
+        "red" => Some([1.0, 0.0, 0.0]),
+        "green" => Some([0.0, 1.0, 0.0]),
+        "blue" => Some([0.0, 0.0, 1.0]),
+        "yellow" => Some([1.0, 1.0, 0.0]),
+        "magenta" => Some([1.0, 0.0, 1.0]),
+        "cyan" => Some([0.0, 1.0, 1.0]),
+        "orange" => Some([1.0, 0.5, 0.0]),
+        "mdred" => Some([0.5, 0.0, 0.0]),
+        "mdgreen" => Some([0.0, 0.5, 0.0]),
+        "dkgreen" => Some([0.0, 0.2, 0.0]),
+        "mdcyan" => Some([0.0, 0.5, 0.5]),
+        "mdyellow" => Some([0.5, 0.5, 0.0]),
+        "mdorange" => Some([0.5, 0.25, 0.0]),
+        "mdblue" => Some([0.0, 0.0, 0.5]),
+        "ltgrey" | "ltgray" => Some([0.75, 0.75, 0.75]),
+        "mdgrey" | "mdgray" => Some([0.5, 0.5, 0.5]),
+        "dkgrey" | "dkgray" => Some([0.25, 0.25, 0.25]),
+        "black" => Some([0.0, 0.0, 0.0]),
+        "gold" => Some([0.847, 0.682, 0.282]),
+        _ => None,
+    };
+    if let Some([r, g, b]) = named {
+        return Some([r, g, b, 1.0]);
+    }
+    let hex = s
+        .strip_prefix("0x")
+        .or_else(|| s.strip_prefix("0X"))
+        .or_else(|| s.strip_prefix('#'))
+        .unwrap_or(s);
+    if (hex.len() == 6 || hex.len() == 8) && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let byte =
+            |i: usize| f32::from(u8::from_str_radix(&hex[i..i + 2], 16).unwrap_or(0)) / 255.0;
+        let a = if hex.len() == 8 { byte(6) } else { 1.0 };
+        return Some([byte(0), byte(2), byte(4), a]);
+    }
+    let nums: Vec<f32> = s.split_whitespace().map_while(|t| t.parse().ok()).collect();
+    if nums.len() >= 3 {
+        let scale_255 =
+            nums.iter().take(4).all(|v| v.fract() == 0.0) && nums.iter().take(4).any(|&v| v > 1.0);
+        let norm = |v: f32| {
+            let scaled = if scale_255 { v / 255.0 } else { v };
+            scaled.clamp(0.0, 1.0)
+        };
+        let a = nums.get(3).map_or(1.0, |&v| norm(v));
+        return Some([norm(nums[0]), norm(nums[1]), norm(nums[2]), a]);
+    }
+    None
+}
+
+/// [`parse_et_color`] quantized to `[u8; 4]` RGBA (`0..=255`).
+#[must_use]
+pub fn parse_et_color_rgba8(s: &str) -> Option<[u8; 4]> {
+    parse_et_color(s).map(|c| c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

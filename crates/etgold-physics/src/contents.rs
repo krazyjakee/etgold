@@ -1,9 +1,6 @@
 //! Wolfenstein: Enemy Territory content and surface flags (`surfaceflags.h`)
 //! plus shared collision constants.
 
-use bitflags::bitflags;
-use serde::{Deserialize, Serialize};
-
 /// Distance to keep swept AABBs away from solid planes (`SURFACE_CLIP_EPSILON` in id Tech 3).
 pub const SURFACE_CLIP_EPSILON: f32 = 0.125;
 
@@ -13,9 +10,7 @@ pub const ENTITYNUM_WORLD: i32 = 1022;
 /// Sentinel entity number representing no entity (`ENTITYNUM_NONE` in W:ET).
 pub const ENTITYNUM_NONE: i32 = 1023;
 
-// ---------------------------------------------------------------------------
-// Raw CONTENTS_* constants (matching W:ET `src/game/surfaceflags.h`)
-// ---------------------------------------------------------------------------
+// Raw CONTENTS_* constants (matching W:ET `src/game/surfaceflags.h`).
 
 /// Solid opaque brush volume.
 pub const CONTENTS_SOLID: u32 = 0x0000_0001;
@@ -68,9 +63,7 @@ pub const CONTENTS_TRIGGER: u32 = 0x4000_0000;
 /// Prevent dropped weapons/items from resting inside this volume.
 pub const CONTENTS_NODROP: u32 = 0x8000_0000;
 
-// ---------------------------------------------------------------------------
-// Standard content trace masks
-// ---------------------------------------------------------------------------
+// Standard content trace masks.
 
 /// Matches any non-zero content bit.
 pub const MASK_ALL: u32 = 0xFFFF_FFFF;
@@ -89,9 +82,7 @@ pub const MASK_SHOT: u32 = CONTENTS_SOLID | CONTENTS_BODY | CONTENTS_CORPSE;
 /// Volumes blocking missiles and rockets.
 pub const MASK_MISSILESIGHT: u32 = CONTENTS_SOLID | CONTENTS_MISSILECLIP;
 
-// ---------------------------------------------------------------------------
-// Raw SURF_* constants (matching W:ET `src/game/surfaceflags.h`)
-// ---------------------------------------------------------------------------
+// Raw SURF_* constants (matching W:ET `src/game/surfaceflags.h`).
 
 /// Never give falling damage when landing on this surface.
 pub const SURF_NODAMAGE: u32 = 0x0000_0001;
@@ -157,81 +148,3 @@ pub const SURF_MONSLICK_E: u32 = 0x2000_0000;
 pub const SURF_MONSLICK_S: u32 = 0x4000_0000;
 /// Surface supports planting Engineer landmines.
 pub const SURF_LANDMINE: u32 = 0x8000_0000;
-
-bitflags! {
-    /// Strongly-typed bitflags wrapper for W:ET `CONTENTS_*` flags.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-    pub struct ContentFlags: u32 {
-        const SOLID = CONTENTS_SOLID;
-        const LIGHTGRID = CONTENTS_LIGHTGRID;
-        const LAVA = CONTENTS_LAVA;
-        const SLIME = CONTENTS_SLIME;
-        const WATER = CONTENTS_WATER;
-        const FOG = CONTENTS_FOG;
-        const MISSILECLIP = CONTENTS_MISSILECLIP;
-        const ITEM = CONTENTS_ITEM;
-        const MOVER = CONTENTS_MOVER;
-        const AREAPORTAL = CONTENTS_AREAPORTAL;
-        const PLAYERCLIP = CONTENTS_PLAYERCLIP;
-        const MONSTERCLIP = CONTENTS_MONSTERCLIP;
-        const TELEPORTER = CONTENTS_TELEPORTER;
-        const JUMPPAD = CONTENTS_JUMPPAD;
-        const CLUSTERPORTAL = CONTENTS_CLUSTERPORTAL;
-        const DONOTENTER = CONTENTS_DONOTENTER;
-        const DONOTENTER_LARGE = CONTENTS_DONOTENTER_LARGE;
-        const ORIGIN = CONTENTS_ORIGIN;
-        const BODY = CONTENTS_BODY;
-        const CORPSE = CONTENTS_CORPSE;
-        const DETAIL = CONTENTS_DETAIL;
-        const STRUCTURAL = CONTENTS_STRUCTURAL;
-        const TRANSLUCENT = CONTENTS_TRANSLUCENT;
-        const TRIGGER = CONTENTS_TRIGGER;
-        const NODROP = CONTENTS_NODROP;
-
-        const MASK_ALL = MASK_ALL;
-        const MASK_SOLID = MASK_SOLID;
-        const MASK_PLAYERSOLID = MASK_PLAYERSOLID;
-        const MASK_DEADSOLID = MASK_DEADSOLID;
-        const MASK_WATER = MASK_WATER;
-        const MASK_OPAQUE = MASK_OPAQUE;
-        const MASK_SHOT = MASK_SHOT;
-        const MASK_MISSILESIGHT = MASK_MISSILESIGHT;
-    }
-
-    /// Strongly-typed bitflags wrapper for W:ET `SURF_*` flags.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-    pub struct SurfaceFlags: u32 {
-        const NODAMAGE = SURF_NODAMAGE;
-        const SLICK = SURF_SLICK;
-        const SKY = SURF_SKY;
-        const LADDER = SURF_LADDER;
-        const NOIMPACT = SURF_NOIMPACT;
-        const NOMARKS = SURF_NOMARKS;
-        const SPLASH = SURF_SPLASH;
-        const NODRAW = SURF_NODRAW;
-        const HINT = SURF_HINT;
-        const SKIP = SURF_SKIP;
-        const NOLIGHTMAP = SURF_NOLIGHTMAP;
-        const POINTLIGHT = SURF_POINTLIGHT;
-        const METAL = SURF_METAL;
-        const NOSTEPS = SURF_NOSTEPS;
-        const NONSOLID = SURF_NONSOLID;
-        const LIGHTFILTER = SURF_LIGHTFILTER;
-        const ALPHASHADOW = SURF_ALPHASHADOW;
-        const NODLIGHT = SURF_NODLIGHT;
-        const WOOD = SURF_WOOD;
-        const GRASS = SURF_GRASS;
-        const GRAVEL = SURF_GRAVEL;
-        const GLASS = SURF_GLASS;
-        const SNOW = SURF_SNOW;
-        const ROOF = SURF_ROOF;
-        const RUBBLE = SURF_RUBBLE;
-        const CARPET = SURF_CARPET;
-        const MONSTERSLICK = SURF_MONSTERSLICK;
-        const MONSLICK_W = SURF_MONSLICK_W;
-        const MONSLICK_N = SURF_MONSLICK_N;
-        const MONSLICK_E = SURF_MONSLICK_E;
-        const MONSLICK_S = SURF_MONSLICK_S;
-        const LANDMINE = SURF_LANDMINE;
-    }
-}

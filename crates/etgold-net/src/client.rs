@@ -1,10 +1,10 @@
 //! High-level Protocol 84 / ET:Legacy `NetClient` state machine, reliable command queue, and
 //! redundant `clc_move` / `usercmd_t` packet builder (`client/cl_main.c`, `client/cl_input.c`).
 //!
-//! Connection lifecycle (issue #51): `getchallenge` → `getinfo <challenge>` (user agent →
+//! Connection lifecycle: `getchallenge` → `getinfo <challenge>` (user agent →
 //! [`ProtocolProfile`] auto-detection) → `connect`, `cl_timeout`, Connection Interrupted, OOB
 //! `disconnect` anti-spoof, `[err_*]` / `et://` prints, `reconnect`, `rcon`, `serverstatus`,
-//! `ping`, `echo`. Server clock sync (issue #50) lives in [`ServerClock`].
+//! `ping`, `echo`. Server clock sync lives in [`ServerClock`].
 
 use std::collections::VecDeque;
 use std::net::SocketAddr;
@@ -254,8 +254,7 @@ pub enum ClientEvent {
     Disconnected(Option<String>),
 }
 
-/// `challengeResponse` from an address other than the dialled one, awaiting confirmation
-/// (#245).
+/// `challengeResponse` from an address other than the dialled one, awaiting confirmation.
 #[derive(Debug, Clone)]
 struct PendingHandoff {
     /// Address that answered instead of the dialled server.
@@ -315,7 +314,7 @@ pub struct NetClient {
     /// Sequence number of the last reliable server command received.
     server_command_sequence: i32,
     /// Ring buffer of received server commands (`MAX_RELIABLE_COMMANDS = 256`), as the raw
-    /// bytes the server keys `MSG_HashKey` / `SV_Netchan_Decode` on (#229).
+    /// bytes the server keys `MSG_HashKey` / `SV_Netchan_Decode` on.
     server_commands: Vec<Vec<u8>>,
     /// Engine-side server command handling (`bcs` reassembly, lost command detection).
     server_command_filter: ServerCommandFilter,
@@ -677,7 +676,7 @@ impl NetClient {
     /// Disconnect from the current server (`CL_Disconnect`), sending a reliable `"disconnect"`
     /// command if connected. The session is reset right after, so the command is never
     /// retransmitted: like ET, the packet goes out [`DISCONNECT_PACKET_COUNT`] times in case one
-    /// is dropped, or the server keeps a ghost in the slot until `sv_timeout` (#234).
+    /// is dropped, or the server keeps a ghost in the slot until `sv_timeout`.
     pub fn disconnect(&mut self) -> Result<(), NetError> {
         if self.state >= ConnectionState::Connected {
             let _ = self.queue_reliable_command("disconnect");
@@ -856,7 +855,7 @@ impl NetClient {
     /// inactive it is the latest snapshot's time (vanilla sends `SNAPFLAG_NOT_ACTIVE`
     /// snapshots), or `0` without one: ET:Legacy sends a primed client no snapshot at all and
     /// only puts it into the world when its first usercmd arrives (`SV_UserMove`), so usercmds
-    /// must flow before the clock starts or the join hangs (#225).
+    /// must flow before the clock starts or the join hangs.
     #[must_use]
     pub fn usercmd_server_time(&self) -> Option<i32> {
         if self.state < ConnectionState::Primed {
@@ -1470,7 +1469,7 @@ impl NetClient {
                 debug!("cl_wwwDownload is 0; declining HTTP redirect");
                 // `SV_WWWDownload_f` only accepts `fail` after an `ack` (`bWWWing`) and drops
                 // the client with "unexpected wwwdl fail" otherwise; `CL_ParseDownload` always
-                // acknowledges the redirect before failing it (#244).
+                // acknowledges the redirect before failing it.
                 let _ = self.queue_reliable_command("wwwdl ack");
                 let _ = self.queue_reliable_command("wwwdl fail");
                 self.www_declined_url = Some(url.clone());
@@ -1635,10 +1634,10 @@ impl NetClient {
         }
     }
 
-    /// `challengeResponse` from an address other than the one dialled while `Challenging`
-    /// (#245). ET adopts the responder's address ("allows a server proxy to hand off
-    /// connections"), which multi-homed servers bound to `0.0.0.0` rely on: they answer from
-    /// their primary IP even when a secondary IP or a DNS alias was dialled.
+    /// `challengeResponse` from an address other than the one dialled while `Challenging`.
+    /// ET adopts the responder's address ("allows a server proxy to hand off connections"),
+    /// which multi-homed servers bound to `0.0.0.0` rely on: they answer from their primary IP
+    /// even when a secondary IP or a DNS alias was dialled.
     ///
     /// Following any sender blindly would let an off-path host that guesses our port redirect
     /// the handshake and collect our `connect` userinfo (password, GUID), so the hand-off is

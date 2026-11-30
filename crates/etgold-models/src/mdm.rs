@@ -718,7 +718,6 @@ fn parse_mdm_surface(
         });
     }
 
-    // Triangles
     let ofs_triangles = checked_offset(
         surf_start,
         ofs_triangles_rel,
@@ -763,7 +762,6 @@ fn parse_mdm_surface(
         collapse_map.push(target);
     }
 
-    // Bone references
     let ofs_bone_refs = checked_offset(
         surf_start,
         ofs_bone_refs_rel,

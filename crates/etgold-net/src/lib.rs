@@ -71,8 +71,8 @@ pub use huffman::{
     msg_huffman, msg_huffman_codec, put_bit,
 };
 pub use msg::{
-    BIG_INFO_STRING, BitReader, BitWriter, MAX_MSGLEN, MAX_STRING_CHARS, MsgReader, MsgWriter,
-    angle2short, msg_hash_key, short2angle,
+    BIG_INFO_STRING, MAX_MSGLEN, MAX_STRING_CHARS, MsgReader, MsgWriter, angle2short, msg_hash_key,
+    short2angle,
 };
 pub use netchan::{
     CL_DECODE_START, CL_ENCODE_START, FRAGMENT_BIT, FRAGMENT_SIZE, FRGMNT_BIT, MAX_PACKETLEN,

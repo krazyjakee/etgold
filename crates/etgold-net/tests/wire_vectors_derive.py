@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Derive the reference wire vectors pinned in `wire_vectors.rs` (issue #186).
+"""Derive the reference wire vectors pinned in `wire_vectors.rs`.
 
 Independent, line-by-line transliteration of the ET:Legacy C reference (commit 9a1318e):
 `src/qcommon/huffman.c` (Huff_addRef / increment / swap / swaplist / send / Huff_transmit /

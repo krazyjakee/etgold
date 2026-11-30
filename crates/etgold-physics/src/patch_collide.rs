@@ -26,28 +26,21 @@ use crate::contents::SURFACE_CLIP_EPSILON;
 /// subdivision (`SUBDIVIDE_DISTANCE`), which [`PatchCollide::from_control_points`] reproduces.
 pub const DEFAULT_COLLISION_PATCH_SUBDIVISIONS: usize = 4;
 
-/// `MAX_FACETS` (`cm_patch.h`).
+// Patch capacity limits from `cm_patch.h`.
 pub const MAX_FACETS: usize = 1024;
-/// `MAX_PATCH_PLANES` (`cm_patch.h`).
 pub const MAX_PATCH_PLANES: usize = 2048 + 128;
-/// `MAX_GRID_SIZE` (`cm_patch.h`).
 pub const MAX_GRID_SIZE: usize = 129;
 /// Capacity of `facet_t::borderPlanes` (`4 + 6 + 16`).
 pub const MAX_FACET_BORDERS: usize = 4 + 6 + 16;
 
 /// `SUBDIVIDE_DISTANCE`: never more than this many units away from the true curve.
 const SUBDIVIDE_DISTANCE: f32 = 16.0;
-/// `PLANE_TRI_EPSILON` (`0.1f`).
+// Plane, point, and winding tolerances from `cm_patch.c` / `cm_polylib.h`.
 const PLANE_TRI_EPSILON: f32 = 0.1;
-/// `WRAP_POINT_EPSILON` (`0.1f`).
 const WRAP_POINT_EPSILON: f32 = 0.1;
-/// `POINT_EPSILON` (`0.1f`).
 const POINT_EPSILON: f32 = 0.1;
-/// `NORMAL_EPSILON` (double literal `0.0001`).
 const NORMAL_EPSILON: f64 = 0.0001;
-/// `DIST_EPSILON` (double literal `0.02`).
 const DIST_EPSILON: f64 = 0.02;
-/// `MAX_MAP_BOUNDS` (`cm_polylib.h`).
 const MAX_MAP_BOUNDS: f32 = 65535.0;
 /// Epsilon passed to every `ChopWindingInPlace` call in `cm_patch.c` (`0.1f`).
 const CHOP_EPSILON: f32 = 0.1;
@@ -514,9 +507,7 @@ impl PatchCollide {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Trace helpers
-// ---------------------------------------------------------------------------
+// Trace helpers.
 
 /// Border plane as used by the trace code: negated when `borderInward` is set.
 #[inline]
@@ -561,7 +552,6 @@ fn dot_v(v: Vec3, p: &[f32; 4]) -> f32 {
     v.x * p[0] + v.y * p[1] + v.z * p[2]
 }
 
-/// `CM_CheckFacetPlane`.
 #[inline]
 fn check_facet_plane(
     normal: Vec3,
@@ -622,9 +612,7 @@ fn aabb_overlaps(a_mins: Vec3, a_maxs: Vec3, b_mins: Vec3, b_maxs: Vec3) -> bool
         && a_mins.z <= b_maxs.z
 }
 
-// ---------------------------------------------------------------------------
-// Grid subdivision (`cGrid_t`)
-// ---------------------------------------------------------------------------
+// Grid subdivision (`cGrid_t`).
 
 /// `MAX_PATCH_PLANES` / `MAX_FACETS` / `MAX_GRID_SIZE` overflow (`Com_Error(ERR_DROP)`).
 #[derive(Debug, Clone, Copy)]
@@ -660,7 +648,6 @@ impl Grid {
         self.wrap_width = wrap;
     }
 
-    /// `CM_SubdivideGridColumns`.
     fn subdivide_columns(&mut self) -> Result<(), Overflow> {
         let h = self.height;
         let mut i = 0;
@@ -729,7 +716,6 @@ impl Grid {
         }
     }
 
-    /// `CM_TransposeGrid`.
     fn transpose(&mut self) {
         let w = self.width();
         let h = self.height;
@@ -747,7 +733,6 @@ impl Grid {
     }
 }
 
-/// `CM_NeedsSubdivision`.
 fn needs_subdivision(a: &V3, b: &V3, c: &V3) -> bool {
     let mut cmid = [0.0_f32; 3];
     let mut lmid = [0.0_f32; 3];
@@ -765,7 +750,6 @@ fn needs_subdivision(a: &V3, b: &V3, c: &V3) -> bool {
     dist >= SUBDIVIDE_DISTANCE
 }
 
-/// `CM_Subdivide`.
 fn subdivide(a: &V3, b: &V3, c: &V3) -> (V3, V3, V3) {
     let mut out1 = [0.0_f32; 3];
     let mut out2 = [0.0_f32; 3];
@@ -778,7 +762,6 @@ fn subdivide(a: &V3, b: &V3, c: &V3) -> (V3, V3, V3) {
     (out1, out2, out3)
 }
 
-/// `CM_ComparePoints`.
 fn compare_points(a: &V3, b: &V3) -> bool {
     for k in 0..3 {
         let d = a[k] - b[k];
@@ -789,9 +772,7 @@ fn compare_points(a: &V3, b: &V3) -> bool {
     true
 }
 
-// ---------------------------------------------------------------------------
-// Patch collide generation (`CM_PatchCollideFromGrid` and friends)
-// ---------------------------------------------------------------------------
+// Patch collide generation (`CM_PatchCollideFromGrid` and friends).
 
 /// Replacement for the file-static `planes` / `facets` arrays used during generation.
 struct Builder {
@@ -861,7 +842,6 @@ impl Builder {
         Ok((self.planes.len() - 1) as i32)
     }
 
-    /// `CM_PointOnPlaneSide`.
     fn point_on_plane_side(&self, p: &V3, plane_num: i32) -> u8 {
         if plane_num == -1 {
             return SIDE_ON;
@@ -879,7 +859,6 @@ impl Builder {
         SIDE_ON
     }
 
-    /// `CM_EdgePlaneNum`.
     fn edge_plane_num(
         &mut self,
         grid: &Grid,
@@ -914,7 +893,6 @@ impl Builder {
         }
     }
 
-    /// `CM_SetBorderInward`.
     fn set_border_inward(
         &self,
         facet: &mut BuildFacet,
@@ -997,7 +975,6 @@ impl Builder {
         Some(w) // winding is fine
     }
 
-    /// `CM_AddFacetBevels`.
     fn add_facet_bevels(&mut self, facet: &mut BuildFacet, w: &WindingBuf) -> Result<(), Overflow> {
         let surface = facet.surface_plane as usize;
 
@@ -1157,7 +1134,6 @@ impl Builder {
         Ok(())
     }
 
-    /// `CM_PatchCollideFromGrid`.
     fn patch_collide_from_grid(&mut self, grid: &Grid, add_bevels: bool) -> Result<(), Overflow> {
         self.planes.clear();
         self.facets.clear();
@@ -1291,7 +1267,6 @@ impl Builder {
     }
 }
 
-/// `CM_GridPlane`.
 fn grid_plane(grid_planes: &GridPlanes, i: usize, j: usize, tri: usize) -> i32 {
     let p = grid_planes[i][j][tri];
     if p != -1 {
@@ -1301,7 +1276,6 @@ fn grid_plane(grid_planes: &GridPlanes, i: usize, j: usize, tri: usize) -> i32 {
     grid_planes[i][j][tri ^ 1]
 }
 
-/// `CM_SignbitsForNormal`.
 fn signbits_for_normal(normal: &[f32]) -> u8 {
     let mut bits = 0_u8;
     for j in 0..3 {
@@ -1312,7 +1286,6 @@ fn signbits_for_normal(normal: &[f32]) -> u8 {
     bits
 }
 
-/// `CM_PlaneFromPoints`.
 fn plane_from_points(a: &V3, b: &V3, c: &V3) -> Option<[f32; 4]> {
     let d1: V3 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
     let d2: V3 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
@@ -1353,7 +1326,6 @@ fn plane_equal(p: &PatchPlane, plane: &[f32; 4]) -> Option<bool> {
     None
 }
 
-/// `CM_SnapVector`.
 fn snap_vector(normal: &mut V3) {
     for i in 0..3 {
         if f64::from((normal[i] - 1.0).abs()) < NORMAL_EPSILON {
@@ -1381,9 +1353,7 @@ fn negate4(p: [f32; 4]) -> [f32; 4] {
     [-p[0], -p[1], -p[2], -p[3]]
 }
 
-// ---------------------------------------------------------------------------
-// q_math helpers with the engine's float / double evaluation order
-// ---------------------------------------------------------------------------
+// q_math helpers with the engine's float / double evaluation order.
 
 /// `DotProduct` (float).
 #[inline]
@@ -1435,11 +1405,8 @@ fn vec3_length(v: &V3) -> f32 {
     f64::from(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt() as f32
 }
 
-// ---------------------------------------------------------------------------
-// cm_polylib.c windings
-// ---------------------------------------------------------------------------
+// `cm_polylib.c` windings.
 
-/// `BaseWindingForPlane`.
 fn base_winding_for_plane(normal: &[f32], dist: f32) -> Option<WindingBuf> {
     // find the major axis
     let mut x: i32 = -1;
@@ -1503,7 +1470,6 @@ fn sub3(a: &V3, b: &V3) -> V3 {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
-/// `WindingBounds`.
 fn winding_bounds(w: &WindingBuf) -> (V3, V3) {
     let mut mins = [MAX_MAP_BOUNDS; 3];
     let mut maxs = [-MAX_MAP_BOUNDS; 3];
@@ -1644,7 +1610,7 @@ mod tests {
         assert_eq!(pc.maxs.z, 17.0);
     }
 
-    /// #261: `cm_optimizePatchPlanes 1` (vanilla 2.60b servers) treats any border plane within
+    /// `cm_optimizePatchPlanes 1` (vanilla 2.60b servers) treats any border plane within
     /// 0.0001 of an axis as that axial bevel, so a facet whose edge is a hair off axis gets
     /// fewer bevels than with ET:Legacy's exact `CM_PlaneEqual` dedupe.
     #[test]

@@ -1,5 +1,5 @@
-//! Community mirror index parsing, ETag caching and verified mirror downloads (#221 / #222), and
-//! compressed / ZIP-wrapped mirror objects (#223).
+//! Community mirror index parsing, ETag caching and verified mirror downloads, and
+//! compressed / ZIP-wrapped mirror objects.
 //!
 //! HTTP tests use a throwaway `std::net::TcpListener` on loopback only.
 
@@ -436,7 +436,7 @@ fn inspect_pk3_fingerprints_valid_archives_and_rejects_corrupt_ones() {
     assert!(matches!(inspect_pk3(&html), Err(VfsError::Zip { .. })));
 }
 
-// ---- Compressed and wrapped mirror objects (#223) ----
+// Compressed and wrapped mirror objects
 
 fn entry_for(payload: &[u8], checksum: i32, name: &str) -> MirrorEntry {
     MirrorEntry {

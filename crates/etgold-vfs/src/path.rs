@@ -98,6 +98,17 @@ pub fn normalize_vfs_path_cow(path: &str) -> Result<Cow<'_, str>, VfsError> {
     Ok(Cow::Owned(out))
 }
 
+/// Normalize a map name or BSP path (e.g. `"maps/Oasis.bsp"` or `"MAPS\\goldrush"`)
+/// into its canonical lowercase map stem (`"oasis"`, `"goldrush"`).
+#[must_use]
+pub fn normalize_map_name(name: &str) -> String {
+    let trimmed = name.trim();
+    let lower = trimmed.replace('\\', "/").to_ascii_lowercase();
+    let stripped = lower.strip_prefix("maps/").unwrap_or(&lower);
+    let stripped = stripped.strip_suffix(".bsp").unwrap_or(stripped);
+    stripped.rsplit('/').next().unwrap_or(stripped).to_owned()
+}
+
 /// Normalize a virtual filesystem file path to lowercase forward-slash form.
 ///
 /// See [`normalize_vfs_path_cow`] for the enforced W:ET VFS path invariants and zero-allocation

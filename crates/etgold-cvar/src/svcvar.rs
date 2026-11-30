@@ -72,8 +72,9 @@ pub struct SvCvarRule {
     pub val2: String,
 }
 
-/// C `atoi`.
-fn c_atoi(s: &str) -> i32 {
+/// C `atoi` into `i64`, saturating on overflow.
+#[must_use]
+pub fn c_atoi_i64(s: &str) -> i64 {
     let s = s.trim_start();
     let (neg, digits) = match s.as_bytes().first() {
         Some(b'-') => (true, &s[1..]),
@@ -82,14 +83,20 @@ fn c_atoi(s: &str) -> i32 {
     };
     let mut v: i64 = 0;
     for b in digits.bytes().take_while(u8::is_ascii_digit) {
-        v = (v * 10 + i64::from(b - b'0')).min(i64::from(i32::MAX) + 1);
+        v = v.saturating_mul(10).saturating_add(i64::from(b - b'0'));
     }
-    let v = if neg { -v } else { v };
-    v.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+    if neg { v.saturating_neg() } else { v }
+}
+
+/// C `atoi` into `i32`, clamping to `i32::MIN..=i32::MAX`.
+#[must_use]
+pub fn c_atoi(s: &str) -> i32 {
+    c_atoi_i64(s).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
 }
 
 /// C `atof`: the longest leading decimal float prefix, `0.0` if none.
-fn c_atof(s: &str) -> f32 {
+#[must_use]
+pub fn c_atof(s: &str) -> f32 {
     let s = s.trim_start();
     let b = s.as_bytes();
     let mut end = 0;

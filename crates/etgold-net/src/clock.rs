@@ -1,4 +1,4 @@
-//! Client view of server time (issue #50): `CL_AdjustTimeDelta`, `CL_FirstSnapshot`,
+//! Client view of server time: `CL_AdjustTimeDelta`, `CL_FirstSnapshot`,
 //! `CL_SetCGameTime` and `CL_FindIncrementThreshold` from ET:Legacy `client/cl_cgame.c`, plus the
 //! usercmd clock-drift flag bits from `client/cl_input.c`.
 //!
@@ -722,7 +722,7 @@ mod tests {
 
     #[test]
     fn huge_server_frame_time_is_constant_time() {
-        // Regression for #174: two snapshots ~1e9 ms apart used to spin ~1e9 iterations.
+        // Two snapshots ~1e9 ms apart must run in constant time rather than spinning ~1e9 iterations.
         let mut clock = ServerClock {
             sv_frame_time: 1_000_000_007,
             ..ServerClock::default()
@@ -750,7 +750,7 @@ mod tests {
 
     #[test]
     fn extreme_snapshot_times_do_not_overflow() {
-        // Regression for #174: untrusted `i32::MIN` / `i32::MAX` server times.
+        // Untrusted `i32::MIN` / `i32::MAX` server times must not overflow.
         for (first, second, realtime) in [
             (i32::MAX, i32::MAX, i32::MIN),
             (i32::MIN, i32::MAX, i32::MAX),

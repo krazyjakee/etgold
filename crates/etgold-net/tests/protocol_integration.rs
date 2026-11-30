@@ -1,5 +1,5 @@
-//! Integration & deterministic golden-vector tests for `etgold-net` (Issues #13, #14, #15, #16,
-//! #17 `svc_download`, and #22 `clc_move` / `usercmd_t`).
+//! Integration & deterministic golden-vector tests for `etgold-net` (handshake, snapshots,
+//! `svc_download`, and `clc_move` / `usercmd_t`).
 
 #[allow(dead_code)]
 mod live_support;
@@ -624,7 +624,7 @@ fn synthetic_full_protocol84_handshake_gamestate_snapshots_usercmd_and_download(
     let _ = std::fs::remove_dir_all(&tmp_home);
 }
 
-/// Live handshake against `etlded` (issue #186). `ETGOLD_TEST_SERVER=host:port` targets an
+/// Live handshake against `etlded`. `ETGOLD_TEST_SERVER=host:port` targets an
 /// already running server, which then must answer; otherwise `ETGOLD_LIVE=1` /
 /// `ETGOLD_REQUIRE_LIVE=1` start an `sv_pure 1` server through `live_support`, and by default
 /// the test prints a `SKIP` banner.
@@ -727,7 +727,7 @@ fn live_etlded_handshake_and_snapshots_if_configured() {
         // `CL_CreateNewCommands` + `CL_WritePacket` exactly as the game loop does once `cp` is
         // queued: one usercmd per frame from `usercmd_server_time`, also while primed with no
         // snapshot. etlded only puts us into the world (and starts sending snapshots) when the
-        // first usercmd arrives (#225); there is deliberately no primed-only pump here.
+        // first usercmd arrives; there is deliberately no primed-only pump here.
         if cp_queued && let Some(server_time) = client.usercmd_server_time() {
             client.push_usercmd(UserCmd {
                 server_time,
@@ -738,7 +738,7 @@ fn live_etlded_handshake_and_snapshots_if_configured() {
         std::thread::sleep(Duration::from_millis(10));
     }
 
-    // Issue #51: the `getinfo` handshake step picks the dialect from the server user agent.
+    // The `getinfo` handshake step picks the dialect from the server user agent.
     if status
         .info
         .get("version")

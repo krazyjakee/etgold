@@ -602,7 +602,6 @@ fn parse_mds_surface(
         });
     }
 
-    // Triangles
     let ofs_triangles = checked_offset(
         surf_start,
         ofs_triangles_rel,
@@ -625,7 +624,6 @@ fn parse_mds_surface(
         triangles.push([i0, i1, i2]);
     }
 
-    // Collapse map
     let ofs_collapse = checked_offset(
         surf_start,
         ofs_collapse_rel,
@@ -647,7 +645,6 @@ fn parse_mds_surface(
         collapse_map.push(target);
     }
 
-    // Bone references
     let ofs_bone_refs = checked_offset(
         surf_start,
         ofs_bone_refs_rel,

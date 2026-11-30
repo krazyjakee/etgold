@@ -499,7 +499,7 @@ pub enum ServerEvent {
         command: String,
         /// Exact command bytes as stored by `CL_ParseCommandString` (`clc.serverCommands`). They
         /// key `MSG_HashKey` and `CL_Netchan_Encode` against the server's raw copy, so they must
-        /// not round-trip through UTF-8 (#229).
+        /// not round-trip through UTF-8.
         raw: Vec<u8>,
     },
     /// Download chunk or WWW redirect (`svc_download`).
@@ -1052,7 +1052,7 @@ mod tests {
 
     #[test]
     fn packet_entities_reject_duplicate_or_descending_numbers() {
-        // Regression for #179: repeated `new_num = 0` records amplified memory.
+        // Repeated `new_num = 0` records must be rejected so hostile packets cannot amplify memory.
         assert!(matches!(
             parse(&entity_stream(&[0, 0, 0, 0])),
             Err(NetError::Protocol(_))
@@ -1065,7 +1065,7 @@ mod tests {
 
     #[test]
     fn history_survives_extreme_message_numbers() {
-        // Regression for #178: `latest + 1` / `new - old` overflowed on crafted demos.
+        // `latest + 1` / `new - old` must not overflow on crafted demos with extreme sequence numbers.
         let mut history = SnapshotHistory::new();
         for message_num in [i32::MAX, i32::MIN, -5, i32::MAX - 1, i32::MAX, 0] {
             history.record(Snapshot {
@@ -1104,7 +1104,7 @@ mod tests {
         assert!(parsed.valid);
     }
 
-    // ---- Issue #186: svc_download, gamestate bounds, PACKET_BACKUP ring, entity merge ------
+    // `svc_download`, gamestate bounds, PACKET_BACKUP ring, and entity merge.
 
     fn bitstream(write: impl FnOnce(&mut MsgWriter)) -> Vec<u8> {
         let mut w = MsgWriter::new(MAX_MSGLEN);
@@ -1516,7 +1516,7 @@ mod tests {
     #[test]
     fn server_command_keeps_raw_bytes_of_invalid_utf8() {
         // A 2.60b player named `J\xf6rg` on an ET:Legacy server, which does not strip
-        // high-ASCII for a compatible client (#229).
+        // high-ASCII for a compatible client.
         let raw: &[u8] = b"cs 689 \"n\\J\xf6rg\"";
         let msg = server_message(ProtocolProfile::EtLegacy, |w| {
             w.write_byte(SvcOp::ServerCommand as u8).unwrap();

@@ -1786,12 +1786,10 @@ pub(crate) fn read_delta_entity_opt(
         )));
     }
 
-    // Check remove bit.
     if reader.read_bits(1)? == 1 {
         return Ok(None);
     }
 
-    // Check delta bit.
     if reader.read_bits(1)? == 0 {
         let mut unchanged = *from;
         unchanged.number = number;

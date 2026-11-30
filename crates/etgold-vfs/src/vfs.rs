@@ -4,12 +4,14 @@ use std::cmp::Ordering as CmpOrdering;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
 use std::sync::atomic::Ordering;
+use std::sync::{OnceLock, RwLock};
 
 use crate::checksum::com_block_checksum_key;
 use crate::error::VfsError;
-use crate::path::{DLCACHE_DIR, normalize_vfs_dir, normalize_vfs_path_cow, validate_game_dir};
+use crate::path::{
+    DLCACHE_DIR, normalize_map_name, normalize_vfs_dir, normalize_vfs_path_cow, validate_game_dir,
+};
 use crate::pure::{PakInfo, PureState};
 
 mod loose;
@@ -161,9 +163,14 @@ pub struct Vfs {
     /// All `sv_paks`-authorized `.pk3` indices (including unreferenced map paks), used so server
     /// map discovery (e.g. Call Vote -> Map) still sees every map hosted by the server.
     pure_all_pk3_indices: Vec<usize>,
-    /// Merged overlay index mapping normalized VFS path -> winning `(pk3_idx, zip_index)`
-    /// across active `sv_paks`-authorized `.pk3` archives in server precedence order.
-    pure_pk3_index: HashMap<String, (usize, usize)>,
+    /// Merged overlay index mapping normalized VFS path -> winning
+    /// `(pure_rank, pk3_idx, zip_index)` across active `sv_paks`-authorized `.pk3` archives in
+    /// server precedence order.
+    pure_pk3_index: HashMap<String, (usize, usize, usize)>,
+    /// Lazy union of normalized VFS paths across all mounted `.pk3` layers (including quarantined
+    /// and excluded paks), used for O(1) `PureViolation` vs `NotFound` classification on
+    /// `sv_pure 1` misses; invalidated whenever `pk3_layers` changes.
+    all_pk3_paths: OnceLock<HashSet<String>>,
     /// Server-announced `sv_referencedPaks` used to activate referenced `dlcache` paks and filter
     /// unrelated custom map paks on `sv_pure 0` servers and demos.
     server_referenced_paks: Vec<i32>,
@@ -395,6 +402,7 @@ impl Vfs {
             pure_pk3_mask: Vec::new(),
             pure_all_pk3_indices: Vec::new(),
             pure_pk3_index: HashMap::new(),
+            all_pk3_paths: OnceLock::new(),
             server_referenced_paks: Vec::new(),
             active_map_bsp: None,
             server_scoped: false,
@@ -734,7 +742,7 @@ impl Vfs {
         let key: &str = &normalized;
 
         if self.is_pure {
-            if let Some(&(idx, zip_index)) = self.pure_pk3_index.get(key) {
+            if let Some(&(_, idx, zip_index)) = self.pure_pk3_index.get(key) {
                 let pk3 = &self.pk3_layers[idx];
                 let bytes = read_pk3_entry(pk3, zip_index)?;
                 self.record_pk3_referenced(pk3, key);
@@ -796,15 +804,22 @@ impl Vfs {
         }
 
         if self.is_pure {
-            for &pk3_idx in &self.pure_pk3_indices {
-                let pk3 = &self.pk3_layers[pk3_idx];
-                for &(orig_idx, ref key) in &normalized {
-                    if let Some(&zip_index) = pk3.entries.get(key.as_ref()) {
-                        let bytes = read_pk3_entry(pk3, zip_index)?;
-                        self.record_pk3_referenced(pk3, key.as_ref());
-                        return Ok((candidates[orig_idx].as_ref(), bytes));
-                    }
+            let mut best: Option<(usize, usize, usize, usize, &str)> = None;
+            for &(orig_idx, ref key) in &normalized {
+                if let Some(&(pure_rank, pk3_idx, zip_index)) =
+                    self.pure_pk3_index.get(key.as_ref())
+                    && best.is_none_or(|(best_rank, best_orig, ..)| {
+                        (pure_rank, orig_idx) < (best_rank, best_orig)
+                    })
+                {
+                    best = Some((pure_rank, orig_idx, pk3_idx, zip_index, key.as_ref()));
                 }
+            }
+            if let Some((_, orig_idx, pk3_idx, zip_index, key)) = best {
+                let pk3 = &self.pk3_layers[pk3_idx];
+                let bytes = read_pk3_entry(pk3, zip_index)?;
+                self.record_pk3_referenced(pk3, key);
+                return Ok((candidates[orig_idx].as_ref(), bytes));
             }
             for &(orig_idx, ref key) in &normalized {
                 if let Some(disk_path) = self.pure_exempt_loose_file(key.as_ref()) {
@@ -820,30 +835,35 @@ impl Vfs {
             return Err(VfsError::NotFound(normalized[0].1.as_ref().to_owned()));
         }
 
-        for &layer in &self.ordered_layers {
-            match layer {
-                LayerIndex::Dir(idx) => {
-                    let dir = &self.dir_layers[idx];
-                    for &(orig_idx, ref key) in &normalized {
-                        if let Some(disk_path) = resolve_loose_file(dir, key.as_ref()) {
-                            return Ok((candidates[orig_idx].as_ref(), fs::read(disk_path)?));
-                        }
-                    }
-                }
-                LayerIndex::Pk3(idx) => {
-                    if !self.active_pk3_mask.get(idx).copied().unwrap_or(false) {
-                        continue;
-                    }
-                    let pk3 = &self.pk3_layers[idx];
-                    for &(orig_idx, ref key) in &normalized {
-                        if let Some(&zip_index) = pk3.entries.get(key.as_ref()) {
-                            let bytes = read_pk3_entry(pk3, zip_index)?;
-                            self.record_pk3_referenced(pk3, key.as_ref());
-                            return Ok((candidates[orig_idx].as_ref(), bytes));
-                        }
-                    }
+        let mut best_pk3: Option<(usize, usize, usize, &str)> = None;
+        for &(orig_idx, ref key) in &normalized {
+            if let Some(&(pk3_idx, zip_index)) = self.pk3_index.get(key.as_ref())
+                && best_pk3.is_none_or(|(best_idx, best_orig, ..)| {
+                    (pk3_idx, orig_idx) < (best_idx, best_orig)
+                })
+            {
+                best_pk3 = Some((pk3_idx, orig_idx, zip_index, key.as_ref()));
+            }
+        }
+
+        for dir in &self.dir_layers {
+            if let Some((pk3_idx, ..)) = best_pk3
+                && dir.tier > self.pk3_layers[pk3_idx].tier
+            {
+                break;
+            }
+            for &(orig_idx, ref key) in &normalized {
+                if let Some(disk_path) = resolve_loose_file(dir, key.as_ref()) {
+                    return Ok((candidates[orig_idx].as_ref(), fs::read(disk_path)?));
                 }
             }
+        }
+
+        if let Some((pk3_idx, orig_idx, zip_index, key)) = best_pk3 {
+            let pk3 = &self.pk3_layers[pk3_idx];
+            let bytes = read_pk3_entry(pk3, zip_index)?;
+            self.record_pk3_referenced(pk3, key);
+            return Ok((candidates[orig_idx].as_ref(), bytes));
         }
 
         Err(VfsError::NotFound(normalized[0].1.as_ref().to_owned()))
@@ -1234,10 +1254,28 @@ impl Vfs {
         Ok(results.into_iter().collect())
     }
 
+    fn all_pk3_paths(&self) -> &HashSet<String> {
+        self.all_pk3_paths.get_or_init(|| {
+            let max_entries = self
+                .pk3_layers
+                .iter()
+                .map(|pk3| pk3.entries.len())
+                .max()
+                .unwrap_or(0);
+            let mut paths = HashSet::with_capacity(max_entries);
+            for pk3 in &self.pk3_layers {
+                for path in pk3.entries.keys() {
+                    if !paths.contains(path) {
+                        paths.insert(path.clone());
+                    }
+                }
+            }
+            paths
+        })
+    }
+
     fn exists_in_any_unfiltered_layer(&self, normalized: &str) -> bool {
-        self.pk3_layers
-            .iter()
-            .any(|pk3| pk3.entries.contains_key(normalized))
+        self.all_pk3_paths().contains(normalized)
             || self
                 .dir_layers
                 .iter()
@@ -1245,6 +1283,7 @@ impl Vfs {
     }
 
     fn sort_layers(&mut self) {
+        self.all_pk3_paths = OnceLock::new();
         self.dir_layers.sort_by_key(|d| d.tier);
         self.pk3_layers.sort_by(|a, b| {
             a.tier
@@ -1385,11 +1424,11 @@ impl Vfs {
             .max()
             .unwrap_or(0);
         self.pure_pk3_index.reserve(max_entries);
-        for &pk3_idx in &self.pure_pk3_indices {
+        for (pure_rank, &pk3_idx) in self.pure_pk3_indices.iter().enumerate() {
             for (path, &zip_index) in &self.pk3_layers[pk3_idx].entries {
                 if !self.pure_pk3_index.contains_key(path) {
                     self.pure_pk3_index
-                        .insert(path.clone(), (pk3_idx, zip_index));
+                        .insert(path.clone(), (pure_rank, pk3_idx, zip_index));
                 }
             }
         }
@@ -1478,11 +1517,16 @@ impl Vfs {
 /// Normalizes a map identifier (`"radar"`, `"maps/radar.bsp"`, `"MAPS\\Radar"`) into a canonical
 /// lowercase `"maps/<stem>.bsp"` VFS path, rejecting empty or traversal names.
 fn normalize_map_bsp_path(map_name: &str) -> Option<String> {
-    let trimmed = map_name.trim().replace('\\', "/");
-    let lower = trimmed.to_ascii_lowercase();
-    let stripped = lower.strip_prefix("maps/").unwrap_or(&lower);
-    let stem = stripped.strip_suffix(".bsp").unwrap_or(stripped);
-    if stem.is_empty() || stem.contains('/') || stem.contains("..") || stem.contains('\0') {
+    let trimmed = map_name.trim();
+    let without_maps = trimmed
+        .get(..5)
+        .filter(|p| p.eq_ignore_ascii_case("maps/") || p.eq_ignore_ascii_case("maps\\"))
+        .map_or(trimmed, |_| &trimmed[5..]);
+    if without_maps.contains(['/', '\\', '\0']) {
+        return None;
+    }
+    let stem = normalize_map_name(trimmed);
+    if stem.is_empty() || stem.contains("..") {
         return None;
     }
     Some(format!("maps/{stem}.bsp"))

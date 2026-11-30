@@ -13,7 +13,10 @@ use glam::{Vec2, Vec3};
 
 use crate::anorms::MDC_ANORMALS;
 use crate::error::ModelError;
-use crate::md3::{Md3Frame, Md3Model, Md3Shader, Md3Surface, Md3Vertex};
+use crate::md3::{
+    MD3_FRAME_SIZE, MD3_SHADER_SIZE, MD3_TRIANGLE_SIZE, MD3_UV_SIZE, MD3_VERTEX_SIZE, Md3Frame,
+    Md3Model, Md3Shader, Md3Surface, Md3Vertex,
+};
 use crate::types::{
     BinReader, EvaluatedMesh, MAX_QPATH, MD3_XYZ_SCALE, TagPose, TagTransform, angles_to_axis,
     checked_offset, checked_span, checked_vert_index, decode_md3_normal, encode_md3_normal,
@@ -35,12 +38,7 @@ pub const MAX_EXPANDED_MDC_VERTS: usize = 2_000_000;
 
 const MDC_HEADER_SIZE: usize = 112;
 const MDC_SURFACE_HEADER_SIZE: usize = 124;
-const MD3_FRAME_SIZE: usize = 56;
 const MDC_TAG_SIZE: usize = 12;
-const MD3_SHADER_SIZE: usize = 68;
-const MD3_TRIANGLE_SIZE: usize = 12;
-const MD3_UV_SIZE: usize = 8;
-const MD3_VERTEX_SIZE: usize = 8;
 
 fn mdc_anormal_encoded_lut() -> &'static [u16; 256] {
     static LUT: OnceLock<[u16; 256]> = OnceLock::new();

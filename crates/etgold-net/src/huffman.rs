@@ -1255,7 +1255,7 @@ mod tests {
 
     #[test]
     fn compress_slice_handles_high_entropy_and_skewed_inputs() {
-        // Regression for #177: these used to overflow the fixed `2 * len + 16` buffer.
+        // High-entropy and skewed inputs can expand past `2 * len + 16` bytes.
         let mut inputs: Vec<Vec<u8>> = vec![(0u8..=255).collect(), (0u8..=255).rev().collect()];
         let mut state = 0x1234_5678u32;
         let random: Vec<u8> = (0..4096)

@@ -18,37 +18,24 @@ use crate::pmove::{
     PmoveConfig, PmoveInput, PmoveLocals, PmovePlayerState, STAT_AIRLEFT,
 };
 
-/// `EV_NONE`.
+// Entity event IDs matching ET:Legacy `entity_event_t` (`bg_public.h`).
 pub const EV_NONE: i32 = 0;
 /// `EV_FOOTSTEP` (parm = `footstep_t`).
 pub const EV_FOOTSTEP: i32 = 1;
-/// `EV_FOOTSPLASH`.
 pub const EV_FOOTSPLASH: i32 = 9;
-/// `EV_SWIM`.
 pub const EV_SWIM: i32 = 11;
-/// `EV_STEP_4`.
 pub const EV_STEP_4: i32 = 12;
-/// `EV_STEP_8`.
 pub const EV_STEP_8: i32 = 13;
-/// `EV_STEP_12`.
 pub const EV_STEP_12: i32 = 14;
-/// `EV_STEP_16`.
 pub const EV_STEP_16: i32 = 15;
 /// `EV_FALL_SHORT` (parm = `footstep_t`).
 pub const EV_FALL_SHORT: i32 = 16;
-/// `EV_FALL_MEDIUM`.
 pub const EV_FALL_MEDIUM: i32 = 17;
-/// `EV_FALL_FAR`.
 pub const EV_FALL_FAR: i32 = 18;
-/// `EV_FALL_NDIE`.
 pub const EV_FALL_NDIE: i32 = 19;
-/// `EV_FALL_DMG_10`.
 pub const EV_FALL_DMG_10: i32 = 20;
-/// `EV_FALL_DMG_15`.
 pub const EV_FALL_DMG_15: i32 = 21;
-/// `EV_FALL_DMG_25`.
 pub const EV_FALL_DMG_25: i32 = 22;
-/// `EV_FALL_DMG_50`.
 pub const EV_FALL_DMG_50: i32 = 23;
 /// `EV_WATER_TOUCH` (feet enter water).
 pub const EV_WATER_TOUCH: i32 = 24;
@@ -58,7 +45,6 @@ pub const EV_WATER_LEAVE: i32 = 25;
 pub const EV_WATER_UNDER: i32 = 26;
 /// `EV_WATER_CLEAR` (head surfaces; parm 1 = gasp).
 pub const EV_WATER_CLEAR: i32 = 27;
-/// `EV_NOAMMO`.
 pub const EV_NOAMMO: i32 = 31;
 /// Vanilla `etmain` `EV_JUMP` (wire 24 there; ET:Legacy dropped it). ETGold's internal
 /// numbering is ET:Legacy's, so the event gets a number past ET:Legacy's `EV_MAX_EVENTS`
@@ -67,48 +53,28 @@ pub const EV_JUMP: i32 = 134;
 /// Vanilla `etmain` `EV_VENOM` (wire 62 there; ET:Legacy dropped it), internal number like
 /// [`EV_JUMP`].
 pub const EV_VENOM: i32 = 135;
-/// `EV_FILL_CLIP`.
 pub const EV_FILL_CLIP: i32 = 34;
-/// `EV_WEAP_OVERHEAT`.
 pub const EV_WEAP_OVERHEAT: i32 = 36;
-/// `EV_CHANGE_WEAPON`.
 pub const EV_CHANGE_WEAPON: i32 = 37;
-/// `EV_CHANGE_WEAPON_2`.
 pub const EV_CHANGE_WEAPON_2: i32 = 38;
-/// `EV_FIRE_WEAPON`.
 pub const EV_FIRE_WEAPON: i32 = 39;
-/// `EV_FIRE_WEAPONB`.
 pub const EV_FIRE_WEAPONB: i32 = 40;
-/// `EV_FIRE_WEAPON_LASTSHOT`.
 pub const EV_FIRE_WEAPON_LASTSHOT: i32 = 41;
-/// `EV_NOFIRE_UNDERWATER`.
 pub const EV_NOFIRE_UNDERWATER: i32 = 42;
-/// `EV_FIRE_WEAPON_MG42`.
 pub const EV_FIRE_WEAPON_MG42: i32 = 43;
-/// `EV_FIRE_WEAPON_MOUNTEDMG42`.
 pub const EV_FIRE_WEAPON_MOUNTEDMG42: i32 = 44;
-/// `EV_SPINUP`.
 pub const EV_SPINUP: i32 = 84;
-/// `EV_FIRE_WEAPON_AAGUN`.
 pub const EV_FIRE_WEAPON_AAGUN: i32 = 121;
 
-/// `footstep_t::FOOTSTEP_NORMAL`.
+// Footstep surface classes (`footstep_t` in ET:Legacy `bg_public.h`).
 pub const FOOTSTEP_NORMAL: i32 = 0;
-/// `FOOTSTEP_METAL`.
 pub const FOOTSTEP_METAL: i32 = 1;
-/// `FOOTSTEP_WOOD`.
 pub const FOOTSTEP_WOOD: i32 = 2;
-/// `FOOTSTEP_GRASS`.
 pub const FOOTSTEP_GRASS: i32 = 3;
-/// `FOOTSTEP_GRAVEL`.
 pub const FOOTSTEP_GRAVEL: i32 = 4;
-/// `FOOTSTEP_SPLASH`.
 pub const FOOTSTEP_SPLASH: i32 = 5;
-/// `FOOTSTEP_ROOF`.
 pub const FOOTSTEP_ROOF: i32 = 6;
-/// `FOOTSTEP_SNOW`.
 pub const FOOTSTEP_SNOW: i32 = 7;
-/// `FOOTSTEP_CARPET`.
 pub const FOOTSTEP_CARPET: i32 = 8;
 /// `FOOTSTEP_TOTAL` (silent).
 pub const FOOTSTEP_TOTAL: i32 = 9;
@@ -147,13 +113,11 @@ pub const fn footstep_for_surface(surface_flags: u32) -> i32 {
     }
 }
 
-/// `AngleNormalize180`.
 fn angle_normalize_180(angle: f32) -> f32 {
     let a = (360.0 / 65536.0) * (((angle * (65536.0 / 360.0)) as i32) & 65535) as f32;
     if a > 180.0 { a - 360.0 } else { a }
 }
 
-/// `AngleDelta(a, b)`.
 fn angle_delta(a: f32, b: f32) -> f32 {
     angle_normalize_180(a - b)
 }

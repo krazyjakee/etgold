@@ -58,6 +58,18 @@ impl InfoString {
         !contains_forbidden_info_char(val)
     }
 
+    /// Zero-allocation lookup of `key` (ASCII case-insensitive) in a raw `\key\val\...` string.
+    #[must_use]
+    pub fn value_for_key<'a>(info: &'a str, key: &str) -> Option<&'a str> {
+        let mut parts = info.strip_prefix('\\').unwrap_or(info).split('\\');
+        while let (Some(k), Some(v)) = (parts.next(), parts.next()) {
+            if k.eq_ignore_ascii_case(key) {
+                return Some(v);
+            }
+        }
+        None
+    }
+
     /// Validates a serialized wire `InfoString` per idTech3 `Info_Validate` rules.
     ///
     /// Rejects strings longer than [`MAX_INFO_STRING`] bytes, strings containing `"` or `;`,

@@ -169,10 +169,7 @@ fn pmove_fixed_is_bit_for_bit_deterministic_across_framerates() {
     assert!(ps_125hz.origin.x > 30.0, "{:?}", ps_125hz.origin);
 }
 
-// -----------------------------------------------------------------------
-// Issue #21 Tests: Crouch/Prone Clearance, Sprint/Stamina, Leaning,
-// Ladders, Water Buoyancy/Swimming, and Special Movement Modes
-// -----------------------------------------------------------------------
+// Crouch/prone clearance, sprint/stamina, leaning, ladders, water, and special movement modes.
 
 #[test]
 fn crouch_and_prone_respect_low_ceiling_clearance_and_turn_clamping() {

@@ -1501,9 +1501,7 @@ impl ClipMap {
         trace
     }
 
-    // -----------------------------------------------------------------------
-    // Internal BSP tree traversal & convex brush tests
-    // -----------------------------------------------------------------------
+    // Internal BSP tree traversal & convex brush tests.
 
     fn find_leaf(&self, point: Vec3) -> Option<usize> {
         if self.nodes.is_empty() || self.leaves.is_empty() {
@@ -2062,9 +2060,7 @@ fn compute_brush_axial_bounds(sides: &[ClipBrushSide], planes: &[ClipPlane]) -> 
     (mins, maxs)
 }
 
-// ---------------------------------------------------------------------------
-// Capsule helpers (ET `cm_trace.c`)
-// ---------------------------------------------------------------------------
+// Capsule helpers (ET `cm_trace.c`).
 
 /// The 6 sides of the temp box brush in `CM_InitBoxHull` order (`+X, -X, +Y, -Y, +Z, -Z`).
 fn temp_box_planes(mins: Vec3, maxs: Vec3) -> [ClipPlane; 6] {

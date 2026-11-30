@@ -50,7 +50,7 @@ pub fn register_net_cvars(cvars: &mut CvarRegistry) -> Result<(), CvarError> {
     cvars.register(RCON_PASSWORD, "", CvarFlags::TEMP | CvarFlags::PROTECTED)?;
     cvars.register(RCON_ADDRESS, "", CvarFlags::PROTECTED)?;
     // `cl_cvars.c`: `Cvar_Get("password", "", CVAR_USERINFO)` so `/password x`, cfg files and
-    // `+set password x` reach the server (#233), marked `PROTECTED` so servers cannot alter it.
+    // `+set password x` reach the server, marked `PROTECTED` so servers cannot alter it.
     cvars.register(PASSWORD, "", CvarFlags::USERINFO | CvarFlags::PROTECTED)?;
     cvars.register(CL_PACKETLOSS, "0", CvarFlags::CHEAT)?;
     cvars.register(CL_PACKETDELAY, "0", CvarFlags::CHEAT)?;

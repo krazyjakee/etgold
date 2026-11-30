@@ -18,13 +18,13 @@ pub const MD3_MAGIC: &[u8; 4] = b"IDP3";
 pub const MD3_VERSION: i32 = 15;
 
 const MD3_HEADER_SIZE: usize = 108;
-const MD3_FRAME_SIZE: usize = 56;
+pub(crate) const MD3_FRAME_SIZE: usize = 56;
 const MD3_TAG_SIZE: usize = 112;
 const MD3_SURFACE_HEADER_SIZE: usize = 108;
-const MD3_SHADER_SIZE: usize = 68;
-const MD3_TRIANGLE_SIZE: usize = 12;
-const MD3_UV_SIZE: usize = 8;
-const MD3_VERTEX_SIZE: usize = 8;
+pub(crate) const MD3_SHADER_SIZE: usize = 68;
+pub(crate) const MD3_TRIANGLE_SIZE: usize = 12;
+pub(crate) const MD3_UV_SIZE: usize = 8;
+pub(crate) const MD3_VERTEX_SIZE: usize = 8;
 
 /// Bounding volume and metadata for a single `.md3` animation frame.
 #[derive(Debug, Clone, PartialEq)]
@@ -193,7 +193,6 @@ impl Md3Model {
         let ofs_tags = checked_offset(0, ofs_tags_raw, ofs_end, "md3.ofs_tags")?;
         let ofs_surfaces = checked_offset(0, ofs_surfaces_raw, ofs_end, "md3.ofs_surfaces")?;
 
-        // Parse frames
         checked_span(
             ofs_frames,
             num_frames,
@@ -280,8 +279,8 @@ impl Md3Model {
     /// Load and parse an `.md3` model from the virtual filesystem.
     ///
     /// Mirrors `RE_RegisterModel`: for `.md3`/`.mdc` paths the requested extension is tried
-    /// first and its sibling second (#211: an `.mdc` request no longer probes a missing `.md3`
-    /// first); whichever is found is decoded by its magic number.
+    /// first and its sibling second (an `.mdc` request does not probe a missing `.md3` first);
+    /// whichever is found is decoded by its magic number.
     pub fn load_from_vfs(vfs: &Vfs, path: &str) -> Result<Self, ModelError> {
         let bytes = match mesh_path_candidates(path) {
             Some([md3, mdc]) => {
@@ -617,7 +616,6 @@ fn parse_md3_surface(
     }
     let surf_end = checked_offset(surf_start, ofs_end_rel, file_end, "md3.surface.ofs_end")?;
 
-    // Shaders
     let ofs_shaders = checked_offset(
         surf_start,
         ofs_shaders_rel,
@@ -642,7 +640,6 @@ fn parse_md3_surface(
         });
     }
 
-    // Triangles
     let ofs_triangles = checked_offset(
         surf_start,
         ofs_triangles_rel,
@@ -665,7 +662,6 @@ fn parse_md3_surface(
         triangles.push([i0, i1, i2]);
     }
 
-    // Texture coordinates
     let ofs_st = checked_offset(surf_start, ofs_st_rel, surf_end, "md3.surface.ofs_st")?;
     checked_span(ofs_st, num_verts, MD3_UV_SIZE, surf_end, "md3.surface.uvs")?;
     let mut uv_reader = BinReader::at(bytes, ofs_st, "md3.surface.uvs")?;

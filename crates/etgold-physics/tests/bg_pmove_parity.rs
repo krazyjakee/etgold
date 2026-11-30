@@ -909,9 +909,7 @@ fn mover_contact_physics_prediction_matches_server_push_and_preserves_start_soli
     assert!(tr.fraction < 1.0);
 }
 
-// ---------------------------------------------------------------------------------------------
-// Issue #145: `PW_ADRENALINE` is powerup slot 11.
-// ---------------------------------------------------------------------------------------------
+// `PW_ADRENALINE` is powerup slot 11.
 
 #[test]
 fn adrenaline_powerup_slot_11_keeps_sprint_stamina_full() {
@@ -940,9 +938,7 @@ fn adrenaline_powerup_slot_11_keeps_sprint_stamina_full() {
     assert!(ps.sprint_time < MAX_SPRINT_TIME, "{}", ps.sprint_time);
 }
 
-// ---------------------------------------------------------------------------------------------
-// Issue #151: `PM_SwitchIfEmpty` with ammo left.
-// ---------------------------------------------------------------------------------------------
+// `PM_SwitchIfEmpty` with ammo left.
 
 /// Give `weapon` (any bank) to `ps`.
 fn give(ps: &mut PmovePlayerState, weapon: i32) {
@@ -1062,9 +1058,7 @@ fn one_shot_weapons_switch_away_after_every_shot_like_the_reference() {
     assert_eq!(ps.next_weapon, 28);
 }
 
-// ---------------------------------------------------------------------------------------------
-// Issue #150: skill modifiers in `PM_Weapon`.
-// ---------------------------------------------------------------------------------------------
+// Skill modifiers in `PM_Weapon`.
 
 fn skilled(skill: usize, level: i32) -> PmoveConfig {
     let mut cfg = fixed_config();
@@ -1171,9 +1165,7 @@ fn breath_control_and_handling_skills_change_spread_and_recoil() {
     assert_eq!(recoil(&skilled(4, 3)), 70);
 }
 
-// ---------------------------------------------------------------------------------------------
-// Issue #148: mounted weapon view limits.
-// ---------------------------------------------------------------------------------------------
+// Mounted weapon view limits.
 
 #[test]
 fn mounted_mg42_clamps_around_the_guns_arcs_not_the_origin() {
@@ -1395,9 +1387,7 @@ fn malformed_bsp_lump_indices_do_not_panic() {
     assert!(tr.fraction.is_finite());
 }
 
-// ---------------------------------------------------------------------------------------------
-// Issues #227 / #228 / #239 / #240 / #241 / #248: vanilla `etmain` tables and rules.
-// ---------------------------------------------------------------------------------------------
+// Vanilla `etmain` tables and rules.
 
 fn game_config(game: GameProfile) -> PmoveConfig {
     PmoveConfig {

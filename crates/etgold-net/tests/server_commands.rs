@@ -1,4 +1,4 @@
-//! Engine-level server command handling (issue #53): `bcs0`/`bcs1`/`bcs2` reassembly,
+//! Engine-level server command handling: `bcs0`/`bcs1`/`bcs2` reassembly,
 //! `map_restart`, `//` comment commands and cycled-out reliable command detection.
 
 use etgold_net::{

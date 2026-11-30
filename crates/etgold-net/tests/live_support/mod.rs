@@ -1,4 +1,4 @@
-//! Minimal live `etlded` helpers for the `etgold-net` integration tests (issue #186).
+//! Minimal live `etlded` helpers for the `etgold-net` integration tests.
 //!
 //! Gating matches `crates/etgold-cgame/tests/live_support` (`live_etlded.rs`):
 //! - default: every live test prints a `SKIP` banner and passes.

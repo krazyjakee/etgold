@@ -46,6 +46,7 @@ use crate::weapon::{
 };
 use crate::wet_move::{PW_ADRENALINE, STAND_MAXS, STAND_MINS, STAT_SPRINTTIME};
 
+// Movement constants and indices matching ET:Legacy `bg_pmove.c` / `bg_public.h`.
 const PM_WATER_SWIM_SCALE: f32 = 0.5;
 const PM_SLAG_SWIM_SCALE: f32 = 0.30;
 const PM_PRONE_SPEED_SCALE: f32 = 0.21;
@@ -56,13 +57,9 @@ const PM_WATERFRICTION: f32 = 1.0;
 const PM_SLAGFRICTION: f32 = 1.0;
 const PM_LADDERFRICTION: f32 = 14.0;
 const PM_SPECTATORFRICTION: f32 = 5.0;
-/// `SPRINTTIME`.
 const SPRINTTIME: f32 = 20000.0;
-/// `DEFAULT_VIEWHEIGHT`.
 const DEFAULT_VIEWHEIGHT: i32 = 40;
-/// `PRONE_VIEWHEIGHT`.
 const PRONE_VIEWHEIGHT: i32 = -8;
-/// `PRONE_BODYHEIGHT_BBOX`.
 const PRONE_BODYHEIGHT_BBOX: f32 = 16.0;
 /// `MG42_YAWSPEED` (degrees per second).
 const MG42_YAWSPEED: f32 = 300.0;
@@ -78,29 +75,21 @@ const STAT_LEAN_LEFT: i32 = 0x1;
 const STAT_LEAN_RIGHT: i32 = 0x2;
 /// `powerups[PW_NOFATIGUE]`.
 const PW_NOFATIGUE: usize = 4;
-/// `SK_BATTLE_SENSE`.
 const SK_BATTLE_SENSE: usize = 0;
-/// `SK_HEAVY_WEAPONS`.
 const SK_HEAVY_WEAPONS: i32 = 5;
-/// `SK_BATTLE_SENSE_STAMINA_RECHARGE`.
 const SK_BATTLE_SENSE_STAMINA_RECHARGE: i32 = 2;
-/// `SK_SOLDIER_DEXTERITY`.
 const SK_SOLDIER_DEXTERITY: i32 = 3;
 /// `EF_BREATH` (`EF_SPINNING`).
 const EF_BREATH: u32 = 0x0000_0100;
-/// `WP_FLAMETHROWER`.
 const WP_FLAMETHROWER: i32 = 6;
 
-// ---------------------------------------------------------------------------------------------
-// q_math helpers with the reference evaluation order
-// ---------------------------------------------------------------------------------------------
+// q_math helpers with the reference evaluation order.
 
 #[inline]
 fn dot(a: Vec3, b: Vec3) -> f32 {
     a.x * b.x + a.y * b.y + a.z * b.z
 }
 
-/// `VectorLength`.
 #[inline]
 fn length(v: Vec3) -> f32 {
     (v.x * v.x + v.y * v.y + v.z * v.z).sqrt()
@@ -131,13 +120,11 @@ fn normalize2(v: Vec3) -> (Vec3, f32) {
     }
 }
 
-/// `VectorMA(v, s, b)`.
 #[inline]
 fn ma(v: Vec3, s: f32, b: Vec3) -> Vec3 {
     Vec3::new(v.x + b.x * s, v.y + b.y * s, v.z + b.z * s)
 }
 
-/// `VectorScale(v, s)`.
 #[inline]
 fn scale(v: Vec3, s: f32) -> Vec3 {
     Vec3::new(v.x * s, v.y * s, v.z * s)
@@ -157,13 +144,11 @@ pub fn short2angle(x: i32) -> f32 {
     x as f32 * (360.0_f32 / 65536.0)
 }
 
-/// `AngleNormalize360` (`angle_norm_360`).
 #[inline]
 fn angle_norm_360(angle: f32) -> f32 {
     (360.0_f32 / 65536.0) * (((angle * (65536.0_f32 / 360.0)) as i32 & 65535) as f32)
 }
 
-/// `AngleNormalize180` (`angle_norm_180`).
 #[inline]
 fn angle_norm_180(angle: f32) -> f32 {
     let a = angle_norm_360(angle);
@@ -217,9 +202,7 @@ fn play_jump_anim(ps: &mut PmovePlayerState, cmd: &PmoveInput) {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// pml_t / pmove_t
-// ---------------------------------------------------------------------------------------------
+// `pml_t` / `pmove_t`.
 
 #[derive(Clone, Copy)]
 struct Pml {
@@ -325,7 +308,6 @@ impl<W: PmoveWorld + ?Sized> Pm<'_, W> {
         );
     }
 
-    /// `PM_Friction`.
     fn friction(&mut self) {
         let vel = self.ps.velocity;
         let mut vec = vel;
@@ -386,7 +368,6 @@ impl<W: PmoveWorld + ?Sized> Pm<'_, W> {
         self.ps.velocity = scale(vel, newspeed);
     }
 
-    /// `PM_Accelerate`.
     fn accelerate(&mut self, wishdir: Vec3, wishspeed: f32, accel: f32) {
         let currentspeed = dot(self.ps.velocity, wishdir);
         let addspeed = wishspeed - currentspeed;
@@ -414,7 +395,6 @@ impl<W: PmoveWorld + ?Sized> Pm<'_, W> {
         v.z += accelspeed * wishdir.z;
     }
 
-    /// `PM_CmdScale`.
     fn cmd_scale(&self) -> f32 {
         let f = i32::from(self.cmd.forward_move);
         let r = i32::from(self.cmd.right_move);
@@ -466,7 +446,6 @@ impl<W: PmoveWorld + ?Sized> Pm<'_, W> {
         pm_set_movement_dir(self.ps, &self.cmd, prev, ft);
     }
 
-    /// `PM_CheckJump`.
     fn check_jump(&mut self) -> bool {
         if self.ps.eflags.contains(EntityFlags::PRONE) {
             return false;
@@ -501,7 +480,6 @@ impl<W: PmoveWorld + ?Sized> Pm<'_, W> {
         true
     }
 
-    /// `PM_CheckWaterJump`.
     fn check_water_jump(&mut self) -> bool {
         if self.ps.pm_time != 0 || self.ps.water_level != 2 {
             return false;
@@ -524,7 +502,6 @@ impl<W: PmoveWorld + ?Sized> Pm<'_, W> {
         true
     }
 
-    /// `PM_WaterJumpMove`.
     fn water_jump_move(&mut self) {
         self.step_slide_move(true);
         self.ps.velocity.z -= self.ps.gravity as f32 * self.pml.frametime;
@@ -534,7 +511,6 @@ impl<W: PmoveWorld + ?Sized> Pm<'_, W> {
         }
     }
 
-    /// `PM_WaterMove`.
     fn water_move(&mut self) {
         if self.check_water_jump() {
             self.water_jump_move();
@@ -615,7 +591,6 @@ impl<W: PmoveWorld + ?Sized> Pm<'_, W> {
         self.step_slide_move(false);
     }
 
-    /// `PM_NoclipMove`.
     fn noclip_move(&mut self) {
         self.ps.view_height = DEFAULT_VIEWHEIGHT;
         let speed = length(self.ps.velocity);
@@ -654,7 +629,6 @@ impl<W: PmoveWorld + ?Sized> Pm<'_, W> {
         self.ps.origin = ma(self.ps.origin, self.pml.frametime, self.ps.velocity);
     }
 
-    /// `PM_DeadMove`.
     fn dead_move(&mut self) {
         if !self.pml.walking {
             return;
@@ -669,7 +643,6 @@ impl<W: PmoveWorld + ?Sized> Pm<'_, W> {
         }
     }
 
-    /// `PM_AirMove`.
     fn air_move(&mut self) {
         self.friction();
         let fmove = f32::from(self.cmd.forward_move);
@@ -702,7 +675,6 @@ impl<W: PmoveWorld + ?Sized> Pm<'_, W> {
         self.set_movement_dir();
     }
 
-    /// `PM_WalkMove`.
     fn walk_move(&mut self) {
         if self.ps.water_level > 2
             && dot(self.pml.forward, self.pml.ground_trace.plane_normal) > 0.0
@@ -827,7 +799,6 @@ impl<W: PmoveWorld + ?Sized> Pm<'_, W> {
         self.set_movement_dir();
     }
 
-    /// `PM_GroundTraceMissed`.
     fn ground_trace_missed(&mut self) {
         if self.ps.ground_entity_num != ENTITYNUM_NONE {
             dbg(1, || "lift".to_owned());
@@ -845,7 +816,6 @@ impl<W: PmoveWorld + ?Sized> Pm<'_, W> {
         self.pml.walking = false;
     }
 
-    /// `PM_GroundTrace`.
     fn ground_trace(&mut self) {
         let origin = self.ps.origin;
         let down = if self
@@ -961,12 +931,10 @@ impl<W: PmoveWorld + ?Sized> Pm<'_, W> {
         crate::pm_debug::touch(trace.entity_num);
     }
 
-    /// `PM_SetWaterLevel`.
     fn set_water_level(&mut self) {
         set_water_level(self.ps, self.world);
     }
 
-    /// `PM_CheckDuck`.
     fn check_duck(&mut self) {
         // `pm->mins` / `pm->maxs` live in `ps.mins` / `ps.maxs` here; the reference re-reads the
         // game's player box (`playerMins` / `playerMaxs`) every slice.
@@ -1011,7 +979,6 @@ impl<W: PmoveWorld + ?Sized> Pm<'_, W> {
         }
     }
 
-    /// `PM_CheckLadderMove`.
     fn check_ladder_move(&mut self) {
         if self.ps.pm_time != 0 {
             return;
@@ -1070,7 +1037,6 @@ impl<W: PmoveWorld + ?Sized> Pm<'_, W> {
         }
     }
 
-    /// `PM_LadderMove`.
     fn ladder_move(&mut self) {
         if self.ladder_forward {
             let wishvel = scale(self.ladder_vec, -200.0);
@@ -1182,7 +1148,6 @@ impl<W: PmoveWorld + ?Sized> Pm<'_, W> {
         }
     }
 
-    /// `PM_UpdateLean`.
     fn update_lean(&mut self) {
         let legacy = self.config.game.is_legacy();
         update_lean(self.ps, &mut self.cmd, self.pml.msec, self.world, legacy);
