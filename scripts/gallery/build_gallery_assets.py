@@ -706,7 +706,12 @@ def main() -> int:
         "metricsSummary": metrics_summary,
     }
     if capture_config is not None:
-        manifest["captureConfig"] = capture_config
+        # Omit local machine filesystem paths from the web-published gallery.json manifest.
+        public_cfg = json.loads(json.dumps(capture_config))
+        for section in ("hdPack", "pbrSidecars"):
+            if isinstance(public_cfg.get(section), dict):
+                public_cfg[section].pop("path", None)
+        manifest["captureConfig"] = public_cfg
 
     manifest_path = args.out_dir / "gallery.json"
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
