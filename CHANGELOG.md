@@ -3,6 +3,31 @@
 All notable changes to **ETGold** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.1.5]
+
+### Added
+
+- Submerged underwater visual effects, refractive water rendering, and muffled underwater audio.
+- Upgraded crosshairs with HD VFS reconstruction, GPU SDF rendering, and diagonal hitmarkers, plus GPU SDF scope/binocular optics and fixed filter-blend masks.
+- Smooth crouch, prone, and sub-tick stair/slope viewheight transitions.
+- Quarantined server autodownloads under `<fs_homepath>/<mod>/dlcache/` (ET:Legacy 2.77+ parity), per-map `.pk3` scoping, and base menu/audio/font/locale/intro isolation from game mods.
+
+### Changed
+
+- Switched optional HD textures (`z_etgold_hd_v1.pk3`) and the default community map mirror (`cl_mirrorURLs`) to `mirror.etgold.app`, and moved the HD Textures panel to the bottom of Graphics settings.
+- Replaced global mission indicators with enhanced minimap objective guidance, toned down rain streaks and splashes, and refined options panel, titlebar, and controller tab styling.
+- Moved upstream repository and release publishing to GitHub.
+
+### Removed
+
+- Removed the built-in IRC client and main-menu IRC button.
+
+### Fixed
+
+- Attenuated additive fog toward black, handled additive-base blend overlays, disabled procedural caustics, and gated `DISTANCE_FOG` shader imports.
+- Dispatched authoritative server-only player events, routed `EV_BULLET` and `EV_PLAYER_HIT` hit sounds, smoothed mounted tank/vehicle rider camera motion, oriented landmines upright, and widened trajectory/snapshot timestamp deltas to `i64`.
+- Fixed stale server browser row caching, cross-mod recent server persistence, map vote row highlighting and layout, fixed-grid Join Match card widths (#377), fireteam overhead indicator zoom alignment, and Quake color code parsing in mod list entries.
+
 ## [0.1.4]
 
 ### Added
