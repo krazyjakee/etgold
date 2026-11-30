@@ -2577,12 +2577,8 @@ impl CGameRuntime {
             .check_damage(predicted_ps, predicted_ps.viewangles, time);
         let this_frame_teleport = self.interpolator.this_frame_teleport();
         if self.interpolator.snap().is_some() {
-            self.view.check_viewheight_sub(
-                predicted_ps,
-                time,
-                input.sub_ms,
-                this_frame_teleport,
-            );
+            self.view
+                .check_viewheight_sub(predicted_ps, time, input.sub_ms, this_frame_teleport);
         }
 
         // Smooth upward stair / slope steps (`EV_STEP_*`) using the exact predicted vertical rise

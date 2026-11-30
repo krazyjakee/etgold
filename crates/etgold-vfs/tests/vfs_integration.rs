@@ -2255,39 +2255,79 @@ fn base_reads_exclude_mods_third_party_etmain_paks_and_never_reference_paks() {
         &pak0_path,
         &[],
         &[
-            ("ui/assets/et_logo_huge.tga", b"STOCK_LOGO", CompressionMethod::Stored),
-            ("gfx/hud/ic_health.tga", b"STOCK_HEALTH", CompressionMethod::Stored),
+            (
+                "ui/assets/et_logo_huge.tga",
+                b"STOCK_LOGO",
+                CompressionMethod::Stored,
+            ),
+            (
+                "gfx/hud/ic_health.tga",
+                b"STOCK_HEALTH",
+                CompressionMethod::Stored,
+            ),
             (
                 "textures/skies_sd/wurzburg_clouds.tga",
                 b"STOCK_CLOUDS",
                 CompressionMethod::Stored,
             ),
-            ("locale/client/de.po", b"STOCK_DE", CompressionMethod::Stored),
+            (
+                "locale/client/de.po",
+                b"STOCK_DE",
+                CompressionMethod::Stored,
+            ),
         ],
     );
     write_synthetic_pk3(
         &etmain_third_party,
         &[],
         &[
-            ("ui/assets/et_logo_huge.tga", b"CLAN_LOGO", CompressionMethod::Stored),
-            ("ui/assets/clan_only.tga", b"CLAN_ONLY", CompressionMethod::Stored),
+            (
+                "ui/assets/et_logo_huge.tga",
+                b"CLAN_LOGO",
+                CompressionMethod::Stored,
+            ),
+            (
+                "ui/assets/clan_only.tga",
+                b"CLAN_ONLY",
+                CompressionMethod::Stored,
+            ),
         ],
     );
     write_synthetic_pk3(
         &mod_pak,
         &[],
         &[
-            ("ui/assets/et_logo_huge.jpg", b"MOD_LOGO", CompressionMethod::Stored),
-            ("gfx/hud/ic_health.tga", b"MOD_HEALTH", CompressionMethod::Stored),
-            ("locale/client/xx.po", b"MOD_LANG", CompressionMethod::Stored),
+            (
+                "ui/assets/et_logo_huge.jpg",
+                b"MOD_LOGO",
+                CompressionMethod::Stored,
+            ),
+            (
+                "gfx/hud/ic_health.tga",
+                b"MOD_HEALTH",
+                CompressionMethod::Stored,
+            ),
+            (
+                "locale/client/xx.po",
+                b"MOD_LANG",
+                CompressionMethod::Stored,
+            ),
         ],
     );
     write_synthetic_pk3(
         &basegame_pak,
         &[],
         &[
-            ("ui/assets/et_logo_huge.tga", b"BASEGAME_LOGO", CompressionMethod::Stored),
-            ("locale/client/yy.po", b"BASEGAME_LANG", CompressionMethod::Stored),
+            (
+                "ui/assets/et_logo_huge.tga",
+                b"BASEGAME_LOGO",
+                CompressionMethod::Stored,
+            ),
+            (
+                "locale/client/yy.po",
+                b"BASEGAME_LANG",
+                CompressionMethod::Stored,
+            ),
         ],
     );
     write_synthetic_pk3(
@@ -2301,14 +2341,21 @@ fn base_reads_exclude_mods_third_party_etmain_paks_and_never_reference_paks() {
     );
     // Loose mod file should also be excluded from base reads.
     fs::create_dir_all(home.join("jaymod/ui/assets")).unwrap();
-    fs::write(home.join("jaymod/ui/assets/et_logo_huge.tga"), b"LOOSE_MOD_LOGO").unwrap();
+    fs::write(
+        home.join("jaymod/ui/assets/et_logo_huge.tga"),
+        b"LOOSE_MOD_LOGO",
+    )
+    .unwrap();
 
     let cfg = VfsConfig::new(&base, &home, "jaymod").with_base_game("legacy");
     let mut vfs = Vfs::mount_with_home_etmain_paks(cfg, std::slice::from_ref(&managed_hd))
         .expect("mount vfs");
 
     // Normal reads still allow mods to override in-game HUD assets.
-    assert_eq!(vfs.read_bytes("gfx/hud/ic_health.tga").unwrap(), b"MOD_HEALTH");
+    assert_eq!(
+        vfs.read_bytes("gfx/hud/ic_health.tga").unwrap(),
+        b"MOD_HEALTH"
+    );
 
     // Base reads ignore mod loose files, mod pk3s, fs_basegame pk3s, and third-party etmain pk3s.
     assert_eq!(
@@ -2351,7 +2398,10 @@ fn base_reads_exclude_mods_third_party_etmain_paks_and_never_reference_paks() {
         &[mod_sum, pak0_sum],
         &["jaymod_ui".to_owned(), "pak0".to_owned()],
     );
-    assert_eq!(vfs.read_bytes("gfx/hud/ic_health.tga").unwrap(), b"MOD_HEALTH");
+    assert_eq!(
+        vfs.read_bytes("gfx/hud/ic_health.tga").unwrap(),
+        b"MOD_HEALTH"
+    );
     let refs_before = vfs.referenced_paks();
     assert_eq!(
         vfs.read_base_bytes("ui/assets/et_logo_huge.tga").unwrap(),

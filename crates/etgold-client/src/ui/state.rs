@@ -105,14 +105,22 @@ impl Default for CvarStore {
         let _ = reg.register_f32("s_sfxVolume", 0.9, CvarFlags::ARCHIVE);
         let _ = reg.register_f32("s_musicVolume", 0.45, CvarFlags::ARCHIVE);
         let _ = reg.register_f32("s_voiceVolume", 1.0, CvarFlags::ARCHIVE);
-        let _ = reg.register_f32("s_uiVolume", 0.75, CvarFlags::ARCHIVE | CvarFlags::PROTECTED);
+        let _ = reg.register_f32(
+            "s_uiVolume",
+            0.75,
+            CvarFlags::ARCHIVE | CvarFlags::PROTECTED,
+        );
 
         // Filesystem paths & startup intro cinematic
         let _ = reg.register("fs_basepath", "", CvarFlags::ARCHIVE | CvarFlags::PROTECTED);
         let _ = reg.register("fs_homepath", "", CvarFlags::ARCHIVE | CvarFlags::PROTECTED);
         // `SYSTEMINFO`: a server's `fs_game` switches the game folder (`CL_SystemInfoChanged`).
         let _ = reg.register("fs_game", "etmain", CvarFlags::INIT | CvarFlags::SYSTEMINFO);
-        let _ = reg.register("com_introplayed", "0", CvarFlags::ARCHIVE | CvarFlags::PROTECTED);
+        let _ = reg.register(
+            "com_introplayed",
+            "0",
+            CvarFlags::ARCHIVE | CvarFlags::PROTECTED,
+        );
 
         // Renderer & BSP dev debug cvars
         let _ = reg.register_bool("r_wireframe", false, CvarFlags::CHEAT);
