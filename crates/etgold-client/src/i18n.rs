@@ -804,7 +804,11 @@ pub fn register_i18n_cvars(reg: &mut CvarRegistry) {
         DEFAULT_LANGUAGE,
         CvarFlags::ARCHIVE | CvarFlags::PROTECTED,
     );
-    let _ = reg.register("cl_langDebug", "0", CvarFlags::ARCHIVE | CvarFlags::PROTECTED);
+    let _ = reg.register(
+        "cl_langDebug",
+        "0",
+        CvarFlags::ARCHIVE | CvarFlags::PROTECTED,
+    );
 }
 
 /// Reads a client UI locale catalog from `<fs_homepath>/etmain/` first, then base `etmain` VFS
@@ -1052,10 +1056,8 @@ msgstr[1] "%d Spielerinnen"
 
     #[test]
     fn mod_locale_catalogs_are_ignored_and_lang_cvars_are_protected() {
-        let root = std::env::temp_dir().join(format!(
-            "etgold-i18n-mod-isolation-{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("etgold-i18n-mod-isolation-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let (base, home) = (root.join("base"), root.join("home"));
         std::fs::create_dir_all(base.join("etmain/locale/client")).unwrap();

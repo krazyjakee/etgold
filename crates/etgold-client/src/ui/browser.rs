@@ -602,7 +602,11 @@ fn mod_entry_layout_job(
 
     let mut job = quake_colored_layout_job(&entry.description, font_id.clone(), default_color);
     if !clean_trimmed.eq_ignore_ascii_case(&entry.dir) {
-        job.append(&format!(" ({})", entry.dir), 0.0, plain_format(default_color));
+        job.append(
+            &format!(" ({})", entry.dir),
+            0.0,
+            plain_format(default_color),
+        );
     }
     job
 }

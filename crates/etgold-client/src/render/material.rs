@@ -859,8 +859,7 @@ const fn is_alpha_blend(blend: BlendFunc) -> bool {
 fn has_alpha_blend_overlay_after_additive_base(shader: &ShaderDef) -> bool {
     world_blend_func(shader).is_some_and(BlendFunc::is_additive)
         && shader.stages.iter().skip(1).any(|s| {
-            !matches!(s.map, Some(MapSource::Lightmap))
-                && s.blend_func.is_some_and(is_alpha_blend)
+            !matches!(s.map, Some(MapSource::Lightmap)) && s.blend_func.is_some_and(is_alpha_blend)
         })
 }
 
@@ -5388,7 +5387,11 @@ mod tests {
             let shader = lib.get(name).unwrap_or_else(|| panic!("{name}"));
             assert!(shader.pbr_hint.is_water, "{name}");
             assert_eq!(map_alpha_mode(shader), AlphaMode::Blend, "{name}");
-            assert_eq!(lighting_model(shader, false), Q3LightingModel::Realtime, "{name}");
+            assert_eq!(
+                lighting_model(shader, false),
+                Q3LightingModel::Realtime,
+                "{name}"
+            );
             let mat = build_test_material(shader, false, &enhanced);
             assert!(mat.base.fog_enabled, "{name}");
             assert_eq!(mat.base.specular_transmission, 1.0, "{name}");
