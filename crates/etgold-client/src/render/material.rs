@@ -2083,10 +2083,50 @@ pub fn compute_exp_meta_flags(
         || lower.contains("decal")
         || lower.contains("gfx/");
 
-    // #192 / #18 World-space triplanar close-up micro-detail: stays active on HD textures too
-    // because stretched 2003 map UVs (e.g. 64x512->256x2048 tree trunks or large snow/rock
-    // faces) still magnify heavily at point-blank range; exclude decals, signs, water, glass.
-    if !hint.is_water && !hint.is_glass && !shader.is_sky() && !is_sign_or_decal {
+    let is_organic_bark = lower.contains("trunk")
+        || lower.contains("trunck")
+        || lower.contains("bark")
+        || lower.contains("logs_sd")
+        || lower.contains("/log_")
+        || lower.ends_with("/log");
+    let is_natural_terrain = matches!(cat, Q3_SURF_SNOW | Q3_SURF_DIRT)
+        || (cat == Q3_SURF_STONE
+            && (lower.contains("rock")
+                || lower.contains("cliff")
+                || lower.contains("mountain")
+                || lower.contains("rubble")
+                || lower.contains("gravel")
+                || lower.contains("terrain")
+                || lower.contains("stone")));
+    let is_crafted_feature = cat == Q3_SURF_METAL
+        || cat == Q3_SURF_CLOTH
+        || cat == Q3_SURF_NEUTRAL
+        || lower.contains("door")
+        || lower.contains("window")
+        || lower.contains("crate")
+        || lower.contains("plank")
+        || lower.contains("beam")
+        || lower.contains("trim")
+        || lower.contains("frame")
+        || lower.contains("panel")
+        || lower.contains("grate")
+        || lower.contains("vent")
+        || lower.contains("brick")
+        || lower.contains("tile")
+        || lower.contains("shutter");
+
+    // #192 / #18 World-space triplanar close-up micro-detail: strictly limited to natural organic
+    // surfaces (bark/trunks, rocks/cliffs, snow, dirt/terrain) where 2003 map UVs stretch heavily
+    // up close. Crafted/architectural surfaces (metal doors, hinges, wood trim/beams/crates,
+    // bricks, panels, cloth) rely exclusively on their HD diffuse and diffuse-derived 1K normal
+    // maps so generic procedural noise never cuts across authored hinges, bolts, or planks.
+    if !hint.is_water
+        && !hint.is_glass
+        && !shader.is_sky()
+        && !is_sign_or_decal
+        && !is_crafted_feature
+        && (is_organic_bark || is_natural_terrain)
+    {
         meta |= Q3_META_ALLOW_MICRO_DETAIL;
     }
 

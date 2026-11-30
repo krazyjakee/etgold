@@ -2150,13 +2150,17 @@ fn fragment(
                     med_fade,
                     fine_fade,
                 );
-                let n_micro = q3_safe_normalize(
-                    pbr_input.N + md.normal_delta * dist_fade,
-                    pbr_input.N,
-                );
                 var micro_gain = 1.0 + md.albedo_delta * dist_fade;
                 if is_pbr_lit {
-                    pbr_input.N = n_micro;
+                    // Never inject procedural normal noise into glossy or metallic specular
+                    // reflections; let the diffuse-derived 1K normal map lead and add subtle
+                    // micro-relief only on rough matte organic surfaces.
+                    let matte_n = smoothstep(0.48, 0.80, pbr_input.material.perceptual_roughness)
+                        * (1.0 - clamp(pbr_input.material.metallic, 0.0, 1.0));
+                    pbr_input.N = q3_safe_normalize(
+                        pbr_input.N + md.normal_delta * (dist_fade * matte_n * 0.65),
+                        pbr_input.N,
+                    );
                     pbr_input.material.perceptual_roughness = clamp(
                         pbr_input.material.perceptual_roughness + md.rough_delta * dist_fade,
                         0.089,
@@ -2167,6 +2171,10 @@ fn fragment(
                     // lighting pass; apply zero-mean directional micro-relief shading from the
                     // map sun / sky hemisphere so bark ridges and stone crevices catch 3D relief
                     // without shifting overall exposure.
+                    let n_micro = q3_safe_normalize(
+                        pbr_input.N + md.normal_delta * dist_fade,
+                        pbr_input.N,
+                    );
                     let micro_l = select(
                         vec3<f32>(0.30, 0.86, 0.41),
                         (*q3).exp_sun_dir.xyz,
