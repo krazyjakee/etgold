@@ -4360,6 +4360,7 @@ pub struct PreparedMap {
     sky_farbox: Option<PrefetchedSkyFarbox>,
     foliage_instances: usize,
     water_batches: usize,
+    water_surface_batches: usize,
     water_subdivided_vertices: usize,
     alpha_shadow_batches: usize,
     tinted_glass: TintedGlassProjections,
@@ -4389,7 +4390,6 @@ pub fn handle_load_map_requests_system(
 
     let Some(task) = params.map_load.task.as_mut() else {
         return;
-    water_surface_batches: usize,
     };
     let Some(result) = bevy::tasks::futures::check_ready(task) else {
         return;
@@ -4908,6 +4908,9 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
     }
     let mut remaining_water_verts = MAX_ADAPTIVE_WATER_VERTICES;
     let mut water_subdivided_vertices = 0usize;
+    // Every water-shaded batch, including `deformVertexes` oceans (Battery `ocean_*`) and angled
+    // surfaces that never get wave geometry: these still need the depth prepass for shorelines.
+    let mut water_surface_batches = 0usize;
     let mut world_work = Vec::with_capacity(world_batches.len());
     for ((cell, shader_idx, lm_key, _unclustered, foliage), mut builder) in world_batches {
         foliage_instances += builder.foliage_instances;
@@ -4939,9 +4942,6 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
                     normals: &mut builder.normals,
                     uv0s: &mut builder.uv0s,
                     uv1s: &mut builder.uv1s,
-    // Every water-shaded batch, including `deformVertexes` oceans (Battery `ocean_*`) and angled
-    // surfaces that never get wave geometry: these still need the depth prepass for shorelines.
-    let mut water_surface_batches = 0usize;
                     colors: &mut builder.colors,
                     tangents: &mut builder.tangents,
                     indices: &mut builder.indices,
@@ -5719,6 +5719,7 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
         sky_farbox,
         foliage_instances,
         water_batches,
+        water_surface_batches,
         water_subdivided_vertices,
         alpha_shadow_batches,
         tinted_glass,
@@ -5755,6 +5756,7 @@ fn commit_prepared_map(prepared: PreparedMap, params: &mut MapLoaderParams) {
         sky_farbox,
         foliage_instances,
         water_batches,
+        water_surface_batches,
         water_subdivided_vertices,
         alpha_shadow_batches,
         tinted_glass,
@@ -5763,7 +5765,6 @@ fn commit_prepared_map(prepared: PreparedMap, params: &mut MapLoaderParams) {
         weapons,
         prefetched_gamemodels,
         script_initial_state,
-        water_surface_batches,
         stream_bounds,
     } = prepared;
     let tinted_glass_surfaces = tinted_glass.surface_count;
@@ -5800,7 +5801,6 @@ fn commit_prepared_map(prepared: PreparedMap, params: &mut MapLoaderParams) {
 
     let mut material_cache: HashMap<(usize, bool, Option<usize>), Handle<Q3EnhancedMaterial>> =
         HashMap::new();
-        water_surface_batches,
     let texture_cache = &mut *params.texture_cache;
     let image_assets = &mut *params.images;
     let materials = &mut *params.materials;
@@ -6044,6 +6044,7 @@ fn commit_prepared_map(prepared: PreparedMap, params: &mut MapLoaderParams) {
     if let Some(rt) = params.vl_runtime.as_deref_mut() {
         rt.sidecar_hits = params.texture_cache.sidecar_hits();
         rt.water_batches = water_batches;
+        rt.water_surface_batches = water_surface_batches;
         rt.water_subdivided_vertices = water_subdivided_vertices;
         rt.alpha_shadow_batches = alpha_shadow_batches;
         rt.alpha_shadow_active = 0;
@@ -6091,7 +6092,6 @@ pub fn evict_stale_map_textures_system(
     if let Some(evicted) = texture_cache.tick_eviction()
         && evicted > 0
     {
-        rt.water_surface_batches = water_surface_batches;
         tracing::debug!(
             evicted,
             remaining = texture_cache.len(),
