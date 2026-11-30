@@ -55,10 +55,10 @@ fn graduated_et_gold_defaults_enable_core_winners_and_classic_bypasses_all() {
     assert!(eff_gold.lightmap_ao > 0.0);
     assert!(eff_gold.hybrid_sun > 0.0);
     assert!(eff_gold.aerial_perspective > 0.0);
+    assert!(eff_gold.foliage);
     // Deprecated features default Off and require r_expEnabled = 1.
     assert!(!eff_gold.multi_scale_normals);
     assert!(!eff_gold.pom);
-    assert!(!eff_gold.foliage);
     assert_eq!(eff_gold.aa_mode, VisualLabAaMode::Inherit);
     assert_eq!(eff_gold.sharpen, 0.0);
     assert_eq!(eff_gold.patch_subdivisions, 0);
@@ -166,6 +166,7 @@ fn graduated_et_gold_defaults_enable_core_winners_and_classic_bypasses_all() {
         eff_no_exp.ibl
             && eff_no_exp.micro_detail
             && eff_no_exp.alpha_shadows
+            && eff_no_exp.foliage
             && eff_no_exp.hybrid_sun > 0.0
     );
     assert!(
@@ -174,7 +175,6 @@ fn graduated_et_gold_defaults_enable_core_winners_and_classic_bypasses_all() {
             && !eff_no_exp.material_realism
             && !eff_no_exp.interior_lights
             && !eff_no_exp.deluxemaps
-            && !eff_no_exp.foliage
     );
     assert!(!eff_no_exp.volumetric_fog && !eff_no_exp.ssr && !eff_no_exp.crt);
     assert_eq!(eff_no_exp.mood_preset, VisualLabMoodPreset::Map);

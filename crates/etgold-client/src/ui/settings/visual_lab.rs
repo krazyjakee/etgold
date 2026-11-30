@@ -408,6 +408,18 @@ pub(super) fn render_visual_lab_tab(
                     let _ = cvars.set_bool("r_expWeatherSurfaces", cfg.weather_surfaces);
                 }
                 ui.end_row();
+
+                ui.label("Foliage Sway & Backlight (r_expFoliage)");
+                if ui
+                    .checkbox(
+                        &mut cfg.foliage,
+                        "Wind sway on nearby plants & banners, sun backlight on leaves",
+                    )
+                    .changed()
+                {
+                    let _ = cvars.set_bool("r_expFoliage", cfg.foliage);
+                }
+                ui.end_row();
             });
     });
 
@@ -776,18 +788,6 @@ pub(super) fn render_visual_lab_tab(
                     .changed()
                 {
                     let _ = cvars.set_bool("r_expMaterialRealism", cfg.material_realism);
-                }
-                ui.end_row();
-
-                ui.label("CPU Foliage Sway & Backlight (r_expFoliage)");
-                if ui
-                    .checkbox(
-                        &mut cfg.foliage,
-                        "60 Hz CPU vertex buffer re-uploads & unshadowed foliage backlight",
-                    )
-                    .changed()
-                {
-                    let _ = cvars.set_bool("r_expFoliage", cfg.foliage);
                 }
                 ui.end_row();
 

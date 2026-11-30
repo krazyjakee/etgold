@@ -42,8 +42,8 @@ pub const VISUAL_LAB_CVARS: &[(&str, &str)] = &[
     ("r_expPom", "0"),
     // #194 / #13 SkyCeilingMap weather wetness/ripples (graduated into ET Gold)
     ("r_expWeatherSurfaces", "1"),
-    // #195 CPU foliage wind sway & backlight (deprecated opt-in)
-    ("r_expFoliage", "0"),
+    // #195 Foliage wind sway & backlight (graduated into ET Gold)
+    ("r_expFoliage", "1"),
     // #196 Depth-aware water & underwater caustics/ripple (experimental opt-in)
     ("r_expWaterDepth", "0"),
     ("r_expUnderwaterFx", "0"),
@@ -119,6 +119,7 @@ pub const GRADUATED_VISUAL_LAB_CVARS: &[(&str, &str, &str)] = &[
     ("r_expDirLightgrid", "1", "0"),
     ("r_expMicroDetail", "1", "0"),
     ("r_expWeatherSurfaces", "1", "0"),
+    ("r_expFoliage", "1", "0"),
     ("r_expSkyAtmosphere", "1", "0"),
     ("r_expPbrSidecars", "1", "0"),
     ("r_expAlphaShadows", "1", "0"),
@@ -410,7 +411,7 @@ impl GraduatedEnhancements {
             multi_scale_normals: false,
             pom: false,
             weather_surfaces: true,
-            foliage: false,
+            foliage: true,
             aa_mode: VisualLabAaMode::Inherit,
             sharpen_pct: 0,
             patch_subdivisions: 0,
@@ -1089,6 +1090,7 @@ impl VisualLabConfig {
             || self.dir_lightgrid
             || self.micro_detail
             || self.weather_surfaces
+            || self.foliage
             || self.sky_atmosphere
             || self.pbr_sidecars
             || self.alpha_shadows
@@ -1127,6 +1129,7 @@ impl VisualLabConfig {
             micro_detail: self.micro_detail,
             micro_detail_strength: self.micro_detail_strength,
             weather_surfaces: self.weather_surfaces,
+            foliage: self.foliage,
             sky_atmosphere: self.sky_atmosphere,
             pbr_sidecars: self.pbr_sidecars,
             alpha_shadows: self.alpha_shadows,
@@ -1138,7 +1141,6 @@ impl VisualLabConfig {
             // Deprecated high-cost / low-payoff features: strictly gated behind `r_expEnabled == 1`.
             multi_scale_normals: exp && self.multi_scale_normals,
             pom: exp && self.pom,
-            foliage: exp && self.foliage,
             aa_mode: if exp {
                 self.aa_mode
             } else {
@@ -1197,6 +1199,7 @@ impl VisualLabConfig {
             + usize::from(self.dir_lightgrid)
             + usize::from(self.micro_detail)
             + usize::from(self.weather_surfaces)
+            + usize::from(self.foliage)
             + usize::from(self.sky_atmosphere)
             + usize::from(self.pbr_sidecars)
             + usize::from(self.alpha_shadows)
@@ -1212,7 +1215,6 @@ impl VisualLabConfig {
     pub fn experimental_feature_count(&self) -> usize {
         usize::from(self.multi_scale_normals)
             + usize::from(self.pom)
-            + usize::from(self.foliage)
             + usize::from(self.aa_mode != VisualLabAaMode::Inherit)
             + usize::from(self.sharpen > 0.001)
             + usize::from(self.patch_subdivisions > 0)
