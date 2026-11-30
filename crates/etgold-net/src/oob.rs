@@ -831,7 +831,9 @@ mod tests {
     #[test]
     fn status_response_decodes_windows_1252_and_mixed_utf8() {
         let mut pkt = OOB_HEADER.to_vec();
-        pkt.extend_from_slice(b"statusResponse\n\\sv_hostname\\W\xfcrzburg Server\\mapname\\radar\n");
+        pkt.extend_from_slice(
+            b"statusResponse\n\\sv_hostname\\W\xfcrzburg Server\\mapname\\radar\n",
+        );
         pkt.extend_from_slice(b"12 35 \"J\xf6rg\"\n");
         pkt.extend_from_slice("10 28 \"Müller\"\n".as_bytes());
         let parsed = parse_status_response(&pkt).expect("status response");

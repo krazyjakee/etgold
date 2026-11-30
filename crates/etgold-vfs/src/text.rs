@@ -139,10 +139,16 @@ mod tests {
     fn windows_1252_file_bytes_decode_cleanly() {
         // Stock `radar.arena` uses 0xFC for `ü`, and `oasis.arena` uses 0x92 for `’`.
         assert_eq!(decode_et_text(b"W\xfcrzburg Radar"), "Würzburg Radar");
-        assert_eq!(decode_et_text(b"High Command\x92s"), "High Command\u{2019}s");
+        assert_eq!(
+            decode_et_text(b"High Command\x92s"),
+            "High Command\u{2019}s"
+        );
         // Adjacent Windows-1252 bytes (`ß”` = 0xDF 0x94) must stay Windows-1252 in a non-UTF-8
         // file rather than turning into NKo U+07D4.
-        assert_eq!(decode_et_text(b"W\xfcrzburg \xdf\x94"), "Würzburg \u{00DF}\u{201D}");
+        assert_eq!(
+            decode_et_text(b"W\xfcrzburg \xdf\x94"),
+            "Würzburg \u{00DF}\u{201D}"
+        );
         assert_eq!(
             decode_et_text_owned(b"100\x80 \x96 \x97 \x85".to_vec()),
             "100\u{20AC} \u{2013} \u{2014} \u{2026}"
@@ -155,6 +161,9 @@ mod tests {
         let mut raw = "print \"Müller killed ".as_bytes().to_vec();
         raw.extend_from_slice(b"J\xf6rg\"");
         assert_eq!(decode_et_wire_text(&raw), "print \"Müller killed Jörg\"");
-        assert_eq!(decode_et_wire_text_owned(raw), "print \"Müller killed Jörg\"");
+        assert_eq!(
+            decode_et_wire_text_owned(raw),
+            "print \"Müller killed Jörg\""
+        );
     }
 }

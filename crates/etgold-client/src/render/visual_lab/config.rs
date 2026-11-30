@@ -1014,10 +1014,7 @@ impl VisualLabConfig {
         if let Some(v) = reg.get_f32("r_expSaturation").filter(|v| v.is_finite()) {
             cfg.saturation = v.clamp(0.5, 1.6);
         }
-        if let Some(v) = reg
-            .get_f32("r_expNightLighting")
-            .filter(|v| v.is_finite())
-        {
+        if let Some(v) = reg.get_f32("r_expNightLighting").filter(|v| v.is_finite()) {
             cfg.night_lighting = v.clamp(0.0, 1.0);
         }
         if let Some(v) = reg.get_bool("r_expLampShadows") {

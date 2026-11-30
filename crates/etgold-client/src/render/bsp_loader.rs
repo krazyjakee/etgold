@@ -42,13 +42,12 @@ use super::coords::{
 use super::deluxemap::{MapDeluxemaps, build_map_deluxemaps};
 use super::freecam::FreeCamController;
 use super::image_quality::{
-    MAX_ANISOTROPY, MAX_TEXTURE_DIM, MipFilterMode, PendingStreamRegistration,
-    RenderCvarState, StreamSurfaceBound, StreamedMipTail, TextureLoadFlags, TextureQuality,
-    TextureStreamingState, apply_picmip, build_normal_texture_image_from_raw,
-    build_orm_texture_image_from_raw, build_texture_image_with_filter,
-    build_texture_image_with_options, effective_texture_vram_budget_mb,
-    lightmap_overbright_from_bits, parse_compressed_dds, slice_uncompressed_mip_chain,
-    streaming_base_dim_for_budget_mb, streaming_base_mip_skip,
+    MAX_ANISOTROPY, MAX_TEXTURE_DIM, MipFilterMode, PendingStreamRegistration, RenderCvarState,
+    StreamSurfaceBound, StreamedMipTail, TextureLoadFlags, TextureQuality, TextureStreamingState,
+    apply_picmip, build_normal_texture_image_from_raw, build_orm_texture_image_from_raw,
+    build_texture_image_with_filter, build_texture_image_with_options,
+    effective_texture_vram_budget_mb, lightmap_overbright_from_bits, parse_compressed_dds,
+    slice_uncompressed_mip_chain, streaming_base_dim_for_budget_mb, streaming_base_mip_skip,
 };
 use super::lighting::{
     LightmapTile, MapEntity, MapLightmaps, SUN_SHADOW_CASTER_LAYER, build_map_lightmaps,
@@ -1133,14 +1132,7 @@ impl TextureCache {
             image.asset_usage = RenderAssetUsages::RENDER_WORLD;
             image
         } else {
-            self.make_image_from_raw(
-                width,
-                height,
-                raw,
-                TextureFormat::Rgba8Unorm,
-                false,
-                flags,
-            )
+            self.make_image_from_raw(width, height, raw, TextureFormat::Rgba8Unorm, false, flags)
         }
     }
 
@@ -5110,8 +5102,7 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
                         .ok()
                         .and_then(|idx| bsp.shaders.get(idx))
                         .is_some_and(|sh| {
-                            (sh.content_flags
-                                & (CONTENTS_WATER | CONTENTS_SLIME | CONTENTS_LAVA))
+                            (sh.content_flags & (CONTENTS_WATER | CONTENTS_SLIME | CONTENTS_LAVA))
                                 != 0
                         })
                 })

@@ -666,9 +666,9 @@ pub fn apply_render_settings_system(
     let has_water = visual_lab_runtime
         .as_deref()
         .is_none_or(|rt| rt.water_batches > 0);
-    let water_depth_changed = applied
-        .camera
-        .is_some_and(|c| c.water_depth_prepass != (settings.profile().water_quality >= 0.9 && has_water));
+    let water_depth_changed = applied.camera.is_some_and(|c| {
+        c.water_depth_prepass != (settings.profile().water_quality >= 0.9 && has_water)
+    });
     let settings_changed = settings.is_changed();
     let brightness_changed = cvars.as_ref().is_some_and(|c| c.is_changed());
     let mood_inputs_changed = visual_lab.as_ref().is_some_and(|v| v.is_changed())
