@@ -647,9 +647,10 @@ fn custom_map_guardrails_block_solid_grass_sway_decal_pom_and_patch_oom() {
         "opaque solid brushes must NEVER be flagged for foliage wind sway"
     );
 
-    // High-res >= 1024px custom texture automatically skips procedural micro-detail.
+    // High-res >= 1024px surfaces still receive world-space close-up triplanar micro-detail
+    // so stretched 2003 map UVs (e.g. tree trunks, large terrain/walls) stay crisp up close.
     let hd_meta = compute_exp_meta_flags(solid_grass, true, Some((2048, 2048)));
-    assert_eq!(hd_meta & Q3_META_ALLOW_MICRO_DETAIL, 0);
+    assert_ne!(hd_meta & Q3_META_ALLOW_MICRO_DETAIL, 0);
 
     let fern = lib.get("textures/mymap/fern_cutout").unwrap();
     let fern_meta = compute_exp_meta_flags(fern, false, Some((256, 256)));
@@ -665,11 +666,11 @@ fn custom_map_guardrails_block_solid_grass_sway_decal_pom_and_patch_oom() {
     let scroll_meta = compute_exp_meta_flags(scroll, false, Some((256, 256)));
     assert_eq!(scroll_meta & Q3_META_ALLOW_POM, 0);
 
-    // #193 Multi-scale normal+height generation caps >512px inputs to protect map load times.
-    let huge = RgbaImage::from_pixel(1024, 1024, image::Rgba([140, 120, 100, 255]));
+    // #193 Multi-scale normal+height generation caps >1024px inputs to protect map load times.
+    let huge = RgbaImage::from_pixel(2048, 2048, image::Rgba([140, 120, 100, 255]));
     let (norm, height) = generate_multiscale_normal_and_height_map(&huge);
-    assert!(norm.texture_descriptor.size.width <= 512);
-    assert!(height.texture_descriptor.size.width <= 512);
+    assert!(norm.texture_descriptor.size.width <= 1024);
+    assert!(height.texture_descriptor.size.width <= 1024);
 
     // #199 Adaptive Bezier patch tessellation scales up on normal maps and clamps on huge custom maps.
     let small_bsp = synthetic_bsp(20, false);

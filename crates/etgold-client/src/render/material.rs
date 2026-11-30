@@ -2007,6 +2007,12 @@ pub fn classify_surface_category(shader: &ShaderDef) -> u32 {
         || lower.contains("plank")
         || lower.contains("crate")
         || lower.contains("timber")
+        || lower.contains("trunk")
+        || lower.contains("trunck")
+        || lower.contains("bark")
+        || lower.contains("logs_sd")
+        || lower.contains("/log_")
+        || lower.ends_with("/log")
     {
         Q3_SURF_WOOD
     } else if parms.contains(SurfaceParms::GRASSSTEPS)
@@ -2025,11 +2031,7 @@ pub fn classify_surface_category(shader: &ShaderDef) -> u32 {
         || lower.contains("curtain")
     {
         Q3_SURF_CLOTH
-    } else if parms.contains(SurfaceParms::SNOWSTEPS)
-        || parms.contains(SurfaceParms::SLICK)
-        || lower.contains("snow")
-        || lower.contains("ice")
-    {
+    } else if parms.contains(SurfaceParms::SNOWSTEPS) || parms.contains(SurfaceParms::SLICK) {
         Q3_SURF_SNOW
     } else if parms.intersects(SurfaceParms::GRAVELSTEPS | SurfaceParms::RUBBLESTEPS)
         || lower.contains("dirt")
@@ -2040,7 +2042,6 @@ pub fn classify_surface_category(shader: &ShaderDef) -> u32 {
     {
         Q3_SURF_DIRT
     } else if parms.intersects(SurfaceParms::ROOFSTEPS | SurfaceParms::STONESTEPS)
-        || lower.contains("stone")
         || lower.contains("brick")
         || lower.contains("concrete")
         || lower.contains("rock")
@@ -2049,8 +2050,11 @@ pub fn classify_surface_category(shader: &ShaderDef) -> u32 {
         || lower.contains("castle")
         || lower.contains("wall")
         || lower.contains("sandbag")
+        || (lower.contains("stone") && !lower.contains("mxsnow"))
     {
         Q3_SURF_STONE
+    } else if lower.contains("snow") || lower.contains("ice") {
+        Q3_SURF_SNOW
     } else {
         Q3_SURF_NEUTRAL
     }
@@ -2070,7 +2074,7 @@ pub fn compute_exp_meta_flags(
     let cat = classify_surface_category(shader);
     let lower = shader.name.to_ascii_lowercase();
 
-    let is_high_res = diffuse_dims.is_some_and(|(w, h)| w >= 1024 || h >= 1024);
+    let _ = diffuse_dims;
     let is_sign_or_decal = shader.polygon_offset
         || matches!(alpha_mode, AlphaMode::Add | AlphaMode::Multiply)
         || matches!(model, Q3LightingModel::Fullbright)
@@ -2079,8 +2083,10 @@ pub fn compute_exp_meta_flags(
         || lower.contains("decal")
         || lower.contains("gfx/");
 
-    // #192 Micro-detail: exclude decals, fullbright signs, water, glass, and >=1024px HD textures.
-    if !hint.is_water && !hint.is_glass && !shader.is_sky() && !is_sign_or_decal && !is_high_res {
+    // #192 / #18 World-space triplanar close-up micro-detail: stays active on HD textures too
+    // because stretched 2003 map UVs (e.g. 64x512->256x2048 tree trunks or large snow/rock
+    // faces) still magnify heavily at point-blank range; exclude decals, signs, water, glass.
+    if !hint.is_water && !hint.is_glass && !shader.is_sky() && !is_sign_or_decal {
         meta |= Q3_META_ALLOW_MICRO_DETAIL;
     }
 

@@ -24,7 +24,7 @@ struct MultiscaleLuma {
 
 impl MultiscaleLuma {
     fn from_diffuse(diffuse: &image::RgbaImage) -> Self {
-        const MAX_DIM: u32 = 512;
+        const MAX_DIM: u32 = 1024;
         let resized;
         let src = if diffuse.width() > MAX_DIM || diffuse.height() > MAX_DIM {
             let scale = (MAX_DIM as f32 / diffuse.width().max(diffuse.height()) as f32).min(1.0);
@@ -368,8 +368,8 @@ fn box_blur_wrap(input: &[f32], w: usize, h: usize, radius: usize) -> Vec<f32> {
 /// Generates a multi-scale Gaussian procedural tangent-space normal map AND normalized height map
 /// from `diffuse` (`#193`).
 ///
-/// Automatically downscales inputs larger than `512px` before processing so high-res custom maps
-/// never blow past map-load time budgets.
+/// Automatically downscales inputs larger than `1024px` before processing so high-res custom maps
+/// never blow past map-load time budgets while preserving crisp 1K relief on HD textures.
 #[must_use]
 pub fn generate_multiscale_normal_and_height_map(diffuse: &image::RgbaImage) -> (Image, Image) {
     let pyramid = MultiscaleLuma::from_diffuse(diffuse);
@@ -895,19 +895,19 @@ mod tests {
             assert_eq!(b, 128);
         }
 
-        // Large custom textures are downscaled to <= 512 px before CPU extraction.
-        let big = RgbaImage::from_pixel(1024, 256, Rgba([90, 90, 90, 255]));
+        // Large textures are downscaled to <= 1024 px before CPU extraction.
+        let big = RgbaImage::from_pixel(2048, 512, Rgba([90, 90, 90, 255]));
         let (bn, bh) = generate_multiscale_normal_and_height_map(&big);
         assert_eq!(
             (
                 bn.texture_descriptor.size.width,
                 bn.texture_descriptor.size.height
             ),
-            (512, 128)
+            (1024, 256)
         );
-        assert_eq!(bh.texture_descriptor.size.width, 512);
+        assert_eq!(bh.texture_descriptor.size.width, 1024);
         assert_eq!(bh.texture_descriptor.format, TextureFormat::R8Unorm);
-        assert_eq!(bh.data.as_ref().unwrap().len(), 512 * 128);
+        assert_eq!(bh.data.as_ref().unwrap().len(), 1024 * 256);
     }
 
     #[test]
