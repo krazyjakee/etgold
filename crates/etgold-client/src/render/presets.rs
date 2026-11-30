@@ -14,7 +14,7 @@ use bevy::pbr::{
 use bevy::post_process::bloom::{Bloom, BloomCompositeMode, BloomPrefilter};
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
-use etgold_cvar::CvarRegistry;
+use etgold_cvar::{CvarFlags, CvarRegistry};
 
 use super::bsp_loader::LoadedMapAssets;
 use super::image_quality::{BrightnessSettings, RenderCvarState};
@@ -85,13 +85,14 @@ pub struct GraphicsOverrides {
 }
 
 /// Writes the 6 granular graphics cvars (`r_shadowQuality`, `r_ssao`, `r_bloomIntensity`,
-/// `r_antialiasing`, `r_waterQuality`, `r_particleQuality`) and the graduated `ET Gold`
-/// enhancement cvars (`#13`) matching `preset` so the Settings UI and console stay synchronized
-/// when a preset is selected.
+/// `r_antialiasing`, `r_waterQuality`, `r_particleQuality`), HD texture streaming cvars
+/// (`r_textureStreaming`, `r_textureVramBudgetMb`, `#18`), and the graduated `ET Gold` enhancement
+/// cvars (`#13`) matching `preset` so the Settings UI and console stay synchronized when a preset
+/// is selected.
 pub fn write_preset_graphics_cvars(cvars: &mut CvarRegistry, preset: VisualPreset) {
-    let (shadow, ssao, bloom, aa, water, particle) = match preset {
-        VisualPreset::EtGold => (3, true, 0.18_f32, RenderAntiAliasing::Fxaa, 2, 3),
-        VisualPreset::Classic => (0, false, 0.0_f32, RenderAntiAliasing::Off, 0, 0),
+    let (shadow, ssao, bloom, aa, water, particle, tex_streaming) = match preset {
+        VisualPreset::EtGold => (3, true, 0.18_f32, RenderAntiAliasing::Fxaa, 2, 3, true),
+        VisualPreset::Classic => (0, false, 0.0_f32, RenderAntiAliasing::Off, 0, 0, false),
     };
     let _ = cvars.set_i32("r_shadowQuality", shadow);
     let _ = cvars.set_bool("r_ssao", ssao);
@@ -99,6 +100,17 @@ pub fn write_preset_graphics_cvars(cvars: &mut CvarRegistry, preset: VisualPrese
     let _ = cvars.set("r_antialiasing", aa.cvar_value());
     let _ = cvars.set_i32("r_waterQuality", water);
     let _ = cvars.set_i32("r_particleQuality", particle);
+    let stream_val = if tex_streaming { "1" } else { "0" };
+    if cvars.get("r_textureStreaming").is_some() {
+        let _ = cvars.set("r_textureStreaming", stream_val);
+    } else {
+        let _ = cvars.set_with_flags("r_textureStreaming", stream_val, CvarFlags::ARCHIVE);
+    }
+    if cvars.get("r_textureVramBudgetMb").is_some() {
+        let _ = cvars.set("r_textureVramBudgetMb", "0");
+    } else {
+        let _ = cvars.set_with_flags("r_textureVramBudgetMb", "0", CvarFlags::ARCHIVE);
+    }
     super::visual_lab::write_graduated_visual_lab_cvars(cvars, preset);
 }
 
@@ -1230,11 +1242,15 @@ mod tests {
         assert_eq!(reg.get_bool("r_expIbl"), Some(false));
         assert_eq!(reg.get_str("r_expShadowFilter"), Some("inherit"));
         assert_eq!(reg.get_bool("r_expContactShadows"), Some(false));
+        assert_eq!(reg.get_bool("r_textureStreaming"), Some(false));
+        assert_eq!(reg.get_i32("r_textureVramBudgetMb"), Some(0));
 
         write_preset_graphics_cvars(&mut reg, VisualPreset::EtGold);
         assert_eq!(reg.get_bool("r_expIbl"), Some(true));
         assert_eq!(reg.get_str("r_expShadowFilter"), Some("gaussian"));
         assert_eq!(reg.get_bool("r_expContactShadows"), Some(true));
+        assert_eq!(reg.get_bool("r_textureStreaming"), Some(true));
+        assert_eq!(reg.get_i32("r_textureVramBudgetMb"), Some(0));
 
         // Stock r_gamma 1.3 is non-neutral, yet the Classic camera stays SDR with no
         // tonemapping post pass and no MSAA; grading is applied in-shader instead.

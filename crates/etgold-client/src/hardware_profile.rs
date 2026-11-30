@@ -58,6 +58,8 @@ pub const MANAGED_GRAPHICS_CVARS: &[&str] = &[
     "r_expAlphaShadows",
     "r_expShadowFilter",
     "r_expContactShadows",
+    "r_textureStreaming",
+    "r_textureVramBudgetMb",
 ];
 
 // ---------------------------------------------------------------------------------------------
@@ -354,6 +356,16 @@ impl HardwareTier {
             Self::Software => "Software",
         }
     }
+
+    /// Automatic HD texture streaming VRAM budget in MiB for this hardware tier (`#18`).
+    #[must_use]
+    pub const fn auto_texture_vram_budget_mb(self) -> u32 {
+        match self {
+            Self::High => 1024,
+            Self::Mid => 512,
+            Self::Low | Self::Software => 256,
+        }
+    }
 }
 
 /// Recommended graphics configuration derived from a [`HardwareSnapshot`].
@@ -377,6 +389,10 @@ pub struct HardwareRecommendation {
     pub particle_quality: i32,
     /// Recommended `r_scale` (`0.2..=4.0`).
     pub render_scale: f32,
+    /// Recommended `r_textureStreaming` (`#18`).
+    pub texture_streaming: bool,
+    /// Recommended `r_textureVramBudgetMb` (`0` = Auto from tier, or explicit MiB, `#18`).
+    pub texture_vram_budget_mb: u32,
     /// Recommended graduated `ET Gold` enhancements (`#13`).
     pub graduated: GraduatedEnhancements,
     /// Concise human-readable rationale for the classification.
@@ -396,6 +412,8 @@ impl HardwareRecommendation {
             && self.anti_aliasing == RenderAntiAliasing::Fxaa
             && self.water_quality == 2
             && self.particle_quality == 3
+            && self.texture_streaming
+            && self.texture_vram_budget_mb == 0
             && self.graduated == GraduatedEnhancements::et_gold()
         {
             GraphicsPreset::EtGold
@@ -405,6 +423,8 @@ impl HardwareRecommendation {
             && self.anti_aliasing == RenderAntiAliasing::Off
             && self.water_quality == 0
             && self.particle_quality == 0
+            && !self.texture_streaming
+            && self.texture_vram_budget_mb == 0
             && self.graduated == GraduatedEnhancements::classic()
         {
             GraphicsPreset::Classic
@@ -439,6 +459,8 @@ impl HardwareRecommendation {
             water_quality: 2,
             particle_quality: 3,
             render_scale: 1.0,
+            texture_streaming: true,
+            texture_vram_budget_mb: 0,
             graduated: GraduatedEnhancements::et_gold(),
             reason: reason.into(),
             summary: "ET Gold (full quality)".to_owned(),
@@ -462,6 +484,8 @@ impl HardwareRecommendation {
             water_quality: 1,
             particle_quality: 2,
             render_scale,
+            texture_streaming: true,
+            texture_vram_budget_mb: 512,
             graduated: GraduatedEnhancements::balanced_mid(),
             reason: reason.into(),
             summary,
@@ -485,6 +509,8 @@ impl HardwareRecommendation {
             water_quality: 0,
             particle_quality: 1,
             render_scale,
+            texture_streaming: true,
+            texture_vram_budget_mb: 256,
             graduated: GraduatedEnhancements::lightweight_low(),
             reason: reason.into(),
             summary,
@@ -508,6 +534,8 @@ impl HardwareRecommendation {
             water_quality: 0,
             particle_quality: 0,
             render_scale,
+            texture_streaming: false,
+            texture_vram_budget_mb: 0,
             graduated: GraduatedEnhancements::classic(),
             reason: reason.into(),
             summary,
@@ -525,6 +553,8 @@ impl HardwareRecommendation {
             water_quality: 0,
             particle_quality: 0,
             render_scale: 1.0,
+            texture_streaming: false,
+            texture_vram_budget_mb: 0,
             graduated: GraduatedEnhancements::classic(),
             reason: reason.into(),
             summary: "Classic SDR fast path".to_owned(),
@@ -862,6 +892,18 @@ pub fn apply_recommendation_to_cvars(rec: &HardwareRecommendation, cvars: &mut C
     let _ = cvars.set("r_antialiasing", rec.anti_aliasing.cvar_value());
     let _ = cvars.set_i32("r_waterQuality", rec.water_quality.clamp(0, 2));
     let _ = cvars.set_i32("r_particleQuality", rec.particle_quality.clamp(0, 3));
+    let stream_val = if rec.texture_streaming { "1" } else { "0" };
+    if cvars.get("r_textureStreaming").is_some() {
+        let _ = cvars.set("r_textureStreaming", stream_val);
+    } else {
+        let _ = cvars.set_with_flags("r_textureStreaming", stream_val, CvarFlags::ARCHIVE);
+    }
+    let budget_str = rec.texture_vram_budget_mb.to_string();
+    if cvars.get("r_textureVramBudgetMb").is_some() {
+        let _ = cvars.set("r_textureVramBudgetMb", &budget_str);
+    } else {
+        let _ = cvars.set_with_flags("r_textureVramBudgetMb", &budget_str, CvarFlags::ARCHIVE);
+    }
     rec.graduated.write_to_cvars(cvars);
 
     let clamped_scale = if rec.render_scale.is_finite() {
@@ -1889,5 +1931,78 @@ mod tests {
             Some(&startup)
         ));
         assert!(!has_user_graphics_overrides(&CvarStore::default().0, None));
+    }
+
+    #[test]
+    fn hardware_tiers_auto_tune_texture_streaming_and_vram_budget() {
+        assert_eq!(HardwareTier::High.auto_texture_vram_budget_mb(), 1024);
+        assert_eq!(HardwareTier::Mid.auto_texture_vram_budget_mb(), 512);
+        assert_eq!(HardwareTier::Low.auto_texture_vram_budget_mb(), 256);
+        assert_eq!(HardwareTier::Software.auto_texture_vram_budget_mb(), 256);
+
+        let high = classify_hardware(&snapshot_with(
+            "NVIDIA GeForce RTX 4070",
+            GpuDeviceType::DiscreteGpu,
+            0x10DE,
+            "Vulkan",
+            standard_1080p(),
+            desktop_host(),
+            GpuDeviceLimits::default(),
+        ));
+        assert!(high.texture_streaming);
+        assert_eq!(high.texture_vram_budget_mb, 0);
+        assert_eq!(high.graphics_preset(), GraphicsPreset::EtGold);
+
+        let mid = classify_hardware(&snapshot_with(
+            "Intel(R) Iris(R) Xe Graphics",
+            GpuDeviceType::IntegratedGpu,
+            0x8086,
+            "Vulkan",
+            standard_1080p(),
+            desktop_host(),
+            GpuDeviceLimits::default(),
+        ));
+        assert!(mid.texture_streaming);
+        assert_eq!(mid.texture_vram_budget_mb, 512);
+        assert_eq!(mid.graphics_preset(), GraphicsPreset::Custom);
+
+        let low = classify_hardware(&snapshot_with(
+            "Intel(R) UHD Graphics 630",
+            GpuDeviceType::IntegratedGpu,
+            0x8086,
+            "Vulkan",
+            standard_1080p(),
+            desktop_host(),
+            GpuDeviceLimits::default(),
+        ));
+        assert!(low.texture_streaming);
+        assert_eq!(low.texture_vram_budget_mb, 256);
+        assert_eq!(low.graphics_preset(), GraphicsPreset::Custom);
+
+        let sw = classify_hardware(&snapshot_with(
+            "llvmpipe",
+            GpuDeviceType::Cpu,
+            0,
+            "Vulkan",
+            standard_1080p(),
+            desktop_host(),
+            GpuDeviceLimits::default(),
+        ));
+        assert!(!sw.texture_streaming);
+        assert_eq!(sw.texture_vram_budget_mb, 0);
+        assert_eq!(sw.graphics_preset(), GraphicsPreset::Classic);
+
+        // Persisting Mid recommendation writes both streaming cvars with ARCHIVE.
+        let mut cvars = CvarStore::default().0;
+        apply_recommendation_to_cvars(&mid, &mut cvars);
+        assert_eq!(cvars.get_bool("r_textureStreaming"), Some(true));
+        assert_eq!(cvars.get_i32("r_textureVramBudgetMb"), Some(512));
+        assert!(
+            cvars
+                .get("r_textureVramBudgetMb")
+                .unwrap()
+                .flags()
+                .contains(CvarFlags::ARCHIVE)
+        );
     }
 }

@@ -11,16 +11,23 @@
 //! windowed mode (ET:Legacy's shader-based gamma): HDR presets grade in Bevy's tonemapping post
 //! pass, SDR presets (Classic) grade in-shader so they keep the no-post-pass fast path (#208).
 
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock};
+
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::render::view::{ColorGrading, ColorGradingGlobal, ColorGradingSection};
+use bevy::tasks::{AsyncComputeTaskPool, Task};
 use etgold_cvar::{CvarFlags, CvarRegistry};
 use etgold_shader::ShaderDef;
 use image::RgbaImage;
 
+use super::coords::bevy_to_et_pos;
 use super::lighting::DEFAULT_LIGHTMAP_OVERBRIGHT;
+use super::presets::{RenderSettings, VisualPreset};
+use crate::hardware_profile::{HardwareProfileState, HardwareTier};
 use crate::ui::CvarStore;
 
 /// Stock `r_mapOverBrightBits` default.
@@ -33,6 +40,30 @@ pub const DEFAULT_GAMMA: f32 = 1.3;
 pub const MAX_ANISOTROPY: u16 = 16;
 /// Maximum accepted texture dimension (width or height) for decoded/uploaded textures (#360).
 pub const MAX_TEXTURE_DIM: u32 = 4096;
+/// Default `r_textureStreaming` value (`ET Gold` enables distance-based HD mip streaming, `#18`).
+pub const DEFAULT_TEXTURE_STREAMING: bool = true;
+/// Default `r_textureVramBudgetMb` value (`0` = auto-tuned from detected `HardwareTier`, `#18`).
+pub const DEFAULT_TEXTURE_VRAM_BUDGET_MB: u32 = 0;
+/// Minimum explicit manual VRAM budget (MiB) for `r_textureVramBudgetMb` (`#18`).
+pub const MIN_TEXTURE_VRAM_BUDGET_MB: u32 = 64;
+/// Maximum explicit manual VRAM budget (MiB) for `r_textureVramBudgetMb` (`#18`).
+pub const MAX_TEXTURE_VRAM_BUDGET_MB: u32 = 4096;
+/// Selectable VRAM budget presets exposed in **Options → SYSTEM → Graphics** (`0` = Auto, `#18`).
+pub const TEXTURE_VRAM_BUDGET_OPTIONS_MB: &[u32] = &[0, 256, 512, 1024, 2048];
+/// Maximum compressed `.dds` payload size accepted from untrusted packs (`64 MiB`).
+const MAX_COMPRESSED_DDS_BYTES: usize = 64 * 1024 * 1024;
+/// Maximum HD texture mip promotions started per frame (`#18`).
+pub const STREAMING_MAX_PROMOTIONS_PER_FRAME: usize = 2;
+/// Maximum HD texture mip demotions executed per frame (`#18`).
+pub const STREAMING_MAX_DEMOTIONS_PER_FRAME: usize = 4;
+/// Maximum concurrent background mip-streaming decode tasks (`#18`).
+pub const STREAMING_MAX_IN_FLIGHT_DECODES: usize = 4;
+/// Smooth `lod_min_clamp` transition rate in mip levels per second (~0.17s per mip step, `#18`).
+pub const STREAMING_LOD_FADE_SPEED: f32 = 6.0;
+/// Minimum seconds between opposite streaming transitions on one texture (zero-thrash hysteresis).
+pub const STREAMING_COOLDOWN_SECS: f32 = 0.75;
+/// CPU memory cap for compact reduced mip tails kept for instant zero-I/O demotions (64 MiB).
+pub const STREAMING_COLD_TAIL_BUDGET_BYTES: usize = 64 * 1024 * 1024;
 
 /// Renderer cvars registered by [`register_render_cvars_system`] (`name`, default), archived.
 ///
@@ -49,6 +80,9 @@ pub const RENDER_CVAR_DEFAULTS: &[(&str, &str)] = &[
     ("r_intensity", "1"),
     ("r_mapOverBrightBits", "2"),
     ("r_overBrightBits", "0"),
+    // #18 distance-based HD texture LOD / mip streaming & VRAM budget
+    ("r_textureStreaming", "1"),
+    ("r_textureVramBudgetMb", "0"),
     // #286 dynamic lights (`R_AddLightToScene` drops every dlight at `0`)
     ("r_dynamiclight", "1"),
     // #279 BSP brush fog volumes (`RB_FogPass` is skipped at `0`)
@@ -174,6 +208,18 @@ impl TextureQuality {
     /// approaching `maxSamplerAllocationCount` across a multi-map campaign.
     #[must_use]
     pub fn sampler_descriptor(&self, clamped: bool, has_mips: bool) -> ImageSamplerDescriptor {
+        self.sampler_descriptor_with_lod_min(clamped, has_mips, 0.0)
+    }
+
+    /// Canonical sampler descriptor with a quantized `lod_min_clamp` for smooth mip-streaming
+    /// transitions (#18, #204).
+    #[must_use]
+    pub fn sampler_descriptor_with_lod_min(
+        &self,
+        clamped: bool,
+        has_mips: bool,
+        lod_min_clamp: f32,
+    ) -> ImageSamplerDescriptor {
         let address = if clamped {
             ImageAddressMode::ClampToEdge
         } else {
@@ -186,6 +232,7 @@ impl TextureQuality {
         } else {
             ImageFilterMode::Nearest
         };
+        let allow_mips = has_mips && self.filter.uses_mipmaps();
         ImageSamplerDescriptor {
             label: None,
             address_mode_u: address,
@@ -194,11 +241,12 @@ impl TextureQuality {
             mag_filter: mag,
             min_filter: min,
             mipmap_filter,
-            lod_max_clamp: if has_mips && self.filter.uses_mipmaps() {
-                32.0
+            lod_min_clamp: if allow_mips {
+                quantize_lod_clamp(lod_min_clamp)
             } else {
                 0.0
             },
+            lod_max_clamp: if allow_mips { 32.0 } else { 0.0 },
             anisotropy_clamp: self.effective_anisotropy(has_mips),
             ..Default::default()
         }
@@ -214,13 +262,39 @@ impl TextureQuality {
             return false;
         }
         let has_mips = image.texture_descriptor.mip_level_count > 1;
-        let clamped = match &image.sampler {
-            ImageSampler::Descriptor(desc) => desc.address_mode_u == ImageAddressMode::ClampToEdge,
-            ImageSampler::Default => false,
+        let (clamped, lod_min) = match &image.sampler {
+            ImageSampler::Descriptor(desc) => (
+                desc.address_mode_u == ImageAddressMode::ClampToEdge,
+                desc.lod_min_clamp,
+            ),
+            ImageSampler::Default => (false, 0.0),
         };
-        image.sampler = ImageSampler::Descriptor(self.sampler_descriptor(clamped, has_mips));
+        image.sampler = ImageSampler::Descriptor(
+            self.sampler_descriptor_with_lod_min(clamped, has_mips, lod_min),
+        );
         true
     }
+}
+
+/// Quantizes `lod_min_clamp` to 0.25-mip increments in `[0.0, 4.0]` so smooth mip-streaming fades
+/// share a tiny canonical set of GPU sampler descriptors (#18, #204).
+#[must_use]
+pub fn quantize_lod_clamp(lod: f32) -> f32 {
+    if !lod.is_finite() || lod <= 0.0 {
+        return 0.0;
+    }
+    ((lod.clamp(0.0, 4.0) * 4.0).round() * 0.25).clamp(0.0, 4.0)
+}
+
+/// Mipmap generation filter quality (#18).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Reflect)]
+pub enum MipFilterMode {
+    /// Stock ET:Legacy `R_MipMap` 2×2 sRGB-byte box filter (preserved for `VisualPreset::Classic`).
+    ClassicBox,
+    /// Linear-light separable 4-tap Mitchell-Netravali pre-filtered downsampler with
+    /// alpha-weighted premultiplication (#18).
+    #[default]
+    LinearHighQuality,
 }
 
 /// Per-texture mip policy from the referencing shader (`nopicmip`, `nomipmaps`).
@@ -479,9 +553,257 @@ pub(crate) fn mip_chain_total_bytes(width: u32, height: u32) -> usize {
     mip_chain_total_bytes_bpp(width, height, 4)
 }
 
+/// Fast 256-entry IEC 61966-2-1 sRGB `u8` -> linear `f32` lookup table (#18).
+static SRGB_TO_LINEAR_LUT: LazyLock<[f32; 256]> = LazyLock::new(|| {
+    std::array::from_fn(|i| {
+        let c = i as f32 / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    })
+});
+
+/// Fast 4096-entry linear `[0.0, 1.0]` -> sRGB `u8` lookup table (sub-0.5-LSB accuracy, #18).
+static LINEAR_TO_SRGB_LUT: LazyLock<[u8; 4096]> = LazyLock::new(|| {
+    std::array::from_fn(|i| {
+        let lin = i as f32 / 4095.0;
+        let srgb = if lin <= 0.003_130_8 {
+            lin * 12.92
+        } else {
+            1.055 * lin.powf(1.0 / 2.4) - 0.055
+        };
+        (srgb * 255.0).round().clamp(0.0, 255.0) as u8
+    })
+});
+
+/// Decodes an sRGB channel byte to linear light via [`SRGB_TO_LINEAR_LUT`].
+#[inline]
+#[must_use]
+pub fn srgb_u8_to_linear(v: u8) -> f32 {
+    SRGB_TO_LINEAR_LUT[usize::from(v)]
+}
+
+/// Encodes a linear-light `[0.0, 1.0]` value to sRGB `u8` via [`LINEAR_TO_SRGB_LUT`].
+#[inline]
+#[must_use]
+pub fn linear_to_srgb_u8(v: f32) -> u8 {
+    if !v.is_finite() || v <= 0.0 {
+        return 0;
+    }
+    if v >= 1.0 {
+        return 255;
+    }
+    let idx = (v * 4095.0).round() as usize;
+    LINEAR_TO_SRGB_LUT[idx.min(4095)]
+}
+
+/// Normalized positive-weight 4-tap Mitchell-Netravali (`B = 1/3, C = 1/3`) 2× downsampling
+/// kernel evaluated at offsets `{-1.5, -0.5, +0.5, +1.5}` (`t = 0.75, 0.25`). Strictly positive
+/// weights guarantee zero ringing overshoot and safe alpha-weighted premultiplication (#18).
+const HQ_MIP_W_INNER: f32 = 0.376_672_24;
+const HQ_MIP_W_OUTER: f32 = 0.123_327_76;
+
+#[inline]
+fn sample_axis_index(coord: isize, len: usize, clamped: bool) -> usize {
+    if len <= 1 {
+        return 0;
+    }
+    if clamped {
+        coord.clamp(0, (len - 1) as isize) as usize
+    } else {
+        coord.rem_euclid(len as isize) as usize
+    }
+}
+
+/// Downsamples an `Rgba8UnormSrgb` slice `(w × h)` by 2× into `dst` (sized `nw * nh * 4`) in
+/// linear light using a separable 4-tap Mitchell-Netravali pre-filtered kernel with wrap/clamp
+/// awareness and alpha-weighted premultiplication so cutout foliage never gets dark halo fringes
+/// (#18).
+fn downsample_half_srgb_linear_hq(src: &[u8], w: usize, h: usize, clamped: bool, dst: &mut [u8]) {
+    let nw = (w / 2).max(1);
+    let nh = (h / 2).max(1);
+    if w == 0 || h == 0 || src.len() < w * h * 4 || dst.len() < nw * nh * 4 {
+        return;
+    }
+    let srgb_lut = &*SRGB_TO_LINEAR_LUT;
+    let lin_lut = &*LINEAR_TO_SRGB_LUT;
+    let stride = w * 4;
+
+    let read_premul = |row_off: usize, x: usize| -> [f32; 4] {
+        let i = row_off + x * 4;
+        let a = f32::from(src[i + 3]) * (1.0 / 255.0);
+        [
+            srgb_lut[usize::from(src[i])] * a,
+            srgb_lut[usize::from(src[i + 1])] * a,
+            srgb_lut[usize::from(src[i + 2])] * a,
+            a,
+        ]
+    };
+
+    let horiz_pass = |sy: usize, out_row: &mut [[f32; 4]]| {
+        let row_off = sy * stride;
+        if w == 1 {
+            out_row[0] = read_premul(row_off, 0);
+            return;
+        }
+        for (dx, slot) in out_row.iter_mut().enumerate().take(nw) {
+            let base = (dx * 2) as isize;
+            let (x0, x1, x2, x3) = if dx > 0 && dx * 2 + 2 < w {
+                (dx * 2 - 1, dx * 2, dx * 2 + 1, dx * 2 + 2)
+            } else {
+                (
+                    sample_axis_index(base - 1, w, clamped),
+                    sample_axis_index(base, w, clamped),
+                    sample_axis_index(base + 1, w, clamped),
+                    sample_axis_index(base + 2, w, clamped),
+                )
+            };
+            let p0 = read_premul(row_off, x0);
+            let p1 = read_premul(row_off, x1);
+            let p2 = read_premul(row_off, x2);
+            let p3 = read_premul(row_off, x3);
+            *slot = [
+                p0[0] * HQ_MIP_W_OUTER
+                    + p1[0] * HQ_MIP_W_INNER
+                    + p2[0] * HQ_MIP_W_INNER
+                    + p3[0] * HQ_MIP_W_OUTER,
+                p0[1] * HQ_MIP_W_OUTER
+                    + p1[1] * HQ_MIP_W_INNER
+                    + p2[1] * HQ_MIP_W_INNER
+                    + p3[1] * HQ_MIP_W_OUTER,
+                p0[2] * HQ_MIP_W_OUTER
+                    + p1[2] * HQ_MIP_W_INNER
+                    + p2[2] * HQ_MIP_W_INNER
+                    + p3[2] * HQ_MIP_W_OUTER,
+                p0[3] * HQ_MIP_W_OUTER
+                    + p1[3] * HQ_MIP_W_INNER
+                    + p2[3] * HQ_MIP_W_INNER
+                    + p3[3] * HQ_MIP_W_OUTER,
+            ];
+        }
+    };
+
+    let encode_pixel = |acc: [f32; 4], out: &mut [u8]| {
+        let a = acc[3].clamp(0.0, 1.0);
+        if a > 1e-5 {
+            let inv_a = 1.0 / a;
+            let encode = |c: f32| -> u8 {
+                let lin = (c * inv_a).clamp(0.0, 1.0);
+                lin_lut[((lin * 4095.0).round() as usize).min(4095)]
+            };
+            out[0] = encode(acc[0]);
+            out[1] = encode(acc[1]);
+            out[2] = encode(acc[2]);
+        } else {
+            out[0] = 0;
+            out[1] = 0;
+            out[2] = 0;
+        }
+        out[3] = (a * 255.0).round().clamp(0.0, 255.0) as u8;
+    };
+
+    if h == 1 {
+        let mut row0 = vec![[0.0_f32; 4]; nw];
+        horiz_pass(0, &mut row0);
+        for (dx, &acc) in row0.iter().enumerate() {
+            encode_pixel(acc, &mut dst[dx * 4..dx * 4 + 4]);
+        }
+        return;
+    }
+
+    // 4-row sliding cache (<= 128 KiB even for 4K textures) keeps memory bounded and cache-hot.
+    let mut rows = [
+        vec![[0.0_f32; 4]; nw],
+        vec![[0.0_f32; 4]; nw],
+        vec![[0.0_f32; 4]; nw],
+        vec![[0.0_f32; 4]; nw],
+    ];
+    let mut tags = [usize::MAX; 4];
+    let mut row0_cache: Option<Vec<[f32; 4]>> = None;
+
+    for dy in 0..nh {
+        let base = (dy * 2) as isize;
+        let want = [
+            sample_axis_index(base - 1, h, clamped),
+            sample_axis_index(base, h, clamped),
+            sample_axis_index(base + 1, h, clamped),
+            sample_axis_index(base + 2, h, clamped),
+        ];
+        if tags[2] == want[0] && tags[3] == want[1] {
+            rows.swap(0, 2);
+            rows.swap(1, 3);
+            tags.swap(0, 2);
+            tags.swap(1, 3);
+        }
+        for s in 0..4 {
+            let sy = want[s];
+            if tags[s] != sy {
+                if sy == 0 {
+                    if let Some(ref cached) = row0_cache {
+                        rows[s].copy_from_slice(cached);
+                    } else {
+                        horiz_pass(0, &mut rows[s]);
+                        row0_cache = Some(rows[s].clone());
+                    }
+                } else {
+                    horiz_pass(sy, &mut rows[s]);
+                }
+                tags[s] = sy;
+            }
+        }
+        let dst_row = dy * nw * 4;
+        for dx in 0..nw {
+            let r0 = rows[0][dx];
+            let r1 = rows[1][dx];
+            let r2 = rows[2][dx];
+            let r3 = rows[3][dx];
+            let acc = [
+                r0[0] * HQ_MIP_W_OUTER
+                    + r1[0] * HQ_MIP_W_INNER
+                    + r2[0] * HQ_MIP_W_INNER
+                    + r3[0] * HQ_MIP_W_OUTER,
+                r0[1] * HQ_MIP_W_OUTER
+                    + r1[1] * HQ_MIP_W_INNER
+                    + r2[1] * HQ_MIP_W_INNER
+                    + r3[1] * HQ_MIP_W_OUTER,
+                r0[2] * HQ_MIP_W_OUTER
+                    + r1[2] * HQ_MIP_W_INNER
+                    + r2[2] * HQ_MIP_W_INNER
+                    + r3[2] * HQ_MIP_W_OUTER,
+                r0[3] * HQ_MIP_W_OUTER
+                    + r1[3] * HQ_MIP_W_INNER
+                    + r2[3] * HQ_MIP_W_INNER
+                    + r3[3] * HQ_MIP_W_OUTER,
+            ];
+            let d = dst_row + dx * 4;
+            encode_pixel(acc, &mut dst[d..d + 4]);
+        }
+    }
+}
+
+/// Downsamples an sRGB `RgbaImage` by 2× in linear light using the 4-tap alpha-weighted
+/// Mitchell-Netravali filter (#18).
+#[must_use]
+pub fn downsample_half_linear_srgb(src: &RgbaImage, clamped: bool) -> RgbaImage {
+    let (w, h) = src.dimensions();
+    let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
+    let mut out = vec![0_u8; (nw as usize) * (nh as usize) * 4];
+    downsample_half_srgb_linear_hq(src.as_raw(), w as usize, h as usize, clamped, &mut out);
+    RgbaImage::from_raw(nw, nh, out).expect("exact RGBA8 mip buffer length")
+}
+
 /// Appends mip levels `1..levels` into `data` (which already contains level 0 of `width × height`
 /// pixels at `bpp` bytes per pixel) in place without intermediate `RgbaImage` allocations.
-fn append_mip_chain_in_place_bpp(data: &mut Vec<u8>, width: u32, height: u32, bpp: usize) -> u32 {
+fn append_mip_chain_in_place_bpp(
+    data: &mut Vec<u8>,
+    width: u32,
+    height: u32,
+    bpp: usize,
+    srgb_linear_hq: bool,
+    clamped: bool,
+) -> u32 {
     let levels = mip_level_count(width, height);
     let total = mip_chain_total_bytes_bpp(width, height, bpp);
     if let Some(extra) = total.checked_sub(data.len()) {
@@ -499,6 +821,8 @@ fn append_mip_chain_in_place_bpp(data: &mut Vec<u8>, width: u32, height: u32, bp
         let (prev_buf, dst) = data.split_at_mut(prev_end);
         if bpp == 1 {
             downsample_half_slice_r8(&prev_buf[prev_start..prev_end], w, h, dst);
+        } else if srgb_linear_hq {
+            downsample_half_srgb_linear_hq(&prev_buf[prev_start..prev_end], w, h, clamped, dst);
         } else {
             downsample_half_slice(&prev_buf[prev_start..prev_end], w, h, dst);
         }
@@ -511,16 +835,16 @@ fn append_mip_chain_in_place_bpp(data: &mut Vec<u8>, width: u32, height: u32, bp
 }
 
 /// Builds a 2D [`Image`] from an owned pixel buffer `raw` (`Rgba8*` or 1-channel `R8Unorm`)
-/// without cloning level 0, appending a CPU-generated mip chain directly into `raw` when
-/// `mipmaps` is set. Invalid dimensions/lengths degrade safely to a valid `1×1` texture and
-/// dimensions exceeding [`MAX_TEXTURE_DIM`] are downscaled before mip generation (#360, #362).
+/// using the specified [`MipFilterMode`] and address-mode awareness (`clamped`) (#18, #360, #362).
 #[must_use]
-pub fn build_texture_image_from_raw(
+pub fn build_texture_image_with_options(
     width: u32,
     height: u32,
     mut raw: Vec<u8>,
     format: TextureFormat,
     mipmaps: bool,
+    clamped: bool,
+    filter_mode: MipFilterMode,
 ) -> Image {
     let bpp = format_bytes_per_pixel(format);
     let expected = (width as usize)
@@ -529,6 +853,8 @@ pub fn build_texture_image_from_raw(
     if width == 0 || height == 0 || expected != Some(raw.len()) {
         return fallback_1x1_image(format, bpp);
     }
+    let srgb_linear_hq =
+        format == TextureFormat::Rgba8UnormSrgb && filter_mode == MipFilterMode::LinearHighQuality;
     let (mut w, mut h) = (width, height);
     while w > MAX_TEXTURE_DIM || h > MAX_TEXTURE_DIM {
         let nw = (w / 2).max(1);
@@ -542,6 +868,8 @@ pub fn build_texture_image_from_raw(
         let mut next = vec![0_u8; next_bytes];
         if bpp == 1 {
             downsample_half_slice_r8(&raw, w as usize, h as usize, &mut next);
+        } else if srgb_linear_hq {
+            downsample_half_srgb_linear_hq(&raw, w as usize, h as usize, clamped, &mut next);
         } else {
             downsample_half_slice(&raw, w as usize, h as usize, &mut next);
         }
@@ -561,16 +889,52 @@ pub fn build_texture_image_from_raw(
         RenderAssetUsages::default(),
     );
     if mipmaps {
-        let levels = append_mip_chain_in_place_bpp(&mut raw, w, h, bpp);
+        let levels = append_mip_chain_in_place_bpp(&mut raw, w, h, bpp, srgb_linear_hq, clamped);
         image.texture_descriptor.mip_level_count = levels;
     }
     image.data = Some(raw);
     image
 }
 
+/// Builds a 2D [`Image`] from an owned pixel buffer `raw` (`Rgba8*` or 1-channel `R8Unorm`)
+/// without cloning level 0, appending a CPU-generated mip chain directly into `raw` when
+/// `mipmaps` is set. Invalid dimensions/lengths degrade safely to a valid `1×1` texture and
+/// dimensions exceeding [`MAX_TEXTURE_DIM`] are downscaled before mip generation (#360, #362).
+#[must_use]
+pub fn build_texture_image_from_raw(
+    width: u32,
+    height: u32,
+    raw: Vec<u8>,
+    format: TextureFormat,
+    mipmaps: bool,
+) -> Image {
+    build_texture_image_with_options(
+        width,
+        height,
+        raw,
+        format,
+        mipmaps,
+        false,
+        MipFilterMode::ClassicBox,
+    )
+}
+
 /// Builds a 2D [`Image`] from `rgba`, with a CPU-generated mip chain when `mipmaps` is set.
 #[must_use]
 pub fn build_texture_image(rgba: &RgbaImage, format: TextureFormat, mipmaps: bool) -> Image {
+    build_texture_image_with_filter(rgba, format, mipmaps, false, MipFilterMode::ClassicBox)
+}
+
+/// Builds a 2D [`Image`] from `rgba` using the requested [`MipFilterMode`] and `clamped` edge mode
+/// (#18).
+#[must_use]
+pub fn build_texture_image_with_filter(
+    rgba: &RgbaImage,
+    format: TextureFormat,
+    mipmaps: bool,
+    clamped: bool,
+    filter_mode: MipFilterMode,
+) -> Image {
     let width = rgba.width();
     let height = rgba.height();
     let bpp = format_bytes_per_pixel(format);
@@ -593,7 +957,722 @@ pub fn build_texture_image(rgba: &RgbaImage, format: TextureFormat, mipmaps: boo
     } else {
         rgba.as_raw().clone()
     };
-    build_texture_image_from_raw(width, height, data, format, mipmaps)
+    build_texture_image_with_options(width, height, data, format, mipmaps, clamped, filter_mode)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Normal-map mip renormalization & Toksvig specular anti-aliasing (#18)
+// ---------------------------------------------------------------------------------------------
+
+/// Per-mip average unnormalized normal vector lengths (`|avg_n| ∈ [0, 1]`, quantized to `u8`)
+/// recorded during tangent-space normal mip generation for Toksvig roughness-variance folding
+/// (#18).
+#[derive(Debug, Clone, Default)]
+pub struct NormalMipLengths {
+    /// Width of mip level 0.
+    pub base_width: u32,
+    /// Height of mip level 0.
+    pub base_height: u32,
+    /// Mip levels `1..mip_level_count`: `(width, height, quantized |avg_n| bytes)`.
+    pub levels: Vec<(u32, u32, Vec<u8>)>,
+}
+
+impl NormalMipLengths {
+    /// Samples the recorded average normal vector length `|avg_n| ∈ [0, 1]` for mip level
+    /// `mip_level` (`>= 1`), remapping `(x, y)` from `(dst_w, dst_h)` when the paired roughness map
+    /// has different base dimensions. Returns `1.0` for mip 0 or missing levels.
+    #[must_use]
+    pub fn sample_length(&self, mip_level: usize, x: u32, y: u32, dst_w: u32, dst_h: u32) -> f32 {
+        let Some(idx) = mip_level.checked_sub(1) else {
+            return 1.0;
+        };
+        let Some((nw, nh, buf)) = self.levels.get(idx) else {
+            return 1.0;
+        };
+        if *nw == 0 || *nh == 0 || dst_w == 0 || dst_h == 0 || buf.is_empty() {
+            return 1.0;
+        }
+        let sx =
+            ((u64::from(x) * u64::from(*nw)) / u64::from(dst_w)).min(u64::from(*nw - 1)) as usize;
+        let sy =
+            ((u64::from(y) * u64::from(*nh)) / u64::from(dst_h)).min(u64::from(*nh - 1)) as usize;
+        let offset = sy.saturating_mul(*nw as usize).saturating_add(sx);
+        buf.get(offset)
+            .map_or(1.0, |&b| f32::from(b) * (1.0 / 255.0))
+    }
+}
+
+/// Converts a mip texel's average tangent-space normal vector length `|avg_n| ∈ (0, 1]` into
+/// Toksvig GGX roughness variance (`0.0` when normals are parallel, monotonically increasing as
+/// sub-pixel normal variance grows, #18).
+#[must_use]
+pub fn toksvig_roughness_variance(avg_normal_length: f32) -> f32 {
+    if !avg_normal_length.is_finite() || avg_normal_length >= 0.9999 {
+        return 0.0;
+    }
+    let r = avg_normal_length.clamp(0.1, 1.0);
+    (((1.0 - r) / r) * 0.5).clamp(0.0, 1.0)
+}
+
+/// Folds Toksvig normal variance from `avg_normal_length` into perceptual roughness
+/// (`r_mip = sqrt(r^2 + variance)`, #18).
+#[must_use]
+pub fn apply_toksvig_roughness(base_roughness: f32, avg_normal_length: f32) -> f32 {
+    let r = if base_roughness.is_finite() {
+        base_roughness.clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
+    let var = toksvig_roughness_variance(avg_normal_length);
+    (r * r + var).sqrt().clamp(0.0, 1.0)
+}
+
+#[inline]
+fn unpack_tangent_normal(r: u8, g: u8, b: u8) -> [f32; 3] {
+    let nx = f32::from(r) * (2.0 / 255.0) - 1.0;
+    let ny = f32::from(g) * (2.0 / 255.0) - 1.0;
+    let nz = f32::from(b) * (2.0 / 255.0) - 1.0;
+    let len = (nx * nx + ny * ny + nz * nz).sqrt();
+    if len > 1e-5 {
+        [nx / len, ny / len, nz / len]
+    } else {
+        [0.0, 0.0, 1.0]
+    }
+}
+
+/// Builds a linear `Rgba8Unorm` tangent-space normal map [`Image`] whose mip levels are generated
+/// by averaging unnormalized normal vectors, renormalizing each mip texel, and returning per-mip
+/// average vector lengths [`NormalMipLengths`] for Toksvig specular anti-aliasing (#18).
+#[must_use]
+pub fn build_normal_texture_image_from_raw(
+    width: u32,
+    height: u32,
+    mut raw: Vec<u8>,
+    mipmaps: bool,
+) -> (Image, NormalMipLengths) {
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|px| px.checked_mul(4));
+    if width == 0 || height == 0 || expected != Some(raw.len()) {
+        return (
+            fallback_1x1_image(TextureFormat::Rgba8Unorm, 4),
+            NormalMipLengths::default(),
+        );
+    }
+
+    let (mut w, mut h) = (width, height);
+    let mut vecs: Vec<[f32; 3]> = raw
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|px| unpack_tangent_normal(px[0], px[1], px[2]))
+        .collect();
+
+    while w > MAX_TEXTURE_DIM || h > MAX_TEXTURE_DIM {
+        let nw = (w / 2).max(1);
+        let nh = (h / 2).max(1);
+        let mut next_vecs = vec![[0.0_f32; 3]; (nw as usize) * (nh as usize)];
+        let mut next_raw = vec![0_u8; (nw as usize) * (nh as usize) * 4];
+        downsample_normal_vectors(
+            &vecs,
+            w as usize,
+            h as usize,
+            &mut next_vecs,
+            &mut next_raw,
+            None,
+        );
+        // Re-unitize before mip 0 so MAX_TEXTURE_DIM capping starts with unit normals.
+        for v in &mut next_vecs {
+            let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+            if len > 1e-5 {
+                v[0] /= len;
+                v[1] /= len;
+                v[2] /= len;
+            } else {
+                *v = [0.0, 0.0, 1.0];
+            }
+        }
+        vecs = next_vecs;
+        raw = next_raw;
+        w = nw;
+        h = nh;
+    }
+
+    let size = Extent3d {
+        width: w,
+        height: h,
+        depth_or_array_layers: 1,
+    };
+    let mut image = Image::new_uninit(
+        size,
+        TextureDimension::D2,
+        TextureFormat::Rgba8Unorm,
+        RenderAssetUsages::default(),
+    );
+    let mut lengths = NormalMipLengths {
+        base_width: w,
+        base_height: h,
+        levels: Vec::new(),
+    };
+
+    if mipmaps {
+        let levels = mip_level_count(w, h);
+        let total = mip_chain_total_bytes_bpp(w, h, 4);
+        if let Some(extra) = total.checked_sub(raw.len()) {
+            raw.reserve(extra);
+        }
+        lengths.levels.reserve(levels.saturating_sub(1) as usize);
+        let mut cur_w = w as usize;
+        let mut cur_h = h as usize;
+        for _ in 1..levels {
+            let nw = (cur_w / 2).max(1);
+            let nh = (cur_h / 2).max(1);
+            let next_bytes = nw.saturating_mul(nh).saturating_mul(4);
+            let prev_end = raw.len();
+            raw.resize(prev_end.saturating_add(next_bytes), 0);
+            let mut next_vecs = vec![[0.0_f32; 3]; nw * nh];
+            let mut len_bytes = vec![255_u8; nw * nh];
+            downsample_normal_vectors(
+                &vecs,
+                cur_w,
+                cur_h,
+                &mut next_vecs,
+                &mut raw[prev_end..],
+                Some(&mut len_bytes),
+            );
+            lengths.levels.push((nw as u32, nh as u32, len_bytes));
+            vecs = next_vecs;
+            cur_w = nw;
+            cur_h = nh;
+        }
+        image.texture_descriptor.mip_level_count = levels;
+    }
+    image.data = Some(raw);
+    (image, lengths)
+}
+
+fn downsample_normal_vectors(
+    src: &[[f32; 3]],
+    w: usize,
+    h: usize,
+    dst_unnorm: &mut [[f32; 3]],
+    dst_rgba: &mut [u8],
+    mut dst_lengths: Option<&mut [u8]>,
+) {
+    let nw = (w / 2).max(1);
+    let nh = (h / 2).max(1);
+    let max_x = w.saturating_sub(1);
+    let max_y = h.saturating_sub(1);
+    for y in 0..nh {
+        let y0 = (y * 2).min(max_y) * w;
+        let y1 = (y * 2 + 1).min(max_y) * w;
+        let dst_row = y * nw;
+        for x in 0..nw {
+            let x0 = (x * 2).min(max_x);
+            let x1 = (x * 2 + 1).min(max_x);
+            let n00 = src[y0 + x0];
+            let n01 = src[y0 + x1];
+            let n10 = src[y1 + x0];
+            let n11 = src[y1 + x1];
+            let avg = [
+                (n00[0] + n01[0] + n10[0] + n11[0]) * 0.25,
+                (n00[1] + n01[1] + n10[1] + n11[1]) * 0.25,
+                (n00[2] + n01[2] + n10[2] + n11[2]) * 0.25,
+            ];
+            let idx = dst_row + x;
+            dst_unnorm[idx] = avg;
+            let len = (avg[0] * avg[0] + avg[1] * avg[1] + avg[2] * avg[2]).sqrt();
+            if let Some(ref mut len_buf) = dst_lengths {
+                len_buf[idx] = (len.clamp(0.0, 1.0) * 255.0).round().clamp(0.0, 255.0) as u8;
+            }
+            let unit = if len > 1e-5 {
+                [avg[0] / len, avg[1] / len, avg[2] / len]
+            } else {
+                [0.0, 0.0, 1.0]
+            };
+            let b = idx * 4;
+            dst_rgba[b] = ((unit[0] * 0.5 + 0.5) * 255.0).round().clamp(0.0, 255.0) as u8;
+            dst_rgba[b + 1] = ((unit[1] * 0.5 + 0.5) * 255.0).round().clamp(0.0, 255.0) as u8;
+            dst_rgba[b + 2] = ((unit[2] * 0.5 + 0.5) * 255.0).round().clamp(0.0, 255.0) as u8;
+            dst_rgba[b + 3] = 255;
+        }
+    }
+}
+
+/// Builds a linear `Rgba8Unorm` glTF ORM (`R = AO`, `G = roughness`, `B = metallic`, `A = 255`)
+/// [`Image`], folding Toksvig normal variance from `normal_lengths` into each mip level's `G`
+/// (roughness) channel (`r_mip = sqrt(r^2 + variance)`) so distant surfaces stay free of specular
+/// shimmer (#18).
+#[must_use]
+pub fn build_orm_texture_image_from_raw(
+    width: u32,
+    height: u32,
+    mut raw: Vec<u8>,
+    mipmaps: bool,
+    normal_lengths: Option<&NormalMipLengths>,
+) -> Image {
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|px| px.checked_mul(4));
+    if width == 0 || height == 0 || expected != Some(raw.len()) {
+        return fallback_1x1_image(TextureFormat::Rgba8Unorm, 4);
+    }
+    let (mut w, mut h) = (width, height);
+    while w > MAX_TEXTURE_DIM || h > MAX_TEXTURE_DIM {
+        let nw = (w / 2).max(1);
+        let nh = (h / 2).max(1);
+        let Some(next_bytes) = (nw as usize)
+            .checked_mul(nh as usize)
+            .and_then(|px| px.checked_mul(4))
+        else {
+            return fallback_1x1_image(TextureFormat::Rgba8Unorm, 4);
+        };
+        let mut next = vec![0_u8; next_bytes];
+        downsample_half_slice(&raw, w as usize, h as usize, &mut next);
+        raw = next;
+        w = nw;
+        h = nh;
+    }
+
+    let size = Extent3d {
+        width: w,
+        height: h,
+        depth_or_array_layers: 1,
+    };
+    let mut image = Image::new_uninit(
+        size,
+        TextureDimension::D2,
+        TextureFormat::Rgba8Unorm,
+        RenderAssetUsages::default(),
+    );
+
+    if mipmaps {
+        let levels = mip_level_count(w, h);
+        let total = mip_chain_total_bytes_bpp(w, h, 4);
+        if let Some(extra) = total.checked_sub(raw.len()) {
+            raw.reserve(extra);
+        }
+        let mut prev_start = 0usize;
+        let mut cur_w = w as usize;
+        let mut cur_h = h as usize;
+        let mut prev_end = cur_w.saturating_mul(cur_h).saturating_mul(4);
+        for level in 1..levels {
+            let nw = (cur_w / 2).max(1);
+            let nh = (cur_h / 2).max(1);
+            let next_bytes = nw.saturating_mul(nh).saturating_mul(4);
+            raw.resize(prev_end.saturating_add(next_bytes), 0);
+            let (prev_buf, dst) = raw.split_at_mut(prev_end);
+            downsample_half_slice(&prev_buf[prev_start..prev_end], cur_w, cur_h, dst);
+            if let Some(nl) = normal_lengths {
+                for y in 0..nh {
+                    for x in 0..nw {
+                        let avg_len = nl.sample_length(
+                            level as usize,
+                            x as u32,
+                            y as u32,
+                            nw as u32,
+                            nh as u32,
+                        );
+                        let g_idx = (y * nw + x) * 4 + 1;
+                        let r = f32::from(dst[g_idx]) * (1.0 / 255.0);
+                        let r_aa = apply_toksvig_roughness(r, avg_len);
+                        dst[g_idx] = (r_aa * 255.0).round().clamp(0.0, 255.0) as u8;
+                    }
+                }
+            }
+            prev_start = prev_end;
+            prev_end = prev_end.saturating_add(next_bytes);
+            cur_w = nw;
+            cur_h = nh;
+        }
+        image.texture_descriptor.mip_level_count = levels;
+    }
+    image.data = Some(raw);
+    image
+}
+
+// ---------------------------------------------------------------------------------------------
+// GPU-compressed BC7 / BC1 / BC3 / BC5 `.dds` pass-through & mip-chain slicing (#18)
+// ---------------------------------------------------------------------------------------------
+
+/// Block size in bytes for supported GPU block-compressed texture formats (`None` for uncompressed).
+#[must_use]
+pub const fn bc_block_bytes(format: TextureFormat) -> Option<usize> {
+    match format {
+        TextureFormat::Bc1RgbaUnorm | TextureFormat::Bc1RgbaUnormSrgb => Some(8),
+        TextureFormat::Bc3RgbaUnorm
+        | TextureFormat::Bc3RgbaUnormSrgb
+        | TextureFormat::Bc5RgUnorm
+        | TextureFormat::Bc7RgbaUnorm
+        | TextureFormat::Bc7RgbaUnormSrgb => Some(16),
+        _ => None,
+    }
+}
+
+/// Returns `true` when `format` is a GPU block-compressed BCn format.
+#[must_use]
+pub const fn is_bc_compressed_format(format: TextureFormat) -> bool {
+    bc_block_bytes(format).is_some()
+}
+
+/// Parsed GPU-compressed 2D `.dds` texture (BC7, BC3/DXT5, BC1/DXT1, BC5) ready to upload without
+/// re-expanding to RGBA8 (~4× lower VRAM footprint, #18).
+#[derive(Debug, Clone)]
+pub struct CompressedDdsImage {
+    /// Width of mip level 0.
+    pub width: u32,
+    /// Height of mip level 0.
+    pub height: u32,
+    /// Number of mip levels contained in [`Self::data`].
+    pub mip_level_count: u32,
+    /// GPU block-compressed format.
+    pub format: TextureFormat,
+    /// Compressed block size in bytes (`8` for BC1, `16` for BC3/BC5/BC7).
+    pub block_bytes: usize,
+    /// Conservative alpha-presence hint (`false` for BC5 normal/two-channel maps).
+    pub has_alpha: bool,
+    /// Contiguous GPU mip chain `0..mip_level_count`.
+    pub data: Vec<u8>,
+}
+
+fn bc_mip_level_bytes(w: u32, h: u32, block_bytes: usize) -> Option<usize> {
+    let bw = (w.max(1).div_ceil(4)) as usize;
+    let bh = (h.max(1).div_ceil(4)) as usize;
+    bw.checked_mul(bh)?.checked_mul(block_bytes)
+}
+
+impl CompressedDdsImage {
+    /// Slices mip levels `skip_levels..mip_level_count` without decompressing, clamping
+    /// `skip_levels` so the resulting base level stays block-aligned (`w % 4 == 0 && h % 4 == 0`).
+    #[must_use]
+    pub fn slice_from_mip(&self, skip_levels: u32) -> Option<(u32, u32, u32, Vec<u8>)> {
+        let mut offset = 0usize;
+        let mut w = self.width;
+        let mut h = self.height;
+        let mut skipped = 0u32;
+        let max_skip = skip_levels.min(self.mip_level_count.saturating_sub(1));
+        while skipped < max_skip {
+            let nw = (w / 2).max(1);
+            let nh = (h / 2).max(1);
+            if !nw.is_multiple_of(4) || !nh.is_multiple_of(4) {
+                break;
+            }
+            let level_bytes = bc_mip_level_bytes(w, h, self.block_bytes)?;
+            offset = offset.checked_add(level_bytes)?;
+            w = nw;
+            h = nh;
+            skipped += 1;
+        }
+        if offset > self.data.len() {
+            return None;
+        }
+        let remaining_mips = self.mip_level_count.saturating_sub(skipped).max(1);
+        Some((w, h, remaining_mips, self.data[offset..].to_vec()))
+    }
+
+    /// Converts this compressed DDS texture (starting at `skip_levels`) into a Bevy [`Image`].
+    #[must_use]
+    pub fn to_bevy_image(
+        &self,
+        skip_levels: u32,
+        sampler: ImageSamplerDescriptor,
+        asset_usage: RenderAssetUsages,
+    ) -> Option<Image> {
+        let (w, h, mip_count, sliced) = self.slice_from_mip(skip_levels)?;
+        let mut image = Image::new_uninit(
+            Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            self.format,
+            asset_usage,
+        );
+        image.texture_descriptor.mip_level_count = mip_count;
+        image.sampler = ImageSampler::Descriptor(sampler);
+        image.data = Some(sliced);
+        Some(image)
+    }
+}
+
+/// Safely parses a GPU block-compressed `.dds` buffer (BC7 / BC3 / BC1 / BC5, DX10 or legacy
+/// FourCC) without panicking or OOMing on untrusted assets (#18). Returns `None` for unsupported,
+/// uncompressed, non-2D, non-4px-aligned, or truncated inputs so callers fall back to RGBA8 decode.
+#[must_use]
+pub fn parse_compressed_dds(
+    bytes: &[u8],
+    srgb_color: bool,
+    max_dim: u32,
+) -> Option<CompressedDdsImage> {
+    if bytes.len() < 128 || &bytes[0..4] != b"DDS " {
+        return None;
+    }
+    let header_size = u32::from_le_bytes(bytes[4..8].try_into().ok()?);
+    if header_size != 124 {
+        return None;
+    }
+    let height = u32::from_le_bytes(bytes[12..16].try_into().ok()?);
+    let width = u32::from_le_bytes(bytes[16..20].try_into().ok()?);
+    let mip_raw = u32::from_le_bytes(bytes[28..32].try_into().ok()?);
+    let pf_flags = u32::from_le_bytes(bytes[80..84].try_into().ok()?);
+    let fourcc = &bytes[84..88];
+    let caps2 = u32::from_le_bytes(bytes[112..116].try_into().ok()?);
+    // Reject cubemaps / volume textures.
+    const DDSCAPS2_CUBEMAP: u32 = 0x200;
+    const DDSCAPS2_VOLUME: u32 = 0x200000;
+    if (caps2 & (DDSCAPS2_CUBEMAP | DDSCAPS2_VOLUME)) != 0 {
+        return None;
+    }
+    // `DDPF_FOURCC = 0x4`.
+    if (pf_flags & 0x4) == 0 {
+        return None;
+    }
+    if width == 0
+        || height == 0
+        || width > max_dim
+        || height > max_dim
+        || !width.is_multiple_of(4)
+        || !height.is_multiple_of(4)
+    {
+        return None;
+    }
+
+    let (format, block_bytes, has_alpha, data_offset) = if fourcc == b"DX10" {
+        if bytes.len() < 148 {
+            return None;
+        }
+        let dxgi_format = u32::from_le_bytes(bytes[128..132].try_into().ok()?);
+        let resource_dim = u32::from_le_bytes(bytes[132..136].try_into().ok()?);
+        let array_size = u32::from_le_bytes(bytes[140..144].try_into().ok()?);
+        // `D3D10_RESOURCE_DIMENSION_TEXTURE2D == 3`.
+        if resource_dim != 3 || array_size != 1 {
+            return None;
+        }
+        match dxgi_format {
+            // DXGI_FORMAT_BC7_UNORM (98) / DXGI_FORMAT_BC7_UNORM_SRGB (99)
+            98 | 99 => (
+                if srgb_color {
+                    TextureFormat::Bc7RgbaUnormSrgb
+                } else {
+                    TextureFormat::Bc7RgbaUnorm
+                },
+                16,
+                true,
+                148,
+            ),
+            // DXGI_FORMAT_BC1_UNORM (71) / DXGI_FORMAT_BC1_UNORM_SRGB (72)
+            71 | 72 => (
+                if srgb_color {
+                    TextureFormat::Bc1RgbaUnormSrgb
+                } else {
+                    TextureFormat::Bc1RgbaUnorm
+                },
+                8,
+                true,
+                148,
+            ),
+            // DXGI_FORMAT_BC3_UNORM (77) / DXGI_FORMAT_BC3_UNORM_SRGB (78)
+            77 | 78 => (
+                if srgb_color {
+                    TextureFormat::Bc3RgbaUnormSrgb
+                } else {
+                    TextureFormat::Bc3RgbaUnorm
+                },
+                16,
+                true,
+                148,
+            ),
+            // DXGI_FORMAT_BC5_UNORM (83)
+            83 => (TextureFormat::Bc5RgUnorm, 16, false, 148),
+            _ => return None,
+        }
+    } else {
+        match fourcc {
+            b"DXT1" => (
+                if srgb_color {
+                    TextureFormat::Bc1RgbaUnormSrgb
+                } else {
+                    TextureFormat::Bc1RgbaUnorm
+                },
+                8,
+                true,
+                128,
+            ),
+            b"DXT5" => (
+                if srgb_color {
+                    TextureFormat::Bc3RgbaUnormSrgb
+                } else {
+                    TextureFormat::Bc3RgbaUnorm
+                },
+                16,
+                true,
+                128,
+            ),
+            b"ATI2" | b"BC5U" => (TextureFormat::Bc5RgUnorm, 16, false, 128),
+            _ => return None,
+        }
+    };
+
+    let max_mips = mip_level_count(width, height);
+    let mip_count = mip_raw.max(1).min(max_mips);
+    let mut total_bytes = 0usize;
+    let mut w = width;
+    let mut h = height;
+    for _ in 0..mip_count {
+        let level_bytes = bc_mip_level_bytes(w, h, block_bytes)?;
+        total_bytes = total_bytes.checked_add(level_bytes)?;
+        if total_bytes > MAX_COMPRESSED_DDS_BYTES {
+            return None;
+        }
+        w = (w / 2).max(1);
+        h = (h / 2).max(1);
+    }
+
+    let end = data_offset.checked_add(total_bytes)?;
+    if bytes.len() < end {
+        return None;
+    }
+
+    Some(CompressedDdsImage {
+        width,
+        height,
+        mip_level_count: mip_count,
+        format,
+        block_bytes,
+        has_alpha,
+        data: bytes[data_offset..end].to_vec(),
+    })
+}
+
+/// Slices mip levels `skip_levels..levels` out of an already-built uncompressed mip chain buffer.
+#[must_use]
+pub fn slice_uncompressed_mip_chain(
+    full_width: u32,
+    full_height: u32,
+    bpp: usize,
+    full_data: &[u8],
+    skip_levels: u32,
+) -> Option<(u32, u32, u32, Vec<u8>)> {
+    if full_width == 0 || full_height == 0 || bpp == 0 {
+        return None;
+    }
+    let total_mips = mip_level_count(full_width, full_height);
+    let clamped_skip = skip_levels.min(total_mips.saturating_sub(1));
+    let mut offset = 0usize;
+    let mut w = full_width;
+    let mut h = full_height;
+    for _ in 0..clamped_skip {
+        let level_bytes = (w as usize).checked_mul(h as usize)?.checked_mul(bpp)?;
+        offset = offset.checked_add(level_bytes)?;
+        w = (w / 2).max(1);
+        h = (h / 2).max(1);
+    }
+    if offset > full_data.len() {
+        return None;
+    }
+    let remaining_mips = total_mips.saturating_sub(clamped_skip).max(1);
+    Some((w, h, remaining_mips, full_data[offset..].to_vec()))
+}
+
+/// Estimates GPU VRAM bytes occupied by a 2D texture (uncompressed or BC-compressed) starting at
+/// `skip_levels` (#18).
+#[must_use]
+pub fn estimate_texture_vram_bytes(
+    width: u32,
+    height: u32,
+    format: TextureFormat,
+    mipmaps: bool,
+    skip_levels: u32,
+) -> u64 {
+    if width == 0 || height == 0 {
+        return 0;
+    }
+    let shift = skip_levels.min(31);
+    let mut w = (width >> shift).max(1);
+    let mut h = (height >> shift).max(1);
+    let bc = bc_block_bytes(format);
+    let bpp = format_bytes_per_pixel(format) as u64;
+    let mut total = 0u64;
+    loop {
+        let level_bytes = if let Some(blk) = bc {
+            u64::from(w.div_ceil(4))
+                .saturating_mul(u64::from(h.div_ceil(4)))
+                .saturating_mul(blk as u64)
+        } else {
+            u64::from(w)
+                .saturating_mul(u64::from(h))
+                .saturating_mul(bpp)
+        };
+        total = total.saturating_add(level_bytes);
+        if !mipmaps || (w <= 1 && h <= 1) {
+            break;
+        }
+        w = (w / 2).max(1);
+        h = (h / 2).max(1);
+    }
+    total
+}
+
+/// Sanitizes an `r_textureVramBudgetMb` cvar value (`0` = Auto, else clamped to
+/// [`MIN_TEXTURE_VRAM_BUDGET_MB`]..=[`MAX_TEXTURE_VRAM_BUDGET_MB`], `#18`).
+#[must_use]
+pub const fn sanitize_texture_vram_budget_mb(raw: i32) -> u32 {
+    if raw <= 0 {
+        0
+    } else {
+        let v = raw as u32;
+        if v < MIN_TEXTURE_VRAM_BUDGET_MB {
+            MIN_TEXTURE_VRAM_BUDGET_MB
+        } else if v > MAX_TEXTURE_VRAM_BUDGET_MB {
+            MAX_TEXTURE_VRAM_BUDGET_MB
+        } else {
+            v
+        }
+    }
+}
+
+/// Resolves the active texture streaming VRAM budget in MiB from `r_textureVramBudgetMb`
+/// (`0` = auto-tuned from `tier`, `#18`).
+#[must_use]
+pub const fn effective_texture_vram_budget_mb(cvar_mb: u32, tier: HardwareTier) -> u32 {
+    if cvar_mb == 0 {
+        tier.auto_texture_vram_budget_mb()
+    } else if cvar_mb < MIN_TEXTURE_VRAM_BUDGET_MB {
+        MIN_TEXTURE_VRAM_BUDGET_MB
+    } else if cvar_mb > MAX_TEXTURE_VRAM_BUDGET_MB {
+        MAX_TEXTURE_VRAM_BUDGET_MB
+    } else {
+        cvar_mb
+    }
+}
+
+/// Resolves the active texture streaming VRAM budget in bytes (#18).
+#[must_use]
+pub const fn effective_texture_vram_budget_bytes(cvar_mb: u32, tier: HardwareTier) -> u64 {
+    (effective_texture_vram_budget_mb(cvar_mb, tier) as u64) * 1024 * 1024
+}
+
+/// Reduced resident base mip dimension cap for distant/off-PVS HD textures under `budget_mb` (#18).
+#[must_use]
+pub const fn streaming_base_dim_for_budget_mb(budget_mb: u32) -> u32 {
+    if budget_mb <= 256 { 256 } else { 512 }
+}
+
+/// Number of top mip levels to slice off a `(width × height)` HD texture so its distant resident
+/// base mip fits within `base_dim` (`0` for textures already `<= base_dim`, `#18`).
+#[must_use]
+pub fn streaming_base_mip_skip(width: u32, height: u32, base_dim: u32) -> u32 {
+    let cap = base_dim.max(64);
+    let mut w = width;
+    let mut h = height;
+    let mut skip = 0u32;
+    while w.max(h) > cap && w > 4 && h > 4 {
+        w = (w / 2).max(1);
+        h = (h / 2).max(1);
+        skip += 1;
+    }
+    skip
 }
 
 /// Brightness settings from `r_gamma`, `r_intensity`, `r_mapOverBrightBits` and
@@ -732,6 +1811,11 @@ pub struct RenderCvarState {
     pub dynamic_lights: bool,
     /// `r_wolffog`: `0` skips the brush fog volume pass (`RB_FogPass`).
     pub wolf_fog: bool,
+    /// `r_textureStreaming`: distance-based HD texture LOD / mip streaming (`#18`).
+    pub texture_streaming: bool,
+    /// `r_textureVramBudgetMb`: VRAM budget in MiB for streamed HD textures (`0` = auto from
+    /// detected `HardwareTier`, `#18`).
+    pub texture_vram_budget_mb: u32,
 }
 
 impl Default for RenderCvarState {
@@ -751,6 +1835,8 @@ impl Default for RenderCvarState {
             lod_scale: etgold_models::lod::DEFAULT_LOD_SCALE,
             dynamic_lights: true,
             wolf_fog: true,
+            texture_streaming: DEFAULT_TEXTURE_STREAMING,
+            texture_vram_budget_mb: DEFAULT_TEXTURE_VRAM_BUDGET_MB,
         }
     }
 }
@@ -806,6 +1892,11 @@ impl RenderCvarState {
             lod_scale: f("r_lodscale", d.lod_scale).clamp(0.0, 20.0),
             dynamic_lights: i("r_dynamiclight", 1) != 0,
             wolf_fog: i("r_wolffog", 1) != 0,
+            texture_streaming: i("r_textureStreaming", 1) != 0,
+            texture_vram_budget_mb: sanitize_texture_vram_budget_mb(i(
+                "r_textureVramBudgetMb",
+                DEFAULT_TEXTURE_VRAM_BUDGET_MB as i32,
+            )),
         }
     }
 }
@@ -935,6 +2026,1001 @@ pub fn apply_texture_filter_system(
                 "texture filtering changed for GPU-resident textures; reloading map textures"
             );
             load_map.write(super::bsp_loader::LoadMapRequest::new(map_name));
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Distance-based HD texture LOD / mip streaming & VRAM budget manager (#18)
+// ---------------------------------------------------------------------------------------------
+
+/// World-space bounding sphere and BSP PVS clusters of a surface group referencing a streamed HD
+/// texture (#18).
+#[derive(Debug, Clone)]
+pub struct StreamSurfaceBound {
+    /// Bounding sphere center in Bevy world space.
+    pub center: Vec3,
+    /// Bounding sphere radius in Bevy/Quake units.
+    pub radius: f32,
+    /// Sorted unique BSP PVS clusters touching this surface group (empty = always visible).
+    pub clusters: Vec<i32>,
+}
+
+/// Compact pre-sliced reduced base-mip buffer retained (within [`STREAMING_COLD_TAIL_BUDGET_BYTES`])
+/// so demoting a texture back down to its distant base mip is instant and requires zero VFS I/O.
+#[derive(Debug, Clone)]
+pub struct StreamedMipTail {
+    /// Width of the reduced base mip level.
+    pub width: u32,
+    /// Height of the reduced base mip level.
+    pub height: u32,
+    /// Number of mip levels in [`Self::data`].
+    pub mip_level_count: u32,
+    /// GPU texture format.
+    pub format: TextureFormat,
+    /// Top mip levels skipped relative to full resolution.
+    pub mip_skip: u32,
+    /// Contiguous GPU mip chain bytes from `mip_skip` down to `1×1`.
+    pub data: Arc<Vec<u8>>,
+}
+
+impl StreamedMipTail {
+    /// Builds a GPU-only Bevy [`Image`] from this reduced mip tail.
+    #[must_use]
+    pub fn to_bevy_image(&self, sampler: ImageSamplerDescriptor) -> Image {
+        let mut image = Image::new_uninit(
+            Extent3d {
+                width: self.width,
+                height: self.height,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            self.format,
+            RenderAssetUsages::RENDER_WORLD,
+        );
+        image.texture_descriptor.mip_level_count = self.mip_level_count;
+        image.sampler = ImageSampler::Descriptor(sampler);
+        image.data = Some((*self.data).clone());
+        image
+    }
+}
+
+/// Deferred registration emitted during off-thread map texture decoding and adopted into
+/// [`TextureStreamingState`] when the map commits on the main thread (#18).
+#[derive(Debug, Clone)]
+pub struct PendingStreamRegistration {
+    /// Image asset handle shared with world/model materials.
+    pub handle: Handle<Image>,
+    /// Original VFS texture path for on-demand mip-0 promotion.
+    pub vfs_path: String,
+    /// Normalized shader/texture stem used to bind spatial world surface bounds.
+    pub normalized_key: String,
+    /// Full (post-`r_picmip`) width at mip 0.
+    pub full_width: u32,
+    /// Full (post-`r_picmip`) height at mip 0.
+    pub full_height: u32,
+    /// GPU texture format (`Rgba8UnormSrgb`, `Bc7RgbaUnormSrgb`, ...).
+    pub format: TextureFormat,
+    /// Address mode (`ClampToEdge` vs `Repeat`).
+    pub clamped: bool,
+    /// Per-shader `nopicmip` / `nomipmaps` flags.
+    pub flags: TextureLoadFlags,
+    /// Mipmap filter used when decoding mip 0 on demand.
+    pub mip_filter: MipFilterMode,
+    /// `true` when the VFS source is a GPU block-compressed `.dds`.
+    pub compressed_dds: bool,
+    /// Initial mip skip currently uploaded on the GPU.
+    pub current_mip_skip: u32,
+    /// Target distant base mip skip.
+    pub base_mip_skip: u32,
+    /// Optional reduced base-mip backup for instant demotion.
+    pub demoted_tail: Option<StreamedMipTail>,
+}
+
+/// Live streaming residency record for one HD texture (`max(w, h) > base_dim`, `#18`).
+#[derive(Debug, Clone)]
+pub struct TextureStreamEntry {
+    /// Handle to the live Bevy [`Image`] asset.
+    pub handle: Handle<Image>,
+    /// Original VFS texture path for async promotion decodes.
+    pub vfs_path: String,
+    /// Full (post-`r_picmip`) width at mip 0.
+    pub full_width: u32,
+    /// Full (post-`r_picmip`) height at mip 0.
+    pub full_height: u32,
+    /// GPU texture format.
+    pub format: TextureFormat,
+    /// Address mode (`ClampToEdge` vs `Repeat`).
+    pub clamped: bool,
+    /// Per-shader mip policy (`allow_picmip && mipmaps` for all streamed textures).
+    pub flags: TextureLoadFlags,
+    /// Mipmap filter used during on-demand promotion.
+    pub mip_filter: MipFilterMode,
+    /// Whether the source texture is a GPU block-compressed `.dds`.
+    pub compressed_dds: bool,
+    /// Currently resident GPU mip skip (`0` = full resolution, `>= 1` = reduced base mip).
+    pub current_mip_skip: u32,
+    /// Distant base mip skip under the active VRAM budget tier.
+    pub base_mip_skip: u32,
+    /// Active smooth `lod_min_clamp` fade remaining after a promotion (`0.0` = sharp).
+    pub lod_min_clamp: f32,
+    /// World-space surface bounding spheres and PVS clusters referencing this texture.
+    pub bounds: Vec<StreamSurfaceBound>,
+    /// Last evaluated distance from the active camera to the nearest visible surface bound.
+    pub last_distance: f32,
+    /// Whether any surface referencing this texture was in the active camera PVS last frame.
+    pub last_in_pvs: bool,
+    /// Remaining anti-thrash cooldown seconds before an opposite transition may fire.
+    pub cooldown_remaining: f32,
+    /// Optional reduced base-mip backup for instant demotion.
+    pub demoted_tail: Option<StreamedMipTail>,
+    /// Target mip skip of an in-flight async decode task, if any.
+    pub in_flight_target_skip: Option<u32>,
+}
+
+impl TextureStreamEntry {
+    /// Estimated GPU VRAM bytes occupied at mip skip `skip`.
+    #[must_use]
+    pub fn vram_bytes_at_skip(&self, skip: u32) -> u64 {
+        estimate_texture_vram_bytes(
+            self.full_width,
+            self.full_height,
+            self.format,
+            self.flags.mipmaps,
+            skip,
+        )
+    }
+
+    /// Estimated GPU VRAM bytes currently resident on the GPU.
+    #[must_use]
+    pub fn resident_vram_bytes(&self) -> u64 {
+        self.vram_bytes_at_skip(self.current_mip_skip)
+    }
+
+    /// Evaluates `(nearest_distance, in_pvs)` relative to `cam_pos` and a PVS visibility predicate.
+    #[must_use]
+    pub fn evaluate_visibility(
+        &self,
+        cam_pos: Vec3,
+        pvs_visible: &impl Fn(&[i32]) -> bool,
+    ) -> (f32, bool) {
+        if self.bounds.is_empty() {
+            // Dynamic/unbounded textures (e.g. props/models) stay eligible near the camera.
+            return (256.0, true);
+        }
+        let mut best_vis_dist = f32::INFINITY;
+        let mut any_in_pvs = false;
+        let mut best_any_dist = f32::INFINITY;
+        for b in &self.bounds {
+            let d = (cam_pos.distance(b.center) - b.radius).max(0.0);
+            if d < best_any_dist {
+                best_any_dist = d;
+            }
+            if b.clusters.is_empty() || pvs_visible(&b.clusters) {
+                any_in_pvs = true;
+                if d < best_vis_dist {
+                    best_vis_dist = d;
+                }
+            }
+        }
+        if any_in_pvs {
+            (best_vis_dist, true)
+        } else {
+            (best_any_dist, false)
+        }
+    }
+
+    /// Computes desired mip skip for `(distance, in_pvs)` with a wide distance hysteresis band so
+    /// camera motion across a threshold never causes promotion/demotion thrashing (#18).
+    #[must_use]
+    pub fn desired_mip_skip(distance: f32, in_pvs: bool, current_skip: u32, base_skip: u32) -> u32 {
+        if base_skip == 0 {
+            return 0;
+        }
+        if !in_pvs {
+            return base_skip;
+        }
+        if base_skip == 1 {
+            // 1K -> 512px (or 512px -> 256px): 320-unit hysteresis band [1024, 1344].
+            const PROMOTE_0: f32 = 1024.0;
+            const DEMOTE_0: f32 = 1344.0;
+            return if current_skip == 0 {
+                if distance >= DEMOTE_0 { 1 } else { 0 }
+            } else if distance <= PROMOTE_0 {
+                0
+            } else {
+                1
+            };
+        }
+
+        // Multi-step streaming (e.g. 2K -> 1K -> 512px/256px) with per-tier hysteresis bands:
+        // mip 0: promote <= 640u,  demote >= 896u  (256u hysteresis)
+        // mip 1: promote <= 1408u, demote >= 1792u (384u hysteresis)
+        // mip 2: promote <= 2304u, demote >= 2816u (512u hysteresis)
+        const PROMOTE: [f32; 3] = [640.0, 1408.0, 2304.0];
+        const DEMOTE: [f32; 3] = [896.0, 1792.0, 2816.0];
+
+        let mut target = current_skip.min(base_skip);
+        // Check promotions toward finer mips.
+        while target > 0 {
+            let next = target - 1;
+            let thresh = PROMOTE.get(next as usize).copied().unwrap_or(2304.0);
+            if distance <= thresh {
+                target = next;
+            } else {
+                break;
+            }
+        }
+        // Check demotions toward coarser mips (only if we didn't just promote).
+        if target == current_skip.min(base_skip) {
+            while target < base_skip {
+                let thresh = DEMOTE.get(target as usize).copied().unwrap_or(2816.0);
+                if distance >= thresh {
+                    target += 1;
+                } else {
+                    break;
+                }
+            }
+        }
+        target
+    }
+}
+
+/// Planned per-frame streaming action produced by [`TextureStreamingState::plan_frame_actions`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamAction {
+    /// Promote `asset_id` to a finer mip skip (`target_skip < current_mip_skip`).
+    Promote {
+        asset_id: AssetId<Image>,
+        target_skip: u32,
+    },
+    /// Demote `asset_id` to a coarser mip skip (`target_skip > current_mip_skip`).
+    Demote {
+        asset_id: AssetId<Image>,
+        target_skip: u32,
+    },
+}
+
+/// Runtime telemetry snapshot for [`TextureStreamingState`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TextureStreamingStats {
+    /// Total estimated GPU VRAM bytes currently occupied by tracked HD textures.
+    pub resident_vram_bytes: u64,
+    /// Active VRAM budget in bytes.
+    pub budget_bytes: u64,
+    /// Number of tracked HD textures.
+    pub tracked_textures: usize,
+    /// Number of HD textures currently promoted above their distant base mip.
+    pub promoted_textures: usize,
+    /// Cumulative promotions applied.
+    pub promotions_total: u64,
+    /// Cumulative demotions applied.
+    pub demotions_total: u64,
+}
+
+struct StreamDecodeResult {
+    asset_id: AssetId<Image>,
+    target_skip: u32,
+    image: Option<Image>,
+}
+
+/// Per-frame distance-based HD texture LOD / mip streaming & VRAM residency manager (#18).
+#[derive(Resource, Default)]
+pub struct TextureStreamingState {
+    entries: HashMap<AssetId<Image>, TextureStreamEntry>,
+    in_flight: Vec<Task<StreamDecodeResult>>,
+    cold_tail_bytes: usize,
+    stats: TextureStreamingStats,
+}
+
+impl TextureStreamingState {
+    /// Clears all tracked streaming entries and cancels any pending async decodes (map unload /
+    /// `vid_restart`).
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.in_flight.clear();
+        self.cold_tail_bytes = 0;
+        self.stats = TextureStreamingStats::default();
+    }
+
+    /// Number of tracked HD streaming entries.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Returns `true` when no HD textures are tracked for streaming.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Latest residency & budget telemetry snapshot.
+    #[must_use]
+    pub const fn stats(&self) -> TextureStreamingStats {
+        self.stats
+    }
+
+    /// Looks up a tracked streaming entry by image [`AssetId`].
+    #[must_use]
+    pub fn entry(&self, id: AssetId<Image>) -> Option<&TextureStreamEntry> {
+        self.entries.get(&id)
+    }
+
+    /// Registers a streamed HD texture entry (enforcing [`STREAMING_COLD_TAIL_BUDGET_BYTES`] on
+    /// cached demoted tails and never registering `nomipmaps` / `nopicmip` textures).
+    pub fn register_entry(&mut self, mut entry: TextureStreamEntry) {
+        if !entry.flags.mipmaps || !entry.flags.allow_picmip || entry.base_mip_skip == 0 {
+            return;
+        }
+        if let Some(ref tail) = entry.demoted_tail {
+            let tail_len = tail.data.len();
+            if self.cold_tail_bytes.saturating_add(tail_len) <= STREAMING_COLD_TAIL_BUDGET_BYTES {
+                self.cold_tail_bytes = self.cold_tail_bytes.saturating_add(tail_len);
+            } else {
+                entry.demoted_tail = None;
+            }
+        }
+        let id = entry.handle.id();
+        if let Some(old) = self.entries.insert(id, entry)
+            && let Some(old_tail) = old.demoted_tail
+        {
+            self.cold_tail_bytes = self.cold_tail_bytes.saturating_sub(old_tail.data.len());
+        }
+        let budget_bytes = self.stats.budget_bytes;
+        self.refresh_stats(budget_bytes);
+    }
+
+    /// Registers a batch of [`PendingStreamRegistration`] entries and attaches spatial world
+    /// surface bounds keyed by normalized texture stem.
+    pub fn register_pending(
+        &mut self,
+        pending: Vec<PendingStreamRegistration>,
+        bounds_by_key: &HashMap<String, Vec<StreamSurfaceBound>>,
+    ) {
+        for reg in pending {
+            let bounds = bounds_by_key
+                .get(&reg.normalized_key)
+                .cloned()
+                .unwrap_or_default();
+            self.register_entry(TextureStreamEntry {
+                handle: reg.handle,
+                vfs_path: reg.vfs_path,
+                full_width: reg.full_width,
+                full_height: reg.full_height,
+                format: reg.format,
+                clamped: reg.clamped,
+                flags: reg.flags,
+                mip_filter: reg.mip_filter,
+                compressed_dds: reg.compressed_dds,
+                current_mip_skip: reg.current_mip_skip,
+                base_mip_skip: reg.base_mip_skip,
+                lod_min_clamp: 0.0,
+                bounds,
+                last_distance: f32::INFINITY,
+                last_in_pvs: false,
+                cooldown_remaining: 0.0,
+                demoted_tail: reg.demoted_tail,
+                in_flight_target_skip: None,
+            });
+        }
+    }
+
+    /// Updates `base_mip_skip` for all tracked entries when the active VRAM budget tier changes.
+    pub fn sync_base_dim(&mut self, base_dim: u32) {
+        for entry in self.entries.values_mut() {
+            entry.base_mip_skip =
+                streaming_base_mip_skip(entry.full_width, entry.full_height, base_dim);
+        }
+    }
+
+    /// Total estimated VRAM bytes currently resident across all tracked HD textures.
+    #[must_use]
+    pub fn resident_vram_bytes(&self) -> u64 {
+        self.entries
+            .values()
+            .map(TextureStreamEntry::resident_vram_bytes)
+            .sum()
+    }
+
+    fn refresh_stats(&mut self, budget_bytes: u64) {
+        let mut resident = 0u64;
+        let mut promoted = 0usize;
+        for entry in self.entries.values() {
+            resident = resident.saturating_add(entry.resident_vram_bytes());
+            if entry.current_mip_skip < entry.base_mip_skip {
+                promoted += 1;
+            }
+        }
+        self.stats.resident_vram_bytes = resident;
+        self.stats.budget_bytes = budget_bytes;
+        self.stats.tracked_textures = self.entries.len();
+        self.stats.promoted_textures = promoted;
+    }
+
+    /// Applies a completed transition to `asset_id`'s residency bookkeeping (used both by
+    /// [`update_texture_streaming_system`] and deterministic unit tests).
+    pub fn mark_transition_complete(&mut self, asset_id: AssetId<Image>, new_skip: u32) {
+        if let Some(entry) = self.entries.get_mut(&asset_id) {
+            let old_skip = entry.current_mip_skip;
+            entry.current_mip_skip = new_skip;
+            entry.in_flight_target_skip = None;
+            entry.cooldown_remaining = STREAMING_COOLDOWN_SECS;
+            if new_skip < old_skip {
+                entry.lod_min_clamp = (old_skip - new_skip) as f32;
+                self.stats.promotions_total = self.stats.promotions_total.saturating_add(1);
+            } else if new_skip > old_skip {
+                entry.lod_min_clamp = 0.0;
+                self.stats.demotions_total = self.stats.demotions_total.saturating_add(1);
+            }
+        }
+        let budget_bytes = self.stats.budget_bytes;
+        self.refresh_stats(budget_bytes);
+    }
+
+    /// Pure per-frame residency planner: computes distance & PVS priority for every tracked HD
+    /// texture, enforces `budget_bytes` (demoting farthest/off-PVS textures first when over
+    /// budget), respects hysteresis and anti-thrash cooldowns, and rate-limits promotions &
+    /// demotions per frame (#18).
+    pub fn plan_frame_actions(
+        &mut self,
+        cam_pos: Vec3,
+        dt: f32,
+        budget_bytes: u64,
+        enabled: bool,
+        pvs_visible: impl Fn(&[i32]) -> bool,
+    ) -> Vec<StreamAction> {
+        let dt = if dt.is_finite() && dt > 0.0 {
+            dt.min(0.25)
+        } else {
+            0.0
+        };
+        let mut resident_bytes = 0u64;
+        for entry in self.entries.values_mut() {
+            entry.cooldown_remaining = (entry.cooldown_remaining - dt).max(0.0);
+            let (dist, in_pvs) = entry.evaluate_visibility(cam_pos, &pvs_visible);
+            entry.last_distance = dist;
+            entry.last_in_pvs = in_pvs;
+            resident_bytes = resident_bytes.saturating_add(entry.resident_vram_bytes());
+        }
+        self.refresh_stats(budget_bytes);
+
+        let mut actions = Vec::new();
+        let active_in_flight = self
+            .entries
+            .values()
+            .filter(|e| e.in_flight_target_skip.is_some())
+            .count();
+
+        // When streaming is turned off (e.g. `r_textureStreaming 0` or Classic), restore any
+        // currently demoted textures back to full mip 0 cleanly (rate-limited).
+        if !enabled {
+            let mut restore: Vec<(AssetId<Image>, f32)> = self
+                .entries
+                .iter()
+                .filter(|(_, e)| e.current_mip_skip > 0 && e.in_flight_target_skip.is_none())
+                .map(|(&id, e)| (id, e.last_distance))
+                .collect();
+            restore.sort_by(|a, b| a.1.total_cmp(&b.1));
+            let cap = STREAMING_MAX_PROMOTIONS_PER_FRAME
+                .min(STREAMING_MAX_IN_FLIGHT_DECODES.saturating_sub(active_in_flight));
+            for (id, _) in restore.into_iter().take(cap) {
+                actions.push(StreamAction::Promote {
+                    asset_id: id,
+                    target_skip: 0,
+                });
+            }
+            return actions;
+        }
+
+        // 1. Over-budget evictions first (ignoring cooldown so the VRAM ceiling is always obeyed).
+        let mut demotions = 0usize;
+        let mut planned_vram = resident_bytes;
+        if planned_vram > budget_bytes {
+            let mut evict_candidates: Vec<(AssetId<Image>, bool, f32, u64, u32)> = self
+                .entries
+                .iter()
+                .filter(|(_, e)| {
+                    e.current_mip_skip < e.base_mip_skip && e.in_flight_target_skip.is_none()
+                })
+                .map(|(&id, e)| {
+                    (
+                        id,
+                        e.last_in_pvs,
+                        e.last_distance,
+                        e.resident_vram_bytes(),
+                        e.base_mip_skip,
+                    )
+                })
+                .collect();
+            // Evict off-PVS first, then farthest distance, then largest VRAM footprint.
+            evict_candidates.sort_by(|a, b| {
+                a.1.cmp(&b.1)
+                    .then_with(|| b.2.total_cmp(&a.2))
+                    .then_with(|| b.3.cmp(&a.3))
+            });
+            for (id, _, _, cur_bytes, base_skip) in evict_candidates {
+                if planned_vram <= budget_bytes || demotions >= STREAMING_MAX_DEMOTIONS_PER_FRAME {
+                    break;
+                }
+                let next_bytes = self.entries[&id].vram_bytes_at_skip(base_skip);
+                planned_vram = planned_vram
+                    .saturating_sub(cur_bytes)
+                    .saturating_add(next_bytes);
+                actions.push(StreamAction::Demote {
+                    asset_id: id,
+                    target_skip: base_skip,
+                });
+                demotions += 1;
+            }
+        }
+
+        // 2. Normal hysteresis-gated distance / PVS demotions.
+        if demotions < STREAMING_MAX_DEMOTIONS_PER_FRAME {
+            let mut demote_candidates: Vec<(AssetId<Image>, bool, f32, u32)> = self
+                .entries
+                .iter()
+                .filter_map(|(&id, e)| {
+                    if e.in_flight_target_skip.is_some()
+                        || e.cooldown_remaining > 0.0
+                        || actions.iter().any(|a| match *a {
+                            StreamAction::Demote { asset_id, .. }
+                            | StreamAction::Promote { asset_id, .. } => asset_id == id,
+                        })
+                    {
+                        return None;
+                    }
+                    let desired = TextureStreamEntry::desired_mip_skip(
+                        e.last_distance,
+                        e.last_in_pvs,
+                        e.current_mip_skip,
+                        e.base_mip_skip,
+                    );
+                    (desired > e.current_mip_skip).then_some((
+                        id,
+                        e.last_in_pvs,
+                        e.last_distance,
+                        desired,
+                    ))
+                })
+                .collect();
+            demote_candidates.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| b.2.total_cmp(&a.2)));
+            for (id, _, _, target_skip) in demote_candidates {
+                if demotions >= STREAMING_MAX_DEMOTIONS_PER_FRAME {
+                    break;
+                }
+                let entry = &self.entries[&id];
+                let cur_bytes = entry.resident_vram_bytes();
+                let next_bytes = entry.vram_bytes_at_skip(target_skip);
+                planned_vram = planned_vram
+                    .saturating_sub(cur_bytes)
+                    .saturating_add(next_bytes);
+                actions.push(StreamAction::Demote {
+                    asset_id: id,
+                    target_skip,
+                });
+                demotions += 1;
+            }
+        }
+
+        // 3. Distance-sorted promotions strictly within remaining VRAM budget.
+        let promo_cap = STREAMING_MAX_PROMOTIONS_PER_FRAME
+            .min(STREAMING_MAX_IN_FLIGHT_DECODES.saturating_sub(active_in_flight));
+        if promo_cap > 0 && planned_vram < budget_bytes {
+            let mut promote_candidates: Vec<(AssetId<Image>, f32, u32)> = self
+                .entries
+                .iter()
+                .filter_map(|(&id, e)| {
+                    if e.in_flight_target_skip.is_some() || e.cooldown_remaining > 0.0 {
+                        return None;
+                    }
+                    let desired = TextureStreamEntry::desired_mip_skip(
+                        e.last_distance,
+                        e.last_in_pvs,
+                        e.current_mip_skip,
+                        e.base_mip_skip,
+                    );
+                    (desired < e.current_mip_skip).then_some((id, e.last_distance, desired))
+                })
+                .collect();
+            promote_candidates.sort_by(|a, b| a.1.total_cmp(&b.1));
+            let mut promoted = 0usize;
+            for (id, _, desired_skip) in promote_candidates {
+                if promoted >= promo_cap {
+                    break;
+                }
+                let entry = &self.entries[&id];
+                let cur_bytes = entry.resident_vram_bytes();
+                // Try desired skip first; if it would exceed budget, try a coarser intermediate
+                // step (`desired_skip + 1 .. current_mip_skip`) so close textures still sharpen
+                // smoothly within tight budgets.
+                let mut chosen: Option<(u32, u64)> = None;
+                for cand_skip in desired_skip..entry.current_mip_skip {
+                    let cand_bytes = entry.vram_bytes_at_skip(cand_skip);
+                    let delta = cand_bytes.saturating_sub(cur_bytes);
+                    if planned_vram.saturating_add(delta) <= budget_bytes {
+                        chosen = Some((cand_skip, delta));
+                        break;
+                    }
+                }
+                if let Some((target_skip, delta)) = chosen {
+                    planned_vram = planned_vram.saturating_add(delta);
+                    actions.push(StreamAction::Promote {
+                        asset_id: id,
+                        target_skip,
+                    });
+                    promoted += 1;
+                }
+            }
+        }
+
+        actions
+    }
+}
+
+/// Decodes `vfs_path` from `vfs` at `target_skip` mip levels for [`update_texture_streaming_system`]
+/// (runs off-thread on [`AsyncComputeTaskPool`] whenever available, `#18`).
+#[allow(clippy::too_many_arguments)]
+fn build_streamed_mip_image(
+    vfs: &etgold_vfs::Vfs,
+    vfs_path: &str,
+    quality: TextureQuality,
+    flags: TextureLoadFlags,
+    clamped: bool,
+    mip_filter: MipFilterMode,
+    compressed_dds: bool,
+    target_skip: u32,
+    initial_lod_clamp: f32,
+    asset_usage: RenderAssetUsages,
+) -> Option<Image> {
+    let picmip = flags.picmip_levels(&quality);
+    if compressed_dds
+        && let Some((resolved, bytes)) = super::bsp_loader::read_vfs_texture_bytes(vfs, vfs_path)
+        && resolved.to_ascii_lowercase().ends_with(".dds")
+        && let Some(dds) = parse_compressed_dds(&bytes, true, MAX_TEXTURE_DIM)
+    {
+        let total_skip = picmip.saturating_add(target_skip);
+        let has_mips = dds.mip_level_count.saturating_sub(total_skip) > 1;
+        let sampler = quality.sampler_descriptor_with_lod_min(clamped, has_mips, initial_lod_clamp);
+        if let Some(img) = dds.to_bevy_image(total_skip, sampler, asset_usage) {
+            return Some(img);
+        }
+    }
+
+    let rgba = super::bsp_loader::decode_rgba_from_vfs(vfs, vfs_path)?;
+    let rgba = apply_picmip(rgba, picmip);
+    let full_img = build_texture_image_with_filter(
+        &rgba,
+        TextureFormat::Rgba8UnormSrgb,
+        flags.mipmaps,
+        clamped,
+        mip_filter,
+    );
+    let full_w = full_img.texture_descriptor.size.width;
+    let full_h = full_img.texture_descriptor.size.height;
+    let full_data = full_img.data?;
+    let (w, h, mip_count, sliced) = if target_skip == 0 {
+        (
+            full_w,
+            full_h,
+            full_img.texture_descriptor.mip_level_count,
+            full_data,
+        )
+    } else {
+        slice_uncompressed_mip_chain(full_w, full_h, 4, &full_data, target_skip)?
+    };
+    let mut image = Image::new_uninit(
+        Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        TextureFormat::Rgba8UnormSrgb,
+        asset_usage,
+    );
+    image.texture_descriptor.mip_level_count = mip_count;
+    image.sampler = ImageSampler::Descriptor(quality.sampler_descriptor_with_lod_min(
+        clamped,
+        mip_count > 1,
+        initial_lod_clamp,
+    ));
+    image.data = Some(sliced);
+    Some(image)
+}
+
+/// Per-frame distance-based HD texture mip streaming & smooth LOD transition system (#18).
+///
+/// Runs in `PostUpdate` after `TransformSystems::Propagate`:
+/// - Polls completed background mip decode tasks and swaps promoted/demoted textures into
+///   `Assets<Image>` with smooth quantized `lod_min_clamp` transitions.
+/// - Advances active `lod_min_clamp` fades (`1.0 -> 0.75 -> 0.5 -> 0.25 -> 0.0`) and releases
+///   CPU image buffers back to `RenderAssetUsages::RENDER_WORLD` once settled.
+/// - Evaluates camera distance & BSP PVS visibility to promote close HD textures within the
+///   hardware-tier/user VRAM budget (`r_textureVramBudgetMb`) and demote distant/off-PVS textures.
+/// - Completely bypassed in `VisualPreset::Classic` (and never touches `nomipmaps`/`nopicmip`).
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn update_texture_streaming_system(
+    time: Res<Time>,
+    settings: Res<RenderSettings>,
+    cvars: Res<RenderCvarState>,
+    hardware_profile: Option<Res<HardwareProfileState>>,
+    loaded_map: Option<Res<super::bsp_loader::LoadedMapAssets>>,
+    vfs_res: Option<Res<super::bsp_loader::MapVfsResource>>,
+    camera_query: Query<
+        &GlobalTransform,
+        (
+            With<Camera3d>,
+            Without<super::sky::SkyPortalCamera>,
+            Without<super::multiview::MultiviewCamera>,
+        ),
+    >,
+    mut streaming: ResMut<TextureStreamingState>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    let streaming = &mut *streaming;
+    if streaming.entries.is_empty() && streaming.in_flight.is_empty() {
+        return;
+    }
+
+    // 1. Poll completed background decode tasks.
+    let mut still_running = Vec::with_capacity(streaming.in_flight.len());
+    let tasks = std::mem::take(&mut streaming.in_flight);
+    for mut task in tasks {
+        if let Some(done) = bevy::tasks::futures::check_ready(&mut task) {
+            let handle = streaming
+                .entries
+                .get(&done.asset_id)
+                .map(|e| e.handle.clone());
+            if let Some(new_image) = done.image
+                && let Some(handle) = handle
+                && let Some(mut slot) = images.get_mut(&handle)
+            {
+                *slot = new_image;
+                streaming.mark_transition_complete(done.asset_id, done.target_skip);
+            } else if let Some(entry) = streaming.entries.get_mut(&done.asset_id) {
+                entry.in_flight_target_skip = None;
+            }
+        } else {
+            still_running.push(task);
+        }
+    }
+    streaming.in_flight = still_running;
+
+    // 2. Prune entries whose image assets were evicted on map switch / unload.
+    let mut removed_tail_bytes = 0usize;
+    streaming.entries.retain(|_, entry| {
+        let alive = images.get(&entry.handle).is_some();
+        if !alive && let Some(ref tail) = entry.demoted_tail {
+            removed_tail_bytes = removed_tail_bytes.saturating_add(tail.data.len());
+        }
+        alive
+    });
+    streaming.cold_tail_bytes = streaming.cold_tail_bytes.saturating_sub(removed_tail_bytes);
+    if streaming.entries.is_empty() {
+        let budget_bytes = streaming.stats.budget_bytes;
+        streaming.refresh_stats(budget_bytes);
+        return;
+    }
+
+    // 3. Advance smooth quantized `lod_min_clamp` fades after recent promotions.
+    let dt = time.delta_secs().clamp(0.0, 0.25);
+    let quality = cvars.texture;
+    for entry in streaming.entries.values_mut() {
+        if entry.lod_min_clamp <= 0.0 {
+            continue;
+        }
+        let prev_q = quantize_lod_clamp(entry.lod_min_clamp);
+        entry.lod_min_clamp = (entry.lod_min_clamp - dt * STREAMING_LOD_FADE_SPEED).max(0.0);
+        let next_q = quantize_lod_clamp(entry.lod_min_clamp);
+        if (next_q - prev_q).abs() > 1e-4 {
+            // Only mutate when CPU pixel buffer is still retained (MAIN_WORLD | RENDER_WORLD) so
+            // Bevy never hits `AssetExtractionError::AlreadyExtracted`.
+            let can_retune = images
+                .get(&entry.handle)
+                .is_some_and(|img| img.data.is_some());
+            if can_retune && let Some(mut img) = images.get_mut(&entry.handle) {
+                let has_mips = img.texture_descriptor.mip_level_count > 1;
+                img.sampler = ImageSampler::Descriptor(quality.sampler_descriptor_with_lod_min(
+                    entry.clamped,
+                    has_mips,
+                    next_q,
+                ));
+                if next_q <= 0.0 {
+                    // Fade finished: drop CPU copy on next GPU extraction (#204).
+                    img.asset_usage = RenderAssetUsages::RENDER_WORLD;
+                }
+            } else if next_q <= 0.0 {
+                entry.lod_min_clamp = 0.0;
+            }
+        }
+    }
+
+    let Some(cam_tf) = camera_query.iter().next() else {
+        return;
+    };
+    let cam_pos = cam_tf.translation();
+    let tier = hardware_profile
+        .as_deref()
+        .map_or(HardwareTier::High, |hp| hp.recommendation.tier);
+    let budget_mb = effective_texture_vram_budget_mb(cvars.texture_vram_budget_mb, tier);
+    let budget_bytes = (budget_mb as u64) * 1024 * 1024;
+    let enabled = cvars.texture_streaming && settings.preset != VisualPreset::Classic;
+    if enabled {
+        streaming.sync_base_dim(streaming_base_dim_for_budget_mb(budget_mb));
+    }
+
+    let bsp = loaded_map.as_deref().and_then(|m| m.bsp.as_deref());
+    let cam_cluster = bsp.map_or(-1, |b| b.point_cluster(bevy_to_et_pos(cam_pos)));
+    let pvs_check = |clusters: &[i32]| -> bool {
+        let Some(bsp) = bsp else {
+            return true;
+        };
+        if cam_cluster < 0 || clusters.is_empty() {
+            return true;
+        }
+        clusters
+            .iter()
+            .any(|&c| bsp.is_cluster_visible(cam_cluster, c))
+    };
+
+    let actions = streaming.plan_frame_actions(cam_pos, dt, budget_bytes, enabled, pvs_check);
+    if actions.is_empty() {
+        return;
+    }
+
+    let vfs = vfs_res.as_deref().map(|r| Arc::clone(&r.vfs));
+    for action in actions {
+        match action {
+            StreamAction::Demote {
+                asset_id,
+                target_skip,
+            } => {
+                // Fast zero-I/O path when we hold the compact reduced base-mip tail.
+                let fast_img = streaming.entries.get(&asset_id).and_then(|entry| {
+                    let tail = entry.demoted_tail.as_ref()?;
+                    (tail.mip_skip == target_skip).then(|| {
+                        let sampler =
+                            quality.sampler_descriptor(entry.clamped, tail.mip_level_count > 1);
+                        (entry.handle.clone(), tail.to_bevy_image(sampler))
+                    })
+                });
+                if let Some((handle, demoted_img)) = fast_img {
+                    if let Some(mut slot) = images.get_mut(&handle) {
+                        *slot = demoted_img;
+                    }
+                    streaming.mark_transition_complete(asset_id, target_skip);
+                    continue;
+                }
+                let Some(ref vfs_arc) = vfs else {
+                    continue;
+                };
+                let (vfs_path, flags, clamped, mip_filter, compressed_dds) = {
+                    let Some(entry) = streaming.entries.get_mut(&asset_id) else {
+                        continue;
+                    };
+                    entry.in_flight_target_skip = Some(target_skip);
+                    (
+                        entry.vfs_path.clone(),
+                        entry.flags,
+                        entry.clamped,
+                        entry.mip_filter,
+                        entry.compressed_dds,
+                    )
+                };
+                let vfs_clone = Arc::clone(vfs_arc);
+                if let Some(pool) = AsyncComputeTaskPool::try_get() {
+                    streaming.in_flight.push(pool.spawn(async move {
+                        let image = build_streamed_mip_image(
+                            &vfs_clone,
+                            &vfs_path,
+                            quality,
+                            flags,
+                            clamped,
+                            mip_filter,
+                            compressed_dds,
+                            target_skip,
+                            0.0,
+                            RenderAssetUsages::RENDER_WORLD,
+                        );
+                        StreamDecodeResult {
+                            asset_id,
+                            target_skip,
+                            image,
+                        }
+                    }));
+                } else if let Some(img) = build_streamed_mip_image(
+                    &vfs_clone,
+                    &vfs_path,
+                    quality,
+                    flags,
+                    clamped,
+                    mip_filter,
+                    compressed_dds,
+                    target_skip,
+                    0.0,
+                    RenderAssetUsages::RENDER_WORLD,
+                ) {
+                    if let Some(handle) = streaming.entries.get(&asset_id).map(|e| e.handle.clone())
+                        && let Some(mut slot) = images.get_mut(&handle)
+                    {
+                        *slot = img;
+                    }
+                    streaming.mark_transition_complete(asset_id, target_skip);
+                } else if let Some(entry) = streaming.entries.get_mut(&asset_id) {
+                    entry.in_flight_target_skip = None;
+                }
+            }
+            StreamAction::Promote {
+                asset_id,
+                target_skip,
+            } => {
+                let Some(ref vfs_arc) = vfs else {
+                    continue;
+                };
+                let (vfs_path, flags, clamped, mip_filter, compressed_dds, lod_delta) = {
+                    let Some(entry) = streaming.entries.get_mut(&asset_id) else {
+                        continue;
+                    };
+                    let lod_delta = entry.current_mip_skip.saturating_sub(target_skip) as f32;
+                    entry.in_flight_target_skip = Some(target_skip);
+                    (
+                        entry.vfs_path.clone(),
+                        entry.flags,
+                        entry.clamped,
+                        entry.mip_filter,
+                        entry.compressed_dds,
+                        lod_delta,
+                    )
+                };
+                let asset_usage = if lod_delta > 0.0 {
+                    RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD
+                } else {
+                    RenderAssetUsages::RENDER_WORLD
+                };
+                let vfs_clone = Arc::clone(vfs_arc);
+                if let Some(pool) = AsyncComputeTaskPool::try_get() {
+                    streaming.in_flight.push(pool.spawn(async move {
+                        let image = build_streamed_mip_image(
+                            &vfs_clone,
+                            &vfs_path,
+                            quality,
+                            flags,
+                            clamped,
+                            mip_filter,
+                            compressed_dds,
+                            target_skip,
+                            lod_delta,
+                            asset_usage,
+                        );
+                        StreamDecodeResult {
+                            asset_id,
+                            target_skip,
+                            image,
+                        }
+                    }));
+                } else if let Some(img) = build_streamed_mip_image(
+                    &vfs_clone,
+                    &vfs_path,
+                    quality,
+                    flags,
+                    clamped,
+                    mip_filter,
+                    compressed_dds,
+                    target_skip,
+                    lod_delta,
+                    asset_usage,
+                ) {
+                    if let Some(handle) = streaming.entries.get(&asset_id).map(|e| e.handle.clone())
+                        && let Some(mut slot) = images.get_mut(&handle)
+                    {
+                        *slot = img;
+                    }
+                    streaming.mark_transition_complete(asset_id, target_skip);
+                } else if let Some(entry) = streaming.entries.get_mut(&asset_id) {
+                    entry.in_flight_target_skip = None;
+                }
+            }
         }
     }
 }
@@ -1211,5 +3297,435 @@ mod tests {
         assert!(RenderCvarState::from_registry(&reg).dynamic_lights);
         reg.set("r_dynamiclight", "0").expect("set");
         assert!(!RenderCvarState::from_registry(&reg).dynamic_lights);
+    }
+
+    #[test]
+    fn linear_light_srgb_mips_preserve_brightness_unlike_naive_srgb_box() {
+        let src = checker(16, 16);
+        let box_mip = downsample_half(&src);
+        let linear_mip = downsample_half_linear_srgb(&src, false);
+
+        // Naive sRGB 2×2 box averages bytes (255 + 0) / 2 ≈ 128 (~0.216 linear, >2× too dark).
+        let box_val = box_mip.get_pixel(2, 2).0[0];
+        assert!((126..=129).contains(&box_val), "box={box_val}");
+
+        // Linear-light filter averages 0.5 linear light -> sRGB ~188 (true physical energy).
+        let lin_val = linear_mip.get_pixel(2, 2).0[0];
+        assert!(
+            (185..=190).contains(&lin_val),
+            "expected ~188 sRGB for 50% linear energy, got {lin_val}"
+        );
+        assert!(lin_val > box_val + 50);
+
+        // ClassicBox mode preserves exact stock sRGB box output; LinearHighQuality uses linear LUT.
+        let classic_img = build_texture_image_with_filter(
+            &src,
+            TextureFormat::Rgba8UnormSrgb,
+            true,
+            false,
+            MipFilterMode::ClassicBox,
+        );
+        let hq_img = build_texture_image_with_filter(
+            &src,
+            TextureFormat::Rgba8UnormSrgb,
+            true,
+            false,
+            MipFilterMode::LinearHighQuality,
+        );
+        assert_eq!(classic_img.texture_descriptor.mip_level_count, 5);
+        assert_eq!(hq_img.texture_descriptor.mip_level_count, 5);
+        let mip1_offset = 16 * 16 * 4;
+        let classic_mip1_r = classic_img.data.as_ref().unwrap()[mip1_offset];
+        let hq_mip1_r = hq_img.data.as_ref().unwrap()[mip1_offset];
+        assert!((126..=129).contains(&classic_mip1_r));
+        assert!((185..=190).contains(&hq_mip1_r));
+    }
+
+    #[test]
+    fn linear_hq_mip_alpha_premultiply_prevents_dark_cutout_halos() {
+        // Bright green foliage pixels surrounded by transparent black background (typical cutout).
+        let leaf = RgbaImage::from_fn(8, 8, |x, y| {
+            if (2..6).contains(&x) && (2..6).contains(&y) {
+                image::Rgba([40, 220, 40, 255])
+            } else {
+                image::Rgba([0, 0, 0, 0])
+            }
+        });
+        let naive = downsample_half(&leaf);
+        let hq = downsample_half_linear_srgb(&leaf, true);
+
+        // Edge texel adjacent to transparent black: naive darkens green, HQ preserves pure green.
+        let hq_edge = hq.get_pixel(0, 0).0;
+        let hq_inner = hq.get_pixel(1, 1).0;
+        assert!(
+            hq_inner[3] > 200,
+            "leaf interior remains opaque: {hq_inner:?}"
+        );
+        assert!(
+            (i16::from(hq_inner[1]) - 220).abs() <= 2,
+            "leaf RGB preserved without black halo bleed: {hq_inner:?}"
+        );
+        if hq_edge[3] > 0 {
+            assert!(
+                (i16::from(hq_edge[1]) - 220).abs() <= 3,
+                "translucent edge keeps pure leaf color instead of dark fringe: {hq_edge:?}"
+            );
+        }
+        // Contrast against a 2×2 boundary block where naive box halves green from 220 to 110.
+        let half_cutout = RgbaImage::from_fn(4, 4, |x, _| {
+            if x < 2 {
+                image::Rgba([0, 220, 0, 255])
+            } else {
+                image::Rgba([0, 0, 0, 0])
+            }
+        });
+        let naive_half = downsample_half(&half_cutout);
+        let hq_half = downsample_half_linear_srgb(&half_cutout, true);
+        assert!(naive_half.get_pixel(1, 0).0[1] == 0);
+        // Any texel with partial alpha in HQ retains green ≈ 220 (zero black fringe).
+        for px in hq_half.pixels() {
+            if px[3] > 0 {
+                assert!(
+                    (i16::from(px[1]) - 220).abs() <= 2,
+                    "partial-alpha texel must not darken: {px:?}"
+                );
+            }
+        }
+        let _ = naive;
+    }
+
+    #[test]
+    fn normal_mip_renormalization_and_toksvig_roughness_variance_are_monotonic() {
+        // Monotonicity and boundary values of toksvig_roughness_variance.
+        assert_eq!(toksvig_roughness_variance(1.0), 0.0);
+        assert_eq!(toksvig_roughness_variance(f32::NAN), 0.0);
+        let v_95 = toksvig_roughness_variance(0.95);
+        let v_80 = toksvig_roughness_variance(0.80);
+        let v_50 = toksvig_roughness_variance(0.50);
+        assert!(v_95 > 0.0);
+        assert!(v_80 > v_95);
+        assert!(v_50 > v_80);
+        assert!(apply_toksvig_roughness(0.3, 1.0) - 0.3 < 1e-6);
+        assert!(apply_toksvig_roughness(0.3, 0.7) > 0.35);
+
+        // Opposing tilted normals (+X / -X checkerboard) lose vector length when averaged.
+        let w = 16u32;
+        let h = 16u32;
+        let mut noisy_normal = Vec::with_capacity((w * h * 4) as usize);
+        let mut flat_normal = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let sign = if (x + y) % 2 == 0 { 1.0_f32 } else { -1.0_f32 };
+                let nx = 0.75 * sign;
+                let nz = (1.0 - nx * nx).sqrt();
+                noisy_normal.extend_from_slice(&[
+                    ((nx * 0.5 + 0.5) * 255.0).round() as u8,
+                    128,
+                    ((nz * 0.5 + 0.5) * 255.0).round() as u8,
+                    255,
+                ]);
+                flat_normal.extend_from_slice(&[128, 128, 255, 255]);
+            }
+        }
+        let (noisy_img, noisy_lengths) =
+            build_normal_texture_image_from_raw(w, h, noisy_normal, true);
+        let (_flat_img, flat_lengths) =
+            build_normal_texture_image_from_raw(w, h, flat_normal, true);
+
+        // Every renormalized mip texel stays close to unit length (~1.0), never crushed flat.
+        let mip1_start = (w * h * 4) as usize;
+        let mip1_end = mip1_start + ((w / 2) * (h / 2) * 4) as usize;
+        let noisy_data = noisy_img.data.as_ref().unwrap();
+        for px in noisy_data[mip1_start..mip1_end].as_chunks::<4>().0 {
+            let nx = f32::from(px[0]) * (2.0 / 255.0) - 1.0;
+            let ny = f32::from(px[1]) * (2.0 / 255.0) - 1.0;
+            let nz = f32::from(px[2]) * (2.0 / 255.0) - 1.0;
+            let len = (nx * nx + ny * ny + nz * nz).sqrt();
+            assert!((len - 1.0).abs() < 0.03, "renormalized mip length={len}");
+        }
+
+        // Recorded average normal length shrinks for noisy normals and stays ~1.0 for flat.
+        let noisy_len1 = noisy_lengths.sample_length(1, 0, 0, w / 2, h / 2);
+        let flat_len1 = flat_lengths.sample_length(1, 0, 0, w / 2, h / 2);
+        assert!(
+            noisy_len1 < 0.75,
+            "expected shrunk avg normal length, got {noisy_len1}"
+        );
+        assert!(
+            flat_len1 > 0.99,
+            "expected ~1.0 flat normal length, got {flat_len1}"
+        );
+
+        // Pairing ORM roughness with noisy normal lengths raises distant mip roughness, while flat
+        // normals keep roughness unchanged.
+        let base_r_u8 = (0.30 * 255.0_f32).round() as u8;
+        let orm_raw: Vec<u8> = (0..(w * h))
+            .flat_map(|_| [255, base_r_u8, 0, 255])
+            .collect();
+        let orm_noisy =
+            build_orm_texture_image_from_raw(w, h, orm_raw.clone(), true, Some(&noisy_lengths));
+        let orm_flat = build_orm_texture_image_from_raw(w, h, orm_raw, true, Some(&flat_lengths));
+        let r_noisy_mip1 = orm_noisy.data.as_ref().unwrap()[mip1_start + 1];
+        let r_flat_mip1 = orm_flat.data.as_ref().unwrap()[mip1_start + 1];
+        assert!(
+            r_noisy_mip1 > r_flat_mip1 + 35,
+            "Toksvig AA must roughen noisy normal mips: noisy={r_noisy_mip1}, flat={r_flat_mip1}"
+        );
+        assert!((i16::from(r_flat_mip1) - i16::from(base_r_u8)).abs() <= 1);
+    }
+
+    #[test]
+    fn compressed_bc7_dds_parses_slices_and_cuts_vram_4x() {
+        // Construct a minimal valid DX10 BC7 1024x1024 DDS with 3 mip levels (1024, 512, 256).
+        let w = 1024u32;
+        let h = 1024u32;
+        let mips = 3u32;
+        let mip0_bytes = (w / 4) as usize * (h / 4) as usize * 16;
+        let mip1_bytes = (w / 8) as usize * (h / 8) as usize * 16;
+        let mip2_bytes = (w / 16) as usize * (h / 16) as usize * 16;
+        let mut dds = vec![0u8; 148 + mip0_bytes + mip1_bytes + mip2_bytes];
+        dds[0..4].copy_from_slice(b"DDS ");
+        dds[4..8].copy_from_slice(&124u32.to_le_bytes());
+        dds[12..16].copy_from_slice(&h.to_le_bytes());
+        dds[16..20].copy_from_slice(&w.to_le_bytes());
+        dds[28..32].copy_from_slice(&mips.to_le_bytes());
+        dds[80..84].copy_from_slice(&0x4u32.to_le_bytes()); // DDPF_FOURCC
+        dds[84..88].copy_from_slice(b"DX10");
+        dds[128..132].copy_from_slice(&99u32.to_le_bytes()); // DXGI_FORMAT_BC7_UNORM_SRGB
+        dds[132..136].copy_from_slice(&3u32.to_le_bytes()); // TEXTURE2D
+        dds[140..144].copy_from_slice(&1u32.to_le_bytes()); // arraySize = 1
+
+        let parsed = parse_compressed_dds(&dds, true, MAX_TEXTURE_DIM).expect("valid BC7 DDS");
+        assert_eq!(parsed.format, TextureFormat::Bc7RgbaUnormSrgb);
+        assert_eq!(parsed.width, 1024);
+        assert_eq!(parsed.height, 1024);
+        assert_eq!(parsed.mip_level_count, 3);
+
+        // Slicing 1 top mip yields a 512x512 BC7 texture without decompressing.
+        let (sw, sh, smips, sdata) = parsed.slice_from_mip(1).expect("slice");
+        assert_eq!((sw, sh, smips), (512, 512, 2));
+        assert_eq!(sdata.len(), mip1_bytes + mip2_bytes);
+
+        // BC7 uses ~4× less VRAM than uncompressed RGBA8.
+        let bc7_vram =
+            estimate_texture_vram_bytes(2048, 2048, TextureFormat::Bc7RgbaUnormSrgb, true, 0);
+        let rgba_vram =
+            estimate_texture_vram_bytes(2048, 2048, TextureFormat::Rgba8UnormSrgb, true, 0);
+        assert!(
+            rgba_vram >= bc7_vram * 3 && bc7_vram * 5 >= rgba_vram,
+            "expected ~4x compression: rgba={rgba_vram}, bc7={bc7_vram}"
+        );
+
+        // Truncated or non-multiple-of-4 DDS fails cleanly with None (no panic).
+        assert!(parse_compressed_dds(&dds[..100], true, MAX_TEXTURE_DIM).is_none());
+        assert!(parse_compressed_dds(&dds[..dds.len() - 1], true, MAX_TEXTURE_DIM).is_none());
+    }
+
+    #[test]
+    fn texture_streaming_budget_hysteresis_and_classic_bypass() {
+        let mut images = Assets::<Image>::default();
+        let make_handle = |images: &mut Assets<Image>| {
+            images.add(build_texture_image_from_raw(
+                4,
+                4,
+                vec![128; 64],
+                TextureFormat::Rgba8UnormSrgb,
+                true,
+            ))
+        };
+
+        let mut state = TextureStreamingState::default();
+        // `nomipmaps` and `nopicmip` textures must NEVER be registered for streaming.
+        let h_nomip = make_handle(&mut images);
+        let h_nopic = make_handle(&mut images);
+        state.register_entry(TextureStreamEntry {
+            handle: h_nomip.clone(),
+            vfs_path: "gfx/hud/icon".to_owned(),
+            full_width: 2048,
+            full_height: 2048,
+            format: TextureFormat::Rgba8UnormSrgb,
+            clamped: true,
+            flags: TextureLoadFlags::ui(),
+            mip_filter: MipFilterMode::LinearHighQuality,
+            compressed_dds: false,
+            current_mip_skip: 0,
+            base_mip_skip: 2,
+            lod_min_clamp: 0.0,
+            bounds: Vec::new(),
+            last_distance: 0.0,
+            last_in_pvs: true,
+            cooldown_remaining: 0.0,
+            demoted_tail: None,
+            in_flight_target_skip: None,
+        });
+        state.register_entry(TextureStreamEntry {
+            handle: h_nopic.clone(),
+            vfs_path: "textures/test/nopicmip".to_owned(),
+            full_width: 2048,
+            full_height: 2048,
+            format: TextureFormat::Rgba8UnormSrgb,
+            clamped: false,
+            flags: TextureLoadFlags {
+                allow_picmip: false,
+                mipmaps: true,
+            },
+            mip_filter: MipFilterMode::LinearHighQuality,
+            compressed_dds: false,
+            current_mip_skip: 0,
+            base_mip_skip: 2,
+            lod_min_clamp: 0.0,
+            bounds: Vec::new(),
+            last_distance: 0.0,
+            last_in_pvs: true,
+            cooldown_remaining: 0.0,
+            demoted_tail: None,
+            in_flight_target_skip: None,
+        });
+        assert!(state.is_empty(), "nomipmaps/nopicmip must bypass streaming");
+
+        // Register two 2048px HD textures starting at base_mip_skip = 2 (512px = ~1.33 MiB each).
+        let h_near = make_handle(&mut images);
+        let h_far = make_handle(&mut images);
+        let mk_hd =
+            |handle: Handle<Image>, path: &str, center: Vec3, cluster: i32| TextureStreamEntry {
+                handle,
+                vfs_path: path.to_owned(),
+                full_width: 2048,
+                full_height: 2048,
+                format: TextureFormat::Rgba8UnormSrgb,
+                clamped: false,
+                flags: TextureLoadFlags::default(),
+                mip_filter: MipFilterMode::LinearHighQuality,
+                compressed_dds: false,
+                current_mip_skip: 2,
+                base_mip_skip: 2,
+                lod_min_clamp: 0.0,
+                bounds: vec![StreamSurfaceBound {
+                    center,
+                    radius: 64.0,
+                    clusters: vec![cluster],
+                }],
+                last_distance: f32::INFINITY,
+                last_in_pvs: false,
+                cooldown_remaining: 0.0,
+                demoted_tail: None,
+                in_flight_target_skip: None,
+            };
+        state.register_entry(mk_hd(
+            h_near.clone(),
+            "textures/hd/near",
+            Vec3::new(200.0, 0.0, 0.0),
+            1,
+        ));
+        state.register_entry(mk_hd(
+            h_far.clone(),
+            "textures/hd/far",
+            Vec3::new(400.0, 0.0, 0.0),
+            2,
+        ));
+
+        // Tight budget: enough for ONE full 2K (~21.3 MiB) + ONE 512px (~1.33 MiB) = 24 MiB,
+        // NOT two 2K textures (~42.6 MiB).
+        let budget = 24 * 1024 * 1024;
+        let actions = state.plan_frame_actions(Vec3::ZERO, 0.016, budget, true, |_| true);
+        // Closest texture promotes to mip 0; second texture can only partially promote to mip 1
+        // (~5.33 MiB) or stays at base because 21.3 + 5.33 = 26.6 MiB > 24 MiB!
+        assert_eq!(
+            actions,
+            vec![StreamAction::Promote {
+                asset_id: h_near.id(),
+                target_skip: 0,
+            }],
+            "closest texture promotes strictly within VRAM budget"
+        );
+        state.mark_transition_complete(h_near.id(), 0);
+        assert!(state.resident_vram_bytes() <= budget);
+        assert_eq!(state.entry(h_near.id()).unwrap().lod_min_clamp, 2.0);
+
+        // Hysteresis check: after cooldown fully expires (4 × 0.25s = 1.0s > 0.75s), oscillating at
+        // 750u (between 640u promote & 896u demote) still causes ZERO transitions!
+        for _ in 0..4 {
+            let actions_hyst = state.plan_frame_actions(
+                Vec3::new(200.0 + 64.0 + 750.0, 0.0, 0.0),
+                0.25,
+                budget,
+                true,
+                |_| true,
+            );
+            assert!(
+                !actions_hyst
+                    .iter()
+                    .any(|a| matches!(a, StreamAction::Demote { asset_id, .. } if *asset_id == h_near.id())),
+                "hysteresis band must prevent thrashing: {actions_hyst:?}"
+            );
+        }
+        assert_eq!(state.entry(h_near.id()).unwrap().cooldown_remaining, 0.0);
+
+        // Shrinking the VRAM budget below current residency forces immediate eviction of promoted
+        // textures (even without waiting for cooldown).
+        let tiny_budget = 8 * 1024 * 1024;
+        let evict =
+            state.plan_frame_actions(Vec3::new(200.0, 0.0, 0.0), 0.016, tiny_budget, true, |_| {
+                true
+            });
+        assert_eq!(
+            evict,
+            vec![StreamAction::Demote {
+                asset_id: h_near.id(),
+                target_skip: 2,
+            }]
+        );
+        state.mark_transition_complete(h_near.id(), 2);
+        assert!(state.resident_vram_bytes() <= tiny_budget);
+
+        // Disabling streaming (e.g. `r_textureStreaming 0` / Classic) restores demoted textures to mip 0.
+        let restore = state.plan_frame_actions(Vec3::ZERO, 1.0, tiny_budget, false, |_| true);
+        assert_eq!(restore.len(), 2);
+        assert!(
+            restore
+                .iter()
+                .all(|a| matches!(a, StreamAction::Promote { target_skip: 0, .. }))
+        );
+    }
+
+    #[test]
+    fn texture_streaming_cvars_and_budget_sanitization() {
+        let mut reg = CvarRegistry::new();
+        register_render_cvars(&mut reg);
+        let default_state = RenderCvarState::from_registry(&reg);
+        assert!(default_state.texture_streaming);
+        assert_eq!(default_state.texture_vram_budget_mb, 0);
+
+        reg.set("r_textureStreaming", "0").unwrap();
+        reg.set("r_textureVramBudgetMb", "512").unwrap();
+        let custom = RenderCvarState::from_registry(&reg);
+        assert!(!custom.texture_streaming);
+        assert_eq!(custom.texture_vram_budget_mb, 512);
+
+        // Auto budget (`0`) resolves from hardware tier; out-of-range values clamp cleanly.
+        assert_eq!(
+            effective_texture_vram_budget_mb(0, HardwareTier::High),
+            1024
+        );
+        assert_eq!(effective_texture_vram_budget_mb(0, HardwareTier::Mid), 512);
+        assert_eq!(effective_texture_vram_budget_mb(0, HardwareTier::Low), 256);
+        assert_eq!(
+            effective_texture_vram_budget_mb(0, HardwareTier::Software),
+            256
+        );
+        assert_eq!(sanitize_texture_vram_budget_mb(-5), 0);
+        assert_eq!(
+            sanitize_texture_vram_budget_mb(16),
+            MIN_TEXTURE_VRAM_BUDGET_MB
+        );
+        assert_eq!(
+            sanitize_texture_vram_budget_mb(99999),
+            MAX_TEXTURE_VRAM_BUDGET_MB
+        );
+        assert_eq!(streaming_base_dim_for_budget_mb(256), 256);
+        assert_eq!(streaming_base_dim_for_budget_mb(512), 512);
+        assert_eq!(streaming_base_mip_skip(2048, 2048, 512), 2);
+        assert_eq!(streaming_base_mip_skip(1024, 1024, 512), 1);
+        assert_eq!(streaming_base_mip_skip(512, 512, 512), 0);
     }
 }

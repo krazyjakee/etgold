@@ -7,7 +7,9 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use etgold_shader::MaterialClass;
 
-use crate::render::image_quality::mip_chain_total_bytes;
+use crate::render::image_quality::{
+    build_normal_texture_image_from_raw, build_orm_texture_image_from_raw, mip_chain_total_bytes,
+};
 
 /// Precomputed multi-scale luminance pyramid (fine, medium, broad) used to derive tangent-space
 /// normal maps, normalized height maps, local-contrast roughness maps, and cavity AO without
@@ -475,6 +477,31 @@ pub fn generate_procedural_cavity_ao_map(
         TextureFormat::R8Unorm,
         "q3_procedural_cavity_ao",
     )
+}
+
+/// Generates paired procedural tangent-space normal and glTF ORM (`R = cavity AO`,
+/// `G = roughness`, `B = metallic`) mip-mapped [`Image`]s from a single [`MultiscaleLuma`] pyramid,
+/// renormalizing normal mip vectors and folding Toksvig normal variance into the ORM roughness mip
+/// chain (`#18`).
+#[must_use]
+pub fn generate_procedural_normal_and_orm_with_toksvig_mips(
+    diffuse: &image::RgbaImage,
+    base_roughness: f32,
+    metallic: f32,
+    class: MaterialClass,
+) -> (Image, Image) {
+    let pyramid = MultiscaleLuma::from_diffuse(diffuse);
+    let (nw, nh, normal_raw) = pyramid.normal_rgba(class.normal_strength());
+    let (mut normal_img, normal_lengths) =
+        build_normal_texture_image_from_raw(nw, nh, normal_raw, true);
+    normal_img.sampler = repeating_linear_sampler("q3_procedural_normal_toksvig");
+
+    let (rw, rh, orm_raw) = pyramid.roughness_orm_rgba(base_roughness, metallic, class);
+    let mut orm_img =
+        build_orm_texture_image_from_raw(rw, rh, orm_raw, true, Some(&normal_lengths));
+    orm_img.sampler = repeating_linear_sampler("q3_procedural_orm_toksvig");
+
+    (normal_img, orm_img)
 }
 
 fn resized_or_borrow(
@@ -1081,5 +1108,54 @@ mod tests {
             composed_orm_override.get_pixel(0, 0).0,
             [180, 140, 220, 255]
         );
+    }
+
+    #[test]
+    fn procedural_normal_and_orm_with_toksvig_mips_renormalizes_and_roughens_far_mips() {
+        let wall = make_brick_wall();
+        let (normal, orm) = generate_procedural_normal_and_orm_with_toksvig_mips(
+            &wall,
+            0.35,
+            0.0,
+            MaterialClass::RoughStone,
+        );
+        assert_eq!(normal.texture_descriptor.mip_level_count, 7);
+        assert_eq!(orm.texture_descriptor.mip_level_count, 7);
+
+        // Compare Toksvig-AA ORM mip 3 mean roughness against non-Toksvig ORM mip 3.
+        let (_, _, raw_orm) =
+            procedural_roughness_rgba(&wall, 0.35, 0.0, MaterialClass::RoughStone);
+        let plain_orm = build_orm_texture_image_from_raw(64, 64, raw_orm, true, None);
+        let mip_offset_3 = (64 * 64 + 32 * 32 + 16 * 16) * 4;
+        let mip3_len = 8 * 8 * 4;
+        let mean_g = |img: &Image| -> f32 {
+            let data = img.data.as_ref().unwrap();
+            let sum: u32 = data[mip_offset_3..mip_offset_3 + mip3_len]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|px| u32::from(px[1]))
+                .sum();
+            sum as f32 / (8.0 * 8.0)
+        };
+        assert!(
+            mean_g(&orm) > mean_g(&plain_orm),
+            "Toksvig AA must increase distant roughness on brick relief: aa={}, plain={}",
+            mean_g(&orm),
+            mean_g(&plain_orm)
+        );
+
+        // Every renormalized normal mip texel at mip 3 remains unit length.
+        let n_data = normal.data.as_ref().unwrap();
+        for px in n_data[mip_offset_3..mip_offset_3 + mip3_len]
+            .as_chunks::<4>()
+            .0
+        {
+            let nx = f32::from(px[0]) * (2.0 / 255.0) - 1.0;
+            let ny = f32::from(px[1]) * (2.0 / 255.0) - 1.0;
+            let nz = f32::from(px[2]) * (2.0 / 255.0) - 1.0;
+            let len = (nx * nx + ny * ny + nz * nz).sqrt();
+            assert!((len - 1.0).abs() < 0.03, "unit normal expected, got {len}");
+        }
     }
 }
