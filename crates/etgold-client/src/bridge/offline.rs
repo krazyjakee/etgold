@@ -17,7 +17,8 @@ use std::sync::Arc;
 use bevy::prelude::*;
 use etgold_bsp::{BspEntity, BspMap};
 use etgold_cgame::{
-    CGameOutput, EntityEvent, EventContext, EventDispatcher, ViewState, usercmd_to_pmove_input,
+    CGameOutput, EntityEvent, EventContext, EventDispatcher, ViewHeightEvent, ViewState,
+    usercmd_to_pmove_input,
 };
 use etgold_cvar::{CmdArgs, CvarFlags, CvarRegistry};
 use etgold_physics::{
@@ -386,22 +387,44 @@ fn offline_pmove_config(cvars: Option<&CvarRegistry>) -> PmoveConfig {
 /// Feeds crouch / prone viewheight changes (`CG_TransitionPlayerState` `cg.duckChange`) and the
 /// predictable events `pmove` raised since `event_sequence` (`CG_CheckPlayerstateEvents` ->
 /// `EV_STEP_*` / `EV_FALL_*`) to the eye smoothing.
+///
+/// Returns the exact upward stair / slope delta absorbed into `cg.stepChange` so decoupled
+/// sub-tick origin interpolation can lift `prev_origin.z` by the same amount and stay continuous.
 fn smooth_view_height(
     view: &mut ViewState,
     prev_view_height: i32,
+    prev_origin_z: f32,
     ps: &PmovePlayerState,
     event_sequence: i32,
     time: i32,
-) {
+) -> f32 {
     if ps.view_height != prev_view_height {
         view.on_viewheight_change(prev_view_height, ps.view_height, ps.is_prone(), time);
     }
+    let mut step_event_total = 0i32;
+    let mut step_event_count = 0i32;
     let first = event_sequence.max(ps.event_sequence - MAX_PS_EVENTS as i32);
     for seq in first..ps.event_sequence {
         let event = ps.events[(seq as usize) & (MAX_PS_EVENTS - 1)];
         if let Some(reaction) = EntityEvent::from_raw(event).view_height_event() {
-            view.on_view_height_event(reaction, time, false);
+            match reaction {
+                ViewHeightEvent::Step(step) => {
+                    step_event_total += step;
+                    step_event_count += 1;
+                }
+                ViewHeightEvent::Land(change) => {
+                    view.on_land(change as f32, time, 0.0);
+                }
+            }
         }
+    }
+    if step_event_total > 0 {
+        let actual_dz = ps.origin.z - prev_origin_z;
+        let max_step = step_event_total as f32 + 3.0 * step_event_count as f32;
+        let step = actual_dz.clamp(0.0, max_step);
+        view.on_step(step, time, 0.0, false)
+    } else {
+        0.0
     }
 }
 
@@ -630,6 +653,7 @@ fn drive_player(
         player.prev_origin = origin;
         player.prev_leanf = player.ps.leanf;
         player.tick_accum_secs = 0.0;
+        player.view.clear_step();
         player.view.clear_duck();
         set_view_angles(&mut player.ps, angles, cmd.angles);
     }
@@ -668,13 +692,15 @@ fn drive_player(
             };
             let event_sequence = player.ps.event_sequence;
             pmove(&mut player.ps, &step_cmd, &world, &pmove_cfg);
-            smooth_view_height(
+            let step_absorbed = smooth_view_height(
                 &mut player.view,
                 prev_view_height,
+                player.prev_origin.z,
                 &player.ps,
                 event_sequence,
                 step_cmd.server_time,
             );
+            player.prev_origin.z += step_absorbed;
             movement_sounds(player, step_cmd.server_time, sounds);
             steps += 1;
         }
@@ -692,9 +718,10 @@ fn drive_player(
         };
         let event_sequence = player.ps.event_sequence;
         pmove(&mut player.ps, &cmd, &world, &offline_pmove_config(cvars));
-        smooth_view_height(
+        let _ = smooth_view_height(
             &mut player.view,
             prev_view_height,
+            player.prev_origin.z,
             &player.ps,
             event_sequence,
             cmd.server_time,
@@ -724,12 +751,13 @@ fn drive_player(
             etgold_net::short2angle(roll_short),
         )
     };
-    let view_z = player.view.step_and_land_offset(player.ps.command_time)
-        + player.view.duck_offset_sub(
-            player.ps.is_prone(),
-            player.ps.command_time,
-            player.tick_accum_secs * 1000.0,
-        );
+    let sub_ms = player.tick_accum_secs * 1000.0;
+    let view_z = player
+        .view
+        .step_and_land_offset_sub(player.ps.command_time, sub_ms)
+        + player
+            .view
+            .duck_offset_sub(player.ps.is_prone(), player.ps.command_time, sub_ms);
     let eye = eye_transform_interpolated(
         render_origin,
         player.ps.view_height as f32,
@@ -1231,22 +1259,45 @@ mod tests {
         assert!(leaning.rotation.angle_between(upright.rotation) > 0.1);
 
         let mut view = ViewState::default();
+        let prev_z = ps.origin.z;
+        ps.origin.z += 16.0;
         bg_add_predictable_event(&mut ps, etgold_physics::EV_STEP_16, 0);
-        smooth_view_height(&mut view, ps.view_height, &ps, 0, 1000);
-        let dip = view.step_and_land_offset(1000);
-        assert!((dip + 16.0).abs() < 1e-3, "{dip}");
-        assert_eq!(view.step_and_land_offset(1500), 0.0);
+        let absorbed = smooth_view_height(&mut view, ps.view_height, prev_z, &ps, 0, 1000);
+        assert!((absorbed - 16.0).abs() < 1e-3, "{absorbed}");
+        let lifted_prev_z = prev_z + absorbed;
+        // At `alpha = 0` (start of the 8 ms tick), lifted `prev_z + step_offset` stays at `prev_z`
+        // (zero downward plunge) and glides smoothly across intermediate sub-tick render frames.
+        let eye_0 = lifted_prev_z + view.step_and_land_offset_sub(1000, 0.0);
+        let eye_4 = lifted_prev_z + view.step_and_land_offset_sub(1000, 4.0);
+        assert!((eye_0 - prev_z).abs() < 1e-3, "{eye_0} vs {prev_z}");
+        assert!((eye_4 - (prev_z + 0.32)).abs() < 1e-3, "{eye_4}");
+        assert_eq!(view.step_and_land_offset_sub(1500, 0.0), 0.0);
+
+        // Uphill `EV_STEP_4` seam with exact `2.2` unit rise smooths `2.2` (not `4.0`).
+        let uphill_prev_z = ps.origin.z;
+        ps.origin.z += 2.2;
+        let seq = ps.event_sequence;
+        bg_add_predictable_event(&mut ps, etgold_physics::EV_STEP_4, 0);
+        let uphill_absorbed =
+            smooth_view_height(&mut view, ps.view_height, uphill_prev_z, &ps, seq, 1600);
+        assert!((uphill_absorbed - 2.2).abs() < 1e-3, "{uphill_absorbed}");
+        assert!(
+            ((uphill_prev_z + uphill_absorbed) + view.step_and_land_offset_sub(1600, 0.0)
+                - uphill_prev_z)
+                .abs()
+                < 1e-3
+        );
 
         // Crouch (`DUCK_TIME` = 100 ms) and prone (`PRONE_TIME` = 500 ms) smooth viewheight.
         ps.view_height = 16;
-        smooth_view_height(&mut view, 40, &ps, ps.event_sequence, 2000);
+        let _ = smooth_view_height(&mut view, 40, ps.origin.z, &ps, ps.event_sequence, 2000);
         assert!((view.duck_offset_sub(false, 2000, 0.0) - 24.0).abs() < 1e-3);
         assert!((view.duck_offset_sub(false, 2048, 2.0) - 12.0).abs() < 1e-3);
         assert_eq!(view.duck_offset_sub(false, 2100, 0.0), 0.0);
 
         ps.view_height = -8;
         ps.eflags.insert(etgold_physics::EntityFlags::PRONE);
-        smooth_view_height(&mut view, 16, &ps, ps.event_sequence, 3000);
+        let _ = smooth_view_height(&mut view, 16, ps.origin.z, &ps, ps.event_sequence, 3000);
         assert!((view.duck_offset_sub(true, 3000, 0.0) - 24.0).abs() < 1e-3);
         assert!((view.duck_offset_sub(true, 3250, 0.0) - 12.0).abs() < 1e-3);
         assert_eq!(view.duck_offset_sub(true, 3500, 0.0), 0.0);

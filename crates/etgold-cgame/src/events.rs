@@ -1375,6 +1375,13 @@ pub struct EventDispatcher {
     snapshot_time: i32,
     /// Previous local playerstate event window (`ops` in `CG_CheckPlayerstateEvents`).
     last_ps: Option<PlayerEventWindow>,
+    /// Last authoritative snapshot `(client_num, unwrapped_event_sequence)` inspected for
+    /// server-only playerstate events (`dispatch_authoritative_player_events`).
+    last_auth_ps_seq: Option<(i32, i32)>,
+    /// Ring of `(seq_mod_256, raw_event, event_parm)` already emitted by
+    /// [`Self::dispatch_authoritative_player_events`] so [`Self::dispatch_player_events`] does
+    /// not duplicate server-only events that also survive client prediction.
+    auth_dispatched_events: [Option<(i32, i32, i32)>; MAX_PREDICTED_EVENTS],
     /// Events issued per predicted sequence (`cg.predictableEvents[MAX_PREDICTED_EVENTS]`).
     predictable_events: [i32; MAX_PREDICTED_EVENTS],
     /// `(sequence, weapon)` remembered per predicted sequence slot so local prediction replays
@@ -1418,6 +1425,8 @@ impl Default for EventDispatcher {
             extra_seen: Vec::new(),
             snapshot_time: 0,
             last_ps: None,
+            last_auth_ps_seq: None,
+            auth_dispatched_events: [None; MAX_PREDICTED_EVENTS],
             predictable_events: [0; MAX_PREDICTED_EVENTS],
             predictable_event_weapons: [(i32::MIN, 0); MAX_PREDICTED_EVENTS],
             issued_event_sequence: 0,
@@ -1468,22 +1477,92 @@ impl PlayerEventWindow {
     }
 }
 
+/// Unwraps an 8-bit wire `playerState_t.eventSequence` (`PSF(eventSequence)` = 8 bits) relative
+/// to `reference` so `255 -> 0` rollovers — and client `pmove` sequences >= 256 reconciling
+/// against wrapped snapshots — stay monotonic.
+#[inline]
+const fn unwrap_ps_event_sequence(seq: i32, reference: i32) -> i32 {
+    let delta = seq.wrapping_sub(reference) as i8 as i32;
+    reference.wrapping_add(delta)
+}
+
+/// Returns `true` for events raised by `etgold_physics::pmove` (`BG_AddPredictableEventToPlayerstate`).
+///
+/// All other events arriving in `playerState_t.events[]` are server-injected via `G_AddEvent`
+/// (such as `EV_GENERAL_SOUND` for `GAMESOUND_WORLD_BUILD`, `EV_MG42_FIXED`, `EV_PLAYER_HIT`, or
+/// `EV_ITEM_PICKUP`) and must also be dispatched directly from authoritative snapshots so rapid
+/// predicted events like `WP_PLIERS` (50 ms `EV_FIRE_WEAPON`) cannot evict them from the 4-slot
+/// ring buffer before `dispatch_player_events` runs.
+#[inline]
+const fn is_client_predictable_event(event: EntityEvent) -> bool {
+    matches!(
+        event,
+        EntityEvent::Footstep
+            | EntityEvent::FootstepMetal
+            | EntityEvent::FootstepWood
+            | EntityEvent::FootstepGrass
+            | EntityEvent::FootstepGravel
+            | EntityEvent::FootstepRoof
+            | EntityEvent::FootstepSnow
+            | EntityEvent::FootstepCarpet
+            | EntityEvent::Footsplash
+            | EntityEvent::Footwade
+            | EntityEvent::Swim
+            | EntityEvent::Step4
+            | EntityEvent::Step8
+            | EntityEvent::Step12
+            | EntityEvent::Step16
+            | EntityEvent::FallShort
+            | EntityEvent::FallMedium
+            | EntityEvent::FallFar
+            | EntityEvent::FallDmg10
+            | EntityEvent::FallDmg15
+            | EntityEvent::FallDmg25
+            | EntityEvent::FallDmg50
+            | EntityEvent::FallNdie
+            | EntityEvent::Jump
+            | EntityEvent::WaterTouch
+            | EntityEvent::WaterLeave
+            | EntityEvent::WaterUnder
+            | EntityEvent::WaterClear
+            | EntityEvent::NoAmmo
+            | EntityEvent::WeaponSwitched
+            | EntityEvent::EmptyClip
+            | EntityEvent::FillClip
+            | EntityEvent::WeapOverheat
+            | EntityEvent::ChangeWeapon
+            | EntityEvent::ChangeWeapon2
+            | EntityEvent::FireWeapon
+            | EntityEvent::FireWeaponB
+            | EntityEvent::FireWeaponLastShot
+            | EntityEvent::NoFireUnderwater
+            | EntityEvent::Mg42Fire
+            | EntityEvent::MountedMg42Fire
+            | EntityEvent::FireWeaponAaGun
+            | EntityEvent::Spinup
+    )
+}
+
 /// Predictable events of `ps` that must be (re)issued given the previous state `ops`
 /// (`CG_CheckPlayerstateEvents`): new sequence numbers, plus events the server (or a corrected
-/// prediction) changed inside the still-visible window. Returns `(events, len)` where
-/// `events[..len]` holds `(sequence, event, parm)` without heap allocation.
+/// prediction) changed inside the still-visible window, handling 8-bit `eventSequence`
+/// wraparound (`255 -> 0`). Returns `(events, len)` where `events[..len]` holds
+/// `(sequence, event, parm)` without heap allocation.
 #[must_use]
 pub fn check_playerstate_events(
     ps: &PlayerEventWindow,
     ops: &PlayerEventWindow,
 ) -> ([(i32, i32, i32); MAX_PS_EVENTS], usize) {
     let max = MAX_PS_EVENTS as i32;
+    let ps_seq = unwrap_ps_event_sequence(ps.event_sequence, ops.event_sequence);
     let mut out = [(0, 0, 0); MAX_PS_EVENTS];
     let mut len = 0usize;
-    for i in ps.event_sequence - max..ps.event_sequence {
+    for i in ps_seq - max..ps_seq {
         let slot = (i & (max - 1)) as usize;
         if i >= ops.event_sequence
-            || (i > ops.event_sequence - max && ps.events[slot] != ops.events[slot])
+            || (i > ops.event_sequence - max
+                && (ps.events[slot] != ops.events[slot]
+                    || ps.event_parms[slot] != ops.event_parms[slot]))
         {
             out[len] = (i, ps.events[slot], ps.event_parms[slot]);
             len += 1;
@@ -1540,6 +1619,8 @@ impl EventDispatcher {
         self.next_active_slots.clear();
         self.extra_seen.clear();
         self.last_ps = None;
+        self.last_auth_ps_seq = None;
+        self.auth_dispatched_events.fill(None);
         self.predictable_events = [0; MAX_PREDICTED_EVENTS];
         self.predictable_event_weapons = [(i32::MIN, 0); MAX_PREDICTED_EVENTS];
         self.issued_event_sequence = 0;
@@ -1818,6 +1899,73 @@ impl EventDispatcher {
         }
     }
 
+    /// Dispatch server-only (non-predictable) events from an authoritative snapshot
+    /// `playerState_t` (`skipped_snaps`, `snap`, `next_snap`) before client prediction can
+    /// overwrite them in the 4-slot `ps.events[]` ring.
+    ///
+    /// High-rate predicted tools such as `WP_PLIERS` (which emits `EV_FIRE_WEAPON` every 50 ms)
+    /// can advance `predicted_ps.event_sequence` by 3-4+ slots across unacknowledged usercmds,
+    /// evicting server-injected events like `EV_GENERAL_SOUND(GAMESOUND_WORLD_BUILD)` or
+    /// `EV_MG42_FIXED` before [`Self::dispatch_player_events`] inspects `predicted_ps`. Every
+    /// event emitted here is remembered by `(seq_mod_256, raw, parm)` so
+    /// [`Self::dispatch_player_events`] skips it if it also survives prediction.
+    pub fn dispatch_authoritative_player_events(
+        &mut self,
+        ps: &PlayerState,
+        ctx: &EventContext<'_>,
+        out: &mut CGameOutput,
+    ) {
+        let Some((prev_client, prev_seq)) = self.last_auth_ps_seq else {
+            self.last_auth_ps_seq = Some((ps.client_num, ps.event_sequence));
+            return;
+        };
+        if prev_client != ps.client_num {
+            self.last_auth_ps_seq = Some((ps.client_num, ps.event_sequence));
+            self.auth_dispatched_events.fill(None);
+            return;
+        }
+
+        let cur_seq = unwrap_ps_event_sequence(ps.event_sequence, prev_seq);
+        if cur_seq <= prev_seq {
+            return;
+        }
+
+        let max = MAX_PS_EVENTS as i32;
+        let start_seq = prev_seq.max(cur_seq - max);
+        for seq in start_seq..cur_seq {
+            let ring_slot = (seq as usize) & (MAX_PS_EVENTS - 1);
+            let raw = ps.events[ring_slot];
+            if raw == 0 {
+                continue;
+            }
+            let ev = self.decode(raw);
+            if is_client_predictable_event(ev) {
+                continue;
+            }
+            let parm = ps.event_parms[ring_slot];
+            let dedup_slot = (seq as usize) & (MAX_PREDICTED_EVENTS - 1);
+            self.auth_dispatched_events[dedup_slot] = Some((seq & 0xff, raw, parm));
+
+            let synthetic_ent = EntityState {
+                number: ps.client_num,
+                client_num: ps.client_num,
+                weapon: ps.weapon,
+                origin: ps.origin,
+                e_flags: ps.e_flags,
+                ..EntityState::default()
+            };
+            self.player_event_log.push(PlayerEventRecord {
+                event: ev,
+                parm,
+                weapon: ps.weapon,
+                e_flags: ps.e_flags,
+            });
+            self.note_entity_event(ev, &synthetic_ent, ps.origin);
+            self.emit_event(ev, parm, &synthetic_ent, ps.origin, ctx, out);
+        }
+        self.last_auth_ps_seq = Some((ps.client_num, cur_seq));
+    }
+
     /// Decode and dispatch the local player's predictable events (`CG_CheckPlayerstateEvents`).
     ///
     /// Feed the *predicted* playerstate every frame: events raised by local prediction
@@ -1831,13 +1979,17 @@ impl EventDispatcher {
         ctx: &EventContext<'_>,
         out: &mut CGameOutput,
     ) {
-        let window = PlayerEventWindow::of(ps);
-        let Some(ops) = self.last_ps.replace(window) else {
+        let mut window = PlayerEventWindow::of(ps);
+        let Some(ops) = self.last_ps else {
+            self.last_ps = Some(window);
             return;
         };
         if ops.client_num != window.client_num {
+            self.last_ps = Some(window);
             return;
         }
+        window.event_sequence = unwrap_ps_event_sequence(window.event_sequence, ops.event_sequence);
+        self.last_ps = Some(window);
 
         let (ps_events, len) = check_playerstate_events(&window, &ops);
         let has_switch_in_batch = ops.weapon != ps.weapon
@@ -1879,6 +2031,15 @@ impl EventDispatcher {
 
                 if matches!(ev, EntityEvent::ChangeWeapon | EntityEvent::ChangeWeapon2) {
                     active_weapon = ps.weapon;
+                }
+
+                // Skip server-only events already emitted by
+                // `dispatch_authoritative_player_events` for this exact `(seq, event, parm)`.
+                if !is_client_predictable_event(ev)
+                    && self.auth_dispatched_events[slot] == Some((seq & 0xff, raw, parm))
+                {
+                    self.auth_dispatched_events[slot] = None;
+                    continue;
                 }
 
                 // `cg_event.c:2433`: `EV_FIRE_WEAPON(B)` with a nonzero `eventParm` only stops
@@ -6072,5 +6233,83 @@ mod tests {
                 "{ev:?} must emit no phantom CGameOutput"
             );
         }
+    }
+
+    #[test]
+    fn authoritative_pliers_build_sound_survives_prediction_eviction_and_u8_wrap() {
+        const GAMESOUND_WORLD_BUILD: i32 = 11;
+
+        let ctx = EventContext {
+            legacy_game_sounds: true,
+            ..EventContext::default()
+        };
+        let mut dispatcher = EventDispatcher::new();
+
+        // Prime both authoritative and predicted cursors near the 8-bit wire wraparound.
+        let mut auth = PlayerState {
+            client_num: 2,
+            weapon: WeaponId::Pliers.as_i32(),
+            event_sequence: 254,
+            ..PlayerState::default()
+        };
+        let mut prime = CGameOutput::new();
+        dispatcher.dispatch_authoritative_player_events(&auth, &ctx, &mut prime);
+        dispatcher.dispatch_player_events(&auth, &ctx, &mut prime);
+        assert!(prime.audio.is_empty());
+
+        // Server `TryConstructing` appends `EV_FIRE_WEAPON` (254) and
+        // `EV_GENERAL_SOUND(GAMESOUND_WORLD_BUILD)` (255), wrapping `eventSequence` to 0 on wire.
+        auth.events[254 & 3] = EntityEvent::FireWeapon.as_raw();
+        auth.events[255 & 3] = EntityEvent::GeneralSound.as_raw();
+        auth.event_parms[255 & 3] = GAMESOUND_WORLD_BUILD;
+        auth.event_sequence = 0;
+
+        // Client prediction replays 4 unacknowledged 50 ms `WP_PLIERS` shots on top of `auth`,
+        // evicting slot `255 & 3` from `predicted.events[]` completely.
+        let mut predicted = auth.clone();
+        for seq in 0..4_i32 {
+            predicted.events[(seq as usize) & 3] = EntityEvent::FireWeapon.as_raw();
+            predicted.event_parms[(seq as usize) & 3] = 0;
+        }
+        predicted.event_sequence = 4;
+
+        let mut evicted_out = CGameOutput::new();
+        dispatcher.dispatch_authoritative_player_events(&auth, &ctx, &mut evicted_out);
+        dispatcher.dispatch_player_events(&predicted, &ctx, &mut evicted_out);
+        assert_eq!(
+            sounds_of(&evicted_out),
+            ["sound/world/build.wav"],
+            "authoritative repair sound must play when predicted pliers shots evict it"
+        );
+
+        // Low-ping case: `EV_MG42_FIXED` survives into `predicted.events[]` and must play once
+        // (no duplicate across authoritative + predicted dispatch).
+        auth.events[0] = EntityEvent::FireWeapon.as_raw();
+        auth.events[1] = EntityEvent::Mg42Fixed.as_raw();
+        auth.event_parms[1] = 0;
+        auth.event_sequence = 2;
+
+        let mut survived = auth.clone();
+        survived.events[2] = EntityEvent::FireWeapon.as_raw();
+        survived.event_sequence = 3;
+
+        let mut low_ping_out = CGameOutput::new();
+        dispatcher.dispatch_authoritative_player_events(&auth, &ctx, &mut low_ping_out);
+        dispatcher.dispatch_player_events(&survived, &ctx, &mut low_ping_out);
+        assert_eq!(
+            sounds_of(&low_ping_out),
+            ["sound/world/mg_constructed.wav"],
+            "server-only event surviving prediction must play exactly once"
+        );
+
+        // `check_playerstate_events` handles 8-bit `255 -> 0` wraparound and parm overrides.
+        let ops = window(255, [39, 39, 39, 39]);
+        let mut wrapped = window(1, [50, 39, 39, 39]);
+        wrapped.event_parms[0] = GAMESOUND_WORLD_BUILD;
+        let (ev, len) = check_playerstate_events(&wrapped, &ops);
+        assert_eq!(
+            &ev[..len],
+            &[(255, 39, 0), (256, 50, GAMESOUND_WORLD_BUILD)]
+        );
     }
 }
