@@ -566,12 +566,15 @@ pub fn evaluate_water_wave_f64(
     let w = damping.clamp(0.0, 1.0);
     let t = if time_sec.is_finite() { time_sec } else { 0.0 };
 
-    // Three directional wave octaves (swell, cross-swell, fine chop):
+    // Four balanced cross-directional wave octaves (two crossed swells + two fine chop octaves)
+    // so displaced ocean vertices stay organic without a single dominant parallel swell axis
+    // (total vertical amplitude 4.10 < `WATER_WAVES_MAX_OFFSET`, #5):
     // `(dir_x, dir_z, freq, speed, amplitude, horiz_chop)`.
-    const OCTAVES: [(f32, f32, f32, f32, f32, f32); 3] = [
-        (0.84, 0.54, 0.018, 1.45, 2.40, 0.32),
-        (-0.62, 0.78, 0.029, 1.95, 1.35, 0.25),
-        (0.38, -0.92, 0.054, 2.65, 0.65, 0.16),
+    const OCTAVES: [(f32, f32, f32, f32, f32, f32); 4] = [
+        (0.84, 0.54, 0.019, 1.45, 1.55, 0.28),
+        (-0.62, 0.78, 0.029, 1.95, 1.15, 0.24),
+        (0.38, -0.92, 0.049, 2.55, 0.85, 0.18),
+        (-0.93, -0.37, 0.078, 3.15, 0.55, 0.14),
     ];
 
     let mut dx = 0.0_f32;
