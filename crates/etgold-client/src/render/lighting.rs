@@ -62,7 +62,10 @@ pub struct MapSunLight {
 #[derive(Component, Debug, Clone, Copy)]
 pub struct MapPointLight {
     /// Priority rank (`0` = highest priority); hidden when `budget_rank >= preset.max_point_lights`.
+    /// Re-ranked by proximity on night maps (`render::night::night_lamp_budget_system`).
     pub budget_rank: usize,
+    /// Static load-time priority rank ([`Self::budget_rank`] is restored to it outside night).
+    pub static_rank: usize,
     /// True when sourced from a fire/flame/torch/campfire entity (eligible for Visual Lab flicker, `#191`).
     pub is_fire: bool,
     /// Unmodulated base luminous power in lumens.
@@ -1981,6 +1984,7 @@ pub fn spawn_map_lighting(
                 MapEntity,
                 MapPointLight {
                     budget_rank: rank,
+                    static_rank: rank,
                     is_fire: light.is_fire,
                     base_intensity: lumens,
                     base_color,

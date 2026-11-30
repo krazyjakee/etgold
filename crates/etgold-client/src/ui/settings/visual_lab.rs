@@ -301,6 +301,32 @@ pub(super) fn render_visual_lab_tab(
                 }
                 ui.end_row();
 
+                ui.label("Night Lighting Realism (r_expNightLighting)");
+                if ui
+                    .add(egui::Slider::new(&mut cfg.night_lighting, 0.0..=1.0))
+                    .on_hover_text(
+                        "Night maps only (ET Gold): HDR lamp & window glow with bloom, in-air lamp \
+                         haze, cool scotopic night vision, damp-ground lamp glints and gentle eye \
+                         adaptation. 0 = off.",
+                    )
+                    .changed()
+                {
+                    let _ = cvars.set("r_expNightLighting", &format!("{:.2}", cfg.night_lighting));
+                }
+                ui.end_row();
+
+                ui.label("Night Lamp Shadows (r_expLampShadows)");
+                if ui
+                    .checkbox(
+                        &mut cfg.lamp_shadows,
+                        "Model shadows from the <=2 nearest street lamps (night maps)",
+                    )
+                    .changed()
+                {
+                    let _ = cvars.set_bool("r_expLampShadows", cfg.lamp_shadows);
+                }
+                ui.end_row();
+
                 ui.label("Alpha-Cutout Sun Shadows (r_expAlphaShadows)");
                 if ui
                     .checkbox(

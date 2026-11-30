@@ -395,8 +395,9 @@ pub struct Q3EnhancedUniform {
     pub runtime: Vec4,
     /// Feature bitmask (`Q3_FLAG_*`).
     pub flags: u32,
-    /// 16-byte alignment padding.
-    pub _pad0: u32,
+    /// Night lighting amount in `0..=65535` fixed point (`render::night::NightLighting`,
+    /// shared by every material): HDR glow boost, lit-window variation and damp night ground.
+    pub night_q: u32,
     /// 16-byte alignment padding.
     pub _pad1: u32,
     /// 16-byte alignment padding.
@@ -474,7 +475,7 @@ impl Default for Q3EnhancedUniform {
             water_tint: Vec4::new(0.42, 0.66, 0.78, 0.90),
             runtime: Vec4::new(-1.0, 1.1, 0.55, 1.0),
             flags: 0,
-            _pad0: 0,
+            night_q: 0,
             _pad1: 0,
             _pad2: 0,
             base_color_mod: Vec4::ONE,
@@ -3590,13 +3591,18 @@ pub struct Q3SharedUniforms {
     pub overbright_bits: f32,
     /// Camera submersion medium shader code (`0` = air, `1` = water, `2` = slime, `3` = lava).
     pub underwater_medium: u32,
+    /// Night lighting amount ([`Q3EnhancedUniform::night_q`] fixed point).
+    pub night_q: u32,
 }
 
 impl Q3SharedUniforms {
     /// Whether any value differs from the stock defaults (no fog volumes, no overbright, air).
     #[must_use]
     pub fn is_default(&self) -> bool {
-        self.fog_volumes.is_empty() && self.overbright_bits == 0.0 && self.underwater_medium == 0
+        self.fog_volumes.is_empty()
+            && self.overbright_bits == 0.0
+            && self.underwater_medium == 0
+            && self.night_q == 0
     }
 
     /// `fog_info` a material with `flags` should carry.
@@ -3619,6 +3625,7 @@ impl Q3SharedUniforms {
     pub fn needs_update(&self, params: &Q3EnhancedUniform) -> bool {
         params.fog_info.truncate() != self.fog_info_for(params.flags).truncate()
             || params.light_params.z != self.overbright_bits
+            || params.night_q != self.night_q
     }
 
     /// Writes the shared values into `params`, preserving any per-material water diagnostic mode
@@ -3642,6 +3649,7 @@ impl Q3SharedUniforms {
             }
         }
         params.light_params.z = self.overbright_bits;
+        params.night_q = self.night_q;
     }
 }
 
@@ -3649,6 +3657,8 @@ impl Q3SharedUniforms {
 #[derive(Debug, Default)]
 pub struct Q3SharedUniformSync {
     shared: Q3SharedUniforms,
+    /// Set when [`Q3SharedUniforms::night_q`] changed outside `sync_shared_uniforms_inner`.
+    night_dirty: bool,
     initialized: bool,
     last_len: usize,
     last_materials_tick: Option<bevy::ecs::change_detection::Tick>,
@@ -3668,7 +3678,7 @@ fn sync_shared_uniforms_inner(
     materials_mutated: bool,
     materials: &mut Assets<Q3EnhancedMaterial>,
 ) -> bool {
-    let mut changed = false;
+    let mut changed = std::mem::take(&mut sync.night_dirty);
     if !sync.initialized || inputs_changed {
         // `r_wolffog 0` skips `RB_FogPass`.
         let wolf_fog = render_cvars.is_none_or(|c| c.wolf_fog);
@@ -3763,8 +3773,17 @@ pub fn update_q3_materials_system(
     mut animations: ResMut<Q3MaterialAnimations>,
     mut scratch_ids: Local<Vec<AssetId<Q3EnhancedMaterial>>>,
     mut shared: Local<Q3SharedUniformSync>,
+    night: Option<Res<super::night::NightLighting>>,
 ) {
+    let night_q = night.as_deref().map_or(0, |n| {
+        (n.effective_amount().clamp(0.0, 1.0) * 65535.0).round() as u32
+    });
+    if night_q != shared.shared.night_q {
+        shared.shared.night_q = night_q;
+        shared.night_dirty = true;
+    }
     let inputs_changed = !shared.initialized
+        || shared.night_dirty
         || fog.as_ref().is_some_and(|f| f.is_changed())
         || render_cvars.as_ref().is_some_and(|c| c.is_changed());
     scratch_ids.clear();

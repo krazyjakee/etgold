@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::RenderLayers;
@@ -329,12 +330,7 @@ impl FlareMaterials {
         if let Some(existing) = self.shared.get(&key) {
             return existing.clone();
         }
-        let q_color = Vec3::new(
-            f32::from(key[0]) / 31.0,
-            f32::from(key[1]) / 31.0,
-            f32::from(key[2]) / 31.0,
-        );
-        let handle = materials.add(flare_material(q_color, 1.0, texture));
+        let handle = materials.add(flare_material(quantized_flare_color(color), 1.0, texture));
         if self.shared.len() >= MAX_SHARED_FLARE_MATERIALS {
             self.shared.clear();
         }
@@ -418,10 +414,42 @@ const CORONA_HALO_EXPANSION: f32 = 0.52;
 /// detaching from the fixture like a floating billboard at close range.
 const MAX_BULB_PULL: f32 = 10.0;
 
+/// `f32` bits of the night corona HDR multiplier (`1.0` = daylight / stock calibration), set by
+/// `render::night::sync_night_corona_gain_system` so lamp cores exceed the bloom threshold only
+/// on night maps.
+static CORONA_NIGHT_MULTIPLIER_BITS: AtomicU32 = AtomicU32::new(0x3F80_0000);
+
+/// Sets the night corona HDR multiplier (clamped to `1.0..=16.0`). Existing flare materials are
+/// re-tinted lazily by [`update_flares_system`].
+pub fn set_corona_night_multiplier(multiplier: f32) {
+    let m = if multiplier.is_finite() {
+        multiplier.clamp(1.0, 16.0)
+    } else {
+        1.0
+    };
+    CORONA_NIGHT_MULTIPLIER_BITS.store(m.to_bits(), Ordering::Relaxed);
+}
+
+/// Current night corona HDR multiplier.
+#[must_use]
+pub fn corona_night_multiplier() -> f32 {
+    f32::from_bits(CORONA_NIGHT_MULTIPLIER_BITS.load(Ordering::Relaxed))
+}
+
+/// Quantized colour actually used by a shared full-intensity material of `color`.
+fn quantized_flare_color(color: Vec3) -> Vec3 {
+    let key = quantize_flare_color_key(color);
+    Vec3::new(
+        f32::from(key[0]) / 31.0,
+        f32::from(key[1]) / 31.0,
+        f32::from(key[2]) / 31.0,
+    )
+}
+
 fn flare_base_color(color: Vec3, intensity: f32) -> Color {
     // Scale RGB directly (with alpha = 1.0) so `AlphaMode::Add` (`One + One` in Bevy PBR)
     // fades smoothly with `intensity` and drives linear HDR radiance > 1.0 at the hot core.
-    let gain = intensity.clamp(0.0, 1.0) * CORONA_HDR_GAIN;
+    let gain = intensity.clamp(0.0, 1.0) * CORONA_HDR_GAIN * corona_night_multiplier();
     Color::LinearRgba(LinearRgba::new(
         color.x * gain,
         color.y * gain,
@@ -634,9 +662,16 @@ pub fn update_flares_system(
     parents: Query<&GlobalTransform, (Without<FlareBillboard>, Without<Camera3d>)>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut plumes: Local<Vec<ActiveSmokePlume>>,
+    mut material_gain: Local<HashMap<AssetId<StandardMaterial>, u32>>,
 ) {
     if flares.is_empty() {
         return;
+    }
+    // Night corona gain (#night lighting): every material drawn this frame is re-tinted once
+    // whenever the global multiplier differs from the one it was built with.
+    let gain_bits = corona_night_multiplier().to_bits();
+    if material_gain.len() > 4096 {
+        material_gain.clear();
     }
     let Some((cam, projection)) = cameras.iter().next() else {
         // Still reap orphaned dynamic coronas even while no main camera is active (#372).
@@ -811,6 +846,7 @@ pub fn update_flares_system(
                     if let Some(mut mat) = materials.get_mut(&flare.material) {
                         mat.base_color = flare_base_color(source.color, intensity);
                     }
+                    material_gain.insert(flare.material.id(), gain_bits);
                 }
                 flare.material.clone()
             } else {
@@ -822,11 +858,27 @@ pub fn update_flares_system(
                     .unwrap_or_else(|| flare_material(source.color, intensity, &Handle::default()));
                 fading.base_color = flare_base_color(source.color, intensity);
                 let handle = materials.add(fading);
+                material_gain.insert(handle.id(), gain_bits);
                 flare.material = handle.clone();
                 flare.applied = intensity;
                 handle
             }
         };
+        if material_gain.get(&target_material.id()) != Some(&gain_bits) {
+            let is_shared = flare.shared.as_ref() == Some(&target_material);
+            let color = if is_shared {
+                flare_base_color(quantized_flare_color(source.color), 1.0)
+            } else {
+                flare_base_color(source.color, flare.applied)
+            };
+            let stale = materials
+                .get(&target_material)
+                .is_some_and(|m| m.base_color != color);
+            if stale && let Some(mut mat) = materials.get_mut(&target_material) {
+                mat.base_color = color;
+            }
+            material_gain.insert(target_material.id(), gain_bits);
+        }
         if let Some(mut mesh_material) = mesh_material
             && mesh_material.0 != target_material
         {

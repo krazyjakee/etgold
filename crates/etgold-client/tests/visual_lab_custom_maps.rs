@@ -375,6 +375,7 @@ fn camera_components_lights_and_materials_react_safely_on_custom_maps() {
             .spawn((
                 MapPointLight {
                     budget_rank: i,
+                    static_rank: i,
                     is_fire: true,
                     base_intensity: 500_000.0,
                     base_color: Color::srgb(1.0, 0.65, 0.3),

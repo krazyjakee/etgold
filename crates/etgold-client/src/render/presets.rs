@@ -624,6 +624,7 @@ pub struct AppliedRenderSettings {
     contrast_delta_bits: u32,
     saturation_delta_bits: u32,
     night_factor_bits: u32,
+    night_amount_bits: u32,
     sun_base_colors: HashMap<Entity, Color>,
 }
 
@@ -659,6 +660,7 @@ pub fn apply_render_settings_system(
         Option<&mut CascadeShadowConfig>,
     )>,
     mut point_lights: Query<(&MapPointLight, &mut Visibility)>,
+    night: Option<Res<super::night::NightLighting>>,
     mut applied: Local<AppliedRenderSettings>,
 ) {
     let has_water = visual_lab_runtime
@@ -671,6 +673,10 @@ pub fn apply_render_settings_system(
     let brightness_changed = cvars.as_ref().is_some_and(|c| c.is_changed());
     let mood_inputs_changed = visual_lab.as_ref().is_some_and(|v| v.is_changed())
         || loaded_map.as_ref().is_some_and(|m| m.is_changed());
+    let night_changed = night.as_ref().is_some_and(|n| n.is_changed());
+    let night_amount = night
+        .as_deref()
+        .map_or(0.0, super::night::NightLighting::effective_amount);
     let has_new_camera = cameras.iter().any(|(_, cam)| cam.is_added());
     let has_new_sun = sun_lights
         .iter()
@@ -681,6 +687,7 @@ pub fn apply_render_settings_system(
         && !mood_inputs_changed
         && !has_new_sun
         && !water_depth_changed
+        && !night_changed
     {
         return;
     }
@@ -703,6 +710,16 @@ pub fn apply_render_settings_system(
             VisualLabTonemap::BlenderFilmic => profile.tonemapping = Tonemapping::BlenderFilmic,
         }
     }
+    // Night lighting (`r_expNightLighting`): a night-only, high-threshold HDR bloom so boosted lamp
+    // cores and lit windows glow while dark plaster (< 1.0 linear) never blooms.
+    if night_amount > 0.0 && profile.hdr_enabled && settings.preset == VisualPreset::EtGold {
+        let night_bloom = super::night::NIGHT_BLOOM_INTENSITY * night_amount;
+        profile.bloom_intensity = Some(
+            profile
+                .bloom_intensity
+                .map_or(night_bloom, |user| user.max(night_bloom)),
+        );
+    }
     let mut camera_key = CameraPresetKey::from_profile(&profile);
     camera_key.water_depth_prepass = profile.water_quality >= 0.9 && has_water;
     let preset_dirty = applied.camera != Some(camera_key);
@@ -716,11 +733,12 @@ pub fn apply_render_settings_system(
     // night maps (Gold Rush 739 -> 0.39, Radar 233 -> 1.0) receive calibrated EV lift so dark
     // maps stay competitively readable without milky pre-tonemap gamma washout.
     let night_factor = sun_lights.iter().next().map_or(0.0_f32, |(_, _, meta, _)| {
-        ((1050.0 - meta.base_illuminance) / 800.0).clamp(0.0, 1.0)
+        super::night::night_factor_from_sun_illuminance(meta.base_illuminance)
     });
     let grading_dirty = applied.contrast_delta_bits != eff_vl.contrast_delta.to_bits()
         || applied.saturation_delta_bits != eff_vl.saturation_delta.to_bits()
-        || applied.night_factor_bits != night_factor.to_bits();
+        || applied.night_factor_bits != night_factor.to_bits()
+        || applied.night_amount_bits != night_amount.to_bits();
     applied.camera = Some(camera_key);
     applied.brightness = Some(brightness);
     applied.mood = Some(mood);
@@ -730,6 +748,7 @@ pub fn apply_render_settings_system(
     applied.contrast_delta_bits = eff_vl.contrast_delta.to_bits();
     applied.saturation_delta_bits = eff_vl.saturation_delta.to_bits();
     applied.night_factor_bits = night_factor.to_bits();
+    applied.night_amount_bits = night_amount.to_bits();
 
     for (cam_entity, cam_ref) in &cameras {
         let is_new = cam_ref.is_added();
@@ -763,7 +782,7 @@ pub fn apply_render_settings_system(
             }
         }
         let mut grading = if settings.preset == VisualPreset::EtGold && profile.hdr_enabled {
-            compose_etgold_hdr_color_grading(&brightness, mood, night_factor)
+            compose_etgold_hdr_color_grading(&brightness, mood, night_factor, night_amount)
         } else {
             compose_color_grading(&brightness, mood)
         };
@@ -1481,6 +1500,7 @@ mod tests {
         app.world_mut().spawn((
             MapPointLight {
                 budget_rank: 0,
+                static_rank: 0,
                 is_fire: false,
                 base_intensity: 1.0,
                 base_color: Color::WHITE,

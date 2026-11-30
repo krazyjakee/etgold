@@ -501,6 +501,8 @@ fn main() {
                 .set(bevy::app::TaskPoolPlugin { task_pool_options })
                 .disable::<BevyDefaultAudioPlugin>(),
         )
+        // Night lighting eye adaptation (`render::night`) uses Bevy's histogram auto exposure.
+        .add_plugins(bevy::post_process::auto_exposure::AutoExposurePlugin)
         .add_plugins((
             EtRenderPlugin::with_preset(initial_preset),
             EtVfxPlugin,
