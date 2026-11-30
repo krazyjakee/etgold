@@ -1121,12 +1121,14 @@ struct Q3MicroDetail {
     albedo_delta: f32,
 };
 
-// #192 World-space procedural micro-detail grain + normal perturbation keyed by surface category.
+// #192 / #18 World-space procedural micro-detail grain + normal perturbation keyed by surface
+// category, with distance-faded fine-octave attenuation (`fine_weight`) to avoid mid-range noise.
 fn q3_micro_detail(
     world_pos: vec3<f32>,
     n: vec3<f32>,
     cat: u32,
     compute_normals: bool,
+    fine_weight: f32,
 ) -> Q3MicroDetail {
     let an = abs(n);
     var p = world_pos.xz;
@@ -1162,7 +1164,10 @@ fn q3_micro_detail(
     }
     let sp = p * scale;
     let n0 = q3_noise2(sp);
-    let h0 = n0 * 0.65 + q3_noise2(sp * 2.37) * 0.35;
+    var h0 = n0;
+    if fine_weight > 0.01 {
+        h0 = mix(n0, n0 * 0.65 + q3_noise2(sp * 2.37) * 0.35, fine_weight);
+    }
     var normal_delta = vec3<f32>(0.0);
     if compute_normals {
         let hx = q3_noise2(sp + vec2<f32>(0.08, 0.0));
@@ -1992,25 +1997,41 @@ fn fragment(
         && !et_gamma_light;
     var ibl_w = 1.0;
     if exp_flags != 0u {
-        // #192 World-space procedural micro-detail grain (close range only, excluded on decals/signs/HD).
-        if (exp_flags & Q3_EXP_MICRO_DETAIL) != 0u && cam_dist < 340.0 {
-            let dist_fade = (1.0 - smoothstep(110.0, 340.0, cam_dist)) * (*q3).exp_params.x;
-            let md = q3_micro_detail(in.world_position.xyz, pbr_input.N, (*q3).exp_info.y, is_pbr_lit);
-            if is_pbr_lit {
-                pbr_input.N = q3_safe_normalize(
-                    pbr_input.N + md.normal_delta * dist_fade * 2.2,
+        // #192 / #18 World-space procedural micro-detail grain: smooth close-to-mid distance fade,
+        // early fine-octave rolloff, and grazing-angle attenuation to prevent far-field shimmer.
+        if (exp_flags & Q3_EXP_MICRO_DETAIL) != 0u && cam_dist < 288.0 {
+            let base_fade = 1.0 - smoothstep(88.0, 288.0, cam_dist);
+            let fine_fade = 1.0 - smoothstep(56.0, 170.0, cam_dist);
+            let view_dir = q3_safe_normalize(
+                view.world_position - in.world_position.xyz,
+                vec3<f32>(0.0, 1.0, 0.0),
+            );
+            let ndotv_fade = smoothstep(0.12, 0.48, abs(dot(pbr_input.N, view_dir)));
+            let dist_fade = base_fade * ndotv_fade * (*q3).exp_params.x;
+            if dist_fade > 0.005 {
+                let md = q3_micro_detail(
+                    in.world_position.xyz,
                     pbr_input.N,
+                    (*q3).exp_info.y,
+                    is_pbr_lit,
+                    fine_fade,
                 );
-                pbr_input.material.perceptual_roughness = clamp(
-                    pbr_input.material.perceptual_roughness + md.rough_delta * dist_fade,
-                    0.089,
-                    1.0,
+                if is_pbr_lit {
+                    pbr_input.N = q3_safe_normalize(
+                        pbr_input.N + md.normal_delta * dist_fade * 2.2,
+                        pbr_input.N,
+                    );
+                    pbr_input.material.perceptual_roughness = clamp(
+                        pbr_input.material.perceptual_roughness + md.rough_delta * dist_fade,
+                        0.089,
+                        1.0,
+                    );
+                }
+                pbr_input.material.base_color = vec4<f32>(
+                    clamp(pbr_input.material.base_color.rgb * (1.0 + md.albedo_delta * dist_fade * 0.55), vec3<f32>(0.0), vec3<f32>(1.0)),
+                    pbr_input.material.base_color.a,
                 );
             }
-            pbr_input.material.base_color = vec4<f32>(
-                clamp(pbr_input.material.base_color.rgb * (1.0 + md.albedo_delta * dist_fade * 0.55), vec3<f32>(0.0), vec3<f32>(1.0)),
-                pbr_input.material.base_color.a,
-            );
         }
 
         // #194 Weather-driven surface wetness / raindrop ripples & snow frost glint via SkyCeilingMap.

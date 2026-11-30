@@ -13,7 +13,7 @@ use bevy::asset::{AssetHandleProvider, RenderAssetUsages};
 use bevy::camera::primitives::Aabb;
 use bevy::camera::visibility::{NoAutoAabb, RenderLayers};
 use bevy::ecs::system::SystemParam;
-use bevy::image::ImageSampler;
+use bevy::image::{CompressedImageFormatSupport, CompressedImageFormats, ImageSampler};
 use bevy::light::{DirectionalLightShadowMap, NotShadowCaster};
 use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use bevy::pbr::Lightmap;
@@ -42,8 +42,13 @@ use super::coords::{
 use super::deluxemap::{MapDeluxemaps, build_map_deluxemaps};
 use super::freecam::FreeCamController;
 use super::image_quality::{
-    MAX_ANISOTROPY, MAX_TEXTURE_DIM, RenderCvarState, TextureLoadFlags, TextureQuality,
-    apply_picmip, build_texture_image, build_texture_image_from_raw, lightmap_overbright_from_bits,
+    MAX_ANISOTROPY, MAX_TEXTURE_DIM, MipFilterMode, NormalMipLengths, PendingStreamRegistration,
+    RenderCvarState, StreamSurfaceBound, StreamedMipTail, TextureLoadFlags, TextureQuality,
+    TextureStreamingState, apply_picmip, build_normal_texture_image_from_raw,
+    build_orm_texture_image_from_raw, build_texture_image_with_filter,
+    build_texture_image_with_options, effective_texture_vram_budget_mb,
+    lightmap_overbright_from_bits, parse_compressed_dds, slice_uncompressed_mip_chain,
+    streaming_base_dim_for_budget_mb, streaming_base_mip_skip,
 };
 use super::lighting::{
     LightmapTile, MapEntity, MapLightmaps, SUN_SHADOW_CASTER_LAYER, build_map_lightmaps,
@@ -60,7 +65,7 @@ use super::material::{
 };
 use super::models::{HasModelDeform, ensure_valid_mesh_tangents, fallback_orthogonal_tangent};
 use super::multiview::MULTIVIEW_SCENE_LAYER;
-use super::presets::RenderSettings;
+use super::presets::{RenderSettings, VisualPreset};
 use super::shader_remap::ShaderRemapState;
 use super::sky::{
     PrefetchedSkyFarbox, SKY_PORTAL_SCENE_LAYER, SkyPortalCamera, SkyPortalState, SkyRenderState,
@@ -82,6 +87,7 @@ use super::visual_lab::{
     VisualLabConfig, VisualLabFoliageSway, VisualLabRuntimeAssets, adaptive_patch_subdivisions,
 };
 use super::weapons::WeaponAssetCache;
+use crate::hardware_profile::{HardwareProfileState, HardwareTier};
 use crate::ui::CvarStore;
 use crate::ui::video::VidRestartEvent;
 
@@ -536,6 +542,9 @@ struct CachedDiffuse {
     dims: Option<(u32, u32)>,
     /// [`TextureCache::generation`] of the last lookup.
     generation: u32,
+    /// Streaming metadata retained so map switches sharing an HD texture re-register it with the
+    /// new map's spatial surface bounds (`#18`).
+    stream_reg: Option<PendingStreamRegistration>,
 }
 
 fn rgba_has_alpha(rgba: &RgbaImage) -> bool {
@@ -585,6 +594,8 @@ struct CachedOptionalImage {
 pub struct TextureCache {
     diffuse: HashMap<(String, bool, TextureLoadFlags), CachedDiffuse>,
     normals: HashMap<String, CachedImage>,
+    /// Per-base-key normal mip vector lengths (`|avg_n|`) for Toksvig roughness-variance AA (#18).
+    normal_mip_lengths: HashMap<String, Arc<NormalMipLengths>>,
     roughness: HashMap<(String, u8, u8, MaterialClass), CachedRoughness>,
     heights: HashMap<String, CachedImage>,
     occlusions: HashMap<String, CachedOptionalImage>,
@@ -594,6 +605,20 @@ pub struct TextureCache {
     missing_fallback: Option<Handle<Image>>,
     /// Active picmip / filtering / anisotropy used for new loads.
     quality: TextureQuality,
+    /// Mipmap filter mode (`ClassicBox` for `VisualPreset::Classic`, `LinearHighQuality` for
+    /// `ET Gold`, `#18`).
+    mip_filter: MipFilterMode,
+    /// Whether HD world diffuse textures (`max(w, h) > streaming_base_dim`) start at reduced base
+    /// mips and register with [`TextureStreamingState`] (`#18`).
+    streaming_enabled: bool,
+    /// Distant base-mip dimension cap (`256` or `512`) used when [`Self::streaming_enabled`] is
+    /// set (`#18`).
+    streaming_base_dim: u32,
+    /// Whether the active GPU supports BCn block-compressed textures (`TEXTURE_COMPRESSION_BC`),
+    /// enabling direct `.dds` BC7/BC3/BC1/BC5 pass-through without RGBA8 expansion (`#18`).
+    supports_bc_compression: bool,
+    /// Newly loaded HD textures queued for registration into [`TextureStreamingState`] (`#18`).
+    pending_stream_entries: Vec<PendingStreamRegistration>,
     /// Visual Lab (`#193`): whether multi-scale Gaussian normal + height synthesis is enabled.
     multiscale_normals: bool,
     /// Visual Lab (`#202`): optional local cosmetic PBR sidecar root (`<homepath>/etgold_pbr`).
@@ -627,10 +652,12 @@ impl TextureCache {
     pub fn clear(&mut self) {
         self.diffuse.clear();
         self.normals.clear();
+        self.normal_mip_lengths.clear();
         self.roughness.clear();
         self.heights.clear();
         self.occlusions.clear();
         self.missing_paths.clear();
+        self.pending_stream_entries.clear();
         self.epoch = self.epoch.wrapping_add(1);
     }
 
@@ -719,6 +746,8 @@ impl TextureCache {
             .retain(|_, c| c.generation == generation || (c.found && !only_cache_holds(&c.handle)));
         let keep = |c: &CachedImage| c.generation == generation || !only_cache_holds(&c.handle);
         self.normals.retain(|_, c| keep(c));
+        self.normal_mip_lengths
+            .retain(|k, _| self.normals.contains_key(k));
         self.roughness
             .retain(|_, c| c.generation == generation || !only_cache_holds(&c.handle));
         self.heights.retain(|_, c| keep(c));
@@ -737,6 +766,7 @@ impl TextureCache {
         copy.evict_in = None;
         // Workers decode textures only; materials (and their lazy POM sources) are main-thread.
         copy.pom_height_sources = Vec::new();
+        copy.pending_stream_entries = Vec::new();
         copy
     }
 
@@ -767,12 +797,14 @@ impl TextureCache {
         let Self {
             diffuse,
             normals,
+            normal_mip_lengths,
             roughness,
             heights,
             occlusions,
             missing_paths,
             missing_fallback,
             sidecar_hits,
+            pending_stream_entries,
             ..
         } = staged;
         merge(
@@ -784,6 +816,9 @@ impl TextureCache {
         let image_gen = |c: &CachedImage| c.generation;
         let image_touch = |c: &mut CachedImage, g: u32| c.generation = g;
         merge(&mut self.normals, normals, image_gen, image_touch);
+        for (k, v) in normal_mip_lengths {
+            self.normal_mip_lengths.entry(k).or_insert(v);
+        }
         merge(
             &mut self.roughness,
             roughness,
@@ -802,6 +837,41 @@ impl TextureCache {
             self.missing_fallback = missing_fallback;
         }
         self.sidecar_hits = self.sidecar_hits.max(sidecar_hits);
+        for reg in pending_stream_entries {
+            if !self
+                .pending_stream_entries
+                .iter()
+                .any(|existing| existing.handle.id() == reg.handle.id())
+            {
+                self.pending_stream_entries.push(reg);
+            }
+        }
+    }
+
+    /// Configures mipmap filter mode (`ClassicBox` vs `LinearHighQuality`), HD texture mip
+    /// streaming, and GPU BCn compression pass-through for the next map load (`#18`).
+    pub fn configure_mip_and_streaming(
+        &mut self,
+        mip_filter: MipFilterMode,
+        streaming_enabled: bool,
+        streaming_base_dim: u32,
+        supports_bc_compression: bool,
+    ) {
+        if self.mip_filter != mip_filter
+            || self.streaming_enabled != streaming_enabled
+            || self.supports_bc_compression != supports_bc_compression
+        {
+            self.clear();
+        }
+        self.mip_filter = mip_filter;
+        self.streaming_enabled = streaming_enabled;
+        self.streaming_base_dim = streaming_base_dim.max(256);
+        self.supports_bc_compression = supports_bc_compression;
+    }
+
+    /// Drains pending HD texture streaming registrations collected during map load (`#18`).
+    pub fn take_pending_stream_entries(&mut self) -> Vec<PendingStreamRegistration> {
+        std::mem::take(&mut self.pending_stream_entries)
     }
 
     /// Configures Visual Lab PBR generation & local cosmetic sidecar options for the next map load.
@@ -1005,7 +1075,8 @@ impl TextureCache {
         clamped: bool,
         flags: TextureLoadFlags,
     ) -> Image {
-        let mut image = build_texture_image(rgba, format, flags.mipmaps);
+        let mut image =
+            build_texture_image_with_filter(rgba, format, flags.mipmaps, clamped, self.mip_filter);
         let has_mips = image.texture_descriptor.mip_level_count > 1;
         image.sampler =
             ImageSampler::Descriptor(self.quality.sampler_descriptor(clamped, has_mips));
@@ -1023,12 +1094,75 @@ impl TextureCache {
         clamped: bool,
         flags: TextureLoadFlags,
     ) -> Image {
-        let mut image = build_texture_image_from_raw(width, height, raw, format, flags.mipmaps);
+        let mut image = build_texture_image_with_options(
+            width,
+            height,
+            raw,
+            format,
+            flags.mipmaps,
+            clamped,
+            self.mip_filter,
+        );
         let has_mips = image.texture_descriptor.mip_level_count > 1;
         image.sampler =
             ImageSampler::Descriptor(self.quality.sampler_descriptor(clamped, has_mips));
         image.asset_usage = RenderAssetUsages::RENDER_WORLD;
         image
+    }
+
+    /// Builds a GPU-only linear tangent-space normal map, renormalizing mip vectors and recording
+    /// per-mip average lengths for Toksvig specular anti-aliasing in `ET Gold` (`#18`).
+    fn make_normal_image_from_raw(
+        &self,
+        width: u32,
+        height: u32,
+        raw: Vec<u8>,
+        flags: TextureLoadFlags,
+    ) -> (Image, Option<Arc<NormalMipLengths>>) {
+        if self.mip_filter == MipFilterMode::LinearHighQuality && flags.mipmaps {
+            let (mut image, lengths) =
+                build_normal_texture_image_from_raw(width, height, raw, true);
+            let has_mips = image.texture_descriptor.mip_level_count > 1;
+            image.sampler =
+                ImageSampler::Descriptor(self.quality.sampler_descriptor(false, has_mips));
+            image.asset_usage = RenderAssetUsages::RENDER_WORLD;
+            (image, Some(Arc::new(lengths)))
+        } else {
+            (
+                self.make_image_from_raw(
+                    width,
+                    height,
+                    raw,
+                    TextureFormat::Rgba8Unorm,
+                    false,
+                    flags,
+                ),
+                None,
+            )
+        }
+    }
+
+    /// Builds a GPU-only linear glTF ORM map, folding Toksvig normal variance from `normal_lengths`
+    /// into each mip level's roughness (`G`) channel in `ET Gold` (`#18`).
+    fn make_orm_image_from_raw(
+        &self,
+        width: u32,
+        height: u32,
+        raw: Vec<u8>,
+        flags: TextureLoadFlags,
+        normal_lengths: Option<&NormalMipLengths>,
+    ) -> Image {
+        if self.mip_filter == MipFilterMode::LinearHighQuality && flags.mipmaps {
+            let mut image =
+                build_orm_texture_image_from_raw(width, height, raw, true, normal_lengths);
+            let has_mips = image.texture_descriptor.mip_level_count > 1;
+            image.sampler =
+                ImageSampler::Descriptor(self.quality.sampler_descriptor(false, has_mips));
+            image.asset_usage = RenderAssetUsages::RENDER_WORLD;
+            image
+        } else {
+            self.make_image_from_raw(width, height, raw, TextureFormat::Rgba8Unorm, false, flags)
+        }
     }
 
     /// Decodes `path` from the VFS, remembering absent paths (#211).
@@ -1147,11 +1281,107 @@ impl TextureCache {
         clamped: bool,
         flags: TextureLoadFlags,
     ) -> (Handle<Image>, Option<Arc<RgbaImage>>) {
-        let key = (normalize_shader_name(texture_path), clamped, flags);
+        self.load_diffuse_with_streaming(vfs, images, texture_path, clamped, flags, true)
+    }
+
+    /// [`Self::load_diffuse_with`] with explicit opt-in/out for HD distance mip streaming
+    /// (`allow_streaming = false` for dynamic models/weapons that should stay full-res, `#18`).
+    pub fn load_diffuse_with_streaming<S: ImageSink + ?Sized>(
+        &mut self,
+        vfs: &Vfs,
+        images: &mut S,
+        texture_path: &str,
+        clamped: bool,
+        flags: TextureLoadFlags,
+        allow_streaming: bool,
+    ) -> (Handle<Image>, Option<Arc<RgbaImage>>) {
+        let normalized_key = normalize_shader_name(texture_path);
+        let key = (normalized_key.clone(), clamped, flags);
         let generation = self.generation;
         if let Some(cached) = self.diffuse.get_mut(&key) {
             cached.generation = generation;
-            return (cached.handle.clone(), None);
+            let handle = cached.handle.clone();
+            let reg = (self.streaming_enabled && allow_streaming)
+                .then(|| cached.stream_reg.clone())
+                .flatten();
+            if let Some(reg) = reg {
+                self.pending_stream_entries.push(reg);
+            }
+            return (handle, None);
+        }
+
+        // Fast GPU block-compressed `.dds` (BC7 / BC3 / BC1 / BC5) pass-through (~4× lower VRAM,
+        // #18) when supported by the active device. Falls back transparently to RGBA8 decode.
+        if self.supports_bc_compression
+            && let Some((resolved, bytes)) = read_vfs_texture_bytes(vfs, texture_path)
+            && resolved.to_ascii_lowercase().ends_with(".dds")
+            && let Some(dds) = parse_compressed_dds(&bytes, true, MAX_TEXTURE_DIM)
+            && (flags.mipmaps || dds.mip_level_count == 1)
+        {
+            let picmip = flags.picmip_levels(&self.quality);
+            if let Some((full_w, full_h, full_mips, _)) = dds.slice_from_mip(picmip) {
+                let base_skip = if self.streaming_enabled
+                    && allow_streaming
+                    && flags.mipmaps
+                    && flags.allow_picmip
+                    && full_mips > 1
+                {
+                    streaming_base_mip_skip(full_w, full_h, self.streaming_base_dim.max(256))
+                } else {
+                    0
+                };
+                let total_skip = picmip.saturating_add(base_skip);
+                let has_mips = dds.mip_level_count.saturating_sub(total_skip) > 1;
+                let sampler = self.quality.sampler_descriptor(clamped, has_mips);
+                if let Some(image) =
+                    dds.to_bevy_image(total_skip, sampler, RenderAssetUsages::RENDER_WORLD)
+                {
+                    let tail = if base_skip > 0 {
+                        image.data.as_ref().map(|d| StreamedMipTail {
+                            width: image.texture_descriptor.size.width,
+                            height: image.texture_descriptor.size.height,
+                            mip_level_count: image.texture_descriptor.mip_level_count,
+                            format: image.texture_descriptor.format,
+                            mip_skip: base_skip,
+                            data: Arc::new(d.clone()),
+                        })
+                    } else {
+                        None
+                    };
+                    let fmt = image.texture_descriptor.format;
+                    let handle = images.add_image(image);
+                    let stream_reg = (base_skip > 0).then(|| PendingStreamRegistration {
+                        handle: handle.clone(),
+                        vfs_path: texture_path.to_owned(),
+                        normalized_key: normalized_key.clone(),
+                        full_width: full_w,
+                        full_height: full_h,
+                        format: fmt,
+                        clamped,
+                        flags,
+                        mip_filter: self.mip_filter,
+                        compressed_dds: true,
+                        current_mip_skip: base_skip,
+                        base_mip_skip: base_skip,
+                        demoted_tail: tail,
+                    });
+                    if let Some(ref reg) = stream_reg {
+                        self.pending_stream_entries.push(reg.clone());
+                    }
+                    self.diffuse.insert(
+                        key,
+                        CachedDiffuse {
+                            handle: handle.clone(),
+                            found: true,
+                            has_alpha: dds.has_alpha,
+                            dims: Some((dds.width, dds.height)),
+                            generation,
+                            stream_reg,
+                        },
+                    );
+                    return (handle, None);
+                }
+            }
         }
 
         let (entry, transient_rgba) = match self.decode_vfs(vfs, texture_path) {
@@ -1159,14 +1389,98 @@ impl TextureCache {
                 let dims = Some(rgba.dimensions());
                 let has_alpha = rgba_has_alpha(&rgba);
                 let rgba = apply_picmip(rgba, flags.picmip_levels(&self.quality));
-                let image = self.make_image(&rgba, TextureFormat::Rgba8UnormSrgb, clamped, flags);
+                let base_skip = if self.streaming_enabled
+                    && allow_streaming
+                    && flags.mipmaps
+                    && flags.allow_picmip
+                {
+                    streaming_base_mip_skip(
+                        rgba.width(),
+                        rgba.height(),
+                        self.streaming_base_dim.max(256),
+                    )
+                } else {
+                    0
+                };
+                let (image, stream_reg_tail) = if base_skip > 0 {
+                    let full_img = build_texture_image_with_filter(
+                        &rgba,
+                        TextureFormat::Rgba8UnormSrgb,
+                        true,
+                        clamped,
+                        self.mip_filter,
+                    );
+                    let full_w = full_img.texture_descriptor.size.width;
+                    let full_h = full_img.texture_descriptor.size.height;
+                    if let Some(full_data) = full_img.data.as_deref()
+                        && let Some((sw, sh, smips, sdata)) =
+                            slice_uncompressed_mip_chain(full_w, full_h, 4, full_data, base_skip)
+                    {
+                        let shared_tail = Arc::new(sdata.clone());
+                        let mut sliced_img = Image::new_uninit(
+                            Extent3d {
+                                width: sw,
+                                height: sh,
+                                depth_or_array_layers: 1,
+                            },
+                            TextureDimension::D2,
+                            TextureFormat::Rgba8UnormSrgb,
+                            RenderAssetUsages::RENDER_WORLD,
+                        );
+                        sliced_img.texture_descriptor.mip_level_count = smips;
+                        sliced_img.sampler = ImageSampler::Descriptor(
+                            self.quality.sampler_descriptor(clamped, smips > 1),
+                        );
+                        sliced_img.data = Some(sdata);
+                        let tail = StreamedMipTail {
+                            width: sw,
+                            height: sh,
+                            mip_level_count: smips,
+                            format: TextureFormat::Rgba8UnormSrgb,
+                            mip_skip: base_skip,
+                            data: shared_tail,
+                        };
+                        (sliced_img, Some((full_w, full_h, tail)))
+                    } else {
+                        (
+                            self.make_image(&rgba, TextureFormat::Rgba8UnormSrgb, clamped, flags),
+                            None,
+                        )
+                    }
+                } else {
+                    (
+                        self.make_image(&rgba, TextureFormat::Rgba8UnormSrgb, clamped, flags),
+                        None,
+                    )
+                };
+                let handle = images.add_image(image);
+                let stream_reg =
+                    stream_reg_tail.map(|(full_w, full_h, tail)| PendingStreamRegistration {
+                        handle: handle.clone(),
+                        vfs_path: texture_path.to_owned(),
+                        normalized_key,
+                        full_width: full_w,
+                        full_height: full_h,
+                        format: TextureFormat::Rgba8UnormSrgb,
+                        clamped,
+                        flags,
+                        mip_filter: self.mip_filter,
+                        compressed_dds: false,
+                        current_mip_skip: base_skip,
+                        base_mip_skip: base_skip,
+                        demoted_tail: Some(tail),
+                    });
+                if let Some(ref reg) = stream_reg {
+                    self.pending_stream_entries.push(reg.clone());
+                }
                 (
                     CachedDiffuse {
-                        handle: images.add_image(image),
+                        handle,
                         found: true,
                         has_alpha,
                         dims,
                         generation,
+                        stream_reg,
                     },
                     Some(Arc::new(rgba)),
                 )
@@ -1183,6 +1497,7 @@ impl TextureCache {
                         has_alpha: false,
                         dims: None,
                         generation,
+                        stream_reg: None,
                     },
                     None,
                 )
@@ -1231,6 +1546,7 @@ impl TextureCache {
                     has_alpha,
                     dims: Some((w, h)),
                     generation,
+                    stream_reg: None,
                 }
             }
             None => CachedDiffuse {
@@ -1239,6 +1555,7 @@ impl TextureCache {
                 has_alpha: false,
                 dims: None,
                 generation,
+                stream_reg: None,
             },
         };
         let found_handle = entry.found.then(|| entry.handle.clone());
@@ -1322,20 +1639,15 @@ impl TextureCache {
             Some(img) => Some(img),
             None => self.decode_vfs(vfs, &override_base),
         };
-        let handle = if let Some(override_rgba) = override_rgba {
+        let (handle, normal_lengths) = if let Some(override_rgba) = override_rgba {
             let rgba = apply_picmip(
                 override_rgba,
                 TextureLoadFlags::default().picmip_levels(&self.quality),
             );
             let (w, h) = rgba.dimensions();
-            images.add_image(self.make_image_from_raw(
-                w,
-                h,
-                rgba.into_raw(),
-                TextureFormat::Rgba8Unorm,
-                false,
-                TextureLoadFlags::default(),
-            ))
+            let (img, lengths) =
+                self.make_normal_image_from_raw(w, h, rgba.into_raw(), TextureLoadFlags::default());
+            (images.add_image(img), lengths)
         } else {
             let decoded_fallback;
             let rgba = match diffuse_rgba {
@@ -1363,16 +1675,14 @@ impl TextureCache {
                 );
             }
             let (w, h, raw) = procedural_normal_rgba(rgba, material_class);
-            images.add_image(self.make_image_from_raw(
-                w,
-                h,
-                raw,
-                TextureFormat::Rgba8Unorm,
-                false,
-                TextureLoadFlags::default(),
-            ))
+            let (img, lengths) =
+                self.make_normal_image_from_raw(w, h, raw, TextureLoadFlags::default());
+            (images.add_image(img), lengths)
         };
 
+        if let Some(lengths) = normal_lengths {
+            self.normal_mip_lengths.insert(base_key.clone(), lengths);
+        }
         self.normals.insert(
             base_key,
             CachedImage {
@@ -1524,6 +1834,7 @@ impl TextureCache {
             None
         };
 
+        let normal_lengths = self.normal_mip_lengths.get(&base_key).cloned();
         let handle = if sidecar_orm.is_none()
             && sidecar_r.is_none()
             && sidecar_m.is_none()
@@ -1539,13 +1850,12 @@ impl TextureCache {
             };
             let (w, h, raw) =
                 procedural_roughness_rgba(rgba, base_roughness, metallic, material_class);
-            images.add_image(self.make_image_from_raw(
+            images.add_image(self.make_orm_image_from_raw(
                 w,
                 h,
                 raw,
-                TextureFormat::Rgba8Unorm,
-                false,
                 TextureLoadFlags::default(),
+                normal_lengths.as_deref(),
             ))
         } else {
             // Only synthesize procedural ORM pixels when an un-overridden channel needs them:
@@ -1588,13 +1898,12 @@ impl TextureCache {
                 TextureLoadFlags::default().picmip_levels(&self.quality),
             );
             let (w, h) = rgba.dimensions();
-            let mr_handle = images.add_image(self.make_image_from_raw(
+            let mr_handle = images.add_image(self.make_orm_image_from_raw(
                 w,
                 h,
                 rgba.into_raw(),
-                TextureFormat::Rgba8Unorm,
-                false,
                 TextureLoadFlags::default(),
+                normal_lengths.as_deref(),
             ));
 
             // When `_orm` is present, wire its R channel as `occlusion_texture` (sharing the GPU
@@ -1770,22 +2079,15 @@ fn decode_image_bytes(bytes: &[u8], path: &str) -> Option<RgbaImage> {
     decode_with_limits(bytes, None)
 }
 
-/// Attempt to read and decode an image (`.tga`, `.jpg`, `.jpeg`, `.png`, `.dds`) from `Vfs`.
-///
-/// Resolves across VFS layers in precedence order first so higher-priority paks (such as HD
-/// texture packs or mods shipping `.jpg` overrides for stock `.tga` textures) always win over
-/// lower-priority paks, while ties within the same layer prefer the requested extension and then
-/// [`TEXTURE_EXTENSIONS`].
-pub(crate) fn decode_rgba_from_vfs(vfs: &Vfs, path: &str) -> Option<RgbaImage> {
+fn vfs_texture_candidates(path: &str) -> Option<Vec<String>> {
     let trimmed = path.trim().replace('\\', "/");
     if trimmed.is_empty() || trimmed.starts_with('$') {
         return None;
     }
-
     let stem = normalize_shader_name(&trimmed);
     let mut candidates = Vec::with_capacity(TEXTURE_EXTENSIONS.len() + 1);
     if trimmed.contains('.') {
-        candidates.push(trimmed.clone());
+        candidates.push(trimmed);
     }
     for ext in TEXTURE_EXTENSIONS {
         let candidate = format!("{stem}.{ext}");
@@ -1796,6 +2098,26 @@ pub(crate) fn decode_rgba_from_vfs(vfs: &Vfs, path: &str) -> Option<RgbaImage> {
             candidates.push(candidate);
         }
     }
+    Some(candidates)
+}
+
+/// Reads the raw bytes of the highest-precedence VFS texture file matching `path` (`.tga`, `.jpg`,
+/// `.jpeg`, `.png`, `.dds`), returning `(resolved_vfs_path, bytes)` (#18).
+pub(crate) fn read_vfs_texture_bytes(vfs: &Vfs, path: &str) -> Option<(String, Vec<u8>)> {
+    let candidates = vfs_texture_candidates(path)?;
+    vfs.read_first_by_layer_precedence(&candidates)
+        .ok()
+        .map(|(resolved, bytes)| (resolved.to_owned(), bytes))
+}
+
+/// Attempt to read and decode an image (`.tga`, `.jpg`, `.jpeg`, `.png`, `.dds`) from `Vfs`.
+///
+/// Resolves across VFS layers in precedence order first so higher-priority paks (such as HD
+/// texture packs or mods shipping `.jpg` overrides for stock `.tga` textures) always win over
+/// lower-priority paks, while ties within the same layer prefer the requested extension and then
+/// [`TEXTURE_EXTENSIONS`].
+pub(crate) fn decode_rgba_from_vfs(vfs: &Vfs, path: &str) -> Option<RgbaImage> {
+    let candidates = vfs_texture_candidates(path)?;
 
     // Prefer highest-precedence VFS layer across all candidate extensions.
     let mut failed_candidate: Option<String> = None;
@@ -3428,8 +3750,14 @@ pub fn load_shader_textures<S: ImageSink + ?Sized>(
     let clamped =
         primary_diffuse_stage(def).is_some_and(|st| matches!(st.map, Some(MapSource::ClampMap(_))));
 
-    let (diffuse, diffuse_rgba) =
-        texture_cache.load_diffuse_with(vfs, images, diffuse_path, clamped, flags);
+    let (diffuse, diffuse_rgba) = texture_cache.load_diffuse_with_streaming(
+        vfs,
+        images,
+        diffuse_path,
+        clamped,
+        flags,
+        !dynamic_model,
+    );
     let diffuse_dims = diffuse_rgba
         .as_deref()
         .map(RgbaImage::dimensions)
@@ -3709,6 +4037,9 @@ pub struct MapLoaderParams<'w, 's> {
     pub map_load: ResMut<'w, MapLoadState>,
     pub characters: Option<ResMut<'w, CharacterCache>>,
     pub weapons: Option<ResMut<'w, WeaponAssetCache>>,
+    pub texture_streaming: Option<ResMut<'w, TextureStreamingState>>,
+    pub hardware_profile: Option<Res<'w, HardwareProfileState>>,
+    pub compressed_formats: Option<Res<'w, CompressedImageFormatSupport>>,
 }
 
 /// Applies latched texture and lightmap cvars (`r_picmip`, `r_mapOverBrightBits`,
@@ -3762,6 +4093,7 @@ pub fn handle_vid_restart_system(
     mut render_cvars: ResMut<RenderCvarState>,
     mut settings: ResMut<RenderSettings>,
     mut texture_cache: ResMut<TextureCache>,
+    mut texture_streaming: Option<ResMut<TextureStreamingState>>,
     mut images: ResMut<Assets<Image>>,
     loaded_map: Res<LoadedMapAssets>,
     mut load_map: MessageWriter<LoadMapRequest>,
@@ -3777,6 +4109,9 @@ pub fn handle_vid_restart_system(
             &mut texture_cache,
             &mut images,
         );
+    }
+    if let Some(streaming) = texture_streaming.as_deref_mut() {
+        streaming.clear();
     }
     if let Some(map_name) = loaded_map.map_name.as_deref() {
         tracing::info!(
@@ -3935,6 +4270,9 @@ pub struct PreparedMap {
     weapons: Option<WeaponAssetCache>,
     prefetched_gamemodels: HashMap<String, Arc<etgold_models::Md3LodSet>>,
     script_initial_state: Arc<super::map_script::MapScriptInitialState>,
+    /// Per-normalized-texture localized world surface bounding spheres + PVS clusters for HD
+    /// texture mip streaming (`#18`).
+    stream_bounds: HashMap<String, Vec<StreamSurfaceBound>>,
 }
 
 /// System listening for [`LoadMapRequest`] messages to load or switch IBSP v47 maps live.
@@ -4020,6 +4358,28 @@ fn start_map_load(map_name: &str, params: &mut MapLoaderParams) {
     texture_cache.sync_vfs(&vfs);
     texture_cache.configure_visual_lab(eff_vl.multi_scale_normals, sidecar_root);
     texture_cache.set_pom_heights(eff_vl.pom);
+    let mip_filter = if settings.preset == VisualPreset::Classic {
+        MipFilterMode::ClassicBox
+    } else {
+        MipFilterMode::LinearHighQuality
+    };
+    let tier = params
+        .hardware_profile
+        .as_deref()
+        .map_or(HardwareTier::High, |hp| hp.recommendation.tier);
+    let budget_mb = effective_texture_vram_budget_mb(cvars.texture_vram_budget_mb, tier);
+    let streaming_enabled = cvars.texture_streaming && settings.preset != VisualPreset::Classic;
+    let streaming_base_dim = streaming_base_dim_for_budget_mb(budget_mb);
+    let supports_bc = params
+        .compressed_formats
+        .as_deref()
+        .is_some_and(|c| c.0.contains(CompressedImageFormats::BC));
+    texture_cache.configure_mip_and_streaming(
+        mip_filter,
+        streaming_enabled,
+        streaming_base_dim,
+        supports_bc,
+    );
     // Latched image quality (#64, #363): `r_picmip` / filtering apply from this load on.
     // GPU-only cached textures cannot have their sampler retuned in place, so clear the cache
     // to re-decode them with the new sampler settings.
@@ -4324,6 +4684,10 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
         1.0
     };
     let mut sky_clusters: BTreeSet<i32> = BTreeSet::new();
+    // Localized 1024-unit spatial cells per shader for distance/PVS HD texture streaming (#18).
+    const STREAM_BOUND_CELL_SIZE: f32 = 1024.0;
+    let mut shader_stream_cells: HashMap<(usize, [i32; 3]), (Vec3, Vec3, BTreeSet<i32>)> =
+        HashMap::new();
 
     if let Some(ws_model) = bsp.worldspawn_model() {
         for face_idx in ws_model.face_range {
@@ -4341,6 +4705,35 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
                 continue;
             }
             let clusters_for_face = &face_clusters[face_idx];
+            if let Some(verts) = bsp.face_vertices(face) {
+                let mut fmin = Vec3::splat(f32::INFINITY);
+                let mut fmax = Vec3::splat(f32::NEG_INFINITY);
+                let mut any = false;
+                for v in verts {
+                    if v.position.is_finite() {
+                        let bp = et_to_bevy_pos(v.position);
+                        fmin = fmin.min(bp);
+                        fmax = fmax.max(bp);
+                        any = true;
+                    }
+                }
+                if any {
+                    let mid = (fmin + fmax) * 0.5;
+                    let scell = [
+                        (mid.x / STREAM_BOUND_CELL_SIZE).floor() as i32,
+                        (mid.y / STREAM_BOUND_CELL_SIZE).floor() as i32,
+                        (mid.z / STREAM_BOUND_CELL_SIZE).floor() as i32,
+                    ];
+                    let slot = shader_stream_cells.entry((shader_idx, scell)).or_insert((
+                        Vec3::splat(f32::INFINITY),
+                        Vec3::splat(f32::NEG_INFINITY),
+                        BTreeSet::new(),
+                    ));
+                    slot.0 = slot.0.min(fmin);
+                    slot.1 = slot.1.max(fmax);
+                    slot.2.extend(clusters_for_face.iter().copied());
+                }
+            }
             let foliage = face.face_type == FaceType::Foliage;
             let needs_spatial_cell = foliage
                 || !shader_def.deform_vertexes.is_empty()
@@ -5078,6 +5471,27 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
     } else {
         TintedGlassProjections::default()
     };
+    // Build per-texture localized surface bounds for HD texture mip streaming (#18).
+    let mut stream_bounds: HashMap<String, Vec<StreamSurfaceBound>> = HashMap::new();
+    for ((shader_idx, _), (mins, maxs, clusters)) in shader_stream_cells {
+        if !mins.is_finite() || !maxs.is_finite() {
+            continue;
+        }
+        let Some(def) = shader_defs.get(shader_idx) else {
+            continue;
+        };
+        let key = normalize_shader_name(def.primary_diffuse_texture().unwrap_or(def.name.as_str()));
+        let center = (mins + maxs) * 0.5;
+        let radius = ((maxs - mins) * 0.5).length();
+        stream_bounds
+            .entry(key)
+            .or_default()
+            .push(StreamSurfaceBound {
+                center,
+                radius,
+                clusters: clusters.into_iter().collect(),
+            });
+    }
     drop(shader_defs);
 
     tracing::debug!(
@@ -5120,6 +5534,7 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
         weapons,
         prefetched_gamemodels,
         script_initial_state,
+        stream_bounds,
     })
 }
 
@@ -5155,6 +5570,7 @@ fn commit_prepared_map(prepared: PreparedMap, params: &mut MapLoaderParams) {
         weapons,
         prefetched_gamemodels,
         script_initial_state,
+        stream_bounds,
     } = prepared;
     let tinted_glass_surfaces = tinted_glass.surface_count;
     // Despawn all entities belonging to the previously loaded map.
@@ -5173,6 +5589,13 @@ fn commit_prepared_map(prepared: PreparedMap, params: &mut MapLoaderParams) {
 
     images.commit(&mut params.images);
     params.texture_cache.absorb_staged(textures);
+    if let Some(streaming) = params.texture_streaming.as_deref_mut() {
+        streaming.clear();
+        let pending = params.texture_cache.take_pending_stream_entries();
+        streaming.register_pending(pending, &stream_bounds);
+    } else {
+        let _ = params.texture_cache.take_pending_stream_entries();
+    }
     if let (Some(cache), Some(staged)) = (params.characters.as_deref_mut(), characters) {
         cache.absorb_staged(staged);
     }

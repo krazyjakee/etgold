@@ -19,6 +19,9 @@ use crate::input::{
     BindKeyInput, ControllerRumbleQueue, GamepadTelemetry, InputKey, InputSettings, KeyBindTable,
     PadKeyInput,
 };
+use crate::render::image_quality::{
+    TEXTURE_VRAM_BUDGET_OPTIONS_MB, sanitize_texture_vram_budget_mb,
+};
 use crate::render::visual_lab::{
     GraduatedEnhancements, VisualLabDiagnostics, VisualLabShadowFilter,
 };
@@ -330,6 +333,10 @@ pub struct SettingsDraft {
     pub water_quality: i32,
     /// GPU particle density (`0` = Low, `1` = Medium, `2` = High, `3` = Ultra).
     pub particle_quality: i32,
+    /// `r_textureStreaming`: distance-based HD texture LOD / mip streaming (`#18`).
+    pub texture_streaming: bool,
+    /// `r_textureVramBudgetMb`: VRAM budget in MiB (`0` = Auto from hardware tier, `#18`).
+    pub texture_vram_budget_mb: u32,
     /// Graduated `ET Gold` rendering enhancements (`#13`).
     pub graduated: GraduatedEnhancements,
     /// Field of view in degrees (`75..=120`).
@@ -397,6 +404,8 @@ impl Default for SettingsDraft {
             anti_aliasing: AntiAliasingMode::Fxaa,
             water_quality: 2,
             particle_quality: 3,
+            texture_streaming: true,
+            texture_vram_budget_mb: 0,
             graduated: GraduatedEnhancements::et_gold(),
             fov_deg: 95,
             master_volume: 0.85,
@@ -490,6 +499,8 @@ impl SettingsDraft {
             && self.anti_aliasing == AntiAliasingMode::Fxaa
             && self.water_quality == 2
             && self.particle_quality == 3
+            && self.texture_streaming
+            && self.texture_vram_budget_mb == 0
             && self.graduated == GraduatedEnhancements::et_gold()
         {
             GraphicsPreset::EtGold
@@ -499,6 +510,8 @@ impl SettingsDraft {
             && self.anti_aliasing == AntiAliasingMode::Off
             && self.water_quality == 0
             && self.particle_quality == 0
+            && !self.texture_streaming
+            && self.texture_vram_budget_mb == 0
             && self.graduated == GraduatedEnhancements::classic()
         {
             GraphicsPreset::Classic
@@ -537,6 +550,12 @@ impl SettingsDraft {
         }
         if let Some(v) = cvars.get_i32("r_particleQuality") {
             self.particle_quality = v.clamp(0, 3);
+        }
+        if let Some(v) = cvars.get_bool("r_textureStreaming") {
+            self.texture_streaming = v;
+        }
+        if let Some(v) = cvars.get_i32("r_textureVramBudgetMb") {
+            self.texture_vram_budget_mb = sanitize_texture_vram_budget_mb(v);
         }
         self.graduated.sync_from_cvars(cvars);
         self.preset = self.detected_preset();
@@ -654,6 +673,32 @@ impl SettingsDraft {
     pub fn set_particle_quality(&mut self, quality: i32, cvars: &mut CvarRegistry) {
         self.particle_quality = quality.clamp(0, 3);
         let _ = cvars.set_i32("r_particleQuality", self.particle_quality);
+        self.update_preset_from_options(cvars);
+    }
+
+    /// Sets `r_textureStreaming` and updates the active preset state (`ET Gold` / `Classic` /
+    /// `Custom`, `#18`).
+    pub fn set_texture_streaming(&mut self, enabled: bool, cvars: &mut CvarRegistry) {
+        self.texture_streaming = enabled;
+        let val = if enabled { "1" } else { "0" };
+        if cvars.get("r_textureStreaming").is_some() {
+            let _ = cvars.set("r_textureStreaming", val);
+        } else {
+            let _ = cvars.set_with_flags("r_textureStreaming", val, CvarFlags::ARCHIVE);
+        }
+        self.update_preset_from_options(cvars);
+    }
+
+    /// Sets `r_textureVramBudgetMb` (`0` = Auto from hardware tier, or explicit MiB) and updates
+    /// the active preset state (`ET Gold` / `Classic` / `Custom`, `#18`).
+    pub fn set_texture_vram_budget_mb(&mut self, budget_mb: u32, cvars: &mut CvarRegistry) {
+        self.texture_vram_budget_mb = sanitize_texture_vram_budget_mb(budget_mb as i32);
+        let val = self.texture_vram_budget_mb.to_string();
+        if cvars.get("r_textureVramBudgetMb").is_some() {
+            let _ = cvars.set("r_textureVramBudgetMb", &val);
+        } else {
+            let _ = cvars.set_with_flags("r_textureVramBudgetMb", &val, CvarFlags::ARCHIVE);
+        }
         self.update_preset_from_options(cvars);
     }
 
@@ -1899,6 +1944,46 @@ fn render_graphics_tab(
                     {
                         draft.set_graduated_pbr_sidecars(sidecars, cvars);
                     }
+                    ui.end_row();
+
+                    ui.label("HD Texture Streaming").on_hover_text(
+                        "Stream distant HD textures at lower mips within a VRAM budget \
+                         (r_textureStreaming, r_textureVramBudgetMb)",
+                    );
+                    let auto_mb = hardware_profile.map_or(1024, |hp| {
+                        hp.recommendation.tier.auto_texture_vram_budget_mb()
+                    });
+                    let budget_label = |mb: u32| -> String {
+                        if mb == 0 {
+                            format!("Auto ({auto_mb} MiB)")
+                        } else {
+                            format!("{mb} MiB")
+                        }
+                    };
+                    ui.horizontal_wrapped(|ui| {
+                        let mut streaming = draft.texture_streaming;
+                        if ui
+                            .checkbox(&mut streaming, "Distance mip streaming")
+                            .changed()
+                        {
+                            draft.set_texture_streaming(streaming, cvars);
+                        }
+                        ui.add_enabled_ui(draft.texture_streaming, |ui| {
+                            let mut budget = draft.texture_vram_budget_mb;
+                            egui::ComboBox::from_id_salt("settings_gfx_vram_budget_combo")
+                                .selected_text(budget_label(budget))
+                                .show_ui(ui, |ui| {
+                                    for &opt in TEXTURE_VRAM_BUDGET_OPTIONS_MB {
+                                        if ui
+                                            .selectable_value(&mut budget, opt, budget_label(opt))
+                                            .changed()
+                                        {
+                                            draft.set_texture_vram_budget_mb(budget, cvars);
+                                        }
+                                    }
+                                });
+                        });
+                    });
                     ui.end_row();
                 });
         });
@@ -4301,6 +4386,29 @@ seta cl_guid "ABCDEF"
         draft.apply_preset(GraphicsPreset::EtGold, &mut cvars);
         assert_eq!(draft.preset, GraphicsPreset::EtGold);
         assert_eq!(draft.graduated, GraduatedEnhancements::et_gold());
+        assert!(draft.texture_streaming);
+        assert_eq!(draft.texture_vram_budget_mb, 0);
+
+        // Tweaking Texture Streaming / VRAM Budget switches ET Gold -> Custom -> ET Gold (#18).
+        draft.set_texture_vram_budget_mb(512, &mut cvars);
+        assert_eq!(draft.preset, GraphicsPreset::Custom);
+        assert_eq!(cvars.get_i32("r_textureVramBudgetMb"), Some(512));
+        draft.set_texture_vram_budget_mb(0, &mut cvars);
+        assert_eq!(draft.preset, GraphicsPreset::EtGold);
+        draft.set_texture_streaming(false, &mut cvars);
+        assert_eq!(draft.preset, GraphicsPreset::Custom);
+        assert_eq!(cvars.get_bool("r_textureStreaming"), Some(false));
+        draft.set_texture_streaming(true, &mut cvars);
+        assert_eq!(draft.preset, GraphicsPreset::EtGold);
+        assert_eq!(cvars.get_i32("cg_fov"), Some(105));
+
+        // Applying Classic turns streaming off and keeps Classic preset detection intact.
+        draft.apply_preset(GraphicsPreset::Classic, &mut cvars);
+        assert_eq!(draft.preset, GraphicsPreset::Classic);
+        assert!(!draft.texture_streaming);
+        assert_eq!(draft.texture_vram_budget_mb, 0);
+        assert_eq!(cvars.get_bool("r_textureStreaming"), Some(false));
+        assert_eq!(cvars.get_i32("r_textureVramBudgetMb"), Some(0));
     }
 
     #[test]

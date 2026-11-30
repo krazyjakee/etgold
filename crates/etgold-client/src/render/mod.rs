@@ -66,7 +66,9 @@ pub use gamemodels::{
     MiscGameModel, ModelLodSettings, ModelLods, extract_misc_gamemodels, spawn_md3_lod_model,
 };
 pub use image_quality::{
-    BrightnessSettings, RenderCvarState, TextureFilterMode, TextureLoadFlags, TextureQuality,
+    BrightnessSettings, MipFilterMode, NormalMipLengths, RenderCvarState, TextureFilterMode,
+    TextureLoadFlags, TextureQuality, TextureStreamingState, TextureStreamingStats,
+    update_texture_streaming_system,
 };
 pub use lighting::{
     DEFAULT_LIGHTMAP_OVERBRIGHT, LightgridLit, LightgridTemplate, MAX_STATIC_POINT_LIGHTS,
@@ -166,6 +168,7 @@ impl Plugin for EtRenderPlugin {
             .init_resource::<LoadedMapAssets>()
             .init_resource::<AreaMask>()
             .init_resource::<TextureCache>()
+            .init_resource::<TextureStreamingState>()
             .init_resource::<Q3MaterialAnimations>()
             .init_resource::<LightmapDebugState>()
             .init_resource::<CrosshairShaderInfo>()
@@ -328,6 +331,8 @@ impl Plugin for EtRenderPlugin {
                     flares::update_flares_system,
                     // Skips models the PVS pass just hid.
                     gamemodels::update_model_lods_system.after(pvs_visibility_system),
+                    // Distance/PVS-aware HD texture mip streaming & smooth LOD transitions (#18).
+                    image_quality::update_texture_streaming_system.after(pvs_visibility_system),
                 )
                     .after(TransformSystems::Propagate)
                     .before(VisibilitySystems::VisibilityPropagate),
