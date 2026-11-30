@@ -582,6 +582,31 @@ pub fn mod_fs_game(dir: Option<&str>) -> &str {
         .unwrap_or(crate::net_features::sysinfo::BASE_GAME)
 }
 
+fn mod_entry_layout_job(
+    entry: &ModEntry,
+    font_id: egui::FontId,
+    default_color: egui::Color32,
+) -> egui::text::LayoutJob {
+    let plain_format = |color| egui::TextFormat {
+        font_id: font_id.clone(),
+        color,
+        ..Default::default()
+    };
+    let clean_desc = strip_colors(&entry.description);
+    let clean_trimmed = clean_desc.trim();
+    if entry.description.eq_ignore_ascii_case(&entry.dir) || clean_trimmed.is_empty() {
+        let mut job = egui::text::LayoutJob::default();
+        job.append(&entry.dir, 0.0, plain_format(default_color));
+        return job;
+    }
+
+    let mut job = quake_colored_layout_job(&entry.description, font_id.clone(), default_color);
+    if !clean_trimmed.eq_ignore_ascii_case(&entry.dir) {
+        job.append(&format!(" ({})", entry.dir), 0.0, plain_format(default_color));
+    }
+    job
+}
+
 /// Quit confirmation (`ui/quit.menu`) and Mods (`ui/mods.menu`) windows.
 fn render_pregame_dialogs(
     ctx: &egui::Context,
@@ -674,19 +699,29 @@ fn render_pregame_dialogs(
                     .max_height(180.0)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
+                        let font_id = egui::TextStyle::Button.resolve(ui.style());
                         let base = crate::net_features::sysinfo::BASE_GAME;
                         let base_selected = pregame.selected_mod.is_none();
-                        let base_label = format!("Wolfenstein: Enemy Territory ({base})");
+                        let base_color = if base_selected {
+                            egui_colors::ET_TEXT_HOVER
+                        } else {
+                            egui_colors::ET_TEXT_BUTTON
+                        };
+                        let base_text = format!("Wolfenstein: Enemy Territory ({base})");
+                        let base_label = egui::RichText::new(base_text)
+                            .font(font_id.clone())
+                            .color(base_color);
                         if ui.selectable_label(base_selected, base_label).clicked() {
                             pregame.selected_mod = None;
                         }
                         for m in &pregame.mods {
                             let selected = pregame.selected_mod.as_deref() == Some(m.dir.as_str());
-                            let label = if m.description.eq_ignore_ascii_case(&m.dir) {
-                                m.dir.clone()
+                            let text_color = if selected {
+                                egui_colors::ET_TEXT_HOVER
                             } else {
-                                format!("{} ({})", m.description, m.dir)
+                                egui_colors::ET_TEXT_BUTTON
                             };
+                            let label = mod_entry_layout_job(m, font_id.clone(), text_color);
                             if ui.selectable_label(selected, label).clicked() {
                                 pregame.selected_mod = Some(m.dir.clone());
                             }
@@ -4622,6 +4657,46 @@ mod tests {
         );
         assert_eq!(mod_fs_game(None), "etmain");
         assert_eq!(mod_fs_game(Some("legacy")), "legacy");
+    }
+
+    #[test]
+    fn mod_entry_layout_job_parses_quake_color_codes_and_resets_dir_suffix() {
+        let default_col = egui_colors::ET_TEXT_BUTTON;
+        let font = egui::FontId::proportional(13.0);
+        let legacy = ModEntry {
+            dir: "legacy".to_owned(),
+            description: "^1ET^7: LEGACY^1 -^7 legacy mod".to_owned(),
+        };
+        let job = mod_entry_layout_job(&legacy, font.clone(), default_col);
+        assert_eq!(job.text, "ET: LEGACY - legacy mod (legacy)");
+        assert!(!job.text.contains('^'));
+        assert_eq!(job.sections.len(), 5);
+        assert_ne!(job.sections[0].format.color, default_col);
+        assert_eq!(job.sections[1].format.color, default_col);
+        assert_ne!(job.sections[2].format.color, default_col);
+        assert_eq!(job.sections[3].format.color, default_col);
+        assert_eq!(job.sections[4].format.color, default_col);
+
+        // Trailing non-white color in description must not bleed into the `(dir)` suffix.
+        let trailing = ModEntry {
+            dir: "custom".to_owned(),
+            description: "^2Cool Mod".to_owned(),
+        };
+        let job = mod_entry_layout_job(&trailing, font.clone(), default_col);
+        assert_eq!(job.text, "Cool Mod (custom)");
+        assert_eq!(job.sections.len(), 2);
+        assert_ne!(job.sections[0].format.color, default_col);
+        assert_eq!(job.sections[1].format.color, default_col);
+
+        // Directory-only entry without a separate description omits redundant `(dir)`.
+        let plain = ModEntry {
+            dir: "etmain_custom_disabled".to_owned(),
+            description: "etmain_custom_disabled".to_owned(),
+        };
+        let job = mod_entry_layout_job(&plain, font, default_col);
+        assert_eq!(job.text, "etmain_custom_disabled");
+        assert_eq!(job.sections.len(), 1);
+        assert_eq!(job.sections[0].format.color, default_col);
     }
 
     #[test]
