@@ -1877,6 +1877,18 @@ fn render_graphics_tab(
                     }
                     ui.end_row();
 
+                    ui.label("Foliage Sway").on_hover_text(
+                        "Wind sway & sun backlight on plants and banners (r_expFoliage)",
+                    );
+                    let mut foliage = draft.graduated.foliage;
+                    if ui
+                        .checkbox(&mut foliage, "Wind sway on plants & banners")
+                        .changed()
+                    {
+                        draft.set_graduated_foliage(foliage, cvars);
+                    }
+                    ui.end_row();
+
                     ui.label("Alpha-Cutout Sun Shadows").on_hover_text(
                         "Alpha-cutout foliage & fence sun shadows (r_expAlphaShadows)",
                     );

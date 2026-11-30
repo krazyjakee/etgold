@@ -24,7 +24,7 @@ The **Visual Lab** (`Options -> SYSTEM -> Visual Lab`) provides strictly **opt-i
 | `#192` | `r_expMicroDetail`, `r_expMicroDetailStrength` | `0`, `0.45` | Yes | World-space triplanar close-up grain & relief on natural organic surfaces (bark/trunks, rocks, snow, dirt), matte-gated & distance/derivative-faded; skips crafted metal/doors/trim/panels, decals, signs, water & glass |
 | `#193` | `r_expMultiScaleNormals`, `r_expPom` | `0`, `0` | Reload / Yes | Multi-scale normals: generated at map load, capped at `1024px`. POM applies live: height maps generated lazily (4 per frame) only while POM is on; opaque static walls only, grazing/distance fade |
 | `#194` | `r_expWeatherSurfaces` | `0` | Yes | Inert unless active `Rain`/`Snow` weather & valid `SkyCeilingMap` |
-| `#195` | `r_expFoliage` | `0` | Yes | Strictly excludes opaque solid brushwork (even if named `grass`/`tree`); only rewrites batches visible last frame within `2048u` of a camera |
+| `#195` | `r_expFoliage` | `1` (graduated into ET Gold) | Yes | Strictly excludes opaque solid brushwork (even if named `grass`/`tree`); only rewrites batches visible last frame within `2048u` of a camera |
 | `#196` | `r_expWaterDepth`, `r_expUnderwaterFx` | `0`, `0` | Yes | Derives absorption tint from map `waterfogvars`; falls back without depth prepass; `r_waterQuality 0` disables depth water & caustics. Underwater lens ripple is a refraction post-process (`underwater_ripple.wgsl`), off at `r_waterQuality 0` / Classic / toggle off; underwater detection doesn't need `waterfogvars` |
 | `#197` | `r_expSsr` | `0` | Yes | Strict roughness cutoff keeps matte custom textures matte |
 | `#198` | `r_expAaMode`, `r_expSharpen` | `inherit`, `0.00` | Yes | Map-agnostic screen-space SMAA / TAA + CAS |
