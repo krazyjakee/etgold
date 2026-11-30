@@ -50,14 +50,14 @@ use super::lighting::{
 };
 use super::material::{
     Q3_MAX_STAGE_LAYERS, Q3_META_ALLOW_FOLIAGE_SWAY, Q3EnhancedMaterial, Q3LightingModel,
-    Q3MaterialAnimation, Q3MaterialAnimations, Q3MaterialBuildInputs, Q3StageAnimation,
-    VertexColorEncoding, build_q3_enhanced_material, compute_exp_meta_flags,
-    generate_multiscale_height_map, is_fog_only_shader, lighting_model, map_alpha_mode,
-    map_cull_mode, material_is_unlit, plan_stage_layers, primary_diffuse_stage,
-    procedural_normal_rgba, procedural_roughness_rgba, repeating_linear_sampler,
-    shader_uses_lightmap, stage_texture_frames, standard_pbr_scalars,
+    Q3MaterialAnimation, Q3MaterialAnimations, Q3MaterialBuildInputs, Q3PbrSidecarInputs,
+    Q3StageAnimation, VertexColorEncoding, build_q3_enhanced_material_with_pbr,
+    compose_metallic_roughness_sidecars, compute_exp_meta_flags, generate_multiscale_height_map,
+    is_fog_only_shader, lighting_model, map_alpha_mode, map_cull_mode, material_is_unlit,
+    plan_stage_layers, primary_diffuse_stage, procedural_normal_rgba, procedural_roughness_rgba,
+    repeating_linear_sampler, shader_uses_lightmap, stage_texture_frames, standard_pbr_scalars,
 };
-use super::models::HasModelDeform;
+use super::models::{HasModelDeform, ensure_valid_mesh_tangents, fallback_orthogonal_tangent};
 use super::multiview::MULTIVIEW_SCENE_LAYER;
 use super::presets::RenderSettings;
 use super::shader_remap::ShaderRemapState;
@@ -68,6 +68,7 @@ pub use super::visual_lab::alpha_shadows::AlphaCutoutShadowBatch;
 use super::visual_lab::alpha_shadows::{
     compute_batch_bounds_sphere, is_alpha_cutout_shadow_eligible,
 };
+use super::visual_lab::assets::{CosmeticSidecarPacks, resolve_cosmetic_sidecar_with_packs};
 use super::visual_lab::tinted_glass::{
     TintedGlassProjections, evaluate_tinted_glass_color, extract_tinted_glass_projections,
     is_translucent_glass_shader,
@@ -78,7 +79,6 @@ use super::visual_lab::water_waves::{
 };
 use super::visual_lab::{
     VisualLabConfig, VisualLabFoliageSway, VisualLabRuntimeAssets, adaptive_patch_subdivisions,
-    resolve_cosmetic_sidecar_image,
 };
 use super::weapons::WeaponAssetCache;
 use crate::ui::CvarStore;
@@ -547,9 +547,25 @@ struct CachedImage {
     generation: u32,
 }
 
+#[derive(Clone)]
+struct CachedRoughness {
+    handle: Handle<Image>,
+    /// `true` when an authored `_m` or `_orm` sidecar supplied the metallic channel (`#14`).
+    has_authored_metallic: bool,
+    /// [`TextureCache::generation`] of the last lookup.
+    generation: u32,
+}
+
+#[derive(Clone)]
+struct CachedOptionalImage {
+    handle: Option<Handle<Image>>,
+    /// [`TextureCache::generation`] of the last lookup.
+    generation: u32,
+}
+
 /// Cache of decoded VFS diffuse textures, drop-in/procedural normal maps, roughness maps,
-/// height maps (`#193`), local cosmetic PBR sidecars (`#202`), and the procedural missing-texture
-/// checkerboard fallback.
+/// height maps (`#193`), indirect AO maps (`#14`), local cosmetic PBR sidecars (`#202`, `#14`),
+/// and the procedural missing-texture checkerboard fallback.
 ///
 /// Textures get CPU mip chains and `r_picmip` downscaling (#64) according to
 /// [`TextureCache::quality`] and the per-shader [`TextureLoadFlags`]. Their pixels live only on
@@ -563,8 +579,9 @@ struct CachedImage {
 pub struct TextureCache {
     diffuse: HashMap<(String, bool, TextureLoadFlags), CachedDiffuse>,
     normals: HashMap<String, CachedImage>,
-    roughness: HashMap<(String, u8, u8, MaterialClass), CachedImage>,
+    roughness: HashMap<(String, u8, u8, MaterialClass), CachedRoughness>,
     heights: HashMap<String, CachedImage>,
+    occlusions: HashMap<String, CachedOptionalImage>,
     /// Negative cache (#211): VFS image paths known to be absent (missing textures and `_n` /
     /// `_r` override probes), so they are not probed again with every extension.
     missing_paths: HashSet<String>,
@@ -575,6 +592,11 @@ pub struct TextureCache {
     multiscale_normals: bool,
     /// Visual Lab (`#202`): optional local cosmetic PBR sidecar root (`<homepath>/etgold_pbr`).
     sidecar_root: Option<std::path::PathBuf>,
+    /// Optional cosmetic PBR `.pk3` sidecar packs mounted outside `etgold_vfs::Vfs` (`#14`).
+    sidecar_packs: Option<Arc<CosmeticSidecarPacks>>,
+    /// Last discovered `(path, byte_len)` signature for `sidecar_packs` so `.pk3`s without PBR
+    /// sidecars (e.g. diffuse-only HD packs) are not re-indexed or cache-invalidated on reload.
+    sidecar_packs_sig: Vec<(std::path::PathBuf, u64)>,
     /// Visual Lab (`#202`): count of cosmetic sidecar textures resolved on the current map.
     sidecar_hits: usize,
     /// Visual Lab (`#193`): whether POM is effectively enabled, i.e. whether POM-eligible
@@ -601,6 +623,7 @@ impl TextureCache {
         self.normals.clear();
         self.roughness.clear();
         self.heights.clear();
+        self.occlusions.clear();
         self.missing_paths.clear();
         self.epoch = self.epoch.wrapping_add(1);
     }
@@ -618,10 +641,18 @@ impl TextureCache {
         }
     }
 
-    /// Number of cached diffuse / normal / roughness / height entries.
+    /// Number of cached diffuse / normal / roughness / height / occlusion entries.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.diffuse.len() + self.normals.len() + self.roughness.len() + self.heights.len()
+        self.diffuse.len()
+            + self.normals.len()
+            + self.roughness.len()
+            + self.heights.len()
+            + self
+                .occlusions
+                .values()
+                .filter(|c| c.handle.is_some())
+                .count()
     }
 
     /// `true` when nothing is cached.
@@ -682,8 +713,12 @@ impl TextureCache {
             .retain(|_, c| c.generation == generation || (c.found && !only_cache_holds(&c.handle)));
         let keep = |c: &CachedImage| c.generation == generation || !only_cache_holds(&c.handle);
         self.normals.retain(|_, c| keep(c));
-        self.roughness.retain(|_, c| keep(c));
+        self.roughness
+            .retain(|_, c| c.generation == generation || !only_cache_holds(&c.handle));
         self.heights.retain(|_, c| keep(c));
+        self.occlusions.retain(|_, c| {
+            c.generation == generation || c.handle.as_ref().is_some_and(|h| !only_cache_holds(h))
+        });
         before - self.len()
     }
 
@@ -728,6 +763,7 @@ impl TextureCache {
             normals,
             roughness,
             heights,
+            occlusions,
             missing_paths,
             missing_fallback,
             sidecar_hits,
@@ -742,8 +778,19 @@ impl TextureCache {
         let image_gen = |c: &CachedImage| c.generation;
         let image_touch = |c: &mut CachedImage, g: u32| c.generation = g;
         merge(&mut self.normals, normals, image_gen, image_touch);
-        merge(&mut self.roughness, roughness, image_gen, image_touch);
+        merge(
+            &mut self.roughness,
+            roughness,
+            |c| c.generation,
+            |c, g| c.generation = g,
+        );
         merge(&mut self.heights, heights, image_gen, image_touch);
+        merge(
+            &mut self.occlusions,
+            occlusions,
+            |c| c.generation,
+            |c, g| c.generation = g,
+        );
         self.missing_paths.extend(missing_paths);
         if self.missing_fallback.is_none() {
             self.missing_fallback = missing_fallback;
@@ -752,19 +799,67 @@ impl TextureCache {
     }
 
     /// Configures Visual Lab PBR generation & local cosmetic sidecar options for the next map load.
+    ///
+    /// When `sidecar_root` is `<homepath>/etgold_pbr`, also discovers optional cosmetic PBR `.pk3`
+    /// packs under `<homepath>/etgold-packs/{etgold-pbr,etgold-hd}/installed/` strictly outside
+    /// `etgold_vfs::Vfs` (`#14`). Loose files under `sidecar_root` always take precedence.
     pub fn configure_visual_lab(
         &mut self,
         multiscale_normals: bool,
         sidecar_root: Option<std::path::PathBuf>,
     ) {
-        if self.multiscale_normals != multiscale_normals || self.sidecar_root != sidecar_root {
+        let next_sig = sidecar_root
+            .as_deref()
+            .map(CosmeticSidecarPacks::discover_signature_from_sidecar_root)
+            .unwrap_or_default();
+        let packs_changed = next_sig != self.sidecar_packs_sig;
+
+        if self.multiscale_normals != multiscale_normals
+            || self.sidecar_root != sidecar_root
+            || packs_changed
+        {
             self.normals.clear();
             self.roughness.clear();
             self.heights.clear();
+            self.occlusions.clear();
             self.multiscale_normals = multiscale_normals;
+            self.sidecar_packs = if next_sig.is_empty() {
+                None
+            } else {
+                sidecar_root
+                    .as_deref()
+                    .and_then(CosmeticSidecarPacks::from_sidecar_root)
+            };
+            self.sidecar_packs_sig = next_sig;
             self.sidecar_root = sidecar_root;
         }
         self.sidecar_hits = 0;
+    }
+
+    /// Explicitly mounts cosmetic PBR `.pk3` sidecar packs (outside `Vfs`), invalidating cached
+    /// PBR maps so subsequent lookups resolve from `packs` (`#14`).
+    pub fn set_sidecar_packs(&mut self, packs: Option<Arc<CosmeticSidecarPacks>>) {
+        self.normals.clear();
+        self.roughness.clear();
+        self.heights.clear();
+        self.occlusions.clear();
+        self.sidecar_packs_sig = packs
+            .as_deref()
+            .map(|p| p.signature().to_vec())
+            .unwrap_or_default();
+        self.sidecar_packs = packs;
+    }
+
+    fn resolve_sidecar(&self, base_key: &str, suffix: &str) -> Option<RgbaImage> {
+        if self.sidecar_root.is_none() && self.sidecar_packs.is_none() {
+            return None;
+        }
+        resolve_cosmetic_sidecar_with_packs(
+            self.sidecar_root.as_deref(),
+            self.sidecar_packs.as_deref(),
+            base_key,
+            suffix,
+        )
     }
 
     /// Sets whether POM is effectively enabled (`#193`): only then do POM-eligible materials get
@@ -1145,15 +1240,15 @@ impl TextureCache {
         found_handle
     }
 
-    /// Picmips a `_h` height sidecar and uploads it as a 1-channel `R8Unorm` mip-mapped image
-    /// (#362).
-    fn upload_sidecar_height<S: ImageSink + ?Sized>(
+    /// Picmips a single-channel cosmetic sidecar (`_h` height or `_ao`/`_orm` R-channel occlusion)
+    /// and uploads its red channel as a linear `R8Unorm` mip-mapped image (`#362`, `#14`).
+    fn upload_sidecar_r8<S: ImageSink + ?Sized>(
         &self,
         images: &mut S,
-        sidecar_h: RgbaImage,
+        sidecar: RgbaImage,
     ) -> Handle<Image> {
         let rgba = apply_picmip(
-            sidecar_h,
+            sidecar,
             TextureLoadFlags::default().picmip_levels(&self.quality),
         );
         let (w, h) = rgba.dimensions();
@@ -1209,13 +1304,11 @@ impl TextureCache {
             return Some(cached.handle.clone());
         }
 
-        // Prefer local Visual Lab cosmetic PBR sidecar (`<homepath>/etgold_pbr/<path>_n.*`, #202),
-        // then VFS drop-in override `<path>_n.<ext>`, then class-tuned multi-scale procedural.
+        // Prefer local Visual Lab cosmetic PBR sidecar (`<homepath>/etgold_pbr/<path>_n.*` or
+        // cosmetic PBR `.pk3` packs, #202, #14), then VFS drop-in override `<path>_n.<ext>`,
+        // then class-tuned multi-scale procedural.
         let override_base = format!("{base_key}_n");
-        let sidecar_n = self
-            .sidecar_root
-            .as_deref()
-            .and_then(|root| resolve_cosmetic_sidecar_image(root, &base_key, "_n"));
+        let sidecar_n = self.resolve_sidecar(&base_key, "_n");
         if sidecar_n.is_some() {
             self.sidecar_hits += 1;
         }
@@ -1247,13 +1340,10 @@ impl TextureCache {
                 }
             };
             if self.multiscale_normals && want_height && !self.heights.contains_key(&base_key) {
-                let sidecar_h = self
-                    .sidecar_root
-                    .as_deref()
-                    .and_then(|root| resolve_cosmetic_sidecar_image(root, &base_key, "_h"));
+                let sidecar_h = self.resolve_sidecar(&base_key, "_h");
                 let h_handle = if let Some(sidecar_h) = sidecar_h {
                     self.sidecar_hits += 1;
-                    self.upload_sidecar_height(images, sidecar_h)
+                    self.upload_sidecar_r8(images, sidecar_h)
                 } else {
                     let height_img = generate_multiscale_height_map(rgba);
                     images.add_image(self.with_mips(height_img))
@@ -1287,8 +1377,8 @@ impl TextureCache {
         Some(handle)
     }
 
-    /// Loads an optional cosmetic height map (`_h` sidecar `#202`, or multi-scale height `#193`)
-    /// as a 1-channel `R8Unorm` texture (#362).
+    /// Loads an optional cosmetic height map (`_h` sidecar `#202`/`#14`, or multi-scale height
+    /// `#193`) as a 1-channel `R8Unorm` texture (#362).
     pub fn load_or_generate_height<S: ImageSink + ?Sized>(
         &mut self,
         vfs: &Vfs,
@@ -1302,13 +1392,9 @@ impl TextureCache {
             cached.generation = generation;
             return Some(cached.handle.clone());
         }
-        if let Some(sidecar_h) = self
-            .sidecar_root
-            .as_deref()
-            .and_then(|root| resolve_cosmetic_sidecar_image(root, &base_key, "_h"))
-        {
+        if let Some(sidecar_h) = self.resolve_sidecar(&base_key, "_h") {
             self.sidecar_hits += 1;
-            let handle = self.upload_sidecar_height(images, sidecar_h);
+            let handle = self.upload_sidecar_r8(images, sidecar_h);
             self.heights.insert(
                 base_key,
                 CachedImage {
@@ -1373,60 +1459,70 @@ impl TextureCache {
         metallic: f32,
         material_class: MaterialClass,
     ) -> Option<Handle<Image>> {
+        self.load_or_generate_roughness_with_meta(
+            vfs,
+            images,
+            texture_path,
+            diffuse_rgba,
+            base_roughness,
+            metallic,
+            material_class,
+        )
+        .map(|(handle, _)| handle)
+    }
+
+    /// Class-aware metallic-roughness loader returning `(handle, has_authored_metallic)` (`#14`).
+    ///
+    /// Independently resolves cosmetic `_orm` (packed `R = AO`, `G = Roughness`, `B = Metallic`),
+    /// `_r` (roughness), and `_m` (metallic) sidecars (plus VFS `<base>_r` overrides), falling
+    /// back to procedural roughness or metallic for whichever channel is not overridden. When
+    /// `_orm` is present, its `R` channel also populates the indirect occlusion cache unless an
+    /// explicit `_ao` sidecar overrides it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn load_or_generate_roughness_with_meta<S: ImageSink + ?Sized>(
+        &mut self,
+        vfs: &Vfs,
+        images: &mut S,
+        texture_path: &str,
+        diffuse_rgba: Option<&RgbaImage>,
+        base_roughness: f32,
+        metallic: f32,
+        material_class: MaterialClass,
+    ) -> Option<(Handle<Image>, bool)> {
         let base_key = normalize_shader_name(texture_path);
         let cache_key = roughness_key(base_key.clone(), base_roughness, metallic, material_class);
         let generation = self.generation;
         if let Some(cached) = self.roughness.get_mut(&cache_key) {
             cached.generation = generation;
-            return Some(cached.handle.clone());
+            return Some((cached.handle.clone(), cached.has_authored_metallic));
         }
 
-        let override_base = format!("{base_key}_r");
-        let sidecar_r = self
-            .sidecar_root
-            .as_deref()
-            .and_then(|root| resolve_cosmetic_sidecar_image(root, &base_key, "_r"));
-        let sidecar_m = self
-            .sidecar_root
-            .as_deref()
-            .and_then(|root| resolve_cosmetic_sidecar_image(root, &base_key, "_m"));
+        let sidecar_orm = self.resolve_sidecar(&base_key, "_orm");
+        let sidecar_r = self.resolve_sidecar(&base_key, "_r");
+        let sidecar_m = self.resolve_sidecar(&base_key, "_m");
+        if sidecar_orm.is_some() {
+            self.sidecar_hits += 1;
+        }
         if sidecar_r.is_some() {
             self.sidecar_hits += 1;
         }
         if sidecar_m.is_some() {
             self.sidecar_hits += 1;
         }
-        let override_rgba = match sidecar_r {
-            Some(img) => Some(img),
-            None => self.decode_vfs(vfs, &override_base),
-        };
-        let handle = if let Some(mut override_rgba) = override_rgba {
-            // Combine optional cosmetic `_m` metallic sidecar into glTF/Bevy B channel (#202).
-            if let Some(m_img) = sidecar_m {
-                let (rw, rh) = override_rgba.dimensions();
-                let m_resized = if m_img.dimensions() == (rw, rh) {
-                    m_img
-                } else {
-                    image::imageops::resize(&m_img, rw, rh, image::imageops::FilterType::Triangle)
-                };
-                for (r_px, m_px) in override_rgba.pixels_mut().zip(m_resized.pixels()) {
-                    r_px[2] = m_px[0];
-                }
-            }
-            let rgba = apply_picmip(
-                override_rgba,
-                TextureLoadFlags::default().picmip_levels(&self.quality),
-            );
-            let (w, h) = rgba.dimensions();
-            images.add_image(self.make_image_from_raw(
-                w,
-                h,
-                rgba.into_raw(),
-                TextureFormat::Rgba8Unorm,
-                false,
-                TextureLoadFlags::default(),
-            ))
+        let has_authored_metallic = sidecar_m.is_some() || sidecar_orm.is_some();
+
+        let vfs_r = if sidecar_r.is_none() && sidecar_orm.is_none() {
+            let override_base = format!("{base_key}_r");
+            self.decode_vfs(vfs, &override_base)
         } else {
+            None
+        };
+
+        let handle = if sidecar_orm.is_none()
+            && sidecar_r.is_none()
+            && sidecar_m.is_none()
+            && vfs_r.is_none()
+        {
             let decoded_fallback;
             let rgba = match diffuse_rgba {
                 Some(r) => r,
@@ -1445,16 +1541,120 @@ impl TextureCache {
                 false,
                 TextureLoadFlags::default(),
             ))
+        } else {
+            // Only synthesize procedural ORM pixels when an un-overridden channel needs them:
+            // - `_m` alone (no `_r`, `_orm`, or VFS `_r`) needs procedural roughness in G.
+            // - `_r` alone on a heuristic-metal shader (`metallic > 0.01`) needs procedural B.
+            let needs_proc_rough = sidecar_r.is_none() && sidecar_orm.is_none() && vfs_r.is_none();
+            let needs_proc_metal = sidecar_m.is_none()
+                && sidecar_orm.is_none()
+                && sidecar_r.is_some()
+                && metallic > 0.01;
+            let proc_orm = if needs_proc_rough || needs_proc_metal {
+                let decoded_fallback;
+                let source = match diffuse_rgba {
+                    Some(r) => Some(r),
+                    None => {
+                        decoded_fallback = self.decode_pbr_source(vfs, texture_path);
+                        decoded_fallback.as_ref()
+                    }
+                };
+                source.map(|rgba| {
+                    procedural_roughness_rgba(rgba, base_roughness, metallic, material_class)
+                })
+            } else {
+                None
+            };
+
+            let composed = compose_metallic_roughness_sidecars(
+                sidecar_orm.as_ref(),
+                sidecar_r.as_ref(),
+                sidecar_m.as_ref(),
+                vfs_r.as_ref(),
+                proc_orm
+                    .as_ref()
+                    .map(|(pw, ph, data)| (*pw, *ph, data.as_slice())),
+                base_roughness,
+                metallic,
+            );
+            let rgba = apply_picmip(
+                composed,
+                TextureLoadFlags::default().picmip_levels(&self.quality),
+            );
+            let (w, h) = rgba.dimensions();
+            let mr_handle = images.add_image(self.make_image_from_raw(
+                w,
+                h,
+                rgba.into_raw(),
+                TextureFormat::Rgba8Unorm,
+                false,
+                TextureLoadFlags::default(),
+            ));
+
+            // When `_orm` is present, wire its R channel as `occlusion_texture` (sharing the GPU
+            // image handle) unless an explicit `_ao` sidecar overrides it (`#14`).
+            if sidecar_orm.is_some() && !self.occlusions.contains_key(&base_key) {
+                let ao_handle = if let Some(sidecar_ao) = self.resolve_sidecar(&base_key, "_ao") {
+                    self.sidecar_hits += 1;
+                    self.upload_sidecar_r8(images, sidecar_ao)
+                } else {
+                    mr_handle.clone()
+                };
+                self.occlusions.insert(
+                    base_key,
+                    CachedOptionalImage {
+                        handle: Some(ao_handle),
+                        generation,
+                    },
+                );
+            }
+            mr_handle
         };
 
         self.roughness.insert(
             cache_key,
-            CachedImage {
+            CachedRoughness {
+                handle: handle.clone(),
+                has_authored_metallic,
+                generation,
+            },
+        );
+        Some((handle, has_authored_metallic))
+    }
+
+    /// Loads an optional cosmetic indirect ambient occlusion sidecar (`_ao`, or `_orm` R-channel
+    /// fallback) for `StandardMaterial::occlusion_texture` (`#14`).
+    pub fn load_occlusion_sidecar<S: ImageSink + ?Sized>(
+        &mut self,
+        images: &mut S,
+        texture_path: &str,
+    ) -> Option<Handle<Image>> {
+        let base_key = normalize_shader_name(texture_path);
+        let generation = self.generation;
+        if let Some(cached) = self.occlusions.get_mut(&base_key) {
+            cached.generation = generation;
+            return cached.handle.clone();
+        }
+        if self.sidecar_root.is_none() && self.sidecar_packs.is_none() {
+            return None;
+        }
+        let handle = if let Some(sidecar_ao) = self.resolve_sidecar(&base_key, "_ao") {
+            self.sidecar_hits += 1;
+            Some(self.upload_sidecar_r8(images, sidecar_ao))
+        } else if let Some(sidecar_orm) = self.resolve_sidecar(&base_key, "_orm") {
+            self.sidecar_hits += 1;
+            Some(self.upload_sidecar_r8(images, sidecar_orm))
+        } else {
+            None
+        };
+        self.occlusions.insert(
+            base_key,
+            CachedOptionalImage {
                 handle: handle.clone(),
                 generation,
             },
         );
-        Some(handle)
+        handle
     }
 
     /// Rebuilds a procedurally generated single-level map with a mip chain (filtered normals
@@ -1764,12 +1964,19 @@ fn sanitize_normal_et(n: glam::Vec3) -> glam::Vec3 {
 }
 
 #[inline]
-fn sanitize_tangent_bevy(t: [f32; 4]) -> [f32; 4] {
-    let w = if t[3].is_finite() { t[3] } else { 1.0 };
-    if t[0].is_finite() && t[1].is_finite() && t[2].is_finite() {
-        [t[0], t[1], t[2], w]
+fn sanitize_tangent_bevy(t: [f32; 4], normal: Vec3) -> [f32; 4] {
+    let dir = Vec3::new(t[0], t[1], t[2]);
+    let w = t[3];
+    if dir.is_finite()
+        && w.is_finite()
+        && w.abs() >= 0.5
+        && dir.length_squared() >= 1e-6
+        && dir.cross(normal).length_squared() >= 1e-6
+    {
+        let unit = dir.normalize();
+        [unit.x, unit.y, unit.z, if w < 0.0 { -1.0 } else { 1.0 }]
     } else {
-        [1.0, 0.0, 0.0, w]
+        fallback_orthogonal_tangent(normal)
     }
 }
 
@@ -2133,14 +2340,21 @@ impl MeshBatchBuilder {
             let uv0 = sanitize_uv(v.uv0);
             let p = et_to_bevy_pos(et_pos);
             let n = et_to_bevy_normal(et_norm);
+            let bevy_n = sanitize_normal_bevy(n);
             self.positions.push(p.to_array());
-            self.normals.push(sanitize_normal_bevy(n));
+            self.normals.push(bevy_n);
             self.uv0s.push(uv0.to_array());
             self.uv1s.push(self.lightmap_uv(v.uv1));
             self.colors.push(self.color_encoding.encode(v.color));
             self.capture_deform_vertex(et_pos, et_norm, uv0);
+            // `etgold_bsp::patch` computes `w = sign((N × T) · +dP/dv)` (`+V` bitangent),
+            // whereas Bevy's MikkTSpace (`Mesh::generate_tangents`) negates `w` so
+            // `B = w * (N × T)` aligns with `-dP/dv` (OpenGL `+Y`-up normal maps). Flip `w`
+            // so Bezier patches match planar/mesh BSP faces with zero seam inversion (#14).
+            let mut bevy_t = et_to_bevy_tangent(v.tangent);
+            bevy_t[3] = -bevy_t[3];
             self.tangents
-                .push(sanitize_tangent_bevy(et_to_bevy_tangent(v.tangent)));
+                .push(sanitize_tangent_bevy(bevy_t, Vec3::from_array(bevy_n)));
         }
 
         for tri in patch.indices.as_chunks::<3>().0 {
@@ -2212,9 +2426,9 @@ impl MeshBatchBuilder {
             if all_explicit {
                 mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, self.tangents);
             } else {
-                // Generate MikkTSpace tangents for procedural/drop-in normal mapping; tolerate
-                // degenerate triangles without panicking.
-                let _ = mesh.generate_tangents();
+                // Generate MikkTSpace tangents for procedural/drop-in normal mapping with
+                // orthogonal fallback for degenerate UVs/triangles (#14).
+                ensure_valid_mesh_tangents(&mut mesh);
                 if any_explicit
                     && let Some(VertexAttributeValues::Float32x4(generated)) =
                         mesh.attribute_mut(Mesh::ATTRIBUTE_TANGENT)
@@ -3165,6 +3379,10 @@ pub struct ShaderTextures {
     pub normal: Option<Handle<Image>>,
     /// Drop-in / procedural metallic-roughness map.
     pub roughness: Option<Handle<Image>>,
+    /// Optional cosmetic indirect ambient occlusion map (`_ao` or `_orm` R-channel, `#14`).
+    pub occlusion: Option<Handle<Image>>,
+    /// `true` when an authored `_m` or `_orm` sidecar supplied the metallic channel (`#14`).
+    pub has_authored_metallic: bool,
     /// Visual Lab height map.
     pub height: Option<Handle<Image>>,
     /// Procedural PBR maps were skipped because Bevy draws the surface unlit (#204).
@@ -3217,62 +3435,67 @@ pub fn load_shader_textures<S: ImageSink + ?Sized>(
     let wants_pbr =
         profile.procedural_normals && !def.pbr_hint.is_water && !is_fog_only_shader(def);
     let pbr_skipped_unlit = wants_pbr && !dynamic_model && material_is_unlit(def, has_lightmap);
-    let (normal, roughness, height) = if wants_pbr && !pbr_skipped_unlit {
-        // POM height maps (#193) only while POM is effectively on: with Visual Lab / POM off
-        // eligible materials are remembered and get their height map lazily on toggle-on.
-        let want_height = texture_cache.pom_heights()
-            && !dynamic_model
-            && (compute_exp_meta_flags(def, has_lightmap, diffuse_dims)
-                & super::material::Q3_META_ALLOW_POM)
-                != 0;
-        let (base_roughness, metallic, material_class) = (
-            def.pbr_hint.roughness,
-            def.pbr_hint.metallic,
-            def.pbr_hint.material_class,
-        );
-        // On a diffuse cache hit, decode the source once for every missing PBR map (#211).
-        let shared_source;
-        let source = match diffuse_rgba.as_deref() {
-            Some(rgba) => Some(rgba),
-            None if texture_cache.pbr_maps_missing_for_class(
+    let (normal, roughness, occlusion, has_authored_metallic, height) =
+        if wants_pbr && !pbr_skipped_unlit {
+            // POM height maps (#193) only while POM is effectively on: with Visual Lab / POM off
+            // eligible materials are remembered and get their height map lazily on toggle-on.
+            let want_height = texture_cache.pom_heights()
+                && !dynamic_model
+                && (compute_exp_meta_flags(def, has_lightmap, diffuse_dims)
+                    & super::material::Q3_META_ALLOW_POM)
+                    != 0;
+            let (base_roughness, metallic, material_class) = (
+                def.pbr_hint.roughness,
+                def.pbr_hint.metallic,
+                def.pbr_hint.material_class,
+            );
+            // On a diffuse cache hit, decode the source once for every missing PBR map (#211).
+            let shared_source;
+            let source = match diffuse_rgba.as_deref() {
+                Some(rgba) => Some(rgba),
+                None if texture_cache.pbr_maps_missing_for_class(
+                    diffuse_path,
+                    base_roughness,
+                    metallic,
+                    material_class,
+                    want_height,
+                ) =>
+                {
+                    shared_source = texture_cache.decode_pbr_source(vfs, diffuse_path);
+                    shared_source.as_ref()
+                }
+                None => None,
+            };
+            let n = texture_cache.load_or_generate_normal_for_class(
+                vfs,
+                images,
                 diffuse_path,
+                source,
+                material_class,
+                want_height,
+            );
+            let (r, has_m) = match texture_cache.load_or_generate_roughness_with_meta(
+                vfs,
+                images,
+                diffuse_path,
+                source,
                 base_roughness,
                 metallic,
                 material_class,
-                want_height,
-            ) =>
-            {
-                shared_source = texture_cache.decode_pbr_source(vfs, diffuse_path);
-                shared_source.as_ref()
-            }
-            None => None,
-        };
-        let n = texture_cache.load_or_generate_normal_for_class(
-            vfs,
-            images,
-            diffuse_path,
-            source,
-            material_class,
-            want_height,
-        );
-        let r = texture_cache.load_or_generate_roughness_for_class(
-            vfs,
-            images,
-            diffuse_path,
-            source,
-            base_roughness,
-            metallic,
-            material_class,
-        );
-        let h = if want_height {
-            texture_cache.load_or_generate_height(vfs, images, diffuse_path, source)
+            ) {
+                Some((handle, has_m)) => (Some(handle), has_m),
+                None => (None, false),
+            };
+            let ao = texture_cache.load_occlusion_sidecar(images, diffuse_path);
+            let h = if want_height {
+                texture_cache.load_or_generate_height(vfs, images, diffuse_path, source)
+            } else {
+                None
+            };
+            (n, r, ao, has_m, h)
         } else {
-            None
+            (None, None, None, false, None)
         };
-        (n, r, h)
-    } else {
-        (None, None, None)
-    };
 
     ShaderTextures {
         diffuse,
@@ -3281,6 +3504,8 @@ pub fn load_shader_textures<S: ImageSink + ?Sized>(
         layer_frames,
         normal,
         roughness,
+        occlusion,
+        has_authored_metallic,
         height,
         pbr_skipped_unlit,
     }
@@ -3382,21 +3607,33 @@ fn build_shader_material_for(
         );
     }
 
-    let mut mat = build_q3_enhanced_material(Q3MaterialBuildInputs {
-        shader: def,
-        diffuse_texture: textures.diffuse,
-        normal_texture: textures.normal,
-        roughness_texture: textures.roughness,
-        height_texture: textures.height,
-        diffuse_dims: textures.diffuse_dims,
-        has_lightmap,
-        settings,
-        layer_textures,
-    });
+    let mut mat = build_q3_enhanced_material_with_pbr(
+        Q3MaterialBuildInputs {
+            shader: def,
+            diffuse_texture: textures.diffuse,
+            normal_texture: textures.normal,
+            roughness_texture: textures.roughness,
+            height_texture: textures.height,
+            diffuse_dims: textures.diffuse_dims,
+            has_lightmap,
+            settings,
+            layer_textures,
+        },
+        Q3PbrSidecarInputs {
+            occlusion_texture: textures.occlusion,
+            has_authored_metallic_map: textures.has_authored_metallic,
+        },
+    );
     if textures.pbr_skipped_unlit {
         // Keep the scalars the (never sampled) procedural maps implied, so prepass / deferred
         // outputs stay bit-identical (#204).
-        let (roughness, metallic) = standard_pbr_scalars(def, has_lightmap, settings, true);
+        let (roughness, metallic) = standard_pbr_scalars(
+            def,
+            has_lightmap,
+            settings,
+            true,
+            textures.has_authored_metallic,
+        );
         mat.base.perceptual_roughness = roughness;
         mat.base.metallic = metallic;
     }
@@ -7988,6 +8225,368 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn pbr_sidecar_contracts_support_independent_m_ao_orm_and_pk3_packs() {
+        use std::io::Write;
+        let home =
+            std::env::temp_dir().join(format!("etgold_bsp_pbr_sidecars_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let etmain_tex = home.join("etmain/textures/wood");
+        let sidecar_root = home.join(crate::render::visual_lab::PBR_SIDECAR_SUBDIR);
+        let sidecar_tex = sidecar_root.join("textures/wood");
+        std::fs::create_dir_all(&etmain_tex).expect("etmain tex dir");
+        std::fs::create_dir_all(&sidecar_tex).expect("sidecar tex dir");
+
+        let save_png = |path: &std::path::Path, rgba: [u8; 4]| {
+            let img = RgbaImage::from_pixel(4, 4, image::Rgba(rgba));
+            img.save(path).expect("save png");
+        };
+        let encode_png = |rgba: [u8; 4]| -> Vec<u8> {
+            let img = RgbaImage::from_pixel(4, 4, image::Rgba(rgba));
+            let mut cur = std::io::Cursor::new(Vec::new());
+            img.write_to(&mut cur, ImageFormat::Png)
+                .expect("encode png");
+            cur.into_inner()
+        };
+
+        for name in [
+            "crate_m_only",
+            "crate_ao_only",
+            "crate_orm_only",
+            "crate_orm_ao",
+            "crate_pk3",
+        ] {
+            save_png(&etmain_tex.join(format!("{name}.png")), [140, 100, 70, 255]);
+        }
+
+        // Loose sidecars covering independent `_m`, `_ao`, `_orm`, and `_orm` + `_ao`.
+        save_png(
+            &sidecar_tex.join("crate_m_only_m.png"),
+            [230, 230, 230, 255],
+        );
+        save_png(
+            &sidecar_tex.join("crate_ao_only_ao.png"),
+            [160, 160, 160, 255],
+        );
+        save_png(
+            &sidecar_tex.join("crate_orm_only_orm.png"),
+            [175, 110, 240, 255],
+        );
+        save_png(
+            &sidecar_tex.join("crate_orm_ao_orm.png"),
+            [200, 120, 235, 255],
+        );
+        save_png(&sidecar_tex.join("crate_orm_ao_ao.png"), [95, 95, 95, 255]);
+
+        // Cosmetic PBR `.pk3` pack strictly outside VFS.
+        let pbr_pak = home.join("etgold-packs/etgold-pbr/installed/z_pbr_test.pk3");
+        std::fs::create_dir_all(pbr_pak.parent().expect("pak parent")).expect("pak dir");
+        {
+            let file = std::fs::File::create(&pbr_pak).expect("create pbr pk3");
+            let mut zw = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            zw.start_file("textures/wood/crate_pk3_m.png", opts)
+                .expect("start m");
+            zw.write_all(&encode_png([215, 215, 215, 255]))
+                .expect("write m");
+            zw.start_file("textures/wood/crate_pk3_ao.png", opts)
+                .expect("start ao");
+            zw.write_all(&encode_png([140, 140, 140, 255]))
+                .expect("write ao");
+            zw.finish().expect("finish pbr pk3");
+        }
+
+        let vfs =
+            Vfs::mount(etgold_vfs::VfsConfig::new(&home, &home, "etmain")).expect("mount vfs");
+        assert_eq!(
+            vfs.is_pak_path_active(&pbr_pak),
+            None,
+            "cosmetic PBR .pk3 must never mount into VFS"
+        );
+
+        let settings = RenderSettings::with_preset(crate::render::presets::VisualPreset::EtGold);
+        let mut cache = TextureCache::default();
+        cache.configure_visual_lab(false, Some(sidecar_root));
+        let mut images = Assets::<Image>::default();
+        let mut materials = Assets::<Q3EnhancedMaterial>::default();
+        let mut animations = Q3MaterialAnimations::default();
+
+        // 1. `_m` alone (without `_r`) on heuristic-dielectric wood texture.
+        let m_def = ShaderLibrary::default_for_texture("textures/wood/crate_m_only");
+        assert!(m_def.pbr_hint.metallic <= 0.01);
+        let m_mat_h = build_shader_material(
+            &m_def,
+            true,
+            &vfs,
+            &settings,
+            &mut cache,
+            &mut images,
+            &mut materials,
+            &mut animations,
+        );
+        let m_mat = materials.get(&m_mat_h).expect("m_only mat").clone();
+        assert!(
+            m_mat.base.metallic > 0.01,
+            "authored `_m` on dielectric wood must keep metallic scalar non-zero"
+        );
+        assert!(m_mat.base.occlusion_texture.is_none());
+        let mr_img = images
+            .get(
+                m_mat
+                    .base
+                    .metallic_roughness_texture
+                    .as_ref()
+                    .expect("mr texture"),
+            )
+            .expect("mr image");
+        let mr_px = mr_img.data.as_ref().expect("mr data");
+        assert!(mr_px[1] > 0, "procedural roughness G channel must remain");
+        assert_eq!(mr_px[2], 230, "authored `_m` must populate B channel");
+
+        // Second build hits cache and must still preserve `has_authored_metallic`.
+        let m_mat_h2 = build_shader_material(
+            &m_def,
+            true,
+            &vfs,
+            &settings,
+            &mut cache,
+            &mut images,
+            &mut materials,
+            &mut animations,
+        );
+        assert!(materials.get(&m_mat_h2).expect("cached mat").base.metallic > 0.01);
+
+        // 2. `_ao` alone binds `occlusion_texture` (`R8Unorm`) without changing metallic scalar.
+        let ao_def = ShaderLibrary::default_for_texture("textures/wood/crate_ao_only");
+        let ao_mat_h = build_shader_material(
+            &ao_def,
+            true,
+            &vfs,
+            &settings,
+            &mut cache,
+            &mut images,
+            &mut materials,
+            &mut animations,
+        );
+        let ao_mat = materials.get(&ao_mat_h).expect("ao_only mat");
+        assert_eq!(ao_mat.base.metallic, 0.0);
+        let ao_img = images
+            .get(ao_mat.base.occlusion_texture.as_ref().expect("ao texture"))
+            .expect("ao image");
+        assert_eq!(ao_img.texture_descriptor.format, TextureFormat::R8Unorm);
+        assert_eq!(ao_img.data.as_ref().expect("ao data")[0], 160);
+
+        // 3. Packed `_orm` binds both MR and shared occlusion handle, gating metallic non-zero.
+        let orm_def = ShaderLibrary::default_for_texture("textures/wood/crate_orm_only");
+        let orm_mat_h = build_shader_material(
+            &orm_def,
+            true,
+            &vfs,
+            &settings,
+            &mut cache,
+            &mut images,
+            &mut materials,
+            &mut animations,
+        );
+        let orm_mat = materials.get(&orm_mat_h).expect("orm mat");
+        assert!(orm_mat.base.metallic > 0.01);
+        assert_eq!(
+            orm_mat.base.occlusion_texture,
+            orm_mat.base.metallic_roughness_texture
+        );
+        let orm_img = images
+            .get(
+                orm_mat
+                    .base
+                    .metallic_roughness_texture
+                    .as_ref()
+                    .expect("orm texture"),
+            )
+            .expect("orm image");
+        assert_eq!(
+            &orm_img.data.as_ref().expect("orm data")[..4],
+            &[175, 110, 240, 255]
+        );
+
+        // 4. Explicit `_ao` overrides `_orm` R-channel for `occlusion_texture`.
+        let orm_ao_def = ShaderLibrary::default_for_texture("textures/wood/crate_orm_ao");
+        let orm_ao_mat_h = build_shader_material(
+            &orm_ao_def,
+            true,
+            &vfs,
+            &settings,
+            &mut cache,
+            &mut images,
+            &mut materials,
+            &mut animations,
+        );
+        let orm_ao_mat = materials.get(&orm_ao_mat_h).expect("orm+ao mat");
+        assert_ne!(
+            orm_ao_mat.base.occlusion_texture,
+            orm_ao_mat.base.metallic_roughness_texture
+        );
+        let explicit_ao = images
+            .get(
+                orm_ao_mat
+                    .base
+                    .occlusion_texture
+                    .as_ref()
+                    .expect("explicit ao"),
+            )
+            .expect("explicit ao image");
+        assert_eq!(
+            explicit_ao.texture_descriptor.format,
+            TextureFormat::R8Unorm
+        );
+        assert_eq!(explicit_ao.data.as_ref().expect("explicit ao data")[0], 95);
+
+        // 5. Cosmetic `.pk3` PBR sidecars load cleanly without touching VFS pure state.
+        let pk3_def = ShaderLibrary::default_for_texture("textures/wood/crate_pk3");
+        let pk3_mat_h = build_shader_material(
+            &pk3_def,
+            true,
+            &vfs,
+            &settings,
+            &mut cache,
+            &mut images,
+            &mut materials,
+            &mut animations,
+        );
+        let pk3_mat = materials.get(&pk3_mat_h).expect("pk3 mat");
+        assert!(pk3_mat.base.metallic > 0.01);
+        let pk3_mr = images
+            .get(
+                pk3_mat
+                    .base
+                    .metallic_roughness_texture
+                    .as_ref()
+                    .expect("pk3 mr"),
+            )
+            .expect("pk3 mr img");
+        assert_eq!(pk3_mr.data.as_ref().expect("pk3 mr data")[2], 215);
+        let pk3_ao = images
+            .get(pk3_mat.base.occlusion_texture.as_ref().expect("pk3 ao"))
+            .expect("pk3 ao img");
+        assert_eq!(pk3_ao.data.as_ref().expect("pk3 ao data")[0], 140);
+        assert!(vfs.referenced_paks().is_empty());
+
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn bsp_planar_mesh_and_patch_faces_share_consistent_bevy_tangent_handedness() {
+        use etgold_bsp::BspDrawVert;
+        let v = |p: [f32; 3], uv: [f32; 2]| BspDrawVert {
+            position: glam::Vec3::from_array(p),
+            uv0: glam::Vec2::from_array(uv),
+            uv1: glam::Vec2::ZERO,
+            normal: glam::Vec3::Z,
+            color: [255; 4],
+        };
+
+        // Planar / Mesh face facing +Z (Bevy +Y): +U = +X, +V = -Y (Bevy +Z), `-dP/dv = -Z`.
+        let tri_verts = vec![
+            v([0.0, 0.0, 0.0], [0.0, 1.0]),
+            v([64.0, 0.0, 0.0], [1.0, 1.0]),
+            v([64.0, 64.0, 0.0], [1.0, 0.0]),
+        ];
+        let (mut planar_bsp, mut planar_face) = mesh_face_map(tri_verts.clone(), vec![0, 1, 2]);
+        planar_face.face_type = FaceType::Planar;
+        planar_bsp.faces[0] = planar_face;
+
+        let (mesh_bsp, mesh_face) = mesh_face_map(tri_verts, vec![0, 1, 2]);
+
+        // 3x3 Bezier patch with the exact same spatial & UV orientation.
+        let mut patch_verts = Vec::with_capacity(9);
+        for r in 0..3 {
+            for c in 0..3 {
+                patch_verts.push(v(
+                    [c as f32 * 32.0, r as f32 * 32.0, 0.0],
+                    [c as f32 * 0.5, 1.0 - r as f32 * 0.5],
+                ));
+            }
+        }
+        let mut patch_bsp = two_cluster_map();
+        let patch_face = BspFace {
+            shader_num: 0,
+            fog_num: -1,
+            face_type: FaceType::Patch,
+            first_vert: 0,
+            num_verts: 9,
+            first_index: 0,
+            num_indexes: 0,
+            lightmap_num: -1,
+            lightmap_x: 0,
+            lightmap_y: 0,
+            lightmap_width: 0,
+            lightmap_height: 0,
+            lightmap_origin: glam::Vec3::ZERO,
+            lightmap_vecs: [glam::Vec3::ZERO; 3],
+            patch_width: 3,
+            patch_height: 3,
+        };
+        patch_bsp.draw_verts = patch_verts;
+        patch_bsp.faces = vec![patch_face];
+
+        for (label, bsp, face) in [
+            ("planar", &planar_bsp, &planar_face),
+            ("mesh", &mesh_bsp, &mesh_face),
+            ("patch", &patch_bsp, &patch_face),
+        ] {
+            let mut builder = MeshBatchBuilder {
+                want_tangents: true,
+                ..MeshBatchBuilder::default()
+            };
+            builder.append_face(bsp, 0, face);
+            let built = builder.build_mesh();
+            let Some(VertexAttributeValues::Float32x4(tangents)) =
+                built.attribute(Mesh::ATTRIBUTE_TANGENT)
+            else {
+                panic!("{label}: expected ATTRIBUTE_TANGENT");
+            };
+            assert!(!tangents.is_empty());
+            for &t in tangents {
+                let dir = Vec3::new(t[0], t[1], t[2]);
+                assert!((dir.length() - 1.0).abs() < 1e-4, "{label}: {t:?}");
+                assert!(dir.dot(Vec3::Y).abs() < 1e-4, "{label}: {t:?}");
+                assert!(dir.dot(Vec3::X) > 0.99, "{label}: T should align +X: {t:?}");
+                let bitangent = Vec3::Y.cross(dir) * t[3];
+                assert!(
+                    bitangent.dot(Vec3::NEG_Z) > 0.99,
+                    "{label}: B = w*(N×T) must align with -dP/dv (-Z), got {bitangent:?} (w={})",
+                    t[3]
+                );
+            }
+        }
+
+        // Degenerate zero-UV planar face still produces valid finite orthogonal fallback tangents.
+        let degen_verts = vec![
+            v([0.0, 0.0, 0.0], [0.0, 0.0]),
+            v([64.0, 0.0, 0.0], [0.0, 0.0]),
+            v([64.0, 64.0, 0.0], [0.0, 0.0]),
+        ];
+        let (degen_bsp, degen_face) = mesh_face_map(degen_verts, vec![0, 1, 2]);
+        let mut degen_builder = MeshBatchBuilder {
+            want_tangents: true,
+            ..MeshBatchBuilder::default()
+        };
+        degen_builder.append_face(&degen_bsp, 0, &degen_face);
+        let degen_mesh = degen_builder.build_mesh();
+        let Some(VertexAttributeValues::Float32x4(d_tangents)) =
+            degen_mesh.attribute(Mesh::ATTRIBUTE_TANGENT)
+        else {
+            panic!("degenerate planar face must still emit fallback tangents");
+        };
+        for &t in d_tangents {
+            let dir = Vec3::new(t[0], t[1], t[2]);
+            assert!(dir.is_finite() && t[3].is_finite());
+            assert!((dir.length() - 1.0).abs() < 1e-4);
+            assert!(dir.dot(Vec3::Y).abs() < 1e-4);
+            assert!((t[3].abs() - 1.0).abs() < 1e-4);
         }
     }
 }
