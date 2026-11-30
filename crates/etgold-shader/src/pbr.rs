@@ -101,23 +101,23 @@ impl MaterialClass {
     #[must_use]
     pub const fn normal_strength(self) -> f32 {
         match self {
-            Self::BareMetal => 0.65,
+            Self::BareMetal => 0.75,
             Self::Chrome => 0.30,
-            Self::PaintedArmor => 0.45,
-            Self::WeatheredConcrete => 0.85,
-            Self::RoughStone => 1.15,
-            Self::WetStone => 0.80,
-            Self::DryWood => 0.85,
-            Self::Snow => 0.40,
-            Self::Ice => 0.25,
-            Self::DirtSand => 0.90,
-            Self::GrassFoliage => 0.65,
-            Self::Cloth => 0.55,
+            Self::PaintedArmor => 0.55,
+            Self::WeatheredConcrete => 1.45,
+            Self::RoughStone => 1.65,
+            Self::WetStone => 1.10,
+            Self::DryWood => 1.25,
+            Self::Snow => 0.85,
+            Self::Ice => 0.30,
+            Self::DirtSand => 1.25,
+            Self::GrassFoliage => 0.75,
+            Self::Cloth => 0.65,
             Self::Glass => 0.10,
             Self::Water => 0.20,
             Self::Slime => 0.35,
             Self::Lava => 0.70,
-            Self::Generic => 0.75,
+            Self::Generic => 1.05,
         }
     }
 
@@ -125,22 +125,22 @@ impl MaterialClass {
     #[must_use]
     pub const fn cavity_ao_strength(self) -> f32 {
         match self {
-            Self::BareMetal => 0.22,
+            Self::BareMetal => 0.28,
             Self::Chrome => 0.10,
-            Self::PaintedArmor => 0.20,
-            Self::WeatheredConcrete => 0.30,
-            Self::RoughStone => 0.38,
-            Self::WetStone => 0.25,
-            Self::DryWood => 0.30,
-            Self::Snow => 0.18,
-            Self::Ice => 0.08,
-            Self::DirtSand => 0.32,
-            Self::GrassFoliage => 0.25,
-            Self::Cloth => 0.22,
+            Self::PaintedArmor => 0.25,
+            Self::WeatheredConcrete => 0.52,
+            Self::RoughStone => 0.58,
+            Self::WetStone => 0.35,
+            Self::DryWood => 0.45,
+            Self::Snow => 0.32,
+            Self::Ice => 0.10,
+            Self::DirtSand => 0.45,
+            Self::GrassFoliage => 0.32,
+            Self::Cloth => 0.28,
             Self::Glass | Self::Water => 0.0,
             Self::Slime => 0.10,
             Self::Lava => 0.15,
-            Self::Generic => 0.25,
+            Self::Generic => 0.36,
         }
     }
 }

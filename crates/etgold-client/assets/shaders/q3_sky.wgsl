@@ -485,16 +485,23 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
             color = vec4<f32>(mix(color.rgb, sky.fog.rgb, f), 1.0);
         }
 
-        // #201 Opt-in Visual Lab sky-to-fog horizon blending & q3map_sun halo.
+        // #201 Opt-in Visual Lab sky-to-fog horizon blending & cloud-veiled q3map_sun Mie halo.
         if (sky.flags & SKY_FLAG_EXP_ATMOSPHERE) != 0u {
-            let horizon_band = pow(1.0 - clamp(abs(dir.z) / 0.34, 0.0, 1.0), 2.2) * sky.exp_horizon.a;
-            color = vec4<f32>(mix(color.rgb, sky.exp_horizon.rgb, clamp(horizon_band, 0.0, 0.85)), 1.0);
+            let cloud_luma = dot(color.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+            let horizon_band = pow(1.0 - clamp(abs(dir.z) / 0.36, 0.0, 1.0), 2.1) * sky.exp_horizon.a;
+            color = vec4<f32>(mix(color.rgb, sky.exp_horizon.rgb, clamp(horizon_band, 0.0, 0.78)), 1.0);
 
             if sky.exp_sun.w > 0.001 {
                 let sun_dot = max(dot(dir, normalize(sky.exp_sun.xyz)), 0.0);
-                let mie_halo = pow(sun_dot, 22.0) * 0.24 + pow(sun_dot, 180.0) * 0.65;
-                let sun_disk = smoothstep(0.9985, 0.9996, sun_dot) * 1.4;
-                let halo = sky.exp_sun_color.rgb * (mie_halo + sun_disk) * sky.exp_sun.w;
+                // Cloud transmittance lets thin/bright cloud breaks transmit crisp HDR solar core
+                // while thicker overcast storm clouds diffuse the sun into glowing backlit silver-gold
+                // cloud rims instead of pasting a hard sticker circle over dark clouds.
+                let cloud_transmit = smoothstep(0.04, 0.38, cloud_luma);
+                let cloud_rim = mix(0.35, 1.15, cloud_transmit);
+                let mie_wide = pow(sun_dot, 9.0) * 0.11 + pow(sun_dot, 44.0) * 0.24;
+                let mie_tight = pow(sun_dot, 260.0) * 0.85 * mix(0.30, 1.15, cloud_transmit);
+                let sun_disk = smoothstep(0.9989, 0.9997, sun_dot) * 1.9 * mix(0.25, 1.15, cloud_transmit);
+                let halo = sky.exp_sun_color.rgb * (mie_wide * cloud_rim + mie_tight + sun_disk) * sky.exp_sun.w;
                 color = vec4<f32>(color.rgb + halo, 1.0);
             }
         }

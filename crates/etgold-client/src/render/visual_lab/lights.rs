@@ -116,6 +116,7 @@ impl<const K: usize> TopK<K> {
 #[derive(Default)]
 pub struct VisualLabLightsState {
     was_flicker: bool,
+    was_interior_lights: bool,
     shadowed: Vec<Entity>,
     volumetric: Vec<Entity>,
 }
@@ -208,6 +209,8 @@ pub fn update_visual_lab_lights_system(
     // query iterations.
     let need_map_scan = eff.light_flicker
         || state.was_flicker
+        || eff.interior_lights
+        || state.was_interior_lights
         || (viewer_pos.is_some() && (allow_shadows || allow_volumetric));
     if need_map_scan {
         let t = time.elapsed_secs();
@@ -218,6 +221,19 @@ pub fn update_visual_lab_lights_system(
             // to `RenderLayers::none()` when outside every active view's PVS (#369).
             let hidden = matches!(vis, Some(Visibility::Hidden))
                 || layers.is_some_and(|l| *l == RenderLayers::none());
+
+            // 0. Optional real-time warm interior diffuse spill onto lightmapped walls/steps.
+            let want_diffuse = eff.interior_lights && in_budget;
+            if light.affects_lightmapped_mesh_diffuse != want_diffuse {
+                light.affects_lightmapped_mesh_diffuse = want_diffuse;
+                if !eff.light_flicker {
+                    light.intensity = if want_diffuse {
+                        meta.base_intensity * 0.55
+                    } else {
+                        meta.base_intensity
+                    };
+                }
+            }
 
             // 1. Flame/torch organic flicker (#191): only visible, in-budget `is_fire` lights are
             //    modulated so hidden/PVS-culled/over-budget lights avoid per-frame `PointLight`
@@ -284,6 +300,7 @@ pub fn update_visual_lab_lights_system(
             }
         }
         state.was_flicker = eff.light_flicker;
+        state.was_interior_lights = eff.interior_lights;
     }
 
     let state = &mut *state;

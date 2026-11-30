@@ -985,6 +985,95 @@ pub fn compute_feature_notes(
             ),
         )
     });
+    push(
+        cfg.lightmap_ao > 0.001,
+        "Lightmapped SSAO + Cavity AO",
+        "r_expLightmapAo",
+        &|| {
+            (
+                Active,
+                format!("Strength {:.2} (48u SSAO + ORM cavity AO)", eff.lightmap_ao),
+            )
+        },
+    );
+    push(
+        cfg.hybrid_sun > 0.001,
+        "Hybrid CSM Sun + Baked GI",
+        "r_expHybridSun",
+        &|| {
+            if !inp.has_sun {
+                (Bypassed, "Auto-bypassed: map has no q3map_sun".to_owned())
+            } else if !inp.directional_shadows || inp.shadow_quality_zero {
+                (
+                    Bypassed,
+                    "Auto-bypassed: dynamic sun shadows are Off".to_owned(),
+                )
+            } else {
+                (
+                    Active,
+                    format!(
+                        "Strength {:.2} (shelter-masked outdoor CSM sun + cool sky GI)",
+                        eff.hybrid_sun
+                    ),
+                )
+            }
+        },
+    );
+    push(
+        cfg.material_realism,
+        "Material Realism",
+        "r_expMaterialRealism",
+        &|| {
+            (
+                Active,
+                "Snow crust/glints, concrete weathering, extended POM/micro-detail & foliage rim"
+                    .to_owned(),
+            )
+        },
+    );
+    push(
+        cfg.aerial_perspective > 0.001,
+        "Aerial Perspective Haze",
+        "r_expAerialPerspective",
+        &|| {
+            (
+                Active,
+                format!(
+                    "Strength {:.2} (distance/height scattering, fog-backed off)",
+                    eff.aerial_perspective
+                ),
+            )
+        },
+    );
+    push(
+        cfg.interior_lights,
+        "Warm Interior Point Lights",
+        "r_expInteriorLights",
+        &|| {
+            (
+                Active,
+                "Static BSP point lights illuminate nearby walls & doorways".to_owned(),
+            )
+        },
+    );
+    push(
+        cfg.tonemap != super::VisualLabTonemap::Inherit,
+        "Tonemapping Override",
+        "r_expTonemap",
+        &|| (Active, format!("Operator: {}", eff.tonemap.cvar_value())),
+    );
+    push(
+        (cfg.contrast - 1.0).abs() > 0.001,
+        "Filmic Contrast",
+        "r_expContrast",
+        &|| (Active, format!("Factor {:.2}", 1.0 + eff.contrast_delta)),
+    );
+    push(
+        (cfg.saturation - 1.0).abs() > 0.001,
+        "Post Saturation",
+        "r_expSaturation",
+        &|| (Active, format!("Factor {:.2}", 1.0 + eff.saturation_delta)),
+    );
     out
 }
 

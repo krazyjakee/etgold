@@ -39,7 +39,7 @@ pub const VISUAL_LAB_CVARS: &[(&str, &str)] = &[
     ("r_expMicroDetailStrength", "0.45"),
     // #193 / #15 / #13 Multi-scale normals (graduated) & POM (experimental opt-in)
     ("r_expMultiScaleNormals", "1"),
-    ("r_expPom", "0"),
+    ("r_expPom", "1"),
     // #194 / #13 SkyCeilingMap weather wetness / snow glint (graduated into ET Gold)
     ("r_expWeatherSurfaces", "1"),
     // #195 / #13 Foliage wind sway & backlight (graduated into ET Gold)
@@ -49,16 +49,16 @@ pub const VISUAL_LAB_CVARS: &[(&str, &str)] = &[
     ("r_expUnderwaterFx", "0"),
     // #197 Screen-space reflections (experimental opt-in)
     ("r_expSsr", "0"),
-    // #198 SMAA / TAA & CAS sharpening (experimental opt-in)
-    ("r_expAaMode", "inherit"),
-    ("r_expSharpen", "0.00"),
-    // #199 Adaptive Bezier patch tessellation (experimental opt-in)
-    ("r_expPatchSubdivisions", "0"),
+    // #198 SMAA & CAS sharpening (graduated into ET Gold Crisp Alpine)
+    ("r_expAaMode", "smaa"),
+    ("r_expSharpen", "0.55"),
+    // #199 Adaptive Bezier patch tessellation (graduated into ET Gold Crisp Alpine)
+    ("r_expPatchSubdivisions", "2"),
     // #200 Soft depth-blended particles & 3D casings / surface debris (experimental opt-in)
     ("r_expSoftParticles", "0"),
     ("r_expCombatDebris", "0"),
-    // #201 Sky-to-fog horizon blending & sun halo (experimental opt-in)
-    ("r_expSkyAtmosphere", "0"),
+    // #201 Sky-to-fog horizon blending & cloud-veiled sun halo (graduated into ET Gold Crisp Alpine)
+    ("r_expSkyAtmosphere", "1"),
     // #202 / #14 / #13 Local cosmetic PBR sidecar loader (graduated into ET Gold)
     ("r_expPbrSidecars", "1"),
     // #307 Lit smoke, dust & explosion particles (experimental opt-in)
@@ -70,8 +70,8 @@ pub const VISUAL_LAB_CVARS: &[(&str, &str)] = &[
     ("r_expAlphaShadows", "1"),
     // #310 Local point-light volumetric scattering (experimental opt-in)
     ("r_expVolumetricLocalLights", "0"),
-    // #311 Manual texture mip bias (experimental opt-in)
-    ("r_expMipBias", "0.00"),
+    // #311 Texture mip bias (graduated into ET Gold Crisp Alpine)
+    ("r_expMipBias", "-0.45"),
     // #312 Opt-in camera & object motion blur scale (experimental opt-in)
     ("r_expMotionBlur", "0.00"),
     // #313 / #13 Shadow softness filtering & screen-space contact shadows (graduated into ET Gold)
@@ -93,6 +93,15 @@ pub const VISUAL_LAB_CVARS: &[(&str, &str)] = &[
     ("r_expCrt", "0"),
     ("r_expCrtCurvature", "0.25"),
     ("r_expCrtScanlines", "0.35"),
+    // Crisp Alpine realism enhancements (graduated into ET Gold) & opt-in grading overrides
+    ("r_expLightmapAo", "0.85"),
+    ("r_expHybridSun", "0.72"),
+    ("r_expMaterialRealism", "1"),
+    ("r_expAerialPerspective", "0.28"),
+    ("r_expInteriorLights", "1"),
+    ("r_expTonemap", "inherit"),
+    ("r_expContrast", "1.00"),
+    ("r_expSaturation", "1.00"),
 ];
 
 /// Cvars graduated into the default `VisualPreset::EtGold` preset (`#13`), as
@@ -102,12 +111,23 @@ pub const GRADUATED_VISUAL_LAB_CVARS: &[(&str, &str, &str)] = &[
     ("r_expDirLightgrid", "1", "0"),
     ("r_expMicroDetail", "1", "0"),
     ("r_expMultiScaleNormals", "1", "0"),
+    ("r_expPom", "1", "0"),
     ("r_expWeatherSurfaces", "1", "0"),
     ("r_expFoliage", "1", "0"),
+    ("r_expAaMode", "smaa", "inherit"),
+    ("r_expSharpen", "0.55", "0.00"),
+    ("r_expPatchSubdivisions", "2", "0"),
+    ("r_expSkyAtmosphere", "1", "0"),
     ("r_expPbrSidecars", "1", "0"),
     ("r_expAlphaShadows", "1", "0"),
+    ("r_expMipBias", "-0.45", "0.00"),
     ("r_expShadowFilter", "gaussian", "inherit"),
     ("r_expContactShadows", "1", "0"),
+    ("r_expLightmapAo", "0.85", "0.00"),
+    ("r_expHybridSun", "0.72", "0.00"),
+    ("r_expMaterialRealism", "1", "0"),
+    ("r_expAerialPerspective", "0.28", "0.00"),
+    ("r_expInteriorLights", "1", "0"),
 ];
 
 /// Returns `true` when `cvar` controls one of the calibrated features graduated into default
@@ -221,6 +241,48 @@ impl VisualLabShadowFilter {
     ];
 }
 
+/// Experimental tonemapping operator override (`r_expTonemap`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Reflect)]
+pub enum VisualLabTonemap {
+    /// Inherit the active preset's tonemapper (`TonyMcMapface` in ET Gold).
+    #[default]
+    Inherit,
+    /// TonyMcMapface (neutral, smooth highlight rolloff).
+    TonyMcMapface,
+    /// AgX (filmic look with natural snow/highlight desaturation and rich shadows).
+    AgX,
+    /// ACES Fitted (high-contrast cinema S-curve).
+    AcesFitted,
+    /// Blender Filmic (high dynamic range filmic curve).
+    BlenderFilmic,
+}
+
+impl VisualLabTonemap {
+    /// Parses `r_expTonemap`.
+    #[must_use]
+    pub fn parse_cvar(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "tonymcmapface" | "tony" | "1" => Self::TonyMcMapface,
+            "agx" | "2" => Self::AgX,
+            "aces" | "acesfitted" | "aces_fitted" | "3" => Self::AcesFitted,
+            "blender" | "blenderfilmic" | "blender_filmic" | "filmic" | "4" => Self::BlenderFilmic,
+            _ => Self::Inherit,
+        }
+    }
+
+    /// Canonical cvar value.
+    #[must_use]
+    pub const fn cvar_value(self) -> &'static str {
+        match self {
+            Self::Inherit => "inherit",
+            Self::TonyMcMapface => "tonymcmapface",
+            Self::AgX => "agx",
+            Self::AcesFitted => "aces",
+            Self::BlenderFilmic => "blender",
+        }
+    }
+}
+
 /// Experimental atmospheric timecycle / mood grading preset (`r_expMoodPreset`, `#315`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Reflect)]
 pub enum VisualLabMoodPreset {
@@ -296,18 +358,40 @@ pub struct GraduatedEnhancements {
     pub micro_detail: bool,
     /// `r_expMultiScaleNormals`: Multi-scale procedural normals at map load (`#193`, `#15`).
     pub multi_scale_normals: bool,
+    /// `r_expPom`: Lightweight Parallax Occlusion Mapping on static architectural walls (`#193`).
+    pub pom: bool,
     /// `r_expWeatherSurfaces`: `SkyCeilingMap` rain wetness/ripples & snow frost glint (`#194`).
     pub weather_surfaces: bool,
     /// `r_expFoliage`: Foliage wind sway & sun backlight translucency (`#195`).
     pub foliage: bool,
+    /// `r_expAaMode`: Crisp post-process AA override (`smaa` in ET Gold).
+    pub aa_mode: VisualLabAaMode,
+    /// `r_expSharpen`: Contrast Adaptive Sharpening strength in percent (`0..=100`).
+    pub sharpen_pct: u8,
+    /// `r_expPatchSubdivisions`: Adaptive Bezier patch tessellation tier (`0..=2`).
+    pub patch_subdivisions: u8,
+    /// `r_expSkyAtmosphere`: Cloud-veiled `q3map_sun` Mie halo & horizon blending (`#201`).
+    pub sky_atmosphere: bool,
     /// `r_expPbrSidecars`: Auto-load installed cosmetic PBR sidecar packs (`#202`, `#14`).
     pub pbr_sidecars: bool,
     /// `r_expAlphaShadows`: Alpha-cutout & foliage sun shadows (`#309`).
     pub alpha_shadows: bool,
+    /// `r_expMipBias`: Camera texture LOD bias in hundredths (`-150..=50`).
+    pub mip_bias_hundredths: i16,
     /// `r_expShadowFilter`: Directional shadow softness filtering (`#313`).
     pub shadow_filter: VisualLabShadowFilter,
     /// `r_expContactShadows`: Screen-space sun contact shadows (`#313`).
     pub contact_shadows: bool,
+    /// `r_expLightmapAo`: Lightmapped SSAO + ORM cavity AO strength in percent (`0..=100`).
+    pub lightmap_ao_pct: u8,
+    /// `r_expHybridSun`: Hybrid real-time CSM sun + cool sky GI strength in percent (`0..=100`).
+    pub hybrid_sun_pct: u8,
+    /// `r_expMaterialRealism`: Snow crust/glints, concrete macro weathering & foliage rim.
+    pub material_realism: bool,
+    /// `r_expAerialPerspective`: Physical distance/height depth haze in percent (`0..=100`).
+    pub aerial_perspective_pct: u8,
+    /// `r_expInteriorLights`: Warm real-time interior point-light diffuse spill.
+    pub interior_lights: bool,
 }
 
 impl Default for GraduatedEnhancements {
@@ -317,7 +401,7 @@ impl Default for GraduatedEnhancements {
 }
 
 impl GraduatedEnhancements {
-    /// Full calibrated `ET Gold` defaults (all 10 graduated enhancements active).
+    /// Full calibrated `ET Gold` Crisp Alpine defaults (all graduated enhancements active).
     #[must_use]
     pub const fn et_gold() -> Self {
         Self {
@@ -325,12 +409,23 @@ impl GraduatedEnhancements {
             dir_lightgrid: true,
             micro_detail: true,
             multi_scale_normals: true,
+            pom: true,
             weather_surfaces: true,
             foliage: true,
+            aa_mode: VisualLabAaMode::Smaa,
+            sharpen_pct: 55,
+            patch_subdivisions: 2,
+            sky_atmosphere: true,
             pbr_sidecars: true,
             alpha_shadows: true,
+            mip_bias_hundredths: -45,
             shadow_filter: VisualLabShadowFilter::Gaussian,
             contact_shadows: true,
+            lightmap_ao_pct: 85,
+            hybrid_sun_pct: 72,
+            material_realism: true,
+            aerial_perspective_pct: 28,
+            interior_lights: true,
         }
     }
 
@@ -342,30 +437,40 @@ impl GraduatedEnhancements {
             dir_lightgrid: false,
             micro_detail: false,
             multi_scale_normals: false,
+            pom: false,
             weather_surfaces: false,
             foliage: false,
+            aa_mode: VisualLabAaMode::Inherit,
+            sharpen_pct: 0,
+            patch_subdivisions: 0,
+            sky_atmosphere: false,
             pbr_sidecars: false,
             alpha_shadows: false,
+            mip_bias_hundredths: 0,
             shadow_filter: VisualLabShadowFilter::Inherit,
             contact_shadows: false,
+            lightmap_ao_pct: 0,
+            hybrid_sun_pct: 0,
+            material_realism: false,
+            aerial_perspective_pct: 0,
+            interior_lights: false,
         }
     }
 
-    /// Balanced Mid-tier profile (`HardwareTier::Mid`): keeps all core graduated `ET Gold`
-    /// enhancements active except screen-space contact shadows so iGPUs / modest discrete GPUs
-    /// avoid an extra `DepthPrepass` + raymarch pass while SSAO and High water are disabled.
+    /// Balanced Mid-tier profile (`HardwareTier::Mid`): keeps Crisp Alpine realism active while
+    /// disabling heavier depth-prepass contact shadows and POM so iGPUs / modest discrete GPUs
+    /// maintain high frame rates.
     #[must_use]
     pub const fn balanced_mid() -> Self {
         Self {
             contact_shadows: false,
+            pom: false,
             ..Self::et_gold()
         }
     }
 
     /// Lightweight Low-tier profile (`HardwareTier::Low` non-classic): keeps lightweight
-    /// directional model lighting and optional installed sidecars while disabling heavier IBL,
-    /// micro-detail, weather modulation, foliage sway, alpha shadows, Gaussian shadow filtering,
-    /// and screen-space contact shadows.
+    /// directional model lighting and optional installed sidecars while disabling heavier passes.
     #[must_use]
     pub const fn lightweight_low() -> Self {
         Self {
@@ -399,11 +504,26 @@ impl GraduatedEnhancements {
         if let Some(v) = reg.get_bool("r_expMultiScaleNormals") {
             self.multi_scale_normals = v;
         }
+        if let Some(v) = reg.get_bool("r_expPom") {
+            self.pom = v;
+        }
         if let Some(v) = reg.get_bool("r_expWeatherSurfaces") {
             self.weather_surfaces = v;
         }
         if let Some(v) = reg.get_bool("r_expFoliage") {
             self.foliage = v;
+        }
+        if let Some(v) = reg.get_str("r_expAaMode") {
+            self.aa_mode = VisualLabAaMode::parse_cvar(v);
+        }
+        if let Some(v) = reg.get_f32("r_expSharpen").filter(|v| v.is_finite()) {
+            self.sharpen_pct = (v.clamp(0.0, 1.0) * 100.0).round() as u8;
+        }
+        if let Some(v) = reg.get_i32("r_expPatchSubdivisions") {
+            self.patch_subdivisions = v.clamp(0, 2) as u8;
+        }
+        if let Some(v) = reg.get_bool("r_expSkyAtmosphere") {
+            self.sky_atmosphere = v;
         }
         if let Some(v) = reg.get_bool("r_expPbrSidecars") {
             self.pbr_sidecars = v;
@@ -411,26 +531,73 @@ impl GraduatedEnhancements {
         if let Some(v) = reg.get_bool("r_expAlphaShadows") {
             self.alpha_shadows = v;
         }
+        if let Some(v) = reg.get_f32("r_expMipBias").filter(|v| v.is_finite()) {
+            self.mip_bias_hundredths = (v.clamp(-1.5, 0.5) * 100.0).round() as i16;
+        }
         if let Some(v) = reg.get_str("r_expShadowFilter") {
             self.shadow_filter = VisualLabShadowFilter::parse_cvar(v);
         }
         if let Some(v) = reg.get_bool("r_expContactShadows") {
             self.contact_shadows = v;
         }
+        if let Some(v) = reg.get_f32("r_expLightmapAo").filter(|v| v.is_finite()) {
+            self.lightmap_ao_pct = (v.clamp(0.0, 1.0) * 100.0).round() as u8;
+        }
+        if let Some(v) = reg.get_f32("r_expHybridSun").filter(|v| v.is_finite()) {
+            self.hybrid_sun_pct = (v.clamp(0.0, 1.0) * 100.0).round() as u8;
+        }
+        if let Some(v) = reg.get_bool("r_expMaterialRealism") {
+            self.material_realism = v;
+        }
+        if let Some(v) = reg
+            .get_f32("r_expAerialPerspective")
+            .filter(|v| v.is_finite())
+        {
+            self.aerial_perspective_pct = (v.clamp(0.0, 1.0) * 100.0).round() as u8;
+        }
+        if let Some(v) = reg.get_bool("r_expInteriorLights") {
+            self.interior_lights = v;
+        }
     }
 
-    /// Writes all 10 graduated enhancement cvars into `reg`.
+    /// Writes all graduated enhancement cvars into `reg`.
     pub fn write_to_cvars(self, reg: &mut CvarRegistry) {
         let _ = reg.set_bool("r_expIbl", self.ibl);
         let _ = reg.set_bool("r_expDirLightgrid", self.dir_lightgrid);
         let _ = reg.set_bool("r_expMicroDetail", self.micro_detail);
         let _ = reg.set_bool("r_expMultiScaleNormals", self.multi_scale_normals);
+        let _ = reg.set_bool("r_expPom", self.pom);
         let _ = reg.set_bool("r_expWeatherSurfaces", self.weather_surfaces);
         let _ = reg.set_bool("r_expFoliage", self.foliage);
+        let _ = reg.set("r_expAaMode", self.aa_mode.cvar_value());
+        let _ = reg.set(
+            "r_expSharpen",
+            &format!("{:.2}", f32::from(self.sharpen_pct) / 100.0),
+        );
+        let _ = reg.set_i32("r_expPatchSubdivisions", i32::from(self.patch_subdivisions));
+        let _ = reg.set_bool("r_expSkyAtmosphere", self.sky_atmosphere);
         let _ = reg.set_bool("r_expPbrSidecars", self.pbr_sidecars);
         let _ = reg.set_bool("r_expAlphaShadows", self.alpha_shadows);
+        let _ = reg.set(
+            "r_expMipBias",
+            &format!("{:.2}", f32::from(self.mip_bias_hundredths) / 100.0),
+        );
         let _ = reg.set("r_expShadowFilter", self.shadow_filter.cvar_value());
         let _ = reg.set_bool("r_expContactShadows", self.contact_shadows);
+        let _ = reg.set(
+            "r_expLightmapAo",
+            &format!("{:.2}", f32::from(self.lightmap_ao_pct) / 100.0),
+        );
+        let _ = reg.set(
+            "r_expHybridSun",
+            &format!("{:.2}", f32::from(self.hybrid_sun_pct) / 100.0),
+        );
+        let _ = reg.set_bool("r_expMaterialRealism", self.material_realism);
+        let _ = reg.set(
+            "r_expAerialPerspective",
+            &format!("{:.2}", f32::from(self.aerial_perspective_pct) / 100.0),
+        );
+        let _ = reg.set_bool("r_expInteriorLights", self.interior_lights);
     }
 }
 
@@ -531,6 +698,22 @@ pub struct VisualLabConfig {
     pub crt_curvature: f32,
     /// CRT scanline darkness / beam narrowing (`r_expCrtScanlines`, `0.0..=1.0`, default `0.35`).
     pub crt_scanlines: f32,
+    /// Lightmapped SSAO + ORM cavity AO modulation strength (`r_expLightmapAo`, `0.0..=1.0`).
+    pub lightmap_ao: f32,
+    /// Hybrid real-time CSM sun + baked indirect GI split (`r_expHybridSun`, `0.0..=1.0`).
+    pub hybrid_sun: f32,
+    /// Upgraded snow/concrete/foliage material realism (`r_expMaterialRealism`).
+    pub material_realism: bool,
+    /// Physical distance/height aerial perspective haze (`r_expAerialPerspective`, `0.0..=1.0`).
+    pub aerial_perspective: f32,
+    /// Real-time warm interior point-light diffuse spill (`r_expInteriorLights`).
+    pub interior_lights: bool,
+    /// Experimental tonemapper override (`r_expTonemap`).
+    pub tonemap: VisualLabTonemap,
+    /// Post-grade contrast multiplier (`r_expContrast`, `0.8..=1.5`).
+    pub contrast: f32,
+    /// Post-grade saturation multiplier (`r_expSaturation`, `0.5..=1.6`).
+    pub saturation: f32,
 }
 
 impl VisualLabConfig {
@@ -582,13 +765,21 @@ impl VisualLabConfig {
             crt: false,
             crt_curvature: super::crt::CRT_DEFAULT_CURVATURE,
             crt_scanlines: super::crt::CRT_DEFAULT_SCANLINES,
+            lightmap_ao: 0.0,
+            hybrid_sun: 0.0,
+            material_realism: false,
+            aerial_perspective: 0.0,
+            interior_lights: false,
+            tonemap: VisualLabTonemap::Inherit,
+            contrast: 1.0,
+            saturation: 1.0,
         }
     }
 }
 
 impl Default for VisualLabConfig {
-    /// Matches [`VISUAL_LAB_CVARS`]: calibrated graduated `ET Gold` features default On (`#13`),
-    /// while `r_expEnabled` and every opt-in experimental feature default Off.
+    /// Matches [`VISUAL_LAB_CVARS`]: calibrated graduated `ET Gold` Crisp Alpine features default
+    /// On (`#13`), while `r_expEnabled` and every opt-in experimental feature default Off.
     fn default() -> Self {
         let g = GraduatedEnhancements::et_gold();
         Self {
@@ -596,12 +787,23 @@ impl Default for VisualLabConfig {
             dir_lightgrid: g.dir_lightgrid,
             micro_detail: g.micro_detail,
             multi_scale_normals: g.multi_scale_normals,
+            pom: g.pom,
             weather_surfaces: g.weather_surfaces,
             foliage: g.foliage,
+            aa_mode: g.aa_mode,
+            sharpen: f32::from(g.sharpen_pct) / 100.0,
+            patch_subdivisions: g.patch_subdivisions,
+            sky_atmosphere: g.sky_atmosphere,
             pbr_sidecars: g.pbr_sidecars,
             alpha_shadows: g.alpha_shadows,
+            mip_bias: f32::from(g.mip_bias_hundredths) / 100.0,
             shadow_filter: g.shadow_filter,
             contact_shadows: g.contact_shadows,
+            lightmap_ao: f32::from(g.lightmap_ao_pct) / 100.0,
+            hybrid_sun: f32::from(g.hybrid_sun_pct) / 100.0,
+            material_realism: g.material_realism,
+            aerial_perspective: f32::from(g.aerial_perspective_pct) / 100.0,
+            interior_lights: g.interior_lights,
             ..Self::all_off()
         }
     }
@@ -773,6 +975,33 @@ impl VisualLabConfig {
         if let Some(v) = reg.get_f32("r_expCrtScanlines").filter(|v| v.is_finite()) {
             cfg.crt_scanlines = v.clamp(0.0, 1.0);
         }
+        if let Some(v) = reg.get_f32("r_expLightmapAo").filter(|v| v.is_finite()) {
+            cfg.lightmap_ao = v.clamp(0.0, 1.0);
+        }
+        if let Some(v) = reg.get_f32("r_expHybridSun").filter(|v| v.is_finite()) {
+            cfg.hybrid_sun = v.clamp(0.0, 1.0);
+        }
+        if let Some(v) = reg.get_bool("r_expMaterialRealism") {
+            cfg.material_realism = v;
+        }
+        if let Some(v) = reg
+            .get_f32("r_expAerialPerspective")
+            .filter(|v| v.is_finite())
+        {
+            cfg.aerial_perspective = v.clamp(0.0, 1.0);
+        }
+        if let Some(v) = reg.get_bool("r_expInteriorLights") {
+            cfg.interior_lights = v;
+        }
+        if let Some(v) = reg.get_str("r_expTonemap") {
+            cfg.tonemap = VisualLabTonemap::parse_cvar(v);
+        }
+        if let Some(v) = reg.get_f32("r_expContrast").filter(|v| v.is_finite()) {
+            cfg.contrast = v.clamp(0.8, 1.5);
+        }
+        if let Some(v) = reg.get_f32("r_expSaturation").filter(|v| v.is_finite()) {
+            cfg.saturation = v.clamp(0.5, 1.6);
+        }
         cfg
     }
 
@@ -809,18 +1038,29 @@ impl VisualLabConfig {
 
     /// Returns the graduated enhancement toggles currently configured on `self`.
     #[must_use]
-    pub const fn graduated_enhancements(&self) -> GraduatedEnhancements {
+    pub fn graduated_enhancements(&self) -> GraduatedEnhancements {
         GraduatedEnhancements {
             ibl: self.ibl,
             dir_lightgrid: self.dir_lightgrid,
             micro_detail: self.micro_detail,
             multi_scale_normals: self.multi_scale_normals,
+            pom: self.pom,
             weather_surfaces: self.weather_surfaces,
             foliage: self.foliage,
+            aa_mode: self.aa_mode,
+            sharpen_pct: (self.sharpen.clamp(0.0, 1.0) * 100.0).round() as u8,
+            patch_subdivisions: self.patch_subdivisions,
+            sky_atmosphere: self.sky_atmosphere,
             pbr_sidecars: self.pbr_sidecars,
             alpha_shadows: self.alpha_shadows,
+            mip_bias_hundredths: (self.mip_bias.clamp(-1.5, 0.5) * 100.0).round() as i16,
             shadow_filter: self.shadow_filter,
             contact_shadows: self.contact_shadows,
+            lightmap_ao_pct: (self.lightmap_ao.clamp(0.0, 1.0) * 100.0).round() as u8,
+            hybrid_sun_pct: (self.hybrid_sun.clamp(0.0, 1.0) * 100.0).round() as u8,
+            material_realism: self.material_realism,
+            aerial_perspective_pct: (self.aerial_perspective.clamp(0.0, 1.0) * 100.0).round() as u8,
+            interior_lights: self.interior_lights,
         }
     }
 
@@ -831,12 +1071,23 @@ impl VisualLabConfig {
             || self.dir_lightgrid
             || self.micro_detail
             || self.multi_scale_normals
+            || self.pom
             || self.weather_surfaces
             || self.foliage
+            || self.aa_mode != VisualLabAaMode::Inherit
+            || self.sharpen > 0.001
+            || self.patch_subdivisions > 0
+            || self.sky_atmosphere
             || self.pbr_sidecars
             || self.alpha_shadows
+            || self.mip_bias.abs() > 0.001
             || self.shadow_filter != VisualLabShadowFilter::Inherit
             || self.contact_shadows
+            || self.lightmap_ao > 0.001
+            || self.hybrid_sun > 0.001
+            || self.material_realism
+            || self.aerial_perspective > 0.001
+            || self.interior_lights
     }
 
     /// Computes the active [`EffectiveVisualLab`] state (`#187`, `#13`):
@@ -844,8 +1095,8 @@ impl VisualLabConfig {
     /// - `VisualPreset::Classic` and any map listed in `r_expDisabledMaps` strictly bypass every
     ///   feature (both graduated `ET Gold` enhancements and experimental opt-ins), returning an
     ///   all-off [`EffectiveVisualLab`].
-    /// - Under `VisualPreset::EtGold`, graduated core features run whenever their individual cvar
-    ///   is enabled even when `r_expEnabled == 0`.
+    /// - Under `VisualPreset::EtGold`, graduated Crisp Alpine features run whenever their individual
+    ///   cvar is enabled even when `r_expEnabled == 0`.
     /// - Opt-in experimental features remain strictly gated behind `r_expEnabled == 1`.
     #[must_use]
     pub fn effective(&self, preset: VisualPreset, map_name: Option<&str>) -> EffectiveVisualLab {
@@ -859,44 +1110,45 @@ impl VisualLabConfig {
         }
         EffectiveVisualLab {
             active: true,
-            // Graduated core ET Gold features (#13): active under ET Gold regardless of
-            // `r_expEnabled`, individually overrideable via cvars / Custom graphics settings.
+            // Graduated core ET Gold Crisp Alpine features (#13): active under ET Gold regardless
+            // of `r_expEnabled`, individually overrideable via cvars / Custom graphics settings.
             ibl: self.ibl,
             ibl_intensity: self.ibl_intensity,
             dir_lightgrid: self.dir_lightgrid,
             micro_detail: self.micro_detail,
             micro_detail_strength: self.micro_detail_strength,
             multi_scale_normals: self.multi_scale_normals,
+            pom: self.pom,
             weather_surfaces: self.weather_surfaces,
             foliage: self.foliage,
+            aa_mode: self.aa_mode,
+            sharpen: self.sharpen,
+            patch_subdivisions: self.patch_subdivisions,
+            sky_atmosphere: self.sky_atmosphere,
             pbr_sidecars: self.pbr_sidecars,
             alpha_shadows: self.alpha_shadows,
+            mip_bias: self.mip_bias,
             shadow_filter: self.shadow_filter,
             contact_shadows: self.contact_shadows,
+            lightmap_ao: self.lightmap_ao,
+            hybrid_sun: self.hybrid_sun,
+            material_realism: self.material_realism,
+            aerial_perspective: self.aerial_perspective,
+            interior_lights: self.interior_lights,
             // Opt-in experimental features: strictly gated behind `r_expEnabled == 1`.
             volumetric_fog: exp && self.volumetric_fog,
             volumetric_intensity: if exp { self.volumetric_intensity } else { 0.0 },
             light_flicker: exp && self.light_flicker,
             dynamic_shadows: exp && self.dynamic_shadows,
-            pom: exp && self.pom,
             water_depth: exp && self.water_depth,
             underwater_fx: exp && self.underwater_fx,
             ssr: exp && self.ssr,
-            aa_mode: if exp {
-                self.aa_mode
-            } else {
-                VisualLabAaMode::Inherit
-            },
-            sharpen: if exp { self.sharpen } else { 0.0 },
-            patch_subdivisions: if exp { self.patch_subdivisions } else { 0 },
             soft_particles: exp && self.soft_particles,
             combat_debris: exp && self.combat_debris,
-            sky_atmosphere: exp && self.sky_atmosphere,
             particle_lighting: exp && self.particle_lighting,
             water_tessellation: if exp { self.water_tessellation } else { 0 },
             water_waves: exp && self.water_waves,
             volumetric_local_lights: exp && self.volumetric_local_lights,
-            mip_bias: if exp { self.mip_bias } else { 0.0 },
             motion_blur: if exp { self.motion_blur } else { 0.0 },
             tinted_glass_shadows: exp && self.tinted_glass_shadows,
             mood_preset: if exp {
@@ -911,6 +1163,13 @@ impl VisualLabConfig {
             crt: exp && self.crt,
             crt_curvature: if exp { self.crt_curvature } else { 0.0 },
             crt_scanlines: if exp { self.crt_scanlines } else { 0.0 },
+            tonemap: if exp {
+                self.tonemap
+            } else {
+                VisualLabTonemap::Inherit
+            },
+            contrast_delta: if exp { self.contrast - 1.0 } else { 0.0 },
+            saturation_delta: if exp { self.saturation - 1.0 } else { 0.0 },
         }
     }
 
@@ -921,12 +1180,23 @@ impl VisualLabConfig {
             + usize::from(self.dir_lightgrid)
             + usize::from(self.micro_detail)
             + usize::from(self.multi_scale_normals)
+            + usize::from(self.pom)
             + usize::from(self.weather_surfaces)
             + usize::from(self.foliage)
+            + usize::from(self.aa_mode != VisualLabAaMode::Inherit)
+            + usize::from(self.sharpen > 0.001)
+            + usize::from(self.patch_subdivisions > 0)
+            + usize::from(self.sky_atmosphere)
             + usize::from(self.pbr_sidecars)
             + usize::from(self.alpha_shadows)
+            + usize::from(self.mip_bias.abs() > 0.001)
             + usize::from(self.shadow_filter != VisualLabShadowFilter::Inherit)
             + usize::from(self.contact_shadows)
+            + usize::from(self.lightmap_ao > 0.001)
+            + usize::from(self.hybrid_sun > 0.001)
+            + usize::from(self.material_realism)
+            + usize::from(self.aerial_perspective > 0.001)
+            + usize::from(self.interior_lights)
     }
 
     /// Counts how many opt-in experimental toggles/overrides (gated behind `r_expEnabled`) are
@@ -936,21 +1206,15 @@ impl VisualLabConfig {
         usize::from(self.volumetric_fog)
             + usize::from(self.light_flicker)
             + usize::from(self.dynamic_shadows)
-            + usize::from(self.pom)
             + usize::from(self.water_depth)
             + usize::from(self.underwater_fx)
             + usize::from(self.ssr)
-            + usize::from(self.aa_mode != VisualLabAaMode::Inherit)
-            + usize::from(self.sharpen > 0.001)
-            + usize::from(self.patch_subdivisions > 0)
             + usize::from(self.soft_particles)
             + usize::from(self.combat_debris)
-            + usize::from(self.sky_atmosphere)
             + usize::from(self.particle_lighting)
             + usize::from(self.water_tessellation > 0)
             + usize::from(self.water_waves)
             + usize::from(self.volumetric_local_lights)
-            + usize::from(self.mip_bias.abs() > 0.001)
             + usize::from(self.motion_blur > 0.001)
             + usize::from(self.tinted_glass_shadows)
             + usize::from(self.mood_preset != VisualLabMoodPreset::Map)
@@ -959,6 +1223,9 @@ impl VisualLabConfig {
             + usize::from(self.motion_vectors)
             + usize::from(self.smooth_animations)
             + usize::from(self.crt)
+            + usize::from(self.tonemap != VisualLabTonemap::Inherit)
+            + usize::from((self.contrast - 1.0).abs() > 0.001)
+            + usize::from((self.saturation - 1.0).abs() > 0.001)
     }
 
     /// Counts how many individual graduated + experimental toggles/overrides are currently turned
@@ -1015,6 +1282,14 @@ pub struct EffectiveVisualLab {
     pub crt: bool,
     pub crt_curvature: f32,
     pub crt_scanlines: f32,
+    pub lightmap_ao: f32,
+    pub hybrid_sun: f32,
+    pub material_realism: bool,
+    pub aerial_perspective: f32,
+    pub interior_lights: bool,
+    pub tonemap: VisualLabTonemap,
+    pub contrast_delta: f32,
+    pub saturation_delta: f32,
 }
 
 /// Cached per-frame resolved [`EffectiveVisualLab`] resource (`#337`), refreshed only when
