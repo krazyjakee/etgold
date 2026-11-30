@@ -54,8 +54,8 @@ use super::material::{
     Q3MaterialAnimation, Q3MaterialAnimations, Q3MaterialBuildInputs, Q3PbrSidecarInputs,
     Q3StageAnimation, VertexColorEncoding, attach_deluxemap, build_q3_enhanced_material_with_pbr,
     compose_metallic_roughness_sidecars, compute_exp_meta_flags, generate_multiscale_height_map,
-    is_fog_only_shader, lighting_model, map_alpha_mode, material_is_unlit,
-    plan_stage_layers, primary_diffuse_stage, procedural_normal_rgba, procedural_roughness_rgba,
+    is_fog_only_shader, lighting_model, map_alpha_mode, material_is_unlit, plan_stage_layers,
+    primary_diffuse_stage, procedural_normal_rgba, procedural_roughness_rgba,
     repeating_linear_sampler, shader_uses_lightmap, stage_texture_frames, standard_pbr_scalars,
 };
 use super::models::{HasModelDeform, ensure_valid_mesh_tangents, fallback_orthogonal_tangent};
@@ -4654,7 +4654,7 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
                 && map_alpha_mode(def) == AlphaMode::Opaque
             {
                 merged_shadow_builder
-                    .get_or_insert_with(ShadowCasterBuilder::default)
+                    .get_or_insert_default()
                     .append_batch(&builder);
                 casts_shadows = false;
             }

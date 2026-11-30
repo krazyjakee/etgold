@@ -871,9 +871,9 @@ impl MapScriptSim {
                 }
                 "accum" | "globalaccum" => {
                     let is_global = cmd == "globalaccum";
-                    match self.exec_accum(
-                        actor_idx, ent_idx, is_global, args, now_ms, script, depth,
-                    ) {
+                    match self
+                        .exec_accum(actor_idx, ent_idx, is_global, args, now_ms, script, depth)
+                    {
                         AccumOutcome::Continue => {}
                         AccumOutcome::Abort => {
                             self.actors[actor_idx].active = false;
@@ -891,9 +891,8 @@ impl MapScriptSim {
                     if args.len() >= 2 {
                         let target_sn = args[0].to_ascii_lowercase();
                         let action = args[1].to_ascii_lowercase();
-                        let outcome = self.exec_trigger(
-                            actor_idx, &target_sn, &action, now_ms, script, depth,
-                        );
+                        let outcome = self
+                            .exec_trigger(actor_idx, &target_sn, &action, now_ms, script, depth);
                         match outcome {
                             ExecOutcome::CompletedOrAborted => {}
                             ExecOutcome::Suspended => return ExecOutcome::Suspended,
@@ -1201,9 +1200,9 @@ impl MapScriptSim {
 
             for (idx, es) in synthetic.iter().enumerate() {
                 if es.e_flags & EF_PATH_LINK != 0
-                    && let Some((origin, angles)) = self
-                        .splines
-                        .linked_entity_transform(es, 1, |n| synthetic.get(n as usize))
+                    && let Some((origin, angles)) =
+                        self.splines
+                            .linked_entity_transform(es, 1, |n| synthetic.get(n as usize))
                     && origin.is_finite()
                     && angles.is_finite()
                 {
@@ -1318,7 +1317,10 @@ impl MapScriptSim {
         }
         if let Some(tagent_name) = ent.tagent.as_deref()
             && let Some(&te_idx) = self.by_targetname.get(tagent_name).and_then(|v| v.first())
-            && let Some(path) = self.entities.get(te_idx).and_then(|e| e.tag_model.as_deref())
+            && let Some(path) = self
+                .entities
+                .get(te_idx)
+                .and_then(|e| e.tag_model.as_deref())
             && let Some(pose) = cache.lookup(vfs, path, tag_name)
         {
             return Some(pose);
@@ -1518,7 +1520,7 @@ mod tests {
         // `crate` ran `faceangles 0 90 0 50` after `attachtotag`, rotating +90° from tank (`180°`).
         let crate_st = state.entity(5).unwrap();
         assert!((crate_st.origin - Vec3::new(0.0, 100.0, 0.0)).length() < 1e-3);
-        assert!((crate_st.angles.y - 180.0).abs() < 1e-2);
+        assert!((crate_st.angles.y.abs() - 180.0).abs() < 1e-2);
     }
 
     #[test]

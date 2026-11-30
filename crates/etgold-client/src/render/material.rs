@@ -6237,6 +6237,7 @@ mod tests {
             r#"
             textures/wood/crate_with_rivets
             {
+                surfaceparm woodsteps
                 {
                     map textures/wood/crate_with_rivets.tga
                 }
