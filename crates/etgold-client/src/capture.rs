@@ -9,7 +9,7 @@ use bevy::window::PrimaryWindow;
 use etgold_cgame::{GameStateKind, PlayerInfo, Team as CgTeam};
 use tracing::{info, warn};
 
-use crate::bridge::ClientGameSession;
+use crate::bridge::{ClientGameSession, net_loop::LiveFrame};
 use crate::render::{self, FreeCamController, LoadedMapAssets, VisualPreset};
 use crate::screenshot::{BenchmarkRecorder, LogoLayoutMeta, ScreenshotMeta, ScreenshotScreen};
 use crate::ui::debriefing::{DebriefingState, KillStats, MapVoteEntry};
@@ -18,7 +18,7 @@ use crate::ui::menu_backdrop::BackdropLayer;
 use crate::ui::vfs_assets::{UiVfsImages, VfsImageSlot};
 use crate::ui::wizard::WizardIdentity;
 use crate::ui::{
-    ChatChannel, ChatEntry, CvarStore, HudViewModel, KillFeedEntry, LimboViewModel,
+    ChatChannel, ChatEntry, CvarStore, HudViewModel, JoinFlowState, KillFeedEntry, LimboViewModel,
     MapExplorerState, MapMarker, MapMarkerKind, ModCompatibility, PlayerClass, ScoreboardPlayer,
     ScoreboardViewModel, ServerBrowserState, ServerEntry, SpawnPointPin, Team, UiOverlays,
     UiScreen, WizardState,
@@ -88,15 +88,23 @@ pub(super) fn configure(app: &mut App) {
         Update,
         (
             apply_screenshot_screen_system.after(crate::ui::debriefing::update_debriefing_system),
-            apply_launch_camera_system
-                .after(render::handle_load_map_requests_system)
-                .after(render::freecam_movement_system),
+            suppress_world_screenshot_ui_system
+                .after(crate::ui::join_flow::sync_join_flow_lifecycle_system)
+                .after(apply_screenshot_screen_system),
             screenshot_capture_system
                 .after(apply_screenshot_screen_system)
-                .after(apply_launch_camera_system),
+                .after(suppress_world_screenshot_ui_system),
             benchmark_frames_system,
             apply_options_tab_system,
         ),
+    );
+    app.add_systems(
+        PostUpdate,
+        apply_launch_camera_system
+            .after(crate::bridge::world::sync_live_camera_system)
+            .after(crate::bridge::offline::offline_pmove_system)
+            .before(render::fog::update_underwater_system)
+            .before(TransformSystems::Propagate),
     );
 
     let pipelines_idle = PipelinesIdle::default();
@@ -571,10 +579,48 @@ fn measure_logo_layout(
     None
 }
 
+/// Keeps clean 3D world screenshots (`--screenshot` without `--screenshot-screen` and with
+/// `cg_draw2D 0`) free of auto-opened Join Flow / Limbo modals and spectator 2D HUD overlays
+/// when capturing from a live `etlded` server (#7).
+fn suppress_world_screenshot_ui_system(
+    launch: Res<LaunchArgs>,
+    loaded: Res<LoadedMapAssets>,
+    screen: Res<State<UiScreen>>,
+    cvars: Res<CvarStore>,
+    mut overlays: ResMut<UiOverlays>,
+    mut join_flow: ResMut<JoinFlowState>,
+    mut ui_cameras: Query<&mut Camera, With<render::occlusion::UiOverlayCamera>>,
+) {
+    if launch.screenshot_path.is_none() || launch.screenshot_screen.is_some() {
+        return;
+    }
+    if loaded.bsp.is_none() || *screen.get() != UiScreen::InGame {
+        return;
+    }
+    if cvars.0.get_i32("cg_draw2D").unwrap_or(1) != 0 {
+        return;
+    }
+    if join_flow.open {
+        join_flow.close();
+    }
+    if overlays.show_join_flow {
+        overlays.show_join_flow = false;
+    }
+    if overlays.show_limbo {
+        overlays.show_limbo = false;
+    }
+    for mut cam in &mut ui_cameras {
+        if cam.is_active {
+            cam.is_active = false;
+        }
+    }
+}
+
 /// Holds the `--cam-pos` / `--cam-look` viewpoint of a scripted `--screenshot` /
-/// `--benchmark-frames` run. Runs every frame after the map loader's spawn relocation and the
-/// free-cam (which stands still in these runs), and only writes when the camera differs, so
-/// the requested view is exact whatever order the map load and the capture land in.
+/// `--benchmark-frames` run. Runs in `PostUpdate` after `sync_live_camera_system` and
+/// `offline_pmove_system` (and before fog/sky/transform propagation), only writing when the
+/// camera differs, so the requested pose holds identically for both offline `--map` and live
+/// `--connect` / `+connect` captures (#7).
 fn apply_launch_camera_system(
     launch: Res<LaunchArgs>,
     mut cameras: Query<(&mut Transform, &mut FreeCamController), With<Camera3d>>,
@@ -600,6 +646,7 @@ fn screenshot_capture_system(
     launch: Res<LaunchArgs>,
     time: Res<Time<Real>>,
     loaded: Res<LoadedMapAssets>,
+    live_frame: Option<Res<LiveFrame>>,
     mut state: ResMut<ScreenshotCaptureState>,
     windows: Query<&Window, With<PrimaryWindow>>,
     logos: Query<(&BackdropLayer, &VfsImageSlot, &Node, &Visibility)>,
@@ -612,12 +659,14 @@ fn screenshot_capture_system(
         return;
     };
 
-    // A `+connect` launch loads the server's map, so wait for it like `--map`.
+    // A `--connect` / `+connect` launch loads the server's map and streams live snapshots, so
+    // wait for both the BSP and the first active live snapshot before counting settle frames (#7).
     let connecting = launch
         .console_lines
         .iter()
         .any(|l| l.trim_start().to_ascii_lowercase().starts_with("connect "));
-    let map_ready = (launch.map.is_none() && !connecting) || loaded.bsp.is_some();
+    let live_ready = !connecting || live_frame.as_deref().is_some_and(|f| f.active);
+    let map_ready = ((launch.map.is_none() && !connecting) || loaded.bsp.is_some()) && live_ready;
     if !map_ready {
         return;
     }
