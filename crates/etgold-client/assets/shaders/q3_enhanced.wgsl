@@ -1495,6 +1495,9 @@ fn q3_micro_detail(
 }
 
 // #194 Single rotated grid layer for concentric raindrop ripples in world XZ space.
+// Each drop is a compact expanding wave packet that is exactly zero outside its ring and at the
+// cell border: any residual slope left across the whole cell shows up as bright square tiles on
+// low-roughness wet ground (specular amplifies tiny normal offsets).
 fn q3_rain_ripple_layer(p: vec2<f32>, time_sec: f32, speed: f32, seed: vec2<f32>) -> vec2<f32> {
     let cell = floor(p);
     let local = fract(p) - vec2<f32>(0.5);
@@ -1509,7 +1512,13 @@ fn q3_rain_ripple_layer(p: vec2<f32>, time_sec: f32, speed: f32, seed: vec2<f32>
     ) - vec2<f32>(0.5)) * 0.54;
     let dvec = local - center;
     let dist = length(dvec);
-    let ring = sin((dist - phase * 0.45) * 42.0) * exp(-dist * 7.5) * (1.0 - phase) * smoothstep(0.0, 0.12, phase);
+    // Distance from the drop centre to the nearest cell edge (>= 0.23 for the 0.54 jitter).
+    let max_r = 0.5 - max(abs(center.x), abs(center.y));
+    let radius = phase * (max_r - 0.07);
+    let d = dist - radius;
+    let packet = exp(-(d * d) * 900.0);
+    let edge = 1.0 - smoothstep(max_r - 0.05, max_r, dist);
+    let ring = sin(d * 70.0) * packet * edge * (1.0 - phase) * smoothstep(0.0, 0.12, phase);
     let dir = select(vec2<f32>(0.0), dvec / max(dist, 1e-4), dist > 1e-4);
     return dir * ring;
 }
@@ -2552,7 +2561,10 @@ fn fragment(
                             vec3<f32>(0.72),
                             w_amt * 0.6,
                         );
-                        let rip = q3_rain_ripples(in.world_position.xz, time_sec) * w_amt * (0.4 + 0.6 * puddle);
+                        // Fade before the ~2u ring wavelength drops below a pixel (aliasing).
+                        let rip_lod = 1.0 - smoothstep(0.3, 0.9, world_px);
+                        let rip = q3_rain_ripples(in.world_position.xz, time_sec)
+                            * w_amt * (0.4 + 0.6 * puddle) * rip_lod;
                         pbr_input.N = q3_safe_normalize(
                             vec3<f32>(pbr_input.N.x + rip.x, pbr_input.N.y, pbr_input.N.z + rip.y),
                             pbr_input.N,
@@ -2791,7 +2803,8 @@ fn fragment(
             if (exp_flags & Q3_EXP_WEATHER_RAIN) != 0u && water_horiz_mask > 0.25 && cam_dist < 900.0 {
                 let rain_fade = (1.0 - smoothstep(350.0, 900.0, cam_dist))
                     * clamp((*q3).exp_params.z, 0.0, 1.0)
-                    * water_horiz_mask;
+                    * water_horiz_mask
+                    * (1.0 - smoothstep(0.3, 0.9, world_px));
                 ripple += q3_rain_ripples(in.world_position.xz, time_sec) * rain_fade * 0.9;
             }
             water_wave_slope = ripple;
