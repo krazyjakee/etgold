@@ -1085,6 +1085,11 @@ fn dilate_page_tile_gutters(
         next_covered.copy_from_slice(covered);
         next_pixels.copy_from_slice(pixels);
         for &(x0, y0, x1, y1) in tile_bounds_list {
+            let x1 = x1.min(width);
+            let y1 = y1.min(height);
+            if x0 >= x1 || y0 >= y1 {
+                continue;
+            }
             for y in y0..y1 {
                 for x in x0..x1 {
                     let idx = (y as usize) * w + (x as usize);

@@ -1438,81 +1438,82 @@ pub fn parse_compressed_dds(
         return None;
     }
 
-    let (format, block_bytes, has_alpha, data_offset) = if fourcc == b"DX10" {
-        if bytes.len() < 148 {
-            return None;
-        }
-        let dxgi_format = u32::from_le_bytes(bytes[128..132].try_into().ok()?);
-        let resource_dim = u32::from_le_bytes(bytes[132..136].try_into().ok()?);
-        let array_size = u32::from_le_bytes(bytes[140..144].try_into().ok()?);
-        // `D3D10_RESOURCE_DIMENSION_TEXTURE2D == 3`.
-        if resource_dim != 3 || array_size != 1 {
-            return None;
-        }
-        match dxgi_format {
-            // DXGI_FORMAT_BC7_UNORM (98) / DXGI_FORMAT_BC7_UNORM_SRGB (99)
-            98 | 99 => (
-                if srgb_color {
-                    TextureFormat::Bc7RgbaUnormSrgb
-                } else {
-                    TextureFormat::Bc7RgbaUnorm
-                },
-                16,
-                true,
-                148,
-            ),
-            // DXGI_FORMAT_BC1_UNORM (71) / DXGI_FORMAT_BC1_UNORM_SRGB (72)
-            71 | 72 => (
-                if srgb_color {
-                    TextureFormat::Bc1RgbaUnormSrgb
-                } else {
-                    TextureFormat::Bc1RgbaUnorm
-                },
-                8,
-                true,
-                148,
-            ),
-            // DXGI_FORMAT_BC3_UNORM (77) / DXGI_FORMAT_BC3_UNORM_SRGB (78)
-            77 | 78 => (
-                if srgb_color {
-                    TextureFormat::Bc3RgbaUnormSrgb
-                } else {
-                    TextureFormat::Bc3RgbaUnorm
-                },
-                16,
-                true,
-                148,
-            ),
-            // DXGI_FORMAT_BC5_UNORM (83)
-            83 => (TextureFormat::Bc5RgUnorm, 16, false, 148),
-            _ => return None,
-        }
-    } else {
-        match fourcc {
-            b"DXT1" => (
-                if srgb_color {
-                    TextureFormat::Bc1RgbaUnormSrgb
-                } else {
-                    TextureFormat::Bc1RgbaUnorm
-                },
-                8,
-                true,
-                128,
-            ),
-            b"DXT5" => (
-                if srgb_color {
-                    TextureFormat::Bc3RgbaUnormSrgb
-                } else {
-                    TextureFormat::Bc3RgbaUnorm
-                },
-                16,
-                true,
-                128,
-            ),
-            b"ATI2" | b"BC5U" => (TextureFormat::Bc5RgUnorm, 16, false, 128),
-            _ => return None,
-        }
-    };
+    let (format, block_bytes, has_alpha, data_offset): (TextureFormat, usize, bool, usize) =
+        if fourcc == b"DX10" {
+            if bytes.len() < 148 {
+                return None;
+            }
+            let dxgi_format = u32::from_le_bytes(bytes[128..132].try_into().ok()?);
+            let resource_dim = u32::from_le_bytes(bytes[132..136].try_into().ok()?);
+            let array_size = u32::from_le_bytes(bytes[140..144].try_into().ok()?);
+            // `D3D10_RESOURCE_DIMENSION_TEXTURE2D == 3`.
+            if resource_dim != 3 || array_size != 1 {
+                return None;
+            }
+            match dxgi_format {
+                // DXGI_FORMAT_BC7_UNORM (98) / DXGI_FORMAT_BC7_UNORM_SRGB (99)
+                98 | 99 => (
+                    if srgb_color {
+                        TextureFormat::Bc7RgbaUnormSrgb
+                    } else {
+                        TextureFormat::Bc7RgbaUnorm
+                    },
+                    16,
+                    true,
+                    148,
+                ),
+                // DXGI_FORMAT_BC1_UNORM (71) / DXGI_FORMAT_BC1_UNORM_SRGB (72)
+                71 | 72 => (
+                    if srgb_color {
+                        TextureFormat::Bc1RgbaUnormSrgb
+                    } else {
+                        TextureFormat::Bc1RgbaUnorm
+                    },
+                    8,
+                    true,
+                    148,
+                ),
+                // DXGI_FORMAT_BC3_UNORM (77) / DXGI_FORMAT_BC3_UNORM_SRGB (78)
+                77 | 78 => (
+                    if srgb_color {
+                        TextureFormat::Bc3RgbaUnormSrgb
+                    } else {
+                        TextureFormat::Bc3RgbaUnorm
+                    },
+                    16,
+                    true,
+                    148,
+                ),
+                // DXGI_FORMAT_BC5_UNORM (83)
+                83 => (TextureFormat::Bc5RgUnorm, 16, false, 148),
+                _ => return None,
+            }
+        } else {
+            match fourcc {
+                b"DXT1" => (
+                    if srgb_color {
+                        TextureFormat::Bc1RgbaUnormSrgb
+                    } else {
+                        TextureFormat::Bc1RgbaUnorm
+                    },
+                    8,
+                    true,
+                    128,
+                ),
+                b"DXT5" => (
+                    if srgb_color {
+                        TextureFormat::Bc3RgbaUnormSrgb
+                    } else {
+                        TextureFormat::Bc3RgbaUnorm
+                    },
+                    16,
+                    true,
+                    128,
+                ),
+                b"ATI2" | b"BC5U" => (TextureFormat::Bc5RgUnorm, 16, false, 128),
+                _ => return None,
+            }
+        };
 
     let max_mips = mip_level_count(width, height);
     let mip_count = mip_raw.max(1).min(max_mips);
