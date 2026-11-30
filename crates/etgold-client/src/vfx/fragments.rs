@@ -29,7 +29,6 @@ use crate::render::characters::{
     CharacterAnimState, CharacterRig, EF_CROUCHING, EF_DEAD, EF_HEADSHOT, EF_PRONE,
 };
 use crate::render::coords::bevy_to_et_pos;
-use crate::render::material::Q3EnhancedMaterial;
 use crate::render::models::{Q3ModelAssetCtx, et_axis_to_bevy_rotation};
 use crate::render::weapons::{HeldWeaponAssetParams, ModelParts, WeaponAssetCache};
 
@@ -129,20 +128,19 @@ pub struct FragmentModelResolved;
 /// (`re->fadeStartTime = le->endTime - 1000; re->fadeEndTime = le->endTime`).
 #[derive(Component, Debug, Clone, Copy)]
 pub struct FragmentFade {
-    /// Duration of the alpha fade before expiration (seconds).
+    /// Duration of the shrink-out before expiration (seconds).
     pub fade_secs: f32,
-    /// Whether this fragment's shared material handles have been cloned into unique fadeable
-    /// instances.
-    cloned: bool,
+    /// Captured initial transform scale before shrink-out begins.
+    base_scale: Option<Vec3>,
 }
 
 impl FragmentFade {
-    /// Creates a fade controller over the final `fade_secs` seconds of an [`EphemeralVfx`].
+    /// Creates a shrink-out controller over the final `fade_secs` seconds of an [`EphemeralVfx`].
     #[must_use]
     pub const fn new(fade_secs: f32) -> Self {
         Self {
             fade_secs,
-            cloned: false,
+            base_scale: None,
         }
     }
 }
@@ -701,51 +699,19 @@ pub fn spawn_player_gibs_system(
     }
 }
 
-/// `Update`: fades [`FragmentFade`] entities (gibs, lost hats) linearly from alpha `1.0` to `0.0`
-/// over their final `fade_secs` seconds (`re->fadeStartTime = le->endTime - 1000`).
+/// `Update`: shrinks [`FragmentFade`] entities (gibs, lost hats) smoothly to zero scale over
+/// their final `fade_secs` seconds without cloning shared materials or switching pipelines from
+/// opaque to alpha-blended.
 pub fn tick_fragment_fade_system(
-    mut fragments: Query<(Entity, &EphemeralVfx, &mut FragmentFade, Option<&Children>)>,
-    mut std_mats: Query<&mut MeshMaterial3d<StandardMaterial>>,
-    mut q3_mats: Query<&mut MeshMaterial3d<Q3EnhancedMaterial>>,
-    mut std_assets: Option<ResMut<Assets<StandardMaterial>>>,
-    mut q3_assets: Option<ResMut<Assets<Q3EnhancedMaterial>>>,
+    mut fragments: Query<(&EphemeralVfx, &mut FragmentFade, &mut Transform)>,
 ) {
-    for (entity, vfx, mut fade, children) in &mut fragments {
+    for (vfx, mut fade, mut transform) in &mut fragments {
         if vfx.remaining_sec > fade.fade_secs || fade.fade_secs <= 0.0 {
             continue;
         }
-        let alpha = (vfx.remaining_sec / fade.fade_secs).clamp(0.0, 1.0);
-        let first_fade = !fade.cloned;
-        let targets = std::iter::once(entity).chain(children.into_iter().flat_map(|c| c.iter()));
-        for target in targets {
-            if let Ok(mut mat_handle) = std_mats.get_mut(target)
-                && let Some(assets) = std_assets.as_deref_mut()
-            {
-                if first_fade {
-                    if let Some(mut unique) = assets.get(&mat_handle.0).cloned() {
-                        unique.alpha_mode = AlphaMode::Blend;
-                        unique.base_color.set_alpha(alpha);
-                        mat_handle.0 = assets.add(unique);
-                    }
-                } else if let Some(mut mat) = assets.get_mut(&mat_handle.0) {
-                    mat.base_color.set_alpha(alpha);
-                }
-            }
-            if let Ok(mut mat_handle) = q3_mats.get_mut(target)
-                && let Some(assets) = q3_assets.as_deref_mut()
-            {
-                if first_fade {
-                    if let Some(mut unique) = assets.get(&mat_handle.0).cloned() {
-                        unique.base.alpha_mode = AlphaMode::Blend;
-                        unique.base.base_color.set_alpha(alpha);
-                        mat_handle.0 = assets.add(unique);
-                    }
-                } else if let Some(mut mat) = assets.get_mut(&mat_handle.0) {
-                    mat.base.base_color.set_alpha(alpha);
-                }
-            }
-        }
-        fade.cloned = true;
+        let base_scale = *fade.base_scale.get_or_insert(transform.scale);
+        let t = (vfx.remaining_sec / fade.fade_secs).clamp(0.0, 1.0);
+        transform.scale = base_scale * t;
     }
 }
 
@@ -950,56 +916,30 @@ mod tests {
     }
 
     #[test]
-    fn fragment_fade_clones_and_fades_material_only_during_final_second() {
+    fn fragment_fade_shrinks_transform_only_during_final_second() {
         let mut app = App::new();
-        app.init_resource::<Assets<StandardMaterial>>()
-            .init_resource::<Assets<Q3EnhancedMaterial>>()
-            .add_systems(Update, tick_fragment_fade_system);
+        app.add_systems(Update, tick_fragment_fade_system);
 
-        let shared = app
-            .world_mut()
-            .resource_mut::<Assets<StandardMaterial>>()
-            .add(StandardMaterial {
-                base_color: Color::srgba(0.6, 0.1, 0.1, 1.0),
-                alpha_mode: AlphaMode::Opaque,
-                ..default()
-            });
         let frag = app
             .world_mut()
             .spawn((
-                MeshMaterial3d(shared.clone()),
+                Transform::from_scale(Vec3::splat(2.0)),
                 EphemeralVfx { remaining_sec: 2.0 },
                 FragmentFade::new(1.0),
             ))
             .id();
 
-        // Above fade threshold: keeps shared opaque handle untouched.
+        // Above fade threshold: scale stays untouched.
         app.update();
-        assert_eq!(
-            app.world()
-                .get::<MeshMaterial3d<StandardMaterial>>(frag)
-                .unwrap()
-                .0,
-            shared
-        );
+        assert_eq!(app.world().get::<Transform>(frag).unwrap().scale, Vec3::splat(2.0));
 
-        // Halfway through final second: clones into a unique blended material at alpha 0.5.
+        // Halfway through final second: shrinks to half its original scale with zero material churn.
         app.world_mut()
             .get_mut::<EphemeralVfx>(frag)
             .unwrap()
             .remaining_sec = 0.5;
         app.update();
-        let faded_handle = app
-            .world()
-            .get::<MeshMaterial3d<StandardMaterial>>(frag)
-            .unwrap()
-            .0
-            .clone();
-        assert_ne!(faded_handle, shared);
-        let mats = app.world().resource::<Assets<StandardMaterial>>();
-        assert_eq!(mats.get(&shared).unwrap().base_color.alpha(), 1.0);
-        let faded = mats.get(&faded_handle).unwrap();
-        assert_eq!(faded.alpha_mode, AlphaMode::Blend);
-        assert!((faded.base_color.alpha() - 0.5).abs() < 1e-4);
+        let scale = app.world().get::<Transform>(frag).unwrap().scale;
+        assert!((scale - Vec3::splat(1.0)).length() < 1e-4);
     }
 }

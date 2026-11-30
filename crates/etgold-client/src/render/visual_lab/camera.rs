@@ -10,7 +10,7 @@ use bevy::anti_alias::smaa::{Smaa, SmaaPreset};
 use bevy::anti_alias::taa::TemporalAntiAliasing;
 use bevy::camera::Hdr;
 use bevy::core_pipeline::prepass::{
-    DeferredPrepass, DepthPrepass, MotionVectorPrepass, PreviousViewData,
+    DeferredPrepass, DepthPrepass, MotionVectorPrepass, NormalPrepass, PreviousViewData,
 };
 use bevy::light::{
     EnvironmentMapLight, FogVolume, GeneratedEnvironmentMapLight, ShadowFilteringMethod,
@@ -360,6 +360,7 @@ pub fn apply_visual_lab_camera_system(
             bool,
             bool,
             Option<AssetId<Image>>,
+            bool,
         )>,
     >,
     mut ibl_bake: Local<IblBakeState>,
@@ -451,12 +452,14 @@ pub fn apply_visual_lab_camera_system(
         false
     };
 
+    let has_water = runtime.water_batches > 0;
     let state_key = (
         eff,
         settings.preset,
         runtime.has_sun,
         has_local_volumetric,
         ibl_id,
+        has_water,
     );
     let has_new_camera = cameras.iter().any(|((_, cam, ..), ..)| cam.is_added());
     // The volume is a `MapEntity`: a map change despawns it (and spawns a new sun).
@@ -738,21 +741,24 @@ pub fn apply_visual_lab_camera_system(
 
         // #196 / #200 / #312 / #313 DepthPrepass for depth-aware water, soft particles, motion
         // blur, contact shadows, and kept for SSR / TAA (which require it), high-quality water
-        // (`r_waterQuality 2`), and the preset's SSAO.
+        // (`r_waterQuality 2` when the map actually has water), and the preset's SSAO.
+        let water_needs_depth = profile.water_quality >= 0.9 && has_water;
         if eff.water_depth
             || eff.soft_particles
             || eff.ssr
             || taa
             || motion_blur_on
             || contact_shadows_on
-            || profile.water_quality >= 0.9
+            || water_needs_depth
         {
             if !depth_inserted {
                 ec.insert(DepthPrepass);
             }
-        } else if profile.ssao_quality.is_none() && profile.water_quality < 0.9 && has_depth_prepass
-        {
+        } else if profile.ssao_quality.is_none() && has_depth_prepass {
             ec.remove::<DepthPrepass>();
+        }
+        if profile.ssao_quality.is_none() {
+            ec.remove::<NormalPrepass>();
         }
 
         // #198 SMAA / TAA override & MSAA coordination
@@ -1757,15 +1763,15 @@ mod tests {
             .resource_mut::<VisualLabRuntimeAssets>()
             .has_sun = true;
         app.update();
-        // Default ET Gold graduates Gaussian shadow filtering + contact shadows without requiring
-        // `r_expEnabled 1` (#13).
+        // Default ET Gold graduates Gaussian shadow filtering without requiring `r_expEnabled 1`,
+        // while deprecated contact shadows stay Off (no DepthPrepass on dry maps).
         assert_eq!(
             app.world().get::<ShadowFilteringMethod>(cam),
             Some(&ShadowFilteringMethod::Gaussian)
         );
-        assert!(app.world().get::<DepthPrepass>(cam).is_some());
+        assert!(app.world().get::<DepthPrepass>(cam).is_none());
 
-        // Disabling both graduated controls drops ShadowFilteringMethod & DepthPrepass.
+        // Disabling shadow filtering drops ShadowFilteringMethod cleanly.
         set_config(&mut app, |c| {
             c.shadow_filter = VisualLabShadowFilter::Inherit;
             c.contact_shadows = false;

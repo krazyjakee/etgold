@@ -37,6 +37,7 @@ use etgold_shader::{
 use super::presets::{RenderSettings, VisualPreset};
 
 mod textures;
+pub(crate) use textures::MultiscaleLuma;
 pub use textures::{
     clamped_linear_sampler, compose_metallic_roughness_sidecars, generate_multiscale_height_map,
     generate_multiscale_normal_and_height_map, generate_multiscale_normal_map,
@@ -207,6 +208,8 @@ pub const Q3_EXP_HYBRID_SUN: u32 = 1 << 12;
 pub const Q3_EXP_MATERIAL_REALISM: u32 = 1 << 13;
 /// Visual Lab experimental uniform flag: physical distance/height aerial perspective haze.
 pub const Q3_EXP_AERIAL_PERSPECTIVE: u32 = 1 << 14;
+/// Visual Lab experimental uniform flag: in-shader water screen-space reflections (`r_expSsr`).
+pub const Q3_EXP_WATER_SSR: u32 = 1 << 15;
 
 /// Deluxemap flag in [`Q3EnhancedUniform::exp_info`] `.w` (Issue #9): `deluxemap_texture` holds a
 /// valid directional baked-light atlas page matching this surface's lightmap UVs.

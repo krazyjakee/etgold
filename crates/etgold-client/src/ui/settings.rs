@@ -399,8 +399,8 @@ impl Default for SettingsDraft {
             controller: ControllerUiState::default(),
             preset: GraphicsPreset::EtGold,
             shadow_quality: 3,
-            ssao_enabled: true,
-            bloom_intensity: 0.18,
+            ssao_enabled: false,
+            bloom_intensity: 0.0,
             anti_aliasing: AntiAliasingMode::Fxaa,
             water_quality: 2,
             particle_quality: 3,
@@ -494,8 +494,8 @@ impl SettingsDraft {
     #[must_use]
     pub fn detected_preset(&self) -> GraphicsPreset {
         if self.shadow_quality == 3
-            && self.ssao_enabled
-            && (self.bloom_intensity - 0.18).abs() < 0.005
+            && !self.ssao_enabled
+            && self.bloom_intensity.abs() < 0.005
             && self.anti_aliasing == AntiAliasingMode::Fxaa
             && self.water_quality == 2
             && self.particle_quality == 3
@@ -1854,68 +1854,38 @@ fn render_graphics_tab(
                     }
                     ui.end_row();
 
-                    ui.label("Surface Normals & Micro-Detail").on_hover_text(
-                        "Multi-scale procedural normals (r_expMultiScaleNormals, map reload) \
-                         and close-range micro-detail (r_expMicroDetail)",
-                    );
-                    ui.horizontal_wrapped(|ui| {
-                        let mut msn = draft.graduated.multi_scale_normals;
-                        if ui
-                            .checkbox(&mut msn, "Multi-scale normals (reload)")
-                            .changed()
-                        {
-                            draft.set_graduated_multi_scale_normals(msn, cvars);
-                        }
-                        let mut micro = draft.graduated.micro_detail;
-                        if ui
-                            .checkbox(&mut micro, "Close-range micro-detail")
-                            .changed()
-                        {
-                            draft.set_graduated_micro_detail(micro, cvars);
-                        }
-                    });
+                    ui.label("Surface Micro-Detail")
+                        .on_hover_text("Close-range triplanar micro-detail (r_expMicroDetail)");
+                    let mut micro = draft.graduated.micro_detail;
+                    if ui
+                        .checkbox(&mut micro, "Close-range triplanar micro-detail")
+                        .changed()
+                    {
+                        draft.set_graduated_micro_detail(micro, cvars);
+                    }
                     ui.end_row();
 
-                    ui.label("Weather Wetness & Frost").on_hover_text(
-                        "SkyCeilingMap rain sheen/ripples & snow glint (r_expWeatherSurfaces)",
+                    ui.label("Rain Wetness & Puddles").on_hover_text(
+                        "SkyCeilingMap rain sheen & ripples on rain maps (r_expWeatherSurfaces)",
                     );
                     let mut weather = draft.graduated.weather_surfaces;
                     if ui
-                        .checkbox(&mut weather, "Rain wetness/ripples & snow frost glint")
+                        .checkbox(&mut weather, "Rain wetness & ripples on rain maps")
                         .changed()
                     {
                         draft.set_graduated_weather_surfaces(weather, cvars);
                     }
                     ui.end_row();
 
-                    ui.label("Foliage & Alpha Shadows").on_hover_text(
-                        "Foliage wind sway & sun backlight (r_expFoliage) and alpha-cutout \
-                         foliage/fence sun shadows (r_expAlphaShadows)",
+                    ui.label("Alpha-Cutout Sun Shadows").on_hover_text(
+                        "Alpha-cutout foliage & fence sun shadows (r_expAlphaShadows)",
                     );
-                    ui.horizontal_wrapped(|ui| {
-                        let mut foliage = draft.graduated.foliage;
-                        if ui.checkbox(&mut foliage, "Wind sway & backlight").changed() {
-                            draft.set_graduated_foliage(foliage, cvars);
-                        }
-                        let mut alpha = draft.graduated.alpha_shadows;
-                        if ui
-                            .checkbox(&mut alpha, "Alpha-cutout sun shadows")
-                            .changed()
-                        {
-                            draft.set_graduated_alpha_shadows(alpha, cvars);
-                        }
-                    });
-                    ui.end_row();
-
-                    ui.label("Contact Shadows").on_hover_text(
-                        "Screen-space sun contact micro-shadows (r_expContactShadows)",
-                    );
-                    let mut contact = draft.graduated.contact_shadows;
+                    let mut alpha = draft.graduated.alpha_shadows;
                     if ui
-                        .checkbox(&mut contact, "Screen-space contact micro-shadows")
+                        .checkbox(&mut alpha, "Alpha-cutout foliage & fence sun shadows")
                         .changed()
                     {
-                        draft.set_graduated_contact_shadows(contact, cvars);
+                        draft.set_graduated_alpha_shadows(alpha, cvars);
                     }
                     ui.end_row();
 
@@ -4340,12 +4310,12 @@ seta cl_guid "ABCDEF"
         assert_eq!(draft.preset, GraphicsPreset::EtGold);
 
         // Tweaking any graphics option switches to Custom.
-        draft.set_ssao(false, &mut cvars);
+        draft.set_ssao(true, &mut cvars);
         assert_eq!(draft.preset, GraphicsPreset::Custom);
         assert_eq!(cvars.get_str("r_visualPreset"), Some("custom"));
 
         // Restoring the option brings it back to ET Gold automatically.
-        draft.set_ssao(true, &mut cvars);
+        draft.set_ssao(false, &mut cvars);
         assert_eq!(draft.preset, GraphicsPreset::EtGold);
         assert_eq!(cvars.get_str("r_visualPreset"), Some("etgold"));
 
@@ -4367,7 +4337,7 @@ seta cl_guid "ABCDEF"
         assert_eq!(draft.graduated, GraduatedEnhancements::et_gold());
         assert_eq!(cvars.get_bool("r_expIbl"), Some(true));
         assert_eq!(cvars.get_str("r_expShadowFilter"), Some("gaussian"));
-        assert_eq!(cvars.get_bool("r_expContactShadows"), Some(true));
+        assert_eq!(cvars.get_bool("r_expContactShadows"), Some(false));
 
         draft.set_graduated_ibl(false, &mut cvars);
         assert_eq!(draft.preset, GraphicsPreset::Custom);

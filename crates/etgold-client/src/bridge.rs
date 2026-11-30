@@ -1017,8 +1017,8 @@ mod tests {
         assert_eq!(*app.world().resource::<VfxQuality>(), VfxQuality::Ultra);
         let reg = &app.world().resource::<CvarStore>().0;
         assert_eq!(reg.get_i32("r_shadowQuality"), Some(3));
-        assert_eq!(reg.get_bool("r_ssao"), Some(true));
-        assert!((reg.get_f32("r_bloomIntensity").unwrap() - 0.18).abs() < 1e-3);
+        assert_eq!(reg.get_bool("r_ssao"), Some(false));
+        assert_eq!(reg.get_f32("r_bloomIntensity"), Some(0.0));
         assert_eq!(reg.get_str("r_antialiasing"), Some("fxaa"));
         assert_eq!(reg.get_i32("r_waterQuality"), Some(2));
         assert_eq!(reg.get_i32("r_particleQuality"), Some(3));

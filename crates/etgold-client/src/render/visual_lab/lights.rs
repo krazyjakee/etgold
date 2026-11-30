@@ -152,6 +152,7 @@ pub fn update_visual_lab_lights_system(
         Option<&RenderLayers>,
     )>,
     mut combat_lights: Query<&mut PointLight, Without<MapPointLight>>,
+    added_map_lights: Query<(), Added<MapPointLight>>,
     light_layers: Query<Option<&RenderLayers>, With<PointLight>>,
     mut state: Local<VisualLabLightsState>,
 ) {
@@ -207,10 +208,11 @@ pub fn update_visual_lab_lights_system(
     // Fused single pass over `map_lights` (#337): handles flame flicker / restoration (#191),
     // shadow-caster selection (#191), and local volumetric selection (#310) without 3 separate
     // query iterations.
+    let interior_lights_dirty = eff.interior_lights != state.was_interior_lights
+        || (eff.interior_lights && (loaded_map.is_changed() || !added_map_lights.is_empty()));
     let need_map_scan = eff.light_flicker
         || state.was_flicker
-        || eff.interior_lights
-        || state.was_interior_lights
+        || interior_lights_dirty
         || (viewer_pos.is_some() && (allow_shadows || allow_volumetric));
     if need_map_scan {
         let t = time.elapsed_secs();

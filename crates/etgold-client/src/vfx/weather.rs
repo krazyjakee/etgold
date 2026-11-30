@@ -28,7 +28,7 @@ use crate::vfx::particles::VfxQuality;
 use crate::vfx::{HanabiTextureBindGeneration, et_pos_to_bevy};
 
 /// Default horizontal cell size (world units) for [`SkyCeilingMap`].
-pub const DEFAULT_SKY_CELL_SIZE: f32 = 32.0;
+pub const DEFAULT_SKY_CELL_SIZE: f32 = 16.0;
 
 /// Quake 3 / W:ET surface flag for sky brushes (`SURF_SKY`).
 const SURF_SKY: i32 = 0x4;
@@ -38,6 +38,24 @@ const SURF_NODRAW: i32 = 0x80;
 const SURF_NONSOLID: i32 = 0x4000;
 /// Quake 3 / W:ET content flag for solid structural geometry (`CONTENTS_SOLID`).
 const CONTENTS_SOLID: i32 = 0x1;
+/// Non-roof volume content flags (liquids, fog, clips, portals, triggers, origins).
+const CONTENTS_NON_ROOF_VOLUME: i32 = 0x8 // CONTENTS_LAVA
+    | 0x10 // CONTENTS_SLIME
+    | 0x20 // CONTENTS_WATER
+    | 0x40 // CONTENTS_FOG
+    | 0x8000 // CONTENTS_AREAPORTAL
+    | 0x1_0000 // CONTENTS_PLAYERCLIP
+    | 0x2_0000 // CONTENTS_MONSTERCLIP
+    | 0x4_0000 // CONTENTS_TELEPORTER
+    | 0x8_0000 // CONTENTS_JUMPPAD
+    | 0x10_0000 // CONTENTS_CLUSTERPORTAL
+    | 0x100_0000 // CONTENTS_ORIGIN
+    | 0x4000_0000; // CONTENTS_TRIGGER
+/// Detail / translucent content flags commonly set on opaque W:ET roof / shed brushwork.
+const CONTENTS_DETAIL_OR_TRANS: i32 = 0x0800_0000 | 0x2000_0000;
+/// Minimum horizontal footprint (Quake units) for a face to shelter columns below it; tiny
+/// caps such as lamppost tops or thin fence posts smaller than this on both XZ axes are skipped.
+const MIN_CEILING_FACE_SPAN: f32 = 24.0;
 
 /// Active map weather precipitation kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -182,11 +200,24 @@ impl SkyCeilingMap {
         }
     }
 
-    /// Computes a [`SkyCeilingMap`] from an IBSP v47 [`BspMap`] by rasterizing all solid
+    /// Computes a [`SkyCeilingMap`] from an IBSP v47 [`BspMap`] by rasterizing all opaque
     /// non-sky world surfaces into Bevy `(X, Z)` columns and recording the highest roof/ground
     /// elevation `Y` per cell.
     #[must_use]
     pub fn from_bsp(map: &BspMap, cell_size: f32) -> Self {
+        Self::from_bsp_with_shaders(map, None, cell_size)
+    }
+
+    /// Computes a [`SkyCeilingMap`] from `map`, optionally consulting `shaders` so opaque roofs
+    /// authored with `surfaceparm trans` or `SURF_NONSOLID` (e.g. Radar's wooden sheds and
+    /// `misc_model` roofs) shelter interiors while alpha-cutout foliage, grates, glass, decals,
+    /// and sky/volume brushes are excluded.
+    #[must_use]
+    pub fn from_bsp_with_shaders(
+        map: &BspMap,
+        shaders: Option<&ShaderLibrary>,
+        cell_size: f32,
+    ) -> Self {
         let Some(world) = map.models.first() else {
             return Self::empty();
         };
@@ -214,22 +245,63 @@ impl SkyCeilingMap {
         let skip_shader: Vec<bool> = map
             .shaders
             .iter()
-            .map(|sh| {
-                let is_sky = (sh.surface_flags & SURF_SKY) != 0
-                    || sh
-                        .name
-                        .as_bytes()
-                        .windows(3)
-                        .any(|w| w.eq_ignore_ascii_case(b"sky"));
-                let is_nodraw = (sh.surface_flags & SURF_NODRAW) != 0;
-                let is_nonsolid = (sh.surface_flags & SURF_NONSOLID) != 0
-                    || (sh.content_flags != 0 && (sh.content_flags & CONTENTS_SOLID) == 0);
-                is_sky || is_nodraw || is_nonsolid
-            })
+            .map(|sh| should_skip_ceiling_shader(sh, shaders))
             .collect();
 
-        // Rasterize non-sky solid faces from draw_verts/draw_indexes onto the ceiling grid.
+        // Map inline brush submodels (`*1..`) to their world entity origin and skip dynamic movers
+        // (doors, trains, vehicles) so moving brush submodels do not bake static phantom roofs.
+        let mut face_offsets: Vec<Option<glam::Vec3>> = vec![Some(glam::Vec3::ZERO); map.faces.len()];
+        if map.models.len() > 1 {
+            let mut submodel_placement: std::collections::HashMap<usize, Option<glam::Vec3>> =
+                std::collections::HashMap::new();
+            for ent in &map.entities {
+                let Some(idx) = ent.inline_model_index() else {
+                    continue;
+                };
+                if idx == 0 {
+                    continue;
+                }
+                let class = ent.classname().unwrap_or("");
+                let is_mover = class.eq_ignore_ascii_case("script_mover")
+                    || class.eq_ignore_ascii_case("func_train")
+                    || class.eq_ignore_ascii_case("func_plat")
+                    || class.eq_ignore_ascii_case("func_bobbing")
+                    || class.eq_ignore_ascii_case("func_pendulum")
+                    || class.to_ascii_lowercase().starts_with("func_door");
+                let placement = if is_mover {
+                    None
+                } else {
+                    Some(
+                        ent.origin()
+                            .filter(|o| o.is_finite())
+                            .unwrap_or(glam::Vec3::ZERO),
+                    )
+                };
+                submodel_placement.entry(idx).or_insert(placement);
+            }
+            for (model_idx, model) in map.models.iter().enumerate().skip(1) {
+                let Ok(first_face) = usize::try_from(model.first_face) else {
+                    continue;
+                };
+                let Ok(num_faces) = usize::try_from(model.num_faces) else {
+                    continue;
+                };
+                let placement = submodel_placement
+                    .get(&model_idx)
+                    .copied()
+                    .unwrap_or(Some(glam::Vec3::ZERO));
+                let end = first_face.saturating_add(num_faces).min(face_offsets.len());
+                for slot in &mut face_offsets[first_face..end] {
+                    *slot = placement;
+                }
+            }
+        }
+
+        // Rasterize non-sky opaque roof/ground faces from draw_verts/draw_indexes onto the grid.
         for (face_index, face) in map.faces.iter().enumerate() {
+            let Some(origin_offset) = face_offsets.get(face_index).copied().flatten() else {
+                continue;
+            };
             if !matches!(
                 face.face_type,
                 FaceType::Planar | FaceType::Mesh | FaceType::Patch
@@ -257,6 +329,26 @@ impl SkyCeilingMap {
                 continue;
             };
 
+            // Skip tiny horizontal caps (e.g. lamppost tops, fence posts) so a narrow prop never
+            // acts like a full ceiling cell roof over the ground around its base.
+            let (mut fmin_x, mut fmax_x) = (f32::INFINITY, f32::NEG_INFINITY);
+            let (mut fmin_z, mut fmax_z) = (f32::INFINITY, f32::NEG_INFINITY);
+            for v in verts {
+                let p = et_pos_to_bevy(v.position + origin_offset);
+                if p.is_finite() {
+                    fmin_x = fmin_x.min(p.x);
+                    fmax_x = fmax_x.max(p.x);
+                    fmin_z = fmin_z.min(p.z);
+                    fmax_z = fmax_z.max(p.z);
+                }
+            }
+            if !fmin_x.is_finite()
+                || ((fmax_x - fmin_x) < MIN_CEILING_FACE_SPAN
+                    && (fmax_z - fmin_z) < MIN_CEILING_FACE_SPAN)
+            {
+                continue;
+            }
+
             // Bezier patches: rasterize the tessellated surface, not just its control points,
             // so curved roofs / arches leave no holes for rain to fall through.
             if face.face_type == FaceType::Patch
@@ -270,9 +362,9 @@ impl SkyCeilingMap {
                     ) else {
                         continue;
                     };
-                    let p0 = et_pos_to_bevy(v0.position);
-                    let p1 = et_pos_to_bevy(v1.position);
-                    let p2 = et_pos_to_bevy(v2.position);
+                    let p0 = et_pos_to_bevy(v0.position + origin_offset);
+                    let p1 = et_pos_to_bevy(v1.position + origin_offset);
+                    let p2 = et_pos_to_bevy(v2.position + origin_offset);
                     if (p1 - p0).cross(p2 - p0).normalize_or_zero().y.abs() < 0.25 {
                         continue;
                     }
@@ -302,9 +394,9 @@ impl SkyCeilingMap {
                     else {
                         continue;
                     };
-                    let p0 = et_pos_to_bevy(v0.position);
-                    let p1 = et_pos_to_bevy(v1.position);
-                    let p2 = et_pos_to_bevy(v2.position);
+                    let p0 = et_pos_to_bevy(v0.position + origin_offset);
+                    let p1 = et_pos_to_bevy(v1.position + origin_offset);
+                    let p2 = et_pos_to_bevy(v2.position + origin_offset);
                     // Skip near-vertical walls so wall faces do not elevate outdoor columns.
                     let tri_normal = (p1 - p0).cross(p2 - p0).normalize_or_zero();
                     if tri_normal.y.abs() < 0.25 {
@@ -318,7 +410,7 @@ impl SkyCeilingMap {
                     if v.normal.z.abs() < 0.25 {
                         continue;
                     }
-                    let p = et_pos_to_bevy(v.position);
+                    let p = et_pos_to_bevy(v.position + origin_offset);
                     ceiling.raise_point(p.x, p.y, p.z);
                 }
             }
@@ -427,16 +519,12 @@ impl SkyCeilingMap {
 
         let tri_max_y = p0.y.max(p1.y).max(p2.y);
 
-        // Stamp triangle vertices so small roofs smaller than one cell still register.
-        self.raise_point(p0.x, p0.y, p0.z);
-        self.raise_point(p1.x, p1.y, p1.z);
-        self.raise_point(p2.x, p2.y, p2.z);
-
         let denom = (p1.z - p2.z) * (p0.x - p2.x) + (p2.x - p1.x) * (p0.z - p2.z);
         if denom.abs() < 1e-6 {
             return;
         }
         let inv_denom = 1.0 / denom;
+        let mut covered_any = false;
 
         for gz in gz0..=gz1 {
             let cz = self.origin_z + (gz as f32 + 0.5) * self.cell_size;
@@ -451,10 +539,71 @@ impl SkyCeilingMap {
                     if y > self.heights[idx] {
                         self.heights[idx] = y;
                     }
+                    covered_any = true;
                 }
             }
         }
+
+        // Only stamp vertices as a fallback for narrow roof strips that miss every cell center,
+        // so normal sloped hills record true cell-center elevation rather than uphill peak bias.
+        if !covered_any {
+            self.raise_point(p0.x, p0.y, p0.z);
+            self.raise_point(p1.x, p1.y, p1.z);
+            self.raise_point(p2.x, p2.y, p2.z);
+        }
     }
+}
+
+/// Returns `true` when `sh` should be excluded from [`SkyCeilingMap`] roof/ground rasterization
+/// (sky, nodraw/helper brushes, liquids/fog/triggers, alpha-cutout foliage/grates, glass, decals),
+/// while retaining opaque roofs authored with `surfaceparm trans` or `SURF_NONSOLID`.
+fn should_skip_ceiling_shader(
+    sh: &etgold_bsp::BspShader,
+    shaders: Option<&ShaderLibrary>,
+) -> bool {
+    let lower = sh.name.to_ascii_lowercase();
+    let is_sky = (sh.surface_flags & SURF_SKY) != 0 || lower.contains("sky");
+    let is_nodraw = (sh.surface_flags & SURF_NODRAW) != 0
+        || lower.starts_with("textures/common/")
+        || lower.starts_with("common/");
+    let is_volume = (sh.content_flags & CONTENTS_NON_ROOF_VOLUME) != 0;
+    if is_sky || is_nodraw || is_volume {
+        return true;
+    }
+
+    if let Some(def) = shaders.and_then(|lib| lib.get(&sh.name)) {
+        if def.is_sky()
+            || def.is_nodraw()
+            || def.polygon_offset
+            || def.pbr_hint.is_water
+            || def.pbr_hint.is_glass
+            || crate::render::material::map_alpha_mode(def) != AlphaMode::Opaque
+        {
+            return true;
+        }
+        return false;
+    }
+
+    // Fallback when no ShaderLibrary is provided (or shader is unscripted): allow solid brushwork
+    // and opaque detail/`surfaceparm trans` roofs while filtering obvious foliage/sfx/glass names.
+    let non_solid_non_roof = sh.content_flags != 0
+        && (sh.content_flags & (CONTENTS_SOLID | CONTENTS_DETAIL_OR_TRANS)) == 0;
+    if non_solid_non_roof {
+        return true;
+    }
+    if (sh.surface_flags & SURF_NONSOLID) != 0
+        || (sh.content_flags & CONTENTS_DETAIL_OR_TRANS) != 0 && (sh.content_flags & CONTENTS_SOLID) == 0
+    {
+        const SKIP_TOKENS: [&str; 22] = [
+            "foliage", "leaf", "leaves", "branch", "pine", "tree", "bush", "grass", "plant",
+            "fern", "vine", "decal", "sfx", "effect", "flare", "beam", "corona", "glass", "window",
+            "water", "grate", "fence",
+        ];
+        if SKIP_TOKENS.iter().any(|tok| lower.contains(tok)) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Detects [`WeatherKind`] from W:ET `worldspawn` `"atmosphere"` entity metadata
@@ -1050,7 +1199,7 @@ impl RainStreakRenderModifier {
         let rain_length = smoothstep(0.0, 0.65, uv.x) * (1.0 - smoothstep(0.86, 1.0, uv.x));
         let rain_core = rain_width * rain_width * smoothstep(0.48, 0.90, uv.x);
         let rain_alpha = color.a * rain_width * rain_length;
-        if (rain_alpha < 0.0005) {
+        if (rain_alpha < 0.005) {
             discard;
         }
         color = vec4<f32>(
@@ -1216,12 +1365,12 @@ impl RenderModifier for SnowFlakeRenderModifier {
     }
 }
 
-/// Fixed side length of the persistent GPU ceiling heightfield texture (`256x256` `Rg16Float`,
-/// 256 KiB VRAM) so map-change updates via `Assets<Image>::get_mut` preserve the exact
+/// Fixed side length of the persistent GPU ceiling heightfield texture (`512x512` `Rg16Float`,
+/// 1 MiB VRAM) so map-change updates via `Assets<Image>::get_mut` preserve the exact
 /// `TextureDescriptor` and Bevy's `GpuImage::prepare_asset` writes pixels in-place without
 /// recreating the `Texture` / `TextureView` cached in `bevy_hanabi`'s `@group(2)` bind groups
 /// (`#352`, `#370`).
-const WEATHER_CEILING_TEX_SIZE: u32 = 256;
+const WEATHER_CEILING_TEX_SIZE: u32 = 512;
 
 /// Encodes `ceiling` into a fixed-size `256x256` 2D `Rg16Float` image (`R = ceiling_y`,
 /// `G = 1` valid / `0` open, `ImageFilterMode::Nearest`, `RenderAssetUsages::RENDER_WORLD`) plus
@@ -1312,6 +1461,7 @@ pub struct WeatherCeilingGpuCache {
     dims: (usize, usize),
     last_viewer: Option<Vec3>,
     snow_prefill_remaining: f32,
+    cached_clip: Option<(IVec3, WeatherKind, WeatherClipVolume)>,
 }
 
 /// Computes the GPU weather emitter transform and [`KillAabbModifier`] volume around `viewer`
@@ -1661,6 +1811,7 @@ pub fn tick_weather_particles(
         }
         ceiling_gpu.last_viewer = None;
         ceiling_gpu.snow_prefill_remaining = 0.0;
+        ceiling_gpu.cached_clip = None;
         return;
     }
 
@@ -1726,13 +1877,22 @@ pub fn tick_weather_particles(
         if let Some(bind_gen) = bind_gen.as_deref_mut() {
             bind_gen.bump();
         }
+        ceiling_gpu.cached_clip = None;
     }
 
     let viewer = cameras
         .iter()
         .find(|(camera, _)| camera.is_active)
         .map_or(Vec3::ZERO, |(_, tf)| tf.translation());
-    let clip = compute_weather_clip_volume(viewer, &config, &ceiling);
+    let clip_cell = (viewer / 32.0).floor().as_ivec3();
+    let clip = match ceiling_gpu.cached_clip {
+        Some((cell, kind, cached)) if cell == clip_cell && kind == config.kind => cached,
+        _ => {
+            let computed = compute_weather_clip_volume(viewer, &config, &ceiling);
+            ceiling_gpu.cached_clip = Some((clip_cell, config.kind, computed));
+            computed
+        }
+    };
     let spawn_radius = effective_spawn_radius(&config);
     let spawn_column_height = clip.spawn_column_height();
     let streak_scale = rain_streak_scale(config.drop_weight, config.wind);

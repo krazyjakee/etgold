@@ -326,18 +326,6 @@ pub(super) fn render_visual_lab_tab(
                     });
                 ui.end_row();
 
-                ui.label("Screen-Space Contact Shadows (r_expContactShadows)");
-                if ui
-                    .checkbox(
-                        &mut cfg.contact_shadows,
-                        "Short depth-prepass micro-shadows grounding props & feet",
-                    )
-                    .changed()
-                {
-                    let _ = cvars.set_bool("r_expContactShadows", cfg.contact_shadows);
-                }
-                ui.end_row();
-
                 ui.label("Tinted Glass Projections (r_expTintedGlassShadows)");
                 if ui
                     .checkbox(
@@ -383,51 +371,15 @@ pub(super) fn render_visual_lab_tab(
                 }
                 ui.end_row();
 
-                ui.label("Multi-Scale Normals (r_expMultiScaleNormals)");
-                if ui
-                    .checkbox(
-                        &mut cfg.multi_scale_normals,
-                        "Gaussian normal + height synthesis (map reload)",
-                    )
-                    .changed()
-                {
-                    let _ = cvars.set_bool("r_expMultiScaleNormals", cfg.multi_scale_normals);
-                }
-                ui.end_row();
-
-                ui.label("Parallax Occlusion Mapping (r_expPom)");
-                if ui
-                    .checkbox(
-                        &mut cfg.pom,
-                        "3D stone/brick relief (opaque static walls only)",
-                    )
-                    .changed()
-                {
-                    let _ = cvars.set_bool("r_expPom", cfg.pom);
-                }
-                ui.end_row();
-
-                ui.label("Weather Wetness / Frost (r_expWeatherSurfaces)");
+                ui.label("Weather Wetness & Puddles (r_expWeatherSurfaces)");
                 if ui
                     .checkbox(
                         &mut cfg.weather_surfaces,
-                        "SkyCeilingMap rain sheen/ripples & snow glint",
+                        "SkyCeilingMap rain sheen & ripples on rain maps",
                     )
                     .changed()
                 {
                     let _ = cvars.set_bool("r_expWeatherSurfaces", cfg.weather_surfaces);
-                }
-                ui.end_row();
-
-                ui.label("Foliage Sway & Backlight (r_expFoliage)");
-                if ui
-                    .checkbox(
-                        &mut cfg.foliage,
-                        "Wind sway & sun glow (non-solid foliage/banners only)",
-                    )
-                    .changed()
-                {
-                    let _ = cvars.set_bool("r_expFoliage", cfg.foliage);
                 }
                 ui.end_row();
             });
@@ -530,47 +482,11 @@ pub(super) fn render_visual_lab_tab(
 
     ui.add_space(6.0);
 
-    et_subwindow(ui, "POST-PROCESSING & GEOMETRY", |ui| {
+    et_subwindow(ui, "POST-PROCESSING & TIMING", |ui| {
         egui::Grid::new("settings_vlab_post_grid")
             .num_columns(2)
             .spacing([20.0, 6.0])
             .show(ui, |ui| {
-                ui.label("Experimental Anti-Aliasing (r_expAaMode)");
-                let mut aa = cfg.aa_mode;
-                egui::ComboBox::from_id_salt("settings_vlab_aa_combo")
-                    .selected_text(aa.label())
-                    .show_ui(ui, |ui| {
-                        for mode in [
-                            VisualLabAaMode::Inherit,
-                            VisualLabAaMode::Smaa,
-                            VisualLabAaMode::Taa,
-                        ] {
-                            if ui.selectable_value(&mut aa, mode, mode.label()).changed() {
-                                let _ = cvars.set("r_expAaMode", aa.cvar_value());
-                            }
-                        }
-                    });
-                ui.end_row();
-
-                ui.label("CAS Sharpening (r_expSharpen)");
-                if ui
-                    .add(egui::Slider::new(&mut cfg.sharpen, 0.0..=1.0))
-                    .changed()
-                {
-                    let _ = cvars.set("r_expSharpen", &format!("{:.2}", cfg.sharpen));
-                }
-                ui.end_row();
-
-                ui.label("Texture Mip Bias (r_expMipBias)")
-                    .on_hover_text("Negative values sharpen distant surfaces & foliage; pair with MSAA/TAA/SMAA + anisotropic filtering to avoid shimmer.");
-                if ui
-                    .add(egui::Slider::new(&mut cfg.mip_bias, -1.5..=0.5))
-                    .changed()
-                {
-                    let _ = cvars.set("r_expMipBias", &format!("{:.2}", cfg.mip_bias));
-                }
-                ui.end_row();
-
                 ui.label("Camera & Object Motion Blur (r_expMotionBlur)");
                 if ui
                     .add(egui::Slider::new(&mut cfg.motion_blur, 0.0..=1.0))
@@ -616,19 +532,6 @@ pub(super) fn render_visual_lab_tab(
                     .changed()
                 {
                     let _ = cvars.set_bool("r_expSmoothAnimations", cfg.smooth_animations);
-                }
-                ui.end_row();
-
-                ui.label("Curved Patch Tessellation (r_expPatchSubdivisions)");
-                let mut subdiv = i32::from(cfg.patch_subdivisions);
-                if ui
-                    .add(
-                        egui::Slider::new(&mut subdiv, 0..=2)
-                            .text("0=Stock, 1=1.5x, 2=2x (map reload)"),
-                    )
-                    .changed()
-                {
-                    let _ = cvars.set_i32("r_expPatchSubdivisions", subdiv);
                 }
                 ui.end_row();
 
@@ -746,5 +649,182 @@ pub(super) fn render_visual_lab_tab(
             .size(10.5)
             .color(egui_colors::TEXT_MUTED),
         );
+    });
+
+    ui.add_space(6.0);
+
+    et_subwindow(ui, "DEPRECATED", |ui| {
+        ui.label(
+            egui::RichText::new(
+                "High CPU/GPU/VRAM cost features with low visual payoff — disabled by default in ET Gold. Requires r_expEnabled 1 (except standard r_ssao / r_bloomIntensity).",
+            )
+            .size(11.0)
+            .color(egui_colors::TEXT_MUTED),
+        );
+        ui.add_space(4.0);
+        egui::Grid::new("settings_vlab_deprecated_grid")
+            .num_columns(2)
+            .spacing([20.0, 6.0])
+            .show(ui, |ui| {
+                ui.label("Screen-Space Ambient Occlusion (r_ssao)");
+                let mut ssao = cvars.get_bool("r_ssao").unwrap_or(false);
+                if ui
+                    .checkbox(
+                        &mut ssao,
+                        "Forces normal-mapped geometry prepass + 3 compute passes (disables MSAA)",
+                    )
+                    .changed()
+                {
+                    let _ = cvars.set_bool("r_ssao", ssao);
+                }
+                ui.end_row();
+
+                ui.label("HDR Bloom (r_bloomIntensity)");
+                let mut bloom = cvars
+                    .get_f32("r_bloomIntensity")
+                    .filter(|v| v.is_finite())
+                    .unwrap_or(0.0)
+                    .clamp(0.0, 1.0);
+                if ui
+                    .add(egui::Slider::new(&mut bloom, 0.0..=1.0).text("16 mip passes/frame"))
+                    .changed()
+                {
+                    let _ = cvars.set("r_bloomIntensity", &format!("{bloom:.2}"));
+                }
+                ui.end_row();
+
+                ui.label("Screen-Space Contact Shadows (r_expContactShadows)");
+                if ui
+                    .checkbox(
+                        &mut cfg.contact_shadows,
+                        "Full-screen 8-step depth raymarch (18u reach, forces DepthPrepass)",
+                    )
+                    .changed()
+                {
+                    let _ = cvars.set_bool("r_expContactShadows", cfg.contact_shadows);
+                }
+                ui.end_row();
+
+                ui.label("Parallax Occlusion Mapping (r_expPom)");
+                if ui
+                    .checkbox(
+                        &mut cfg.pom,
+                        "Up to 7 height fetches/px on static walls (luminance-derived)",
+                    )
+                    .changed()
+                {
+                    let _ = cvars.set_bool("r_expPom", cfg.pom);
+                }
+                ui.end_row();
+
+                ui.label("BSP Deluxemaps (r_expDeluxemaps)");
+                if ui
+                    .checkbox(
+                        &mut cfg.deluxemaps,
+                        "Load-time raytraced directional lightmaps (map reload)",
+                    )
+                    .changed()
+                {
+                    let _ = cvars.set_bool("r_expDeluxemaps", cfg.deluxemaps);
+                }
+                ui.end_row();
+
+                ui.label("Interior Point-Light Diffuse Spill (r_expInteriorLights)");
+                if ui
+                    .checkbox(
+                        &mut cfg.interior_lights,
+                        "Shadowless static point-light diffuse on lightmapped walls (bleeds through walls)",
+                    )
+                    .changed()
+                {
+                    let _ = cvars.set_bool("r_expInteriorLights", cfg.interior_lights);
+                }
+                ui.end_row();
+
+                ui.label("Material Realism Noise (r_expMaterialRealism)");
+                if ui
+                    .checkbox(
+                        &mut cfg.material_realism,
+                        "All-distance procedural stone/snow noise & contrast boost",
+                    )
+                    .changed()
+                {
+                    let _ = cvars.set_bool("r_expMaterialRealism", cfg.material_realism);
+                }
+                ui.end_row();
+
+                ui.label("CPU Foliage Sway & Backlight (r_expFoliage)");
+                if ui
+                    .checkbox(
+                        &mut cfg.foliage,
+                        "60 Hz CPU vertex buffer re-uploads & unshadowed foliage backlight",
+                    )
+                    .changed()
+                {
+                    let _ = cvars.set_bool("r_expFoliage", cfg.foliage);
+                }
+                ui.end_row();
+
+                ui.label("Curved Patch Tessellation (r_expPatchSubdivisions)");
+                let mut subdiv = i32::from(cfg.patch_subdivisions);
+                if ui
+                    .add(
+                        egui::Slider::new(&mut subdiv, 0..=2)
+                            .text("0=Stock, 1=1.5x, 2=2x (2–4x tris across 5 passes; map reload)"),
+                    )
+                    .changed()
+                {
+                    let _ = cvars.set_i32("r_expPatchSubdivisions", subdiv);
+                }
+                ui.end_row();
+
+                ui.label("Experimental Anti-Aliasing (r_expAaMode)");
+                let mut aa = cfg.aa_mode;
+                egui::ComboBox::from_id_salt("settings_vlab_aa_combo")
+                    .selected_text(aa.label())
+                    .show_ui(ui, |ui| {
+                        for mode in [
+                            VisualLabAaMode::Inherit,
+                            VisualLabAaMode::Smaa,
+                            VisualLabAaMode::Taa,
+                        ] {
+                            if ui.selectable_value(&mut aa, mode, mode.label()).changed() {
+                                let _ = cvars.set("r_expAaMode", aa.cvar_value());
+                            }
+                        }
+                    });
+                ui.end_row();
+
+                ui.label("CAS Sharpening (r_expSharpen)");
+                if ui
+                    .add(egui::Slider::new(&mut cfg.sharpen, 0.0..=1.0))
+                    .changed()
+                {
+                    let _ = cvars.set("r_expSharpen", &format!("{:.2}", cfg.sharpen));
+                }
+                ui.end_row();
+
+                ui.label("Texture Mip Bias (r_expMipBias)")
+                    .on_hover_text("Negative values increase texture bandwidth and shimmer without TAA.");
+                if ui
+                    .add(egui::Slider::new(&mut cfg.mip_bias, -1.5..=0.5))
+                    .changed()
+                {
+                    let _ = cvars.set("r_expMipBias", &format!("{:.2}", cfg.mip_bias));
+                }
+                ui.end_row();
+
+                ui.label("Multi-Scale Height Pre-Bake (r_expMultiScaleNormals)");
+                if ui
+                    .checkbox(
+                        &mut cfg.multi_scale_normals,
+                        "Legacy eager height-map pre-bake on map load (map reload)",
+                    )
+                    .changed()
+                {
+                    let _ = cvars.set_bool("r_expMultiScaleNormals", cfg.multi_scale_normals);
+                }
+                ui.end_row();
+            });
     });
 }

@@ -418,7 +418,6 @@ impl Plugin for EtVfxPlugin {
                     decals::fade_decals.after(decals::handle_spawn_decal_events),
                     weather::update_atmosphere_system.before(weather::tick_weather_particles),
                     weather::tick_weather_particles,
-                    weather::spawn_rain_splashes_system.after(weather::update_atmosphere_system),
                 ),
             )
             .add_systems(

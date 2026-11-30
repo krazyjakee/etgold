@@ -2048,16 +2048,18 @@ fn default_et_gold_graduates_core_features_and_keeps_experimental_off_and_classi
             w.get::<ShadowFilteringMethod>(cam),
             Some(&ShadowFilteringMethod::Gaussian)
         );
-        // Graduated Crisp Alpine camera hooks are active by default under ET Gold.
-        assert!(w.get::<Smaa>(cam).is_some());
-        assert!(w.get::<ContrastAdaptiveSharpening>(cam).is_some());
-        // Opt-in experimental camera effects stay strictly OFF by default.
+        // Deprecated & opt-in camera effects stay strictly OFF by default under ET Gold.
+        assert!(w.get::<Smaa>(cam).is_none());
+        assert!(w.get::<ContrastAdaptiveSharpening>(cam).is_none());
         assert!(w.get::<VolumetricFog>(cam).is_none());
         assert!(w.get::<ScreenSpaceReflections>(cam).is_none());
         assert!(w.get::<TemporalAntiAliasing>(cam).is_none());
         assert!(diag.feature_note("r_expVolumetricFog").is_none());
         assert!(diag.feature_note("r_expCrt").is_none());
         assert!(diag.feature_note("r_expTonemap").is_none());
+        assert!(diag.feature_note("r_expPom").is_none());
+        assert!(diag.feature_note("r_expContactShadows").is_none());
+        assert!(diag.feature_note("r_expMaterialRealism").is_none());
     }
     assert_eq!(feature_status(&app, "r_expIbl"), FeatureStatus::Active);
     assert_eq!(
@@ -2068,13 +2070,8 @@ fn default_et_gold_graduates_core_features_and_keeps_experimental_off_and_classi
         feature_status(&app, "r_expMicroDetail"),
         FeatureStatus::Active
     );
-    assert_eq!(feature_status(&app, "r_expPom"), FeatureStatus::Active);
     assert_eq!(
         feature_status(&app, "r_expShadowFilter"),
-        FeatureStatus::Active
-    );
-    assert_eq!(
-        feature_status(&app, "r_expContactShadows"),
         FeatureStatus::Active
     );
     assert_eq!(
@@ -2085,22 +2082,19 @@ fn default_et_gold_graduates_core_features_and_keeps_experimental_off_and_classi
         feature_status(&app, "r_expHybridSun"),
         FeatureStatus::Active
     );
-    assert_eq!(
-        feature_status(&app, "r_expMaterialRealism"),
-        FeatureStatus::Active
-    );
     assert!(atmosphere_flagged_skies(&app) > 0);
 
     let flags = exp_flags_of_all_materials(&app);
     assert!(flags.iter().any(|&f| f & Q3_EXP_IBL != 0));
     assert!(flags.iter().any(|&f| f & Q3_EXP_MICRO_DETAIL != 0));
-    assert!(flags.iter().any(|&f| f & Q3_EXP_POM != 0));
-    assert!(flags.iter().any(|&f| f & Q3_EXP_FOLIAGE_BACKLIGHT != 0));
     assert!(
-        flags
-            .iter()
-            .all(|&f| f & (Q3_EXP_WATER_DEPTH | Q3_EXP_UNDERWATER_CAUSTICS) == 0),
-        "experimental material flags must stay off under default ET Gold"
+        flags.iter().all(|&f| f
+            & (Q3_EXP_POM
+                | Q3_EXP_FOLIAGE_BACKLIGHT
+                | Q3_EXP_WATER_DEPTH
+                | Q3_EXP_UNDERWATER_CAUSTICS)
+            == 0),
+        "deprecated & experimental material flags must stay off under default ET Gold"
     );
 
     // Switching to Classic disables every graduated feature 100% cleanly.

@@ -51,13 +51,14 @@ pub const MANAGED_GRAPHICS_CVARS: &[&str] = &[
     "r_expIbl",
     "r_expDirLightgrid",
     "r_expMicroDetail",
-    "r_expMultiScaleNormals",
     "r_expWeatherSurfaces",
-    "r_expFoliage",
+    "r_expSkyAtmosphere",
     "r_expPbrSidecars",
     "r_expAlphaShadows",
     "r_expShadowFilter",
-    "r_expContactShadows",
+    "r_expLightmapAo",
+    "r_expHybridSun",
+    "r_expAerialPerspective",
     "r_textureStreaming",
     "r_textureVramBudgetMb",
 ];
@@ -407,8 +408,8 @@ impl HardwareRecommendation {
     #[must_use]
     pub fn graphics_preset(&self) -> GraphicsPreset {
         if self.shadow_quality == 3
-            && self.ssao
-            && (self.bloom_intensity - 0.18).abs() < 0.005
+            && !self.ssao
+            && self.bloom_intensity.abs() < 0.005
             && self.anti_aliasing == RenderAntiAliasing::Fxaa
             && self.water_quality == 2
             && self.particle_quality == 3
@@ -453,8 +454,8 @@ impl HardwareRecommendation {
             tier: HardwareTier::High,
             base_preset: VisualPreset::EtGold,
             shadow_quality: 3,
-            ssao: true,
-            bloom_intensity: 0.18,
+            ssao: false,
+            bloom_intensity: 0.0,
             anti_aliasing: RenderAntiAliasing::Fxaa,
             water_quality: 2,
             particle_quality: 3,
@@ -470,16 +471,17 @@ impl HardwareRecommendation {
     fn mid(hidpi: bool, reason: impl Into<String>) -> Self {
         let render_scale = if hidpi { 0.75 } else { 1.0 };
         let summary = if hidpi {
-            "Balanced Custom (no SSAO, High shadows, Reflective water, 75% scale)".to_owned()
+            "Balanced Custom (High shadows, Hardware2x2 PCF, Reflective water, 75% scale)"
+                .to_owned()
         } else {
-            "Balanced Custom (no SSAO, High shadows, Reflective water)".to_owned()
+            "Balanced Custom (High shadows, Hardware2x2 PCF, Reflective water)".to_owned()
         };
         Self {
             tier: HardwareTier::Mid,
             base_preset: VisualPreset::EtGold,
             shadow_quality: 2,
             ssao: false,
-            bloom_intensity: 0.18,
+            bloom_intensity: 0.0,
             anti_aliasing: RenderAntiAliasing::Fxaa,
             water_quality: 1,
             particle_quality: 2,
@@ -1386,8 +1388,8 @@ mod tests {
             assert_eq!(rec.base_preset, VisualPreset::EtGold);
             assert_eq!(rec.graphics_preset(), GraphicsPreset::EtGold);
             assert_eq!(rec.shadow_quality, 3);
-            assert!(rec.ssao);
-            assert!((rec.bloom_intensity - 0.18).abs() < 1e-4);
+            assert!(!rec.ssao);
+            assert!(rec.bloom_intensity.abs() < 1e-4);
             assert_eq!(rec.anti_aliasing, RenderAntiAliasing::Fxaa);
             assert_eq!(rec.water_quality, 2);
             assert_eq!(rec.particle_quality, 3);
@@ -1420,7 +1422,7 @@ mod tests {
             assert_eq!(rec.tier, HardwareTier::High, "Apple Silicon: {name}");
             assert_eq!(rec.graphics_preset(), GraphicsPreset::EtGold);
             assert_eq!(rec.shadow_quality, 3);
-            assert!(rec.ssao);
+            assert!(!rec.ssao);
             assert!((rec.render_scale - 1.0).abs() < 1e-4);
         }
     }

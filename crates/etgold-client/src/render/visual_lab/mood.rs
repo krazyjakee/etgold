@@ -20,7 +20,7 @@ use bevy::prelude::*;
 use bevy::render::view::ColorGrading;
 
 use super::VisualLabMoodPreset;
-use crate::render::image_quality::BrightnessSettings;
+use crate::render::image_quality::{BrightnessSettings, DEFAULT_GAMMA};
 
 /// Lower safety bound on shadow gain so enemy silhouettes never crush into pure black.
 pub const MIN_SAFE_SHADOWS_GAIN: f32 = 0.85;
@@ -157,6 +157,35 @@ pub fn compose_color_grading(
     grading.highlights.gain *= p.highlights_gain.clamp(0.75, 1.35);
     grading.midtones.gamma =
         (grading.midtones.gamma * p.midtones_gamma_scale.clamp(0.80, 1.20)).clamp(0.5, 3.0);
+    grading
+}
+
+/// Composes `ET Gold` HDR Crisp Alpine camera grading on top of `brightness` and `mood`:
+/// normalizes stock `r_gamma = 1.3` out of pre-tonemap linear space so shadows stay deep and rich
+/// instead of washing out, applies subtle daylight/night eye-adaptation exposure (`night_factor`
+/// in `0..=1`), a non-crushing filmic S-curve (`highlights.gain` + `shadows.gamma`), and natural
+/// post-tonemap saturation.
+#[must_use]
+pub fn compose_etgold_hdr_color_grading(
+    brightness: &BrightnessSettings,
+    mood: VisualLabMoodPreset,
+    night_factor: f32,
+) -> ColorGrading {
+    let effective_brightness = BrightnessSettings {
+        gamma: (brightness.gamma / DEFAULT_GAMMA).clamp(0.5, 3.0),
+        ..*brightness
+    };
+    let mut grading = compose_color_grading(&effective_brightness, mood);
+    let nf = if night_factor.is_finite() {
+        night_factor.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    grading.global.exposure += 0.22 + nf * 0.50;
+    let base_c: f32 = 1.04;
+    grading.highlights.gain *= base_c;
+    grading.shadows.gamma = (grading.shadows.gamma / base_c.powf(0.35)).clamp(0.5, 3.0);
+    grading.global.post_saturation *= 1.18;
     grading
 }
 
@@ -384,7 +413,7 @@ mod tests {
             .init_resource::<GlobalAmbientLight>()
             .init_resource::<DirectionalLightShadowMap>()
             .init_resource::<LoadedMapAssets>()
-            .init_resource::<VisualLabConfig>()
+            .insert_resource(VisualLabConfig::all_off())
             .insert_resource(VisualLabRuntimeAssets {
                 has_sun: true,
                 sky_horizon_tint: Vec3::new(0.30, 0.36, 0.48),
@@ -439,10 +468,13 @@ mod tests {
             MeshMaterial3d(sky_mat.clone()),
         ));
 
-        // 1. Baseline frame (`mood = Map`).
+        // 1. Baseline frame (`mood = Map`, ET Gold HDR calibration).
         app.update();
         let baseline_grading = app.world().get::<ColorGrading>(cam).unwrap().clone();
-        assert_grading_bit_identical(&baseline_grading, &brightness.color_grading());
+        assert_grading_bit_identical(
+            &baseline_grading,
+            &compose_etgold_hdr_color_grading(&brightness, VisualLabMoodPreset::Map, 0.0),
+        );
         let baseline_fog_color = app
             .world()
             .resource::<MapFogSettings>()
@@ -480,7 +512,7 @@ mod tests {
         let golden_grading = app.world().get::<ColorGrading>(cam).unwrap().clone();
         assert_grading_bit_identical(
             &golden_grading,
-            &compose_color_grading(&brightness, VisualLabMoodPreset::GoldenHour),
+            &compose_etgold_hdr_color_grading(&brightness, VisualLabMoodPreset::GoldenHour, 0.0),
         );
         let golden_fog_color = app
             .world()
@@ -599,7 +631,7 @@ mod tests {
         app.update();
         assert_grading_bit_identical(
             app.world().get::<ColorGrading>(cam).unwrap(),
-            &baseline_grading,
+            &brightness.color_grading(),
         );
         assert_eq!(
             app.world()

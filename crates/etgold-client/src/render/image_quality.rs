@@ -2456,7 +2456,7 @@ impl TextureStreamingState {
             entry.in_flight_target_skip = None;
             entry.cooldown_remaining = STREAMING_COOLDOWN_SECS;
             if new_skip < old_skip {
-                entry.lod_min_clamp = (old_skip - new_skip) as f32;
+                entry.lod_min_clamp = 0.0;
                 self.stats.promotions_total = self.stats.promotions_total.saturating_add(1);
             } else if new_skip > old_skip {
                 entry.lod_min_clamp = 0.0;
@@ -2909,39 +2909,8 @@ pub fn update_texture_streaming_system(
         return;
     }
 
-    // 3. Advance smooth quantized `lod_min_clamp` fades after recent promotions.
     let dt = time.delta_secs().clamp(0.0, 0.25);
     let quality = cvars.texture;
-    for entry in streaming.entries.values_mut() {
-        if entry.lod_min_clamp <= 0.0 {
-            continue;
-        }
-        let prev_q = quantize_lod_clamp(entry.lod_min_clamp);
-        entry.lod_min_clamp = (entry.lod_min_clamp - dt * STREAMING_LOD_FADE_SPEED).max(0.0);
-        let next_q = quantize_lod_clamp(entry.lod_min_clamp);
-        if (next_q - prev_q).abs() > 1e-4 {
-            // Only mutate when CPU pixel buffer is still retained (MAIN_WORLD | RENDER_WORLD) so
-            // Bevy never hits `AssetExtractionError::AlreadyExtracted`.
-            let can_retune = images
-                .get(&entry.handle)
-                .is_some_and(|img| img.data.is_some());
-            if can_retune && let Some(mut img) = images.get_mut(&entry.handle) {
-                let has_mips = img.texture_descriptor.mip_level_count > 1;
-                img.sampler = ImageSampler::Descriptor(quality.sampler_descriptor_with_lod_min(
-                    entry.clamped,
-                    has_mips,
-                    next_q,
-                ));
-                if next_q <= 0.0 {
-                    // Fade finished: drop CPU copy on next GPU extraction (#204).
-                    img.asset_usage = RenderAssetUsages::RENDER_WORLD;
-                }
-                mutated_images.insert(entry.handle.id());
-            } else if next_q <= 0.0 {
-                entry.lod_min_clamp = 0.0;
-            }
-        }
-    }
 
     let active_cam_tf = camera_query
         .iter()
@@ -3067,12 +3036,10 @@ pub fn update_texture_streaming_system(
                         let Some(ref vfs_arc) = vfs else {
                             continue;
                         };
-                        let (vfs_path, flags, clamped, mip_filter, compressed_dds, lod_delta) = {
+                        let (vfs_path, flags, clamped, mip_filter, compressed_dds) = {
                             let Some(entry) = streaming.entries.get_mut(&asset_id) else {
                                 continue;
                             };
-                            let lod_delta =
-                                entry.current_mip_skip.saturating_sub(target_skip) as f32;
                             entry.in_flight_target_skip = Some(target_skip);
                             (
                                 entry.vfs_path.clone(),
@@ -3080,13 +3047,7 @@ pub fn update_texture_streaming_system(
                                 entry.clamped,
                                 entry.mip_filter,
                                 entry.compressed_dds,
-                                lod_delta,
                             )
-                        };
-                        let asset_usage = if lod_delta > 0.0 {
-                            RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD
-                        } else {
-                            RenderAssetUsages::RENDER_WORLD
                         };
                         let vfs_clone = Arc::clone(vfs_arc);
                         if let Some(pool) = AsyncComputeTaskPool::try_get() {
@@ -3100,8 +3061,8 @@ pub fn update_texture_streaming_system(
                                     mip_filter,
                                     compressed_dds,
                                     target_skip,
-                                    lod_delta,
-                                    asset_usage,
+                                    0.0,
+                                    RenderAssetUsages::RENDER_WORLD,
                                 );
                                 StreamDecodeResult {
                                     asset_id,
@@ -3118,8 +3079,8 @@ pub fn update_texture_streaming_system(
                             mip_filter,
                             compressed_dds,
                             target_skip,
-                            lod_delta,
-                            asset_usage,
+                            0.0,
+                            RenderAssetUsages::RENDER_WORLD,
                         ) {
                             if let Some(handle) =
                                 streaming.entries.get(&asset_id).map(|e| e.handle.clone())
@@ -3763,7 +3724,7 @@ mod tests {
         );
         state.mark_transition_complete(h_near.id(), 0);
         assert!(state.resident_vram_bytes() <= budget);
-        assert_eq!(state.entry(h_near.id()).unwrap().lod_min_clamp, 2.0);
+        assert_eq!(state.entry(h_near.id()).unwrap().lod_min_clamp, 0.0);
 
         // Hysteresis check: after cooldown fully expires (4 × 0.25s = 1.0s > 0.75s), oscillating at
         // 750u (between 640u promote & 896u demote) still causes ZERO transitions!
