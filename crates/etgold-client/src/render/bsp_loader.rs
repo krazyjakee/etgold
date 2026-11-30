@@ -1258,6 +1258,9 @@ impl TextureCache {
 
     /// Load and cache a diffuse texture from `Vfs`, returning `(Handle<Image>, has_alpha)` where
     /// `has_alpha` is `true` iff any decoded pixel has `alpha < 255` (`false` for fallback, #354).
+    ///
+    /// Used for dynamic/prop `.md3`/`.mdm` models that spawn after world streaming registration,
+    /// so it loads at full resolution (`allow_streaming = false`, #18).
     pub fn load_diffuse_with_alpha<S: ImageSink + ?Sized>(
         &mut self,
         vfs: &Vfs,
@@ -1267,7 +1270,8 @@ impl TextureCache {
     ) -> (Handle<Image>, bool) {
         let flags = TextureLoadFlags::default();
         let key = (normalize_shader_name(texture_path), clamped, flags);
-        let (handle, _) = self.load_diffuse_with(vfs, images, texture_path, clamped, flags);
+        let (handle, _) =
+            self.load_diffuse_with_streaming(vfs, images, texture_path, clamped, flags, false);
         let has_alpha = self.diffuse.get(&key).is_some_and(|c| c.has_alpha);
         (handle, has_alpha)
     }

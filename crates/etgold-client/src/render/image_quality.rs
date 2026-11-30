@@ -1662,13 +1662,16 @@ pub const fn streaming_base_dim_for_budget_mb(budget_mb: u32) -> u32 {
 
 /// Number of top mip levels to slice off a `(width × height)` HD texture so its distant resident
 /// base mip fits within `base_dim` (`0` for textures already `<= base_dim`, `#18`).
+///
+/// Stops before crushing the narrow axis of skinny non-square textures (e.g. `256×2048` tree
+/// trunks or architectural trims) below `128px`.
 #[must_use]
 pub fn streaming_base_mip_skip(width: u32, height: u32, base_dim: u32) -> u32 {
     let cap = base_dim.max(64);
     let mut w = width;
     let mut h = height;
     let mut skip = 0u32;
-    while w.max(h) > cap && w > 4 && h > 4 {
+    while w.max(h) > cap && w.min(h) > 128 {
         w = (w / 2).max(1);
         h = (h / 2).max(1);
         skip += 1;
@@ -2310,6 +2313,10 @@ struct StreamDecodeResult {
 pub struct TextureStreamingState {
     entries: HashMap<AssetId<Image>, TextureStreamEntry>,
     in_flight: Vec<Task<StreamDecodeResult>>,
+    /// Image IDs mutated last frame whose referencing materials must be re-marked modified on
+    /// this frame so Bevy 0.20 rebuilds material bind groups strictly *after*
+    /// `prepare_assets::<GpuImage>` has installed the new GPU texture view and sampler (`#18`).
+    pending_rebind_images: HashSet<AssetId<Image>>,
     cold_tail_bytes: usize,
     stats: TextureStreamingStats,
 }
@@ -2320,6 +2327,7 @@ impl TextureStreamingState {
     pub fn clear(&mut self) {
         self.entries.clear();
         self.in_flight.clear();
+        self.pending_rebind_images.clear();
         self.cold_tail_bytes = 0;
         self.stats = TextureStreamingStats::default();
     }
@@ -2807,8 +2815,9 @@ pub fn update_texture_streaming_system(
     hardware_profile: Option<Res<HardwareProfileState>>,
     loaded_map: Option<Res<super::bsp_loader::LoadedMapAssets>>,
     vfs_res: Option<Res<super::bsp_loader::MapVfsResource>>,
+    mut texture_cache: Option<ResMut<super::bsp_loader::TextureCache>>,
     camera_query: Query<
-        &GlobalTransform,
+        (&GlobalTransform, &Camera),
         (
             With<Camera3d>,
             Without<super::sky::SkyPortalCamera>,
@@ -2821,6 +2830,30 @@ pub fn update_texture_streaming_system(
     mut std_materials: Option<ResMut<Assets<StandardMaterial>>>,
 ) {
     let streaming = &mut *streaming;
+
+    // 0. Drain any late-loaded world/shader HD textures registered after initial map commit so
+    // they can never stay orphaned at their reduced base mip.
+    if let Some(cache) = texture_cache.as_deref_mut() {
+        let late = cache.take_pending_stream_entries();
+        if !late.is_empty() {
+            let empty_bounds = HashMap::new();
+            streaming.register_pending(late, &empty_bounds);
+        }
+    }
+
+    // Rebind materials for images mutated on the previous frame now that Bevy's
+    // `prepare_assets::<GpuImage>` is guaranteed to have installed the new `wgpu::TextureView`
+    // and sampler (`ErasedRenderAssetPlugin::<MeshMaterial3d<M>>` has no PrepareAssets ordering
+    // dependency on `GpuImage`, so same-frame material re-prepares can race it).
+    let prev_rebinds = std::mem::take(&mut streaming.pending_rebind_images);
+    if !prev_rebinds.is_empty() {
+        rebind_materials_for_images(
+            &prev_rebinds,
+            q3_materials.as_deref_mut(),
+            std_materials.as_deref_mut(),
+        );
+    }
+
     if streaming.entries.is_empty() && streaming.in_flight.is_empty() {
         return;
     }
@@ -2865,11 +2898,14 @@ pub fn update_texture_streaming_system(
     if streaming.entries.is_empty() {
         let budget_bytes = streaming.stats.budget_bytes;
         streaming.refresh_stats(budget_bytes);
-        rebind_materials_for_images(
-            &mutated_images,
-            q3_materials.as_deref_mut(),
-            std_materials.as_deref_mut(),
-        );
+        if !mutated_images.is_empty() {
+            rebind_materials_for_images(
+                &mutated_images,
+                q3_materials.as_deref_mut(),
+                std_materials.as_deref_mut(),
+            );
+            streaming.pending_rebind_images.extend(mutated_images);
+        }
         return;
     }
 
@@ -2907,7 +2943,11 @@ pub fn update_texture_streaming_system(
         }
     }
 
-    if let Some(cam_tf) = camera_query.iter().next() {
+    let active_cam_tf = camera_query
+        .iter()
+        .find_map(|(tf, cam)| cam.is_active.then_some(tf))
+        .or_else(|| camera_query.iter().next().map(|(tf, _)| tf));
+    if let Some(cam_tf) = active_cam_tf {
         let cam_pos = cam_tf.translation();
         let tier = hardware_profile
             .as_deref()
@@ -3098,11 +3138,14 @@ pub fn update_texture_streaming_system(
         }
     }
 
-    rebind_materials_for_images(
-        &mutated_images,
-        q3_materials.as_deref_mut(),
-        std_materials.as_deref_mut(),
-    );
+    if !mutated_images.is_empty() {
+        rebind_materials_for_images(
+            &mutated_images,
+            q3_materials.as_deref_mut(),
+            std_materials.as_deref_mut(),
+        );
+        streaming.pending_rebind_images.extend(mutated_images);
+    }
 }
 
 #[cfg(test)]
