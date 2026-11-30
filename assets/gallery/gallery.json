@@ -23,6 +23,42 @@
         "pitch": 11.9,
         "yaw": -73.9
       },
+      "metrics": {
+        "etgold": {
+          "mean": 110.46,
+          "std": 38.06,
+          "p10": 63.0,
+          "p50": 112.0,
+          "p90": 160.0,
+          "shadowMean": 53.89,
+          "shadowFrac": 0.0078,
+          "skyMean": 115.81,
+          "skyP90": 153.0
+        },
+        "etlegacy": {
+          "mean": 114.24,
+          "std": 46.26,
+          "p10": 61.0,
+          "p50": 107.0,
+          "p90": 176.0,
+          "shadowMean": 51.34,
+          "shadowFrac": 0.0096,
+          "skyMean": 123.73,
+          "skyP90": 172.0
+        },
+        "etgoldVsEtlegacy": {
+          "deltaMean": -3.78,
+          "deltaStd": -8.2,
+          "stdRatio": 0.823,
+          "deltaP10": 2.0,
+          "deltaP50": 5.0,
+          "deltaP90": -16.0,
+          "deltaSkyMean": -7.92,
+          "deltaSkyP90": -19.0,
+          "deltaShadowMean": 2.55,
+          "warnings": []
+        }
+      },
       "etlegacy": "assets/gallery/oasis-etlegacy.webp",
       "etlegacyThumb": "assets/gallery/oasis-etlegacy-thumb.webp"
     },
@@ -44,6 +80,42 @@
         ],
         "pitch": 2.9,
         "yaw": -120.8
+      },
+      "metrics": {
+        "etgold": {
+          "mean": 51.86,
+          "std": 16.45,
+          "p10": 34.0,
+          "p50": 48.0,
+          "p90": 75.0,
+          "shadowMean": 30.26,
+          "shadowFrac": 0.057,
+          "skyMean": 51.0,
+          "skyP90": 77.0
+        },
+        "etlegacy": {
+          "mean": 47.52,
+          "std": 16.69,
+          "p10": 30.0,
+          "p50": 45.0,
+          "p90": 70.0,
+          "shadowMean": 25.69,
+          "shadowFrac": 0.1391,
+          "skyMean": 45.79,
+          "skyP90": 72.0
+        },
+        "etgoldVsEtlegacy": {
+          "deltaMean": 4.34,
+          "deltaStd": -0.24,
+          "stdRatio": 0.986,
+          "deltaP10": 4.0,
+          "deltaP50": 3.0,
+          "deltaP90": 5.0,
+          "deltaSkyMean": 5.21,
+          "deltaSkyP90": 5.0,
+          "deltaShadowMean": 4.57,
+          "warnings": []
+        }
       },
       "etlegacy": "assets/gallery/goldrush-etlegacy.webp",
       "etlegacyThumb": "assets/gallery/goldrush-etlegacy-thumb.webp"
@@ -67,6 +139,42 @@
         "pitch": 6.8,
         "yaw": -94.5
       },
+      "metrics": {
+        "etgold": {
+          "mean": 51.71,
+          "std": 8.65,
+          "p10": 44.0,
+          "p50": 50.0,
+          "p90": 61.0,
+          "shadowMean": 37.11,
+          "shadowFrac": 0.0221,
+          "skyMean": 49.32,
+          "skyP90": 53.0
+        },
+        "etlegacy": {
+          "mean": 43.53,
+          "std": 10.05,
+          "p10": 36.0,
+          "p50": 42.0,
+          "p90": 51.0,
+          "shadowMean": 30.65,
+          "shadowFrac": 0.0459,
+          "skyMean": 42.32,
+          "skyP90": 44.0
+        },
+        "etgoldVsEtlegacy": {
+          "deltaMean": 8.18,
+          "deltaStd": -1.4,
+          "stdRatio": 0.861,
+          "deltaP10": 8.0,
+          "deltaP50": 8.0,
+          "deltaP90": 10.0,
+          "deltaSkyMean": 7.0,
+          "deltaSkyP90": 9.0,
+          "deltaShadowMean": 6.46,
+          "warnings": []
+        }
+      },
       "etlegacy": "assets/gallery/radar-etlegacy.webp",
       "etlegacyThumb": "assets/gallery/radar-etlegacy-thumb.webp"
     },
@@ -88,6 +196,42 @@
         ],
         "pitch": 0.0,
         "yaw": 225.0
+      },
+      "metrics": {
+        "etgold": {
+          "mean": 100.52,
+          "std": 44.12,
+          "p10": 44.0,
+          "p50": 103.0,
+          "p90": 167.0,
+          "shadowMean": 35.89,
+          "shadowFrac": 0.0233,
+          "skyMean": 94.22,
+          "skyP90": 123.0
+        },
+        "etlegacy": {
+          "mean": 95.84,
+          "std": 48.11,
+          "p10": 37.0,
+          "p50": 100.0,
+          "p90": 171.0,
+          "shadowMean": 27.73,
+          "shadowFrac": 0.0643,
+          "skyMean": 88.73,
+          "skyP90": 123.0
+        },
+        "etgoldVsEtlegacy": {
+          "deltaMean": 4.68,
+          "deltaStd": -3.99,
+          "stdRatio": 0.917,
+          "deltaP10": 7.0,
+          "deltaP50": 3.0,
+          "deltaP90": -4.0,
+          "deltaSkyMean": 5.49,
+          "deltaSkyP90": 0.0,
+          "deltaShadowMean": 8.16,
+          "warnings": []
+        }
       },
       "etlegacy": "assets/gallery/fueldump-etlegacy.webp",
       "etlegacyThumb": "assets/gallery/fueldump-etlegacy-thumb.webp"
@@ -111,6 +255,42 @@
         "pitch": -18.7,
         "yaw": -73.1
       },
+      "metrics": {
+        "etgold": {
+          "mean": 126.63,
+          "std": 24.14,
+          "p10": 93.0,
+          "p50": 135.0,
+          "p90": 150.0,
+          "shadowMean": 75.61,
+          "shadowFrac": 0.0016,
+          "skyMean": 143.55,
+          "skyP90": 151.0
+        },
+        "etlegacy": {
+          "mean": 118.54,
+          "std": 30.59,
+          "p10": 80.0,
+          "p50": 119.0,
+          "p90": 156.0,
+          "shadowMean": 64.98,
+          "shadowFrac": 0.0041,
+          "skyMean": 150.45,
+          "skyP90": 160.0
+        },
+        "etgoldVsEtlegacy": {
+          "deltaMean": 8.09,
+          "deltaStd": -6.45,
+          "stdRatio": 0.789,
+          "deltaP10": 13.0,
+          "deltaP50": 16.0,
+          "deltaP90": -6.0,
+          "deltaSkyMean": -6.9,
+          "deltaSkyP90": -9.0,
+          "deltaShadowMean": 10.63,
+          "warnings": []
+        }
+      },
       "etlegacy": "assets/gallery/battery-etlegacy.webp",
       "etlegacyThumb": "assets/gallery/battery-etlegacy-thumb.webp"
     },
@@ -133,8 +313,87 @@
         "pitch": 12.9,
         "yaw": -44.0
       },
+      "metrics": {
+        "etgold": {
+          "mean": 129.6,
+          "std": 35.5,
+          "p10": 70.0,
+          "p50": 149.0,
+          "p90": 160.0,
+          "shadowMean": 56.67,
+          "shadowFrac": 0.0,
+          "skyMean": 147.59,
+          "skyP90": 155.0
+        },
+        "etlegacy": {
+          "mean": 135.34,
+          "std": 45.01,
+          "p10": 62.0,
+          "p50": 156.0,
+          "p90": 174.0,
+          "shadowMean": 52.05,
+          "shadowFrac": 0.0001,
+          "skyMean": 163.71,
+          "skyP90": 172.0
+        },
+        "etgoldVsEtlegacy": {
+          "deltaMean": -5.74,
+          "deltaStd": -9.51,
+          "stdRatio": 0.789,
+          "deltaP10": 8.0,
+          "deltaP50": -7.0,
+          "deltaP90": -14.0,
+          "deltaSkyMean": -16.12,
+          "deltaSkyP90": -17.0,
+          "deltaShadowMean": 4.62,
+          "warnings": []
+        }
+      },
       "etlegacy": "assets/gallery/railgun-etlegacy.webp",
       "etlegacyThumb": "assets/gallery/railgun-etlegacy-thumb.webp"
     }
-  ]
+  ],
+  "metricsSummary": {
+    "thresholds": {
+      "stdRatioMin": 0.7,
+      "stdRatioMax": 1.45,
+      "skyDeltaMax": 18.0,
+      "shadowP10DeltaMax": 18.0
+    },
+    "warningCount": 0,
+    "warnings": []
+  },
+  "captureConfig": {
+    "captureMode": "server",
+    "primaryPreset": "etgold",
+    "presets": [
+      "etgold"
+    ],
+    "width": 1920,
+    "height": 1080,
+    "fov": 90.0,
+    "etlegacyMod": "legacy",
+    "settleSecs": 1.5,
+    "weatherSettleSecs": 9.0,
+    "weatherMaps": [
+      "radar",
+      "railgun",
+      "fueldump"
+    ],
+    "hdPack": {
+      "enabled": true,
+      "name": "z_etgold_hd_v1.pk3",
+      "bytes": 545461815,
+      "mountedStatus": "Active"
+    },
+    "pbrSidecars": {
+      "enabled": false,
+      "files": 0
+    },
+    "visualLab": {
+      "enabled": false,
+      "flags": {}
+    },
+    "extraCvars": {}
+  }
 }
