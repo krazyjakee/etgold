@@ -3128,7 +3128,9 @@ pub fn spawn_inline_model_part<'a>(
         }
     }
     if part.is_liquid_submodel {
-        ec.insert(InlineLiquidVolume { model_index });
+        ec.insert(InlineLiquidVolume {
+            model_index: model_idx,
+        });
     }
     ec
 }
@@ -4275,6 +4277,8 @@ struct MapLoadJob {
     cvars: RenderCvarState,
     patch_subdivisions_tier: u8,
     water_tessellation_tier: u8,
+    /// Visual Lab deprecated BSP deluxemaps opt-in (#9).
+    deluxemaps_enabled: bool,
     textures: TextureCache,
     images: StagedImages,
     characters: Option<CharacterCache>,
@@ -4497,6 +4501,7 @@ fn start_map_load(map_name: &str, params: &mut MapLoaderParams) {
         settings,
         cvars,
         patch_subdivisions_tier: eff_vl.patch_subdivisions,
+        deluxemaps_enabled: eff_vl.deluxemaps,
         textures: texture_cache.staging_copy(),
         images: StagedImages::new(&params.images),
         characters: params
@@ -4588,6 +4593,7 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
         cvars,
         patch_subdivisions_tier,
         water_tessellation_tier,
+        deluxemaps_enabled,
         mut textures,
         mut images,
         mut characters,
@@ -4691,7 +4697,7 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
     }
     // Deprecated opt-in (#9): only synthesize/load BSP deluxemaps when explicitly enabled via
     // Visual Lab -> Deprecated (`r_expEnabled 1` + `r_expDeluxemaps 1`).
-    let deluxemaps = if eff_vl.deluxemaps {
+    let deluxemaps = if deluxemaps_enabled {
         let deluxe_home = (!vfs.config().home_path.as_os_str().is_empty())
             .then_some(vfs.config().home_path.as_path());
         build_map_deluxemaps(
@@ -5102,7 +5108,8 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
                         .ok()
                         .and_then(|idx| bsp.shaders.get(idx))
                         .is_some_and(|sh| {
-                            (sh.content_flags & (CONTENTS_WATER | CONTENTS_SLIME | CONTENTS_LAVA))
+                            (sh.content_flags.cast_unsigned()
+                                & (CONTENTS_WATER | CONTENTS_SLIME | CONTENTS_LAVA))
                                 != 0
                         })
                 })
