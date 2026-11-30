@@ -678,11 +678,9 @@ pub fn apply_render_settings_system(
         .as_ref()
         .map_or_else(BrightnessSettings::default, |c| c.brightness);
     let map_name = loaded_map.as_deref().and_then(|m| m.map_name.as_deref());
-    let eff_vl = visual_lab
-        .as_deref()
-        .map_or_else(Default::default, |cfg| {
-            cfg.effective(settings.preset, map_name)
-        });
+    let eff_vl = visual_lab.as_deref().map_or_else(Default::default, |cfg| {
+        cfg.effective(settings.preset, map_name)
+    });
     let mood = eff_vl.mood_preset;
     let mut profile = settings.profile();
     if profile.hdr_enabled {
@@ -705,12 +703,9 @@ pub fn apply_render_settings_system(
     // daylight/snow maps (Fuel Dump 2156, Oasis 1954, Battery 1549) stay at 0.0; moonlit/stormy
     // night maps (Gold Rush 739 -> 0.39, Radar 233 -> 1.0) receive calibrated EV lift so dark
     // maps stay competitively readable without milky pre-tonemap gamma washout.
-    let night_factor = sun_lights
-        .iter()
-        .next()
-        .map_or(0.0_f32, |(_, _, meta, _)| {
-            ((1050.0 - meta.base_illuminance) / 800.0).clamp(0.0, 1.0)
-        });
+    let night_factor = sun_lights.iter().next().map_or(0.0_f32, |(_, _, meta, _)| {
+        ((1050.0 - meta.base_illuminance) / 800.0).clamp(0.0, 1.0)
+    });
     let grading_dirty = applied.contrast_delta_bits != eff_vl.contrast_delta.to_bits()
         || applied.saturation_delta_bits != eff_vl.saturation_delta.to_bits()
         || applied.night_factor_bits != night_factor.to_bits();

@@ -128,7 +128,10 @@ pub(crate) fn enabled_paks(home: &Path) -> Option<[PathBuf; 1]> {
 pub(crate) fn has_outdated_installed_pak(home: &Path) -> bool {
     !home.as_os_str().is_empty()
         && pack_status(home) == PackStatus::Incomplete
-        && pack_root(home).join("installed").join(PAK_FILENAME).is_file()
+        && pack_root(home)
+            .join("installed")
+            .join(PAK_FILENAME)
+            .is_file()
 }
 
 /// Lists non-empty `.pk3` files directly inside `dir` in descending case-insensitive filename
