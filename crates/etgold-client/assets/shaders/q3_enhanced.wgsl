@@ -218,6 +218,7 @@ const Q3_EXT_RGB_ENTITY: u32 = 1u << 8u;
 const Q3_EXT_RGB_ONE_MINUS_ENTITY: u32 = 1u << 9u;
 const Q3_EXT_ALPHA_ENTITY: u32 = 1u << 10u;
 const Q3_EXT_ALPHA_ONE_MINUS_ENTITY: u32 = 1u << 11u;
+const Q3_EXT_CLAMPMAP: u32 = 1u << 12u;
 const Q3_EXT_ENTITY_MASK: u32 = Q3_EXT_RGB_ENTITY
     | Q3_EXT_RGB_ONE_MINUS_ENTITY
     | Q3_EXT_ALPHA_ENTITY
@@ -542,6 +543,9 @@ fn q3_layer_uv(
         let now = (layer.tc_anim.w + time_sec * layer.tc_anim.z) * TAU;
         uv.x += sin((uv.y * 2.0) * TAU + now) * layer.tc_anim.y;
         uv.y += sin((uv.x * 2.0) * TAU + now * 1.13) * layer.tc_anim.y;
+    }
+    if (ext.modes.x & Q3_EXT_CLAMPMAP) != 0u {
+        uv = clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0));
     }
     return uv;
 }
@@ -961,6 +965,9 @@ fn apply_q3_tcmod(uv_in: vec2<f32>, time_sec: f32) -> vec2<f32> {
         let now = (phase + time_sec * freq) * TAU;
         uv.x += sin((uv.y * 2.0) * TAU + now) * amp;
         uv.y += sin((uv.x * 2.0) * TAU + now * 1.13) * amp;
+    }
+    if ((*q3).stage_ext[0].modes.x & Q3_EXT_CLAMPMAP) != 0u {
+        uv = clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0));
     }
 
     return uv;
@@ -1638,9 +1645,10 @@ fn q3_water_ssr(
     return vec4<f32>(0.0);
 }
 
-// Direct mip-0 `SkyCeilingMap` lookup at Bevy `(x, z)` (valid after discards, requires no sampler
-// `#343`, prevents bilinear sentinel bleed).
-fn q3_sample_ceiling(world_xz: vec2<f32>) -> vec4<f32> {
+// Bilinear mip-0 `SkyCeilingMap` lookup at Bevy `(x, z)` that weights only valid (`g >= 0.5`)
+// texels (valid after discards, requires no sampler `#343`, prevents sentinel bleed, and
+// eliminates coarse grid staircase bands across sloped terrain). Returns `(ceiling_y, valid, cell_span)`.
+fn q3_sample_ceiling_smooth(world_xz: vec2<f32>) -> vec3<f32> {
 @if(BINDLESS)
     let q3 = &q3_array[q3_data_idx];
 @else
@@ -1650,6 +1658,7 @@ fn q3_sample_ceiling(world_xz: vec2<f32>) -> vec4<f32> {
 @else
     let ceil_tex = q3_ceiling_texture;
     let ceil_dims = vec2<i32>(textureDimensions(ceil_tex));
+    let ceil_dims_f = max(vec2<f32>(ceil_dims), vec2<f32>(1.0));
     let ceil_uv = clamp(
         vec2<f32>(
             (world_xz.x - (*q3).exp_ceiling_bounds.x) * (*q3).exp_ceiling_bounds.z,
@@ -1658,17 +1667,41 @@ fn q3_sample_ceiling(world_xz: vec2<f32>) -> vec4<f32> {
         vec2<f32>(0.0),
         vec2<f32>(1.0),
     );
-    let ceil_coord = clamp(
-        vec2<i32>(floor(ceil_uv * vec2<f32>(ceil_dims))),
-        vec2<i32>(0),
-        max(ceil_dims - vec2<i32>(1), vec2<i32>(0)),
+    let texel_pos = ceil_uv * ceil_dims_f - vec2<f32>(0.5);
+    let base = vec2<i32>(floor(texel_pos));
+    let f = clamp(texel_pos - vec2<f32>(base), vec2<f32>(0.0), vec2<f32>(1.0));
+    let max_c = max(ceil_dims - vec2<i32>(1), vec2<i32>(0));
+    let s00 = textureLoad(ceil_tex, clamp(base, vec2<i32>(0), max_c), 0);
+    let s10 = textureLoad(ceil_tex, clamp(base + vec2<i32>(1, 0), vec2<i32>(0), max_c), 0);
+    let s01 = textureLoad(ceil_tex, clamp(base + vec2<i32>(0, 1), vec2<i32>(0), max_c), 0);
+    let s11 = textureLoad(ceil_tex, clamp(base + vec2<i32>(1, 1), vec2<i32>(0), max_c), 0);
+    let w00 = (1.0 - f.x) * (1.0 - f.y) * select(0.0, 1.0, s00.g >= 0.5);
+    let w10 = f.x * (1.0 - f.y) * select(0.0, 1.0, s10.g >= 0.5);
+    let w01 = (1.0 - f.x) * f.y * select(0.0, 1.0, s01.g >= 0.5);
+    let w11 = f.x * f.y * select(0.0, 1.0, s11.g >= 0.5);
+    let w_sum = w00 + w10 + w01 + w11;
+    let cell_w = select(
+        32.0,
+        1.0 / (ceil_dims_f.x * (*q3).exp_ceiling_bounds.z),
+        (*q3).exp_ceiling_bounds.z > 1e-6,
     );
-    return textureLoad(ceil_tex, ceil_coord, 0);
+    let cell_d = select(
+        32.0,
+        1.0 / (ceil_dims_f.y * (*q3).exp_ceiling_bounds.w),
+        (*q3).exp_ceiling_bounds.w > 1e-6,
+    );
+    let cell_span = max(cell_w, cell_d);
+    if w_sum < 1e-4 {
+        return vec3<f32>(0.0, 0.0, cell_span);
+    }
+    let h = (s00.r * w00 + s10.r * w10 + s01.r * w01 + s11.r * w11) / w_sum;
+    return vec3<f32>(h, 1.0, cell_span);
 }
 
 // #10 SkyCeilingMap shelter factor in [0, 1] (`1` = open sky / exposed exterior, `0` = sheltered
 // under a solid bunker/tunnel roof). Offsets slightly along the horizontal geometric normal so
-// exterior building walls probe the open street column while interior bunker walls probe inward.
+// exterior building walls probe the open street column while interior bunker walls probe inward,
+// and pads vertical clearance by `tan(slope) * cell_span` so sloped hills never self-shelter.
 // CPU reference: `ibl_shelter_factor` in `render/visual_lab/materials.rs`.
 fn q3_ibl_shelter_factor(world_pos: vec3<f32>, world_normal: vec3<f32>) -> f32 {
 @if(BINDLESS)
@@ -1679,11 +1712,13 @@ fn q3_ibl_shelter_factor(world_pos: vec3<f32>, world_normal: vec3<f32>) -> f32 {
         return 1.0;
     }
     let probe_xz = world_pos.xz + world_normal.xz * 10.0;
-    let ceiling_sample = q3_sample_ceiling(probe_xz);
-    if ceiling_sample.g < 0.5 {
+    let ceiling_sample = q3_sample_ceiling_smooth(probe_xz);
+    if ceiling_sample.y < 0.5 {
         return 1.0;
     }
-    let depth_below = ceiling_sample.r - world_pos.y;
+    let slope_tan = min(length(world_normal.xz) / max(abs(world_normal.y), 0.25), 2.5);
+    let slope_pad = slope_tan * ceiling_sample.z * 1.15;
+    let depth_below = ceiling_sample.x - world_pos.y - slope_pad;
     return 1.0 - smoothstep(12.0, 48.0, depth_below);
 }
 
@@ -2356,11 +2391,20 @@ fn fragment(
         {
             let up_mask = smoothstep(0.58, 0.85, pbr_input.N.y);
             if up_mask > 0.01 {
-                let ceiling_sample = q3_sample_ceiling(in.world_position.xz);
+                let ceil_sample = q3_sample_ceiling_smooth(in.world_position.xz);
+                let slope_tan = min(
+                    length(pbr_input.world_normal.xz) / max(abs(pbr_input.world_normal.y), 0.25),
+                    2.5,
+                );
+                let slope_pad = slope_tan * ceil_sample.z * 1.15;
                 // CPU reference: `weather_surface_exposed` / `WEATHER_EXPOSURE_MARGIN` (visual_lab/materials.rs).
-                let exposed = ceiling_sample.g < 0.5 || in.world_position.y >= ceiling_sample.r - 12.0;
-                if exposed {
-                    let w_amt = up_mask * clamp((*q3).exp_params.z, 0.0, 1.0);
+                let exposed_f = select(
+                    1.0,
+                    1.0 - smoothstep(12.0, 28.0, ceil_sample.x - in.world_position.y - slope_pad),
+                    ceil_sample.y >= 0.5,
+                );
+                if exposed_f > 0.01 {
+                    let w_amt = up_mask * exposed_f * clamp((*q3).exp_params.z, 0.0, 1.0);
                     // Darken wet stone/dirt up to 16%; lower roughness to wet sheen and add
                     // ripple normals on PBR-lit surfaces only (#347).
                     pbr_input.material.base_color = vec4<f32>(
@@ -2430,26 +2474,44 @@ fn fragment(
                     smoothstep(0.45, 0.85, crust) * 0.60,
                 );
                 // Sunlit crystalline ice micro-glints gated by baked illumination so shadowed
-                // snow stays silky smooth while sunlit crests catch crisp subtle winter sparkle.
-                if (*q3).exp_sun_dir.w > 0.5 && cam_dist < 1100.0 {
+                // snow stays silky smooth while sunlit crests catch crisp pinpoint winter sparkle
+                // (2D surface-aligned sub-cell Gaussian flakes; never coarse 3D voxel slices).
+                if (*q3).exp_sun_dir.w > 0.5 && cam_dist < 420.0 {
                     let lm_lum = dot(
                         max(pbr_input.lightmap_light * view.exposure, vec3<f32>(0.0)),
                         vec3<f32>(0.2126, 0.7152, 0.0722),
                     );
                     let sunlit_gate = smoothstep(0.28, 0.62, lm_lum);
-                    let glint_dist = 1.0 - smoothstep(220.0, 1100.0, cam_dist);
+                    let glint_dist = 1.0 - smoothstep(120.0, 420.0, cam_dist);
+                    let px_aa = 1.0 - smoothstep(0.16, 0.52, world_px);
                     let sun_up = smoothstep(0.12, 0.48, dot(pbr_input.N, (*q3).exp_sun_dir.xyz));
-                    let h_vec = q3_safe_normalize(pbr_input.V + (*q3).exp_sun_dir.xyz, pbr_input.N);
-                    let cell_a = floor(wp * 1.65);
-                    let rnd_a = q3_hash31(cell_a);
-                    let phase_a = fract(dot(h_vec, vec3<f32>(29.1, 41.7, 19.3)) + rnd_a * 11.0);
-                    let glint_a = select(0.0, 1.0, rnd_a > 0.935 && phase_a > 0.89);
-                    let total_glint = glint_a * glint_dist * sun_up * sunlit_gate;
-                    if total_glint > 0.001 {
-                        pbr_input.material.emissive = vec4<f32>(
-                            pbr_input.material.emissive.rgb + vec3<f32>(0.90, 0.95, 1.05) * total_glint * 0.42,
-                            pbr_input.material.emissive.a,
+                    let gate = glint_dist * px_aa * sun_up * sunlit_gate;
+                    if gate > 0.005 {
+                        let h_vec = q3_safe_normalize(pbr_input.V + (*q3).exp_sun_dir.xyz, pbr_input.N);
+                        let glint_scale = 3.2;
+                        let gp = wp.xz * glint_scale;
+                        let cell = floor(gp);
+                        let local = fract(gp);
+                        let h0 = q3_hash21(cell);
+                        let h1 = q3_hash21(cell + vec2<f32>(19.3, 7.1));
+                        let h2 = q3_hash21(cell + vec2<f32>(5.7, 31.4));
+                        let center = vec2<f32>(0.18, 0.18) + vec2<f32>(h0, h1) * 0.64;
+                        let d = length(local - center);
+                        let spot_r = clamp(world_px * glint_scale * 0.75, 0.09, 0.28);
+                        let spot = exp(-(d * d) / max(spot_r * spot_r * 0.40, 1e-4));
+                        let facet_n = q3_safe_normalize(
+                            pbr_input.N + vec3<f32>(h0 - 0.5, 0.0, h1 - 0.5) * 0.55,
+                            pbr_input.N,
                         );
+                        let spec = pow(max(dot(facet_n, h_vec), 0.0), 96.0);
+                        let sparse = smoothstep(0.76, 0.96, h2);
+                        let total_glint = spot * spec * sparse * gate;
+                        if total_glint > 0.002 {
+                            pbr_input.material.emissive = vec4<f32>(
+                                pbr_input.material.emissive.rgb + vec3<f32>(0.90, 0.95, 1.05) * total_glint * 0.45,
+                                pbr_input.material.emissive.a,
+                            );
+                        }
                     }
                 }
             } else if surf_cat == Q3_SURF_STONE {
