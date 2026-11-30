@@ -27,4 +27,4 @@ pub use ir::{
 };
 pub use library::{ShaderLibrary, normalize_shader_name};
 pub use parser::parse_shader_script;
-pub use pbr::{PbrSurfaceHint, derive_pbr_hint};
+pub use pbr::{MaterialClass, PbrSurfaceHint, derive_pbr_hint};
