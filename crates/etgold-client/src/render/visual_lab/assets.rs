@@ -2,8 +2,12 @@
 //! tessellation (`#199`), the local cosmetic PBR sidecar loader (`#202`), sky-derived IBL cubemap
 //! synthesis (`#188`), the `SkyCeilingMap` GPU texture (`#194`) and the per-map refresh system.
 
+use std::collections::HashMap;
+use std::ffi::OsStr;
+use std::fs::File;
+use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
@@ -15,6 +19,7 @@ use etgold_bsp::{BspMap, DEFAULT_PATCH_SUBDIVISIONS, FaceType};
 use etgold_shader::normalize_shader_name;
 use etgold_shader::sky::skybox_face_paths;
 use image::RgbaImage;
+use zip::ZipArchive;
 
 use super::{
     CachedEffectiveVisualLab, IblProbeMode, VisualLabConfig, VisualLabDiagnostics,
@@ -36,8 +41,9 @@ const MAX_SIDECAR_FILE_BYTES: u64 = 64 * 1024 * 1024;
 /// Projected patch vertex budget ceiling for adaptive Bezier tessellation (`#199`).
 pub const MAX_ADAPTIVE_PATCH_VERTICES: usize = 250_000;
 
-/// Allowed cosmetic-only PBR sidecar suffixes (`#202`). Never includes diffuse or alpha overrides.
-pub const ALLOWED_PBR_SIDECAR_SUFFIXES: [&str; 4] = ["_n", "_r", "_m", "_h"];
+/// Allowed cosmetic-only PBR sidecar suffixes (`#202`, `#14`). Never includes diffuse or alpha
+/// overrides. `_orm` packs `R = AO`, `G = Roughness`, `B = Metallic`.
+pub const ALLOWED_PBR_SIDECAR_SUFFIXES: [&str; 6] = ["_n", "_r", "_m", "_h", "_ao", "_orm"];
 
 /// Subdirectory under `fs_homepath` scanned for user-installed cosmetic PBR sidecar packs (`#202`).
 pub const PBR_SIDECAR_SUBDIR: &str = "etgold_pbr";
@@ -180,8 +186,11 @@ pub fn adaptive_patch_subdivisions(bsp: &BspMap, tier: u8) -> usize {
     level.max(base)
 }
 
-/// Resolves an optional user-installed cosmetic PBR sidecar texture (`_n`, `_r`, `_m`, `_h`)
-/// from `<homepath>/etgold_pbr/` outside the `sv_pure 1` VFS `.pk3` manifest.
+/// Supported cosmetic PBR sidecar image extensions in precedence order.
+const SIDECAR_IMAGE_EXTS: [&str; 4] = ["png", "tga", "jpg", "dds"];
+
+/// Resolves an optional user-installed cosmetic PBR sidecar texture (`_n`, `_r`, `_m`, `_h`,
+/// `_ao`, `_orm`) from `<homepath>/etgold_pbr/` outside the `sv_pure 1` VFS `.pk3` manifest.
 ///
 /// Rejects any non-cosmetic suffix, absolute paths, or `..` traversal components.
 #[must_use]
@@ -202,8 +211,7 @@ pub fn resolve_cosmetic_sidecar_image(
         return None;
     }
 
-    const EXTS: [&str; 4] = ["png", "tga", "jpg", "dds"];
-    for ext in EXTS {
+    for ext in SIDECAR_IMAGE_EXTS {
         let rel = format!("{normalized}{suffix}.{ext}");
         let full = sidecar_root.join(&rel);
         let Ok(meta) = std::fs::metadata(&full) else {
@@ -222,6 +230,254 @@ pub fn resolve_cosmetic_sidecar_image(
         }
     }
     None
+}
+
+#[derive(Debug, Clone)]
+struct SidecarPakEntry {
+    archive_idx: usize,
+    entry_idx: usize,
+    ext_rank: usize,
+    raw_name: String,
+}
+
+/// Parses a ZIP entry path inside a cosmetic PBR `.pk3`, returning
+/// `(normalized_base_texture, allowed_suffix, ext_rank)` only when the entry is a safe,
+/// cosmetic-only PBR sidecar (`_n`, `_r`, `_m`, `_h`, `_ao`, `_orm`).
+fn parse_cosmetic_pak_entry(raw_name: &str) -> Option<(String, &'static str, usize)> {
+    let cleaned = raw_name.trim().replace('\\', "/");
+    let cleaned = cleaned.trim_start_matches('/');
+    if cleaned.is_empty()
+        || cleaned.ends_with('/')
+        || cleaned.contains("..")
+        || cleaned.contains(':')
+    {
+        return None;
+    }
+    let (stem, ext) = cleaned.rsplit_once('.')?;
+    let ext_rank = SIDECAR_IMAGE_EXTS
+        .iter()
+        .position(|candidate| candidate.eq_ignore_ascii_case(ext))?;
+    let stem_lower = stem.to_ascii_lowercase();
+    let (base_raw, matched_suffix) = ALLOWED_PBR_SIDECAR_SUFFIXES
+        .iter()
+        .find_map(|&sfx| stem_lower.strip_suffix(sfx).map(|base| (base, sfx)))?;
+    let base = normalize_shader_name(base_raw);
+    if base.is_empty() || base.starts_with('/') || base.contains("..") || base.contains(':') {
+        return None;
+    }
+    Some((base, matched_suffix, ext_rank))
+}
+
+fn pak_paths_signature(paths: &[PathBuf]) -> Vec<(PathBuf, u64)> {
+    paths
+        .iter()
+        .filter_map(|p| {
+            let meta = std::fs::metadata(p).ok()?;
+            meta.is_file().then(|| (p.clone(), meta.len()))
+        })
+        .collect()
+}
+
+fn discover_paks_from_sidecar_root(sidecar_root: &Path) -> Vec<PathBuf> {
+    if sidecar_root.file_name() != Some(OsStr::new(PBR_SIDECAR_SUBDIR)) {
+        return Vec::new();
+    }
+    let Some(home) = sidecar_root.parent() else {
+        return Vec::new();
+    };
+    crate::ui::hd_textures::cosmetic_pbr_pack_paks(home)
+}
+
+/// Read-only, thread-safe index of cosmetic-only PBR sidecars (`_n`, `_r`, `_m`, `_h`, `_ao`,
+/// `_orm`) packaged in optional `.pk3` archives under
+/// `<homepath>/etgold-packs/{etgold-pbr,etgold-hd}/installed/` (`#14`).
+///
+/// Strictly decoupled from `etgold_vfs::Vfs` so `sv_pure 1` server checksums and pure manifests
+/// are never altered. Diffuse textures, shaders, scripts, and traversal paths are ignored at index
+/// time and cannot be read through this index.
+pub struct CosmeticSidecarPacks {
+    signature: Vec<(PathBuf, u64)>,
+    archives: Vec<Mutex<ZipArchive<BufReader<File>>>>,
+    entries: HashMap<(String, &'static str), SidecarPakEntry>,
+}
+
+impl std::fmt::Debug for CosmeticSidecarPacks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CosmeticSidecarPacks")
+            .field("archives", &self.archives.len())
+            .field("entries", &self.entries.len())
+            .finish()
+    }
+}
+
+impl CosmeticSidecarPacks {
+    /// Returns the lightweight `(path, byte_len)` signature of cosmetic `.pk3` packs discoverable
+    /// from `sidecar_root` (when `sidecar_root` is `<homepath>/etgold_pbr`), for cache reuse.
+    #[must_use]
+    pub fn discover_signature_from_sidecar_root(sidecar_root: &Path) -> Vec<(PathBuf, u64)> {
+        let paks = discover_paks_from_sidecar_root(sidecar_root);
+        pak_paths_signature(&paks)
+    }
+
+    /// Indexes cosmetic PBR `.pk3` packs discovered from `<homepath>/etgold-packs/` given
+    /// `sidecar_root = <homepath>/etgold_pbr`. Returns `None` when no `.pk3` contains PBR sidecars.
+    #[must_use]
+    pub fn from_sidecar_root(sidecar_root: &Path) -> Option<Arc<Self>> {
+        let paks = discover_paks_from_sidecar_root(sidecar_root);
+        Self::from_pak_paths(&paks)
+    }
+
+    /// Indexes cosmetic PBR `.pk3` packs discovered under `<home>/etgold-packs/`.
+    #[must_use]
+    pub fn from_home(home: &Path) -> Option<Arc<Self>> {
+        let paks = crate::ui::hd_textures::cosmetic_pbr_pack_paks(home);
+        Self::from_pak_paths(&paks)
+    }
+
+    /// Indexes cosmetic PBR sidecar entries from `paths` in precedence order (earlier archives win;
+    /// within the same archive, `png` > `tga` > `jpg` > `dds`).
+    #[must_use]
+    pub fn from_pak_paths(paths: &[PathBuf]) -> Option<Arc<Self>> {
+        if paths.is_empty() {
+            return None;
+        }
+        let signature = pak_paths_signature(paths);
+        let mut archives: Vec<Mutex<ZipArchive<BufReader<File>>>> = Vec::new();
+        let mut entries: HashMap<(String, &'static str), SidecarPakEntry> = HashMap::new();
+
+        for path in paths {
+            let Ok(file) = File::open(path) else {
+                continue;
+            };
+            let archive = match ZipArchive::new(BufReader::new(file)) {
+                Ok(a) => a,
+                Err(err) => {
+                    tracing::warn!(
+                        archive = %path.display(),
+                        %err,
+                        "skipping unreadable cosmetic PBR sidecar .pk3"
+                    );
+                    continue;
+                }
+            };
+            let archive_idx = archives.len();
+            let mut added_any = false;
+            for entry_idx in 0..archive.len() {
+                let Ok(meta) = archive.by_index_data(entry_idx) else {
+                    continue;
+                };
+                if meta.is_dir() || meta.size() == 0 || meta.size() > MAX_SIDECAR_FILE_BYTES {
+                    continue;
+                }
+                let Ok(raw_name) = meta.name() else {
+                    continue;
+                };
+                let Some((base, suffix, ext_rank)) = parse_cosmetic_pak_entry(&raw_name) else {
+                    continue;
+                };
+                let key = (base, suffix);
+                match entries.entry(key) {
+                    std::collections::hash_map::Entry::Vacant(slot) => {
+                        slot.insert(SidecarPakEntry {
+                            archive_idx,
+                            entry_idx,
+                            ext_rank,
+                            raw_name: raw_name.to_string(),
+                        });
+                        added_any = true;
+                    }
+                    std::collections::hash_map::Entry::Occupied(mut slot) => {
+                        // Earlier archives take precedence; within the same archive, prefer
+                        // higher-priority extensions (`png` > `tga` > `jpg` > `dds`).
+                        if slot.get().archive_idx == archive_idx && ext_rank < slot.get().ext_rank {
+                            slot.insert(SidecarPakEntry {
+                                archive_idx,
+                                entry_idx,
+                                ext_rank,
+                                raw_name: raw_name.to_string(),
+                            });
+                        }
+                    }
+                }
+            }
+            if added_any {
+                archives.push(Mutex::new(archive));
+            }
+        }
+
+        if entries.is_empty() {
+            return None;
+        }
+        Some(Arc::new(Self {
+            signature,
+            archives,
+            entries,
+        }))
+    }
+
+    /// Signature `(path, byte_len)` of the `.pk3` archives inspected when building this index.
+    #[must_use]
+    pub fn signature(&self) -> &[(PathBuf, u64)] {
+        &self.signature
+    }
+
+    /// Number of indexed cosmetic PBR sidecar entries across all mounted `.pk3` packs.
+    #[must_use]
+    pub fn entry_count(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Resolves and decodes a cosmetic PBR sidecar image from the indexed `.pk3` packs.
+    #[must_use]
+    pub fn resolve(&self, texture_path: &str, suffix: &str) -> Option<RgbaImage> {
+        let matched_suffix = *ALLOWED_PBR_SIDECAR_SUFFIXES
+            .iter()
+            .find(|&&allowed| allowed == suffix)?;
+        let normalized = normalize_shader_name(texture_path);
+        if normalized.is_empty()
+            || normalized.starts_with('/')
+            || normalized.contains("..")
+            || normalized.contains(':')
+        {
+            return None;
+        }
+        let entry = self.entries.get(&(normalized, matched_suffix))?;
+        let bytes = {
+            let mut archive = self.archives.get(entry.archive_idx)?.lock().ok()?;
+            let mut file = archive.by_index(entry.entry_idx).ok()?;
+            let declared = file.size();
+            if declared == 0 || declared > MAX_SIDECAR_FILE_BYTES {
+                return None;
+            }
+            let mut buf = Vec::with_capacity(declared.min(1024 * 1024) as usize);
+            (&mut file)
+                .take(MAX_SIDECAR_FILE_BYTES + 1)
+                .read_to_end(&mut buf)
+                .ok()?;
+            if buf.is_empty() || buf.len() as u64 > MAX_SIDECAR_FILE_BYTES {
+                return None;
+            }
+            buf
+        };
+        crate::ui::vfs_assets::decode_rgba(&bytes, &entry.raw_name)
+    }
+}
+
+/// Resolves a cosmetic PBR sidecar (`_n`, `_r`, `_m`, `_h`, `_ao`, `_orm`), giving loose files
+/// under `sidecar_root` precedence over optional cosmetic `.pk3` `packs` (`#14`).
+#[must_use]
+pub fn resolve_cosmetic_sidecar_with_packs(
+    sidecar_root: Option<&Path>,
+    packs: Option<&CosmeticSidecarPacks>,
+    texture_path: &str,
+    suffix: &str,
+) -> Option<RgbaImage> {
+    if let Some(root) = sidecar_root
+        && let Some(img) = resolve_cosmetic_sidecar_image(root, texture_path, suffix)
+    {
+        return Some(img);
+    }
+    packs.and_then(|p| p.resolve(texture_path, suffix))
 }
 
 /// Power-of-two edge size for runtime sky IBL cubemaps (fast CPU build + GPU prefiltering).
@@ -1366,5 +1622,165 @@ mod tests {
         assert_eq!(valid.dimensions(), (8, 8));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn write_test_pk3(path: &Path, entries: &[(&str, &[u8])]) {
+        use std::io::Write;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("create pk3 parent dir");
+        }
+        let file = File::create(path).expect("create pk3");
+        let mut writer = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for &(name, data) in entries {
+            writer.start_file(name, opts).expect("start pk3 entry");
+            writer.write_all(data).expect("write pk3 entry");
+        }
+        writer.finish().expect("finish pk3");
+    }
+
+    #[test]
+    fn sidecar_resolver_supports_ao_and_orm_loose_files() {
+        let dir =
+            std::env::temp_dir().join(format!("etgold_vl_sidecar_ao_orm_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("textures/stone")).expect("sidecar dir");
+        std::fs::write(
+            dir.join("textures/stone/wall_ao.png"),
+            png([180, 180, 180, 255]),
+        )
+        .expect("write ao");
+        std::fs::write(
+            dir.join("textures/stone/wall_orm.png"),
+            png([200, 120, 240, 255]),
+        )
+        .expect("write orm");
+
+        assert!(ALLOWED_PBR_SIDECAR_SUFFIXES.contains(&"_ao"));
+        assert!(ALLOWED_PBR_SIDECAR_SUFFIXES.contains(&"_orm"));
+
+        let ao = resolve_cosmetic_sidecar_image(&dir, "textures/stone/wall", "_ao")
+            .expect("_ao sidecar resolves");
+        assert_eq!(ao.get_pixel(0, 0).0[0], 180);
+
+        let orm = resolve_cosmetic_sidecar_image(&dir, "textures/stone/wall", "_orm")
+            .expect("_orm sidecar resolves");
+        assert_eq!(orm.get_pixel(0, 0).0, [200, 120, 240, 255]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cosmetic_pk3_sidecar_packs_respect_precedence_and_preserve_sv_pure() {
+        let home = std::env::temp_dir().join(format!("etgold_vl_pbr_pk3_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join("etmain")).expect("etmain");
+
+        let pbr_pak = home.join("etgold-packs/etgold-pbr/installed/z_etgold_pbr_v1.pk3");
+        let hd_pak = home.join("etgold-packs/etgold-hd/installed/z_etgold_hd_v1.pk3");
+        let loose_root = home.join(PBR_SIDECAR_SUBDIR);
+
+        let n_pbr = png([128, 128, 255, 255]);
+        let ao_pbr = png([190, 190, 190, 255]);
+        let orm_pbr = png([210, 140, 230, 255]);
+        let m_hd = png([245, 245, 245, 255]);
+        let ao_hd = png([90, 90, 90, 255]);
+        let diffuse_illegal = png([255, 0, 0, 255]);
+
+        write_test_pk3(
+            &pbr_pak,
+            &[
+                ("textures/stone/brick_n.png", &n_pbr),
+                ("textures/stone/brick_ao.png", &ao_pbr),
+                ("textures/stone/brick_orm.png", &orm_pbr),
+                // Non-sidecar and traversal entries must be ignored at index time.
+                ("textures/stone/brick.png", &diffuse_illegal),
+                ("scripts/cheat.shader", b"textures/stone/brick { }"),
+                ("../escape_n.png", &n_pbr),
+            ],
+        );
+        write_test_pk3(
+            &hd_pak,
+            &[
+                ("textures/stone/brick_ao.png", &ao_hd),
+                ("textures/stone/brick_m.png", &m_hd),
+                ("textures/stone/brick.png", &diffuse_illegal),
+            ],
+        );
+
+        // With etgold-hd disabled (no `enabled` file), only etgold-pbr .pk3 entries load.
+        let packs_no_hd =
+            CosmeticSidecarPacks::from_sidecar_root(&loose_root).expect("pbr pak indexed");
+        assert_eq!(packs_no_hd.entry_count(), 3);
+        assert!(packs_no_hd.resolve("textures/stone/brick", "_n").is_some());
+        assert_eq!(
+            packs_no_hd
+                .resolve("textures/stone/brick", "_ao")
+                .expect("pbr ao")
+                .get_pixel(0, 0)
+                .0[0],
+            190
+        );
+        assert_eq!(
+            packs_no_hd
+                .resolve("textures/stone/brick", "_orm")
+                .expect("pbr orm")
+                .get_pixel(0, 0)
+                .0,
+            [210, 140, 230, 255]
+        );
+        assert!(packs_no_hd.resolve("textures/stone/brick", "_m").is_none());
+        // Diffuse / non-cosmetic suffixes are never exposed.
+        assert!(packs_no_hd.resolve("textures/stone/brick", "").is_none());
+        assert!(packs_no_hd.resolve("../escape", "_n").is_none());
+
+        // Enabling etgold-hd adds its PBR sidecars at lower precedence than etgold-pbr.
+        std::fs::write(home.join("etgold-packs/etgold-hd/enabled"), b"").expect("enable hd");
+        let packs_with_hd =
+            CosmeticSidecarPacks::from_sidecar_root(&loose_root).expect("pbr + hd paks");
+        assert_eq!(packs_with_hd.entry_count(), 4);
+        // etgold-pbr beats etgold-hd on `_ao`, while `_m` falls through to etgold-hd.
+        assert_eq!(
+            packs_with_hd
+                .resolve("textures/stone/brick", "_ao")
+                .expect("pbr ao wins")
+                .get_pixel(0, 0)
+                .0[0],
+            190
+        );
+        assert_eq!(
+            packs_with_hd
+                .resolve("textures/stone/brick", "_m")
+                .expect("hd m fallback")
+                .get_pixel(0, 0)
+                .0[0],
+            245
+        );
+
+        // Loose `<home>/etgold_pbr/` file overrides `.pk3` sidecars for artist iteration.
+        std::fs::create_dir_all(loose_root.join("textures/stone")).expect("loose dir");
+        std::fs::write(
+            loose_root.join("textures/stone/brick_ao.png"),
+            png([77, 77, 77, 255]),
+        )
+        .expect("write loose ao");
+        let resolved_ao = resolve_cosmetic_sidecar_with_packs(
+            Some(&loose_root),
+            Some(&packs_with_hd),
+            "textures/stone/brick",
+            "_ao",
+        )
+        .expect("loose ao wins");
+        assert_eq!(resolved_ao.get_pixel(0, 0).0[0], 77);
+
+        // `sv_pure 1` VFS mount is strictly untouched by cosmetic PBR `.pk3` packs.
+        let mut vfs = Vfs::mount(VfsConfig::new(&home, &home, "etmain")).expect("mount vfs");
+        vfs.set_pure_server(0x1234_5678, &[], &[]);
+        assert_eq!(vfs.is_pak_path_active(&pbr_pak), None);
+        assert_eq!(vfs.is_pak_path_active(&hd_pak), None);
+        assert!(vfs.referenced_paks().is_empty());
+
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

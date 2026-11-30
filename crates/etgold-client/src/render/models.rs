@@ -704,6 +704,59 @@ pub fn flip_q3_triangle_winding(indices: &mut [u32]) {
     }
 }
 
+/// Computes a finite, unit-length tangent orthogonal to `normal` with positive handedness (`+1.0`),
+/// used as a fallback when MikkTSpace encounters degenerate UVs or zero-area triangles (`#14`).
+#[inline]
+pub(crate) fn fallback_orthogonal_tangent(normal: Vec3) -> [f32; 4] {
+    let n = normal.normalize_or(Vec3::Y);
+    let ref_axis = if n.y.abs() < 0.9 { Vec3::Y } else { Vec3::X };
+    let t = ref_axis.cross(n).normalize_or(Vec3::X);
+    [t.x, t.y, t.z, 1.0]
+}
+
+/// Ensures `mesh` carries a valid, finite, non-degenerate [`Mesh::ATTRIBUTE_TANGENT`] attribute
+/// matching Bevy's MikkTSpace normal-map convention (`T` along `+dP/du`, `B = w * (N × T)` along
+/// `-dP/dv`), replacing any zero/degenerate UV vertices with [`fallback_orthogonal_tangent`] (`#14`).
+pub(crate) fn ensure_valid_mesh_tangents(mesh: &mut Mesh) {
+    let normals: Vec<Vec3> = match mesh.attribute(Mesh::ATTRIBUTE_NORMAL) {
+        Some(VertexAttributeValues::Float32x3(ns)) => ns
+            .iter()
+            .map(|&n| Vec3::from_array(n).normalize_or(Vec3::Y))
+            .collect(),
+        _ => return,
+    };
+    let vert_count = normals.len();
+    if vert_count == 0 {
+        return;
+    }
+
+    let _ = mesh.generate_tangents();
+    if let Some(VertexAttributeValues::Float32x4(tangents)) =
+        mesh.attribute_mut(Mesh::ATTRIBUTE_TANGENT)
+        && tangents.len() == vert_count
+    {
+        for (dst, &n) in tangents.iter_mut().zip(&normals) {
+            let t = Vec3::new(dst[0], dst[1], dst[2]);
+            let w = dst[3];
+            let valid = t.is_finite()
+                && w.is_finite()
+                && w.abs() >= 0.5
+                && t.length_squared() >= 1e-6
+                && t.cross(n).length_squared() >= 1e-6;
+            if !valid {
+                *dst = fallback_orthogonal_tangent(n);
+            }
+        }
+        return;
+    }
+
+    let fallback: Vec<[f32; 4]> = normals
+        .into_iter()
+        .map(fallback_orthogonal_tangent)
+        .collect();
+    mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, fallback);
+}
+
 /// Convert a Z-up [`EvaluatedMesh`] from `etgold-models` into a Bevy Y-up [`Mesh`].
 #[must_use]
 pub fn evaluated_mesh_to_bevy_mesh(eval: &EvaluatedMesh) -> Mesh {
@@ -733,6 +786,9 @@ pub fn evaluated_mesh_to_bevy_mesh(eval: &EvaluatedMesh) -> Mesh {
     // Unified `VERTEX_COLORS` attribute shares `q3_enhanced.wgsl` pipelines with world batches.
     mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
     mesh.insert_indices(Indices::U32(indices));
+    // Generate MikkTSpace tangents (with orthogonal fallback for degenerate UVs) so MD3/MDC/MDS
+    // props and weapons support tangent-space normal maps (`#14`).
+    ensure_valid_mesh_tangents(&mut mesh);
     mesh
 }
 
@@ -1436,5 +1492,89 @@ mod tests {
         assert_eq!(tf.translation, Vec3::ZERO);
         assert_eq!(tf.rotation, Quat::IDENTITY);
         assert!(tf.translation.is_finite() && tf.rotation.is_finite());
+    }
+
+    #[test]
+    fn evaluated_mesh_generates_mikktspace_tangents_with_consistent_handedness_and_fallback() {
+        // Standard UV orientation on a +Z (Bevy +Y) face with Q3 CW indices `[0, 1, 2]`:
+        // +U maps to +X (Bevy +X), +V maps to -Y (Bevy +Z), so `-dP/dv = (0, 0, -1)`.
+        let standard = EvaluatedMesh {
+            positions: vec![
+                glam::Vec3::new(0.0, 0.0, 0.0),
+                glam::Vec3::new(10.0, 0.0, 0.0),
+                glam::Vec3::new(0.0, -10.0, 0.0),
+            ],
+            normals: vec![glam::Vec3::Z; 3],
+            uvs: vec![
+                glam::Vec2::new(0.0, 0.0),
+                glam::Vec2::new(1.0, 0.0),
+                glam::Vec2::new(0.0, 1.0),
+            ],
+            indices: vec![0, 1, 2],
+        };
+        let mesh = evaluated_mesh_to_bevy_mesh(&standard);
+        let Some(VertexAttributeValues::Float32x4(tangents)) =
+            mesh.attribute(Mesh::ATTRIBUTE_TANGENT)
+        else {
+            panic!("MD3/MDC mesh must include ATTRIBUTE_TANGENT");
+        };
+        assert_eq!(tangents.len(), 3);
+        for &t in tangents {
+            let dir = Vec3::new(t[0], t[1], t[2]);
+            assert!((dir.length() - 1.0).abs() < 1e-4, "unit tangent: {t:?}");
+            assert!(dir.dot(Vec3::Y).abs() < 1e-4, "orthogonal to +Y: {t:?}");
+            assert!(dir.dot(Vec3::X) > 0.99, "aligned with +dP/du: {t:?}");
+            let bitangent = Vec3::Y.cross(dir) * t[3];
+            assert!(
+                bitangent.dot(Vec3::NEG_Z) > 0.99,
+                "Bevy bitangent B = w*(N×T) must align with -dP/dv (-Z), got {bitangent:?} (w={})",
+                t[3]
+            );
+        }
+
+        // Mirrored V (`+V` along Bevy `-Z`, `-dP/dv = +Z`) flips handedness `w` to -1.0.
+        let mirrored = EvaluatedMesh {
+            uvs: vec![
+                glam::Vec2::new(0.0, 0.0),
+                glam::Vec2::new(1.0, 0.0),
+                glam::Vec2::new(0.0, -1.0),
+            ],
+            ..standard.clone()
+        };
+        let mirrored_mesh = evaluated_mesh_to_bevy_mesh(&mirrored);
+        let Some(VertexAttributeValues::Float32x4(m_tangents)) =
+            mirrored_mesh.attribute(Mesh::ATTRIBUTE_TANGENT)
+        else {
+            panic!("mirrored mesh tangents");
+        };
+        for &t in m_tangents {
+            let dir = Vec3::new(t[0], t[1], t[2]);
+            let bitangent = Vec3::Y.cross(dir) * t[3];
+            assert!(
+                bitangent.dot(Vec3::Z) > 0.99,
+                "mirrored UV bitangent must align with -dP/dv (+Z), got {bitangent:?} (w={})",
+                t[3]
+            );
+        }
+
+        // Degenerate zero-area UVs must still yield finite, unit, orthogonal fallback tangents.
+        let degenerate = EvaluatedMesh {
+            uvs: vec![glam::Vec2::ZERO; 3],
+            ..standard
+        };
+        let degen_mesh = evaluated_mesh_to_bevy_mesh(&degenerate);
+        let Some(VertexAttributeValues::Float32x4(d_tangents)) =
+            degen_mesh.attribute(Mesh::ATTRIBUTE_TANGENT)
+        else {
+            panic!("degenerate mesh fallback tangents");
+        };
+        assert_eq!(d_tangents.len(), 3);
+        for &t in d_tangents {
+            let dir = Vec3::new(t[0], t[1], t[2]);
+            assert!(dir.is_finite() && t[3].is_finite());
+            assert!((dir.length() - 1.0).abs() < 1e-4);
+            assert!(dir.dot(Vec3::Y).abs() < 1e-4);
+            assert!((t[3].abs() - 1.0).abs() < 1e-4);
+        }
     }
 }

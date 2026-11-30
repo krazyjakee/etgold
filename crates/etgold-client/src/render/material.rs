@@ -38,7 +38,7 @@ use super::presets::{RenderSettings, VisualPreset};
 
 mod textures;
 pub use textures::{
-    clamped_linear_sampler, generate_multiscale_height_map,
+    clamped_linear_sampler, compose_metallic_roughness_sidecars, generate_multiscale_height_map,
     generate_multiscale_normal_and_height_map, generate_multiscale_normal_map,
     generate_procedural_normal_map, generate_procedural_roughness_map, procedural_normal_rgba,
     procedural_roughness_rgba, repeating_linear_sampler,
@@ -701,8 +701,9 @@ impl MaterialExtension for Q3EnhancedExtension {
             let has_tangents = has_def(&fragment.shader_defs, "VERTEX_TANGENTS");
             if main_pass {
                 // Bevy PBR only samples `normal_map_texture` under `VERTEX_TANGENTS`; keeping
-                // `STANDARD_MATERIAL_NORMAL_MAP` without tangents (e.g. `.md3` props) compiles a
-                // redundant shader permutation and skips double-sided normal flipping.
+                // `STANDARD_MATERIAL_NORMAL_MAP` on tangentless meshes (e.g. lean/deformed
+                // batches) compiles a redundant shader permutation and skips double-sided normal
+                // flipping.
                 if !has_tangents {
                     fragment.shader_defs.retain(|d| {
                         !matches!(d, ShaderDefVal::Bool(n, _) if n == "STANDARD_MATERIAL_NORMAL_MAP")
@@ -2138,6 +2139,17 @@ pub struct Q3MaterialBuildInputs<'a> {
     pub layer_textures: [Option<Handle<Image>>; Q3_MAX_STAGE_LAYERS],
 }
 
+/// Optional authored PBR sidecar inputs layered onto [`Q3MaterialBuildInputs`] (`#14`).
+#[derive(Default, Clone)]
+pub struct Q3PbrSidecarInputs {
+    /// Indirect ambient occlusion map (`_ao` or `_orm` R-channel) bound to
+    /// [`StandardMaterial::occlusion_texture`] (applied to indirect/IBL light only).
+    pub occlusion_texture: Option<Handle<Image>>,
+    /// `true` when an authored `_m` or `_orm` sidecar supplies the metallic channel so
+    /// heuristic-dielectric `pbr_hint.metallic == 0.0` never zeroes out painted bare metal.
+    pub has_authored_metallic_map: bool,
+}
+
 /// `true` when Bevy draws a surface of `shader` unlit (`StandardMaterial::unlit`): fullbright
 /// and vertex-lit stages and framebuffer multipliers. Unlit materials never sample their
 /// normal / metallic-roughness maps, so none are generated for them (#204).
@@ -2153,19 +2165,32 @@ pub fn material_is_unlit(shader: &ShaderDef, has_lightmap: bool) -> bool {
 
 /// Final `(perceptual_roughness, metallic)` scalars of a [`Q3EnhancedMaterial`] for `shader`,
 /// with (`roughness_textured`) or without a metallic-roughness map.
+///
+/// When `has_authored_metallic_map` is `true` (an authored `_m` or `_orm` sidecar supplies the
+/// glTF metallic channel), the pre-damping metallic scalar is forced to `1.0` regardless of
+/// `shader.pbr_hint.metallic` so bare metal rivets/hinges on heuristic-dielectric textures are
+/// never zeroed out (`#14`). `VisualPreset::Classic` always forces `metallic = 0.0`.
 #[must_use]
 pub fn standard_pbr_scalars(
     shader: &ShaderDef,
     has_lightmap: bool,
     settings: &RenderSettings,
     roughness_textured: bool,
+    has_authored_metallic_map: bool,
 ) -> (f32, f32) {
     let hint = shader.pbr_hint;
     // When a roughness/metallic texture is attached, Bevy multiplies scalar * texel.
-    // Set scalar roughness/metallic to 1.0 when the procedural map already bakes them,
+    // Set scalar roughness/metallic to 1.0 when the map already bakes them,
     // or use the direct hint values when no roughness map is present.
     let (perceptual_roughness, metallic) = if roughness_textured {
-        (1.0, if hint.metallic > 0.01 { 1.0 } else { 0.0 })
+        (
+            1.0,
+            if has_authored_metallic_map || hint.metallic > 0.01 {
+                1.0
+            } else {
+                0.0
+            },
+        )
     } else {
         (
             hint.roughness.clamp(0.089, 1.0),
@@ -2189,6 +2214,16 @@ pub fn standard_pbr_scalars(
 /// derived from [`etgold_shader::PbrSurfaceHint`] with [`Q3EnhancedExtension`].
 #[must_use]
 pub fn build_q3_enhanced_material(inputs: Q3MaterialBuildInputs<'_>) -> Q3EnhancedMaterial {
+    build_q3_enhanced_material_with_pbr(inputs, Q3PbrSidecarInputs::default())
+}
+
+/// [`build_q3_enhanced_material`] with optional authored PBR sidecar metadata (`_ao`/`_orm`
+/// indirect occlusion and authored `_m`/`_orm` metallic scalar gating, `#14`).
+#[must_use]
+pub fn build_q3_enhanced_material_with_pbr(
+    inputs: Q3MaterialBuildInputs<'_>,
+    pbr_sidecars: Q3PbrSidecarInputs,
+) -> Q3EnhancedMaterial {
     let hint = inputs.shader.pbr_hint;
     // Camera-facing autosprite quads may present either winding to the camera.
     let (cull_mode, double_sided) = if has_autosprite(&inputs.shader.deform_vertexes) {
@@ -2213,13 +2248,14 @@ pub fn build_q3_enhanced_material(inputs: Q3MaterialBuildInputs<'_>) -> Q3Enhanc
 
     // `q3map_surfacelight` only feeds the light compiler in ET; Classic shows no extra glow
     // (stage-level glow is still composited from the shader's own additive stages).
+    // Calibrated (#4) so only genuinely hot bulbs/flames softly cross the bloom threshold.
     let (emissive, emissive_texture) =
         if hint.is_emissive && inputs.settings.preset != VisualPreset::Classic {
             let strength = inputs
                 .shader
                 .surface_light
-                .map(|v| (v / 250.0).clamp(0.8, 4.5))
-                .unwrap_or(1.6);
+                .map(|v| (v / 350.0).clamp(0.45, 2.2))
+                .unwrap_or(1.15);
             (
                 LinearRgba::rgb(strength, strength * 0.92, strength * 0.80),
                 Some(inputs.diffuse_texture.clone()),
@@ -2233,12 +2269,17 @@ pub fn build_q3_enhanced_material(inputs: Q3MaterialBuildInputs<'_>) -> Q3Enhanc
         inputs.has_lightmap,
         inputs.settings,
         inputs.roughness_texture.is_some(),
+        pbr_sidecars.has_authored_metallic_map,
     );
     let classic = inputs.settings.preset == VisualPreset::Classic;
-    let (reflectance, metallic_roughness_texture) = if classic {
-        (0.0, None)
+    let (reflectance, metallic_roughness_texture, occlusion_texture) = if classic {
+        (0.0, None, None)
     } else {
-        (hint.reflectance.clamp(0.0, 1.0), inputs.roughness_texture)
+        (
+            hint.reflectance.clamp(0.0, 1.0),
+            inputs.roughness_texture,
+            pbr_sidecars.occlusion_texture,
+        )
     };
 
     // Stageless fog shaders only carry the brush fog pass (`q3_enhanced.wgsl` outputs the fog
@@ -2265,6 +2306,7 @@ pub fn build_q3_enhanced_material(inputs: Q3MaterialBuildInputs<'_>) -> Q3Enhanc
         perceptual_roughness,
         metallic,
         metallic_roughness_texture,
+        occlusion_texture,
         reflectance,
         specular_transmission: water_transmission,
         normal_map_texture: inputs.normal_texture,
@@ -2286,8 +2328,16 @@ pub fn build_q3_enhanced_material(inputs: Q3MaterialBuildInputs<'_>) -> Q3Enhanc
     let [layer0_texture, layer1_texture, layer2_texture] = inputs.layer_textures;
     let mut params = extract_q3_uniform(inputs.shader, inputs.has_lightmap, inputs.settings);
     params.exp_info.y = classify_surface_category(inputs.shader);
-    params.exp_info.z =
-        compute_exp_meta_flags(inputs.shader, inputs.has_lightmap, inputs.diffuse_dims);
+    let mut meta = compute_exp_meta_flags(inputs.shader, inputs.has_lightmap, inputs.diffuse_dims);
+    if pbr_sidecars.has_authored_metallic_map
+        && matches!(
+            lighting_model(inputs.shader, inputs.has_lightmap),
+            Q3LightingModel::Lightmap | Q3LightingModel::VertexLight
+        )
+    {
+        meta |= Q3_META_BAKED_METAL;
+    }
+    params.exp_info.z = meta;
     params.exp_lg_directed.w = hint.metallic.clamp(0.0, 1.0);
     let extension = Q3EnhancedExtension {
         params,
@@ -6062,5 +6112,157 @@ mod tests {
         assert!(Q3_ENHANCED_SHADER_SOURCE.contains("let water_debug = (*q3).fog_info.w;"));
         assert!(Q3_ENHANCED_SHADER_SOURCE.contains("fn q3_global_fog_alpha("));
         assert!(!Q3_ENHANCED_SHADER_SOURCE.contains("sin(shore_depth * 0.55"));
+    }
+
+    #[test]
+    fn authored_metallic_map_gates_nonzero_scalar_on_dielectric_hint_and_binds_occlusion() {
+        let lib = library(
+            r#"
+            textures/wood/crate_with_rivets
+            {
+                {
+                    map textures/wood/crate_with_rivets.tga
+                }
+                {
+                    map $lightmap
+                    blendFunc filter
+                }
+            }
+            "#,
+        );
+        let wood = lib
+            .get("textures/wood/crate_with_rivets")
+            .expect("wood shader");
+        assert!(
+            wood.pbr_hint.metallic <= 0.01,
+            "wood shader must be classified as dielectric"
+        );
+
+        let enhanced = RenderSettings::with_preset(VisualPreset::EtGold);
+        let classic = RenderSettings::with_preset(VisualPreset::Classic);
+
+        // Without an authored metallic map, dielectric hint keeps metallic at 0.0.
+        let (r_no_m, m_no_m) = standard_pbr_scalars(wood, true, &enhanced, true, false);
+        assert_eq!(r_no_m, 1.0);
+        assert_eq!(m_no_m, 0.0);
+
+        // With an authored `_m`/`_orm` map, dielectric hint must NOT zero out metallic scalar (#14).
+        let (r_with_m, m_with_m) = standard_pbr_scalars(wood, true, &enhanced, true, true);
+        assert_eq!(r_with_m, 1.0);
+        assert!(
+            (m_with_m - 0.3).abs() < 1e-6,
+            "expected non-zero pre-IBL metallic scalar 0.3, got {m_with_m}"
+        );
+
+        // Classic always forces metallic = 0.0 and omits occlusion_texture.
+        let (_, m_classic) = standard_pbr_scalars(wood, true, &classic, true, true);
+        assert_eq!(m_classic, 0.0);
+
+        let mut images = Assets::<Image>::default();
+        let diff_h = images.add(Image::default());
+        let mr_h = images.add(Image::default());
+        let ao_h = images.add(Image::default());
+
+        let mat = build_q3_enhanced_material_with_pbr(
+            Q3MaterialBuildInputs {
+                shader: wood,
+                diffuse_texture: diff_h.clone(),
+                normal_texture: None,
+                roughness_texture: Some(mr_h.clone()),
+                height_texture: None,
+                diffuse_dims: Some((256, 256)),
+                has_lightmap: true,
+                settings: &enhanced,
+                layer_textures: Default::default(),
+            },
+            Q3PbrSidecarInputs {
+                occlusion_texture: Some(ao_h.clone()),
+                has_authored_metallic_map: true,
+            },
+        );
+        assert!((mat.base.metallic - 0.3).abs() < 1e-6);
+        assert_eq!(mat.base.occlusion_texture.as_ref(), Some(&ao_h));
+        assert_ne!(
+            mat.extension.params.exp_info.z & Q3_META_BAKED_METAL,
+            0,
+            "authored metallic map on baked dielectric must enable Visual Lab IBL metal boost"
+        );
+
+        let classic_mat = build_q3_enhanced_material_with_pbr(
+            Q3MaterialBuildInputs {
+                shader: wood,
+                diffuse_texture: diff_h,
+                normal_texture: None,
+                roughness_texture: Some(mr_h),
+                height_texture: None,
+                diffuse_dims: Some((256, 256)),
+                has_lightmap: true,
+                settings: &classic,
+                layer_textures: Default::default(),
+            },
+            Q3PbrSidecarInputs {
+                occlusion_texture: Some(ao_h),
+                has_authored_metallic_map: true,
+            },
+        );
+        assert_eq!(classic_mat.base.metallic, 0.0);
+        assert!(classic_mat.base.occlusion_texture.is_none());
+        assert!(classic_mat.base.metallic_roughness_texture.is_none());
+    }
+
+    #[test]
+    fn emissive_lamp_strength_is_calibrated_for_soft_bloom_and_black_in_classic() {
+        let lib = library(
+            r#"
+            textures/lights/dim_sconce
+            {
+                q3map_surfacelight 100
+                { map textures/lights/dim_sconce.tga }
+            }
+            textures/lights/hot_lantern
+            {
+                q3map_surfacelight 2000
+                { map textures/lights/hot_lantern.tga }
+            }
+            textures/lights/named_glow_lamp
+            {
+                {
+                    map textures/lights/named_glow_lamp.tga
+                    blendFunc add
+                }
+            }
+            "#,
+        );
+        let enhanced = RenderSettings::with_preset(VisualPreset::EtGold);
+        let classic = RenderSettings::with_preset(VisualPreset::Classic);
+
+        let dim = build_test_material(
+            lib.get("textures/lights/dim_sconce").expect("dim"),
+            true,
+            &enhanced,
+        );
+        assert!((dim.base.emissive.red - 0.45).abs() < 1e-5);
+
+        let hot = build_test_material(
+            lib.get("textures/lights/hot_lantern").expect("hot"),
+            true,
+            &enhanced,
+        );
+        assert!((hot.base.emissive.red - 2.2).abs() < 1e-5);
+
+        let named = build_test_material(
+            lib.get("textures/lights/named_glow_lamp").expect("named"),
+            false,
+            &enhanced,
+        );
+        assert!((named.base.emissive.red - 1.15).abs() < 1e-5);
+
+        let hot_classic = build_test_material(
+            lib.get("textures/lights/hot_lantern").expect("hot classic"),
+            true,
+            &classic,
+        );
+        assert_eq!(hot_classic.base.emissive, LinearRgba::BLACK);
+        assert!(hot_classic.base.emissive_texture.is_none());
     }
 }

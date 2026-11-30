@@ -477,6 +477,87 @@ pub fn generate_procedural_cavity_ao_map(
     )
 }
 
+fn resized_or_borrow(
+    img: &image::RgbaImage,
+    w: u32,
+    h: u32,
+) -> std::borrow::Cow<'_, image::RgbaImage> {
+    if img.dimensions() == (w, h) {
+        std::borrow::Cow::Borrowed(img)
+    } else {
+        std::borrow::Cow::Owned(image::imageops::resize(
+            img,
+            w,
+            h,
+            image::imageops::FilterType::Triangle,
+        ))
+    }
+}
+
+/// Composes a linear glTF/Bevy RGBA8 metallic-roughness texture (`R = AO`, `G = roughness`,
+/// `B = metallic`, `A = 255`) from any independent subset of cosmetic PBR sidecars (`_orm`,
+/// `_r`, `_m`), an optional VFS `<base>_r` override, and optional procedural ORM fallback pixels
+/// (`#14`).
+///
+/// Channel precedence:
+/// - `R` (AO): `_orm.r` > `vfs_r.r` > procedural cavity AO > `255`
+/// - `G` (roughness): `_r.g` > `_orm.g` > `vfs_r.g` > procedural roughness > `fallback_roughness`
+/// - `B` (metallic): `_m.r` > `_orm.b` > procedural metallic (or `vfs_r.b` for bare VFS overrides)
+///   > `fallback_metallic`
+#[must_use]
+pub fn compose_metallic_roughness_sidecars(
+    sidecar_orm: Option<&image::RgbaImage>,
+    sidecar_r: Option<&image::RgbaImage>,
+    sidecar_m: Option<&image::RgbaImage>,
+    vfs_r: Option<&image::RgbaImage>,
+    procedural_orm: Option<(u32, u32, &[u8])>,
+    fallback_roughness: f32,
+    fallback_metallic: f32,
+) -> image::RgbaImage {
+    let (w, h) = sidecar_r
+        .map(image::RgbaImage::dimensions)
+        .or_else(|| sidecar_orm.map(image::RgbaImage::dimensions))
+        .or_else(|| sidecar_m.map(image::RgbaImage::dimensions))
+        .or_else(|| vfs_r.map(image::RgbaImage::dimensions))
+        .or_else(|| procedural_orm.map(|(pw, ph, _)| (pw, ph)))
+        .unwrap_or((1, 1));
+    let w = w.max(1);
+    let h = h.max(1);
+
+    let mut out = if let Some(orm) = sidecar_orm {
+        resized_or_borrow(orm, w, h).into_owned()
+    } else if sidecar_r.is_none()
+        && let Some(vr) = vfs_r
+    {
+        resized_or_borrow(vr, w, h).into_owned()
+    } else if let Some((pw, ph, raw)) = procedural_orm
+        && let Some(proc_img) = image::RgbaImage::from_raw(pw, ph, raw.to_vec())
+    {
+        resized_or_borrow(&proc_img, w, h).into_owned()
+    } else {
+        let r_u8 = (fallback_roughness.clamp(0.089, 1.0) * 255.0).round() as u8;
+        let m_u8 = (fallback_metallic.clamp(0.0, 1.0) * 255.0).round() as u8;
+        image::RgbaImage::from_pixel(w, h, image::Rgba([255, r_u8, m_u8, 255]))
+    };
+
+    if let Some(r_img) = sidecar_r {
+        let r_res = resized_or_borrow(r_img, w, h);
+        for (dst, src) in out.pixels_mut().zip(r_res.pixels()) {
+            dst[1] = src[1];
+        }
+    }
+    if let Some(m_img) = sidecar_m {
+        let m_res = resized_or_borrow(m_img, w, h);
+        for (dst, src) in out.pixels_mut().zip(m_res.pixels()) {
+            dst[2] = src[0];
+        }
+    }
+    for dst in out.pixels_mut() {
+        dst[3] = 255;
+    }
+    out
+}
+
 /// Single-level linear image with a repeating sampler.
 fn single_level_image(
     width: u32,
@@ -938,5 +1019,67 @@ mod tests {
         assert!(flat_ao.iter().all(|&v| v == 255));
         let (_, _, glass_ao) = procedural_cavity_ao_r8(&wall, MaterialClass::Glass);
         assert!(glass_ao.iter().all(|&v| v == 255));
+    }
+
+    #[test]
+    fn compose_metallic_roughness_sidecars_handles_independent_m_r_and_orm() {
+        let wall = make_brick_wall();
+        let (pw, ph, proc_orm) =
+            procedural_roughness_rgba(&wall, 0.72, 0.0, MaterialClass::RoughStone);
+
+        // (a) Independent `_m` alone keeps procedural AO/roughness and writes metallic into B.
+        let m_only = RgbaImage::from_pixel(8, 8, Rgba([220, 220, 220, 255]));
+        let composed_m = compose_metallic_roughness_sidecars(
+            None,
+            None,
+            Some(&m_only),
+            None,
+            Some((pw, ph, &proc_orm)),
+            0.72,
+            0.0,
+        );
+        assert_eq!(composed_m.dimensions(), (8, 8));
+        assert!(composed_m.pixels().all(|p| p[2] == 220 && p[3] == 255));
+        assert!(composed_m.pixels().all(|p| p[1] >= 120));
+
+        // (b) Independent `_r` alone writes roughness into G and keeps procedural/fallback metallic.
+        let r_only = RgbaImage::from_pixel(4, 4, Rgba([96, 96, 96, 255]));
+        let composed_r_dielectric =
+            compose_metallic_roughness_sidecars(None, Some(&r_only), None, None, None, 0.72, 0.0);
+        assert_eq!(composed_r_dielectric.get_pixel(0, 0).0, [255, 96, 0, 255]);
+
+        let (_, _, metal_proc) =
+            procedural_roughness_rgba(&wall, 0.35, 0.85, MaterialClass::BareMetal);
+        let composed_r_metal = compose_metallic_roughness_sidecars(
+            None,
+            Some(&r_only),
+            None,
+            None,
+            Some((pw, ph, &metal_proc)),
+            0.35,
+            0.85,
+        );
+        assert_eq!(composed_r_metal.get_pixel(0, 0).0[1], 96);
+        assert!(composed_r_metal.get_pixel(0, 0).0[2] > 150);
+
+        // (c) Packed `_orm` preserves R=AO, G=Roughness, B=Metallic; explicit `_m` overrides B.
+        let orm = RgbaImage::from_pixel(4, 4, Rgba([180, 140, 30, 128]));
+        let composed_orm =
+            compose_metallic_roughness_sidecars(Some(&orm), None, None, None, None, 0.7, 0.0);
+        assert_eq!(composed_orm.get_pixel(0, 0).0, [180, 140, 30, 255]);
+
+        let composed_orm_override = compose_metallic_roughness_sidecars(
+            Some(&orm),
+            None,
+            Some(&m_only),
+            None,
+            None,
+            0.7,
+            0.0,
+        );
+        assert_eq!(
+            composed_orm_override.get_pixel(0, 0).0,
+            [180, 140, 220, 255]
+        );
     }
 }

@@ -22,6 +22,7 @@ use crate::ui::theme::{
 };
 
 const PACK_DIR_NAME: &str = "etgold-hd";
+pub(crate) const PBR_PACK_DIR_NAME: &str = "etgold-pbr";
 const PAK_FILENAME: &str = "z_etgold_hd_v1.pk3";
 
 /// Hosted HTTPS URL for `z_etgold_hd_v1.pk3` on ETGold's Cloudflare R2 mirror.
@@ -120,6 +121,48 @@ pub(super) fn pack_status(home: &Path) -> PackStatus {
 pub(crate) fn enabled_paks(home: &Path) -> Option<[PathBuf; 1]> {
     (!home.as_os_str().is_empty() && pack_status(home) == PackStatus::Enabled)
         .then(|| [pack_root(home).join("installed").join(PAK_FILENAME)])
+}
+
+/// Lists non-empty `.pk3` files directly inside `dir` in descending case-insensitive filename
+/// order (matching id Tech 3 pak precedence where `z_*` overrides `a_*`).
+fn list_pk3s_descending(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut paks: Vec<(String, PathBuf)> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let path = entry.path();
+            let meta = entry.metadata().ok()?;
+            if !meta.is_file() || meta.len() == 0 {
+                return None;
+            }
+            let name = entry.file_name().to_str()?.to_ascii_lowercase();
+            name.ends_with(".pk3").then_some((name, path))
+        })
+        .collect();
+    paks.sort_by(|a, b| b.0.cmp(&a.0));
+    paks.into_iter().map(|(_, path)| path).collect()
+}
+
+/// Discovers optional cosmetic PBR sidecar `.pk3` archives under `<home>/etgold-packs/`
+/// strictly outside `etgold_vfs::Vfs` pure-server checksums (`#14`):
+///
+/// 1. `<home>/etgold-packs/etgold-pbr/installed/*.pk3` (highest `.pk3` precedence),
+/// 2. `<home>/etgold-packs/etgold-hd/installed/*.pk3` when the HD pack is enabled
+///    (`<home>/etgold-packs/etgold-hd/enabled` is present).
+#[must_use]
+pub(crate) fn cosmetic_pbr_pack_paks(home: &Path) -> Vec<PathBuf> {
+    if home.as_os_str().is_empty() {
+        return Vec::new();
+    }
+    let packs_root = home.join("etgold-packs");
+    let mut paks = list_pk3s_descending(&packs_root.join(PBR_PACK_DIR_NAME).join("installed"));
+    let hd_root = packs_root.join(PACK_DIR_NAME);
+    if hd_root.join("enabled").is_file() {
+        paks.extend(list_pk3s_descending(&hd_root.join("installed")));
+    }
+    paks
 }
 
 /// Live mount / `sv_pure` status of an enabled HD texture pack in the currently mounted VFS.
