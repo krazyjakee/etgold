@@ -82,11 +82,11 @@ pub struct VisualLabFogVolume;
 /// a 1000-unit sight line). The visible effect is the sun light it scatters in (Bevy scales that
 /// by the sun's ~30 klx illuminance, so even this thin medium yields clear shafts toward the
 /// sun), not the extinction: a denser medium only darkens the frame and the sky.
-pub const VOLUMETRIC_TARGET_DENSITY: f32 = 0.000_06;
+pub const VOLUMETRIC_TARGET_DENSITY: f32 = 0.000_26;
 
 /// Henyey-Greenstein asymmetry of the haze: strongly forward scattering, so the in-scattered
 /// sun light concentrates in shafts toward the sun instead of a uniform wash over the frame.
-pub const VOLUMETRIC_SCATTERING_ASYMMETRY: f32 = 0.7;
+pub const VOLUMETRIC_SCATTERING_ASYMMETRY: f32 = 0.78;
 
 /// Half edge (Quake units) of the camera-centred volumetric fog cube (`#190`).
 ///

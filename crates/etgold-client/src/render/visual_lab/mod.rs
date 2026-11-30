@@ -51,7 +51,7 @@ pub use camera::{
 pub use config::{
     CachedEffectiveVisualLab, EffectiveVisualLab, GRADUATED_VISUAL_LAB_CVARS,
     GraduatedEnhancements, VISUAL_LAB_CVARS, VisualLabAaMode, VisualLabConfig, VisualLabMoodPreset,
-    VisualLabShadowFilter, canonical_map_stem, is_graduated_visual_lab_cvar,
+    VisualLabShadowFilter, VisualLabTonemap, canonical_map_stem, is_graduated_visual_lab_cvar,
     refresh_effective_visual_lab_system, register_visual_lab_cvars_system,
     reset_all_visual_lab_cvars, sync_visual_lab_cvars_system, toggle_map_disabled_in_cvars,
     write_graduated_visual_lab_cvars,

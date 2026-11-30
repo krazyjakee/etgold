@@ -48,21 +48,31 @@ fn graduated_et_gold_defaults_enable_core_winners_and_classic_bypasses_all() {
     assert!(eff_gold.dir_lightgrid);
     assert!(eff_gold.micro_detail);
     assert!(eff_gold.multi_scale_normals);
+    assert!(eff_gold.pom);
     assert!(eff_gold.weather_surfaces);
     assert!(eff_gold.foliage);
+    assert_eq!(eff_gold.aa_mode, VisualLabAaMode::Smaa);
+    assert!(eff_gold.sharpen > 0.0);
+    assert_eq!(eff_gold.patch_subdivisions, 2);
+    assert!(eff_gold.sky_atmosphere);
     assert!(eff_gold.pbr_sidecars);
     assert!(eff_gold.alpha_shadows);
+    assert!(eff_gold.mip_bias < 0.0);
     assert_eq!(eff_gold.shadow_filter, VisualLabShadowFilter::Gaussian);
     assert!(eff_gold.contact_shadows);
+    assert!(eff_gold.lightmap_ao > 0.0);
+    assert!(eff_gold.hybrid_sun > 0.0);
+    assert!(eff_gold.material_realism);
+    assert!(eff_gold.aerial_perspective > 0.0);
+    assert!(eff_gold.interior_lights);
     assert!(!eff_gold.volumetric_fog);
     assert!(!eff_gold.volumetric_local_lights);
-    assert!(!eff_gold.pom);
     assert!(!eff_gold.ssr);
     assert!(!eff_gold.crt);
     assert_eq!(eff_gold.mood_preset, VisualLabMoodPreset::Map);
     assert_eq!(eff_gold.motion_blur, 0.0);
     assert!(!eff_gold.ray_tracing);
-    assert_eq!(eff_gold.aa_mode, VisualLabAaMode::Inherit);
+    assert_eq!(eff_gold.tonemap, VisualLabTonemap::Inherit);
 
     // Classic preset strictly disables all graduated + experimental features (pure SDR stock ET).
     assert_eq!(
@@ -119,9 +129,17 @@ fn graduated_et_gold_defaults_enable_core_winners_and_classic_bypasses_all() {
         motion_vectors: true,
         smooth_animations: true,
         crt: true,
+        lightmap_ao: 0.85,
+        hybrid_sun: 0.72,
+        material_realism: true,
+        aerial_perspective: 0.28,
+        interior_lights: true,
+        tonemap: VisualLabTonemap::AgX,
+        contrast: 1.05,
+        saturation: 1.15,
         ..Default::default()
     };
-    assert_eq!(all_on.enabled_feature_count(), 36);
+    assert_eq!(all_on.enabled_feature_count(), 44);
     assert!(all_on.effective(VisualPreset::EtGold, Some("oasis")).active);
     assert_eq!(
         all_on.effective(VisualPreset::Classic, Some("oasis")),
@@ -137,13 +155,21 @@ fn graduated_et_gold_defaults_enable_core_winners_and_classic_bypasses_all() {
     );
 
     // Disabling `r_expEnabled` turns off every experimental opt-in while keeping graduated ET Gold
-    // enhancements active.
+    // Crisp Alpine enhancements active.
     all_on.enabled = false;
     let eff_no_exp = all_on.effective(VisualPreset::EtGold, Some("oasis"));
     assert!(eff_no_exp.active);
-    assert!(eff_no_exp.ibl && eff_no_exp.contact_shadows && eff_no_exp.alpha_shadows);
-    assert!(!eff_no_exp.volumetric_fog && !eff_no_exp.pom && !eff_no_exp.ssr && !eff_no_exp.crt);
+    assert!(
+        eff_no_exp.ibl
+            && eff_no_exp.contact_shadows
+            && eff_no_exp.alpha_shadows
+            && eff_no_exp.pom
+            && eff_no_exp.material_realism
+            && eff_no_exp.hybrid_sun > 0.0
+    );
+    assert!(!eff_no_exp.volumetric_fog && !eff_no_exp.ssr && !eff_no_exp.crt);
     assert_eq!(eff_no_exp.mood_preset, VisualLabMoodPreset::Map);
+    assert_eq!(eff_no_exp.tonemap, VisualLabTonemap::Inherit);
     assert_eq!(eff_no_exp.motion_blur, 0.0);
     assert!(!eff_no_exp.ray_tracing);
 }
@@ -605,6 +631,14 @@ fn all_on_config() -> VisualLabConfig {
         motion_vectors: true,
         smooth_animations: true,
         crt: true,
+        lightmap_ao: 0.85,
+        hybrid_sun: 0.72,
+        material_realism: true,
+        aerial_perspective: 0.28,
+        interior_lights: true,
+        tonemap: VisualLabTonemap::AgX,
+        contrast: 1.05,
+        saturation: 1.15,
         ..Default::default()
     }
 }

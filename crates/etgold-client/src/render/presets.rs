@@ -20,8 +20,10 @@ use super::bsp_loader::LoadedMapAssets;
 use super::image_quality::{BrightnessSettings, RenderCvarState};
 use super::lighting::{MapPointLight, MapSunLight};
 use super::sky::SkyPortalCamera;
-use super::visual_lab::mood::{apply_mood_to_sun_color, compose_color_grading, mood_params};
-use super::visual_lab::{VisualLabConfig, VisualLabMoodPreset};
+use super::visual_lab::mood::{
+    apply_mood_to_sun_color, compose_color_grading, compose_etgold_hdr_color_grading, mood_params,
+};
+use super::visual_lab::{VisualLabConfig, VisualLabMoodPreset, VisualLabTonemap};
 use crate::ui::video::scale_factor_override_for;
 use crate::ui::{CvarStore, UiOverlays};
 
@@ -613,6 +615,12 @@ pub struct AppliedRenderSettings {
     camera: Option<CameraPresetKey>,
     brightness: Option<BrightnessSettings>,
     mood: Option<VisualLabMoodPreset>,
+    tonemap: VisualLabTonemap,
+    lightmap_ao_bits: u32,
+    hybrid_sun_bits: u32,
+    contrast_delta_bits: u32,
+    saturation_delta_bits: u32,
+    night_factor_bits: u32,
     sun_base_colors: HashMap<Entity, Color>,
 }
 
@@ -670,33 +678,99 @@ pub fn apply_render_settings_system(
         .as_ref()
         .map_or_else(BrightnessSettings::default, |c| c.brightness);
     let map_name = loaded_map.as_deref().and_then(|m| m.map_name.as_deref());
-    let mood = visual_lab
+    let eff_vl = visual_lab
         .as_deref()
-        .map_or(VisualLabMoodPreset::Map, |cfg| {
-            cfg.effective(settings.preset, map_name).mood_preset
+        .map_or_else(Default::default, |cfg| {
+            cfg.effective(settings.preset, map_name)
         });
-    let profile = settings.profile();
+    let mood = eff_vl.mood_preset;
+    let mut profile = settings.profile();
+    if profile.hdr_enabled {
+        match eff_vl.tonemap {
+            VisualLabTonemap::Inherit => {}
+            VisualLabTonemap::TonyMcMapface => profile.tonemapping = Tonemapping::TonyMcMapface,
+            VisualLabTonemap::AgX => profile.tonemapping = Tonemapping::AgX,
+            VisualLabTonemap::AcesFitted => profile.tonemapping = Tonemapping::AcesFitted,
+            VisualLabTonemap::BlenderFilmic => profile.tonemapping = Tonemapping::BlenderFilmic,
+        }
+    }
     let camera_key = CameraPresetKey::from_profile(&profile);
     let preset_dirty = applied.camera != Some(camera_key);
     let brightness_dirty = applied.brightness != Some(brightness);
     let mood_dirty = applied.mood != Some(mood);
+    let tonemap_dirty = applied.tonemap != eff_vl.tonemap;
+    let ao_dirty = applied.lightmap_ao_bits != eff_vl.lightmap_ao.to_bits();
+    let hybrid_sun_dirty = applied.hybrid_sun_bits != eff_vl.hybrid_sun.to_bits();
+    // Physical night eye-adaptation factor derived from the loaded map's base sun illuminance:
+    // daylight/snow maps (Fuel Dump 2156, Oasis 1954, Battery 1549) stay at 0.0; moonlit/stormy
+    // night maps (Gold Rush 739 -> 0.39, Radar 233 -> 1.0) receive calibrated EV lift so dark
+    // maps stay competitively readable without milky pre-tonemap gamma washout.
+    let night_factor = sun_lights
+        .iter()
+        .next()
+        .map_or(0.0_f32, |(_, _, meta, _)| {
+            ((1050.0 - meta.base_illuminance) / 800.0).clamp(0.0, 1.0)
+        });
+    let grading_dirty = applied.contrast_delta_bits != eff_vl.contrast_delta.to_bits()
+        || applied.saturation_delta_bits != eff_vl.saturation_delta.to_bits()
+        || applied.night_factor_bits != night_factor.to_bits();
     applied.camera = Some(camera_key);
     applied.brightness = Some(brightness);
     applied.mood = Some(mood);
+    applied.tonemap = eff_vl.tonemap;
+    applied.lightmap_ao_bits = eff_vl.lightmap_ao.to_bits();
+    applied.hybrid_sun_bits = eff_vl.hybrid_sun.to_bits();
+    applied.contrast_delta_bits = eff_vl.contrast_delta.to_bits();
+    applied.saturation_delta_bits = eff_vl.saturation_delta.to_bits();
+    applied.night_factor_bits = night_factor.to_bits();
 
     for (cam_entity, cam_ref) in &cameras {
         let is_new = cam_ref.is_added();
-        if !is_new && !preset_dirty && !brightness_dirty && !mood_dirty {
+        if !is_new
+            && !preset_dirty
+            && !brightness_dirty
+            && !mood_dirty
+            && !tonemap_dirty
+            && !ao_dirty
+            && !grading_dirty
+        {
             continue;
         }
         let mut ec = commands.entity(cam_entity);
-        if is_new || preset_dirty {
+        if is_new || preset_dirty || tonemap_dirty || ao_dirty {
             apply_preset_to_camera(&mut ec, &profile);
+            if eff_vl.lightmap_ao > 0.001
+                && let Some(quality_level) = profile.ssao_quality
+            {
+                // Architectural-scale SSAO (~1.35 m radius in Quake units) so bunker corners,
+                // overhangs, steps, and snow-wall junctions receive lush grounding AO.
+                ec.insert(ScreenSpaceAmbientOcclusion {
+                    quality_level,
+                    radius: 48.0,
+                    constant_object_thickness: 18.0,
+                });
+            }
         }
-        ec.insert(compose_color_grading(&brightness, mood));
+        let mut grading = if settings.preset == VisualPreset::EtGold && profile.hdr_enabled {
+            compose_etgold_hdr_color_grading(&brightness, mood, night_factor)
+        } else {
+            compose_color_grading(&brightness, mood)
+        };
+        if eff_vl.contrast_delta.abs() > 1e-4 {
+            // Non-crushing photographic S-curve via highlight gain + gentle midtone gamma
+            // (unlike Bevy's linear `section.contrast`, this never pulls dark pixels below 0.0).
+            let c = (1.0 + eff_vl.contrast_delta).clamp(0.8, 1.5);
+            grading.highlights.gain *= c;
+            grading.shadows.gamma = (grading.shadows.gamma / c.powf(0.35)).clamp(0.5, 3.0);
+        }
+        if eff_vl.saturation_delta.abs() > 1e-4 {
+            let s = (1.0 + eff_vl.saturation_delta).clamp(0.5, 1.6);
+            grading.global.post_saturation *= s;
+        }
+        ec.insert(grading);
     }
 
-    if settings_changed || mood_dirty || has_new_sun {
+    if settings_changed || mood_dirty || hybrid_sun_dirty || has_new_sun {
         if has_new_sun {
             applied
                 .sun_base_colors
@@ -708,16 +782,31 @@ pub fn apply_render_settings_system(
                 .sun_base_colors
                 .entry(sun_entity)
                 .or_insert(dir_light.color);
-            let illuminance =
-                sun_meta.base_illuminance * profile.sun_illuminance_scale * mood_sun_scale;
+            // Scale hybrid real-time sun automatically by the map's sun intensity so stormy night
+            // maps (Radar) keep 100% rich night lightmaps while sunny maps (Fuel Dump, Oasis,
+            // Battery) get full crisp 2048px CSM shadows and PBR sunlight.
+            let sun_ratio = ((sun_meta.base_illuminance - 300.0) / 1100.0).clamp(0.0, 1.0);
+            let hybrid_eff = eff_vl.hybrid_sun * sun_ratio;
+            let hybrid_on = hybrid_eff > 0.005 && profile.directional_shadows;
+            let hybrid_lux_boost = if hybrid_on {
+                1.0 + hybrid_eff * 2.1
+            } else {
+                1.0
+            };
+            let illuminance = sun_meta.base_illuminance
+                * profile.sun_illuminance_scale
+                * mood_sun_scale
+                * hybrid_lux_boost;
             let color = apply_mood_to_sun_color(base_color, mood);
             if dir_light.shadow_maps_enabled != profile.directional_shadows
                 || dir_light.illuminance != illuminance
                 || dir_light.color != color
+                || dir_light.affects_lightmapped_mesh_diffuse != hybrid_on
             {
                 dir_light.shadow_maps_enabled = profile.directional_shadows;
                 dir_light.illuminance = illuminance;
                 dir_light.color = color;
+                dir_light.affects_lightmapped_mesh_diffuse = hybrid_on;
             }
             if settings_changed && let Some(mut cfg) = cascade_cfg {
                 let far = cfg.bounds.last().copied().unwrap_or(0.0);

@@ -9,8 +9,10 @@ use super::{
 };
 use crate::render::bsp_loader::{LoadedMapAssets, MapVfsResource, TextureCache};
 use crate::render::fog::GlobalFogState;
+use crate::render::lighting::sun_base_illuminance_from_intensity;
 use crate::render::material::{
-    Q3_EXP_FOLIAGE_BACKLIGHT, Q3_EXP_IBL, Q3_EXP_MICRO_DETAIL, Q3_EXP_POM,
+    Q3_EXP_AERIAL_PERSPECTIVE, Q3_EXP_FOLIAGE_BACKLIGHT, Q3_EXP_HYBRID_SUN, Q3_EXP_IBL,
+    Q3_EXP_LIGHTMAP_AO, Q3_EXP_MATERIAL_REALISM, Q3_EXP_MICRO_DETAIL, Q3_EXP_POM,
     Q3_EXP_UNDERWATER_CAUSTICS, Q3_EXP_WATER_DEPTH, Q3_EXP_WATER_WAVES, Q3_EXP_WEATHER_RAIN,
     Q3_EXP_WEATHER_SNOW, Q3_FLAG_IS_WATER, Q3_META_ALLOW_FOLIAGE_BACKLIGHT,
     Q3_META_ALLOW_MICRO_DETAIL, Q3_META_ALLOW_POM, Q3_META_BAKED_METAL, Q3EnhancedMaterial,
@@ -31,7 +33,11 @@ pub const VISUAL_LAB_SYNC_EXP_FLAGS: u32 = Q3_EXP_IBL
     | Q3_EXP_FOLIAGE_BACKLIGHT
     | Q3_EXP_WATER_DEPTH
     | Q3_EXP_UNDERWATER_CAUSTICS
-    | Q3_EXP_WATER_WAVES;
+    | Q3_EXP_WATER_WAVES
+    | Q3_EXP_LIGHTMAP_AO
+    | Q3_EXP_HYBRID_SUN
+    | Q3_EXP_MATERIAL_REALISM
+    | Q3_EXP_AERIAL_PERSPECTIVE;
 
 /// State remembered by [`sync_visual_lab_materials_system`] between runs.
 #[derive(Debug, Default)]
@@ -64,7 +70,9 @@ struct VisualLabMaterialSyncKey {
     sky_reflect_tint_bits: [u32; 3],
     interior_probe_radiance_bits: [u32; 3],
     has_sun: bool,
+    sun_intensity_bits: u32,
     sun_dir_bevy_bits: [u32; 3],
+    map_fog_ext_bits: u32,
 }
 
 #[inline]
@@ -89,6 +97,7 @@ struct VisualLabMaterialTarget {
     exp_water_fog: Vec4,
     exp_ceiling_bounds: Vec4,
     exp_interior_probe: Vec4,
+    realism_scalars: Vec3,
     ceiling_texture: Option<Handle<Image>>,
 }
 
@@ -105,6 +114,7 @@ impl VisualLabMaterialTarget {
             exp_water_fog: p.exp_water_fog,
             exp_ceiling_bounds: p.exp_ceiling_bounds,
             exp_interior_probe: p.exp_interior_probe,
+            realism_scalars: Vec3::new(p.fade_params.w, p.base_tc_offset.z, p.base_tc_offset.w),
             ceiling_texture: mat.extension.ceiling_texture.clone(),
         }
     }
@@ -119,6 +129,9 @@ impl VisualLabMaterialTarget {
         p.exp_water_fog = self.exp_water_fog;
         p.exp_ceiling_bounds = self.exp_ceiling_bounds;
         p.exp_interior_probe = self.exp_interior_probe;
+        p.fade_params.w = self.realism_scalars.x;
+        p.base_tc_offset.z = self.realism_scalars.y;
+        p.base_tc_offset.w = self.realism_scalars.z;
         mat.extension.ceiling_texture = self.ceiling_texture;
         mat.base.metallic = self.metallic;
     }
@@ -321,6 +334,10 @@ pub fn sync_visual_lab_materials_system(
         water_fog_density,
     );
 
+    let map_fog_ext = fog_state
+        .effective()
+        .map_or(0.0, |f| f.extinction_coefficient());
+
     // #369: Diff only material-relevant inputs instead of blanket `runtime.is_changed()` /
     // `fog_state.is_changed()` / `settings.is_changed()` so live diagnostic counters on
     // `VisualLabRuntimeAssets` (alpha shadow counts, local volumetric counts, cookie counts) never
@@ -340,7 +357,9 @@ pub fn sync_visual_lab_materials_system(
         sky_reflect_tint_bits: vec3_bits(runtime.sky_reflect_tint),
         interior_probe_radiance_bits: vec3_bits(runtime.interior_probe_radiance),
         has_sun: runtime.has_sun,
+        sun_intensity_bits: runtime.sun_intensity.to_bits(),
         sun_dir_bevy_bits: vec3_bits(runtime.sun_dir_bevy),
+        map_fog_ext_bits: map_fog_ext.to_bits(),
     };
     let full_rescan = state.key != Some(key) || pom_heights_added;
     if !full_rescan && added_ids.is_empty() {
@@ -415,7 +434,26 @@ pub fn sync_visual_lab_materials_system(
     } else {
         0
     };
-    let bind_ceiling = runtime.ceiling_valid && (weather_flag != 0 || eff.ibl);
+    // Scale hybrid sun & aerial perspective automatically by map sun strength and existing map fog
+    // so stormy night / dense-fog maps (Radar, Battery) keep authentic mood without double-fogging
+    // or over-darkening, while sunny/snowy maps (Fuel Dump, Oasis, Rail Gun) get full Crisp Alpine.
+    let sun_base_lux = if runtime.has_sun {
+        sun_base_illuminance_from_intensity(runtime.sun_intensity)
+    } else {
+        0.0
+    };
+    let sun_ratio = ((sun_base_lux - 300.0) / 1100.0).clamp(0.0, 1.0);
+    let hybrid_sun_eff = (eff.hybrid_sun * sun_ratio).clamp(0.0, 1.0);
+    let fog_clear_factor = (1.0 - map_fog_ext / 0.0012).clamp(0.0, 1.0);
+    let aerial_eff = (eff.aerial_perspective * fog_clear_factor * sun_ratio).clamp(0.0, 1.0);
+
+    let bind_ceiling = runtime.ceiling_valid
+        && (weather_flag != 0 || eff.ibl || hybrid_sun_eff > 0.005);
+    let realism_scalars = Vec3::new(
+        eff.lightmap_ao.clamp(0.0, 1.0),
+        hybrid_sun_eff,
+        aerial_eff,
+    );
 
     let boosted = &mut state.boosted_metallic;
     if full_rescan {
@@ -458,6 +496,18 @@ pub fn sync_visual_lab_materials_system(
         }
         if eff.underwater_fx && water_fx {
             exp_flags |= Q3_EXP_UNDERWATER_CAUSTICS;
+        }
+        if eff.lightmap_ao > 0.001 {
+            exp_flags |= Q3_EXP_LIGHTMAP_AO;
+        }
+        if hybrid_sun_eff > 0.005 && runtime.has_sun {
+            exp_flags |= Q3_EXP_HYBRID_SUN;
+        }
+        if eff.material_realism {
+            exp_flags |= Q3_EXP_MATERIAL_REALISM;
+        }
+        if aerial_eff > 0.005 {
+            exp_flags |= Q3_EXP_AERIAL_PERSPECTIVE;
         }
 
         // #188 / #10 Preserve full authored/hinted PBR metalness on `EtGold` materials without
@@ -502,6 +552,7 @@ pub fn sync_visual_lab_materials_system(
             exp_water_fog: water_fog_vec,
             exp_ceiling_bounds: runtime.ceiling_bounds,
             exp_interior_probe: interior_probe_vec,
+            realism_scalars,
             ceiling_texture,
         };
         if target != VisualLabMaterialTarget::current(mat) {

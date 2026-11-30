@@ -199,6 +199,14 @@ pub const Q3_EXP_WATER_DEPTH: u32 = 1 << 8;
 pub const Q3_EXP_UNDERWATER_CAUSTICS: u32 = 1 << 9;
 /// Visual Lab (`#308`) experimental uniform flag: vertex-animated & enhanced surface waves.
 pub const Q3_EXP_WATER_WAVES: u32 = 1 << 10;
+/// Visual Lab experimental uniform flag: modulate `lightmap_light` by SSAO + ORM cavity AO.
+pub const Q3_EXP_LIGHTMAP_AO: u32 = 1 << 11;
+/// Visual Lab experimental uniform flag: hybrid real-time CSM sun + baked indirect GI split.
+pub const Q3_EXP_HYBRID_SUN: u32 = 1 << 12;
+/// Visual Lab experimental uniform flag: upgraded snow/concrete/foliage material realism.
+pub const Q3_EXP_MATERIAL_REALISM: u32 = 1 << 13;
+/// Visual Lab experimental uniform flag: physical distance/height aerial perspective haze.
+pub const Q3_EXP_AERIAL_PERSPECTIVE: u32 = 1 << 14;
 
 /// Deluxemap flag in [`Q3EnhancedUniform::exp_info`] `.w` (Issue #9): `deluxemap_texture` holds a
 /// valid directional baked-light atlas page matching this surface's lightmap UVs.
