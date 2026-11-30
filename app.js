@@ -189,6 +189,16 @@
     let splitPct = 50;
     let viewMode = "split";
 
+    const galleryVersion = (() => {
+      const scriptEl = document.querySelector("script[data-gallery-v]");
+      return scriptEl ? (scriptEl.getAttribute("data-gallery-v") || "").trim() : "";
+    })();
+
+    function versionedUrl(url) {
+      if (!url || !galleryVersion || url.includes("?v=")) return url;
+      return `${url}${url.includes("?") ? "&" : "?"}v=${galleryVersion}`;
+    }
+
     function clampPct(val) {
       return Math.max(0, Math.min(100, val));
     }
@@ -242,11 +252,11 @@
       if (!item) return;
       if (item.etgold) {
         const a = new Image();
-        a.src = item.etgold;
+        a.src = versionedUrl(item.etgold);
       }
       if (item.etlegacy) {
         const b = new Image();
-        b.src = item.etlegacy;
+        b.src = versionedUrl(item.etlegacy);
       }
     }
 
@@ -257,13 +267,13 @@
       const etGoldAlt = `${item.title} in ETGold ${presetLabel}`;
       const etLegacyAlt = `${item.title} in stock ET:Legacy`;
 
-      imgEtGold.src = item.etgold;
+      imgEtGold.src = versionedUrl(item.etgold);
       imgEtGold.alt = etGoldAlt;
       if (item.etlegacy) {
-        imgEtLegacy.src = item.etlegacy;
+        imgEtLegacy.src = versionedUrl(item.etlegacy);
         imgEtLegacy.alt = etLegacyAlt;
       } else {
-        imgEtLegacy.src = item.etgold;
+        imgEtLegacy.src = versionedUrl(item.etgold);
         imgEtLegacy.alt = etGoldAlt;
       }
 
@@ -273,9 +283,9 @@
       counterEl.textContent = `${activeIndex + 1} / ${items.length}`;
 
       if (lbImgEtGold && lbImgEtLegacy) {
-        lbImgEtGold.src = item.etgold;
+        lbImgEtGold.src = versionedUrl(item.etgold);
         lbImgEtGold.alt = etGoldAlt;
-        lbImgEtLegacy.src = item.etlegacy || item.etgold;
+        lbImgEtLegacy.src = versionedUrl(item.etlegacy || item.etgold);
         lbImgEtLegacy.alt = item.etlegacy ? etLegacyAlt : etGoldAlt;
       }
       if (lbTitle) lbTitle.textContent = item.title;
@@ -304,7 +314,7 @@
         const media = document.createElement("span");
         media.className = "gallery-thumb-media";
         const thumbImg = document.createElement("img");
-        thumbImg.src = item.etgoldThumb || item.etgold;
+        thumbImg.src = versionedUrl(item.etgoldThumb || item.etgold);
         thumbImg.alt = item.title;
         thumbImg.loading = "lazy";
         thumbImg.decoding = "async";
@@ -452,7 +462,7 @@
     renderActive();
 
     // Hydrate dynamically from assets/gallery/gallery.json so adding new viewpoints works automatically.
-    fetch("assets/gallery/gallery.json")
+    fetch(versionedUrl("assets/gallery/gallery.json"))
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (!data || !Array.isArray(data.items) || data.items.length === 0) return;
