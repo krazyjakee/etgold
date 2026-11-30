@@ -48,6 +48,25 @@ pub enum WeatherKind {
     Snow,
 }
 
+/// Default horizontal spawn radius (Quake units) for rain multi-depth layers.
+pub const DEFAULT_RAIN_SPAWN_RADIUS: f32 = 900.0;
+/// Default horizontal spawn radius (Quake units) for snow so foreground, midground, and sky
+/// remain richly populated within the 4096-particle buffer.
+pub const DEFAULT_SNOW_SPAWN_RADIUS: f32 = 680.0;
+/// GPU particle buffer capacity for rain streaks.
+pub const RAIN_EFFECT_CAPACITY: u32 = 4096;
+/// GPU particle buffer capacity for drifting snowflakes (exceeds Railgun's ~2,880 steady-state
+/// demand at `D=2400`).
+pub const SNOW_EFFECT_CAPACITY: u32 = 4096;
+/// Minimum and maximum base rain streak length (Quake units) before `W=` / wind modulation.
+pub const RAIN_STREAK_LENGTH_RANGE: (f32, f32) = (92.0, 140.0);
+/// Minimum and maximum base rain streak width (Quake units) before `W=` modulation.
+pub const RAIN_STREAK_WIDTH_RANGE: (f32, f32) = (0.18, 0.25);
+/// Minimum and maximum base snowflake diameter (Quake units) before mild distance compensation.
+pub const SNOW_FLAKE_SIZE_RANGE: (f32, f32) = (2.5, 5.0);
+/// Duration (seconds) of the initial snow column pre-fill burst on map load or camera teleport.
+pub const SNOW_PREFILL_DURATION_SEC: f32 = 0.40;
+
 /// Runtime weather configuration resource.
 #[derive(Resource, Debug, Clone)]
 pub struct WeatherConfig {
@@ -56,6 +75,9 @@ pub struct WeatherConfig {
     pub wind: Vec3,
     pub spawn_radius: f32,
     pub spawn_height: f32,
+    /// Active `W=` drop weight from worldspawn `atmosphere` (`1.0` default), modulating rain
+    /// streak length and width across calm/gust cycles.
+    pub drop_weight: f32,
 }
 
 impl Default for WeatherConfig {
@@ -64,10 +86,42 @@ impl Default for WeatherConfig {
             kind: WeatherKind::None,
             intensity: 1.0,
             wind: Vec3::new(18.0, 0.0, 8.0),
-            spawn_radius: 420.0,
+            spawn_radius: DEFAULT_RAIN_SPAWN_RADIUS,
             spawn_height: 360.0,
+            drop_weight: 1.0,
         }
     }
+}
+
+/// Effective horizontal spawn radius for `config`, capping snow to [`DEFAULT_SNOW_SPAWN_RADIUS`]
+/// when using the wider rain default so snowflakes stay dense across foreground and midground.
+#[must_use]
+pub fn effective_spawn_radius(config: &WeatherConfig) -> f32 {
+    let radius = config.spawn_radius.max(32.0);
+    match config.kind {
+        WeatherKind::Snow => radius.min(DEFAULT_SNOW_SPAWN_RADIUS),
+        WeatherKind::Rain | WeatherKind::None => radius,
+    }
+}
+
+/// Computes `(length_scale, width_scale)` multipliers for rain streaks from the active atmosphere
+/// `W=` drop weight and horizontal wind speed (`WeatherConfig::wind`).
+#[must_use]
+pub fn rain_streak_scale(drop_weight: f32, wind: Vec3) -> Vec2 {
+    let weight = if drop_weight.is_finite() {
+        drop_weight.clamp(0.4, 2.5)
+    } else {
+        1.0
+    };
+    let wind_speed = Vec2::new(wind.x, wind.z).length();
+    let wind_boost = if wind_speed.is_finite() {
+        (wind_speed / 600.0).clamp(0.0, 0.12)
+    } else {
+        0.0
+    };
+    let length_scale = (0.86 + 0.14 * weight + wind_boost).clamp(0.85, 1.25);
+    let width_scale = (0.94 + 0.06 * weight).clamp(0.92, 1.12);
+    Vec2::new(length_scale, width_scale)
 }
 
 /// 2D horizontal ceiling-height map in Bevy **Y-up** `(X, Z)` coordinates computed from
@@ -541,31 +595,42 @@ impl AtmosphereState {
         self.base_start = self.gust_end + self.range(p.change_secs);
     }
 
-    /// `CG_EffectGustCurrent`: `(Z-up horizontal drop velocity, drop count)` at `now`,
-    /// rescheduling once the cycle ends.
-    pub fn current(&mut self, now: f64) -> Option<(glam::Vec2, f32)> {
+    fn gust_fraction(&mut self, now: f64) -> Option<(AtmosphereParams, f32)> {
         let p = self.params?;
-        let lerp = |frac: f64| {
-            let f = frac.clamp(0.0, 1.0) as f32;
-            (
-                p.base_vec.lerp(p.gust_vec, f),
-                p.base_drops + (p.gust_drops - p.base_drops) * f,
-            )
-        };
-        let out = if now < self.base_end {
-            (p.base_vec, p.base_drops)
+        let frac = if now < self.base_end {
+            0.0
         } else if now < self.gust_start {
-            lerp((now - self.base_end) / (self.gust_start - self.base_end).max(1e-3))
+            ((now - self.base_end) / (self.gust_start - self.base_end).max(1e-3)).clamp(0.0, 1.0)
+                as f32
         } else if now < self.gust_end {
-            (p.gust_vec, p.gust_drops)
+            1.0
         } else {
-            let v = lerp(1.0 - (now - self.gust_end) / (self.base_start - self.gust_end).max(1e-3));
+            let f = (1.0 - (now - self.gust_end) / (self.base_start - self.gust_end).max(1e-3))
+                .clamp(0.0, 1.0) as f32;
             if now >= self.base_start {
                 self.schedule_gust(now);
             }
-            v
+            f
         };
-        Some(out)
+        Some((p, frac))
+    }
+
+    /// `CG_EffectGustCurrent`: `(Z-up horizontal drop velocity, drop count)` at `now`,
+    /// rescheduling once the cycle ends.
+    pub fn current(&mut self, now: f64) -> Option<(glam::Vec2, f32)> {
+        let (vec, drops, _) = self.current_with_weight(now)?;
+        Some((vec, drops))
+    }
+
+    /// `CG_EffectGustCurrent` including interpolated `W=` drop weight:
+    /// `(Z-up horizontal drop velocity, drop count, drop weight)` at `now`.
+    pub fn current_with_weight(&mut self, now: f64) -> Option<(glam::Vec2, f32, f32)> {
+        let (p, f) = self.gust_fraction(now)?;
+        Some((
+            p.base_vec.lerp(p.gust_vec, f),
+            p.base_drops + (p.gust_drops - p.base_drops) * f,
+            p.base_weight + (p.gust_weight - p.base_weight) * f,
+        ))
     }
 }
 
@@ -618,15 +683,20 @@ pub fn update_atmosphere_system(
         .and_then(|c| c.0.get_str(ATMOSPHERIC_EFFECTS_CVAR))
         .and_then(|v| v.trim().parse::<f32>().ok())
         .map_or(1.0, atmospheric_effects_scale);
-    let Some((vec, drops)) = state.current(now) else {
+    let Some((vec, drops, weight)) = state.current_with_weight(now) else {
         return;
     };
     let kind = state.params.map_or(WeatherKind::None, |p| p.kind);
     let intensity = (drops / reference_drops(kind)).clamp(0.05, 2.0) * scale;
+    let drop_weight = weight.clamp(0.4, 2.5);
     // The rain effect adds `wind * 2.2` to the drop velocity (Bevy `(x, -y)`).
     let wind = Vec3::new(vec.x, 0.0, -vec.y) / 2.2;
-    if (config.intensity - intensity).abs() > 1e-3 || config.wind.distance(wind) > 0.05 {
+    if (config.intensity - intensity).abs() > 1e-3
+        || (config.drop_weight - drop_weight).abs() > 1e-3
+        || config.wind.distance(wind) > 0.05
+    {
         config.intensity = intensity;
+        config.drop_weight = drop_weight;
         config.wind = wind;
     }
 }
@@ -776,9 +846,95 @@ pub struct WeatherClipVolume {
     pub active: bool,
 }
 
+impl WeatherClipVolume {
+    /// Full vertical column height from the emitter ceiling down to the volume floor
+    /// (`emitter_pos.y - kill_min_y`), used by [`WeatherColumnInitModifier`] so precipitation
+    /// populates foreground, midground, and sky immediately.
+    #[must_use]
+    pub fn spawn_column_height(&self) -> f32 {
+        let kill_min_y = self.kill_center.y - self.kill_half_size.y;
+        (self.emitter_pos.y - kill_min_y).max(64.0)
+    }
+}
+
 /// Texture slot name for the per-column [`SkyCeilingMap`] GPU heightfield bound on weather
 /// emitters so precipitation clips cleanly at every roof and ground surface.
 pub const WEATHER_CEILING_SLOT: &str = "etgold_weather_ceiling";
+
+/// `bevy_hanabi` init modifier that distributes each newly spawned precipitation particle across
+/// the full vertical sky-to-ground column above its `(x, z)` [`SkyCeilingMap`] roof/ground height.
+///
+/// Spawning across `[max(min_y, ceiling_y + margin), emitter_y]` populates foreground, midground,
+/// and sky immediately on map load and during fast camera motion without ever spawning beneath
+/// roofs or bunkers.
+#[derive(Debug, Clone, Copy, PartialEq, Reflect)]
+pub struct WeatherColumnInitModifier {
+    /// Index of the [`WEATHER_CEILING_SLOT`] texture slot in the effect module.
+    pub slot: u32,
+    /// `Vec4` property expression `(origin_x, origin_z, inv_world_width, inv_world_depth)`.
+    pub ceiling_bounds: ExprHandle,
+    /// `f32` property expression for the vertical column height (`emitter_pos.y - min_y`).
+    pub column_height: ExprHandle,
+    /// Vertical clearance above the column's roof/ground height (Quake units).
+    pub margin: f32,
+}
+
+impl WeatherColumnInitModifier {
+    /// Generates init-shader WGSL distributing `particle.position.y` over the open column above
+    /// `material_texture_{slot}`.
+    #[must_use]
+    pub fn init_code(&self, bounds_expr: &str, column_height_expr: &str) -> String {
+        let slot = self.slot;
+        let margin = self.margin.max(0.0);
+        format!(
+            "    // WeatherColumnInitModifier (sky-to-ground column spawn clipped by SkyCeilingMap)
+    {{
+        let wci_top = (transform * vec4<f32>(particle.position, 1.0)).xyz;
+        let wci_bounds = {bounds_expr};
+        var wci_floor_y = wci_top.y - max({column_height_expr}, 32.0);
+        if (wci_bounds.z > 0.0 && wci_bounds.w > 0.0) {{
+            let wci_uv = (wci_top.xz - wci_bounds.xy) * wci_bounds.zw;
+            if (wci_uv.x >= 0.0 && wci_uv.x <= 1.0 && wci_uv.y >= 0.0 && wci_uv.y <= 1.0) {{
+                let wci_dims = vec2<i32>(textureDimensions(material_texture_{slot}));
+                let wci_coord = clamp(
+                    vec2<i32>(floor(wci_uv * vec2<f32>(wci_dims))),
+                    vec2<i32>(0),
+                    wci_dims - vec2<i32>(1),
+                );
+                let wci_sample = textureLoad(material_texture_{slot}, wci_coord, 0);
+                if (wci_sample.g > 0.5) {{
+                    wci_floor_y = max(wci_floor_y, wci_sample.r + {margin:.2});
+                }}
+            }}
+        }}
+        let wci_span = max(wci_top.y - wci_floor_y, 0.0);
+        particle.position.y = particle.position.y - frand() * wci_span;
+    }}
+"
+        )
+    }
+}
+
+impl Modifier for WeatherColumnInitModifier {
+    fn context(&self) -> ModifierContext {
+        ModifierContext::Init
+    }
+
+    fn attributes(&self) -> Cow<'_, [Attribute]> {
+        Cow::Borrowed(&[Attribute::POSITION])
+    }
+
+    fn boxed_clone(&self) -> Box<dyn Modifier> {
+        Box::new(*self)
+    }
+
+    fn apply(&self, module: &mut Module, context: &mut ShaderWriter) -> Result<(), ExprError> {
+        let bounds_expr = context.eval(module, self.ceiling_bounds)?;
+        let column_height_expr = context.eval(module, self.column_height)?;
+        context.main_code += &self.init_code(&bounds_expr, &column_height_expr);
+        Ok(())
+    }
+}
 
 /// `bevy_hanabi` update modifier that kills each precipitation particle in the compute shader
 /// against its own `(x, z)` column in [`SkyCeilingMap`].
@@ -856,34 +1012,39 @@ impl Modifier for WeatherCeilingClipModifier {
 pub struct RainStreakRenderModifier;
 
 impl RainStreakRenderModifier {
-    /// Vertex-shader WGSL fading rain streaks smoothly near the camera lens and at far range.
+    /// Vertex-shader WGSL fading rain streaks smoothly near the camera lens and out to ~960 units
+    /// while modulating streak length by fall/wind velocity and preventing sub-pixel far aliasing.
     #[must_use]
     pub fn vertex_code() -> &'static str {
-        "    // RainStreakRenderModifier (near/far camera distance attenuation)
+        "    // RainStreakRenderModifier (near/far camera distance attenuation & velocity stretch)
     {
         let rain_dist = length(position - get_camera_position_effect_space());
-        let rain_near = smoothstep(48.0, 136.0, rain_dist);
-        let rain_far = 1.0 - smoothstep(260.0, 440.0, rain_dist);
+        let rain_near = smoothstep(56.0, 160.0, rain_dist);
+        let rain_far = 1.0 - smoothstep(560.0, 960.0, rain_dist);
+        let rain_speed_scale = clamp(length(particle.velocity) / 860.0, 0.92, 1.14);
+        size.x = size.x * rain_speed_scale;
+        size.y = max(size.y, rain_dist * 0.00048);
         color.a = color.a * rain_near * rain_far;
     }
 "
     }
 
-    /// Fragment-shader WGSL tapering streak width and length into a soft raindrop silhouette.
+    /// Fragment-shader WGSL tapering streak width and length into a razor-fine atmospheric streak
+    /// with a subdued sky-catch sheen.
     #[must_use]
     pub fn fragment_code() -> &'static str {
-        "    // RainStreakRenderModifier (tapered streak cross-section & droplet glint)
+        "    // RainStreakRenderModifier (tapered streak cross-section & subtle droplet sheen)
     {
         let rain_across = max(0.0, 1.0 - abs(uv.y * 2.0 - 1.0));
-        let rain_width = rain_across * rain_across;
-        let rain_length = smoothstep(0.0, 0.72, uv.x) * (1.0 - smoothstep(0.84, 1.0, uv.x));
-        let rain_core = rain_width * rain_width * smoothstep(0.45, 0.92, uv.x);
+        let rain_width = rain_across * (0.45 + 0.55 * rain_across);
+        let rain_length = smoothstep(0.0, 0.65, uv.x) * (1.0 - smoothstep(0.86, 1.0, uv.x));
+        let rain_core = rain_width * rain_width * smoothstep(0.48, 0.90, uv.x);
         let rain_alpha = color.a * rain_width * rain_length;
-        if (rain_alpha < 0.004) {
+        if (rain_alpha < 0.002) {
             discard;
         }
         color = vec4<f32>(
-            color.rgb + vec3<f32>(0.07, 0.09, 0.11) * rain_core,
+            color.rgb + vec3<f32>(0.02, 0.025, 0.03) * rain_core,
             rain_alpha,
         );
     }
@@ -909,7 +1070,7 @@ impl Modifier for RainStreakRenderModifier {
     }
 
     fn attributes(&self) -> Cow<'_, [Attribute]> {
-        Cow::Borrowed(&[])
+        Cow::Borrowed(&[Attribute::POSITION, Attribute::VELOCITY])
     }
 
     fn boxed_clone(&self) -> Box<dyn Modifier> {
@@ -926,6 +1087,105 @@ impl Modifier for RainStreakRenderModifier {
 }
 
 impl RenderModifier for RainStreakRenderModifier {
+    fn apply_render(
+        &self,
+        _module: &mut Module,
+        context: &mut HanabiRenderContext,
+    ) -> Result<(), ExprError> {
+        context.set_needs_uv();
+        context.vertex_code += Self::vertex_code();
+        context.fragment_code += Self::fragment_code();
+        Ok(())
+    }
+
+    fn boxed_render_clone(&self) -> Box<dyn RenderModifier> {
+        Box::new(*self)
+    }
+
+    fn as_modifier(&self) -> &dyn Modifier {
+        self
+    }
+}
+
+/// `bevy_hanabi` render modifier giving snowflakes a crisp bright-core radial profile with smooth
+/// near/far fade and mild distance size compensation so flakes read cleanly against overcast skies.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Reflect)]
+pub struct SnowFlakeRenderModifier;
+
+impl SnowFlakeRenderModifier {
+    /// Vertex-shader WGSL applying near/far distance fade and mild distance size compensation.
+    #[must_use]
+    pub fn vertex_code() -> &'static str {
+        "    // SnowFlakeRenderModifier (near/far fade & mild distance size compensation)
+    {
+        let snow_dist = length(position - get_camera_position_effect_space());
+        let snow_near = smoothstep(24.0, 68.0, snow_dist);
+        let snow_far = 1.0 - smoothstep(540.0, 780.0, snow_dist);
+        let snow_dist_scale = 1.0 + clamp((snow_dist - 160.0) / 520.0, 0.0, 1.0) * 0.45;
+        size = size * snow_dist_scale;
+        color.a = color.a * snow_near * snow_far;
+    }
+"
+    }
+
+    /// Fragment-shader WGSL shaping each snowflake with a crisp bright-white crystal core and a
+    /// soft anti-aliased halo instead of a diffuse grey smoke puff.
+    #[must_use]
+    pub fn fragment_code() -> &'static str {
+        "    // SnowFlakeRenderModifier (crisp bright-core snowflake radial profile)
+    {
+        let snow_d = length(uv * 2.0 - vec2<f32>(1.0));
+        if (snow_d >= 1.0) {
+            discard;
+        }
+        let snow_core = 1.0 - smoothstep(0.22, 0.62, snow_d);
+        let snow_halo = 1.0 - smoothstep(0.45, 0.98, snow_d);
+        let snow_alpha = color.a * clamp(snow_core * 0.80 + snow_halo * 0.30, 0.0, 1.0);
+        if (snow_alpha < 0.008) {
+            discard;
+        }
+        let snow_rgb = mix(color.rgb, vec3<f32>(1.28, 1.32, 1.38), snow_core * 0.75);
+        color = vec4<f32>(snow_rgb, snow_alpha);
+    }
+"
+    }
+}
+
+impl Modifier for SnowFlakeRenderModifier {
+    fn context(&self) -> ModifierContext {
+        ModifierContext::Render
+    }
+
+    fn as_render(&self) -> Option<&dyn RenderModifier> {
+        Some(self)
+    }
+
+    fn as_render_mut(&mut self) -> Option<&mut dyn RenderModifier> {
+        Some(self)
+    }
+
+    fn into_boxed_render(self: Box<Self>) -> Option<Box<dyn RenderModifier>> {
+        Some(self)
+    }
+
+    fn attributes(&self) -> Cow<'_, [Attribute]> {
+        Cow::Borrowed(&[Attribute::POSITION])
+    }
+
+    fn boxed_clone(&self) -> Box<dyn Modifier> {
+        Box::new(*self)
+    }
+
+    fn apply(&self, _module: &mut Module, context: &mut ShaderWriter) -> Result<(), ExprError> {
+        Err(ExprError::InvalidModifierContext(
+            context.modifier_context(),
+            ModifierContext::Render,
+            "",
+        ))
+    }
+}
+
+impl RenderModifier for SnowFlakeRenderModifier {
     fn apply_render(
         &self,
         _module: &mut Module,
@@ -1033,12 +1293,15 @@ pub fn build_weather_ceiling_texture(ceiling: &SkyCeilingMap) -> (Image, Vec4) {
     (make_image(bytes), Vec4::ZERO)
 }
 
-/// Cached GPU texture state for [`SkyCeilingMap`] inside [`tick_weather_particles`].
+/// Cached GPU texture state for [`SkyCeilingMap`] and snow pre-fill state inside
+/// [`tick_weather_particles`].
 #[derive(Debug, Default)]
 pub struct WeatherCeilingGpuCache {
     image: Option<Handle<Image>>,
     bounds: Vec4,
     dims: (usize, usize),
+    last_viewer: Option<Vec3>,
+    snow_prefill_remaining: f32,
 }
 
 /// Computes the GPU weather emitter transform and [`KillAabbModifier`] volume around `viewer`
@@ -1058,7 +1321,7 @@ pub fn compute_weather_clip_volume(
     config: &WeatherConfig,
     ceiling: &SkyCeilingMap,
 ) -> WeatherClipVolume {
-    let radius = config.spawn_radius.max(32.0);
+    let radius = effective_spawn_radius(config);
     let height = config.spawn_height.max(64.0);
     let sheltered = ceiling.is_sheltered(viewer);
     let (cell_x, cell_z) = ceiling.snap_to_cell_center(viewer.x, viewer.z);
@@ -1072,7 +1335,7 @@ pub fn compute_weather_clip_volume(
     if !sheltered && let Some(g) = ceiling.ceiling_height_at(cell_x, cell_z) {
         lowest_ground = lowest_ground.min(g);
     }
-    let probe_rings = [0.25, 0.55, 0.90, 1.25];
+    let probe_rings = [0.12, 0.28, 0.55, 0.85, 1.15];
     const PROBE_ANGLES: usize = 12;
     for ring in probe_rings {
         let probe_r = radius * ring;
@@ -1123,8 +1386,8 @@ pub fn weather_spawn_rate(kind: WeatherKind, quality: VfxQuality, intensity: f32
     }
     match kind {
         WeatherKind::None => 0.0,
-        WeatherKind::Rain => (budget / 0.90).clamp(1.0, 2400.0),
-        WeatherKind::Snow => (budget / 5.5).clamp(1.0, 600.0),
+        WeatherKind::Rain => (budget / 0.90).clamp(1.0, 2800.0),
+        WeatherKind::Snow => (budget / 5.5).clamp(1.0, 720.0),
     }
 }
 
@@ -1132,20 +1395,18 @@ pub fn weather_spawn_rate(kind: WeatherKind, quality: VfxQuality, intensity: f32
 #[must_use]
 pub fn build_rain_effect() -> EffectAsset {
     let mut color_gradient = Gradient::new();
-    color_gradient.add_key(0.0, Vec4::new(0.52, 0.59, 0.66, 0.0));
-    color_gradient.add_key(0.10, Vec4::new(0.52, 0.59, 0.66, 0.20));
-    color_gradient.add_key(0.86, Vec4::new(0.50, 0.57, 0.64, 0.18));
-    color_gradient.add_key(1.0, Vec4::new(0.50, 0.57, 0.64, 0.0));
-
-    let mut size_gradient = Gradient::new();
-    size_gradient.add_key(0.0, Vec3::new(26.0, 0.68, 1.0));
-    size_gradient.add_key(1.0, Vec3::new(22.0, 0.60, 1.0));
+    color_gradient.add_key(0.0, Vec4::new(0.56, 0.63, 0.70, 0.0));
+    color_gradient.add_key(0.08, Vec4::new(0.56, 0.63, 0.70, 0.115));
+    color_gradient.add_key(0.86, Vec4::new(0.52, 0.59, 0.66, 0.095));
+    color_gradient.add_key(1.0, Vec4::new(0.52, 0.59, 0.66, 0.0));
 
     let writer = ExprWriter::new();
-    let spawn_radius = writer.add_property("spawn_radius", 420.0_f32.into());
+    let spawn_radius = writer.add_property("spawn_radius", DEFAULT_RAIN_SPAWN_RADIUS.into());
+    let spawn_column_height = writer.add_property("spawn_column_height", 480.0_f32.into());
     let wind = writer.add_property("wind", Vec3::new(18.0, 0.0, 8.0).into());
+    let streak_scale = writer.add_property("streak_scale", Vec2::ONE.into());
     let kill_center = writer.add_property("kill_center", Vec3::ZERO.into());
-    let kill_half_size = writer.add_property("kill_half_size", Vec3::splat(512.0).into());
+    let kill_half_size = writer.add_property("kill_half_size", Vec3::splat(1024.0).into());
     let ceiling_bounds = writer.add_property("ceiling_bounds", Vec4::ZERO.into());
 
     let init_pos = SetPositionCircleModifier {
@@ -1154,34 +1415,39 @@ pub fn build_rain_effect() -> EffectAsset {
         radius: writer.prop(spawn_radius).expr(),
         dimension: ShapeDimension::Volume,
     };
-    // Spread newly spawned drops through the upper cylinder volume so rain fills the view
-    // immediately instead of forming a sparse ceiling sheet.
-    let init_pos_y = SetAttributeModifier::new(
-        Attribute::POSITION,
-        (writer.attr(Attribute::POSITION)
-            + writer
-                .lit(Vec3::new(0.0, -320.0, 0.0))
-                .uniform(writer.lit(Vec3::ZERO)))
-        .expr(),
-    );
     let init_vel = SetAttributeModifier::new(
         Attribute::VELOCITY,
         (writer
-            .lit(Vec3::new(-24.0, -940.0, -24.0))
-            .uniform(writer.lit(Vec3::new(24.0, -700.0, 24.0)))
+            .lit(Vec3::new(-24.0, -980.0, -24.0))
+            .uniform(writer.lit(Vec3::new(24.0, -740.0, 24.0)))
             + writer.prop(wind) * writer.lit(2.2))
+        .expr(),
+    );
+    let init_size = SetAttributeModifier::new(
+        Attribute::SIZE2,
+        (writer
+            .lit(Vec2::new(
+                RAIN_STREAK_LENGTH_RANGE.0,
+                RAIN_STREAK_WIDTH_RANGE.0,
+            ))
+            .uniform(writer.lit(Vec2::new(
+                RAIN_STREAK_LENGTH_RANGE.1,
+                RAIN_STREAK_WIDTH_RANGE.1,
+            )))
+            * writer.prop(streak_scale))
         .expr(),
     );
     let init_age = SetAttributeModifier::new(Attribute::AGE, writer.lit(0.0).expr());
     let init_lifetime = SetAttributeModifier::new(
         Attribute::LIFETIME,
-        writer.lit(0.45).uniform(writer.lit(0.75)).expr(),
+        writer.lit(0.55).uniform(writer.lit(0.90)).expr(),
     );
     let kill_aabb = KillAabbModifier::new(
         writer.prop(kill_center).expr(),
         writer.prop(kill_half_size).expr(),
     );
     let ceiling_bounds_expr = writer.prop(ceiling_bounds).expr();
+    let spawn_column_height_expr = writer.prop(spawn_column_height).expr();
 
     let mut module = writer.finish();
     module.add_texture_slot(WEATHER_CEILING_SLOT, SlotDimension::D2);
@@ -1189,34 +1455,41 @@ pub fn build_rain_effect() -> EffectAsset {
         .texture_layout()
         .get_slot_by_name(WEATHER_CEILING_SLOT)
         .unwrap_or(0) as u32;
+    let init_column = WeatherColumnInitModifier {
+        slot: ceiling_slot,
+        ceiling_bounds: ceiling_bounds_expr,
+        column_height: spawn_column_height_expr,
+        margin: 48.0,
+    };
     let ceiling_clip = WeatherCeilingClipModifier {
         slot: ceiling_slot,
         ceiling_bounds: ceiling_bounds_expr,
-        margin: 18.0,
+        margin: 48.0,
     };
 
-    EffectAsset::new(4096, SpawnerSettings::rate(900.0.into()), module)
-        .with_name("et_weather_rain")
-        .with_simulation_space(SimulationSpace::Global)
-        .with_alpha_mode(HanabiAlphaMode::Blend)
-        .init(init_pos)
-        .init(init_pos_y)
-        .init(init_vel)
-        .init(init_age)
-        .init(init_lifetime)
-        .update(kill_aabb)
-        .update(ceiling_clip)
-        .render(ColorOverLifetimeModifier {
-            gradient: color_gradient,
-            blend: ColorBlendMode::Overwrite,
-            mask: ColorBlendMask::RGBA,
-        })
-        .render(SizeOverLifetimeModifier {
-            gradient: size_gradient,
-            screen_space_size: false,
-        })
-        .render(OrientModifier::new(OrientMode::AlongVelocity))
-        .render(RainStreakRenderModifier)
+    EffectAsset::new(
+        RAIN_EFFECT_CAPACITY,
+        SpawnerSettings::rate(900.0.into()),
+        module,
+    )
+    .with_name("et_weather_rain")
+    .with_simulation_space(SimulationSpace::Global)
+    .with_alpha_mode(HanabiAlphaMode::Blend)
+    .init(init_pos)
+    .init(init_column)
+    .init(init_vel)
+    .init(init_size)
+    .init(init_age)
+    .init(init_lifetime)
+    .update(kill_aabb)
+    .update(ceiling_clip)
+    .render(ColorOverLifetimeModifier {
+        gradient: color_gradient,
+        blend: ColorBlendMode::Overwrite,
+        mask: ColorBlendMask::RGBA,
+    })
+    .render(OrientModifier::new(OrientMode::AlongVelocity))
+    .render(RainStreakRenderModifier)
 }
 
 /// Builds the `bevy_hanabi` GPU [`EffectAsset`] for per-column ceiling-clipped drifting snow.
@@ -1224,19 +1497,16 @@ pub fn build_rain_effect() -> EffectAsset {
 pub fn build_snow_effect() -> EffectAsset {
     let mut color_gradient = Gradient::new();
     color_gradient.add_key(0.0, Vec4::new(0.96, 0.98, 1.0, 0.0));
-    color_gradient.add_key(0.12, Vec4::new(0.96, 0.98, 1.0, 0.82));
-    color_gradient.add_key(0.85, Vec4::new(0.94, 0.97, 1.0, 0.78));
+    color_gradient.add_key(0.04, Vec4::new(0.98, 0.99, 1.0, 0.94));
+    color_gradient.add_key(0.86, Vec4::new(0.94, 0.97, 1.0, 0.88));
     color_gradient.add_key(1.0, Vec4::new(0.94, 0.97, 1.0, 0.0));
 
-    let mut size_gradient = Gradient::new();
-    size_gradient.add_key(0.0, Vec3::splat(2.4));
-    size_gradient.add_key(1.0, Vec3::splat(1.8));
-
     let writer = ExprWriter::new();
-    let spawn_radius = writer.add_property("spawn_radius", 420.0_f32.into());
+    let spawn_radius = writer.add_property("spawn_radius", DEFAULT_SNOW_SPAWN_RADIUS.into());
+    let spawn_column_height = writer.add_property("spawn_column_height", 480.0_f32.into());
     let wind = writer.add_property("wind", Vec3::new(18.0, 0.0, 8.0).into());
     let kill_center = writer.add_property("kill_center", Vec3::ZERO.into());
-    let kill_half_size = writer.add_property("kill_half_size", Vec3::splat(512.0).into());
+    let kill_half_size = writer.add_property("kill_half_size", Vec3::splat(768.0).into());
     let ceiling_bounds = writer.add_property("ceiling_bounds", Vec4::ZERO.into());
 
     let init_pos = SetPositionCircleModifier {
@@ -1245,14 +1515,6 @@ pub fn build_snow_effect() -> EffectAsset {
         radius: writer.prop(spawn_radius).expr(),
         dimension: ShapeDimension::Volume,
     };
-    let init_pos_y = SetAttributeModifier::new(
-        Attribute::POSITION,
-        (writer.attr(Attribute::POSITION)
-            + writer
-                .lit(Vec3::new(0.0, -260.0, 0.0))
-                .uniform(writer.lit(Vec3::ZERO)))
-        .expr(),
-    );
     let init_vel = SetAttributeModifier::new(
         Attribute::VELOCITY,
         (writer
@@ -1260,6 +1522,13 @@ pub fn build_snow_effect() -> EffectAsset {
             .uniform(writer.lit(Vec3::new(14.0, -42.0, 14.0)))
             + writer.prop(wind))
         .expr(),
+    );
+    let init_size = SetAttributeModifier::new(
+        Attribute::SIZE,
+        writer
+            .lit(SNOW_FLAKE_SIZE_RANGE.0)
+            .uniform(writer.lit(SNOW_FLAKE_SIZE_RANGE.1))
+            .expr(),
     );
     let init_age = SetAttributeModifier::new(Attribute::AGE, writer.lit(0.0).expr());
     let init_lifetime = SetAttributeModifier::new(
@@ -1275,6 +1544,7 @@ pub fn build_snow_effect() -> EffectAsset {
         writer.prop(kill_half_size).expr(),
     );
     let ceiling_bounds_expr = writer.prop(ceiling_bounds).expr();
+    let spawn_column_height_expr = writer.prop(spawn_column_height).expr();
 
     let mut module = writer.finish();
     module.add_texture_slot(WEATHER_CEILING_SLOT, SlotDimension::D2);
@@ -1282,36 +1552,43 @@ pub fn build_snow_effect() -> EffectAsset {
         .texture_layout()
         .get_slot_by_name(WEATHER_CEILING_SLOT)
         .unwrap_or(0) as u32;
+    let init_column = WeatherColumnInitModifier {
+        slot: ceiling_slot,
+        ceiling_bounds: ceiling_bounds_expr,
+        column_height: spawn_column_height_expr,
+        margin: 2.0,
+    };
     let ceiling_clip = WeatherCeilingClipModifier {
         slot: ceiling_slot,
         ceiling_bounds: ceiling_bounds_expr,
         margin: 2.0,
     };
 
-    EffectAsset::new(2048, SpawnerSettings::rate(180.0.into()), module)
-        .with_name("et_weather_snow")
-        .with_simulation_space(SimulationSpace::Global)
-        .with_alpha_mode(HanabiAlphaMode::Blend)
-        .init(init_pos)
-        .init(init_pos_y)
-        .init(init_vel)
-        .init(init_age)
-        .init(init_lifetime)
-        .update(update_drag)
-        .update(update_wind)
-        .update(kill_aabb)
-        .update(ceiling_clip)
-        .render(ColorOverLifetimeModifier {
-            gradient: color_gradient,
-            blend: ColorBlendMode::Overwrite,
-            mask: ColorBlendMask::RGBA,
-        })
-        .render(SizeOverLifetimeModifier {
-            gradient: size_gradient,
-            screen_space_size: false,
-        })
-        .render(OrientModifier::new(OrientMode::FaceCameraPosition))
-        .render(crate::vfx::soft_particles::SoftPuffModifier::SOFT)
+    EffectAsset::new(
+        SNOW_EFFECT_CAPACITY,
+        SpawnerSettings::rate(180.0.into()),
+        module,
+    )
+    .with_name("et_weather_snow")
+    .with_simulation_space(SimulationSpace::Global)
+    .with_alpha_mode(HanabiAlphaMode::Blend)
+    .init(init_pos)
+    .init(init_column)
+    .init(init_vel)
+    .init(init_size)
+    .init(init_age)
+    .init(init_lifetime)
+    .update(update_drag)
+    .update(update_wind)
+    .update(kill_aabb)
+    .update(ceiling_clip)
+    .render(ColorOverLifetimeModifier {
+        gradient: color_gradient,
+        blend: ColorBlendMode::Overwrite,
+        mask: ColorBlendMask::RGBA,
+    })
+    .render(OrientModifier::new(OrientMode::FaceCameraPosition))
+    .render(SnowFlakeRenderModifier)
 }
 
 /// Startup system building GPU `bevy_hanabi` weather [`EffectAsset`] presets (gracefully skipped
@@ -1336,6 +1613,7 @@ pub fn init_weather_assets(mut commands: Commands, effects: Option<ResMut<Assets
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn tick_weather_particles(
     mut commands: Commands,
+    time: Option<Res<Time>>,
     config: Res<WeatherConfig>,
     quality: Res<VfxQuality>,
     ceiling: Res<SkyCeilingMap>,
@@ -1371,6 +1649,8 @@ pub fn tick_weather_particles(
         for (entity, _, _, _, _, _) in &emitters {
             commands.entity(entity).despawn();
         }
+        ceiling_gpu.last_viewer = None;
+        ceiling_gpu.snow_prefill_remaining = 0.0;
         return;
     }
 
@@ -1443,10 +1723,38 @@ pub fn tick_weather_particles(
         .find(|(camera, _)| camera.is_active)
         .map_or(Vec3::ZERO, |(_, tf)| tf.translation());
     let clip = compute_weather_clip_volume(viewer, &config, &ceiling);
-    let spawn_rate = weather_spawn_rate(config.kind, *quality, config.intensity);
-    let spawner_settings = SpawnerSettings::rate(spawn_rate.max(0.0).into());
-    let spawn_radius = config.spawn_radius.max(32.0);
-    let active = clip.active && spawn_rate > 0.0;
+    let spawn_radius = effective_spawn_radius(&config);
+    let spawn_column_height = clip.spawn_column_height();
+    let streak_scale = rain_streak_scale(config.drop_weight, config.wind);
+    let base_spawn_rate = weather_spawn_rate(config.kind, *quality, config.intensity);
+    let active = clip.active && base_spawn_rate > 0.0;
+
+    let has_matching_emitter = emitters
+        .iter()
+        .any(|(_, e, _, _, _, _)| e.kind == config.kind);
+    if config.kind == WeatherKind::Snow {
+        let jumped = ceiling_gpu
+            .last_viewer
+            .is_some_and(|prev| prev.distance(viewer) > spawn_radius * 0.5);
+        if !has_matching_emitter || jumped {
+            ceiling_gpu.snow_prefill_remaining = SNOW_PREFILL_DURATION_SEC;
+        }
+    } else {
+        ceiling_gpu.snow_prefill_remaining = 0.0;
+    }
+    ceiling_gpu.last_viewer = Some(viewer);
+
+    let effective_spawn_rate =
+        if config.kind == WeatherKind::Snow && active && ceiling_gpu.snow_prefill_remaining > 0.0 {
+            let dt = time
+                .as_deref()
+                .map_or(1.0 / 60.0, |t| crate::vfx::clamp_visual_dt(t.delta_secs()));
+            ceiling_gpu.snow_prefill_remaining = (ceiling_gpu.snow_prefill_remaining - dt).max(0.0);
+            (base_spawn_rate * 4.0).min(2800.0)
+        } else {
+            base_spawn_rate
+        };
+    let spawner_settings = SpawnerSettings::rate(effective_spawn_rate.max(0.0).into());
     let ceiling_bounds = ceiling_gpu.bounds;
     let ceiling_image = ceiling_gpu.image.clone();
 
@@ -1471,7 +1779,17 @@ pub fn tick_weather_particles(
         if let Some(props) = maybe_props {
             let props =
                 EffectProperties::set_if_changed(props, "spawn_radius", spawn_radius.into());
+            let props = EffectProperties::set_if_changed(
+                props,
+                "spawn_column_height",
+                spawn_column_height.into(),
+            );
             let props = EffectProperties::set_if_changed(props, "wind", config.wind.into());
+            let props = if config.kind == WeatherKind::Rain {
+                EffectProperties::set_if_changed(props, "streak_scale", streak_scale.into())
+            } else {
+                props
+            };
             let props =
                 EffectProperties::set_if_changed(props, "kill_center", clip.kill_center.into());
             let props = EffectProperties::set_if_changed(
@@ -1504,13 +1822,18 @@ pub fn tick_weather_particles(
             WeatherKind::Snow => assets.snow_effect.clone(),
             WeatherKind::None => unreachable!(),
         };
-        let props = EffectProperties::default().with_properties([
+        let mut prop_list = vec![
             ("spawn_radius".to_owned(), spawn_radius.into()),
+            ("spawn_column_height".to_owned(), spawn_column_height.into()),
             ("wind".to_owned(), config.wind.into()),
             ("kill_center".to_owned(), clip.kill_center.into()),
             ("kill_half_size".to_owned(), clip.kill_half_size.into()),
             ("ceiling_bounds".to_owned(), ceiling_bounds.into()),
-        ]);
+        ];
+        if config.kind == WeatherKind::Rain {
+            prop_list.push(("streak_scale".to_owned(), streak_scale.into()));
+        }
+        let props = EffectProperties::default().with_properties(prop_list);
         let mut ec = commands.spawn((
             Name::new("WeatherGpuEmitter"),
             WeatherEmitter { kind: config.kind },
@@ -2206,8 +2529,23 @@ mod tests {
 
     #[test]
     fn rain_and_snow_effects_generate_valid_hanabi_shaders() {
-        let rain = bevy_hanabi::EffectShaderSources::generate(&build_rain_effect(), None, 0)
+        let rain_asset = build_rain_effect();
+        assert_eq!(rain_asset.capacity(), RAIN_EFFECT_CAPACITY);
+        let rain = bevy_hanabi::EffectShaderSources::generate(&rain_asset, None, 0)
             .expect("rain shaders must generate cleanly");
+        assert!(
+            rain.init_shader_source
+                .contains("textureLoad(material_texture_0"),
+            "rain init shader must clip column spawn against SkyCeilingMap"
+        );
+        assert!(
+            rain.init_shader_source.contains("spawn_column_height"),
+            "rain init shader must span full spawn_column_height"
+        );
+        assert!(
+            rain.init_shader_source.contains("streak_scale"),
+            "rain init shader must modulate per-drop streak size by streak_scale"
+        );
         assert!(
             rain.update_shader_source
                 .contains("textureLoad(material_texture_0"),
@@ -2228,18 +2566,54 @@ mod tests {
         );
         assert!(rain.render_shader_source.contains("rain_dist"));
         assert!(rain.render_shader_source.contains("rain_across"));
+        assert!(rain.render_shader_source.contains("rain_speed_scale"));
         assert!(
             rain.layout_flags
                 .contains(bevy_hanabi::LayoutFlags::NEEDS_UV)
         );
 
-        let snow = bevy_hanabi::EffectShaderSources::generate(&build_snow_effect(), None, 0)
+        let snow_asset = build_snow_effect();
+        assert!(
+            snow_asset.capacity() >= 4096,
+            "snow particle buffer capacity must be >= 4096 for Railgun D=2400 (got {})",
+            snow_asset.capacity()
+        );
+        let snow = bevy_hanabi::EffectShaderSources::generate(&snow_asset, None, 0)
             .expect("snow shaders must generate cleanly");
+        assert!(
+            snow.init_shader_source
+                .contains("textureLoad(material_texture_0"),
+            "snow init shader must clip full-column spawn against SkyCeilingMap"
+        );
+        assert!(
+            snow.init_shader_source.contains("spawn_column_height"),
+            "snow init shader must distribute across full sky-to-ground column"
+        );
+        assert!(
+            snow.init_shader_source.contains("particle.size"),
+            "snow init shader must randomize per-flake Attribute::SIZE"
+        );
         assert!(
             snow.update_shader_source
                 .contains("textureLoad(material_texture_0")
         );
         assert!(!snow.render_shader_source.contains("properties_array_index"));
+        assert!(
+            snow.render_shader_source.contains("snow_core"),
+            "snow must render with crisp bright-core SnowFlakeRenderModifier"
+        );
+        assert!(
+            snow.render_shader_source.contains("snow_dist_scale"),
+            "snow vertex shader must apply mild distance size compensation"
+        );
+        assert!(
+            !snow.render_shader_source.contains("SoftPuffModifier"),
+            "snow must not use diffuse SoftPuffModifier::SOFT"
+        );
+        assert!(
+            snow.layout_flags
+                .contains(bevy_hanabi::LayoutFlags::NEEDS_UV)
+        );
 
         let splash_asset = build_rain_splash_effect();
         let splash = bevy_hanabi::EffectShaderSources::generate(&splash_asset, None, 0)
@@ -2251,6 +2625,135 @@ mod tests {
         );
         let splash_src = &splash.render_shader_source;
         assert!(!splash_src.contains("properties_array_index"));
+    }
+
+    #[test]
+    fn radar_rain_streaks_and_weight_scaling_match_stock_envelope() {
+        let cfg = WeatherConfig::default();
+        assert!(
+            cfg.spawn_radius >= 850.0,
+            "rain spawn_radius must cover multi-depth layers (got {})",
+            cfg.spawn_radius
+        );
+        assert!(RAIN_STREAK_LENGTH_RANGE.0 >= 90.0 && RAIN_STREAK_LENGTH_RANGE.1 <= 160.0);
+        assert!(RAIN_STREAK_WIDTH_RANGE.0 >= 0.18 && RAIN_STREAK_WIDTH_RANGE.1 <= 0.28);
+
+        let calm_scale = rain_streak_scale(1.0, Vec3::new(14.0, 0.0, -45.0));
+        let gust_scale = rain_streak_scale(2.0, Vec3::new(40.0, 0.0, -90.0));
+        assert!(
+            gust_scale.x > calm_scale.x,
+            "higher W= gust weight & wind must lengthen streaks"
+        );
+        assert!(
+            gust_scale.y > calm_scale.y,
+            "higher W= gust weight must slightly thicken streaks"
+        );
+        let calm_min_len = RAIN_STREAK_LENGTH_RANGE.0 * calm_scale.x;
+        let gust_max_len = RAIN_STREAK_LENGTH_RANGE.1 * gust_scale.x;
+        assert!((90.0..=115.0).contains(&calm_min_len));
+        assert!((140.0..=180.0).contains(&gust_max_len));
+        let gust_max_w = RAIN_STREAK_WIDTH_RANGE.1 * gust_scale.y;
+        assert!(
+            gust_max_w <= 0.28,
+            "streak width stays razor-fine: {gust_max_w}"
+        );
+
+        let vert = RainStreakRenderModifier::vertex_code();
+        assert!(vert.contains("smoothstep(56.0, 160.0"));
+        assert!(vert.contains("smoothstep(560.0, 960.0"));
+        let frag = RainStreakRenderModifier::fragment_code();
+        assert!(frag.contains("vec3<f32>(0.02, 0.025, 0.03)"));
+        assert!(!frag.contains("vec3<f32>(0.07, 0.09, 0.11)"));
+    }
+
+    #[test]
+    fn railgun_snow_capacity_column_fill_and_prefill_burst() {
+        // 1. Capacity exceeds Railgun D=2400 steady-state demand (~2,880 active flakes).
+        let railgun_rate = weather_spawn_rate(WeatherKind::Snow, VfxQuality::Ultra, 1.2);
+        let steady_demand = railgun_rate * 5.5;
+        assert!(
+            (build_snow_effect().capacity() as f32) > steady_demand,
+            "snow capacity must exceed Railgun steady-state demand ({steady_demand})"
+        );
+        assert!(SNOW_FLAKE_SIZE_RANGE.0 >= 2.5 && SNOW_FLAKE_SIZE_RANGE.1 >= 5.0);
+
+        // 2. Vertical column spans sky to ground and clips under bunker roofs.
+        let bsp = minimal_bsp_with_roof_and_courtyard();
+        let ceiling = SkyCeilingMap::from_bsp(&bsp, 16.0);
+        let snow_cfg = WeatherConfig {
+            kind: WeatherKind::Snow,
+            intensity: 1.2,
+            ..default()
+        };
+        let clip = compute_weather_clip_volume(
+            et_pos_to_bevy(glam::Vec3::new(200.0, 200.0, 48.0)),
+            &snow_cfg,
+            &ceiling,
+        );
+        assert!(
+            clip.spawn_column_height() >= 450.0,
+            "snow column must span full sky-to-ground height (got {})",
+            clip.spawn_column_height()
+        );
+        let init_wgsl = WeatherColumnInitModifier {
+            slot: 0,
+            ceiling_bounds: ExprWriter::new().lit(Vec4::ZERO).expr(),
+            column_height: ExprWriter::new().lit(480.0_f32).expr(),
+            margin: 2.0,
+        }
+        .init_code(
+            "properties[properties_array_index].ceiling_bounds",
+            "properties[properties_array_index].spawn_column_height",
+        );
+        assert!(init_wgsl.contains("textureLoad(material_texture_0"));
+        assert!(init_wgsl.contains("wci_sample.r + 2.00"));
+        assert!(init_wgsl.contains("frand() * wci_span"));
+
+        // 3. SnowFlakeRenderModifier uses crisp bright core and valid ascending smoothsteps.
+        let snow_frag = SnowFlakeRenderModifier::fragment_code();
+        assert!(snow_frag.contains("snow_core"));
+        assert!(!snow_frag.contains("pow("));
+        let snow_vert = SnowFlakeRenderModifier::vertex_code();
+        assert!(snow_vert.contains("snow_dist_scale"));
+        assert!(snow_vert.contains("smoothstep(24.0, 68.0"));
+
+        // 4. Fresh snow emitter triggers a short pre-fill burst and settles to steady rate.
+        let mut app = App::new();
+        app.init_resource::<Assets<EffectAsset>>()
+            .insert_resource(snow_cfg)
+            .init_resource::<VfxQuality>()
+            .insert_resource(ceiling)
+            .add_systems(Startup, init_weather_assets)
+            .add_systems(Update, tick_weather_particles);
+        app.world_mut().spawn((
+            Camera3d::default(),
+            GlobalTransform::from(Transform::from_translation(et_pos_to_bevy(
+                glam::Vec3::new(200.0, 200.0, 48.0),
+            ))),
+        ));
+        app.update();
+
+        let prefill_rate = (railgun_rate * 4.0).min(2800.0);
+        {
+            let mut q = app
+                .world_mut()
+                .query_filtered::<&EffectSpawner, With<WeatherEmitter>>();
+            let spawner = q.single(app.world()).expect("snow emitter");
+            assert!(spawner.active);
+            assert_eq!(spawner.settings, SpawnerSettings::rate(prefill_rate.into()));
+        }
+
+        let settle_frames = (SNOW_PREFILL_DURATION_SEC * 60.0).ceil() as usize + 2;
+        for _ in 0..settle_frames {
+            app.update();
+        }
+        {
+            let mut q = app
+                .world_mut()
+                .query_filtered::<&EffectSpawner, With<WeatherEmitter>>();
+            let spawner = q.single(app.world()).expect("snow emitter");
+            assert_eq!(spawner.settings, SpawnerSettings::rate(railgun_rate.into()));
+        }
     }
 }
 
@@ -2286,22 +2789,28 @@ mod atmosphere_tests {
     #[test]
     fn gust_cycle_moves_from_base_to_gust_wind_and_back() {
         let mut state = AtmosphereState {
-            params: AtmosphereParams::parse("T=RAIN,B=2,C=1,G=3,BV=0 0,GV=200 0,D=500 1500"),
+            params: AtmosphereParams::parse("T=RAIN,B=2,C=1,G=3,BV=0 0,GV=200 0,W=1 2,D=500 1500"),
             rng: 7,
             ..AtmosphereState::default()
         };
         state.schedule_gust(0.0);
-        let (calm, calm_drops) = state.current(1.0).unwrap();
+        let (calm, calm_drops, calm_weight) = state.current_with_weight(1.0).unwrap();
         assert_eq!(calm, glam::Vec2::ZERO);
         assert_eq!(calm_drops, 500.0);
-        let (ramp, _) = state.current(2.5).unwrap();
+        assert_eq!(calm_weight, 1.0);
+        let (ramp, _, ramp_weight) = state.current_with_weight(2.5).unwrap();
         assert!(
             ramp.x > 0.0 && ramp.x < 200.0,
             "ramping into the gust: {ramp:?}"
         );
-        let (gust, gust_drops) = state.current(4.5).unwrap();
+        assert!(
+            ramp_weight > 1.0 && ramp_weight < 2.0,
+            "ramping drop weight: {ramp_weight}"
+        );
+        let (gust, gust_drops, gust_weight) = state.current_with_weight(4.5).unwrap();
         assert_eq!(gust, glam::Vec2::new(200.0, 0.0));
         assert_eq!(gust_drops, 1500.0);
+        assert_eq!(gust_weight, 2.0);
         // After the cycle ends a new one is scheduled from calm.
         let _ = state.current(7.5);
         let (again, _) = state.current(7.6).unwrap();
