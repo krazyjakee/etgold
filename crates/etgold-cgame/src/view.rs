@@ -158,6 +158,9 @@ pub struct ViewInput<'a> {
     pub snap_ps: &'a PlayerState,
     /// `cg.time`.
     pub time: i32,
+    /// Sub-millisecond fraction of [`Self::time`] in `[0.0, 1.0)` for smooth high-refresh view
+    /// transitions (stair steps, landing dips, crouch/prone viewheight).
+    pub sub_ms: f32,
     /// `cg.frametime` in ms.
     pub frametime_ms: i32,
     /// Player origin including prediction error decay (no view height).
@@ -258,18 +261,27 @@ pub struct ViewState {
     /// `cg.stepTime`.
     #[serde(default)]
     step_time: i32,
+    /// Sub-millisecond fraction of `step_time`.
+    #[serde(default)]
+    step_time_sub: f32,
     /// `cg.landChange`.
     #[serde(default)]
     land_change: f32,
     /// `cg.landTime`.
     #[serde(default)]
     land_time: i32,
+    /// Sub-millisecond fraction of `land_time`.
+    #[serde(default)]
+    land_time_sub: f32,
     /// `cg.duckChange`: viewheight delta smoothed over `DUCK_TIME` / `PRONE_TIME`.
     #[serde(default)]
     duck_change: f32,
     /// `cg.duckTime`: timestamp (`cg.time`) when `duck_change` began.
     #[serde(default)]
     duck_time: i32,
+    /// Sub-millisecond fraction of `duck_time`.
+    #[serde(default)]
+    duck_time_sub: f32,
     /// Duration (`DUCK_TIME` or `PRONE_TIME`) of the active `duck_change` transition.
     #[serde(default)]
     duck_duration: i32,
@@ -317,10 +329,13 @@ impl Default for ViewState {
             rng: 0x2545_f491,
             step_change: 0.0,
             step_time: 0,
+            step_time_sub: 0.0,
             land_change: 0.0,
             land_time: 0,
+            land_time_sub: 0.0,
             duck_change: 0.0,
             duck_time: 0,
+            duck_time_sub: 0.0,
             duck_duration: 0,
             last_viewheight: None,
             weapzoom: WeapZoom::default(),
@@ -334,6 +349,15 @@ fn is_following(snap_ps: &PlayerState) -> bool {
 
 fn eflags(ps: &PlayerState) -> EntityFlags {
     EntityFlags::from_bits_truncate(ps.e_flags as u32)
+}
+
+#[inline]
+fn sanitize_sub_ms(sub_ms: f32) -> f32 {
+    if sub_ms.is_finite() && sub_ms > 0.0 {
+        sub_ms
+    } else {
+        0.0
+    }
 }
 
 impl ViewState {
@@ -350,6 +374,7 @@ impl ViewState {
     pub fn on_server_restart(&mut self) {
         self.damage_time = 0;
         self.last_damage_event = None;
+        self.clear_step();
         self.clear_duck();
         self.last_viewheight = None;
     }
@@ -442,54 +467,95 @@ impl ViewState {
 
     // -- step / landing smoothing --------------------------------------------------------------
 
+    /// Cancels any active stair-step smoothing (teleport, respawn, follow switch, restart).
+    pub fn clear_step(&mut self) {
+        self.step_change = 0.0;
+        self.step_time_sub = 0.0;
+    }
+
+    /// Smooths an exact upward stair / slope step (`step` units) over [`STEP_TIME`] (`200 ms`),
+    /// capped at [`MAX_STEP_CHANGE`] (`32` units), and returns the exact vertical delta absorbed
+    /// into `cg.stepChange` (`new_step_change - remaining_old_step`).
+    ///
+    /// Callers using sub-tick position interpolation (`LocalTickInterp` online or
+    /// `prev_origin.lerp(origin, alpha)` offline) must lift their cached previous-tick Z by the
+    /// returned amount so the smoothed eye stays continuous at `alpha = 0` instead of plunging
+    /// downward before the tick lerp catches up.
+    pub fn on_step(&mut self, step: f32, time: i32, sub_ms: f32, interpolated: bool) -> f32 {
+        if interpolated || !step.is_finite() || step <= 0.0 {
+            return 0.0;
+        }
+        let sub = sanitize_sub_ms(sub_ms);
+        // Stepping up before a previous step completed keeps the rest of it.
+        let delta = (time - self.step_time) as f32 + (sub - self.step_time_sub);
+        let old_step = if (0.0..STEP_TIME as f32).contains(&delta) {
+            self.step_change * (STEP_TIME as f32 - delta) / STEP_TIME as f32
+        } else {
+            0.0
+        };
+        let next = (old_step + step).min(MAX_STEP_CHANGE);
+        let absorbed = (next - old_step).max(0.0);
+        self.step_change = next;
+        self.step_time = time;
+        self.step_time_sub = sub;
+        absorbed
+    }
+
+    /// Starts a landing dip (`cg.landChange`, negative units) at `time + sub_ms`.
+    pub fn on_land(&mut self, change: f32, time: i32, sub_ms: f32) {
+        if !change.is_finite() {
+            return;
+        }
+        self.land_change = change;
+        self.land_time = time;
+        self.land_time_sub = sanitize_sub_ms(sub_ms);
+    }
+
     /// `CG_EntityEvent` `EV_STEP_*` / `EV_FALL_*` for the predicted client: smooth stair steps
     /// (`cg.stepChange`, skipped when the playerstate is `interpolated`: demo playback,
     /// following or `cg_nopredict`) and start a landing dip (`cg.landChange`).
     pub fn on_view_height_event(&mut self, event: ViewHeightEvent, time: i32, interpolated: bool) {
         match event {
             ViewHeightEvent::Step(step) => {
-                if interpolated {
-                    return;
-                }
-                // Stepping up before a previous step completed keeps the rest of it.
-                let delta = time - self.step_time;
-                let old_step = if delta < STEP_TIME {
-                    self.step_change * (STEP_TIME - delta) as f32 / STEP_TIME as f32
-                } else {
-                    0.0
-                };
-                self.step_change = (old_step + step as f32).min(MAX_STEP_CHANGE);
-                self.step_time = time;
+                self.on_step(step as f32, time, 0.0, interpolated);
             }
             ViewHeightEvent::Land(change) => {
-                self.land_change = change as f32;
-                self.land_time = time;
+                self.on_land(change as f32, time, 0.0);
             }
         }
     }
 
-    /// `CG_OffsetFirstPersonView` fall height and `CG_StepOffset`: the vertical eye offset of
-    /// the landing dip and the remaining stair step at `time` (events from
-    /// [`Self::on_view_height_event`]). Offline exploration uses it without the full view.
+    /// `CG_OffsetFirstPersonView` fall height and `CG_StepOffset` at integer `time` (`cg.time`).
     pub fn step_and_land_offset(&mut self, time: i32) -> f32 {
+        self.step_and_land_offset_sub(time, 0.0)
+    }
+
+    /// `CG_OffsetFirstPersonView` fall height and `CG_StepOffset` at `time + sub_ms`: the
+    /// vertical eye offset of the landing dip and the remaining stair step so high-refresh
+    /// renders glide continuously between physics ticks.
+    pub fn step_and_land_offset_sub(&mut self, time: i32, sub_ms: f32) -> f32 {
+        let sub = sanitize_sub_ms(sub_ms);
         let mut z = 0.0;
-        let delta = (time - self.land_time) as f32;
-        if delta < 0.0 {
+
+        let land_delta = (time - self.land_time) as f32 + (sub - self.land_time_sub);
+        if land_delta < 0.0 {
             self.land_time = time - (LAND_DEFLECT_TIME + LAND_RETURN_TIME);
-        }
-        if delta < LAND_DEFLECT_TIME as f32 {
-            z += self.land_change * (delta / LAND_DEFLECT_TIME as f32);
-        } else if delta < (LAND_DEFLECT_TIME + LAND_RETURN_TIME) as f32 {
-            let f = 1.0 - (delta - LAND_DEFLECT_TIME as f32) / LAND_RETURN_TIME as f32;
+            self.land_time_sub = 0.0;
+            self.land_change = 0.0;
+        } else if land_delta < LAND_DEFLECT_TIME as f32 {
+            z += self.land_change * (land_delta / LAND_DEFLECT_TIME as f32);
+        } else if land_delta < (LAND_DEFLECT_TIME + LAND_RETURN_TIME) as f32 {
+            let f = 1.0 - (land_delta - LAND_DEFLECT_TIME as f32) / LAND_RETURN_TIME as f32;
             z += self.land_change * f;
         }
 
-        let step_delta = time - self.step_time;
-        if step_delta < 0 {
+        let step_delta = (time - self.step_time) as f32 + (sub - self.step_time_sub);
+        if step_delta < 0.0 {
             self.step_time = time;
-        }
-        if step_delta < STEP_TIME {
-            z -= self.step_change * (STEP_TIME - step_delta) as f32 / STEP_TIME as f32;
+            self.step_time_sub = sub;
+            self.step_change = 0.0;
+        } else if step_delta < STEP_TIME as f32 && self.step_change != 0.0 {
+            z -= self.step_change * (STEP_TIME as f32 - step_delta) / STEP_TIME as f32;
         }
         z
     }
@@ -500,6 +566,7 @@ impl ViewState {
     pub fn clear_duck(&mut self) {
         self.duck_change = 0.0;
         self.duck_duration = 0;
+        self.duck_time_sub = 0.0;
     }
 
     /// Starts (or seamlessly retargets) a crouch / prone viewheight transition
@@ -514,13 +581,27 @@ impl ViewState {
         prone: bool,
         time: i32,
     ) {
+        self.on_viewheight_change_sub(prev_viewheight, new_viewheight, prone, time, 0.0);
+    }
+
+    /// Sub-millisecond variant of [`Self::on_viewheight_change`].
+    pub fn on_viewheight_change_sub(
+        &mut self,
+        prev_viewheight: i32,
+        new_viewheight: i32,
+        prone: bool,
+        time: i32,
+        sub_ms: f32,
+    ) {
         if prev_viewheight == new_viewheight {
             return;
         }
+        let sub = sanitize_sub_ms(sub_ms);
         let prev_offset = if self.duck_duration > 0 && self.duck_change != 0.0 {
-            let delta = time - self.duck_time;
-            if delta >= 0 && delta < self.duck_duration {
-                -self.duck_change * (self.duck_duration - delta) as f32 / self.duck_duration as f32
+            let delta = (time - self.duck_time) as f32 + (sub - self.duck_time_sub);
+            let dur = self.duck_duration as f32;
+            if delta >= 0.0 && delta < dur {
+                -self.duck_change * (dur - delta) / dur
             } else {
                 0.0
             }
@@ -529,6 +610,7 @@ impl ViewState {
         };
         self.duck_change = (new_viewheight - prev_viewheight) as f32 - prev_offset;
         self.duck_time = time;
+        self.duck_time_sub = sub;
         self.duck_duration = if prone { PRONE_TIME } else { DUCK_TIME };
     }
 
@@ -536,10 +618,22 @@ impl ViewState {
     /// triggers `DUCK_TIME` / `PRONE_TIME` eye smoothing. First state, teleports, follow-target
     /// switches and respawns only prime the tracker without smoothing.
     pub fn check_viewheight(&mut self, ps: &PlayerState, time: i32, teleported: bool) {
+        self.check_viewheight_sub(ps, time, 0.0, teleported);
+    }
+
+    /// Sub-millisecond variant of [`Self::check_viewheight`].
+    pub fn check_viewheight_sub(
+        &mut self,
+        ps: &PlayerState,
+        time: i32,
+        sub_ms: f32,
+        teleported: bool,
+    ) {
         let spawn_count = i32::from(ps.persistant[PERS_SPAWN_COUNT]);
         let next = (ps.client_num, spawn_count, ps.viewheight);
         let prev = self.last_viewheight.replace(next);
         if teleported {
+            self.clear_step();
             self.clear_duck();
             return;
         }
@@ -547,12 +641,13 @@ impl ViewState {
             return;
         };
         if prev_client != ps.client_num || prev_spawn != spawn_count {
+            self.clear_step();
             self.clear_duck();
             return;
         }
         if prev_vh != ps.viewheight {
             let prone = eflags(ps).contains(EntityFlags::PRONE);
-            self.on_viewheight_change(prev_vh, ps.viewheight, prone, time);
+            self.on_viewheight_change_sub(prev_vh, ps.viewheight, prone, time, sub_ms);
         }
     }
 
@@ -562,15 +657,11 @@ impl ViewState {
     }
 
     /// `CG_OffsetFirstPersonView` crouch / prone eye offset at `time + sub_ms` (used by
-    /// decoupled fixed-tick offline physics so high-refresh renders glide between ticks).
+    /// decoupled fixed-tick offline physics and high-refresh online renders).
     pub fn duck_offset_sub(&mut self, prone: bool, time: i32, sub_ms: f32) -> f32 {
         let duration = if prone { PRONE_TIME } else { DUCK_TIME };
-        let sub = if sub_ms.is_finite() && sub_ms > 0.0 {
-            sub_ms
-        } else {
-            0.0
-        };
-        let delta = (time - self.duck_time) as f32 + sub;
+        let sub = sanitize_sub_ms(sub_ms);
+        let delta = (time - self.duck_time) as f32 + (sub - self.duck_time_sub);
         if delta < 0.0 {
             self.duck_time = time - duration;
             self.clear_duck();
@@ -1126,8 +1217,12 @@ impl ViewState {
             origin.z += bob;
             // Smooth crouch / prone viewheight changes (`cg.duckChange`, `DUCK_TIME` /
             // `PRONE_TIME`), landing dip (`cg.landChange`), and stair steps (`CG_StepOffset`).
-            origin.z += self.duck_offset(eflags(ps).contains(EntityFlags::PRONE), input.time);
-            origin.z += self.step_and_land_offset(input.time);
+            origin.z += self.duck_offset_sub(
+                eflags(ps).contains(EntityFlags::PRONE),
+                input.time,
+                input.sub_ms,
+            );
+            origin.z += self.step_and_land_offset_sub(input.time, input.sub_ms);
             angles = offset_angles + self.zoom_sway(snap, input.time);
             // Lean: `PM_UpdateLean` already traced and clamped `leanf`; the view rolls by
             // `leanf / 2` and moves `leanf` along the rolled right vector, which also lowers the
@@ -1217,6 +1312,7 @@ mod tests {
             ps,
             snap_ps: snap,
             time,
+            sub_ms: 0.0,
             frametime_ms: 16,
             origin: ps.origin,
             weapon_select: ps.weapon,
@@ -1509,6 +1605,41 @@ mod tests {
         assert!((eye_z(&mut view, 1150) + 16.0).abs() < 1e-4);
         assert!((eye_z(&mut view, 1300) + 8.0).abs() < 1e-4);
         assert!(eye_z(&mut view, 1450).abs() < 1e-4);
+    }
+
+    #[test]
+    fn exact_step_smoothing_reports_absorbed_and_tracks_sub_ms() {
+        let mut view = ViewState::default();
+
+        // Exact fractional uphill step (e.g. 2.2 units where `EV_STEP_4` would over-subtract 4).
+        let absorbed = view.on_step(2.2, 1000, 0.5, false);
+        assert!((absorbed - 2.2).abs() < 1e-4);
+        assert!((view.step_and_land_offset_sub(1000, 0.5) + 2.2).abs() < 1e-4);
+        assert!((view.step_and_land_offset_sub(1100, 0.5) + 1.1).abs() < 1e-4);
+        assert!(view.step_and_land_offset_sub(1200, 0.5).abs() < 1e-4);
+
+        // Rapid stairs saturating `MAX_STEP_CHANGE` return only the absorbed portion.
+        let mut view = ViewState::default();
+        assert!((view.on_step(16.0, 2000, 0.0, false) - 16.0).abs() < 1e-4);
+        // 50 ms later, 12.0 remains -> adding 16.0 reaches 28.0 (full 16.0 absorbed).
+        assert!((view.on_step(16.0, 2050, 0.0, false) - 16.0).abs() < 1e-4);
+        // 50 ms later, 21.0 remains -> adding 16.0 caps at 32.0 (only 11.0 absorbed).
+        assert!((view.on_step(16.0, 2100, 0.0, false) - 11.0).abs() < 1e-4);
+        assert!((view.step_and_land_offset_sub(2100, 0.0) + MAX_STEP_CHANGE).abs() < 1e-4);
+
+        // Sub-ms evaluation glides smoothly inside a single 8 ms tick.
+        let mut view = ViewState::default();
+        view.on_step(16.0, 3000, 0.0, false);
+        let at_0 = view.step_and_land_offset_sub(3000, 0.0);
+        let at_4 = view.step_and_land_offset_sub(3000, 4.0);
+        let at_8 = view.step_and_land_offset_sub(3008, 0.0);
+        assert!((at_0 + 16.0).abs() < 1e-4);
+        assert!((at_4 - (at_0 + at_8) * 0.5).abs() < 1e-4);
+
+        // Backward clock jump clears cleanly without inverting or overshooting the offset.
+        assert_eq!(view.step_and_land_offset_sub(2990, 0.0), 0.0);
+        view.on_land(-16.0, 4000, 0.0);
+        assert_eq!(view.step_and_land_offset_sub(3990, 0.0), 0.0);
     }
 
     #[test]

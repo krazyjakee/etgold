@@ -532,7 +532,7 @@ fn prediction_ok_inner(
     {
         return 9;
     }
-    if ps2.event_sequence != ps1.event_sequence {
+    if (ps2.event_sequence ^ ps1.event_sequence) & 0xff != 0 {
         return 11;
     }
     if ps2.events != ps1.events || ps2.event_parms != ps1.event_parms {

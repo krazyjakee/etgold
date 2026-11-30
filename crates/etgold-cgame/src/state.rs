@@ -50,7 +50,7 @@ use crate::predict::{
 };
 use crate::profile::{GameProfile, normalize_snapshot};
 use crate::splines::SplinePaths;
-use crate::view::{ViewInput, ViewState};
+use crate::view::{ViewHeightEvent, ViewInput, ViewState};
 use crate::weapons::{
     DEFAULT_NO_AMMO_SOUND, ViewModelState, WeaponAssetTable, WeaponId, WeaponSelectContext,
     WeaponSelection, mortar_crouch_eye_in_water, weap_file_path, weapon_bank_index,
@@ -1210,6 +1210,44 @@ impl LocalTickInterp {
         *self = Self::default();
     }
 
+    /// Cached latest-tick origin shifted into the current prediction chain and mover pose, paired
+    /// with its `command_time`, for computing the exact vertical step delta before [`Self::sample`].
+    fn pre_step_origin(
+        &self,
+        ps: &PlayerState,
+        correction: Vec3,
+        mover_step: Option<(MoverPose, MoverPose)>,
+    ) -> Option<(Vec3, i32)> {
+        let mut origin = self.curr_origin?;
+        if correction != Vec3::ZERO && correction.is_finite() {
+            origin -= correction;
+        }
+        if let Some((old_pose, new_pose)) = mover_step {
+            origin = carry_point_with_mover(origin, old_pose, new_pose).0;
+        }
+        let mounted_tank =
+            EntityFlags::from_bits_truncate(ps.e_flags as u32).contains(EntityFlags::MOUNTEDTANK);
+        let teleported = ((ps.e_flags ^ self.last_eflags) & EF_TELEPORT_BIT) != 0
+            || ps.client_num != self.last_client_num
+            || (ps.origin - origin).length_squared() > 128.0 * 128.0
+            || ps.command_time < self.curr_time_ms;
+        if teleported || mounted_tank {
+            return None;
+        }
+        Some((origin, self.curr_time_ms))
+    }
+
+    /// Records the latest predicted state without interpolating (used when `tick_interval_ms <= 1`,
+    /// e.g. `com_maxfps 0`, so [`Self::pre_step_origin`] still supplies exact stair step deltas).
+    fn record_unsampled(&mut self, ps: &PlayerState) {
+        self.prev_origin = Some(ps.origin);
+        self.curr_origin = Some(ps.origin);
+        self.prev_time_ms = ps.command_time;
+        self.curr_time_ms = ps.command_time;
+        self.last_eflags = ps.e_flags;
+        self.last_client_num = ps.client_num;
+    }
+
     /// `correction` is [`PredictionState::take_frame_correction`]: when this frame's replay moved the
     /// prediction chain (snapshot reconciliation), the cached tick origins came from the old chain
     /// and are shifted onto the new one. Without that, `prev` stays on the old chain while `curr`
@@ -1220,6 +1258,12 @@ impl LocalTickInterp {
     /// (which is measured in the previous frame's mover pose) so cached tick origins ride along
     /// with the vehicle's continuous rendered motion instead of lagging or beat-aliasing by one
     /// `com_maxfps` tick against the vehicle underneath.
+    ///
+    /// `step_absorbed` is the vertical stair/slope delta absorbed into [`ViewState::on_step`] this
+    /// frame: lifting the cached origins' Z by `step_absorbed` before sub-tick blending prevents
+    /// `prev.lerp(curr, alpha)` from holding Z back while `CG_StepOffset` simultaneously subtracts
+    /// `step_change` (which otherwise plunges the camera downward on every step).
+    #[allow(clippy::too_many_arguments)]
     fn sample(
         &mut self,
         ps: &PlayerState,
@@ -1228,6 +1272,7 @@ impl LocalTickInterp {
         tick_interval_ms: i32,
         correction: Vec3,
         mover_step: Option<(MoverPose, MoverPose)>,
+        step_absorbed: f32,
     ) -> Vec3 {
         if correction != Vec3::ZERO && correction.is_finite() {
             self.prev_origin = self.prev_origin.map(|o| o - correction);
@@ -1240,6 +1285,14 @@ impl LocalTickInterp {
             self.curr_origin = self
                 .curr_origin
                 .map(|o| carry_point_with_mover(o, old_pose, new_pose).0);
+        }
+        if step_absorbed > 0.0 && step_absorbed.is_finite() {
+            self.prev_origin = self
+                .prev_origin
+                .map(|o| Vec3::new(o.x, o.y, o.z + step_absorbed));
+            self.curr_origin = self
+                .curr_origin
+                .map(|o| Vec3::new(o.x, o.y, o.z + step_absorbed));
         }
         let raw_origin = ps.origin;
         let cmd_time = ps.command_time;
@@ -2072,6 +2125,7 @@ impl CGameRuntime {
         // (`CG_PredictPlayerState`), cutting an entire snapshot interval (~50 ms) of stale
         // prediction replay debt; following, `cg_nopredict` and intermission interpolate between
         // `cg.snap` and `cg.nextSnap` instead.
+        let mut predict_from_next_snap = false;
         if let Some(snap) = self.interpolator.snap() {
             let next_snap = self.interpolator.next_snap();
             let next_teleport = self.interpolator.next_frame_teleport();
@@ -2082,7 +2136,8 @@ impl CGameRuntime {
                 || self.prediction.config.demo_playback
                 || self.prediction.config.no_predict
                 || net_pm_type_to_physics(snap_ps.pm_type) == PmType::Intermission;
-            let pred_snap = if !interpolating && !next_teleport && !this_teleport {
+            predict_from_next_snap = !interpolating && !next_teleport && !this_teleport;
+            let pred_snap = if predict_from_next_snap {
                 next_snap.unwrap_or(snap)
             } else {
                 snap
@@ -2220,6 +2275,28 @@ impl CGameRuntime {
             entities: &interpolated,
             clipmap: Some(clipmap),
         };
+        // Dispatch server-only playerstate events from skipped snapshots and the active
+        // authoritative snapshot(s) before predicted events so high-rate predicted tools like
+        // `WP_PLIERS` (50 ms `EV_FIRE_WEAPON`) cannot evict `EV_GENERAL_SOUND(GAMESOUND_WORLD_BUILD)`
+        // or `EV_MG42_FIXED` from the 4-slot ring buffer before dispatch.
+        for skipped in &skipped_snaps {
+            self.events.dispatch_authoritative_player_events(
+                &skipped.player_state,
+                &ev_ctx,
+                &mut out,
+            );
+        }
+        if let Some(snap) = self.interpolator.snap() {
+            self.events
+                .dispatch_authoritative_player_events(&snap.player_state, &ev_ctx, &mut out);
+        }
+        if predict_from_next_snap && let Some(next_snap) = self.interpolator.next_snap() {
+            self.events.dispatch_authoritative_player_events(
+                &next_snap.player_state,
+                &ev_ctx,
+                &mut out,
+            );
+        }
         self.events
             .dispatch_player_events(predicted_ps, &ev_ctx, &mut out);
         // Dispatch events from any intermediate snapshots skipped during a multi-snapshot advance
@@ -2431,11 +2508,20 @@ impl CGameRuntime {
         // are not smoothed while the playerstate is interpolated).
         let interpolating = following || self.prediction.config.no_predict;
         let legacy_items = self.state.game_profile.is_legacy();
+        let mut step_event_total = 0i32;
+        let mut step_event_count = 0i32;
         for rec in self.events.drain_player_event_records() {
             let (event, parm) = (rec.event, rec.parm);
             if let Some(view_event) = event.view_height_event() {
-                self.view
-                    .on_view_height_event(view_event, time, interpolating);
+                match view_event {
+                    ViewHeightEvent::Step(step) => {
+                        step_event_total += step;
+                        step_event_count += 1;
+                    }
+                    ViewHeightEvent::Land(change) => {
+                        self.view.on_land(change as f32, time, input.sub_ms);
+                    }
+                }
             }
             // `cg_event.c:2433`: nonzero `eventParm` on `EV_FIRE_WEAPON(B)` only stops artillery
             // sfx and must not trigger local recoil or update `last_fired_weapon` (#387).
@@ -2489,10 +2575,41 @@ impl CGameRuntime {
         }
         self.view
             .check_damage(predicted_ps, predicted_ps.viewangles, time);
+        let this_frame_teleport = self.interpolator.this_frame_teleport();
         if self.interpolator.snap().is_some() {
-            self.view
-                .check_viewheight(predicted_ps, time, self.interpolator.this_frame_teleport());
+            self.view.check_viewheight_sub(
+                predicted_ps,
+                time,
+                input.sub_ms,
+                this_frame_teleport,
+            );
         }
+
+        // Smooth upward stair / slope steps (`EV_STEP_*`) using the exact predicted vertical rise
+        // rather than the coarse 4/8/12/16 event buckets, and pass the absorbed delta to
+        // `LocalTickInterp` so sub-tick blending never fights `CG_StepOffset`.
+        let step_absorbed = if step_event_total > 0 && !interpolating && !this_frame_teleport {
+            let step_amount = if let Some((prev_origin, prev_cmd_time)) = self
+                .local_tick_interp
+                .pre_step_origin(predicted_ps, frame_correction, frame_mover_step)
+            {
+                if predicted_ps.command_time > prev_cmd_time {
+                    let actual_dz = predicted_ps.origin.z - prev_origin.z;
+                    let max_step = step_event_total as f32 + 3.0 * step_event_count as f32;
+                    actual_dz.clamp(0.0, max_step)
+                } else {
+                    // Retroactive server event without a new local tick: any Z discrepancy is
+                    // already being smoothed by `cg_errordecay`.
+                    0.0
+                }
+            } else {
+                step_event_total as f32
+            };
+            self.view
+                .on_step(step_amount, time, input.sub_ms, interpolating)
+        } else {
+            0.0
+        };
 
         // `CG_CalcViewValues`: camera pose, FOV, zoom and mouse sensitivity.
         let viewlock_target = (predicted_ps.viewlocked != 0)
@@ -2511,9 +2628,14 @@ impl CGameRuntime {
                 input.tick_interval_ms,
                 frame_correction,
                 frame_mover_step,
+                step_absorbed,
             ) + self.prediction.decayed_error_offset(time)
         } else {
-            self.local_tick_interp.reset();
+            if !interpolating {
+                self.local_tick_interp.record_unsampled(predicted_ps);
+            } else {
+                self.local_tick_interp.reset();
+            }
             self.prediction.smoothed_origin(time)
         };
         self.latest_view_base_origin = view_origin;
@@ -2558,6 +2680,7 @@ impl CGameRuntime {
             ps: view_ps,
             snap_ps,
             time,
+            sub_ms: input.sub_ms,
             frametime_ms,
             origin: view_origin,
             weapon_select: self.weapon_selection.weapon_select,
@@ -4826,7 +4949,7 @@ mod tests {
             origin: Vec3::new(100.0, 0.0, 24.0),
             ..PlayerState::default()
         };
-        let p0 = interp.sample(&ps, 1000, 0.0, 8, Vec3::ZERO, None);
+        let p0 = interp.sample(&ps, 1000, 0.0, 8, Vec3::ZERO, None, 0.0);
         assert!((p0.x - 100.0).abs() < 1e-4);
 
         // Standing still on a vehicle moving at 100 u/s (0.1 u/ms) while rendering at 250 FPS
@@ -4843,7 +4966,7 @@ mod tests {
                 (Vec3::new(prev_x, 0.0, 0.0), Vec3::ZERO),
                 (Vec3::new(curr_x, 0.0, 0.0), Vec3::ZERO),
             ));
-            let view = interp.sample(&ps, render_ms, sub_ms, 8, Vec3::ZERO, step);
+            let view = interp.sample(&ps, render_ms, sub_ms, 8, Vec3::ZERO, step, 0.0);
             assert!(
                 (view.x - curr_x).abs() < 1e-4,
                 "render={render_ms}+{sub_ms} cmd={cmd_ms}: view={} expected={curr_x}",
@@ -4855,7 +4978,89 @@ mod tests {
         ps.e_flags = EntityFlags::MOUNTEDTANK.bits() as i32;
         ps.command_time = 1024;
         ps.origin.x = 105.0;
-        let mounted_view = interp.sample(&ps, 1024, 0.0, 8, Vec3::ZERO, None);
+        let mounted_view = interp.sample(&ps, 1024, 0.0, 8, Vec3::ZERO, None, 0.0);
         assert!((mounted_view.x - 105.0).abs() < 1e-4, "{mounted_view:?}");
+    }
+
+    #[test]
+    fn local_tick_interp_stair_and_uphill_steps_never_plunge_or_overshoot() {
+        // 1-tick 16u stair step at 250 Hz render / 125 Hz tick: eye Z must stay continuous at
+        // `alpha = 0` and glide monotonically upward over `STEP_TIME` (200 ms) while XY still
+        // interpolates smoothly across the 8 ms tick.
+        let mut interp = LocalTickInterp::default();
+        let mut view = ViewState::default();
+        let mut ps = PlayerState {
+            client_num: 1,
+            command_time: 1000,
+            origin: Vec3::new(0.0, 0.0, 0.0),
+            ..PlayerState::default()
+        };
+        let base = interp.sample(&ps, 1000, 0.0, 8, Vec3::ZERO, None, 0.0);
+        assert!((base.z - 0.0).abs() < 1e-4);
+
+        ps.command_time = 1008;
+        ps.origin = Vec3::new(2.5, 0.0, 16.0);
+        let (prev_origin, prev_cmd) = interp
+            .pre_step_origin(&ps, Vec3::ZERO, None)
+            .expect("cached origin");
+        assert_eq!(prev_cmd, 1000);
+        let dz = ps.origin.z - prev_origin.z;
+        let absorbed = view.on_step(dz, 1008, 0.25, false);
+        assert!((absorbed - 16.0).abs() < 1e-4);
+
+        let v0 = interp.sample(&ps, 1008, 0.25, 8, Vec3::ZERO, None, absorbed);
+        let eye0 = v0.z + view.step_and_land_offset_sub(1008, 0.25);
+        assert!(
+            eye0.abs() < 1e-4,
+            "step start must stay continuous at 0.0, got {eye0}"
+        );
+        // Horizontal motion still sub-tick blends (`alpha = 0.25 / 8`).
+        assert!(v0.x > 0.0 && v0.x < 0.2, "v0.x={}", v0.x);
+
+        let v1 = interp.sample(&ps, 1012, 0.25, 8, Vec3::ZERO, None, 0.0);
+        let eye1 = v1.z + view.step_and_land_offset_sub(1012, 0.25);
+        assert!((eye1 - 0.32).abs() < 1e-3, "4 ms later eye1={eye1}");
+
+        // 2-tick catch-up frame (60 Hz render / 125 Hz tick): stepping up 16u over 16 ms must not
+        // plunge or overshoot `curr_origin.z`.
+        let mut interp = LocalTickInterp::default();
+        let mut view = ViewState::default();
+        let mut ps = PlayerState {
+            client_num: 1,
+            command_time: 1000,
+            origin: Vec3::ZERO,
+            ..PlayerState::default()
+        };
+        let _ = interp.sample(&ps, 1000, 0.0, 8, Vec3::ZERO, None, 0.0);
+        ps.command_time = 1016;
+        ps.origin = Vec3::new(5.0, 0.0, 16.0);
+        let absorbed = view.on_step(16.0, 1016, 0.5, false);
+        let v = interp.sample(&ps, 1016, 0.5, 8, Vec3::ZERO, None, absorbed);
+        let eye = v.z + view.step_and_land_offset_sub(1016, 0.5);
+        assert!(
+            (v.z - 16.0).abs() < 1e-4 && eye.abs() < 1e-4,
+            "2-tick step v.z={} eye={eye}",
+            v.z
+        );
+
+        // Uphill `EV_STEP_4` seam with exact `dz = 2.2`: zero downward dip.
+        let mut interp = LocalTickInterp::default();
+        let mut view = ViewState::default();
+        let mut ps = PlayerState {
+            client_num: 1,
+            command_time: 1000,
+            origin: Vec3::new(0.0, 0.0, 10.0),
+            ..PlayerState::default()
+        };
+        let _ = interp.sample(&ps, 1000, 0.0, 8, Vec3::ZERO, None, 0.0);
+        ps.command_time = 1008;
+        ps.origin = Vec3::new(2.5, 0.0, 12.2);
+        let absorbed = view.on_step(2.2, 1008, 0.0, false);
+        let v = interp.sample(&ps, 1008, 0.0, 8, Vec3::ZERO, None, absorbed);
+        let eye = v.z + view.step_and_land_offset_sub(1008, 0.0);
+        assert!(
+            (eye - 10.0).abs() < 1e-4,
+            "uphill 2.2u seam must stay at 10.0 without dipping, got {eye}"
+        );
     }
 }
