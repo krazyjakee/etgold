@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! # Canonical viewpoints from the stock BSPs (intermission camera + a team spawn per map):
-//! cargo run -p etgold-client --example ab_diff -- viewpoints [--et-dir DIR] [--maps a,b] [--per-map N]
+//! cargo run -p etgold-client --example ab_diff -- viewpoints [--et-dir DIR] [--maps a,b] [--per-map N] [--neutral-spectator]
 //!   -> TSV: label  map  x,y,z  lx,ly,lz  pitch  yaw
 //!
 //! # Compare captures (manifest TSV: label  etgold_image  etl_image):
@@ -40,7 +40,9 @@ use glam::Vec3;
 use image::imageops::{self, FilterType};
 use image::{Rgb, RgbImage};
 
-const DEFAULT_MAPS: &[&str] = &["oasis", "goldrush", "radar", "fueldump", "battery"];
+const DEFAULT_MAPS: &[&str] = &[
+    "oasis", "goldrush", "radar", "fueldump", "battery", "railgun",
+];
 /// ETGold's startup `ClearColor` (`BG_DARK` `#131712`) in 8-bit sRGB.
 const CLEAR_COLOR_RGB: [u8; 3] = [0x13, 0x17, 0x12];
 /// Per-channel tolerance around [`CLEAR_COLOR_RGB`] to accommodate GPU rounding/gamma.
@@ -49,7 +51,7 @@ const CLEAR_COLOR_TOLERANCE: i16 = 12;
 fn usage() -> ExitCode {
     eprintln!(
         "usage:\n  \
-         ab_diff viewpoints [--et-dir DIR] [--maps a,b,..] [--per-map N]\n  \
+         ab_diff viewpoints [--et-dir DIR] [--maps a,b,..] [--per-map N] [--neutral-spectator]\n  \
          ab_diff diff MANIFEST.tsv --out DIR [--max-mae N] [--thumb WIDTH]\n  \
          ab_diff assert-not-blank PNG [--max-clear-frac 0.80]\n  \
          ab_diff assert-diff PNG_A PNG_B [--min-mae 0.5]\n  \
@@ -355,6 +357,7 @@ fn viewpoints(args: &[String]) -> ExitCode {
     let per_map: usize = flag(args, "--per-map")
         .and_then(|v| v.parse().ok())
         .unwrap_or(2);
+    let neutral_spectator = args.iter().any(|a| a == "--neutral-spectator");
     let vfs = match Vfs::mount(VfsConfig::new(&et_dir, &et_dir, "etmain")) {
         Ok(v) => v,
         Err(e) => {
@@ -373,11 +376,31 @@ fn viewpoints(args: &[String]) -> ExitCode {
             }
         };
         let mut views: Vec<(String, Vec3, f32, f32)> = Vec::new();
-        for e in &bsp.entities {
-            if e.classname() != Some("info_player_intermission") {
-                continue;
-            }
-            let Some(origin) = e.origin() else { continue };
+        let intermissions: Vec<&BspEntity> = bsp
+            .entities
+            .iter()
+            .filter(|e| e.classname() == Some("info_player_intermission") && e.origin().is_some())
+            .collect();
+        let picked_intermission = if neutral_spectator {
+            // In W:ET `FindIntermissionPoint`, spawnflags bit 1 = Axis win, bit 2 = Allies win,
+            // and spawnflags & 3 == 0 is the default neutral spectator/limbo camera.
+            intermissions
+                .iter()
+                .copied()
+                .find(|e| {
+                    let sf = e
+                        .get("spawnflags")
+                        .and_then(|v| v.trim().parse::<u32>().ok())
+                        .unwrap_or(0);
+                    sf & 3 == 0
+                })
+                .or_else(|| intermissions.first().copied())
+        } else {
+            intermissions.first().copied()
+        };
+        if let Some(e) = picked_intermission
+            && let Some(origin) = e.origin()
+        {
             let target = e
                 .get("target")
                 .and_then(|t| bsp.entities.iter().find(|o| o.get("targetname") == Some(t)))
@@ -392,7 +415,6 @@ fn viewpoints(args: &[String]) -> ExitCode {
                 None => entity_angles(e),
             };
             views.push(("intermission".to_owned(), origin, pitch, yaw));
-            break;
         }
         for class in [
             "team_CTF_redplayer",

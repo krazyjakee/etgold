@@ -1,0 +1,25 @@
+# Reproducible website gallery viewpoints for ETGold (`scripts/gallery/capture_gallery.sh`).
+#
+# Columns (tab-separated):
+#   id       Unique slug used for filenames (`<id>-etgold.webp`, `<id>-etlegacy.webp`).
+#   map      BSP map name (e.g. `oasis`, `goldrush`).
+#   title    Display title shown on the website gallery card.
+#   caption  Short description shown in the gallery card and lightbox.
+#   source   `spectator` (auto-extracted from the map's neutral `info_player_intermission`
+#            when running `--refresh-viewpoints`) or `custom` (preserved verbatim).
+#   cam_pos  Eye position `x,y,z` in id Tech 3 (ET) Z-up units.
+#   cam_look Look-at target `x,y,z` in ET Z-up units, or `-` to derive from `pitch` & `yaw`.
+#   pitch    Quake pitch in degrees (positive = looking down).
+#   yaw      Quake yaw in degrees (0 = +X, 90 = +Y).
+#
+# To add a new notable place, append a row with `source` set to `custom` (you can grab
+# coordinates in-game with `/viewpos` and set `cam_look` to `-`), then re-run:
+#   scripts/gallery/capture_gallery.sh --site-dir <gh-pages-worktree>
+#
+# id	map	title	caption	source	cam_pos	cam_look	pitch	yaw
+oasis	oasis	Siwa Oasis	Default spectator overlook of the Old City courtyard.	spectator	2656.0,7841.0,-214.0	2725.5,7600.3,-266.8	11.9	-73.9
+goldrush	goldrush	Gold Rush	Default spectator camera facing the Axis bank courtyard.	spectator	2000.0,-664.0,-288.0	1868.9,-883.5,-301.1	2.9	-120.8
+radar	radar	Würzburg Radar	Default spectator overlook above the rain-soaked radar compound.	spectator	-1008.0,-1424.0,1800.0	-1028.1,-1677.4,1769.8	6.8	-94.5
+fueldump	fueldump	Fuel Dump	Default spectator overlook toward the snowy fuel depot valley.	spectator	-8960.0,-4608.0,352.0	-9141.0,-4789.0,352.0	0.0	225.0
+battery	battery	Seawall Battery	Default spectator view from the beach looking up at the coastal bunker.	spectator	2392.0,648.0,208.0	2462.3,416.0,290.3	-18.7	-73.1
+railgun	railgun	Rail Gun	Default spectator overlook of the alpine railway gun yard.	spectator	683.0,5813.0,629.0	862.5,5639.7,571.7	12.9	-44.0
