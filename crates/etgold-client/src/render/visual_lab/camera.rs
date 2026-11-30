@@ -452,7 +452,7 @@ pub fn apply_visual_lab_camera_system(
         false
     };
 
-    let has_water = runtime.water_batches > 0;
+    let has_water = runtime.water_surface_batches > 0;
     let state_key = (
         eff,
         settings.preset,

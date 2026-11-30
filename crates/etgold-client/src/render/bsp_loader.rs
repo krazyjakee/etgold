@@ -4389,6 +4389,7 @@ pub fn handle_load_map_requests_system(
 
     let Some(task) = params.map_load.task.as_mut() else {
         return;
+    water_surface_batches: usize,
     };
     let Some(result) = bevy::tasks::futures::check_ready(task) else {
         return;
@@ -4927,7 +4928,9 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
             && def.is_some_and(|def| {
                 (compute_exp_meta_flags(def, has_lightmap, None) & Q3_META_ALLOW_FOLIAGE_SWAY) != 0
             });
-        let is_water = !has_deform && def.is_some_and(|def| def.pbr_hint.is_water);
+        let shades_as_water = def.is_some_and(|def| def.pbr_hint.is_water);
+        water_surface_batches += usize::from(shades_as_water);
+        let is_water = !has_deform && shades_as_water;
         if is_water && water_tessellation_tier > 0 && remaining_water_verts >= 3 {
             // Visual-only horizontal water subdivision (#308); ClipMap is never touched.
             let added = subdivide_horizontal_water_mesh(
@@ -4936,6 +4939,9 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
                     normals: &mut builder.normals,
                     uv0s: &mut builder.uv0s,
                     uv1s: &mut builder.uv1s,
+    // Every water-shaded batch, including `deformVertexes` oceans (Battery `ocean_*`) and angled
+    // surfaces that never get wave geometry: these still need the depth prepass for shorelines.
+    let mut water_surface_batches = 0usize;
                     colors: &mut builder.colors,
                     tangents: &mut builder.tangents,
                     indices: &mut builder.indices,
@@ -5757,6 +5763,7 @@ fn commit_prepared_map(prepared: PreparedMap, params: &mut MapLoaderParams) {
         weapons,
         prefetched_gamemodels,
         script_initial_state,
+        water_surface_batches,
         stream_bounds,
     } = prepared;
     let tinted_glass_surfaces = tinted_glass.surface_count;
@@ -5793,6 +5800,7 @@ fn commit_prepared_map(prepared: PreparedMap, params: &mut MapLoaderParams) {
 
     let mut material_cache: HashMap<(usize, bool, Option<usize>), Handle<Q3EnhancedMaterial>> =
         HashMap::new();
+        water_surface_batches,
     let texture_cache = &mut *params.texture_cache;
     let image_assets = &mut *params.images;
     let materials = &mut *params.materials;
@@ -6083,6 +6091,7 @@ pub fn evict_stale_map_textures_system(
     if let Some(evicted) = texture_cache.tick_eviction()
         && evicted > 0
     {
+        rt.water_surface_batches = water_surface_batches;
         tracing::debug!(
             evicted,
             remaining = texture_cache.len(),

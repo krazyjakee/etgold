@@ -105,6 +105,9 @@ pub struct VisualLabRuntimeAssets {
     pub water_subdivided_vertices: usize,
     /// `#308`: Number of horizontal water batches on the current map.
     pub water_batches: usize,
+    /// Number of water-shaded world batches of any kind on the current map, including
+    /// `deformVertexes` oceans that never get wave geometry (drives the water `DepthPrepass`).
+    pub water_surface_batches: usize,
     /// `#309`: Eligible `AlphaMode::Mask` world batches on the current map.
     pub alpha_shadow_batches: usize,
     /// `#309`: Currently shadow-casting `AlphaMode::Mask` world batches.
@@ -150,6 +153,7 @@ impl Default for VisualLabRuntimeAssets {
             world_extents_bevy: Vec3::splat(4096.0),
             water_subdivided_vertices: 0,
             water_batches: 0,
+            water_surface_batches: 0,
             alpha_shadow_batches: 0,
             alpha_shadow_active: 0,
             volumetric_local_lights_active: 0,
