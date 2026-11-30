@@ -135,6 +135,25 @@ pub const Q3_FLAG_ADDITIVE_FOG: u32 = 1 << 29;
 /// promoted to `AlphaMode::Blend` and its final coverage alpha comes from the composited overlay
 /// layers rather than Stage 0's alpha.
 pub const Q3_FLAG_LAYER_COVERAGE: u32 = 1 << 30;
+/// Uniform flag: surface receives ET's global display-space, view-forward-Z fog blend in
+/// `q3_enhanced.wgsl` (for BSP `_fog` `fogParms`, `fogvars`, `CS_FOGVARS`, `CS_GLOBALFOGVARS`,
+/// and underwater fog, #1). `StandardMaterial::fog_enabled` is kept `false` on
+/// [`Q3EnhancedMaterial`] so Bevy's `main_pass_post_lighting_processing` never double-applies
+/// linear radial `DistanceFog`.
+pub const Q3_FLAG_GLOBAL_FOG: u32 = 1 << 31;
+
+/// Water shader diagnostic view mode packed into `Q3EnhancedUniform::fog_info.w`: full shading.
+pub const Q3_WATER_DEBUG_NONE: u32 = 0;
+/// Water shader diagnostic view mode (`fog_info.w`): isolated water body (refraction + scatter +
+/// authored sea layer).
+pub const Q3_WATER_DEBUG_BODY: u32 = 1;
+/// Water shader diagnostic view mode (`fog_info.w`): isolated reflection (Fresnel + SSR/sky +
+/// specular).
+pub const Q3_WATER_DEBUG_REFLECTION: u32 = 2;
+/// Water shader diagnostic view mode (`fog_info.w`): optical/vertical depth heatmap.
+pub const Q3_WATER_DEBUG_DEPTH: u32 = 3;
+/// Water shader diagnostic view mode (`fog_info.w`): shoreline contact foam mask & colour.
+pub const Q3_WATER_DEBUG_FOAM: u32 = 4;
 
 /// `glPolygonOffset` factor equivalent: wgpu's `slope_scale` multiplies the same per-pixel depth
 /// slope as GL's factor. Reverse-Z flips the sign (positive = toward the camera).
@@ -415,7 +434,7 @@ pub struct Q3EnhancedUniform {
     pub stage_ext: [Q3StageExtUniform; Q3_MAX_STAGE_LAYERS + 1],
     /// `x`: active [`Self::fog_volumes`] count, `y`: volume set generation,
     /// `z`: camera submersion medium (`0` = air, `1` = water, `2` = slime, `3` = lava),
-    /// `w`: reserved.
+    /// `w`: water diagnostic view mode ([`Q3_WATER_DEBUG_NONE`]..=[`Q3_WATER_DEBUG_FOAM`]).
     pub fog_info: UVec4,
     /// Localized fog volumes of the map (only read under [`Q3_FLAG_FOG_PASS`]).
     pub fog_volumes: [Q3FogVolumeUniform; Q3_MAX_FOG_VOLUMES],
@@ -1726,7 +1745,8 @@ pub fn extract_q3_uniform(
     if receives_fog_pass(shader) {
         u.flags |= Q3_FLAG_FOG_PASS;
     }
-    if is_fog_only_shader(shader) {
+    let fog_only = is_fog_only_shader(shader);
+    if fog_only {
         u.flags |= Q3_FLAG_FOG_ONLY;
     }
 
@@ -1745,8 +1765,12 @@ pub fn extract_q3_uniform(
     if matches!(alpha_mode, AlphaMode::Mask(_)) {
         u.flags |= Q3_FLAG_ALPHA_MASK;
     }
-    if alpha_mode == AlphaMode::Add && shader_uses_global_fog(shader) {
-        u.flags |= Q3_FLAG_ADDITIVE_FOG;
+    if shader_uses_global_fog(shader) && !fog_only {
+        if alpha_mode == AlphaMode::Add {
+            u.flags |= Q3_FLAG_ADDITIVE_FOG;
+        } else if !matches!(alpha_mode, AlphaMode::Multiply) {
+            u.flags |= Q3_FLAG_GLOBAL_FOG;
+        }
     }
     if has_alpha_blend_overlay_after_additive_base(shader) {
         u.flags |= Q3_FLAG_LAYER_COVERAGE;
@@ -1913,9 +1937,17 @@ pub const fn with_et_gamma_light(flags: u32, preset: VisualPreset) -> u32 {
 /// [`update_q3_materials_system`] keeps the flags in sync with live preset / gamma changes.
 #[must_use]
 pub fn plain_q3_material(base: StandardMaterial, settings: &RenderSettings) -> Q3EnhancedMaterial {
+    let mut base_flags = 0u32;
+    if base.fog_enabled {
+        if base.alpha_mode == AlphaMode::Add {
+            base_flags |= Q3_FLAG_ADDITIVE_FOG;
+        } else if !matches!(base.alpha_mode, AlphaMode::Multiply) {
+            base_flags |= Q3_FLAG_GLOBAL_FOG;
+        }
+    }
     let params = Q3EnhancedUniform {
         runtime: Vec4::new(-1.0, 1.0, settings.water_quality(), 1.0),
-        flags: preset_shader_flags(0, settings),
+        flags: preset_shader_flags(base_flags, settings),
         light_params: Vec4::new(settings.lightmap_exposure(), 0.0, 0.0, 0.0),
         exp_info: UVec4::new(0, Q3_SURF_NEUTRAL, Q3_META_IS_DYNAMIC_MODEL, 0),
         ..Default::default()
@@ -1923,6 +1955,7 @@ pub fn plain_q3_material(base: StandardMaterial, settings: &RenderSettings) -> Q
     ExtendedMaterial {
         base: StandardMaterial {
             lightmap_exposure: settings.lightmap_exposure(),
+            fog_enabled: false,
             ..base
         },
         extension: Q3EnhancedExtension {
@@ -2240,12 +2273,12 @@ pub fn build_q3_enhanced_material(inputs: Q3MaterialBuildInputs<'_>) -> Q3Enhanc
         alpha_mode,
         depth_bias,
         lightmap_exposure: inputs.settings.lightmap_exposure(),
-        // Fog colour mixed into an additive or multiply blend would brighten black edges (turning
-        // distant light beams into solid fog-coloured boxes) or tint the framebuffer. Additive
-        // surfaces attenuate toward black in-shader via `Q3_FLAG_ADDITIVE_FOG` instead.
-        fog_enabled: shader_uses_global_fog(inputs.shader)
-            && !matches!(alpha_mode, AlphaMode::Add | AlphaMode::Multiply)
-            && !fog_only,
+        // Keep Bevy's linear radial `DistanceFog` disabled on `Q3EnhancedMaterial` so
+        // `main_pass_post_lighting_processing` never double-fogs; `q3_enhanced.wgsl` blends
+        // global fog in display (sRGB gamma) space with view-forward Z depth via
+        // `Q3_FLAG_GLOBAL_FOG` (and black attenuation on additive stages via
+        // `Q3_FLAG_ADDITIVE_FOG`, #1).
+        fog_enabled: false,
         unlit,
         ..default()
     };
@@ -2958,6 +2991,363 @@ pub fn brush_fog(volumes: &[Q3FogVolumeUniform], pos: Vec3, eye: Vec3, forward: 
     Vec4::ZERO
 }
 
+/// CPU mirror of `q3_hash21` in `q3_enhanced.wgsl` (WGSL `fract(x) = x - floor(x)`).
+#[inline]
+#[must_use]
+fn q3_hash21_cpu(p: Vec2) -> f32 {
+    let fract = |v: f32| v - v.floor();
+    let p3 = Vec3::new(
+        fract(p.x * 0.1031),
+        fract(p.y * 0.1031),
+        fract(p.x * 0.1031),
+    );
+    let d = p3.dot(Vec3::new(p3.y, p3.z, p3.x) + Vec3::splat(33.33));
+    fract((p3.x + p3.y) * d)
+}
+
+/// CPU mirror of `q3_noise2` in `q3_enhanced.wgsl`.
+#[inline]
+#[must_use]
+fn q3_noise2_cpu(p: Vec2) -> f32 {
+    let i = p.floor();
+    let f = p - i;
+    let u = f * f * (Vec2::splat(3.0) - 2.0 * f);
+    let a = q3_hash21_cpu(i);
+    let b = q3_hash21_cpu(i + Vec2::X);
+    let c = q3_hash21_cpu(i + Vec2::Y);
+    let d = q3_hash21_cpu(i + Vec2::ONE);
+    a.lerp(b, u.x).lerp(c.lerp(d, u.x), u.y)
+}
+
+/// CPU mirror of `q3_water_fbm` in `q3_enhanced.wgsl`.
+#[must_use]
+fn q3_water_fbm_cpu(mut p: Vec2) -> f32 {
+    let mut acc = 0.0_f32;
+    let mut amp = 0.55_f32;
+    for _ in 0..3 {
+        acc += q3_noise2_cpu(p) * amp;
+        let rx = 0.8 * p.x + 0.6 * p.y;
+        let ry = -0.6 * p.x + 0.8 * p.y;
+        p = Vec2::new(rx, ry) * 2.07 + Vec2::new(17.3, 9.2);
+        amp *= 0.48;
+    }
+    acc.clamp(0.0, 1.0)
+}
+
+/// Smooth Hermite interpolation mirroring WGSL `smoothstep`.
+#[inline]
+#[must_use]
+fn smoothstep_cpu(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0).max(1e-6)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// CPU mirror of `Q3WaterWaveSample` in `q3_enhanced.wgsl` (#5).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WaterWaveSampleCpu {
+    /// Analytical horizontal wave slope `(dh/dx, dh/dz)`.
+    pub slope: Vec2,
+    /// Normalized wave height in `[0, 1]`.
+    pub height: f32,
+    /// Wave crest factor in `[0, 1]`.
+    pub crest: f32,
+}
+
+/// CPU mirror of `sample_water_waves` in `q3_enhanced.wgsl` (#5): multi-scale world-space domain
+/// warping before octave 0, cross-directional swell breakup, and relaxed mid-range distance AA.
+#[must_use]
+pub fn sample_water_waves_cpu(
+    world_xz: Vec2,
+    time_sec: f32,
+    quality: f32,
+    cam_dist: f32,
+    flow: Vec2,
+    exp_waves: bool,
+) -> WaterWaveSampleCpu {
+    let flow_len = flow.length();
+    let flow_dir = if flow_len > 0.02 {
+        flow / flow_len.max(1e-4)
+    } else {
+        Vec2::new(0.84, 0.54)
+    };
+    let advect = flow_dir * (flow_len * 36.0).min(28.0) * time_sec;
+    let p_base = world_xz - advect;
+
+    let warp_t = time_sec * 0.14;
+    let macro_p = p_base * 0.0042;
+    let warp_macro = Vec2::new(
+        q3_noise2_cpu(macro_p + Vec2::new(warp_t, -warp_t * 0.7)) - 0.5,
+        q3_noise2_cpu(macro_p + Vec2::new(19.7 - warp_t * 0.6, 7.3 + warp_t * 0.9)) - 0.5,
+    ) * 68.0;
+    let mid_p = p_base * 0.0135;
+    let warp_mid = Vec2::new(
+        q3_noise2_cpu(mid_p + Vec2::new(-warp_t * 1.3, warp_t * 1.1)) - 0.5,
+        q3_noise2_cpu(mid_p + Vec2::new(5.9 + warp_t * 1.2, 23.1 - warp_t * 0.8)) - 0.5,
+    ) * 24.0;
+    let p = p_base + warp_macro + warp_mid;
+
+    const DIRS: [Vec2; 7] = [
+        Vec2::new(0.866, 0.500),
+        Vec2::new(-0.574, 0.819),
+        Vec2::new(0.259, -0.966),
+        Vec2::new(-0.927, -0.375),
+        Vec2::new(0.731, -0.682),
+        Vec2::new(-0.342, 0.940),
+        Vec2::new(0.978, 0.208),
+    ];
+    const FREQS: [f32; 7] = [0.019, 0.031, 0.050, 0.082, 0.132, 0.215, 0.345];
+    const SPEEDS: [f32; 7] = [1.25, 1.68, 2.15, 2.74, 3.42, 4.18, 5.10];
+    const AMPS: [f32; 7] = [0.082, 0.080, 0.074, 0.064, 0.050, 0.036, 0.024];
+
+    let octaves = if quality >= 0.75 { 7 } else { 5 };
+    let exp_boost = if exp_waves { 1.22 } else { 1.0 };
+
+    let mut slope = Vec2::ZERO;
+    let mut height = 0.0_f32;
+    let mut weight_sum = 0.0_f32;
+    let mut domain_warp = Vec2::ZERO;
+
+    for i in 0..octaves {
+        let d = DIRS[i];
+        let perp = Vec2::new(-d.y, d.x);
+        let f = FREQS[i];
+        let dist_aa = 1.0 / (1.0 + cam_dist * f * 0.0038);
+        let env_p = p_base * (f * 0.32)
+            + Vec2::new(i as f32 * 11.3, i as f32 * 5.7)
+            + perp * (time_sec * 0.18);
+        let group_env = 0.55 + 0.90 * q3_noise2_cpu(env_p);
+        let phase = (p + domain_warp).dot(d) * f + time_sec * SPEEDS[i] + i as f32 * 1.91;
+        let (s, c) = phase.sin_cos();
+
+        let u = (0.5 + 0.5 * s).max(1e-4);
+        let sharp = u.powf(1.5);
+        let dsharp_du = 1.5 * u.sqrt();
+        let a = AMPS[i] * dist_aa * exp_boost * group_env;
+
+        let grad = c * dsharp_du * a;
+        slope += d * grad;
+        height += (sharp * 2.0 - 1.0) * a;
+        weight_sum += a;
+
+        domain_warp += (d * (c * 14.0) + perp * (s * 16.0)) * dist_aa;
+    }
+
+    let norm_h = ((height / weight_sum.max(1e-4)) * 0.5 + 0.5).clamp(0.0, 1.0);
+    let crest = smoothstep_cpu(0.58, 0.96, norm_h);
+    WaterWaveSampleCpu {
+        slope: slope * 0.78_f32.lerp(1.15, quality),
+        height: norm_h,
+        crest,
+    }
+}
+
+/// Inputs to [`evaluate_water_shading_breakdown`]: a deterministic CPU mirror of `water_hq_active`
+/// in `q3_enhanced.wgsl` separating body, reflection, depth, and foam contributions (#5).
+#[derive(Debug, Clone, Copy)]
+pub struct WaterShadingInputs {
+    /// World XZ coordinate of the water fragment (Bevy space).
+    pub world_xz: Vec2,
+    /// Shader clock in seconds.
+    pub time_sec: f32,
+    /// Active water quality in `0..=1`.
+    pub water_quality: f32,
+    /// Camera distance to water fragment.
+    pub cam_dist: f32,
+    /// View direction from fragment toward camera (unit Bevy Y-up vector).
+    pub view_dir: Vec3,
+    /// Authored composited water RGBA (linear RGB, coverage alpha).
+    pub authored_albedo: Vec4,
+    /// `Q3EnhancedUniform::water_tint` (`rgb` tint, `w` Fresnel scale).
+    pub water_tint: Vec4,
+    /// Whether the water shader uses `Q3_FLAG_LAYER_COVERAGE` (e.g. Battery `ocean_*`).
+    pub is_layered_ocean: bool,
+    /// Refracted underwater background colour (post-exposure linear).
+    pub refracted_bg: Vec3,
+    /// Optical ray depth along refracted view (Quake units).
+    pub optical_depth: f32,
+    /// Vertical water depth above seabed (Quake units).
+    pub vertical_depth: f32,
+    /// Active `waterfogvars` tint (`rgb` linear, `w` > 0.01 when valid).
+    pub water_fog: Vec4,
+    /// Post-exposure `GlobalAmbientLight` linear RGB.
+    pub ambient_lin: Vec3,
+    /// Post-exposure primary directional sun linear RGB (before `0.18 * ndl` scale).
+    pub sun_color_lin: Vec3,
+    /// Normalized direction toward primary sun (Bevy Y-up).
+    pub sun_dir: Vec3,
+    /// Optional active distance fog colour (linear RGB) and alpha (`0` when fog is off).
+    pub map_fog_linear: Option<Vec4>,
+    /// Optional Visual Lab sky probe tint (linear RGB).
+    pub ibl_sky_tint: Option<Vec3>,
+    /// Depth absorption scale (`exp_wind.w`, `0` uses default `0.0135`).
+    pub depth_absorption_scale: f32,
+}
+
+/// Separated water shading contributions returned by [`evaluate_water_shading_breakdown`] (#5).
+#[derive(Debug, Clone, Copy)]
+pub struct WaterShadingBreakdown {
+    /// Water body contribution (refraction + Beer-Lambert scatter + authored sea layer, linear).
+    pub body: Vec3,
+    /// Sky/horizon reflection contribution (`refl_color * fresnel`, linear).
+    pub reflection: Vec3,
+    /// Calibrated dielectric Fresnel weight in `[0.02, 0.62]`.
+    pub fresnel: f32,
+    /// Beer-Lambert optical transmittance `(r, g, b)` at `optical_depth`.
+    pub depth_transmittance: Vec3,
+    /// Shoreline contact foam blend factor in `[0, 0.58]`.
+    pub foam_amount: f32,
+    /// Overcast-calibrated shoreline foam colour (linear).
+    pub foam_color: Vec3,
+    /// Final composited water colour (linear, before distance fog).
+    pub final_linear: Vec3,
+    /// Final composited water colour encoded to display sRGB (`0..=1`, before distance fog).
+    pub final_srgb: Vec3,
+}
+
+/// Evaluates the separated body / reflection / depth / foam breakdown matching `water_hq_active`
+/// in `q3_enhanced.wgsl` (#5).
+#[must_use]
+pub fn evaluate_water_shading_breakdown(inputs: &WaterShadingInputs) -> WaterShadingBreakdown {
+    let ws = sample_water_waves_cpu(
+        inputs.world_xz,
+        inputs.time_sec,
+        inputs.water_quality,
+        inputs.cam_dist,
+        Vec2::ZERO,
+        false,
+    );
+    let n = Vec3::new(ws.slope.x, 1.0, ws.slope.y).normalize_or(Vec3::Y);
+    let v = inputs.view_dir.normalize_or(Vec3::Y);
+
+    let amb_lin = inputs
+        .ambient_lin
+        .clamp(Vec3::splat(0.02), Vec3::splat(1.5));
+    let sun_dir = inputs.sun_dir.normalize_or(Vec3::Y);
+    let sun_ndl = n.dot(sun_dir).max(0.12);
+    let sun_lin = (inputs.sun_color_lin * 0.18 * sun_ndl).clamp(Vec3::ZERO, Vec3::splat(1.1));
+    let illum = (amb_lin * 0.30 + sun_lin).clamp(Vec3::splat(0.04), Vec3::splat(0.95));
+
+    let authored_tint =
+        inputs.authored_albedo.truncate() * Vec3::ONE.lerp(inputs.water_tint.truncate(), 0.28);
+    let default_deep = Vec3::new(0.016, 0.036, 0.048).lerp(authored_tint * 0.72, 0.72);
+    let deep_albedo = if inputs.water_fog.w >= 0.01 {
+        (inputs.water_fog.truncate() * 0.58).lerp(authored_tint * 0.55, 0.35)
+    } else {
+        default_deep
+    };
+    let authored_lum = inputs
+        .authored_albedo
+        .truncate()
+        .dot(Vec3::new(0.2126, 0.7152, 0.0722));
+    let wave_shade =
+        0.74_f32.lerp(1.24, ws.height) * 0.86_f32.lerp(1.16, (authored_lum * 6.0).clamp(0.0, 1.0));
+    let deep_scatter =
+        deep_albedo * (illum * 0.90).clamp(Vec3::splat(0.05), Vec3::splat(0.85)) * wave_shade;
+    let depth_k = if inputs.depth_absorption_scale > 0.001 {
+        inputs.depth_absorption_scale.max(0.005) * 1.15
+    } else {
+        0.0135
+    };
+    let sigma = Vec3::new(1.75, 0.96, 0.68) * depth_k;
+    let transmittance = Vec3::new(
+        (-inputs.optical_depth * sigma.x).exp(),
+        (-inputs.optical_depth * sigma.y).exp(),
+        (-inputs.optical_depth * sigma.z).exp(),
+    );
+    let mut body = inputs.refracted_bg * transmittance + deep_scatter * (Vec3::ONE - transmittance);
+    let authored_illum = (illum * 1.05).clamp(Vec3::splat(0.18), Vec3::splat(1.05));
+    let authored_layer = authored_tint * authored_illum * 0.84_f32.lerp(1.16, ws.height);
+    let depth_authored_ramp = smoothstep_cpu(4.0, 40.0, inputs.optical_depth);
+    let base_authored_w = if inputs.is_layered_ocean || inputs.authored_albedo.w >= 0.72 {
+        0.54
+    } else {
+        0.28
+    };
+    let authored_mix =
+        (base_authored_w * 0.45_f32.lerp(1.0, depth_authored_ramp)).clamp(0.12, 0.58);
+    body = body.lerp(authored_layer, authored_mix);
+
+    let n_dot_v = n.dot(v).clamp(0.0, 1.0);
+    let grazing_cap = 0.62_f32.lerp(0.48, (inputs.cam_dist / 2400.0).clamp(0.0, 1.0));
+    let fresnel =
+        ((0.02 + 0.72 * (1.0 - n_dot_v).powf(4.2)) * inputs.water_tint.w).clamp(0.02, grazing_cap);
+
+    let mut refl_dir = -v - 2.0 * (-v).dot(n) * n;
+    refl_dir.y = refl_dir.y.max(0.015);
+    refl_dir = refl_dir.normalize_or(Vec3::Y);
+
+    let elev = refl_dir.y.clamp(0.0, 1.0);
+    let base_sky =
+        (amb_lin * Vec3::new(0.11, 0.14, 0.18)).clamp(Vec3::splat(0.02), Vec3::splat(0.16));
+    let mut horizon = base_sky * Vec3::new(1.06, 1.08, 1.10);
+    let mut zenith = base_sky * Vec3::new(0.54, 0.64, 0.82);
+    if let Some(ibl) = inputs.ibl_sky_tint {
+        let ibl_tint = (ibl * 0.90).clamp(Vec3::splat(0.02), Vec3::splat(0.36));
+        horizon = horizon.lerp(ibl_tint * Vec3::new(0.88, 0.93, 1.00), 0.65);
+        zenith = zenith.lerp(ibl_tint * Vec3::new(0.50, 0.60, 0.78), 0.72);
+    }
+    if let Some(fog_lin) = inputs.map_fog_linear
+        && fog_lin.w > 0.0
+    {
+        let fog_horizon = (fog_lin.truncate() * 0.65).clamp(Vec3::splat(0.02), Vec3::splat(0.22));
+        let fog_mix = 0.42 * fog_lin.w;
+        horizon = horizon.lerp(fog_horizon, fog_mix);
+        zenith = zenith.lerp(fog_horizon * Vec3::new(0.56, 0.64, 0.78), fog_mix * 0.40);
+    }
+    let cloud_uv = Vec2::new(refl_dir.x, refl_dir.z) / (elev + 0.28).max(0.28) * 0.85;
+    let cloud_var =
+        q3_noise2_cpu(cloud_uv) * 0.65 + q3_noise2_cpu(cloud_uv * 2.3 + Vec2::new(4.7, 9.1)) * 0.35;
+    let cloud_shade = 0.78_f32.lerp(1.16, cloud_var);
+    let mut sky_fb = horizon.lerp(zenith, elev.powf(0.52)) * cloud_shade;
+    let sun_align = refl_dir.dot(sun_dir).max(0.0);
+    let sun_glow_col = (inputs.sun_color_lin * 0.22).clamp(Vec3::ZERO, Vec3::splat(1.4));
+    sky_fb += sun_glow_col * sun_align.powf(14.0) * 0.38;
+    sky_fb *= 0.82_f32.lerp(
+        1.18,
+        (0.5 + ws.slope.dot(Vec2::splat(0.7)) * 1.4).clamp(0.0, 1.0),
+    );
+
+    let reflection = sky_fb * fresnel;
+    let mut col = body.lerp(sky_fb, fresnel);
+
+    let shore_depth = inputs.optical_depth.min(inputs.vertical_depth * 1.25);
+    let f_warp = Vec2::new(
+        q3_water_fbm_cpu(
+            inputs.world_xz * 0.028 + Vec2::new(inputs.time_sec * 0.07, -inputs.time_sec * 0.05),
+        ) - 0.5,
+        q3_water_fbm_cpu(
+            inputs.world_xz * 0.028
+                + Vec2::new(11.4 - inputs.time_sec * 0.06, 6.2 + inputs.time_sec * 0.08),
+        ) - 0.5,
+    ) * 10.0;
+    let fp = inputs.world_xz + f_warp;
+    let foam_macro =
+        q3_water_fbm_cpu(fp * 0.045 + Vec2::new(inputs.time_sec * 0.11, -inputs.time_sec * 0.09));
+    let foam_detail =
+        q3_water_fbm_cpu(fp * 0.17 - Vec2::new(inputs.time_sec * 0.16, inputs.time_sec * 0.13));
+    let lacy = foam_macro * 0.52 + foam_detail * 0.48;
+    let contact_width = 2.5_f32.lerp(8.0, foam_macro);
+    let contact_mask =
+        (1.0 - smoothstep_cpu(0.4, contact_width, shore_depth)) * smoothstep_cpu(0.36, 0.72, lacy);
+    let meniscus =
+        (1.0 - smoothstep_cpu(0.2, 3.5, shore_depth)) * smoothstep_cpu(0.28, 0.62, foam_detail);
+    let foam_amount = (contact_mask * 0.62 + meniscus * 0.32).clamp(0.0, 0.58);
+    let foam_color =
+        Vec3::new(0.76, 0.81, 0.86) * (illum * 0.72).clamp(Vec3::splat(0.08), Vec3::splat(0.45));
+    col = col.lerp(foam_color, foam_amount);
+
+    WaterShadingBreakdown {
+        body,
+        reflection,
+        fresnel,
+        depth_transmittance: transmittance,
+        foam_amount,
+        foam_color,
+        final_linear: col,
+        final_srgb: super::fog::srgb_encode_vec3(col),
+    }
+}
+
 /// Map- / cvar-wide uniforms every [`Q3EnhancedMaterial`] carries: the localized fog volumes
 /// (#279), the `r_overBrightBits` display gain (#285), and the camera's active liquid medium.
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -2997,13 +3387,17 @@ impl Q3SharedUniforms {
     /// Whether `params` is out of date.
     #[must_use]
     pub fn needs_update(&self, params: &Q3EnhancedUniform) -> bool {
-        params.fog_info != self.fog_info_for(params.flags)
+        params.fog_info.truncate() != self.fog_info_for(params.flags).truncate()
             || params.light_params.z != self.overbright_bits
     }
 
-    /// Writes the shared values into `params`.
+    /// Writes the shared values into `params`, preserving any per-material water diagnostic mode
+    /// in `fog_info.w`.
     pub fn apply(&self, params: &mut Q3EnhancedUniform) {
-        let target_fog_info = self.fog_info_for(params.flags);
+        let target_fog_info = self
+            .fog_info_for(params.flags)
+            .truncate()
+            .extend(params.fog_info.w);
         if params.fog_info != target_fog_info {
             let volumes_changed =
                 params.fog_info.x != target_fog_info.x || params.fog_info.y != target_fog_info.y;
@@ -4377,9 +4771,15 @@ mod tests {
             mat.extension.params.exp_info.z & Q3_META_IS_DYNAMIC_MODEL,
             0
         );
+        assert!(
+            !mat.base.fog_enabled,
+            "Q3EnhancedMaterial delegates global fog to display-space q3_enhanced.wgsl"
+        );
+        assert_ne!(mat.extension.params.flags & Q3_FLAG_GLOBAL_FOG, 0);
 
         let enhanced = plain_q3_material(base, &RenderSettings::default());
         assert_eq!(enhanced.extension.params.flags & Q3_FLAG_SDR_GRADING, 0);
+        assert_ne!(enhanced.extension.params.flags & Q3_FLAG_GLOBAL_FOG, 0);
         assert_eq!(Q3EnhancedKey::from(&enhanced.extension).bits, 0);
     }
 
@@ -4733,7 +5133,21 @@ mod tests {
 
         let puddle = lib.get("textures/radar/road_puddle1").expect("puddle");
         assert!(!puddle.pbr_hint.is_water);
+        assert!(
+            !puddle.pbr_hint.is_emissive,
+            "pre-mask additive specular puddle must not be classified as emissive (#2)"
+        );
         assert_eq!(map_alpha_mode(puddle), AlphaMode::Opaque);
+        let puddle_mat = build_test_material(puddle, true, &settings);
+        assert_eq!(
+            puddle_mat.base.emissive,
+            LinearRgba::BLACK,
+            "pre-mask additive specular puddle must have zero emissive radiance (#2)"
+        );
+        assert!(
+            puddle_mat.base.emissive_texture.is_none(),
+            "pre-mask additive specular puddle must not bind Stage 0 as emissive_texture (#2)"
+        );
         let u = extract_q3_uniform(puddle, true, &settings);
         assert_eq!(u.flags & Q3_FLAG_IS_WATER, 0);
         assert_eq!(u.light_params.y, 2.0);
@@ -4911,14 +5325,22 @@ mod tests {
         assert_eq!(wall.extension.params.fog_info.x, 0);
         assert_eq!(key_of(&wall), Q3EnhancedKey::default());
 
-        // Global (distance) fog: `nofog` shaders are fogged only through `fog on` stages.
+        // Global (distance) fog: `nofog` shaders are fogged only through `fog on` stages,
+        // routed through `Q3_FLAG_GLOBAL_FOG` with Bevy's `fog_enabled` disabled (#1).
         assert!(shader_uses_global_fog(get("textures/test/wall")));
         assert!(!shader_uses_global_fog(get("textures/test/nofog_wall")));
         assert!(shader_uses_global_fog(get("textures/test/nofog_water")));
+        assert!(!wall.base.fog_enabled);
+        assert_ne!(wall.extension.params.flags & Q3_FLAG_GLOBAL_FOG, 0);
         let water = build_test_material(get("textures/test/nofog_water"), false, &settings);
-        assert!(water.base.fog_enabled);
+        assert!(!water.base.fog_enabled);
+        assert_ne!(water.extension.params.flags & Q3_FLAG_GLOBAL_FOG, 0);
         let nofog = build_test_material(get("textures/test/nofog_wall"), false, &settings);
         assert!(!nofog.base.fog_enabled);
+        assert_eq!(nofog.extension.params.flags & Q3_FLAG_GLOBAL_FOG, 0);
+        let fog_only_mat = build_test_material(get("textures/test/fog_canal"), false, &settings);
+        assert!(!fog_only_mat.base.fog_enabled);
+        assert_eq!(fog_only_mat.extension.params.flags & Q3_FLAG_GLOBAL_FOG, 0);
     }
 
     #[test]
@@ -5175,6 +5597,7 @@ mod tests {
             ("Q3_FLAG_FOG_ONLY", Q3_FLAG_FOG_ONLY),
             ("Q3_FLAG_ADDITIVE_FOG", Q3_FLAG_ADDITIVE_FOG),
             ("Q3_FLAG_LAYER_COVERAGE", Q3_FLAG_LAYER_COVERAGE),
+            ("Q3_FLAG_GLOBAL_FOG", Q3_FLAG_GLOBAL_FOG),
             ("Q3_EXT_RGB_ENTITY", Q3_EXT_RGB_ENTITY),
             ("Q3_EXT_RGB_ONE_MINUS_ENTITY", Q3_EXT_RGB_ONE_MINUS_ENTITY),
             ("Q3_EXT_ALPHA_ENTITY", Q3_EXT_ALPHA_ENTITY),
@@ -5315,6 +5738,7 @@ mod tests {
             "Bevy fog must stay off on AlphaMode::Add so black edges do not fog to solid grey"
         );
         assert_ne!(beam.extension.params.flags & Q3_FLAG_ADDITIVE_FOG, 0);
+        assert_eq!(beam.extension.params.flags & Q3_FLAG_GLOBAL_FOG, 0);
         assert_eq!(beam.extension.params.flags & Q3_FLAG_LAYER_COVERAGE, 0);
 
         let nofog = build_test_material(
@@ -5325,6 +5749,7 @@ mod tests {
         assert_eq!(nofog.base.alpha_mode, AlphaMode::Add);
         assert!(!nofog.base.fog_enabled);
         assert_eq!(nofog.extension.params.flags & Q3_FLAG_ADDITIVE_FOG, 0);
+        assert_eq!(nofog.extension.params.flags & Q3_FLAG_GLOBAL_FOG, 0);
     }
 
     #[test]
@@ -5393,7 +5818,11 @@ mod tests {
                 "{name}"
             );
             let mat = build_test_material(shader, false, &enhanced);
-            assert!(mat.base.fog_enabled, "{name}");
+            assert!(
+                !mat.base.fog_enabled,
+                "{name}: Bevy linear radial fog must stay off on Q3EnhancedMaterial"
+            );
+            assert_ne!(mat.extension.params.flags & Q3_FLAG_GLOBAL_FOG, 0, "{name}");
             assert_eq!(mat.base.specular_transmission, 1.0, "{name}");
             assert_ne!(mat.extension.params.flags & Q3_FLAG_IS_WATER, 0, "{name}");
             assert_ne!(
@@ -5417,5 +5846,221 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    fn battery_ocean_stays_dark_moody_and_free_of_parallel_foam_or_wave_bands() {
+        let battery_fog = super::super::fog::FogSpec::from_fog_parms(&etgold_shader::FogParms {
+            color: Vec3::splat(0.4),
+            depth_for_opaque: 8192.0,
+        })
+        .unwrap();
+        let battery_fog_lin = super::super::fog::srgb_decode_vec3(Vec3::splat(0.4)).extend(1.0);
+        // Authored `sea_bright_na.tga` dark Atlantic slate-blue (`sRGB ~45, 62, 74`, alpha 0.8).
+        let sea_lin = super::super::fog::srgb_decode_vec3(Vec3::new(45.0, 62.0, 74.0) / 255.0);
+
+        let battery_mid_ocean = evaluate_water_shading_breakdown(&WaterShadingInputs {
+            world_xz: Vec2::new(640.0, -920.0),
+            time_sec: 4.5,
+            water_quality: 1.0,
+            cam_dist: 1100.0,
+            // Grazing Atlantic view (~12 deg elevation).
+            view_dir: Vec3::new(0.0, 0.21, 0.98).normalize(),
+            authored_albedo: sea_lin.extend(0.8),
+            water_tint: Q3EnhancedUniform::default().water_tint,
+            is_layered_ocean: true,
+            refracted_bg: Vec3::new(0.06, 0.05, 0.04),
+            optical_depth: 180.0,
+            vertical_depth: 140.0,
+            water_fog: Vec4::ZERO,
+            ambient_lin: Vec3::splat(0.90),
+            sun_color_lin: Vec3::new(0.55, 0.58, 0.62),
+            sun_dir: Vec3::new(0.3, 0.7, 0.6).normalize(),
+            map_fog_linear: Some(battery_fog_lin),
+            ibl_sky_tint: None,
+            depth_absorption_scale: 0.014,
+        });
+
+        let fogged_lin = super::super::fog::blend_global_fog_display_space(
+            battery_mid_ocean.final_linear,
+            &battery_fog,
+            1100.0,
+        );
+        let fogged_srgb = super::super::fog::srgb_encode_vec3(fogged_lin) * 255.0;
+        // Battery must read as dark, cool grey-blue Atlantic water (not milky cream-white ~136).
+        assert!(
+            fogged_srgb.x < 115.0 && fogged_srgb.y < 120.0 && fogged_srgb.z < 126.0,
+            "Battery ocean too bright: sRGB={fogged_srgb:?}"
+        );
+        assert!(
+            fogged_srgb.z >= fogged_srgb.x,
+            "Battery ocean must keep cool blue-grey hue: sRGB={fogged_srgb:?}"
+        );
+        assert!(
+            battery_mid_ocean.fresnel <= 0.62,
+            "grazing Fresnel must stay bounded on choppy water: {}",
+            battery_mid_ocean.fresnel
+        );
+        assert_eq!(
+            battery_mid_ocean.foam_amount, 0.0,
+            "deep ocean must have zero shoreline foam"
+        );
+
+        // Gently sloping Battery beach (`depth = 9..36` units) must have zero foam bands (strictly
+        // restricted to tight ~0..8u rock/beach contact).
+        for depth in [9.0_f32, 12.0, 18.0, 24.0, 32.0] {
+            let beach = evaluate_water_shading_breakdown(&WaterShadingInputs {
+                world_xz: Vec2::new(120.0, -depth * 8.0),
+                time_sec: 3.0,
+                water_quality: 1.0,
+                cam_dist: 300.0,
+                view_dir: Vec3::new(0.0, 0.45, 0.89).normalize(),
+                authored_albedo: sea_lin.extend(0.8),
+                water_tint: Q3EnhancedUniform::default().water_tint,
+                is_layered_ocean: true,
+                refracted_bg: Vec3::new(0.14, 0.12, 0.10),
+                optical_depth: depth,
+                vertical_depth: depth,
+                water_fog: Vec4::ZERO,
+                ambient_lin: Vec3::splat(0.90),
+                sun_color_lin: Vec3::new(0.55, 0.58, 0.62),
+                sun_dir: Vec3::new(0.3, 0.7, 0.6).normalize(),
+                map_fog_linear: Some(battery_fog_lin),
+                ibl_sky_tint: None,
+                depth_absorption_scale: 0.014,
+            });
+            assert_eq!(
+                beach.foam_amount, 0.0,
+                "depth {depth}u outside 0..8u rock/beach contact must stay foam-free"
+            );
+        }
+
+        // Tight contact edge (`depth = 1.5u`) produces broken noise-modulated foam capped <= 0.58.
+        let mut contact_foams = Vec::new();
+        for i in 0..16 {
+            let sample = evaluate_water_shading_breakdown(&WaterShadingInputs {
+                world_xz: Vec2::new(i as f32 * 29.0, -40.0),
+                time_sec: 2.0,
+                water_quality: 1.0,
+                cam_dist: 240.0,
+                view_dir: Vec3::new(0.0, 0.55, 0.84).normalize(),
+                authored_albedo: sea_lin.extend(0.8),
+                water_tint: Q3EnhancedUniform::default().water_tint,
+                is_layered_ocean: true,
+                refracted_bg: Vec3::new(0.14, 0.12, 0.10),
+                optical_depth: 1.5,
+                vertical_depth: 1.5,
+                water_fog: Vec4::ZERO,
+                ambient_lin: Vec3::splat(0.90),
+                sun_color_lin: Vec3::new(0.55, 0.58, 0.62),
+                sun_dir: Vec3::new(0.3, 0.7, 0.6).normalize(),
+                map_fog_linear: Some(battery_fog_lin),
+                ibl_sky_tint: None,
+                depth_absorption_scale: 0.014,
+            });
+            assert!(sample.foam_amount <= 0.58);
+            assert!(sample.foam_color.max_element() <= 0.45);
+            contact_foams.push(sample.foam_amount);
+        }
+        let max_f = contact_foams.iter().copied().fold(0.0_f32, f32::max);
+        let min_f = contact_foams.iter().copied().fold(1.0_f32, f32::min);
+        assert!(
+            max_f > 0.08 && (max_f - min_f) > 0.05,
+            "tight contact foam should be visibly broken up by noise (min={min_f}, max={max_f})"
+        );
+    }
+
+    #[test]
+    fn water_waves_stay_isotropic_and_organic_at_mid_range_and_keep_oasis_and_fueldump_clean() {
+        // Sample slopes across a mid-range ocean grid (`cam_dist = 1000u`) and confirm energy is
+        // spread across both orthogonal axes rather than collapsing into 1D parallel stripes.
+        let mut sx_sq = 0.0_f32;
+        let mut sz_sq = 0.0_f32;
+        for ix in 0..16 {
+            for iz in 0..16 {
+                let p = Vec2::new(ix as f32 * 43.0, iz as f32 * 43.0);
+                let s = sample_water_waves_cpu(p, 7.25, 1.0, 1000.0, Vec2::ZERO, false);
+                assert!(s.slope.is_finite() && s.height.is_finite() && s.crest.is_finite());
+                sx_sq += s.slope.x * s.slope.x;
+                sz_sq += s.slope.y * s.slope.y;
+            }
+        }
+        let ratio = sx_sq.min(sz_sq) / sx_sq.max(sz_sq).max(1e-6);
+        assert!(
+            ratio > 0.45 && sx_sq > 0.5,
+            "mid-range waves need 2D chop (sx_sq={sx_sq}, sz_sq={sz_sq}, ratio={ratio})"
+        );
+
+        // Oasis (`siwa_water`) shallow pool: crisp seabed refraction preserved, no foam blowout.
+        let oasis = evaluate_water_shading_breakdown(&WaterShadingInputs {
+            world_xz: Vec2::new(200.0, 320.0),
+            time_sec: 1.5,
+            water_quality: 1.0,
+            cam_dist: 220.0,
+            view_dir: Vec3::new(0.0, 0.72, 0.69).normalize(),
+            authored_albedo: Vec4::new(0.08, 0.22, 0.26, 0.52),
+            water_tint: Q3EnhancedUniform::default().water_tint,
+            is_layered_ocean: false,
+            refracted_bg: Vec3::new(0.38, 0.30, 0.20),
+            optical_depth: 22.0,
+            vertical_depth: 18.0,
+            water_fog: Vec4::new(0.08, 0.24, 0.28, 0.5),
+            ambient_lin: Vec3::splat(0.90),
+            sun_color_lin: Vec3::new(1.8, 1.6, 1.3),
+            sun_dir: Vec3::new(0.4, 0.85, 0.35).normalize(),
+            map_fog_linear: Some(
+                super::super::fog::srgb_decode_vec3(Vec3::new(0.77, 0.64, 0.46)).extend(1.0),
+            ),
+            ibl_sky_tint: Some(Vec3::new(0.32, 0.44, 0.62)),
+            depth_absorption_scale: 0.014,
+        });
+        assert!(
+            oasis.depth_transmittance.y > 0.65 && oasis.depth_transmittance.z > 0.75,
+            "Oasis shallow pool must stay optically transparent: {:?}",
+            oasis.depth_transmittance
+        );
+        assert_eq!(oasis.foam_amount, 0.0);
+        assert!(oasis.final_srgb.is_finite() && oasis.body.max_element() > 0.10);
+
+        // Fuel Dump cold river: clean refraction & overcast reflection with no distance fog.
+        let fueldump = evaluate_water_shading_breakdown(&WaterShadingInputs {
+            world_xz: Vec2::new(-310.0, 140.0),
+            time_sec: 2.0,
+            water_quality: 1.0,
+            cam_dist: 350.0,
+            view_dir: Vec3::new(0.0, 0.50, 0.87).normalize(),
+            authored_albedo: Vec4::new(0.05, 0.09, 0.12, 0.58),
+            water_tint: Q3EnhancedUniform::default().water_tint,
+            is_layered_ocean: false,
+            refracted_bg: Vec3::new(0.14, 0.16, 0.18),
+            optical_depth: 36.0,
+            vertical_depth: 28.0,
+            water_fog: Vec4::ZERO,
+            ambient_lin: Vec3::splat(0.90),
+            sun_color_lin: Vec3::new(0.75, 0.82, 0.92),
+            sun_dir: Vec3::new(0.3, 0.75, 0.58).normalize(),
+            map_fog_linear: None,
+            ibl_sky_tint: None,
+            depth_absorption_scale: 0.014,
+        });
+        assert!(fueldump.final_srgb.is_finite());
+        assert!(fueldump.body.z >= fueldump.body.x);
+        assert_eq!(fueldump.foam_amount, 0.0);
+
+        // Water diagnostic mode (`fog_info.w`) is preserved across `Q3SharedUniforms::apply`
+        // and wired in `q3_enhanced.wgsl`.
+        let shared = Q3SharedUniforms {
+            underwater_medium: 1,
+            ..Default::default()
+        };
+        let mut params = Q3EnhancedUniform::default();
+        params.fog_info.w = Q3_WATER_DEBUG_FOAM;
+        shared.apply(&mut params);
+        assert_eq!(params.fog_info.z, 1);
+        assert_eq!(params.fog_info.w, Q3_WATER_DEBUG_FOAM);
+        assert!(!shared.needs_update(&params));
+        assert!(Q3_ENHANCED_SHADER_SOURCE.contains("let water_debug = (*q3).fog_info.w;"));
+        assert!(Q3_ENHANCED_SHADER_SOURCE.contains("fn q3_global_fog_alpha("));
+        assert!(!Q3_ENHANCED_SHADER_SOURCE.contains("sin(shore_depth * 0.55"));
     }
 }

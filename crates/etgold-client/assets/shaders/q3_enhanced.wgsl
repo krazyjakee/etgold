@@ -132,7 +132,8 @@ struct Q3EnhancedUniform {
     base_tc_offset: vec4<f32>,
     // Stage extensions: [0] = base stage, [1..3] = layers 0..2
     stage_ext: array<Q3StageExt, 4>,
-    // x = active fog volume count, y = volume set generation
+    // x = active fog volume count, y = volume set generation, z = underwater medium (0..3),
+    // w = water diagnostic view mode (0 = off, 1 = body, 2 = reflection, 3 = depth, 4 = foam)
     fog_info: vec4<u32>,
     fog_volumes: array<Q3FogVolume, 8>,
 };
@@ -199,6 +200,7 @@ const Q3_FLAG_FOG_ONLY: u32 = 1u << 25u;
 const Q3_FLAG_HAS_TC_MOD: u32 = 1u << 26u;
 const Q3_FLAG_ADDITIVE_FOG: u32 = 1u << 29u;
 const Q3_FLAG_LAYER_COVERAGE: u32 = 1u << 30u;
+const Q3_FLAG_GLOBAL_FOG: u32 = 1u << 31u;
 
 const Q3_EXT_TCGEN_VECTOR: u32 = 1u << 0u;
 const Q3_EXT_TCGEN_LIGHTMAP: u32 = 1u << 1u;
@@ -724,34 +726,45 @@ fn q3_layer_src(
     return c;
 }
 
-// Distance-fog transmittance for additive (`AlphaMode::Add`) surfaces: ET attenuates additive
-// stages toward black (`glFogfv(GL_FOG_COLOR, {0,0,0,1})`) instead of mixing fog colour into
-// black transparent edges.
+// Global display-space fog opacity in [0, 1] using view-forward Z depth
+// (`dot(world_pos - eye, view_forward)`), matching stock ET:Legacy `RB_CalcFogTexCoords` +
+// `R_CreateFogImage` (16x16 table at `t = 1.0` for global BSP `fogParms` / `start <= 0` linear
+// fog) and OpenGL `GL_LINEAR` / `GL_EXP` forward-Z fog (`fogvars`, `CS_FOGVARS`, underwater fog).
+// CPU mirror: `global_fog_alpha` in `render/fog.rs`.
 @if(!PREPASS_PIPELINE && DISTANCE_FOG)
-fn q3_additive_fog_transmittance(world_pos: vec3<f32>) -> vec3<f32> {
-    if fog.mode == 0u {
-        return vec3<f32>(1.0);
+fn q3_global_fog_alpha(world_pos: vec3<f32>) -> vec3<f32> {
+    if fog.mode == 0u || fog.base_color.a <= 0.0 {
+        return vec3<f32>(0.0);
     }
-    let dist = length(world_pos - view.world_position);
+    let view_forward = -q3_safe_normalize(
+        view.world_from_view[2].xyz,
+        vec3<f32>(0.0, 0.0, -1.0),
+    );
+    let forward_z = max(dot(world_pos - view.world_position, view_forward), 0.0);
     if fog.mode == 1u {
         let span = max(fog.be.y - fog.be.x, 1e-4);
-        let f = fog.base_color.a * (1.0 - clamp((fog.be.y - dist) / span, 0.0, 1.0));
-        return vec3<f32>(clamp(1.0 - f, 0.0, 1.0));
+        let s = (forward_z - fog.be.x) / span;
+        let raw = select(
+            clamp(s, 0.0, 1.0),
+            q3_fog_image(vec2<f32>(s, 1.0)),
+            fog.be.x <= 0.0,
+        );
+        return vec3<f32>(clamp(fog.base_color.a * raw, 0.0, 1.0));
     }
     if fog.mode == 2u {
-        let f = fog.base_color.a * (1.0 - exp(-dist * fog.be.x));
-        return vec3<f32>(clamp(1.0 - f, 0.0, 1.0));
+        let raw = 1.0 - exp(-forward_z * max(fog.be.x, 0.0));
+        return vec3<f32>(clamp(fog.base_color.a * raw, 0.0, 1.0));
     }
     if fog.mode == 3u {
-        let d = dist * fog.be.x;
-        let f = fog.base_color.a * (1.0 - exp(-(d * d)));
-        return vec3<f32>(clamp(1.0 - f, 0.0, 1.0));
+        let d = forward_z * max(fog.be.x, 0.0);
+        let raw = 1.0 - exp(-(d * d));
+        return vec3<f32>(clamp(fog.base_color.a * raw, 0.0, 1.0));
     }
     if fog.mode == 4u {
-        let ext = vec3<f32>(1.0) - exp(-dist * fog.be);
-        return clamp(vec3<f32>(1.0) - ext * fog.base_color.a, vec3<f32>(0.0), vec3<f32>(1.0));
+        let ext = vec3<f32>(1.0) - exp(-forward_z * max(fog.be, vec3<f32>(0.0)));
+        return clamp(ext * fog.base_color.a, vec3<f32>(0.0), vec3<f32>(1.0));
     }
-    return vec3<f32>(1.0);
+    return vec3<f32>(0.0);
 }
 
 // Composites one active layer. Albedo layers blend in ET's display (gamma) space: the running
@@ -953,9 +966,25 @@ fn sample_water_waves(
     let flow_len = length(flow);
     let flow_dir = select(vec2<f32>(0.84, 0.54), flow / max(flow_len, 1e-4), flow_len > 0.02);
     let advect = flow_dir * min(flow_len * 36.0, 28.0) * time_sec;
-    let p = world_xz - advect;
+    let p_base = world_xz - advect;
 
-    // 7 non-axis-aligned wave directions with irrational frequency ratios (zero visible grid).
+    // Multi-scale world-space domain warp applied BEFORE octave 0 so even long primary swells
+    // break into organic choppy wave packets instead of straight parallel bands across open seas.
+    let warp_t = time_sec * 0.14;
+    let macro_p = p_base * 0.0042;
+    let warp_macro = vec2<f32>(
+        q3_noise2(macro_p + vec2<f32>(warp_t, -warp_t * 0.7)) - 0.5,
+        q3_noise2(macro_p + vec2<f32>(19.7 - warp_t * 0.6, 7.3 + warp_t * 0.9)) - 0.5,
+    ) * 68.0;
+    let mid_p = p_base * 0.0135;
+    let warp_mid = vec2<f32>(
+        q3_noise2(mid_p + vec2<f32>(-warp_t * 1.3, warp_t * 1.1)) - 0.5,
+        q3_noise2(mid_p + vec2<f32>(5.9 + warp_t * 1.2, 23.1 - warp_t * 0.8)) - 0.5,
+    ) * 24.0;
+    let p = p_base + warp_macro + warp_mid;
+
+    // 7 cross-directional wave octaves with irrational frequency ratios (zero visible grid or
+    // dominant parallel swell axis).
     let dirs = array<vec2<f32>, 7>(
         vec2<f32>(0.866, 0.500),
         vec2<f32>(-0.574, 0.819),
@@ -965,12 +994,12 @@ fn sample_water_waves(
         vec2<f32>(-0.342, 0.940),
         vec2<f32>(0.978, 0.208),
     );
-    let freqs = array<f32, 7>(0.015, 0.026, 0.044, 0.074, 0.122, 0.205, 0.340);
+    let freqs = array<f32, 7>(0.019, 0.031, 0.050, 0.082, 0.132, 0.215, 0.345);
     let speeds = array<f32, 7>(1.25, 1.68, 2.15, 2.74, 3.42, 4.18, 5.10);
-    let amps = array<f32, 7>(0.115, 0.095, 0.078, 0.060, 0.044, 0.032, 0.022);
+    let amps = array<f32, 7>(0.082, 0.080, 0.074, 0.064, 0.050, 0.036, 0.024);
 
-    let octaves = select(4u, 7u, quality >= 0.75);
-    let exp_boost = select(1.0, 1.25, exp_waves);
+    let octaves = select(5u, 7u, quality >= 0.75);
+    let exp_boost = select(1.0, 1.22, exp_waves);
 
     var slope = vec2<f32>(0.0);
     var height = 0.0;
@@ -979,9 +1008,15 @@ fn sample_water_waves(
 
     for (var i = 0u; i < octaves; i = i + 1u) {
         let d = dirs[i];
+        let perp = vec2<f32>(-d.y, d.x);
         let f = freqs[i];
-        // Distance-based low-pass filter keeps near/mid waves crisp while avoiding horizon moire.
-        let dist_aa = 1.0 / (1.0 + cam_dist * f * 0.0085);
+        // Relaxed distance anti-aliasing preserves mid-range choppy octaves while filtering far shimmer.
+        let dist_aa = 1.0 / (1.0 + cam_dist * f * 0.0038);
+        // Spatial wave-group envelope breaks infinite wave trains into localized choppy patches.
+        let env_p = p_base * (f * 0.32)
+            + vec2<f32>(f32(i) * 11.3, f32(i) * 5.7)
+            + perp * (time_sec * 0.18);
+        let group_env = 0.55 + 0.90 * q3_noise2(env_p);
         let phase = dot(p + domain_warp, d) * f + time_sec * speeds[i] + f32(i) * 1.91;
         let s = sin(phase);
         let c = cos(phase);
@@ -990,20 +1025,20 @@ fn sample_water_waves(
         let u = 0.5 + 0.5 * s;
         let sharp = pow(max(u, 1e-4), 1.5);
         let dsharp_du = 1.5 * pow(max(u, 1e-4), 0.5);
-        let a = amps[i] * dist_aa * exp_boost;
+        let a = amps[i] * dist_aa * exp_boost * group_env;
 
         let grad = c * dsharp_du * a;
         slope += d * grad;
         height += (sharp * 2.0 - 1.0) * a;
         weight_sum += a;
 
-        // Mild domain warp from lower octaves breaks up long linear wave fronts.
-        domain_warp += d * (c * 6.5 * dist_aa);
+        // Cross-directional curl + advective warp twists higher octaves organically across lower swells.
+        domain_warp += (d * (c * 14.0) + perp * (s * 16.0)) * dist_aa;
     }
 
     let norm_h = clamp((height / max(weight_sum, 1e-4)) * 0.5 + 0.5, 0.0, 1.0);
     let crest = smoothstep(0.58, 0.96, norm_h);
-    return Q3WaterWaveSample(slope * mix(0.75, 1.15, quality), norm_h, crest);
+    return Q3WaterWaveSample(slope * mix(0.78, 1.15, quality), norm_h, crest);
 }
 
 // 3-octave rotated value-noise FBM for organic lacy shoreline foam & caustic warp.
@@ -1151,8 +1186,9 @@ fn q3_caustics(world_xz: vec2<f32>, time_sec: f32) -> f32 {
 }
 
 // Atmospheric sky / horizon reflection fallback for water when SSR misses or is off-screen.
-// Uses Bevy's active map fog & lighting (exposure-adjusted linear space) so overcast, sunset,
-// desert, and night maps reflect matching skies even without Visual Lab IBL.
+// Builds a contrasted sky-to-horizon gradient (modulated by Visual Lab sky probe when active,
+// subtle overcast cloud structure, and soft lower-horizon fog blending) instead of replacing
+// grazing reflections with flat bright fog colour (#5).
 @if(!PREPASS_PIPELINE)
 fn q3_water_sky_fallback(
     refl_dir: vec3<f32>,
@@ -1163,33 +1199,51 @@ fn q3_water_sky_fallback(
 ) -> vec3<f32> {
     let elev = clamp(refl_dir.y, 0.0, 1.0);
     let ambient_lin = lights.ambient_color.rgb * view.exposure;
-
-    // Horizon color: map distance fog is already in post-exposure linear space and matches the
-    // rendered horizon skybox on every fogged ET map (Battery, Fueldump, Oasis, Radar, Goldrush).
-    var horizon = clamp(ambient_lin * 0.65, vec3<f32>(0.04), vec3<f32>(0.95));
-@if(DISTANCE_FOG) {
-    if fog.mode != 0u {
-        horizon = fog.base_color.rgb;
-    }
-}
-    var zenith = horizon * vec3<f32>(0.82, 0.87, 0.96);
+    // Calibrate from `GlobalAmbientLight` (~0.90 linear) down to physical overcast sky luminance
+    // so overcast oceans keep moody slate depth instead of washing out to cream-white.
+    let base_sky = clamp(
+        ambient_lin * vec3<f32>(0.11, 0.14, 0.18),
+        vec3<f32>(0.02),
+        vec3<f32>(0.16),
+    );
+    var horizon = base_sky * vec3<f32>(1.06, 1.08, 1.10);
+    var zenith = base_sky * vec3<f32>(0.54, 0.64, 0.82);
 
     if (exp_flags & Q3_EXP_IBL) != 0u {
-        let ibl_tint = exp_sky_tint
-            * clamp(0.5 + 0.5 * ibl_intensity, 0.0, 1.5)
-            * mix(0.2, 1.0, ibl_w);
-        horizon = mix(horizon, ibl_tint, 0.55);
-        zenith = mix(zenith, ibl_tint * vec3<f32>(0.82, 0.88, 1.02), 0.65);
+        let ibl_tint = clamp(
+            exp_sky_tint * clamp(0.45 + 0.45 * ibl_intensity, 0.0, 1.2) * mix(0.25, 1.0, ibl_w),
+            vec3<f32>(0.02),
+            vec3<f32>(0.36),
+        );
+        horizon = mix(horizon, ibl_tint * vec3<f32>(0.88, 0.93, 1.00), 0.65);
+        zenith = mix(zenith, ibl_tint * vec3<f32>(0.50, 0.60, 0.78), 0.72);
     }
 
-    var sky = mix(horizon, zenith, pow(elev, 0.60));
-    // Subtle sun-glow scatter along the reflection vector toward the primary directional light.
+    // Softly tint only the lower horizon band with active map fog rather than overriding the
+    // whole sky reflection with flat fog colour.
+@if(DISTANCE_FOG) {
+    if fog.mode != 0u && fog.base_color.a > 0.0 {
+        let fog_horizon = clamp(fog.base_color.rgb * 0.65, vec3<f32>(0.02), vec3<f32>(0.22));
+        let fog_mix = 0.42 * fog.base_color.a;
+        horizon = mix(horizon, fog_horizon, fog_mix);
+        zenith = mix(zenith, fog_horizon * vec3<f32>(0.56, 0.64, 0.78), fog_mix * 0.40);
+    }
+}
+
+    // Subtle overcast cloud-deck luminance variation breaks flat grazing reflections.
+    let cloud_uv = refl_dir.xz / max(elev + 0.28, 0.28) * 0.85;
+    let cloud_var = q3_noise2(cloud_uv) * 0.65
+        + q3_noise2(cloud_uv * 2.3 + vec2<f32>(4.7, 9.1)) * 0.35;
+    let cloud_shade = mix(0.78, 1.16, cloud_var);
+
+    var sky = mix(horizon, zenith, pow(elev, 0.52)) * cloud_shade;
+    // Crisp sun-glow scatter along the reflection vector toward the primary directional light.
     if lights.n_directional_lights > 0u {
         let sun = lights.directional_lights[0];
         let sun_dir = q3_safe_normalize(sun.direction_to_light, vec3<f32>(0.0, 1.0, 0.0));
         let sun_align = max(dot(refl_dir, sun_dir), 0.0);
-        let sun_col = clamp(sun.color.rgb * view.exposure * 0.28, vec3<f32>(0.0), vec3<f32>(2.0));
-        sky += sun_col * pow(sun_align, 10.0) * 0.45;
+        let sun_col = clamp(sun.color.rgb * view.exposure * 0.22, vec3<f32>(0.0), vec3<f32>(1.4));
+        sky += sun_col * pow(sun_align, 14.0) * 0.38;
     }
     return sky;
 }
@@ -1978,25 +2032,42 @@ fn fragment(
                 ibl_w,
             );
 }
-            var tinted = mix(water_orig_albedo.rgb * (*q3).water_tint.rgb, sky_reflect, fresnel * 0.72);
-            let crest_hl = water_wave_crest * (0.14 + fresnel * 0.45);
-            tinted = mix(tinted, mix(sky_reflect, vec3<f32>(0.90, 0.95, 0.98), 0.30), clamp(crest_hl * 0.35, 0.0, 0.32));
-            var water_alpha = clamp(max(water_orig_albedo.a, 0.50) + fresnel * 0.42, 0.0, 0.96);
+            var tinted = mix(
+                water_orig_albedo.rgb * mix(vec3<f32>(1.0), (*q3).water_tint.rgb, 0.35),
+                sky_reflect,
+                clamp(fresnel * 0.52, 0.02, 0.55),
+            );
+            let crest_hl = water_wave_crest * (0.10 + fresnel * 0.32);
+            tinted = mix(tinted, mix(sky_reflect, vec3<f32>(0.76, 0.81, 0.86), 0.22), clamp(crest_hl * 0.28, 0.0, 0.24));
+            var water_alpha = clamp(max(water_orig_albedo.a, 0.50) + fresnel * 0.32, 0.0, 0.96);
 
             if water_has_exact_depth || (exp_flags & Q3_EXP_WATER_DEPTH) != 0u {
                 let depth_scale = max((*q3).exp_wind.w, 0.008);
                 let absorb = 1.0 - exp(-water_depth_units * depth_scale);
-                let deep_tint = mix(vec3<f32>(0.05, 0.13, 0.17), (*q3).exp_water_fog.rgb, step(0.01, (*q3).exp_water_fog.a));
-                tinted = mix(tinted, deep_tint, absorb * 0.65);
-                water_alpha = clamp(mix(0.24, 0.95, absorb) + fresnel * 0.30, 0.12, 0.97);
+                let authored_deep = mix(
+                    vec3<f32>(0.018, 0.040, 0.052),
+                    water_orig_albedo.rgb * 0.68,
+                    0.70,
+                );
+                let deep_tint = mix(authored_deep, (*q3).exp_water_fog.rgb * 0.62, step(0.01, (*q3).exp_water_fog.a));
+                tinted = mix(tinted, deep_tint, absorb * 0.58);
+                water_alpha = clamp(mix(0.24, 0.95, absorb) + fresnel * 0.25, 0.12, 0.97);
 
-                let foam_fbm = q3_water_fbm(in.world_position.xz * 0.055 + vec2<f32>(time_sec * 0.18, -time_sec * 0.14));
-                let lap = 0.5 + 0.5 * sin(water_depth_units * 0.52 - time_sec * 2.3 + foam_fbm * 4.2);
-                let shore_edge = (1.0 - smoothstep(0.5, 16.0, water_depth_units)) * smoothstep(0.26, 0.68, foam_fbm);
-                let shore_lap = (1.0 - smoothstep(4.0, 30.0, water_depth_units)) * smoothstep(0.52, 0.88, lap * foam_fbm);
-                let shore_foam = clamp((shore_edge + shore_lap * 0.65) * water_horiz_mask, 0.0, 1.0);
-                tinted = mix(tinted, vec3<f32>(0.88, 0.92, 0.94), shore_foam * 0.62);
-                water_alpha = clamp(water_alpha + shore_foam * 0.30, 0.0, 0.98) * smoothstep(0.0, 2.0, water_depth_units);
+                let shore_depth = min(water_depth_units, water_vert_depth * 1.25);
+                let f_warp = vec2<f32>(
+                    q3_water_fbm(in.world_position.xz * 0.028 + vec2<f32>(time_sec * 0.07, -time_sec * 0.05)) - 0.5,
+                    q3_water_fbm(in.world_position.xz * 0.028 + vec2<f32>(11.4 - time_sec * 0.06, 6.2 + time_sec * 0.08)) - 0.5,
+                ) * 10.0;
+                let fp = in.world_position.xz + f_warp;
+                let foam_macro = q3_water_fbm(fp * 0.045 + vec2<f32>(time_sec * 0.11, -time_sec * 0.09));
+                let foam_detail = q3_water_fbm(fp * 0.17 - vec2<f32>(time_sec * 0.16, time_sec * 0.13));
+                let lacy = foam_macro * 0.52 + foam_detail * 0.48;
+                let contact_width = mix(2.5, 8.0, foam_macro);
+                let contact_mask = (1.0 - smoothstep(0.4, contact_width, shore_depth)) * smoothstep(0.36, 0.72, lacy);
+                let meniscus = (1.0 - smoothstep(0.2, 3.5, shore_depth)) * smoothstep(0.28, 0.62, foam_detail);
+                let shore_foam = clamp((contact_mask * 0.58 + meniscus * 0.30) * water_horiz_mask, 0.0, 0.54);
+                tinted = mix(tinted, vec3<f32>(0.68, 0.74, 0.80), shore_foam * 0.55);
+                water_alpha = clamp(water_alpha + shore_foam * 0.26, 0.0, 0.98) * smoothstep(0.0, 2.0, shore_depth);
             }
 
             let viewing_from_below = (uw_medium > 0u || (*q3).exp_sky_tint.a > 0.5) && pbr_input.V.y < -0.02;
@@ -2250,18 +2321,19 @@ fn fragment(
             0.0,
         ).rgb;
 
-        // Scene illumination estimate (post-exposure linear) so deep scatter, caustics & foam
-        // automatically adapt to sunny, overcast, sunset, and dark night maps.
+        // Calibrated scene illumination (post-exposure linear): `GlobalAmbientLight` sits around
+        // ~0.90 linear for dynamic props, so scale diffuse ambient into physical overcast range
+        // so deep scatter and shoreline foam stay grounded on dark/overcast maps (#5).
         let amb_lin = clamp(lights.ambient_color.rgb * view.exposure, vec3<f32>(0.02), vec3<f32>(1.5));
         var sun_lin = vec3<f32>(0.0);
         var sun_dir = vec3<f32>(0.0, 1.0, 0.0);
         if lights.n_directional_lights > 0u {
             let sun = lights.directional_lights[0];
             sun_dir = q3_safe_normalize(sun.direction_to_light, vec3<f32>(0.0, 1.0, 0.0));
-            let sun_ndl = max(dot(pbr_input.N, sun_dir), 0.15);
-            sun_lin = clamp(sun.color.rgb * view.exposure * 0.26 * sun_ndl, vec3<f32>(0.0), vec3<f32>(2.0));
+            let sun_ndl = max(dot(pbr_input.N, sun_dir), 0.12);
+            sun_lin = clamp(sun.color.rgb * view.exposure * 0.18 * sun_ndl, vec3<f32>(0.0), vec3<f32>(1.1));
         }
-        let illum = clamp(amb_lin * 0.55 + sun_lin, vec3<f32>(0.04), vec3<f32>(1.6));
+        let illum = clamp(amb_lin * 0.30 + sun_lin, vec3<f32>(0.04), vec3<f32>(0.95));
 
         // Projected sunlit caustics onto submerged seabeds viewed from above water.
 @if(DEPTH_PREPASS) {
@@ -2276,74 +2348,124 @@ fn fragment(
         }
 }
 
-        // Wavelength-dependent Beer-Lambert absorption (red absorbs fastest -> turquoise shallows
-        // transitioning naturally into deep water).
+        // Wavelength-dependent Beer-Lambert absorption & authored sea scatter: derive deep scatter
+        // directly from the authored water layers (`water_orig_albedo`) and `waterfogvars` when
+        // present so Battery reads as dark Atlantic slate-blue while Oasis/Fuel Dump stay crisp.
+        let is_layered_ocean = ((*q3).flags & Q3_FLAG_LAYER_COVERAGE) != 0u;
+        let authored_tint = water_orig_albedo.rgb * mix(vec3<f32>(1.0), (*q3).water_tint.rgb, 0.28);
         let default_deep = mix(
-            vec3<f32>(0.032, 0.095, 0.125),
-            water_orig_albedo.rgb * (*q3).water_tint.rgb * 0.38,
-            0.35,
+            vec3<f32>(0.016, 0.036, 0.048),
+            authored_tint * 0.72,
+            0.72,
         );
-        let deep_albedo = mix(default_deep, (*q3).exp_water_fog.rgb * 0.65, step(0.01, (*q3).exp_water_fog.a));
-        // Subtle wave-trough-to-crest scatter contrast gives open ocean swells tangible volume.
-        let wave_shade = mix(0.76, 1.24, water_wave_height);
-        let deep_scatter = deep_albedo * illum * wave_shade;
+        let deep_albedo = mix(
+            default_deep,
+            mix((*q3).exp_water_fog.rgb * 0.58, authored_tint * 0.55, 0.35),
+            step(0.01, (*q3).exp_water_fog.a),
+        );
+        // Combine wave-trough-to-crest contrast with authored texture luminance modulation.
+        let authored_lum = dot(water_orig_albedo.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+        let wave_shade = mix(0.74, 1.24, water_wave_height)
+            * mix(0.86, 1.16, clamp(authored_lum * 6.0, 0.0, 1.0));
+        let deep_scatter = deep_albedo * clamp(illum * 0.90, vec3<f32>(0.05), vec3<f32>(0.85)) * wave_shade;
         let depth_k = select(0.0135, max((*q3).exp_wind.w, 0.005) * 1.15, (*q3).exp_wind.w > 0.001);
         let sigma = vec3<f32>(1.75, 0.96, 0.68) * depth_k;
         let transmittance = exp(-refr_depth * sigma);
         var water_body = bg_col * transmittance + deep_scatter * (vec3<f32>(1.0) - transmittance);
-        // Preserve subtle authored Q3 water texture detail without flattening the refraction.
-        water_body = mix(water_body, water_orig_albedo.rgb * (*q3).water_tint.rgb * illum * 0.55, 0.08);
+        // Preserve authored scrolling sea/water texture layers at meaningful strength while
+        // keeping shallow refraction crisp in clear pools (Oasis / Fuel Dump).
+        let authored_illum = clamp(illum * 1.05, vec3<f32>(0.18), vec3<f32>(1.05));
+        let authored_layer = authored_tint * authored_illum * mix(0.84, 1.16, water_wave_height);
+        let depth_authored_ramp = select(1.0, smoothstep(4.0, 40.0, refr_depth), water_has_exact_depth);
+        let base_authored_w = select(0.28, 0.54, is_layered_ocean || water_orig_albedo.a >= 0.72);
+        let authored_mix = clamp(base_authored_w * mix(0.45, 1.0, depth_authored_ramp), 0.12, 0.58);
+        water_body = mix(water_body, authored_layer, authored_mix);
 
-        // Reflections: in-shader SSR with seamless atmospheric sky/horizon fallback.
+        // Reflections: calibrated dielectric Fresnel (attenuated for wavy ocean roughness so
+        // grazing angles retain dark sea depth instead of collapsing into flat bright grey).
         let n_dot_v = clamp(dot(pbr_input.N, pbr_input.V), 0.0, 1.0);
-        let fresnel = clamp((0.02 + 0.98 * pow(1.0 - n_dot_v, 5.0)) * (*q3).water_tint.w, 0.02, 0.96);
+        let grazing_cap = mix(0.62, 0.48, clamp(cam_dist / 2400.0, 0.0, 1.0));
+        let fresnel = clamp(
+            (0.02 + 0.72 * pow(1.0 - n_dot_v, 4.2)) * (*q3).water_tint.w,
+            0.02,
+            grazing_cap,
+        );
         var refl_dir = reflect(-pbr_input.V, pbr_input.N);
         if pbr_input.N.y >= 0.0 {
             refl_dir.y = max(refl_dir.y, 0.015);
         }
         refl_dir = normalize(refl_dir);
-        // Modulate sky reflection subtly by wave normal tilt so ripples catch sky luminance even on overcast maps.
         let sky_fb = q3_water_sky_fallback(
             refl_dir,
             exp_flags,
             (*q3).exp_sky_tint.rgb,
             (*q3).exp_params.w,
             ibl_w,
-        ) * mix(0.84, 1.18, clamp(0.5 + dot(water_wave_slope, vec2<f32>(0.7, 0.7)) * 1.4, 0.0, 1.0));
-        var refl_color = mix(sky_fb, water_ssr_col, water_ssr_conf);
-        // When Bevy's IBL EnvironmentMapLight is active, `pbr_spec` already includes the sky
-        // cubemap reflection on non-SSR pixels; avoid double-counting sky radiance.
+        ) * mix(0.82, 1.18, clamp(0.5 + dot(water_wave_slope, vec2<f32>(0.7, 0.7)) * 1.4, 0.0, 1.0));
+        let refl_color = mix(sky_fb, water_ssr_col, water_ssr_conf);
+        let spec_att = pbr_spec * mix(0.82, 0.50, clamp(cam_dist / 2400.0, 0.0, 1.0));
+        var refl_contrib = vec3<f32>(0.0);
+        var col = vec3<f32>(0.0);
 @if(ENVIRONMENT_MAP) {
-        refl_color = mix(sky_fb * 0.35, water_ssr_col, water_ssr_conf);
+        // When Bevy's IBL EnvironmentMapLight is active, `pbr_spec` already includes the HDR sky
+        // cubemap reflection on non-SSR pixels; blend SSR hits and add only a low horizon fill so
+        // grazing reflections never double-brighten.
+        let ssr_w = fresnel * water_ssr_conf;
+        let ibl_fill = sky_fb * (fresnel * (1.0 - water_ssr_conf) * 0.14);
+        refl_contrib = water_ssr_col * ssr_w + ibl_fill + spec_att;
+        col = mix(water_body, water_ssr_col, ssr_w) + ibl_fill + spec_att;
+}
+@else {
+        refl_contrib = refl_color * fresnel + spec_att;
+        col = mix(water_body, refl_color, fresnel) + spec_att;
 }
 
-        var col = mix(water_body, refl_color, fresnel) + pbr_spec;
-
-        // Backlit wave-crest subsurface scattering (warm-teal glow through sunlit swells).
+        // Backlit wave-crest subsurface scattering (subtle teal-blue glow through sunlit swells).
         if lights.n_directional_lights > 0u && water_horiz_mask > 0.25 && pbr_input.N.y > 0.0 {
             let sun_back = pow(clamp(dot(-pbr_input.V, sun_dir), 0.0, 1.0), 3.0) * 0.65
                 + 0.35 * max(sun_dir.y, 0.0);
             let sss = water_wave_crest * sun_back * (1.0 - fresnel * 0.65)
                 * clamp(1.0 - cam_dist / 2200.0, 0.0, 1.0);
-            col += vec3<f32>(0.05, 0.24, 0.26) * sun_lin * sss * 0.45;
+            col += vec3<f32>(0.04, 0.18, 0.22) * sun_lin * sss * 0.35;
         }
 
-        // Lacy multi-octave shoreline surf & contact foam driven by true vertical water depth so
-        // rocks, piers, and beaches get crisp frothy collars at any viewing angle.
+        // Tight, noise-broken rock/beach contact foam (~0..8 units) without depth-parallel banding.
+        var water_foam_amt = 0.0;
+        var water_foam_col = vec3<f32>(0.0);
         if water_has_exact_depth && water_horiz_mask > 0.25 && pbr_input.N.y > 0.0 {
-            let shore_depth = min(water_depth_units, water_vert_depth * 1.35);
-            let foam_fbm = q3_water_fbm(in.world_position.xz * 0.058 + vec2<f32>(time_sec * 0.16, -time_sec * 0.12));
-            let foam_detail = q3_water_fbm(in.world_position.xz * 0.16 - vec2<f32>(time_sec * 0.22, time_sec * 0.18));
-            let lacy = foam_fbm * 0.58 + foam_detail * 0.42;
+            let shore_depth = min(water_depth_units, water_vert_depth * 1.25);
+            let f_warp = vec2<f32>(
+                q3_water_fbm(in.world_position.xz * 0.028 + vec2<f32>(time_sec * 0.07, -time_sec * 0.05)) - 0.5,
+                q3_water_fbm(in.world_position.xz * 0.028 + vec2<f32>(11.4 - time_sec * 0.06, 6.2 + time_sec * 0.08)) - 0.5,
+            ) * 10.0;
+            let fp = in.world_position.xz + f_warp;
+            let foam_macro = q3_water_fbm(fp * 0.045 + vec2<f32>(time_sec * 0.11, -time_sec * 0.09));
+            let foam_detail = q3_water_fbm(fp * 0.17 - vec2<f32>(time_sec * 0.16, time_sec * 0.13));
+            let lacy = foam_macro * 0.52 + foam_detail * 0.48;
 
-            let contact = (1.0 - smoothstep(0.6, 13.0, shore_depth)) * smoothstep(0.20, 0.58, lacy);
-            let wave_line = 0.5 + 0.5 * sin(shore_depth * 0.55 - time_sec * 2.2 + foam_fbm * 4.8);
-            let surf = (1.0 - smoothstep(3.5, 28.0, shore_depth))
-                * smoothstep(0.50, 0.84, wave_line * lacy) * 0.72;
+            let contact_width = mix(2.5, 8.0, foam_macro);
+            let contact_mask = (1.0 - smoothstep(0.4, contact_width, shore_depth))
+                * smoothstep(0.36, 0.72, lacy);
+            let meniscus = (1.0 - smoothstep(0.2, 3.5, shore_depth))
+                * smoothstep(0.28, 0.62, foam_detail);
 
-            let foam_amt = clamp((contact + surf) * water_horiz_mask, 0.0, 0.88);
-            let foam_col = vec3<f32>(0.88, 0.92, 0.95) * clamp(illum * 1.15, vec3<f32>(0.14), vec3<f32>(1.25));
-            col = mix(col, foam_col, foam_amt);
+            water_foam_amt = clamp((contact_mask * 0.62 + meniscus * 0.32) * water_horiz_mask, 0.0, 0.58);
+            water_foam_col = vec3<f32>(0.76, 0.81, 0.86)
+                * clamp(illum * 0.72, vec3<f32>(0.08), vec3<f32>(0.45));
+            col = mix(col, water_foam_col, water_foam_amt);
+        }
+
+        // Optional water diagnostic view (`fog_info.w`: 1 = body, 2 = reflection, 3 = depth, 4 = foam).
+        let water_debug = (*q3).fog_info.w;
+        if water_debug == 1u {
+            col = water_body;
+        } else if water_debug == 2u {
+            col = refl_contrib;
+        } else if water_debug == 3u {
+            let d_vis = clamp(min(water_depth_units, water_vert_depth) / 64.0, 0.0, 1.0);
+            col = vec3<f32>(1.0 - d_vis, d_vis * 0.65, d_vis);
+        } else if water_debug == 4u {
+            col = vec3<f32>(water_foam_amt) * water_foam_col;
         }
 
         let viewing_from_below = (uw_medium > 0u || (*q3).exp_sky_tint.a > 0.5) && pbr_input.V.y < -0.02;
@@ -2377,11 +2499,36 @@ fn fragment(
     }
 }
 @if(!PREPASS_PIPELINE && DISTANCE_FOG) {
-    if ((*q3).flags & Q3_FLAG_ADDITIVE_FOG) != 0u && fog.mode != 0u {
-        out.color = vec4<f32>(
-            out.color.rgb * q3_additive_fog_transmittance(in.world_position.xyz),
-            out.color.a,
-        );
+    // Suppress Bevy's linear radial `DistanceFog` inside `main_pass_post_lighting_processing`
+    // (defense-in-depth alongside `StandardMaterial::fog_enabled = false`) and evaluate global
+    // BSP / `fogvars` / `CS_FOGVARS` / underwater fog in display (sRGB gamma) space with
+    // view-forward Z depth (`dot(P - eye, forward)`) to match stock ET:Legacy (#1).
+    let wants_global_fog = ((*q3).flags & Q3_FLAG_GLOBAL_FOG) != 0u
+        || (pbr_input.material.flags & pbr_types::STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT) != 0u;
+    pbr_input.material.flags = pbr_input.material.flags
+        & (~pbr_types::STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT);
+    let in_water_debug = ((*q3).flags & Q3_FLAG_IS_WATER) != 0u && (*q3).fog_info.w != 0u;
+    if fog.mode != 0u && !in_water_debug {
+        if ((*q3).flags & Q3_FLAG_ADDITIVE_FOG) != 0u {
+            let fog_alpha = q3_global_fog_alpha(in.world_position.xyz);
+            if any(fog_alpha > vec3<f32>(0.0)) {
+                let lit_g = q3_srgb_encode(out.color.rgb);
+                out.color = vec4<f32>(
+                    q3_srgb_decode(lit_g * (vec3<f32>(1.0) - fog_alpha)),
+                    out.color.a,
+                );
+            }
+        } else if wants_global_fog {
+            let fog_alpha = q3_global_fog_alpha(in.world_position.xyz);
+            if any(fog_alpha > vec3<f32>(0.0)) {
+                let lit_g = q3_srgb_encode(out.color.rgb);
+                let fog_g = q3_srgb_encode(fog.base_color.rgb);
+                out.color = vec4<f32>(
+                    q3_srgb_decode(mix(lit_g, fog_g, fog_alpha)),
+                    out.color.a,
+                );
+            }
+        }
     }
 }
 @if(!PREPASS_PIPELINE)

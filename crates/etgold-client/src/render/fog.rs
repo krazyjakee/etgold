@@ -200,6 +200,129 @@ impl FogSpec {
     }
 }
 
+/// IEC 61966-2-1 sRGB encode (unclamped above `1.0` so HDR values round-trip cleanly; mirror of
+/// `q3_srgb_encode` in `q3_enhanced.wgsl`).
+#[must_use]
+pub fn srgb_encode_vec3(linear: Vec3) -> Vec3 {
+    let encode = |v: f32| {
+        let x = v.max(0.0);
+        if x <= 0.003_130_8 {
+            x * 12.92
+        } else {
+            1.055 * x.powf(1.0 / 2.4) - 0.055
+        }
+    };
+    Vec3::new(encode(linear.x), encode(linear.y), encode(linear.z))
+}
+
+/// IEC 61966-2-1 sRGB decode (unclamped above `1.0` so HDR values round-trip cleanly; mirror of
+/// `q3_srgb_decode` in `q3_enhanced.wgsl`).
+#[must_use]
+pub fn srgb_decode_vec3(srgb: Vec3) -> Vec3 {
+    let decode = |v: f32| {
+        let x = v.max(0.0);
+        if x <= 0.040_45 {
+            x / 12.92
+        } else {
+            ((x + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    Vec3::new(decode(srgb.x), decode(srgb.y), decode(srgb.z))
+}
+
+/// Global display-space fog opacity in `0..=1` at view-forward depth
+/// `forward_z = max(dot(world_pos - eye, view_forward), 0.0)` (mirror of `q3_global_fog_alpha`
+/// in `q3_enhanced.wgsl`, #1).
+///
+/// - Linear fog with `start <= 0` (global BSP `fogParms` / `CS_GLOBALFOGVARS` / `inside_volume` /
+///   linear `fogvars`) evaluates ET's 16x16 `tr.fogImage` lookup (`R_CreateFogImage`, `t = 1.0`).
+/// - Linear fog with `start > 0` (`CS_FOGVARS` / sky portal ranges) uses OpenGL `GL_LINEAR`.
+/// - Exponential fog (`fogvars` / `CS_FOGVARS` / `waterfogvars`) uses OpenGL `GL_EXP`
+///   (`1 - exp(-density * forward_z)`).
+#[must_use]
+pub fn global_fog_alpha(spec: &FogSpec, forward_z: f32) -> f32 {
+    let z = if forward_z.is_finite() {
+        forward_z.max(0.0)
+    } else {
+        0.0
+    };
+    match spec.mode {
+        FogMode::Linear { start, end } => {
+            let safe_start = if start.is_finite() {
+                start.max(0.0)
+            } else {
+                0.0
+            };
+            let safe_end = if end.is_finite() {
+                end.max(safe_start + 1e-4)
+            } else {
+                safe_start + 1000.0
+            };
+            let s = (z - safe_start) / (safe_end - safe_start);
+            let raw = if safe_start <= 0.0 {
+                super::material::fog_image_alpha(s, 1.0)
+            } else {
+                s.clamp(0.0, 1.0)
+            };
+            raw.clamp(0.0, 1.0)
+        }
+        FogMode::Exponential { density } => {
+            let k = if density.is_finite() {
+                density.max(0.0)
+            } else {
+                0.0
+            };
+            (1.0 - (-z * k).exp()).clamp(0.0, 1.0)
+        }
+    }
+}
+
+/// Blends `linear_rgb` with `spec` in ET's display (sRGB gamma) space at view-forward depth
+/// `forward_z` (CPU mirror of the global fog blend in `q3_enhanced.wgsl`, #1).
+#[must_use]
+pub fn blend_global_fog_display_space(linear_rgb: Vec3, spec: &FogSpec, forward_z: f32) -> Vec3 {
+    let alpha = global_fog_alpha(spec, forward_z);
+    if alpha <= 0.0 {
+        return linear_rgb;
+    }
+    let fog_srgb = Vec3::new(
+        if spec.color.x.is_finite() {
+            spec.color.x.clamp(0.0, 1.0)
+        } else {
+            0.0
+        },
+        if spec.color.y.is_finite() {
+            spec.color.y.clamp(0.0, 1.0)
+        } else {
+            0.0
+        },
+        if spec.color.z.is_finite() {
+            spec.color.z.clamp(0.0, 1.0)
+        } else {
+            0.0
+        },
+    );
+    let lit_srgb = srgb_encode_vec3(linear_rgb);
+    srgb_decode_vec3(lit_srgb.lerp(fog_srgb, alpha))
+}
+
+/// Attenuates an additive (`AlphaMode::Add`) colour toward black in display (sRGB gamma) space
+/// using the same forward-Z fog factor (`Q3_FLAG_ADDITIVE_FOG`, matching ET's
+/// `glFogfv(GL_FOG_COLOR, {0,0,0,1})` on additive stages, #1).
+#[must_use]
+pub fn attenuate_additive_fog_display_space(
+    linear_rgb: Vec3,
+    spec: &FogSpec,
+    forward_z: f32,
+) -> Vec3 {
+    let alpha = global_fog_alpha(spec, forward_z);
+    if alpha <= 0.0 {
+        return linear_rgb;
+    }
+    let lit_srgb = srgb_encode_vec3(linear_rgb);
+    srgb_decode_vec3(lit_srgb * (1.0 - alpha))
+}
+
 /// Liquid medium containing the viewer camera (`CONTENTS_WATER` / `CONTENTS_SLIME` /
 /// `CONTENTS_LAVA`, `CG_CalcViewValues`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Reflect)]
@@ -417,14 +540,31 @@ impl GlobalFogState {
 
 /// Resolves the map fog and underwater fog of `bsp`.
 ///
-/// Map fog: the first BSP shader with `fogvars`, else the global fog volume (`brushNum == -1`,
-/// written by q3map2 for the worldspawn `_fog` key) with its shader's `fogParms`.
+/// Map fog precedence matches stock ET 2.60b / ET:Legacy renderer1 (`tr_bsp.c` `R_LoadFogs`,
+/// `tr_shader.c` `ParseShader`, `tr_shade.c` `RB_FogPass`, `cg_main.c` `CG_ParseFog`, #1):
+/// 1. **Worldspawn `_fog` (`LUMP_FOGS` entry with `brushNum == -1` and shader `fogParms`):**
+///    `R_LoadFogs` sets `tr.world->globalFog`, which q3map2 assigns to world surfaces so
+///    `RB_FogPass` always projects it via `RB_CalcFogTexCoords` + `tr.fogImage`.
+/// 2. **Shader `fogvars` (`FOG_MAP`):** `ParseShader` registers `glfogsettings[FOG_MAP]`, which
+///    is only switched on via `R_SetFog(FOG_CMD_SWITCHFOG, FOG_MAP, ...)` (e.g. `target_fog` /
+///    `CS_FOGVARS` restore) and stays inactive while `CS_FOGVARS` is empty on maps that use
+///    `worldspawn._fog` — critically **Oasis**, which ships both worldspawn `_fog`
+///    `textures/skies/sd_siwafog` (linear `20480`) and legacy sky `fogvars (0.77 0.64 0.46) .0001`
+///    (`textures/siwa_skyboxes_sd/sd_siwa`, ~3× denser in the mid-ground). Maps that define only
+///    `fogvars` without a global `_fog` volume still resolve `fogvars` as the map fog.
+///
+/// Underwater fog (`waterfogvars`) is always resolved independently from `bsp.shaders`.
 #[must_use]
 pub fn map_fog_sources(
     bsp: &BspMap,
     shaders: &ShaderLibrary,
 ) -> (Option<FogSpec>, Option<FogSpec>) {
-    let mut map = None;
+    let mut map = bsp
+        .fogs
+        .iter()
+        .filter(|f| f.brush_num < 0)
+        .find_map(|f| shaders.get(&f.shader).and_then(|d| d.fog_parms))
+        .and_then(|p| FogSpec::from_fog_parms(&p));
     let mut water = None;
     for s in &bsp.shaders {
         let Some(def) = shaders.get(&s.name) else {
@@ -436,14 +576,6 @@ pub fn map_fog_sources(
         if water.is_none() {
             water = def.water_fog_vars.as_ref().and_then(FogSpec::from_fog_vars);
         }
-    }
-    if map.is_none() {
-        map = bsp
-            .fogs
-            .iter()
-            .filter(|f| f.brush_num < 0)
-            .find_map(|f| shaders.get(&f.shader).and_then(|d| d.fog_parms))
-            .and_then(|p| FogSpec::from_fog_parms(&p));
     }
     (map, water)
 }
@@ -1073,5 +1205,191 @@ mod tests {
             spec.mode,
             FogMode::Linear { start, end } if start.is_finite() && end.is_finite() && end >= 1.0
         ));
+    }
+
+    fn minimal_bsp_for_fog(shader_names: &[&str], fogs: Vec<etgold_bsp::BspFog>) -> BspMap {
+        use etgold_bsp::{
+            BSP_MAGIC, BSP_VERSION, BspHeader, BspShader, BspVisData, LUMP_COUNT, LightGrid,
+            LumpDirEntry,
+        };
+        BspMap {
+            header: BspHeader {
+                magic: BSP_MAGIC,
+                version: BSP_VERSION,
+                lumps: [LumpDirEntry {
+                    offset: 0,
+                    length: 0,
+                }; LUMP_COUNT],
+            },
+            entities: Vec::new(),
+            shaders: shader_names
+                .iter()
+                .map(|name| BspShader {
+                    name: (*name).to_owned(),
+                    surface_flags: 0,
+                    content_flags: 0,
+                })
+                .collect(),
+            planes: Vec::new(),
+            nodes: Vec::new(),
+            leaves: Vec::new(),
+            leaf_faces: Vec::new(),
+            leaf_brushes: Vec::new(),
+            models: Vec::new(),
+            brushes: Vec::new(),
+            brush_sides: Vec::new(),
+            draw_verts: Vec::new(),
+            draw_indexes: Vec::new(),
+            fogs,
+            faces: Vec::new(),
+            lightmaps: Vec::new(),
+            light_grid: LightGrid::empty(),
+            vis_data: BspVisData::default(),
+        }
+    }
+
+    #[test]
+    fn oasis_worldspawn_global_fog_takes_precedence_over_sky_fogvars() {
+        let mut lib = ShaderLibrary::new();
+        lib.add_script(
+            r"
+            textures/siwa_skyboxes_sd/sd_siwa
+            {
+                skyfogvars ( 0.77 0.64 0.46 ) .01
+                fogvars ( 0.77 0.64 0.46 ) .0001
+                waterfogvars ( 0.12 0.25 0.28 ) 400
+            }
+            textures/skies/sd_siwafog
+            {
+                surfaceparm fog
+                fogparms ( 0.77 0.64 0.46 ) 20480
+            }
+            ",
+        );
+        let bsp = minimal_bsp_for_fog(
+            &[
+                "textures/siwa_skyboxes_sd/sd_siwa",
+                "textures/skies/sd_siwafog",
+            ],
+            vec![etgold_bsp::BspFog {
+                shader: "textures/skies/sd_siwafog".to_owned(),
+                brush_num: -1,
+                visible_side: -1,
+            }],
+        );
+        let (map, water) = map_fog_sources(&bsp, &lib);
+        let map = map.expect("worldspawn global fog");
+        assert_eq!(
+            map.mode,
+            FogMode::Linear {
+                start: 0.0,
+                end: 20480.0
+            },
+            "Oasis must pick worldspawn _fog (sd_siwafog 20480) over sky fogvars (.0001)"
+        );
+        assert!((map.color - Vec3::new(0.77, 0.64, 0.46)).length() < 1e-5);
+        assert_eq!(
+            water.expect("waterfogvars").mode,
+            FogMode::Linear {
+                start: 0.0,
+                end: 400.0
+            }
+        );
+
+        // At 2000u mid-ground, sd_siwafog (20480) is much lighter than exp .0001.
+        let exp_fog = FogSpec::from_fog_vars(&FogVars {
+            color: Vec3::new(0.77, 0.64, 0.46),
+            value: 0.0001,
+        })
+        .unwrap();
+        assert!(global_fog_alpha(&map, 2000.0) < 0.08);
+        assert!(global_fog_alpha(&exp_fog, 2000.0) > 0.16);
+    }
+
+    #[test]
+    fn fogvars_still_resolves_when_no_worldspawn_global_fog_exists() {
+        let mut lib = ShaderLibrary::new();
+        lib.add_script(
+            r"
+            textures/custom/sky
+            {
+                fogvars ( 0.5 0.55 0.6 ) .00025
+            }
+            textures/custom/pit_fog
+            {
+                surfaceparm fog
+                fogparms ( 0.1 0.1 0.1 ) 512
+            }
+            ",
+        );
+        // Only a localized brush fog (`brush_num >= 0`), no global `_fog` (`brush_num < 0`).
+        let bsp = minimal_bsp_for_fog(
+            &["textures/custom/sky", "textures/custom/pit_fog"],
+            vec![etgold_bsp::BspFog {
+                shader: "textures/custom/pit_fog".to_owned(),
+                brush_num: 3,
+                visible_side: 0,
+            }],
+        );
+        let (map, water) = map_fog_sources(&bsp, &lib);
+        assert_eq!(
+            map.expect("fogvars fallback").mode,
+            FogMode::Exponential { density: 0.00025 }
+        );
+        assert!(water.is_none());
+    }
+
+    #[test]
+    fn display_space_forward_z_fog_preserves_shadow_contrast_and_matches_et_table() {
+        // Railgun global fog: `fogparms ( 0.6 0.6 0.6 ) 2560`.
+        let railgun = FogSpec::from_fog_parms(&FogParms {
+            color: Vec3::splat(0.6),
+            depth_for_opaque: 2560.0,
+        })
+        .unwrap();
+
+        // Near dark crane pixel (`sRGB = 52/255`), viewed at forward_z = 384 (40 deg off-axis
+        // radial distance would be ~501u).
+        let dark_srgb = Vec3::splat(52.0 / 255.0);
+        let dark_lin = srgb_decode_vec3(dark_srgb);
+        let fog_lin = srgb_decode_vec3(Vec3::splat(0.6));
+
+        let et_lin = blend_global_fog_display_space(dark_lin, &railgun, 384.0);
+        let et_srgb = srgb_encode_vec3(et_lin).x * 255.0;
+
+        // Compare against Bevy's old linear-HDR radial blend at the same 40-deg off-axis point.
+        let radial_f = (384.0_f32 / 40.0_f32.to_radians().cos()) / 2560.0;
+        let old_linear_srgb = srgb_encode_vec3(dark_lin.lerp(fog_lin, radial_f)).x * 255.0;
+        assert!(
+            et_srgb < 68.0 && old_linear_srgb > 84.0,
+            "display-space forward-Z ({et_srgb:.1}) must stay dark vs linear radial ({old_linear_srgb:.1})"
+        );
+
+        // Within `depth_for_opaque / 32` (`80`u on Railgun), `R_CreateFogImage` texel 0 is 0.0.
+        assert_eq!(global_fog_alpha(&railgun, 0.0), 0.0);
+        assert_eq!(global_fog_alpha(&railgun, 64.0), 0.0);
+        assert!((global_fog_alpha(&railgun, 2560.0) - 1.0).abs() < 1e-6);
+
+        // HDR values > 1.0 round-trip cleanly when fog alpha is 0.
+        let hdr = Vec3::new(2.5, 1.8, 0.9);
+        assert!((srgb_decode_vec3(srgb_encode_vec3(hdr)) - hdr).length() < 1e-4);
+        assert_eq!(blend_global_fog_display_space(hdr, &railgun, 0.0), hdr);
+
+        // Non-zero `start` (`CS_FOGVARS` linear) uses GL_LINEAR clamp.
+        let cs_lin = FogSpec::from_gl(500.0, 1500.0, Vec3::splat(0.5), 1.1).unwrap();
+        assert_eq!(global_fog_alpha(&cs_lin, 500.0), 0.0);
+        assert!((global_fog_alpha(&cs_lin, 1000.0) - 0.5).abs() < 1e-6);
+        assert_eq!(global_fog_alpha(&cs_lin, 1500.0), 1.0);
+
+        // Exponential `fogvars` uses `1 - exp(-density * forward_z)`.
+        let exp = FogSpec::from_gl(0.0, 5.0, Vec3::splat(0.5), 0.001).unwrap();
+        assert!((global_fog_alpha(&exp, 1000.0) - (1.0 - (-1.0_f32).exp())).abs() < 1e-6);
+
+        // Additive fog attenuates toward black in display space using the same forward-Z curve.
+        let beam_lin = srgb_decode_vec3(Vec3::splat(0.8));
+        let att_mid = attenuate_additive_fog_display_space(beam_lin, &railgun, 1280.0);
+        let att_far = attenuate_additive_fog_display_space(beam_lin, &railgun, 2560.0);
+        assert!(att_mid.x > 0.0 && att_mid.x < beam_lin.x);
+        assert_eq!(att_far, Vec3::ZERO);
     }
 }
