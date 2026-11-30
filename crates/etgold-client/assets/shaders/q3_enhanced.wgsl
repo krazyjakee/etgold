@@ -252,6 +252,13 @@ const Q3_DELUXE_DIFFUSE_MAX: f32      = 1.65;
 const Q3_DELUXE_SPEC_SCALE: f32       = 0.42;
 const Q3_DELUXE_SPEC_ALPHA_MIN: f32   = 0.04;
 
+// Hybrid sun (`r_expHybridSun`): decoded lightmap texel luminance (linear, `1.0` = stock
+// overbright ceiling) below which a texel is treated as baked shadow / ambient only, and above
+// which it is treated as fully sunlit. Stock sunny maps bake shadowed ground at roughly
+// `0.15..0.35` and sunlit ground at or above `1.0`.
+const Q3_HYBRID_BAKED_SUN_LO: f32     = 0.30;
+const Q3_HYBRID_BAKED_SUN_HI: f32     = 0.75;
+
 // Procedural caustics temporarily disabled until replaced with a higher-fidelity implementation.
 const Q3_CAUSTICS_ENABLED: bool = false;
 
@@ -1874,10 +1881,20 @@ fn q3_water_ssr(
     return vec4<f32>(0.0);
 }
 
-// Bilinear mip-0 `SkyCeilingMap` lookup at Bevy `(x, z)` that weights only valid (`g >= 0.5`)
-// texels (valid after discards, requires no sampler `#343`, prevents sentinel bleed, and
-// eliminates coarse grid staircase bands across sloped terrain). Returns `(ceiling_y, valid, cell_span)`.
-fn q3_sample_ceiling_smooth(world_xz: vec2<f32>) -> vec3<f32> {
+// 2x2 mip-0 `SkyCeilingMap` texel footprint around Bevy `(x, z)`, fetched with `textureLoad`
+// (valid after discards, requires no sampler `#343`). Components are ordered `(00, 10, 01, 11)`.
+struct Q3CeilingTaps {
+    // Ceiling height (Bevy Y) per texel; only meaningful where `valid` is set.
+    heights: vec4<f32>,
+    // `1.0` where the texel holds geometry (`g >= 0.5`), `0.0` for the empty sentinel.
+    valid: vec4<f32>,
+    // Plain bilinear weights of the four texels (sum to 1).
+    weights: vec4<f32>,
+    // World-space size of one ceiling texel along its longer axis.
+    cell_span: f32,
+}
+
+fn q3_ceiling_taps(world_xz: vec2<f32>) -> Q3CeilingTaps {
 @if(BINDLESS)
     let q3 = &q3_array[q3_data_idx];
 @else
@@ -1904,11 +1921,6 @@ fn q3_sample_ceiling_smooth(world_xz: vec2<f32>) -> vec3<f32> {
     let s10 = textureLoad(ceil_tex, clamp(base + vec2<i32>(1, 0), vec2<i32>(0), max_c), 0);
     let s01 = textureLoad(ceil_tex, clamp(base + vec2<i32>(0, 1), vec2<i32>(0), max_c), 0);
     let s11 = textureLoad(ceil_tex, clamp(base + vec2<i32>(1, 1), vec2<i32>(0), max_c), 0);
-    let w00 = (1.0 - f.x) * (1.0 - f.y) * select(0.0, 1.0, s00.g >= 0.5);
-    let w10 = f.x * (1.0 - f.y) * select(0.0, 1.0, s10.g >= 0.5);
-    let w01 = (1.0 - f.x) * f.y * select(0.0, 1.0, s01.g >= 0.5);
-    let w11 = f.x * f.y * select(0.0, 1.0, s11.g >= 0.5);
-    let w_sum = w00 + w10 + w01 + w11;
     let cell_w = select(
         32.0,
         1.0 / (ceil_dims_f.x * (*q3).exp_ceiling_bounds.z),
@@ -1919,12 +1931,25 @@ fn q3_sample_ceiling_smooth(world_xz: vec2<f32>) -> vec3<f32> {
         1.0 / (ceil_dims_f.y * (*q3).exp_ceiling_bounds.w),
         (*q3).exp_ceiling_bounds.w > 1e-6,
     );
-    let cell_span = max(cell_w, cell_d);
+    return Q3CeilingTaps(
+        vec4<f32>(s00.r, s10.r, s01.r, s11.r),
+        step(vec4<f32>(0.5), vec4<f32>(s00.g, s10.g, s01.g, s11.g)),
+        vec4<f32>((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y),
+        max(cell_w, cell_d),
+    );
+}
+
+// Bilinear `SkyCeilingMap` height at Bevy `(x, z)` that weights only valid texels (prevents
+// sentinel bleed and eliminates coarse grid staircase bands across sloped terrain). Returns
+// `(ceiling_y, valid, cell_span)`.
+fn q3_sample_ceiling_smooth(world_xz: vec2<f32>) -> vec3<f32> {
+    let taps = q3_ceiling_taps(world_xz);
+    let w = taps.weights * taps.valid;
+    let w_sum = w.x + w.y + w.z + w.w;
     if w_sum < 1e-4 {
-        return vec3<f32>(0.0, 0.0, cell_span);
+        return vec3<f32>(0.0, 0.0, taps.cell_span);
     }
-    let h = (s00.r * w00 + s10.r * w10 + s01.r * w01 + s11.r * w11) / w_sum;
-    return vec3<f32>(h, 1.0, cell_span);
+    return vec3<f32>(dot(taps.heights, w) / w_sum, 1.0, taps.cell_span);
 }
 
 // #10 SkyCeilingMap shelter factor in [0, 1] (`1` = open sky / exposed exterior, `0` = sheltered
@@ -1949,6 +1974,39 @@ fn q3_ibl_shelter_factor(world_pos: vec3<f32>, world_normal: vec3<f32>) -> f32 {
     let slope_pad = slope_tan * ceiling_sample.z * 1.15;
     let depth_below = ceiling_sample.x - world_pos.y - slope_pad;
     return 1.0 - smoothstep(12.0, 48.0, depth_below);
+}
+
+// Hybrid-sun outdoor mask in [0, 1] (`1` = open sky, `0` = under a roof). Runs the same clearance
+// test as `q3_ibl_shelter_factor`, but per `SkyCeilingMap` texel, and blends the four *results*
+// bilinearly (percentage-closer style) instead of testing one interpolated height. A tall roof
+// next to open ground makes the interpolated height cross the 12..48 unit clearance window within
+// a unit or two, so a mask built from it is a hard grid-aligned stamp of every roof and overhang
+// footprint; that is harmless for specular IBL but shows as square blocks once the mask scales
+// baked diffuse light. Blending the results ramps across a full ceiling texel instead. Texels
+// without geometry count as open sky.
+fn q3_hybrid_outdoor_factor(world_pos: vec3<f32>, world_normal: vec3<f32>) -> f32 {
+@if(BINDLESS)
+    let q3 = &q3_array[q3_data_idx];
+@else
+    let q3 = &q3_uniform;
+    if (*q3).exp_interior_probe.a < 0.5 {
+        return 1.0;
+    }
+    let taps = q3_ceiling_taps(world_pos.xz + world_normal.xz * 10.0);
+    let slope_tan = min(length(world_normal.xz) / max(abs(world_normal.y), 0.25), 2.5);
+    let slope_pad = slope_tan * taps.cell_span * 1.15;
+    let depth_below = taps.heights - vec4<f32>(world_pos.y + slope_pad);
+    let sheltered = smoothstep(vec4<f32>(12.0), vec4<f32>(48.0), depth_below) * taps.valid;
+    return 1.0 - dot(sheltered, taps.weights);
+}
+
+// Hybrid-sun baked-sun weight in [0, 1] from the decoded lightmap texel luminance (linear, `1.0`
+// = the stock overbright ceiling): `0` on texels holding only baked ambient / sky fill (baked
+// shadow), `1` on texels that hold baked direct sunlight. Only the latter carry sun energy the
+// real-time CSM sun replaces, so only they may be attenuated; darkening baked shadow as well has
+// nothing to compensate it and makes the outdoor mask's boundary visible on the ground.
+fn q3_hybrid_baked_sun_weight(baked_texel_lum: f32) -> f32 {
+    return smoothstep(Q3_HYBRID_BAKED_SUN_LO, Q3_HYBRID_BAKED_SUN_HI, baked_texel_lum);
 }
 
 // #188 / #10 Local baked-light linear luminance sample for IBL weighting and interior bounce
@@ -2455,6 +2513,14 @@ fn fragment(
     }
 }
 
+    // Decoded baked lightmap texel luminance (linear, `1.0` = stock overbright ceiling), taken
+    // before preset scaling, overbright, deluxemap and AO modulate `lightmap_light`. Bevy returns
+    // `texel * lightmap_exposure`, and `light_params.x` mirrors that exposure.
+    let baked_texel_lum = dot(
+        max(pbr_input.lightmap_light, vec3<f32>(0.0)),
+        vec3<f32>(0.2126, 0.7152, 0.0722),
+    ) / max((*q3).light_params.x, 1e-6);
+
     // Scale baked lightmap contribution according to active visual preset.
     pbr_input.lightmap_light *= (*q3).runtime.y;
 
@@ -2605,6 +2671,7 @@ fn fragment(
         && !et_gamma_light;
     var ibl_w = 1.0;
     var cached_shelter = -1.0;
+    var cached_hybrid_outdoor = -1.0;
     if exp_flags != 0u {
         // #192 / #18 Smooth triplanar world-space micro-detail: screen-space derivative AA +
         // multi-octave distance rolloff keep point-blank bark/rock/wall/snow surfaces crisp
@@ -3344,11 +3411,14 @@ fn fragment(
         // When real-time Hybrid CSM Sun is active outdoors, fade out deluxemap relief/specular so
         // sunlit outdoor walls are not double-lit on top of Bevy's CSM sun.
         if (exp_flags & Q3_EXP_HYBRID_SUN) != 0u && (*q3).exp_sun_dir.w > 0.5 {
-            if cached_shelter < 0.0 {
-                cached_shelter = q3_ibl_shelter_factor(in.world_position.xyz, pbr_input.world_normal);
+            if cached_hybrid_outdoor < 0.0 {
+                cached_hybrid_outdoor = q3_hybrid_outdoor_factor(
+                    in.world_position.xyz,
+                    pbr_input.world_normal,
+                );
             }
             let h = clamp((*q3).base_tc_offset.z, 0.0, 1.0);
-            deluxe_d *= clamp(1.0 - cached_shelter * h, 0.0, 1.0);
+            deluxe_d *= clamp(1.0 - cached_hybrid_outdoor * h, 0.0, 1.0);
         }
         if deluxe_d > 1e-4 {
             let n_geom = q3_safe_normalize(pbr_input.world_normal, vec3<f32>(0.0, 1.0, 0.0));
@@ -3398,30 +3468,32 @@ fn fragment(
     }
 
     // Opt-in Hybrid Real-Time CSM Sun + Baked Indirect GI (`r_expHybridSun`): outdoors, attenuate
-    // baked lightmap into cool sky-tinted multi-bounce indirect GI while the real-time 2048px CSM
-    // DirectionalLight (`affects_lightmapped_mesh_diffuse = true`) supplies crisp shadowed direct
-    // sunlight, real PBR normal-map diffuse, and GGX specular. Indoors (`outdoor == 0`) stays 100%
-    // untouched.
+    // baked *sunlit* lightmap texels into cool sky-tinted multi-bounce indirect GI while the
+    // real-time 2048px CSM DirectionalLight (`affects_lightmapped_mesh_diffuse = true`) supplies
+    // crisp shadowed direct sunlight, real PBR normal-map diffuse, and GGX specular. Indoors
+    // (`outdoor == 0`) and baked shadow (`baked_sun == 0`) stay 100% untouched: neither holds
+    // baked sun for the real-time sun to replace.
     if is_pbr_lit
         && ((*q3).flags & (Q3_FLAG_HAS_LIGHTMAP | Q3_FLAG_IS_WATER | Q3_FLAG_IS_GLASS | Q3_FLAG_FULLBRIGHT | Q3_FLAG_VERTEX_LIGHT)) == Q3_FLAG_HAS_LIGHTMAP
         && (exp_flags & Q3_EXP_HYBRID_SUN) != 0u
         && (*q3).exp_sun_dir.w > 0.5
     {
-        let h = clamp((*q3).base_tc_offset.z, 0.0, 1.0);
-        if cached_shelter < 0.0 {
-            cached_shelter = q3_ibl_shelter_factor(in.world_position.xyz, pbr_input.world_normal);
+        if cached_hybrid_outdoor < 0.0 {
+            cached_hybrid_outdoor = q3_hybrid_outdoor_factor(
+                in.world_position.xyz,
+                pbr_input.world_normal,
+            );
         }
-        let outdoor = cached_shelter;
+        // Effective strength: hybrid amount x soft outdoor mask x baked-sun content of the texel.
+        let h = clamp((*q3).base_tc_offset.z, 0.0, 1.0)
+            * cached_hybrid_outdoor
+            * q3_hybrid_baked_sun_weight(baked_texel_lum);
         let n_geom = q3_safe_normalize(pbr_input.world_normal, vec3<f32>(0.0, 1.0, 0.0));
         let sun_facing = clamp(dot(n_geom, (*q3).exp_sun_dir.xyz), 0.0, 1.0);
-        // Keep ~74% indirect bounce in shaded walls for rich readable shadows while attenuating
+        // Keep ~74% of a sunlit texel on faces turned away from the sun while attenuating
         // sun-facing slopes down to ~48% so real-time 2048px CSM sun leads direct lighting.
-        let gi_retain = mix(1.0, 1.0 - h * (0.34 + 0.40 * sun_facing), outdoor);
-        let sky_shadow_tint = mix(
-            vec3<f32>(1.0),
-            vec3<f32>(0.88, 0.94, 1.10),
-            outdoor * h * 0.55,
-        );
+        let gi_retain = 1.0 - h * (0.34 + 0.40 * sun_facing);
+        let sky_shadow_tint = mix(vec3<f32>(1.0), vec3<f32>(0.88, 0.94, 1.10), h * 0.55);
         pbr_input.lightmap_light *= gi_retain * sky_shadow_tint;
     }
 
