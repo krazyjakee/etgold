@@ -2175,7 +2175,12 @@ fn fragment(
         } else if ((*q3).flags & Q3_FLAG_HAS_LIGHTMAP) != 0u {
             light_lin = pbr_input.lightmap_light * view.exposure;
         }
-        let light_g = pow(clamp(light_lin, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2));
+        // Preserve hue while removing HDR lightmap headroom (> 1.0) in Classic SDR mode (#11).
+        let light_max = max(light_lin.r, max(light_lin.g, light_lin.b));
+        if light_max > 1.0 {
+            light_lin /= light_max;
+        }
+        let light_g = pow(max(light_lin, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
         var albedo_g = pbr_input.material.base_color.rgb;
         if !base_is_gamma {
             albedo_g = q3_srgb_encode(albedo_g);
