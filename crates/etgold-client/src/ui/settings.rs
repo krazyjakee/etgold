@@ -11,6 +11,10 @@ use bevy_seedling::platform::cpal::default_host_enumerator;
 use etgold_cvar::{ConfigCommand, CvarFlags, CvarRegistry, parse_cfg};
 
 use crate::bridge::ClientGameSession;
+use crate::hardware_profile::{
+    HardwareProfileState, HardwareRecommendation, apply_recommendation_to_cvars,
+    apply_recommendation_to_render_settings,
+};
 use crate::input::{
     BindKeyInput, ControllerRumbleQueue, GamepadTelemetry, InputKey, InputSettings, KeyBindTable,
     PadKeyInput,
@@ -579,6 +583,19 @@ impl SettingsDraft {
         self.sync_from_cvars(cvars);
     }
 
+    /// Applies a hardware-detected [`HardwareRecommendation`] to `cvars` and refreshes this
+    /// draft, returning the resolved [`GraphicsPreset`] (`ET Gold`, `Classic`, or `Custom`).
+    pub fn apply_hardware_recommendation(
+        &mut self,
+        recommendation: &HardwareRecommendation,
+        cvars: &mut CvarRegistry,
+    ) -> GraphicsPreset {
+        apply_recommendation_to_cvars(recommendation, cvars);
+        self.sync_from_cvars(cvars);
+        self.display = None;
+        self.preset
+    }
+
     /// Sets `cg_fov` without modifying any other cvar.
     pub fn set_fov(&mut self, fov_deg: i32, cvars: &mut CvarRegistry) {
         self.fov_deg = fov_deg.clamp(75, 120);
@@ -882,6 +899,7 @@ fn is_safe_import_cvar(
         "r_ext_",
         "r_nv_",
         "r_ati_",
+        "r_autoconfig",
         "vid_",
         "in_dgamouse",
         "in_mouse",
@@ -1068,13 +1086,14 @@ pub fn render_settings_window_system(
     telemetry: Option<Res<GamepadTelemetry>>,
     mut rumble_queue: Option<ResMut<ControllerRumbleQueue>>,
     visual_lab_diag: Option<Res<VisualLabDiagnostics>>,
-    render_settings: Option<Res<RenderSettings>>,
-    (time, screen, mut hud_layout, session, mut hd_textures): (
+    mut render_settings: Option<ResMut<RenderSettings>>,
+    (time, screen, mut hud_layout, session, mut hd_textures, hardware_profile): (
         Res<Time>,
         Option<Res<State<UiScreen>>>,
         Option<ResMut<HudLayout>>,
         Option<Res<ClientGameSession>>,
         ResMut<HdTextures>,
+        Option<Res<HardwareProfileState>>,
     ),
     monitors: Query<(
         Entity,
@@ -1222,6 +1241,8 @@ pub fn render_settings_window_system(
                                         rumble_queue.as_deref_mut(),
                                         diag_ref,
                                         active_preset,
+                                        hardware_profile.as_deref(),
+                                        render_settings.as_mut(),
                                         time.elapsed_secs_f64(),
                                         &monitors,
                                     );
@@ -1367,6 +1388,8 @@ fn render_active_settings_page(
     rumble_queue: Option<&mut ControllerRumbleQueue>,
     visual_lab_diag: &VisualLabDiagnostics,
     active_preset: VisualPreset,
+    hardware_profile: Option<&HardwareProfileState>,
+    render_settings: Option<&mut ResMut<'_, RenderSettings>>,
     now: f64,
     monitors: &Query<(
         Entity,
@@ -1384,7 +1407,14 @@ fn render_active_settings_page(
         SettingsTab::Downloads => render_downloads_tab(ui, cvars),
         SettingsTab::Screenshots => render_screenshots_tab(ui, cvars),
         SettingsTab::Console => render_console_tab(ui, cvars),
-        SettingsTab::Graphics => render_graphics_tab(ui, draft, cvars, preset_writer),
+        SettingsTab::Graphics => render_graphics_tab(
+            ui,
+            draft,
+            cvars,
+            preset_writer,
+            hardware_profile,
+            render_settings,
+        ),
         SettingsTab::VisualLab => {
             visual_lab::render_visual_lab_tab(ui, cvars, visual_lab_diag, active_preset);
         }
@@ -1411,6 +1441,8 @@ fn render_graphics_tab(
     draft: &mut SettingsDraft,
     cvars: &mut CvarRegistry,
     preset_writer: &mut MessageWriter<GraphicsPresetChangedEvent>,
+    hardware_profile: Option<&HardwareProfileState>,
+    render_settings: Option<&mut ResMut<'_, RenderSettings>>,
 ) {
     et_subwindow(ui, "GRAPHICS PRESETS", |ui| {
         ui.horizontal_wrapped(|ui| {
@@ -1450,6 +1482,112 @@ fn render_graphics_tab(
             }
         });
     });
+
+    ui.add_space(6.0);
+
+    let mut auto_detect_clicked = false;
+    et_subwindow_with_header(
+        ui,
+        "HARDWARE PROFILE",
+        |ui| {
+            let probed = hardware_profile.is_some_and(|hp| hp.snapshot.gpu.probed);
+            let resp = ui
+                .add_enabled_ui(probed, |ui| {
+                    et_primary_button(ui, "AUTO-DETECT RECOMMENDED", egui::vec2(188.0, 16.0))
+                })
+                .inner
+                .on_disabled_hover_text("GPU hardware probe is unavailable in this session.");
+            if resp.clicked() {
+                auto_detect_clicked = true;
+            }
+        },
+        |ui| {
+            if let Some(hp) = hardware_profile
+                && hp.snapshot.gpu.probed
+            {
+                let rec = &hp.recommendation;
+                let adapter = hp.snapshot.gpu.adapter_summary();
+                let device_kind = hp.snapshot.gpu.device_type.label();
+                let display = &hp.snapshot.display;
+                let mut host_parts = vec![format!("{} threads", hp.snapshot.host.cpu_threads)];
+                if let Some(ram_mib) = hp.snapshot.host.system_memory_mib {
+                    let ram_gib = (ram_mib as f64 / 1024.0).round() as u64;
+                    host_parts.push(format!("{ram_gib} GiB RAM"));
+                }
+                let display_text = format!(
+                    "{}x{} ({:.2}x scale) · {}",
+                    display.physical_width,
+                    display.physical_height,
+                    display.scale_factor,
+                    host_parts.join(", "),
+                );
+                egui::Grid::new("settings_hardware_profile_grid")
+                    .num_columns(2)
+                    .spacing([16.0, 4.0])
+                    .show(ui, |ui| {
+                        ui.label(
+                            egui::RichText::new("Detected Adapter")
+                                .size(11.5)
+                                .color(egui_colors::TEXT_MUTED),
+                        );
+                        ui.label(
+                            egui::RichText::new(format!("{adapter} [{device_kind}]"))
+                                .monospace()
+                                .size(11.5),
+                        );
+                        ui.end_row();
+
+                        ui.label(
+                            egui::RichText::new("Display & Host")
+                                .size(11.5)
+                                .color(egui_colors::TEXT_MUTED),
+                        );
+                        ui.label(egui::RichText::new(display_text).monospace().size(11.5));
+                        ui.end_row();
+
+                        ui.label(
+                            egui::RichText::new("Recommendation")
+                                .size(11.5)
+                                .color(egui_colors::TEXT_MUTED),
+                        );
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{} Tier — {}",
+                                rec.tier.label(),
+                                rec.summary
+                            ))
+                            .strong()
+                            .size(11.5)
+                            .color(egui_colors::ACCENT_GOLD),
+                        );
+                        ui.end_row();
+                    });
+                ui.add_space(2.0);
+                ui.label(
+                    egui::RichText::new(&rec.reason)
+                        .size(11.0)
+                        .color(egui_colors::TEXT_MUTED),
+                );
+            } else {
+                ui.label(
+                    egui::RichText::new(
+                        "Hardware profile pending or unavailable (headless session).",
+                    )
+                    .size(11.5)
+                    .color(egui_colors::TEXT_MUTED),
+                );
+            }
+        },
+    );
+    if auto_detect_clicked && let Some(hp) = hardware_profile {
+        let applied = draft.apply_hardware_recommendation(&hp.recommendation, cvars);
+        if let Some(rs) = render_settings {
+            apply_recommendation_to_render_settings(&hp.recommendation, &mut **rs);
+        }
+        if matches!(applied, GraphicsPreset::EtGold | GraphicsPreset::Classic) {
+            preset_writer.write(GraphicsPresetChangedEvent(applied));
+        }
+    }
 
     ui.add_space(6.0);
 

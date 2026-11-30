@@ -460,6 +460,7 @@ pub struct ConfigState {
     mounted: Option<VfsConfig>,
     mount_values: Vec<(String, String)>,
     startup_commands_queued: bool,
+    had_existing_config: bool,
     last_written: Option<String>,
     next_write_check: f64,
     write_now: bool,
@@ -472,6 +473,17 @@ impl ConfigState {
     #[must_use]
     pub fn is_loaded(&self) -> bool {
         self.phase == ConfigPhase::Loaded
+    }
+
+    /// Whether an existing `etconfig.cfg` was already on disk when startup configs finished.
+    #[must_use]
+    pub const fn had_existing_config(&self) -> bool {
+        self.had_existing_config
+    }
+
+    /// Schedules an immediate `etconfig.cfg` write on the next persistence pass.
+    pub fn request_write(&mut self) {
+        self.write_now = true;
     }
 
     /// Whether startup config/profile activation is paused waiting for the initial profile prompt.
@@ -885,6 +897,9 @@ impl ConfigState {
         let rel = self.config_rel_path();
         self.last_written =
             home_game_dir(cvars).and_then(|dir| std::fs::read_to_string(dir.join(rel)).ok());
+        if self.last_written.is_some() {
+            self.had_existing_config = true;
+        }
     }
 
     /// Waits for any queued background config writes to finish.
@@ -993,6 +1008,7 @@ fn current_base_game(cvars: &CvarRegistry) -> String {
 fn apply_startup_variables_system(startup: Res<StartupCommands>, mut cvars: ResMut<CvarStore>) {
     let reg = &mut cvars.0;
     register_profile_cvars(reg);
+    crate::hardware_profile::register_hardware_profile_cvars(reg);
     let home_unset = reg
         .get_str("fs_homepath")
         .is_none_or(|h| h.trim().is_empty());

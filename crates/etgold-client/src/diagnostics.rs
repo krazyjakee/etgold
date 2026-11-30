@@ -276,7 +276,7 @@ pub const NO_UPDATE_ENV: &str = "ETGOLD_NO_UPDATE";
 // versionInfo / open_homepath
 // ---------------------------------------------------------------------------------------------
 
-/// `Com_VersionInfo_f` output.
+/// `Com_VersionInfo_f` base output lines.
 #[must_use]
 pub fn version_info_lines(gpu: Option<&str>) -> Vec<String> {
     let profile = if cfg!(debug_assertions) {
@@ -293,6 +293,50 @@ pub fn version_info_lines(gpu: Option<&str>) -> Vec<String> {
         format!("Built: {profile} profile"),
         format!("GPU: {}", gpu.unwrap_or("unknown")),
     ]
+}
+
+fn format_active_preset_label(raw: Option<&str>) -> String {
+    let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return "ET Gold".to_owned();
+    };
+    match raw.to_ascii_lowercase().as_str() {
+        "etgold" | "et_gold" | "et-gold" | "et gold" | "ultra" | "enhanced" => "ET Gold".to_owned(),
+        "classic" | "competitive" => "Classic".to_owned(),
+        "custom" => "Custom".to_owned(),
+        _ => raw.to_owned(),
+    }
+}
+
+/// Extended `Com_VersionInfo_f` output including detected GPU backend, hardware tier, and active
+/// graphics preset (`#17`).
+#[must_use]
+pub fn version_info_lines_with_hardware(
+    gpu: Option<&str>,
+    hardware: Option<&crate::hardware_profile::HardwareVersionSummary>,
+    active_preset: Option<&str>,
+) -> Vec<String> {
+    let effective_gpu = gpu.or_else(|| hardware.map(|h| h.adapter.as_str()));
+    let mut lines = version_info_lines(effective_gpu);
+    if let Some(hw) = hardware {
+        let backend_part = if hw.backend.is_empty() {
+            String::new()
+        } else {
+            format!(" [{}]", hw.backend)
+        };
+        lines.push(format!(
+            "Hardware Tier: {}{} — {}",
+            hw.tier.label(),
+            backend_part,
+            hw.recommendation_summary
+        ));
+    } else {
+        lines.push("Hardware Tier: unknown".to_owned());
+    }
+    lines.push(format!(
+        "Graphics Preset: {}",
+        format_active_preset_label(active_preset)
+    ));
+    lines
 }
 
 /// The program and arguments that open `target` (a folder or URL) with the desktop's handler.
@@ -321,7 +365,13 @@ pub fn open_external(target: &str) -> std::io::Result<()> {
 
 fn cmd_version_info(ctx: &mut CmdContext<'_>, _args: &CmdArgs) {
     let gpu = crate::crash::context().gpu;
-    for line in version_info_lines(gpu.as_deref()) {
+    let hardware = crate::hardware_profile::latest_version_summary();
+    let lines = version_info_lines_with_hardware(
+        gpu.as_deref(),
+        hardware.as_ref(),
+        ctx.cvars.get_str("r_visualPreset"),
+    );
+    for line in lines {
         ctx.print(line);
     }
 }
@@ -877,6 +927,21 @@ mod tests {
         assert_eq!(version_info_lines(None)[3], "GPU: unknown");
         let (_, args) = opener_command("/home/p/.etgold");
         assert_eq!(args, vec!["/home/p/.etgold"]);
+
+        let hw = crate::hardware_profile::HardwareVersionSummary {
+            adapter: "AMD Radeon RX 6700 XT (Vulkan)".to_owned(),
+            backend: "Vulkan".to_owned(),
+            tier: crate::hardware_profile::HardwareTier::High,
+            recommendation_summary: "ET Gold (full quality)".to_owned(),
+        };
+        let extended = version_info_lines_with_hardware(None, Some(&hw), Some("custom"));
+        assert_eq!(extended.len(), 6);
+        assert_eq!(extended[3], "GPU: AMD Radeon RX 6700 XT (Vulkan)");
+        assert_eq!(
+            extended[4],
+            "Hardware Tier: High [Vulkan] — ET Gold (full quality)"
+        );
+        assert_eq!(extended[5], "Graphics Preset: Custom");
     }
 
     #[test]

@@ -6,8 +6,8 @@
 
 // Import the library modules under their `crate::<module>` paths so each is compiled once.
 use etgold_client::{
-    audio, bridge, cmd, config, crash, demo_play, diagnostics, i18n, input, logging, motd,
-    net_features, profile, render, roq, screenshot, ui, vfx,
+    audio, bridge, cmd, config, crash, demo_play, diagnostics, hardware_profile, i18n, input,
+    logging, motd, net_features, profile, render, roq, screenshot, ui, vfx,
 };
 
 use std::path::PathBuf;
@@ -25,6 +25,7 @@ use crate::cmd::EtCmdPlugin;
 use crate::config::{ConfigState, EtConfigPlugin, StartupCommands};
 use crate::crash::EtCrashPlugin;
 use crate::diagnostics::EtDiagnosticsPlugin;
+use crate::hardware_profile::{HardwareAutoConfigPolicy, HardwareProfilePlugin};
 use crate::i18n::EtI18nPlugin;
 use crate::input::{ConsoleCommandEvent, EtInputPlugin};
 use crate::logging::EtConsoleIoPlugin;
@@ -54,6 +55,8 @@ struct LaunchArgs {
     et_dir: Option<PathBuf>,
     map: Option<String>,
     preset: VisualPreset,
+    /// `true` when `--preset` was explicitly passed on the CLI (disables first-run auto-config).
+    preset_explicit: bool,
     screenshot_path: Option<PathBuf>,
     /// Optional deterministic UI screen capture target (`--screenshot-screen <screen>`).
     screenshot_screen: Option<ScreenshotScreen>,
@@ -183,6 +186,7 @@ fn parse_launch_args_from(argv: impl IntoIterator<Item = String>) -> LaunchArgs 
             "--preset" => {
                 if let Some(p) = it.next() {
                     args.preset = VisualPreset::from_cvar(&p).unwrap_or(VisualPreset::EtGold);
+                    args.preset_explicit = true;
                 }
             }
             "--screenshot" => {
@@ -436,6 +440,7 @@ fn main() {
         launch.et_dir = Some(base);
     }
     let initial_preset = launch.preset;
+    let preset_explicit = launch.preset_explicit;
     let initial_vfx = match initial_preset {
         VisualPreset::EtGold => VfxQuality::Ultra,
         VisualPreset::Classic => VfxQuality::Classic,
@@ -512,12 +517,16 @@ fn main() {
         .add_plugins((
             EtCrashPlugin,
             EtDiagnosticsPlugin,
+            HardwareProfilePlugin,
             EtI18nPlugin,
             EtMotdPlugin,
             net_features::EtNetFeaturesPlugin,
             demo_play::EtDemoPlaybackPlugin,
             roq::EtCinematicPlugin,
         ))
+        .insert_resource(HardwareAutoConfigPolicy {
+            explicit_preset_override: preset_explicit,
+        })
         .insert_resource(initial_vfx)
         .add_systems(
             Startup,
@@ -750,6 +759,7 @@ mod tests {
         assert_eq!(args.benchmark_frames, Some(300));
         assert_eq!(args.benchmark_out, Some(PathBuf::from("/tmp/bench.json")));
         assert_eq!(args.preset, VisualPreset::Classic);
+        assert!(args.preset_explicit);
 
         let startup = StartupCommands {
             lines: vec![
@@ -760,6 +770,7 @@ mod tests {
         };
         assert_eq!(resolve_initial_window_size(&args, &startup), (2560, 1080));
         let plain = parse(&[]);
+        assert!(!plain.preset_explicit);
         assert_eq!(resolve_initial_window_size(&plain, &startup), (1920, 1080));
     }
 

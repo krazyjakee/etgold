@@ -13,6 +13,7 @@ pub mod config;
 pub mod crash;
 pub mod demo_play;
 pub mod diagnostics;
+pub mod hardware_profile;
 pub mod i18n;
 pub mod input;
 pub mod logging;
