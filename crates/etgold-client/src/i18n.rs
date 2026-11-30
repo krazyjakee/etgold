@@ -754,13 +754,13 @@ pub fn trn(singular: &str, plural: &str, n: u64) -> String {
 }
 
 /// Languages offered by the selector: English, the built-in catalogs and every
-/// `locale/client/*.po` in the VFS.
+/// `locale/client/*.po` in base `etmain` layers (game mods cannot inject UI catalogs).
 #[must_use]
 pub fn available_languages(vfs: Option<&Vfs>) -> Vec<String> {
     let mut langs: Vec<String> = std::iter::once(DEFAULT_LANGUAGE.to_owned())
         .chain(BUILTIN_CATALOGS.iter().map(|(l, _)| (*l).to_owned()))
         .collect();
-    if let Some(files) = vfs.and_then(|v| v.list_files(LOCALE_DIR, Some("po")).ok()) {
+    if let Some(files) = vfs.and_then(|v| v.list_base_files(LOCALE_DIR, Some("po")).ok()) {
         for file in files {
             let name = file.rsplit('/').next().unwrap_or(&file);
             if let Some(stem) = name.strip_suffix(".po")
@@ -799,8 +799,25 @@ impl Plugin for EtI18nPlugin {
 
 /// Registers `cl_lang` / `cl_langDebug`.
 pub fn register_i18n_cvars(reg: &mut CvarRegistry) {
-    let _ = reg.register("cl_lang", DEFAULT_LANGUAGE, CvarFlags::ARCHIVE);
-    let _ = reg.register("cl_langDebug", "0", CvarFlags::ARCHIVE);
+    let _ = reg.register(
+        "cl_lang",
+        DEFAULT_LANGUAGE,
+        CvarFlags::ARCHIVE | CvarFlags::PROTECTED,
+    );
+    let _ = reg.register("cl_langDebug", "0", CvarFlags::ARCHIVE | CvarFlags::PROTECTED);
+}
+
+/// Reads a client UI locale catalog from `<fs_homepath>/etmain/` first, then base `etmain` VFS
+/// layers only so game mods cannot alter ETGold's menu translations.
+fn read_base_locale_file(cvars: &CvarRegistry, vfs: Option<&Vfs>, path: &str) -> Option<String> {
+    etgold_vfs::normalize_vfs_path(path).ok()?;
+    let rel = path.replace('\\', "/");
+    if let Some(dir) = crate::cmd::home_base_dir(cvars)
+        && let Ok(bytes) = std::fs::read(dir.join(&rel))
+    {
+        return Some(String::from_utf8_lossy(&bytes).into_owned());
+    }
+    vfs.and_then(|v| v.read_base_string(&rel).ok())
 }
 
 fn register_i18n_cvars_system(mut cvars: ResMut<CvarStore>) {
@@ -846,7 +863,7 @@ fn apply_language_system(
         return;
     }
     let vfs = session.vfs.as_deref();
-    let catalog = load_catalog(lang, |path| crate::cmd::read_script(&cvars.0, vfs, path));
+    let catalog = load_catalog(lang, |path| read_base_locale_file(&cvars.0, vfs, path));
     match &catalog {
         None if !is_english(lang) => {
             warn!(language = %lang, "no {LOCALE_DIR} catalog for cl_lang; using English");
@@ -1031,5 +1048,64 @@ msgstr[1] "%d Spielerinnen"
                 .ends_with("TRANSLATE(\"Back\");\n")
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mod_locale_catalogs_are_ignored_and_lang_cvars_are_protected() {
+        let root = std::env::temp_dir().join(format!(
+            "etgold-i18n-mod-isolation-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let (base, home) = (root.join("base"), root.join("home"));
+        std::fs::create_dir_all(base.join("etmain/locale/client")).unwrap();
+        std::fs::create_dir_all(home.join("etmain/locale/client")).unwrap();
+        std::fs::create_dir_all(home.join("jaymod/locale/client")).unwrap();
+
+        std::fs::write(
+            home.join("jaymod/locale/client/de.po"),
+            "msgid \"CREDITS\"\nmsgstr \"MOD_CREDITS\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            home.join("jaymod/locale/client/zz.po"),
+            "msgid \"CREDITS\"\nmsgstr \"MOD_ONLY_LANG\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            base.join("etmain/locale/client/it.po"),
+            "msgid \"CREDITS\"\nmsgstr \"Riconoscimenti\"\n",
+        )
+        .unwrap();
+
+        let vfs = Vfs::mount(etgold_vfs::VfsConfig::new(&base, &home, "jaymod")).unwrap();
+        let langs = available_languages(Some(&vfs));
+        assert!(langs.iter().any(|l| l == "it"));
+        assert!(!langs.iter().any(|l| l == "zz"));
+
+        let mut reg = CvarRegistry::new();
+        register_i18n_cvars(&mut reg);
+        assert!(
+            reg.get("cl_lang")
+                .is_some_and(|c| c.flags().contains(CvarFlags::PROTECTED))
+        );
+        assert!(
+            reg.get("cl_langDebug")
+                .is_some_and(|c| c.flags().contains(CvarFlags::PROTECTED))
+        );
+        reg.register("fs_homepath", "", CvarFlags::ARCHIVE).unwrap();
+        reg.register("fs_game", "jaymod", CvarFlags::INIT).unwrap();
+        reg.set("fs_homepath", home.to_str().unwrap()).unwrap();
+
+        assert_eq!(
+            read_base_locale_file(&reg, Some(&vfs), "locale/client/de.po"),
+            None
+        );
+        assert!(
+            read_base_locale_file(&reg, Some(&vfs), "locale/client/it.po")
+                .is_some_and(|s| s.contains("Riconoscimenti"))
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

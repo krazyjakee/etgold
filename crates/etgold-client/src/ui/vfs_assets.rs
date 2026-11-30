@@ -176,6 +176,38 @@ pub const UI_VFS_IMAGE_PATHS: &[&str] = &[
     "ui/assets/mod_unknown",
 ];
 
+/// Non-`ui/assets/` and non-`gfx/loading/` menu / debriefing art paths that must always load from
+/// base `etmain` stock assets so game mods cannot reskin ETGold's menus, backdrops, or debriefing.
+const MENU_ONLY_EXTRA_PATHS: &[&str] = &[
+    "textures/skies_sd/wurzburg_clouds",
+    "textures/skies_sd/ydnar_lightning",
+    "gfx/limbo/medal_back",
+    "gfx/limbo/medals00",
+    "gfx/limbo/medals01",
+    "gfx/limbo/medals02",
+    "gfx/limbo/medals03",
+    "gfx/limbo/medals04",
+    "gfx/limbo/medals05",
+    "gfx/limbo/medals06",
+];
+
+/// Returns `true` when `path` is a menu or non-HUD UI image that must only load from base
+/// `etmain` assets (never overridden by game mods).
+///
+/// In-game HUD assets (including `ui/assets/hudsprint`, `gfx/hud/*`, `gfx/2d/*`, `icons/*`,
+/// `gfx/misc/*`, `sprites/*`, and HUD class/team/command-map icons) return `false` so mods may
+/// still customize in-game HUDs.
+#[must_use]
+pub fn is_menu_ui_image_path(path: &str) -> bool {
+    let key = image_key(path);
+    if key == "ui/assets/hudsprint" {
+        return false;
+    }
+    key.starts_with("ui/assets/")
+        || key.starts_with("gfx/loading/")
+        || MENU_ONLY_EXTRA_PATHS.contains(&key.as_str())
+}
+
 /// `true` when `path` already equals [`image_key`]`(path)`, so lookups can skip the allocating
 /// normalization.
 fn is_canonical_key(path: &str) -> bool {
@@ -842,13 +874,21 @@ fn sharpen_command_map(img: &mut RgbaImage, strength: f32) {
 
 /// Resolves and reads an image reference from `vfs` in layer-precedence order (so a higher-priority
 /// pak shipping `.jpg` overrides a lower-priority pak's `.tga`), decoding it to RGBA.
-fn read_and_decode_vfs_image(vfs: &Vfs, path: &str) -> Option<RgbaImage> {
+///
+/// When `base_only` is `true`, reads only from base `etmain` layers (excluding game mods and
+/// non-stock third-party `.pk3`s).
+fn read_and_decode_vfs_image_with(vfs: &Vfs, path: &str, base_only: bool) -> Option<RgbaImage> {
     let candidates = candidate_image_paths(path);
     if candidates.is_empty() {
         return None;
     }
     let mut failed: Option<String> = None;
-    if let Ok((resolved, bytes)) = vfs.read_first_by_layer_precedence(&candidates) {
+    let first = if base_only {
+        vfs.read_first_base_by_layer_precedence(&candidates)
+    } else {
+        vfs.read_first_by_layer_precedence(&candidates)
+    };
+    if let Ok((resolved, bytes)) = first {
         if let Some(rgba) = decode_rgba(&bytes, resolved) {
             return Some(rgba);
         }
@@ -861,7 +901,12 @@ fn read_and_decode_vfs_image(vfs: &Vfs, path: &str) -> Option<RgbaImage> {
         {
             continue;
         }
-        if let Ok(bytes) = vfs.read_bytes(candidate)
+        let read = if base_only {
+            vfs.read_base_bytes(candidate)
+        } else {
+            vfs.read_bytes(candidate)
+        };
+        if let Ok(bytes) = read
             && let Some(rgba) = decode_rgba(&bytes, candidate)
         {
             return Some(rgba);
@@ -870,16 +915,25 @@ fn read_and_decode_vfs_image(vfs: &Vfs, path: &str) -> Option<RgbaImage> {
     None
 }
 
-/// Loads a main-menu `et_clouds` backdrop texture as non-sRGB `Rgba8Unorm` with a full mip chain
-/// and hardware linear filtering (`Repeat` for clouds/lightning, `ClampToEdge` for the vignette
-/// mask), allowing `et_clouds.wgsl` to filter and blend directly in sRGB-encoded space (#373).
+fn read_and_decode_vfs_image(vfs: &Vfs, path: &str) -> Option<RgbaImage> {
+    read_and_decode_vfs_image_with(vfs, path, false)
+}
+
+fn read_and_decode_base_vfs_image(vfs: &Vfs, path: &str) -> Option<RgbaImage> {
+    read_and_decode_vfs_image_with(vfs, path, true)
+}
+
+/// Loads a main-menu `et_clouds` backdrop texture from base `etmain` assets as non-sRGB
+/// `Rgba8Unorm` with a full mip chain and hardware linear filtering (`Repeat` for clouds/lightning,
+/// `ClampToEdge` for the vignette mask), allowing `et_clouds.wgsl` to filter and blend directly in
+/// sRGB-encoded space (#373).
 pub fn load_et_clouds_image(
     vfs: &Vfs,
     path: &str,
     repeat: bool,
     images: &mut Assets<Image>,
 ) -> Option<UiVfsImage> {
-    let rgba = read_and_decode_vfs_image(vfs, path)?;
+    let rgba = read_and_decode_base_vfs_image(vfs, path)?;
     let size = UVec2::new(rgba.width(), rgba.height());
     let mut image = build_texture_image_from_raw(
         size.x,
@@ -1356,8 +1410,9 @@ fn load_vfs_image_with(
     path: &str,
     images: &mut Assets<Image>,
     lazy: bool,
+    base_only: bool,
 ) -> Option<UiVfsImage> {
-    let rgba = read_and_decode_vfs_image(vfs, path)?;
+    let rgba = read_and_decode_vfs_image_with(vfs, path, base_only)?;
     Some(upload_rgba(images, rgba, lazy))
 }
 
@@ -1380,7 +1435,17 @@ fn load_vfs_ui_image_for_shader(
 /// needed, is created lazily on first egui use for images cached in [`UiVfsImages`] (images
 /// kept elsewhere are only meant for `bevy_ui` / 3D materials via [`UiVfsImage::handle`]).
 pub fn load_vfs_image(vfs: &Vfs, path: &str, images: &mut Assets<Image>) -> Option<UiVfsImage> {
-    load_vfs_image_with(vfs, path, images, true)
+    load_vfs_image_with(vfs, path, images, true, false)
+}
+
+/// Reads, decodes, and uploads one base-game (`etmain`-only) UI image reference so game mods
+/// cannot override menu or non-HUD UI artwork.
+pub fn load_base_vfs_image(
+    vfs: &Vfs,
+    path: &str,
+    images: &mut Assets<Image>,
+) -> Option<UiVfsImage> {
+    load_vfs_image_with(vfs, path, images, true, true)
 }
 
 fn resolve_shader_map_path<'a>(vfs: &'a MapVfsResource, path: &str) -> Option<&'a str> {
@@ -1394,12 +1459,33 @@ fn resolve_shader_map_path<'a>(vfs: &'a MapVfsResource, path: &str) -> Option<&'
 
 /// Returns the shared [`UiVfsImages`] entry for `path`, decoding and uploading it only on the
 /// first request for the current mount, so modules never load the same VFS image twice.
+///
+/// Menu and non-HUD UI paths ([`is_menu_ui_image_path`]) are always read from base `etmain`
+/// assets without consulting mod layers or mod shader scripts.
 pub fn ensure_ui_image(
     vfs: &MapVfsResource,
     path: &str,
     images: &mut Assets<Image>,
     ui_images: &mut UiVfsImages,
 ) -> Option<UiVfsImage> {
+    if is_menu_ui_image_path(path) {
+        if ui_images.source != Some(Arc::as_ptr(&vfs.vfs) as usize) {
+            return load_vfs_image_with(&vfs.vfs, path, images, false, true);
+        }
+        if let Some(image) = ui_images.get(path) {
+            return Some(image.clone());
+        }
+        if ui_images.is_known_missing(path) {
+            return None;
+        }
+        if let Some(image) = load_base_vfs_image(&vfs.vfs, path, images) {
+            ui_images.insert(path, image.clone());
+            return Some(image);
+        }
+        ui_images.mark_missing(path);
+        return None;
+    }
+
     let shader_filter = shader_uses_filter_mask(vfs, path);
     let known_filter_fallback = is_known_filter_reticle_path(path);
     if ui_images.source != Some(Arc::as_ptr(&vfs.vfs) as usize) {
@@ -1494,13 +1580,17 @@ pub fn materialize_requested_egui_images(
         if images.get(id).is_some() {
             return false;
         }
-        let decoded = read_and_decode_vfs_image(vfs, key).map(|rgba| {
-            if is_crosshair_image_path(key) {
-                enhance_crosshair_rgba(rgba)
-            } else {
-                rgba
-            }
-        });
+        let decoded = if is_menu_ui_image_path(key) {
+            read_and_decode_base_vfs_image(vfs, key)
+        } else {
+            read_and_decode_vfs_image(vfs, key).map(|rgba| {
+                if is_crosshair_image_path(key) {
+                    enhance_crosshair_rgba(rgba)
+                } else {
+                    rgba
+                }
+            })
+        };
         match decoded {
             Some(rgba) => {
                 let size = UVec2::new(rgba.width(), rgba.height());
@@ -1526,6 +1616,23 @@ pub fn load_vfs_font(
     let mut pages = Vec::new();
     for page in info.pages() {
         let image = load_vfs_image(vfs, &page, images)?;
+        pages.push((image.handle, image.size));
+    }
+    Some(LoadedEtFont { info, pages })
+}
+
+/// Loads a base-game (`etmain`-only) Q3/W:ET `fonts/*.dat` glyph table and its atlas pages so
+/// game mods cannot override menu fonts.
+pub fn load_base_vfs_font(
+    vfs: &Vfs,
+    dat_path: &str,
+    images: &mut Assets<Image>,
+) -> Option<LoadedEtFont> {
+    let bytes = vfs.read_base_bytes(dat_path).ok()?;
+    let info = parse_et_font_dat(&bytes)?;
+    let mut pages = Vec::new();
+    for page in info.pages() {
+        let image = load_base_vfs_image(vfs, &page, images)?;
         pages.push((image.handle, image.size));
     }
     Some(LoadedEtFont { info, pages })
@@ -1581,6 +1688,7 @@ pub fn load_ui_vfs_assets_system(
             }
             "ui/assets/background_mask" => load_et_clouds_image(&vfs.vfs, path, false, &mut images),
             p if is_crosshair_image_path(p) => load_crosshair_image(&vfs.vfs, path, &mut images),
+            p if is_menu_ui_image_path(p) => load_base_vfs_image(&vfs.vfs, p, &mut images),
             _ => load_vfs_ui_image_for_shader(
                 &vfs,
                 path,
@@ -1596,8 +1704,8 @@ pub fn load_ui_vfs_assets_system(
     }
     fonts.hud = load_vfs_font(&vfs.vfs, ET_HUD_FONT_DAT, &mut images);
     fonts.hud_small = load_vfs_font(&vfs.vfs, ET_HUD_SMALL_FONT_DAT, &mut images);
-    fonts.menu = load_vfs_font(&vfs.vfs, ET_MENU_FONT_DAT, &mut images);
-    fonts.menu_small = load_vfs_font(&vfs.vfs, ET_MENU_SMALL_FONT_DAT, &mut images);
+    fonts.menu = load_base_vfs_font(&vfs.vfs, ET_MENU_FONT_DAT, &mut images);
+    fonts.menu_small = load_base_vfs_font(&vfs.vfs, ET_MENU_SMALL_FONT_DAT, &mut images);
     info!(
         "UI: loaded {}/{} stock HUD/menu images from VFS (glyph fonts: ariblk27={}, \
          ariblk16={}, courbd30={}, courbd21={})",
@@ -2330,6 +2438,93 @@ mod tests {
         let binoc_px = assets.get(&binoc.handle).unwrap().data.as_deref().unwrap();
         assert_eq!(&binoc_px[0..4], &[0, 0, 0, 255]);
         assert_eq!(&binoc_px[4..8], &[0, 0, 0, 0]);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn menu_ui_images_ignore_mods_while_hud_images_allow_mod_overrides() {
+        assert!(is_menu_ui_image_path("ui/assets/et_logo_huge"));
+        assert!(is_menu_ui_image_path("UI/Assets/ET_Logo.TGA"));
+        assert!(is_menu_ui_image_path("textures/skies_sd/wurzburg_clouds"));
+        assert!(is_menu_ui_image_path("textures/skies_sd/ydnar_lightning"));
+        assert!(is_menu_ui_image_path("gfx/loading/camp_map"));
+        assert!(is_menu_ui_image_path("ui/assets/portraits/text_win"));
+        assert!(is_menu_ui_image_path("gfx/limbo/medals00"));
+        assert!(!is_menu_ui_image_path("ui/assets/hudsprint"));
+        assert!(!is_menu_ui_image_path("gfx/hud/ic_health"));
+        assert!(!is_menu_ui_image_path("gfx/2d/crosshaira"));
+        assert!(!is_menu_ui_image_path("icons/iconw_mp40_1_select"));
+
+        let root = std::env::temp_dir().join(format!(
+            "etgold-vfs-assets-mod-isolation-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let (base, home) = (root.join("base"), root.join("home"));
+        std::fs::create_dir_all(base.join("etmain/ui/assets")).unwrap();
+        std::fs::create_dir_all(base.join("etmain/gfx/hud")).unwrap();
+        std::fs::create_dir_all(home.join("jaymod/ui/assets")).unwrap();
+        std::fs::create_dir_all(home.join("jaymod/gfx/hud")).unwrap();
+        std::fs::create_dir_all(home.join("jaymod/scripts")).unwrap();
+
+        // Stock etmain translucent logo (non-black transparent pixel forces lazy egui copy) + HUD.
+        let mut stock_logo = RgbaImage::new(2, 1);
+        stock_logo.put_pixel(0, 0, image::Rgba([10, 20, 30, 0]));
+        stock_logo.put_pixel(1, 0, image::Rgba([10, 20, 30, 255]));
+        stock_logo
+            .save(base.join("etmain/ui/assets/et_logo_huge.png"))
+            .unwrap();
+        RgbaImage::from_pixel(2, 2, image::Rgba([10, 20, 30, 255]))
+            .save(base.join("etmain/gfx/hud/ic_health.png"))
+            .unwrap();
+
+        // Mod overrides both the menu logo and the HUD health icon, plus adds a mod shader.
+        let mut mod_logo = RgbaImage::new(2, 1);
+        mod_logo.put_pixel(0, 0, image::Rgba([250, 0, 0, 0]));
+        mod_logo.put_pixel(1, 0, image::Rgba([250, 0, 0, 255]));
+        mod_logo
+            .save(home.join("jaymod/ui/assets/et_logo_huge.png"))
+            .unwrap();
+        RgbaImage::from_pixel(2, 2, image::Rgba([250, 0, 0, 255]))
+            .save(home.join("jaymod/gfx/hud/ic_health.png"))
+            .unwrap();
+        std::fs::write(
+            home.join("jaymod/scripts/mod_ui.shader"),
+            "ui/assets/et_logo_huge\n{\n\t{\n\t\tmap ui/assets/et_logo_huge.png\n\
+             \t\tblendFunc GL_ZERO GL_SRC_COLOR\n\t}\n}\n",
+        )
+        .unwrap();
+
+        let vfs = Vfs::mount(etgold_vfs::VfsConfig::new(&base, &home, "jaymod")).unwrap();
+        let res = MapVfsResource::new(vfs);
+        let mut assets = Assets::<Image>::default();
+        let mut ui = UiVfsImages {
+            source: Some(Arc::as_ptr(&res.vfs) as usize),
+            ..default()
+        };
+
+        // Menu logo comes strictly from stock etmain (both straight handle and lazy egui copy).
+        let logo = ensure_ui_image(&res, "ui/assets/et_logo_huge", &mut assets, &mut ui).unwrap();
+        let logo_px = assets.get(&logo.handle).unwrap().data.as_deref().unwrap();
+        assert_eq!(&logo_px[4..8], &[10, 20, 30, 255]);
+        let egui_id = logo.egui_handle.id();
+        assert_eq!(
+            materialize_requested_egui_images(&res.vfs, &mut assets, &mut ui, |id| id == egui_id),
+            1
+        );
+        let egui_px = assets
+            .get(&logo.egui_handle)
+            .unwrap()
+            .data
+            .as_deref()
+            .unwrap();
+        assert_eq!(&egui_px[4..8], &[10, 20, 30, 255]);
+
+        // In-game HUD icon picks up the mod override.
+        let health = ensure_ui_image(&res, "gfx/hud/ic_health", &mut assets, &mut ui).unwrap();
+        let health_px = assets.get(&health.handle).unwrap().data.as_deref().unwrap();
+        assert_eq!(&health_px[0..4], &[250, 0, 0, 255]);
 
         let _ = std::fs::remove_dir_all(&root);
     }

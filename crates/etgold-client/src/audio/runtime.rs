@@ -104,8 +104,14 @@ fn tap_vfs_wav(
     } else {
         format!("{norm}.wav")
     };
+    let base_only = crate::audio::cache::is_menu_sound_path(&wav);
     tracker.tap_cached_or_decode_wav(&wav, bus, out_rate, source_gain, volumes, gains, || {
-        vfs.0.read_bytes(&wav).ok().map(Arc::from)
+        let bytes = if base_only {
+            vfs.0.read_base_bytes(&wav)
+        } else {
+            vfs.0.read_bytes(&wav)
+        };
+        bytes.ok().map(Arc::from)
     });
 }
 
@@ -123,8 +129,15 @@ pub fn track_play_sound_bus_energy(
     }
     for ev in events.read() {
         match ev {
-            PlaySoundEvent::Global { path, volume, bus }
-            | PlaySoundEvent::Spatial {
+            PlaySoundEvent::Global { path, volume, bus } => {
+                if crate::audio::cache::is_menu_sound_path(path) {
+                    tap.tap_sound(*bus, path, *volume);
+                } else {
+                    let resolved = resolve_sound(&scripts, path, 0);
+                    tap.tap_sound(*bus, &resolved.file, *volume);
+                }
+            }
+            PlaySoundEvent::Spatial {
                 path, volume, bus, ..
             } => {
                 let resolved = resolve_sound(&scripts, path, 0);
@@ -609,6 +622,7 @@ fn load_music_track(
     loader: &mut SoundLoader<'_>,
 ) -> Option<Handle<AudioSample>> {
     let path = normalize_sound_path(path);
+    let base_only = crate::audio::cache::is_menu_sound_path(&path);
     if let Some(vfs) = vfs {
         let wav = if path.ends_with(".wav") {
             path.clone()
@@ -617,11 +631,17 @@ fn load_music_track(
         } else {
             format!("{path}.wav")
         };
-        if !wav.is_empty()
-            && let Ok(bytes) = vfs.0.read_bytes(&wav)
-            && let Some(sample) = build_streamed_music_sample(Arc::from(bytes), rate)
-        {
-            return Some(assets.add(sample));
+        if !wav.is_empty() {
+            let bytes = if base_only {
+                vfs.0.read_base_bytes(&wav)
+            } else {
+                vfs.0.read_bytes(&wav)
+            };
+            if let Ok(bytes) = bytes
+                && let Some(sample) = build_streamed_music_sample(Arc::from(bytes), rate)
+            {
+                return Some(assets.add(sample));
+            }
         }
     }
     loader.load(&path)

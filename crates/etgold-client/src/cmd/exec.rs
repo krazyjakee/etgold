@@ -335,6 +335,17 @@ pub fn home_game_dir(cvars: &CvarRegistry) -> Option<std::path::PathBuf> {
     Some(Path::new(home).join(game))
 }
 
+/// `fs_homepath/etmain`, used for client-owned menu/UI files that must not be overridden by game
+/// mods (`fs_game`).
+#[must_use]
+pub fn home_base_dir(cvars: &CvarRegistry) -> Option<std::path::PathBuf> {
+    let home = cvars
+        .get_str("fs_homepath")
+        .map(str::trim)
+        .filter(|h| !h.is_empty())?;
+    Some(Path::new(home).join("etmain"))
+}
+
 /// Reads a script for `exec`: `fs_homepath/<fs_game>/<filename>` first, then the VFS.
 #[must_use]
 pub fn read_script(cvars: &CvarRegistry, vfs: Option<&Vfs>, filename: &str) -> Option<String> {
