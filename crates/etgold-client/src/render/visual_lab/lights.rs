@@ -443,7 +443,7 @@ mod tests {
     fn lights_app() -> App {
         let mut app = App::new();
         app.init_resource::<Time>()
-            .insert_resource(RenderSettings::with_preset(VisualPreset::Ultra))
+            .insert_resource(RenderSettings::with_preset(VisualPreset::EtGold))
             .init_resource::<LoadedMapAssets>()
             .init_resource::<CombatLightPool>()
             .insert_resource(VisualLabConfig {

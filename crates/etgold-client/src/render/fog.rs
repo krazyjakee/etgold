@@ -723,7 +723,7 @@ pub fn sync_global_fog_system(
         || {
             let preset = settings
                 .as_deref()
-                .map_or(super::presets::VisualPreset::Enhanced, |s| s.preset);
+                .map_or(super::presets::VisualPreset::EtGold, |s| s.preset);
             let map_name = loaded_map.as_deref().and_then(|m| m.map_name.as_deref());
             visual_lab
                 .as_deref()
@@ -960,7 +960,7 @@ mod tests {
                 ..Default::default()
             })
             .insert_resource(MapFogSettings { fog: None })
-            .insert_resource(RenderSettings::with_preset(VisualPreset::Enhanced))
+            .insert_resource(RenderSettings::with_preset(VisualPreset::EtGold))
             .add_systems(Update, sync_global_fog_system);
 
         app.update();
@@ -990,7 +990,7 @@ mod tests {
                 ..Default::default()
             })
             .insert_resource(MapFogSettings { fog: None })
-            .insert_resource(RenderSettings::with_preset(VisualPreset::Enhanced))
+            .insert_resource(RenderSettings::with_preset(VisualPreset::EtGold))
             .insert_resource(VisualLabConfig {
                 enabled: true,
                 mood_preset: VisualLabMoodPreset::GoldenHour,

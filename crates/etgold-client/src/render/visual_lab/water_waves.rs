@@ -1028,7 +1028,7 @@ mod tests {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
             .init_asset::<Mesh>()
-            .insert_resource(RenderSettings::with_preset(VisualPreset::Enhanced))
+            .insert_resource(RenderSettings::with_preset(VisualPreset::EtGold))
             .init_resource::<LoadedMapAssets>()
             .init_resource::<VisualLabConfig>()
             .add_systems(Update, update_water_waves_system);
@@ -1091,7 +1091,7 @@ mod tests {
 
         // Re-enable Enhanced, then verify `r_waterQuality 0` also restores bit-for-bit.
         app.world_mut()
-            .insert_resource(RenderSettings::with_preset(VisualPreset::Enhanced));
+            .insert_resource(RenderSettings::with_preset(VisualPreset::EtGold));
         app.update();
         app.world_mut()
             .resource_mut::<RenderSettings>()
@@ -1394,7 +1394,7 @@ mod tests {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
             .init_asset::<Mesh>()
-            .insert_resource(RenderSettings::with_preset(VisualPreset::Enhanced))
+            .insert_resource(RenderSettings::with_preset(VisualPreset::EtGold))
             .init_resource::<LoadedMapAssets>()
             .insert_resource(VisualLabConfig {
                 enabled: true,
@@ -1502,7 +1502,7 @@ mod tests {
                 std::time::Duration::ZERO,
             ))
             .init_asset::<Mesh>()
-            .insert_resource(RenderSettings::with_preset(VisualPreset::Enhanced))
+            .insert_resource(RenderSettings::with_preset(VisualPreset::EtGold))
             .init_resource::<LoadedMapAssets>()
             .insert_resource(VisualLabConfig {
                 enabled: true,

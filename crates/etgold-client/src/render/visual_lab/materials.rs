@@ -525,7 +525,7 @@ mod tests {
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
             .init_asset::<Image>()
             .init_asset::<Q3EnhancedMaterial>()
-            .insert_resource(RenderSettings::with_preset(VisualPreset::Enhanced))
+            .insert_resource(RenderSettings::with_preset(VisualPreset::EtGold))
             .init_resource::<LoadedMapAssets>()
             .init_resource::<GlobalFogState>()
             .init_resource::<SkyPortalState>()

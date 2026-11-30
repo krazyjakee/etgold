@@ -198,9 +198,9 @@ mod tests {
             ray_tracing: true,
             ..Default::default()
         };
-        let eff = cfg.effective(VisualPreset::Enhanced, Some("oasis"));
+        let eff = cfg.effective(VisualPreset::EtGold, Some("oasis"));
         let inputs = FeatureNoteInputs {
-            preset: VisualPreset::Enhanced,
+            preset: VisualPreset::EtGold,
             map_loaded: true,
             rt_supported: cap.supported,
             ..Default::default()
@@ -266,11 +266,7 @@ mod tests {
         assert!(!app.world().resource::<RuntimeChanged>().0);
 
         // Verify zero impact when `r_expRayTracing 0`, `r_expEnabled 0`, or standard presets.
-        for preset in [
-            VisualPreset::Classic,
-            VisualPreset::Enhanced,
-            VisualPreset::Ultra,
-        ] {
+        for preset in [VisualPreset::Classic, VisualPreset::EtGold] {
             let default_cfg = VisualLabConfig::default();
             let eff = default_cfg.effective(preset, Some("oasis"));
             assert!(!eff.ray_tracing);
@@ -294,7 +290,7 @@ mod tests {
         };
         assert!(
             !disabled_master
-                .effective(VisualPreset::Enhanced, Some("oasis"))
+                .effective(VisualPreset::EtGold, Some("oasis"))
                 .ray_tracing
         );
         let classic_enabled = VisualLabConfig {

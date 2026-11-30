@@ -23,7 +23,7 @@ pub const GORE_CVARS: &[(&str, &str, bool)] = &[
     ("cg_tracerSpeed", "4500", true),
 ];
 
-/// `(name, competitive value)` written by the Competitive / Classic preset.
+/// `(name, competitive value)` written by the Classic preset.
 pub const COMPETITIVE_GORE: &[(&str, &str)] = &[
     ("cg_gibs", "0"),
     ("cg_bloodPuff", "0"),

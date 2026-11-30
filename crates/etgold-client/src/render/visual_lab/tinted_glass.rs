@@ -914,7 +914,7 @@ mod tests {
             .init_asset::<Mesh>()
             .init_asset::<Image>()
             .init_asset::<StandardMaterial>()
-            .insert_resource(RenderSettings::with_preset(VisualPreset::Enhanced))
+            .insert_resource(RenderSettings::with_preset(VisualPreset::EtGold))
             .init_resource::<LoadedMapAssets>()
             .init_resource::<VisualLabConfig>()
             .insert_resource(VisualLabRuntimeAssets {
@@ -986,7 +986,7 @@ mod tests {
         // Re-enable Enhanced (reuses the cached shared StandardMaterial — still len == 1), then
         // verify r_shadowQuality 0 despawns cookies cleanly.
         app.world_mut()
-            .insert_resource(RenderSettings::with_preset(VisualPreset::Enhanced));
+            .insert_resource(RenderSettings::with_preset(VisualPreset::EtGold));
         app.update();
         assert_eq!(cookie_count(&mut app), 1);
         assert_eq!(app.world().resource::<Assets<StandardMaterial>>().len(), 1);

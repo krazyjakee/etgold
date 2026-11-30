@@ -995,7 +995,7 @@ mod tests {
             .init_asset::<Image>()
             .init_asset::<Q3EnhancedMaterial>()
             .insert_resource(RenderSettings::with_preset(
-                crate::render::presets::VisualPreset::Enhanced,
+                crate::render::presets::VisualPreset::EtGold,
             ))
             .insert_resource(vfs)
             .init_resource::<LoadedMapAssets>()

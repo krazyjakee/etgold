@@ -382,13 +382,13 @@ impl Default for SettingsDraft {
             last_controls_tab: SettingsTab::Controls,
             last_system_tab: SettingsTab::Graphics,
             controller: ControllerUiState::default(),
-            preset: GraphicsPreset::Enhanced,
-            shadow_quality: 2,
-            ssao_enabled: false,
-            bloom_intensity: 0.10,
-            anti_aliasing: AntiAliasingMode::Msaa4x,
-            water_quality: 1,
-            particle_quality: 2,
+            preset: GraphicsPreset::EtGold,
+            shadow_quality: 3,
+            ssao_enabled: true,
+            bloom_intensity: 0.18,
+            anti_aliasing: AntiAliasingMode::Fxaa,
+            water_quality: 2,
+            particle_quality: 3,
             fov_deg: 95,
             master_volume: 0.85,
             sfx_volume: 0.9,
@@ -471,18 +471,41 @@ impl SettingsDraft {
         self.listening_for_command.is_some() || self.controller.is_listening()
     }
 
+    /// Determines whether the 6 preset-controlled graphics options match `ET Gold`,
+    /// `Classic`, or a `Custom` combination.
+    #[must_use]
+    pub fn detected_preset(&self) -> GraphicsPreset {
+        if self.shadow_quality == 3
+            && self.ssao_enabled
+            && (self.bloom_intensity - 0.18).abs() < 0.005
+            && self.anti_aliasing == AntiAliasingMode::Fxaa
+            && self.water_quality == 2
+            && self.particle_quality == 3
+        {
+            GraphicsPreset::EtGold
+        } else if self.shadow_quality == 0
+            && !self.ssao_enabled
+            && self.bloom_intensity.abs() < 0.005
+            && self.anti_aliasing == AntiAliasingMode::Off
+            && self.water_quality == 0
+            && self.particle_quality == 0
+        {
+            GraphicsPreset::Classic
+        } else {
+            GraphicsPreset::Custom
+        }
+    }
+
+    fn update_preset_from_options(&mut self, cvars: &mut CvarRegistry) {
+        self.preset = self.detected_preset();
+        let _ = cvars.set("r_visualPreset", self.preset.cvar_value());
+    }
+
     /// Synchronizes every editable field in [`SettingsDraft`] from the live [`CvarRegistry`].
     ///
     /// Called on startup/open and after `etconfig.cfg` import so the UI always mirrors live
     /// engine cvars and never holds stale hardcoded defaults.
     pub fn sync_from_cvars(&mut self, cvars: &CvarRegistry) {
-        if let Some(raw) = cvars.get_str("r_visualPreset") {
-            self.preset = match raw.trim().to_ascii_lowercase().as_str() {
-                "ultra" => GraphicsPreset::Ultra,
-                "classic" | "competitive" => GraphicsPreset::CompetitiveClassic,
-                _ => GraphicsPreset::Enhanced,
-            };
-        }
         if let Some(v) = cvars.get_i32("r_shadowQuality") {
             self.shadow_quality = v.clamp(0, 3);
         }
@@ -504,6 +527,7 @@ impl SettingsDraft {
         if let Some(v) = cvars.get_i32("r_particleQuality") {
             self.particle_quality = v.clamp(0, 3);
         }
+        self.preset = self.detected_preset();
         if let Some(v) = cvars.get_i32("cg_fov") {
             self.fov_deg = v.clamp(75, 120);
         }
@@ -537,15 +561,18 @@ impl SettingsDraft {
         self.available_audio_devices = enumerate_audio_output_devices();
     }
 
-    /// Applies one of the three canonical visual presets (`Ultra`, `Enhanced`,
-    /// `CompetitiveClassic`), writing ONLY `r_visualPreset` and the 6 granular graphics cvars
-    /// without touching `cg_fov` or any audio cvars.
+    /// Applies one of the two graphics presets (`EtGold` or `Classic`), writing ONLY
+    /// `r_visualPreset` and the 6 granular graphics cvars without touching `cg_fov` or any audio
+    /// cvars. Passing `Custom` updates `r_visualPreset` without overwriting individual options.
     pub fn apply_preset(&mut self, preset: GraphicsPreset, cvars: &mut CvarRegistry) {
         self.preset = preset;
         let visual = match preset {
-            GraphicsPreset::Ultra => VisualPreset::Ultra,
-            GraphicsPreset::Enhanced => VisualPreset::Enhanced,
-            GraphicsPreset::CompetitiveClassic => VisualPreset::Classic,
+            GraphicsPreset::EtGold => VisualPreset::EtGold,
+            GraphicsPreset::Classic => VisualPreset::Classic,
+            GraphicsPreset::Custom => {
+                let _ = cvars.set("r_visualPreset", preset.cvar_value());
+                return;
+            }
         };
         let _ = cvars.set("r_visualPreset", preset.cvar_value());
         write_preset_graphics_cvars(cvars, visual);
@@ -558,40 +585,51 @@ impl SettingsDraft {
         let _ = cvars.set_i32("cg_fov", self.fov_deg);
     }
 
-    /// Sets `r_shadowQuality` without modifying any other cvar.
+    /// Sets `r_shadowQuality` and updates the active preset state (`ET Gold` / `Classic` /
+    /// `Custom`).
     pub fn set_shadow_quality(&mut self, quality: i32, cvars: &mut CvarRegistry) {
         self.shadow_quality = quality.clamp(0, 3);
         let _ = cvars.set_i32("r_shadowQuality", self.shadow_quality);
+        self.update_preset_from_options(cvars);
     }
 
-    /// Sets `r_ssao` without modifying any other cvar.
+    /// Sets `r_ssao` and updates the active preset state (`ET Gold` / `Classic` / `Custom`).
     pub fn set_ssao(&mut self, enabled: bool, cvars: &mut CvarRegistry) {
         self.ssao_enabled = enabled;
         let _ = cvars.set_bool("r_ssao", enabled);
+        self.update_preset_from_options(cvars);
     }
 
-    /// Sets `r_bloomIntensity` without modifying any other cvar.
+    /// Sets `r_bloomIntensity` and updates the active preset state (`ET Gold` / `Classic` /
+    /// `Custom`).
     pub fn set_bloom_intensity(&mut self, intensity: f32, cvars: &mut CvarRegistry) {
         self.bloom_intensity = intensity.clamp(0.0, 1.0);
         let _ = cvars.set("r_bloomIntensity", &format!("{:.2}", self.bloom_intensity));
+        self.update_preset_from_options(cvars);
     }
 
-    /// Sets `r_antialiasing` without modifying any other cvar.
+    /// Sets `r_antialiasing` and updates the active preset state (`ET Gold` / `Classic` /
+    /// `Custom`).
     pub fn set_anti_aliasing(&mut self, mode: AntiAliasingMode, cvars: &mut CvarRegistry) {
         self.anti_aliasing = mode;
         let _ = cvars.set("r_antialiasing", mode.cvar_value());
+        self.update_preset_from_options(cvars);
     }
 
-    /// Sets `r_waterQuality` without modifying any other cvar.
+    /// Sets `r_waterQuality` and updates the active preset state (`ET Gold` / `Classic` /
+    /// `Custom`).
     pub fn set_water_quality(&mut self, quality: i32, cvars: &mut CvarRegistry) {
         self.water_quality = quality.clamp(0, 2);
         let _ = cvars.set_i32("r_waterQuality", self.water_quality);
+        self.update_preset_from_options(cvars);
     }
 
-    /// Sets `r_particleQuality` without modifying any other cvar.
+    /// Sets `r_particleQuality` and updates the active preset state (`ET Gold` / `Classic` /
+    /// `Custom`).
     pub fn set_particle_quality(&mut self, quality: i32, cvars: &mut CvarRegistry) {
         self.particle_quality = quality.clamp(0, 3);
         let _ = cvars.set_i32("r_particleQuality", self.particle_quality);
+        self.update_preset_from_options(cvars);
     }
 
     /// Sets master volume (`s_masterVolume` + ET:Legacy alias `s_volume`) without touching any
@@ -1169,7 +1207,7 @@ pub fn render_settings_window_system(
                                         visual_lab_diag.as_deref().unwrap_or(&default_diag);
                                     let active_preset = render_settings
                                         .as_deref()
-                                        .map_or(VisualPreset::Enhanced, |s| s.preset);
+                                        .map_or(VisualPreset::EtGold, |s| s.preset);
                                     let cvar_gen_before = cvars.0.generation();
                                     render_active_settings_page(
                                         ui,
@@ -1374,15 +1412,11 @@ fn render_graphics_tab(
     cvars: &mut CvarRegistry,
     preset_writer: &mut MessageWriter<GraphicsPresetChangedEvent>,
 ) {
-    et_subwindow(ui, "VISUAL PRESETS (INSTANT LIVE SWITCH)", |ui| {
+    et_subwindow(ui, "GRAPHICS PRESETS", |ui| {
         ui.horizontal_wrapped(|ui| {
-            for preset in [
-                GraphicsPreset::Ultra,
-                GraphicsPreset::Enhanced,
-                GraphicsPreset::CompetitiveClassic,
-            ] {
+            let size = egui::vec2(148.0, 24.0);
+            for preset in [GraphicsPreset::EtGold, GraphicsPreset::Classic] {
                 let selected = draft.preset == preset;
-                let size = egui::vec2(148.0, 24.0);
                 let resp = if selected {
                     et_primary_button(ui, preset.label(), size)
                 } else {
@@ -1392,6 +1426,27 @@ fn render_graphics_tab(
                     draft.apply_preset(preset, cvars);
                     preset_writer.write(GraphicsPresetChangedEvent(preset));
                 }
+            }
+            if draft.preset == GraphicsPreset::Custom {
+                let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                ui.painter().rect_filled(
+                    rect,
+                    egui::CornerRadius::ZERO,
+                    egui_colors::ET_BUTTON_PRIMARY,
+                );
+                ui.painter().rect_stroke(
+                    rect,
+                    egui::CornerRadius::ZERO,
+                    egui::Stroke::new(1.0, egui_colors::ACCENT_GOLD),
+                    egui::StrokeKind::Inside,
+                );
+                ui.painter().text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    GraphicsPreset::Custom.label(),
+                    egui::FontId::monospace(12.0),
+                    egui_colors::ET_TEXT_HOVER,
+                );
             }
         });
     });
@@ -3801,22 +3856,61 @@ seta cl_guid "ABCDEF"
         assert_eq!(draft.audio_device, "USB DAC");
         assert_eq!(draft.shadow_quality, 3);
 
-        // Changing ONLY bloom must NEVER overwrite cg_fov, s_volume, s_musicvolume, or shadow!
+        // Changing ONLY bloom must NEVER overwrite cg_fov, s_volume, s_musicvolume, or shadow,
+        // and switches the preset state to Custom.
         draft.set_bloom_intensity(0.75, &mut cvars);
         assert!((cvars.get_f32("r_bloomIntensity").unwrap() - 0.75).abs() < 1e-4);
+        assert_eq!(draft.preset, GraphicsPreset::Custom);
+        assert_eq!(cvars.get_str("r_visualPreset"), Some("custom"));
         assert_eq!(cvars.get_i32("cg_fov"), Some(110));
         assert!((cvars.get_f32("s_volume").unwrap() - 0.32).abs() < 1e-4);
         assert!((cvars.get_f32("s_musicVolume").unwrap() - 0.15).abs() < 1e-4);
         assert_eq!(cvars.get_i32("r_shadowQuality"), Some(3));
 
         // Applying a visual preset updates the 6 graphics cvars without clobbering FOV or audio!
-        draft.apply_preset(GraphicsPreset::CompetitiveClassic, &mut cvars);
+        draft.apply_preset(GraphicsPreset::Classic, &mut cvars);
+        assert_eq!(draft.preset, GraphicsPreset::Classic);
         assert_eq!(cvars.get_str("r_visualPreset"), Some("classic"));
         assert_eq!(cvars.get_i32("r_shadowQuality"), Some(0));
         assert_eq!(cvars.get_i32("r_particleQuality"), Some(0));
         assert_eq!(cvars.get_i32("cg_fov"), Some(110));
         assert!((cvars.get_f32("s_volume").unwrap() - 0.32).abs() < 1e-4);
         assert!((cvars.get_f32("s_musicVolume").unwrap() - 0.15).abs() < 1e-4);
+    }
+
+    #[test]
+    fn graphics_presets_detect_et_gold_classic_and_custom() {
+        let mut cvars = CvarStore::default().0;
+        let mut draft = SettingsDraft::default();
+        draft.sync_from_cvars(&cvars);
+        assert_eq!(draft.preset, GraphicsPreset::EtGold);
+        assert_eq!(GraphicsPreset::EtGold.label(), "ET Gold");
+        assert_eq!(GraphicsPreset::Classic.label(), "Classic");
+        assert_eq!(GraphicsPreset::Custom.label(), "Custom");
+
+        // Changing FOV leaves the preset untouched.
+        draft.set_fov(105, &mut cvars);
+        assert_eq!(draft.preset, GraphicsPreset::EtGold);
+
+        // Tweaking any graphics option switches to Custom.
+        draft.set_ssao(false, &mut cvars);
+        assert_eq!(draft.preset, GraphicsPreset::Custom);
+        assert_eq!(cvars.get_str("r_visualPreset"), Some("custom"));
+
+        // Restoring the option brings it back to ET Gold automatically.
+        draft.set_ssao(true, &mut cvars);
+        assert_eq!(draft.preset, GraphicsPreset::EtGold);
+        assert_eq!(cvars.get_str("r_visualPreset"), Some("etgold"));
+
+        // Applying Classic and tweaking an option transitions Classic -> Custom -> Classic.
+        draft.apply_preset(GraphicsPreset::Classic, &mut cvars);
+        assert_eq!(draft.preset, GraphicsPreset::Classic);
+        draft.set_water_quality(1, &mut cvars);
+        assert_eq!(draft.preset, GraphicsPreset::Custom);
+        assert_eq!(cvars.get_str("r_visualPreset"), Some("custom"));
+        draft.set_water_quality(0, &mut cvars);
+        assert_eq!(draft.preset, GraphicsPreset::Classic);
+        assert_eq!(cvars.get_str("r_visualPreset"), Some("classic"));
     }
 
     #[test]

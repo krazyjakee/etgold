@@ -576,7 +576,7 @@ mod tests {
     fn contact_shadows_app() -> (App, Entity) {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
-            .insert_resource(RenderSettings::with_preset(VisualPreset::Enhanced))
+            .insert_resource(RenderSettings::with_preset(VisualPreset::EtGold))
             .init_resource::<LoadedMapAssets>()
             .insert_resource(VisualLabRuntimeAssets {
                 has_sun: true,
@@ -603,7 +603,7 @@ mod tests {
             contact_shadows: true,
             ..Default::default()
         };
-        let settings = RenderSettings::with_preset(VisualPreset::Enhanced);
+        let settings = RenderSettings::with_preset(VisualPreset::EtGold);
         let runtime = VisualLabRuntimeAssets {
             has_sun: true,
             sun_dir_bevy: Vec3::NEG_Z,
@@ -698,7 +698,7 @@ mod tests {
         // Enhanced + r_expEnabled 0 -> removed.
         app.world_mut()
             .resource_mut::<RenderSettings>()
-            .set_preset(VisualPreset::Enhanced);
+            .set_preset(VisualPreset::EtGold);
         app.update();
         assert!(app.world().get::<ContactShadowsSettings>(cam).is_some());
         app.world_mut().resource_mut::<VisualLabConfig>().enabled = false;

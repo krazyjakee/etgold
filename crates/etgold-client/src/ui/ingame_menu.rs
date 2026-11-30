@@ -14,12 +14,10 @@ use etgold_net::StatusPlayer;
 use crate::bridge::ClientGameSession;
 use crate::cmd::{CmdContext, CommandRegistry, ForwardToServerCommand, LocalCommandEvent};
 use crate::input::{ConsoleCommandEvent, InputKey, InputState, KeyBindTable, PadKey, PadKeyInput};
-use crate::render::{LoadMapRequest, RenderSettings, VisualPreset};
+use crate::render::LoadMapRequest;
 use crate::ui::browser::{BrowserExtras, GAMETYPES, render_server_details};
 use crate::ui::settings::SettingsDraft;
-use crate::ui::state::{
-    CvarStore, GraphicsPreset, GraphicsPresetChangedEvent, ServerBrowserState, UiOverlays, UiScreen,
-};
+use crate::ui::state::{CvarStore, ServerBrowserState, UiOverlays, UiScreen};
 use crate::ui::theme::{
     egui_colors, et_button, et_ingame_frame, et_primary_button, et_subwindow, et_titlebar,
     label_quake_colored,
@@ -439,8 +437,6 @@ pub fn render_ingame_menu_system(
     mut ui_images: Option<ResMut<UiVfsImages>>,
     mut images: Option<ResMut<Assets<Image>>>,
     mut cvars: ResMut<CvarStore>,
-    mut render_settings: Option<ResMut<RenderSettings>>,
-    mut preset_events: MessageWriter<GraphicsPresetChangedEvent>,
     mut load_map: MessageWriter<LoadMapRequest>,
     mut forward: MessageWriter<ForwardToServerCommand>,
     mut console: MessageWriter<ConsoleCommandEvent>,
@@ -489,14 +485,10 @@ pub fn render_ingame_menu_system(
         return;
     };
     let connected = session.is_connected();
-    let active_preset = render_settings
-        .as_deref()
-        .map_or(VisualPreset::Enhanced, |s| s.preset);
     let live = live_server(&session);
     let mut send: Vec<String> = Vec::new();
     let mut local: Vec<String> = Vec::new();
     let mut load_map_target: Option<String> = None;
-    let mut chosen_preset: Option<(VisualPreset, GraphicsPreset)> = None;
     let mut close = false;
     let menu = &mut *menu;
 
@@ -509,10 +501,8 @@ pub fn render_ingame_menu_system(
             &mut extras,
             &live,
             connected,
-            active_preset,
             small_logo,
             &mut local,
-            &mut chosen_preset,
             &mut close,
         );
     } else {
@@ -530,13 +520,6 @@ pub fn render_ingame_menu_system(
         );
     }
 
-    if let Some((vp, gp)) = chosen_preset {
-        if let Some(settings) = render_settings.as_deref_mut() {
-            settings.set_preset(vp);
-        }
-        let _ = cvars.0.set("r_visualPreset", gp.cvar_value());
-        preset_events.write(GraphicsPresetChangedEvent(gp));
-    }
     if let Some(map_name) = load_map_target {
         load_map.write(LoadMapRequest::new(map_name));
     }
@@ -561,10 +544,8 @@ fn render_main_docked(
     extras: &mut BrowserExtras,
     live: &LiveServer,
     connected: bool,
-    active_preset: VisualPreset,
     small_logo: Option<(egui::TextureId, egui::Vec2)>,
     local: &mut Vec<String>,
-    chosen_preset: &mut Option<(VisualPreset, GraphicsPreset)>,
     close: &mut bool,
 ) {
     egui::Area::new(egui::Id::new("ingame_menu_main"))
@@ -626,35 +607,7 @@ fn render_main_docked(
                     if et_button(ui, "OPTIONS", MAIN_BUTTON_SIZE).clicked() {
                         overlays.show_settings = true;
                     }
-                    ui.add_space(6.0);
-                    ui.label(
-                        egui::RichText::new("VISUAL PRESET")
-                            .size(10.5)
-                            .strong()
-                            .color(egui_colors::TEXT_MUTED),
-                    );
-                    ui.add_space(2.0);
-                    let p_gap = 3.0;
-                    let p_w = ((MAIN_MENU_INNER_WIDTH - 2.0 * p_gap) / 3.0).floor();
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = p_gap;
-                        for (vp, gp) in [
-                            (VisualPreset::Classic, GraphicsPreset::CompetitiveClassic),
-                            (VisualPreset::Enhanced, GraphicsPreset::Enhanced),
-                            (VisualPreset::Ultra, GraphicsPreset::Ultra),
-                        ] {
-                            let size = egui::vec2(p_w, 20.0);
-                            let resp = if active_preset == vp {
-                                et_primary_button(ui, vp.label(), size)
-                            } else {
-                                et_button(ui, vp.label(), size)
-                            };
-                            if resp.clicked() && active_preset != vp {
-                                *chosen_preset = Some((vp, gp));
-                            }
-                        }
-                    });
-                    ui.add_space(6.0);
+                    ui.add_space(3.0);
                     if et_button(ui, "BACK TO MAIN MENU", MAIN_BUTTON_SIZE).clicked() {
                         local.push("disconnect".to_owned());
                         *close = true;

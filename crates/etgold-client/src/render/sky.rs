@@ -1478,7 +1478,7 @@ pub fn update_sky_system(
         || {
             let preset = settings
                 .as_deref()
-                .map_or(super::presets::VisualPreset::Enhanced, |s| s.preset);
+                .map_or(super::presets::VisualPreset::EtGold, |s| s.preset);
             let map_name = loaded_map.as_deref().and_then(|m| m.map_name.as_deref());
             visual_lab
                 .as_deref()
@@ -2000,7 +2000,7 @@ textures/skies/waves
         // HDR presets grade in the tonemapping pass instead.
         app.world_mut()
             .resource_mut::<super::super::presets::RenderSettings>()
-            .set_preset(super::super::presets::VisualPreset::Enhanced);
+            .set_preset(super::super::presets::VisualPreset::EtGold);
         app.update();
         let flags = app
             .world()
@@ -2075,7 +2075,7 @@ textures/skies/waves
             .init_resource::<LoadedMapAssets>()
             .init_resource::<super::super::fog::GlobalFogState>()
             .insert_resource(super::super::presets::RenderSettings::with_preset(
-                super::super::presets::VisualPreset::Enhanced,
+                super::super::presets::VisualPreset::EtGold,
             ))
             .insert_resource(VisualLabConfig {
                 enabled: true,

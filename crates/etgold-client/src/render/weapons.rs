@@ -1727,7 +1727,7 @@ mod tests {
         cache.weapons.insert(3, Arc::new(WeaponAssets::default()));
         cache.models.insert("mp40.md3".to_owned(), None);
         cache.skins.insert("mp40.skin".to_owned(), None);
-        cache.sync_gpu_state(100, 1, VisualPreset::Enhanced);
+        cache.sync_gpu_state(100, 1, VisualPreset::EtGold);
         cache.parts.insert(
             ("mp40.md3".to_owned(), String::new(), String::new(), 0),
             None,
@@ -1735,11 +1735,11 @@ mod tests {
         assert_eq!(cache.parts.len(), 1);
 
         // Same GPU state keeps cached parts intact.
-        cache.sync_gpu_state(100, 1, VisualPreset::Enhanced);
+        cache.sync_gpu_state(100, 1, VisualPreset::EtGold);
         assert_eq!(cache.parts.len(), 1);
 
         // Map change flushes GPU parts while retaining CPU definitions/models/skins.
-        cache.sync_gpu_state(200, 1, VisualPreset::Enhanced);
+        cache.sync_gpu_state(200, 1, VisualPreset::EtGold);
         assert!(cache.parts.is_empty());
         assert_eq!(cache.weapons.len(), 1);
         assert_eq!(cache.models.len(), 1);
@@ -1750,7 +1750,7 @@ mod tests {
             ("mp40.md3".to_owned(), String::new(), String::new(), 0),
             None,
         );
-        cache.sync_gpu_state(200, 2, VisualPreset::Enhanced);
+        cache.sync_gpu_state(200, 2, VisualPreset::EtGold);
         assert!(cache.parts.is_empty());
 
         cache.parts.insert(

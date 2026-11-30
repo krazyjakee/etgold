@@ -177,7 +177,7 @@ mod tests {
     fn test_app() -> App {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
-            .insert_resource(RenderSettings::with_preset(VisualPreset::Enhanced))
+            .insert_resource(RenderSettings::with_preset(VisualPreset::EtGold))
             .init_resource::<LoadedMapAssets>()
             .init_resource::<VisualLabConfig>()
             .init_resource::<VisualLabRuntimeAssets>()
@@ -385,7 +385,7 @@ mod tests {
         );
 
         app.world_mut()
-            .insert_resource(RenderSettings::with_preset(VisualPreset::Enhanced));
+            .insert_resource(RenderSettings::with_preset(VisualPreset::EtGold));
         app.world_mut()
             .resource_mut::<VisualLabRuntimeAssets>()
             .has_sun = false;

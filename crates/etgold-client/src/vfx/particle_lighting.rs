@@ -298,7 +298,7 @@ pub fn update_particle_lighting_system(
 ) {
     let preset = settings
         .as_deref()
-        .map_or(VisualPreset::Enhanced, |s| s.preset);
+        .map_or(VisualPreset::EtGold, |s| s.preset);
     let map_name = loaded_map.as_deref().and_then(|m| m.map_name.as_deref());
     let active = config
         .as_deref()
@@ -722,7 +722,7 @@ mod tests {
         // Back to Enhanced re-enables lighting.
         app.world_mut()
             .resource_mut::<RenderSettings>()
-            .set_preset(VisualPreset::Enhanced);
+            .set_preset(VisualPreset::EtGold);
         app.update();
         assert!(read_light(&app, indoor).unwrap().x < 0.45);
 

@@ -818,9 +818,5 @@ fn benchmark_frames_system(
 }
 
 fn preset_label(preset: VisualPreset) -> &'static str {
-    match preset {
-        VisualPreset::Ultra => "ultra",
-        VisualPreset::Enhanced => "enhanced",
-        VisualPreset::Classic => "classic",
-    }
+    preset.cvar_value()
 }
