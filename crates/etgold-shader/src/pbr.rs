@@ -873,13 +873,7 @@ fn classify_from_stem_tokens(
 /// reflection stages (e.g. `envmap_radar.tga`) so multi-stage shaders inspect their actual surface
 /// texture (`road_puddle1.tga`, `metal_ref1.tga`, `snow_var01_big.tga`).
 fn primary_material_texture(shader: &ShaderDef) -> Option<&str> {
-    shader
-        .stages
-        .iter()
-        .filter(|s| !matches!(s.tc_gen, TcGen::Environment))
-        .find_map(|s| s.map.as_ref().and_then(MapSource::primary_texture))
-        .or(shader.editor_image.as_deref())
-        .or_else(|| shader.primary_diffuse_texture())
+    shader.primary_material_texture()
 }
 
 /// Extracts the filename stem (final path segment with common image extensions stripped).

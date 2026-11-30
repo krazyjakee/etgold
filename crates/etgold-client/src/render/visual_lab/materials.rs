@@ -14,8 +14,9 @@ use crate::render::material::{
     Q3_EXP_AERIAL_PERSPECTIVE, Q3_EXP_FOLIAGE_BACKLIGHT, Q3_EXP_HYBRID_SUN, Q3_EXP_IBL,
     Q3_EXP_LIGHTMAP_AO, Q3_EXP_MATERIAL_REALISM, Q3_EXP_MICRO_DETAIL, Q3_EXP_POM,
     Q3_EXP_UNDERWATER_CAUSTICS, Q3_EXP_WATER_DEPTH, Q3_EXP_WATER_SSR, Q3_EXP_WATER_WAVES,
-    Q3_EXP_WEATHER_RAIN, Q3_EXP_WEATHER_SNOW, Q3_FLAG_IS_WATER, Q3_META_ALLOW_FOLIAGE_BACKLIGHT,
-    Q3_META_ALLOW_MICRO_DETAIL, Q3_META_ALLOW_POM, Q3_META_BAKED_METAL, Q3EnhancedMaterial,
+    Q3_EXP_WEATHER_RAIN, Q3_EXP_WEATHER_SNOW, Q3_FLAG_IS_WATER, Q3_FLAG_POLYGON_OFFSET,
+    Q3_META_ALLOW_FOLIAGE_BACKLIGHT, Q3_META_ALLOW_MICRO_DETAIL, Q3_META_ALLOW_POM,
+    Q3_META_BAKED_METAL, Q3EnhancedMaterial,
 };
 use crate::render::presets::{RenderSettings, VisualPreset};
 use crate::vfx::{WeatherConfig, WeatherKind};
@@ -482,7 +483,14 @@ pub fn sync_visual_lab_materials_system(
         {
             exp_flags |= Q3_EXP_POM;
         }
-        exp_flags |= weather_flag;
+        // Apply rain/snow surface effects only to opaque/cutout world surfaces and water — never
+        // to additive/alpha-blended or `polygonOffset` decals (e.g. Radar puddle splash quads).
+        let allow_weather = (base_flags & Q3_FLAG_IS_WATER) != 0
+            || ((base_flags & Q3_FLAG_POLYGON_OFFSET) == 0
+                && matches!(mat.base.alpha_mode, AlphaMode::Opaque | AlphaMode::Mask(_)));
+        if allow_weather {
+            exp_flags |= weather_flag;
+        }
         if eff.foliage && (meta & Q3_META_ALLOW_FOLIAGE_BACKLIGHT) != 0 {
             exp_flags |= Q3_EXP_FOLIAGE_BACKLIGHT;
         }

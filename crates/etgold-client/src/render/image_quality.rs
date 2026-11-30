@@ -794,6 +794,65 @@ pub fn downsample_half_linear_srgb(src: &RgbaImage, clamped: bool) -> RgbaImage 
     RgbaImage::from_raw(nw, nh, out).expect("exact RGBA8 mip buffer length")
 }
 
+/// Returns `(all_transparent, all_black)` for the 1-pixel outer perimeter of an RGBA8 image.
+/// Used for `clampmap` mip chains so decals/ripples with pure transparent or pure black edges
+/// never bleed bright interior pixels into clamped outer border texels across lower mip levels.
+fn clamped_rgba_border_kind(src: &[u8], w: usize, h: usize) -> (bool, bool) {
+    if w < 4 || h < 4 || src.len() < w.saturating_mul(h).saturating_mul(4) {
+        return (false, false);
+    }
+    let mut all_transparent = true;
+    let mut all_black = true;
+    let mut check = |x: usize, y: usize| {
+        let i = (y * w + x) * 4;
+        if src[i + 3] > 1 {
+            all_transparent = false;
+        }
+        if src[i] > 1 || src[i + 1] > 1 || src[i + 2] > 1 {
+            all_black = false;
+        }
+    };
+    for x in 0..w {
+        check(x, 0);
+        check(x, h - 1);
+    }
+    for y in 1..h - 1 {
+        check(0, y);
+        check(w - 1, y);
+    }
+    (all_transparent, all_black)
+}
+
+/// Preserves a clean transparent or black 1-pixel outer perimeter on a downsampled `clampmap` mip.
+fn enforce_clamped_rgba_border(
+    dst: &mut [u8],
+    w: usize,
+    h: usize,
+    border_transparent: bool,
+    border_black: bool,
+) {
+    if (!border_transparent && !border_black) || w < 3 || h < 3 || dst.len() < w * h * 4 {
+        return;
+    }
+    let mut clear = |x: usize, y: usize| {
+        let i = (y * w + x) * 4;
+        dst[i] = 0;
+        dst[i + 1] = 0;
+        dst[i + 2] = 0;
+        if border_transparent {
+            dst[i + 3] = 0;
+        }
+    };
+    for x in 0..w {
+        clear(x, 0);
+        clear(x, h - 1);
+    }
+    for y in 1..h - 1 {
+        clear(0, y);
+        clear(w - 1, y);
+    }
+}
+
 /// Appends mip levels `1..levels` into `data` (which already contains level 0 of `width × height`
 /// pixels at `bpp` bytes per pixel) in place without intermediate `RgbaImage` allocations.
 fn append_mip_chain_in_place_bpp(
@@ -813,6 +872,11 @@ fn append_mip_chain_in_place_bpp(
     let mut w = width as usize;
     let mut h = height as usize;
     let mut prev_end = w.saturating_mul(h).saturating_mul(bpp);
+    let (border_transparent, border_black) = if clamped && bpp == 4 {
+        clamped_rgba_border_kind(&data[..prev_end.min(data.len())], w, h)
+    } else {
+        (false, false)
+    };
     for _ in 1..levels {
         let nw = (w / 2).max(1);
         let nh = (h / 2).max(1);
@@ -825,6 +889,9 @@ fn append_mip_chain_in_place_bpp(
             downsample_half_srgb_linear_hq(&prev_buf[prev_start..prev_end], w, h, clamped, dst);
         } else {
             downsample_half_slice(&prev_buf[prev_start..prev_end], w, h, dst);
+        }
+        if bpp == 4 {
+            enforce_clamped_rgba_border(dst, nw, nh, border_transparent, border_black);
         }
         prev_start = prev_end;
         prev_end = prev_end.saturating_add(next_bytes);
@@ -3149,6 +3216,34 @@ mod tests {
         let flat = build_texture_image(&checker(64, 64), TextureFormat::Rgba8UnormSrgb, false);
         assert_eq!(flat.texture_descriptor.mip_level_count, 1);
         assert_eq!(flat.data.as_ref().map(Vec::len), Some(64 * 64 * 4));
+    }
+
+    #[test]
+    fn clamped_mip_chain_preserves_transparent_and_black_outer_borders() {
+        // 16x16 bright center ring surrounded by pure transparent border pixels (like Radar's
+        // `clampmap` puddle ripple decals under `tcMod stretch`).
+        let ring = RgbaImage::from_fn(16, 16, |x, y| {
+            if (2..14).contains(&x) && (2..14).contains(&y) {
+                image::Rgba([255, 255, 255, 255])
+            } else {
+                image::Rgba([0, 0, 0, 0])
+            }
+        });
+        let img = build_texture_image_with_filter(
+            &ring,
+            TextureFormat::Rgba8UnormSrgb,
+            true,
+            true,
+            MipFilterMode::LinearHighQuality,
+        );
+        let data = img.data.as_ref().expect("mip data");
+        // Mip 1 (8x8) starts after mip 0 (16x16 * 4 = 1024 bytes); its perimeter must stay clear.
+        let mip1 = &data[16 * 16 * 4..16 * 16 * 4 + 8 * 8 * 4];
+        for x in 0..8 {
+            assert_eq!(&mip1[x * 4..x * 4 + 4], &[0, 0, 0, 0]);
+            let bot = (7 * 8 + x) * 4;
+            assert_eq!(&mip1[bot..bot + 4], &[0, 0, 0, 0]);
+        }
     }
 
     #[test]

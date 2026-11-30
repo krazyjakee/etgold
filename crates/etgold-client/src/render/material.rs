@@ -282,6 +282,9 @@ pub const Q3_EXT_RGB_ONE_MINUS_ENTITY: u32 = 1 << 9;
 pub const Q3_EXT_ALPHA_ENTITY: u32 = 1 << 10;
 /// Stage extension flag: `alphaGen oneMinusEntity`.
 pub const Q3_EXT_ALPHA_ONE_MINUS_ENTITY: u32 = 1 << 11;
+/// Stage extension flag: `clampmap` (clamped UV domain `[0, 1]`; collapses exterior derivatives
+/// under `tcMod stretch` so high stretch factors do not sample smeared coarse mip borders).
+pub const Q3_EXT_CLAMPMAP: u32 = 1 << 12;
 /// Every entity-colour stage extension flag.
 pub const Q3_EXT_ENTITY_MASK: u32 = Q3_EXT_RGB_ENTITY
     | Q3_EXT_RGB_ONE_MINUS_ENTITY
@@ -1404,6 +1407,9 @@ pub fn stage_tc_params(stage: &ShaderStage) -> (Vec4, Vec4, Vec4) {
 #[must_use]
 pub fn build_stage_ext(stage: &ShaderStage) -> Q3StageExtUniform {
     let mut ext = Q3StageExtUniform::default();
+    if matches!(stage.map, Some(MapSource::ClampMap(_))) {
+        ext.modes.x |= Q3_EXT_CLAMPMAP;
+    }
     match stage.tc_gen {
         TcGen::Vector { s, t } => {
             ext.modes.x |= Q3_EXT_TCGEN_VECTOR;
@@ -5829,6 +5835,7 @@ mod tests {
                 "Q3_EXT_ALPHA_ONE_MINUS_ENTITY",
                 Q3_EXT_ALPHA_ONE_MINUS_ENTITY,
             ),
+            ("Q3_EXT_CLAMPMAP", Q3_EXT_CLAMPMAP),
         ] {
             let decl = format!("const {name}: u32 = 1u << {}u;", value.trailing_zeros());
             assert!(Q3_ENHANCED_SHADER_SOURCE.contains(&decl), "{decl}");
