@@ -447,13 +447,9 @@ pub fn sync_visual_lab_materials_system(
     let fog_clear_factor = (1.0 - map_fog_ext / 0.0012).clamp(0.0, 1.0);
     let aerial_eff = (eff.aerial_perspective * fog_clear_factor * sun_ratio).clamp(0.0, 1.0);
 
-    let bind_ceiling = runtime.ceiling_valid
-        && (weather_flag != 0 || eff.ibl || hybrid_sun_eff > 0.005);
-    let realism_scalars = Vec3::new(
-        eff.lightmap_ao.clamp(0.0, 1.0),
-        hybrid_sun_eff,
-        aerial_eff,
-    );
+    let bind_ceiling =
+        runtime.ceiling_valid && (weather_flag != 0 || eff.ibl || hybrid_sun_eff > 0.005);
+    let realism_scalars = Vec3::new(eff.lightmap_ao.clamp(0.0, 1.0), hybrid_sun_eff, aerial_eff);
 
     let boosted = &mut state.boosted_metallic;
     if full_rescan {
