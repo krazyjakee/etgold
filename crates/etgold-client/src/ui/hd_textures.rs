@@ -29,9 +29,9 @@ const PAK_FILENAME: &str = "z_etgold_hd_v1.pk3";
 /// Override with `ETGOLD_HD_PACK_URL` at runtime for local/staging testing.
 const HOSTED_DOWNLOAD_URL: Option<&str> =
     Some("https://mirror.etgold.app/packs/z_etgold_hd_v1.pk3");
-const HOSTED_PACK_BYTES: Option<u64> = Some(567_525_513);
+const HOSTED_PACK_BYTES: Option<u64> = Some(545_461_815);
 const HOSTED_PACK_SHA256: Option<&str> =
-    Some("9e21ad6d1a1318721a03182049dcd60f5f2bdf4c6f6ee032d6d49f5b1a655dac");
+    Some("0f5a8905608174a84b2f47e0dc3bb6e7c1aa9217beb1d620a9fdaab56aecfb8e");
 
 const ENV_DOWNLOAD_URL: &str = "ETGOLD_HD_PACK_URL";
 const ENV_PACK_BYTES: &str = "ETGOLD_HD_PACK_BYTES";
