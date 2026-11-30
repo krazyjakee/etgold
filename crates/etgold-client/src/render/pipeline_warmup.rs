@@ -519,6 +519,7 @@ pub fn prepare_canonical_pipeline_warmup_system(
                 layer1_texture: None,
                 layer2_texture: None,
                 ceiling_texture: None,
+                deluxemap_texture: None,
                 height_texture: with_pbr.then(|| height.clone()),
             },
         }

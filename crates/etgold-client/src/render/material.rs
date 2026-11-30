@@ -200,6 +200,10 @@ pub const Q3_EXP_UNDERWATER_CAUSTICS: u32 = 1 << 9;
 /// Visual Lab (`#308`) experimental uniform flag: vertex-animated & enhanced surface waves.
 pub const Q3_EXP_WATER_WAVES: u32 = 1 << 10;
 
+/// Deluxemap flag in [`Q3EnhancedUniform::exp_info`] `.w` (Issue #9): `deluxemap_texture` holds a
+/// valid directional baked-light atlas page matching this surface's lightmap UVs.
+pub const Q3_DELUXE_ACTIVE: u32 = 1 << 0;
+
 /// Eligibility metadata: material may receive close-up procedural micro-detail (`#192`).
 pub const Q3_META_ALLOW_MICRO_DETAIL: u32 = 1 << 0;
 /// Eligibility metadata: opaque static architectural wall eligible for POM (`#193`).
@@ -395,8 +399,8 @@ pub struct Q3EnhancedUniform {
     pub fade_params: Vec4,
     /// Extra composited stage layers.
     pub layers: [Q3StageLayerUniform; Q3_MAX_STAGE_LAYERS],
-    /// Visual Lab (M7): `x` = active `Q3_EXP_*` flags, `y` = `Q3_SURF_*` category,
-    /// `z` = `Q3_META_*` eligibility bits, `w` = reserved.
+    /// Visual Lab (M7) & deluxemap (`#9`): `x` = active `Q3_EXP_*` flags, `y` = `Q3_SURF_*`
+    /// category, `z` = `Q3_META_*` eligibility bits, `w` = `Q3_DELUXE_*` deluxemap flags.
     pub exp_info: UVec4,
     /// Visual Lab (M7): `x` = micro_detail_strength, `y` = pom_scale, `z` = weather_intensity,
     /// `w` = ibl_strength.
@@ -608,6 +612,13 @@ pub struct Q3EnhancedExtension {
     /// saves a sampler slot under Metal/WebGPU's 16-sampler limit, `#343`).
     #[texture(107)]
     pub ceiling_texture: Option<Handle<Image>>,
+    /// Baked directional deluxemap atlas page (`Rgba8Unorm`, linear, Issue #9): `RGB` encodes the
+    /// dominant incoming light direction `L` in Bevy Y-up world space (`L * 0.5 + 0.5`), and `A`
+    /// encodes the directionality weight `d` in `[0, 1]`. Shares `pbr_bindings::base_color_sampler`
+    /// with half-texel UV clamping in `q3_enhanced.wgsl` to stay within Metal/WebGPU's 16-sampler
+    /// limit (`#343`).
+    #[texture(108)]
+    pub deluxemap_texture: Option<Handle<Image>>,
     /// Visual Lab (`#193` / `#202`): height map for optional Parallax Occlusion Mapping.
     /// Shares `pbr_bindings::base_color_sampler` (repeating linear) to save a sampler slot
     /// (`#343`).
@@ -2345,10 +2356,37 @@ pub fn build_q3_enhanced_material_with_pbr(
         layer1_texture,
         layer2_texture,
         ceiling_texture: None,
+        deluxemap_texture: None,
         height_texture: inputs.height_texture,
     };
 
     ExtendedMaterial { base, extension }
+}
+
+/// Attaches (or clears) a baked directional deluxemap atlas page on `material` (Issue #9).
+///
+/// Sets [`Q3_DELUXE_ACTIVE`] in `extension.params.exp_info.w` only when `deluxemap` is `Some`,
+/// the material is PBR-lit (`!base.unlit`), lightmapped (`Q3_FLAG_HAS_LIGHTMAP`), and not
+/// water, glass, fullbright, or vertex-lit. `VisualPreset::Classic` disables deluxemap shading in
+/// `q3_enhanced.wgsl` via [`Q3_FLAG_ET_GAMMA_LIGHT`], so live preset toggles work without
+/// rebuilding materials.
+pub fn attach_deluxemap(material: &mut Q3EnhancedMaterial, deluxemap: Option<Handle<Image>>) {
+    let flags = material.extension.params.flags;
+    let eligible = !material.base.unlit
+        && (flags
+            & (Q3_FLAG_HAS_LIGHTMAP
+                | Q3_FLAG_IS_WATER
+                | Q3_FLAG_IS_GLASS
+                | Q3_FLAG_FULLBRIGHT
+                | Q3_FLAG_VERTEX_LIGHT))
+            == Q3_FLAG_HAS_LIGHTMAP;
+    if eligible && let Some(handle) = deluxemap {
+        material.extension.deluxemap_texture = Some(handle);
+        material.extension.params.exp_info.w |= Q3_DELUXE_ACTIVE;
+    } else {
+        material.extension.deluxemap_texture = None;
+        material.extension.params.exp_info.w &= !Q3_DELUXE_ACTIVE;
+    }
 }
 
 /// CPU-side animation state of one stage (`rgbGen`/`alphaGen` waves, `animMap` frames, and
@@ -6264,5 +6302,104 @@ mod tests {
         );
         assert_eq!(hot_classic.base.emissive, LinearRgba::BLACK);
         assert!(hot_classic.base.emissive_texture.is_none());
+    }
+
+    #[test]
+    fn deluxemap_binding_gates_eligibility_preserves_pipeline_key_and_respects_classic() {
+        let lib = library(
+            r#"
+            textures/test/wall
+            {
+                { map textures/test/wall.tga }
+                { map $lightmap
+                  blendFunc filter }
+            }
+            textures/test/pool
+            {
+                surfaceparm water
+                surfaceparm trans
+                { map textures/test/water.tga
+                  blendFunc blend }
+            }
+            textures/test/glass
+            {
+                surfaceparm glass
+                surfaceparm trans
+                { map textures/test/glass.tga
+                  blendFunc blend }
+            }
+            "#,
+        );
+        let enhanced = RenderSettings::with_preset(VisualPreset::EtGold);
+        let classic = RenderSettings::with_preset(VisualPreset::Classic);
+        let mut images = Assets::<Image>::default();
+        let deluxe_handle = images.add(Image::default());
+
+        // Lightmapped opaque wall receives the deluxemap binding & active flag without splitting
+        // pipeline specialization keys.
+        let wall_def = lib.get("textures/test/wall").expect("wall");
+        let mut wall = build_test_material(wall_def, true, &enhanced);
+        assert!(wall.extension.deluxemap_texture.is_none());
+        assert_eq!(wall.extension.params.exp_info.w & Q3_DELUXE_ACTIVE, 0);
+
+        attach_deluxemap(&mut wall, Some(deluxe_handle.clone()));
+        assert_eq!(
+            wall.extension.deluxemap_texture.as_ref(),
+            Some(&deluxe_handle)
+        );
+        assert_ne!(wall.extension.params.exp_info.w & Q3_DELUXE_ACTIVE, 0);
+        assert_eq!(wall.extension.params.flags & Q3_FLAG_ET_GAMMA_LIGHT, 0);
+        assert_eq!(
+            Q3EnhancedKey::from(&wall.extension),
+            Q3EnhancedKey::default()
+        );
+
+        // Clearing detaches texture and clears Q3_DELUXE_ACTIVE cleanly.
+        attach_deluxemap(&mut wall, None);
+        assert!(wall.extension.deluxemap_texture.is_none());
+        assert_eq!(wall.extension.params.exp_info.w & Q3_DELUXE_ACTIVE, 0);
+
+        // Vertex-lit (non-lightmapped), water, and glass surfaces reject deluxemap activation.
+        let mut vertex_lit = build_test_material(wall_def, false, &enhanced);
+        attach_deluxemap(&mut vertex_lit, Some(deluxe_handle.clone()));
+        assert!(vertex_lit.extension.deluxemap_texture.is_none());
+        assert_eq!(vertex_lit.extension.params.exp_info.w & Q3_DELUXE_ACTIVE, 0);
+
+        let mut water = build_test_material(
+            lib.get("textures/test/pool").expect("pool"),
+            true,
+            &enhanced,
+        );
+        attach_deluxemap(&mut water, Some(deluxe_handle.clone()));
+        assert!(water.extension.deluxemap_texture.is_none());
+        assert_eq!(water.extension.params.exp_info.w & Q3_DELUXE_ACTIVE, 0);
+
+        let mut glass = build_test_material(
+            lib.get("textures/test/glass").expect("glass"),
+            true,
+            &enhanced,
+        );
+        attach_deluxemap(&mut glass, Some(deluxe_handle.clone()));
+        assert!(glass.extension.deluxemap_texture.is_none());
+        assert_eq!(glass.extension.params.exp_info.w & Q3_DELUXE_ACTIVE, 0);
+
+        // Classic preset keeps Q3_FLAG_ET_GAMMA_LIGHT set (so `q3_enhanced.wgsl` bypasses all
+        // deluxemap shading while still allowing seamless live Classic <-> EtGold toggling).
+        let mut classic_wall = build_test_material(wall_def, true, &classic);
+        attach_deluxemap(&mut classic_wall, Some(deluxe_handle));
+        assert_ne!(
+            classic_wall.extension.params.flags & Q3_FLAG_ET_GAMMA_LIGHT,
+            0
+        );
+        assert_eq!(
+            with_et_gamma_light(classic_wall.extension.params.flags, VisualPreset::EtGold)
+                & Q3_FLAG_ET_GAMMA_LIGHT,
+            0
+        );
+        // Shader source binds deluxemap at slot 108 for both bindless and non-bindless paths.
+        assert!(Q3_ENHANCED_SHADER_SOURCE.contains("deluxemap_texture: u32"));
+        assert!(Q3_ENHANCED_SHADER_SOURCE.contains("@binding(108)"));
+        assert!(Q3_ENHANCED_SHADER_SOURCE.contains("q3_deluxemap_texture"));
+        assert!(Q3_ENHANCED_SHADER_SOURCE.contains("Q3_DELUXE_ACTIVE"));
     }
 }

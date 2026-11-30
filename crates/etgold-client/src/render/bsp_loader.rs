@@ -39,6 +39,7 @@ use super::coords::{
     bevy_to_et_normal, bevy_to_et_pos, et_angles_to_bevy_quat, et_to_bevy_normal, et_to_bevy_pos,
     et_to_bevy_tangent,
 };
+use super::deluxemap::{MapDeluxemaps, build_map_deluxemaps};
 use super::freecam::FreeCamController;
 use super::image_quality::{
     MAX_ANISOTROPY, MAX_TEXTURE_DIM, RenderCvarState, TextureLoadFlags, TextureQuality,
@@ -51,7 +52,7 @@ use super::lighting::{
 use super::material::{
     Q3_MAX_STAGE_LAYERS, Q3_META_ALLOW_FOLIAGE_SWAY, Q3EnhancedMaterial, Q3LightingModel,
     Q3MaterialAnimation, Q3MaterialAnimations, Q3MaterialBuildInputs, Q3PbrSidecarInputs,
-    Q3StageAnimation, VertexColorEncoding, build_q3_enhanced_material_with_pbr,
+    Q3StageAnimation, VertexColorEncoding, attach_deluxemap, build_q3_enhanced_material_with_pbr,
     compose_metallic_roughness_sidecars, compute_exp_meta_flags, generate_multiscale_height_map,
     is_fog_only_shader, lighting_model, map_alpha_mode, map_cull_mode, material_is_unlit,
     plan_stage_layers, primary_diffuse_stage, procedural_normal_rgba, procedural_roughness_rgba,
@@ -412,6 +413,8 @@ pub struct LoadedMapAssets {
     pub bsp: Option<Arc<BspMap>>,
     /// Lightmap atlas pages and per-`lightmap_num` placements (`Rgba8UnormSrgb`, #213).
     pub lightmaps: MapLightmaps,
+    /// Directional baked deluxemap atlas pages aligned 1:1 with [`Self::lightmaps`] (#9).
+    pub deluxemaps: MapDeluxemaps,
     /// Inline brush submodel parts keyed by model index (`1` = `*1`, `2` = `*2`, ...).
     pub inline_models: HashMap<usize, Vec<SubmodelMeshPart>>,
     /// Recommended initial camera / viewer spawn transform in Bevy Y-up space.
@@ -1925,6 +1928,18 @@ impl BatchLightmap {
                     .get(tile.page)
                     .map(|h| (h.clone(), tile.uv_rect))
             }
+        }
+    }
+
+    /// Lightmap atlas page index (`0..lightmaps.pages.len()`) for deluxemap binding (#9).
+    fn page_index(self, lightmaps: &MapLightmaps) -> Option<usize> {
+        match self {
+            Self::None => None,
+            Self::Page(page) => (page < lightmaps.pages.len()).then_some(page),
+            Self::Single(num) => lightmaps
+                .tile(num)
+                .map(|t| t.page)
+                .filter(|&p| p < lightmaps.pages.len()),
         }
     }
 
@@ -3842,6 +3857,7 @@ struct PreparedBatch {
     name: String,
     shader_idx: usize,
     has_lightmap: bool,
+    deluxemap_page: Option<usize>,
     lightmap: Option<(Handle<Image>, Rect)>,
     pvs: PvsCluster,
     mesh: Mesh,
@@ -3872,6 +3888,7 @@ struct PreparedShadowCaster {
 struct PreparedPart {
     shader_idx: usize,
     has_lightmap: bool,
+    deluxemap_page: Option<usize>,
     lightmap: Option<Handle<Image>>,
     lightmap_uv_rect: Rect,
     mesh: Mesh,
@@ -3899,6 +3916,7 @@ pub struct PreparedMap {
     ceiling: crate::vfx::SkyCeilingMap,
     clip: Arc<ClipMap>,
     lightmaps: MapLightmaps,
+    deluxemaps: MapDeluxemaps,
     textures: TextureCache,
     images: StagedImages,
     world_batches: Vec<PreparedBatch>,
@@ -4212,6 +4230,18 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
     if let Some(map) = Arc::get_mut(&mut bsp) {
         map.lightmaps = Vec::new();
     }
+    // Load cached/sidecar or synthesize directional deluxemaps aligned with `lightmaps` (#9).
+    let deluxe_home = (!vfs.config().home_path.as_os_str().is_empty())
+        .then_some(vfs.config().home_path.as_path());
+    let deluxemaps = build_map_deluxemaps(
+        &bsp,
+        &clip,
+        &shaders,
+        &lightmaps,
+        &map_name,
+        deluxe_home,
+        &mut images,
+    );
     // Tangents only feed normal / height maps, which exist only with procedural PBR maps on
     // lit non-water surfaces (skipping unlit / foliage / water saves MikkTSpace CPU time and
     // avoids unnecessary `VERTEX_TANGENTS` pipeline permutations).
@@ -4365,6 +4395,7 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
         name: String,
         shader_idx: usize,
         has_lightmap: bool,
+        deluxemap_page: Option<usize>,
         lightmap: Option<(Handle<Image>, Rect)>,
         pvs: PvsCluster,
         builder: MeshBatchBuilder,
@@ -4388,6 +4419,9 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
         let pvs = PvsCluster::from_clusters(builder.clusters.iter().copied().collect());
         let lightmap = lm_key.resolve(&lightmaps);
         let has_lightmap = lightmap.is_some();
+        let deluxemap_page = has_lightmap
+            .then(|| lm_key.page_index(&lightmaps))
+            .flatten();
         material_keys.insert((shader_idx, has_lightmap));
         let def = shader_defs.get(shader_idx).map(|d| &**d);
         let has_deform = builder.deform.is_some() && def.is_some();
@@ -4458,6 +4492,7 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
             ),
             shader_idx,
             has_lightmap,
+            deluxemap_page,
             lightmap,
             pvs,
             builder,
@@ -4514,6 +4549,7 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
                     name: work.name,
                     shader_idx: work.shader_idx,
                     has_lightmap: work.has_lightmap,
+                    deluxemap_page: work.deluxemap_page,
                     lightmap: work.lightmap,
                     pvs: work.pvs,
                     mesh,
@@ -4561,6 +4597,7 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
         model_idx: usize,
         shader_idx: usize,
         has_lightmap: bool,
+        deluxemap_page: Option<usize>,
         lightmap: Option<Handle<Image>>,
         lightmap_uv_rect: Rect,
         builder: MeshBatchBuilder,
@@ -4615,6 +4652,9 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
             }
             let lm_binding = lm_key.resolve(&lightmaps);
             let has_lightmap = lm_binding.is_some();
+            let deluxemap_page = has_lightmap
+                .then(|| lm_key.page_index(&lightmaps))
+                .flatten();
             material_keys.insert((shader_idx, has_lightmap));
             let def = shader_defs.get(shader_idx).map(|d| &**d);
             let deform_vertexes = if builder.deform.is_some() {
@@ -4642,6 +4682,7 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
                 model_idx: sub.index,
                 shader_idx,
                 has_lightmap,
+                deluxemap_page,
                 lightmap,
                 lightmap_uv_rect,
                 builder,
@@ -4680,6 +4721,7 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
                 PreparedPart {
                     shader_idx: 0,
                     has_lightmap: false,
+                    deluxemap_page: None,
                     lightmap: None,
                     lightmap_uv_rect: Rect::new(0.0, 0.0, 1.0, 1.0),
                     mesh: sb.build_mesh(),
@@ -4714,6 +4756,7 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
                     PreparedPart {
                         shader_idx: work.shader_idx,
                         has_lightmap: work.has_lightmap,
+                        deluxemap_page: work.deluxemap_page,
                         lightmap: work.lightmap,
                         lightmap_uv_rect: work.lightmap_uv_rect,
                         mesh,
@@ -5083,6 +5126,7 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
         ceiling,
         clip,
         lightmaps,
+        deluxemaps,
         textures,
         images,
         world_batches: prepared_batches,
@@ -5116,6 +5160,7 @@ fn commit_prepared_map(prepared: PreparedMap, params: &mut MapLoaderParams) {
         ceiling,
         clip,
         lightmaps,
+        deluxemaps,
         textures,
         images,
         world_batches,
@@ -5159,37 +5204,50 @@ fn commit_prepared_map(prepared: PreparedMap, params: &mut MapLoaderParams) {
     }
     params.shader_remaps.reset_map_materials();
 
-    let mut material_cache: HashMap<(usize, bool), Handle<Q3EnhancedMaterial>> = HashMap::new();
+    let mut material_cache: HashMap<(usize, bool, Option<usize>), Handle<Q3EnhancedMaterial>> =
+        HashMap::new();
     let texture_cache = &mut *params.texture_cache;
     let image_assets = &mut *params.images;
     let materials = &mut *params.materials;
     let animations = &mut *params.material_animations;
     let remaps = &mut *params.shader_remaps;
-    let mut get_or_build_material =
-        |shader_idx: usize, has_lightmap: bool| -> Handle<Q3EnhancedMaterial> {
-            if let Some(handle) = material_cache.get(&(shader_idx, has_lightmap)) {
-                return handle.clone();
-            }
-            let bsp_name = bsp.shaders.get(shader_idx).map(|s| s.name.as_str());
-            let def = bsp_name.map_or_else(
-                || std::borrow::Cow::Owned(ShaderLibrary::default_for_texture("missing")),
-                |name| shaders.get_or_default_cow(name),
-            );
-            let handle = build_shader_material(
-                &def,
-                has_lightmap,
-                &vfs,
-                &settings,
-                texture_cache,
-                image_assets,
-                materials,
-                animations,
-            );
-            // Remaps (#63) are keyed by the BSP shader name, which is what `remapShader` names.
-            remaps.register_material(&handle, bsp_name.unwrap_or(def.name.as_str()), has_lightmap);
-            material_cache.insert((shader_idx, has_lightmap), handle.clone());
-            handle
-        };
+    let mut get_or_build_material = |shader_idx: usize,
+                                     has_lightmap: bool,
+                                     deluxemap_page: Option<usize>|
+     -> Handle<Q3EnhancedMaterial> {
+        let deluxe_page = has_lightmap
+            .then_some(deluxemap_page)
+            .flatten()
+            .filter(|&page| deluxemaps.page(page).is_some());
+        if let Some(handle) = material_cache.get(&(shader_idx, has_lightmap, deluxe_page)) {
+            return handle.clone();
+        }
+        let bsp_name = bsp.shaders.get(shader_idx).map(|s| s.name.as_str());
+        let def = bsp_name.map_or_else(
+            || std::borrow::Cow::Owned(ShaderLibrary::default_for_texture("missing")),
+            |name| shaders.get_or_default_cow(name),
+        );
+        let handle = build_shader_material(
+            &def,
+            has_lightmap,
+            &vfs,
+            &settings,
+            texture_cache,
+            image_assets,
+            materials,
+            animations,
+        );
+        if let Some(page) = deluxe_page
+            && let Some(deluxe_img) = deluxemaps.page(page)
+            && let Some(mut mat) = materials.get_mut(&handle)
+        {
+            attach_deluxemap(&mut mat, Some(deluxe_img.clone()));
+        }
+        // Remaps (#63) are keyed by the BSP shader name, which is what `remapShader` names.
+        remaps.register_material(&handle, bsp_name.unwrap_or(def.name.as_str()), has_lightmap);
+        material_cache.insert((shader_idx, has_lightmap, deluxe_page), handle.clone());
+        handle
+    };
 
     // Depth-only sun casters share one plain material per cull mode: their shadow draws need no
     // material bind group, so each cascade multi-draws all of them at once (#213). Spawn them
@@ -5237,7 +5295,8 @@ fn commit_prepared_map(prepared: PreparedMap, params: &mut MapLoaderParams) {
 
     let world_batch_count = world_batches.len();
     for batch in world_batches {
-        let material = get_or_build_material(batch.shader_idx, batch.has_lightmap);
+        let material =
+            get_or_build_material(batch.shader_idx, batch.has_lightmap, batch.deluxemap_page);
         let mesh = params.meshes.add(batch.mesh);
         let mut ec = params.commands.spawn((
             Name::new(batch.name),
@@ -5311,7 +5370,11 @@ fn commit_prepared_map(prepared: PreparedMap, params: &mut MapLoaderParams) {
                     (Handle::default(), Some(shadow_mat))
                 } else {
                     (
-                        get_or_build_material(part.shader_idx, part.has_lightmap),
+                        get_or_build_material(
+                            part.shader_idx,
+                            part.has_lightmap,
+                            part.deluxemap_page,
+                        ),
                         None,
                     )
                 };
@@ -5378,6 +5441,8 @@ fn commit_prepared_map(prepared: PreparedMap, params: &mut MapLoaderParams) {
         inline_models = inline_models.len(),
         lightmaps = lightmaps.len(),
         lightmap_pages = lightmaps.pages.len(),
+        deluxemap_pages = deluxemaps.len(),
+        deluxemap_source = ?deluxemaps.source,
         lights = light_entities.len(),
         cached_textures = params.texture_cache.len(),
         "loaded IBSP v47 scene"
@@ -5400,6 +5465,7 @@ fn commit_prepared_map(prepared: PreparedMap, params: &mut MapLoaderParams) {
     loaded.bsp = Some(bsp);
     loaded.clip = Some(clip);
     loaded.lightmaps = lightmaps;
+    loaded.deluxemaps = deluxemaps;
     loaded.inline_models = inline_models;
     loaded.spawn_transform = spawn_transform;
     loaded.foliage_instances = foliage_instances;

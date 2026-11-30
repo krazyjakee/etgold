@@ -12,6 +12,7 @@
 pub mod bsp_loader;
 pub mod characters;
 pub mod coords;
+pub mod deluxemap;
 pub mod flares;
 pub mod fog;
 pub mod freecam;
@@ -53,6 +54,7 @@ pub use coords::{
     bevy_to_et_normal, bevy_to_et_pos, et_angles_to_bevy_quat, et_basis_matrix, et_to_bevy_normal,
     et_to_bevy_pos, et_to_bevy_tangent,
 };
+pub use deluxemap::{DeluxemapSource, MapDeluxemaps, build_map_deluxemaps};
 pub use flares::{FlareBillboard, FlareFade, FlareSource};
 pub use fog::{FogMode, FogSpec, GlobalFogState, MapCollision, SubmersionMedium};
 pub use freecam::{
@@ -73,12 +75,13 @@ pub use lighting::{
     spawn_map_lighting, sun_transform_from_zup_dir, update_dynamic_lightgrid_system,
 };
 pub use material::{
-    LightgridVariantKey, LightmapDebugState, ModelMaterialCache, Q3_ENHANCED_SHADER_HANDLE,
-    Q3_ENHANCED_SHADER_SOURCE, Q3_FLAG_HAS_LIGHTMAP, Q3_FLAG_HAS_TC_TURB, Q3_FLAG_HAS_WAVE_RGB,
-    Q3_FLAG_IS_EMISSIVE, Q3_FLAG_IS_GLASS, Q3_FLAG_IS_WATER, Q3_FLAG_NEEDS_ENV_UV,
-    Q3_MAX_STAGE_LAYERS, Q3EnhancedExtension, Q3EnhancedMaterial, Q3EnhancedUniform,
-    Q3LightingModel, Q3MaterialAnimations, Q3MaterialBuildInputs, Q3StageLayerUniform,
-    VertexColorEncoding, apply_lightmap_debug_mode, build_q3_enhanced_material, extract_q3_uniform,
+    LightgridVariantKey, LightmapDebugState, ModelMaterialCache, Q3_DELUXE_ACTIVE,
+    Q3_ENHANCED_SHADER_HANDLE, Q3_ENHANCED_SHADER_SOURCE, Q3_FLAG_HAS_LIGHTMAP,
+    Q3_FLAG_HAS_TC_TURB, Q3_FLAG_HAS_WAVE_RGB, Q3_FLAG_IS_EMISSIVE, Q3_FLAG_IS_GLASS,
+    Q3_FLAG_IS_WATER, Q3_FLAG_NEEDS_ENV_UV, Q3_MAX_STAGE_LAYERS, Q3EnhancedExtension,
+    Q3EnhancedMaterial, Q3EnhancedUniform, Q3LightingModel, Q3MaterialAnimations,
+    Q3MaterialBuildInputs, Q3StageLayerUniform, VertexColorEncoding, apply_lightmap_debug_mode,
+    attach_deluxemap, build_q3_enhanced_material, extract_q3_uniform,
     generate_procedural_normal_map, generate_procedural_roughness_map, lighting_model,
     map_alpha_mode, map_cull_mode, plan_stage_layers, sync_lightmap_debug_system,
     update_q3_materials_system,
