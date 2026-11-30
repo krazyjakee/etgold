@@ -26,10 +26,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::classes::{SkillCategory, Team};
 use crate::engine_api::{
-    CGameAudioEvent, CGameDecalEvent, CGameHitEvent, CGameHudAlert, CGameKillFeedEntry,
-    CGameLightEvent, CGameOutput, CGameShotEvent, CGameVfxEvent, CHAN_AUTO, CHAN_BODY, CHAN_VOICE,
-    CHAN_WEAPON, DecalKind, HitEventKind, HudAlertChannel, PopupIcon, SND_CUTOFF_ALL, SND_OKTOCUT,
-    SND_PAUSABLE, SOUND_RANGE_DEFAULT, ScriptSpeakerAction, ShotHand, VfxKind,
+    CGameAudioEvent, CGameDecalEvent, CGameGibEvent, CGameHitEvent, CGameHudAlert,
+    CGameKillFeedEntry, CGameLightEvent, CGameOutput, CGameShotEvent, CGameVfxEvent, CHAN_AUTO,
+    CHAN_BODY, CHAN_VOICE, CHAN_WEAPON, DecalKind, HitEventKind, HudAlertChannel, PopupIcon,
+    SND_CUTOFF_ALL, SND_OKTOCUT, SND_PAUSABLE, SOUND_RANGE_DEFAULT, ScriptSpeakerAction, ShotHand,
+    VfxKind,
 };
 use crate::interp::InterpolatedEntity;
 use crate::items::item_by_index_for;
@@ -2774,31 +2775,22 @@ impl EventDispatcher {
                 // `pe.painDirection`); no sound, no blood puff, and no blood decals in ET.
             }
             EntityEvent::GibPlayer => {
-                // `CG_GibPlayer(body, lerpOrigin, ByteToDir(eventParm), ...)`.
-                let dir = decode_byte_dir(parm);
-                out.vfx.push(CGameVfxEvent {
-                    kind: VfxKind::Gibs,
+                // Vanilla W:ET 2.60b attaches `EV_GIB_PLAYER` directly to the player / corpse
+                // entity (`cent->currentState.number`); ET:Legacy sends a temp entity with
+                // `otherEntityNum` naming the body and `weapon != 0` flagging a heavy direct gib.
+                let is_temp = ent.e_type >= et_events_base(self.profile);
+                let body_entity_num = if is_temp {
+                    ent.other_entity_num
+                } else {
+                    ent.number
+                };
+                out.gibs.push(CGameGibEvent {
+                    body_entity_num,
                     origin,
-                    direction_or_end: dir,
-                    scale: 1.2,
-                    color: [0.6, 0.04, 0.04, 1.0],
-                    duration_ms: 800,
+                    dir: decode_byte_dir(parm),
+                    heavy_direct_gib: is_temp && ent.weapon != 0,
                 });
-                out.vfx.push(CGameVfxEvent {
-                    kind: VfxKind::BloodImpact,
-                    origin,
-                    direction_or_end: dir,
-                    scale: 1.6,
-                    color: [0.62, 0.03, 0.03, 0.98],
-                    duration_ms: 450,
-                });
-                out.decals.push(CGameDecalEvent {
-                    kind: DecalKind::BloodSplatter,
-                    origin,
-                    normal: Vec3::Z,
-                    radius: 24.0,
-                });
-                // `trap_S_StartSound(es->pos.trBase, -1, CHAN_AUTO, gibSound)`.
+                // `trap_S_StartSound(es->pos.trBase, -1, CHAN_AUTO, cgs.media.gibSound)`.
                 start_fixed_sound(out, "sound/player/gib.wav", origin, 1.0);
             }
             EntityEvent::Smoke => {
@@ -4895,8 +4887,7 @@ mod tests {
         dispatcher.dispatch_entity_events(&pain, Vec3::new(4.0, 5.0, 6.0), &ctx, &mut out_pain);
         assert!(out_pain.is_empty());
 
-        // 4. GibPlayer -> Gibs + BloodImpact + BloodSplatter, thrown along
-        //    `ByteToDir(eventParm)`.
+        // 4. GibPlayer -> CGameGibEvent + gib sound, carrying body entity & ByteToDir(eventParm).
         let gib = EntityState {
             number: 603,
             event: EntityEvent::GibPlayer.as_raw(),
@@ -4905,22 +4896,36 @@ mod tests {
         };
         let mut out_gib = CGameOutput::new();
         dispatcher.dispatch_entity_events(&gib, Vec3::new(8.0, 9.0, 10.0), &ctx, &mut out_gib);
-        assert!(
-            out_gib
-                .vfx
-                .iter()
-                .any(|v| v.kind == VfxKind::Gibs && v.direction_or_end == decode_byte_dir(2)),
-            "{:?}",
-            out_gib.vfx
-        );
+        assert_eq!(out_gib.gibs.len(), 1);
+        assert_eq!(out_gib.gibs[0].body_entity_num, 603);
+        assert_eq!(out_gib.gibs[0].origin, Vec3::new(8.0, 9.0, 10.0));
+        assert_eq!(out_gib.gibs[0].dir, decode_byte_dir(2));
+        assert!(!out_gib.gibs[0].heavy_direct_gib);
         assert_ne!(decode_byte_dir(2), Vec3::Z);
-        assert!(out_gib.vfx.iter().any(|v| v.kind == VfxKind::BloodImpact));
-        assert!(
-            out_gib
-                .decals
-                .iter()
-                .any(|d| d.kind == DecalKind::BloodSplatter)
+        assert!(out_gib.vfx.is_empty());
+        assert!(out_gib.decals.is_empty());
+
+        // ET:Legacy temp-entity EV_GIB_PLAYER targets `other_entity_num` and `weapon != 0` sets
+        // `heavy_direct_gib`.
+        let temp_gib = EntityState {
+            number: 604,
+            e_type: ET_EVENTS_LEGACY + EntityEvent::GibPlayer.as_raw(),
+            other_entity_num: 17,
+            event_parm: 5,
+            weapon: 1,
+            ..EntityState::default()
+        };
+        let mut out_temp_gib = CGameOutput::new();
+        dispatcher.dispatch_entity_events(
+            &temp_gib,
+            Vec3::new(1.0, 2.0, 3.0),
+            &ctx,
+            &mut out_temp_gib,
         );
+        assert_eq!(out_temp_gib.gibs.len(), 1);
+        assert_eq!(out_temp_gib.gibs[0].body_entity_num, 17);
+        assert_eq!(out_temp_gib.gibs[0].dir, decode_byte_dir(5));
+        assert!(out_temp_gib.gibs[0].heavy_direct_gib);
     }
 
     /// Every sound path an output plays, with its `soundChannel_t` (`-1`: no slot / global).

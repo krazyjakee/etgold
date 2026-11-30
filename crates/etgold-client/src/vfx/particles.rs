@@ -314,6 +314,23 @@ pub enum SmokeKind {
     BurningTank,
 }
 
+/// One pre-resolved gib chunk launched by `CG_GibPlayer` / `CG_LaunchGib` (Bevy Y-up space).
+#[derive(Debug, Clone)]
+pub struct PlayerGibChunk {
+    /// `.md3` / `.mdc` model path from `<mesh>.gibs` (or stock `models/gibs/*`).
+    pub model: String,
+    /// Spawn position in Bevy Y-up coordinates (from posed skeletal `gibTags[]`).
+    pub pos: Vec3,
+    /// Initial orientation in Bevy Y-up coordinates (`AxisToAngles(axis, angles)`).
+    pub rotation: Quat,
+    /// Initial launch velocity in Bevy Y-up coordinates.
+    pub velocity: Vec3,
+    /// Initial tumbling angular velocity in Bevy local radians/second (`CG_LaunchGib`).
+    pub angular_velocity: Vec3,
+    /// Lifetime in seconds (`20 + crandom() * 5` = `15..=25` s).
+    pub lifetime_sec: f32,
+}
+
 /// Buffered Bevy message requesting a transient or persistent combat VFX in Bevy Y-up space.
 #[derive(Message, Debug, Clone)]
 pub enum SpawnVfxEvent {
@@ -357,6 +374,12 @@ pub enum SpawnVfxEvent {
         pos: Vec3,
         normal: Vec3,
         scale: f32,
+    },
+    /// Skeletal-tag player gib chunks launched by `CG_GibPlayer` (`EV_GIB_PLAYER`).
+    PlayerGibs {
+        chunks: Vec<PlayerGibChunk>,
+        /// `CG_EntOnFire(cent)`: attach flaming-gib fire emitters while the body was burning.
+        on_fire: bool,
     },
     FlamethrowerJet {
         pos: Vec3,
@@ -527,9 +550,31 @@ pub struct WorldBounce {
     pub bounce_factor: f32,
 }
 
-/// Gib chunk marker: leaves a blood mark where it bounces (`leMarkType = LEMT_BLOOD`).
+/// Gib chunk marker (`LE_FRAGMENT` with `LEBS_BLOOD` / `LEMT_BLOOD`): simulates `TR_GRAVITY`
+/// (`DEFAULT_GRAVITY = 800`), removes chunks that enter `CONTENTS_NODROP`, settles only on
+/// upward-facing surfaces (`n.y > 0.0 && vel.y < 40.0`), and stamps at most one `16..=47` u
+/// blood mark upon settling (globally rate-limited to 100 ms).
 #[derive(Component, Debug, Clone, Copy)]
-pub struct GibChunk;
+pub struct GibChunk {
+    /// `le->leMarkType == LEMT_BLOOD` (cleared after stamping a mark on rest).
+    pub can_leave_mark: bool,
+    /// `le->pos.trType == TR_STATIONARY` (resting on a floor).
+    pub stationary: bool,
+}
+
+impl Default for GibChunk {
+    fn default() -> Self {
+        Self {
+            can_leave_mark: true,
+            stationary: false,
+        }
+    }
+}
+
+/// Marker on the child blood-trail particle emitter of a [`GibChunk`], deactivated on rest
+/// without extinguishing a flaming gib's fire emitter.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct GibBloodTrail;
 
 /// Concurrent property-tinted one-shot puffs / debris bursts (unpooled: per-instance tint).
 pub const MAX_TINTED_BURSTS: usize = 48;
@@ -1621,8 +1666,10 @@ impl BurstEffectPool {
 /// `MAX_LOCAL_ENTITIES = 768` pool and frees the oldest when full).
 pub const MAX_SHELL_CASINGS: usize = 128;
 
-/// Concurrent ballistic gib chunk cap.
-pub const MAX_GIB_CHUNKS: usize = 48;
+/// Concurrent ballistic gib chunk cap (`CG_AllocLocalEntity` shares `MAX_LOCAL_ENTITIES` =
+/// 512–768 in W:ET / ET:Legacy; 128 chunks holds ~14 simultaneous gibbed players across
+/// 15–25 s lifetimes).
+pub const MAX_GIB_CHUNKS: usize = 128;
 
 /// Concurrent tracer streak cap.
 pub const MAX_TRACERS: usize = 64;
@@ -3124,62 +3171,36 @@ pub fn handle_spawn_vfx_events(
                     .filter(|m| !m.is_empty())
                     .unwrap_or(&fallback_models);
                 let mut seed = (pos.x.abs() * 13.7 + pos.z.abs() * 5.3).to_bits();
-                let launched: Vec<(Option<String>, Vec3, Vec3)> =
-                    super::fragments::launch_character_gibs(
-                        models,
-                        bevy_to_et_pos(*pos),
-                        bevy_to_et_pos(up),
-                        || super::routing::next_roll(&mut seed),
-                    )
-                    .into_iter()
-                    .map(|(model, p, v)| {
-                        (
-                            Some(model),
-                            super::et_pos_to_bevy(p),
-                            super::et_dir_to_bevy(v),
-                        )
-                    })
-                    .collect();
-                for (i, (model, start, vel)) in launched.into_iter().enumerate() {
-                    let mut ec = commands.spawn((
-                        Mesh3d(presets.gib_chunk_mesh.clone()),
-                        MeshMaterial3d(presets.gib_chunk_material.clone()),
-                        Transform::from_translation(start)
-                            .with_scale(Vec3::splat(if model.is_some() { 1.0 } else { s })),
-                        NotShadowCaster,
-                        ShellCasingPhysics {
-                            velocity: vel,
-                            angular_velocity: Vec3::new(9.0, 7.0 + i as f32, 11.0),
-                        },
-                        WorldBounce {
-                            bounces_remaining: 4,
-                            bounce_factor: 0.3,
-                        },
-                        GibChunk,
-                        EphemeralVfx {
-                            remaining_sec: gib_lifetime_secs(i),
-                        },
-                    ));
-                    if let Some(path) = model {
-                        ec.insert(crate::vfx::fragments::FragmentModel { path, skin: None });
-                    }
-                    ec.with_children(|child| {
-                        child.spawn((
-                            ParticleEffect::new(presets.fx.blood_trail.clone()),
-                            EffectMaterial {
-                                images: vec![presets.sprites.blood_splat.clone()],
-                            },
-                            EffectSpawner::new(&SpawnerSettings::rate(36.0.into())),
-                            EffectProperties::default().with_properties([(
-                                PARTICLE_LIGHT_PROP.to_owned(),
-                                Vec4::ONE.into(),
-                            )]),
-                            LitParticleEmitter::new(LitParticleKind::DustOrDebris),
-                            Transform::default(),
-                        ));
-                    });
-                    let chunk = ec.id();
-                    track_capped(&mut commands, &mut rings.gib_chunks, chunk);
+                let launched: Vec<PlayerGibChunk> = super::fragments::launch_character_gibs(
+                    models,
+                    bevy_to_et_pos(*pos),
+                    bevy_to_et_pos(up),
+                    || super::routing::next_roll(&mut seed),
+                )
+                .into_iter()
+                .enumerate()
+                .map(|(i, (model, p, v))| PlayerGibChunk {
+                    model,
+                    pos: super::et_pos_to_bevy(p),
+                    rotation: Quat::IDENTITY,
+                    velocity: super::et_dir_to_bevy(v),
+                    angular_velocity: super::fragments::gib_angular_velocity_bevy(|| {
+                        let _ = super::routing::next_roll(&mut seed);
+                        seed
+                    }),
+                    lifetime_sec: gib_lifetime_secs(i),
+                })
+                .collect();
+                for chunk in launched {
+                    spawn_gib_chunk(&mut commands, presets, rings, &chunk, false);
+                }
+            }
+            SpawnVfxEvent::PlayerGibs { chunks, on_fire } => {
+                if !gore.gibs_enabled() {
+                    continue;
+                }
+                for chunk in chunks {
+                    spawn_gib_chunk(&mut commands, presets, rings, chunk, *on_fire);
                 }
             }
             SpawnVfxEvent::FlamethrowerJet {
@@ -3416,11 +3437,73 @@ pub fn handle_spawn_vfx_events(
     }
 }
 
-/// Gib chunk lifetime (`CG_GibPlayer`: `endTime = time + 5000 + random() * 3000`), spread
-/// deterministically per chunk.
+/// Spawns one ballistic gib chunk (`CG_LaunchGib`) tracked by `rings.gib_chunks`.
+fn spawn_gib_chunk(
+    commands: &mut Commands,
+    presets: &VfxEffectPresets,
+    rings: &mut VfxEntityRings,
+    chunk: &PlayerGibChunk,
+    on_fire: bool,
+) {
+    let mut ec = commands.spawn((
+        Mesh3d(presets.gib_chunk_mesh.clone()),
+        MeshMaterial3d(presets.gib_chunk_material.clone()),
+        Transform::from_translation(chunk.pos).with_rotation(chunk.rotation),
+        NotShadowCaster,
+        ShellCasingPhysics {
+            velocity: chunk.velocity,
+            angular_velocity: chunk.angular_velocity,
+        },
+        WorldBounce {
+            bounces_remaining: 1,
+            bounce_factor: 0.3,
+        },
+        GibChunk::default(),
+        EphemeralVfx {
+            remaining_sec: chunk.lifetime_sec,
+        },
+        super::fragments::FragmentFade::new(super::fragments::FRAGMENT_FADE_SECS),
+        super::fragments::FragmentModel {
+            path: chunk.model.clone(),
+            skin: None,
+        },
+    ));
+    ec.with_children(|child| {
+        child.spawn((
+            GibBloodTrail,
+            ParticleEffect::new(presets.fx.blood_trail.clone()),
+            EffectMaterial {
+                images: vec![presets.sprites.blood_splat.clone()],
+            },
+            EffectSpawner::new(&SpawnerSettings::rate(36.0.into())),
+            EffectProperties::default().with_properties([(
+                PARTICLE_LIGHT_PROP.to_owned(),
+                Vec4::ONE.into(),
+            )]),
+            LitParticleEmitter::new(LitParticleKind::DustOrDebris),
+            Transform::default(),
+        ));
+        if on_fire {
+            child.spawn((
+                ParticleEffect::new(presets.fx.fire.clone()),
+                EffectSpawner::new(&SpawnerSettings::rate(18.0.into())),
+                EffectProperties::default().with_properties([
+                    ("size".to_owned(), 10.0_f32.into()),
+                    ("drift".to_owned(), Vec3::ZERO.into()),
+                ]),
+                Transform::default(),
+            ));
+        }
+    });
+    let entity = ec.id();
+    track_capped(commands, &mut rings.gib_chunks, entity);
+}
+
+/// Gib chunk lifetime (`CG_LaunchGib`: `endTime = startTime + 20000 + crandom() * 5000`,
+/// `15..=25` s), spread deterministically per chunk for non-RNG callers.
 #[must_use]
 pub fn gib_lifetime_secs(index: usize) -> f32 {
-    5.0 + (index % 4) as f32
+    15.0 + ((index * 3) % 11) as f32
 }
 
 /// `character->gibModels` of the character rig nearest to a gib burst at `pos` (Bevy space,
@@ -3636,10 +3719,12 @@ pub fn tick_tracers(
     }
 }
 
-/// Integrates ballistic gravity, spin, and optional ground-bounce physics (`#200`) for ejected
-/// shell casings and surface-matched combat debris, hiding expired pooled casings in place.
-#[allow(clippy::type_complexity)]
+/// Integrates ballistic gravity, spin, and world-bounce physics (`#200`, `CG_AddFragment` /
+/// `CG_ReflectVelocity`) for ejected shell casings, gib chunks, lost hats, and combat debris,
+/// hiding expired pooled casings in place.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn tick_shell_casings(
+    mut commands: Commands,
     time: Res<Time>,
     collision: Option<Res<MapCollision>>,
     mut decals: MessageWriter<SpawnDecalEvent>,
@@ -3649,11 +3734,13 @@ pub fn tick_shell_casings(
         &mut ShellCasingPhysics,
         Option<&mut ExpCombatDebris>,
         Option<&mut WorldBounce>,
-        Has<GibChunk>,
+        Option<&mut GibChunk>,
         Option<(&mut PooledShellCasing, &mut EphemeralVfx, &mut Visibility)>,
     )>,
     children: Query<&Children>,
-    mut spawners: Query<&mut EffectSpawner>,
+    mut spawners: Query<&mut EffectSpawner, With<GibBloodTrail>>,
+    mut last_blood_mark: Local<Option<f64>>,
+    mut gib_rng: Local<u32>,
 ) {
     let raw_dt = time.delta_secs();
     let lifetime_dt = crate::vfx::sanitize_nonneg_dt(raw_dt);
@@ -3676,21 +3763,122 @@ pub fn tick_shell_casings(
         if dt <= 0.0 {
             continue;
         }
-        // A fragment that used up its bounces rests where it landed until it expires.
-        if (world_bounce
-            .as_ref()
-            .is_some_and(|b| b.bounces_remaining == 0)
-            || debris.as_ref().is_some_and(|d| d.bounces_remaining == 0))
+        if gib.as_ref().is_some_and(|g| g.stationary) {
+            continue;
+        }
+        // A non-gib fragment that used up its bounces rests where it landed until it expires.
+        if gib.is_none()
+            && (world_bounce
+                .as_ref()
+                .is_some_and(|b| b.bounces_remaining == 0)
+                || debris.as_ref().is_some_and(|d| d.bounces_remaining == 0))
             && phys.velocity == Vec3::ZERO
         {
             continue;
         }
         // Exact constant-acceleration midpoint step (`x + v*dt - 0.5*g*dt^2`) so ballistic arcs
         // are frame-rate-independent across 60 / 125 / 144 / 240 / 360+ FPS (#376).
+        // Gibs match `TR_GRAVITY` (`DEFAULT_GRAVITY = 800`); shell casings keep `640`.
+        let gravity = if gib.is_some() {
+            etgold_cgame::DEFAULT_GRAVITY
+        } else {
+            640.0
+        };
         let prev_vel = phys.velocity;
-        phys.velocity.y -= 640.0 * dt;
+        phys.velocity.y -= gravity * dt;
         let next_pos = transform.translation + (prev_vel + phys.velocity) * (0.5 * dt);
-        if let Some(mut bounce) = world_bounce
+        if let Some(mut gib) = gib {
+            if let Some(clip) = clip {
+                let start_et = bevy_to_et_pos(transform.translation);
+                let end_et = bevy_to_et_pos(next_pos);
+                let tr = clip.box_trace(
+                    start_et,
+                    end_et,
+                    glam::Vec3::ZERO,
+                    glam::Vec3::ZERO,
+                    0,
+                    etgold_physics::CONTENTS_SOLID,
+                );
+                if tr.fraction < 1.0 || tr.all_solid {
+                    let hit_et = if tr.all_solid {
+                        start_et
+                    } else {
+                        start_et.lerp(end_et, tr.fraction)
+                    };
+                    // `CG_AddFragment`: remove gibs that hit or enter a `CONTENTS_NODROP` pit.
+                    if (tr.contents | clip.point_contents(hit_et, 0))
+                        & etgold_physics::CONTENTS_NODROP
+                        != 0
+                    {
+                        commands.entity(entity).try_despawn();
+                        continue;
+                    }
+                    let hit_pos = super::et_pos_to_bevy(hit_et);
+                    let n = Vec3::new(tr.plane_normal.x, tr.plane_normal.z, -tr.plane_normal.y)
+                        .normalize_or(Vec3::Y);
+                    let bounce_factor = world_bounce.as_ref().map_or(0.3, |b| b.bounce_factor);
+                    // `CG_ReflectVelocity`: evaluate velocity at impact fraction and reflect.
+                    let hit_vel = prev_vel.lerp(phys.velocity, tr.fraction.clamp(0.0, 1.0));
+                    let reflected = (hit_vel - 2.0 * hit_vel.dot(n) * n) * bounce_factor;
+                    phys.velocity = reflected;
+                    transform.translation = if tr.all_solid {
+                        hit_pos
+                    } else {
+                        hit_pos + n * 0.5
+                    };
+                    // `CG_ReflectVelocity`: settle only on `allsolid` or an upward-facing surface
+                    // (`plane.normal.z > 0` -> `n.y > 0`) with low upward rebound (`< 40` u/s).
+                    // Never freeze mid-air against a vertical wall.
+                    if tr.all_solid || (n.y > 0.0 && phys.velocity.y < 40.0) {
+                        gib.stationary = true;
+                        if let Some(mut bounce) = world_bounce {
+                            bounce.bounces_remaining = 0;
+                        }
+                        phys.velocity = Vec3::ZERO;
+                        phys.angular_velocity = Vec3::ZERO;
+                        if let Ok(kids) = children.get(entity) {
+                            for kid in kids.iter() {
+                                if let Ok(mut spawner) = spawners.get_mut(kid) {
+                                    spawner.active = false;
+                                }
+                            }
+                        }
+                        // `CG_AddFragment` + `CG_FragmentBounceMark`: stamp at most one blood
+                        // decal (`16 + (rand & 31)` u) when settling, rate-limited to 100 ms.
+                        if gib.can_leave_mark {
+                            gib.can_leave_mark = false;
+                            if !tr.all_solid && tr.plane_normal.length_squared() > 0.0 {
+                                let now = time.elapsed_secs_f64();
+                                let can_stamp = last_blood_mark.is_none_or(|prev| {
+                                    !prev.is_finite() || now < prev || now - prev >= 0.1
+                                });
+                                if can_stamp {
+                                    *last_blood_mark = Some(now);
+                                    let mut x = if *gib_rng == 0 {
+                                        0x6D2B_79F5
+                                    } else {
+                                        *gib_rng
+                                    };
+                                    x ^= x << 13;
+                                    x ^= x >> 17;
+                                    x ^= x << 5;
+                                    *gib_rng = x;
+                                    let radius = 16.0 + f32::from((x & 31) as u8);
+                                    decals.write(SpawnDecalEvent {
+                                        pos: hit_pos,
+                                        normal: n,
+                                        radius,
+                                        kind: DecalKind::Blood,
+                                        rotation: None,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    continue;
+                }
+            }
+        } else if let Some(mut bounce) = world_bounce
             && bounce.bounces_remaining > 0
             && let Some(clip) = clip
             && let Some((hit_pos, n)) = trace_bounce(clip, transform.translation, next_pos)
@@ -3701,27 +3889,10 @@ pub fn tick_shell_casings(
             transform.translation = hit_pos + n * 0.8;
             bounce.bounces_remaining = bounce.bounces_remaining.saturating_sub(1);
             if bounce.bounces_remaining == 0 || phys.velocity.length_squared() < 400.0 {
-                // Come to rest instead of sinking through the floor, and stop child blood trails
-                // so resting gibs don't keep emitting 36 particles/sec for 5-8 seconds.
+                // Come to rest instead of sinking through the floor.
                 bounce.bounces_remaining = 0;
                 phys.velocity = Vec3::ZERO;
                 phys.angular_velocity = Vec3::ZERO;
-                if gib && let Ok(kids) = children.get(entity) {
-                    for kid in kids.iter() {
-                        if let Ok(mut spawner) = spawners.get_mut(kid) {
-                            spawner.active = false;
-                        }
-                    }
-                }
-            }
-            if gib {
-                decals.write(SpawnDecalEvent {
-                    pos: hit_pos,
-                    normal: n,
-                    radius: 10.0 + (hit_pos.x.abs() % 6.0),
-                    kind: DecalKind::Blood,
-                    rotation: None,
-                });
             }
             continue;
         }
@@ -5649,6 +5820,244 @@ mod tests {
         assert_eq!(
             debris_count, 0,
             "melee ground hit must not spawn 3D bouncing debris chunks"
+        );
+    }
+
+    /// Clip map of one brush box with configurable `content_flags` (ET Z-up mins/maxs).
+    fn box_clip(mins: glam::Vec3, maxs: glam::Vec3, content_flags: u32) -> etgold_physics::ClipMap {
+        use etgold_bsp::{
+            BSP_MAGIC, BSP_VERSION, BspBrush, BspBrushSide, BspHeader, BspLeaf, BspModel, BspNode,
+            BspPlane, BspShader, BspVisData, LUMP_COUNT, LightGrid, LumpDirEntry,
+        };
+        let mut planes = vec![BspPlane {
+            normal: glam::Vec3::X,
+            dist: 0.0,
+        }];
+        let mut brush_sides = Vec::new();
+        for (normal, dist) in [
+            (glam::Vec3::X, maxs.x),
+            (-glam::Vec3::X, -mins.x),
+            (glam::Vec3::Y, maxs.y),
+            (-glam::Vec3::Y, -mins.y),
+            (glam::Vec3::Z, maxs.z),
+            (-glam::Vec3::Z, -mins.z),
+        ] {
+            brush_sides.push(BspBrushSide {
+                plane_num: planes.len() as i32,
+                shader_num: 0,
+            });
+            planes.push(BspPlane { normal, dist });
+        }
+        let leaf = |cluster: i32, lmins: [i32; 3], lmaxs: [i32; 3]| BspLeaf {
+            cluster,
+            area: 0,
+            mins: lmins,
+            maxs: lmaxs,
+            first_leaf_face: 0,
+            num_leaf_faces: 0,
+            first_leaf_brush: 0,
+            num_leaf_brushes: 1,
+        };
+        let bsp = etgold_bsp::BspMap {
+            header: BspHeader {
+                magic: BSP_MAGIC,
+                version: BSP_VERSION,
+                lumps: [LumpDirEntry {
+                    offset: 0,
+                    length: 0,
+                }; LUMP_COUNT],
+            },
+            entities: Vec::new(),
+            shaders: vec![BspShader {
+                name: "textures/common/box".to_owned(),
+                surface_flags: 0,
+                content_flags: content_flags as i32,
+            }],
+            planes,
+            nodes: vec![BspNode {
+                plane: 0,
+                children: [-1, -2],
+                mins: [-4096; 3],
+                maxs: [4096; 3],
+            }],
+            leaves: vec![
+                leaf(0, [0, -4096, -4096], [4096; 3]),
+                leaf(1, [-4096; 3], [0, 4096, 4096]),
+            ],
+            leaf_faces: Vec::new(),
+            leaf_brushes: vec![0],
+            models: vec![BspModel {
+                mins: glam::Vec3::splat(-4096.0),
+                maxs: glam::Vec3::splat(4096.0),
+                first_face: 0,
+                num_faces: 0,
+                first_brush: 0,
+                num_brushes: 1,
+            }],
+            brushes: vec![BspBrush {
+                first_side: 0,
+                num_sides: 6,
+                shader_num: 0,
+            }],
+            brush_sides,
+            draw_verts: Vec::new(),
+            draw_indexes: Vec::new(),
+            fogs: Vec::new(),
+            faces: Vec::new(),
+            lightmaps: Vec::new(),
+            light_grid: LightGrid::empty(),
+            vis_data: BspVisData::default(),
+        };
+        etgold_physics::ClipMap::from_bsp(&bsp)
+    }
+
+    #[test]
+    fn gib_chunk_settles_on_floor_with_single_blood_mark_and_bounces_off_walls() {
+        // 1. Floor settling: DEFAULT_GRAVITY (800), stops blood trail, stamps 1 mark (16..=47 u).
+        let mut app = App::new();
+        app.add_message::<SpawnDecalEvent>()
+            .init_resource::<Time>()
+            .insert_resource(MapCollision {
+                clip: Some(std::sync::Arc::new(floor_clip())),
+            })
+            .add_systems(Update, tick_shell_casings);
+        let mut trail_id = Entity::PLACEHOLDER;
+        let gib = app
+            .world_mut()
+            .spawn((
+                Transform::from_translation(Vec3::new(0.0, 40.0, 0.0)),
+                ShellCasingPhysics {
+                    velocity: Vec3::new(20.0, 120.0, 0.0),
+                    angular_velocity: Vec3::new(0.2, 2.0, 0.1),
+                },
+                WorldBounce {
+                    bounces_remaining: 1,
+                    bounce_factor: 0.3,
+                },
+                GibChunk::default(),
+            ))
+            .with_children(|c| {
+                trail_id = c
+                    .spawn((
+                        GibBloodTrail,
+                        EffectSpawner::new(&SpawnerSettings::rate(36.0.into())),
+                    ))
+                    .id();
+            })
+            .id();
+
+        let mut stamped = Vec::new();
+        for _ in 0..240 {
+            app.world_mut()
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_millis(8));
+            app.update();
+            stamped.extend(
+                app.world()
+                    .resource::<Messages<SpawnDecalEvent>>()
+                    .iter_current_update_messages()
+                    .cloned(),
+            );
+        }
+        let gib_state = app.world().get::<GibChunk>(gib).unwrap();
+        assert!(gib_state.stationary, "gib must settle on the floor");
+        assert!(!gib_state.can_leave_mark, "LEMT_BLOOD cleared after mark");
+        assert_eq!(
+            app.world().get::<ShellCasingPhysics>(gib).unwrap().velocity,
+            Vec3::ZERO
+        );
+        assert!(
+            !app.world().get::<EffectSpawner>(trail_id).unwrap().active,
+            "blood trail must stop on rest"
+        );
+        assert_eq!(stamped.len(), 1, "gib must stamp exactly one blood mark");
+        assert_eq!(stamped[0].kind, DecalKind::Blood);
+        assert!((16.0..=47.0).contains(&stamped[0].radius));
+
+        // 2. Vertical wall bounce: never freezes against a vertical wall (n.y == 0).
+        let wall = box_clip(
+            glam::Vec3::new(20.0, -256.0, -256.0),
+            glam::Vec3::new(64.0, 256.0, 256.0),
+            etgold_physics::CONTENTS_SOLID,
+        );
+        let mut wall_app = App::new();
+        wall_app
+            .add_message::<SpawnDecalEvent>()
+            .init_resource::<Time>()
+            .insert_resource(MapCollision {
+                clip: Some(std::sync::Arc::new(wall)),
+            })
+            .add_systems(Update, tick_shell_casings);
+        let wall_gib = wall_app
+            .world_mut()
+            .spawn((
+                Transform::from_translation(Vec3::new(10.0, 100.0, 0.0)),
+                ShellCasingPhysics {
+                    velocity: Vec3::new(150.0, 0.0, 0.0),
+                    angular_velocity: Vec3::ZERO,
+                },
+                WorldBounce {
+                    bounces_remaining: 1,
+                    bounce_factor: 0.3,
+                },
+                GibChunk::default(),
+            ))
+            .id();
+        for _ in 0..20 {
+            wall_app
+                .world_mut()
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_millis(10));
+            wall_app.update();
+        }
+        let wg = wall_app.world().get::<GibChunk>(wall_gib).unwrap();
+        let wp = wall_app
+            .world()
+            .get::<ShellCasingPhysics>(wall_gib)
+            .unwrap();
+        assert!(!wg.stationary, "wall hit must not freeze gib mid-air");
+        assert!(wp.velocity.x < 0.0, "must reflect away from wall");
+        assert!(wp.velocity.y < 0.0, "must continue falling under gravity");
+
+        // 3. CONTENTS_NODROP pit: despawns immediately on contact (`CG_AddFragment`).
+        let nodrop = box_clip(
+            glam::Vec3::new(-512.0, -512.0, -64.0),
+            glam::Vec3::new(512.0, 512.0, 0.0),
+            etgold_physics::CONTENTS_SOLID | etgold_physics::CONTENTS_NODROP,
+        );
+        let mut pit_app = App::new();
+        pit_app
+            .add_message::<SpawnDecalEvent>()
+            .init_resource::<Time>()
+            .insert_resource(MapCollision {
+                clip: Some(std::sync::Arc::new(nodrop)),
+            })
+            .add_systems(Update, tick_shell_casings);
+        let pit_gib = pit_app
+            .world_mut()
+            .spawn((
+                Transform::from_translation(Vec3::new(0.0, 4.0, 0.0)),
+                ShellCasingPhysics {
+                    velocity: Vec3::new(0.0, -200.0, 0.0),
+                    angular_velocity: Vec3::ZERO,
+                },
+                WorldBounce {
+                    bounces_remaining: 1,
+                    bounce_factor: 0.3,
+                },
+                GibChunk::default(),
+            ))
+            .id();
+        for _ in 0..10 {
+            pit_app
+                .world_mut()
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_millis(10));
+            pit_app.update();
+        }
+        assert!(
+            pit_app.world().get_entity(pit_gib).is_err(),
+            "gib hitting CONTENTS_NODROP must despawn"
         );
     }
 }

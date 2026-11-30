@@ -29,13 +29,13 @@ pub use classes::{
 };
 pub use engine_api::{
     CGAME_CVARS, CGameAudioEvent, CGameChatMessage, CGameCvarDef, CGameDecalEvent, CGameError,
-    CGameFrameInput, CGameHitEvent, CGameHudAlert, CGameKillFeedEntry, CGameLightEvent,
-    CGameModule, CGameOutput, CGamePrompt, CGameRenderEvent, CGameShaderRemap, CGameShotEvent,
-    CGameVfxEvent, CGameVoiceChat, CGameXpGain, CHAN_ANNOUNCER, CHAN_AUTO, CHAN_BODY, CHAN_ITEM,
-    CHAN_LOCAL, CHAN_LOCAL_SOUND, CHAN_VOICE, CHAN_WEAPON, ClientEngineApi, DecalKind,
-    HitEventKind, HudAlertChannel, PopupIcon, RecordingEngineApi, SND_CUTOFF, SND_CUTOFF_ALL,
-    SND_NO_ATTENUATION, SND_NOCUT, SND_OKTOCUT, SND_PAUSABLE, SND_REQUESTCUT, SOUND_RANGE_DEFAULT,
-    ScriptSpeakerAction, ShotHand, VfxKind, VoiceChatMode,
+    CGameFrameInput, CGameGibEvent, CGameHitEvent, CGameHudAlert, CGameKillFeedEntry,
+    CGameLightEvent, CGameModule, CGameOutput, CGamePrompt, CGameRenderEvent, CGameShaderRemap,
+    CGameShotEvent, CGameVfxEvent, CGameVoiceChat, CGameXpGain, CHAN_ANNOUNCER, CHAN_AUTO,
+    CHAN_BODY, CHAN_ITEM, CHAN_LOCAL, CHAN_LOCAL_SOUND, CHAN_VOICE, CHAN_WEAPON, ClientEngineApi,
+    DecalKind, HitEventKind, HudAlertChannel, PopupIcon, RecordingEngineApi, SND_CUTOFF,
+    SND_CUTOFF_ALL, SND_NO_ATTENUATION, SND_NOCUT, SND_OKTOCUT, SND_PAUSABLE, SND_REQUESTCUT,
+    SOUND_RANGE_DEFAULT, ScriptSpeakerAction, ShotHand, VfxKind, VoiceChatMode,
 };
 pub use events::{
     DebrisMaterial, EV_EVENT_BITS, EV_EVENT_MASK, EntityEvent, EventContext, EventDispatcher,

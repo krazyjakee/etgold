@@ -12,28 +12,57 @@ use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use etgold_cgame::events::{EV_EVENT_MASK, EntityEvent, decode_byte_dir};
 use etgold_cgame::{CGameModule, InterpolatedEntity};
-use etgold_models::{AccessoryKind, LoadedCharacter};
+use etgold_models::{AccessoryKind, LoadedCharacter, TagPose, angles_to_axis};
+use etgold_net::ProtocolProfile;
 use etgold_vfs::Vfs;
 
-use super::particles::{BrassModel, EphemeralVfx, ShellCasingPhysics, WorldBounce};
+use super::decals::{DecalKind, SpawnDecalEvent};
+use super::gore::GoreSettings;
+use super::particles::{
+    BrassModel, EphemeralVfx, PlayerGibChunk, ShellCasingPhysics, SpawnVfxEvent, WorldBounce,
+};
 use super::{et_dir_to_bevy, et_pos_to_bevy};
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
 use crate::render::bsp_loader::MapVfsResource;
 use crate::render::characters::{
-    CharacterAnimState, CharacterRig, EF_CROUCHING, EF_DEAD, EF_PRONE,
+    CharacterAnimState, CharacterRig, EF_CROUCHING, EF_DEAD, EF_HEADSHOT, EF_PRONE,
 };
-use crate::render::models::Q3ModelAssetCtx;
+use crate::render::coords::bevy_to_et_pos;
+use crate::render::material::Q3EnhancedMaterial;
+use crate::render::models::{Q3ModelAssetCtx, et_axis_to_bevy_rotation};
 use crate::render::weapons::{HeldWeaponAssetParams, ModelParts, WeaponAssetCache};
 
 /// `GIB_VELOCITY` (`cg_effects.c`).
 pub const GIB_VELOCITY: f32 = 75.0;
 /// `GIB_JUMP` (`cg_effects.c`).
 pub const GIB_JUMP: f32 = 250.0;
+/// `directHeavyScale` for ET:Legacy direct heavy-projectile gibs (`cg_effects.c`).
+pub const GIB_HEAVY_DIRECT_SCALE: f32 = 1.75;
+/// `GIB_BLOOD_DOTS` (`cg_effects.c`): traces `GIB_BLOOD_DOTS * 2` rays, stops after `count > 3`.
+pub const GIB_BLOOD_DOTS: usize = 3;
+/// Radius of `CG_GibPlayer`'s projected blood dots (ET:Legacy `20.0`).
+pub const GIB_BLOOD_DOT_RADIUS: f32 = 20.0;
+/// Duration of the final alpha fade-out (`re->fadeStartTime = le->endTime - 1000`).
+pub const FRAGMENT_FADE_SECS: f32 = 1.0;
 /// `MAX_CLIENTS`.
 const MAX_CLIENTS: usize = 64;
 /// `CG_LoseHat` `le->bounceFactor`.
 pub const HAT_BOUNCE_FACTOR: f32 = 0.2;
+
+/// `CG_GibPlayer` `JunctiongibTags` -> `ConnectTags` index pairs into [`GIB_TAG_OFFSETS`] /
+/// [`crate::render::characters::GIB_TAG_NAMES`] (`cg_effects.c`):
+/// `0=footright, 1=footleft, 2=legright, 3=legleft, 4=torso, 5=chest, 6=armright, 7=armleft`.
+pub const GIB_JUNCTIONS: [(usize, usize); 8] = [
+    (0, 2),
+    (1, 3),
+    (2, 4),
+    (3, 4),
+    (6, 5),
+    (7, 5),
+    (4, 5),
+    (5, 4),
+];
 
 /// Cached frame-0 mesh/material parts for the three [`BrassModel`] variants, synced once per
 /// mounted VFS so ejected shell casings spawn directly with their final render components instead
@@ -96,8 +125,31 @@ pub struct FragmentModel {
 #[derive(Component, Debug, Clone, Copy)]
 pub struct FragmentModelResolved;
 
+/// Linearly fades a fragment's meshes out over its final `fade_secs` seconds
+/// (`re->fadeStartTime = le->endTime - 1000; re->fadeEndTime = le->endTime`).
+#[derive(Component, Debug, Clone, Copy)]
+pub struct FragmentFade {
+    /// Duration of the alpha fade before expiration (seconds).
+    pub fade_secs: f32,
+    /// Whether this fragment's shared material handles have been cloned into unique fadeable
+    /// instances.
+    cloned: bool,
+}
+
+impl FragmentFade {
+    /// Creates a fade controller over the final `fade_secs` seconds of an [`EphemeralVfx`].
+    #[must_use]
+    pub const fn new(fade_secs: f32) -> Self {
+        Self {
+            fade_secs,
+            cloned: false,
+        }
+    }
+}
+
 /// `CG_GibPlayer` `gibTags`, approximated as offsets (forward, left, up) from the player origin
-/// of a standing body: feet, legs, torso, chest, arms, head.
+/// of a standing body when no posed [`CharacterRig`] is available:
+/// `footright`, `footleft`, `legright`, `legleft`, `torso`, `chest`, `armright`, `armleft`, `head`.
 pub const GIB_TAG_OFFSETS: [[f32; 3]; 9] = [
     [0.0, -6.0, -20.0],
     [0.0, 6.0, -20.0],
@@ -108,6 +160,20 @@ pub const GIB_TAG_OFFSETS: [[f32; 3]; 9] = [
     [0.0, -10.0, 14.0],
     [0.0, 10.0, 14.0],
     [0.0, 0.0, 28.0],
+];
+
+/// Fallback horizontal body offsets (forward, left, up) for a dead / prone body when no posed
+/// [`CharacterRig`] is available.
+const PRONE_GIB_TAG_OFFSETS: [[f32; 3]; 9] = [
+    [-26.0, -6.0, -16.0],
+    [-26.0, 6.0, -16.0],
+    [-14.0, -5.0, -16.0],
+    [-14.0, 5.0, -16.0],
+    [0.0, 0.0, -14.0],
+    [12.0, 0.0, -14.0],
+    [10.0, -10.0, -15.0],
+    [10.0, 10.0, -15.0],
+    [24.0, 0.0, -14.0],
 ];
 
 /// Stock ET:Legacy / W:ET gib model paths matching `body.gibs` (`models/gibs/*.mdc`, resolved via
@@ -128,44 +194,179 @@ pub const STOCK_GIB_MODELS: [&str; 9] = [
 /// One launched character gib (native Z-up): `(model, origin, velocity)`.
 pub type LaunchedGib = (String, glam::Vec3, glam::Vec3);
 
-/// `CG_GibPlayer`: one gib per `gibTags` entry that has a `gibModels[]` entry, launched along
-/// `launch_dir` (`GIB_JUMP + (0.5 + random) * GIB_VELOCITY`) with a small cone spread away from
-/// the body origin; a zero `launch_dir` uses the outward / upward fallback spray. `rand` yields
-/// uniform `0.0..1.0`.
+/// One launched character gib with full posed orientation (native Z-up):
+/// `(model, tag_pose, velocity)`.
+pub type LaunchedPosedGib = (String, TagPose, glam::Vec3);
+
+/// `CG_LaunchGib` lifetime (`le->endTime = startTime + 20000 + crandom() * 5000`, `15..=25` s).
+/// `rand` yields uniform `0.0..1.0`.
+#[must_use]
+pub fn gib_lifetime_secs_rand(mut rand: impl FnMut() -> f32) -> f32 {
+    20.0 + (rand() * 2.0 - 1.0) * 5.0
+}
+
+/// `CG_LaunchGib` tumbling angular velocity converted from ET degrees/second (`pitch = -20..=30`,
+/// `yaw = -200..=300`, `roll = -20..=30`) into Bevy local radians/second.
+#[must_use]
+pub fn gib_angular_velocity_bevy(mut rand_u32: impl FnMut() -> u32) -> Vec3 {
+    let pitch_deg = (10 + (rand_u32() & 50) as i32 - 30) as f32;
+    let yaw_deg = (100 + (rand_u32() & 500) as i32 - 300) as f32;
+    let roll_deg = (10 + (rand_u32() & 50) as i32 - 30) as f32;
+    // Basis change `(x, y, z)_et -> (x, z, -y)_bevy`:
+    // roll around +X_et -> +X_bevy, yaw around +Z_et -> +Y_bevy, pitch around +Y_et -> -Z_bevy.
+    Vec3::new(
+        roll_deg.to_radians(),
+        yaw_deg.to_radians(),
+        -pitch_deg.to_radians(),
+    )
+}
+
+/// `CG_GibPlayer` launch velocity for one gib tag in native ET Z-up space.
+///
+/// - Vanilla W:ET 2.60b (`legacy == false`): outward spray with vertical `GIB_JUMP` (`250`) plus
+///   `GIB_VELOCITY * launch_dir`.
+/// - ET:Legacy (`legacy == true`): dominant `launch_dir` scaled by `directHeavyScale` (`1.75` for
+///   heavy direct hits) with tag-offset cone spread and `topDownLift` for steep downward hits; a
+///   zero `launch_dir` falls back to the outward / upward spray.
+#[must_use]
+pub fn gib_launch_velocity(
+    tag_origin: glam::Vec3,
+    body_origin: glam::Vec3,
+    launch_dir: glam::Vec3,
+    legacy: bool,
+    heavy_direct_gib: bool,
+    mut rand: impl FnMut() -> f32,
+) -> glam::Vec3 {
+    let dir = (tag_origin - body_origin).normalize_or_zero();
+    if !legacy {
+        let mut vel = glam::Vec3::new(
+            dir.x * (0.5 + rand()) * GIB_VELOCITY * 0.3,
+            dir.y * (0.5 + rand()) * GIB_VELOCITY * 0.3,
+            GIB_JUMP + dir.z * (0.5 + rand()) * GIB_VELOCITY * 0.5,
+        );
+        vel += launch_dir * GIB_VELOCITY;
+        return vel;
+    }
+
+    let direct_heavy_scale = if heavy_direct_gib {
+        GIB_HEAVY_DIRECT_SCALE
+    } else {
+        1.0
+    };
+    let launch = launch_dir.normalize_or_zero();
+    if launch == glam::Vec3::ZERO {
+        glam::Vec3::new(
+            dir.x * (0.5 + rand()) * GIB_VELOCITY * 0.3,
+            dir.y * (0.5 + rand()) * GIB_VELOCITY * 0.3,
+            GIB_JUMP + dir.z * (0.5 + rand()) * GIB_VELOCITY * 0.5,
+        )
+    } else {
+        let lift = if launch.z < -0.45 {
+            ((-launch.z - 0.45) / 0.55).clamp(0.0, 1.0) * GIB_VELOCITY * 0.75
+        } else {
+            0.0
+        };
+        launch * (direct_heavy_scale * (GIB_JUMP + (0.5 + rand()) * GIB_VELOCITY))
+            + dir * ((0.15 + 0.15 * rand()) * GIB_VELOCITY)
+            + glam::Vec3::Z * lift
+    }
+}
+
+/// Fallback world-space ET Z-up tag poses when no posed [`CharacterRig`] is present.
+#[must_use]
+pub fn fallback_gib_tag_poses(
+    origin: glam::Vec3,
+    yaw_deg: f32,
+    e_flags: i32,
+) -> [Option<TagPose>; 9] {
+    let axis = angles_to_axis(glam::Vec3::new(0.0, yaw_deg, 0.0));
+    let offsets = if e_flags & (EF_DEAD | EF_PRONE) != 0 {
+        &PRONE_GIB_TAG_OFFSETS
+    } else {
+        &GIB_TAG_OFFSETS
+    };
+    offsets.map(|offset| {
+        Some(TagPose {
+            origin: origin + axis * glam::Vec3::from(offset),
+            axis,
+        })
+    })
+}
+
+/// `CG_GibPlayer`: one gib per `gibTags` entry that has both a posed tag and a `gibModels[]`
+/// entry, keeping each tag's world origin and skeletal orientation. `rand` yields uniform
+/// `0.0..1.0`.
+#[must_use]
+pub fn launch_posed_character_gibs(
+    gib_models: &[String],
+    tag_poses: &[Option<TagPose>; 9],
+    body_origin: glam::Vec3,
+    launch_dir: glam::Vec3,
+    legacy: bool,
+    heavy_direct_gib: bool,
+    mut rand: impl FnMut() -> f32,
+) -> Vec<LaunchedPosedGib> {
+    tag_poses
+        .iter()
+        .zip(gib_models)
+        .filter_map(|(pose, model)| {
+            let pose = (*pose)?;
+            let vel = gib_launch_velocity(
+                pose.origin,
+                body_origin,
+                launch_dir,
+                legacy,
+                heavy_direct_gib,
+                &mut rand,
+            );
+            Some((model.clone(), pose, vel))
+        })
+        .collect()
+}
+
+/// `CG_GibPlayer` using static standing offsets (for non-rig callers such as `target_effect`
+/// gore bursts). `rand` yields uniform `0.0..1.0`.
 #[must_use]
 pub fn launch_character_gibs(
     gib_models: &[String],
     origin: glam::Vec3,
     launch_dir: glam::Vec3,
-    mut rand: impl FnMut() -> f32,
+    rand: impl FnMut() -> f32,
 ) -> Vec<LaunchedGib> {
-    let launch = launch_dir.normalize_or_zero();
-    // Steep downward impulses get a small lift (`topDownLift`).
-    let lift = if launch != glam::Vec3::ZERO && launch.z < -0.45 {
-        ((-launch.z - 0.45) / 0.55).clamp(0.0, 1.0) * GIB_VELOCITY * 0.75
-    } else {
-        0.0
-    };
-    GIB_TAG_OFFSETS
-        .iter()
-        .zip(gib_models)
-        .map(|(offset, model)| {
-            let pos = origin + glam::Vec3::from(*offset);
-            let dir = (pos - origin).normalize_or_zero();
-            let vel = if launch == glam::Vec3::ZERO {
-                glam::Vec3::new(
-                    dir.x * (0.5 + rand()) * GIB_VELOCITY * 0.3,
-                    dir.y * (0.5 + rand()) * GIB_VELOCITY * 0.3,
-                    GIB_JUMP + dir.z * (0.5 + rand()) * GIB_VELOCITY * 0.5,
-                )
-            } else {
-                launch * (GIB_JUMP + (0.5 + rand()) * GIB_VELOCITY)
-                    + dir * ((0.15 + 0.15 * rand()) * GIB_VELOCITY)
-                    + glam::Vec3::Z * lift
-            };
-            (model.clone(), pos, vel)
+    let poses = GIB_TAG_OFFSETS.map(|offset| {
+        Some(TagPose {
+            origin: origin + glam::Vec3::from(offset),
+            axis: glam::Mat3::IDENTITY,
         })
+    });
+    launch_posed_character_gibs(gib_models, &poses, origin, launch_dir, true, false, rand)
+        .into_iter()
+        .map(|(model, pose, vel)| (model, pose.origin, vel))
         .collect()
+}
+
+/// `CG_GibPlayer` `GIB_BLOOD_DOTS * 2` ray endpoints around `player_origin` (native ET Z-up):
+/// ray 0 points straight down (`-64`), rays `1..6` fan diagonally `(±(40..80), ±(40..80), ±40)`.
+#[must_use]
+pub fn gib_blood_dot_endpoints(
+    player_origin: glam::Vec3,
+    mut rand: impl FnMut() -> f32,
+) -> [glam::Vec3; GIB_BLOOD_DOTS * 2] {
+    std::array::from_fn(|i| {
+        let offset = if i == 0 {
+            glam::Vec3::new(0.0, 0.0, -64.0)
+        } else {
+            let sx = if i % 2 == 1 { 1.0 } else { -1.0 };
+            let sy = if (i / 2) % 2 == 1 { 1.0 } else { -1.0 };
+            let sz = if i < GIB_BLOOD_DOTS { 1.0 } else { -1.0 };
+            glam::Vec3::new(
+                sx * (40.0 + 40.0 * rand()),
+                sy * (40.0 + 40.0 * rand()),
+                sz * 40.0,
+            )
+        };
+        player_origin + offset
+    })
 }
 
 /// `CG_LoseHat` launch velocity for the knock-off direction `dir` (native Z-up).
@@ -254,23 +455,60 @@ pub fn for_each_client_event<'a>(
     }
 }
 
-/// Uniform `0.0..1.0` xorshift (`random()`).
-fn next_rand(state: &mut u32) -> f32 {
+/// Raw xorshift32 step (`rand()`).
+fn next_u32(state: &mut u32) -> u32 {
     let mut x = if *state == 0 { 0x2545_F491 } else { *state };
     x ^= x << 13;
     x ^= x >> 17;
     x ^= x << 5;
     *state = x;
-    (x >> 8) as f32 / (1u32 << 24) as f32
+    x
+}
+
+/// Uniform `0.0..1.0` xorshift (`random()`).
+fn next_rand(state: &mut u32) -> f32 {
+    (next_u32(state) >> 8) as f32 / (1u32 << 24) as f32
+}
+
+/// Spawns a flying helmet (`CG_LoseHat`) at `origin_et` along `dir_et`.
+fn spawn_lost_hat(
+    commands: &mut Commands,
+    model: FragmentModel,
+    origin_et: glam::Vec3,
+    dir_et: glam::Vec3,
+    rng: &mut u32,
+) {
+    let vel = lose_hat_velocity(dir_et, || next_rand(rng));
+    // `angles.trDelta = (0, (100 + (rand() & 500)) - 300, 400)` deg/s (yaw spin, one flip).
+    let yaw_rate = (100 + (next_u32(rng) & 500) as i32 - 300) as f32;
+    let life = gib_lifetime_secs_rand(|| next_rand(rng));
+    commands.spawn((
+        Name::new("LostHat"),
+        Transform::from_translation(et_pos_to_bevy(origin_et)),
+        Visibility::Visible,
+        ShellCasingPhysics {
+            velocity: et_dir_to_bevy(vel),
+            angular_velocity: Vec3::new(400f32.to_radians(), yaw_rate.to_radians(), 0.0),
+        },
+        WorldBounce {
+            bounces_remaining: 4,
+            bounce_factor: HAT_BOUNCE_FACTOR,
+        },
+        EphemeralVfx {
+            remaining_sec: life,
+        },
+        FragmentFade::new(FRAGMENT_FADE_SECS),
+        model,
+    ));
 }
 
 /// `PostUpdate`: `EV_LOSE_HAT` launches the character's helmet (`CG_LoseHat`): it flies from
-/// the mouth tag along the knock-off direction, spins once and bounces for 15-25 s.
+/// the posed `tag_mouth` along the knock-off direction, spins once and bounces for 15-25 s.
 pub fn spawn_lost_hats_system(
     mut commands: Commands,
     frame: Option<Res<LiveFrame>>,
     session: Option<Res<ClientGameSession>>,
-    rigs: Query<(&CharacterAnimState, &CharacterRig)>,
+    rigs: Query<(&CharacterAnimState, &CharacterRig, &Transform)>,
     mut previous: Local<ClientEventHistory>,
     mut rng: Local<u32>,
 ) {
@@ -288,38 +526,227 @@ pub fn spawn_lost_hats_system(
         session.cgame.interpolated_entities(),
         EntityEvent::LoseHat,
         |ent| {
-            let Some(model) = rigs
+            let Some((_, rig, tf)) = rigs
                 .iter()
-                .find(|(state, _)| state.client_num == ent.number)
-                .and_then(|(_, rig)| hat_model(&rig.character))
+                .find(|(state, _, _)| state.client_num == ent.number)
             else {
                 return;
             };
+            let Some(model) = hat_model(&rig.character) else {
+                return;
+            };
             let dir = decode_byte_dir(ent.state.event_parm);
-            let vel = lose_hat_velocity(dir, || next_rand(rng));
-            let origin = ent.origin + glam::Vec3::Z * mouth_height(ent.e_flags);
-            // `angles.trDelta = (0, (100 + rand & 500) - 300, 400)` deg/s (yaw spin, one flip).
-            let yaw_rate = (100.0 + next_rand(rng) * 500.0 - 300.0).to_radians();
-            let life = 20.0 + (next_rand(rng) * 2.0 - 1.0) * 5.0;
-            commands.spawn((
-                Name::new("LostHat"),
-                Transform::from_translation(et_pos_to_bevy(origin)),
-                Visibility::Visible,
-                ShellCasingPhysics {
-                    velocity: et_dir_to_bevy(vel),
-                    angular_velocity: Vec3::new(400f32.to_radians(), yaw_rate, 0.0),
-                },
-                WorldBounce {
-                    bounces_remaining: 4,
-                    bounce_factor: HAT_BOUNCE_FACTOR,
-                },
-                EphemeralVfx {
-                    remaining_sec: life,
-                },
-                model,
-            ));
+            let origin = rig
+                .world_mouth_origin(bevy_to_et_pos(tf.translation))
+                .unwrap_or_else(|| ent.origin + glam::Vec3::Z * mouth_height(ent.e_flags));
+            spawn_lost_hat(&mut commands, model, origin, dir, rng);
         },
     );
+}
+
+/// `PostUpdate` (after `net_frame_system`, before `sync_live_entities_system`): executes
+/// `CG_GibPlayer` for every `EV_GIB_PLAYER` in `frame.output.gibs` while the gibbed body's
+/// [`CharacterRig`] is still alive in the ECS before `ET_INVISIBLE` despawns it.
+///
+/// Samples posed skeletal `gibTags[]`, spawns junction blood clouds (`CG_ParticleBloodCloud`),
+/// projects `GIB_BLOOD_DOTS` floor/wall splatters, launches gib chunks with `CG_LaunchGib`
+/// orientation/spin/lifetime, and knocks off the helmet (`CG_LoseHat`) if not already lost.
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_player_gibs_system(
+    mut commands: Commands,
+    frame: Option<Res<LiveFrame>>,
+    session: Option<Res<ClientGameSession>>,
+    gore: Option<Res<GoreSettings>>,
+    rigs: Query<(&CharacterAnimState, &CharacterRig, &Transform)>,
+    mut vfx: MessageWriter<SpawnVfxEvent>,
+    mut decals: MessageWriter<SpawnDecalEvent>,
+    mut rng: Local<u32>,
+) {
+    let (Some(frame), Some(session)) = (frame, session) else {
+        return;
+    };
+    if !frame.active || frame.output.gibs.is_empty() {
+        return;
+    }
+    let gore = gore.map(|g| *g).unwrap_or_default();
+    let clip = session.link.clipmap.as_deref();
+    let legacy = session.cgame.events.profile() == ProtocolProfile::EtLegacy;
+    let entities = session.cgame.interpolated_entities();
+    let rng = &mut *rng;
+
+    let stock_models: Vec<String> = STOCK_GIB_MODELS.iter().map(|p| (*p).to_owned()).collect();
+
+    for gib in &frame.output.gibs {
+        let matched_rig = (gib.body_entity_num >= 0).then(|| {
+            rigs.iter()
+                .find(|(state, _, _)| state.client_num == gib.body_entity_num)
+        });
+        let matched_rig = matched_rig.flatten();
+        let body_ent = (gib.body_entity_num >= 0)
+            .then(|| entities.iter().find(|e| e.number == gib.body_entity_num))
+            .flatten();
+
+        let body_origin_et = matched_rig
+            .map(|(_, _, tf)| bevy_to_et_pos(tf.translation))
+            .unwrap_or(gib.origin);
+        let e_flags = matched_rig
+            .map(|(state, _, _)| state.e_flags)
+            .or_else(|| body_ent.map(|e| e.e_flags))
+            .unwrap_or(0);
+        let fallback_yaw = body_ent.map_or(0.0, |e| e.angles.y);
+
+        let tag_poses = match matched_rig {
+            Some((_, rig, _)) => {
+                let posed = rig.world_gib_tags(body_origin_et);
+                if posed.iter().any(Option::is_some) {
+                    posed
+                } else {
+                    fallback_gib_tag_poses(body_origin_et, fallback_yaw, e_flags)
+                }
+            }
+            None => fallback_gib_tag_poses(body_origin_et, fallback_yaw, e_flags),
+        };
+
+        if gore.show_blood {
+            // Junction blood clouds (`CG_ParticleBloodCloud` along each connected limb pair).
+            for (from_idx, to_idx) in GIB_JUNCTIONS {
+                if let (Some(from_tag), Some(to_tag)) = (tag_poses[from_idx], tag_poses[to_idx]) {
+                    let dir_et = (from_tag.origin - to_tag.origin).normalize_or_zero();
+                    vfx.write(SpawnVfxEvent::BloodPuff {
+                        pos: et_pos_to_bevy(from_tag.origin),
+                        normal: et_dir_to_bevy(dir_et),
+                        scale: 0.7,
+                    });
+                }
+            }
+
+            // `GIB_BLOOD_DOTS`: trace up to 6 rays around `playerOrigin`, stopping after 4 hits.
+            if gore.blood_time_secs > 0
+                && let Some(clip) = clip
+            {
+                let endpoints = gib_blood_dot_endpoints(body_origin_et, || next_rand(rng));
+                let mut count = 0usize;
+                for end_et in endpoints {
+                    let tr = clip.box_trace(
+                        body_origin_et,
+                        end_et,
+                        glam::Vec3::ZERO,
+                        glam::Vec3::ZERO,
+                        0,
+                        etgold_physics::CONTENTS_SOLID,
+                    );
+                    if tr.fraction < 1.0 && !tr.start_solid {
+                        let hit_et = body_origin_et.lerp(end_et, tr.fraction);
+                        decals.write(SpawnDecalEvent {
+                            pos: et_pos_to_bevy(hit_et),
+                            normal: et_dir_to_bevy(tr.plane_normal).normalize_or(Vec3::Y),
+                            radius: GIB_BLOOD_DOT_RADIUS,
+                            kind: DecalKind::Blood,
+                            rotation: None,
+                        });
+                        count += 1;
+                        if count > GIB_BLOOD_DOTS {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        if gore.gibs_enabled() {
+            let models: &[String] = matched_rig
+                .map(|(_, rig, _)| rig.character.gib_models.as_slice())
+                .filter(|m| !m.is_empty())
+                .unwrap_or(&stock_models);
+            let launched = launch_posed_character_gibs(
+                models,
+                &tag_poses,
+                body_origin_et,
+                gib.dir,
+                legacy,
+                gib.heavy_direct_gib,
+                || next_rand(rng),
+            );
+            let chunks: Vec<PlayerGibChunk> = launched
+                .into_iter()
+                .map(|(model, pose, vel_et)| PlayerGibChunk {
+                    model,
+                    pos: et_pos_to_bevy(pose.origin),
+                    rotation: et_axis_to_bevy_rotation(pose.axis),
+                    velocity: et_dir_to_bevy(vel_et),
+                    angular_velocity: gib_angular_velocity_bevy(|| next_u32(rng)),
+                    lifetime_sec: gib_lifetime_secs_rand(|| next_rand(rng)),
+                })
+                .collect();
+            let on_fire = body_ent.is_some_and(|e| {
+                e.state.on_fire_start > 0
+                    && e.state.on_fire_start < frame.cg_time_ms
+                    && e.state.on_fire_end > frame.cg_time_ms
+            });
+            if !chunks.is_empty() {
+                vfx.write(SpawnVfxEvent::PlayerGibs { chunks, on_fire });
+            }
+        }
+
+        // `CG_GibPlayer`: knock off the helmet straight up if the player hadn't already lost it.
+        if e_flags & EF_HEADSHOT == 0
+            && let Some((_, rig, _)) = matched_rig
+            && let Some(model) = hat_model(&rig.character)
+        {
+            let mouth = rig
+                .world_mouth_origin(body_origin_et)
+                .unwrap_or_else(|| body_origin_et + glam::Vec3::Z * mouth_height(e_flags));
+            spawn_lost_hat(&mut commands, model, mouth, glam::Vec3::Z, rng);
+        }
+    }
+}
+
+/// `Update`: fades [`FragmentFade`] entities (gibs, lost hats) linearly from alpha `1.0` to `0.0`
+/// over their final `fade_secs` seconds (`re->fadeStartTime = le->endTime - 1000`).
+pub fn tick_fragment_fade_system(
+    mut fragments: Query<(Entity, &EphemeralVfx, &mut FragmentFade, Option<&Children>)>,
+    mut std_mats: Query<&mut MeshMaterial3d<StandardMaterial>>,
+    mut q3_mats: Query<&mut MeshMaterial3d<Q3EnhancedMaterial>>,
+    mut std_assets: Option<ResMut<Assets<StandardMaterial>>>,
+    mut q3_assets: Option<ResMut<Assets<Q3EnhancedMaterial>>>,
+) {
+    for (entity, vfx, mut fade, children) in &mut fragments {
+        if vfx.remaining_sec > fade.fade_secs || fade.fade_secs <= 0.0 {
+            continue;
+        }
+        let alpha = (vfx.remaining_sec / fade.fade_secs).clamp(0.0, 1.0);
+        let first_fade = !fade.cloned;
+        let targets = std::iter::once(entity).chain(children.into_iter().flat_map(|c| c.iter()));
+        for target in targets {
+            if let Ok(mut mat_handle) = std_mats.get_mut(target)
+                && let Some(assets) = std_assets.as_deref_mut()
+            {
+                if first_fade {
+                    if let Some(mut unique) = assets.get(&mat_handle.0).cloned() {
+                        unique.alpha_mode = AlphaMode::Blend;
+                        unique.base_color.set_alpha(alpha);
+                        mat_handle.0 = assets.add(unique);
+                    }
+                } else if let Some(mat) = assets.get_mut(&mat_handle.0) {
+                    mat.base_color.set_alpha(alpha);
+                }
+            }
+            if let Ok(mut mat_handle) = q3_mats.get_mut(target)
+                && let Some(assets) = q3_assets.as_deref_mut()
+            {
+                if first_fade {
+                    if let Some(mut unique) = assets.get(&mat_handle.0).cloned() {
+                        unique.base.alpha_mode = AlphaMode::Blend;
+                        unique.base.base_color.set_alpha(alpha);
+                        mat_handle.0 = assets.add(unique);
+                    }
+                } else if let Some(mat) = assets.get_mut(&mat_handle.0) {
+                    mat.base.base_color.set_alpha(alpha);
+                }
+            }
+        }
+        fade.cloned = true;
+    }
 }
 
 /// `PostUpdate`: syncs [`BrassModelCache`] once per mounted VFS and replaces each new
@@ -478,5 +905,97 @@ mod tests {
         assert_eq!(prev[3], None);
         let frame = [ent(3, lose_hat, 5)];
         assert_eq!(collect(&mut prev, &frame), [(3, 5)]);
+    }
+
+    #[test]
+    fn gib_launch_matches_vanilla_260b_and_etlegacy_formulas() {
+        let origin = glam::Vec3::new(0.0, 0.0, 32.0);
+        let head = origin + glam::Vec3::new(0.0, 0.0, 28.0);
+
+        // Vanilla 2.60b: always adds `GIB_JUMP` on Z plus `GIB_VELOCITY * gdir`.
+        let v_vanilla = gib_launch_velocity(head, origin, glam::Vec3::X, false, false, || 0.5);
+        assert!((v_vanilla.x - GIB_VELOCITY).abs() < 1e-3);
+        assert!((v_vanilla.z - (GIB_JUMP + 0.5 * GIB_VELOCITY)).abs() < 1e-3);
+
+        // ET:Legacy: scales along `launch_dir`; `heavy_direct_gib` multiplies by 1.75x.
+        let v_norm = gib_launch_velocity(head, origin, glam::Vec3::X, true, false, || 0.5);
+        let v_heavy = gib_launch_velocity(head, origin, glam::Vec3::X, true, true, || 0.5);
+        assert!(v_heavy.x > v_norm.x * 1.7 && v_heavy.x < v_norm.x * 1.8);
+
+        // Lifetime (`15..=25` s) and angular velocity bounds (`CG_LaunchGib`).
+        assert!((gib_lifetime_secs_rand(|| 0.0) - 15.0).abs() < 1e-4);
+        assert!((gib_lifetime_secs_rand(|| 1.0) - 25.0).abs() < 1e-4);
+        let mut s = 1u32;
+        for _ in 0..32 {
+            let w = gib_angular_velocity_bevy(|| next_u32(&mut s));
+            assert!(w.x.to_degrees() >= -20.0 && w.x.to_degrees() <= 30.0);
+            assert!(w.y.to_degrees() >= -200.0 && w.y.to_degrees() <= 300.0);
+            assert!(w.z.to_degrees() >= -30.0 && w.z.to_degrees() <= 20.0);
+        }
+
+        // Blood dot rays: ray 0 straight down `-64`, rays 1..6 diagonal `±(40..=80), ±40`.
+        let dots = gib_blood_dot_endpoints(origin, || 0.5);
+        assert_eq!(dots[0], origin + glam::Vec3::new(0.0, 0.0, -64.0));
+        for p in &dots[1..] {
+            let d = *p - origin;
+            assert!((d.x.abs() - 60.0).abs() < 1e-3);
+            assert!((d.y.abs() - 60.0).abs() < 1e-3);
+            assert!((d.z.abs() - 40.0).abs() < 1e-3);
+        }
+
+        // Prone fallback poses lie near ground height rather than standing `z = +28`.
+        let prone = fallback_gib_tag_poses(origin, 0.0, EF_DEAD);
+        assert!(prone[8].unwrap().origin.z < origin.z);
+    }
+
+    #[test]
+    fn fragment_fade_clones_and_fades_material_only_during_final_second() {
+        let mut app = App::new();
+        app.init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<Q3EnhancedMaterial>>()
+            .add_systems(Update, tick_fragment_fade_system);
+
+        let shared = app
+            .world_mut()
+            .resource_mut::<Assets<StandardMaterial>>()
+            .add(StandardMaterial {
+                base_color: Color::srgba(0.6, 0.1, 0.1, 1.0),
+                alpha_mode: AlphaMode::Opaque,
+                ..default()
+            });
+        let frag = app
+            .world_mut()
+            .spawn((
+                MeshMaterial3d(shared.clone()),
+                EphemeralVfx { remaining_sec: 2.0 },
+                FragmentFade::new(1.0),
+            ))
+            .id();
+
+        // Above fade threshold: keeps shared opaque handle untouched.
+        app.update();
+        assert_eq!(
+            app.world().get::<MeshMaterial3d<StandardMaterial>>(frag).unwrap().0,
+            shared
+        );
+
+        // Halfway through final second: clones into a unique blended material at alpha 0.5.
+        app.world_mut()
+            .get_mut::<EphemeralVfx>(frag)
+            .unwrap()
+            .remaining_sec = 0.5;
+        app.update();
+        let faded_handle = app
+            .world()
+            .get::<MeshMaterial3d<StandardMaterial>>(frag)
+            .unwrap()
+            .0
+            .clone();
+        assert_ne!(faded_handle, shared);
+        let mats = app.world().resource::<Assets<StandardMaterial>>();
+        assert_eq!(mats.get(&shared).unwrap().base_color.alpha(), 1.0);
+        let faded = mats.get(&faded_handle).unwrap();
+        assert_eq!(faded.alpha_mode, AlphaMode::Blend);
+        assert!((faded.base_color.alpha() - 0.5).abs() < 1e-4);
     }
 }

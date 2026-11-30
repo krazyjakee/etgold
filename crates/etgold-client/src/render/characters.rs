@@ -799,6 +799,19 @@ struct RigSurface {
     lod_verts: usize,
 }
 
+/// `CG_GibPlayer` `gibTags[]` in exact `.gibs` index order (`cg_effects.c`).
+pub const GIB_TAG_NAMES: [&str; 9] = [
+    "tag_footright",
+    "tag_footleft",
+    "tag_legright",
+    "tag_legleft",
+    "tag_torso",
+    "tag_chest",
+    "tag_armright",
+    "tag_armleft",
+    "tag_head",
+];
+
 /// The spawned render pieces of a character (on the live-entity root).
 #[derive(Component, Debug, Clone)]
 pub struct CharacterRig {
@@ -820,9 +833,16 @@ pub struct CharacterRig {
     head_tag_idx: Option<usize>,
     weapon_tag_idx: Option<usize>,
     weapon_tag2_idx: Option<usize>,
+    /// Pre-resolved `.mdm` tag indices for [`GIB_TAG_NAMES`].
+    gib_tag_indices: [Option<usize>; 9],
     last_pose: Option<CharacterPoseKey>,
     last_head_tag_base: Option<TagPose>,
+    /// Last evaluated body-local poses of [`GIB_TAG_NAMES`] (ET Z-up).
+    last_gib_tags: [Option<TagPose>; 9],
+    /// Last legs orientation basis (`AnglesToAxis(legsAngles)`, ET Z-up).
+    last_legs_axis: glam::Mat3,
     last_legs_angles_q: Option<[i32; 3]>,
+    last_head_rel: glam::Vec3,
     last_head_rel_q: Option<[i32; 3]>,
 }
 
@@ -831,6 +851,34 @@ impl CharacterRig {
     #[must_use]
     pub fn mesh(&self) -> &MdmModel {
         rig_mesh(&self.character, self.undressed)
+    }
+
+    /// World-space ET Z-up poses of [`GIB_TAG_NAMES`] for a body rooted at `body_origin_et`
+    /// (`CG_GetOriginForTag(cent, &cent->pe.bodyRefEnt, gibTags[i], ...)`).
+    #[must_use]
+    pub fn world_gib_tags(&self, body_origin_et: glam::Vec3) -> [Option<TagPose>; 9] {
+        let body = TagPose {
+            origin: body_origin_et,
+            axis: self.last_legs_axis,
+        };
+        self.last_gib_tags
+            .map(|tag| tag.map(|t| body.compose(&t)))
+    }
+
+    /// World-space ET Z-up origin of `tag_mouth` on the posed head
+    /// (`CG_GetOriginForTag(cent, &cent->pe.headRefEnt, "tag_mouth", ...)`).
+    #[must_use]
+    pub fn world_mouth_origin(&self, body_origin_et: glam::Vec3) -> Option<glam::Vec3> {
+        let head_base = self.last_head_tag_base?;
+        let head = head_base.compose(&TagPose {
+            origin: glam::Vec3::ZERO,
+            axis: angles_to_axis(self.last_head_rel),
+        });
+        let local = match self.head_mouth {
+            Some(mouth) => head.compose(&mouth).origin,
+            None => head.origin,
+        };
+        Some(body_origin_et + self.last_legs_axis * local)
     }
 }
 
@@ -1207,6 +1255,11 @@ pub fn spawn_player_character(
     let head_tag_idx = body_mesh.find_tag_index("tag_head");
     let weapon_tag_idx = body_mesh.find_tag_index("tag_weapon");
     let weapon_tag2_idx = body_mesh.find_tag_index("tag_weapon2");
+    let gib_tag_indices = GIB_TAG_NAMES.map(|name| body_mesh.find_tag_index(name));
+    let last_gib_tags =
+        gib_tag_indices.map(|idx| idx.and_then(|i| body_mesh.evaluate_tag_pose_by_index(i, &pose)));
+    let last_head_tag_base =
+        head_tag_idx.and_then(|idx| body_mesh.evaluate_tag_pose_by_index(idx, &pose));
 
     commands.entity(root).insert((
         // One lightgrid sample per character, shared by every lit surface and attachment.
@@ -1225,9 +1278,13 @@ pub fn spawn_player_character(
             head_tag_idx,
             weapon_tag_idx,
             weapon_tag2_idx,
+            gib_tag_indices,
             last_pose: None,
-            last_head_tag_base: None,
+            last_head_tag_base,
+            last_gib_tags,
+            last_legs_axis: glam::Mat3::IDENTITY,
             last_legs_angles_q: None,
+            last_head_rel: glam::Vec3::ZERO,
             last_head_rel_q: None,
         },
     ));
@@ -1641,7 +1698,9 @@ pub fn animate_characters_system(
         if rig.last_legs_angles_q != Some(legs_angles_q)
             && let Ok(mut pivot) = transforms.get_mut(rig.pivot)
         {
-            pivot.rotation = et_axis_to_bevy_rotation(angles_to_axis(legs_angles));
+            let legs_axis = angles_to_axis(legs_angles);
+            pivot.rotation = et_axis_to_bevy_rotation(legs_axis);
+            rig.last_legs_axis = legs_axis;
             rig.last_legs_angles_q = Some(legs_angles_q);
         }
 
@@ -1698,6 +1757,10 @@ pub fn animate_characters_system(
             rig.last_head_tag_base = rig
                 .head_tag_idx
                 .and_then(|idx| body_mesh.evaluate_tag_pose_by_index(idx, &scratch.pose));
+            for (slot, tag_idx) in rig.last_gib_tags.iter_mut().zip(rig.gib_tag_indices) {
+                *slot = tag_idx
+                    .and_then(|idx| body_mesh.evaluate_tag_pose_by_index(idx, &scratch.pose));
+            }
 
             // Update body-mounted attachments and held weapon sockets from the fresh pose.
             for attachment in &rig.attachments {
@@ -1735,6 +1798,7 @@ pub fn animate_characters_system(
             quantize_angle_fine(head_rel.z),
         ];
         if pose_changed || rig.last_head_rel_q != Some(head_rel_q) {
+            rig.last_head_rel = head_rel;
             rig.last_head_rel_q = Some(head_rel_q);
             let head_tag = rig.last_head_tag_base.map(|tag| {
                 tag.compose(&TagPose {
