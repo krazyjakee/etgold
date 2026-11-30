@@ -46,8 +46,8 @@ use super::material::{Q3EnhancedExtension, Q3EnhancedKey, Q3EnhancedMaterial, Q3
 use super::occlusion::WorldViewOcclusion;
 use super::presets::RenderSettings;
 use super::sky::{SKY_MAIN_LAYER, SkyMaterial, SkyPortalCamera};
-use super::visual_lab::VisualLabConfig;
 use super::visual_lab::underwater::UnderwaterLensRipple;
+use super::visual_lab::{IBL_CUBEMAP_FACE_SIZE, VisualLabConfig};
 use crate::vfx::MapFogSettings;
 use crate::vfx::particles::{VfxEffectPresets, VfxQuality};
 use crate::vfx::soft_particles::{SOFT_DEPTH_SLOT, SoftParticleDepth};
@@ -177,7 +177,7 @@ impl PipelineWarmupState {
     fn ensure_ibl_targets(&mut self, images: &mut Assets<Image>) -> (Handle<Image>, Handle<Image>) {
         self.ibl_targets
             .get_or_insert_with(|| {
-                const IBL_SIZE: u32 = super::visual_lab::IBL_CUBEMAP_FACE_SIZE;
+                const IBL_SIZE: u32 = IBL_CUBEMAP_FACE_SIZE;
                 const IBL_MIPS: u32 = 32 - IBL_SIZE.leading_zeros();
 
                 let mut diffuse = Image::new_fill(
@@ -1109,12 +1109,10 @@ mod tests {
             Some(TextureViewDimension::Cube)
         );
 
-        assert_eq!(
-            specular.texture_descriptor.size.width,
-            super::visual_lab::IBL_CUBEMAP_FACE_SIZE
-        );
+        let expected_size = IBL_CUBEMAP_FACE_SIZE;
+        assert_eq!(specular.texture_descriptor.size.width, expected_size);
         assert_eq!(specular.texture_descriptor.size.depth_or_array_layers, 6);
-        let expected_mips = 32 - super::visual_lab::IBL_CUBEMAP_FACE_SIZE.leading_zeros();
+        let expected_mips = 32 - expected_size.leading_zeros();
         assert_eq!(specular.texture_descriptor.mip_level_count, expected_mips);
         assert!(specular.data.is_none());
         assert_eq!(

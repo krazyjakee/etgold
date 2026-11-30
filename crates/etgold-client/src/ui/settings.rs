@@ -1665,7 +1665,7 @@ fn render_graphics_tab(
     if auto_detect_clicked && let Some(hp) = hardware_profile {
         let applied = draft.apply_hardware_recommendation(&hp.recommendation, cvars);
         if let Some(rs) = render_settings.as_deref_mut() {
-            apply_recommendation_to_render_settings(&hp.recommendation, &mut **rs);
+            apply_recommendation_to_render_settings(&hp.recommendation, rs);
         }
         if matches!(applied, GraphicsPreset::EtGold | GraphicsPreset::Classic) {
             preset_writer.write(GraphicsPresetChangedEvent(applied));
