@@ -131,6 +131,13 @@ pub fn extract_misc_gamemodels(bsp: &BspMap) -> Vec<MiscGameModelSpawn> {
 /// [`misc_gamemodel_from_entity`] so static client-side props are never duplicated (#7).
 #[must_use]
 pub fn offline_scripted_preview_from_entity(ent: &BspEntity) -> Option<MiscGameModelSpawn> {
+    offline_scripted_preview_from_entity_inner(ent, true)
+}
+
+fn offline_scripted_preview_from_entity_inner(
+    ent: &BspEntity,
+    respect_trigger_spawn: bool,
+) -> Option<MiscGameModelSpawn> {
     let class = ent.classname()?;
     let model = if class.eq_ignore_ascii_case("misc_gamemodel") {
         let is_server_managed = ["targetname", "scriptname", "spawnflags"]
@@ -141,12 +148,14 @@ pub fn offline_scripted_preview_from_entity(ent: &BspEntity) -> Option<MiscGameM
         }
         non_inline_model(ent.get("model"))?
     } else if class.eq_ignore_ascii_case("script_mover") {
-        let spawnflags = ent
-            .get("spawnflags")
-            .and_then(|s| s.trim().parse::<u32>().ok())
-            .unwrap_or(0);
-        if spawnflags & SCRIPT_MOVER_TRIGGER_SPAWN != 0 {
-            return None;
+        if respect_trigger_spawn {
+            let spawnflags = ent
+                .get("spawnflags")
+                .and_then(|s| s.trim().parse::<u32>().ok())
+                .unwrap_or(0);
+            if spawnflags & SCRIPT_MOVER_TRIGGER_SPAWN != 0 {
+                return None;
+            }
         }
         non_inline_model(ent.get("model2"))?
     } else if class.eq_ignore_ascii_case("props_decoration") {
@@ -172,6 +181,30 @@ pub fn extract_offline_scripted_preview_models(bsp: &BspMap) -> Vec<MiscGameMode
     bsp.entities
         .iter()
         .filter_map(offline_scripted_preview_from_entity)
+        .collect()
+}
+
+/// All offline-only scripted prop previews of a map with resolved initial-state positions,
+/// rotations, tag attachments, and visibility from BSP spawnflags and `maps/<map>.script` (#7).
+#[must_use]
+pub fn extract_offline_scripted_preview_models_with_state(
+    bsp: &BspMap,
+    initial_state: &super::map_script::MapScriptInitialState,
+) -> Vec<MiscGameModelSpawn> {
+    bsp.entities
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, ent)| {
+            let mut spawn = offline_scripted_preview_from_entity_inner(ent, false)?;
+            if let Some(resolved) = initial_state.entity(idx) {
+                if !resolved.visible {
+                    return None;
+                }
+                spawn.origin = resolved.origin;
+                spawn.angles = resolved.angles;
+            }
+            Some(spawn)
+        })
         .collect()
 }
 
@@ -669,7 +702,10 @@ pub fn spawn_misc_gamemodels_system(
 
     let spawns = extract_misc_gamemodels(bsp);
     let preview_spawns = if allow_offline_preview {
-        extract_offline_scripted_preview_models(bsp)
+        match loaded_map.script_initial_state.as_deref() {
+            Some(state) => extract_offline_scripted_preview_models_with_state(bsp, state),
+            None => extract_offline_scripted_preview_models(bsp),
+        }
     } else {
         Vec::new()
     };

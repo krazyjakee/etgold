@@ -109,10 +109,14 @@ const FIRST_BRUSH_ENTITY: i32 = 64;
 const MAX_BRUSH_ENTITY: i32 = 1021;
 
 /// The map's inline brush entities offline, placed like the renderer places them
-/// (`bsp_loader`): every `*N` submodel except triggers and `func_invisible_user`, at its
-/// `origin`, rotated by `angles` only for the movers the game seeds `s.apos` for. Without a
-/// game module they stay where they spawn (doors closed, constructibles shown).
-fn offline_brush_colliders(bsp: &BspMap, clip: &ClipMap) -> Vec<DynamicEntityCollider> {
+/// (`bsp_loader`): every `*N` submodel except triggers and `func_invisible_user`, skipping
+/// entities hidden/removed at spawn by BSP spawnflags or `maps/<map>.script` and applying
+/// their resolved initial `origin` / `angles`.
+fn offline_brush_colliders(
+    bsp: &BspMap,
+    clip: &ClipMap,
+    initial_state: Option<&crate::render::map_script::MapScriptInitialState>,
+) -> Vec<DynamicEntityCollider> {
     const ANGLED_CLASSES: [&str; 3] = ["script_mover", "func_pendulum", "func_train_rotating"];
     let mut colliders = Vec::new();
     for (index, ent) in bsp.entities.iter().enumerate() {
@@ -126,6 +130,10 @@ fn offline_brush_colliders(bsp: &BspMap, clip: &ClipMap) -> Vec<DynamicEntityCol
         if clip.model_bounds(model_idx).is_none() {
             continue;
         }
+        let resolved = initial_state.and_then(|s| s.entity(index));
+        if resolved.is_some_and(|r| !r.visible) {
+            continue;
+        }
         let Some(entity_num) = i32::try_from(index)
             .ok()
             .map(|i| FIRST_BRUSH_ENTITY + i)
@@ -136,11 +144,21 @@ fn offline_brush_colliders(bsp: &BspMap, clip: &ClipMap) -> Vec<DynamicEntityCol
         let angled = ANGLED_CLASSES
             .iter()
             .any(|a| a.eq_ignore_ascii_case(classname));
+        let origin = resolved
+            .map(|r| r.origin)
+            .or_else(|| ent.origin())
+            .filter(|o| o.is_finite())
+            .unwrap_or(glam::Vec3::ZERO);
+        let angles_deg = resolved
+            .filter(|r| r.has_angles && r.angles.is_finite())
+            .map(|r| r.angles)
+            .or_else(|| ent.angles().filter(|_| angled))
+            .unwrap_or(glam::Vec3::ZERO);
         colliders.push(DynamicEntityCollider::InlineModel {
             entity_num,
             model_idx,
-            origin: ent.origin().unwrap_or(glam::Vec3::ZERO),
-            angles_deg: ent.angles().filter(|_| angled).unwrap_or(glam::Vec3::ZERO),
+            origin,
+            angles_deg,
         });
     }
     colliders
@@ -617,7 +635,7 @@ fn drive_player(
             cmd.server_time,
             &mut session.noclip,
         );
-        let brushes = offline_brush_colliders(bsp, &clip);
+        let brushes = offline_brush_colliders(bsp, &clip, loaded.script_initial_state.as_deref());
         info!(
             map = %session.map,
             origin = ?ps.origin,
@@ -1228,7 +1246,7 @@ mod tests {
     fn inline_brush_entities_block_the_offline_player() {
         let door = floor_and_brush_entity("func_door");
         let clip = ClipMap::from_bsp(&door);
-        assert_eq!(offline_brush_colliders(&door, &clip).len(), 1);
+        assert_eq!(offline_brush_colliders(&door, &clip, None).len(), 1);
         let wall_contact = 128.0 - STAND_MAXS.x;
         let x = walk_forward(door);
         assert!(
@@ -1238,7 +1256,7 @@ mod tests {
 
         let trigger = floor_and_brush_entity("trigger_multiple");
         let clip = ClipMap::from_bsp(&trigger);
-        assert!(offline_brush_colliders(&trigger, &clip).is_empty());
+        assert!(offline_brush_colliders(&trigger, &clip, None).is_empty());
         assert!(walk_forward(trigger) > 192.0, "triggers are not solid");
     }
 

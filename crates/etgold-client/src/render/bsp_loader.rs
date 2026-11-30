@@ -430,6 +430,9 @@ pub struct LoadedMapAssets {
     /// keyed by lowercase VFS path so [`super::gamemodels::spawn_misc_gamemodels_system`] avoids
     /// re-reading and re-parsing them on the main thread.
     pub prefetched_gamemodels: HashMap<String, Arc<etgold_models::Md3LodSet>>,
+    /// Resolved offline initial entity states (positions, rotations, tag/train attachments,
+    /// visibility) from BSP spawnflags and `maps/<map>.script` `spawn` blocks.
+    pub script_initial_state: Option<Arc<super::map_script::MapScriptInitialState>>,
 }
 
 /// Destination of decoded texture images: [`Assets<Image>`] on the main thread, or
@@ -3898,11 +3901,12 @@ struct PreparedPart {
     shadow_only_cull: Option<(Option<bevy::render::render_resource::Face>, bool)>,
 }
 
-/// Initial placement of a visible inline brush entity.
+/// Initial placement of an inline brush entity.
 struct PreparedPlacement {
     model_idx: usize,
     transform: Transform,
     static_pvs: Option<PvsCluster>,
+    initially_visible: bool,
 }
 
 /// Everything a background map load produced; applied by [`commit_prepared_map`].
@@ -3934,6 +3938,7 @@ pub struct PreparedMap {
     characters: Option<CharacterCache>,
     weapons: Option<WeaponAssetCache>,
     prefetched_gamemodels: HashMap<String, Arc<etgold_models::Md3LodSet>>,
+    script_initial_state: Arc<super::map_script::MapScriptInitialState>,
 }
 
 /// System listening for [`LoadMapRequest`] messages to load or switch IBSP v47 maps live.
@@ -4773,9 +4778,16 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
     }
     let inline_parts: Vec<(usize, Vec<PreparedPart>)> = inline_by_model.into_iter().collect();
 
-    // Initial placement for visible inline brush entities (doors, bridges, props).
+    let script_initial_state = Arc::new(super::map_script::evaluate_map_initial_state(
+        &bsp,
+        &map_name,
+        Some(&vfs),
+    ));
+
+    // Initial placement for inline brush entities (doors, bridges, movers, constructibles),
+    // applying BSP spawnflags and `maps/<map>.script` `spawn` poses for offline Map Explore.
     let mut placements = Vec::new();
-    for ent in &bsp.entities {
+    for (ent_idx, ent) in bsp.entities.iter().enumerate() {
         let Some(model_idx) = ent.inline_model_index() else {
             continue;
         };
@@ -4791,13 +4803,20 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
         if !inline_parts.iter().any(|(idx, _)| *idx == model_idx) {
             continue;
         }
-        let origin_bevy = ent
-            .origin()
+        let resolved = script_initial_state.entity(ent_idx);
+        let origin_bevy = resolved
+            .map(|r| r.origin)
+            .or_else(|| ent.origin())
             .filter(|o| o.is_finite())
             .map(et_to_bevy_pos)
             .filter(|p| p.is_finite())
             .unwrap_or(Vec3::ZERO);
-        let rot_bevy = initial_inline_brush_rotation(ent);
+        let rot_bevy = resolved
+            .filter(|r| r.has_angles && r.angles.is_finite())
+            .map(|r| inline_brush_rotation(r.angles))
+            .filter(|q| q.is_finite())
+            .unwrap_or_else(|| initial_inline_brush_rotation(ent));
+        let initially_visible = resolved.is_none_or(|r| r.visible);
         let transform = Transform::from_translation(origin_bevy).with_rotation(rot_bevy);
         // Static brush models (never moved by the server) get PVS clusters from their placed
         // bounds (#214); movers keep being drawn from everywhere.
@@ -4814,6 +4833,7 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
             model_idx,
             transform,
             static_pvs,
+            initially_visible,
         });
     }
 
@@ -5142,6 +5162,7 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
         characters,
         weapons,
         prefetched_gamemodels,
+        script_initial_state,
     })
 }
 
@@ -5176,6 +5197,7 @@ fn commit_prepared_map(prepared: PreparedMap, params: &mut MapLoaderParams) {
         characters,
         weapons,
         prefetched_gamemodels,
+        script_initial_state,
     } = prepared;
     let tinted_glass_surfaces = tinted_glass.surface_count;
     // Despawn all entities belonging to the previously loaded map.
@@ -5408,6 +5430,9 @@ fn commit_prepared_map(prepared: PreparedMap, params: &mut MapLoaderParams) {
             ec.insert(InlineBrushModel {
                 model_index: model_idx,
             });
+            if !placement.initially_visible {
+                ec.insert(Visibility::Hidden);
+            }
             if let Some(pvs) = &placement.static_pvs {
                 // `Visibility` stays owned by the live entity sync (destroyed / hidden brushes).
                 ec.insert((pvs.clone(), PvsCullByLayers));
@@ -5469,6 +5494,7 @@ fn commit_prepared_map(prepared: PreparedMap, params: &mut MapLoaderParams) {
     loaded.foliage_instances = foliage_instances;
     loaded.sky_clusters = sky_clusters;
     loaded.prefetched_gamemodels = prefetched_gamemodels;
+    loaded.script_initial_state = Some(script_initial_state);
 }
 
 /// Prunes animation entries of dropped materials and runs the scheduled [`TextureCache`]
