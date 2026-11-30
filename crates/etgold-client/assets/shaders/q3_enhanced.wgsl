@@ -1001,6 +1001,8 @@ fn sample_water_waves(
     time_sec: f32,
     quality: f32,
     cam_dist: f32,
+    // Open-sea whitecap density (before lace erosion): tallest crests inside gusty wind patches.
+    whitecap: f32,
     flow: vec2<f32>,
     exp_waves: bool,
     ocean: bool,
@@ -1087,19 +1089,46 @@ fn sample_water_waves(
 
     let norm_h = clamp((height / max(weight_sum, 1e-4)) * 0.5 + 0.5, 0.0, 1.0);
     let crest = smoothstep(0.58, 0.96, norm_h);
-    return Q3WaterWaveSample(slope * mix(0.78, 1.15, quality), norm_h, crest);
+    // Whitecaps only where the tallest crests coincide with a gust; calm patches stay glassy.
+    let whitecap = smoothstep(0.69, 0.86, norm_h) * smoothstep(0.54, 0.86, wind_patch) * 0.72;
+    return Q3WaterWaveSample(slope * mix(0.78, 1.15, quality), norm_h, crest, whitecap);
 }
 
 // Depth-contour shoaling swells. Wave fronts follow seabed depth isolines (which trace beaches and
 // rock outcrops) and roll toward shallow water over time, steepening and breaking into foam lines
-// as they reach land. `shore_dir` is the horizontal (Bevy XZ) uphill direction of the seabed and
-// `bed_slope` its gradient magnitude, both reconstructed from the depth prepass.
+    // Fine wind ripples riding the swell near the camera: three short crossing trains whose phase
+    // is bent by drifting noise so they read as broken capillary chop rather than a regular
+    // grating. Faded out well before their wavelength (5-12 units) reaches pixel size.
+    let detail_fade = 1.0 - smoothstep(140.0, 620.0, cam_dist);
+    if detail_fade > 0.01 {
+        let bend = q3_noise2(p_base * 0.041 + vec2<f32>(time_sec * 0.09, -time_sec * 0.07)) * 6.2831853;
+        let d_ang = array<f32, 3>(0.38, -0.74, 1.27);
+        let d_freq = array<f32, 3>(0.52, 0.83, 1.31);
+        let d_speed = array<f32, 3>(5.2, 6.6, 8.4);
+        let d_amp = array<f32, 3>(0.024, 0.018, 0.012);
+        let d_trains = select(2u, 3u, quality >= 0.75);
+        for (var j = 0u; j < d_trains; j = j + 1u) {
+            let fj = f32(j);
+            let ca = cos(d_ang[j]);
+            let sa = sin(d_ang[j]);
+            let d = vec2<f32>(wind_dir.x * ca - wind_dir.y * sa, wind_dir.x * sa + wind_dir.y * ca);
+            let ph = dot(p_base + disp * 0.35, d) * d_freq[j]
+                - time_sec * d_speed[j]
+                + bend * (1.0 + 0.45 * fj)
+                + fj * 2.17;
+            slope += d * (cos(ph) * d_amp[j] * detail_fade * chop_gain * exp_boost);
+        }
+    }
+
+// as they reach land, then running up the beach as swash. `shore_dir` is the horizontal (Bevy XZ)
+// uphill direction of the seabed and `bed_slope` its gradient magnitude, both reconstructed from
+// the depth prepass (`grad_valid = 0` when that reconstruction failed).
 struct Q3ShoreWaveSample {
     // Normal tilt (`-grad h`), added to the surface normal like `Q3WaterWaveSample::slope`.
     slope: vec2<f32>,
     height: f32,
     crest: f32,
-    // Breaking foam: sharp shoreward front with a decaying wash trailing seaward.
+    // Breaking-wave foam density before lace erosion: 1 on the bore front, decaying seaward.
     breaker: f32,
     weight: f32,
 };
@@ -1109,17 +1138,23 @@ fn sample_shore_waves(
     time_sec: f32,
     depth: f32,
     shore_dir: vec2<f32>,
+    // Vertical depth (units) of beach currently left exposed by the receding swash.
+    retreat: f32,
+    // 1 while the swash front rushes up the beach, falling to 0 through the backwash.
+    uprush: f32,
     bed_slope: f32,
     cam_dist: f32,
 ) -> Q3ShoreWaveSample {
-    var out = Q3ShoreWaveSample(vec2<f32>(0.0), 0.5, 0.0, 0.0, 0.0);
+    var out = Q3ShoreWaveSample(vec2<f32>(0.0), 0.5, 0.0, 0.0, 0.0, 0.0, 0.0);
     let d = max(depth, 0.0);
     let reach = 1.0 - smoothstep(70.0, 190.0, d);
-    // Steep rock faces get surge/contact foam instead of tightly packed contour rings.
-    let not_cliff = 1.0 - smoothstep(0.35, 1.1, bed_slope);
+    grad_valid: f32,
     let dist_fade = 1.0 - smoothstep(1800.0, 3400.0, cam_dist);
-    let w = reach * not_cliff * dist_fade;
-    if w <= 1e-3 {
+    ocean: bool,
+    // Ponds, rivers and troughs only get a faint lapping version of the open-sea surf.
+    let body = select(0.35, 1.0, ocean);
+    let w_base = reach * dist_fade * body;
+    if w_base <= 1e-3 {
         return out;
     }
 
@@ -1127,17 +1162,27 @@ fn sample_shore_waves(
     // shortens and crests bunch up as they approach the beach. Increasing time moves constant phase
     // toward smaller depth, i.e. toward land.
     let omega = 1.12;
-    let k_depth = 3.1;
+    let k_depth = 1.6;
     let sq = sqrt(d + 2.0);
-    // Low-frequency jitter breaks perfect contour rings into irregular crest segments.
+    // Three scales of jitter bend the depth isolines (straight polylines over low-poly terrain)
+    // into meandering, irregular crest segments.
     let jitter = (q3_noise2(world_xz * 0.0058 + vec2<f32>(7.1, 3.9)) - 0.5) * 3.4
-        + (q3_noise2(world_xz * 0.019 + vec2<f32>(time_sec * 0.03, 12.7)) - 0.5) * 0.9;
+        + (q3_noise2(world_xz * 0.017 + vec2<f32>(time_sec * 0.02, 12.7)) - 0.5) * 1.7
+        + (q3_noise2(world_xz * 0.053 + vec2<f32>(3.3, time_sec * 0.05)) - 0.5) * 0.7;
     let phase = omega * time_sec + k_depth * sq + jitter;
 
     // Wave sets (groups of larger breakers) and alongshore regional variation.
     let sets = 0.5 + 0.5 * sin(phase * 0.21 + 1.3 + q3_noise2(world_xz * 0.0031 + vec2<f32>(17.0)) * 3.0);
     let region = q3_noise2(world_xz * 0.0042 + vec2<f32>(51.3, 8.7));
-    let amp = w * mix(0.40, 1.0, sets) * mix(0.55, 1.0, region);
+    let amp_mod = mix(0.40, 1.0, sets) * mix(0.55, 1.0, region);
+
+    // Swells need a reconstructed, gently sloping bed: steep rock faces get surge/contact foam
+    // instead of tightly packed contour rings, and a level bed has no isolines to follow (its
+    // whole area would otherwise flash foam at once).
+    let not_cliff = 1.0 - smoothstep(0.34, 0.70, bed_slope);
+    let not_flat = smoothstep(0.012, 0.05, bed_slope);
+    let w = w_base * not_cliff * not_flat * grad_valid;
+    let amp = w * amp_mod;
 
     // Crests sharpen as they shoal.
     let shallow = 1.0 - smoothstep(6.0, 70.0, d);
@@ -1155,11 +1200,33 @@ fn sample_shore_waves(
     out.height = h;
     out.crest = smoothstep(0.55, 0.92, h) * amp;
 
-    // Seconds since the crest passed this point (0 at the crest, rising seaward behind it).
+    // Fraction of a wave period since the crest passed this point (0 on the crest, rising seaward
+    // behind it). Foam peaks on the bore front with a short soft toe ahead of it and a long
+    // dissolving wash trailing behind; only the larger waves of a set actually break.
     let since_crest = fract((phase - 1.5707963) * 0.15915494);
-    let wash = exp(-since_crest * 4.5) * (1.0 - smoothstep(0.97, 1.0, since_crest));
-    let surf_zone = smoothstep(0.8, 4.0, d) * (1.0 - smoothstep(14.0, 52.0, d));
-    out.breaker = wash * surf_zone * amp;
+    let wash = mix(exp(-since_crest * 2.7), 1.0, smoothstep(0.91, 1.0, since_crest));
+    let surf_zone = 1.0 - smoothstep(12.0, 36.0, d);
+    let breaking = smoothstep(0.26, 0.58, amp_mod);
+    out.breaker = wash * surf_zone * breaking * w;
+
+    // Swash: each arriving wave drives the waterline up the beach, then it drains back until the
+    // next one. The water plane's own terrain intersection is the high-water mark, so the cycle is
+    // expressed as how much vertical depth is currently exposed below it. Sea only.
+    if ocean {
+        let shore_phase = omega * time_sec + k_depth * 1.4142135 + jitter;
+        let since_arrival = fract((shore_phase - 1.5707963) * 0.15915494);
+        let runup = smoothstep(0.0, 0.20, since_arrival) * (1.0 - smoothstep(0.30, 1.0, since_arrival));
+        // Beach cusps: alternating lobes run further up than their neighbours.
+        let cusps = mix(0.55, 1.15, q3_noise2(world_xz * 0.013 + vec2<f32>(23.9, 5.1)));
+        let peak = mix(0.50, 1.0, sets * region);
+        // A steeper beach needs more exposed depth for the same visible run-up distance.
+        let range = mix(2.2, 3.8, smoothstep(0.10, 0.40, bed_slope * grad_valid));
+        // Small drifting scallops keep the waterline from tracing the terrain's straight edges.
+        let scallop = (q3_noise2(world_xz * 0.047 + vec2<f32>(time_sec * 0.06, 9.4 - time_sec * 0.04)) - 0.5)
+            * clamp(bed_slope * 6.0, 0.6, 1.8);
+        out.retreat = max(range * cusps * (1.0 - runup * peak) + scallop, 0.0) * reach * dist_fade;
+        out.uprush = 1.0 - smoothstep(0.12, 0.55, since_arrival);
+    }
     out.weight = amp;
     return out;
 }
@@ -1209,19 +1276,110 @@ fn q3_water_shore_gradient(frag: vec2<f32>, water_y: f32) -> vec4<f32> {
     return vec4<f32>(grad_h / g_len, g_len, 1.0);
 }
 
-// 3-octave rotated value-noise FBM for organic lacy shoreline foam & caustic warp.
-fn q3_water_fbm(p_in: vec2<f32>) -> f32 {
-    var p = p_in;
-    var acc = 0.0;
-    var amp = 0.55;
-    // Rotation matrix (~37 deg) between octaves prevents axis-aligned noise artifacts.
-    let rot = mat2x2<f32>(0.8, -0.6, 0.6, 0.8);
-    for (var i = 0u; i < 3u; i = i + 1u) {
-        acc += q3_noise2(p) * amp;
-        p = rot * p * 2.07 + vec2<f32>(17.3, 9.2);
-        amp *= 0.48;
+// Lacy sea-foam web: thin winding filaments along the mid-level contours of two rotated value-noise
+// fields, roughened by a third. Returns foam *persistence* in 0..1 (1 on the filaments, 0 in the
+// holes between them): thresholding it against a decaying density opens the holes first and
+// leaves a dissolving net, the way real surf foam breaks up. `clump` (0..1) adds occasional thick
+// patches that outlast the net around them, so it never reads as a regular mesh.
+fn q3_foam_lace(p: vec2<f32>, time_sec: f32, clump: f32) -> f32 {
+    let drift = vec2<f32>(time_sec * 0.19, -time_sec * 0.15);
+    // Rotated between layers so the value-noise lattices never line up.
+    let p2 = vec2<f32>(p.x * 0.8 - p.y * 0.6, p.x * 0.6 + p.y * 0.8);
+    let n1 = q3_noise2(p * 0.105 + drift * 0.4);
+    let n2 = q3_noise2(p2 * 0.243 - drift * 0.55 + vec2<f32>(31.7, 12.3));
+    let n3 = q3_noise2(p * 0.57 + drift + vec2<f32>(7.9, 44.1));
+    let web1 = 1.0 - abs(n1 * 2.0 - 1.0);
+    let web2 = 1.0 - abs(n2 * 2.0 - 1.0);
+    let web = max(web1 * web1, web2 * web2 * 0.9);
+    let clumps = smoothstep(0.60, 0.80, q3_noise2(p2 * 0.058 + drift * 0.2 + vec2<f32>(63.1, 27.4))) * clump;
+    return clamp(max(web * 0.82 + (n3 - 0.5) * 0.36, clumps), 0.0, 1.0);
+}
+
+// Foam of the water surface (`x` = opaque foam coverage, `y` = soft aeration halo, both 0..1) from
+// every source: the rock / beach contact fringe (which follows the swash front as it runs up and
+// drains back), breaking-wave wash and open-sea whitecaps. Each source contributes a density that
+// is eroded through one shared lace pattern, so foam is solid where it is being made and dissolves
+// into filaments as it ages.
+// `optical_depth` is the underwater view-ray length (a bound on the distance to the nearest
+// submerged surface), `vert_depth` the vertical depth of the bed, `retreat` the swash draw-down,
+// `bed_slope` the seabed gradient (0 when unknown) and `energy` how lively the water body is (1 for
+// open sea; ponds, rivers and troughs keep only a faint lapping fringe).
+fn q3_water_foam(
+    world_xz: vec2<f32>,
+    time_sec: f32,
+    optical_depth: f32,
+    vert_depth: f32,
+    retreat: f32,
+    breaker: f32,
+    uprush: f32,
+    bed_slope: f32,
+    wave_height: f32,
+    whitecap: f32,
+    cam_dist: f32,
+    energy: f32,
+) -> vec2<f32> {
+    // Horizontal distance from the waterline. On a gently shelving bed that is the vertical depth
+    // over the slope; against rocks, posts and walls the view-ray length is used instead, because
+    // a ray can graze far under the surface before reaching shallow geometry elsewhere.
+    let gentle = step(1e-3, bed_slope) * (1.0 - smoothstep(0.34, 0.70, bed_slope));
+    let h_beach = max(vert_depth - retreat, 0.0) / max(bed_slope, 0.10);
+    let h_rock = max(optical_depth - retreat * 0.5, 0.0);
+    let h = mix(h_rock, h_beach, gentle);
+    // Nothing can be foaming this far from any edge: skip all of the noise below.
+    if h > 110.0 && max(breaker, whitecap) < 0.02 {
+        return vec2<f32>(0.0);
     }
-    return clamp(acc, 0.0, 1.0);
+
+    let warp = vec2<f32>(
+        q3_noise2(world_xz * 0.023 + vec2<f32>(time_sec * 0.05, -time_sec * 0.04)) - 0.5,
+        q3_noise2(world_xz * 0.023 + vec2<f32>(11.4 - time_sec * 0.045, 6.2 + time_sec * 0.06)) - 0.5,
+    ) * 13.0;
+    let fp = world_xz + warp;
+    let patchy = q3_noise2(fp * 0.021 + vec2<f32>(time_sec * 0.035, -time_sec * 0.03));
+    let segment = smoothstep(0.24, 0.58, q3_noise2(fp * 0.037 + vec2<f32>(5.3 - time_sec * 0.03, time_sec * 0.045)));
+
+    // A thin, nearly solid line on the waterline itself with a longer lacy trail behind it; both
+    // swell while the swash front is rushing up and thin out through the backwash.
+    // Only a real beach waterline gets the solid line: a ledge or beam lying just under the surface
+    // is shallow across its whole area, and would otherwise fill in as a flat white plate.
+    let front_w = mix(1.2, 3.2, patchy) * mix(1.0, 1.8, uprush);
+    let front = (1.0 - smoothstep(0.0, front_w, h))
+        * mix(0.70, 1.0, uprush)
+        * mix(0.46, 1.0, gentle)
+        * energy;
+    // Rocks and posts keep a tighter fringe than an open beach.
+    let trail_len = mix(5.0, 16.0, patchy)
+        * mix(0.7, 1.5, uprush)
+        * mix(0.8, 1.25, wave_height)
+        * mix(0.42, 1.0, gentle);
+    let trail = exp(-h / trail_len) * mix(0.44, 0.66, gentle) * mix(0.35, 1.0, segment) * energy;
+
+    let density = max(max(front, trail), max(breaker, whitecap));
+    if density < 0.02 {
+        return vec2<f32>(0.0);
+    }
+    // The lace cells (4-9 units) shrink under a pixel a few hundred units out, so the mid-distance
+    // swaps to a 3.3x coarser copy of the pattern, and the far distance to its mean coverage.
+    let coarse = smoothstep(300.0, 720.0, cam_dist);
+    // Thick clumps only on an open beach: over a submerged ledge they would fill in as a plate.
+    let clump = mix(0.30, 0.86, gentle);
+    var lace = 0.0;
+    if coarse < 0.999 {
+        lace += q3_foam_lace(fp, time_sec, clump) * (1.0 - coarse);
+    }
+    if coarse > 0.001 {
+        lace += q3_foam_lace(fp * 0.3, time_sec * 0.45, clump * 0.7) * coarse;
+    }
+    let thr = 1.0 - lace;
+    let present = smoothstep(0.02, 0.10, density);
+    let crisp = smoothstep(thr - 0.18, thr + 0.18, density * 1.22) * present;
+    // Wider, softer copy of the same mask: the pale churned water around each filament.
+    let halo = smoothstep(thr - 0.55, thr + 0.25, density * 1.22) * present;
+    let far = smoothstep(1500.0, 2800.0, cam_dist);
+    return vec2<f32>(
+        clamp(mix(crisp, density * 0.70, far), 0.0, 1.0),
+        clamp(mix(halo, density * 0.8, far), 0.0, 1.0),
+    );
 }
 
 // Crisp dual-layer sunlit caustic web for submerged seabeds viewed from above or below water.
@@ -2783,7 +2941,8 @@ fn fragment(
             water_wave_height = ws.height;
             water_wave_crest = ws.crest * water_horiz_mask;
 
-            if shore_grad.w > 0.5 {
+            if water_shore_active {
+                water_bed_slope = shore_grad.z * shore_grad.w;
                 let sw = sample_shore_waves(
                     in.world_position.xz,
                     time_sec,
@@ -2801,6 +2960,10 @@ fn fragment(
 
             // Raindrop concentric ripple rings on exposed water during rain maps (e.g. Radar).
             if (exp_flags & Q3_EXP_WEATHER_RAIN) != 0u && water_horiz_mask > 0.25 && cam_dist < 900.0 {
+    var water_swash_retreat = 0.0;
+    var water_swash_uprush = 0.0;
+    var water_bed_slope = 0.0;
+    var water_whitecap = 0.0;
                 let rain_fade = (1.0 - smoothstep(350.0, 900.0, cam_dist))
                     * clamp((*q3).exp_params.z, 0.0, 1.0)
                     * water_horiz_mask
@@ -2812,6 +2975,7 @@ fn fragment(
             let perturbed = normalize(vec3<f32>(
                 pbr_input.N.x + ripple.x,
                 select(min(pbr_input.N.y, -0.35), max(pbr_input.N.y, 0.35), pbr_input.N.y >= 0.0),
+            var water_shore_active = false;
                 pbr_input.N.z + ripple.y,
             ));
             pbr_input.N = perturbed;
@@ -2828,6 +2992,7 @@ fn fragment(
                 0.045,
                 0.30,
             );
+                    water_shore_active = true;
             pbr_input.material.reflectance = vec3<f32>(0.36);
 
             // View-angle depth estimate when the depth prepass is unavailable.
@@ -2849,6 +3014,7 @@ fn fragment(
                     refl_dir = normalize(refl_dir);
                     let ssr = q3_water_ssr(
                         in.world_position.xyz,
+            water_whitecap = select(0.0, ws.whitecap * water_horiz_mask, is_ocean_layer);
                         refl_dir,
                         in.position.xy,
                         full_size,
@@ -2857,13 +3023,19 @@ fn fragment(
                     water_ssr_col = ssr.rgb;
                     water_ssr_conf = ssr.a * water_horiz_mask;
                     pbr_input.specular_occlusion *= (1.0 - water_ssr_conf * 0.85);
+                    shore_grad.w,
                 }
+                    is_ocean_layer,
 }
                 // Zero diffuse albedo during `apply_pbr_lighting` so it produces pure shadow-mapped
                 // specular glints (sun + dynamic point lights + IBL) without double-lighting water body.
                 pbr_input.material.base_color = vec4<f32>(0.0, 0.0, 0.0, 1.0);
             }
 }
+                water_swash_retreat = sw.retreat * water_horiz_mask;
+                water_swash_uprush = sw.uprush;
+                // Whitecaps belong to open water; the surf zone has its own breaker foam.
+                water_whitecap *= smoothstep(24.0, 90.0, water_vert_depth);
 @else {
             // Fallback path when `VIEW_TRANSMISSION_TEXTURE` is unavailable: upgraded wave normals,
             // sky-matched Fresnel reflection, chromatic depth absorption, and lacy shoreline foam.
@@ -2900,22 +3072,23 @@ fn fragment(
                 tinted = mix(tinted, deep_tint, absorb * 0.58);
                 water_alpha = clamp(mix(0.24, 0.95, absorb) + fresnel * 0.25, 0.12, 0.97);
 
-                let shore_depth = min(water_depth_units, water_vert_depth * 1.25);
-                let f_warp = vec2<f32>(
-                    q3_water_fbm(in.world_position.xz * 0.028 + vec2<f32>(time_sec * 0.07, -time_sec * 0.05)) - 0.5,
-                    q3_water_fbm(in.world_position.xz * 0.028 + vec2<f32>(11.4 - time_sec * 0.06, 6.2 + time_sec * 0.08)) - 0.5,
-                ) * 10.0;
-                let fp = in.world_position.xz + f_warp;
-                let foam_macro = q3_water_fbm(fp * 0.045 + vec2<f32>(time_sec * 0.11, -time_sec * 0.09));
-                let foam_detail = q3_water_fbm(fp * 0.17 - vec2<f32>(time_sec * 0.16, time_sec * 0.13));
-                let lacy = foam_macro * 0.52 + foam_detail * 0.48;
-                let contact_width = mix(2.5, 8.0, foam_macro);
-                let contact_mask = (1.0 - smoothstep(0.4, contact_width, shore_depth)) * smoothstep(0.36, 0.72, lacy);
-                let meniscus = (1.0 - smoothstep(0.2, 3.5, shore_depth)) * smoothstep(0.28, 0.62, foam_detail);
-                let breaker_foam = water_shore_breaker * smoothstep(0.30, 0.62, lacy);
-                let shore_foam = clamp((contact_mask * 0.58 + meniscus * 0.30) * water_horiz_mask + breaker_foam * 0.45, 0.0, 0.54);
-                tinted = mix(tinted, vec3<f32>(0.68, 0.74, 0.80), shore_foam * 0.55);
-                water_alpha = clamp(water_alpha + shore_foam * 0.26, 0.0, 0.98) * smoothstep(0.0, 2.0, shore_depth);
+                let shore_depth = min(water_depth_units, water_vert_depth * 1.25) - water_swash_retreat;
+                let shore_foam = q3_water_foam(
+                    in.world_position.xz,
+                    time_sec,
+                    water_depth_units,
+                    water_vert_depth,
+                    water_swash_retreat,
+                    water_shore_breaker,
+                    water_swash_uprush,
+                    water_bed_slope,
+                    water_wave_height,
+                    water_whitecap,
+                    cam_dist,
+                    select(0.45, 1.0, is_ocean_layer),
+                ).x * water_horiz_mask;
+                tinted = mix(tinted, vec3<f32>(0.80, 0.85, 0.89), shore_foam * 0.80);
+                water_alpha = clamp(water_alpha + shore_foam * 0.40, 0.0, 0.98) * smoothstep(0.0, 1.4, shore_depth);
             }
 
             let viewing_from_below = (uw_medium > 0u || (*q3).exp_sky_tint.a > 0.5 || (!is_front && in.world_normal.y > 0.35))
@@ -3444,7 +3617,7 @@ fn fragment(
         let authored_surf = authored_tint * min(1.0, 0.20 / max(authored_lum, 1e-4));
         let authored_illum = clamp(illum * 0.95, vec3<f32>(0.14), vec3<f32>(0.90));
         let authored_layer = authored_surf * authored_illum * mix(0.68, 1.22, water_wave_height);
-        let depth_authored_ramp = select(1.0, smoothstep(4.0, 42.0, refr_depth), water_has_exact_depth);
+        let depth_authored_ramp = select(1.0, smoothstep(14.0, 90.0, refr_depth), water_has_exact_depth);
         let base_authored_w = select(0.20, 0.16, is_layered_ocean || water_orig_albedo.a >= 0.72);
         let authored_mix = clamp(base_authored_w * mix(0.40, 1.0, depth_authored_ramp), 0.08, 0.24);
         water_body = mix(water_body, authored_layer, authored_mix);
@@ -3497,44 +3670,36 @@ fn fragment(
             col += vec3<f32>(0.02, 0.16, 0.22) * max(sun_lin, amb_lin * 0.25) * sss * 0.45;
         }
 
-        // Tight, noise-broken rock/beach contact foam (~0..10 units) plus sparse choppy whitecaps.
+        // Foam: the rock / beach contact fringe riding the swash front, breaking-wave wash and
+        // sparse open-sea whitecaps, all eroded through one shared lace pattern.
         var water_foam_amt = 0.0;
         var water_foam_col = vec3<f32>(0.0);
         if water_has_exact_depth && water_horiz_mask > 0.25 && pbr_input.N.y > 0.0 {
-            let shore_depth = min(water_depth_units, water_vert_depth * 1.25);
-            // Skip 4x 3-octave FBM foam (48 noise hashes) on deep open ocean away from wave crests.
-            if shore_depth < 14.0 || water_shore_breaker > 0.01 || (is_layered_ocean && water_wave_crest > 0.05) {
-                let f_warp = vec2<f32>(
-                    q3_water_fbm(in.world_position.xz * 0.028 + vec2<f32>(time_sec * 0.07, -time_sec * 0.05)) - 0.5,
-                    q3_water_fbm(in.world_position.xz * 0.028 + vec2<f32>(11.4 - time_sec * 0.06, 6.2 + time_sec * 0.08)) - 0.5,
-                ) * 10.0;
-                let fp = in.world_position.xz + f_warp;
-                let foam_macro = q3_water_fbm(fp * 0.045 + vec2<f32>(time_sec * 0.11, -time_sec * 0.09));
-                let foam_detail = q3_water_fbm(fp * 0.17 - vec2<f32>(time_sec * 0.16, time_sec * 0.13));
-                let lacy = foam_macro * 0.52 + foam_detail * 0.48;
-
-                // Contact foam surges up the beach/rocks as each shoreward swell arrives.
-                let contact_width = mix(3.5, 11.0, foam_macro) * mix(0.70, 1.45, water_wave_height);
-                let contact_mask = (1.0 - smoothstep(0.4, contact_width, shore_depth))
-                    * smoothstep(0.32, 0.68, lacy);
-                // Rolling breaker foam lines: crisp shoreward front, lacy wash trailing seaward.
-                let breaker_foam = water_shore_breaker * smoothstep(0.30, 0.62, lacy);
-                let meniscus = (1.0 - smoothstep(0.2, 4.0, shore_depth))
-                    * smoothstep(0.26, 0.60, foam_detail);
-                let crest_foam = select(
-                    0.0,
-                    water_wave_crest * smoothstep(0.58, 0.86, lacy) * 0.24,
-                    is_layered_ocean,
-                );
-
-                water_foam_amt = clamp(
-                    (contact_mask * 0.72 + meniscus * 0.36 + crest_foam) * water_horiz_mask + breaker_foam * 0.62,
-                    0.0,
-                    0.72,
-                );
-                water_foam_col = vec3<f32>(0.82, 0.88, 0.92)
-                    * clamp(illum * 0.85, vec3<f32>(0.14), vec3<f32>(0.58));
-                col = mix(col, water_foam_col, water_foam_amt);
+            let shore_depth = min(water_depth_units, water_vert_depth * 1.25) - water_swash_retreat;
+            // Skip the foam noise entirely on deep open water with nothing breaking.
+            if shore_depth < 60.0 || water_shore_breaker > 0.01 || water_whitecap > 0.01 {
+                let foam = q3_water_foam(
+                    in.world_position.xz,
+                    time_sec,
+                    water_depth_units,
+                    water_vert_depth,
+                    water_swash_retreat,
+                    water_shore_breaker,
+                    water_swash_uprush,
+                    water_bed_slope,
+                    water_wave_height,
+                    water_whitecap,
+                    cam_dist,
+                    select(0.45, 1.0, is_layered_ocean),
+                ) * water_horiz_mask;
+                water_foam_amt = foam.x;
+                // Foam is a bright diffuse scatterer, so it is lit like a white surface under the
+                // same sky and sun as the beach (`illum` itself is calibrated for the dark body).
+                let foam_light = clamp(illum * 1.85, vec3<f32>(0.14), vec3<f32>(0.92));
+                water_foam_col = vec3<f32>(0.87, 0.91, 0.94) * foam_light * mix(0.82, 1.0, water_foam_amt);
+                // Churned, bubble-filled water around the foam reads as a pale milky-green halo.
+                col = mix(col, water_foam_col * vec3<f32>(0.60, 0.84, 0.86), foam.y * 0.24);
+                col = mix(col, water_foam_col, water_foam_amt * 0.90);
             }
         }
 
@@ -3572,13 +3737,22 @@ fn fragment(
             uw_col += vec3<f32>(0.36, 0.78, 0.90) * illum * (snell_rim * 0.38) + pbr_spec * 0.65;
             out.color = vec4<f32>(uw_col, 1.0);
         } else {
-            // Soft shoreline edge feathering eliminates hard intersection lines where water meets terrain.
-            let edge_depth = min(water_depth_units, water_vert_depth * 1.35);
-            let edge_alpha = select(
-                1.0,
-                smoothstep(0.0, 2.0, edge_depth),
-                water_has_exact_depth && pbr_input.N.y > 0.0,
-            );
+            // Shoreline edge. The water plane meets the terrain at the high-water mark; the swash
+            // cycle (`water_swash_retreat`) pulls the visible waterline back down the beach from
+            // there, leaving a band of dark, glossy wet sand that the next wave covers again.
+            // Without swash this reduces to a plain soft intersection feather.
+            var edge_alpha = 1.0;
+            if water_has_exact_depth && pbr_input.N.y > 0.0 {
+                let edge_depth = min(water_depth_units, water_vert_depth * 1.35);
+                let water_cov = smoothstep(0.0, 1.5, edge_depth - water_swash_retreat);
+                let wet = (1.0 - water_cov)
+                    * smoothstep(0.0, 0.7, edge_depth)
+                    * smoothstep(0.02, 0.5, water_swash_retreat)
+                    * 0.92;
+                let wet_col = bg_col * vec3<f32>(0.56, 0.59, 0.63) + sky_fb * (0.03 + fresnel * 0.35);
+                edge_alpha = max(water_cov, wet);
+                col = mix(wet_col, col, water_cov / max(edge_alpha, 1e-4));
+            }
             out.color = vec4<f32>(col, edge_alpha);
         }
     }
