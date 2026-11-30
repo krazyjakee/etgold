@@ -26,6 +26,9 @@ struct UnderwaterRipple {
 @group(0) @binding(1) var screen_sampler: sampler;
 @group(0) @binding(2) var<uniform> ripple: UnderwaterRipple;
 
+// Screen-space caustic shimmer temporarily disabled alongside world-space caustics.
+const UW_CAUSTIC_SHIMMER_ENABLED: bool = false;
+
 fn uw_hash21(p: vec2<f32>) -> f32 {
     let q = fract(p * vec2<f32>(123.34, 456.21));
     let r = q + dot(q, q + vec2<f32>(45.32));
@@ -178,18 +181,20 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         let veil = tint_rgb * (0.04 + depth * 0.045);
         rgb = mix(rgb, rgb * (0.76 + tint_rgb * 0.65) + veil, clamp(tint_mix * 1.15, 0.0, 0.45) * submerge);
 
-        // 5. Screen-space caustic shimmer (modulated by luminance so dark corners stay grounded).
-        let luma = dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+        // 5. Screen-space caustic shimmer (disabled for now) & drifting underwater micro-motes.
         if caustic_amt > 1e-4 {
-            let caust_interference = pow(clamp(0.5 + 0.25 * (w1 * w2), 0.0, 1.0), 4.5);
-            let caust_depth = mix(1.0, 0.42, depth);
-            let c_boost = caust_interference * caustic_amt * caust_depth * submerge;
             let caust_tint = select(
                 mix(vec3<f32>(0.38, 0.80, 0.90), max(tint_rgb * 2.2, vec3<f32>(0.25)), 0.45),
                 vec3<f32>(1.0, 0.42, 0.10),
                 medium > 1.5,
             );
-            rgb += (rgb * 0.55 + caust_tint * (0.28 + 0.55 * luma)) * c_boost;
+            if UW_CAUSTIC_SHIMMER_ENABLED {
+                let luma = dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+                let caust_interference = pow(clamp(0.5 + 0.25 * (w1 * w2), 0.0, 1.0), 4.5);
+                let caust_depth = mix(1.0, 0.42, depth);
+                let c_boost = caust_interference * caustic_amt * caust_depth * submerge;
+                rgb += (rgb * 0.55 + caust_tint * (0.28 + 0.55 * luma)) * c_boost;
+            }
 
             // Drifting underwater micro-motes near screen periphery.
             if medium < 1.5 {

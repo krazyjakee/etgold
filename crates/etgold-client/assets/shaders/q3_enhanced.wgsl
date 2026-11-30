@@ -197,6 +197,8 @@ const Q3_FLAG_ALPHA_LT128: u32 = 1u << 19u;
 const Q3_FLAG_FOG_PASS: u32 = 1u << 23u;
 const Q3_FLAG_FOG_ONLY: u32 = 1u << 25u;
 const Q3_FLAG_HAS_TC_MOD: u32 = 1u << 26u;
+const Q3_FLAG_ADDITIVE_FOG: u32 = 1u << 29u;
+const Q3_FLAG_LAYER_COVERAGE: u32 = 1u << 30u;
 
 const Q3_EXT_TCGEN_VECTOR: u32 = 1u << 0u;
 const Q3_EXT_TCGEN_LIGHTMAP: u32 = 1u << 1u;
@@ -225,6 +227,9 @@ const Q3_EXP_FOLIAGE_BACKLIGHT: u32   = 1u << 7u;
 const Q3_EXP_WATER_DEPTH: u32         = 1u << 8u;
 const Q3_EXP_UNDERWATER_CAUSTICS: u32 = 1u << 9u;
 const Q3_EXP_WATER_WAVES: u32         = 1u << 10u;
+
+// Procedural caustics temporarily disabled until replaced with a higher-fidelity implementation.
+const Q3_CAUSTICS_ENABLED: bool = false;
 
 const Q3_META_IS_DYNAMIC_MODEL: u32 = 1u << 4u;
 const Q3_META_BAKED_METAL: u32 = 1u << 5u;
@@ -719,13 +724,43 @@ fn q3_layer_src(
     return c;
 }
 
+// Distance-fog transmittance for additive (`AlphaMode::Add`) surfaces: ET attenuates additive
+// stages toward black (`glFogfv(GL_FOG_COLOR, {0,0,0,1})`) instead of mixing fog colour into
+// black transparent edges.
+@if(!PREPASS_PIPELINE && DISTANCE_FOG)
+fn q3_additive_fog_transmittance(world_pos: vec3<f32>) -> vec3<f32> {
+    if fog.mode == 0u {
+        return vec3<f32>(1.0);
+    }
+    let dist = length(world_pos - view.world_position);
+    if fog.mode == 1u {
+        let span = max(fog.be.y - fog.be.x, 1e-4);
+        let f = fog.base_color.a * (1.0 - clamp((fog.be.y - dist) / span, 0.0, 1.0));
+        return vec3<f32>(clamp(1.0 - f, 0.0, 1.0));
+    }
+    if fog.mode == 2u {
+        let f = fog.base_color.a * (1.0 - exp(-dist * fog.be.x));
+        return vec3<f32>(clamp(1.0 - f, 0.0, 1.0));
+    }
+    if fog.mode == 3u {
+        let d = dist * fog.be.x;
+        let f = fog.base_color.a * (1.0 - exp(-(d * d)));
+        return vec3<f32>(clamp(1.0 - f, 0.0, 1.0));
+    }
+    if fog.mode == 4u {
+        let ext = vec3<f32>(1.0) - exp(-dist * fog.be);
+        return clamp(vec3<f32>(1.0) - ext * fog.base_color.a, vec3<f32>(0.0), vec3<f32>(1.0));
+    }
+    return vec3<f32>(1.0);
+}
+
 // Composites one active layer. Albedo layers blend in ET's display (gamma) space: the running
 // composite is encoded once before the first albedo layer and stays encoded across layers
 // (`*in_gamma`); the caller decodes it once afterwards (was: encode/decode per layer).
 // Plain additive post-light layers accumulate after lighting in linear space (`post_light`);
 // `Q3_EXT_POST_BLEND` layers are blended against the lit colour later (`q3_post_blend_gamma`).
-// `composite.a` tracks the framebuffer alpha (`GL_DST_ALPHA` factors); the surface coverage
-// stays the base stage alpha.
+// `composite.a` tracks the framebuffer alpha (`GL_DST_ALPHA` factors); `layer_coverage` tracks
+// opaque/alpha-blended overlay coverage for additive-base surfaces (`Q3_FLAG_LAYER_COVERAGE`).
 fn q3_apply_layer(
     layer: Q3StageLayer,
     ext: Q3StageExt,
@@ -733,6 +768,7 @@ fn q3_apply_layer(
     composite: ptr<function, vec4<f32>>,
     in_gamma: ptr<function, bool>,
     post_light: ptr<function, vec3<f32>>,
+    layer_coverage: ptr<function, f32>,
 ) {
     if (ext.modes.x & Q3_EXT_POST_BLEND) != 0u {
         return;
@@ -745,6 +781,13 @@ fn q3_apply_layer(
         }
         *post_light += (src * q3_blend_factor(layer.modes.x, src, dst)).rgb;
         return;
+    }
+    if layer.modes.y == 7u {
+        *layer_coverage = 1.0 - (1.0 - *layer_coverage) * (1.0 - clamp(src.a, 0.0, 1.0));
+    } else if layer.modes.y == 6u {
+        *layer_coverage = 1.0 - (1.0 - *layer_coverage) * clamp(src.a, 0.0, 1.0);
+    } else if layer.modes.y == 0u {
+        *layer_coverage = 1.0;
     }
     if !(*in_gamma) {
         *composite = vec4<f32>(q3_srgb_encode((*composite).rgb), (*composite).a);
@@ -1387,11 +1430,12 @@ fn fragment(
     let time_sec = q3_stage_time();
     let exp_flags = (*q3).exp_info.x;
     let uw_medium = (*q3).fog_info.z;
-    let uw_caustics_on = (*q3).runtime.z > 0.05
+    let uw_caustics_on = Q3_CAUSTICS_ENABLED
+        && (*q3).runtime.z > 0.05
         && ((*q3).flags & Q3_FLAG_IS_WATER) == 0u
         && (uw_medium > 0u || ((exp_flags & Q3_EXP_UNDERWATER_CAUSTICS) != 0u && (*q3).exp_sky_tint.a > 0.5));
     var cam_dist = 1e9;
-    if (exp_flags & (Q3_EXP_POM | Q3_EXP_MICRO_DETAIL | Q3_EXP_WEATHER_SNOW | Q3_EXP_UNDERWATER_CAUSTICS)) != 0u
+    if (exp_flags & (Q3_EXP_POM | Q3_EXP_MICRO_DETAIL | Q3_EXP_WEATHER_SNOW)) != 0u
         || (((*q3).flags & Q3_FLAG_IS_WATER) != 0u && (*q3).runtime.z > 0.05)
         || uw_caustics_on
     {
@@ -1579,6 +1623,7 @@ fn fragment(
     var post_light = vec3<f32>(0.0);
     var composite = base;
     var in_gamma = false;
+    var layer_coverage = 0.0;
     // Layer source colours, kept for the ordered post-light blends.
     var layer_srcs = array<vec4<f32>, 3>(vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0));
     var post_blend = false;
@@ -1598,7 +1643,7 @@ fn fragment(
                 s0 = vec4<f32>(s0.rgb * dyn_tint, s0.a);
             }
             layer_srcs[0] = s0;
-            q3_apply_layer((*q3).layers[0], (*q3).stage_ext[1], layer_srcs[0], &composite, &in_gamma, &post_light);
+            q3_apply_layer((*q3).layers[0], (*q3).stage_ext[1], layer_srcs[0], &composite, &in_gamma, &post_light, &layer_coverage);
         }
         if ((*q3).layers[1].modes.z & Q3_LAYER_ACTIVE) != 0u {
             var s1 = q3_layer_src((*q3).layers[1], (*q3).stage_ext[2], texel1, vcol, q3_layer_color(1u, time_sec), pos_et, n_et, ent_rgba);
@@ -1606,7 +1651,7 @@ fn fragment(
                 s1 = vec4<f32>(s1.rgb * dyn_tint, s1.a);
             }
             layer_srcs[1] = s1;
-            q3_apply_layer((*q3).layers[1], (*q3).stage_ext[2], layer_srcs[1], &composite, &in_gamma, &post_light);
+            q3_apply_layer((*q3).layers[1], (*q3).stage_ext[2], layer_srcs[1], &composite, &in_gamma, &post_light, &layer_coverage);
         }
         if ((*q3).layers[2].modes.z & Q3_LAYER_ACTIVE) != 0u {
             var s2 = q3_layer_src((*q3).layers[2], (*q3).stage_ext[3], texel2, vcol, q3_layer_color(2u, time_sec), pos_et, n_et, ent_rgba);
@@ -1614,13 +1659,19 @@ fn fragment(
                 s2 = vec4<f32>(s2.rgb * dyn_tint, s2.a);
             }
             layer_srcs[2] = s2;
-            q3_apply_layer((*q3).layers[2], (*q3).stage_ext[3], layer_srcs[2], &composite, &in_gamma, &post_light);
+            q3_apply_layer((*q3).layers[2], (*q3).stage_ext[3], layer_srcs[2], &composite, &in_gamma, &post_light, &layer_coverage);
         }
         post_blend = q3_has_post_blend();
     }
     // The surface coverage is the base stage alpha (layer blends update the emulated
-    // framebuffer alpha only).
-    composite.a = base.a;
+    // framebuffer alpha only), except on additive-base + alpha-blended overlay shaders
+    // (`battery/ocean_*`, `radios_sd/screen_*_fx`) where coverage comes from the overlay layers.
+    if ((*q3).flags & Q3_FLAG_LAYER_COVERAGE) != 0u {
+        let glow_a = clamp(max(composite.r, max(composite.g, composite.b)), 0.0, 1.0);
+        composite.a = max(layer_coverage, select(0.0, glow_a, layer_coverage < 0.01));
+    } else {
+        composite.a = base.a;
+    }
     // Classic gamma-space lighting consumes the gamma composite directly when nothing between
     // here and the ET light block touches the albedo (no Visual Lab, no water/glass).
     let et_gamma_light = ((*q3).flags & Q3_FLAG_ET_GAMMA_LIGHT) != 0u;
@@ -2214,7 +2265,7 @@ fn fragment(
 
         // Projected sunlit caustics onto submerged seabeds viewed from above water.
 @if(DEPTH_PREPASS) {
-        if refr_scene_ndc > 1e-6 && water_horiz_mask > 0.25 && pbr_input.N.y > 0.0 && cam_dist < 1100.0 {
+        if Q3_CAUSTICS_ENABLED && refr_scene_ndc > 1e-6 && water_horiz_mask > 0.25 && pbr_input.N.y > 0.0 && cam_dist < 1100.0 {
             let refr_vp_uv = (refr_uv * full_size - vp_origin) / vp_size;
             let floor_world = position_ndc_to_world(vec3<f32>(uv_to_ndc(refr_vp_uv), refr_scene_ndc));
             let caust = q3_water_caustics(floor_world.xz, time_sec);
@@ -2323,6 +2374,14 @@ fn fragment(
             );
             out.color = vec4<f32>(col, edge_alpha);
         }
+    }
+}
+@if(!PREPASS_PIPELINE && DISTANCE_FOG) {
+    if ((*q3).flags & Q3_FLAG_ADDITIVE_FOG) != 0u && fog.mode != 0u {
+        out.color = vec4<f32>(
+            out.color.rgb * q3_additive_fog_transmittance(in.world_position.xyz),
+            out.color.a,
+        );
     }
 }
 @if(!PREPASS_PIPELINE)

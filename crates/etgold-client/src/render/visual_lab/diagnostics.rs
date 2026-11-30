@@ -529,11 +529,14 @@ pub fn compute_feature_notes(
     );
     push(
         cfg.underwater_fx,
-        "Underwater Caustics",
+        "Underwater FX",
         "r_expUnderwaterFx",
         &|| {
             if inp.underwater {
-                (Active, "Camera submerged: caustics + ripple".to_owned())
+                (
+                    Active,
+                    "Camera submerged: lens ripple + bubbles (caustics disabled)".to_owned(),
+                )
             } else {
                 (Idle, "Idle: camera is not underwater".to_owned())
             }

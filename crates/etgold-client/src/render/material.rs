@@ -124,6 +124,17 @@ pub const Q3_FLAG_ALPHA_MASK: u32 = 1 << 27;
 /// fueldump's non-planar terrain): pull the surface toward the camera with a slope-scaled depth
 /// bias like ET's `glPolygonOffset(r_offsetFactor -1, r_offsetUnits -2)`.
 pub const Q3_FLAG_POLYGON_OFFSET: u32 = 1 << 28;
+/// Uniform flag: additive (`AlphaMode::Add`) surface in a fogged map. Bevy's `fog_enabled` is
+/// kept off so distance fog never mixes `fog.base_color` into black transparent regions (which
+/// turns distant additive light cones like Battery's lighthouse beam into solid fog-coloured
+/// boxes); instead `q3_enhanced.wgsl` attenuates the additive output toward black by
+/// `1 - fog_factor` (matching ET's `glFogfv(GL_FOG_COLOR, {0,0,0,1})` on additive stages).
+pub const Q3_FLAG_ADDITIVE_FOG: u32 = 1 << 29;
+/// Uniform flag: additive base stage followed by a pre-light alpha-blended overlay stage (e.g.
+/// Battery's `ocean_0` / `ocean_0to1` / `ocean_1` and `radios_sd/screen_*_fx`). The surface is
+/// promoted to `AlphaMode::Blend` and its final coverage alpha comes from the composited overlay
+/// layers rather than Stage 0's alpha.
+pub const Q3_FLAG_LAYER_COVERAGE: u32 = 1 << 30;
 
 /// `glPolygonOffset` factor equivalent: wgpu's `slope_scale` multiplies the same per-pixel depth
 /// slope as GL's factor. Reverse-Z flips the sign (positive = toward the camera).
@@ -829,6 +840,30 @@ pub fn world_blend_func(shader: &ShaderDef) -> Option<BlendFunc> {
     first.blend_func
 }
 
+/// Returns `true` for standard alpha-blending (`blendFunc blend` / premultiplied) that covers
+/// the framebuffer proportionally to source alpha rather than purely adding or multiplying.
+#[must_use]
+const fn is_alpha_blend(blend: BlendFunc) -> bool {
+    matches!(
+        (blend.src, blend.dst),
+        (BlendFactor::SrcAlpha, BlendFactor::OneMinusSrcAlpha)
+            | (BlendFactor::One, BlendFactor::OneMinusSrcAlpha)
+            | (BlendFactor::OneMinusSrcAlpha, BlendFactor::SrcAlpha)
+    )
+}
+
+/// Returns `true` when Stage 0 is additive against the framebuffer (`GL_ONE GL_ONE` /
+/// `GL_SRC_ALPHA GL_ONE`) and a subsequent visible stage covers it with an alpha blend
+/// (`blendFunc blend`, e.g. `battery/ocean_*` and `radios_sd/screen_*_fx`).
+#[must_use]
+fn has_alpha_blend_overlay_after_additive_base(shader: &ShaderDef) -> bool {
+    world_blend_func(shader).is_some_and(BlendFunc::is_additive)
+        && shader.stages.iter().skip(1).any(|s| {
+            !matches!(s.map, Some(MapSource::Lightmap))
+                && s.blend_func.is_some_and(is_alpha_blend)
+        })
+}
+
 /// Returns `true` if the surface multiplies the framebuffer (`filter` / inverse filter).
 #[must_use]
 pub fn is_multiplicative_surface(shader: &ShaderDef) -> bool {
@@ -875,7 +910,11 @@ pub fn map_alpha_mode(shader: &ShaderDef) -> AlphaMode {
             .is_some_and(|first| std::ptr::eq(first, stage));
         if is_first_stage && let Some(blend) = stage.blend_func {
             if blend.is_additive() {
-                return AlphaMode::Add;
+                return if has_alpha_blend_overlay_after_additive_base(shader) {
+                    AlphaMode::Blend
+                } else {
+                    AlphaMode::Add
+                };
             }
             if blend.is_filter() || is_inverse_filter(blend) {
                 // `blendFunc filter` decals multiply the framebuffer; inverse filters
@@ -971,7 +1010,17 @@ pub fn lighting_model(shader: &ShaderDef, has_lightmap: bool) -> Q3LightingModel
             Q3LightingModel::VertexLight
         };
     }
-    if vertex_rgb {
+    // When Stage 0 uses `rgbGen vertex` (e.g. `battery/ocean_*` specular pass) but a later
+    // alpha-blended albedo stage specifies a non-vertex `rgbGen` (e.g. `sea_bright_na` with
+    // `rgbGen identity`), vertex colour only tints Stage 0 (`Q3_FLAG_VERTEX_TINT`) rather than
+    // multiplying the entire composited surface.
+    let vertex_overridden_by_layer = vertex_rgb
+        && shader.stages.iter().skip(1).any(|s| {
+            !matches!(s.map, Some(MapSource::Lightmap))
+                && s.blend_func.is_some_and(is_alpha_blend)
+                && !matches!(s.rgb_gen, RgbGen::Vertex | RgbGen::ExactVertex)
+        });
+    if vertex_rgb && !vertex_overridden_by_layer {
         return Q3LightingModel::VertexLight;
     }
     if shader.pbr_hint.is_water
@@ -1693,8 +1742,15 @@ pub fn extract_q3_uniform(
         u.tc_mod_a.y = 0.02;
     }
 
-    if matches!(map_alpha_mode(shader), AlphaMode::Mask(_)) {
+    let alpha_mode = map_alpha_mode(shader);
+    if matches!(alpha_mode, AlphaMode::Mask(_)) {
         u.flags |= Q3_FLAG_ALPHA_MASK;
+    }
+    if alpha_mode == AlphaMode::Add && shader_uses_global_fog(shader) {
+        u.flags |= Q3_FLAG_ADDITIVE_FOG;
+    }
+    if has_alpha_blend_overlay_after_additive_base(shader) {
+        u.flags |= Q3_FLAG_LAYER_COVERAGE;
     }
     if shader.polygon_offset {
         u.flags |= Q3_FLAG_POLYGON_OFFSET;
@@ -2185,9 +2241,11 @@ pub fn build_q3_enhanced_material(inputs: Q3MaterialBuildInputs<'_>) -> Q3Enhanc
         alpha_mode,
         depth_bias,
         lightmap_exposure: inputs.settings.lightmap_exposure(),
-        // Fog colour mixed into a multiply blend would tint the framebuffer.
+        // Fog colour mixed into an additive or multiply blend would brighten black edges (turning
+        // distant light beams into solid fog-coloured boxes) or tint the framebuffer. Additive
+        // surfaces attenuate toward black in-shader via `Q3_FLAG_ADDITIVE_FOG` instead.
         fog_enabled: shader_uses_global_fog(inputs.shader)
-            && alpha_mode != AlphaMode::Multiply
+            && !matches!(alpha_mode, AlphaMode::Add | AlphaMode::Multiply)
             && !fog_only,
         unlit,
         ..default()
@@ -5116,6 +5174,8 @@ mod tests {
         for (name, value) in [
             ("Q3_FLAG_FOG_PASS", Q3_FLAG_FOG_PASS),
             ("Q3_FLAG_FOG_ONLY", Q3_FLAG_FOG_ONLY),
+            ("Q3_FLAG_ADDITIVE_FOG", Q3_FLAG_ADDITIVE_FOG),
+            ("Q3_FLAG_LAYER_COVERAGE", Q3_FLAG_LAYER_COVERAGE),
             ("Q3_EXT_RGB_ENTITY", Q3_EXT_RGB_ENTITY),
             ("Q3_EXT_RGB_ONE_MINUS_ENTITY", Q3_EXT_RGB_ONE_MINUS_ENTITY),
             ("Q3_EXT_ALPHA_ENTITY", Q3_EXT_ALPHA_ENTITY),
@@ -5218,5 +5278,141 @@ mod tests {
         let ext = build_stage_ext(&stage);
         assert!(ext.tc_stretch.is_finite());
         assert_eq!(ext.tc_stretch.w, MAX_TCMOD_WAVE_FREQ);
+    }
+
+    #[test]
+    fn additive_beams_use_black_fog_attenuation_not_bevy_fog_color() {
+        let lib = library(
+            r"
+            textures/sfx/beam_dusty2
+            {
+                cull none
+                surfaceparm trans
+                {
+                    map textures/sfx/beam_1.tga
+                    blendFunc add
+                }
+            }
+            textures/sfx/beam_nofog
+            {
+                nofog
+                surfaceparm trans
+                {
+                    map textures/sfx/beam_1.tga
+                    blendFunc add
+                }
+            }
+            ",
+        );
+        let settings = RenderSettings::with_preset(VisualPreset::Enhanced);
+        let beam = build_test_material(
+            lib.get("textures/sfx/beam_dusty2").expect("beam"),
+            false,
+            &settings,
+        );
+        assert_eq!(beam.base.alpha_mode, AlphaMode::Add);
+        assert!(
+            !beam.base.fog_enabled,
+            "Bevy fog must stay off on AlphaMode::Add so black edges do not fog to solid grey"
+        );
+        assert_ne!(beam.extension.params.flags & Q3_FLAG_ADDITIVE_FOG, 0);
+        assert_eq!(beam.extension.params.flags & Q3_FLAG_LAYER_COVERAGE, 0);
+
+        let nofog = build_test_material(
+            lib.get("textures/sfx/beam_nofog").expect("beam_nofog"),
+            false,
+            &settings,
+        );
+        assert_eq!(nofog.base.alpha_mode, AlphaMode::Add);
+        assert!(!nofog.base.fog_enabled);
+        assert_eq!(nofog.extension.params.flags & Q3_FLAG_ADDITIVE_FOG, 0);
+    }
+
+    #[test]
+    fn battery_ocean_additive_base_with_blend_overlay_promotes_to_blended_water() {
+        let lib = library(
+            r"
+            textures/battery/ocean_base
+            {
+                surfaceparm nonsolid
+                surfaceparm trans
+            }
+            textures/battery/ocean_0
+            {
+                q3map_baseshader textures/battery/ocean_base
+                cull none
+                {
+                    map textures/liquids_sd/seawall_specular.tga
+                    blendFunc GL_ONE GL_ONE
+                    rgbGen vertex
+                    tcGen environment
+                    depthWrite
+                }
+                {
+                    map textures/liquids_sd/sea_bright_na.tga
+                    blendFunc blend
+                    rgbGen identity
+                    alphaGen const 0.8
+                    tcmod scroll 0.005 0.03
+                }
+            }
+            textures/battery/ocean_0to1
+            {
+                q3map_baseshader textures/battery/ocean_base
+                cull none
+                {
+                    map textures/liquids_sd/seawall_specular.tga
+                    blendFunc GL_ONE GL_ONE
+                    rgbGen vertex
+                    tcGen environment
+                    depthWrite
+                }
+                {
+                    map textures/liquids_sd/sea_bright_na.tga
+                    blendFunc blend
+                    rgbGen identity
+                    alphaGen const .8
+                    tcmod scroll 0.005 0.03
+                }
+                {
+                    map textures/liquids_sd/seawall_foam.tga
+                    blendFunc GL_SRC_ALPHA GL_ONE
+                    rgbGen wave sin 0.2 0.1 0 0.2
+                    alphaGen vertex
+                }
+            }
+            ",
+        );
+        let enhanced = RenderSettings::with_preset(VisualPreset::Enhanced);
+        for name in ["textures/battery/ocean_0", "textures/battery/ocean_0to1"] {
+            let shader = lib.get(name).unwrap_or_else(|| panic!("{name}"));
+            assert!(shader.pbr_hint.is_water, "{name}");
+            assert_eq!(map_alpha_mode(shader), AlphaMode::Blend, "{name}");
+            assert_eq!(lighting_model(shader, false), Q3LightingModel::Realtime, "{name}");
+            let mat = build_test_material(shader, false, &enhanced);
+            assert!(mat.base.fog_enabled, "{name}");
+            assert_eq!(mat.base.specular_transmission, 1.0, "{name}");
+            assert_ne!(mat.extension.params.flags & Q3_FLAG_IS_WATER, 0, "{name}");
+            assert_ne!(
+                mat.extension.params.flags & Q3_FLAG_LAYER_COVERAGE,
+                0,
+                "{name}"
+            );
+            assert_ne!(
+                mat.extension.params.flags & Q3_FLAG_VERTEX_TINT,
+                0,
+                "{name}"
+            );
+            assert_eq!(
+                mat.extension.params.flags & Q3_FLAG_VERTEX_LIGHT,
+                0,
+                "{name}"
+            );
+            assert_eq!(
+                mat.extension.params.flags & Q3_FLAG_ADDITIVE_FOG,
+                0,
+                "{name}"
+            );
+        }
     }
 }
