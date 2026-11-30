@@ -230,6 +230,14 @@ const Q3_EXP_WATER_DEPTH: u32         = 1u << 8u;
 const Q3_EXP_UNDERWATER_CAUSTICS: u32 = 1u << 9u;
 const Q3_EXP_WATER_WAVES: u32         = 1u << 10u;
 
+// Deluxemap active flag in `exp_info.w` (#9).
+const Q3_DELUXE_ACTIVE: u32           = 1u << 0u;
+const Q3_DELUXE_DIFFUSE_K: f32        = 1.35;
+const Q3_DELUXE_DIFFUSE_MIN: f32      = 0.45;
+const Q3_DELUXE_DIFFUSE_MAX: f32      = 1.65;
+const Q3_DELUXE_SPEC_SCALE: f32       = 0.42;
+const Q3_DELUXE_SPEC_ALPHA_MIN: f32   = 0.04;
+
 // Procedural caustics temporarily disabled until replaced with a higher-fidelity implementation.
 const Q3_CAUSTICS_ENABLED: bool = false;
 
@@ -261,20 +269,21 @@ const Q3_WAVE_SQUARE: u32 = 3u;
 const Q3_WAVE_SAWTOOTH: u32 = 4u;
 const Q3_WAVE_INVERSE_SAWTOOTH: u32 = 5u;
 
+const Q3_PI: f32 = 3.14159265359;
 const TAU: f32 = 6.28318530718;
 
 @if(BINDLESS) {
 struct Q3EnhancedBindings {
-    params: u32,          // 100
-    layer0_texture: u32,  // 101
-    layer0_sampler: u32,  // 102
-    layer1_texture: u32,  // 103
-    layer1_sampler: u32,  // 104
-    layer2_texture: u32,  // 105
-    layer2_sampler: u32,  // 106
-    ceiling_texture: u32, // 107
-    _pad_108: u32,        // 108 (unused)
-    height_texture: u32,  // 109
+    params: u32,            // 100
+    layer0_texture: u32,    // 101
+    layer0_sampler: u32,    // 102
+    layer1_texture: u32,    // 103
+    layer1_sampler: u32,    // 104
+    layer2_texture: u32,    // 105
+    layer2_sampler: u32,    // 106
+    ceiling_texture: u32,   // 107
+    deluxemap_texture: u32, // 108
+    height_texture: u32,    // 109
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100)
@@ -302,6 +311,8 @@ var q3_layer2_texture: texture_2d<f32>;
 var q3_layer2_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(107)
 var q3_ceiling_texture: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(108)
+var q3_deluxemap_texture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(109)
 var q3_height_texture: texture_2d<f32>;
 }
@@ -1466,6 +1477,104 @@ fn q3_pom_uv_offset(
     return clamp(final_uv - uv, vec2<f32>(-0.04), vec2<f32>(0.04));
 }
 
+// #9 Samples the baked directional deluxemap atlas page using the mesh's lightmap UV rect.
+@if((!PREPASS_PIPELINE || DEFERRED_PREPASS) && LIGHTMAP)
+fn q3_sample_deluxemap(uv_lm: vec2<f32>, instance_index: u32) -> vec4<f32> {
+    let packed_uv_rect = mesh[instance_index].lightmap_uv_rect;
+    let uv_rect = vec4<f32>(
+        unpack2x16unorm(packed_uv_rect.x),
+        unpack2x16unorm(packed_uv_rect.y),
+    );
+    let page_uv = mix(uv_rect.xy, uv_rect.zw, uv_lm);
+@if(BINDLESS)
+    let deluxe_tex = bindless_textures_2d[q3_indices[q3_slot].deluxemap_texture];
+@else
+    let deluxe_tex = q3_deluxemap_texture;
+@if(BINDLESS)
+    let deluxe_samp = bindless_samplers_filtering[material_indices[q3_slot].base_color_sampler];
+@else
+    let deluxe_samp = pbr_bindings::base_color_sampler;
+    let dims = max(vec2<f32>(textureDimensions(deluxe_tex)), vec2<f32>(1.0));
+    let half_px = vec2<f32>(0.5) / dims;
+    let safe_uv = clamp(page_uv, half_px, vec2<f32>(1.0) - half_px);
+    return textureSampleLevel(deluxe_tex, deluxe_samp, safe_uv, 0.0);
+}
+
+// #9 Zero-flat-shift normal-difference diffuse modulation (CPU mirror: `deluxemap_diffuse_mod`).
+// Equals exactly `1.0` whenever `n_detail == n_geom`, preserving Q3Map2's baked wall brightness
+// and shadow shapes while unlocking crisp grazing normal-map relief on brick/stone/bunkers.
+fn q3_deluxemap_diffuse_mod(
+    n_geom: vec3<f32>,
+    n_detail: vec3<f32>,
+    light_dir: vec3<f32>,
+    directionality: f32,
+) -> f32 {
+    let ndotl_geom = max(dot(n_geom, light_dir), 0.0);
+    let ndotl_detail = max(dot(n_detail, light_dir), 0.0);
+    return clamp(
+        1.0 + Q3_DELUXE_DIFFUSE_K * directionality * (ndotl_detail - ndotl_geom),
+        Q3_DELUXE_DIFFUSE_MIN,
+        Q3_DELUXE_DIFFUSE_MAX,
+    );
+}
+
+// #9 Physically-based Cook-Torrance GGX specular lobe driven by baked directional lightmap
+// radiance (CPU mirror: `deluxemap_ggx_specular`). Keeps rough rock/sand matte while giving
+// metallic girders and wet stone realistic specular highlights from baked indoor/outdoor lights.
+fn q3_deluxemap_ggx_specular(
+    n_detail: vec3<f32>,
+    view_dir: vec3<f32>,
+    light_dir: vec3<f32>,
+    lightmap_irradiance: vec3<f32>,
+    directionality: f32,
+    perceptual_roughness: f32,
+    metallic: f32,
+    base_color: vec3<f32>,
+    reflectance: vec3<f32>,
+) -> vec3<f32> {
+    let d = clamp(directionality, 0.0, 1.0);
+    if d <= 1e-4 {
+        return vec3<f32>(0.0);
+    }
+    let ndotl = max(dot(n_detail, light_dir), 0.0);
+    if ndotl <= 1e-4 {
+        return vec3<f32>(0.0);
+    }
+    let ndotv = max(dot(n_detail, view_dir), 1e-4);
+    let h = q3_safe_normalize(light_dir + view_dir, n_detail);
+    let ndoth = max(dot(n_detail, h), 0.0);
+    let vdoth = max(dot(view_dir, h), 0.0);
+
+    let rough = clamp(perceptual_roughness, 0.089, 1.0);
+    let alpha = max(rough * rough, Q3_DELUXE_SPEC_ALPHA_MIN);
+    let alpha2 = alpha * alpha;
+
+    // Trowbridge-Reitz GGX normal distribution.
+    let denom = ndoth * ndoth * (alpha2 - 1.0) + 1.0;
+    let ndf = alpha2 / max(Q3_PI * denom * denom, 1e-6);
+
+    // Height-correlated Smith-GGX visibility term.
+    let ggx_v = ndotl * sqrt(ndotv * ndotv * (1.0 - alpha2) + alpha2);
+    let ggx_l = ndotv * sqrt(ndotl * ndotl * (1.0 - alpha2) + alpha2);
+    let vis = 0.5 / max(ggx_v + ggx_l, 1e-5);
+
+    // Schlick Fresnel matching Bevy's dielectric F0 = 0.16 * reflectance^2.
+    let m = clamp(metallic, 0.0, 1.0);
+    let f0_dielectric = 0.16 * reflectance * reflectance;
+    let f0 = mix(f0_dielectric, max(base_color, vec3<f32>(0.0)), m);
+    let one_minus_vh = clamp(1.0 - vdoth, 0.0, 1.0);
+    let om2 = one_minus_vh * one_minus_vh;
+    let fresnel = f0 + (vec3<f32>(1.0) - f0) * (om2 * om2 * one_minus_vh);
+
+    // Gently damp dielectric sheen on very rough stone/sand so matte rock stays matte.
+    let matte_damp = 1.0 - smoothstep(0.78, 0.96, rough) * 0.65 * (1.0 - m);
+
+    let radiance = max(lightmap_irradiance, vec3<f32>(0.0))
+        * (d * Q3_PI * Q3_DELUXE_SPEC_SCALE);
+    let raw_spec = radiance * fresnel * (ndf * vis * ndotl * matte_damp);
+    return min(raw_spec, radiance * 2.5);
+}
+
 @if(!PREPASS_PIPELINE || DEFERRED_PREPASS)
 @fragment
 fn fragment(
@@ -2222,6 +2331,40 @@ fn fragment(
         );
     }
 
+    // #9 Directional BSP deluxemap: zero-flat-shift normal-difference diffuse modulation and
+    // baked-light GGX specular on lightmapped world geometry (100% bypassed in Classic preset
+    // where `is_pbr_lit == false`).
+    var deluxe_spec = vec3<f32>(0.0);
+@if(LIGHTMAP) {
+    if is_pbr_lit
+        && ((*q3).flags & (Q3_FLAG_HAS_LIGHTMAP | Q3_FLAG_IS_WATER | Q3_FLAG_IS_GLASS | Q3_FLAG_FULLBRIGHT | Q3_FLAG_VERTEX_LIGHT)) == Q3_FLAG_HAS_LIGHTMAP
+        && ((*q3).exp_info.w & Q3_DELUXE_ACTIVE) != 0u
+    {
+        let deluxe = q3_sample_deluxemap(uv_lm, in.instance_index);
+        let deluxe_d = clamp(deluxe.a, 0.0, 1.0);
+        if deluxe_d > 1e-4 {
+            let n_geom = q3_safe_normalize(pbr_input.world_normal, vec3<f32>(0.0, 1.0, 0.0));
+            let n_detail = q3_safe_normalize(pbr_input.N, n_geom);
+            let light_dir = q3_safe_normalize(deluxe.rgb * 2.0 - vec3<f32>(1.0), n_geom);
+            let base_lm = pbr_input.lightmap_light;
+            pbr_input.lightmap_light = base_lm
+                * q3_deluxemap_diffuse_mod(n_geom, n_detail, light_dir, deluxe_d);
+            let view_dir = q3_safe_normalize(pbr_input.V, n_detail);
+            deluxe_spec = q3_deluxemap_ggx_specular(
+                n_detail,
+                view_dir,
+                light_dir,
+                base_lm,
+                deluxe_d,
+                pbr_input.material.perceptual_roughness,
+                pbr_input.material.metallic,
+                pbr_input.material.base_color.rgb,
+                pbr_input.material.reflectance,
+            ) * pbr_input.specular_occlusion;
+        }
+    }
+}
+
     if ((*q3).flags & Q3_FLAG_BASE_INVERT_FILTER) != 0u {
         let src_gamma = clamp(q3_srgb_encode(pbr_input.material.base_color.rgb), vec3<f32>(0.0), vec3<f32>(1.0));
         pbr_input.material.base_color = vec4<f32>(
@@ -2245,6 +2388,14 @@ fn fragment(
 
     apply_decals(&pbr_input);
 
+@if(PREPASS_PIPELINE) {
+    if any(deluxe_spec > vec3<f32>(0.0)) {
+        pbr_input.material.emissive = vec4<f32>(
+            pbr_input.material.emissive.rgb + deluxe_spec * view.exposure,
+            pbr_input.material.emissive.a,
+        );
+    }
+}
 @if(PREPASS_PIPELINE)
     let out = deferred_output(in, pbr_input);
 @if(!PREPASS_PIPELINE)
@@ -2252,6 +2403,12 @@ fn fragment(
 @if(!PREPASS_PIPELINE)
     if is_pbr_lit {
         out.color = apply_pbr_lighting(pbr_input);
+        if any(deluxe_spec > vec3<f32>(0.0)) {
+            out.color = vec4<f32>(
+                out.color.rgb + deluxe_spec * view.exposure,
+                out.color.a,
+            );
+        }
         if use_lg_irradiance {
             let lg_diffuse_color =
                 pbr_input.material.base_color.rgb * (1.0 - pbr_input.material.metallic);
