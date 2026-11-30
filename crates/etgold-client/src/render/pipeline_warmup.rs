@@ -625,11 +625,11 @@ pub fn prepare_canonical_pipeline_warmup_system(
         RenderLayers::layer(SKY_MAIN_LAYER),
     ));
 
-    // Merged depth-only sun shadow caster warmup proxy.
+    // Merged depth-only sun shadow caster warmup proxy (matches two-sided `SunShadowCasterBatch`).
     let shadow_mesh = state.shadow_mesh(&mut meshes);
     let shadow_mat = std_materials.add(StandardMaterial {
-        cull_mode: Some(bevy::render::render_resource::Face::Back),
-        double_sided: false,
+        cull_mode: None,
+        double_sided: true,
         unlit: true,
         ..default()
     });
