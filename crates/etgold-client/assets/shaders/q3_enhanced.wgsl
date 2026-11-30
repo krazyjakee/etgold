@@ -1450,19 +1450,37 @@ fn q3_micro_detail(
     return Q3MicroDetail(n_acc * amp_n, h_acc * amp_r, h_acc * amp_a);
 }
 
-// #194 Animated concentric raindrop ripples in world XZ space.
-fn q3_rain_ripples(world_xz: vec2<f32>, time_sec: f32) -> vec2<f32> {
-    let cell_coord = world_xz * 0.045;
-    let cell = floor(cell_coord);
-    let local = fract(cell_coord) - vec2<f32>(0.5);
-    let h = q3_hash21(cell);
-    let phase = fract(time_sec * 1.35 + h * 7.13);
-    let center = (vec2<f32>(q3_hash21(cell + vec2<f32>(13.1, 7.7)), q3_hash21(cell + vec2<f32>(3.7, 19.3))) - vec2<f32>(0.5)) * 0.45;
+// #194 Single rotated grid layer for concentric raindrop ripples in world XZ space.
+fn q3_rain_ripple_layer(p: vec2<f32>, time_sec: f32, speed: f32, seed: vec2<f32>) -> vec2<f32> {
+    let cell = floor(p);
+    let local = fract(p) - vec2<f32>(0.5);
+    let h = q3_hash21(cell + seed);
+    if h < 0.32 {
+        return vec2<f32>(0.0);
+    }
+    let phase = fract(time_sec * speed + h * 7.13);
+    let center = (vec2<f32>(
+        q3_hash21(cell + seed + vec2<f32>(13.1, 7.7)),
+        q3_hash21(cell + seed + vec2<f32>(3.7, 19.3)),
+    ) - vec2<f32>(0.5)) * 0.54;
     let dvec = local - center;
     let dist = length(dvec);
     let ring = sin((dist - phase * 0.45) * 42.0) * exp(-dist * 7.5) * (1.0 - phase) * smoothstep(0.0, 0.12, phase);
     let dir = select(vec2<f32>(0.0), dvec / max(dist, 1e-4), dist > 1e-4);
-    return dir * ring * 0.16;
+    return dir * ring;
+}
+
+// #194 Animated concentric raindrop ripples in world XZ space (two rotated irrational-frequency
+// layers break up axis-aligned rows of synchronized rings).
+fn q3_rain_ripples(world_xz: vec2<f32>, time_sec: f32) -> vec2<f32> {
+    let p0 = world_xz * 0.043;
+    let r0 = q3_rain_ripple_layer(p0, time_sec, 1.32, vec2<f32>(0.0, 0.0));
+    let rot = mat2x2<f32>(0.8, -0.6, 0.6, 0.8);
+    let p1 = (rot * world_xz) * 0.061 + vec2<f32>(17.3, 9.1);
+    let r1_rot = q3_rain_ripple_layer(p1, time_sec, 1.57, vec2<f32>(41.7, 23.9));
+    // Rotate the second layer's tangent gradient back into world XZ space.
+    let r1 = vec2<f32>(r1_rot.x * 0.8 + r1_rot.y * 0.6, -r1_rot.x * 0.6 + r1_rot.y * 0.8);
+    return (r0 + r1 * 0.82) * 0.14;
 }
 
 // #196 Procedural sunlit underwater caustics pattern in world space.
@@ -2081,12 +2099,16 @@ fn fragment(
     // (normalized inside `q3_ext_gen` only when specular/normalzfade actually needs it).
     let pos_et = q3_bevy_to_et(in.world_position.xyz);
     let n_et = q3_bevy_to_et(in.world_normal);
+    var base_env_uv = vec2<f32>(0.0);
+    let base_is_env = ((*q3).flags & Q3_FLAG_BASE_TCGEN_ENV) != 0u;
 @if(VERTEX_UVS_A) {
     uv0 = in.uv;
-    if ((*q3).flags & Q3_FLAG_BASE_TCGEN_ENV) != 0u {
-        in.uv = env_uv;
-    }
-    if ((*q3).flags & Q3_FLAG_HAS_TC_MOD) != 0u {
+    if base_is_env {
+        base_env_uv = env_uv;
+        if ((*q3).flags & Q3_FLAG_HAS_TC_MOD) != 0u {
+            base_env_uv = apply_q3_tcmod(base_env_uv, time_sec);
+        }
+    } else if ((*q3).flags & Q3_FLAG_HAS_TC_MOD) != 0u {
         let base_ext = (*q3).stage_ext[0].modes.x;
         if (base_ext & Q3_EXT_TCGEN_LIGHTMAP) != 0u {
             in.uv = uv_lm;
@@ -2180,7 +2202,41 @@ fn fragment(
         }
     }
 
+    // Multi-stage `tcGen environment` base stages (e.g. `road_puddle1`, `metal_wet1`) keep
+    // `in.uv = uv0` so normal, roughness, and occlusion maps sample in mesh UV space matching
+    // adjacent brushes, while Stage 0's environment map samples separately at `base_env_uv`.
+    var base_env_texel = vec4<f32>(1.0);
+    var has_base_env_sample = false;
+@if(VERTEX_UVS_A) {
+    if base_is_env {
+@if(BINDLESS)
+        let env_pbr_mat = &pbr_bindings::material_array[material_indices[q3_slot].material];
+@else
+        let env_pbr_mat = &pbr_bindings::material;
+        if ((*env_pbr_mat).flags & pbr_types::STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT) != 0u {
+            let env_tx_uv = ((*env_pbr_mat).uv_transform * vec3<f32>(base_env_uv, 1.0)).xy;
+@if(BINDLESS)
+            let env_base_tex = bindless_textures_2d[material_indices[q3_slot].base_color_texture];
+@else
+            let env_base_tex = pbr_bindings::base_color_texture;
+@if(BINDLESS)
+            let env_base_samp = bindless_samplers_filtering[material_indices[q3_slot].base_color_sampler];
+@else
+            let env_base_samp = pbr_bindings::base_color_sampler;
+            base_env_texel = textureSampleBias(env_base_tex, env_base_samp, env_tx_uv, view.mip_bias);
+            has_base_env_sample = true;
+        }
+    }
+}
+
     var pbr_input = pbr_input_from_standard_material(in, is_front);
+    if has_base_env_sample {
+@if(BINDLESS)
+        let env_mat_tint = pbr_bindings::material_array[material_indices[q3_slot].material].base_color;
+@else
+        let env_mat_tint = pbr_bindings::material.base_color;
+        pbr_input.material.base_color = env_mat_tint * base_env_texel;
+    }
 
 @if(Q3_DISTANCE_CULL || MAY_DISCARD) {
     if culled {
@@ -3687,10 +3743,7 @@ fn fragment(
 @if(VERTEX_UVS_A) {
         base_uv = in.uv;
 }
-        if ((*q3).flags & Q3_FLAG_BASE_TCGEN_ENV) != 0u {
-            base_uv = q3_environment_uv(in.world_position.xyz, in.world_normal);
-        }
-        if ((*q3).flags & Q3_FLAG_HAS_TC_MOD) != 0u {
+        if ((*q3).flags & Q3_FLAG_BASE_TCGEN_ENV) == 0u && ((*q3).flags & Q3_FLAG_HAS_TC_MOD) != 0u {
             let base_ext = (*q3).stage_ext[0].modes.x;
 @if(VERTEX_UVS_B) {
             if (base_ext & Q3_EXT_TCGEN_LIGHTMAP) != 0u {

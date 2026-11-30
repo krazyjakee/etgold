@@ -572,16 +572,12 @@ fn should_skip_ceiling_shader(
     }
 
     if let Some(def) = shaders.and_then(|lib| lib.get(&sh.name)) {
-        if def.is_sky()
+        return def.is_sky()
             || def.is_nodraw()
             || def.polygon_offset
             || def.pbr_hint.is_water
             || def.pbr_hint.is_glass
-            || crate::render::material::map_alpha_mode(def) != AlphaMode::Opaque
-        {
-            return true;
-        }
-        return false;
+            || crate::render::material::map_alpha_mode(def) != AlphaMode::Opaque;
     }
 
     // Fallback when no ShaderLibrary is provided (or shader is unscripted): allow solid brushwork
@@ -591,9 +587,9 @@ fn should_skip_ceiling_shader(
     if non_solid_non_roof {
         return true;
     }
-    if (sh.surface_flags & SURF_NONSOLID) != 0
-        || (sh.content_flags & CONTENTS_DETAIL_OR_TRANS) != 0 && (sh.content_flags & CONTENTS_SOLID) == 0
-    {
+    let detail_or_trans_only = (sh.content_flags & CONTENTS_DETAIL_OR_TRANS) != 0
+        && (sh.content_flags & CONTENTS_SOLID) == 0;
+    if (sh.surface_flags & SURF_NONSOLID) != 0 || detail_or_trans_only {
         const SKIP_TOKENS: [&str; 22] = [
             "foliage", "leaf", "leaves", "branch", "pine", "tree", "bush", "grass", "plant",
             "fern", "vine", "decal", "sfx", "effect", "flare", "beam", "corona", "glass", "window",
@@ -2932,6 +2928,71 @@ mod tests {
             let spawner = q.single(app.world()).expect("snow emitter");
             assert_eq!(spawner.settings, SpawnerSettings::rate(railgun_rate.into()));
         }
+    }
+
+    #[test]
+    fn sky_ceiling_map_includes_opaque_trans_roofs_and_skips_foliage_and_pole_caps() {
+        let mut bsp = minimal_bsp_with_roof_and_courtyard();
+        // Change the bunker roof shader to an opaque `surfaceparm trans` wooden shed roof
+        // (`CONTENTS_TRANSLUCENT`, no `CONTENTS_SOLID`), matching Radar's barn brushwork.
+        bsp.shaders[0] = BspShader {
+            name: "textures/radar/wood_roof_trans".to_owned(),
+            surface_flags: 0,
+            content_flags: CONTENTS_DETAIL_OR_TRANS,
+        };
+        // Add a tiny 12x12 lamppost cap at Z = 200 in the outdoor courtyard (ET 200, 200).
+        let cap_v = bsp.draw_verts.len() as i32;
+        for (x, y) in [
+            (194.0, 194.0),
+            (206.0, 194.0),
+            (206.0, 206.0),
+            (194.0, 206.0),
+        ] {
+            bsp.draw_verts.push(BspDrawVert {
+                position: glam::Vec3::new(x, y, 200.0),
+                uv0: glam::Vec2::ZERO,
+                uv1: glam::Vec2::ZERO,
+                normal: glam::Vec3::Z,
+                color: [255; 4],
+            });
+        }
+        let cap_idx = bsp.draw_indexes.len() as i32;
+        bsp.draw_indexes.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+        bsp.faces.push(BspFace {
+            shader_num: 0,
+            fog_num: -1,
+            face_type: FaceType::Planar,
+            first_vert: cap_v,
+            num_verts: 4,
+            first_index: cap_idx,
+            num_indexes: 6,
+            lightmap_num: -1,
+            lightmap_x: 0,
+            lightmap_y: 0,
+            lightmap_width: 0,
+            lightmap_height: 0,
+            lightmap_origin: glam::Vec3::ZERO,
+            lightmap_vecs: [glam::Vec3::X, glam::Vec3::Y, glam::Vec3::Z],
+            patch_width: 0,
+            patch_height: 0,
+        });
+
+        let mut shaders = ShaderLibrary::new();
+        shaders.add_script(
+            r#"
+            textures/radar/wood_roof_trans
+            {
+                surfaceparm trans
+                implicitMap textures/wood/wood_m05a.tga
+            }
+            "#,
+        );
+        let map = SkyCeilingMap::from_bsp_with_shaders(&bsp, Some(&shaders), 16.0);
+
+        // Opaque `surfaceparm trans` roof must shelter the barn interior at ET (64, 64, 48).
+        assert!(map.is_sheltered(et_pos_to_bevy(glam::Vec3::new(64.0, 64.0, 48.0))));
+        // Tiny 12x12 pole cap at Z = 200 must NOT turn the courtyard into a sheltered room.
+        assert!(!map.is_sheltered(et_pos_to_bevy(glam::Vec3::new(200.0, 200.0, 48.0))));
     }
 }
 

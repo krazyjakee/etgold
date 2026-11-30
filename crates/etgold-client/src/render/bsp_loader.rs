@@ -3867,28 +3867,34 @@ pub fn load_shader_textures<S: ImageSink + ?Sized>(
                 def.pbr_hint.metallic,
                 def.pbr_hint.material_class,
             );
+            // Multi-stage `tcGen environment` coat shaders (e.g. `textures/radar/road_puddle1`,
+            // `road_bigpuddle`, `metal_wet1`) bind the blurry sky envmap in Stage 0 and the real
+            // surface texture in a later stage. Derive procedural normal/roughness/AO/height maps
+            // from `primary_material_texture` so puddle/wet brushes keep the asphalt/metal grain
+            // of neighbouring brushes instead of turning mirror-flat from `envmap_radar.tga`.
+            let pbr_source_path = def.primary_material_texture().unwrap_or(diffuse_path);
             // On a diffuse cache hit, decode the source once for every missing PBR map (#211).
             let shared_source;
             let source = match diffuse_rgba.as_deref() {
-                Some(rgba) => Some(rgba),
-                None if texture_cache.pbr_maps_missing_for_class(
-                    diffuse_path,
+                Some(rgba) if pbr_source_path == diffuse_path => Some(rgba),
+                _ if texture_cache.pbr_maps_missing_for_class(
+                    pbr_source_path,
                     base_roughness,
                     metallic,
                     material_class,
                     want_height,
                 ) =>
                 {
-                    shared_source = texture_cache.decode_pbr_source(vfs, diffuse_path);
+                    shared_source = texture_cache.decode_pbr_source(vfs, pbr_source_path);
                     shared_source.as_ref()
                 }
-                None => None,
+                _ => None,
             };
             let shared_pyramid = source.map(MultiscaleLuma::from_diffuse);
             let n = texture_cache.load_or_generate_normal_with_pyramid(
                 vfs,
                 images,
-                diffuse_path,
+                pbr_source_path,
                 source,
                 shared_pyramid.as_ref(),
                 material_class,

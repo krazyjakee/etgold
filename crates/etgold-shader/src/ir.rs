@@ -749,6 +749,20 @@ impl ShaderDef {
             .or(self.editor_image.as_deref())
     }
 
+    /// Returns the primary material surface texture path, skipping `$lightmap` and
+    /// `tcGen environment` reflection stages (e.g. `envmap_radar.tga`) so PBR classification and
+    /// procedural normal/roughness generation inspect the actual surface texture
+    /// (`road_puddle1.tga`, `metal_ref1.tga`, `snow_var01_big.tga`).
+    #[must_use]
+    pub fn primary_material_texture(&self) -> Option<&str> {
+        self.stages
+            .iter()
+            .filter(|s| !matches!(s.tc_gen, TcGen::Environment))
+            .find_map(|s| s.map.as_ref().and_then(MapSource::primary_texture))
+            .or(self.editor_image.as_deref())
+            .or_else(|| self.primary_diffuse_texture())
+    }
+
     /// Returns the first `videoMap` RoQ path referenced by this shader, if any.
     #[must_use]
     pub fn first_video_map(&self) -> Option<&str> {
