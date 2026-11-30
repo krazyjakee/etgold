@@ -725,6 +725,9 @@ if [[ -n "$SITE_DIR" ]]; then
     rm -f "$DEST"/*.webp
   fi
   cp "$OUT/web"/*.webp "$OUT/web/gallery.json" "$DEST/"
+  if [[ -f "$SITE_DIR/index.html" && -f "$ROOT_DIR/scripts/gallery/stamp_site_hashes.py" ]]; then
+    python3 "$ROOT_DIR/scripts/gallery/stamp_site_hashes.py" "$SITE_DIR"
+  fi
 fi
 
 if (( FAILURES > 0 )); then
