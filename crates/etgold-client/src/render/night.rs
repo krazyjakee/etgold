@@ -32,17 +32,21 @@ use bevy::render::extract_component::{
     ComponentUniforms, DynamicUniformIndex, ExtractComponent, ExtractComponentPlugin,
     UniformComponentPlugin,
 };
-use bevy::render::render_resource::binding_types::{sampler, texture_2d, uniform_buffer};
+use bevy::render::render_resource::binding_types::{
+    sampler, texture_2d, texture_depth_2d, texture_depth_2d_multisampled, uniform_buffer,
+};
 use bevy::render::render_resource::{
     BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BufferId,
     CachedRenderPipelineId, ColorTargetState, ColorWrites, FilterMode, FragmentState, Operations,
     PipelineCache, RenderPassColorAttachment, RenderPassDescriptor, RenderPipelineDescriptor,
     Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages, ShaderType,
     SpecializedRenderPipeline, SpecializedRenderPipelines, TextureFormat, TextureSampleType,
-    TextureViewId,
+    TextureUsages, TextureViewId,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
-use bevy::render::view::{ExtractedView, ViewTarget};
+use bevy::render::view::{
+    ExtractedView, Msaa, ViewDepthStencilTexture, ViewTarget, prepare_view_targets,
+};
 use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems};
 
 use super::bsp_loader::{LoadedMapAssets, PvsCluster};
@@ -67,10 +71,10 @@ pub const NIGHT_LIGHTING_EPSILON: f32 = 0.02;
 
 /// User-facing (`r_bloomIntensity` scale) bloom intensity at full night: only HDR > 1.0 lamp
 /// cores and lit windows bloom (threshold from [`super::presets::make_bloom`]).
-pub const NIGHT_BLOOM_INTENSITY: f32 = 0.42;
+pub const NIGHT_BLOOM_INTENSITY: f32 = 0.22;
 
 /// Extra corona core HDR gain at full night (`flares::CORONA_HDR_GAIN * (1 + amount * k)`).
-pub const NIGHT_CORONA_BOOST: f32 = 6.5;
+pub const NIGHT_CORONA_BOOST: f32 = 1.5;
 
 /// Maximum Purkinje (scotopic) colour drain in moonlit areas at full night.
 pub const NIGHT_PURKINJE_STRENGTH: f32 = 0.72;
@@ -85,16 +89,16 @@ pub const NIGHT_MESOPIC_HIGH: f32 = 0.30;
 pub const MAX_NIGHT_SCATTER_LAMPS: usize = 8;
 
 /// Base in-air scattering radiance scale of a corona at full night (`sigma * I`).
-pub const NIGHT_SCATTER_STRENGTH: f32 = 0.30;
+pub const NIGHT_SCATTER_STRENGTH: f32 = 0.10;
 
 /// Extra scattering multiplier when the map has global fog (`fogvars`).
-pub const NIGHT_SCATTER_FOG_BOOST: f32 = 1.6;
+pub const NIGHT_SCATTER_FOG_BOOST: f32 = 1.3;
 
 /// Coronas farther than this (Quake units) never contribute in-air scattering.
 pub const NIGHT_SCATTER_MAX_DIST: f32 = 3000.0;
 
 /// Soft cap of the summed lamp glow (linear HDR) so a lamp at the eye never floods the frame.
-pub const NIGHT_SCATTER_CAP: f32 = 0.85;
+pub const NIGHT_SCATTER_CAP: f32 = 0.30;
 
 /// Maximum dimming of the moonlit midrange (pre-tonemap luminance ~`0.06..0.15`) at full night.
 pub const NIGHT_MOONLIT_DIM: f32 = 0.20;
@@ -411,7 +415,7 @@ pub struct NightLightingPost {
     pub params: Vec4,
     /// `rgb` = luminance-normalized moonlight tint, `a` = moonlit midrange dimming.
     pub moon_tint: Vec4,
-    /// `x` = `tan(fov_x / 2)`, `y` = `tan(fov_y / 2)`, `z` = glow soft cap.
+    /// `x` = `tan(fov_x / 2)`, `y` = `tan(fov_y / 2)`, `z` = glow soft cap, `w` = near plane.
     pub proj: Vec4,
     /// `xyz` = lamp view-space position (Bevy units), `w` = minimum ray distance.
     pub lamp_pos: [Vec4; MAX_NIGHT_SCATTER_LAMPS],
@@ -451,7 +455,8 @@ pub struct ScatterLamp {
     pub radius: f32,
 }
 
-/// Builds the post-process uniform for a camera at `cam` with vertical FOV `fov_y` / `aspect`.
+/// Builds the post-process uniform for a camera at `cam` with vertical FOV `fov_y` / `aspect`
+/// and perspective `near` plane (used to linearize the reverse-Z scene depth).
 /// Lamps are ranked by `radiance / distance`; at most [`MAX_NIGHT_SCATTER_LAMPS`] are kept.
 #[must_use]
 pub fn build_night_lighting_post(
@@ -460,6 +465,7 @@ pub fn build_night_lighting_post(
     cam: &GlobalTransform,
     fov_y: f32,
     aspect: f32,
+    near: f32,
     lamps: &mut Vec<ScatterLamp>,
 ) -> NightLightingPost {
     let amount = amount.clamp(0.0, 1.0);
@@ -494,7 +500,16 @@ pub fn build_night_lighting_post(
             lamps.len() as f32,
         ),
         moon_tint: normalized_moon_tint().extend(NIGHT_MOONLIT_DIM * amount),
-        proj: Vec4::new(tan_x, tan_y, NIGHT_SCATTER_CAP, 0.0),
+        proj: Vec4::new(
+            tan_x,
+            tan_y,
+            NIGHT_SCATTER_CAP,
+            if near.is_finite() {
+                near.max(1e-3)
+            } else {
+                0.1
+            },
+        ),
         lamp_pos,
         lamp_col,
     }
@@ -537,9 +552,9 @@ pub fn sync_night_lighting_post_system(
             }
             continue;
         }
-        let (fov_y, aspect) = match projection {
-            Projection::Perspective(p) => (p.fov, p.aspect_ratio),
-            _ => (std::f32::consts::FRAC_PI_2, 1.0),
+        let (fov_y, aspect, near) = match projection {
+            Projection::Perspective(p) => (p.fov, p.aspect_ratio, p.near),
+            _ => (std::f32::consts::FRAC_PI_2, 1.0, 0.1),
         };
         lamps.clear();
         for (flare, layers) in &flares {
@@ -557,7 +572,8 @@ pub fn sync_night_lighting_post_system(
                 radius: 4.0 + 3.0 * scale,
             });
         }
-        let next = build_night_lighting_post(amount, fog_scale, cam, fov_y, aspect, &mut lamps);
+        let next =
+            build_night_lighting_post(amount, fog_scale, cam, fov_y, aspect, near, &mut lamps);
         match current {
             Some(mut cur) => {
                 if *cur != next {
@@ -604,6 +620,13 @@ impl Plugin for NightLightingPlugin {
             .add_systems(RenderStartup, init_night_lighting_pipeline)
             .add_systems(
                 Render,
+                configure_night_lighting_depth_usage
+                    .after(prepare_view_targets)
+                    .in_set(RenderSystems::PrepareViews)
+                    .ambiguous_with(RenderSystems::PrepareViews),
+            )
+            .add_systems(
+                Render,
                 prepare_night_lighting_pipelines.in_set(RenderSystems::Prepare),
             )
             .add_systems(
@@ -619,7 +642,10 @@ impl Plugin for NightLightingPlugin {
 /// Render-world pipeline resources of the night lighting pass.
 #[derive(Resource)]
 pub struct NightLightingPipeline {
+    /// Layout with a single-sample scene depth texture.
     layout: BindGroupLayoutDescriptor,
+    /// Layout with a multisampled (MSAA) scene depth texture.
+    layout_msaa: BindGroupLayoutDescriptor,
     sampler: Sampler,
     fullscreen_shader: FullscreenShader,
 }
@@ -637,6 +663,19 @@ fn init_night_lighting_pipeline(
                 texture_2d(TextureSampleType::Float { filterable: true }),
                 sampler(SamplerBindingType::Filtering),
                 uniform_buffer::<NightLightingPost>(true),
+                texture_depth_2d(),
+            ),
+        ),
+    );
+    let layout_msaa = BindGroupLayoutDescriptor::new(
+        "etgold_night_lighting_layout_msaa",
+        &BindGroupLayoutEntries::sequential(
+            ShaderStages::FRAGMENT,
+            (
+                texture_2d(TextureSampleType::Float { filterable: true }),
+                sampler(SamplerBindingType::Filtering),
+                uniform_buffer::<NightLightingPost>(true),
+                texture_depth_2d_multisampled(),
             ),
         ),
     );
@@ -647,23 +686,37 @@ fn init_night_lighting_pipeline(
     });
     commands.insert_resource(NightLightingPipeline {
         layout,
+        layout_msaa,
         sampler,
         fullscreen_shader: fullscreen_shader.clone(),
     });
 }
 
-impl SpecializedRenderPipeline for NightLightingPipeline {
-    type Key = TextureFormat;
+/// Night lighting pipeline key: view target format and whether the scene depth is multisampled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct NightLightingPipelineKey {
+    format: TextureFormat,
+    multisampled: bool,
+}
 
-    fn specialize(&self, format: Self::Key) -> RenderPipelineDescriptor {
+impl SpecializedRenderPipeline for NightLightingPipeline {
+    type Key = NightLightingPipelineKey;
+
+    fn specialize(&self, key: Self::Key) -> RenderPipelineDescriptor {
+        let (layout, shader_defs) = if key.multisampled {
+            (self.layout_msaa.clone(), vec!["MULTISAMPLED".into()])
+        } else {
+            (self.layout.clone(), Vec::new())
+        };
         RenderPipelineDescriptor {
             label: Some("etgold_night_lighting".into()),
-            layout: vec![self.layout.clone()],
+            layout: vec![layout],
             vertex: self.fullscreen_shader.to_vertex_state(),
             fragment: Some(FragmentState {
                 shader: NIGHT_LIGHTING_SHADER_HANDLE,
+                shader_defs,
                 targets: vec![Some(ColorTargetState {
-                    format,
+                    format: key.format,
                     blend: None,
                     write_mask: ColorWrites::ALL,
                 })],
@@ -674,22 +727,41 @@ impl SpecializedRenderPipeline for NightLightingPipeline {
     }
 }
 
-/// Per-view specialized night lighting pipeline.
+/// Per-view specialized night lighting pipeline (and whether it expects MSAA depth).
 #[derive(Component)]
-pub struct ViewNightLightingPipeline(CachedRenderPipelineId);
+pub struct ViewNightLightingPipeline(CachedRenderPipelineId, bool);
+
+/// The night pass reads the main depth texture so lamp haze stops at the first opaque surface:
+/// request `TEXTURE_BINDING` on night-lit cameras (like Bevy's depth of field).
+fn configure_night_lighting_depth_usage(
+    mut cameras: Query<&mut Camera3d, With<NightLightingPost>>,
+) {
+    for mut camera_3d in &mut cameras {
+        let mut usages = TextureUsages::from(camera_3d.depth_texture_usages);
+        if !usages.contains(TextureUsages::TEXTURE_BINDING) {
+            usages |= TextureUsages::TEXTURE_BINDING;
+            camera_3d.depth_texture_usages = usages.into();
+        }
+    }
+}
 
 fn prepare_night_lighting_pipelines(
     mut commands: Commands,
     pipeline_cache: Res<PipelineCache>,
     mut pipelines: ResMut<SpecializedRenderPipelines<NightLightingPipeline>>,
     pipeline: Res<NightLightingPipeline>,
-    views: Query<(Entity, &ExtractedView), With<NightLightingPost>>,
+    views: Query<(Entity, &ExtractedView, Option<&Msaa>), With<NightLightingPost>>,
 ) {
-    for (entity, view) in &views {
-        let id = pipelines.specialize(&pipeline_cache, &pipeline, view.target_format);
+    for (entity, view, msaa) in &views {
+        let multisampled = msaa.is_some_and(|m| *m != Msaa::Off);
+        let key = NightLightingPipelineKey {
+            format: view.target_format,
+            multisampled,
+        };
+        let id = pipelines.specialize(&pipeline_cache, &pipeline, key);
         commands
             .entity(entity)
-            .insert(ViewNightLightingPipeline(id));
+            .insert(ViewNightLightingPipeline(id, multisampled));
     }
 }
 
@@ -698,6 +770,7 @@ fn night_lighting_pass(
     view: ViewQuery<
         (
             &ViewTarget,
+            &ViewDepthStencilTexture,
             &ViewNightLightingPipeline,
             &DynamicUniformIndex<NightLightingPost>,
         ),
@@ -707,10 +780,28 @@ fn night_lighting_pass(
     pipeline_cache: Res<PipelineCache>,
     uniforms: Res<ComponentUniforms<NightLightingPost>>,
     mut ctx: RenderContext,
-    mut cached: Local<Option<(BufferId, TextureViewId, BindGroup)>>,
+    mut cached: Local<Option<(BufferId, TextureViewId, TextureViewId, BindGroup)>>,
 ) {
-    let (target, pipeline, uniform_index) = view.into_inner();
-    let Some(pipeline) = pipeline_cache.get_render_pipeline(pipeline.0) else {
+    let (target, depth, view_pipeline, uniform_index) = view.into_inner();
+    // The depth texture must be sampleable and match the specialized MSAA variant; otherwise skip
+    // the pass this frame (e.g. the frame before `TEXTURE_BINDING` takes effect).
+    let depth_texture = depth.texture();
+    if !depth_texture
+        .usage()
+        .contains(TextureUsages::TEXTURE_BINDING)
+        || (depth_texture.sample_count() > 1) != view_pipeline.1
+    {
+        return;
+    }
+    let Some(depth_view) = depth.attachment.depth_stencil_views().depth_only_view() else {
+        return;
+    };
+    let layout = if view_pipeline.1 {
+        &night_pipeline.layout_msaa
+    } else {
+        &night_pipeline.layout
+    };
+    let Some(pipeline) = pipeline_cache.get_render_pipeline(view_pipeline.0) else {
         return;
     };
     let Some(buffer) = uniforms.buffer() else {
@@ -723,18 +814,25 @@ fn night_lighting_pass(
 
     let post = target.post_process_write();
     let bind_group = match &mut *cached {
-        Some((b, t, bg)) if *b == buffer_id && *t == post.source.id() => bg,
+        Some((b, t, d, bg))
+            if *b == buffer_id && *t == post.source.id() && *d == depth_view.id() =>
+        {
+            bg
+        }
         slot => {
             let bg = ctx.render_device().create_bind_group(
                 "etgold_night_lighting_bind_group",
-                &pipeline_cache.get_bind_group_layout(&night_pipeline.layout),
+                &pipeline_cache.get_bind_group_layout(layout),
                 &BindGroupEntries::sequential((
                     post.source,
                     &night_pipeline.sampler,
                     uniform_binding,
+                    depth_view,
                 )),
             );
-            &mut slot.insert((buffer_id, post.source.id(), bg)).2
+            &mut slot
+                .insert((buffer_id, post.source.id(), depth_view.id(), bg))
+                .3
         }
     };
 
@@ -822,7 +920,7 @@ mod tests {
             radiance: Vec3::ZERO,
             radius: 6.0,
         });
-        let post = build_night_lighting_post(1.0, 1.0, &cam, 1.2, 16.0 / 9.0, &mut lamps);
+        let post = build_night_lighting_post(1.0, 1.0, &cam, 1.2, 16.0 / 9.0, 0.1, &mut lamps);
         assert_eq!(post.lamp_count(), MAX_NIGHT_SCATTER_LAMPS);
         // Nearest visible lamp first, straight ahead (`-Z` in view space).
         assert!((post.lamp_pos[0].z + 100.0).abs() < 1e-3);
@@ -832,7 +930,7 @@ mod tests {
         assert!(tint.z > tint.x, "moonlight tint is cool");
 
         let mut none = Vec::new();
-        let dark = build_night_lighting_post(0.0, 1.0, &cam, 1.2, 1.0, &mut none);
+        let dark = build_night_lighting_post(0.0, 1.0, &cam, 1.2, 1.0, 0.1, &mut none);
         assert_eq!(dark.lamp_count(), 0);
         assert_eq!(dark.purkinje(), 0.0);
     }

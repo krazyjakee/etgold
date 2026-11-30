@@ -4,7 +4,9 @@
 //
 // 1. Analytic single-scattering lamp glow: for up to 8 visible street-lamp / corona sources the
 //    closed-form integral of inverse-square in-scattered radiance along the view ray gives the
-//    soft misty halo real lamps have in night air, without volumetric shadow maps.
+//    soft misty halo real lamps have in night air, without volumetric shadow maps. The integral
+//    stops at the scene depth so the haze never draws over geometry in front of the lamp (posts,
+//    lamp housings, walls), and only the air between the eye and a surface scatters onto it.
 // 2. Mesopic / scotopic (Purkinje) vision: below the lamp-lit luminance range, colour drains
 //    toward a rod-weighted, cool blue-grey response so moonlit stone reads cold and desaturated
 //    while lamp pools keep their full warm colour.
@@ -20,7 +22,8 @@ struct NightLightingPost {
     params: vec4<f32>,
     // rgb = luminance-normalized moonlight tint, a = moonlit midrange dimming (0..1).
     moon_tint: vec4<f32>,
-    // x = tan(fov_x / 2), y = tan(fov_y / 2), z = maximum glow contribution, w = unused.
+    // x = tan(fov_x / 2), y = tan(fov_y / 2), z = maximum glow contribution,
+    // w = perspective near plane (Bevy units; infinite reverse-Z: view distance = near / depth).
     proj: vec4<f32>,
     // xyz = lamp position in view space (Bevy units), w = minimum ray distance (bulb radius).
     lamp_pos: array<vec4<f32>, 8>,
@@ -31,15 +34,20 @@ struct NightLightingPost {
 @group(0) @binding(0) var screen_texture: texture_2d<f32>;
 @group(0) @binding(1) var screen_sampler: sampler;
 @group(0) @binding(2) var<uniform> night: NightLightingPost;
+@if(MULTISAMPLED)
+@group(0) @binding(3) var depth_texture: texture_depth_multisampled_2d;
+@else
+@group(0) @binding(3) var depth_texture: texture_depth_2d;
 
 // In-scattered radiance of an isotropic point light along the view ray `dir` (unit, view space)
-// from the eye to infinity: integral of 1 / (h^2 + (t - t0)^2) dt = (pi/2 + atan(t0 / h)) / h.
-fn lamp_scatter(dir: vec3<f32>, lamp: vec4<f32>) -> f32 {
+// from the eye to the first surface at ray distance `t_max`:
+// integral_0^t_max 1 / (h^2 + (t - t0)^2) dt = (atan((t_max - t0) / h) + atan(t0 / h)) / h.
+fn lamp_scatter(dir: vec3<f32>, lamp: vec4<f32>, t_max: f32) -> f32 {
     let p = lamp.xyz;
     let t0 = dot(p, dir);
     let h2 = max(dot(p, p) - t0 * t0, lamp.w * lamp.w);
     let h = sqrt(h2);
-    return (HALF_PI + atan(t0 / h)) / h;
+    return max(atan((t_max - t0) / h) + atan(t0 / h), 0.0) / h;
 }
 
 @fragment
@@ -51,10 +59,17 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let lamp_count = min(u32(night.params.w), MAX_LAMPS);
     if lamp_count > 0u {
         let ndc = vec2<f32>(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0);
-        let dir = normalize(vec3<f32>(ndc.x * night.proj.x, ndc.y * night.proj.y, -1.0));
+        let ray = vec3<f32>(ndc.x * night.proj.x, ndc.y * night.proj.y, -1.0);
+        let dir = normalize(ray);
+        // Ray distance to the opaque surface under this pixel (reverse-Z; sky / far = 0).
+        let raw_depth = textureLoad(depth_texture, vec2<i32>(floor(in.position.xy)), 0);
+        var t_max = 1e9;
+        if raw_depth > 1e-7 {
+            t_max = max(night.proj.w, 1e-3) / raw_depth * length(ray);
+        }
         var glow = vec3<f32>(0.0);
         for (var i = 0u; i < lamp_count; i += 1u) {
-            glow += night.lamp_col[i].rgb * lamp_scatter(dir, night.lamp_pos[i]);
+            glow += night.lamp_col[i].rgb * lamp_scatter(dir, night.lamp_pos[i], t_max);
         }
         // Soft-clip so a lamp right in front of the eye never floods the frame.
         let cap = max(night.proj.z, 1e-3);

@@ -205,6 +205,7 @@ const Q3_FLAG_ALPHA_LT128: u32 = 1u << 19u;
 const Q3_FLAG_FOG_PASS: u32 = 1u << 23u;
 const Q3_FLAG_FOG_ONLY: u32 = 1u << 25u;
 const Q3_FLAG_HAS_TC_MOD: u32 = 1u << 26u;
+const Q3_FLAG_ALPHA_MASK: u32 = 1u << 27u;
 const Q3_FLAG_ADDITIVE_FOG: u32 = 1u << 29u;
 const Q3_FLAG_LAYER_COVERAGE: u32 = 1u << 30u;
 const Q3_FLAG_GLOBAL_FOG: u32 = 1u << 31u;
