@@ -1001,6 +1001,8 @@ struct Q3WaterWaveSample {
     slope: vec2<f32>,
     height: f32,
     crest: f32,
+    // Open-sea whitecap density (before lace erosion): tallest crests inside gusty wind patches.
+    whitecap: f32,
 };
 
 fn sample_water_waves(
@@ -1008,8 +1010,6 @@ fn sample_water_waves(
     time_sec: f32,
     quality: f32,
     cam_dist: f32,
-    // Open-sea whitecap density (before lace erosion): tallest crests inside gusty wind patches.
-    whitecap: f32,
     flow: vec2<f32>,
     exp_waves: bool,
     ocean: bool,
@@ -1094,15 +1094,6 @@ fn sample_water_waves(
         disp += d * (c * 0.30 / f) * dist_aa;
     }
 
-    let norm_h = clamp((height / max(weight_sum, 1e-4)) * 0.5 + 0.5, 0.0, 1.0);
-    let crest = smoothstep(0.58, 0.96, norm_h);
-    // Whitecaps only where the tallest crests coincide with a gust; calm patches stay glassy.
-    let whitecap = smoothstep(0.69, 0.86, norm_h) * smoothstep(0.54, 0.86, wind_patch) * 0.72;
-    return Q3WaterWaveSample(slope * mix(0.78, 1.15, quality), norm_h, crest, whitecap);
-}
-
-// Depth-contour shoaling swells. Wave fronts follow seabed depth isolines (which trace beaches and
-// rock outcrops) and roll toward shallow water over time, steepening and breaking into foam lines
     // Fine wind ripples riding the swell near the camera: three short crossing trains whose phase
     // is bent by drifting noise so they read as broken capillary chop rather than a regular
     // grating. Faded out well before their wavelength (5-12 units) reaches pixel size.
@@ -1127,6 +1118,15 @@ fn sample_water_waves(
         }
     }
 
+    let norm_h = clamp((height / max(weight_sum, 1e-4)) * 0.5 + 0.5, 0.0, 1.0);
+    let crest = smoothstep(0.58, 0.96, norm_h);
+    // Whitecaps only where the tallest crests coincide with a gust; calm patches stay glassy.
+    let whitecap = smoothstep(0.69, 0.86, norm_h) * smoothstep(0.54, 0.86, wind_patch) * 0.72;
+    return Q3WaterWaveSample(slope * mix(0.78, 1.15, quality), norm_h, crest, whitecap);
+}
+
+// Depth-contour shoaling swells. Wave fronts follow seabed depth isolines (which trace beaches and
+// rock outcrops) and roll toward shallow water over time, steepening and breaking into foam lines
 // as they reach land, then running up the beach as swash. `shore_dir` is the horizontal (Bevy XZ)
 // uphill direction of the seabed and `bed_slope` its gradient magnitude, both reconstructed from
 // the depth prepass (`grad_valid = 0` when that reconstruction failed).
@@ -1138,6 +1138,10 @@ struct Q3ShoreWaveSample {
     // Breaking-wave foam density before lace erosion: 1 on the bore front, decaying seaward.
     breaker: f32,
     weight: f32,
+    // Vertical depth (units) of beach currently left exposed by the receding swash.
+    retreat: f32,
+    // 1 while the swash front rushes up the beach, falling to 0 through the backwash.
+    uprush: f32,
 };
 
 fn sample_shore_waves(
@@ -1145,19 +1149,15 @@ fn sample_shore_waves(
     time_sec: f32,
     depth: f32,
     shore_dir: vec2<f32>,
-    // Vertical depth (units) of beach currently left exposed by the receding swash.
-    retreat: f32,
-    // 1 while the swash front rushes up the beach, falling to 0 through the backwash.
-    uprush: f32,
     bed_slope: f32,
+    grad_valid: f32,
     cam_dist: f32,
+    ocean: bool,
 ) -> Q3ShoreWaveSample {
     var out = Q3ShoreWaveSample(vec2<f32>(0.0), 0.5, 0.0, 0.0, 0.0, 0.0, 0.0);
     let d = max(depth, 0.0);
     let reach = 1.0 - smoothstep(70.0, 190.0, d);
-    grad_valid: f32,
     let dist_fade = 1.0 - smoothstep(1800.0, 3400.0, cam_dist);
-    ocean: bool,
     // Ponds, rivers and troughs only get a faint lapping version of the open-sea surf.
     let body = select(0.35, 1.0, ocean);
     let w_base = reach * dist_fade * body;
@@ -1206,6 +1206,7 @@ fn sample_shore_waves(
     out.slope = shore_dir * (dh * strength);
     out.height = h;
     out.crest = smoothstep(0.55, 0.92, h) * amp;
+    out.weight = amp;
 
     // Fraction of a wave period since the crest passed this point (0 on the crest, rising seaward
     // behind it). Foam peaks on the bore front with a short soft toe ahead of it and a long
@@ -1234,7 +1235,6 @@ fn sample_shore_waves(
         out.retreat = max(range * cusps * (1.0 - runup * peak) + scallop, 0.0) * reach * dist_fade;
         out.uprush = 1.0 - smoothstep(0.12, 0.55, since_arrival);
     }
-    out.weight = amp;
     return out;
 }
 
@@ -2000,6 +2000,21 @@ fn q3_hybrid_outdoor_factor(world_pos: vec3<f32>, world_normal: vec3<f32>) -> f3
     return 1.0 - dot(sheltered, taps.weights);
 }
 
+// #194 Rain exposure in [0, 1] (`1` = open to the sky, `0` = dry under a roof) of an up-facing
+// surface: the `WEATHER_EXPOSURE_MARGIN` clearance test (CPU reference: `weather_surface_exposed`
+// in `visual_lab/materials.rs`) run per `SkyCeilingMap` texel with the four *results* blended
+// bilinearly, like `q3_hybrid_outdoor_factor`. Testing one interpolated height instead puts the
+// whole wet-to-dry transition in a hairline along every roof, bridge and wall footprint, where
+// the half-wet mirror film shows as a thin bright squiggle tracing the map grid.
+fn q3_rain_exposure_factor(world_pos: vec3<f32>, world_normal: vec3<f32>) -> f32 {
+    let taps = q3_ceiling_taps(world_pos.xz);
+    let slope_tan = min(length(world_normal.xz) / max(abs(world_normal.y), 0.25), 2.5);
+    let slope_pad = slope_tan * taps.cell_span * 1.15;
+    let depth_below = taps.heights - vec4<f32>(world_pos.y + slope_pad);
+    let sheltered = smoothstep(vec4<f32>(12.0), vec4<f32>(28.0), depth_below) * taps.valid;
+    return 1.0 - dot(sheltered, taps.weights);
+}
+
 // Hybrid-sun baked-sun weight in [0, 1] from the decoded lightmap texel luminance (linear, `1.0`
 // = the stock overbright ceiling): `0` on texels holding only baked ambient / sky fill (baked
 // shadow), `1` on texels that hold baked direct sunlight. Only the latter carry sun energy the
@@ -2672,6 +2687,8 @@ fn fragment(
     var ibl_w = 1.0;
     var cached_shelter = -1.0;
     var cached_hybrid_outdoor = -1.0;
+    // Perceptual roughness the rain film took off this surface (0 when dry).
+    var rain_roughness_drop = 0.0;
     if exp_flags != 0u {
         // #192 / #18 Smooth triplanar world-space micro-detail: screen-space derivative AA +
         // multi-octave distance rolloff keep point-blank bark/rock/wall/snow surfaces crisp
@@ -2753,17 +2770,9 @@ fn fragment(
         {
             let up_mask = smoothstep(0.58, 0.85, pbr_input.N.y);
             if up_mask > 0.01 {
-                let ceil_sample = q3_sample_ceiling_smooth(in.world_position.xz);
-                let slope_tan = min(
-                    length(pbr_input.world_normal.xz) / max(abs(pbr_input.world_normal.y), 0.25),
-                    2.5,
-                );
-                let slope_pad = slope_tan * ceil_sample.z * 1.15;
-                // CPU reference: `weather_surface_exposed` / `WEATHER_EXPOSURE_MARGIN` (visual_lab/materials.rs).
-                let exposed_f = select(
-                    1.0,
-                    1.0 - smoothstep(12.0, 28.0, ceil_sample.x - in.world_position.y - slope_pad),
-                    ceil_sample.y >= 0.5,
+                let exposed_f = q3_rain_exposure_factor(
+                    in.world_position.xyz,
+                    pbr_input.world_normal,
                 );
                 if exposed_f > 0.01 {
                     let w_amt = up_mask * exposed_f * clamp((*q3).exp_params.z, 0.0, 1.0);
@@ -2776,11 +2785,14 @@ fn fragment(
                     if is_pbr_lit {
                         let puddle = smoothstep(0.42, 0.68, q3_noise2(in.world_position.xz * 0.012));
                         let target_rough = mix(0.24, 0.09, puddle);
+                        let dry_rough = pbr_input.material.perceptual_roughness;
                         pbr_input.material.perceptual_roughness = mix(
-                            pbr_input.material.perceptual_roughness,
+                            dry_rough,
                             target_rough,
                             w_amt * 0.85,
                         );
+                        rain_roughness_drop =
+                            max(dry_rough - pbr_input.material.perceptual_roughness, 0.0);
                         pbr_input.material.reflectance = mix(
                             pbr_input.material.reflectance,
                             vec3<f32>(0.72),
@@ -2959,6 +2971,10 @@ fn fragment(
     var water_scene_ndc = 0.0;
     var water_view_z = 64.0;
     var water_shore_breaker = 0.0;
+    var water_swash_retreat = 0.0;
+    var water_swash_uprush = 0.0;
+    var water_bed_slope = 0.0;
+    var water_whitecap = 0.0;
 
     if ((*q3).flags & Q3_FLAG_IS_WATER) != 0u {
         pbr_input.material.specular_transmission = 0.0;
@@ -2970,6 +2986,7 @@ fn fragment(
             // Exact optical and vertical water depth from DepthPrepass when available (resolved
             // before waves so depth-contour shore swells can roll toward land).
             var shore_grad = vec4<f32>(0.0);
+            var water_shore_active = false;
 @if(!PREPASS_PIPELINE) {
 @if(DEPTH_PREPASS) {
             water_has_exact_depth = true;
@@ -2986,6 +3003,7 @@ fn fragment(
                 if water_vert_depth < 190.0 && water_horiz_mask > 0.25 && in.world_normal.y > 0.0
                     && cam_dist < 3400.0
                 {
+                    water_shore_active = true;
                     shore_grad = q3_water_shore_gradient(in.position.xy, in.world_position.y);
                 }
             } else {
@@ -3007,6 +3025,7 @@ fn fragment(
             var ripple = ws.slope * water_horiz_mask;
             water_wave_height = ws.height;
             water_wave_crest = ws.crest * water_horiz_mask;
+            water_whitecap = select(0.0, ws.whitecap * water_horiz_mask, is_ocean_layer);
 
             if water_shore_active {
                 water_bed_slope = shore_grad.z * shore_grad.w;
@@ -3016,21 +3035,23 @@ fn fragment(
                     water_vert_depth,
                     shore_grad.xy,
                     shore_grad.z,
+                    shore_grad.w,
                     cam_dist,
+                    is_ocean_layer,
                 );
                 // Shallow, sheltered water calms the open-sea chop as shoreward swells take over.
                 ripple = ripple * (1.0 - 0.5 * sw.weight) + sw.slope * water_horiz_mask;
                 water_wave_height = mix(water_wave_height, sw.height, sw.weight * 0.5);
                 water_wave_crest = max(water_wave_crest, sw.crest * water_horiz_mask);
                 water_shore_breaker = sw.breaker * water_horiz_mask;
+                water_swash_retreat = sw.retreat * water_horiz_mask;
+                water_swash_uprush = sw.uprush;
+                // Whitecaps belong to open water; the surf zone has its own breaker foam.
+                water_whitecap *= smoothstep(24.0, 90.0, water_vert_depth);
             }
 
             // Raindrop concentric ripple rings on exposed water during rain maps (e.g. Radar).
             if (exp_flags & Q3_EXP_WEATHER_RAIN) != 0u && water_horiz_mask > 0.25 && cam_dist < 900.0 {
-    var water_swash_retreat = 0.0;
-    var water_swash_uprush = 0.0;
-    var water_bed_slope = 0.0;
-    var water_whitecap = 0.0;
                 let rain_fade = (1.0 - smoothstep(350.0, 900.0, cam_dist))
                     * clamp((*q3).exp_params.z, 0.0, 1.0)
                     * water_horiz_mask
@@ -3042,7 +3063,6 @@ fn fragment(
             let perturbed = normalize(vec3<f32>(
                 pbr_input.N.x + ripple.x,
                 select(min(pbr_input.N.y, -0.35), max(pbr_input.N.y, 0.35), pbr_input.N.y >= 0.0),
-            var water_shore_active = false;
                 pbr_input.N.z + ripple.y,
             ));
             pbr_input.N = perturbed;
@@ -3059,7 +3079,6 @@ fn fragment(
                 0.045,
                 0.30,
             );
-                    water_shore_active = true;
             pbr_input.material.reflectance = vec3<f32>(0.36);
 
             // View-angle depth estimate when the depth prepass is unavailable.
@@ -3081,7 +3100,6 @@ fn fragment(
                     refl_dir = normalize(refl_dir);
                     let ssr = q3_water_ssr(
                         in.world_position.xyz,
-            water_whitecap = select(0.0, ws.whitecap * water_horiz_mask, is_ocean_layer);
                         refl_dir,
                         in.position.xy,
                         full_size,
@@ -3090,19 +3108,13 @@ fn fragment(
                     water_ssr_col = ssr.rgb;
                     water_ssr_conf = ssr.a * water_horiz_mask;
                     pbr_input.specular_occlusion *= (1.0 - water_ssr_conf * 0.85);
-                    shore_grad.w,
                 }
-                    is_ocean_layer,
 }
                 // Zero diffuse albedo during `apply_pbr_lighting` so it produces pure shadow-mapped
                 // specular glints (sun + dynamic point lights + IBL) without double-lighting water body.
                 pbr_input.material.base_color = vec4<f32>(0.0, 0.0, 0.0, 1.0);
             }
 }
-                water_swash_retreat = sw.retreat * water_horiz_mask;
-                water_swash_uprush = sw.uprush;
-                // Whitecaps belong to open water; the surf zone has its own breaker foam.
-                water_whitecap *= smoothstep(24.0, 90.0, water_vert_depth);
 @else {
             // Fallback path when `VIEW_TRANSMISSION_TEXTURE` is unavailable: upgraded wave normals,
             // sky-matched Fresnel reflection, chromatic depth absorption, and lacy shoreline foam.
@@ -3319,10 +3331,17 @@ fn fragment(
                 // or shadowed *open-sky* lightmaps), and fade out across the roughness gate rather
                 // than switching on hard. Otherwise snow crust noise crossing roughness 0.55 on
                 // dusky outdoor snow (Fueldump) stamped pale grid-aligned "bunker bounce" blobs.
+                // The gate reads the roughness without the rain film: rain only wets what is open
+                // to the sky, so it must not switch the under-roof bounce on for rough ground
+                // where the wet and sheltered masks overlap along a roof edge.
                 let interior_w = select(1.0 - ibl_w, 1.0 - cached_shelter, cached_shelter >= 0.0);
                 let interior_gate = max(
                     smoothstep(0.05, 0.15, pbr_input.material.metallic),
-                    1.0 - smoothstep(0.45, 0.55, pbr_input.material.perceptual_roughness),
+                    1.0 - smoothstep(
+                        0.45,
+                        0.55,
+                        pbr_input.material.perceptual_roughness + rain_roughness_drop,
+                    ),
                 );
                 interior_ibl_spec = q3_interior_ibl_specular(
                     n_detail,
