@@ -29,7 +29,7 @@ pub use buffer::{CommandBuffer, MAX_CMD_BUFFER};
 pub use complete::{CompletionContext, LineCompletion, complete_line};
 pub use exec::{
     CmdContext, LOCAL_COMMANDS, MAX_COMMANDS_PER_FRAME, default_extension, execute_frame,
-    execute_string, home_game_dir, read_script, register_builtins,
+    execute_string, home_base_dir, home_game_dir, read_script, register_builtins,
 };
 pub use files::{CONFIG_HEADER, config_text, write_file_in, write_home_file};
 pub use registry::{CommandDef, CommandHandler, CommandRegistry, CompletionHook};

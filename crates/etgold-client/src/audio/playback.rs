@@ -796,15 +796,28 @@ pub fn handle_play_sound_events(
                 }
             }
             PlaySoundEvent::Global { path, volume, bus } => {
+                // Menu audio (`sound/menu/*`, `sound/music/menu_server`) bypasses mod `.sounds`
+                // scripts and loads strictly from base `etmain` assets.
+                let menu_sound = crate::audio::cache::is_menu_sound_path(path);
                 // `CG_PlayGlobalSound`: script names are buffered (`CG_SoundPlaySoundScript(..,
                 // qtrue)`), files play locally on `CHAN_AUTO`.
-                if !has_sound_extension(path) && scripts.get(path).is_some() {
+                if !menu_sound && !has_sound_extension(path) && scripts.get(path).is_some() {
                     if !buffered.push(path) {
                         tracing::debug!(script = %path, "buffered sound script queue full");
                     }
                     continue;
                 }
-                let r = resolve_sound(&scripts, path, rng.next_u32());
+                let r = if menu_sound {
+                    ResolvedSound {
+                        file: path.to_owned(),
+                        channel: None,
+                        attenuate: false,
+                        looping: false,
+                        streaming: false,
+                    }
+                } else {
+                    resolve_sound(&scripts, path, rng.next_u32())
+                };
                 let channel = r.channel.unwrap_or_default();
                 let handle = r
                     .streaming

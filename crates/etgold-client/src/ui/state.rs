@@ -84,7 +84,7 @@ impl Default for CvarStore {
         let _ = reg.register_i32("cg_fov", 90, CvarFlags::ARCHIVE);
 
         // HUD, Menu UI Scale (`0` = automatic resolution scaling) & Crosshair
-        let _ = reg.register_f32("ui_scale", 0.0, CvarFlags::ARCHIVE);
+        let _ = reg.register_f32("ui_scale", 0.0, CvarFlags::ARCHIVE | CvarFlags::PROTECTED);
         let _ = reg.register_f32("cg_hudScale", 1.0, CvarFlags::ARCHIVE);
         let _ = reg.register_i32("cg_drawCrosshair", 1, CvarFlags::ARCHIVE);
         let _ = reg.register_f32("cg_crosshairSize", 48.0, CvarFlags::ARCHIVE);
@@ -105,14 +105,14 @@ impl Default for CvarStore {
         let _ = reg.register_f32("s_sfxVolume", 0.9, CvarFlags::ARCHIVE);
         let _ = reg.register_f32("s_musicVolume", 0.45, CvarFlags::ARCHIVE);
         let _ = reg.register_f32("s_voiceVolume", 1.0, CvarFlags::ARCHIVE);
-        let _ = reg.register_f32("s_uiVolume", 0.75, CvarFlags::ARCHIVE);
+        let _ = reg.register_f32("s_uiVolume", 0.75, CvarFlags::ARCHIVE | CvarFlags::PROTECTED);
 
         // Filesystem paths & startup intro cinematic
         let _ = reg.register("fs_basepath", "", CvarFlags::ARCHIVE | CvarFlags::PROTECTED);
         let _ = reg.register("fs_homepath", "", CvarFlags::ARCHIVE | CvarFlags::PROTECTED);
         // `SYSTEMINFO`: a server's `fs_game` switches the game folder (`CL_SystemInfoChanged`).
         let _ = reg.register("fs_game", "etmain", CvarFlags::INIT | CvarFlags::SYSTEMINFO);
-        let _ = reg.register("com_introplayed", "0", CvarFlags::ARCHIVE);
+        let _ = reg.register("com_introplayed", "0", CvarFlags::ARCHIVE | CvarFlags::PROTECTED);
 
         // Renderer & BSP dev debug cvars
         let _ = reg.register_bool("r_wireframe", false, CvarFlags::CHEAT);

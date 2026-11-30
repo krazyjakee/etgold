@@ -379,11 +379,24 @@ fn read_custom_font(
     value: &str,
     vfs: Option<&MapVfsResource>,
     cvars: &etgold_cvar::CvarRegistry,
+    base_only: bool,
 ) -> Option<Vec<u8>> {
     let candidates = custom_font_candidates(value);
-    let from_vfs = vfs.and_then(|v| candidates.iter().find_map(|c| v.vfs.read_bytes(c).ok()));
+    let from_vfs = vfs.and_then(|v| {
+        candidates.iter().find_map(|c| {
+            if base_only {
+                v.vfs.read_base_bytes(c).ok()
+            } else {
+                v.vfs.read_bytes(c).ok()
+            }
+        })
+    });
     let from_fs = || {
-        let home = crate::cmd::home_game_dir(cvars);
+        let home = if base_only {
+            crate::cmd::home_base_dir(cvars)
+        } else {
+            crate::cmd::home_game_dir(cvars)
+        };
         candidates.iter().find_map(|c| {
             let p = std::path::Path::new(c);
             let path = if p.is_absolute() {
@@ -442,7 +455,7 @@ fn load_custom_fonts_system(
         .is_none_or(|p| p.0 != key.0 || p.2 != key.2)
     {
         let hud = (!key.0.is_empty())
-            .then(|| read_custom_font(&key.0, vfs, &cvars.0))
+            .then(|| read_custom_font(&key.0, vfs, &cvars.0, false))
             .flatten()
             .map(|bytes| fonts.add(Font::from_bytes(bytes)));
         if !key.0.is_empty() && hud.is_none() {
@@ -458,7 +471,7 @@ fn load_custom_fonts_system(
         .is_none_or(|p| p.1 != key.1 || p.2 != key.2)
     {
         let ui = (!key.1.is_empty())
-            .then(|| read_custom_font(&key.1, vfs, &cvars.0))
+            .then(|| read_custom_font(&key.1, vfs, &cvars.0, true))
             .flatten()
             .map(std::sync::Arc::new);
         if !key.1.is_empty() && ui.is_none() {
@@ -528,7 +541,11 @@ impl Plugin for CustomFontPlugin {
     fn build(&self, app: &mut App) {
         if let Some(mut cvars) = app.world_mut().get_resource_mut::<CvarStore>() {
             let _ = cvars.0.register("cg_customFont1", "", CvarFlags::ARCHIVE);
-            let _ = cvars.0.register("cg_customFont2", "", CvarFlags::ARCHIVE);
+            let _ = cvars.0.register(
+                "cg_customFont2",
+                "",
+                CvarFlags::ARCHIVE | CvarFlags::PROTECTED,
+            );
         }
         app.init_resource::<CustomFonts>()
             .add_systems(

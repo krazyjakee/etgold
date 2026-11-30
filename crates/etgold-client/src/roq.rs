@@ -927,6 +927,26 @@ pub fn load_roq_bytes(
     vfs: Option<&Vfs>,
     cvars: &CvarRegistry,
 ) -> Option<(String, Vec<u8>)> {
+    load_roq_bytes_with(raw, vfs, cvars, false)
+}
+
+/// Loads `.roq` bytes from base `etmain` layers and `<fs_basepath>/etmain/` only so game mods
+/// cannot override the startup intro cinematic (`video/etintro.roq`).
+#[must_use]
+pub fn load_base_roq_bytes(
+    raw: &str,
+    vfs: Option<&Vfs>,
+    cvars: &CvarRegistry,
+) -> Option<(String, Vec<u8>)> {
+    load_roq_bytes_with(raw, vfs, cvars, true)
+}
+
+fn load_roq_bytes_with(
+    raw: &str,
+    vfs: Option<&Vfs>,
+    cvars: &CvarRegistry,
+    base_only: bool,
+) -> Option<(String, Vec<u8>)> {
     let candidates = resolve_roq_candidates(raw);
     if candidates.is_empty() {
         return None;
@@ -934,7 +954,12 @@ pub fn load_roq_bytes(
 
     if let Some(vfs) = vfs {
         for cand in &candidates {
-            if let Ok(bytes) = vfs.read_bytes(cand) {
+            let read = if base_only {
+                vfs.read_base_bytes(cand)
+            } else {
+                vfs.read_bytes(cand)
+            };
+            if let Ok(bytes) = read {
                 return Some((cand.clone(), bytes));
             }
         }
@@ -944,11 +969,15 @@ pub fn load_roq_bytes(
         .get_str("fs_basepath")
         .map(str::trim)
         .filter(|p| !p.is_empty())?;
-    let fs_game = cvars
-        .get_str("fs_game")
-        .map(str::trim)
-        .filter(|g| !g.is_empty())
-        .unwrap_or("etmain");
+    let fs_game = if base_only {
+        "etmain"
+    } else {
+        cvars
+            .get_str("fs_game")
+            .map(str::trim)
+            .filter(|g| !g.is_empty())
+            .unwrap_or("etmain")
+    };
 
     let mut game_dirs = vec![fs_game];
     if !fs_game.eq_ignore_ascii_case("etmain") {
@@ -1336,8 +1365,9 @@ fn prepare_cinematic(
     raw_name: &str,
     vfs: Option<&Vfs>,
     cvars: &CvarRegistry,
+    base_only: bool,
 ) -> CinematicLoadResult {
-    let (resolved, bytes) = load_roq_bytes(raw_name, vfs, cvars)
+    let (resolved, bytes) = load_roq_bytes_with(raw_name, vfs, cvars, base_only)
         .ok_or_else(|| format!("Couldn't find cinematic \"{raw_name}\""))?;
     let data: Arc<[u8]> = Arc::from(bytes);
     let audio_pcm = extract_roq_audio(&data).map(|(ch, pcm)| (ch, Arc::from(pcm)));
@@ -1365,7 +1395,7 @@ fn start_cinematic(
 ) {
     let name = raw_name.to_owned();
     let cvars = cvars.clone();
-    let job = move || prepare_cinematic(&name, vfs.as_deref(), &cvars);
+    let job = move || prepare_cinematic(&name, vfs.as_deref(), &cvars, from_startup_intro);
     let (task, ready) = match IoTaskPool::try_get() {
         Some(pool) => (Some(pool.spawn(async move { job() })), None),
         None => (None, Some(job())),

@@ -39,6 +39,12 @@ pub(super) struct Pk3Layer {
     /// W:ET base paks (`etmain/pak0..pak2`, `etmain/mp_bin`), and does not ship a root-level
     /// game/UI module (`cgame`, `ui`, `qagame`).
     pub(super) is_custom_map_pak: bool,
+    /// `true` for the four non-quarantined stock base W:ET archives in `etmain/`
+    /// (`pak0..pak2`, `mp_bin`).
+    pub(super) is_stock_base_pak: bool,
+    /// `true` for client-managed PK3 packs mounted via `mount_with_home_etmain_paks`
+    /// (e.g. ETGold's optional HD texture pack), never game mods.
+    pub(super) is_client_managed: bool,
     /// Contiguous little-endian CRC32 bytes of all non-empty file entries in archive order.
     pub(super) crc_bytes: Vec<u8>,
     /// Case-insensitive normalized VFS path -> archive entry index.
@@ -54,6 +60,15 @@ impl Pk3Layer {
     #[inline]
     pub(super) fn has_map(&self, norm_map_bsp: &str) -> bool {
         self.entries.contains_key(norm_map_bsp)
+    }
+
+    /// Returns `true` if this archive belongs to base `etmain` stock or client-managed assets
+    /// (excluding game mods, quarantined `dlcache` paks, and third-party/server `etmain` paks).
+    #[inline]
+    pub(super) fn is_base_game_layer(&self) -> bool {
+        !self.quarantined
+            && self.tier.is_etmain()
+            && (self.is_stock_base_pak || self.is_client_managed)
     }
 }
 
@@ -105,6 +120,7 @@ pub(super) fn index_pk3(
     tier: LayerTier,
     checksum_feed: u32,
     quarantined: bool,
+    is_client_managed: bool,
 ) -> Result<Pk3Layer, VfsError> {
     let file = File::open(path)?;
     let archive = ZipArchive::new(BufReader::new(file)).map_err(|source| VfsError::Zip {
@@ -187,7 +203,9 @@ pub(super) fn index_pk3(
         .and_then(|s| s.to_str())
         .unwrap_or(&file_name)
         .to_owned();
-    let is_custom_map_pak = has_map_bsp && !has_root_module && !is_stock_id_pak(game_dir, &stem);
+    let is_stock = is_stock_id_pak(game_dir, &stem);
+    let is_custom_map_pak = has_map_bsp && !has_root_module && !is_stock;
+    let is_stock_base_pak = !quarantined && is_stock;
 
     Ok(Pk3Layer {
         tier,
@@ -202,6 +220,8 @@ pub(super) fn index_pk3(
         },
         quarantined,
         is_custom_map_pak,
+        is_stock_base_pak,
+        is_client_managed,
         crc_bytes,
         entries,
         archive: Mutex::new(archive),

@@ -106,6 +106,14 @@ impl LayerTier {
             Self::HomeGameDir | Self::HomeBaseGameDir | Self::HomeEtmainDir
         )
     }
+
+    #[inline]
+    fn is_etmain(self) -> bool {
+        matches!(
+            self,
+            Self::HomeEtmainDir | Self::BaseEtmainDir | Self::HomeEtmainPk3 | Self::BaseEtmainPk3
+        )
+    }
 }
 
 #[derive(Debug)]
@@ -257,7 +265,7 @@ impl Vfs {
                 if !seen_paks.insert(canon_pak) {
                     continue;
                 }
-                match index_pk3(&pk3_path, game_name, pk3_tier, 0, false) {
+                match index_pk3(&pk3_path, game_name, pk3_tier, 0, false, false) {
                     Ok(layer) => pk3_layers.push(layer),
                     Err(err) => {
                         tracing::warn!(
@@ -303,7 +311,7 @@ impl Vfs {
                         if !seen_paks.insert(canon_pak) {
                             continue;
                         }
-                        match index_pk3(&pk3_path, game_name, pk3_tier, 0, true) {
+                        match index_pk3(&pk3_path, game_name, pk3_tier, 0, true, false) {
                             Ok(layer) => pk3_layers.push(layer),
                             Err(err) => {
                                 tracing::warn!(
@@ -367,7 +375,7 @@ impl Vfs {
             let group: Result<Vec<_>, _> = paths
                 .iter()
                 .filter(|path| seen_paks.insert(canonical_or_owned(path)))
-                .map(|path| index_pk3(path, "etmain", LayerTier::HomeEtmainPk3, 0, false))
+                .map(|path| index_pk3(path, "etmain", LayerTier::HomeEtmainPk3, 0, false, true))
                 .collect();
             match group {
                 Ok(group) => pk3_layers.extend(group),
@@ -417,7 +425,7 @@ impl Vfs {
             .map(|p| p.checksum_feed())
             .unwrap_or_default();
 
-        let layer = index_pk3(path, &game_dir, tier, checksum_feed, quarantined)?;
+        let layer = index_pk3(path, &game_dir, tier, checksum_feed, quarantined, false)?;
         let info = layer.info.clone();
 
         let target_canon = canonical_or_owned(path);
@@ -859,6 +867,173 @@ impl Vfs {
             path: path.to_owned(),
             source,
         })
+    }
+
+    /// Read a file's raw bytes from base `etmain` layers only (stock `pak0..pak2` / `mp_bin`,
+    /// client-managed packs, and loose `etmain/` directories when unpure), excluding `<fs_game>` /
+    /// `<fs_basegame>` mod layers, quarantined `dlcache` archives, and non-stock third-party
+    /// `.pk3`s in `etmain/`.
+    ///
+    /// Used for menus and non-HUD UI assets so game mods cannot reskin or hijack ETGold's menus,
+    /// branding, sounds, fonts, or translations. Never mutates `referenced_paks`.
+    pub fn read_base_bytes(&self, path: &str) -> Result<Vec<u8>, VfsError> {
+        let normalized = normalize_vfs_path_cow(path)?;
+        let key: &str = &normalized;
+
+        for &layer in &self.ordered_layers {
+            match layer {
+                LayerIndex::Dir(idx) => {
+                    let dir = &self.dir_layers[idx];
+                    if self.is_pure || !dir.tier.is_etmain() {
+                        continue;
+                    }
+                    if let Some(disk_path) = resolve_loose_file(dir, key) {
+                        return Ok(fs::read(disk_path)?);
+                    }
+                }
+                LayerIndex::Pk3(idx) => {
+                    let pk3 = &self.pk3_layers[idx];
+                    if !pk3.is_base_game_layer() {
+                        continue;
+                    }
+                    if let Some(&zip_index) = pk3.entries.get(key) {
+                        return read_pk3_entry(pk3, zip_index);
+                    }
+                }
+            }
+        }
+
+        Err(VfsError::NotFound(normalized.into_owned()))
+    }
+
+    /// Read a UTF-8 text file from base `etmain` layers only (excluding game mods and third-party
+    /// `.pk3` archives).
+    pub fn read_base_string(&self, path: &str) -> Result<String, VfsError> {
+        let bytes = self.read_base_bytes(path)?;
+        String::from_utf8(bytes).map_err(|source| VfsError::InvalidUtf8 {
+            path: path.to_owned(),
+            source,
+        })
+    }
+
+    /// Reads the highest-precedence match among `candidates` from base `etmain` layers only
+    /// (excluding game mods, quarantined `dlcache` archives, and non-stock third-party `.pk3`s).
+    ///
+    /// Evaluates base layers in precedence order first, breaking ties within a layer by
+    /// `candidates` order. Never mutates `referenced_paks`.
+    pub fn read_first_base_by_layer_precedence<'a, S: AsRef<str>>(
+        &self,
+        candidates: &'a [S],
+    ) -> Result<(&'a str, Vec<u8>), VfsError> {
+        let normalized: Vec<(usize, _)> = candidates
+            .iter()
+            .enumerate()
+            .filter_map(|(i, c)| {
+                normalize_vfs_path_cow(c.as_ref())
+                    .ok()
+                    .map(|norm| (i, norm))
+            })
+            .collect();
+        if normalized.is_empty() {
+            return Err(VfsError::NotFound(String::new()));
+        }
+
+        for &layer in &self.ordered_layers {
+            match layer {
+                LayerIndex::Dir(idx) => {
+                    let dir = &self.dir_layers[idx];
+                    if self.is_pure || !dir.tier.is_etmain() {
+                        continue;
+                    }
+                    for &(orig_idx, ref key) in &normalized {
+                        if let Some(disk_path) = resolve_loose_file(dir, key.as_ref()) {
+                            return Ok((candidates[orig_idx].as_ref(), fs::read(disk_path)?));
+                        }
+                    }
+                }
+                LayerIndex::Pk3(idx) => {
+                    let pk3 = &self.pk3_layers[idx];
+                    if !pk3.is_base_game_layer() {
+                        continue;
+                    }
+                    for &(orig_idx, ref key) in &normalized {
+                        if let Some(&zip_index) = pk3.entries.get(key.as_ref()) {
+                            let bytes = read_pk3_entry(pk3, zip_index)?;
+                            return Ok((candidates[orig_idx].as_ref(), bytes));
+                        }
+                    }
+                }
+            }
+        }
+
+        Err(VfsError::NotFound(normalized[0].1.as_ref().to_owned()))
+    }
+
+    /// Returns `true` if `path` exists in any base `etmain` layer (excluding game mods and
+    /// non-stock third-party `.pk3` archives).
+    #[must_use]
+    pub fn base_exists(&self, path: &str) -> bool {
+        let Ok(normalized) = normalize_vfs_path_cow(path) else {
+            return false;
+        };
+        let key: &str = &normalized;
+
+        for &layer in &self.ordered_layers {
+            match layer {
+                LayerIndex::Dir(idx) => {
+                    let dir = &self.dir_layers[idx];
+                    if !self.is_pure
+                        && dir.tier.is_etmain()
+                        && resolve_loose_file(dir, key).is_some()
+                    {
+                        return true;
+                    }
+                }
+                LayerIndex::Pk3(idx) => {
+                    let pk3 = &self.pk3_layers[idx];
+                    if pk3.is_base_game_layer() && pk3.entries.contains_key(key) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// List deduplicated, sorted normalized VFS file paths directly inside `dir` from base
+    /// `etmain` layers only (excluding game mods and non-stock third-party `.pk3` archives).
+    pub fn list_base_files(&self, dir: &str, ext: Option<&str>) -> Result<Vec<String>, VfsError> {
+        let norm_dir = normalize_vfs_dir(dir)?;
+        let norm_ext = normalize_extension(ext);
+        let mut results = BTreeSet::new();
+
+        if !self.is_pure {
+            for dir_layer in &self.dir_layers {
+                if !dir_layer.tier.is_etmain() {
+                    continue;
+                }
+                collect_loose_dir_files(
+                    &dir_layer.root,
+                    &norm_dir,
+                    norm_ext.as_deref(),
+                    false,
+                    &mut results,
+                )?;
+            }
+        }
+
+        for pk3 in &self.pk3_layers {
+            if !pk3.is_base_game_layer() {
+                continue;
+            }
+            for entry_path in pk3.entries.keys() {
+                if matches_dir_and_ext(entry_path, &norm_dir, norm_ext.as_deref(), false) {
+                    results.insert(entry_path.clone());
+                }
+            }
+        }
+
+        Ok(results.into_iter().collect())
     }
 
     /// Returns `true` if `path` exists in any active layer (respecting `sv_pure 1`, `dlcache`

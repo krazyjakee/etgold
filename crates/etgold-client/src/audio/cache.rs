@@ -98,6 +98,21 @@ fn has_supported_audio_extension(path: &str) -> bool {
     path.ends_with(".wav") || path.ends_with(".ogg")
 }
 
+/// Returns `true` for menu UI cues (`sound/menu/*`) and the main-menu music track
+/// (`sound/music/menu_server`), which must always load from base `etmain` assets so game mods
+/// cannot override ETGold's menu audio.
+#[must_use]
+pub fn is_menu_sound_path(raw: &str) -> bool {
+    let norm = normalize_sound_path(raw);
+    norm.starts_with("sound/menu/")
+        || matches!(
+            norm.as_str(),
+            "sound/music/menu_server"
+                | "sound/music/menu_server.wav"
+                | "sound/music/menu_server.ogg"
+        )
+}
+
 /// Lazy on-demand cache of `bevy_seedling` [`AudioSample`] handles loaded from `etgold-vfs`.
 ///
 /// Missing or unreadable audio paths are recorded once in [`Self::missing`] and logged with
@@ -224,11 +239,17 @@ impl SoundCache {
             return None;
         };
 
+        let base_only = is_menu_sound_path(key);
         for candidate in candidate_vfs_paths(key) {
             if !has_supported_audio_extension(&candidate) {
                 continue;
             }
-            match vfs.read_bytes(&candidate) {
+            let read = if base_only {
+                vfs.read_base_bytes(&candidate)
+            } else {
+                vfs.read_bytes(&candidate)
+            };
+            match read {
                 Ok(bytes) if !bytes.is_empty() => {
                     if candidate.ends_with(".wav")
                         && let Some(info) = crate::audio::stream::parse_wav_header(&bytes)
@@ -298,5 +319,17 @@ mod tests {
                 .is_none()
         );
         assert_eq!(cache.missing_count(), 1);
+    }
+
+    #[test]
+    fn menu_sound_paths_are_classified_separately_from_gameplay_audio() {
+        assert!(is_menu_sound_path("sound/menu/filter.wav"));
+        assert!(is_menu_sound_path("\\SOUND\\Menu\\Select.WAV"));
+        assert!(is_menu_sound_path("sound/menu/cancel.wav"));
+        assert!(is_menu_sound_path("sound/music/menu_server.wav"));
+        assert!(is_menu_sound_path("sound/music/menu_server"));
+        assert!(!is_menu_sound_path("sound/music/axis_win.wav"));
+        assert!(!is_menu_sound_path("sound/misc/talk.wav"));
+        assert!(!is_menu_sound_path("sound/weapons/mp40/mp40_fire.wav"));
     }
 }
