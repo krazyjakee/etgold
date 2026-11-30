@@ -308,8 +308,7 @@ impl Plugin for EtRenderPlugin {
             .add_systems(
                 Update,
                 (
-                    night::sync_night_corona_gain_system
-                        .after(night::update_night_lighting_system),
+                    night::sync_night_corona_gain_system.after(night::update_night_lighting_system),
                     night::night_lamp_budget_system
                         .after(night::update_night_lighting_system)
                         .after(apply_render_settings_system)

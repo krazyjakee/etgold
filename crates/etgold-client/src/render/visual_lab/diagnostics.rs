@@ -1056,17 +1056,12 @@ pub fn compute_feature_notes(
             )
         },
     );
-    push(
-        cfg.deluxemaps,
-        "BSP Deluxemaps",
-        "r_expDeluxemaps",
-        &|| {
-            (
-                Active,
-                "Load-time raytraced directional lightmaps (map reload)".to_owned(),
-            )
-        },
-    );
+    push(cfg.deluxemaps, "BSP Deluxemaps", "r_expDeluxemaps", &|| {
+        (
+            Active,
+            "Load-time raytraced directional lightmaps (map reload)".to_owned(),
+        )
+    });
     push(
         cfg.tonemap != super::VisualLabTonemap::Inherit,
         "Tonemapping Override",

@@ -250,7 +250,8 @@ impl SkyCeilingMap {
 
         // Map inline brush submodels (`*1..`) to their world entity origin and skip dynamic movers
         // (doors, trains, vehicles) so moving brush submodels do not bake static phantom roofs.
-        let mut face_offsets: Vec<Option<glam::Vec3>> = vec![Some(glam::Vec3::ZERO); map.faces.len()];
+        let mut face_offsets: Vec<Option<glam::Vec3>> =
+            vec![Some(glam::Vec3::ZERO); map.faces.len()];
         if map.models.len() > 1 {
             let mut submodel_placement: std::collections::HashMap<usize, Option<glam::Vec3>> =
                 std::collections::HashMap::new();
@@ -557,10 +558,7 @@ impl SkyCeilingMap {
 /// Returns `true` when `sh` should be excluded from [`SkyCeilingMap`] roof/ground rasterization
 /// (sky, nodraw/helper brushes, liquids/fog/triggers, alpha-cutout foliage/grates, glass, decals),
 /// while retaining opaque roofs authored with `surfaceparm trans` or `SURF_NONSOLID`.
-fn should_skip_ceiling_shader(
-    sh: &etgold_bsp::BspShader,
-    shaders: Option<&ShaderLibrary>,
-) -> bool {
+fn should_skip_ceiling_shader(sh: &etgold_bsp::BspShader, shaders: Option<&ShaderLibrary>) -> bool {
     let lower = sh.name.to_ascii_lowercase();
     let is_sky = (sh.surface_flags & SURF_SKY) != 0 || lower.contains("sky");
     let is_nodraw = (sh.surface_flags & SURF_NODRAW) != 0

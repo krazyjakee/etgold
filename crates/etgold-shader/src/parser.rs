@@ -756,9 +756,8 @@ fn apply_surface_directive(
             }
         }
         // Recognized Q3/W:ET compiler, editor, and engine-hint directives without IR fields.
-        "nocompress" | "tesssize" | "entitymergable" | "foggen" | "fogonly"
-        | "light" | "sky" | "backsided" | "cloudparms" | "allowcompress" | "nodynamiclight"
-        | "lightmap" => {}
+        "nocompress" | "tesssize" | "entitymergable" | "foggen" | "fogonly" | "light" | "sky"
+        | "backsided" | "cloudparms" | "allowcompress" | "nodynamiclight" | "lightmap" => {}
         // ET:Legacy renderer2 light-shader directives (`legacy_r2_light.shader` in the legacy
         // mod pak): meaningless to the renderer1 pipeline ETGold follows, accepted silently.
         "lightfalloffimage" => {}

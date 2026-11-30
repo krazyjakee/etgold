@@ -931,7 +931,10 @@ mod tests {
 
         // Above fade threshold: scale stays untouched.
         app.update();
-        assert_eq!(app.world().get::<Transform>(frag).unwrap().scale, Vec3::splat(2.0));
+        assert_eq!(
+            app.world().get::<Transform>(frag).unwrap().scale,
+            Vec3::splat(2.0)
+        );
 
         // Halfway through final second: shrinks to half its original scale with zero material churn.
         app.world_mut()
