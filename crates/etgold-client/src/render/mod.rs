@@ -19,6 +19,7 @@ pub mod freecam;
 pub mod gamemodels;
 pub mod image_quality;
 pub mod lighting;
+pub mod map_script;
 pub mod material;
 pub mod models;
 pub mod multiview;
