@@ -79,6 +79,9 @@ struct LaunchArgs {
     options_tab: Option<crate::ui::settings::SettingsTab>,
     /// `--update-dialog <open|download>`: scripted update dialog for screenshots (#171).
     update_dialog: Option<diagnostics::ScriptedUpdateDialog>,
+    /// Optional override for offline-only scripted prop previews (`--preview-scripted-entities` /
+    /// `--no-preview-scripted-entities`, #7). Defaults to enabled when offline.
+    preview_scripted_entities: Option<bool>,
     /// `+cmd args...` console lines (`+set name Foo`, `+exec x`, `+connect host:port`).
     console_lines: Vec<String>,
     /// Resolved `fs_homepath` (default `~/.etgold`, or `+set fs_homepath`).
@@ -161,6 +164,21 @@ fn parse_launch_args_from(argv: impl IntoIterator<Item = String>) -> LaunchArgs 
                 if let Some(m) = it.next() {
                     args.map = Some(m);
                 }
+            }
+            "--connect" => {
+                if let Some(addr) = it.next() {
+                    let trimmed = addr.trim();
+                    if !trimmed.is_empty() {
+                        args.console_lines
+                            .push(format!("connect {}", config::quote_arg(trimmed)));
+                    }
+                }
+            }
+            "--preview-scripted-entities" => {
+                args.preview_scripted_entities = Some(true);
+            }
+            "--no-preview-scripted-entities" => {
+                args.preview_scripted_entities = Some(false);
             }
             "--preset" => {
                 if let Some(p) = it.next() {
@@ -341,6 +359,7 @@ fn cli_help_text() -> String {
            -V, --version             Print version information and exit\n  \
            --et-dir <DIR>            Override Wolfenstein: Enemy Territory base data directory\n  \
            --map <NAME>              Load a map directly on startup (e.g. oasis, goldrush)\n  \
+           --connect <ADDR>          Connect directly to a server (alias for +connect)\n  \
            --preset <PRESET>         Initial visual preset: etgold | classic\n  \
            --width <PX>              Initial window width in pixels (min 320)\n  \
            --height <PX>             Initial window height in pixels (min 240)\n  \
@@ -421,6 +440,9 @@ fn main() {
         VisualPreset::EtGold => VfxQuality::Ultra,
         VisualPreset::Classic => VfxQuality::Classic,
     };
+    let offline_preview_cfg = render::gamemodels::OfflineScriptedPreviewConfig {
+        enabled: launch.preview_scripted_entities.unwrap_or(true),
+    };
 
     let suppress_intro = launch.screenshot_path.is_some()
         || launch.screenshot_screen.is_some()
@@ -447,6 +469,7 @@ fn main() {
     task_pool_options.compute.max_threads = MAX_COMPUTE_TASK_POOL_THREADS;
 
     app.insert_resource(ClearColor(crate::ui::brand::STARTUP_CLEAR_COLOR))
+        .insert_resource(offline_preview_cfg)
         .insert_resource(launch)
         .insert_resource(startup)
         .add_plugins(
@@ -777,6 +800,31 @@ mod tests {
         );
         assert!(cli_version_text().starts_with("ETGold "));
         assert!(cli_help_text().contains("--version"));
+        assert!(cli_help_text().contains("--connect"));
         assert!(cli_help_text().contains("et://"));
+    }
+
+    #[test]
+    fn parses_connect_and_offline_preview_flags() {
+        let args = parse(&[
+            "--connect",
+            "127.0.0.1:27969",
+            "--cam-pos",
+            "10,20,30",
+            "--cam-look",
+            "40,50,60",
+            "--screenshot",
+            "/tmp/shot.png",
+            "--no-preview-scripted-entities",
+        ]);
+        assert_eq!(args.early_action, None);
+        assert_eq!(args.console_lines, vec!["connect 127.0.0.1:27969"]);
+        assert!(args.launches_map_or_demo());
+        assert_eq!(args.cam_pos_et, Some(glam::Vec3::new(10.0, 20.0, 30.0)));
+        assert_eq!(args.cam_look_et, Some(glam::Vec3::new(40.0, 50.0, 60.0)));
+        assert_eq!(args.preview_scripted_entities, Some(false));
+
+        let enabled = parse(&["--preview-scripted-entities"]);
+        assert_eq!(enabled.preview_scripted_entities, Some(true));
     }
 }

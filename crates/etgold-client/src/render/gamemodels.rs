@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use bevy::asset::{AssetId, RenderAssetUsages};
 use bevy::camera::visibility::RenderLayers;
+use bevy::ecs::system::SystemParam;
 use bevy::light::NotShadowCaster;
 use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use bevy::prelude::*;
@@ -45,6 +46,46 @@ pub struct MiscGameModelSpawn {
     pub scale: glam::Vec3,
 }
 
+/// Stock mounted MG42 model used when `misc_mg42` specifies no explicit `model` key.
+const DEFAULT_MG42_MODEL: &str = "models/mapobjects/weapons_sd/mg42_b.md3";
+
+/// `SP_script_mover` spawnflag bit 0 (`TRIGGERSPAWN`): mover starts hidden until triggered.
+const SCRIPT_MOVER_TRIGGER_SPAWN: u32 = 1;
+
+/// Controls whether offline `--map` viewer spawns initial-state previews of server-managed BSP
+/// props (`misc_gamemodel` with `targetname`/`scriptname`/`spawnflags`, `script_mover` `model2`,
+/// `props_decoration` `model2`, `misc_mg42`). Live server connections and demo playback always
+/// disable and despawn these previews so snapshots never duplicate them (#7).
+#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OfflineScriptedPreviewConfig {
+    /// Spawn initial-state scripted entity previews when offline (default: `true`).
+    pub enabled: bool,
+}
+
+impl Default for OfflineScriptedPreviewConfig {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
+/// Marker for offline-only initial-state previews of server-managed BSP props (#7).
+/// Never spawned during live server or demo sessions, and despawned automatically if a live
+/// session or demo starts.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OfflineScriptedPreview;
+
+fn entity_scale(ent: &BspEntity) -> glam::Vec3 {
+    ent.get_vec3("modelscale_vec")
+        .or_else(|| ent.get_f32("modelscale").map(glam::Vec3::splat))
+        .unwrap_or(glam::Vec3::ONE)
+}
+
+fn non_inline_model(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .filter(|m| !m.is_empty() && !m.starts_with('*'))
+        .map(str::to_owned)
+}
+
 /// `SP_misc_gamemodel`: entities with `targetname`, `scriptname` or `spawnflags` are left to the
 /// server (they arrive as `ET_GAMEMODEL`); everything else is drawn client-side.
 #[must_use]
@@ -63,16 +104,12 @@ pub fn misc_gamemodel_from_entity(ent: &BspEntity) -> Option<MiscGameModelSpawn>
     }
     let model = ent.get("model").filter(|m| !m.is_empty())?.to_owned();
     let skin = ent.get("skin").filter(|s| !s.is_empty()).map(str::to_owned);
-    let scale = ent
-        .get_vec3("modelscale_vec")
-        .or_else(|| ent.get_f32("modelscale").map(glam::Vec3::splat))
-        .unwrap_or(glam::Vec3::ONE);
     Some(MiscGameModelSpawn {
         model,
         skin,
         origin: ent.origin().unwrap_or(glam::Vec3::ZERO),
         angles: ent.angles().unwrap_or(glam::Vec3::ZERO),
-        scale,
+        scale: entity_scale(ent),
     })
 }
 
@@ -82,6 +119,56 @@ pub fn extract_misc_gamemodels(bsp: &BspMap) -> Vec<MiscGameModelSpawn> {
     bsp.entities
         .iter()
         .filter_map(misc_gamemodel_from_entity)
+        .collect()
+}
+
+/// Extracts an offline-only initial-state preview for server-managed BSP prop entities that
+/// normally arrive via server snapshots (`ET_GAMEMODEL`, `script_mover` `model2`,
+/// `props_decoration` `model2`, `misc_mg42`). Strictly disjoint from
+/// [`misc_gamemodel_from_entity`] so static client-side props are never duplicated (#7).
+#[must_use]
+pub fn offline_scripted_preview_from_entity(ent: &BspEntity) -> Option<MiscGameModelSpawn> {
+    let class = ent.classname()?;
+    let model = if class.eq_ignore_ascii_case("misc_gamemodel") {
+        let is_server_managed = ["targetname", "scriptname", "spawnflags"]
+            .iter()
+            .any(|k| ent.get(k).is_some());
+        if !is_server_managed {
+            return None;
+        }
+        non_inline_model(ent.get("model"))?
+    } else if class.eq_ignore_ascii_case("script_mover") {
+        let spawnflags = ent
+            .get("spawnflags")
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .unwrap_or(0);
+        if spawnflags & SCRIPT_MOVER_TRIGGER_SPAWN != 0 {
+            return None;
+        }
+        non_inline_model(ent.get("model2"))?
+    } else if class.eq_ignore_ascii_case("props_decoration") {
+        non_inline_model(ent.get("model2"))?
+    } else if class.eq_ignore_ascii_case("misc_mg42") {
+        non_inline_model(ent.get("model")).unwrap_or_else(|| DEFAULT_MG42_MODEL.to_owned())
+    } else {
+        return None;
+    };
+    let skin = ent.get("skin").filter(|s| !s.is_empty()).map(str::to_owned);
+    Some(MiscGameModelSpawn {
+        model,
+        skin,
+        origin: ent.origin().unwrap_or(glam::Vec3::ZERO),
+        angles: ent.angles().unwrap_or(glam::Vec3::ZERO),
+        scale: entity_scale(ent),
+    })
+}
+
+/// All offline-only scripted prop previews of a map (#7).
+#[must_use]
+pub fn extract_offline_scripted_preview_models(bsp: &BspMap) -> Vec<MiscGameModelSpawn> {
+    bsp.entities
+        .iter()
+        .filter_map(offline_scripted_preview_from_entity)
         .collect()
 }
 
@@ -503,12 +590,46 @@ fn merge_static_gamemodel_meshes(
     ))
 }
 
+/// Session and preview state checked by [`spawn_misc_gamemodels_system`] so offline-only
+/// initial-state scripted prop previews never spawn alongside (or survive into) live server or
+/// demo sessions (#7).
+#[derive(SystemParam)]
+pub struct OfflinePreviewParams<'w, 's> {
+    session: Option<Res<'w, crate::bridge::ClientGameSession>>,
+    demo: Option<Res<'w, crate::demo_play::DemoPlayback>>,
+    live_frame: Option<Res<'w, crate::bridge::net_loop::LiveFrame>>,
+    config: Option<Res<'w, OfflineScriptedPreviewConfig>>,
+    existing: Query<'w, 's, Entity, With<OfflineScriptedPreview>>,
+}
+
+impl OfflinePreviewParams<'_, '_> {
+    fn is_live_or_demo(&self) -> bool {
+        self.session
+            .as_deref()
+            .is_some_and(crate::bridge::ClientGameSession::is_connected)
+            || self
+                .demo
+                .as_deref()
+                .is_some_and(crate::demo_play::DemoPlayback::active)
+            || self.live_frame.as_deref().is_some_and(|f| f.active)
+    }
+
+    fn should_spawn(&self) -> bool {
+        !self.is_live_or_demo() && self.config.as_deref().is_none_or(|c| c.enabled)
+    }
+}
+
 /// Spawns client-side `misc_gamemodel`s when a new BSP is loaded (tagged [`MapEntity`] so the
 /// map loader despawns them on the next map change).
 ///
 /// Static single-LOD, non-deformed, opaque/alpha-masked surfaces sharing the same resolved
 /// material and 4096-unit spatial cell are merged into one static mesh per bucket (e.g. cutting
 /// `goldrush`'s 217 street-lamp entities down to a handful of draw calls).
+///
+/// When offline (not connected to a server and not playing a demo) and
+/// [`OfflineScriptedPreviewConfig`] is enabled, also spawns initial-state previews of
+/// server-managed BSP props tagged with [`OfflineScriptedPreview`]. Any live session or demo
+/// immediately despawns those previews so snapshots never duplicate them (#7).
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_misc_gamemodels_system(
     mut commands: Commands,
@@ -522,8 +643,15 @@ pub fn spawn_misc_gamemodels_system(
     mut images: ResMut<Assets<Image>>,
     mut textures: ResMut<TextureCache>,
     mut material_cache: ResMut<ModelMaterialCache>,
+    offline_preview: OfflinePreviewParams<'_, '_>,
     mut last_bsp: Local<Option<usize>>,
 ) {
+    let allow_offline_preview = offline_preview.should_spawn();
+    if !allow_offline_preview {
+        for entity in &offline_preview.existing {
+            commands.entity(entity).despawn();
+        }
+    }
     if !loaded_map.is_changed() {
         return;
     }
@@ -537,7 +665,12 @@ pub fn spawn_misc_gamemodels_system(
     *last_bsp = Some(ptr);
 
     let spawns = extract_misc_gamemodels(bsp);
-    if spawns.is_empty() {
+    let preview_spawns = if allow_offline_preview {
+        extract_offline_scripted_preview_models(bsp)
+    } else {
+        Vec::new()
+    };
+    if spawns.is_empty() && preview_spawns.is_empty() {
         return;
     }
     let mut ctx = Q3ModelAssetCtx {
@@ -742,9 +875,63 @@ pub fn spawn_misc_gamemodels_system(
         }
     }
 
+    let mut offline_previews = 0usize;
+    for spawn in &preview_spawns {
+        let cache_key = match spawn.skin.as_deref() {
+            Some(skin) => format!(
+                "{}#{}",
+                spawn.model.to_ascii_lowercase(),
+                skin.to_ascii_lowercase()
+            ),
+            None => spawn.model.to_ascii_lowercase(),
+        };
+        let has_model = cache
+            .entry(cache_key)
+            .or_insert_with(|| {
+                load_lod_parts_with_skin(&spawn.model, spawn.skin.as_deref(), &mut ctx)
+            })
+            .is_some();
+        // Optional offline previews degrade silently when a model is absent from the VFS rather
+        // than placing magenta placeholder cubes in the scene.
+        if !has_model {
+            continue;
+        }
+        let transform = et_model_transform(spawn.origin, spawn.angles, spawn.scale);
+        let (tint, dir_sample) = sample_lightgrid_et_combined(bsp, spawn.origin);
+        let quantized = super::lighting::quantize_lightgrid_color(tint);
+        let flat_key = LightgridVariantKey::Flat(quantized);
+        let q3_key = dir_sample.map_or(flat_key, |(amb, dir_col, dir_bevy)| {
+            LightgridVariantKey::directional(amb, dir_col, dir_bevy)
+        });
+        let cluster = bsp.point_cluster(spawn.origin);
+        let root = spawn_md3_lod_model_inner(
+            &mut commands,
+            &mut ctx,
+            &mut cache,
+            &spawn.model,
+            spawn.skin.as_deref(),
+            transform,
+            spawn.scale,
+            Some(flat_key),
+            Some(q3_key),
+            use_directional,
+            Some(quantized),
+        );
+        commands.entity(root).insert((
+            MapEntity,
+            OfflineScriptedPreview,
+            PvsCluster::single(cluster),
+            all_scene_layers(),
+            MiscGameModel {
+                model: spawn.model.clone(),
+            },
+        ));
+        offline_previews += 1;
+    }
+
     debug!(
         count = spawns.len(),
-        merged_instances, merged_batches, "spawned client-side misc_gamemodels"
+        merged_instances, merged_batches, offline_previews, "spawned client-side misc_gamemodels"
     );
 }
 
@@ -1000,6 +1187,89 @@ mod tests {
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join("etlegacy")))
+    }
+
+    #[test]
+    fn offline_scripted_preview_extracts_server_props_without_duplicating_static() {
+        let static_gm = ent(&[
+            ("classname", "misc_gamemodel"),
+            ("model", "models/mapobjects/light/bel_lamp_2k_gm.md3"),
+            ("origin", "10 20 30"),
+        ]);
+        assert!(misc_gamemodel_from_entity(&static_gm).is_some());
+        assert!(offline_scripted_preview_from_entity(&static_gm).is_none());
+
+        let radar_dish = ent(&[
+            ("classname", "misc_gamemodel"),
+            ("model", "models/mapobjects/radar/radar_dish.md3"),
+            ("scriptname", "radar_dish_west"),
+            ("origin", "-100 200 300"),
+            ("angle", "180"),
+        ]);
+        assert!(misc_gamemodel_from_entity(&radar_dish).is_none());
+        let dish = offline_scripted_preview_from_entity(&radar_dish).expect("radar dish");
+        assert_eq!(dish.model, "models/mapobjects/radar/radar_dish.md3");
+        assert_eq!(dish.origin, glam::Vec3::new(-100.0, 200.0, 300.0));
+        assert_eq!(dish.angles, glam::Vec3::new(0.0, 180.0, 0.0));
+
+        let truck = ent(&[
+            ("classname", "script_mover"),
+            ("model", "*14"),
+            ("model2", "models/mapobjects/blitz_sd/blitzbody.md3"),
+            ("origin", "500 -400 -300"),
+            ("angles", "0 90 0"),
+        ]);
+        let truck_spawn = offline_scripted_preview_from_entity(&truck).expect("truck");
+        assert_eq!(
+            truck_spawn.model,
+            "models/mapobjects/blitz_sd/blitzbody.md3"
+        );
+
+        let hidden_mover = ent(&[
+            ("classname", "script_mover"),
+            ("model2", "models/mapobjects/blitz_sd/blitzbody.md3"),
+            ("spawnflags", "1"),
+        ]);
+        assert!(offline_scripted_preview_from_entity(&hidden_mover).is_none());
+
+        let flag = ent(&[
+            ("classname", "props_decoration"),
+            ("model2", "models/mapobjects/flag/flag_axis.md3"),
+            ("origin", "1 2 3"),
+        ]);
+        let flag_spawn = offline_scripted_preview_from_entity(&flag).expect("flag");
+        assert_eq!(flag_spawn.model, "models/mapobjects/flag/flag_axis.md3");
+
+        let mg42 = ent(&[("classname", "misc_mg42"), ("origin", "5 6 7")]);
+        let mg42_spawn = offline_scripted_preview_from_entity(&mg42).expect("mg42");
+        assert_eq!(mg42_spawn.model, DEFAULT_MG42_MODEL);
+    }
+
+    #[test]
+    fn live_session_despawns_offline_scripted_previews() {
+        let mut app = App::new();
+        app.init_resource::<LoadedMapAssets>()
+            .init_resource::<RenderSettings>()
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<Q3EnhancedMaterial>>()
+            .init_resource::<Q3MaterialAnimations>()
+            .init_resource::<Assets<Image>>()
+            .init_resource::<TextureCache>()
+            .init_resource::<ModelMaterialCache>()
+            .init_resource::<crate::bridge::net_loop::LiveFrame>()
+            .init_resource::<OfflineScriptedPreviewConfig>()
+            .add_systems(Update, spawn_misc_gamemodels_system);
+
+        let preview = app.world_mut().spawn(OfflineScriptedPreview).id();
+        app.update();
+        assert!(app.world().get_entity(preview).is_ok());
+
+        app.world_mut()
+            .resource_mut::<crate::bridge::net_loop::LiveFrame>()
+            .active = true;
+        app.update();
+        assert!(app.world().get_entity(preview).is_err());
     }
 
     #[test]
