@@ -534,12 +534,14 @@ EOF
       fi
 
       if preset_uses_hd_pack "$p"; then
-        if grep -q "hd_textures=Some(Active)" "$log"; then
+        # Strip ANSI color escapes emitted by tracing before matching hd_textures status.
+        log_plain="$(sed -r 's/\x1b\[[0-9;]*m//g' "$log")"
+        if grep -q "hd_textures=Some(Active)" <<<"$log_plain"; then
           HD_MOUNTED_STATUS="Active"
-        elif grep -q "hd_textures=Some(BlockedByPureServer)" "$log"; then
+        elif grep -q "hd_textures=Some(BlockedByPureServer)" <<<"$log_plain"; then
           HD_MOUNTED_STATUS="BlockedByPureServer"
           echo "WARN: HD pack blocked by sv_pure for $shot_id ($p) (see $log)" >&2
-        elif grep -q "hd_textures=Some(NotMounted)" "$log"; then
+        elif grep -q "hd_textures=Some(NotMounted)" <<<"$log_plain"; then
           HD_MOUNTED_STATUS="NotMounted"
           echo "WARN: HD pack not mounted for $shot_id ($p) (see $log)" >&2
         else
@@ -574,7 +576,7 @@ if (( SKIP_ETLEGACY == 0 )); then
     cfg="$etl_home/$MOD/etgold_gallery_${map}.cfg"
     {
       echo "set r_fullscreen 0; set r_noborder 1; set r_mode -1; set r_customwidth $WIDTH; set r_customheight $HEIGHT"
-      echo "set cg_fov $FOV; set cg_draw2D 0; set cg_drawGun 0; set cg_drawCrosshair 0; set cg_crosshairSize 0; set cg_drawFPS 0; set cg_lagometer 0"
+      echo "set cg_fov $FOV; set cg_draw2D 0; set cg_drawGun 0; set cg_drawCrosshair 0; set cg_crosshairSize 0; set cg_crosshairAlpha 0; set cg_crosshairAlphaAlt 0; set cg_drawCrosshairNames 0; set cg_drawFPS 0; set cg_lagometer 0"
       echo "set con_notifytime 0; set con_numNotifies 0; set com_maxfps 60; set s_volume 0; set r_gamma $ETL_GAMMA"
       awk -F'\t' -v map="$map" -v settle="$etl_settle" '
         $2 == map {
@@ -596,6 +598,11 @@ if (( SKIP_ETLEGACY == 0 )); then
         +set fs_game "$MOD" \
         +set sv_pure 0 \
         +set g_gametype "$ETL_GAMETYPE" \
+        +set r_fullscreen 0 \
+        +set r_noborder 1 \
+        +set r_mode -1 \
+        +set r_customwidth "$WIDTH" \
+        +set r_customheight "$HEIGHT" \
         +set r_intensity "$ETL_INTENSITY" \
         +set r_mapOverBrightBits "$ETL_MAP_OVERBRIGHT" \
         +set r_overBrightBits 0 \
