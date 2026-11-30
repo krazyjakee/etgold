@@ -14,11 +14,13 @@ use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::prelude::*;
 use bevy::render::render_resource::TextureFormat;
 use etgold_bsp::{BspEntity, BspMap, FaceType};
+use etgold_models::angles_to_axis;
 use etgold_physics::{ClipMap, MASK_SOLID};
 
 use super::bsp_loader::{LoadedMapAssets, MapVfsResource, PvsCluster, TextureCache};
 use super::coords::{bevy_to_et_pos, et_to_bevy_pos};
 use super::fog::MapCollision;
+use super::gamemodels::extract_misc_gamemodels;
 use super::image_quality::RenderCvarState;
 use super::lighting::MapEntity;
 use super::sky::SkyPortalCamera;
@@ -107,6 +109,129 @@ pub fn extract_flare_sources(bsp: &BspMap) -> Vec<FlareSource> {
         });
     }
     out
+}
+
+/// A corona within this distance (ET units) of a light fixture model's bounds belongs to it.
+pub const CORONA_FIXTURE_REACH: f32 = 6.0;
+
+/// Maximum distance (ET units) a corona is moved to reach its fixture's vertical axis.
+pub const CORONA_FIXTURE_MAX_SHIFT: f32 = 16.0;
+
+/// Largest horizontal half extent (ET units) of a model that still counts as a light fixture:
+/// lanterns, sconces and lamp heads qualify, vehicles and furniture do not.
+pub const CORONA_FIXTURE_MAX_HALF_EXTENT: f32 = 20.0;
+
+/// World-space (ET Z-up) axis-aligned bounds of a small static model a corona may belong to.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FixtureBounds {
+    /// Minimum corner.
+    pub mins: Vec3,
+    /// Maximum corner.
+    pub maxs: Vec3,
+}
+
+/// World bounds of a model placed at `origin` with ET `angles` (degrees) and `scale` whose local
+/// bounds are `mins..maxs`. `None` for degenerate / non-finite placements and for models too
+/// wide to be a light fixture ([`CORONA_FIXTURE_MAX_HALF_EXTENT`]).
+#[must_use]
+pub fn fixture_world_bounds(
+    origin: Vec3,
+    angles: Vec3,
+    scale: Vec3,
+    mins: Vec3,
+    maxs: Vec3,
+) -> Option<FixtureBounds> {
+    if !(origin.is_finite()
+        && angles.is_finite()
+        && scale.is_finite()
+        && mins.is_finite()
+        && maxs.is_finite())
+    {
+        return None;
+    }
+    let axis = angles_to_axis(angles);
+    let mut lo = Vec3::splat(f32::INFINITY);
+    let mut hi = Vec3::splat(f32::NEG_INFINITY);
+    for i in 0..8 {
+        let corner = Vec3::new(
+            if i & 1 == 0 { mins.x } else { maxs.x },
+            if i & 2 == 0 { mins.y } else { maxs.y },
+            if i & 4 == 0 { mins.z } else { maxs.z },
+        );
+        let world = origin + axis * (corner * scale);
+        lo = lo.min(world);
+        hi = hi.max(world);
+    }
+    let half = (hi - lo) * 0.5;
+    if !(lo.is_finite() && hi.is_finite())
+        || half.x.max(half.y) > CORONA_FIXTURE_MAX_HALF_EXTENT
+        || half.max_element() < 0.5
+    {
+        return None;
+    }
+    Some(FixtureBounds { mins: lo, maxs: hi })
+}
+
+/// Light fixture candidates of a map: every small client-side `misc_gamemodel` whose model
+/// bounds are known (`models` is keyed by lowercase VFS path).
+#[must_use]
+pub fn extract_fixture_bounds(
+    bsp: &BspMap,
+    models: &HashMap<String, Arc<etgold_models::Md3LodSet>>,
+) -> Vec<FixtureBounds> {
+    if models.is_empty() {
+        return Vec::new();
+    }
+    extract_misc_gamemodels(bsp)
+        .iter()
+        .filter_map(|spawn| {
+            let set = models.get(&spawn.model.to_ascii_lowercase())?;
+            let frame = set.lods.first()?.frames.first()?;
+            fixture_world_bounds(
+                spawn.origin,
+                spawn.angles,
+                spawn.scale,
+                frame.mins,
+                frame.maxs,
+            )
+        })
+        .collect()
+}
+
+/// Emitter position (ET Z-up) of the light fixture a corona at `origin` belongs to.
+///
+/// Mappers place `corona` entities a few units in front of their lamp model (stock Gold Rush:
+/// 6 units beside every lantern) because ET's screen-space flare is far larger than the fixture
+/// and hides the offset. A fixture-sized glow drawn at the raw origin floats beside the lamp, so
+/// the corona is moved horizontally onto the vertical axis of the nearest fixture within
+/// [`CORONA_FIXTURE_REACH`], keeping the mapper's height. `None` when no fixture is close enough
+/// (free-standing coronas and brush-built lamps keep their origin).
+#[must_use]
+pub fn corona_fixture_anchor(origin: Vec3, fixtures: &[FixtureBounds]) -> Option<Vec3> {
+    if !origin.is_finite() {
+        return None;
+    }
+    let mut best: Option<(f32, Vec3)> = None;
+    for fixture in fixtures {
+        let nearest = origin.clamp(fixture.mins, fixture.maxs);
+        if origin.distance_squared(nearest) > CORONA_FIXTURE_REACH * CORONA_FIXTURE_REACH {
+            continue;
+        }
+        let center = (fixture.mins + fixture.maxs) * 0.5;
+        let anchor = Vec3::new(
+            center.x,
+            center.y,
+            origin.z.clamp(fixture.mins.z, fixture.maxs.z),
+        );
+        let shift = anchor.distance_squared(origin);
+        if shift > CORONA_FIXTURE_MAX_SHIFT * CORONA_FIXTURE_MAX_SHIFT {
+            continue;
+        }
+        if best.is_none_or(|(d, _)| shift < d) {
+            best = Some((shift, anchor));
+        }
+    }
+    best.map(|(_, anchor)| anchor)
 }
 
 /// ET `RB_TestFlare` fade state.
@@ -292,6 +417,22 @@ pub struct FlareBillboard {
     pub last_trace: Option<(Vec3, f32)>,
 }
 
+/// Emitter position (ET Z-up) of the lamp fixture model a static corona belongs to
+/// ([`corona_fixture_anchor`]). The glow is drawn centred here, depth-tested against the fixture
+/// so it reads as a halo around the lamp instead of a ball floating in front of it; occlusion
+/// traces keep using the mapper's [`FlareSource::origin`], which sits outside the fixture's clip.
+#[derive(Component, Debug, Clone, Copy, PartialEq)]
+pub struct FlareFixtureAnchor(pub Vec3);
+
+impl FlareFixtureAnchor {
+    /// Position (ET Z-up) the glow of `flare` radiates from: its fixture anchor when it has one,
+    /// the source origin otherwise.
+    #[must_use]
+    pub fn emitter(anchor: Option<&Self>, flare: &FlareBillboard) -> Vec3 {
+        anchor.map_or(flare.source.origin, |a| a.0)
+    }
+}
+
 /// Marks a root [`FlareBillboard`] tracking a networked `ET_CORONA` entity (#286, #372):
 /// [`update_flares_system`] reads its origin (and `scale`) from the tracked entity's propagated
 /// [`GlobalTransform`] each frame and despawns the billboard once the tracked entity is gone,
@@ -410,9 +551,26 @@ const CORONA_HDR_GAIN: f32 = 0.36;
 /// `scale 2` streetlamp / sconce coronas never wash over adjacent stonework (#4).
 const CORONA_HALO_EXPANSION: f32 = 0.52;
 
-/// Pull toward the eye (ET units) so the glow clears the lamp bulb/hood surface without
-/// detaching from the fixture like a floating billboard at close range.
+/// Pull toward the eye (ET units) so the glow of a corona without a fixture model clears the
+/// brush-built bulb/hood surface without detaching from it like a floating billboard at close
+/// range. Coronas with a [`FlareFixtureAnchor`] are not pulled at all.
 const MAX_BULB_PULL: f32 = 10.0;
+
+/// World-space cap (ET units per unit of corona `scale`) of the billboard half size. ET's flare
+/// is screen-size-constant, which makes a distant lamp's glow many times wider than its fixture;
+/// past the distance where the screen-space size reaches this cap the glow keeps a fixed world
+/// size and shrinks with perspective like the lamp it belongs to.
+const CORONA_MAX_WORLD_HALF_PER_SCALE: f32 = 28.0;
+
+/// Half size (ET units) of a flare billboard at view depth `depth`: ET's screen-space size
+/// ([`flare_world_half_size`]) tightened by [`CORONA_HALO_EXPANSION`] and capped in world space
+/// ([`CORONA_MAX_WORLD_HALF_PER_SCALE`]).
+#[must_use]
+pub fn flare_billboard_half_size(depth: f32, flare_size: f32, scale: f32, fov_x: f32) -> f32 {
+    let screen = flare_world_half_size(depth, flare_size, scale, fov_x) * CORONA_HALO_EXPANSION;
+    let cap = CORONA_MAX_WORLD_HALF_PER_SCALE * scale.clamp(0.25, 4.0);
+    screen.min(cap)
+}
 
 /// `f32` bits of the night corona HDR multiplier (`1.0` = daylight / stock calibration), set by
 /// `render::night::sync_night_corona_gain_system` so lamp cores exceed the bloom threshold only
@@ -446,10 +604,31 @@ fn quantized_flare_color(color: Vec3) -> Vec3 {
     )
 }
 
+/// Linear radiance of a flare / corona entity colour. ET blends these colours straight into its
+/// gamma-space framebuffer, so they are display-referred: decoding them keeps a warm
+/// `1.0 0.86 0.71` lamp amber instead of washing it out to near-white in the linear HDR target.
+#[must_use]
+pub fn flare_linear_color(color: Vec3) -> Vec3 {
+    let decode = |c: f32| {
+        let c = if c.is_finite() {
+            c.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if c <= 0.040_45 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    Vec3::new(decode(color.x), decode(color.y), decode(color.z))
+}
+
 fn flare_base_color(color: Vec3, intensity: f32) -> Color {
     // Scale RGB directly (with alpha = 1.0) so `AlphaMode::Add` (`One + One` in Bevy PBR)
     // fades smoothly with `intensity` and drives linear HDR radiance > 1.0 at the hot core.
     let gain = intensity.clamp(0.0, 1.0) * CORONA_HDR_GAIN * corona_night_multiplier();
+    let color = flare_linear_color(color);
     Color::LinearRgba(LinearRgba::new(
         color.x * gain,
         color.y * gain,
@@ -565,12 +744,18 @@ pub fn spawn_map_flares_system(
     }
     let texture = images.add(simulated_corona_image());
     let quad = meshes.add(Rectangle::new(2.0, 2.0));
+    let fixtures = extract_fixture_bounds(bsp, &loaded_map.prefetched_gamemodels);
 
     let mut shared = FlareMaterials::default();
+    let mut anchored = 0usize;
     for source in &sources {
         let cluster = bsp.point_cluster(source.origin);
         let shared_material = shared.shared_full_intensity(source.color, &texture, &mut materials);
-        commands.spawn((
+        let anchor = match source.kind {
+            FlareKind::Corona => corona_fixture_anchor(source.origin, &fixtures),
+            FlareKind::Surface { .. } => None,
+        };
+        let mut entity = commands.spawn((
             Name::new("Flare"),
             MapEntity,
             PvsCluster::single(cluster),
@@ -592,8 +777,12 @@ pub fn spawn_map_flares_system(
             NotShadowCaster,
             NotShadowReceiver,
         ));
+        if let Some(anchor) = anchor {
+            entity.insert(FlareFixtureAnchor(anchor));
+            anchored += 1;
+        }
     }
-    tracing::info!(flares = sources.len(), "spawned flares / coronas");
+    tracing::info!(flares = sources.len(), anchored, "spawned flares / coronas");
 }
 
 /// Releases a flare's temporary private fading material once it returns to hidden or steady-state
@@ -656,6 +845,7 @@ pub fn update_flares_system(
             Option<&PvsCluster>,
             Option<&mut MeshMaterial3d<StandardMaterial>>,
             Option<&FlareFollowsParent>,
+            Option<&FlareFixtureAnchor>,
         ),
         (Without<Camera3d>, With<FlareBillboard>),
     >,
@@ -675,7 +865,7 @@ pub fn update_flares_system(
     }
     let Some((cam, projection)) = cameras.iter().next() else {
         // Still reap orphaned dynamic coronas even while no main camera is active (#372).
-        for (entity, _, _, _, _, _, _, follows) in &flares {
+        for (entity, _, _, _, _, _, _, follows, _) in &flares {
             if let Some(follows) = follows
                 && parents.get(follows.0).is_err()
             {
@@ -710,6 +900,7 @@ pub fn update_flares_system(
         pvs,
         mut mesh_material,
         follows,
+        anchor,
     ) in &mut flares
     {
         // Dynamic coronas are root entities tracking their `LiveEntity` via `FlareFollowsParent`
@@ -885,17 +1076,23 @@ pub fn update_flares_system(
             mesh_material.0 = target_material;
         }
 
-        // Camera-facing volumetric halo centered on the bulb with minimal clearance pull so it
-        // hugs the lamp fixture instead of floating detached in mid-air at close range.
+        // Camera-facing halo. A corona that belongs to a lamp fixture model is centred on the
+        // fixture and left to the depth test, so the housing stays crisp in front of a glow that
+        // spills around it. Anything else keeps a small clearance pull toward the eye so it
+        // clears its brush-built bulb without floating detached in mid-air at close range.
         let depth = to_flare.dot(forward_norm).max(1.0);
-        let half = flare_world_half_size(depth, cvars.flare_size, source.scale, fov_x)
-            * CORONA_HALO_EXPANSION;
-        let surface_offset = match source.kind {
-            FlareKind::Surface { normal } => normal.normalize_or_zero() * 2.0,
-            FlareKind::Corona => Vec3::ZERO,
+        let half = flare_billboard_half_size(depth, cvars.flare_size, source.scale, fov_x);
+        let pos = match (anchor, source.kind) {
+            (Some(anchor), _) => anchor.0,
+            (None, kind) => {
+                let surface_offset = match kind {
+                    FlareKind::Surface { normal } => normal.normalize_or_zero() * 2.0,
+                    FlareKind::Corona => Vec3::ZERO,
+                };
+                let pull = (dist * 0.12).min(MAX_BULB_PULL);
+                source.origin + surface_offset - to_flare_dir * pull
+            }
         };
-        let pull = (dist * 0.12).min(MAX_BULB_PULL);
-        let pos = source.origin + surface_offset - to_flare_dir * pull;
         let billboard = Transform {
             translation: et_to_bevy_pos(pos),
             rotation: cam_rotation,
@@ -963,6 +1160,86 @@ mod tests {
             Vec3::X,
             fov
         ));
+    }
+
+    #[test]
+    fn corona_anchors_onto_its_lamp_fixture_not_the_bracket() {
+        // Stock Gold Rush wall lantern: `bel_lamp_2k_gm` (modelscale 0.5) hanging from a
+        // `bel_lamp_arm_gm` bracket (yaw 90), with the corona 6 units in front of the lantern.
+        let origin = Vec3::new(100.0, 200.0, 300.0);
+        let lamp = fixture_world_bounds(
+            origin,
+            Vec3::ZERO,
+            Vec3::splat(0.5),
+            Vec3::new(-9.1, -9.4, 0.1),
+            Vec3::new(9.3, 9.3, 34.8),
+        )
+        .expect("lantern is a fixture");
+        let arm = fixture_world_bounds(
+            origin,
+            Vec3::new(0.0, 90.0, 0.0),
+            Vec3::ONE,
+            Vec3::new(-1.5, -2.9, -3.1),
+            Vec3::new(1.4, 26.1, 13.4),
+        )
+        .expect("bracket is small enough to be a candidate");
+        let corona = origin + Vec3::new(6.0, 0.0, 7.0);
+        let anchor = corona_fixture_anchor(corona, &[arm, lamp]).expect("anchored");
+        // Moved onto the lantern's vertical axis, keeping the mapper's height.
+        assert!((anchor - (origin + Vec3::new(0.0, 0.0, 7.0))).length() < 0.2);
+        // The bracket alone never drags the glow along the arm.
+        assert_eq!(corona_fixture_anchor(corona, &[arm]), None);
+
+        // Coronas away from any fixture keep their origin, and big props are not fixtures.
+        assert_eq!(
+            corona_fixture_anchor(origin + Vec3::new(40.0, 0.0, 7.0), &[arm, lamp]),
+            None
+        );
+        assert_eq!(
+            fixture_world_bounds(
+                origin,
+                Vec3::ZERO,
+                Vec3::ONE,
+                Vec3::splat(-64.0),
+                Vec3::splat(64.0)
+            ),
+            None
+        );
+        assert_eq!(
+            fixture_world_bounds(
+                Vec3::splat(f32::NAN),
+                Vec3::ZERO,
+                Vec3::ONE,
+                Vec3::splat(-4.0),
+                Vec3::splat(4.0)
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn billboard_size_is_screen_constant_up_close_and_world_capped_far_away() {
+        let fov = 90.0_f32.to_radians();
+        let near = flare_billboard_half_size(100.0, 40.0, 2.0, fov);
+        let screen = flare_world_half_size(100.0, 40.0, 2.0, fov) * CORONA_HALO_EXPANSION;
+        assert!((near - screen).abs() < 1e-4);
+        // Far lamps stop growing in world space, so their glow shrinks with perspective.
+        let far = flare_billboard_half_size(2000.0, 40.0, 2.0, fov);
+        assert!((far - 2.0 * CORONA_MAX_WORLD_HALF_PER_SCALE).abs() < 1e-4);
+        assert_eq!(far, flare_billboard_half_size(4000.0, 40.0, 2.0, fov));
+    }
+
+    #[test]
+    fn flare_colours_are_decoded_from_display_space() {
+        assert!((flare_linear_color(Vec3::ONE) - Vec3::ONE).length() < 1e-4);
+        assert_eq!(flare_linear_color(Vec3::ZERO), Vec3::ZERO);
+        // Gold Rush lamp amber stays warm instead of washing out to near-white.
+        let amber = flare_linear_color(Vec3::new(1.0, 0.858_824, 0.713_726));
+        assert!(
+            (amber - Vec3::new(1.0, 0.708, 0.468)).length() < 0.01,
+            "{amber}"
+        );
+        assert_eq!(flare_linear_color(Vec3::splat(f32::NAN)), Vec3::ZERO);
     }
 
     #[test]

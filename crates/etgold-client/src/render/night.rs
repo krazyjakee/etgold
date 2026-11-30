@@ -51,7 +51,7 @@ use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSy
 
 use super::bsp_loader::{LoadedMapAssets, PvsCluster};
 use super::coords::{bevy_to_et_pos, et_to_bevy_pos};
-use super::flares::FlareBillboard;
+use super::flares::{FlareBillboard, FlareFixtureAnchor, flare_linear_color};
 use super::fog::GlobalFogState;
 use super::lighting::{MapPointLight, MapSunLight};
 use super::presets::{RenderSettings, VisualPreset};
@@ -74,7 +74,8 @@ pub const NIGHT_LIGHTING_EPSILON: f32 = 0.02;
 pub const NIGHT_BLOOM_INTENSITY: f32 = 0.22;
 
 /// Extra corona core HDR gain at full night (`flares::CORONA_HDR_GAIN * (1 + amount * k)`).
-pub const NIGHT_CORONA_BOOST: f32 = 1.5;
+/// Kept low: the lamp glass itself is pushed into HDR at night, the corona only adds the halo.
+pub const NIGHT_CORONA_BOOST: f32 = 1.0;
 
 /// Maximum Purkinje (scotopic) colour drain in moonlit areas at full night.
 pub const NIGHT_PURKINJE_STRENGTH: f32 = 0.72;
@@ -522,7 +523,11 @@ pub fn sync_night_lighting_post_system(
     mut commands: Commands,
     night: Res<NightLighting>,
     fog: Option<Res<GlobalFogState>>,
-    flares: Query<(&FlareBillboard, Option<&RenderLayers>)>,
+    flares: Query<(
+        &FlareBillboard,
+        Option<&FlareFixtureAnchor>,
+        Option<&RenderLayers>,
+    )>,
     mut cameras: Query<
         (
             Entity,
@@ -557,18 +562,20 @@ pub fn sync_night_lighting_post_system(
             _ => (std::f32::consts::FRAC_PI_2, 1.0, 0.1),
         };
         lamps.clear();
-        for (flare, layers) in &flares {
+        for (flare, anchor, layers) in &flares {
             if layers.is_some_and(|l| *l == RenderLayers::none()) {
                 continue;
             }
             let vis = flare.fade.intensity;
-            if vis <= 1e-3 || !flare.source.origin.is_finite() {
+            // Scatter from the lamp fixture the corona belongs to, not the mapper's offset origin.
+            let emitter = FlareFixtureAnchor::emitter(anchor, flare);
+            if vis <= 1e-3 || !emitter.is_finite() {
                 continue;
             }
             let scale = flare.source.scale.clamp(0.25, 3.0);
             lamps.push(ScatterLamp {
-                pos: et_to_bevy_pos(flare.source.origin),
-                radiance: flare.source.color.clamp(Vec3::ZERO, Vec3::ONE) * (vis * scale.sqrt()),
+                pos: et_to_bevy_pos(emitter),
+                radiance: flare_linear_color(flare.source.color) * (vis * scale.sqrt()),
                 radius: 4.0 + 3.0 * scale,
             });
         }
