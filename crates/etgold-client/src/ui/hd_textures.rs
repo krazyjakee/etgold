@@ -123,6 +123,14 @@ pub(crate) fn enabled_paks(home: &Path) -> Option<[PathBuf; 1]> {
         .then(|| [pack_root(home).join("installed").join(PAK_FILENAME)])
 }
 
+/// Returns `true` when an older or size-mismatched `z_etgold_hd_v1.pk3` is present in
+/// `installed/` and needs to be re-downloaded to match the current hosted release.
+pub(crate) fn has_outdated_installed_pak(home: &Path) -> bool {
+    !home.as_os_str().is_empty()
+        && pack_status(home) == PackStatus::Incomplete
+        && pack_root(home).join("installed").join(PAK_FILENAME).is_file()
+}
+
 /// Lists non-empty `.pk3` files directly inside `dir` in descending case-insensitive filename
 /// order (matching id Tech 3 pak precedence where `z_*` overrides `a_*`).
 fn list_pk3s_descending(dir: &Path) -> Vec<PathBuf> {
@@ -625,6 +633,7 @@ pub(super) fn render_options(
         };
 
         let status = pack_status(home);
+        let outdated = has_outdated_installed_pak(home);
         let has_download = has_configured_release();
         if pack.job.is_none() {
             match status {
@@ -632,7 +641,12 @@ pub(super) fn render_options(
                     ui.label("Not installed");
                 }
                 PackStatus::Incomplete => {
-                    ui.colored_label(egui_colors::ACCENT_GOLD, "Installation incomplete");
+                    let msg = if outdated {
+                        "Update available — re-download required to activate latest HD pack"
+                    } else {
+                        "Installation incomplete"
+                    };
+                    ui.colored_label(egui_colors::ACCENT_GOLD, msg);
                 }
                 PackStatus::Disabled => {
                     ui.label("Installed · Disabled");
@@ -671,8 +685,13 @@ pub(super) fn render_options(
                 let size = egui::vec2(152.0, 24.0);
                 match status {
                     PackStatus::Missing | PackStatus::Incomplete => {
+                        let label = if outdated {
+                            "UPDATE & ENABLE"
+                        } else {
+                            "INSTALL & ENABLE"
+                        };
                         ui.add_enabled_ui(has_download, |ui| {
-                            if et_primary_button(ui, "INSTALL & ENABLE", size).clicked() {
+                            if et_primary_button(ui, label, size).clicked() {
                                 pack.start_install(home);
                             }
                         });

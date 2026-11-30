@@ -630,6 +630,11 @@ fn custom_map_guardrails_block_solid_grass_sway_decal_pom_and_patch_oom() {
         r#"
         // Solid opaque wall that happens to have "grass" and "tree" in its custom name:
         textures/mymap/solid_grass_tree_wall { { map textures/mymap/wall.tga } { map $lightmap } }
+        // Natural organic tree trunk & cliff rock (eligible for triplanar close-up detail even in HD):
+        models/mapobjects/trees_sd/winter_trunk { { map models/mapobjects/trees_sd/winter_trunk.tga } }
+        textures/mymap/cliff_rock { surfaceparm stonesteps { map textures/mymap/cliff_rock.tga } { map $lightmap } }
+        // Crafted metal door (must NEVER receive unrelated procedural normal noise):
+        textures/metals_sd/door_a { surfaceparm metalsteps { map textures/metals_sd/door_a.tga } { map $lightmap } }
         // Genuine alpha-masked cutout bush:
         textures/mymap/fern_cutout { cull disable { map textures/mymap/fern.tga alphaFunc GE128 } }
         // Decal / poster sign:
@@ -647,10 +652,20 @@ fn custom_map_guardrails_block_solid_grass_sway_decal_pom_and_patch_oom() {
         "opaque solid brushes must NEVER be flagged for foliage wind sway"
     );
 
-    // High-res >= 1024px surfaces still receive world-space close-up triplanar micro-detail
-    // so stretched 2003 map UVs (e.g. tree trunks, large terrain/walls) stay crisp up close.
-    let hd_meta = compute_exp_meta_flags(solid_grass, true, Some((2048, 2048)));
-    assert_ne!(hd_meta & Q3_META_ALLOW_MICRO_DETAIL, 0);
+    // Natural organic surfaces (tree bark, rocks, snow, terrain) stay eligible for world-space
+    // close-up triplanar micro-detail even at HD resolutions, while crafted metal/doors/walls
+    // rely purely on their HD diffuse and diffuse-derived 1K normal maps.
+    let trunk = lib.get("models/mapobjects/trees_sd/winter_trunk").unwrap();
+    let trunk_meta = compute_exp_meta_flags(trunk, false, Some((256, 2048)));
+    assert_ne!(trunk_meta & Q3_META_ALLOW_MICRO_DETAIL, 0);
+
+    let rock = lib.get("textures/mymap/cliff_rock").unwrap();
+    let rock_meta = compute_exp_meta_flags(rock, true, Some((2048, 2048)));
+    assert_ne!(rock_meta & Q3_META_ALLOW_MICRO_DETAIL, 0);
+
+    let metal_door = lib.get("textures/metals_sd/door_a").unwrap();
+    let door_meta = compute_exp_meta_flags(metal_door, true, Some((512, 1024)));
+    assert_eq!(door_meta & Q3_META_ALLOW_MICRO_DETAIL, 0);
 
     let fern = lib.get("textures/mymap/fern_cutout").unwrap();
     let fern_meta = compute_exp_meta_flags(fern, false, Some((256, 256)));

@@ -5496,6 +5496,58 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
                 clusters: clusters.into_iter().collect(),
             });
     }
+    // Include placed inline brush models (`func_door`, `func_static`, `func_explosive`,
+    // `script_mover`) so textures shared with distant worldspawn brushes still promote to mip 0
+    // when the camera approaches a door or interactive brush (#18).
+    let inline_shaders: HashMap<usize, Vec<usize>> = inline_parts
+        .iter()
+        .map(|(model_idx, parts)| {
+            let mut s: Vec<usize> = parts
+                .iter()
+                .filter(|p| !p.shadow_only)
+                .map(|p| p.shader_idx)
+                .collect();
+            s.sort_unstable();
+            s.dedup();
+            (*model_idx, s)
+        })
+        .collect();
+    for placement in &placements {
+        let Some(shaders_used) = inline_shaders.get(&placement.model_idx) else {
+            continue;
+        };
+        let Some(info) = bsp.submodel_info(placement.model_idx) else {
+            continue;
+        };
+        if !info.mins.is_finite() || !info.maxs.is_finite() {
+            continue;
+        }
+        let (et_mins, et_maxs) = placed_bounds_et(info.mins, info.maxs, &placement.transform);
+        let b0 = et_to_bevy_pos(et_mins);
+        let b1 = et_to_bevy_pos(et_maxs);
+        let bmin = b0.min(b1);
+        let bmax = b0.max(b1);
+        if !bmin.is_finite() || !bmax.is_finite() {
+            continue;
+        }
+        let center = (bmin + bmax) * 0.5;
+        let radius = ((bmax - bmin) * 0.5).length();
+        for &shader_idx in shaders_used {
+            let Some(def) = shader_defs.get(shader_idx) else {
+                continue;
+            };
+            let key =
+                normalize_shader_name(def.primary_diffuse_texture().unwrap_or(def.name.as_str()));
+            stream_bounds
+                .entry(key)
+                .or_default()
+                .push(StreamSurfaceBound {
+                    center,
+                    radius,
+                    clusters: Vec::new(),
+                });
+        }
+    }
     drop(shader_defs);
 
     tracing::debug!(

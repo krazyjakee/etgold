@@ -255,6 +255,14 @@ pub fn mount_vfs(
     match build_vfs(config.clone()) {
         Ok(vfs) => {
             let hd_textures = crate::ui::hd_textures::active_pack_state(&config.home_path, &vfs);
+            if hd_textures.is_none()
+                && crate::ui::hd_textures::has_outdated_installed_pak(&config.home_path)
+            {
+                warn!(
+                    home = %config.home_path.display(),
+                    "Installed HD texture pack does not match current release size and was not mounted; open Options -> System -> Graphics -> HD Textures and click UPDATE & ENABLE"
+                );
+            }
             info!(
                 base = %config.base_path.display(),
                 home = %config.home_path.display(),
