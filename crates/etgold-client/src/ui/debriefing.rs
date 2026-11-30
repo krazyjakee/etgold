@@ -453,12 +453,10 @@ pub struct CampaignInfo {
     pub maps: Vec<(String, String)>,
 }
 
-/// A script file as text; stock `.arena` files carry stray Latin-1 bytes (`oasis.arena`), so
-/// invalid UTF-8 is replaced rather than rejected.
+/// A script file as text; stock `.arena` / `.campaign` files carry Windows-1252 bytes (`0x92` in
+/// `oasis.arena`, `0xFC` in `radar.arena`), so decode UTF-8 with Windows-1252 fallback.
 fn read_script(vfs: &Vfs, path: &str) -> Option<String> {
-    vfs.read_bytes(path)
-        .ok()
-        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+    vfs.read_text(path).ok()
 }
 
 /// `CG_LocateCampaign`: the `scripts/*.campaign` entry named `shortname`, with each map's
@@ -4002,14 +4000,23 @@ mod tests {
         std::fs::create_dir_all(&scripts).unwrap();
         std::fs::write(
             scripts.join("na.campaign"),
-            "{\n name \"North Africa\"\n shortname \"cmpgn_na\"\n maps \"oasis;battery\"\n}\n",
+            concat!(
+                "{\n name \"North Africa\"\n shortname \"cmpgn_na\"\n",
+                " maps \"oasis;radar;battery\"\n}\n",
+            ),
         )
         .unwrap();
-        // Stock `oasis.arena` has a stray Windows-1252 apostrophe (0x92).
+        // Stock `oasis.arena` has a Windows-1252 apostrophe (0x92) and `radar.arena` has
+        // 0xFC (`ü`).
         let mut arena =
             b"{\n map \"oasis\"\n longname \"Siwa Oasis\"\n alliedwintext \"High Command".to_vec();
         arena.extend_from_slice(b"\x92s\"\n}\n");
         std::fs::write(scripts.join("oasis.arena"), arena).unwrap();
+        std::fs::write(
+            scripts.join("radar.arena"),
+            b"{\n map \"radar\"\n longname \"W\xfcrzburg Radar\"\n}\n",
+        )
+        .unwrap();
         let vfs = Vfs::mount(etgold_vfs::VfsConfig::new(&root, &root, "etmain")).unwrap();
         let campaign = locate_campaign(&vfs, "cmpgn_na").expect("campaign");
         assert_eq!(campaign.name, "North Africa");
@@ -4017,6 +4024,7 @@ mod tests {
             campaign.maps,
             vec![
                 ("oasis".to_owned(), "Siwa Oasis".to_owned()),
+                ("radar".to_owned(), "Würzburg Radar".to_owned()),
                 ("battery".to_owned(), "battery".to_owned()),
             ],
             "a missing .arena falls back to the BSP name"

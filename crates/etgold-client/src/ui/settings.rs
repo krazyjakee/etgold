@@ -1006,7 +1006,7 @@ pub fn import_exec_resolver(cfg_path: &std::path::Path) -> impl FnMut(&str) -> O
         dirs.iter().find_map(|dir| {
             std::fs::read(dir.join(&rel))
                 .ok()
-                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                .map(etgold_vfs::decode_et_text_owned)
         })
     }
 }

@@ -701,7 +701,7 @@ pub fn load_cgame_map_entities(
     if let Some(text) = vfs.and_then(|vfs| {
         ["_loc_local.dat", "_loc_override.dat", "_loc.dat"]
             .iter()
-            .find_map(|suffix| vfs.read_string(&format!("maps/{map}{suffix}")).ok())
+            .find_map(|suffix| vfs.read_text(&format!("maps/{map}{suffix}")).ok())
     }) {
         locations.set_location_file(&text);
     }

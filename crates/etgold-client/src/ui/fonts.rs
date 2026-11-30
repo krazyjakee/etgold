@@ -241,9 +241,57 @@ pub struct EtTextLayout {
     pub height: f32,
 }
 
+fn et_glyph_index(font: &EtFontInfo, ch: char) -> usize {
+    let code = u32::from(ch);
+    if code < 256 {
+        return code as usize;
+    }
+    // Map Windows-1252 characters decoded from 0x80..=0x9F back to their stock atlas slot,
+    // falling back to a matching ASCII glyph when the atlas omits that slot.
+    let (cp1252, ascii_fallback): (usize, u8) = match ch {
+        '\u{20AC}' => (0x80, b'E'),
+        '\u{201A}' => (0x82, b','),
+        '\u{0192}' => (0x83, b'f'),
+        '\u{201E}' => (0x84, b'"'),
+        '\u{2026}' => (0x85, b'.'),
+        '\u{2020}' => (0x86, b'+'),
+        '\u{2021}' => (0x87, b'+'),
+        '\u{02C6}' => (0x88, b'^'),
+        '\u{2030}' => (0x89, b'%'),
+        '\u{0160}' => (0x8A, b'S'),
+        '\u{2039}' => (0x8B, b'<'),
+        '\u{0152}' => (0x8C, b'O'),
+        '\u{017D}' => (0x8E, b'Z'),
+        '\u{2018}' => (0x91, b'\''),
+        '\u{2019}' => (0x92, b'\''),
+        '\u{201C}' => (0x93, b'"'),
+        '\u{201D}' => (0x94, b'"'),
+        '\u{2022}' => (0x95, b'*'),
+        '\u{2013}' => (0x96, b'-'),
+        '\u{2014}' => (0x97, b'-'),
+        '\u{02DC}' => (0x98, b'~'),
+        '\u{2122}' => (0x99, b'T'),
+        '\u{0161}' => (0x9A, b's'),
+        '\u{203A}' => (0x9B, b'>'),
+        '\u{0153}' => (0x9C, b'o'),
+        '\u{017E}' => (0x9E, b'z'),
+        '\u{0178}' => (0x9F, b'Y'),
+        _ => return usize::from(b'?'),
+    };
+    if font
+        .glyphs
+        .get(cp1252)
+        .is_some_and(|g| g.image_width > 0 && g.image_height > 0)
+    {
+        cp1252
+    } else {
+        usize::from(ascii_fallback)
+    }
+}
+
 /// Lays out `text` like Q3 `Text_Paint` / ET `CG_Text_Paint_Ext`: `useScale = textscale *
 /// glyphScale`, each glyph drawn at `baseline - top * useScale` and advanced by
-/// `xSkip * useScale`. Quake colour codes become per-glyph colours; non-Latin-1 characters
+/// `xSkip * useScale`. Quake colour codes become per-glyph colours; non-Windows-1252 characters
 /// fall back to `?`.
 #[must_use]
 pub fn layout_et_text(font: &EtFontInfo, text: &str, textscale: f32) -> EtTextLayout {
@@ -257,12 +305,7 @@ pub fn layout_et_text(font: &EtFontInfo, text: &str, textscale: f32) -> EtTextLa
     let mut x = 0.0_f32;
     for span in parse_color_spans(text) {
         for ch in span.text.chars() {
-            let code = u32::from(ch);
-            let code = if code < 256 {
-                code as usize
-            } else {
-                usize::from(b'?')
-            };
+            let code = et_glyph_index(font, ch);
             let Some(glyph) = font.glyphs.get(code) else {
                 continue;
             };

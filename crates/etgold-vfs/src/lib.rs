@@ -14,6 +14,7 @@ pub mod etlegacy;
 pub mod mirror;
 pub mod path;
 pub mod pure;
+pub mod text;
 pub mod vfs;
 
 pub use checksum::{
@@ -45,4 +46,8 @@ pub use path::{
     sanitize_download_path, sanitize_local_download_path,
 };
 pub use pure::{MAX_CP_COMMAND_LEN, PakInfo, PureState};
+pub use text::{
+    decode_et_text, decode_et_text_owned, decode_et_wire_text, decode_et_wire_text_owned,
+    windows_1252_char,
+};
 pub use vfs::{MAX_PK3_ENTRY_BYTES, Vfs, VfsConfig, pk3_file_checksum};

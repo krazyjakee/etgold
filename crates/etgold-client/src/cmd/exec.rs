@@ -355,9 +355,9 @@ pub fn read_script(cvars: &CvarRegistry, vfs: Option<&Vfs>, filename: &str) -> O
     if let Some(dir) = home_game_dir(cvars)
         && let Ok(bytes) = std::fs::read(dir.join(&rel))
     {
-        return Some(String::from_utf8_lossy(&bytes).into_owned());
+        return Some(etgold_vfs::decode_et_text_owned(bytes));
     }
-    vfs.and_then(|v| v.read_string(&rel).ok())
+    vfs.and_then(|v| v.read_text(&rel).ok())
 }
 
 /// Registers the built-in commands, `+`/`-` buttons and local subsystem commands.

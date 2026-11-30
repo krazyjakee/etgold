@@ -65,7 +65,7 @@ impl BspMap {
         let header = parse_header(data)?;
 
         let entities_bytes = lump_slice(data, &header, LumpKind::Entities, None)?;
-        let entities_text = String::from_utf8_lossy(entities_bytes);
+        let entities_text = etgold_vfs::decode_et_text(entities_bytes);
         let entities = parse_entities(&entities_text)?;
 
         let shaders = parse_shaders(lump_slice(
@@ -685,7 +685,7 @@ fn read_ivec3_le(buf: &[u8], offset: usize) -> [i32; 3] {
 
 fn read_nul_string(buf: &[u8]) -> String {
     let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-    String::from_utf8_lossy(&buf[..end]).into_owned()
+    etgold_vfs::decode_et_text(&buf[..end]).into_owned()
 }
 
 fn parse_shaders(bytes: &[u8]) -> Vec<BspShader> {
