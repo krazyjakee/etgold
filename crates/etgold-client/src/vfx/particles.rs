@@ -50,10 +50,10 @@ use crate::vfx::sprites::{VfxSpriteKind, VfxSpriteTextures, attach_sprite_slot};
 /// grant a competitive visibility advantage.
 #[derive(Resource, Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum VfxQuality {
-    /// High-density GPU particles, soft edge fades, up to 16 dynamic combat lights.
-    Ultra,
-    /// Default modernized W:ET visual preset with soft particles and up to 8 dynamic lights.
+    /// High-density GPU particles, soft edge fades, up to 16 combat lights (ET Gold default).
     #[default]
+    Ultra,
+    /// Medium/high modernized particles with soft fades and up to 8 dynamic lights.
     Enhanced,
     /// Authentic lightweight preset with lower particle density, hard-edge billboards,
     /// and up to 2 dynamic combat lights.
@@ -2638,7 +2638,7 @@ pub fn handle_spawn_vfx_events(
     };
     let preset = render_settings
         .as_deref()
-        .map_or(VisualPreset::Enhanced, |s| s.preset);
+        .map_or(VisualPreset::EtGold, |s| s.preset);
     let map_name = loaded_map.as_deref().and_then(|m| m.map_name.as_deref());
     let eff_vl = visual_lab
         .as_deref()
@@ -3441,7 +3441,7 @@ pub fn handle_spawn_vfx_events(
 fn spawn_gib_chunk(
     commands: &mut Commands,
     presets: &VfxEffectPresets,
-    rings: &mut VfxEntityRings,
+    rings: &mut TransientVfxRings,
     chunk: &PlayerGibChunk,
     on_fire: bool,
 ) {
@@ -4030,7 +4030,7 @@ pub fn tick_underwater_bubbles_system(
 
     let preset = render_settings
         .as_deref()
-        .map_or(VisualPreset::Enhanced, |s| s.preset);
+        .map_or(VisualPreset::EtGold, |s| s.preset);
     let map_name = loaded_map.as_deref().and_then(|m| m.map_name.as_deref());
     let vl_boost = visual_lab
         .as_deref()

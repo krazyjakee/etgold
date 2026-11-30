@@ -114,7 +114,7 @@ pub use visual_lab::{
 /// visual presets, PVS culling, live map loading, and free-cam Map Viewer.
 #[derive(Debug, Default)]
 pub struct EtRenderPlugin {
-    /// Initial visual quality preset (`VisualPreset::Enhanced` by default).
+    /// Initial visual quality preset (`VisualPreset::EtGold` by default).
     pub initial_preset: VisualPreset,
 }
 

@@ -376,7 +376,7 @@ mod tests {
 
         let mut app = App::new();
         app.init_resource::<Time>()
-            .insert_resource(RenderSettings::with_preset(VisualPreset::Enhanced))
+            .insert_resource(RenderSettings::with_preset(VisualPreset::EtGold))
             .insert_resource(RenderCvarState {
                 brightness,
                 ..RenderCvarState::default()

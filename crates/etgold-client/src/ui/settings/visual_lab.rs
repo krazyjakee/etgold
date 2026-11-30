@@ -82,7 +82,7 @@ pub(super) fn render_visual_lab_tab(
                 ui.add_space(4.0);
                 ui.label(
                     egui::RichText::new(
-                        "Classic / Competitive preset is active — all Visual Lab effects are bypassed for stock parity.",
+                        "Classic preset is active — all Visual Lab effects are bypassed for stock parity.",
                     )
                     .size(11.0)
                     .color(egui_colors::ACCENT_GOLD),

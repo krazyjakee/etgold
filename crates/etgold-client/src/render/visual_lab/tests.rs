@@ -27,7 +27,7 @@ fn all_visual_lab_cvars_default_off_and_classic_bypasses_all() {
     let cfg = VisualLabConfig::from_registry(&reg);
     assert!(!cfg.enabled);
     assert_eq!(cfg.enabled_feature_count(), 0);
-    assert!(!cfg.effective(VisualPreset::Enhanced, Some("oasis")).active);
+    assert!(!cfg.effective(VisualPreset::EtGold, Some("oasis")).active);
 
     // Enable everything, verify Classic preset and per-map opt-out both force all-off.
     let mut all_on = VisualLabConfig {
@@ -74,7 +74,7 @@ fn all_visual_lab_cvars_default_off_and_classic_bypasses_all() {
     assert_eq!(all_on.enabled_feature_count(), 36);
     assert!(
         all_on
-            .effective(VisualPreset::Enhanced, Some("oasis"))
+            .effective(VisualPreset::EtGold, Some("oasis"))
             .active
     );
     assert!(
@@ -84,17 +84,17 @@ fn all_visual_lab_cvars_default_off_and_classic_bypasses_all() {
     );
     assert!(
         !all_on
-            .effective(VisualPreset::Enhanced, Some("maps/bremen.bsp"))
+            .effective(VisualPreset::EtGold, Some("maps/bremen.bsp"))
             .active
     );
     assert!(
         !all_on
-            .effective(VisualPreset::Ultra, Some("CUSTOM_INDOOR"))
+            .effective(VisualPreset::EtGold, Some("CUSTOM_INDOOR"))
             .active
     );
 
     all_on.enabled = false;
-    assert!(!all_on.effective(VisualPreset::Ultra, Some("oasis")).active);
+    assert!(!all_on.effective(VisualPreset::EtGold, Some("oasis")).active);
 }
 
 #[test]
@@ -158,7 +158,7 @@ fn visual_lab_test_app() -> App {
     app.add_plugins((MinimalPlugins, AssetPlugin::default()))
         .init_asset::<Image>()
         .init_asset::<Q3EnhancedMaterial>()
-        .insert_resource(RenderSettings::with_preset(VisualPreset::Enhanced))
+        .insert_resource(RenderSettings::with_preset(VisualPreset::EtGold))
         .init_resource::<LoadedMapAssets>()
         .init_resource::<GlobalFogState>()
         .init_resource::<SkyPortalState>()
@@ -411,7 +411,7 @@ fn toggling_visual_lab_off_restores_preset_camera_and_metallic() {
     assert_eq!(wall_mat.extension.params.exp_info.x, 0);
 
     // Same through the master switch on Enhanced.
-    app.world_mut().resource_mut::<RenderSettings>().preset = VisualPreset::Enhanced;
+    app.world_mut().resource_mut::<RenderSettings>().preset = VisualPreset::EtGold;
     app.update();
     assert!((material(&app, &wall).base.metallic - 0.68).abs() < 1e-4);
     set_config(&mut app, |c| c.enabled = false);
@@ -497,7 +497,7 @@ fn frame_time_delta_measures_off_vs_on_and_skips_settle_hitches() {
 
 fn notes_inputs() -> FeatureNoteInputs {
     FeatureNoteInputs {
-        preset: VisualPreset::Enhanced,
+        preset: VisualPreset::EtGold,
         map_loaded: true,
         directional_shadows: true,
         ..Default::default()
@@ -550,7 +550,7 @@ fn all_on_config() -> VisualLabConfig {
 #[test]
 fn feature_notes_cover_every_enabled_feature_and_report_bypasses() {
     let cfg = all_on_config();
-    let eff = cfg.effective(VisualPreset::Enhanced, Some("custom"));
+    let eff = cfg.effective(VisualPreset::EtGold, Some("custom"));
     let notes = compute_feature_notes(&cfg, &eff, &notes_inputs());
     // One note per toggleable feature: every r_exp* cvar except the master switch, the per-map
     // opt-out and the intensity/strength/tuning sub-sliders.
@@ -690,7 +690,7 @@ fn feature_notes_cover_every_enabled_feature_and_report_bypasses() {
         ..Default::default()
     };
     assert!(
-        compute_feature_notes(&none, &none.effective(VisualPreset::Enhanced, None), &rich)
+        compute_feature_notes(&none, &none.effective(VisualPreset::EtGold, None), &rich)
             .is_empty()
     );
 }
@@ -713,7 +713,7 @@ fn cached_effective_visual_lab_refreshes_on_change_and_normalizes_disabled_maps(
 
     let mut app = App::new();
     app.insert_resource(cfg)
-        .insert_resource(RenderSettings::with_preset(VisualPreset::Enhanced))
+        .insert_resource(RenderSettings::with_preset(VisualPreset::EtGold))
         .init_resource::<LoadedMapAssets>()
         .init_resource::<CachedEffectiveVisualLab>()
         .add_systems(Update, refresh_effective_visual_lab_system);

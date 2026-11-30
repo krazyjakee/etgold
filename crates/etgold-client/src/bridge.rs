@@ -272,17 +272,14 @@ fn sync_graphics_preset_system(
 ) {
     for ev in reader.read() {
         let (vp, vq) = match ev.0 {
-            GraphicsPreset::Ultra => (VisualPreset::Ultra, VfxQuality::Ultra),
-            GraphicsPreset::Enhanced => (VisualPreset::Enhanced, VfxQuality::Enhanced),
-            GraphicsPreset::CompetitiveClassic => (VisualPreset::Classic, VfxQuality::Classic),
+            GraphicsPreset::EtGold => (VisualPreset::EtGold, VfxQuality::Ultra),
+            GraphicsPreset::Classic => (VisualPreset::Classic, VfxQuality::Classic),
+            GraphicsPreset::Custom => continue,
         };
         render_settings.set_preset(vp);
         *vfx_quality = vq;
         crate::render::write_preset_graphics_cvars(&mut cvars.0, vp);
-        crate::vfx::gore::apply_gore_preset(
-            &mut cvars.0,
-            ev.0 == GraphicsPreset::CompetitiveClassic,
-        );
+        crate::vfx::gore::apply_gore_preset(&mut cvars.0, ev.0 == GraphicsPreset::Classic);
     }
 }
 
@@ -352,10 +349,12 @@ fn sync_visual_preset_cvar_system(
     {
         return;
     }
-    let preset = match cvar.value().to_ascii_lowercase().as_str() {
-        "ultra" => GraphicsPreset::Ultra,
-        "enhanced" => GraphicsPreset::Enhanced,
-        "classic" | "competitive" => GraphicsPreset::CompetitiveClassic,
+    let preset = match cvar.value().trim().to_ascii_lowercase().as_str() {
+        "etgold" | "et_gold" | "et-gold" | "et gold" | "ultra" | "enhanced" => {
+            GraphicsPreset::EtGold
+        }
+        "classic" | "competitive" => GraphicsPreset::Classic,
+        "custom" => return,
         _ => return,
     };
     preset_writer.write(GraphicsPresetChangedEvent(preset));
@@ -1008,12 +1007,12 @@ mod tests {
             .add_systems(Update, sync_graphics_preset_system);
 
         app.world_mut()
-            .write_message(GraphicsPresetChangedEvent(GraphicsPreset::Ultra));
+            .write_message(GraphicsPresetChangedEvent(GraphicsPreset::EtGold));
         app.update();
 
         assert_eq!(
             app.world().resource::<RenderSettings>().preset,
-            VisualPreset::Ultra
+            VisualPreset::EtGold
         );
         assert_eq!(*app.world().resource::<VfxQuality>(), VfxQuality::Ultra);
         let reg = &app.world().resource::<CvarStore>().0;
@@ -1024,9 +1023,8 @@ mod tests {
         assert_eq!(reg.get_i32("r_waterQuality"), Some(2));
         assert_eq!(reg.get_i32("r_particleQuality"), Some(3));
 
-        app.world_mut().write_message(GraphicsPresetChangedEvent(
-            GraphicsPreset::CompetitiveClassic,
-        ));
+        app.world_mut()
+            .write_message(GraphicsPresetChangedEvent(GraphicsPreset::Classic));
         app.update();
         assert_eq!(
             app.world().resource::<RenderSettings>().preset,
@@ -1040,5 +1038,17 @@ mod tests {
         assert_eq!(reg.get_str("r_antialiasing"), Some("off"));
         assert_eq!(reg.get_i32("r_waterQuality"), Some(0));
         assert_eq!(reg.get_i32("r_particleQuality"), Some(0));
+
+        // `Custom` never overwrites granular cvars or forces a preset reset.
+        app.world_mut()
+            .resource_mut::<CvarStore>()
+            .0
+            .set_i32("r_shadowQuality", 2)
+            .unwrap();
+        app.world_mut()
+            .write_message(GraphicsPresetChangedEvent(GraphicsPreset::Custom));
+        app.update();
+        let reg = &app.world().resource::<CvarStore>().0;
+        assert_eq!(reg.get_i32("r_shadowQuality"), Some(2));
     }
 }

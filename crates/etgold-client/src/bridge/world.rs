@@ -6951,7 +6951,7 @@ mod tests {
         use crate::render::presets::VisualPreset;
 
         let mut app = App::new();
-        app.insert_resource(RenderSettings::with_preset(VisualPreset::Enhanced))
+        app.insert_resource(RenderSettings::with_preset(VisualPreset::EtGold))
             .init_resource::<LoadedMapAssets>()
             .init_resource::<VisualLabConfig>()
             .add_systems(PostUpdate, sync_dynamic_motion_vectors_system);

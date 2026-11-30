@@ -91,14 +91,14 @@ impl Default for CvarStore {
         let _ = reg.register("cg_crosshairColor", "White", CvarFlags::ARCHIVE);
         let _ = reg.register_bool("cg_crosshairPulse", true, CvarFlags::ARCHIVE);
 
-        // Graphics & Visual Presets (defaults match VisualPreset::Enhanced)
-        let _ = reg.register("r_visualPreset", "enhanced", CvarFlags::ARCHIVE);
-        let _ = reg.register_i32("r_shadowQuality", 2, CvarFlags::ARCHIVE);
-        let _ = reg.register_bool("r_ssao", false, CvarFlags::ARCHIVE);
-        let _ = reg.register_f32("r_bloomIntensity", 0.10, CvarFlags::ARCHIVE);
+        // Graphics & Visual Presets (defaults match VisualPreset::EtGold)
+        let _ = reg.register("r_visualPreset", "etgold", CvarFlags::ARCHIVE);
+        let _ = reg.register_i32("r_shadowQuality", 3, CvarFlags::ARCHIVE);
+        let _ = reg.register_bool("r_ssao", true, CvarFlags::ARCHIVE);
+        let _ = reg.register_f32("r_bloomIntensity", 0.18, CvarFlags::ARCHIVE);
         let _ = reg.register("r_antialiasing", "fxaa", CvarFlags::ARCHIVE);
-        let _ = reg.register_i32("r_waterQuality", 1, CvarFlags::ARCHIVE);
-        let _ = reg.register_i32("r_particleQuality", 2, CvarFlags::ARCHIVE);
+        let _ = reg.register_i32("r_waterQuality", 2, CvarFlags::ARCHIVE);
+        let _ = reg.register_i32("r_particleQuality", 3, CvarFlags::ARCHIVE);
 
         // Audio buses
         let _ = reg.register_f32("s_masterVolume", 0.85, CvarFlags::ARCHIVE);
@@ -1486,26 +1486,29 @@ pub struct DevToolsState {
     pub inspected_entities: Vec<InspectedEntity>,
 }
 
-/// High-level visual quality presets.
+/// High-level graphics presets selectable in Options -> Graphics.
+///
+/// `EtGold` and `Classic` apply their full set of graphics options; modifying any
+/// preset-controlled option away from both presets switches the active state to `Custom`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum GraphicsPreset {
-    /// Full dynamic shadows, high SSAO, crisp bloom, high water & GPU particles.
-    Ultra,
-    /// Balanced modernized v1.0 visuals (default).
+    /// Full dynamic shadows, SSAO, HDR bloom, high water & GPU particles (default).
     #[default]
-    Enhanced,
-    /// Stripped-back high-FPS competitive classic preset.
-    CompetitiveClassic,
+    EtGold,
+    /// Faithful classic Wolfenstein: Enemy Territory visual defaults.
+    Classic,
+    /// User-customized combination of graphics options.
+    Custom,
 }
 
 impl GraphicsPreset {
-    /// Display label shown in Settings UI.
+    /// Display label shown in Options -> Graphics.
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Ultra => "Ultra",
-            Self::Enhanced => "Enhanced [Default]",
-            Self::CompetitiveClassic => "Competitive / Classic",
+            Self::EtGold => "ET Gold",
+            Self::Classic => "Classic",
+            Self::Custom => "Custom",
         }
     }
 
@@ -1513,9 +1516,9 @@ impl GraphicsPreset {
     #[must_use]
     pub const fn cvar_value(self) -> &'static str {
         match self {
-            Self::Ultra => "ultra",
-            Self::Enhanced => "enhanced",
-            Self::CompetitiveClassic => "classic",
+            Self::EtGold => "etgold",
+            Self::Classic => "classic",
+            Self::Custom => "custom",
         }
     }
 }

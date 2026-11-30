@@ -3502,7 +3502,7 @@ mod tests {
         let uc = extract_q3_uniform(wires, false, &classic);
         assert_ne!(uc.flags & Q3_FLAG_ET_GAMMA_LIGHT, 0);
         assert_eq!(
-            with_et_gamma_light(uc.flags, VisualPreset::Enhanced) & Q3_FLAG_ET_GAMMA_LIGHT,
+            with_et_gamma_light(uc.flags, VisualPreset::EtGold) & Q3_FLAG_ET_GAMMA_LIGHT,
             0
         );
         assert_eq!(u.flags & Q3_FLAG_VERTEX_TINT, 0);
@@ -3974,7 +3974,7 @@ mod tests {
             }
             ",
         );
-        for preset in [VisualPreset::Classic, VisualPreset::Enhanced] {
+        for preset in [VisualPreset::Classic, VisualPreset::EtGold] {
             let settings = RenderSettings::with_preset(preset);
             for name in [
                 "textures/test/water_tower",
@@ -5303,7 +5303,7 @@ mod tests {
             }
             ",
         );
-        let settings = RenderSettings::with_preset(VisualPreset::Enhanced);
+        let settings = RenderSettings::with_preset(VisualPreset::EtGold);
         let beam = build_test_material(
             lib.get("textures/sfx/beam_dusty2").expect("beam"),
             false,
@@ -5382,7 +5382,7 @@ mod tests {
             }
             ",
         );
-        let enhanced = RenderSettings::with_preset(VisualPreset::Enhanced);
+        let enhanced = RenderSettings::with_preset(VisualPreset::EtGold);
         for name in ["textures/battery/ocean_0", "textures/battery/ocean_0to1"] {
             let shader = lib.get(name).unwrap_or_else(|| panic!("{name}"));
             assert!(shader.pbr_hint.is_water, "{name}");

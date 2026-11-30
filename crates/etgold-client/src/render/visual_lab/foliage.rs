@@ -364,7 +364,7 @@ mod tests {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
             .init_asset::<Mesh>()
-            .insert_resource(RenderSettings::with_preset(VisualPreset::Enhanced))
+            .insert_resource(RenderSettings::with_preset(VisualPreset::EtGold))
             .init_resource::<LoadedMapAssets>()
             .insert_resource(VisualLabConfig {
                 enabled: true,
@@ -481,7 +481,7 @@ mod tests {
                 std::time::Duration::ZERO,
             ))
             .init_asset::<Mesh>()
-            .insert_resource(RenderSettings::with_preset(VisualPreset::Enhanced))
+            .insert_resource(RenderSettings::with_preset(VisualPreset::EtGold))
             .init_resource::<LoadedMapAssets>()
             .insert_resource(VisualLabConfig {
                 enabled: true,

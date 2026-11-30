@@ -31,19 +31,14 @@ use etgold_cvar::{EtColor, parse_color_spans};
 
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
-use crate::render::{
-    FreeCamController, LoadedMapAssets, RenderSettings, VisualPreset, bevy_to_et_pos,
-};
+use crate::render::{FreeCamController, LoadedMapAssets, bevy_to_et_pos};
 use crate::ui::fonts::{CustomFonts, EtVfsFonts, layout_et_text};
 use crate::ui::hud_layout::{HudComponentTag, HudLayout};
 use crate::ui::ingame_menu::IngameMenuState;
 use crate::ui::state::{
-    ChatChannel, ChatSubmitEvent, CvarStore, GraphicsPreset, GraphicsPresetChangedEvent,
-    HudViewModel, PlayerClass, Team, UiOverlays, UiScreen,
+    ChatChannel, ChatSubmitEvent, CvarStore, HudViewModel, PlayerClass, Team, UiOverlays, UiScreen,
 };
-use crate::ui::theme::{
-    self, HUD_BG, HUD_BORDER, egui_colors, et_button, et_ingame_frame, et_primary_button,
-};
+use crate::ui::theme::{self, HUD_BG, HUD_BORDER, egui_colors, et_ingame_frame};
 use crate::ui::vfs_assets::{
     UiVfsImages, VfsFallback, VfsImageSlot, class_icon_path, crosshair_path, rank_icon_path,
     vfs_image_bundle, weapon_icon_path,
@@ -936,8 +931,8 @@ pub struct MapExplorerGuards<'w> {
     ingame_menu: Option<Res<'w, IngameMenuState>>,
 }
 
-/// Renders a clean ET:Legacy-styled Map Explorer overlay (map name, visual preset switcher,
-/// ET Z-up coordinates, smoothed FPS, and flight controls hint) during offline map exploration.
+/// Renders a clean ET:Legacy-styled Map Explorer overlay (map name, ET Z-up coordinates,
+/// smoothed FPS, and flight controls hint) during offline map exploration.
 #[allow(clippy::too_many_arguments)]
 pub fn render_map_explorer_overlay_system(
     mut contexts: EguiContexts,
@@ -948,9 +943,7 @@ pub fn render_map_explorer_overlay_system(
     session: Option<Res<ClientGameSession>>,
     frame: Option<Res<LiveFrame>>,
     loaded_map: Option<Res<LoadedMapAssets>>,
-    mut render_settings: Option<ResMut<RenderSettings>>,
-    mut cvars: Option<ResMut<CvarStore>>,
-    mut preset_events: MessageWriter<GraphicsPresetChangedEvent>,
+    cvars: Option<Res<CvarStore>>,
     cameras: Query<&Transform, (With<Camera3d>, With<FreeCamController>)>,
     mut smoothed_fps: Local<f32>,
 ) {
@@ -974,6 +967,10 @@ pub fn render_map_explorer_overlay_system(
         || guards.debriefing.as_deref().is_some_and(|d| d.show)
         || guards.layout.as_deref().is_some_and(|l| l.editing)
         || guards.ingame_menu.as_deref().is_some_and(|m| m.open)
+        || cvars
+            .as_deref()
+            .and_then(|c| c.0.get_i32("cg_draw2D"))
+            .is_some_and(|v| v == 0)
     {
         return;
     }
@@ -990,16 +987,11 @@ pub fn render_map_explorer_overlay_system(
         .iter()
         .next()
         .map(|tf| bevy_to_et_pos(tf.translation));
-    let active_preset = render_settings
-        .as_deref()
-        .map_or(VisualPreset::Enhanced, |s| s.preset);
     let fps_display = smoothed_fps.round().max(0.0) as u32;
-
-    let mut chosen_preset: Option<(VisualPreset, GraphicsPreset)> = None;
 
     egui::Area::new(egui::Id::new("etgold_map_explorer_hud"))
         .anchor(egui::Align2::LEFT_TOP, egui::vec2(14.0, 14.0))
-        .interactable(true)
+        .interactable(false)
         .show(ctx, |ui| {
             et_ingame_frame().show(ui, |ui| {
                 ui.horizontal(|ui| {
@@ -1034,30 +1026,6 @@ pub fn render_map_explorer_overlay_system(
                         .color(egui_colors::TEXT_MUTED),
                     );
                 }
-                ui.add_space(3.0);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    ui.label(
-                        egui::RichText::new("Preset:")
-                            .size(11.0)
-                            .color(egui_colors::ET_TEXT_BUTTON),
-                    );
-                    for (vp, gp) in [
-                        (VisualPreset::Classic, GraphicsPreset::CompetitiveClassic),
-                        (VisualPreset::Enhanced, GraphicsPreset::Enhanced),
-                        (VisualPreset::Ultra, GraphicsPreset::Ultra),
-                    ] {
-                        let size = egui::vec2(66.0, 18.0);
-                        let resp = if active_preset == vp {
-                            et_primary_button(ui, vp.label(), size)
-                        } else {
-                            et_button(ui, vp.label(), size)
-                        };
-                        if resp.clicked() && active_preset != vp {
-                            chosen_preset = Some((vp, gp));
-                        }
-                    }
-                });
             });
         });
 
@@ -1079,16 +1047,6 @@ pub fn render_map_explorer_overlay_system(
                 );
             });
         });
-
-    if let Some((vp, gp)) = chosen_preset {
-        if let Some(settings) = render_settings.as_deref_mut() {
-            settings.set_preset(vp);
-        }
-        if let Some(cvars) = cvars.as_deref_mut() {
-            let _ = cvars.0.set("r_visualPreset", gp.cvar_value());
-        }
-        preset_events.write(GraphicsPresetChangedEvent(gp));
-    }
 }
 
 /// `mm:ss` clock.

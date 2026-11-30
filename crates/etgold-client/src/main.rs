@@ -164,11 +164,7 @@ fn parse_launch_args_from(argv: impl IntoIterator<Item = String>) -> LaunchArgs 
             }
             "--preset" => {
                 if let Some(p) = it.next() {
-                    args.preset = match p.to_ascii_lowercase().as_str() {
-                        "ultra" => VisualPreset::Ultra,
-                        "classic" | "competitive" => VisualPreset::Classic,
-                        _ => VisualPreset::Enhanced,
-                    };
+                    args.preset = VisualPreset::from_cvar(&p).unwrap_or(VisualPreset::EtGold);
                 }
             }
             "--screenshot" => {
@@ -345,7 +341,7 @@ fn cli_help_text() -> String {
            -V, --version             Print version information and exit\n  \
            --et-dir <DIR>            Override Wolfenstein: Enemy Territory base data directory\n  \
            --map <NAME>              Load a map directly on startup (e.g. oasis, goldrush)\n  \
-           --preset <PRESET>         Initial visual preset: ultra | enhanced | classic\n  \
+           --preset <PRESET>         Initial visual preset: etgold | classic\n  \
            --width <PX>              Initial window width in pixels (min 320)\n  \
            --height <PX>             Initial window height in pixels (min 240)\n  \
            --options-tab <TAB>       Options page shown when Options opens (e.g. visual_lab)\n\n\
@@ -422,8 +418,7 @@ fn main() {
     }
     let initial_preset = launch.preset;
     let initial_vfx = match initial_preset {
-        VisualPreset::Ultra => VfxQuality::Ultra,
-        VisualPreset::Enhanced => VfxQuality::Enhanced,
+        VisualPreset::EtGold => VfxQuality::Ultra,
         VisualPreset::Classic => VfxQuality::Classic,
     };
 

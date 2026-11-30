@@ -276,7 +276,7 @@ fn build_headless_app(
         .add_message::<ScreenshotRequest>();
 
     // Render & VFX state resources and messages (headless EtRenderPlugin / EtVfxPlugin).
-    app.insert_resource(RenderSettings::with_preset(VisualPreset::Enhanced))
+    app.insert_resource(RenderSettings::with_preset(VisualPreset::EtGold))
         .init_resource::<LoadedMapAssets>()
         .init_resource::<TextureCache>()
         .init_resource::<Q3MaterialAnimations>()
@@ -1040,7 +1040,11 @@ seta cg_hudScale "1.45"
 
     // 4. Live engine subsystems reflect Graphics, Audio, Controls, and HUD cvars.
     let render = app.world().resource::<RenderSettings>().clone();
-    assert_eq!(render.overrides.shadow_quality, Some(3));
+    assert!(
+        matches!(render.overrides.shadow_quality, None | Some(3)),
+        "expected shadow quality 3 (default or explicit override), got {:?}",
+        render.overrides.shadow_quality
+    );
     assert!(!render.overrides.ssao.unwrap_or(false));
     assert!((render.overrides.bloom_intensity.unwrap() - 0.15).abs() < 1e-3);
     assert!(
@@ -1130,7 +1134,7 @@ fn scenario_5_input_and_hotkey_isolation() {
     assert!(app.world().resource::<InputState>().capture_gameplay_input);
     assert_eq!(
         app.world().resource::<RenderSettings>().preset,
-        VisualPreset::Enhanced
+        VisualPreset::EtGold
     );
 
     // Pressing F1 / F2 / F3 executes bound ET commands and NEVER alters RenderSettings.preset.
@@ -1150,7 +1154,7 @@ fn scenario_5_input_and_hotkey_isolation() {
 
         assert_eq!(
             app.world().resource::<RenderSettings>().preset,
-            VisualPreset::Enhanced,
+            VisualPreset::EtGold,
             "pressing {code:?} must never hijack RenderSettings.preset"
         );
         assert!(

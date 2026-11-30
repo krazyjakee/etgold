@@ -1,4 +1,4 @@
-//! Visual presets (`Ultra`, `Enhanced`, `Classic`), HDR post-processing, and live-apply systems.
+//! Visual presets (`ET Gold`, `Classic`), HDR post-processing, and live-apply systems.
 
 use std::collections::HashMap;
 
@@ -89,8 +89,7 @@ pub struct GraphicsOverrides {
 /// and console stay synchronized when a preset is selected.
 pub fn write_preset_graphics_cvars(cvars: &mut CvarRegistry, preset: VisualPreset) {
     let (shadow, ssao, bloom, aa, water, particle) = match preset {
-        VisualPreset::Ultra => (3, true, 0.18_f32, RenderAntiAliasing::Fxaa, 2, 3),
-        VisualPreset::Enhanced => (2, false, 0.10_f32, RenderAntiAliasing::Fxaa, 1, 2),
+        VisualPreset::EtGold => (3, true, 0.18_f32, RenderAntiAliasing::Fxaa, 2, 3),
         VisualPreset::Classic => (0, false, 0.0_f32, RenderAntiAliasing::Off, 0, 0),
     };
     let _ = cvars.set_i32("r_shadowQuality", shadow);
@@ -104,37 +103,54 @@ pub fn write_preset_graphics_cvars(cvars: &mut CvarRegistry, preset: VisualPrese
 /// Selectable visual quality presets for ETGold's hybrid renderer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Reflect)]
 pub enum VisualPreset {
-    /// Maximum fidelity: HDR, TonyMcMapface tonemapping, Bloom, SSAO (`Msaa::Off` required by
+    /// ET Gold (default): HDR, TonyMcMapface tonemapping, Bloom, SSAO (`Msaa::Off` required by
     /// Bevy SSAO), tight 3 x 2048px CSM directional shadows (3072 units), dual-octave reflective
     /// water, full point-light pool.
-    Ultra,
-    /// Balanced default: HDR, ACES Fitted tonemapping, subtle Bloom, 4x MSAA, 2048px CSM shadows,
-    /// enhanced water ripples, and budgeted atmospheric point lights.
     #[default]
-    Enhanced,
+    EtGold,
     /// Faithful Wolfenstein: Enemy Territory look: SDR, no bloom/SSAO/dynamic sun shadows,
     /// pure baked lightmaps + vertex lighting, flat classic water.
     Classic,
 }
 
 impl VisualPreset {
-    /// Human-readable display label for HUD/menus.
+    /// Human-readable display label.
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Ultra => "Ultra",
-            Self::Enhanced => "Enhanced",
+            Self::EtGold => "ET Gold",
             Self::Classic => "Classic",
         }
     }
 
-    /// Cycle through presets (`Classic` -> `Enhanced` -> `Ultra` -> `Classic`).
+    /// Canonical cvar value for `r_visualPreset`.
+    #[must_use]
+    pub const fn cvar_value(self) -> &'static str {
+        match self {
+            Self::EtGold => "etgold",
+            Self::Classic => "classic",
+        }
+    }
+
+    /// Parses a preset name from `r_visualPreset` or `--preset`, accepting legacy aliases
+    /// (`ultra`, `enhanced`, `competitive`).
+    #[must_use]
+    pub fn from_cvar(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "etgold" | "et_gold" | "et-gold" | "et gold" | "ultra" | "enhanced" => {
+                Some(Self::EtGold)
+            }
+            "classic" | "competitive" => Some(Self::Classic),
+            _ => None,
+        }
+    }
+
+    /// Cycle through presets (`Classic` <-> `ET Gold`).
     #[must_use]
     pub const fn next(self) -> Self {
         match self {
-            Self::Classic => Self::Enhanced,
-            Self::Enhanced => Self::Ultra,
-            Self::Ultra => Self::Classic,
+            Self::Classic => Self::EtGold,
+            Self::EtGold => Self::Classic,
         }
     }
 
@@ -142,7 +158,7 @@ impl VisualPreset {
     #[must_use]
     pub const fn profile(self) -> PresetProfile {
         match self {
-            Self::Ultra => PresetProfile {
+            Self::EtGold => PresetProfile {
                 hdr_enabled: true,
                 bloom_intensity: Some(0.18),
                 tonemapping: Tonemapping::TonyMcMapface,
@@ -164,25 +180,6 @@ impl VisualPreset {
                 ambient_brightness: 940.0,
                 water_quality: 1.0,
                 max_point_lights: 32,
-                procedural_normals: true,
-            },
-            Self::Enhanced => PresetProfile {
-                hdr_enabled: true,
-                bloom_intensity: Some(0.10),
-                tonemapping: Tonemapping::AcesFitted,
-                deband_dither: DebandDither::Enabled,
-                ssao_quality: None,
-                msaa: Msaa::Off,
-                fxaa_enabled: true,
-                directional_shadows: true,
-                shadow_map_size: 2048,
-                cascade_count: 3,
-                shadow_max_distance: DEFAULT_SHADOW_MAX_DISTANCE,
-                sun_illuminance_scale: 1.0,
-                lightmap_exposure: 1.2 * ET_UNIT_LIGHT_EXPOSURE,
-                ambient_brightness: 900.0,
-                water_quality: 0.55,
-                max_point_lights: 16,
                 procedural_normals: true,
             },
             Self::Classic => PresetProfile {
@@ -254,7 +251,7 @@ pub struct PresetProfile {
 #[derive(Resource, Debug, Clone, Reflect)]
 #[reflect(Resource)]
 pub struct RenderSettings {
-    /// Active visual quality preset (`Enhanced` by default).
+    /// Active visual quality preset (`ET Gold` by default).
     pub preset: VisualPreset,
     /// Granular overrides layered over [`Self::preset`] from individual graphics cvars.
     pub overrides: GraphicsOverrides,
@@ -272,7 +269,7 @@ pub struct RenderSettings {
 impl Default for RenderSettings {
     fn default() -> Self {
         Self {
-            preset: VisualPreset::Enhanced,
+            preset: VisualPreset::EtGold,
             overrides: GraphicsOverrides::default(),
             lightmap_overbright: super::lighting::DEFAULT_LIGHTMAP_OVERBRIGHT,
             pvs_culling_enabled: true,
@@ -864,12 +861,7 @@ pub fn preset_hotkey_system(
     if ctrl && shift && keys.just_pressed(KeyCode::F9) {
         let next = settings.cycle_preset();
         if let Some(cvars) = cvars.as_deref_mut() {
-            let preset_str = match next {
-                VisualPreset::Ultra => "ultra",
-                VisualPreset::Enhanced => "enhanced",
-                VisualPreset::Classic => "classic",
-            };
-            let _ = cvars.0.set("r_visualPreset", preset_str);
+            let _ = cvars.0.set("r_visualPreset", next.cvar_value());
             write_preset_graphics_cvars(&mut cvars.0, next);
         }
     }
@@ -880,43 +872,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_preset_is_enhanced() {
+    fn default_preset_is_et_gold() {
         let settings = RenderSettings::default();
-        assert_eq!(settings.preset, VisualPreset::Enhanced);
+        assert_eq!(settings.preset, VisualPreset::EtGold);
         assert!(settings.pvs_culling_enabled);
         assert!(settings.lightmap_overbright > 1.0);
     }
 
     #[test]
-    fn ultra_preset_disables_msaa_for_ssao_compatibility() {
-        let ultra = VisualPreset::Ultra.profile();
-        assert!(ultra.hdr_enabled);
-        assert!(ultra.ssao_quality.is_some());
-        assert_eq!(ultra.msaa, Msaa::Off);
-        assert!(ultra.bloom_intensity.is_some());
-        assert!(ultra.directional_shadows);
-        assert_eq!(ultra.shadow_map_size, 2048);
-        assert_eq!(ultra.cascade_count, 3);
-        assert_eq!(ultra.shadow_max_distance, ULTRA_SHADOW_MAX_DISTANCE);
+    fn et_gold_preset_disables_msaa_for_ssao_compatibility() {
+        let et_gold = VisualPreset::EtGold.profile();
+        assert!(et_gold.hdr_enabled);
+        assert!(et_gold.ssao_quality.is_some());
+        assert_eq!(et_gold.msaa, Msaa::Off);
+        assert!(et_gold.fxaa_enabled);
+        assert!(et_gold.bloom_intensity.is_some());
+        assert!(et_gold.directional_shadows);
+        assert_eq!(et_gold.shadow_map_size, 2048);
+        assert_eq!(et_gold.cascade_count, 3);
+        assert_eq!(et_gold.shadow_max_distance, ULTRA_SHADOW_MAX_DISTANCE);
         assert!((ULTRA_SHADOW_MAX_DISTANCE - 3072.0).abs() < 1e-3);
-        let cfg = sun_cascade_config(&ultra);
+        let cfg = sun_cascade_config(&et_gold);
         assert_eq!(cfg.bounds.len(), 3);
         assert!((cfg.bounds[2] - ULTRA_SHADOW_MAX_DISTANCE).abs() < 1e-3);
-        assert_eq!(ultra.water_quality, 1.0);
-    }
-
-    #[test]
-    fn enhanced_preset_balances_hdr_bloom_and_csm() {
-        let enhanced = VisualPreset::Enhanced.profile();
-        assert!(enhanced.hdr_enabled);
-        assert!(enhanced.ssao_quality.is_none());
-        assert_eq!(enhanced.msaa, Msaa::Off);
-        assert!(enhanced.fxaa_enabled);
-        assert!(enhanced.bloom_intensity.is_some());
-        assert!(enhanced.directional_shadows);
-        assert_eq!(enhanced.shadow_map_size, 2048);
-        assert!(enhanced.water_quality > 0.0 && enhanced.water_quality < 1.0);
-        assert!(enhanced.max_point_lights > 0);
+        assert_eq!(et_gold.water_quality, 1.0);
+        assert!(et_gold.max_point_lights > 0);
     }
 
     #[test]
@@ -939,18 +919,13 @@ mod tests {
     #[test]
     fn preset_cycling_wraps_cleanly() {
         let mut settings = RenderSettings::with_preset(VisualPreset::Classic);
-        assert_eq!(settings.cycle_preset(), VisualPreset::Enhanced);
-        assert_eq!(settings.cycle_preset(), VisualPreset::Ultra);
+        assert_eq!(settings.cycle_preset(), VisualPreset::EtGold);
         assert_eq!(settings.cycle_preset(), VisualPreset::Classic);
     }
 
     #[test]
     fn f1_f2_f3_do_not_mutate_render_settings_preset() {
-        for initial in [
-            VisualPreset::Classic,
-            VisualPreset::Enhanced,
-            VisualPreset::Ultra,
-        ] {
+        for initial in [VisualPreset::Classic, VisualPreset::EtGold] {
             let mut app = App::new();
             app.init_resource::<ButtonInput<KeyCode>>()
                 .init_resource::<UiOverlays>()
@@ -978,7 +953,7 @@ mod tests {
         let mut app = App::new();
         app.init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<UiOverlays>()
-            .insert_resource(RenderSettings::with_preset(VisualPreset::Enhanced))
+            .insert_resource(RenderSettings::with_preset(VisualPreset::EtGold))
             .add_systems(Update, preset_hotkey_system);
 
         // Plain F9 without Ctrl+Shift does nothing.
@@ -989,7 +964,7 @@ mod tests {
         app.update();
         assert_eq!(
             app.world().resource::<RenderSettings>().preset,
-            VisualPreset::Enhanced
+            VisualPreset::EtGold
         );
 
         // Blocked while console captures input.
@@ -1004,10 +979,10 @@ mod tests {
         app.update();
         assert_eq!(
             app.world().resource::<RenderSettings>().preset,
-            VisualPreset::Enhanced
+            VisualPreset::EtGold
         );
 
-        // Uncaptured Ctrl+Shift+F9 cycles Enhanced -> Ultra.
+        // Uncaptured Ctrl+Shift+F9 cycles ET Gold -> Classic.
         app.world_mut().resource_mut::<UiOverlays>().show_console = false;
         {
             let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
@@ -1019,7 +994,7 @@ mod tests {
         app.update();
         assert_eq!(
             app.world().resource::<RenderSettings>().preset,
-            VisualPreset::Ultra
+            VisualPreset::Classic
         );
     }
 
@@ -1182,10 +1157,10 @@ mod tests {
             1.0
         );
 
-        // Preset remained Enhanced throughout granular tweaks.
+        // Preset remained ET Gold throughout granular tweaks.
         assert_eq!(
             app.world().resource::<RenderSettings>().preset,
-            VisualPreset::Enhanced
+            VisualPreset::EtGold
         );
     }
 
@@ -1254,12 +1229,12 @@ mod tests {
         assert!(app.world().get::<Hdr>(cam).is_none());
 
         // HDR presets keep grading in Bevy's tonemapping pass, never in-shader.
-        let (app, cam) = preset_camera_app(VisualPreset::Enhanced, BrightnessSettings::default());
+        let (app, cam) = preset_camera_app(VisualPreset::EtGold, BrightnessSettings::default());
         let world = app.world();
         assert!(world.get::<Hdr>(cam).is_some());
         assert_eq!(
             *world.get::<Tonemapping>(cam).unwrap(),
-            Tonemapping::AcesFitted
+            Tonemapping::TonyMcMapface
         );
         assert_eq!(*world.get::<Msaa>(cam).unwrap(), Msaa::Off);
         assert!(world.get::<Fxaa>(cam).is_some());

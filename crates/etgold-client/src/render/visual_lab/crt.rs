@@ -335,7 +335,7 @@ mod tests {
     fn crt_app() -> (App, Entity) {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
-            .insert_resource(RenderSettings::with_preset(VisualPreset::Enhanced))
+            .insert_resource(RenderSettings::with_preset(VisualPreset::EtGold))
             .init_resource::<LoadedMapAssets>()
             .init_resource::<VisualLabConfig>()
             .add_plugins(CrtMonitorPlugin);
@@ -397,7 +397,7 @@ mod tests {
         // Turning CRT off on Enhanced removes the component.
         app.world_mut()
             .resource_mut::<RenderSettings>()
-            .set_preset(VisualPreset::Enhanced);
+            .set_preset(VisualPreset::EtGold);
         app.update();
         assert!(app.world().get::<CrtMonitor>(cam).is_some());
 

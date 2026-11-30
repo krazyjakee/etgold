@@ -21,14 +21,13 @@ use crate::config::ConfigState;
 use crate::i18n::tr;
 use crate::motd::MotdState;
 use crate::profile;
-use crate::render::{LoadMapRequest, RenderSettings, VisualPreset};
+use crate::render::LoadMapRequest;
 use crate::ui::asset_downloader::format_eta;
 use crate::ui::connection::{ConnectionDialog, ConnectionUiState, connect_target};
 use crate::ui::credits::CreditsUiState;
 use crate::ui::state::{
-    CvarStore, DownloadOverlayState, GraphicsPreset, GraphicsPresetChangedEvent, ModCompatibility,
-    ServerBrowserActionEvent, ServerBrowserState, ServerEntry, ServerSortColumn, UiOverlays,
-    UiScreen,
+    CvarStore, DownloadOverlayState, ModCompatibility, ServerBrowserActionEvent,
+    ServerBrowserState, ServerEntry, ServerSortColumn, UiOverlays, UiScreen,
 };
 use crate::ui::theme::{
     egui_colors, et_button, et_close_x_button, et_compact_titlebar, et_ingame_frame, et_menu_frame,
@@ -252,8 +251,6 @@ pub struct BrowserRenderAssets<'w> {
     ui_images: Option<ResMut<'w, UiVfsImages>>,
     motd: Option<Res<'w, MotdState>>,
     map_explorer: ResMut<'w, MapExplorerState>,
-    render_settings: Option<ResMut<'w, RenderSettings>>,
-    preset_events: MessageWriter<'w, GraphicsPresetChangedEvent>,
     load_map: MessageWriter<'w, LoadMapRequest>,
     pregame: ResMut<'w, PregameMenuState>,
 }
@@ -480,9 +477,6 @@ pub fn render_main_menu_and_browser_system(
                     ctx,
                     &mut assets.map_explorer,
                     explorer_levelshot,
-                    assets.render_settings.as_deref_mut(),
-                    &mut cvars,
-                    &mut assets.preset_events,
                     &mut assets.load_map,
                     &mut next_screen,
                 );
@@ -851,14 +845,11 @@ fn render_main_menu(
 }
 
 /// Renders the ET:Legacy-styled Offline Map Explorer / Map Picker modal (#120).
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+#[allow(clippy::too_many_lines)]
 fn render_map_explorer_modal(
     ctx: &egui::Context,
     map_explorer: &mut MapExplorerState,
     levelshot: Option<(egui::TextureId, egui::Vec2)>,
-    render_settings: Option<&mut RenderSettings>,
-    cvars: &mut CvarStore,
-    preset_events: &mut MessageWriter<GraphicsPresetChangedEvent>,
     load_map: &mut MessageWriter<LoadMapRequest>,
     next_screen: &mut NextState<UiScreen>,
 ) {
@@ -866,11 +857,7 @@ fn render_map_explorer_modal(
     let mut trigger_load = map_explorer.selected_map.is_some()
         && ctx.input(|i| i.key_pressed(egui::Key::Enter))
         && !ctx.egui_wants_keyboard_input();
-    let mut chosen_preset: Option<(VisualPreset, GraphicsPreset)> = None;
 
-    let active_preset = render_settings
-        .as_ref()
-        .map_or(VisualPreset::Enhanced, |s| s.preset);
     let viewport_w = ctx.content_rect().width();
     let win_w = (viewport_w - 24.0).clamp(440.0, 660.0);
     let filtered: Vec<String> = map_explorer
@@ -978,7 +965,7 @@ fn render_map_explorer_modal(
 
                 ui.add_space(gap);
 
-                // Right column: Levelshot preview + visual preset selector
+                // Right column: Levelshot preview
                 ui.allocate_ui_with_layout(
                     egui::vec2(right_w, 0.0),
                     egui::Layout::top_down(egui::Align::Min),
@@ -986,7 +973,7 @@ fn render_map_explorer_modal(
                         ui.set_width(right_w);
                         et_subwindow(ui, &tr("MAP PREVIEW"), |ui| {
                             let preview_w = ui.available_width().max(160.0);
-                            let preview_h = (preview_w * 0.56).clamp(132.0, 196.0);
+                            let preview_h = (preview_w * 0.62).clamp(160.0, 240.0);
                             let (rect, _) = ui.allocate_exact_size(
                                 egui::vec2(preview_w, preview_h),
                                 egui::Sense::hover(),
@@ -1042,48 +1029,6 @@ fn render_map_explorer_modal(
                                 );
                             }
                         });
-
-                        ui.add_space(6.0);
-
-                        et_subwindow(ui, &tr("VISUAL PRESET"), |ui| {
-                            let btn_gap = 4.0;
-                            let btn_w = ((ui.available_width() - 2.0 * btn_gap) / 3.0).max(60.0);
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = btn_gap;
-                                for (vp, gp) in [
-                                    (VisualPreset::Classic, GraphicsPreset::CompetitiveClassic),
-                                    (VisualPreset::Enhanced, GraphicsPreset::Enhanced),
-                                    (VisualPreset::Ultra, GraphicsPreset::Ultra),
-                                ] {
-                                    let size = egui::vec2(btn_w, 22.0);
-                                    let resp = if active_preset == vp {
-                                        et_primary_button(ui, vp.label(), size)
-                                    } else {
-                                        et_button(ui, vp.label(), size)
-                                    };
-                                    if resp.clicked() && active_preset != vp {
-                                        chosen_preset = Some((vp, gp));
-                                    }
-                                }
-                            });
-                            ui.add_space(3.0);
-                            let desc = match active_preset {
-                                VisualPreset::Classic => {
-                                    "Faithful W:ET SDR baked lightmaps and classic water."
-                                }
-                                VisualPreset::Enhanced => {
-                                    "Balanced HDR, ACES tonemapping, Bloom, 4x MSAA, 2K shadows."
-                                }
-                                VisualPreset::Ultra => {
-                                    "High fidelity HDR, SSAO, FXAA, Bloom, tighter 2K CSM shadows."
-                                }
-                            };
-                            ui.label(
-                                egui::RichText::new(desc)
-                                    .size(11.0)
-                                    .color(egui_colors::TEXT_MUTED),
-                            );
-                        });
                     },
                 );
             });
@@ -1108,14 +1053,6 @@ fn render_map_explorer_modal(
                 }
             });
         });
-
-    if let Some((vp, gp)) = chosen_preset {
-        if let Some(settings) = render_settings {
-            settings.set_preset(vp);
-        }
-        let _ = cvars.0.set("r_visualPreset", gp.cvar_value());
-        preset_events.write(GraphicsPresetChangedEvent(gp));
-    }
 
     if trigger_load {
         map_explorer.load_selected(load_map, next_screen);

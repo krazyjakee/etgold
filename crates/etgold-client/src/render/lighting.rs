@@ -2242,7 +2242,7 @@ mod tests {
         // Verify calibrated sun + ambient against Bevy's default camera exposure matches
         // lightmapped world brightness (~1.0–1.5x) in both sun and shadow (#317).
         let exposure = bevy::camera::Exposure::default().exposure();
-        let enhanced = super::super::presets::VisualPreset::Enhanced.profile();
+        let enhanced = super::super::presets::VisualPreset::EtGold.profile();
         let sun_diffuse =
             (1_650.0 * enhanced.sun_illuminance_scale / std::f32::consts::PI) * exposure;
         let ambient_fill = enhanced.ambient_brightness * exposure;
@@ -2262,7 +2262,7 @@ mod tests {
         use crate::render::material::Q3_EXP_DIR_LIGHTGRID;
         let mut app = lightgrid_app(two_cell_lightgrid_bsp());
         app.insert_resource(RenderSettings::with_preset(
-            super::super::presets::VisualPreset::Enhanced,
+            super::super::presets::VisualPreset::EtGold,
         ))
         .init_resource::<VisualLabConfig>();
         let template = app

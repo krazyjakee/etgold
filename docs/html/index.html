@@ -154,16 +154,16 @@
         </thead>
         <tbody>
           <tr>
-            <td><strong>Enhanced</strong> <span class="muted">(Default)</span></td>
-            <td>HDR with hybrid PBR + BSP lightmaps, 3&times;2048px CSM directional shadows (4096u reach), subtle bloom, 4x MSAA, ACES Fitted tonemapping, reflective water, and budgeted point lights.</td>
-          </tr>
-          <tr>
-            <td><strong>Ultra</strong></td>
-            <td>HDR with higher-detail shadows (tighter 3072u 3&times;2048px CSM cascade reach), High SSAO, FXAA (replaces MSAA while SSAO is active), TonyMcMapface tonemapping, stronger bloom, dual-octave reflective water, and full 32-light pool.</td>
+            <td><strong>ET Gold</strong> <span class="muted">(Default)</span></td>
+            <td>HDR with hybrid PBR + BSP lightmaps, tighter 3&times;2048px CSM directional shadows (3072u reach), SSAO, FXAA, TonyMcMapface tonemapping, bloom, dual-octave reflective water, and full 32-light pool.</td>
           </tr>
           <tr>
             <td><strong>Classic</strong></td>
             <td>SDR fast path using baked BSP lightmaps and vertex lighting, flat classic water, and no bloom, SSAO, anti-aliasing, or dynamic sun shadows for stock competitive readability.</td>
+          </tr>
+          <tr>
+            <td><strong>Custom</strong></td>
+            <td>Selected automatically whenever any individual graphics option is adjusted away from the <strong>ET Gold</strong> or <strong>Classic</strong> presets.</td>
           </tr>
         </tbody>
       </table>
@@ -187,7 +187,7 @@
         </thead>
         <tbody>
           <tr><td><code>connect &lt;host[:port]&gt;</code></td><td>Connect directly to a Protocol 84 server (default port <code>27960</code>).</td></tr>
-          <tr><td><code>r_visualPreset enhanced|ultra|classic</code></td><td>Switch the active visual quality preset live.</td></tr>
+          <tr><td><code>r_visualPreset etgold|classic</code></td><td>Apply a graphics preset live (automatically switches to <code>custom</code> when individual options are tweaked).</td></tr>
           <tr><td><code>cg_fov &lt;value&gt;</code></td><td>Set horizontal field of view (default <code>90</code>).</td></tr>
           <tr><td><code>sensitivity &lt;value&gt;</code></td><td>Adjust mouse look sensitivity.</td></tr>
           <tr><td><code>demo &lt;name&gt;</code></td><td>Play back a recorded <code>.dm_84</code> demo (use <code>record</code> / <code>stoprecord</code> to capture).</td></tr>

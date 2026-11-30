@@ -1213,7 +1213,7 @@ mod tests {
 
     #[test]
     fn volumetric_fog_attaches_removes_and_auto_bypasses_live() {
-        let mut app = camera_app(VisualPreset::Enhanced);
+        let mut app = camera_app(VisualPreset::EtGold);
         let cam = app.world_mut().spawn(Camera3d::default()).id();
         let sun = app
             .world_mut()
@@ -1348,7 +1348,7 @@ mod tests {
             (Some(RenderAntiAliasing::Fxaa), Some(true)),
         ];
         for (aa, ssao) in configs {
-            let mut app = camera_app(VisualPreset::Enhanced);
+            let mut app = camera_app(VisualPreset::EtGold);
             {
                 let mut s = app.world_mut().resource_mut::<RenderSettings>();
                 s.overrides.anti_aliasing = aa;
@@ -1411,7 +1411,7 @@ mod tests {
 
     #[test]
     fn aa_modes_swap_cleanly_and_classic_forces_its_own_aa() {
-        let mut app = camera_app(VisualPreset::Enhanced);
+        let mut app = camera_app(VisualPreset::EtGold);
         let cam = app.world_mut().spawn(Camera3d::default()).id();
         app.update();
         let enhanced = app.world().resource::<RenderSettings>().profile();
@@ -1494,7 +1494,7 @@ mod tests {
 
     #[test]
     fn local_volumetric_lights_activate_fog_volume_without_sun_and_teardown_cleanly() {
-        let mut app = camera_app(VisualPreset::Enhanced);
+        let mut app = camera_app(VisualPreset::EtGold);
         let cam = app.world_mut().spawn(Camera3d::default()).id();
         let sun = app
             .world_mut()
@@ -1602,7 +1602,7 @@ mod tests {
         eff.mip_bias = 0.5;
         assert_eq!(resolved_mip_bias(&eff), Some(-0.5));
 
-        let mut app = camera_app(VisualPreset::Enhanced);
+        let mut app = camera_app(VisualPreset::EtGold);
         let cam = app.world_mut().spawn(Camera3d::default()).id();
         app.update();
         assert!(app.world().get::<MipBias>(cam).is_none());
@@ -1650,7 +1650,12 @@ mod tests {
 
     #[test]
     fn motion_blur_coordinates_prepasses_across_taa_ssr_ssao_and_classic() {
-        let mut app = camera_app(VisualPreset::Enhanced);
+        let mut app = camera_app(VisualPreset::EtGold);
+        {
+            let mut s = app.world_mut().resource_mut::<RenderSettings>();
+            s.overrides.ssao = Some(false);
+            s.overrides.water_quality = Some(0);
+        }
         let cam = app.world_mut().spawn(Camera3d::default()).id();
         app.update();
         assert!(app.world().get::<MotionBlur>(cam).is_none());
@@ -1740,7 +1745,12 @@ mod tests {
 
     #[test]
     fn shadow_filter_and_contact_shadow_depth_prepass_switch_and_bypass_cleanly() {
-        let mut app = camera_app(VisualPreset::Enhanced);
+        let mut app = camera_app(VisualPreset::EtGold);
+        {
+            let mut s = app.world_mut().resource_mut::<RenderSettings>();
+            s.overrides.ssao = Some(false);
+            s.overrides.water_quality = Some(0);
+        }
         let cam = app.world_mut().spawn(Camera3d::default()).id();
         app.world_mut()
             .resource_mut::<VisualLabRuntimeAssets>()
@@ -1826,7 +1836,7 @@ mod tests {
 
     #[test]
     fn sky_ibl_detaches_generator_after_bake_and_updates_intensity_in_place() {
-        let mut app = camera_app(VisualPreset::Enhanced);
+        let mut app = camera_app(VisualPreset::EtGold);
         app.init_resource::<Assets<Image>>();
         let cam = app.world_mut().spawn(Camera3d::default()).id();
         let cube1 = app
@@ -1925,7 +1935,7 @@ mod tests {
     fn taa_history_preserved_on_unrelated_updates_and_local_volumetric_holds_transient_gaps() {
         use std::time::Duration;
 
-        let mut app = camera_app(VisualPreset::Enhanced);
+        let mut app = camera_app(VisualPreset::EtGold);
         app.init_resource::<Time>();
         let cam = app.world_mut().spawn(Camera3d::default()).id();
         set_config(&mut app, |c| {
@@ -1992,7 +2002,7 @@ mod tests {
 
     #[test]
     fn motion_vectors_cvar_attaches_and_detaches_cleanly_across_classic_and_disabled() {
-        let mut app = camera_app(VisualPreset::Enhanced);
+        let mut app = camera_app(VisualPreset::EtGold);
         let cam = app.world_mut().spawn(Camera3d::default()).id();
         app.update();
         assert!(app.world().get::<MotionVectorPrepass>(cam).is_none());
@@ -2050,7 +2060,7 @@ mod tests {
 
     #[test]
     fn camera_hard_cuts_reset_taa_and_suppress_cut_frame_blur() {
-        let mut app = camera_app(VisualPreset::Enhanced);
+        let mut app = camera_app(VisualPreset::EtGold);
         app.init_resource::<LiveFrame>()
             .init_resource::<ClientGameSession>()
             .init_resource::<ZoomOverlayState>()
@@ -2224,7 +2234,7 @@ mod tests {
             0.0
         );
 
-        let mut app = camera_app(VisualPreset::Enhanced);
+        let mut app = camera_app(VisualPreset::EtGold);
         app.init_resource::<ZoomOverlayState>()
             .init_resource::<Time>()
             .add_systems(PostUpdate, sync_camera_motion_history_system);

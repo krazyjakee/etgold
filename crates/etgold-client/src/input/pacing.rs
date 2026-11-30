@@ -1223,7 +1223,7 @@ impl VisualLabVrrParams<'_> {
             let preset = self
                 .render_settings
                 .as_deref()
-                .map_or(VisualPreset::Enhanced, |s| s.preset);
+                .map_or(VisualPreset::EtGold, |s| s.preset);
             let map_name = self
                 .loaded_map
                 .as_deref()
@@ -2170,7 +2170,7 @@ mod tests {
             .register("r_maxfps", "0", etgold_cvar::CvarFlags::ARCHIVE);
         app.insert_resource(store)
             .insert_resource(VisualLabConfig::default())
-            .insert_resource(RenderSettings::with_preset(VisualPreset::Enhanced))
+            .insert_resource(RenderSettings::with_preset(VisualPreset::EtGold))
             .insert_resource(LoadedMapAssets {
                 map_name: Some("maps/oasis.bsp".to_owned()),
                 ..Default::default()
@@ -2287,7 +2287,7 @@ mod tests {
         );
 
         // Return to Enhanced, then opt out current map via `r_expDisabledMaps` -> bypassed cleanly.
-        app.world_mut().resource_mut::<RenderSettings>().preset = VisualPreset::Enhanced;
+        app.world_mut().resource_mut::<RenderSettings>().preset = VisualPreset::EtGold;
         app.update();
         assert_eq!(
             app.world()

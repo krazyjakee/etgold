@@ -291,7 +291,7 @@ fn camera_components_lights_and_materials_react_safely_on_custom_maps() {
         .init_asset::<Q3EnhancedMaterial>()
         .init_asset::<SkyMaterial>()
         .init_resource::<CvarStore>()
-        .insert_resource(RenderSettings::with_preset(VisualPreset::Enhanced))
+        .insert_resource(RenderSettings::with_preset(VisualPreset::EtGold))
         .init_resource::<LoadedMapAssets>()
         .init_resource::<GlobalFogState>()
         .init_resource::<SkyPortalState>()
@@ -689,7 +689,7 @@ fn foliage_sway_displaces_and_restores_exact_rest_positions() {
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, AssetPlugin::default()))
         .init_asset::<Mesh>()
-        .insert_resource(RenderSettings::with_preset(VisualPreset::Enhanced))
+        .insert_resource(RenderSettings::with_preset(VisualPreset::EtGold))
         .init_resource::<LoadedMapAssets>()
         .insert_resource(VisualLabConfig {
             enabled: true,
@@ -1545,7 +1545,7 @@ fn map_matrix_app(vfs: Vfs) -> (App, Entity) {
         .add_message::<LoadMapRequest>()
         .insert_resource(MapVfsResource::new(vfs))
         .init_resource::<CvarStore>()
-        .insert_resource(RenderSettings::with_preset(VisualPreset::Enhanced))
+        .insert_resource(RenderSettings::with_preset(VisualPreset::EtGold))
         .init_resource::<RenderCvarState>()
         .init_resource::<Q3MaterialAnimations>()
         .init_resource::<TextureCache>()
@@ -1881,7 +1881,7 @@ fn regression_matrix_loads_edge_case_maps_with_every_flag_on_without_nan_or_pani
             "flicker restored under Classic"
         );
     }
-    app.insert_resource(RenderSettings::with_preset(VisualPreset::Enhanced));
+    app.insert_resource(RenderSettings::with_preset(VisualPreset::EtGold));
     app.insert_resource(WeatherConfig::default());
     step(&mut app);
 

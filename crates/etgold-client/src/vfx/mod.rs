@@ -187,7 +187,7 @@ pub struct ParticleQualityBudget {
 impl Default for ParticleQualityBudget {
     fn default() -> Self {
         Self {
-            level: 2,
+            level: 3,
             cvar_driven: false,
         }
     }
@@ -406,6 +406,11 @@ impl Plugin for EtVfxPlugin {
                         .after(entity_fx::sync_entity_fx_system)
                         .after(lights::handle_combat_light_events)
                         .after(lights::tick_combat_light_pool),
+                ),
+            )
+            .add_systems(
+                Update,
+                (
                     decals::handle_spawn_decal_events
                         .after(gore::sync_gore_settings_system)
                         .after(particles::handle_spawn_vfx_events),

@@ -495,7 +495,7 @@ pub fn sync_soft_particle_depth_system(
 ) {
     let preset = settings
         .as_deref()
-        .map_or(crate::render::presets::VisualPreset::Enhanced, |s| s.preset);
+        .map_or(crate::render::presets::VisualPreset::EtGold, |s| s.preset);
     let map_name = loaded_map.as_deref().and_then(|m| m.map_name.as_deref());
     let enabled = config
         .as_deref()
@@ -992,7 +992,7 @@ mod tests {
         // dangle on a dropped texture after off/on toggles.
         app.world_mut()
             .resource_mut::<RenderSettings>()
-            .set_preset(crate::render::presets::VisualPreset::Enhanced);
+            .set_preset(crate::render::presets::VisualPreset::EtGold);
         app.update();
         assert_eq!(
             app.world().resource::<SoftParticleDepth>().image.as_ref(),
