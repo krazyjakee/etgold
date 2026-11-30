@@ -861,8 +861,7 @@ impl CharacterRig {
             origin: body_origin_et,
             axis: self.last_legs_axis,
         };
-        self.last_gib_tags
-            .map(|tag| tag.map(|t| body.compose(&t)))
+        self.last_gib_tags.map(|tag| tag.map(|t| body.compose(&t)))
     }
 
     /// World-space ET Z-up origin of `tag_mouth` on the posed head

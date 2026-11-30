@@ -975,7 +975,10 @@ mod tests {
         // Above fade threshold: keeps shared opaque handle untouched.
         app.update();
         assert_eq!(
-            app.world().get::<MeshMaterial3d<StandardMaterial>>(frag).unwrap().0,
+            app.world()
+                .get::<MeshMaterial3d<StandardMaterial>>(frag)
+                .unwrap()
+                .0,
             shared
         );
 

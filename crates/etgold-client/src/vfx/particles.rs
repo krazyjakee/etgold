@@ -3476,10 +3476,8 @@ fn spawn_gib_chunk(
                 images: vec![presets.sprites.blood_splat.clone()],
             },
             EffectSpawner::new(&SpawnerSettings::rate(36.0.into())),
-            EffectProperties::default().with_properties([(
-                PARTICLE_LIGHT_PROP.to_owned(),
-                Vec4::ONE.into(),
-            )]),
+            EffectProperties::default()
+                .with_properties([(PARTICLE_LIGHT_PROP.to_owned(), Vec4::ONE.into())]),
             LitParticleEmitter::new(LitParticleKind::DustOrDebris),
             Transform::default(),
         ));
@@ -3854,11 +3852,7 @@ pub fn tick_shell_casings(
                                 });
                                 if can_stamp {
                                     *last_blood_mark = Some(now);
-                                    let mut x = if *gib_rng == 0 {
-                                        0x6D2B_79F5
-                                    } else {
-                                        *gib_rng
-                                    };
+                                    let mut x = if *gib_rng == 0 { 0x6D2B_79F5 } else { *gib_rng };
                                     x ^= x << 13;
                                     x ^= x >> 17;
                                     x ^= x << 5;

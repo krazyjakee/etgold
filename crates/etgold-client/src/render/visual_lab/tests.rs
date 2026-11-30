@@ -72,11 +72,7 @@ fn all_visual_lab_cvars_default_off_and_classic_bypasses_all() {
         ..Default::default()
     };
     assert_eq!(all_on.enabled_feature_count(), 36);
-    assert!(
-        all_on
-            .effective(VisualPreset::EtGold, Some("oasis"))
-            .active
-    );
+    assert!(all_on.effective(VisualPreset::EtGold, Some("oasis")).active);
     assert!(
         !all_on
             .effective(VisualPreset::Classic, Some("oasis"))
@@ -690,8 +686,7 @@ fn feature_notes_cover_every_enabled_feature_and_report_bypasses() {
         ..Default::default()
     };
     assert!(
-        compute_feature_notes(&none, &none.effective(VisualPreset::EtGold, None), &rich)
-            .is_empty()
+        compute_feature_notes(&none, &none.effective(VisualPreset::EtGold, None), &rich).is_empty()
     );
 }
 
