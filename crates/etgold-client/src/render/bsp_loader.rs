@@ -28,7 +28,8 @@ use etgold_shader::eval::{
     autosprite2_quad, deform_hides_surface, has_animated_deform, has_autosprite, has_normal_deform,
 };
 use etgold_shader::{
-    DeformVertexes, MapSource, ShaderDef, ShaderLibrary, ShaderStage, TcGen, normalize_shader_name,
+    DeformVertexes, MapSource, MaterialClass, ShaderDef, ShaderLibrary, ShaderStage, TcGen,
+    normalize_shader_name,
 };
 use etgold_vfs::{Vfs, VfsConfig, VfsError};
 use image::{ImageFormat, RgbaImage};
@@ -51,8 +52,7 @@ use super::material::{
     Q3_MAX_STAGE_LAYERS, Q3_META_ALLOW_FOLIAGE_SWAY, Q3EnhancedMaterial, Q3LightingModel,
     Q3MaterialAnimation, Q3MaterialAnimations, Q3MaterialBuildInputs, Q3StageAnimation,
     VertexColorEncoding, build_q3_enhanced_material, compute_exp_meta_flags,
-    generate_multiscale_height_map, generate_multiscale_normal_and_height_map,
-    generate_multiscale_normal_map, is_fog_only_shader, lighting_model, map_alpha_mode,
+    generate_multiscale_height_map, is_fog_only_shader, lighting_model, map_alpha_mode,
     map_cull_mode, material_is_unlit, plan_stage_layers, primary_diffuse_stage,
     procedural_normal_rgba, procedural_roughness_rgba, repeating_linear_sampler,
     shader_uses_lightmap, stage_texture_frames, standard_pbr_scalars,
@@ -563,7 +563,7 @@ struct CachedImage {
 pub struct TextureCache {
     diffuse: HashMap<(String, bool, TextureLoadFlags), CachedDiffuse>,
     normals: HashMap<String, CachedImage>,
-    roughness: HashMap<(String, u8, u8), CachedImage>,
+    roughness: HashMap<(String, u8, u8, MaterialClass), CachedImage>,
     heights: HashMap<String, CachedImage>,
     /// Negative cache (#211): VFS image paths known to be absent (missing textures and `_n` /
     /// `_r` override probes), so they are not probed again with every extension.
@@ -963,12 +963,32 @@ impl TextureCache {
         metallic: f32,
         want_height: bool,
     ) -> bool {
+        self.pbr_maps_missing_for_class(
+            texture_path,
+            base_roughness,
+            metallic,
+            MaterialClass::Generic,
+            want_height,
+        )
+    }
+
+    /// Class-aware [`Self::pbr_maps_missing`] used by [`load_shader_textures`] (#15).
+    #[must_use]
+    pub fn pbr_maps_missing_for_class(
+        &self,
+        texture_path: &str,
+        base_roughness: f32,
+        metallic: f32,
+        material_class: MaterialClass,
+        want_height: bool,
+    ) -> bool {
         let base_key = normalize_shader_name(texture_path);
         !self.normals.contains_key(&base_key)
             || !self.roughness.contains_key(&roughness_key(
                 base_key.clone(),
                 base_roughness,
                 metallic,
+                material_class,
             ))
             || (want_height && !self.heights.contains_key(&base_key))
     }
@@ -1149,7 +1169,7 @@ impl TextureCache {
     }
 
     /// Load a drop-in normal map override (`<base>_n.{tga,png,jpg,dds}`) from VFS, or generate
-    /// and cache a procedural Sobel / multi-scale normal map from `diffuse_rgba`.
+    /// and cache a procedural multi-scale normal map from `diffuse_rgba`.
     ///
     /// When `want_height` is `false` (POM off or non-POM surface), skips generating, uploading,
     /// and caching the procedural height map (#362).
@@ -1161,6 +1181,27 @@ impl TextureCache {
         diffuse_rgba: Option<&RgbaImage>,
         want_height: bool,
     ) -> Option<Handle<Image>> {
+        self.load_or_generate_normal_for_class(
+            vfs,
+            images,
+            texture_path,
+            diffuse_rgba,
+            MaterialClass::Generic,
+            want_height,
+        )
+    }
+
+    /// Class-aware [`Self::load_or_generate_normal`] scaling multi-scale procedural normal relief
+    /// by [`MaterialClass::normal_strength`] (#15).
+    pub fn load_or_generate_normal_for_class<S: ImageSink + ?Sized>(
+        &mut self,
+        vfs: &Vfs,
+        images: &mut S,
+        texture_path: &str,
+        diffuse_rgba: Option<&RgbaImage>,
+        material_class: MaterialClass,
+        want_height: bool,
+    ) -> Option<Handle<Image>> {
         let base_key = normalize_shader_name(texture_path);
         let generation = self.generation;
         if let Some(cached) = self.normals.get_mut(&base_key) {
@@ -1169,7 +1210,7 @@ impl TextureCache {
         }
 
         // Prefer local Visual Lab cosmetic PBR sidecar (`<homepath>/etgold_pbr/<path>_n.*`, #202),
-        // then VFS drop-in override `<path>_n.<ext>`, then multi-scale (#193) or Sobel procedural.
+        // then VFS drop-in override `<path>_n.<ext>`, then class-tuned multi-scale procedural.
         let override_base = format!("{base_key}_n");
         let sidecar_n = self
             .sidecar_root
@@ -1205,44 +1246,35 @@ impl TextureCache {
                     &decoded_fallback
                 }
             };
-            if self.multiscale_normals {
-                let need_height = want_height && !self.heights.contains_key(&base_key);
-                let sidecar_h = if need_height {
-                    self.sidecar_root
-                        .as_deref()
-                        .and_then(|root| resolve_cosmetic_sidecar_image(root, &base_key, "_h"))
-                } else {
-                    None
-                };
-                let (normal_img, h_handle) = if let Some(sidecar_h) = sidecar_h {
+            if self.multiscale_normals && want_height && !self.heights.contains_key(&base_key) {
+                let sidecar_h = self
+                    .sidecar_root
+                    .as_deref()
+                    .and_then(|root| resolve_cosmetic_sidecar_image(root, &base_key, "_h"));
+                let h_handle = if let Some(sidecar_h) = sidecar_h {
                     self.sidecar_hits += 1;
-                    (
-                        generate_multiscale_normal_map(rgba),
-                        Some(self.upload_sidecar_height(images, sidecar_h)),
-                    )
-                } else if need_height {
-                    let (normal_img, height_img) = generate_multiscale_normal_and_height_map(rgba);
-                    let h = images.add_image(self.with_mips(height_img));
-                    (normal_img, Some(h))
+                    self.upload_sidecar_height(images, sidecar_h)
                 } else {
-                    (generate_multiscale_normal_map(rgba), None)
+                    let height_img = generate_multiscale_height_map(rgba);
+                    images.add_image(self.with_mips(height_img))
                 };
-                if let Some(handle) = h_handle {
-                    self.heights
-                        .insert(base_key.clone(), CachedImage { handle, generation });
-                }
-                images.add_image(self.with_mips(normal_img))
-            } else {
-                let (w, h, raw) = procedural_normal_rgba(rgba);
-                images.add_image(self.make_image_from_raw(
-                    w,
-                    h,
-                    raw,
-                    TextureFormat::Rgba8Unorm,
-                    false,
-                    TextureLoadFlags::default(),
-                ))
+                self.heights.insert(
+                    base_key.clone(),
+                    CachedImage {
+                        handle: h_handle,
+                        generation,
+                    },
+                );
             }
+            let (w, h, raw) = procedural_normal_rgba(rgba, material_class);
+            images.add_image(self.make_image_from_raw(
+                w,
+                h,
+                raw,
+                TextureFormat::Rgba8Unorm,
+                false,
+                TextureLoadFlags::default(),
+            ))
         };
 
         self.normals.insert(
@@ -1317,8 +1349,32 @@ impl TextureCache {
         base_roughness: f32,
         metallic: f32,
     ) -> Option<Handle<Image>> {
+        self.load_or_generate_roughness_for_class(
+            vfs,
+            images,
+            texture_path,
+            diffuse_rgba,
+            base_roughness,
+            metallic,
+            MaterialClass::Generic,
+        )
+    }
+
+    /// Class-aware [`Self::load_or_generate_roughness`] using [`MaterialClass::roughness_range`]
+    /// and local contrast/edge variance (#15).
+    #[allow(clippy::too_many_arguments)]
+    pub fn load_or_generate_roughness_for_class<S: ImageSink + ?Sized>(
+        &mut self,
+        vfs: &Vfs,
+        images: &mut S,
+        texture_path: &str,
+        diffuse_rgba: Option<&RgbaImage>,
+        base_roughness: f32,
+        metallic: f32,
+        material_class: MaterialClass,
+    ) -> Option<Handle<Image>> {
         let base_key = normalize_shader_name(texture_path);
-        let cache_key = roughness_key(base_key.clone(), base_roughness, metallic);
+        let cache_key = roughness_key(base_key.clone(), base_roughness, metallic, material_class);
         let generation = self.generation;
         if let Some(cached) = self.roughness.get_mut(&cache_key) {
             cached.generation = generation;
@@ -1379,7 +1435,8 @@ impl TextureCache {
                     &decoded_fallback
                 }
             };
-            let (w, h, raw) = procedural_roughness_rgba(rgba, base_roughness, metallic);
+            let (w, h, raw) =
+                procedural_roughness_rgba(rgba, base_roughness, metallic, material_class);
             images.add_image(self.make_image_from_raw(
                 w,
                 h,
@@ -1419,11 +1476,16 @@ impl TextureCache {
     }
 }
 
-/// Roughness cache key: `(texture, roughness %, metallic %)`.
-fn roughness_key(base_key: String, base_roughness: f32, metallic: f32) -> (String, u8, u8) {
+/// Roughness cache key: `(texture, roughness %, metallic %, material_class)`.
+fn roughness_key(
+    base_key: String,
+    base_roughness: f32,
+    metallic: f32,
+    material_class: MaterialClass,
+) -> (String, u8, u8, MaterialClass) {
     let r_q = (base_roughness.clamp(0.0, 1.0) * 100.0).round() as u8;
     let m_q = (metallic.clamp(0.0, 1.0) * 100.0).round() as u8;
-    (base_key, r_q, m_q)
+    (base_key, r_q, m_q, material_class)
 }
 
 /// Procedurally generate a 64×64 high-contrast magenta / charcoal checkerboard fallback [`Image`].
@@ -3163,15 +3225,20 @@ pub fn load_shader_textures<S: ImageSink + ?Sized>(
             && (compute_exp_meta_flags(def, has_lightmap, diffuse_dims)
                 & super::material::Q3_META_ALLOW_POM)
                 != 0;
-        let (base_roughness, metallic) = (def.pbr_hint.roughness, def.pbr_hint.metallic);
+        let (base_roughness, metallic, material_class) = (
+            def.pbr_hint.roughness,
+            def.pbr_hint.metallic,
+            def.pbr_hint.material_class,
+        );
         // On a diffuse cache hit, decode the source once for every missing PBR map (#211).
         let shared_source;
         let source = match diffuse_rgba.as_deref() {
             Some(rgba) => Some(rgba),
-            None if texture_cache.pbr_maps_missing(
+            None if texture_cache.pbr_maps_missing_for_class(
                 diffuse_path,
                 base_roughness,
                 metallic,
+                material_class,
                 want_height,
             ) =>
             {
@@ -3180,15 +3247,22 @@ pub fn load_shader_textures<S: ImageSink + ?Sized>(
             }
             None => None,
         };
-        let n =
-            texture_cache.load_or_generate_normal(vfs, images, diffuse_path, source, want_height);
-        let r = texture_cache.load_or_generate_roughness(
+        let n = texture_cache.load_or_generate_normal_for_class(
+            vfs,
+            images,
+            diffuse_path,
+            source,
+            material_class,
+            want_height,
+        );
+        let r = texture_cache.load_or_generate_roughness_for_class(
             vfs,
             images,
             diffuse_path,
             source,
             base_roughness,
             metallic,
+            material_class,
         );
         let h = if want_height {
             texture_cache.load_or_generate_height(vfs, images, diffuse_path, source)

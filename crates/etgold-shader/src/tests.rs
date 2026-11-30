@@ -6,8 +6,9 @@ use glam::Vec3;
 use crate::parser::parse_shader_script_with_warnings;
 use crate::{
     AlphaFunc, AlphaGen, BlendFactor, BlendFunc, CullMode, DeformVertexes, DepthFunc, FogParms,
-    MapSource, PbrSurfaceHint, RgbGen, ShaderLibrary, SkyFogParms, SkyParms, SortKey, SunLightDef,
-    SurfaceParms, TcGen, TcMod, WaveForm, WaveFunc, normalize_shader_name, parse_shader_script,
+    MapSource, MaterialClass, PbrSurfaceHint, RgbGen, ShaderLibrary, SkyFogParms, SkyParms,
+    SortKey, SunLightDef, SurfaceParms, TcGen, TcMod, WaveForm, WaveFunc, normalize_shader_name,
+    parse_shader_script,
 };
 
 fn approx_eq(a: f32, b: f32, eps: f32) -> bool {
@@ -620,6 +621,10 @@ fn puddle_ice_and_riverbed_shaders_are_not_misclassified_as_water() {
     assert!(
         !shaders[0].pbr_hint.is_water,
         "road puddle must not be water"
+    );
+    assert!(
+        !shaders[0].pbr_hint.is_emissive,
+        "road puddle pre-mask specular stage must not be emissive"
     );
     assert_eq!(shaders[0].pbr_hint.metallic, 0.0);
     assert!(
@@ -1436,4 +1441,376 @@ fn shader_scripts_resolve_name_collisions_like_find_shader_in_shader_text() {
         dynamic.get("textures/test/crate").expect("crate").stages[0].map,
         Some(MapSource::Map("textures/test/override.tga".into())),
     );
+}
+
+#[test]
+fn pre_mask_and_envmap_additive_stages_are_not_emissive_while_lamps_and_lava_stay_emissive() {
+    let shaders = parse_shader_script(
+        r"
+        textures/radar/road_bigpuddle
+        {
+            surfaceparm trans
+            surfaceparm splash
+            {
+                map textures/effects/envmap_radar.tga
+                rgbGen identity
+                tcGen environment
+            }
+            {
+                map textures/liquids_sd/puddle_specular.tga
+                rgbGen identity
+                blendFunc GL_SRC_ALPHA GL_ONE
+                tcGen environment
+            }
+            {
+                map textures/temperate_sd/road_bigpuddle.tga
+                blendFunc GL_SRC_ALPHA GL_ONE_MINUS_SRC_ALPHA
+                rgbGen identity
+            }
+            {
+                map $lightmap
+                blendFunc GL_DST_COLOR GL_ZERO
+                rgbGen identity
+            }
+        }
+        textures/radar/metal_wet1
+        {
+            qer_editorimage textures/metals_sd/metal_ref1.tga
+            {
+                map textures/effects/envmap_radar.tga
+                tcGen environment
+            }
+            {
+                map textures/liquids_sd/puddle_specular.tga
+                blendFunc GL_SRC_ALPHA GL_ONE
+                tcGen environment
+            }
+            {
+                map textures/metals_sd/metal_ref1.tga
+                blendFunc GL_SRC_ALPHA GL_ONE_MINUS_SRC_ALPHA
+            }
+            {
+                map $lightmap
+                blendFunc GL_DST_COLOR GL_ZERO
+            }
+        }
+        textures/custom/pre_mask_non_env_spec
+        {
+            {
+                map textures/custom/base.tga
+            }
+            {
+                map textures/custom/spec.tga
+                blendFunc GL_SRC_ALPHA GL_ONE
+            }
+            {
+                map textures/custom/mask.tga
+                blendFunc GL_SRC_ALPHA GL_ONE_MINUS_SRC_ALPHA
+            }
+            {
+                map $lightmap
+                blendFunc GL_DST_COLOR GL_ZERO
+            }
+        }
+        models/multiplayer/gold/gold
+        {
+            {
+                map models/multiplayer/gold/gold.tga
+            }
+            {
+                map textures/effects/envmap_gold.tga
+                blendFunc GL_ONE GL_ONE
+                tcGen environment
+            }
+        }
+        textures/lights/light_c01
+        {
+            q3map_surfacelight 2000
+            {
+                map textures/lights/light_c01.tga
+            }
+            {
+                map $lightmap
+                blendFunc filter
+            }
+            {
+                map textures/lights/light_c01.blend.tga
+                blendFunc add
+            }
+        }
+        textures/sfx/torch_flame
+        {
+            {
+                map textures/sfx/flame1.tga
+                blendFunc add
+            }
+        }
+        textures/liquids/molten_lava
+        {
+            surfaceparm lava
+            {
+                map textures/liquids/lava.tga
+            }
+        }
+        textures/custom/post_light_glow_panel
+        {
+            {
+                map textures/custom/panel.tga
+            }
+            {
+                map $lightmap
+                blendFunc filter
+            }
+            {
+                map textures/custom/panel_glow.tga
+                blendFunc GL_SRC_ALPHA GL_ONE
+            }
+        }
+        ",
+    );
+    assert_eq!(shaders.len(), 8);
+
+    // Non-emissive pre-mask / envmap specular shaders (#2).
+    assert!(!shaders[0].pbr_hint.is_emissive, "road_bigpuddle");
+    assert!(!shaders[0].pbr_hint.is_water, "road_bigpuddle");
+    assert_eq!(shaders[0].pbr_hint.metallic, 0.0);
+
+    assert!(!shaders[1].pbr_hint.is_emissive, "metal_wet1");
+    assert_eq!(shaders[1].pbr_hint.material_class, MaterialClass::BareMetal);
+
+    assert!(!shaders[2].pbr_hint.is_emissive, "pre_mask_non_env_spec");
+
+    assert!(!shaders[3].pbr_hint.is_emissive, "gold envmap specular");
+    assert_eq!(shaders[3].pbr_hint.material_class, MaterialClass::Chrome);
+
+    // Genuine emissives remain emissive.
+    assert!(shaders[4].pbr_hint.is_emissive, "light_c01");
+    assert!(shaders[5].pbr_hint.is_emissive, "torch_flame");
+    assert!(shaders[6].pbr_hint.is_emissive, "molten_lava");
+    assert_eq!(shaders[6].pbr_hint.material_class, MaterialClass::Lava);
+    assert!(shaders[7].pbr_hint.is_emissive, "post_light_glow_panel");
+}
+
+#[test]
+fn path_token_matching_and_surfaceparms_prevent_railgun_and_folder_false_metal() {
+    let mut lib = ShaderLibrary::new();
+    lib.add_script(
+        r"
+        textures/mp_railgun/lmterrain_base
+        {
+            surfaceparm landmine
+            surfaceparm snowsteps
+        }
+        textures/mp_railgun/lmterrain_0
+        {
+            q3map_baseshader textures/mp_railgun/lmterrain_base
+            { map textures/snow_sd/s_dirt_m03i_2_big.tga }
+            { map $lightmap blendFunc filter }
+        }
+        textures/mp_railgun/lmterrain_1_standalone
+        {
+            { map textures/snow_sd/bigrock_rounded_faint.tga }
+            { map $lightmap blendFunc filter }
+        }
+        textures/mp_railgun/lmterrain_2_standalone
+        {
+            { map textures/snow_sd/snow_m01.tga }
+            { map $lightmap blendFunc filter }
+        }
+        textures/mp_railgun/lmterrain_bare
+        {
+            { map $lightmap blendFunc filter }
+        }
+        textures/fueldump/snow_floor
+        {
+            surfaceparm gravelsteps
+            { map $lightmap }
+            { map textures/snow/s_dirt_m03i_2.tga blendFunc filter }
+        }
+        textures/fueldump/door_m01asml
+        {
+            surfaceparm metalsteps
+            { map textures/fueldump_sd/door_m01asml.tga }
+        }
+        textures/battery/rock_graynoise
+        {
+            { map $lightmap }
+            { map textures/temperate_sd/rock_grayvar.tga blendFunc filter }
+        }
+        textures/battery/sand_disturb
+        {
+            surfaceparm gravelsteps
+            { map textures/temperate_sd/sand_disturb_bright.tga }
+        }
+        textures/metal_misc/steel_beam_snow_override
+        {
+            surfaceparm snowsteps
+            { map textures/metal_misc/ametal_m01.tga }
+        }
+        textures/wood/plank_metalsteps_override
+        {
+            surfaceparm metalsteps
+            { map textures/wood/wood_m02.tga }
+        }
+        textures/props/rail_01
+        {
+            { map textures/props/rail_01.tga }
+        }
+        textures/props/metal_railing_02
+        {
+            { map textures/props/metal_railing_02.tga }
+        }
+        textures/props/guardrail_03
+        {
+            { map textures/props/guardrail_03.tga }
+        }
+        textures/bunker_sd/girder02
+        {
+            { map textures/bunker_sd/girder02.tga }
+        }
+        textures/props/steel_pipe_04
+        {
+            { map textures/props/steel_pipe_04.tga }
+        }
+        ",
+    );
+
+    // Railgun terrain must NEVER classify as metal (#3).
+    let rg0 = lib.get("textures/mp_railgun/lmterrain_0").unwrap().pbr_hint;
+    assert_eq!(rg0.material_class, MaterialClass::Snow);
+    assert_eq!(rg0.metallic, 0.0);
+    assert!(rg0.roughness >= 0.78);
+
+    let rg1 = lib
+        .get("textures/mp_railgun/lmterrain_1_standalone")
+        .unwrap()
+        .pbr_hint;
+    assert_eq!(rg1.material_class, MaterialClass::RoughStone);
+    assert_eq!(rg1.metallic, 0.0);
+    assert!(rg1.roughness >= 0.80);
+
+    let rg2 = lib
+        .get("textures/mp_railgun/lmterrain_2_standalone")
+        .unwrap()
+        .pbr_hint;
+    assert_eq!(rg2.material_class, MaterialClass::Snow);
+    assert_eq!(rg2.metallic, 0.0);
+
+    let rg_bare = lib
+        .get("textures/mp_railgun/lmterrain_bare")
+        .unwrap()
+        .pbr_hint;
+    assert_eq!(rg_bare.material_class, MaterialClass::DirtSand);
+    assert_eq!(rg_bare.metallic, 0.0);
+
+    // Fueldump & Battery shaders.
+    let fd_snow = lib.get("textures/fueldump/snow_floor").unwrap().pbr_hint;
+    assert_eq!(fd_snow.material_class, MaterialClass::DirtSand);
+    assert_eq!(fd_snow.metallic, 0.0);
+
+    let fd_door = lib.get("textures/fueldump/door_m01asml").unwrap().pbr_hint;
+    assert_eq!(fd_door.material_class, MaterialClass::BareMetal);
+    assert!(fd_door.metallic >= 0.75);
+
+    let bat_rock = lib.get("textures/battery/rock_graynoise").unwrap().pbr_hint;
+    assert_eq!(bat_rock.material_class, MaterialClass::RoughStone);
+    assert_eq!(bat_rock.metallic, 0.0);
+
+    let bat_sand = lib.get("textures/battery/sand_disturb").unwrap().pbr_hint;
+    assert_eq!(bat_sand.material_class, MaterialClass::DirtSand);
+    assert_eq!(bat_sand.metallic, 0.0);
+
+    // Explicit SurfaceParms always beat path/filename substrings.
+    let snow_over_metal = lib
+        .get("textures/metal_misc/steel_beam_snow_override")
+        .unwrap()
+        .pbr_hint;
+    assert_eq!(snow_over_metal.material_class, MaterialClass::Snow);
+    assert_eq!(snow_over_metal.metallic, 0.0);
+
+    let metal_over_wood = lib
+        .get("textures/wood/plank_metalsteps_override")
+        .unwrap()
+        .pbr_hint;
+    assert_eq!(metal_over_wood.material_class, MaterialClass::BareMetal);
+    assert!(metal_over_wood.metallic >= 0.75);
+
+    // Genuine rails, railings, guardrails, girders, and pipes stay metallic.
+    for name in [
+        "textures/props/rail_01",
+        "textures/props/metal_railing_02",
+        "textures/props/guardrail_03",
+        "textures/bunker_sd/girder02",
+        "textures/props/steel_pipe_04",
+    ] {
+        let hint = lib.get(name).unwrap().pbr_hint;
+        assert_eq!(
+            hint.material_class,
+            MaterialClass::BareMetal,
+            "{name} should be BareMetal"
+        );
+        assert!(hint.metallic >= 0.75, "{name} should be metallic");
+    }
+}
+
+#[test]
+fn curated_stock_material_classes_and_community_fallbacks_separate_physical_families() {
+    let cases = [
+        ("textures/metals_sd/detail_b", MaterialClass::BareMetal),
+        ("textures/props/brass_trim", MaterialClass::Chrome),
+        (
+            "models/mapobjects/tanks_sd/churchill_flat",
+            MaterialClass::PaintedArmor,
+        ),
+        (
+            "textures/bunker_sd/int_wall01",
+            MaterialClass::WeatheredConcrete,
+        ),
+        (
+            "textures/egypt_walls_sd/bankwall01",
+            MaterialClass::RoughStone,
+        ),
+        ("textures/radar/wall_c01_wet", MaterialClass::WetStone),
+        ("textures/castle_wood/cwood_c10", MaterialClass::DryWood),
+        ("textures/snow_sd/snow_var01_big", MaterialClass::Snow),
+        ("textures/snow_sd/icelake2", MaterialClass::Ice),
+        (
+            "textures/desert_sd/sand_dirt_medium",
+            MaterialClass::DirtSand,
+        ),
+        ("models/foliage/grassfoliage1", MaterialClass::GrassFoliage),
+        ("textures/egypt_props_sd/siwa_carpet1", MaterialClass::Cloth),
+        // Community map textures without hand-authored sidecars.
+        (
+            "textures/etl_frostbite/wet_cobble_01",
+            MaterialClass::WetStone,
+        ),
+        ("textures/caen/rough_brick_wall", MaterialClass::RoughStone),
+        ("textures/venice/wood_plank_03", MaterialClass::DryWood),
+        (
+            "textures/baserace/painted_armor_side",
+            MaterialClass::PaintedArmor,
+        ),
+    ];
+
+    for (path, expected) in cases {
+        let def = ShaderLibrary::default_for_texture(path);
+        assert_eq!(
+            def.pbr_hint.material_class, expected,
+            "{path} should classify as {expected:?}"
+        );
+        let (min_r, max_r) = expected.roughness_range();
+        assert!(min_r < max_r, "{expected:?} roughness range invalid");
+        assert!(
+            def.pbr_hint.roughness >= min_r && def.pbr_hint.roughness <= max_r,
+            "{path} base roughness {} outside {:?}",
+            def.pbr_hint.roughness,
+            (min_r, max_r)
+        );
+    }
+
+    assert!(
+        MaterialClass::RoughStone.normal_strength() > MaterialClass::PaintedArmor.normal_strength()
+    );
+    assert!(MaterialClass::PaintedArmor.normal_strength() > MaterialClass::Glass.normal_strength());
 }

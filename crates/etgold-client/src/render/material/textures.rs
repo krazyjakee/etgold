@@ -1,15 +1,17 @@
-//! CPU procedural normal, height, and metallic-roughness map generation plus linear texture
-//! samplers used by `Q3EnhancedMaterial` and the BSP texture cache.
+//! CPU procedural normal, height, cavity AO, and metallic-roughness map generation plus linear
+//! texture samplers used by `Q3EnhancedMaterial` and the BSP texture cache.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use etgold_shader::MaterialClass;
 
 use crate::render::image_quality::mip_chain_total_bytes;
 
 /// Precomputed multi-scale luminance pyramid (fine, medium, broad) used to derive tangent-space
-/// normal maps and normalized height maps without repeating the blur passes.
+/// normal maps, normalized height maps, local-contrast roughness maps, and cavity AO without
+/// repeating the blur passes.
 struct MultiscaleLuma {
     width: u32,
     height: u32,
@@ -81,26 +83,24 @@ impl MultiscaleLuma {
         )
     }
 
-    fn normal_map(&self) -> Image {
+    /// Tangent-space RGBA8 normal pixels allocated with room for the full mip chain (#211).
+    fn normal_rgba(&self, strength: f32) -> (u32, u32, Vec<u8>) {
         let w = self.width as usize;
         let h = self.height as usize;
+        let scale = strength.max(0.0);
 
         // Precompute wrapping +/-1 and +/-2 indices once per axis (zero divisions in inner loop).
-        let wrap_step = |len: usize, delta: isize| -> Vec<usize> {
-            (0..len)
-                .map(|i| (i as isize + delta).rem_euclid(len as isize) as usize)
-                .collect()
-        };
-        let xm1 = wrap_step(w, -1);
-        let xp1 = wrap_step(w, 1);
-        let xm2 = wrap_step(w, -2);
-        let xp2 = wrap_step(w, 2);
-        let ym1 = wrap_step(h, -1);
-        let yp1 = wrap_step(h, 1);
-        let ym2 = wrap_step(h, -2);
-        let yp2 = wrap_step(h, 2);
+        let xm1 = wrap_indices(w, -1);
+        let xp1 = wrap_indices(w, 1);
+        let xm2 = wrap_indices(w, -2);
+        let xp2 = wrap_indices(w, 2);
+        let ym1 = wrap_indices(h, -1);
+        let yp1 = wrap_indices(h, 1);
+        let ym2 = wrap_indices(h, -2);
+        let yp2 = wrap_indices(h, 2);
 
-        let mut normal_bytes = vec![0_u8; w * h * 4];
+        let mut normal_bytes = Vec::with_capacity(mip_chain_total_bytes(self.width, self.height));
+        normal_bytes.resize(w * h * 4, 0);
         for y in 0..h {
             let row = y * w;
             let row_m1 = ym1[y] * w;
@@ -120,8 +120,8 @@ impl MultiscaleLuma {
                 let gx_b = self.broad[row + xr2] - self.broad[row + xl2];
                 let gy_b = self.broad[row_p2 + x] - self.broad[row_m2 + x];
 
-                let nx = -(gx_f * 0.55 + gx_m * 0.75 + gx_b * 0.95);
-                let ny = -(gy_f * 0.55 + gy_m * 0.75 + gy_b * 0.95);
+                let nx = -(gx_f * 0.55 + gx_m * 0.75 + gx_b * 0.95) * scale;
+                let ny = -(gy_f * 0.55 + gy_m * 0.75 + gy_b * 0.95) * scale;
                 let nz = 1.0_f32;
                 let inv_len = 1.0 / (nx * nx + ny * ny + nz * nz).sqrt();
 
@@ -138,14 +138,127 @@ impl MultiscaleLuma {
                 normal_bytes[base + 3] = 255;
             }
         }
+        (self.width, self.height, normal_bytes)
+    }
+
+    fn normal_map(&self) -> Image {
+        let (width, height, normal_bytes) = self.normal_rgba(1.0);
         single_level_image(
-            self.width,
-            self.height,
+            width,
+            height,
             normal_bytes,
             TextureFormat::Rgba8Unorm,
             "q3_multiscale_normal",
         )
     }
+
+    /// Procedural glTF ORM pixels (`R = cavity AO`, `G = roughness`, `B = metallic`, `A = 255`)
+    /// derived from local contrast/edge variance and broad-vs-fine luminance dips, bounded to the
+    /// physical roughness range of `class`.
+    fn roughness_orm_rgba(
+        &self,
+        base_roughness: f32,
+        metallic: f32,
+        class: MaterialClass,
+    ) -> (u32, u32, Vec<u8>) {
+        let w = self.width as usize;
+        let h = self.height as usize;
+
+        let (lo, hi) = if class == MaterialClass::Generic {
+            let (def_lo, def_hi) = class.roughness_range();
+            if base_roughness >= def_lo && base_roughness <= def_hi {
+                (def_lo, def_hi)
+            } else {
+                (
+                    (base_roughness - 0.14).max(0.089),
+                    (base_roughness + 0.14).min(1.0),
+                )
+            }
+        } else {
+            class.roughness_range()
+        };
+        let anchor = base_roughness.clamp(lo, hi);
+        let half_span = (hi - lo) * 0.5;
+        let base_metallic = metallic.clamp(0.0, 1.0);
+        let ao_strength = class.cavity_ao_strength();
+
+        let xm1 = wrap_indices(w, -1);
+        let xp1 = wrap_indices(w, 1);
+        let ym1 = wrap_indices(h, -1);
+        let yp1 = wrap_indices(h, 1);
+
+        let mut out = Vec::with_capacity(mip_chain_total_bytes(self.width, self.height));
+        out.resize(w * h * 4, 0);
+
+        for y in 0..h {
+            let row = y * w;
+            let row_m1 = ym1[y] * w;
+            let row_p1 = yp1[y] * w;
+            for x in 0..w {
+                let idx = row + x;
+                let fine = self.luma[idx];
+                let med = self.med[idx];
+                let broad = self.broad[idx];
+
+                let gx = self.luma[row + xp1[x]] - self.luma[row + xm1[x]];
+                let gy = self.luma[row_p1 + x] - self.luma[row_m1 + x];
+                let edge = gx.hypot(gy).min(1.0);
+
+                // High local contrast / edges and dark crevices become rougher; smooth, worn
+                // surfaces become smoother while remaining within physical class bounds.
+                let local_var =
+                    ((fine - med).abs() * 2.2 + (med - broad).abs() * 1.4 + edge * 0.45)
+                        .clamp(0.0, 1.0);
+                let broad_dip = (broad - fine).max(0.0);
+                let wear = (fine - broad).max(0.0);
+
+                let variation = (local_var - 0.32) * 0.95 + broad_dip * 1.15 - wear * 0.65
+                    + (0.5 - broad) * 0.25;
+                let rough = (anchor + variation * half_span).clamp(lo, hi);
+                let rough_byte = (rough * 255.0).round().clamp(0.0, 255.0) as u8;
+
+                // Deep dark crevices on bare metal pick up slight grime/oxidation attenuation.
+                let eff_metallic = base_metallic * (1.0 - 0.25 * broad_dip.min(0.6));
+                let metal_byte = (eff_metallic * 255.0).round().clamp(0.0, 255.0) as u8;
+
+                let ao_byte = cavity_ao_byte(fine, med, broad, ao_strength);
+                let base = idx * 4;
+                out[base] = ao_byte;
+                out[base + 1] = rough_byte;
+                out[base + 2] = metal_byte;
+                out[base + 3] = 255;
+            }
+        }
+        (self.width, self.height, out)
+    }
+
+    /// Indirect cavity ambient occlusion (`R8Unorm`) inferred from broad-vs-fine luminance dips.
+    #[allow(dead_code)]
+    fn cavity_ao_r8(&self, strength: f32) -> (u32, u32, Vec<u8>) {
+        let len = (self.width as usize) * (self.height as usize);
+        let mut ao = vec![255_u8; len];
+        for i in 0..len {
+            ao[i] = cavity_ao_byte(self.luma[i], self.med[i], self.broad[i], strength);
+        }
+        (self.width, self.height, ao)
+    }
+}
+
+#[inline]
+fn cavity_ao_byte(fine: f32, med: f32, broad: f32, strength: f32) -> u8 {
+    if strength <= 0.0 {
+        return 255;
+    }
+    let dip = ((broad - fine).max(0.0) * 0.7 + (broad - med).max(0.0) * 0.3).clamp(0.0, 1.0);
+    let ao = (1.0 - dip * strength * 1.6).clamp(0.45, 1.0);
+    (ao * 255.0).round().clamp(0.0, 255.0) as u8
+}
+
+/// Precomputes wrapping `(i + delta) mod len` indices once per axis.
+fn wrap_indices(len: usize, delta: isize) -> Vec<usize> {
+    (0..len)
+        .map(|i| (i as isize + delta).rem_euclid(len as isize) as usize)
+        .collect()
 }
 
 /// Computes perceptual luminance (`[0, 1]`) for every pixel of `diffuse`.
@@ -275,14 +388,14 @@ pub fn generate_multiscale_height_map(diffuse: &image::RgbaImage) -> Image {
     MultiscaleLuma::from_diffuse(diffuse).height_map()
 }
 
-/// Generate a fast CPU procedural tangent-space normal map from a diffuse [`image::RgbaImage`]
-/// using a seamless-wrapping 3×3 Sobel gradient kernel.
+/// Generate a CPU procedural tangent-space normal map from a diffuse [`image::RgbaImage`]
+/// using the multi-scale gradient pyramid (`MultiscaleLuma`) with default generic strength.
 ///
 /// Output format is linear `TextureFormat::Rgba8Unorm` (OpenGL/Bevy `+Y` up normal convention)
 /// with repeating linear filtering.
 #[must_use]
 pub fn generate_procedural_normal_map(diffuse: &image::RgbaImage) -> Image {
-    let (width, height, out) = procedural_normal_rgba(diffuse);
+    let (width, height, out) = procedural_normal_rgba(diffuse, MaterialClass::Generic);
     single_level_image(
         width,
         height,
@@ -292,74 +405,27 @@ pub fn generate_procedural_normal_map(diffuse: &image::RgbaImage) -> Image {
     )
 }
 
-/// Pixels of [`generate_procedural_normal_map`]: `(width, height, RGBA8 level 0)`, allocated with
-/// room for the full mip chain so it can be appended in place (#211).
+/// Multi-scale procedural tangent-space normal pixels scaled by [`MaterialClass::normal_strength`]:
+/// `(width, height, RGBA8 level 0)`, allocated with room for the full mip chain (#211, #15).
 #[must_use]
-pub fn procedural_normal_rgba(diffuse: &image::RgbaImage) -> (u32, u32, Vec<u8>) {
-    let (width, height, luma) = luminance_buffer(diffuse);
-    let w = width as usize;
-    let h = height as usize;
-
-    // Seamless wrap without per-tap divisions (#211): neighbour column / row indices.
-    let wrap_prev = |i: usize, n: usize| if i == 0 { n - 1 } else { i - 1 };
-    let wrap_next = |i: usize, n: usize| if i + 1 == n { 0 } else { i + 1 };
-
-    // Tuned Sobel strength giving subtle brick/stone/metal relief without specular fireflies.
-    const STRENGTH: f32 = 0.65;
-    let mut out = Vec::with_capacity(mip_chain_total_bytes(width, height));
-    out.resize(w * h * 4, 0);
-
-    for y in 0..h {
-        let row_t = wrap_prev(y, h) * w;
-        let row_m = y * w;
-        let row_b = wrap_next(y, h) * w;
-        for x in 0..w {
-            let xl = wrap_prev(x, w);
-            let xr = wrap_next(x, w);
-
-            let tl = luma[row_t + xl];
-            let tc = luma[row_t + x];
-            let tr = luma[row_t + xr];
-            let ml = luma[row_m + xl];
-            let mr = luma[row_m + xr];
-            let bl = luma[row_b + xl];
-            let bc = luma[row_b + x];
-            let br = luma[row_b + xr];
-
-            let gx = (tr + 2.0 * mr + br) - (tl + 2.0 * ml + bl);
-            let gy = (bl + 2.0 * bc + br) - (tl + 2.0 * tc + tr);
-
-            let nx = -gx * STRENGTH;
-            let ny = -gy * STRENGTH;
-            let nz = 1.0_f32;
-            let inv_len = 1.0 / (nx * nx + ny * ny + nz * nz).sqrt();
-
-            let base = (row_m + x) * 4;
-            out[base] = ((nx * inv_len * 0.5 + 0.5) * 255.0)
-                .round()
-                .clamp(0.0, 255.0) as u8;
-            out[base + 1] = ((ny * inv_len * 0.5 + 0.5) * 255.0)
-                .round()
-                .clamp(0.0, 255.0) as u8;
-            out[base + 2] = ((nz * inv_len * 0.5 + 0.5) * 255.0)
-                .round()
-                .clamp(0.0, 255.0) as u8;
-            out[base + 3] = 255;
-        }
-    }
-    (width, height, out)
+pub fn procedural_normal_rgba(
+    diffuse: &image::RgbaImage,
+    class: MaterialClass,
+) -> (u32, u32, Vec<u8>) {
+    MultiscaleLuma::from_diffuse(diffuse).normal_rgba(class.normal_strength())
 }
 
-/// Generate a procedural glTF/Bevy-compatible metallic-roughness map (`G = roughness`,
-/// `B = metallic`) derived from diffuse luminance variation and a base
-/// [`etgold_shader::PbrSurfaceHint`].
+/// Generate a procedural glTF/Bevy-compatible ORM metallic-roughness map (`R = cavity AO`,
+/// `G = roughness`, `B = metallic`) derived from multi-scale local contrast/edge variance and
+/// a base [`etgold_shader::PbrSurfaceHint`].
 #[must_use]
 pub fn generate_procedural_roughness_map(
     diffuse: &image::RgbaImage,
     base_roughness: f32,
     metallic: f32,
 ) -> Image {
-    let (width, height, out) = procedural_roughness_rgba(diffuse, base_roughness, metallic);
+    let (width, height, out) =
+        procedural_roughness_rgba(diffuse, base_roughness, metallic, MaterialClass::Generic);
     single_level_image(
         width,
         height,
@@ -369,38 +435,46 @@ pub fn generate_procedural_roughness_map(
     )
 }
 
-/// Pixels of [`generate_procedural_roughness_map`]: `(width, height, RGBA8 level 0)`, allocated
-/// with room for the full mip chain (#211).
+/// Pixels of [`generate_procedural_roughness_map`] bounded to `class`'s physical roughness range
+/// and packing cavity AO into the `R` channel: `(width, height, RGBA8 level 0)`, allocated with
+/// room for the full mip chain (#211, #15).
 #[must_use]
 pub fn procedural_roughness_rgba(
     diffuse: &image::RgbaImage,
     base_roughness: f32,
     metallic: f32,
+    class: MaterialClass,
 ) -> (u32, u32, Vec<u8>) {
-    let width = diffuse.width().max(1);
-    let height = diffuse.height().max(1);
-    let w = width as usize;
-    let h = height as usize;
-    let mut out = Vec::with_capacity(mip_chain_total_bytes(width, height));
-    out.resize(w * h * 4, 0);
-    let metal_byte = (metallic.clamp(0.0, 1.0) * 255.0).round() as u8;
+    MultiscaleLuma::from_diffuse(diffuse).roughness_orm_rgba(base_roughness, metallic, class)
+}
 
-    for (idx, px) in diffuse.pixels().enumerate() {
-        let luma =
-            (0.2126 * f32::from(px[0]) + 0.7152 * f32::from(px[1]) + 0.0722 * f32::from(px[2]))
-                / 255.0;
-        // Darker crevices become slightly rougher; brighter worn areas slightly smoother.
-        let delta = (0.5 - luma) * 0.22;
-        let rough = (base_roughness + delta).clamp(0.089, 1.0);
-        let rough_byte = (rough * 255.0).round().clamp(0.0, 255.0) as u8;
+/// Procedural indirect cavity ambient occlusion pixels (`R8Unorm`) inferred from broad-vs-fine
+/// luminance dips, modulated by [`MaterialClass::cavity_ao_strength`] (#15).
+#[allow(dead_code)]
+#[must_use]
+pub fn procedural_cavity_ao_r8(
+    diffuse: &image::RgbaImage,
+    class: MaterialClass,
+) -> (u32, u32, Vec<u8>) {
+    MultiscaleLuma::from_diffuse(diffuse).cavity_ao_r8(class.cavity_ao_strength())
+}
 
-        let base = idx * 4;
-        out[base] = 255;
-        out[base + 1] = rough_byte;
-        out[base + 2] = metal_byte;
-        out[base + 3] = 255;
-    }
-    (width, height, out)
+/// Generates a standalone linear `R8Unorm` indirect cavity ambient occlusion map from `diffuse`
+/// modulated by `class` (#15).
+#[allow(dead_code)]
+#[must_use]
+pub fn generate_procedural_cavity_ao_map(
+    diffuse: &image::RgbaImage,
+    class: MaterialClass,
+) -> Image {
+    let (width, height, data) = procedural_cavity_ao_r8(diffuse, class);
+    single_level_image(
+        width,
+        height,
+        data,
+        TextureFormat::R8Unorm,
+        "q3_procedural_cavity_ao",
+    )
 }
 
 /// Single-level linear image with a repeating sampler.
@@ -462,6 +536,63 @@ mod tests {
     use super::*;
     use image::{Rgba, RgbaImage};
 
+    /// Legacy single-pass 3x3 Sobel normal generator kept as a noise baseline in tests.
+    fn sobel_normal_rgba(diffuse: &image::RgbaImage) -> (u32, u32, Vec<u8>) {
+        let (width, height, luma) = luminance_buffer(diffuse);
+        let w = width as usize;
+        let h = height as usize;
+        let wrap_prev = |i: usize, n: usize| if i == 0 { n - 1 } else { i - 1 };
+        let wrap_next = |i: usize, n: usize| if i + 1 == n { 0 } else { i + 1 };
+        const STRENGTH: f32 = 0.65;
+        let mut out = vec![0_u8; w * h * 4];
+        for y in 0..h {
+            let row_t = wrap_prev(y, h) * w;
+            let row_m = y * w;
+            let row_b = wrap_next(y, h) * w;
+            for x in 0..w {
+                let xl = wrap_prev(x, w);
+                let xr = wrap_next(x, w);
+                let gx = (luma[row_t + xr] + 2.0 * luma[row_m + xr] + luma[row_b + xr])
+                    - (luma[row_t + xl] + 2.0 * luma[row_m + xl] + luma[row_b + xl]);
+                let gy = (luma[row_b + xl] + 2.0 * luma[row_b + x] + luma[row_b + xr])
+                    - (luma[row_t + xl] + 2.0 * luma[row_t + x] + luma[row_t + xr]);
+                let nx = -gx * STRENGTH;
+                let ny = -gy * STRENGTH;
+                let nz = 1.0_f32;
+                let inv_len = 1.0 / (nx * nx + ny * ny + nz * nz).sqrt();
+                let base = (row_m + x) * 4;
+                out[base] = ((nx * inv_len * 0.5 + 0.5) * 255.0)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                out[base + 1] = ((ny * inv_len * 0.5 + 0.5) * 255.0)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                out[base + 2] = ((nz * inv_len * 0.5 + 0.5) * 255.0)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                out[base + 3] = 255;
+            }
+        }
+        (width, height, out)
+    }
+
+    fn make_brick_wall() -> RgbaImage {
+        let is_mortar = |x: u32, y: u32| {
+            let row = y / 16;
+            let shift = if row.is_multiple_of(2) { 0 } else { 16 };
+            y % 16 < 2 || (x + shift) % 32 < 2
+        };
+        RgbaImage::from_fn(64, 64, |x, y| {
+            if is_mortar(x, y) {
+                Rgba([45, 42, 40, 255])
+            } else {
+                let hash = (x.wrapping_mul(73_856_093) ^ y.wrapping_mul(19_349_663)) % 61;
+                let v = 165 + hash as u8;
+                Rgba([v, v - 15, v - 30, 255])
+            }
+        })
+    }
+
     #[test]
     fn procedural_normal_map_of_flat_image_is_unit_z_up() {
         let flat = RgbaImage::from_pixel(8, 8, Rgba([128, 128, 128, 255]));
@@ -511,7 +642,8 @@ mod tests {
         let mr = generate_procedural_roughness_map(&img, 0.4, 0.85);
         assert_eq!(mr.texture_descriptor.format, TextureFormat::Rgba8Unorm);
         let data = mr.data.as_ref().expect("mr pixel data");
-        // Green channel = roughness, Blue channel = metallic (~217).
+        // Red = cavity AO (255 on flat), Green = roughness, Blue = metallic (~217).
+        assert_eq!(data[0], 255);
         assert!(data[1] > 20 && data[1] < 200);
         assert!((i16::from(data[2]) - 217).abs() <= 2);
     }
@@ -539,23 +671,27 @@ mod tests {
         acc / count
     }
 
+    /// Mean XY tilt magnitude of an RGBA8 tangent-space normal map.
+    fn mean_normal_tilt(bytes: &[u8]) -> f32 {
+        let mut acc = 0.0_f32;
+        let mut count = 0.0_f32;
+        for px in bytes.as_chunks::<4>().0 {
+            let nx = f32::from(px[0]) / 127.5 - 1.0;
+            let ny = f32::from(px[1]) / 127.5 - 1.0;
+            acc += nx.hypot(ny);
+            count += 1.0;
+        }
+        acc / count.max(1.0)
+    }
+
     #[test]
     fn multiscale_normals_and_heights_are_bounded_clean_and_follow_mortar_relief() {
-        // 64x64 brick wall: bright noisy bricks, dark 2-texel mortar lines.
         let is_mortar = |x: u32, y: u32| {
             let row = y / 16;
             let shift = if row.is_multiple_of(2) { 0 } else { 16 };
             y % 16 < 2 || (x + shift) % 32 < 2
         };
-        let wall = RgbaImage::from_fn(64, 64, |x, y| {
-            if is_mortar(x, y) {
-                Rgba([45, 42, 40, 255])
-            } else {
-                let hash = (x.wrapping_mul(73_856_093) ^ y.wrapping_mul(19_349_663)) % 61;
-                let v = 165 + hash as u8;
-                Rgba([v, v - 15, v - 30, 255])
-            }
-        });
+        let wall = make_brick_wall();
         let (normal, height) = generate_multiscale_normal_and_height_map(&wall);
         for img in [&normal, &height] {
             assert_eq!(img.texture_descriptor.size.width, 64);
@@ -623,14 +759,19 @@ mod tests {
         let (mortar, brick) = (mortar / nm, brick / nb_count);
         assert!(brick - mortar > 60.0, "mortar {mortar} vs brick {brick}");
 
-        // Cleaner than the single-pass Sobel map: less pixel-to-pixel normal noise on the noisy
-        // brick faces (fewer specular fireflies).
-        let (sw, sh, sobel) = procedural_normal_rgba(&wall);
+        // Default procedural normals now use MultiscaleLuma and are cleaner than legacy Sobel.
+        let (sw, sh, sobel) = sobel_normal_rgba(&wall);
+        let (pw, ph, default_proc) = procedural_normal_rgba(&wall, MaterialClass::Generic);
         let sobel_rough = normal_roughness(&sobel, sw as usize, sh as usize);
         let multi_rough = normal_roughness(nb, 64, 64);
+        let default_rough = normal_roughness(&default_proc, pw as usize, ph as usize);
         assert!(
             multi_rough < sobel_rough * 0.8,
             "multi-scale {multi_rough} vs Sobel {sobel_rough}"
+        );
+        assert!(
+            default_rough < sobel_rough * 0.8,
+            "default multiscale {default_rough} vs Sobel {sobel_rough}"
         );
 
         // A flat texture gives flat normals and a mid height (POM no-op), never NaN bytes.
@@ -658,5 +799,144 @@ mod tests {
         assert_eq!(bh.texture_descriptor.size.width, 512);
         assert_eq!(bh.texture_descriptor.format, TextureFormat::R8Unorm);
         assert_eq!(bh.data.as_ref().unwrap().len(), 512 * 128);
+    }
+
+    #[test]
+    fn per_class_multiscale_normals_scale_relief_by_material_class() {
+        let wall = make_brick_wall();
+        let (_, _, stone) = procedural_normal_rgba(&wall, MaterialClass::RoughStone);
+        let (_, _, painted) = procedural_normal_rgba(&wall, MaterialClass::PaintedArmor);
+        let (_, _, snow) = procedural_normal_rgba(&wall, MaterialClass::Snow);
+        let (_, _, glass) = procedural_normal_rgba(&wall, MaterialClass::Glass);
+
+        let t_stone = mean_normal_tilt(&stone);
+        let t_painted = mean_normal_tilt(&painted);
+        let t_snow = mean_normal_tilt(&snow);
+        let t_glass = mean_normal_tilt(&glass);
+
+        assert!(
+            t_stone > t_painted * 1.5,
+            "stone {t_stone} should have much crisper relief than painted armor {t_painted}"
+        );
+        assert!(
+            t_painted > t_glass * 2.5,
+            "painted armor {t_painted} should exceed near-flat glass {t_glass}"
+        );
+        assert!(
+            t_snow > t_glass * 2.0 && t_snow < t_stone * 0.6,
+            "snow {t_snow} should have subtle grain between glass {t_glass} and stone {t_stone}"
+        );
+    }
+
+    #[test]
+    fn procedural_roughness_respects_material_class_bounds_and_local_contrast() {
+        let wall = make_brick_wall();
+        let is_mortar = |x: u32, y: u32| {
+            let row = y / 16;
+            let shift = if row.is_multiple_of(2) { 0 } else { 16 };
+            y % 16 < 2 || (x + shift) % 32 < 2
+        };
+
+        for class in [
+            MaterialClass::RoughStone,
+            MaterialClass::WetStone,
+            MaterialClass::BareMetal,
+            MaterialClass::PaintedArmor,
+            MaterialClass::Snow,
+        ] {
+            let (base_r, base_m, _) = class.base_pbr();
+            let (min_r, max_r) = class.roughness_range();
+            let (_, _, orm) = procedural_roughness_rgba(&wall, base_r, base_m, class);
+
+            let mut lo = f32::INFINITY;
+            let mut hi = f32::NEG_INFINITY;
+            for px in orm.as_chunks::<4>().0 {
+                let r = f32::from(px[1]) / 255.0;
+                lo = lo.min(r);
+                hi = hi.max(r);
+                assert!(
+                    r >= min_r - 0.005 && r <= max_r + 0.005,
+                    "{class:?} roughness {r} escaped bounds [{min_r}, {max_r}]"
+                );
+            }
+            assert!(
+                hi - lo > 0.04,
+                "{class:?} should exhibit contrast-driven roughness variance ({lo}..{hi})"
+            );
+        }
+
+        // Mortar crevices must be rougher than brick faces on RoughStone.
+        let (base_r, base_m, _) = MaterialClass::RoughStone.base_pbr();
+        let (_, _, orm) =
+            procedural_roughness_rgba(&wall, base_r, base_m, MaterialClass::RoughStone);
+        let (mut mortar_r, mut brick_r, mut nm, mut nb) = (0.0, 0.0, 0.0, 0.0);
+        for y in 0..64u32 {
+            for x in 0..64u32 {
+                let r = f32::from(orm[((y * 64 + x) * 4 + 1) as usize]) / 255.0;
+                if is_mortar(x, y) {
+                    mortar_r += r;
+                    nm += 1.0;
+                } else {
+                    brick_r += r;
+                    nb += 1.0;
+                }
+            }
+        }
+        assert!(
+            mortar_r / nm > brick_r / nb + 0.02,
+            "mortar roughness {} should exceed brick roughness {}",
+            mortar_r / nm,
+            brick_r / nb
+        );
+    }
+
+    #[test]
+    fn procedural_cavity_ao_darkens_crevices_and_matches_orm_red_channel() {
+        let wall = make_brick_wall();
+        let is_mortar = |x: u32, y: u32| {
+            let row = y / 16;
+            let shift = if row.is_multiple_of(2) { 0 } else { 16 };
+            y % 16 < 2 || (x + shift) % 32 < 2
+        };
+
+        let ao_img = generate_procedural_cavity_ao_map(&wall, MaterialClass::RoughStone);
+        assert_eq!(ao_img.texture_descriptor.format, TextureFormat::R8Unorm);
+        let ao_bytes = ao_img.data.as_ref().expect("cavity ao bytes");
+        assert_eq!(ao_bytes.len(), 64 * 64);
+
+        let (base_r, base_m, _) = MaterialClass::RoughStone.base_pbr();
+        let (_, _, orm) =
+            procedural_roughness_rgba(&wall, base_r, base_m, MaterialClass::RoughStone);
+        for (i, &b) in ao_bytes.iter().enumerate() {
+            assert_eq!(orm[i * 4], b, "ORM R channel must match cavity AO");
+            assert!(b >= 114, "cavity AO must not crush crevices to black: {b}");
+        }
+
+        let (mut mortar_ao, mut brick_ao, mut nm, mut nb) = (0.0, 0.0, 0.0, 0.0);
+        for y in 0..64u32 {
+            for x in 0..64u32 {
+                let v = f32::from(ao_bytes[(y * 64 + x) as usize]);
+                if is_mortar(x, y) {
+                    mortar_ao += v;
+                    nm += 1.0;
+                } else {
+                    brick_ao += v;
+                    nb += 1.0;
+                }
+            }
+        }
+        assert!(
+            brick_ao / nb - mortar_ao / nm > 20.0,
+            "mortar AO {} should be visibly darker than brick AO {}",
+            mortar_ao / nm,
+            brick_ao / nb
+        );
+
+        // Flat surfaces and smooth glass must stay fully unoccluded (255).
+        let flat = RgbaImage::from_pixel(16, 16, Rgba([128, 128, 128, 255]));
+        let (_, _, flat_ao) = procedural_cavity_ao_r8(&flat, MaterialClass::RoughStone);
+        assert!(flat_ao.iter().all(|&v| v == 255));
+        let (_, _, glass_ao) = procedural_cavity_ao_r8(&wall, MaterialClass::Glass);
+        assert!(glass_ao.iter().all(|&v| v == 255));
     }
 }
