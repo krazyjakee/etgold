@@ -11,7 +11,7 @@
 //! windowed mode (ET:Legacy's shader-based gamma): HDR presets grade in Bevy's tonemapping post
 //! pass, SDR presets (Classic) grade in-shader so they keep the no-post-pass fast path (#208).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock};
 
 use bevy::asset::RenderAssetUsages;
@@ -2736,6 +2736,57 @@ fn build_streamed_mip_image(
     Some(image)
 }
 
+/// Marks every [`super::material::Q3EnhancedMaterial`] and [`StandardMaterial`] referencing an
+/// image in `mutated_images` as modified so Bevy 0.20 rebuilds its GPU bind group with the
+/// promoted/demoted `wgpu::TextureView` and updated `lod_min_clamp` sampler (#18).
+///
+/// Bevy's `PreparedMaterial` only re-prepares material bind groups on `AssetEvent::Modified` for
+/// the material itself (not `AssetEvent<Image>`), so mutating `Assets<Image>` alone leaves world
+/// surfaces pinned to the initial reduced base-mip texture view.
+fn rebind_materials_for_images(
+    mutated_images: &HashSet<AssetId<Image>>,
+    q3_materials: Option<&mut Assets<super::material::Q3EnhancedMaterial>>,
+    std_materials: Option<&mut Assets<StandardMaterial>>,
+) {
+    if mutated_images.is_empty() {
+        return;
+    }
+    if let Some(q3_mats) = q3_materials {
+        let dirty: Vec<AssetId<super::material::Q3EnhancedMaterial>> = q3_mats
+            .iter()
+            .filter_map(|(id, mat)| {
+                let hits = [
+                    mat.base.base_color_texture.as_ref(),
+                    mat.extension.layer0_texture.as_ref(),
+                    mat.extension.layer1_texture.as_ref(),
+                    mat.extension.layer2_texture.as_ref(),
+                ]
+                .into_iter()
+                .flatten()
+                .any(|h| mutated_images.contains(&h.id()));
+                hits.then_some(id)
+            })
+            .collect();
+        for id in dirty {
+            let _ = q3_mats.get_mut(id);
+        }
+    }
+    if let Some(std_mats) = std_materials {
+        let dirty: Vec<AssetId<StandardMaterial>> = std_mats
+            .iter()
+            .filter_map(|(id, mat)| {
+                mat.base_color_texture
+                    .as_ref()
+                    .is_some_and(|h| mutated_images.contains(&h.id()))
+                    .then_some(id)
+            })
+            .collect();
+        for id in dirty {
+            let _ = std_mats.get_mut(id);
+        }
+    }
+}
+
 /// Per-frame distance-based HD texture mip streaming & smooth LOD transition system (#18).
 ///
 /// Runs in `PostUpdate` after `TransformSystems::Propagate`:
@@ -2745,6 +2796,8 @@ fn build_streamed_mip_image(
 ///   CPU image buffers back to `RenderAssetUsages::RENDER_WORLD` once settled.
 /// - Evaluates camera distance & BSP PVS visibility to promote close HD textures within the
 ///   hardware-tier/user VRAM budget (`r_textureVramBudgetMb`) and demote distant/off-PVS textures.
+/// - Re-marks referencing materials as modified whenever an image or its sampler changes so Bevy
+///   rebinds the updated GPU texture view and sampler.
 /// - Completely bypassed in `VisualPreset::Classic` (and never touches `nomipmaps`/`nopicmip`).
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update_texture_streaming_system(
@@ -2764,11 +2817,15 @@ pub fn update_texture_streaming_system(
     >,
     mut streaming: ResMut<TextureStreamingState>,
     mut images: ResMut<Assets<Image>>,
+    mut q3_materials: Option<ResMut<Assets<super::material::Q3EnhancedMaterial>>>,
+    mut std_materials: Option<ResMut<Assets<StandardMaterial>>>,
 ) {
     let streaming = &mut *streaming;
     if streaming.entries.is_empty() && streaming.in_flight.is_empty() {
         return;
     }
+
+    let mut mutated_images: HashSet<AssetId<Image>> = HashSet::new();
 
     // 1. Poll completed background decode tasks.
     let mut still_running = Vec::with_capacity(streaming.in_flight.len());
@@ -2784,6 +2841,7 @@ pub fn update_texture_streaming_system(
                 && let Some(mut slot) = images.get_mut(&handle)
             {
                 *slot = new_image;
+                mutated_images.insert(done.asset_id);
                 streaming.mark_transition_complete(done.asset_id, done.target_skip);
             } else if let Some(entry) = streaming.entries.get_mut(&done.asset_id) {
                 entry.in_flight_target_skip = None;
@@ -2807,6 +2865,11 @@ pub fn update_texture_streaming_system(
     if streaming.entries.is_empty() {
         let budget_bytes = streaming.stats.budget_bytes;
         streaming.refresh_stats(budget_bytes);
+        rebind_materials_for_images(
+            &mutated_images,
+            q3_materials.as_deref_mut(),
+            std_materials.as_deref_mut(),
+        );
         return;
     }
 
@@ -2837,88 +2900,103 @@ pub fn update_texture_streaming_system(
                     // Fade finished: drop CPU copy on next GPU extraction (#204).
                     img.asset_usage = RenderAssetUsages::RENDER_WORLD;
                 }
+                mutated_images.insert(entry.handle.id());
             } else if next_q <= 0.0 {
                 entry.lod_min_clamp = 0.0;
             }
         }
     }
 
-    let Some(cam_tf) = camera_query.iter().next() else {
-        return;
-    };
-    let cam_pos = cam_tf.translation();
-    let tier = hardware_profile
-        .as_deref()
-        .map_or(HardwareTier::High, |hp| hp.recommendation.tier);
-    let budget_mb = effective_texture_vram_budget_mb(cvars.texture_vram_budget_mb, tier);
-    let budget_bytes = (budget_mb as u64) * 1024 * 1024;
-    let enabled = cvars.texture_streaming && settings.preset != VisualPreset::Classic;
-    if enabled {
-        streaming.sync_base_dim(streaming_base_dim_for_budget_mb(budget_mb));
-    }
-
-    let bsp = loaded_map.as_deref().and_then(|m| m.bsp.as_deref());
-    let cam_cluster = bsp.map_or(-1, |b| b.point_cluster(bevy_to_et_pos(cam_pos)));
-    let pvs_check = |clusters: &[i32]| -> bool {
-        let Some(bsp) = bsp else {
-            return true;
-        };
-        if cam_cluster < 0 || clusters.is_empty() {
-            return true;
+    if let Some(cam_tf) = camera_query.iter().next() {
+        let cam_pos = cam_tf.translation();
+        let tier = hardware_profile
+            .as_deref()
+            .map_or(HardwareTier::High, |hp| hp.recommendation.tier);
+        let budget_mb = effective_texture_vram_budget_mb(cvars.texture_vram_budget_mb, tier);
+        let budget_bytes = (budget_mb as u64) * 1024 * 1024;
+        let enabled = cvars.texture_streaming && settings.preset != VisualPreset::Classic;
+        if enabled {
+            streaming.sync_base_dim(streaming_base_dim_for_budget_mb(budget_mb));
         }
-        clusters
-            .iter()
-            .any(|&c| bsp.is_cluster_visible(cam_cluster, c))
-    };
 
-    let actions = streaming.plan_frame_actions(cam_pos, dt, budget_bytes, enabled, pvs_check);
-    if actions.is_empty() {
-        return;
-    }
+        let bsp = loaded_map.as_deref().and_then(|m| m.bsp.as_deref());
+        let cam_cluster = bsp.map_or(-1, |b| b.point_cluster(bevy_to_et_pos(cam_pos)));
+        let pvs_check = |clusters: &[i32]| -> bool {
+            let Some(bsp) = bsp else {
+                return true;
+            };
+            if cam_cluster < 0 || clusters.is_empty() {
+                return true;
+            }
+            clusters
+                .iter()
+                .any(|&c| bsp.is_cluster_visible(cam_cluster, c))
+        };
 
-    let vfs = vfs_res.as_deref().map(|r| Arc::clone(&r.vfs));
-    for action in actions {
-        match action {
-            StreamAction::Demote {
-                asset_id,
-                target_skip,
-            } => {
-                // Fast zero-I/O path when we hold the compact reduced base-mip tail.
-                let fast_img = streaming.entries.get(&asset_id).and_then(|entry| {
-                    let tail = entry.demoted_tail.as_ref()?;
-                    (tail.mip_skip == target_skip).then(|| {
-                        let sampler =
-                            quality.sampler_descriptor(entry.clamped, tail.mip_level_count > 1);
-                        (entry.handle.clone(), tail.to_bevy_image(sampler))
-                    })
-                });
-                if let Some((handle, demoted_img)) = fast_img {
-                    if let Some(mut slot) = images.get_mut(&handle) {
-                        *slot = demoted_img;
-                    }
-                    streaming.mark_transition_complete(asset_id, target_skip);
-                    continue;
-                }
-                let Some(ref vfs_arc) = vfs else {
-                    continue;
-                };
-                let (vfs_path, flags, clamped, mip_filter, compressed_dds) = {
-                    let Some(entry) = streaming.entries.get_mut(&asset_id) else {
-                        continue;
-                    };
-                    entry.in_flight_target_skip = Some(target_skip);
-                    (
-                        entry.vfs_path.clone(),
-                        entry.flags,
-                        entry.clamped,
-                        entry.mip_filter,
-                        entry.compressed_dds,
-                    )
-                };
-                let vfs_clone = Arc::clone(vfs_arc);
-                if let Some(pool) = AsyncComputeTaskPool::try_get() {
-                    streaming.in_flight.push(pool.spawn(async move {
-                        let image = build_streamed_mip_image(
+        let actions = streaming.plan_frame_actions(cam_pos, dt, budget_bytes, enabled, pvs_check);
+        if !actions.is_empty() {
+            let vfs = vfs_res.as_deref().map(|r| Arc::clone(&r.vfs));
+            for action in actions {
+                match action {
+                    StreamAction::Demote {
+                        asset_id,
+                        target_skip,
+                    } => {
+                        // Fast zero-I/O path when we hold the compact reduced base-mip tail.
+                        let fast_img = streaming.entries.get(&asset_id).and_then(|entry| {
+                            let tail = entry.demoted_tail.as_ref()?;
+                            (tail.mip_skip == target_skip).then(|| {
+                                let sampler = quality
+                                    .sampler_descriptor(entry.clamped, tail.mip_level_count > 1);
+                                (entry.handle.clone(), tail.to_bevy_image(sampler))
+                            })
+                        });
+                        if let Some((handle, demoted_img)) = fast_img {
+                            if let Some(mut slot) = images.get_mut(&handle) {
+                                *slot = demoted_img;
+                                mutated_images.insert(asset_id);
+                            }
+                            streaming.mark_transition_complete(asset_id, target_skip);
+                            continue;
+                        }
+                        let Some(ref vfs_arc) = vfs else {
+                            continue;
+                        };
+                        let (vfs_path, flags, clamped, mip_filter, compressed_dds) = {
+                            let Some(entry) = streaming.entries.get_mut(&asset_id) else {
+                                continue;
+                            };
+                            entry.in_flight_target_skip = Some(target_skip);
+                            (
+                                entry.vfs_path.clone(),
+                                entry.flags,
+                                entry.clamped,
+                                entry.mip_filter,
+                                entry.compressed_dds,
+                            )
+                        };
+                        let vfs_clone = Arc::clone(vfs_arc);
+                        if let Some(pool) = AsyncComputeTaskPool::try_get() {
+                            streaming.in_flight.push(pool.spawn(async move {
+                                let image = build_streamed_mip_image(
+                                    &vfs_clone,
+                                    &vfs_path,
+                                    quality,
+                                    flags,
+                                    clamped,
+                                    mip_filter,
+                                    compressed_dds,
+                                    target_skip,
+                                    0.0,
+                                    RenderAssetUsages::RENDER_WORLD,
+                                );
+                                StreamDecodeResult {
+                                    asset_id,
+                                    target_skip,
+                                    image,
+                                }
+                            }));
+                        } else if let Some(img) = build_streamed_mip_image(
                             &vfs_clone,
                             &vfs_path,
                             quality,
@@ -2929,66 +3007,69 @@ pub fn update_texture_streaming_system(
                             target_skip,
                             0.0,
                             RenderAssetUsages::RENDER_WORLD,
-                        );
-                        StreamDecodeResult {
-                            asset_id,
-                            target_skip,
-                            image,
+                        ) {
+                            if let Some(handle) =
+                                streaming.entries.get(&asset_id).map(|e| e.handle.clone())
+                                && let Some(mut slot) = images.get_mut(&handle)
+                            {
+                                *slot = img;
+                                mutated_images.insert(asset_id);
+                            }
+                            streaming.mark_transition_complete(asset_id, target_skip);
+                        } else if let Some(entry) = streaming.entries.get_mut(&asset_id) {
+                            entry.in_flight_target_skip = None;
                         }
-                    }));
-                } else if let Some(img) = build_streamed_mip_image(
-                    &vfs_clone,
-                    &vfs_path,
-                    quality,
-                    flags,
-                    clamped,
-                    mip_filter,
-                    compressed_dds,
-                    target_skip,
-                    0.0,
-                    RenderAssetUsages::RENDER_WORLD,
-                ) {
-                    if let Some(handle) = streaming.entries.get(&asset_id).map(|e| e.handle.clone())
-                        && let Some(mut slot) = images.get_mut(&handle)
-                    {
-                        *slot = img;
                     }
-                    streaming.mark_transition_complete(asset_id, target_skip);
-                } else if let Some(entry) = streaming.entries.get_mut(&asset_id) {
-                    entry.in_flight_target_skip = None;
-                }
-            }
-            StreamAction::Promote {
-                asset_id,
-                target_skip,
-            } => {
-                let Some(ref vfs_arc) = vfs else {
-                    continue;
-                };
-                let (vfs_path, flags, clamped, mip_filter, compressed_dds, lod_delta) = {
-                    let Some(entry) = streaming.entries.get_mut(&asset_id) else {
-                        continue;
-                    };
-                    let lod_delta = entry.current_mip_skip.saturating_sub(target_skip) as f32;
-                    entry.in_flight_target_skip = Some(target_skip);
-                    (
-                        entry.vfs_path.clone(),
-                        entry.flags,
-                        entry.clamped,
-                        entry.mip_filter,
-                        entry.compressed_dds,
-                        lod_delta,
-                    )
-                };
-                let asset_usage = if lod_delta > 0.0 {
-                    RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD
-                } else {
-                    RenderAssetUsages::RENDER_WORLD
-                };
-                let vfs_clone = Arc::clone(vfs_arc);
-                if let Some(pool) = AsyncComputeTaskPool::try_get() {
-                    streaming.in_flight.push(pool.spawn(async move {
-                        let image = build_streamed_mip_image(
+                    StreamAction::Promote {
+                        asset_id,
+                        target_skip,
+                    } => {
+                        let Some(ref vfs_arc) = vfs else {
+                            continue;
+                        };
+                        let (vfs_path, flags, clamped, mip_filter, compressed_dds, lod_delta) = {
+                            let Some(entry) = streaming.entries.get_mut(&asset_id) else {
+                                continue;
+                            };
+                            let lod_delta =
+                                entry.current_mip_skip.saturating_sub(target_skip) as f32;
+                            entry.in_flight_target_skip = Some(target_skip);
+                            (
+                                entry.vfs_path.clone(),
+                                entry.flags,
+                                entry.clamped,
+                                entry.mip_filter,
+                                entry.compressed_dds,
+                                lod_delta,
+                            )
+                        };
+                        let asset_usage = if lod_delta > 0.0 {
+                            RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD
+                        } else {
+                            RenderAssetUsages::RENDER_WORLD
+                        };
+                        let vfs_clone = Arc::clone(vfs_arc);
+                        if let Some(pool) = AsyncComputeTaskPool::try_get() {
+                            streaming.in_flight.push(pool.spawn(async move {
+                                let image = build_streamed_mip_image(
+                                    &vfs_clone,
+                                    &vfs_path,
+                                    quality,
+                                    flags,
+                                    clamped,
+                                    mip_filter,
+                                    compressed_dds,
+                                    target_skip,
+                                    lod_delta,
+                                    asset_usage,
+                                );
+                                StreamDecodeResult {
+                                    asset_id,
+                                    target_skip,
+                                    image,
+                                }
+                            }));
+                        } else if let Some(img) = build_streamed_mip_image(
                             &vfs_clone,
                             &vfs_path,
                             quality,
@@ -2999,37 +3080,29 @@ pub fn update_texture_streaming_system(
                             target_skip,
                             lod_delta,
                             asset_usage,
-                        );
-                        StreamDecodeResult {
-                            asset_id,
-                            target_skip,
-                            image,
+                        ) {
+                            if let Some(handle) =
+                                streaming.entries.get(&asset_id).map(|e| e.handle.clone())
+                                && let Some(mut slot) = images.get_mut(&handle)
+                            {
+                                *slot = img;
+                                mutated_images.insert(asset_id);
+                            }
+                            streaming.mark_transition_complete(asset_id, target_skip);
+                        } else if let Some(entry) = streaming.entries.get_mut(&asset_id) {
+                            entry.in_flight_target_skip = None;
                         }
-                    }));
-                } else if let Some(img) = build_streamed_mip_image(
-                    &vfs_clone,
-                    &vfs_path,
-                    quality,
-                    flags,
-                    clamped,
-                    mip_filter,
-                    compressed_dds,
-                    target_skip,
-                    lod_delta,
-                    asset_usage,
-                ) {
-                    if let Some(handle) = streaming.entries.get(&asset_id).map(|e| e.handle.clone())
-                        && let Some(mut slot) = images.get_mut(&handle)
-                    {
-                        *slot = img;
                     }
-                    streaming.mark_transition_complete(asset_id, target_skip);
-                } else if let Some(entry) = streaming.entries.get_mut(&asset_id) {
-                    entry.in_flight_target_skip = None;
                 }
             }
         }
     }
+
+    rebind_materials_for_images(
+        &mutated_images,
+        q3_materials.as_deref_mut(),
+        std_materials.as_deref_mut(),
+    );
 }
 
 #[cfg(test)]
