@@ -2,7 +2,6 @@
 //! and smooth exponential decay.
 
 use bevy::prelude::*;
-use serde::{Deserialize, Serialize};
 
 use crate::render::SkyPortalCamera;
 use crate::vfx::particles::VfxQuality;
@@ -29,7 +28,7 @@ pub const BURNING_TANK_DECAY_SEC: f32 = 0.75;
 /// Quake units (~36 per metre, so `distance^2` is ~1300x larger, as for the map's static
 /// lights in `render::lighting`): without this scale an 85 000 lm flamethrower light gives a
 /// wall 50u away ~3 lux, invisible next to the exposure-cancelled lightmaps, so explosions,
-/// flamethrowers and muzzle flashes lit nothing (and Visual Lab `#191` dynamic shadows of
+/// flamethrowers and muzzle flashes lit nothing (and Visual Lab dynamic shadows of
 /// those lights had nothing to darken).
 pub const COMBAT_LIGHT_QUAKE_UNIT_SCALE: f32 = 36.0 * 36.0;
 
@@ -40,7 +39,7 @@ pub fn combat_point_light_lumens(intensity: f32) -> f32 {
 }
 
 /// Combat light categories with distinct default durations and eviction priority weights.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CombatLightKind {
     MuzzleFlash,
     Explosion,
@@ -75,8 +74,8 @@ impl CombatLightKind {
     }
 }
 
-/// Buffered Bevy message requesting a pooled dynamic combat [`PointLight`].
-#[derive(Message, Debug, Clone)]
+/// Buffered Bevy message (and pool request descriptor) for a pooled dynamic combat [`PointLight`].
+#[derive(Message, Debug, Clone, Copy)]
 pub struct SpawnCombatLightEvent {
     pub pos: Vec3,
     pub color: Color,
@@ -86,30 +85,18 @@ pub struct SpawnCombatLightEvent {
     pub kind: CombatLightKind,
 }
 
-/// Pure request descriptor for [`CombatLightPool::try_allocate`].
-#[derive(Debug, Clone, Copy)]
-pub struct CombatLightRequest {
-    pub pos: Vec3,
-    pub color: Color,
-    pub intensity: f32,
-    pub range: f32,
-    pub duration_sec: f32,
-    pub kind: CombatLightKind,
-}
+/// Pure request descriptor alias for [`CombatLightPool::try_allocate`].
+pub type CombatLightRequest = SpawnCombatLightEvent;
 
-impl From<&SpawnCombatLightEvent> for CombatLightRequest {
-    fn from(ev: &SpawnCombatLightEvent) -> Self {
-        Self {
-            pos: ev.pos,
-            color: ev.color,
-            intensity: ev.intensity,
-            range: ev.range,
-            duration_sec: if !ev.duration_sec.is_finite() || ev.duration_sec > 0.0 {
-                ev.duration_sec
-            } else {
-                ev.kind.default_duration_sec()
-            },
-            kind: ev.kind,
+impl SpawnCombatLightEvent {
+    /// Returns a copy with non-positive durations resolved to [`CombatLightKind::default_duration_sec`].
+    #[must_use]
+    pub const fn with_resolved_duration(mut self) -> Self {
+        if !self.duration_sec.is_finite() || self.duration_sec > 0.0 {
+            self
+        } else {
+            self.duration_sec = self.kind.default_duration_sec();
+            self
         }
     }
 }
@@ -465,10 +452,10 @@ pub fn handle_combat_light_events(
     let viewer_pos = active_viewer_pos(&cameras);
 
     // Lights spawned during this run are not query-visible until commands apply; a same-frame
-    // eviction overwrites their components in place instead of despawning/respawning (#215).
+    // eviction overwrites their components in place instead of despawning/respawning.
     let mut spawned_this_run: Vec<Entity> = Vec::new();
     for event in events.read() {
-        let req = CombatLightRequest::from(event);
+        let req = event.with_resolved_duration();
         match pool.try_allocate(req, viewer_pos) {
             AllocationOutcome::Allocated { id, evicted } => {
                 let candidate = evicted

@@ -38,9 +38,7 @@ use crate::ui::theme::{
     et_parchment_frame, et_primary_button, et_split_flap_counter, paint_bevel_and_rivets,
     wire_ui_button_audio,
 };
-use crate::ui::vfs_assets::{
-    UiVfsImages, class_icon_path, egui_texture, team_flag_path, weapon_icon_path,
-};
+use crate::ui::vfs_assets::{UiCoreIcons, UiVfsImages, egui_texture, weapon_icon_path};
 
 /// Tactical grid column headers along the top edge of the offline Command Map (`A`–`H`).
 const GRID_COL_LABELS: [&str; 8] = ["A", "B", "C", "D", "E", "F", "G", "H"];
@@ -58,12 +56,12 @@ struct LiveMap<'a> {
 
 /// Invalidating key for [`LimboIcons`] cached in [`LimboCache`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct LimboIconsKey {
-    has_ui_images: bool,
-    server_game: ServerGame,
-    selected_team: Team,
-    selected_class: PlayerClass,
-    selected_weapon: String,
+pub(crate) struct LimboIconsKey {
+    pub has_ui_images: bool,
+    pub server_game: ServerGame,
+    pub selected_team: Team,
+    pub selected_class: PlayerClass,
+    pub selected_weapon: String,
 }
 
 /// Reusable per-frame state and cached egui textures for [`render_limbo_menu_system`].
@@ -81,9 +79,7 @@ pub struct LimboCache {
 /// Pre-registered egui texture handles for Limbo VFS art (flags, class emblems, weapon silhouettes).
 #[derive(Default)]
 pub(crate) struct LimboIcons {
-    axis_flag: Option<(egui::TextureId, egui::Vec2)>,
-    allies_flag: Option<(egui::TextureId, egui::Vec2)>,
-    classes: [Option<(egui::TextureId, egui::Vec2)>; 5],
+    core: UiCoreIcons,
     weapons: HashMap<&'static str, (egui::TextureId, egui::Vec2)>,
 }
 
@@ -94,16 +90,12 @@ impl LimboIcons {
         ui_images: &UiVfsImages,
         limbo: &LimboViewModel,
     ) -> Self {
-        let mut out = Self::default();
+        let mut out = Self {
+            core: UiCoreIcons::register(contexts, ui_images, false),
+            weapons: HashMap::new(),
+        };
         if ui_images.is_empty() {
             return out;
-        }
-        out.axis_flag =
-            team_flag_path(Team::Axis).and_then(|p| egui_texture(contexts, ui_images, p));
-        out.allies_flag =
-            team_flag_path(Team::Allies).and_then(|p| egui_texture(contexts, ui_images, p));
-        for (slot, class) in out.classes.iter_mut().zip(PlayerClass::ALL) {
-            *slot = egui_texture(contexts, ui_images, class_icon_path(class));
         }
         let mut register_weapon = |name: &str| {
             if let Some(path) = weapon_icon_path(name)
@@ -130,23 +122,12 @@ impl LimboIcons {
 
     #[must_use]
     pub(crate) fn team_flag(&self, team: Team) -> Option<(egui::TextureId, egui::Vec2)> {
-        match team {
-            Team::Axis => self.axis_flag,
-            Team::Allies => self.allies_flag,
-            Team::Spectator => None,
-        }
+        self.core.flag(team)
     }
 
     #[must_use]
     pub(crate) fn class_icon(&self, class: PlayerClass) -> Option<(egui::TextureId, egui::Vec2)> {
-        let idx = match class {
-            PlayerClass::Soldier => 0,
-            PlayerClass::Medic => 1,
-            PlayerClass::Engineer => 2,
-            PlayerClass::FieldOps => 3,
-            PlayerClass::CovertOps => 4,
-        };
-        self.classes[idx]
+        self.core.class(class)
     }
 
     #[must_use]

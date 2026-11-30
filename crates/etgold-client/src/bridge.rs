@@ -15,7 +15,7 @@ pub mod world;
 use std::sync::Arc;
 
 use bevy::prelude::*;
-use etgold_cgame::{CGameRuntime, CS_SERVERINFO, WeaponId};
+use etgold_cgame::{CGameRuntime, WeaponId};
 use etgold_cvar::{CvarFlags, CvarRegistry};
 use etgold_net::{ConnectionState, NetClient};
 use etgold_shader::ShaderLibrary;
@@ -26,6 +26,7 @@ use crate::audio::{
     AudioVfs, ClearLoopingSoundsEvent, MusicCommand, ScriptSpeakers, is_menu_music_screen,
 };
 use crate::cmd::{CmdSystems, ForwardToServerCommand, LocalCommandEvent};
+use crate::config::quote_arg;
 use crate::input::{ConsoleCommandEvent, InputSettings};
 use crate::net_features::SystemInfoState;
 use crate::render::{
@@ -85,7 +86,7 @@ impl Plugin for EtBridgePlugin {
             .init_resource::<auto_actions::AutoActionState>()
             .init_resource::<world::ZoomOverlayState>()
             .init_resource::<OfflinePlayer>()
-            // Live-entity models share templates through the render cache (#206); also present in
+            // Live-entity models share templates through the render cache; also present in
             // headless apps that run the bridge without the full render plugin.
             .init_resource::<crate::render::ModelMaterialCache>()
             .add_systems(
@@ -107,7 +108,6 @@ impl Plugin for EtBridgePlugin {
                     sync_cvars_to_input_system,
                     sync_visual_preset_cvar_system.before(sync_graphics_preset_system),
                     handle_browser_and_match_actions_system.before(CmdSystems::Execute),
-                    sync_limbo_server_game_system,
                     // Same frame as the renderer's map load and `MapCollision` refresh, so a
                     // map resident from an earlier load is never taken for the requested one.
                     net_loop::finish_loading_system
@@ -217,7 +217,9 @@ fn download_frame_system(
     let step = session.download.poll_http();
     if let Some(net) = session.net.as_mut() {
         for cmd in step.commands {
-            let _ = net.queue_reliable_command(cmd);
+            if let Err(err) = net.queue_reliable_command(cmd) {
+                warn!(%err, "failed to queue download reliable command");
+            }
         }
     }
     if let Some(err) = step.error {
@@ -259,7 +261,9 @@ fn download_frame_system(
             cmd_writer.write(ConsoleCommandEvent("reconnect".to_owned()));
         } else if let Some(net) = session.net.as_mut() {
             info!("downloads complete; requesting the gamestate");
-            let _ = net.queue_reliable_command("donedl");
+            if let Err(err) = net.queue_reliable_command("donedl") {
+                warn!(%err, "failed to queue donedl");
+            }
         }
     }
 }
@@ -573,8 +577,11 @@ fn handle_browser_and_match_actions_system(
             ServerBrowserActionEvent::CancelDownload => {
                 // ET:Legacy's download cancel disconnects (`stopdl` + `disconnect`).
                 let downloading = session.download.is_active();
-                if downloading && let Some(net) = session.net.as_mut() {
-                    let _ = net.queue_reliable_command("stopdl");
+                if downloading
+                    && let Some(net) = session.net.as_mut()
+                    && let Err(err) = net.queue_reliable_command("stopdl")
+                {
+                    warn!(%err, "failed to queue stopdl");
                 }
                 net_loop::disconnect(&mut session);
                 browser.status_message = "Download cancelled.".to_owned();
@@ -588,8 +595,13 @@ fn handle_browser_and_match_actions_system(
     for ev in limbo_reader.read() {
         match ev {
             LimboActionEvent::ConfirmAndClose => {
-                let game = server_game(&session, Some(&cvars.0));
-                let local = session.cgame.state.local_player();
+                let state = &session.cgame.state;
+                let game = if state.server_gamename.is_some() || state.server_fs_game.is_some() {
+                    state.game_profile
+                } else {
+                    ServerGame::detect(None, cvars.0.get_str("fs_game"))
+                };
+                let local = state.local_player();
                 let skills: &[u8] = local.map_or(&[], |p| p.skill_levels.as_slice());
                 let current = local.map(|p| viewmodels::ui_team(p.team));
                 for command in limbo_commit_commands(&limbo, game, skills, current) {
@@ -615,53 +627,6 @@ fn handle_browser_and_match_actions_system(
             VoteActionEvent::No => "vote no",
         };
         queue(cmd.to_owned());
-    }
-}
-
-/// `Info_ValueForKey` without allocating (keys are case-insensitive).
-fn info_value<'a>(info: &'a str, key: &str) -> Option<&'a str> {
-    let mut parts = info.strip_prefix('\\').unwrap_or(info).split('\\');
-    while let (Some(k), Some(v)) = (parts.next(), parts.next()) {
-        if k.eq_ignore_ascii_case(key) {
-            return Some(v);
-        }
-    }
-    None
-}
-
-/// The game module the server runs, which picks its class weapon tables: `gamename` from
-/// `CS_SERVERINFO` (set by the game module), else the `fs_game` the server's systeminfo set.
-#[must_use]
-pub fn server_game(session: &ClientGameSession, cvars: Option<&CvarRegistry>) -> ServerGame {
-    let serverinfo = session
-        .net
-        .as_ref()
-        .and_then(NetClient::gamestate)
-        .and_then(|gs| gs.configstrings.get(&CS_SERVERINFO));
-    let gamename = serverinfo.and_then(|info| info_value(info, "gamename"));
-    ServerGame::detect(gamename, cvars.and_then(|c| c.get_str("fs_game")))
-}
-
-/// Keeps the limbo weapon lists on the connected server's game tables.
-fn sync_limbo_server_game_system(
-    session: Res<ClientGameSession>,
-    cvars: Res<CvarStore>,
-    mut limbo: ResMut<LimboViewModel>,
-    mut last_key: Local<Option<(Option<i32>, u64)>>,
-) {
-    let server_id = session
-        .net
-        .as_ref()
-        .filter(|n| n.gamestate().is_some())
-        .map(NetClient::server_id);
-    let key = (server_id, cvars.0.generation());
-    if *last_key == Some(key) {
-        return;
-    }
-    *last_key = Some(key);
-    let game = server_game(&session, Some(&cvars.0));
-    if limbo.server_game != game {
-        limbo.set_server_game(game);
     }
 }
 
@@ -701,7 +666,7 @@ pub(crate) fn limbo_commit_commands(
         })
         .unwrap_or(WeaponId::None);
     let weapon2 = limbo_secondary(limbo, cg_team, cg_class, weapon1, skills);
-    // Internal numbering is ET:Legacy's; etmain servers expect vanilla `weapon_t` (#227).
+    // Internal numbering is ET:Legacy's; etmain servers expect vanilla `weapon_t`.
     vec![format!(
         "team {team} {class} {} {}",
         game.weapon_to_wire(weapon1.as_i32()),
@@ -765,16 +730,6 @@ const fn class_number(class: PlayerClass) -> u8 {
         PlayerClass::FieldOps => 3,
         PlayerClass::CovertOps => 4,
     }
-}
-
-/// Wraps `arg` in quotes for the command tokenizer (which has no escaping, so embedded
-/// quotes and line breaks are dropped).
-pub(crate) fn quote_arg(arg: &str) -> String {
-    let clean: String = arg
-        .chars()
-        .filter(|c| !matches!(c, '"' | '\n' | '\r'))
-        .collect();
-    format!("\"{clean}\"")
 }
 
 /// `team` command letter (`b` = allies, `r` = axis, `s` = spectator).
@@ -916,26 +871,13 @@ mod tests {
             (al, sol, "Panzerfaust", leg, "team b 0 53"),
             (ax, sol, "Mortar", leg, "team r 0 51"),
             // Vanilla servers get vanilla `weapon_t` numbers: 2.60b still has WP_TRIPMINE (29)
-            // and WP_LOCKPICK (36), so WP_MORTAR is 35 there (34 in ET:Legacy, #227).
+            // and WP_LOCKPICK (36), so WP_MORTAR is 35 there (34 in ET:Legacy).
             (al, sol, "Panzerfaust", et, "team b 0 5"),
             (ax, sol, "Mortar", et, "team r 0 35"),
             (al, sol, "Bazooka", et, "team b 0 5"),
         ] {
             assert_eq!(deploy(team, class, weapon, game), sent, "{weapon}");
         }
-    }
-
-    #[test]
-    fn server_game_reads_gamename_from_serverinfo() {
-        let info = "\\mapname\\oasis\\GameName\\legacy\\g_gametype\\4";
-        assert_eq!(info_value(info, "gamename"), Some("legacy"));
-        assert_eq!(info_value(info, "g_gametype"), Some("4"));
-        assert_eq!(info_value(info, "fs_game"), None);
-        let mut cvars = CvarRegistry::new();
-        let _ = cvars.register("fs_game", "legacy", CvarFlags::INIT);
-        let session = ClientGameSession::default();
-        assert_eq!(server_game(&session, Some(&cvars)), ServerGame::Legacy);
-        assert_eq!(server_game(&session, None), ServerGame::Etmain);
     }
 
     #[test]

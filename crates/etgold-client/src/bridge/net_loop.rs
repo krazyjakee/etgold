@@ -36,6 +36,7 @@ use etgold_net::{
     ServerTarget, create_new_usercmds_with_interval, send_packet_if_ready, userinfo_from_cvars,
 };
 use etgold_physics::ClipMap;
+use etgold_vfs::normalize_map_name;
 use glam::Vec2;
 use tracing::{debug, info, warn};
 
@@ -100,7 +101,7 @@ pub struct LinkState {
     pub cmd_pacing: UserCmdPacing,
     /// Password of an `et://host/password` target, stored into the `password` cvar by the next
     /// [`net_frame_system`] (`CL_Connect_f`: `Cvar_Set("password", ...)`), so the userinfo
-    /// rebuilt from cvars keeps carrying it (#233).
+    /// rebuilt from cvars keeps carrying it.
     pub pending_password: Option<String>,
 }
 
@@ -133,10 +134,29 @@ pub struct LiveFrame {
     pub output: CGameOutput,
 }
 
-/// Minimal [`ClientEngineApi`] used for [`CGameModule::init`] (reads cvars only).
-struct CvarEngine<'a> {
+/// Minimal [`ClientEngineApi`] used for [`CGameModule::init`] and demo playback (reads cvars only).
+pub(crate) struct CvarEngine<'a> {
     cvars: &'a CvarRegistry,
     clipmap: ClipMap,
+    force_nopredict: bool,
+}
+
+impl<'a> CvarEngine<'a> {
+    /// Creates a cvar-backed engine adapter with the given collision map.
+    pub(crate) fn new(cvars: &'a CvarRegistry, clipmap: ClipMap) -> Self {
+        Self {
+            cvars,
+            clipmap,
+            force_nopredict: false,
+        }
+    }
+
+    /// Forces `cg_nopredict` to `"1"` (used during demo playback so prediction copies recorded
+    /// moves instead of re-simulating).
+    pub(crate) fn with_nopredict(mut self, force: bool) -> Self {
+        self.force_nopredict = force;
+        self
+    }
 }
 
 impl ClientEngineApi for CvarEngine<'_> {
@@ -145,10 +165,16 @@ impl ClientEngineApi for CvarEngine<'_> {
     }
 
     fn get_cvar(&self, name: &str) -> Option<String> {
+        if self.force_nopredict && name.eq_ignore_ascii_case("cg_nopredict") {
+            return Some("1".to_owned());
+        }
         self.cvars.get(name).map(|c| c.value().to_owned())
     }
 
     fn get_cvar_cow(&self, name: &str) -> Option<std::borrow::Cow<'_, str>> {
+        if self.force_nopredict && name.eq_ignore_ascii_case("cg_nopredict") {
+            return Some(std::borrow::Cow::Borrowed("1"));
+        }
         self.cvars.get_str(name).map(std::borrow::Cow::Borrowed)
     }
 
@@ -175,18 +201,6 @@ impl ClientEngineApi for CvarEngine<'_> {
     fn submit_output(&mut self, _output: CGameOutput) {}
 }
 
-// ---------------------------------------------------------------------------------------------
-// Pure helpers
-// ---------------------------------------------------------------------------------------------
-
-/// Bare lowercase map name (`maps/Oasis.bsp` -> `oasis`).
-#[must_use]
-pub fn normalize_map_name(name: &str) -> String {
-    let lower = name.trim().to_ascii_lowercase().replace('\\', "/");
-    let base = lower.strip_prefix("maps/").unwrap_or(&lower);
-    base.strip_suffix(".bsp").unwrap_or(base).to_owned()
-}
-
 /// Splits `[-4|-6] <target>` console arguments.
 fn family_and_target(args: &CmdArgs) -> (AddressFamily, Option<String>) {
     let first = args.argv(1);
@@ -198,10 +212,6 @@ fn family_and_target(args: &CmdArgs) -> (AddressFamily, Option<String>) {
     (family, target)
 }
 
-// ---------------------------------------------------------------------------------------------
-// Connection lifecycle (called from the bridge's console command handler)
-// ---------------------------------------------------------------------------------------------
-
 /// Returns the session's [`NetClient`], creating an idle one from cvars if needed (`ping`,
 /// `serverstatus` and `rcon` work without a connection).
 pub fn ensure_client<'a>(
@@ -212,12 +222,10 @@ pub fn ensure_client<'a>(
         let mut config = NetClientConfig::from_cvars(cvars);
         // The bridge sends `cp` itself once the map is loaded (loading state).
         config.auto_send_cp = false;
-        session.net = Some(NetClient::bind_ephemeral(config).map_err(|e| e.to_string())?);
+        let net = NetClient::bind_ephemeral(config).map_err(|e| e.to_string())?;
+        return Ok(session.net.insert(net));
     }
-    session
-        .net
-        .as_mut()
-        .ok_or_else(|| "network client unavailable".to_owned())
+    Ok(session.net.as_mut().expect("session.net initialized above"))
 }
 
 /// Drops all level state: cgame, link phase, pending output.
@@ -237,7 +245,7 @@ pub fn connect(
         return Err("usage: connect [-4|-6] <server>".to_owned());
     };
     // Frees our slot on the previous server: `disconnect` is sent `DISCONNECT_PACKET_COUNT`
-    // times before the client and its socket are dropped (#234).
+    // times before the client and its socket are dropped.
     disconnect(session);
     // Fresh client so changed userinfo / qport / cvars are picked up.
     session.net = None;
@@ -296,7 +304,7 @@ pub fn disconnect(session: &mut ClientGameSession) {
 
 /// `Last`: `CL_Shutdown` -> `CL_Disconnect` on quit, menu exit or window close (all end in
 /// [`AppExit`]), so the server frees our slot at once instead of keeping a ghost player until
-/// `sv_timeout` (#234).
+/// `sv_timeout`.
 pub fn disconnect_on_exit_system(
     mut exits: MessageReader<AppExit>,
     session: Option<ResMut<ClientGameSession>>,
@@ -379,10 +387,6 @@ pub fn print_console(console: &mut MessageWriter<ConsolePrintEvent>, text: &str)
         console.write(ConsolePrintEvent(text.trim_end().to_owned()));
     }
 }
-
-// ---------------------------------------------------------------------------------------------
-// Systems
-// ---------------------------------------------------------------------------------------------
 
 /// Audio parameters used by [`net_receive_system`] for server music updates and disconnect
 /// cleanup.
@@ -469,10 +473,7 @@ pub fn net_receive_system(
                     for m in crate::audio::music_from_configstrings(&gs.configstrings) {
                         audio.music.write(m);
                     }
-                    let mut engine = CvarEngine {
-                        cvars: &cvars.0,
-                        clipmap: ClipMap::empty(),
-                    };
+                    let mut engine = CvarEngine::new(&cvars.0, ClipMap::empty());
                     if let Err(err) = session.cgame.init(&mut engine) {
                         warn!(%err, "cgame init failed");
                     }
@@ -520,7 +521,9 @@ pub fn net_receive_system(
                                         super::download::MirrorSettings::from_cvars(&cvars.0),
                                     );
                                     for cmd in session.download.start(files, home, server) {
-                                        let _ = net.queue_reliable_command(cmd);
+                                        if let Err(err) = net.queue_reliable_command(cmd) {
+                                            warn!(%err, "failed to queue download start command");
+                                        }
                                     }
                                     continue;
                                 }
@@ -569,7 +572,9 @@ pub fn net_receive_system(
                 ClientEvent::Download(msg) => {
                     let step = session.download.on_message(msg);
                     for cmd in step.commands {
-                        let _ = net.queue_reliable_command(cmd);
+                        if let Err(err) = net.queue_reliable_command(cmd) {
+                            warn!(%err, "failed to queue download step command");
+                        }
                     }
                     if let Some(err) = step.error {
                         dropped = Some(err);
@@ -745,10 +750,10 @@ pub fn finish_loading_system(
             && clip.model_bounds(last_idx) == Some((last.mins, last.maxs))
             && clip.model_bounds(bsp.models.len()).is_none()
     };
-    // #261: a vanilla 2.60b server (no `cm_optimizePatchPlanes 0` in `CS_SYSTEMINFO`) builds
-    // its patch bevels with the vanilla optimization; prediction must collide with the same
-    // curves. The render-side `MapCollision` clip uses the ET:Legacy planes, so it is only
-    // reused when the two agree (ET:Legacy server, or a map without patches).
+    // A vanilla 2.60b server (no `cm_optimizePatchPlanes 0` in `CS_SYSTEMINFO`) builds its patch
+    // bevels with the vanilla optimization; prediction must collide with the same curves. The
+    // render-side `MapCollision` clip uses the ET:Legacy planes, so it is only reused when the
+    // two agree (ET:Legacy server, or a map without patches).
     let vanilla_patches = etgold_physics::vanilla_patch_planes_for_server(
         net.gamestate()
             .and_then(|gs| gs.configstrings.get(&1))
@@ -847,7 +852,7 @@ pub fn net_frame_system(
     let elapsed_ms_f64 = time.elapsed_secs_f64() * 1000.0;
     let realtime_ms = elapsed_ms_f64.floor() as i32;
     let sub_ms = (elapsed_ms_f64 - elapsed_ms_f64.floor()).clamp(0.0, 0.9999) as f32;
-    // `com_timescale` (`CVAR_CHEAT`: forced back to 1 unless the server allows cheats, #252).
+    // `com_timescale` (`CVAR_CHEAT`: forced back to 1 unless the server allows cheats).
     let timescale = cvars.0.get_f32("timescale").unwrap_or(1.0);
     let clock = match net.set_cgame_time(realtime_ms, tick_msec, timescale) {
         Ok(clock) => clock,
@@ -950,18 +955,24 @@ pub fn net_frame_system(
         }
     }
 
-    let mut out = std::mem::take(&mut session.link.pending_output);
-    match session.cgame.tick_frame(&clipmap, frame_input) {
-        Ok(frame_out) => out.extend(frame_out),
-        Err(err) => debug!(%err, "cgame frame failed"),
+    if let Err(err) = session
+        .cgame
+        .tick_frame_into(&clipmap, frame_input, &mut frame.output)
+    {
+        debug!(%err, "cgame frame failed");
     }
-    for command in out.client_commands.drain(..) {
+    if !session.link.pending_output.is_empty() {
+        frame
+            .output
+            .extend(std::mem::take(&mut session.link.pending_output));
+    }
+    for command in frame.output.client_commands.drain(..) {
         if let Err(err) = net.queue_reliable_command(command) {
             warn!(%err, "failed to queue cgame client command");
         }
     }
     // `trap_SendConsoleCommand` (`+reload` / `-reload`, `-zoom`, `+prone`, `followprev`).
-    for command in out.console_commands.drain(..) {
+    for command in frame.output.console_commands.drain(..) {
         cbuf.write(ConsoleCommandEvent(command));
     }
     input.cgame_sensitivity = session.cgame.user_cmd_value().sensitivity;
@@ -971,7 +982,6 @@ pub fn net_frame_system(
     frame.cg_time_sub_ms = sub_ms;
     frame.local_client_num = session.cgame.state.local_client_num;
     frame.interrupted = net.connection_interrupted(cg_time);
-    frame.output = out;
 }
 
 /// Maps a cgame [`CGameAudioEvent::AlertSpeaker`] into a Bevy [`ScriptSpeakerCommand`].
@@ -1217,7 +1227,7 @@ mod tests {
         assert_eq!(
             netchan_packets,
             etgold_net::client::DISCONNECT_PACKET_COUNT,
-            "the disconnect goes out three times before reconnecting (#234)"
+            "the disconnect goes out three times before reconnecting"
         );
     }
 
@@ -1353,7 +1363,7 @@ mod tests {
         drain(&server);
 
         // `cp` queued (`finish_loading_system`): usercmds flow every frame although the clock
-        // has not started, so the server can put us into the world (#225).
+        // has not started, so the server can put us into the world.
         app.world_mut()
             .resource_mut::<ClientGameSession>()
             .link

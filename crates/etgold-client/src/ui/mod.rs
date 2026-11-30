@@ -62,12 +62,11 @@ pub use join_flow::{DeployStatus, JoinFlowState, JoinStep};
 pub use settings::{EtConfigImportReport, SettingsDraft, import_etconfig_cfg};
 pub use state::{
     ActiveVote, ChatChannel, ChatEntry, ChatSubmitEvent, CrosshairConfig, CvarStore, DevToolsState,
-    DownloadOverlayState, EtDataPathConfirmedEvent, FireteamMember, FireteamViewModel,
-    GraphicsPreset, GraphicsPresetChangedEvent, HudViewModel, InspectedEntity, KillFeedEntry,
-    LimboActionEvent, LimboViewModel, MapMarker, MapMarkerKind, ModCompatibility, NetGraphHistory,
-    NetGraphSample, PlayerClass, RoundAward, ScoreboardPlayer, ScoreboardViewModel,
-    ServerBrowserActionEvent, ServerBrowserState, ServerEntry, ServerSortColumn, SpawnPointPin,
-    Team, UiOverlays, UiScreen, VoteActionEvent,
+    DownloadOverlayState, EtDataPathConfirmedEvent, GraphicsPreset, GraphicsPresetChangedEvent,
+    HudViewModel, InspectedEntity, LimboActionEvent, LimboViewModel, MapMarker, MapMarkerKind,
+    ModCompatibility, NetGraphHistory, NetGraphSample, PlayerClass, RoundAward, ScoreboardPlayer,
+    ScoreboardViewModel, ServerBrowserActionEvent, ServerBrowserState, ServerEntry,
+    ServerSortColumn, SpawnPointPin, Team, UiOverlays, UiScreen, VoteActionEvent,
 };
 pub use wizard::{
     EtDataValidation, REQUIRED_ET_PAKS, WizardState, candidate_et_data_dirs, detect_et_data_dirs,
@@ -116,7 +115,6 @@ impl Plugin for EtUiPlugin {
             .init_resource::<LimboViewModel>()
             .init_resource::<JoinFlowState>()
             .init_resource::<ScoreboardViewModel>()
-            .init_resource::<FireteamViewModel>()
             .init_resource::<ServerBrowserState>()
             .init_resource::<DownloadOverlayState>()
             .init_resource::<NetGraphHistory>()
@@ -198,35 +196,47 @@ impl Plugin for EtUiPlugin {
                 )
                     .chain(),
             );
-        // HUD crosshair, popups, chat, timers and hit / damage feedback (#90-#93, #75).
+        if let Some(mut cvars) = app.world_mut().get_resource_mut::<CvarStore>() {
+            chat::register_chat_cvars(&mut cvars);
+        }
+        // HUD crosshair, popups, timers and hit / damage feedback.
         app.add_plugins((
-            chat::ChatPlugin,
             crosshair::CrosshairPlugin,
             damage::DamagePlugin,
             hud_timers::HudTimersPlugin,
             popups::PopupsPlugin,
         ));
-        // Compass / command map, fireteams, stats & debriefing (#94, #96, #97).
+        // Compass / command map, fireteams, stats, debriefing, and 3D previews.
         app.add_plugins((
             command_map::CommandMapPlugin,
-            compass::CompassPlugin,
             fireteam::FireteamPlugin,
             stats::StatsPlugin,
             debriefing::DebriefingPlugin,
-            hud_head::HudHeadPlugin,
-            limbo_preview::LimboPreviewPlugin,
         ))
+        .init_resource::<hud_head::HudHeadPreview>()
+        .init_resource::<limbo_preview::LimboPreview>()
+        .add_systems(EguiPrimaryContextPass, compass::render_compass_system)
         .add_systems(
             Update,
-            debriefing::release_cursor_for_panels_system.after(sync_gameplay_input_capture_system),
+            (
+                (
+                    hud_head::sync_hud_head_system,
+                    hud_head::sync_hud_head_portrait_node_system,
+                )
+                    .chain(),
+                limbo_preview::sync_limbo_preview_system,
+                debriefing::release_cursor_for_panels_system
+                    .after(sync_gameplay_input_capture_system),
+            ),
         );
-        // HUD layout registry / profiles / editor, custom fonts and context overlays (#103, #95).
+        // HUD layout registry / profiles / editor, custom fonts and context overlays.
         app.add_plugins((
             hud_layout::HudLayoutPlugin,
-            hud_editor::HudEditorPlugin,
             fonts::CustomFontPlugin,
             overlays::ContextOverlaysPlugin,
         ))
+        .init_resource::<hud_editor::HudEditorState>()
+        .add_systems(EguiPrimaryContextPass, hud_editor::render_hud_editor_system)
         .add_systems(
             Update,
             hud_editor::release_cursor_while_editing_system

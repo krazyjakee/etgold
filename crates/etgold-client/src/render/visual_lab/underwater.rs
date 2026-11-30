@@ -82,7 +82,7 @@ pub struct UnderwaterLensRipple {
 
 impl UnderwaterLensRipple {
     /// Zero-effect passthrough payload used while warming the render pipeline behind the loading
-    /// screen (`#348`).
+    /// screen.
     #[must_use]
     pub const fn warmup_noop() -> Self {
         Self {
@@ -329,25 +329,7 @@ fn build_underwater_ripple(
     })
 }
 
-/// Resolves the steady-state underwater post-process uniform for `fog` (`None` = no pass).
-#[must_use]
-pub fn underwater_ripple_for(
-    config: &VisualLabConfig,
-    settings: &RenderSettings,
-    map_name: Option<&str>,
-    fog: &GlobalFogState,
-    time: f32,
-) -> Option<UnderwaterLensRipple> {
-    if !fog.underwater {
-        return None;
-    }
-    let eff = config.effective(settings.preset, map_name);
-    let medium = fog.active_medium();
-    let (sun_uv, shaft) = compute_underwater_shaft_screen(None, None, medium);
-    build_underwater_ripple(eff, settings, fog, time, 1.0, 0.0, 0.0, 0.25, sun_uv, shaft)
-}
-
-/// Attaches / updates / removes [`UnderwaterLensRipple`] on the main camera (`#196`).
+/// Attaches / updates / removes [`UnderwaterLensRipple`] on the main camera.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn sync_underwater_lens_ripple_system(
     mut commands: Commands,
@@ -453,7 +435,7 @@ pub fn sync_underwater_lens_ripple_system(
     }
 }
 
-/// Registers the underwater lens ripple post-process (`#196`).
+/// Registers the underwater lens ripple post-process.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct UnderwaterLensRipplePlugin;
 

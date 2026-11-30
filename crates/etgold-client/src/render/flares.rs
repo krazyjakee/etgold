@@ -1,4 +1,4 @@
-//! Flares and coronas (#66): BSP flare surfaces (`MST_FLARE`, `r_flares`) and client-side
+//! Flares and coronas: BSP flare surfaces (`MST_FLARE`, `r_flares`) and client-side
 //! `corona` entities (`SP_corona`, `cg_coronas`, `cg_coronafardist`) drawn as additive,
 //! screen-size-constant billboards with ET's occlusion-trace fade (`RB_TestFlare`,
 //! `r_flareFade`, `r_flareSize`).
@@ -18,7 +18,7 @@ use etgold_physics::{ClipMap, MASK_SOLID};
 use super::bsp_loader::{LoadedMapAssets, MapVfsResource, PvsCluster, TextureCache};
 use super::coords::{bevy_to_et_pos, et_to_bevy_pos};
 use super::fog::MapCollision;
-use super::image_quality::RenderCvarState;
+use super::image_quality::{RenderCvarState, linear_to_srgb_u8};
 use super::lighting::MapEntity;
 use super::sky::SkyPortalCamera;
 use crate::vfx::smoke::{ActiveSmokePlume, smoke_occludes_sightline};
@@ -282,7 +282,7 @@ pub struct FlareBillboard {
     pub material: Handle<StandardMaterial>,
     /// Intensity last written into the material.
     pub applied: f32,
-    /// Full-intensity material shared by every flare of the same colour (#218): steady-state
+    /// Full-intensity material shared by every flare of the same colour: steady-state
     /// flares draw with it so they batch instead of each binding its own material. `None`
     /// keeps the flare on [`Self::material`].
     pub shared: Option<Handle<StandardMaterial>>,
@@ -291,14 +291,14 @@ pub struct FlareBillboard {
     pub last_trace: Option<(Vec3, f32)>,
 }
 
-/// Marks a root [`FlareBillboard`] tracking a networked `ET_CORONA` entity (#286, #372):
+/// Marks a root [`FlareBillboard`] tracking a networked `ET_CORONA` entity:
 /// [`update_flares_system`] reads its origin (and `scale`) from the tracked entity's propagated
 /// [`GlobalTransform`] each frame and despawns the billboard once the tracked entity is gone,
 /// avoiding `TransformSystems::Propagate` double-transforming child coronas.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FlareFollowsParent(pub Entity);
 
-/// Quantized 5-bit RGB colour key used to share full-intensity flare/corona materials (#372).
+/// Quantized 5-bit RGB colour key used to share full-intensity flare/corona materials.
 #[inline]
 #[must_use]
 pub fn quantize_flare_color_key(color: Vec3) -> [u8; 3] {
@@ -310,7 +310,7 @@ pub fn quantize_flare_color_key(color: Vec3) -> [u8; 3] {
 const MAX_SHARED_FLARE_MATERIALS: usize = 64;
 
 /// Cache of shared full-intensity [`StandardMaterial`] handles keyed by quantized 5-bit RGB colour
-/// (#372), used by both static map flares and dynamic `ET_CORONA` billboards so steady-state flares
+///, used by both static map flares and dynamic `ET_CORONA` billboards so steady-state flares
 /// batch and never allocate per-entity materials upfront.
 #[derive(Debug, Default, Clone)]
 pub struct FlareMaterials {
@@ -361,7 +361,7 @@ impl FlareMaterials {
 }
 
 /// Components of a root dynamic corona billboard of `color` (`CG_Corona`, [`FlareFollowsParent`])
-/// tracking `parent` without `ChildOf` (#372). `quad` is a 2×2 rectangle mesh, `texture` the flare
+/// tracking `parent` without `ChildOf`. `quad` is a 2×2 rectangle mesh, `texture` the flare
 /// image, and `cache` shares full-intensity materials by quantized colour.
 pub fn corona_billboard_bundle(
     parent: Entity,
@@ -383,7 +383,7 @@ pub fn corona_billboard_bundle(
                 kind: FlareKind::Corona,
             },
             fade: FlareFade::default(),
-            // Private fading material is allocated lazily while `0 < intensity < 1` (#372).
+            // Private fading material is allocated lazily while `0 < intensity < 1`.
             material: Handle::default(),
             applied: 0.0,
             shared: Some(shared.clone()),
@@ -394,7 +394,7 @@ pub fn corona_billboard_bundle(
         MeshMaterial3d(shared),
         Transform::IDENTITY,
         Visibility::Hidden,
-        // Billboards face and size for the main camera only; keep them off multiview PIPs (#357).
+        // Billboards face and size for the main camera only; keep them off multiview PIPs.
         RenderLayers::layer(0),
         NotShadowCaster,
         NotShadowReceiver,
@@ -462,16 +462,6 @@ pub fn corona_halo_radiance(dx: f32, dy: f32) -> f32 {
         + (-dy.abs() * 28.0).exp() * (-dx * dx * 420.0).exp())
         * 0.02;
     ((core * 0.815 + inner * 0.14 + halo * 0.045 + glint) * window).clamp(0.0, 1.0)
-}
-
-fn linear_to_srgb_u8(linear: f32) -> u8 {
-    let l = linear.clamp(0.0, 1.0);
-    let s = if l <= 0.003_130_8 {
-        l * 12.92
-    } else {
-        1.055 * l.powf(1.0 / 2.4) - 0.055
-    };
-    (s.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
 /// High-resolution sRGB-encoded simulated HDR radial halo texture (sRGB encoding allocates extra
@@ -549,7 +539,7 @@ pub fn spawn_map_flares_system(
             FlareBillboard {
                 source: *source,
                 fade: FlareFade::default(),
-                // Private fading material is allocated lazily while `0 < intensity < 1` (#372).
+                // Private fading material is allocated lazily while `0 < intensity < 1`.
                 material: Handle::default(),
                 applied: 0.0,
                 shared: Some(shared_material.clone()),
@@ -559,7 +549,7 @@ pub fn spawn_map_flares_system(
             MeshMaterial3d(shared_material),
             Transform::from_translation(et_to_bevy_pos(source.origin)),
             Visibility::Hidden,
-            // Billboards face and size for the main camera only; keep them off PIPs (#357).
+            // Billboards face and size for the main camera only; keep them off PIPs.
             RenderLayers::layer(0),
             NotShadowCaster,
             NotShadowReceiver,
@@ -570,7 +560,7 @@ pub fn spawn_map_flares_system(
 
 /// Releases a flare's temporary private fading material once it returns to hidden or steady-state
 /// full intensity, pointing `MeshMaterial3d` back at `flare.shared` without tripping change
-/// detection when no private material is held (#372).
+/// detection when no private material is held.
 fn release_private_fade_material(
     flare: &mut Mut<'_, FlareBillboard>,
     mesh_material: Option<&mut Mut<'_, MeshMaterial3d<StandardMaterial>>>,
@@ -595,10 +585,10 @@ fn release_private_fade_material(
 
 /// Per-frame occlusion test, fade and billboard placement of flares.
 ///
-/// `PostUpdate`, after `TransformSystems::Propagate` and before visibility propagation (#214):
+/// `PostUpdate`, after `TransformSystems::Propagate` and before visibility propagation:
 /// reads the propagated main-camera pose of this frame.
 ///
-/// Steady state writes nothing (#218): fade / trace cache, visibility, transforms and material
+/// Steady state writes nothing: fade / trace cache, visibility, transforms and material
 /// handles are only written when they change, back-facing flare surfaces (which draw nothing)
 /// skip the occlusion trace, a stationary eye reuses the last trace, and fully faded-in flares
 /// share one material per colour instead of mutating their own.
@@ -639,7 +629,7 @@ pub fn update_flares_system(
         return;
     }
     let Some((cam, projection)) = cameras.iter().next() else {
-        // Still reap orphaned dynamic coronas even while no main camera is active (#372).
+        // Still reap orphaned dynamic coronas even while no main camera is active.
         for (entity, _, _, _, _, _, _, follows) in &flares {
             if let Some(follows) = follows
                 && parents.get(follows.0).is_err()
@@ -678,7 +668,7 @@ pub fn update_flares_system(
     ) in &mut flares
     {
         // Dynamic coronas are root entities tracking their `LiveEntity` via `FlareFollowsParent`
-        // (#372); despawn as soon as the tracked parent disappears, even when `cg_coronas 0`.
+        //; despawn as soon as the tracked parent disappears, even when `cg_coronas 0`.
         if let Some(follows) = follows {
             let Ok(parent_tf) = parents.get(follows.0) else {
                 commands.entity(entity).despawn();
@@ -798,7 +788,7 @@ pub fn update_flares_system(
             shared
         } else {
             // Lazily allocate a private fading `StandardMaterial` while `0 < intensity < 1`
-            // (#372), and quantize updates to ~32 steps (3.1% delta) so smooth fades don't
+            //, and quantize updates to ~32 steps (3.1% delta) so smooth fades don't
             // mutate and re-upload `Assets<StandardMaterial>` every single frame.
             if flare.material != Handle::default() && materials.contains(&flare.material) {
                 if (intensity - flare.applied).abs() > 0.03 {
@@ -845,7 +835,7 @@ pub fn update_flares_system(
             scale: Vec3::splat(half),
         };
         transform.set_if_neq(billboard);
-        // Runs after transform propagation (#214): flares are root entities, so mirror the
+        // Runs after transform propagation: flares are root entities, so mirror the
         // billboard into its `GlobalTransform` for this frame's culling and draw.
         if let Some(mut global) = global {
             global.set_if_neq(GlobalTransform::from(billboard));
@@ -867,7 +857,7 @@ mod tests {
         assert!(fade.visible);
         assert!((fade.intensity - 1.0).abs() < 1e-6);
 
-        // Acceptance (#66): corona sprites fade out when occluded (not pop).
+        // Acceptance: corona sprites fade out when occluded (not pop).
         fade.step(false, 1.0 / 60.0, 7.0);
         assert!(fade.intensity > 0.8 && fade.intensity < 1.0);
         for _ in 0..9 {

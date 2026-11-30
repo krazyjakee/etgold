@@ -6,6 +6,72 @@
 //! coordinates (`glam::Vec3`) can convert them with [`et_pos_to_bevy`] and
 //! [`et_dir_to_bevy`].
 
+/// Implements `bevy_hanabi`'s `Modifier` and `RenderModifier` boilerplate for `Copy`
+/// render-only modifiers.
+macro_rules! impl_hanabi_render_modifier {
+    ($ty:ty, attributes: $attrs:expr, apply_render: |$self_ident:ident, $ctx:ident| $body:block) => {
+        impl ::bevy_hanabi::Modifier for $ty {
+            fn context(&self) -> ::bevy_hanabi::ModifierContext {
+                ::bevy_hanabi::ModifierContext::Render
+            }
+
+            fn as_render(&self) -> Option<&dyn ::bevy_hanabi::RenderModifier> {
+                Some(self)
+            }
+
+            fn as_render_mut(&mut self) -> Option<&mut dyn ::bevy_hanabi::RenderModifier> {
+                Some(self)
+            }
+
+            fn into_boxed_render(
+                self: Box<Self>,
+            ) -> Option<Box<dyn ::bevy_hanabi::RenderModifier>> {
+                Some(self)
+            }
+
+            fn attributes(&self) -> ::std::borrow::Cow<'_, [::bevy_hanabi::Attribute]> {
+                ::std::borrow::Cow::Borrowed($attrs)
+            }
+
+            fn boxed_clone(&self) -> Box<dyn ::bevy_hanabi::Modifier> {
+                Box::new(*self)
+            }
+
+            fn apply(
+                &self,
+                _module: &mut ::bevy_hanabi::Module,
+                context: &mut ::bevy_hanabi::ShaderWriter,
+            ) -> Result<(), ::bevy_hanabi::ExprError> {
+                Err(::bevy_hanabi::ExprError::InvalidModifierContext(
+                    ::bevy_hanabi::EvalContext::modifier_context(context),
+                    ::bevy_hanabi::ModifierContext::Render,
+                    "",
+                ))
+            }
+        }
+
+        impl ::bevy_hanabi::RenderModifier for $ty {
+            fn apply_render(
+                &self,
+                _module: &mut ::bevy_hanabi::Module,
+                $ctx: &mut ::bevy_hanabi::RenderContext,
+            ) -> Result<(), ::bevy_hanabi::ExprError> {
+                let $self_ident = self;
+                $body
+                Ok(())
+            }
+
+            fn boxed_render_clone(&self) -> Box<dyn ::bevy_hanabi::RenderModifier> {
+                Box::new(*self)
+            }
+
+            fn as_modifier(&self) -> &dyn ::bevy_hanabi::Modifier {
+                self
+            }
+        }
+    };
+}
+
 pub mod decals;
 pub mod effects;
 pub mod entity_fx;
@@ -60,34 +126,43 @@ pub use smoke::{
 pub use sprites::{VfxSpriteKind, VfxSpriteTextures};
 pub use weather::{
     DEFAULT_SKY_CELL_SIZE, MapFogSettings, SkyCeilingMap, WeatherConfig, WeatherKind,
-    WeatherParticle, build_map_fog_settings, build_map_fog_settings_with_shaders,
     detect_map_weather,
 };
 
-/// Converts a native Wolfenstein: Enemy Territory **Z-up** position (`glam::Vec3`)
-/// into Bevy's right-handed **Y-up** coordinate space (`(x, z, -y)`).
-#[inline]
-#[must_use]
-pub fn et_pos_to_bevy(v: glam::Vec3) -> Vec3 {
-    Vec3::new(v.x, v.z, -v.y)
-}
+pub use crate::render::coords::et_to_bevy_pos as et_dir_to_bevy;
+pub use crate::render::coords::et_to_bevy_pos as et_pos_to_bevy;
 
-/// Converts a native Wolfenstein: Enemy Territory **Z-up** direction or normal
-/// (`glam::Vec3`) into Bevy's right-handed **Y-up** coordinate space (`(x, z, -y)`).
+/// Resolves [`EffectiveVisualLab`] from [`CachedEffectiveVisualLab`] when present, falling back
+/// to on-the-fly evaluation in minimal unit-test apps where the cache resource is not registered.
 #[inline]
-#[must_use]
-pub fn et_dir_to_bevy(v: glam::Vec3) -> Vec3 {
-    Vec3::new(v.x, v.z, -v.y)
+pub(crate) fn resolve_effective_visual_lab(
+    cached: Option<&crate::render::visual_lab::CachedEffectiveVisualLab>,
+    config: Option<&crate::render::visual_lab::VisualLabConfig>,
+    settings: Option<&crate::render::presets::RenderSettings>,
+    loaded_map: Option<&LoadedMapAssets>,
+) -> crate::render::visual_lab::EffectiveVisualLab {
+    if let (Some(cfg), Some(s), Some(m)) = (config, settings, loaded_map) {
+        return crate::render::visual_lab::CachedEffectiveVisualLab::resolve(cached, cfg, s, m);
+    }
+    cached.map_or_else(
+        || {
+            let preset =
+                settings.map_or(crate::render::presets::VisualPreset::EtGold, |s| s.preset);
+            let map_name = loaded_map.and_then(|m| m.map_name.as_deref());
+            config.map_or_else(Default::default, |cfg| cfg.effective(preset, map_name))
+        },
+        |c| c.0,
+    )
 }
 
 /// Maximum per-frame delta time (seconds) accepted by visual VFX integrators and spawn
 /// accumulators, preventing alt-tab / loading hitches from causing spawn storms or physics
-/// tunneling (`#376`).
+/// tunneling.
 pub const MAX_VISUAL_DT_SEC: f32 = 0.1;
 
 /// Clamps a raw frame delta time (`dt_sec`) into `[0.0, MAX_VISUAL_DT_SEC]`, rejecting `NaN`,
 /// infinite, and negative values so visual VFX integration stays bounded and
-/// frame-rate-independent across 60–360+ Hz displays (`#376`).
+/// frame-rate-independent across 60–360+ Hz displays.
 #[inline]
 #[must_use]
 pub fn clamp_visual_dt(dt_sec: f32) -> f32 {
@@ -100,7 +175,7 @@ pub fn clamp_visual_dt(dt_sec: f32) -> f32 {
 
 /// Sanitizes a raw frame delta time (`dt_sec`) for non-negative lifetime/expiration countdowns,
 /// rejecting `NaN`, infinite, and negative values while allowing legitimate large elapsed skips
-/// to retire already-expired transient effects (`#376`).
+/// to retire already-expired transient effects.
 #[inline]
 #[must_use]
 pub fn sanitize_nonneg_dt(dt_sec: f32) -> f32 {
@@ -112,7 +187,7 @@ pub fn sanitize_nonneg_dt(dt_sec: f32) -> f32 {
 }
 
 /// Frame-rate-independent exponential decay factor `exp(-rate_per_sec * dt)` using
-/// [`clamp_visual_dt`] (`#376`).
+/// [`clamp_visual_dt`].
 #[inline]
 #[must_use]
 pub fn exp_decay_factor(rate_per_sec: f32, dt_sec: f32) -> f32 {
@@ -125,7 +200,7 @@ pub fn exp_decay_factor(rate_per_sec: f32, dt_sec: f32) -> f32 {
 
 /// Advances a periodic VFX spawn accumulator by `dt_sec` (clamped via [`clamp_visual_dt`]) and
 /// returns the integer number of spawns triggered this frame while preserving the exact
-/// fractional remainder across frame rates (`#376`).
+/// fractional remainder across frame rates.
 pub fn advance_spawn_accumulator(
     accum: &mut f32,
     dt_sec: f32,
@@ -151,7 +226,7 @@ pub fn advance_spawn_accumulator(
 }
 
 /// Detects level teardown for transient VFX pools: a BSP swap/unload (map change) or a
-/// connected -> disconnected session transition (#215).
+/// connected -> disconnected session transition.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct VfxResetWatch {
     last_bsp: Option<usize>,
@@ -214,17 +289,6 @@ impl ParticleQualityBudget {
     #[must_use]
     pub const fn vfx_quality(self) -> VfxQuality {
         vfx_quality_from_particle_cvar(self.level as i32)
-    }
-
-    /// Decorative particle emission density multiplier for this tier.
-    #[must_use]
-    pub const fn density_scale(self) -> f32 {
-        match self.level {
-            0 => 0.45,
-            1 => 0.75,
-            2 => 1.0,
-            _ => 1.5,
-        }
     }
 
     /// Dynamic combat point-light cap for this tier (`0 => 2`, `1 => 4`, `2 => 8`, `3 => 16`).
@@ -304,7 +368,7 @@ pub fn sync_particle_quality_system(
 }
 
 /// Monotonic generation counter incremented whenever a `bevy_hanabi`-bound [`Image`] is created
-/// or updated in place (`sprites`, `weather`, `soft_particles`, `#352`).
+/// or updated in place (`sprites`, `weather`, `soft_particles`).
 ///
 /// Extracted into `RenderApp` and observed before [`EffectSystems::PrepareBindGroups`].
 /// Note: `bevy_hanabi 0.20` keeps `PropertyBindGroups` private (`pub(crate)` inside its non-public
@@ -425,7 +489,7 @@ impl Plugin for EtVfxPlugin {
                 PostUpdate,
                 (
                     // Re-hides idle pooled decals right after the PVS pass re-shows their
-                    // cluster, before visibility propagation (#214 / #215).
+                    // cluster, before visibility propagation.
                     decals::hide_inactive_decals
                         .after(crate::render::pvs_visibility_system)
                         .before(VisibilitySystems::VisibilityPropagate),

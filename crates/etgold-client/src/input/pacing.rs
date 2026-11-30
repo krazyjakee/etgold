@@ -39,13 +39,13 @@ const DEFAULT_MINIMIZED_MSEC: u32 = 100;
 /// Sleep until this close to the target, then spin for sub-millisecond accuracy.
 const SPIN_MARGIN: Duration = Duration::from_micros(250);
 /// Headroom below the active monitor's refresh rate (Hz) to stay inside the VRR window
-/// without hitting VSync queue back-pressure (`#374`).
+/// without hitting VSync queue back-pressure.
 const VRR_HEADROOM_HZ: u32 = 3;
-/// Displays at or below this refresh rate bypass the automatic VRR cap (`#374`).
+/// Displays at or below this refresh rate bypass the automatic VRR cap.
 const VRR_MIN_REFRESH_HZ: u32 = 60;
-/// Lower clamp on the computed VRR target FPS (`#374`).
+/// Lower clamp on the computed VRR target FPS.
 const VRR_MIN_TARGET_FPS: u32 = 57;
-/// Upper clamp on the computed VRR target FPS (`#374`).
+/// Upper clamp on the computed VRR target FPS.
 const VRR_MAX_TARGET_FPS: u32 = 1000;
 
 /// Rounds monitor refresh rate from millihertz to whole Hz (`0` when missing or zero).
@@ -56,8 +56,7 @@ pub fn refresh_hz_from_millihertz(refresh_millihertz: Option<u32>) -> u32 {
         .map_or(0, |mhz| mhz.saturating_add(500) / 1000)
 }
 
-/// Computes the automatic VRR low-latency render FPS ceiling (`refresh_hz - 3`) and bypass
-/// reason (`#374`).
+/// Computes the automatic VRR low-latency render FPS ceiling (`refresh_hz - 3`) and bypass reason.
 ///
 /// - When `!vrr_enabled`: returns `(None, VrrBypassReason::Disabled)`.
 /// - When `r_maxfps > 0`: returns `(None, VrrBypassReason::ExplicitMaxFps)` so the user's
@@ -93,7 +92,7 @@ pub fn vrr_target_fps(
 }
 
 /// Target swapchain `(PresentMode, desired_maximum_frame_latency)` for `r_swapInterval` and
-/// effective Visual Lab VRR state (`#374`).
+/// effective Visual Lab VRR state.
 ///
 /// When `vrr_enabled` is `true`, pairs VRR pacing with tearing-free swapchain presentation
 /// (`AutoVsync` when `r_swapInterval == 0`, preserving explicit `1` -> `Fifo` and `-1` ->
@@ -116,7 +115,7 @@ pub fn swapchain_settings_for(
 }
 
 /// Monitor geometry and refresh metadata snapshot used to match the active window's display
-/// across multi-monitor layouts (`#374`).
+/// across multi-monitor layouts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MonitorSnapshot {
     /// Monitor ECS entity.
@@ -181,7 +180,7 @@ fn monitor_overlap_area(pos: IVec2, size: UVec2, m: &MonitorSnapshot) -> u64 {
 }
 
 /// Resolves the refresh rate (in millihertz) of the monitor the primary `window` currently
-/// resides on (`#374`).
+/// resides on.
 ///
 /// Priority:
 /// 1. Explicit exclusive-fullscreen video mode refresh rate
@@ -337,7 +336,7 @@ pub fn render_target_interval_us(
     )
 }
 
-/// VRR-aware target render frame interval in microseconds (`#374`).
+/// VRR-aware target render frame interval in microseconds.
 ///
 /// When focused, not minimized, `r_maxfps == 0`, and [`vrr_target_fps`] returns `Some(vrr_fps)`,
 /// paces to `1_000_000 / vrr_fps` and keeps that CPU wait active even under VSync present modes
@@ -1188,7 +1187,7 @@ impl Plugin for FramePacingPlugin {
 }
 
 /// Optional Visual Lab resources needed to resolve `EffectiveVisualLab::vrr` cleanly across
-/// both full client runs and minimal unit-test apps (`#374`).
+/// both full client runs and minimal unit-test apps.
 #[derive(SystemParam)]
 struct VisualLabVrrParams<'w> {
     cached_eff: Option<Res<'w, CachedEffectiveVisualLab>>,
@@ -1203,40 +1202,33 @@ impl VisualLabVrrParams<'_> {
     }
 
     fn effective_vrr(&self) -> bool {
-        if let (Some(cfg), Some(settings), Some(map)) = (
-            self.visual_lab.as_deref(),
-            self.render_settings.as_deref(),
-            self.loaded_map.as_deref(),
-        ) {
-            return CachedEffectiveVisualLab::resolve(
-                self.cached_eff.as_deref(),
-                cfg,
-                settings,
-                map,
-            )
-            .vrr;
-        }
         if let Some(cached) = self.cached_eff.as_deref() {
             return cached.0.vrr;
         }
-        if let Some(cfg) = self.visual_lab.as_deref() {
-            let preset = self
-                .render_settings
-                .as_deref()
-                .map_or(VisualPreset::EtGold, |s| s.preset);
-            let map_name = self
-                .loaded_map
-                .as_deref()
-                .and_then(|m| m.map_name.as_deref());
-            return cfg.effective(preset, map_name).vrr;
+        let Some(cfg) = self.visual_lab.as_deref() else {
+            return false;
+        };
+        if let (Some(settings), Some(map)) =
+            (self.render_settings.as_deref(), self.loaded_map.as_deref())
+        {
+            return CachedEffectiveVisualLab::resolve(None, cfg, settings, map).vrr;
         }
-        false
+        // Fallback for minimal unit-test apps that omit `CachedEffectiveVisualLab` along with
+        // `RenderSettings` or `LoadedMapAssets`.
+        let preset = self
+            .render_settings
+            .as_deref()
+            .map_or(VisualPreset::EtGold, |s| s.preset);
+        let map_name = self
+            .loaded_map
+            .as_deref()
+            .and_then(|m| m.map_name.as_deref());
+        cfg.effective(preset, map_name).vrr
     }
 }
 
 /// Applies `r_swapInterval` and Visual Lab VRR swapchain presentation / frame-queue latency to
-/// the primary window, and publishes live [`VrrTelemetry`] into [`VisualLabRuntimeAssets`]
-/// (`#374`).
+/// the primary window, and publishes live [`VrrTelemetry`] into [`VisualLabRuntimeAssets`].
 ///
 /// Diffs `Window::present_mode`, `Window::desired_maximum_frame_latency`, and
 /// `VisualLabRuntimeAssets::vrr_status` before mutating so steady frames incur zero swapchain

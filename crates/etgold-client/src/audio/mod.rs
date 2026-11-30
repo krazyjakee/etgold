@@ -57,13 +57,7 @@ pub use scripts::{AudioRng, SoundScripts};
 pub use speakers::{ScriptSpeakerCommand, ScriptSpeakers, SpeakerAction, SpeakerScriptLoad};
 pub use voice::{VoiceChatEvent, VoiceChatLists, VoiceSpriteTimers};
 
-/// Converts a native Wolfenstein: Enemy Territory **Z-up** position (`glam::Vec3`)
-/// into Bevy's right-handed **Y-up** coordinate space (`(x, z, -y)`).
-#[inline]
-#[must_use]
-pub fn et_pos_to_bevy(v: glam::Vec3) -> Vec3 {
-    Vec3::new(v.x, v.z, -v.y)
-}
+pub use crate::render::coords::et_to_bevy_pos as et_pos_to_bevy;
 
 /// Top-level ET audio plugin.
 #[derive(Debug, Default, Clone, Copy)]

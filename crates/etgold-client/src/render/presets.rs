@@ -171,7 +171,7 @@ impl VisualPreset {
                 fxaa_enabled: true,
                 directional_shadows: true,
                 // Three 2048px cascades over a tighter range beat four 4096px ones on texel
-                // density near the player at a fraction of the shadow-pass cost (#213).
+                // density near the player at a fraction of the shadow-pass cost.
                 shadow_map_size: 2048,
                 cascade_count: 3,
                 shadow_max_distance: ULTRA_SHADOW_MAX_DISTANCE,
@@ -314,7 +314,7 @@ impl RenderSettings {
                     profile.shadow_max_distance = DEFAULT_SHADOW_MAX_DISTANCE;
                 }
                 _ => {
-                    // Ultra shadows (#213).
+                    // Ultra shadows.
                     profile.directional_shadows = true;
                     profile.shadow_map_size = 2048;
                     profile.cascade_count = 3;
@@ -414,9 +414,9 @@ impl RenderSettings {
         self.profile().water_quality
     }
 
-    /// Whether `r_gamma` / `r_intensity` must be applied in-shader (#208): the camera does not
+    /// Whether `r_gamma` / `r_intensity` must be applied in-shader: the camera does not
     /// run Bevy's HDR tonemapping post pass while grading is non-neutral. HDR presets with
-    /// tonemapping enabled grade in Bevy's tonemapping pass instead (#366).
+    /// tonemapping enabled grade in Bevy's tonemapping pass instead.
     #[must_use]
     pub fn sdr_shader_grading(&self) -> bool {
         let profile = self.profile();
@@ -426,7 +426,7 @@ impl RenderSettings {
 
 /// Far bound of the last CSM cascade for the Classic / Enhanced presets (Quake units).
 pub const DEFAULT_SHADOW_MAX_DISTANCE: f32 = 4096.0;
-/// Far bound of the last CSM cascade for Ultra / `r_shadowQuality 3` (#213).
+/// Far bound of the last CSM cascade for Ultra / `r_shadowQuality 3`.
 pub const ULTRA_SHADOW_MAX_DISTANCE: f32 = 3072.0;
 
 /// Map sun [`CascadeShadowConfig`] for `profile` (cascade count and far bound), tuned for
@@ -514,27 +514,11 @@ pub fn apply_preset_to_camera(entity_commands: &mut EntityCommands<'_>, profile:
     }
 }
 
-/// Applies the live `r_gamma` / `r_intensity` brightness grading (#64) to a camera after its
-/// preset.
-///
-/// HDR presets grade in Bevy's tonemapping post pass. SDR (Classic) cameras stay on the SDR
-/// fast path (`Rgba8UnormSrgb`, `Msaa::Off`, `Tonemapping::None`, no post pass, #208): the
-/// [`ColorGrading`](bevy::render::view::ColorGrading) is still attached so it reaches the view
-/// uniform, and `q3_enhanced.wgsl` applies it in-shader (`Q3_FLAG_SDR_GRADING`, see
-/// [`RenderSettings::sdr_shader_grading`]).
-pub fn apply_brightness_to_camera(
-    entity_commands: &mut EntityCommands<'_>,
-    _profile: &PresetProfile,
-    brightness: &BrightnessSettings,
-) {
-    entity_commands.insert(brightness.color_grading());
-}
-
 /// The camera-facing subset of a [`PresetProfile`] plus the brightness grading: the exact
-/// inputs of [`apply_preset_to_camera`] / [`apply_brightness_to_camera`]. Cached by
+/// inputs of [`apply_preset_to_camera`]. Cached by
 /// [`apply_render_settings_system`] so unrelated `RenderSettings` / `RenderCvarState` writes
 /// (`r_fastsky`, `r_flares`, a preset switch's follow-up cvar mirror, ...) never re-insert or
-/// remove camera components (#218).
+/// remove camera components.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CameraPresetKey {
     hdr_enabled: bool,
@@ -578,7 +562,7 @@ pub struct AppliedRenderSettings {
 /// Live-apply system synchronizing [`RenderSettings`] changes to cameras, shadows,
 /// ambient lighting, and atmospheric point lights without restarting.
 ///
-/// Every write is diffed (#218): camera components are only re-inserted when their
+/// Every write is diffed: camera components are only re-inserted when their
 /// [`CameraPresetKey`] changes (or a camera is new), a brightness- or mood-only change only swaps
 /// the [`ColorGrading`](bevy::render::view::ColorGrading) (and subtle sun tint/illuminance for
 /// mood, never altering sun direction), and light / shadow fields are written only when they
@@ -792,7 +776,7 @@ pub fn sync_graphics_cvars_system(
         // A preset switch writes its own graphics cvars (`write_preset_graphics_cvars`), so the
         // frame after `set_preset` mirrors them here as overrides that resolve to the very
         // same profile. Store those silently: flagging `RenderSettings` again would rerun
-        // every preset consumer (cameras, lights, material sweeps) a second time (#218).
+        // every preset consumer (cameras, lights, material sweeps) a second time.
         let before = settings.profile();
         settings.bypass_change_detection().overrides = next;
         if settings.profile() != before {
@@ -1248,7 +1232,7 @@ mod tests {
         assert!(!settings.sdr_shader_grading());
 
         // An SSAO override on Classic also enables HDR and promotes tonemapping so grading
-        // never silently drops (#366).
+        // never silently drops.
         let mut ssao_settings = RenderSettings::with_preset(VisualPreset::Classic);
         ssao_settings.overrides.ssao = Some(true);
         let ssao_profile = ssao_settings.profile();

@@ -1,4 +1,4 @@
-//! Visual Lab water mesh subdivision & vertex-animated surface waves (`#308`).
+//! Visual Lab water mesh subdivision & vertex-animated surface waves.
 //!
 //! - **Visual-Only Subdivision (`r_expWaterTessellation`):** At map load, large horizontal
 //!   (`|normal.y| > 0.85` in Bevy Y-up) BSP water triangles (`is_water`) are uniformly subdivided
@@ -23,7 +23,7 @@ use super::{CachedEffectiveVisualLab, VisualLabConfig};
 use crate::render::bsp_loader::{LoadedMapAssets, PvsCluster};
 use crate::render::presets::RenderSettings;
 
-/// Strict per-map vertex budget cap for adaptive visual-only water mesh subdivision (`#308`).
+/// Strict per-map vertex budget cap for adaptive visual-only water mesh subdivision.
 pub const MAX_ADAPTIVE_WATER_VERTICES: usize = 65_536;
 
 /// Minimum `|normal.y|` in Bevy Y-up space for a water triangle/vertex to be treated as horizontal
@@ -38,17 +38,17 @@ pub const WATER_WAVES_MAX_OFFSET: f32 = 5.0;
 /// vertex updates.
 pub const WATER_WAVES_MAX_DISTANCE: f32 = 3072.0;
 
-/// Minimum time step between CPU wave mesh uploads for near water batches (~60 Hz, `#350`).
+/// Minimum time step between CPU wave mesh uploads for near water batches (~60 Hz).
 const WATER_WAVES_NEAR_UPDATE_INTERVAL: f32 = 1.0 / 60.0;
 
-/// Minimum time step between CPU wave mesh uploads for distant water batches (~30 Hz, `#350`).
+/// Minimum time step between CPU wave mesh uploads for distant water batches (~30 Hz).
 const WATER_WAVES_FAR_UPDATE_INTERVAL: f32 = 1.0 / 30.0;
 
 /// Distance threshold (Quake units) beyond which wave updates drop from 60 Hz to 30 Hz.
 const WATER_WAVES_FAR_DISTANCE: f32 = 1024.0;
 
 /// Minimum squared vertex displacement delta (Quake units^2) required before calling
-/// `Assets<Mesh>::get_mut` and triggering a GPU vertex/index re-upload (`#350`).
+/// `Assets<Mesh>::get_mut` and triggering a GPU vertex/index re-upload.
 const WATER_WAVES_MIN_DELTA_SQ: f32 = 1e-6;
 
 /// Distance inward from a water mesh boundary edge (Quake units) over which wave amplitude ramps
@@ -59,7 +59,7 @@ const SHORE_DAMP_DISTANCE: f32 = 48.0;
 /// consuming the entire map budget).
 const MAX_TRIANGLE_SUBDIV_LEVEL: usize = 16;
 
-/// Mutable view of a water mesh batch's geometry buffers for visual-only subdivision (`#308`).
+/// Mutable view of a water mesh batch's geometry buffers for visual-only subdivision.
 pub struct WaterSubdivGeometry<'a> {
     pub positions: &'a mut Vec<[f32; 3]>,
     pub normals: &'a mut Vec<[f32; 3]>,
@@ -80,16 +80,7 @@ pub const fn water_tessellation_target_edge(tier: u8) -> Option<f32> {
     }
 }
 
-/// Smooth Hermite interpolation in `[0.0, 1.0]`.
-#[inline]
-#[must_use]
-fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
-    if (edge1 - edge0).abs() <= 1e-6 {
-        return if x >= edge1 { 1.0 } else { 0.0 };
-    }
-    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
+use super::super::image_quality::smoothstep;
 
 /// Returns `true` if the triangle `(p0, p1, p2)` with vertex normals `(n0, n1, n2)` in Bevy Y-up
 /// space is horizontal (`|normal.y| > WATER_HORIZONTAL_NORMAL_Y_MIN`).
@@ -125,7 +116,7 @@ const fn subdiv_new_vertex_upper_bound(n: usize) -> usize {
 }
 
 /// Subdivides horizontal (`|normal.y| > 0.85`) triangles of a water mesh batch into uniform
-/// sub-triangles at map load (`#308`), respecting the shared per-map `remaining_budget`.
+/// sub-triangles at map load, respecting the shared per-map `remaining_budget`.
 ///
 /// Returns the exact number of newly added vertices (strictly `<=` initial `*remaining_budget`).
 /// Vertical/angled waterfall triangles are preserved untouched.
@@ -307,7 +298,7 @@ pub fn subdivide_horizontal_water_mesh(
 }
 
 /// Rest-pose vertex buffer and edge/basin damping weights attached to horizontal `is_water` world
-/// batches for Visual Lab vertex-animated surface waves (`#308`).
+/// batches for Visual Lab vertex-animated surface waves.
 #[derive(Component, Debug, Clone)]
 pub struct VisualLabWaterWaves {
     /// Undeformed Bevy Y-up vertex positions.
@@ -329,7 +320,7 @@ impl VisualLabWaterWaves {
     /// Captures rest geometry and computes per-vertex shoreline/boundary & small-pool damping
     /// weights for a water batch. Returns `None` if the batch has no horizontal water triangles
     /// (e.g., a pure vertical/angled waterfall) or if all vertices are pinned
-    /// (`edge_damping <= 1e-4`, such as unsubdivided water quads and tiny indoor troughs, `#350`).
+    /// (`edge_damping <= 1e-4`, such as unsubdivided water quads and tiny indoor troughs).
     #[must_use]
     pub fn from_geometry(
         positions: &[[f32; 3]],
@@ -520,7 +511,7 @@ impl VisualLabWaterWaves {
 /// Returns the minimum upload interval (seconds) for a visible water batch at squared camera
 /// distance `min_eye_d2`. When Visual Lab `r_expSmoothAnimations` is enabled, the 60 Hz
 /// near-field throttle is lifted (`0.0`) so 144–360+ Hz displays get continuous sub-frame waves,
-/// while distant batches beyond [`WATER_WAVES_FAR_DISTANCE`] keep the 30 Hz budget (`#376`).
+/// while distant batches beyond [`WATER_WAVES_FAR_DISTANCE`] keep the 30 Hz budget.
 #[inline]
 #[must_use]
 pub fn water_wave_update_interval(min_eye_d2: f32, smooth_animations: bool) -> f64 {
@@ -535,22 +526,9 @@ pub fn water_wave_update_interval(min_eye_d2: f32, smooth_animations: bool) -> f
 }
 
 /// Evaluates the multi-octave Gerstner/sinusoidal wave displacement and synchronized analytical
-/// surface normal in Bevy Y-up space for a rest vertex at `(x, z)` at `time_sec`.
-#[inline]
-#[must_use]
-pub fn evaluate_water_wave(
-    x: f32,
-    z: f32,
-    time_sec: f32,
-    damping: f32,
-    rest_normal: Vec3,
-) -> (Vec3, Vec3) {
-    evaluate_water_wave_f64(x, z, f64::from(time_sec), damping, rest_normal)
-}
-
-/// Full-precision `f64` clock version of [`evaluate_water_wave`]: wraps each octave's temporal
-/// phase modulo `TAU` in `f64` before `sin_cos` so long matches never suffer `f32` wave drift
-/// (`#376`).
+/// surface normal in Bevy Y-up space for a rest vertex at `(x, z)` at `time_sec`, wrapping each
+/// octave's temporal phase modulo `TAU` in `f64` before `sin_cos` so long matches never suffer
+/// `f32` wave drift.
 #[inline]
 #[must_use]
 pub fn evaluate_water_wave_f64(
@@ -568,7 +546,7 @@ pub fn evaluate_water_wave_f64(
 
     // Four balanced cross-directional wave octaves (two crossed swells + two fine chop octaves)
     // so displaced ocean vertices stay organic without a single dominant parallel swell axis
-    // (total vertical amplitude 4.10 < `WATER_WAVES_MAX_OFFSET`, #5):
+    // (total vertical amplitude 4.10 < `WATER_WAVES_MAX_OFFSET`):
     // `(dir_x, dir_z, freq, speed, amplitude, horiz_chop)`.
     const OCTAVES: [(f32, f32, f32, f32, f32, f32); 4] = [
         (0.84, 0.54, 0.019, 1.45, 1.55, 0.28),
@@ -605,8 +583,7 @@ pub fn evaluate_water_wave_f64(
 
 /// Displaces visible, within-distance horizontal water meshes with smooth multi-octave surface
 /// waves and synchronized analytical normals when Visual Lab `r_expWaterWaves` is active, and
-/// restores exact rest geometry bit-for-bit when toggled off, `r_waterQuality 0`, or Classic
-/// (`#308`).
+/// restores exact rest geometry bit-for-bit when toggled off, `r_waterQuality 0`, or Classic.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update_water_waves_system(
     mut commands: Commands,
@@ -713,7 +690,7 @@ pub fn update_water_waves_system(
         let min_eye_d2 = if eyes.is_empty() {
             0.0_f32
         } else {
-            // Fast identity path for BSP world batches skips a 3x3 affine inverse per frame (#337).
+            // Fast identity path for BSP world batches skips a 3x3 affine inverse per frame.
             let to_local = global_tf
                 .filter(|tf| **tf != GlobalTransform::IDENTITY)
                 .map(|tf| tf.affine().inverse());
@@ -737,7 +714,7 @@ pub fn update_water_waves_system(
         }
 
         // Validate attributes read-only and compute displaced buffers before `get_mut` so
-        // `AssetEvent::Modified` is never emitted redundantly (`#350`).
+        // `AssetEvent::Modified` is never emitted redundantly.
         let count = waves.rest_positions.len();
         let max_delta_sq = {
             let Some(mesh) = meshes.get(&mesh_handle.0) else {

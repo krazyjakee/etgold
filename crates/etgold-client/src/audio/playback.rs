@@ -18,7 +18,9 @@ use crate::audio::buses::{
     AmbientSpatialPool, AudioBus, EffectsBusPool, EffectsSpatialPool, MusicBusPool, UiBusPool,
     VoiceBusPool, VoiceSpatialPool, linear_to_seedling_volume,
 };
-use crate::audio::cache::{AudioVfs, SoundCache, is_normalized_sound_path, normalize_sound_path};
+use crate::audio::cache::{
+    AudioVfs, SoundCache, is_normalized_sound_path, normalize_sound_path, normalize_sound_path_cow,
+};
 use crate::audio::channels::{
     ChannelSlots, ChannelSound, ChannelStart, LOCAL_SOUND_ENTITY, SOUND_RANGE_DEFAULT,
     SoundChannel, SoundFlags, et_spatial_node,
@@ -285,18 +287,19 @@ pub struct ActiveLoopingSound {
 }
 
 /// Tracks active entity looping sample entities (`entityState.loopSound` and `.weap`
-/// `readySound` / `firingSound` / `missileSound` loops), keyed by `(entity_num, normalized_path)`
-/// so coexisting server and weapon-script loops play concurrently (#386).
+/// `readySound` / `firingSound` / `missileSound` loops), grouped by `entity_num` so coexisting
+/// server and weapon-script loops play concurrently and steady-state updates require zero
+/// allocations.
 #[derive(Resource, Default, Debug)]
 pub struct LoopingEntitySounds {
-    active: HashMap<(u16, String), ActiveLoopingSound>,
+    active: HashMap<u16, Vec<ActiveLoopingSound>>,
 }
 
 impl LoopingEntitySounds {
     /// Number of currently active looping entity sounds.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.active.len()
+        self.active.values().map(Vec::len).sum()
     }
 
     /// Returns `true` when no entity looping sounds are active.
@@ -308,59 +311,54 @@ impl LoopingEntitySounds {
     /// Returns any tracked looping sound entry for `entity_num`, if active.
     #[must_use]
     pub fn get(&self, entity_num: u16) -> Option<&ActiveLoopingSound> {
-        self.active
-            .iter()
-            .find(|((num, _), _)| *num == entity_num)
-            .map(|(_, entry)| entry)
+        self.active.get(&entity_num)?.first()
     }
 
     /// Returns the tracked looping sound entry for `(entity_num, path)`, if active.
     #[must_use]
     pub fn get_sound(&self, entity_num: u16, path: &str) -> Option<&ActiveLoopingSound> {
-        let normalized = if is_normalized_sound_path(path) {
-            path.to_owned()
-        } else {
-            normalize_sound_path(path)
-        };
-        self.active.get(&(entity_num, normalized))
+        let entries = self.active.get(&entity_num)?;
+        let normalized = normalize_sound_path_cow(path);
+        entries
+            .iter()
+            .find(|entry| entry.path == normalized.as_ref())
     }
 
     /// Number of active looping sounds attached to `entity_num`.
     #[must_use]
     pub fn entity_count(&self, entity_num: u16) -> usize {
-        self.active
-            .keys()
-            .filter(|(num, _)| *num == entity_num)
-            .count()
+        self.active.get(&entity_num).map_or(0, Vec::len)
     }
 
     /// Stops and despawns a single `(entity_num, path)` looping sound if present.
     pub fn stop_sound(&mut self, commands: &mut Commands, entity_num: u16, path: &str) -> bool {
-        let normalized = if is_normalized_sound_path(path) {
-            path.to_owned()
-        } else {
-            normalize_sound_path(path)
+        let Some(entries) = self.active.get_mut(&entity_num) else {
+            return false;
         };
-        if let Some(entry) = self.active.remove(&(entity_num, normalized)) {
-            despawn_sound(commands, entry.entity);
-            true
-        } else {
-            false
+        let normalized = normalize_sound_path_cow(path);
+        let Some(idx) = entries
+            .iter()
+            .position(|entry| entry.path == normalized.as_ref())
+        else {
+            return false;
+        };
+        let entry = entries.swap_remove(idx);
+        despawn_sound(commands, entry.entity);
+        if entries.is_empty() {
+            self.active.remove(&entity_num);
         }
+        true
     }
 
     /// Stops and despawns every looping sound attached to `entity_num`.
     pub fn stop_entity(&mut self, commands: &mut Commands, entity_num: u16) -> bool {
-        let before = self.active.len();
-        self.active.retain(|(num, _), entry| {
-            if *num == entity_num {
-                despawn_sound(commands, entry.entity);
-                false
-            } else {
-                true
-            }
-        });
-        self.active.len() < before
+        let Some(entries) = self.active.remove(&entity_num) else {
+            return false;
+        };
+        for entry in entries {
+            despawn_sound(commands, entry.entity);
+        }
+        true
     }
 
     /// Stops and despawns any looping entity sound that was not refreshed on `current_frame`.
@@ -368,23 +366,30 @@ impl LoopingEntitySounds {
     /// Matches id Tech 3 / W:ET `S_ClearLoopingSounds` / `S_AddLoopingSound` semantics so
     /// entities leaving the snapshot / PVS without an explicit `StopEntity` never leak emitters.
     pub fn prune_stale(&mut self, commands: &mut Commands, current_frame: u64) -> usize {
-        let before = self.active.len();
-        self.active.retain(|_, entry| {
-            if entry.last_seen_frame < current_frame {
-                despawn_sound(commands, entry.entity);
-                false
-            } else {
-                true
-            }
+        let mut pruned = 0;
+        self.active.retain(|_, entries| {
+            entries.retain(|entry| {
+                if entry.last_seen_frame < current_frame {
+                    despawn_sound(commands, entry.entity);
+                    pruned += 1;
+                    false
+                } else {
+                    true
+                }
+            });
+            !entries.is_empty()
         });
-        before - self.active.len()
+        pruned
     }
 
     /// Stops and despawns all tracked looping entity sounds (e.g. on map restart).
     pub fn despawn_all(&mut self, commands: &mut Commands) -> usize {
-        let count = self.active.len();
-        for (_, entry) in self.active.drain() {
-            despawn_sound(commands, entry.entity);
+        let mut count = 0;
+        for (_, entries) in self.active.drain() {
+            count += entries.len();
+            for entry in entries {
+                despawn_sound(commands, entry.entity);
+            }
         }
         count
     }
@@ -933,14 +938,14 @@ pub fn handle_play_sound_events(
                     continue;
                 }
 
-                let normalized = if is_normalized_sound_path(path) {
-                    path.clone()
-                } else {
-                    normalize_sound_path(path)
-                };
-                let key = (*entity_num, normalized.clone());
+                let normalized = normalize_sound_path_cow(path);
 
-                if let Some(existing) = loops.active.get_mut(&key) {
+                if let Some(entries) = loops.active.get_mut(entity_num)
+                    && let Some(idx) = entries
+                        .iter()
+                        .position(|entry| entry.path == normalized.as_ref())
+                {
+                    let existing = &mut entries[idx];
                     if existing.volume == *volume && existing.range == *range {
                         existing.pos = *pos;
                         existing.last_seen_frame = frame;
@@ -951,12 +956,14 @@ pub fn handle_play_sound_events(
                         }
                         continue;
                     }
-                    let old_entity = existing.entity;
-                    loops.active.remove(&key);
+                    let old_entity = entries.swap_remove(idx).entity;
+                    if entries.is_empty() {
+                        loops.active.remove(entity_num);
+                    }
                     despawn_sound(&mut commands, old_entity);
                 }
 
-                let r = resolve_sound(&scripts, &normalized, rng.next_u32());
+                let r = resolve_sound(&scripts, normalized.as_ref(), rng.next_u32());
                 let Some(handle) = load_resolved(&mut loader, &mut streamer, &r) else {
                     continue;
                 };
@@ -967,17 +974,18 @@ pub fn handle_play_sound_events(
                     // `global` script: `attenuation 0`.
                     spawn_global_player(&mut commands, handle, *volume, bus, true)
                 };
-                loops.active.insert(
-                    key,
-                    ActiveLoopingSound {
+                loops
+                    .active
+                    .entry(*entity_num)
+                    .or_default()
+                    .push(ActiveLoopingSound {
                         entity,
-                        path: normalized,
+                        path: normalized.into_owned(),
                         pos: *pos,
                         volume: *volume,
                         range: *range,
                         last_seen_frame: frame,
-                    },
-                );
+                    });
             }
         }
     }
@@ -1248,7 +1256,7 @@ mod tests {
             panic!("expected looping sound");
         };
         assert_eq!((volume, range), (0.5, 600.0));
-        // #292: the cgame's explicit channel and `SND_*` flags win over the path heuristic
+        // The cgame's explicit channel and `SND_*` flags win over the path heuristic
         // (landing would otherwise infer `CHAN_AUTO` too, medic calls `CHAN_AUTO`).
         let Some(PlaySoundEvent::Entity {
             entity_num: 3,
@@ -1568,26 +1576,26 @@ mod tests {
 
         let mut loops = LoopingEntitySounds::default();
         loops.active.insert(
-            (7, "sound/world/generator.wav".to_owned()),
-            ActiveLoopingSound {
+            7,
+            vec![ActiveLoopingSound {
                 entity: e1,
                 path: "sound/world/generator.wav".to_owned(),
                 pos: Vec3::ZERO,
                 volume: 1.0,
                 range: SOUND_RANGE_DEFAULT,
                 last_seen_frame: 1,
-            },
+            }],
         );
         loops.active.insert(
-            (12, "sound/vehicles/tank/idle.wav".to_owned()),
-            ActiveLoopingSound {
+            12,
+            vec![ActiveLoopingSound {
                 entity: e2,
                 path: "sound/vehicles/tank/idle.wav".to_owned(),
                 pos: Vec3::new(10.0, 0.0, 0.0),
                 volume: 1.0,
                 range: SOUND_RANGE_DEFAULT,
                 last_seen_frame: 1,
-            },
+            }],
         );
         assert_eq!(loops.len(), 2);
 
@@ -1612,26 +1620,26 @@ mod tests {
 
         let mut loops = LoopingEntitySounds::default();
         loops.active.insert(
-            (3, "sound/weapons/dynamite/dynamite_timer.wav".to_owned()),
-            ActiveLoopingSound {
+            3,
+            vec![ActiveLoopingSound {
                 entity: stale_ent,
                 path: "sound/weapons/dynamite/dynamite_timer.wav".to_owned(),
                 pos: Vec3::ZERO,
                 volume: 1.0,
                 range: SOUND_RANGE_DEFAULT,
                 last_seen_frame: 4,
-            },
+            }],
         );
         loops.active.insert(
-            (8, "sound/vehicles/tank/tank_move.wav".to_owned()),
-            ActiveLoopingSound {
+            8,
+            vec![ActiveLoopingSound {
                 entity: fresh_ent,
                 path: "sound/vehicles/tank/tank_move.wav".to_owned(),
                 pos: Vec3::new(5.0, 0.0, 0.0),
                 volume: 1.0,
                 range: SOUND_RANGE_DEFAULT,
                 last_seen_frame: 5,
-            },
+            }],
         );
 
         {
@@ -1648,7 +1656,7 @@ mod tests {
 
     #[test]
     fn coexisting_entity_and_weapon_loops_play_concurrently_and_transition_cleanly() {
-        // #386: entity `loopSound` and `.weap` `readySound`/`firingSound` loops on the same
+        // Entity `loopSound` and `.weap` `readySound`/`firingSound` loops on the same
         // entity coexist without overwriting each other, and idle->fire prunes only the old
         // weapon loop.
         let mut app = playback_test_app("");

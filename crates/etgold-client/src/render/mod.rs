@@ -1,13 +1,13 @@
 //! ETGold Bevy 0.20 rendering subsystem:
-//! - Coordinate bridge (`coords`, Issue #9)
-//! - IBSP v47 scene loader, batching, texture decoding & PVS culling (`bsp_loader`, Issue #9)
-//! - Hybrid lighting pipeline (`lighting`, Issue #10)
-//! - `Q3EnhancedMaterial`, PBR enrichment & reflective water (`material`, Issue #11)
-//! - Visual presets, HDR post-processing & free-cam Map Viewer (`presets`, `freecam`, Issue #12)
-//! - Mip chains, `r_picmip`, filtering/anisotropy & brightness cvars (`image_quality`, #64)
-//! - Skyboxes, cloud domes, `skyfogvars`, `r_fastsky` and sky portals (`sky`, #38 / #66)
-//! - `fogvars` / `waterfogvars` / server fog (`fog`, #66), flares & coronas (`flares`, #66)
-//! - Runtime shader remaps (`shader_remap`, #63)
+//! - Coordinate bridge (`coords`)
+//! - IBSP v47 scene loader, batching, texture decoding & PVS culling (`bsp_loader`)
+//! - Hybrid lighting pipeline (`lighting`)
+//! - `Q3EnhancedMaterial`, PBR enrichment & reflective water (`material`)
+//! - Visual presets, HDR post-processing & free-cam Map Viewer (`presets`, `freecam`)
+//! - Mip chains, `r_picmip`, filtering/anisotropy & brightness cvars (`image_quality`)
+//! - Skyboxes, cloud domes, `skyfogvars`, `r_fastsky` and sky portals (`sky`)
+//! - `fogvars` / `waterfogvars` / server fog (`fog`), flares & coronas (`flares`)
+//! - Runtime shader remaps (`shader_remap`)
 
 pub mod bsp_loader;
 pub mod characters;
@@ -59,18 +59,15 @@ pub use freecam::{
     DEFAULT_CAMERA_FAR, DEFAULT_CAMERA_NEAR, DEFAULT_VIEWER_FOV_DEG, FreeCamController,
     freecam_movement_system, launch_view_transform, spawn_freecam_camera,
 };
-pub use gamemodels::{
-    MiscGameModel, ModelLodSettings, ModelLods, extract_misc_gamemodels, spawn_md3_lod_model,
-};
+pub use gamemodels::{MiscGameModel, ModelLodSettings, ModelLods, extract_misc_gamemodels};
 pub use image_quality::{
     BrightnessSettings, RenderCvarState, TextureFilterMode, TextureLoadFlags, TextureQuality,
 };
 pub use lighting::{
     DEFAULT_LIGHTMAP_OVERBRIGHT, LightgridLit, LightgridTemplate, MAX_STATIC_POINT_LIGHTS,
-    MapEntity, MapPointLight, MapSunLight, decode_all_bsp_lightmaps, decode_all_map_lightmaps,
-    decode_bsp_lightmap, decode_rgba_lightmap, find_map_sun_light, lightgrid_entity_tint,
-    lightgrid_et_tint, lightmap_texel_to_linear_hdr, sample_lightgrid_bevy, sample_lightgrid_color,
-    spawn_map_lighting, sun_transform_from_zup_dir, update_dynamic_lightgrid_system,
+    MapEntity, MapPointLight, MapSunLight, find_map_sun_light, lightgrid_et_tint,
+    lightmap_texel_to_linear_hdr, spawn_map_lighting, sun_transform_from_zup_dir,
+    update_dynamic_lightgrid_system,
 };
 pub use material::{
     LightgridVariantKey, LightmapDebugState, ModelMaterialCache, Q3_ENHANCED_SHADER_HANDLE,
@@ -79,20 +76,18 @@ pub use material::{
     Q3_MAX_STAGE_LAYERS, Q3EnhancedExtension, Q3EnhancedMaterial, Q3EnhancedUniform,
     Q3LightingModel, Q3MaterialAnimations, Q3MaterialBuildInputs, Q3StageLayerUniform,
     VertexColorEncoding, apply_lightmap_debug_mode, build_q3_enhanced_material, extract_q3_uniform,
-    generate_procedural_normal_map, generate_procedural_roughness_map, lighting_model,
-    map_alpha_mode, map_cull_mode, plan_stage_layers, sync_lightmap_debug_system,
+    lighting_model, map_alpha_mode, map_cull_mode, plan_stage_layers, sync_lightmap_debug_system,
     update_q3_materials_system,
 };
 pub use models::{
-    ModelAssetCtx, ModelMaterial, Q3ModelAssetCtx, evaluated_mesh_to_bevy_mesh, md3_parts,
-    md3_parts_q3, mds_parts_q3, model_material_q3, plain_model_material, tag_pose_to_bevy,
-    tag_transform_to_bevy, update_bevy_mesh_in_place, update_bevy_mesh_positions_normals_in_place,
+    ModelMaterial, Q3ModelAssetCtx, Q3ModelAssetParams, evaluated_mesh_to_bevy_mesh, md3_parts_q3,
+    mds_parts_q3, model_material_q3, plain_model_material, tag_pose_to_bevy, tag_transform_to_bevy,
+    update_bevy_mesh_in_place, update_bevy_mesh_positions_normals_in_place,
 };
 pub use presets::{
     GraphicsOverrides, PresetProfile, RenderAntiAliasing, RenderSettings, VisualPreset,
-    apply_brightness_to_camera, apply_preset_to_camera, apply_render_settings_system, make_bloom,
-    preset_hotkey_system, sync_graphics_cvars_system, sync_render_scale_system,
-    write_preset_graphics_cvars,
+    apply_preset_to_camera, apply_render_settings_system, make_bloom, preset_hotkey_system,
+    sync_graphics_cvars_system, sync_render_scale_system, write_preset_graphics_cvars,
 };
 pub use shader_remap::{RemappedSurface, ShaderRemapEvent, ShaderRemapState, ShaderRemapTable};
 pub use sky::{
@@ -101,13 +96,13 @@ pub use sky::{
 pub use visual_lab::{
     CachedEffectiveVisualLab, EffectiveVisualLab, IblProbeMode, MAX_ADAPTIVE_PATCH_VERTICES,
     MAX_DYNAMIC_SHADOW_LIGHTS, VISUAL_LAB_CVARS, VisualLabAaMode, VisualLabConfig,
-    VisualLabDiagnostics, VisualLabFoliageSway, VisualLabMoodPreset, VisualLabRuntimeAssets,
-    VisualLabShadowFilter, adaptive_patch_subdivisions, apply_visual_lab_camera_system,
-    refresh_effective_visual_lab_system, refresh_visual_lab_map_assets_system,
-    register_visual_lab_cvars_system, reset_all_visual_lab_cvars, resolve_cosmetic_sidecar_image,
-    sync_visual_lab_cvars_system, sync_visual_lab_materials_system, toggle_map_disabled_in_cvars,
-    update_foliage_sway_system, update_visual_lab_diagnostics_system,
-    update_visual_lab_lights_system,
+    VisualLabDiagnostics, VisualLabFeatures, VisualLabFoliageSway, VisualLabMoodPreset,
+    VisualLabRuntimeAssets, VisualLabShadowFilter, adaptive_patch_subdivisions,
+    apply_visual_lab_camera_system, refresh_effective_visual_lab_system,
+    refresh_visual_lab_map_assets_system, register_visual_lab_cvars_system,
+    reset_all_visual_lab_cvars, resolve_cosmetic_sidecar_image, sync_visual_lab_cvars_system,
+    sync_visual_lab_materials_system, toggle_map_disabled_in_cvars, update_foliage_sway_system,
+    update_visual_lab_diagnostics_system, update_visual_lab_lights_system,
 };
 
 /// Main Bevy 0.20 plugin wiring ETGold's BSP renderer, hybrid lighting, `Q3EnhancedMaterial`,
@@ -291,7 +286,7 @@ impl Plugin for EtRenderPlugin {
                         .after(visual_lab::apply_visual_lab_camera_system),
                 ),
             )
-            // Camera-relative world systems (#214): after every camera writer of the frame
+            // Camera-relative world systems: after every camera writer of the frame
             // (free-cam in `Update`, live / offline / multiview cameras in `PostUpdate`).
             // Sky, sky-portal and underwater systems write transforms / cameras, so they run
             // before transform propagation and read the (root) cameras' `Transform`s; the
@@ -313,7 +308,7 @@ impl Plugin for EtRenderPlugin {
                     .before(TransformSystems::Propagate),
             )
             // PVS, sky visibility / portal activation, flares and model LODs read propagated
-            // camera / entity transforms and feed `Visibility` before it is propagated (#214, #365).
+            // camera / entity transforms and feed `Visibility` before it is propagated.
             .add_systems(
                 PostUpdate,
                 (
@@ -366,8 +361,32 @@ impl Plugin for EtRenderPlugin {
                     crate::bridge::world::populate_devtools_inspector_system
                         .after(crate::bridge::world::sync_live_entities_system),
                 ),
+            )
+            // First-person viewmodel, third-person held weapons, muzzle anchors, and water splashes.
+            .init_resource::<weapons::WeaponAssetCache>()
+            .init_resource::<weapons::MuzzleAnchors>()
+            .init_resource::<viewmodel::ViewModelRig>()
+            .init_resource::<splash::WaterSplashAssets>()
+            .add_message::<splash::WaterSplashEvent>()
+            .add_systems(
+                Update,
+                (
+                    splash::spawn_water_splashes_system,
+                    splash::animate_water_splashes_system,
+                ),
+            )
+            .add_systems(
+                PostUpdate,
+                (
+                    weapons::update_held_weapons_system
+                        .after(crate::bridge::world::sync_live_entities_system)
+                        .before(animate_characters_system),
+                    viewmodel::sync_viewmodel_system
+                        .after(crate::bridge::world::sync_live_camera_system)
+                        .before(TransformSystems::Propagate),
+                    weapons::record_muzzle_anchors_system.after(TransformSystems::Propagate),
+                ),
             );
-        app.add_plugins(LiveWeaponsPlugin);
     }
 
     fn finish(&self, app: &mut App) {
@@ -412,7 +431,7 @@ pub fn apply_wireframe_debug_config(
 }
 
 /// Synchronises renderer debug cvars (`r_wireframe`, `r_showtris`, `r_showbboxes`, `r_lockpvs`,
-/// `r_lightmap`) with [`WireframeConfig`] and [`crate::ui::DevToolsState`] (#124).
+/// `r_lightmap`) with [`WireframeConfig`] and [`crate::ui::DevToolsState`].
 pub fn sync_dev_debug_cvars_system(
     cvars: Option<Res<crate::ui::CvarStore>>,
     mut devtools: Option<ResMut<crate::ui::DevToolsState>>,
@@ -516,39 +535,5 @@ mod tests {
         let cfg = app.world().resource::<WireframeConfig>();
         assert!(!cfg.global);
         assert!(!cfg.xray_mode);
-    }
-}
-
-/// First-person viewmodel, third-person held weapons, muzzle anchors and water splashes
-/// (#109, #110).
-#[derive(Debug, Default)]
-struct LiveWeaponsPlugin;
-
-impl Plugin for LiveWeaponsPlugin {
-    fn build(&self, app: &mut App) {
-        app.init_resource::<weapons::WeaponAssetCache>()
-            .init_resource::<weapons::MuzzleAnchors>()
-            .init_resource::<viewmodel::ViewModelRig>()
-            .init_resource::<splash::WaterSplashAssets>()
-            .add_message::<splash::WaterSplashEvent>()
-            .add_systems(
-                Update,
-                (
-                    splash::spawn_water_splashes_system,
-                    splash::animate_water_splashes_system,
-                ),
-            )
-            .add_systems(
-                PostUpdate,
-                (
-                    weapons::update_held_weapons_system
-                        .after(crate::bridge::world::sync_live_entities_system)
-                        .before(animate_characters_system),
-                    viewmodel::sync_viewmodel_system
-                        .after(crate::bridge::world::sync_live_camera_system)
-                        .before(TransformSystems::Propagate),
-                    weapons::record_muzzle_anchors_system.after(TransformSystems::Propagate),
-                ),
-            );
     }
 }

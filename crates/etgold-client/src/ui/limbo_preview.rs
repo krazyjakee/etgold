@@ -356,16 +356,6 @@ pub fn sync_limbo_preview_system(
     }
 }
 
-/// Bevy plugin for the limbo character preview.
-pub struct LimboPreviewPlugin;
-
-impl Plugin for LimboPreviewPlugin {
-    fn build(&self, app: &mut App) {
-        app.init_resource::<LimboPreview>()
-            .add_systems(Update, sync_limbo_preview_system);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -403,7 +393,8 @@ mod tests {
             .init_state::<UiScreen>()
             .init_resource::<UiOverlays>()
             .init_resource::<Assets<Image>>()
-            .add_plugins(LimboPreviewPlugin);
+            .init_resource::<LimboPreview>()
+            .add_systems(Update, sync_limbo_preview_system);
         app
     }
 

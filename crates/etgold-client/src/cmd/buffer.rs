@@ -66,12 +66,6 @@ impl CommandBuffer {
         self.wait = frames;
     }
 
-    /// Remaining frames to wait before executing more text.
-    #[must_use]
-    pub fn wait_frames(&self) -> u32 {
-        self.wait
-    }
-
     /// Returns `true` when no command text is queued.
     #[must_use]
     pub fn is_empty(&self) -> bool {

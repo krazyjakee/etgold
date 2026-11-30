@@ -1,4 +1,4 @@
-//! Official Wolfenstein: Enemy Territory EULA text and verified in-app PK3 asset downloader (#135).
+//! Official Wolfenstein: Enemy Territory EULA text and verified in-app PK3 asset downloader.
 //!
 //! Mirrors the ET:Legacy installer workflow directly inside ETGold: once the player reads and
 //! accepts the official id Software Limited Use Software License Agreement, ETGold streams
@@ -13,8 +13,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-
-use sha2::{Digest, Sha256};
 
 /// Official id Software Limited Use Software License Agreement for Wolfenstein: Enemy Territory.
 pub const OFFICIAL_WET_EULA_TEXT: &str =
@@ -250,27 +248,7 @@ impl OfficialAssetDownloader {
 
 /// Computes the lowercase hex SHA-256 digest of a file on disk.
 pub fn file_sha256_hex(path: &Path) -> io::Result<String> {
-    let mut file = File::open(path)?;
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        let n = file.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-    Ok(hex_lower(&hasher.finalize()))
-}
-
-fn hex_lower(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0x0f) as usize] as char);
-    }
-    out
+    etgold_vfs::file_sha256_hex(path).map_err(io::Error::other)
 }
 
 fn run_download_job(
@@ -439,7 +417,6 @@ fn download_single_pak(
     })?;
 
     let mut reader = response.body_mut().as_reader();
-    let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
     let mut downloaded: u64 = 0;
     let started = Instant::now();
@@ -458,7 +435,6 @@ fn download_single_pak(
         out_file
             .write_all(&buf[..n])
             .map_err(|e| DownloadFileError::Failed(format!("Disk write error: {e}")))?;
-        hasher.update(&buf[..n]);
         downloaded = downloaded.saturating_add(n as u64);
 
         if last_emit.elapsed() >= Duration::from_millis(80) {
@@ -499,7 +475,9 @@ fn download_single_pak(
         completed_files: completed_files.to_vec(),
     }));
 
-    let actual_hex = hex_lower(&hasher.finalize());
+    let actual_hex = file_sha256_hex(part_path).map_err(|e| {
+        DownloadFileError::Failed(format!("Could not verify {}: {e}", spec.filename))
+    })?;
     if !actual_hex.eq_ignore_ascii_case(&spec.sha256_hex) {
         return Err(DownloadFileError::Failed(format!(
             "SHA-256 integrity check failed for {} (expected {}, got {}).",
@@ -567,7 +545,7 @@ mod tests {
     use std::net::TcpListener;
 
     fn sha256_of(data: &[u8]) -> String {
-        hex_lower(&Sha256::digest(data))
+        etgold_vfs::sha256_hex(data)
     }
 
     fn spawn_mock_mirror(files: Vec<(String, Vec<u8>)>) -> (String, std::thread::JoinHandle<()>) {

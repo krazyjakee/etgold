@@ -22,6 +22,10 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 use bevy::prelude::*;
+use etgold_cgame::classes::is_skill_available;
+use etgold_cgame::entity_const::{
+    ET_MISSILE, PERS_TEAM, STAT_AIRLEFT, STAT_HEALTH, STAT_PLAYER_CLASS, STAT_SPRINTTIME,
+};
 use etgold_cgame::events::{EntityEvent, et_events_base};
 use etgold_cgame::{
     CGameState, ClassChargeConfig, GT_WOLF_LMS, PlayerClass as CgClass, SkillLevelTable,
@@ -46,34 +50,15 @@ use crate::ui::state::{CvarStore, HudViewModel, UiScreen};
 use crate::ui::vfs_assets::{UiVfsImages, VfsImageSlot, ensure_ui_image, vfs_image_bundle};
 use crate::ui::virtual_screen::{VRect, et_textscale_to_virtual_px};
 
-/// `STAT_HEALTH`.
-const STAT_HEALTH: usize = 0;
-/// `STAT_PLAYER_CLASS`.
-const STAT_PLAYER_CLASS: usize = 4;
-/// `STAT_AIRLEFT`.
-const STAT_AIRLEFT: usize = 7;
-/// `STAT_SPRINTTIME`.
-const STAT_SPRINTTIME: usize = 8;
-/// `PERS_TEAM`.
-const PERS_TEAM: usize = 3;
 /// `SPRINTTIME`.
 const SPRINTTIME: f32 = 20_000.0;
-/// `ET_MISSILE`.
-const ET_MISSILE: i32 = 3;
 
-/// `SK_EXPLOSIVES_AND_CONSTRUCTION`.
 const SK_ENGINEER: usize = 1;
-/// `SK_FIRST_AID`.
 const SK_MEDIC: usize = 2;
-/// `SK_SIGNALS`.
 const SK_FIELDOPS: usize = 3;
-/// `SK_LIGHT_WEAPONS`.
 const SK_LIGHT_WEAPONS: usize = 4;
-/// `SK_HEAVY_WEAPONS`.
 const SK_HEAVY_WEAPONS: usize = 5;
-/// `SK_MILITARY_INTELLIGENCE_AND_SCOPED_WEAPONS`.
 const SK_COVERTOPS: usize = 6;
-/// `SK_BATTLE_SENSE`.
 const SK_BATTLE_SENSE: usize = 0;
 /// `NUM_SKILL_LEVELS - 1`.
 const SKILL_BLOCKS: usize = 4;
@@ -105,10 +90,6 @@ pub const RANK_MINI_NAMES: [[&str; 11]; 2] = [
     ],
 ];
 
-// -------------------------------------------------------------------------------------------
-// Skills
-// -------------------------------------------------------------------------------------------
-
 /// `BG_IsSkillAvailable(skills, skill, level)`: the level is enabled in `CS_UPGRADERANGE`
 /// (`skillLevels[level] > -1`, level `0` always) and reached.
 #[must_use]
@@ -121,17 +102,10 @@ pub fn skill_available(
     let Ok(s) = usize::try_from(skill) else {
         return false;
     };
-    if s >= skills.len() {
+    let Ok(lvl) = u8::try_from(level.max(0)) else {
         return false;
-    }
-    let enabled = level <= 0
-        || table.is_none_or(|t| {
-            usize::try_from(level - 1)
-                .ok()
-                .and_then(|i| t[s].get(i))
-                .is_none_or(|&xp| xp >= 0)
-        });
-    enabled && i32::from(skills[s]) >= level
+    };
+    is_skill_available(skills, s, lvl, table)
 }
 
 /// `BG_ClassSkillForClass`.
@@ -216,10 +190,6 @@ pub struct SkillColumn {
     /// Blocks for levels `1..=4`.
     pub blocks: [SkillBlock; 4],
 }
-
-// -------------------------------------------------------------------------------------------
-// Charge bar
-// -------------------------------------------------------------------------------------------
 
 /// Base class charge time for `class` (`cg.<class>ChargeTime[team - 1]`).
 #[must_use]
@@ -360,10 +330,6 @@ pub fn charge_bar_color(bar: &ChargeBar) -> [f32; 4] {
     std::array::from_fn(|k| from[k] + (to[k] - from[k]) * t)
 }
 
-// -------------------------------------------------------------------------------------------
-// Banner
-// -------------------------------------------------------------------------------------------
-
 /// `FADE_TIME`.
 const FADE_TIME_MS: f64 = 200.0;
 
@@ -399,10 +365,6 @@ pub fn strip_banner_chat(hud: &mut HudViewModel, banner: &str) -> bool {
         .retain(|c| !(c.sender.is_empty() && c.message == banner));
     hud.chat_log.len() != before
 }
-
-// -------------------------------------------------------------------------------------------
-// Mortar
-// -------------------------------------------------------------------------------------------
 
 /// `MAX_CLIENTS`.
 const MAX_CLIENTS: usize = 64;
@@ -720,10 +682,6 @@ impl MortarTracker {
     }
 }
 
-// -------------------------------------------------------------------------------------------
-// Live state
-// -------------------------------------------------------------------------------------------
-
 /// Snapshot-derived values of the components in this module.
 #[derive(Resource, Debug, Clone, Default, PartialEq)]
 pub struct HudExtrasState {
@@ -1031,17 +989,15 @@ pub(crate) fn update_hud_extras_state_system(
         {
             next.hint_text.clone_from(&hint.text);
         }
-        let landmines = TeamLandmineSupply::from_entities(&snap.entities);
+        let landmines = (ps.weapon == WeaponId::Landmine.as_i32())
+            .then(|| TeamLandmineSupply::from_entities(&snap.entities))
+            .flatten();
         next.clip_fraction = clip_fraction_for(ps, gs, landmines);
     }
     if *state != *next {
         state.copy_from(next);
     }
 }
-
-// -------------------------------------------------------------------------------------------
-// Nodes
-// -------------------------------------------------------------------------------------------
 
 /// Stock `statsdisplay` rectangle.
 pub const STATSDISPLAY_RECT: VRect = VRect::new(110.0, 388.0, 44.0, 72.0);

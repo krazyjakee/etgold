@@ -5,13 +5,10 @@ use std::sync::Arc;
 
 use bevy::asset::RenderAssetUsages;
 use bevy::ecs::message::MessageCursor;
-use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::light::NotShadowCaster;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use image::RgbaImage;
-use serde::{Deserialize, Serialize};
 
 use crate::render::{LoadMapRequest, LoadedMapAssets, MapVfsResource, PvsCluster, bevy_to_et_pos};
 use crate::ui::vfs_assets::{decode_rgba, resolve_image_path};
@@ -31,7 +28,7 @@ pub const DECAL_SURFACE_OFFSET: f32 = 0.25;
 const DECAL_SLOT_STAGGER: f32 = 0.002;
 
 /// Persistent world decal surface categories.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DecalKind {
     BulletHole,
     BulletHoleMetal,
@@ -91,7 +88,7 @@ pub struct SpawnDecalEvent {
 /// Stable pooled-decal state carried by every decal entity for its whole lifetime.
 ///
 /// Recycled decals keep [`PvsCluster`] permanently (updated in place) so pooling never migrates
-/// the entity's archetype or retriggers `Added<PvsCluster>` full-map PVS re-scans (#215).
+/// the entity's archetype or retriggers `Added<PvsCluster>` full-map PVS re-scans.
 /// Idle decals are flagged `active == false` and kept [`Visibility::Hidden`] by
 /// [`hide_inactive_decals`] even when the PVS pass re-shows their cluster.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,7 +115,7 @@ pub struct DecalSlot {
 
 /// Alpha quantization of the decal fade-out (cached materials are swapped per bucket).
 /// Quantized fade-out steps per decal (8 steps eliminates GPU vertex buffer re-uploads while
-/// keeping the 1/16-lifetime fade-out visually smooth, #371).
+/// keeping the 1/16-lifetime fade-out visually smooth).
 pub const FADE_BUCKETS: u8 = 8;
 
 /// Total cached material buckets (`0..=FADE_BUCKETS`, where `FADE_BUCKETS` is full opacity).
@@ -210,12 +207,6 @@ impl DecalPool {
         self.write_cursor
     }
 
-    /// Total decals ever inserted (monotonically increasing).
-    #[must_use]
-    pub const fn total_inserted(&self) -> u64 {
-        self.generation
-    }
-
     /// Inserts a decal into the ring buffer, overwriting and returning the oldest slot
     /// once full. Returns `(slot_index, evicted_slot)`.
     pub fn push(
@@ -266,11 +257,6 @@ impl DecalPool {
         if let Some(Some(slot)) = self.slots.get_mut(index) {
             slot.fade_start_secs = Some(fade_start_secs);
         }
-    }
-
-    /// Mutable access to every occupied slot.
-    pub fn slots_mut(&mut self) -> impl Iterator<Item = &mut DecalSlot> {
-        self.slots.iter_mut().flatten()
     }
 
     /// Mutable access to every occupied slot together with its ring slot index.
@@ -392,7 +378,7 @@ impl DecalAssets {
     }
 
     /// Returns the cached quantized-alpha material handle for `(kind, slot_index)` at fade
-    /// `bucket` (`0` = transparent, [`FADE_BUCKETS`] = full base opacity, `#371`).
+    /// `bucket` (`0` = transparent, [`FADE_BUCKETS`] = full base opacity).
     #[must_use]
     pub fn faded_material_for_slot(
         &self,
@@ -477,7 +463,7 @@ impl DecalAssets {
 
 /// Allocates `FADE_BUCKETS` quantized-alpha clones of `base_handle` (bucket `FADE_BUCKETS` reuses
 /// `base_handle` directly), sharing its `base_color_texture` so `fade_decals` swaps materials
-/// without touching GPU mesh buffers (#371).
+/// without touching GPU mesh buffers.
 fn build_fade_material_buckets(
     base_handle: Handle<StandardMaterial>,
     materials: &mut Assets<StandardMaterial>,
@@ -581,131 +567,21 @@ fn blood_hash(mut x: u32) -> f32 {
     (x & 0x00ff_ffff) as f32 / (1u32 << 24) as f32
 }
 
-fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
-    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
-fn srgb_u8_to_linear(v: u8) -> f32 {
-    let s = f32::from(v) / 255.0;
-    if s <= 0.04045 {
-        s / 12.92
-    } else {
-        ((s + 0.055) / 1.055).powf(2.4)
-    }
-}
-
-fn linear_to_srgb_u8(c: f32) -> u8 {
-    let c = c.clamp(0.0, 1.0);
-    let s = if c <= 0.003_130_8 {
-        c * 12.92
-    } else {
-        1.055 * c.powf(1.0 / 2.4) - 0.055
-    };
-    (s.clamp(0.0, 1.0) * 255.0).round() as u8
-}
+use crate::render::image_quality::smoothstep;
 
 /// Builds a GPU-only sRGB decal [`Image`] with a full alpha-weighted linear-space mipmap chain
-/// (preventing dark halos along transparent margins) and 4× anisotropic trilinear filtering (#371).
+/// (preventing dark halos along transparent margins) and 4× anisotropic trilinear filtering.
 fn build_decal_image(width: u32, height: u32, level0_srgba: Vec<u8>) -> Image {
     let w = width.max(1);
     let h = height.max(1);
     let expected = (w as usize).saturating_mul(h as usize).saturating_mul(4);
-    let levels = crate::render::image_quality::mip_level_count(w, h);
-    let total_bytes = crate::render::image_quality::mip_chain_total_bytes(w, h);
-
-    let mut data = Vec::with_capacity(total_bytes);
-    if level0_srgba.len() == expected {
-        data.extend_from_slice(&level0_srgba);
+    let buf = if level0_srgba.len() == expected {
+        level0_srgba
     } else {
-        data.resize(expected, 0);
-    }
-
-    // Working buffer in linear RGB + linear alpha for halo-free alpha-weighted mip generation.
-    let mut cur_w = w as usize;
-    let mut cur_h = h as usize;
-    let (pixels, _) = data.as_chunks::<4>();
-    let mut cur_lin: Vec<[f32; 4]> = pixels
-        .iter()
-        .map(|px| {
-            [
-                srgb_u8_to_linear(px[0]),
-                srgb_u8_to_linear(px[1]),
-                srgb_u8_to_linear(px[2]),
-                f32::from(px[3]) / 255.0,
-            ]
-        })
-        .collect();
-
-    for _ in 1..levels {
-        let next_w = (cur_w / 2).max(1);
-        let next_h = (cur_h / 2).max(1);
-        let max_x = cur_w - 1;
-        let max_y = cur_h - 1;
-        let mut next_lin = Vec::with_capacity(next_w * next_h);
-        for y in 0..next_h {
-            let y0 = (y * 2).min(max_y) * cur_w;
-            let y1 = (y * 2 + 1).min(max_y) * cur_w;
-            for x in 0..next_w {
-                let x0 = (x * 2).min(max_x);
-                let x1 = (x * 2 + 1).min(max_x);
-                let s00 = cur_lin[y0 + x0];
-                let s01 = cur_lin[y0 + x1];
-                let s10 = cur_lin[y1 + x0];
-                let s11 = cur_lin[y1 + x1];
-                let sum_a = s00[3] + s01[3] + s10[3] + s11[3];
-                let avg_a = sum_a * 0.25;
-                let (r, g, b) = if sum_a > 1e-6 {
-                    let inv = 1.0 / sum_a;
-                    (
-                        (s00[0] * s00[3] + s01[0] * s01[3] + s10[0] * s10[3] + s11[0] * s11[3])
-                            * inv,
-                        (s00[1] * s00[3] + s01[1] * s01[3] + s10[1] * s10[3] + s11[1] * s11[3])
-                            * inv,
-                        (s00[2] * s00[3] + s01[2] * s01[3] + s10[2] * s10[3] + s11[2] * s11[3])
-                            * inv,
-                    )
-                } else {
-                    (0.0, 0.0, 0.0)
-                };
-                next_lin.push([r, g, b, avg_a]);
-                data.extend_from_slice(&[
-                    linear_to_srgb_u8(r),
-                    linear_to_srgb_u8(g),
-                    linear_to_srgb_u8(b),
-                    (avg_a.clamp(0.0, 1.0) * 255.0).round() as u8,
-                ]);
-            }
-        }
-        cur_lin = next_lin;
-        cur_w = next_w;
-        cur_h = next_h;
-    }
-
-    let mut image = Image::new_uninit(
-        Extent3d {
-            width: w,
-            height: h,
-            depth_or_array_layers: 1,
-        },
-        TextureDimension::D2,
-        TextureFormat::Rgba8UnormSrgb,
-        // GPU-only: decal textures are never read back on the CPU after upload.
-        RenderAssetUsages::RENDER_WORLD,
-    );
-    image.texture_descriptor.mip_level_count = levels;
-    image.data = Some(data);
-    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-        address_mode_u: ImageAddressMode::ClampToEdge,
-        address_mode_v: ImageAddressMode::ClampToEdge,
-        address_mode_w: ImageAddressMode::ClampToEdge,
-        mag_filter: ImageFilterMode::Linear,
-        min_filter: ImageFilterMode::Linear,
-        mipmap_filter: ImageFilterMode::Linear,
-        anisotropy_clamp: 4,
-        ..default()
-    });
-    image
+        vec![0u8; expected]
+    };
+    let rgba = image::RgbaImage::from_raw(w, h, buf).expect("dimensions match buffer size");
+    crate::render::image_quality::build_alpha_weighted_mip_image(&rgba, 4)
 }
 
 /// Builds a crisp `128x128` organic procedural blood splatter decal for `variant` (`0..4`):
@@ -847,7 +723,7 @@ pub fn procedural_blood_decal_image(variant: usize) -> Image {
 }
 
 /// Builds a crisp `128x128` production-grade procedural fallback texture for `kind` so decals
-/// never render as flat blocks or low-res `32x32` placeholders when VFS art is absent (#332).
+/// never render as flat blocks or low-res `32x32` placeholders when VFS art is absent.
 #[must_use]
 pub fn procedural_decal_image(kind: DecalKind) -> Image {
     if kind == DecalKind::Blood {
@@ -980,7 +856,7 @@ pub fn procedural_decal_image(kind: DecalKind) -> Image {
     build_decal_image(SIZE, SIZE, data)
 }
 
-/// Maximum accepted width or height for untrusted VFS decal images (#360).
+/// Maximum accepted width or height for untrusted VFS decal images.
 const MAX_DECAL_IMAGE_DIM: u32 = 4096;
 
 fn validate_decal_image_dims(width: u32, height: u32, byte_len: usize) -> bool {
@@ -1211,7 +1087,7 @@ pub fn init_decal_assets(
 /// Every decal is spawned with its full component set ([`PvsCluster`] included) and pooled
 /// reuse only overwrites those components in place, so the decal archetype never changes after
 /// spawn — including entities spawned earlier in the same frame whose spawn commands have not
-/// been applied yet (#215).
+/// been applied yet.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn handle_spawn_decal_events(
     mut commands: Commands,
@@ -1478,7 +1354,7 @@ fn project_decal(
 
 /// Bevy mesh and exact world-space [`bevy::camera::primitives::Aabb`] for a projected mark:
 /// lifted off the surface (z-fight offset + per-slot stagger), counter-clockwise towards the
-/// viewer, uploaded GPU-only (`RenderAssetUsages::RENDER_WORLD`, `#371`).
+/// viewer, uploaded GPU-only (`RenderAssetUsages::RENDER_WORLD`).
 #[must_use]
 pub fn build_decal_mesh_with_aabb(
     fragments: &MarkFragments,
@@ -1528,15 +1404,9 @@ pub fn build_decal_mesh_with_aabb(
     (mesh, aabb)
 }
 
-/// Bevy mesh for a projected mark (delegates to [`build_decal_mesh_with_aabb`]).
-#[must_use]
-pub fn build_decal_mesh(fragments: &MarkFragments, slot_index: usize) -> Mesh {
-    build_decal_mesh_with_aabb(fragments, slot_index).0
-}
-
 /// `Update`: fades marks out over the final 1/16 of their lifetime (`R_ProjectDecal`
 /// `fadeTime = lifeTime >> 4`) by swapping cached quantized-alpha materials instead of mutating
-/// decal meshes on the CPU (`#371`).
+/// decal meshes on the CPU.
 pub fn fade_decals(
     time: Res<Time>,
     mut pool: ResMut<DecalPool>,
@@ -1781,7 +1651,7 @@ mod tests {
         assert_eq!(blood_img.texture_descriptor.size.height, 128);
         assert_eq!(blood_img.texture_descriptor.mip_level_count, 8);
         match &blood_img.sampler {
-            ImageSampler::Descriptor(desc) => assert_eq!(desc.anisotropy_clamp, 4),
+            bevy::image::ImageSampler::Descriptor(desc) => assert_eq!(desc.anisotropy_clamp, 4),
             other => panic!("expected anisotropic descriptor sampler, got {other:?}"),
         }
         let blood_px = blood_img.data.as_ref().unwrap();

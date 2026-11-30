@@ -7,10 +7,7 @@ use std::collections::BTreeMap;
 use bevy::prelude::*;
 use etgold_cvar::CmdArgs;
 
-/// `CS_MUSIC`.
-pub const CS_MUSIC: u16 = 2;
-/// `CS_MUSIC_QUEUE`.
-pub const CS_MUSIC_QUEUE: u16 = 27;
+pub use etgold_cgame::objectives::{CS_MUSIC, CS_MUSIC_QUEUE};
 /// Loop name meaning "play once, then return to the previous loop" (`mu_play`).
 pub const ONE_TIME_ONLY: &str = "onetimeonly";
 /// Stock W:ET intermission victory track for Axis (`sound/music/axis_win.wav`).
@@ -23,7 +20,7 @@ pub const AXIS_LOSE_MUSIC: &str = "sound/music/axis_lose.wav";
 pub const ALLIES_LOSE_MUSIC: &str = "sound/music/allies_lose.wav";
 
 /// Selects the end-of-round intermission music track for a map winner (`CS_MULTI_MAPWINNER`)
-/// and local player team (`CG_Debriefing_Setup` / `CG_DrawIntermission`, #317).
+/// and local player team (`CG_Debriefing_Setup` / `CG_DrawIntermission`).
 ///
 /// Prefers team-specific defeat tracks (`axis_lose.wav` / `allies_lose.wav`) when the local
 /// player is on the losing team and `has_track` confirms the file exists in the mounted VFS,
@@ -54,7 +51,7 @@ pub fn intermission_music_track(
     }
 }
 
-/// Builds the one-shot [`MusicCommand::Start`] for intermission victory/defeat music (#317).
+/// Builds the one-shot [`MusicCommand::Start`] for intermission victory/defeat music.
 #[must_use]
 pub fn intermission_music_command(
     winner: etgold_cgame::Team,

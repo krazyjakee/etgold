@@ -1,12 +1,11 @@
-//! UI localisation (#107), after ET:Legacy `src/qcommon/i18n.c` (`I18N_LoadCatalog`,
-//! `I18N_Translate`) and `options_system_language.menu` (`cl_lang`).
+//! UI localisation, after ET:Legacy `src/qcommon/i18n.c` (`I18N_LoadCatalog`, `I18N_Translate`)
+//! and `options_system_language.menu` (`cl_lang`).
 //!
 //! - Catalogs are gettext `.po` files at `locale/client/<lang>.po`, read from
 //!   `fs_homepath/<fs_game>/` first and then the VFS; `de_DE` falls back to `de`. A few
 //!   catalogs ship built into the client (`assets/locale/client/`).
-//! - [`tr`] / [`trn`] look a string up in the active catalog and fall back to the English
-//!   `msgid`. They are free functions over a global catalog so any UI file can call them
-//!   without new system parameters.
+//! - [`tr`] looks a string up in the active catalog and falls back to the English `msgid`. It is a
+//!   free function over a global catalog so any UI file can call it without new system parameters.
 //! - Changing `cl_lang` reloads the catalog on the next frame: menu labels switch live.
 
 use std::collections::{HashMap, HashSet};
@@ -63,10 +62,6 @@ pub struct PoError {
     /// What went wrong.
     pub message: String,
 }
-
-// ---------------------------------------------------------------------------------------------
-// Plural-Forms expressions
-// ---------------------------------------------------------------------------------------------
 
 /// A parsed gettext `plural=` C expression over `n`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -250,10 +245,6 @@ impl PluralParser {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// .po catalogs
-// ---------------------------------------------------------------------------------------------
-
 /// A loaded gettext catalog.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Catalog {
@@ -261,17 +252,12 @@ pub struct Catalog {
     pub language: String,
     /// `msgid` (prefixed by `msgctxt` + `\u{4}` when present) to `msgstr[]`.
     entries: HashMap<String, Vec<String>>,
-    /// `nplurals` from the `Plural-Forms` header.
-    nplurals: usize,
-    /// `plural=` expression; `n != 1` when absent.
-    plural: Option<PluralExpr>,
 }
 
 #[derive(Debug, Default)]
 struct PoEntry {
     context: Option<String>,
     id: Option<String>,
-    id_plural: Option<String>,
     strs: Vec<(usize, String)>,
     fuzzy: bool,
 }
@@ -344,8 +330,6 @@ impl Catalog {
         Self {
             language: language.to_owned(),
             entries: HashMap::new(),
-            nplurals: 2,
-            plural: None,
         }
     }
 
@@ -381,7 +365,7 @@ impl Catalog {
                     }
                     Field::Context => entry.context.get_or_insert_with(String::new),
                     Field::Id => entry.id.get_or_insert_with(String::new),
-                    Field::IdPlural => entry.id_plural.get_or_insert_with(String::new),
+                    Field::IdPlural => continue,
                     Field::Str(i) => match entry.strs.iter_mut().find(|(n, _)| *n == i) {
                         Some((_, s)) => s,
                         None => continue,
@@ -411,7 +395,6 @@ impl Catalog {
                     field = Field::Id;
                 }
                 "msgid_plural" => {
-                    entry.id_plural = Some(value);
                     field = Field::IdPlural;
                 }
                 "msgstr" => {
@@ -447,14 +430,7 @@ impl Catalog {
         let Some(id) = done.id else {
             return;
         };
-        if id.is_empty() {
-            // The header entry.
-            if let Some((_, header)) = done.strs.first() {
-                self.apply_header(header);
-            }
-            return;
-        }
-        if done.fuzzy {
+        if id.is_empty() || done.fuzzy {
             return;
         }
         let mut strs = done.strs;
@@ -470,27 +446,6 @@ impl Catalog {
         self.entries.insert(key, strs);
     }
 
-    fn apply_header(&mut self, header: &str) {
-        for line in header.lines() {
-            let Some((name, value)) = line.split_once(':') else {
-                continue;
-            };
-            if !name.trim().eq_ignore_ascii_case("Plural-Forms") {
-                continue;
-            }
-            for part in value.split(';') {
-                let Some((k, v)) = part.split_once('=') else {
-                    continue;
-                };
-                match k.trim() {
-                    "nplurals" => self.nplurals = v.trim().parse().unwrap_or(2).max(1),
-                    "plural" => self.plural = PluralExpr::parse(v.trim()).ok(),
-                    _ => {}
-                }
-            }
-        }
-    }
-
     /// Number of translated entries.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -503,34 +458,12 @@ impl Catalog {
         self.entries.is_empty()
     }
 
-    /// Plural form index for `n` (`plural=` expression, clamped to `nplurals`).
-    #[must_use]
-    pub fn plural_index(&self, n: u64) -> usize {
-        let index = match &self.plural {
-            Some(expr) => expr.eval(n),
-            None => u64::from(n != 1),
-        };
-        usize::try_from(index)
-            .unwrap_or(0)
-            .min(self.nplurals.saturating_sub(1))
-    }
-
     /// Translation of `msgid`, if any.
     #[must_use]
     pub fn translate(&self, msgid: &str) -> Option<&str> {
         self.entries
             .get(msgid)
             .and_then(|s| s.first())
-            .map(String::as_str)
-            .filter(|s| !s.is_empty())
-    }
-
-    /// Plural translation of `msgid` for `n` (`ngettext`).
-    #[must_use]
-    pub fn translate_plural(&self, msgid: &str, n: u64) -> Option<&str> {
-        let forms = self.entries.get(msgid)?;
-        forms
-            .get(self.plural_index(n))
             .map(String::as_str)
             .filter(|s| !s.is_empty())
     }
@@ -594,10 +527,6 @@ pub fn load_catalog(lang: &str, read: impl Fn(&str) -> Option<String>) -> Option
     }
     None
 }
-
-// ---------------------------------------------------------------------------------------------
-// Global lookup
-// ---------------------------------------------------------------------------------------------
 
 static ACTIVE: RwLock<Option<Catalog>> = RwLock::new(None);
 
@@ -735,24 +664,6 @@ pub fn substitute(template: &str, args: &[&str]) -> String {
     out
 }
 
-/// Plural-aware translation (`ngettext`); English falls back to `singular` for `n == 1`.
-#[must_use]
-pub fn trn(singular: &str, plural: &str, n: u64) -> String {
-    let fallback = || if n == 1 { singular } else { plural }.to_owned();
-    let Ok(active) = ACTIVE.read() else {
-        return fallback();
-    };
-    let Some(catalog) = active.as_ref() else {
-        return fallback();
-    };
-    if let Some(text) = catalog.translate_plural(singular, n) {
-        return text.to_owned();
-    }
-    drop(active);
-    record_missing(singular);
-    fallback()
-}
-
 /// Languages offered by the selector: English, the built-in catalogs and every
 /// `locale/client/*.po` in base `etmain` layers (game mods cannot inject UI catalogs).
 #[must_use]
@@ -782,10 +693,6 @@ pub fn language_name(code: &str) -> String {
         .find(|(c, _)| c.eq_ignore_ascii_case(code) || c.eq_ignore_ascii_case(&base))
         .map_or_else(|| code.to_owned(), |(_, n)| (*n).to_owned())
 }
-
-// ---------------------------------------------------------------------------------------------
-// Bevy
-// ---------------------------------------------------------------------------------------------
 
 /// Registers `cl_lang` and keeps the active catalog in sync with it.
 pub struct EtI18nPlugin;
@@ -938,24 +845,7 @@ msgstr[1] "%d Spielerinnen"
     }
 
     #[test]
-    fn po_plurals() {
-        let c = Catalog::parse("de", PO).unwrap();
-        assert_eq!(c.translate_plural("%d player", 1), Some("%d Spieler"));
-        assert_eq!(c.translate_plural("%d player", 0), Some("%d Spielerinnen"));
-        assert_eq!(c.translate_plural("%d player", 5), Some("%d Spielerinnen"));
-
-        // Polish three-form rule.
-        let pl = "msgid \"\"\nmsgstr \"Plural-Forms: nplurals=3; plural=(n==1 ? 0 : n%10>=2 && \
-                  n%10<=4 && (n%100<10 || n%100>=20) ? 1 : 2);\\n\"\n\n\
-                  msgid \"file\"\nmsgid_plural \"files\"\n\
-                  msgstr[0] \"plik\"\nmsgstr[1] \"pliki\"\nmsgstr[2] \"plików\"\n";
-        let c = Catalog::parse("pl", pl).unwrap();
-        let forms: Vec<_> = [1, 2, 4, 5, 12, 22, 25, 101]
-            .iter()
-            .map(|&n| c.plural_index(n))
-            .collect();
-        assert_eq!(forms, vec![0, 1, 1, 2, 2, 1, 2, 2]);
-        assert_eq!(c.translate_plural("file", 22), Some("pliki"));
+    fn plural_expr_parses_and_evaluates() {
         assert_eq!(PluralExpr::parse("n > 1").unwrap().eval(2), 1);
         assert_eq!(PluralExpr::parse("!(n % 10)").unwrap().eval(20), 1);
         assert!(PluralExpr::parse("n ? 1").is_err());
@@ -1008,7 +898,6 @@ msgstr[1] "%d Spielerinnen"
         // A msgid no other test uses, so parallel tests can't interfere.
         let key = "i18n-global-test-msgid";
         assert_eq!(tr(key), key);
-        assert_eq!(trn("1 thing", "many things", 3), "many things");
         assert_eq!(substitute("%s of %s (%s)", &["1", "%s"]), "1 of %s (%s)");
     }
     #[test]

@@ -24,7 +24,6 @@ use bevy_seedling::prelude::{
     Volume as SeedlingVolume, VolumeNode,
 };
 use bevy_seedling::sample_effects;
-use serde::{Deserialize, Serialize};
 
 use crate::audio::stream::StreamedWav;
 use crate::render::fog::{GlobalFogState, SubmersionMedium};
@@ -35,7 +34,7 @@ const SILENCE_EPSILON: f32 = 1e-6;
 const MAX_TAP_FRAMES: usize = 4096;
 
 /// Logical audio mixing buses matching Wolfenstein: Enemy Territory user settings.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum AudioBus {
     Master,
     #[default]
@@ -47,7 +46,7 @@ pub enum AudioBus {
 
 /// Per-bus normalized volume sliders (`0.0..=1.0`) with effective linear and decibel
 /// gain calculation.
-#[derive(Resource, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Resource, Debug, Clone, Copy, PartialEq)]
 pub struct AudioBusVolumes {
     pub master: f32,
     pub effects: f32,

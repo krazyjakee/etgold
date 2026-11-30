@@ -3000,7 +3000,6 @@ dependencies = [
  "etgold-vfs",
  "glam 0.33.12",
  "image",
- "serde",
  "sha2",
  "thiserror 2.0.21",
  "tracing",

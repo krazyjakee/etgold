@@ -20,6 +20,12 @@ use bevy::prelude::*;
 use bevy_hanabi::{
     EffectAsset, EffectMaterial, EffectProperties, EffectSpawner, ParticleEffect, SpawnerSettings,
 };
+use etgold_cgame::entity_const::{
+    EF_AAGUN_ACTIVE, EF_CROUCHING, EF_DEAD, EF_FIRING, EF_MG42_ACTIVE, EF_MOUNTEDTANK, EF_PRONE,
+    EF_PRONE_MOVING, EF_SMOKING, EF_SMOKINGBLACK, EF_ZOOMING, ET_CORPSE, ET_FIRE_COLUMN_SMOKE,
+    ET_FLAMEBARREL, ET_FLAMETHROWER_CHUNK, ET_MISSILE, ET_PLAYER, ET_RAMJET, ET_SMOKER,
+    PW_INVULNERABLE, TEAM_ALLIES,
+};
 use etgold_cgame::{CGameModule, InterpolatedEntity};
 use etgold_models::WeaponFile;
 use etgold_net::TrajectoryType;
@@ -41,33 +47,10 @@ use crate::vfx::smoke::{
 };
 use crate::vfx::{et_dir_to_bevy, et_pos_to_bevy};
 
-const ET_PLAYER: i32 = 1;
-const ET_MISSILE: i32 = 3;
-const ET_FLAMEBARREL: i32 = 21;
-const ET_FIRE_COLUMN_SMOKE: i32 = 24;
-const ET_RAMJET: i32 = 25;
-const ET_FLAMETHROWER_CHUNK: i32 = 26;
-const ET_CORPSE: i32 = 41;
-const ET_SMOKER: i32 = 42;
-
-const EF_DEAD: i32 = 0x0000_0001;
-const EF_CROUCHING: i32 = 0x0000_0010;
-const EF_MG42_ACTIVE: i32 = 0x0000_0020;
-const EF_FIRING: i32 = 0x0000_0080;
-const EF_SMOKINGBLACK: i32 = 0x0000_0800;
-const EF_SMOKING: i32 = 0x0000_2000;
-const EF_MOUNTEDTANK: i32 = 0x0000_8000;
-const EF_ZOOMING: i32 = 0x0004_0000;
-const EF_PRONE: i32 = 0x0008_0000;
-const EF_PRONE_MOVING: i32 = 0x0010_0000;
-const EF_AAGUN_ACTIVE: i32 = 0x0040_0000;
-
-/// Flags that prevent any held flamethrower rendering (`CG_AddPlayerWeapon` early returns, #401).
+/// Flags that prevent any held flamethrower rendering (`CG_AddPlayerWeapon` early returns).
 const EF_FLAMETHROWER_HIDDEN: i32 =
     EF_DEAD | EF_ZOOMING | EF_MG42_ACTIVE | EF_AAGUN_ACTIVE | EF_MOUNTEDTANK;
 
-/// `PW_INVULNERABLE` powerup index (`cg_players.c:51`).
-const PW_INVULNERABLE: usize = 1;
 /// Duration (ms) of a local player's burning visual (`cg_players.c:62`: `onFireStart + 2000`).
 const LOCAL_ON_FIRE_DURATION_MS: i32 = 2000;
 
@@ -89,9 +72,6 @@ const WP_MORTAR_SET: i32 = 43;
 const WP_MORTAR2: i32 = 51;
 const WP_MORTAR2_SET: i32 = 52;
 const WP_BAZOOKA: i32 = 53;
-
-/// `TEAM_ALLIES`.
-const TEAM_ALLIES: i32 = 2;
 
 /// Triggered `WP_LANDMINE` (`effect1Time == 2`) warning smoke burst duration (ms,
 /// `cg_weapons.c:478`).
@@ -296,32 +276,10 @@ pub const fn entity_on_fire(state: &etgold_net::EntityState, cg_time: i32) -> bo
         && cg_time < state.on_fire_end
 }
 
-/// Continuous effects `ent` wants at `cg_time` (the `CG_AddCEntity` effect dispatch), appended
-/// into `out` using stock weapon defaults.
-pub fn entity_fx_desires(
-    ent: &InterpolatedEntity,
-    cg_time: i32,
-    clip: Option<&ClipMap>,
-    out: &mut Vec<FxDesire>,
-) {
-    entity_fx_desires_with_weap(ent, cg_time, clip, None, None, out);
-}
-
 /// Continuous effects `ent` wants at `cg_time`, honoring `.weap` `missileTrailFunc`,
-/// `missileDlight` / `missileDlightColor`, and triggered `WP_LANDMINE` smoke timing.
-pub fn entity_fx_desires_with_weap(
-    ent: &InterpolatedEntity,
-    cg_time: i32,
-    clip: Option<&ClipMap>,
-    weap: Option<&WeaponFile>,
-    landmine_trigger_ms: Option<i32>,
-    out: &mut Vec<FxDesire>,
-) {
-    entity_fx_desires_full(ent, cg_time, clip, weap, landmine_trigger_ms, None, out);
-}
-
-/// Continuous effects `ent` wants at `cg_time`, with optional `flame_loaded` ammo knowledge for
-/// the local player's flamethrower pilot light (`cg_weapons.c:2651`, #401).
+/// `missileDlight` / `missileDlightColor`, triggered `WP_LANDMINE` smoke timing, and optional
+/// `flame_loaded` ammo knowledge for the local player's flamethrower pilot light
+/// (`cg_weapons.c:2651`).
 pub fn entity_fx_desires_full(
     ent: &InterpolatedEntity,
     cg_time: i32,
@@ -497,7 +455,7 @@ pub fn entity_fx_desires_full(
         smoke.tint = Color::srgba(0.2, 0.19, 0.18, 0.6);
         out.push(smoke);
     }
-    // `CG_AddPlayerWeapon` (`cg_weapons.c:2603-2664`, #401): gate flamethrower stream & firelight
+    // `CG_AddPlayerWeapon` (`cg_weapons.c:2603-2664`): gate flamethrower stream & firelight
     // against `EF_PRONE_MOVING`, mounted/zooming/dead flags, and `MASK_WATER`; show the idle
     // pilot flame when loaded and not firing.
     if ent.e_type == ET_PLAYER
@@ -593,7 +551,7 @@ pub struct EntityFxState {
 
 /// Builds the pseudo [`InterpolatedEntity`] for `cg.predictedPlayerEntity` from `ps`, including
 /// burning timestamps (`cg_players.c:56-63`: `onFireStart` .. `onFireStart + 2000` when nonzero
-/// and not `PW_INVULNERABLE`, #401).
+/// and not `PW_INVULNERABLE`).
 #[must_use]
 pub fn local_player_entity_from_ps(
     ps: &etgold_net::PlayerState,
@@ -1208,7 +1166,7 @@ mod tests {
 
     fn desires_for(ent: &InterpolatedEntity, cg_time: i32) -> Vec<FxDesire> {
         let mut out = Vec::new();
-        entity_fx_desires(ent, cg_time, None, &mut out);
+        entity_fx_desires_full(ent, cg_time, None, None, None, None, &mut out);
         out
     }
 
@@ -1396,7 +1354,7 @@ mod tests {
             s.pos.tr_type = TrajectoryType::Gravity;
         });
         let mut out = Vec::new();
-        entity_fx_desires_with_weap(&grenade, 0, None, Some(&custom), None, &mut out);
+        entity_fx_desires_full(&grenade, 0, None, Some(&custom), None, None, &mut out);
         assert_eq!(kinds(&out), vec![EntityFxKind::Smoking]);
         let Some((kind, color, _, range)) = out[0].light else {
             panic!("expected .weap missileDlight on grenade");
@@ -1434,7 +1392,7 @@ mod tests {
             s.team_num = TEAM_ALLIES;
         });
         let mut out = Vec::new();
-        entity_fx_desires_with_weap(&armed, 5000, None, None, None, &mut out);
+        entity_fx_desires_full(&armed, 5000, None, None, None, None, &mut out);
         assert!(
             out.is_empty(),
             "armed-but-untriggered landmine emits no smoke"
@@ -1451,20 +1409,44 @@ mod tests {
 
         // Within the 1000 ms burst window: emits team-colored MarkerSmoke.
         out.clear();
-        entity_fx_desires_with_weap(&triggered_allied, 5500, None, None, Some(5000), &mut out);
+        entity_fx_desires_full(
+            &triggered_allied,
+            5500,
+            None,
+            None,
+            Some(5000),
+            None,
+            &mut out,
+        );
         assert_eq!(kinds(&out), vec![EntityFxKind::MarkerSmoke]);
         let allied_c = out[0].tint.to_srgba();
         assert!(allied_c.blue > allied_c.red, "allied mine smoke is blue");
 
         out.clear();
-        entity_fx_desires_with_weap(&triggered_axis, 6000, None, None, Some(5000), &mut out);
+        entity_fx_desires_full(
+            &triggered_axis,
+            6000,
+            None,
+            None,
+            Some(5000),
+            None,
+            &mut out,
+        );
         assert_eq!(kinds(&out), vec![EntityFxKind::MarkerSmoke]);
         let axis_c = out[0].tint.to_srgba();
         assert!(axis_c.red > axis_c.blue, "axis mine smoke is red");
 
         // After 1000 ms: warning smoke burst stops.
         out.clear();
-        entity_fx_desires_with_weap(&triggered_allied, 6001, None, None, Some(5000), &mut out);
+        entity_fx_desires_full(
+            &triggered_allied,
+            6001,
+            None,
+            None,
+            Some(5000),
+            None,
+            &mut out,
+        );
         assert!(out.is_empty(), "landmine warning smoke stops after 1 s");
     }
 
@@ -1485,7 +1467,7 @@ mod tests {
 
             // Underwater: bubble trail (`EntityFxKind::Bubbles`).
             let mut sub = Vec::new();
-            entity_fx_desires_with_weap(&moving, 0, Some(&water), None, None, &mut sub);
+            entity_fx_desires_full(&moving, 0, Some(&water), None, None, None, &mut sub);
             assert_eq!(
                 kinds(&sub),
                 vec![EntityFxKind::Bubbles],
@@ -1506,13 +1488,13 @@ mod tests {
             s.pos.tr_type = TrajectoryType::Gravity;
         });
         let mut out = Vec::new();
-        entity_fx_desires_with_weap(&gpg40, 0, None, Some(&rocket_weap), None, &mut out);
+        entity_fx_desires_full(&gpg40, 0, None, Some(&rocket_weap), None, None, &mut out);
         assert_eq!(kinds(&out), vec![EntityFxKind::RocketTrail]);
     }
 
     #[test]
     fn flamethrower_stream_gating_pilot_light_and_local_player_burning() {
-        // #401: underwater, prone-crawling, mounted, and zooming players emit neither flame jet
+        // Underwater, prone-crawling, mounted, and zooming players emit neither flame jet
         // nor firelight; loaded non-firing flamethrower emits an idle pilot flame; a burning
         // local player populates `on_fire_start`/`on_fire_end` for 3P BodyFire/BodySmoke.
         let water = water_clip();
@@ -1580,20 +1562,20 @@ mod tests {
         assert_eq!(local_burning.state.on_fire_start, 1000);
         assert_eq!(local_burning.state.on_fire_end, 3000);
         out.clear();
-        entity_fx_desires(&local_burning, 1500, None, &mut out);
+        entity_fx_desires_full(&local_burning, 1500, None, None, None, None, &mut out);
         assert_eq!(
             kinds(&out),
             vec![EntityFxKind::BodyFire, EntityFxKind::BodySmoke]
         );
         // After 2000 ms burn window ends.
         out.clear();
-        entity_fx_desires(&local_burning, 3001, None, &mut out);
+        entity_fx_desires_full(&local_burning, 3001, None, None, None, None, &mut out);
         assert!(out.is_empty());
         // Spawn-shielded (`PW_INVULNERABLE`) local player does not burn.
         ps.powerups[PW_INVULNERABLE] = 5000;
         let local_invuln = local_player_entity_from_ps(&ps, 1500);
         out.clear();
-        entity_fx_desires(&local_invuln, 1500, None, &mut out);
+        entity_fx_desires_full(&local_invuln, 1500, None, None, None, None, &mut out);
         assert!(out.is_empty());
     }
 }

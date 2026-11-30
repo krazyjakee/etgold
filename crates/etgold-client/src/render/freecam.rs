@@ -161,7 +161,7 @@ fn wrap_delta_deg(delta: f32) -> f32 {
 /// System driving offline free-cam flight and look from the frame's usercmd
 /// ([`InputState::last_user_cmd`], built from the player's binds) and the gameplay view
 /// angles ([`InputState::view_angles_deg`], scaled by the mouse / joystick cvars), gated by
-/// [`freecam_input_active`] and unified with [`crate::input::cursor::CursorGrabPlugin`].
+/// [`freecam_input_active`] and unified with [`crate::input::EtInputPlugin`].
 ///
 /// While [`OfflinePlayer`] runs local `pmove` (`/map`, `/devmap`) the camera belongs to it and
 /// this system only keeps the cursor state.

@@ -500,12 +500,6 @@ fn apply_wizard_profile(cvars: &mut CvarRegistry, identity: &WizardIdentity) {
 }
 
 impl WizardState {
-    /// `true` when an existing identity could be imported and ETGold has no `etkey` yet.
-    #[must_use]
-    pub fn offers_etkey_import(&self) -> bool {
-        self.offers_etkey_import_in(&default_etgold_home_path())
-    }
-
     /// `true` when an existing identity could be imported into `home_path` (no `etkey` there yet).
     #[must_use]
     pub fn offers_etkey_import_in(&self, home_path: &Path) -> bool {
@@ -524,11 +518,6 @@ impl WizardState {
     #[must_use]
     pub fn first_valid_detected(&self) -> Option<&EtDataValidation> {
         self.detected.iter().find(|v| v.is_valid())
-    }
-
-    /// Re-scans all standard OS install locations.
-    pub fn rescan(&mut self) {
-        self.rescan_for_home(&default_etgold_home_path());
     }
 
     /// Re-scans all standard OS install locations using `home_path` for `etkey` & EULA checks.

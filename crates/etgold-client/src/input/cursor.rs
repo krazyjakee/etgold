@@ -110,24 +110,12 @@ pub fn gameplay_cursor_policy_with(
 #[derive(Resource, Debug, Default)]
 pub struct CursorRestart(pub bool);
 
-/// Registers the cursor grab system.
-pub struct CursorGrabPlugin;
-
-impl Plugin for CursorGrabPlugin {
-    fn build(&self, app: &mut App) {
-        app.init_resource::<CursorRestart>().add_systems(
-            PostUpdate,
-            cursor_grab_system.after(crate::bridge::world::sync_live_camera_system),
-        );
-    }
-}
-
 /// `PostUpdate`: locks and hides the cursor whenever gameplay or offline map-explorer input
 /// is captured, and releases it whenever capture ends (menus, Esc menu, console) or the window
 /// loses focus, so UI panels and other applications always get a visible unlocked pointer back.
 /// Regaining focus or changing window mode re-applies the grab.
 #[allow(clippy::too_many_arguments)]
-fn cursor_grab_system(
+pub(super) fn cursor_grab_system(
     state: Res<InputState>,
     settings: Res<InputSettings>,
     mut restart: ResMut<CursorRestart>,

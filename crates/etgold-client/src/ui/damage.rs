@@ -355,10 +355,7 @@ pub fn view_damage_fade(frac: f32) -> f32 {
     1.0 - t * t * (3.0 - 2.0 * t)
 }
 
-fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
-    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
+use crate::render::image_quality::smoothstep;
 
 fn splat_hash(mut x: u32) -> f32 {
     x ^= x >> 16;
@@ -1148,9 +1145,6 @@ fn load_damage_overlay_images_system(
     }
 }
 
-/// `PMF_LIMBO`.
-const PMF_LIMBO: i32 = 0x4000;
-
 /// Blood splats (`CG_DamageBlendBlob`, `cg_bloodDamageBlend` opacity, default off) and the
 /// first-person flames while burning (`CG_DrawFlashFire`: the first second after each
 /// `ps.onFireStart`, pulsing, not in third person or limbo).
@@ -1189,10 +1183,11 @@ fn update_view_overlays_system(
             }
         }
     }
+    let pmf_limbo = etgold_physics::PmFlags::LIMBO.bits() as i32;
     let fire = match (live, session.as_deref()) {
         (Some(f), Some(session)) if in_game => {
             match session.cgame.interpolator.snap().map(|s| &s.player_state) {
-                Some(ps) if !*third_person && ps.pm_flags & PMF_LIMBO == 0 => {
+                Some(ps) if !*third_person && ps.pm_flags & pmf_limbo == 0 => {
                     if ps.on_fire_start <= 0 && state.no_fire_time == f.cg_time_ms {
                         0.0
                     } else {
@@ -1312,8 +1307,10 @@ mod tests {
             None
         );
         assert_eq!(hit_sound(HitKind::Team, 1 | HITSOUNDS_NOTEAMSHOT), None);
-        assert_eq!(HitKind::from_event_parm(2), Some(HitKind::Head));
-        assert_eq!(HitKind::from_event_parm(0), None);
+        assert_eq!(
+            HitKind::from(etgold_cgame::HitEventKind::Head),
+            HitKind::Head
+        );
     }
 
     fn yaw_byte(deg: f32) -> i32 {

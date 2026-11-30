@@ -1,4 +1,4 @@
-//! Visual Lab live custom-map diagnostics (`#187`) shown on the Visual Lab Options screen:
+//! Visual Lab live custom-map diagnostics shown on the Visual Lab Options screen:
 //! detected map traits, a measured before/after frame-time delta ([`FrameTimeDelta`]) and
 //! per-feature bypass / compatibility notes ([`VisualLabFeatureNote`]) for every `r_exp*` feature.
 
@@ -18,7 +18,7 @@ use crate::render::sky::SkyPortalState;
 use crate::vfx::particles::MAX_EXP_COMBAT_DEBRIS;
 use crate::vfx::{WeatherConfig, WeatherKind};
 
-/// Which IBL probe source was generated for the currently loaded map (`#188`).
+/// Which IBL probe source was generated for the currently loaded map.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum IblProbeMode {
     #[default]
@@ -39,14 +39,14 @@ impl IblProbeMode {
 }
 
 /// Frames skipped after Visual Lab state / map / preset changes before frame times are sampled
-/// again, so pipeline compilation and asset upload hitches don't pollute the delta (`#187`).
+/// again, so pipeline compilation and asset upload hitches don't pollute the delta.
 pub const FRAME_DELTA_SETTLE_FRAMES: u32 = 30;
 /// Minimum samples per side before [`FrameTimeDelta`] reports a value.
 pub const FRAME_DELTA_MIN_SAMPLES: u32 = 30;
 /// Exponential moving-average weight of a new frame-time sample.
 const FRAME_DELTA_EMA_ALPHA: f32 = 0.05;
 
-/// Measured before/after frame-time delta (`#187`): `baseline` is sampled while Visual Lab is
+/// Measured before/after frame-time delta: `baseline` is sampled while Visual Lab is
 /// effectively off (master switch off, Classic preset or per-map opt-out), `current` while it is
 /// active. Both reset on map / preset changes so the comparison always refers to the same map
 /// and preset; spikes after toggles are skipped for [`FRAME_DELTA_SETTLE_FRAMES`].
@@ -172,7 +172,7 @@ impl FrameTimeDelta {
     }
 }
 
-/// Status of one Visual Lab feature on the current map (`#187`).
+/// Status of one Visual Lab feature on the current map.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FeatureStatus {
     /// Enabled and running on this map.
@@ -197,7 +197,7 @@ impl FeatureStatus {
     }
 }
 
-/// Bypass / compatibility note for one enabled Visual Lab feature (`#187`).
+/// Bypass / compatibility note for one enabled Visual Lab feature.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VisualLabFeatureNote {
     /// Short feature name.
@@ -222,15 +222,15 @@ impl ReloadOnlySnapshot {
     #[must_use]
     pub const fn from_effective(eff: &EffectiveVisualLab) -> Self {
         Self {
-            multi_scale_normals: eff.multi_scale_normals,
-            patch_subdivisions: eff.patch_subdivisions,
-            pbr_sidecars: eff.pbr_sidecars,
-            water_tessellation: eff.water_tessellation,
+            multi_scale_normals: eff.features.multi_scale_normals,
+            patch_subdivisions: eff.features.patch_subdivisions,
+            pbr_sidecars: eff.features.pbr_sidecars,
+            water_tessellation: eff.features.water_tessellation,
         }
     }
 }
 
-/// Live VRR smart frame pacing telemetry (`#374`) reported by `input::pacing` and surfaced in
+/// Live VRR smart frame pacing telemetry reported by `input::pacing` and surfaced in
 /// the Visual Lab diagnostics panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum VrrBypassReason {
@@ -245,7 +245,7 @@ pub enum VrrBypassReason {
     ExplicitMaxFps,
 }
 
-/// Compact `Copy` snapshot of live VRR pacing state (`#374`).
+/// Compact `Copy` snapshot of live VRR pacing state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct VrrTelemetry {
     /// Whether the automatic VRR low-latency cap is currently active.
@@ -983,7 +983,7 @@ pub fn compute_feature_notes(
     out
 }
 
-/// Live custom-map capability & auto-bypass diagnostics displayed in the Visual Lab UI (`#187`).
+/// Live custom-map capability & auto-bypass diagnostics displayed in the Visual Lab UI.
 #[derive(Resource, Debug, Clone, Default)]
 pub struct VisualLabDiagnostics {
     pub map_name: String,
@@ -1027,7 +1027,7 @@ impl VisualLabDiagnostics {
 }
 
 /// Minimum interval (seconds) between periodic entity-count / feature-note refreshes while
-/// Visual Lab is active and no config/map/runtime resources changed (`#337`). Any state change
+/// Visual Lab is active and no config/map/runtime resources changed. Any state change
 /// still refreshes notes immediately on the same frame.
 const DIAGNOSTICS_NOTES_INTERVAL: f32 = 0.25;
 
@@ -1055,7 +1055,7 @@ impl Default for DiagnosticsTracker {
 }
 
 /// Lightweight per-frame FPS / frame-time EMA smoothing and before/after [`FrameTimeDelta`]
-/// tracking, separated from [`FeatureNoteInputs`] rebuilds (`#337`).
+/// tracking, separated from [`FeatureNoteInputs`] rebuilds.
 fn update_diagnostics_frame_timing(
     dt: f32,
     map_ptr: Option<usize>,
@@ -1099,7 +1099,7 @@ fn update_diagnostics_frame_timing(
 }
 
 /// Updates smoothed FPS / frame-time, the measured Visual Lab frame-time delta, and live
-/// per-feature bypass notes for the Visual Lab Options screen (`#187`).
+/// per-feature bypass notes for the Visual Lab Options screen.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update_visual_lab_diagnostics_system(
     time: Res<Time>,

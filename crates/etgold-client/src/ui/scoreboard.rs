@@ -25,9 +25,7 @@ use crate::ui::state::{PlayerClass, ScoreboardViewModel, Team, UiOverlays, UiScr
 use crate::ui::theme::{
     egui_colors, et_subwindow, et_subwindow_frame, label_quake_colored, quake_colored_layout_job,
 };
-use crate::ui::vfs_assets::{
-    UiVfsImages, class_icon_path, egui_texture, rank_icon_path, team_flag_path,
-};
+use crate::ui::vfs_assets::{UiCoreIcons, UiVfsImages, draw_fitted_icon, fit_icon_size};
 
 /// `CG_ScoresDown_f`: `score` is re-sent once the scores are older than this (seconds).
 pub const SCORE_REQUEST_INTERVAL_SECS: f64 = 2.0;
@@ -188,56 +186,26 @@ pub fn build_score_rows(
 /// egui textures (with natural dimensions) for stock VFS art used by the scoreboard.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SbIcons {
-    axis_flag: Option<(egui::TextureId, egui::Vec2)>,
-    allies_flag: Option<(egui::TextureId, egui::Vec2)>,
-    classes: [Option<(egui::TextureId, egui::Vec2)>; 5],
-    ranks: [Option<(egui::TextureId, egui::Vec2)>; 10],
+    core: UiCoreIcons,
 }
 
 impl SbIcons {
     fn register(contexts: &mut EguiContexts, ui_images: &UiVfsImages) -> Self {
-        let mut out = Self::default();
-        if ui_images.is_empty() {
-            return out;
+        Self {
+            core: UiCoreIcons::register(contexts, ui_images, true),
         }
-        out.axis_flag =
-            team_flag_path(Team::Axis).and_then(|p| egui_texture(contexts, ui_images, p));
-        out.allies_flag =
-            team_flag_path(Team::Allies).and_then(|p| egui_texture(contexts, ui_images, p));
-        for (slot, class) in out.classes.iter_mut().zip(PlayerClass::ALL) {
-            *slot = egui_texture(contexts, ui_images, class_icon_path(class));
-        }
-        for (idx, slot) in out.ranks.iter_mut().enumerate() {
-            let rank = (idx + 1) as u8;
-            *slot = rank_icon_path(rank).and_then(|p| egui_texture(contexts, ui_images, &p));
-        }
-        out
     }
 
     fn flag(&self, team: Team) -> Option<(egui::TextureId, egui::Vec2)> {
-        match team {
-            Team::Axis => self.axis_flag,
-            Team::Allies => self.allies_flag,
-            Team::Spectator => None,
-        }
+        self.core.flag(team)
     }
 
     fn class(&self, class: PlayerClass) -> Option<(egui::TextureId, egui::Vec2)> {
-        let idx = match class {
-            PlayerClass::Soldier => 0,
-            PlayerClass::Medic => 1,
-            PlayerClass::Engineer => 2,
-            PlayerClass::FieldOps => 3,
-            PlayerClass::CovertOps => 4,
-        };
-        self.classes[idx]
+        self.core.class(class)
     }
 
     fn rank(&self, rank: u8) -> Option<(egui::TextureId, egui::Vec2)> {
-        (1..=10)
-            .contains(&rank)
-            .then(|| self.ranks[(rank - 1) as usize])
-            .flatten()
+        self.core.rank(rank)
     }
 }
 
@@ -245,11 +213,7 @@ impl SbIcons {
 /// exact natural aspect ratio (e.g. 2:1 `flag_axis` / `flag_allied` -> 44x22).
 #[must_use]
 pub fn fit_scoreboard_icon_size(natural: egui::Vec2, max_box: egui::Vec2) -> egui::Vec2 {
-    if !natural.x.is_finite() || !natural.y.is_finite() || natural.x <= 0.0 || natural.y <= 0.0 {
-        return max_box;
-    }
-    let scale = (max_box.x / natural.x).min(max_box.y / natural.y);
-    egui::vec2(natural.x * scale, natural.y * scale)
+    fit_icon_size(natural, max_box)
 }
 
 fn icon(
@@ -257,8 +221,7 @@ fn icon(
     tex: (egui::TextureId, egui::Vec2),
     max_box: egui::Vec2,
 ) -> egui::Response {
-    let size = fit_scoreboard_icon_size(tex.1, max_box);
-    ui.add(egui::Image::new(egui::load::SizedTexture::new(tex.0, size)))
+    draw_fitted_icon(ui, tex, max_box)
 }
 
 /// Renders the match Scoreboard (`Tab`) in `UiScreen::InGame`.

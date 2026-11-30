@@ -18,6 +18,9 @@ use bevy::prelude::*;
 use etgold_cgame::cursor_hints::{
     HINT_BUILD, HINT_CONSTRUCTIBLE, HINT_DISARM, HINT_DYNAMITE, HINT_LANDMINE,
 };
+use etgold_cgame::entity_const::{
+    EF_AAGUN_ACTIVE, EF_MG42_ACTIVE, EF_MOUNTEDTANK, EF_ZOOMING, ET_PLAYER,
+};
 use etgold_cgame::{
     CGameOutput, DecalKind as CgDecalKind, InterpolatedEntity, ShotHand, VfxKind, WeaponId,
 };
@@ -29,9 +32,7 @@ use etgold_physics::contents::{
 
 use crate::render::coords::et_angles_to_bevy_quat;
 use crate::render::splash::WaterSplashEvent;
-use crate::render::weapons::{
-    EF_AAGUN_ACTIVE, EF_MG42_ACTIVE, EF_MOUNTEDTANK, EF_ZOOMING, EjectBrassFunc, MuzzleAnchors,
-};
+use crate::render::weapons::{EjectBrassFunc, MuzzleAnchors};
 use crate::vfx::decals::{DecalKind, SpawnDecalEvent};
 use crate::vfx::gore::GoreSettings;
 use crate::vfx::particles::{BrassModel, ExplosionKind, ImpactSurface, SpawnVfxEvent};
@@ -472,7 +473,7 @@ fn shooter_e_flags(ctx: &VfxRouteCtx<'_>, entity_num: i32) -> i32 {
 }
 
 /// [`BrassShot`] for `entity_num`'s shot using an explicit firing hand, event-time weapon, and
-/// `eFlags` (#387, #399, #411). Returns `None` when `EF_ZOOMING` is set or the weapon ejects no
+/// `eFlags`. Returns `None` when `EF_ZOOMING` is set or the weapon ejects no
 /// brass.
 fn brass_shot_for_hand(
     ctx: &VfxRouteCtx<'_>,
@@ -569,7 +570,7 @@ fn brass_shot_for_hand(
         });
     }
     // Stationary MG42, AA gun, and 3P mounted tank MGs hide handheld weapons (`held_weapon_hidden`
-    // / `viewmodel_hidden`) yet still eject belt-fed machinegun brass (#399).
+    // / `viewmodel_hidden`) yet still eject belt-fed machinegun brass.
     let mounted_flags = EF_MG42_ACTIVE | EF_AAGUN_ACTIVE | EF_MOUNTEDTANK;
     if explicit_mounted || base_e_flags & mounted_flags != 0 {
         let (origin, angles, velocity, ent_e_flags) = if entity_num == ctx.local.client_num {
@@ -745,7 +746,6 @@ fn shooter_weapon(ctx: &VfxRouteCtx<'_>, entity_num: i32) -> u16 {
 
 /// Yaw (degrees) of the player standing closest to `origin` (footprint heading).
 fn nearest_player_yaw(ctx: &VfxRouteCtx<'_>, origin: glam::Vec3) -> Option<f32> {
-    const ET_PLAYER: i32 = 1;
     let mut best = (ctx.local.origin.distance_squared(origin), ctx.local.yaw);
     for e in ctx.entities.iter().filter(|e| e.e_type == ET_PLAYER) {
         let d = e.origin.distance_squared(origin);
@@ -817,7 +817,7 @@ pub fn route_cgame_vfx(out: &CGameOutput, ctx: &VfxRouteCtx<'_>, rng: &mut u32) 
             .any(|s| s.distance_squared(p) < 16.0)
     };
 
-    // #387 / #399 / #411: route explicit per-shot presentation records directly using shooter,
+    // Route explicit per-shot presentation records directly using shooter,
     // event-time weapon, firing hand, and `eFlags` (no position-matching guesswork).
     let has_explicit_shots = !out.shots.is_empty();
     let mut explicit_flame_origins: Vec<glam::Vec3> = Vec::new();
@@ -1443,7 +1443,7 @@ mod tests {
 
     #[test]
     fn blast_multipliers_become_world_radii_and_ordnance() {
-        // #270: `1.5` must no longer be read as a 1.5-unit radius (0.45x crush).
+        // `1.5` is a blast multiplier, not a 1.5-unit radius.
         let (kind, radius) = explosion_for_scale(VfxKind::Explosion, 1.5);
         assert_eq!(kind, ExplosionKind::Satchel);
         assert!((radius / 128.0 * kind.scale_factor() - 1.5).abs() < 1e-4);
@@ -1742,7 +1742,7 @@ mod tests {
             third_person_offset: glam::Vec3::ZERO,
         });
 
-        // #387: overlapping shooters at the same origin + consecutive akimbo hands in one frame.
+        // Overlapping shooters at the same origin + consecutive akimbo hands in one frame.
         let mut out = CGameOutput::new();
         out.shots.push(CGameShotEvent {
             shooter_entity_num: 4,
@@ -1827,7 +1827,7 @@ mod tests {
         assert!(local_brass.contains(&et_pos_to_bevy(glam::Vec3::new(5.0, 0.0, 0.0))));
         assert!(local_brass.contains(&et_pos_to_bevy(glam::Vec3::new(-5.0, 0.0, 0.0))));
 
-        // #411: `EF_ZOOMING` suppresses BOTH muzzle flash and brass ejection in routing.rs.
+        // `EF_ZOOMING` suppresses BOTH muzzle flash and brass ejection in routing.rs.
         let mut zoomed_out = CGameOutput::new();
         zoomed_out.shots.push(CGameShotEvent {
             shooter_entity_num: 1,
@@ -1845,7 +1845,7 @@ mod tests {
             zoomed.vfx
         );
 
-        // #399: 1P mounted tank MG passes real `EF_MOUNTEDTANK` flags so `eject_brass` hits the
+        // 1P mounted tank MG passes real `EF_MOUNTEDTANK` flags so `eject_brass` hits the
         // mounted belt-fed `BrassModel::MachineGun` branch in first person.
         let tank_anchors = MuzzleAnchors {
             first_person_brass: Some(FirstPersonBrass {

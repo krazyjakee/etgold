@@ -742,11 +742,7 @@ pub const BUILTIN_ALT_HUDS: &[&str] = &[
         }}]}"#,
 ];
 
-// ---------------------------------------------------------------------------------------------
-// JSON (minimal, dependency-free; enough for cJSON-written HUD files).
-// ---------------------------------------------------------------------------------------------
-
-/// Minimal JSON value.
+/// Minimal JSON value (dependency-free, enough for cJSON-written HUD files).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Json {
     /// `null`.
@@ -1261,10 +1257,6 @@ pub fn parse_huds_json(text: &str, known: &[HudProfile]) -> Result<Vec<HudProfil
     }
     Ok(out)
 }
-
-// ---------------------------------------------------------------------------------------------
-// Bevy integration.
-// ---------------------------------------------------------------------------------------------
 
 /// Binds a `bevy_ui` node (positioned by [`HudAnchor`]) to a HUD component.
 #[derive(Component, Debug, Clone, Copy, PartialEq)]

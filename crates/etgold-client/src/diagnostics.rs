@@ -1,4 +1,4 @@
-//! Diagnostics commands and the in-app updater (#101, #171), after ET:Legacy
+//! Diagnostics commands and the in-app updater, after ET:Legacy
 //! `src/qcommon/common.c` (`Com_VersionInfo_f`, `com_updateavailable`), `qcommon/update.c` and
 //! `src/client/cl_main.c` (`CL_OpenHomePath_f`).
 //!
@@ -15,7 +15,7 @@
 //! - Session safety: nothing is downloaded, applied or prompted while connecting to or playing on
 //!   a server; a running download is cancelled when a match starts. `fs_homepath` (configs,
 //!   profiles, `.pk3` assets) is never touched by an update.
-//! - Render workload (#213): [`RenderWorkloadStats`] counts, every frame, the mesh entities each
+//! - Render workload: [`RenderWorkloadStats`] counts, every frame, the mesh entities each
 //!   active 3D camera and each shadow-casting light view will draw after CPU culling (frustum,
 //!   PVS / [`Visibility`], render layers, `NotShadowCaster`) — the draw calls RenderDoc shows
 //!   before multi-draw-indirect merging — and, from the render world, the draw commands queued
@@ -32,10 +32,6 @@ use crate::config::ConfigState;
 use crate::ui::{ConsoleState, CvarStore, UiScreen};
 
 pub use etgold_update::DEFAULT_REPOSITORY_URL;
-
-// ---------------------------------------------------------------------------------------------
-// Render workload counters (#213)
-// ---------------------------------------------------------------------------------------------
 
 /// One frame's render workload (see the module docs).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -272,10 +268,6 @@ pub const CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// automated headless runs and CI.
 pub const NO_UPDATE_ENV: &str = "ETGOLD_NO_UPDATE";
 
-// ---------------------------------------------------------------------------------------------
-// versionInfo / open_homepath
-// ---------------------------------------------------------------------------------------------
-
 /// `Com_VersionInfo_f` output.
 #[must_use]
 pub fn version_info_lines(gpu: Option<&str>) -> Vec<String> {
@@ -384,7 +376,7 @@ pub fn register_update_cvars(reg: &mut CvarRegistry) {
 
 /// The release repository `com_updatefeed` names: a repository URL
 /// (`https://github.com/owner/repo`, a Gitea rehearsal host or a local test server). Empty
-/// values and the retired `etgold-update.txt` feed URLs (#136) mean the canonical repository;
+/// values and the retired `etgold-update.txt` feed URLs mean the canonical repository;
 /// `.../releases/...` URLs are trimmed to their repository.
 pub fn releases_from_feed(value: &str) -> Result<Releases, String> {
     let value = value.trim().trim_end_matches('/');
@@ -413,10 +405,6 @@ pub fn session_active(screen: UiScreen) -> bool {
         UiScreen::Connecting | UiScreen::Downloading | UiScreen::InGame
     )
 }
-
-// ---------------------------------------------------------------------------------------------
-// Bevy
-// ---------------------------------------------------------------------------------------------
 
 /// The update session: the `etgold-update` worker plus the menu's dialog flags.
 #[derive(Resource)]
@@ -700,7 +688,7 @@ fn update_session_guard_system(screen: Res<State<UiScreen>>, mut state: ResMut<U
 
 /// `--update-dialog <open|download>`: opens the update dialog on the main menu once a check has
 /// finished and, with `download`, starts the offered in-place / installer download, so
-/// clean-homepath screenshot runs can capture the dialog's states (#171). Each step happens once,
+/// clean-homepath screenshot runs can capture the dialog's states. Each step happens once,
 /// so the player can still close the dialog or cancel the download.
 #[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScriptedUpdateDialog {

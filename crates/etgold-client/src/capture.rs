@@ -18,7 +18,7 @@ use crate::ui::menu_backdrop::BackdropLayer;
 use crate::ui::vfs_assets::{UiVfsImages, VfsImageSlot};
 use crate::ui::wizard::WizardIdentity;
 use crate::ui::{
-    ChatChannel, ChatEntry, CvarStore, HudViewModel, JoinFlowState, KillFeedEntry, LimboViewModel,
+    ChatChannel, ChatEntry, CvarStore, HudViewModel, JoinFlowState, LimboViewModel,
     MapExplorerState, MapMarker, MapMarkerKind, ModCompatibility, PlayerClass, ScoreboardPlayer,
     ScoreboardViewModel, ServerBrowserState, ServerEntry, SpawnPointPin, Team, UiOverlays,
     UiScreen, WizardState,
@@ -247,12 +247,6 @@ fn populate_sample_hud(hud: &mut HudViewModel) {
     hud.feedback.free_spectating = false;
     hud.feedback.time_limit_ms = 1_800_000;
     hud.feedback.level_elapsed_ms = 412_000;
-    hud.kill_feed.push(KillFeedEntry {
-        attacker: "^1Hans".to_owned(),
-        victim: "^4Miller".to_owned(),
-        weapon: "MP40".to_owned(),
-        ttl_secs: 8.0,
-    });
     hud.chat_log.push(ChatEntry {
         channel: ChatChannel::Team,
         sender: "^1Klara".to_owned(),

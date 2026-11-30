@@ -13,12 +13,11 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use etgold_bsp::{BspMap, FaceType, TessellatedPatch};
+use etgold_physics::contents::{CONTENTS_FOG, SURF_NODRAW, SURF_NOIMPACT, SURF_NOMARKS, SURF_SKY};
 use glam::{Vec2, Vec3};
 
 /// `SURF_SKY | SURF_NOIMPACT | SURF_NOMARKS | SURF_NODRAW`: surfaces that never take marks.
-const NO_MARK_SURFACES: i32 = 0x4 | 0x10 | 0x20 | 0x80;
-/// `CONTENTS_FOG` (fog volume brushes).
-const CONTENTS_FOG: i32 = 0x40;
+const NO_MARK_SURFACES: u32 = SURF_SKY | SURF_NOIMPACT | SURF_NOMARKS | SURF_NODRAW;
 /// Patch subdivisions used for mark projection (matches the render tessellation density).
 const PATCH_SUBDIVISIONS: usize = 6;
 /// Fragment triangle budget per mark (`MAX_DECAL_VERTS` style bound).
@@ -64,7 +63,7 @@ pub struct MarkProjector {
 impl MarkProjector {
     /// Projector for a mark of `radius` at `origin` facing `normal`, spun `rotation` radians.
     ///
-    /// Returns `None` when any input is non-finite or `radius <= 0.0` (#361).
+    /// Returns `None` when any input is non-finite or `radius <= 0.0`.
     #[must_use]
     pub fn new(origin: Vec3, normal: Vec3, radius: f32, rotation: f32) -> Option<Self> {
         if !origin.is_finite()
@@ -311,8 +310,8 @@ pub fn project_mark(bsp: &BspMap, patches: &mut PatchCache, proj: &MarkProjector
         if let Some(shader) = usize::try_from(face.shader_num)
             .ok()
             .and_then(|s| bsp.shaders.get(s))
-            && (shader.surface_flags & NO_MARK_SURFACES != 0
-                || shader.content_flags & CONTENTS_FOG != 0)
+            && ((shader.surface_flags as u32) & NO_MARK_SURFACES != 0
+                || (shader.content_flags as u32) & CONTENTS_FOG != 0)
         {
             continue;
         }

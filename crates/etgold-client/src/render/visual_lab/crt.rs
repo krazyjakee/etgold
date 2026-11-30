@@ -90,16 +90,6 @@ fn crt_monitor_from_effective(eff: EffectiveVisualLab) -> Option<CrtMonitor> {
     })
 }
 
-/// Resolves the [`CrtMonitor`] settings a camera should carry this frame (`None` = off).
-#[must_use]
-pub fn crt_monitor_for(
-    config: &VisualLabConfig,
-    settings: &RenderSettings,
-    map_name: Option<&str>,
-) -> Option<CrtMonitor> {
-    crt_monitor_from_effective(config.effective(settings.preset, map_name))
-}
-
 /// Attaches, updates, or removes [`CrtMonitor`] on the main 3D camera.
 #[allow(clippy::type_complexity)]
 pub fn sync_crt_monitor_system(

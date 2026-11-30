@@ -1,5 +1,4 @@
-//! Bevy 0.20 bridge for `.md3`/`.mdc` props/weapons and `.mdm`/`.mdx` skeletal characters
-//! (Issues #24, #25, #81, #82).
+//! Bevy 0.20 bridge for `.md3`/`.mdc` props/weapons and `.mdm`/`.mdx` skeletal characters.
 //!
 //! Converts native id Tech 3 Z-up [`EvaluatedMesh`] and [`TagTransform`] outputs from
 //! `etgold-models` into Bevy Y-up [`Mesh`] and [`Transform`] instances so characters,
@@ -16,7 +15,7 @@ use etgold_shader::ShaderLibrary;
 use etgold_vfs::Vfs;
 
 use crate::render::bsp_loader::{
-    StagedImages, TextureCache, build_model_shader_material, load_shader_textures,
+    MapVfsResource, StagedImages, TextureCache, build_model_shader_material, load_shader_textures,
 };
 use crate::render::coords::{et_to_bevy_normal, et_to_bevy_pos};
 use crate::render::lighting::{LightgridLit, LightgridTemplate, multiply_srgb_colors};
@@ -24,25 +23,9 @@ use crate::render::material::{
     LightgridVariantKey, ModelMaterialCache, Q3_FLAG_BAKED_LIGHT, Q3_FLAG_ET_GAMMA_LIGHT,
     Q3_FLAG_FULLBRIGHT, Q3_FLAG_IS_EMISSIVE, Q3_FLAG_VERTEX_LIGHT, Q3EnhancedMaterial,
     Q3LightingModel, Q3MaterialAnimations, Q3MaterialBuildInputs, build_q3_enhanced_material,
-    lighting_model, map_alpha_mode, map_cull_mode, plain_q3_material,
+    lighting_model, plain_q3_material,
 };
 use crate::render::presets::RenderSettings;
-
-/// Asset access shared by legacy [`StandardMaterial`]-only model spawners (e.g. `render::weapons`).
-pub struct ModelAssetCtx<'a> {
-    /// Mesh assets.
-    pub meshes: &'a mut Assets<Mesh>,
-    /// Material assets.
-    pub materials: &'a mut Assets<StandardMaterial>,
-    /// Image assets.
-    pub images: &'a mut Assets<Image>,
-    /// Diffuse texture cache.
-    pub textures: &'a mut TextureCache,
-    /// Mounted VFS (`None` before a game directory is configured).
-    pub vfs: Option<&'a Vfs>,
-    /// Parsed shader scripts (resolves shader names to their first stage image).
-    pub shaders: Option<&'a ShaderLibrary>,
-}
 
 /// Full asset context for model spawners supporting [`Q3EnhancedMaterial`] for scripted model
 /// `.shader` definitions (`blendFunc add`, `blendFunc blend`, `tcMod`, `rgbGen`, `animMap`) and
@@ -66,11 +49,60 @@ pub struct Q3ModelAssetCtx<'a> {
     pub shaders: Option<&'a ShaderLibrary>,
     /// Active visual quality preset and exposure settings.
     pub settings: &'a RenderSettings,
-    /// Shared model material templates and lightgrid variants (#206). `Some`: every surface
+    /// Shared model material templates and lightgrid variants. `Some`: every surface
     /// shader resolves to one shared template handle (never mutate it; lightgrid tinting swaps
     /// in [`ModelMaterialCache`] variants). `None`: each call builds a fresh, caller-owned
     /// material (the first-person viewmodel tints its own materials in place).
     pub material_cache: Option<&'a mut ModelMaterialCache>,
+}
+
+/// Bundled Bevy asset and resource parameters for constructing a [`Q3ModelAssetCtx`].
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct Q3ModelAssetParams<'w> {
+    /// Mesh assets.
+    pub meshes: ResMut<'w, Assets<Mesh>>,
+    /// Fallback [`StandardMaterial`] assets.
+    pub materials: ResMut<'w, Assets<StandardMaterial>>,
+    /// Enhanced Q3 shader material assets.
+    pub q3_materials: ResMut<'w, Assets<Q3EnhancedMaterial>>,
+    /// Registry of animated `Q3EnhancedMaterial` shaders.
+    pub material_animations: ResMut<'w, Q3MaterialAnimations>,
+    /// Image assets.
+    pub images: ResMut<'w, Assets<Image>>,
+    /// Diffuse texture cache.
+    pub textures: ResMut<'w, TextureCache>,
+    /// Active visual quality preset and exposure settings.
+    pub settings: Res<'w, RenderSettings>,
+    /// Optional shared model material template/variant cache.
+    pub material_cache: Option<ResMut<'w, ModelMaterialCache>>,
+}
+
+impl Q3ModelAssetParams<'_> {
+    /// Builds a [`Q3ModelAssetCtx`] borrowing these resources alongside an optional VFS & shader
+    /// library (using the shared [`ModelMaterialCache`] when present).
+    pub fn ctx<'a>(
+        &'a mut self,
+        vfs: Option<&'a Vfs>,
+        shaders: Option<&'a ShaderLibrary>,
+    ) -> Q3ModelAssetCtx<'a> {
+        Q3ModelAssetCtx {
+            meshes: &mut self.meshes,
+            materials: &mut self.materials,
+            q3_materials: &mut self.q3_materials,
+            material_animations: &mut self.material_animations,
+            images: &mut self.images,
+            textures: &mut self.textures,
+            vfs,
+            shaders,
+            settings: &self.settings,
+            material_cache: self.material_cache.as_deref_mut(),
+        }
+    }
+
+    /// Builds a [`Q3ModelAssetCtx`] borrowing these resources alongside a [`MapVfsResource`].
+    pub fn ctx_for_map_vfs<'a>(&'a mut self, vfs: &'a MapVfsResource) -> Q3ModelAssetCtx<'a> {
+        self.ctx(Some(&*vfs.vfs), Some(&*vfs.shaders))
+    }
 }
 
 /// Material handle for a dynamic or static model surface.
@@ -116,7 +148,7 @@ impl ModelMaterial {
         }
     }
 
-    /// Shared [`ModelMaterialCache`] lightgrid variant of this template (#206): `q3_key` (flat
+    /// Shared [`ModelMaterialCache`] lightgrid variant of this template: `q3_key` (flat
     /// or Visual Lab directional) for [`Q3EnhancedMaterial`]s, `flat_key` for
     /// [`StandardMaterial`]s (flat tint only). Templates that do not receive lightgrid lighting
     /// are returned unchanged, so identical models in the same lightgrid bucket share handles.
@@ -161,7 +193,7 @@ impl ModelMaterial {
         }
     }
 
-    /// Applies either flat lightgrid tint or directional lightgrid shading (`#189`) to this
+    /// Applies either flat lightgrid tint or directional lightgrid shading to this
     /// (caller-owned, uncached, [`Self::make_lightgrid_only`]) material in place.
     pub fn apply_lightgrid(
         &self,
@@ -252,7 +284,7 @@ impl ModelMaterial {
     /// Spawns a child mesh entity with this (shared template) material under `parent`. With
     /// `lightgrid`, the child carries a [`LightgridTemplate`] and its material handle is swapped
     /// for the [`ModelMaterialCache`] variant of the lightgrid bucket sampled once at the nearest
-    /// ancestor carrying [`LightgridLit`] (#206).
+    /// ancestor carrying [`LightgridLit`].
     pub fn spawn_lightgrid_child(
         &self,
         commands: &mut Commands,
@@ -273,31 +305,8 @@ impl ModelMaterial {
     }
 }
 
-/// Resolve a model shader / skin entry to a diffuse texture path: the first image stage of a
-/// scripted shader, or the name itself (implicit texture). `None` for `nodraw` shaders.
-#[must_use]
-pub fn resolve_model_texture(shaders: Option<&ShaderLibrary>, shader: &str) -> Option<String> {
-    let shader = shader.trim();
-    if shader.is_empty() {
-        return None;
-    }
-    if let Some(def) = shaders.and_then(|lib| lib.get(shader)) {
-        if def.is_nodraw() {
-            return None;
-        }
-        if let Some(tex) = def
-            .stages
-            .iter()
-            .find_map(|stage| stage.map.as_ref().and_then(|m| m.primary_texture()))
-        {
-            return Some(tex.to_owned());
-        }
-    }
-    Some(shader.to_owned())
-}
-
 /// Alpha/cull state for an unscripted model surface based on whether its decoded diffuse texture
-/// carries any non-opaque pixels (`alpha < 255`, #354).
+/// carries any non-opaque pixels (`alpha < 255`).
 const fn unscripted_model_alpha_cull(has_alpha: bool) -> (AlphaMode, Option<Face>, bool) {
     if has_alpha {
         (AlphaMode::Mask(0.5), None, true)
@@ -306,58 +315,14 @@ const fn unscripted_model_alpha_cull(has_alpha: bool) -> (AlphaMode, Option<Face
     }
 }
 
-/// Material for a model surface shader in legacy [`StandardMaterial`] pipelines (`None` for
-/// `nodraw`), honouring Q3 shader blend/cull/fullbright directives when present in `ShaderLibrary`.
-pub fn model_material(
-    ctx: &mut ModelAssetCtx<'_>,
-    shader: &str,
-) -> Option<Handle<StandardMaterial>> {
-    let texture = resolve_model_texture(ctx.shaders, shader)?;
-    let (base_color_texture, has_alpha) = match ctx.vfs {
-        Some(vfs) => {
-            let (handle, has_alpha) = ctx
-                .textures
-                .load_diffuse_with_alpha(vfs, ctx.images, &texture, false);
-            (Some(handle), has_alpha)
-        }
-        None => (None, false),
-    };
-    let def = ctx.shaders.and_then(|lib| lib.get(shader.trim()));
-    let (alpha_mode, cull_mode, double_sided, unlit, base_color) = if let Some(def) = def {
-        let alpha_mode = map_alpha_mode(def);
-        let (cull_mode, double_sided) = map_cull_mode(def.cull);
-        let unlit = alpha_mode == AlphaMode::Add
-            || matches!(lighting_model(def, false), Q3LightingModel::Fullbright);
-        let base_color = if def.pbr_hint.is_glass {
-            Color::srgba(0.92, 0.96, 1.0, 0.38)
-        } else {
-            Color::WHITE
-        };
-        (alpha_mode, cull_mode, double_sided, unlit, base_color)
-    } else {
-        let (alpha_mode, cull_mode, double_sided) = unscripted_model_alpha_cull(has_alpha);
-        (alpha_mode, cull_mode, double_sided, false, Color::WHITE)
-    };
-    Some(ctx.materials.add(StandardMaterial {
-        base_color,
-        base_color_texture,
-        alpha_mode,
-        cull_mode,
-        double_sided,
-        unlit,
-        perceptual_roughness: 0.85,
-        ..default()
-    }))
-}
-
 /// Build a [`ModelMaterial`] for a model surface shader, routing surfaces whose shader exists in
 /// [`ShaderLibrary`] through [`Q3EnhancedMaterial`] (additive muzzle flashes/glows, blend
 /// glass/visors, `tcMod`, `rgbGen`, `animMap`) and bare unscripted textures through a neutral
 /// [`plain_q3_material`] (shaded like a plain [`StandardMaterial`], plus the Classic preset's
-/// in-shader SDR grading, #208). `None` for `nodraw`.
+/// in-shader SDR grading). `None` for `nodraw`.
 ///
 /// With [`Q3ModelAssetCtx::material_cache`], the material is built once per shader name and
-/// the shared template handle is returned on every later call (#206).
+/// the shared template handle is returned on every later call.
 pub fn model_material_q3(ctx: &mut Q3ModelAssetCtx<'_>, shader: &str) -> Option<ModelMaterial> {
     let shader_trimmed = shader.trim();
     if shader_trimmed.is_empty() {
@@ -381,7 +346,7 @@ pub fn model_material_q3(ctx: &mut Q3ModelAssetCtx<'_>, shader: &str) -> Option<
     Some(material)
 }
 
-/// Decodes (on a background map-load worker, #211) every texture [`model_material_q3`] would
+/// Decodes (on a background map-load worker) every texture [`model_material_q3`] would
 /// load for the model surface `shader`, into `textures` / `images`.
 pub fn prewarm_model_shader_textures(
     shader: &str,
@@ -444,7 +409,7 @@ fn build_model_material_q3(
         // vertex colours (`Mesh::ATTRIBUTE_COLOR` is absent/white): switch every `VertexLight`
         // shader (`implicitMap`, `rgbGen vertex`, `rgbGen exactVertex`, e.g. `c_box_allied`,
         // `blitz_sd_arches`, `jagdpanther_additions_des_s`) to real-time + BSP lightgrid lighting
-        // rather than unlit fullbright vertex light (#317).
+        // rather than unlit fullbright vertex light.
         if let Some(mut mat) = ctx.q3_materials.get_mut(&handle) {
             mat.extension.params.exp_info.z |= super::material::Q3_META_IS_DYNAMIC_MODEL;
             // Dynamic models are never static architectural POM walls.
@@ -488,7 +453,7 @@ fn build_model_material_q3(
 
 /// Shared flat-coloured model material (e.g. the per-team player capsule fallback): a
 /// [`plain_q3_material`] of `base`, so it receives the Classic preset's in-shader SDR grading
-/// (#208), cached under `key` in [`Q3ModelAssetCtx::material_cache`] when present (#206).
+///, cached under `key` in [`Q3ModelAssetCtx::material_cache`] when present.
 pub fn plain_model_material(
     ctx: &mut Q3ModelAssetCtx<'_>,
     key: &str,
@@ -506,31 +471,6 @@ pub fn plain_model_material(
         cache.insert_q3_template(key, handle.clone());
     }
     ModelMaterial::Enhanced(handle)
-}
-
-/// Static meshes + materials for every drawable surface of `model` at `frame`, applying an
-/// optional `.skin` (`customSkin`) override.
-pub fn md3_parts(
-    model: &Md3Model,
-    frame: usize,
-    skin: Option<&SkinMapping>,
-    ctx: &mut ModelAssetCtx<'_>,
-) -> Vec<(Handle<Mesh>, Handle<StandardMaterial>)> {
-    let mut parts = Vec::new();
-    for idx in 0..model.surfaces.len() {
-        let frame = frame.min(model.surfaces[idx].num_frames.saturating_sub(1));
-        let Ok(eval) = model.evaluate_surface(idx, frame, frame, 0.0) else {
-            continue;
-        };
-        let Some(material) = model
-            .resolve_shader(idx, skin)
-            .and_then(|shader| model_material(ctx, shader))
-        else {
-            continue;
-        };
-        parts.push((ctx.meshes.add(evaluated_mesh_to_bevy_mesh(&eval)), material));
-    }
-    parts
 }
 
 /// Static meshes + [`ModelMaterial`]s for every drawable surface of `model` at `frame`, routing
@@ -602,7 +542,7 @@ pub fn tag_model_deform_entity(
     }
 }
 
-/// Registers CPU `deformVertexes` (#283) for a model surface mesh whose shader animates its
+/// Registers CPU `deformVertexes` for a model surface mesh whose shader animates its
 /// vertices (e.g. `models/mapobjects/cmarker/cflag_*` checkpoint flags).
 fn register_model_deform(
     ctx: &mut Q3ModelAssetCtx<'_>,
@@ -658,7 +598,7 @@ pub fn mds_parts_q3(
 }
 
 /// Debug placeholder (a small magenta cube) for models that failed to load: the single shared
-/// [`ModelMaterialCache::placeholder`] when the context carries the cache (#206).
+/// [`ModelMaterialCache::placeholder`] when the context carries the cache.
 pub fn missing_model_placeholder(
     ctx: &mut Q3ModelAssetCtx<'_>,
 ) -> (Handle<Mesh>, Handle<StandardMaterial>) {
@@ -681,7 +621,7 @@ pub fn et_axis_to_bevy_rotation(axis: glam::Mat3) -> Quat {
 /// Bevy local scale for an ET model-space scale (`modelscale_vec`, X/Y/Z in Z-up space).
 ///
 /// Non-finite or near-zero (`< 1e-4`) components fall back to `1.0` so untrusted server/model
-/// scales never produce singular or NaN transforms (#361).
+/// scales never produce singular or NaN transforms.
 #[must_use]
 pub fn et_scale_to_bevy(scale: glam::Vec3) -> Vec3 {
     let sanitize = |v: f32| {
@@ -1193,7 +1133,7 @@ mod tests {
         assert!(model_material_q3(&mut ctx, "models/common/nodraw").is_none());
 
         // Unscripted bare texture -> neutral plain Q3 material (StandardMaterial look plus SDR
-        // grading) receiving lightgrid; opaque back-face culled without alpha pixels (#354).
+        // grading) receiving lightgrid; opaque back-face culled without alpha pixels.
         let bare = model_material_q3(&mut ctx, "models/props/crate.tga").expect("bare");
         match &bare {
             ModelMaterial::Enhanced(h) => {
@@ -1384,30 +1324,6 @@ mod tests {
             assert_eq!(cutout_mat.base.alpha_mode, AlphaMode::Mask(0.5));
             assert_eq!(cutout_mat.base.cull_mode, None);
             assert!(cutout_mat.base.double_sided);
-        }
-
-        {
-            let mut ctx = ModelAssetCtx {
-                meshes: &mut meshes,
-                materials: &mut std_mats,
-                images: &mut images,
-                textures: &mut textures,
-                vfs: Some(&vfs),
-                shaders: None,
-            };
-            let opaque_std =
-                model_material(&mut ctx, "models/props/opaque_crate").expect("opaque std");
-            let opaque_mat = ctx.materials.get(&opaque_std).expect("opaque std mat");
-            assert_eq!(opaque_mat.alpha_mode, AlphaMode::Opaque);
-            assert_eq!(opaque_mat.cull_mode, Some(Face::Back));
-            assert!(!opaque_mat.double_sided);
-
-            let cutout_std =
-                model_material(&mut ctx, "models/props/leaf_cutout").expect("cutout std");
-            let cutout_mat = ctx.materials.get(&cutout_std).expect("cutout std mat");
-            assert_eq!(cutout_mat.alpha_mode, AlphaMode::Mask(0.5));
-            assert_eq!(cutout_mat.cull_mode, None);
-            assert!(cutout_mat.double_sided);
         }
 
         let _ = std::fs::remove_dir_all(&root);

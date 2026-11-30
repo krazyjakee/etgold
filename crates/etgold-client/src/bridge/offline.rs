@@ -26,10 +26,11 @@ use etgold_physics::{
     PmType, PmoveConfig, PmovePlayerState, STAND_MAXS, STAND_MINS, STAND_VIEWHEIGHT, angle_vectors,
     pmove,
 };
+use etgold_vfs::normalize_map_name;
 use tracing::{info, warn};
 
 use super::ClientGameSession;
-use super::net_loop::{LinkPhase, LiveFrame, normalize_map_name};
+use super::net_loop::{LinkPhase, LiveFrame};
 use crate::audio::{PlaySoundEvent, play_sound_from_cgame};
 use crate::cmd::{CmdContext, CommandRegistry};
 use crate::demo_play::DemoPlayback;

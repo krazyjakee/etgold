@@ -678,18 +678,6 @@ pub fn sync_hud_head_portrait_node_system(
     }
 }
 
-/// Bevy plugin for the 3D HUD character head portrait (#317).
-pub struct HudHeadPlugin;
-
-impl Plugin for HudHeadPlugin {
-    fn build(&self, app: &mut App) {
-        app.init_resource::<HudHeadPreview>().add_systems(
-            Update,
-            (sync_hud_head_system, sync_hud_head_portrait_node_system).chain(),
-        );
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

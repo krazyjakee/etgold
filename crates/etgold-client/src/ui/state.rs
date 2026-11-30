@@ -373,19 +373,6 @@ impl Default for CrosshairConfig {
     }
 }
 
-/// Single entry in the top-right combat kill feed.
-#[derive(Debug, Clone, PartialEq)]
-pub struct KillFeedEntry {
-    /// Attacker name (may contain Quake `^0`–`^z` color codes).
-    pub attacker: String,
-    /// Victim name (may contain Quake `^0`–`^z` color codes).
-    pub victim: String,
-    /// Weapon / cause label (e.g. `"MP40"`, `"Headshot"`, `"Artillery"`).
-    pub weapon: String,
-    /// Remaining display lifetime in seconds.
-    pub ttl_secs: f32,
-}
-
 /// Single entry in the in-game chat log.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChatEntry {
@@ -423,19 +410,6 @@ pub enum HitKind {
     Head,
     /// `HIT_BODYSHOT = 3`.
     Body,
-}
-
-impl HitKind {
-    /// Decodes the `EV_PLAYER_HIT` `eventParm` (`HIT_NONE` and unknown values = `None`).
-    #[must_use]
-    pub const fn from_event_parm(parm: i32) -> Option<Self> {
-        match parm {
-            1 => Some(Self::Team),
-            2 => Some(Self::Head),
-            3 => Some(Self::Body),
-            _ => None,
-        }
-    }
 }
 
 impl From<etgold_cgame::HitEventKind> for HitKind {
@@ -665,8 +639,6 @@ pub struct HudViewModel {
     pub crosshair: CrosshairConfig,
     /// Additional dynamic spread offset in pixels.
     pub spread_px: f32,
-    /// Recent kill feed entries (newest last).
-    pub kill_feed: Vec<KillFeedEntry>,
     /// Center-print announcement banner text.
     pub center_print: Option<String>,
     /// Remaining duration for the center-print banner.
@@ -710,7 +682,6 @@ impl Default for HudViewModel {
             objective_summary: String::new(),
             crosshair: CrosshairConfig::default(),
             spread_px: 0.0,
-            kill_feed: Vec::new(),
             center_print: None,
             center_print_ttl: 0.0,
             chat_log: Vec::new(),
@@ -888,34 +859,6 @@ pub struct ScoreboardViewModel {
     pub show_end_round_awards: bool,
     /// End-of-round awards list.
     pub awards: Vec<RoundAward>,
-}
-
-/// Single squadmate row in the Fireteam HUD overlay.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FireteamMember {
-    /// Player name (Quake color codes supported).
-    pub name: String,
-    /// Player class.
-    pub class: PlayerClass,
-    /// Current health points (`<= 0` indicates downed/dead).
-    pub health: i32,
-    /// Maximum health points.
-    pub max_health: i32,
-    /// Named map callout / sector (e.g. `"Old City"`, `"Oasis Pump"`).
-    pub location: String,
-    /// Whether this member is the fireteam leader.
-    pub is_leader: bool,
-}
-
-/// Decoupled Fireteam squad view-model.
-#[derive(Resource, Debug, Clone, Default)]
-pub struct FireteamViewModel {
-    /// Whether the local player currently belongs to a fireteam.
-    pub in_fireteam: bool,
-    /// Fireteam callsign (e.g. `"Alpha"`, `"Bravo"`).
-    pub fireteam_name: String,
-    /// Live squadmates in the fireteam.
-    pub members: Vec<FireteamMember>,
 }
 
 /// Mod compatibility classification for a discovered server.

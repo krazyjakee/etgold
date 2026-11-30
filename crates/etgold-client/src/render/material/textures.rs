@@ -10,9 +10,9 @@ use etgold_shader::MaterialClass;
 use crate::render::image_quality::mip_chain_total_bytes;
 
 /// Precomputed multi-scale luminance pyramid (fine, medium, broad) used to derive tangent-space
-/// normal maps, normalized height maps, local-contrast roughness maps, and cavity AO without
+/// normal maps, normalized height maps, and local-contrast ORM roughness/cavity-AO maps without
 /// repeating the blur passes.
-struct MultiscaleLuma {
+pub(crate) struct MultiscaleLuma {
     width: u32,
     height: u32,
     luma: Vec<f32>,
@@ -21,7 +21,7 @@ struct MultiscaleLuma {
 }
 
 impl MultiscaleLuma {
-    fn from_diffuse(diffuse: &image::RgbaImage) -> Self {
+    pub(crate) fn from_diffuse(diffuse: &image::RgbaImage) -> Self {
         const MAX_DIM: u32 = 512;
         let resized;
         let src = if diffuse.width() > MAX_DIM || diffuse.height() > MAX_DIM {
@@ -49,7 +49,7 @@ impl MultiscaleLuma {
         }
     }
 
-    fn height_map(&self) -> Image {
+    pub(crate) fn height_map(&self) -> Image {
         let len = (self.width as usize) * (self.height as usize);
         let mut height_buf = vec![0.0_f32; len];
         let mut min_h = f32::INFINITY;
@@ -83,8 +83,8 @@ impl MultiscaleLuma {
         )
     }
 
-    /// Tangent-space RGBA8 normal pixels allocated with room for the full mip chain (#211).
-    fn normal_rgba(&self, strength: f32) -> (u32, u32, Vec<u8>) {
+    /// Tangent-space RGBA8 normal pixels allocated with room for the full mip chain.
+    pub(crate) fn normal_rgba(&self, strength: f32) -> (u32, u32, Vec<u8>) {
         let w = self.width as usize;
         let h = self.height as usize;
         let scale = strength.max(0.0);
@@ -141,21 +141,10 @@ impl MultiscaleLuma {
         (self.width, self.height, normal_bytes)
     }
 
-    fn normal_map(&self) -> Image {
-        let (width, height, normal_bytes) = self.normal_rgba(1.0);
-        single_level_image(
-            width,
-            height,
-            normal_bytes,
-            TextureFormat::Rgba8Unorm,
-            "q3_multiscale_normal",
-        )
-    }
-
     /// Procedural glTF ORM pixels (`R = cavity AO`, `G = roughness`, `B = metallic`, `A = 255`)
     /// derived from local contrast/edge variance and broad-vs-fine luminance dips, bounded to the
     /// physical roughness range of `class`.
-    fn roughness_orm_rgba(
+    pub(crate) fn roughness_orm_rgba(
         &self,
         base_roughness: f32,
         metallic: f32,
@@ -230,17 +219,6 @@ impl MultiscaleLuma {
             }
         }
         (self.width, self.height, out)
-    }
-
-    /// Indirect cavity ambient occlusion (`R8Unorm`) inferred from broad-vs-fine luminance dips.
-    #[allow(dead_code)]
-    fn cavity_ao_r8(&self, strength: f32) -> (u32, u32, Vec<u8>) {
-        let len = (self.width as usize) * (self.height as usize);
-        let mut ao = vec![255_u8; len];
-        for i in 0..len {
-            ao[i] = cavity_ao_byte(self.luma[i], self.med[i], self.broad[i], strength);
-        }
-        (self.width, self.height, ao)
     }
 }
 
@@ -364,49 +342,33 @@ fn box_blur_wrap(input: &[f32], w: usize, h: usize, radius: usize) -> Vec<f32> {
 }
 
 /// Generates a multi-scale Gaussian procedural tangent-space normal map AND normalized height map
-/// from `diffuse` (`#193`).
+/// from `diffuse`.
 ///
 /// Automatically downscales inputs larger than `512px` before processing so high-res custom maps
 /// never blow past map-load time budgets.
 #[must_use]
 pub fn generate_multiscale_normal_and_height_map(diffuse: &image::RgbaImage) -> (Image, Image) {
     let pyramid = MultiscaleLuma::from_diffuse(diffuse);
-    (pyramid.normal_map(), pyramid.height_map())
+    let (width, height, normal_bytes) = pyramid.normal_rgba(1.0);
+    let normal = single_level_image(
+        width,
+        height,
+        normal_bytes,
+        TextureFormat::Rgba8Unorm,
+        "q3_multiscale_normal",
+    );
+    (normal, pyramid.height_map())
 }
 
-/// Generates only the multi-scale procedural tangent-space normal map from `diffuse` (`#193`),
-/// skipping height-map normalization and allocation when POM height data is not needed.
-#[must_use]
-pub fn generate_multiscale_normal_map(diffuse: &image::RgbaImage) -> Image {
-    MultiscaleLuma::from_diffuse(diffuse).normal_map()
-}
-
-/// Generates only the multi-scale normalized `R8Unorm` height map from `diffuse` (`#193`),
+/// Generates only the multi-scale normalized `R8Unorm` height map from `diffuse`,
 /// skipping normal-map gradient computation and allocation when only POM height data is needed.
 #[must_use]
 pub fn generate_multiscale_height_map(diffuse: &image::RgbaImage) -> Image {
     MultiscaleLuma::from_diffuse(diffuse).height_map()
 }
 
-/// Generate a CPU procedural tangent-space normal map from a diffuse [`image::RgbaImage`]
-/// using the multi-scale gradient pyramid (`MultiscaleLuma`) with default generic strength.
-///
-/// Output format is linear `TextureFormat::Rgba8Unorm` (OpenGL/Bevy `+Y` up normal convention)
-/// with repeating linear filtering.
-#[must_use]
-pub fn generate_procedural_normal_map(diffuse: &image::RgbaImage) -> Image {
-    let (width, height, out) = procedural_normal_rgba(diffuse, MaterialClass::Generic);
-    single_level_image(
-        width,
-        height,
-        out,
-        TextureFormat::Rgba8Unorm,
-        "q3_procedural_normal",
-    )
-}
-
 /// Multi-scale procedural tangent-space normal pixels scaled by [`MaterialClass::normal_strength`]:
-/// `(width, height, RGBA8 level 0)`, allocated with room for the full mip chain (#211, #15).
+/// `(width, height, RGBA8 level 0)`, allocated with room for the full mip chain.
 #[must_use]
 pub fn procedural_normal_rgba(
     diffuse: &image::RgbaImage,
@@ -415,29 +377,9 @@ pub fn procedural_normal_rgba(
     MultiscaleLuma::from_diffuse(diffuse).normal_rgba(class.normal_strength())
 }
 
-/// Generate a procedural glTF/Bevy-compatible ORM metallic-roughness map (`R = cavity AO`,
-/// `G = roughness`, `B = metallic`) derived from multi-scale local contrast/edge variance and
-/// a base [`etgold_shader::PbrSurfaceHint`].
-#[must_use]
-pub fn generate_procedural_roughness_map(
-    diffuse: &image::RgbaImage,
-    base_roughness: f32,
-    metallic: f32,
-) -> Image {
-    let (width, height, out) =
-        procedural_roughness_rgba(diffuse, base_roughness, metallic, MaterialClass::Generic);
-    single_level_image(
-        width,
-        height,
-        out,
-        TextureFormat::Rgba8Unorm,
-        "q3_procedural_roughness",
-    )
-}
-
-/// Pixels of [`generate_procedural_roughness_map`] bounded to `class`'s physical roughness range
-/// and packing cavity AO into the `R` channel: `(width, height, RGBA8 level 0)`, allocated with
-/// room for the full mip chain (#211, #15).
+/// Procedural glTF ORM pixels (`R = cavity AO`, `G = roughness`, `B = metallic`) bounded to
+/// `class`'s physical roughness range: `(width, height, RGBA8 level 0)`, allocated with room for
+/// the full mip chain.
 #[must_use]
 pub fn procedural_roughness_rgba(
     diffuse: &image::RgbaImage,
@@ -446,35 +388,6 @@ pub fn procedural_roughness_rgba(
     class: MaterialClass,
 ) -> (u32, u32, Vec<u8>) {
     MultiscaleLuma::from_diffuse(diffuse).roughness_orm_rgba(base_roughness, metallic, class)
-}
-
-/// Procedural indirect cavity ambient occlusion pixels (`R8Unorm`) inferred from broad-vs-fine
-/// luminance dips, modulated by [`MaterialClass::cavity_ao_strength`] (#15).
-#[allow(dead_code)]
-#[must_use]
-pub fn procedural_cavity_ao_r8(
-    diffuse: &image::RgbaImage,
-    class: MaterialClass,
-) -> (u32, u32, Vec<u8>) {
-    MultiscaleLuma::from_diffuse(diffuse).cavity_ao_r8(class.cavity_ao_strength())
-}
-
-/// Generates a standalone linear `R8Unorm` indirect cavity ambient occlusion map from `diffuse`
-/// modulated by `class` (#15).
-#[allow(dead_code)]
-#[must_use]
-pub fn generate_procedural_cavity_ao_map(
-    diffuse: &image::RgbaImage,
-    class: MaterialClass,
-) -> Image {
-    let (width, height, data) = procedural_cavity_ao_r8(diffuse, class);
-    single_level_image(
-        width,
-        height,
-        data,
-        TextureFormat::R8Unorm,
-        "q3_procedural_cavity_ao",
-    )
 }
 
 /// Single-level linear image with a repeating sampler.
@@ -512,21 +425,6 @@ pub fn repeating_linear_sampler(label: &str) -> ImageSampler {
         min_filter: ImageFilterMode::Linear,
         mipmap_filter: ImageFilterMode::Linear,
         anisotropy_clamp: 8,
-        ..Default::default()
-    })
-}
-
-/// Clamped linear sampler used for `clampMap` shader stages.
-#[must_use]
-pub fn clamped_linear_sampler(label: &str) -> ImageSampler {
-    ImageSampler::Descriptor(ImageSamplerDescriptor {
-        label: Some(label.to_owned()),
-        address_mode_u: ImageAddressMode::ClampToEdge,
-        address_mode_v: ImageAddressMode::ClampToEdge,
-        address_mode_w: ImageAddressMode::ClampToEdge,
-        mag_filter: ImageFilterMode::Linear,
-        min_filter: ImageFilterMode::Linear,
-        mipmap_filter: ImageFilterMode::Linear,
         ..Default::default()
     })
 }
@@ -594,17 +492,10 @@ mod tests {
     }
 
     #[test]
-    fn procedural_normal_map_of_flat_image_is_unit_z_up() {
+    fn procedural_normal_rgba_of_flat_image_is_unit_z_up() {
         let flat = RgbaImage::from_pixel(8, 8, Rgba([128, 128, 128, 255]));
-        let normal_img = generate_procedural_normal_map(&flat);
-        assert_eq!(normal_img.texture_descriptor.size.width, 8);
-        assert_eq!(normal_img.texture_descriptor.size.height, 8);
-        assert_eq!(
-            normal_img.texture_descriptor.format,
-            TextureFormat::Rgba8Unorm
-        );
-
-        let data = normal_img.data.as_ref().expect("normal map pixel buffer");
+        let (w, h, data) = procedural_normal_rgba(&flat, MaterialClass::Generic);
+        assert_eq!((w, h), (8, 8));
         assert_eq!(data.len(), 8 * 8 * 4);
         for chunk in data.as_chunks::<4>().0 {
             assert!((i16::from(chunk[0]) - 128).abs() <= 1);
@@ -615,15 +506,14 @@ mod tests {
     }
 
     #[test]
-    fn procedural_normal_map_responds_to_luminance_edges() {
+    fn procedural_normal_rgba_responds_to_luminance_edges() {
         let mut step = RgbaImage::from_pixel(8, 8, Rgba([20, 20, 20, 255]));
         for y in 0..8 {
             for x in 4..8 {
                 step.put_pixel(x, y, Rgba([235, 235, 235, 255]));
             }
         }
-        let normal_img = generate_procedural_normal_map(&step);
-        let data = normal_img.data.as_ref().expect("normal map data");
+        let (_, _, data) = procedural_normal_rgba(&step, MaterialClass::Generic);
 
         // Pixel on the vertical bright-edge boundary (x=3, y=4) must tilt away from +X (R < 128).
         let idx = (4 * 8 + 3) * 4;
@@ -632,16 +522,13 @@ mod tests {
             "expected leftward normal tilt on rising X step, got R={}",
             data[idx]
         );
-        // Z component remains positive and finite.
         assert!(data[idx + 2] > 128);
     }
 
     #[test]
-    fn procedural_roughness_map_encodes_roughness_in_green_and_metallic_in_blue() {
+    fn procedural_roughness_rgba_encodes_ao_roughness_and_metallic() {
         let img = RgbaImage::from_pixel(4, 4, Rgba([200, 200, 200, 255]));
-        let mr = generate_procedural_roughness_map(&img, 0.4, 0.85);
-        assert_eq!(mr.texture_descriptor.format, TextureFormat::Rgba8Unorm);
-        let data = mr.data.as_ref().expect("mr pixel data");
+        let (_, _, data) = procedural_roughness_rgba(&img, 0.4, 0.85, MaterialClass::Generic);
         // Red = cavity AO (255 on flat), Green = roughness, Blue = metallic (~217).
         assert_eq!(data[0], 255);
         assert!(data[1] > 20 && data[1] < 200);
@@ -703,18 +590,8 @@ mod tests {
         let hb = height.data.as_ref().expect("height pixels");
         assert_eq!(hb.len(), 64 * 64);
 
-        // Single-map entry points must match the combined generator bit-for-bit.
-        let normal_only = generate_multiscale_normal_map(&wall);
+        // Single-map height entry point must match the combined generator bit-for-bit.
         let height_only = generate_multiscale_height_map(&wall);
-        assert_eq!(
-            normal_only.texture_descriptor.size,
-            normal.texture_descriptor.size
-        );
-        assert_eq!(
-            normal_only.texture_descriptor.format,
-            normal.texture_descriptor.format
-        );
-        assert_eq!(normal_only.data, normal.data);
         assert_eq!(
             height_only.texture_descriptor.size,
             height.texture_descriptor.size
@@ -891,7 +768,7 @@ mod tests {
     }
 
     #[test]
-    fn procedural_cavity_ao_darkens_crevices_and_matches_orm_red_channel() {
+    fn procedural_cavity_ao_in_orm_red_channel_darkens_crevices() {
         let wall = make_brick_wall();
         let is_mortar = |x: u32, y: u32| {
             let row = y / 16;
@@ -899,23 +776,21 @@ mod tests {
             y % 16 < 2 || (x + shift) % 32 < 2
         };
 
-        let ao_img = generate_procedural_cavity_ao_map(&wall, MaterialClass::RoughStone);
-        assert_eq!(ao_img.texture_descriptor.format, TextureFormat::R8Unorm);
-        let ao_bytes = ao_img.data.as_ref().expect("cavity ao bytes");
-        assert_eq!(ao_bytes.len(), 64 * 64);
-
         let (base_r, base_m, _) = MaterialClass::RoughStone.base_pbr();
         let (_, _, orm) =
             procedural_roughness_rgba(&wall, base_r, base_m, MaterialClass::RoughStone);
-        for (i, &b) in ao_bytes.iter().enumerate() {
-            assert_eq!(orm[i * 4], b, "ORM R channel must match cavity AO");
-            assert!(b >= 114, "cavity AO must not crush crevices to black: {b}");
+        for px in orm.as_chunks::<4>().0 {
+            assert!(
+                px[0] >= 114,
+                "cavity AO must not crush crevices to black: {}",
+                px[0]
+            );
         }
 
         let (mut mortar_ao, mut brick_ao, mut nm, mut nb) = (0.0, 0.0, 0.0, 0.0);
         for y in 0..64u32 {
             for x in 0..64u32 {
-                let v = f32::from(ao_bytes[(y * 64 + x) as usize]);
+                let v = f32::from(orm[((y * 64 + x) * 4) as usize]);
                 if is_mortar(x, y) {
                     mortar_ao += v;
                     nm += 1.0;
@@ -934,9 +809,12 @@ mod tests {
 
         // Flat surfaces and smooth glass must stay fully unoccluded (255).
         let flat = RgbaImage::from_pixel(16, 16, Rgba([128, 128, 128, 255]));
-        let (_, _, flat_ao) = procedural_cavity_ao_r8(&flat, MaterialClass::RoughStone);
-        assert!(flat_ao.iter().all(|&v| v == 255));
-        let (_, _, glass_ao) = procedural_cavity_ao_r8(&wall, MaterialClass::Glass);
-        assert!(glass_ao.iter().all(|&v| v == 255));
+        let (_, _, flat_orm) =
+            procedural_roughness_rgba(&flat, base_r, base_m, MaterialClass::RoughStone);
+        assert!(flat_orm.as_chunks::<4>().0.iter().all(|px| px[0] == 255));
+        let (glass_r, glass_m, _) = MaterialClass::Glass.base_pbr();
+        let (_, _, glass_orm) =
+            procedural_roughness_rgba(&wall, glass_r, glass_m, MaterialClass::Glass);
+        assert!(glass_orm.as_chunks::<4>().0.iter().all(|px| px[0] == 255));
     }
 }

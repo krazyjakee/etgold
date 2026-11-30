@@ -490,13 +490,3 @@ pub fn render_hud_editor_system(
         layout.editing = false;
     }
 }
-
-/// `edithud` editor plugin (the cursor release system is ordered in [`crate::ui::EtUiPlugin`]).
-pub struct HudEditorPlugin;
-
-impl Plugin for HudEditorPlugin {
-    fn build(&self, app: &mut App) {
-        app.init_resource::<HudEditorState>()
-            .add_systems(bevy_egui::EguiPrimaryContextPass, render_hud_editor_system);
-    }
-}

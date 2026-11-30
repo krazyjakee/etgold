@@ -8,7 +8,7 @@
 //! - Every picture-in-picture window renders through its own [`MultiviewCamera`] into an
 //!   image target that is composited by egui with the `CG_mvWindowOverlay` text and border.
 //!   Single-camera queries elsewhere must exclude [`MultiviewCamera`] (like `SkyPortalCamera`).
-//! - Secondary views (#207): PIP cameras render [`MULTIVIEW_SCENE_LAYER`] and the sky portal
+//! - Secondary views: PIP cameras render [`MULTIVIEW_SCENE_LAYER`] and the sky portal
 //!   camera [`SKY_PORTAL_SCENE_LAYER`], never layer `0`, so the shadow-casting map sun (layer
 //!   `0`) builds CSM cascades for the main view only; an unshadowed mirror of the sun lights
 //!   the secondary layers. While a secondary camera exists, untagged renderables get every
@@ -79,7 +79,7 @@ impl MultiviewCamera {
 /// Render order of PIP cameras (before the sky portal at `-1` and the main view at `0`).
 pub const MULTIVIEW_CAMERA_ORDER: isize = -2;
 
-/// Render layer of world content inside the PIP cameras' PVS (#207).
+/// Render layer of world content inside the PIP cameras' PVS.
 pub const MULTIVIEW_SCENE_LAYER: usize = 24;
 /// First private render layer of a PIP camera slot ([`pip_slot_layer`]).
 pub const PIP_SLOT_LAYER_BASE: usize = 26;
@@ -92,7 +92,7 @@ pub const PIP_RENDERS_PER_FRAME: usize = 2;
 /// Seconds a new window size must stay stable before PIP targets are resized.
 pub const PIP_RESIZE_DEBOUNCE_SECS: f64 = 0.25;
 
-/// Unshadowed mirror of the map sun lighting the secondary-view layers (#207).
+/// Unshadowed mirror of the map sun lighting the secondary-view layers.
 #[derive(Component, Debug, Clone, Copy)]
 pub struct SecondaryViewSunLight;
 
@@ -394,22 +394,8 @@ fn process_client_list_system(
     state.tick(now);
 }
 
-/// Interpolated pose of merged player `pid` from this frame's entity sync events.
-#[must_use]
-pub fn player_pose(
-    frame: &LiveFrame,
-    snap: Option<&Snapshot>,
-    pid: i32,
-    cg_fov: f32,
-    binoc_zoom: f32,
-) -> Option<MvPose> {
-    let mut index = MvPoseIndex::default();
-    index.rebuild(frame, snap);
-    index.pose(snap, pid, cg_fov, binoc_zoom)
-}
-
 /// Per-frame index of merged players' entity sync poses and `eFlags`, built once per frame
-/// instead of scanning the render events / snapshot entities for every PIP (#207).
+/// instead of scanning the render events / snapshot entities for every PIP.
 #[derive(Debug, Default)]
 pub struct MvPoseIndex {
     poses: HashMap<i32, (glam::Vec3, glam::Vec3)>,
@@ -443,7 +429,7 @@ impl MvPoseIndex {
         }
     }
 
-    /// Pose of merged player `pid` (see [`player_pose`]).
+    /// Pose of merged player `pid`.
     #[must_use]
     pub fn pose(
         &self,
@@ -719,7 +705,7 @@ fn pip_camera_bundle(
         },
         RenderTarget::Image(image.into()),
         Msaa::Off,
-        // Small SDR PIPs skip the tonemapping LUT and debanding passes (#207).
+        // Small SDR PIPs skip the tonemapping LUT and debanding passes.
         Tonemapping::None,
         DebandDither::Disabled,
         bevy::render::view::NoIndirectDrawing,
@@ -739,7 +725,7 @@ fn pip_camera_bundle(
 
 /// Mirrors per-view PVS [`RenderLayers`] from [`MiscGameModel`] and [`LiveEntity`] roots onto
 /// their descendant renderables (`Mesh3d`, `SpotLight`, `PointLight`), excluding main-view-only
-/// [`FlareBillboard`] / [`OverheadSpriteBillboard`] entities (#357).
+/// [`FlareBillboard`] / [`OverheadSpriteBillboard`] entities.
 ///
 /// Runs after [`crate::render::pvs_visibility_system`] and before
 /// [`tag_secondary_view_layers_system`] / [`hide_viewed_bodies_system`]:
@@ -844,7 +830,7 @@ fn sync_pvs_hierarchy_layers_system(
 /// `cg.snap->ps.clientNum` to the window's client, whose model is then `RF_THIRD_PERSON`):
 /// the main window's player leaves layer `0`, a PIP's player its PIP slot. Bodies no longer
 /// viewed return to their root's PVS layers (or [`dynamic_scene_layers`]), never exposing
-/// player bodies to `SkyPortalCamera` (#357).
+/// player bodies to `SkyPortalCamera`.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn hide_viewed_bodies_system(
     mut commands: Commands,
@@ -923,7 +909,7 @@ fn hide_viewed_bodies_system(
 
 /// Gives untagged dynamic renderables the multiview scene layer while a world-space PIP camera
 /// exists, so PIP views (which never render layer `0`) still see dynamic entities, lights and
-/// particles (#207). Sky-portal cameras only render skybox-room geometry via PVS and isolated UI
+/// particles. Sky-portal cameras only render skybox-room geometry via PVS and isolated UI
 /// preview cameras (`!cam.is_world_pip()`) never trigger world layer tagging.
 #[allow(clippy::type_complexity)]
 fn tag_secondary_view_layers_system(
@@ -955,8 +941,7 @@ fn tag_secondary_view_layers_system(
 
 /// Keeps an unshadowed copy of the map sun on the secondary-view layers while a world-space
 /// secondary camera (`SkyPortalCamera` or world PIP [`MultiviewCamera`]) exists: they render
-/// without the main view's CSM cascades but with the same sun direction, colour and illuminance
-/// (#207).
+/// without the main view's CSM cascades but with the same sun direction, colour and illuminance.
 #[allow(clippy::type_complexity)]
 fn sync_secondary_view_sun_system(
     mut commands: Commands,
@@ -1348,7 +1333,7 @@ mod tests {
             app.world().get::<RenderLayers>(mesh),
             Some(&dynamic_scene_layers())
         );
-        // Main-view-only meshes (viewmodels, flares, overhead sprites) keep layer 0 only (#357).
+        // Main-view-only meshes (viewmodels, flares, overhead sprites) keep layer 0 only.
         assert_eq!(
             app.world().get::<RenderLayers>(main_only),
             Some(&RenderLayers::layer(0))

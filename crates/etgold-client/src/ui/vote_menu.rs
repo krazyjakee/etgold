@@ -1,4 +1,4 @@
-//! Callvote menus (#88): map / player / misc votes greyed out by the server's `voteFlags`
+//! Callvote menus: map / player / misc votes greyed out by the server's `voteFlags`
 //! (`G_voteFlags`: one bit per `vote_allow_*` cvar that is `0`), on/off choices picked from
 //! `CS_SERVERTOGGLES`, and the referee / rcon panel.
 //!
@@ -10,74 +10,40 @@ use etgold_cvar::{InfoString, strip_colors};
 
 use crate::ui::theme::{egui_colors, et_button};
 
+pub use etgold_cgame::objectives::CS_SERVERTOGGLES;
+
 // `cg_ui_voteFlags` bits: set = vote disabled (`vote_allow_<name> 0`).
-/// `vote_allow_config`.
 pub const CV_SVF_CONFIG: u32 = 1;
-/// `vote_allow_gametype`.
 pub const CV_SVF_GAMETYPE: u32 = 2;
-/// `vote_allow_kick`.
 pub const CV_SVF_KICK: u32 = 4;
-/// `vote_allow_map`.
 pub const CV_SVF_MAP: u32 = 8;
-/// `vote_allow_matchreset`.
 pub const CV_SVF_MATCHRESET: u32 = 16;
-/// `vote_allow_mutespecs`.
 pub const CV_SVF_MUTESPECS: u32 = 32;
-/// `vote_allow_nextmap`.
 pub const CV_SVF_NEXTMAP: u32 = 64;
-/// `vote_allow_referee`.
 pub const CV_SVF_REFEREE: u32 = 128;
-/// `vote_allow_shuffleteams`.
 pub const CV_SVF_SHUFFLETEAMS: u32 = 256;
-/// `vote_allow_shuffleteams_norestart`.
 pub const CV_SVF_SHUFFLETEAMS_NORESTART: u32 = 512;
-/// `vote_allow_swapteams`.
 pub const CV_SVF_SWAPTEAMS: u32 = 1024;
-/// `vote_allow_friendlyfire`.
 pub const CV_SVF_FRIENDLYFIRE: u32 = 2048;
-/// `vote_allow_timelimit`.
 pub const CV_SVF_TIMELIMIT: u32 = 4096;
-/// `vote_allow_warmupdamage`.
-pub const CV_SVF_WARMUPDAMAGE: u32 = 8192;
-/// `vote_allow_antilag`.
 pub const CV_SVF_ANTILAG: u32 = 16384;
-/// `vote_allow_balancedteams`.
 pub const CV_SVF_BALANCEDTEAMS: u32 = 32768;
-/// `vote_allow_muting`.
 pub const CV_SVF_MUTING: u32 = 65536;
-/// `vote_allow_surrender`.
 pub const CV_SVF_SURRENDER: u32 = 131_072;
-/// `vote_allow_restartcampaign`.
 pub const CV_SVF_RESTARTCAMPAIGN: u32 = 262_144;
-/// `vote_allow_nextcampaign`.
 pub const CV_SVF_NEXTCAMPAIGN: u32 = 524_288;
-/// `vote_allow_poll`.
 pub const CV_SVF_POLL: u32 = 1_048_576;
-/// `vote_allow_maprestart`.
 pub const CV_SVF_MAPRESTART: u32 = 2_097_152;
-/// `vote_allow_cointoss`.
 pub const CV_SVF_COINTOSS: u32 = 4_194_304;
 
 // `CS_SERVERTOGGLES` bits: current server settings.
-/// Spectators muted.
 pub const CV_SVS_MUTESPECS: u32 = 1;
-/// Friendly fire on.
 pub const CV_SVS_FRIENDLYFIRE: u32 = 2;
-/// Match paused.
 pub const CV_SVS_PAUSE: u32 = 16;
-/// Teams locked.
 pub const CV_SVS_LOCKTEAMS: u32 = 32;
-/// Spectators locked.
 pub const CV_SVS_LOCKSPECS: u32 = 64;
-/// Antilag on.
 pub const CV_SVS_ANTILAG: u32 = 128;
-/// Balanced teams on.
 pub const CV_SVS_BALANCEDTEAMS: u32 = 256;
-/// Next map allowed.
-pub const CV_SVS_NEXTMAP: u32 = 512;
-
-/// `CS_SERVERTOGGLES` configstring index.
-pub const CS_SERVERTOGGLES: u16 = 32;
 
 /// One fixed vote / referee button.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

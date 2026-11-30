@@ -1,4 +1,4 @@
-//! ET:Legacy player profiles (#85), after `src/qcommon/common.c` (`Com_Init`, `Com_CheckProfile`,
+//! ET:Legacy player profiles, after `src/qcommon/common.c` (`Com_Init`, `Com_CheckProfile`,
 //! `Com_TrackProfile`) and `src/ui/ui_main.c` (profile create / rename / delete / default).
 //!
 //! - Each profile is a folder `fs_homepath/<fs_game>/profiles/<name>/` holding its
@@ -966,7 +966,7 @@ fn render_profile_manager_system(
             }
         }
         _ => write_default_profile(&game_dir, &selected)
-            .map_err(|err| ProfileError::from(err).to_string())
+            .map_err(|err| err.to_string())
             .map(|()| {
                 let _ = cvars.0.force_set("cl_defaultProfile", &selected);
                 format!("\"{selected}\" set as default profile.")

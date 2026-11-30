@@ -6,8 +6,9 @@ use bevy::prelude::*;
 use etgold_net::{ConnectionState, ServerTarget};
 use etgold_vfs::Vfs;
 
+use super::ClientGameSession;
 use super::net_loop::{self, LinkPhase};
-use super::{ClientGameSession, quote_arg};
+use crate::config::quote_arg;
 use crate::input::ConsoleCommandEvent;
 use crate::ui::connection::{
     ConnectStage, ConnectionUiAction, ConnectionUiState, LevelshotImage, connect_target,
@@ -37,7 +38,12 @@ pub fn launch_connect_commands<S: AsRef<str>>(args: &[S]) -> Vec<String> {
         let url = arg.split_once('?').map_or(arg, |(u, _)| u);
         let url = url.trim_end_matches('/');
         if ServerTarget::parse(url).is_ok() {
-            out.push(format!("connect {}", quote_arg(url)));
+            let quoted = quote_arg(url);
+            if quoted.starts_with('"') {
+                out.push(format!("connect {quoted}"));
+            } else {
+                out.push(format!("connect \"{quoted}\""));
+            }
         }
     }
     out

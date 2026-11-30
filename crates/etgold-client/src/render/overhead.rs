@@ -1,4 +1,4 @@
-//! Overhead world icons (#83): camera-facing billboard sprites floated over players
+//! Overhead world icons: camera-facing billboard sprites floated over players
 //! (ET:Legacy `cg_players.c` `CG_PlayerSprites` / `CG_PlayerFloatSprite`).
 //!
 //! * Voice-chat sprites (`sprites/voiceChat`, `sprites/voiceMedic`, `sprites/voiceAmmo`, ... from
@@ -37,14 +37,10 @@ use crate::bridge::net_loop::LiveFrame;
 use crate::ui::CvarStore;
 use crate::vfx::smoke::{ActiveSmokePlume, smoke_occludes_sightline};
 
-/// `ET_PLAYER`.
-const ET_PLAYER: i32 = 1;
-/// `EF_DEAD`.
-pub const EF_DEAD: i32 = 0x0000_0001;
-/// `EF_TALK`: draw a talk balloon.
-pub const EF_TALK: i32 = 0x0000_0200;
-/// `EF_CONNECTION`: connection trouble sprite.
-pub const EF_CONNECTION: i32 = 0x0000_0400;
+use etgold_cgame::entity_const::ET_PLAYER;
+pub use etgold_cgame::entity_const::{
+    EF_CONNECTION, EF_DEAD, EF_TALK, PERS_TEAM, STAT_HEALTH, STAT_PLAYER_CLASS,
+};
 /// `PW_INVULNERABLE`.
 pub const PW_INVULNERABLE: i32 = 1;
 /// `PW_REDFLAG`.
@@ -53,17 +49,9 @@ pub const PW_REDFLAG: i32 = 5;
 pub const PW_BLUEFLAG: i32 = 6;
 /// `PW_OPS_DISGUISED`.
 pub const PW_OPS_DISGUISED: i32 = 7;
-/// `STAT_HEALTH`.
-pub const STAT_HEALTH: usize = 0;
-/// `STAT_PLAYER_CLASS`.
-pub const STAT_PLAYER_CLASS: usize = 4;
-/// `PERS_TEAM`.
-pub const PERS_TEAM: usize = 3;
 
 /// `cgs.media.medicIcon`.
 pub const VOICE_MEDIC_SHADER: &str = "sprites/voiceMedic";
-/// `cgs.media.ammoIcon`.
-pub const VOICE_AMMO_SHADER: &str = "sprites/voiceAmmo";
 /// `RT_SPRITE` radius used by `CG_PlayerFloatSprite`.
 pub const FLOAT_SPRITE_RADIUS: f32 = 6.66;
 /// Sprite slot offsets along the view right axis (`hPos`).
@@ -412,7 +400,7 @@ pub fn player_distance_scaling(
     if min_scale == max_scale || distance <= 0 {
         return max_scale;
     }
-    // Nearest neighbour by squared distance, one `sqrt` at the end (#218); `sqrt` is
+    // Nearest neighbour by squared distance, one `sqrt` at the end; `sqrt` is
     // monotonic, so this equals the per-pair `distance / cg_dynamicIconsDistance` minimum.
     let a = glam::Vec2::new(pos.x, pos.y);
     let nearest_sq = others
@@ -567,9 +555,9 @@ pub struct OverheadSpriteBillboard {
 #[derive(Resource, Default)]
 pub struct OverheadSpriteState {
     vfs: Option<usize>,
-    /// Loaded map (`Arc<BspMap>` address): map switches drop cached materials (#372).
+    /// Loaded map (`Arc<BspMap>` address): map switches drop cached materials.
     map_id: Option<usize>,
-    /// [`TextureCache::epoch`] (`vid_restart` invalidation, #372).
+    /// [`TextureCache::epoch`] (`vid_restart` invalidation).
     texture_epoch: u32,
     quad: Option<Handle<Mesh>>,
     /// Direct O(1) cache for the 6 fixed static overhead icon materials (avoids per-frame string
@@ -578,7 +566,7 @@ pub struct OverheadSpriteState {
     /// Dynamic voice-chat sprite materials keyed by lowercased shader name.
     materials: HashMap<String, Handle<StandardMaterial>>,
     spawned: HashMap<(i32, usize), (Entity, Handle<StandardMaterial>)>,
-    /// Hidden billboards kept for reuse (#218): an icon blinking behind smoke or moving
+    /// Hidden billboards kept for reuse: an icon blinking behind smoke or moving
     /// between players re-shows one of these instead of despawning / respawning entities.
     free: Vec<Entity>,
 }
@@ -917,7 +905,7 @@ pub fn update_overhead_sprites_system(
         let carrier = ent.powerups & ((1 << PW_REDFLAG) | (1 << PW_BLUEFLAG)) != 0;
         let same_team = viewer.team == info.team;
         // `player_sprites` only consults `head_visible` for enemy carriers: teammates and
-        // spectators always see the objective icon, so skip their smoke / BSP traces (#218).
+        // spectators always see the objective icon, so skip their smoke / BSP traces.
         let enemy_carrier = carrier && !same_team && viewer.team != Team::Spectator;
         let head_visible = enemy_carrier
             && !is_overhead_occluded_by_smoke(&scratch.plumes, camera.translation, head_bevy)
@@ -1034,7 +1022,7 @@ pub fn update_overhead_sprites_system(
                     transform,
                     Visibility::Inherited,
                     // Overhead sprites face the main camera and follow the local viewer's team/role
-                    // rules; keep them on layer 0 so multiview PIPs never render them (#357).
+                    // rules; keep them on layer 0 so multiview PIPs never render them.
                     RenderLayers::layer(0),
                     NotShadowCaster,
                     NotShadowReceiver,

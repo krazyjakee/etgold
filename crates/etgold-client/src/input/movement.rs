@@ -7,10 +7,6 @@ use etgold_net::UserCmd;
 
 /// `dtType_t` from `bg_public.h`.
 pub const DT_NONE: u8 = 0;
-/// Double-tapped `+moveleft`.
-pub const DT_MOVELEFT: u8 = 1;
-/// Double-tapped `+moveright`.
-pub const DT_MOVERIGHT: u8 = 2;
 /// Double-tapped `+forward`.
 pub const DT_FORWARD: u8 = 3;
 /// Double-tapped `+back`.
@@ -19,8 +15,6 @@ pub const DT_BACK: u8 = 4;
 pub const DT_LEANLEFT: u8 = 5;
 /// Double-tapped `+leanright`.
 pub const DT_LEANRIGHT: u8 = 6;
-/// Double-tapped `+moveup`.
-pub const DT_UP: u8 = 7;
 /// Number of `dtType_t` values.
 pub const DT_NUM: usize = 8;
 

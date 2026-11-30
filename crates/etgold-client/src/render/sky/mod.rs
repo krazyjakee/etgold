@@ -1,0 +1,675 @@
+//! W:ET skies and sky portals.
+//!
+//! - [`SkyMaterial`] (`q3_sky.wgsl`) renders the map's sky shader analytically from the view
+//!   direction: `skyParms` farbox (6 faces packed into a 3×2 atlas), curved cloud-dome stages
+//!   with their `tcMod scale/scroll/transform`, `blendFunc` and `rgbGen`, `skyfogvars` fog and
+//!   `r_fastsky`. A huge inward-facing cube follows the camera, so world geometry always
+//!   occludes it; sky BSP faces of the map's main sky shader stay skipped. The main view's sky
+//!   idles while no sky cluster is in its PVS (ET only draws the sky for visible sky polygons).
+//! - Per-surface skies: every other sky shader is drawn on its own BSP sky faces (e.g. a
+//!   skybox room's sky next to the world sky), with the same material. Their vertices are
+//!   pushed out along the view rays ([`SKY_FLAG_RADIAL`]), so like ET's `glDepthRange(1, 1)`
+//!   sky they never hide geometry in front of the face, yet win over the cube where visible.
+//!   ET draws the sky at the far plane, so sky brushes do not occlude geometry behind them
+//!   either (the issue's "occlusion" wording; ETGold follows `tr_sky.c`).
+//! - Multiview PIPs draw a view-centred cube ([`SKY_FLAG_VIEW_CENTRED`],
+//!   [`SKY_MULTIVIEW_LAYER`]) with the plain sky shader instead of the main view's (portal) sky.
+//! - Sky portals: a `props_skyportal` entity (offline) or `CS_SKYBOXORG` (server) enables a
+//!   [`SkyPortalCamera`] rendering the portal scene from the portal origin with the main view's
+//!   rotation into a half-resolution image (HDR unless the preset is SDR), which the main sky
+//!   samples in screen space. The portal camera only renders [`SKY_PORTAL_SCENE_LAYER`] (the
+//!   world content its own PVS reaches, see `pvs_visibility_system`), casts no sun shadow
+//!   cascades and idles while no sky surface is in the main view's PVS.
+//!
+//! Bridge API: the [`SkyPortalState`] resource —
+//! [`SkyPortalState::set_from_configstring`] for `CS_SKYBOXORG` (= 19), and
+//! [`SkyPortalState::clear_server`] on disconnect.
+
+use std::sync::Arc;
+
+use bevy::camera::visibility::{NoFrustumCulling, RenderLayers};
+use bevy::light::{NotShadowCaster, NotShadowReceiver};
+use bevy::prelude::*;
+use etgold_shader::{AlphaGen, RgbGen, ShaderDef, ShaderStage};
+
+mod material;
+mod portal;
+
+#[cfg(test)]
+mod tests;
+
+pub use material::{
+    PrefetchedSkyFarbox, Q3_SKY_SHADER_HANDLE, Q3_SKY_SHADER_SOURCE, SkyMaterial, SkyUniform,
+    anim_map_frame, build_farbox_atlas, build_skybox_atlas, inward_cube_mesh, prefetch_sky_farbox,
+    secondary_sky_faces, select_sky_shader, sky_cloud_stages, sky_faces_mesh,
+    sky_uniform_for_shader,
+};
+pub use portal::{
+    SkyPortal, SkyPortalCamera, SkyPortalFog, SkyPortalState, ensure_camera_sky_layers_system,
+    portal_target_size, sync_sky_visibility_and_portal_system, update_sky_portal_camera_system,
+};
+
+use crate::render::bsp_loader::{LoadedMapAssets, MapVfsResource, TextureCache};
+use crate::render::image_quality::RenderCvarState;
+use crate::render::lighting::MapEntity;
+use crate::render::material::{Q3_LAYER_ACTIVE, is_cpu_wave, stage_color_mod};
+use material::{BuiltSky, build_sky_material, remap_sky_shader};
+
+/// Number of sky shader stages composited on the cloud dome.
+pub const SKY_MAX_LAYERS: usize = 3;
+/// Sky flag: a farbox atlas is bound.
+pub const SKY_FLAG_FARBOX: u32 = 1 << 0;
+/// Sky flag: show the sky-portal render instead of the sky.
+pub const SKY_FLAG_PORTAL: u32 = 1 << 1;
+/// Sky flag: `r_fastsky` flat colour.
+pub const SKY_FLAG_FAST: u32 = 1 << 2;
+/// Sky flag: `skyfogvars` fog.
+pub const SKY_FLAG_FOG: u32 = 1 << 3;
+/// Sky flag: opt-in Visual Lab atmospheric horizon blending & `q3map_sun` halo.
+pub const SKY_FLAG_EXP_ATMOSPHERE: u32 = 1 << 4;
+/// Sky flag: in-shader `r_gamma` / `r_intensity` grading for SDR (Classic) cameras, matching
+/// `Q3_FLAG_SDR_GRADING` on world surfaces (#208, [`RenderSettings::sdr_shader_grading`]).
+///
+/// [`RenderSettings::sdr_shader_grading`]: crate::render::presets::RenderSettings::sdr_shader_grading
+pub const SKY_FLAG_SDR_GRADING: u32 = 1 << 5;
+/// `skyParms` nearbox (inner box) composited over the cloud layers (`DrawSkyBoxInner`).
+pub const SKY_FLAG_NEARBOX: u32 = 1 << 6;
+/// Vertex placement of BSP sky faces: vertices are pushed out along their view rays to at
+/// least [`SKY_FACE_RADIUS`], keeping the face's screen coverage while never drawing nearer than
+/// the face (ET's sky never occludes, `glDepthRange(1, 1)`) and staying in front of the cube.
+pub const SKY_FLAG_RADIAL: u32 = 1 << 7;
+/// Vertex placement of the multiview sky cube: the unit cube is centred on the current
+/// view at [`SKY_VIEW_RADIUS`], so one cube serves every PIP camera.
+pub const SKY_FLAG_VIEW_CENTRED: u32 = 1 << 8;
+/// Sky flag: initialize sky colour to `sky.fog.rgb` instead of black when the sky shader has
+/// no farbox, nearbox, active cloud stages, or `skyfogvars` (e.g. stock `railgun`'s
+/// `textures/mp_railgun/sky`), matching W:ET's `RB_BeginDrawingView` clearing to the active
+/// global fog colour.
+pub const SKY_FLAG_CLEAR_FOG: u32 = 1 << 9;
+
+/// Render layer of the main view's sky (seen only by non-portal cameras).
+pub const SKY_MAIN_LAYER: usize = 21;
+/// Render layer of the portal scene's sky (seen only by the portal camera).
+pub const SKY_PORTAL_LAYER: usize = 22;
+/// Render layer of world content inside the sky portal camera's PVS.
+pub const SKY_PORTAL_SCENE_LAYER: usize = 23;
+/// Render layer of the multiview PIP cameras' sky.
+pub const SKY_MULTIVIEW_LAYER: usize = 25;
+
+/// Portal render target scale relative to the window's physical size.
+pub const SKY_PORTAL_TARGET_SCALE: f32 = 0.5;
+/// Largest portal render target (`1920×1080`, i.e. a 4K window renders the portal at 1080p).
+pub const SKY_PORTAL_TARGET_MAX: UVec2 = UVec2::new(1920, 1080);
+
+/// Half extent of the camera-following sky cube (inside the infinite reverse-Z frustum and
+/// beyond any stock map's playable distance).
+pub const SKY_CUBE_HALF_EXTENT: f32 = 24_000.0;
+
+/// Minimum view distance of [`SKY_FLAG_RADIAL`] sky-face vertices (inside the sky cube, whose
+/// nearest point is [`SKY_CUBE_HALF_EXTENT`] away). Mirrored in `q3_sky.wgsl`.
+pub const SKY_FACE_RADIUS: f32 = SKY_CUBE_HALF_EXTENT * 0.95;
+
+/// View distance of [`SKY_FLAG_VIEW_CENTRED`] cube corners (its face centres stay beyond any
+/// stock map's extent). Mirrored in `q3_sky.wgsl`.
+pub const SKY_VIEW_RADIUS: f32 = 200_000.0;
+
+// Face skies stay in front of the cube; the view-centred cube's face centres
+// (`SKY_VIEW_RADIUS / sqrt(3)`) stay beyond any map coordinate.
+const _: () = assert!(SKY_FACE_RADIUS < SKY_CUBE_HALF_EXTENT);
+const _: () = assert!(SKY_VIEW_RADIUS * 0.57 > 65_536.0);
+
+/// Which camera draws a [`SkySurface`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkyView {
+    /// Main view ([`SKY_MAIN_LAYER`]; shows the sky-portal render in portal mode).
+    Main,
+    /// Sky-portal camera ([`SKY_PORTAL_LAYER`]): the portal scene's own sky.
+    Portal,
+    /// Multiview PIP cameras ([`SKY_MULTIVIEW_LAYER`]): the plain sky shader.
+    Multiview,
+}
+
+/// A sky mesh: a sky cube or the BSP sky faces of a secondary sky shader.
+#[derive(Component, Debug, Clone)]
+pub struct SkySurface {
+    /// Camera drawing this sky.
+    pub view: SkyView,
+    /// `true` for the cubes following their camera ([`SkyView::Main`] / [`SkyView::Portal`]);
+    /// BSP sky faces stay in place and the multiview cube is centred in the vertex shader.
+    pub follow_camera: bool,
+    /// Cloud stages, for per-frame CPU `rgbGen` / `alphaGen` `noise` evaluation (other waves
+    /// run on the GPU).
+    pub stages: Vec<ShaderStage>,
+    /// `animMap` cloud layers and their frames, swapped by [`update_sky_system`].
+    pub anim_frames: Vec<SkyAnimLayer>,
+}
+
+/// One `animMap` cloud layer of a [`SkySurface`].
+#[derive(Debug, Clone)]
+pub struct SkyAnimLayer {
+    /// Cloud layer index (`0..SKY_MAX_LAYERS`).
+    pub layer: usize,
+    /// `animMap` frames per second.
+    pub frequency: f32,
+    /// Loaded frames.
+    pub frames: Vec<Handle<Image>>,
+}
+
+/// Runtime sky resources of the loaded map.
+#[derive(Resource, Debug, Default)]
+pub struct SkyRenderState {
+    /// Sky material of the main view.
+    pub main_material: Option<Handle<SkyMaterial>>,
+    /// Sky material of the portal view.
+    pub portal_material: Option<Handle<SkyMaterial>>,
+    /// HDR render target of the portal camera.
+    pub portal_target: Option<Handle<Image>>,
+    /// Size of [`Self::portal_target`].
+    pub portal_target_size: UVec2,
+    /// Portal camera entity.
+    pub portal_camera: Option<Entity>,
+    /// Portal fog last applied to the portal camera.
+    portal_fog_applied: Option<Option<SkyPortalFog>>,
+    /// Whether [`Self::portal_target`] is an HDR (`Rgba16Float`) target.
+    portal_target_hdr: bool,
+    /// Pending window-resized portal target `(size, first_seen_secs)` for resize debouncing.
+    portal_resize_pending: Option<(UVec2, f64)>,
+    /// Set by `pvs_visibility_system` while no sky surface is potentially visible from the main
+    /// view; the portal camera idles (`Camera::is_active = false`) meanwhile.
+    pub sky_pvs_culled: bool,
+}
+
+/// Spawns the sky whenever a new BSP is loaded, and rebuilds it when a shader remap
+/// (`CS_SHADERSTATE` / `remapShader`) swaps a sky shader:
+///
+/// - the map's main sky shader ([`select_sky_shader`]) on camera-following cubes for the main
+///   and portal views, plus a view-centred cube for the multiview PIPs;
+/// - every other sky shader on its own BSP sky faces, per view, so maps mixing sky
+///   shaders draw each one where its sky polygons are.
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_map_sky_system(
+    mut commands: Commands,
+    loaded_map: Res<LoadedMapAssets>,
+    remaps: Option<Res<crate::render::shader_remap::ShaderRemapState>>,
+    existing: Query<Entity, With<SkySurface>>,
+    mut sky_shader: Local<Option<String>>,
+    mut map_sky: Local<Option<(ShaderDef, Vec<(ShaderDef, Vec<usize>)>)>>,
+    vfs_res: Option<Res<MapVfsResource>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut images: ResMut<Assets<Image>>,
+    mut sky_materials: ResMut<Assets<SkyMaterial>>,
+    mut texture_cache: ResMut<TextureCache>,
+    mut sky_state: ResMut<SkyRenderState>,
+    mut portal_state: ResMut<SkyPortalState>,
+    mut prefetched: Option<ResMut<PrefetchedSkyFarbox>>,
+    mut last_bsp: Local<Option<usize>>,
+) {
+    let remaps_changed = remaps.as_ref().is_some_and(|r| r.is_changed());
+    if !loaded_map.is_changed() && !remaps_changed {
+        return;
+    }
+    let (Some(bsp), Some(vfs_res)) = (loaded_map.bsp.as_ref(), vfs_res) else {
+        return;
+    };
+    let ptr = Arc::as_ptr(bsp) as usize;
+    let new_map = *last_bsp != Some(ptr);
+    if new_map {
+        *map_sky = select_sky_shader(bsp, &vfs_res.shaders).map(|primary| {
+            let secondary = secondary_sky_faces(bsp, &vfs_res.shaders, &primary.name);
+            (primary, secondary)
+        });
+    }
+    // The sky shaders actually drawn: the map's skies, through active remaps.
+    let remaps_ref = remaps.as_deref();
+    let resolved = map_sky.clone().map(|(primary, secondary)| {
+        let primary = remap_sky_shader(primary, remaps_ref, &vfs_res.shaders);
+        let secondary: Vec<(ShaderDef, Vec<usize>)> = secondary
+            .into_iter()
+            .map(|(def, faces)| (remap_sky_shader(def, remaps_ref, &vfs_res.shaders), faces))
+            .collect();
+        (primary, secondary)
+    });
+    let resolved_name = resolved.as_ref().map(|(primary, secondary)| {
+        let mut key = primary.name.to_ascii_lowercase();
+        for (def, _) in secondary {
+            key.push('|');
+            key.push_str(&def.name.to_ascii_lowercase());
+        }
+        key
+    });
+    if !new_map && *sky_shader == resolved_name {
+        return;
+    }
+    *last_bsp = Some(ptr);
+    *sky_shader = resolved_name;
+    if !new_map {
+        // A remap swapped a sky: replace the skies (map entities go with the map anyway).
+        for entity in &existing {
+            commands.entity(entity).despawn();
+        }
+    }
+
+    portal_state.map = bsp
+        .entities
+        .iter()
+        .find(|e| {
+            e.classname()
+                .is_some_and(|c| c.eq_ignore_ascii_case("props_skyportal"))
+        })
+        .and_then(SkyPortal::from_entity);
+    sky_state.main_material = None;
+    sky_state.portal_material = None;
+
+    let Some((def, secondary)) = resolved else {
+        tracing::info!("map has no sky shader; keeping clear colour");
+        return;
+    };
+
+    let BuiltSky {
+        material,
+        stages,
+        anim_frames,
+    } = build_sky_material(
+        &def,
+        &vfs_res.vfs,
+        &mut images,
+        &mut texture_cache,
+        prefetched.as_deref_mut(),
+    );
+    let params = material.params;
+    let mut multiview_material = material.clone();
+    multiview_material.params.flags |= SKY_FLAG_VIEW_CENTRED;
+    let main = sky_materials.add(material.clone());
+    let portal = sky_materials.add(material);
+    let multiview = sky_materials.add(multiview_material);
+    let mesh = meshes.add(inward_cube_mesh());
+
+    for (view, handle, layer) in [
+        (SkyView::Main, main.clone(), SKY_MAIN_LAYER),
+        (SkyView::Portal, portal.clone(), SKY_PORTAL_LAYER),
+        (SkyView::Multiview, multiview, SKY_MULTIVIEW_LAYER),
+    ] {
+        // The multiview cube is placed around each PIP view by the vertex shader.
+        let scale = if view == SkyView::Multiview {
+            1.0
+        } else {
+            SKY_CUBE_HALF_EXTENT
+        };
+        commands.spawn((
+            Name::new(match view {
+                SkyView::Main => "Sky",
+                SkyView::Portal => "SkyPortalViewSky",
+                SkyView::Multiview => "SkyMultiviewSky",
+            }),
+            MapEntity,
+            SkySurface {
+                view,
+                follow_camera: view != SkyView::Multiview,
+                stages: stages.clone(),
+                anim_frames: anim_frames.clone(),
+            },
+            Mesh3d(mesh.clone()),
+            MeshMaterial3d(handle),
+            Transform::from_scale(Vec3::splat(scale)),
+            Visibility::Inherited,
+            RenderLayers::layer(layer),
+            NoFrustumCulling,
+            NotShadowCaster,
+            NotShadowReceiver,
+        ));
+    }
+
+    // Other sky shaders: drawn on their own BSP sky faces.
+    let mut secondary_names = Vec::new();
+    for (sec_def, faces) in &secondary {
+        let Some(face_mesh) = sky_faces_mesh(bsp, faces) else {
+            continue;
+        };
+        let face_mesh = meshes.add(face_mesh);
+        let built =
+            build_sky_material(sec_def, &vfs_res.vfs, &mut images, &mut texture_cache, None);
+        let mut material = built.material;
+        material.params.flags |= SKY_FLAG_RADIAL;
+        for (view, layer) in [
+            (SkyView::Main, SKY_MAIN_LAYER),
+            (SkyView::Portal, SKY_PORTAL_LAYER),
+            (SkyView::Multiview, SKY_MULTIVIEW_LAYER),
+        ] {
+            commands.spawn((
+                Name::new(format!("SkyFaces {}", sec_def.name)),
+                MapEntity,
+                SkySurface {
+                    view,
+                    follow_camera: false,
+                    stages: built.stages.clone(),
+                    anim_frames: built.anim_frames.clone(),
+                },
+                Mesh3d(face_mesh.clone()),
+                MeshMaterial3d(sky_materials.add(material.clone())),
+                Transform::IDENTITY,
+                Visibility::Inherited,
+                RenderLayers::layer(layer),
+                NotShadowCaster,
+                NotShadowReceiver,
+            ));
+        }
+        secondary_names.push(sec_def.name.clone());
+    }
+
+    sky_state.main_material = Some(main);
+    sky_state.portal_material = Some(portal);
+    tracing::info!(
+        sky = %def.name,
+        farbox = (params.flags & SKY_FLAG_FARBOX) != 0,
+        cloud_layers = stages.len(),
+        cloud_height = params.params.y,
+        sky_fog = (params.flags & SKY_FLAG_FOG) != 0,
+        portal = portal_state.effective().is_some(),
+        face_skies = ?secondary_names,
+        "spawned map sky"
+    );
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn update_sky_system(
+    time: Res<Time>,
+    cvars: Res<RenderCvarState>,
+    state: Res<SkyRenderState>,
+    portal_state: Option<Res<SkyPortalState>>,
+    visual_lab: Option<Res<crate::render::visual_lab::VisualLabConfig>>,
+    cached_vl: Option<Res<crate::render::visual_lab::CachedEffectiveVisualLab>>,
+    vl_runtime: Option<Res<crate::render::visual_lab::VisualLabRuntimeAssets>>,
+    settings: Option<Res<crate::render::presets::RenderSettings>>,
+    loaded_map: Option<Res<LoadedMapAssets>>,
+    map_fog: Option<Res<crate::vfx::MapFogSettings>>,
+    fog_state: Option<Res<crate::render::fog::GlobalFogState>>,
+    main_cameras: Query<
+        &Transform,
+        (
+            With<Camera3d>,
+            Without<SkyPortalCamera>,
+            Without<crate::render::multiview::MultiviewCamera>,
+        ),
+    >,
+    portal_cameras: Query<&Transform, (With<SkyPortalCamera>, With<Camera3d>)>,
+    mut skies: Query<
+        (&SkySurface, &mut Transform, &MeshMaterial3d<SkyMaterial>),
+        Without<Camera3d>,
+    >,
+    mut materials: ResMut<Assets<SkyMaterial>>,
+) {
+    let elapsed = time.elapsed_secs();
+    let main_pos = main_cameras.iter().next().map(|t| t.translation);
+    let portal_pos = portal_cameras.iter().next().map(|t| t.translation);
+    let portal_active = state.portal_camera.is_some() && state.portal_target.is_some();
+
+    let sdr_grading = settings
+        .as_deref()
+        .is_some_and(crate::render::presets::RenderSettings::sdr_shader_grading);
+    let eff = cached_vl.as_deref().map_or_else(
+        || {
+            let preset = settings
+                .as_deref()
+                .map_or(crate::render::presets::VisualPreset::EtGold, |s| s.preset);
+            let map_name = loaded_map.as_deref().and_then(|m| m.map_name.as_deref());
+            visual_lab
+                .as_deref()
+                .map_or_else(Default::default, |cfg| cfg.effective(preset, map_name))
+        },
+        |c| c.0,
+    );
+    let sky_atmo_on = eff.sky_atmosphere;
+    let mood = eff.mood_preset;
+    let mood_on = mood != crate::render::visual_lab::VisualLabMoodPreset::Map;
+
+    // Active global fog colour in linear space (for stageless/boxless skies like `railgun`
+    // and `r_fastsky 1`, matching W:ET `RB_BeginDrawingView` `glClearColor(fog)`).
+    let main_fog_linear = map_fog
+        .as_deref()
+        .and_then(|m| m.fog.as_ref())
+        .map(|f| {
+            let c = f.color.to_linear();
+            Vec4::new(c.red, c.green, c.blue, 1.0)
+        })
+        .or_else(|| {
+            fog_state.as_deref().and_then(|fs| {
+                let mut spec = fs.effective()?;
+                if !(fs.underwater && fs.water.is_some()) && mood_on {
+                    spec.color =
+                        crate::render::visual_lab::mood::apply_mood_to_fog_color(spec.color, mood);
+                }
+                let c = Color::srgb(
+                    spec.color.x.clamp(0.0, 1.0),
+                    spec.color.y.clamp(0.0, 1.0),
+                    spec.color.z.clamp(0.0, 1.0),
+                )
+                .to_linear();
+                Some(Vec4::new(c.red, c.green, c.blue, 1.0))
+            })
+        });
+    let portal_fog_linear = portal_state
+        .as_deref()
+        .and_then(SkyPortalState::effective)
+        .and_then(|p| p.fog)
+        .map(|f| {
+            let c = Color::srgb(
+                f.color.x.clamp(0.0, 1.0),
+                f.color.y.clamp(0.0, 1.0),
+                f.color.z.clamp(0.0, 1.0),
+            )
+            .to_linear();
+            Vec4::new(c.red, c.green, c.blue, 1.0)
+        });
+
+    for (surface, mut transform, material) in &mut skies {
+        let portal_view = surface.view == SkyView::Portal;
+        let main_view = surface.view == SkyView::Main;
+        if portal_view && !portal_active {
+            continue;
+        }
+        let follow = match surface.view {
+            _ if !surface.follow_camera => None,
+            SkyView::Portal => portal_pos,
+            _ => main_pos,
+        };
+        if let Some(pos) = follow
+            && transform.translation != pos
+        {
+            transform.translation = pos;
+        }
+
+        let Some(mat_ref) = materials.get(&material.0) else {
+            continue;
+        };
+        let p_ref = &mat_ref.params;
+        let mut new_flags = p_ref.flags;
+        set_flag(&mut new_flags, SKY_FLAG_FAST, cvars.fast_sky);
+        let portal_mode = main_view && portal_active && !cvars.fast_sky;
+        set_flag(&mut new_flags, SKY_FLAG_PORTAL, portal_mode);
+        let atmo_active = sky_atmo_on && !portal_mode && !cvars.fast_sky && main_view;
+        let mood_horizon_active = mood_on && !portal_mode && !cvars.fast_sky && main_view;
+        set_flag(
+            &mut new_flags,
+            SKY_FLAG_EXP_ATMOSPHERE,
+            atmo_active || mood_horizon_active,
+        );
+        set_flag(&mut new_flags, SKY_FLAG_SDR_GRADING, sdr_grading);
+
+        let view_fog_linear = if portal_view {
+            portal_fog_linear
+        } else {
+            main_fog_linear
+        };
+        let has_sky_fog = (p_ref.flags & SKY_FLAG_FOG) != 0;
+        let has_sky_content = (p_ref.flags & (SKY_FLAG_FARBOX | SKY_FLAG_NEARBOX)) != 0
+            || (p_ref.params.w > 0.5
+                && p_ref
+                    .layers
+                    .iter()
+                    .any(|l| (l.modes.z & Q3_LAYER_ACTIVE) != 0));
+        let clear_fog = !has_sky_fog
+            && !has_sky_content
+            && !portal_mode
+            && !cvars.fast_sky
+            && view_fog_linear.is_some();
+        set_flag(&mut new_flags, SKY_FLAG_CLEAR_FOG, clear_fog);
+
+        let new_fog = if has_sky_fog {
+            p_ref.fog
+        } else if clear_fog || cvars.fast_sky {
+            view_fog_linear.unwrap_or(Vec4::ZERO)
+        } else {
+            Vec4::ZERO
+        };
+        let (new_exp_sun, new_exp_horizon, new_exp_sun_col) = if atmo_active || mood_horizon_active
+        {
+            let rt = vl_runtime.as_deref();
+            let map_fog = fog_state
+                .as_deref()
+                .and_then(crate::render::fog::GlobalFogState::effective);
+            // Derive horizon haze from map fogvars / skyfogvars / farbox edge — never hardcoded blue.
+            let base_horizon_rgb = map_fog
+                .map(|f| {
+                    let lin = Color::srgb(f.color.x, f.color.y, f.color.z).to_linear();
+                    Vec3::new(lin.red, lin.green, lin.blue)
+                })
+                .or_else(|| {
+                    ((p_ref.flags & SKY_FLAG_FOG) != 0).then_some(Vec3::new(
+                        p_ref.fog.x,
+                        p_ref.fog.y,
+                        p_ref.fog.z,
+                    ))
+                })
+                .or_else(|| rt.map(|r| r.sky_horizon_tint))
+                .unwrap_or(Vec3::splat(0.25));
+            let horizon_rgb =
+                crate::render::visual_lab::mood::apply_mood_to_sky_horizon(base_horizon_rgb, mood);
+
+            if atmo_active {
+                let (sun_dir, sun_w, base_sun_col) = match rt {
+                    Some(r) if r.has_sun => (r.sun_dir_et, 1.0_f32, r.sun_color_linear),
+                    Some(r) => (r.sun_dir_et, 0.0_f32, r.sun_color_linear),
+                    None => (Vec3::new(0.45, 0.35, 0.82), 0.0_f32, Vec3::ONE),
+                };
+                let sun_col = crate::render::visual_lab::mood::mood_params(mood)
+                    .map_or(base_sun_col, |p| base_sun_col * p.sun_color_tint);
+                let horizon_strength = if map_fog.is_some() { 0.78 } else { 0.38 };
+                (
+                    Vec4::new(sun_dir.x, sun_dir.y, sun_dir.z, sun_w),
+                    Vec4::new(
+                        horizon_rgb.x,
+                        horizon_rgb.y,
+                        horizon_rgb.z,
+                        horizon_strength,
+                    ),
+                    Vec4::new(sun_col.x, sun_col.y, sun_col.z, p_ref.exp_sun_color.w),
+                )
+            } else {
+                // #315: Mood horizon tint active without `r_expSkyAtmosphere` (no sun halo).
+                let horizon_strength = if map_fog.is_some() { 0.52 } else { 0.42 };
+                (
+                    Vec4::new(p_ref.exp_sun.x, p_ref.exp_sun.y, p_ref.exp_sun.z, 0.0),
+                    Vec4::new(
+                        horizon_rgb.x,
+                        horizon_rgb.y,
+                        horizon_rgb.z,
+                        horizon_strength,
+                    ),
+                    p_ref.exp_sun_color,
+                )
+            }
+        } else {
+            (
+                Vec4::new(p_ref.exp_sun.x, p_ref.exp_sun.y, p_ref.exp_sun.z, 0.0),
+                Vec4::ZERO,
+                p_ref.exp_sun_color,
+            )
+        };
+
+        let portal_tex = if portal_mode {
+            state.portal_target.as_ref()
+        } else {
+            None
+        };
+        let portal_changed = mat_ref.portal.as_ref() != portal_tex;
+
+        let mut new_colors: [Option<Vec4>; SKY_MAX_LAYERS] = [None; SKY_MAX_LAYERS];
+        let mut color_changed = false;
+        for (i, stage) in surface.stages.iter().enumerate().take(SKY_MAX_LAYERS) {
+            // Only `noise` waves stay on the CPU; the others run in `q3_sky.wgsl`.
+            if matches!(stage.rgb_gen, RgbGen::Wave(w) if is_cpu_wave(&w))
+                || matches!(stage.alpha_gen, AlphaGen::Wave(w) if is_cpu_wave(&w))
+            {
+                let c = stage_color_mod(stage, elapsed);
+                if c != p_ref.layers[i].color {
+                    new_colors[i] = Some(c);
+                    color_changed = true;
+                }
+            }
+        }
+
+        let layer_slot = |m: &SkyMaterial, layer: usize| match layer {
+            0 => m.layer0.clone(),
+            1 => m.layer1.clone(),
+            _ => m.layer2.clone(),
+        };
+        let mut new_frames: [Option<Handle<Image>>; SKY_MAX_LAYERS] = Default::default();
+        let mut frames_changed = false;
+        for anim in &surface.anim_frames {
+            let frame = &anim.frames[anim_map_frame(elapsed, anim.frequency, anim.frames.len())];
+            if anim.layer < SKY_MAX_LAYERS
+                && layer_slot(mat_ref, anim.layer).as_ref() != Some(frame)
+            {
+                new_frames[anim.layer] = Some(frame.clone());
+                frames_changed = true;
+            }
+        }
+
+        if new_flags == p_ref.flags
+            && new_fog == p_ref.fog
+            && new_exp_sun == p_ref.exp_sun
+            && new_exp_horizon == p_ref.exp_horizon
+            && new_exp_sun_col == p_ref.exp_sun_color
+            && !portal_changed
+            && !color_changed
+            && !frames_changed
+        {
+            continue;
+        }
+
+        let Some(mut mat) = materials.get_mut(&material.0) else {
+            continue;
+        };
+        mat.params.flags = new_flags;
+        mat.params.fog = new_fog;
+        mat.params.exp_sun = new_exp_sun;
+        mat.params.exp_horizon = new_exp_horizon;
+        mat.params.exp_sun_color = new_exp_sun_col;
+        for (slot, c) in mat.params.layers.iter_mut().zip(new_colors) {
+            if let Some(c) = c {
+                slot.color = c;
+            }
+        }
+        if portal_changed {
+            mat.portal = portal_tex.cloned();
+        }
+        let [f0, f1, f2] = new_frames;
+        if let Some(f) = f0 {
+            mat.layer0 = Some(f);
+        }
+        if let Some(f) = f1 {
+            mat.layer1 = Some(f);
+        }
+        if let Some(f) = f2 {
+            mat.layer2 = Some(f);
+        }
+    }
+}
+
+fn set_flag(flags: &mut u32, flag: u32, on: bool) {
+    if on {
+        *flags |= flag;
+    } else {
+        *flags &= !flag;
+    }
+}

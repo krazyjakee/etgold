@@ -1,10 +1,9 @@
-//! Server browser backend glue (#61): the Refresh / LAN buttons drive
-//! [`etgold_net::BrowserService`] (multi-master `getservers` / `getserversExt`, dual-stack
-//! sockets, batched `getinfo` pings, LAN broadcast and on-demand `getstatus`), polled once per
-//! frame, and every reply is streamed into [`ServerBrowserState`] rows. Raw `getinfo` /
-//! `getstatus` info strings, row sources and the refresh time go to
-//! [`crate::ui::browser::BrowserExtras`] for the ET:Legacy filters and details pane (#87);
-//! [`BrowserPingRequest`] re-pings favourites, recents or a single row.
+//! Server browser backend glue: the Refresh / LAN buttons drive [`etgold_net::BrowserService`]
+//! (multi-master `getservers` / `getserversExt`, dual-stack sockets, batched `getinfo` pings,
+//! LAN broadcast and on-demand `getstatus`), polled once per frame, and every reply is streamed
+//! into [`ServerBrowserState`] rows. Raw `getinfo` / `getstatus` info strings, row sources and
+//! the refresh time go to [`crate::ui::browser::BrowserExtras`] for the ET:Legacy filters and
+//! details pane; [`BrowserPingRequest`] re-pings favourites, recents or a single row.
 
 use std::net::SocketAddr;
 use std::sync::Mutex;
@@ -92,15 +91,6 @@ impl MasterRefresh {
                 svc.request_status(addr, Instant::now());
             }
         }
-    }
-
-    /// Whether a refresh is in progress.
-    #[must_use]
-    pub fn is_running(&self) -> bool {
-        self.service
-            .as_ref()
-            .and_then(|m| m.lock().ok().map(|s| s.is_refreshing()))
-            .unwrap_or(false)
     }
 }
 

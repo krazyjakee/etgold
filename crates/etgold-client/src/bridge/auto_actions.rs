@@ -15,8 +15,7 @@ use crate::ui::CvarStore;
 use crate::ui::console::ConsolePrintEvent;
 use crate::ui::stats::{PlayerStats, UiServerCommand};
 
-/// `cg_autoAction` bit: dump stats at intermission (`AA_STATSDUMP`).
-pub const AA_STATSDUMP: i32 = 0x04;
+pub use etgold_net::systeminfo::AA_STATSDUMP;
 /// Stats files folder under `<fs_game>/` (`CG_dumpStats`).
 pub const STATS_DIR: &str = "stats";
 /// Seconds a `weaponstats` reply is accepted after a dump request (`cgs.dumpStatsTime`).

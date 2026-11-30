@@ -1,12 +1,12 @@
 //! Skeletal `.char` / `.mdm` / `.mdx` player characters driven by the networked
-//! `legsAnim` / `torsoAnim` indices (`CG_Player`, `CG_PlayerAnimation`, `CG_PlayerAngles`) (#82).
+//! `legsAnim` / `torsoAnim` indices (`CG_Player`, `CG_PlayerAnimation`, `CG_PlayerAngles`).
 //!
 //! Integration: spawn with [`spawn_player_character`] under a live-entity root whose
 //! `Transform` carries only the entity origin (rotation identity), then write the entity state
 //! into [`CharacterAnimState`] every frame. [`animate_characters_system`] runs the lerp frames,
 //! CPU-skins the `.mdm`, yaws the body and places the head and `md3_*` accessories on their tags.
 //!
-//! Skinning budget (#205): the pose is only re-evaluated and re-uploaded when its quantized key
+//! Skinning budget: the pose is only re-evaluated and re-uploaded when its quantized key
 //! changes. `backlerp` is bucketed per animation frame with a step count chosen from the main
 //! camera (full rate up close, coarser far away or when only a shadow cascade sees the rig), and
 //! distant characters skin a continuous-LOD vertex prefix (`RB_CalcMDMLod` / `collapse_map`).
@@ -48,24 +48,10 @@ use crate::bridge::net_loop::LiveFrame;
 use crate::ui::CvarStore;
 use crate::ui::vfs_assets::rank_icon_path;
 
-/// `EF_DEAD`.
-pub const EF_DEAD: i32 = 0x0000_0001;
-/// `EF_CROUCHING`.
-pub const EF_CROUCHING: i32 = 0x0000_0010;
-/// `EF_FIRING`.
-pub const EF_FIRING: i32 = 0x0000_0080;
-/// `EF_ZOOMING`.
-pub const EF_ZOOMING: i32 = 0x0004_0000;
-/// `EF_PRONE`.
-pub const EF_PRONE: i32 = 0x0008_0000;
-/// `EF_HEADSHOT`: shot in the head since respawning, so the helmet / rank badge are gone.
-pub const EF_HEADSHOT: i32 = 0x0000_1000;
-/// `EF_MOUNTEDTANK` (`EF_TAGCONNECT` on players): riding a tank's mounted gun.
-pub const EF_MOUNTEDTANK: i32 = 0x0000_8000;
-/// `STAT_LEAN_LEFT` (ET:Legacy `STAT_PS_FLAGS` bit networked in `constantLight`).
-pub const STAT_LEAN_LEFT: i32 = 0x0000_0001;
-/// `STAT_LEAN_RIGHT`.
-pub const STAT_LEAN_RIGHT: i32 = 0x0000_0002;
+pub use etgold_cgame::entity_const::{
+    EF_CROUCHING, EF_DEAD, EF_FIRING, EF_HEADSHOT, EF_MOUNTEDTANK, EF_PRONE, EF_ZOOMING,
+    STAT_LEAN_LEFT, STAT_LEAN_RIGHT,
+};
 /// `LEAN_MAX` (units).
 const LEAN_MAX: f32 = 28.0;
 /// `LEAN_TIME_TO` (ms to reach full lean).
@@ -78,7 +64,7 @@ const DEFAULT_SWING_SPEED: f32 = 0.1;
 /// locomotion playback speed, removing 20 Hz snapshot-boundary lean snaps.
 const VELOCITY_SMOOTH_TAU_MS: f32 = 45.0;
 
-/// Stock ET classes of both teams, pre-warmed at map load (#211) so the first sight of each
+/// Stock ET classes of both teams, pre-warmed at map load so the first sight of each
 /// class mid-combat does not parse `.char` / `.mdm` / `.anim` / `.script` on the main thread.
 pub const STOCK_CHARACTERS: [&str; 10] = [
     "characters/temperate/axis/soldier.char",
@@ -110,7 +96,7 @@ pub struct CharacterCache {
 }
 
 impl CharacterCache {
-    /// Drops everything when the mounted VFS changes (mod switch, downloaded paks, #204).
+    /// Drops everything when the mounted VFS changes (mod switch, downloaded paks).
     pub fn sync_vfs(&mut self, vfs: &Arc<Vfs>) {
         let id = Arc::as_ptr(vfs) as usize;
         if id != self.vfs_id {
@@ -142,7 +128,7 @@ impl CharacterCache {
         }
     }
 
-    /// Loads every [`STOCK_CHARACTERS`] entry not cached yet (worker side, #211).
+    /// Loads every [`STOCK_CHARACTERS`] entry not cached yet (worker side).
     pub fn prewarm_stock(&mut self, vfs: &Vfs) {
         for path in STOCK_CHARACTERS {
             let _ = self.get_or_load(vfs, path);
@@ -253,7 +239,7 @@ impl CharacterCache {
 }
 
 /// Drops cached characters (and their shared skeletons / accessory meshes) whenever a new
-/// VFS is mounted (#204).
+/// VFS is mounted.
 pub fn sync_character_cache_vfs_system(
     vfs: Option<Res<super::bsp_loader::MapVfsResource>>,
     mut cache: ResMut<CharacterCache>,
@@ -266,7 +252,7 @@ pub fn sync_character_cache_vfs_system(
     }
 }
 
-/// Marks an off-screen preview rig (the limbo character, #297): it is skinned at full rate
+/// Marks an off-screen preview rig (the limbo character): it is skinned at full rate
 /// and full detail whatever the main camera's distance, since only its own camera sees it.
 #[derive(Component, Debug, Clone, Copy, Default)]
 pub struct CharacterPreview;
@@ -565,7 +551,7 @@ fn quantize_angle_fine(deg: f32) -> i32 {
 const FULL_RATE_BACKLERP_STEPS: u16 = 16;
 /// Fine `backlerp` buckets per animation frame for visible near-field characters (256 substeps ->
 /// continuous sub-frame skinning on 60–360+ Hz displays while still skipping paused/identical
-/// frames, #376).
+/// frames).
 pub const SMOOTH_BACKLERP_STEPS: u16 = 256;
 /// Default maximum camera distance (Quake units) for continuous sub-frame character skinning.
 pub const SMOOTH_ANIM_MAX_DIST: f32 = 1536.0;
@@ -694,7 +680,7 @@ impl<'a> MainCameraView<'a> {
 
 /// Selects up to `max_count` closest visible near-field rigs within `max_dist` (Quake units)
 /// from `(id, distance_sq)` candidates, writing the winning IDs into `out_selected` without
-/// allocating on steady frames (`#376`).
+/// allocating on steady frames.
 fn select_smooth_near_field<T: Copy + Ord>(
     candidates: &mut Vec<(T, f32)>,
     max_dist: f32,
@@ -897,8 +883,8 @@ pub fn rank_badge_shader(rank: u8) -> Option<String> {
 }
 
 /// Spawns an attachment node under `pivot` with shared template materials; lit parts follow
-/// the lightgrid sampled once at the character root (#206). Only the head casts shadows: rank
-/// badges and `md3_*` accessories are too small to matter in the shadow cascades (#213).
+/// the lightgrid sampled once at the character root. Only the head casts shadows: rank
+/// badges and `md3_*` accessories are too small to matter in the shadow cascades.
 #[allow(clippy::too_many_arguments)]
 fn spawn_attachment(
     commands: &mut Commands,
@@ -935,7 +921,7 @@ fn spawn_attachment(
 }
 
 /// Shared per-team material of the player capsule drawn when a character cannot be loaded
-/// (`team_key` e.g. `"axis"`): one cached [`plain_model_material`] per team (#206), lit by a
+/// (`team_key` e.g. `"axis"`): one cached [`plain_model_material`] per team, lit by a
 /// [`LightgridLit`] on the capsule (or its root) like every other model surface.
 pub fn player_capsule_material(
     ctx: &mut Q3ModelAssetCtx<'_>,
@@ -954,7 +940,7 @@ pub fn player_capsule_material(
 }
 
 /// Ensures a character surface material (body `.mdm`, head `.md3`, accessories, rank badge) is
-/// dynamically lit and eligible for BSP lightgrid modulation (#318).
+/// dynamically lit and eligible for BSP lightgrid modulation.
 ///
 /// Scripted model shaders that omit `rgbGen` (or declare `rgbGen identity` / `blendFunc blend`
 /// without `rgbGen lightingDiffuse`, e.g. character skins or rank badges) are otherwise classified
@@ -1317,7 +1303,7 @@ pub fn preview_idle_animations(character: &LoadedCharacter, weapon: i32) -> (i32
     (legs, torso)
 }
 
-/// Spawns an idle preview body (`CG_DrawPlayer`-style limbo character, #297) for `char_path`
+/// Spawns an idle preview body (`CG_DrawPlayer`-style limbo character) for `char_path`
 /// under `root`, holding `weapon` in `team`'s uniform. It is lit by the preview's own lights
 /// (no lightgrid sample) and skinned as [`CharacterPreview`]. Returns `false` when the
 /// character cannot be loaded.
@@ -1374,7 +1360,7 @@ pub struct CharacterSkinScratch {
     /// `(cg.time, sub_ms)` of the previous live frame (`cg.frametime` source with sub-ms
     /// precision).
     last_cg_time: Option<(i32, f32)>,
-    /// Reusable near-field smooth-animation candidate buffer (#376).
+    /// Reusable near-field smooth-animation candidate buffer.
     smooth_candidates: Vec<(Entity, f32)>,
     /// Winning closest visible near-field rig entities (at most [`MAX_SMOOTH_ANIM_CHARACTERS`]).
     smooth_selected: Vec<Entity>,
@@ -1404,7 +1390,7 @@ impl Default for CharacterSkinScratch {
 /// [`SMOOTH_ANIM_MAX_DIST`] use continuous sub-frame `backlerp` interpolation
 /// ([`SMOOTH_BACKLERP_STEPS`]), while distant visible rigs use smooth high-cadence buckets and
 /// off-screen shadow casters stay on the reduced shadow cadence. Enabling Visual Lab
-/// `r_expSmoothAnimations` lifts the distance and count cap for all visible main-view rigs (#376).
+/// `r_expSmoothAnimations` lifts the distance and count cap for all visible main-view rigs.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn animate_characters_system(
     time: Res<Time>,
@@ -1472,7 +1458,7 @@ pub fn animate_characters_system(
     // Select up to `MAX_SMOOTH_ANIM_CHARACTERS` closest visible near-field rigs within
     // `SMOOTH_ANIM_MAX_DIST` for continuous sub-frame skinning by default. When Visual Lab
     // `r_expSmoothAnimations` is enabled, every visible main-view character upgrades to
-    // continuous sub-frame skinning without a distance or count cap (#376).
+    // continuous sub-frame skinning without a distance or count cap.
     scratch.smooth_selected.clear();
     if !smooth_animations && let Some(cam) = &camera {
         scratch.smooth_candidates.clear();
@@ -1723,7 +1709,7 @@ pub fn animate_characters_system(
                 };
                 // `R_MDM` collapse pass: compute target vertex budget and skin into scratch
                 // BEFORE `meshes.get_mut` so a failed skin pass never marks the GPU mesh dirty
-                // and triggers a needless vertex/index buffer re-upload (#355).
+                // and triggers a needless vertex/index buffer re-upload.
                 let lod_verts = surface.lod_vertex_count(lod_fraction);
                 if skin_surface_into(
                     surface,

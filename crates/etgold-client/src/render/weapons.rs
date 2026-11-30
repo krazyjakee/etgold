@@ -1,6 +1,6 @@
 //! Weapon render assets (`CG_RegisterWeapon`): `weapons/<name>.weap` + `weapon.cfg` per weapon,
 //! shared `.md3` / `.mdc` / `.skin` caches, third-person held weapons on `tag_weapon`
-//! (`CG_AddPlayerWeapon` with `ps == NULL`) and muzzle anchors on `tag_flash` (#109, #110).
+//! (`CG_AddPlayerWeapon` with `ps == NULL`) and muzzle anchors on `tag_flash`.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -23,42 +23,32 @@ use tracing::debug;
 
 use super::bsp_loader::{LoadedMapAssets, MapVfsResource};
 use super::characters::{CharacterAnimState, CharacterRig, EF_DEAD};
-use super::material::{ModelMaterialCache, Q3EnhancedMaterial, Q3MaterialAnimations};
 use super::models::{
-    ModelMaterial, Q3ModelAssetCtx, md3_parts_q3, md3_parts_q3_custom, tag_model_deform_entity,
-    tag_pose_to_bevy,
+    ModelMaterial, Q3ModelAssetCtx, Q3ModelAssetParams, md3_parts_q3, md3_parts_q3_custom,
+    tag_model_deform_entity, tag_pose_to_bevy,
 };
-use super::presets::{RenderSettings, VisualPreset};
-use super::{TextureCache, et_to_bevy_normal, et_to_bevy_pos};
+use super::presets::VisualPreset;
+use super::{et_to_bevy_normal, et_to_bevy_pos};
 use crate::bridge::net_loop::LiveFrame;
 
-/// Static meshes + materials of a model at frame 0 ([`Q3EnhancedMaterial`] for scripted and
-/// bare-texture surfaces alike, so held weapons get the Classic in-shader grading, #208).
+/// Static meshes + materials of a model at frame 0 (`Q3EnhancedMaterial` for scripted and
+/// bare-texture surfaces alike, so held weapons get the Classic in-shader grading).
 pub type ModelParts = Arc<Vec<(Handle<Mesh>, ModelMaterial)>>;
 
 /// `MUZZLE_FLASH_TIME` (ms).
 pub const MUZZLE_FLASH_TIME_MS: i32 = 30;
 /// `SYRINGE_VISUAL_RECOVERY_TIME` (`cg_weapons.c:38`): duration (ms) after reviving a teammate
-/// during which `WP_MEDIC_SYRINGE` displays `modModels[1]` (#395).
+/// during which `WP_MEDIC_SYRINGE` displays `modModels[1]`.
 pub const SYRINGE_VISUAL_RECOVERY_TIME_MS: i32 = 650;
 
-/// `EF_MG42_ACTIVE`.
-pub const EF_MG42_ACTIVE: i32 = 0x0000_0020;
-/// `EF_NODRAW`.
-pub const EF_NODRAW: i32 = 0x0000_0040;
-/// `EF_MOUNTEDTANK` (`EF_TAGCONNECT`).
-pub const EF_MOUNTEDTANK: i32 = 0x0000_8000;
-/// `EF_ZOOMING` (binoculars up).
-pub const EF_ZOOMING: i32 = 0x0004_0000;
-/// `EF_PRONE_MOVING`.
-pub const EF_PRONE_MOVING: i32 = 0x0010_0000;
-/// `EF_AAGUN_ACTIVE`.
-pub const EF_AAGUN_ACTIVE: i32 = 0x0040_0000;
+pub use etgold_cgame::entity_const::{
+    EF_AAGUN_ACTIVE, EF_MG42_ACTIVE, EF_MOUNTEDTANK, EF_NODRAW, EF_PRONE_MOVING, EF_ZOOMING,
+};
 /// `WP_FLAMETHROWER` (`weapon_t`).
 pub const WP_FLAMETHROWER: i32 = 6;
 
 /// `CG_AddPlayerWeapon` (`cg_weapons.c:2557`): `WP_FLAMETHROWER` never draws a muzzle flash MD3
-/// model (its nozzle renders flame chunks / pilot light instead, #401).
+/// model (its nozzle renders flame chunks / pilot light instead).
 #[must_use]
 pub const fn weapon_draws_muzzle_flash_model(weapon: i32) -> bool {
     weapon != WP_FLAMETHROWER
@@ -230,7 +220,7 @@ impl WeaponAssets {
 pub struct WeaponAssetCache {
     vfs_id: usize,
     /// `(map_ptr, texture_epoch, preset)` that GPU [`Self::parts`] handles were built against
-    /// (#372): any change flushes GPU handles while preserving CPU `.weap`/`.md3`/`.skin` caches.
+    ///: any change flushes GPU handles while preserving CPU `.weap`/`.md3`/`.skin` caches.
     gpu_state: Option<(usize, u64, VisualPreset)>,
     weapons: HashMap<i32, Arc<WeaponAssets>>,
     models: HashMap<String, Option<Arc<Md3Model>>>,
@@ -252,7 +242,7 @@ impl WeaponAssetCache {
 
     /// Drops cached GPU mesh/material [`Self::parts`] handles whenever the loaded map,
     /// [`TextureCache::epoch`] (`vid_restart`), or [`VisualPreset`] changes, while keeping CPU
-    /// weapon/model/skin caches warm on the same VFS (#372).
+    /// weapon/model/skin caches warm on the same VFS.
     pub fn sync_gpu_state(&mut self, map_ptr: usize, texture_epoch: u64, preset: VisualPreset) {
         let key = (map_ptr, texture_epoch, preset);
         if self.gpu_state != Some(key) {
@@ -275,7 +265,7 @@ impl WeaponAssetCache {
     }
 
     /// Loads the definition, third-person model and skin of every stock weapon not cached yet
-    /// (worker side, #211) and returns their surface shaders, so the first held weapon of each
+    /// (worker side) and returns their surface shaders, so the first held weapon of each
     /// kind does not parse models / decode textures on the main thread mid-combat.
     pub fn prewarm_stock(&mut self, vfs: &Vfs) -> Vec<String> {
         let mut shaders = Vec::new();
@@ -484,7 +474,7 @@ pub fn muzzle_flash_shooter(out: &CGameOutput, origin: glam::Vec3) -> Option<i32
 
 /// Returns `true` if `entity_num` fired a weapon this frame without allocating a `HashSet`.
 ///
-/// Prefers the explicit per-shot presentation records in [`CGameOutput::shots`] (#387), falling
+/// Prefers the explicit per-shot presentation records in [`CGameOutput::shots`], falling
 /// back to spatial audio origin matching only when a synthetic test output omits `shots`.
 #[must_use]
 pub fn entity_fired_this_frame(out: &CGameOutput, entity_num: i32) -> bool {
@@ -513,7 +503,7 @@ pub fn entity_fired_this_frame(out: &CGameOutput, entity_num: i32) -> bool {
 }
 
 /// Populates `shooters` with every entity that fired this frame in $O(S)$ time from
-/// [`CGameOutput::shots`] (#387), or $O(V + A)$ from legacy audio/VFX records when `shots` is
+/// [`CGameOutput::shots`], or $O(V + A)$ from legacy audio/VFX records when `shots` is
 /// empty.
 pub fn collect_frame_shooters_into(
     out: &CGameOutput,
@@ -628,7 +618,7 @@ pub struct FirstPersonBrass {
     pub func: EjectBrassFunc,
     pub weapon: i32,
     /// Predicted player `eFlags` (`EF_MOUNTEDTANK`, `EF_MG42_ACTIVE`, `EF_AAGUN_ACTIVE`,
-    /// `EF_ZOOMING`, #399/#411).
+    /// `EF_ZOOMING`).
     pub e_flags: i32,
     /// `[EV_FIRE_WEAPON hand, EV_FIRE_WEAPONB hand]`: `tag_brass2` / `tag_brass` on akimbos,
     /// `tag_brass` twice otherwise.
@@ -679,7 +669,7 @@ impl MuzzleAnchors {
     }
 
     /// Muzzle of `entity_num` for an explicit firing hand (`left_hand = true` selects the
-    /// akimbo `EV_FIRE_WEAPONB` hand, #387).
+    /// akimbo `EV_FIRE_WEAPONB` hand).
     #[must_use]
     pub fn anchor_for_hand(&self, entity_num: i32, left_hand: bool) -> Option<(Vec3, Vec3)> {
         match self.first_person {
@@ -814,7 +804,7 @@ pub struct HeldWeapon {
     /// Uniform team the skins were chosen for.
     team: i32,
     /// Active custom shader override (`WP_AMMO` Signals Lv1, `WP_MEDIC_SYRINGE` recovery / First
-    /// Aid Lv4, #395).
+    /// Aid Lv4).
     custom_shader: Option<String>,
     holders: Vec<Entity>,
     /// Flash nodes and whether each rides the left-hand (`tag_weapon2`) akimbo pistol.
@@ -1047,23 +1037,8 @@ fn spawn_third_person_weapon_mods(
     }
 }
 
-/// Checks `BG_IsSkillAvailable` for `(skill, level)` against a player's skill levels and optional
-/// server `CS_UPGRADERANGE` skill-level table.
-#[must_use]
-pub fn skill_available(
-    skills: &[u8; 7],
-    table: Option<&SkillLevelTable>,
-    skill: SkillCategory,
-    level: u8,
-) -> bool {
-    let idx = skill as usize;
-    let enabled = level == 0
-        || table.is_none_or(|t| t[idx].get(usize::from(level - 1)).is_none_or(|&xp| xp >= 0));
-    enabled && skills[idx] >= level
-}
-
 /// Custom shader override (`modModels[slot]`) for `WP_MEDIC_SYRINGE` (`cg_weapons.c:1709-1720`,
-/// `2085-2095`, #395):
+/// `2085-2095`):
 /// - `modModels[1]` during the `650 ms` (`SYRINGE_VISUAL_RECOVERY_TIME`) post-revive recovery
 ///   window,
 /// - else `modModels[0]` when First Aid level 4 (`SK_MEDIC_FULL_REVIVE`) is unlocked.
@@ -1081,14 +1056,19 @@ pub fn syringe_custom_shader<'a>(
     });
     if recovering {
         file.mod_models[1].as_deref()
-    } else if skill_available(skills, skill_table, SkillCategory::FirstAid, 4) {
+    } else if etgold_cgame::classes::is_skill_available(
+        skills,
+        SkillCategory::FirstAid as usize,
+        4,
+        skill_table,
+    ) {
         file.mod_models[0].as_deref()
     } else {
         None
     }
 }
 
-/// Custom shader override (`modModels[0]`) for held `WP_AMMO` (`cg_weapons.c:1699-1705`, #395)
+/// Custom shader override (`modModels[0]`) for held `WP_AMMO` (`cg_weapons.c:1699-1705`)
 /// when Signals level 1 (`SK_FIELDOPS_RESOURCES`) is unlocked.
 #[must_use]
 pub fn held_ammo_custom_shader<'a>(
@@ -1096,7 +1076,12 @@ pub fn held_ammo_custom_shader<'a>(
     skills: &[u8; 7],
     skill_table: Option<&SkillLevelTable>,
 ) -> Option<&'a str> {
-    if skill_available(skills, skill_table, SkillCategory::Signals, 1) {
+    if etgold_cgame::classes::is_skill_available(
+        skills,
+        SkillCategory::Signals as usize,
+        1,
+        skill_table,
+    ) {
         file.mod_models[0].as_deref()
     } else {
         None
@@ -1104,7 +1089,7 @@ pub fn held_ammo_custom_shader<'a>(
 }
 
 /// Resolves the third-person custom shader override for a held weapon (`WP_AMMO` /
-/// `WP_MEDIC_SYRINGE`, `cg_weapons.c:1698-1721`, #395).
+/// `WP_MEDIC_SYRINGE`, `cg_weapons.c:1698-1721`).
 #[must_use]
 pub fn third_person_weapon_custom_shader<'a>(
     weapon: i32,
@@ -1161,36 +1146,9 @@ pub const fn held_weapon_sockets(weapon: i32) -> (bool, bool) {
     }
 }
 
-/// Spawn a static model (and its `tag_flash` flash model, scaled by `flashScale`) under
-/// `parent`; returns `(holder, flash node)`. `anchor` is `(entity number, left hand)`.
-#[allow(clippy::too_many_arguments)]
-pub fn spawn_weapon_model(
-    commands: &mut Commands,
-    cache: &mut WeaponAssetCache,
-    ctx: &mut Q3ModelAssetCtx<'_>,
-    parent: Entity,
-    model_path: &str,
-    skin: Option<&str>,
-    flash_path: Option<&str>,
-    flash_scale: f32,
-    anchor: Option<(i32, bool)>,
-) -> Option<(Entity, Option<Entity>)> {
-    spawn_weapon_model_with_shader(
-        commands,
-        cache,
-        ctx,
-        parent,
-        model_path,
-        skin,
-        None,
-        flash_path,
-        flash_scale,
-        anchor,
-    )
-}
-
-/// [`spawn_weapon_model`] with an optional `customShader` override (`WP_AMMO` / `WP_MEDIC_SYRINGE`
-/// upgrade and recovery shaders, #395).
+/// Spawn a static weapon model (and its `tag_flash` flash model, scaled by `flash_scale`) under
+/// `parent`, with an optional `customShader` override (`WP_AMMO` / `WP_MEDIC_SYRINGE` upgrade and
+/// recovery shaders). Returns `(holder, flash node)`. `anchor` is `(entity number, left hand)`.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_weapon_model_with_shader(
     commands: &mut Commands,
@@ -1215,8 +1173,8 @@ pub fn spawn_weapon_model_with_shader(
         ))
         .id();
     for (mesh, material) in parts.iter() {
-        // Held weapons vanish inside the character's own shadow (#213), and sample the character
-        // root's `LightgridLit` via `LightgridTemplate` (#366).
+        // Held weapons vanish inside the character's own shadow, and sample the character
+        // root's `LightgridLit` via `LightgridTemplate`.
         let lit = material.receives_lightgrid(ctx.materials, ctx.q3_materials);
         let entity = material.spawn_lightgrid_child(
             commands,
@@ -1262,32 +1220,15 @@ pub fn spawn_weapon_model_with_shader(
 /// Asset resources for [`update_held_weapons_system`].
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct HeldWeaponAssetParams<'w> {
-    meshes: ResMut<'w, Assets<Mesh>>,
-    materials: ResMut<'w, Assets<StandardMaterial>>,
-    q3_materials: ResMut<'w, Assets<Q3EnhancedMaterial>>,
-    material_animations: ResMut<'w, Q3MaterialAnimations>,
-    images: ResMut<'w, Assets<Image>>,
-    textures: ResMut<'w, TextureCache>,
-    settings: Res<'w, RenderSettings>,
-    material_cache: Option<ResMut<'w, ModelMaterialCache>>,
+    /// Shared model asset resources.
+    pub assets: Q3ModelAssetParams<'w>,
     loaded_map: Option<Res<'w, LoadedMapAssets>>,
 }
 
 impl HeldWeaponAssetParams<'_> {
     /// Model asset context over these resources and `vfs` (shared material templates).
     pub fn ctx<'a>(&'a mut self, vfs: &'a MapVfsResource) -> Q3ModelAssetCtx<'a> {
-        Q3ModelAssetCtx {
-            meshes: &mut self.meshes,
-            materials: &mut self.materials,
-            q3_materials: &mut self.q3_materials,
-            material_animations: &mut self.material_animations,
-            images: &mut self.images,
-            textures: &mut self.textures,
-            vfs: Some(&*vfs.vfs),
-            shaders: Some(&*vfs.shaders),
-            settings: &self.settings,
-            material_cache: self.material_cache.as_deref_mut(),
-        }
+        self.assets.ctx_for_map_vfs(vfs)
     }
 }
 
@@ -1330,25 +1271,13 @@ pub fn update_held_weapons_system(
         .map_or(0, |bsp| Arc::as_ptr(bsp) as usize);
     cache.sync_gpu_state(
         map_ptr,
-        u64::from(asset_params.textures.epoch()),
-        asset_params.settings.preset,
+        u64::from(asset_params.assets.textures.epoch()),
+        asset_params.assets.settings.preset,
     );
     if let Some(anchors) = anchors.as_deref_mut() {
         anchors.third_person_brass.clear();
     }
-    let p = &mut asset_params;
-    let mut ctx = Q3ModelAssetCtx {
-        meshes: &mut p.meshes,
-        materials: &mut p.materials,
-        q3_materials: &mut p.q3_materials,
-        material_animations: &mut p.material_animations,
-        images: &mut p.images,
-        textures: &mut p.textures,
-        vfs: Some(&*vfs.vfs),
-        shaders: Some(&*vfs.shaders),
-        settings: &p.settings,
-        material_cache: p.material_cache.as_deref_mut(),
-    };
+    let mut ctx = asset_params.ctx(&vfs);
     let scratch = &mut *scratch;
     let active_frame = frame.as_deref().filter(|f| f.active);
     let use_recorded_shooters = active_frame.is_some()
@@ -1382,9 +1311,9 @@ pub fn update_held_weapons_system(
             Some(h) => h,
             None => &mut fresh,
         };
-        let (assets_opt, want_shader) = if state.weapon > 0 {
-            let assets = cache.weapon(&vfs.vfs, state.weapon);
-            let shader = session.as_deref().and_then(|s| {
+        let assets_opt = (state.weapon > 0).then(|| cache.weapon(&vfs.vfs, state.weapon));
+        let want_shader: Option<&str> = assets_opt.as_deref().and_then(|assets| {
+            session.as_deref().and_then(|s| {
                 let gs = &s.cgame.state;
                 let skills = gs
                     .players
@@ -1406,15 +1335,11 @@ pub fn update_held_weapons_system(
                     &skills,
                     gs.skill_levels.as_ref(),
                 )
-                .map(str::to_owned)
-            });
-            (Some(assets), shader)
-        } else {
-            (None, None)
-        };
+            })
+        });
         if held.weapon != state.weapon
             || held.team != state.team
-            || held.custom_shader != want_shader
+            || held.custom_shader.as_deref() != want_shader
         {
             let weapon_or_team_changed = held.weapon != state.weapon || held.team != state.team;
             for entity in held.holders.drain(..) {
@@ -1427,10 +1352,10 @@ pub fn update_held_weapons_system(
             }
             held.weapon = state.weapon;
             held.team = state.team;
-            held.custom_shader = want_shader.clone();
+            held.custom_shader = want_shader.map(str::to_owned);
             held.akimbo = false;
             held.brass = None;
-            if let Some(assets) = assets_opt {
+            if let Some(assets) = assets_opt.as_deref() {
                 let tp = &assets.file.third_person;
                 held.brass =
                     EjectBrassFunc::parse(assets.file.eject_brass_func.as_deref()).map(|func| {
@@ -1464,7 +1389,7 @@ pub fn update_held_weapons_system(
                             slot,
                             &model,
                             skin.as_deref(),
-                            want_shader.as_deref(),
+                            want_shader,
                             flash_path.as_deref(),
                             flash_scale,
                             Some((state.client_num, left_hand)),
@@ -1562,7 +1487,7 @@ pub fn record_muzzle_anchors_system(
     for (anchor, transform) in &nodes {
         // The node's local +X is the tag's forward axis (ET +X): the normalized first basis
         // column, sign-corrected for mirrored bases exactly like
-        // `to_scale_rotation_translation`, without its full rotation extraction (#218).
+        // `to_scale_rotation_translation`, without its full rotation extraction.
         let basis = transform.affine().matrix3;
         let forward = (Vec3::from(basis.x_axis) * basis.determinant().signum()).normalize_or_zero();
         let map = if anchor.left_hand {

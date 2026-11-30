@@ -538,7 +538,11 @@ pub fn handle_cgame_commands_system(
             "forcetapout" => send("forcetapout".to_owned()),
             "class" => {
                 let skills: &[u8] = local.map_or(&[], |p| p.skill_levels.as_slice());
-                let game = super::server_game(&session, cvars.as_deref().map(|c| &c.0));
+                let game = if state.server_gamename.is_some() || state.server_fs_game.is_some() {
+                    state.game_profile
+                } else {
+                    ServerGame::detect(None, cvars.as_deref().and_then(|c| c.0.get_str("fs_game")))
+                };
                 match class_command(args, team, skills, game) {
                     Ok(cmd) => {
                         let parts = CmdArgs::tokenize(&cmd);

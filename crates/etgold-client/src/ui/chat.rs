@@ -1,5 +1,5 @@
 //! In-game chat channels, location tags, `cg_teamChatsOnly` and name-mention highlighting
-//! (Issue #91; ET:Legacy `cg_servercmds.c` `chat` / `tchat`, `CG_AddChatMention`,
+//! (ET:Legacy `cg_servercmds.c` `chat` / `tchat`, `CG_AddChatMention`,
 //! `CG_BuildLocationString`, `BG_GetLocationString`).
 //!
 //! The bridge formats incoming `chat` / `tchat` lines with [`format_chat_line`]; the HUD draws
@@ -7,7 +7,9 @@
 //! for team / fireteam chat.
 
 use bevy::prelude::*;
+use etgold_cgame::locations::{LocationGrid as CgLocationGrid, MapCoords};
 use etgold_cvar::{CvarFlags, strip_colors};
+use glam::Vec2;
 
 use crate::ui::state::{ChatChannel, CvarStore};
 
@@ -19,17 +21,6 @@ pub const DEFAULT_TEAM_CHAT_HEIGHT: i32 = 8;
 pub const MENTION_PREFIX: &str = "^3> ^7";
 /// Sound played for a mention (`cg_teamChatMention`).
 pub const MENTION_SOUND: &str = "sound/misc/talk.wav";
-
-/// Registers the chat cvars (ET:Legacy names and defaults).
-pub struct ChatPlugin;
-
-impl Plugin for ChatPlugin {
-    fn build(&self, app: &mut App) {
-        if let Some(mut cvars) = app.world_mut().get_resource_mut::<CvarStore>() {
-            register_chat_cvars(&mut cvars);
-        }
-    }
-}
 
 /// `cg_teamChatTime`, `cg_teamChatHeight`, `cg_teamChatsOnly`, `cg_teamChatMention`.
 pub fn register_chat_cvars(cvars: &mut CvarStore) {
@@ -166,48 +157,34 @@ pub const fn hidden_by_team_chats_only(
     team_chats_only && !spectator && matches!(channel, ChatChannel::Global)
 }
 
-/// Command-map grid of a map (`BG_InitLocations`): `world_mins` is the top-left corner
-/// (`mapcoordsmins`, larger `y`), `world_maxs` the bottom-right.
+/// Command-map grid of a map (`BG_InitLocations`), delegating to
+/// [`etgold_cgame::locations::LocationGrid`].
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct LocationGrid {
-    start: [f32; 2],
-    step: [f32; 2],
-}
+pub struct LocationGrid(pub CgLocationGrid);
 
 impl LocationGrid {
     /// `BG_InitLocations(world_mins, world_maxs)`.
     #[must_use]
     pub fn new(world_mins: [f32; 2], world_maxs: [f32; 2]) -> Self {
-        let span = [world_maxs[0] - world_mins[0], world_mins[1] - world_maxs[1]];
-        let step = span.map(|s| {
-            let mut step = 1200.0_f32;
-            while s / step < 7.0 && step > 50.0 {
-                step -= 50.0;
-            }
-            step
-        });
-        let frac = |i: usize| {
-            let cells = span[i] / step[i];
-            (cells - cells.trunc()) * step[i]
-        };
-        Self {
-            start: [world_mins[0] + 0.5 * frac(0), world_mins[1] - 0.5 * frac(1)],
-            step,
-        }
+        Self(CgLocationGrid::new(&MapCoords {
+            mins: Vec2::from(world_mins),
+            maxs: Vec2::from(world_maxs),
+        }))
     }
 
     /// Grid from a BSP world bounding box (`(min x, min y)` .. `(max x, max y)`).
     #[must_use]
     pub fn from_bounds(mins: [f32; 2], maxs: [f32; 2]) -> Self {
-        Self::new([mins[0], maxs[1]], [maxs[0], mins[1]])
+        Self(CgLocationGrid::from_bounds(
+            Vec2::from(mins),
+            Vec2::from(maxs),
+        ))
     }
 
     /// `BG_GetLocationString`: `"<column letter>,<row>"`.
     #[must_use]
     pub fn location(&self, x: f32, y: f32) -> String {
-        let col = (((x - self.start[0]) / self.step[0]) as i32).clamp(0, 25);
-        let row = (((self.start[1] - y) / self.step[1]) as i32).max(0);
-        format!("{},{row}", char::from(b'A' + col as u8))
+        self.0.cell(x, y)
     }
 }
 

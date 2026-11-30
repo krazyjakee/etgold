@@ -13,7 +13,7 @@ use etgold_cgame::{Team, VoiceChatMode};
 
 use crate::audio::announcer::{AnnouncerCue, AnnouncerEvent, AnnouncerInput, AnnouncerState};
 use crate::audio::buses::{AudioBus, AudioBusEnergyTracker, AudioBusVolumes, AudioMixGains};
-use crate::audio::cache::{AudioVfs, SoundCache, normalize_sound_path};
+use crate::audio::cache::{AudioVfs, SoundCache, normalize_sound_path, normalize_sound_path_cow};
 use crate::audio::channels::{LOCAL_SOUND_ENTITY, SOUND_RANGE_DEFAULT, SoundChannel, SoundFlags};
 use crate::audio::et_pos_to_bevy;
 use crate::audio::music::{MusicAction, MusicCommand, MusicState};
@@ -156,15 +156,15 @@ pub fn track_play_sound_bus_energy(
                 active: true,
                 ..
             } => {
-                let norm = normalize_sound_path(path);
+                let norm = normalize_sound_path_cow(path);
                 if loops
                     .as_deref()
-                    .and_then(|l| l.get_sound(*entity_num, &norm))
+                    .and_then(|l| l.get_sound(*entity_num, norm.as_ref()))
                     .is_some()
                 {
                     continue;
                 }
-                let resolved = resolve_sound(&scripts, &norm, 0);
+                let resolved = resolve_sound(&scripts, norm.as_ref(), 0);
                 tap.tap_sound(AudioBus::Effects, &resolved.file, *volume);
             }
             PlaySoundEvent::Vsay { voice_id, .. } => {
@@ -339,9 +339,7 @@ pub fn clear_sound_cache_on_vfs_change(vfs: Option<Res<AudioVfs>>, mut cache: Re
 /// Bare map name (`maps/Oasis.bsp` -> `oasis`).
 #[must_use]
 pub fn bare_map_name(name: &str) -> String {
-    let lower = normalize_sound_path(name);
-    let base = lower.rsplit('/').next().unwrap_or(&lower);
-    base.strip_suffix(".bsp").unwrap_or(base).to_owned()
+    etgold_vfs::normalize_map_name(name)
 }
 
 /// Loads the team `.voice` lists whenever the VFS is (re)mounted.
@@ -394,7 +392,7 @@ pub fn load_map_audio_scripts(
 
 /// `CG_RegisterWeapon`: feeds the mounted `weapons/*.weap` scripts' sounds (`flashSound`
 /// variants, `flashEchoSound`, `lastShotSound`, `reloadFastSound`, ...) to the cgame when the
-/// VFS changes or a map loads (#291).
+/// VFS changes or a map loads.
 pub fn load_weapon_scripts(
     mut map_requests: MessageReader<LoadMapRequest>,
     vfs: Option<Res<AudioVfs>>,

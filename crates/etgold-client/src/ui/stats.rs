@@ -1,4 +1,4 @@
-//! Player statistics (#97, ET:Legacy `cg_servercmds.c` `ws` / `gstats` / `astats` / `bstats` /
+//! Player statistics (ET:Legacy `cg_servercmds.c` `ws` / `gstats` / `astats` / `bstats` /
 //! `wbstats`, `cg_consolecmds.c` `+stats` / `+topshots` / `+objectives` / `statsdump`).
 //!
 //! * [`UiServerCommand`]: raw reliable server commands re-emitted for UI parsers (the network
@@ -12,11 +12,8 @@
 
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
-use etgold_cgame::{
-    CGameState, GameStateKind, ObjectiveState, Team as CgTeam, objectives::c_atoi as atoi,
-    rank_title,
-};
-use etgold_cvar::CmdArgs;
+use etgold_cgame::{CGameState, ObjectiveState, rank_title};
+use etgold_cvar::{CmdArgs, c_atof as atof, c_atoi as atoi};
 
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
@@ -28,6 +25,7 @@ use crate::ui::theme::{
     egui_colors, et_compact_titlebar, et_ingame_frame, label_quake_colored, monospace_quake_colored,
 };
 
+pub use etgold_cgame::classes::SKILL_NAMES;
 pub use etgold_cvar::strip_colors;
 
 /// A reliable server command line as received (`CL_GetServerCommand`), for UI-side parsers.
@@ -98,27 +96,6 @@ pub const WEAPON_STATS_INFO_ETMAIN: [(&str, &str, bool); 22] = [
 /// Vanilla `WS_SYRINGE`.
 pub const WS_SYRINGE_ETMAIN: usize = 14;
 
-/// `skillNames[SK_NUM_SKILLS]`.
-pub const SKILL_NAMES: [&str; 7] = [
-    "Battle Sense",
-    "Engineering",
-    "First Aid",
-    "Signals",
-    "Light Weapons",
-    "Heavy Weapons",
-    "Covert Ops",
-];
-
-/// C-style decimal prefix parsing on a stats token.
-fn atof(s: &str) -> f32 {
-    let t = s.trim();
-    let end = t
-        .char_indices()
-        .find(|&(i, c)| !(c.is_ascii_digit() || c == '.' || ((c == '-' || c == '+') && i == 0)))
-        .map_or(t.len(), |(i, _)| i);
-    t[..end].parse().unwrap_or(0.0)
-}
-
 /// Sequential `CG_Argv(iArg++)` reader.
 struct Tokens<'a> {
     args: &'a CmdArgs,
@@ -142,15 +119,10 @@ impl Tokens<'_> {
 pub struct WeaponStatRow {
     /// `WS_*` index into [`WEAPON_STATS_INFO`].
     pub weapon: usize,
-    /// Hits.
     pub hits: i32,
-    /// Shots (attempts).
     pub shots: i32,
-    /// Kills.
     pub kills: i32,
-    /// Deaths.
     pub deaths: i32,
-    /// Headshots.
     pub headshots: i32,
     /// `weapon` indexes the vanilla `etmain` table ([`WEAPON_STATS_INFO_ETMAIN`]).
     pub etmain: bool,
@@ -956,18 +928,6 @@ fn render_player_stats(ui: &mut egui::Ui, state: &CGameState, gs: &PlayerStats) 
             ui.label(format!("{:<14} {pts}", SKILL_NAMES[*s]));
         }
     }
-}
-
-/// Whether `team` is a playing team.
-#[must_use]
-pub const fn is_playing_team(team: CgTeam) -> bool {
-    matches!(team, CgTeam::Axis | CgTeam::Allies)
-}
-
-/// Whether the match is at intermission.
-#[must_use]
-pub fn at_intermission(state: &CGameState) -> bool {
-    state.match_info.game_state == GameStateKind::Intermission
 }
 
 /// Bevy plugin for the stats commands and overlays.

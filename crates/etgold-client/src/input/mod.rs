@@ -1,5 +1,4 @@
-//! Bevy 0.20 input capture, Quake keybind dispatch, and `UserCmd` generation (Issues #22,
-//! #70, #104, #69).
+//! Bevy 0.20 input capture, Quake keybind dispatch, and `UserCmd` generation.
 //!
 //! - [`keyboard`]: physical / layout-aware key translation (`in_physicalKeys`).
 //! - [`gamepad`]: Bevy gamepads as `PAD0_*` keys and `j_*` analog axes.
@@ -289,13 +288,6 @@ impl KButtons {
     #[must_use]
     pub fn is_down_this_frame(&self, action: &str) -> bool {
         KButtonId::from_action(action).is_some_and(|id| self.is_down_this_frame_id(id))
-    }
-
-    /// `CL_KeyState` without timestamps: `1.0` while held, `0.5` for a tap that was
-    /// pressed and released since the last usercmd, else `0.0`.
-    #[must_use]
-    pub fn key_state(&self, action: &str) -> f32 {
-        KButtonId::from_action(action).map_or(0.0, |id| self.key_state_id(id))
     }
 
     /// Whether any button is held or was tapped since the last usercmd.
@@ -1085,7 +1077,12 @@ impl Plugin for EtInputPlugin {
                     controller::gamepad_rumble_system.after(build_usercmd_system),
                 ),
             )
-            .add_plugins((cursor::CursorGrabPlugin, pacing::FramePacingPlugin));
+            .init_resource::<cursor::CursorRestart>()
+            .add_systems(
+                PostUpdate,
+                cursor::cursor_grab_system.after(crate::bridge::world::sync_live_camera_system),
+            )
+            .add_plugins(pacing::FramePacingPlugin);
         configure_input_sets(app);
     }
 }
@@ -1748,7 +1745,7 @@ mod tests {
     #[test]
     fn losing_capture_releases_held_ui_overlay_binds() {
         // `Key_ClearStates`: Tab / G / Alt held when the console or a menu takes the keyboard
-        // get their key-up, so `+scores` / `+mapexpand` / `+stats` never stick open (#264).
+        // get their key-up, so `+scores` / `+mapexpand` / `+stats` never stick open.
         let mut app = poll_app();
         let sent = key_frame(
             &mut app,

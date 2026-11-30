@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use etgold_cvar::{CmdArgs, CvarFlags, CvarRegistry};
+use etgold_cvar::{CmdArgs, CvarFlags, CvarRegistry, c_atoi_i64};
 use etgold_vfs::Vfs;
 
 use super::buffer::CommandBuffer;
@@ -293,21 +293,6 @@ pub(super) fn print_cvar(ctx: &mut CmdContext<'_>, name: &str) {
     ctx.print(line);
 }
 
-/// `Q_atoi`: leading optional sign and digits, `0` otherwise.
-pub(super) fn atoi(s: &str) -> i64 {
-    let s = s.trim_start();
-    let (neg, digits) = match s.as_bytes().first() {
-        Some(b'-') => (true, &s[1..]),
-        Some(b'+') => (false, &s[1..]),
-        _ => (false, s),
-    };
-    let end = digits
-        .find(|c: char| !c.is_ascii_digit())
-        .unwrap_or(digits.len());
-    let value = digits[..end].parse::<i64>().unwrap_or(0);
-    if neg { -value } else { value }
-}
-
 /// `COM_DefaultExtension`: appends `ext` when the file name has no extension.
 #[must_use]
 pub fn default_extension(name: &str, ext: &str) -> String {
@@ -479,7 +464,7 @@ fn cmd_net_restart(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
 
 fn cmd_wait(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
     let frames = if args.argc() == 2 {
-        u32::try_from(atoi(args.argv(1))).unwrap_or(1)
+        u32::try_from(c_atoi_i64(args.argv(1))).unwrap_or(1)
     } else {
         1
     };
@@ -921,9 +906,9 @@ mod tests {
         assert!(reg.complete_argument(&ctx, "echo", 1, "x").is_empty());
         assert_eq!(default_extension("a/b", ".cfg"), "a/b.cfg");
         assert_eq!(default_extension("a.b/c.txt", ".cfg"), "a.b/c.txt");
-        assert_eq!(atoi(" 12abc"), 12);
-        assert_eq!(atoi("-3"), -3);
-        assert_eq!(atoi("x"), 0);
+        assert_eq!(c_atoi_i64(" 12abc"), 12);
+        assert_eq!(c_atoi_i64("-3"), -3);
+        assert_eq!(c_atoi_i64("x"), 0);
     }
 
     fn temp_home(label: &str) -> std::path::PathBuf {

@@ -587,15 +587,6 @@ impl KeyBindTable {
         }
     }
 
-    /// Removes all keyboard & mouse bindings while keeping gamepad (`PAD0_*`) bindings intact.
-    pub fn unbind_keyboard_mouse_keys(&mut self) {
-        let before = self.binds.len();
-        self.binds.retain(|k, _| matches!(k, InputKey::Pad(_)));
-        if self.binds.len() != before {
-            self.generation = self.generation.wrapping_add(1);
-        }
-    }
-
     /// Binds an [`InputKey`] to a Quake command string.
     pub fn bind(&mut self, key: InputKey, command: impl Into<String>) {
         let key = key.canonical();
@@ -854,7 +845,7 @@ mod tests {
     #[test]
     fn default_et_binds_cover_core_muscle_memory() {
         let table = KeyBindTable::default_et();
-        // Stock `etmain/default.cfg` extras (#265).
+        // Stock `etmain/default.cfg` extras.
         for (key, command) in [
             ("8", "weaponbank 8"),
             ("9", "weaponbank 9"),

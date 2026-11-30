@@ -1,5 +1,5 @@
 //! Client-side static `misc_gamemodel` entities (`SP_misc_gamemodel` / `CG_DrawMiscGamemodels`)
-//! and `.md3` / `.mdc` LOD switching (`R_ComputeLOD`, `r_lodbias`, `r_lodscale`) (#81).
+//! and `.md3` / `.mdc` LOD switching (`R_ComputeLOD`, `r_lodbias`, `r_lodscale`).
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
@@ -55,7 +55,7 @@ const SCRIPT_MOVER_TRIGGER_SPAWN: u32 = 1;
 /// Controls whether offline `--map` viewer spawns initial-state previews of server-managed BSP
 /// props (`misc_gamemodel` with `targetname`/`scriptname`/`spawnflags`, `script_mover` `model2`,
 /// `props_decoration` `model2`, `misc_mg42`). Live server connections and demo playback always
-/// disable and despawn these previews so snapshots never duplicate them (#7).
+/// disable and despawn these previews so snapshots never duplicate them.
 #[derive(Resource, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OfflineScriptedPreviewConfig {
     /// Spawn initial-state scripted entity previews when offline (default: `true`).
@@ -68,7 +68,7 @@ impl Default for OfflineScriptedPreviewConfig {
     }
 }
 
-/// Marker for offline-only initial-state previews of server-managed BSP props (#7).
+/// Marker for offline-only initial-state previews of server-managed BSP props.
 /// Never spawned during live server or demo sessions, and despawned automatically if a live
 /// session or demo starts.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,7 +125,7 @@ pub fn extract_misc_gamemodels(bsp: &BspMap) -> Vec<MiscGameModelSpawn> {
 /// Extracts an offline-only initial-state preview for server-managed BSP prop entities that
 /// normally arrive via server snapshots (`ET_GAMEMODEL`, `script_mover` `model2`,
 /// `props_decoration` `model2`, `misc_mg42`). Strictly disjoint from
-/// [`misc_gamemodel_from_entity`] so static client-side props are never duplicated (#7).
+/// [`misc_gamemodel_from_entity`] so static client-side props are never duplicated.
 #[must_use]
 pub fn offline_scripted_preview_from_entity(ent: &BspEntity) -> Option<MiscGameModelSpawn> {
     let class = ent.classname()?;
@@ -163,7 +163,7 @@ pub fn offline_scripted_preview_from_entity(ent: &BspEntity) -> Option<MiscGameM
     })
 }
 
-/// All offline-only scripted prop previews of a map (#7).
+/// All offline-only scripted prop previews of a map.
 #[must_use]
 pub fn extract_offline_scripted_preview_models(bsp: &BspMap) -> Vec<MiscGameModelSpawn> {
     bsp.entities
@@ -190,7 +190,7 @@ impl Default for ModelLodSettings {
     }
 }
 
-/// Mirrors `r_lodbias` / `r_lodscale` ([`RenderCvarState`]) into [`ModelLodSettings`] (#213),
+/// Mirrors `r_lodbias` / `r_lodscale` ([`RenderCvarState`]) into [`ModelLodSettings`],
 /// touching the resource only when a value changed.
 pub fn sync_model_lod_settings_system(
     cvars: Res<RenderCvarState>,
@@ -262,52 +262,6 @@ fn load_lod_parts_with_skin(
         .and_then(|sp| vfs.read_string(sp).ok())
         .and_then(|txt| etgold_models::SkinMapping::parse(&txt).ok());
     build_lod_parts_with_skin(Arc::new(set), skin.as_ref(), ctx)
-}
-
-/// Spawn a (possibly multi-LOD) `.md3`/`.mdc` model root at `transform`; missing models get a
-/// magenta debug placeholder. `scale` is the ET-space model scale used for the LOD radius.
-/// When `lightgrid_tint` is provided, each lit surface starts on the shared
-/// [`ModelMaterialCache`] flat lightgrid variant (#206) and also carries [`LightgridTemplate`]
-/// under a root [`LightgridLit`] so `update_dynamic_lightgrid_system` switches props live
-/// between flat and Visual Lab directional BSP lightgrid shading (`r_expDirLightgrid`, #189)
-/// with zero per-frame work while stationary.
-#[allow(clippy::too_many_arguments)]
-pub fn spawn_md3_lod_model(
-    commands: &mut Commands,
-    ctx: &mut Q3ModelAssetCtx<'_>,
-    cache: &mut HashMap<String, Option<LodParts>>,
-    path: &str,
-    transform: Transform,
-    scale: glam::Vec3,
-    lightgrid_tint: Option<Color>,
-) -> Entity {
-    spawn_md3_lod_model_with_skin(
-        commands,
-        ctx,
-        cache,
-        path,
-        None,
-        transform,
-        scale,
-        lightgrid_tint,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn spawn_md3_lod_model_with_skin(
-    commands: &mut Commands,
-    ctx: &mut Q3ModelAssetCtx<'_>,
-    cache: &mut HashMap<String, Option<LodParts>>,
-    path: &str,
-    skin_path: Option<&str>,
-    transform: Transform,
-    scale: glam::Vec3,
-    lightgrid_tint: Option<Color>,
-) -> Entity {
-    let key = lightgrid_tint.map(LightgridVariantKey::flat);
-    spawn_md3_lod_model_inner(
-        commands, ctx, cache, path, skin_path, transform, scale, key, key, false, None,
-    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -397,7 +351,7 @@ fn spawn_md3_lod_model_inner(
                     );
                     // Explicit initial layer keeps `tag_secondary_view_layers_system` from
                     // bypassing per-view PVS culling; `sync_pvs_hierarchy_layers_system` updates
-                    // this in place from the root's PVS layers (#357).
+                    // this in place from the root's PVS layers.
                     commands.entity(child).insert(RenderLayers::layer(0));
                     tag_model_deform_entity(commands, child, mesh, ctx.material_animations);
                     if receives_lg {
@@ -592,7 +546,7 @@ fn merge_static_gamemodel_meshes(
 
 /// Session and preview state checked by [`spawn_misc_gamemodels_system`] so offline-only
 /// initial-state scripted prop previews never spawn alongside (or survive into) live server or
-/// demo sessions (#7).
+/// demo sessions.
 #[derive(SystemParam)]
 pub struct OfflinePreviewParams<'w, 's> {
     session: Option<Res<'w, crate::bridge::ClientGameSession>>,
@@ -629,7 +583,7 @@ impl OfflinePreviewParams<'_, '_> {
 /// When offline (not connected to a server and not playing a demo) and
 /// [`OfflineScriptedPreviewConfig`] is enabled, also spawns initial-state previews of
 /// server-managed BSP props tagged with [`OfflineScriptedPreview`]. Any live session or demo
-/// immediately despawns those previews so snapshots never duplicate them (#7).
+/// immediately despawns those previews so snapshots never duplicate them.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_misc_gamemodels_system(
     mut commands: Commands,
@@ -937,10 +891,10 @@ pub fn spawn_misc_gamemodels_system(
 
 /// Picks the visible LOD of every [`ModelLods`] from the main camera (`R_ComputeLOD`).
 ///
-/// `PostUpdate`, after transform propagation and before visibility propagation (#214): uses
+/// `PostUpdate`, after transform propagation and before visibility propagation: uses
 /// this frame's camera pose. Models hidden last frame (PVS-culled or under a hidden parent) are
 /// skipped; models entirely behind the camera take their coarsest LOD
-/// ([`compute_lod_at_depth`], #213). Skips the scan entirely when the camera pose, projection,
+/// ([`compute_lod_at_depth`]). Skips the scan entirely when the camera pose, projection,
 /// LOD settings, and spawned [`ModelLods`] set are unchanged.
 #[allow(clippy::type_complexity)]
 pub fn update_model_lods_system(

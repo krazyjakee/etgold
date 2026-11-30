@@ -27,49 +27,26 @@ use crate::ui::state::{
 use crate::ui::vfs_assets::{UiVfsImages, ensure_ui_image, vfs_image_bundle};
 use crate::ui::virtual_screen::{VRect, et_textscale_to_virtual_px};
 
-/// `POPUP_FILTER_CONNECT`.
 pub const POPUP_FILTER_CONNECT: i32 = 1 << 0;
-/// `POPUP_FILTER_TEAMJOIN`.
 pub const POPUP_FILTER_TEAMJOIN: i32 = 1 << 1;
-/// `POPUP_FILTER_MISSION`.
 pub const POPUP_FILTER_MISSION: i32 = 1 << 2;
-/// `POPUP_FILTER_PICKUP`.
 pub const POPUP_FILTER_PICKUP: i32 = 1 << 3;
-/// `POPUP_FILTER_DEATH`.
 pub const POPUP_FILTER_DEATH: i32 = 1 << 4;
 /// `POPUP_FILTER_ECHO` (`PM_MESSAGE`).
 pub const POPUP_FILTER_ECHO: i32 = 1 << 5;
-/// `POPUP_WEAPON_ICON`.
 pub const POPUP_WEAPON_ICON: i32 = 1 << 6;
-/// `POPUP_WEAPON_ICON_ALT` (unused: ETGold ships one icon set).
-pub const POPUP_WEAPON_ICON_ALT: i32 = 1 << 7;
-/// `POPUP_SWAP_VICTIM_KILLER`.
 pub const POPUP_SWAP_VICTIM_KILLER: i32 = 1 << 8;
-/// `POPUP_FORCE_COLORS`.
-pub const POPUP_FORCE_COLORS: i32 = 1 << 9;
-/// `POPUP_SCROLL_DOWN`.
 pub const POPUP_SCROLL_DOWN: i32 = 1 << 10;
-/// `POPUP_FILTER_ANNOUNCE`.
 pub const POPUP_FILTER_ANNOUNCE: i32 = 1 << 11;
-/// `POPUP_FILTER_ENEMY`.
 pub const POPUP_FILTER_ENEMY: i32 = 1 << 12;
-/// `POPUP_FILTER_OWN_TEAM`.
 pub const POPUP_FILTER_OWN_TEAM: i32 = 1 << 13;
-/// `POPUP_FILTER_SELF`.
 pub const POPUP_FILTER_SELF: i32 = 1 << 14;
-/// `POPUP_FILTER_SUICIDE`.
 pub const POPUP_FILTER_SUICIDE: i32 = 1 << 15;
-/// `POPUP_BIG_FILTER_SKILL`.
 pub const POPUP_BIG_FILTER_SKILL: i32 = 1 << 0;
-/// `POPUP_BIG_FILTER_RANK`.
 pub const POPUP_BIG_FILTER_RANK: i32 = 1 << 1;
-/// `POPUP_XPGAIN_SCROLL_DOWN`.
 pub const POPUP_XPGAIN_SCROLL_DOWN: i32 = 1 << 0;
-/// `POPUP_XPGAIN_NO_REASON`.
 pub const POPUP_XPGAIN_NO_REASON: i32 = 1 << 1;
-/// `POPUP_XPGAIN_NO_STACK`.
 pub const POPUP_XPGAIN_NO_STACK: i32 = 1 << 2;
-/// `POPUP_XPGAIN_NO_XP_ADD_UP`.
 pub const POPUP_XPGAIN_NO_XP_ADD_UP: i32 = 1 << 3;
 
 /// `NUM_PM_STACK_ITEMS`.

@@ -1,4 +1,4 @@
-//! Visual Lab per-emitter particle lighting (`#307`, `r_expParticleLighting`).
+//! Visual Lab per-emitter particle lighting (`r_expParticleLighting`).
 //!
 //! Modulates GPU smoke, dust, debris, and explosion-smoke RGB (never alpha) from:
 //! 1. Local BSP volumetric lightgrid ambient + directed illumination (`sample_lightgrid_bevy`),
@@ -19,10 +19,13 @@ use etgold_bsp::BspMap;
 
 use crate::render::bsp_loader::LoadedMapAssets;
 use crate::render::coords::bevy_to_et_pos;
-use crate::render::presets::{RenderSettings, VisualPreset};
-use crate::render::visual_lab::{VisualLabConfig, VisualLabRuntimeAssets};
+use crate::render::presets::RenderSettings;
+use crate::render::visual_lab::{
+    CachedEffectiveVisualLab, VisualLabConfig, VisualLabRuntimeAssets,
+};
 use crate::vfx::entity_fx::{EntityFx, EntityFxKind};
 use crate::vfx::lights::{ActiveCombatLight, CombatLightPool};
+use crate::vfx::resolve_effective_visual_lab;
 
 /// Name of the `Vec4` `bevy_hanabi` effect property carrying per-emitter RGB lighting gain
 /// (alpha channel always `1.0`).
@@ -271,13 +274,14 @@ const fn entity_fx_lit_kind(kind: EntityFxKind) -> Option<LitParticleKind> {
 }
 
 /// Live `Update` system driving [`PARTICLE_LIGHT_PROP`] on all active lit particle emitters
-/// when `r_expParticleLighting` is effectively active (`#307`).
+/// when `r_expParticleLighting` is effectively active.
 ///
 /// Automatically resets every emitter to neutral `Vec4::ONE` when Visual Lab is disabled,
 /// `VisualPreset::Classic` is active, or the loaded map is in `r_expDisabledMaps`, then takes
 /// a zero-work fast path while inactive.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update_particle_lighting_system(
+    cached_vl: Option<Res<CachedEffectiveVisualLab>>,
     config: Option<Res<VisualLabConfig>>,
     settings: Option<Res<RenderSettings>>,
     loaded_map: Option<Res<LoadedMapAssets>>,
@@ -296,13 +300,13 @@ pub fn update_particle_lighting_system(
     >,
     mut was_active: Local<bool>,
 ) {
-    let preset = settings
-        .as_deref()
-        .map_or(VisualPreset::EtGold, |s| s.preset);
-    let map_name = loaded_map.as_deref().and_then(|m| m.map_name.as_deref());
-    let active = config
-        .as_deref()
-        .is_some_and(|cfg| cfg.effective(preset, map_name).particle_lighting);
+    let active = resolve_effective_visual_lab(
+        cached_vl.as_deref(),
+        config.as_deref(),
+        settings.as_deref(),
+        loaded_map.as_deref(),
+    )
+    .particle_lighting;
 
     if !active {
         if !*was_active {
@@ -362,6 +366,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::render::presets::VisualPreset;
     use crate::render::visual_lab::{
         register_visual_lab_cvars_system, sync_visual_lab_cvars_system,
     };

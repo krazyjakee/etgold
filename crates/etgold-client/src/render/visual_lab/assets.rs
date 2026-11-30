@@ -1,6 +1,6 @@
 //! Visual Lab map-derived runtime assets: [`VisualLabRuntimeAssets`], adaptive Bezier patch
-//! tessellation (`#199`), the local cosmetic PBR sidecar loader (`#202`), sky-derived IBL cubemap
-//! synthesis (`#188`), the `SkyCeilingMap` GPU texture (`#194`) and the per-map refresh system.
+//! tessellation, the local cosmetic PBR sidecar loader, sky-derived IBL cubemap
+//! synthesis, the `SkyCeilingMap` GPU texture and the per-map refresh system.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -30,28 +30,28 @@ use crate::vfx::weather::build_weather_ceiling_texture;
 use crate::vfx::{HanabiTextureBindGeneration, SkyCeilingMap, WeatherConfig, WeatherKind};
 
 /// Maximum raw file size (bytes) read from `<homepath>/etgold_pbr/` for a single cosmetic
-/// sidecar texture before decoding (`#360`).
+/// sidecar texture before decoding.
 const MAX_SIDECAR_FILE_BYTES: u64 = 64 * 1024 * 1024;
 
-/// Projected patch vertex budget ceiling for adaptive Bezier tessellation (`#199`).
+/// Projected patch vertex budget ceiling for adaptive Bezier tessellation.
 pub const MAX_ADAPTIVE_PATCH_VERTICES: usize = 250_000;
 
-/// Allowed cosmetic-only PBR sidecar suffixes (`#202`). Never includes diffuse or alpha overrides.
+/// Allowed cosmetic-only PBR sidecar suffixes. Never includes diffuse or alpha overrides.
 pub const ALLOWED_PBR_SIDECAR_SUFFIXES: [&str; 4] = ["_n", "_r", "_m", "_h"];
 
-/// Subdirectory under `fs_homepath` scanned for user-installed cosmetic PBR sidecar packs (`#202`).
+/// Subdirectory under `fs_homepath` scanned for user-installed cosmetic PBR sidecar packs.
 pub const PBR_SIDECAR_SUBDIR: &str = "etgold_pbr";
 
 /// Runtime GPU textures and metadata owned by Visual Lab across the active map.
 #[derive(Resource, Debug, Clone)]
 pub struct VisualLabRuntimeAssets {
-    /// Synthesized sky cubemap for `GeneratedEnvironmentMapLight` (`#188`).
+    /// Synthesized sky cubemap for `GeneratedEnvironmentMapLight`.
     pub ibl_cubemap: Option<Handle<Image>>,
     /// Which probe mode produced [`Self::ibl_cubemap`].
     pub ibl_mode: IblProbeMode,
-    /// Map-matched sky reflection tint (linear RGB) for water Fresnel (`#188`).
+    /// Map-matched sky reflection tint (linear RGB) for water Fresnel.
     pub sky_reflect_tint: Vec3,
-    /// Map-matched horizon haze tint (linear RGB) for sky atmosphere blending (`#201`).
+    /// Map-matched horizon haze tint (linear RGB) for sky atmosphere blending.
     pub sky_horizon_tint: Vec3,
     /// Whether the loaded map defines an explicit `q3map_sun` / `q3map_sunExt`.
     pub has_sun: bool,
@@ -69,11 +69,11 @@ pub struct VisualLabRuntimeAssets {
     pub ceiling_valid: bool,
     /// Fallback 1x1 white height texture (`r = 0.5`) so POM/ceiling bindings stay valid.
     pub neutral_fallback: Option<Handle<Image>>,
-    /// Active volumetric `FogVolume` entity (`#190`).
+    /// Active volumetric `FogVolume` entity.
     pub volumetric_volume: Option<Entity>,
-    /// Local cosmetic PBR sidecar root directory (`<homepath>/etgold_pbr`, `#202`).
+    /// Local cosmetic PBR sidecar root directory (`<homepath>/etgold_pbr`).
     pub sidecar_dir: Option<PathBuf>,
-    /// Count of cosmetic PBR sidecar textures resolved on the current map (`#202`).
+    /// Count of cosmetic PBR sidecar textures resolved on the current map.
     pub sidecar_hits: usize,
     /// Map world bounds in Bevy space (used to size `FogVolume`).
     pub world_center_bevy: Vec3,
@@ -216,7 +216,7 @@ pub fn resolve_cosmetic_sidecar_image(
             continue;
         };
         // Enforce explicit dimension (<= 4096x4096), allocation (<= 64 MiB), and non-zero
-        // image bounds on untrusted cosmetic sidecars (#360).
+        // image bounds on untrusted cosmetic sidecars.
         if let Some(img) = crate::ui::vfs_assets::decode_rgba(&bytes, &rel) {
             return Some(img);
         }
@@ -224,27 +224,10 @@ pub fn resolve_cosmetic_sidecar_image(
     None
 }
 
+use super::super::image_quality::{linear_to_srgb_u8, srgb_u8_to_linear};
+
 /// Power-of-two edge size for runtime sky IBL cubemaps (fast CPU build + GPU prefiltering).
 const IBL_CUBEMAP_FACE_SIZE: u32 = 32;
-
-fn srgb_u8_to_linear(v: u8) -> f32 {
-    let x = f32::from(v) / 255.0;
-    if x <= 0.04045 {
-        x / 12.92
-    } else {
-        ((x + 0.055) / 1.055).powf(2.4)
-    }
-}
-
-fn linear_to_srgb_u8(v: f32) -> u8 {
-    let x = v.clamp(0.0, 1.0);
-    let s = if x <= 0.0031308 {
-        x * 12.92
-    } else {
-        1.055 * x.powf(1.0 / 2.4) - 0.055
-    };
-    (s * 255.0).round().clamp(0.0, 255.0) as u8
-}
 
 /// Evaluates the direction vector in Bevy Y-up space for cubemap `layer` (`0..6`:
 /// `+X, -X, +Y, -Y, +Z, -Z`) and face UV `(u, v)` in `[-1, 1]`.
@@ -447,7 +430,7 @@ pub fn build_fallback_hemisphere_cubemap(
     )
 }
 
-/// Encodes a [`SkyCeilingMap`] into a compact `Rg16Float` GPU-only texture (`#194`, `#370`):
+/// Encodes a [`SkyCeilingMap`] into a compact `Rg16Float` GPU-only texture:
 /// `R = ceiling_y` (Bevy Y-up), `G = 1.0` when valid (`0.0` when open sky / unknown), with
 /// `ImageFilterMode::Nearest` to prevent bilinear blending across `0.0` open-sky sentinel cells.
 #[must_use]
@@ -560,7 +543,7 @@ fn average_lightgrid_linear(bsp: &BspMap) -> Option<Vec3> {
     (count > 0.0).then(|| (sum / count).clamp(Vec3::splat(0.03), Vec3::ONE))
 }
 
-/// Local state tracked across frames by [`refresh_visual_lab_map_assets_system`] (`#337`).
+/// Local state tracked across frames by [`refresh_visual_lab_map_assets_system`].
 #[derive(Default)]
 pub struct MapAssetsRefreshState {
     last_bsp: Option<usize>,
@@ -573,7 +556,7 @@ pub struct MapAssetsRefreshState {
 /// Refreshes Visual Lab map-derived GPU resources (sky IBL cubemap, `SkyCeilingMap` GPU texture,
 /// sun/horizon hints, and custom-map diagnostics) whenever a new BSP or weather ceiling loads.
 ///
-/// The sky probe (farbox decode + cubemap synthesis, `#188`) is built only while Visual Lab is
+/// The sky probe (farbox decode + cubemap synthesis) is built only while Visual Lab is
 /// effectively active, lazily on the frame it is switched on: with `r_expEnabled 0` / Classic a
 /// map load costs nothing extra.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -783,7 +766,7 @@ pub fn refresh_visual_lab_map_assets_system(
     diag.sidecar_hits = runtime.sidecar_hits;
 }
 
-/// Synthesizes the map's sky probe (`#188`) into `runtime`: a cubemap of the `skyParms` farbox
+/// Synthesizes the map's sky probe into `runtime`: a cubemap of the `skyParms` farbox
 /// when its faces decode, else a conservative hemisphere calibrated to the map fog / sky fog and
 /// the average lightgrid (cloud-only, sky-portal and indoor-only custom maps).
 fn synthesize_sky_probe(

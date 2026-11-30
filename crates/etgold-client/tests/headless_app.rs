@@ -81,19 +81,16 @@ use etgold_client::ui::video::VideoSettingsPlugin;
 use etgold_client::ui::wizard::{LaunchDataDirOverride, init_wizard_scan_system};
 use etgold_client::ui::{
     ChatSubmitEvent, ConsoleState, CvarStore, DevToolsState, DownloadOverlayState,
-    EtDataPathConfirmedEvent, FireteamViewModel, GraphicsPresetChangedEvent, HudViewModel,
-    LimboActionEvent, LimboViewModel, NetGraphHistory, ScoreboardViewModel,
-    ServerBrowserActionEvent, ServerBrowserState, UiOverlays, UiScreen, VoteActionEvent,
-    WizardState,
+    EtDataPathConfirmedEvent, GraphicsPresetChangedEvent, HudViewModel, LimboActionEvent,
+    LimboViewModel, NetGraphHistory, ScoreboardViewModel, ServerBrowserActionEvent,
+    ServerBrowserState, UiOverlays, UiScreen, VoteActionEvent, WizardState,
 };
 use etgold_client::vfx::{
     CombatLightPool, DecalKind, DecalPool, GoreSettings, ParticleQualityBudget, SpawnDecalEvent,
     SpawnVfxEvent, VfxQuality, sync_particle_quality_system,
 };
 
-// -------------------------------------------------------------------------------------------------
 // Isolated test fixtures & shared headless App builder
-// -------------------------------------------------------------------------------------------------
 
 static TEMP_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -257,7 +254,6 @@ fn build_headless_app(
         .init_resource::<HudViewModel>()
         .init_resource::<LimboViewModel>()
         .init_resource::<ScoreboardViewModel>()
-        .init_resource::<FireteamViewModel>()
         .init_resource::<ServerBrowserState>()
         .init_resource::<DownloadOverlayState>()
         .init_resource::<NetGraphHistory>()
@@ -398,9 +394,7 @@ fn step_with_dt(app: &mut App, dt: Duration) {
     app.update();
 }
 
-// -------------------------------------------------------------------------------------------------
 // Scenario 1: Cold Launch & Config/Profile Lifecycle
-// -------------------------------------------------------------------------------------------------
 
 #[test]
 fn scenario_1_cold_launch_config_and_profile_lifecycle() {
@@ -634,9 +628,7 @@ fn scenario_1_cold_launch_config_and_profile_lifecycle() {
     }
 }
 
-// -------------------------------------------------------------------------------------------------
 // Scenario 2: Main Menu -> Explore Map -> InGame Flow & FreeCam / Esc Cursor Isolation
-// -------------------------------------------------------------------------------------------------
 
 #[derive(Resource, Default)]
 struct RecordedMapLoads(Vec<String>);
@@ -834,9 +826,7 @@ fn scenario_2_main_menu_explore_map_ingame_and_freecam_isolation() {
     );
 }
 
-// -------------------------------------------------------------------------------------------------
 // Scenario 3: Server Browser Auto-Refresh & Connection Lifecycle
-// -------------------------------------------------------------------------------------------------
 
 #[derive(Resource, Default)]
 struct RecordedBrowserActions(Vec<ServerBrowserActionEvent>);
@@ -961,9 +951,7 @@ fn scenario_3_server_browser_auto_refresh_and_disconnect_cleanup() {
     );
 }
 
-// -------------------------------------------------------------------------------------------------
 // Scenario 4: Options Two-Way Cvar Sync & Live Engine Subsystem Mutation
-// -------------------------------------------------------------------------------------------------
 
 #[test]
 fn scenario_4_options_two_way_cvar_sync_and_live_mutation() {
@@ -1092,9 +1080,7 @@ seta cg_hudScale "1.45"
     assert_eq!(app.world().resource::<ParticleQualityBudget>().level, 0);
 }
 
-// -------------------------------------------------------------------------------------------------
 // Scenario 5: Input & Hotkey Isolation
-// -------------------------------------------------------------------------------------------------
 
 #[derive(Resource, Default)]
 struct RecordedConsoleCommands(Vec<String>);
@@ -1181,9 +1167,7 @@ fn scenario_5_input_and_hotkey_isolation() {
     assert!(cmds.iter().any(|c| c == "vote no"), "got {cmds:?}");
 }
 
-// -------------------------------------------------------------------------------------------------
 // Scenario 6: Audio Runtime Sanity
-// -------------------------------------------------------------------------------------------------
 
 #[test]
 fn scenario_6_audio_runtime_sanity() {
@@ -1480,9 +1464,7 @@ fn release_onboarding_eula_download_verify_and_brand_polish_end_to_end() {
     );
 }
 
-// -------------------------------------------------------------------------------------------------
 // Scenario 7: Demo playback map state and exit cleanup (#255) and cross-plugin flows (#259)
-// -------------------------------------------------------------------------------------------------
 
 /// Builds a headless app with profile `Tester` and a mounted fake base, configs loaded.
 fn loaded_headless_app(home: &Path, base: &Path, extra_startup: &[&str]) -> App {

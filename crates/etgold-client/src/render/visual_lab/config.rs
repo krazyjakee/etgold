@@ -1,7 +1,8 @@
-//! Visual Lab configuration (`#187`): the `r_exp*` cvar table, [`VisualLabConfig`] mirrored
+//! Visual Lab configuration: the `r_exp*` cvar table, [`VisualLabConfig`] mirrored
 //! from the cvars, the resolved per-frame [`EffectiveVisualLab`] (master switch, Classic bypass,
 //! per-map opt-out) and the cvar register / sync / reset / opt-out helpers.
 
+use std::ops::{Deref, DerefMut};
 use std::path::PathBuf;
 
 use bevy::prelude::*;
@@ -12,7 +13,7 @@ use crate::render::bsp_loader::LoadedMapAssets;
 use crate::render::presets::{RenderSettings, VisualPreset};
 use crate::ui::CvarStore;
 
-/// All Visual Lab experimental cvars and their safe off-by-default values (`#187`–`#202`).
+/// All Visual Lab experimental cvars and their safe off-by-default values.
 pub const VISUAL_LAB_CVARS: &[(&str, &str)] = &[
     // #187 Master switch & per-map opt-out
     ("r_expEnabled", "0"),
@@ -89,7 +90,7 @@ pub const VISUAL_LAB_CVARS: &[(&str, &str)] = &[
     ("r_expCrtScanlines", "0.35"),
 ];
 
-/// Experimental anti-aliasing override mode (`r_expAaMode`, `#198`).
+/// Experimental anti-aliasing override mode (`r_expAaMode`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Reflect)]
 pub enum VisualLabAaMode {
     /// Defer to standard `r_antialiasing`.
@@ -133,7 +134,7 @@ impl VisualLabAaMode {
     }
 }
 
-/// Experimental shadow filtering method override (`r_expShadowFilter`, `#313`).
+/// Experimental shadow filtering method override (`r_expShadowFilter`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Reflect)]
 pub enum VisualLabShadowFilter {
     /// Keep Bevy's default shadow filtering (`Hardware2x2` / preset default).
@@ -190,7 +191,7 @@ impl VisualLabShadowFilter {
     ];
 }
 
-/// Experimental atmospheric timecycle / mood grading preset (`r_expMoodPreset`, `#315`).
+/// Experimental atmospheric timecycle / mood grading preset (`r_expMoodPreset`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Reflect)]
 pub enum VisualLabMoodPreset {
     /// Default: untouched map atmosphere & grading.
@@ -253,7 +254,7 @@ impl VisualLabMoodPreset {
     ];
 }
 
-/// Live configuration mirrored from all `r_exp*` cvars (`#187`–`#202`).
+/// Live configuration mirrored from all `r_exp*` cvars.
 #[derive(Resource, Debug, Clone, PartialEq, Reflect)]
 #[reflect(Resource)]
 pub struct VisualLabConfig {
@@ -399,17 +400,11 @@ impl Default for VisualLabConfig {
 /// Normalized map stem helper (e.g., `"maps/Oasis.bsp"` -> `"oasis"`).
 #[must_use]
 pub fn canonical_map_stem(map_name: &str) -> String {
-    let trimmed = map_name.trim().replace('\\', "/");
-    let no_dir = trimmed.rsplit('/').next().unwrap_or(&trimmed);
-    let no_ext = no_dir
-        .strip_suffix(".bsp")
-        .or_else(|| no_dir.strip_suffix(".BSP"))
-        .unwrap_or(no_dir);
-    no_ext.to_ascii_lowercase()
+    etgold_vfs::normalize_map_name(map_name)
 }
 
 /// Normalizes a comma/semicolon/whitespace-separated `r_expDisabledMaps` list into a sorted,
-/// deduplicated, comma-joined list of canonical map stems (`#337`).
+/// deduplicated, comma-joined list of canonical map stems.
 fn normalize_disabled_maps(raw: &str) -> String {
     let mut entries: Vec<String> = raw
         .split(|c: char| c == ',' || c == ';' || c.is_ascii_whitespace())
@@ -583,7 +578,7 @@ impl VisualLabConfig {
             .filter(|s| !s.is_empty())
             .any(|entry| {
                 // Entries read via `from_registry` are already canonical stems; avoid allocating
-                // a fresh normalized String per entry on every match (#337).
+                // a fresh normalized String per entry on every match.
                 let is_canonical = !entry
                     .bytes()
                     .any(|b| b.is_ascii_uppercase() || b == b'/' || b == b'\\')
@@ -596,16 +591,10 @@ impl VisualLabConfig {
             })
     }
 
-    /// Computes the active [`EffectiveVisualLab`] state, automatically gating everything off
-    /// when `r_expEnabled == 0`, when `preset == VisualPreset::Classic`, or when `map_name` is
-    /// opted out via `r_expDisabledMaps`.
+    /// Extracts the shared [`VisualLabFeatures`] toggles/parameters from this config.
     #[must_use]
-    pub fn effective(&self, preset: VisualPreset, map_name: Option<&str>) -> EffectiveVisualLab {
-        if !self.enabled || preset == VisualPreset::Classic || self.is_map_disabled(map_name) {
-            return EffectiveVisualLab::default();
-        }
-        EffectiveVisualLab {
-            active: true,
+    pub const fn features(&self) -> VisualLabFeatures {
+        VisualLabFeatures {
             ibl: self.ibl,
             ibl_intensity: self.ibl_intensity,
             dir_lightgrid: self.dir_lightgrid,
@@ -650,53 +639,30 @@ impl VisualLabConfig {
         }
     }
 
+    /// Computes the active [`EffectiveVisualLab`] state, automatically gating everything off
+    /// when `r_expEnabled == 0`, when `preset == VisualPreset::Classic`, or when `map_name` is
+    /// opted out via `r_expDisabledMaps`.
+    #[must_use]
+    pub fn effective(&self, preset: VisualPreset, map_name: Option<&str>) -> EffectiveVisualLab {
+        if !self.enabled || preset == VisualPreset::Classic || self.is_map_disabled(map_name) {
+            return EffectiveVisualLab::default();
+        }
+        EffectiveVisualLab {
+            active: true,
+            features: self.features(),
+        }
+    }
+
     /// Counts how many individual experimental toggles/overrides are currently turned on.
     #[must_use]
     pub fn enabled_feature_count(&self) -> usize {
-        usize::from(self.ibl)
-            + usize::from(self.dir_lightgrid)
-            + usize::from(self.volumetric_fog)
-            + usize::from(self.light_flicker)
-            + usize::from(self.dynamic_shadows)
-            + usize::from(self.micro_detail)
-            + usize::from(self.multi_scale_normals)
-            + usize::from(self.pom)
-            + usize::from(self.weather_surfaces)
-            + usize::from(self.foliage)
-            + usize::from(self.water_depth)
-            + usize::from(self.underwater_fx)
-            + usize::from(self.ssr)
-            + usize::from(self.aa_mode != VisualLabAaMode::Inherit)
-            + usize::from(self.sharpen > 0.001)
-            + usize::from(self.patch_subdivisions > 0)
-            + usize::from(self.soft_particles)
-            + usize::from(self.combat_debris)
-            + usize::from(self.sky_atmosphere)
-            + usize::from(self.pbr_sidecars)
-            + usize::from(self.particle_lighting)
-            + usize::from(self.water_tessellation > 0)
-            + usize::from(self.water_waves)
-            + usize::from(self.alpha_shadows)
-            + usize::from(self.volumetric_local_lights)
-            + usize::from(self.mip_bias.abs() > 0.001)
-            + usize::from(self.motion_blur > 0.001)
-            + usize::from(self.shadow_filter != VisualLabShadowFilter::Inherit)
-            + usize::from(self.contact_shadows)
-            + usize::from(self.tinted_glass_shadows)
-            + usize::from(self.mood_preset != VisualLabMoodPreset::Map)
-            + usize::from(self.ray_tracing)
-            + usize::from(self.vrr)
-            + usize::from(self.motion_vectors)
-            + usize::from(self.smooth_animations)
-            + usize::from(self.crt)
+        self.features().enabled_count()
     }
 }
 
-/// Resolved per-frame experimental flags after applying master switch, Classic preset bypass,
-/// and per-map opt-out (`r_expDisabledMaps`).
+/// Shared experimental Visual Lab feature flags and parameters.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct EffectiveVisualLab {
-    pub active: bool,
+pub struct VisualLabFeatures {
     pub ibl: bool,
     pub ibl_intensity: f32,
     pub dir_lightgrid: bool,
@@ -740,7 +706,76 @@ pub struct EffectiveVisualLab {
     pub crt_scanlines: f32,
 }
 
-/// Cached per-frame resolved [`EffectiveVisualLab`] resource (`#337`), refreshed only when
+impl VisualLabFeatures {
+    /// Counts how many individual experimental toggles/overrides are currently turned on.
+    #[must_use]
+    pub fn enabled_count(&self) -> usize {
+        usize::from(self.ibl)
+            + usize::from(self.dir_lightgrid)
+            + usize::from(self.volumetric_fog)
+            + usize::from(self.light_flicker)
+            + usize::from(self.dynamic_shadows)
+            + usize::from(self.micro_detail)
+            + usize::from(self.multi_scale_normals)
+            + usize::from(self.pom)
+            + usize::from(self.weather_surfaces)
+            + usize::from(self.foliage)
+            + usize::from(self.water_depth)
+            + usize::from(self.underwater_fx)
+            + usize::from(self.ssr)
+            + usize::from(self.aa_mode != VisualLabAaMode::Inherit)
+            + usize::from(self.sharpen > 0.001)
+            + usize::from(self.patch_subdivisions > 0)
+            + usize::from(self.soft_particles)
+            + usize::from(self.combat_debris)
+            + usize::from(self.sky_atmosphere)
+            + usize::from(self.pbr_sidecars)
+            + usize::from(self.particle_lighting)
+            + usize::from(self.water_tessellation > 0)
+            + usize::from(self.water_waves)
+            + usize::from(self.alpha_shadows)
+            + usize::from(self.volumetric_local_lights)
+            + usize::from(self.mip_bias.abs() > 0.001)
+            + usize::from(self.motion_blur > 0.001)
+            + usize::from(self.shadow_filter != VisualLabShadowFilter::Inherit)
+            + usize::from(self.contact_shadows)
+            + usize::from(self.tinted_glass_shadows)
+            + usize::from(self.mood_preset != VisualLabMoodPreset::Map)
+            + usize::from(self.ray_tracing)
+            + usize::from(self.vrr)
+            + usize::from(self.motion_vectors)
+            + usize::from(self.smooth_animations)
+            + usize::from(self.crt)
+    }
+}
+
+/// Resolved per-frame experimental flags after applying master switch, Classic preset bypass,
+/// and per-map opt-out (`r_expDisabledMaps`).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct EffectiveVisualLab {
+    /// Master resolved gate (`true` only when enabled, non-Classic, and map not opted out).
+    pub active: bool,
+    /// Resolved feature flags and parameters (accessible directly via [`Deref`]).
+    pub features: VisualLabFeatures,
+}
+
+impl Deref for EffectiveVisualLab {
+    type Target = VisualLabFeatures;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.features
+    }
+}
+
+impl DerefMut for EffectiveVisualLab {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.features
+    }
+}
+
+/// Cached per-frame resolved [`EffectiveVisualLab`] resource, refreshed only when
 /// [`VisualLabConfig`], [`RenderSettings`], or [`LoadedMapAssets`] changes so consumer systems
 /// avoid recomputing `config.effective(...)` and normalizing map names every frame.
 #[derive(Resource, Debug, Clone, Copy, Default, PartialEq)]
@@ -766,7 +801,7 @@ impl CachedEffectiveVisualLab {
 }
 
 /// Recomputes [`CachedEffectiveVisualLab`] only when [`VisualLabConfig`], [`RenderSettings`],
-/// or [`LoadedMapAssets`] changes (`#337`).
+/// or [`LoadedMapAssets`] changes.
 pub fn refresh_effective_visual_lab_system(
     config: Res<VisualLabConfig>,
     settings: Res<RenderSettings>,
@@ -784,14 +819,14 @@ pub fn refresh_effective_visual_lab_system(
     }
 }
 
-/// Resets every `r_exp*` cvar to its safe off-by-default value (`#187`).
+/// Resets every `r_exp*` cvar to its safe off-by-default value.
 pub fn reset_all_visual_lab_cvars(reg: &mut CvarRegistry) {
     for &(name, default_val) in VISUAL_LAB_CVARS {
         let _ = reg.set(name, default_val);
     }
 }
 
-/// Adds or removes `map_name` from `r_expDisabledMaps` (`#187`).
+/// Adds or removes `map_name` from `r_expDisabledMaps`.
 pub fn toggle_map_disabled_in_cvars(reg: &mut CvarRegistry, map_name: &str) -> bool {
     let stem = canonical_map_stem(map_name);
     if stem.is_empty() {
@@ -830,7 +865,7 @@ pub fn register_visual_lab_cvars_system(cvars: Option<ResMut<CvarStore>>) {
 }
 
 /// Live-sync system mirroring all `r_exp*` cvars into [`VisualLabConfig`] and tracking
-/// `fs_homepath` for the local cosmetic PBR sidecar directory (`#187`, `#202`).
+/// `fs_homepath` for the local cosmetic PBR sidecar directory.
 pub fn sync_visual_lab_cvars_system(
     cvars: Option<Res<CvarStore>>,
     mut config: ResMut<VisualLabConfig>,

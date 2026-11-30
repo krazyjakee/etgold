@@ -20,9 +20,11 @@ use bevy_seedling::prelude::RegisterNode;
 use etgold_cvar::{CmdArgs, CvarFlags, CvarRegistry};
 use etgold_net::{DemoReader, demo_extension, demo_relative_path, read_demo_messages};
 
+use etgold_vfs::normalize_map_name;
+
 use crate::audio::{AudioVfs, ClearLoopingSoundsEvent, MusicCommand};
 use crate::bridge::cgame_cmds::register_cgame_commands_system;
-use crate::bridge::net_loop::{self, normalize_map_name};
+use crate::bridge::net_loop;
 use crate::bridge::{ClientGameSession, world};
 use crate::cmd::{CmdSystems, CommandRegistry, LocalCommandEvent, home_game_dir};
 use crate::render::{

@@ -10,7 +10,7 @@
 //! to a dark disc with icons only; without mapcoords it uses a spawn / objective bounding box.
 
 use bevy::prelude::*;
-use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
+use bevy_egui::{EguiContexts, egui};
 use etgold_cgame::GameStateKind;
 use glam::Vec2;
 
@@ -569,15 +569,6 @@ pub fn render_compass_system(
             egui::Stroke::new(1.5, egui_colors::BORDER_GUNMETAL),
             egui::StrokeKind::Outside,
         );
-    }
-}
-
-/// Bevy plugin for the compass minimap.
-pub struct CompassPlugin;
-
-impl Plugin for CompassPlugin {
-    fn build(&self, app: &mut App) {
-        app.add_systems(EguiPrimaryContextPass, render_compass_system);
     }
 }
 

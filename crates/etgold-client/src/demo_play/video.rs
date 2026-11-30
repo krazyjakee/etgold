@@ -1,4 +1,4 @@
-//! Video capture from demos (#105), after ET:Legacy `src/client/cl_main.c` (`video`,
+//! Video capture from demos, after ET:Legacy `src/client/cl_main.c` (`video`,
 //! `video-pipe`, `stopvideo`, `wav_record`, `wav_stoprecord`, `cl_avidemo`, `cl_forceavidemo`,
 //! `cl_aviFrameRate`, `cl_aviPipeFormat`, `cl_aviPipeExtension`, `CL_VideoFrameStep`) and
 //! `cl_demo.c` (`democlip`).
@@ -85,10 +85,6 @@ const PIPELINES_READY_FRAMES: u32 = 8;
 /// cannot stall a recording.
 const MAX_PIPELINE_HOLD_SECS: f64 = 5.0;
 
-// ---------------------------------------------------------------------------------------------
-// Frame timing
-// ---------------------------------------------------------------------------------------------
-
 /// Whether the render world has no pipelines left to compile. Bevy compiles pipelines in the
 /// background and skips the draws that need them, so a frame captured right after a map load or
 /// `democlip` seek has no world (measured: the first ~10 frames of a clip were HUD-only).
@@ -168,10 +164,6 @@ pub fn capture_stall(lead_ms: f64, backpressure: bool) -> Duration {
     }
     Duration::from_micros((wait_ms * 1000.0).round() as u64)
 }
-
-// ---------------------------------------------------------------------------------------------
-// WAV
-// ---------------------------------------------------------------------------------------------
 
 /// Canonical 44-byte PCM WAV header (`CL_WriteWaveHeader`).
 #[must_use]
@@ -364,10 +356,6 @@ fn write_wav_chunks<W: Write + Seek>(
     writer.finish()?;
     Ok(secs)
 }
-
-// ---------------------------------------------------------------------------------------------
-// Mixer tap
-// ---------------------------------------------------------------------------------------------
 
 /// Lock-free single-producer / single-consumer ring of interleaved samples: the real-time
 /// audio callback pushes without locking or allocating, the main thread drains.
@@ -606,10 +594,6 @@ pub fn connect_audio_tap_system(
     commands.entity(bus).connect(node);
     tap.connected = true;
 }
-
-// ---------------------------------------------------------------------------------------------
-// Frame sinks
-// ---------------------------------------------------------------------------------------------
 
 /// Where captured frames go.
 #[derive(Debug, Clone)]

@@ -11,12 +11,7 @@ use etgold_net::ConnectionState;
 use super::ClientGameSession;
 use crate::render::{AreaMask, GlobalFogState, ShaderRemapEvent, ShaderRemapState, SkyPortalState};
 
-/// `CS_FOGVARS`.
-pub const CS_FOGVARS: u16 = 18;
-/// `CS_SKYBOXORG`.
-pub const CS_SKYBOXORG: u16 = 19;
-/// `CS_GLOBALFOGVARS`.
-pub const CS_GLOBALFOGVARS: u16 = 33;
+pub use etgold_cgame::objectives::{CS_FOGVARS, CS_GLOBALFOGVARS, CS_SKYBOXORG};
 
 /// Last applied server values, to apply only changes.
 #[derive(Default)]
@@ -65,7 +60,7 @@ pub fn sync_server_render_state_system(
         .as_ref()
         .filter(|n| n.state() >= ConnectionState::Primed)
         .and_then(|n| n.gamestate());
-    // `cg.refdef.areamask = cg.snap->areamask` (closed area-portal doors, #280).
+    // `cg.refdef.areamask = cg.snap->areamask` (closed area-portal doors).
     if let Some(mut area_mask) = area_mask {
         let mask = gamestate
             .and(session.cgame.interpolator.snap())

@@ -1,4 +1,4 @@
-//! Visual Lab soft depth-blended particles (`#200`, `r_expSoftParticles`).
+//! Visual Lab soft depth-blended particles (`r_expSoftParticles`).
 //!
 //! When the feature is effective (Visual Lab on, not Classic, not opted out) the main camera gets
 //! a [`SoftParticleDepthSource`]. Its render-world pass runs between the depth prepass and the
@@ -17,8 +17,6 @@
 //!
 //! [`ActiveSmokePlume`]: crate::vfx::smoke::ActiveSmokePlume
 //! [`COVERT_SMOKE_CORE_OPACITY`]: crate::vfx::smoke::COVERT_SMOKE_CORE_OPACITY
-
-use std::borrow::Cow;
 
 use bevy::asset::{RenderAssetUsages, uuid_handle};
 use bevy::camera::CameraUpdateSystems;
@@ -41,18 +39,14 @@ use bevy::render::renderer::{RenderContext, ViewQuery};
 use bevy::render::texture::GpuImage;
 use bevy::render::view::ExtractedView;
 use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems};
-use bevy_hanabi::{
-    Attribute, EffectMaterial, EffectSystems, EvalContext, ExprError, Modifier, ModifierContext,
-    Module, ParticleEffect, RenderContext as HanabiRenderContext, RenderModifier, ShaderWriter,
-    SlotDimension,
-};
+use bevy_hanabi::{EffectMaterial, EffectSystems, Module, ParticleEffect, SlotDimension};
 
 use crate::render::bsp_loader::LoadedMapAssets;
 use crate::render::presets::RenderSettings;
 use crate::render::sky::SkyPortalCamera;
-use crate::render::visual_lab::VisualLabConfig;
-use crate::vfx::HanabiTextureBindGeneration;
+use crate::render::visual_lab::{CachedEffectiveVisualLab, VisualLabConfig};
 use crate::vfx::particles::VfxEffectPresets;
+use crate::vfx::{HanabiTextureBindGeneration, resolve_effective_visual_lab};
 
 /// Name of the scene-depth texture slot of depth-soft effects.
 pub const SOFT_DEPTH_SLOT: &str = "etgold_scene_depth";
@@ -114,7 +108,7 @@ impl SoftDepthFadeModifier {
             "color.a = color.a * sd_fade;"
         };
         format!(
-            "    // SoftDepthFadeModifier (etgold #200)
+            "    // SoftDepthFadeModifier
     {{
         let sd_dims = vec2<i32>(textureDimensions(material_texture_{slot}));
         let sd_uv = clamp(
@@ -143,58 +137,13 @@ impl SoftDepthFadeModifier {
     }
 }
 
-impl Modifier for SoftDepthFadeModifier {
-    fn context(&self) -> ModifierContext {
-        ModifierContext::Render
+impl_hanabi_render_modifier!(
+    SoftDepthFadeModifier,
+    attributes: &[],
+    apply_render: |this, ctx| {
+        ctx.fragment_code += &this.fragment_code();
     }
-
-    fn as_render(&self) -> Option<&dyn RenderModifier> {
-        Some(self)
-    }
-
-    fn as_render_mut(&mut self) -> Option<&mut dyn RenderModifier> {
-        Some(self)
-    }
-
-    fn into_boxed_render(self: Box<Self>) -> Option<Box<dyn RenderModifier>> {
-        Some(self)
-    }
-
-    fn attributes(&self) -> Cow<'_, [Attribute]> {
-        Cow::Borrowed(&[])
-    }
-
-    fn boxed_clone(&self) -> Box<dyn Modifier> {
-        Box::new(*self)
-    }
-
-    fn apply(&self, _module: &mut Module, context: &mut ShaderWriter) -> Result<(), ExprError> {
-        Err(ExprError::InvalidModifierContext(
-            context.modifier_context(),
-            ModifierContext::Render,
-            "",
-        ))
-    }
-}
-
-impl RenderModifier for SoftDepthFadeModifier {
-    fn apply_render(
-        &self,
-        _module: &mut Module,
-        context: &mut HanabiRenderContext,
-    ) -> Result<(), ExprError> {
-        context.fragment_code += &self.fragment_code();
-        Ok(())
-    }
-
-    fn boxed_render_clone(&self) -> Box<dyn RenderModifier> {
-        Box::new(*self)
-    }
-
-    fn as_modifier(&self) -> &dyn Modifier {
-        self
-    }
-}
+);
 
 /// CPU mirror of [`SoftPuffModifier`]: opacity factor of a puff billboard at normalized radius
 /// `d` (`0` = centre, `1` = edge), solid inside `inner` and smoothly falling to `0` at the edge.
@@ -224,11 +173,6 @@ impl SoftPuffModifier {
         inner: 0.3,
         additive: false,
     };
-    /// Firmer puff for the Classic preset (fewer, larger sprites keep the same coverage).
-    pub const FIRM: Self = Self {
-        inner: 0.5,
-        additive: false,
-    };
 
     /// WGSL fragment code of the modifier.
     #[must_use]
@@ -240,7 +184,7 @@ impl SoftPuffModifier {
             "color.a = color.a * sp_fade;"
         };
         format!(
-            "    // SoftPuffModifier (etgold #268)
+            "    // SoftPuffModifier
     {{
         let sp_d = length(in.uv * 2.0 - vec2<f32>(1.0));
         if (sp_d >= 1.0) {{
@@ -259,62 +203,17 @@ impl SoftPuffModifier {
     }
 }
 
-impl Modifier for SoftPuffModifier {
-    fn context(&self) -> ModifierContext {
-        ModifierContext::Render
+impl_hanabi_render_modifier!(
+    SoftPuffModifier,
+    attributes: &[],
+    apply_render: |this, ctx| {
+        ctx.set_needs_uv();
+        ctx.fragment_code += &this.fragment_code();
     }
-
-    fn as_render(&self) -> Option<&dyn RenderModifier> {
-        Some(self)
-    }
-
-    fn as_render_mut(&mut self) -> Option<&mut dyn RenderModifier> {
-        Some(self)
-    }
-
-    fn into_boxed_render(self: Box<Self>) -> Option<Box<dyn RenderModifier>> {
-        Some(self)
-    }
-
-    fn attributes(&self) -> Cow<'_, [Attribute]> {
-        Cow::Borrowed(&[])
-    }
-
-    fn boxed_clone(&self) -> Box<dyn Modifier> {
-        Box::new(*self)
-    }
-
-    fn apply(&self, _module: &mut Module, context: &mut ShaderWriter) -> Result<(), ExprError> {
-        Err(ExprError::InvalidModifierContext(
-            context.modifier_context(),
-            ModifierContext::Render,
-            "",
-        ))
-    }
-}
-
-impl RenderModifier for SoftPuffModifier {
-    fn apply_render(
-        &self,
-        _module: &mut Module,
-        context: &mut HanabiRenderContext,
-    ) -> Result<(), ExprError> {
-        context.set_needs_uv();
-        context.fragment_code += &self.fragment_code();
-        Ok(())
-    }
-
-    fn boxed_render_clone(&self) -> Box<dyn RenderModifier> {
-        Box::new(*self)
-    }
-
-    fn as_modifier(&self) -> &dyn Modifier {
-        self
-    }
-}
+);
 
 /// `bevy_hanabi` render modifier discarding transparent sprite fragments (`color.a < 0.004`)
-/// after sprite texture modulation to cut overdraw on large smoke and explosion billboards (#371).
+/// after sprite texture modulation to cut overdraw on large smoke and explosion billboards.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Reflect)]
 pub struct AlphaDiscardModifier;
 
@@ -322,7 +221,7 @@ impl AlphaDiscardModifier {
     /// WGSL fragment code discarding near-zero alpha fragments.
     #[must_use]
     pub fn fragment_code() -> &'static str {
-        "    // AlphaDiscardModifier (etgold #371)
+        "    // AlphaDiscardModifier
     if (color.a < 0.004) {
         discard;
     }
@@ -330,58 +229,13 @@ impl AlphaDiscardModifier {
     }
 }
 
-impl Modifier for AlphaDiscardModifier {
-    fn context(&self) -> ModifierContext {
-        ModifierContext::Render
+impl_hanabi_render_modifier!(
+    AlphaDiscardModifier,
+    attributes: &[],
+    apply_render: |_this, ctx| {
+        ctx.fragment_code += Self::fragment_code();
     }
-
-    fn as_render(&self) -> Option<&dyn RenderModifier> {
-        Some(self)
-    }
-
-    fn as_render_mut(&mut self) -> Option<&mut dyn RenderModifier> {
-        Some(self)
-    }
-
-    fn into_boxed_render(self: Box<Self>) -> Option<Box<dyn RenderModifier>> {
-        Some(self)
-    }
-
-    fn attributes(&self) -> Cow<'_, [Attribute]> {
-        Cow::Borrowed(&[])
-    }
-
-    fn boxed_clone(&self) -> Box<dyn Modifier> {
-        Box::new(*self)
-    }
-
-    fn apply(&self, _module: &mut Module, context: &mut ShaderWriter) -> Result<(), ExprError> {
-        Err(ExprError::InvalidModifierContext(
-            context.modifier_context(),
-            ModifierContext::Render,
-            "",
-        ))
-    }
-}
-
-impl RenderModifier for AlphaDiscardModifier {
-    fn apply_render(
-        &self,
-        _module: &mut Module,
-        context: &mut HanabiRenderContext,
-    ) -> Result<(), ExprError> {
-        context.fragment_code += Self::fragment_code();
-        Ok(())
-    }
-
-    fn boxed_render_clone(&self) -> Box<dyn RenderModifier> {
-        Box::new(*self)
-    }
-
-    fn as_modifier(&self) -> &dyn Modifier {
-        self
-    }
-}
+);
 
 /// Depth-soft parameters for an effect builder.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -451,7 +305,7 @@ pub struct SoftDepthParticle;
 pub struct SoftParticleDepthSource {
     /// Destination `R16Float` image.
     pub image: Handle<Image>,
-    /// Whether at least one [`SoftDepthParticle`] emitter is currently active/visible (#371).
+    /// Whether at least one [`SoftDepthParticle`] emitter is currently active/visible.
     pub has_active_emitters: bool,
 }
 
@@ -465,10 +319,10 @@ pub fn new_soft_depth_image(size: UVec2) -> Image {
 }
 
 /// Keeps [`SoftParticleDepth`], the main camera's [`SoftParticleDepthSource`] and live soft
-/// effects' [`EffectMaterial`]s in sync with `r_expSoftParticles` and the camera size (`#200`).
+/// effects' [`EffectMaterial`]s in sync with `r_expSoftParticles` and the camera size.
 ///
 /// Allocation is deferred until `cam.physical_target_size()` reports a real non-zero viewport so
-/// no temporary `1x1` depth texture is ever published and dropped on frame 1 (`#352`). Once
+/// no temporary `1x1` depth texture is ever published and dropped on frame 1. Once
 /// allocated, that single `Handle<Image>` is reused across off/on toggles and resizes because
 /// `bevy_hanabi 0.20` caches its `@group(2)` material bind group without hashing image asset IDs.
 /// The depth-copy and fragment shaders both map via normalized UV so the reused target stays
@@ -476,6 +330,7 @@ pub fn new_soft_depth_image(size: UVec2) -> Image {
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn sync_soft_particle_depth_system(
     mut commands: Commands,
+    cached_vl: Option<Res<CachedEffectiveVisualLab>>,
     config: Option<Res<VisualLabConfig>>,
     settings: Option<Res<RenderSettings>>,
     loaded_map: Option<Res<LoadedMapAssets>>,
@@ -493,13 +348,13 @@ pub fn sync_soft_particle_depth_system(
     mut soft_effects: Query<(&mut EffectMaterial, Option<&Visibility>), With<SoftDepthParticle>>,
     mut cached: Local<Option<(Handle<Image>, UVec2)>>,
 ) {
-    let preset = settings
-        .as_deref()
-        .map_or(crate::render::presets::VisualPreset::EtGold, |s| s.preset);
-    let map_name = loaded_map.as_deref().and_then(|m| m.map_name.as_deref());
-    let enabled = config
-        .as_deref()
-        .is_some_and(|c| c.effective(preset, map_name).soft_particles);
+    let enabled = resolve_effective_visual_lab(
+        cached_vl.as_deref(),
+        config.as_deref(),
+        settings.as_deref(),
+        loaded_map.as_deref(),
+    )
+    .soft_particles;
     let main = cameras.iter().next();
 
     let wanted_size = main
@@ -531,8 +386,8 @@ pub fn sync_soft_particle_depth_system(
     }
 
     // Track whether at least one soft-depth emitter is active/visible so `soft_depth_copy_pass`
-    // can skip the fullscreen `R16Float` copy pass completely when no soft particles are active
-    // (#371), while keeping live soft effects synchronized on slot 0.
+    // can skip the fullscreen `R16Float` copy pass completely when no soft particles are active,
+    // while keeping live soft effects synchronized on slot 0.
     let mut has_active_emitters = false;
     let active_depth_image = depth.image.as_ref();
     for (mut material, vis) in &mut soft_effects {
@@ -571,7 +426,7 @@ pub fn sync_soft_particle_depth_system(
 
 /// Atomically upgrades newly spawned smoke/fire/explosion effects (including continuous entity
 /// plumes such as Covert Ops smoke grenades and burning wrecks from `entity_fx`) to their
-/// scene-depth soft variants before `bevy_hanabi` compiles them (`#200`).
+/// scene-depth soft variants before `bevy_hanabi` compiles them.
 #[allow(clippy::type_complexity)]
 pub fn attach_soft_depth_to_new_effects_system(
     mut commands: Commands,
@@ -611,7 +466,7 @@ pub fn attach_soft_depth_to_new_effects_system(
     }
 }
 
-/// Registers the soft-particle scene-depth copy (`#200`).
+/// Registers the soft-particle scene-depth copy.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SoftParticleDepthPlugin;
 

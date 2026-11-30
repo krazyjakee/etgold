@@ -24,10 +24,7 @@ use crate::ui::CvarStore;
 use crate::ui::join_flow::JoinFlowState;
 use crate::ui::theme::{egui_colors, et_ingame_frame, et_primary_button, quake_colored_layout_job};
 
-/// `persEnum_t::PERS_RESPAWNS_LEFT` (`-1` = unlimited).
-pub const PERS_RESPAWNS_LEFT: usize = 7;
-/// `persEnum_t::PERS_RESPAWNS_PENALTY`.
-pub const PERS_RESPAWNS_PENALTY: usize = 8;
+pub use etgold_cgame::entity_const::{PERS_RESPAWNS_LEFT, PERS_RESPAWNS_PENALTY};
 /// Nameplate height above the player origin (`CG_PlayerFloatText`, head + 8).
 const NAMEPLATE_HEIGHT: f32 = 64.0;
 

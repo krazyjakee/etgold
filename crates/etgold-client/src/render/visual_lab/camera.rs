@@ -155,7 +155,7 @@ pub const fn resolved_shadow_filter(
     if !directional_shadows || matches!(shadow_quality, Some(0)) {
         return None;
     }
-    match eff.shadow_filter {
+    match eff.features.shadow_filter {
         VisualLabShadowFilter::Inherit => None,
         VisualLabShadowFilter::Hardware2x2 => Some(ShadowFilteringMethod::Hardware2x2),
         VisualLabShadowFilter::Gaussian => Some(ShadowFilteringMethod::Gaussian),
@@ -207,8 +207,7 @@ pub const SCOPED_FOV_X_THRESHOLD_DEG: f32 = 44.5;
 /// (`#375`).
 const FOV_CUT_THRESHOLD_RAD: f32 = 15.0 * std::f32::consts::PI / 180.0;
 
-/// `persistant[PERS_SPAWN_COUNT]` index in W:ET `playerState_t` (increments on every respawn).
-const PERS_SPAWN_COUNT: usize = 4;
+use etgold_cgame::entity_const::PERS_SPAWN_COUNT;
 
 /// Maximum per-frame angular smear arc (radians, ~`2.6°`) allowed under motion blur so high-speed
 /// competitive flick turns never blur the viewport unreadable (`#375`).

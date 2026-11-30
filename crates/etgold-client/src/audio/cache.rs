@@ -1,6 +1,7 @@
 //! On-demand VFS `.wav` / `.ogg` sound cache backed by `etgold-vfs` and Bevy's
 //! [`EmbeddedAssetRegistry`] + `bevy_seedling`'s Symphonia sample loader.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -35,22 +36,16 @@ pub fn is_normalized_sound_path(raw: &str) -> bool {
         && !raw.bytes().any(|b| b == b'\\' || b.is_ascii_uppercase())
 }
 
-/// Returns `true` if `raw` normalizes to the already-normalized `normalized` path without
-/// allocating.
+/// Normalizes a Wolfenstein: Enemy Territory VFS audio path to lowercase forward-slash form
+/// with no leading slashes, borrowing `raw` without allocating when it is already canonical.
+#[inline]
 #[must_use]
-pub fn sound_path_eq_normalized(raw: &str, normalized: &str) -> bool {
-    let trimmed = raw.trim().trim_start_matches(['/', '\\']);
-    if trimmed.len() != normalized.len() {
-        return false;
+pub fn normalize_sound_path_cow(raw: &str) -> Cow<'_, str> {
+    if is_normalized_sound_path(raw) {
+        Cow::Borrowed(raw)
+    } else {
+        Cow::Owned(normalize_sound_path(raw))
     }
-    trimmed.bytes().zip(normalized.bytes()).all(|(a, b)| {
-        let a = if a == b'\\' {
-            b'/'
-        } else {
-            a.to_ascii_lowercase()
-        };
-        a == b
-    })
 }
 
 /// Normalizes a Wolfenstein: Enemy Territory VFS audio path to lowercase forward-slash form

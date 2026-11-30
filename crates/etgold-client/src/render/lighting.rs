@@ -12,7 +12,7 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use etgold_bsp::{BspEntity, BspLightmap, BspMap, LIGHTMAP_HEIGHT, LIGHTMAP_WIDTH};
 use etgold_shader::{ShaderLibrary, SunLightDef};
 use etgold_vfs::Vfs;
-use image::{ImageFormat, RgbaImage};
+use image::RgbaImage;
 
 use super::bsp_loader::{
     ImageSink, LoadedMapAssets, PvsCluster, PvsCullByLayers, all_scene_layers,
@@ -34,7 +34,7 @@ pub const DEFAULT_LIGHTMAP_OVERBRIGHT: f32 = 4.0;
 pub const MAX_STATIC_POINT_LIGHTS: usize = 32;
 
 /// Render layer seen by no camera, only by the map sun's CSM cascades: the merged depth-only
-/// world shadow casters ([`super::bsp_loader::SunShadowCasterBatch`], #213) live here, so the
+/// world shadow casters ([`super::bsp_loader::SunShadowCasterBatch`]) live here, so the
 /// per-material world batches can skip the shadow passes.
 pub const SUN_SHADOW_CASTER_LAYER: usize = 27;
 
@@ -63,7 +63,7 @@ pub struct MapSunLight {
 pub struct MapPointLight {
     /// Priority rank (`0` = highest priority); hidden when `budget_rank >= preset.max_point_lights`.
     pub budget_rank: usize,
-    /// True when sourced from a fire/flame/torch/campfire entity (eligible for Visual Lab flicker, `#191`).
+    /// True when sourced from a fire/flame/torch/campfire entity (eligible for Visual Lab flicker).
     pub is_fire: bool,
     /// Unmodulated base luminous power in lumens.
     pub base_intensity: f32,
@@ -153,26 +153,12 @@ pub fn f32_to_f16_bits(value: f32) -> u16 {
 
 /// Encodes a linear `[0, 1]` value with the exact sRGB transfer function into an 8-bit code.
 ///
-/// Lightmaps are stored as `Rgba8UnormSrgb` (#213): the GPU's hardware sRGB decode returns the
-/// linear value of [`lightmap_texel_to_linear_hdr`] (which never exceeds `1.0`) at half the
-/// VRAM and texture bandwidth of `Rgba16Float`, filtered in linear space exactly like before.
-#[inline]
-#[must_use]
-pub fn linear_to_srgb_u8(linear: f32) -> u8 {
-    let l = if linear.is_finite() {
-        linear.clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let encoded = if l <= 0.003_130_8 {
-        l * 12.92
-    } else {
-        1.055 * l.powf(1.0 / 2.4) - 0.055
-    };
-    (encoded * 255.0).round().clamp(0.0, 255.0) as u8
-}
+use super::image_quality::linear_to_srgb_u8;
 
-/// Appends one RGB8 lightmap texel as an `Rgba8UnormSrgb` pixel (see [`linear_to_srgb_u8`]).
+/// Appends one RGB8 lightmap texel as an `Rgba8UnormSrgb` pixel.
+/// Lightmaps are stored as `Rgba8UnormSrgb`: the GPU's hardware sRGB decode returns the
+/// linear value of [`lightmap_texel_to_linear_hdr`] (which never exceeds `1.0`) at half the
+/// VRAM and texture bandwidth of `Rgba16Float`, filtered in linear space.
 #[inline]
 fn push_lightmap_texel(bytes: &mut Vec<u8>, rgb: [u8; 3], overbright_scale: f32) {
     let linear = lightmap_texel_to_linear_hdr(rgb, overbright_scale);
@@ -200,7 +186,7 @@ fn bsp_lightmap_srgb_bytes(lightmap: &BspLightmap, overbright_scale: f32) -> Vec
 }
 
 /// Linear clamp-to-edge sampler shared by every lightmap image / atlas page (canonical, no
-/// per-image label, so the backend shares one sampler object, #204).
+/// per-image label, so the backend shares one sampler object).
 fn lightmap_sampler(_label: &str) -> ImageSampler {
     ImageSampler::Descriptor(ImageSamplerDescriptor {
         label: None,
@@ -225,39 +211,26 @@ fn lightmap_image(width: u32, height: u32, bytes: Vec<u8>, label: &str) -> Image
         TextureDimension::D2,
         bytes,
         TextureFormat::Rgba8UnormSrgb,
-        // Lightmaps are never read back on the CPU: drop the main-world copy after upload (#204).
+        // Lightmaps are never read back on the CPU: drop the main-world copy after upload.
         RenderAssetUsages::RENDER_WORLD,
     );
     image.sampler = lightmap_sampler(label);
     image
 }
 
-/// Decode a single 128×128 IBSP v47 RGB8 [`BspLightmap`] slab into a filterable
-/// `Rgba8UnormSrgb` Bevy [`Image`] (hardware-decoded to linear) with linear clamp-to-edge
-/// sampling.
-#[must_use]
-pub fn decode_bsp_lightmap(lightmap: &BspLightmap, overbright_scale: f32) -> Image {
-    lightmap_image(
-        LIGHTMAP_WIDTH as u32,
-        LIGHTMAP_HEIGHT as u32,
-        bsp_lightmap_srgb_bytes(lightmap, overbright_scale),
-        "bsp_lightmap_sampler",
-    )
-}
-
-/// Maximum number of external `maps/<map>/lm_XXXX.*` lightmaps scanned for an untrusted BSP
-/// (#360). Stock W:ET maps use far fewer than 100.
+/// Maximum number of external `maps/<map>/lm_XXXX.*` lightmaps scanned for an untrusted BSP.
+/// Stock W:ET maps use far fewer than 100.
 pub const MAX_EXTERNAL_LIGHTMAPS: usize = 1024;
 
 /// Maximum source dimension accepted when decoding an external lightmap before downscaling to
-/// [`MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM`] (#360).
+/// [`MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM`].
 const MAX_EXTERNAL_LIGHTMAP_SOURCE_DIM: u32 = MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM * 2;
 
-/// Decoder allocation cap (64 MiB) for a single untrusted external lightmap (#360).
+/// Decoder allocation cap (64 MiB) for a single untrusted external lightmap.
 const MAX_EXTERNAL_LIGHTMAP_DECODE_ALLOC: u64 = 64 * 1024 * 1024;
 
 /// Ensures an external lightmap does not exceed [`MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM`] on either axis,
-/// downscaling proportionally when oversized (#360).
+/// downscaling proportionally when oversized.
 fn cap_external_lightmap_rgba(rgba: RgbaImage) -> RgbaImage {
     let (w, h) = rgba.dimensions();
     if w <= MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM && h <= MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM {
@@ -270,32 +243,18 @@ fn cap_external_lightmap_rgba(rgba: RgbaImage) -> RgbaImage {
 }
 
 /// Decodes an external lightmap from untrusted `.pk3` bytes with explicit dimension and memory
-/// limits, downscaling to [`MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM`] if needed (#360).
-fn decode_external_lightmap_rgba(bytes: &[u8], fmt: ImageFormat) -> Option<RgbaImage> {
-    let make_limits = || {
-        let mut limits = image::Limits::default();
-        limits.max_image_width = Some(MAX_EXTERNAL_LIGHTMAP_SOURCE_DIM);
-        limits.max_image_height = Some(MAX_EXTERNAL_LIGHTMAP_SOURCE_DIM);
-        limits.max_alloc = Some(MAX_EXTERNAL_LIGHTMAP_DECODE_ALLOC);
-        limits
-    };
-    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), fmt);
-    reader.limits(make_limits());
-    let img = reader
-        .decode()
-        .or_else(|_| {
-            let mut guessed = image::ImageReader::new(std::io::Cursor::new(bytes))
-                .with_guessed_format()
-                .map_err(image::ImageError::IoError)?;
-            guessed.limits(make_limits());
-            guessed.decode()
-        })
-        .ok()?;
-    Some(cap_external_lightmap_rgba(img.to_rgba8()))
+/// limits, downscaling to [`MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM`] if needed.
+fn decode_external_lightmap_rgba(bytes: &[u8], path: &str) -> Option<RgbaImage> {
+    let rgba = super::image_quality::decode_image_with_limits(
+        bytes,
+        path,
+        MAX_EXTERNAL_LIGHTMAP_SOURCE_DIM,
+    )?;
+    Some(cap_external_lightmap_rgba(rgba))
 }
 
 /// Encodes an [`RgbaImage`] into `(width, height, Rgba8UnormSrgb)` bytes, downscaling if either
-/// dimension exceeds [`MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM`] and using checked buffer sizing (#360).
+/// dimension exceeds [`MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM`] and using checked buffer sizing.
 fn rgba_lightmap_srgb_bytes(rgba: &RgbaImage, overbright_scale: f32) -> (u32, u32, Vec<u8>) {
     let downscaled;
     let src = if rgba.width() > MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM
@@ -329,14 +288,6 @@ fn rgba_lightmap_srgb_bytes(rgba: &RgbaImage, overbright_scale: f32) -> (u32, u3
     (width, height, bytes)
 }
 
-/// Decode an arbitrary-resolution RGB/RGBA external lightmap image (such as W:ET's
-/// `maps/<map>/lm_0000.tga` 512×512 lightmaps) into an `Rgba8UnormSrgb` Bevy [`Image`].
-#[must_use]
-pub fn decode_rgba_lightmap(rgba: &RgbaImage, overbright_scale: f32) -> Image {
-    let (width, height, bytes) = rgba_lightmap_srgb_bytes(rgba, overbright_scale);
-    lightmap_image(width, height, bytes, "bsp_external_lightmap_sampler")
-}
-
 /// Internal 128×128 lightmap tiles per atlas page row (`16 × 128 = 2048` px, the WebGL2 /
 /// downlevel `max_texture_dimension_2d` floor).
 pub const LIGHTMAP_ATLAS_TILES_PER_ROW: usize = 16;
@@ -352,7 +303,7 @@ pub struct LightmapTile {
     /// Normalised rectangle of the lightmap inside its page (`0..1`).
     pub uv_rect: Rect,
     /// Half-texel inset in tile-local UV space (`0.5 / tile_w`, `0.5 / tile_h`) used to clamp
-    /// [`Self::remap`] away from neighbouring atlas tiles (#364).
+    /// [`Self::remap`] away from neighbouring atlas tiles.
     pub inset: Vec2,
 }
 
@@ -366,7 +317,7 @@ impl LightmapTile {
 
     /// Maps a face lightmap coordinate (`UV_1`, relative to its own lightmap) into page space,
     /// clamping to `[self.inset, 1.0 - self.inset]` so bilinear filtering never samples across
-    /// neighbouring atlas tile seams (#364).
+    /// neighbouring atlas tile seams.
     #[inline]
     #[must_use]
     pub fn remap(&self, uv: Vec2) -> Vec2 {
@@ -389,7 +340,7 @@ impl LightmapTile {
     }
 }
 
-/// Map lightmaps packed into atlas pages (#213): both embedded 128×128 slabs and external
+/// Map lightmaps packed into atlas pages: both embedded 128×128 slabs and external
 /// W:ET `lm_XXXX` images (typically 256×256–512×512) are packed into 2048×2048-capped atlas
 /// pages so world batches no longer split per lightmap.
 #[derive(Debug, Clone, Default)]
@@ -478,7 +429,7 @@ pub const MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM: u32 =
     (LIGHTMAP_ATLAS_TILES_PER_ROW * LIGHTMAP_WIDTH) as u32;
 
 /// Sanitizes one raw `(width, height, rgba_bytes)` atlas input so every tile stays within
-/// [`MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM`] without unchecked allocation (#360).
+/// [`MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM`] without unchecked allocation.
 fn sanitize_atlas_input(w: u32, h: u32, bytes: &[u8]) -> (u32, u32, Cow<'_, [u8]>) {
     let w = w.max(1);
     let h = h.max(1);
@@ -658,24 +609,15 @@ fn decode_external_map_lightmap_buffers(
         return Vec::new();
     };
 
-    let normalized = map_name.trim().replace('\\', "/");
-    let stem = normalized
-        .strip_prefix("maps/")
-        .unwrap_or(&normalized)
-        .strip_suffix(".bsp")
-        .unwrap_or(normalized.strip_prefix("maps/").unwrap_or(&normalized));
+    let stem = etgold_vfs::normalize_map_name(map_name);
 
     let mut buffers = Vec::new();
     for idx in 0..=max_idx {
         let mut decoded = None;
-        for (ext, fmt) in [
-            ("tga", ImageFormat::Tga),
-            ("jpg", ImageFormat::Jpeg),
-            ("png", ImageFormat::Png),
-        ] {
+        for ext in ["tga", "jpg", "png"] {
             let path = format!("maps/{stem}/lm_{idx:04}.{ext}");
             if let Ok(bytes) = vfs.read_bytes(&path)
-                && let Some(rgba) = decode_external_lightmap_rgba(&bytes, fmt)
+                && let Some(rgba) = decode_external_lightmap_rgba(&bytes, &path)
             {
                 decoded = Some(rgba);
                 break;
@@ -725,73 +667,6 @@ pub fn build_map_lightmaps<S: ImageSink + ?Sized>(
     MapLightmaps { pages, tiles }
 }
 
-/// Decode all internal 128×128 lightmap slabs from a [`BspMap`] into GPU-ready Bevy [`Image`] handles.
-pub fn decode_all_bsp_lightmaps<S: ImageSink + ?Sized>(
-    bsp: &BspMap,
-    images: &mut S,
-    overbright_scale: f32,
-) -> Vec<Handle<Image>> {
-    bsp.lightmaps
-        .iter()
-        .map(|lm| images.add_image(decode_bsp_lightmap(lm, overbright_scale)))
-        .collect()
-}
-
-/// Decode either embedded IBSP lightmap slabs or W:ET external lightmaps (`maps/<map>/lm_0000.tga`…).
-pub fn decode_all_map_lightmaps<S: ImageSink + ?Sized>(
-    bsp: &BspMap,
-    vfs: &Vfs,
-    map_name: &str,
-    images: &mut S,
-    overbright_scale: f32,
-) -> Vec<Handle<Image>> {
-    if !bsp.lightmaps.is_empty() {
-        return decode_all_bsp_lightmaps(bsp, images, overbright_scale);
-    }
-
-    let max_lm = bsp
-        .faces
-        .iter()
-        .filter_map(|f| usize::try_from(f.lightmap_num).ok())
-        .filter(|&idx| idx < MAX_EXTERNAL_LIGHTMAPS)
-        .max();
-    let Some(max_idx) = max_lm else {
-        return Vec::new();
-    };
-
-    let normalized = map_name.trim().replace('\\', "/");
-    let stem = normalized
-        .strip_prefix("maps/")
-        .unwrap_or(&normalized)
-        .strip_suffix(".bsp")
-        .unwrap_or(normalized.strip_prefix("maps/").unwrap_or(&normalized));
-
-    let mut handles = Vec::new();
-    for idx in 0..=max_idx {
-        let mut decoded = None;
-        for (ext, fmt) in [
-            ("tga", ImageFormat::Tga),
-            ("jpg", ImageFormat::Jpeg),
-            ("png", ImageFormat::Png),
-        ] {
-            let path = format!("maps/{stem}/lm_{idx:04}.{ext}");
-            if let Ok(bytes) = vfs.read_bytes(&path)
-                && let Some(rgba) = decode_external_lightmap_rgba(&bytes, fmt)
-            {
-                decoded = Some(rgba);
-                break;
-            }
-        }
-        if let Some(rgba) = decoded {
-            handles.push(images.add_image(decode_rgba_lightmap(&rgba, overbright_scale)));
-        } else {
-            break;
-        }
-    }
-
-    handles
-}
-
 #[inline]
 fn lightgrid_sample_to_color(ambient: glam::Vec3, directed: glam::Vec3) -> Color {
     if ambient.length_squared() <= 1e-6 && directed.length_squared() <= 1e-6 {
@@ -815,7 +690,7 @@ fn lightgrid_sample_to_color(ambient: glam::Vec3, directed: glam::Vec3) -> Color
 
 /// Sample the BSP volumetric lightgrid at `et_pos`, falling back to `et_pos + (0, 0, 32)`
 /// (entity hull/crate midpoint, matching W:ET `R_SetupEntityLighting`) when a ground-level
-/// origin sits inside an unlit/solid voxel (#317).
+/// origin sits inside an unlit/solid voxel.
 #[inline]
 fn sample_lightgrid_for_entity(bsp: &BspMap, et_pos: glam::Vec3) -> etgold_bsp::LightGridSample {
     let sample = bsp.sample_lightgrid(et_pos);
@@ -826,37 +701,6 @@ fn sample_lightgrid_for_entity(bsp: &BspMap, et_pos: glam::Vec3) -> etgold_bsp::
         }
     }
     sample
-}
-
-/// Sample the BSP volumetric lightgrid at a native id Tech 3 Z-up position (`et_pos`)
-/// and return a Bevy [`Color`] for lighting dynamic entities, weapons, and player models.
-#[must_use]
-pub fn sample_lightgrid_color(bsp: &BspMap, et_pos: glam::Vec3) -> Color {
-    if bsp.light_grid.is_empty() {
-        return Color::srgb(0.65, 0.65, 0.65);
-    }
-
-    let sample = sample_lightgrid_for_entity(bsp, et_pos);
-    lightgrid_sample_to_color(sample.ambient, sample.directed)
-}
-
-/// Sample the BSP volumetric lightgrid at a Bevy Y-up world position, returning both the
-/// combined tint [`Color`] and primary incoming light direction in Bevy Y-up space.
-#[must_use]
-pub fn sample_lightgrid_bevy(bsp: &BspMap, bevy_pos: Vec3) -> (Color, Vec3) {
-    if bsp.light_grid.is_empty() {
-        return (Color::srgb(0.65, 0.65, 0.65), Vec3::Y);
-    }
-    let et_pos = bevy_to_et_pos(bevy_pos);
-    let sample = sample_lightgrid_for_entity(bsp, et_pos);
-    let color = lightgrid_sample_to_color(sample.ambient, sample.directed);
-    let dir_bevy = et_to_bevy_normal(sample.direction);
-    let safe_dir = if dir_bevy.length_squared() > 1e-6 {
-        dir_bevy
-    } else {
-        Vec3::Y
-    };
-    (color, safe_dir)
 }
 
 /// Minimum sRGB floor applied to dynamic lightgrid shading so indoor models retain readable
@@ -929,7 +773,7 @@ pub fn lightgrid_et_tint(bsp: &BspMap, et_pos: glam::Vec3) -> Color {
 }
 
 /// Sample the BSP volumetric lightgrid at an ET Z-up position and return directional shading
-/// `(ambient_linear, directed_linear, dir_bevy)` for Visual Lab (`#189`).
+/// `(ambient_linear, directed_linear, dir_bevy)` for Visual Lab.
 ///
 /// Returns `None` when the map has no lightgrid lump so callers fall back cleanly to flat tint.
 /// Guards against degenerate/NaN lightgrid directions and enforces `LIGHTGRID_MIN_FLOOR`.
@@ -963,7 +807,7 @@ fn color_shift_lighting(rgb: glam::Vec3, overbright: f32) -> glam::Vec3 {
 
 /// ET:Legacy `rgbGen lightingDiffuse` shading of the first-person weapon and hands from a raw
 /// (gamma, `[0, 1]`) lightgrid `ambient` / `directed` sample, as
-/// `(ambient_linear, directed_linear)` for the directional lightgrid shader path (`#189`).
+/// `(ambient_linear, directed_linear)` for the directional lightgrid shader path.
 ///
 /// Mirrors the stock renderer: both colours are overbright-shifted on load
 /// (`R_ColorShiftLightingBytes`, `overbright` = [`RenderSettings::lightmap_overbright`]),
@@ -1014,13 +858,6 @@ pub fn sample_viewmodel_lightgrid_et(
     Some((ambient, directed, dir_bevy))
 }
 
-/// Sample the BSP volumetric lightgrid at a Bevy Y-up position and return a calibrated
-/// multiplicative tint [`Color`] for dynamic entities, characters, weapons, and viewmodels.
-#[must_use]
-pub fn lightgrid_entity_tint(bsp: &BspMap, bevy_pos: Vec3) -> Color {
-    lightgrid_et_tint(bsp, bevy_to_et_pos(bevy_pos))
-}
-
 /// Multiply two colors channel-wise in sRGB space (preserving `base`'s alpha).
 #[must_use]
 pub fn multiply_srgb_colors(base: Color, tint: Color) -> Color {
@@ -1043,8 +880,7 @@ pub fn quantize_lightgrid_color(color: Color) -> [u8; 3] {
     [q(s.red), q(s.green), q(s.blue)]
 }
 
-/// Marks a dynamic model root (or a single mesh entity) lit by the BSP volumetric lightgrid
-/// (#206).
+/// Marks a dynamic model root (or a single mesh entity) lit by the BSP volumetric lightgrid.
 ///
 /// [`update_dynamic_lightgrid_system`] samples the lightgrid once at this entity's world
 /// position and points every lit mesh of its hierarchy (descendants carrying
@@ -1056,7 +892,7 @@ pub fn quantize_lightgrid_color(color: Color) -> [u8; 3] {
 pub struct LightgridLit {
     /// Last applied quantized flat lightgrid colour (avoids re-sampling within a bucket).
     last_quantized: [u8; 3],
-    /// Whether directional lightgrid mode (`#189`) was applied on the last update.
+    /// Whether directional lightgrid mode was applied on the last update.
     last_directional: bool,
     /// Last applied `(StandardMaterial, Q3EnhancedMaterial)` variant keys.
     keys: Option<(LightgridVariantKey, LightgridVariantKey)>,
@@ -1100,7 +936,7 @@ impl LightgridLit {
     }
 }
 
-/// Shared template material of a lightgrid-lit mesh (#206): its [`MeshMaterial3d`] handle is
+/// Shared template material of a lightgrid-lit mesh: its [`MeshMaterial3d`] handle is
 /// swapped for the template's lightgrid variant chosen by the nearest [`LightgridLit`] ancestor.
 #[derive(Component, Debug, Clone)]
 pub struct LightgridTemplate(pub ModelMaterial);
@@ -1180,7 +1016,7 @@ fn lightgrid_keys(
         return None;
     }
     let flat = LightgridVariantKey::Flat(quantized);
-    // Directional shading (#189) is a `Q3EnhancedMaterial` feature; `StandardMaterial`s keep
+    // Directional shading is a `Q3EnhancedMaterial` feature; `StandardMaterial`s keep
     // the flat tint.
     let q3 = if use_directional {
         sample_opt.map_or(flat, |sample| {
@@ -1345,7 +1181,7 @@ pub fn update_dynamic_lightgrid_system(
 
 /// `Update` (after the map loader, before map-scoped model spawners): drops every
 /// [`ModelMaterialCache`] entry when a new BSP is loaded, so templates and variants built with
-/// the previous map's textures are released (#206). Live entities keep their own handles.
+/// the previous map's textures are released. Live entities keep their own handles.
 pub fn clear_model_material_cache_on_map_change_system(
     loaded_map: Res<LoadedMapAssets>,
     mut cache: ResMut<ModelMaterialCache>,
@@ -1565,7 +1401,7 @@ pub fn spawn_map_lighting(
             );
             // Calibrate sun illuminance together with `AmbientLight` (`~0.90` linear) so shaded
             // dynamic models (buildable crates, vehicles, characters) match adjacent lightmapped
-            // walls instead of double-darkening in shadow, while sunlit faces reach ~1.4x (#317).
+            // walls instead of double-darkening in shadow, while sunlit faces reach ~1.4x.
             let raw_intensity = if sun.intensity.is_finite() {
                 sun.intensity
             } else {
@@ -1636,7 +1472,7 @@ pub fn spawn_map_lighting(
         let base_color = Color::srgb(light.color_rgb[0], light.color_rgb[1], light.color_rgb[2]);
         let phase = (light.origin_et.x * 0.13 + light.origin_et.y * 0.29 + rank as f32 * 1.7)
             .rem_euclid(std::f32::consts::TAU);
-        // PVS (#214): every cluster the light's range box touches. A light none of whose
+        // PVS: every cluster the light's range box touches. A light none of whose
         // clusters is potentially visible cannot reach a visible surface, so the PVS system
         // drops it from the views' render layers (the budget keeps owning `Visibility`).
         let reach = glam::Vec3::splat(light.radius_et);
@@ -1679,7 +1515,6 @@ pub fn spawn_map_lighting(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use etgold_bsp::LIGHTMAP_BYTES;
 
     #[test]
     fn viewmodel_lighting_diffuse_matches_et_lit_and_shadowed_extremes() {
@@ -1733,32 +1568,8 @@ mod tests {
     }
 
     #[test]
-    fn decode_bsp_lightmap_produces_128x128_rgba8_srgb_image() {
-        let lm = BspLightmap {
-            data: vec![128; LIGHTMAP_BYTES],
-        };
-        let img = decode_bsp_lightmap(&lm, 2.0);
-        assert_eq!(img.texture_descriptor.size.width, LIGHTMAP_WIDTH as u32);
-        assert_eq!(img.texture_descriptor.size.height, LIGHTMAP_HEIGHT as u32);
-        assert_eq!(img.texture_descriptor.format, TextureFormat::Rgba8UnormSrgb);
-        assert_eq!(
-            img.data.as_ref().map(Vec::len),
-            Some(LIGHTMAP_WIDTH * LIGHTMAP_HEIGHT * 4)
-        );
-    }
-
-    /// Exact sRGB EOTF (what the GPU applies when sampling `Rgba8UnormSrgb`).
-    fn srgb_u8_to_linear(code: u8) -> f32 {
-        let c = f32::from(code) / 255.0;
-        if c <= 0.040_45 {
-            c / 12.92
-        } else {
-            ((c + 0.055) / 1.055).powf(2.4)
-        }
-    }
-
-    #[test]
     fn srgb_lightmap_encoding_round_trips_within_one_code() {
+        use super::super::image_quality::srgb_u8_to_linear;
         for byte in 0..=255_u8 {
             let linear = lightmap_texel_to_linear_hdr([byte; 3], DEFAULT_LIGHTMAP_OVERBRIGHT)[0];
             let code = linear_to_srgb_u8(linear);
@@ -1792,7 +1603,7 @@ mod tests {
         let texel = ((128 + 5) * 2048 + 128 + 7) * 4;
         assert_eq!(pixels[texel], 17);
         // Remapping keeps texel centres on the same texel (identical bilinear weights), while
-        // clamping edge / out-of-range UVs to the half-texel inset so neighbours never bleed (#364).
+        // clamping edge / out-of-range UVs to the half-texel inset so neighbours never bleed.
         let uv = Vec2::new(7.5 / 128.0, 5.5 / 128.0);
         let page_uv = t.remap(uv);
         assert!((page_uv.x * 2048.0 - (128.0 + 7.5)).abs() < 1e-3);
@@ -1850,7 +1661,7 @@ mod tests {
         assert_eq!(tiles.iter().filter(|t| t.page == 0).count(), 4);
         assert_eq!(tiles.iter().filter(|t| t.page == 1).count(), 1);
 
-        // Untrusted bogus/oversized dimensions never OOM and stay capped to MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM (#360).
+        // Untrusted bogus/oversized dimensions never OOM and stay capped to MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM.
         let bogus = vec![(u32::MAX, u32::MAX, Vec::new())];
         let (pages, tiles) = pack_rgba_lightmap_atlas(&bogus);
         assert_eq!(pages.len(), 1);
@@ -1910,8 +1721,8 @@ mod tests {
     fn lightgrid_sampling_distinguishes_bright_outdoor_and_dim_indoor_cells() {
         let bsp = two_cell_lightgrid_bsp();
 
-        let indoor = lightgrid_entity_tint(&bsp, et_to_bevy_pos(glam::Vec3::new(0.0, 0.0, 0.0)));
-        let outdoor = lightgrid_entity_tint(&bsp, et_to_bevy_pos(glam::Vec3::new(64.0, 0.0, 0.0)));
+        let indoor = lightgrid_et_tint(&bsp, glam::Vec3::new(0.0, 0.0, 0.0));
+        let outdoor = lightgrid_et_tint(&bsp, glam::Vec3::new(64.0, 0.0, 0.0));
         let indoor_s = indoor.to_srgba();
         let outdoor_s = outdoor.to_srgba();
         assert!(indoor_s.red >= LIGHTGRID_MIN_FLOOR - 1e-4);
@@ -2240,7 +2051,7 @@ mod tests {
         assert_finite_sample((amb, Vec3::ZERO, Vec3::Y));
 
         // Verify calibrated sun + ambient against Bevy's default camera exposure matches
-        // lightmapped world brightness (~1.0–1.5x) in both sun and shadow (#317).
+        // lightmapped world brightness (~1.0–1.5x) in both sun and shadow.
         let exposure = bevy::camera::Exposure::default().exposure();
         let enhanced = super::super::presets::VisualPreset::EtGold.profile();
         let sun_diffuse =

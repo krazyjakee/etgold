@@ -15,12 +15,10 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy_egui::{EguiContexts, EguiTextureHandle, EguiUserTextures, egui};
 use etgold_shader::{BlendFactor, BlendFunc};
 use etgold_vfs::Vfs;
-use image::{ImageFormat, ImageReader, Limits, RgbaImage};
+use image::RgbaImage;
 
 use crate::render::MapVfsResource;
-use crate::render::image_quality::{
-    build_texture_image_from_raw, mip_chain_total_bytes, mip_level_count,
-};
+use crate::render::image_quality::build_texture_image_from_raw;
 use crate::ui::fonts::{
     ET_HUD_FONT_DAT, ET_HUD_SMALL_FONT_DAT, ET_MENU_FONT_DAT, ET_MENU_SMALL_FONT_DAT, EtVfsFonts,
     LoadedEtFont, parse_et_font_dat,
@@ -337,13 +335,22 @@ pub fn crosshair_path(draw_crosshair: i32) -> Option<String> {
     })
 }
 
+#[inline]
+fn contains_ascii_ci(haystack: &str, needle_lower: &str) -> bool {
+    let h = haystack.as_bytes();
+    let n = needle_lower.as_bytes();
+    if n.is_empty() {
+        return true;
+    }
+    h.windows(n.len())
+        .any(|w| w.iter().zip(n).all(|(a, b)| a.to_ascii_lowercase() == *b))
+}
+
 /// Weapon silhouette (`icons/iconw_*_select`) for a HUD weapon display name.
 #[must_use]
 pub fn weapon_icon_path(weapon_name: &str) -> Option<&'static str> {
-    let n = weapon_name.to_ascii_lowercase();
-    let n = n.as_str();
-    let has = |needle: &str| n.contains(needle);
-    let path = if n.is_empty() {
+    let has = |needle: &str| contains_ascii_ci(weapon_name, needle);
+    let path = if weapon_name.is_empty() {
         return None;
     } else if has("knife") {
         "icons/iconw_knife_1_select"
@@ -439,11 +446,9 @@ impl UiVfsImage {
     }
 }
 
-/// Maximum decoded UI image width or height (pixels) from untrusted VFS assets (#360).
+/// Maximum decoded UI image width or height (pixels) from untrusted VFS assets.
 const MAX_DECODED_IMAGE_DIM: u32 = 4096;
-/// Maximum memory budget (bytes) allowed when decoding a single UI image (#360).
-const MAX_DECODED_IMAGE_ALLOC: u64 = 64 * 1024 * 1024;
-/// Maximum number of lazily loaded `levelshots/*` previews retained in [`UiVfsImages`] (#373).
+/// Maximum number of lazily loaded `levelshots/*` previews retained in [`UiVfsImages`].
 pub const MAX_CACHED_LEVELSHOTS: usize = 48;
 
 /// Stock UI images decoded from the currently mounted VFS (keyed by [`image_key`]).
@@ -655,10 +660,11 @@ pub fn ensure_levelshot_loaded(
     images: &mut Assets<Image>,
     ui_images: &mut UiVfsImages,
 ) -> Option<String> {
-    let clean = map_name
-        .trim()
-        .trim_end_matches(".bsp")
-        .to_ascii_lowercase();
+    let trimmed = map_name.trim();
+    if trimmed.contains(['/', '\\']) {
+        return None;
+    }
+    let clean = etgold_vfs::normalize_map_name(trimmed);
     if clean.is_empty() || clean.contains(['/', '\\', '.']) {
         return None;
     }
@@ -682,83 +688,25 @@ pub fn ensure_levelshot_loaded(
     None
 }
 
-fn ui_image_decode_limits() -> Limits {
-    let mut limits = Limits::default();
-    limits.max_image_width = Some(MAX_DECODED_IMAGE_DIM);
-    limits.max_image_height = Some(MAX_DECODED_IMAGE_DIM);
-    limits.max_alloc = Some(MAX_DECODED_IMAGE_ALLOC);
-    limits
-}
-
-fn decode_with_limits(bytes: &[u8], format: Option<ImageFormat>) -> Option<RgbaImage> {
-    let mut reader = match format {
-        Some(fmt) => ImageReader::with_format(std::io::Cursor::new(bytes), fmt),
-        None => ImageReader::new(std::io::Cursor::new(bytes))
-            .with_guessed_format()
-            .ok()?,
-    };
-    reader.limits(ui_image_decode_limits());
-    let rgba = reader.decode().ok()?.to_rgba8();
-    if rgba.width() == 0
-        || rgba.height() == 0
-        || rgba.width() > MAX_DECODED_IMAGE_DIM
-        || rgba.height() > MAX_DECODED_IMAGE_DIM
-    {
-        return None;
-    }
-    Some(rgba)
-}
-
 /// Decodes `.tga` / `.jpg` / `.png` bytes to RGBA8 (TGA has no magic, so use the extension),
-/// enforcing dimension and allocation limits on untrusted assets (#360).
+/// enforcing dimension and allocation limits on untrusted assets.
 #[must_use]
 pub fn decode_rgba(bytes: &[u8], path: &str) -> Option<RgbaImage> {
-    if let Some((_, ext)) = path.rsplit_once('.')
-        && let Some(format) = ImageFormat::from_extension(ext)
-        && let Some(img) = decode_with_limits(bytes, Some(format))
-    {
-        return Some(img);
-    }
-    decode_with_limits(bytes, None)
+    crate::render::image_quality::decode_image_with_limits(bytes, path, MAX_DECODED_IMAGE_DIM)
 }
 
-/// `sRGB -> linear` for every 8-bit channel value (the exact `powf(2.4)` curve, computed once).
-static SRGB_TO_LINEAR: LazyLock<[f32; 256]> = LazyLock::new(|| {
-    std::array::from_fn(|c| {
-        let s = c as f32 / 255.0;
-        if s <= 0.04045 {
-            s / 12.92
-        } else {
-            ((s + 0.055) / 1.055).powf(2.4)
-        }
-    })
-});
-
-#[inline]
-fn linear_to_srgb_u8(l: f32) -> u8 {
-    let s = if l <= 0.003_130_8 {
-        l * 12.92
-    } else {
-        1.055 * l.powf(1.0 / 2.4) - 0.055
-    };
-    (s.clamp(0.0, 1.0) * 255.0).round() as u8
-}
-
-#[inline]
-fn smoothstep_f32(edge0: f32, edge1: f32, x: f32) -> f32 {
-    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
+use crate::render::image_quality::{
+    linear_to_srgb_u8, smoothstep as smoothstep_f32, srgb_u8_to_linear,
+};
 
 /// `PREMUL_SRGB[a * 256 + c]`: channel `c` premultiplied by alpha `a` in linear space and
-/// re-encoded to sRGB. Built once from [`SRGB_TO_LINEAR`] with the same formula the per-pixel
-/// path used, so the output is bit-identical without any per-pixel `powf`.
+/// re-encoded to sRGB. Built once so the output is bit-identical without any per-pixel `powf`.
 static PREMUL_SRGB: LazyLock<Box<[u8]>> = LazyLock::new(|| {
     let mut table = vec![0_u8; 256 * 256].into_boxed_slice();
     for (a, row) in table.as_chunks_mut::<256>().0.iter_mut().enumerate() {
         let af = a as f32 / 255.0;
-        for (dst, linear) in row.iter_mut().zip(SRGB_TO_LINEAR.iter()) {
-            *dst = linear_to_srgb_u8(linear * af);
+        for (c, dst) in row.iter_mut().enumerate() {
+            *dst = linear_to_srgb_u8(srgb_u8_to_linear(c as u8) * af);
         }
     }
     table
@@ -1153,101 +1101,7 @@ pub fn enhance_crosshair_rgba(mut rgba: RgbaImage) -> RgbaImage {
 /// mipmap chain so transparent borders never darken at any downscale level.
 #[must_use]
 pub fn build_alpha_weighted_mip_image(rgba: RgbaImage) -> Image {
-    let (width, height) = rgba.dimensions();
-    if width == 0 || height == 0 {
-        return build_ui_image(UVec2::ONE, vec![0, 0, 0, 0]);
-    }
-    let levels = mip_level_count(width, height);
-    let mut data = Vec::with_capacity(mip_chain_total_bytes(width, height));
-    data.extend_from_slice(rgba.as_raw());
-    let mut w = width;
-    let mut h = height;
-    let mut prev_start = 0usize;
-    let mut prev_len = (w as usize) * (h as usize) * 4;
-    let lut = &*SRGB_TO_LINEAR;
-    for _ in 1..levels {
-        let nw = (w / 2).max(1);
-        let nh = (h / 2).max(1);
-        let next_len = (nw as usize) * (nh as usize) * 4;
-        let prev_end = prev_start + prev_len;
-        data.resize(prev_end + next_len, 0);
-        let (prev_buf, dst) = data.split_at_mut(prev_end);
-        let src = &prev_buf[prev_start..prev_end];
-        let max_x = (w as usize).saturating_sub(1);
-        let max_y = (h as usize).saturating_sub(1);
-        let stride = (w as usize) * 4;
-        for y in 0..(nh as usize) {
-            let y0 = (y * 2).min(max_y) * stride;
-            let y1 = (y * 2 + 1).min(max_y) * stride;
-            let drow = y * (nw as usize) * 4;
-            for x in 0..(nw as usize) {
-                let x0 = (x * 2).min(max_x) * 4;
-                let x1 = (x * 2 + 1).min(max_x) * 4;
-                let coords = [y0 + x0, y0 + x1, y1 + x0, y1 + x1];
-                let mut a_sum = 0.0_f32;
-                let mut lr = 0.0_f32;
-                let mut lg = 0.0_f32;
-                let mut lb = 0.0_f32;
-                let mut ur = 0.0_f32;
-                let mut ug = 0.0_f32;
-                let mut ub = 0.0_f32;
-                for idx in coords {
-                    let a = f32::from(src[idx + 3]) / 255.0;
-                    let r = lut[usize::from(src[idx])];
-                    let g = lut[usize::from(src[idx + 1])];
-                    let b = lut[usize::from(src[idx + 2])];
-                    a_sum += a;
-                    lr += r * a;
-                    lg += g * a;
-                    lb += b * a;
-                    ur += r;
-                    ug += g;
-                    ub += b;
-                }
-                let d = drow + x * 4;
-                if a_sum > 1e-4 {
-                    let inv = 1.0 / a_sum;
-                    dst[d] = linear_to_srgb_u8(lr * inv);
-                    dst[d + 1] = linear_to_srgb_u8(lg * inv);
-                    dst[d + 2] = linear_to_srgb_u8(lb * inv);
-                } else {
-                    dst[d] = linear_to_srgb_u8(ur * 0.25);
-                    dst[d + 1] = linear_to_srgb_u8(ug * 0.25);
-                    dst[d + 2] = linear_to_srgb_u8(ub * 0.25);
-                }
-                dst[d + 3] = (a_sum * 0.25 * 255.0).round().clamp(0.0, 255.0) as u8;
-            }
-        }
-        prev_start = prev_end;
-        prev_len = next_len;
-        w = nw;
-        h = nh;
-    }
-
-    let mut image = Image::new_uninit(
-        Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-        TextureDimension::D2,
-        TextureFormat::Rgba8UnormSrgb,
-        RenderAssetUsages::RENDER_WORLD,
-    );
-    image.texture_descriptor.mip_level_count = levels;
-    image.data = Some(data);
-    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-        label: None,
-        address_mode_u: ImageAddressMode::ClampToEdge,
-        address_mode_v: ImageAddressMode::ClampToEdge,
-        address_mode_w: ImageAddressMode::ClampToEdge,
-        mag_filter: ImageFilterMode::Linear,
-        min_filter: ImageFilterMode::Linear,
-        mipmap_filter: ImageFilterMode::Linear,
-        anisotropy_clamp: 8,
-        ..Default::default()
-    });
-    image
+    crate::render::image_quality::build_alpha_weighted_mip_image(&rgba, 8)
 }
 
 /// Loads a stock or mod crosshair (`gfx/2d/crosshair*`), reconstructing classic `32x32` / `64x64`
@@ -1361,11 +1215,10 @@ fn is_fully_opaque(rgba: &RgbaImage) -> bool {
 /// pipeline (`out = dst * linear_luma`).
 #[must_use]
 pub fn convert_filter_mask_to_alpha(mut rgba: RgbaImage) -> RgbaImage {
-    let lut = &*SRGB_TO_LINEAR;
     for px in rgba.as_mut().as_chunks_mut::<4>().0 {
-        let lum = 0.2126 * lut[px[0] as usize]
-            + 0.7152 * lut[px[1] as usize]
-            + 0.0722 * lut[px[2] as usize];
+        let lum = 0.2126 * srgb_u8_to_linear(px[0])
+            + 0.7152 * srgb_u8_to_linear(px[1])
+            + 0.0722 * srgb_u8_to_linear(px[2]);
         px[0] = 0;
         px[1] = 0;
         px[2] = 0;
@@ -1818,6 +1671,93 @@ pub fn egui_texture(
     let image = ui_images.get(path)?;
     let id = register_egui_image(contexts, &image.egui_handle);
     Some((id, egui::vec2(image.size.x as f32, image.size.y as f32)))
+}
+
+/// Shared egui textures (with natural pixel dimensions) for stock team flags, class icons,
+/// and military rank badges.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct UiCoreIcons {
+    pub axis_flag: Option<(egui::TextureId, egui::Vec2)>,
+    pub allies_flag: Option<(egui::TextureId, egui::Vec2)>,
+    pub classes: [Option<(egui::TextureId, egui::Vec2)>; 5],
+    pub ranks: [Option<(egui::TextureId, egui::Vec2)>; 10],
+}
+
+impl UiCoreIcons {
+    /// Registers flags, class icons, and optionally rank icons (`1..=10`) with `bevy_egui`.
+    pub(crate) fn register(
+        contexts: &mut EguiContexts,
+        ui_images: &UiVfsImages,
+        include_ranks: bool,
+    ) -> Self {
+        let mut out = Self::default();
+        if ui_images.is_empty() {
+            return out;
+        }
+        out.axis_flag =
+            team_flag_path(Team::Axis).and_then(|p| egui_texture(contexts, ui_images, p));
+        out.allies_flag =
+            team_flag_path(Team::Allies).and_then(|p| egui_texture(contexts, ui_images, p));
+        for (slot, class) in out.classes.iter_mut().zip(PlayerClass::ALL) {
+            *slot = egui_texture(contexts, ui_images, class_icon_path(class));
+        }
+        if include_ranks {
+            for (idx, slot) in out.ranks.iter_mut().enumerate() {
+                let rank = (idx + 1) as u8;
+                *slot = rank_icon_path(rank).and_then(|p| egui_texture(contexts, ui_images, &p));
+            }
+        }
+        out
+    }
+
+    #[must_use]
+    pub(crate) fn flag(&self, team: Team) -> Option<(egui::TextureId, egui::Vec2)> {
+        match team {
+            Team::Axis => self.axis_flag,
+            Team::Allies => self.allies_flag,
+            Team::Spectator => None,
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn class(&self, class: PlayerClass) -> Option<(egui::TextureId, egui::Vec2)> {
+        let idx = match class {
+            PlayerClass::Soldier => 0,
+            PlayerClass::Medic => 1,
+            PlayerClass::Engineer => 2,
+            PlayerClass::FieldOps => 3,
+            PlayerClass::CovertOps => 4,
+        };
+        self.classes[idx]
+    }
+
+    #[must_use]
+    pub(crate) fn rank(&self, rank: u8) -> Option<(egui::TextureId, egui::Vec2)> {
+        (1..=10)
+            .contains(&rank)
+            .then(|| self.ranks[(rank - 1) as usize])
+            .flatten()
+    }
+}
+
+/// Scales `natural` pixel dimensions to fit inside `max_box` while preserving natural aspect ratio.
+#[must_use]
+pub(crate) fn fit_icon_size(natural: egui::Vec2, max_box: egui::Vec2) -> egui::Vec2 {
+    if !natural.x.is_finite() || !natural.y.is_finite() || natural.x <= 0.0 || natural.y <= 0.0 {
+        return max_box;
+    }
+    let scale = (max_box.x / natural.x).min(max_box.y / natural.y);
+    egui::vec2(natural.x * scale, natural.y * scale)
+}
+
+/// Draws a registered egui texture scaled to fit `max_box` while preserving natural aspect ratio.
+pub(crate) fn draw_fitted_icon(
+    ui: &mut egui::Ui,
+    tex: (egui::TextureId, egui::Vec2),
+    max_box: egui::Vec2,
+) -> egui::Response {
+    let size = fit_icon_size(tex.1, max_box);
+    ui.add(egui::Image::new(egui::load::SizedTexture::new(tex.0, size)))
 }
 
 #[cfg(test)]
@@ -2373,7 +2313,10 @@ mod tests {
         let image = build_alpha_weighted_mip_image(enhanced);
         assert_eq!(image.texture_descriptor.mip_level_count, 10);
         let data = image.data.as_deref().unwrap();
-        assert_eq!(data.len(), mip_chain_total_bytes(512, 512));
+        assert_eq!(
+            data.len(),
+            crate::render::image_quality::mip_chain_total_bytes(512, 512)
+        );
     }
 
     #[test]

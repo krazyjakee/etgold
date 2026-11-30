@@ -10,8 +10,6 @@ use crate::audio::{UiAudioCue, queue_egui_ui_audio};
 pub const BG_DARK: Color = Color::srgb_u8(0x13, 0x17, 0x12);
 /// Tactical panel surface (`#191e17`).
 pub const BG_PANEL: Color = Color::srgb_u8(0x19, 0x1e, 0x17);
-/// Semi-transparent HUD panel backdrop (`#191e17`, ~86% alpha).
-pub const BG_PANEL_TRANSLUCENT: Color = Color::srgba_u8(0x19, 0x1e, 0x17, 220);
 /// Elevated header / table strip (`#22291f`).
 pub const BG_ELEVATED: Color = Color::srgb_u8(0x22, 0x29, 0x1f);
 /// Gunmetal tactical border (`#343d30`).
@@ -72,8 +70,6 @@ pub mod egui_colors {
         )
     }
 
-    /// ET:Legacy `background_1` base fill (`.70 .63 .49 1`).
-    pub const ET_BACKDROP_TAN: Color32 = Color32::from_rgb(0xb3, 0xa1, 0x7d);
     /// Original W:ET / ET:Legacy front-end menu window fill (`ui/menumacros.h` `0 0 0 .2`).
     pub const ET_WINDOW_BG: Color32 = rgba(0, 0, 0, 51);
     /// ET:Legacy in-game menu/overlay window fill (`WINDOW_INGAME` `0 0 0 .88`).

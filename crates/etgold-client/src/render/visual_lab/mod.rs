@@ -1,4 +1,4 @@
-//! Visual Lab (M7, Issues #187–#202): opt-in copyright-safe experimental visual enhancements,
+//! Visual Lab: opt-in copyright-safe experimental visual enhancements,
 //! live custom-map diagnostics, sky-derived IBL cubemap synthesis, adaptive patch tessellation,
 //! cosmetic PBR sidecar loading, and camera/lighting/material orchestration.
 //!
@@ -46,8 +46,8 @@ pub use camera::{
 };
 pub use config::{
     CachedEffectiveVisualLab, EffectiveVisualLab, VISUAL_LAB_CVARS, VisualLabAaMode,
-    VisualLabConfig, VisualLabMoodPreset, VisualLabShadowFilter, canonical_map_stem,
-    refresh_effective_visual_lab_system, register_visual_lab_cvars_system,
+    VisualLabConfig, VisualLabFeatures, VisualLabMoodPreset, VisualLabShadowFilter,
+    canonical_map_stem, refresh_effective_visual_lab_system, register_visual_lab_cvars_system,
     reset_all_visual_lab_cvars, sync_visual_lab_cvars_system, toggle_map_disabled_in_cvars,
 };
 pub use contact_shadows::{
@@ -55,7 +55,7 @@ pub use contact_shadows::{
 };
 pub use crt::{
     CRT_DEFAULT_BEAM_LINES, CRT_DEFAULT_CURVATURE, CRT_DEFAULT_SCANLINES, CRT_MAX_CURVATURE,
-    CrtMonitor, CrtMonitorPlugin, crt_monitor_for, sync_crt_monitor_system,
+    CrtMonitor, CrtMonitorPlugin, sync_crt_monitor_system,
 };
 pub use diagnostics::{
     FRAME_DELTA_MIN_SAMPLES, FRAME_DELTA_SETTLE_FRAMES, FeatureNoteInputs, FeatureStatus,
@@ -82,6 +82,6 @@ pub use tinted_glass::{
     TintedGlassProjections, extract_tinted_glass_projections, update_tinted_glass_shadows_system,
 };
 pub use water_waves::{
-    MAX_ADAPTIVE_WATER_VERTICES, VisualLabWaterWaves, WaterSubdivGeometry, evaluate_water_wave,
+    MAX_ADAPTIVE_WATER_VERTICES, VisualLabWaterWaves, WaterSubdivGeometry,
     subdivide_horizontal_water_mesh, update_water_waves_system, water_tessellation_target_edge,
 };

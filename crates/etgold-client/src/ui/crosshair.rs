@@ -110,24 +110,13 @@ impl CustomCrosshairStyle {
     }
 }
 
+pub use etgold_cvar::parse_et_color;
+
 /// Parsed `cg_customCrosshair*` cvars, cached per cvar generation by the HUD crosshair
 /// system; [`Self::resolve`] applies the per-frame health tint and spread.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CustomCrosshairCvars {
-    kind: CustomCrosshair,
-    dot_width: f32,
-    dot_color: [f32; 4],
-    dot_outline_width: f32,
-    dot_outline_color: [f32; 4],
-    dot_rounded: bool,
-    cross_width: f32,
-    cross_length: f32,
-    cross_gap: f32,
-    cross_color: [f32; 4],
-    cross_outline_width: f32,
-    cross_outline_color: [f32; 4],
-    cross_rounded: bool,
-    offset: Vec2,
+    base: CustomCrosshairStyle,
     health_tint: bool,
     spread_distance: f32,
     spread_otg_coef: f32,
@@ -143,26 +132,28 @@ impl CustomCrosshairCvars {
         let green = [0.0, 1.0, 0.0, 0.9];
         let black = [0.0, 0.0, 0.0, 0.9];
         Some(Self {
-            kind,
-            dot_width: f("cg_customCrosshairDotWidth", 2.0),
-            dot_color: c("cg_customCrosshairDotColor", green),
-            dot_outline_width: f("cg_customCrosshairDotOutlineWidth", 1.0).max(0.0),
-            dot_outline_color: c("cg_customCrosshairDotOutlineColor", black),
-            dot_rounded: reg
-                .get_i32("cg_customCrosshairDotOutlineRounded")
-                .unwrap_or(1)
-                != 0,
-            cross_width: f("cg_customCrosshairCrossWidth", 2.0),
-            cross_length: f("cg_customCrosshairCrossLength", 8.0),
-            cross_gap: f("cg_customCrosshairCrossGap", 4.0),
-            cross_color: c("cg_customCrosshairCrossColor", green),
-            cross_outline_width: f("cg_customCrosshairCrossOutlineWidth", 1.0).max(0.0),
-            cross_outline_color: c("cg_customCrosshairCrossOutlineColor", black),
-            cross_rounded: reg
-                .get_i32("cg_customCrosshairCrossOutlineRounded")
-                .unwrap_or(1)
-                != 0,
-            offset: Vec2::new(f("cg_crosshairX", 0.0), f("cg_crosshairY", 0.0)),
+            base: CustomCrosshairStyle {
+                kind,
+                dot_width: f("cg_customCrosshairDotWidth", 2.0),
+                dot_color: c("cg_customCrosshairDotColor", green),
+                dot_outline_width: f("cg_customCrosshairDotOutlineWidth", 1.0).max(0.0),
+                dot_outline_color: c("cg_customCrosshairDotOutlineColor", black),
+                dot_rounded: reg
+                    .get_i32("cg_customCrosshairDotOutlineRounded")
+                    .unwrap_or(1)
+                    != 0,
+                cross_width: f("cg_customCrosshairCrossWidth", 2.0),
+                cross_length: f("cg_customCrosshairCrossLength", 8.0),
+                cross_gap: f("cg_customCrosshairCrossGap", 4.0),
+                cross_color: c("cg_customCrosshairCrossColor", green),
+                cross_outline_width: f("cg_customCrosshairCrossOutlineWidth", 1.0).max(0.0),
+                cross_outline_color: c("cg_customCrosshairCrossOutlineColor", black),
+                cross_rounded: reg
+                    .get_i32("cg_customCrosshairCrossOutlineRounded")
+                    .unwrap_or(1)
+                    != 0,
+                offset: Vec2::new(f("cg_crosshairX", 0.0), f("cg_crosshairY", 0.0)),
+            },
             health_tint: reg.get_i32("cg_customCrosshairHealth").unwrap_or(0) != 0,
             spread_distance: f("cg_customCrosshairCrossSpreadDistance", 25.0),
             spread_otg_coef: f("cg_customCrosshairCrossSpreadOTGCoef", 2.0),
@@ -187,26 +178,21 @@ impl CustomCrosshairCvars {
             aim_spread,
             airborne,
         );
-        let full = self.kind == CustomCrosshair::FullCross;
+        let full = self.base.kind == CustomCrosshair::FullCross;
         CustomCrosshairStyle {
-            kind: self.kind,
-            dot_width: self.dot_width,
-            dot_color: tint(self.dot_color),
-            dot_outline_width: self.dot_outline_width,
-            dot_outline_color: self.dot_outline_color,
-            dot_rounded: self.dot_rounded,
-            cross_width: self.cross_width,
+            dot_color: tint(self.base.dot_color),
             cross_length: if full {
-                self.cross_length + spread
+                self.base.cross_length + spread
             } else {
-                self.cross_length
+                self.base.cross_length
             },
-            cross_gap: if full { 0.0 } else { self.cross_gap + spread },
-            cross_color: tint(self.cross_color),
-            cross_outline_width: self.cross_outline_width,
-            cross_outline_color: self.cross_outline_color,
-            cross_rounded: self.cross_rounded,
-            offset: self.offset,
+            cross_gap: if full {
+                0.0
+            } else {
+                self.base.cross_gap + spread
+            },
+            cross_color: tint(self.base.cross_color),
+            ..self.base
         }
     }
 }
@@ -221,67 +207,6 @@ pub fn custom_spread(distance: f32, otg_coef: f32, aim_spread: f32, airborne: bo
     } else {
         aim_spread.clamp(0.0, 1.0) * distance
     }
-}
-
-/// `Q_ParseColor`: colour names (`OSP_Colortable`, plus `gold`), `0xRRGGBB[AA]` /
-/// `#RRGGBB[AA]`, and `r g b [a]` floats (`0..1`) or integers (`0..255`).
-#[must_use]
-pub fn parse_et_color(s: &str) -> Option<[f32; 4]> {
-    let s = s.trim();
-    let named = match s.to_ascii_lowercase().as_str() {
-        "white" => Some([1.0, 1.0, 1.0]),
-        "red" => Some([1.0, 0.0, 0.0]),
-        "green" => Some([0.0, 1.0, 0.0]),
-        "blue" => Some([0.0, 0.0, 1.0]),
-        "yellow" => Some([1.0, 1.0, 0.0]),
-        "magenta" => Some([1.0, 0.0, 1.0]),
-        "cyan" => Some([0.0, 1.0, 1.0]),
-        "orange" => Some([1.0, 0.5, 0.0]),
-        "mdred" => Some([0.5, 0.0, 0.0]),
-        "mdgreen" => Some([0.0, 0.5, 0.0]),
-        "dkgreen" => Some([0.0, 0.2, 0.0]),
-        "mdcyan" => Some([0.0, 0.5, 0.5]),
-        "mdyellow" => Some([0.5, 0.5, 0.0]),
-        "mdorange" => Some([0.5, 0.25, 0.0]),
-        "mdblue" => Some([0.0, 0.0, 0.5]),
-        "ltgrey" => Some([0.75, 0.75, 0.75]),
-        "mdgrey" => Some([0.5, 0.5, 0.5]),
-        "dkgrey" => Some([0.25, 0.25, 0.25]),
-        "black" => Some([0.0, 0.0, 0.0]),
-        // ETGold's former default / settings preset.
-        "gold" => Some([0.847, 0.682, 0.282]),
-        _ => None,
-    };
-    if let Some([r, g, b]) = named {
-        return Some([r, g, b, 1.0]);
-    }
-    let hex = s
-        .strip_prefix("0x")
-        .or_else(|| s.strip_prefix("0X"))
-        .or_else(|| s.strip_prefix('#'))
-        .unwrap_or(s);
-    if (hex.len() == 6 || hex.len() == 8) && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-        let byte =
-            |i: usize| f32::from(u8::from_str_radix(&hex[i..i + 2], 16).unwrap_or(0)) / 255.0;
-        let a = if hex.len() == 8 { byte(6) } else { 1.0 };
-        return Some([byte(0), byte(2), byte(4), a]);
-    }
-    let nums: Vec<f32> = s.split_whitespace().map_while(|t| t.parse().ok()).collect();
-    if nums.len() >= 3 {
-        let mut c = [
-            nums[0],
-            nums[1],
-            nums[2],
-            nums.get(3).copied().unwrap_or(1.0),
-        ];
-        if c.iter().all(|v| v.fract() == 0.0) && c.iter().any(|v| *v > 1.0) {
-            for v in &mut c {
-                *v /= 255.0;
-            }
-        }
-        return Some(c.map(|v| v.clamp(0.0, 1.0)));
-    }
-    None
 }
 
 /// `CG_ColorForHealth`: default colour at `>= 100` HP, towards yellow at 66, red at 33,

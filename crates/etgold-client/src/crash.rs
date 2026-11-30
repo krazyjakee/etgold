@@ -1,4 +1,4 @@
-//! Crash reports (#101), after ET:Legacy `src/sys/sys_main.c` (`Sys_SigHandler`, backtrace
+//! Crash reports, after ET:Legacy `src/sys/sys_main.c` (`Sys_SigHandler`, backtrace
 //! output) and `src/qcommon/common.c` (`com_crashed`).
 //!
 //! - [`install_panic_hook`] (called first thing in `main`) writes
@@ -244,10 +244,6 @@ fn handle_panic(info: &std::panic::PanicHookInfo<'_>) {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// Recent-log tracing layer
-// ---------------------------------------------------------------------------------------------
-
 /// `tracing` layer feeding [`record_log_line`].
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RecentLogLayer;
@@ -296,10 +292,6 @@ pub fn log_layers(app: &mut App) -> Option<BoxedLayer> {
     };
     Some(layer)
 }
-
-// ---------------------------------------------------------------------------------------------
-// Bevy
-// ---------------------------------------------------------------------------------------------
 
 /// Keeps the [`CrashContext`] (log folder, profile, GPU) current.
 pub struct EtCrashPlugin;
