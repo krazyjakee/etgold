@@ -10,7 +10,11 @@
 //!   `q3_enhanced.wgsl`). Static lit windows get per-window brightness / warmth variation.
 //! - **Night vision** ([`NightLightingPost`] pass, `night_lighting.wgsl`): analytic in-air lamp
 //!   scattering plus a mesopic / scotopic (Purkinje) response that drains colour from moonlit
-//!   areas toward a cool rod-weighted blue-grey while lamp pools keep full warm colour.
+//!   areas toward a cool rod-weighted blue-grey while lamp pools keep full warm colour. The
+//!   response is weighted by each pixel's sky exposure ([`NightShelterMap`], from the map's
+//!   [`SkyCeilingMap`]): only surfaces open to the night sky read as moonlit, so dim lamp-lit
+//!   interiors (bunkers, tunnels, houses) keep their baked colour instead of looking as if
+//!   moonlight shone through the roof.
 //! - **Grading**: the flat night exposure lift is partly replaced by a shadow-only lift
 //!   (`visual_lab::mood::compose_etgold_hdr_color_grading`), widening the lamp / moonlight ratio.
 //! - **Lamp specular**: the static [`MapPointLight`] budget is re-ranked by proximity so the
@@ -18,7 +22,7 @@
 //! - **Eye adaptation**: a narrow (`-0.5..=+0.35` EV) [`AutoExposure`].
 //! - **Lamp shadows** (`r_expLampShadows`): handled in `visual_lab::lights`.
 
-use bevy::asset::uuid_handle;
+use bevy::asset::{RenderAssetUsages, uuid_handle};
 use bevy::camera::Hdr;
 use bevy::camera::visibility::RenderLayers;
 use bevy::core_pipeline::FullscreenShader;
@@ -32,18 +36,21 @@ use bevy::render::extract_component::{
     ComponentUniforms, DynamicUniformIndex, ExtractComponent, ExtractComponentPlugin,
     UniformComponentPlugin,
 };
+use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
+use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::binding_types::{
     sampler, texture_2d, texture_depth_2d, texture_depth_2d_multisampled, uniform_buffer,
 };
 use bevy::render::render_resource::{
     BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BufferId,
-    CachedRenderPipelineId, ColorTargetState, ColorWrites, FilterMode, FragmentState, Operations,
-    PipelineCache, RenderPassColorAttachment, RenderPassDescriptor, RenderPipelineDescriptor,
-    Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages, ShaderType,
-    SpecializedRenderPipeline, SpecializedRenderPipelines, TextureFormat, TextureSampleType,
-    TextureUsages, TextureViewId,
+    CachedRenderPipelineId, ColorTargetState, ColorWrites, Extent3d, FilterMode, FragmentState,
+    Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor,
+    RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages,
+    ShaderType, SpecializedRenderPipeline, SpecializedRenderPipelines, TextureDimension,
+    TextureFormat, TextureSampleType, TextureUsages, TextureViewId,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
+use bevy::render::texture::{FallbackImage, GpuImage};
 use bevy::render::view::{
     ExtractedView, Msaa, ViewDepthStencilTexture, ViewTarget, prepare_view_targets,
 };
@@ -57,6 +64,7 @@ use super::lighting::{MapPointLight, MapSunLight};
 use super::presets::{RenderSettings, VisualPreset};
 use super::sky::SkyPortalCamera;
 use super::visual_lab::{CachedEffectiveVisualLab, VisualLabConfig};
+use crate::vfx::SkyCeilingMap;
 
 /// Stable handle of the embedded `night_lighting.wgsl` post-process shader.
 pub const NIGHT_LIGHTING_SHADER_HANDLE: Handle<Shader> =
@@ -115,6 +123,26 @@ pub const NIGHT_ADAPT_MAX_EV: f32 = 0.35;
 pub const NIGHT_ADAPT_REFERENCE_LOG_LUM: f32 = -3.2;
 /// Adaptation response (EV per EV of scene average) inside the bounds.
 pub const NIGHT_ADAPT_SLOPE: f32 = 0.35;
+
+/// Largest side (texels) of the night sky-shelter texture; larger roof maps are max-pooled.
+pub const NIGHT_SHELTER_MAX_SIDE: usize = 1024;
+
+/// Height stored in the night sky-shelter texture for a column without a surface (mirrors
+/// `SHELTER_NONE` in `night_lighting.wgsl`, which tests `< -50000`).
+pub const NIGHT_SHELTER_NONE: f32 = -60_000.0;
+
+/// Depth (Quake units) below the column's highest surface at which a point starts / finishes
+/// counting as under a roof (same band as the world shader's `q3_ibl_shelter_factor`).
+pub const NIGHT_SHELTER_ROOF_DEPTH: (f32, f32) = (12.0, 48.0);
+
+/// Height (Quake units) above the column's highest roof underside at which a point is still
+/// fully / no longer under that roof: covers the ceiling itself and thin slabs, while a terrace
+/// floor on top of the slab stays open to the sky.
+pub const NIGHT_SHELTER_UNDERSIDE_CLEARANCE: (f32, f32) = (2.0, 10.0);
+
+/// Distance (Quake units) the shelter lookup is moved off a surface along its normal, so a wall
+/// is classified by the room or street it faces rather than by the wall's own column.
+pub const NIGHT_SHELTER_NORMAL_OFFSET: f32 = 12.0;
 
 /// How often (seconds) the nearest-lamp specular budget is re-ranked.
 const LAMP_BUDGET_INTERVAL: f32 = 0.2;
@@ -422,6 +450,142 @@ pub struct NightLightingPost {
     pub lamp_pos: [Vec4; MAX_NIGHT_SCATTER_LAMPS],
     /// `rgb` = lamp scattering radiance scale.
     pub lamp_col: [Vec4; MAX_NIGHT_SCATTER_LAMPS],
+    /// Camera world-from-view transform (world position of the surface under each pixel).
+    pub world_from_view: Mat4,
+    /// [`NightShelterMap::bounds`] (`origin_x`, `origin_z`, `1 / world_width`,
+    /// `1 / world_depth`, Bevy space); zero without roof data (everything counts as open sky).
+    pub shelter_bounds: Vec4,
+    /// `x` / `y` = roof depth band, `z` / `w` = roof underside clearance band of
+    /// [`night_column_shelter`].
+    pub shelter_bands: Vec4,
+    /// `x` = shelter lookup offset along the surface normal.
+    pub shelter_params: Vec4,
+}
+
+/// Per-map roof data of the night pass: the texture it reads the sky exposure of each pixel from.
+#[derive(Resource, Debug, Clone, Default, ExtractResource)]
+#[extract_app(RenderApp)]
+pub struct NightShelterMap {
+    /// `Rg32Float` texture: `R` = highest solid surface, `G` = highest roof underside per
+    /// [`SkyCeilingMap`] column ([`NIGHT_SHELTER_NONE`] without one).
+    pub image: Option<Handle<Image>>,
+    /// `(origin_x, origin_z, 1 / world_width, 1 / world_depth)` of [`Self::image`] (Bevy space),
+    /// zero without roof data.
+    pub bounds: Vec4,
+}
+
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// CPU reference of `column_shelter` in `night_lighting.wgsl`: how sheltered (`0` = open to the
+/// sky, `1` = under a roof) a point at height `y` is in a roof-map column whose highest solid
+/// surface is `height` and highest roof underside is `underside` ([`NIGHT_SHELTER_NONE`] when
+/// absent).
+///
+/// A point counts as sheltered well below the column's top surface, or at / below a roof
+/// underside. The second rule is what covers ceilings and upper walls of rooms whose roof top
+/// was never drawn, where the top surface *is* the ceiling.
+#[must_use]
+pub fn night_column_shelter(height: f32, underside: f32, y: f32) -> f32 {
+    if height < -50_000.0 {
+        return 0.0;
+    }
+    let (roof_lo, roof_hi) = NIGHT_SHELTER_ROOF_DEPTH;
+    let (clear_lo, clear_hi) = NIGHT_SHELTER_UNDERSIDE_CLEARANCE;
+    let below_roof = smoothstep(roof_lo, roof_hi, height - y);
+    let below_underside = 1.0 - smoothstep(clear_lo, clear_hi, y - underside);
+    below_roof.max(below_underside)
+}
+
+/// Encodes `ceiling` into the night pass's `Rg32Float` shelter texture (`R` = highest solid
+/// surface, `G` = highest roof underside, Bevy Y, [`NIGHT_SHELTER_NONE`] without one) plus its
+/// [`NightShelterMap::bounds`]. Grids larger than [`NIGHT_SHELTER_MAX_SIDE`] are max-pooled.
+/// `None` when the map has no roof data.
+#[must_use]
+pub fn build_night_shelter_texture(ceiling: &SkyCeilingMap) -> Option<(Image, Vec4)> {
+    let (width, depth, origin_x, origin_z, cell_size, heights) = ceiling.raw_grid()?;
+    let undersides = ceiling.raw_undersides();
+    if undersides.len() != heights.len() || !heights.iter().any(|h| h.is_finite()) {
+        return None;
+    }
+    let tex_w = width.min(NIGHT_SHELTER_MAX_SIDE);
+    let tex_d = depth.min(NIGHT_SHELTER_MAX_SIDE);
+    let encode = |v: f32| {
+        if v.is_finite() {
+            v.clamp(-30_000.0, 60_000.0)
+        } else {
+            NIGHT_SHELTER_NONE
+        }
+    };
+    let mut bytes = Vec::with_capacity(tex_w * tex_d * 8);
+    for ty in 0..tex_d {
+        let gz0 = ty * depth / tex_d;
+        let gz1 = ((ty + 1) * depth / tex_d).max(gz0 + 1).min(depth);
+        for tx in 0..tex_w {
+            let gx0 = tx * width / tex_w;
+            let gx1 = ((tx + 1) * width / tex_w).max(gx0 + 1).min(width);
+            let (mut height, mut underside) = (f32::NEG_INFINITY, f32::NEG_INFINITY);
+            for gz in gz0..gz1 {
+                let row = gz * width;
+                for gx in gx0..gx1 {
+                    height = height.max(heights[row + gx]);
+                    underside = underside.max(undersides[row + gx]);
+                }
+            }
+            bytes.extend_from_slice(&encode(height).to_le_bytes());
+            bytes.extend_from_slice(&encode(underside).to_le_bytes());
+        }
+    }
+    let image = Image::new(
+        Extent3d {
+            width: tex_w as u32,
+            height: tex_d as u32,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        bytes,
+        TextureFormat::Rg32Float,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    let world_w = (width as f32 * cell_size).max(1.0);
+    let world_d = (depth as f32 * cell_size).max(1.0);
+    Some((
+        image,
+        Vec4::new(origin_x, origin_z, 1.0 / world_w, 1.0 / world_d),
+    ))
+}
+
+/// Rebuilds [`NightShelterMap`] from the loaded map's [`SkyCeilingMap`] while night lighting is
+/// active (day maps never pay for it).
+pub fn update_night_shelter_map_system(
+    night: Res<NightLighting>,
+    ceiling: Option<Res<SkyCeilingMap>>,
+    mut images: ResMut<Assets<Image>>,
+    mut shelter: ResMut<NightShelterMap>,
+    mut up_to_date: Local<bool>,
+) {
+    if ceiling.as_ref().is_some_and(|c| c.is_changed()) {
+        *up_to_date = false;
+    }
+    if *up_to_date || !night.active() {
+        return;
+    }
+    *up_to_date = true;
+    match ceiling.as_deref().and_then(build_night_shelter_texture) {
+        Some((image, bounds)) => {
+            // Replacing the handle frees the previous map's texture.
+            shelter.image = Some(images.add(image));
+            shelter.bounds = bounds;
+        }
+        None => {
+            if shelter.image.is_some() || shelter.bounds != Vec4::ZERO {
+                shelter.image = None;
+                shelter.bounds = Vec4::ZERO;
+            }
+        }
+    }
 }
 
 impl NightLightingPost {
@@ -513,6 +677,15 @@ pub fn build_night_lighting_post(
         ),
         lamp_pos,
         lamp_col,
+        world_from_view: Mat4::from(cam.affine()),
+        shelter_bounds: Vec4::ZERO,
+        shelter_bands: Vec4::new(
+            NIGHT_SHELTER_ROOF_DEPTH.0,
+            NIGHT_SHELTER_ROOF_DEPTH.1,
+            NIGHT_SHELTER_UNDERSIDE_CLEARANCE.0,
+            NIGHT_SHELTER_UNDERSIDE_CLEARANCE.1,
+        ),
+        shelter_params: Vec4::new(NIGHT_SHELTER_NORMAL_OFFSET, 0.0, 0.0, 0.0),
     }
 }
 
@@ -522,6 +695,7 @@ pub fn build_night_lighting_post(
 pub fn sync_night_lighting_post_system(
     mut commands: Commands,
     night: Res<NightLighting>,
+    shelter: Res<NightShelterMap>,
     fog: Option<Res<GlobalFogState>>,
     flares: Query<(
         &FlareBillboard,
@@ -579,8 +753,11 @@ pub fn sync_night_lighting_post_system(
                 radius: 4.0 + 3.0 * scale,
             });
         }
-        let next =
+        let mut next =
             build_night_lighting_post(amount, fog_scale, cam, fov_y, aspect, near, &mut lamps);
+        if shelter.image.is_some() {
+            next.shelter_bounds = shelter.bounds;
+        }
         match current {
             Some(mut cur) => {
                 if *cur != next {
@@ -608,15 +785,21 @@ impl Plugin for NightLightingPlugin {
             let _ = shaders.insert(&NIGHT_LIGHTING_SHADER_HANDLE, shader);
         }
         app.init_resource::<NightLighting>()
+            .init_resource::<NightShelterMap>()
             .add_plugins((
                 ExtractComponentPlugin::<NightLightingPost>::default(),
                 UniformComponentPlugin::<NightLightingPost>::default(),
+                ExtractResourcePlugin::<NightShelterMap>::default(),
             ))
             .add_systems(
                 PostUpdate,
-                sync_night_lighting_post_system
-                    .after(super::flares::update_flares_system)
-                    .after(TransformSystems::Propagate),
+                (
+                    update_night_shelter_map_system,
+                    sync_night_lighting_post_system
+                        .after(super::flares::update_flares_system)
+                        .after(TransformSystems::Propagate),
+                )
+                    .chain(),
             );
 
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
@@ -671,6 +854,8 @@ fn init_night_lighting_pipeline(
                 sampler(SamplerBindingType::Filtering),
                 uniform_buffer::<NightLightingPost>(true),
                 texture_depth_2d(),
+                // Night sky-shelter map (`Rg32Float`, read with `textureLoad`).
+                texture_2d(TextureSampleType::Float { filterable: false }),
             ),
         ),
     );
@@ -683,6 +868,7 @@ fn init_night_lighting_pipeline(
                 sampler(SamplerBindingType::Filtering),
                 uniform_buffer::<NightLightingPost>(true),
                 texture_depth_2d_multisampled(),
+                texture_2d(TextureSampleType::Float { filterable: false }),
             ),
         ),
     );
@@ -773,7 +959,7 @@ fn prepare_night_lighting_pipelines(
 }
 
 #[allow(clippy::type_complexity)]
-fn night_lighting_pass(
+pub(super) fn night_lighting_pass(
     view: ViewQuery<
         (
             &ViewTarget,
@@ -786,8 +972,19 @@ fn night_lighting_pass(
     night_pipeline: Res<NightLightingPipeline>,
     pipeline_cache: Res<PipelineCache>,
     uniforms: Res<ComponentUniforms<NightLightingPost>>,
+    shelter: Option<Res<NightShelterMap>>,
+    gpu_images: Res<RenderAssets<GpuImage>>,
+    fallback_image: Res<FallbackImage>,
     mut ctx: RenderContext,
-    mut cached: Local<Option<(BufferId, TextureViewId, TextureViewId, BindGroup)>>,
+    mut cached: Local<
+        Option<(
+            BufferId,
+            TextureViewId,
+            TextureViewId,
+            TextureViewId,
+            BindGroup,
+        )>,
+    >,
 ) {
     let (target, depth, view_pipeline, uniform_index) = view.into_inner();
     // The depth texture must be sampleable and match the specialized MSAA variant; otherwise skip
@@ -818,11 +1015,21 @@ fn night_lighting_pass(
         return;
     };
     let buffer_id = buffer.id();
+    // Without roof data (or before its upload) the uniform's zero bounds keep the shader from
+    // reading the placeholder texture.
+    let shelter_view = shelter
+        .as_deref()
+        .and_then(|s| s.image.as_ref())
+        .and_then(|handle| gpu_images.get(handle))
+        .map_or(&fallback_image.d2.texture_view, |gpu| &gpu.texture_view);
 
     let post = target.post_process_write();
     let bind_group = match &mut *cached {
-        Some((b, t, d, bg))
-            if *b == buffer_id && *t == post.source.id() && *d == depth_view.id() =>
+        Some((b, t, d, s, bg))
+            if *b == buffer_id
+                && *t == post.source.id()
+                && *d == depth_view.id()
+                && *s == shelter_view.id() =>
         {
             bg
         }
@@ -835,11 +1042,18 @@ fn night_lighting_pass(
                     &night_pipeline.sampler,
                     uniform_binding,
                     depth_view,
+                    shelter_view,
                 )),
             );
             &mut slot
-                .insert((buffer_id, post.source.id(), depth_view.id(), bg))
-                .3
+                .insert((
+                    buffer_id,
+                    post.source.id(),
+                    depth_view.id(),
+                    shelter_view.id(),
+                    bg,
+                ))
+                .4
         }
     };
 
@@ -940,5 +1154,69 @@ mod tests {
         let dark = build_night_lighting_post(0.0, 1.0, &cam, 1.2, 1.0, 0.1, &mut none);
         assert_eq!(dark.lamp_count(), 0);
         assert_eq!(dark.purkinje(), 0.0);
+        // Without roof data every pixel counts as open sky.
+        assert_eq!(dark.shelter_bounds, Vec4::ZERO);
+    }
+
+    #[test]
+    fn column_shelter_separates_interiors_from_open_ground() {
+        let none = NIGHT_SHELTER_NONE;
+        // Open ground and roof tops: the surface is the column's top, nothing overhangs it.
+        assert_eq!(night_column_shelter(100.0, none, 100.0), 0.0);
+        // Outside the mapped world.
+        assert_eq!(night_column_shelter(none, none, 0.0), 0.0);
+
+        // Bunker: floor 0, ceiling 228, drawn roof top 244.
+        assert_eq!(night_column_shelter(244.0, 228.0, 0.0), 1.0);
+        assert_eq!(night_column_shelter(244.0, 228.0, 228.0), 1.0, "ceiling");
+        assert_eq!(
+            night_column_shelter(244.0, 228.0, 220.0),
+            1.0,
+            "top of a wall"
+        );
+        assert_eq!(night_column_shelter(244.0, 228.0, 244.0), 0.0, "roof top");
+
+        // Same bunker with a roof top that was never drawn: the ceiling is the column's top.
+        assert_eq!(night_column_shelter(228.0, 228.0, 0.0), 1.0);
+        assert_eq!(night_column_shelter(228.0, 228.0, 228.0), 1.0, "ceiling");
+        assert_eq!(
+            night_column_shelter(228.0, 228.0, 216.0),
+            1.0,
+            "top of a wall"
+        );
+
+        // Standing under a bridge deck (underside 96, deck 112): sheltered; on the deck: open.
+        assert_eq!(night_column_shelter(112.0, 96.0, 0.0), 1.0);
+        assert_eq!(night_column_shelter(112.0, 96.0, 112.0), 0.0);
+    }
+
+    #[test]
+    fn shelter_texture_encodes_surface_and_underside_heights() {
+        let mut ceiling =
+            SkyCeilingMap::from_grid(-32.0, -64.0, 16.0, 2, 1, vec![64.0, f32::NEG_INFINITY]);
+        ceiling.raise_underside(-24.0, 48.0, -56.0);
+        let (image, bounds) = build_night_shelter_texture(&ceiling).expect("roof data");
+        assert_eq!(image.texture_descriptor.format, TextureFormat::Rg32Float);
+        assert_eq!(
+            (
+                image.texture_descriptor.size.width,
+                image.texture_descriptor.size.height
+            ),
+            (2, 1)
+        );
+        let data = image.data.as_ref().expect("cpu data");
+        let value = |i: usize| {
+            f32::from_le_bytes([
+                data[i * 4],
+                data[i * 4 + 1],
+                data[i * 4 + 2],
+                data[i * 4 + 3],
+            ])
+        };
+        assert_eq!([value(0), value(1)], [64.0, 48.0]);
+        assert_eq!([value(2), value(3)], [NIGHT_SHELTER_NONE; 2]);
+        assert_eq!(bounds, Vec4::new(-32.0, -64.0, 1.0 / 32.0, 1.0 / 16.0));
+
+        assert!(build_night_shelter_texture(&SkyCeilingMap::empty()).is_none());
     }
 }
