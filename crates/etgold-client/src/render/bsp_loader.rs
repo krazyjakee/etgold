@@ -54,7 +54,7 @@ use super::material::{
     Q3MaterialAnimation, Q3MaterialAnimations, Q3MaterialBuildInputs, Q3PbrSidecarInputs,
     Q3StageAnimation, VertexColorEncoding, attach_deluxemap, build_q3_enhanced_material_with_pbr,
     compose_metallic_roughness_sidecars, compute_exp_meta_flags, generate_multiscale_height_map,
-    is_fog_only_shader, lighting_model, map_alpha_mode, map_cull_mode, material_is_unlit,
+    is_fog_only_shader, lighting_model, map_alpha_mode, material_is_unlit,
     plan_stage_layers, primary_diffuse_stage, procedural_normal_rgba, procedural_roughness_rgba,
     repeating_linear_sampler, shader_uses_lightmap, stage_texture_frames, standard_pbr_scalars,
 };
@@ -286,23 +286,23 @@ pub fn scene_layers(main: bool, portal: bool, multiview: bool) -> RenderLayers {
 
 /// Merged depth-only sun shadow caster of one world cell (#213): every static opaque
 /// shadow-casting worldspawn surface of the cell in one position-only mesh with a shared plain
-/// material, drawn only by the sun's CSM cascades ([`SUN_SHADOW_CASTER_LAYER`]). The
-/// per-material world batches it replaces in the shadow passes carry [`NotShadowCaster`];
-/// alpha-tested, deformed and swaying surfaces keep casting from their own batches.
-/// [`pvs_visibility_system`] keeps it on the caster layer only while the main view's PVS
-/// reaches one of its clusters, like the batches it stands in for.
+/// two-sided material (`cull_mode: None`), drawn only by the sun's CSM cascades and shadowed point
+/// lights ([`SUN_SHADOW_CASTER_LAYER`]). The per-material world batches it replaces in the shadow
+/// passes carry [`NotShadowCaster`]; alpha-tested, deformed and swaying surfaces keep casting from
+/// their own batches.
+///
+/// Rendered two-sided and never camera-PVS-culled so single-sided / `common/caulk`-backed interior
+/// ceilings and exterior bunker roofs outside the main camera's PVS always occlude the sun.
 #[derive(Component, Debug, Clone, Copy, Default)]
 pub struct SunShadowCasterBatch;
 
-/// Shader set and cull metadata of a merged [`SunShadowCasterBatch`], allowing runtime shader
+/// Shader set and mesh metadata of a merged [`SunShadowCasterBatch`], allowing runtime shader
 /// remaps (#359) to suspend only the affected cell caster when a baked shader turns `nodraw` or
 /// translucent while sibling world batches seamlessly take over shadow casting.
 #[derive(Component, Debug, Clone)]
 pub struct SunShadowCasterMeta {
     /// Normalized BSP shader names whose faces were merged into this caster.
     pub shaders: BTreeSet<String>,
-    /// `(cull_mode, double_sided)` shared by every merged surface.
-    pub cull: (Option<bevy::render::render_resource::Face>, bool),
     /// Mesh restored when remaps affecting this caster revert.
     pub mesh: Handle<Mesh>,
 }
@@ -315,11 +315,11 @@ pub struct MergedSunShadowSource {
     pub caster: Entity,
 }
 
-/// Render layers of a [`SunShadowCasterBatch`]: the sun caster layer when the main view's PVS
-/// reaches it, `RenderLayers::none()` otherwise.
+/// Render layers of a [`SunShadowCasterBatch`]: [`SUN_SHADOW_CASTER_LAYER`] when active,
+/// `RenderLayers::none()` otherwise.
 #[must_use]
-pub fn sun_shadow_caster_layers(main: bool) -> RenderLayers {
-    if main {
+pub fn sun_shadow_caster_layers(active: bool) -> RenderLayers {
+    if active {
         RenderLayers::layer(SUN_SHADOW_CASTER_LAYER)
     } else {
         RenderLayers::none()
@@ -2476,12 +2476,12 @@ fn compact_indices(indices: Vec<u32>, vertex_count: usize) -> Indices {
 }
 
 /// Depth-only geometry of one [`SunShadowCasterBatch`] (#213): positions and triangles of every
-/// merged world batch of a `(cell, cull mode, unclustered)` group, plus their PVS clusters.
+/// merged opaque static world batch in a spatial cell (rendered two-sided so single-sided /
+/// `common/caulk`-backed bunker ceilings block sunlight).
 #[derive(Default)]
 struct ShadowCasterBuilder {
     positions: Vec<[f32; 3]>,
     indices: Vec<u32>,
-    clusters: BTreeSet<i32>,
     shaders: BTreeSet<String>,
 }
 
@@ -2512,7 +2512,6 @@ impl ShadowCasterBuilder {
                 self.indices.extend_from_slice(&[a, b, c]);
             }
         }
-        self.clusters.extend(batch.clusters.iter().copied());
     }
 
     /// Position-only triangle mesh (U16 indices when they fit), GPU-only after upload.
@@ -3879,10 +3878,7 @@ struct PreparedBatch {
 /// One [`SunShadowCasterBatch`] built off the main thread.
 struct PreparedShadowCaster {
     name: String,
-    pvs: PvsCluster,
     mesh: Mesh,
-    /// `(cull_mode, double_sided)` shared by every merged surface.
-    cull: (Option<bevy::render::render_resource::Face>, bool),
     /// Normalized BSP shader names merged into this caster (#359).
     shaders: BTreeSet<String>,
 }
@@ -3898,7 +3894,7 @@ struct PreparedPart {
     deform: Option<Q3DeformedSurface>,
     deform_aabb: Option<Aabb>,
     casts_shadows: bool,
-    shadow_only_cull: Option<(Option<bevy::render::render_resource::Face>, bool)>,
+    shadow_only: bool,
 }
 
 /// Initial placement of an inline brush entity.
@@ -4385,13 +4381,8 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
 
     // Every `(shader, has_lightmap)` material the map needs: its textures are decoded here.
     let mut material_keys: BTreeSet<(usize, bool)> = BTreeSet::new();
-    type ShadowGroupKey = (
-        [i32; 3],
-        (Option<bevy::render::render_resource::Face>, bool),
-        bool,
-    );
-    let mut shadow_group_indices: HashMap<ShadowGroupKey, usize> = HashMap::new();
-    let mut shadow_group_builders: Vec<(ShadowGroupKey, ShadowCasterBuilder)> = Vec::new();
+    let mut shadow_group_indices: HashMap<[i32; 3], usize> = HashMap::new();
+    let mut shadow_group_builders: Vec<([i32; 3], ShadowCasterBuilder)> = Vec::new();
     let mut foliage_instances = 0usize;
 
     struct WorldBatchWork {
@@ -4413,7 +4404,7 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
     let mut remaining_water_verts = MAX_ADAPTIVE_WATER_VERTICES;
     let mut water_subdivided_vertices = 0usize;
     let mut world_work = Vec::with_capacity(world_batches.len());
-    for ((cell, shader_idx, lm_key, unclustered, foliage), mut builder) in world_batches {
+    for ((cell, shader_idx, lm_key, _unclustered, foliage), mut builder) in world_batches {
         foliage_instances += builder.foliage_instances;
         if builder.is_empty() {
             continue;
@@ -4469,10 +4460,9 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
             && let Some(def) = def
             && map_alpha_mode(def) == AlphaMode::Opaque
         {
-            let group_key = (cell, map_cull_mode(def.cull), unclustered);
-            let group_idx = *shadow_group_indices.entry(group_key).or_insert_with(|| {
+            let group_idx = *shadow_group_indices.entry(cell).or_insert_with(|| {
                 let idx = shadow_group_builders.len();
-                shadow_group_builders.push((group_key, ShadowCasterBuilder::default()));
+                shadow_group_builders.push((cell, ShadowCasterBuilder::default()));
                 idx
             });
             let bsp_shader_name = bsp
@@ -4579,17 +4569,11 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
 
     let shadow_casters: Vec<PreparedShadowCaster> = shadow_group_builders
         .into_iter()
-        .map(|((cell, cull, _), group)| {
-            let pvs = PvsCluster::from_clusters(group.clusters.iter().copied().collect());
+        .map(|(cell, group)| {
             let shaders = group.shaders.clone();
             PreparedShadowCaster {
-                name: format!(
-                    "SunShadowCasterBatch_{}_{}_{}_{:?}",
-                    cell[0], cell[1], cell[2], cull.0
-                ),
-                pvs,
+                name: format!("SunShadowCasterBatch_{}_{}_{}", cell[0], cell[1], cell[2]),
                 mesh: group.build_mesh(),
-                cull,
                 shaders,
             }
         })
@@ -4639,15 +4623,11 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
         }
 
         // Skip shadow casting on tiny non-structural inline brush models (switches/buttons) and
-        // merge >= 2 opaque shadow-casting parts of the same submodel & cull mode into a single
-        // depth-only shadow caster mesh (just like worldspawn `SunShadowCasterBatch`).
+        // merge all opaque non-deformed shadow-casting parts of the submodel into a single
+        // two-sided depth-only shadow caster mesh (just like worldspawn `SunShadowCasterBatch`).
         let sub_extent = (sub.maxs - sub.mins).abs().max_element();
         let sub_casts_shadows = sub_extent.is_finite() && sub_extent >= 16.0;
-        let start_idx = inline_work.len();
-        let mut opaque_cull_counts: HashMap<
-            (Option<bevy::render::render_resource::Face>, bool),
-            usize,
-        > = HashMap::new();
+        let mut merged_shadow_builder: Option<ShadowCasterBuilder> = None;
 
         for ((shader_idx, lm_key), builder) in sub_batches {
             if builder.is_empty() {
@@ -4665,7 +4645,7 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
             } else {
                 None
             };
-            let casts_shadows = sub_casts_shadows
+            let mut casts_shadows = sub_casts_shadows
                 && builder.solid_faces > 0
                 && !def.is_some_and(|def| should_skip_shadow_caster(def, has_lightmap));
             if casts_shadows
@@ -4673,9 +4653,10 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
                 && let Some(def) = def
                 && map_alpha_mode(def) == AlphaMode::Opaque
             {
-                *opaque_cull_counts
-                    .entry(map_cull_mode(def.cull))
-                    .or_insert(0) += 1;
+                merged_shadow_builder
+                    .get_or_insert_with(ShadowCasterBuilder::default)
+                    .append_batch(&builder);
+                casts_shadows = false;
             }
             let (lightmap, lightmap_uv_rect) = match lm_binding {
                 Some((image, rect)) => (Some(image), rect),
@@ -4694,31 +4675,7 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
             });
         }
 
-        // Merge any cull group with >= 2 opaque shadow-casting parts into one depth-only caster.
-        let mut merged_shadow_builders: HashMap<
-            (Option<bevy::render::render_resource::Face>, bool),
-            ShadowCasterBuilder,
-        > = HashMap::new();
-        for work in &mut inline_work[start_idx..] {
-            if !work.casts_shadows || work.deform_vertexes.is_some() {
-                continue;
-            }
-            let Some(def) = shader_defs.get(work.shader_idx).map(|d| &**d) else {
-                continue;
-            };
-            if map_alpha_mode(def) != AlphaMode::Opaque {
-                continue;
-            }
-            let cull = map_cull_mode(def.cull);
-            if opaque_cull_counts.get(&cull).copied().unwrap_or(0) >= 2 {
-                merged_shadow_builders
-                    .entry(cull)
-                    .or_default()
-                    .append_batch(&work.builder);
-                work.casts_shadows = false;
-            }
-        }
-        for (cull, sb) in merged_shadow_builders {
+        if let Some(sb) = merged_shadow_builder {
             inline_shadow_parts.push((
                 sub.index,
                 PreparedPart {
@@ -4731,7 +4688,7 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
                     deform: None,
                     deform_aabb: None,
                     casts_shadows: true,
-                    shadow_only_cull: Some(cull),
+                    shadow_only: true,
                 },
             ));
         }
@@ -4766,7 +4723,7 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
                         deform,
                         deform_aabb,
                         casts_shadows: work.casts_shadows,
-                        shadow_only_cull: None,
+                        shadow_only: false,
                     },
                 )
             })
@@ -5269,27 +5226,29 @@ fn commit_prepared_map(prepared: PreparedMap, params: &mut MapLoaderParams) {
         handle
     };
 
-    // Depth-only sun casters share one plain material per cull mode: their shadow draws need no
-    // material bind group, so each cascade multi-draws all of them at once (#213). Spawn them
-    // before world batches so merged batches can reference their caster entity (#359).
+    // Depth-only sun casters share one plain two-sided material (`cull_mode: None`): their shadow
+    // draws need no material bind group so each cascade multi-draws all of them at once (#213),
+    // and two-sided rasterization ensures single-sided / `common/caulk`-backed interior ceilings
+    // and walls occlude the sun. Spawn them before world batches so merged batches can reference
+    // their caster entity (#359). They omit `PvsCluster` so roofs/walls outside the main camera's
+    // PVS still cast shadows into interior rooms.
     let shadow_caster_count = shadow_casters.len();
-    let mut caster_materials: HashMap<
-        (Option<bevy::render::render_resource::Face>, bool),
-        Handle<StandardMaterial>,
-    > = HashMap::new();
-    let mut caster_entities = Vec::with_capacity(shadow_caster_count);
-    for caster in shadow_casters {
-        let material = caster_materials
-            .entry(caster.cull)
-            .or_insert_with(|| {
-                params.std_materials.add(StandardMaterial {
-                    cull_mode: caster.cull.0,
-                    double_sided: caster.cull.1,
+    let mut shared_caster_material: Option<Handle<StandardMaterial>> = None;
+    let mut get_caster_material = |std_materials: &mut Assets<StandardMaterial>| {
+        shared_caster_material
+            .get_or_insert_with(|| {
+                std_materials.add(StandardMaterial {
+                    cull_mode: None,
+                    double_sided: true,
                     unlit: true,
                     ..default()
                 })
             })
-            .clone();
+            .clone()
+    };
+    let mut caster_entities = Vec::with_capacity(shadow_caster_count);
+    for caster in shadow_casters {
+        let material = get_caster_material(&mut params.std_materials);
         let caster_mesh = params.meshes.add(caster.mesh);
         let caster_entity = params
             .commands
@@ -5299,10 +5258,8 @@ fn commit_prepared_map(prepared: PreparedMap, params: &mut MapLoaderParams) {
                 SunShadowCasterBatch,
                 SunShadowCasterMeta {
                     shaders: caster.shaders,
-                    cull: caster.cull,
                     mesh: caster_mesh.clone(),
                 },
-                caster.pvs,
                 Mesh3d(caster_mesh),
                 MeshMaterial3d(material),
                 Transform::IDENTITY,
@@ -5375,18 +5332,8 @@ fn commit_prepared_map(prepared: PreparedMap, params: &mut MapLoaderParams) {
         let parts = parts
             .into_iter()
             .map(|part| {
-                let (material, shadow_only_material) = if let Some(cull) = part.shadow_only_cull {
-                    let shadow_mat = caster_materials
-                        .entry(cull)
-                        .or_insert_with(|| {
-                            params.std_materials.add(StandardMaterial {
-                                cull_mode: cull.0,
-                                double_sided: cull.1,
-                                unlit: true,
-                                ..default()
-                            })
-                        })
-                        .clone();
+                let (material, shadow_only_material) = if part.shadow_only {
+                    let shadow_mat = get_caster_material(&mut params.std_materials);
                     (Handle::default(), Some(shadow_mat))
                 } else {
                     (
@@ -5433,8 +5380,12 @@ fn commit_prepared_map(prepared: PreparedMap, params: &mut MapLoaderParams) {
             if !placement.initially_visible {
                 ec.insert(Visibility::Hidden);
             }
-            if let Some(pvs) = &placement.static_pvs {
+            if let Some(pvs) = &placement.static_pvs
+                && part.shadow_only_material.is_none()
+            {
                 // `Visibility` stays owned by the live entity sync (destroyed / hidden brushes).
+                // Shadow-only casters skip camera PVS culling so roofs/walls outside the viewer's
+                // PVS still occlude the sun.
                 ec.insert((pvs.clone(), PvsCullByLayers));
             }
         }
@@ -5598,41 +5549,30 @@ type PvsTargetData = (
     &'static mut Visibility,
     Option<&'static mut RenderLayers>,
     Has<PvsCullByLayers>,
-    Has<SunShadowCasterBatch>,
 );
 
 /// Applies the per-view PVS result to one entity: per-view [`RenderLayers`] (when present) and,
 /// unless [`PvsCullByLayers`], `Visibility::Hidden` when no view's PVS reaches it.
-/// [`SunShadowCasterBatch`]es follow the main view only (secondary views draw no CSM).
 fn apply_pvs_views(
     views: &PvsViews<'_>,
-    (cluster, mut vis, layers, layers_only, sun_caster): (
+    (cluster, mut vis, layers, layers_only): (
         &PvsCluster,
         Mut<Visibility>,
         Option<Mut<RenderLayers>>,
         bool,
-        bool,
     ),
 ) {
-    let (main, mut portal, mut multiview) = views.visible(cluster);
-    if sun_caster {
-        (portal, multiview) = (false, false);
-    }
+    let (main, portal, multiview) = views.visible(cluster);
     if let Some(mut layers) = layers {
-        let target = if sun_caster {
-            sun_shadow_caster_layers(main)
-        } else {
-            let mut target = scene_layers(main, portal, multiview);
-            // Preserve `SUN_SHADOW_CASTER_LAYER` on shadow-casting entities (e.g. budgeted map
-            // `PointLight`s in `visual_lab/lights.rs`) while any scene view's PVS reaches them,
-            // so crossing a cluster boundary never drops layer 27 for 1 frame (#369).
-            if (main || portal || multiview)
-                && layers.intersects(&RenderLayers::layer(SUN_SHADOW_CASTER_LAYER))
-            {
-                target = target.with(SUN_SHADOW_CASTER_LAYER);
-            }
-            target
-        };
+        let mut target = scene_layers(main, portal, multiview);
+        // Preserve `SUN_SHADOW_CASTER_LAYER` on shadow-casting entities (e.g. budgeted map
+        // `PointLight`s in `visual_lab/lights.rs`) while any scene view's PVS reaches them,
+        // so crossing a cluster boundary never drops layer 27 for 1 frame (#369).
+        if (main || portal || multiview)
+            && layers.intersects(&RenderLayers::layer(SUN_SHADOW_CASTER_LAYER))
+        {
+            target = target.with(SUN_SHADOW_CASTER_LAYER);
+        }
         layers.set_if_neq(target);
     }
     if !layers_only {
@@ -5652,7 +5592,8 @@ fn apply_pvs_views(
 /// [`SKY_PORTAL_SCENE_LAYER`] for the sky portal camera's PVS and [`MULTIVIEW_SCENE_LAYER`] for
 /// the PIP cameras' PVS; `Visibility::Hidden` is used only when no view reaches it. Also flags
 /// [`SkyRenderState::sky_pvs_culled`] when no sky surface is potentially visible from the main
-/// view, so the sky portal camera can idle.
+/// view, so the sky portal camera can idle. [`SunShadowCasterBatch`] entities are excluded so
+/// roofs and exterior walls outside the camera's PVS continue to block directional sunlight.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn pvs_visibility_system(
     loaded_map: Res<LoadedMapAssets>,
@@ -5672,12 +5613,19 @@ pub fn pvs_visibility_system(
     // `Added<RenderLayers>` reads `RenderLayers`, which `PvsTargetData` writes, so the two
     // queries share a `ParamSet` (B0001).
     mut pvs_queries: ParamSet<(
-        Query<PvsTargetData, Without<super::flares::FlareBillboard>>,
+        Query<
+            PvsTargetData,
+            (
+                Without<super::flares::FlareBillboard>,
+                Without<SunShadowCasterBatch>,
+            ),
+        >,
         Query<
             Entity,
             (
                 Or<(Changed<PvsCluster>, Added<RenderLayers>)>,
                 Without<super::flares::FlareBillboard>,
+                Without<SunShadowCasterBatch>,
             ),
         >,
     )>,
@@ -5708,17 +5656,12 @@ pub fn pvs_visibility_system(
 
     if !settings.pvs_culling_enabled {
         if scratch.enabled {
-            for (_, mut vis, layers, layers_only, sun_caster) in &mut pvs_queries.p0() {
+            for (_, mut vis, layers, layers_only) in &mut pvs_queries.p0() {
                 if let Some(mut layers) = layers {
-                    let target = if sun_caster {
-                        sun_shadow_caster_layers(true)
-                    } else {
-                        let mut target = all_scene_layers();
-                        if layers.intersects(&RenderLayers::layer(SUN_SHADOW_CASTER_LAYER)) {
-                            target = target.with(SUN_SHADOW_CASTER_LAYER);
-                        }
-                        target
-                    };
+                    let mut target = all_scene_layers();
+                    if layers.intersects(&RenderLayers::layer(SUN_SHADOW_CASTER_LAYER)) {
+                        target = target.with(SUN_SHADOW_CASTER_LAYER);
+                    }
                     layers.set_if_neq(target);
                 }
                 if !layers_only {
@@ -7258,7 +7201,8 @@ mod tests {
         // Unclustered batch (kept apart from clustered ones): visible from everywhere.
         let unclustered = spawn(&mut app, Vec::new(), false);
         let far_light = spawn(&mut app, vec![1], true);
-        // Merged sun shadow casters (#213) follow the main view's PVS on the caster layer.
+        // Merged sun shadow casters (#213) are never camera-PVS-culled so exterior bunker roofs
+        // and walls outside the viewer's PVS still block directional sunlight.
         let sun_caster = |app: &mut App, clusters: Vec<i32>| -> Entity {
             app.world_mut()
                 .spawn((
@@ -7287,8 +7231,11 @@ mod tests {
             layers(&app, near_caster),
             RenderLayers::layer(SUN_SHADOW_CASTER_LAYER)
         );
-        assert_eq!(layers(&app, far_caster), RenderLayers::none());
-        assert_eq!(vis(&app, far_caster), Visibility::Hidden);
+        assert_eq!(
+            layers(&app, far_caster),
+            RenderLayers::layer(SUN_SHADOW_CASTER_LAYER)
+        );
+        assert_eq!(vis(&app, far_caster), Visibility::Inherited);
 
         // A multiview PIP camera in cluster 1 sees `far` through its own layer only; the main
         // view keeps culling it.
@@ -7310,9 +7257,12 @@ mod tests {
             layers(&app, far_light),
             RenderLayers::layer(MULTIVIEW_SCENE_LAYER)
         );
-        // Secondary views draw no CSM: the PIP's PVS never revives a sun caster.
-        assert_eq!(layers(&app, far_caster), RenderLayers::none());
-        assert_eq!(vis(&app, far_caster), Visibility::Hidden);
+        // Sun casters remain active on the caster layer regardless of camera PVS.
+        assert_eq!(
+            layers(&app, far_caster),
+            RenderLayers::layer(SUN_SHADOW_CASTER_LAYER)
+        );
+        assert_eq!(vis(&app, far_caster), Visibility::Inherited);
         assert_eq!(
             layers(&app, near_caster),
             RenderLayers::layer(SUN_SHADOW_CASTER_LAYER)
@@ -7832,23 +7782,27 @@ mod tests {
             batches.iter().all(|&skip| skip),
             "world batches leave CSM to the caster"
         );
-        let casters: Vec<(RenderLayers, Handle<Mesh>, Handle<StandardMaterial>, bool)> = world
+        let casters: Vec<(
+            RenderLayers,
+            Handle<Mesh>,
+            Handle<StandardMaterial>,
+            bool,
+            bool,
+        )> = world
             .query_filtered::<(
                 &RenderLayers,
                 &Mesh3d,
                 &MeshMaterial3d<StandardMaterial>,
                 Has<NotShadowCaster>,
+                Has<PvsCluster>,
             ), With<SunShadowCasterBatch>>()
             .iter(world)
-            .map(|(l, m, mat, n)| (l.clone(), m.0.clone(), mat.0.clone(), n))
+            .map(|(l, m, mat, n, pvs)| (l.clone(), m.0.clone(), mat.0.clone(), n, pvs))
             .collect();
-        assert_eq!(
-            casters.len(),
-            1,
-            "the synthetic map is one cell with one cull mode"
-        );
-        let (layers, mesh, material, not_caster) = &casters[0];
+        assert_eq!(casters.len(), 1, "the synthetic map is one spatial cell");
+        let (layers, mesh, material, not_caster, has_pvs) = &casters[0];
         assert!(!not_caster);
+        assert!(!has_pvs, "sun shadow casters must not be camera-PVS-culled");
         assert_eq!(*layers, RenderLayers::layer(SUN_SHADOW_CASTER_LAYER));
         assert!(
             !layers.intersects(&all_scene_layers()),
@@ -7868,6 +7822,10 @@ mod tests {
             .get(material)
             .expect("caster material");
         assert_eq!(material.alpha_mode, AlphaMode::Opaque);
+        assert!(
+            material.cull_mode.is_none() && material.double_sided,
+            "sun shadow casters render two-sided so interior ceilings block sunlight"
+        );
         assert!(material.base_color_texture.is_none());
 
         // Alpha-tested: keeps casting cut-out shadows with its own material, no merged caster.
@@ -7892,23 +7850,20 @@ mod tests {
     }
 
     #[test]
-    fn shadow_caster_builder_rebases_indices_and_unions_clusters() {
+    fn shadow_caster_builder_rebases_indices() {
         let a = MeshBatchBuilder {
             positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
             indices: vec![0, 1, 2],
-            clusters: BTreeSet::from([3]),
             ..Default::default()
         };
         let b = MeshBatchBuilder {
             positions: vec![[0.0, 0.0, 5.0], [1.0, 0.0, 5.0], [0.0, 1.0, 5.0]],
             indices: vec![2, 1, 0],
-            clusters: BTreeSet::from([7]),
             ..Default::default()
         };
         let mut caster = ShadowCasterBuilder::default();
         caster.append_batch(&a);
         caster.append_batch(&b);
-        assert_eq!(caster.clusters, BTreeSet::from([3, 7]));
         let mesh = caster.build_mesh();
         assert_eq!(mesh.count_vertices(), 6);
         let indices: Vec<usize> = mesh.indices().expect("indices").iter().collect();

@@ -4740,6 +4740,9 @@ fn sync_construction_brushes(
             ))
             .id();
         for part in parts {
+            if part.shadow_only_material.is_some() {
+                continue;
+            }
             material
                 .spawn_mesh(commands, part.mesh.clone(), Transform::IDENTITY, overlay)
                 .insert(NotShadowCaster);

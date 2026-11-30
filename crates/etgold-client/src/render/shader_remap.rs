@@ -29,7 +29,7 @@ use super::bsp_loader::{
 };
 use super::material::{
     LightgridVariantKey, ModelMaterialCache, Q3EnhancedMaterial, Q3MaterialAnimations,
-    map_alpha_mode, map_cull_mode,
+    map_alpha_mode,
 };
 use super::presets::RenderSettings;
 
@@ -287,16 +287,11 @@ fn surface_source(
 }
 
 /// Whether remapping a baked opaque world shader to `target` invalidates a merged
-/// [`SunShadowCasterBatch`] with cull state `caster_cull` (#359).
-fn remap_invalidates_merged_caster(
-    shaders: &ShaderLibrary,
-    target: &str,
-    caster_cull: (Option<bevy::render::render_resource::Face>, bool),
-) -> bool {
+/// [`SunShadowCasterBatch`] (#359). Merged opaque casters render two-sided (`cull_mode: None`), so
+/// only remaps to non-shadow-casting or non-opaque targets invalidate the cell caster.
+fn remap_invalidates_merged_caster(shaders: &ShaderLibrary, target: &str) -> bool {
     let def = shaders.get_or_default_cow(target);
-    should_skip_shadow_caster(&def, true)
-        || map_alpha_mode(&def) != AlphaMode::Opaque
-        || map_cull_mode(def.cull) != caster_cull
+    should_skip_shadow_caster(&def, true) || map_alpha_mode(&def) != AlphaMode::Opaque
 }
 
 /// Builds the template material of remap target `key` (model lightgrid variants are derived on
@@ -607,8 +602,7 @@ pub fn apply_shader_remaps_system(
             for (caster_entity, meta, has_mesh) in &sun_casters {
                 let invalidated = meta.shaders.iter().any(|s| {
                     let target = state.table.resolve(s);
-                    target != s.as_str()
-                        && remap_invalidates_merged_caster(shaders, target, meta.cull)
+                    target != s.as_str() && remap_invalidates_merged_caster(shaders, target)
                 });
                 if invalidated {
                     next_suspended.insert(caster_entity);
@@ -1013,7 +1007,6 @@ mod tests {
                         "textures/test/crate".to_owned(),
                         "textures/test/wall".to_owned(),
                     ]),
-                    cull: (Some(bevy::render::render_resource::Face::Back), false),
                     mesh: caster_mesh.clone(),
                 },
                 Mesh3d(caster_mesh.clone()),
