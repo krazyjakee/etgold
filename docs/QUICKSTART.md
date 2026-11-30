@@ -39,12 +39,12 @@ ETGold supports vanilla `etmain` and ET:Legacy (`legacy`) Protocol 84 servers. C
 
 ---
 
-## Visual Presets
+## Graphics Modes
 
 Open **Options → SYSTEM → Graphics** at any time to switch live between:
-- **Enhanced (Default):** Hybrid PBR + BSP lightmaps, real-time dynamic shadows, combat lights, bloom, reflective water, and GPU particle effects.
-- **Ultra:** Higher-detail shadows (tighter 3072u cascade reach), SSAO, bloom, reflective water, and full particle density.
-- **Classic / Competitive:** Authentic high-FPS competitive readability matching classic W:ET.
+- **ET Gold (Default):** Full modern visuals out of the box—high-detail dynamic shadows, ambient occlusion (SSAO), HDR lighting & bloom, reflective water, anti-aliasing, and full particle effects.
+- **Classic:** Faithful original Wolfenstein: Enemy Territory look with flat lighting and no extra post-processing for maximum frame rates and distraction-free competitive clarity.
+- **Custom:** Selected automatically whenever you adjust individual graphics settings (shadows, SSAO, bloom, anti-aliasing, water, or particles).
 
 ---
 
