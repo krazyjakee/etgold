@@ -237,6 +237,7 @@ const Q3_EXP_LIGHTMAP_AO: u32         = 1u << 11u;
 const Q3_EXP_HYBRID_SUN: u32          = 1u << 12u;
 const Q3_EXP_MATERIAL_REALISM: u32    = 1u << 13u;
 const Q3_EXP_AERIAL_PERSPECTIVE: u32  = 1u << 14u;
+const Q3_EXP_WATER_SSR: u32           = 1u << 15u;
 
 // Deluxemap active flag in `exp_info.w` (#9).
 const Q3_DELUXE_ACTIVE: u32           = 1u << 0u;
@@ -965,8 +966,8 @@ fn apply_q3_tcmod(uv_in: vec2<f32>, time_sec: f32) -> vec2<f32> {
     return uv;
 }
 
-// Multi-octave rotated Gerstner-like wave spectrum for organic, non-tiling water normals,
-// wave height, and crest sharpness (with distance-based anti-aliasing to prevent horizon shimmer).
+// Multi-octave wind-wave spectrum for organic, non-tiling water normals, wave height, and crest
+// sharpness (with distance-based anti-aliasing to prevent horizon shimmer).
 struct Q3WaterWaveSample {
     slope: vec2<f32>,
     height: f32,
@@ -980,42 +981,41 @@ fn sample_water_waves(
     cam_dist: f32,
     flow: vec2<f32>,
     exp_waves: bool,
+    ocean: bool,
 ) -> Q3WaterWaveSample {
-    // Subtle advection along the shader's authored `tcMod scroll` direction (for rivers/streams).
+    // Rivers/streams advect along the shader's authored `tcMod scroll` direction. Open ocean only
+    // drifts gently so the whole sea never visibly slides away from the coastline.
     let flow_len = length(flow);
     let flow_dir = select(vec2<f32>(0.84, 0.54), flow / max(flow_len, 1e-4), flow_len > 0.02);
-    let advect = flow_dir * min(flow_len * 36.0, 28.0) * time_sec;
+    let advect_cap = select(28.0, 5.0, ocean);
+    let advect = flow_dir * min(flow_len * 36.0, advect_cap) * time_sec;
     let p_base = world_xz - advect;
 
-    // Multi-scale world-space domain warp applied BEFORE octave 0 so even long primary swells
-    // break into organic choppy wave packets instead of straight parallel bands across open seas.
-    let warp_t = time_sec * 0.14;
-    let macro_p = p_base * 0.0042;
-    let warp_macro = vec2<f32>(
+    // Prevailing wind direction: octaves fan out around it (most energy within +-60 deg plus two
+    // weak cross-seas) so the sea has a readable travel direction instead of isotropic chop.
+    let wind_dir = flow_dir;
+
+    // Large-scale phase warp (~300-unit features) gently bends crest lines; kept bounded in
+    // radians per octave so it never scrambles short ripples into a marbled swirl.
+    let warp_t = time_sec * 0.045;
+    let macro_p = p_base * 0.0031;
+    let warp = vec2<f32>(
         q3_noise2(macro_p + vec2<f32>(warp_t, -warp_t * 0.7)) - 0.5,
         q3_noise2(macro_p + vec2<f32>(19.7 - warp_t * 0.6, 7.3 + warp_t * 0.9)) - 0.5,
-    ) * 68.0;
-    let mid_p = p_base * 0.0135;
-    let warp_mid = vec2<f32>(
-        q3_noise2(mid_p + vec2<f32>(-warp_t * 1.3, warp_t * 1.1)) - 0.5,
-        q3_noise2(mid_p + vec2<f32>(5.9 + warp_t * 1.2, 23.1 - warp_t * 0.8)) - 0.5,
-    ) * 24.0;
-    let p = p_base + warp_macro + warp_mid;
+    ) * 2.0;
 
-    // 7 cross-directional wave octaves with irrational frequency ratios (zero visible grid or
-    // dominant parallel swell axis).
-    let dirs = array<vec2<f32>, 7>(
-        vec2<f32>(0.866, 0.500),
-        vec2<f32>(-0.574, 0.819),
-        vec2<f32>(0.259, -0.966),
-        vec2<f32>(-0.927, -0.375),
-        vec2<f32>(0.731, -0.682),
-        vec2<f32>(-0.342, 0.940),
-        vec2<f32>(0.978, 0.208),
-    );
-    let freqs = array<f32, 7>(0.019, 0.031, 0.050, 0.082, 0.132, 0.215, 0.345);
-    let speeds = array<f32, 7>(1.25, 1.68, 2.15, 2.74, 3.42, 4.18, 5.10);
-    let amps = array<f32, 7>(0.082, 0.080, 0.074, 0.064, 0.050, 0.036, 0.024);
+    // Drifting wind patches ("cat's paws"): regions of calmer and rougher chop across the sea
+    // break up the uniform texture that otherwise repeats identically to the horizon.
+    let patch_drift = wind_dir * (time_sec * 6.0);
+    let wind_patch = q3_noise2((p_base - patch_drift) * 0.0019) * 0.62
+        + q3_noise2((p_base - patch_drift * 1.6) * 0.0057 + vec2<f32>(41.3, 17.9)) * 0.38;
+    let chop_gain = mix(0.40, 1.40, smoothstep(0.22, 0.78, wind_patch));
+
+    let spread = array<f32, 7>(0.0, 0.52, -0.61, 0.95, -1.12, 2.05, -1.70);
+    let freqs = array<f32, 7>(0.017, 0.029, 0.047, 0.078, 0.127, 0.208, 0.337);
+    // Deep-water dispersion: phase speed ~ 1/sqrt(k), so omega ~ sqrt(k).
+    let speeds = array<f32, 7>(0.95, 1.24, 1.58, 2.04, 2.60, 3.33, 4.24);
+    let amps = array<f32, 7>(0.090, 0.082, 0.072, 0.060, 0.048, 0.036, 0.026);
 
     let octaves = select(5u, 7u, quality >= 0.75);
     let exp_boost = select(1.0, 1.22, exp_waves);
@@ -1023,41 +1023,168 @@ fn sample_water_waves(
     var slope = vec2<f32>(0.0);
     var height = 0.0;
     var weight_sum = 0.0;
-    var domain_warp = vec2<f32>(0.0);
+    var disp = vec2<f32>(0.0);
 
     for (var i = 0u; i < octaves; i = i + 1u) {
-        let d = dirs[i];
+        let fi = f32(i);
+        let ang = spread[i];
+        let ca = cos(ang);
+        let sa = sin(ang);
+        let d = vec2<f32>(wind_dir.x * ca - wind_dir.y * sa, wind_dir.x * sa + wind_dir.y * ca);
         let perp = vec2<f32>(-d.y, d.x);
         let f = freqs[i];
         // Relaxed distance anti-aliasing preserves mid-range choppy octaves while filtering far shimmer.
         let dist_aa = 1.0 / (1.0 + cam_dist * f * 0.0038);
         // Spatial wave-group envelope breaks infinite wave trains into localized choppy patches.
         let env_p = p_base * (f * 0.32)
-            + vec2<f32>(f32(i) * 11.3, f32(i) * 5.7)
+            + vec2<f32>(fi * 11.3, fi * 5.7)
             + perp * (time_sec * 0.18);
-        let group_env = 0.55 + 0.90 * q3_noise2(env_p);
-        let phase = dot(p + domain_warp, d) * f + time_sec * speeds[i] + f32(i) * 1.91;
+        let group_env = 0.50 + 1.0 * q3_noise2(env_p);
+        let warp_phase = dot(warp, vec2<f32>(cos(fi * 2.39), sin(fi * 2.39))) * 1.6;
+        let phase = dot(p_base + disp, d) * f - time_sec * speeds[i] + warp_phase + fi * 1.91;
         let s = sin(phase);
         let c = cos(phase);
 
         // Gently sharpened wave ridges (`u = 0.5 + 0.5*s`, `u^1.5`) look sculpted rather than sine-flat.
         let u = 0.5 + 0.5 * s;
-        let sharp = pow(max(u, 1e-4), 1.5);
-        let dsharp_du = 1.5 * pow(max(u, 1e-4), 0.5);
-        let a = amps[i] * dist_aa * exp_boost * group_env;
+        let su = sqrt(max(u, 1e-4));
+        let sharp = u * su;
+        let dsharp_du = 1.5 * su;
+        let gain = mix(1.0, chop_gain, min(fi / 3.0, 1.0));
+        let a = amps[i] * dist_aa * exp_boost * group_env * gain;
 
         let grad = c * dsharp_du * a;
         slope += d * grad;
         height += (sharp * 2.0 - 1.0) * a;
         weight_sum += a;
 
-        // Cross-directional curl + advective warp twists higher octaves organically across lower swells.
-        domain_warp += (d * (c * 14.0) + perp * (s * 16.0)) * dist_aa;
+        // Gerstner-style horizontal displacement: shorter octaves ride the orbital motion of longer
+        // swells. Scaled by wavelength so the next octave shifts by well under one radian.
+        disp += d * (c * 0.30 / f) * dist_aa;
     }
 
     let norm_h = clamp((height / max(weight_sum, 1e-4)) * 0.5 + 0.5, 0.0, 1.0);
     let crest = smoothstep(0.58, 0.96, norm_h);
     return Q3WaterWaveSample(slope * mix(0.78, 1.15, quality), norm_h, crest);
+}
+
+// Depth-contour shoaling swells. Wave fronts follow seabed depth isolines (which trace beaches and
+// rock outcrops) and roll toward shallow water over time, steepening and breaking into foam lines
+// as they reach land. `shore_dir` is the horizontal (Bevy XZ) uphill direction of the seabed and
+// `bed_slope` its gradient magnitude, both reconstructed from the depth prepass.
+struct Q3ShoreWaveSample {
+    // Normal tilt (`-grad h`), added to the surface normal like `Q3WaterWaveSample::slope`.
+    slope: vec2<f32>,
+    height: f32,
+    crest: f32,
+    // Breaking foam: sharp shoreward front with a decaying wash trailing seaward.
+    breaker: f32,
+    weight: f32,
+};
+
+fn sample_shore_waves(
+    world_xz: vec2<f32>,
+    time_sec: f32,
+    depth: f32,
+    shore_dir: vec2<f32>,
+    bed_slope: f32,
+    cam_dist: f32,
+) -> Q3ShoreWaveSample {
+    var out = Q3ShoreWaveSample(vec2<f32>(0.0), 0.5, 0.0, 0.0, 0.0);
+    let d = max(depth, 0.0);
+    let reach = 1.0 - smoothstep(70.0, 190.0, d);
+    // Steep rock faces get surge/contact foam instead of tightly packed contour rings.
+    let not_cliff = 1.0 - smoothstep(0.35, 1.1, bed_slope);
+    let dist_fade = 1.0 - smoothstep(1800.0, 3400.0, cam_dist);
+    let w = reach * not_cliff * dist_fade;
+    if w <= 1e-3 {
+        return out;
+    }
+
+    // Shallow-water dispersion (`c = sqrt(g*d)`): phase advances with sqrt(depth), so wavelength
+    // shortens and crests bunch up as they approach the beach. Increasing time moves constant phase
+    // toward smaller depth, i.e. toward land.
+    let omega = 1.12;
+    let k_depth = 3.1;
+    let sq = sqrt(d + 2.0);
+    // Low-frequency jitter breaks perfect contour rings into irregular crest segments.
+    let jitter = (q3_noise2(world_xz * 0.0058 + vec2<f32>(7.1, 3.9)) - 0.5) * 3.4
+        + (q3_noise2(world_xz * 0.019 + vec2<f32>(time_sec * 0.03, 12.7)) - 0.5) * 0.9;
+    let phase = omega * time_sec + k_depth * sq + jitter;
+
+    // Wave sets (groups of larger breakers) and alongshore regional variation.
+    let sets = 0.5 + 0.5 * sin(phase * 0.21 + 1.3 + q3_noise2(world_xz * 0.0031 + vec2<f32>(17.0)) * 3.0);
+    let region = q3_noise2(world_xz * 0.0042 + vec2<f32>(51.3, 8.7));
+    let amp = w * mix(0.40, 1.0, sets) * mix(0.55, 1.0, region);
+
+    // Crests sharpen as they shoal.
+    let shallow = 1.0 - smoothstep(6.0, 70.0, d);
+    let sharpness = mix(1.6, 3.2, shallow);
+    let s = sin(phase);
+    let c = cos(phase);
+    let u = max(0.5 + 0.5 * s, 1e-4);
+    let h = pow(u, sharpness);
+    let dh = sharpness * pow(u, sharpness - 1.0) * 0.5 * c;
+
+    // grad(phase) = -g * shore_dir, so -grad(h) = dh * g * shore_dir.
+    let g = min(k_depth * bed_slope / (2.0 * sq), 0.14);
+    let strength = clamp(g * 3.2, 0.05, 0.32) * amp;
+    out.slope = shore_dir * (dh * strength);
+    out.height = h;
+    out.crest = smoothstep(0.55, 0.92, h) * amp;
+
+    // Seconds since the crest passed this point (0 at the crest, rising seaward behind it).
+    let since_crest = fract((phase - 1.5707963) * 0.15915494);
+    let wash = exp(-since_crest * 4.5) * (1.0 - smoothstep(0.97, 1.0, since_crest));
+    let surf_zone = smoothstep(0.8, 4.0, d) * (1.0 - smoothstep(14.0, 52.0, d));
+    out.breaker = wash * surf_zone * amp;
+    out.weight = amp;
+    return out;
+}
+
+// Reconstructs the seabed point behind a screen pixel from the depth prepass, clamped to the
+// water plane so rocks/piers poking through the surface read as zero-depth shoreline.
+// `w = 0` when the pixel has no depth (sky / far plane).
+@if(!PREPASS_PIPELINE && DEPTH_PREPASS)
+fn q3_water_floor_point(frag: vec2<f32>, water_y: f32) -> vec4<f32> {
+    let vp_size = max(view.viewport.zw, vec2<f32>(1.0));
+    let f = clamp(frag, view.viewport.xy + vec2<f32>(0.5), view.viewport.xy + vp_size - vec2<f32>(0.5));
+    let ndc = prepass_depth(vec4<f32>(f, 0.0, 0.0), 0u);
+    if ndc <= 1e-6 {
+        return vec4<f32>(0.0);
+    }
+    let uv = (f - view.viewport.xy) / vp_size;
+    let p = position_ndc_to_world(vec3<f32>(uv_to_ndc(uv), ndc));
+    return vec4<f32>(p.x, min(p.y, water_y), p.z, 1.0);
+}
+
+// Seabed uphill direction (xy, Bevy XZ) and gradient magnitude (z) from central differences of
+// the depth prepass around `frag`; `w = 0` when any tap is invalid.
+@if(!PREPASS_PIPELINE && DEPTH_PREPASS)
+fn q3_water_shore_gradient(frag: vec2<f32>, water_y: f32) -> vec4<f32> {
+    let k = 3.0;
+    let l = q3_water_floor_point(frag - vec2<f32>(k, 0.0), water_y);
+    let r = q3_water_floor_point(frag + vec2<f32>(k, 0.0), water_y);
+    let dn = q3_water_floor_point(frag - vec2<f32>(0.0, k), water_y);
+    let up = q3_water_floor_point(frag + vec2<f32>(0.0, k), water_y);
+    if l.w * r.w * dn.w * up.w < 0.5 {
+        return vec4<f32>(0.0);
+    }
+    var n = cross(up.xyz - dn.xyz, r.xyz - l.xyz);
+    if n.y < 0.0 {
+        n = -n;
+    }
+    let n_len = length(n);
+    if n_len < 1e-4 || n.y < 0.05 * n_len {
+        return vec4<f32>(0.0);
+    }
+    // Floor height gradient = -(n.x, n.z) / n.y; uphill (shoreward) follows it.
+    let grad_h = -n.xz / n.y;
+    let g_len = length(grad_h);
+    if g_len < 1e-3 {
+        return vec4<f32>(0.0);
+    }
+    return vec4<f32>(grad_h / g_len, g_len, 1.0);
 }
 
 // 3-octave rotated value-noise FBM for organic lacy shoreline foam & caustic warp.
@@ -1589,6 +1716,23 @@ fn q3_local_baked_light(
     return vec3<f32>(-1.0);
 }
 
+// #188 / #10 Local outdoor sky IBL weight in [0, 1] using a pre-fetched `SkyCeilingMap` shelter
+// factor so each fragment only samples the ceiling map once.
+fn q3_ibl_local_weight_with_shelter(
+    lightmap_light: vec3<f32>,
+    vcol: vec3<f32>,
+    shelter: f32,
+    lg_override: vec3<f32>,
+) -> f32 {
+    let baked = q3_local_baked_light(lightmap_light, vcol, lg_override);
+    var lum_w = 1.0;
+    if baked.x >= 0.0 {
+        let lum = dot(max(baked, vec3<f32>(0.0)), vec3<f32>(0.2126, 0.7152, 0.0722));
+        lum_w = smoothstep(0.01, 0.35, lum);
+    }
+    return lum_w * shelter;
+}
+
 // #188 / #10 Local outdoor sky IBL weight in [0, 1] combining local baked light luminance AND
 // `SkyCeilingMap` shelter masking so metallic surfaces inside bunkers/tunnels never leak bright
 // outdoor sky reflections (even when near indoor bunker lamps).
@@ -1600,13 +1744,12 @@ fn q3_ibl_local_weight(
     world_normal: vec3<f32>,
     lg_override: vec3<f32>,
 ) -> f32 {
-    let baked = q3_local_baked_light(lightmap_light, vcol, lg_override);
-    var lum_w = 1.0;
-    if baked.x >= 0.0 {
-        let lum = dot(max(baked, vec3<f32>(0.0)), vec3<f32>(0.2126, 0.7152, 0.0722));
-        lum_w = smoothstep(0.01, 0.35, lum);
-    }
-    return lum_w * q3_ibl_shelter_factor(world_pos, world_normal);
+    return q3_ibl_local_weight_with_shelter(
+        lightmap_light,
+        vcol,
+        q3_ibl_shelter_factor(world_pos, world_normal),
+        lg_override,
+    );
 }
 
 // #10 Low-frequency sheltered interior reflection probe bounce specular (post-exposure linear).
@@ -2054,11 +2197,11 @@ fn fragment(
     // model shaders (e.g. `churchill_flat`, `mg42turret`, `blitz_sd_windows` envmap + diffuse
     // coat) must inherit that same entity lightgrid tint so Stage 1 does not wipe it out (#317).
     let is_dyn_model = ((*q3).exp_info.z & Q3_META_IS_DYNAMIC_MODEL) != 0u;
-@if(BINDLESS)
-    let dyn_tint = pbr_bindings::material_array[material_indices[q3_slot].material].base_color.rgb;
-@else
-    let dyn_tint = pbr_bindings::material.base_color.rgb;
     if (*q3).light_params.y > 0.5 {
+@if(BINDLESS)
+        let dyn_tint = pbr_bindings::material_array[material_indices[q3_slot].material].base_color.rgb;
+@else
+        let dyn_tint = pbr_bindings::material.base_color.rgb;
         if ((*q3).layers[0].modes.z & Q3_LAYER_ACTIVE) != 0u {
             var s0 = q3_layer_src((*q3).layers[0], (*q3).stage_ext[1], texel0, vcol, q3_layer_color(0u, time_sec), pos_et, n_et, ent_rgba);
             if is_dyn_model && ((*q3).layers[0].modes.z & Q3_LAYER_POST_LIGHT) == 0u && ((*q3).stage_ext[1].modes.x & Q3_EXT_POST_BLEND) == 0u {
@@ -2131,12 +2274,13 @@ fn fragment(
     let is_pbr_lit = (pbr_input.material.flags & pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u
         && !et_gamma_light;
     var ibl_w = 1.0;
+    var cached_shelter = -1.0;
     if exp_flags != 0u {
         // #192 / #18 Smooth triplanar world-space micro-detail: screen-space derivative AA +
         // multi-octave distance rolloff keep point-blank bark/rock/wall/snow surfaces crisp
         // without UV stretching or mid/far-field shimmer.
         let mat_realism = (exp_flags & Q3_EXP_MATERIAL_REALISM) != 0u;
-        let md_max_dist = select(288.0, 760.0, mat_realism);
+        let md_max_dist = 760.0;
         if (exp_flags & Q3_EXP_MICRO_DETAIL) != 0u && cam_dist < md_max_dist {
             let base_fade = 1.0 - smoothstep(md_max_dist * 0.35, md_max_dist, cam_dist);
             let med_fade = (1.0 - smoothstep(md_max_dist * 0.28, md_max_dist * 0.78, cam_dist))
@@ -2205,17 +2349,18 @@ fn fragment(
             }
         }
 
-        // #194 Weather-driven surface wetness / raindrop ripples & snow frost glint via SkyCeilingMap.
-        if (exp_flags & (Q3_EXP_WEATHER_RAIN | Q3_EXP_WEATHER_SNOW)) != 0u
+        // #194 Weather-driven surface wetness / raindrop ripples via SkyCeilingMap.
+        // Check upward orientation BEFORE sampling the ceiling texture to skip vertical walls & ceilings.
+        if (exp_flags & Q3_EXP_WEATHER_RAIN) != 0u
             && ((*q3).flags & (Q3_FLAG_IS_WATER | Q3_FLAG_IS_GLASS | Q3_FLAG_FULLBRIGHT)) == 0u
         {
-            let ceiling_sample = q3_sample_ceiling(in.world_position.xz);
-            // CPU reference: `weather_surface_exposed` / `WEATHER_EXPOSURE_MARGIN` (visual_lab/materials.rs).
-            let exposed = ceiling_sample.g < 0.5 || in.world_position.y >= ceiling_sample.r - 12.0;
             let up_mask = smoothstep(0.58, 0.85, pbr_input.N.y);
-            if exposed && up_mask > 0.01 {
-                let w_amt = up_mask * clamp((*q3).exp_params.z, 0.0, 1.0);
-                if (exp_flags & Q3_EXP_WEATHER_RAIN) != 0u {
+            if up_mask > 0.01 {
+                let ceiling_sample = q3_sample_ceiling(in.world_position.xz);
+                // CPU reference: `weather_surface_exposed` / `WEATHER_EXPOSURE_MARGIN` (visual_lab/materials.rs).
+                let exposed = ceiling_sample.g < 0.5 || in.world_position.y >= ceiling_sample.r - 12.0;
+                if exposed {
+                    let w_amt = up_mask * clamp((*q3).exp_params.z, 0.0, 1.0);
                     // Darken wet stone/dirt up to 16%; lower roughness to wet sheen and add
                     // ripple normals on PBR-lit surfaces only (#347).
                     pbr_input.material.base_color = vec4<f32>(
@@ -2239,23 +2384,6 @@ fn fragment(
                         pbr_input.N = q3_safe_normalize(
                             vec3<f32>(pbr_input.N.x + rip.x, pbr_input.N.y, pbr_input.N.z + rip.y),
                             pbr_input.N,
-                        );
-                    }
-                } else if (exp_flags & Q3_EXP_WEATHER_SNOW) != 0u {
-                    // Subtle view-dependent ice/frost sparkle glint on exposed upward surfaces.
-                    let sparkle_cell = floor(in.world_position.xyz * 1.45);
-                    let sparkle_rnd = q3_hash31(sparkle_cell);
-                    let view_phase = fract(dot(pbr_input.V, vec3<f32>(17.3, 31.7, 13.9)) + sparkle_rnd * 9.0);
-                    let glint = select(0.0, 1.0, sparkle_rnd > 0.94 && view_phase > 0.88) * w_amt * (1.0 - smoothstep(140.0, 460.0, cam_dist));
-                    pbr_input.material.emissive = vec4<f32>(
-                        pbr_input.material.emissive.rgb + vec3<f32>(0.65, 0.78, 0.95) * glint * 0.55,
-                        pbr_input.material.emissive.a,
-                    );
-                    if is_pbr_lit {
-                        pbr_input.material.perceptual_roughness = mix(
-                            pbr_input.material.perceptual_roughness,
-                            0.42,
-                            w_amt * 0.35,
                         );
                     }
                 }
@@ -2350,11 +2478,11 @@ fn fragment(
         }
 
         if (exp_flags & Q3_EXP_IBL) != 0u && (is_pbr_lit || ((*q3).flags & Q3_FLAG_IS_WATER) != 0u) {
-            ibl_w = q3_ibl_local_weight(
+            cached_shelter = q3_ibl_shelter_factor(in.world_position.xyz, pbr_input.world_normal);
+            ibl_w = q3_ibl_local_weight_with_shelter(
                 pbr_input.lightmap_light,
                 vcol.rgb,
-                in.world_position.xyz,
-                pbr_input.world_normal,
+                cached_shelter,
                 vec3<f32>(-1.0),
             );
         }
@@ -2402,12 +2530,43 @@ fn fragment(
     var water_has_exact_depth = false;
     var water_scene_ndc = 0.0;
     var water_view_z = 64.0;
+    var water_shore_breaker = 0.0;
 
     if ((*q3).flags & Q3_FLAG_IS_WATER) != 0u {
         pbr_input.material.specular_transmission = 0.0;
         let water_quality = (*q3).runtime.z;
         if water_quality > 0.05 {
             water_horiz_mask = smoothstep(0.35, 0.75, abs(in.world_normal.y));
+            let is_ocean_layer = ((*q3).flags & Q3_FLAG_LAYER_COVERAGE) != 0u;
+
+            // Exact optical and vertical water depth from DepthPrepass when available (resolved
+            // before waves so depth-contour shore swells can roll toward land).
+            var shore_grad = vec4<f32>(0.0);
+@if(!PREPASS_PIPELINE) {
+@if(DEPTH_PREPASS) {
+            water_has_exact_depth = true;
+            water_scene_ndc = prepass_depth(in.position, 0u);
+            if in.position.z > 1e-6 {
+                water_view_z = abs(depth_ndc_to_view_z(in.position.z));
+            }
+            if water_scene_ndc > 1e-6 && in.position.z > 1e-6 {
+                let scene_z = abs(depth_ndc_to_view_z(water_scene_ndc));
+                water_depth_units = max(scene_z - water_view_z, 0.0);
+                let vp_uv_here = (in.position.xy - view.viewport.xy) / max(view.viewport.zw, vec2<f32>(1.0));
+                let floor_here = position_ndc_to_world(vec3<f32>(uv_to_ndc(vp_uv_here), water_scene_ndc));
+                water_vert_depth = max(in.world_position.y - floor_here.y, 0.0);
+                if water_vert_depth < 190.0 && water_horiz_mask > 0.25 && in.world_normal.y > 0.0
+                    && cam_dist < 3400.0
+                {
+                    shore_grad = q3_water_shore_gradient(in.position.xy, in.world_position.y);
+                }
+            } else {
+                water_depth_units = 2048.0;
+                water_vert_depth = 2048.0;
+            }
+}
+}
+
             let ws = sample_water_waves(
                 in.world_position.xz,
                 time_sec,
@@ -2415,10 +2574,27 @@ fn fragment(
                 cam_dist,
                 (*q3).tc_mod_a.xy,
                 (exp_flags & Q3_EXP_WATER_WAVES) != 0u,
+                is_ocean_layer,
             );
             var ripple = ws.slope * water_horiz_mask;
             water_wave_height = ws.height;
             water_wave_crest = ws.crest * water_horiz_mask;
+
+            if shore_grad.w > 0.5 {
+                let sw = sample_shore_waves(
+                    in.world_position.xz,
+                    time_sec,
+                    water_vert_depth,
+                    shore_grad.xy,
+                    shore_grad.z,
+                    cam_dist,
+                );
+                // Shallow, sheltered water calms the open-sea chop as shoreward swells take over.
+                ripple = ripple * (1.0 - 0.5 * sw.weight) + sw.slope * water_horiz_mask;
+                water_wave_height = mix(water_wave_height, sw.height, sw.weight * 0.5);
+                water_wave_crest = max(water_wave_crest, sw.crest * water_horiz_mask);
+                water_shore_breaker = sw.breaker * water_horiz_mask;
+            }
 
             // Raindrop concentric ripple rings on exposed water during rain maps (e.g. Radar).
             if (exp_flags & Q3_EXP_WEATHER_RAIN) != 0u && water_horiz_mask > 0.25 && cam_dist < 900.0 {
@@ -2450,35 +2626,18 @@ fn fragment(
             );
             pbr_input.material.reflectance = vec3<f32>(0.36);
 
-            // Exact optical and vertical water depth from DepthPrepass when available.
-            water_depth_units = (1.0 - n_dot_v) * 72.0 + 12.0;
-            water_vert_depth = water_depth_units;
-@if(!PREPASS_PIPELINE) {
-@if(DEPTH_PREPASS) {
-            water_has_exact_depth = true;
-            water_scene_ndc = prepass_depth(in.position, 0u);
-            if in.position.z > 1e-6 {
-                water_view_z = abs(depth_ndc_to_view_z(in.position.z));
+            // View-angle depth estimate when the depth prepass is unavailable.
+            if !water_has_exact_depth {
+                water_depth_units = (1.0 - n_dot_v) * 72.0 + 12.0;
+                water_vert_depth = water_depth_units;
             }
-            if water_scene_ndc > 1e-6 && in.position.z > 1e-6 {
-                let scene_z = abs(depth_ndc_to_view_z(water_scene_ndc));
-                water_depth_units = max(scene_z - water_view_z, 0.0);
-                let vp_uv_here = (in.position.xy - view.viewport.xy) / max(view.viewport.zw, vec2<f32>(1.0));
-                let floor_here = position_ndc_to_world(vec3<f32>(uv_to_ndc(vp_uv_here), water_scene_ndc));
-                water_vert_depth = max(in.world_position.y - floor_here.y, 0.0);
-            } else {
-                water_depth_units = 2048.0;
-                water_vert_depth = 2048.0;
-            }
-}
-}
 
 @if(!PREPASS_PIPELINE && VIEW_TRANSMISSION_TEXTURE) {
             water_hq_active = true;
             // Compute SSR before `apply_pbr_lighting` so `specular_occlusion` can attenuate
             // IBL cubemap reflections wherever screen-space geometry is reflected cleanly.
 @if(DEPTH_PREPASS) {
-            if water_horiz_mask > 0.2 && pbr_input.N.y > 0.0 && (water_quality >= 0.85 || (exp_flags & Q3_EXP_WATER_DEPTH) != 0u) {
+            if water_horiz_mask > 0.2 && pbr_input.N.y > 0.0 && (exp_flags & Q3_EXP_WATER_SSR) != 0u {
                 let full_size = vec2<f32>(textureDimensions(view_transmission_texture));
                 var refl_dir = reflect(-pbr_input.V, pbr_input.N);
                 refl_dir.y = max(refl_dir.y, 0.015);
@@ -2547,7 +2706,8 @@ fn fragment(
                 let contact_width = mix(2.5, 8.0, foam_macro);
                 let contact_mask = (1.0 - smoothstep(0.4, contact_width, shore_depth)) * smoothstep(0.36, 0.72, lacy);
                 let meniscus = (1.0 - smoothstep(0.2, 3.5, shore_depth)) * smoothstep(0.28, 0.62, foam_detail);
-                let shore_foam = clamp((contact_mask * 0.58 + meniscus * 0.30) * water_horiz_mask, 0.0, 0.54);
+                let breaker_foam = water_shore_breaker * smoothstep(0.30, 0.62, lacy);
+                let shore_foam = clamp((contact_mask * 0.58 + meniscus * 0.30) * water_horiz_mask + breaker_foam * 0.45, 0.0, 0.54);
                 tinted = mix(tinted, vec3<f32>(0.68, 0.74, 0.80), shore_foam * 0.55);
                 water_alpha = clamp(water_alpha + shore_foam * 0.26, 0.0, 0.98) * smoothstep(0.0, 2.0, shore_depth);
             }
@@ -2659,16 +2819,20 @@ fn fragment(
         // outdoor sky reflections inside bunkers/tunnels and crossfades to warm/cool interior bounce.
         if is_pbr_lit && (exp_flags & Q3_EXP_IBL) != 0u {
             if lg_local_baked.x >= 0.0 {
-                ibl_w = q3_ibl_local_weight(
+                if cached_shelter < 0.0 {
+                    cached_shelter = q3_ibl_shelter_factor(in.world_position.xyz, pbr_input.world_normal);
+                }
+                ibl_w = q3_ibl_local_weight_with_shelter(
                     pbr_input.lightmap_light,
                     vcol.rgb,
-                    in.world_position.xyz,
-                    pbr_input.world_normal,
+                    cached_shelter,
                     lg_local_baked,
                 );
             }
             pbr_input.specular_occlusion = base_spec_occ * ibl_w;
-            if ((*q3).flags & Q3_FLAG_IS_WATER) == 0u {
+            if ((*q3).flags & Q3_FLAG_IS_WATER) == 0u
+                && (pbr_input.material.metallic > 0.05 || pbr_input.material.perceptual_roughness < 0.55)
+            {
                 let local_baked = q3_local_baked_light(
                     pbr_input.lightmap_light,
                     vcol.rgb,
@@ -2769,7 +2933,16 @@ fn fragment(
         && ((*q3).exp_info.w & Q3_DELUXE_ACTIVE) != 0u
     {
         let deluxe = q3_sample_deluxemap(uv_lm, in.instance_index);
-        let deluxe_d = clamp(deluxe.a, 0.0, 1.0);
+        var deluxe_d = clamp(deluxe.a, 0.0, 1.0);
+        // When real-time Hybrid CSM Sun is active outdoors, fade out deluxemap relief/specular so
+        // sunlit outdoor walls are not double-lit on top of Bevy's CSM sun.
+        if (exp_flags & Q3_EXP_HYBRID_SUN) != 0u && (*q3).exp_sun_dir.w > 0.5 {
+            if cached_shelter < 0.0 {
+                cached_shelter = q3_ibl_shelter_factor(in.world_position.xyz, pbr_input.world_normal);
+            }
+            let h = clamp((*q3).base_tc_offset.z, 0.0, 1.0);
+            deluxe_d *= clamp(1.0 - cached_shelter * h, 0.0, 1.0);
+        }
         if deluxe_d > 1e-4 {
             let n_geom = q3_safe_normalize(pbr_input.world_normal, vec3<f32>(0.0, 1.0, 0.0));
             let n_detail = q3_safe_normalize(pbr_input.N, n_geom);
@@ -2782,19 +2955,21 @@ fn fragment(
                 d_mod = clamp(1.0 + (d_mod - 1.0) * 1.55, 0.38, 1.85);
             }
             pbr_input.lightmap_light = base_lm * d_mod;
-            let view_dir = q3_safe_normalize(pbr_input.V, n_detail);
-            let spec_boost = select(1.0, 1.45, (exp_flags & Q3_EXP_MATERIAL_REALISM) != 0u);
-            deluxe_spec = q3_deluxemap_ggx_specular(
-                n_detail,
-                view_dir,
-                light_dir,
-                base_lm,
-                deluxe_d,
-                pbr_input.material.perceptual_roughness,
-                pbr_input.material.metallic,
-                pbr_input.material.base_color.rgb,
-                pbr_input.material.reflectance,
-            ) * (base_spec_occ * spec_boost);
+            if pbr_input.material.metallic > 0.05 || pbr_input.material.perceptual_roughness < 0.75 {
+                let view_dir = q3_safe_normalize(pbr_input.V, n_detail);
+                let spec_boost = select(1.0, 1.45, (exp_flags & Q3_EXP_MATERIAL_REALISM) != 0u);
+                deluxe_spec = q3_deluxemap_ggx_specular(
+                    n_detail,
+                    view_dir,
+                    light_dir,
+                    base_lm,
+                    deluxe_d,
+                    pbr_input.material.perceptual_roughness,
+                    pbr_input.material.metallic,
+                    pbr_input.material.base_color.rgb,
+                    pbr_input.material.reflectance,
+                ) * (base_spec_occ * spec_boost);
+            }
         }
     }
 }
@@ -2826,7 +3001,10 @@ fn fragment(
         && (*q3).exp_sun_dir.w > 0.5
     {
         let h = clamp((*q3).base_tc_offset.z, 0.0, 1.0);
-        let outdoor = q3_ibl_shelter_factor(in.world_position.xyz, pbr_input.world_normal);
+        if cached_shelter < 0.0 {
+            cached_shelter = q3_ibl_shelter_factor(in.world_position.xyz, pbr_input.world_normal);
+        }
+        let outdoor = cached_shelter;
         let n_geom = q3_safe_normalize(pbr_input.world_normal, vec3<f32>(0.0, 1.0, 0.0));
         let sun_facing = clamp(dot(n_geom, (*q3).exp_sun_dir.xyz), 0.0, 1.0);
         // Keep ~74% indirect bounce in shaded walls for rich readable shadows while attenuating
@@ -3090,30 +3268,40 @@ fn fragment(
         var water_foam_col = vec3<f32>(0.0);
         if water_has_exact_depth && water_horiz_mask > 0.25 && pbr_input.N.y > 0.0 {
             let shore_depth = min(water_depth_units, water_vert_depth * 1.25);
-            let f_warp = vec2<f32>(
-                q3_water_fbm(in.world_position.xz * 0.028 + vec2<f32>(time_sec * 0.07, -time_sec * 0.05)) - 0.5,
-                q3_water_fbm(in.world_position.xz * 0.028 + vec2<f32>(11.4 - time_sec * 0.06, 6.2 + time_sec * 0.08)) - 0.5,
-            ) * 10.0;
-            let fp = in.world_position.xz + f_warp;
-            let foam_macro = q3_water_fbm(fp * 0.045 + vec2<f32>(time_sec * 0.11, -time_sec * 0.09));
-            let foam_detail = q3_water_fbm(fp * 0.17 - vec2<f32>(time_sec * 0.16, time_sec * 0.13));
-            let lacy = foam_macro * 0.52 + foam_detail * 0.48;
+            // Skip 4x 3-octave FBM foam (48 noise hashes) on deep open ocean away from wave crests.
+            if shore_depth < 14.0 || water_shore_breaker > 0.01 || (is_layered_ocean && water_wave_crest > 0.05) {
+                let f_warp = vec2<f32>(
+                    q3_water_fbm(in.world_position.xz * 0.028 + vec2<f32>(time_sec * 0.07, -time_sec * 0.05)) - 0.5,
+                    q3_water_fbm(in.world_position.xz * 0.028 + vec2<f32>(11.4 - time_sec * 0.06, 6.2 + time_sec * 0.08)) - 0.5,
+                ) * 10.0;
+                let fp = in.world_position.xz + f_warp;
+                let foam_macro = q3_water_fbm(fp * 0.045 + vec2<f32>(time_sec * 0.11, -time_sec * 0.09));
+                let foam_detail = q3_water_fbm(fp * 0.17 - vec2<f32>(time_sec * 0.16, time_sec * 0.13));
+                let lacy = foam_macro * 0.52 + foam_detail * 0.48;
 
-            let contact_width = mix(3.5, 11.0, foam_macro);
-            let contact_mask = (1.0 - smoothstep(0.4, contact_width, shore_depth))
-                * smoothstep(0.32, 0.68, lacy);
-            let meniscus = (1.0 - smoothstep(0.2, 4.0, shore_depth))
-                * smoothstep(0.26, 0.60, foam_detail);
-            let crest_foam = select(
-                0.0,
-                water_wave_crest * smoothstep(0.58, 0.86, lacy) * 0.24,
-                is_layered_ocean,
-            );
+                // Contact foam surges up the beach/rocks as each shoreward swell arrives.
+                let contact_width = mix(3.5, 11.0, foam_macro) * mix(0.70, 1.45, water_wave_height);
+                let contact_mask = (1.0 - smoothstep(0.4, contact_width, shore_depth))
+                    * smoothstep(0.32, 0.68, lacy);
+                // Rolling breaker foam lines: crisp shoreward front, lacy wash trailing seaward.
+                let breaker_foam = water_shore_breaker * smoothstep(0.30, 0.62, lacy);
+                let meniscus = (1.0 - smoothstep(0.2, 4.0, shore_depth))
+                    * smoothstep(0.26, 0.60, foam_detail);
+                let crest_foam = select(
+                    0.0,
+                    water_wave_crest * smoothstep(0.58, 0.86, lacy) * 0.24,
+                    is_layered_ocean,
+                );
 
-            water_foam_amt = clamp((contact_mask * 0.72 + meniscus * 0.36 + crest_foam) * water_horiz_mask, 0.0, 0.72);
-            water_foam_col = vec3<f32>(0.82, 0.88, 0.92)
-                * clamp(illum * 0.85, vec3<f32>(0.14), vec3<f32>(0.58));
-            col = mix(col, water_foam_col, water_foam_amt);
+                water_foam_amt = clamp(
+                    (contact_mask * 0.72 + meniscus * 0.36 + crest_foam) * water_horiz_mask + breaker_foam * 0.62,
+                    0.0,
+                    0.72,
+                );
+                water_foam_col = vec3<f32>(0.82, 0.88, 0.92)
+                    * clamp(illum * 0.85, vec3<f32>(0.14), vec3<f32>(0.58));
+                col = mix(col, water_foam_col, water_foam_amt);
+            }
         }
 
         // Optional water diagnostic view (`fog_info.w`: 1 = body, 2 = reflection, 3 = depth, 4 = foam).
@@ -3168,7 +3356,7 @@ fn fragment(
     {
         let aerial_s = clamp((*q3).base_tc_offset.w, 0.0, 1.0);
         let to_frag = in.world_position.xyz - view.world_position;
-        let dist = length(to_frag);
+        let dist = cam_dist;
         // Keep foreground (< 420u) 100% tack-sharp and haze-free; separate mid-ground bunkers
         // and distant alpine peaks with subtle cool-blue Rayleigh + restrained warm Mie glow.
         if dist > 420.0 && aerial_s > 0.001 {

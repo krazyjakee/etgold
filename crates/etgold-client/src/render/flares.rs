@@ -754,9 +754,14 @@ pub fn update_flares_system(
         } else if facing > 0.0 {
             let world_vis = match (collision.clip.as_ref(), last_trace) {
                 (None, _) => 1.0,
-                // Reuse the cached static-world occlusion trace while the eye stays within 2 units
-                // (avoids firing up to 6 `ClipMap::box_trace`s per flare on every micro-step).
-                (Some(_), Some((at, vis))) if at.distance_squared(eye) < 4.0 => vis,
+                // Reuse the cached static-world occlusion trace while the eye stays within 8u
+                // (or 16u when already occluded) to avoid firing up to 6 `ClipMap::box_trace`s
+                // per flare on every frame while running.
+                (Some(_), Some((at, vis)))
+                    if at.distance_squared(eye) < if vis <= 0.0 { 256.0 } else { 64.0 } =>
+                {
+                    vis
+                }
                 (Some(clip), _) => {
                     let vis = flare_visibility_fraction(clip, eye, source);
                     last_trace = Some((eye, vis));

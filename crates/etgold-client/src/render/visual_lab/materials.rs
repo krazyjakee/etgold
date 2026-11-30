@@ -13,8 +13,8 @@ use crate::render::lighting::sun_base_illuminance_from_intensity;
 use crate::render::material::{
     Q3_EXP_AERIAL_PERSPECTIVE, Q3_EXP_FOLIAGE_BACKLIGHT, Q3_EXP_HYBRID_SUN, Q3_EXP_IBL,
     Q3_EXP_LIGHTMAP_AO, Q3_EXP_MATERIAL_REALISM, Q3_EXP_MICRO_DETAIL, Q3_EXP_POM,
-    Q3_EXP_UNDERWATER_CAUSTICS, Q3_EXP_WATER_DEPTH, Q3_EXP_WATER_WAVES, Q3_EXP_WEATHER_RAIN,
-    Q3_EXP_WEATHER_SNOW, Q3_FLAG_IS_WATER, Q3_META_ALLOW_FOLIAGE_BACKLIGHT,
+    Q3_EXP_UNDERWATER_CAUSTICS, Q3_EXP_WATER_DEPTH, Q3_EXP_WATER_SSR, Q3_EXP_WATER_WAVES,
+    Q3_EXP_WEATHER_RAIN, Q3_EXP_WEATHER_SNOW, Q3_FLAG_IS_WATER, Q3_META_ALLOW_FOLIAGE_BACKLIGHT,
     Q3_META_ALLOW_MICRO_DETAIL, Q3_META_ALLOW_POM, Q3_META_BAKED_METAL, Q3EnhancedMaterial,
 };
 use crate::render::presets::{RenderSettings, VisualPreset};
@@ -37,7 +37,8 @@ pub const VISUAL_LAB_SYNC_EXP_FLAGS: u32 = Q3_EXP_IBL
     | Q3_EXP_LIGHTMAP_AO
     | Q3_EXP_HYBRID_SUN
     | Q3_EXP_MATERIAL_REALISM
-    | Q3_EXP_AERIAL_PERSPECTIVE;
+    | Q3_EXP_AERIAL_PERSPECTIVE
+    | Q3_EXP_WATER_SSR;
 
 /// State remembered by [`sync_visual_lab_materials_system`] between runs.
 #[derive(Debug, Default)]
@@ -60,8 +61,9 @@ struct VisualLabMaterialSyncKey {
     preset: VisualPreset,
     water_fx: bool,
     weather_kind: WeatherKind,
-    weather_intensity_bits: u32,
-    weather_wind_bits: [u32; 3],
+    /// Quantized to 0.1 steps so continuous weather gust ramps do not re-upload every material
+    /// in the map every frame.
+    weather_intensity_tenths: u32,
     underwater: bool,
     water_fog_bits: [u32; 4],
     ceiling_valid: bool,
@@ -306,12 +308,13 @@ pub fn sync_visual_lab_materials_system(
         ) > 0;
     }
     let w_kind = weather.as_ref().map_or(WeatherKind::None, |w| w.kind);
-    let w_intensity = weather
-        .as_ref()
-        .map_or(1.0, |w| w.intensity.clamp(0.0, 2.0));
-    let w_wind = weather
-        .as_ref()
-        .map_or(Vec3::new(18.0, 0.0, 8.0), |w| w.wind);
+    let weather_intensity_tenths = weather.as_ref().map_or(10u32, |w| {
+        (w.intensity.clamp(0.0, 2.0) * 10.0).round() as u32
+    });
+    let w_intensity = weather_intensity_tenths as f32 * 0.1;
+    // `q3_enhanced.wgsl` only consumes `exp_wind.w` (water fog density); keep `.xyz` constant so
+    // per-frame wind gusts never force full-map material uniform re-uploads.
+    let w_wind = Vec3::ZERO;
     // #196 Water depth / underwater FX follow `r_waterQuality`: Classic water (`0`) gets neither.
     let water_fx = settings.water_quality() > 0.05;
     let (water_fog_rgb, water_fog_density) = fog_state
@@ -347,8 +350,7 @@ pub fn sync_visual_lab_materials_system(
         preset: settings.preset,
         water_fx,
         weather_kind: w_kind,
-        weather_intensity_bits: w_intensity.to_bits(),
-        weather_wind_bits: vec3_bits(w_wind),
+        weather_intensity_tenths,
         underwater: fog_state.underwater,
         water_fog_bits: vec4_bits(water_fog_vec),
         ceiling_valid: runtime.ceiling_valid,
@@ -486,6 +488,9 @@ pub fn sync_visual_lab_materials_system(
         }
         if eff.water_depth && water_fx && (base_flags & Q3_FLAG_IS_WATER) != 0 {
             exp_flags |= Q3_EXP_WATER_DEPTH;
+        }
+        if eff.ssr && water_fx && (base_flags & Q3_FLAG_IS_WATER) != 0 {
+            exp_flags |= Q3_EXP_WATER_SSR;
         }
         if eff.water_waves && water_fx && (base_flags & Q3_FLAG_IS_WATER) != 0 {
             exp_flags |= Q3_EXP_WATER_WAVES;

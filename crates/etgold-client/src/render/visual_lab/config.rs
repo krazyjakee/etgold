@@ -37,27 +37,27 @@ pub const VISUAL_LAB_CVARS: &[(&str, &str)] = &[
     // #192 / #13 World-space procedural micro-detail (graduated into ET Gold)
     ("r_expMicroDetail", "1"),
     ("r_expMicroDetailStrength", "0.45"),
-    // #193 / #15 / #13 Multi-scale normals (graduated) & POM (experimental opt-in)
-    ("r_expMultiScaleNormals", "1"),
-    ("r_expPom", "1"),
-    // #194 / #13 SkyCeilingMap weather wetness / snow glint (graduated into ET Gold)
+    // #193 Multi-scale height pre-bake & POM (deprecated opt-in; procedural 512px normals stay active)
+    ("r_expMultiScaleNormals", "0"),
+    ("r_expPom", "0"),
+    // #194 / #13 SkyCeilingMap weather wetness/ripples (graduated into ET Gold)
     ("r_expWeatherSurfaces", "1"),
-    // #195 / #13 Foliage wind sway & backlight (graduated into ET Gold)
-    ("r_expFoliage", "1"),
+    // #195 CPU foliage wind sway & backlight (deprecated opt-in)
+    ("r_expFoliage", "0"),
     // #196 Depth-aware water & underwater caustics/ripple (experimental opt-in)
     ("r_expWaterDepth", "0"),
     ("r_expUnderwaterFx", "0"),
     // #197 Screen-space reflections (experimental opt-in)
     ("r_expSsr", "0"),
-    // #198 SMAA & CAS sharpening (graduated into ET Gold Crisp Alpine)
-    ("r_expAaMode", "smaa"),
-    ("r_expSharpen", "0.55"),
-    // #199 Adaptive Bezier patch tessellation (graduated into ET Gold Crisp Alpine)
-    ("r_expPatchSubdivisions", "2"),
+    // #198 SMAA & CAS sharpening (deprecated opt-in; standard r_antialiasing leads in ET Gold)
+    ("r_expAaMode", "inherit"),
+    ("r_expSharpen", "0.00"),
+    // #199 Adaptive Bezier patch tessellation (deprecated opt-in; stock sub=6 default)
+    ("r_expPatchSubdivisions", "0"),
     // #200 Soft depth-blended particles & 3D casings / surface debris (experimental opt-in)
     ("r_expSoftParticles", "0"),
     ("r_expCombatDebris", "0"),
-    // #201 Sky-to-fog horizon blending & cloud-veiled sun halo (graduated into ET Gold Crisp Alpine)
+    // #201 Sky-to-fog horizon blending & cloud-veiled sun halo (graduated into ET Gold)
     ("r_expSkyAtmosphere", "1"),
     // #202 / #14 / #13 Local cosmetic PBR sidecar loader (graduated into ET Gold)
     ("r_expPbrSidecars", "1"),
@@ -70,13 +70,13 @@ pub const VISUAL_LAB_CVARS: &[(&str, &str)] = &[
     ("r_expAlphaShadows", "1"),
     // #310 Local point-light volumetric scattering (experimental opt-in)
     ("r_expVolumetricLocalLights", "0"),
-    // #311 Texture mip bias (graduated into ET Gold Crisp Alpine)
-    ("r_expMipBias", "-0.45"),
+    // #311 Texture mip bias (deprecated opt-in)
+    ("r_expMipBias", "0.00"),
     // #312 Opt-in camera & object motion blur scale (experimental opt-in)
     ("r_expMotionBlur", "0.00"),
-    // #313 / #13 Shadow softness filtering & screen-space contact shadows (graduated into ET Gold)
+    // #313 / #13 Shadow softness filtering (graduated) & contact shadows (deprecated opt-in)
     ("r_expShadowFilter", "gaussian"),
-    ("r_expContactShadows", "1"),
+    ("r_expContactShadows", "0"),
     // #314 Tinted alpha / stained-glass sun light projections (experimental opt-in)
     ("r_expTintedGlassShadows", "0"),
     // #315 Atmospheric timecycle / mood grading override (experimental opt-in)
@@ -93,12 +93,14 @@ pub const VISUAL_LAB_CVARS: &[(&str, &str)] = &[
     ("r_expCrt", "0"),
     ("r_expCrtCurvature", "0.25"),
     ("r_expCrtScanlines", "0.35"),
-    // Crisp Alpine realism enhancements (graduated into ET Gold) & opt-in grading overrides
+    // Graduated lighting/atmosphere & deprecated high-cost extras
     ("r_expLightmapAo", "0.85"),
     ("r_expHybridSun", "0.72"),
-    ("r_expMaterialRealism", "1"),
+    ("r_expMaterialRealism", "0"),
     ("r_expAerialPerspective", "0.28"),
-    ("r_expInteriorLights", "1"),
+    ("r_expInteriorLights", "0"),
+    // #9 Load-time BSP deluxemaps (deprecated opt-in; map reload)
+    ("r_expDeluxemaps", "0"),
     ("r_expTonemap", "inherit"),
     ("r_expContrast", "1.00"),
     ("r_expSaturation", "1.00"),
@@ -110,24 +112,14 @@ pub const GRADUATED_VISUAL_LAB_CVARS: &[(&str, &str, &str)] = &[
     ("r_expIbl", "1", "0"),
     ("r_expDirLightgrid", "1", "0"),
     ("r_expMicroDetail", "1", "0"),
-    ("r_expMultiScaleNormals", "1", "0"),
-    ("r_expPom", "1", "0"),
     ("r_expWeatherSurfaces", "1", "0"),
-    ("r_expFoliage", "1", "0"),
-    ("r_expAaMode", "smaa", "inherit"),
-    ("r_expSharpen", "0.55", "0.00"),
-    ("r_expPatchSubdivisions", "2", "0"),
     ("r_expSkyAtmosphere", "1", "0"),
     ("r_expPbrSidecars", "1", "0"),
     ("r_expAlphaShadows", "1", "0"),
-    ("r_expMipBias", "-0.45", "0.00"),
     ("r_expShadowFilter", "gaussian", "inherit"),
-    ("r_expContactShadows", "1", "0"),
     ("r_expLightmapAo", "0.85", "0.00"),
     ("r_expHybridSun", "0.72", "0.00"),
-    ("r_expMaterialRealism", "1", "0"),
     ("r_expAerialPerspective", "0.28", "0.00"),
-    ("r_expInteriorLights", "1", "0"),
 ];
 
 /// Returns `true` when `cvar` controls one of the calibrated features graduated into default
@@ -401,31 +393,32 @@ impl Default for GraduatedEnhancements {
 }
 
 impl GraduatedEnhancements {
-    /// Full calibrated `ET Gold` Crisp Alpine defaults (all graduated enhancements active).
+    /// Calibrated `ET Gold` defaults (high-value graduated enhancements active; heavy deprecated
+    /// features off by default behind the Visual Lab Deprecated section).
     #[must_use]
     pub const fn et_gold() -> Self {
         Self {
             ibl: true,
             dir_lightgrid: true,
             micro_detail: true,
-            multi_scale_normals: true,
-            pom: true,
+            multi_scale_normals: false,
+            pom: false,
             weather_surfaces: true,
-            foliage: true,
-            aa_mode: VisualLabAaMode::Smaa,
-            sharpen_pct: 55,
-            patch_subdivisions: 2,
+            foliage: false,
+            aa_mode: VisualLabAaMode::Inherit,
+            sharpen_pct: 0,
+            patch_subdivisions: 0,
             sky_atmosphere: true,
             pbr_sidecars: true,
             alpha_shadows: true,
-            mip_bias_hundredths: -45,
+            mip_bias_hundredths: 0,
             shadow_filter: VisualLabShadowFilter::Gaussian,
-            contact_shadows: true,
+            contact_shadows: false,
             lightmap_ao_pct: 85,
             hybrid_sun_pct: 72,
-            material_realism: true,
+            material_realism: false,
             aerial_perspective_pct: 28,
-            interior_lights: true,
+            interior_lights: false,
         }
     }
 
@@ -457,14 +450,14 @@ impl GraduatedEnhancements {
         }
     }
 
-    /// Balanced Mid-tier profile (`HardwareTier::Mid`): keeps Crisp Alpine realism active while
-    /// disabling heavier depth-prepass contact shadows and POM so iGPUs / modest discrete GPUs
-    /// maintain high frame rates.
+    /// Balanced Mid-tier profile (`HardwareTier::Mid`): uses crisp hardware 2×2 shadow PCF and
+    /// skips foliage alpha-cutout shadows so iGPUs / modest discrete GPUs maintain high frame
+    /// rates while keeping triplanar micro-detail, HDR sky IBL, and hybrid sun shadows.
     #[must_use]
     pub const fn balanced_mid() -> Self {
         Self {
-            contact_shadows: false,
-            pom: false,
+            alpha_shadows: false,
+            shadow_filter: VisualLabShadowFilter::Hardware2x2,
             ..Self::et_gold()
         }
     }
@@ -706,8 +699,10 @@ pub struct VisualLabConfig {
     pub material_realism: bool,
     /// Physical distance/height aerial perspective haze (`r_expAerialPerspective`, `0.0..=1.0`).
     pub aerial_perspective: f32,
-    /// Real-time warm interior point-light diffuse spill (`r_expInteriorLights`).
+    /// Real-time warm interior point-light diffuse spill (`r_expInteriorLights`, deprecated).
     pub interior_lights: bool,
+    /// Load-time BSP directional deluxemaps (`r_expDeluxemaps`, deprecated; map reload).
+    pub deluxemaps: bool,
     /// Experimental tonemapper override (`r_expTonemap`).
     pub tonemap: VisualLabTonemap,
     /// Post-grade contrast multiplier (`r_expContrast`, `0.8..=1.5`).
@@ -770,6 +765,7 @@ impl VisualLabConfig {
             material_realism: false,
             aerial_perspective: 0.0,
             interior_lights: false,
+            deluxemaps: false,
             tonemap: VisualLabTonemap::Inherit,
             contrast: 1.0,
             saturation: 1.0,
@@ -993,6 +989,9 @@ impl VisualLabConfig {
         if let Some(v) = reg.get_bool("r_expInteriorLights") {
             cfg.interior_lights = v;
         }
+        if let Some(v) = reg.get_bool("r_expDeluxemaps") {
+            cfg.deluxemaps = v;
+        }
         if let Some(v) = reg.get_str("r_expTonemap") {
             cfg.tonemap = VisualLabTonemap::parse_cvar(v);
         }
@@ -1070,34 +1069,24 @@ impl VisualLabConfig {
         self.ibl
             || self.dir_lightgrid
             || self.micro_detail
-            || self.multi_scale_normals
-            || self.pom
             || self.weather_surfaces
-            || self.foliage
-            || self.aa_mode != VisualLabAaMode::Inherit
-            || self.sharpen > 0.001
-            || self.patch_subdivisions > 0
             || self.sky_atmosphere
             || self.pbr_sidecars
             || self.alpha_shadows
-            || self.mip_bias.abs() > 0.001
             || self.shadow_filter != VisualLabShadowFilter::Inherit
-            || self.contact_shadows
             || self.lightmap_ao > 0.001
             || self.hybrid_sun > 0.001
-            || self.material_realism
             || self.aerial_perspective > 0.001
-            || self.interior_lights
     }
 
     /// Computes the active [`EffectiveVisualLab`] state (`#187`, `#13`):
     ///
     /// - `VisualPreset::Classic` and any map listed in `r_expDisabledMaps` strictly bypass every
-    ///   feature (both graduated `ET Gold` enhancements and experimental opt-ins), returning an
-    ///   all-off [`EffectiveVisualLab`].
-    /// - Under `VisualPreset::EtGold`, graduated Crisp Alpine features run whenever their individual
+    ///   feature (both graduated `ET Gold` enhancements and experimental/deprecated opt-ins),
+    ///   returning an all-off [`EffectiveVisualLab`].
+    /// - Under `VisualPreset::EtGold`, graduated core features run whenever their individual
     ///   cvar is enabled even when `r_expEnabled == 0`.
-    /// - Opt-in experimental features remain strictly gated behind `r_expEnabled == 1`.
+    /// - Experimental & deprecated features remain strictly gated behind `r_expEnabled == 1`.
     #[must_use]
     pub fn effective(&self, preset: VisualPreset, map_name: Option<&str>) -> EffectiveVisualLab {
         if preset == VisualPreset::Classic || self.is_map_disabled(map_name) {
@@ -1110,31 +1099,37 @@ impl VisualLabConfig {
         }
         EffectiveVisualLab {
             active: true,
-            // Graduated core ET Gold Crisp Alpine features (#13): active under ET Gold regardless
-            // of `r_expEnabled`, individually overrideable via cvars / Custom graphics settings.
+            // Graduated core ET Gold features (#13): active under ET Gold regardless of
+            // `r_expEnabled`, individually overrideable via cvars / Custom graphics settings.
             ibl: self.ibl,
             ibl_intensity: self.ibl_intensity,
             dir_lightgrid: self.dir_lightgrid,
             micro_detail: self.micro_detail,
             micro_detail_strength: self.micro_detail_strength,
-            multi_scale_normals: self.multi_scale_normals,
-            pom: self.pom,
             weather_surfaces: self.weather_surfaces,
-            foliage: self.foliage,
-            aa_mode: self.aa_mode,
-            sharpen: self.sharpen,
-            patch_subdivisions: self.patch_subdivisions,
             sky_atmosphere: self.sky_atmosphere,
             pbr_sidecars: self.pbr_sidecars,
             alpha_shadows: self.alpha_shadows,
-            mip_bias: self.mip_bias,
             shadow_filter: self.shadow_filter,
-            contact_shadows: self.contact_shadows,
             lightmap_ao: self.lightmap_ao,
             hybrid_sun: self.hybrid_sun,
-            material_realism: self.material_realism,
             aerial_perspective: self.aerial_perspective,
-            interior_lights: self.interior_lights,
+            // Deprecated high-cost / low-payoff features: strictly gated behind `r_expEnabled == 1`.
+            multi_scale_normals: exp && self.multi_scale_normals,
+            pom: exp && self.pom,
+            foliage: exp && self.foliage,
+            aa_mode: if exp {
+                self.aa_mode
+            } else {
+                VisualLabAaMode::Inherit
+            },
+            sharpen: if exp { self.sharpen } else { 0.0 },
+            patch_subdivisions: if exp { self.patch_subdivisions } else { 0 },
+            mip_bias: if exp { self.mip_bias } else { 0.0 },
+            contact_shadows: exp && self.contact_shadows,
+            material_realism: exp && self.material_realism,
+            interior_lights: exp && self.interior_lights,
+            deluxemaps: exp && self.deluxemaps,
             // Opt-in experimental features: strictly gated behind `r_expEnabled == 1`.
             volumetric_fog: exp && self.volumetric_fog,
             volumetric_intensity: if exp { self.volumetric_intensity } else { 0.0 },
@@ -1179,31 +1174,32 @@ impl VisualLabConfig {
         usize::from(self.ibl)
             + usize::from(self.dir_lightgrid)
             + usize::from(self.micro_detail)
-            + usize::from(self.multi_scale_normals)
-            + usize::from(self.pom)
             + usize::from(self.weather_surfaces)
+            + usize::from(self.sky_atmosphere)
+            + usize::from(self.pbr_sidecars)
+            + usize::from(self.alpha_shadows)
+            + usize::from(self.shadow_filter != VisualLabShadowFilter::Inherit)
+            + usize::from(self.lightmap_ao > 0.001)
+            + usize::from(self.hybrid_sun > 0.001)
+            + usize::from(self.aerial_perspective > 0.001)
+    }
+
+    /// Counts how many opt-in experimental & deprecated toggles/overrides (gated behind
+    /// `r_expEnabled`) are currently turned on.
+    #[must_use]
+    pub fn experimental_feature_count(&self) -> usize {
+        usize::from(self.multi_scale_normals)
+            + usize::from(self.pom)
             + usize::from(self.foliage)
             + usize::from(self.aa_mode != VisualLabAaMode::Inherit)
             + usize::from(self.sharpen > 0.001)
             + usize::from(self.patch_subdivisions > 0)
-            + usize::from(self.sky_atmosphere)
-            + usize::from(self.pbr_sidecars)
-            + usize::from(self.alpha_shadows)
             + usize::from(self.mip_bias.abs() > 0.001)
-            + usize::from(self.shadow_filter != VisualLabShadowFilter::Inherit)
             + usize::from(self.contact_shadows)
-            + usize::from(self.lightmap_ao > 0.001)
-            + usize::from(self.hybrid_sun > 0.001)
             + usize::from(self.material_realism)
-            + usize::from(self.aerial_perspective > 0.001)
             + usize::from(self.interior_lights)
-    }
-
-    /// Counts how many opt-in experimental toggles/overrides (gated behind `r_expEnabled`) are
-    /// currently turned on.
-    #[must_use]
-    pub fn experimental_feature_count(&self) -> usize {
-        usize::from(self.volumetric_fog)
+            + usize::from(self.deluxemaps)
+            + usize::from(self.volumetric_fog)
             + usize::from(self.light_flicker)
             + usize::from(self.dynamic_shadows)
             + usize::from(self.water_depth)
@@ -1287,6 +1283,7 @@ pub struct EffectiveVisualLab {
     pub material_realism: bool,
     pub aerial_perspective: f32,
     pub interior_lights: bool,
+    pub deluxemaps: bool,
     pub tonemap: VisualLabTonemap,
     pub contrast_delta: f32,
     pub saturation_delta: f32,

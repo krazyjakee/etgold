@@ -14,7 +14,7 @@ use crate::render::image_quality::{
 /// Precomputed multi-scale luminance pyramid (fine, medium, broad) used to derive tangent-space
 /// normal maps, normalized height maps, local-contrast roughness maps, and cavity AO without
 /// repeating the blur passes.
-struct MultiscaleLuma {
+pub(crate) struct MultiscaleLuma {
     width: u32,
     height: u32,
     luma: Vec<f32>,
@@ -23,8 +23,8 @@ struct MultiscaleLuma {
 }
 
 impl MultiscaleLuma {
-    fn from_diffuse(diffuse: &image::RgbaImage) -> Self {
-        const MAX_DIM: u32 = 1024;
+    pub(crate) fn from_diffuse(diffuse: &image::RgbaImage) -> Self {
+        const MAX_DIM: u32 = 512;
         let resized;
         let src = if diffuse.width() > MAX_DIM || diffuse.height() > MAX_DIM {
             let scale = (MAX_DIM as f32 / diffuse.width().max(diffuse.height()) as f32).min(1.0);
@@ -51,7 +51,7 @@ impl MultiscaleLuma {
         }
     }
 
-    fn height_map(&self) -> Image {
+    pub(crate) fn height_map(&self) -> Image {
         let len = (self.width as usize) * (self.height as usize);
         let mut height_buf = vec![0.0_f32; len];
         let mut min_h = f32::INFINITY;
@@ -86,7 +86,7 @@ impl MultiscaleLuma {
     }
 
     /// Tangent-space RGBA8 normal pixels allocated with room for the full mip chain (#211).
-    fn normal_rgba(&self, strength: f32) -> (u32, u32, Vec<u8>) {
+    pub(crate) fn normal_rgba(&self, strength: f32) -> (u32, u32, Vec<u8>) {
         let w = self.width as usize;
         let h = self.height as usize;
         let scale = strength.max(0.0);
@@ -157,7 +157,7 @@ impl MultiscaleLuma {
     /// Procedural glTF ORM pixels (`R = cavity AO`, `G = roughness`, `B = metallic`, `A = 255`)
     /// derived from local contrast/edge variance and broad-vs-fine luminance dips, bounded to the
     /// physical roughness range of `class`.
-    fn roughness_orm_rgba(
+    pub(crate) fn roughness_orm_rgba(
         &self,
         base_roughness: f32,
         metallic: f32,
@@ -895,7 +895,7 @@ mod tests {
             assert_eq!(b, 128);
         }
 
-        // Large textures are downscaled to <= 1024 px before CPU extraction.
+        // Large textures are downscaled to <= 512 px before CPU extraction.
         let big = RgbaImage::from_pixel(2048, 512, Rgba([90, 90, 90, 255]));
         let (bn, bh) = generate_multiscale_normal_and_height_map(&big);
         assert_eq!(
@@ -903,11 +903,11 @@ mod tests {
                 bn.texture_descriptor.size.width,
                 bn.texture_descriptor.size.height
             ),
-            (1024, 256)
+            (512, 128)
         );
-        assert_eq!(bh.texture_descriptor.size.width, 1024);
+        assert_eq!(bh.texture_descriptor.size.width, 512);
         assert_eq!(bh.texture_descriptor.format, TextureFormat::R8Unorm);
-        assert_eq!(bh.data.as_ref().unwrap().len(), 1024 * 256);
+        assert_eq!(bh.data.as_ref().unwrap().len(), 512 * 128);
     }
 
     #[test]

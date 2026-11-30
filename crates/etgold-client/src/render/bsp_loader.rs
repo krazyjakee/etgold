@@ -42,7 +42,7 @@ use super::coords::{
 use super::deluxemap::{MapDeluxemaps, build_map_deluxemaps};
 use super::freecam::FreeCamController;
 use super::image_quality::{
-    MAX_ANISOTROPY, MAX_TEXTURE_DIM, MipFilterMode, NormalMipLengths, PendingStreamRegistration,
+    MAX_ANISOTROPY, MAX_TEXTURE_DIM, MipFilterMode, PendingStreamRegistration,
     RenderCvarState, StreamSurfaceBound, StreamedMipTail, TextureLoadFlags, TextureQuality,
     TextureStreamingState, apply_picmip, build_normal_texture_image_from_raw,
     build_orm_texture_image_from_raw, build_texture_image_with_filter,
@@ -55,13 +55,14 @@ use super::lighting::{
     spawn_map_lighting,
 };
 use super::material::{
-    Q3_MAX_STAGE_LAYERS, Q3_META_ALLOW_FOLIAGE_SWAY, Q3EnhancedMaterial, Q3LightingModel,
-    Q3MaterialAnimation, Q3MaterialAnimations, Q3MaterialBuildInputs, Q3PbrSidecarInputs,
-    Q3StageAnimation, VertexColorEncoding, attach_deluxemap, build_q3_enhanced_material_with_pbr,
-    compose_metallic_roughness_sidecars, compute_exp_meta_flags, generate_multiscale_height_map,
-    is_fog_only_shader, lighting_model, map_alpha_mode, material_is_unlit, plan_stage_layers,
-    primary_diffuse_stage, procedural_normal_rgba, procedural_roughness_rgba,
-    repeating_linear_sampler, shader_uses_lightmap, stage_texture_frames, standard_pbr_scalars,
+    MultiscaleLuma, Q3_MAX_STAGE_LAYERS, Q3_META_ALLOW_FOLIAGE_SWAY, Q3EnhancedMaterial,
+    Q3LightingModel, Q3MaterialAnimation, Q3MaterialAnimations, Q3MaterialBuildInputs,
+    Q3PbrSidecarInputs, Q3StageAnimation, VertexColorEncoding, attach_deluxemap,
+    build_q3_enhanced_material_with_pbr, compose_metallic_roughness_sidecars,
+    compute_exp_meta_flags, generate_multiscale_height_map, is_fog_only_shader, lighting_model,
+    map_alpha_mode, material_is_unlit, plan_stage_layers, primary_diffuse_stage,
+    procedural_roughness_rgba, repeating_linear_sampler, shader_uses_lightmap,
+    stage_texture_frames, standard_pbr_scalars,
 };
 use super::models::{HasModelDeform, ensure_valid_mesh_tangents, fallback_orthogonal_tangent};
 use super::multiview::MULTIVIEW_SCENE_LAYER;
@@ -594,8 +595,6 @@ struct CachedOptionalImage {
 pub struct TextureCache {
     diffuse: HashMap<(String, bool, TextureLoadFlags), CachedDiffuse>,
     normals: HashMap<String, CachedImage>,
-    /// Per-base-key normal mip vector lengths (`|avg_n|`) for Toksvig roughness-variance AA (#18).
-    normal_mip_lengths: HashMap<String, Arc<NormalMipLengths>>,
     roughness: HashMap<(String, u8, u8, MaterialClass), CachedRoughness>,
     heights: HashMap<String, CachedImage>,
     occlusions: HashMap<String, CachedOptionalImage>,
@@ -652,7 +651,6 @@ impl TextureCache {
     pub fn clear(&mut self) {
         self.diffuse.clear();
         self.normals.clear();
-        self.normal_mip_lengths.clear();
         self.roughness.clear();
         self.heights.clear();
         self.occlusions.clear();
@@ -746,8 +744,6 @@ impl TextureCache {
             .retain(|_, c| c.generation == generation || (c.found && !only_cache_holds(&c.handle)));
         let keep = |c: &CachedImage| c.generation == generation || !only_cache_holds(&c.handle);
         self.normals.retain(|_, c| keep(c));
-        self.normal_mip_lengths
-            .retain(|k, _| self.normals.contains_key(k));
         self.roughness
             .retain(|_, c| c.generation == generation || !only_cache_holds(&c.handle));
         self.heights.retain(|_, c| keep(c));
@@ -797,7 +793,6 @@ impl TextureCache {
         let Self {
             diffuse,
             normals,
-            normal_mip_lengths,
             roughness,
             heights,
             occlusions,
@@ -816,9 +811,6 @@ impl TextureCache {
         let image_gen = |c: &CachedImage| c.generation;
         let image_touch = |c: &mut CachedImage, g: u32| c.generation = g;
         merge(&mut self.normals, normals, image_gen, image_touch);
-        for (k, v) in normal_mip_lengths {
-            self.normal_mip_lengths.entry(k).or_insert(v);
-        }
         merge(
             &mut self.roughness,
             roughness,
@@ -889,9 +881,12 @@ impl TextureCache {
             .map(CosmeticSidecarPacks::discover_signature_from_sidecar_root)
             .unwrap_or_default();
         let packs_changed = next_sig != self.sidecar_packs_sig;
+        // Avoid 24–28 failed `stat()` syscalls per texture when `<homepath>/etgold_pbr` doesn't
+        // exist on disk (`.pk3` sidecar packs are still discovered relative to `sidecar_root`).
+        let existing_sidecar_root = sidecar_root.as_ref().filter(|p| p.is_dir()).cloned();
 
         if self.multiscale_normals != multiscale_normals
-            || self.sidecar_root != sidecar_root
+            || self.sidecar_root != existing_sidecar_root
             || packs_changed
         {
             self.normals.clear();
@@ -907,7 +902,7 @@ impl TextureCache {
                     .and_then(CosmeticSidecarPacks::from_sidecar_root)
             };
             self.sidecar_packs_sig = next_sig;
-            self.sidecar_root = sidecar_root;
+            self.sidecar_root = existing_sidecar_root;
         }
         self.sidecar_hits = 0;
     }
@@ -1110,51 +1105,45 @@ impl TextureCache {
         image
     }
 
-    /// Builds a GPU-only linear tangent-space normal map, renormalizing mip vectors and recording
-    /// per-mip average lengths for Toksvig specular anti-aliasing in `ET Gold` (`#18`).
+    /// Builds a GPU-only linear tangent-space normal map, renormalizing mip vectors in `ET Gold`
+    /// (`#18`).
     fn make_normal_image_from_raw(
         &self,
         width: u32,
         height: u32,
         raw: Vec<u8>,
         flags: TextureLoadFlags,
-    ) -> (Image, Option<Arc<NormalMipLengths>>) {
+    ) -> Image {
         if self.mip_filter == MipFilterMode::LinearHighQuality && flags.mipmaps {
-            let (mut image, lengths) =
+            let (mut image, _lengths) =
                 build_normal_texture_image_from_raw(width, height, raw, true);
             let has_mips = image.texture_descriptor.mip_level_count > 1;
             image.sampler =
                 ImageSampler::Descriptor(self.quality.sampler_descriptor(false, has_mips));
             image.asset_usage = RenderAssetUsages::RENDER_WORLD;
-            (image, Some(Arc::new(lengths)))
+            image
         } else {
-            (
-                self.make_image_from_raw(
-                    width,
-                    height,
-                    raw,
-                    TextureFormat::Rgba8Unorm,
-                    false,
-                    flags,
-                ),
-                None,
+            self.make_image_from_raw(
+                width,
+                height,
+                raw,
+                TextureFormat::Rgba8Unorm,
+                false,
+                flags,
             )
         }
     }
 
-    /// Builds a GPU-only linear glTF ORM map, folding Toksvig normal variance from `normal_lengths`
-    /// into each mip level's roughness (`G`) channel in `ET Gold` (`#18`).
+    /// Builds a GPU-only linear glTF ORM map (`#18`).
     fn make_orm_image_from_raw(
         &self,
         width: u32,
         height: u32,
         raw: Vec<u8>,
         flags: TextureLoadFlags,
-        normal_lengths: Option<&NormalMipLengths>,
     ) -> Image {
         if self.mip_filter == MipFilterMode::LinearHighQuality && flags.mipmaps {
-            let mut image =
-                build_orm_texture_image_from_raw(width, height, raw, true, normal_lengths);
+            let mut image = build_orm_texture_image_from_raw(width, height, raw, true, None);
             let has_mips = image.texture_descriptor.mip_level_count > 1;
             image.sampler =
                 ImageSampler::Descriptor(self.quality.sampler_descriptor(false, has_mips));
@@ -1218,14 +1207,26 @@ impl TextureCache {
         want_height: bool,
     ) -> bool {
         let base_key = normalize_shader_name(texture_path);
+        let want_rough = Self::needs_procedural_orm(base_roughness, metallic)
+            || self.sidecar_root.is_some()
+            || self.sidecar_packs.is_some();
         !self.normals.contains_key(&base_key)
-            || !self.roughness.contains_key(&roughness_key(
-                base_key.clone(),
-                base_roughness,
-                metallic,
-                material_class,
-            ))
+            || (want_rough
+                && !self.roughness.contains_key(&roughness_key(
+                    base_key.clone(),
+                    base_roughness,
+                    metallic,
+                    material_class,
+                )))
             || (want_height && !self.heights.contains_key(&base_key))
+    }
+
+    /// Matte dielectrics (`metallic <= 0.01 && base_roughness >= 0.55`) get no perceptible gain
+    /// from a procedural ORM map — Bevy's scalar `perceptual_roughness` / `metallic` avoids
+    /// allocating an extra uncompressed texture per wall surface.
+    #[inline]
+    fn needs_procedural_orm(base_roughness: f32, metallic: f32) -> bool {
+        metallic > 0.01 || base_roughness < 0.55
     }
 
     /// Return (or lazily create) the high-contrast magenta/charcoal checkerboard fallback image.
@@ -1624,6 +1625,28 @@ impl TextureCache {
         material_class: MaterialClass,
         want_height: bool,
     ) -> Option<Handle<Image>> {
+        self.load_or_generate_normal_with_pyramid(
+            vfs,
+            images,
+            texture_path,
+            diffuse_rgba,
+            None,
+            material_class,
+            want_height,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn load_or_generate_normal_with_pyramid<S: ImageSink + ?Sized>(
+        &mut self,
+        vfs: &Vfs,
+        images: &mut S,
+        texture_path: &str,
+        diffuse_rgba: Option<&RgbaImage>,
+        shared_pyramid: Option<&MultiscaleLuma>,
+        material_class: MaterialClass,
+        want_height: bool,
+    ) -> Option<Handle<Image>> {
         let base_key = normalize_shader_name(texture_path);
         let generation = self.generation;
         if let Some(cached) = self.normals.get_mut(&base_key) {
@@ -1643,23 +1666,30 @@ impl TextureCache {
             Some(img) => Some(img),
             None => self.decode_vfs(vfs, &override_base),
         };
-        let (handle, normal_lengths) = if let Some(override_rgba) = override_rgba {
+        let handle = if let Some(override_rgba) = override_rgba {
             let rgba = apply_picmip(
                 override_rgba,
                 TextureLoadFlags::default().picmip_levels(&self.quality),
             );
             let (w, h) = rgba.dimensions();
-            let (img, lengths) =
+            let img =
                 self.make_normal_image_from_raw(w, h, rgba.into_raw(), TextureLoadFlags::default());
-            (images.add_image(img), lengths)
+            images.add_image(img)
         } else {
             let decoded_fallback;
-            let rgba = match diffuse_rgba {
-                Some(r) => r,
-                None => {
-                    decoded_fallback = self.decode_pbr_source(vfs, texture_path)?;
-                    &decoded_fallback
-                }
+            let owned_pyramid;
+            let pyramid = if let Some(p) = shared_pyramid {
+                p
+            } else {
+                let rgba = match diffuse_rgba {
+                    Some(r) => r,
+                    None => {
+                        decoded_fallback = self.decode_pbr_source(vfs, texture_path)?;
+                        &decoded_fallback
+                    }
+                };
+                owned_pyramid = MultiscaleLuma::from_diffuse(rgba);
+                &owned_pyramid
             };
             if self.multiscale_normals && want_height && !self.heights.contains_key(&base_key) {
                 let sidecar_h = self.resolve_sidecar(&base_key, "_h");
@@ -1667,7 +1697,7 @@ impl TextureCache {
                     self.sidecar_hits += 1;
                     self.upload_sidecar_r8(images, sidecar_h)
                 } else {
-                    let height_img = generate_multiscale_height_map(rgba);
+                    let height_img = pyramid.height_map();
                     images.add_image(self.with_mips(height_img))
                 };
                 self.heights.insert(
@@ -1678,15 +1708,11 @@ impl TextureCache {
                     },
                 );
             }
-            let (w, h, raw) = procedural_normal_rgba(rgba, material_class);
-            let (img, lengths) =
-                self.make_normal_image_from_raw(w, h, raw, TextureLoadFlags::default());
-            (images.add_image(img), lengths)
+            let (w, h, raw) = pyramid.normal_rgba(material_class.normal_strength());
+            let img = self.make_normal_image_from_raw(w, h, raw, TextureLoadFlags::default());
+            images.add_image(img)
         };
 
-        if let Some(lengths) = normal_lengths {
-            self.normal_mip_lengths.insert(base_key.clone(), lengths);
-        }
         self.normals.insert(
             base_key,
             CachedImage {
@@ -1706,6 +1732,17 @@ impl TextureCache {
         texture_path: &str,
         diffuse_rgba: Option<&RgbaImage>,
     ) -> Option<Handle<Image>> {
+        self.load_or_generate_height_with_pyramid(vfs, images, texture_path, diffuse_rgba, None)
+    }
+
+    fn load_or_generate_height_with_pyramid<S: ImageSink + ?Sized>(
+        &mut self,
+        vfs: &Vfs,
+        images: &mut S,
+        texture_path: &str,
+        diffuse_rgba: Option<&RgbaImage>,
+        shared_pyramid: Option<&MultiscaleLuma>,
+    ) -> Option<Handle<Image>> {
         let base_key = normalize_shader_name(texture_path);
         let generation = self.generation;
         if let Some(cached) = self.heights.get_mut(&base_key) {
@@ -1724,15 +1761,19 @@ impl TextureCache {
             );
             return Some(handle);
         }
-        let decoded_fallback;
-        let rgba = match diffuse_rgba {
-            Some(r) => r,
-            None => {
-                decoded_fallback = self.decode_pbr_source(vfs, texture_path)?;
-                &decoded_fallback
-            }
+        let height_img = if let Some(pyramid) = shared_pyramid {
+            pyramid.height_map()
+        } else {
+            let decoded_fallback;
+            let rgba = match diffuse_rgba {
+                Some(r) => r,
+                None => {
+                    decoded_fallback = self.decode_pbr_source(vfs, texture_path)?;
+                    &decoded_fallback
+                }
+            };
+            generate_multiscale_height_map(rgba)
         };
-        let height_img = generate_multiscale_height_map(rgba);
         let handle = images.add_image(self.with_mips(height_img));
         self.heights.insert(
             base_key,
@@ -1809,6 +1850,30 @@ impl TextureCache {
         metallic: f32,
         material_class: MaterialClass,
     ) -> Option<(Handle<Image>, bool)> {
+        self.load_or_generate_roughness_with_pyramid(
+            vfs,
+            images,
+            texture_path,
+            diffuse_rgba,
+            None,
+            base_roughness,
+            metallic,
+            material_class,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn load_or_generate_roughness_with_pyramid<S: ImageSink + ?Sized>(
+        &mut self,
+        vfs: &Vfs,
+        images: &mut S,
+        texture_path: &str,
+        diffuse_rgba: Option<&RgbaImage>,
+        shared_pyramid: Option<&MultiscaleLuma>,
+        base_roughness: f32,
+        metallic: f32,
+        material_class: MaterialClass,
+    ) -> Option<(Handle<Image>, bool)> {
         let base_key = normalize_shader_name(texture_path);
         let cache_key = roughness_key(base_key.clone(), base_roughness, metallic, material_class);
         let generation = self.generation;
@@ -1838,29 +1903,30 @@ impl TextureCache {
             None
         };
 
-        let normal_lengths = self.normal_mip_lengths.get(&base_key).cloned();
         let handle = if sidecar_orm.is_none()
             && sidecar_r.is_none()
             && sidecar_m.is_none()
             && vfs_r.is_none()
         {
-            let decoded_fallback;
-            let rgba = match diffuse_rgba {
-                Some(r) => r,
-                None => {
-                    decoded_fallback = self.decode_pbr_source(vfs, texture_path)?;
-                    &decoded_fallback
-                }
+            // Skip procedural ORM synthesis on matte dielectric surfaces: scalar roughness &
+            // metallic on StandardMaterial avoid allocating an extra texture per wall surface.
+            if !Self::needs_procedural_orm(base_roughness, metallic) {
+                return None;
+            }
+            let (w, h, raw) = if let Some(pyramid) = shared_pyramid {
+                pyramid.roughness_orm_rgba(base_roughness, metallic, material_class)
+            } else {
+                let decoded_fallback;
+                let rgba = match diffuse_rgba {
+                    Some(r) => r,
+                    None => {
+                        decoded_fallback = self.decode_pbr_source(vfs, texture_path)?;
+                        &decoded_fallback
+                    }
+                };
+                procedural_roughness_rgba(rgba, base_roughness, metallic, material_class)
             };
-            let (w, h, raw) =
-                procedural_roughness_rgba(rgba, base_roughness, metallic, material_class);
-            images.add_image(self.make_orm_image_from_raw(
-                w,
-                h,
-                raw,
-                TextureLoadFlags::default(),
-                normal_lengths.as_deref(),
-            ))
+            images.add_image(self.make_orm_image_from_raw(w, h, raw, TextureLoadFlags::default()))
         } else {
             // Only synthesize procedural ORM pixels when an un-overridden channel needs them:
             // - `_m` alone (no `_r`, `_orm`, or VFS `_r`) needs procedural roughness in G.
@@ -1871,17 +1937,21 @@ impl TextureCache {
                 && sidecar_r.is_some()
                 && metallic > 0.01;
             let proc_orm = if needs_proc_rough || needs_proc_metal {
-                let decoded_fallback;
-                let source = match diffuse_rgba {
-                    Some(r) => Some(r),
-                    None => {
-                        decoded_fallback = self.decode_pbr_source(vfs, texture_path);
-                        decoded_fallback.as_ref()
-                    }
-                };
-                source.map(|rgba| {
-                    procedural_roughness_rgba(rgba, base_roughness, metallic, material_class)
-                })
+                if let Some(pyramid) = shared_pyramid {
+                    Some(pyramid.roughness_orm_rgba(base_roughness, metallic, material_class))
+                } else {
+                    let decoded_fallback;
+                    let source = match diffuse_rgba {
+                        Some(r) => Some(r),
+                        None => {
+                            decoded_fallback = self.decode_pbr_source(vfs, texture_path);
+                            decoded_fallback.as_ref()
+                        }
+                    };
+                    source.map(|rgba| {
+                        procedural_roughness_rgba(rgba, base_roughness, metallic, material_class)
+                    })
+                }
             } else {
                 None
             };
@@ -1907,7 +1977,6 @@ impl TextureCache {
                 h,
                 rgba.into_raw(),
                 TextureLoadFlags::default(),
-                normal_lengths.as_deref(),
             ));
 
             // When `_orm` is present, wire its R channel as `occlusion_texture` (sharing the GPU
@@ -3815,19 +3884,22 @@ pub fn load_shader_textures<S: ImageSink + ?Sized>(
                 }
                 None => None,
             };
-            let n = texture_cache.load_or_generate_normal_for_class(
+            let shared_pyramid = source.map(MultiscaleLuma::from_diffuse);
+            let n = texture_cache.load_or_generate_normal_with_pyramid(
                 vfs,
                 images,
                 diffuse_path,
                 source,
+                shared_pyramid.as_ref(),
                 material_class,
                 want_height,
             );
-            let (r, has_m) = match texture_cache.load_or_generate_roughness_with_meta(
+            let (r, has_m) = match texture_cache.load_or_generate_roughness_with_pyramid(
                 vfs,
                 images,
                 diffuse_path,
                 source,
+                shared_pyramid.as_ref(),
                 base_roughness,
                 metallic,
                 material_class,
@@ -3837,7 +3909,13 @@ pub fn load_shader_textures<S: ImageSink + ?Sized>(
             };
             let ao = texture_cache.load_occlusion_sidecar(images, diffuse_path);
             let h = if want_height {
-                texture_cache.load_or_generate_height(vfs, images, diffuse_path, source)
+                texture_cache.load_or_generate_height_with_pyramid(
+                    vfs,
+                    images,
+                    diffuse_path,
+                    source,
+                    shared_pyramid.as_ref(),
+                )
             } else {
                 None
             };
@@ -4531,6 +4609,7 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
     {
         let bsp_ref = &*bsp;
         let vfs_ref = &*vfs;
+        let shaders_ref = &*shaders;
         let map_name_ref = map_name.as_str();
         let overbright = settings.lightmap_overbright;
         let mut lm_images = images.fork();
@@ -4545,8 +4624,9 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
                 }
                 // Always rasterize `SkyCeilingMap` so HDR Sky IBL shelter masking (#10) suppresses
                 // outdoor sky reflections inside bunkers/tunnels on both dry and weather maps.
-                ceiling_out = Some(crate::vfx::SkyCeilingMap::from_bsp(
+                ceiling_out = Some(crate::vfx::SkyCeilingMap::from_bsp_with_shaders(
                     bsp_ref,
+                    Some(shaders_ref),
                     crate::vfx::DEFAULT_SKY_CELL_SIZE,
                 ));
             });
@@ -4577,7 +4657,11 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
         if weather != crate::vfx::WeatherKind::None {
             tracing::info!(map = %map_name, ?weather, "map weather enabled");
         }
-        let ceiling = crate::vfx::SkyCeilingMap::from_bsp(&bsp, crate::vfx::DEFAULT_SKY_CELL_SIZE);
+        let ceiling = crate::vfx::SkyCeilingMap::from_bsp_with_shaders(
+            &bsp,
+            Some(&shaders),
+            crate::vfx::DEFAULT_SKY_CELL_SIZE,
+        );
         let clip = Arc::new(ClipMap::from_bsp(&bsp));
         let face_clusters = build_face_cluster_map(&bsp);
         let lightmaps = build_map_lightmaps(
@@ -4593,18 +4677,23 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
     if let Some(map) = Arc::get_mut(&mut bsp) {
         map.lightmaps = Vec::new();
     }
-    // Load cached/sidecar or synthesize directional deluxemaps aligned with `lightmaps` (#9).
-    let deluxe_home = (!vfs.config().home_path.as_os_str().is_empty())
-        .then_some(vfs.config().home_path.as_path());
-    let deluxemaps = build_map_deluxemaps(
-        &bsp,
-        &clip,
-        &shaders,
-        &lightmaps,
-        &map_name,
-        deluxe_home,
-        &mut images,
-    );
+    // Deprecated opt-in (#9): only synthesize/load BSP deluxemaps when explicitly enabled via
+    // Visual Lab -> Deprecated (`r_expEnabled 1` + `r_expDeluxemaps 1`).
+    let deluxemaps = if eff_vl.deluxemaps {
+        let deluxe_home = (!vfs.config().home_path.as_os_str().is_empty())
+            .then_some(vfs.config().home_path.as_path());
+        build_map_deluxemaps(
+            &bsp,
+            &clip,
+            &shaders,
+            &lightmaps,
+            &map_name,
+            deluxe_home,
+            &mut images,
+        )
+    } else {
+        MapDeluxemaps::default()
+    };
     // Tangents only feed normal / height maps, which exist only with procedural PBR maps on
     // lit non-water surfaces (skipping unlit / foliage / water saves MikkTSpace CPU time and
     // avoids unnecessary `VERTEX_TANGENTS` pipeline permutations).
@@ -7925,19 +8014,21 @@ mod tests {
         );
         assert!(normal.is_some(), "procedural normal generated");
         assert!(cache.missing_paths.contains("textures/test/a_n"));
-        // A diffuse cache hit decodes the PBR source once for every missing map.
-        assert!(cache.pbr_maps_missing("textures/test/a", 0.7, 0.0, false));
+        // Matte dielectric surfaces skip procedural ORM synthesis (using scalar roughness).
+        assert!(!cache.pbr_maps_missing("textures/test/a", 0.7, 0.0, false));
+        // Glossy / metallic surfaces still synthesize a procedural ORM map when missing.
+        assert!(cache.pbr_maps_missing("textures/test/a", 0.35, 0.85, false));
         let source = cache.decode_pbr_source(&vfs, "textures/test/a");
         let rough = cache.load_or_generate_roughness(
             &vfs,
             &mut images,
             "textures/test/a",
             source.as_ref(),
-            0.7,
-            0.0,
+            0.35,
+            0.85,
         );
         assert!(rough.is_some());
-        assert!(!cache.pbr_maps_missing("textures/test/a", 0.7, 0.0, false));
+        assert!(!cache.pbr_maps_missing("textures/test/a", 0.35, 0.85, false));
         assert!(cache.missing_paths.contains("textures/test/a_r"));
     }
 
@@ -8043,11 +8134,13 @@ mod tests {
             &mut materials,
             &mut animations,
         );
-        assert_eq!(cache.pbr_map_count(), 2);
+        // Default generic matte texture gets a procedural normal map and uses scalar roughness
+        // (skipping redundant procedural ORM allocation on matte dielectrics).
+        assert_eq!(cache.pbr_map_count(), 1);
         let mat = materials.get(&lit).expect("lit material");
         assert!(!mat.base.unlit);
         assert!(mat.base.normal_map_texture.is_some());
-        assert!(mat.base.metallic_roughness_texture.is_some());
+        assert!(mat.base.metallic_roughness_texture.is_none());
     }
 
     #[test]

@@ -94,8 +94,8 @@ impl Default for CvarStore {
         // Graphics & Visual Presets (defaults match VisualPreset::EtGold)
         let _ = reg.register("r_visualPreset", "etgold", CvarFlags::ARCHIVE);
         let _ = reg.register_i32("r_shadowQuality", 3, CvarFlags::ARCHIVE);
-        let _ = reg.register_bool("r_ssao", true, CvarFlags::ARCHIVE);
-        let _ = reg.register_f32("r_bloomIntensity", 0.18, CvarFlags::ARCHIVE);
+        let _ = reg.register_bool("r_ssao", false, CvarFlags::ARCHIVE);
+        let _ = reg.register_f32("r_bloomIntensity", 0.0, CvarFlags::ARCHIVE);
         let _ = reg.register("r_antialiasing", "fxaa", CvarFlags::ARCHIVE);
         let _ = reg.register_i32("r_waterQuality", 2, CvarFlags::ARCHIVE);
         let _ = reg.register_i32("r_particleQuality", 3, CvarFlags::ARCHIVE);

@@ -2339,8 +2339,10 @@ fn update_gpu_scope_optics_system(
 
     root_vis.set_if_neq(Visibility::Inherited);
     if let Ok(mat_node) = gpu_surface.single()
+        && materials
+            .get(&mat_node.0)
+            .is_some_and(|mat| mat.params != uniform)
         && let Some(mut mat) = materials.get_mut(&mat_node.0)
-        && mat.params != uniform
     {
         mat.params = uniform;
     }

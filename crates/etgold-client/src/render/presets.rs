@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use bevy::anti_alias::fxaa::Fxaa;
 use bevy::camera::Hdr;
-use bevy::core_pipeline::prepass::DepthPrepass;
+use bevy::core_pipeline::prepass::{DepthPrepass, NormalPrepass};
 use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
 use bevy::light::{CascadeShadowConfig, CascadeShadowConfigBuilder, DirectionalLightShadowMap};
 use bevy::pbr::{
@@ -93,7 +93,7 @@ pub struct GraphicsOverrides {
 /// is selected.
 pub fn write_preset_graphics_cvars(cvars: &mut CvarRegistry, preset: VisualPreset) {
     let (shadow, ssao, bloom, aa, water, particle, tex_streaming) = match preset {
-        VisualPreset::EtGold => (3, true, 0.18_f32, RenderAntiAliasing::Fxaa, 2, 3, true),
+        VisualPreset::EtGold => (3, false, 0.0_f32, RenderAntiAliasing::Fxaa, 2, 3, true),
         VisualPreset::Classic => (0, false, 0.0_f32, RenderAntiAliasing::Off, 0, 0, false),
     };
     let _ = cvars.set_i32("r_shadowQuality", shadow);
@@ -176,17 +176,18 @@ impl VisualPreset {
         match self {
             Self::EtGold => PresetProfile {
                 hdr_enabled: true,
-                bloom_intensity: Some(0.18),
+                // Opt-in via `r_bloomIntensity` (System -> Graphics / Visual Lab Deprecated);
+                // skips 16 per-frame mip render passes by default.
+                bloom_intensity: None,
                 // Neutral zero-toe-crush display transform: stays identity through Gold Rush
-                // night shadows & midtones (avoiding Khronos PBR Neutral's 0.04 dark toe crush)
-                // while rolling off un-clamped HDR lightmap peaks (> 1.0) and specular smoothly
-                // once paired with Additive bloom (#11).
+                // night shadows & midtones while rolling off un-clamped HDR lightmap peaks (> 1.0)
+                // and specular smoothly (#11).
                 tonemapping: Tonemapping::TonyMcMapface,
                 deband_dither: DebandDither::Enabled,
-                // Medium (8 spp + spatial denoise) cuts SSAO GPU sample work 2.25x at 1440p while
-                // pairing cleanly with baked Q3Map2 radiosity lightmaps.
-                ssao_quality: Some(ScreenSpaceAmbientOcclusionQualityLevel::Medium),
-                // Bevy 0.20 SSAO strictly requires Msaa::Off; pair with FXAA.
+                // Opt-in via `r_ssao` (System -> Graphics / Visual Lab Deprecated); baked Q3Map2
+                // radiosity lightmaps already carry corner AO, and leaving SSAO off avoids a
+                // full-scene normal-mapped geometry prepass + 3 compute passes and unlocks MSAA 4x.
+                ssao_quality: None,
                 msaa: Msaa::Off,
                 fxaa_enabled: true,
                 directional_shadows: true,
@@ -196,13 +197,12 @@ impl VisualPreset {
                 cascade_count: 3,
                 shadow_max_distance: ULTRA_SHADOW_MAX_DISTANCE,
                 sun_illuminance_scale: 1.10,
-                // Calibrated with Additive bloom (zero non-blooming darkening) + Rgba16Float HDR
-                // overbright headroom so Gold Rush blacks/midtones match Classic while Fuel Dump
-                // snow and Oasis sandstone retain bright, saturated highlights (#11).
                 lightmap_exposure: 1.08 * ET_UNIT_LIGHT_EXPOSURE,
                 ambient_brightness: 940.0,
                 water_quality: 1.0,
-                max_point_lights: 32,
+                // Trim static unshadowed point lights from 32 -> 8 (static lights are already
+                // baked into lightmaps and the lightgrid; combat explosions use CombatLightPool).
+                max_point_lights: 8,
                 procedural_normals: true,
             },
             Self::Classic => PresetProfile {
@@ -527,7 +527,10 @@ pub fn apply_preset_to_camera(entity_commands: &mut EntityCommands<'_>, profile:
             constant_object_thickness: 8.0,
         });
     } else {
-        entity_commands.remove::<ScreenSpaceAmbientOcclusion>();
+        // Bevy's `ScreenSpaceAmbientOcclusion` auto-inserts `NormalPrepass` via `#[require]`;
+        // remove both so disabling SSAO or switching to Classic never leaks a full-scene
+        // normal-mapped geometry prepass.
+        entity_commands.remove::<(ScreenSpaceAmbientOcclusion, NormalPrepass)>();
     }
 
     if profile.fxaa_enabled {
@@ -638,6 +641,7 @@ pub fn apply_render_settings_system(
     settings: Res<RenderSettings>,
     cvars: Option<Res<RenderCvarState>>,
     visual_lab: Option<Res<VisualLabConfig>>,
+    visual_lab_runtime: Option<Res<super::visual_lab::VisualLabRuntimeAssets>>,
     loaded_map: Option<Res<LoadedMapAssets>>,
     mut ambient: ResMut<GlobalAmbientLight>,
     mut shadow_map: ResMut<DirectionalLightShadowMap>,
@@ -657,6 +661,12 @@ pub fn apply_render_settings_system(
     mut point_lights: Query<(&MapPointLight, &mut Visibility)>,
     mut applied: Local<AppliedRenderSettings>,
 ) {
+    let has_water = visual_lab_runtime
+        .as_deref()
+        .is_none_or(|rt| rt.water_batches > 0);
+    let water_depth_changed = applied
+        .camera
+        .is_some_and(|c| c.water_depth_prepass != (settings.profile().water_quality >= 0.9 && has_water));
     let settings_changed = settings.is_changed();
     let brightness_changed = cvars.as_ref().is_some_and(|c| c.is_changed());
     let mood_inputs_changed = visual_lab.as_ref().is_some_and(|v| v.is_changed())
@@ -670,6 +680,7 @@ pub fn apply_render_settings_system(
         && !brightness_changed
         && !mood_inputs_changed
         && !has_new_sun
+        && !water_depth_changed
     {
         return;
     }
@@ -692,7 +703,8 @@ pub fn apply_render_settings_system(
             VisualLabTonemap::BlenderFilmic => profile.tonemapping = Tonemapping::BlenderFilmic,
         }
     }
-    let camera_key = CameraPresetKey::from_profile(&profile);
+    let mut camera_key = CameraPresetKey::from_profile(&profile);
+    camera_key.water_depth_prepass = profile.water_quality >= 0.9 && has_water;
     let preset_dirty = applied.camera != Some(camera_key);
     let brightness_dirty = applied.brightness != Some(brightness);
     let mood_dirty = applied.mood != Some(mood);
@@ -734,6 +746,10 @@ pub fn apply_render_settings_system(
         let mut ec = commands.entity(cam_entity);
         if is_new || preset_dirty || tonemap_dirty || ao_dirty {
             apply_preset_to_camera(&mut ec, &profile);
+            // Dry maps do not need `DepthPrepass` for water refraction/depth when SSAO is off.
+            if !has_water && profile.ssao_quality.is_none() {
+                ec.remove::<DepthPrepass>();
+            }
             if eff_vl.lightmap_ao > 0.001
                 && let Some(quality_level) = profile.ssao_quality
             {
@@ -1005,13 +1021,13 @@ mod tests {
     }
 
     #[test]
-    fn et_gold_preset_disables_msaa_for_ssao_compatibility() {
+    fn et_gold_preset_defaults_keep_shadows_water_and_lean_post_stack() {
         let et_gold = VisualPreset::EtGold.profile();
         assert!(et_gold.hdr_enabled);
-        assert!(et_gold.ssao_quality.is_some());
+        assert!(et_gold.ssao_quality.is_none());
         assert_eq!(et_gold.msaa, Msaa::Off);
         assert!(et_gold.fxaa_enabled);
-        assert!(et_gold.bloom_intensity.is_some());
+        assert!(et_gold.bloom_intensity.is_none());
         assert!(et_gold.directional_shadows);
         assert_eq!(et_gold.shadow_map_size, 2048);
         assert_eq!(et_gold.cascade_count, 3);
@@ -1021,7 +1037,7 @@ mod tests {
         assert_eq!(cfg.bounds.len(), 3);
         assert!((cfg.bounds[2] - ULTRA_SHADOW_MAX_DISTANCE).abs() < 1e-3);
         assert_eq!(et_gold.water_quality, 1.0);
-        assert!(et_gold.max_point_lights > 0);
+        assert_eq!(et_gold.max_point_lights, 8);
     }
 
     #[test]

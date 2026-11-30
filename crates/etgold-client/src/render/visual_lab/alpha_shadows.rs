@@ -135,15 +135,22 @@ pub fn update_alpha_shadows_system(
     let mut total_batches = 0usize;
     let mut active_casters = 0usize;
 
+    // Distance hysteresis prevents `NotShadowCaster` archetype thrashing when the camera hovers
+    // near `ALPHA_SHADOW_MAX_DISTANCE`.
+    const ALPHA_SHADOW_HYSTERESIS: f32 = 120.0;
     for (entity, batch, vis, has_not_caster) in &batches {
         total_batches += 1;
         let want_cast = if active {
             let pvs_visible = !matches!(vis, Some(Visibility::Hidden));
+            let dist_limit = if has_not_caster {
+                ALPHA_SHADOW_MAX_DISTANCE
+            } else {
+                ALPHA_SHADOW_MAX_DISTANCE + ALPHA_SHADOW_HYSTERESIS
+            };
             let in_range = eyes.is_empty()
-                || eyes.iter().any(|&eye| {
-                    (eye.distance(batch.center) - batch.radius).max(0.0)
-                        <= ALPHA_SHADOW_MAX_DISTANCE
-                });
+                || eyes
+                    .iter()
+                    .any(|&eye| (eye.distance(batch.center) - batch.radius).max(0.0) <= dist_limit);
             let cast = pvs_visible && in_range;
             if cast {
                 active_casters += 1;

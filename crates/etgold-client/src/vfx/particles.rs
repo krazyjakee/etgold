@@ -804,7 +804,7 @@ pub fn init_vfx_presets(
         perceptual_roughness: 0.72,
         ..default()
     });
-    let bubble_mesh = meshes.add(Sphere::new(0.85).mesh().ico(2).expect("ico(2) sphere mesh"));
+    let bubble_mesh = meshes.add(Sphere::new(0.85).mesh().ico(1).expect("ico(1) sphere mesh"));
     let bubble_material = materials.add(StandardMaterial {
         base_color: Color::srgba(0.80, 0.95, 1.0, 0.38),
         emissive: LinearRgba::rgb(0.24, 0.44, 0.54),
@@ -3838,6 +3838,11 @@ pub fn tick_shell_casings(
                             for kid in kids.iter() {
                                 if let Ok(mut spawner) = spawners.get_mut(kid) {
                                     spawner.active = false;
+                                    // Despawn the idle blood-trail emitter shortly after landing so
+                                    // resting gibs do not retain zombie GPU emitters for 15–25s.
+                                    commands
+                                        .entity(kid)
+                                        .insert(EphemeralVfx { remaining_sec: 0.6 });
                                 }
                             }
                         }
@@ -4108,25 +4113,22 @@ pub fn tick_underwater_bubbles_system(
     );
     for _ in 0..to_spawn {
         let (h1, h2, h3) = next_rand();
-        let is_mote = h3 < 0.42;
+        // Micro-motes are already rendered cheaply by `underwater_ripple.wgsl`; only spawn real
+        // rising 3D bubbles here.
+        if h3 < 0.42 {
+            continue;
+        }
         let lateral = (h1 - 0.5) * 125.0;
         let depth_fwd = 28.0 + h2 * 96.0;
-        let vertical = if is_mote {
-            (h3 / 0.42 - 0.5) * 78.0
-        } else {
-            -26.0 - h2 * 18.0
-        };
+        let vertical = -26.0 - h2 * 18.0;
         let pos = cam_pos + forward * depth_fwd + right * lateral + Vec3::Y * vertical;
         if let Some(clip) = clip
             && !is_submerged(clip.point_contents(bevy_to_et_pos(pos), 0))
         {
             continue;
         }
-        let (scale, rise_speed, wobble_amp, life) = if is_mote {
-            (0.15 + h1 * 0.14, 2.5 + h2 * 4.0, 3.8, 2.2 + h2 * 1.4)
-        } else {
-            (0.38 + h1 * 0.68, 22.0 + h2 * 20.0, 6.8, 1.5 + h2 * 1.0)
-        };
+        let (scale, rise_speed, wobble_amp, life) =
+            (0.38 + h1 * 0.68, 22.0 + h2 * 20.0, 6.8, 1.5 + h2 * 1.0);
         commands.spawn((
             Mesh3d(presets.bubble_mesh.clone()),
             MeshMaterial3d(presets.bubble_material.clone()),

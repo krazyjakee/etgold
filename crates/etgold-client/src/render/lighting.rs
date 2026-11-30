@@ -1114,6 +1114,17 @@ pub fn sample_lightgrid_irradiance_volume_et(
         return None;
     }
     let center = sample_lightgrid_for_entity(bsp, et_pos);
+    Some(sample_lightgrid_irradiance_volume_from_center(
+        bsp, et_pos, center, probe_step,
+    ))
+}
+
+fn sample_lightgrid_irradiance_volume_from_center(
+    bsp: &BspMap,
+    et_pos: glam::Vec3,
+    center: etgold_bsp::LightGridSample,
+    probe_step: f32,
+) -> LightgridVolumeSample {
     let (ambient, directed, dir_bevy) = lightgrid_directional_from_sample(center);
 
     let lum_w = Vec3::new(0.2126, 0.7152, 0.0722);
@@ -1169,12 +1180,12 @@ pub fn sample_lightgrid_irradiance_volume_et(
         },
     );
 
-    Some(LightgridVolumeSample {
+    LightgridVolumeSample {
         ambient,
         directed,
         dir_bevy,
         gradient_bevy,
-    })
+    }
 }
 
 /// Sample the BSP volumetric lightgrid at `et_pos`, returning both the calibrated flat tint and
@@ -1189,8 +1200,13 @@ pub fn sample_lightgrid_volume_et_combined(
     }
     let center = sample_lightgrid_for_entity(bsp, et_pos);
     let tint = lightgrid_tint_from_sample(center);
-    let vol = sample_lightgrid_irradiance_volume_et(bsp, et_pos, LIGHTGRID_HULL_PROBE_STEP);
-    (tint, vol)
+    let vol = sample_lightgrid_irradiance_volume_from_center(
+        bsp,
+        et_pos,
+        center,
+        LIGHTGRID_HULL_PROBE_STEP,
+    );
+    (tint, Some(vol))
 }
 
 /// Sample the BSP volumetric lightgrid once at a native ET Z-up position, returning both the
@@ -1457,27 +1473,23 @@ fn lightgrid_keys(
     use_directional: bool,
     force_refresh: bool,
 ) -> Option<(LightgridVariantKey, LightgridVariantKey)> {
-    let (tint, vol_opt) = if bsp.light_grid.is_empty() {
+    // Use single-center directional lightgrid sampling for moving entities to avoid 6 extra
+    // per-frame hull probes and 13D `ModelMaterialCache` variant-key churn.
+    let (tint, dir_opt) = if bsp.light_grid.is_empty() {
         (Color::srgb(0.65, 0.65, 0.65), None)
     } else if use_directional {
-        sample_lightgrid_volume_et_combined(bsp, et_pos)
+        sample_lightgrid_et_combined(bsp, et_pos)
     } else {
         let sample = sample_lightgrid_for_entity(bsp, et_pos);
         (lightgrid_tint_from_sample(sample), None)
     };
     let quantized = quantize_lightgrid_color(tint);
     let flat = LightgridVariantKey::Flat(quantized);
-    // Directional irradiance-volume shading (#189, #12) is a `Q3EnhancedMaterial` feature;
+    // Directional lightgrid shading (#189) is a `Q3EnhancedMaterial` feature;
     // `StandardMaterial`s keep the flat tint.
     let q3 = if use_directional {
-        vol_opt.map_or(flat, |vol| {
-            LightgridVariantKey::directional_with_gradient(
-                vol.ambient,
-                vol.directed,
-                vol.dir_bevy,
-                vol.gradient_bevy,
-                LIGHTGRID_DEFAULT_HULL_RADIUS,
-            )
+        dir_opt.map_or(flat, |(ambient, directed, dir_bevy)| {
+            LightgridVariantKey::directional(ambient, directed, dir_bevy)
         })
     } else {
         flat

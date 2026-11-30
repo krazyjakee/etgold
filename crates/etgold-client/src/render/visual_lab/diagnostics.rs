@@ -1057,6 +1057,17 @@ pub fn compute_feature_notes(
         },
     );
     push(
+        cfg.deluxemaps,
+        "BSP Deluxemaps",
+        "r_expDeluxemaps",
+        &|| {
+            (
+                Active,
+                "Load-time raytraced directional lightmaps (map reload)".to_owned(),
+            )
+        },
+    );
+    push(
         cfg.tonemap != super::VisualLabTonemap::Inherit,
         "Tonemapping Override",
         "r_expTonemap",
@@ -1205,11 +1216,17 @@ pub fn update_visual_lab_diagnostics_system(
     portal_state: Res<SkyPortalState>,
     runtime: Res<VisualLabRuntimeAssets>,
     fog_state: Option<Res<GlobalFogState>>,
+    ui_overlays: Option<Res<crate::ui::UiOverlays>>,
     point_lights: Query<(&MapPointLight, &PointLight)>,
     foliage: Query<(), With<VisualLabFoliageSway>>,
     mut diag: ResMut<VisualLabDiagnostics>,
     mut tracker: Local<DiagnosticsTracker>,
 ) {
+    // Only refresh diagnostics & heap-allocated feature notes while the Options menu is open
+    // (or in headless tests where `UiOverlays` is absent).
+    if ui_overlays.as_deref().is_some_and(|ov| !ov.show_settings) {
+        return;
+    }
     let eff =
         CachedEffectiveVisualLab::resolve(cached_eff.as_deref(), &config, &settings, &loaded_map);
     let map_ptr = loaded_map
