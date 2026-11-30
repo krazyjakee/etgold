@@ -312,6 +312,7 @@ impl ShaderLibrary {
             sort: SortKey::OPAQUE,
             sky_parms: None,
             sun_light: None,
+            sun_shader: None,
             fog_parms: None,
             sky_fog: None,
             fog_vars: None,
@@ -369,6 +370,9 @@ fn inherit_from_base(derived: &mut ShaderDef, base: &ShaderDef) {
     }
     if derived.sun_light.is_none() {
         derived.sun_light = base.sun_light;
+    }
+    if derived.sun_shader.is_none() {
+        derived.sun_shader.clone_from(&base.sun_shader);
     }
     if derived.fog_parms.is_none() {
         derived.fog_parms = base.fog_parms;

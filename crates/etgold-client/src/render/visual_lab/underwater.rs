@@ -386,15 +386,20 @@ pub fn sync_underwater_lens_ripple_system(
 
     let first_cam_tf = cameras.iter().next().and_then(|(_, tf, _)| tf.copied());
     let raw_depth_norm = if fog_state.underwater {
-        match (
-            collision.as_deref().and_then(|c| c.clip.as_ref()),
-            first_cam_tf.as_ref(),
-        ) {
-            (Some(clip), Some(tf)) => {
-                let depth = estimate_submersion_depth(clip, bevy_to_et_pos(tf.translation));
-                (depth / MAX_SUBMERSION_PROBE_DEPTH).clamp(0.0, 1.0)
+        if let (Some(surface_y), Some(tf)) = (fog_state.water_surface_y, first_cam_tf.as_ref()) {
+            let depth = (surface_y - tf.translation.y).clamp(0.0, MAX_SUBMERSION_PROBE_DEPTH);
+            (depth / MAX_SUBMERSION_PROBE_DEPTH).clamp(0.0, 1.0)
+        } else {
+            match (
+                collision.as_deref().and_then(|c| c.clip.as_ref()),
+                first_cam_tf.as_ref(),
+            ) {
+                (Some(clip), Some(tf)) => {
+                    let depth = estimate_submersion_depth(clip, bevy_to_et_pos(tf.translation));
+                    (depth / MAX_SUBMERSION_PROBE_DEPTH).clamp(0.0, 1.0)
+                }
+                _ => 0.25,
             }
-            _ => 0.25,
         }
     } else {
         0.0

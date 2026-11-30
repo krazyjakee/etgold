@@ -316,6 +316,7 @@ struct ShaderBuilder {
     explicit_sort: Option<SortKey>,
     sky_parms: Option<SkyParms>,
     sun_light: Option<SunLightDef>,
+    sun_shader: Option<String>,
     fog_parms: Option<FogParms>,
     sky_fog: Option<SkyFogParms>,
     fog_vars: Option<FogVars>,
@@ -341,6 +342,7 @@ impl ShaderBuilder {
             explicit_sort: None,
             sky_parms: None,
             sun_light: None,
+            sun_shader: None,
             fog_parms: None,
             sky_fog: None,
             fog_vars: None,
@@ -367,6 +369,7 @@ impl ShaderBuilder {
             sort,
             sky_parms: self.sky_parms,
             sun_light: self.sun_light,
+            sun_shader: self.sun_shader,
             fog_parms: self.fog_parms,
             sky_fog: self.sky_fog,
             fog_vars: self.fog_vars,
@@ -747,8 +750,13 @@ fn apply_surface_directive(
                 builder.surface_light = Some(val);
             }
         }
+        "sunshader" => {
+            if let Some(&shader_name) = args.first() {
+                builder.sun_shader = Some(normalize_texture_path(shader_name));
+            }
+        }
         // Recognized Q3/W:ET compiler, editor, and engine-hint directives without IR fields.
-        "nocompress" | "tesssize" | "entitymergable" | "sunshader" | "foggen" | "fogonly"
+        "nocompress" | "tesssize" | "entitymergable" | "foggen" | "fogonly"
         | "light" | "sky" | "backsided" | "cloudparms" | "allowcompress" | "nodynamiclight"
         | "lightmap" => {}
         // ET:Legacy renderer2 light-shader directives (`legacy_r2_light.shader` in the legacy

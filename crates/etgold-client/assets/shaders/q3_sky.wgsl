@@ -73,6 +73,7 @@ const SKY_FLAG_NEARBOX: u32 = 1u << 6u;
 const SKY_FLAG_RADIAL: u32 = 1u << 7u;
 const SKY_FLAG_VIEW_CENTRED: u32 = 1u << 8u;
 const SKY_FLAG_CLEAR_FOG: u32 = 1u << 9u;
+const SKY_FLAG_MOON: u32 = 1u << 10u;
 
 // Mirrors `SKY_FACE_RADIUS` / `SKY_VIEW_RADIUS` in `render/sky.rs`.
 const SKY_FACE_RADIUS: f32 = 22800.0;
@@ -299,6 +300,170 @@ fn sky_sdr_grade(in_rgb: vec3<f32>) -> vec3<f32> {
     return max(color, vec3<f32>(0.0));
 }
 
+fn sky_hash31(p_in: vec3<f32>) -> f32 {
+    var p = fract(p_in * vec3<f32>(0.1031, 0.1030, 0.0973));
+    p += dot(p, p.yxz + vec3<f32>(33.33));
+    return fract((p.x + p.y) * p.z);
+}
+
+fn sky_hash33(p_in: vec3<f32>) -> vec3<f32> {
+    var p = fract(p_in * vec3<f32>(0.1031, 0.1030, 0.0973));
+    p += dot(p, p.yxz + vec3<f32>(33.33));
+    return fract((p.xxy + p.yxx) * p.zyx);
+}
+
+fn sky_noise3(p: vec3<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (vec3<f32>(3.0) - 2.0 * f);
+    let n000 = sky_hash31(i + vec3<f32>(0.0, 0.0, 0.0));
+    let n100 = sky_hash31(i + vec3<f32>(1.0, 0.0, 0.0));
+    let n010 = sky_hash31(i + vec3<f32>(0.0, 1.0, 0.0));
+    let n110 = sky_hash31(i + vec3<f32>(1.0, 1.0, 0.0));
+    let n001 = sky_hash31(i + vec3<f32>(0.0, 0.0, 1.0));
+    let n101 = sky_hash31(i + vec3<f32>(1.0, 0.0, 1.0));
+    let n011 = sky_hash31(i + vec3<f32>(0.0, 1.0, 1.0));
+    let n111 = sky_hash31(i + vec3<f32>(1.0, 1.0, 1.0));
+    let nx00 = mix(n000, n100, u.x);
+    let nx10 = mix(n010, n110, u.x);
+    let nx01 = mix(n001, n101, u.x);
+    let nx11 = mix(n011, n111, u.x);
+    return mix(mix(nx00, nx10, u.y), mix(nx01, nx11, u.y), u.z);
+}
+
+fn sky_fbm3(p_in: vec3<f32>) -> f32 {
+    var p = p_in;
+    var acc = 0.0;
+    var amp = 0.5;
+    for (var i = 0; i < 4; i = i + 1) {
+        acc += sky_noise3(p) * amp;
+        p = p * 2.07 + vec3<f32>(13.7, 7.3, 19.1);
+        amp *= 0.5;
+    }
+    return acc;
+}
+
+// Cellular impact craters on the unit lunar sphere. Returns `vec2(albedo_delta, relief_shade)`.
+fn sky_moon_craters(p: vec3<f32>, scale: f32, light_dir: vec3<f32>) -> vec2<f32> {
+    let sp = p * scale;
+    let cell = floor(sp);
+    let frac_p = fract(sp);
+    var best_d = 10.0;
+    var best_diff = vec3<f32>(0.0);
+    var best_seed = 0.0;
+    for (var oz = -1; oz <= 1; oz = oz + 1) {
+        for (var oy = -1; oy <= 1; oy = oy + 1) {
+            for (var ox = -1; ox <= 1; ox = ox + 1) {
+                let nb = vec3<f32>(f32(ox), f32(oy), f32(oz));
+                let cid = cell + nb;
+                let rnd = sky_hash33(cid);
+                let center = nb + vec3<f32>(0.18) + rnd * 0.64;
+                let diff = frac_p - center;
+                let d = length(diff);
+                if d < best_d {
+                    best_d = d;
+                    best_diff = diff;
+                    best_seed = rnd.x;
+                }
+            }
+        }
+    }
+    if best_seed < 0.38 {
+        return vec2<f32>(0.0);
+    }
+    let radius = mix(0.18, 0.42, (best_seed - 0.38) / 0.62);
+    let norm_d = best_d / max(radius, 1e-4);
+    let rim_x = (norm_d - 0.96) * 5.2;
+    let rim = exp(-(rim_x * rim_x));
+    let bowl = 1.0 - smoothstep(0.0, 0.92, norm_d);
+    let wall_dir = best_diff / max(best_d, 1e-4);
+    let slope_mask = smoothstep(0.15, 0.88, norm_d) * (1.0 - smoothstep(0.92, 1.18, norm_d));
+    let shade = -dot(wall_dir, light_dir) * slope_mask;
+    let albedo_delta = rim * 0.14 - bowl * 0.11;
+    return vec2<f32>(albedo_delta, shade);
+}
+
+// Procedural night-sky moon with basaltic maria, highland regolith, impact craters, subtle
+// waxing-gibbous 3D shading, star occlusion, and a delicate cool lunar corona.
+fn sky_eval_moon(
+    dir: vec3<f32>,
+    moon_dir: vec3<f32>,
+    moon_tint: vec3<f32>,
+    sky_col: vec3<f32>,
+    strength: f32,
+) -> vec3<f32> {
+    let sun_dot = max(dot(dir, moon_dir), 0.0);
+    let ref_up = select(
+        vec3<f32>(0.0, 0.0, 1.0),
+        vec3<f32>(1.0, 0.0, 0.0),
+        abs(moon_dir.z) > 0.95,
+    );
+    let m_right = normalize(cross(moon_dir, ref_up));
+    let m_up = cross(m_right, moon_dir);
+    let moon_radius = 0.032;
+    let disc_uv = vec2<f32>(dot(dir, m_right), dot(dir, m_up)) / moon_radius;
+    let r = length(disc_uv);
+    // Evaluate screen-space derivative in uniform control flow before branching on `r`.
+    let aa = clamp(fwidth(r) * 1.15, 0.008, 0.08);
+    let disc_mask = select(0.0, 1.0 - smoothstep(1.0 - aa, 1.0 + aa, r), sun_dot > 0.9);
+
+    let tint_max = max(max(moon_tint.r, moon_tint.g), max(moon_tint.b, 1e-4));
+    let tint_norm = moon_tint / tint_max;
+    let moon_hue = mix(vec3<f32>(0.96, 0.97, 1.00), tint_norm, 0.22);
+    let halo_hue = mix(vec3<f32>(0.42, 0.56, 0.84), tint_norm, 0.42);
+
+    var out_rgb = sky_col;
+    if disc_mask > 0.001 {
+        let clamped_r = min(r, 0.998);
+        let nz = sqrt(max(1.0 - clamped_r * clamped_r, 0.0));
+        let p = vec3<f32>(disc_uv.x, disc_uv.y, nz);
+
+        let warp = vec3<f32>(
+            sky_fbm3(p * 2.1 + vec3<f32>(1.7, 3.2, 0.9)),
+            sky_fbm3(p * 2.1 + vec3<f32>(5.3, 1.4, 4.1)),
+            sky_fbm3(p * 2.1 + vec3<f32>(2.9, 6.1, 2.3)),
+        ) - vec3<f32>(0.5);
+        let maria_field = sky_fbm3((p + warp * 0.42) * 2.35 + vec3<f32>(0.8, -0.5, 1.4))
+            + p.y * 0.14 - p.x * 0.08;
+        let maria_mask = smoothstep(0.45, 0.65, maria_field);
+
+        let mid_tex = sky_fbm3(p * 7.5 + vec3<f32>(11.2, 4.7, 8.3));
+        let fine_tex = sky_noise3(p * 22.0 + vec3<f32>(3.1, 17.4, 6.9));
+        let moon_light_dir = normalize(vec3<f32>(0.34, 0.22, 0.91));
+        let craters_med = sky_moon_craters(p, 4.4, moon_light_dir);
+        let craters_sm = sky_moon_craters(p + vec3<f32>(5.1, 2.7, 8.9), 10.5, moon_light_dir);
+        let crater_albedo = craters_med.x * 0.78 + craters_sm.x * 0.52;
+        let crater_shade = craters_med.y * 0.75 + craters_sm.y * 0.45;
+
+        var albedo = mix(0.95, 0.38, maria_mask);
+        albedo *= mix(0.84, 1.14, mid_tex);
+        albedo *= mix(0.92, 1.08, fine_tex);
+        albedo = clamp(albedo + crater_albedo, 0.22, 1.18);
+
+        let ndotl = max(dot(p, moon_light_dir), 0.0);
+        let limb = pow(max(nz, 1e-4), 0.26);
+        let phase_shade = mix(0.18, 1.0, smoothstep(0.0, 0.54, ndotl)) * (0.72 + 0.28 * limb);
+        let relief = clamp(1.0 + crater_shade * 0.32, 0.70, 1.30);
+
+        let maria_tint = vec3<f32>(0.76, 0.82, 0.92);
+        let highland_tint = vec3<f32>(1.02, 0.99, 0.94);
+        let surface_tint = mix(highland_tint, maria_tint, maria_mask) * moon_hue;
+        let moon_rgb = surface_tint * (albedo * phase_shade * relief * 1.18);
+        // Occlude background stars behind the solid lunar disc while preserving subtle earthshine/haze.
+        out_rgb = mix(out_rgb, moon_rgb + sky_col * 0.08, disc_mask * clamp(strength, 0.0, 1.0));
+    }
+
+    let glow_wide = pow(sun_dot, 14.0) * 0.05 + pow(sun_dot, 72.0) * 0.10;
+    let glow_tight = pow(sun_dot, 420.0) * 0.22;
+    let limb_aureole = select(
+        0.0,
+        exp(-max(r - 0.95, 0.0) * 5.5) * 0.18 * (1.0 - disc_mask * 0.85),
+        sun_dot > 0.9,
+    );
+    out_rgb += halo_hue * ((glow_wide + glow_tight) * (1.0 - disc_mask * 0.75) + limb_aureole) * strength;
+    return out_rgb;
+}
+
 fn sky_apply_layer(
     layer: SkyLayer,
     layer_color: vec4<f32>,
@@ -492,17 +657,25 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
             color = vec4<f32>(mix(color.rgb, sky.exp_horizon.rgb, clamp(horizon_band, 0.0, 0.78)), 1.0);
 
             if sky.exp_sun.w > 0.001 {
-                let sun_dot = max(dot(dir, normalize(sky.exp_sun.xyz)), 0.0);
-                // Cloud transmittance lets thin/bright cloud breaks transmit crisp HDR solar core
-                // while thicker overcast storm clouds diffuse the sun into glowing backlit silver-gold
-                // cloud rims instead of pasting a hard sticker circle over dark clouds.
-                let cloud_transmit = smoothstep(0.04, 0.38, cloud_luma);
-                let cloud_rim = mix(0.35, 1.15, cloud_transmit);
-                let mie_wide = pow(sun_dot, 9.0) * 0.11 + pow(sun_dot, 44.0) * 0.24;
-                let mie_tight = pow(sun_dot, 260.0) * 0.85 * mix(0.30, 1.15, cloud_transmit);
-                let sun_disk = smoothstep(0.9989, 0.9997, sun_dot) * 1.9 * mix(0.25, 1.15, cloud_transmit);
-                let halo = sky.exp_sun_color.rgb * (mie_wide * cloud_rim + mie_tight + sun_disk) * sky.exp_sun.w;
-                color = vec4<f32>(color.rgb + halo, 1.0);
+                let sun_dir = normalize(sky.exp_sun.xyz);
+                if (sky.flags & SKY_FLAG_MOON) != 0u {
+                    color = vec4<f32>(
+                        sky_eval_moon(dir, sun_dir, sky.exp_sun_color.rgb, color.rgb, sky.exp_sun.w),
+                        1.0,
+                    );
+                } else {
+                    let sun_dot = max(dot(dir, sun_dir), 0.0);
+                    // Cloud transmittance lets thin/bright cloud breaks transmit crisp HDR solar core
+                    // while thicker overcast storm clouds diffuse the sun into glowing backlit silver-gold
+                    // cloud rims instead of pasting a hard sticker circle over dark clouds.
+                    let cloud_transmit = smoothstep(0.04, 0.38, cloud_luma);
+                    let cloud_rim = mix(0.35, 1.15, cloud_transmit);
+                    let mie_wide = pow(sun_dot, 9.0) * 0.11 + pow(sun_dot, 44.0) * 0.24;
+                    let mie_tight = pow(sun_dot, 260.0) * 0.85 * mix(0.30, 1.15, cloud_transmit);
+                    let sun_disk = smoothstep(0.9989, 0.9997, sun_dot) * 1.9 * mix(0.25, 1.15, cloud_transmit);
+                    let halo = sky.exp_sun_color.rgb * (mie_wide * cloud_rim + mie_tight + sun_disk) * sky.exp_sun.w;
+                    color = vec4<f32>(color.rgb + halo, 1.0);
+                }
             }
         }
     }

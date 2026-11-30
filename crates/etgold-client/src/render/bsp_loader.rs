@@ -22,7 +22,7 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::tasks::{AsyncComputeTaskPool, ComputeTaskPool, Task};
 use etgold_bsp::{BspFace, BspMap, DEFAULT_PATCH_SUBDIVISIONS, FaceType};
 use etgold_cvar::CvarRegistry;
-use etgold_physics::{ClipMap, MASK_ALL};
+use etgold_physics::{CONTENTS_LAVA, CONTENTS_SLIME, CONTENTS_WATER, ClipMap, MASK_ALL};
 use etgold_shader::eval::{
     AUTOSPRITE_QUAD_UVS, apply_vertex_deforms, apply_vertex_deforms_with_normals, autosprite_quad,
     autosprite2_quad, deform_hides_surface, has_animated_deform, has_autosprite, has_normal_deform,
@@ -369,6 +369,14 @@ pub struct InlineBrushModel {
     pub model_index: usize,
 }
 
+/// Marker attached to one entity per spawned inline brush submodel whose BSP brushes carry
+/// `CONTENTS_WATER | CONTENTS_SLIME | CONTENTS_LAVA` (e.g. Oasis `script_mover` pools/tunnels),
+/// allowing underwater detection and depth probes to query moving liquid volumes alongside `*0`.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InlineLiquidVolume {
+    pub model_index: usize,
+}
+
 /// A single batched `(shader, lightmap)` mesh part belonging to an inline brush submodel.
 #[derive(Debug, Clone)]
 pub struct SubmodelMeshPart {
@@ -389,6 +397,8 @@ pub struct SubmodelMeshPart {
     /// main/prepass cameras skip it while sun cascades draw one merged mesh instead of one per
     /// shader.
     pub shadow_only_material: Option<Handle<StandardMaterial>>,
+    /// `true` on one representative part of an inline submodel containing liquid collision brushes.
+    pub is_liquid_submodel: bool,
 }
 
 /// Center-ray BSP surface readout populated while Dev Tools' Shader Overlay is enabled (#124).
@@ -3125,6 +3135,9 @@ pub fn spawn_inline_model_part<'a>(
             ec.insert((aabb, NoAutoAabb));
         }
     }
+    if part.is_liquid_submodel {
+        ec.insert(InlineLiquidVolume { model_index });
+    }
     ec
 }
 
@@ -3903,7 +3916,7 @@ pub fn load_shader_textures<S: ImageSink + ?Sized>(
             let (r, has_m) = match texture_cache.load_or_generate_roughness_with_pyramid(
                 vfs,
                 images,
-                diffuse_path,
+                pbr_source_path,
                 source,
                 shared_pyramid.as_ref(),
                 base_roughness,
@@ -3913,12 +3926,12 @@ pub fn load_shader_textures<S: ImageSink + ?Sized>(
                 Some((handle, has_m)) => (Some(handle), has_m),
                 None => (None, false),
             };
-            let ao = texture_cache.load_occlusion_sidecar(images, diffuse_path);
+            let ao = texture_cache.load_occlusion_sidecar(images, pbr_source_path);
             let h = if want_height {
                 texture_cache.load_or_generate_height_with_pyramid(
                     vfs,
                     images,
-                    diffuse_path,
+                    pbr_source_path,
                     source,
                     shared_pyramid.as_ref(),
                 )
@@ -4318,6 +4331,7 @@ struct PreparedPart {
     deform_aabb: Option<Aabb>,
     casts_shadows: bool,
     shadow_only: bool,
+    is_liquid_submodel: bool,
 }
 
 /// Initial placement of an inline brush entity.
@@ -5082,10 +5096,27 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
         builder: MeshBatchBuilder,
         deform_vertexes: Option<Vec<DeformVertexes>>,
         casts_shadows: bool,
+        is_liquid_submodel: bool,
     }
     let mut inline_work: Vec<InlinePartWork> = Vec::new();
     let mut inline_shadow_parts: Vec<(usize, PreparedPart)> = Vec::new();
     for sub in bsp.inline_models() {
+        let sub_has_liquid = bsp
+            .brushes
+            .get(sub.brush_range.clone())
+            .is_some_and(|brushes| {
+                brushes.iter().any(|brush| {
+                    usize::try_from(brush.shader_num)
+                        .ok()
+                        .and_then(|idx| bsp.shaders.get(idx))
+                        .is_some_and(|sh| {
+                            (sh.content_flags
+                                & (CONTENTS_WATER | CONTENTS_SLIME | CONTENTS_LAVA))
+                                != 0
+                        })
+                })
+            });
+        let mut liquid_tagged = false;
         let mut sub_batches: HashMap<(usize, BatchLightmap), MeshBatchBuilder> = HashMap::new();
         for face_idx in sub.face_range {
             let face = &bsp.faces[face_idx];
@@ -5154,6 +5185,10 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
                 Some((image, rect)) => (Some(image), rect),
                 None => (None, Rect::new(0.0, 0.0, 1.0, 1.0)),
             };
+            let is_liquid_submodel = sub_has_liquid && !liquid_tagged;
+            if is_liquid_submodel {
+                liquid_tagged = true;
+            }
             inline_work.push(InlinePartWork {
                 model_idx: sub.index,
                 shader_idx,
@@ -5164,6 +5199,7 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
                 builder,
                 deform_vertexes,
                 casts_shadows,
+                is_liquid_submodel,
             });
         }
 
@@ -5181,6 +5217,7 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
                     deform_aabb: None,
                     casts_shadows: true,
                     shadow_only: true,
+                    is_liquid_submodel: false,
                 },
             ));
         }
@@ -5216,6 +5253,7 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
                         deform_aabb,
                         casts_shadows: work.casts_shadows,
                         shadow_only: false,
+                        is_liquid_submodel: work.is_liquid_submodel,
                     },
                 )
             })
@@ -5928,6 +5966,7 @@ fn commit_prepared_map(prepared: PreparedMap, params: &mut MapLoaderParams) {
                     deform_aabb: part.deform_aabb,
                     casts_shadows: part.casts_shadows,
                     shadow_only_material,
+                    is_liquid_submodel: part.is_liquid_submodel,
                 }
             })
             .collect();

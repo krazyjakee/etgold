@@ -398,10 +398,11 @@ pub struct Q3EnhancedUniform {
     /// Night lighting amount in `0..=65535` fixed point (`render::night::NightLighting`,
     /// shared by every material): HDR glow boost, lit-window variation and damp night ground.
     pub night_q: u32,
-    /// 16-byte alignment padding.
-    pub _pad1: u32,
-    /// 16-byte alignment padding.
-    pub _pad2: u32,
+    /// Bevy-space Y elevation of the liquid surface above a submerged camera (valid when
+    /// `fog_info.z > 0` and [`Self::water_surface_valid`] != 0).
+    pub water_surface_y: f32,
+    /// Non-zero when [`Self::water_surface_y`] holds a valid liquid surface elevation.
+    pub water_surface_valid: u32,
     /// CPU-evaluated base stage `rgbGen` (`rgb`) / `alphaGen` (`a`) multiplier.
     pub base_color_mod: Vec4,
     /// `x`: "ET unit light" scale (preset lightmap exposure) for baked vertex lighting and
@@ -476,8 +477,8 @@ impl Default for Q3EnhancedUniform {
             runtime: Vec4::new(-1.0, 1.1, 0.55, 1.0),
             flags: 0,
             night_q: 0,
-            _pad1: 0,
-            _pad2: 0,
+            water_surface_y: 0.0,
+            water_surface_valid: 0,
             base_color_mod: Vec4::ONE,
             light_params: Vec4::new(1.0, 0.0, 0.0, 0.0),
             fade_params: Vec4::ZERO,
@@ -932,6 +933,13 @@ pub const Q3_ALPHA_GT0_CUTOFF: f32 = 1.0 / 255.0;
 #[must_use]
 pub fn map_alpha_mode(shader: &ShaderDef) -> AlphaMode {
     if is_fog_only_shader(shader) {
+        return AlphaMode::Blend;
+    }
+    // Translucent liquid surfaces (`surfaceparm water`, e.g. Oasis `siwa_water` which combines
+    // `blendFunc blend` + `alphaFunc GE128`) must use `AlphaMode::Blend` so Bevy renders them in
+    // the transmissive/transparent pass after `view_transmission_texture` is populated rather
+    // than in the opaque/alpha-mask pass.
+    if shader.pbr_hint.is_water {
         return AlphaMode::Blend;
     }
 
@@ -2173,8 +2181,10 @@ pub fn compute_exp_meta_flags(
         meta |= Q3_META_ALLOW_POM;
     }
 
-    // #195 Foliage sway: STRICTLY non-solid / alpha-masked / distanceCull / double-sided foliage
-    // or banners — NEVER opaque single-sided solid brushwork (even if named "grass" or "tree").
+    // #195 Foliage sway: STRICTLY non-solid / alpha-masked / distanceCull / double-sided upright
+    // foliage or banners — NEVER opaque single-sided solid brushwork (even if named "grass" or
+    // "tree") and NEVER fallen ground litter lying flat on the floor (e.g. Oasis `floorpalmleaf`,
+    // `floor_leaf1`, `deadbranch*`).
     let is_banner = lower.contains("flag") || lower.contains("banner") || lower.contains("curtain");
     let is_foliage_name = cat == Q3_SURF_FOLIAGE
         || lower.contains("plant")
@@ -2183,12 +2193,18 @@ pub fn compute_exp_meta_flags(
         || lower.contains("weed")
         || lower.contains("branch")
         || lower.contains("foliage");
+    let is_ground_foliage_litter = lower.contains("floor")
+        || lower.contains("ground")
+        || lower.contains("fallen")
+        || lower.contains("litter")
+        || lower.contains("deadbranch");
     let non_solid_or_cutout = shader.distance_cull.is_some()
         || matches!(alpha_mode, AlphaMode::Mask(_) | AlphaMode::Blend)
         || shader.surface_parms.contains(SurfaceParms::NONSOLID)
         || shader.cull == CullMode::None;
 
     if (shader.distance_cull.is_some() || ((is_foliage_name || is_banner) && non_solid_or_cutout))
+        && !is_ground_foliage_litter
         && !hint.is_water
         && !hint.is_glass
         && !shader.polygon_offset
@@ -3591,6 +3607,10 @@ pub struct Q3SharedUniforms {
     pub overbright_bits: f32,
     /// Camera submersion medium shader code (`0` = air, `1` = water, `2` = slime, `3` = lava).
     pub underwater_medium: u32,
+    /// Bevy-space Y elevation of the liquid surface above a submerged camera.
+    pub water_surface_y: f32,
+    /// Non-zero when [`Self::water_surface_y`] is valid.
+    pub water_surface_valid: u32,
     /// Night lighting amount ([`Q3EnhancedUniform::night_q`] fixed point).
     pub night_q: u32,
 }
@@ -3602,6 +3622,7 @@ impl Q3SharedUniforms {
         self.fog_volumes.is_empty()
             && self.overbright_bits == 0.0
             && self.underwater_medium == 0
+            && self.water_surface_valid == 0
             && self.night_q == 0
     }
 
@@ -3625,6 +3646,9 @@ impl Q3SharedUniforms {
     pub fn needs_update(&self, params: &Q3EnhancedUniform) -> bool {
         params.fog_info.truncate() != self.fog_info_for(params.flags).truncate()
             || params.light_params.z != self.overbright_bits
+            || params.water_surface_valid != self.water_surface_valid
+            || (self.water_surface_valid != 0
+                && params.water_surface_y.to_bits() != self.water_surface_y.to_bits())
             || params.night_q != self.night_q
     }
 
@@ -3649,6 +3673,8 @@ impl Q3SharedUniforms {
             }
         }
         params.light_params.z = self.overbright_bits;
+        params.water_surface_y = self.water_surface_y;
+        params.water_surface_valid = self.water_surface_valid;
         params.night_q = self.night_q;
     }
 }
@@ -3707,6 +3733,22 @@ fn sync_shared_uniforms_inner(
         let underwater_medium = fog.map_or(0, |f| f.active_medium().shader_code());
         if underwater_medium != sync.shared.underwater_medium {
             sync.shared.underwater_medium = underwater_medium;
+            changed = true;
+        }
+        let (water_surface_y, water_surface_valid) = match fog
+            .filter(|f| f.underwater)
+            .and_then(|f| f.water_surface_y)
+            .filter(|y| y.is_finite())
+        {
+            Some(y) => (y, 1u32),
+            None => (0.0, 0u32),
+        };
+        if water_surface_valid != sync.shared.water_surface_valid
+            || (water_surface_valid != 0
+                && water_surface_y.to_bits() != sync.shared.water_surface_y.to_bits())
+        {
+            sync.shared.water_surface_y = water_surface_y;
+            sync.shared.water_surface_valid = water_surface_valid;
             changed = true;
         }
     }
@@ -4664,6 +4706,20 @@ mod tests {
                     rgbGen wave sin 0.8 0.2 0 0.5
                 }
             }
+            textures/liquids_sd/siwa_water
+            {
+                surfaceparm trans
+                surfaceparm nonsolid
+                surfaceparm water
+                cull disable
+                {
+                    map textures/liquids_sd/siwa_water.tga
+                    blendFunc blend
+                    alphaFunc GE128
+                    depthWrite
+                    rgbGen identity
+                }
+            }
             "#,
         );
 
@@ -4672,6 +4728,21 @@ mod tests {
 
         let water = lib.get("textures/test/water_pool").expect("water shader");
         assert_eq!(map_alpha_mode(water), AlphaMode::Blend);
+
+        let siwa_water = lib
+            .get("textures/liquids_sd/siwa_water")
+            .expect("siwa_water shader");
+        assert!(siwa_water.pbr_hint.is_water);
+        assert_eq!(
+            map_alpha_mode(siwa_water),
+            AlphaMode::Blend,
+            "water combining blendFunc blend + alphaFunc GE128 must stay AlphaMode::Blend"
+        );
+        let enhanced = RenderSettings::with_preset(VisualPreset::EtGold);
+        let siwa_mat = build_test_material(siwa_water, false, &enhanced);
+        assert_eq!(siwa_mat.base.alpha_mode, AlphaMode::Blend);
+        assert_eq!(siwa_mat.base.specular_transmission, 1.0);
+        assert_eq!(siwa_mat.extension.params.flags & Q3_FLAG_ALPHA_MASK, 0);
 
         let settings = RenderSettings::default();
         let u = extract_q3_uniform(water, true, &settings);

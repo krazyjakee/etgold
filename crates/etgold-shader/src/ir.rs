@@ -674,6 +674,8 @@ pub struct ShaderDef {
     pub sky_parms: Option<SkyParms>,
     /// Optional directional sun light (`q3map_sun` / `q3map_sunExt`).
     pub sun_light: Option<SunLightDef>,
+    /// Optional sky sun/moon sprite shader (`sunshader`, e.g. `textures/skies_sd/full_moon2`).
+    pub sun_shader: Option<String>,
     /// Optional volumetric fog parameters (`fogParms`).
     pub fog_parms: Option<FogParms>,
     /// Optional fixed sky/cloud fog (`skyfogvars`).

@@ -73,6 +73,9 @@ pub struct VisualLabRuntimeAssets {
     pub interior_probe_radiance: Vec3,
     /// Whether the loaded map defines an explicit `q3map_sun` / `q3map_sunExt`.
     pub has_sun: bool,
+    /// Whether the map's sky light represents a night-sky moon (explicit `sunshader` containing
+    /// `"moon"` or cool dim night `q3map_sun`).
+    pub sun_is_moon: bool,
     /// Raw `q3map_sun` / `q3map_sunExt` intensity for HDR sun-lobe calibration (`#10`).
     pub sun_intensity: f32,
     /// Normalized direction toward the sun in Bevy Y-up space.
@@ -131,6 +134,7 @@ impl Default for VisualLabRuntimeAssets {
             sky_horizon_tint: Vec3::new(0.55, 0.65, 0.78),
             interior_probe_radiance: DEFAULT_INTERIOR_PROBE_RADIANCE,
             has_sun: false,
+            sun_is_moon: false,
             sun_intensity: 0.0,
             sun_dir_bevy: Vec3::new(0.4, 0.85, 0.35).normalize(),
             sun_dir_et: Vec3::new(0.45, 0.35, 0.82).normalize(),
@@ -1219,6 +1223,7 @@ pub fn refresh_visual_lab_map_assets_system(
         runtime.ibl_mode = IblProbeMode::Off;
         runtime.interior_probe_radiance = DEFAULT_INTERIOR_PROBE_RADIANCE;
         runtime.has_sun = false;
+        runtime.sun_is_moon = false;
         runtime.sun_intensity = 0.0;
         state.ibl_bsp = None;
         state.last_raw_map_name = None;
@@ -1254,6 +1259,9 @@ pub fn refresh_visual_lab_map_assets_system(
         let sun_def = vfs_res
             .as_ref()
             .and_then(|res| find_map_sun_light(bsp, &res.shaders));
+        let sun_shader_name = vfs_res
+            .as_ref()
+            .and_then(|res| crate::render::lighting::find_map_sun_shader(bsp, &res.shaders));
         let (has_sun, sun_intensity, sun_dir_et, sun_dir_bevy, sun_color_linear) =
             if let Some(sun) = sun_def {
                 let dir_et = sun.sun_direction_zup();
@@ -1290,7 +1298,12 @@ pub fn refresh_visual_lab_map_assets_system(
                     Vec3::new(0.95, 0.92, 0.85),
                 )
             };
+        let sun_is_moon = has_sun
+            && (sun_shader_name.is_some_and(|s| s.to_ascii_lowercase().contains("moon"))
+                || (sun_base_illuminance_from_intensity(sun_intensity) < 1050.0
+                    && sun_color_linear.z > sun_color_linear.x * 1.15));
         runtime.has_sun = has_sun;
+        runtime.sun_is_moon = sun_is_moon;
         runtime.sun_intensity = sun_intensity;
         runtime.sun_dir_et = sun_dir_et;
         runtime.sun_dir_bevy = sun_dir_bevy;

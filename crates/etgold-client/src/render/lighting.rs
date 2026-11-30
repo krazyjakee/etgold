@@ -1705,6 +1705,27 @@ pub fn find_map_sun_light(bsp: &BspMap, shaders: &ShaderLibrary) -> Option<SunLi
     None
 }
 
+/// Locate the sky `sunshader` name (e.g. `textures/skies_sd/full_moon2`) for a [`BspMap`].
+#[must_use]
+pub fn find_map_sun_shader<'a>(bsp: &BspMap, shaders: &'a ShaderLibrary) -> Option<&'a str> {
+    for bsp_shader in &bsp.shaders {
+        if let Some(def) = shaders.get(&bsp_shader.name)
+            && def.is_sky()
+            && let Some(sun_shader) = def.sun_shader.as_deref()
+        {
+            return Some(sun_shader);
+        }
+    }
+    for bsp_shader in &bsp.shaders {
+        if let Some(def) = shaders.get(&bsp_shader.name)
+            && let Some(sun_shader) = def.sun_shader.as_deref()
+        {
+            return Some(sun_shader);
+        }
+    }
+    None
+}
+
 /// Build a Bevy [`Transform`] whose forward direction (`-Z`) points along incoming sun rays
 /// originating from `sun_dir_zup` (id Tech 3 vector pointing *toward* the sun).
 #[must_use]

@@ -40,13 +40,13 @@ use bevy::pbr::wireframe::{WireframeConfig, WireframePlugin};
 use bevy::prelude::*;
 
 pub use bsp_loader::{
-    AreaMask, CrosshairShaderInfo, EtViewAxes, ImageSink, InlineBrushModel, LoadMapRequest,
-    LoadedMapAssets, MapLoadState, MapVfsResource, PvsCluster, Q3DeformedSurface, StagedImages,
-    SubmodelMeshPart, TextureCache, apply_latched_render_cvars, build_shader_material,
-    create_missing_texture_image, evict_stale_map_textures_system, find_map_spawn_transform,
-    foliage_radix, handle_load_map_requests_system, handle_vid_restart_system,
-    pvs_visibility_system, raycast_bsp_shader, resolve_pvs_cluster, update_crosshair_shader_system,
-    update_q3_deforms_system,
+    AreaMask, CrosshairShaderInfo, EtViewAxes, ImageSink, InlineBrushModel, InlineLiquidVolume,
+    LoadMapRequest, LoadedMapAssets, MapLoadState, MapVfsResource, PvsCluster, Q3DeformedSurface,
+    StagedImages, SubmodelMeshPart, TextureCache, apply_latched_render_cvars,
+    build_shader_material, create_missing_texture_image, evict_stale_map_textures_system,
+    find_map_spawn_transform, foliage_radix, handle_load_map_requests_system,
+    handle_vid_restart_system, pvs_visibility_system, raycast_bsp_shader, resolve_pvs_cluster,
+    update_crosshair_shader_system, update_q3_deforms_system,
 };
 pub use characters::{
     CharacterAnimState, CharacterCache, CharacterRig, animate_characters_system, rank_badge_shader,

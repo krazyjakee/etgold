@@ -653,6 +653,18 @@ fn custom_map_guardrails_block_solid_grass_sway_decal_pom_and_patch_oom() {
         textures/metals_sd/door_a { surfaceparm metalsteps { map textures/metals_sd/door_a.tga } { map $lightmap } }
         // Genuine alpha-masked cutout bush:
         textures/mymap/fern_cutout { cull disable { map textures/mymap/fern.tga alphaFunc GE128 } }
+        // Fallen ground leaves / dead branches (e.g. Oasis `floorpalmleaf`) must stay static:
+        models/mapobjects/tree_desert_sd/floorpalmleaf {
+            cull twosided
+            surfaceparm alphashadow
+            surfaceparm trans
+            implicitMask models/mapobjects/tree_desert_sd/palm_leaf1.tga
+        }
+        models/mapobjects/plants_sd/deadbranch1 {
+            cull twosided
+            surfaceparm trans
+            implicitMask -
+        }
         // Decal / poster sign:
         textures/mymap/warning_sign { polygonOffset { map textures/mymap/sign.tga blendFunc blend } }
         // Scrolling lava/stone:
@@ -687,6 +699,19 @@ fn custom_map_guardrails_block_solid_grass_sway_decal_pom_and_patch_oom() {
     let fern_meta = compute_exp_meta_flags(fern, false, Some((256, 256)));
     assert_ne!(fern_meta & Q3_META_ALLOW_FOLIAGE_SWAY, 0);
     assert_eq!(fern_meta & Q3_META_ALLOW_POM, 0);
+
+    for static_litter in [
+        "models/mapobjects/tree_desert_sd/floorpalmleaf",
+        "models/mapobjects/plants_sd/deadbranch1",
+    ] {
+        let shader = lib.get(static_litter).unwrap();
+        let meta = compute_exp_meta_flags(shader, false, Some((256, 256)));
+        assert_eq!(
+            meta & Q3_META_ALLOW_FOLIAGE_SWAY,
+            0,
+            "{static_litter} lies flat on the ground and must never sway"
+        );
+    }
 
     let sign = lib.get("textures/mymap/warning_sign").unwrap();
     let sign_meta = compute_exp_meta_flags(sign, false, Some((256, 256)));

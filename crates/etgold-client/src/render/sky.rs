@@ -97,6 +97,9 @@ pub const SKY_FLAG_VIEW_CENTRED: u32 = 1 << 8;
 /// `textures/mp_railgun/sky`), matching W:ET's `RB_BeginDrawingView` clearing to the active
 /// global fog colour.
 pub const SKY_FLAG_CLEAR_FOG: u32 = 1 << 9;
+/// Sky flag: render a detailed procedural lunar disc (maria, craters, limb darkening, star
+/// occlusion, and cool lunar corona) instead of a flat solar halo on night/moonlit maps.
+pub const SKY_FLAG_MOON: u32 = 1 << 10;
 
 /// Render layer of the main view's sky (seen only by non-portal cameras).
 pub const SKY_MAIN_LAYER: usize = 21;
@@ -1560,6 +1563,10 @@ pub fn update_sky_system(
             SKY_FLAG_EXP_ATMOSPHERE,
             atmo_active || mood_horizon_active,
         );
+        let is_moon_sky = atmo_active
+            && (mood == super::visual_lab::VisualLabMoodPreset::Moonlit
+                || vl_runtime.as_deref().is_some_and(|r| r.sun_is_moon));
+        set_flag(&mut new_flags, SKY_FLAG_MOON, is_moon_sky);
         set_flag(&mut new_flags, SKY_FLAG_SDR_GRADING, sdr_grading);
 
         let view_fog_linear = if portal_view {
@@ -2138,8 +2145,21 @@ textures/skies/waves
         app.update();
         let p = sky_params(&app, &main);
         assert_ne!(p.flags & SKY_FLAG_EXP_ATMOSPHERE, 0);
+        assert_eq!(p.flags & SKY_FLAG_MOON, 0);
         assert_eq!(p.exp_sun.w, 1.0);
         assert!((p.exp_sun.truncate() - Vec3::new(0.3, 0.2, 0.93).normalize()).length() < 1e-5);
+
+        // Night maps with a lunar `q3map_sun` / `sunshader` set `SKY_FLAG_MOON`.
+        app.world_mut()
+            .resource_mut::<VisualLabRuntimeAssets>()
+            .sun_is_moon = true;
+        app.update();
+        assert_ne!(sky_params(&app, &main).flags & SKY_FLAG_MOON, 0);
+        app.world_mut()
+            .resource_mut::<VisualLabRuntimeAssets>()
+            .sun_is_moon = false;
+        app.update();
+        assert_eq!(sky_params(&app, &main).flags & SKY_FLAG_MOON, 0);
         let fog_lin = Color::srgb(0.2, 0.1, 0.05).to_linear();
         assert!((p.exp_horizon.x - fog_lin.red).abs() < 1e-6);
         assert!(
