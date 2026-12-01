@@ -30,6 +30,7 @@ pub mod occlusion;
 pub mod overhead;
 pub mod pipeline_warmup;
 pub mod presets;
+pub mod ragdoll;
 pub mod shader_remap;
 pub mod sky;
 pub mod splash;
@@ -207,6 +208,7 @@ impl Plugin for EtRenderPlugin {
                 (
                     image_quality::register_render_cvars_system,
                     visual_lab::register_visual_lab_cvars_system,
+                    ragdoll::register_ragdoll_cvars_system,
                 ),
             )
             .add_systems(

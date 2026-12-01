@@ -5008,6 +5008,7 @@ pub fn sync_live_entities_system(
                     ps.weapon,
                     ps.velocity,
                 );
+                anim.set_on_ground(Some(ps.ground_entity_num != ENTITYNUM_NONE));
             } else if let Some(ent) = ent {
                 // When `next_snap` is temporarily absent for a `TR_INTERPOLATE` player,
                 // `ent.velocity` drops to zero; fall back to the server's `pos.trDelta` velocity
@@ -5031,6 +5032,10 @@ pub fn sync_live_entities_system(
                     ent.e_flags,
                     ent.weapon,
                     velocity,
+                );
+                // Only a live player's body has a meaningful ground entity (ragdoll landing).
+                anim.set_on_ground(
+                    (*e_type == ET_PLAYER).then_some(ent.state.ground_entity_num != ENTITYNUM_NONE),
                 );
             }
         }
