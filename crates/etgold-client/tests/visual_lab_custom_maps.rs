@@ -313,6 +313,7 @@ fn camera_components_lights_and_materials_react_safely_on_custom_maps() {
         .init_asset::<StandardMaterial>()
         .init_asset::<Q3EnhancedMaterial>()
         .init_asset::<SkyMaterial>()
+        .init_asset::<etgold_client::render::light_beams::LightBeamMaterial>()
         .init_resource::<CvarStore>()
         .insert_resource(RenderSettings::with_preset(VisualPreset::EtGold))
         .init_resource::<LoadedMapAssets>()
@@ -647,7 +648,13 @@ fn custom_map_guardrails_block_solid_grass_sway_decal_pom_and_patch_oom() {
         // Solid opaque wall that happens to have "grass" and "tree" in its custom name:
         textures/mymap/solid_grass_tree_wall { { map textures/mymap/wall.tga } { map $lightmap } }
         // Natural organic tree trunk & cliff rock (eligible for triplanar close-up detail even in HD):
-        models/mapobjects/trees_sd/winter_trunk { { map models/mapobjects/trees_sd/winter_trunk.tga } }
+        // (vertex-lit like a misc_model baked into the BSP; an unlit identity stage is fullbright)
+        models/mapobjects/trees_sd/winter_trunk {
+            {
+                map models/mapobjects/trees_sd/winter_trunk.tga
+                rgbGen vertex
+            }
+        }
         textures/mymap/cliff_rock { surfaceparm stonesteps { map textures/mymap/cliff_rock.tga } { map $lightmap } }
         // Crafted metal door (must NEVER receive unrelated procedural normal noise):
         textures/metals_sd/door_a { surfaceparm metalsteps { map textures/metals_sd/door_a.tga } { map $lightmap } }
@@ -1219,7 +1226,8 @@ impl BspFixture {
 const FIXTURE_SHADERS: &str = r#"
 textures/vlab/floor
 {
-    surfaceparm stonesteps
+    // Natural gravel ground, so default ET Gold micro-detail has an eligible surface.
+    surfaceparm gravelsteps
     {
         map textures/vlab/floor.png
     }
@@ -1570,6 +1578,7 @@ fn map_matrix_app(vfs: Vfs) -> (App, Entity) {
         .init_asset::<StandardMaterial>()
         .init_asset::<Q3EnhancedMaterial>()
         .init_asset::<SkyMaterial>()
+        .init_asset::<etgold_client::render::light_beams::LightBeamMaterial>()
         .add_message::<LoadMapRequest>()
         .insert_resource(MapVfsResource::new(vfs))
         .init_resource::<CvarStore>()
@@ -2070,13 +2079,12 @@ fn default_et_gold_graduates_core_features_and_keeps_experimental_off_and_classi
     let flags = exp_flags_of_all_materials(&app);
     assert!(flags.iter().any(|&f| f & Q3_EXP_IBL != 0));
     assert!(flags.iter().any(|&f| f & Q3_EXP_MICRO_DETAIL != 0));
+    // Foliage sway + backlight graduated into default ET Gold (`r_expFoliage 1`, #195).
+    assert!(flags.iter().any(|&f| f & Q3_EXP_FOLIAGE_BACKLIGHT != 0));
     assert!(
-        flags.iter().all(|&f| f
-            & (Q3_EXP_POM
-                | Q3_EXP_FOLIAGE_BACKLIGHT
-                | Q3_EXP_WATER_DEPTH
-                | Q3_EXP_UNDERWATER_CAUSTICS)
-            == 0),
+        flags
+            .iter()
+            .all(|&f| f & (Q3_EXP_POM | Q3_EXP_WATER_DEPTH | Q3_EXP_UNDERWATER_CAUSTICS) == 0),
         "deprecated & experimental material flags must stay off under default ET Gold"
     );
 

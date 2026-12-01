@@ -167,8 +167,8 @@ fn decal_assets_cache_textured_alpha_materials_per_kind() {
     prepare_decal_rgba(&mut dark_tga, DecalKind::Blood);
     assert_eq!(dark_tga.get_pixel(0, 0)[3], 0);
     assert!(
-        dark_tga.get_pixel(2, 2)[0] >= 80,
-        "crushed stock blood TGA must lift into rich sRGB crimson"
+        dark_tga.get_pixel(2, 2)[0] >= 60,
+        "crushed stock blood TGA must lift into a dark coagulated sRGB crimson"
     );
 }
 

@@ -107,6 +107,10 @@ pub struct FeatureNoteInputs {
     pub rt_supported: bool,
     pub vrr_status: VrrTelemetry,
     pub loaded_with: Option<ReloadOnlySnapshot>,
+    /// Effective night lighting strength on this map ([`NightLighting::effective_amount`]).
+    ///
+    /// [`NightLighting::effective_amount`]: crate::render::night::NightLighting::effective_amount
+    pub night_amount: f32,
 }
 
 /// Builds the per-feature bypass / compatibility notes for every enabled Visual Lab feature.
@@ -886,6 +890,39 @@ pub fn compute_feature_notes(
         "Post Saturation",
         "r_expSaturation",
         &|| (Active, format!("Factor {:.2}", 1.0 + eff.saturation_delta)),
+    );
+    push(
+        cfg.night_lighting > 0.001,
+        "Night Lighting",
+        "r_expNightLighting",
+        &|| {
+            if inp.night_amount > 0.0 {
+                (
+                    Active,
+                    format!(
+                        "Night strength {:.2} (lamp glow, night vision)",
+                        inp.night_amount
+                    ),
+                )
+            } else {
+                (
+                    Idle,
+                    "Not a night map (or HDR off): daylight lighting".to_owned(),
+                )
+            }
+        },
+    );
+    push(
+        cfg.lamp_shadows,
+        "Night Lamp Shadows",
+        "r_expLampShadows",
+        &|| {
+            if inp.night_amount > 0.0 {
+                (Active, "Nearest street lamps cast model shadows".to_owned())
+            } else {
+                (Idle, "Only runs on night maps".to_owned())
+            }
+        },
     );
     out
 }

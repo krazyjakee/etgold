@@ -63,9 +63,11 @@ fn volumetric_density_backs_off_under_map_fog() {
         last = d;
     }
     assert_eq!(volumetric_density(0.0, None), 0.0);
-    // A volume-wide sight line keeps the sky essentially unattenuated at full intensity.
+    // A volume-wide sight line never extinguishes the sky: about half survives at the default
+    // intensity and about a quarter at the maximum (Crisp Alpine haze calibration).
     let max_ray = VOLUMETRIC_VOLUME_HALF_EXTENT * 3.0_f32.sqrt();
-    assert!((-volumetric_density(2.0, None) * max_ray).exp() > 0.6);
+    assert!((-volumetric_density(1.0, None) * max_ray).exp() > 0.45);
+    assert!((-volumetric_density(2.0, None) * max_ray).exp() > 0.2);
     assert!(max_ray < crate::render::presets::ULTRA_SHADOW_MAX_DISTANCE);
 }
 

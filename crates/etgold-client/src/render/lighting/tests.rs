@@ -844,8 +844,9 @@ fn lightgrid_irradiance_volume_computes_spatial_hull_gradient_and_skips_solid_wa
         near_wall.gradient_bevy
     );
 
-    // End-to-end ECS check: a dynamic model standing on a shadow boundary writes a non-zero
-    // `exp_lg_grad` with `hull_radius = LIGHTGRID_DEFAULT_HULL_RADIUS`.
+    // End-to-end ECS check: a dynamic model standing on a shadow boundary gets directional
+    // lightgrid shading from a single centre probe (no per-frame hull probes / gradient keys),
+    // so `exp_lg_grad` stays zero.
     let mut app = lightgrid_app(bsp);
     let template = app
         .world_mut()
@@ -872,8 +873,9 @@ fn lightgrid_irradiance_volume_computes_spatial_hull_gradient_and_skips_solid_wa
         .expect("material")
         .extension
         .params;
-    assert_eq!(params.exp_lg_grad.w, LIGHTGRID_DEFAULT_HULL_RADIUS);
-    assert!(params.exp_lg_grad.x > 0.0);
-    assert!(params.exp_lg_grad.y > 0.0);
-    assert!(params.exp_lg_grad.z < 0.0);
+    assert_ne!(
+        params.exp_info.x & crate::render::material::Q3_EXP_DIR_LIGHTGRID,
+        0
+    );
+    assert_eq!(params.exp_lg_grad, Vec4::ZERO);
 }

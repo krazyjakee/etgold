@@ -79,7 +79,7 @@ pub struct LocalVolumetricHold {
 pub struct VisualLabFogVolume;
 
 /// Target extinction (per Quake unit) of the volumetric sun-shaft medium at
-/// `r_expVolumetricIntensity 1`: a thin, purely scattering haze (~6% attenuation over
+/// `r_expVolumetricIntensity 1`: a thin, purely scattering haze (~23% attenuation over
 /// a 1000-unit sight line). The visible effect is the sun light it scatters in (Bevy scales that
 /// by the sun's ~30 klx illuminance, so even this thin medium yields clear shafts toward the
 /// sun), not the extinction: a denser medium only darkens the frame and the sky.
