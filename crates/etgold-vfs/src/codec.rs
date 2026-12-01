@@ -1,4 +1,4 @@
-//! Compressed and wrapped community mirror objects (#223).
+//! Compressed and wrapped community mirror objects.
 //!
 //! A mirror stores each pak either as `<sha256>.pk3` (identity) or as a compressed object
 //! `<sha256>.pk3.gz`, `<sha256>.pk3.zst` or `<sha256>.pk3.zip` (a ZIP wrapper holding the

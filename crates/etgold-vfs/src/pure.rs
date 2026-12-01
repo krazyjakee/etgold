@@ -124,18 +124,6 @@ impl PureState {
         &self.sv_referenced_paks
     }
 
-    /// Returns `true` if a pak with the given unkeyed `checksum` is permitted to be read.
-    ///
-    /// When `sv_pure` is disabled, all paks are allowed. When `sv_pure 1` is active, only paks
-    /// whose checksum appears in `sv_paks` are allowed.
-    #[must_use]
-    pub fn is_pak_allowed(&self, checksum: i32) -> bool {
-        if !self.pure_enabled {
-            return true;
-        }
-        self.sv_paks.contains(&checksum)
-    }
-
     /// Record that an asset was read from a pak with the given `(checksum, pure_checksum)`.
     ///
     /// Duplicate references to the same pak `checksum` are ignored, preserving first-reference
@@ -147,22 +135,10 @@ impl PureState {
         }
     }
 
-    /// Clear tracked referenced paks (e.g. on map restart or server change).
-    pub fn clear_referenced_paks(&mut self) {
-        self.referenced_paks.clear();
-        self.referenced_pure_checksums.clear();
-    }
-
     /// Unkeyed checksums of paks referenced during asset reads.
     #[must_use]
     pub fn referenced_paks(&self) -> &[i32] {
         &self.referenced_paks
-    }
-
-    /// Keyed `pure_checksum` values of paks referenced during asset reads.
-    #[must_use]
-    pub fn referenced_pure_checksum_values(&self) -> &[i32] {
-        &self.referenced_pure_checksums
     }
 
     /// Format space-separated `pure_checksum` values of all referenced paks, matching id Tech 3
@@ -230,27 +206,5 @@ impl PureState {
     #[must_use]
     pub fn build_cp_command(&self, server_id: i32) -> String {
         self.build_cp_command_with_modules(server_id, None, None)
-    }
-
-    /// Identify required server paks (`sv_paks` / `sv_pak_names`) not currently present among
-    /// `loaded_paks`.
-    ///
-    /// Returns `(pak_name, checksum)` pairs for each missing pak so the autodownload layer can
-    /// fetch them.
-    #[must_use]
-    pub fn missing_paks(&self, loaded_paks: &[PakInfo]) -> Vec<(String, i32)> {
-        let mut missing = Vec::new();
-        for (idx, &checksum) in self.sv_paks.iter().enumerate() {
-            let have_it = loaded_paks.iter().any(|p| p.checksum == checksum);
-            if !have_it {
-                let name = self
-                    .sv_pak_names
-                    .get(idx)
-                    .cloned()
-                    .unwrap_or_else(|| format!("unknown_{checksum}"));
-                missing.push((name, checksum));
-            }
-        }
-        missing
     }
 }

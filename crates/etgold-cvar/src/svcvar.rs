@@ -6,7 +6,7 @@
 //! frame the client forces each listed cvar back into range; the user's original values are
 //! backed up the first time a cvar is restricted and restored on disconnect.
 
-use crate::{CvarError, CvarFlags, CvarRegistry, InfoString};
+use crate::{CvarError, CvarFlags, CvarRegistry, InfoString, atof, atoi};
 
 /// Maximum number of rules (`MAX_SVCVARS`).
 pub const MAX_SVCVARS: usize = 128;
@@ -72,61 +72,6 @@ pub struct SvCvarRule {
     pub val2: String,
 }
 
-/// C `atoi`.
-fn c_atoi(s: &str) -> i32 {
-    let s = s.trim_start();
-    let (neg, digits) = match s.as_bytes().first() {
-        Some(b'-') => (true, &s[1..]),
-        Some(b'+') => (false, &s[1..]),
-        _ => (false, s),
-    };
-    let mut v: i64 = 0;
-    for b in digits.bytes().take_while(u8::is_ascii_digit) {
-        v = (v * 10 + i64::from(b - b'0')).min(i64::from(i32::MAX) + 1);
-    }
-    let v = if neg { -v } else { v };
-    v.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
-}
-
-/// C `atof`: the longest leading decimal float prefix, `0.0` if none.
-fn c_atof(s: &str) -> f32 {
-    let s = s.trim_start();
-    let b = s.as_bytes();
-    let mut end = 0;
-    if matches!(b.first(), Some(b'-' | b'+')) {
-        end = 1;
-    }
-    let mut seen_digit = false;
-    while end < b.len() && b[end].is_ascii_digit() {
-        end += 1;
-        seen_digit = true;
-    }
-    if end < b.len() && b[end] == b'.' {
-        end += 1;
-        while end < b.len() && b[end].is_ascii_digit() {
-            end += 1;
-            seen_digit = true;
-        }
-    }
-    if !seen_digit {
-        return 0.0;
-    }
-    if end < b.len() && matches!(b[end], b'e' | b'E') {
-        let mut exp_end = end + 1;
-        if matches!(b.get(exp_end), Some(b'-' | b'+')) {
-            exp_end += 1;
-        }
-        let digits_start = exp_end;
-        while exp_end < b.len() && b[exp_end].is_ascii_digit() {
-            exp_end += 1;
-        }
-        if exp_end > digits_start {
-            end = exp_end;
-        }
-    }
-    s[..end].parse().unwrap_or(0.0)
-}
-
 /// `va("%8.4f", v)`.
 fn fmt_float(v: f32) -> String {
     format!("{v:8.4}")
@@ -142,7 +87,7 @@ impl SvCvarRule {
             return None;
         }
         let mut tokens = spec.split(' ').filter(|t| !t.is_empty());
-        let mode = SvCvarMode::from_i32(c_atoi(tokens.next()?))?;
+        let mode = SvCvarMode::from_i32(atoi(tokens.next()?))?;
         let name = tokens.next()?.to_owned();
         let val1 = tokens.next().unwrap_or_default().to_owned();
         let val2 = tokens.next().unwrap_or_default().to_owned();
@@ -159,12 +104,12 @@ impl SvCvarRule {
     #[must_use]
     pub fn enforce(&self, current: &str) -> Option<String> {
         let (v1, v2) = (self.val1.as_str(), self.val2.as_str());
-        let cval_f = c_atof(current);
-        let val1_f = c_atof(v1);
-        let val2_f = c_atof(v2);
-        let cval_i = c_atoi(current);
-        let val1_i = c_atoi(v1);
-        let val2_i = c_atoi(v2);
+        let cval_f = atof(current);
+        let val1_f = atof(v1);
+        let val2_f = atof(v2);
+        let cval_i = atoi(current);
+        let val1_i = atoi(v1);
+        let val2_i = atoi(v2);
         let cval_is_f = current.contains('.');
         let val1_is_f = v1.contains('.');
         let val2_is_f = v2.contains('.');
@@ -290,7 +235,7 @@ impl SvCvarRule {
 #[must_use]
 pub fn parse_sv_cvars(configstring: &str) -> Vec<SvCvarRule> {
     let info = InfoString::parse(configstring);
-    let count = info.get("N").map_or(0, c_atoi).clamp(0, MAX_SVCVARS as i32) as usize;
+    let count = info.get("N").map_or(0, atoi).clamp(0, MAX_SVCVARS as i32) as usize;
     (0..count)
         .filter_map(|i| info.get(&format!("V{i}")).and_then(SvCvarRule::parse))
         .collect()
@@ -525,16 +470,6 @@ mod tests {
         assert!(restored.contains(&("cl_maxpackets".to_owned(), "100".to_owned())));
         assert_eq!(cvars.get_str("cl_maxpackets"), Some("100"));
         assert!(sv.rules().is_empty() && sv.backups().is_empty());
-    }
-
-    #[test]
-    fn c_number_parsing() {
-        assert_eq!(c_atoi(" 12abc"), 12);
-        assert_eq!(c_atoi("-3"), -3);
-        assert!((c_atof("1.5x") - 1.5).abs() < f32::EPSILON);
-        assert!((c_atof(".25") - 0.25).abs() < f32::EPSILON);
-        assert!(c_atof("abc").abs() < f32::EPSILON);
-        assert!((c_atof("2e2") - 200.0).abs() < f32::EPSILON);
     }
 
     #[test]

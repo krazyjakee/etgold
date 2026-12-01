@@ -18,288 +18,94 @@ impl CommandLine {
     pub fn new(tokens: Vec<String>) -> Self {
         Self { tokens }
     }
-
-    /// Returns the command name (first token), if present.
-    #[must_use]
-    pub fn name(&self) -> Option<&str> {
-        self.tokens.first().map(String::as_str)
-    }
-
-    /// Returns the argument slice (all tokens after the command name).
-    #[must_use]
-    pub fn args(&self) -> &[String] {
-        if self.tokens.len() > 1 {
-            &self.tokens[1..]
-        } else {
-            &[]
-        }
-    }
-
-    /// Returns the `index`-th argument (0-based after the command name), if present.
-    #[must_use]
-    pub fn arg(&self, index: usize) -> Option<&str> {
-        self.args().get(index).map(String::as_str)
-    }
-
-    /// Joins arguments starting at `start_arg` (0-based in [`Self::args`]) with spaces.
-    #[must_use]
-    pub fn joined_args(&self, start_arg: usize) -> String {
-        let args = self.args();
-        if start_arg >= args.len() {
-            String::new()
-        } else {
-            args[start_arg..].join(" ")
-        }
-    }
-
-    /// Returns the total number of tokens (command name + arguments).
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.tokens.len()
-    }
-
-    /// Returns `true` if this command line contains no tokens.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.tokens.is_empty()
-    }
 }
 
 /// A parsed command from a Quake / W:ET `.cfg` file or console buffer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ConfigCommand {
     /// `set <name> <value>`
-    Set {
-        /// Cvar name.
-        name: String,
-        /// Cvar value.
-        value: String,
-    },
+    Set { name: String, value: String },
     /// `seta <name> <value>` (sets `CvarFlags::ARCHIVE`).
-    SetA {
-        /// Cvar name.
-        name: String,
-        /// Cvar value.
-        value: String,
-    },
+    SetA { name: String, value: String },
     /// `sets <name> <value>` (sets `CvarFlags::SERVERINFO`).
-    SetS {
-        /// Cvar name.
-        name: String,
-        /// Cvar value.
-        value: String,
-    },
+    SetS { name: String, value: String },
     /// `setu <name> <value>` (sets `CvarFlags::USERINFO`).
-    SetU {
-        /// Cvar name.
-        name: String,
-        /// Cvar value.
-        value: String,
-    },
+    SetU { name: String, value: String },
     /// `setl <name> <value>` (sets `CvarFlags::LATCH`).
-    SetL {
-        /// Cvar name.
-        name: String,
-        /// Cvar value.
-        value: String,
-    },
-    /// `bind <key> <command>`
-    Bind {
-        /// Key identifier (e.g. `w`, `SPACE`, `MOUSE1`).
-        key: String,
-        /// Bound command string.
-        command: String,
-    },
+    SetL { name: String, value: String },
+    /// `bind <key> <command>`; `key` is a key identifier (e.g. `w`, `SPACE`, `MOUSE1`).
+    Bind { key: String, command: String },
     /// `unbind <key>`
-    Unbind {
-        /// Key identifier to unbind.
-        key: String,
-    },
+    Unbind { key: String },
     /// `unbindall`
     UnbindAll,
-    /// `vstr <name>`
-    Vstr {
-        /// Name of the cvar whose value should be executed as commands.
-        name: String,
-    },
+    /// `vstr <name>`: execute the named cvar's value as commands.
+    Vstr { name: String },
     /// `exec <filename>`
-    Exec {
-        /// Path/name of the `.cfg` script to execute.
-        filename: String,
-    },
-    /// Any other console/config command.
-    Generic {
-        /// Command name as written.
-        name: String,
-        /// Command arguments.
-        args: Vec<String>,
-    },
+    Exec { filename: String },
+    /// Any other console/config command, `name` as written.
+    Generic { name: String, args: Vec<String> },
 }
-
-/// Alias representing a parsed command returned from [`crate::CvarRegistry::apply_cfg`].
-pub type ParsedCommand = ConfigCommand;
 
 impl ConfigCommand {
-    /// Converts a tokenized [`CommandLine`] into a structured [`ConfigCommand`].
+    /// Consumes a tokenized [`CommandLine`] into a structured [`ConfigCommand`].
     ///
     /// Returns `None` if `line` has no tokens.
     #[must_use]
-    pub fn from_command_line(line: &CommandLine) -> Option<Self> {
-        let name = line.name()?;
-        if name.eq_ignore_ascii_case("unbindall") {
+    pub fn from_command_line_owned(line: CommandLine) -> Option<Self> {
+        type MakeSet = fn(String, String) -> ConfigCommand;
+        type MakeArg = fn(String) -> ConfigCommand;
+        let mut tokens = line.tokens;
+        let cmd = tokens.first()?;
+        let is = |name: &str| cmd.eq_ignore_ascii_case(name);
+        if is("unbindall") {
             return Some(Self::UnbindAll);
         }
-        if line.tokens.len() >= 2 {
-            if name.eq_ignore_ascii_case("set") {
-                return Some(Self::Set {
-                    name: line.tokens[1].clone(),
-                    value: set_value(&line.tokens),
-                });
+        if tokens.len() >= 2 {
+            let set: Option<MakeSet> = if is("set") {
+                Some(|name, value| Self::Set { name, value })
+            } else if is("seta") {
+                Some(|name, value| Self::SetA { name, value })
+            } else if is("sets") {
+                Some(|name, value| Self::SetS { name, value })
+            } else if is("setu") {
+                Some(|name, value| Self::SetU { name, value })
+            } else if is("setl") {
+                Some(|name, value| Self::SetL { name, value })
+            } else {
+                None
+            };
+            if let Some(make) = set {
+                let value = set_value(&tokens);
+                return Some(make(tokens.swap_remove(1), value));
             }
-            if name.eq_ignore_ascii_case("seta") {
-                return Some(Self::SetA {
-                    name: line.tokens[1].clone(),
-                    value: set_value(&line.tokens),
-                });
-            }
-            if name.eq_ignore_ascii_case("sets") {
-                return Some(Self::SetS {
-                    name: line.tokens[1].clone(),
-                    value: set_value(&line.tokens),
-                });
-            }
-            if name.eq_ignore_ascii_case("setu") {
-                return Some(Self::SetU {
-                    name: line.tokens[1].clone(),
-                    value: set_value(&line.tokens),
-                });
-            }
-            if name.eq_ignore_ascii_case("setl") {
-                return Some(Self::SetL {
-                    name: line.tokens[1].clone(),
-                    value: set_value(&line.tokens),
-                });
-            }
-            if name.eq_ignore_ascii_case("bind") {
-                return Some(Self::Bind {
-                    key: line.tokens[1].clone(),
-                    command: join_bind_command(&line.tokens[2..]),
-                });
-            }
-            if name.eq_ignore_ascii_case("unbind") {
-                return Some(Self::Unbind {
-                    key: line.tokens[1].clone(),
-                });
-            }
-            if name.eq_ignore_ascii_case("vstr") {
-                return Some(Self::Vstr {
-                    name: line.tokens[1].clone(),
-                });
-            }
-            if name.eq_ignore_ascii_case("exec") {
-                return Some(Self::Exec {
-                    filename: line.tokens[1].clone(),
-                });
-            }
-        }
-        Some(Self::Generic {
-            name: name.to_string(),
-            args: line.args().to_vec(),
-        })
-    }
-
-    /// Consumes a tokenized [`CommandLine`] into a structured [`ConfigCommand`] without
-    /// cloning tokens.
-    ///
-    /// Returns `None` if `line` has no tokens.
-    #[must_use]
-    pub fn from_command_line_owned(mut line: CommandLine) -> Option<Self> {
-        let len = line.tokens.len();
-        if len == 0 {
-            return None;
-        }
-        let cmd = line.tokens[0].as_str();
-        if cmd.eq_ignore_ascii_case("unbindall") {
-            return Some(Self::UnbindAll);
-        }
-        if len >= 2 {
-            if cmd.eq_ignore_ascii_case("set") {
-                let value = take_set_value(&mut line.tokens);
-                let mut iter = line.tokens.into_iter();
-                let _ = iter.next();
-                let name = iter.next()?;
-                return Some(Self::Set { name, value });
-            }
-            if cmd.eq_ignore_ascii_case("seta") {
-                let value = take_set_value(&mut line.tokens);
-                let mut iter = line.tokens.into_iter();
-                let _ = iter.next();
-                let name = iter.next()?;
-                return Some(Self::SetA { name, value });
-            }
-            if cmd.eq_ignore_ascii_case("sets") {
-                let value = take_set_value(&mut line.tokens);
-                let mut iter = line.tokens.into_iter();
-                let _ = iter.next();
-                let name = iter.next()?;
-                return Some(Self::SetS { name, value });
-            }
-            if cmd.eq_ignore_ascii_case("setu") {
-                let value = take_set_value(&mut line.tokens);
-                let mut iter = line.tokens.into_iter();
-                let _ = iter.next();
-                let name = iter.next()?;
-                return Some(Self::SetU { name, value });
-            }
-            if cmd.eq_ignore_ascii_case("setl") {
-                let value = take_set_value(&mut line.tokens);
-                let mut iter = line.tokens.into_iter();
-                let _ = iter.next();
-                let name = iter.next()?;
-                return Some(Self::SetL { name, value });
-            }
-            if cmd.eq_ignore_ascii_case("bind") {
-                let command = if line.tokens.len() == 3 {
-                    line.tokens.pop().unwrap_or_default()
+            if is("bind") {
+                let command = if tokens.len() == 3 {
+                    tokens.pop().unwrap_or_default()
                 } else {
-                    join_bind_command(&line.tokens[2..])
+                    join_bind_command(&tokens[2..])
                 };
-                let mut iter = line.tokens.into_iter();
-                let _ = iter.next();
-                let key = iter.next()?;
-                return Some(Self::Bind { key, command });
+                return Some(Self::Bind {
+                    key: tokens.swap_remove(1),
+                    command,
+                });
             }
-            if cmd.eq_ignore_ascii_case("unbind") {
-                let mut iter = line.tokens.into_iter();
-                let _ = iter.next();
-                let key = iter.next()?;
-                return Some(Self::Unbind { key });
-            }
-            if cmd.eq_ignore_ascii_case("vstr") {
-                let mut iter = line.tokens.into_iter();
-                let _ = iter.next();
-                let name = iter.next()?;
-                return Some(Self::Vstr { name });
-            }
-            if cmd.eq_ignore_ascii_case("exec") {
-                let mut iter = line.tokens.into_iter();
-                let _ = iter.next();
-                let filename = iter.next()?;
-                return Some(Self::Exec { filename });
+            let arg: Option<MakeArg> = if is("unbind") {
+                Some(|key| Self::Unbind { key })
+            } else if is("vstr") {
+                Some(|name| Self::Vstr { name })
+            } else if is("exec") {
+                Some(|filename| Self::Exec { filename })
+            } else {
+                None
+            };
+            if let Some(make) = arg {
+                return Some(make(tokens.swap_remove(1)));
             }
         }
-        let mut iter = line.tokens.into_iter();
-        let name = iter.next()?;
-        let args = iter.collect();
-        Some(Self::Generic { name, args })
+        let name = tokens.remove(0);
+        Some(Self::Generic { name, args: tokens })
     }
-}
-
-fn take_set_value(tokens: &mut Vec<String>) -> String {
-    if tokens.len() >= 4 && tokens.last().is_some_and(|t| t == "unsafe") {
-        tokens.pop();
-    }
-    take_joined_from(tokens, 2)
 }
 
 /// Joins the command tokens of a `bind <key> <command...>` line (`Key_SetBinding` from
@@ -331,14 +137,6 @@ fn bind_token_needs_quotes(token: &str) -> bool {
         || token.bytes().any(|b| b <= b' ' || b == b';')
         || token.contains("//")
         || token.contains("/*")
-}
-
-fn take_joined_from(tokens: &mut Vec<String>, start: usize) -> String {
-    match tokens.len().saturating_sub(start) {
-        0 => String::new(),
-        1 => tokens.pop().unwrap_or_default(),
-        _ => tokens[start..].join(" "),
-    }
 }
 
 /// Tokenizes a Quake / W:ET command buffer or `.cfg` text into individual [`CommandLine`]s.
@@ -683,7 +481,7 @@ say hello world
         );
         let line = CommandLine::new(vec!["setl".into(), "s_device".into(), "hw:1".into()]);
         assert_eq!(
-            ConfigCommand::from_command_line(&line),
+            ConfigCommand::from_command_line_owned(line),
             Some(ConfigCommand::SetL {
                 name: "s_device".into(),
                 value: "hw:1".into(),
@@ -723,7 +521,7 @@ say hello world
         let borrowed =
             CommandLine::new(vec!["bind".into(), "k".into(), "echo".into(), "a;b".into()]);
         assert_eq!(
-            ConfigCommand::from_command_line(&borrowed),
+            ConfigCommand::from_command_line_owned(borrowed),
             Some(ConfigCommand::Bind {
                 key: "k".into(),
                 command: "echo \"a;b\"".into(),

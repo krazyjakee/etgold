@@ -18,13 +18,13 @@ pub const MD3_MAGIC: &[u8; 4] = b"IDP3";
 pub const MD3_VERSION: i32 = 15;
 
 const MD3_HEADER_SIZE: usize = 108;
-const MD3_FRAME_SIZE: usize = 56;
+pub(crate) const MD3_FRAME_SIZE: usize = 56;
 const MD3_TAG_SIZE: usize = 112;
 const MD3_SURFACE_HEADER_SIZE: usize = 108;
-const MD3_SHADER_SIZE: usize = 68;
-const MD3_TRIANGLE_SIZE: usize = 12;
-const MD3_UV_SIZE: usize = 8;
-const MD3_VERTEX_SIZE: usize = 8;
+pub(crate) const MD3_SHADER_SIZE: usize = 68;
+pub(crate) const MD3_TRIANGLE_SIZE: usize = 12;
+pub(crate) const MD3_UV_SIZE: usize = 8;
+pub(crate) const MD3_VERTEX_SIZE: usize = 8;
 
 /// Bounding volume and metadata for a single `.md3` animation frame.
 #[derive(Debug, Clone, PartialEq)]
@@ -280,7 +280,7 @@ impl Md3Model {
     /// Load and parse an `.md3` model from the virtual filesystem.
     ///
     /// Mirrors `RE_RegisterModel`: for `.md3`/`.mdc` paths the requested extension is tried
-    /// first and its sibling second (#211: an `.mdc` request no longer probes a missing `.md3`
+    /// first and its sibling second (an `.mdc` request does not probe a missing `.md3`
     /// first); whichever is found is decoded by its magic number.
     pub fn load_from_vfs(vfs: &Vfs, path: &str) -> Result<Self, ModelError> {
         let bytes = match mesh_path_candidates(path) {

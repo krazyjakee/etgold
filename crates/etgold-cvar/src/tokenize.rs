@@ -17,25 +17,6 @@
 /// Maximum number of tokens produced (`MAX_STRING_TOKENS`).
 pub const MAX_STRING_TOKENS: usize = 256;
 
-/// Tokenizer behaviour switches mirroring the `Cmd_TokenizeString*` variants.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TokenizeOptions {
-    /// Treat `"` as an ordinary character (`Cmd_TokenizeStringIgnoreQuotes`).
-    pub ignore_quotes: bool,
-    /// Honour `//` and `/* */` comments (false for
-    /// `Cmd_TokenizeStringIncludeComments`).
-    pub check_comments: bool,
-}
-
-impl Default for TokenizeOptions {
-    fn default() -> Self {
-        Self {
-            ignore_quotes: false,
-            check_comments: true,
-        }
-    }
-}
-
 /// A tokenized command line (`cmd_argc` / `cmd_argv` / `cmd_cmd`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CmdArgs {
@@ -46,14 +27,9 @@ pub struct CmdArgs {
 impl CmdArgs {
     /// Tokenize like `Cmd_TokenizeString`.
     pub fn tokenize(text: &str) -> Self {
-        Self::tokenize_with(text, TokenizeOptions::default())
-    }
-
-    /// Tokenize with explicit options.
-    pub fn tokenize_with(text: &str, opts: TokenizeOptions) -> Self {
         Self {
             raw: text.to_owned(),
-            argv: tokenize_with(text, opts),
+            argv: tokenize(text),
         }
     }
 
@@ -94,48 +70,18 @@ impl CmdArgs {
 }
 
 /// Tokenize like `Cmd_TokenizeString`, returning the argument vector.
-pub fn tokenize(text: &str) -> Vec<String> {
-    tokenize_with(text, TokenizeOptions::default())
-}
-
-/// Zero-copy tokenizer like `Cmd_TokenizeString`, returning slices into `text`.
-#[must_use]
-pub fn tokenize_slices(text: &str) -> Vec<&str> {
-    tokenize_slices_with(text, TokenizeOptions::default())
-}
-
-/// Zero-copy tokenizer with explicit [`TokenizeOptions`], returning slices into `text`.
-#[must_use]
-pub fn tokenize_slices_with(text: &str, opts: TokenizeOptions) -> Vec<&str> {
+fn tokenize(text: &str) -> Vec<String> {
     let mut out = Vec::new();
-    tokenize_each(text, opts, |tok| out.push(tok));
-    out
-}
-
-/// Tokenize with explicit [`TokenizeOptions`].
-pub fn tokenize_with(text: &str, opts: TokenizeOptions) -> Vec<String> {
-    let mut out = Vec::new();
-    tokenize_each(text, opts, |tok| out.push(tok.to_owned()));
-    out
-}
-
-fn tokenize_each<'a>(text: &'a str, opts: TokenizeOptions, mut push: impl FnMut(&'a str)) {
     let b = text.as_bytes();
-    let mut count = 0usize;
     let mut i = 0usize;
     // `//` is a comment unless it is directly preceded by ':' (http://).
     let is_line_comment = |i: usize| -> bool {
-        opts.check_comments
-            && b.get(i) == Some(&b'/')
-            && b.get(i + 1) == Some(&b'/')
-            && (i == 0 || b[i - 1] != b':')
+        b.get(i) == Some(&b'/') && b.get(i + 1) == Some(&b'/') && (i == 0 || b[i - 1] != b':')
     };
-    let is_block_comment =
-        |i: usize| opts.check_comments && b.get(i) == Some(&b'/') && b.get(i + 1) == Some(&b'*');
-
+    let is_block_comment = |i: usize| b.get(i) == Some(&b'/') && b.get(i + 1) == Some(&b'*');
     loop {
-        if count == MAX_STRING_TOKENS {
-            return;
+        if out.len() == MAX_STRING_TOKENS {
+            return out;
         }
 
         // Skip whitespace and comments.
@@ -144,14 +90,14 @@ fn tokenize_each<'a>(text: &'a str, opts: TokenizeOptions, mut push: impl FnMut(
                 i += 1;
             }
             if i >= b.len() || is_line_comment(i) {
-                return;
+                return out;
             }
             if is_block_comment(i) {
                 while i < b.len() && !(b[i] == b'*' && b.get(i + 1) == Some(&b'/')) {
                     i += 1;
                 }
                 if i >= b.len() {
-                    return;
+                    return out;
                 }
                 i += 2;
             } else {
@@ -160,7 +106,7 @@ fn tokenize_each<'a>(text: &'a str, opts: TokenizeOptions, mut push: impl FnMut(
         }
 
         // Quoted token.
-        if !opts.ignore_quotes && b[i] == b'"' {
+        if b[i] == b'"' {
             i += 1;
             let start = i;
             while i < b.len() && b[i] != b'"' {
@@ -168,10 +114,9 @@ fn tokenize_each<'a>(text: &'a str, opts: TokenizeOptions, mut push: impl FnMut(
             }
             // All delimiters checked above are ASCII (`< 0x80`), so `start` and `i`
             // are guaranteed UTF-8 character boundaries in `text`.
-            push(&text[start..i]);
-            count += 1;
+            out.push(text[start..i].to_owned());
             if i >= b.len() {
-                return;
+                return out;
             }
             i += 1;
             continue;
@@ -181,19 +126,14 @@ fn tokenize_each<'a>(text: &'a str, opts: TokenizeOptions, mut push: impl FnMut(
         let start = i;
         while i < b.len() {
             let c = b[i];
-            if c <= b' '
-                || (!opts.ignore_quotes && c == b'"')
-                || is_line_comment(i)
-                || is_block_comment(i)
-            {
+            if c <= b' ' || c == b'"' || is_line_comment(i) || is_block_comment(i) {
                 break;
             }
             i += 1;
         }
-        push(&text[start..i]);
-        count += 1;
+        out.push(text[start..i].to_owned());
         if i >= b.len() {
-            return;
+            return out;
         }
     }
 }
@@ -227,16 +167,6 @@ mod tests {
         assert_eq!(tokenize("a /* b */ c"), vec!["a", "c"]);
         assert_eq!(tokenize("a/* b */c"), vec!["a", "c"]);
         assert!(tokenize("// all comment").is_empty());
-        assert_eq!(
-            tokenize_with(
-                "a // b",
-                TokenizeOptions {
-                    check_comments: false,
-                    ..Default::default()
-                }
-            ),
-            vec!["a", "//", "b"]
-        );
     }
 
     #[test]
@@ -244,22 +174,11 @@ mod tests {
         assert_eq!(tokenize("a\"b c\"d"), vec!["a", "b c", "d"]);
         assert_eq!(tokenize("say \"open"), vec!["say", "open"]);
         assert_eq!(tokenize("x \"\" y"), vec!["x", "", "y"]);
-        assert_eq!(
-            tokenize_with(
-                "say \"a b\"",
-                TokenizeOptions {
-                    ignore_quotes: true,
-                    ..Default::default()
-                }
-            ),
-            vec!["say", "\"a", "b\""]
-        );
     }
 
     #[test]
     fn control_chars_are_whitespace_and_utf8_survives() {
         assert_eq!(tokenize("\tcs\x01 12  é"), vec!["cs", "12", "é"]);
-        assert_eq!(tokenize_slices("\tcs\x01 12  é"), vec!["cs", "12", "é"]);
     }
 
     #[test]
