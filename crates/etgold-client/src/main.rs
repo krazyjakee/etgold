@@ -15,6 +15,8 @@ use std::path::PathBuf;
 use bevy::audio::AudioPlugin as BevyDefaultAudioPlugin;
 use bevy::log::{DEFAULT_FILTER, LogPlugin};
 use bevy::prelude::*;
+use bevy::render::RenderPlugin;
+use bevy::render::settings::RenderCreation;
 use bevy::window::{MonitorSelection, PresentMode, WindowPosition, WindowResolution};
 use etgold_vfs::VfsConfig;
 use tracing::info;
@@ -395,6 +397,12 @@ fn main() {
             }
         }
     }
+    // Startup GPU minimum-spec check (#48): runs after `--help`/`--version` so CLI metadata flags
+    // still work on headless machines, and before `crash::install_panic_hook()` / Bevy startup so
+    // unsupported GPUs get a clean dialog and exit instead of a crash log or panic.
+    if !hardware_profile::enforce_startup_gpu_compatibility() {
+        std::process::exit(1);
+    }
     // First, so a panic anywhere during startup still leaves a crash log (#101).
     crash::install_panic_hook();
     let mut lines = launch.console_lines.clone();
@@ -473,12 +481,18 @@ fn main() {
     let mut task_pool_options = bevy::app::TaskPoolOptions::default();
     task_pool_options.compute.max_threads = MAX_COMPUTE_TASK_POOL_THREADS;
 
+    let primary_wgpu = hardware_profile::primary_wgpu_settings();
+
     app.insert_resource(ClearColor(crate::ui::brand::STARTUP_CLEAR_COLOR))
         .insert_resource(offline_preview_cfg)
         .insert_resource(launch)
         .insert_resource(startup)
         .add_plugins(
             DefaultPlugins
+                .set(RenderPlugin {
+                    render_creation: RenderCreation::from(primary_wgpu),
+                    ..default()
+                })
                 .set(WindowPlugin {
                     primary_window: Some(Window {
                         title: "ETGold — Wolfenstein: Enemy Territory".to_string(),

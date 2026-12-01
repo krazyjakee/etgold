@@ -53,6 +53,37 @@ jobs:
               exit 1
             fi
           done
+      - name: Verify x86-64 baseline CPU target (2012 compat)
+        run: |
+          set -euo pipefail
+          files=(Cargo.toml crates/*/Cargo.toml .github/workflows/release.yml)
+          for cfg in .cargo/config.toml .cargo/config; do
+            if [ -f "$cfg" ]; then
+              files+=("$cfg")
+            fi
+          done
+          # Reject any target-cpu beyond baseline x86-64 / x86-64-v2 (never native or AVX2+).
+          while IFS= read -r match; do
+            cpu=$(printf '%s\n' "$match" | sed -E 's/.*target-cpu=([A-Za-z0-9._-]+).*/\1/')
+            case "$cpu" in
+              x86-64|x86-64-v2|generic) ;;
+              *)
+                echo "ERROR: Disallowed target-cpu='$cpu' (2012 baseline allows at most x86-64-v2, never AVX2): $match"
+                exit 1
+                ;;
+            esac
+          done < <(grep -HnE 'target-cpu=[A-Za-z0-9._-]+' "${files[@]}" || true)
+          # Reject compile-time AVX2 / AVX-512 / x86-64-v3 feature flags in configs or release workflow.
+          if grep -HnE 'target-feature=[^"'\'' ]*\+(avx2|avx512|fma|bmi1|bmi2|f16c)' "${files[@]}"; then
+            echo "ERROR: Compile-time AVX2/x86-64-v3 target-feature is disallowed (2012 CPU baseline)."
+            exit 1
+          fi
+          # Confirm the default x86_64 target compiler cfg does not enable AVX2 or AVX-512.
+          cfg_out=$(rustc --print cfg --target x86_64-unknown-linux-gnu)
+          if printf '%s\n' "$cfg_out" | grep -E 'target_feature="(avx2|avx512f)"' >/dev/null; then
+            echo "ERROR: x86_64-unknown-linux-gnu rustc default cfg enables AVX2/AVX-512."
+            exit 1
+          fi
 
   mod-packs:
     name: Build mod packs
