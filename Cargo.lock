@@ -3038,7 +3038,24 @@ version = "0.1.5"
 dependencies = [
  "etgold-vfs",
  "glam 0.33.12",
+ "gltf",
  "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
+name = "etgold-modkit"
+version = "0.1.5"
+dependencies = [
+ "etgold-models",
+ "glam 0.33.12",
+ "image",
+ "serde",
+ "thiserror 2.0.21",
+ "toml",
+ "tracing",
+ "tracing-subscriber",
+ "zip",
 ]
 
 [[package]]
