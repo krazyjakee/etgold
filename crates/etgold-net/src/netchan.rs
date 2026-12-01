@@ -633,7 +633,7 @@ mod tests {
         assert_eq!(pkt.payload, exact);
     }
 
-    // ---- Issue #186: known answers, hostile framing, reordering and overflow -----------------
+    // Known answers, hostile framing, reordering and overflow.
 
     #[test]
     fn xor_scramblers_match_hand_computed_cl_netchan_vectors() {

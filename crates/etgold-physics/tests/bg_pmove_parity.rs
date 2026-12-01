@@ -1,4 +1,4 @@
-//! `bg_pmove.c` parity tests (Issue #67): predictable event ring, footsteps / bob cycle,
+//! `bg_pmove.c` parity tests: predictable event ring, footsteps / bob cycle,
 //! crash-land, water events, prone body-part traces, `PM_CorrectAllSolid`, and the `PM_Weapon`
 //! state machine (fire, reload, switch, overheat, grenade cooking, mounted MG42).
 
@@ -909,9 +909,7 @@ fn mover_contact_physics_prediction_matches_server_push_and_preserves_start_soli
     assert!(tr.fraction < 1.0);
 }
 
-// ---------------------------------------------------------------------------------------------
-// Issue #145: `PW_ADRENALINE` is powerup slot 11.
-// ---------------------------------------------------------------------------------------------
+// `PW_ADRENALINE` is powerup slot 11.
 
 #[test]
 fn adrenaline_powerup_slot_11_keeps_sprint_stamina_full() {
@@ -940,9 +938,7 @@ fn adrenaline_powerup_slot_11_keeps_sprint_stamina_full() {
     assert!(ps.sprint_time < MAX_SPRINT_TIME, "{}", ps.sprint_time);
 }
 
-// ---------------------------------------------------------------------------------------------
-// Issue #151: `PM_SwitchIfEmpty` with ammo left.
-// ---------------------------------------------------------------------------------------------
+// `PM_SwitchIfEmpty` with ammo left.
 
 /// Give `weapon` (any bank) to `ps`.
 fn give(ps: &mut PmovePlayerState, weapon: i32) {
@@ -1062,9 +1058,7 @@ fn one_shot_weapons_switch_away_after_every_shot_like_the_reference() {
     assert_eq!(ps.next_weapon, 28);
 }
 
-// ---------------------------------------------------------------------------------------------
-// Issue #150: skill modifiers in `PM_Weapon`.
-// ---------------------------------------------------------------------------------------------
+// Skill modifiers in `PM_Weapon`.
 
 fn skilled(skill: usize, level: i32) -> PmoveConfig {
     let mut cfg = fixed_config();
@@ -1171,9 +1165,7 @@ fn breath_control_and_handling_skills_change_spread_and_recoil() {
     assert_eq!(recoil(&skilled(4, 3)), 70);
 }
 
-// ---------------------------------------------------------------------------------------------
-// Issue #148: mounted weapon view limits.
-// ---------------------------------------------------------------------------------------------
+// Mounted weapon view limits.
 
 #[test]
 fn mounted_mg42_clamps_around_the_guns_arcs_not_the_origin() {
@@ -1395,9 +1387,7 @@ fn malformed_bsp_lump_indices_do_not_panic() {
     assert!(tr.fraction.is_finite());
 }
 
-// ---------------------------------------------------------------------------------------------
-// Issues #227 / #228 / #239 / #240 / #241 / #248: vanilla `etmain` tables and rules.
-// ---------------------------------------------------------------------------------------------
+// Vanilla `etmain` tables and rules.
 
 fn game_config(game: GameProfile) -> PmoveConfig {
     PmoveConfig {
@@ -1714,7 +1704,7 @@ fn etmain_prone_checks_the_body_in_place_unsets_the_mg_and_unscopes_crawling() {
     }
 }
 
-/// #261 / #306: vanilla `PM_CheckJump` raises `EV_JUMP`; ET:Legacy dropped the event.
+/// Vanilla `PM_CheckJump` raises `EV_JUMP`; ET:Legacy dropped the event.
 #[test]
 fn etmain_jump_raises_ev_jump() {
     let cm = floor_map(0);
@@ -1731,7 +1721,7 @@ fn etmain_jump_raises_ev_jump() {
     }
 }
 
-/// #261: vanilla truncates `ps->bobCycle` to an integer every slice, so footsteps come later
+/// Vanilla truncates `ps->bobCycle` to an integer every slice, so footsteps come later
 /// than with ET:Legacy's carried fraction; vanilla prone bobs slowly (and silently) right away.
 #[test]
 fn etmain_bob_cycle_drops_the_fraction_every_slice() {
@@ -1802,7 +1792,7 @@ fn etmain_bob_cycle_drops_the_fraction_every_slice() {
     );
 }
 
-/// #261: vanilla's predicted breath lives in `pmext->airleft`; it is mirrored into the internal
+/// Vanilla's predicted breath lives in `pmext->airleft`; it is mirrored into the internal
 /// `stats[STAT_AIRLEFT]` slot for the HUD.
 #[test]
 fn etmain_breath_is_mirrored_into_the_airleft_stat() {
@@ -1830,7 +1820,7 @@ fn etmain_breath_is_mirrored_into_the_airleft_stat() {
     assert_eq!(ps.stats[STAT_AIRLEFT], ps.ext.air_left);
 }
 
-/// #261: vanilla's crawl unscope happens when the crawl starts and also moves
+/// Vanilla's crawl unscope happens when the crawl starts and also moves
 /// `cg.weaponSelect`, so the next usercmds do not switch straight back to the scope.
 #[test]
 fn etmain_crawl_unscope_records_the_weapon_select() {

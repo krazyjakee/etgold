@@ -80,22 +80,6 @@ impl UdpTransport {
         Ok(Self { socket, local_addr })
     }
 
-    /// Bind an ephemeral IPv4 non-blocking UDP socket (`0.0.0.0:0`) with default buffer sizes.
-    pub fn bind_ephemeral_v4() -> Result<Self, NetError> {
-        Self::bind(
-            SocketAddr::from(([0, 0, 0, 0], 0)),
-            UdpTransportConfig::default(),
-        )
-    }
-
-    /// Bind an ephemeral IPv6 non-blocking UDP socket (`[::]:0`) with default buffer sizes.
-    pub fn bind_ephemeral_v6() -> Result<Self, NetError> {
-        Self::bind(
-            SocketAddr::from(([0u16; 8], 0)),
-            UdpTransportConfig::default(),
-        )
-    }
-
     /// Return the bound local socket address.
     #[must_use]
     pub fn local_addr(&self) -> SocketAddr {
