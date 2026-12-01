@@ -744,6 +744,8 @@ impl VfxEffectPresets {
             Some(self.fx.smoke_puff_soft_depth.clone())
         } else if *handle == self.fx.smoke_column {
             Some(self.fx.smoke_column_soft_depth.clone())
+        } else if *handle == self.fx.smoker {
+            Some(self.fx.smoker_soft_depth.clone())
         } else if *handle == self.fx.fire {
             Some(self.fx.fire_soft_depth.clone())
         } else if *handle == self.fx.flame_stream {
@@ -1757,9 +1759,9 @@ impl BurstEffectPool {
 pub const MAX_SHELL_CASINGS: usize = 128;
 
 /// Concurrent ballistic gib chunk cap (`CG_AllocLocalEntity` shares `MAX_LOCAL_ENTITIES` =
-/// 512–768 in W:ET / ET:Legacy; 256 chunks holds ~12 simultaneous gibbed players, each
+/// 512–768 in W:ET / ET:Legacy; 384 chunks holds ~10 simultaneous gibbed players, each
 /// throwing its body-tag chunks plus shredded scraps, across 15–25 s lifetimes).
-pub const MAX_GIB_CHUNKS: usize = 256;
+pub const MAX_GIB_CHUNKS: usize = 384;
 
 /// Concurrent tracer streak cap.
 pub const MAX_TRACERS: usize = 64;
@@ -3265,7 +3267,7 @@ pub fn handle_spawn_vfx_events(
                         seed
                     }),
                     lifetime_sec: gib_lifetime_secs(i),
-                    scale: 1.0,
+                    scale: super::fragments::GORE_CHUNK_SCALE,
                 })
                 .collect();
                 for chunk in launched {
@@ -4868,7 +4870,7 @@ mod tests {
             let mut msgs = gib_app
                 .world_mut()
                 .resource_mut::<Messages<SpawnVfxEvent>>();
-            for i in 0..40 {
+            for i in 0..60 {
                 msgs.write(SpawnVfxEvent::GibBurst {
                     pos: Vec3::new(i as f32, 0.0, 0.0),
                     normal: Vec3::Y,
