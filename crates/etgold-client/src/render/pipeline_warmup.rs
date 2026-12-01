@@ -29,7 +29,7 @@ use bevy::light::{
     EnvironmentMapLight, GeneratedEnvironmentMapLight, NotShadowCaster, NotShadowReceiver,
 };
 use bevy::mesh::{Indices, PrimitiveTopology};
-use bevy::pbr::{DistanceFog, FogFalloff, Lightmap, StandardMaterialKey};
+use bevy::pbr::{DistanceFog, Lightmap, StandardMaterialKey};
 use bevy::prelude::*;
 use bevy::render::render_resource::{
     Extent3d, PipelineCache, TextureDimension, TextureFormat, TextureUsages, TextureViewDescriptor,
@@ -41,6 +41,7 @@ use bevy_hanabi::{
 };
 
 use super::bsp_loader::{LoadedMapAssets, MapLoadState};
+use super::fog::{GlobalFogState, inert_distance_fog};
 use super::lighting::SUN_SHADOW_CASTER_LAYER;
 use super::material::{Q3EnhancedExtension, Q3EnhancedKey, Q3EnhancedMaterial, Q3EnhancedUniform};
 use super::occlusion::WorldViewOcclusion;
@@ -447,18 +448,9 @@ pub fn prepare_canonical_pipeline_warmup_system(
             just_attached_ibl = true;
         }
         if fog_hint == Some(true) && !has_fog {
-            commands.entity(cam_entity).insert((
-                WarmupPlaceholderFog,
-                DistanceFog {
-                    color: Color::NONE,
-                    directional_light_color: Color::NONE,
-                    falloff: FogFalloff::Linear {
-                        start: 1.0e9,
-                        end: 2.0e9,
-                    },
-                    ..default()
-                },
-            ));
+            commands
+                .entity(cam_entity)
+                .insert((WarmupPlaceholderFog, inert_distance_fog()));
         } else if fog_hint == Some(false) && has_fog {
             commands
                 .entity(cam_entity)
@@ -676,11 +668,12 @@ pub struct HanabiWarmupAssets<'w, 's> {
     weather_emitters: Query<'w, 's, &'static EffectMaterial, With<WeatherEmitter>>,
 }
 
-/// Optional render-settings / occlusion resources for post-process warmup (#348).
+/// Optional render-settings / occlusion / fog resources for post-process warmup (#348).
 #[derive(SystemParam)]
 pub struct PostPassWarmupInputs<'w> {
     settings: Option<Res<'w, RenderSettings>>,
     occlusion: Option<Res<'w, WorldViewOcclusion>>,
+    fog_state: Option<Res<'w, GlobalFogState>>,
 }
 
 fn resolve_hanabi_slot_image(
@@ -928,7 +921,10 @@ pub fn spawn_map_pipeline_warmup_system(
     if bsp_ptr.is_some() && bsp_ptr != state.last_bsp_ptr {
         state.last_bsp_ptr = bsp_ptr;
         state.canonical_active = false;
-        let map_has_fog = map_fog.as_deref().is_some_and(|f| f.fog.is_some());
+        // Maps with liquids keep the placeholder as their inert fog (`inert_distance_fog`) so
+        // diving underwater never recompiles the world without / with `DISTANCE_FOG`.
+        let map_has_fog = map_fog.as_deref().is_some_and(|f| f.fog.is_some())
+            || post_pass.fog_state.as_deref().is_some_and(|f| f.has_liquid);
         for cam in &cameras.placeholder_fog {
             if map_has_fog {
                 commands.entity(cam).remove::<WarmupPlaceholderFog>();

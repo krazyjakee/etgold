@@ -406,6 +406,41 @@ impl SubmersionMedium {
     }
 }
 
+/// Liquid contents the viewer can submerge in (`CG_CalcViewValues` `RDF_UNDERWATER` test).
+const LIQUID_CONTENTS: u32 = CONTENTS_WATER | CONTENTS_SLIME | CONTENTS_LAVA;
+
+/// Whether `bsp` has any water / slime / lava brush (worldspawn or inline submodel) the viewer
+/// could submerge in, switching the main camera to underwater fog.
+#[must_use]
+pub fn map_has_liquid(bsp: &BspMap) -> bool {
+    bsp.brushes.iter().any(|brush| {
+        usize::try_from(brush.shader_num)
+            .ok()
+            .and_then(|i| bsp.shaders.get(i))
+            .is_some_and(|s| (s.content_flags as u32) & LIQUID_CONTENTS != 0)
+    })
+}
+
+/// A transparent, infinitely distant [`DistanceFog`] that changes no pixel.
+///
+/// Bevy compiles `DISTANCE_FOG` into every mesh pipeline of a view that has fog
+/// (`MeshPipelineKey::DISTANCE_FOG`), so adding or removing the component recompiles the whole
+/// world. Keeping this on the camera of a fogless map that has liquids lets the loading-screen
+/// warmup compile the fogged pipelines once, and diving underwater (which switches fog on) only
+/// updates the fog uniform instead of hitching while every world shader recompiles.
+#[must_use]
+pub fn inert_distance_fog() -> DistanceFog {
+    DistanceFog {
+        color: Color::NONE,
+        directional_light_color: Color::NONE,
+        falloff: FogFalloff::Linear {
+            start: 1.0e9,
+            end: 2.0e9,
+        },
+        ..default()
+    }
+}
+
 /// Fog sources and the effective fog applied to the main camera.
 #[derive(Resource, Debug, Clone, Default, PartialEq)]
 pub struct GlobalFogState {
@@ -417,6 +452,10 @@ pub struct GlobalFogState {
     pub server: Option<FogSpec>,
     /// Global fog override from `CS_GLOBALFOGVARS` (`None` = map global fog).
     pub global_override: Option<FogSpec>,
+    /// Whether the loaded map has any liquid brush ([`map_has_liquid`]); its main camera then
+    /// keeps [`inert_distance_fog`] while no real fog applies so underwater fog never recompiles
+    /// the world's pipelines.
+    pub has_liquid: bool,
     /// Whether the viewer is currently inside a water / slime / lava volume (`RDF_UNDERWATER`).
     pub underwater: bool,
     /// Specific liquid medium containing the viewer (`Water` / `Slime` / `Lava` / `None`).
@@ -677,12 +716,14 @@ pub fn refresh_map_fog_system(
         .as_ref()
         .map_or((None, None), |res| map_fog_sources(bsp, &res.shaders));
     fog.set_map_sources(map, water);
+    fog.has_liquid = map_has_liquid(bsp);
     fog.volumes = vfs_res
         .as_ref()
         .map_or_else(Vec::new, |res| map_fog_volumes(bsp, &res.shaders));
     tracing::info!(
         map_fog = map.is_some(),
         water_fog = water.is_some(),
+        has_liquid = fog.has_liquid,
         fog_volumes = fog.volumes.len(),
         "resolved map fog sources"
     );
