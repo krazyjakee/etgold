@@ -92,6 +92,11 @@ struct LaunchArgs {
     scene_path: Option<PathBuf>,
     /// Optional output directory override for `--scene` (`--scene-out <dir>`, #41).
     scene_out: Option<PathBuf>,
+    /// Persistent hot-reload watch session (`--watch`, #44).
+    watch: bool,
+    /// Optional local Unix domain socket path for the `--watch` control channel
+    /// (`--control <path>`, #44). Opt-in local path only; never binds a network port.
+    control_path: Option<PathBuf>,
     /// Optional capture timestamp (`--time-ms <ms>`, #42): freezes presentation time at `<ms>`,
     /// or sets `start_ms` when combined with `--fixed-step-ms`.
     time_ms: Option<u64>,
@@ -134,6 +139,33 @@ fn parse_vec3_csv(raw: &str) -> Option<glam::Vec3> {
     } else {
         None
     }
+}
+
+/// Validates `--control <path>` so it only ever accepts a local filesystem path (never TCP,
+/// HTTP, WebSocket, or empty paths) and fails cleanly on non-Unix platforms (#44).
+fn validate_control_socket_path(raw: &str) -> Result<PathBuf, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || raw.contains('\0') {
+        return Err("--control requires a non-empty local Unix socket path".to_owned());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    for scheme in ["tcp://", "udp://", "http://", "https://", "ws://", "wss://"] {
+        if lower.starts_with(scheme) {
+            return Err(format!(
+                "--control only accepts a local Unix socket path, not network address '{raw}'"
+            ));
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        Err(
+            "--control Unix domain sockets are only supported on Unix platforms \
+             (stdin control channel is still available with --watch)"
+                .to_owned(),
+        )
+    }
+    #[cfg(unix)]
+    Ok(PathBuf::from(raw))
 }
 
 fn parse_launch_args() -> LaunchArgs {
@@ -314,6 +346,27 @@ fn parse_launch_args_from(argv: impl IntoIterator<Item = String>) -> LaunchArgs 
                     ));
                 }
             }
+            "--watch" => {
+                args.watch = true;
+            }
+            "--control" => {
+                if let Some(p) = it.next() {
+                    match validate_control_socket_path(&p) {
+                        Ok(path) => {
+                            args.control_path = Some(path);
+                            args.watch = true;
+                        }
+                        Err(msg) if args.early_action.is_none() => {
+                            args.early_action = Some(CliEarlyAction::InvalidArg(msg));
+                        }
+                        Err(_) => {}
+                    }
+                } else if args.early_action.is_none() {
+                    args.early_action = Some(CliEarlyAction::InvalidArg(
+                        "--control requires a local Unix socket path".to_owned(),
+                    ));
+                }
+            }
             "--time-ms" => {
                 if let Some(v) = it.next() {
                     match v.parse::<u64>() {
@@ -393,6 +446,14 @@ fn parse_launch_args_from(argv: impl IntoIterator<Item = String>) -> LaunchArgs 
         }
     }
     args.console_lines.extend(et_urls);
+    if args.early_action.is_none()
+        && (args.watch || args.control_path.is_some())
+        && args.scene_path.is_none()
+    {
+        args.early_action = Some(CliEarlyAction::InvalidArg(
+            "--watch and --control require --scene <file.toml>".to_owned(),
+        ));
+    }
     args
 }
 
@@ -538,8 +599,10 @@ fn initial_startup_lines(launch: &LaunchArgs) -> Vec<String> {
     if launch.screenshot_path.is_some()
         || launch.benchmark_frames.is_some()
         || launch.scene.is_some()
+        || launch.watch
     {
-        // Automated captures and benchmarks must never wait on the crash safe-mode prompt.
+        // Automated captures, watch sessions, and benchmarks must never wait on the crash
+        // safe-mode prompt.
         lines.push("set com_ignorecrash 1".to_owned());
     }
     if let Some(scene) = &launch.scene {
@@ -664,7 +727,21 @@ fn main() {
         // compilation settle so every run steps through identical frames (#42).
         presentation_clock.set_paused(true);
     }
+    let watch_control = if launch.watch {
+        match capture::WatchControlChannel::start(launch.control_path.as_deref()) {
+            Ok(channel) => Some(channel),
+            Err(err) => {
+                eprintln!("error: {err}");
+                std::process::exit(2);
+            }
+        }
+    } else {
+        None
+    };
     let mut app = App::new();
+    if let Some(channel) = watch_control {
+        app.insert_resource(channel);
+    }
     app.insert_resource(presentation_clock);
     app.insert_resource(roq::CinematicLaunchConfig { suppress_intro });
     if let Some(et_dir) = &launch.et_dir {
@@ -1226,6 +1303,64 @@ pos = [0, 0, 0]
         ));
         assert!(matches!(
             parse(&["--seed", "notanumber"]).early_action,
+            Some(CliEarlyAction::InvalidArg(_))
+        ));
+    }
+
+    #[test]
+    fn parses_watch_and_control_flags_and_enforces_local_only_constraints() {
+        let watched = parse(&["--scene", "scenes/wall.toml", "--watch"]);
+        assert_eq!(watched.early_action, None);
+        assert!(watched.watch);
+        assert_eq!(watched.control_path, None);
+        assert!(initial_startup_lines(&watched).contains(&"set com_ignorecrash 1".to_owned()));
+
+        // Flag order (`--watch` before `--scene`) is accepted.
+        let reversed = parse(&["--watch", "--scene", "scenes/wall.toml"]);
+        assert_eq!(reversed.early_action, None);
+        assert!(reversed.watch);
+
+        // `--watch` without `--scene` fails cleanly with InvalidArg.
+        assert!(matches!(
+            parse(&["--watch"]).early_action,
+            Some(CliEarlyAction::InvalidArg(_))
+        ));
+
+        // `--control` without a value fails cleanly.
+        assert!(matches!(
+            parse(&["--scene", "scenes/wall.toml", "--control"]).early_action,
+            Some(CliEarlyAction::InvalidArg(_))
+        ));
+
+        // Network URLs and empty paths are rejected (local Unix socket only).
+        for bad in [
+            "",
+            "   ",
+            "tcp://127.0.0.1:9000",
+            "http://localhost:8080/ctrl",
+            "ws://127.0.0.1:9001",
+        ] {
+            let res = parse(&["--scene", "scenes/wall.toml", "--watch", "--control", bad]);
+            assert!(
+                matches!(res.early_action, Some(CliEarlyAction::InvalidArg(_))),
+                "expected InvalidArg for --control {bad:?}"
+            );
+        }
+
+        // Local socket path works on Unix (and implies `--watch`); non-Unix rejects cleanly.
+        let with_sock = parse(&["--scene", "scenes/wall.toml", "--control", "/tmp/etgold.sock"]);
+        #[cfg(unix)]
+        {
+            assert_eq!(with_sock.early_action, None);
+            assert!(with_sock.watch);
+            assert_eq!(
+                with_sock.control_path,
+                Some(PathBuf::from("/tmp/etgold.sock"))
+            );
+        }
+        #[cfg(not(unix))]
+        assert!(matches!(
+            with_sock.early_action,
             Some(CliEarlyAction::InvalidArg(_))
         ));
     }

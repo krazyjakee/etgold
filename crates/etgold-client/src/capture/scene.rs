@@ -2,7 +2,7 @@
 //! latched/reload cvar detection (#41).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
@@ -10,10 +10,11 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::render::view::window::screenshot::{Screenshot, ScreenshotCaptured};
 use bevy::window::PrimaryWindow;
-use etgold_cgame::{SceneManifest, SceneManifestEntry, ScenePlan, SceneRenderItem};
+use etgold_cgame::{SceneManifest, SceneManifestEntry, ScenePlan, ScenePreset, SceneRenderItem};
 use etgold_cvar::{CvarFlags, CvarRegistry};
 use tracing::{error, info, warn};
 
+use crate::cmd::home_game_dir;
 use crate::config::ConfigState;
 use crate::render::image_quality::LATCHED_RENDER_CVARS;
 use crate::render::visual_lab::{GRADUATED_VISUAL_LAB_CVARS, ReloadOnlySnapshot, VisualLabConfig};
@@ -26,6 +27,10 @@ use crate::ui::{CvarStore, UiScreen};
 
 use super::super::LaunchArgs;
 use super::synthetic::SyntheticSceneState;
+use super::watch::{
+    LastRenderStatus, ReplySink, SceneFileWatcher, WatchPollResult, diff_scene_plans,
+    format_reply_batch, format_reply_error, format_reply_ok, format_reply_shot,
+};
 use super::{PipelinesIdle, SCREENSHOT_IDLE_FRAMES, SCREENSHOT_MAX_FRAMES};
 
 /// Maximum frames to wait for a background map load to start before reporting failure.
@@ -342,45 +347,100 @@ enum ScenePhase {
         warnings: Vec<String>,
         result: Arc<Mutex<Option<Result<(), String>>>>,
     },
+    /// Idle `--watch` state waiting for file edits or scriptable control-channel commands (#44).
+    Watching,
     Finished,
 }
 
-/// Resource driving the `--scene` batch render queue across one or more maps.
+/// Snapshot of the last known good scene plan restored if a watch reload fails mid-flight.
+struct SceneRollback {
+    source_path: PathBuf,
+    out_dir: PathBuf,
+    plan: ScenePlan,
+}
+
+/// Distinguishes a full scene batch render from a single ad-hoc / targeted control-channel `shot`.
+enum ActiveBatchKind {
+    FullScene {
+        reply: Option<ReplySink>,
+        rollback: Option<Box<SceneRollback>>,
+    },
+    ControlShot {
+        output_path: PathBuf,
+        reply: ReplySink,
+        preserve_live_state: bool,
+    },
+}
+
+/// Resource driving the `--scene` batch render queue (and persistent `--watch` session) across
+/// one or more maps.
 #[derive(Resource)]
 pub(super) struct SceneRunnerState {
     source_path: PathBuf,
     out_dir: PathBuf,
     plan: ScenePlan,
+    active_queue: Vec<SceneRenderItem>,
+    active_batch: ActiveBatchKind,
     current_index: usize,
     phase: ScenePhase,
     baseline: SceneCvarBaseline,
+    top_level_originals: BTreeMap<String, Option<String>>,
     loaded_reload_snapshot: Option<ReloadOnlySnapshot>,
     map_loads: u32,
+    batch_start_map_loads: u32,
     entries: Vec<SceneManifestEntry>,
     batch_warnings: Vec<String>,
+    watch_mode: bool,
+    generation: u64,
+    last_pose: Option<ActiveScenePose>,
+    manual_cam_override: Option<ActiveScenePose>,
+    watcher: Option<SceneFileWatcher>,
+    pending_force_map_reload: bool,
+    pending_force_vid_restart: bool,
+    pending_force_sync_frames: u8,
+    processed_control_this_frame: bool,
 }
 
 impl SceneRunnerState {
-    pub(super) fn new(cfg: SceneLaunchConfig) -> Self {
+    pub(super) fn new(cfg: SceneLaunchConfig, watch_mode: bool) -> Self {
+        let active_queue = cfg.plan.render_queue.clone();
         Self {
             source_path: cfg.source_path,
             out_dir: cfg.out_dir,
             plan: cfg.plan,
+            active_queue,
+            active_batch: ActiveBatchKind::FullScene {
+                reply: None,
+                rollback: None,
+            },
             current_index: 0,
             phase: ScenePhase::WaitingForStartup,
             baseline: SceneCvarBaseline::default(),
+            top_level_originals: BTreeMap::new(),
             loaded_reload_snapshot: None,
             map_loads: 0,
+            batch_start_map_loads: 0,
             entries: Vec::new(),
             batch_warnings: Vec::new(),
+            watch_mode,
+            generation: 0,
+            last_pose: None,
+            manual_cam_override: None,
+            watcher: None,
+            pending_force_map_reload: false,
+            pending_force_vid_restart: false,
+            pending_force_sync_frames: 0,
+            processed_control_this_frame: false,
         }
     }
 
-    /// Returns the active camera pose & FOV while a render item is staged, settling, or capturing.
+    /// Returns the active camera pose & FOV while a render item is staged, settling, capturing,
+    /// or held live in `--watch` mode.
     #[must_use]
     pub(super) fn active_pose(&self) -> Option<ActiveScenePose> {
         match self.phase {
             ScenePhase::WaitingForStartup | ScenePhase::Finished => None,
+            ScenePhase::Watching => self.manual_cam_override.or(self.last_pose),
             ScenePhase::SyncingCvars { .. }
             | ScenePhase::WaitingForMapLoad { .. }
             | ScenePhase::Settling { .. }
@@ -393,56 +453,534 @@ impl SceneRunnerState {
         }
     }
 
-    fn current_item(&self) -> Option<&SceneRenderItem> {
-        self.plan.render_queue.get(self.current_index)
+    /// Returns `true` while a `--watch` session is ready to accept control commands or file edits.
+    #[must_use]
+    pub(super) fn is_watching(&self) -> bool {
+        self.watch_mode && matches!(self.phase, ScenePhase::Watching)
     }
 
-    fn abort_with_error(&mut self, exit_writer: &mut MessageWriter<AppExit>, msg: &str) {
-        error!("{msg}");
+    /// Returns `true` when `--watch` is completely idle this frame and should cap its frame rate.
+    #[must_use]
+    pub(super) fn is_watch_idle(&self) -> bool {
+        self.is_watching() && !self.processed_control_this_frame
+    }
+
+    pub(super) fn set_processed_control_this_frame(&mut self, processed: bool) {
+        self.processed_control_this_frame = processed;
+    }
+
+    /// Updates the camera pose override in ET Z-up coordinates (`cam <x y z> <lx ly lz> [fov]`).
+    pub(super) fn apply_cam_look(
+        &mut self,
+        pos: glam::Vec3,
+        look: glam::Vec3,
+        fov_deg: Option<f32>,
+    ) {
+        let fov_deg = fov_deg.or_else(|| self.current_watch_pose().and_then(|p| p.fov_deg));
+        self.manual_cam_override = Some(ActiveScenePose {
+            pos,
+            look: Some(look),
+            angles: None,
+            fov_deg,
+        });
+    }
+
+    /// Updates the camera orientation override in ET Z-up Euler degrees
+    /// (`cam angles <pitch yaw roll> [fov]`), keeping the current eye position.
+    pub(super) fn apply_cam_angles(
+        &mut self,
+        angles: glam::Vec3,
+        fov_deg: Option<f32>,
+        fallback_pos_et: Option<glam::Vec3>,
+    ) {
+        let current = self.current_watch_pose();
+        let pos = current
+            .map(|p| p.pos)
+            .or(fallback_pos_et)
+            .unwrap_or(glam::Vec3::ZERO);
+        let fov_deg = fov_deg.or_else(|| current.and_then(|p| p.fov_deg));
+        self.manual_cam_override = Some(ActiveScenePose {
+            pos,
+            look: None,
+            angles: Some(angles),
+            fov_deg,
+        });
+    }
+
+    /// Replies `{"ok":true}` immediately (flushed) and exits the `--watch` session cleanly.
+    pub(super) fn handle_quit_command(
+        &mut self,
+        reply: ReplySink,
+        exit_writer: &mut MessageWriter<AppExit>,
+    ) {
+        reply.send_json_line(&format_reply_ok());
         self.phase = ScenePhase::Finished;
-        exit_writer.write(AppExit::from_code(1));
+        exit_writer.write(AppExit::Success);
+    }
+
+    /// Polls the scene file and any referenced `.cfg` / `.etgfx` files every ~200 ms.
+    pub(super) fn poll_watched_files(
+        &mut self,
+        home_game: Option<&Path>,
+    ) -> Option<WatchPollResult> {
+        if !self.watch_mode {
+            return None;
+        }
+        let watcher = self.watcher.get_or_insert_with(|| {
+            SceneFileWatcher::new(self.source_path.clone(), &self.plan, &[], home_game)
+        });
+        watcher.poll()
+    }
+
+    /// Starts a single `shot <name> [variant]` capture from the control channel.
+    pub(super) fn start_control_shot(
+        &mut self,
+        name: String,
+        variant: Option<String>,
+        reply: ReplySink,
+        fallback_pos_et: Option<glam::Vec3>,
+        ctx: &mut SceneBatchCtx<'_, '_>,
+    ) {
+        let file_name = match &variant {
+            Some(v) => format!("{name}_{v}.png"),
+            None => format!("{name}.png"),
+        };
+        if let Err(err) = std::fs::create_dir_all(&self.out_dir) {
+            let msg = format!(
+                "failed to create output directory '{}': {err}",
+                self.out_dir.display()
+            );
+            reply.send_json_line(&format_reply_error(&msg, None));
+            return;
+        }
+        let output_path = self.out_dir.join(&file_name);
+
+        let matched = self
+            .plan
+            .render_queue
+            .iter()
+            .find(|item| item.shot_name == name && item.variant_name == variant)
+            .cloned();
+
+        let (item, preserve_live_state) = if let Some(mut matched) = matched {
+            if let Some(manual) = self.manual_cam_override {
+                matched.pos = manual.pos;
+                matched.look = manual.look;
+                matched.angles = manual.angles;
+                matched.fov = manual.fov_deg;
+            }
+            (matched, false)
+        } else {
+            let pose = self.current_watch_pose().unwrap_or(ActiveScenePose {
+                pos: fallback_pos_et.unwrap_or(glam::Vec3::ZERO),
+                look: None,
+                angles: None,
+                fov_deg: None,
+            });
+            let map = ctx
+                .loaded
+                .map_name
+                .clone()
+                .or_else(|| self.plan.map_order.first().cloned())
+                .unwrap_or_default();
+            let adhoc = SceneRenderItem {
+                shot_index: 0,
+                shot_name: name,
+                variant_name: variant,
+                map,
+                pos: pose.pos,
+                look: pose.look,
+                angles: pose.angles,
+                fov: pose.fov_deg,
+                overrides: BTreeMap::new(),
+                effective_cvars: BTreeMap::new(),
+                weather: None,
+                entities: Vec::new(),
+                file_name,
+            };
+            (adhoc, true)
+        };
+
+        self.batch_start_map_loads = self.map_loads;
+        self.pending_force_map_reload = false;
+        self.pending_force_vid_restart = false;
+        self.pending_force_sync_frames = 2;
+        self.active_queue = vec![item];
+        self.active_batch = ActiveBatchKind::ControlShot {
+            output_path,
+            reply,
+            preserve_live_state,
+        };
+        self.begin_item(0, ctx);
+    }
+
+    /// Re-parses the current scene file (or switches to `new_source` for `scene <path>`), diffs it
+    /// against the active plan, reloads the BSP only if the map or load-time cvars changed, and
+    /// re-renders the shot queue. Malformed or invalid scenes log a warning, keep the last good
+    /// scene on screen, and record the error in `<out>/last.json` with an incremented `generation`.
+    pub(super) fn start_watch_reload(
+        &mut self,
+        new_source: Option<PathBuf>,
+        reply: Option<ReplySink>,
+        ctx: &mut SceneBatchCtx<'_, '_>,
+    ) {
+        let target_path = new_source.unwrap_or_else(|| self.source_path.clone());
+        let new_plan = match ScenePlan::from_file(&target_path) {
+            Ok(plan) => plan,
+            Err(err) => {
+                let msg = err.to_string();
+                self.record_watch_reload_error(&msg, reply);
+                return;
+            }
+        };
+
+        let diff = match diff_scene_plans(
+            &self.plan,
+            &new_plan,
+            &ctx.cvars.0,
+            ctx.loaded.map_name.as_deref(),
+            ctx.launch.preset_explicit,
+        ) {
+            Ok(diff) => diff,
+            Err(msg) => {
+                self.record_watch_reload_error(&msg, reply);
+                return;
+            }
+        };
+
+        let new_out_dir = super::super::resolve_scene_out_dir(
+            &target_path,
+            &new_plan,
+            ctx.launch.scene_out.as_deref(),
+        );
+        if let Err(err) = std::fs::create_dir_all(&new_out_dir) {
+            let msg = format!(
+                "failed to create scene output directory '{}': {err}",
+                new_out_dir.display()
+            );
+            self.record_watch_reload_error(&msg, reply);
+            return;
+        }
+
+        // Restore any active per-shot overrides before applying the new plan's top-level cvars.
+        let restore_outcome = match self
+            .baseline
+            .apply_item_overrides(&mut ctx.cvars.bypass_change_detection().0, &BTreeMap::new())
+        {
+            Ok(outcome) => outcome,
+            Err(msg) => {
+                self.record_watch_reload_error(&msg, reply);
+                return;
+            }
+        };
+        let top_changed = match self.apply_top_level_cvar_diff(
+            &self.plan.cvars.clone(),
+            &new_plan,
+            ctx,
+            diff.preset_changed,
+        ) {
+            Ok(changed) => changed,
+            Err(msg) => {
+                self.record_watch_reload_error(&msg, reply);
+                return;
+            }
+        };
+        if restore_outcome.any_changed || top_changed {
+            ctx.cvars.set_changed();
+        }
+
+        // Update PresentationClock when `[time]` changed (CLI flags still take precedence).
+        let desired_clock =
+            super::super::resolve_presentation_clock_config(&ctx.launch, Some(new_plan.time));
+        if let Some(clock) = ctx.clock.as_deref_mut()
+            && clock.to_scene_time() != desired_clock
+        {
+            let old_epoch = clock.epoch();
+            *clock = render::PresentationClock::from_scene_time(desired_clock);
+            if clock.is_deterministic() || clock.seed().is_some() {
+                if old_epoch == 1 {
+                    clock.reset();
+                }
+            } else if clock.epoch() == old_epoch {
+                clock.reset();
+            }
+            if clock.is_fixed_step() {
+                clock.set_paused(true);
+            }
+        }
+
+        let rollback = SceneRollback {
+            source_path: self.source_path.clone(),
+            out_dir: self.out_dir.clone(),
+            plan: self.plan.clone(),
+        };
+        self.source_path = target_path;
+        self.out_dir = new_out_dir;
+        self.plan = new_plan;
+        self.manual_cam_override = None;
+
+        let home_game = home_game_dir(&ctx.cvars.0);
+        if let Some(watcher) = self.watcher.as_mut() {
+            watcher.sync_after_reload(
+                self.source_path.clone(),
+                &self.plan,
+                &ctx.launch.console_lines,
+                home_game.as_deref(),
+            );
+        } else {
+            self.watcher = Some(SceneFileWatcher::new(
+                self.source_path.clone(),
+                &self.plan,
+                &ctx.launch.console_lines,
+                home_game.as_deref(),
+            ));
+        }
+
+        info!(
+            path = %self.source_path.display(),
+            map_changed = diff.map_changed,
+            needs_map_reload = diff.needs_map_reload,
+            "Reloading watched scene"
+        );
+
+        self.entries.clear();
+        self.batch_warnings.clear();
+        self.batch_start_map_loads = self.map_loads;
+        self.pending_force_map_reload = diff.needs_map_reload || restore_outcome.needs_map_reload;
+        self.pending_force_vid_restart =
+            diff.needs_vid_restart || restore_outcome.needs_vid_restart;
+        self.pending_force_sync_frames = if diff.preset_changed
+            || diff.top_level_cvars_changed
+            || top_changed
+            || restore_outcome.any_changed
+        {
+            2
+        } else {
+            1
+        };
+        self.active_queue = self.plan.render_queue.clone();
+        self.active_batch = ActiveBatchKind::FullScene {
+            reply,
+            rollback: Some(Box::new(rollback)),
+        };
+        self.begin_item(0, ctx);
+    }
+
+    fn apply_top_level_cvar_diff(
+        &mut self,
+        old_cvars: &BTreeMap<String, String>,
+        new_plan: &ScenePlan,
+        ctx: &mut SceneBatchCtx<'_, '_>,
+        preset_changed: bool,
+    ) -> Result<bool, String> {
+        let reg = &mut ctx.cvars.bypass_change_detection().0;
+        let mut old_lower: BTreeMap<String, (&str, &str)> = BTreeMap::new();
+        for (k, v) in old_cvars {
+            old_lower.insert(k.to_ascii_lowercase(), (k.as_str(), v.as_str()));
+        }
+        let mut new_lower: BTreeMap<String, (&str, &str)> = BTreeMap::new();
+        for (k, v) in &new_plan.cvars {
+            new_lower.insert(k.to_ascii_lowercase(), (k.as_str(), v.as_str()));
+        }
+
+        let mut any_changed = false;
+        for (key, &(orig_name, _)) in &old_lower {
+            if !new_lower.contains_key(key) {
+                match self.top_level_originals.get(key).cloned() {
+                    Some(Some(val)) => {
+                        if reg.get_str(orig_name) != Some(val.as_str()) {
+                            reg.force_set(orig_name, &val)
+                                .map_err(|e| format!("failed to restore cvar '{orig_name}': {e}"))?;
+                            any_changed = true;
+                        }
+                    }
+                    Some(None) => {
+                        if reg.remove(orig_name).is_some() {
+                            any_changed = true;
+                        }
+                    }
+                    None => {
+                        if reg
+                            .get(orig_name)
+                            .is_some_and(|c| c.flags().contains(CvarFlags::USER_CREATED))
+                        {
+                            if reg.remove(orig_name).is_some() {
+                                any_changed = true;
+                            }
+                        } else if reg.reset(orig_name).is_ok() {
+                            any_changed = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        for (key, &(orig_name, new_val)) in &new_lower {
+            if !old_lower.contains_key(key) {
+                self.top_level_originals
+                    .entry(key.clone())
+                    .or_insert_with(|| reg.get_str(orig_name).map(str::to_owned));
+            }
+            if reg.get_str(orig_name) != Some(new_val) {
+                reg.force_set(orig_name, new_val)
+                    .map_err(|e| format!("failed to set top-level cvar '{orig_name}': {e}"))?;
+                any_changed = true;
+            }
+        }
+
+        if preset_changed && !ctx.launch.preset_explicit {
+            let preset_str = new_plan.preset.unwrap_or(ScenePreset::EtGold).as_str();
+            if reg.get_str("r_visualPreset") != Some(preset_str) {
+                reg.force_set("r_visualPreset", preset_str)
+                    .map_err(|e| format!("failed to update visual preset: {e}"))?;
+                any_changed = true;
+            }
+        }
+
+        Ok(any_changed)
+    }
+
+    fn record_watch_reload_error(&mut self, msg: &str, reply: Option<ReplySink>) {
+        warn!(error = %msg, "Watch reload failed; keeping last good scene");
+        self.generation = self.generation.saturating_add(1);
+        let status = LastRenderStatus {
+            generation: self.generation,
+            ok: false,
+            map_reloaded: false,
+            files: Vec::new(),
+            error: Some(msg.to_owned()),
+        };
+        if let Err(write_err) = status.write_atomic(&self.out_dir) {
+            warn!(error = %write_err, "Failed to write watch error status to last.json");
+        }
+        if let Some(sink) = reply {
+            sink.send_json_line(&format_reply_error(msg, Some(self.generation)));
+        }
+        self.phase = ScenePhase::Watching;
+    }
+
+    fn current_watch_pose(&self) -> Option<ActiveScenePose> {
+        self.manual_cam_override.or(self.last_pose)
+    }
+
+    fn current_item(&self) -> Option<&SceneRenderItem> {
+        self.active_queue.get(self.current_index)
+    }
+
+    fn abort_with_error(&mut self, ctx: &mut SceneBatchCtx<'_, '_>, msg: &str) {
+        if !self.watch_mode || ctx.map_vfs.is_none() {
+            error!("{msg}");
+            self.phase = ScenePhase::Finished;
+            ctx.exit_writer.write(AppExit::from_code(1));
+            return;
+        }
+
+        warn!(error = %msg, "Watch render failed; keeping last good scene");
+        self.generation = self.generation.saturating_add(1);
+        self.pending_force_map_reload = false;
+        self.pending_force_vid_restart = false;
+        self.pending_force_sync_frames = 0;
+
+        let batch = std::mem::replace(
+            &mut self.active_batch,
+            ActiveBatchKind::FullScene {
+                reply: None,
+                rollback: None,
+            },
+        );
+        let reply = match batch {
+            ActiveBatchKind::FullScene { reply, rollback } => {
+                if let Some(rb) = rollback {
+                    self.source_path = rb.source_path;
+                    self.out_dir = rb.out_dir;
+                    self.plan = rb.plan;
+                    self.active_queue = self.plan.render_queue.clone();
+                }
+                reply
+            }
+            ActiveBatchKind::ControlShot { reply, .. } => Some(reply),
+        };
+
+        let status = LastRenderStatus {
+            generation: self.generation,
+            ok: false,
+            map_reloaded: false,
+            files: Vec::new(),
+            error: Some(msg.to_owned()),
+        };
+        if let Err(write_err) = status.write_atomic(&self.out_dir) {
+            warn!(error = %write_err, "Failed to write watch error status to last.json");
+        }
+        if let Some(sink) = reply {
+            sink.send_json_line(&format_reply_error(msg, Some(self.generation)));
+        }
+        self.phase = ScenePhase::Watching;
     }
 
     fn begin_item(&mut self, index: usize, ctx: &mut SceneBatchCtx<'_, '_>) {
-        if index >= self.plan.render_queue.len() {
+        if index >= self.active_queue.len() {
             self.finish_and_write_manifests(ctx);
             return;
         }
         self.current_index = index;
-        let item = self.plan.render_queue[index].clone();
-        let outcome = match self
-            .baseline
-            .apply_item_overrides(&mut ctx.cvars.bypass_change_detection().0, &item.overrides)
-        {
-            Ok(outcome) => outcome,
-            Err(err) => {
-                let msg = format!(
-                    "scene shot '{}' (variant {:?}) cvar error: {err}",
-                    item.shot_name, item.variant_name
-                );
-                self.abort_with_error(&mut ctx.exit_writer, &msg);
-                return;
-            }
-        };
-        if outcome.any_changed {
-            ctx.cvars.set_changed();
-        }
+        let item = self.active_queue[index].clone();
+        self.last_pose = Some(ActiveScenePose {
+            pos: item.pos,
+            look: item.look,
+            angles: item.angles,
+            fov_deg: item.fov,
+        });
 
-        // Clear transient decals from any previous shot so blast scorch / blood marks never
-        // bleed between shots or A/B variants on the same map (#43).
-        if let Some(pool) = ctx.decals.as_deref_mut() {
-            for slot in pool.clear() {
-                if let Some(entity) = slot.entity {
+        let preserve_live_state = matches!(
+            self.active_batch,
+            ActiveBatchKind::ControlShot {
+                preserve_live_state: true,
+                ..
+            }
+        );
+
+        let outcome = if preserve_live_state {
+            CvarApplyOutcome::default()
+        } else {
+            let outcome = match self
+                .baseline
+                .apply_item_overrides(&mut ctx.cvars.bypass_change_detection().0, &item.overrides)
+            {
+                Ok(outcome) => outcome,
+                Err(err) => {
+                    let msg = format!(
+                        "scene shot '{}' (variant {:?}) cvar error: {err}",
+                        item.shot_name, item.variant_name
+                    );
+                    self.abort_with_error(ctx, &msg);
+                    return;
+                }
+            };
+            if outcome.any_changed {
+                ctx.cvars.set_changed();
+            }
+
+            // Clear transient decals from any previous shot so blast scorch / blood marks never
+            // bleed between shots or A/B variants on the same map (#43).
+            if let Some(pool) = ctx.decals.as_deref_mut() {
+                for slot in pool.clear() {
+                    if let Some(entity) = slot.entity {
+                        ctx.commands.entity(entity).try_despawn();
+                    }
+                }
+                for entity in pool.take_free_entities() {
                     ctx.commands.entity(entity).try_despawn();
                 }
             }
-            for entity in pool.take_free_entities() {
-                ctx.commands.entity(entity).try_despawn();
+            if let Some(synthetic) = ctx.synthetic.as_deref_mut() {
+                synthetic.activate(&item.entities, item.weather);
             }
-        }
-        if let Some(synthetic) = ctx.synthetic.as_deref_mut() {
-            synthetic.activate(&item.entities, item.weather);
-        }
+            outcome
+        };
+
+        let force_map_reload = std::mem::take(&mut self.pending_force_map_reload);
+        let force_vid_restart = std::mem::take(&mut self.pending_force_vid_restart);
+        let force_sync_frames = std::mem::take(&mut self.pending_force_sync_frames);
 
         let same_map = ctx.loaded.bsp.is_some()
             && ctx
@@ -450,27 +988,63 @@ impl SceneRunnerState {
                 .map_name
                 .as_deref()
                 .is_some_and(|m| m.eq_ignore_ascii_case(&item.map));
-        let needs_map_load = !same_map || outcome.needs_map_reload || outcome.needs_vid_restart;
-        let reloaded_for_cvars =
-            same_map && (outcome.needs_map_reload || outcome.needs_vid_restart);
-        let sync_frames_left = if outcome.preset_changed {
+        let needs_vid_restart = outcome.needs_vid_restart || force_vid_restart;
+        let needs_map_reload = outcome.needs_map_reload || force_map_reload;
+        let needs_map_load = !same_map || needs_map_reload || needs_vid_restart;
+        let reloaded_for_cvars = same_map && (needs_map_reload || needs_vid_restart);
+        let base_sync = if outcome.preset_changed {
             2
         } else if outcome.any_changed {
             1
         } else {
             0
         };
+        let sync_frames_left = base_sync.max(force_sync_frames);
 
         self.phase = ScenePhase::SyncingCvars {
             sync_frames_left,
             needs_map_load,
-            needs_vid_restart: same_map && outcome.needs_vid_restart,
+            needs_vid_restart: same_map && needs_vid_restart,
             reloaded_for_cvars,
         };
     }
 
     fn finish_and_write_manifests(&mut self, ctx: &mut SceneBatchCtx<'_, '_>) {
-        if let Some(synthetic) = ctx.synthetic.as_deref_mut() {
+        let batch = std::mem::replace(
+            &mut self.active_batch,
+            ActiveBatchKind::FullScene {
+                reply: None,
+                rollback: None,
+            },
+        );
+        if let ActiveBatchKind::ControlShot {
+            output_path, reply, ..
+        } = batch
+        {
+            self.generation = self.generation.saturating_add(1);
+            let map_reloaded = self.map_loads > self.batch_start_map_loads;
+            let status = LastRenderStatus {
+                generation: self.generation,
+                ok: true,
+                map_reloaded,
+                files: vec![output_path.display().to_string()],
+                error: None,
+            };
+            if let Err(err) = status.write_atomic(&self.out_dir) {
+                warn!(error = %err, "Failed to update last.json after control shot");
+            }
+            reply.send_json_line(&format_reply_shot(&output_path, self.generation));
+            self.phase = ScenePhase::Watching;
+            return;
+        }
+
+        let ActiveBatchKind::FullScene { reply, rollback } = batch else {
+            return;
+        };
+
+        if !self.watch_mode
+            && let Some(synthetic) = ctx.synthetic.as_deref_mut()
+        {
             synthetic.deactivate();
         }
         let (width, height) = ctx
@@ -478,10 +1052,17 @@ impl SceneRunnerState {
             .single()
             .map(|w| (w.physical_width(), w.physical_height()))
             .unwrap_or((1280, 720));
+        let preset_name = if ctx.launch.preset_explicit {
+            ctx.launch.preset.cvar_value()
+        } else {
+            self.plan
+                .preset
+                .map_or(ctx.launch.preset.cvar_value(), ScenePreset::as_str)
+        };
         let manifest = SceneManifest {
             scene_file: Some(self.source_path.display().to_string()),
             out_dir: self.out_dir.display().to_string(),
-            preset: ctx.launch.preset.cvar_value().to_owned(),
+            preset: preset_name.to_owned(),
             width,
             height,
             map_loads: self.map_loads,
@@ -496,40 +1077,69 @@ impl SceneRunnerState {
         let json_path = self.out_dir.join("manifest.json");
         if let Err(err) = std::fs::write(&json_path, manifest.to_json()) {
             let msg = format!("failed to write '{}': {err}", json_path.display());
-            self.abort_with_error(&mut ctx.exit_writer, &msg);
+            self.active_batch = ActiveBatchKind::FullScene { reply, rollback };
+            self.abort_with_error(ctx, &msg);
             return;
         }
         let tsv_path = self.out_dir.join("manifest.tsv");
         let tsv = self.plan.format_ab_diff_manifest_tsv(&self.out_dir);
         if let Err(err) = std::fs::write(&tsv_path, tsv) {
             let msg = format!("failed to write '{}': {err}", tsv_path.display());
-            self.abort_with_error(&mut ctx.exit_writer, &msg);
+            self.active_batch = ActiveBatchKind::FullScene { reply, rollback };
+            self.abort_with_error(ctx, &msg);
             return;
         }
 
-        info!(
-            renders = self.entries.len(),
-            map_loads = self.map_loads,
-            out = %self.out_dir.display(),
-            "Scene batch complete; wrote manifest.json and manifest.tsv"
-        );
-        self.phase = ScenePhase::Finished;
-        ctx.exit_writer.write(AppExit::Success);
+        if self.watch_mode {
+            self.generation = self.generation.saturating_add(1);
+            let map_reloaded = self.map_loads > self.batch_start_map_loads;
+            let files: Vec<String> = self.entries.iter().map(|e| e.file.clone()).collect();
+            let status = LastRenderStatus {
+                generation: self.generation,
+                ok: true,
+                map_reloaded,
+                files: files.clone(),
+                error: None,
+            };
+            if let Err(err) = status.write_atomic(&self.out_dir) {
+                warn!(error = %err, "Failed to write last.json");
+            }
+            if let Some(sink) = reply {
+                sink.send_json_line(&format_reply_batch(self.generation, map_reloaded, &files));
+            }
+            info!(
+                generation = self.generation,
+                renders = self.entries.len(),
+                map_reloaded,
+                out = %self.out_dir.display(),
+                "Watch render complete; updated manifest.json, manifest.tsv, and last.json"
+            );
+            self.phase = ScenePhase::Watching;
+        } else {
+            info!(
+                renders = self.entries.len(),
+                map_loads = self.map_loads,
+                out = %self.out_dir.display(),
+                "Scene batch complete; wrote manifest.json and manifest.tsv"
+            );
+            self.phase = ScenePhase::Finished;
+            ctx.exit_writer.write(AppExit::Success);
+        }
     }
 }
 
 #[derive(SystemParam)]
 pub(super) struct SceneBatchCtx<'w, 's> {
-    commands: Commands<'w, 's>,
+    pub(super) commands: Commands<'w, 's>,
     time: Res<'w, Time<Real>>,
     clock: Option<ResMut<'w, render::PresentationClock>>,
-    launch: Res<'w, LaunchArgs>,
+    pub(super) launch: Res<'w, LaunchArgs>,
     config: Option<Res<'w, ConfigState>>,
     map_vfs: Option<Res<'w, MapVfsResource>>,
     loaded: Res<'w, LoadedMapAssets>,
     map_load: Res<'w, MapLoadState>,
     pipelines_idle: Res<'w, PipelinesIdle>,
-    cvars: ResMut<'w, CvarStore>,
+    pub(super) cvars: ResMut<'w, CvarStore>,
     settings: Res<'w, RenderSettings>,
     visual_lab: Option<Res<'w, VisualLabConfig>>,
     next_screen: ResMut<'w, NextState<UiScreen>>,
@@ -538,7 +1148,7 @@ pub(super) struct SceneBatchCtx<'w, 's> {
     decals: Option<ResMut<'w, crate::vfx::DecalPool>>,
     load_map: MessageWriter<'w, LoadMapRequest>,
     vid_restart: MessageWriter<'w, VidRestartEvent>,
-    exit_writer: MessageWriter<'w, AppExit>,
+    pub(super) exit_writer: MessageWriter<'w, AppExit>,
 }
 
 fn prepare_shot_clock(clock: Option<&mut render::PresentationClock>) {
@@ -579,6 +1189,9 @@ pub(super) fn scene_batch_system(
         ScenePhase::Finished => {
             runner.phase = ScenePhase::Finished;
         }
+        ScenePhase::Watching => {
+            runner.phase = ScenePhase::Watching;
+        }
         ScenePhase::WaitingForStartup => {
             if ctx.config.as_deref().is_some_and(|c| !c.is_loaded()) {
                 runner.phase = ScenePhase::WaitingForStartup;
@@ -586,7 +1199,7 @@ pub(super) fn scene_batch_system(
             }
             if ctx.map_vfs.is_none() {
                 runner.abort_with_error(
-                    &mut ctx.exit_writer,
+                    &mut ctx,
                     "cannot run --scene: ET data directory is not mounted (pass --et-dir <DIR>)",
                 );
                 return;
@@ -596,8 +1209,17 @@ pub(super) fn scene_batch_system(
                     "failed to create scene output directory '{}': {err}",
                     runner.out_dir.display()
                 );
-                runner.abort_with_error(&mut ctx.exit_writer, &msg);
+                runner.abort_with_error(&mut ctx, &msg);
                 return;
+            }
+            if runner.watch_mode && runner.watcher.is_none() {
+                let home_game = home_game_dir(&ctx.cvars.0);
+                runner.watcher = Some(SceneFileWatcher::new(
+                    runner.source_path.clone(),
+                    &runner.plan,
+                    &ctx.launch.console_lines,
+                    home_game.as_deref(),
+                ));
             }
             runner.begin_item(0, &mut ctx);
         }
@@ -733,7 +1355,7 @@ pub(super) fn scene_batch_system(
                     let msg = format!(
                         "failed to load map '{target_map}' for --scene (verify map exists)"
                     );
-                    runner.abort_with_error(&mut ctx.exit_writer, &msg);
+                    runner.abort_with_error(&mut ctx, &msg);
                 } else {
                     runner.phase = ScenePhase::WaitingForMapLoad {
                         target_map,
@@ -906,7 +1528,9 @@ pub(super) fn scene_batch_system(
                         frames = entry.frames,
                         "Saved scene shot"
                     );
-                    runner.entries.push(entry);
+                    if matches!(runner.active_batch, ActiveBatchKind::FullScene { .. }) {
+                        runner.entries.push(entry);
+                    }
                     let next_index = runner.current_index + 1;
                     runner.begin_item(next_index, &mut ctx);
                 }
@@ -915,14 +1539,14 @@ pub(super) fn scene_batch_system(
                         "failed to write scene shot '{}': {err}",
                         output_path.display()
                     );
-                    runner.abort_with_error(&mut ctx.exit_writer, &msg);
+                    runner.abort_with_error(&mut ctx, &msg);
                 }
                 None if frames_waited >= CAPTURE_WRITE_TIMEOUT_FRAMES => {
                     let msg = format!(
                         "timed out waiting for scene screenshot '{}'",
                         output_path.display()
                     );
-                    runner.abort_with_error(&mut ctx.exit_writer, &msg);
+                    runner.abort_with_error(&mut ctx, &msg);
                 }
                 None => {
                     runner.phase = ScenePhase::Capturing {
