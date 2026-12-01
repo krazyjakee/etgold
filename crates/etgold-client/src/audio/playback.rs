@@ -9,8 +9,8 @@ use bevy::asset::io::embedded::EmbeddedAssetRegistry;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy_seedling::prelude::{
-    AudioSample, EffectOf, SamplePlayer, SpatialBasicNode, SpatialListener3D, SpatialScale,
-    Volume as SeedlingVolume,
+    AudioSample, EffectOf, RandomPitch, SamplePlayer, SpatialBasicNode, SpatialListener3D,
+    SpatialScale, Volume as SeedlingVolume,
 };
 use bevy_seedling::sample_effects;
 use etgold_cgame::{CGameAudioEvent, CGameRenderEvent};
@@ -235,6 +235,57 @@ pub fn infer_channel(path: &str) -> SoundChannel {
         infer_channel_normalized(path)
     } else {
         infer_channel_normalized(&normalize_sound_path(path))
+    }
+}
+
+/// Gunshot playback-speed deviation (`1.0 ± 3%`, about half a semitone): enough to break up
+/// automatic fire without changing a weapon's recognisable character.
+const GUNSHOT_PITCH_VARIATION: f64 = 0.03;
+/// Footstep playback-speed deviation (`1.0 ± 5%`).
+const FOOTSTEP_PITCH_VARIATION: f64 = 0.05;
+/// Explosion playback-speed deviation (`1.0 ± 5%`).
+const EXPLOSION_PITCH_VARIATION: f64 = 0.05;
+/// Bullet impact / bounce playback-speed deviation (`1.0 ± 4%`).
+const IMPACT_PITCH_VARIATION: f64 = 0.04;
+
+fn pitch_variation_normalized(p: &str) -> Option<f64> {
+    if p.starts_with("sound/player/footsteps/") {
+        return Some(FOOTSTEP_PITCH_VARIATION);
+    }
+    let rest = p.strip_prefix("sound/weapons/")?;
+    let file = rest.rsplit('/').next().unwrap_or(rest);
+    if file.contains("expl") {
+        Some(EXPLOSION_PITCH_VARIATION)
+    } else if rest.starts_with("impact/") || file.contains("bounce") {
+        Some(IMPACT_PITCH_VARIATION)
+    } else if file.contains("fire") || file.contains("_far") || file.contains("_silence") {
+        Some(GUNSHOT_PITCH_VARIATION)
+    } else {
+        None
+    }
+}
+
+/// Random playback-speed deviation for highly repetitive one-shot SFX (gunshots, distant
+/// fire, footsteps, explosions, bullet impacts, grenade bounces) so back-to-back repeats of
+/// the same sample do not sound machine-identical. `None` keeps native pitch (speech, music,
+/// UI, reloads, ambience).
+#[must_use]
+pub fn pitch_variation(path: &str) -> Option<f64> {
+    if is_normalized_sound_path(path) {
+        pitch_variation_normalized(path)
+    } else {
+        pitch_variation_normalized(&normalize_sound_path(path))
+    }
+}
+
+/// Tags a freshly spawned one-shot `file` player with a subtle [`RandomPitch`] when it is a
+/// repetitive SFX ([`pitch_variation`]). Looping sounds keep native pitch.
+fn apply_pitch_variation(commands: &mut Commands, entity: Entity, file: &str, looping: bool) {
+    if looping {
+        return;
+    }
+    if let Some(deviation) = pitch_variation(file) {
+        commands.entity(entity).insert(RandomPitch::new(deviation));
     }
 }
 
@@ -816,7 +867,7 @@ pub fn handle_play_sound_events(
                     continue;
                 };
                 let bus = bus_for(r.channel.unwrap_or_default(), &r.file, *bus);
-                if r.attenuate {
+                let entity = if r.attenuate {
                     spawn_spatial_player(
                         &mut commands,
                         handle,
@@ -825,10 +876,11 @@ pub fn handle_play_sound_events(
                         *max_distance,
                         bus,
                         r.looping,
-                    );
+                    )
                 } else {
-                    spawn_global_player(&mut commands, handle, *volume, bus, r.looping);
-                }
+                    spawn_global_player(&mut commands, handle, *volume, bus, r.looping)
+                };
+                apply_pitch_variation(&mut commands, entity, &r.file, r.looping);
             }
             PlaySoundEvent::Global { path, volume, bus } => {
                 // Menu audio (`sound/menu/*`, `sound/music/menu_server`) bypasses mod `.sounds`
@@ -1172,6 +1224,7 @@ pub(crate) fn start_channel_sound(
             e
         }
     };
+    apply_pitch_variation(commands, entity, &file, req.looping);
     slots.insert(ChannelSound {
         entity_num: req.entity_num,
         channel: req.channel,
@@ -1258,6 +1311,42 @@ pub(crate) fn spawn_ambient_spatial_player(
 mod tests {
     use super::*;
     use crate::audio::scripts::parse_sound_scripts;
+
+    #[test]
+    fn repetitive_sfx_get_subtle_pitch_variation() {
+        let gun = Some(GUNSHOT_PITCH_VARIATION);
+        assert_eq!(pitch_variation("sound/weapons/mp40/mp40_fire.wav"), gun);
+        assert_eq!(pitch_variation("sound/weapons/mg42/mg42_far.wav"), gun);
+        assert_eq!(pitch_variation("sound/weapons/luger/luger_silence.wav"), gun);
+        assert_eq!(
+            pitch_variation("sound/player/footsteps/stone1.wav"),
+            Some(FOOTSTEP_PITCH_VARIATION)
+        );
+        for expl in [
+            "sound/weapons/grenade/gren_expl.wav",
+            "sound/weapons/dynamite/dynamite_expl_far.wav",
+            "sound/weapons/artillery/artillery_expl_1.wav",
+        ] {
+            assert_eq!(pitch_variation(expl), Some(EXPLOSION_PITCH_VARIATION), "{expl}");
+        }
+        assert_eq!(
+            pitch_variation("sound/weapons/impact/stone2.wav"),
+            Some(IMPACT_PITCH_VARIATION)
+        );
+        assert_eq!(
+            pitch_variation("sound/weapons/grenade/bounce_hard1.wav"),
+            Some(IMPACT_PITCH_VARIATION)
+        );
+        for native in [
+            "sound/weapons/mp40/mp40_reload.wav",
+            "sound/weapons/misc/silence_on.wav",
+            "sound/chat/allies/medic1.wav",
+            "sound/player/pain50_1.wav",
+            "sound/menu/select.wav",
+        ] {
+            assert_eq!(pitch_variation(native), None, "{native}");
+        }
+    }
 
     #[test]
     fn cgame_events_map_to_channel_sounds() {
