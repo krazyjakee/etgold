@@ -444,7 +444,10 @@ pub fn init_weather_assets(mut commands: Commands, effects: Option<ResMut<Assets
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn tick_weather_particles(
     mut commands: Commands,
-    (time, clock): (Option<Res<Time>>, Option<Res<crate::render::PresentationClock>>),
+    (time, clock): (
+        Option<Res<Time>>,
+        Option<Res<crate::render::PresentationClock>>,
+    ),
     config: Res<WeatherConfig>,
     quality: Res<VfxQuality>,
     ceiling: Res<SkyCeilingMap>,
@@ -691,11 +694,9 @@ pub fn tick_weather_particles(
                 );
                 let props = EffectProperties::set_if_changed(props, "wind", config.wind.into());
                 let props = match config.kind {
-                    WeatherKind::Rain => EffectProperties::set_if_changed(
-                        props,
-                        "streak_scale",
-                        streak_scale.into(),
-                    ),
+                    WeatherKind::Rain => {
+                        EffectProperties::set_if_changed(props, "streak_scale", streak_scale.into())
+                    }
                     WeatherKind::Snow => {
                         let props = EffectProperties::set_if_changed(
                             props,

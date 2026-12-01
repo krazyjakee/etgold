@@ -145,11 +145,7 @@ pub fn register_embedded_shader(
 ///
 /// With `--features dev-hot-reload`, edits to either `spec.primary_file_name` or
 /// `spec.dependency_file_name` re-run `spec.compose` and update `Assets<Shader>` live.
-pub fn register_composed_shader(
-    app: &mut App,
-    handle: &Handle<Shader>,
-    spec: ComposedShaderSpec,
-) {
+pub fn register_composed_shader(app: &mut App, handle: &Handle<Shader>, spec: ComposedShaderSpec) {
     if let Some(source) = (spec.compose)(spec.embedded_primary, spec.embedded_dependency) {
         if let Some(mut shaders) = app.world_mut().get_resource_mut::<Assets<Shader>>() {
             let _ = shaders.insert(handle, build_shader(spec.kind, source, spec.embedded_path));
@@ -450,7 +446,10 @@ impl ShaderReloadRegistry {
                 && let Some(validated) = entry.pending_source.take()
             {
                 entry.last_good_source = validated;
-                info!("shader hot reload compiled cleanly: {}", entry.display_name());
+                info!(
+                    "shader hot reload compiled cleanly: {}",
+                    entry.display_name()
+                );
             }
         }
         rolled_back
@@ -924,7 +923,11 @@ mod tests {
         let mut shaders = Assets::<Shader>::default();
         let _ = shaders.insert(
             &TEST_HANDLE_A,
-            build_shader(ShaderKind::Wesl, initial, "embedded://etgold_client/q3_sky.wesl"),
+            build_shader(
+                ShaderKind::Wesl,
+                initial,
+                "embedded://etgold_client/q3_sky.wesl",
+            ),
         );
 
         let mut registry = ShaderReloadRegistry::default();
@@ -960,7 +963,11 @@ mod tests {
         let mut shaders = Assets::<Shader>::default();
         let _ = shaders.insert(
             &TEST_HANDLE_A,
-            build_shader(ShaderKind::Wgsl, initial, "embedded://etgold_client/crosshair.wgsl"),
+            build_shader(
+                ShaderKind::Wgsl,
+                initial,
+                "embedded://etgold_client/crosshair.wgsl",
+            ),
         );
 
         let mut registry = ShaderReloadRegistry::default();
@@ -975,17 +982,26 @@ mod tests {
 
         // Missing file on disk keeps embedded shader.
         assert_eq!(registry.poll_dir(dir.path(), &mut shaders, &feedback), 0);
-        assert_eq!(shaders.get(&TEST_HANDLE_A).unwrap().source.as_str(), initial);
+        assert_eq!(
+            shaders.get(&TEST_HANDLE_A).unwrap().source.as_str(),
+            initial
+        );
 
         // Empty file (mid-save truncation) is ignored and keeps previous shader.
         dir.write("crosshair.wgsl", "");
         assert_eq!(registry.poll_dir(dir.path(), &mut shaders, &feedback), 0);
-        assert_eq!(shaders.get(&TEST_HANDLE_A).unwrap().source.as_str(), initial);
+        assert_eq!(
+            shaders.get(&TEST_HANDLE_A).unwrap().source.as_str(),
+            initial
+        );
 
         // Whitespace-only file is also ignored.
         dir.write("crosshair.wgsl", "   \n\t  \n");
         assert_eq!(registry.poll_dir(dir.path(), &mut shaders, &feedback), 0);
-        assert_eq!(shaders.get(&TEST_HANDLE_A).unwrap().source.as_str(), initial);
+        assert_eq!(
+            shaders.get(&TEST_HANDLE_A).unwrap().source.as_str(),
+            initial
+        );
 
         // Deleting and recreating with valid source reloads cleanly.
         dir.remove("crosshair.wgsl");
@@ -994,7 +1010,10 @@ mod tests {
         let recovered = "fn ok_v2() -> f32 { return 2.0; }";
         dir.write("crosshair.wgsl", recovered);
         assert_eq!(registry.poll_dir(dir.path(), &mut shaders, &feedback), 1);
-        assert_eq!(shaders.get(&TEST_HANDLE_A).unwrap().source.as_str(), recovered);
+        assert_eq!(
+            shaders.get(&TEST_HANDLE_A).unwrap().source.as_str(),
+            recovered
+        );
     }
 
     #[test]
@@ -1004,9 +1023,11 @@ mod tests {
         dir.write("q3_foliage_sway.wgsl", FOLIAGE_V1);
 
         let mut shaders = Assets::<Shader>::default();
-        let initial_sway =
-            crate::render::visual_lab::foliage_sway_shader_source_with_body(FOLIAGE_V1, ENHANCED_V1)
-                .expect("compose initial sway");
+        let initial_sway = crate::render::visual_lab::foliage_sway_shader_source_with_body(
+            FOLIAGE_V1,
+            ENHANCED_V1,
+        )
+        .expect("compose initial sway");
         let _ = shaders.insert(
             &TEST_HANDLE_A,
             build_shader(
@@ -1068,7 +1089,10 @@ mod tests {
         let sway_before_break = sway_src.to_string();
         dir.write("q3_enhanced.wgsl", "fn broken_without_structs() {}");
         assert_eq!(registry.poll_dir(dir.path(), &mut shaders, &feedback), 1);
-        assert_eq!(shaders.get(&TEST_HANDLE_B).unwrap().source.as_str(), sway_before_break);
+        assert_eq!(
+            shaders.get(&TEST_HANDLE_B).unwrap().source.as_str(),
+            sway_before_break
+        );
     }
 
     #[test]

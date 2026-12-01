@@ -220,10 +220,7 @@ fn dump_stats(
         *open = None;
         return;
     }
-    let file = open.get_or_insert_with(|| OpenStatsFile {
-        rel,
-        deadline: 0.0,
-    });
+    let file = open.get_or_insert_with(|| OpenStatsFile { rel, deadline: 0.0 });
     file.deadline = now + SCORES_DUMP_WINDOW_SECS;
     if do_scores {
         forward.write(ForwardToServerCommand("scores".to_owned()));
@@ -494,7 +491,11 @@ mod tests {
             .collect();
         assert_eq!(
             added,
-            vec!["^3GUID      TEAM   Player", "^1Axis   ^7Player1", "^7Totals"]
+            vec![
+                "^3GUID      TEAM   Player",
+                "^1Axis   ^7Player1",
+                "^7Totals"
+            ]
         );
 
         let state = app.world().resource::<AutoActionState>();

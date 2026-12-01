@@ -374,9 +374,10 @@ pub fn update_q3_deforms_system(
     mut visible_model_meshes: Local<HashSet<AssetId<Mesh>>>,
     model_deforms: Option<ResMut<crate::render::material::Q3MaterialAnimations>>,
 ) {
-    let time_sec = deform_clock_secs(
-        crate::render::PresentationClock::resolve_elapsed_secs_f64(clock.as_deref(), &time),
-    );
+    let time_sec = deform_clock_secs(crate::render::PresentationClock::resolve_elapsed_secs_f64(
+        clock.as_deref(),
+        &time,
+    ));
     if let Some(mut registry) = model_deforms
         && !registry.model_deforms.is_empty()
     {

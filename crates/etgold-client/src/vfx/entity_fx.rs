@@ -206,8 +206,7 @@ pub fn sync_entity_fx_system(
 ) {
     let state = &mut *state;
     let mut lingering_count = lingering_fires.iter().count();
-    let now =
-        crate::render::PresentationClock::resolve_elapsed_secs_f64(clock.as_deref(), &time);
+    let now = crate::render::PresentationClock::resolve_elapsed_secs_f64(clock.as_deref(), &time);
     let epoch_reset =
         crate::render::PresentationClock::take_epoch_reset(clock.as_deref(), &mut last_clock_epoch);
     if epoch_reset {

@@ -708,21 +708,66 @@ fn classifies_2012_reference_class_gpus_as_low() {
     };
 
     for (name, device_type, vendor, backend) in [
-        ("NVIDIA GeForce GTX 650", GpuDeviceType::DiscreteGpu, 0x10DE, "Vulkan"),
-        ("NVIDIA GeForce GTX 660", GpuDeviceType::DiscreteGpu, 0x10DE, "Vulkan"),
-        ("NVIDIA GeForce GT 640", GpuDeviceType::DiscreteGpu, 0x10DE, "Vulkan"),
-        ("NVIDIA GeForce 610M", GpuDeviceType::DiscreteGpu, 0x10DE, "Vulkan"),
-        ("AMD Radeon HD 7750", GpuDeviceType::DiscreteGpu, 0x1002, "Vulkan"),
-        ("AMD Radeon HD 7700 Series", GpuDeviceType::DiscreteGpu, 0x1002, "Vulkan"),
+        (
+            "NVIDIA GeForce GTX 650",
+            GpuDeviceType::DiscreteGpu,
+            0x10DE,
+            "Vulkan",
+        ),
+        (
+            "NVIDIA GeForce GTX 660",
+            GpuDeviceType::DiscreteGpu,
+            0x10DE,
+            "Vulkan",
+        ),
+        (
+            "NVIDIA GeForce GT 640",
+            GpuDeviceType::DiscreteGpu,
+            0x10DE,
+            "Vulkan",
+        ),
+        (
+            "NVIDIA GeForce 610M",
+            GpuDeviceType::DiscreteGpu,
+            0x10DE,
+            "Vulkan",
+        ),
+        (
+            "AMD Radeon HD 7750",
+            GpuDeviceType::DiscreteGpu,
+            0x1002,
+            "Vulkan",
+        ),
+        (
+            "AMD Radeon HD 7700 Series",
+            GpuDeviceType::DiscreteGpu,
+            0x1002,
+            "Vulkan",
+        ),
         (
             "AMD Radeon HD 7850 (RADV PITCAIRN)",
             GpuDeviceType::DiscreteGpu,
             0x1002,
             "Vulkan",
         ),
-        ("AMD Radeon R9 270", GpuDeviceType::DiscreteGpu, 0x1002, "Vulkan"),
-        ("Intel(R) HD Graphics 4400", GpuDeviceType::IntegratedGpu, 0x8086, "Dx12"),
-        ("Intel(R) HD Graphics 4600", GpuDeviceType::IntegratedGpu, 0x8086, "Dx12"),
+        (
+            "AMD Radeon R9 270",
+            GpuDeviceType::DiscreteGpu,
+            0x1002,
+            "Vulkan",
+        ),
+        (
+            "Intel(R) HD Graphics 4400",
+            GpuDeviceType::IntegratedGpu,
+            0x8086,
+            "Dx12",
+        ),
+        (
+            "Intel(R) HD Graphics 4600",
+            GpuDeviceType::IntegratedGpu,
+            0x8086,
+            "Dx12",
+        ),
         (
             "Mesa Intel(R) HD Graphics 4600 (HSW GT2)",
             GpuDeviceType::IntegratedGpu,
@@ -766,7 +811,11 @@ fn classifies_2012_reference_class_gpus_as_low() {
             desktop_host(),
             GpuDeviceLimits::default(),
         );
-        assert_eq!(classify_hardware(&snap).tier, HardwareTier::Low, "Other GPU: {name}");
+        assert_eq!(
+            classify_hardware(&snap).tier,
+            HardwareTier::Low,
+            "Other GPU: {name}"
+        );
     }
 }
 
@@ -779,13 +828,22 @@ fn primary_backends_exclude_opengl_and_preserve_primary_overrides() {
     assert!(!PRIMARY_GPU_BACKENDS.contains(Backends::NOOP));
 
     assert_eq!(resolve_primary_backends(None), PRIMARY_GPU_BACKENDS);
-    assert_eq!(resolve_primary_backends(Some(Backends::GL)), PRIMARY_GPU_BACKENDS);
+    assert_eq!(
+        resolve_primary_backends(Some(Backends::GL)),
+        PRIMARY_GPU_BACKENDS
+    );
     assert_eq!(
         resolve_primary_backends(Some(Backends::VULKAN | Backends::GL)),
         Backends::VULKAN
     );
-    assert_eq!(resolve_primary_backends(Some(Backends::DX12)), Backends::DX12);
-    assert_eq!(resolve_primary_backends(Some(Backends::METAL)), Backends::METAL);
+    assert_eq!(
+        resolve_primary_backends(Some(Backends::DX12)),
+        Backends::DX12
+    );
+    assert_eq!(
+        resolve_primary_backends(Some(Backends::METAL)),
+        Backends::METAL
+    );
 }
 
 fn candidate(name: &str, backend: &str, device_type: GpuDeviceType) -> GpuAdapterCandidate {
@@ -874,11 +932,23 @@ fn evaluate_gpu_compatibility_enforces_primary_backend_and_compute_shaders() {
 
     // 2012 baseline GPUs and headless lavapipe (Vulkan + compute) pass.
     for ok in [
-        candidate("NVIDIA GeForce GTX 650", "Vulkan", GpuDeviceType::DiscreteGpu),
+        candidate(
+            "NVIDIA GeForce GTX 650",
+            "Vulkan",
+            GpuDeviceType::DiscreteGpu,
+        ),
         candidate("AMD Radeon HD 7750", "Vulkan", GpuDeviceType::DiscreteGpu),
-        candidate("Intel(R) HD Graphics 4600", "Dx12", GpuDeviceType::IntegratedGpu),
+        candidate(
+            "Intel(R) HD Graphics 4600",
+            "Dx12",
+            GpuDeviceType::IntegratedGpu,
+        ),
         candidate("Apple M1", "Metal", GpuDeviceType::IntegratedGpu),
-        candidate("llvmpipe (LLVM 20.1.2, 256 bits)", "Vulkan", GpuDeviceType::Cpu),
+        candidate(
+            "llvmpipe (LLVM 20.1.2, 256 bits)",
+            "Vulkan",
+            GpuDeviceType::Cpu,
+        ),
     ] {
         assert_eq!(
             evaluate_gpu_compatibility(&[ok.clone()], None),
@@ -887,7 +957,11 @@ fn evaluate_gpu_compatibility_enforces_primary_backend_and_compute_shaders() {
     }
 
     // Mixed list picks the compatible primary-backend adapter over an OpenGL adapter.
-    let gtx650 = candidate("NVIDIA GeForce GTX 650", "Vulkan", GpuDeviceType::DiscreteGpu);
+    let gtx650 = candidate(
+        "NVIDIA GeForce GTX 650",
+        "Vulkan",
+        GpuDeviceType::DiscreteGpu,
+    );
     assert_eq!(
         evaluate_gpu_compatibility(&[gl_only, gtx650.clone()], None),
         GpuCompatibilityDecision::Compatible(Box::new(gtx650))

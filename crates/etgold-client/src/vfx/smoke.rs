@@ -470,9 +470,10 @@ pub fn tick_smoke_plumes(
     occlusion: Option<Res<WorldViewOcclusion>>,
     mut query: Query<(Entity, &mut ActiveSmokePlume, Option<&mut EffectSpawner>)>,
 ) {
-    let dt = crate::vfx::clamp_visual_dt(
-        crate::render::PresentationClock::resolve_delta_secs(clock.as_deref(), &time),
-    );
+    let dt = crate::vfx::clamp_visual_dt(crate::render::PresentationClock::resolve_delta_secs(
+        clock.as_deref(),
+        &time,
+    ));
     let occluded = occlusion
         .as_deref()
         .is_some_and(WorldViewOcclusion::is_occluded);

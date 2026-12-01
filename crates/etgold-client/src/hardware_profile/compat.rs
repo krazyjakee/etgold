@@ -30,8 +30,9 @@ pub const UNSUPPORTED_GPU_DIALOG_TEXT: &str = concat!(
 
 /// Primary desktop wgpu backends supported by the 2012 minimum-spec baseline (Vulkan, DirectX 12,
 /// Metal). Excludes `Backends::GL` and `Backends::NOOP`.
-pub const PRIMARY_GPU_BACKENDS: Backends =
-    Backends::VULKAN.union(Backends::DX12).union(Backends::METAL);
+pub const PRIMARY_GPU_BACKENDS: Backends = Backends::VULKAN
+    .union(Backends::DX12)
+    .union(Backends::METAL);
 
 /// Resolves the effective primary wgpu backend mask, honoring `WGPU_BACKEND` only for primary
 /// desktop backends (Vulkan, DirectX 12, Metal) and never allowing OpenGL (`Backends::GL`).
@@ -167,7 +168,10 @@ pub fn evaluate_gpu_compatibility(
                     .iter()
                     .map(|c| format!("{} ({})", c.name, c.backend))
                     .collect();
-                format!("Only non-primary backend adapters were detected: {}", seen.join(", "))
+                format!(
+                    "Only non-primary backend adapters were detected: {}",
+                    seen.join(", ")
+                )
             }
         });
 
@@ -323,7 +327,10 @@ fn show_native_error_dialog(title: &str, message: &str) {
     }
 
     fn encode_wide_nul(text: &str) -> Vec<u16> {
-        OsStr::new(text).encode_wide().chain(std::iter::once(0)).collect()
+        OsStr::new(text)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
     }
 
     let wide_message = encode_wide_nul(message);
@@ -400,7 +407,11 @@ fn show_native_error_dialog(title: &str, message: &str) {
     ];
 
     for (program, args) in &attempts {
-        if std::process::Command::new(program).args(args).status().is_ok() {
+        if std::process::Command::new(program)
+            .args(args)
+            .status()
+            .is_ok()
+        {
             break;
         }
     }

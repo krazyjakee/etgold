@@ -1014,7 +1014,10 @@ fn glb_skin_override_replaces_named_material_and_honours_nodraw() {
     let ModelMaterial::Enhanced(h) = &styled.lods[0][0].1 else {
         panic!("expected enhanced material");
     };
-    assert_eq!(ctx.q3_materials.get(h).unwrap().base.alpha_mode, AlphaMode::Add);
+    assert_eq!(
+        ctx.q3_materials.get(h).unwrap().base.alpha_mode,
+        AlphaMode::Add
+    );
 
     let nodraw_skin =
         SkinMapping::parse("models/multiplayer/medpack/medpack,models/custom/nodraw_skin")

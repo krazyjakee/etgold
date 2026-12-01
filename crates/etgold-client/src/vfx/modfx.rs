@@ -462,8 +462,7 @@ pub fn reload_mod_fx_system(
     mut images: ResMut<Assets<Image>>,
     mut bind_gen: Option<ResMut<HanabiTextureBindGeneration>>,
 ) {
-    let now =
-        crate::render::PresentationClock::resolve_elapsed_secs_f64(clock.as_deref(), &time);
+    let now = crate::render::PresentationClock::resolve_elapsed_secs_f64(clock.as_deref(), &time);
     modfx.now = now;
     modfx.windows.retain(|w| w.until >= now);
     let enabled = cvars
@@ -555,16 +554,11 @@ pub fn spawn_mod_fx_system(
             }
         }
         modfx.windows.clear();
-        if let Some(s) = clock
-            .as_deref()
-            .and_then(|c| c.derive_seed_u32("modfx", 0))
-        {
+        if let Some(s) = clock.as_deref().and_then(|c| c.derive_seed_u32("modfx", 0)) {
             *seed = s;
         }
     } else if *seed == 0
-        && let Some(s) = clock
-            .as_deref()
-            .and_then(|c| c.derive_seed_u32("modfx", 0))
+        && let Some(s) = clock.as_deref().and_then(|c| c.derive_seed_u32("modfx", 0))
     {
         *seed = s;
     }

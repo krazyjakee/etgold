@@ -246,9 +246,8 @@ fn server_entry_from_info_parses_etgold_metadata_and_ignores_malformed() {
     assert_eq!(entry.etgold_mode, Some(EtGoldServerMode::Native));
     assert_eq!(entry.etgold_min, Some(SemVer::new(0, 1, 5)));
 
-    let bad = InfoString::parse(
-        r"\hostname\Malformed\mapname\oasis\etgold_mode\hyper\etgold_min\99.x",
-    );
+    let bad =
+        InfoString::parse(r"\hostname\Malformed\mapname\oasis\etgold_mode\hyper\etgold_min\99.x");
     let bad_entry = ServerEntry::from_info(addr, &bad, 25);
     assert_eq!(bad_entry.etgold_mode, None);
     assert_eq!(bad_entry.etgold_min, None);

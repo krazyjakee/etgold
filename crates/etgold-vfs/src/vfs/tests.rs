@@ -220,10 +220,7 @@ fn priority_override_respects_sv_pure_list_and_order() {
 
     // Pure server only authorizes pak0: local unpure zzz_local_unpure.pk3 GLB is ignored.
     vfs.set_pure_server(12345, &[stock_crc], &["etmain/pak0".to_owned()]);
-    assert_eq!(
-        vfs.priority("models/multiplayer/medpack/medpack.glb"),
-        None
-    );
+    assert_eq!(vfs.priority("models/multiplayer/medpack/medpack.glb"), None);
     let got = vfs
         .read_priority_override(
             "models/multiplayer/medpack/medpack.glb",

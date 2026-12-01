@@ -311,7 +311,9 @@ fn read_bounded_line<R: BufRead>(reader: &mut R, max_bytes: usize) -> io::Result
     while buf.last() == Some(&b'\r') {
         buf.pop();
     }
-    Ok(BoundedLine::Line(String::from_utf8_lossy(&buf).into_owned()))
+    Ok(BoundedLine::Line(
+        String::from_utf8_lossy(&buf).into_owned(),
+    ))
 }
 
 #[cfg(unix)]
@@ -412,9 +414,8 @@ impl WatchControlChannel {
                                     };
                                     let client_tx = accept_tx.clone();
                                     let guard = ActiveClientGuard(Arc::clone(&active_clients));
-                                    let sink = ReplySink::Socket(Arc::new(Mutex::new(
-                                        writer_stream,
-                                    )));
+                                    let sink =
+                                        ReplySink::Socket(Arc::new(Mutex::new(writer_stream)));
                                     let label = sock_label.clone();
                                     let _ = std::thread::Builder::new()
                                         .name("etgold-watch-client".to_owned())
@@ -668,11 +669,9 @@ pub(super) fn parse_control_command(line: &str) -> Result<ControlCommand, String
                 })
             } else {
                 if args.argc() != 7 && args.argc() != 8 {
-                    return Err(
-                        "usage: cam <x> <y> <z> <lx> <ly> <lz> [fov] | \
+                    return Err("usage: cam <x> <y> <z> <lx> <ly> <lz> [fov] | \
                          cam angles <pitch> <yaw> <roll> [fov]"
-                            .to_owned(),
-                    );
+                        .to_owned());
                 }
                 let pos = glam::Vec3::new(
                     parse_finite_f32(args.argv(1), "x")?,
@@ -1641,7 +1640,10 @@ pos = [100, 200, 300]
                 variant: None,
             }
         );
-        assert_eq!(parse_control_command(&c3.line).unwrap(), ControlCommand::Quit);
+        assert_eq!(
+            parse_control_command(&c3.line).unwrap(),
+            ControlCommand::Quit
+        );
 
         c1.reply.send_json_line(&format_reply_ok());
         c2.reply
@@ -1694,9 +1696,16 @@ pos = [100, 200, 300]
         let leftovers: Vec<_> = std::fs::read_dir(&dir)
             .unwrap()
             .flatten()
-            .filter(|e| e.file_name().to_string_lossy().starts_with(".last.json.tmp"))
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with(".last.json.tmp")
+            })
             .collect();
-        assert!(leftovers.is_empty(), "temp files left behind: {leftovers:?}");
+        assert!(
+            leftovers.is_empty(),
+            "temp files left behind: {leftovers:?}"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

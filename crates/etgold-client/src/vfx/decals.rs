@@ -387,8 +387,7 @@ pub fn handle_spawn_decal_events(
         assets.sync_vfs(vfs.as_deref(), imgs, mats);
     }
     let gore = gore.map(|g| *g).unwrap_or_default();
-    let now =
-        crate::render::PresentationClock::resolve_elapsed_secs_f64(clock.as_deref(), &time);
+    let now = crate::render::PresentationClock::resolve_elapsed_secs_f64(clock.as_deref(), &time);
     let bsp = loaded_map.as_deref().and_then(|m| m.bsp.as_deref());
     // Decals spawned during this run: their spawn commands are still deferred, so the query
     // cannot see them yet; same-frame reuse overwrites their (identical) components instead.
@@ -694,8 +693,7 @@ pub fn fade_decals(
     if pool.is_empty() {
         return;
     }
-    let now =
-        crate::render::PresentationClock::resolve_elapsed_secs_f64(clock.as_deref(), &time);
+    let now = crate::render::PresentationClock::resolve_elapsed_secs_f64(clock.as_deref(), &time);
     for (slot_index, slot) in pool.slots_enumerated_mut() {
         let (Some(fade_start), Some(expires), Some(entity)) =
             (slot.fade_start_secs, slot.expires_at_secs, slot.entity)
@@ -759,8 +757,7 @@ pub fn expire_decals(
         return;
     }
 
-    let now =
-        crate::render::PresentationClock::resolve_elapsed_secs_f64(clock.as_deref(), &time);
+    let now = crate::render::PresentationClock::resolve_elapsed_secs_f64(clock.as_deref(), &time);
     for slot in pool.expire(now) {
         if let Some(entity) = slot.entity {
             if let Ok((mut vis, mut state)) = decal_vis.get_mut(entity) {

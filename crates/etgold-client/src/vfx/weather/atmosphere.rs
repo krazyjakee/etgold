@@ -229,8 +229,7 @@ pub fn update_atmosphere_system(
     mut config: ResMut<WeatherConfig>,
     (mut last_clock_epoch, mut last_override): (Local<u64>, Local<Option<(WeatherKind, f32)>>),
 ) {
-    let now =
-        crate::render::PresentationClock::resolve_elapsed_secs_f64(clock.as_deref(), &time);
+    let now = crate::render::PresentationClock::resolve_elapsed_secs_f64(clock.as_deref(), &time);
     let epoch_reset =
         crate::render::PresentationClock::take_epoch_reset(clock.as_deref(), &mut last_clock_epoch);
     let current_override = scene_override.as_deref().and_then(|o| o.override_weather);

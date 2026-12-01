@@ -370,18 +370,16 @@ pub(super) fn inject_synthetic_scene_system(mut p: SyntheticInjectParams<'_, '_>
         p.state.live_elapsed_ms.round().max(0.0) as u64
     };
 
-    let cg_time_ms = SYNTHETIC_BASE_TIME_MS.saturating_add(
-        i32::try_from(scene_time_ms).unwrap_or(i32::MAX - SYNTHETIC_BASE_TIME_MS),
-    );
+    let cg_time_ms = SYNTHETIC_BASE_TIME_MS
+        .saturating_add(i32::try_from(scene_time_ms).unwrap_or(i32::MAX - SYNTHETIC_BASE_TIME_MS));
     p.state.frames_since_epoch = p.state.frames_since_epoch.saturating_add(1);
 
     let Some(bundle) = p.state.bundle.take() else {
         return;
     };
 
-    let mut frame_entities = Vec::with_capacity(
-        bundle.players.len() + bundle.models.len() + bundle.effects.len(),
-    );
+    let mut frame_entities =
+        Vec::with_capacity(bundle.players.len() + bundle.models.len() + bundle.effects.len());
     frame.output.clear();
 
     for player in &bundle.players {
@@ -447,9 +445,8 @@ pub(super) fn inject_synthetic_scene_system(mut p: SyntheticInjectParams<'_, '_>
             if let Some((mut interp, render_ev)) =
                 build_continuous_effect_entity(effect, elapsed_since_fire)
             {
-                let fire_cg_ms = SYNTHETIC_BASE_TIME_MS.saturating_add(
-                    i32::try_from(effect.spec.at_ms).unwrap_or(0),
-                );
+                let fire_cg_ms = SYNTHETIC_BASE_TIME_MS
+                    .saturating_add(i32::try_from(effect.spec.at_ms).unwrap_or(0));
                 interp.state.time = fire_cg_ms;
                 frame_entities.push(interp);
                 frame.output.render.push(render_ev);

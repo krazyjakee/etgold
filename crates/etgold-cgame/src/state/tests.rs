@@ -752,15 +752,19 @@ fn skill_rating_modinfo_does_not_leak_to_vanilla_etmain() {
     assert_eq!(rt.state.skill_rating.enabled, 2);
     assert!((rt.state.skill_rating.map_prob - 0.54).abs() < 1e-6);
 
-    rt.on_server_command("sra 54.2 45.8 23.5 18.0").expect("sra");
-    rt.on_server_command("sc0 1 2 2 5 120 40 10 0 0 -1 9 80 55 8 0 0 -1").expect("sc0");
-    rt.on_server_command("imsr 0 0 0 0 0 0 0 0 0 0 23.5 0.45").expect("imsr");
+    rt.on_server_command("sra 54.2 45.8 23.5 18.0")
+        .expect("sra");
+    rt.on_server_command("sc0 1 2 2 5 120 40 10 0 0 -1 9 80 55 8 0 0 -1")
+        .expect("sc0");
+    rt.on_server_command("imsr 0 0 0 0 0 0 0 0 0 0 23.5 0.45")
+        .expect("imsr");
     assert_eq!(rt.state.skill_rating.client_rating(5), Some(23.5));
     assert_eq!(rt.state.skill_rating.client_rating(9), Some(18.0));
     assert_eq!(rt.state.skill_rating.debrief_rating(5), Some((23.5, 0.45)));
 
     // Vanilla 2.60b `etmain` sends no `CS_MODINFO`; all rating state resets cleanly.
-    rt.on_gamestate(&Gamestate::default()).expect("vanilla gamestate");
+    rt.on_gamestate(&Gamestate::default())
+        .expect("vanilla gamestate");
     assert!(!rt.state.skill_rating.is_enabled());
     assert_eq!(rt.state.skill_rating.map_prob, 0.0);
     assert_eq!(rt.state.skill_rating.axis_prob, 0.0);
