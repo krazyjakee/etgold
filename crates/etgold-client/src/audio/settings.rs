@@ -45,6 +45,7 @@ pub fn register_audio_cvars(reg: &mut CvarRegistry) {
     let _ = reg.register_bool(VOICE_ALIASES[1].1, false, a);
     let _ = reg.register_bool("cg_teamVoiceChatsOnly", false, a);
     let _ = reg.register_i32("cg_voiceSpriteTime", 6000, a);
+    let _ = reg.register_bool("cg_voiceChatsPositional", true, a);
     let _ = reg.register_bool("cg_quickMessageAlt", false, a);
 }
 
@@ -120,6 +121,9 @@ pub fn voice_cvars(reg: &CvarRegistry) -> VoiceCvars {
         sprite_time_ms: reg
             .get_i32("cg_voiceSpriteTime")
             .unwrap_or(d.sprite_time_ms),
+        positional: reg
+            .get_bool("cg_voiceChatsPositional")
+            .unwrap_or(d.positional),
     }
 }
 

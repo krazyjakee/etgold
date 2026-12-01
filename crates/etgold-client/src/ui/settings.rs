@@ -2148,6 +2148,15 @@ fn render_gameplay_audio(ui: &mut egui::Ui, cvars: &mut CvarRegistry) {
                 cvar_checkbox(ui, cvars, "cg_teamVoiceChatsOnly", "Team only");
                 ui.end_row();
 
+                ui.label("Positional Voice (cg_voiceChatsPositional)");
+                cvar_checkbox(
+                    ui,
+                    cvars,
+                    "cg_voiceChatsPositional",
+                    "Nearby players speak from their position",
+                );
+                ui.end_row();
+
                 ui.label("Reinforcement Warning (cg_reinforceWarningAudio)");
                 cvar_checkbox(ui, cvars, "cg_reinforceWarningAudio", "Beep");
                 ui.end_row();
@@ -4504,6 +4513,7 @@ seta cl_guid "ABCDEF"
         "cg_voiceChats",
         "cg_voiceText",
         "cg_teamVoiceChatsOnly",
+        "cg_voiceChatsPositional",
         "cg_reinforceWarningAudio",
         "cg_reinforceWarningTime",
         "cg_quickMessageAlt",

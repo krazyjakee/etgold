@@ -31,7 +31,8 @@ use crate::audio::speakers::{
 };
 use crate::audio::stream::StreamedWav;
 use crate::audio::voice::{
-    VoiceChatEvent, VoiceChatLists, VoiceSpriteTimers, resolve_voice_chat, say_player_class_id,
+    VOICE_POSITIONAL_RANGE, VoiceChatEvent, VoiceChatLists, VoiceSpriteTimers,
+    positional_voice_origin, resolve_voice_chat, say_player_class_id,
 };
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
@@ -508,6 +509,7 @@ pub fn tick_script_speakers(
 }
 
 /// Received voice chats: team `.voice` sound, chat text, and voice sprite timer. Voice chats
+/// from a nearby visible sender come from their body ([`positional_voice_origin`]), others
 /// play at once (`CG_AddBufferedVoiceChat` overwrites its one-slot buffer and calls
 /// `CG_PlayVoiceChat`: `trap_S_StartLocalSound(snd, CHAN_VOICE)`); HQ `vschat` scripts are
 /// buffered (`CG_SoundPlaySoundScript(wav, NULL, -1, qtrue)`, see [`BufferedSoundScripts`]).
@@ -566,20 +568,27 @@ pub fn handle_voice_chats(
         };
         // `trap_S_StartLocalSound(snd, CHAN_VOICE)`: unpositioned on the listener's voice slot;
         // a different line overlaps the playing one, the same line restarts it (`SND_NORMAL`).
+        // A nearby visible sender instead speaks from their body (`cg_voiceChatsPositional`),
+        // on their own voice slot so the sound follows them.
         if let Some(sound) = sound {
             tap.tap_sound(AudioBus::Voice, &sound, 1.0);
+            let origin = positional_voice_origin(ev, cv);
+            let (entity_num, range) = match origin {
+                Some(_) => (ev.chat.client_num, VOICE_POSITIONAL_RANGE),
+                None => (LOCAL_SOUND_ENTITY, SOUND_RANGE_DEFAULT),
+            };
             start_channel_sound(
                 &mut commands,
                 &mut channels.0,
                 &mut loader,
                 ChannelRequest {
-                    entity_num: LOCAL_SOUND_ENTITY,
+                    entity_num,
                     channel: SoundChannel::Voice,
                     flags: SoundFlags::NONE,
                     file: &sound,
-                    origin: None,
+                    origin,
                     volume: 1.0,
-                    range: SOUND_RANGE_DEFAULT,
+                    range,
                     bus: AudioBus::Voice,
                     looping: false,
                     frame: *frame,
@@ -1393,6 +1402,7 @@ mod tests {
             local_team: Team::Allies,
             sender_pos: None,
             sender_location: None,
+            sender_body: None,
         });
         app.world_mut()
             .resource_mut::<PendingUiAudio>()
