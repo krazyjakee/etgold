@@ -751,7 +751,7 @@ fn live_models_spawn_lod_levels_sharing_one_root_lightgrid() {
         unlit: true,
         ..default()
     }));
-    let ctx = Q3ModelAssetCtx {
+    let mut ctx = Q3ModelAssetCtx {
         meshes: &mut meshes,
         materials: &mut std_mats,
         q3_materials: &mut q3_mats,
@@ -769,6 +769,7 @@ fn live_models_spawn_lod_levels_sharing_one_root_lightgrid() {
             vec![(mesh, lit)],
         ],
         radius: 10.0,
+        missing: false,
     };
 
     let mut world = World::new();
@@ -778,11 +779,11 @@ fn live_models_spawn_lod_levels_sharing_one_root_lightgrid() {
         let root = commands.spawn(Transform::IDENTITY).id();
         let local = Transform::IDENTITY;
         let scale = Vec3::splat(2.0);
-        let ok = spawn_model_children(&mut commands, root, &ctx, &parts, local, scale, false);
+        let ok = spawn_model_children(&mut commands, root, &mut ctx, &parts, local, scale, false);
         assert!(ok);
         let bare = commands.spawn(Transform::IDENTITY).id();
         let empty = LiveModelParts::default();
-        let none = spawn_model_children(&mut commands, bare, &ctx, &empty, local, scale, true);
+        let none = spawn_model_children(&mut commands, bare, &mut ctx, &empty, local, scale, true);
         assert!(!none, "no drawable surface");
         (root, bare)
     };
@@ -1585,7 +1586,7 @@ fn health_and_ammo_cabinets_track_stock_tags_and_missing_item_art() {
     let settings = RenderSettings::default();
     let mesh = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
     let mat = ModelMaterial::Standard(std_mats.add(StandardMaterial::default()));
-    let ctx = Q3ModelAssetCtx {
+    let mut ctx = Q3ModelAssetCtx {
         meshes: &mut meshes,
         materials: &mut std_mats,
         q3_materials: &mut q3_mats,
@@ -1600,10 +1601,12 @@ fn health_and_ammo_cabinets_track_stock_tags_and_missing_item_art() {
     let stand_parts = LiveModelParts {
         lods: vec![vec![(mesh.clone(), mat.clone())]],
         radius: 16.0,
+        missing: false,
     };
     let item_parts = LiveModelParts {
         lods: vec![vec![(mesh, mat)]],
         radius: 6.0,
+        missing: false,
     };
     let missing_parts = LiveModelParts::default();
     let six_tags: Vec<Transform> = (0..MAX_CABINET_TAGS)
@@ -1615,13 +1618,13 @@ fn health_and_ammo_cabinets_track_stock_tags_and_missing_item_art() {
     let mut queue = CommandQueue::default();
     let (full_root, partial_root, empty_root, bounded_root, missing_item_root) = {
         let mut commands = Commands::new(&mut queue, &ecs);
-        let spawn_case =
+        let mut spawn_case =
             |commands: &mut Commands, item: &LiveModelParts, tags: &[Transform], stock: usize| {
                 let root = commands.spawn(Transform::IDENTITY).id();
                 let packs = spawn_cabinet_parts(
                     commands,
                     root,
-                    &ctx,
+                    &mut ctx,
                     &stand_parts,
                     item,
                     tags,

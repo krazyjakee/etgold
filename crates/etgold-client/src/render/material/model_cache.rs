@@ -216,7 +216,7 @@ impl LightgridVariantKey {
 ///   material handles (GPU batching) and bucket changes swap handles instead of mutating and
 ///   re-uploading per-entity materials. Unlit / additive / fullbright / emissive templates are
 ///   returned as-is.
-/// - A single missing-model placeholder `(mesh, material)`.
+/// - A single missing-model "ERROR" marker `(mesh, material)` (#27).
 ///
 /// Call [`Self::clear`] on map change and [`Self::prune_unused_variants`] periodically.
 #[derive(Resource, Debug, Default)]
@@ -357,22 +357,17 @@ impl ModelMaterialCache {
         handle
     }
 
-    /// Shared debug placeholder (small magenta unlit cube) for models that failed to load.
+    /// Shared "ERROR" billboard quad + material for models that failed to load (#27,
+    /// [`crate::render::missing_model`]).
     pub fn placeholder(
         &mut self,
         meshes: &mut Assets<Mesh>,
         materials: &mut Assets<StandardMaterial>,
+        images: &mut Assets<Image>,
     ) -> (Handle<Mesh>, Handle<StandardMaterial>) {
         self.placeholder
             .get_or_insert_with(|| {
-                (
-                    meshes.add(Cuboid::new(8.0, 8.0, 8.0)),
-                    materials.add(StandardMaterial {
-                        base_color: Color::srgb(1.0, 0.0, 1.0),
-                        unlit: true,
-                        ..default()
-                    }),
-                )
+                crate::render::missing_model::build_marker_assets(meshes, materials, images)
             })
             .clone()
     }

@@ -1368,8 +1368,9 @@ fn model_material_cache_shares_templates_variants_and_placeholder() {
     assert_eq!(std_mats.len(), 2);
 
     // One shared placeholder for every missing model.
-    let p1 = cache.placeholder(&mut meshes, &mut std_mats);
-    let p2 = cache.placeholder(&mut meshes, &mut std_mats);
+    let mut images = Assets::<Image>::default();
+    let p1 = cache.placeholder(&mut meshes, &mut std_mats, &mut images);
+    let p2 = cache.placeholder(&mut meshes, &mut std_mats, &mut images);
     assert_eq!(p1, p2);
     assert_eq!(meshes.len(), 1);
 
