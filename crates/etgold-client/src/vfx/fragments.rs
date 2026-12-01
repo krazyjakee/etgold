@@ -11,7 +11,7 @@ use std::sync::Arc;
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use etgold_cgame::events::{EV_EVENT_MASK, EntityEvent, decode_byte_dir};
-use etgold_cgame::{CGameModule, InterpolatedEntity};
+use etgold_cgame::{CGameModule, InterpolatedEntity, VfxKind};
 use etgold_models::{AccessoryKind, LoadedCharacter, TagPose, angles_to_axis};
 use etgold_net::ProtocolProfile;
 use etgold_vfs::Vfs;
@@ -42,6 +42,29 @@ pub const GIB_HEAVY_DIRECT_SCALE: f32 = 1.75;
 pub const GIB_BLOOD_DOTS: usize = 3;
 /// Radius of `CG_GibPlayer`'s projected blood dots (ET:Legacy `20.0`).
 pub const GIB_BLOOD_DOT_RADIUS: f32 = 20.0;
+/// ETGold gore on top of `CG_GibPlayer`: launch speed multiplier for every gib chunk.
+pub const GORE_LAUNCH_SCALE: f32 = 1.6;
+/// ETGold gore: extra shredded scraps thrown per body-tag gib chunk.
+pub const GORE_SCRAPS_PER_CHUNK: usize = 2;
+/// ETGold gore: scale of junction blood clouds along each torn limb.
+pub const GORE_JUNCTION_CLOUD_SCALE: f32 = 1.6;
+/// ETGold gore: extra splatter rays traced around the body after the `GIB_BLOOD_DOTS`.
+pub const GORE_SPLATTER_RAYS: usize = 14;
+/// ETGold gore: reach of the extra splatter rays (units).
+pub const GORE_SPLATTER_REACH: f32 = 180.0;
+/// ETGold gore: minimum speed (units/s) every gib carries along the kill direction, so bodies
+/// blow apart away from the shooter / blast instead of popping straight up.
+pub const GORE_DIRECTIONAL_SPEED: f32 = 440.0;
+/// ETGold gore: how long (cgame msec) an explosion is remembered as the possible source of a gib.
+pub const GORE_BLAST_MEMORY_MS: i32 = 300;
+/// ETGold gore: furthest an explosion may be from a gibbed body to count as its source (units;
+/// covers the largest splash radii: dynamite, satchel, airstrike and artillery).
+pub const GORE_BLAST_RADIUS: f32 = 450.0;
+/// ETGold gore: explosions closer than this to the body (direct rocket / grenade hits) give no
+/// usable direction, so the server's damage direction is kept.
+pub const GORE_BLAST_MIN_DIST: f32 = 12.0;
+/// ETGold gore: how strongly the extra splatter rays lean toward the kill direction.
+pub const GORE_SPLATTER_DIRECTIONAL_BIAS: f32 = 1.3;
 /// Duration of the final alpha fade-out (`re->fadeStartTime = le->endTime - 1000`).
 pub const FRAGMENT_FADE_SECS: f32 = 1.0;
 /// `MAX_CLIENTS`.
@@ -367,6 +390,75 @@ pub fn gib_blood_dot_endpoints(
     })
 }
 
+/// Direction the gore is thrown for a `CG_GibPlayer` damage direction (native Z-up), or `None`
+/// when the server sent no direction (world / self kills keep the plain upward burst). Steep
+/// downward hits are flattened with a little lift so the gibs fly out instead of into the floor.
+#[must_use]
+pub fn gore_push_dir(dir: glam::Vec3) -> Option<glam::Vec3> {
+    let dir = dir.normalize_or_zero();
+    if dir == glam::Vec3::ZERO {
+        return None;
+    }
+    let flat = glam::Vec3::new(dir.x, dir.y, dir.z.max(0.2));
+    Some(flat.normalize_or(glam::Vec3::Z))
+}
+
+/// Direction (native Z-up) from the nearest explosion in `blasts` (`(origin, cg_time_ms)`) that
+/// went off within [`GORE_BLAST_MEMORY_MS`] of `now_ms` and [`GORE_BLAST_RADIUS`] of `body`, or
+/// `None` when the body wasn't caught by a blast (or the blast hit it dead centre).
+#[must_use]
+pub fn gore_blast_dir(
+    body: glam::Vec3,
+    blasts: &[(glam::Vec3, i32)],
+    now_ms: i32,
+) -> Option<glam::Vec3> {
+    let (origin, dist) = blasts
+        .iter()
+        .filter(|(_, t)| (0..=GORE_BLAST_MEMORY_MS).contains(&now_ms.wrapping_sub(*t)))
+        .map(|(origin, _)| (*origin, origin.distance(body)))
+        .filter(|(_, d)| d.is_finite() && *d <= GORE_BLAST_RADIUS)
+        .min_by(|a, b| a.1.total_cmp(&b.1))?;
+    (dist >= GORE_BLAST_MIN_DIST).then(|| (body - origin) / dist)
+}
+
+/// Tops up `vel` (native Z-up) so its component along `push` reaches `min_speed`, keeping the
+/// sideways and vertical spread of the original launch.
+#[must_use]
+pub fn gore_directional_velocity(vel: glam::Vec3, push: glam::Vec3, min_speed: f32) -> glam::Vec3 {
+    let along = vel.dot(push);
+    vel + push * (min_speed - along).max(0.0)
+}
+
+/// [`GORE_SPLATTER_RAYS`] ray endpoints spread over a sphere of [`GORE_SPLATTER_REACH`] around
+/// `origin` (native ET Z-up), biased toward the floor and, when given, toward the kill
+/// direction `push` (blood sprays onto the wall and floor behind the victim). `rand` yields
+/// uniform `0.0..1.0`.
+#[must_use]
+pub fn gore_splatter_endpoints(
+    origin: glam::Vec3,
+    push: Option<glam::Vec3>,
+    mut rand: impl FnMut() -> f32,
+) -> [glam::Vec3; GORE_SPLATTER_RAYS] {
+    std::array::from_fn(|i| {
+        // Golden-angle spiral for even coverage, jittered so every gib paints differently.
+        let t = (i as f32 + 0.5 + (rand() - 0.5) * 0.8) / GORE_SPLATTER_RAYS as f32;
+        let z = 0.6 - 1.6 * t.clamp(0.0, 1.0);
+        let r = (1.0 - z * z).max(0.0).sqrt();
+        let phi = i as f32 * 2.399_963 + rand() * 0.6;
+        let sphere =
+            glam::Vec3::new(r * phi.cos(), r * phi.sin(), z).normalize_or(glam::Vec3::NEG_Z);
+        let (dir, reach) = match push {
+            Some(push) => {
+                let dir = (sphere + push * GORE_SPLATTER_DIRECTIONAL_BIAS).normalize_or(sphere);
+                // Blood carries further in the direction it was blown.
+                (dir, 1.0 + 0.6 * dir.dot(push).max(0.0))
+            }
+            None => (sphere, 1.0),
+        };
+        origin + dir * (GORE_SPLATTER_REACH * reach * (0.6 + 0.4 * rand()))
+    })
+}
+
 /// `CG_LoseHat` launch velocity for the knock-off direction `dir` (native Z-up).
 #[must_use]
 pub fn lose_hat_velocity(dir: glam::Vec3, mut rand: impl FnMut() -> f32) -> glam::Vec3 {
@@ -559,11 +651,34 @@ pub fn spawn_player_gibs_system(
     mut vfx: MessageWriter<SpawnVfxEvent>,
     mut decals: MessageWriter<SpawnDecalEvent>,
     mut rng: Local<u32>,
+    mut blasts: Local<Vec<(glam::Vec3, i32)>>,
 ) {
     let (Some(frame), Some(session)) = (frame, session) else {
         return;
     };
-    if !frame.active || frame.output.gibs.is_empty() {
+    if !frame.active {
+        blasts.clear();
+        return;
+    }
+    // Remember recent explosions so a body blown apart by one flies away from the blast rather
+    // than from whoever threw it (the server's `EV_GIB_PLAYER` direction points away from the
+    // attacker, which is only right for bullets and direct hits).
+    let now_ms = frame.cg_time_ms;
+    blasts.retain(|(_, t)| (0..=GORE_BLAST_MEMORY_MS).contains(&now_ms.wrapping_sub(*t)));
+    for ev in &frame.output.vfx {
+        if ev.kind == VfxKind::Explosion
+            && ev.origin.is_finite()
+            && !blasts
+                .iter()
+                .any(|(o, _)| o.distance_squared(ev.origin) < 1.0)
+        {
+            if blasts.len() >= 64 {
+                blasts.remove(0);
+            }
+            blasts.push((ev.origin, now_ms));
+        }
+    }
+    if frame.output.gibs.is_empty() {
         return;
     }
     let gore = gore.map(|g| *g).unwrap_or_default();
@@ -605,6 +720,10 @@ pub fn spawn_player_gibs_system(
             None => fallback_gib_tag_poses(body_origin_et, fallback_yaw, e_flags),
         };
 
+        // Where the damage came from: away from a nearby explosion, else the server direction.
+        let damage_dir = gore_blast_dir(body_origin_et, &blasts, now_ms).unwrap_or(gib.dir);
+        let push = gore_push_dir(damage_dir);
+
         if gore.show_blood {
             // Junction blood clouds (`CG_ParticleBloodCloud` along each connected limb pair).
             for (from_idx, to_idx) in GIB_JUNCTIONS {
@@ -613,7 +732,7 @@ pub fn spawn_player_gibs_system(
                     vfx.write(SpawnVfxEvent::BloodPuff {
                         pos: et_pos_to_bevy(from_tag.origin),
                         normal: et_dir_to_bevy(dir_et),
-                        scale: 0.7,
+                        scale: GORE_JUNCTION_CLOUD_SCALE,
                     });
                 }
             }
@@ -648,6 +767,32 @@ pub fn spawn_player_gibs_system(
                         }
                     }
                 }
+
+                // Wide splatter painted over nearby floors, walls and ceilings.
+                for end_et in gore_splatter_endpoints(body_origin_et, push, || next_rand(rng)) {
+                    let tr = clip.box_trace(
+                        body_origin_et,
+                        end_et,
+                        glam::Vec3::ZERO,
+                        glam::Vec3::ZERO,
+                        0,
+                        etgold_physics::CONTENTS_SOLID,
+                    );
+                    if tr.fraction < 1.0 && !tr.start_solid {
+                        let hit_et = body_origin_et.lerp(end_et, tr.fraction);
+                        // Closer surfaces catch bigger, heavier splashes.
+                        let radius = GIB_BLOOD_DOT_RADIUS
+                            * (0.8 + 1.4 * (1.0 - tr.fraction))
+                            * (0.8 + 0.5 * next_rand(rng));
+                        decals.write(SpawnDecalEvent {
+                            pos: et_pos_to_bevy(hit_et),
+                            normal: et_dir_to_bevy(tr.plane_normal).normalize_or(Vec3::Y),
+                            radius,
+                            kind: DecalKind::Blood,
+                            rotation: None,
+                        });
+                    }
+                }
             }
         }
 
@@ -660,22 +805,60 @@ pub fn spawn_player_gibs_system(
                 models,
                 &tag_poses,
                 body_origin_et,
-                gib.dir,
+                damage_dir,
                 legacy,
                 gib.heavy_direct_gib,
                 || next_rand(rng),
             );
-            let chunks: Vec<PlayerGibChunk> = launched
-                .into_iter()
-                .map(|(model, pose, vel_et)| PlayerGibChunk {
+            let mut chunks: Vec<PlayerGibChunk> =
+                Vec::with_capacity(launched.len() * (1 + GORE_SCRAPS_PER_CHUNK));
+            for (model, pose, vel_et) in launched {
+                // Blow the body apart along the kill direction: every chunk carries at least
+                // `GORE_DIRECTIONAL_SPEED` (with some per-chunk variation) away from the killer.
+                let vel_et = match push {
+                    Some(push) => gore_directional_velocity(
+                        vel_et * GORE_LAUNCH_SCALE,
+                        push,
+                        GORE_DIRECTIONAL_SPEED * (0.75 + 0.5 * next_rand(rng)),
+                    ),
+                    None => vel_et * GORE_LAUNCH_SCALE,
+                };
+                // Shredded scraps: smaller copies of the same body part torn off in a wider,
+                // faster spray around the main chunk (a cone along the kill direction).
+                for _ in 0..GORE_SCRAPS_PER_CHUNK {
+                    let jitter = glam::Vec3::new(
+                        next_rand(rng) * 2.0 - 1.0,
+                        next_rand(rng) * 2.0 - 1.0,
+                        next_rand(rng) * 1.5 - 0.25,
+                    );
+                    let scatter = match push {
+                        Some(push) => {
+                            jitter * (GIB_JUMP * 0.6)
+                                + push * (GIB_JUMP * (0.4 + 0.8 * next_rand(rng)))
+                        }
+                        None => jitter * (GIB_JUMP * (0.6 + 0.8 * next_rand(rng))),
+                    };
+                    let spin = gib_angular_velocity_bevy(|| next_u32(rng)) * 2.5;
+                    chunks.push(PlayerGibChunk {
+                        model: model.clone(),
+                        pos: et_pos_to_bevy(pose.origin),
+                        rotation: et_axis_to_bevy_rotation(pose.axis),
+                        velocity: et_dir_to_bevy(vel_et + scatter),
+                        angular_velocity: spin,
+                        lifetime_sec: gib_lifetime_secs_rand(|| next_rand(rng)),
+                        scale: 0.4 + 0.25 * next_rand(rng),
+                    });
+                }
+                chunks.push(PlayerGibChunk {
                     model,
                     pos: et_pos_to_bevy(pose.origin),
                     rotation: et_axis_to_bevy_rotation(pose.axis),
                     velocity: et_dir_to_bevy(vel_et),
-                    angular_velocity: gib_angular_velocity_bevy(|| next_u32(rng)),
+                    angular_velocity: gib_angular_velocity_bevy(|| next_u32(rng)) * 1.5,
                     lifetime_sec: gib_lifetime_secs_rand(|| next_rand(rng)),
-                })
-                .collect();
+                    scale: 1.0,
+                });
+            }
             let on_fire = body_ent.is_some_and(|e| {
                 e.state.on_fire_start > 0
                     && e.state.on_fire_start < frame.cg_time_ms
@@ -686,7 +869,7 @@ pub fn spawn_player_gibs_system(
             }
         }
 
-        // `CG_GibPlayer`: knock off the helmet straight up if the player hadn't already lost it.
+        // `CG_GibPlayer`: knock off the helmet if the player hadn't already lost it.
         if e_flags & EF_HEADSHOT == 0
             && let Some((_, rig, _)) = matched_rig
             && let Some(model) = hat_model(&rig.character)
@@ -694,7 +877,9 @@ pub fn spawn_player_gibs_system(
             let mouth = rig
                 .world_mouth_origin(body_origin_et)
                 .unwrap_or_else(|| body_origin_et + glam::Vec3::Z * mouth_height(e_flags));
-            spawn_lost_hat(&mut commands, model, mouth, glam::Vec3::Z, rng);
+            // Knocked off upward, leaning the way the body was blown apart.
+            let hat_dir = push.map_or(glam::Vec3::Z, |p| (p * 2.0 + glam::Vec3::Z).normalize());
+            spawn_lost_hat(&mut commands, model, mouth, hat_dir, rng);
         }
     }
 }
