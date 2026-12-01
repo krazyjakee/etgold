@@ -16,6 +16,8 @@ etgold-cvar.workspace = true
 etgold-models.workspace = true
 etgold-net.workspace = true
 etgold-physics.workspace = true
+# `.etgfx` loader enumerates `scripts/*.etgfx` through the pure-aware VFS.
+etgold-vfs.workspace = true
 glam.workspace = true
 serde.workspace = true
 thiserror.workspace = true
@@ -23,5 +25,3 @@ tracing.workspace = true
 
 [dev-dependencies]
 etgold-bsp.workspace = true
-# Live etlded harness / dm84 audit: mount the user's ET pk3s (tests and examples only).
-etgold-vfs.workspace = true
