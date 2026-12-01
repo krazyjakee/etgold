@@ -12,6 +12,7 @@ members = [
     "crates/etgold-update",
     "crates/etgold-client",
     "crates/etgold-mirror-pack",
+    "crates/etgold-modkit",
 ]
 
 [workspace.package]
@@ -65,6 +66,8 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 serde = { version = "1.0.229", features = ["derive"] }
 winnow = "1.0.5"
+# Already in the lock graph; parses mod pack manifests (etgold-modkit).
+toml = { version = "1.2.3", default-features = false, features = ["std", "serde", "parse"] }
 zip = { version = "9.8.2", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
 # Already in the lock graph via bevy_image; pure-Rust zstd for compressed mirror objects (#223).

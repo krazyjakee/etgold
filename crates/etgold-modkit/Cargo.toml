@@ -1,0 +1,24 @@
+[package]
+name = "etgold-modkit"
+description = "Builds ETGold mod packs: GLB sources to MD3 models, TGA/JPG textures and shaders, packed into a versioned .pk3"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+etgold-models.workspace = true
+glam.workspace = true
+image.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+zip.workspace = true
