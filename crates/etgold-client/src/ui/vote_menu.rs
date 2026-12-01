@@ -341,12 +341,36 @@ pub fn parse_campaign_shortnames(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// Narrowest a vote button may get when tiling a wrapping row.
+const VOTE_BUTTON_MIN_WIDTH: f32 = 160.0;
+/// Fixed width of a vote button placed inline (e.g. after a label and text field).
+const VOTE_BUTTON_INLINE_WIDTH: f32 = 170.0;
+const VOTE_BUTTON_HEIGHT: f32 = 24.0;
+
+/// Button width that tiles a wrapping row of `row_width` into equal columns, each at least
+/// [`VOTE_BUTTON_MIN_WIDTH`] wide, separated by `gap`.
+#[must_use]
+pub fn grid_button_width(row_width: f32, gap: f32) -> f32 {
+    let row_width = row_width.max(VOTE_BUTTON_MIN_WIDTH);
+    let cols = ((row_width + gap) / (VOTE_BUTTON_MIN_WIDTH + gap)).floor().max(1.0);
+    ((row_width - gap * (cols - 1.0)) / cols).floor()
+}
+
 /// Draws a vote button using ET:Legacy sharp-bordered chrome, greyed out (with a reason) when
 /// the server disallows it.
+///
+/// Inside a wrapping row (`horizontal_wrapped`) the buttons are sized to tile the row evenly,
+/// so long lists wrap onto a grid instead of widening the window.
 pub fn vote_button(ui: &mut egui::Ui, label: &str, allowed: bool) -> bool {
-    let resp = ui
-        .add_enabled_ui(allowed, |ui| et_button(ui, label, egui::vec2(170.0, 24.0)))
-        .inner;
+    let width = if ui.layout().main_wrap() {
+        grid_button_width(ui.max_rect().width(), ui.spacing().item_spacing.x)
+    } else {
+        VOTE_BUTTON_INLINE_WIDTH
+    };
+    let size = egui::vec2(width, VOTE_BUTTON_HEIGHT);
+    // `add_enabled` (not `add_enabled_ui`): a child scope is never wrapped by egui, which made
+    // `horizontal_wrapped` rows of vote buttons run off the side and stretch the window.
+    let resp = ui.add_enabled(allowed, |ui: &mut egui::Ui| et_button(ui, label, size));
     if allowed {
         resp.clicked()
     } else {
@@ -373,6 +397,16 @@ pub fn clean_player_name(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grid_button_width_tiles_row_evenly() {
+        // 550pt row, 8pt gaps: three columns of 178pt fill the row without overflowing.
+        let w = grid_button_width(550.0, 8.0);
+        assert!((w - 178.0).abs() < f32::EPSILON);
+        assert!(3.0 * w + 2.0 * 8.0 <= 550.0);
+        // Narrow rows fall back to a single full-width column.
+        assert!((grid_button_width(100.0, 8.0) - VOTE_BUTTON_MIN_WIDTH).abs() < f32::EPSILON);
+    }
 
     #[test]
     fn vote_flags_disable_matching_votes() {
