@@ -13,7 +13,9 @@ pub enum HardwareTier {
     High,
     /// Modest discrete GPU, capable modern iGPU, or solid unknown adapter: balanced modern look.
     Mid,
-    /// Older/low-end integrated or legacy GPU, or constrained host/limits: lightweight settings.
+    /// 2012 minimum-spec reference class (Kepler GeForce 600 / GTX 650, GCN 1.0 Radeon HD 7000 /
+    /// HD 7750, Intel Haswell iGPU) and other entry-level/integrated GPUs or constrained hosts:
+    /// lightweight settings sized for 1 GB VRAM and 2C/4T CPUs (`#48`).
     Low,
     /// CPU software rasterizer or virtualized GPU: `Classic` SDR fast path.
     Software,
@@ -355,9 +357,14 @@ fn is_high_discrete_gpu(lower: &str) -> bool {
     false
 }
 
-/// Returns `true` for older or entry-level discrete GPUs better served by lightweight settings.
+/// Returns `true` for 2012 reference-class and other older/entry-level discrete GPUs better
+/// served by `HardwareTier::Low` settings (Kepler GeForce 600/700, GCN 1.0 Radeon HD 7000/8000
+/// and R7/R9 200 rebrands, Polaris entry-level RX 460/550/560, mobile GT/MX).
 fn is_low_discrete_gpu(lower: &str) -> bool {
     if lower.contains("geforce gt ") || contains_word(lower, "gt") {
+        return true;
+    }
+    if extract_model_number_after(lower, "geforce ").is_some_and(|n| (600..800).contains(&n)) {
         return true;
     }
     if extract_model_number_after(lower, "mx").is_some_and(|n| (100..600).contains(&n)) {
@@ -373,11 +380,35 @@ fn is_low_discrete_gpu(lower: &str) -> bool {
     {
         return true;
     }
-    lower.contains("radeon r5")
-        || lower.contains("radeon r7")
-        || lower.contains("radeon hd")
-        || lower.contains("quadro k")
-        || lower.contains("nvs ")
+    const LOW_DISCRETE_TOKENS: &[&str] = &[
+        "radeon r5",
+        "radeon r7",
+        "radeon r9 2",
+        "radeon hd",
+        "radeon(tm) hd",
+        "cape verde",
+        "pitcairn",
+        "tahiti",
+        "oland",
+        "hainan",
+        "quadro k",
+        "nvs ",
+    ];
+    LOW_DISCRETE_TOKENS.iter().any(|t| lower.contains(t))
+}
+
+/// Returns `true` for Intel Haswell (2013) integrated GPUs that form the iGPU floor of the 2012
+/// reference `HardwareTier::Low` class (HD Graphics 4200/4400/4600/5000, Iris 5100/5200).
+fn is_2012_haswell_igpu(lower: &str) -> bool {
+    if lower.contains("haswell") || contains_word(lower, "hsw") {
+        return true;
+    }
+    if let Some(hd) = extract_model_number_after(lower, "hd graphics ")
+        && (4200..=5000).contains(&hd)
+    {
+        return true;
+    }
+    lower.contains("iris") && (contains_word(lower, "5100") || contains_word(lower, "5200"))
 }
 
 /// Returns `true` for capable modern integrated GPUs (Intel Iris Xe / Arc iGPU, AMD RDNA
@@ -535,6 +566,22 @@ pub fn classify_hardware(snapshot: &HardwareSnapshot) -> HardwareRecommendation 
                 HardwareRecommendation::high(
                     "Modern high-performance GPU detected; full ET Gold quality recommended.",
                 )
+            } else if is_low_discrete_gpu(&name_lower)
+                || is_2012_haswell_igpu(&name_lower)
+                || is_legacy_integrated_gpu(&name_lower)
+            {
+                if low_ram || low_cpu {
+                    HardwareRecommendation::low_classic(
+                        hidpi,
+                        "2012 reference-class GPU with limited host capacity; using Classic SDR.",
+                    )
+                } else {
+                    HardwareRecommendation::low_lightweight(
+                        hidpi,
+                        "2012 reference-class or entry-level GPU detected; \
+                         using lightweight settings.",
+                    )
+                }
             } else if gpu.limits.is_solid() && !low_cpu && !modest_ram {
                 HardwareRecommendation::mid(
                     hidpi,

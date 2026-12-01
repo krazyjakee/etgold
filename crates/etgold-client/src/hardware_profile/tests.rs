@@ -1,3 +1,5 @@
+use bevy::render::settings::Backends;
+
 use super::snapshot::parse_proc_meminfo_mib;
 use super::*;
 use crate::config::ConfigPhase;
@@ -686,5 +688,208 @@ fn hardware_tiers_auto_tune_texture_streaming_and_vram_budget() {
             .unwrap()
             .flags()
             .contains(CvarFlags::ARCHIVE)
+    );
+}
+
+#[test]
+fn classifies_2012_reference_class_gpus_as_low() {
+    let ref_720p = DisplaySnapshot {
+        physical_width: 1280,
+        physical_height: 720,
+        scale_factor: 1.0,
+    };
+    let ref_2012_host = HostCapacitySnapshot {
+        cpu_threads: 4,
+        system_memory_mib: Some(4_096),
+    };
+    let mid_host = HostCapacitySnapshot {
+        cpu_threads: 4,
+        system_memory_mib: Some(8_192),
+    };
+
+    for (name, device_type, vendor, backend) in [
+        ("NVIDIA GeForce GTX 650", GpuDeviceType::DiscreteGpu, 0x10DE, "Vulkan"),
+        ("NVIDIA GeForce GTX 660", GpuDeviceType::DiscreteGpu, 0x10DE, "Vulkan"),
+        ("NVIDIA GeForce GT 640", GpuDeviceType::DiscreteGpu, 0x10DE, "Vulkan"),
+        ("NVIDIA GeForce 610M", GpuDeviceType::DiscreteGpu, 0x10DE, "Vulkan"),
+        ("AMD Radeon HD 7750", GpuDeviceType::DiscreteGpu, 0x1002, "Vulkan"),
+        ("AMD Radeon HD 7700 Series", GpuDeviceType::DiscreteGpu, 0x1002, "Vulkan"),
+        (
+            "AMD Radeon HD 7850 (RADV PITCAIRN)",
+            GpuDeviceType::DiscreteGpu,
+            0x1002,
+            "Vulkan",
+        ),
+        ("AMD Radeon R9 270", GpuDeviceType::DiscreteGpu, 0x1002, "Vulkan"),
+        ("Intel(R) HD Graphics 4400", GpuDeviceType::IntegratedGpu, 0x8086, "Dx12"),
+        ("Intel(R) HD Graphics 4600", GpuDeviceType::IntegratedGpu, 0x8086, "Dx12"),
+        (
+            "Mesa Intel(R) HD Graphics 4600 (HSW GT2)",
+            GpuDeviceType::IntegratedGpu,
+            0x8086,
+            "Vulkan",
+        ),
+        (
+            "Intel(R) Iris(TM) Pro Graphics 5200",
+            GpuDeviceType::IntegratedGpu,
+            0x8086,
+            "Vulkan",
+        ),
+    ] {
+        for host in [ref_2012_host, mid_host] {
+            let snap = snapshot_with(
+                name,
+                device_type,
+                vendor,
+                backend,
+                ref_720p,
+                host,
+                GpuDeviceLimits::default(),
+            );
+            let rec = classify_hardware(&snap);
+            assert_eq!(rec.tier, HardwareTier::Low, "2012 GPU: {name}");
+        }
+    }
+
+    // Even if a driver reports `GpuDeviceType::Other`, 2012 reference GPUs must stay `Low`.
+    for (name, vendor, backend) in [
+        ("NVIDIA GeForce GTX 650", 0x10DE, "Vulkan"),
+        ("AMD Radeon HD 7750", 0x1002, "Vulkan"),
+        ("Intel(R) HD Graphics 4600", 0x8086, "Dx12"),
+    ] {
+        let snap = snapshot_with(
+            name,
+            GpuDeviceType::Other,
+            vendor,
+            backend,
+            standard_1080p(),
+            desktop_host(),
+            GpuDeviceLimits::default(),
+        );
+        assert_eq!(classify_hardware(&snap).tier, HardwareTier::Low, "Other GPU: {name}");
+    }
+}
+
+#[test]
+fn primary_backends_exclude_opengl_and_preserve_primary_overrides() {
+    assert!(PRIMARY_GPU_BACKENDS.contains(Backends::VULKAN));
+    assert!(PRIMARY_GPU_BACKENDS.contains(Backends::DX12));
+    assert!(PRIMARY_GPU_BACKENDS.contains(Backends::METAL));
+    assert!(!PRIMARY_GPU_BACKENDS.contains(Backends::GL));
+    assert!(!PRIMARY_GPU_BACKENDS.contains(Backends::NOOP));
+
+    assert_eq!(resolve_primary_backends(None), PRIMARY_GPU_BACKENDS);
+    assert_eq!(resolve_primary_backends(Some(Backends::GL)), PRIMARY_GPU_BACKENDS);
+    assert_eq!(
+        resolve_primary_backends(Some(Backends::VULKAN | Backends::GL)),
+        Backends::VULKAN
+    );
+    assert_eq!(resolve_primary_backends(Some(Backends::DX12)), Backends::DX12);
+    assert_eq!(resolve_primary_backends(Some(Backends::METAL)), Backends::METAL);
+}
+
+fn candidate(name: &str, backend: &str, device_type: GpuDeviceType) -> GpuAdapterCandidate {
+    GpuAdapterCandidate {
+        name: name.to_owned(),
+        backend: backend.to_owned(),
+        device_type,
+        vendor: 0x10DE,
+        device: 0x0FC6,
+        driver: "test-driver".to_owned(),
+        driver_info: "1.0".to_owned(),
+        supports_compute_shaders: true,
+        max_compute_workgroups_per_dimension: 65535,
+        max_compute_invocations_per_workgroup: 256,
+        max_storage_buffers_per_shader_stage: 8,
+    }
+}
+
+#[test]
+fn evaluate_gpu_compatibility_enforces_primary_backend_and_compute_shaders() {
+    assert_eq!(
+        UNSUPPORTED_GPU_DIALOG_TEXT,
+        "ETGold needs a graphics card with Vulkan, DirectX 12 or Metal support \
+         (roughly 2012 or newer). Your system was not detected as compatible."
+    );
+
+    // No adapters at all -> unsupported.
+    assert!(matches!(
+        evaluate_gpu_compatibility(&[], Some("Unable to find a GPU!")),
+        GpuCompatibilityDecision::Unsupported(
+            GpuIncompatibilityReason::NoPrimaryBackendAdapter { detail }
+        ) if detail == "Unable to find a GPU!"
+    ));
+    assert!(matches!(
+        evaluate_gpu_compatibility(&[], None),
+        GpuCompatibilityDecision::Unsupported(
+            GpuIncompatibilityReason::NoPrimaryBackendAdapter { .. }
+        )
+    ));
+
+    // OpenGL-only adapter (pre-2012 GPU) -> rejected even if limits are non-zero.
+    let gl_only = candidate("NVIDIA GeForce GTX 560", "Gl", GpuDeviceType::DiscreteGpu);
+    assert!(matches!(
+        evaluate_gpu_compatibility(&[gl_only.clone()], None),
+        GpuCompatibilityDecision::Unsupported(
+            GpuIncompatibilityReason::NoPrimaryBackendAdapter { .. }
+        )
+    ));
+
+    // Primary backend missing compute flag or compute/storage limits -> rejected.
+    let mut no_compute_flag = candidate("Legacy Vulkan GPU", "Vulkan", GpuDeviceType::DiscreteGpu);
+    no_compute_flag.supports_compute_shaders = false;
+    assert!(matches!(
+        evaluate_gpu_compatibility(&[no_compute_flag], None),
+        GpuCompatibilityDecision::Unsupported(
+            GpuIncompatibilityReason::NoComputeShaderSupport { .. }
+        )
+    ));
+
+    let mut zero_workgroups = candidate("Legacy DX12 GPU", "Dx12", GpuDeviceType::IntegratedGpu);
+    zero_workgroups.max_compute_workgroups_per_dimension = 0;
+    assert!(matches!(
+        evaluate_gpu_compatibility(&[zero_workgroups], None),
+        GpuCompatibilityDecision::Unsupported(
+            GpuIncompatibilityReason::NoComputeShaderSupport { .. }
+        )
+    ));
+
+    let mut zero_invocations = candidate("Legacy Metal GPU", "Metal", GpuDeviceType::IntegratedGpu);
+    zero_invocations.max_compute_invocations_per_workgroup = 0;
+    assert!(matches!(
+        evaluate_gpu_compatibility(&[zero_invocations], None),
+        GpuCompatibilityDecision::Unsupported(
+            GpuIncompatibilityReason::NoComputeShaderSupport { .. }
+        )
+    ));
+
+    let mut zero_storage = candidate("No Storage Buffers", "Vulkan", GpuDeviceType::DiscreteGpu);
+    zero_storage.max_storage_buffers_per_shader_stage = 0;
+    assert!(matches!(
+        evaluate_gpu_compatibility(&[zero_storage], None),
+        GpuCompatibilityDecision::Unsupported(
+            GpuIncompatibilityReason::NoComputeShaderSupport { .. }
+        )
+    ));
+
+    // 2012 baseline GPUs and headless lavapipe (Vulkan + compute) pass.
+    for ok in [
+        candidate("NVIDIA GeForce GTX 650", "Vulkan", GpuDeviceType::DiscreteGpu),
+        candidate("AMD Radeon HD 7750", "Vulkan", GpuDeviceType::DiscreteGpu),
+        candidate("Intel(R) HD Graphics 4600", "Dx12", GpuDeviceType::IntegratedGpu),
+        candidate("Apple M1", "Metal", GpuDeviceType::IntegratedGpu),
+        candidate("llvmpipe (LLVM 20.1.2, 256 bits)", "Vulkan", GpuDeviceType::Cpu),
+    ] {
+        assert_eq!(
+            evaluate_gpu_compatibility(&[ok.clone()], None),
+            GpuCompatibilityDecision::Compatible(Box::new(ok))
+        );
+    }
+
+    // Mixed list picks the compatible primary-backend adapter over an OpenGL adapter.
+    let gtx650 = candidate("NVIDIA GeForce GTX 650", "Vulkan", GpuDeviceType::DiscreteGpu);
+    assert_eq!(
+        evaluate_gpu_compatibility(&[gl_only, gtx650.clone()], None),
+        GpuCompatibilityDecision::Compatible(Box::new(gtx650))
     );
 }

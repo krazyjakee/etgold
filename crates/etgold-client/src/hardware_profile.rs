@@ -15,6 +15,7 @@
 //!   an on-demand **Auto-Detect Recommended Settings** trigger) and `/versionInfo`.
 
 mod classify;
+mod compat;
 mod snapshot;
 
 use std::sync::{Arc, Mutex, OnceLock};
@@ -33,6 +34,12 @@ use crate::vfx::{VfxQuality, vfx_quality_from_particle_cvar};
 
 use classify::classify_hardware;
 pub use classify::{HardwareRecommendation, HardwareTier};
+pub use compat::{
+    GpuAdapterCandidate, GpuCompatibilityDecision, GpuIncompatibilityReason, PRIMARY_GPU_BACKENDS,
+    UNSUPPORTED_GPU_DIALOG_TEXT, UNSUPPORTED_GPU_DIALOG_TITLE, enforce_startup_gpu_compatibility,
+    evaluate_gpu_compatibility, is_primary_backend_label, primary_wgpu_settings,
+    probe_startup_gpu_compatibility, resolve_primary_backends,
+};
 use snapshot::{
     DisplaySnapshot, GpuAdapterSnapshot, GpuDeviceLimits, GpuDeviceType, HardwareSnapshot,
     HostCapacitySnapshot,
