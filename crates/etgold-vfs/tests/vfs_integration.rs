@@ -456,20 +456,27 @@ fn managed_etmain_paks_follow_overlay_and_pure_precedence() {
     write_synthetic_pk3(
         &base.join("custommod/mod.pk3"),
         &[],
-        &[("textures/example/modded.tga", b"mod", CompressionMethod::Stored)],
+        &[(
+            "textures/example/modded.tga",
+            b"mod",
+            CompressionMethod::Stored,
+        )],
     );
     write_synthetic_pk3(
         &managed.with_file_name("z_textures2.pk3"),
         &[],
-        &[("textures/example/modded.tga", b"hd-mod", CompressionMethod::Stored)],
+        &[(
+            "textures/example/modded.tga",
+            b"hd-mod",
+            CompressionMethod::Stored,
+        )],
     );
     let config = VfsConfig::new(&base, &home, "custommod");
     let ordinary = Vfs::mount(config.clone()).unwrap();
     assert_eq!(ordinary.read_bytes(texture).unwrap(), b"stock");
 
     let managed2 = managed.with_file_name("z_textures2.pk3");
-    let mut vfs =
-        Vfs::mount_with_home_etmain_paks(config, &[managed.clone(), managed2]).unwrap();
+    let mut vfs = Vfs::mount_with_home_etmain_paks(config, &[managed.clone(), managed2]).unwrap();
     let paks = vfs.paks();
     let hd = paks.iter().find(|pak| pak.name == "z_textures").unwrap();
     let stock = paks.iter().find(|pak| pak.name == "pak0").unwrap();
@@ -488,7 +495,10 @@ fn managed_etmain_paks_follow_overlay_and_pure_precedence() {
     );
     assert_eq!(vfs.is_pak_path_active(&managed), Some(true));
     assert_eq!(vfs.read_bytes(texture).unwrap(), b"hd");
-    assert_eq!(vfs.read_bytes("textures/example/modded.tga").unwrap(), b"mod");
+    assert_eq!(
+        vfs.read_bytes("textures/example/modded.tga").unwrap(),
+        b"mod"
+    );
     assert!(!vfs.exists("scripts/cheat.shader"));
     assert_eq!(vfs.referenced_paks(), vec![modpak.checksum]);
 }

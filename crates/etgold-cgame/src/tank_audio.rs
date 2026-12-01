@@ -116,16 +116,25 @@ mod tests {
         assert_eq!(audio.observe(7, false, at(0.0), Some((IDLE, 1.0)), 0), None);
         // `stopsound` + revup: no loop, tank starts rolling -> move loop.
         assert_eq!(audio.observe(7, false, at(0.0), None, 50), None);
-        assert_eq!(audio.observe(7, false, at(2.0), None, 100), Some((MOVE, 1.0)));
+        assert_eq!(
+            audio.observe(7, false, at(2.0), None, 100),
+            Some((MOVE, 1.0))
+        );
         // Moving under the idle loop also swaps it for the move loop.
         assert_eq!(
             audio.observe(7, false, at(4.0), Some((IDLE, 1.0)), 150),
             Some((MOVE, 1.0))
         );
         // The script's own move loop takes over.
-        assert_eq!(audio.observe(7, false, at(6.0), Some((MOVE, 0.8)), 200), None);
+        assert_eq!(
+            audio.observe(7, false, at(6.0), Some((MOVE, 0.8)), 200),
+            None
+        );
         // A gap without a loop reuses the server's move loop volume.
-        assert_eq!(audio.observe(7, false, at(8.0), None, 250), Some((MOVE, 0.8)));
+        assert_eq!(
+            audio.observe(7, false, at(8.0), None, 250),
+            Some((MOVE, 0.8))
+        );
         // Stopped past the hold window: nothing.
         assert_eq!(audio.observe(7, false, at(8.0), None, 600), None);
     }
@@ -134,8 +143,15 @@ mod tests {
     fn mounted_mg_hint_marks_a_silent_mover_as_tank() {
         let mut audio = TankEngineAudio::default();
         assert_eq!(audio.observe(3, false, Vec3::ZERO, None, 0), None);
-        assert_eq!(audio.observe(3, false, Vec3::X * 5.0, None, 50), None, "plain mover");
+        assert_eq!(
+            audio.observe(3, false, Vec3::X * 5.0, None, 50),
+            None,
+            "plain mover"
+        );
         assert_eq!(audio.observe(3, true, Vec3::X * 5.0, None, 100), None);
-        assert_eq!(audio.observe(3, true, Vec3::X * 9.0, None, 150), Some((MOVE, 1.0)));
+        assert_eq!(
+            audio.observe(3, true, Vec3::X * 9.0, None, 150),
+            Some((MOVE, 1.0))
+        );
     }
 }
