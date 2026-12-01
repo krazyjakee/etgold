@@ -424,6 +424,7 @@ mod tests {
             alpha_mode: GlbAlphaMode::Mask,
             alpha_cutoff: 0.5,
             double_sided: true,
+            ..GlbMaterial::default()
         };
         let text = shader_text("models/x/y", "models/x/y.tga", Some(&mat));
         assert!(text.starts_with("models/x/y\n{\n\tcull disable\n"));

@@ -39,7 +39,7 @@ pub use character::{
 pub use error::ModelError;
 pub use glb::{
     GlbAlphaMode, GlbError, GlbImage, GlbLimits, GlbMaterial, GlbPrimitive, GlbScene, GlbTag,
-    GlbTextureRef, gltf_to_id_tech,
+    GlbTextureRef, glb_override_path, gltf_to_id_tech,
 };
 pub use lod::{
     Md3LodSet, compute_lod, compute_lod_at_depth, lod_path, project_radius, radius_from_bounds,

@@ -261,7 +261,9 @@ impl Plugin for EtRenderPlugin {
             .add_systems(
                 Update,
                 (
-                    gamemodels::spawn_misc_gamemodels_system.after(handle_load_map_requests_system),
+                    gamemodels::spawn_misc_gamemodels_system
+                        .after(handle_load_map_requests_system)
+                        .after(image_quality::sync_render_cvars_system),
                     visual_lab::refresh_effective_visual_lab_system
                         .after(visual_lab::sync_visual_lab_cvars_system)
                         .after(sync_graphics_cvars_system)

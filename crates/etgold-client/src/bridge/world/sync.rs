@@ -239,6 +239,31 @@ pub fn sync_live_entities_system(
     weapons.sync_gpu_state(map_ptr, texture_epoch, model_assets.assets.settings.preset);
     world.assets.sync_map(map_bsp);
     world.assets.sync_texture_epoch(texture_epoch);
+    let model_overrides = model_assets
+        .render_cvars
+        .as_deref()
+        .is_none_or(|c| c.model_overrides);
+    if world.assets.sync_model_overrides(model_overrides) {
+        // Despawn live static props so they immediately respawn with or without `.glb` overrides
+        // (#36).
+        world.spawned.retain(|_, (entity, visual)| {
+            let static_prop = matches!(
+                visual,
+                LiveVisual::Model {
+                    animated: false,
+                    ..
+                } | LiveVisual::Missile { path: Some(_), .. }
+                    | LiveVisual::OnStand { .. }
+                    | LiveVisual::Cabinet { .. }
+            );
+            if static_prop {
+                commands.entity(*entity).despawn();
+                false
+            } else {
+                true
+            }
+        });
+    }
     let mut ctx = model_assets
         .assets
         .ctx(vfs.as_deref(), Some(&mut *model_assets.material_cache));

@@ -871,5 +871,10 @@ pub fn tag_transform_to_bevy(tag: &TagTransform) -> Transform {
     tag_pose_to_bevy(&tag.pose())
 }
 
+mod glb_override;
+pub use glb_override::{
+    ResolvedStaticModel, glb_parts_q3, glb_primitive_to_bevy_mesh, load_static_model_parts,
+};
+
 #[cfg(test)]
 mod tests;

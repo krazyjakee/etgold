@@ -502,6 +502,49 @@ impl TextureCache {
         )
     }
 
+    /// Uploads a decoded RGBA8 sRGB image (e.g. embedded `.glb` base colour or emissive texture,
+    /// #36) with active `r_picmip`, mip chain, and sampler settings.
+    pub(crate) fn upload_srgb_rgba(
+        &self,
+        images: &mut Assets<Image>,
+        rgba: RgbaImage,
+    ) -> Handle<Image> {
+        let rgba = self.picmip(rgba);
+        let image = self.make_image(
+            &rgba,
+            TextureFormat::Rgba8UnormSrgb,
+            false,
+            TextureLoadFlags::default(),
+        );
+        images.add(image)
+    }
+
+    /// Uploads a decoded RGBA8 linear tangent-space normal map (e.g. embedded `.glb` normal map,
+    /// #36) with active `r_picmip`, renormalized mip chain, and sampler settings.
+    pub(crate) fn upload_normal_rgba(
+        &self,
+        images: &mut Assets<Image>,
+        rgba: RgbaImage,
+    ) -> Handle<Image> {
+        let rgba = self.picmip(rgba);
+        let (width, height) = rgba.dimensions();
+        let image = self.make_normal_image_from_raw(width, height, rgba.into_raw());
+        images.add(image)
+    }
+
+    /// Uploads a decoded RGBA8 linear ORM / metallic-roughness / occlusion map (e.g. embedded
+    /// `.glb` PBR map, #36) with active `r_picmip`, mip chain, and sampler settings.
+    pub(crate) fn upload_linear_orm_rgba(
+        &self,
+        images: &mut Assets<Image>,
+        rgba: RgbaImage,
+    ) -> Handle<Image> {
+        let rgba = self.picmip(rgba);
+        let (width, height) = rgba.dimensions();
+        let image = self.make_orm_image_from_raw(width, height, rgba.into_raw());
+        images.add(image)
+    }
+
     /// Decodes `path` from the VFS, remembering absent paths (#211).
     fn decode_vfs(&mut self, vfs: &Vfs, path: &str) -> Option<RgbaImage> {
         let key = path.trim().replace('\\', "/").to_ascii_lowercase();

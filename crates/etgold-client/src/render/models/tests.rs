@@ -622,3 +622,550 @@ fn evaluated_mesh_generates_mikktspace_tangents_with_consistent_handedness_and_f
         assert!((t[3].abs() - 1.0).abs() < 1e-4);
     }
 }
+
+struct TempModelVfsDir(std::path::PathBuf);
+
+impl TempModelVfsDir {
+    fn new(label: &str) -> Self {
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let id = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "etgold-client-glb-{label}-{}-{id}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    fn write_pk3(&self, rel_path: &str, entries: &[(&str, &[u8])]) {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+        use zip::{CompressionMethod, ZipWriter};
+
+        let full = self.0.join(rel_path);
+        if let Some(parent) = full.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        let file = std::fs::File::create(&full).unwrap();
+        let mut writer = ZipWriter::new(file);
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        for &(name, bytes) in entries {
+            writer.start_file(name, opts).unwrap();
+            writer.write_all(bytes).unwrap();
+        }
+        writer.finish().unwrap();
+    }
+}
+
+impl Drop for TempModelVfsDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn synthetic_static_md3_bytes() -> Vec<u8> {
+    use etgold_models::{Md3Limits, Md3StaticModel, Md3StaticSurface};
+
+    let model = Md3StaticModel {
+        name: "models/multiplayer/medpack/medpack.md3".to_owned(),
+        surfaces: vec![Md3StaticSurface {
+            name: "medpack".to_owned(),
+            shader: "models/multiplayer/medpack/medpack".to_owned(),
+            positions: vec![
+                glam::Vec3::new(0.0, 0.0, 0.0),
+                glam::Vec3::new(0.0, 12.0, 0.0),
+                glam::Vec3::new(12.0, 0.0, 0.0),
+            ],
+            normals: vec![glam::Vec3::Z; 3],
+            uvs: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+            triangles: vec![[0, 1, 2]],
+        }],
+        tags: Vec::new(),
+    };
+    model.to_bytes(&Md3Limits::default()).expect("write md3")
+}
+
+fn synthetic_quad_glb_bytes() -> Vec<u8> {
+    let mut png = Vec::new();
+    let img = image::RgbaImage::from_pixel(2, 2, image::Rgba([180, 90, 60, 255]));
+    img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .expect("encode png");
+
+    let positions: [[f32; 3]; 4] = [
+        [-4.0, 0.0, -4.0],
+        [4.0, 0.0, -4.0],
+        [4.0, 0.0, 4.0],
+        [-4.0, 0.0, 4.0],
+    ];
+    let normals: [[f32; 3]; 4] = [[0.0, 1.0, 0.0]; 4];
+    let uvs: [[f32; 2]; 4] = [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
+    let indices: [u16; 6] = [0, 2, 1, 0, 3, 2];
+
+    let mut bin = Vec::new();
+    let mut views = Vec::new();
+    let mut push = |bytes: &[u8]| {
+        while bin.len() % 4 != 0 {
+            bin.push(0);
+        }
+        views.push((bin.len(), bytes.len()));
+        bin.extend_from_slice(bytes);
+    };
+    push(
+        &positions
+            .iter()
+            .flatten()
+            .flat_map(|f| f.to_le_bytes())
+            .collect::<Vec<_>>(),
+    );
+    push(
+        &normals
+            .iter()
+            .flatten()
+            .flat_map(|f| f.to_le_bytes())
+            .collect::<Vec<_>>(),
+    );
+    push(
+        &uvs.iter()
+            .flatten()
+            .flat_map(|f| f.to_le_bytes())
+            .collect::<Vec<_>>(),
+    );
+    push(
+        &indices
+            .iter()
+            .flat_map(|i| i.to_le_bytes())
+            .collect::<Vec<_>>(),
+    );
+    push(&png);
+    while bin.len() % 4 != 0 {
+        bin.push(0);
+    }
+    let view_json: Vec<String> = views
+        .iter()
+        .map(|(o, l)| format!(r#"{{"buffer":0,"byteOffset":{o},"byteLength":{l}}}"#))
+        .collect();
+    let json = format!(
+        r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[0]}}],
+"nodes":[{{"name":"medpack_node","mesh":0}}],
+"meshes":[{{"name":"medpack_mesh","primitives":[{{"attributes":{{"POSITION":0,"NORMAL":1,"TEXCOORD_0":2}},"indices":3,"material":0}}]}}],
+"materials":[{{
+  "name":"models/multiplayer/medpack/medpack",
+  "pbrMetallicRoughness":{{
+    "baseColorFactor":[0.9,0.8,0.7,1.0],
+    "baseColorTexture":{{"index":0}},
+    "metallicFactor":0.35,
+    "roughnessFactor":0.65
+  }},
+  "normalTexture":{{"index":0}},
+  "doubleSided":true
+}}],
+"textures":[{{"source":0}}],
+"images":[{{"bufferView":4,"mimeType":"image/png"}}],
+"accessors":[
+{{"bufferView":0,"componentType":5126,"count":4,"type":"VEC3"}},
+{{"bufferView":1,"componentType":5126,"count":4,"type":"VEC3"}},
+{{"bufferView":2,"componentType":5126,"count":4,"type":"VEC2"}},
+{{"bufferView":3,"componentType":5123,"count":6,"type":"SCALAR"}}],
+"bufferViews":[{}],
+"buffers":[{{"byteLength":{}}}]}}"#,
+        view_json.join(","),
+        bin.len()
+    );
+    let mut json = json.into_bytes();
+    while json.len() % 4 != 0 {
+        json.push(b' ');
+    }
+    let total = 12 + 8 + json.len() + 8 + bin.len();
+    let mut glb = Vec::with_capacity(total);
+    glb.extend_from_slice(b"glTF");
+    glb.extend_from_slice(&2u32.to_le_bytes());
+    glb.extend_from_slice(&(total as u32).to_le_bytes());
+    glb.extend_from_slice(&(json.len() as u32).to_le_bytes());
+    glb.extend_from_slice(b"JSON");
+    glb.extend_from_slice(&json);
+    glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+    glb.extend_from_slice(b"BIN\0");
+    glb.extend_from_slice(&bin);
+    glb
+}
+
+#[test]
+fn glb_override_respects_cl_model_overrides_and_maps_pbr_and_remap_source() {
+    let dir = TempModelVfsDir::new("toggle");
+    let md3 = synthetic_static_md3_bytes();
+    let glb = synthetic_quad_glb_bytes();
+    dir.write_pk3(
+        "etmain/pak_test.pk3",
+        &[
+            ("models/multiplayer/medpack/medpack.md3", &md3),
+            ("models/multiplayer/medpack/medpack.glb", &glb),
+        ],
+    );
+    let vfs = etgold_vfs::Vfs::mount(etgold_vfs::VfsConfig::new(&dir.0, "", "etmain")).unwrap();
+    let lib = ShaderLibrary::new();
+
+    let mut meshes = Assets::<Mesh>::default();
+    let mut std_mats = Assets::<StandardMaterial>::default();
+    let mut q3_mats = Assets::<Q3EnhancedMaterial>::default();
+    let mut anims = Q3MaterialAnimations::default();
+    let mut images = Assets::<Image>::default();
+    let mut textures = TextureCache::default();
+    let mut model_cache = ModelMaterialCache::default();
+    let settings = RenderSettings::default();
+    let mut ctx = Q3ModelAssetCtx {
+        meshes: &mut meshes,
+        materials: &mut std_mats,
+        q3_materials: &mut q3_mats,
+        material_animations: &mut anims,
+        images: &mut images,
+        textures: &mut textures,
+        vfs: Some(&vfs),
+        shaders: Some(&lib),
+        settings: &settings,
+        material_cache: Some(&mut model_cache),
+    };
+
+    let with_override = load_static_model_parts(
+        "models/multiplayer/medpack/medpack.md3",
+        None,
+        None,
+        None,
+        true,
+        &mut ctx,
+    )
+    .expect("glb override");
+    assert!(with_override.used_glb_override);
+    assert_eq!(with_override.lods.len(), 1);
+    assert_eq!(with_override.lods[0].len(), 1);
+    let (glb_mesh_h, glb_mat) = &with_override.lods[0][0];
+    assert_eq!(ctx.meshes.get(glb_mesh_h).unwrap().count_vertices(), 4);
+    let ModelMaterial::Enhanced(mat_h) = glb_mat else {
+        panic!("expected Q3EnhancedMaterial wrapping glTF StandardMaterial");
+    };
+    let mat = ctx.q3_materials.get(mat_h).unwrap();
+    assert!((mat.base.metallic - 0.35).abs() < 1e-5);
+    assert!((mat.base.perceptual_roughness - 0.65).abs() < 1e-5);
+    assert!(mat.base.base_color_texture.is_some());
+    assert!(mat.base.normal_map_texture.is_some());
+    assert!(mat.base.double_sided);
+    assert_eq!(
+        ctx.material_cache
+            .as_deref()
+            .unwrap()
+            .q3_source(mat_h.id())
+            .map(|(name, _)| name),
+        Some("models/multiplayer/medpack/medpack")
+    );
+
+    // `cl_modelOverrides 0` selects the `.md3` (3 vertices) instead of the `.glb` (4 vertices).
+    let without_override = load_static_model_parts(
+        "models/multiplayer/medpack/medpack.md3",
+        None,
+        None,
+        None,
+        false,
+        &mut ctx,
+    )
+    .expect("md3 fallback");
+    assert!(!without_override.used_glb_override);
+    assert_eq!(
+        ctx.meshes
+            .get(&without_override.lods[0][0].0)
+            .unwrap()
+            .count_vertices(),
+        3
+    );
+    // Bounds / radius stay anchored to the MD3 even when the GLB is drawn.
+    assert!(
+        (with_override.radius(glam::Vec3::ONE) - without_override.radius(glam::Vec3::ONE)).abs()
+            < 1e-5
+    );
+}
+
+#[test]
+fn corrupt_glb_falls_back_to_md3_and_glb_only_failure_returns_none() {
+    let dir = TempModelVfsDir::new("corrupt");
+    let md3 = synthetic_static_md3_bytes();
+    dir.write_pk3(
+        "etmain/pak_corrupt.pk3",
+        &[
+            ("models/multiplayer/medpack/medpack.md3", &md3),
+            (
+                "models/multiplayer/medpack/medpack.glb",
+                b"glTF\x02\0\0\0not-a-valid-glb",
+            ),
+            (
+                "models/mapobjects/broken/only.glb",
+                b"glTF\x02\0\0\0not-a-valid-glb",
+            ),
+        ],
+    );
+    let vfs = etgold_vfs::Vfs::mount(etgold_vfs::VfsConfig::new(&dir.0, "", "etmain")).unwrap();
+    let lib = ShaderLibrary::new();
+
+    let mut meshes = Assets::<Mesh>::default();
+    let mut std_mats = Assets::<StandardMaterial>::default();
+    let mut q3_mats = Assets::<Q3EnhancedMaterial>::default();
+    let mut anims = Q3MaterialAnimations::default();
+    let mut images = Assets::<Image>::default();
+    let mut textures = TextureCache::default();
+    let settings = RenderSettings::default();
+    let mut ctx = Q3ModelAssetCtx {
+        meshes: &mut meshes,
+        materials: &mut std_mats,
+        q3_materials: &mut q3_mats,
+        material_animations: &mut anims,
+        images: &mut images,
+        textures: &mut textures,
+        vfs: Some(&vfs),
+        shaders: Some(&lib),
+        settings: &settings,
+        material_cache: None,
+    };
+
+    let fallback = load_static_model_parts(
+        "models/multiplayer/medpack/medpack.md3",
+        None,
+        None,
+        None,
+        true,
+        &mut ctx,
+    )
+    .expect("corrupt glb should fall back to md3");
+    assert!(!fallback.used_glb_override);
+    assert_eq!(
+        ctx.meshes
+            .get(&fallback.lods[0][0].0)
+            .unwrap()
+            .count_vertices(),
+        3
+    );
+
+    let broken = load_static_model_parts(
+        "models/mapobjects/broken/only.md3",
+        None,
+        None,
+        None,
+        true,
+        &mut ctx,
+    );
+    assert!(broken.is_none());
+}
+
+#[test]
+fn glb_skin_override_replaces_named_material_and_honours_nodraw() {
+    let dir = TempModelVfsDir::new("skin");
+    let glb = synthetic_quad_glb_bytes();
+    dir.write_pk3(
+        "etmain/pak_skin.pk3",
+        &[("models/multiplayer/medpack/medpack.glb", &glb)],
+    );
+    let vfs = etgold_vfs::Vfs::mount(etgold_vfs::VfsConfig::new(&dir.0, "", "etmain")).unwrap();
+    let mut lib = ShaderLibrary::new();
+    lib.add_script(
+        r#"
+        models/custom/nodraw_skin
+        {
+            surfaceparm nodraw
+        }
+        models/custom/alt_skin
+        {
+            {
+                map models/custom/alt_skin.tga
+                blendFunc GL_ONE GL_ONE
+            }
+        }
+        "#,
+    );
+
+    let mut meshes = Assets::<Mesh>::default();
+    let mut std_mats = Assets::<StandardMaterial>::default();
+    let mut q3_mats = Assets::<Q3EnhancedMaterial>::default();
+    let mut anims = Q3MaterialAnimations::default();
+    let mut images = Assets::<Image>::default();
+    let mut textures = TextureCache::default();
+    let settings = RenderSettings::default();
+    let mut ctx = Q3ModelAssetCtx {
+        meshes: &mut meshes,
+        materials: &mut std_mats,
+        q3_materials: &mut q3_mats,
+        material_animations: &mut anims,
+        images: &mut images,
+        textures: &mut textures,
+        vfs: Some(&vfs),
+        shaders: Some(&lib),
+        settings: &settings,
+        material_cache: None,
+    };
+
+    let alt_skin = SkinMapping::parse("models/multiplayer/medpack/medpack,models/custom/alt_skin")
+        .expect("skin");
+    let styled = load_static_model_parts(
+        "models/multiplayer/medpack/medpack.md3",
+        None,
+        Some(&alt_skin),
+        None,
+        true,
+        &mut ctx,
+    )
+    .expect("styled glb");
+    assert!(styled.used_glb_override);
+    let ModelMaterial::Enhanced(h) = &styled.lods[0][0].1 else {
+        panic!("expected enhanced material");
+    };
+    assert_eq!(ctx.q3_materials.get(h).unwrap().base.alpha_mode, AlphaMode::Add);
+
+    let nodraw_skin =
+        SkinMapping::parse("models/multiplayer/medpack/medpack,models/custom/nodraw_skin")
+            .expect("nodraw skin");
+    let hidden = load_static_model_parts(
+        "models/multiplayer/medpack/medpack.md3",
+        None,
+        Some(&nodraw_skin),
+        None,
+        true,
+        &mut ctx,
+    )
+    .expect("nodraw glb");
+    assert!(hidden.used_glb_override);
+    assert!(hidden.lods[0].is_empty());
+}
+
+#[test]
+fn cl_model_overrides_cvar_defaults_enabled_and_mirrors_to_render_state() {
+    use crate::render::image_quality::RenderCvarState;
+    use crate::ui::CvarStore;
+    use etgold_cvar::CvarFlags;
+
+    let mut store = CvarStore::default();
+    let cvar = store
+        .0
+        .get("cl_modelOverrides")
+        .expect("cl_modelOverrides registered");
+    assert_eq!(cvar.value(), "1");
+    assert!(cvar.flags().contains(CvarFlags::ARCHIVE));
+    assert!(RenderCvarState::from_registry(&store.0).model_overrides);
+
+    store.0.set("cl_modelOverrides", "0").unwrap();
+    assert!(!RenderCvarState::from_registry(&store.0).model_overrides);
+}
+
+#[test]
+fn lower_priority_glb_and_multiframe_md3_do_not_use_glb_override() {
+    use etgold_models::{Md3Frame, Md3LodSet, Md3Shader, Md3Surface, Md3Vertex};
+    use std::sync::Arc;
+
+    let dir = TempModelVfsDir::new("prio-and-anim");
+    let md3 = synthetic_static_md3_bytes();
+    let glb = synthetic_quad_glb_bytes();
+    dir.write_pk3(
+        "etmain/pak0_low.pk3",
+        &[("models/multiplayer/medpack/medpack.glb", &glb)],
+    );
+    dir.write_pk3(
+        "etmain/zzz_high.pk3",
+        &[("models/multiplayer/medpack/medpack.md3", &md3)],
+    );
+    let vfs = etgold_vfs::Vfs::mount(etgold_vfs::VfsConfig::new(&dir.0, "", "etmain")).unwrap();
+    let lib = ShaderLibrary::new();
+
+    let mut meshes = Assets::<Mesh>::default();
+    let mut std_mats = Assets::<StandardMaterial>::default();
+    let mut q3_mats = Assets::<Q3EnhancedMaterial>::default();
+    let mut anims = Q3MaterialAnimations::default();
+    let mut images = Assets::<Image>::default();
+    let mut textures = TextureCache::default();
+    let settings = RenderSettings::default();
+    let mut ctx = Q3ModelAssetCtx {
+        meshes: &mut meshes,
+        materials: &mut std_mats,
+        q3_materials: &mut q3_mats,
+        material_animations: &mut anims,
+        images: &mut images,
+        textures: &mut textures,
+        vfs: Some(&vfs),
+        shaders: Some(&lib),
+        settings: &settings,
+        material_cache: None,
+    };
+
+    // Lower-priority GLB must never shadow a higher-priority MD3.
+    let res = load_static_model_parts(
+        "models/multiplayer/medpack/medpack.md3",
+        None,
+        None,
+        None,
+        true,
+        &mut ctx,
+    )
+    .expect("higher-priority md3");
+    assert!(!res.used_glb_override);
+    assert_eq!(
+        ctx.meshes.get(&res.lods[0][0].0).unwrap().count_vertices(),
+        3
+    );
+
+    // A multi-frame animated MD3 is never overridden by a static GLB even when prefetched.
+    let animated_set = Arc::new(Md3LodSet {
+        lods: vec![Md3Model {
+            name: "animated".to_owned(),
+            flags: 0,
+            num_tags: 0,
+            frames: vec![
+                Md3Frame {
+                    mins: glam::Vec3::ZERO,
+                    maxs: glam::Vec3::splat(10.0),
+                    local_origin: glam::Vec3::ZERO,
+                    radius: 10.0,
+                    name: "f0".to_owned(),
+                },
+                Md3Frame {
+                    mins: glam::Vec3::ZERO,
+                    maxs: glam::Vec3::splat(10.0),
+                    local_origin: glam::Vec3::ZERO,
+                    radius: 10.0,
+                    name: "f1".to_owned(),
+                },
+            ],
+            tag_names: Vec::new(),
+            tag_poses: Vec::new(),
+            surfaces: vec![Md3Surface {
+                name: "s0".to_owned(),
+                flags: 0,
+                num_frames: 2,
+                num_verts: 3,
+                shaders: vec![Md3Shader {
+                    name: "models/multiplayer/medpack/medpack".to_owned(),
+                    shader_index: 0,
+                }],
+                triangles: vec![[0, 1, 2]],
+                uvs: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+                vertices: vec![
+                    Md3Vertex {
+                        xyz: [0, 0, 0],
+                        normal_encoded: 0,
+                    };
+                    6
+                ],
+            }],
+        }],
+    });
+    let dir2 = TempModelVfsDir::new("anim-same-pk3");
+    dir2.write_pk3(
+        "etmain/pak_anim.pk3",
+        &[("models/multiplayer/medpack/medpack.glb", &glb)],
+    );
+    let vfs2 = etgold_vfs::Vfs::mount(etgold_vfs::VfsConfig::new(&dir2.0, "", "etmain")).unwrap();
+    ctx.vfs = Some(&vfs2);
+    let anim_res = load_static_model_parts(
+        "models/multiplayer/medpack/medpack.md3",
+        Some(animated_set),
+        None,
+        None,
+        true,
+        &mut ctx,
+    )
+    .expect("animated md3");
+    assert!(!anim_res.used_glb_override);
+}

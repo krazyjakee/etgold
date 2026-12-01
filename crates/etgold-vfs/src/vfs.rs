@@ -18,6 +18,7 @@ mod scope;
 
 pub use pk3::{MAX_PK3_ENTRY_BYTES, pk3_file_checksum};
 use pk3::{Pk3Layer, index_pk3};
+pub use read::LayerPriority;
 
 /// Configuration for mounting a Wolfenstein: Enemy Territory virtual filesystem.
 #[derive(Debug, Clone, PartialEq, Eq)]

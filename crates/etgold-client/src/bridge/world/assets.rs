@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use bevy::prelude::*;
 use etgold_cgame::Team as CgTeam;
-use etgold_models::{Md3LodSet, Md3Model, MdsModel, TagFile};
+use etgold_models::{GlbLimits, GlbScene, Md3Model, MdsModel, TagFile};
 use etgold_net::EntityState;
 use tracing::{debug, warn};
 
@@ -15,7 +15,7 @@ use super::{ET_ALARMBOX, ET_CONSTRUCTIBLE_MARKER, ET_EXPLOSIVE, ET_MOVER, SOLID_
 use crate::bridge::ClientGameSession;
 use crate::render::flares::FlareMaterials;
 use crate::render::models::{
-    ModelMaterial, Q3ModelAssetCtx, et_scale_to_bevy, md3_parts_q3_or_custom,
+    ModelMaterial, Q3ModelAssetCtx, et_scale_to_bevy, load_static_model_parts,
 };
 use crate::render::weapons::WeaponAssetCache;
 
@@ -326,14 +326,18 @@ pub(super) struct LiveAssets {
     mds_models: HashMap<String, Option<Arc<MdsModel>>>,
     /// Parsed `.md3` / `.mdc` models whose tags carry `CS_TAGCONNECTS` children.
     tag_models: HashMap<String, Option<Arc<Md3Model>>>,
+    /// Parsed `.glb` scenes used only as a `tag_*` fallback when no `.md3`/`.mdc` exists (#36).
+    glb_tag_scenes: HashMap<String, Option<Arc<GlbScene>>>,
     /// Parsed `.tag` files carrying `CS_TAGCONNECTS` vehicle tags (e.g. `churchhill.tag`).
     tag_files: HashMap<String, Option<Arc<TagFile>>>,
-    /// Cached frame-0 static MD3/MDC LOD meshes and template materials keyed by
+    /// Cached frame-0 static MD3/MDC/GLB LOD meshes and template materials keyed by
     /// `(lowercase_model_path, lowercase_skin_path)`.
     static_models: HashMap<(String, String), Arc<LiveModelParts>>,
     /// Cached per-VFS availability of external `.md3` / `.mdc` / `.mds` models with drawable
     /// surfaces (#382 graceful fallback on missing art).
     model_available: HashMap<String, bool>,
+    /// Last observed `cl_modelOverrides` setting (`None` = default enabled, #36).
+    model_overrides: Option<bool>,
 }
 
 /// Frame-0 meshes and shared template materials of a vertex model and its `_1` / `_2` LODs.
@@ -355,6 +359,7 @@ impl LiveAssets {
             self.vfs_id = id;
             self.mds_models.clear();
             self.tag_models.clear();
+            self.glb_tag_scenes.clear();
             self.tag_files.clear();
             self.static_models.clear();
             self.model_available.clear();
@@ -392,6 +397,26 @@ impl LiveAssets {
             self.beam_tinted_materials.clear();
             self.spotlight_materials.clear();
         }
+    }
+
+    /// Whether optional `.glb` static-prop overrides (`cl_modelOverrides`, #36) are enabled.
+    #[must_use]
+    pub(super) fn model_overrides_enabled(&self) -> bool {
+        self.model_overrides.unwrap_or(true)
+    }
+
+    /// Updates the active `cl_modelOverrides` setting and clears cached static prop parts when it
+    /// flips (#36). Returns `true` when already-spawned live static props should respawn.
+    pub(super) fn sync_model_overrides(&mut self, enabled: bool) -> bool {
+        if self.model_overrides == Some(enabled) {
+            return false;
+        }
+        let changed = self.model_overrides.is_some();
+        self.model_overrides = Some(enabled);
+        self.static_models.clear();
+        self.model_available.clear();
+        self.glb_tag_scenes.clear();
+        changed
     }
 
     pub(super) fn mds_model(&mut self, vfs: &etgold_vfs::Vfs, path: &str) -> Option<Arc<MdsModel>> {
@@ -452,6 +477,15 @@ impl LiveAssets {
             {
                 return Some((pose.origin, pose.axis));
             }
+        } else if self.model_overrides_enabled()
+            && let Some(scene) = cached_by_path(&mut self.glb_tag_scenes, path, || {
+                GlbScene::load_override_from_vfs(vfs, path, &GlbLimits::runtime_prop())
+                    .ok()
+                    .flatten()
+            })
+            && let Some(pose) = scene.find_tag(tag)
+        {
+            return Some((pose.origin, pose.axis));
         }
         // Fallback: companion `.tag` file sharing the model's stem (`churchhill.md3` -> `.tag`).
         let stem = path.rsplit_once('.').map_or(path, |(s, _)| s);
@@ -544,30 +578,27 @@ pub(super) fn model_parts_q3(
     if let Some(parts) = assets.static_models.get(&key) {
         return Arc::clone(parts);
     }
-    let built = Md3LodSet::load_from_vfs(vfs, path)
-        .map_err(|err| warn!(path, %err, "failed to load live entity model"))
-        .ok()
-        .map(|set| {
-            let skin_map = skin.and_then(|s| weapons.skin(vfs, s));
-            let mut lods: Vec<_> = set
-                .lods
-                .iter()
-                .map(|model| md3_parts_q3_or_custom(model, 0, skin_map.as_deref(), shader, ctx))
-                .collect();
-            // A LOD without drawable surfaces would make the model vanish at that distance.
-            if let Some(empty) = lods.iter().position(Vec::is_empty) {
-                lods.truncate(empty);
-            }
-            LiveModelParts {
-                lods,
-                radius: set.radius(0, glam::Vec3::ONE),
-                missing: false,
-            }
-        })
-        .unwrap_or(LiveModelParts {
-            missing: true,
-            ..LiveModelParts::default()
-        });
+    let skin_map = skin.and_then(|s| weapons.skin(vfs, s));
+    let built = load_static_model_parts(
+        path,
+        None,
+        skin_map.as_deref(),
+        shader,
+        assets.model_overrides_enabled(),
+        ctx,
+    )
+    .map(|resolved| {
+        let radius = resolved.radius(glam::Vec3::ONE);
+        LiveModelParts {
+            lods: resolved.lods,
+            radius,
+            missing: false,
+        }
+    })
+    .unwrap_or(LiveModelParts {
+        missing: true,
+        ..LiveModelParts::default()
+    });
     let built = Arc::new(built);
     assets.static_models.insert(key, Arc::clone(&built));
     built
@@ -607,6 +638,11 @@ pub(super) fn external_model_available(
         weapons
             .model(vfs, path)
             .is_some_and(|m| !m.surfaces.is_empty())
+            || (assets.model_overrides_enabled()
+                && GlbScene::load_override_from_vfs(vfs, path, &GlbLimits::runtime_prop())
+                    .ok()
+                    .flatten()
+                    .is_some_and(|scene| !scene.primitives.is_empty()))
     } else {
         false
     };

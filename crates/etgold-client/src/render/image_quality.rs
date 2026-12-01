@@ -113,6 +113,8 @@ pub const RENDER_CVAR_DEFAULTS: &[(&str, &str)] = &[
     ("r_lodscale", "5"),
     // #27 "ERROR" marker on models that fail to load
     ("r_showMissingModels", "1"),
+    // #36 optional etgold-only `.glb` overrides beside `.md3`/`.mdc` static props
+    ("cl_modelOverrides", "1"),
 ];
 
 /// [`RENDER_CVAR_DEFAULTS`] entries registered with [`CvarFlags::LATCH`] (`vid_restart`).
@@ -567,6 +569,9 @@ pub struct RenderCvarState {
     pub texture_vram_budget_mb: u32,
     /// `r_showMissingModels`: draw the "ERROR" marker on models that fail to load (#27).
     pub show_missing_models: bool,
+    /// `cl_modelOverrides`: render optional `.glb` overrides beside static `.md3`/`.mdc` props
+    /// (#36); set to `0` to fall back to the `.md3`/`.mdc` for comparison.
+    pub model_overrides: bool,
 }
 
 impl Default for RenderCvarState {
@@ -589,6 +594,7 @@ impl Default for RenderCvarState {
             texture_streaming: DEFAULT_TEXTURE_STREAMING,
             texture_vram_budget_mb: DEFAULT_TEXTURE_VRAM_BUDGET_MB,
             show_missing_models: true,
+            model_overrides: true,
         }
     }
 }
@@ -650,6 +656,7 @@ impl RenderCvarState {
                 DEFAULT_TEXTURE_VRAM_BUDGET_MB as i32,
             )),
             show_missing_models: i("r_showMissingModels", 1) != 0,
+            model_overrides: i("cl_modelOverrides", 1) != 0,
         }
     }
 }
