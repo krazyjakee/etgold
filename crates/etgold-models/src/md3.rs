@@ -279,22 +279,23 @@ impl Md3Model {
 
     /// Load and parse an `.md3` model from the virtual filesystem.
     ///
-    /// Mirrors `RE_RegisterModel`: for `.md3`/`.mdc` paths the requested extension is tried
-    /// first and its sibling second (an `.mdc` request does not probe a missing `.md3`
-    /// first); whichever is found is decoded by its magic number.
+    /// Mirrors ET:Legacy `RE_RegisterModel` (`tr_model.c`, "try MD3 first (changed order for
+    /// 2.76)"): for `.md3`/`.mdc` paths the `.md3` sibling is always tried first and the `.mdc`
+    /// second, whichever extension was requested, so a pk3 shipping `foo.md3` overrides a stock
+    /// `foo.mdc` (#29). Whichever is found is decoded by its magic number; when neither exists
+    /// the error names the requested path.
     pub fn load_from_vfs(vfs: &Vfs, path: &str) -> Result<Self, ModelError> {
         let bytes = match mesh_path_candidates(path) {
-            Some([md3, mdc]) => {
-                let (first, second) = if path.to_ascii_lowercase().ends_with(".mdc") {
-                    (mdc, md3)
-                } else {
-                    (md3, mdc)
-                };
-                match vfs.read_bytes(&first) {
+            Some([md3, mdc]) => match vfs.read_bytes(&md3) {
+                Ok(bytes) => bytes,
+                Err(md3_err) => match vfs.read_bytes(&mdc) {
                     Ok(bytes) => bytes,
-                    Err(err) => vfs.read_bytes(&second).map_err(|_| err)?,
-                }
-            }
+                    Err(mdc_err) => {
+                        let requested_mdc = path.to_ascii_lowercase().ends_with(".mdc");
+                        return Err(if requested_mdc { mdc_err } else { md3_err }.into());
+                    }
+                },
+            },
             None => vfs.read_bytes(path)?,
         };
         Self::from_bytes_any(&bytes)

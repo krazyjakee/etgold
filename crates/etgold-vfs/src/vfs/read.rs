@@ -301,8 +301,11 @@ impl Vfs {
 ///
 /// ET:Legacy `FS_FOpenFileReadDir` blacklist: these are loaded from every pk3 (`.campaign` only
 /// counts while the client itself runs the campaign gametype, which a remote client never does).
-const NON_REFERENCING_EXTENSIONS: [&str; 8] = [
+/// `.etgfx` is etgold-only (#30): stock clients never read it, so reading it must not add a pak
+/// to the `cp` list either.
+const NON_REFERENCING_EXTENSIONS: [&str; 9] = [
     ".shader",
+    ".etgfx",
     ".txt",
     ".cfg",
     ".config",

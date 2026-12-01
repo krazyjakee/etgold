@@ -144,6 +144,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "etgold-cgame"
+version = "0.1.5"
+dependencies = [
+ "etgold-cvar",
+ "etgold-models",
+ "etgold-net",
+ "etgold-physics",
+ "etgold-vfs",
+ "glam",
+ "serde",
+ "thiserror",
+ "tracing",
+]
+
+[[package]]
 name = "etgold-cvar"
 version = "0.1.5"
 dependencies = [
@@ -158,6 +173,7 @@ name = "etgold-fuzz"
 version = "0.0.0"
 dependencies = [
  "etgold-bsp",
+ "etgold-cgame",
  "etgold-cvar",
  "etgold-models",
  "etgold-net",
@@ -189,6 +205,17 @@ dependencies = [
  "thiserror",
  "tracing",
  "ureq",
+]
+
+[[package]]
+name = "etgold-physics"
+version = "0.1.5"
+dependencies = [
+ "bitflags",
+ "etgold-bsp",
+ "glam",
+ "serde",
+ "tracing",
 ]
 
 [[package]]

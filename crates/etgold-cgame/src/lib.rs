@@ -7,6 +7,7 @@
 pub mod bg_public;
 pub mod classes;
 pub mod engine_api;
+pub mod etgfx;
 pub mod events;
 pub mod interp;
 pub mod items;
