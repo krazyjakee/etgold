@@ -3000,6 +3000,7 @@ dependencies = [
  "etgold-vfs",
  "firewheel",
  "glam 0.33.12",
+ "gltf",
  "image",
  "serde",
  "sha2",

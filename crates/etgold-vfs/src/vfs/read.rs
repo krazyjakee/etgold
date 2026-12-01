@@ -27,8 +27,9 @@ impl Vfs {
 
     /// Read a file's raw bytes from the highest-precedence active layer.
     ///
-    /// When `sv_pure 1` is active, non-pure `.pk3` archives and loose files other than `.cfg`
-    /// configs are ignored; if the file exists only outside the pure pak list,
+    /// When `sv_pure 1` is active, non-pure `.pk3` archives (except client-managed texture
+    /// packs) and loose files other than `.cfg` configs are ignored; if the file exists only
+    /// outside the pure pak list,
     /// [`VfsError::PureViolation`] is returned.
     /// Reading an asset from a `.pk3` records that archive in `referenced_paks`; script, config,
     /// text and levelshot reads do not (ET `FS_FOpenFileReadDir` blacklist).
@@ -143,7 +144,10 @@ impl Vfs {
 
     #[inline]
     fn record_pk3_referenced(&self, pk3: &Pk3Layer, normalized: &str) {
-        if read_references_pak(normalized)
+        // Client-managed texture packs are unknown to servers: reporting them in `cp` would get
+        // the client kicked as unpure.
+        if !pk3.is_client_managed
+            && read_references_pak(normalized)
             && !pk3.referenced.load(Ordering::Acquire)
             && !pk3.referenced.swap(true, Ordering::AcqRel)
             && let Ok(mut pure) = self.pure.write()

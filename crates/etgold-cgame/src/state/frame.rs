@@ -410,6 +410,13 @@ impl CGameRuntime {
             self.events.end_entity_frame();
         }
         let et_events = et_events_base(self.events.profile());
+        // Tank hulls named by mounted-MG `script_mover`s (`density & 4` -> `effect3Time`).
+        let tank_hulls: Vec<i32> = interpolated
+            .iter()
+            .filter(|e| e.e_type == ET_MOVER && e.state.density & 4 != 0)
+            .map(|e| e.state.effect3_time)
+            .filter(|&n| n > 0)
+            .collect();
         self.frame_looping.clear();
         self.frame_triggered_mines.clear();
         self.state.satchel_charge_origin = None;
@@ -451,12 +458,26 @@ impl CGameRuntime {
 
             // Emit spatial looping audio for non-temp entities with `loopSound > 0`
             // (temp-event entities reuse `loopSound` as event metadata, e.g. headshot).
-            if ent.e_type < et_events
-                && ent.state.loop_sound > 0
-                && let Some(sound_path) = self.state.game_sound(ent.state.loop_sound)
+            let (volume, range) = loop_sound_volume_range(ent);
+            let server_loop = (ent.e_type < et_events && ent.state.loop_sound > 0)
+                .then(|| self.state.game_sound(ent.state.loop_sound))
+                .flatten();
+            // A moving tank plays its engine loop even before the map script starts it.
+            let tank_loop = (ent.e_type == ET_MOVER)
+                .then(|| {
+                    self.tank_engine.observe(
+                        ent.number,
+                        tank_hulls.contains(&ent.number),
+                        ent.origin,
+                        server_loop.map(|p| (p, volume)),
+                        time,
+                    )
+                })
+                .flatten();
+            if let Some((sound_path, volume)) =
+                tank_loop.or_else(|| server_loop.map(|p| (p, volume)))
             {
                 push_unique_entity(&mut self.frame_looping, ent.number);
-                let (volume, range) = loop_sound_volume_range(ent);
                 out.audio.push(CGameAudioEvent::Looping {
                     entity_num: ent.number,
                     sound_path: sound_path.to_owned(),

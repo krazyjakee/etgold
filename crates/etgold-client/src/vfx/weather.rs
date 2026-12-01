@@ -19,7 +19,8 @@ use bevy_hanabi::{
 use serde::{Deserialize, Serialize};
 
 pub use atmosphere::{
-    AtmosphereState, detect_map_weather, register_weather_cvars_system, update_atmosphere_system,
+    ATMOSPHERIC_EFFECTS_CVAR, AtmosphereState, atmospheric_effects_scale, detect_map_weather,
+    register_weather_cvars_system, update_atmosphere_system,
 };
 pub use ceiling::{DEFAULT_SKY_CELL_SIZE, SkyCeilingMap, build_weather_ceiling_texture};
 use ceiling::{WeatherClipVolume, compute_weather_clip_volume};

@@ -43,7 +43,9 @@ pub(super) struct Pk3Layer {
     /// (`pak0..pak2`, `mp_bin`).
     pub(super) is_stock_base_pak: bool,
     /// `true` for client-managed PK3 packs mounted via `mount_with_home_etmain_paks`
-    /// (e.g. ETGold's optional HD texture pack), never game mods.
+    /// (e.g. ETGold's optional HD texture pack), never game mods. Only their image entries are
+    /// indexed (see [`is_overlay_image_entry`]), which is what lets them stay active as a
+    /// cosmetic overlay on `sv_pure 1` servers.
     pub(super) is_client_managed: bool,
     /// Contiguous little-endian CRC32 bytes of all non-empty file entries in archive order.
     pub(super) crc_bytes: Vec<u8>,
@@ -114,6 +116,16 @@ fn is_root_module_entry(normalized_entry: &str) -> bool {
             || normalized_entry.starts_with("qagame_mp_"))
 }
 
+/// Returns `true` if `normalized_entry` is an image a client-managed texture pack may supply.
+#[inline]
+fn is_overlay_image_entry(normalized_entry: &str) -> bool {
+    normalized_entry
+        .rsplit_once('.')
+        .is_some_and(|(stem, ext)| {
+            !stem.is_empty() && matches!(ext, "tga" | "jpg" | "jpeg" | "png" | "dds" | "webp")
+        })
+}
+
 pub(super) fn index_pk3(
     path: &Path,
     game_dir: &str,
@@ -171,6 +183,13 @@ pub(super) fn index_pk3(
         };
 
         match normalize_vfs_path(&raw_name) {
+            Ok(normalized) if is_client_managed && !is_overlay_image_entry(&normalized) => {
+                tracing::debug!(
+                    archive = %path.display(),
+                    entry = %normalized,
+                    "skipping non-image entry in client-managed texture pack"
+                );
+            }
             Ok(normalized) => {
                 if is_direct_map_bsp(&normalized) {
                     has_map_bsp = true;

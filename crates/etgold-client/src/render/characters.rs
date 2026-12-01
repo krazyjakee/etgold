@@ -25,6 +25,7 @@ use tracing::{debug, warn};
 
 use super::models::evaluated_mesh_to_bevy_mesh;
 use super::ragdoll::RagdollSlot;
+use super::seasonal_hat::{PropHandles, SeasonalHatPiece};
 
 mod animate;
 mod budget;
@@ -88,6 +89,8 @@ pub struct CharacterCache {
     static_md3_meshes: HashMap<usize, Vec<(usize, Handle<Mesh>)>>,
     /// Address of the VFS the cached characters were loaded from (`0` = none yet).
     vfs_id: usize,
+    /// Santa hat replacing every `ACC_HAT` while seasonal model swaps are on (#22).
+    seasonal_hat: Option<PropHandles>,
 }
 
 impl CharacterCache {
@@ -108,6 +111,7 @@ impl CharacterCache {
             skeletons: self.skeletons.clone(),
             static_md3_meshes: HashMap::new(),
             vfs_id: self.vfs_id,
+            seasonal_hat: self.seasonal_hat.clone(),
         }
     }
 
@@ -211,6 +215,17 @@ impl CharacterCache {
             }
             out
         })
+    }
+
+    /// Santa hat drawn in place of every `ACC_HAT` by newly spawned characters (#22).
+    #[must_use]
+    pub const fn seasonal_hat(&self) -> Option<&PropHandles> {
+        self.seasonal_hat.as_ref()
+    }
+
+    /// Sets (or clears) the Santa hat used by characters spawned from now on.
+    pub fn set_seasonal_hat(&mut self, hat: Option<PropHandles>) {
+        self.seasonal_hat = hat;
     }
 
     /// Forget every cached character and static accessory mesh (e.g. after a VFS / mod change).
@@ -526,6 +541,8 @@ pub struct CharacterRig {
     pub weapon_slot2: Entity,
     /// Drawn with the `.char`'s `undressedCorpseModel` (a corpse stripped of its uniform).
     pub undressed: bool,
+    /// The Santa hat worn instead of the `ACC_HAT` (#22); a headshot knocks this one off.
+    pub seasonal_hat: Option<SeasonalHatPiece>,
     surfaces: Vec<RigSurface>,
     attachments: Vec<RigAttachment>,
     /// `EF_HEADSHOT` state the hat / rank attachments were last shown for.

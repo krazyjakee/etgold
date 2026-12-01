@@ -236,6 +236,13 @@ pub enum VfxKind {
     /// `EV_WATER_CLEAR`). `origin` is the player origin; `scale` is `1.0` when the feet leave
     /// the water and `0.5` when the head comes back up.
     WaterExit,
+    /// A player picked up a health item (`EV_ITEM_PICKUP*` of an `item_health*` / `IT_HEALTH`
+    /// item, including Medic packs). `origin` is the player's origin. Stock ET draws nothing
+    /// for this; the client's seasonal themes hang their pickup bursts on it.
+    HealthPickup,
+    /// A player picked up ammo (`IT_AMMO`, or a Field Ops `weapon_magicammo` pack). `origin` is
+    /// the player's origin. Stock ET draws nothing for this.
+    AmmoPickup,
 }
 
 /// Particle / VFX spawn command emitted by `cgame` (native Z-up space).

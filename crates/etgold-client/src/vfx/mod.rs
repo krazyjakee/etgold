@@ -17,6 +17,7 @@ pub mod particle_lighting;
 pub mod particles;
 pub mod pyro_smoke;
 pub mod routing;
+pub mod seasonal;
 pub mod smoke;
 pub mod soft_particles;
 pub mod sprites;
@@ -297,6 +298,7 @@ impl Plugin for EtVfxPlugin {
             app.add_plugins(HanabiPlugin);
         }
         app.add_plugins(soft_particles::SoftParticleDepthPlugin)
+            .add_plugins(seasonal::SeasonalPlugin)
             .add_plugins(ExtractResourcePlugin::<HanabiTextureBindGeneration>::default());
 
         app.init_resource::<HanabiTextureBindGeneration>()
