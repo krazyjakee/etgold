@@ -657,15 +657,16 @@ pub fn mds_parts_q3(
     parts
 }
 
-/// Debug placeholder (a small magenta cube) for models that failed to load: the single shared
-/// [`ModelMaterialCache::placeholder`] when the context carries the cache (#206).
+/// The "ERROR" marker quad + material for models that failed to load (#27): the single shared
+/// [`ModelMaterialCache::placeholder`] when the context carries the cache (#206). Spawn it with
+/// [`super::missing_model::spawn_missing_model_marker`].
 pub fn missing_model_placeholder(
     ctx: &mut Q3ModelAssetCtx<'_>,
 ) -> (Handle<Mesh>, Handle<StandardMaterial>) {
     if let Some(cache) = ctx.material_cache.as_deref_mut() {
-        return cache.placeholder(ctx.meshes, ctx.materials);
+        return cache.placeholder(ctx.meshes, ctx.materials, ctx.images);
     }
-    ModelMaterialCache::default().placeholder(ctx.meshes, ctx.materials)
+    ModelMaterialCache::default().placeholder(ctx.meshes, ctx.materials, ctx.images)
 }
 
 /// Bevy rotation for an ET basis (`[forward, left, up]` columns, Z-up model space).

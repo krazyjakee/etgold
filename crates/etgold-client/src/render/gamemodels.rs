@@ -13,7 +13,7 @@ use bevy::prelude::*;
 use etgold_bsp::{BspEntity, BspMap};
 use etgold_models::lod::DEFAULT_LOD_SCALE;
 use etgold_models::{Md3LodSet, angles_to_axis, compute_lod_at_depth};
-use tracing::debug;
+use tracing::{debug, warn};
 
 use super::bsp_loader::{
     LoadedMapAssets, MapVfsResource, PvsCluster, TextureCache, all_scene_layers,
@@ -27,9 +27,10 @@ use super::lighting::{
 use super::material::{
     LightgridVariantKey, ModelMaterialCache, Q3EnhancedMaterial, Q3MaterialAnimations,
 };
+use super::missing_model::{MARKER_WIDTH, spawn_missing_model_marker};
 use super::models::{
     ModelMaterial, Q3ModelAssetCtx, et_axis_to_bevy_rotation, et_scale_to_bevy, md3_parts_q3,
-    missing_model_placeholder, tag_model_deform_entity,
+    tag_model_deform_entity,
 };
 use super::presets::RenderSettings;
 use super::sky::SkyPortalCamera;
@@ -265,20 +266,24 @@ pub struct MiscGameModel {
 /// Shared per-path LOD parts (built once per map).
 pub type LodParts = Arc<(Vec<Vec<(Handle<Mesh>, ModelMaterial)>>, Arc<Md3LodSet>)>;
 
+/// LOD parts of a loaded model. Always `Some`: a model that loaded but has no drawable surface
+/// (every surface `nodraw`) spawns nothing, while `None` from [`load_lod_parts_with_skin`] means
+/// the model itself failed to load and gets the "ERROR" marker (#27).
 fn build_lod_parts_with_skin(
     set: Arc<Md3LodSet>,
     skin: Option<&etgold_models::SkinMapping>,
     ctx: &mut Q3ModelAssetCtx<'_>,
 ) -> Option<LodParts> {
-    let parts: Vec<_> = set
+    let mut parts: Vec<_> = set
         .lods
         .iter()
         .map(|m| md3_parts_q3(m, 0, skin, ctx))
         .collect();
-    parts
-        .first()
-        .is_some_and(|p| !p.is_empty())
-        .then(|| Arc::new((parts, set)))
+    // A LOD without drawable surfaces would make the model vanish at that distance.
+    if let Some(empty) = parts.iter().skip(1).position(Vec::is_empty) {
+        parts.truncate(empty + 1);
+    }
+    Some(Arc::new((parts, set)))
 }
 
 fn build_lod_parts(set: Arc<Md3LodSet>, ctx: &mut Q3ModelAssetCtx<'_>) -> Option<LodParts> {
@@ -292,7 +297,7 @@ fn load_lod_parts_with_skin(
 ) -> Option<LodParts> {
     let vfs = ctx.vfs?;
     let set = Md3LodSet::load_from_vfs(vfs, path)
-        .map_err(|err| debug!(path, %err, "failed to load model"))
+        .map_err(|err| warn!(path, %err, "failed to load map model"))
         .ok()?;
     let skin = skin_path
         .and_then(|sp| vfs.read_string(sp).ok())
@@ -300,8 +305,8 @@ fn load_lod_parts_with_skin(
     build_lod_parts_with_skin(Arc::new(set), skin.as_ref(), ctx)
 }
 
-/// Spawn a (possibly multi-LOD) `.md3`/`.mdc` model root at `transform`; missing models get a
-/// magenta debug placeholder. `scale` is the ET-space model scale used for the LOD radius.
+/// Spawn a (possibly multi-LOD) `.md3`/`.mdc` model root at `transform`; models that fail to
+/// load get the "ERROR" marker (#27). `scale` is the ET-space model scale used for the LOD radius.
 /// When `lightgrid_tint` is provided, each lit surface starts on the shared
 /// [`ModelMaterialCache`] flat lightgrid variant (#206) and also carries [`LightgridTemplate`]
 /// under a root [`LightgridLit`] so `update_dynamic_lightgrid_system` switches props live
@@ -462,14 +467,9 @@ fn spawn_md3_lod_model_inner(
             }
         }
         None => {
-            let (mesh, material) = missing_model_placeholder(ctx);
-            commands.spawn((
-                Mesh3d(mesh),
-                MeshMaterial3d(material),
-                Transform::IDENTITY,
-                RenderLayers::layer(0),
-                ChildOf(root),
-            ));
+            let marker =
+                spawn_missing_model_marker(commands, ctx, root, Transform::IDENTITY, MARKER_WIDTH);
+            commands.entity(marker).insert(RenderLayers::layer(0));
         }
     }
     root
