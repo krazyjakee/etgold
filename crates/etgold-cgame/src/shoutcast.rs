@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 
 use etgold_cvar::strip_colors;
 use etgold_net::PlayerState;
+use etgold_physics::STAT_HEALTH;
 
 use crate::classes::{PlayerClass, SkillCategory, Team};
 use crate::objectives::{PlayerInfo, TeamInfoEntry};
@@ -19,8 +20,6 @@ pub const SHOUTCAST_MAX_PLAYERS: usize = 6;
 pub const SHOUTCAST_FOLLOW_SLOTS: usize = SHOUTCAST_MAX_PLAYERS * 2;
 /// `DEFAULT_HEALTH`.
 pub const DEFAULT_HEALTH: i32 = 100;
-/// `STAT_HEALTH`.
-const STAT_HEALTH: usize = 0;
 
 /// Shoutcaster cvars `(name, ET:Legacy default)` (all `CVAR_ARCHIVE`).
 pub const SHOUTCAST_CVARS: &[(&str, &str)] = &[

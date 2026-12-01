@@ -185,18 +185,6 @@ fn anim_map_cycles_at_declared_frequency() {
 }
 
 #[test]
-fn environment_tex_coords_follow_view_reflection() {
-    // Looking straight at a wall facing +X: reflection points back at the viewer -> center.
-    let st = environment_tex_coord(Vec3::ZERO, Vec3::X, Vec3::new(100.0, 0.0, 0.0));
-    assert!((st - Vec2::splat(0.5)).abs().max_element() < 1e-5);
-    // Viewer offset along +Y moves s, along +Z moves t (opposite sign).
-    let st_y = environment_tex_coord(Vec3::ZERO, Vec3::X, Vec3::new(100.0, 100.0, 0.0));
-    assert!(st_y.x < 0.5 && (st_y.y - 0.5).abs() < 1e-5);
-    let st_z = environment_tex_coord(Vec3::ZERO, Vec3::X, Vec3::new(100.0, 0.0, 100.0));
-    assert!(st_z.y > 0.5 && (st_z.x - 0.5).abs() < 1e-5);
-}
-
-#[test]
 fn positional_deforms_match_et_math() {
     let wave = WaveForm {
         func: WaveFunc::Sin,

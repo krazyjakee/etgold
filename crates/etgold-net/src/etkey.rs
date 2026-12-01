@@ -1,4 +1,4 @@
-//! `etkey` persistence and ET-compatible `cl_guid` derivation (issue #58).
+//! `etkey` persistence and ET-compatible `cl_guid` derivation.
 //!
 //! Mirrors ET:Legacy `CL_GenerateETKey` / `CL_UpdateGUID` (`client/cl_main.c`) and
 //! `Com_MD5FileETCompat` (`qcommon/md5.c`): the 28-byte `etkey` lives at

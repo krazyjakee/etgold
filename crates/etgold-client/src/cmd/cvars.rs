@@ -1,10 +1,10 @@
 //! Cvar utility commands from ET:Legacy `src/qcommon/cvar.c` and `cgame/cg_consolecmds.c`:
 //! `toggle`, `cycle`, `+vstr`/`-vstr`, `unset`, `cvar_restart`, `cvar_trim`, `print`, `cvarlist`.
 
-use etgold_cvar::{CmdArgs, Cvar, CvarError, CvarFlags};
+use etgold_cvar::{CmdArgs, Cvar, CvarError, CvarFlags, atoi};
 
 use super::complete::complete_cvar_name;
-use super::exec::{CmdContext, atoi, print_cvar};
+use super::exec::{CmdContext, print_cvar};
 use super::registry::CommandRegistry;
 
 /// Cvars kept across `cvar_restart`: they locate the install and the homepath, which ET
@@ -141,10 +141,10 @@ fn cmd_cycle(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
     }
     let name = args.argv(1);
     let old = ctx.cvars.get_f32(name).unwrap_or(0.0) as i64;
-    let start = atoi(args.argv(2));
-    let end = atoi(args.argv(3));
+    let start = i64::from(atoi(args.argv(2)));
+    let end = i64::from(atoi(args.argv(3)));
     let mut step = if args.argc() == 5 {
-        atoi(args.argv(4)).abs()
+        i64::from(atoi(args.argv(4))).abs()
     } else {
         1
     };
@@ -246,8 +246,7 @@ fn cmd_print(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
 }
 
 /// `Cvar_List_f` flag columns: `S s U R I A L C P T ? N`.
-#[must_use]
-pub fn flag_columns(flags: CvarFlags) -> String {
+fn flag_columns(flags: CvarFlags) -> String {
     [
         (CvarFlags::SERVERINFO, 'S'),
         (CvarFlags::SYSTEMINFO, 's'),

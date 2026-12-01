@@ -311,7 +311,7 @@ mod tests {
 
     #[test]
     fn vanilla_etmain_item_indices_follow_260b_order() {
-        // #235: `ET_ITEM` modelindex values sent by a 2.60b server.
+        // `ET_ITEM` modelindex values sent by a 2.60b server.
         let vanilla = |i| item_by_index_for(i, false).unwrap();
         assert!(item_by_index_for(0, false).is_none());
         assert!(item_by_index_for(ITEM_MAX_ITEMS_ETMAIN as i32, false).is_none());

@@ -1,5 +1,5 @@
 //! In-game chat channels, location tags, `cg_teamChatsOnly` and name-mention highlighting
-//! (Issue #91; ET:Legacy `cg_servercmds.c` `chat` / `tchat`, `CG_AddChatMention`,
+//! (ET:Legacy `cg_servercmds.c` `chat` / `tchat`, `CG_AddChatMention`,
 //! `CG_BuildLocationString`, `BG_GetLocationString`).
 //!
 //! The bridge formats incoming `chat` / `tchat` lines with [`format_chat_line`]; the HUD draws
@@ -164,51 +164,6 @@ pub const fn hidden_by_team_chats_only(
     spectator: bool,
 ) -> bool {
     team_chats_only && !spectator && matches!(channel, ChatChannel::Global)
-}
-
-/// Command-map grid of a map (`BG_InitLocations`): `world_mins` is the top-left corner
-/// (`mapcoordsmins`, larger `y`), `world_maxs` the bottom-right.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct LocationGrid {
-    start: [f32; 2],
-    step: [f32; 2],
-}
-
-impl LocationGrid {
-    /// `BG_InitLocations(world_mins, world_maxs)`.
-    #[must_use]
-    pub fn new(world_mins: [f32; 2], world_maxs: [f32; 2]) -> Self {
-        let span = [world_maxs[0] - world_mins[0], world_mins[1] - world_maxs[1]];
-        let step = span.map(|s| {
-            let mut step = 1200.0_f32;
-            while s / step < 7.0 && step > 50.0 {
-                step -= 50.0;
-            }
-            step
-        });
-        let frac = |i: usize| {
-            let cells = span[i] / step[i];
-            (cells - cells.trunc()) * step[i]
-        };
-        Self {
-            start: [world_mins[0] + 0.5 * frac(0), world_mins[1] - 0.5 * frac(1)],
-            step,
-        }
-    }
-
-    /// Grid from a BSP world bounding box (`(min x, min y)` .. `(max x, max y)`).
-    #[must_use]
-    pub fn from_bounds(mins: [f32; 2], maxs: [f32; 2]) -> Self {
-        Self::new([mins[0], maxs[1]], [maxs[0], mins[1]])
-    }
-
-    /// `BG_GetLocationString`: `"<column letter>,<row>"`.
-    #[must_use]
-    pub fn location(&self, x: f32, y: f32) -> String {
-        let col = (((x - self.start[0]) / self.step[0]) as i32).clamp(0, 25);
-        let row = (((self.start[1] - y) / self.step[1]) as i32).max(0);
-        format!("{},{row}", char::from(b'A' + col as u8))
-    }
 }
 
 /// Longest chat line the prompt accepts (characters).
@@ -390,20 +345,6 @@ mod tests {
             false,
             false
         ));
-    }
-
-    #[test]
-    fn location_grid_matches_bg_get_location_string() {
-        // 8400 x 8400 map: 7 cells of 1200 units, no remainder.
-        let grid = LocationGrid::new([-4200.0, 4200.0], [4200.0, -4200.0]);
-        assert_eq!(grid.location(-4100.0, 4100.0), "A,0");
-        assert_eq!(
-            grid.location(-4200.0 + 1200.0 * 2.5, 4200.0 - 1200.0 * 3.5),
-            "C,3"
-        );
-        assert_eq!(grid.location(-9999.0, 9999.0), "A,0");
-        let same = LocationGrid::from_bounds([-4200.0, -4200.0], [4200.0, 4200.0]);
-        assert_eq!(same, grid);
     }
 
     #[test]

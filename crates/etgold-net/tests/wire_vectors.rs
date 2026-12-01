@@ -1,4 +1,4 @@
-//! Bit-exact Wolfenstein: Enemy Territory / ET:Legacy wire vectors (issue #186).
+//! Bit-exact Wolfenstein: Enemy Territory / ET:Legacy wire vectors.
 //!
 //! Every byte string below is a *reference* encoding derived from the ET:Legacy C sources at
 //! commit `9a1318e` (`src/qcommon/huffman.c`, `src/qcommon/msg.c`, `src/client/cl_net_chan.c`,

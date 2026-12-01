@@ -814,7 +814,7 @@ fn parses_all_pak0_shaders_when_local_etlegacy_present() {
         .expect("textures/siwa_skyboxes_sd/sd_siwa missing");
     assert!(siwa_sky.sky_fog.is_some());
 
-    // Every stock script parses without a single WARN (issue #40).
+    // Every stock script parses without a single WARN.
     let mut warned = HashSet::new();
     for path in vfs
         .list_files("scripts", Some("shader"))

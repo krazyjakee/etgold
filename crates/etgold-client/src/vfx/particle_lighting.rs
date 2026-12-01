@@ -1,7 +1,7 @@
 //! Visual Lab per-emitter particle lighting (`#307`, `r_expParticleLighting`).
 //!
 //! Modulates GPU smoke, dust, debris, and explosion-smoke RGB (never alpha) from:
-//! 1. Local BSP volumetric lightgrid ambient + directed illumination (`sample_lightgrid_bevy`),
+//! 1. Local BSP volumetric lightgrid ambient + directed illumination (`BspMap::sample_lightgrid`),
 //!    with a safe neutral fallback on custom maps lacking a lightgrid or with zeroed cells.
 //! 2. Map directional sun rim/wrap tint (`q3map_sun`) modulated by local lightgrid brightness so
 //!    sunlit outdoor plumes warm up while dark indoor bunkers remain grounded and dim.

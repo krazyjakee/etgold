@@ -334,12 +334,12 @@ pub fn apply_output_device(
     if last.is_some() && !cvars.is_changed() {
         return;
     }
-    let wanted = cvars.0.get_str("s_device").unwrap_or("").trim().to_owned();
-    if last.as_deref() == Some(wanted.as_str()) {
+    let wanted = cvars.0.get_str("s_device").unwrap_or("").trim();
+    if last.as_deref() == Some(wanted) {
         return;
     }
     let first = last.is_none();
-    *last = Some(wanted.clone());
+    *last = Some(wanted.to_owned());
     let Some(mut config) = config else { return };
     if wanted.is_empty() {
         if !first && config.0.output.device_id.is_some() {
@@ -349,10 +349,10 @@ pub fn apply_output_device(
     }
     let devices = default_host_enumerator().output_devices();
     let found = devices.into_iter().find(|d| {
-        d.id.to_string().eq_ignore_ascii_case(&wanted)
+        d.id.to_string().eq_ignore_ascii_case(wanted)
             || d.name
                 .as_deref()
-                .is_some_and(|n| n.eq_ignore_ascii_case(&wanted))
+                .is_some_and(|n| n.eq_ignore_ascii_case(wanted))
     });
     match found {
         Some(d) => {

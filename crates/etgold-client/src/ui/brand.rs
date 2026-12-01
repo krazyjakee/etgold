@@ -1,4 +1,4 @@
-//! ETGold brand identity assets, runtime window icon, and pre-VFS startup backdrop (#138).
+//! ETGold brand identity assets, runtime window icon, and pre-VFS startup backdrop.
 
 use bevy::prelude::*;
 use bevy::window::{PrimaryWindow, WindowResizeConstraints};

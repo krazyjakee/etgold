@@ -2,23 +2,32 @@
 //! `wm_quickmessageAlt.menu` and the fireteam variants: letter (or Alt digit) hotkeys walk the
 //! menus and `exec` lines such as `VoiceTeamChat PathCleared`, which send `vsay_team`.
 //!
+//! The open menu is drawn as a radial wheel in the centre of the screen. While it is up the
+//! mouse (or the gamepad's right stick) steers a wheel pointer instead of the view, and a click
+//! picks the highlighted sector: at most two clicks reach any message, as nested menus such as
+//! `More Globals` are folded into their parent ring ([`QuickMessageMenu::sectors`]). Every
+//! sector also has exactly one hotkey, shown as a keycap, so two key taps do the same: the
+//! stock letters (or Alt digits) wherever they are free, a spare key for folded items.
+//!
 //! Replaces the `mp_QuickMessage` command (`CG_QuickMessage_f`), honouring `cg_quickMessageAlt`.
 
 use std::collections::HashMap;
 
 use bevy::input::InputSystems;
 use bevy::prelude::*;
-use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
+use bevy_egui::EguiPrimaryContextPass;
 use etgold_cvar::CmdArgs;
 
 use crate::audio::AudioVfs;
-use crate::cmd::{CmdContext, CommandRegistry, LocalCommandEvent};
-use crate::input::{BindKeyInput, ConsoleCommandEvent, InputSets};
-use crate::ui::ingame_menu::IngameMenuState;
-use crate::ui::state::{CvarStore, HudViewModel};
-use crate::ui::theme::{egui_colors, et_compact_titlebar, et_ingame_frame};
-use crate::ui::virtual_screen::{HAnchor, VAnchor, VRect, VirtualScreen};
-use crate::ui::{UiOverlays, UiScreen};
+use crate::cmd::{CmdContext, CmdSystems, CommandRegistry, LocalCommandEvent};
+use crate::input::InputSets;
+use crate::ui::UiScreen;
+
+mod input;
+mod wheel;
+
+use input::{quick_message_input, quick_message_pointer_system};
+use wheel::render_quick_message_menu;
 
 /// Stock quick-message menu files.
 pub const QUICK_MESSAGE_MENU_FILES: [&str; 4] = [
@@ -33,6 +42,22 @@ const DEFAULT_MENUS: &str = include_str!("quickmessage_default.menu");
 
 /// Internal dispatch token carrying the menu to open.
 const OPEN_TOKEN: &str = "qm_open";
+
+/// Most sectors one wheel ring shows. A sub-menu whose messages fit is folded into a single
+/// ring; items past the cap stay reachable by hotkey only.
+pub const WHEEL_MAX_SECTORS: usize = 16;
+
+/// Deepest menu nesting folded into one ring (also the cycle guard for `open` loops).
+const WHEEL_FOLD_DEPTH: usize = 4;
+
+/// Wheel pointer travel from the hub centre to the rim, in mouse counts.
+pub const WHEEL_POINTER_RANGE: f32 = 180.0;
+
+/// Hub radius as a fraction of the wheel radius: a pointer inside it highlights no sector.
+pub const WHEEL_HUB_RATIO: f32 = 0.36;
+
+/// Right-stick deflection that steers the wheel pointer.
+const WHEEL_STICK_THRESHOLD: f32 = 0.35;
 
 /// One `execKey` action.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,6 +92,85 @@ pub struct QmMenu {
     pub name: String,
     /// Items in order.
     pub items: Vec<QmItem>,
+}
+
+/// One clickable sector of the wheel ([`QuickMessageMenu::sectors`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WheelSector {
+    /// Item text without its `"S. "` hotkey prefix.
+    pub label: String,
+    /// The one hotkey (lowercase) that picks the sector, unique within its ring: the item's own
+    /// key, or a spare one when a folded item's key was already taken. Empty when none is left.
+    pub key: String,
+    /// Item indices walked from the open menu ([`QuickMessageMenu::activate_path`]).
+    pub path: Vec<usize>,
+    /// Opens another ring instead of sending a message.
+    pub submenu: bool,
+    /// Whether it can be invoked (team items are disabled for spectators).
+    pub enabled: bool,
+}
+
+/// Item text without the leading hotkey (`"S. Statements"` -> `"Statements"`).
+fn item_label(item: &QmItem) -> &str {
+    let text = item.text.trim();
+    match text.split_once('.') {
+        Some((head, rest)) if head.trim().eq_ignore_ascii_case(&item.key) => rest.trim(),
+        _ => text,
+    }
+}
+
+/// Gives every sector of a ring its own hotkey. Items of the open menu keep theirs; folded
+/// items keep theirs when it is still free and otherwise take the next free digit (for a
+/// digit key, `cg_quickMessageAlt`), a letter of their label, or any spare letter / digit.
+fn assign_sector_keys(sectors: &mut [WheelSector]) {
+    const DIGITS: &str = "1234567890";
+    let mut used: Vec<String> = Vec::new();
+    let mut pending = Vec::new();
+    for (index, sector) in sectors.iter().enumerate() {
+        if sector.path.len() == 1 && !sector.key.is_empty() && !used.contains(&sector.key) {
+            used.push(sector.key.clone());
+        } else {
+            pending.push(index);
+        }
+    }
+    for index in pending {
+        let own = std::mem::take(&mut sectors[index].key);
+        let wants_digit = !own.is_empty() && own.chars().all(|c| c.is_ascii_digit());
+        let label = sectors[index].label.to_ascii_lowercase();
+        let key = std::iter::once(own.clone())
+            .chain(DIGITS.chars().filter(|_| wants_digit).map(String::from))
+            .chain(
+                label
+                    .chars()
+                    .filter(char::is_ascii_alphanumeric)
+                    .map(String::from),
+            )
+            .chain(('a'..='z').map(String::from))
+            .chain(DIGITS.chars().map(String::from))
+            .find(|key| !key.is_empty() && !used.contains(key))
+            .unwrap_or_default();
+        if !key.is_empty() {
+            used.push(key.clone());
+        }
+        sectors[index].key = key;
+    }
+}
+
+/// The sector under the wheel pointer: sector `0` is centred straight up and the rest follow
+/// clockwise. `None` inside the hub or for an empty ring.
+#[must_use]
+pub fn wheel_hover(pointer: Vec2, sectors: usize) -> Option<usize> {
+    if sectors == 0
+        || !pointer.is_finite()
+        || pointer.length() < WHEEL_POINTER_RANGE * WHEEL_HUB_RATIO
+    {
+        return None;
+    }
+    let step = std::f32::consts::TAU / sectors as f32;
+    // Screen space (`+y` down): 0 is up, growing clockwise.
+    let angle = pointer.x.atan2(-pointer.y);
+    let index = ((angle + step * 0.5).rem_euclid(std::f32::consts::TAU) / step) as usize;
+    Some(index.min(sectors - 1))
 }
 
 fn first_quoted(s: &str) -> Option<(&str, usize)> {
@@ -149,6 +253,17 @@ pub struct QuickMessageMenu {
     /// hotkeys ignored), as the team / fireteam voice commands refuse spectators
     /// (`CG_TeamVoiceChat_f`: "Can't team voice chat as a spectator.").
     pub spectator: bool,
+    /// Menu the wheel was opened on (lowercase name); `back` returns to it.
+    pub root: Option<String>,
+    /// Sub-menus entered since the wheel was opened.
+    pub steps: u8,
+    /// Label of the item that opened the current sub-menu (the hub caption).
+    pub title: Option<String>,
+    /// Wheel pointer offset from the hub centre in mouse counts (`+y` down), at most
+    /// [`WHEEL_POINTER_RANGE`] long.
+    pub pointer: Vec2,
+    /// The gamepad stick placed [`Self::pointer`]; releasing the stick re-centres it.
+    pub stick_steered: bool,
 }
 
 impl QuickMessageMenu {
@@ -159,8 +274,17 @@ impl QuickMessageMenu {
         }
     }
 
-    /// Opens `name` (falls back to `wm_quickmessage` when that menu is missing).
+    /// Opens `name` as the wheel's root menu (falls back to `wm_quickmessage` when that menu is
+    /// missing).
     pub fn open_menu(&mut self, name: &str) {
+        self.set_open(name);
+        self.root = self.open.clone();
+        self.steps = 0;
+        self.title = None;
+        self.center_pointer();
+    }
+
+    fn set_open(&mut self, name: &str) {
         let key = name.to_ascii_lowercase();
         self.open = if self.menus.contains_key(&key) {
             Some(key)
@@ -169,6 +293,19 @@ impl QuickMessageMenu {
         } else {
             None
         };
+    }
+
+    fn center_pointer(&mut self) {
+        self.pointer = Vec2::ZERO;
+        self.stick_steered = false;
+    }
+
+    /// Steps back to the menu the wheel was opened on, or closes the wheel when already there.
+    pub fn back(&mut self) {
+        match self.root.clone() {
+            Some(root) if self.steps > 0 && self.open.is_some() => self.open_menu(&root),
+            _ => self.open = None,
+        }
     }
 
     /// Adds generated menus (the cgame-drawn fireteam menus) and opens `name`.
@@ -189,19 +326,42 @@ impl QuickMessageMenu {
         !(item.team && self.spectator)
     }
 
-    /// Handles a hotkey: returns the commands to execute, or `None` if no item matched.
+    /// Handles a hotkey: returns the commands to execute, or `None` if nothing matched. The key
+    /// picks the wheel sector showing it; items past the ring's cap answer to their own key.
     pub fn press(&mut self, key: &str) -> Option<Vec<String>> {
-        let item = self
+        let sectors = self.sectors();
+        if let Some(sector) = sectors.iter().find(|s| s.key.eq_ignore_ascii_case(key)) {
+            return if sector.enabled {
+                self.activate_path(&sector.path)
+            } else {
+                None
+            };
+        }
+        let index = self
             .current()?
             .items
             .iter()
-            .find(|i| i.key.eq_ignore_ascii_case(key) && self.item_enabled(i))?
-            .clone();
+            .position(|i| i.key.eq_ignore_ascii_case(key) && self.item_enabled(i))?;
+        self.activate(index)
+    }
+
+    /// Runs item `index` of the open menu: returns the commands to execute, or `None` when
+    /// there is no such item or it is disabled.
+    pub fn activate(&mut self, index: usize) -> Option<Vec<String>> {
+        let item = self.current()?.items.get(index)?.clone();
+        if !self.item_enabled(&item) {
+            return None;
+        }
         let mut execs = Vec::new();
-        for action in item.actions {
+        for action in &item.actions {
             match action {
-                QmAction::Exec(cmd) => execs.push(cmd),
-                QmAction::Open(name) => self.open_menu(&name),
+                QmAction::Exec(cmd) => execs.push(cmd.clone()),
+                QmAction::Open(name) => {
+                    self.set_open(name);
+                    self.steps = self.steps.saturating_add(1);
+                    self.title = Some(item_label(&item).to_owned());
+                    self.center_pointer();
+                }
                 QmAction::Close(name) => {
                     if self.open.as_deref() == Some(name.to_ascii_lowercase().as_str()) {
                         self.open = None;
@@ -211,6 +371,123 @@ impl QuickMessageMenu {
             }
         }
         Some(execs)
+    }
+
+    /// Runs a wheel sector's [`WheelSector::path`]: every item index in turn, each in the menu
+    /// the previous one opened. Returns the commands to execute, or `None` when a step failed.
+    pub fn activate_path(&mut self, path: &[usize]) -> Option<Vec<String>> {
+        let mut execs = Vec::new();
+        for &index in path {
+            execs.extend(self.activate(index)?);
+        }
+        Some(execs)
+    }
+
+    /// The non-empty menu `item` opens, unless it is already being folded (`visiting`).
+    fn submenu_of(&self, item: &QmItem, visiting: &[String]) -> Option<(String, &QmMenu)> {
+        if visiting.len() >= WHEEL_FOLD_DEPTH {
+            return None;
+        }
+        let name = item.actions.iter().rev().find_map(|action| match action {
+            QmAction::Open(name) => Some(name.to_ascii_lowercase()),
+            _ => None,
+        })?;
+        if visiting.contains(&name) {
+            return None;
+        }
+        let menu = self.menus.get(&name).filter(|m| !m.items.is_empty())?;
+        Some((name, menu))
+    }
+
+    /// Messages under `menu` with every nested menu folded in, counted up to just past
+    /// [`WHEEL_MAX_SECTORS`].
+    fn folded_len(&self, menu: &QmMenu, visiting: &mut Vec<String>) -> usize {
+        let mut len = 0usize;
+        for item in &menu.items {
+            len += match self.submenu_of(item, visiting) {
+                Some((name, sub)) => {
+                    visiting.push(name);
+                    let nested = self.folded_len(sub, visiting);
+                    visiting.pop();
+                    nested.max(1)
+                }
+                None => 1,
+            };
+            if len > WHEEL_MAX_SECTORS {
+                break;
+            }
+        }
+        len
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn collect_sectors(
+        &self,
+        menu: &QmMenu,
+        keep_submenus: bool,
+        enabled: bool,
+        path: &mut Vec<usize>,
+        visiting: &mut Vec<String>,
+        out: &mut Vec<WheelSector>,
+    ) {
+        for (index, item) in menu.items.iter().enumerate() {
+            if out.len() >= WHEEL_MAX_SECTORS {
+                return;
+            }
+            let enabled = enabled && self.item_enabled(item);
+            path.push(index);
+            let sub = self.submenu_of(item, visiting);
+            // A sub-menu stays one sector when a click is left to spend inside it and its
+            // messages fit a single ring; otherwise its items join this ring.
+            let fold = match &sub {
+                Some((name, sub)) => {
+                    visiting.push(name.clone());
+                    let fits = keep_submenus && self.folded_len(sub, visiting) <= WHEEL_MAX_SECTORS;
+                    if !fits {
+                        self.collect_sectors(sub, keep_submenus, enabled, path, visiting, out);
+                    }
+                    visiting.pop();
+                    !fits
+                }
+                None => false,
+            };
+            if !fold {
+                out.push(WheelSector {
+                    label: item_label(item).to_owned(),
+                    key: item.key.to_ascii_lowercase(),
+                    path: path.clone(),
+                    submenu: sub.is_some(),
+                    enabled,
+                });
+            }
+            path.pop();
+        }
+    }
+
+    /// The wheel ring for the open menu, first sector at the top and the rest clockwise.
+    ///
+    /// Any message is at most two clicks away: on the root ring a sub-menu is one sector as long
+    /// as all its messages (nested menus included) fit a single ring, and is otherwise replaced
+    /// by its own items; one click in, every nested menu is folded into the ring. Each sector
+    /// has one hotkey of its own, so two key taps work the same way. At most
+    /// [`WHEEL_MAX_SECTORS`] sectors are returned.
+    #[must_use]
+    pub fn sectors(&self) -> Vec<WheelSector> {
+        let mut out = Vec::new();
+        let Some(menu) = self.current() else {
+            return out;
+        };
+        let mut visiting = vec![menu.name.to_ascii_lowercase()];
+        self.collect_sectors(
+            menu,
+            self.steps == 0,
+            true,
+            &mut Vec::new(),
+            &mut visiting,
+            &mut out,
+        );
+        assign_sector_keys(&mut out);
+        out
     }
 }
 
@@ -293,173 +570,6 @@ fn sync_quick_message_team_system(
     }
 }
 
-fn key_name(code: KeyCode) -> Option<char> {
-    use KeyCode as K;
-    const LETTERS: [KeyCode; 26] = [
-        K::KeyA,
-        K::KeyB,
-        K::KeyC,
-        K::KeyD,
-        K::KeyE,
-        K::KeyF,
-        K::KeyG,
-        K::KeyH,
-        K::KeyI,
-        K::KeyJ,
-        K::KeyK,
-        K::KeyL,
-        K::KeyM,
-        K::KeyN,
-        K::KeyO,
-        K::KeyP,
-        K::KeyQ,
-        K::KeyR,
-        K::KeyS,
-        K::KeyT,
-        K::KeyU,
-        K::KeyV,
-        K::KeyW,
-        K::KeyX,
-        K::KeyY,
-        K::KeyZ,
-    ];
-    const DIGITS: [KeyCode; 10] = [
-        K::Digit0,
-        K::Digit1,
-        K::Digit2,
-        K::Digit3,
-        K::Digit4,
-        K::Digit5,
-        K::Digit6,
-        K::Digit7,
-        K::Digit8,
-        K::Digit9,
-    ];
-    if let Some(i) = LETTERS.iter().position(|k| *k == code) {
-        return Some((b'a' + i as u8) as char);
-    }
-    DIGITS
-        .iter()
-        .position(|k| *k == code)
-        .map(|i| (b'0' + i as u8) as char)
-}
-
-/// Feeds this frame's just-pressed bindable keys to the open menu and returns the first key an
-/// `execKey` item matched together with the commands it runs.
-fn match_hotkey(
-    qm: &mut QuickMessageMenu,
-    pressed: impl IntoIterator<Item = KeyCode>,
-) -> Option<(KeyCode, Vec<String>)> {
-    pressed.into_iter().find_map(|code| {
-        let ch = key_name(code)?;
-        qm.press(&ch.to_string()).map(|execs| (code, execs))
-    })
-}
-
-/// `execKey` handling. Runs in `PreUpdate` after [`InputSets::Translate`] and reads the
-/// layout-aware [`BindKeyInput`] (`in_physicalKeys 0` letters follow the key labels), consuming
-/// matched hotkeys there so `poll_input_system` never also fires their gameplay binds.
-fn quick_message_input(
-    mut bind_keys: ResMut<BindKeyInput>,
-    mut keys: ResMut<ButtonInput<KeyCode>>,
-    mut qm: ResMut<QuickMessageMenu>,
-    overlays: Res<UiOverlays>,
-    screen: Res<State<UiScreen>>,
-    ingame_menu: Option<Res<IngameMenuState>>,
-    mut out: MessageWriter<ConsoleCommandEvent>,
-) {
-    if qm.open.is_none() {
-        return;
-    }
-    if *screen.get() != UiScreen::InGame
-        || overlays.captures_cursor_or_keys()
-        || ingame_menu.is_some_and(|menu| menu.open)
-    {
-        qm.open = None;
-        return;
-    }
-    let shift = bind_keys
-        .keys
-        .any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
-    let esc = bind_keys.keys.just_pressed(KeyCode::Escape) || keys.just_pressed(KeyCode::Escape);
-    // Shift+Esc is left to the console toggle; plain Esc only closes this menu.
-    if esc && !shift {
-        bind_keys.keys.clear_just_pressed(KeyCode::Escape);
-        keys.clear_just_pressed(KeyCode::Escape);
-        qm.open = None;
-        return;
-    }
-    let pressed: Vec<KeyCode> = bind_keys.keys.get_just_pressed().copied().collect();
-    if let Some((code, execs)) = match_hotkey(&mut qm, pressed) {
-        bind_keys.keys.clear_just_pressed(code);
-        for cmd in execs {
-            out.write(ConsoleCommandEvent(cmd));
-        }
-    }
-}
-
-/// Virtual-screen anchor rectangle for `ORIGIN_QUICKMESSAGE` (`640x480` virtual space).
-pub const QUICK_MESSAGE_RECT: VRect = VRect::new(10.0, 120.0, 200.0, 150.0);
-
-/// Computes the screen-space top-left offset of the quick-message panel using [`VirtualScreen`]
-/// instead of raw hardcoded screen pixels.
-#[must_use]
-pub fn quick_message_offset(vs: &VirtualScreen) -> egui::Vec2 {
-    let r = vs.to_screen(QUICK_MESSAGE_RECT, HAnchor::Left, VAnchor::Top);
-    egui::vec2(r.x, r.y)
-}
-
-/// Draws the open menu (`ORIGIN_QUICKMESSAGE`, top-left, ET:Legacy sharp-bordered chrome).
-fn render_quick_message_menu(
-    mut contexts: EguiContexts,
-    qm: Res<QuickMessageMenu>,
-    cvars: Option<Res<CvarStore>>,
-    hud: Option<Res<HudViewModel>>,
-) {
-    let Some(menu) = qm.current() else { return };
-    let Ok(ctx) = contexts.ctx_mut() else { return };
-    let content = ctx.content_rect();
-    let hud_scale = cvars
-        .as_deref()
-        .and_then(|c| c.0.get_f32("cg_hudScale"))
-        .filter(|s| s.is_finite() && *s > 0.0 && (*s - 1.0).abs() > f32::EPSILON)
-        .or_else(|| {
-            hud.as_deref()
-                .map(|h| h.hud_scale)
-                .filter(|s| s.is_finite() && *s > 0.0)
-        })
-        .unwrap_or(1.0);
-    let vs = VirtualScreen::new(content.width(), content.height(), hud_scale);
-    let offset = quick_message_offset(&vs);
-    let font_px = vs.px(8.0).clamp(11.0, 20.0);
-
-    egui::Window::new("MESSAGE")
-        .id(egui::Id::new("etgold_quick_message"))
-        .title_bar(false)
-        .frame(et_ingame_frame())
-        .fixed_pos(content.min + offset)
-        .collapsible(false)
-        .resizable(false)
-        .interactable(false)
-        .show(ctx, |ui| {
-            et_compact_titlebar(ui, "MESSAGE", |_| {});
-            ui.add_space(4.0);
-            for item in &menu.items {
-                let color = if qm.item_enabled(item) {
-                    egui_colors::TEXT_PARCHMENT
-                } else {
-                    egui_colors::TEXT_MUTED
-                };
-                ui.label(
-                    egui::RichText::new(&item.text)
-                        .monospace()
-                        .size(font_px)
-                        .color(color),
-                );
-            }
-        });
-}
-
 /// Quick-message menu plugin.
 pub struct QuickMessagePlugin;
 
@@ -479,6 +589,9 @@ impl Plugin for QuickMessagePlugin {
                     load_quick_message_menus,
                     sync_quick_message_team_system,
                     handle_quick_message_commands,
+                    quick_message_pointer_system
+                        .after(InputSets::Poll)
+                        .before(CmdSystems::Execute),
                 ),
             )
             .add_systems(EguiPrimaryContextPass, render_quick_message_menu);
@@ -486,217 +599,4 @@ impl Plugin for QuickMessagePlugin {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::audio::voice::voice_command_to_server;
-
-    #[test]
-    fn parses_stock_menus_and_v_s_p_sends_vsay_team_path_cleared() {
-        let mut qm = QuickMessageMenu::default();
-        qm.extend(parse_quick_message_menus(DEFAULT_MENUS));
-        assert!(qm.menus.len() >= 8);
-        let main = &qm.menus["wm_quickmessage"];
-        assert_eq!(main.items[0].text, "S. Statements");
-        assert_eq!(main.items[0].key, "s");
-        assert!(main.items[0].team);
-        assert!(!main.items[4].team, "G. Global is not a team item");
-
-        // V -> S -> P.
-        qm.open_menu("wm_quickmessage");
-        assert_eq!(qm.press("s"), Some(vec![]));
-        assert_eq!(qm.open.as_deref(), Some("wm_quickstatements"));
-        let execs = qm.press("P").unwrap();
-        assert_eq!(execs, vec!["VoiceTeamChat PathCleared".to_owned()]);
-        assert!(qm.open.is_none());
-        let sent = voice_command_to_server(&CmdArgs::tokenize(&execs[0]));
-        assert_eq!(sent.as_deref(), Some("vsay_team PathCleared"));
-
-        // F. Function runs wm_sayPlayerClass; unknown keys do nothing.
-        qm.open_menu("wm_quickmessage");
-        assert_eq!(qm.press("z"), None);
-        assert_eq!(qm.press("f"), Some(vec!["wm_sayPlayerClass".to_owned()]));
-        // Missing menus fall back to the classic one.
-        qm.open_menu("wm_no_such_menu");
-        assert_eq!(qm.open.as_deref(), Some("wm_quickmessage"));
-    }
-
-    #[test]
-    fn fallback_menus_cover_alt_and_fireteam_variants() {
-        // #301: `cg_quickMessageAlt 1` and `mp_fireteammsg` work without the stock menu files.
-        let mut qm = QuickMessageMenu::default();
-        qm.extend(parse_quick_message_menus(DEFAULT_MENUS));
-        for name in [
-            "wm_quickmessagealt",
-            "wm_ftquickmessage",
-            "wm_ftquickmessagealt",
-            "wm_ftquickstatements_alt",
-        ] {
-            assert!(qm.menus.contains_key(name), "{name} missing");
-        }
-        qm.open_menu("wm_quickmessageAlt");
-        assert_eq!(qm.open.as_deref(), Some("wm_quickmessagealt"));
-        assert_eq!(qm.press("1"), Some(vec![]));
-        assert_eq!(
-            qm.press("1"),
-            Some(vec!["VoiceTeamChat PathCleared".to_owned()])
-        );
-        qm.open_menu("wm_ftquickmessage");
-        assert_eq!(qm.press("s"), Some(vec![]));
-        assert_eq!(
-            qm.press("p"),
-            Some(vec!["VoiceFireteamChat PathCleared".to_owned()])
-        );
-        assert!(qm.open.is_none());
-    }
-
-    #[test]
-    fn spectators_cannot_invoke_team_items() {
-        // #301: `QM_MENU_ITEM_TEAM` is checked against the local team.
-        let mut qm = QuickMessageMenu::default();
-        qm.extend(parse_quick_message_menus(DEFAULT_MENUS));
-        qm.spectator = true;
-        qm.open_menu("wm_quickmessage");
-        let main = qm.current().unwrap().clone();
-        assert!(
-            !qm.item_enabled(&main.items[0]),
-            "S. Statements is a team item"
-        );
-        assert!(qm.item_enabled(&main.items[4]), "G. Global stays available");
-        assert_eq!(qm.press("s"), None);
-        assert_eq!(qm.open.as_deref(), Some("wm_quickmessage"));
-        assert_eq!(qm.press("g"), Some(vec![]));
-        assert_eq!(qm.press("h"), Some(vec!["VoiceChat Hi".to_owned()]));
-        qm.spectator = false;
-        qm.open_menu("wm_quickmessage");
-        assert_eq!(qm.press("s"), Some(vec![]));
-    }
-
-    #[test]
-    fn parses_pak_style_items_with_plain_text() {
-        let text = r#"
-	#define QM_MENU_ITEM( WINDOWTEXT, ACTION, KEY, POS )				\
-    execKey KEY { ACTION }
-QM_MENU_START( "wm_quickmessageAlt" )
-	QM_MENU_ITEM_TEAM( 	"1. Statements", 	close wm_quickmessageAlt; 	open wm_quickstatements_alt, 	"1", 0 )
-	QM_MENU_ITEM( "5. Global",	 	close wm_quickmessageAlt; 	open wm_quickglobal_alt, 		"5", 4 )
-QM_MENU_END
-"#;
-        let menus = parse_quick_message_menus(text);
-        assert_eq!(menus.len(), 1);
-        assert_eq!(menus[0].items.len(), 2);
-        assert_eq!(menus[0].items[0].key, "1");
-        assert_eq!(
-            menus[0].items[1].actions,
-            vec![
-                QmAction::Close("wm_quickmessageAlt".into()),
-                QmAction::Open("wm_quickglobal_alt".into())
-            ]
-        );
-        assert_eq!(key_name(KeyCode::KeyP), Some('p'));
-        assert_eq!(key_name(KeyCode::Digit7), Some('7'));
-        assert_eq!(key_name(KeyCode::Space), None);
-    }
-
-    fn qm_app() -> App {
-        let mut app = App::new();
-        app.add_plugins(bevy::state::app::StatesPlugin)
-            .init_state::<UiScreen>()
-            .init_resource::<UiOverlays>()
-            .init_resource::<IngameMenuState>()
-            .init_resource::<BindKeyInput>()
-            .init_resource::<ButtonInput<KeyCode>>()
-            .init_resource::<QuickMessageMenu>()
-            .add_message::<ConsoleCommandEvent>()
-            .add_systems(Update, quick_message_input);
-        app.world_mut()
-            .resource_mut::<NextState<UiScreen>>()
-            .set(UiScreen::InGame);
-        app.update();
-        let mut qm = app.world_mut().resource_mut::<QuickMessageMenu>();
-        qm.extend(parse_quick_message_menus(DEFAULT_MENUS));
-        qm.open_menu("wm_quickmessage");
-        app
-    }
-
-    fn press(app: &mut App, physical: KeyCode, typed: &str) {
-        let mut keys = app.world_mut().resource_mut::<BindKeyInput>();
-        keys.keys.clear();
-        keys.apply(
-            physical,
-            &bevy::input::keyboard::Key::Character(typed.into()),
-            true,
-            false,
-        );
-        app.update();
-    }
-
-    #[test]
-    fn hotkeys_consume_layout_aware_bind_keys() {
-        let mut app = qm_app();
-        // Dvorak: the QWERTY `;` position types "s" -> S. Statements.
-        press(&mut app, KeyCode::Semicolon, "s");
-        let world = app.world();
-        assert_eq!(
-            world.resource::<QuickMessageMenu>().open.as_deref(),
-            Some("wm_quickstatements")
-        );
-        let keys = &world.resource::<BindKeyInput>().keys;
-        assert!(keys.pressed(KeyCode::KeyS));
-        assert!(
-            !keys.just_pressed(KeyCode::KeyS),
-            "matched hotkey must not reach gameplay binds (`+back`)"
-        );
-
-        // `P. Path Cleared.` runs its exec line and closes the menu.
-        press(&mut app, KeyCode::KeyR, "p");
-        let sent: Vec<_> = app
-            .world()
-            .resource::<Messages<ConsoleCommandEvent>>()
-            .iter_current_update_messages()
-            .cloned()
-            .collect();
-        assert_eq!(
-            sent,
-            vec![ConsoleCommandEvent("VoiceTeamChat PathCleared".to_owned())]
-        );
-        assert!(app.world().resource::<QuickMessageMenu>().open.is_none());
-
-        // Unmatched keys are left for gameplay binds.
-        app.world_mut()
-            .resource_mut::<QuickMessageMenu>()
-            .open_menu("wm_quickmessage");
-        press(&mut app, KeyCode::KeyZ, "z");
-        assert!(
-            app.world()
-                .resource::<BindKeyInput>()
-                .keys
-                .just_pressed(KeyCode::KeyZ)
-        );
-    }
-
-    #[test]
-    fn menu_closes_with_esc_menu_or_leaving_the_game() {
-        let mut app = qm_app();
-        app.world_mut().resource_mut::<IngameMenuState>().open = true;
-        app.update();
-        assert!(app.world().resource::<QuickMessageMenu>().open.is_none());
-
-        let mut app = qm_app();
-        app.world_mut()
-            .resource_mut::<NextState<UiScreen>>()
-            .set(UiScreen::MainMenu);
-        app.update();
-        assert!(app.world().resource::<QuickMessageMenu>().open.is_none());
-    }
-
-    #[test]
-    fn quick_message_offset_scales_with_virtual_screen() {
-        let vs_base = VirtualScreen::new(640.0, 480.0, 1.0);
-        let vs_hd = VirtualScreen::new(1920.0, 1080.0, 1.0);
-        let off_base = quick_message_offset(&vs_base);
-        let off_hd = quick_message_offset(&vs_hd);
-        assert_eq!(off_base, egui::vec2(10.0, 120.0));
-        assert!((off_hd.x - 10.0 * 2.25).abs() < 1e-2);
-        assert!((off_hd.y - 120.0 * 2.25).abs() < 1e-2);
-    }
-}
+mod tests;

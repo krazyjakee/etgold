@@ -332,14 +332,9 @@ impl ScriptSpeakers {
         }
     }
 
-    /// One `CG_AddScriptSpeakers` pass without spatial listener culling (capped at
-    /// [`MAX_ACTIVE_AMBIENT_LOOPS`] simultaneous loops).
-    pub fn tick(&mut self, now_ms: f64, crandom: impl FnMut() -> f32) -> Vec<SpeakerCue> {
-        self.tick_for_listener(now_ms, None, crandom)
-    }
-
     /// One `CG_AddScriptSpeakers` pass with listener distance, BSP PVS (`broadcast "no"`), and
-    /// [`MAX_ACTIVE_AMBIENT_LOOPS`] voice-budget culling.
+    /// [`MAX_ACTIVE_AMBIENT_LOOPS`] voice-budget culling (no distance / PVS culling without a
+    /// `listener`).
     pub fn tick_for_listener(
         &mut self,
         now_ms: f64,
@@ -390,7 +385,6 @@ impl ScriptSpeakers {
                         };
                         if pvs_ok {
                             let atten = et_distance_gain(dist, range);
-                            // Keep already-playing speakers slightly preferred inside hysteresis.
                             let score = s.def.gain() * atten.max(1e-4);
                             (true, score)
                         } else {
@@ -538,7 +532,7 @@ mod tests {
         speakers.load(defs);
         // The stock-style script spawns two ambient loops at load.
         assert_eq!(speakers.initial_ambient_count(), 2);
-        let cues = speakers.tick(0.0, || 0.0);
+        let cues = speakers.tick_for_listener(0.0, None, || 0.0);
         assert_eq!(
             cues,
             vec![
@@ -550,15 +544,18 @@ mod tests {
         // Timed one-shot re-arms after wait (+/- random).
         speakers.speakers[0].emitter = Some(Entity::PLACEHOLDER);
         speakers.speakers[1].emitter = Some(Entity::PLACEHOLDER);
-        assert!(speakers.tick(4000.0, || 0.0).is_empty());
-        assert_eq!(speakers.tick(5000.0, || 0.0), vec![SpeakerCue::PlayOnce(3)]);
+        assert!(speakers.tick_for_listener(4000.0, None, || 0.0).is_empty());
+        assert_eq!(
+            speakers.tick_for_listener(5000.0, None, || 0.0),
+            vec![SpeakerCue::PlayOnce(3)]
+        );
         // Triggered looped-off speaker.
         speakers.command(ScriptSpeakerCommand {
             index: 2,
             action: SpeakerAction::Toggle,
         });
         assert_eq!(
-            speakers.tick(5001.0, || 0.0),
+            speakers.tick_for_listener(5001.0, None, || 0.0),
             vec![SpeakerCue::StartLoop(2)]
         );
     }
@@ -607,7 +604,8 @@ mod tests {
             vec![SpeakerCue::StartLoop(0), SpeakerCue::StartLoop(2)]
         );
 
-        // Mark emitters active; moving just outside range stays inside hysteresis (600 * 1.064 * 1.12 ≈ 715).
+        // Mark emitters active; moving just outside range stays inside hysteresis
+        // (600 * 1.064 * 1.12 ≈ 715).
         speakers.speakers[0].emitter = Some(Entity::PLACEHOLDER);
         speakers.speakers[2].emitter = Some(Entity::PLACEHOLDER);
         let edge = SpeakerListener::new(glam::Vec3::new(760.0, 0.0, 0.0), None);

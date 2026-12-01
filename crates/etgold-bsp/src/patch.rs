@@ -65,7 +65,7 @@ pub fn tessellate_patch(
     tessellate_with_levels(verts, width, &u_levels, &v_levels)
 }
 
-/// Curvature-adaptive variant of [`tessellate_patch`] (#213).
+/// Curvature-adaptive variant of [`tessellate_patch`].
 ///
 /// A column (row) of 3×3 sub-patches whose control points are a pure *translation* along U (V)
 /// — every control row is linear in that direction (middle point = midpoint of its ends) and

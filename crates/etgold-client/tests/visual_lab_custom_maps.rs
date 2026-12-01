@@ -821,9 +821,7 @@ fn cosmetic_pbr_sidecars_do_not_alter_sv_pure_vfs_manifest() {
     }
 }
 
-// -------------------------------------------------------------------------------------------------
 // #187: persistence across restart (real EtCmdPlugin + EtConfigPlugin, isolated fs_homepath)
-// -------------------------------------------------------------------------------------------------
 
 /// Minimal headless app running the real command buffer + config startup / persistence plugins
 /// against an isolated `fs_homepath` (no VFS: configs run after the no-data grace frames).
@@ -969,9 +967,7 @@ fn visual_lab_cvars_persist_to_etconfig_and_reapply_after_restart() {
     assert_eq!(*app.world().resource::<VisualLabConfig>(), cfg);
 }
 
-// -------------------------------------------------------------------------------------------------
 // #202: synthetic custom-map regression matrix through the real map-loading path
-// -------------------------------------------------------------------------------------------------
 
 /// Surface flag `SURF_SKY`.
 const SURF_SKY: i32 = 0x4;

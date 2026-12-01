@@ -16,8 +16,9 @@
 use std::collections::HashMap;
 
 use bevy::prelude::*;
+use etgold_cgame::bg_public::{ET_MISSILE, ET_PLAYER};
 use etgold_cgame::interp::bg_evaluate_trajectory;
-use etgold_cgame::{CGameModule, InterpolatedEntity};
+use etgold_cgame::{CGameModule, InterpolatedEntity, WeaponId};
 use etgold_net::{EntityState, Trajectory, TrajectoryType};
 use etgold_physics::ClipMap;
 use etgold_physics::contents::{CONTENTS_MISSILECLIP, CONTENTS_SOLID};
@@ -26,12 +27,8 @@ use glam::{Vec2, Vec3};
 use crate::bridge::ClientGameSession;
 use crate::render::fog::MapCollision;
 
-/// `ET_MISSILE`.
-const ET_MISSILE: i32 = 3;
-/// `ET_PLAYER`.
-const ET_PLAYER: i32 = 1;
 /// `WP_ARTY`.
-pub const WP_ARTY: i32 = 13;
+pub const WP_ARTY: i32 = WeaponId::Artillery.as_i32();
 
 /// `MASK_MISSILESHOT` against the static world (no bodies in the clip map).
 const MASK_ARTY: u32 = CONTENTS_SOLID | CONTENTS_MISSILECLIP;
@@ -379,8 +376,10 @@ mod tests {
 
     #[test]
     fn falling_arty_detection() {
-        let mut s = EntityState::default();
-        s.pos = falling(Vec3::new(0.0, 0.0, 1000.0), 0.0, 0);
+        let mut s = EntityState {
+            pos: falling(Vec3::new(0.0, 0.0, 1000.0), 0.0, 0),
+            ..EntityState::default()
+        };
         assert!(is_falling_arty(ET_MISSILE, WP_ARTY, &s));
         assert!(!is_falling_arty(ET_MISSILE, 16, &s));
         s.pos.tr_type = TrajectoryType::Stationary;
@@ -405,8 +404,10 @@ mod tests {
     #[test]
     fn view_is_pending_until_resolved_and_plain_without_collision() {
         let mut f = ArtyFlights::default();
-        let mut s = EntityState::default();
-        s.pos = falling(Vec3::new(0.0, 0.0, 1000.0), 0.0, 0);
+        let s = EntityState {
+            pos: falling(Vec3::new(0.0, 0.0, 1000.0), 0.0, 0),
+            ..EntityState::default()
+        };
         assert_eq!(f.view(40, ET_MISSILE, WP_ARTY, &s, 0.0), ShellView::Pending);
         let ent = InterpolatedEntity {
             number: 40,
@@ -421,7 +422,7 @@ mod tests {
             client_num: 0,
             team_num: 0,
             teleported: false,
-            state: s.clone(),
+            state: s,
         };
         f.update([&ent], None, None, 0);
         assert_eq!(f.view(40, ET_MISSILE, WP_ARTY, &s, 0.0), ShellView::Plain);

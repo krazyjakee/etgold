@@ -49,14 +49,14 @@ pub enum SplashStyle {
 }
 
 /// 5-bit RGB quantization steps (`0..=31`, max 32 steps per channel) so similar splash tints share
-/// cached materials (#372).
+/// cached materials.
 const SPLASH_RGB_STEPS: u8 = 31;
 
-/// Material cache size above which unused entries (`Arc::strong_count <= 1`) are pruned (#372).
+/// Material cache size above which unused entries (`Arc::strong_count <= 1`) are pruned.
 const SPLASH_MATERIAL_PRUNE_THRESHOLD: usize = 64;
 
-/// Concurrent splash ring cap; spawning past it despawns the oldest ring (#215).
-pub const MAX_WATER_SPLASHES: usize = 32;
+/// Concurrent splash ring cap; spawning past it despawns the oldest ring.
+const MAX_WATER_SPLASHES: usize = 32;
 
 /// Request a splash at `pos` (Bevy Y-up space).
 #[derive(Message, Debug, Clone, Copy)]
@@ -141,32 +141,22 @@ fn radial_profile_mesh(profile: &[(f32, f32)], segments: u32) -> Mesh {
 
 impl WaterSplashAssets {
     fn quantize_rgb(v: f32) -> u8 {
-        let clamped = if v.is_finite() {
-            v.clamp(0.0, 1.0)
-        } else {
-            1.0
-        };
-        (clamped * f32::from(SPLASH_RGB_STEPS)).round() as u8
+        (sanitize_unit(v, 1.0) * f32::from(SPLASH_RGB_STEPS)).round() as u8
     }
 
     fn quantize_alpha(alpha: f32) -> u8 {
-        let clamped = if alpha.is_finite() {
-            alpha.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        (clamped * f32::from(SPLASH_ALPHA_STEPS)).round() as u8
+        (sanitize_unit(alpha, 0.0) * f32::from(SPLASH_ALPHA_STEPS)).round() as u8
     }
 
-    /// Drops cached splash materials no longer referenced by any live splash entity (#372).
-    pub fn prune_unused_materials(&mut self) {
+    /// Drops cached splash materials no longer referenced by any live splash entity.
+    fn prune_unused_materials(&mut self) {
         self.materials.retain(|_, handle| match handle {
             Handle::Strong(arc) => Arc::strong_count(arc) > 1,
             Handle::Uuid(..) => true,
         });
     }
 
-    /// Clears cached splash materials and live splash entity tracking on map unload (#372).
+    /// Clears cached splash materials and live splash entity tracking on map unload.
     pub fn clear(&mut self) {
         self.materials.clear();
         self.live.clear();
@@ -231,53 +221,24 @@ impl WaterSplashAssets {
     }
 }
 
-/// Ring scale and alpha at normalized age `t` (`0..=1`): grows from 30 % to full radius while
-/// fading out.
+/// Scale and alpha of a `style` splash at normalized age `t` (`0..=1`). Rings grow from 30 % to
+/// full radius while fading out. Ripples and foam fade in over their first moments instead of
+/// popping, run out fast and slow down as they spread, and thin away well before they stop:
+/// ripples start near the body and reach their full radius, foam only swells a little around
+/// where it formed.
 #[must_use]
-pub fn splash_curve(t: f32, radius: f32, alpha: f32) -> (f32, f32) {
-    let t = if t.is_finite() {
-        t.clamp(0.0, 1.0)
-    } else {
-        1.0
-    };
+fn splash_style_curve(style: SplashStyle, t: f32, radius: f32, alpha: f32) -> (f32, f32) {
+    let t = sanitize_unit(t, 1.0);
     let radius = if radius.is_finite() {
         radius.max(0.0)
     } else {
         1.0
     };
-    let alpha = if alpha.is_finite() {
-        alpha.clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    (radius * (0.3 + 0.7 * t), alpha * (1.0 - t))
-}
-
-/// Scale and alpha of a `style` splash at normalized age `t` (`0..=1`). Rings follow
-/// [`splash_curve`]. Ripples and foam fade in over their first moments instead of popping, run
-/// out fast and slow down as they spread, and thin away well before they stop: ripples start
-/// near the body and reach their full radius, foam only swells a little around where it formed.
-#[must_use]
-pub fn splash_style_curve(style: SplashStyle, t: f32, radius: f32, alpha: f32) -> (f32, f32) {
+    let alpha = sanitize_unit(alpha, 0.0);
     let (start, fade_power) = match style {
-        SplashStyle::Ring => return splash_curve(t, radius, alpha),
+        SplashStyle::Ring => return (radius * (0.3 + 0.7 * t), alpha * (1.0 - t)),
         SplashStyle::Ripples => (0.15, 1.5),
         SplashStyle::Foam => (0.55, 2.0),
-    };
-    let t = if t.is_finite() {
-        t.clamp(0.0, 1.0)
-    } else {
-        1.0
-    };
-    let radius = if radius.is_finite() {
-        radius.max(0.0)
-    } else {
-        1.0
-    };
-    let alpha = if alpha.is_finite() {
-        alpha.clamp(0.0, 1.0)
-    } else {
-        0.0
     };
     let spread = 1.0 - (1.0 - t) * (1.0 - t);
     let fade_in = (t / 0.1).min(1.0);
@@ -314,7 +275,7 @@ pub fn spawn_water_splashes_system(
     assets.live.retain(|&e| alive.contains(e));
     let bsp = loaded_map.as_deref().and_then(|m| m.bsp.as_deref());
     for ev in events.read() {
-        // Reject events with non-finite coordinates before creating transforms (#361).
+        // Reject events with non-finite coordinates before creating transforms.
         if !ev.pos.is_finite() {
             continue;
         }
@@ -438,11 +399,12 @@ mod tests {
 
     #[test]
     fn splash_grows_and_fades() {
-        let (s0, a0) = splash_curve(0.0, 20.0, 0.8);
-        let (s1, a1) = splash_curve(1.0, 20.0, 0.8);
+        let ring = |t: f32| splash_style_curve(SplashStyle::Ring, t, 20.0, 0.8);
+        let (s0, a0) = ring(0.0);
+        let (s1, a1) = ring(1.0);
         assert!((s0 - 6.0).abs() < 1e-5 && (a0 - 0.8).abs() < 1e-5);
         assert!((s1 - 20.0).abs() < 1e-5 && a1.abs() < 1e-5);
-        assert_eq!(splash_curve(2.0, 20.0, 0.8), splash_curve(1.0, 20.0, 0.8));
+        assert_eq!(ring(2.0), ring(1.0));
     }
 
     #[test]
@@ -465,10 +427,6 @@ mod tests {
         let ripples = splash_style_curve(SplashStyle::Ripples, 0.0, 40.0, 0.6).0;
         let foam = splash_style_curve(SplashStyle::Foam, 0.0, 40.0, 0.6).0;
         assert!(ripples < foam);
-        assert_eq!(
-            splash_style_curve(SplashStyle::Ring, 0.4, 20.0, 0.8),
-            splash_curve(0.4, 20.0, 0.8)
-        );
     }
 
     #[test]
@@ -581,7 +539,7 @@ mod tests {
         let oldest_kept = rows.iter().map(|&(x, _)| x).fold(f32::INFINITY, f32::min);
         assert_eq!(oldest_kept, (total - MAX_WATER_SPLASHES) as f32);
 
-        // Ring mesh is GPU-only (RENDER_WORLD) and cached material uses linear RGBA (#372).
+        // Ring mesh is GPU-only (RENDER_WORLD) and cached material uses linear RGBA.
         let assets = app.world().resource::<WaterSplashAssets>();
         let ring_handle = assets.ring.as_ref().expect("ring mesh");
         let ring = app
@@ -608,7 +566,7 @@ mod tests {
             .add_message::<WaterSplashEvent>()
             .add_systems(Update, spawn_water_splashes_system);
 
-        // Non-finite position is skipped; non-finite radius/duration/color are sanitized (#361).
+        // Non-finite position is skipped; non-finite radius/duration/color are sanitized.
         {
             let mut msgs = app.world_mut().resource_mut::<Messages<WaterSplashEvent>>();
             msgs.write(WaterSplashEvent {

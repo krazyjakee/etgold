@@ -15,7 +15,7 @@ use bevy::ecs::change_detection::Tick;
 use bevy::ecs::system::SystemChangeTick;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
-use etgold_cgame::{CGameFrameInput, CGameModule, CGameOutput, CGameRenderEvent, ClientEngineApi};
+use etgold_cgame::{CGameFrameInput, CGameModule, CGameOutput, CGameRenderEvent};
 use etgold_cvar::CvarRegistry;
 use etgold_net::{ClientEvent, DemoInfo, DemoReader, Gamestate, NetError};
 use etgold_physics::ClipMap;
@@ -27,7 +27,8 @@ use crate::audio::{
 };
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::{
-    LinkPhase, LiveFrame, load_cgame_map_entities, loaded_map_is_current, normalize_map_name,
+    CvarEngine, LinkPhase, LiveFrame, load_cgame_map_entities, loaded_map_is_current,
+    normalize_map_name,
 };
 use crate::render::{FreeCamController, LoadMapRequest, LoadedMapAssets, MapVfsResource};
 use crate::ui::{ConsoleState, CvarStore, UiScreen};
@@ -212,54 +213,6 @@ pub struct EffectStamp {
     pub now_secs: f64,
 }
 
-/// Minimal engine for [`CGameModule::init`] during playback: cvars, with `cg_nopredict 1`.
-struct DemoEngine<'a> {
-    cvars: &'a CvarRegistry,
-    clipmap: ClipMap,
-}
-
-impl ClientEngineApi for DemoEngine<'_> {
-    fn server_time_ms(&self) -> i32 {
-        0
-    }
-
-    fn get_cvar(&self, name: &str) -> Option<String> {
-        if name.eq_ignore_ascii_case("cg_nopredict") {
-            return Some("1".to_owned());
-        }
-        self.cvars.get(name).map(|c| c.value().to_owned())
-    }
-
-    fn get_cvar_cow(&self, name: &str) -> Option<std::borrow::Cow<'_, str>> {
-        if name.eq_ignore_ascii_case("cg_nopredict") {
-            return Some(std::borrow::Cow::Borrowed("1"));
-        }
-        self.cvars.get_str(name).map(std::borrow::Cow::Borrowed)
-    }
-
-    fn cvar_generation(&self) -> Option<u64> {
-        Some(self.cvars.generation())
-    }
-
-    fn set_cvar(&mut self, _name: &str, _value: &str) {}
-
-    fn get_configstring(&self, _index: u16) -> Option<&str> {
-        None
-    }
-
-    fn clipmap(&self) -> &ClipMap {
-        &self.clipmap
-    }
-
-    fn send_client_command(&mut self, _command: &str) {}
-
-    fn wants_submit_output(&self) -> bool {
-        false
-    }
-
-    fn submit_output(&mut self, _output: CGameOutput) {}
-}
-
 impl DemoPlayback {
     /// A demo is open (`clc.demo.playing`).
     #[must_use]
@@ -369,9 +322,10 @@ impl DemoPlayback {
                     effects
                         .music
                         .extend(music_from_configstrings(&gs.configstrings));
-                    let mut engine = DemoEngine {
+                    let mut engine = CvarEngine {
                         cvars,
                         clipmap: ClipMap::empty(),
+                        no_predict: true,
                     };
                     if let Err(err) = session.cgame.init(&mut engine) {
                         warn!(%err, "demo: cgame init failed");

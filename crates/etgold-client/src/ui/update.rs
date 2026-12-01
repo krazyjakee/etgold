@@ -1,4 +1,4 @@
-//! Update menus (#171): the main-menu update button, the update dialog (version details,
+//! Update menus: the main-menu update button, the update dialog (version details,
 //! verified download progress, error / retry, restart or installer hand-off and the release page
 //! fallback) and the Options "UPDATES" section.
 //!

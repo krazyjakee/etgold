@@ -15,14 +15,9 @@ use etgold_net::{EntityState, PlayerState, ProtocolProfile, Snapshot};
 pub use etgold_physics::GameProfile;
 use etgold_physics::{HOLDBREATHTIME, MAX_SPRINT_TIME, STAT_AIRLEFT, STAT_SPRINTTIME};
 
+use crate::bg_public::{ET_CORPSE, ET_MISSILE, ET_PLAYER};
 use crate::events::{ET_EVENTS_ETMAIN, ET_EVENTS_LEGACY, EntityEvent};
 
-/// `ET_PLAYER`.
-const ET_PLAYER: i32 = 1;
-/// `ET_MISSILE`.
-const ET_MISSILE: i32 = 3;
-/// `ET_CORPSE`.
-const ET_CORPSE: i32 = 41;
 /// `WP_LANDMINE` (same ID in vanilla `etmain` and ET:Legacy).
 const WP_LANDMINE: i32 = 26;
 
@@ -136,7 +131,7 @@ pub fn normalize_player_state(ps: &mut PlayerState, game: GameProfile) {
     }
 
     // Vanilla W:ET 2.60b / `etmain` places `HINT_BAD_USER` at `48`, whereas ET:Legacy inserted
-    // `HINT_RESTRICTED` at `48` and shifted `HINT_BAD_USER` to `49` (#414).
+    // `HINT_RESTRICTED` at `48` and shifted `HINT_BAD_USER` to `49`.
     if ps.server_cursor_hint == 48 {
         ps.server_cursor_hint = 49;
     }
@@ -246,7 +241,7 @@ mod tests {
     fn etmain_events_move_to_the_internal_numbering() {
         use crate::events::EV_EVENT_BITS;
 
-        // #306: a vanilla jump, water touch and weapon fire in the playerstate ring.
+        // a vanilla jump, water touch and weapon fire in the playerstate ring.
         let mut ps = PlayerState {
             events: [24, 25, 40, 1],
             ..PlayerState::default()
@@ -345,7 +340,7 @@ mod tests {
 
     #[test]
     fn etmain_remaps_hint_bad_user_without_touching_legacy_hint_restricted() {
-        // #414: vanilla `HINT_BAD_USER` (48) maps to internal `HINT_BAD_USER` (49).
+        // vanilla `HINT_BAD_USER` (48) maps to internal `HINT_BAD_USER` (49).
         let mut etmain_ps = PlayerState {
             server_cursor_hint: 48,
             ..PlayerState::default()

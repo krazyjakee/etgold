@@ -1,4 +1,4 @@
-//! Reliable server command handling in the cgame (issue #53): `Cmd_TokenizeString`-compatible
+//! Reliable server command handling in the cgame: `Cmd_TokenizeString`-compatible
 //! argument parsing, reassembled `bcs` configstrings and `map_restart`.
 
 use etgold_cgame::{CGameChatMessage, CGameModule, CGameRuntime, HudAlertChannel};

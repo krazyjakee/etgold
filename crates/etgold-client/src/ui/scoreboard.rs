@@ -1,4 +1,4 @@
-//! Match Scoreboard (`Tab`) and end-of-round awards (Issues #32, #46, #97).
+//! Match Scoreboard (`Tab`) and end-of-round awards.
 //!
 //! Layout follows the classic W:ET scoreboard: two Axis / Allies header cards with the stock
 //! faction flags (`gfx/limbo/flag_*`) and class icons (`gfx/limbo/ic_*`) loaded from the VFS.
@@ -21,6 +21,7 @@ use crate::bridge::viewmodels::ui_class;
 use crate::cmd::{ForwardToServerCommand, LocalCommandEvent};
 use crate::ui::debriefing::{DebriefingState, parse_endgame_awards, select_awards};
 use crate::ui::fireteam::FireteamTable;
+use crate::ui::limbo::fit_image_size;
 use crate::ui::state::{PlayerClass, ScoreboardViewModel, Team, UiOverlays, UiScreen};
 use crate::ui::theme::{
     egui_colors, et_subwindow, et_subwindow_frame, label_quake_colored, quake_colored_layout_job,
@@ -241,23 +242,12 @@ impl SbIcons {
     }
 }
 
-/// Scales a texture of `natural` pixel dimensions to fit inside `max_box` while preserving its
-/// exact natural aspect ratio (e.g. 2:1 `flag_axis` / `flag_allied` -> 44x22).
-#[must_use]
-pub fn fit_scoreboard_icon_size(natural: egui::Vec2, max_box: egui::Vec2) -> egui::Vec2 {
-    if !natural.x.is_finite() || !natural.y.is_finite() || natural.x <= 0.0 || natural.y <= 0.0 {
-        return max_box;
-    }
-    let scale = (max_box.x / natural.x).min(max_box.y / natural.y);
-    egui::vec2(natural.x * scale, natural.y * scale)
-}
-
 fn icon(
     ui: &mut egui::Ui,
     tex: (egui::TextureId, egui::Vec2),
     max_box: egui::Vec2,
 ) -> egui::Response {
-    let size = fit_scoreboard_icon_size(tex.1, max_box);
+    let size = fit_image_size(tex.1, max_box);
     ui.add(egui::Image::new(egui::load::SizedTexture::new(tex.0, size)))
 }
 
@@ -306,12 +296,6 @@ pub fn render_scoreboard_and_fireteam_system(
         select_awards(&parse_endgame_awards(&debriefing.endgame), state)
             .into_iter()
             .map(|a| (a.title.to_owned(), a.winner, a.detail))
-            .collect()
-    } else if scoreboard.show_end_round_awards {
-        scoreboard
-            .awards
-            .iter()
-            .map(|a| (a.title.clone(), a.winner.clone(), a.detail.clone()))
             .collect()
     } else {
         Vec::new()
@@ -643,7 +627,7 @@ fn render_team_column(
         let avail_w = ui.available_width().max(260.0);
         ui.set_width(avail_w);
         // Distribute full container width cleanly across all 9 columns so the flexible PLAYER
-        // column expands to fill the team panel (#318).
+        // column expands to fill the team panel.
         const COL_SPACING_X: f32 = 6.0;
         const FIXED_COLS_W: f32 = 18.0 + 24.0 + 24.0 + 34.0 + 32.0 + 24.0 + 36.0 + 22.0;
         let player_col_w = (avail_w - FIXED_COLS_W - COL_SPACING_X * 8.0 - 8.0).max(96.0);
@@ -866,19 +850,19 @@ mod tests {
     #[test]
     fn scoreboard_flag_preserves_2_to_1_natural_aspect_ratio() {
         // Stock `gfx/limbo/flag_axis` / `flag_allied` are 2:1 (e.g. 256x128 or 128x64).
-        let flag = fit_scoreboard_icon_size(egui::vec2(256.0, 128.0), egui::vec2(48.0, 24.0));
+        let flag = fit_image_size(egui::vec2(256.0, 128.0), egui::vec2(48.0, 24.0));
         assert!((flag.x - 48.0).abs() < 1e-3);
         assert!((flag.y - 24.0).abs() < 1e-3);
         assert!((flag.x / flag.y - 2.0).abs() < 1e-3);
 
         // Even inside a square max box, a 2:1 flag keeps its 2:1 ratio instead of squashing.
-        let flag_in_sq = fit_scoreboard_icon_size(egui::vec2(128.0, 64.0), egui::vec2(28.0, 28.0));
+        let flag_in_sq = fit_image_size(egui::vec2(128.0, 64.0), egui::vec2(28.0, 28.0));
         assert!((flag_in_sq.x / flag_in_sq.y - 2.0).abs() < 1e-3);
         assert!((flag_in_sq.x - 28.0).abs() < 1e-3);
         assert!((flag_in_sq.y - 14.0).abs() < 1e-3);
 
         // 1:1 class/rank icons stay 1:1.
-        let cls = fit_scoreboard_icon_size(egui::vec2(64.0, 64.0), egui::vec2(16.0, 16.0));
+        let cls = fit_image_size(egui::vec2(64.0, 64.0), egui::vec2(16.0, 16.0));
         assert_eq!(cls, egui::vec2(16.0, 16.0));
     }
 

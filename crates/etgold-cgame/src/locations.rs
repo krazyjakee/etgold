@@ -5,7 +5,7 @@
 use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
-use crate::objectives::{c_atof, c_atoi};
+use etgold_cvar::{atof, atoi};
 
 /// `LOC_FTEAM`: show locations in the fireteam overlay.
 pub const LOC_FTEAM: i32 = 1;
@@ -62,7 +62,7 @@ impl MapCoords {
 
 /// `CG_SpawnVector2D` value parse; missing components are `0`.
 fn parse_vec2(s: &str) -> Vec2 {
-    let mut it = s.split_whitespace().map(c_atof);
+    let mut it = s.split_whitespace().map(atof);
     Vec2::new(it.next().unwrap_or(0.0), it.next().unwrap_or(0.0))
 }
 
@@ -151,7 +151,7 @@ pub fn parse_location_file(text: &str) -> Vec<MapLocation> {
             continue;
         }
         let mut parts = line.splitn(4, ' ');
-        let mut coord = || parts.next().map_or(0, c_atoi);
+        let mut coord = || parts.next().map_or(0, atoi);
         let (x, y, z) = (coord(), coord(), coord());
         let desc: String = parts
             .next()
@@ -232,7 +232,7 @@ impl MapLocations {
                 Some("target_location") => {
                     let name = message.unwrap_or("").trim();
                     if !name.is_empty() {
-                        let mut v = origin.unwrap_or("").split_whitespace().map(c_atof);
+                        let mut v = origin.unwrap_or("").split_whitespace().map(atof);
                         let mut c = || v.next().unwrap_or(0.0);
                         self.locations.push(MapLocation {
                             origin: Vec3::new(c(), c(), c()),
@@ -250,12 +250,6 @@ impl MapLocations {
     /// `CG_LoadLocations`: replaces the named locations with a `maps/<map>_loc*.dat` file.
     pub fn set_location_file(&mut self, text: &str) {
         self.locations = parse_location_file(text);
-    }
-
-    /// `BG_GetLocationString`.
-    #[must_use]
-    pub fn grid_string(&self, origin: Vec3) -> String {
-        self.grid.cell(origin.x, origin.y)
     }
 
     /// `CG_GetLocation` (closest named location; the renderer PVS test is not applied).

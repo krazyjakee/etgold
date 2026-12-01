@@ -1,0 +1,254 @@
+//! Directory listings across the active layers.
+
+use std::collections::{BTreeSet, HashSet};
+
+use super::loose::collect_loose_dir_files;
+use super::pk3::Pk3Layer;
+use super::{LayerIndex, Vfs};
+use crate::error::VfsError;
+use crate::path::normalize_vfs_dir;
+
+impl Vfs {
+    /// List deduplicated, sorted normalized VFS file paths directly inside `dir` from base
+    /// `etmain` layers only (excluding game mods and non-stock third-party `.pk3` archives).
+    pub fn list_base_files(&self, dir: &str, ext: Option<&str>) -> Result<Vec<String>, VfsError> {
+        let norm_dir = normalize_vfs_dir(dir)?;
+        let norm_ext = normalize_extension(ext);
+        let mut results = BTreeSet::new();
+
+        if !self.is_pure {
+            for dir_layer in &self.dir_layers {
+                if !dir_layer.tier.is_etmain() {
+                    continue;
+                }
+                collect_loose_dir_files(
+                    &dir_layer.root,
+                    &norm_dir,
+                    norm_ext.as_deref(),
+                    false,
+                    &mut results,
+                )?;
+            }
+        }
+
+        for pk3 in &self.pk3_layers {
+            if !pk3.is_base_game_layer() {
+                continue;
+            }
+            results.extend(
+                pk3.matching_entries(&norm_dir, norm_ext.as_deref(), false)
+                    .cloned(),
+            );
+        }
+
+        Ok(results.into_iter().collect())
+    }
+
+    /// List deduplicated, sorted normalized VFS file paths directly inside `dir`.
+    ///
+    /// - `dir` may be `""` for the VFS root, or a relative directory such as `"maps"` or
+    ///   `"scripts/"`.
+    /// - `ext` optionally filters by case-insensitive file extension (accepting either `".bsp"`
+    ///   or `"bsp"`, or `None` / `Some("")` for all files).
+    /// - Respects `sv_pure 1`, `dlcache` quarantine, and active map-pak scoping.
+    pub fn list_files(&self, dir: &str, ext: Option<&str>) -> Result<Vec<String>, VfsError> {
+        self.list_files_inner(dir, ext, false)
+    }
+
+    /// Recursively list deduplicated, sorted normalized VFS file paths beneath `dir`.
+    pub fn list_files_recursive(
+        &self,
+        dir: &str,
+        ext: Option<&str>,
+    ) -> Result<Vec<String>, VfsError> {
+        self.list_files_inner(dir, ext, true)
+    }
+
+    /// List deduplicated, sorted `"maps/<name>.bsp"` paths available for map pickers, `/map`
+    /// completion, and Call Vote -> Map menus.
+    ///
+    /// Unlike [`Self::list_files`], this intentionally looks past per-map asset scoping and
+    /// `dlcache` quarantine:
+    /// - When `sv_pure 1` is active, it scans every `sv_paks`-authorized pak present on disk
+    ///   (so players can still vote for other maps hosted on the server).
+    /// - When unpure, it scans all loose directories and all indexed `.pk3` archives (including
+    ///   `dlcache` and currently excluded custom map paks), so Map Explorer and `/map` can launch
+    ///   any installed or downloaded map without letting those paks bleed assets into other maps.
+    pub fn list_discoverable_maps(&self) -> Result<Vec<String>, VfsError> {
+        let mut results = BTreeSet::new();
+        if self.is_pure {
+            for &idx in &self.pure_all_pk3_indices {
+                let pk3 = &self.pk3_layers[idx];
+                results.extend(pk3.matching_entries("maps", Some(".bsp"), false).cloned());
+            }
+            return Ok(results.into_iter().collect());
+        }
+
+        for dir_layer in &self.dir_layers {
+            collect_loose_dir_files(&dir_layer.root, "maps", Some(".bsp"), false, &mut results)?;
+        }
+        for pk3 in &self.pk3_layers {
+            results.extend(pk3.matching_entries("maps", Some(".bsp"), false).cloned());
+        }
+        Ok(results.into_iter().collect())
+    }
+
+    /// List normalized file paths directly inside `dir` in W:ET search-path priority order
+    /// (ET `FS_ListFilteredFiles`): highest-precedence layer first, loose files in sorted order,
+    /// `.pk3` entries in archive (central directory) order; each path is listed once, at its
+    /// highest-precedence layer. Honours `sv_pure 1`, `dlcache` quarantine, and map-pak scoping.
+    pub fn list_files_in_search_order(
+        &self,
+        dir: &str,
+        ext: Option<&str>,
+    ) -> Result<Vec<String>, VfsError> {
+        let norm_dir = normalize_vfs_dir(dir)?;
+        let norm_ext = normalize_extension(ext);
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        if self.is_pure {
+            for &idx in &self.pure_pk3_indices {
+                let pk3 = &self.pk3_layers[idx];
+                for path in pk3.entries_in_archive_order(&norm_dir, norm_ext.as_deref()) {
+                    if seen.insert(path.clone()) {
+                        out.push(path.clone());
+                    }
+                }
+            }
+            return Ok(out);
+        }
+
+        for &layer in &self.ordered_layers {
+            match layer {
+                LayerIndex::Dir(idx) => {
+                    let mut files = BTreeSet::new();
+                    collect_loose_dir_files(
+                        &self.dir_layers[idx].root,
+                        &norm_dir,
+                        norm_ext.as_deref(),
+                        false,
+                        &mut files,
+                    )?;
+                    for path in files {
+                        if seen.insert(path.clone()) {
+                            out.push(path);
+                        }
+                    }
+                }
+                LayerIndex::Pk3(idx) => {
+                    if !self.active_pk3_mask.get(idx).copied().unwrap_or(false) {
+                        continue;
+                    }
+                    let pk3 = &self.pk3_layers[idx];
+                    for path in pk3.entries_in_archive_order(&norm_dir, norm_ext.as_deref()) {
+                        if seen.insert(path.clone()) {
+                            out.push(path.clone());
+                        }
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn list_files_inner(
+        &self,
+        dir: &str,
+        ext: Option<&str>,
+        recursive: bool,
+    ) -> Result<Vec<String>, VfsError> {
+        let norm_dir = normalize_vfs_dir(dir)?;
+        let norm_ext = normalize_extension(ext);
+        let ext = norm_ext.as_deref();
+        let mut results = BTreeSet::new();
+
+        if self.is_pure {
+            for &idx in &self.pure_pk3_indices {
+                let pk3 = &self.pk3_layers[idx];
+                results.extend(pk3.matching_entries(&norm_dir, ext, recursive).cloned());
+            }
+            return Ok(results.into_iter().collect());
+        }
+
+        for dir_layer in &self.dir_layers {
+            collect_loose_dir_files(&dir_layer.root, &norm_dir, ext, recursive, &mut results)?;
+        }
+
+        for &idx in &self.active_pk3_indices {
+            let pk3 = &self.pk3_layers[idx];
+            results.extend(pk3.matching_entries(&norm_dir, ext, recursive).cloned());
+        }
+
+        Ok(results.into_iter().collect())
+    }
+}
+
+impl Pk3Layer {
+    fn matching_entries<'a>(
+        &'a self,
+        dir: &'a str,
+        ext: Option<&'a str>,
+        recursive: bool,
+    ) -> impl Iterator<Item = &'a String> {
+        self.entries
+            .keys()
+            .filter(move |path| matches_dir_and_ext(path, dir, ext, recursive))
+    }
+
+    /// Entries directly inside `dir` (with extension `ext`) in central-directory order.
+    fn entries_in_archive_order(&self, dir: &str, ext: Option<&str>) -> Vec<&String> {
+        let mut entries: Vec<(&String, usize)> = self
+            .entries
+            .iter()
+            .filter(|(path, _)| matches_dir_and_ext(path, dir, ext, false))
+            .map(|(path, &zip_index)| (path, zip_index))
+            .collect();
+        entries.sort_by_key(|&(_, zip_index)| zip_index);
+        entries.into_iter().map(|(path, _)| path).collect()
+    }
+}
+
+fn normalize_extension(ext: Option<&str>) -> Option<String> {
+    let ext = ext?.trim();
+    if ext.is_empty() {
+        return None;
+    }
+    let lowered = ext.to_ascii_lowercase();
+    if lowered.starts_with('.') {
+        Some(lowered)
+    } else {
+        Some(format!(".{lowered}"))
+    }
+}
+
+fn matches_dir_and_ext(
+    normalized_path: &str,
+    norm_dir: &str,
+    norm_ext: Option<&str>,
+    recursive: bool,
+) -> bool {
+    let remainder = if norm_dir.is_empty() {
+        normalized_path
+    } else {
+        let Some(rest) = normalized_path.strip_prefix(norm_dir) else {
+            return false;
+        };
+        let Some(rest) = rest.strip_prefix('/') else {
+            return false;
+        };
+        rest
+    };
+
+    if remainder.is_empty() {
+        return false;
+    }
+    if !recursive && remainder.contains('/') {
+        return false;
+    }
+    if let Some(ext) = norm_ext
+        && !normalized_path.ends_with(ext)
+    {
+        return false;
+    }
+    true
+}

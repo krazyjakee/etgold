@@ -1,0 +1,527 @@
+//! Debriefing window shell: title bar, page navigation, shared icons and labels.
+
+use super::*;
+
+pub(super) fn team_label(team: CgTeam) -> (&'static str, egui::Color32) {
+    (
+        team.display_name(),
+        crate::ui::command_map::team_color(team),
+    )
+}
+
+/// Formats an `impt` play duration in milliseconds (`client->sess.time_played`) as `MM:SS`.
+pub(super) fn fmt_time(ms: i32) -> String {
+    let secs = ms.max(0) / 1000;
+    format!("{}:{:02}", secs / 60, secs % 60)
+}
+
+/// Human-readable W:ET gametype label for the debriefing banner (`cg_debriefing.c`).
+#[must_use]
+pub fn gametype_label(gametype: i32) -> &'static str {
+    match gametype {
+        2 => "OBJECTIVE",
+        3 => "STOPWATCH",
+        GT_WOLF_CAMPAIGN => "CAMPAIGN",
+        GT_WOLF_LMS => "LAST MAN STANDING",
+        GT_WOLF_MAPVOTE => "MAP VOTING",
+        _ => "MATCH",
+    }
+}
+
+/// Local player's personal round outcome badge (`VICTORY` / `DEFEAT`) when playing on Axis/Allies.
+#[must_use]
+pub fn local_round_outcome(
+    winner: Option<CgTeam>,
+    local_team: Option<CgTeam>,
+) -> Option<(&'static str, egui::Color32)> {
+    let winner = winner.filter(|t| matches!(t, CgTeam::Axis | CgTeam::Allies))?;
+    let local = local_team.filter(|t| matches!(t, CgTeam::Axis | CgTeam::Allies))?;
+    if winner == local {
+        Some(("VICTORY", egui_colors::ACCENT_COMPATIBLE))
+    } else {
+        Some(("DEFEAT", egui_colors::ACCENT_CRIMSON))
+    }
+}
+
+/// Stock W:ET VFS textures registered with egui for the debriefing screen.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DebriefIcons {
+    axis_win_flag: Option<(egui::TextureId, egui::Vec2)>,
+    allies_win_flag: Option<(egui::TextureId, egui::Vec2)>,
+    axis_flag: Option<(egui::TextureId, egui::Vec2)>,
+    allies_flag: Option<(egui::TextureId, egui::Vec2)>,
+    text_axis: Option<(egui::TextureId, egui::Vec2)>,
+    text_allies: Option<(egui::TextureId, egui::Vec2)>,
+    pub(super) text_win: Option<(egui::TextureId, egui::Vec2)>,
+    classes: [Option<(egui::TextureId, egui::Vec2)>; 5],
+    ranks: [Option<(egui::TextureId, egui::Vec2)>; 10],
+    medals: [Option<(egui::TextureId, egui::Vec2)>; SK_NUM_SKILLS],
+}
+
+impl DebriefIcons {
+    pub(super) fn register(contexts: &mut EguiContexts, ui_images: &UiVfsImages) -> Self {
+        let mut out = Self::default();
+        if ui_images.is_empty() {
+            return out;
+        }
+        out.axis_win_flag =
+            team_win_flag_path(Team::Axis).and_then(|p| egui_texture(contexts, ui_images, p));
+        out.allies_win_flag =
+            team_win_flag_path(Team::Allies).and_then(|p| egui_texture(contexts, ui_images, p));
+        out.axis_flag =
+            team_flag_path(Team::Axis).and_then(|p| egui_texture(contexts, ui_images, p));
+        out.allies_flag =
+            team_flag_path(Team::Allies).and_then(|p| egui_texture(contexts, ui_images, p));
+        out.text_axis =
+            team_win_text_path(Team::Axis).and_then(|p| egui_texture(contexts, ui_images, p));
+        out.text_allies =
+            team_win_text_path(Team::Allies).and_then(|p| egui_texture(contexts, ui_images, p));
+        out.text_win = egui_texture(contexts, ui_images, "ui/assets/portraits/text_win");
+        for (slot, class) in out.classes.iter_mut().zip(PlayerClass::ALL) {
+            *slot = egui_texture(contexts, ui_images, class_icon_path(class));
+        }
+        for (idx, slot) in out.ranks.iter_mut().enumerate() {
+            let rank = (idx + 1) as u8;
+            *slot = rank_icon_path(rank).and_then(|p| egui_texture(contexts, ui_images, &p));
+        }
+        for (idx, slot) in out.medals.iter_mut().enumerate() {
+            *slot = skill_medal_path(idx).and_then(|p| egui_texture(contexts, ui_images, p));
+        }
+        out
+    }
+
+    pub(super) fn win_flag(&self, team: CgTeam) -> Option<(egui::TextureId, egui::Vec2)> {
+        match team {
+            CgTeam::Axis => self.axis_win_flag.or(self.axis_flag),
+            CgTeam::Allies => self.allies_win_flag.or(self.allies_flag),
+            _ => None,
+        }
+    }
+
+    pub(super) fn flag(&self, team: CgTeam) -> Option<(egui::TextureId, egui::Vec2)> {
+        match team {
+            CgTeam::Axis => self.axis_flag,
+            CgTeam::Allies => self.allies_flag,
+            _ => None,
+        }
+    }
+
+    pub(super) fn win_text(&self, team: CgTeam) -> Option<(egui::TextureId, egui::Vec2)> {
+        match team {
+            CgTeam::Axis => self.text_axis,
+            CgTeam::Allies => self.text_allies,
+            _ => None,
+        }
+    }
+
+    pub(super) fn class(&self, class: PlayerClass) -> Option<(egui::TextureId, egui::Vec2)> {
+        let idx = PlayerClass::ALL.iter().position(|c| *c == class)?;
+        self.classes[idx]
+    }
+
+    pub(super) fn rank(&self, rank: u8) -> Option<(egui::TextureId, egui::Vec2)> {
+        let idx = usize::from(rank.checked_sub(1)?);
+        self.ranks.get(idx).copied().flatten()
+    }
+
+    pub(super) fn medal(&self, skill: usize) -> Option<(egui::TextureId, egui::Vec2)> {
+        self.medals.get(skill).copied().flatten()
+    }
+}
+
+pub(super) fn draw_icon(
+    ui: &mut egui::Ui,
+    (id, natural): (egui::TextureId, egui::Vec2),
+    max_box: egui::Vec2,
+) -> egui::Response {
+    let size = if natural.x > 0.0 && natural.y > 0.0 {
+        let scale = (max_box.x / natural.x).min(max_box.y / natural.y);
+        egui::vec2((natural.x * scale).max(1.0), (natural.y * scale).max(1.0))
+    } else {
+        max_box
+    };
+    ui.add(egui::Image::new(egui::load::SizedTexture::new(id, size)))
+}
+
+/// Cached egui texture for the currently previewed debriefing / map-vote levelshot.
+#[derive(Debug, Default)]
+pub struct DebriefLevelshotCache {
+    map: Option<String>,
+    texture: Option<(egui::TextureId, egui::Vec2)>,
+}
+
+/// Draws the original W:ET / ET:Legacy intermission debriefing screen (`cg_debriefing.c`):
+/// top victory titlebar, 4 switchable main panels (`SCOREBOARD`, `AWARDS`, `STATS`, `MAP VOTE`),
+/// and the fixed bottom `CHAT` + `PANELS` navigation row.
+#[allow(clippy::too_many_arguments)]
+pub fn render_debriefing_system(
+    mut contexts: EguiContexts,
+    screen: Res<State<UiScreen>>,
+    time: Res<Time<Real>>,
+    session: Res<ClientGameSession>,
+    mut ui_images: Option<ResMut<UiVfsImages>>,
+    mut images: Option<ResMut<Assets<Image>>>,
+    mut db: ResMut<DebriefingState>,
+    mut forward: MessageWriter<ForwardToServerCommand>,
+    mut chat_writer: MessageWriter<ChatSubmitEvent>,
+    mut cached_icons: Local<Option<DebriefIcons>>,
+    mut levelshot_cache: Local<DebriefLevelshotCache>,
+) {
+    let ui_images_changed = ui_images.as_ref().is_some_and(|u| u.is_changed());
+    if ui_images_changed {
+        *cached_icons = None;
+        levelshot_cache.map = None;
+        levelshot_cache.texture = None;
+    }
+    if *screen.get() != UiScreen::InGame || !db.intermission {
+        return;
+    }
+    if !db.show {
+        if let Ok(ctx) = contexts.ctx_mut() {
+            render_reopen_hint(ctx);
+        }
+        return;
+    }
+    let state = &session.cgame.state;
+    let show_map_vote =
+        state.match_info.gametype == GT_WOLF_MAPVOTE || !db.map_vote.maps.is_empty();
+    if db.active_panel == DebriefPanel::MapVote && !show_map_vote {
+        db.active_panel = DebriefPanel::Scoreboard;
+    }
+    if db.map_vote.selected_map.is_none() && !db.map_vote.maps.is_empty() {
+        db.map_vote.selected_map = Some(0);
+    }
+
+    // Register stock icons and lazily load the preview levelshot before borrowing `ctx_mut()`.
+    let icons = *cached_icons.get_or_insert_with(|| {
+        ui_images
+            .as_deref()
+            .map(|imgs| DebriefIcons::register(&mut contexts, imgs))
+            .unwrap_or_default()
+    });
+    let preview_map = match db.active_panel {
+        DebriefPanel::MapVote => db
+            .map_vote
+            .selected_map
+            .and_then(|i| db.map_vote.maps.get(i))
+            .or_else(|| db.map_vote.maps.first())
+            .map(|m| m.bsp.clone()),
+        DebriefPanel::Awards if db.campaign.is_none() => {
+            let m = state.match_info.map_name.trim();
+            (!m.is_empty()).then(|| m.to_owned())
+        }
+        _ => None,
+    };
+    if levelshot_cache.map != preview_map {
+        levelshot_cache.map = preview_map.clone();
+        levelshot_cache.texture = preview_map.as_deref().and_then(|map_name| {
+            let vfs = session.vfs.as_deref()?;
+            let imgs = images.as_deref_mut()?;
+            let ui_imgs = ui_images.as_deref_mut()?;
+            let key = ensure_levelshot_loaded(vfs, map_name, imgs, ui_imgs)?;
+            egui_texture(&mut contexts, ui_imgs, &key)
+        });
+    }
+    let preview_levelshot = levelshot_cache.texture;
+
+    let Ok(ctx) = contexts.ctx_mut() else {
+        return;
+    };
+    let snap_flags = session
+        .cgame
+        .interpolator
+        .snap()
+        .map_or(0, |s| s.player_state.e_flags);
+    let voted = (snap_flags & EF_VOTED != 0) || db.map_vote.sent.is_some();
+    let ready = (snap_flags & EF_READY != 0) || db.ready_sent;
+    let pulse_secs = time.elapsed_secs();
+
+    let mut chat_out: Vec<ChatSubmitEvent> = Vec::new();
+    let mut sends: Vec<String> = Vec::new();
+    let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+    let db = &mut *db;
+
+    let viewport = ctx.content_rect().size();
+    let win_w = (viewport.x - 48.0).clamp(720.0, 1020.0);
+    let win_h = (viewport.y - 48.0).clamp(480.0, 660.0);
+
+    // Translucent outer shell over the intermission camera (individual W:ET panels draw their own
+    // dark bordered frames just like `cg_debriefing.c`).
+    let outer_frame = egui::Frame::new()
+        .fill(egui::Color32::from_rgba_premultiplied(0, 0, 0, 72))
+        .stroke(egui::Stroke::NONE)
+        .corner_radius(egui::CornerRadius::ZERO)
+        .inner_margin(egui::Margin::same(6));
+
+    egui::Window::new("DEBRIEFING")
+        .id(egui::Id::new("etgold_debriefing"))
+        .title_bar(false)
+        .frame(outer_frame)
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+        .collapsible(false)
+        .resizable(false)
+        .fixed_size([win_w, win_h])
+        .show(ctx, |ui| {
+            let inner_w = (win_w - 12.0).max(700.0);
+            const TITLE_H: f32 = 28.0;
+            const GAP: f32 = 6.0;
+            const BOTTOM_H: f32 = 152.0;
+            let main_h = (win_h - 12.0 - TITLE_H - BOTTOM_H - GAP * 2.0).max(260.0);
+
+            // 1. Top banner (`debriefTitleWindow`: x=10, y=4, w=620, h=22).
+            render_title_bar(
+                ui,
+                state,
+                db,
+                inner_w,
+                TITLE_H,
+                show_map_vote,
+                voted,
+                &mut close,
+            );
+            ui.add_space(GAP);
+
+            // 2. Active main panel (`y=30..356`, ~68% height).
+            match db.active_panel {
+                DebriefPanel::Scoreboard => {
+                    render_scoreboard_panel(ui, state, db, &icons, inner_w, main_h, &mut sends);
+                }
+                DebriefPanel::Awards => {
+                    render_awards_panel(ui, state, db, &icons, preview_levelshot, inner_w, main_h);
+                }
+                DebriefPanel::Stats => {
+                    render_stats_panel(ui, state, db, &icons, inner_w, main_h, &mut sends);
+                }
+                DebriefPanel::MapVote => {
+                    render_map_vote_panel(
+                        ui,
+                        db,
+                        voted,
+                        preview_levelshot,
+                        inner_w,
+                        main_h,
+                        &mut sends,
+                    );
+                }
+            }
+            ui.add_space(GAP);
+
+            // 3. Bottom row (`CHAT` ~79% width + `PANELS` ~21% width, exact `cg_debriefing.c`).
+            const BOTTOM_GAP: f32 = 6.0;
+            let panels_w = (inner_w * 0.205).clamp(146.0, 210.0).floor();
+            let chat_w = (inner_w - BOTTOM_GAP - panels_w).max(400.0);
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = BOTTOM_GAP;
+                db_panel_window(ui, "CHAT", egui::vec2(chat_w, BOTTOM_H), |ui, body_h| {
+                    chat_panel(ui, state, db, ready, body_h, &mut chat_out, &mut sends);
+                });
+                db_panel_window(
+                    ui,
+                    "PANELS",
+                    egui::vec2(panels_w, BOTTOM_H),
+                    |ui, body_h| {
+                        render_panels_nav(ui, db, show_map_vote, voted, pulse_secs, body_h);
+                    },
+                );
+            });
+        });
+    if close {
+        db.show = false;
+    }
+    for s in sends {
+        forward.write(ForwardToServerCommand(s));
+    }
+    for event in chat_out {
+        chat_writer.write(event);
+    }
+}
+
+/// Top mission outcome bar (`debriefTitleWindow`, `CG_Debriefing_MissionTitle_Draw`).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_title_bar(
+    ui: &mut egui::Ui,
+    state: &CGameState,
+    db: &mut DebriefingState,
+    width: f32,
+    height: f32,
+    show_map_vote: bool,
+    voted: bool,
+    close: &mut bool,
+) {
+    let winner = state.match_info.winner;
+    let accent = winner
+        .filter(|t| matches!(t, CgTeam::Axis | CgTeam::Allies))
+        .map_or(egui_colors::ACCENT_GOLD, |t| team_label(t).1);
+    let local_team = state.local_player().map(|p| p.team);
+    let headline = match winner {
+        Some(t @ (CgTeam::Axis | CgTeam::Allies)) => {
+            format!("{} WIN!", t.display_name().to_ascii_uppercase())
+        }
+        _ => "IT'S A TIE!".to_owned(),
+    };
+    let map_upper = state.match_info.map_name.trim().to_ascii_uppercase();
+    let meta = if map_upper.is_empty() {
+        gametype_label(state.match_info.gametype).to_owned()
+    } else {
+        format!(
+            "{map_upper}  •  {}",
+            gametype_label(state.match_info.gametype)
+        )
+    };
+
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, height),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_min_size(egui::vec2(width, height));
+            ui.set_max_size(egui::vec2(width, height));
+            et_box_frame(
+                egui_colors::ET_HEADER_OLIVE,
+                egui_colors::ET_BORDER,
+                egui::Margin::symmetric(8, 3),
+            )
+            .show(ui, |ui| {
+                ui.set_width((width - 18.0).max(200.0));
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(&headline)
+                            .strong()
+                            .size(14.0)
+                            .color(accent),
+                    );
+                    if let Some((badge, badge_color)) = local_round_outcome(winner, local_team) {
+                        et_box_frame(
+                            egui_colors::BG_DARK,
+                            badge_color,
+                            egui::Margin::symmetric(5, 1),
+                        )
+                        .show(ui, |ui| {
+                            ui.label(
+                                egui::RichText::new(badge)
+                                    .strong()
+                                    .size(10.0)
+                                    .color(badge_color),
+                            );
+                        });
+                    }
+                    ui.add_space(6.0);
+                    ui.label(
+                        egui::RichText::new(meta)
+                            .size(11.0)
+                            .color(egui_colors::TEXT_PARCHMENT),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if et_close_x_button(ui).clicked() {
+                            *close = true;
+                        }
+                        if show_map_vote && !voted && db.active_panel != DebriefPanel::MapVote {
+                            ui.add_space(6.0);
+                            let btn = egui::Button::new(
+                                egui::RichText::new("VOTE NOW")
+                                    .size(10.5)
+                                    .strong()
+                                    .color(egui::Color32::from_rgb(255, 232, 64)),
+                            )
+                            .fill(egui::Color32::from_rgba_premultiplied(150, 32, 24, 210))
+                            .stroke(egui::Stroke::new(1.0, egui_colors::ACCENT_GOLD))
+                            .corner_radius(egui::CornerRadius::ZERO)
+                            .min_size(egui::vec2(78.0, 18.0));
+                            if ui.add(btn).clicked() {
+                                db.active_panel = DebriefPanel::MapVote;
+                            }
+                        }
+                    });
+                });
+            });
+        },
+    );
+}
+
+/// Bottom-right `PANELS` navigation stack (`buttonPanelWindow`: `SCOREBOARD`, `AWARDS`, `STATS`,
+/// pulsing `VOTE NOW` / `MAP VOTE`, and `NEXT`).
+pub(super) fn render_panels_nav(
+    ui: &mut egui::Ui,
+    db: &mut DebriefingState,
+    show_map_vote: bool,
+    voted: bool,
+    pulse_secs: f32,
+    body_h: f32,
+) {
+    let btn_w = ui.available_width().max(110.0);
+    const GAP: f32 = 3.0;
+    let btn_h = ((body_h - GAP * 4.0) / 5.0).clamp(18.0, 23.0);
+    ui.spacing_mut().item_spacing.y = GAP;
+
+    if et_tab_button(
+        ui,
+        "SCOREBOARD",
+        db.active_panel == DebriefPanel::Scoreboard,
+        egui::vec2(btn_w, btn_h),
+    )
+    .clicked()
+    {
+        db.active_panel = DebriefPanel::Scoreboard;
+    }
+    if et_tab_button(
+        ui,
+        "AWARDS",
+        db.active_panel == DebriefPanel::Awards,
+        egui::vec2(btn_w, btn_h),
+    )
+    .clicked()
+    {
+        db.active_panel = DebriefPanel::Awards;
+    }
+    if et_tab_button(
+        ui,
+        "STATS",
+        db.active_panel == DebriefPanel::Stats,
+        egui::vec2(btn_w, btn_h),
+    )
+    .clicked()
+    {
+        db.active_panel = DebriefPanel::Stats;
+    }
+    if show_map_vote {
+        if !voted && db.active_panel != DebriefPanel::MapVote {
+            // `CG_Debriefing_VoteButton_Draw`: flashing red/yellow highlight until voted.
+            let pulse = (pulse_secs * 3.5).sin().abs();
+            let fill = egui::Color32::from_rgba_unmultiplied(
+                (110.0 + 135.0 * pulse) as u8,
+                (38.0 + 28.0 * pulse) as u8,
+                22,
+                215,
+            );
+            let btn = egui::Button::new(
+                egui::RichText::new("VOTE NOW")
+                    .size(11.5)
+                    .strong()
+                    .color(egui::Color32::from_rgb(255, 235, 60)),
+            )
+            .fill(fill)
+            .stroke(egui::Stroke::new(1.0, egui_colors::ACCENT_GOLD))
+            .corner_radius(egui::CornerRadius::ZERO)
+            .min_size(egui::vec2(btn_w, btn_h));
+            if ui.add(btn).clicked() {
+                db.active_panel = DebriefPanel::MapVote;
+            }
+        } else {
+            let label = if voted { "MAP VOTE" } else { "VOTE NOW" };
+            if et_tab_button(
+                ui,
+                label,
+                db.active_panel == DebriefPanel::MapVote,
+                egui::vec2(btn_w, btn_h),
+            )
+            .clicked()
+            {
+                db.active_panel = DebriefPanel::MapVote;
+            }
+        }
+    } else {
+        ui.allocate_exact_size(egui::vec2(btn_w, btn_h), egui::Sense::hover());
+    }
+    if et_button(ui, "NEXT", egui::vec2(btn_w, btn_h)).clicked() {
+        db.active_panel = db.active_panel.next(show_map_vote);
+    }
+}

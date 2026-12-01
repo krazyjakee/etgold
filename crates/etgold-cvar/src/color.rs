@@ -41,12 +41,6 @@ impl EtColor {
         Self { r, g, b }
     }
 
-    /// Looks up a color by its 5-bit W:ET palette index (`0..32`, masked with `& 31`).
-    #[must_use]
-    pub const fn from_index(index: u8) -> Self {
-        ET_COLOR_TABLE[(index & 31) as usize]
-    }
-
     /// Maps the character following `^` to its canonical W:ET / ET:Legacy color.
     ///
     /// Matches W:ET / ET:Legacy `Q_IsColorString`: any printable ASCII graphic
@@ -65,23 +59,6 @@ impl EtColor {
         }
         let idx = (code as u8).wrapping_sub(b'0') & 31;
         Some(ET_COLOR_TABLE[idx as usize])
-    }
-
-    /// Converts this color to normalized floating-point RGB in `0.0..=1.0`.
-    #[must_use]
-    pub fn to_rgb_f32(self) -> [f32; 3] {
-        [
-            f32::from(self.r) / 255.0,
-            f32::from(self.g) / 255.0,
-            f32::from(self.b) / 255.0,
-        ]
-    }
-
-    /// Converts this color to normalized floating-point RGBA with the given alpha.
-    #[must_use]
-    pub fn to_rgba_f32(self, alpha: f32) -> [f32; 4] {
-        let [r, g, b] = self.to_rgb_f32();
-        [r, g, b, alpha]
     }
 }
 
@@ -346,7 +323,7 @@ mod tests {
         assert_eq!(strip_colors("^ literal"), "^ literal");
         assert_eq!(strip_colors("^^^^"), "^^");
 
-        // ET:Legacy `^*` reset and printable punctuation escapes are parsed and stripped (#317).
+        // ET:Legacy `^*` reset and printable punctuation escapes are parsed and stripped.
         assert_eq!(
             parse_color_spans("Deploying in ^327 ^*seconds"),
             vec![

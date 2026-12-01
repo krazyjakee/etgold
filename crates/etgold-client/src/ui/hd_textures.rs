@@ -15,7 +15,6 @@ use zip::ZipArchive;
 
 use crate::bridge::ClientGameSession;
 use crate::render::TextureCache;
-use crate::ui::asset_downloader::file_sha256_hex;
 use crate::ui::state::UiScreen;
 use crate::ui::theme::{
     egui_colors, et_button, et_cancel_button, et_primary_button, et_progress_bar, et_subwindow,
@@ -157,7 +156,7 @@ fn list_pk3s_descending(dir: &Path) -> Vec<PathBuf> {
 }
 
 /// Discovers optional cosmetic PBR sidecar `.pk3` archives under `<home>/etgold-packs/`
-/// strictly outside `etgold_vfs::Vfs` pure-server checksums (`#14`):
+/// strictly outside `etgold_vfs::Vfs` pure-server checksums:
 ///
 /// 1. `<home>/etgold-packs/etgold-pbr/installed/*.pk3` (highest `.pk3` precedence),
 /// 2. `<home>/etgold-packs/etgold-hd/installed/*.pk3` when the HD pack is enabled
@@ -479,7 +478,7 @@ fn download_and_verify(
         },
     )?;
     let _ = tx.send(InstallUpdate::Progress(InstallProgress::Verifying));
-    if file_sha256_hex(&pak_path)? != release.sha256 {
+    if etgold_vfs::file_sha256_hex(&pak_path).map_err(io::Error::other)? != release.sha256 {
         return Err(io::Error::other(
             "HD texture pack failed SHA-256 verification.",
         ));

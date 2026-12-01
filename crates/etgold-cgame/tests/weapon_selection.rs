@@ -1,4 +1,4 @@
-//! Client weapon selection (Issue #73): weapon banks with and without
+//! Client weapon selection: weapon banks with and without
 //! `cg_weapBankCollisions`, `weapnext` / `weapprev` cycling that skips empty weapons, `weapalt`,
 //! `weaplastused`, no-ammo auto-switch and `cg_uinfo`.
 
@@ -382,7 +382,7 @@ fn runtime_weapon_commands_drive_the_usercmd_weapon() {
 #[test]
 fn weapon_bank_cycles_adjacent_eligible_slots_and_restores_last_used() {
     use WeaponId as W;
-    // MP40 (slot 0) and Thompson (slot 1) are adjacent at the start of bank 3 (#384).
+    // MP40 (slot 0) and Thompson (slot 1) are adjacent at the start of bank 3.
     let mut ps = player(AXIS, &[W::Knife, W::Luger, W::Mp40, W::Thompson], W::Luger);
     let mut sel = selection(W::Luger);
     sel.config.weap_bank_collisions = true;
@@ -423,7 +423,7 @@ fn weapon_bank_cycles_adjacent_eligible_slots_and_restores_last_used() {
 #[test]
 fn weapon_bank_cycles_two_entry_bank_without_sticking() {
     use WeaponId as W;
-    // Bank 7 has exactly two entries: [Landmine, Adrenaline] (#384).
+    // Bank 7 has exactly two entries: [Landmine, Adrenaline].
     let mut ps = player(
         AXIS,
         &[W::Knife, W::Luger, W::Landmine, W::Adrenaline],

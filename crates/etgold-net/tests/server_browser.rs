@@ -1,4 +1,4 @@
-//! Server browser backend (issue #61): master list parsing for IPv4/IPv6 entries with `EOT`,
+//! Server browser backend: master list parsing for IPv4/IPv6 entries with `EOT`,
 //! block lists, and an end-to-end loopback refresh through [`BrowserService`].
 
 use std::net::{IpAddr, SocketAddr, UdpSocket};
@@ -97,7 +97,7 @@ fn oob(text: &str) -> Vec<u8> {
     pkt
 }
 
-/// Global refresh over loopback with the block list and IPv6 enabled (issue #186): the master's
+/// Global refresh over loopback with the block list and IPv6 enabled: the master's
 /// list streams end with `EOT`, the block list only counts from the block-list master, blocked
 /// servers are never pinged, and the refresh reports `MasterFinished` then `RefreshComplete`.
 #[test]
@@ -197,7 +197,7 @@ fn loopback_refresh_lists_blocks_pings_and_completes() {
     assert!(events.contains(&BrowserEvent::ServerAdded(bad_addr)));
     assert!(!events.contains(&BrowserEvent::PingTimedOut(good_addr)));
     assert_eq!(events.last(), Some(&BrowserEvent::RefreshComplete));
-    assert!(!svc.is_refreshing());
+    assert!(!svc.browser().is_refreshing());
 
     let row = svc.browser().server(good_addr).unwrap();
     assert!(!row.blocked, "the stranger's block list was ignored");

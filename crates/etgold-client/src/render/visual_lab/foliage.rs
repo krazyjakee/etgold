@@ -1,4 +1,4 @@
-//! Visual Lab procedural foliage / banner wind sway (`#195`).
+//! Visual Lab procedural foliage / banner wind sway.
 //!
 //! Sway is evaluated on the GPU. Each eligible foliage / banner world batch carries a per-vertex
 //! sway weight ([`ATTRIBUTE_FOLIAGE_SWAY_WEIGHT`]); `Q3EnhancedExtension::specialize` gives the
@@ -19,27 +19,27 @@ use bevy::render::render_resource::VertexAttribute;
 
 /// Largest per-axis displacement the sway applies (horizontal amplitude cap
 /// [`FOLIAGE_SWAY_MAX_AMPLITUDE`] Quake units, sag `0.12 x` that), used to pad sway batch bounds.
-pub const FOLIAGE_SWAY_MAX_OFFSET: f32 = 4.0;
+const FOLIAGE_SWAY_MAX_OFFSET: f32 = 4.0;
 
 /// Smallest horizontal sway amplitude (Quake units): calm air still stirs the foliage.
-pub const FOLIAGE_SWAY_MIN_AMPLITUDE: f32 = 1.2;
+const FOLIAGE_SWAY_MIN_AMPLITUDE: f32 = 1.2;
 
 /// Largest horizontal sway amplitude (Quake units).
-pub const FOLIAGE_SWAY_MAX_AMPLITUDE: f32 = 3.8;
+const FOLIAGE_SWAY_MAX_AMPLITUDE: f32 = 3.8;
 
 /// Vertices at or below this sway weight are anchored (`FOLIAGE_SWAY_MIN_WEIGHT` in
 /// `q3_foliage_sway.wgsl`).
-pub const FOLIAGE_SWAY_MIN_WEIGHT: f32 = 1e-4;
+const FOLIAGE_SWAY_MIN_WEIGHT: f32 = 1e-4;
 
 /// Gust harmonics in cycles per second (`FOLIAGE_SWAY_CYCLES_*` in `q3_foliage_sway.wgsl`):
 /// `2.1` and `4.83 rad/s` rounded to whole cycle counts per shader clock wrap (Bevy's
 /// `globals.time` wraps every hour), so the wrap never pops the foliage.
-pub const FOLIAGE_SWAY_CYCLES: [f32; 2] = [1203.0 / 3600.0, 2767.0 / 3600.0];
+const FOLIAGE_SWAY_CYCLES: [f32; 2] = [1203.0 / 3600.0, 2767.0 / 3600.0];
 
 /// Step (Quake units) the sway vector is rounded to before it reaches the material uniforms, so
 /// a weather gust ramp re-uploads the few foliage materials a handful of times instead of every
 /// frame (the step is far below a pixel).
-pub const FOLIAGE_SWAY_VECTOR_STEP: f32 = 1.0 / 16.0;
+const FOLIAGE_SWAY_VECTOR_STEP: f32 = 1.0 / 16.0;
 
 /// Per-vertex sway weight in `[0.0, 1.0]` (`0.0` = anchored base, `1.0` = free tip). Its presence
 /// on a mesh selects the sway vertex stage.
@@ -51,14 +51,14 @@ pub const ATTRIBUTE_FOLIAGE_SWAY_WEIGHT: MeshVertexAttribute = MeshVertexAttribu
 
 /// Vertex input location of [`ATTRIBUTE_FOLIAGE_SWAY_WEIGHT`] in `q3_foliage_sway.wgsl` (Bevy's
 /// mesh vertex inputs use locations `0..=7`).
-pub const FOLIAGE_SWAY_WEIGHT_SHADER_LOCATION: u32 = 8;
+const FOLIAGE_SWAY_WEIGHT_SHADER_LOCATION: u32 = 8;
 
 /// Stable UUID handle for the `q3_foliage_sway.wgsl` vertex shader.
 pub const Q3_FOLIAGE_SWAY_SHADER_HANDLE: Handle<Shader> =
     uuid_handle!("e7601d00-93a1-4b22-8f64-000000001104");
 
 /// Embedded body of the sway vertex shader (see [`foliage_sway_shader_source`]).
-pub const Q3_FOLIAGE_SWAY_SHADER_BODY: &str =
+const Q3_FOLIAGE_SWAY_SHADER_BODY: &str =
     include_str!("../../../assets/shaders/q3_foliage_sway.wgsl");
 
 /// Line of [`Q3_FOLIAGE_SWAY_SHADER_BODY`] replaced by the material structs.
@@ -118,7 +118,7 @@ pub fn foliage_sway_vertex_attribute(
 /// Per-vertex sway weights of a batch from its texture coordinates: the bottom of each quad /
 /// tuft (`uv.y = 1`) is anchored so grass and banners never detach from the ground / poles.
 #[must_use]
-pub fn foliage_sway_weights(uvs: &[[f32; 2]]) -> Vec<f32> {
+fn foliage_sway_weights(uvs: &[[f32; 2]]) -> Vec<f32> {
     uvs.iter()
         .map(|uv| {
             let v = if uv[1] >= 0.0 && uv[1] <= 1.0 {
@@ -164,7 +164,7 @@ pub fn foliage_sway_offset(rest: Vec3, weight: f32, sway: Vec2, time_secs: f32) 
 }
 
 /// Marks a foliage / banner world batch whose mesh carries [`ATTRIBUTE_FOLIAGE_SWAY_WEIGHT`]
-/// (explicitly non-solid / alpha-masked / `distanceCull` surfaces only, `#195`).
+/// (explicitly non-solid / alpha-masked / `distanceCull` surfaces only).
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
 pub struct VisualLabFoliageSway {
     /// Mesh-space rest bounds `(min, max)`.

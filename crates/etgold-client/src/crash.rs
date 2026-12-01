@@ -12,7 +12,7 @@
 //!   [`crate::logging`] plus [`RecentLogLayer`], which keeps the tail of the log for reports.
 
 use std::collections::VecDeque;
-use std::fmt::{self, Write as _};
+use std::fmt::Write as _;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -21,12 +21,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use bevy::log::BoxedLayer;
 use bevy::prelude::*;
 use bevy::render::renderer::RenderAdapterInfo;
-use tracing::field::{Field, Visit};
 use tracing::{Event, Subscriber};
 use tracing_subscriber::layer::{Context, Layer};
 
 use crate::cmd::home_game_dir;
 use crate::config::ConfigState;
+use crate::logging::LineVisitor;
 use crate::ui::CvarStore;
 
 /// Log lines kept for crash reports.
@@ -244,45 +244,21 @@ fn handle_panic(info: &std::panic::PanicHookInfo<'_>) {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// Recent-log tracing layer
-// ---------------------------------------------------------------------------------------------
-
 /// `tracing` layer feeding [`record_log_line`].
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RecentLogLayer;
 
-#[derive(Default)]
-struct MessageVisitor(String);
-
-impl Visit for MessageVisitor {
-    fn record_str(&mut self, field: &Field, value: &str) {
-        if field.name() == "message" {
-            self.0.push_str(value);
-        } else if !field.name().starts_with("log.") {
-            let _ = write!(self.0, " {}={value}", field.name());
-        }
-    }
-
-    fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
-        if field.name() == "message" {
-            let _ = write!(self.0, "{value:?}");
-        } else if !field.name().starts_with("log.") {
-            let _ = write!(self.0, " {}={value:?}", field.name());
-        }
-    }
-}
-
 impl<S: Subscriber> Layer<S> for RecentLogLayer {
     fn on_event(&self, event: &Event<'_>, _ctx: Context<'_, S>) {
         let meta = event.metadata();
-        let mut visitor = MessageVisitor::default();
+        let mut visitor = LineVisitor::default();
         event.record(&mut visitor);
         record_log_line(format!(
-            "{:>5} {}: {}",
+            "{:>5} {}: {}{}",
             meta.level(),
             meta.target(),
-            visitor.0
+            visitor.message,
+            visitor.fields
         ));
     }
 }
@@ -296,10 +272,6 @@ pub fn log_layers(app: &mut App) -> Option<BoxedLayer> {
     };
     Some(layer)
 }
-
-// ---------------------------------------------------------------------------------------------
-// Bevy
-// ---------------------------------------------------------------------------------------------
 
 /// Keeps the [`CrashContext`] (log folder, profile, GPU) current.
 pub struct EtCrashPlugin;
@@ -327,7 +299,17 @@ fn update_crash_context_system(
     config: Res<ConfigState>,
     adapter: Option<Res<RenderAdapterInfo>>,
     mut last: Local<CrashContext>,
+    mut last_cvar_gen: Local<Option<u64>>,
 ) {
+    // Rebuilding the context allocates, so only do it when one of its inputs changed.
+    let cvar_gen = cvars.0.generation();
+    if *last_cvar_gen == Some(cvar_gen)
+        && !config.is_changed()
+        && !adapter.as_ref().is_some_and(|a| a.is_changed())
+    {
+        return;
+    }
+    *last_cvar_gen = Some(cvar_gen);
     let context = CrashContext {
         // Until the cvars resolve, keep the folder `main` set from the launch arguments.
         log_dir: home_game_dir(&cvars.0)

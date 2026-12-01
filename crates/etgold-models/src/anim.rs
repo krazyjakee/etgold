@@ -33,68 +33,6 @@ pub struct AnimationDef {
     pub loops_all_frames: bool,
 }
 
-impl AnimationDef {
-    /// Total duration of one non-looping playthrough in seconds.
-    #[must_use]
-    pub fn duration_secs(&self) -> f32 {
-        if self.fps <= 0.0 || self.num_frames == 0 {
-            return 0.0;
-        }
-        self.num_frames as f32 / self.fps
-    }
-
-    /// Sample `(old_frame, frame, backlerp)` at `elapsed_secs` into this animation clip.
-    ///
-    /// Follows id Tech 3 `backlerp` convention (`0.0` = 100% `frame`, `1.0` = 100% `old_frame`).
-    #[must_use]
-    pub fn sample_frame(&self, elapsed_secs: f32) -> (usize, usize, f32) {
-        if self.num_frames <= 1 || self.fps <= 0.0 {
-            let f = self.first_frame as usize;
-            return (f, f, 0.0);
-        }
-
-        let elapsed = elapsed_secs.max(0.0);
-        let raw_pos = elapsed * self.fps;
-        let max_offset = self.num_frames - 1;
-
-        let (old_rel, new_rel, frac) = if self.looping_frames > 0 {
-            let loop_len = self.looping_frames.min(self.num_frames);
-            let loop_start = self.num_frames - loop_len;
-            let step = raw_pos.floor() as u32;
-            let frac = raw_pos - raw_pos.floor();
-
-            let cur = if step < self.num_frames {
-                step
-            } else {
-                loop_start + ((step - loop_start) % loop_len)
-            };
-            let next_step = step + 1;
-            let next = if next_step < self.num_frames {
-                next_step
-            } else {
-                loop_start + ((next_step - loop_start) % loop_len)
-            };
-            (cur, next, frac)
-        } else {
-            let clamped = raw_pos.min(max_offset as f32);
-            let cur = clamped.floor() as u32;
-            let next = (cur + 1).min(max_offset);
-            let frac = clamped - clamped.floor();
-            (cur, next, frac)
-        };
-
-        let map_frame = |rel: u32| -> usize {
-            if self.reversed {
-                (self.first_frame + max_offset - rel) as usize
-            } else {
-                (self.first_frame + rel) as usize
-            }
-        };
-
-        (map_frame(old_rel), map_frame(new_rel), 1.0 - frac)
-    }
-}
-
 /// Parsed animation configuration table (`character.cfg`, `animation.cfg`, or `.aninc`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AnimationTable {

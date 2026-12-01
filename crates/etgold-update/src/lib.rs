@@ -1,4 +1,4 @@
-//! In-app updates from ETGold's GitHub Releases (#171), modeled on `worms2`'s `w2-update`.
+//! In-app updates from ETGold's GitHub Releases, modeled on `worms2`'s `w2-update`.
 //!
 //! This crate is Bevy-free (`CONTRIBUTING.md` workspace boundary); the client's cvars,
 //! console command and menus live in `etgold-client` (`diagnostics.rs`, `ui/update.rs`).

@@ -19,6 +19,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use bevy::ecs::system::RunSystemOnce;
 use bevy::input::ButtonState;
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::input::mouse::{MouseButtonInput, MouseMotion};
@@ -55,10 +56,7 @@ use etgold_client::input::{
 use etgold_client::logging::EtConsoleIoPlugin;
 use etgold_client::motd::EtMotdPlugin;
 use etgold_client::net_features::EtNetFeaturesPlugin;
-use etgold_client::profile::{
-    self, EtProfilePlugin, InitialProfileDraft, ProfileManagerState,
-    complete_initial_profile_creation,
-};
+use etgold_client::profile::{self, EtProfilePlugin};
 use etgold_client::render::splash::WaterSplashEvent;
 use etgold_client::render::weapons::WeaponAssetCache;
 use etgold_client::render::{
@@ -78,7 +76,9 @@ use etgold_client::ui::ingame_menu::{
 use etgold_client::ui::settings::{AntiAliasingMode, SettingsDraft, import_etconfig_cfg};
 use etgold_client::ui::stats::UiServerCommand;
 use etgold_client::ui::video::VideoSettingsPlugin;
-use etgold_client::ui::wizard::{LaunchDataDirOverride, init_wizard_scan_system};
+use etgold_client::ui::wizard::{
+    LaunchDataDirOverride, WizardIdentity, complete_onboarding, init_wizard_scan_system,
+};
 use etgold_client::ui::{
     ChatSubmitEvent, ConsoleState, CvarStore, DevToolsState, DownloadOverlayState,
     EtDataPathConfirmedEvent, FireteamViewModel, GraphicsPresetChangedEvent, HudViewModel,
@@ -91,9 +91,7 @@ use etgold_client::vfx::{
     SpawnVfxEvent, VfxQuality, sync_particle_quality_system,
 };
 
-// -------------------------------------------------------------------------------------------------
 // Isolated test fixtures & shared headless App builder
-// -------------------------------------------------------------------------------------------------
 
 static TEMP_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -398,9 +396,7 @@ fn step_with_dt(app: &mut App, dt: Duration) {
     app.update();
 }
 
-// -------------------------------------------------------------------------------------------------
 // Scenario 1: Cold Launch & Config/Profile Lifecycle
-// -------------------------------------------------------------------------------------------------
 
 #[test]
 fn scenario_1_cold_launch_config_and_profile_lifecycle() {
@@ -434,29 +430,34 @@ fn scenario_1_cold_launch_config_and_profile_lifecycle() {
             "must not silently auto-create a profile before onboarding completes"
         );
 
-        // Complete onboarding as profile "Alpha" and enter MainMenu.
-        let draft = InitialProfileDraft {
-            player_name: "^2Alpha".to_owned(),
-            profile_name: "Alpha".to_owned(),
-            profile_name_edited: true,
-            sensitivity: 3.25,
-            invert_mouse: true,
-            error: None,
-        };
-        {
-            let world = app.world_mut();
-            world.resource_scope(|world, mut cvars: Mut<CvarStore>| {
-                let mut cfg = world.resource_mut::<ConfigState>();
-                let created =
-                    complete_initial_profile_creation(&draft, &mut cvars.0, Some(&mut cfg))
-                        .expect("create initial profile Alpha");
-                assert_eq!(created, "Alpha");
-            });
-            world.resource_mut::<ProfileManagerState>().initial_create = None;
-            world
-                .resource_mut::<NextState<UiScreen>>()
-                .set(UiScreen::MainMenu);
-        }
+        // Complete onboarding as profile "Alpha" through the wizard's real helper (no base path:
+        // the VFS is mounted explicitly below), which also enters MainMenu.
+        let home_owned = home.path().to_path_buf();
+        app.world_mut()
+            .run_system_once(
+                move |mut cvars: ResMut<CvarStore>,
+                      mut confirmed: MessageWriter<EtDataPathConfirmedEvent>,
+                      mut next: ResMut<NextState<UiScreen>>| {
+                    let wizard = WizardState {
+                        identity: Some(WizardIdentity {
+                            profile_name: "Alpha".to_owned(),
+                            player_name: "^2Alpha".to_owned(),
+                            sensitivity: 3.25,
+                            invert_mouse: true,
+                        }),
+                        ..Default::default()
+                    };
+                    complete_onboarding(
+                        &wizard,
+                        &mut cvars.0,
+                        &home_owned,
+                        DEFAULT_GAME,
+                        &mut confirmed,
+                        &mut next,
+                    );
+                },
+            )
+            .expect("complete onboarding");
 
         // Mount VFS via EtDataPathConfirmedEvent and advance until startup configs finish loading.
         app.world_mut()
@@ -591,16 +592,10 @@ fn scenario_1_cold_launch_config_and_profile_lifecycle() {
         let (mut app, _) = build_headless_app(home.path(), Some(base.path()), &[]);
         app.update();
 
-        assert!(
-            !app.world()
-                .resource::<ProfileManagerState>()
-                .is_initial_create_open(),
-            "existing profile must skip initial profile prompt on restart"
-        );
-        assert!(
-            !app.world()
-                .resource::<ConfigState>()
-                .is_awaiting_initial_profile()
+        assert_ne!(
+            *app.world().resource::<State<UiScreen>>().get(),
+            UiScreen::FirstLaunchWizard,
+            "existing profile must skip onboarding on restart"
         );
 
         app.world_mut()
@@ -634,9 +629,7 @@ fn scenario_1_cold_launch_config_and_profile_lifecycle() {
     }
 }
 
-// -------------------------------------------------------------------------------------------------
 // Scenario 2: Main Menu -> Explore Map -> InGame Flow & FreeCam / Esc Cursor Isolation
-// -------------------------------------------------------------------------------------------------
 
 #[derive(Resource, Default)]
 struct RecordedMapLoads(Vec<String>);
@@ -834,9 +827,7 @@ fn scenario_2_main_menu_explore_map_ingame_and_freecam_isolation() {
     );
 }
 
-// -------------------------------------------------------------------------------------------------
 // Scenario 3: Server Browser Auto-Refresh & Connection Lifecycle
-// -------------------------------------------------------------------------------------------------
 
 #[derive(Resource, Default)]
 struct RecordedBrowserActions(Vec<ServerBrowserActionEvent>);
@@ -961,9 +952,7 @@ fn scenario_3_server_browser_auto_refresh_and_disconnect_cleanup() {
     );
 }
 
-// -------------------------------------------------------------------------------------------------
 // Scenario 4: Options Two-Way Cvar Sync & Live Engine Subsystem Mutation
-// -------------------------------------------------------------------------------------------------
 
 #[test]
 fn scenario_4_options_two_way_cvar_sync_and_live_mutation() {
@@ -1092,9 +1081,7 @@ seta cg_hudScale "1.45"
     assert_eq!(app.world().resource::<ParticleQualityBudget>().level, 0);
 }
 
-// -------------------------------------------------------------------------------------------------
 // Scenario 5: Input & Hotkey Isolation
-// -------------------------------------------------------------------------------------------------
 
 #[derive(Resource, Default)]
 struct RecordedConsoleCommands(Vec<String>);
@@ -1181,9 +1168,7 @@ fn scenario_5_input_and_hotkey_isolation() {
     assert!(cmds.iter().any(|c| c == "vote no"), "got {cmds:?}");
 }
 
-// -------------------------------------------------------------------------------------------------
 // Scenario 6: Audio Runtime Sanity
-// -------------------------------------------------------------------------------------------------
 
 #[test]
 fn scenario_6_audio_runtime_sanity() {
@@ -1278,8 +1263,8 @@ fn release_onboarding_eula_download_verify_and_brand_polish_end_to_end() {
         EMBLEM_PNG, STARTUP_CLEAR_COLOR, WINDOW_APP_ID, WINDOW_ICON_PNG, decode_png_rgba,
         primary_window_resize_constraints,
     };
-    use etgold_client::ui::wizard::{OnboardingStep, WizardIdentity, complete_onboarding};
-    use sha2::{Digest, Sha256};
+    use etgold_client::ui::wizard::OnboardingStep;
+    use etgold_vfs::sha256_hex;
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
     use std::time::Instant;
@@ -1294,16 +1279,6 @@ fn release_onboarding_eula_download_verify_and_brand_polish_end_to_end() {
             zw.finish().expect("finish zip");
         }
         cursor.into_inner()
-    }
-
-    fn sha256_hex(bytes: &[u8]) -> String {
-        let digest = Sha256::digest(bytes);
-        let mut out = String::with_capacity(64);
-        for b in digest {
-            use std::fmt::Write as _;
-            let _ = write!(&mut out, "{b:02x}");
-        }
-        out
     }
 
     // 1. Verify brand assets, dark ClearColor, and window constraints (#138).
@@ -1480,9 +1455,7 @@ fn release_onboarding_eula_download_verify_and_brand_polish_end_to_end() {
     );
 }
 
-// -------------------------------------------------------------------------------------------------
 // Scenario 7: Demo playback map state and exit cleanup (#255) and cross-plugin flows (#259)
-// -------------------------------------------------------------------------------------------------
 
 /// Builds a headless app with profile `Tester` and a mounted fake base, configs loaded.
 fn loaded_headless_app(home: &Path, base: &Path, extra_startup: &[&str]) -> App {

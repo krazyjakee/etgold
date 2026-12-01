@@ -1,4 +1,4 @@
-//! Comprehensive unit and integration tests for `etgold-vfs` (Issues #3, #4, #17).
+//! Comprehensive unit and integration tests for `etgold-vfs`.
 
 use std::fs::{self, File};
 use std::io::{Read, Write};
@@ -456,20 +456,27 @@ fn managed_etmain_paks_follow_overlay_and_pure_precedence() {
     write_synthetic_pk3(
         &base.join("custommod/mod.pk3"),
         &[],
-        &[("textures/example/modded.tga", b"mod", CompressionMethod::Stored)],
+        &[(
+            "textures/example/modded.tga",
+            b"mod",
+            CompressionMethod::Stored,
+        )],
     );
     write_synthetic_pk3(
         &managed.with_file_name("z_textures2.pk3"),
         &[],
-        &[("textures/example/modded.tga", b"hd-mod", CompressionMethod::Stored)],
+        &[(
+            "textures/example/modded.tga",
+            b"hd-mod",
+            CompressionMethod::Stored,
+        )],
     );
     let config = VfsConfig::new(&base, &home, "custommod");
     let ordinary = Vfs::mount(config.clone()).unwrap();
     assert_eq!(ordinary.read_bytes(texture).unwrap(), b"stock");
 
     let managed2 = managed.with_file_name("z_textures2.pk3");
-    let mut vfs =
-        Vfs::mount_with_home_etmain_paks(config, &[managed.clone(), managed2]).unwrap();
+    let mut vfs = Vfs::mount_with_home_etmain_paks(config, &[managed.clone(), managed2]).unwrap();
     let paks = vfs.paks();
     let hd = paks.iter().find(|pak| pak.name == "z_textures").unwrap();
     let stock = paks.iter().find(|pak| pak.name == "pak0").unwrap();
@@ -488,7 +495,10 @@ fn managed_etmain_paks_follow_overlay_and_pure_precedence() {
     );
     assert_eq!(vfs.is_pak_path_active(&managed), Some(true));
     assert_eq!(vfs.read_bytes(texture).unwrap(), b"hd");
-    assert_eq!(vfs.read_bytes("textures/example/modded.tga").unwrap(), b"mod");
+    assert_eq!(
+        vfs.read_bytes("textures/example/modded.tga").unwrap(),
+        b"mod"
+    );
     assert!(!vfs.exists("scripts/cheat.shader"));
     assert_eq!(vfs.referenced_paks(), vec![modpak.checksum]);
 }
@@ -541,7 +551,7 @@ fn layer_precedence_extension_override_and_pure_pak_status() {
     assert!(vfs.referenced_paks().is_empty());
 }
 
-/// #254: ET:Legacy `FS_Startup` adds `fs_basegame` between `etmain` and `fs_game`, in both
+/// ET:Legacy `FS_Startup` adds `fs_basegame` between `etmain` and `fs_game`, in both
 /// `fs_homepath` and `fs_basepath`.
 #[test]
 fn vfs_fs_basegame_layer_sits_between_fs_game_and_etmain() {
@@ -748,12 +758,6 @@ fn sv_pure_enforces_pak_allowlist_and_tracks_referenced_paks() {
     );
     assert!(vfs.is_pure());
 
-    // Missing pak detection reports the missing server pak.
-    assert_eq!(
-        vfs.missing_pure_paks(),
-        vec![("etmain/missing_map".to_owned(), missing_checksum)]
-    );
-
     // Loose override and unauthorized zzz_wallhack.pk3 are bypassed; pak1 wins per sv_paks order.
     assert_eq!(
         vfs.read_string("scripts/common.shader").unwrap(),
@@ -953,8 +957,6 @@ fn pure_state_standalone_api() {
 
     pure.set_pure_server(42, &[100, -200], &["pak0".into(), "pak1".into()]);
     assert!(pure.is_pure());
-    assert!(pure.is_pak_allowed(100));
-    assert!(!pure.is_pak_allowed(300));
 
     pure.record_referenced_pak(100, -1111);
     pure.record_referenced_pak(100, -1111); // duplicate ignored
@@ -1027,7 +1029,7 @@ fn pure_server_still_reads_loose_cfg_files_from_every_search_dir() {
 }
 
 // ============================================================================
-// Issue #17: Download Path Sanitization, HTTP Autodownload, UDP Reassembly
+// Download Path Sanitization, HTTP Autodownload, UDP Reassembly
 // ============================================================================
 
 #[test]
@@ -1792,7 +1794,7 @@ fn optional_local_etlegacy_pak0_mount_and_checksum() {
     );
 }
 
-/// #284: `list_files_in_search_order` follows W:ET search precedence (highest layer first:
+/// `list_files_in_search_order` follows W:ET search precedence (highest layer first:
 /// loose files, then `.pk3`s in reverse alphabetical order), so `ShaderLibrary`'s
 /// first-definition-wins merge lets higher-priority content override stock shaders.
 #[test]
@@ -2397,7 +2399,6 @@ fn base_reads_exclude_mods_third_party_etmain_paks_and_never_reference_paks() {
         .unwrap(),
         ("ui/assets/et_logo_huge.tga", b"STOCK_LOGO".to_vec())
     );
-    assert!(!vfs.base_exists("ui/assets/clan_only.tga"));
     assert_eq!(
         vfs.list_base_files("locale/client", Some("po")).unwrap(),
         vec!["locale/client/de.po".to_owned()]

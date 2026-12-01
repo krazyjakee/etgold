@@ -5,6 +5,8 @@
 use bevy::math::Vec2;
 use etgold_net::UserCmd;
 
+use super::kbutton::KButtonId;
+
 /// `dtType_t` from `bg_public.h`.
 pub const DT_NONE: u8 = 0;
 /// Double-tapped `+moveleft`.
@@ -24,16 +26,16 @@ pub const DT_UP: u8 = 7;
 /// Number of `dtType_t` values.
 pub const DT_NUM: usize = 8;
 
-/// `dtmapping[]`: the `+action` watched for each `DT_*` value (index 0 unused).
-pub const DOUBLE_TAP_ACTIONS: [&str; DT_NUM] = [
-    "",
-    "moveleft",
-    "moveright",
-    "forward",
-    "back",
-    "leanleft",
-    "leanright",
-    "moveup",
+/// `dtmapping[]`: the `+action` button watched for each `DT_*` value (index 0 unused).
+pub const DOUBLE_TAP_BUTTONS: [Option<KButtonId>; DT_NUM] = [
+    None,
+    Some(KButtonId::MoveLeft),
+    Some(KButtonId::MoveRight),
+    Some(KButtonId::Forward),
+    Some(KButtonId::Back),
+    Some(KButtonId::LeanLeft),
+    Some(KButtonId::LeanRight),
+    Some(KButtonId::MoveUp),
 ];
 
 /// Joystick axis units: SDL's signed 16-bit range, as fed to `cl.joystickAxis[]`.
@@ -341,36 +343,10 @@ pub fn mouse_move(
 }
 
 /// `CL_JoystickMove`: maps analog axes (joystick units, SDL sign convention) through the
-/// `j_*` cvars onto view angles and move values.
+/// `j_*` cvars onto view angles and move values. Turning slows by `cgame_sensitivity` times
+/// `in_joyZoomScale` while zoomed.
 #[allow(clippy::too_many_arguments)]
 pub fn joystick_move(
-    angles: &mut [f32; 3],
-    cmd: &mut UserCmd,
-    axes: &[f32; JOY_AXES],
-    frame_msec: i32,
-    speed: bool,
-    strafe: bool,
-    mlook: bool,
-    anglespeedkey: f32,
-    j: &JoystickSettings,
-) {
-    joystick_move_scaled(
-        angles,
-        cmd,
-        axes,
-        frame_msec,
-        speed,
-        strafe,
-        mlook,
-        anglespeedkey,
-        1.0,
-        j,
-    );
-}
-
-/// [`joystick_move`] with `cgame_sensitivity` zoom scaling (`in_joyZoomScale` applied when zoomed).
-#[allow(clippy::too_many_arguments)]
-pub fn joystick_move_scaled(
     angles: &mut [f32; 3],
     cmd: &mut UserCmd,
     axes: &[f32; JOY_AXES],
@@ -614,6 +590,7 @@ mod tests {
                 false,
                 false,
                 1.5,
+                1.0,
                 &j,
             );
             (cmd.forward_move, cmd.right_move)
@@ -647,6 +624,7 @@ mod tests {
             false,
             false,
             1.5,
+            1.0,
             &j,
         );
         // 0.01 s * -0.022 * 32767 = -7.2 degrees of yaw (turning right).
@@ -767,7 +745,7 @@ mod tests {
         axes[2] = JOY_AXIS_MAX;
         let mut unzoomed = [0.0; 3];
         let mut cmd = UserCmd::default();
-        joystick_move_scaled(
+        joystick_move(
             &mut unzoomed,
             &mut cmd,
             &axes,
@@ -780,7 +758,7 @@ mod tests {
             &j,
         );
         let mut zoomed = [0.0; 3];
-        joystick_move_scaled(
+        joystick_move(
             &mut zoomed,
             &mut cmd,
             &axes,

@@ -493,7 +493,7 @@ pub fn parse_disconnect(packet: &[u8]) -> Result<Option<String>, NetError> {
 }
 
 /// Default message-of-the-day server (`com_motdServer`). Empty by default so ETGold never
-/// queries ET:Legacy's `motd.etlegacy.com` (#318).
+/// queries ET:Legacy's `motd.etlegacy.com`.
 pub const MOTD_SERVER_NAME: &str = "";
 /// Default MOTD server port (`PORT_MOTD`).
 pub const PORT_MOTD: u16 = 27951;
@@ -836,7 +836,8 @@ mod tests {
         );
         pkt.extend_from_slice(b"12 35 \"J\xf6rg\"\n");
         pkt.extend_from_slice("10 28 \"Müller\"\n".as_bytes());
-        let parsed = parse_status_response(&pkt).expect("status response");
+        let parsed = parse_status_response(&pkt, SocketAddr::from(([127, 0, 0, 1], 27960)), 0)
+            .expect("status response");
         assert_eq!(parsed.info.get("sv_hostname"), Some("Würzburg Server"));
         assert_eq!(parsed.players.len(), 2);
         assert_eq!(parsed.players[0].name, "Jörg");

@@ -249,9 +249,40 @@ fn contains_forbidden_info_char(s: &str) -> bool {
     s.contains(['\\', '"', ';'])
 }
 
+/// The value of the first `key` (ASCII case-insensitive) in a raw `\key\value\...` string,
+/// or `None` when the key is absent (an empty value is `Some("")`).
+#[must_use]
+pub fn info_value<'a>(info: &'a str, key: &str) -> Option<&'a str> {
+    let mut parts = info.strip_prefix('\\').unwrap_or(info).split('\\');
+    while let (Some(k), Some(v)) = (parts.next(), parts.next()) {
+        if k.eq_ignore_ascii_case(key) {
+            return Some(v);
+        }
+    }
+    None
+}
+
+/// `Info_ValueForKey`: [`info_value`], or `""` when absent.
+#[must_use]
+pub fn info_value_for_key<'a>(info: &'a str, key: &str) -> &'a str {
+    info_value(info, key).unwrap_or("")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn info_value_for_key_first_match_wins() {
+        let info = r"\name\a\Rate\1\name\b\dangling";
+        assert_eq!(info_value_for_key(info, "NAME"), "a");
+        assert_eq!(info_value_for_key(info, "rate"), "1");
+        assert_eq!(info_value_for_key(info, "dangling"), "");
+        assert_eq!(info_value_for_key(info, "missing"), "");
+        assert_eq!(info_value_for_key("k\\v", "k"), "v");
+        assert_eq!(info_value(r"\a\\b\1", "A"), Some(""));
+        assert_eq!(info_value(r"\a\\b\1", "c"), None);
+    }
 
     #[test]
     fn parse_and_roundtrip_wire_string() {

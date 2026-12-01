@@ -1,3 +1,4 @@
+use super::read::read_references_pak;
 use super::*;
 
 #[test]
