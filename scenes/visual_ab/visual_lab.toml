@@ -1,0 +1,116 @@
+# Visual Lab still-view per-feature A/B sign-off matrix (#187-#202, #307-#315).
+#
+# Replaces the still-view matrix of `scripts/visual_ab/capture_visual_lab.sh`.
+# Every shot uses `00_off` as its alphabetically-first variant so `<out>/manifest.tsv`
+# automatically pairs the Visual-Lab-off baseline against every individual feature variant
+# for `ab_diff diff`.
+#
+# Run directly:
+#   scripts/scene.sh scenes/visual_ab/visual_lab.toml --release --sheet
+# Or via the thin wrapper (which also stages procedural CC0 PBR sidecars and runs `ab_diff diff`):
+#   scripts/visual_ab/capture_visual_lab.sh [OUT_DIR]
+
+preset = "etgold"
+width = 1280
+height = 720
+cvars = { cg_draw2D = 0, cg_drawGun = 0, cg_drawCrosshair = 0, cg_fov = 90, s_volume = 0, con_notifytime = 0, con_numNotifies = 0, r_expEnabled = 0 }
+
+[settle]
+frames = 16
+delay_secs = 0.0
+
+[time]
+frozen_ms = 12000
+seed = 7
+
+# Siwa Oasis courtyard: exercises sun/IBL, volumetrics, shadows, detail/normals/POM,
+# post-processing, patches, sky atmosphere, PBR sidecars, glass shadows, and mood presets.
+[[shot]]
+name = "oasis_courtyard"
+map = "oasis"
+pos = [2656.0, 7841.0, -214.0]
+look = [2725.5, 7600.3, -266.8]
+fov = 90
+
+  [shot.variants]
+  00_off = { r_expEnabled = 0 }
+  ibl = { r_expEnabled = 1, r_expIbl = 1 }
+  volumetric = { r_expEnabled = 1, r_expVolumetricFog = 1 }
+  dynshadows = { r_expEnabled = 1, r_expDynamicShadows = 1 }
+  microdetail = { r_expEnabled = 1, r_expMicroDetail = 1 }
+  msnormals = { r_expEnabled = 1, r_expMultiScaleNormals = 1 }
+  pom = { r_expEnabled = 1, r_expMultiScaleNormals = 1, r_expPom = 1 }
+  ssr = { r_expEnabled = 1, r_expSsr = 1 }
+  smaa = { r_expEnabled = 1, r_expAaMode = "smaa" }
+  taa = { r_expEnabled = 1, r_expAaMode = "taa" }
+  cas = { r_expEnabled = 1, r_expSharpen = 0.80 }
+  patches = { r_expEnabled = 1, r_expPatchSubdivisions = 2 }
+  skyatmo = { r_expEnabled = 1, r_expSkyAtmosphere = 1 }
+  sidecars = { r_expEnabled = 1, r_expPbrSidecars = 1 }
+  alphashadows = { r_expEnabled = 1, r_expAlphaShadows = 1 }
+  localvolumetrics = { r_expEnabled = 1, r_expVolumetricLocalLights = 1 }
+  mipbias = { r_expEnabled = 1, r_expMipBias = -0.75 }
+  motionblur = { r_expEnabled = 1, r_expMotionBlur = 0.40 }
+  shadowfilter = { r_expEnabled = 1, r_expShadowFilter = "gaussian" }
+  contactshadows = { r_expEnabled = 1, r_expContactShadows = 1 }
+  tintedglass = { r_expEnabled = 1, r_expTintedGlassShadows = 1 }
+  mood_golden = { r_expEnabled = 1, r_expMoodPreset = "golden_hour" }
+  mood_moonlit = { r_expEnabled = 1, r_expMoodPreset = "moonlit" }
+  all = { r_expEnabled = 1, r_expIbl = 1, r_expDirLightgrid = 1, r_expVolumetricFog = 1, r_expLightFlicker = 1, r_expDynamicShadows = 1, r_expMicroDetail = 1, r_expMultiScaleNormals = 1, r_expPom = 1, r_expWeatherSurfaces = 1, r_expFoliage = 1, r_expWaterDepth = 1, r_expUnderwaterFx = 1, r_expSsr = 1, r_expAaMode = "smaa", r_expSharpen = 0.50, r_expPatchSubdivisions = 2, r_expSoftParticles = 1, r_expCombatDebris = 1, r_expSkyAtmosphere = 1, r_expPbrSidecars = 1, r_expParticleLighting = 1, r_expWaterTessellation = 2, r_expWaterWaves = 1, r_expAlphaShadows = 1, r_expVolumetricLocalLights = 1, r_expMipBias = -0.50, r_expMotionBlur = 0.30, r_expShadowFilter = "gaussian", r_expContactShadows = 1, r_expTintedGlassShadows = 1, r_expMoodPreset = "golden_hour" }
+
+# Gold Rush Axis bank courtyard: architectural stone, arches, and shaded interiors.
+[[shot]]
+name = "goldrush_bank"
+map = "goldrush"
+pos = [2000.0, -664.0, -288.0]
+look = [1868.9, -883.5, -301.1]
+fov = 90
+
+  [shot.variants]
+  00_off = { r_expEnabled = 0 }
+  ibl = { r_expEnabled = 1, r_expIbl = 1 }
+  volumetric = { r_expEnabled = 1, r_expVolumetricFog = 1 }
+  microdetail = { r_expEnabled = 1, r_expMicroDetail = 1 }
+  msnormals = { r_expEnabled = 1, r_expMultiScaleNormals = 1 }
+  pom = { r_expEnabled = 1, r_expMultiScaleNormals = 1, r_expPom = 1 }
+  ssr = { r_expEnabled = 1, r_expSsr = 1 }
+  patches = { r_expEnabled = 1, r_expPatchSubdivisions = 2 }
+  skyatmo = { r_expEnabled = 1, r_expSkyAtmosphere = 1 }
+  contactshadows = { r_expEnabled = 1, r_expContactShadows = 1 }
+  mood_golden = { r_expEnabled = 1, r_expMoodPreset = "golden_hour" }
+  mood_moonlit = { r_expEnabled = 1, r_expMoodPreset = "moonlit" }
+  all = { r_expEnabled = 1, r_expIbl = 1, r_expVolumetricFog = 1, r_expMicroDetail = 1, r_expMultiScaleNormals = 1, r_expPom = 1, r_expSsr = 1, r_expAaMode = "smaa", r_expSharpen = 0.50, r_expPatchSubdivisions = 2, r_expSkyAtmosphere = 1, r_expContactShadows = 1, r_expMoodPreset = "golden_hour" }
+
+# Würzburg Radar compound: active map rain + foliage canopies.
+[[shot]]
+name = "radar_compound"
+map = "radar"
+pos = [-1008.0, -1424.0, 1800.0]
+look = [-1028.1, -1677.4, 1769.8]
+fov = 90
+
+  [shot.variants]
+  00_off = { r_expEnabled = 0 }
+  weather = { r_expEnabled = 1, r_expWeatherSurfaces = 1 }
+  foliage = { r_expEnabled = 1, r_expFoliage = 1 }
+  alphashadows = { r_expEnabled = 1, r_expAlphaShadows = 1 }
+  mipbias = { r_expEnabled = 1, r_expMipBias = -0.75 }
+  ibl = { r_expEnabled = 1, r_expIbl = 1 }
+  ssr = { r_expEnabled = 1, r_expSsr = 1 }
+  all = { r_expEnabled = 1, r_expIbl = 1, r_expWeatherSurfaces = 1, r_expFoliage = 1, r_expAlphaShadows = 1, r_expMipBias = -0.50, r_expSsr = 1 }
+
+# Seawall Battery beach: coastal ocean water depth, waves, and specular reflections.
+[[shot]]
+name = "battery_shore"
+map = "battery"
+pos = [2392.0, 648.0, 208.0]
+look = [2462.3, 416.0, 290.3]
+fov = 90
+
+  [shot.variants]
+  00_off = { r_expEnabled = 0 }
+  waterdepth = { r_expEnabled = 1, r_expWaterDepth = 1 }
+  waterwaves = { r_expEnabled = 1, r_expWaterTessellation = 2, r_expWaterWaves = 1 }
+  ssr = { r_expEnabled = 1, r_expSsr = 1 }
+  ibl = { r_expEnabled = 1, r_expIbl = 1 }
+  all = { r_expEnabled = 1, r_expIbl = 1, r_expWaterDepth = 1, r_expWaterTessellation = 2, r_expWaterWaves = 1, r_expSsr = 1 }

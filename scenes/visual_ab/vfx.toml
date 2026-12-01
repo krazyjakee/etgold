@@ -1,0 +1,176 @@
+# Combat VFX sign-off (#267 bullet marks, #268 Covert Ops smoke) via synthetic entities.
+#
+# Replaces the live `etlded` devmap sequence of `scripts/visual_ab/capture_vfx.sh` at the
+# verified Oasis flat-wall & open-ground viewpoint ([9361, 4133, -440] floor, eye z = -384):
+#   - wall before / 6 bullet impacts on the flat wall 72u east
+#   - floor before / 6 bullet impacts on the ground below
+#   - open ground before / Covert Ops smoke grenade (soft particles off vs on)
+#   - Axis & Allies airstrike smoke marker canisters side by side
+#
+# Run directly:
+#   scripts/scene.sh scenes/visual_ab/vfx.toml --release --sheet
+
+map = "oasis"
+preset = "etgold"
+width = 1280
+height = 720
+cvars = { cg_draw2D = 0, cg_drawGun = 0, cg_drawCrosshair = 0, cg_fov = 90, s_volume = 0, con_notifytime = 0, con_numNotifies = 0 }
+
+# 45 fixed ticks (720 ms at 16 ms/frame) so smoke plumes billow cleanly past at_ms = 0.
+[settle]
+frames = 45
+delay_secs = 0.0
+
+[time]
+fixed_step_ms = 16
+start_ms = 0
+seed = 7
+
+[[shot]]
+name = "00_wall_before"
+pos = [9361.0, 4133.0, -384.0]
+angles = [0.0, 0.0, 0.0]
+fov = 90
+
+[[shot]]
+name = "01_wall_marks"
+pos = [9361.0, 4133.0, -384.0]
+angles = [0.0, 0.0, 0.0]
+fov = 90
+
+  [[shot.entity]]
+  kind = "effect"
+  etgfx = "bullet_impact"
+  pos = [9432.0, 4133.0, -384.0]
+  dir = [-1.0, 0.0, 0.0]
+  at_ms = 16
+
+  [[shot.entity]]
+  kind = "effect"
+  etgfx = "bullet_impact"
+  pos = [9432.0, 4127.0, -379.0]
+  dir = [-1.0, 0.0, 0.0]
+  at_ms = 32
+
+  [[shot.entity]]
+  kind = "effect"
+  etgfx = "bullet_impact"
+  pos = [9432.0, 4139.0, -389.0]
+  dir = [-1.0, 0.0, 0.0]
+  at_ms = 48
+
+  [[shot.entity]]
+  kind = "effect"
+  etgfx = "bullet_impact"
+  pos = [9432.0, 4139.0, -379.0]
+  dir = [-1.0, 0.0, 0.0]
+  at_ms = 64
+
+  [[shot.entity]]
+  kind = "effect"
+  etgfx = "bullet_impact"
+  pos = [9432.0, 4127.0, -389.0]
+  dir = [-1.0, 0.0, 0.0]
+  at_ms = 80
+
+  [[shot.entity]]
+  kind = "effect"
+  etgfx = "bullet_impact"
+  pos = [9432.0, 4144.0, -384.0]
+  dir = [-1.0, 0.0, 0.0]
+  at_ms = 96
+
+[[shot]]
+name = "02_floor_before"
+pos = [9361.0, 4133.0, -384.0]
+angles = [85.0, 0.0, 0.0]
+fov = 90
+
+[[shot]]
+name = "03_floor_marks"
+pos = [9361.0, 4133.0, -384.0]
+angles = [85.0, 0.0, 0.0]
+fov = 90
+
+  [[shot.entity]]
+  kind = "effect"
+  etgfx = "bullet_impact"
+  pos = [9364.0, 4133.0, -439.0]
+  dir = [0.0, 0.0, 1.0]
+  at_ms = 16
+
+  [[shot.entity]]
+  kind = "effect"
+  etgfx = "bullet_impact"
+  pos = [9370.0, 4133.0, -439.0]
+  dir = [0.0, 0.0, 1.0]
+  at_ms = 32
+
+  [[shot.entity]]
+  kind = "effect"
+  etgfx = "bullet_impact"
+  pos = [9361.0, 4140.0, -439.0]
+  dir = [0.0, 0.0, 1.0]
+  at_ms = 48
+
+  [[shot.entity]]
+  kind = "effect"
+  etgfx = "bullet_impact"
+  pos = [9354.0, 4133.0, -439.0]
+  dir = [0.0, 0.0, 1.0]
+  at_ms = 64
+
+  [[shot.entity]]
+  kind = "effect"
+  etgfx = "bullet_impact"
+  pos = [9361.0, 4126.0, -439.0]
+  dir = [0.0, 0.0, 1.0]
+  at_ms = 80
+
+  [[shot.entity]]
+  kind = "effect"
+  etgfx = "bullet_impact"
+  pos = [9368.0, 4140.0, -439.0]
+  dir = [0.0, 0.0, 1.0]
+  at_ms = 96
+
+[[shot]]
+name = "04_smoke_before"
+pos = [9361.0, 4133.0, -384.0]
+angles = [0.0, 140.0, 0.0]
+fov = 90
+
+[[shot]]
+name = "05_smoke_cloud"
+pos = [9361.0, 4133.0, -384.0]
+angles = [0.0, 140.0, 0.0]
+fov = 90
+
+  [[shot.entity]]
+  kind = "effect"
+  etgfx = "smoke_grenade"
+  pos = [9223.0, 4249.0, -436.0]
+  at_ms = 0
+  radius = 220.0
+
+  [shot.variants]
+  off = { r_expEnabled = 0 }
+  on = { r_expEnabled = 1, r_expSoftParticles = 1 }
+
+[[shot]]
+name = "06_smoke_markers"
+pos = [9361.0, 4133.0, -384.0]
+angles = [0.0, 140.0, 0.0]
+fov = 90
+
+  [[shot.entity]]
+  kind = "effect"
+  etgfx = "smoke_marker_axis"
+  pos = [9245.0, 4215.0, -436.0]
+  at_ms = 0
+
+  [[shot.entity]]
+  kind = "effect"
+  etgfx = "smoke_marker_allies"
+  pos = [9205.0, 4265.0, -436.0]
+  at_ms = 0

@@ -1,0 +1,49 @@
+# Example scene: multiple cameras (look & angles) + cvar A/B variants on Siwa Oasis.
+#
+# Run with:
+#   scripts/scene.sh scenes/examples/oasis_wall.toml --sheet
+#
+# All spatial coordinates are id Tech 3 Z-up (+X East, +Y North, +Z Up), matching
+# `setviewpos` and `scene_shot` console output. No copyrighted game assets are included;
+# the scene only references the stock map name, camera coordinates, and cvars.
+
+map = "oasis"
+preset = "etgold"
+width = 1280
+height = 720
+
+# Top-level cvars apply once before the first map load.
+# (Never set fs_homepath here; scripts/scene.sh always passes an isolated temp homepath.)
+cvars = { cg_draw2D = 0, cg_drawGun = 0, cg_drawCrosshair = 0, s_volume = 0, con_notifytime = 0, con_numNotifies = 0 }
+
+[settle]
+frames = 16
+delay_secs = 0.0
+
+# Lock presentation time and RNG seed so off/on variants are pixel-comparable.
+[time]
+frozen_ms = 12000
+seed = 7
+
+# Shot 1: close-up of a sunlit flat courtyard wall using `pos` + `look`.
+[[shot]]
+name = "wall_closeup"
+pos = [9280.0, 4133.0, -384.0]
+look = [9433.0, 4133.0, -384.0]
+fov = 90
+
+  # Per-variant cvars are snapshotted and restored cleanly between renders.
+  [shot.variants]
+  off = { r_expEnabled = 0 }
+  on = { r_expEnabled = 1, r_expIbl = 1, r_expMicroDetail = 1 }
+
+# Shot 2: Old City courtyard overlook using ET [pitch, yaw, roll] `angles`.
+[[shot]]
+name = "courtyard_overlook"
+pos = [2656.0, 7841.0, -214.0]
+angles = [11.9, -73.9, 0.0]
+fov = 90
+
+  [shot.variants]
+  off = { r_expEnabled = 0 }
+  on = { r_expEnabled = 1, r_expIbl = 1, r_expSkyAtmosphere = 1 }

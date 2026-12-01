@@ -1,0 +1,44 @@
+# Example scene: deterministic presentation clock ([time]) & seeded VFX.
+#
+# Demonstrates reproducible captures on animated maps (rain on Würzburg Radar,
+# ocean waves & sky on Seawall Battery). Run twice and diff to verify repeatability:
+#
+#   scripts/scene.sh scenes/examples/determinism.toml --out /tmp/det_a
+#   scripts/scene.sh scenes/examples/determinism.toml --out /tmp/det_b --compare /tmp/det_a
+#
+# Clock modes under [time]:
+#   - `frozen_ms = 12000` pins presentation time with dt = 0 (ideal for still shader/water
+#     phase comparisons, though rate-based Hanabi emitters emit 0 particles while dt = 0).
+#   - `fixed_step_ms = 16` + `start_ms = 12000` + `seed = 7` advances exact 16 ms per frame
+#     after render pipelines settle, so rain/snow/particles advance identically across runs.
+
+preset = "etgold"
+width = 1280
+height = 720
+cvars = { cg_draw2D = 0, cg_drawGun = 0, cg_drawCrosshair = 0, s_volume = 0, con_notifytime = 0, con_numNotifies = 0 }
+
+# Step exact 30 deterministic frames (480 ms at 16 ms/frame) after pipelines go idle.
+[settle]
+frames = 30
+delay_secs = 0.0
+
+[time]
+fixed_step_ms = 16
+start_ms = 12000
+seed = 7
+
+# Shot 1: Würzburg Radar in the rain (exercises deterministic weather & foliage sway).
+[[shot]]
+name = "radar_rain_f30"
+map = "radar"
+pos = [-1008.0, -1424.0, 1800.0]
+look = [-1028.1, -1677.4, 1769.8]
+fov = 90
+
+# Shot 2: Seawall Battery ocean & sky (exercises deterministic water waves & cloud scroll).
+[[shot]]
+name = "battery_shore_f30"
+map = "battery"
+pos = [2392.0, 648.0, 208.0]
+look = [2462.3, 416.0, 290.3]
+fov = 90
