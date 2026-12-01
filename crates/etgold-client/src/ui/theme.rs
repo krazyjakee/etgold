@@ -809,12 +809,46 @@ pub fn legible_dark_panel_color(color: egui::Color32) -> egui::Color32 {
     egui::Color32::from_rgba_unmultiplied(lift(r), lift(g), lift(b), a)
 }
 
+/// Darkens bright Quake text colours (`^3` yellow, `^2` green, `^5` cyan, ...) while keeping
+/// their hue so colour-coded names stay legible as ink on the light parchment (`#b2a492`) paper.
+#[must_use]
+pub fn legible_parchment_color(color: egui::Color32) -> egui::Color32 {
+    const MAX_LUMA: u32 = 88;
+    let [r, g, b, a] = color.to_array();
+    let luma = (u32::from(r) * 299 + u32::from(g) * 587 + u32::from(b) * 114) / 1000;
+    if luma <= MAX_LUMA {
+        return color;
+    }
+    let scale = |ch: u8| (u32::from(ch) * MAX_LUMA / luma) as u8;
+    egui::Color32::from_rgba_unmultiplied(scale(r), scale(g), scale(b), a)
+}
+
 /// Builds an [`egui::text::LayoutJob`] rendering Quake / W:ET `^0`–`^z` colored spans cleanly.
 #[must_use]
 pub fn quake_colored_layout_job(
     text: &str,
     font_id: egui::FontId,
     default_color: egui::Color32,
+) -> egui::text::LayoutJob {
+    quake_colored_layout_job_with(text, font_id, default_color, legible_dark_panel_color)
+}
+
+/// [`quake_colored_layout_job`] for light parchment backgrounds: `^7` white renders in
+/// `default_color` ink and bright codes are darkened via [`legible_parchment_color`].
+#[must_use]
+pub fn quake_colored_parchment_job(
+    text: &str,
+    font_id: egui::FontId,
+    default_color: egui::Color32,
+) -> egui::text::LayoutJob {
+    quake_colored_layout_job_with(text, font_id, default_color, legible_parchment_color)
+}
+
+fn quake_colored_layout_job_with(
+    text: &str,
+    font_id: egui::FontId,
+    default_color: egui::Color32,
+    legible: fn(egui::Color32) -> egui::Color32,
 ) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
     let spans = parse_color_spans(text);
@@ -826,7 +860,7 @@ pub fn quake_colored_layout_job(
         let color = if span.color == EtColor::WHITE {
             default_color
         } else {
-            legible_dark_panel_color(et_color_to_egui(span.color))
+            legible(et_color_to_egui(span.color))
         };
         job.append(
             &span.text,
