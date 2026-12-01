@@ -1,4 +1,4 @@
-//! Official Wolfenstein: Enemy Territory EULA text and verified in-app PK3 asset downloader (#135).
+//! Official Wolfenstein: Enemy Territory EULA text and verified in-app PK3 asset downloader.
 //!
 //! Mirrors the ET:Legacy installer workflow directly inside ETGold: once the player reads and
 //! accepts the official id Software Limited Use Software License Agreement, ETGold streams
@@ -23,7 +23,7 @@ pub const OFFICIAL_WET_EULA_TEXT: &str =
 /// Marker file written to `fs_homepath` once the player explicitly accepts the W:ET EULA.
 pub const EULA_MARKER_FILE: &str = "eula_accepted.txt";
 
-/// Optional environment variable overriding the mirror base URL (useful for local mirrors and tests).
+/// Optional environment variable overriding the mirror base URL (local mirrors and tests).
 pub const PK3_MIRROR_ENV: &str = "ETGOLD_PK3_MIRROR_URL";
 
 /// Default HTTPS mirror base URLs serving canonical W:ET 2.60b `etmain/pak{0,1,2}.pk3` files.

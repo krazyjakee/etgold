@@ -1,6 +1,5 @@
-//! ETGold Client UI Subsystems: Native `bevy_ui` HUD, Limbo & Command Map, Scoreboard &
-//! Fireteams, Server Browser & Download Modal, Drop-Down Console & Dev Tools, Settings UI &
-//! `etconfig.cfg` Importer, and First-Launch Data Wizard (Issues #18, #31, #32, #33, #34).
+//! ETGold client UI: `bevy_ui` HUD, egui menus (browser, settings, limbo, wizard), console and
+//! in-game overlays.
 
 pub mod asset_downloader;
 pub mod brand;
@@ -58,21 +57,17 @@ use crate::input::InputState;
 
 pub use browser::MapExplorerState;
 pub use console::ConsoleState;
-pub use join_flow::{DeployStatus, JoinFlowState, JoinStep};
-pub use settings::{EtConfigImportReport, SettingsDraft, import_etconfig_cfg};
+pub use join_flow::JoinFlowState;
+pub use settings::SettingsDraft;
 pub use state::{
-    ActiveVote, ChatChannel, ChatEntry, ChatSubmitEvent, CrosshairConfig, CvarStore, DevToolsState,
+    ActiveVote, ChatChannel, ChatEntry, ChatSubmitEvent, CvarStore, DevToolsState,
     DownloadOverlayState, EtDataPathConfirmedEvent, FireteamMember, FireteamViewModel,
-    GraphicsPreset, GraphicsPresetChangedEvent, HudViewModel, InspectedEntity, KillFeedEntry,
-    LimboActionEvent, LimboViewModel, MapMarker, MapMarkerKind, ModCompatibility, NetGraphHistory,
-    NetGraphSample, PlayerClass, RoundAward, ScoreboardPlayer, ScoreboardViewModel,
-    ServerBrowserActionEvent, ServerBrowserState, ServerEntry, ServerSortColumn, SpawnPointPin,
-    Team, UiOverlays, UiScreen, VoteActionEvent,
+    GraphicsPreset, GraphicsPresetChangedEvent, HudViewModel, KillFeedEntry, LimboActionEvent,
+    LimboViewModel, MapMarker, MapMarkerKind, ModCompatibility, NetGraphHistory, NetGraphSample,
+    PlayerClass, ScoreboardPlayer, ScoreboardViewModel, ServerBrowserActionEvent,
+    ServerBrowserState, ServerEntry, SpawnPointPin, Team, UiOverlays, UiScreen, VoteActionEvent,
 };
-pub use wizard::{
-    EtDataValidation, REQUIRED_ET_PAKS, WizardState, candidate_et_data_dirs, detect_et_data_dirs,
-    validate_et_data_dir,
-};
+pub use wizard::{WizardState, validate_et_data_dir};
 
 /// Bevy plugin wiring every ETGold UI screen, HUD, overlay, console, settings, and wizard system.
 pub struct EtUiPlugin;
@@ -204,7 +199,7 @@ impl Plugin for EtUiPlugin {
                 )
                     .chain(),
             );
-        // HUD crosshair, popups, chat, timers and hit / damage feedback (#90-#93, #75).
+        // HUD crosshair, popups, chat, timers and hit / damage feedback.
         app.add_plugins((
             chat::ChatPlugin,
             crosshair::CrosshairPlugin,
@@ -212,7 +207,7 @@ impl Plugin for EtUiPlugin {
             hud_timers::HudTimersPlugin,
             popups::PopupsPlugin,
         ));
-        // Compass / command map, fireteams, stats & debriefing (#94, #96, #97).
+        // Compass / command map, fireteams, stats & debriefing.
         app.add_plugins((
             command_map::CommandMapPlugin,
             compass::CompassPlugin,
@@ -226,7 +221,7 @@ impl Plugin for EtUiPlugin {
             Update,
             debriefing::release_cursor_for_panels_system.after(sync_gameplay_input_capture_system),
         );
-        // HUD layout registry / profiles / editor, custom fonts and context overlays (#103, #95).
+        // HUD layout registry / profiles / editor, custom fonts and context overlays.
         app.add_plugins((
             hud_layout::HudLayoutPlugin,
             hud_editor::HudEditorPlugin,
@@ -292,7 +287,7 @@ fn apply_et_theme_once_system(mut contexts: EguiContexts, mut initialized: Local
 }
 
 /// Keeps `egui::Context::zoom_factor` synced with `ui_scale` and the primary window's logical
-/// resolution so menus remain legible on 1440p and 4K displays (#319).
+/// resolution so menus remain legible on 1440p and 4K displays.
 fn sync_egui_ui_scale_system(
     mut contexts: EguiContexts,
     windows: Query<&Window, With<PrimaryWindow>>,
@@ -411,16 +406,29 @@ fn dispatch_ui_console_commands_system(
     }
 }
 
-/// Snapshot of which centered front-end modals were open on the previous frame.
-#[derive(Default, Clone, Copy)]
-struct FrontendModalSnapshot {
-    prev_screen: Option<UiScreen>,
-    settings: bool,
-    map_explorer: bool,
-    profiles: bool,
-    demos: bool,
-    credits: bool,
-    changelog: bool,
+/// Centered front-end modals on `UiScreen::MainMenu`, in tie-break priority order.
+const SETTINGS: usize = 0;
+const MAP_EXPLORER: usize = 1;
+const PROFILES: usize = 2;
+const DEMOS: usize = 3;
+const CREDITS: usize = 4;
+const CHANGELOG: usize = 5;
+
+fn open_modals(
+    overlays: &UiOverlays,
+    map_explorer: Option<&MapExplorerState>,
+    profiles: Option<&crate::profile::ProfileManagerState>,
+    demos: Option<&crate::demo_play::DemoUiState>,
+    credits: Option<&credits::CreditsUiState>,
+) -> [bool; 6] {
+    [
+        overlays.show_settings,
+        map_explorer.is_some_and(|m| m.open),
+        profiles.is_some_and(|p| p.open),
+        demos.is_some_and(|d| d.show_browser),
+        credits.is_some_and(|c| c.show_credits),
+        credits.is_some_and(|c| c.show_changelog),
+    ]
 }
 
 /// Coordinates centered front-end modals on `UiScreen::MainMenu`:
@@ -435,115 +443,71 @@ fn coordinate_frontend_modals_system(
     mut profiles: Option<ResMut<crate::profile::ProfileManagerState>>,
     mut demos: Option<ResMut<crate::demo_play::DemoUiState>>,
     mut credits: Option<ResMut<credits::CreditsUiState>>,
-    mut prev: Local<FrontendModalSnapshot>,
+    mut prev: Local<(Option<UiScreen>, [bool; 6])>,
 ) {
     let current_screen = *screen.get();
+    let mut close = [false; 6];
     if current_screen != UiScreen::MainMenu {
-        if prev.prev_screen == Some(UiScreen::MainMenu) {
-            overlays.show_settings = false;
-            if let Some(m) = map_explorer.as_deref_mut() {
-                m.close_modal();
-            }
-            if let Some(p) = profiles.as_deref_mut() {
-                p.open = false;
-            }
-            if let Some(d) = demos.as_deref_mut() {
-                d.show_browser = false;
-            }
-            if let Some(c) = credits.as_deref_mut() {
-                c.show_credits = false;
-                c.show_changelog = false;
-            }
+        if prev.0 == Some(UiScreen::MainMenu) {
+            close = [true; 6];
         }
-        *prev = FrontendModalSnapshot {
-            prev_screen: Some(current_screen),
-            ..FrontendModalSnapshot::default()
-        };
-        return;
-    }
-
-    let cur = FrontendModalSnapshot {
-        prev_screen: Some(current_screen),
-        settings: overlays.show_settings,
-        map_explorer: map_explorer.as_deref().is_some_and(|m| m.open),
-        profiles: profiles.as_deref().is_some_and(|p| p.open),
-        demos: demos.as_deref().is_some_and(|d| d.show_browser),
-        credits: credits.as_deref().is_some_and(|c| c.show_credits),
-        changelog: credits.as_deref().is_some_and(|c| c.show_changelog),
-    };
-
-    let open_count = usize::from(cur.settings)
-        + usize::from(cur.map_explorer)
-        + usize::from(cur.profiles)
-        + usize::from(cur.demos)
-        + usize::from(cur.credits)
-        + usize::from(cur.changelog);
-
-    if open_count > 1 {
-        // Keep whichever modal was newly opened this frame (preferring the newest trigger).
-        let keep = if cur.settings && !prev.settings {
-            0
-        } else if cur.map_explorer && !prev.map_explorer {
-            1
-        } else if cur.profiles && !prev.profiles {
-            2
-        } else if cur.demos && !prev.demos {
-            3
-        } else if cur.credits && !prev.credits {
-            4
-        } else if cur.changelog && !prev.changelog {
-            5
-        } else if cur.settings {
-            0
-        } else if cur.map_explorer {
-            1
-        } else if cur.profiles {
-            2
-        } else if cur.demos {
-            3
-        } else if cur.credits {
-            4
-        } else {
-            5
-        };
-
-        if keep != 0 {
-            overlays.show_settings = false;
-        }
-        if keep != 1
-            && let Some(m) = map_explorer.as_deref_mut()
-        {
-            m.close_modal();
-        }
-        if keep != 2
-            && let Some(p) = profiles.as_deref_mut()
-        {
-            p.open = false;
-        }
-        if keep != 3
-            && let Some(d) = demos.as_deref_mut()
-        {
-            d.show_browser = false;
-        }
-        if let Some(c) = credits.as_deref_mut() {
-            if keep != 4 {
-                c.show_credits = false;
-            }
-            if keep != 5 {
-                c.show_changelog = false;
-            }
+    } else {
+        let open = open_modals(
+            &overlays,
+            map_explorer.as_deref(),
+            profiles.as_deref(),
+            demos.as_deref(),
+            credits.as_deref(),
+        );
+        if open.iter().filter(|&&o| o).count() > 1 {
+            // Keep whichever modal was newly opened this frame, else the highest-priority one.
+            let keep = (0..6)
+                .find(|&i| open[i] && !prev.1[i])
+                .or_else(|| (0..6).find(|&i| open[i]))
+                .unwrap_or(CHANGELOG);
+            close = std::array::from_fn(|i| i != keep);
         }
     }
 
-    *prev = FrontendModalSnapshot {
-        prev_screen: Some(current_screen),
-        settings: overlays.show_settings,
-        map_explorer: map_explorer.as_deref().is_some_and(|m| m.open),
-        profiles: profiles.as_deref().is_some_and(|p| p.open),
-        demos: demos.as_deref().is_some_and(|d| d.show_browser),
-        credits: credits.as_deref().is_some_and(|c| c.show_credits),
-        changelog: credits.as_deref().is_some_and(|c| c.show_changelog),
+    if close[SETTINGS] {
+        overlays.show_settings = false;
+    }
+    if close[MAP_EXPLORER]
+        && let Some(m) = map_explorer.as_deref_mut()
+    {
+        m.close_modal();
+    }
+    if close[PROFILES]
+        && let Some(p) = profiles.as_deref_mut()
+    {
+        p.open = false;
+    }
+    if close[DEMOS]
+        && let Some(d) = demos.as_deref_mut()
+    {
+        d.show_browser = false;
+    }
+    if let Some(c) = credits.as_deref_mut() {
+        if close[CREDITS] {
+            c.show_credits = false;
+        }
+        if close[CHANGELOG] {
+            c.show_changelog = false;
+        }
+    }
+
+    let open_now = if current_screen == UiScreen::MainMenu {
+        open_modals(
+            &overlays,
+            map_explorer.as_deref(),
+            profiles.as_deref(),
+            demos.as_deref(),
+            credits.as_deref(),
+        )
+    } else {
+        [false; 6]
     };
+    *prev = (Some(current_screen), open_now);
 }
 
 /// Synchronizes [`InputState::capture_gameplay_input`] from UI focus.

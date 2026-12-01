@@ -1,4 +1,4 @@
-//! Credits and changelog screens plus the main-menu extras bar (#107), after ET:Legacy
+//! Credits and changelog screens plus the main-menu extras bar, after ET:Legacy
 //! `credits_*.menu`, `changelog.menu` and `options_system_language.menu`.
 //!
 //! The extras bar (bottom-center of the main menu) opens the changelog and selects the UI
