@@ -1,0 +1,473 @@
+//! Cheap environmental reverb: caves, bunkers and halls ring, open ground stays dry.
+//!
+//! - One shared [`FreeverbNode`] ([`ReverbBusNode`]) fed by a per-voice [`SendNode`] on every
+//!   spatial sampler pool, returning into the effects underwater filter.
+//! - "How enclosed" a point is comes from a handful of BSP ray probes (sky / unobstructed rays
+//!   count as open), cached on a coarse grid so repeat sounds from the same area cost a lookup.
+//! - Each voice's send level follows the enclosure **at the sound** (a shot inside a bunker rings
+//!   even when heard from outside); the reverb's room size follows the enclosure **at the
+//!   listener**, smoothed so doorways blend instead of snapping.
+//!
+//! Works on every map with no per-map data: it only reads the loaded collision model.
+//!
+//! Music and UI/menu sounds stay dry (positional ones are tagged [`NoReverb`]); global cues
+//! (announcer, HQ, hit beeps) keep a silent send. The listener's own head-locked sounds
+//! (footsteps, gunfire) are tagged [`ListenerReverb`] and ring in the listener's surroundings.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use bevy::prelude::*;
+use bevy_seedling::firewheel::dsp::distance_attenuation::DistanceAttenuation;
+use bevy_seedling::prelude::{
+    EffectOf, NodeLabel, SampleEffects, SendNode, SpatialBasicNode, SpatialListener3D,
+    Volume as SeedlingVolume,
+};
+use etgold_physics::{ClipMap, MASK_SOLID, SURF_SKY};
+use firewheel::nodes::freeverb::FreeverbNode;
+
+use crate::render::coords::bevy_to_et_pos;
+use crate::render::multiview::MultiviewCamera;
+use crate::render::{MapCollision, SkyPortalCamera};
+use crate::ui::CvarStore;
+
+/// Marks a sample player that must stay dry (music and UI/menu sounds, even when positional).
+#[derive(Component, Debug, Clone, Copy, Default)]
+pub struct NoReverb;
+
+/// Marks a head-locked (non-spatial) player of the listener's own entity — footsteps, own
+/// gunfire, reloads — whose send follows the listener's surroundings.
+#[derive(Component, Debug, Clone, Copy, Default)]
+pub struct ListenerReverb;
+
+/// Firewheel node label of the shared environmental reverb.
+#[derive(NodeLabel, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ReverbBusNode;
+
+/// Cvar scaling every reverb send (`0` disables the reverb entirely).
+pub const REVERB_CVAR: &str = "s_reverb";
+
+/// Enclosure cache cell edge (world units).
+pub const CELL_SIZE: f32 = 128.0;
+/// Probe ray length (world units); anything farther counts as open.
+pub const PROBE_RANGE: f32 = 2048.0;
+/// Probes start this far above the sound origin (entity origins often sit on the floor).
+const PROBE_LIFT: f32 = 24.0;
+/// New (non-listener) cells probed per frame; extra misses fall back to the listener's value.
+const MAX_PROBES_PER_FRAME: usize = 6;
+/// The cache is dropped wholesale past this many cells (a few hundred KB at most).
+const MAX_CACHED_CELLS: usize = 16_384;
+/// Send gain of a fully enclosed, full-volume, point-blank source.
+const REVERB_SEND_MAX: f32 = 0.4;
+/// Time constant (seconds) of the listener room-size / damping blend.
+const ROOM_SMOOTH_SECONDS: f32 = 0.4;
+
+const D: f32 = std::f32::consts::FRAC_1_SQRT_2;
+
+/// Z-up probe directions and their weight in the openness estimate. Rays toward the sky weigh
+/// more: open sky overhead is the strongest "outdoors" cue. No downward ray (always floor).
+const PROBE_DIRS: [([f32; 3], f32); 13] = [
+    ([1.0, 0.0, 0.0], 1.0),
+    ([D, D, 0.0], 1.0),
+    ([0.0, 1.0, 0.0], 1.0),
+    ([-D, D, 0.0], 1.0),
+    ([-1.0, 0.0, 0.0], 1.0),
+    ([-D, -D, 0.0], 1.0),
+    ([0.0, -1.0, 0.0], 1.0),
+    ([D, -D, 0.0], 1.0),
+    ([D, 0.0, D], 1.5),
+    ([0.0, D, D], 1.5),
+    ([-D, 0.0, D], 1.5),
+    ([0.0, -D, D], 1.5),
+    ([0.0, 0.0, 1.0], 4.0),
+];
+
+/// How enclosed a point is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Enclosure {
+    /// `0` = open sky all around, `1` = every probe hit a wall or ceiling.
+    pub enclosed: f32,
+    /// Mean distance (world units) to the walls the probes hit (`PROBE_RANGE` if none).
+    pub mean_distance: f32,
+}
+
+impl Enclosure {
+    /// Fully open (no reverb).
+    pub const OPEN: Self = Self {
+        enclosed: 0.0,
+        mean_distance: PROBE_RANGE,
+    };
+}
+
+/// Folds probe results (`weight`, `Some(distance)` if a wall was hit, `None` if open) into an
+/// [`Enclosure`]. `None` when no probe produced a result.
+#[must_use]
+pub fn enclosure_from_hits(hits: &[(f32, Option<f32>)]) -> Option<Enclosure> {
+    let total: f32 = hits.iter().map(|(w, _)| w).sum();
+    if total.is_nan() || total <= 0.0 {
+        return None;
+    }
+    let closed: f32 = hits
+        .iter()
+        .filter(|(_, d)| d.is_some())
+        .map(|(w, _)| w)
+        .sum();
+    let dists: Vec<f32> = hits.iter().filter_map(|(_, d)| *d).collect();
+    let mean_distance = if dists.is_empty() {
+        PROBE_RANGE
+    } else {
+        dists.iter().sum::<f32>() / dists.len() as f32
+    };
+    Some(Enclosure {
+        enclosed: (closed / total).clamp(0.0, 1.0),
+        mean_distance: mean_distance.clamp(0.0, PROBE_RANGE),
+    })
+}
+
+/// Fires the [`PROBE_DIRS`] rays from just above `origin` (ET Z-up) against worldspawn.
+/// `None` if the origin is buried in solid geometry.
+#[must_use]
+pub fn probe_enclosure(clip: &ClipMap, origin: glam::Vec3) -> Option<Enclosure> {
+    if !origin.is_finite() {
+        return None;
+    }
+    let lifted = origin + glam::Vec3::Z * PROBE_LIFT;
+    let start = if clip.point_contents(lifted, 0) & MASK_SOLID == 0 {
+        lifted
+    } else if clip.point_contents(origin, 0) & MASK_SOLID == 0 {
+        origin
+    } else {
+        return None;
+    };
+    let mut hits = [(0.0f32, None::<f32>); PROBE_DIRS.len()];
+    let mut n = 0;
+    for (dir, weight) in PROBE_DIRS {
+        let end = start + glam::Vec3::from_array(dir) * PROBE_RANGE;
+        let tr = clip.box_trace(
+            start,
+            end,
+            glam::Vec3::ZERO,
+            glam::Vec3::ZERO,
+            0,
+            MASK_SOLID,
+        );
+        if tr.start_solid || tr.all_solid || !tr.fraction.is_finite() {
+            continue;
+        }
+        let open = tr.fraction >= 1.0 || tr.surface_flags & SURF_SKY != 0;
+        hits[n] = (weight, (!open).then_some(tr.fraction * PROBE_RANGE));
+        n += 1;
+    }
+    enclosure_from_hits(&hits[..n])
+}
+
+/// Freeverb `(room_size, damping)` for the listener's surroundings: tight rooms get short tails,
+/// caves and halls long ones; open ground collapses to a short, dark tail.
+#[must_use]
+pub fn reverb_room(enc: Enclosure) -> (f32, f32) {
+    const NEAR: f32 = 64.0;
+    const FAR: f32 = 1536.0;
+    let d = enc.mean_distance.clamp(NEAR, FAR);
+    let t = (d / NEAR).ln() / (FAR / NEAR).ln();
+    let enclosed = enc.enclosed.clamp(0.0, 1.0);
+    let room = 0.3 + (0.35 + 0.55 * t - 0.3) * enclosed;
+    let damping = 0.25 + 0.35 * (1.0 - enclosed);
+    (room.clamp(0.0, 0.9), damping.clamp(0.0, 1.0))
+}
+
+/// Linear gain of a voice's reverb send. The reverb falls off slower than the direct sound
+/// (`sqrt` of the ET distance gain), so distant shots in enclosed spaces read as mostly tail.
+#[must_use]
+pub fn reverb_send_gain(source_enclosed: f32, distance_gain: f32, volume: f32, amount: f32) -> f32 {
+    let g = REVERB_SEND_MAX
+        * source_enclosed.clamp(0.0, 1.0).powf(1.5)
+        * distance_gain.clamp(0.0, 1.0).sqrt()
+        * volume.clamp(0.0, 1.0)
+        * amount.clamp(0.0, 2.0);
+    if g.is_finite() { g } else { 0.0 }
+}
+
+/// `DistanceModel::Linear` gain of a spatial node (ET's `S_SpatializeOrigin` falloff).
+fn linear_distance_gain(distance: f32, att: &DistanceAttenuation) -> f32 {
+    let span = att.max_distance - att.reference_distance;
+    if distance <= att.reference_distance || span <= 0.0 {
+        return 1.0;
+    }
+    (1.0 - (distance - att.reference_distance) / span).clamp(0.0, 1.0)
+}
+
+fn cell_of(p: glam::Vec3) -> IVec3 {
+    let c = (p / CELL_SIZE).floor();
+    IVec3::new(c.x as i32, c.y as i32, c.z as i32)
+}
+
+/// Grid of probed [`Enclosure`]s for the loaded map (`None` = origin was in solid).
+#[derive(Resource, Default)]
+pub struct EnclosureCache {
+    clip_id: usize,
+    cells: HashMap<IVec3, Option<Enclosure>>,
+}
+
+impl EnclosureCache {
+    fn sync_map(&mut self, clip: &Arc<ClipMap>) {
+        let id = Arc::as_ptr(clip) as usize;
+        if self.clip_id != id || self.cells.len() > MAX_CACHED_CELLS {
+            self.clip_id = id;
+            self.cells.clear();
+        }
+    }
+
+    /// Cached enclosure at `p`, probing if `budget` allows (`None` once the budget is spent).
+    fn lookup(
+        &mut self,
+        clip: &ClipMap,
+        p: glam::Vec3,
+        budget: &mut usize,
+    ) -> Option<Option<Enclosure>> {
+        let cell = cell_of(p);
+        if let Some(hit) = self.cells.get(&cell) {
+            return Some(*hit);
+        }
+        if *budget == 0 {
+            return None;
+        }
+        *budget -= 1;
+        let enc = probe_enclosure(clip, p);
+        self.cells.insert(cell, enc);
+        Some(enc)
+    }
+}
+
+/// Smoothed listener-side reverb state.
+#[derive(Resource)]
+pub struct ReverbState {
+    listener: Enclosure,
+    room_size: f32,
+    damping: f32,
+}
+
+impl Default for ReverbState {
+    fn default() -> Self {
+        let (room_size, damping) = reverb_room(Enclosure::OPEN);
+        Self {
+            listener: Enclosure::OPEN,
+            room_size,
+            damping,
+        }
+    }
+}
+
+/// Spawns the shared reverb, returning into `output` (the effects underwater filter).
+pub fn spawn_reverb_bus(commands: &mut Commands, output: impl NodeLabel + Clone) {
+    use bevy_seedling::prelude::Connect;
+    let (room_size, damping) = reverb_room(Enclosure::OPEN);
+    commands
+        .spawn((
+            ReverbBusNode,
+            FreeverbNode {
+                room_size,
+                damping,
+                width: 1.0,
+                ..FreeverbNode::default()
+            },
+        ))
+        .connect(output);
+}
+
+/// Default (silent) send for spatial sampler pools.
+#[must_use]
+pub fn reverb_send() -> SendNode {
+    SendNode::new(SeedlingVolume::SILENT, ReverbBusNode)
+}
+
+/// Per frame: probe/cache enclosures, blend the listener room into the reverb, and set every
+/// spatial voice's send level from its own surroundings.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn update_environmental_reverb(
+    time: Res<Time>,
+    collision: Option<Res<MapCollision>>,
+    cvars: Option<Res<CvarStore>>,
+    mut cache: ResMut<EnclosureCache>,
+    mut state: ResMut<ReverbState>,
+    listeners: Query<
+        &GlobalTransform,
+        (
+            With<SpatialListener3D>,
+            Without<SkyPortalCamera>,
+            Without<MultiviewCamera>,
+        ),
+    >,
+    mut reverb: Query<&mut FreeverbNode, With<ReverbBusNode>>,
+    mut sends: Query<(&mut SendNode, &EffectOf)>,
+    players: Query<(
+        Option<&GlobalTransform>,
+        &SampleEffects,
+        Has<NoReverb>,
+        Has<ListenerReverb>,
+    )>,
+    spatial: Query<&SpatialBasicNode>,
+) {
+    let amount = cvars
+        .as_ref()
+        .and_then(|c| c.0.get_f32(REVERB_CVAR))
+        .filter(|v| v.is_finite())
+        .unwrap_or(1.0)
+        .clamp(0.0, 2.0);
+    let clip = collision.as_ref().and_then(|c| c.clip.clone());
+    let listener_pos = listeners.iter().next().map(GlobalTransform::translation);
+
+    let active = amount > 0.0 && clip.is_some() && listener_pos.is_some();
+    for mut node in &mut reverb {
+        if node.pause == active {
+            node.pause = !active;
+        }
+    }
+    let (Some(clip), Some(listener_pos), true) = (clip, listener_pos, active) else {
+        for (mut send, _) in &mut sends {
+            if send.send_volume != SeedlingVolume::SILENT {
+                send.send_volume = SeedlingVolume::SILENT;
+            }
+        }
+        return;
+    };
+    cache.sync_map(&clip);
+
+    // Listener: always probed (outside the per-frame budget), then blended toward.
+    let mut listener_budget = 1;
+    if let Some(Some(enc)) = cache.lookup(&clip, bevy_to_et_pos(listener_pos), &mut listener_budget)
+    {
+        state.listener = enc;
+    }
+    let (room_target, damping_target) = reverb_room(state.listener);
+    let k = 1.0 - (-time.delta_secs() / ROOM_SMOOTH_SECONDS).exp();
+    state.room_size += (room_target - state.room_size) * k;
+    state.damping += (damping_target - state.damping) * k;
+    for mut node in &mut reverb {
+        if (node.room_size - state.room_size).abs() > 1e-3 {
+            node.room_size = state.room_size;
+        }
+        if (node.damping - state.damping).abs() > 1e-3 {
+            node.damping = state.damping;
+        }
+    }
+
+    let mut budget = MAX_PROBES_PER_FRAME;
+    for (mut send, effect_of) in &mut sends {
+        let Ok((transform, effects, dry, at_listener)) = players.get(effect_of.0) else {
+            // Pool templates: not a player.
+            continue;
+        };
+        if dry {
+            if send.send_volume != SeedlingVolume::SILENT {
+                send.send_volume = SeedlingVolume::SILENT;
+            }
+            continue;
+        }
+        if at_listener {
+            // Player volume is applied by the sampler ahead of the send.
+            let gain = reverb_send_gain(state.listener.enclosed, 1.0, 1.0, amount);
+            if (send.send_volume.amp() - gain).abs() > 1e-4 {
+                send.send_volume = SeedlingVolume::Linear(gain);
+            }
+            continue;
+        }
+        // Other non-spatial (global, announcer, HQ) sounds keep the pool's silent send.
+        let Some(transform) = transform else {
+            continue;
+        };
+        let pos = transform.translation();
+        let Some(node) = effects.iter().find_map(|e| spatial.get(e).ok()) else {
+            continue;
+        };
+        let enclosed = match cache.lookup(&clip, bevy_to_et_pos(pos), &mut budget) {
+            Some(Some(enc)) => enc.enclosed,
+            // Buried origin or probe budget spent: assume the listener's surroundings.
+            Some(None) | None => state.listener.enclosed,
+        };
+        let distance_gain =
+            linear_distance_gain(pos.distance(listener_pos), &node.distance_attenuation);
+        let gain = reverb_send_gain(enclosed, distance_gain, node.volume.amp(), amount);
+        let current = send.send_volume.amp();
+        if (current - gain).abs() > 1e-4 {
+            send.send_volume = SeedlingVolume::Linear(gain);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn probe_dirs_are_unit_and_never_point_down() {
+        for (d, w) in PROBE_DIRS {
+            let v = glam::Vec3::from_array(d);
+            assert!((v.length() - 1.0).abs() < 1e-4, "{d:?}");
+            assert!(v.z >= 0.0);
+            assert!(w > 0.0);
+        }
+    }
+
+    #[test]
+    fn enclosure_weighs_open_and_closed_rays() {
+        let all_closed = [(1.0, Some(100.0)), (4.0, Some(300.0))];
+        let enc = enclosure_from_hits(&all_closed).unwrap();
+        assert_eq!(enc.enclosed, 1.0);
+        assert!((enc.mean_distance - 200.0).abs() < 1e-3);
+
+        let sky_above = [(1.0, Some(100.0)), (4.0, None)];
+        let enc = enclosure_from_hits(&sky_above).unwrap();
+        assert!((enc.enclosed - 0.2).abs() < 1e-6);
+
+        let open = enclosure_from_hits(&[(1.0, None), (4.0, None)]).unwrap();
+        assert_eq!(open.enclosed, 0.0);
+        assert_eq!(open.mean_distance, PROBE_RANGE);
+        assert!(enclosure_from_hits(&[]).is_none());
+    }
+
+    #[test]
+    fn caves_ring_longer_than_closets_and_open_ground() {
+        let closet = reverb_room(Enclosure {
+            enclosed: 1.0,
+            mean_distance: 64.0,
+        });
+        let cave = reverb_room(Enclosure {
+            enclosed: 1.0,
+            mean_distance: 900.0,
+        });
+        let open = reverb_room(Enclosure::OPEN);
+        assert!(cave.0 > closet.0);
+        assert!(closet.0 >= open.0);
+        assert!(open.1 > cave.1, "open air tail is darker");
+        for (r, d) in [closet, cave, open] {
+            assert!((0.0..=0.9).contains(&r) && (0.0..=1.0).contains(&d));
+        }
+    }
+
+    #[test]
+    fn send_gain_follows_source_enclosure_and_distance() {
+        assert_eq!(reverb_send_gain(0.0, 1.0, 1.0, 1.0), 0.0);
+        assert_eq!(reverb_send_gain(1.0, 1.0, 1.0, 0.0), 0.0);
+        let near = reverb_send_gain(1.0, 1.0, 1.0, 1.0);
+        let far = reverb_send_gain(1.0, 0.25, 1.0, 1.0);
+        assert!((near - REVERB_SEND_MAX).abs() < 1e-6);
+        assert!(
+            (far - REVERB_SEND_MAX * 0.5).abs() < 1e-6,
+            "tail decays slower than direct"
+        );
+        assert!(reverb_send_gain(0.5, 1.0, 1.0, 1.0) < near);
+        assert_eq!(reverb_send_gain(f32::NAN, 1.0, 1.0, 1.0), 0.0);
+    }
+
+    #[test]
+    fn cells_are_floor_quantized() {
+        assert_eq!(
+            cell_of(glam::Vec3::new(0.0, 127.9, -0.1)),
+            IVec3::new(0, 0, -1)
+        );
+        assert_eq!(
+            cell_of(glam::Vec3::new(128.0, -128.0, 0.0)),
+            IVec3::new(1, -1, 0)
+        );
+    }
+}

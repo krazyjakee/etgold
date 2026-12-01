@@ -593,6 +593,7 @@ pub fn handle_voice_chats(
                     looping: false,
                     frame: *frame,
                     handle: None,
+                    listener_reverb: false,
                 },
             );
         }

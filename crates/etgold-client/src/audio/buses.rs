@@ -20,12 +20,13 @@ use bevy_seedling::firewheel::node::{
 use bevy_seedling::firewheel::param::smoother::{SmoothedParam, SmootherConfig};
 use bevy_seedling::firewheel::sample_resource::{SampleResource, SampleResourceInfo};
 use bevy_seedling::prelude::{
-    Connect, MainBus, NodeLabel, PoolLabel, PoolSize, SamplerPool, SpatialBasicNode,
+    Connect, ItdNode, MainBus, NodeLabel, PoolLabel, PoolSize, SamplerPool, SpatialBasicNode,
     Volume as SeedlingVolume, VolumeNode,
 };
 use bevy_seedling::sample_effects;
 use serde::{Deserialize, Serialize};
 
+use crate::audio::reverb::{reverb_send, spawn_reverb_bus};
 use crate::audio::stream::StreamedWav;
 use crate::render::fog::{GlobalFogState, SubmersionMedium};
 
@@ -500,6 +501,9 @@ pub fn setup_audio_buses(mut commands: Commands, volumes: Res<AudioBusVolumes>) 
         .spawn((VoiceUnderwaterFilter, UnderwaterLowpassNode::default()))
         .connect(MainBus);
 
+    // Shared environmental reverb, fed by per-voice sends on the spatial pools below.
+    spawn_reverb_bus(&mut commands, EffectsUnderwaterFilter);
+
     // Sub-bus volume nodes into MainBus (Effects and Voice pass through underwater filters).
     commands
         .spawn((
@@ -543,14 +547,22 @@ pub fn setup_audio_buses(mut commands: Commands, volumes: Res<AudioBusVolumes>) 
 
     // Sampler pools routed into their respective mixing buses.
     commands
-        .spawn((SamplerPool(EffectsBusPool), PoolSize(4..=32)))
+        .spawn((
+            SamplerPool(EffectsBusPool),
+            PoolSize(4..=32),
+            sample_effects![reverb_send()],
+        ))
         .connect(EffectsBusNode);
 
     commands
         .spawn((
             SamplerPool(EffectsSpatialPool),
             PoolSize(8..=64),
-            sample_effects![SpatialBasicNode::default()],
+            sample_effects![
+                reverb_send(),
+                SpatialBasicNode::default(),
+                ItdNode::default()
+            ],
         ))
         .connect(EffectsBusNode);
 
@@ -558,7 +570,7 @@ pub fn setup_audio_buses(mut commands: Commands, volumes: Res<AudioBusVolumes>) 
         .spawn((
             SamplerPool(AmbientSpatialPool),
             PoolSize(4..=32),
-            sample_effects![SpatialBasicNode::default()],
+            sample_effects![reverb_send(), SpatialBasicNode::default()],
         ))
         .connect(EffectsBusNode);
 
@@ -567,14 +579,22 @@ pub fn setup_audio_buses(mut commands: Commands, volumes: Res<AudioBusVolumes>) 
         .connect(MusicBusNode);
 
     commands
-        .spawn(SamplerPool(VoiceBusPool))
+        .spawn((
+            SamplerPool(VoiceBusPool),
+            PoolSize(4..=32),
+            sample_effects![reverb_send()],
+        ))
         .connect(VoiceBusNode);
 
     commands
         .spawn((
             SamplerPool(VoiceSpatialPool),
             PoolSize(4..=16),
-            sample_effects![SpatialBasicNode::default()],
+            sample_effects![
+                reverb_send(),
+                SpatialBasicNode::default(),
+                ItdNode::default()
+            ],
         ))
         .connect(VoiceBusNode);
 

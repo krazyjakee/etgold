@@ -9,7 +9,8 @@ use bevy::asset::io::embedded::EmbeddedAssetRegistry;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy_seedling::prelude::{
-    AudioSample, SamplePlayer, SpatialListener3D, SpatialScale, Volume as SeedlingVolume,
+    AudioSample, EffectOf, SamplePlayer, SpatialBasicNode, SpatialListener3D, SpatialScale,
+    Volume as SeedlingVolume,
 };
 use bevy_seedling::sample_effects;
 use etgold_cgame::{CGameAudioEvent, CGameRenderEvent};
@@ -21,9 +22,10 @@ use crate::audio::buses::{
 use crate::audio::cache::{AudioVfs, SoundCache, is_normalized_sound_path, normalize_sound_path};
 use crate::audio::channels::{
     ChannelSlots, ChannelSound, ChannelStart, LOCAL_SOUND_ENTITY, SOUND_RANGE_DEFAULT,
-    SoundChannel, SoundFlags, et_spatial_node,
+    SoundChannel, SoundFlags, et_spatial_node, rear_shadow_cutoff_hz,
 };
 use crate::audio::et_pos_to_bevy;
+use crate::audio::reverb::{ListenerReverb, NoReverb};
 use crate::audio::scripts::{AudioRng, SoundScripts, has_sound_extension};
 use crate::audio::voice::VoiceChatLists;
 use crate::bridge::net_loop::LiveFrame;
@@ -431,6 +433,39 @@ pub fn resolve_vsay_sound_path(voice_id: &str) -> String {
 
 /// Ensures the primary [`Camera3d`] carries a [`SpatialListener3D`] (never the sky-portal
 /// camera).
+/// Cheap front/back cue: lowpasses spatial emitters behind the listener (head shadow). The
+/// listener-relative direction is computed here (not read from seedling's `offset`) so a sound's
+/// first frame, which carries the most localizable transient, is already filtered; the node's
+/// parameter smoothing keeps camera turns click-free.
+pub fn update_rear_head_shadow(
+    listeners: Query<
+        &GlobalTransform,
+        (
+            With<SpatialListener3D>,
+            Without<SkyPortalCamera>,
+            Without<crate::render::multiview::MultiviewCamera>,
+        ),
+    >,
+    mut emitters: Query<(&mut SpatialBasicNode, &EffectOf)>,
+    transforms: Query<&GlobalTransform>,
+) {
+    let Some(listener) = listeners.iter().next() else {
+        return;
+    };
+    let (_, rotation, translation) = listener.to_scale_rotation_translation();
+    let inverse = rotation.inverse();
+    for (mut node, effect_of) in &mut emitters {
+        let Ok(emitter) = transforms.get(effect_of.0) else {
+            continue;
+        };
+        let local = inverse * (emitter.translation() - translation);
+        let cutoff = rear_shadow_cutoff_hz(local.to_array());
+        if (node.muffle_cutoff_hz - cutoff).abs() > 1.0 {
+            node.muffle_cutoff_hz = cutoff;
+        }
+    }
+}
+
 pub fn attach_spatial_listener_to_camera(
     mut commands: Commands,
     existing_listeners: Query<
@@ -839,6 +874,7 @@ pub fn handle_play_sound_events(
                         looping: r.looping,
                         frame,
                         handle,
+                        listener_reverb: false,
                     },
                 );
             }
@@ -869,6 +905,7 @@ pub fn handle_play_sound_events(
                         looping: false,
                         frame,
                         handle: None,
+                        listener_reverb: false,
                     },
                 );
             }
@@ -905,6 +942,9 @@ pub fn handle_play_sound_events(
                         looping: r.looping,
                         frame,
                         handle,
+                        // The view entity's sounds arrive head-locked (`origin: None`, see
+                        // `play_sound_from_cgame_for_listener`); world sounds always carry one.
+                        listener_reverb: *entity_num >= 0 && origin.is_none(),
                     },
                 );
             }
@@ -1049,6 +1089,7 @@ pub fn play_buffered_sound_scripts(
             looping: false,
             frame: *frame,
             handle,
+            listener_reverb: false,
         },
     );
     let length = if played.is_some() {
@@ -1080,6 +1121,9 @@ pub(crate) struct ChannelRequest<'a> {
     pub frame: u64,
     /// Pre-built sample (streamed scripts); `None` loads `file` through the cache.
     pub handle: Option<Handle<AudioSample>>,
+    /// Head-locked sound of the listener's own entity (footsteps, own gunfire): stays
+    /// non-spatial but still rings in the listener's surroundings ([`ListenerReverb`]).
+    pub listener_reverb: bool,
 }
 
 /// `S_StartSoundEx`: applies channel cut rules, then spawns and records the sound. An empty
@@ -1120,7 +1164,13 @@ pub(crate) fn start_channel_sound(
             req.bus,
             req.looping,
         ),
-        None => spawn_global_player(commands, handle, req.volume, req.bus, req.looping),
+        None => {
+            let e = spawn_global_player(commands, handle, req.volume, req.bus, req.looping);
+            if req.listener_reverb {
+                commands.entity(e).insert(ListenerReverb);
+            }
+            e
+        }
     };
     slots.insert(ChannelSound {
         entity_num: req.entity_num,
@@ -1175,8 +1225,12 @@ pub(crate) fn spawn_spatial_player(
         AudioBus::Voice => commands
             .spawn((VoiceSpatialPool, transform, player, effects))
             .id(),
-        AudioBus::Master | AudioBus::Effects | AudioBus::Music | AudioBus::Ui => commands
+        AudioBus::Master | AudioBus::Effects => commands
             .spawn((EffectsSpatialPool, transform, player, effects))
+            .id(),
+        // Positional music / UI cues share the effects voices but never get room reverb.
+        AudioBus::Music | AudioBus::Ui => commands
+            .spawn((EffectsSpatialPool, NoReverb, transform, player, effects))
             .id(),
     }
 }

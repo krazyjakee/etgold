@@ -31,6 +31,8 @@ pub fn register_audio_cvars(reg: &mut CvarRegistry) {
     let _ = reg.register_f32("s_volume", 0.8, a);
     // Same cvar as `s_musicVolume`: keep `CvarStore`'s bus default (0.45).
     let _ = reg.register_f32("s_musicvolume", 0.45, a);
+    // Environmental reverb send scale (`0` = off, `1` = default, up to `2`).
+    let _ = reg.register_f32(crate::audio::reverb::REVERB_CVAR, 1.0, a);
     let _ = reg.register_bool("s_muteWhenUnfocused", false, a);
     let _ = reg.register_bool("s_muteWhenMinimized", true, a);
     // `CVAR_LATCH`: a new device applies on `snd_restart` (`apply_restart_latches`).
