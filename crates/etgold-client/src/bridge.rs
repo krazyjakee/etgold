@@ -70,6 +70,22 @@ impl ClientGameSession {
             .as_ref()
             .is_some_and(|net| net.state() >= ConnectionState::Connected)
     }
+
+    /// End-of-round intermission (see [`cgame_in_intermission`]).
+    #[must_use]
+    pub fn in_intermission(&self) -> bool {
+        cgame_in_intermission(&self.cgame)
+    }
+}
+
+/// End-of-round intermission: `GS_INTERMISSION` or a `PM_INTERMISSION` snapshot.
+#[must_use]
+pub fn cgame_in_intermission(cgame: &CGameRuntime) -> bool {
+    cgame.state.match_info.game_state == etgold_cgame::GameStateKind::Intermission
+        || cgame
+            .interpolator
+            .snap()
+            .is_some_and(|s| s.player_state.pm_type == etgold_cgame::bg_public::PM_INTERMISSION)
 }
 
 /// Plugin connecting all ETGold Bevy client subsystems together.
