@@ -1,14 +1,17 @@
 //! Pure-Rust (Bevy-free) loaders and evaluators for Wolfenstein: Enemy Territory models and
 //! skeletal animations: `.md3`, `.mdc`, `.skin`, `.tag`, `.mdx`, `.mdm`, `.mds`, animation
-//! configs, player animation scripts and runtime `.char` characters.
+//! configs, player animation scripts and runtime `.char` characters, plus a bounded `.glb`
+//! reader and a static `.md3` writer for mod tooling.
 
 pub mod anim;
 pub mod animscript;
 pub mod anorms;
 pub mod character;
 pub mod error;
+pub mod glb;
 pub mod lod;
 pub mod md3;
+pub mod md3_writer;
 pub mod mdc;
 pub mod mdm;
 pub mod mds;
@@ -34,12 +37,19 @@ pub use character::{
     parse_gib_models,
 };
 pub use error::ModelError;
+pub use glb::{
+    GlbAlphaMode, GlbError, GlbImage, GlbLimits, GlbMaterial, GlbPrimitive, GlbScene, GlbTag,
+    GlbTextureRef, gltf_to_id_tech,
+};
 pub use lod::{
     Md3LodSet, compute_lod, compute_lod_at_depth, lod_path, project_radius, radius_from_bounds,
 };
 pub use md3::{
     MD3_MAGIC, MD3_VERSION, Md3Frame, Md3Model, Md3Shader, Md3Surface, Md3Vertex,
     mesh_path_candidates,
+};
+pub use md3_writer::{
+    Md3FrameBounds, Md3Limits, Md3StaticModel, Md3StaticSurface, Md3StaticTag, Md3WriteError,
 };
 pub use mdc::{MDC_MAGIC, MDC_VERSION, MdcModel, MdcSurface, MdcTag, decode_mdc_offset};
 pub use mdm::{
