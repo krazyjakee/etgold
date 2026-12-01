@@ -16,7 +16,6 @@ use crate::render::models::{
     plain_model_material,
 };
 use crate::render::presets::VisualPreset;
-use crate::render::seasonal_hat::{SANTA_HAT_MATERIAL_KEY, SeasonalHatPiece, hat_fit_transform};
 use crate::ui::vfs_assets::rank_icon_path;
 
 use super::{
@@ -102,29 +101,6 @@ pub fn player_capsule_material(
         StandardMaterial {
             base_color,
             perceptual_roughness: 0.8,
-            ..default()
-        },
-    )
-}
-
-/// Shared lightgrid-lit material of the seasonal Santa hat (#22).
-fn santa_hat_material(
-    ctx: &mut Q3ModelAssetCtx<'_>,
-    texture: Option<Handle<Image>>,
-) -> ModelMaterial {
-    plain_model_material(
-        ctx,
-        SANTA_HAT_MATERIAL_KEY,
-        StandardMaterial {
-            base_color: if texture.is_some() {
-                Color::WHITE
-            } else {
-                Color::srgb(0.75, 0.05, 0.06)
-            },
-            base_color_texture: texture,
-            perceptual_roughness: 0.9,
-            double_sided: true,
-            cull_mode: None,
             ..default()
         },
     )
@@ -344,45 +320,7 @@ pub fn spawn_player_character(
     } else {
         &character.accessories
     };
-    // The Santa hat (#22) and its fit to this character's `ACC_HAT`; while worn, the helmet's
-    // rank badge is hidden (it would float above the hat).
-    let santa = cache
-        .seasonal_hat
-        .clone()
-        .filter(|_| head_mouth.is_some())
-        .and_then(|hat| {
-            let helmet = accessories.iter().find(|a| a.kind == AccessoryKind::Hat)?;
-            Some((hat, hat_fit_transform(&helmet.model)?))
-        });
-    let mut seasonal_hat = None;
     for acc in accessories {
-        if acc.kind == AccessoryKind::Rank && santa.is_some() {
-            continue;
-        }
-        if acc.kind == AccessoryKind::Hat
-            && let Some((hat, fit)) = santa.clone()
-        {
-            let material = santa_hat_material(ctx, hat.texture.clone());
-            let lit = material.receives_lightgrid(ctx.materials, ctx.q3_materials);
-            seasonal_hat = Some(SeasonalHatPiece {
-                mesh: hat.mesh.clone(),
-                material: material.clone(),
-                scale: fit.scale,
-                lit,
-            });
-            spawn_attachment_at(
-                commands,
-                pivot,
-                vec![(hat.mesh, material)],
-                fit,
-                AttachKind::HeadAccessory,
-                false,
-                true,
-                ctx,
-                &mut attachments,
-            );
-            continue;
-        }
         // `ACC_HAT` / `ACC_RANK` are skipped once `EF_HEADSHOT` knocked the helmet off.
         let headshot_hides = matches!(acc.kind, AccessoryKind::Hat | AccessoryKind::Rank);
         if acc.kind == AccessoryKind::Rank {
@@ -467,7 +405,6 @@ pub fn spawn_player_character(
             weapon_slot,
             weapon_slot2,
             undressed,
-            seasonal_hat,
             surfaces,
             attachments,
             last_headshot: None,

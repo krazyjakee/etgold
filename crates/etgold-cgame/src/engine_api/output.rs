@@ -238,7 +238,7 @@ pub enum VfxKind {
     WaterExit,
     /// A player picked up a health item (`EV_ITEM_PICKUP*` of an `item_health*` / `IT_HEALTH`
     /// item, including Medic packs). `origin` is the player's origin. Stock ET draws nothing
-    /// for this; the client's seasonal themes hang their pickup bursts on it.
+    /// for this; server `.etgfx` `item_pickup` bindings hang their effects on it.
     HealthPickup,
     /// A player picked up ammo (`IT_AMMO`, or a Field Ops `weapon_magicammo` pack). `origin` is
     /// the player's origin. Stock ET draws nothing for this.

@@ -30,9 +30,7 @@ use crate::bridge::net_loop::LiveFrame;
 use crate::render::bsp_loader::MapVfsResource;
 use crate::render::characters::{CharacterAnimState, CharacterRig, EF_DEAD, EF_HEADSHOT};
 use crate::render::coords::{bevy_to_et_pos, et_to_bevy_pos};
-use crate::render::lighting::LightgridLit;
 use crate::render::models::{Q3ModelAssetCtx, et_axis_to_bevy_rotation};
-use crate::render::seasonal_hat::SeasonalHatPiece;
 use crate::render::weapons::{HeldWeaponAssetParams, ModelParts, WeaponAssetCache};
 
 /// `GIB_VELOCITY` (`cg_effects.c`).
@@ -564,28 +562,16 @@ fn next_rand(state: &mut u32) -> f32 {
     (next_u32(state) >> 8) as f32 / (1u32 << 24) as f32
 }
 
-/// What a knocked-off hat looks like.
-#[derive(Debug, Clone)]
-pub enum LostHatModel {
-    /// The character's own `ACC_HAT` model.
-    Stock(FragmentModel),
-    /// The seasonal Santa hat it was wearing instead (#22).
-    Seasonal(SeasonalHatPiece),
-}
-
-/// The hat `rig` loses on a headshot / gib: its Santa hat if it wears one, else its `ACC_HAT`.
+/// The hat `rig` loses on a headshot / gib: its `ACC_HAT` model.
 #[must_use]
-pub fn lost_hat_model(rig: &CharacterRig) -> Option<LostHatModel> {
-    match &rig.seasonal_hat {
-        Some(hat) => Some(LostHatModel::Seasonal(hat.clone())),
-        None => hat_model(&rig.character).map(LostHatModel::Stock),
-    }
+pub fn lost_hat_model(rig: &CharacterRig) -> Option<FragmentModel> {
+    hat_model(&rig.character)
 }
 
 /// Spawns a flying helmet (`CG_LoseHat`) at `origin_et` along `dir_et`.
 fn spawn_lost_hat(
     commands: &mut Commands,
-    model: LostHatModel,
+    model: FragmentModel,
     origin_et: glam::Vec3,
     dir_et: glam::Vec3,
     rng: &mut u32,
@@ -594,43 +580,24 @@ fn spawn_lost_hat(
     // `angles.trDelta = (0, (100 + (rand() & 500)) - 300, 400)` deg/s (yaw spin, one flip).
     let yaw_rate = (100 + (next_u32(rng) & 500) as i32 - 300) as f32;
     let life = gib_lifetime_secs_rand(|| next_rand(rng));
-    let hat = commands
-        .spawn((
-            Name::new("LostHat"),
-            Transform::from_translation(et_to_bevy_pos(origin_et)),
-            Visibility::Visible,
-            ShellCasingPhysics {
-                velocity: et_to_bevy_pos(vel),
-                angular_velocity: Vec3::new(400f32.to_radians(), yaw_rate.to_radians(), 0.0),
-            },
-            WorldBounce {
-                bounces_remaining: 4,
-                bounce_factor: HAT_BOUNCE_FACTOR,
-            },
-            EphemeralVfx {
-                remaining_sec: life,
-            },
-            FragmentFade::new(FRAGMENT_FADE_SECS),
-        ))
-        .id();
-    match model {
-        LostHatModel::Stock(model) => {
-            commands.entity(hat).insert(model);
-        }
-        LostHatModel::Seasonal(piece) => {
-            if piece.lit {
-                commands.entity(hat).insert(LightgridLit::new());
-            }
-            piece.material.spawn_lightgrid_child(
-                commands,
-                piece.mesh,
-                Transform::from_scale(piece.scale),
-                hat,
-                false,
-                piece.lit,
-            );
-        }
-    }
+    commands.spawn((
+        Name::new("LostHat"),
+        Transform::from_translation(et_to_bevy_pos(origin_et)),
+        Visibility::Visible,
+        ShellCasingPhysics {
+            velocity: et_to_bevy_pos(vel),
+            angular_velocity: Vec3::new(400f32.to_radians(), yaw_rate.to_radians(), 0.0),
+        },
+        WorldBounce {
+            bounces_remaining: 4,
+            bounce_factor: HAT_BOUNCE_FACTOR,
+        },
+        EphemeralVfx {
+            remaining_sec: life,
+        },
+        FragmentFade::new(FRAGMENT_FADE_SECS),
+        model,
+    ));
 }
 
 /// `PostUpdate`: `EV_LOSE_HAT` launches the character's helmet (`CG_LoseHat`): it flies from

@@ -3,6 +3,22 @@
 All notable changes to **ETGold** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [Unreleased]
+
+### Added
+
+- Server mod content (#26): `.etgfx` shader-style scripts in a server pk3 add particle effects, event bindings (pickups, explosions, gibs, blood) with stock-effect suppression, and map weather overrides. ET:Legacy ignores them, and `cg_modEffects 0` turns them off.
+- `etgold-modkit` and `mods/`: build mod packs (GLB to MD3, textures, shaders, versioned pk3) in CI. The first pack, `mods/xmas` (`zz_etgold_xmas`), is the Christmas theme as a server pk3 that ET:Legacy clients see too.
+- A camera-facing "ERROR" marker on models that fail to load (`r_showMissingModels`).
+
+### Changed
+
+- Models always try `.md3` before `.mdc`, matching ET:Legacy, so a pk3's `.md3` overrides a stock `.mdc`.
+
+### Removed
+
+- The built-in client Christmas mode (`cg_seasonal`, the `etgold_season` server key, embedded Santa hat and props). Servers install `zz_etgold_xmas` instead.
+
 ## [0.1.5]
 
 ### Added
