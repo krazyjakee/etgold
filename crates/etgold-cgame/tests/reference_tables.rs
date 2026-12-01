@@ -1,15 +1,15 @@
-//! Golden protocol-table tests (Issue #47).
+//! Golden protocol-table tests.
 //!
 //! Every `entity_event_t`, `meansOfDeath_t`, `CS_*` and `PMF_*` value ETGold puts on (or reads
 //! from) the wire is checked against `tests/fixtures/bg_public_9a1318e.txt`, a vendored dump of
 //! ET:Legacy `src/game/bg_public.h` / `src/qcommon/q_shared.h` at `etlegacy/etlegacy@9a1318e`.
 //! These tests compare ETGold against the reference, never against itself, so any future drift
-//! fails CI. The vanilla 2.60b `entity_event_t` (#306) is checked against
+//! fails CI. The vanilla 2.60b `entity_event_t` is checked against
 //! `tests/fixtures/entity_event_t_etmain_260b.txt`, dumped from the W:ET GPL source.
 
 use std::collections::BTreeMap;
 
-use etgold_cgame::classes::entity_types;
+use etgold_cgame::entity_types;
 use etgold_cgame::events::{
     ET_EVENTS_ETMAIN, ET_EVENTS_LEGACY, EV_MAX_EVENTS_ETMAIN, EntityEvent, MeansOfDeath,
     et_events_base,
@@ -94,7 +94,7 @@ fn entity_event_matches_bg_public_entity_event_t() {
     }
 }
 
-/// #306: every vanilla 2.60b event decodes to the variant of the same name, vanilla-only
+/// every vanilla 2.60b event decodes to the variant of the same name, vanilla-only
 /// events stay unknown on ET:Legacy servers, and the internal number goes back out unchanged.
 #[test]
 fn etmain_entity_events_match_vanilla_entity_event_t() {

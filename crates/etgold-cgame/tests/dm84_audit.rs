@@ -1,4 +1,4 @@
-//! Strict `.dm_84` replay audit (#112): self-tests of the coverage oracle on synthetic demos,
+//! Strict `.dm_84` replay audit: self-tests of the coverage oracle on synthetic demos,
 //! plus the strict audit of real `etl.x86_64` + Omni-Bot reference demos.
 //!
 //! Real demos: `ETGOLD_AUDIT_DEMOS=<file-or-dir>[:<file-or-dir>...]` (record them with

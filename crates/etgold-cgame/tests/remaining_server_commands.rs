@@ -1,4 +1,4 @@
-//! Remaining `CG_ServerCommand` handlers (issue #63): voice chats, `gamechat`, `tinfo`, `entnfo`,
+//! Remaining `CG_ServerCommand` handlers: voice chats, `gamechat`, `tinfo`, `entnfo`,
 //! `sc0`/`sc1`, `remapShader` / `CS_SHADERSTATE`, `bp`, `xpgain`, `complaint`, `reqforcespawn`,
 //! spawn point commands, `authMsg`, and the `CS_TEAMRESTRICTIONS` / `CS_UPGRADERANGE`
 //! configstrings. Each test feeds a line in the exact format the ET:Legacy game module sends.
