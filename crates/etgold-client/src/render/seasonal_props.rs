@@ -135,17 +135,16 @@ impl SeasonalProp {
         }
     }
 
-    /// Footprint relative to the stock model's widest horizontal extent. Most props are drawn
-    /// well above the stock size so they read at a distance; the stocking is already twice as
-    /// tall as it is wide, so it keeps the stock footprint.
+    /// Footprint relative to the stock model's widest horizontal extent. Small props are drawn
+    /// well above the stock size so they read at a distance; the stocking (twice as tall as it is
+    /// wide) and the sleigh (already as wide as the plane's wingspan) keep the stock footprint.
     const fn size_factor(self) -> f32 {
         match self {
             Self::SnowGlobe => 2.4,
             Self::CandyCane => 2.2,
             Self::PresentGold | Self::Sack => 1.8,
             Self::Present | Self::PresentBlue => 1.6,
-            Self::Sleigh => 1.4,
-            Self::Stocking => 1.0,
+            Self::Sleigh | Self::Stocking => 1.0,
         }
     }
 
