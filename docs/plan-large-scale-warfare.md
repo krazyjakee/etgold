@@ -2,7 +2,7 @@
 
 - **Status:** Draft (proposal, not scheduled). Decisions recorded in §13.
 - **Date:** 2026-12-01
-- **Issue:** TBD (one epic, one issue per phase in §11)
+- **Issue:** epic #57; phases #47–#56 (§11)
 - **Scope:** new `etgold-server` crate + `etgold-ded` binary, `etgold-net` (new protocol profile),
   `etgold-physics` (collision backend only), `etgold-modkit` (world compiler), `etgold-cgame`
   (modes/HUD), `etgold-client` (world renderer, LOD), a forked game module (C, separate repo),
