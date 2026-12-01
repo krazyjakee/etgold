@@ -327,3 +327,28 @@ fn rejects_collisions_and_limit_violations() {
     assert!(err.to_string().contains("MD3 range"), "{err}");
     assert!(!scratch.0.join("dist/zz_test_pack_v3.pk3").exists());
 }
+
+#[test]
+fn one_source_can_stand_in_for_several_stock_models() {
+    let scratch = Scratch::new("shared");
+    let pack_dir = scratch.0.join("pack");
+    make_pack(&pack_dir);
+    let manifest = format!(
+        "{MANIFEST}\n[[model]]\nsrc = \"src/models/gift.glb\"\n\
+         out = \"models/multiplayer/medpack/medpack_pickup.md3\"\n\
+         shader_prefix = \"models/test_pack/gift\"\nfit_width = 40.0\n"
+    );
+    write(&pack_dir.join("pack.toml"), manifest.as_bytes());
+    let report = build_pack(&pack_dir, &scratch.0.join("dist")).expect("shared build");
+    let files = read_pk3(&report.pk3);
+    assert!(files.contains_key("models/multiplayer/medpack/medpack_pickup.md3"));
+    // Textures and shaders of the reused source are stored once.
+    let textures = files.keys().filter(|k| k.ends_with(".tga")).count();
+    assert_eq!(textures, 2);
+    let script = String::from_utf8_lossy(&files["scripts/zz_test_pack.shader"]).into_owned();
+    assert_eq!(
+        script.matches("models/test_pack/gift_ribbon\n").count(),
+        1,
+        "{script}"
+    );
+}
