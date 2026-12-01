@@ -879,7 +879,7 @@ pub fn init_vfx_presets(
     });
     let gib_chunk_mesh = meshes.add(Cuboid::new(3.2, 2.4, 3.8));
     let gib_chunk_material = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.24, 0.02, 0.02),
+        base_color: Color::srgb(0.18, 0.015, 0.015),
         perceptual_roughness: 0.88,
         reflectance: 0.08,
         ..default()
@@ -1259,16 +1259,16 @@ pub fn build_blood_puff_effect(soft: bool) -> EffectAsset {
     // Linear RGB: deep arterial crimson darkening as the mist disperses (avoids neon-pink sRGB
     // blow-out when rendered in Bevy's linear pipeline).
     let mut color_gradient = Gradient::new();
-    color_gradient.add_key(0.0, Vec4::new(0.32, 0.009, 0.009, 0.0));
+    color_gradient.add_key(0.0, Vec4::new(0.22, 0.006, 0.006, 0.0));
     color_gradient.add_key(
         0.10,
-        Vec4::new(0.28, 0.008, 0.008, if soft { 0.78 } else { 0.86 }),
+        Vec4::new(0.19, 0.005, 0.005, if soft { 0.78 } else { 0.86 }),
     );
     color_gradient.add_key(
         0.52,
-        Vec4::new(0.15, 0.004, 0.005, if soft { 0.46 } else { 0.60 }),
+        Vec4::new(0.10, 0.003, 0.003, if soft { 0.46 } else { 0.60 }),
     );
-    color_gradient.add_key(1.0, Vec4::new(0.06, 0.002, 0.002, 0.0));
+    color_gradient.add_key(1.0, Vec4::new(0.04, 0.001, 0.001, 0.0));
 
     let mut size_gradient = Gradient::new();
     size_gradient.add_key(0.0, Vec3::splat(3.4));
@@ -1335,9 +1335,9 @@ pub fn build_blood_puff_effect(soft: bool) -> EffectAsset {
 #[must_use]
 pub fn build_blood_droplets_effect() -> EffectAsset {
     let mut color_gradient = Gradient::new();
-    color_gradient.add_key(0.0, Vec4::new(0.36, 0.010, 0.010, 0.96));
-    color_gradient.add_key(0.55, Vec4::new(0.18, 0.004, 0.004, 0.84));
-    color_gradient.add_key(1.0, Vec4::new(0.08, 0.002, 0.002, 0.0));
+    color_gradient.add_key(0.0, Vec4::new(0.25, 0.007, 0.007, 0.96));
+    color_gradient.add_key(0.55, Vec4::new(0.12, 0.003, 0.003, 0.84));
+    color_gradient.add_key(1.0, Vec4::new(0.055, 0.001, 0.001, 0.0));
 
     let mut size_gradient = Gradient::new();
     size_gradient.add_key(0.0, Vec3::new(3.2, 1.8, 1.0));
@@ -1407,16 +1407,16 @@ const GIB_DROPLET_COUNT: f32 = 110.0;
 #[must_use]
 pub fn build_gib_burst_effect(soft: bool) -> EffectAsset {
     let mut color_gradient = Gradient::new();
-    color_gradient.add_key(0.0, Vec4::new(0.30, 0.008, 0.008, 0.0));
+    color_gradient.add_key(0.0, Vec4::new(0.21, 0.006, 0.006, 0.0));
     color_gradient.add_key(
         0.08,
-        Vec4::new(0.26, 0.007, 0.007, if soft { 0.88 } else { 0.94 }),
+        Vec4::new(0.18, 0.005, 0.005, if soft { 0.88 } else { 0.94 }),
     );
     color_gradient.add_key(
         0.52,
-        Vec4::new(0.14, 0.004, 0.004, if soft { 0.56 } else { 0.72 }),
+        Vec4::new(0.095, 0.003, 0.003, if soft { 0.56 } else { 0.72 }),
     );
-    color_gradient.add_key(1.0, Vec4::new(0.05, 0.001, 0.002, 0.0));
+    color_gradient.add_key(1.0, Vec4::new(0.035, 0.001, 0.001, 0.0));
 
     let mut size_gradient = Gradient::new();
     size_gradient.add_key(0.0, Vec3::splat(9.0));

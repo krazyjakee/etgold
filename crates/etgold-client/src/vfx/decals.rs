@@ -534,7 +534,7 @@ fn enhance_blood_decal_rgba(rgba: &mut RgbaImage) {
         }
         let r_norm = (f32::from(p[0]) / norm_denom).clamp(0.0, 1.0);
         let a_norm = f32::from(p[3]) / 255.0;
-        let r = (48.0 + r_norm.powf(0.82) * 86.0).clamp(0.0, 255.0) as u8;
+        let r = (36.0 + r_norm.powf(0.82) * 70.0).clamp(0.0, 255.0) as u8;
         let g = (f32::from(p[1]) * 0.25).clamp(0.0, 6.0) as u8;
         let b = (f32::from(p[2]) * 0.25).clamp(0.0, 6.0) as u8;
         let a = (a_norm.powf(0.88) * 255.0).round().clamp(0.0, 255.0) as u8;
