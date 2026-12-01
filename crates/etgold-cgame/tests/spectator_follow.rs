@@ -1,4 +1,4 @@
-//! Follow-spectating through the full cgame frame (Issue #54): the followed player's view is
+//! Follow-spectating through the full cgame frame: the followed player's view is
 //! interpolated between snapshots with no usercmd replay, and switching targets hard-cuts.
 
 use etgold_cgame::{CGameFrameInput, CGameRenderEvent, CGameRuntime};

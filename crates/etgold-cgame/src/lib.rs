@@ -4,6 +4,7 @@
 //! This crate is 100% pure Rust (Bevy-free) and exposes the ADR #2 [`ClientEngineApi`] /
 //! [`CGameModule`] boundary so engine integration stays cleanly decoupled from game rules.
 
+pub mod bg_public;
 pub mod classes;
 pub mod engine_api;
 pub mod events;
@@ -21,10 +22,11 @@ pub mod state;
 pub mod view;
 pub mod weapons;
 
+pub use bg_public::{EF_TAGCONNECT, EF_TELEPORT_BIT, ET_GAMEMANAGER, entity_types};
 pub use classes::{
     ClassChargeConfig, NUM_RANKS, PlayerClass, RANK_XP_THRESHOLDS, SK_NUM_SKILLS,
     SKILL_XP_THRESHOLDS, SkillCategory, Team, adrenaline_fov_boost_deg, calculate_charge_fraction,
-    class_recharge_time_ms, cursor_hints, entity_types, primary_weapons_for, rank_for_xp,
+    class_recharge_time_ms, cursor_hints, primary_weapons_for, rank_for_xp,
     rank_title, sidearm_for, skill_level_for_xp,
 };
 pub use engine_api::{
@@ -38,12 +40,11 @@ pub use engine_api::{
     SOUND_RANGE_DEFAULT, ScriptSpeakerAction, ShotHand, VfxKind, VoiceChatMode,
 };
 pub use events::{
-    DebrisMaterial, EV_EVENT_BITS, EV_EVENT_MASK, EntityEvent, EventContext, EventDispatcher,
-    MeansOfDeath, PlayerEventRecord, bg_surface_for_footstep, decode_byte_dir,
-    sound_surface_from_flags,
+    EV_EVENT_BITS, EV_EVENT_MASK, EntityEvent, EventContext, EventDispatcher, MeansOfDeath,
+    PlayerEventRecord, decode_byte_dir,
 };
 pub use interp::{
-    DEFAULT_GRAVITY, EF_TAGCONNECT, EF_TELEPORT_BIT, InterpolatedEntity, MAX_BUFFERED_SNAPSHOTS,
+    DEFAULT_GRAVITY, InterpolatedEntity, MAX_BUFFERED_SNAPSHOTS,
     SOLID_BMODEL, SnapshotInterpolator, angles_to_axis, attach_to_tag, axis_to_angles,
     beam_endpoints_at, bg_evaluate_trajectory, bg_evaluate_trajectory_delta,
     bg_evaluate_trajectory_delta_with_gravity, bg_evaluate_trajectory_ex,
@@ -68,7 +69,7 @@ pub use objectives::{
     CS_OID_DATA, CS_OID_TRIGGERS, CS_PLAYERS, CS_SERVERINFO, CS_SHADERS, CS_SHADERSTATE, CS_SOUNDS,
     CS_SYSTEMINFO, CS_TEAMRESTRICTIONS, CS_UPGRADERANGE, CS_VERSIONINFO, CS_VOTE_NO,
     CS_VOTE_STRING, CS_VOTE_TIME, CS_VOTE_YES, CS_WARMUP, CS_WOLFINFO, ConfigstringDecoder,
-    DecodedConfigstring, ET_GAMEMANAGER, FIRETEAM_NAMES_ALLIES, FIRETEAM_NAMES_AXIS, FireteamInfo,
+    DecodedConfigstring, FIRETEAM_NAMES_ALLIES, FIRETEAM_NAMES_AXIS, FireteamInfo,
     GT_WOLF_LMS, GameStateKind, MAX_CLIENTS, MAX_MODELS, MAX_MULTI_SPAWNTARGETS, MAX_OID_TRIGGERS,
     MAX_SOUNDS, MapEntityInfo, MatchInfo, ObjectiveMarker, ObjectiveState, PlayerInfo, ScoreEntry,
     SkillLevelTable, SpawnPointInfo, TeamInfoEntry, TeamLandmineSupply, TeamRestrictions,

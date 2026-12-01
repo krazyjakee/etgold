@@ -252,12 +252,6 @@ impl MapLocations {
         self.locations = parse_location_file(text);
     }
 
-    /// `BG_GetLocationString`.
-    #[must_use]
-    pub fn grid_string(&self, origin: Vec3) -> String {
-        self.grid.cell(origin.x, origin.y)
-    }
-
     /// `CG_GetLocation` (closest named location; the renderer PVS test is not applied).
     #[must_use]
     pub fn closest(&self, origin: Vec3) -> Option<&MapLocation> {

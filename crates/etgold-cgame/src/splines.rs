@@ -11,7 +11,7 @@ use etgold_net::{EntityState, MAX_GENTITIES, Trajectory, TrajectoryType};
 use etgold_physics::bg_move::vectoangles;
 use glam::Vec3;
 
-use crate::interp::EF_PATH_LINK;
+use crate::bg_public::EF_PATH_LINK;
 use crate::objectives::c_atof;
 
 /// `MAX_SPLINE_PATHS`.
@@ -847,7 +847,7 @@ mod tests {
 
     #[test]
     fn path_linked_cars_trail_the_train_head() {
-        // #142 `EF_PATH_LINK` (`CG_AddLinkedEntity`).
+        // `EF_PATH_LINK` (`CG_AddLinkedEntity`).
         let s = curved();
         let ents = train();
         let lookup = |n: i32| ents.iter().find(|e| e.number == n);

@@ -1,0 +1,741 @@
+use etgold_net::{EntityState, Trajectory, TrajectoryType};
+
+use super::autoswitch::handle_pickup_autoswitch;
+use crate::bg_public::WEAPON_RELOADING;
+use super::frame::{allow_free_look, sync_prediction_inputs};
+use super::*;
+use crate::engine_api::RecordingEngineApi;
+use crate::events::EntityEvent;
+use crate::objectives::{
+    CS_FIRETEAMS, CS_LEVEL_START_TIME, CS_MODELS, CS_OID_TRIGGERS, CS_PLAYERS, CS_SERVERINFO,
+    CS_SOUNDS, CS_VOTE_NO, CS_VOTE_STRING, CS_VOTE_TIME, CS_VOTE_YES, CS_WOLFINFO,
+};
+
+mod autoswitch;
+mod frame;
+
+#[test]
+fn cgame_runtime_lifecycle_decodes_gamestate_votes_fireteams_and_runs_frame() {
+    let mut engine = RecordingEngineApi::default();
+    engine.set_cvar("cg_errordecay", "100");
+    engine.set_cvar("pmove_fixed", "1");
+
+    let mut rt = CGameRuntime::default();
+    rt.init(&mut engine).expect("init succeeds");
+
+    let mut gs = Gamestate {
+        client_num: 1,
+        ..Gamestate::default()
+    };
+    gs.configstrings.insert(
+        CS_SERVERINFO,
+        r"\mapname\oasis\sv_hostname\ETGold Test\timelimit\20".to_owned(),
+    );
+    gs.configstrings
+        .insert(CS_LEVEL_START_TIME, "1000".to_owned());
+    gs.configstrings
+        .insert(CS_WOLFINFO, r"\gamestate\0".to_owned());
+    gs.configstrings
+        .insert(CS_MODELS + 3, "models/weapons2/mp40/mp40.md3".to_owned());
+    gs.configstrings
+        .insert(CS_SOUNDS + 2, "sound/vo/general/axis_win.wav".to_owned());
+    gs.configstrings.insert(
+        CS_PLAYERS + 1,
+        r"\n\^2PlayerOne\t\2\c\2\w\8\r\4\s\1321100".to_owned(),
+    );
+    gs.configstrings.insert(
+        CS_PLAYERS + 2,
+        r"\n\^1EnemyTwo\t\1\c\0\w\3\r\2\s\1000010".to_owned(),
+    );
+    gs.configstrings
+        .insert(CS_FIRETEAMS, r"\id\0\t\2\l\1\m\1\p\0".to_owned());
+    gs.configstrings
+        .insert(CS_OID_TRIGGERS, "Old City Water Pump".to_owned());
+    gs.configstrings.insert(CS_VOTE_TIME, "2000".to_owned());
+    gs.configstrings
+        .insert(CS_VOTE_STRING, "map goldrush".to_owned());
+    gs.configstrings.insert(CS_VOTE_YES, "4".to_owned());
+    gs.configstrings.insert(CS_VOTE_NO, "1".to_owned());
+
+    rt.on_gamestate(&gs).expect("gamestate applied");
+    assert_eq!(rt.state.match_info.map_name, "oasis");
+    assert_eq!(rt.state.players.len(), 2);
+    assert_eq!(rt.state.fireteams.len(), 1);
+    assert_eq!(rt.state.objectives.len(), 1);
+    assert_eq!(rt.state.active_vote.as_ref().map(|v| v.yes_votes), Some(4));
+
+    let cmd_out = rt
+        .on_server_command(r#"cp "Defend the Old City!""#)
+        .expect("server cmd");
+    assert_eq!(cmd_out.alerts.len(), 1);
+    assert_eq!(
+        rt.state.last_center_print.as_deref(),
+        Some("Defend the Old City!")
+    );
+
+    // Ingest a snapshot containing a firing enemy entity.
+    let enemy = EntityState {
+        number: 2,
+        client_num: 2,
+        modelindex: 3,
+        weapon: WeaponId::Mp40.as_i32(),
+        event: EntityEvent::FireWeapon.as_raw(),
+        pos: Trajectory {
+            tr_type: TrajectoryType::Stationary,
+            tr_base: Vec3::new(120.0, 0.0, 24.0),
+            ..Trajectory::default()
+        },
+        ..EntityState::default()
+    };
+    let mut snap = Snapshot {
+        server_time: 2500,
+        message_num: 1,
+        valid: true,
+        player_state: PlayerState {
+            client_num: 1,
+            command_time: 2500,
+            origin: Vec3::new(0.0, 0.0, 24.0),
+            weapon: WeaponId::Thompson.as_i32(),
+            ..PlayerState::default()
+        },
+        entities: vec![enemy],
+        ..Snapshot::default()
+    };
+    snap.player_state.stats[0] = 100; // alive: first-person view with a viewmodel
+    rt.on_snapshot(snap).expect("snapshot accepted");
+
+    let frame_out = rt
+        .frame(
+            &mut engine,
+            CGameFrameInput {
+                cg_time_ms: 2500,
+                dt_sec: 1.0 / 60.0,
+                ..CGameFrameInput::default()
+            },
+        )
+        .expect("frame ok");
+
+    assert!(
+        frame_out
+            .render
+            .iter()
+            .any(|r| matches!(r, CGameRenderEvent::CameraUpdate { .. }))
+    );
+    assert!(
+        frame_out
+            .render
+            .iter()
+            .any(|r| matches!(r, CGameRenderEvent::ViewModelUpdate { .. }))
+    );
+    assert!(
+        frame_out
+            .render
+            .iter()
+            .any(|r| matches!(r, CGameRenderEvent::EntitySync { entity_num: 2, .. }))
+    );
+    assert!(!frame_out.audio.is_empty());
+    assert_eq!(engine.submitted_outputs.len(), 1);
+}
+
+#[test]
+fn cpm_parses_the_popup_icon_type() {
+    let mut state = CGameState::new();
+    let mut out = CGameOutput::new();
+    state.apply_server_command(r#"cpm "Axis captured the flag" 5"#, &mut out);
+    state.apply_server_command(r#"cpm "plain""#, &mut out);
+    state.apply_server_command(r#"cpm "bad" 99"#, &mut out);
+    state.apply_server_command(r#"cpm "Bob disconnected" 0"#, &mut out);
+    let icons: Vec<_> = out.alerts.iter().map(|a| a.icon).collect();
+    assert_eq!(
+        icons,
+        vec![
+            Some(PopupIcon::Objective),
+            Some(PopupIcon::Message),
+            Some(PopupIcon::Message),
+            Some(PopupIcon::Disconnect),
+        ]
+    );
+    assert!(
+        out.alerts
+            .iter()
+            .all(|a| a.channel == HudAlertChannel::Popup)
+    );
+}
+
+#[test]
+fn tchat_carries_origin_and_location() {
+    let mut state = CGameState::new();
+    state.map_locations.load_map_entities(vec![
+        vec![
+            ("classname", "worldspawn"),
+            ("mapcoordsmins", "-4200 4200"),
+            ("mapcoordsmaxs", "4200 -4200"),
+        ],
+        vec![
+            ("classname", "target_location"),
+            ("message", "Water Pump"),
+            ("origin", "100 200 30"),
+        ],
+    ]);
+    let mut out = CGameOutput::new();
+    state.apply_server_command(r#"tchat "^5go" 7 110 190 30"#, &mut out);
+    state.apply_server_command(r#"tchat "^3[nol]wait" 7 110 190 30"#, &mut out);
+    state.apply_server_command(r#"chat "^7foo: hi" 3"#, &mut out);
+    assert_eq!(out.chat[0].origin, Some(Vec3::new(110.0, 190.0, 30.0)));
+    assert_eq!(out.chat[0].location.as_deref(), Some("^3Water Pump"));
+    assert!(out.chat[0].team_only);
+    assert_eq!(out.chat[1].location, None);
+    assert!(out.chat[1].origin.is_some());
+    assert_eq!(
+        (out.chat[2].origin, out.chat[2].location.as_deref()),
+        (None, None)
+    );
+
+    // Map locations survive a new gamestate (they come from the map load).
+    state.apply_gamestate(&Gamestate::default());
+    assert!(state.map_locations.coords.is_some());
+    assert_eq!(state.map_locations.locations.len(), 1);
+}
+
+#[test]
+fn legacy_fireteam_configstrings_resolve_team_and_members() {
+    use crate::objectives::{CS_FIRETEAMS, CS_PLAYERS};
+    let mut state = CGameState::new();
+    state.apply_configstring(CS_PLAYERS + 2, r"\n\Leader\t\1\c\0");
+    state.apply_configstring(CS_PLAYERS + 5, r"\n\Member\t\1\c\1");
+    state.apply_configstring(CS_FIRETEAMS + 4, r"\id\1\l\2\p\0\c\0000000000000024");
+    let ft = &state.fireteams[&4];
+    assert_eq!((ft.id, ft.name.as_str(), ft.team), (1, "Bruno", Team::Axis));
+    assert_eq!(ft.members, vec![2, 5]);
+    assert_eq!(state.players[&5].fireteam_id, Some(1));
+
+    // Leader switches team: the fireteam follows (`CG_ParseFireteams` uses clientinfo).
+    state.apply_configstring(CS_PLAYERS + 2, r"\n\Leader\t\2\c\0");
+    assert_eq!(state.fireteams[&4].team, Team::Allies);
+    assert_eq!(state.fireteams[&4].name, "Baker");
+
+    // Member leaves, then the fireteam disbands (`id -1`).
+    state.apply_configstring(CS_FIRETEAMS + 4, r"\id\1\l\2\p\0\c\0000000000000004");
+    assert_eq!(state.players[&5].fireteam_id, None);
+    assert_eq!(state.players[&2].fireteam_id, Some(1));
+    state.apply_configstring(CS_FIRETEAMS + 4, r"\id\-1");
+    assert!(state.fireteams.is_empty());
+    assert_eq!(state.players[&2].fireteam_id, None);
+}
+
+/// `CG_TouchTriggerPrediction` runs every frame: next to an objective trigger the
+/// predicted player reads "You are near <objective>".
+#[test]
+fn touching_an_objective_trigger_prints_you_are_near() {
+    use crate::objectives::CS_OID_TRIGGERS;
+
+    let mut rt = CGameRuntime::default();
+    let mut gs = Gamestate {
+        client_num: 0,
+        ..Gamestate::default()
+    };
+    gs.configstrings
+        .insert(CS_OID_TRIGGERS + 3, "the Old City Wall".to_owned());
+    rt.on_gamestate(&gs).expect("gamestate");
+
+    let snapshot = |trigger_x: f32| {
+        let mut ps = PlayerState {
+            command_time: 1000,
+            ..PlayerState::default()
+        };
+        ps.stats[0] = 100;
+        ps.mins = Vec3::new(-15.0, -15.0, -24.0);
+        ps.maxs = Vec3::new(15.0, 15.0, 32.0);
+        Snapshot {
+            server_time: 1000,
+            message_num: 1,
+            valid: true,
+            player_state: ps,
+            entities: vec![EntityState {
+                number: 80,
+                e_type: ET_OID_TRIGGER,
+                // An etpro fake brush model: a 32-unit box packed into `solid`
+                // (`x | zd << 8 | (zu + 32) << 16`).
+                e_flags: EF_FAKEBMODEL,
+                solid: 16 | 16 << 8 | 48 << 16,
+                team_num: 3,
+                pos: Trajectory {
+                    tr_type: TrajectoryType::Stationary,
+                    tr_base: Vec3::new(trigger_x, 0.0, 0.0),
+                    ..Trajectory::default()
+                },
+                ..EntityState::default()
+            }],
+            ..Snapshot::default()
+        }
+    };
+    let clipmap = ClipMap::empty();
+    for (message_num, x, near) in [(1, 60.0, true), (2, 400.0, false)] {
+        let mut snap = snapshot(x);
+        snap.message_num = message_num;
+        snap.server_time = 1000 + message_num * 50;
+        rt.on_snapshot(snap).expect("snapshot");
+        let out = rt
+            .tick_frame(
+                &clipmap,
+                CGameFrameInput {
+                    cg_time_ms: 1000 + message_num * 50,
+                    ..CGameFrameInput::default()
+                },
+            )
+            .expect("frame");
+        let prints: Vec<_> = out
+            .alerts
+            .iter()
+            .filter(|a| a.channel == HudAlertChannel::ObjectivePrint)
+            .map(|a| a.message.as_str())
+            .collect();
+        if near {
+            assert_eq!(prints, ["You are near the Old City Wall"], "x {x}");
+        } else {
+            assert!(prints.is_empty(), "x {x}: {prints:?}");
+        }
+    }
+}
+
+#[test]
+fn game_profile_follows_the_server_and_converts_snapshots_and_usercmds() {
+    use etgold_net::ProtocolProfile;
+
+    use crate::objectives::CS_SYSTEMINFO;
+
+    let gamestate = |cs: &[(u16, &str)]| Gamestate {
+        configstrings: cs.iter().map(|&(i, v)| (i, v.to_owned())).collect(),
+        ..Gamestate::default()
+    };
+    let mut rt = CGameRuntime::default();
+    assert_eq!(rt.game_profile(), GameProfile::Legacy);
+
+    rt.on_gamestate(&gamestate(&[(
+        CS_SERVERINFO,
+        "\\mapname\\oasis\\gamename\\etmain",
+    )]))
+    .unwrap();
+    assert_eq!(rt.game_profile(), GameProfile::Etmain);
+    assert_eq!(rt.prediction.pmove_config.game, GameProfile::Etmain);
+    // snapshots are normalized, so the dispatcher stays on the internal numbering.
+    assert_eq!(rt.events.profile(), ProtocolProfile::EtLegacy);
+
+    // a vanilla snapshot is stored in the internal numbering.
+    let mut ps = PlayerState {
+        weapon: 31, // vanilla WP_MOBILE_MG42
+        ..PlayerState::default()
+    };
+    ps.stats[0] = 100;
+    ps.stats[5] = 0; // vanilla STAT_PLAYER_CLASS = PC_SOLDIER
+    ps.stats[8] = 0; // vanilla STAT_XP
+    rt.on_snapshot(Snapshot {
+        server_time: 1000,
+        message_num: 1,
+        valid: true,
+        player_state: ps,
+        ..Snapshot::default()
+    })
+    .unwrap();
+    let snap_ps = &rt.interpolator.snap().unwrap().player_state;
+    assert_eq!(snap_ps.weapon, 30);
+    assert_eq!(snap_ps.stats[8], 20_000, "stamina slot, not the XP");
+    // `usercmd_t.weapon` goes out in the vanilla numbering.
+    rt.weapon_selection.weapon_select = 30;
+    assert_eq!(rt.user_cmd_value().weapon, 31);
+    rt.weapon_selection.weapon_select = 41; // WP_K43_SCOPE
+    assert_eq!(rt.user_cmd_value().weapon, 43);
+
+    // A map change to an ET:Legacy server switches back.
+    rt.on_gamestate(&gamestate(&[(CS_SERVERINFO, "\\gamename\\legacy")]))
+        .unwrap();
+    assert_eq!(rt.game_profile(), GameProfile::Legacy);
+    assert_eq!(rt.events.profile(), ProtocolProfile::EtLegacy);
+    rt.weapon_selection.weapon_select = 41;
+    assert_eq!(rt.user_cmd_value().weapon, 41);
+
+    // No `gamename`: `fs_game` decides; the base game is etmain.
+    rt.on_gamestate(&gamestate(&[(CS_SYSTEMINFO, "\\fs_game\\legacy")]))
+        .unwrap();
+    assert_eq!(rt.game_profile(), GameProfile::Legacy);
+    rt.on_gamestate(&gamestate(&[
+        (CS_SERVERINFO, "\\mapname\\oasis"),
+        (CS_SYSTEMINFO, ""),
+    ]))
+    .unwrap();
+    assert_eq!(rt.game_profile(), GameProfile::Etmain);
+}
+
+#[test]
+fn forced_set_mg_drop_moves_weapon_select_along() {
+    // standing up from a deployed MG42 (47) switches to the MG42 (30) and the next
+    // usercmd must ask for it instead of the set MG.
+    let clipmap = ClipMap::empty();
+    let mut rt = CGameRuntime::default();
+    let mut ps = PlayerState {
+        command_time: 1000,
+        weapon: 47,
+        ..PlayerState::default()
+    };
+    ps.stats[0] = 100;
+    ps.weapons[0] = 1 << 30;
+    ps.weapons[1] = 1 << (47 - 32);
+    ps.ammoclip[30] = 150;
+    rt.on_snapshot(Snapshot {
+        server_time: 1000,
+        message_num: 1,
+        valid: true,
+        player_state: ps,
+        ..Snapshot::default()
+    })
+    .unwrap();
+    rt.weapon_selection.weapon_select = 47;
+    rt.push_usercmd(UserCmd {
+        server_time: 1008,
+        weapon: 47,
+        ..UserCmd::default()
+    });
+    rt.tick_frame(
+        &clipmap,
+        CGameFrameInput {
+            cg_time_ms: 1008,
+            ..CGameFrameInput::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(rt.prediction.predicted_player_state().next_weapon, 30);
+    assert_eq!(rt.weapon_selection.weapon_select, 30);
+    assert_eq!(rt.weapon_selection.weapon_select_during_firing, 0);
+    assert_eq!(rt.user_cmd_value().weapon, 30);
+}
+
+#[test]
+fn ident_client_and_demo_playback_reach_usercmd_and_prediction() {
+    let mut rt = CGameRuntime::default();
+    assert_eq!(rt.user_cmd_value().ident_client, 0);
+    rt.set_identify_client_request(17);
+    assert_eq!(rt.user_cmd_value().ident_client, 17);
+
+    assert!(!rt.demo_playback());
+    rt.set_demo_playback(true);
+    assert!(rt.demo_playback());
+    assert!(rt.prediction.config.demo_playback);
+    rt.set_demo_playback(false);
+    assert!(!rt.prediction.config.demo_playback);
+}
+
+#[test]
+fn prediction_inputs_follow_skills_charge_times_tag_connects_and_activate_lean() {
+    use crate::objectives::{CS_CHARGETIMES, CS_TAGCONNECTS};
+
+    let mut rt = CGameRuntime::default();
+    rt.state
+        .apply_configstring(CS_PLAYERS + 3, "n\\Medic\\t\\2\\c\\1\\s\\0123401");
+    let mut ps = PlayerState {
+        client_num: 3,
+        ..PlayerState::default()
+    };
+    ps.persistant[PERS_TEAM] = 2;
+
+    // Until `CS_CHARGETIMES` arrives the server-info / stock charge times apply.
+    sync_prediction_inputs(&rt.state, &mut rt.prediction, &ps, &[]);
+    let cfg = rt.prediction.pmove_config;
+    assert_eq!(cfg.skills, [0, 1, 2, 3, 4, 0, 1]);
+    assert_eq!(cfg.charge_times.soldier, 20_000);
+    assert_eq!(rt.prediction.local_tag_parent, None);
+
+    let times = concat!(
+        "x0\\10000\\a0\\25000\\x1\\45000\\a1\\60000\\x2\\30000\\a2\\35000\\",
+        "x3\\40000\\a3\\45000\\x4\\30000\\a4\\33000",
+    );
+    rt.state.apply_configstring(CS_CHARGETIMES, times);
+    rt.state
+        .apply_configstring(CS_TAGCONNECTS + 2, "3 120 tag_player");
+    sync_prediction_inputs(&rt.state, &mut rt.prediction, &ps, &[]);
+    let charge = rt.prediction.pmove_config.charge_times;
+    assert_eq!(
+        (charge.soldier, charge.medic, charge.engineer),
+        (25_000, 60_000, 35_000)
+    );
+    assert_eq!((charge.fieldops, charge.covertops), (45_000, 33_000));
+    assert_eq!(rt.prediction.local_tag_parent, Some(120));
+    assert_eq!(
+        rt.state.tag_names.get(&3).map(String::as_str),
+        Some("tag_player")
+    );
+
+    // Axis uses the `x` keys; spectators keep the last playing team's times.
+    ps.persistant[PERS_TEAM] = 1;
+    sync_prediction_inputs(&rt.state, &mut rt.prediction, &ps, &[]);
+    assert_eq!(rt.prediction.pmove_config.charge_times.soldier, 10_000);
+    ps.persistant[PERS_TEAM] = 3;
+    sync_prediction_inputs(&rt.state, &mut rt.prediction, &ps, &[]);
+    assert_eq!(rt.prediction.pmove_config.charge_times.soldier, 10_000);
+
+    // `cg_activateLean` reaches `pm->activateLean`.
+    assert!(!rt.prediction.pmove_config.activate_lean);
+    rt.update_cvars(&|name| (name == "cg_activateLean").then(|| "1".to_owned()));
+    assert!(rt.prediction.pmove_config.activate_lean);
+}
+
+#[test]
+fn scripted_dlights_screen_fade_and_target_effect_run_and_reset() {
+    use crate::objectives::{CS_DLIGHTS, CS_SCREENFADE, CS_TARGETEFFECT};
+
+    let mut engine = RecordingEngineApi::default();
+    let mut rt = CGameRuntime::default();
+    rt.init(&mut engine).expect("init succeeds");
+    let mut gs = Gamestate {
+        client_num: 1,
+        ..Gamestate::default()
+    };
+    gs.configstrings
+        .insert(CS_SOUNDS + 2, "sound/world/alarm_01.wav".to_owned());
+    gs.configstrings
+        .insert(CS_DLIGHTS + 1, "70 az 0 2 0".to_owned());
+    gs.configstrings
+        .insert(CS_SCREENFADE, "1 2000 1000".to_owned());
+    gs.configstrings
+        .insert(CS_TARGETEFFECT, "stone/rubble".to_owned());
+    rt.on_gamestate(&gs).expect("gamestate applied");
+    assert_eq!(rt.state.target_effect, "stone/rubble");
+    assert_eq!(rt.state.dlight_styles.len(), 1);
+
+    let alarm = EntityState {
+        number: 70,
+        constant_light: 0x00ff_00ff,
+        pos: Trajectory {
+            tr_type: TrajectoryType::Stationary,
+            tr_base: Vec3::new(64.0, 0.0, 96.0),
+            ..Trajectory::default()
+        },
+        ..EntityState::default()
+    };
+    let mut snap = Snapshot {
+        server_time: 2500,
+        message_num: 1,
+        valid: true,
+        player_state: PlayerState {
+            client_num: 1,
+            command_time: 2500,
+            ..PlayerState::default()
+        },
+        entities: vec![alarm],
+        ..Snapshot::default()
+    };
+    snap.player_state.stats[0] = 100;
+    rt.on_snapshot(snap).expect("snapshot accepted");
+    let mut frame = |rt: &mut CGameRuntime, time| {
+        rt.frame(
+            &mut engine,
+            CGameFrameInput {
+                cg_time_ms: time,
+                dt_sec: 0.1,
+                ..CGameFrameInput::default()
+            },
+        )
+        .expect("frame ok")
+    };
+    let light = |out: &CGameOutput| {
+        out.render.iter().find_map(|r| match r {
+            CGameRenderEvent::ScriptedLight {
+                entity_num: 70,
+                origin,
+                color,
+                intensity,
+                ..
+            } => Some((*origin, *color, *intensity)),
+            _ => None,
+        })
+    };
+    let fade = |out: &CGameOutput| {
+        out.render.iter().find_map(|r| match r {
+            CGameRenderEvent::ScreenFade { alpha } => Some(*alpha),
+            _ => None,
+        })
+    };
+
+    let out = frame(&mut rt, 2500);
+    let (origin, color, intensity) = light(&out).expect("scripted dlight");
+    assert_eq!(origin, Vec3::new(64.0, 0.0, 96.0));
+    assert_eq!(color, [1.0, 0.0, 1.0]);
+    assert!(intensity > 1.7, "starts on 'z': {intensity}");
+    // The fade moves 100 ms / 1000 ms toward black each frame until it ends at 3000.
+    assert!((fade(&out).expect("fade") - 0.1).abs() < 1e-4);
+    let out = frame(&mut rt, 2550);
+    assert!(
+        light(&out).expect("light").2 < intensity,
+        "the style animates"
+    );
+    assert!((fade(&out).expect("fade") - 0.2).abs() < 1e-4);
+    assert_eq!(fade(&frame(&mut rt, 3001)), Some(1.0));
+
+    // A map change (or disconnect) clears every scripted visual.
+    rt.on_gamestate(&Gamestate::default()).expect("gamestate");
+    assert_eq!(rt.screen_fade.alpha(), 0.0);
+    assert!(rt.state.dlight_styles.is_empty());
+    assert!(rt.state.target_effect.is_empty());
+}
+
+#[test]
+fn prediction_cvars_are_live_after_init() {
+    let mut engine = RecordingEngineApi::default();
+    let mut rt = CGameRuntime::default();
+    rt.init(&mut engine).expect("init succeeds");
+    assert!(!rt.prediction.pmove_config.pmove_fixed);
+
+    let cvars = |name: &str| -> Option<String> {
+        let v = match name {
+            "pmove_fixed" => "1",
+            "pmove_msec" => "50",
+            "cg_errordecay" => "250",
+            "cg_optimizePrediction" => "1",
+            "cg_nopredict" => "1",
+            "cg_showmiss" => "3",
+            _ => return None,
+        };
+        Some(v.to_owned())
+    };
+    rt.update_cvars(&cvars);
+    assert!(rt.prediction.pmove_config.pmove_fixed);
+    assert_eq!(
+        rt.prediction.pmove_config.pmove_msec, 33,
+        "clamped to 8..=33"
+    );
+    assert_eq!(rt.prediction.error_decay_ms, 250);
+    assert!(rt.prediction.config.optimize_prediction);
+    assert!(rt.prediction.config.no_predict);
+    assert_eq!(rt.prediction.config.show_miss, 3);
+
+    // Unset cvars keep the current values.
+    rt.update_cvars(&|_| None);
+    assert!(rt.prediction.pmove_config.pmove_fixed);
+    assert_eq!(rt.prediction.error_decay_ms, 250);
+}
+
+#[test]
+fn modinfo_physics_settings_do_not_leak_to_the_next_server() {
+    use crate::objectives::CS_MODINFO;
+
+    let mut rt = CGameRuntime::default();
+    let mut legacy = Gamestate::default();
+    legacy
+        .configstrings
+        .insert(CS_MODINFO, r"\fp\1\fpv\125\pd\1".to_owned());
+    rt.on_gamestate(&legacy).expect("gamestate");
+    let cfg = rt.prediction.pmove_config;
+    assert!(cfg.fixed_physics);
+    assert_eq!((cfg.fixed_physics_fps, cfg.pronedelay), (125, 1));
+
+    // Vanilla 2.60b `etmain` has no `CS_MODINFO` at all.
+    rt.on_gamestate(&Gamestate::default()).expect("gamestate");
+    let cfg = rt.prediction.pmove_config;
+    assert!(!cfg.fixed_physics);
+    assert_eq!(cfg.pronedelay, 0);
+}
+
+#[test]
+fn map_splines_reach_interpolation_and_prediction() {
+    let mut rt = CGameRuntime::default();
+    let lump: [&[(&str, &str)]; 3] = [
+        &[("classname", "worldspawn")],
+        &[
+            ("classname", "info_train_spline_main"),
+            ("targetname", "a"),
+            ("target", "b"),
+            ("origin", "0 0 0"),
+        ],
+        &[
+            ("classname", "info_train_spline_main"),
+            ("targetname", "b"),
+            ("origin", "0 256 0"),
+        ],
+    ];
+    rt.load_map_splines(lump.iter().map(|e| e.iter().copied()));
+    assert_eq!(rt.interpolator.splines().len(), 2);
+    let shared = Arc::ptr_eq(rt.interpolator.splines(), &rt.prediction.splines);
+    assert!(shared);
+    // Prediction resets (map restart) keep the map's splines.
+    rt.prediction.reset();
+    assert_eq!(rt.prediction.splines.len(), 2);
+}
+
+#[test]
+fn objective_skin_and_character_configstrings_reach_cgame_state() {
+    // `CS_CUSTMOTD`, `CS_FILTERCAMS`, `CS_STRINGS`, `CS_SKINS`,
+    // `CS_CHARACTERS` and the `ch` key are kept for the HUD and demo playback.
+    let mut state = CGameState::new();
+    state.apply_configstring(crate::objectives::CS_CUSTMOTD, "Welcome");
+    state.apply_configstring(39, "1"); // CS_FILTERCAMS
+    state.apply_configstring(CS_STRINGS + 2, "the Gold");
+    state.apply_configstring(CS_SKINS + 3, "models/mapobjects/tanks/tank.skin");
+    state.apply_configstring(CS_CHARACTERS + 1, "characters/temperate/axis/soldier.char");
+    state.apply_configstring(crate::objectives::CS_PLAYERS + 4, r"\n\Hans\t\1\c\0\ch\1");
+    assert_eq!(
+        state.objective_cs.motd_lines().collect::<Vec<_>>(),
+        ["Welcome"]
+    );
+    assert!(state.objective_cs.filter_cams);
+    assert_eq!(
+        state.cs_strings.get(&2).map(String::as_str),
+        Some("the Gold")
+    );
+    assert_eq!(
+        state.model_skins.get(&3).map(String::as_str),
+        Some("models/mapobjects/tanks/tank.skin")
+    );
+    assert_eq!(state.players[&4].character, Some(1));
+    assert!(state.characters.contains_key(&1));
+    state.apply_configstring(CS_SKINS + 3, "");
+    assert!(state.model_skins.is_empty());
+}
+
+#[test]
+fn auto_triggering_speakers_play_on_chan_item_with_a_random_wait() {
+    // `CG_Speaker`: `clientNum` != 0 auto-triggers `eventParm` every
+    // `frame * 100 + clientNum * 100 * crandom()` ms.
+    let mut rt = CGameRuntime::default();
+    let mut gs = Gamestate {
+        client_num: 1,
+        ..Gamestate::default()
+    };
+    gs.configstrings
+        .insert(CS_SOUNDS + 2, "sound/world/bird.wav".to_owned());
+    rt.on_gamestate(&gs).expect("gamestate");
+    let speaker = EntityState {
+        number: 40,
+        e_type: 7, // ET_SPEAKER
+        client_num: 2,
+        frame: 50,
+        event_parm: 2 + crate::events::GAMESOUND_MAX,
+        ..EntityState::default()
+    };
+    let clipmap = ClipMap::empty();
+    let mut plays = Vec::new();
+    for (i, t) in [1000, 1050, 7000].into_iter().enumerate() {
+        rt.on_snapshot(Snapshot {
+            server_time: t,
+            message_num: i as i32 + 1,
+            valid: true,
+            entities: vec![speaker],
+            ..Snapshot::default()
+        })
+        .expect("snap");
+        let out = rt
+            .tick_frame(
+                &clipmap,
+                CGameFrameInput {
+                    cg_time_ms: t,
+                    ..CGameFrameInput::default()
+                },
+            )
+            .expect("frame");
+        plays.push(out.audio.iter().any(|a| {
+            matches!(a, CGameAudioEvent::ChannelSound { channel: CHAN_ITEM, entity_num: 40, sound_path, .. }
+                if sound_path == "sound/world/bird.wav")
+        }));
+    }
+    // Plays at once, waits 5000 +- 200 ms, then plays again.
+    assert_eq!(plays, [true, false, true]);
+}
+

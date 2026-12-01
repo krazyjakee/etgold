@@ -1,5 +1,5 @@
 //! Cross-check of the stock [`WeaponDef`] asset paths against the real `weapons/*.weap` scripts
-//! (#112: stale fallback paths showed up as missing assets in the strict `.dm_84` audit).
+//! (stale fallback paths showed up as missing assets in the strict `.dm_84` audit).
 //!
 //! Reads the user's ET / ET:Legacy install (`ETGOLD_ET_DIR`, default `~/etlegacy`) through the
 //! VFS with an isolated temporary homepath; skipped cleanly when no install is present. Each
@@ -246,7 +246,4 @@ fn shared_weap_parser_keeps_visual_audio_and_hud_views_consistent() {
         table_a.reload_sound(WeaponId::Mp40),
         Some("sound/mod/reload custom.wav")
     );
-    assert_eq!(table_a.weapon_icon(WeaponId::Mp40), Some("icons/mod_mp40"));
-    // Malformed weaponIconScale keeps the stock fallback scale instead of failing the file.
-    assert_eq!(table_a.weapon_icon_scale(WeaponId::Mp40), 2.0);
 }

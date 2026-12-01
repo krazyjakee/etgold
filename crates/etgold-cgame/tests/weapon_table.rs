@@ -1,4 +1,4 @@
-//! Golden `weapon_t` / weapon bank tests (Issue #73).
+//! Golden `weapon_t` / weapon bank tests.
 //!
 //! `WeaponId` and `WEAPON_BANKS_MP` are checked against `tests/fixtures/weapon_t_9a1318e.txt`,
 //! a compiled dump of ET:Legacy `bg_public.h` `weapon_t` and `cg_weapons.c`

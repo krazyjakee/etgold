@@ -351,10 +351,6 @@ pub fn calculate_charge_fraction(
     (elapsed as f32 / recharge_time_ms as f32).clamp(0.0, 1.0)
 }
 
-// ---------------------------------------------------------------------------
-// Adrenaline FOV Boost & Entity Type Constants
-// ---------------------------------------------------------------------------
-
 /// Dynamic FOV boost (degrees) applied while Medic adrenaline (`ps.powerups[PW_ADRENALINE]`) is
 /// active.
 #[must_use]
@@ -364,22 +360,6 @@ pub const fn adrenaline_fov_boost_deg(adrenaline_end_ms: i32, server_time_ms: i3
     } else {
         0.0
     }
-}
-
-/// W:ET `entityType_t` constants verified against `q_shared.h` / `bg_public.h`.
-pub mod entity_types {
-    /// Living or downed player entity (`ET_PLAYER = 1`).
-    pub const ET_PLAYER: i32 = 1;
-    /// Missile / projectile / planted explosive (`ET_MISSILE = 3`).
-    pub const ET_MISSILE: i32 = 3;
-    /// Brush mover / door / scripted vehicle (`ET_MOVER = 4`).
-    pub const ET_MOVER: i32 = 4;
-    /// Constructible objective marker (`ET_CONSTRUCTIBLE_MARKER = 34`).
-    pub const ET_CONSTRUCTIBLE_MARKER: i32 = 34;
-    /// Smoke / airstrike canister marker (`ET_SMOKER = 42`; `18` is `ET_TRAP`).
-    pub const ET_SMOKER: i32 = 42;
-    /// Map script / team landmine game manager entity (`ET_GAMEMANAGER = 49`).
-    pub const ET_GAMEMANAGER: i32 = 49;
 }
 
 /// W:ET / ET:Legacy `hintType_t` cursor hint constants verified against `bg_public.h`.
