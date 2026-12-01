@@ -44,6 +44,9 @@ use super::models::{
 use super::multiview::MultiviewCamera;
 use super::presets::VisualPreset;
 use super::ragdoll::{RAGDOLL_CVAR, RagdollFrame, RagdollPose, RagdollSlot};
+use super::seasonal_hat::{
+    SANTA_HAT_MATERIAL_KEY, SantaHatParts, SeasonalHatPiece, hat_fit_transform,
+};
 use super::sky::SkyPortalCamera;
 use crate::bridge::net_loop::LiveFrame;
 use crate::ui::CvarStore;
@@ -108,6 +111,8 @@ pub struct CharacterCache {
     static_md3_meshes: HashMap<usize, Vec<(usize, Handle<Mesh>)>>,
     /// Address of the VFS the cached characters were loaded from (`0` = none yet).
     vfs_id: usize,
+    /// Santa hat replacing every `ACC_HAT` while seasonal model swaps are on (#22).
+    seasonal_hat: Option<SantaHatParts>,
 }
 
 impl CharacterCache {
@@ -140,6 +145,7 @@ impl CharacterCache {
             skeletons: self.skeletons.clone(),
             static_md3_meshes: HashMap::new(),
             vfs_id: self.vfs_id,
+            seasonal_hat: self.seasonal_hat.clone(),
         }
     }
 
@@ -243,6 +249,17 @@ impl CharacterCache {
             }
             out
         })
+    }
+
+    /// Santa hat drawn in place of every `ACC_HAT` by newly spawned characters (#22).
+    #[must_use]
+    pub const fn seasonal_hat(&self) -> Option<&SantaHatParts> {
+        self.seasonal_hat.as_ref()
+    }
+
+    /// Sets (or clears) the Santa hat used by characters spawned from now on.
+    pub fn set_seasonal_hat(&mut self, hat: Option<SantaHatParts>) {
+        self.seasonal_hat = hat;
     }
 
     /// Forget every cached character and static accessory mesh (e.g. after a VFS / mod change).
@@ -839,6 +856,8 @@ pub struct CharacterRig {
     pub weapon_slot2: Entity,
     /// Drawn with the `.char`'s `undressedCorpseModel` (a corpse stripped of its uniform).
     pub undressed: bool,
+    /// The Santa hat worn instead of the `ACC_HAT` (#22); a headshot knocks this one off.
+    pub seasonal_hat: Option<SeasonalHatPiece>,
     surfaces: Vec<RigSurface>,
     attachments: Vec<RigAttachment>,
     /// `EF_HEADSHOT` state the hat / rank attachments were last shown for.
@@ -924,6 +943,32 @@ fn spawn_attachment(
     ctx: &Q3ModelAssetCtx<'_>,
     out: &mut Vec<RigAttachment>,
 ) {
+    spawn_attachment_at(
+        commands,
+        pivot,
+        parts,
+        Transform::IDENTITY,
+        kind,
+        shadow_caster,
+        headshot_hides,
+        ctx,
+        out,
+    );
+}
+
+/// [`spawn_attachment`] with every part placed at `local` inside the attachment node.
+#[allow(clippy::too_many_arguments)]
+fn spawn_attachment_at(
+    commands: &mut Commands,
+    pivot: Entity,
+    parts: Vec<(Handle<Mesh>, ModelMaterial)>,
+    local: Transform,
+    kind: AttachKind,
+    shadow_caster: bool,
+    headshot_hides: bool,
+    ctx: &Q3ModelAssetCtx<'_>,
+    out: &mut Vec<RigAttachment>,
+) {
     if parts.is_empty() {
         return;
     }
@@ -932,14 +977,7 @@ fn spawn_attachment(
         .id();
     for (mesh, material) in parts {
         let lit = material.receives_lightgrid(ctx.materials, ctx.q3_materials);
-        material.spawn_lightgrid_child(
-            commands,
-            mesh,
-            Transform::IDENTITY,
-            entity,
-            shadow_caster,
-            lit,
-        );
+        material.spawn_lightgrid_child(commands, mesh, local, entity, shadow_caster, lit);
     }
     out.push(RigAttachment {
         entity,
@@ -962,6 +1000,29 @@ pub fn player_capsule_material(
         StandardMaterial {
             base_color,
             perceptual_roughness: 0.8,
+            ..default()
+        },
+    )
+}
+
+/// Shared lightgrid-lit material of the seasonal Santa hat (#22).
+fn santa_hat_material(
+    ctx: &mut Q3ModelAssetCtx<'_>,
+    texture: Option<Handle<Image>>,
+) -> ModelMaterial {
+    plain_model_material(
+        ctx,
+        SANTA_HAT_MATERIAL_KEY,
+        StandardMaterial {
+            base_color: if texture.is_some() {
+                Color::WHITE
+            } else {
+                Color::srgb(0.75, 0.05, 0.06)
+            },
+            base_color_texture: texture,
+            perceptual_roughness: 0.9,
+            double_sided: true,
+            cull_mode: None,
             ..default()
         },
     )
@@ -1199,7 +1260,34 @@ pub fn spawn_player_character(
     } else {
         &character.accessories
     };
+    let mut seasonal_hat = None;
     for acc in accessories {
+        if acc.kind == AccessoryKind::Hat
+            && head_mouth.is_some()
+            && let Some(hat) = cache.seasonal_hat.clone()
+            && let Some(fit) = hat_fit_transform(&acc.model)
+        {
+            let material = santa_hat_material(ctx, hat.texture.clone());
+            let lit = material.receives_lightgrid(ctx.materials, ctx.q3_materials);
+            seasonal_hat = Some(SeasonalHatPiece {
+                mesh: hat.mesh.clone(),
+                material: material.clone(),
+                scale: fit.scale.x,
+                lit,
+            });
+            spawn_attachment_at(
+                commands,
+                pivot,
+                vec![(hat.mesh, material)],
+                fit,
+                AttachKind::HeadAccessory,
+                false,
+                true,
+                ctx,
+                &mut attachments,
+            );
+            continue;
+        }
         // `ACC_HAT` / `ACC_RANK` are skipped once `EF_HEADSHOT` knocked the helmet off.
         let headshot_hides = matches!(acc.kind, AccessoryKind::Hat | AccessoryKind::Rank);
         if acc.kind == AccessoryKind::Rank {
@@ -1284,6 +1372,7 @@ pub fn spawn_player_character(
             weapon_slot,
             weapon_slot2,
             undressed,
+            seasonal_hat,
             surfaces,
             attachments,
             last_headshot: None,

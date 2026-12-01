@@ -177,6 +177,12 @@ impl Plugin for SeasonalPlugin {
                         .before(weather::tick_weather_particles),
                     spawn_seasonal_bursts_system.after(update_seasonal_theme_system),
                 ),
+            )
+            .add_systems(Startup, crate::render::seasonal_hat::init_santa_hat_asset)
+            .add_systems(
+                PostUpdate,
+                crate::render::seasonal_hat::sync_seasonal_hats_system
+                    .before(crate::bridge::world::sync_live_entities_system),
             );
     }
 }
