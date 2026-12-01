@@ -1416,6 +1416,10 @@ pub fn route_cgame_vfx(out: &CGameOutput, ctx: &VfxRouteCtx<'_>, rng: &mut u32) 
                 route_water_transition(&mut routed, ctx, ev, ev.kind == VfxKind::WaterExit);
                 continue;
             }
+            VfxKind::HealthPickup | VfxKind::AmmoPickup => SpawnVfxEvent::ItemPickup {
+                pos,
+                health: ev.kind == VfxKind::HealthPickup,
+            },
         };
         routed.vfx.push(spawn);
     }
