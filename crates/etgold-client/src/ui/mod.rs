@@ -91,6 +91,12 @@ impl Plugin for EtUiPlugin {
                 .after(TransformSystems::Propagate)
                 .after(CameraUpdateSystems),
         );
+        // The systems of the egui pass all borrow the primary egui context (`EguiContexts`), so
+        // they can never overlap: the multi-threaded executor only adds a task hand-off for each
+        // of the ~60 of them, every frame, in game too.
+        app.edit_schedule(EguiPrimaryContextPass, |schedule| {
+            schedule.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
+        });
         app.add_plugins(connection::ConnectionUiPlugin);
         app.add_plugins(menu_backdrop::MenuBackdropPlugin);
         app.add_plugins(credits::CreditsUiPlugin);

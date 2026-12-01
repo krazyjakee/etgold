@@ -714,6 +714,24 @@ pub fn track_window_location_system(
     }
 }
 
+/// Frames [`reconcile_window_physical_size_system`] polls the live OS size every frame after the
+/// requested window size or mode changed (window managers acknowledge a resize asynchronously).
+const WINDOW_SIZE_SETTLE_FRAMES: u16 = 120;
+
+/// Seconds between live OS size polls of a settled window.
+const WINDOW_SIZE_POLL_INTERVAL_SECS: f64 = 0.25;
+
+/// Poll pacing of [`reconcile_window_physical_size_system`].
+#[derive(Debug, Default)]
+pub struct WindowSizePoll {
+    /// Requested physical size seen on the last windowed frame (`None` outside windowed mode).
+    requested: Option<(u32, u32)>,
+    /// Remaining frames polled unconditionally after `requested` changed.
+    settle_frames: u16,
+    /// Real time (seconds) of the next poll of a settled window.
+    next_poll_secs: f64,
+}
+
 /// `Update`: reconciles [`Window::resolution`] with the live OS surface size when a window
 /// manager (e.g., X11/Cinnamon panel struts) clamps a decorated window smaller than the requested
 /// resolution without emitting a follow-up `ConfigureNotify` resize event.
@@ -721,10 +739,17 @@ pub fn track_window_location_system(
 /// Without this reconciliation, Bevy's `SurfaceConfiguration` stays at the unclamped requested
 /// dimensions forever while Vulkan `vkAcquireNextImageKHR` returns `Outdated` every frame,
 /// dropping frames to ~20 FPS.
+///
+/// Reading the live size is a synchronous server round trip on X11 (`XGetGeometry`), so it is
+/// only polled every frame while it can matter: for [`WINDOW_SIZE_SETTLE_FRAMES`] after the
+/// requested size or mode changed and while a mismatch is being confirmed. A settled window is
+/// re-checked every [`WINDOW_SIZE_POLL_INTERVAL_SECS`] to catch a late silent clamp.
 pub fn reconcile_window_physical_size_system(
     mut windows: Query<(Entity, &mut Window), With<PrimaryWindow>>,
     mut window_resized: MessageWriter<WindowResized>,
+    time: Res<Time<Real>>,
     mut mismatch_frames: Local<u8>,
+    mut poll: Local<WindowSizePoll>,
     _non_send: bevy::ecs::system::NonSendMarker,
 ) {
     let Ok((entity, mut window)) = windows.single_mut() else {
@@ -732,8 +757,21 @@ pub fn reconcile_window_physical_size_system(
     };
     if window.mode != WindowMode::Windowed {
         *mismatch_frames = 0;
+        poll.requested = None;
         return;
     }
+    let requested = (window.physical_width(), window.physical_height());
+    let now = time.elapsed_secs_f64();
+    if poll.requested != Some(requested) {
+        poll.requested = Some(requested);
+        poll.settle_frames = WINDOW_SIZE_SETTLE_FRAMES;
+    }
+    if poll.settle_frames > 0 {
+        poll.settle_frames -= 1;
+    } else if *mismatch_frames == 0 && now < poll.next_poll_secs {
+        return;
+    }
+    poll.next_poll_secs = now + WINDOW_SIZE_POLL_INTERVAL_SECS;
     let actual = bevy::winit::WINIT_WINDOWS
         .with_borrow(|winit_windows| winit_windows.get_window(entity).map(|w| w.inner_size()));
     let Some(actual) = actual else {

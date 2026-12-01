@@ -117,8 +117,7 @@ pub use visual_lab::{
     refresh_effective_visual_lab_system, refresh_visual_lab_map_assets_system,
     register_visual_lab_cvars_system, reset_all_visual_lab_cvars, resolve_cosmetic_sidecar_image,
     sync_visual_lab_cvars_system, sync_visual_lab_materials_system, toggle_map_disabled_in_cvars,
-    update_foliage_sway_system, update_visual_lab_diagnostics_system,
-    update_visual_lab_lights_system,
+    update_visual_lab_diagnostics_system, update_visual_lab_lights_system,
 };
 
 /// Main Bevy 0.20 plugin wiring ETGold's BSP renderer, hybrid lighting, `Q3EnhancedMaterial`,
@@ -148,6 +147,15 @@ impl Plugin for EtRenderPlugin {
                 "embedded://etgold_client/q3_enhanced.wesl",
             );
             let _ = shaders.insert(&Q3_ENHANCED_SHADER_HANDLE, shader);
+            // Foliage sway vertex stage (#195), sharing `q3_enhanced.wgsl`'s uniform structs.
+            if let Some(source) = visual_lab::foliage_sway_shader_source(Q3_ENHANCED_SHADER_SOURCE)
+            {
+                let sway =
+                    Shader::from_wesl(source, "embedded://etgold_client/q3_foliage_sway.wesl");
+                let _ = shaders.insert(&visual_lab::Q3_FOLIAGE_SWAY_SHADER_HANDLE, sway);
+            } else {
+                error!("q3_enhanced.wgsl no longer defines the foliage sway material structs");
+            }
             let sky = Shader::from_wesl(
                 sky::Q3_SKY_SHADER_SOURCE,
                 "embedded://etgold_client/q3_sky.wesl",
@@ -387,7 +395,6 @@ impl Plugin for EtRenderPlugin {
                         .after(visual_lab::underwater::sync_underwater_lens_ripple_system)
                         .after(occlusion::update_world_view_occlusion_system)
                         .before(VisibilitySystems::VisibilityPropagate),
-                    visual_lab::update_foliage_sway_system.after(pvs_visibility_system),
                     visual_lab::update_water_waves_system.after(pvs_visibility_system),
                     visual_lab::update_alpha_shadows_system.after(pvs_visibility_system),
                 ),

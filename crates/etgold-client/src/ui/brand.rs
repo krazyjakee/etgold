@@ -62,9 +62,14 @@ pub fn egui_emblem_texture<'a>(
 /// Applies the embedded ETGold icon to the live OS primary window once `winit` creates it.
 ///
 /// Safe no-op in headless tests where no `winit` window exists.
+///
+/// `WINIT_WINDOWS` is a main-thread thread-local, so the system is pinned to the main thread
+/// ([`NonSendMarker`](bevy::ecs::system::NonSendMarker)): on a worker thread the lookup finds no
+/// window, the icon is never applied and the PNG is decoded again every frame.
 pub fn set_primary_window_icon_system(
     windows: Query<Entity, With<PrimaryWindow>>,
     mut applied_entity: Local<Option<Entity>>,
+    _main_thread: bevy::ecs::system::NonSendMarker,
 ) {
     let Ok(entity) = windows.single() else {
         return;

@@ -68,7 +68,11 @@ pub use diagnostics::{
     FrameTimeDelta, IblProbeMode, ReloadOnlySnapshot, VisualLabDiagnostics, VisualLabFeatureNote,
     VrrBypassReason, VrrTelemetry, compute_feature_notes, update_visual_lab_diagnostics_system,
 };
-pub use foliage::{VisualLabFoliageSway, update_foliage_sway_system};
+pub use foliage::{
+    ATTRIBUTE_FOLIAGE_SWAY_WEIGHT, FOLIAGE_SWAY_MAX_OFFSET, Q3_FOLIAGE_SWAY_SHADER_HANDLE,
+    VisualLabFoliageSway, foliage_sway_offset, foliage_sway_shader_source, foliage_sway_vector,
+    foliage_sway_vertex_attribute, foliage_sway_weights,
+};
 pub use lights::{
     MAX_DYNAMIC_SHADOW_LIGHTS, MAX_VOLUMETRIC_LOCAL_LIGHTS, update_visual_lab_lights_system,
 };

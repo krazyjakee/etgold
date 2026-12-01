@@ -84,7 +84,8 @@ use super::visual_lab::water_waves::{
     subdivide_horizontal_water_mesh,
 };
 use super::visual_lab::{
-    VisualLabConfig, VisualLabFoliageSway, VisualLabRuntimeAssets, adaptive_patch_subdivisions,
+    ATTRIBUTE_FOLIAGE_SWAY_WEIGHT, VisualLabConfig, VisualLabFoliageSway, VisualLabRuntimeAssets,
+    adaptive_patch_subdivisions,
 };
 use super::weapons::WeaponAssetCache;
 use crate::hardware_profile::{HardwareProfileState, HardwareTier};
@@ -5059,9 +5060,16 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
                     work.builder.deform.take().zip(work.deform_vertexes).map(
                         |(capture, deforms)| Q3DeformedSurface::from_capture(deforms, capture),
                     );
-                let sway = work.allow_sway.then(|| {
-                    VisualLabFoliageSway::from_geometry(&work.builder.positions, &work.builder.uv0s)
-                });
+                // Per-vertex wind sway weights (#195); fully anchored batches stay static.
+                let sway = work
+                    .allow_sway
+                    .then(|| {
+                        VisualLabFoliageSway::from_geometry(
+                            &work.builder.positions,
+                            &work.builder.uv0s,
+                        )
+                    })
+                    .flatten();
                 let water_waves = work
                     .is_water
                     .then(|| {
@@ -5081,7 +5089,15 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
                     }
                 });
                 let mut mesh = work.builder.build_mesh();
-                if deform.is_none() && sway.is_none() && water_waves.is_none() {
+                // Sway runs in the vertex stage (`q3_foliage_sway.wgsl`), selected by the weight
+                // attribute: the mesh itself is static.
+                let sway = sway.and_then(|(sway, weights)| {
+                    (mesh.count_vertices() == weights.len()).then(|| {
+                        mesh.insert_attribute(ATTRIBUTE_FOLIAGE_SWAY_WEIGHT, weights);
+                        sway
+                    })
+                });
+                if deform.is_none() && water_waves.is_none() {
                     // Static geometry is never touched on the CPU again: GPU-only after upload (#204).
                     mesh.asset_usage = RenderAssetUsages::RENDER_WORLD;
                 }
@@ -5964,8 +5980,8 @@ fn commit_prepared_map(prepared: PreparedMap, params: &mut MapLoaderParams) {
             ec.insert(MergedSunShadowSource { caster });
         }
         if let Some(sway) = batch.sway {
-            // Bounds covering every swayed pose (#195): culling stays correct and Bevy never
-            // recomputes the Aabb from the rewritten vertices.
+            // Bounds covering every swayed pose (#195): the vertex stage displaces the mesh, so
+            // its rest-pose Aabb would cull swaying tips at the screen edge.
             ec.insert((sway.padded_aabb(), NoAutoAabb, sway));
         }
         if let Some(waves) = batch.water_waves {
