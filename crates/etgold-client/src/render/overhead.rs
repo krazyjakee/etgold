@@ -19,12 +19,14 @@ use bevy::camera::visibility::RenderLayers;
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use etgold_cgame::bg_public::{ET_PLAYER, PW_INVULNERABLE, PW_OPS_DISGUISED};
 use etgold_cgame::items::{PW_BLUEFLAG, PW_REDFLAG};
 use etgold_cgame::{CGameModule, PlayerClass, Team};
 use etgold_cvar::{CvarFlags, CvarRegistry};
 use etgold_net::PlayerState;
-use etgold_physics::{MASK_SOLID, PERS_TEAM, STAT_HEALTH, STAT_PLAYER_CLASS};
+use etgold_physics::{EntityFlags, MASK_SOLID, PERS_TEAM, STAT_HEALTH, STAT_PLAYER_CLASS};
 
+use super::characters::EF_DEAD;
 use super::coords::et_to_bevy_pos;
 use super::fog::MapCollision;
 use super::image_quality::TextureLoadFlags;
@@ -41,14 +43,10 @@ use crate::vfx::smoke::{ActiveSmokePlume, smoke_occludes_sightline};
 #[cfg(test)]
 mod tests;
 
-const ET_PLAYER: i32 = 1;
-const EF_DEAD: i32 = 0x0000_0001;
 /// `EF_TALK`: draw a talk balloon.
-const EF_TALK: i32 = 0x0000_0200;
+const EF_TALK: i32 = EntityFlags::TALK.bits() as i32;
 /// `EF_CONNECTION`: connection trouble sprite.
 const EF_CONNECTION: i32 = 0x0000_0400;
-const PW_INVULNERABLE: i32 = 1;
-const PW_OPS_DISGUISED: i32 = 7;
 
 /// `cgs.media.medicIcon`.
 const VOICE_MEDIC_SHADER: &str = "sprites/voiceMedic";
@@ -175,10 +173,10 @@ fn player_sprites_into(
 ) {
     icons.clear();
     let same_team = viewer.team == target.team;
-    let has = |pw: i32| target.powerups & (1 << pw) != 0;
+    let has = |pw: usize| target.powerups & (1 << pw) != 0;
     let dead = target.e_flags & EF_DEAD != 0;
 
-    if has(PW_REDFLAG) || has(PW_BLUEFLAG) {
+    if has(PW_REDFLAG as usize) || has(PW_BLUEFLAG as usize) {
         // Enemy carriers only show while their head is in sight.
         if same_team || viewer.team == Team::Spectator || target.head_visible {
             icons.push(OverheadIconSlot::Objective);

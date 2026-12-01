@@ -15,17 +15,17 @@ use std::hash::{Hash, Hasher};
 
 use bevy::prelude::*;
 use etgold_cgame::{
-    CGameModule, CGameState, FireteamInfo, PlayerClass as CgClass, Team as CgTeam,
-    TeamLandmineSupply, entity_types,
+    CGameModule, CGameState, FireteamInfo, LocationGrid, MapCoords, PlayerClass as CgClass,
+    Team as CgTeam, TeamLandmineSupply,
 };
-use etgold_physics::DynamicEntityCollider;
+use etgold_cgame::bg_public::{EF_MOUNTEDTANK, ET_CONSTRUCTIBLE_MARKER, ET_MOVER, ET_PLAYER};
 use etgold_physics::weapon::WeaponState;
+use etgold_physics::{DynamicEntityCollider, EntityFlags, PmFlags};
+pub use etgold_physics::{PERS_TEAM, STAT_HEALTH, STAT_PLAYER_CLASS, STAT_SPRINTTIME};
 
 use super::ClientGameSession;
 use super::net_loop::LiveFrame;
 use crate::audio::{AudioBus, PlaySoundEvent};
-use crate::render::weapons::EF_MOUNTEDTANK;
-use crate::ui::chat::LocationGrid;
 use crate::ui::console::ConsolePrintEvent;
 use crate::ui::{
     CvarStore, FireteamViewModel, HudViewModel, LimboViewModel, PlayerClass, ScoreboardViewModel,
@@ -42,34 +42,20 @@ use self::feeds::{
 use self::hud::{apply_feedback_state, apply_match_state, apply_player_state_with_context};
 use self::panels::{apply_limbo, build_fireteam, build_scoreboard};
 
-/// `statIndex_t` (`bg_public.h`).
-pub const STAT_HEALTH: usize = 0;
-/// `STAT_MAX_HEALTH`.
+/// `statIndex_t::STAT_MAX_HEALTH` (`bg_public.h`).
 pub const STAT_MAX_HEALTH: usize = 3;
-/// `STAT_PLAYER_CLASS`.
-pub const STAT_PLAYER_CLASS: usize = 4;
 /// `STAT_XP`.
 pub const STAT_XP: usize = 5;
-/// `STAT_SPRINTTIME`.
-pub const STAT_SPRINTTIME: usize = 8;
-/// `persEnum_t::PERS_TEAM`.
-pub const PERS_TEAM: usize = 3;
 /// Full sprint bar (`SPRINTTIME`).
 pub const SPRINT_TIME_MAX: f32 = 20_000.0;
 /// `PMF_FOLLOW` (`pmoveFlags`).
-pub const PMF_FOLLOW: i32 = 4096;
+pub const PMF_FOLLOW: i32 = PmFlags::FOLLOW.bits() as i32;
 /// `PMF_LIMBO` (`pmoveFlags`).
-pub const PMF_LIMBO: i32 = 16_384;
-/// `ET_PLAYER` (`entityType_t`).
-const ET_PLAYER: i32 = entity_types::ET_PLAYER;
-/// `ET_MOVER` (`entityType_t`).
-const ET_MOVER: i32 = entity_types::ET_MOVER;
-/// `ET_CONSTRUCTIBLE_MARKER` (`entityType_t`).
-const ET_CONSTRUCTIBLE_MARKER: i32 = entity_types::ET_CONSTRUCTIBLE_MARKER;
+pub const PMF_LIMBO: i32 = PmFlags::LIMBO.bits() as i32;
 /// `VIEWLOCK_MEDIC` (`ps.viewlocked`).
 const VIEWLOCK_MEDIC: i32 = 7;
 /// `EF_PRONE_MOVING`.
-const EF_PRONE_MOVING: i32 = 0x0010_0000;
+const EF_PRONE_MOVING: i32 = EntityFlags::PRONE_MOVING.bits() as i32;
 /// `WEAPON_RAISING`.
 const WEAPON_RAISING: i32 = WeaponState::Raising as i32;
 const MAX_CHAT_LINES: usize = 32;
@@ -394,7 +380,13 @@ fn sync_hud(
                 .clipmap
                 .as_ref()
                 .and_then(|c| c.model_bounds(0))
-                .map(|(mins, maxs)| LocationGrid::from_bounds([mins.x, mins.y], [maxs.x, maxs.y])),
+                .map(|(mins, maxs)| {
+                    // BSP bounds -> top-left / bottom-right `mapcoords` corners.
+                    LocationGrid::new(&MapCoords {
+                        mins: glam::Vec2::new(mins.x, maxs.y),
+                        maxs: glam::Vec2::new(maxs.x, mins.y),
+                    })
+                }),
         }
     };
     let feeds = apply_cgame_hud_feeds(hud, &frame.output, &cgame.state, &ctx);
@@ -448,7 +440,6 @@ fn hud_signature(hud: &HudViewModel) -> u64 {
         hud.round_limit_secs,
     )
         .hash(&mut h);
-    hud.objective_summary.hash(&mut h);
     hud.center_print.hash(&mut h);
     hud.chat_draft.hash(&mut h);
     hud.kill_feed.len().hash(&mut h);

@@ -739,7 +739,7 @@ pub fn route_cgame_vfx(out: &CGameOutput, ctx: &VfxRouteCtx<'_>, rng: &mut u32) 
         let mut normal = ev.normal;
         let mut rotation = None;
         let kind = match ev.kind {
-            CgDecalKind::BulletHole | CgDecalKind::BulletHoleMetal => {
+            CgDecalKind::BulletHole => {
                 if submerged(ev.origin) {
                     continue;
                 }
@@ -751,7 +751,6 @@ pub fn route_cgame_vfx(out: &CGameOutput, ctx: &VfxRouteCtx<'_>, rng: &mut u32) 
                         normal = h.normal;
                         impact_surface_from_flags(h.surface_flags).decal_kind()
                     }
-                    None if ev.kind == CgDecalKind::BulletHoleMetal => DecalKind::BulletHoleMetal,
                     None => DecalKind::BulletHole,
                 }
             }

@@ -4,6 +4,7 @@ use super::feeds::*;
 use super::hud::*;
 use super::panels::*;
 use etgold_physics::weapon_entry;
+use etgold_cgame::bg_public::PW_OPS_DISGUISED;
 
 use bevy::prelude::*;
 use etgold_cgame::{
@@ -17,7 +18,6 @@ use etgold_physics::contents::{CONTENTS_BODY, CONTENTS_SOLID};
 use etgold_physics::weapon::WeaponState;
 
 use crate::render::weapons::{EF_AAGUN_ACTIVE, EF_MG42_ACTIVE, EF_MOUNTEDTANK};
-use crate::ui::chat::LocationGrid;
 use crate::ui::state::{BigPopupKind, HitKind, PopupKind, PopupRequest};
 use crate::ui::{
     ChatEntry, FireteamViewModel, HudViewModel, PlayerClass, ScoreboardViewModel, Team,
@@ -108,7 +108,6 @@ fn snapshot_and_cgame_state_map_to_hud_view_model() {
     assert!((hud.yaw_deg - 270.0).abs() < 1e-4);
     assert_eq!(hud.round_time_secs, 60);
     assert_eq!(hud.round_limit_secs, 20 * 60);
-    assert_eq!(hud.objective_summary, "oasis");
 }
 
 #[test]
@@ -241,7 +240,10 @@ fn alerts_chat_and_kills_reach_the_hud_feeds() {
         team_chats_only: true,
         mention: true,
         chat_ttl_secs: 8.0,
-        grid: Some(LocationGrid::new([-4200.0, 4200.0], [4200.0, -4200.0])),
+        grid: Some(etgold_cgame::LocationGrid::new(&etgold_cgame::MapCoords {
+            mins: glam::Vec2::new(-4200.0, 4200.0),
+            maxs: glam::Vec2::new(4200.0, -4200.0),
+        })),
     };
     let feeds = apply_cgame_hud_feeds(&mut hud, &out, &state, &ctx);
     assert_eq!(hud.chat_log.len(), 1);

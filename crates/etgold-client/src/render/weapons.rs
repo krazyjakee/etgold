@@ -43,7 +43,7 @@ pub const EF_NODRAW: i32 = 0x0000_0040;
 /// `EF_PRONE_MOVING`.
 pub const EF_PRONE_MOVING: i32 = etgold_physics::EntityFlags::PRONE_MOVING.bits() as i32;
 /// `WP_FLAMETHROWER` (`weapon_t`).
-pub const WP_FLAMETHROWER: i32 = 6;
+pub const WP_FLAMETHROWER: i32 = WeaponId::Flamethrower.as_i32();
 
 /// `CG_AddPlayerWeapon` (`cg_weapons.c:2557`): `WP_FLAMETHROWER` never draws a muzzle flash MD3
 /// model (its nozzle renders flame chunks / pilot light instead).

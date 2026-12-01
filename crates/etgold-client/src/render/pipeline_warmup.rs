@@ -794,13 +794,8 @@ fn spawn_hanabi_warmup_proxies(
             .as_deref()
             .map_or(WeatherKind::None, |c| c.kind)
         {
-            WeatherKind::Rain => {
-                handles.push(weather.rain_effect.clone());
-                handles.push(weather.rain_splash.clone());
-            }
-            WeatherKind::Snow => {
-                handles.push(weather.snow_effect.clone());
-            }
+            WeatherKind::Rain => handles.push(weather.rain_effect.clone()),
+            WeatherKind::Snow => handles.push(weather.snow_effect.clone()),
             WeatherKind::None => {}
         }
     }

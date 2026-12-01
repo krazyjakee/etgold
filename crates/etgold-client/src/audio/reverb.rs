@@ -29,6 +29,7 @@ use bevy_seedling::prelude::{
     Volume as SeedlingVolume,
 };
 use etgold_cgame::GameStateKind;
+use etgold_cgame::bg_public::PM_INTERMISSION;
 use etgold_physics::{ClipMap, MASK_SOLID, SURF_SKY};
 use firewheel::nodes::freeverb::FreeverbNode;
 
@@ -71,8 +72,6 @@ const ROOM_SMOOTH_SECONDS: f32 = 0.4;
 /// Listener moves farther than this (world units) in one frame count as a teleport: the room
 /// snaps and the old tail is flushed instead of blending.
 const TELEPORT_DISTANCE: f32 = 512.0;
-/// `PM_INTERMISSION` (`pmtype_t`).
-const PM_INTERMISSION: i32 = 5;
 
 const D: f32 = std::f32::consts::FRAC_1_SQRT_2;
 

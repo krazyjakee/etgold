@@ -28,6 +28,7 @@ use etgold_net::oob::build_oob_print;
 use super::*;
 use crate::input::InputSettings;
 use crate::net_features::sysinfo::SystemInfoState;
+use crate::vfx::routing::{cgame_vfx_allowed, impact_surface_from_flags};
 use crate::vfx::{DecalKind, ImpactSurface};
 use etgold_cgame::{DecalKind as CgDecalKind, VfxKind};
 
@@ -458,6 +459,10 @@ fn lan_detection_and_map_names() {
     assert!(!is_lan_address(IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8))));
     assert_eq!(normalize_map_name("maps/Oasis.bsp"), "oasis");
     assert_eq!(normalize_map_name(" goldrush "), "goldrush");
+    assert_eq!(raw_map_name("maps/Oasis.bsp"), "oasis");
+    assert_eq!(raw_map_name("goldrush"), "goldrush");
+    assert_eq!(normalize_map_name("maps/sub/Oasis.bsp"), "sub/oasis");
+    assert_eq!(raw_map_name("maps\\sub\\Oasis.bsp"), "oasis");
 }
 
 #[test]
@@ -580,7 +585,7 @@ fn route_cgame_output_routes_blood_gibs_and_deduplicates_bullet_decals() {
         duration_ms: 200,
     });
     frame.output.decals.push(CGameDecalEvent {
-        kind: CgDecalKind::BulletHoleMetal,
+        kind: CgDecalKind::BulletHole,
         origin: glam::Vec3::new(100.0, 0.0, 32.0),
         normal: glam::Vec3::X,
         radius: 3.0,
@@ -637,7 +642,7 @@ fn route_cgame_output_routes_blood_gibs_and_deduplicates_bullet_decals() {
         .cloned()
         .collect();
     assert_eq!(decal_events.len(), 1);
-    assert_eq!(decal_events[0].kind, DecalKind::BulletHoleMetal);
+    assert_eq!(decal_events[0].kind, DecalKind::BulletHole);
 }
 
 #[test]

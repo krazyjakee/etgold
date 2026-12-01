@@ -136,15 +136,7 @@ fn limbo_deploy_sends_the_legacy_mods_weapon_numbers() {
 }
 
 #[test]
-fn server_game_reads_gamename_from_serverinfo() {
-    let info = "\\mapname\\oasis\\GameName\\legacy\\g_gametype\\4";
-    assert_eq!(info_value(info, "gamename"), Some("legacy"));
-    assert_eq!(info_value(info, "g_gametype"), Some("4"));
-    assert_eq!(info_value(info, "fs_game"), None);
-    // Without a leading backslash, first match wins.
-    let info = r"n\Bob\c\1\ch\3\c\2";
-    assert_eq!(info_value(info, "ch"), Some("3"));
-    assert_eq!(info_value(info, "c"), Some("1"));
+fn server_game_falls_back_to_fs_game_without_serverinfo() {
     let mut cvars = CvarRegistry::new();
     let _ = cvars.register("fs_game", "legacy", CvarFlags::INIT);
     let session = ClientGameSession::default();

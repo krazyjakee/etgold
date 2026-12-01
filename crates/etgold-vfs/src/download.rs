@@ -486,8 +486,9 @@ pub(crate) fn temp_path_for(target_path: &Path) -> PathBuf {
     PathBuf::from(os)
 }
 
-/// Lowercase hexadecimal encoding of `bytes`.
-pub(crate) fn hex_lower(bytes: &[u8]) -> String {
+/// Lowercase hexadecimal encoding of `bytes` (e.g. a streamed SHA-256 digest).
+#[must_use]
+pub fn hex_lower(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
     for &b in bytes {

@@ -24,6 +24,7 @@ use etgold_physics::pmove::PERS_TEAM;
 use glam::{Vec2, Vec3};
 
 use crate::bridge::ClientGameSession;
+use crate::bridge::net_loop::raw_map_name;
 use crate::cmd::{CommandRegistry, LocalCommandEvent};
 use crate::render::{LoadedMapAssets, MapVfsResource};
 use crate::ui::state::CvarStore;
@@ -238,14 +239,6 @@ pub fn target_locations(entities: &[etgold_bsp::BspEntity]) -> Vec<MapLocation> 
             })
         })
         .collect()
-}
-
-/// `cgs.rawmapname` from a map request / serverinfo name (`maps/Oasis.bsp` → `oasis`).
-#[must_use]
-pub fn raw_map_name(name: &str) -> String {
-    let lower = name.trim().replace('\\', "/").to_ascii_lowercase();
-    let base = lower.rsplit('/').next().unwrap_or(&lower);
-    base.strip_suffix(".bsp").unwrap_or(base).to_owned()
 }
 
 /// Per-map command map assets.

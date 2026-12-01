@@ -765,7 +765,7 @@ fn combat_debris_pool_is_capped_and_unknown_surfaces_fall_back_to_neutral_chips(
 
     // Custom brushes without SURF_*STEPS map to stone: neutral stone chips (never wood /
     // snow), using the shared stone debris material.
-    let surface = crate::bridge::net_loop::impact_surface_from_flags(0);
+    let surface = crate::vfx::routing::impact_surface_from_flags(0);
     assert_eq!(surface, ImpactSurface::Stone);
     let mut fresh = setup_vfx_test_app(VfxQuality::Enhanced, GoreSettings::default());
     enable_visual_lab(&mut fresh, false, true, false);

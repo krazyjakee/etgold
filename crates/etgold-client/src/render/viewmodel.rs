@@ -16,6 +16,7 @@
 use std::sync::Arc;
 
 use bevy::prelude::*;
+use etgold_cgame::bg_public::PW_OPS_DISGUISED;
 use etgold_cgame::weapons::WeaponId;
 use etgold_cgame::{CGameModule, CGameRenderEvent};
 use etgold_models::weap::weap_anim;
@@ -63,8 +64,6 @@ const TEAM_AXIS: i32 = 1;
 const TEAM_ALLIES: i32 = 2;
 const PMF_FOLLOW: i32 = PmFlags::FOLLOW.bits() as i32;
 const WEAPON_RAISING: i32 = WeaponState::Raising as i32;
-/// `PW_OPS_DISGUISED`.
-const PW_OPS_DISGUISED: usize = 7;
 const WP_PANZERFAUST: i32 = WeaponId::Panzerfaust.as_i32();
 const WP_MEDIC_SYRINGE: i32 = WeaponId::MedicSyringe.as_i32();
 const WP_KAR98: i32 = WeaponId::Kar98.as_i32();

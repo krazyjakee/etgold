@@ -6,6 +6,7 @@
 //! `CV_SVS_*`), `src/game/g_vote.c` and the `vote*` / `ref*` ui scripts of `src/ui/ui_main.c`.
 
 use bevy_egui::egui;
+pub use etgold_cgame::objectives::CS_SERVERTOGGLES;
 use etgold_cvar::{InfoString, strip_colors};
 
 use crate::ui::theme::{egui_colors, et_button};
@@ -76,8 +77,6 @@ pub const CV_SVS_BALANCEDTEAMS: u32 = 256;
 /// Next map allowed.
 pub const CV_SVS_NEXTMAP: u32 = 512;
 
-/// `CS_SERVERTOGGLES` configstring index.
-pub const CS_SERVERTOGGLES: u16 = 32;
 
 /// One fixed vote / referee button.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -99,12 +99,6 @@ impl BrowserService {
         *self.browser.config_mut() = config;
     }
 
-    /// `true` while master DNS resolution or any browser query is outstanding.
-    #[must_use]
-    pub fn is_refreshing(&self) -> bool {
-        self.resolving.is_some() || self.browser.is_refreshing()
-    }
-
     /// Resolve the configured masters in the background, then query them on a later
     /// [`BrowserService::poll`]. Ignored while a resolution is already running.
     pub fn refresh_global(&mut self) {

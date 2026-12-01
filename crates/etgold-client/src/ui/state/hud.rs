@@ -324,8 +324,6 @@ pub struct HudViewModel {
     pub round_time_secs: u32,
     /// Match time limit in seconds.
     pub round_limit_secs: u32,
-    /// Short active objective line shown beneath compass.
-    pub objective_summary: String,
     /// Crosshair style and dynamic spread state.
     pub crosshair: CrosshairConfig,
     /// Additional dynamic spread offset in pixels.
@@ -372,7 +370,6 @@ impl Default for HudViewModel {
             reinforce_secs: 0,
             round_time_secs: 0,
             round_limit_secs: 0,
-            objective_summary: String::new(),
             crosshair: CrosshairConfig::default(),
             spread_px: 0.0,
             kill_feed: Vec::new(),

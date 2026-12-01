@@ -1,18 +1,13 @@
 //! `CG_ConfigString`-backed lookups: game characters, model skins, shaders and `CS_MODELS` paths.
 
 use bevy::prelude::*;
+use etgold_cgame::objectives::{CS_CHARACTERS, CS_SHADERS, CS_SKINS};
 
 use super::assets::{is_renderable_model_path, is_tag_file_path};
 use crate::bridge::ClientGameSession;
 
-/// `CS_SHADERS` (`576`): game shader table (`cgs.gameShaders`, e.g. `ET_BEAM_2` `modelindex2`).
-const CS_SHADERS: u16 = etgold_cgame::objectives::CS_SHADERS;
 /// `MAX_CS_SHADERS` (`32`).
 const MAX_CS_SHADERS: usize = etgold_cgame::objectives::MAX_CS_SHADERS as usize;
-/// `CS_SKINS` (`609`): `.skin` paths of `ET_GAMEMODEL` `customSkin` (`modelindex2`).
-const CS_SKINS: u16 = etgold_cgame::objectives::CS_SKINS;
-/// `CS_CHARACTERS` (`673`): map / mod `.char` sets (`ch` client key, corpse `onFireStart`).
-const CS_CHARACTERS: u16 = etgold_cgame::objectives::CS_CHARACTERS;
 /// `MAX_CHARACTERS`.
 pub(super) const MAX_CHARACTERS: i32 = 16;
 

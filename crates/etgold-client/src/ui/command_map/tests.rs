@@ -239,12 +239,6 @@ fn location_describe_uses_names_then_grid() {
 }
 
 #[test]
-fn raw_map_name_strips_path_and_extension() {
-    assert_eq!(raw_map_name("maps/Oasis.bsp"), "oasis");
-    assert_eq!(raw_map_name("goldrush"), "goldrush");
-}
-
-#[test]
 fn clip_into_reuses_buffers_with_identical_output() {
     let half_out = [
         (Vec2::new(0.0, 0.0), Vec2::new(-1.0, 0.5)),

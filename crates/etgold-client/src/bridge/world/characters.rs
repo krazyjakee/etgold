@@ -1,6 +1,7 @@
 //! Player and corpse `.char` selection (`CG_CharacterForClientinfo`, Covert Ops disguises).
 
 use etgold_cgame::Team as CgTeam;
+use etgold_cgame::bg_public::{PW_OPS_CLASS_1, PW_OPS_DISGUISED};
 
 use super::ET_CORPSE;
 use super::ET_PLAYER;
@@ -12,7 +13,6 @@ use super::model_rotation;
 use super::sync::FrameView;
 use super::sync::SyncedEntity;
 use super::sync::VisualExtras;
-use super::{PW_OPS_CLASS_1, PW_OPS_DISGUISED};
 use crate::bridge::ClientGameSession;
 use crate::render::CharacterAnimState;
 use crate::render::characters::LeanInput;

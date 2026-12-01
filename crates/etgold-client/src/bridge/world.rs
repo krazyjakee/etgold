@@ -47,18 +47,13 @@ pub use self::motion::sync_dynamic_motion_vectors_system;
 use self::mounted::{MountedFlashState, TankBitsNodes};
 pub use self::sync::sync_live_entities_system;
 
+pub use etgold_cgame::entity_types::{
+    ET_AAGUN, ET_BEAM, ET_BEAM_2, ET_CONSTRUCTIBLE, ET_CONSTRUCTIBLE_MARKER, ET_CORPSE,
+    ET_FLAMEBARREL, ET_ITEM, ET_MG42_BARREL, ET_MISSILE, ET_MOVER, ET_PLAYER, ET_SMOKER,
+};
+
 /// `entityType_t::ET_GENERAL`.
 pub const ET_GENERAL: i32 = 0;
-/// `ET_PLAYER`.
-pub const ET_PLAYER: i32 = 1;
-/// `ET_ITEM`.
-pub const ET_ITEM: i32 = 2;
-/// `ET_MISSILE`.
-pub const ET_MISSILE: i32 = 3;
-/// `ET_MOVER`.
-pub const ET_MOVER: i32 = 4;
-/// `ET_BEAM`.
-pub const ET_BEAM: i32 = 5;
 /// `ET_EXPLOSIVE` (breakable brush / model).
 pub const ET_EXPLOSIVE: i32 = 14;
 /// `ET_EF_SPOTLIGHT`.
@@ -71,28 +66,12 @@ pub const ET_CORONA: i32 = 17;
 pub const ET_TRAP: i32 = 18;
 /// `ET_GAMEMODEL`.
 pub const ET_GAMEMODEL: i32 = 19;
-/// `ET_FLAMEBARREL`.
-pub const ET_FLAMEBARREL: i32 = 21;
 /// `ET_FIRE_COLUMN_SMOKE`.
 pub const ET_FIRE_COLUMN_SMOKE: i32 = 24;
 /// `ET_FLAMETHROWER_CHUNK`.
 pub const ET_FLAMETHROWER_CHUNK: i32 = 26;
 /// `ET_PROP`.
 pub const ET_PROP: i32 = 28;
-/// `ET_CONSTRUCTIBLE`.
-pub const ET_CONSTRUCTIBLE: i32 = 33;
-/// `ET_CONSTRUCTIBLE_MARKER`.
-pub const ET_CONSTRUCTIBLE_MARKER: i32 = 34;
-/// `ET_BEAM_2`.
-pub const ET_BEAM_2: i32 = 37;
-/// `ET_CORPSE` (dead / revivable player body).
-pub const ET_CORPSE: i32 = 41;
-/// `ET_SMOKER` (smoke plume / airstrike canister emitter).
-pub const ET_SMOKER: i32 = 42;
-/// `ET_MG42_BARREL`.
-pub const ET_MG42_BARREL: i32 = 44;
-/// `ET_AAGUN`.
-pub const ET_AAGUN: i32 = 50;
 /// `ET_CABINET_H` (health supply stand).
 pub const ET_CABINET_H: i32 = 51;
 /// `ET_CABINET_A` (ammo supply stand).
@@ -105,10 +84,6 @@ pub const ET_AIRSTRIKE_PLANE: i32 = 61;
 pub const CONSTRUCTION_SHADER: &str = "textures/sfx/construction";
 /// `STATE_UNDERCONSTRUCTION` (`entState_t`, networked in `powerups`).
 pub const STATE_UNDERCONSTRUCTION: i32 = 2;
-/// `PW_OPS_DISGUISED`.
-const PW_OPS_DISGUISED: i32 = 7;
-/// `PW_OPS_CLASS_1`.
-const PW_OPS_CLASS_1: i32 = 8;
 
 /// How `CG_AddCEntity` draws an `entityType_t`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

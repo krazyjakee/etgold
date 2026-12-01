@@ -75,7 +75,7 @@ pub const GORE_SPLATTER_DIRECTIONAL_BIAS: f32 = 1.3;
 /// Duration of the final alpha fade-out (`re->fadeStartTime = le->endTime - 1000`).
 pub const FRAGMENT_FADE_SECS: f32 = 1.0;
 /// `MAX_CLIENTS`.
-const MAX_CLIENTS: usize = 64;
+const MAX_CLIENTS: usize = etgold_cgame::MAX_CLIENTS as usize;
 /// `CG_LoseHat` `le->bounceFactor`.
 pub const HAT_BOUNCE_FACTOR: f32 = 0.2;
 

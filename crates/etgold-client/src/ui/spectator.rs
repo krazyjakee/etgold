@@ -19,6 +19,7 @@ use crate::cmd::{CmdSystems, LocalCommandEvent};
 use crate::demo_play::DemoPlayback;
 use crate::input::{InputKey, KeyBindTable};
 use crate::render::SkyPortalCamera;
+use crate::render::coords::et_to_bevy_pos;
 use crate::render::multiview::{MultiviewCamera, MultiviewViews};
 use crate::ui::CvarStore;
 use crate::ui::join_flow::JoinFlowState;
@@ -774,7 +775,7 @@ fn render_spectator_hud_system(
         if player.team == CgTeam::Spectator {
             continue;
         }
-        let head = crate::vfx::et_pos_to_bevy(*origin + glam::Vec3::Z * NAMEPLATE_HEIGHT);
+        let head = et_to_bevy_pos(*origin + glam::Vec3::Z * NAMEPLATE_HEIGHT);
         let Ok(pos) = camera.world_to_viewport(cam_xf, head) else {
             continue;
         };

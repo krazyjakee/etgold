@@ -297,12 +297,6 @@ pub fn render_scoreboard_and_fireteam_system(
             .into_iter()
             .map(|a| (a.title.to_owned(), a.winner, a.detail))
             .collect()
-    } else if scoreboard.show_end_round_awards {
-        scoreboard
-            .awards
-            .iter()
-            .map(|a| (a.title.clone(), a.winner.clone(), a.detail.clone()))
-            .collect()
     } else {
         Vec::new()
     };

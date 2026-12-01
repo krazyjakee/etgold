@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use etgold_vfs::{file_sha256_hex, hex_lower};
 use sha2::{Digest, Sha256};
 
 /// Official id Software Limited Use Software License Agreement for Wolfenstein: Enemy Territory.
@@ -246,31 +247,6 @@ impl OfficialAssetDownloader {
         }
         updates
     }
-}
-
-/// Computes the lowercase hex SHA-256 digest of a file on disk.
-pub fn file_sha256_hex(path: &Path) -> io::Result<String> {
-    let mut file = File::open(path)?;
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        let n = file.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-    Ok(hex_lower(&hasher.finalize()))
-}
-
-fn hex_lower(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0x0f) as usize] as char);
-    }
-    out
 }
 
 fn run_download_job(
@@ -566,10 +542,6 @@ mod tests {
     use std::io::{BufRead, BufReader};
     use std::net::TcpListener;
 
-    fn sha256_of(data: &[u8]) -> String {
-        hex_lower(&Sha256::digest(data))
-    }
-
     fn spawn_mock_mirror(files: Vec<(String, Vec<u8>)>) -> (String, std::thread::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock http");
         let addr = listener.local_addr().unwrap();
@@ -646,17 +618,17 @@ mod tests {
             OfficialPakSpec {
                 filename: "pak0.pk3".to_owned(),
                 expected_bytes: p0.len() as u64,
-                sha256_hex: sha256_of(&p0),
+                sha256_hex: etgold_vfs::sha256_hex(&p0),
             },
             OfficialPakSpec {
                 filename: "pak1.pk3".to_owned(),
                 expected_bytes: p1.len() as u64,
-                sha256_hex: sha256_of(&p1),
+                sha256_hex: etgold_vfs::sha256_hex(&p1),
             },
             OfficialPakSpec {
                 filename: "pak2.pk3".to_owned(),
                 expected_bytes: p2.len() as u64,
-                sha256_hex: sha256_of(&p2),
+                sha256_hex: etgold_vfs::sha256_hex(&p2),
             },
         ];
 
@@ -702,7 +674,7 @@ mod tests {
         let specs = vec![OfficialPakSpec {
             filename: "pak0.pk3".to_owned(),
             expected_bytes: good.len() as u64,
-            sha256_hex: sha256_of(&good),
+            sha256_hex: etgold_vfs::sha256_hex(&good),
         }];
 
         let (mirror, _server) = spawn_mock_mirror(vec![("pak0.pk3".to_owned(), bad)]);

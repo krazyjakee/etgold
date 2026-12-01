@@ -699,17 +699,6 @@ fn rain_and_snow_effects_generate_valid_hanabi_shaders() {
         snow.layout_flags
             .contains(bevy_hanabi::LayoutFlags::NEEDS_UV)
     );
-
-    let splash_asset = build_rain_splash_effect();
-    let splash = bevy_hanabi::EffectShaderSources::generate(&splash_asset, None, 0)
-        .expect("rain splash shaders must generate cleanly");
-    assert!(
-        splash
-            .layout_flags
-            .contains(bevy_hanabi::LayoutFlags::NEEDS_UV)
-    );
-    let splash_src = &splash.render_shader_source;
-    assert!(!splash_src.contains("properties_array_index"));
 }
 
 #[test]

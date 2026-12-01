@@ -619,17 +619,6 @@ fn handle_browser_and_match_actions_system(
     }
 }
 
-/// `Info_ValueForKey` without allocating (keys are case-insensitive).
-fn info_value<'a>(info: &'a str, key: &str) -> Option<&'a str> {
-    let mut parts = info.strip_prefix('\\').unwrap_or(info).split('\\');
-    while let (Some(k), Some(v)) = (parts.next(), parts.next()) {
-        if k.eq_ignore_ascii_case(key) {
-            return Some(v);
-        }
-    }
-    None
-}
-
 /// The game module the server runs, which picks its class weapon tables: `gamename` from
 /// `CS_SERVERINFO` (set by the game module), else the `fs_game` the server's systeminfo set.
 #[must_use]
@@ -639,7 +628,7 @@ pub fn server_game(session: &ClientGameSession, cvars: Option<&CvarRegistry>) ->
         .as_ref()
         .and_then(NetClient::gamestate)
         .and_then(|gs| gs.configstrings.get(&CS_SERVERINFO));
-    let gamename = serverinfo.and_then(|info| info_value(info, "gamename"));
+    let gamename = serverinfo.map(|info| etgold_cvar::info_value_for_key(info, "gamename"));
     ServerGame::detect(gamename, cvars.and_then(|c| c.get_str("fs_game")))
 }
 

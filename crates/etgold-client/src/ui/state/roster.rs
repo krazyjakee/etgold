@@ -284,17 +284,6 @@ pub struct ScoreboardPlayer {
     pub is_bot: bool,
 }
 
-/// End-of-round commendation / award banner entry.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RoundAward {
-    /// Award title (e.g. `"Highest Fragger"`, `"Best Medic"`).
-    pub title: String,
-    /// Winner name (Quake color codes supported).
-    pub winner: String,
-    /// Stat summary (e.g. `"42 kills"`, `"18 revives"`).
-    pub detail: String,
-}
-
 /// Decoupled Scoreboard view-model.
 #[derive(Resource, Debug, Clone, Default)]
 pub struct ScoreboardViewModel {
@@ -316,10 +305,6 @@ pub struct ScoreboardViewModel {
     pub allies_players: Vec<ScoreboardPlayer>,
     /// Spectator names (Quake color codes supported).
     pub spectators: Vec<String>,
-    /// Whether to display the end-of-round awards summary.
-    pub show_end_round_awards: bool,
-    /// End-of-round awards list.
-    pub awards: Vec<RoundAward>,
 }
 
 /// Single squadmate row in the Fireteam HUD overlay.

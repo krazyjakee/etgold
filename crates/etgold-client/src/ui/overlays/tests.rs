@@ -224,12 +224,12 @@ fn breath_bar_math() {
 fn powerup_and_objective_icons() {
     let mut pw = [0; 16];
     assert_eq!(powerup_icon(&pw, 1, 0), None);
-    pw[pw::INVULNERABLE] = 5000;
+    pw[PW_INVULNERABLE] = 5000;
     assert_eq!(powerup_icon(&pw, 1, 0), Some(("sprites/shield", false)));
     assert_eq!(powerup_icon(&pw, 1, PMF_LIMBO), None);
-    pw[pw::ADRENALINE] = 9000;
+    pw[PW_ADRENALINE] = 9000;
     assert_eq!(powerup_icon(&pw, 1, 0), Some(("gfx/hud/adrenaline", true)));
-    pw[pw::OPS_DISGUISED] = 1;
+    pw[PW_OPS_DISGUISED] = 1;
     assert_eq!(
         powerup_icon(&pw, TEAM_AXIS, 0),
         Some(("sprites/uniform_allied_hud", false))
@@ -239,7 +239,7 @@ fn powerup_and_objective_icons() {
         Some(("sprites/uniform_axis_hud", false))
     );
     // Carrying the objective wins.
-    pw[pw::REDFLAG] = 1;
+    pw[PW_REDFLAG as usize] = 1;
     assert_eq!(powerup_icon(&pw, 2, 0), Some(("sprites/objective", false)));
     assert_eq!(powerup_icon(&pw, TEAM_SPECTATOR, 0), None);
 }

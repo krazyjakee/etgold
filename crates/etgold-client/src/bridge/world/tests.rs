@@ -15,6 +15,7 @@ use super::pvs::*;
 use super::spawn::*;
 use super::tags::*;
 use super::*;
+use etgold_cgame::bg_public::{PW_OPS_CLASS_1, PW_OPS_DISGUISED};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -563,8 +564,8 @@ fn dynamite_pulses_red_when_armed_and_fades_yellow_when_not() {
 #[test]
 fn disguise_and_custom_character_helpers() {
     let mut ps_powerups = [0; 16];
-    ps_powerups[PW_OPS_DISGUISED as usize] = 1;
-    ps_powerups[PW_OPS_CLASS_1 as usize + 1] = 1;
+    ps_powerups[PW_OPS_DISGUISED] = 1;
+    ps_powerups[PW_OPS_CLASS_1 + 1] = 1;
     let bits = playerstate_powerup_bits(&ps_powerups);
     assert_eq!(bits, (1 << PW_OPS_DISGUISED) | (2 << PW_OPS_CLASS_1));
     // The local third-person body wears its own disguise (Allied as Axis engineer).

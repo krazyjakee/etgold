@@ -50,21 +50,17 @@ pub use bsp_loader::{
     pvs_visibility_system, update_crosshair_shader_system, update_q3_deforms_system,
 };
 pub use characters::{
-    CharacterAnimState, CharacterCache, CharacterRig, animate_characters_system, rank_badge_shader,
-    spawn_player_character,
+    CharacterAnimState, CharacterCache, animate_characters_system, spawn_player_character,
 };
 pub use coords::{
     bevy_to_et_normal, bevy_to_et_pos, et_angles_to_bevy_quat, et_to_bevy_normal, et_to_bevy_pos,
 };
-pub use flares::{FlareBillboard, FlareFade, FlareSource};
 pub use fog::{GlobalFogState, MapCollision};
 pub use freecam::{
-    DEFAULT_CAMERA_FAR, DEFAULT_CAMERA_NEAR, DEFAULT_VIEWER_FOV_DEG, FreeCamController,
-    freecam_movement_system, launch_view_transform, spawn_freecam_camera,
+    DEFAULT_CAMERA_FAR, DEFAULT_CAMERA_NEAR, FreeCamController, freecam_movement_system,
+    launch_view_transform, spawn_freecam_camera,
 };
-pub use gamemodels::{
-    MiscGameModel, ModelLodSettings, ModelLods, extract_misc_gamemodels,
-};
+pub use gamemodels::ModelLodSettings;
 pub use image_quality::{RenderCvarState, TextureStreamingState};
 pub use lighting::update_dynamic_lightgrid_system;
 pub use material::{
@@ -72,28 +68,19 @@ pub use material::{
     Q3EnhancedExtension, Q3EnhancedMaterial, Q3MaterialAnimations, sync_lightmap_debug_system,
     update_q3_materials_system,
 };
-pub use models::{
-    ModelMaterial, Q3ModelAssetCtx, evaluated_mesh_to_bevy_mesh, md3_parts_q3, mds_parts_q3,
-    model_material_q3, plain_model_material, tag_pose_to_bevy, tag_transform_to_bevy,
-    update_bevy_mesh_in_place, update_bevy_mesh_positions_normals_in_place,
-};
+pub use models::{ModelMaterial, Q3ModelAssetCtx, tag_pose_to_bevy, tag_transform_to_bevy};
 pub use presets::{
-    GraphicsOverrides, PresetProfile, RenderAntiAliasing, RenderSettings, VisualPreset,
-    apply_preset_to_camera, apply_render_settings_system, make_bloom, preset_hotkey_system,
-    sync_graphics_cvars_system, sync_render_scale_system, write_preset_graphics_cvars,
+    GraphicsOverrides, RenderAntiAliasing, RenderSettings, VisualPreset,
+    apply_render_settings_system, preset_hotkey_system, sync_graphics_cvars_system,
+    sync_render_scale_system, write_preset_graphics_cvars,
 };
 pub use shader_remap::{ShaderRemapEvent, ShaderRemapState};
-pub use sky::{
-    SkyMaterial, SkyPortal, SkyPortalCamera, SkyPortalFog, SkyPortalState, SkyRenderState,
-};
+pub use sky::{SkyMaterial, SkyPortalCamera, SkyPortalState, SkyRenderState};
 pub use visual_lab::{
-    CachedEffectiveVisualLab, EffectiveVisualLab, IblProbeMode, MAX_ADAPTIVE_PATCH_VERTICES,
-    MAX_DYNAMIC_SHADOW_LIGHTS, VISUAL_LAB_CVARS, VisualLabAaMode, VisualLabConfig,
-    VisualLabDiagnostics, VisualLabFoliageSway, VisualLabMoodPreset, VisualLabRuntimeAssets,
-    VisualLabShadowFilter, adaptive_patch_subdivisions, apply_visual_lab_camera_system,
-    refresh_effective_visual_lab_system, refresh_visual_lab_map_assets_system,
-    register_visual_lab_cvars_system, reset_all_visual_lab_cvars, resolve_cosmetic_sidecar_image,
-    sync_visual_lab_cvars_system, sync_visual_lab_materials_system, toggle_map_disabled_in_cvars,
+    CachedEffectiveVisualLab, VisualLabConfig, VisualLabDiagnostics, VisualLabRuntimeAssets,
+    apply_visual_lab_camera_system, refresh_effective_visual_lab_system,
+    refresh_visual_lab_map_assets_system, register_visual_lab_cvars_system,
+    sync_visual_lab_cvars_system, sync_visual_lab_materials_system,
     update_visual_lab_diagnostics_system, update_visual_lab_lights_system,
 };
 

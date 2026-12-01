@@ -1264,7 +1264,7 @@ fn release_onboarding_eula_download_verify_and_brand_polish_end_to_end() {
         primary_window_resize_constraints,
     };
     use etgold_client::ui::wizard::OnboardingStep;
-    use sha2::{Digest, Sha256};
+    use etgold_vfs::sha256_hex;
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
     use std::time::Instant;
@@ -1279,16 +1279,6 @@ fn release_onboarding_eula_download_verify_and_brand_polish_end_to_end() {
             zw.finish().expect("finish zip");
         }
         cursor.into_inner()
-    }
-
-    fn sha256_hex(bytes: &[u8]) -> String {
-        let digest = Sha256::digest(bytes);
-        let mut out = String::with_capacity(64);
-        for b in digest {
-            use std::fmt::Write as _;
-            let _ = write!(&mut out, "{b:02x}");
-        }
-        out
     }
 
     // 1. Verify brand assets, dark ClearColor, and window constraints (#138).

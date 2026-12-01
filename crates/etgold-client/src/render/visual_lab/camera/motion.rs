@@ -7,6 +7,7 @@ use bevy::core_pipeline::prepass::PreviousViewData;
 use bevy::math::Affine3A;
 use bevy::post_process::motion_blur::MotionBlur;
 use bevy::prelude::*;
+use etgold_cgame::bg_public::PERS_SPAWN_COUNT;
 
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
@@ -30,9 +31,6 @@ const SCOPED_FOV_X_THRESHOLD_DEG: f32 = 44.5;
 
 /// Single-frame vertical FOV change (radians, `15°`) treated as an instant scope/zoom cut.
 const FOV_CUT_THRESHOLD_RAD: f32 = 15.0 * std::f32::consts::PI / 180.0;
-
-/// `persistant[PERS_SPAWN_COUNT]` index in W:ET `playerState_t` (increments on every respawn).
-const PERS_SPAWN_COUNT: usize = 4;
 
 /// Maximum per-frame angular smear arc (radians, ~`2.6°`) allowed under motion blur so high-speed
 /// competitive flick turns never blur the viewport unreadable.

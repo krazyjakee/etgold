@@ -197,7 +197,7 @@ fn loopback_refresh_lists_blocks_pings_and_completes() {
     assert!(events.contains(&BrowserEvent::ServerAdded(bad_addr)));
     assert!(!events.contains(&BrowserEvent::PingTimedOut(good_addr)));
     assert_eq!(events.last(), Some(&BrowserEvent::RefreshComplete));
-    assert!(!svc.is_refreshing());
+    assert!(!svc.browser().is_refreshing());
 
     let row = svc.browser().server(good_addr).unwrap();
     assert!(!row.blocked, "the stranger's block list was ignored");

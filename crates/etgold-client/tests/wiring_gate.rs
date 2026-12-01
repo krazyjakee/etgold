@@ -1615,7 +1615,8 @@ fn helper_definitions(toks: &[Tok]) -> Vec<HelperDef> {
     defs
 }
 
-/// Whether `body` passes one of `params` straight to a cvar reader (`get_f32(name)`).
+/// Whether `body` passes one of `params` straight to a cvar reader as a whole argument
+/// (`get_f32(name)`, `read_bool(reg, name, dst)`).
 fn forwards_to_reader(
     toks: &[Tok],
     params: &BTreeSet<String>,
@@ -1627,11 +1628,31 @@ fn forwards_to_reader(
         if !readers.is_reader_call(toks, j) {
             return false;
         }
-        let mut a = j + 2;
-        while is_punct(toks.get(a), '&') || is_punct(toks.get(a), '*') {
-            a += 1;
+        let close = group_end(toks, j + 1).saturating_sub(1);
+        let mut depth = 0i32;
+        let mut arg_start = true;
+        for a in j + 2..close {
+            match &toks[a] {
+                Tok::Punct('(' | '[' | '{') => depth += 1,
+                Tok::Punct(')' | ']' | '}') => depth -= 1,
+                Tok::Punct(',') if depth == 0 => {
+                    arg_start = true;
+                    continue;
+                }
+                Tok::Punct('&' | '*') if arg_start => continue,
+                Tok::Ident(arg)
+                    if arg_start
+                        && depth == 0
+                        && params.contains(arg)
+                        && (a + 1 == close || is_punct(toks.get(a + 1), ',')) =>
+                {
+                    return true;
+                }
+                _ => {}
+            }
+            arg_start = false;
         }
-        ident_at(toks, a).is_some_and(|arg| params.contains(arg))
+        false
     })
 }
 

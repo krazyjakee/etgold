@@ -1,6 +1,7 @@
 //! `CG_ScanForCrosshairEntity`: the player, vehicle or constructible under the crosshair.
 
 use bevy::prelude::*;
+use etgold_cgame::bg_public::PW_OPS_DISGUISED;
 use etgold_cgame::{
     CGameModule, CGameRenderEvent, CGameState, EF_TAGCONNECT, InterpolatedEntity, MAX_CLIENTS,
     PlayerClass as CgClass, SkillCategory, Team as CgTeam,
@@ -266,8 +267,6 @@ pub(super) fn crosshair_target(
     )
 }
 
-/// `PW_OPS_DISGUISED` (`powerup_t`); the disguise class follows in `PW_OPS_CLASS_1..3`.
-pub(super) const PW_OPS_DISGUISED: i32 = 7;
 /// `SK_FIELDOPS_ENEMY_RECOGNITION` (Signals level).
 const SK_FIELDOPS_ENEMY_RECOGNITION: u8 = 4;
 
