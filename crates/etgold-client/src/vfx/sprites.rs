@@ -147,7 +147,7 @@ impl VfxSpriteTextures {
 
 /// Generates a soft circular white-alpha fallback sprite (`128x128` sRGB RGBA8) used before a VFS
 /// is mounted or in headless tests.
-fn procedural_radial_sprite(inner: f32) -> Image {
+pub(crate) fn procedural_radial_sprite(inner: f32) -> Image {
     const SIZE: u32 = VFX_SPRITE_SIZE;
     let inner = inner.clamp(0.0, 0.95);
     let span = 1.0 - inner;
@@ -209,7 +209,7 @@ fn normalize_tintable_alpha_mask(rgba: &mut RgbaImage) {
     }
 }
 
-fn load_vfs_sprite(
+pub(crate) fn load_vfs_sprite(
     vfs: &MapVfsResource,
     candidates: &[&str],
     tintable_mask: bool,

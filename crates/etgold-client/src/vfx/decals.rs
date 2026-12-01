@@ -365,7 +365,7 @@ pub fn handle_spawn_decal_events(
     vfs: Option<Res<MapVfsResource>>,
     mut images: Option<ResMut<Assets<Image>>>,
     mut materials: Option<ResMut<Assets<StandardMaterial>>>,
-    gore: Option<Res<GoreSettings>>,
+    (gore, modfx): (Option<Res<GoreSettings>>, Option<Res<super::modfx::ModFx>>),
     loaded_map: Option<Res<LoadedMapAssets>>,
     mut meshes: Option<ResMut<Assets<Mesh>>>,
     mut patches: Local<PatchCache>,
@@ -405,6 +405,13 @@ pub fn handle_spawn_decal_events(
         let Some(lifetime) = gore.decal_lifetime_secs(event.kind) else {
             continue;
         };
+        // A server `.etgfx` binding that fired here hides this stock decal (#32).
+        if modfx
+            .as_deref()
+            .is_some_and(|m| m.suppresses_decal(event.kind, event.pos))
+        {
+            continue;
+        }
         let slot_index = pool.write_cursor();
         let mat = assets.material_for_slot(event.kind, slot_index);
         // World-space projected mark mesh (identity transform) with exact bounds, or the shared

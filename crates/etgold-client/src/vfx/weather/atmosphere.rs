@@ -117,6 +117,8 @@ impl AtmosphereParams {
 pub struct AtmosphereState {
     pub params: Option<AtmosphereParams>,
     pub(super) map_key: usize,
+    /// [`crate::vfx::modfx::ModFx::generation`] the params were resolved against (#33).
+    pub(super) mod_generation: u64,
     pub(super) base_end: f64,
     pub(super) gust_start: f64,
     pub(super) gust_end: f64,
@@ -202,22 +204,53 @@ pub fn register_weather_cvars_system(cvars: Option<ResMut<crate::ui::CvarStore>>
     }
 }
 
-/// `Update`: parses the loaded map's atmosphere, runs the gust cycle, and drives
-/// [`WeatherConfig`] density / wind and `cg_atmosphericEffects`.
+/// `Update`: parses the loaded map's atmosphere (or a server pk3's `.etgfx` `atmosphere`
+/// override, #33), runs the gust cycle, and drives [`WeatherConfig`] density / wind and
+/// `cg_atmosphericEffects`.
 pub fn update_atmosphere_system(
     time: Res<Time>,
     loaded_map: Option<Res<crate::render::bsp_loader::LoadedMapAssets>>,
     cvars: Option<Res<crate::ui::CvarStore>>,
+    modfx: Option<Res<crate::vfx::modfx::ModFx>>,
     mut state: ResMut<AtmosphereState>,
     mut config: ResMut<WeatherConfig>,
 ) {
     let now = time.elapsed_secs_f64();
     let bsp = loaded_map.as_deref().and_then(|m| m.bsp.as_ref());
     let key = bsp.map_or(0, |b| std::sync::Arc::as_ptr(b) as usize);
-    if key != state.map_key {
+    let mod_generation = modfx
+        .as_deref()
+        .map_or(0, crate::vfx::modfx::ModFx::generation);
+    if key != state.map_key || mod_generation != state.mod_generation {
+        let new_map = key != state.map_key;
         state.map_key = key;
-        state.params = bsp.and_then(|b| map_atmosphere(b));
-        state.rng = (key as u32) | 1;
+        state.mod_generation = mod_generation;
+        let own = bsp.and_then(|b| map_atmosphere(b));
+        let map_name = loaded_map
+            .as_deref()
+            .and_then(|m| m.map_name.as_deref())
+            .unwrap_or_default();
+        let override_params = modfx
+            .as_deref()
+            .filter(|_| bsp.is_some())
+            .and_then(|m| m.atmosphere_for_map(map_name, own.is_some()))
+            .and_then(|def| {
+                let parsed = AtmosphereParams::parse(&def.effect);
+                if parsed.is_none() {
+                    tracing::warn!(source = %def.source, "unusable .etgfx atmosphere effect");
+                }
+                parsed
+            });
+        state.params = override_params.or(own);
+        // `WeatherConfig::kind` comes from the BSP at map load; an override (or its removal)
+        // swaps it here.
+        let kind = state.params.map_or(WeatherKind::None, |p| p.kind);
+        if bsp.is_some() && config.kind != kind {
+            config.kind = kind;
+        }
+        if new_map {
+            state.rng = (key as u32) | 1;
+        }
         state.schedule_gust(now);
     }
     let scale = cvars
