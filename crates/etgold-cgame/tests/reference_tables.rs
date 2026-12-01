@@ -1,15 +1,15 @@
-//! Golden protocol-table tests (Issue #47).
+//! Golden protocol-table tests.
 //!
 //! Every `entity_event_t`, `meansOfDeath_t`, `CS_*` and `PMF_*` value ETGold puts on (or reads
 //! from) the wire is checked against `tests/fixtures/bg_public_9a1318e.txt`, a vendored dump of
 //! ET:Legacy `src/game/bg_public.h` / `src/qcommon/q_shared.h` at `etlegacy/etlegacy@9a1318e`.
 //! These tests compare ETGold against the reference, never against itself, so any future drift
-//! fails CI. The vanilla 2.60b `entity_event_t` (#306) is checked against
+//! fails CI. The vanilla 2.60b `entity_event_t` is checked against
 //! `tests/fixtures/entity_event_t_etmain_260b.txt`, dumped from the W:ET GPL source.
 
 use std::collections::BTreeMap;
 
-use etgold_cgame::classes::entity_types;
+use etgold_cgame::bg_public::{ET_MISSILE, ET_PLAYER, ET_SMOKER};
 use etgold_cgame::events::{
     ET_EVENTS_ETMAIN, ET_EVENTS_LEGACY, EV_MAX_EVENTS_ETMAIN, EntityEvent, MeansOfDeath,
     et_events_base,
@@ -94,7 +94,7 @@ fn entity_event_matches_bg_public_entity_event_t() {
     }
 }
 
-/// #306: every vanilla 2.60b event decodes to the variant of the same name, vanilla-only
+/// every vanilla 2.60b event decodes to the variant of the same name, vanilla-only
 /// events stay unknown on ET:Legacy servers, and the internal number goes back out unchanged.
 #[test]
 fn etmain_entity_events_match_vanilla_entity_event_t() {
@@ -288,9 +288,9 @@ fn pm_flags_match_bg_public_pmf_defines() {
 #[test]
 fn entity_types_match_q_shared_entity_type_t() {
     let reference = reference();
-    assert_eq!(reference["ET_PLAYER"], i64::from(entity_types::ET_PLAYER));
-    assert_eq!(reference["ET_MISSILE"], i64::from(entity_types::ET_MISSILE));
-    assert_eq!(reference["ET_SMOKER"], i64::from(entity_types::ET_SMOKER));
+    assert_eq!(reference["ET_PLAYER"], i64::from(ET_PLAYER));
+    assert_eq!(reference["ET_MISSILE"], i64::from(ET_MISSILE));
+    assert_eq!(reference["ET_SMOKER"], i64::from(ET_SMOKER));
     assert_eq!(reference["ET_EVENTS"], i64::from(ET_EVENTS_LEGACY));
     assert_eq!(et_events_base(ProtocolProfile::EtLegacy), ET_EVENTS_LEGACY);
     // Vanilla etmain lacks ET_AIRSTRIKE_PLANE, so its ET_EVENTS is one lower.

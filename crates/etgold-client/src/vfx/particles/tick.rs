@@ -1,0 +1,539 @@
+//! Per-frame simulation of transient combat VFX: lifetimes, muzzle following, tracers, brass /
+//! gib ballistics and underwater bubbles.
+
+use bevy_hanabi::EffectSpawner;
+
+use super::*;
+use crate::render::bsp_loader::LoadedMapAssets;
+use crate::render::coords::{bevy_to_et_pos, et_to_bevy_pos};
+use crate::render::fog::{GlobalFogState, MapCollision, SubmersionMedium, is_submerged};
+use crate::render::presets::{RenderSettings, VisualPreset};
+use crate::render::sky::SkyPortalCamera;
+use crate::render::visual_lab::VisualLabConfig;
+use crate::vfx::decals::{DecalKind, SpawnDecalEvent};
+
+/// `PostUpdate` (after `viewmodel::sync_viewmodel_system`, before `TransformSystems::Propagate`):
+/// locks active local first-person muzzle emitters (`LocalMuzzleFollow`) to this frame's exact
+/// viewmodel `tag_flash` (falling back to the live first-person camera pose when the viewmodel is
+/// hidden, e.g. `cg_drawGun 0`), preventing 1-frame lateral strafe lag between `Update` and
+/// `PostUpdate`.
+pub fn sync_local_muzzle_vfx_system(
+    mut muzzle_followers: Query<(&mut Transform, &LocalMuzzleFollow)>,
+    anchors: Option<Res<crate::render::weapons::MuzzleAnchors>>,
+    frame: Option<Res<crate::bridge::net_loop::LiveFrame>>,
+) {
+    if !muzzle_followers.iter().any(|(_, follow)| follow.active) {
+        return;
+    }
+    let live_muzzle = live_first_person_muzzle(anchors.as_deref()).or_else(|| {
+        let f = frame.as_deref().filter(|f| f.active)?;
+        f.output.render.iter().rev().find_map(|ev| match ev {
+            etgold_cgame::CGameRenderEvent::CameraUpdate {
+                origin,
+                angles_deg,
+                third_person: false,
+                ..
+            } => Some(crate::vfx::routing::fallback_local_muzzle_pose(
+                *origin,
+                *angles_deg,
+            )),
+            _ => None,
+        })
+    });
+    let Some((pos, dir)) = live_muzzle else {
+        return;
+    };
+    let next = muzzle_transform(pos, dir);
+    for (mut tf, follow) in &mut muzzle_followers {
+        if follow.active {
+            tf.set_if_neq(next);
+        }
+    }
+}
+
+/// Despawns transient VFX entities once their [`EphemeralVfx::remaining_sec`] timer expires,
+/// hides idle [`PooledBurstEffect`] emitters once their burst expires, and keeps active
+/// local first-person muzzle flashes anchored to the live viewmodel `tag_flash`.
+/// Pooled shell casings ([`PooledShellCasing`]) are retired by [`tick_shell_casings`] instead of
+/// despawned.
+pub fn tick_ephemeral_vfx(
+    mut commands: Commands,
+    time: Res<Time>,
+    mut query: Query<(Entity, &mut EphemeralVfx), Without<PooledShellCasing>>,
+    mut muzzle_followers: Query<(&mut Transform, &mut LocalMuzzleFollow), Without<EphemeralVfx>>,
+    mut pooled_bursts: Query<(&PooledBurstEffect, &mut Visibility), Without<EphemeralVfx>>,
+    anchors: Option<Res<crate::render::weapons::MuzzleAnchors>>,
+) {
+    let dt = crate::vfx::sanitize_nonneg_dt(time.delta_secs());
+    let now_secs = time.elapsed_secs_f64();
+    for (entity, mut vfx) in &mut query {
+        vfx.remaining_sec -= dt;
+        if vfx.remaining_sec <= 0.0 {
+            // `try_despawn`: ring-cap eviction or a level reset may despawn it the same frame.
+            commands.entity(entity).try_despawn();
+        }
+    }
+    for (burst, mut vis) in &mut pooled_bursts {
+        if now_secs >= burst.expires_at_secs {
+            vis.set_if_neq(Visibility::Hidden);
+        }
+    }
+    let live_muzzle =
+        live_first_person_muzzle(anchors.as_deref()).map(|(pos, dir)| muzzle_transform(pos, dir));
+    for (mut tf, mut follow) in &mut muzzle_followers {
+        if !follow.active {
+            continue;
+        }
+        follow.remaining_sec -= dt;
+        if follow.remaining_sec <= 0.0 {
+            follow.active = false;
+            continue;
+        }
+        if let Some(next) = live_muzzle {
+            tf.set_if_neq(next);
+        }
+    }
+}
+
+/// Moves tracer streaks along their bullet path and hides expired pooled tracers in place.
+/// Instant full-length beams (zero velocity) and inactive pooled tracers are skipped so their
+/// [`Transform`] is never marked changed.
+pub fn tick_tracers(
+    time: Res<Time>,
+    mut query: Query<(
+        &mut Transform,
+        &TracerFlight,
+        Option<&mut PooledTracer>,
+        Option<&mut Visibility>,
+    )>,
+) {
+    let raw_dt = time.delta_secs();
+    let lifetime_dt = crate::vfx::sanitize_nonneg_dt(raw_dt);
+    let sim_dt = crate::vfx::clamp_visual_dt(raw_dt);
+    if lifetime_dt <= 0.0 {
+        return;
+    }
+    for (mut transform, flight, pooled, vis) in &mut query {
+        if let Some(mut pooled) = pooled {
+            if !pooled.active {
+                continue;
+            }
+            pooled.remaining_sec -= lifetime_dt;
+            if pooled.remaining_sec <= 0.0 {
+                pooled.active = false;
+                if let Some(mut vis) = vis {
+                    vis.set_if_neq(Visibility::Hidden);
+                }
+                continue;
+            }
+        }
+        if flight.velocity != Vec3::ZERO && sim_dt > 0.0 {
+            transform.translation += flight.velocity * sim_dt;
+        }
+    }
+}
+
+/// Integrates ballistic gravity, spin, and world-bounce physics (`#200`, `CG_AddFragment` /
+/// `CG_ReflectVelocity`) for ejected shell casings, gib chunks, lost hats, and combat debris,
+/// hiding expired pooled casings in place.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+pub fn tick_shell_casings(
+    mut commands: Commands,
+    time: Res<Time>,
+    collision: Option<Res<MapCollision>>,
+    mut decals: MessageWriter<SpawnDecalEvent>,
+    mut query: Query<(
+        Entity,
+        &mut Transform,
+        &mut ShellCasingPhysics,
+        Option<&mut ExpCombatDebris>,
+        Option<&mut WorldBounce>,
+        Option<&mut GibChunk>,
+        Option<(&mut PooledShellCasing, &mut EphemeralVfx, &mut Visibility)>,
+    )>,
+    children: Query<&Children>,
+    mut spawners: Query<&mut EffectSpawner, With<GibBloodTrail>>,
+    mut last_blood_mark: Local<Option<f64>>,
+    mut gib_rng: Local<u32>,
+) {
+    let raw_dt = time.delta_secs();
+    let lifetime_dt = crate::vfx::sanitize_nonneg_dt(raw_dt);
+    let dt = crate::vfx::clamp_visual_dt(raw_dt);
+    let clip = collision.as_deref().and_then(|c| c.clip.as_deref());
+    for (entity, mut transform, mut phys, debris, world_bounce, gib, pooled_shell) in &mut query {
+        if let Some((mut pooled, mut vfx, mut vis)) = pooled_shell {
+            if !pooled.active {
+                continue;
+            }
+            vfx.remaining_sec -= lifetime_dt;
+            if vfx.remaining_sec <= 0.0 {
+                pooled.active = false;
+                vis.set_if_neq(Visibility::Hidden);
+                phys.velocity = Vec3::ZERO;
+                phys.angular_velocity = Vec3::ZERO;
+                continue;
+            }
+        }
+        if dt <= 0.0 {
+            continue;
+        }
+        if gib.as_ref().is_some_and(|g| g.stationary) {
+            continue;
+        }
+        // A non-gib fragment that used up its bounces rests where it landed until it expires.
+        if gib.is_none()
+            && (world_bounce
+                .as_ref()
+                .is_some_and(|b| b.bounces_remaining == 0)
+                || debris.as_ref().is_some_and(|d| d.bounces_remaining == 0))
+            && phys.velocity == Vec3::ZERO
+        {
+            continue;
+        }
+        // Exact constant-acceleration midpoint step (`x + v*dt - 0.5*g*dt^2`) so ballistic arcs
+        // are frame-rate-independent across 60 / 125 / 144 / 240 / 360+ FPS.
+        // Gibs match `TR_GRAVITY` (`DEFAULT_GRAVITY = 800`); shell casings keep `640`.
+        let gravity = if gib.is_some() {
+            etgold_cgame::DEFAULT_GRAVITY
+        } else {
+            640.0
+        };
+        let prev_vel = phys.velocity;
+        phys.velocity.y -= gravity * dt;
+        let next_pos = transform.translation + (prev_vel + phys.velocity) * (0.5 * dt);
+        if let Some(mut gib) = gib {
+            if let Some(clip) = clip {
+                let start_et = bevy_to_et_pos(transform.translation);
+                let end_et = bevy_to_et_pos(next_pos);
+                let tr = clip.box_trace(
+                    start_et,
+                    end_et,
+                    glam::Vec3::ZERO,
+                    glam::Vec3::ZERO,
+                    0,
+                    etgold_physics::CONTENTS_SOLID,
+                );
+                if tr.fraction < 1.0 || tr.all_solid {
+                    let hit_et = if tr.all_solid {
+                        start_et
+                    } else {
+                        start_et.lerp(end_et, tr.fraction)
+                    };
+                    // `CG_AddFragment`: remove gibs that hit or enter a `CONTENTS_NODROP` pit.
+                    if (tr.contents | clip.point_contents(hit_et, 0))
+                        & etgold_physics::CONTENTS_NODROP
+                        != 0
+                    {
+                        commands.entity(entity).try_despawn();
+                        continue;
+                    }
+                    let hit_pos = et_to_bevy_pos(hit_et);
+                    let n = et_to_bevy_pos(tr.plane_normal).normalize_or(Vec3::Y);
+                    let bounce_factor = world_bounce.as_ref().map_or(0.3, |b| b.bounce_factor);
+                    // `CG_ReflectVelocity`: evaluate velocity at impact fraction and reflect.
+                    let hit_vel = prev_vel.lerp(phys.velocity, tr.fraction.clamp(0.0, 1.0));
+                    let reflected = (hit_vel - 2.0 * hit_vel.dot(n) * n) * bounce_factor;
+                    phys.velocity = reflected;
+                    transform.translation = if tr.all_solid {
+                        hit_pos
+                    } else {
+                        hit_pos + n * 0.5
+                    };
+                    // `CG_ReflectVelocity`: settle only on `allsolid` or an upward-facing surface
+                    // (`plane.normal.z > 0` -> `n.y > 0`) with low upward rebound (`< 40` u/s).
+                    // Never freeze mid-air against a vertical wall.
+                    if tr.all_solid || (n.y > 0.0 && phys.velocity.y < 40.0) {
+                        gib.stationary = true;
+                        if let Some(mut bounce) = world_bounce {
+                            bounce.bounces_remaining = 0;
+                        }
+                        phys.velocity = Vec3::ZERO;
+                        phys.angular_velocity = Vec3::ZERO;
+                        if let Ok(kids) = children.get(entity) {
+                            for kid in kids.iter() {
+                                if let Ok(mut spawner) = spawners.get_mut(kid) {
+                                    spawner.active = false;
+                                    // Despawn the idle blood-trail emitter shortly after landing so
+                                    // resting gibs do not retain zombie GPU emitters for 15–25s.
+                                    commands
+                                        .entity(kid)
+                                        .insert(EphemeralVfx { remaining_sec: 0.6 });
+                                }
+                            }
+                        }
+                        // `CG_AddFragment` + `CG_FragmentBounceMark`: stamp at most one blood
+                        // decal (`16 + (rand & 31)` u) when settling, rate-limited to 100 ms.
+                        if gib.can_leave_mark {
+                            gib.can_leave_mark = false;
+                            if !tr.all_solid && tr.plane_normal.length_squared() > 0.0 {
+                                let now = time.elapsed_secs_f64();
+                                let can_stamp = last_blood_mark.is_none_or(|prev| {
+                                    !prev.is_finite() || now < prev || now - prev >= 0.1
+                                });
+                                if can_stamp {
+                                    *last_blood_mark = Some(now);
+                                    let mut x = if *gib_rng == 0 { 0x6D2B_79F5 } else { *gib_rng };
+                                    x ^= x << 13;
+                                    x ^= x >> 17;
+                                    x ^= x << 5;
+                                    *gib_rng = x;
+                                    let radius = 16.0 + f32::from((x & 31) as u8);
+                                    decals.write(SpawnDecalEvent {
+                                        pos: hit_pos,
+                                        normal: n,
+                                        radius,
+                                        kind: DecalKind::Blood,
+                                        rotation: None,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    continue;
+                }
+            }
+        } else if let Some(mut bounce) = world_bounce
+            && bounce.bounces_remaining > 0
+            && let Some(clip) = clip
+            && let Some((hit_pos, n)) = trace_bounce(clip, transform.translation, next_pos)
+        {
+            let (factor, bounces) = (bounce.bounce_factor, &mut bounce.bounces_remaining);
+            bounce_off(&mut transform, &mut phys, bounces, hit_pos, n, factor);
+            continue;
+        }
+        if let Some(mut debris) = debris
+            && debris.bounces_remaining > 0
+            && let Some(clip) = clip
+            && let Some((hit_pos, n)) = trace_bounce(clip, transform.translation, next_pos)
+        {
+            let bounces = &mut debris.bounces_remaining;
+            bounce_off(&mut transform, &mut phys, bounces, hit_pos, n, 0.42);
+            continue;
+        }
+        transform.translation = next_pos;
+        let spin = phys.angular_velocity * dt;
+        if spin.length_squared() > 1e-12 && spin.is_finite() {
+            transform.rotation = (transform.rotation * Quat::from_scaled_axis(spin)).normalize();
+        }
+    }
+}
+
+/// Point-size world trace from `from` to `to` (Bevy Y-up): `(hit position, Y-up plane normal)`.
+fn trace_bounce(clip: &etgold_physics::ClipMap, from: Vec3, to: Vec3) -> Option<(Vec3, Vec3)> {
+    let tr = clip.box_trace(
+        bevy_to_et_pos(from),
+        bevy_to_et_pos(to),
+        glam::Vec3::splat(-1.0),
+        glam::Vec3::splat(1.0),
+        0,
+        etgold_physics::MASK_SOLID,
+    );
+    (tr.fraction < 1.0 && !tr.start_solid).then(|| {
+        let n = et_to_bevy_pos(tr.plane_normal).normalize_or(Vec3::Y);
+        (from.lerp(to, tr.fraction), n)
+    })
+}
+
+/// Reflects a fragment off the plane `n` at `hit_pos`, scaling its speed by `factor`; it comes to
+/// rest on its last bounce (or once slow) instead of sinking through the floor.
+fn bounce_off(
+    transform: &mut Transform,
+    phys: &mut ShellCasingPhysics,
+    bounces_remaining: &mut u8,
+    hit_pos: Vec3,
+    n: Vec3,
+    factor: f32,
+) {
+    let reflected = phys.velocity - 2.0 * phys.velocity.dot(n) * n;
+    phys.velocity = reflected * factor;
+    phys.angular_velocity *= 0.6;
+    transform.translation = hit_pos + n * 0.8;
+    *bounces_remaining = bounces_remaining.saturating_sub(1);
+    if *bounces_remaining == 0 || phys.velocity.length_squared() < 400.0 {
+        *bounces_remaining = 0;
+        phys.velocity = Vec3::ZERO;
+        phys.angular_velocity = Vec3::ZERO;
+    }
+}
+
+/// Spawns and animates rising underwater bubbles, plunge bursts, and suspended underwater motes
+/// around the camera when submerged in `Enhanced` / `Ultra` (`r_waterQuality > 0`, boosted by
+/// Visual Lab `r_expUnderwaterFx`, `#196`). Bubbles pop immediately upon breaching the surface.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn tick_underwater_bubbles_system(
+    mut commands: Commands,
+    time: Res<Time>,
+    fog_state: Option<Res<GlobalFogState>>,
+    collision: Option<Res<MapCollision>>,
+    visual_lab: Option<Res<VisualLabConfig>>,
+    render_settings: Option<Res<RenderSettings>>,
+    loaded_map: Option<Res<LoadedMapAssets>>,
+    presets: Option<Res<VfxEffectPresets>>,
+    cameras: Query<
+        &GlobalTransform,
+        (
+            With<Camera3d>,
+            Without<SkyPortalCamera>,
+            Without<crate::render::multiview::MultiviewCamera>,
+        ),
+    >,
+    mut bubbles: Query<(Entity, &mut Transform, &UnderwaterBubble)>,
+    mut spawn_accum: Local<f32>,
+    mut rng_seq: Local<u32>,
+    mut was_underwater: Local<bool>,
+) {
+    const BUBBLE_SPAWN_INTERVAL_SEC: f32 = 0.095;
+    const BASE_MAX_UNDERWATER_BUBBLES: usize = 38;
+
+    let dt = crate::vfx::clamp_visual_dt(time.delta_secs());
+    let clip = collision.as_deref().and_then(|c| c.clip.as_ref());
+    let t_f64 = time.elapsed_secs_f64();
+    let phase_x = if t_f64.is_finite() {
+        (t_f64 * 3.1).rem_euclid(std::f64::consts::TAU) as f32
+    } else {
+        0.0
+    };
+    let phase_z = if t_f64.is_finite() {
+        (t_f64 * 2.7).rem_euclid(std::f64::consts::TAU) as f32
+    } else {
+        0.0
+    };
+    if dt > 0.0 {
+        for (entity, mut tf, b) in &mut bubbles {
+            tf.translation.y += b.rise_speed * dt;
+            tf.translation.x += (phase_x + b.wobble_phase).sin() * b.wobble_amp * dt;
+            tf.translation.z += (phase_z + b.wobble_phase).cos() * b.wobble_amp * dt;
+            if let Some(clip) = clip
+                && !is_submerged(clip.point_contents(bevy_to_et_pos(tf.translation), 0))
+            {
+                commands.entity(entity).despawn();
+            }
+        }
+    }
+
+    let underwater = fog_state.as_deref().is_some_and(|f| f.underwater);
+    let medium = fog_state
+        .as_deref()
+        .map_or(SubmersionMedium::None, GlobalFogState::active_medium);
+    let just_submerged = underwater && !*was_underwater;
+    *was_underwater = underwater;
+
+    if !underwater || medium == SubmersionMedium::Lava {
+        *spawn_accum = 0.0;
+        return;
+    }
+
+    let water_quality = render_settings
+        .as_deref()
+        .map_or(0.55, RenderSettings::water_quality);
+    if water_quality <= 0.0 {
+        *spawn_accum = 0.0;
+        return;
+    }
+
+    let preset = render_settings
+        .as_deref()
+        .map_or(VisualPreset::EtGold, |s| s.preset);
+    let map_name = loaded_map.as_deref().and_then(|m| m.map_name.as_deref());
+    let vl_boost = visual_lab
+        .as_deref()
+        .is_some_and(|cfg| cfg.effective(preset, map_name).underwater_fx);
+    let (Some(presets), Some(cam_tf)) = (presets.as_deref(), cameras.iter().next()) else {
+        return;
+    };
+
+    let q_scale = (0.60 + 0.40 * water_quality.clamp(0.0, 1.0)) * if vl_boost { 1.18 } else { 1.0 };
+    let max_bubbles = ((BASE_MAX_UNDERWATER_BUBBLES as f32) * q_scale).round() as usize;
+    let active_bubbles = bubbles.iter().count();
+    let remaining_slots = max_bubbles.saturating_sub(active_bubbles);
+    if remaining_slots == 0 {
+        return;
+    }
+
+    let mut next_rand = || {
+        *rng_seq = rng_seq.wrapping_add(1);
+        hash3(*rng_seq)
+    };
+
+    let cam_pos = cam_tf.translation();
+    let forward = *cam_tf.forward();
+    let right = *cam_tf.right();
+    let up = *cam_tf.up();
+
+    let mut spawned = 0usize;
+
+    // Dramatic plunge burst on entering water/slime.
+    if just_submerged {
+        let burst = (((16.0 * q_scale).round() as usize).min(remaining_slots)).min(22);
+        for _ in 0..burst {
+            let (h1, h2, h3) = next_rand();
+            let angle = h1 * std::f32::consts::TAU;
+            let ring_r = 12.0 + h2 * 38.0;
+            let depth_fwd = 26.0 + h3 * 46.0;
+            let pos = cam_pos
+                + forward * depth_fwd
+                + right * (angle.cos() * ring_r)
+                + up * (angle.sin() * ring_r * 0.7 - 12.0);
+            if let Some(clip) = clip
+                && !is_submerged(clip.point_contents(bevy_to_et_pos(pos), 0))
+            {
+                continue;
+            }
+            spawn_bubble(
+                &mut commands,
+                presets,
+                pos,
+                0.35 + h3 * 0.75,
+                UnderwaterBubble {
+                    rise_speed: 30.0 + h2 * 28.0,
+                    wobble_phase: h1 * std::f32::consts::TAU,
+                    wobble_amp: 9.5 + h3 * 6.0,
+                },
+                1.0 + h2 * 0.9,
+            );
+            spawned += 1;
+        }
+    }
+
+    let steady_slots = remaining_slots.saturating_sub(spawned);
+    if steady_slots == 0 {
+        return;
+    }
+
+    let interval = BUBBLE_SPAWN_INTERVAL_SEC / q_scale.max(0.5);
+    let to_spawn = crate::vfx::advance_spawn_accumulator(
+        &mut spawn_accum,
+        dt,
+        interval,
+        steady_slots.min(4) as u32,
+    );
+    for _ in 0..to_spawn {
+        let (h1, h2, h3) = next_rand();
+        // Micro-motes are already rendered cheaply by `underwater_ripple.wgsl`; only spawn real
+        // rising 3D bubbles here.
+        if h3 < 0.42 {
+            continue;
+        }
+        let lateral = (h1 - 0.5) * 125.0;
+        let depth_fwd = 28.0 + h2 * 96.0;
+        let vertical = -26.0 - h2 * 18.0;
+        let pos = cam_pos + forward * depth_fwd + right * lateral + Vec3::Y * vertical;
+        if let Some(clip) = clip
+            && !is_submerged(clip.point_contents(bevy_to_et_pos(pos), 0))
+        {
+            continue;
+        }
+        spawn_bubble(
+            &mut commands,
+            presets,
+            pos,
+            0.38 + h1 * 0.68,
+            UnderwaterBubble {
+                rise_speed: 22.0 + h2 * 20.0,
+                wobble_phase: h1 * std::f32::consts::TAU,
+                wobble_amp: 6.8,
+            },
+            1.5 + h2 * 1.0,
+        );
+    }
+}

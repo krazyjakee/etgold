@@ -25,7 +25,6 @@
 use bevy::asset::{RenderAssetUsages, uuid_handle};
 use bevy::camera::Hdr;
 use bevy::camera::visibility::RenderLayers;
-use bevy::core_pipeline::FullscreenShader;
 use bevy::core_pipeline::schedule::{Core3d, Core3dSystems};
 use bevy::core_pipeline::tonemapping::tonemapping;
 use bevy::curve::cubic_splines::LinearSpline;
@@ -33,27 +32,13 @@ use bevy::post_process::auto_exposure::{AutoExposure, AutoExposureCompensationCu
 use bevy::post_process::bloom::bloom;
 use bevy::prelude::*;
 use bevy::render::extract_component::{
-    ComponentUniforms, DynamicUniformIndex, ExtractComponent, ExtractComponentPlugin,
-    UniformComponentPlugin,
+    ExtractComponent, ExtractComponentPlugin, UniformComponentPlugin,
 };
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
-use bevy::render::render_asset::RenderAssets;
-use bevy::render::render_resource::binding_types::{
-    sampler, texture_2d, texture_depth_2d, texture_depth_2d_multisampled, uniform_buffer,
-};
 use bevy::render::render_resource::{
-    BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BufferId,
-    CachedRenderPipelineId, ColorTargetState, ColorWrites, Extent3d, FilterMode, FragmentState,
-    Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor,
-    RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages,
-    ShaderType, SpecializedRenderPipeline, SpecializedRenderPipelines, TextureDimension,
-    TextureFormat, TextureSampleType, TextureUsages, TextureViewId,
+    Extent3d, ShaderType, SpecializedRenderPipelines, TextureDimension, TextureFormat,
 };
-use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
-use bevy::render::texture::{FallbackImage, GpuImage};
-use bevy::render::view::{
-    ExtractedView, Msaa, ViewDepthStencilTexture, ViewTarget, prepare_view_targets,
-};
+use bevy::render::view::prepare_view_targets;
 use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems};
 
 use super::bsp_loader::{LoadedMapAssets, PvsCluster};
@@ -65,6 +50,13 @@ use super::presets::{RenderSettings, VisualPreset};
 use super::sky::SkyPortalCamera;
 use super::visual_lab::{CachedEffectiveVisualLab, VisualLabConfig};
 use crate::vfx::SkyCeilingMap;
+
+mod pipeline;
+pub(in crate::render) use pipeline::night_lighting_pass;
+use pipeline::{
+    NightLightingPipeline, configure_night_lighting_depth_usage, init_night_lighting_pipeline,
+    prepare_night_lighting_pipelines,
+};
 
 /// Stable handle of the embedded `night_lighting.wgsl` post-process shader.
 pub const NIGHT_LIGHTING_SHADER_HANDLE: Handle<Shader> =
@@ -475,31 +467,6 @@ pub struct NightShelterMap {
     pub bounds: Vec4,
 }
 
-fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
-    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
-/// CPU reference of `column_shelter` in `night_lighting.wgsl`: how sheltered (`0` = open to the
-/// sky, `1` = under a roof) a point at height `y` is in a roof-map column whose highest solid
-/// surface is `height` and highest roof underside is `underside` ([`NIGHT_SHELTER_NONE`] when
-/// absent).
-///
-/// A point counts as sheltered well below the column's top surface, or at / below a roof
-/// underside. The second rule is what covers ceilings and upper walls of rooms whose roof top
-/// was never drawn, where the top surface *is* the ceiling.
-#[must_use]
-pub fn night_column_shelter(height: f32, underside: f32, y: f32) -> f32 {
-    if height < -50_000.0 {
-        return 0.0;
-    }
-    let (roof_lo, roof_hi) = NIGHT_SHELTER_ROOF_DEPTH;
-    let (clear_lo, clear_hi) = NIGHT_SHELTER_UNDERSIDE_CLEARANCE;
-    let below_roof = smoothstep(roof_lo, roof_hi, height - y);
-    let below_underside = 1.0 - smoothstep(clear_lo, clear_hi, y - underside);
-    below_roof.max(below_underside)
-}
-
 /// Encodes `ceiling` into the night pass's `Rg32Float` shelter texture (`R` = highest solid
 /// surface, `G` = highest roof underside, Bevy Y, [`NIGHT_SHELTER_NONE`] without one) plus its
 /// [`NightShelterMap::bounds`]. Grids larger than [`NIGHT_SHELTER_MAX_SIDE`] are max-pooled.
@@ -586,20 +553,6 @@ pub fn update_night_shelter_map_system(
                 shelter.bounds = Vec4::ZERO;
             }
         }
-    }
-}
-
-impl NightLightingPost {
-    /// Purkinje strength.
-    #[must_use]
-    pub fn purkinje(&self) -> f32 {
-        self.params.x
-    }
-
-    /// Number of active scattering lamps.
-    #[must_use]
-    pub fn lamp_count(&self) -> usize {
-        self.params.w as usize
     }
 }
 
@@ -830,256 +783,33 @@ impl Plugin for NightLightingPlugin {
     }
 }
 
-/// Render-world pipeline resources of the night lighting pass.
-#[derive(Resource)]
-pub struct NightLightingPipeline {
-    /// Layout with a single-sample scene depth texture.
-    layout: BindGroupLayoutDescriptor,
-    /// Layout with a multisampled (MSAA) scene depth texture.
-    layout_msaa: BindGroupLayoutDescriptor,
-    sampler: Sampler,
-    fullscreen_shader: FullscreenShader,
-}
-
-fn init_night_lighting_pipeline(
-    mut commands: Commands,
-    render_device: Res<RenderDevice>,
-    fullscreen_shader: Res<FullscreenShader>,
-) {
-    let layout = BindGroupLayoutDescriptor::new(
-        "etgold_night_lighting_layout",
-        &BindGroupLayoutEntries::sequential(
-            ShaderStages::FRAGMENT,
-            (
-                texture_2d(TextureSampleType::Float { filterable: true }),
-                sampler(SamplerBindingType::Filtering),
-                uniform_buffer::<NightLightingPost>(true),
-                texture_depth_2d(),
-                // Night sky-shelter map (`Rg32Float`, read with `textureLoad`).
-                texture_2d(TextureSampleType::Float { filterable: false }),
-            ),
-        ),
-    );
-    let layout_msaa = BindGroupLayoutDescriptor::new(
-        "etgold_night_lighting_layout_msaa",
-        &BindGroupLayoutEntries::sequential(
-            ShaderStages::FRAGMENT,
-            (
-                texture_2d(TextureSampleType::Float { filterable: true }),
-                sampler(SamplerBindingType::Filtering),
-                uniform_buffer::<NightLightingPost>(true),
-                texture_depth_2d_multisampled(),
-                texture_2d(TextureSampleType::Float { filterable: false }),
-            ),
-        ),
-    );
-    let sampler = render_device.create_sampler(&SamplerDescriptor {
-        mag_filter: FilterMode::Nearest,
-        min_filter: FilterMode::Nearest,
-        ..default()
-    });
-    commands.insert_resource(NightLightingPipeline {
-        layout,
-        layout_msaa,
-        sampler,
-        fullscreen_shader: fullscreen_shader.clone(),
-    });
-}
-
-/// Night lighting pipeline key: view target format and whether the scene depth is multisampled.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct NightLightingPipelineKey {
-    format: TextureFormat,
-    multisampled: bool,
-}
-
-impl SpecializedRenderPipeline for NightLightingPipeline {
-    type Key = NightLightingPipelineKey;
-
-    fn specialize(&self, key: Self::Key) -> RenderPipelineDescriptor {
-        let (layout, shader_defs) = if key.multisampled {
-            (self.layout_msaa.clone(), vec!["MULTISAMPLED".into()])
-        } else {
-            (self.layout.clone(), Vec::new())
-        };
-        RenderPipelineDescriptor {
-            label: Some("etgold_night_lighting".into()),
-            layout: vec![layout],
-            vertex: self.fullscreen_shader.to_vertex_state(),
-            fragment: Some(FragmentState {
-                shader: NIGHT_LIGHTING_SHADER_HANDLE,
-                shader_defs,
-                targets: vec![Some(ColorTargetState {
-                    format: key.format,
-                    blend: None,
-                    write_mask: ColorWrites::ALL,
-                })],
-                ..default()
-            }),
-            ..default()
-        }
-    }
-}
-
-/// Per-view specialized night lighting pipeline (and whether it expects MSAA depth).
-#[derive(Component)]
-pub struct ViewNightLightingPipeline(CachedRenderPipelineId, bool);
-
-/// The night pass reads the main depth texture so lamp haze stops at the first opaque surface:
-/// request `TEXTURE_BINDING` on night-lit cameras (like Bevy's depth of field).
-fn configure_night_lighting_depth_usage(
-    mut cameras: Query<&mut Camera3d, With<NightLightingPost>>,
-) {
-    for mut camera_3d in &mut cameras {
-        let mut usages = TextureUsages::from(camera_3d.depth_texture_usages);
-        if !usages.contains(TextureUsages::TEXTURE_BINDING) {
-            usages |= TextureUsages::TEXTURE_BINDING;
-            camera_3d.depth_texture_usages = usages.into();
-        }
-    }
-}
-
-fn prepare_night_lighting_pipelines(
-    mut commands: Commands,
-    pipeline_cache: Res<PipelineCache>,
-    mut pipelines: ResMut<SpecializedRenderPipelines<NightLightingPipeline>>,
-    pipeline: Res<NightLightingPipeline>,
-    views: Query<(Entity, &ExtractedView, Option<&Msaa>), With<NightLightingPost>>,
-) {
-    for (entity, view, msaa) in &views {
-        let multisampled = msaa.is_some_and(|m| *m != Msaa::Off);
-        let key = NightLightingPipelineKey {
-            format: view.target_format,
-            multisampled,
-        };
-        let id = pipelines.specialize(&pipeline_cache, &pipeline, key);
-        commands
-            .entity(entity)
-            .insert(ViewNightLightingPipeline(id, multisampled));
-    }
-}
-
-#[allow(clippy::type_complexity)]
-pub(super) fn night_lighting_pass(
-    view: ViewQuery<
-        (
-            &ViewTarget,
-            &ViewDepthStencilTexture,
-            &ViewNightLightingPipeline,
-            &DynamicUniformIndex<NightLightingPost>,
-        ),
-        With<NightLightingPost>,
-    >,
-    night_pipeline: Res<NightLightingPipeline>,
-    pipeline_cache: Res<PipelineCache>,
-    uniforms: Res<ComponentUniforms<NightLightingPost>>,
-    shelter: Option<Res<NightShelterMap>>,
-    gpu_images: Res<RenderAssets<GpuImage>>,
-    fallback_image: Res<FallbackImage>,
-    mut ctx: RenderContext,
-    mut cached: Local<
-        Option<(
-            BufferId,
-            TextureViewId,
-            TextureViewId,
-            TextureViewId,
-            BindGroup,
-        )>,
-    >,
-) {
-    let (target, depth, view_pipeline, uniform_index) = view.into_inner();
-    // The depth texture must be sampleable and match the specialized MSAA variant; otherwise skip
-    // the pass this frame (e.g. the frame before `TEXTURE_BINDING` takes effect).
-    let depth_texture = depth.texture();
-    if !depth_texture
-        .usage()
-        .contains(TextureUsages::TEXTURE_BINDING)
-        || (depth_texture.sample_count() > 1) != view_pipeline.1
-    {
-        return;
-    }
-    let Some(depth_view) = depth.attachment.depth_stencil_views().depth_only_view() else {
-        return;
-    };
-    let layout = if view_pipeline.1 {
-        &night_pipeline.layout_msaa
-    } else {
-        &night_pipeline.layout
-    };
-    let Some(pipeline) = pipeline_cache.get_render_pipeline(view_pipeline.0) else {
-        return;
-    };
-    let Some(buffer) = uniforms.buffer() else {
-        return;
-    };
-    let Some(uniform_binding) = uniforms.binding() else {
-        return;
-    };
-    let buffer_id = buffer.id();
-    // Without roof data (or before its upload) the uniform's zero bounds keep the shader from
-    // reading the placeholder texture.
-    let shelter_view = shelter
-        .as_deref()
-        .and_then(|s| s.image.as_ref())
-        .and_then(|handle| gpu_images.get(handle))
-        .map_or(&fallback_image.d2.texture_view, |gpu| &gpu.texture_view);
-
-    let post = target.post_process_write();
-    let bind_group = match &mut *cached {
-        Some((b, t, d, s, bg))
-            if *b == buffer_id
-                && *t == post.source.id()
-                && *d == depth_view.id()
-                && *s == shelter_view.id() =>
-        {
-            bg
-        }
-        slot => {
-            let bg = ctx.render_device().create_bind_group(
-                "etgold_night_lighting_bind_group",
-                &pipeline_cache.get_bind_group_layout(layout),
-                &BindGroupEntries::sequential((
-                    post.source,
-                    &night_pipeline.sampler,
-                    uniform_binding,
-                    depth_view,
-                    shelter_view,
-                )),
-            );
-            &mut slot
-                .insert((
-                    buffer_id,
-                    post.source.id(),
-                    depth_view.id(),
-                    shelter_view.id(),
-                    bg,
-                ))
-                .4
-        }
-    };
-
-    let pass_descriptor = RenderPassDescriptor {
-        label: Some("etgold_night_lighting"),
-        color_attachments: &[Some(RenderPassColorAttachment {
-            view: post.destination,
-            depth_slice: None,
-            resolve_target: None,
-            ops: Operations::default(),
-        })],
-        depth_stencil_attachment: None,
-        timestamp_writes: None,
-        occlusion_query_set: None,
-        multiview_mask: None,
-    };
-    let mut pass = ctx.command_encoder().begin_render_pass(&pass_descriptor);
-    pass.set_pipeline(pipeline);
-    pass.set_bind_group(0, bind_group, &[uniform_index.index()]);
-    pass.draw(0..3, 0..1);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+        let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    }
+
+    /// CPU reference of `column_shelter` in `night_lighting.wgsl`: how sheltered (`0` = open to the
+    /// sky, `1` = under a roof) a point at height `y` is in a roof-map column whose highest solid
+    /// surface is `height` and highest roof underside is `underside` ([`NIGHT_SHELTER_NONE`] when
+    /// absent).
+    ///
+    /// A point counts as sheltered well below the column's top surface, or at / below a roof
+    /// underside. The second rule is what covers ceilings and upper walls of rooms whose roof top
+    /// was never drawn, where the top surface *is* the ceiling.
+    fn night_column_shelter(height: f32, underside: f32, y: f32) -> f32 {
+        if height < -50_000.0 {
+            return 0.0;
+        }
+        let (roof_lo, roof_hi) = NIGHT_SHELTER_ROOF_DEPTH;
+        let (clear_lo, clear_hi) = NIGHT_SHELTER_UNDERSIDE_CLEARANCE;
+        let below_roof = smoothstep(roof_lo, roof_hi, height - y);
+        let below_underside = 1.0 - smoothstep(clear_lo, clear_hi, y - underside);
+        below_roof.max(below_underside)
+    }
 
     #[test]
     fn night_factor_and_weight_classify_stock_maps() {
@@ -1143,18 +873,18 @@ mod tests {
             radius: 6.0,
         });
         let post = build_night_lighting_post(1.0, 1.0, &cam, 1.2, 16.0 / 9.0, 0.1, &mut lamps);
-        assert_eq!(post.lamp_count(), MAX_NIGHT_SCATTER_LAMPS);
+        assert_eq!(post.params.w as usize, MAX_NIGHT_SCATTER_LAMPS);
         // Nearest visible lamp first, straight ahead (`-Z` in view space).
         assert!((post.lamp_pos[0].z + 100.0).abs() < 1e-3);
-        assert!((post.purkinje() - NIGHT_PURKINJE_STRENGTH).abs() < 1e-6);
+        assert!((post.params.x - NIGHT_PURKINJE_STRENGTH).abs() < 1e-6);
         let tint = normalized_moon_tint();
         assert!((tint.dot(Vec3::new(0.2126, 0.7152, 0.0722)) - 1.0).abs() < 1e-4);
         assert!(tint.z > tint.x, "moonlight tint is cool");
 
         let mut none = Vec::new();
         let dark = build_night_lighting_post(0.0, 1.0, &cam, 1.2, 1.0, 0.1, &mut none);
-        assert_eq!(dark.lamp_count(), 0);
-        assert_eq!(dark.purkinje(), 0.0);
+        assert_eq!(dark.params.w as usize, 0);
+        assert_eq!(dark.params.x, 0.0);
         // Without roof data every pixel counts as open sky.
         assert_eq!(dark.shelter_bounds, Vec4::ZERO);
     }

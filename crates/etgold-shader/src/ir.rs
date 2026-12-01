@@ -271,6 +271,7 @@ impl DistanceCull {
     }
 
     /// Returns `true` if an instance at view depth `z` is drawn.
+    #[cfg(test)]
     #[must_use]
     pub fn is_visible_at(&self, z: f32) -> bool {
         self.alpha_at(z) >= self.alpha_threshold
@@ -766,6 +767,7 @@ impl ShaderDef {
     }
 
     /// Returns the first `videoMap` RoQ path referenced by this shader, if any.
+    #[cfg(test)]
     #[must_use]
     pub fn first_video_map(&self) -> Option<&str> {
         self.stages

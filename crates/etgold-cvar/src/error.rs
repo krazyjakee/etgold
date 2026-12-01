@@ -1,8 +1,8 @@
-//! Error types for cvar operations, `InfoString` validation, and `vstr` expansion.
+//! Error types for cvar operations and `InfoString` validation.
 
 use thiserror::Error;
 
-/// Errors returned by cvar registry, `InfoString`, and config expansion operations.
+/// Errors returned by cvar registry and `InfoString` operations.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum CvarError {
     /// Cvar name is empty or contains forbidden characters (`\`, `"`, `;`, or whitespace).
@@ -57,14 +57,5 @@ pub enum CvarError {
         actual: usize,
         /// Maximum permitted byte length.
         max: usize,
-    },
-
-    /// `vstr` expansion exceeded maximum recursion depth or encountered a cycle.
-    #[error("vstr expansion limit ({max_depth}) or cycle detected at cvar '{name}'")]
-    VstrRecursionLimit {
-        /// Cvar name where the cycle or depth limit was encountered.
-        name: String,
-        /// Maximum allowed expansion depth.
-        max_depth: usize,
     },
 }

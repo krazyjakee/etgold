@@ -1,4 +1,4 @@
-//! Live `svc_download` against a real `etlded` (issue #186): the UDP block transfer
+//! Live `svc_download` against a real `etlded`: the UDP block transfer
 //! (`download` / `nextdl`, `SV_WriteDownloadToClient`), the `DLTYPE_WWW` HTTP redirect
 //! (`sv_wwwDownload`, `sv_wwwBaseURL`) and the `SV_BadDownload` error for official paks.
 //!

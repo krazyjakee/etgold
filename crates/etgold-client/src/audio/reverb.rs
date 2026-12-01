@@ -29,6 +29,7 @@ use bevy_seedling::prelude::{
     Volume as SeedlingVolume,
 };
 use etgold_cgame::GameStateKind;
+use etgold_cgame::bg_public::PM_INTERMISSION;
 use etgold_physics::{ClipMap, MASK_SOLID, SURF_SKY};
 use firewheel::nodes::freeverb::FreeverbNode;
 
@@ -71,8 +72,6 @@ const ROOM_SMOOTH_SECONDS: f32 = 0.4;
 /// Listener moves farther than this (world units) in one frame count as a teleport: the room
 /// snaps and the old tail is flushed instead of blending.
 const TELEPORT_DISTANCE: f32 = 512.0;
-/// `PM_INTERMISSION` (`pmtype_t`).
-const PM_INTERMISSION: i32 = 5;
 
 const D: f32 = std::f32::consts::FRAC_1_SQRT_2;
 
@@ -119,16 +118,18 @@ pub fn enclosure_from_hits(hits: &[(f32, Option<f32>)]) -> Option<Enclosure> {
     if total.is_nan() || total <= 0.0 {
         return None;
     }
-    let closed: f32 = hits
-        .iter()
-        .filter(|(_, d)| d.is_some())
-        .map(|(w, _)| w)
-        .sum();
-    let dists: Vec<f32> = hits.iter().filter_map(|(_, d)| *d).collect();
-    let mean_distance = if dists.is_empty() {
+    let (mut closed, mut dist_sum, mut dist_count) = (0.0f32, 0.0f32, 0u32);
+    for &(w, d) in hits {
+        if let Some(d) = d {
+            closed += w;
+            dist_sum += d;
+            dist_count += 1;
+        }
+    }
+    let mean_distance = if dist_count == 0 {
         PROBE_RANGE
     } else {
-        dists.iter().sum::<f32>() / dists.len() as f32
+        dist_sum / dist_count as f32
     };
     Some(Enclosure {
         enclosed: (closed / total).clamp(0.0, 1.0),
@@ -354,8 +355,8 @@ pub fn update_environmental_reverb(
 
     let intermission = session.as_deref().is_some_and(in_intermission);
     let active = amount > 0.0 && clip.is_some() && listener_pos.is_some() && !intermission;
-    let teleported = active
-        && listener_pos.is_some_and(|p| listener_teleported(state.last_listener_pos, p));
+    let teleported =
+        active && listener_pos.is_some_and(|p| listener_teleported(state.last_listener_pos, p));
     for mut node in &mut reverb {
         if node.pause == active {
             node.pause = !active;
@@ -515,9 +516,15 @@ mod tests {
     #[test]
     fn teleports_are_large_single_frame_jumps() {
         let a = Vec3::new(10.0, 0.0, 10.0);
-        assert!(!listener_teleported(None, a), "first frame is not a teleport");
+        assert!(
+            !listener_teleported(None, a),
+            "first frame is not a teleport"
+        );
         assert!(!listener_teleported(Some(a), a + Vec3::X * 40.0), "running");
-        assert!(listener_teleported(Some(a), a + Vec3::Z * 2000.0), "spawn / intermission");
+        assert!(
+            listener_teleported(Some(a), a + Vec3::Z * 2000.0),
+            "spawn / intermission"
+        );
         assert!(listener_teleported(Some(a), Vec3::NAN));
     }
 

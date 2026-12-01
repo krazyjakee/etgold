@@ -1,4 +1,4 @@
-//! Demo playback (#99) and `democlip` (#105): round trip through the `.dm_84` writer, seeking
+//! Demo playback and `democlip`: round trip through the `.dm_84` writer, seeking
 //! with rewind keyframes, and clip export validity.
 
 use std::collections::BTreeMap;
@@ -348,7 +348,7 @@ fn mapname(events: &[ClientEvent]) -> Option<String> {
 
 #[test]
 fn multi_map_demo_has_one_timeline_per_map() {
-    // Regression for #178 / #185: the second map's server time restarts below the first's.
+    // The second map's server time restarts below the first's.
     let second_start = 5_000;
     let bytes = build_multi_map_demo(300, 300, second_start);
     let mut reader = DemoReader::from_bytes(&bytes, PROFILE).unwrap();
@@ -519,7 +519,7 @@ fn clip_header_and_bcs_reassembly_stay_consistent() {
     assert_eq!(configstrings[&22], "abcdefghi");
 }
 
-/// Issue #186: a vanilla 2.60b demo is detected from its `CS_SERVERINFO` version and read with
+/// A vanilla 2.60b demo is detected from its `CS_SERVERINFO` version and read with
 /// `msg->strip` (high-ASCII text becomes '.'), unlike ET:Legacy which keeps the bytes.
 #[test]
 fn vanilla_260b_demo_is_detected_and_strips_high_ascii() {

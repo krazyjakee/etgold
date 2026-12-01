@@ -1,10 +1,66 @@
-use crate::netchan::{NetSource, netchan_decode};
-use crate::protocol::{PlayerState, SvcOp};
+use crate::clock::SNAPFLAG_NOT_ACTIVE;
+use crate::msg::{MsgReader, msg_hash_key};
+use crate::netchan::{NetSource, netchan_decode, netchan_encode_from_header};
+use crate::oob::build_oob_print;
+use crate::protocol::{
+    ClcOp, MAX_PACKET_USERCMDS, PACKET_MASK, PlayerState, SvcOp, write_delta_usercmd_key,
+};
 use crate::snapshot::write_gamestate;
 
 use super::*;
 
 mod peer_trust;
+
+/// Independent socket-less `clc_move` / `clc_moveNoDelta` message builder, the reference the
+/// client's own packets are checked against.
+#[allow(clippy::too_many_arguments)]
+fn build_move_message(
+    server_id: i32,
+    message_acknowledge: i32,
+    server_command_sequence: i32,
+    checksum_feed: i32,
+    last_server_command: impl AsRef<[u8]>,
+    reliable_commands: &[(i32, &str)],
+    usercmds: &[UserCmd],
+    no_delta: bool,
+    profile: ProtocolProfile,
+) -> Result<Vec<u8>, NetError> {
+    let mut writer = MsgWriter::new(MAX_MSGLEN);
+    writer.set_bitstream();
+    writer.set_strip_high_ascii(profile.strip_high_ascii());
+
+    writer.write_long(server_id)?;
+    writer.write_long(message_acknowledge)?;
+    writer.write_long(server_command_sequence)?;
+
+    for &(seq, cmd) in reliable_commands {
+        writer.write_byte(ClcOp::ClientCommand as u8)?;
+        writer.write_long(seq)?;
+        writer.write_string(cmd)?;
+    }
+
+    if !usercmds.is_empty() {
+        let count = usercmds.len().min(MAX_PACKET_USERCMDS);
+        writer.write_byte(if no_delta {
+            ClcOp::MoveNoDelta as u8
+        } else {
+            ClcOp::Move as u8
+        })?;
+        writer.write_byte(count as u8)?;
+
+        let key = checksum_feed
+            ^ message_acknowledge
+            ^ msg_hash_key(last_server_command, 32, profile.strip_high_ascii());
+        let mut prev = UserCmd::default();
+        for &cmd in &usercmds[..count] {
+            write_delta_usercmd_key(&mut writer, key, &prev, &cmd)?;
+            prev = cmd;
+        }
+    }
+
+    writer.write_byte(ClcOp::Eof as u8)?;
+    Ok(writer.into_bytes())
+}
 
 fn test_client() -> NetClient {
     NetClient::bind_ephemeral(NetClientConfig::default()).expect("bind ephemeral UDP socket")
@@ -129,7 +185,7 @@ fn demo_recording_waits_for_uncompressed_snapshot_and_frames_messages() {
         ..Snapshot::default()
     });
     client.record_demo_message(51, &[1, 2, 3], std::slice::from_ref(&delta));
-    // A map change before the first uncompressed snapshot is kept (#185).
+    // A map change before the first uncompressed snapshot is kept.
     let new_map = ServerEvent::Gamestate(Gamestate::default());
     client.record_demo_message(52, &[9], std::slice::from_ref(&new_map));
     assert!(client.demo_status().is_some_and(|s| s.waiting));
@@ -261,9 +317,12 @@ fn getinfo_step_autodetects_etlegacy_and_260b() {
         }
     )));
 
-    let (client, _server, _) = handshake_with_version(None);
+    let (client, _server, events) = handshake_with_version(None);
     assert_eq!(client.config().profile, ProtocolProfile::Et260b);
-    assert_eq!(client.server_agent().map(|a| a.compatible), Some(0));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        ClientEvent::ProfileDetected { agent, .. } if agent.compatible == 0
+    )));
 }
 
 #[test]
@@ -636,7 +695,7 @@ fn simulated_full_packet_loss_drops_outgoing() {
 #[test]
 fn pushed_usercmds_carry_drift_flags_once() {
     let mut client = test_client();
-    client.clock_mut().set_cgame_flags(
+    client.clock.set_cgame_flags(
         crate::clock::MASK_CGAMEFLAGS_SERVERTIMEDELTA_BACKWARD,
         crate::clock::MASK_CGAMEFLAGS_SERVERTIMEDELTA,
     );
@@ -709,7 +768,7 @@ fn cl_www_download_zero_overrides_userinfo_and_declines_http_redirect() {
         )),
         "HTTP redirect must not be emitted when cl_wwwDownload is 0"
     );
-    // `wwwdl ack` first: the server drops a client sending `fail` before `ack` (#244).
+    // `wwwdl ack` first: the server drops a client sending `fail` before `ack`.
     assert_eq!(client.reliable_sequence, 2);
     assert_eq!(client.reliable_commands[1], "wwwdl ack");
     assert_eq!(client.reliable_commands[2], "wwwdl fail");
@@ -871,7 +930,7 @@ fn invalid_utf8_server_command_keys_usercmds_and_scramble_with_raw_bytes() {
     use crate::netchan::netchan_encode;
 
     // A Latin-1 name relayed by an ET:Legacy server, which does not strip high-ASCII for a
-    // compatible client (#229).
+    // compatible client.
     let raw: &[u8] = b"print \"J\xf6rg entered the game\"";
     let server = SocketAddr::from(([127, 0, 0, 1], 27960));
     let mut client = connected_client(server, ConnectionState::Active);
@@ -923,7 +982,7 @@ fn disconnect_is_transmitted_three_times() {
     client.disconnect().unwrap();
     assert_eq!(client.state(), ConnectionState::Disconnected);
 
-    // `CL_Disconnect` writes the packet three times in case one is dropped (#234).
+    // `CL_Disconnect` writes the packet three times in case one is dropped.
     let mut sv_in = Netchan::new(NetSource::Server, 0);
     for i in 0..DISCONNECT_PACKET_COUNT {
         let (pkt, _) = recv(&server).unwrap_or_else(|| panic!("disconnect packet {i}"));
@@ -950,7 +1009,7 @@ fn primed_client_stamps_usercmds_before_the_clock_starts() {
         "no usercmds before the gamestate"
     );
 
-    // ET:Legacy sends a primed client no snapshot until its first usercmd (#225).
+    // ET:Legacy sends a primed client no snapshot until its first usercmd.
     client.state = ConnectionState::Primed;
     assert!(!client.clock().is_active());
     assert_eq!(client.usercmd_server_time(), Some(0));

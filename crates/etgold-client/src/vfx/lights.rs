@@ -370,20 +370,24 @@ impl CombatLightPool {
     }
 }
 
+/// Main 3D world cameras (no sky portal / multiview preview cameras).
+type ViewerCameras<'w, 's> = Query<
+    'w,
+    's,
+    (&'static Camera, &'static GlobalTransform),
+    (
+        With<Camera3d>,
+        Without<SkyPortalCamera>,
+        Without<crate::render::multiview::MultiviewCamera>,
+    ),
+>;
+
 /// Synchronizes [`CombatLightPool`] cap whenever [`VfxQuality`] changes.
-#[allow(clippy::type_complexity)]
 pub fn sync_light_budget_from_quality(
     mut commands: Commands,
     quality: Res<VfxQuality>,
     mut pool: ResMut<CombatLightPool>,
-    cameras: Query<
-        (&Camera, &GlobalTransform),
-        (
-            With<Camera3d>,
-            Without<SkyPortalCamera>,
-            Without<crate::render::multiview::MultiviewCamera>,
-        ),
-    >,
+    cameras: ViewerCameras,
 ) {
     if !quality.is_changed() {
         return;
@@ -401,17 +405,7 @@ pub fn sync_light_budget_from_quality(
 
 /// World position of the first *active* main 3D camera (inactive cameras such as a parked
 /// menu/demo camera must not drive light priority), or the origin when none is active.
-#[allow(clippy::type_complexity)]
-fn active_viewer_pos(
-    cameras: &Query<
-        (&Camera, &GlobalTransform),
-        (
-            With<Camera3d>,
-            Without<SkyPortalCamera>,
-            Without<crate::render::multiview::MultiviewCamera>,
-        ),
-    >,
-) -> Vec3 {
+fn active_viewer_pos(cameras: &ViewerCameras) -> Vec3 {
     cameras
         .iter()
         .find(|(camera, _)| camera.is_active)
@@ -443,14 +437,7 @@ pub fn handle_combat_light_events(
     mut commands: Commands,
     mut events: MessageReader<SpawnCombatLightEvent>,
     mut pool: ResMut<CombatLightPool>,
-    cameras: Query<
-        (&Camera, &GlobalTransform),
-        (
-            With<Camera3d>,
-            Without<SkyPortalCamera>,
-            Without<crate::render::multiview::MultiviewCamera>,
-        ),
-    >,
+    cameras: ViewerCameras,
     mut light_entities: Query<
         (&mut PointLight, &mut Transform, &mut Visibility),
         Without<Camera3d>,

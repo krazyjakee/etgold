@@ -38,15 +38,14 @@ use crate::render::presets::RenderSettings;
 use crate::render::sky::SkyPortalCamera;
 
 /// Stable handle of the embedded `crt_monitor.wgsl` post-process shader.
-pub const CRT_MONITOR_SHADER_HANDLE: Handle<Shader> =
+const CRT_MONITOR_SHADER_HANDLE: Handle<Shader> =
     uuid_handle!("e7601d00-93a1-4b22-8f64-000000001377");
 
 /// Embedded CRT monitor shader source (WESL).
-pub const CRT_MONITOR_SHADER_SOURCE: &str =
-    include_str!("../../../assets/shaders/crt_monitor.wgsl");
+const CRT_MONITOR_SHADER_SOURCE: &str = include_str!("../../../assets/shaders/crt_monitor.wgsl");
 
 /// Maximum barrel curvature factor at `r_expCrtCurvature 1.0` (matches `ninja-master` `100 * 0.0018`).
-pub const CRT_MAX_CURVATURE: f32 = 0.18;
+const CRT_MAX_CURVATURE: f32 = 0.18;
 
 /// Default normalized curvature (`r_expCrtCurvature`, matches `ninja-master` `25%`).
 pub const CRT_DEFAULT_CURVATURE: f32 = 0.25;
@@ -59,7 +58,7 @@ pub const CRT_DEFAULT_SCANLINES: f32 = 0.35;
 /// `360.0` divides 720p (2x), 1080p (3x), 1440p (4x), and 2160p (6x) cleanly so Gaussian scanlines
 /// and the physical-pixel RGB aperture grille stay crisp without fractional Moiré beating, while
 /// gracefully fading out in smaller windows via the shader's resolution-aware smoothstep gates.
-pub const CRT_DEFAULT_BEAM_LINES: f32 = 360.0;
+const CRT_DEFAULT_BEAM_LINES: f32 = 360.0;
 
 /// Camera component driving the CRT monitor post-process pass (also its GPU uniform).
 #[derive(Component, Clone, Copy, Debug, PartialEq, Reflect, ShaderType, ExtractComponent)]
@@ -88,16 +87,6 @@ fn crt_monitor_from_effective(eff: EffectiveVisualLab) -> Option<CrtMonitor> {
         beam_lines: CRT_DEFAULT_BEAM_LINES,
         _pad: 0.0,
     })
-}
-
-/// Resolves the [`CrtMonitor`] settings a camera should carry this frame (`None` = off).
-#[must_use]
-pub fn crt_monitor_for(
-    config: &VisualLabConfig,
-    settings: &RenderSettings,
-    map_name: Option<&str>,
-) -> Option<CrtMonitor> {
-    crt_monitor_from_effective(config.effective(settings.preset, map_name))
 }
 
 /// Attaches, updates, or removes [`CrtMonitor`] on the main 3D camera.

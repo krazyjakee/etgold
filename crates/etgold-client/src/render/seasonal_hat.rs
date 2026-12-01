@@ -89,7 +89,7 @@ pub fn parse_prop_glb(bytes: &[u8]) -> Result<PropGeometry, String> {
         .map_or_else(|| (0..count as u32).collect(), |i| i.into_u32().collect());
     if normals.len() != count
         || uvs.len() != count
-        || indices.len() % 3 != 0
+        || !indices.len().is_multiple_of(3)
         || indices.iter().any(|&i| i as usize >= count)
     {
         return Err("inconsistent vertex attributes or indices".to_owned());

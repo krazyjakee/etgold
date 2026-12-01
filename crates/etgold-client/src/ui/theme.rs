@@ -8,22 +8,12 @@ use crate::audio::{UiAudioCue, queue_egui_ui_audio};
 
 /// Deep olive-charcoal backdrop (`#131712`).
 pub const BG_DARK: Color = Color::srgb_u8(0x13, 0x17, 0x12);
-/// Tactical panel surface (`#191e17`).
-pub const BG_PANEL: Color = Color::srgb_u8(0x19, 0x1e, 0x17);
-/// Semi-transparent HUD panel backdrop (`#191e17`, ~86% alpha).
-pub const BG_PANEL_TRANSLUCENT: Color = Color::srgba_u8(0x19, 0x1e, 0x17, 220);
-/// Elevated header / table strip (`#22291f`).
-pub const BG_ELEVATED: Color = Color::srgb_u8(0x22, 0x29, 0x1f);
-/// Gunmetal tactical border (`#343d30`).
-pub const BORDER_GUNMETAL: Color = Color::srgb_u8(0x34, 0x3d, 0x30);
 /// Axis / warning / unsupported-mod crimson (`#b8221e`).
 pub const ACCENT_CRIMSON: Color = Color::srgb_u8(0xb8, 0x22, 0x1e);
 /// Objective / XP / rank / selection gold (`#d8ae48`).
 pub const ACCENT_GOLD: Color = Color::srgb_u8(0xd8, 0xae, 0x48);
 /// Allies tactical blue (`#3d7ec7`).
 pub const ACCENT_ALLIES: Color = Color::srgb_u8(0x3d, 0x7e, 0xc7);
-/// Compatible / ready / healthy military green (`#4ea64e`).
-pub const ACCENT_COMPATIBLE: Color = Color::srgb_u8(0x4e, 0xa6, 0x4e);
 /// Primary warm parchment text (`#e3dfd3`).
 pub const TEXT_PARCHMENT: Color = Color::srgb_u8(0xe3, 0xdf, 0xd3);
 /// Secondary muted olive-grey text (`#9aa395`).
@@ -72,8 +62,6 @@ pub mod egui_colors {
         )
     }
 
-    /// ET:Legacy `background_1` base fill (`.70 .63 .49 1`).
-    pub const ET_BACKDROP_TAN: Color32 = Color32::from_rgb(0xb3, 0xa1, 0x7d);
     /// Original W:ET / ET:Legacy front-end menu window fill (`ui/menumacros.h` `0 0 0 .2`).
     pub const ET_WINDOW_BG: Color32 = rgba(0, 0, 0, 51);
     /// ET:Legacy in-game menu/overlay window fill (`WINDOW_INGAME` `0 0 0 .88`).
@@ -123,7 +111,7 @@ pub mod egui_colors {
     /// ET:Legacy active sort column / tab hover highlight.
     pub const ET_COLUMN_ACTIVE_HOVER: Color32 = rgba(124, 128, 122, 122);
 
-    // ── WWII Field-Dossier / Limbo / Loading / Scoreboard Palette ───────────────────────────────
+    // Field-dossier palette for Limbo, loading and scoreboard panels.
     /// Brushed metallic olive-steel Limbo & loading-panel chassis (`#424b44`).
     pub const ET_LIMBO_CHASSIS: Color32 = Color32::from_rgb(0x42, 0x4b, 0x44);
     /// Recessed dark gunmetal sub-plate inside Limbo & loading chassis (`#2e3530`).
@@ -164,10 +152,33 @@ pub const fn et_color_to_bevy(color: EtColor) -> Color {
     Color::srgb_u8(color.r, color.g, color.b)
 }
 
-/// Converts a canonical Wolfenstein: Enemy Territory [`EtColor`] (`^0`–`^z`) to an [`egui::Color32`].
+/// Converts a canonical ET [`EtColor`] (`^0`–`^z`) to an [`egui::Color32`].
 #[must_use]
 pub const fn et_color_to_egui(color: EtColor) -> egui::Color32 {
     egui::Color32::from_rgb(color.r, color.g, color.b)
+}
+
+/// Square, non-expanding widget visuals with 1px border and text strokes.
+const fn flat_widget(
+    bg_fill: egui::Color32,
+    weak_bg_fill: egui::Color32,
+    border: egui::Color32,
+    text: egui::Color32,
+) -> egui::style::WidgetVisuals {
+    egui::style::WidgetVisuals {
+        bg_fill,
+        weak_bg_fill,
+        bg_stroke: egui::Stroke {
+            width: 1.0,
+            color: border,
+        },
+        fg_stroke: egui::Stroke {
+            width: 1.0,
+            color: text,
+        },
+        corner_radius: egui::CornerRadius::ZERO,
+        expansion: 0.0,
+    }
 }
 
 /// Applies the authentic W:ET / ET:Legacy sharp-bordered neutral-glass & olive-slate theme to an
@@ -188,40 +199,32 @@ pub fn apply_et_egui_theme(ctx: &egui::Context) {
     visuals.selection.stroke = egui::Stroke::new(1.0, egui_colors::ET_BORDER_HOVER);
     visuals.slider_trailing_fill = true;
 
-    visuals.widgets.noninteractive.bg_fill = egui::Color32::from_rgb(0x20, 0x24, 0x21);
-    visuals.widgets.noninteractive.weak_bg_fill = egui::Color32::from_rgb(0x1b, 0x1f, 0x1c);
-    visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, egui_colors::ET_BORDER);
-    visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0, egui_colors::ET_TEXT_BUTTON);
-    visuals.widgets.noninteractive.corner_radius = egui::CornerRadius::ZERO;
-    visuals.widgets.noninteractive.expansion = 0.0;
-
-    visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(0x32, 0x35, 0x33);
-    visuals.widgets.inactive.weak_bg_fill = egui_colors::ET_BUTTON_BG;
-    visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, egui_colors::ET_BUTTON_BORDER);
-    visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, egui_colors::ET_TEXT_BUTTON);
-    visuals.widgets.inactive.corner_radius = egui::CornerRadius::ZERO;
-    visuals.widgets.inactive.expansion = 0.0;
-
-    visuals.widgets.hovered.bg_fill = egui_colors::ET_BUTTON_HOVER;
-    visuals.widgets.hovered.weak_bg_fill = egui_colors::ET_BUTTON_HOVER;
-    visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, egui_colors::ET_BORDER_HOVER);
-    visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0, egui_colors::ET_TEXT_HOVER);
-    visuals.widgets.hovered.corner_radius = egui::CornerRadius::ZERO;
-    visuals.widgets.hovered.expansion = 0.0;
-
-    visuals.widgets.active.bg_fill = egui_colors::ET_BUTTON_ACTIVE;
-    visuals.widgets.active.weak_bg_fill = egui_colors::ET_BUTTON_ACTIVE;
-    visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0, egui_colors::ET_BORDER_HOVER);
-    visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0, egui_colors::ET_TEXT_HOVER);
-    visuals.widgets.active.corner_radius = egui::CornerRadius::ZERO;
-    visuals.widgets.active.expansion = 0.0;
-
-    visuals.widgets.open.bg_fill = egui_colors::ET_BUTTON_HOVER;
-    visuals.widgets.open.weak_bg_fill = egui_colors::ET_BUTTON_HOVER;
-    visuals.widgets.open.bg_stroke = egui::Stroke::new(1.0, egui_colors::ET_BORDER_HOVER);
-    visuals.widgets.open.fg_stroke = egui::Stroke::new(1.0, egui_colors::ET_TEXT_HOVER);
-    visuals.widgets.open.corner_radius = egui::CornerRadius::ZERO;
-    visuals.widgets.open.expansion = 0.0;
+    let w = &mut visuals.widgets;
+    w.noninteractive = flat_widget(
+        egui::Color32::from_rgb(0x20, 0x24, 0x21),
+        egui::Color32::from_rgb(0x1b, 0x1f, 0x1c),
+        egui_colors::ET_BORDER,
+        egui_colors::ET_TEXT_BUTTON,
+    );
+    w.inactive = flat_widget(
+        egui::Color32::from_rgb(0x32, 0x35, 0x33),
+        egui_colors::ET_BUTTON_BG,
+        egui_colors::ET_BUTTON_BORDER,
+        egui_colors::ET_TEXT_BUTTON,
+    );
+    w.hovered = flat_widget(
+        egui_colors::ET_BUTTON_HOVER,
+        egui_colors::ET_BUTTON_HOVER,
+        egui_colors::ET_BORDER_HOVER,
+        egui_colors::ET_TEXT_HOVER,
+    );
+    w.active = flat_widget(
+        egui_colors::ET_BUTTON_ACTIVE,
+        egui_colors::ET_BUTTON_ACTIVE,
+        egui_colors::ET_BORDER_HOVER,
+        egui_colors::ET_TEXT_HOVER,
+    );
+    w.open = w.hovered;
 
     ctx.set_visuals(visuals);
     // Game menu labels should never become text-selectable/highlightable (which also lets
@@ -231,31 +234,43 @@ pub fn apply_et_egui_theme(ctx: &egui::Context) {
     });
 }
 
+/// Square panel frame with a 1px border: the base of every ET menu / subwindow frame.
+pub fn et_box_frame(
+    fill: egui::Color32,
+    border: egui::Color32,
+    margin: egui::Margin,
+) -> egui::Frame {
+    egui::Frame::new()
+        .fill(fill)
+        .stroke(egui::Stroke::new(1.0, border))
+        .inner_margin(margin)
+}
+
 /// Sharp-bordered translucent ET:Legacy front-end menu window frame (`WINDOW_FUI`).
 pub fn et_menu_frame() -> egui::Frame {
-    egui::Frame::new()
-        .fill(egui_colors::ET_WINDOW_BG)
-        .stroke(egui::Stroke::new(1.0, egui_colors::ET_BORDER))
-        .corner_radius(egui::CornerRadius::ZERO)
-        .inner_margin(egui::Margin::same(6))
+    et_box_frame(
+        egui_colors::ET_WINDOW_BG,
+        egui_colors::ET_BORDER,
+        egui::Margin::same(6),
+    )
 }
 
 /// Sharp-bordered dark ET:Legacy in-game menu / overlay frame (`WINDOW_INGAME`).
 pub fn et_ingame_frame() -> egui::Frame {
-    egui::Frame::new()
-        .fill(egui_colors::ET_WINDOW_INGAME_BG)
-        .stroke(egui::Stroke::new(1.0, egui_colors::ET_BORDER))
-        .corner_radius(egui::CornerRadius::ZERO)
-        .inner_margin(egui::Margin::same(6))
+    et_box_frame(
+        egui_colors::ET_WINDOW_INGAME_BG,
+        egui_colors::ET_BORDER,
+        egui::Margin::same(6),
+    )
 }
 
 /// Sharp-bordered ET:Legacy `SUBWINDOW` container frame.
 pub fn et_subwindow_frame() -> egui::Frame {
-    egui::Frame::new()
-        .fill(egui_colors::ET_SUBWINDOW_BG)
-        .stroke(egui::Stroke::new(1.0, egui_colors::ET_BORDER))
-        .corner_radius(egui::CornerRadius::ZERO)
-        .inner_margin(egui::Margin::same(4))
+    et_box_frame(
+        egui_colors::ET_SUBWINDOW_BG,
+        egui_colors::ET_BORDER,
+        egui::Margin::same(4),
+    )
 }
 
 /// Brushed metallic olive-steel chassis frame matching original W:ET Limbo & Loading screens.
@@ -269,11 +284,11 @@ pub fn et_limbo_frame() -> egui::Frame {
 
 /// Recessed dark gunmetal sub-plate inside the Limbo / Loading metallic dossier chassis.
 pub fn et_dossier_plate_frame() -> egui::Frame {
-    egui::Frame::new()
-        .fill(egui_colors::ET_LIMBO_PLATE)
-        .stroke(egui::Stroke::new(1.0, egui_colors::ET_LIMBO_BEVEL_DARK))
-        .corner_radius(egui::CornerRadius::ZERO)
-        .inner_margin(egui::Margin::same(6))
+    et_box_frame(
+        egui_colors::ET_LIMBO_PLATE,
+        egui_colors::ET_LIMBO_BEVEL_DARK,
+        egui::Margin::same(6),
+    )
 }
 
 /// Warm aged dossier parchment container (`#b2a492`) with dark inset frame for Limbo objectives,
@@ -673,33 +688,20 @@ pub fn et_styled_button(
         let visuals = &mut ui.style_mut().visuals;
         visuals.override_text_color = None;
         let w = &mut visuals.widgets;
-        w.inactive.weak_bg_fill = palette.bg;
-        w.inactive.bg_fill = palette.bg;
-        w.inactive.bg_stroke = egui::Stroke::new(1.0, palette.stroke);
-        w.inactive.fg_stroke = egui::Stroke::new(1.0, palette.text);
-        w.inactive.corner_radius = egui::CornerRadius::ZERO;
-        w.inactive.expansion = 0.0;
-
-        w.hovered.weak_bg_fill = palette.bg_hover;
-        w.hovered.bg_fill = palette.bg_hover;
-        w.hovered.bg_stroke = egui::Stroke::new(1.0, palette.stroke_hover);
-        w.hovered.fg_stroke = egui::Stroke::new(1.0, palette.text_hover);
-        w.hovered.corner_radius = egui::CornerRadius::ZERO;
-        w.hovered.expansion = 0.0;
-
-        w.active.weak_bg_fill = palette.bg_active;
-        w.active.bg_fill = palette.bg_active;
-        w.active.bg_stroke = egui::Stroke::new(1.0, palette.stroke_hover);
-        w.active.fg_stroke = egui::Stroke::new(1.0, palette.text_hover);
-        w.active.corner_radius = egui::CornerRadius::ZERO;
-        w.active.expansion = 0.0;
-
-        w.noninteractive.weak_bg_fill = palette.bg;
-        w.noninteractive.bg_fill = palette.bg;
-        w.noninteractive.bg_stroke = egui::Stroke::new(1.0, palette.stroke);
-        w.noninteractive.fg_stroke = egui::Stroke::new(1.0, palette.text);
-        w.noninteractive.corner_radius = egui::CornerRadius::ZERO;
-        w.noninteractive.expansion = 0.0;
+        w.inactive = flat_widget(palette.bg, palette.bg, palette.stroke, palette.text);
+        w.hovered = flat_widget(
+            palette.bg_hover,
+            palette.bg_hover,
+            palette.stroke_hover,
+            palette.text_hover,
+        );
+        w.active = flat_widget(
+            palette.bg_active,
+            palette.bg_active,
+            palette.stroke_hover,
+            palette.text_hover,
+        );
+        w.noninteractive = w.inactive;
     }
 
     let mut btn = egui::Button::new(
@@ -896,130 +898,4 @@ pub fn monospace_quake_colored(ui: &mut egui::Ui, text: &str, size: f32) -> egui
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn et_frames_use_sharp_corners_and_menumacros_borders() {
-        for frame in [et_menu_frame(), et_ingame_frame(), et_subwindow_frame()] {
-            assert_eq!(frame.corner_radius, egui::CornerRadius::ZERO);
-            assert_eq!(frame.stroke.color, egui_colors::ET_BORDER);
-            assert!((frame.stroke.width - 1.0).abs() < f32::EPSILON);
-        }
-        // Original W:ET `ui/menumacros.h` translucent `0 0 0 .2` (`rgba(0, 0, 0, 51)`).
-        assert_eq!(
-            et_menu_frame().fill,
-            egui::Color32::from_rgba_premultiplied(0, 0, 0, 51)
-        );
-        assert_eq!(et_menu_frame().fill.a(), 51);
-        assert!(et_ingame_frame().fill.a() > et_menu_frame().fill.a());
-        assert!(et_menu_frame().fill.a() > et_subwindow_frame().fill.a());
-    }
-
-    #[test]
-    fn button_click_classification_and_egui_audio_queue_roundtrip() {
-        assert_eq!(classify_button_click_cue("BACK"), UiAudioCue::Cancel);
-        assert_eq!(
-            classify_button_click_cue("Cancel Download"),
-            UiAudioCue::Cancel
-        );
-        assert_eq!(classify_button_click_cue("Close"), UiAudioCue::Cancel);
-        assert_eq!(classify_button_click_cue("NO"), UiAudioCue::Cancel);
-        assert_eq!(classify_button_click_cue("X"), UiAudioCue::Cancel);
-        assert_eq!(classify_button_click_cue("PLAY"), UiAudioCue::Select);
-        assert_eq!(classify_button_click_cue("JOIN SERVER"), UiAudioCue::Select);
-
-        let ctx = egui::Context::default();
-        queue_egui_ui_audio(&ctx, UiAudioCue::Hover);
-        queue_egui_ui_audio(&ctx, UiAudioCue::Select);
-        assert_eq!(
-            crate::audio::drain_egui_ui_audio(&ctx),
-            vec![UiAudioCue::Hover, UiAudioCue::Select]
-        );
-        assert!(crate::audio::drain_egui_ui_audio(&ctx).is_empty());
-    }
-
-    #[test]
-    fn dark_panel_legibility_lifts_pure_blue_and_black_but_keeps_bright_colors() {
-        let lifted_blue = legible_dark_panel_color(egui::Color32::from_rgb(0, 0, 255));
-        assert!(lifted_blue.r() >= 0x50 && lifted_blue.g() >= 0x90 && lifted_blue.b() >= 0xe0);
-        let lifted_black = legible_dark_panel_color(egui::Color32::from_rgb(0, 0, 0));
-        assert!(lifted_black.r() >= 0x80);
-        let gold = egui_colors::ACCENT_GOLD;
-        assert_eq!(legible_dark_panel_color(gold), gold);
-    }
-
-    #[test]
-    fn et_buttons_paint_distinct_hover_visuals_without_hardcoded_override() {
-        let ctx = egui::Context::default();
-        apply_et_egui_theme(&ctx);
-
-        let style = ctx.style_of(ctx.theme());
-        assert!(!style.interaction.selectable_labels);
-        let visuals = style.visuals.clone();
-        assert_eq!(visuals.override_text_color, None);
-        assert_eq!(
-            visuals.interact_cursor,
-            Some(egui::CursorIcon::PointingHand)
-        );
-        assert_ne!(
-            visuals.widgets.inactive.weak_bg_fill,
-            visuals.widgets.hovered.weak_bg_fill
-        );
-        assert_ne!(
-            visuals.widgets.inactive.bg_stroke,
-            visuals.widgets.hovered.bg_stroke
-        );
-
-        let collect_rect_fills = |shapes: &[egui::epaint::ClippedShape]| -> Vec<egui::Color32> {
-            fn walk(shape: &egui::Shape, out: &mut Vec<egui::Color32>) {
-                match shape {
-                    egui::Shape::Rect(r) => out.push(r.fill),
-                    egui::Shape::Vec(v) => {
-                        for s in v {
-                            walk(s, out);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            let mut out = Vec::new();
-            for clipped in shapes {
-                walk(&clipped.shape, &mut out);
-            }
-            out
-        };
-
-        let mut btn_rect = egui::Rect::NOTHING;
-        let mut resting = ctx.run_ui(egui::RawInput::default(), |ui| {
-            btn_rect = et_button(ui, "PLAY", egui::vec2(140.0, 26.0)).rect;
-        });
-        resting.textures_delta.clear();
-        let resting_fills = collect_rect_fills(&resting.shapes);
-        assert!(
-            resting_fills.contains(&egui_colors::ET_BUTTON_BG),
-            "resting button should paint ET_BUTTON_BG, got {resting_fills:?}"
-        );
-        assert!(!resting_fills.contains(&egui_colors::ET_BUTTON_HOVER));
-
-        // Move pointer onto the button center: frame 1 registers hover on the response, frame 2
-        // paints the hovered widget state using the stored response.
-        let mut hover_input = egui::RawInput::default();
-        hover_input
-            .events
-            .push(egui::Event::PointerMoved(btn_rect.center()));
-        let mut hover_init = ctx.run_ui(hover_input.clone(), |ui| {
-            let _ = et_button(ui, "PLAY", egui::vec2(140.0, 26.0));
-        });
-        hover_init.textures_delta.clear();
-        let mut hovered = ctx.run_ui(hover_input, |ui| {
-            let _ = et_button(ui, "PLAY", egui::vec2(140.0, 26.0));
-        });
-        hovered.textures_delta.clear();
-        let hovered_fills = collect_rect_fills(&hovered.shapes);
-        assert!(
-            hovered_fills.contains(&egui_colors::ET_BUTTON_HOVER),
-            "hovered button should paint ET_BUTTON_HOVER, got {hovered_fills:?}"
-        );
-    }
-}
+mod tests;

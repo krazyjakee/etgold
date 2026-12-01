@@ -1,0 +1,381 @@
+//! Options window shell: category sidebar, tab switching and page dispatch.
+
+use super::*;
+
+/// Whether this frame's Esc press closes Options: never while a remap is listening, nor on the
+/// frame in which [`capture_keybind_remap_system`] (earlier, in `Update`) used that Esc to cancel
+/// a remap. Consumes the cancel latch.
+pub(super) fn escape_closes_options(draft: &mut SettingsDraft, escape_pressed: bool) -> bool {
+    let consumed_by_remap = std::mem::take(&mut draft.remap_cancelled_by_escape);
+    escape_pressed && !consumed_by_remap && !draft.is_listening_for_remap()
+}
+
+/// Renders the ET:Legacy-styled Options modal window (`GAME`, `VIEW / HUD`, `CONTROLS`, `SYSTEM`,
+/// `IMPORT CONFIG`).
+#[allow(clippy::too_many_arguments)]
+pub fn render_settings_window_system(
+    mut contexts: EguiContexts,
+    mut overlays: ResMut<UiOverlays>,
+    mut draft: ResMut<SettingsDraft>,
+    mut cvars: ResMut<CvarStore>,
+    mut input_settings: ResMut<InputSettings>,
+    mut binds: ResMut<KeyBindTable>,
+    mut hud: ResMut<HudViewModel>,
+    mut preset_writer: MessageWriter<GraphicsPresetChangedEvent>,
+    mut video: Option<ResMut<VideoState>>,
+    telemetry: Option<Res<GamepadTelemetry>>,
+    mut rumble_queue: Option<ResMut<ControllerRumbleQueue>>,
+    visual_lab_diag: Option<Res<VisualLabDiagnostics>>,
+    mut render_settings: Option<ResMut<RenderSettings>>,
+    (time, screen, mut hud_layout, session, mut hd_textures, hardware_profile): (
+        Res<Time>,
+        Option<Res<State<UiScreen>>>,
+        Option<ResMut<HudLayout>>,
+        Option<Res<ClientGameSession>>,
+        ResMut<HdTextures>,
+        Option<Res<HardwareProfileState>>,
+    ),
+    monitors: Query<(
+        Entity,
+        &bevy::window::Monitor,
+        Has<bevy::window::PrimaryMonitor>,
+    )>,
+    mut was_open: Local<bool>,
+) {
+    if !overlays.show_settings {
+        *was_open = false;
+        return;
+    }
+
+    // Sync every Options control from live CvarStore whenever Options opens (and on external
+    // console/config changes) so stale defaults never overwrite saved cvars.
+    if !*was_open {
+        draft.sync_from_cvars(&cvars.0);
+        input_settings.sync_from_cvars(&cvars.0);
+        sync_hud_from_cvars(&mut hud, &cvars.0);
+        draft.display = None;
+        draft.refresh_audio_devices();
+        draft.languages =
+            crate::i18n::available_languages(session.as_deref().and_then(|s| s.vfs.as_deref()));
+        *was_open = true;
+    } else if cvars.is_changed() {
+        draft.sync_from_cvars(&cvars.0);
+        input_settings.sync_from_cvars(&cvars.0);
+        sync_hud_from_cvars(&mut hud, &cvars.0);
+    }
+
+    draft.hud_editor_available = hud_layout.is_some()
+        && screen
+            .as_deref()
+            .is_some_and(|s| *s.get() == UiScreen::InGame);
+    if let Some(layout) = hud_layout.as_deref() {
+        refresh_hud_profiles(&mut draft.hud_profiles, layout);
+    }
+
+    let Ok(ctx) = contexts.ctx_mut() else {
+        return;
+    };
+
+    let viewport = ctx.content_rect().size();
+    let win_w = (viewport.x - 24.0).min((viewport.x * 0.88).clamp(640.0, 860.0));
+    let win_h = (viewport.y - 116.0).clamp(420.0, 600.0);
+    let esc_pressed = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+    let mut close_requested = escape_closes_options(&mut draft, esc_pressed);
+
+    // Always use a dark, high-contrast tactical panel backdrop so text never washes out
+    // over the bright main-menu Wolfenstein emblem.
+    let options_frame =
+        et_ingame_frame().fill(egui::Color32::from_rgba_premultiplied(12, 15, 13, 240));
+
+    egui::Window::new("OPTIONS")
+        .id(egui::Id::new("etgold_options_window"))
+        .title_bar(false)
+        .frame(options_frame)
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+        .collapsible(false)
+        .resizable(false)
+        .fixed_size(egui::vec2(win_w, win_h))
+        .show(ctx, |ui| {
+            let inner_w = ui.available_width().max(400.0);
+            ui.set_min_width(inner_w);
+            ui.set_max_width(inner_w);
+
+            let breadcrumb = draft.active_tab.breadcrumb();
+            et_titlebar(ui, "OPTIONS", |ui| {
+                if et_cancel_button(ui, "X", egui::vec2(24.0, 18.0)).clicked() {
+                    close_requested = true;
+                }
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new(breadcrumb)
+                        .monospace()
+                        .size(11.0)
+                        .strong()
+                        .color(egui_colors::ET_TEXT_HOVER),
+                );
+            });
+            ui.add_space(6.0);
+
+            let footer_h = 34.0;
+            let body_h = (ui.available_height() - footer_h).max(200.0);
+            let sidebar_w = 176.0;
+            let col_gap = 6.0;
+            let content_w = (inner_w - sidebar_w - col_gap).max(240.0);
+            let default_spacing_x = ui.spacing().item_spacing.x;
+
+            ui.allocate_ui_with_layout(
+                egui::vec2(inner_w, body_h),
+                egui::Layout::left_to_right(egui::Align::Min),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    // Left grouped category navigation sidebar.
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(sidebar_w, body_h),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.x = default_spacing_x;
+                            ui.set_min_width(sidebar_w);
+                            ui.set_max_width(sidebar_w);
+                            render_category_sidebar(ui, &mut draft, &cvars.0);
+                        },
+                    );
+                    ui.add_space(col_gap);
+
+                    // Right content area (scrollable, strictly bounded to `content_w` so no page
+                    // can widen the window past the top titlebar).
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(content_w, body_h),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.x = default_spacing_x;
+                            ui.set_min_width(content_w);
+                            ui.set_max_width(content_w);
+                            egui::ScrollArea::vertical()
+                                .id_salt("etgold_options_content_scroll")
+                                .max_width(content_w)
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    let page_w = ui.available_width().min(content_w).max(200.0);
+                                    ui.set_min_width(page_w);
+                                    ui.set_max_width(page_w);
+                                    let default_telemetry = GamepadTelemetry::default();
+                                    let telemetry_ref =
+                                        telemetry.as_deref().unwrap_or(&default_telemetry);
+                                    let default_diag = VisualLabDiagnostics::default();
+                                    let diag_ref =
+                                        visual_lab_diag.as_deref().unwrap_or(&default_diag);
+                                    let active_preset = render_settings
+                                        .as_deref()
+                                        .map_or(VisualPreset::EtGold, |s| s.preset);
+                                    let cvar_gen_before = cvars.0.generation();
+                                    render_active_settings_page(
+                                        ui,
+                                        &mut draft,
+                                        &mut cvars.bypass_change_detection().0,
+                                        &mut input_settings,
+                                        &mut binds,
+                                        &mut hud,
+                                        &mut preset_writer,
+                                        video.as_deref_mut(),
+                                        telemetry_ref,
+                                        rumble_queue.as_deref_mut(),
+                                        diag_ref,
+                                        active_preset,
+                                        hardware_profile.as_deref(),
+                                        render_settings.as_mut(),
+                                        time.elapsed_secs_f64(),
+                                        &monitors,
+                                    );
+                                    if cvars.0.generation() != cvar_gen_before {
+                                        cvars.set_changed();
+                                    }
+                                    if draft.active_tab == SettingsTab::Graphics {
+                                        ui.add_space(6.0);
+                                        let session = session.as_deref();
+                                        let vfs = session.and_then(|s| s.vfs.as_deref());
+                                        let home = vfs
+                                            .map(|vfs| vfs.config().home_path.as_path())
+                                            .filter(|path| !path.as_os_str().is_empty());
+                                        let can_manage = screen.as_deref().is_some_and(|screen| {
+                                            hd_textures::can_manage(*screen.get(), session)
+                                        });
+                                        hd_textures::render_options(
+                                            ui,
+                                            &mut hd_textures,
+                                            home,
+                                            vfs,
+                                            can_manage,
+                                        );
+                                    }
+                                });
+                        },
+                    );
+                },
+            );
+
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if et_cancel_button(ui, "BACK", egui::vec2(104.0, 24.0)).clicked() {
+                    close_requested = true;
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        egui::RichText::new("Changes save automatically")
+                            .size(11.0)
+                            .color(egui_colors::TEXT_MUTED),
+                    );
+                });
+            });
+        });
+
+    if std::mem::take(&mut draft.open_hud_editor)
+        && draft.hud_editor_available
+        && let Some(layout) = hud_layout.as_deref_mut()
+    {
+        // Same effect as the `edithud` console command; Options closes so the editor is usable.
+        layout.editing = true;
+        close_requested = true;
+    }
+
+    if close_requested {
+        overlays.show_settings = false;
+        draft.listening_for_command = None;
+        draft.controller.cancel_listening();
+        *was_open = false;
+    }
+}
+
+pub(super) fn render_category_sidebar(
+    ui: &mut egui::Ui,
+    draft: &mut SettingsDraft,
+    cvars: &CvarRegistry,
+) {
+    let active_cat = draft.active_tab.category();
+    et_subwindow(ui, "CATEGORIES", |ui| {
+        let full_w = ui.available_width().max(120.0);
+        let sub_w = (full_w - 14.0).max(100.0);
+        for cat in [
+            SettingsCategory::Game,
+            SettingsCategory::ViewHud,
+            SettingsCategory::Controls,
+            SettingsCategory::System,
+            SettingsCategory::ImportConfig,
+        ] {
+            let selected = active_cat == cat;
+            if et_tab_button(ui, cat.label(), selected, egui::vec2(full_w, 24.0)).clicked() {
+                let target = cat.default_tab(draft.last_system_tab, draft.last_controls_tab);
+                switch_tab(draft, target, cvars);
+            }
+            if cat == SettingsCategory::Controls && active_cat == SettingsCategory::Controls {
+                ui.add_space(2.0);
+                for sub in SettingsTab::CONTROLS_TABS {
+                    ui.horizontal(|ui| {
+                        ui.add_space(12.0);
+                        let sub_active = draft.active_tab == sub;
+                        if et_tab_button(ui, sub.label(), sub_active, egui::vec2(sub_w, 20.0))
+                            .clicked()
+                        {
+                            switch_tab(draft, sub, cvars);
+                        }
+                    });
+                }
+                ui.add_space(2.0);
+            }
+            if cat == SettingsCategory::System && active_cat == SettingsCategory::System {
+                ui.add_space(2.0);
+                for sub in SettingsTab::SYSTEM_TABS {
+                    ui.horizontal(|ui| {
+                        ui.add_space(12.0);
+                        let sub_active = draft.active_tab == sub;
+                        if et_tab_button(ui, sub.label(), sub_active, egui::vec2(sub_w, 20.0))
+                            .clicked()
+                        {
+                            switch_tab(draft, sub, cvars);
+                        }
+                    });
+                }
+                ui.add_space(2.0);
+            }
+            ui.add_space(2.0);
+        }
+    });
+}
+
+pub(super) fn switch_tab(draft: &mut SettingsDraft, tab: SettingsTab, cvars: &CvarRegistry) {
+    draft.active_tab = tab;
+    draft.listening_for_command = None;
+    draft.controller.cancel_listening();
+    if tab.category() == SettingsCategory::System {
+        draft.last_system_tab = tab;
+    } else if tab.category() == SettingsCategory::Controls {
+        draft.last_controls_tab = tab;
+    }
+    if tab == SettingsTab::Display {
+        draft.display = None;
+    } else if tab == SettingsTab::Audio && draft.available_audio_devices.is_empty() {
+        draft.refresh_audio_devices();
+    }
+    draft.sync_from_cvars(cvars);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_active_settings_page(
+    ui: &mut egui::Ui,
+    draft: &mut SettingsDraft,
+    cvars: &mut CvarRegistry,
+    input_settings: &mut InputSettings,
+    binds: &mut KeyBindTable,
+    hud: &mut HudViewModel,
+    preset_writer: &mut MessageWriter<GraphicsPresetChangedEvent>,
+    video: Option<&mut VideoState>,
+    telemetry: &GamepadTelemetry,
+    rumble_queue: Option<&mut ControllerRumbleQueue>,
+    visual_lab_diag: &VisualLabDiagnostics,
+    active_preset: VisualPreset,
+    hardware_profile: Option<&HardwareProfileState>,
+    render_settings: Option<&mut ResMut<'_, RenderSettings>>,
+    now: f64,
+    monitors: &Query<(
+        Entity,
+        &bevy::window::Monitor,
+        Has<bevy::window::PrimaryMonitor>,
+    )>,
+) {
+    match draft.active_tab {
+        SettingsTab::Display => {
+            let monitor_names = monitor_names(monitors);
+            render_display_tab(ui, draft, cvars, video, now, &monitor_names);
+        }
+        SettingsTab::Network => render_network_tab(ui, cvars),
+        SettingsTab::Game => render_game_tab(ui, draft, cvars),
+        SettingsTab::Downloads => render_downloads_tab(ui, cvars),
+        SettingsTab::Screenshots => render_screenshots_tab(ui, cvars),
+        SettingsTab::Console => render_console_tab(ui, cvars),
+        SettingsTab::Graphics => render_graphics_tab(
+            ui,
+            draft,
+            cvars,
+            preset_writer,
+            hardware_profile,
+            render_settings,
+        ),
+        SettingsTab::VisualLab => {
+            visual_lab::render_visual_lab_tab(ui, cvars, visual_lab_diag, active_preset);
+        }
+        SettingsTab::Audio => render_audio_tab(ui, draft, cvars),
+        SettingsTab::Controls => render_controls_tab(ui, draft, input_settings, binds, cvars),
+        SettingsTab::Controller => controller_ui::render_controller_tab(
+            ui,
+            &mut draft.controller,
+            input_settings,
+            binds,
+            cvars,
+            telemetry,
+            rumble_queue,
+        ),
+        SettingsTab::Hud => render_hud_tab(ui, draft, hud, cvars),
+        SettingsTab::ConfigImport => {
+            render_import_tab(ui, draft, cvars, binds, input_settings, hud);
+        }
+    }
+}

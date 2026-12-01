@@ -14,6 +14,7 @@ use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
+use super::coords::et_to_bevy_pos;
 use super::image_quality::RenderCvarState;
 use super::models::{Q3ModelAssetCtx, missing_model_placeholder};
 use super::sky::SkyPortalCamera;
@@ -148,8 +149,10 @@ pub fn spawn_missing_model_marker(
         MARKER_WIDTH
     };
     let height = width / MARKER_ASPECT;
-    let transform = Transform::from_translation(local.translation + Vec3::Y * (height * 0.5 + 2.0))
-        .with_scale(Vec3::splat(width));
+    // Lift along ET +Z so the quad's bottom edge sits just above `local`'s origin.
+    let lift = et_to_bevy_pos(glam::Vec3::Z * (height * 0.5 + 2.0));
+    let transform =
+        Transform::from_translation(local.translation + lift).with_scale(Vec3::splat(width));
     commands
         .spawn((
             Name::new("MissingModelMarker"),
@@ -235,7 +238,7 @@ mod tests {
         };
         assert_eq!(at(0, 0), FRAME);
         assert_eq!(at(BORDER + 1, BORDER + 1), BACKGROUND);
-        assert!(px.chunks_exact(4).any(|c| c == INK));
+        assert!(px.as_chunks::<4>().0.contains(&INK));
     }
 
     #[test]

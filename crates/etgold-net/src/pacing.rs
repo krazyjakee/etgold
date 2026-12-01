@@ -50,12 +50,6 @@ pub const MAX_USERCMDS_PER_FRAME: usize = 8;
 const MAX_TICK_CATCHUP_MS: i32 = 200;
 
 impl UserCmdPacing {
-    /// Server time of the last emitted usercmd, if any.
-    #[must_use]
-    pub const fn last_server_time(&self) -> Option<i32> {
-        self.last_server_time
-    }
-
     /// Latches transient button/movement inputs from a skipped render frame so short taps
     /// (e.g. a scroll-wheel `+moveup` jump or single-frame `+attack`) reach the next tick.
     fn latch_skipped(&mut self, cmd: &UserCmd) {
@@ -232,8 +226,7 @@ impl NewUserCmd {
 /// ([`UserCmdPacing`]). Before the first active snapshot the clock is stopped; usercmds still
 /// go out every frame (`cl.serverTime`: the latest snapshot's time or 0,
 /// [`NetClient::usercmd_server_time`]) because the server only puts a primed client into the
-/// world when its first usercmd arrives, and sends ET:Legacy clients no snapshot until then
-/// (#225).
+/// world when its first usercmd arrives, and sends ET:Legacy clients no snapshot until then.
 pub fn create_new_usercmd(
     net: &mut NetClient,
     pacing: &mut UserCmdPacing,

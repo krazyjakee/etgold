@@ -14,6 +14,7 @@ use etgold_bsp::BspMap;
 use crate::render::bsp_loader::PvsCluster;
 use crate::render::coords::bevy_to_et_pos;
 use crate::render::occlusion::WorldViewOcclusion;
+use crate::vfx::effects::{DEFAULT_SPEC, FxSpec, Size, Velocity, build_with_depth};
 use crate::vfx::particle_lighting::{
     LitParticleEmitter, LitParticleKind, PARTICLE_LIGHT_PROP, add_particle_light_property,
     build_particle_light_color_expr,
@@ -186,17 +187,11 @@ pub fn smoke_occludes_sightline<'a>(
         .any(|plume| plume.occludes_segment(start, end))
 }
 
-/// Builds a `bevy_hanabi` [`EffectAsset`] for Covert Ops smoke tailored to `quality`
-/// while preserving [`COVERT_SMOKE_CORE_OPACITY`] and [`COVERT_SMOKE_RADIUS_RATIO`].
-#[must_use]
-pub fn build_covert_smoke_effect(quality: VfxQuality) -> EffectAsset {
-    build_covert_smoke_effect_with_depth(quality, None)
-}
-
-/// [`build_covert_smoke_effect`], optionally with the `#200` scene-depth soft fade. The colour /
-/// size gradients, spawn rate and capacity are shared, so [`COVERT_SMOKE_CORE_OPACITY`] holds for
-/// both variants; the short contact fade (see [`SoftDepthParams::COVERT_SMOKE`]) only softens wall
-/// and floor intersections without thinning the cloud core.
+/// Builds the Covert Ops smoke effect tailored to `quality` while preserving
+/// [`COVERT_SMOKE_CORE_OPACITY`] and [`COVERT_SMOKE_RADIUS_RATIO`], optionally with the `#200`
+/// scene-depth soft fade. The colour / size gradients, spawn rate and capacity are shared, so the
+/// core opacity holds for both variants; the short contact fade (see
+/// [`SoftDepthParams::COVERT_SMOKE`]) only softens wall and floor intersections.
 #[must_use]
 pub fn build_covert_smoke_effect_with_depth(
     quality: VfxQuality,
@@ -329,91 +324,37 @@ pub fn build_covert_smoke_effect_with_depth(
     }
 }
 
-/// Builds a dark billowing smoke column for damaged/destroyed tanks and objectives.
-#[must_use]
-pub fn build_burning_tank_smoke_effect() -> EffectAsset {
-    build_burning_tank_smoke_effect_with_depth(None)
-}
+/// Dark billowing smoke column for damaged / destroyed tanks and objectives.
+const BURNING_TANK_SMOKE: FxSpec = FxSpec {
+    name: "et_burning_tank_smoke",
+    capacity: 192,
+    spawner_rate: Some(16.0),
+    colors: &[
+        (0.0, [0.24, 0.16, 0.10, 0.0]),
+        (0.15, [0.12, 0.11, 0.11, BURNING_TANK_CORE_OPACITY]),
+        (0.75, [0.08, 0.08, 0.09, BURNING_TANK_CORE_OPACITY * 0.65]),
+        (1.0, [0.06, 0.06, 0.07, 0.0]),
+    ],
+    size: Size::Gradient(&[
+        (0.0, [22.0, 22.0, 22.0]),
+        (0.5, [56.0, 56.0, 56.0]),
+        (1.0, [94.0, 94.0, 94.0]),
+    ]),
+    pos_radius: 18.0,
+    velocity: Velocity::Box(Vec3::new(-18.0, 52.0, -18.0), Vec3::new(18.0, 96.0, 18.0)),
+    lifetime: (2.8, 4.5),
+    accel: Vec3::new(14.0, 18.0, 6.0),
+    drag: 0.45,
+    drag_first: true,
+    lit: true,
+    sprite: Some(VfxSpriteKind::SmokePuff),
+    ..DEFAULT_SPEC
+};
 
-/// [`build_burning_tank_smoke_effect`], optionally with the `#200` scene-depth soft fade.
+/// Builds the burning-tank smoke column, optionally with the `#200` scene-depth soft fade.
 #[must_use]
 pub fn build_burning_tank_smoke_effect_with_depth(depth: Option<SoftDepthParams>) -> EffectAsset {
-    let mut color_gradient = Gradient::new();
-    color_gradient.add_key(0.0, Vec4::new(0.24, 0.16, 0.10, 0.0));
-    color_gradient.add_key(0.15, Vec4::new(0.12, 0.11, 0.11, BURNING_TANK_CORE_OPACITY));
-    color_gradient.add_key(
-        0.75,
-        Vec4::new(0.08, 0.08, 0.09, BURNING_TANK_CORE_OPACITY * 0.65),
-    );
-    color_gradient.add_key(1.0, Vec4::new(0.06, 0.06, 0.07, 0.0));
-
-    let mut size_gradient = Gradient::new();
-    size_gradient.add_key(0.0, Vec3::splat(22.0));
-    size_gradient.add_key(0.5, Vec3::splat(56.0));
-    size_gradient.add_key(1.0, Vec3::splat(94.0));
-
-    let writer = ExprWriter::new();
-    let light_prop = add_particle_light_property(&writer);
-    let light_expr = build_particle_light_color_expr(&writer, light_prop, None);
-    let init_pos = SetPositionSphereModifier {
-        center: writer.lit(Vec3::ZERO).expr(),
-        radius: writer.lit(18.0).expr(),
-        dimension: ShapeDimension::Volume,
-    };
-    let init_vel = SetAttributeModifier::new(
-        Attribute::VELOCITY,
-        writer
-            .lit(Vec3::new(-18.0, 52.0, -18.0))
-            .uniform(writer.lit(Vec3::new(18.0, 96.0, 18.0)))
-            .expr(),
-    );
-    let init_age = SetAttributeModifier::new(Attribute::AGE, writer.lit(0.0).expr());
-    let init_lifetime = SetAttributeModifier::new(
-        Attribute::LIFETIME,
-        writer.lit(2.8).uniform(writer.lit(4.5)).expr(),
-    );
-    let init_light = SetAttributeModifier::new(Attribute::HDR_COLOR, light_expr);
-    let update_light = SetAttributeModifier::new(Attribute::HDR_COLOR, light_expr);
-    let update_drag = LinearDragModifier::new(writer.lit(0.45).expr());
-    let update_wind = AccelModifier::new(writer.lit(Vec3::new(14.0, 18.0, 6.0)).expr());
-    let mut module = writer.finish();
-    let depth_fade = depth.map(|d| d.attach(&mut module, false));
-    let sprite_tex = attach_sprite_slot(&mut module, VfxSpriteKind::SmokePuff);
-
-    let asset = EffectAsset::new(192, SpawnerSettings::rate(16.0.into()), module)
-        .with_name(if depth_fade.is_some() {
-            "et_burning_tank_smoke_soft_depth"
-        } else {
-            "et_burning_tank_smoke"
-        })
-        .with_simulation_space(SimulationSpace::Global)
-        .with_simulation_condition(SimulationCondition::WhenVisible)
-        .with_alpha_mode(HanabiAlphaMode::Blend)
-        .init(init_pos)
-        .init(init_vel)
-        .init(init_age)
-        .init(init_lifetime)
-        .init(init_light)
-        .update(update_drag)
-        .update(update_wind)
-        .update(update_light)
-        .render(ColorOverLifetimeModifier {
-            gradient: color_gradient,
-            blend: ColorBlendMode::Modulate,
-            mask: ColorBlendMask::RGBA,
-        })
-        .render(SizeOverLifetimeModifier {
-            gradient: size_gradient,
-            screen_space_size: false,
-        })
-        .render(OrientModifier::new(OrientMode::FaceCameraPosition))
-        .render(sprite_tex)
-        .render(AlphaDiscardModifier);
-    if let Some(fade) = depth_fade {
-        asset.render(fade)
-    } else {
-        asset
-    }
+    build_with_depth(&BURNING_TANK_SMOKE, depth)
 }
 
 /// Conservative [`PvsCluster`] for a smoke plume: the clusters of its center and of probe points
@@ -458,34 +399,9 @@ pub fn smoke_pvs_cluster(
 }
 
 /// Spawns a smoke plume entity using the preset corresponding to `(quality, kind)`, carrying its
-/// precomputed [`PvsCluster`] from spawn so PVS culling never inserts/removes it later.
-#[allow(clippy::too_many_arguments)]
-pub fn spawn_smoke_plume(
-    commands: &mut Commands,
-    presets: &VfxEffectPresets,
-    quality: VfxQuality,
-    pos: Vec3,
-    radius: f32,
-    duration_sec: f32,
-    kind: SmokeKind,
-    pvs: PvsCluster,
-) -> Entity {
-    spawn_smoke_plume_with(
-        commands,
-        presets,
-        quality,
-        pos,
-        radius,
-        duration_sec,
-        kind,
-        pvs,
-        None,
-    )
-}
-
-/// [`spawn_smoke_plume`]; with `depth_material` (`#200` soft particles active) the plume uses the
-/// depth-soft variant of its preset. The [`ActiveSmokePlume`] occlusion radius / core opacity are
-/// identical either way.
+/// precomputed [`PvsCluster`] from spawn so PVS culling never inserts/removes it later. With
+/// `depth_material` (`#200` soft particles active) the plume uses the depth-soft variant of its
+/// preset; the [`ActiveSmokePlume`] occlusion radius / core opacity are identical either way.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_smoke_plume_with(
     commands: &mut Commands,

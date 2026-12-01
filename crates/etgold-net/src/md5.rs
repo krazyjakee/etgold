@@ -209,14 +209,6 @@ impl Md5 {
     }
 }
 
-/// Lowercase hex MD5 of `data`.
-#[must_use]
-pub fn md5_hex(data: &[u8]) -> String {
-    let mut h = Md5::new();
-    h.update(data);
-    to_hex_lower(&h.finalize())
-}
-
 /// Lowercase hex encoding of `bytes`.
 #[must_use]
 pub fn to_hex_lower(bytes: &[u8]) -> String {
@@ -232,6 +224,12 @@ pub fn to_hex_lower(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn md5_hex(data: &[u8]) -> String {
+        let mut h = Md5::new();
+        h.update(data);
+        to_hex_lower(&h.finalize())
+    }
 
     #[test]
     fn rfc1321_test_vectors() {

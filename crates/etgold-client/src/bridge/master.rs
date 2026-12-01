@@ -93,15 +93,6 @@ impl MasterRefresh {
             }
         }
     }
-
-    /// Whether a refresh is in progress.
-    #[must_use]
-    pub fn is_running(&self) -> bool {
-        self.service
-            .as_ref()
-            .and_then(|m| m.lock().ok().map(|s| s.is_refreshing()))
-            .unwrap_or(false)
-    }
 }
 
 /// Builds a row from a browser server that has answered `getinfo`.

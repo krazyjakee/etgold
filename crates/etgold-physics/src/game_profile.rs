@@ -264,7 +264,7 @@ mod tests {
     #[test]
     fn etmain_weapon_numbers_skip_tripmine_and_lockpick() {
         let e = GameProfile::Etmain;
-        // Issue #227 table: vanilla -> ET:Legacy.
+        // Vanilla -> ET:Legacy weapon numbers.
         for (vanilla, legacy) in [
             (28, 28), // WP_SATCHEL_DET
             (30, 29), // WP_SMOKE_BOMB
@@ -379,7 +379,7 @@ mod tests {
     #[test]
     fn etmain_stats_and_powerups_map_to_legacy_slots() {
         let e = GameProfile::Etmain;
-        // Issue #228: STAT_PLAYER_CLASS 5 -> 4, STAT_XP 8 -> 5, STAT_MAX_HEALTH 4 -> 3.
+        // STAT_PLAYER_CLASS 5 -> 4, STAT_XP 8 -> 5, STAT_MAX_HEALTH 4 -> 3.
         assert_eq!(e.stat_index_from_wire(5), Some(4));
         assert_eq!(e.stat_index_from_wire(8), Some(5));
         assert_eq!(e.stat_index_from_wire(4), Some(3));

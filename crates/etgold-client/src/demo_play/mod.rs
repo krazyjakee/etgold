@@ -30,9 +30,10 @@ use crate::render::{
 };
 use crate::ui::{ConsoleState, CvarStore, UiScreen};
 
-pub use player::{DemoClock, DemoPhase, DemoPlayback, EffectStamp, clamp_timescale};
+pub use player::{DemoPhase, DemoPlayback, clamp_timescale};
 pub use ui::DemoUiState;
-pub use video::{AudioTap, CaptureTapNode, FrameStepper, VideoCapture, wav_header};
+pub use video::VideoCapture;
+use video::{AudioTap, CaptureTapNode};
 
 /// Commands owned by this module (`cl_demo.c`, `cl_main.c`, `cg_consolecmds.c`).
 pub const DEMO_COMMANDS: &[(&str, &str)] = &[
@@ -686,16 +687,15 @@ fn demo_command_system(
     }
 }
 
-/// Where `demo <name>` looks in the homepath.
-#[must_use]
-pub fn home_demo_path(cvars: &CvarRegistry, name: &str) -> Option<std::path::PathBuf> {
-    let rel = demo_relative_path(bare_demo_name(name)).ok()?;
-    home_game_dir(cvars).map(|d| d.join(rel))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Where `demo <name>` looks in the homepath.
+    fn home_demo_path(cvars: &CvarRegistry, name: &str) -> Option<std::path::PathBuf> {
+        let rel = demo_relative_path(bare_demo_name(name)).ok()?;
+        home_game_dir(cvars).map(|d| d.join(rel))
+    }
 
     #[test]
     fn time_arguments() {

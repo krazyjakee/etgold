@@ -10,7 +10,7 @@ use etgold_cgame::{GameStateKind, PlayerInfo, Team as CgTeam};
 use tracing::{info, warn};
 
 use crate::bridge::{ClientGameSession, net_loop::LiveFrame};
-use crate::render::{self, FreeCamController, LoadedMapAssets, VisualPreset};
+use crate::render::{self, FreeCamController, LoadedMapAssets};
 use crate::screenshot::{BenchmarkRecorder, LogoLayoutMeta, ScreenshotMeta, ScreenshotScreen};
 use crate::ui::debriefing::{DebriefingState, KillStats, MapVoteEntry};
 use crate::ui::ingame_menu::{IngameMenuState, IngamePage};
@@ -242,7 +242,6 @@ fn populate_sample_hud(hud: &mut HudViewModel) {
     hud.reinforce_secs = 14;
     hud.round_time_secs = 412;
     hud.round_limit_secs = 1800;
-    hud.objective_summary = "Defend the Old City Wall & Anti-Tank Guns".to_owned();
     hud.feedback.playing = true;
     hud.feedback.free_spectating = false;
     hud.feedback.time_limit_ms = 1_800_000;
@@ -781,7 +780,7 @@ fn benchmark_frames_system(
 
     let delta_ms = time.delta_secs_f64() * 1000.0;
     if let Some(summary) = bench.recorder.record_frame(delta_ms) {
-        let preset = preset_label(launch.preset);
+        let preset = launch.preset.cvar_value();
         let map = loaded.map_name.as_deref().or(launch.map.as_deref());
         let demo = launch.console_lines.iter().find_map(|l| {
             let trimmed = l.trim_start();
@@ -864,8 +863,4 @@ fn benchmark_frames_system(
         }
         exit_writer.write(AppExit::Success);
     }
-}
-
-fn preset_label(preset: VisualPreset) -> &'static str {
-    preset.cvar_value()
 }

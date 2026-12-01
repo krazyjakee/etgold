@@ -1,4 +1,4 @@
-//! 3D HUD character face portrait (`CG_DrawHead`, #317): renders the local player's animated
+//! 3D HUD character face portrait (`CG_DrawHead`): renders the local player's animated
 //! `.char` `hudhead.md3` + skin + head accessories (`md3_hat`, `md3_rank`, etc.) into a small
 //! offscreen render target displayed inside [`crate::ui::hud::HudPortraitFrame`].
 //!
@@ -28,7 +28,7 @@ use crate::render::{
     Q3MaterialAnimations, Q3ModelAssetCtx, RenderSettings, TextureCache, et_to_bevy_pos,
     tag_pose_to_bevy,
 };
-use crate::ui::hud::{HudHeadPortraitImage, HudPortraitClassFallback};
+use crate::ui::hud::{HudHeadPortraitImage, HudPortraitClassFallback, visible_if};
 use crate::ui::state::{HudViewModel, PlayerClass, Team, UiScreen};
 
 /// Render layer dedicated to the HUD 3D head camera, light, and head rig (unused elsewhere).
@@ -655,11 +655,7 @@ pub fn sync_hud_head_portrait_node_system(
             vis.set_if_neq(Visibility::Hidden);
         }
     }
-    let fallback_vis = if head_visible {
-        Visibility::Hidden
-    } else {
-        Visibility::Inherited
-    };
+    let fallback_vis = visible_if(!head_visible);
     for mut vis in &mut fallbacks {
         vis.set_if_neq(fallback_vis);
     }
@@ -678,7 +674,7 @@ pub fn sync_hud_head_portrait_node_system(
     }
 }
 
-/// Bevy plugin for the 3D HUD character head portrait (#317).
+/// Bevy plugin for the 3D HUD character head portrait.
 pub struct HudHeadPlugin;
 
 impl Plugin for HudHeadPlugin {

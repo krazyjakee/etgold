@@ -1,4 +1,5 @@
 use crate::netchan::NetSource;
+use crate::oob::build_oob_print;
 use crate::protocol::SvcOp;
 
 use super::super::*;
@@ -19,7 +20,7 @@ fn unconfirmed_challenge_response_from_unexpected_address_does_not_redirect() {
     assert_eq!(client.state(), ConnectionState::Challenging);
     assert_eq!(client.server_addr(), Some(server.local_addr()));
     assert_eq!(client.challenge(), 0);
-    // Not a silent hang (#245): the connecting screen can tell why.
+    // Not a silent hang: the connecting screen can tell why.
     assert_eq!(
         client.server_message(),
         Some("challenge from unexpected address 10.6.6.6:27960")
@@ -50,7 +51,7 @@ fn unconfirmed_challenge_response_from_unexpected_address_does_not_redirect() {
 
 #[test]
 fn challenge_handoff_follows_an_address_that_echoes_the_nonce() {
-    // A multi-homed server dialled on one IP answers from another (#245).
+    // A multi-homed server dialled on one IP answers from another.
     let dialled = loopback_server();
     let handoff = loopback_server();
     let mut client = loopback_client(NetClientConfig::default());

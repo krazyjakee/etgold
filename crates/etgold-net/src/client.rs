@@ -1,51 +1,44 @@
 //! High-level Protocol 84 / ET:Legacy `NetClient` state machine, reliable command queue, and
 //! redundant `clc_move` / `usercmd_t` packet builder (`client/cl_main.c`, `client/cl_input.c`).
 //!
-//! Connection lifecycle (issue #51): `getchallenge` → `getinfo <challenge>` (user agent →
+//! Connection lifecycle: `getchallenge` → `getinfo <challenge>` (user agent →
 //! [`ProtocolProfile`] auto-detection) → `connect`, `cl_timeout`, Connection Interrupted, OOB
 //! `disconnect` anti-spoof, `[err_*]` / `et://` prints, `reconnect`, `rcon`, `serverstatus`,
-//! `ping`, `echo`. Server clock sync (issue #50) lives in [`ServerClock`].
+//! `ping`, `echo`. Server clock sync lives in [`ServerClock`].
 
 use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::path::Path;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use etgold_cvar::{CmdArgs, CvarRegistry, InfoString};
-use etgold_vfs::{PureState, Vfs};
+use etgold_cvar::{CvarRegistry, InfoString};
+use etgold_vfs::Vfs;
 use serde::{Deserialize, Serialize};
-use tracing::{debug, trace, warn};
+use tracing::{debug, warn};
 
-use crate::address::{AddressFamily, ServerTarget, resolve_server_address, unspecified_bind_for};
+use crate::address::{AddressFamily, ServerTarget, unspecified_bind_for};
 use crate::agent::UserAgent;
-use crate::clock::{
-    ClockFrame, SNAPFLAG_NOT_ACTIVE, SNAPFLAG_RATE_DELAYED, ServerClock, ServerClockConfig,
-};
+use crate::clock::{ClockFrame, ServerClock, ServerClockConfig};
 use crate::cvars::random_qport;
 use crate::demo::{DemoRecorder, DemoStatus};
 use crate::error::NetError;
-use crate::msg::{MAX_MSGLEN, MsgReader, MsgWriter, msg_hash_key};
-use crate::netchan::{
-    MAX_PACKETLEN, Netchan, netchan_decode_from_header, netchan_encode_from_header,
-};
-use crate::netsim::{PacketSimulator, SimVerdict};
-use crate::oob::{
-    ChallengeResponse, OobPacket, ServerInfo, ServerPrint, ServerStatus, build_connect_packet,
-    build_getchallenge, build_getinfo, build_getservers_84, build_getstatus, build_oob_print,
-    build_rcon, is_oob_packet, parse_getservers_response, parse_info_response, parse_oob_packet,
-    parse_status_response,
-};
+use crate::msg::{MAX_MSGLEN, MsgWriter};
+use crate::netchan::{MAX_PACKETLEN, Netchan};
+use crate::netsim::PacketSimulator;
+use crate::oob::{ChallengeResponse, OobPacket};
 use crate::protocol::{
-    CMD_BACKUP, CMD_MASK, ClcOp, MAX_PACKET_USERCMDS, MAX_RELIABLE_COMMANDS, PACKET_BACKUP,
-    PACKET_MASK, PROTOCOL_VERSION, ProtocolProfile, UserCmd, write_delta_usercmd_key,
+    CMD_BACKUP, CMD_MASK, MAX_RELIABLE_COMMANDS, PACKET_BACKUP, ProtocolProfile, UserCmd,
 };
-use crate::server_cmd::{ServerCommandAction, ServerCommandFilter};
-use crate::snapshot::{
-    DownloadMessage, Gamestate, SharedServerEvent, Snapshot, SnapshotHistory,
-    parse_server_message_shared,
-};
+use crate::server_cmd::ServerCommandFilter;
+use crate::snapshot::{DownloadMessage, Gamestate, Snapshot, SnapshotHistory};
 use crate::transport::{UdpTransport, UdpTransportConfig};
+
+mod handshake;
+mod incoming;
+mod packet;
+mod query;
+#[cfg(test)]
+mod tests;
 
 /// Default handshake retransmit interval matching id Tech 3 `RETRANSMIT_TIMEOUT` (3 seconds).
 pub const DEFAULT_RETRANSMIT_INTERVAL: Duration = Duration::from_secs(3);
@@ -68,7 +61,6 @@ pub const SNAPSHOT_STATS_CAPACITY: usize = 128;
 pub const UNKNOWN_PING: i32 = 999;
 /// Outstanding `ping` / `serverstatus` requests are forgotten after this long.
 pub const QUERY_TIMEOUT: Duration = Duration::from_secs(10);
-const MAX_PENDING_QUERIES: usize = 32;
 /// Upper bound on datagrams drained per [`NetClient::poll`] so a UDP flood cannot starve the
 /// caller's frame (matches the `BrowserService::poll` budget).
 pub const MAX_DATAGRAMS_PER_POLL: usize = 1024;
@@ -254,8 +246,7 @@ pub enum ClientEvent {
     Disconnected(Option<String>),
 }
 
-/// `challengeResponse` from an address other than the dialled one, awaiting confirmation
-/// (#245).
+/// `challengeResponse` from an address other than the dialled one, awaiting confirmation.
 #[derive(Debug, Clone)]
 struct PendingHandoff {
     /// Address that answered instead of the dialled server.
@@ -290,8 +281,6 @@ pub struct NetClient {
     server_message: Option<String>,
     /// Waiting for the handshake `infoResponse` (`CA_CHALLENGING_INFO`).
     awaiting_info: bool,
-    /// Server engine identified during the handshake (`clc.agent`).
-    server_agent: Option<UserAgent>,
     /// Consecutive frames past `cl_timeout` (`cl.timeoutcount`).
     timeout_count: u32,
     /// Target of the last `rcon` command (`rcon_address`).
@@ -315,7 +304,7 @@ pub struct NetClient {
     /// Sequence number of the last reliable server command received.
     server_command_sequence: i32,
     /// Ring buffer of received server commands (`MAX_RELIABLE_COMMANDS = 256`), as the raw
-    /// bytes the server keys `MSG_HashKey` / `SV_Netchan_Decode` on (#229).
+    /// bytes the server keys `MSG_HashKey` / `SV_Netchan_Decode` on.
     server_commands: Vec<Vec<u8>>,
     /// Engine-side server command handling (`bcs` reassembly, lost command detection).
     server_command_filter: ServerCommandFilter,
@@ -372,7 +361,6 @@ impl NetClient {
             server_name: None,
             server_message: None,
             awaiting_info: false,
-            server_agent: None,
             timeout_count: 0,
             rcon_addr: None,
             pending_queries: Vec::new(),
@@ -449,12 +437,6 @@ impl NetClient {
         self.server_message.as_deref()
     }
 
-    /// Server engine identified by the `getinfo` handshake step, if any.
-    #[must_use]
-    pub fn server_agent(&self) -> Option<&UserAgent> {
-        self.server_agent.as_ref()
-    }
-
     /// `true` while still waiting for the handshake `infoResponse` (`CA_CHALLENGING_INFO`).
     #[must_use]
     pub fn awaiting_server_info(&self) -> bool {
@@ -517,34 +499,10 @@ impl NetClient {
         self.netchan.as_ref()
     }
 
-    /// Borrow the 32-entry [`SnapshotHistory`].
-    #[must_use]
-    pub fn snapshot_history(&self) -> &SnapshotHistory {
-        &self.snapshot_history
-    }
-
     /// Borrow the latest received [`Gamestate`], if any.
     #[must_use]
     pub fn gamestate(&self) -> Option<&Gamestate> {
         self.latest_gamestate.as_ref()
-    }
-
-    /// Borrow the latest valid [`Snapshot`], if any.
-    #[must_use]
-    pub fn latest_snapshot(&self) -> Option<&Snapshot> {
-        self.snapshot_history.latest()
-    }
-
-    /// Time elapsed since the last packet was received from the server.
-    #[must_use]
-    pub fn time_since_last_recv(&self) -> Duration {
-        self.last_packet_recv.elapsed()
-    }
-
-    /// Time elapsed since the last packet was sent to the server.
-    #[must_use]
-    pub fn time_since_last_send(&self) -> Duration {
-        self.last_packet_sent.elapsed()
     }
 
     /// Milliseconds elapsed since the last packet was sent, using the caller's integer-ms
@@ -573,11 +531,6 @@ impl NetClient {
         self.snapshot_stats.back()
     }
 
-    /// Recent per-snapshot statistics, oldest first (up to [`SNAPSHOT_STATS_CAPACITY`]).
-    pub fn snapshot_stats(&self) -> impl Iterator<Item = &SnapshotStats> {
-        self.snapshot_stats.iter()
-    }
-
     /// Remove and return all buffered per-snapshot statistics (lagometer feed).
     pub fn drain_snapshot_stats(&mut self) -> Vec<SnapshotStats> {
         self.snapshot_stats.drain(..).collect()
@@ -587,11 +540,6 @@ impl NetClient {
     #[must_use]
     pub fn clock(&self) -> &ServerClock {
         &self.clock
-    }
-
-    /// Mutable server clock (e.g. [`ServerClock::set_cgame_flags`] for `SHOWGAMEVIEW`).
-    pub fn clock_mut(&mut self) -> &mut ServerClock {
-        &mut self.clock
     }
 
     /// Per-frame server time update (`CL_SetCGameTime`). Call once per frame after [`Self::poll`]
@@ -677,7 +625,7 @@ impl NetClient {
     /// Disconnect from the current server (`CL_Disconnect`), sending a reliable `"disconnect"`
     /// command if connected. The session is reset right after, so the command is never
     /// retransmitted: like ET, the packet goes out [`DISCONNECT_PACKET_COUNT`] times in case one
-    /// is dropped, or the server keeps a ghost in the slot until `sv_timeout` (#234).
+    /// is dropped, or the server keeps a ghost in the slot until `sv_timeout`.
     pub fn disconnect(&mut self) -> Result<(), NetError> {
         if self.state >= ConnectionState::Connected {
             let _ = self.queue_reliable_command("disconnect");
@@ -689,80 +637,6 @@ impl NetClient {
         }
         self.reset_session();
         Ok(())
-    }
-
-    /// `rcon <command>` (`CL_Rcon_f`): send to the connected server, or to `rcon_address`
-    /// (`rconAddress`) when not connected. Replies arrive as [`ClientEvent::Print`].
-    pub fn send_rcon(
-        &mut self,
-        password: &str,
-        command: &str,
-        rcon_address: &str,
-    ) -> Result<SocketAddr, NetError> {
-        if password.is_empty() {
-            return Err(NetError::Command(
-                "You must set 'rconPassword' before issuing a rcon command".to_owned(),
-            ));
-        }
-        let to = match self.server_addr {
-            Some(addr) if self.state >= ConnectionState::Connected => addr,
-            _ => {
-                if rcon_address.trim().is_empty() {
-                    return Err(NetError::Command(
-                        "You must either be connected, or set the 'rconAddress' cvar to issue rcon commands"
-                            .to_owned(),
-                    ));
-                }
-                let addr = resolve_server_address(rcon_address, AddressFamily::Any)?;
-                self.ensure_socket_family(addr)?;
-                addr
-            }
-        };
-        self.rcon_addr = Some(to);
-        self.send_raw(&build_rcon(password, command), to)?;
-        Ok(to)
-    }
-
-    /// `serverstatus [-4|-6] [server]` (`CL_ServerStatus_f`): send `getstatus` to `target` or, if
-    /// `None`, to the active server. The reply arrives as `ClientEvent::Oob(StatusResponse)` with
-    /// its ping; format it with [`ServerStatus::to_console_text`].
-    pub fn send_server_status(
-        &mut self,
-        target: Option<&str>,
-        family: AddressFamily,
-    ) -> Result<SocketAddr, NetError> {
-        let to = match target {
-            Some(t) => {
-                let addr = resolve_server_address(t, family)?;
-                self.ensure_socket_family(addr)?;
-                addr
-            }
-            None => match self.server_addr {
-                Some(addr) if self.state == ConnectionState::Active => addr,
-                _ => {
-                    return Err(NetError::Command(
-                        "Not connected to a server.\nusage: serverstatus [-4|-6] server".to_owned(),
-                    ));
-                }
-            },
-        };
-        self.send_raw(&build_getstatus(None), to)?;
-        self.track_query(to);
-        Ok(to)
-    }
-
-    /// `ping [-4|-6] <server>` (`CL_Ping_f`): send `getinfo xxx`. The reply arrives as
-    /// `ClientEvent::Oob(InfoResponse)` whose `ping_ms` is the measured round trip.
-    pub fn send_ping(
-        &mut self,
-        target: &str,
-        family: AddressFamily,
-    ) -> Result<SocketAddr, NetError> {
-        let to = resolve_server_address(target, family)?;
-        self.ensure_socket_family(to)?;
-        self.send_raw(&build_getinfo(Some("xxx")), to)?;
-        self.track_query(to);
-        Ok(to)
     }
 
     /// `clientinfo` console output (`CL_Clientinfo_f`).
@@ -799,6 +673,7 @@ impl NetClient {
     }
 
     /// Configure simulated outgoing loss / delay (`cl_packetloss`, `cl_packetdelay`).
+    #[cfg(test)]
     pub fn set_packet_simulation(&mut self, loss_percent: u32, delay: Duration) {
         self.config.packet_loss = loss_percent;
         self.config.packet_delay = delay;
@@ -816,12 +691,6 @@ impl NetClient {
         let idx = (self.reliable_sequence as usize) & (MAX_RELIABLE_COMMANDS - 1);
         self.reliable_commands[idx] = command.into();
         Ok(self.reliable_sequence)
-    }
-
-    /// Queue the `cp <server_id> <pure_checksums>` command computed from a [`PureState`].
-    pub fn send_cp_command(&mut self, pure_state: &PureState) -> Result<i32, NetError> {
-        let cp = pure_state.build_cp_command(self.server_id);
-        self.queue_reliable_command(cp)
     }
 
     /// Queue the `cp <server_id> <pure_checksums>` command computed from a [`Vfs`].
@@ -856,7 +725,7 @@ impl NetClient {
     /// inactive it is the latest snapshot's time (vanilla sends `SNAPFLAG_NOT_ACTIVE`
     /// snapshots), or `0` without one: ET:Legacy sends a primed client no snapshot at all and
     /// only puts it into the world when its first usercmd arrives (`SV_UserMove`), so usercmds
-    /// must flow before the clock starts or the join hangs (#225).
+    /// must flow before the clock starts or the join hangs.
     #[must_use]
     pub fn usercmd_server_time(&self) -> Option<i32> {
         if self.state < ConnectionState::Primed {
@@ -940,198 +809,6 @@ impl NetClient {
         std::mem::take(&mut self.auth_commands)
     }
 
-    /// Saves one parsed server message to the active demo. While waiting for the first
-    /// uncompressed snapshot only a new gamestate (map change) is saved: it is a complete
-    /// resync point that supersedes the header's configstrings and baselines.
-    fn record_demo_message_flags(
-        demo_slot: &mut Option<DemoRecorder>,
-        sequence: i32,
-        payload: &[u8],
-        has_uncompressed_snapshot: bool,
-        has_gamestate: bool,
-    ) {
-        let Some(demo) = demo_slot.as_mut() else {
-            return;
-        };
-        if demo.waiting && has_uncompressed_snapshot {
-            demo.waiting = false;
-        }
-        if demo.waiting && !has_gamestate {
-            return;
-        }
-        if let Err(err) = demo.writer.write_message(sequence, payload) {
-            warn!(%err, path = %demo.path.display(), "demo write failed; recording stopped");
-            *demo_slot = None;
-        }
-    }
-
-    #[cfg(test)]
-    fn record_demo_message(
-        &mut self,
-        sequence: i32,
-        payload: &[u8],
-        events: &[crate::snapshot::ServerEvent],
-    ) {
-        let has_uncompressed_snapshot = events.iter().any(|ev| {
-            matches!(
-                ev,
-                crate::snapshot::ServerEvent::Snapshot(snap) if snap.delta_num <= 0
-            )
-        });
-        let has_gamestate = events
-            .iter()
-            .any(|ev| matches!(ev, crate::snapshot::ServerEvent::Gamestate(_)));
-        Self::record_demo_message_flags(
-            &mut self.demo,
-            sequence,
-            payload,
-            has_uncompressed_snapshot,
-            has_gamestate,
-        );
-    }
-
-    /// Build and XOR-scramble a client message payload directly inside `self.tx_writer`.
-    fn build_client_packet_in_scratch(&mut self, force_no_delta: bool) -> Result<(), NetError> {
-        let outgoing_sequence = self
-            .netchan
-            .as_ref()
-            .ok_or(NetError::InvalidState("netchan not initialized"))?
-            .outgoing_sequence;
-
-        let writer = &mut self.tx_writer;
-        writer.reset();
-        writer.set_bitstream();
-        writer.set_strip_high_ascii(self.config.profile.strip_high_ascii());
-
-        // Fixed 3-long header (bytes 0..12 remain unscrambled per CL_ENCODE_START = 12).
-        writer.write_long(self.server_id)?;
-        writer.write_long(self.server_message_sequence)?;
-        writer.write_long(self.server_command_sequence)?;
-
-        // Write all unacknowledged reliable client commands.
-        // Widen to i64 so `reliable_acknowledge == i32::MAX` can neither overflow nor wrap.
-        let first_unacked = i64::from(self.reliable_acknowledge) + 1;
-        for seq in first_unacked..=i64::from(self.reliable_sequence) {
-            let seq = seq as i32;
-            let cmd = &self.reliable_commands[(seq as usize) & (MAX_RELIABLE_COMMANDS - 1)];
-            writer.write_byte(ClcOp::ClientCommand as u8)?;
-            writer.write_long(seq)?;
-            writer.write_string(cmd)?;
-        }
-
-        // Bundle redundant usercmds (`cl_packetdup + 1` frames back, up to MAX_PACKET_USERCMDS).
-        let packet_dup = self.config.packet_dup.min(5) as i32;
-        let old_packet_idx = ((outgoing_sequence - 1 - packet_dup) as usize) & PACKET_MASK;
-        let mut count = self.cmd_number - self.out_packets[old_packet_idx].cmd_number;
-        if count > MAX_PACKET_USERCMDS as i32 {
-            count = MAX_PACKET_USERCMDS as i32;
-        }
-
-        if count >= 1 {
-            let demo_waiting = self.demo.as_ref().is_some_and(|d| d.waiting);
-            let need_no_delta = force_no_delta
-                || demo_waiting
-                || self
-                    .snapshot_history
-                    .latest()
-                    .is_none_or(|s| !s.valid || s.message_num != self.server_message_sequence);
-
-            writer.write_byte(if need_no_delta {
-                ClcOp::MoveNoDelta as u8
-            } else {
-                ClcOp::Move as u8
-            })?;
-            writer.write_byte(count as u8)?;
-
-            let last_server_cmd = &self.server_commands
-                [(self.server_command_sequence as usize) & (MAX_RELIABLE_COMMANDS - 1)];
-            let mut key = self.checksum_feed;
-            key ^= self.server_message_sequence;
-            key ^= msg_hash_key(last_server_cmd, 32, self.config.profile.strip_high_ascii());
-
-            let mut prev = UserCmd::default();
-            for i in 0..count {
-                let idx = ((self.cmd_number - count + i + 1) as usize) & CMD_MASK;
-                let cmd = self.usercmds[idx];
-                write_delta_usercmd_key(writer, key, &prev, &cmd)?;
-                prev = cmd;
-            }
-        }
-
-        writer.write_byte(ClcOp::Eof as u8)?;
-
-        // Record outgoing packet metadata before Netchan increments outgoing_sequence. The
-        // server time is always the latest usercmd's, even for reliable-only / keepalive packets
-        // that carry no usercmds, so they cannot match every snapshot with a fake ~0 ms ping.
-        let out_idx = (outgoing_sequence as usize) & PACKET_MASK;
-        self.out_packets[out_idx] = OutPacket {
-            cmd_number: self.cmd_number,
-            server_time: self.usercmds[(self.cmd_number as usize) & CMD_MASK].server_time,
-            sent_at: Some(Instant::now()),
-        };
-
-        // Scramble payload in place starting at byte 12 (`CL_Netchan_Encode`).
-        let server_cmds = &self.server_commands;
-        netchan_encode_from_header(
-            writer.as_bytes_mut(),
-            self.challenge,
-            self.config.profile.strip_high_ascii(),
-            |rel_ack| server_cmds[(rel_ack as usize) & (MAX_RELIABLE_COMMANDS - 1)].as_slice(),
-        )?;
-
-        Ok(())
-    }
-
-    /// Build a complete XOR-encoded client message payload (`CL_WritePacket` + `CL_Netchan_Encode`),
-    /// ready to be framed by [`Netchan::transmit_all`].
-    pub fn build_client_packet(&mut self, force_no_delta: bool) -> Result<Vec<u8>, NetError> {
-        self.build_client_packet_in_scratch(force_no_delta)?;
-        Ok(self.tx_writer.as_bytes().to_vec())
-    }
-
-    /// Build, scramble, frame via Netchan, and transmit a client packet to the server.
-    pub fn send_packet(&mut self, force_no_delta: bool) -> Result<(), NetError> {
-        let server_addr = self
-            .server_addr
-            .ok_or(NetError::InvalidState("not connected to a server"))?;
-        self.build_client_packet_in_scratch(force_no_delta)?;
-        let mut more = {
-            let netchan = self
-                .netchan
-                .as_mut()
-                .ok_or(NetError::InvalidState("netchan not initialized"))?;
-            netchan.transmit_into(self.tx_writer.as_bytes(), &mut self.tx_dgram_buf)?
-        };
-        Self::send_raw_parts(
-            &self.transport,
-            &mut self.net_sim,
-            &self.tx_dgram_buf,
-            server_addr,
-        )?;
-        while more {
-            let emitted = {
-                let netchan = self
-                    .netchan
-                    .as_mut()
-                    .ok_or(NetError::InvalidState("netchan not initialized"))?;
-                netchan.transmit_next_fragment_into(&mut self.tx_dgram_buf)
-            };
-            if !emitted {
-                break;
-            }
-            Self::send_raw_parts(
-                &self.transport,
-                &mut self.net_sim,
-                &self.tx_dgram_buf,
-                server_addr,
-            )?;
-            more = self.netchan.as_ref().is_some_and(|n| n.unsent_fragments);
-        }
-        self.last_packet_sent = Instant::now();
-        self.last_packet_realtime_ms = self.frame_realtime_ms;
-        Ok(())
-    }
-
     /// Poll the non-blocking UDP socket, drive handshake retransmits, `cl_timeout`, delayed
     /// simulated packets and state transitions, and return all decoded [`ClientEvent`]s.
     /// Call once per frame.
@@ -1212,566 +889,12 @@ impl NetClient {
             self.timeout_count = 0;
         }
     }
-    /// Query a master server with `getservers 84 full empty` and wait up to `timeout` for a
-    /// response.
-    pub fn query_master(
-        &self,
-        master_addr: SocketAddr,
-        timeout: Duration,
-    ) -> Result<Vec<SocketAddr>, NetError> {
-        let query = build_getservers_84();
-        self.transport.send_to(&query, master_addr)?;
-        let mut buf = vec![0u8; MAX_MSGLEN];
-        let deadline = Instant::now() + timeout;
-        let mut all_servers = Vec::new();
-        while Instant::now() < deadline {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            let Some((len, _)) = self
-                .transport
-                .recv_with_timeout(&mut buf, remaining.min(Duration::from_millis(50)))?
-            else {
-                if !all_servers.is_empty() {
-                    break;
-                }
-                continue;
-            };
-            if let Ok(mut batch) = parse_getservers_response(&buf[..len]) {
-                all_servers.append(&mut batch);
-            }
-        }
-        Ok(all_servers)
-    }
-
-    /// Send an OOB `getstatus` query to `server_addr` and wait up to `timeout` for a
-    /// [`ServerStatus`] reply.
-    pub fn query_server_status(
-        &self,
-        server_addr: SocketAddr,
-        timeout: Duration,
-    ) -> Result<Option<ServerStatus>, NetError> {
-        let start = Instant::now();
-        self.transport
-            .send_to(&build_getstatus(None), server_addr)?;
-        let mut buf = vec![0u8; MAX_MSGLEN];
-        let deadline = start + timeout;
-        while Instant::now() < deadline {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            let Some((len, from)) = self.transport.recv_with_timeout(&mut buf, remaining)? else {
-                return Ok(None);
-            };
-            if from == server_addr
-                && let Ok(status) =
-                    parse_status_response(&buf[..len], from, start.elapsed().as_millis() as u32)
-            {
-                return Ok(Some(status));
-            }
-        }
-        Ok(None)
-    }
-
-    /// Send an OOB `getinfo` query to `server_addr` and wait up to `timeout` for a [`ServerInfo`]
-    /// reply.
-    pub fn query_server_info(
-        &self,
-        server_addr: SocketAddr,
-        challenge: Option<&str>,
-        timeout: Duration,
-    ) -> Result<Option<ServerInfo>, NetError> {
-        let start = Instant::now();
-        self.transport
-            .send_to(&build_getinfo(challenge), server_addr)?;
-        let mut buf = vec![0u8; MAX_MSGLEN];
-        let deadline = start + timeout;
-        while Instant::now() < deadline {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            let Some((len, from)) = self.transport.recv_with_timeout(&mut buf, remaining)? else {
-                return Ok(None);
-            };
-            if from == server_addr
-                && let Ok(info) =
-                    parse_info_response(&buf[..len], from, start.elapsed().as_millis() as u32)
-            {
-                return Ok(Some(info));
-            }
-        }
-        Ok(None)
-    }
-
-    fn handle_datagram(
-        &mut self,
-        from: SocketAddr,
-        datagram: &[u8],
-        events: &mut Vec<ClientEvent>,
-    ) -> Result<(), NetError> {
-        if is_oob_packet(datagram) {
-            return self.handle_oob(from, datagram, events);
-        }
-
-        if self.state < ConnectionState::Connected {
-            trace!("ignoring sequenced packet while in state {:?}", self.state);
-            return Ok(());
-        }
-
-        if self.server_addr != Some(from) {
-            trace!("ignoring sequenced packet from unexpected peer {from}");
-            return Ok(());
-        }
-
-        let sequence = {
-            let Some(netchan) = self.netchan.as_mut() else {
-                return Ok(());
-            };
-            match netchan.process_into(datagram, &mut self.rx_payload_buf)? {
-                Some(header) => header.sequence,
-                None => return Ok(()),
-            }
-        };
-
-        let strip_high_ascii = self.config.profile.strip_high_ascii();
-        let reliable_cmds = &self.reliable_commands;
-        let _header_rel_ack = netchan_decode_from_header(
-            &mut self.rx_payload_buf,
-            self.challenge,
-            sequence,
-            strip_high_ascii,
-            |rel_ack| reliable_cmds[(rel_ack as usize) & (MAX_RELIABLE_COMMANDS - 1)].as_str(),
-        )?;
-
-        // Only an accepted, in-order, decodable packet proves the server is alive: runts,
-        // duplicates and incomplete fragments must not extend `cl_timeout` or the OOB
-        // `disconnect` anti-spoof window.
-        self.last_packet_recv = Instant::now();
-        self.server_message_sequence = sequence;
-
-        let parsed = {
-            let mut reader = MsgReader::new(&self.rx_payload_buf);
-            parse_server_message_shared(
-                &mut reader,
-                sequence,
-                &mut self.server_command_sequence,
-                &mut self.snapshot_history,
-                self.config.profile,
-            )?
-        };
-
-        // A server can never acknowledge more than we sent; clamping also keeps the
-        // retransmit range in `build_client_packet_in_scratch` bounded.
-        self.reliable_acknowledge = parsed.reliable_acknowledge.min(self.reliable_sequence);
-        let oldest_kept = self
-            .reliable_sequence
-            .saturating_sub(MAX_RELIABLE_COMMANDS as i32);
-        if self.reliable_acknowledge < oldest_kept {
-            self.reliable_acknowledge = self.reliable_sequence;
-        }
-
-        // `CL_PacketEvent` → `CL_WriteDemoMessage` once the message has been parsed.
-        let has_uncompressed_snapshot = parsed
-            .events
-            .iter()
-            .any(|ev| matches!(ev, SharedServerEvent::Snapshot(snap) if snap.delta_num <= 0));
-        let has_gamestate = parsed
-            .events
-            .iter()
-            .any(|ev| matches!(ev, SharedServerEvent::Gamestate(_)));
-        Self::record_demo_message_flags(
-            &mut self.demo,
-            sequence,
-            &self.rx_payload_buf,
-            has_uncompressed_snapshot,
-            has_gamestate,
-        );
-
-        // `parse_server_message_shared` already advanced `self.server_command_sequence` past
-        // every gamestate / server command in this packet; event dispatch must not rewind it.
-        let mut send_cp = false;
-        for ev in parsed.events {
-            match ev {
-                SharedServerEvent::Gamestate(gs) => {
-                    self.server_id = gs.server_id();
-                    self.client_num = gs.client_num;
-                    self.checksum_feed = gs.checksum_feed;
-                    self.server_command_filter.reset(gs.server_command_sequence);
-                    self.latest_gamestate = Some(gs.clone());
-                    // `CL_ClearState`: a new gamestate restarts the client's view of time and
-                    // forgets the previous map's usercmds and outgoing packet history.
-                    self.clock.reset();
-                    self.last_packet_realtime_ms = None;
-                    self.last_snapshot_message_num = None;
-                    for cmd in &mut self.usercmds {
-                        *cmd = UserCmd::default();
-                    }
-                    self.cmd_number = 0;
-                    for pkt in &mut self.out_packets {
-                        *pkt = OutPacket::default();
-                    }
-
-                    debug!(
-                        server_id = self.server_id,
-                        client_num = self.client_num,
-                        configstrings = gs.configstrings.len(),
-                        baselines = gs.baselines.len(),
-                        "received svc_gamestate"
-                    );
-
-                    self.transition(ConnectionState::Primed, events);
-                    events.push(ClientEvent::Gamestate(gs));
-
-                    if self.config.auto_send_cp {
-                        let cp = format!("cp {} @ {}", self.server_id, self.checksum_feed);
-                        let _ = self.queue_reliable_command(cp);
-                        // Transmit once the whole packet has been processed.
-                        send_cp = true;
-                    }
-                }
-                SharedServerEvent::ServerCommand {
-                    sequence,
-                    command,
-                    raw,
-                } => {
-                    let idx = (sequence as usize) & (MAX_RELIABLE_COMMANDS - 1);
-                    self.server_commands[idx] = raw;
-
-                    if !self.execute_server_command(sequence, &command, events) {
-                        // Connection dropped; ignore the rest of this message.
-                        return Ok(());
-                    }
-                }
-                SharedServerEvent::Download(dl) => {
-                    self.dispatch_download_event(dl, events);
-                }
-                SharedServerEvent::Snapshot(snap) => {
-                    if snap.valid {
-                        self.record_snapshot_stats(&snap);
-                        self.clock.on_snapshot(snap.server_time, snap.snap_flags);
-                        // `CL_FirstSnapshot` ignores snapshots without entities.
-                        if self.state == ConnectionState::Primed
-                            && snap.snap_flags & SNAPFLAG_NOT_ACTIVE == 0
-                        {
-                            self.transition(ConnectionState::Active, events);
-                        }
-                    }
-                    events.push(ClientEvent::Snapshot(Arc::unwrap_or_clone(snap)));
-                }
-            }
-        }
-
-        if send_cp && let Err(err) = self.send_packet(true) {
-            debug!(%err, "failed to send pure checksum packet");
-        }
-
-        Ok(())
-    }
-
-    fn dispatch_download_event(&mut self, dl: DownloadMessage, events: &mut Vec<ClientEvent>) {
-        if !self.config.www_download_enabled()
-            && let DownloadMessage::WwwRedirect { url, .. } = &dl
-        {
-            if self.www_declined_url.as_deref() != Some(url.as_str()) {
-                debug!("cl_wwwDownload is 0; declining HTTP redirect");
-                // `SV_WWWDownload_f` only accepts `fail` after an `ack` (`bWWWing`) and drops
-                // the client with "unexpected wwwdl fail" otherwise; `CL_ParseDownload` always
-                // acknowledges the redirect before failing it (#244).
-                let _ = self.queue_reliable_command("wwwdl ack");
-                let _ = self.queue_reliable_command("wwwdl fail");
-                self.www_declined_url = Some(url.clone());
-            }
-        } else {
-            events.push(ClientEvent::Download(dl));
-        }
-    }
-
-    /// Compute `cl.snap.ping` and lagometer data for a freshly parsed valid snapshot.
-    fn record_snapshot_stats(&mut self, snap: &Snapshot) {
-        let mut ping_ms = UNKNOWN_PING;
-        if let Some(netchan) = &self.netchan {
-            for i in 0..PACKET_BACKUP {
-                let idx = ((netchan.outgoing_sequence - 1 - i as i32) as usize) & PACKET_MASK;
-                let pkt = self.out_packets[idx];
-                // Slots never sent (e.g. cleared by a new gamestate) carry no timing.
-                let Some(sent_at) = pkt.sent_at else {
-                    continue;
-                };
-                if snap.player_state.command_time >= pkt.server_time {
-                    ping_ms = i32::try_from(sent_at.elapsed().as_millis()).unwrap_or(i32::MAX);
-                    break;
-                }
-            }
-        }
-        let dropped_packets = self
-            .last_snapshot_message_num
-            .map_or(0, |prev| (snap.message_num - prev - 1).max(0));
-        self.last_snapshot_message_num = Some(snap.message_num);
-
-        if self.snapshot_stats.len() >= SNAPSHOT_STATS_CAPACITY {
-            self.snapshot_stats.pop_front();
-        }
-        self.snapshot_stats.push_back(SnapshotStats {
-            message_num: snap.message_num,
-            server_time: snap.server_time,
-            ping_ms,
-            snap_flags: snap.snap_flags,
-            rate_delayed: snap.snap_flags & SNAPFLAG_RATE_DELAYED != 0,
-            dropped_packets,
-        });
-    }
-
-    fn handle_oob(
-        &mut self,
-        from: SocketAddr,
-        datagram: &[u8],
-        events: &mut Vec<ClientEvent>,
-    ) -> Result<(), NetError> {
-        let ping_ms = self.last_handshake_send.elapsed().as_millis() as u32;
-        // Malformed OOB packets can come from anyone on the internet: drop them quietly.
-        let pkt = match parse_oob_packet(datagram, from, ping_ms) {
-            Ok(pkt) => pkt,
-            Err(err) => {
-                trace!(%err, %from, "ignoring malformed OOB packet");
-                return Ok(());
-            }
-        };
-
-        match pkt {
-            OobPacket::ChallengeResponse(ch) => {
-                if self.state != ConnectionState::Challenging {
-                    events.push(ClientEvent::Oob(OobPacket::ChallengeResponse(ch)));
-                } else if self.server_addr == Some(from) {
-                    self.accept_challenge(from, ch, events)?;
-                } else {
-                    self.probe_challenge_handoff(from, ch);
-                }
-            }
-            OobPacket::ConnectResponse => {
-                if self.state == ConnectionState::Connecting && self.server_addr == Some(from) {
-                    self.awaiting_info = false;
-                    self.netchan = Some(Netchan::new_client(self.config.qport));
-                    self.last_packet_recv = Instant::now();
-                    self.transition(ConnectionState::Connected, events);
-                    // Send initial packet immediately so server responds with svc_gamestate.
-                    self.send_packet(true)?;
-                } else {
-                    events.push(ClientEvent::Oob(OobPacket::ConnectResponse));
-                }
-            }
-            OobPacket::InfoResponse(mut info) => {
-                if self.state == ConnectionState::Connecting
-                    && self.awaiting_info
-                    && self.server_addr == Some(from)
-                {
-                    self.handle_handshake_info(&info, events)?;
-                } else if let Some(ch) = self.confirmed_handoff(from, &info) {
-                    self.accept_challenge(from, ch, events)?;
-                } else {
-                    if let Some(ms) = self.take_query_ping(from) {
-                        info.ping_ms = ms;
-                    }
-                    events.push(ClientEvent::Oob(OobPacket::InfoResponse(info)));
-                }
-            }
-            OobPacket::StatusResponse(mut status) => {
-                if let Some(ms) = self.take_query_ping(from) {
-                    status.ping_ms = ms;
-                }
-                events.push(ClientEvent::Oob(OobPacket::StatusResponse(status)));
-            }
-            OobPacket::Disconnect(reason) => {
-                if self.state == ConnectionState::Disconnected || self.server_addr != Some(from) {
-                    events.push(ClientEvent::Oob(OobPacket::Disconnect(reason)));
-                } else if self.state >= ConnectionState::Connected
-                    && self.last_packet_recv.elapsed() < DISCONNECT_SPOOF_WINDOW
-                {
-                    // Sequenced packets arrived recently: possibly a spoofed disconnect.
-                    debug!(
-                        ?reason,
-                        "ignoring OOB disconnect within the anti-spoof window"
-                    );
-                } else {
-                    warn!(?reason, "received OOB disconnect from server");
-                    let reason = reason.unwrap_or_else(|| UNKNOWN_DISCONNECT_MESSAGE.to_owned());
-                    self.abort_connection(reason, events);
-                }
-            }
-            OobPacket::Print(message) => self.handle_print(from, message, events),
-            OobPacket::Echo(payload) => {
-                if self.is_trusted_peer(from) {
-                    let args = CmdArgs::tokenize(&payload);
-                    let reply = build_oob_print(args.argv(0));
-                    self.send_raw(&reply, from)?;
-                } else {
-                    trace!("ignoring echo from untrusted peer {from}");
-                }
-            }
-            other => {
-                events.push(ClientEvent::Oob(other));
-            }
-        }
-        Ok(())
-    }
-
-    /// Takes the challenge (`CA_CONNECTING` -> `CA_CHALLENGING`) and starts the `getinfo` /
-    /// `connect` step. As in ET (`clc.serverAddress = *from`), the responder becomes the server
-    /// address: every later handshake step and the netchan are bound to it.
-    fn accept_challenge(
-        &mut self,
-        from: SocketAddr,
-        ch: ChallengeResponse,
-        events: &mut Vec<ClientEvent>,
-    ) -> Result<(), NetError> {
-        if self.pending_handoff.take().is_some() {
-            // Drop the "challenge from unexpected address" notice.
-            self.server_message = None;
-        }
-        self.server_addr = Some(from);
-        self.challenge = ch.challenge;
-        self.only_visible_clients = ch.only_visible_clients;
-        self.last_packet_recv = Instant::now();
-        events.push(ClientEvent::ChallengeReceived(ch));
-        self.transition(ConnectionState::Connecting, events);
-        if self.config.detect_profile {
-            self.awaiting_info = true;
-            self.send_handshake_getinfo()
-        } else {
-            self.send_connect()
-        }
-    }
-
-    /// `challengeResponse` from an address other than the one dialled while `Challenging`
-    /// (#245). ET adopts the responder's address ("allows a server proxy to hand off
-    /// connections"), which multi-homed servers bound to `0.0.0.0` rely on: they answer from
-    /// their primary IP even when a secondary IP or a DNS alias was dialled.
-    ///
-    /// Following any sender blindly would let an off-path host that guesses our port redirect
-    /// the handshake and collect our `connect` userinfo (password, GUID), so the hand-off is
-    /// bounded:
-    /// - only before `getinfo` / `connect` is sent, and a reply from the dialled address
-    ///   always wins;
-    /// - the new address must echo a random nonce: it is sent `getinfo <nonce>` and its
-    ///   `infoResponse` has to carry it as `challenge` (`SVC_Info` echoes its argument), which
-    ///   a spoofed or blind reply cannot do ([`Self::confirmed_handoff`]);
-    /// - at most one probe per retransmit interval, so a flood can neither replace the probe
-    ///   nor make us reflect a request per spoofed packet.
-    ///
-    /// While unconfirmed, [`Self::server_message`] reads "challenge from unexpected address
-    /// ..." instead of the handshake hanging silently.
-    fn probe_challenge_handoff(&mut self, from: SocketAddr, ch: ChallengeResponse) {
-        let now = Instant::now();
-        if self.pending_handoff.as_ref().is_some_and(|pending| {
-            now.saturating_duration_since(pending.probed_at) < self.config.retransmit_interval
-        }) {
-            debug!(%from, "hand-off already being verified; ignoring challengeResponse");
-            return;
-        }
-        warn!(%from, "challenge from unexpected address; verifying hand-off");
-        self.server_message = Some(format!("challenge from unexpected address {from}"));
-        let nonce = (crate::entropy::random_u32() & 0x7fff_ffff).to_string();
-        if let Err(err) = self.send_raw(&build_getinfo(Some(&nonce)), from) {
-            debug!(%err, %from, "failed to probe hand-off address");
-        }
-        self.pending_handoff = Some(PendingHandoff {
-            addr: from,
-            response: ch,
-            nonce,
-            probed_at: now,
-        });
-    }
-
-    /// The pending hand-off's challenge when `info` is its probe reply: from the same address
-    /// and echoing our nonce.
-    fn confirmed_handoff(&self, from: SocketAddr, info: &ServerInfo) -> Option<ChallengeResponse> {
-        if self.state != ConnectionState::Challenging {
-            return None;
-        }
-        let pending = self.pending_handoff.as_ref()?;
-        if pending.addr != from || info.info.get("challenge") != Some(pending.nonce.as_str()) {
-            return None;
-        }
-        debug!(%from, "server handed the connection off; following it");
-        Some(pending.response)
-    }
-
-    /// `CL_ServerInfoPacketCheck` during `CA_CHALLENGING_INFO`: verify the protocol, parse the
-    /// user agent, pick the profile and send `connect` immediately.
-    fn handle_handshake_info(
-        &mut self,
-        info: &ServerInfo,
-        events: &mut Vec<ClientEvent>,
-    ) -> Result<(), NetError> {
-        let protocol = info
-            .info
-            .get("protocol")
-            .and_then(|p| p.trim().parse::<i64>().ok())
-            .unwrap_or(0);
-        if protocol != i64::from(PROTOCOL_VERSION) {
-            self.abort_connection(
-                format!(
-                    "Game server uses unsupported protocol: {protocol}, expected {PROTOCOL_VERSION}"
-                ),
-                events,
-            );
-            return Ok(());
-        }
-
-        let agent = UserAgent::parse(info.info.get("version").unwrap_or_default());
-        let profile = agent.profile();
-        if profile != self.config.profile {
-            debug!(?profile, version = %agent.string, "server user agent selects protocol profile");
-        }
-        self.config.profile = profile;
-        self.server_agent = Some(agent.clone());
-        self.awaiting_info = false;
-        events.push(ClientEvent::ProfileDetected { profile, agent });
-        self.send_connect()
-    }
-
-    /// `CL_PrintPacket`: prints are accepted from the server and the rcon target only. Error
-    /// markups and `et://` redirects end the connection; while handshaking any server print
-    /// (`Server is full.`, ban messages) ends the attempt instead of retrying.
-    fn handle_print(&mut self, from: SocketAddr, message: String, events: &mut Vec<ClientEvent>) {
-        if !self.is_trusted_peer(from) {
-            trace!("ignoring print from untrusted peer {from}");
-            return;
-        }
-        let print = ServerPrint::classify(&message);
-        let from_server =
-            self.server_addr == Some(from) && self.state != ConnectionState::Disconnected;
-        let handshaking = matches!(
-            self.state,
-            ConnectionState::Challenging | ConnectionState::Connecting
-        );
-        if from_server && (print.is_error() || handshaking) {
-            if let ServerPrint::Redirect(url) = &print {
-                events.push(ClientEvent::Redirect(url.clone()));
-            }
-            self.abort_connection(print.user_message(), events);
-        } else {
-            events.push(ClientEvent::Print { from, message });
-        }
-    }
-
-    fn is_trusted_peer(&self, from: SocketAddr) -> bool {
-        self.server_addr == Some(from) || self.rcon_addr == Some(from)
-    }
-
     /// End the connection with a user-facing reason (`Com_Error(ERR_DROP)` / `CL_Disconnect`).
     fn abort_connection(&mut self, reason: String, events: &mut Vec<ClientEvent>) {
         warn!(%reason, "connection ended");
         self.server_message = Some(reason.clone());
         self.reset_session();
         events.push(ClientEvent::Disconnected(Some(reason)));
-    }
-
-    fn track_query(&mut self, to: SocketAddr) {
-        self.pending_queries.retain(|(addr, _)| *addr != to);
-        if self.pending_queries.len() >= MAX_PENDING_QUERIES {
-            self.pending_queries.remove(0);
-        }
-        self.pending_queries.push((to, Instant::now()));
-    }
-
-    fn take_query_ping(&mut self, from: SocketAddr) -> Option<u32> {
-        let idx = self.pending_queries.iter().position(|(a, _)| *a == from)?;
-        let (_, sent) = self.pending_queries.remove(idx);
-        Some(u32::try_from(sent.elapsed().as_millis()).unwrap_or(u32::MAX))
     }
 
     /// Re-bind the socket if `peer` is of a different address family (only while disconnected).
@@ -1787,141 +910,6 @@ impl NetClient {
         self.transport =
             UdpTransport::bind(unspecified_bind_for(&peer), self.config.transport.clone())?;
         debug!(local = %self.transport.local_addr(), "re-bound socket for {peer}");
-        Ok(())
-    }
-
-    /// Send a datagram through the simulated loss / delay hook (`NET_SendPacket`).
-    fn send_raw(&mut self, data: &[u8], to: SocketAddr) -> Result<(), NetError> {
-        Self::send_raw_parts(&self.transport, &mut self.net_sim, data, to)
-    }
-
-    fn send_raw_parts(
-        transport: &UdpTransport,
-        net_sim: &mut PacketSimulator,
-        data: &[u8],
-        to: SocketAddr,
-    ) -> Result<(), NetError> {
-        if net_sim.is_passthrough() {
-            transport.send_to(data, to)?;
-            return Ok(());
-        }
-        let now = Instant::now();
-        for (delayed, dst) in net_sim.take_due(now) {
-            transport.send_to(&delayed, dst)?;
-        }
-        match net_sim.submit(data, to, now) {
-            SimVerdict::Send => {
-                transport.send_to(data, to)?;
-            }
-            SimVerdict::Drop => trace!(len = data.len(), "cl_packetloss: dropped packet"),
-            SimVerdict::Delayed => {}
-        }
-        Ok(())
-    }
-
-    fn flush_delayed_packets(&mut self, now: Instant) -> Result<(), NetError> {
-        for (data, to) in self.net_sim.take_due(now) {
-            self.transport.send_to(&data, to)?;
-        }
-        Ok(())
-    }
-
-    /// Run engine-side server command handling (`CL_GetServerCommand`) and emit the resulting
-    /// events. Returns `false` when the connection was dropped.
-    fn execute_server_command(
-        &mut self,
-        sequence: i32,
-        command: &str,
-        events: &mut Vec<ClientEvent>,
-    ) -> bool {
-        let fresh = sequence > self.server_command_filter.last_executed();
-        match self.server_command_filter.process(sequence, command) {
-            ServerCommandAction::Ignore => {
-                // `//auth-srv` comment commands go to the auth handler (`Auth_Server_Command_f`).
-                if fresh
-                    && let Some(rest) = command.strip_prefix("//")
-                    && CmdArgs::tokenize(rest).argv(0) == "auth-srv"
-                {
-                    self.auth_commands.push(rest.to_owned());
-                }
-            }
-            ServerCommandAction::Forward { command } => {
-                events.push(ClientEvent::ServerCommand { sequence, command });
-            }
-            ServerCommandAction::Configstring {
-                index,
-                value,
-                command,
-            } => {
-                if let Some(gs) = &mut self.latest_gamestate {
-                    gs.configstrings.insert(index, value);
-                    if index == 1 {
-                        self.server_id = gs.server_id();
-                    }
-                }
-                events.push(ClientEvent::ServerCommand { sequence, command });
-            }
-            ServerCommandAction::MapRestart { command } => {
-                // Clear outgoing commands before passing the restart to the cgame. The command
-                // number is kept, as in the C client (`Com_Memset(cl.cmds, 0, ...)`).
-                for cmd in &mut self.usercmds {
-                    *cmd = UserCmd::default();
-                }
-                events.push(ClientEvent::ServerCommand { sequence, command });
-            }
-            ServerCommandAction::Disconnect(reason) => {
-                warn!(?reason, "server sent reliable disconnect command");
-                self.reset_session();
-                events.push(ClientEvent::Disconnected(reason));
-                return false;
-            }
-            ServerCommandAction::Drop(reason) => {
-                warn!(%reason, "dropping connection");
-                self.reset_session();
-                events.push(ClientEvent::Disconnected(Some(reason)));
-                return false;
-            }
-        }
-        true
-    }
-
-    fn send_getchallenge(&mut self) -> Result<(), NetError> {
-        let addr = self
-            .server_addr
-            .ok_or(NetError::InvalidState("missing server_addr"))?;
-        let pkt = build_getchallenge();
-        self.send_raw(&pkt, addr)?;
-        self.last_handshake_send = Instant::now();
-        Ok(())
-    }
-
-    /// `getinfo <challenge>` during `CA_CHALLENGING_INFO`.
-    fn send_handshake_getinfo(&mut self) -> Result<(), NetError> {
-        let addr = self
-            .server_addr
-            .ok_or(NetError::InvalidState("missing server_addr"))?;
-        let pkt = build_getinfo(Some(&self.challenge.to_string()));
-        self.send_raw(&pkt, addr)?;
-        self.last_handshake_send = Instant::now();
-        Ok(())
-    }
-
-    fn send_connect(&mut self) -> Result<(), NetError> {
-        let addr = self
-            .server_addr
-            .ok_or(NetError::InvalidState("missing server_addr"))?;
-
-        let mut userinfo = self.config.userinfo.clone();
-        userinfo.set(
-            "protocol",
-            &self.config.profile.protocol_version().to_string(),
-        )?;
-        userinfo.set("qport", &self.config.qport.to_string())?;
-        userinfo.set("challenge", &self.challenge.to_string())?;
-
-        let pkt = build_connect_packet(&userinfo)?;
-        self.send_raw(&pkt, addr)?;
-        self.last_handshake_send = Instant::now();
         Ok(())
     }
 
@@ -1945,7 +933,6 @@ impl NetClient {
         self.server_addr = None;
         self.netchan = None;
         self.awaiting_info = false;
-        self.server_agent = None;
         self.timeout_count = 0;
         self.challenge = 0;
         self.only_visible_clients = false;
@@ -1980,57 +967,3 @@ impl NetClient {
         }
     }
 }
-
-/// Helper to build a single client `clc_move` / `clc_moveNoDelta` message slice without a socket
-/// (useful for deterministic unit tests and offline tools).
-#[allow(clippy::too_many_arguments)]
-pub fn build_move_message(
-    server_id: i32,
-    message_acknowledge: i32,
-    server_command_sequence: i32,
-    checksum_feed: i32,
-    last_server_command: impl AsRef<[u8]>,
-    reliable_commands: &[(i32, &str)],
-    usercmds: &[UserCmd],
-    no_delta: bool,
-    profile: ProtocolProfile,
-) -> Result<Vec<u8>, NetError> {
-    let mut writer = MsgWriter::new(MAX_MSGLEN);
-    writer.set_bitstream();
-    writer.set_strip_high_ascii(profile.strip_high_ascii());
-
-    writer.write_long(server_id)?;
-    writer.write_long(message_acknowledge)?;
-    writer.write_long(server_command_sequence)?;
-
-    for &(seq, cmd) in reliable_commands {
-        writer.write_byte(ClcOp::ClientCommand as u8)?;
-        writer.write_long(seq)?;
-        writer.write_string(cmd)?;
-    }
-
-    if !usercmds.is_empty() {
-        let count = usercmds.len().min(MAX_PACKET_USERCMDS);
-        writer.write_byte(if no_delta {
-            ClcOp::MoveNoDelta as u8
-        } else {
-            ClcOp::Move as u8
-        })?;
-        writer.write_byte(count as u8)?;
-
-        let key = checksum_feed
-            ^ message_acknowledge
-            ^ msg_hash_key(last_server_command, 32, profile.strip_high_ascii());
-        let mut prev = UserCmd::default();
-        for &cmd in &usercmds[..count] {
-            write_delta_usercmd_key(&mut writer, key, &prev, &cmd)?;
-            prev = cmd;
-        }
-    }
-
-    writer.write_byte(ClcOp::Eof as u8)?;
-    Ok(writer.into_bytes())
-}
-
-#[cfg(test)]
-mod tests;

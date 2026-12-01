@@ -1,0 +1,443 @@
+//! Live application of [`RenderSettings`] to cameras, the map sun and static point lights.
+
+use std::collections::HashMap;
+
+use bevy::anti_alias::fxaa::Fxaa;
+use bevy::camera::Hdr;
+use bevy::core_pipeline::prepass::{DepthPrepass, NormalPrepass};
+use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
+use bevy::light::{CascadeShadowConfig, CascadeShadowConfigBuilder, DirectionalLightShadowMap};
+use bevy::pbr::{
+    ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityLevel, ScreenSpaceTransmission,
+    ScreenSpaceTransmissionQuality,
+};
+use bevy::post_process::bloom::{Bloom, BloomCompositeMode, BloomPrefilter};
+use bevy::prelude::*;
+
+use super::{PresetProfile, RenderSettings, VisualPreset};
+use crate::render::bsp_loader::LoadedMapAssets;
+use crate::render::image_quality::{BrightnessSettings, RenderCvarState};
+use crate::render::lighting::{MapPointLight, MapSunLight};
+use crate::render::night::{self, NightLighting};
+use crate::render::sky::SkyPortalCamera;
+use crate::render::visual_lab::mood::{
+    apply_mood_to_sun_color, compose_color_grading, compose_etgold_hdr_color_grading, mood_params,
+};
+use crate::render::visual_lab::{
+    VisualLabConfig, VisualLabMoodPreset, VisualLabRuntimeAssets, VisualLabTonemap,
+};
+
+/// Map sun [`CascadeShadowConfig`] for `profile` (cascade count and far bound), tuned for
+/// Quake-unit world scale.
+#[must_use]
+pub fn sun_cascade_config(profile: &PresetProfile) -> CascadeShadowConfig {
+    CascadeShadowConfigBuilder {
+        num_cascades: profile.cascade_count.max(1),
+        minimum_distance: 4.0,
+        first_cascade_far_bound: 384.0,
+        maximum_distance: profile.shadow_max_distance,
+        overlap_proportion: 0.2,
+    }
+    .build()
+}
+
+/// Scale mapping user-facing `r_bloomIntensity` (default `0.18`) to Bevy's additive [`Bloom`]
+/// intensity (`~0.10` at default) so only true >1.0 HDR highlights gently bloom without creating
+/// wide glare clouds around sconces and doorway lamps.
+const BLOOM_INTENSITY_SCALE: f32 = 0.55;
+
+/// Linear HDR prefilter threshold for [`make_bloom`]; paired with [`BLOOM_PREFILTER_SOFTNESS`]
+/// (`knee = 0.25`) so pixels at or below `1.0` linear never leak into bloom.
+const BLOOM_PREFILTER_THRESHOLD: f32 = 1.25;
+
+/// Soft-knee fraction for [`BloomPrefilter::threshold_softness`] (`threshold - knee = 1.0`).
+const BLOOM_PREFILTER_SOFTNESS: f32 = 0.20;
+
+/// Construct a calibrated [`Bloom`] component for the given user-facing `intensity`
+/// (`r_bloomIntensity`, default `0.18` -> `~0.10` effective additive bloom).
+#[must_use]
+pub fn make_bloom(intensity: f32) -> Bloom {
+    let effective = if intensity.is_finite() {
+        (intensity.clamp(0.0, 1.0) * BLOOM_INTENSITY_SCALE).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    Bloom {
+        intensity: effective,
+        low_frequency_boost: 0.28,
+        low_frequency_boost_curvature: 0.80,
+        high_pass_frequency: 1.0,
+        prefilter: BloomPrefilter {
+            threshold: BLOOM_PREFILTER_THRESHOLD,
+            threshold_softness: BLOOM_PREFILTER_SOFTNESS,
+        },
+        // Additive compositing is required when `prefilter.threshold > 0` so non-blooming
+        // pixels are never dimmed by `(1 - intensity)`.
+        composite_mode: BloomCompositeMode::Additive,
+        ..Bloom::NATURAL
+    }
+}
+
+/// Apply a [`PresetProfile`] directly to a camera entity via [`EntityCommands`].
+pub fn apply_preset_to_camera(entity_commands: &mut EntityCommands<'_>, profile: &PresetProfile) {
+    entity_commands.insert((profile.tonemapping, profile.deband_dither, profile.msaa));
+
+    if profile.hdr_enabled {
+        entity_commands.insert(Hdr);
+    } else {
+        entity_commands.remove::<Hdr>();
+    }
+
+    if let Some(intensity) = profile.bloom_intensity {
+        entity_commands.insert(make_bloom(intensity));
+    } else {
+        entity_commands.remove::<Bloom>();
+    }
+
+    if let Some(quality_level) = profile.ssao_quality {
+        entity_commands.insert(ScreenSpaceAmbientOcclusion {
+            quality_level,
+            // Tuned for Quake-unit world scale (~36 units = 1m).
+            radius: 24.0,
+            constant_object_thickness: 8.0,
+        });
+    } else {
+        // Bevy's `ScreenSpaceAmbientOcclusion` auto-inserts `NormalPrepass` via `#[require]`;
+        // remove both so disabling SSAO or switching to Classic never leaks a full-scene
+        // normal-mapped geometry prepass.
+        entity_commands.remove::<(ScreenSpaceAmbientOcclusion, NormalPrepass)>();
+    }
+
+    if profile.fxaa_enabled {
+        entity_commands.insert(Fxaa::default());
+    } else {
+        entity_commands.remove::<Fxaa>();
+    }
+
+    // Screen-space opaque scene copy for refractive / reflective water (`r_waterQuality >= 1`).
+    // `steps: 1` performs a single copy before the `Transmissive3d` water pass (zero cost when
+    // no water is visible or in Classic / `r_waterQuality 0`).
+    if profile.water_quality > 0.05 {
+        entity_commands.insert(ScreenSpaceTransmission {
+            steps: 1,
+            quality: ScreenSpaceTransmissionQuality::Low,
+        });
+    } else {
+        entity_commands.remove::<ScreenSpaceTransmission>();
+    }
+
+    // `r_waterQuality 2` (Ultra / High water) enables `DepthPrepass` for exact water depth,
+    // foreground-safe refraction, above-water caustics, shoreline foam, and water SSR.
+    if profile.water_quality >= 0.9 {
+        entity_commands.insert(DepthPrepass);
+    } else if profile.ssao_quality.is_none() {
+        entity_commands.remove::<DepthPrepass>();
+    }
+}
+
+/// The camera-facing subset of a [`PresetProfile`]: the exact inputs of
+/// [`apply_preset_to_camera`]. Cached by
+/// [`apply_render_settings_system`] so unrelated `RenderSettings` / `RenderCvarState` writes
+/// (`r_fastsky`, `r_flares`, a preset switch's follow-up cvar mirror, ...) never re-insert or
+/// remove camera components.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct CameraPresetKey {
+    hdr_enabled: bool,
+    bloom_intensity: Option<f32>,
+    tonemapping: Tonemapping,
+    deband_dither: DebandDither,
+    ssao_quality: Option<ScreenSpaceAmbientOcclusionQualityLevel>,
+    msaa: Msaa,
+    fxaa_enabled: bool,
+    water_transmission: bool,
+    water_depth_prepass: bool,
+}
+
+impl CameraPresetKey {
+    /// Camera-facing fields of `profile`.
+    #[must_use]
+    pub const fn from_profile(profile: &PresetProfile) -> Self {
+        Self {
+            hdr_enabled: profile.hdr_enabled,
+            bloom_intensity: profile.bloom_intensity,
+            tonemapping: profile.tonemapping,
+            deband_dither: profile.deband_dither,
+            ssao_quality: profile.ssao_quality,
+            msaa: profile.msaa,
+            fxaa_enabled: profile.fxaa_enabled,
+            water_transmission: profile.water_quality > 0.05,
+            water_depth_prepass: profile.water_quality >= 0.9,
+        }
+    }
+}
+
+/// What [`apply_render_settings_system`] last applied to every camera and map sun light.
+#[derive(Debug, Default)]
+pub struct AppliedRenderSettings {
+    camera: Option<CameraPresetKey>,
+    brightness: Option<BrightnessSettings>,
+    mood: Option<VisualLabMoodPreset>,
+    tonemap: VisualLabTonemap,
+    lightmap_ao_bits: u32,
+    hybrid_sun_bits: u32,
+    contrast_delta_bits: u32,
+    saturation_delta_bits: u32,
+    night_factor_bits: u32,
+    night_amount_bits: u32,
+    sun_base_colors: HashMap<Entity, Color>,
+}
+
+/// Live-apply system synchronizing [`RenderSettings`] changes to cameras, shadows,
+/// ambient lighting, and atmospheric point lights without restarting.
+///
+/// Every write is diffed: camera components are only re-inserted when their
+/// [`CameraPresetKey`] changes (or a camera is new), a brightness- or mood-only change only swaps
+/// the [`ColorGrading`](bevy::render::view::ColorGrading) (and subtle sun tint/illuminance for
+/// mood, never altering sun direction), and light / shadow fields are written only when they
+/// differ.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_render_settings_system(
+    mut commands: Commands,
+    settings: Res<RenderSettings>,
+    cvars: Option<Res<RenderCvarState>>,
+    visual_lab: Option<Res<VisualLabConfig>>,
+    visual_lab_runtime: Option<Res<VisualLabRuntimeAssets>>,
+    loaded_map: Option<Res<LoadedMapAssets>>,
+    mut ambient: ResMut<GlobalAmbientLight>,
+    mut shadow_map: ResMut<DirectionalLightShadowMap>,
+    cameras: Query<
+        (Entity, Ref<Camera3d>),
+        (
+            Without<SkyPortalCamera>,
+            Without<crate::render::multiview::MultiviewCamera>,
+        ),
+    >,
+    mut sun_lights: Query<(
+        Entity,
+        &mut DirectionalLight,
+        &MapSunLight,
+        Option<&mut CascadeShadowConfig>,
+    )>,
+    mut point_lights: Query<(&MapPointLight, &mut Visibility)>,
+    night: Option<Res<NightLighting>>,
+    mut applied: Local<AppliedRenderSettings>,
+) {
+    let has_water = visual_lab_runtime
+        .as_deref()
+        .is_none_or(|rt| rt.water_surface_batches > 0);
+    let mut profile = settings.profile();
+    let water_depth_changed = applied
+        .camera
+        .is_some_and(|c| c.water_depth_prepass != (profile.water_quality >= 0.9 && has_water));
+    let settings_changed = settings.is_changed();
+    let brightness_changed = cvars.as_ref().is_some_and(|c| c.is_changed());
+    let mood_inputs_changed = visual_lab.as_ref().is_some_and(|v| v.is_changed())
+        || loaded_map.as_ref().is_some_and(|m| m.is_changed());
+    let night_changed = night.as_ref().is_some_and(|n| n.is_changed());
+    let night_amount = night
+        .as_deref()
+        .map_or(0.0, NightLighting::effective_amount);
+    let has_new_camera = cameras.iter().any(|(_, cam)| cam.is_added());
+    let has_new_sun = sun_lights
+        .iter()
+        .any(|(entity, ..)| !applied.sun_base_colors.contains_key(&entity));
+    if !settings_changed
+        && !has_new_camera
+        && !brightness_changed
+        && !mood_inputs_changed
+        && !has_new_sun
+        && !water_depth_changed
+        && !night_changed
+    {
+        return;
+    }
+
+    let brightness = cvars
+        .as_ref()
+        .map_or_else(BrightnessSettings::default, |c| c.brightness);
+    let map_name = loaded_map.as_deref().and_then(|m| m.map_name.as_deref());
+    let eff_vl = visual_lab.as_deref().map_or_else(Default::default, |cfg| {
+        cfg.effective(settings.preset, map_name)
+    });
+    let mood = eff_vl.mood_preset;
+    if profile.hdr_enabled {
+        match eff_vl.tonemap {
+            VisualLabTonemap::Inherit => {}
+            VisualLabTonemap::TonyMcMapface => profile.tonemapping = Tonemapping::TonyMcMapface,
+            VisualLabTonemap::AgX => profile.tonemapping = Tonemapping::AgX,
+            VisualLabTonemap::AcesFitted => profile.tonemapping = Tonemapping::AcesFitted,
+            VisualLabTonemap::BlenderFilmic => profile.tonemapping = Tonemapping::BlenderFilmic,
+        }
+    }
+    // Night lighting (`r_expNightLighting`): a night-only, high-threshold HDR bloom so boosted lamp
+    // cores and lit windows glow while dark plaster (< 1.0 linear) never blooms.
+    if night_amount > 0.0 && profile.hdr_enabled && settings.preset == VisualPreset::EtGold {
+        let night_bloom = night::NIGHT_BLOOM_INTENSITY * night_amount;
+        profile.bloom_intensity = Some(
+            profile
+                .bloom_intensity
+                .map_or(night_bloom, |user| user.max(night_bloom)),
+        );
+    }
+    let mut camera_key = CameraPresetKey::from_profile(&profile);
+    camera_key.water_depth_prepass = profile.water_quality >= 0.9 && has_water;
+    let preset_dirty = applied.camera != Some(camera_key);
+    let brightness_dirty = applied.brightness != Some(brightness);
+    let mood_dirty = applied.mood != Some(mood);
+    let tonemap_dirty = applied.tonemap != eff_vl.tonemap;
+    let ao_dirty = applied.lightmap_ao_bits != eff_vl.lightmap_ao.to_bits();
+    let hybrid_sun_dirty = applied.hybrid_sun_bits != eff_vl.hybrid_sun.to_bits();
+    // Physical night eye-adaptation factor derived from the loaded map's base sun illuminance:
+    // daylight/snow maps (Fuel Dump 2156, Oasis 1954, Battery 1549) stay at 0.0; moonlit/stormy
+    // night maps (Gold Rush 739 -> 0.39, Radar 233 -> 1.0) receive calibrated EV lift so dark
+    // maps stay competitively readable without milky pre-tonemap gamma washout.
+    let night_factor = sun_lights.iter().next().map_or(0.0_f32, |(_, _, meta, _)| {
+        night::night_factor_from_sun_illuminance(meta.base_illuminance)
+    });
+    let grading_dirty = applied.contrast_delta_bits != eff_vl.contrast_delta.to_bits()
+        || applied.saturation_delta_bits != eff_vl.saturation_delta.to_bits()
+        || applied.night_factor_bits != night_factor.to_bits()
+        || applied.night_amount_bits != night_amount.to_bits();
+    applied.camera = Some(camera_key);
+    applied.brightness = Some(brightness);
+    applied.mood = Some(mood);
+    applied.tonemap = eff_vl.tonemap;
+    applied.lightmap_ao_bits = eff_vl.lightmap_ao.to_bits();
+    applied.hybrid_sun_bits = eff_vl.hybrid_sun.to_bits();
+    applied.contrast_delta_bits = eff_vl.contrast_delta.to_bits();
+    applied.saturation_delta_bits = eff_vl.saturation_delta.to_bits();
+    applied.night_factor_bits = night_factor.to_bits();
+    applied.night_amount_bits = night_amount.to_bits();
+
+    for (cam_entity, cam_ref) in &cameras {
+        let is_new = cam_ref.is_added();
+        if !is_new
+            && !preset_dirty
+            && !brightness_dirty
+            && !mood_dirty
+            && !tonemap_dirty
+            && !ao_dirty
+            && !grading_dirty
+        {
+            continue;
+        }
+        let mut ec = commands.entity(cam_entity);
+        if is_new || preset_dirty || tonemap_dirty || ao_dirty {
+            apply_preset_to_camera(&mut ec, &profile);
+            // Dry maps do not need `DepthPrepass` for water refraction/depth when SSAO is off.
+            if !has_water && profile.ssao_quality.is_none() {
+                ec.remove::<DepthPrepass>();
+            }
+            if eff_vl.lightmap_ao > 0.001
+                && let Some(quality_level) = profile.ssao_quality
+            {
+                // Architectural-scale SSAO (~1.35 m radius in Quake units) so bunker corners,
+                // overhangs, steps, and snow-wall junctions receive lush grounding AO.
+                ec.insert(ScreenSpaceAmbientOcclusion {
+                    quality_level,
+                    radius: 48.0,
+                    constant_object_thickness: 18.0,
+                });
+            }
+        }
+        let mut grading = if settings.preset == VisualPreset::EtGold && profile.hdr_enabled {
+            compose_etgold_hdr_color_grading(&brightness, mood, night_factor, night_amount)
+        } else {
+            compose_color_grading(&brightness, mood)
+        };
+        if eff_vl.contrast_delta.abs() > 1e-4 {
+            // Non-crushing photographic S-curve via highlight gain + gentle midtone gamma
+            // (unlike Bevy's linear `section.contrast`, this never pulls dark pixels below 0.0).
+            let c = (1.0 + eff_vl.contrast_delta).clamp(0.8, 1.5);
+            grading.highlights.gain *= c;
+            grading.shadows.gamma = (grading.shadows.gamma / c.powf(0.35)).clamp(0.5, 3.0);
+        }
+        if eff_vl.saturation_delta.abs() > 1e-4 {
+            let s = (1.0 + eff_vl.saturation_delta).clamp(0.5, 1.6);
+            grading.global.post_saturation *= s;
+        }
+        ec.insert(grading);
+    }
+
+    if settings_changed || mood_dirty || hybrid_sun_dirty || has_new_sun {
+        if has_new_sun {
+            applied
+                .sun_base_colors
+                .retain(|entity, _| sun_lights.contains(*entity));
+        }
+        let mood_sun_scale = mood_params(mood).map_or(1.0, |p| p.sun_illuminance_scale);
+        for (sun_entity, mut dir_light, sun_meta, cascade_cfg) in &mut sun_lights {
+            let base_color = *applied
+                .sun_base_colors
+                .entry(sun_entity)
+                .or_insert(dir_light.color);
+            // Scale hybrid real-time sun automatically by the map's sun intensity so stormy night
+            // maps (Radar) keep 100% rich night lightmaps while sunny maps (Fuel Dump, Oasis,
+            // Battery) get full crisp 2048px CSM shadows and PBR sunlight.
+            let sun_ratio = ((sun_meta.base_illuminance - 300.0) / 1100.0).clamp(0.0, 1.0);
+            let hybrid_eff = eff_vl.hybrid_sun * sun_ratio;
+            let hybrid_on = hybrid_eff > 0.005 && profile.directional_shadows;
+            let hybrid_lux_boost = if hybrid_on {
+                1.0 + hybrid_eff * 2.1
+            } else {
+                1.0
+            };
+            let illuminance = sun_meta.base_illuminance
+                * profile.sun_illuminance_scale
+                * mood_sun_scale
+                * hybrid_lux_boost;
+            let color = apply_mood_to_sun_color(base_color, mood);
+            if dir_light.shadow_maps_enabled != profile.directional_shadows
+                || dir_light.illuminance != illuminance
+                || dir_light.color != color
+                || dir_light.affects_lightmapped_mesh_diffuse != hybrid_on
+            {
+                dir_light.shadow_maps_enabled = profile.directional_shadows;
+                dir_light.illuminance = illuminance;
+                dir_light.color = color;
+                dir_light.affects_lightmapped_mesh_diffuse = hybrid_on;
+            }
+            if settings_changed && let Some(mut cfg) = cascade_cfg {
+                let far = cfg.bounds.last().copied().unwrap_or(0.0);
+                if cfg.bounds.len() != profile.cascade_count.max(1)
+                    || (far - profile.shadow_max_distance).abs() > 1.0
+                {
+                    *cfg = sun_cascade_config(&profile);
+                }
+            }
+        }
+    }
+
+    if !settings_changed {
+        return;
+    }
+
+    if ambient.brightness != profile.ambient_brightness || ambient.affects_lightmapped_meshes {
+        ambient.brightness = profile.ambient_brightness;
+        ambient.affects_lightmapped_meshes = false;
+    }
+
+    if shadow_map.size != profile.shadow_map_size {
+        shadow_map.size = profile.shadow_map_size;
+    }
+
+    for (point_meta, mut vis) in &mut point_lights {
+        vis.set_if_neq(if point_meta.budget_rank < profile.max_point_lights {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+    }
+
+    if preset_dirty {
+        tracing::info!(
+            preset = settings.preset.label(),
+            hdr = profile.hdr_enabled,
+            shadows = profile.directional_shadows,
+            shadow_size = profile.shadow_map_size,
+            ssao = profile.ssao_quality.is_some(),
+            water_quality = profile.water_quality,
+            "applied visual preset"
+        );
+    }
+}

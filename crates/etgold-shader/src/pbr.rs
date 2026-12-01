@@ -290,7 +290,7 @@ pub fn derive_pbr_hint(shader: &ShaderDef) -> PbrSurfaceHint {
             &["ice", "icelake", "icicle", "riverbed"],
         );
 
-    // Name heuristics only classify surfaces whose base stage is actually see-through (#278):
+    // Name heuristics only classify surfaces whose base stage is actually see-through:
     // an opaque shader merely *named* `water` / `glass` — or an opaque envmap base stage with a
     // masked diffuse overlay like `blitz_sd_windows` (`GL_ONE GL_ONE_MINUS_SRC_ALPHA`) — must not
     // be forced translucent and tinted.

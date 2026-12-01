@@ -15,6 +15,7 @@ use etgold_net::PlayerState;
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
+use crate::bg_public::{EF_CROUCHING, EF_ZOOMING};
 use crate::objectives::{CS_MODINFO, CS_PLAYERS, MAX_CLIENTS, PlayerInfo};
 
 /// `PW_MVCLIENTLIST`: powerup slot carrying the merged-client bitmask.
@@ -31,10 +32,6 @@ const MAX_WEAPONS: usize = 64;
 pub const DEFAULT_VIEWHEIGHT: f32 = 40.0;
 /// `CROUCH_VIEWHEIGHT`.
 pub const CROUCH_VIEWHEIGHT: f32 = 16.0;
-/// `EF_CROUCHING`.
-pub const EF_CROUCHING: i32 = 0x0000_0010;
-/// `EF_ZOOMING` (binoculars).
-pub const EF_ZOOMING: i32 = 0x0004_0000;
 /// Mounted-gun FOV (`fCrewgun ? 55`).
 pub const MV_CREWGUN_FOV: f32 = 55.0;
 /// Picture-in-picture window size (`w->w = 128`, `w->h = 96`, 640x480 virtual units).

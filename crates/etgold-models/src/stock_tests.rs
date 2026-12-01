@@ -1,6 +1,6 @@
 //! Optional integration tests against a stock ET:Legacy install (`ETGOLD_ET_DIR` or
 //! `$HOME/etlegacy`): every `.mdc` in `pak0.pk3`, `.md3` -> `.mdc` fallback, LOD chains, player
-//! animation scripts and runtime `.char` loading (#81, #82). Each test silently skips when the
+//! animation scripts and runtime `.char` loading. Each test silently skips when the
 //! data is missing.
 
 use std::collections::HashSet;

@@ -5,12 +5,9 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::ops::Bound;
 
-use serde::{Deserialize, Serialize};
-
 use crate::error::CvarError;
 use crate::flags::CvarFlags;
 use crate::info_string::InfoString;
-use crate::parser::{ConfigCommand, MAX_VSTR_DEPTH, ParsedCommand, parse_cfg};
 
 #[inline]
 fn cmp_ascii_ci(a: &str, b: &str) -> Ordering {
@@ -64,8 +61,7 @@ impl Ord for AsciiCiStr {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(transparent)]
+#[derive(Debug, Clone)]
 struct AsciiCiString(String);
 
 impl AsciiCiString {
@@ -107,52 +103,18 @@ impl Ord for AsciiCiString {
 /// A single console variable (cvar) in the idTech3 / Wolfenstein: Enemy Territory model.
 ///
 /// Every cvar stores its canonical string representation alongside its default (`reset_value`),
-/// optional pending `latched_value`, idTech3 [`CvarFlags`], and modification tracking state.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(from = "CvarSerde")]
+/// optional pending `latched_value`, idTech3 [`CvarFlags`], and a modification count.
+#[derive(Debug, Clone)]
 pub struct Cvar {
     name: String,
     value: String,
     reset_value: String,
     latched_value: Option<String>,
     flags: CvarFlags,
-    modified: bool,
     modification_count: u64,
-    #[serde(skip_serializing)]
     cached_i32: i32,
-    #[serde(skip_serializing)]
     cached_f32: f32,
-    #[serde(skip_serializing)]
     cached_bool: bool,
-}
-
-#[derive(Deserialize)]
-struct CvarSerde {
-    name: String,
-    value: String,
-    reset_value: String,
-    latched_value: Option<String>,
-    flags: CvarFlags,
-    modified: bool,
-    modification_count: u64,
-}
-
-impl From<CvarSerde> for Cvar {
-    fn from(raw: CvarSerde) -> Self {
-        let (cached_i32, cached_f32, cached_bool) = parse_cached_values(&raw.value);
-        Self {
-            name: raw.name,
-            value: raw.value,
-            reset_value: raw.reset_value,
-            latched_value: raw.latched_value,
-            flags: raw.flags,
-            modified: raw.modified,
-            modification_count: raw.modification_count,
-            cached_i32,
-            cached_f32,
-            cached_bool,
-        }
-    }
 }
 
 impl PartialEq for Cvar {
@@ -162,7 +124,6 @@ impl PartialEq for Cvar {
             && self.reset_value == other.reset_value
             && self.latched_value == other.latched_value
             && self.flags == other.flags
-            && self.modified == other.modified
             && self.modification_count == other.modification_count
     }
 }
@@ -170,22 +131,14 @@ impl PartialEq for Cvar {
 impl Eq for Cvar {}
 
 impl Cvar {
-    fn new_inner(
-        name: String,
-        value: String,
-        reset_value: String,
-        flags: CvarFlags,
-        modified: bool,
-        modification_count: u64,
-    ) -> Self {
-        let (cached_i32, cached_f32, cached_bool) = parse_cached_values(&value);
+    fn new_inner(name: &str, value: &str, flags: CvarFlags, modification_count: u64) -> Self {
+        let (cached_i32, cached_f32, cached_bool) = parse_cached_values(value);
         Self {
-            name,
-            value,
-            reset_value,
+            name: name.to_owned(),
+            value: value.to_owned(),
+            reset_value: value.to_owned(),
             latched_value: None,
             flags,
-            modified,
             modification_count,
             cached_i32,
             cached_f32,
@@ -193,20 +146,36 @@ impl Cvar {
         }
     }
 
-    fn set_value(&mut self, value: String) {
-        let (cached_i32, cached_f32, cached_bool) = parse_cached_values(&value);
-        self.value = value;
-        self.cached_i32 = cached_i32;
-        self.cached_f32 = cached_f32;
-        self.cached_bool = cached_bool;
-    }
-
-    fn set_value_str(&mut self, value: &str) {
+    /// Changes the active value and bumps the modification count.
+    fn assign(&mut self, value: &str) {
         let (cached_i32, cached_f32, cached_bool) = parse_cached_values(value);
         value.clone_into(&mut self.value);
         self.cached_i32 = cached_i32;
         self.cached_f32 = cached_f32;
         self.cached_bool = cached_bool;
+        self.modification_count += 1;
+    }
+
+    /// Assigns `reset_value`, returning `true` when the active value changed.
+    fn assign_reset(&mut self) -> bool {
+        if self.value == self.reset_value {
+            return false;
+        }
+        let reset = std::mem::take(&mut self.reset_value);
+        self.assign(&reset);
+        self.reset_value = reset;
+        true
+    }
+
+    /// Applies a pending latched value, returning `true` when the active value changed.
+    fn apply_pending_latch(&mut self) -> bool {
+        match self.latched_value.take() {
+            Some(latched) if latched != self.value => {
+                self.assign(&latched);
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Returns the cvar's canonical name.
@@ -265,12 +234,6 @@ impl Cvar {
         self.flags
     }
 
-    /// Returns `true` if this cvar has been modified since creation or the last clear.
-    #[must_use]
-    pub fn is_modified(&self) -> bool {
-        self.modified
-    }
-
     /// Returns the monotonically increasing count of active value changes.
     #[must_use]
     pub fn modification_count(&self) -> u64 {
@@ -285,13 +248,11 @@ const ARCHIVE_AFFECTING_FLAGS: CvarFlags = CvarFlags::ARCHIVE
     .union(CvarFlags::TEMP);
 
 /// Case-insensitive registry of typed Wolfenstein: Enemy Territory cvars.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default)]
 pub struct CvarRegistry {
     cvars: BTreeMap<AsciiCiString, Cvar>,
     cheats_enabled: bool,
-    #[serde(default)]
     generation: u64,
-    #[serde(default)]
     archive_generation: u64,
 }
 
@@ -335,14 +296,8 @@ impl CvarRegistry {
             for cvar in self.cvars.values_mut() {
                 if cvar.flags.contains(CvarFlags::CHEAT) {
                     let had_latched = cvar.latched_value.take().is_some();
-                    let value_changed = cvar.value != cvar.reset_value;
-                    if value_changed {
-                        let reset = cvar.reset_value.clone();
-                        cvar.set_value(reset);
-                        cvar.modified = true;
-                        cvar.modification_count += 1;
-                        changed = true;
-                    }
+                    let value_changed = cvar.assign_reset();
+                    changed |= value_changed;
                     if (value_changed || had_latched) && cvar.flags.contains(CvarFlags::ARCHIVE) {
                         archive_changed = true;
                     }
@@ -359,7 +314,7 @@ impl CvarRegistry {
 
     /// Registers a string cvar with its default value and flags (matching idTech3 `Cvar_Get`).
     ///
-    /// If the cvar already exists (for example, pre-created via `set` / `apply_cfg`),
+    /// If the cvar already exists (for example, pre-created via `set`),
     /// its flags are merged, `reset_value` is updated, any pending latched value is applied,
     /// and `ROM` / `CHEAT` constraints are enforced.
     pub fn register(
@@ -403,15 +358,7 @@ impl CvarRegistry {
             let reset_changed = cvar.reset_value != default_value;
             default_value.clone_into(&mut cvar.reset_value);
 
-            let mut changed = false;
-            if let Some(latched) = cvar.latched_value.take()
-                && latched != cvar.value
-            {
-                cvar.set_value(latched);
-                cvar.modified = true;
-                cvar.modification_count += 1;
-                changed = true;
-            }
+            let mut changed = cvar.apply_pending_latch();
 
             let must_reset = cvar.flags.contains(CvarFlags::ROM)
                 || (cvar.flags.contains(CvarFlags::CHEAT) && !cheats_enabled)
@@ -420,13 +367,7 @@ impl CvarRegistry {
 
             if must_reset {
                 cvar.latched_value = None;
-                if cvar.value != cvar.reset_value {
-                    let reset = cvar.reset_value.clone();
-                    cvar.set_value(reset);
-                    cvar.modified = true;
-                    cvar.modification_count += 1;
-                    changed = true;
-                }
+                changed |= cvar.assign_reset();
             }
 
             if changed {
@@ -447,16 +388,10 @@ impl CvarRegistry {
                 self.archive_generation = self.archive_generation.wrapping_add(1);
             }
             let key = AsciiCiString::new_lower(name);
-            let cvar = self.cvars.entry(key).or_insert_with(|| {
-                Cvar::new_inner(
-                    name.to_string(),
-                    default_value.to_string(),
-                    default_value.to_string(),
-                    flags,
-                    false,
-                    0,
-                )
-            });
+            let cvar = self
+                .cvars
+                .entry(key)
+                .or_insert_with(|| Cvar::new_inner(name, default_value, flags, 0));
             Ok(cvar)
         }
     }
@@ -590,12 +525,7 @@ impl CvarRegistry {
             if cvar.latched_value.is_none() || !filter(&cvar.name) {
                 continue;
             }
-            if let Some(latched) = cvar.latched_value.take()
-                && latched != cvar.value
-            {
-                cvar.set_value(latched);
-                cvar.modified = true;
-                cvar.modification_count += 1;
+            if cvar.apply_pending_latch() {
                 if cvar.flags.contains(CvarFlags::ARCHIVE) {
                     archive_changed = true;
                 }
@@ -676,9 +606,7 @@ impl CvarRegistry {
             let had_latched = cvar.latched_value.take().is_some();
             let value_changed = cvar.value != value;
             if value_changed {
-                cvar.set_value_str(value);
-                cvar.modified = true;
-                cvar.modification_count += 1;
+                cvar.assign(value);
                 *generation = generation.wrapping_add(1);
             }
             if cvar.flags.contains(CvarFlags::ARCHIVE)
@@ -700,16 +628,10 @@ impl CvarRegistry {
                 self.archive_generation = self.archive_generation.wrapping_add(1);
             }
             let key = AsciiCiString::new_lower(name);
-            let cvar = self.cvars.entry(key).or_insert_with(|| {
-                Cvar::new_inner(
-                    name.to_string(),
-                    value.to_string(),
-                    value.to_string(),
-                    flags,
-                    true,
-                    1,
-                )
-            });
+            let cvar = self
+                .cvars
+                .entry(key)
+                .or_insert_with(|| Cvar::new_inner(name, value, flags, 1));
             Ok(cvar)
         }
     }
@@ -747,12 +669,8 @@ impl CvarRegistry {
         }
 
         let had_latched = cvar.latched_value.take().is_some();
-        let value_changed = cvar.value != cvar.reset_value;
+        let value_changed = cvar.assign_reset();
         if value_changed {
-            let reset = cvar.reset_value.clone();
-            cvar.set_value(reset);
-            cvar.modified = true;
-            cvar.modification_count += 1;
             *generation = generation.wrapping_add(1);
         }
         if (value_changed || had_latched) && cvar.flags.contains(CvarFlags::ARCHIVE) {
@@ -781,26 +699,6 @@ impl CvarRegistry {
                     return Err(CvarError::WriteProtected(cvar.name().to_string()));
                 }
             }
-        }
-        self.force_set(name, value)
-    }
-
-    /// Sets a cvar from an untrusted source: a server's `systeminfo` (`CL_SystemInfoChanged`
-    /// with `Cvar_SetSafe`).
-    ///
-    /// Unknown cvars are created as `SERVER_CREATED | ROM`. Existing cvars must be
-    /// `SYSTEMINFO`, `SERVER_CREATED` or `USER_CREATED` and never `PROTECTED`; the write is
-    /// forced past `ROM`/`INIT`/`CHEAT`/`LATCH` like the engine's `Cvar_Set`.
-    pub fn set_from_server(&mut self, name: &str, value: &str) -> Result<&Cvar, CvarError> {
-        let Some(flags) = self.get(name).map(Cvar::flags) else {
-            return self.register(name, value, CvarFlags::SERVER_CREATED | CvarFlags::ROM);
-        };
-        if flags.contains(CvarFlags::PROTECTED) {
-            return Err(CvarError::Protected(name.to_string()));
-        }
-        let settable = CvarFlags::SYSTEMINFO | CvarFlags::SERVER_CREATED | CvarFlags::USER_CREATED;
-        if !flags.intersects(settable) {
-            return Err(CvarError::ServerNotAllowed(name.to_string()));
         }
         self.force_set(name, value)
     }
@@ -870,14 +768,8 @@ impl CvarRegistry {
                 continue;
             }
             let had_latched = cvar.latched_value.take().is_some();
-            let value_changed = cvar.value != cvar.reset_value;
-            if value_changed {
-                let reset = cvar.reset_value.clone();
-                cvar.set_value(reset);
-                cvar.modified = true;
-                cvar.modification_count += 1;
-                changed = true;
-            }
+            let value_changed = cvar.assign_reset();
+            changed |= value_changed;
             if (value_changed || had_latched) && cvar.flags.contains(CvarFlags::ARCHIVE) {
                 archive_changed = true;
             }
@@ -893,28 +785,7 @@ impl CvarRegistry {
     /// Applies all pending latched values across the registry, returning the names of
     /// cvars whose active values changed.
     pub fn apply_latched(&mut self) -> Vec<String> {
-        let mut applied = Vec::new();
-        let mut archive_changed = false;
-        for cvar in self.cvars.values_mut() {
-            if let Some(latched) = cvar.latched_value.take()
-                && latched != cvar.value
-            {
-                cvar.set_value(latched);
-                cvar.modified = true;
-                cvar.modification_count += 1;
-                if cvar.flags.contains(CvarFlags::ARCHIVE) {
-                    archive_changed = true;
-                }
-                applied.push(cvar.name.clone());
-            }
-        }
-        if !applied.is_empty() {
-            self.generation = self.generation.wrapping_add(1);
-        }
-        if archive_changed {
-            self.archive_generation = self.archive_generation.wrapping_add(1);
-        }
-        applied
+        self.apply_latched_matching(|_| true)
     }
 
     /// Applies the pending latched value for a single named cvar, returning `true` if
@@ -925,12 +796,7 @@ impl CvarRegistry {
         let Some(cvar) = self.cvars.get_mut(AsciiCiStr::new(name)) else {
             return false;
         };
-        if let Some(latched) = cvar.latched_value.take()
-            && latched != cvar.value
-        {
-            cvar.set_value(latched);
-            cvar.modified = true;
-            cvar.modification_count += 1;
+        if cvar.apply_pending_latch() {
             *generation = generation.wrapping_add(1);
             if cvar.flags.contains(CvarFlags::ARCHIVE) {
                 *archive_generation = archive_generation.wrapping_add(1);
@@ -938,22 +804,6 @@ impl CvarRegistry {
             return true;
         }
         false
-    }
-
-    /// Clears the `modified` flag on a named cvar, returning `true` if the cvar existed.
-    pub fn clear_modified(&mut self, name: &str) -> bool {
-        let Some(cvar) = self.cvars.get_mut(AsciiCiStr::new(name)) else {
-            return false;
-        };
-        cvar.modified = false;
-        true
-    }
-
-    /// Clears the `modified` flag on all registered cvars.
-    pub fn clear_all_modified(&mut self) {
-        for cvar in self.cvars.values_mut() {
-            cvar.modified = false;
-        }
     }
 
     /// Returns `true` if a cvar with the given name exists (ASCII case-insensitive).
@@ -979,12 +829,12 @@ impl CvarRegistry {
         self.cvars.values()
     }
 
-    /// Builds an [`InfoString`] containing all cvars matching any bit in `mask`.
+    /// Builds the client `userinfo` [`InfoString`] from all `CvarFlags::USERINFO` cvars.
     #[must_use]
-    pub fn info_string_for_flags(&self, mask: CvarFlags) -> InfoString {
+    pub fn userinfo_string(&self) -> InfoString {
         let mut info = InfoString::new();
         for cvar in self.cvars.values() {
-            if cvar.flags.intersects(mask)
+            if cvar.flags.contains(CvarFlags::USERINFO)
                 && let Err(err) = info.set(&cvar.name, &cvar.value)
             {
                 tracing::warn!(
@@ -995,30 +845,6 @@ impl CvarRegistry {
             }
         }
         info
-    }
-
-    /// Builds the client `userinfo` [`InfoString`] from all `CvarFlags::USERINFO` cvars.
-    #[must_use]
-    pub fn userinfo_string(&self) -> InfoString {
-        self.info_string_for_flags(CvarFlags::USERINFO)
-    }
-
-    /// Builds the server `serverinfo` [`InfoString`] from all `CvarFlags::SERVERINFO` cvars.
-    #[must_use]
-    pub fn serverinfo_string(&self) -> InfoString {
-        self.info_string_for_flags(CvarFlags::SERVERINFO)
-    }
-
-    /// Builds the `systeminfo` [`InfoString`] from all `CvarFlags::SYSTEMINFO` cvars.
-    #[must_use]
-    pub fn systeminfo_string(&self) -> InfoString {
-        self.info_string_for_flags(CvarFlags::SYSTEMINFO)
-    }
-
-    /// Builds the `wolfinfo` [`InfoString`] from all `CvarFlags::WOLFINFO` cvars.
-    #[must_use]
-    pub fn wolfinfo_string(&self) -> InfoString {
-        self.info_string_for_flags(CvarFlags::WOLFINFO)
     }
 
     /// Serializes all `CvarFlags::ARCHIVE` (and non-`TEMP`) cvars as `seta <name> "<value>"` lines.
@@ -1075,147 +901,6 @@ impl CvarRegistry {
             .map(|(_, cvar)| cvar.name.as_str())
             .collect()
     }
-
-    /// Expands a `vstr` cvar into its flattened sequence of [`ConfigCommand`]s,
-    /// returning [`CvarError::VstrRecursionLimit`] on cycles or depth overflow.
-    pub fn expand_vstr(&self, name: &str) -> Result<Vec<ConfigCommand>, CvarError> {
-        self.expand_vstr_with_max_depth(name, MAX_VSTR_DEPTH)
-    }
-
-    /// Expands a `vstr` cvar with an explicit maximum recursion depth.
-    pub fn expand_vstr_with_max_depth(
-        &self,
-        name: &str,
-        max_depth: usize,
-    ) -> Result<Vec<ConfigCommand>, CvarError> {
-        let mut active = Vec::new();
-        let mut out = Vec::new();
-        self.expand_vstr_recursive(name, 0, max_depth, &mut active, &mut out)?;
-        Ok(out)
-    }
-
-    fn expand_vstr_recursive(
-        &self,
-        name: &str,
-        depth: usize,
-        max_depth: usize,
-        active: &mut Vec<String>,
-        out: &mut Vec<ConfigCommand>,
-    ) -> Result<(), CvarError> {
-        if depth >= max_depth || active.iter().any(|a| a.eq_ignore_ascii_case(name)) {
-            return Err(CvarError::VstrRecursionLimit {
-                name: name.to_string(),
-                max_depth,
-            });
-        }
-        let Some(cvar) = self.cvars.get(AsciiCiStr::new(name)) else {
-            return Err(CvarError::NotFound(name.to_string()));
-        };
-        let script = cvar.value.clone();
-        active.push(name.to_owned());
-        for cmd in parse_cfg(&script) {
-            match cmd {
-                ConfigCommand::Vstr { name: nested } => {
-                    self.expand_vstr_recursive(&nested, depth + 1, max_depth, active, out)?;
-                }
-                other => out.push(other),
-            }
-        }
-        active.pop();
-        Ok(())
-    }
-
-    /// Parses and applies `.cfg` text (such as `etconfig.cfg`) to this registry.
-    ///
-    /// - `set`, `seta`, `sets`, and `setu` mutate cvars in-place (logging warnings on
-    ///   protected cvars without panicking).
-    /// - `vstr` expands referenced cvar scripts dynamically with cycle and depth guards.
-    /// - All remaining non-cvar commands (`Bind`, `Unbind`, `UnbindAll`, `Exec`, `Generic`,
-    ///   including those expanded from `vstr`) are returned in execution order.
-    ///
-    /// Because the returned commands run only after every cvar line has been applied, use
-    /// [`Self::apply_cfg_with`] when non-cvar commands must observe file order.
-    pub fn apply_cfg(&mut self, cfg_text: &str) -> Vec<ParsedCommand> {
-        let mut remaining = Vec::new();
-        self.apply_cfg_with(cfg_text, |_, cmd| remaining.push(cmd));
-        remaining
-    }
-
-    /// Applies `.cfg` text in strict file order.
-    ///
-    /// Cvar commands (`set`/`seta`/`sets`/`setu`/`vstr`) are applied like [`Self::apply_cfg`];
-    /// every other command is handed to `on_command` at its position in the script, with the
-    /// registry reflecting exactly the lines that precede it.
-    pub fn apply_cfg_with(
-        &mut self,
-        cfg_text: &str,
-        mut on_command: impl FnMut(&mut Self, ParsedCommand),
-    ) {
-        let mut active_vstrs = Vec::new();
-        self.apply_commands(parse_cfg(cfg_text), 0, &mut active_vstrs, &mut on_command);
-    }
-
-    fn apply_commands(
-        &mut self,
-        commands: Vec<ConfigCommand>,
-        depth: usize,
-        active_vstrs: &mut Vec<String>,
-        on_command: &mut dyn FnMut(&mut Self, ParsedCommand),
-    ) {
-        for cmd in commands {
-            match cmd {
-                ConfigCommand::Set { name, value } => {
-                    if let Err(err) = self.set(&name, &value) {
-                        tracing::warn!(cvar = %name, error = %err, "failed to apply `set`");
-                    }
-                }
-                ConfigCommand::SetA { name, value } => {
-                    if let Err(err) = self.set_with_flags(&name, &value, CvarFlags::ARCHIVE) {
-                        tracing::warn!(cvar = %name, error = %err, "failed to apply `seta`");
-                    }
-                }
-                ConfigCommand::SetS { name, value } => {
-                    if let Err(err) = self.set_with_flags(&name, &value, CvarFlags::SERVERINFO) {
-                        tracing::warn!(cvar = %name, error = %err, "failed to apply `sets`");
-                    }
-                }
-                ConfigCommand::SetU { name, value } => {
-                    if let Err(err) = self.set_with_flags(&name, &value, CvarFlags::USERINFO) {
-                        tracing::warn!(cvar = %name, error = %err, "failed to apply `setu`");
-                    }
-                }
-                ConfigCommand::SetL { name, value } => {
-                    if let Err(err) = self.set_latched(&name, &value) {
-                        tracing::warn!(cvar = %name, error = %err, "failed to apply `setl`");
-                    }
-                }
-                ConfigCommand::Vstr { name } => {
-                    if depth >= MAX_VSTR_DEPTH
-                        || active_vstrs.iter().any(|a| a.eq_ignore_ascii_case(&name))
-                    {
-                        tracing::warn!(
-                            cvar = %name,
-                            max_depth = MAX_VSTR_DEPTH,
-                            "skipping recursive or cyclic `vstr` expansion"
-                        );
-                        continue;
-                    }
-                    let Some(script) = self
-                        .cvars
-                        .get(AsciiCiStr::new(&name))
-                        .map(|c| c.value.clone())
-                    else {
-                        tracing::warn!(cvar = %name, "unknown cvar referenced by `vstr`");
-                        continue;
-                    };
-                    active_vstrs.push(name);
-                    self.apply_commands(parse_cfg(&script), depth + 1, active_vstrs, on_command);
-                    active_vstrs.pop();
-                }
-                other => on_command(self, other),
-            }
-        }
-    }
 }
 
 fn validate_cvar_name(name: &str) -> Result<(), CvarError> {
@@ -1256,610 +941,4 @@ fn parse_cached_values(s: &str) -> (i32, f32, bool) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn typed_register_get_set_and_case_insensitive_lookup() {
-        let mut reg = CvarRegistry::new();
-        reg.register("name", "ETPlayer", CvarFlags::ARCHIVE | CvarFlags::USERINFO)
-            .unwrap();
-        reg.register_i32("cg_fov", 90, CvarFlags::ARCHIVE).unwrap();
-        reg.register_f32("sensitivity", 2.5, CvarFlags::ARCHIVE)
-            .unwrap();
-        reg.register_bool("cg_drawGun", true, CvarFlags::ARCHIVE)
-            .unwrap();
-
-        assert_eq!(reg.len(), 4);
-        assert_eq!(reg.get_str("NAME"), Some("ETPlayer"));
-        assert_eq!(reg.get_i32("CG_FOV"), Some(90));
-        assert!((reg.get_f32("Sensitivity").unwrap() - 2.5).abs() < 1e-6);
-        assert_eq!(reg.get_bool("cg_drawgun"), Some(true));
-
-        assert!(!reg.get("cg_fov").unwrap().is_modified());
-        assert_eq!(reg.get("cg_fov").unwrap().modification_count(), 0);
-
-        reg.set_i32("CG_FOV", 105).unwrap();
-        assert_eq!(reg.get_i32("cg_fov"), Some(105));
-        assert!(reg.get("cg_fov").unwrap().is_modified());
-        assert_eq!(reg.get("cg_fov").unwrap().modification_count(), 1);
-
-        // Setting the same value again must not re-dirty or bump modification_count.
-        assert!(reg.clear_modified("cg_fov"));
-        assert!(!reg.get("cg_fov").unwrap().is_modified());
-        reg.set_i32("cg_fov", 105).unwrap();
-        assert!(!reg.get("cg_fov").unwrap().is_modified());
-        assert_eq!(reg.get("cg_fov").unwrap().modification_count(), 1);
-
-        reg.set_f32("sensitivity", 1.75).unwrap();
-        assert!((reg.get_f32("sensitivity").unwrap() - 1.75).abs() < 1e-6);
-
-        reg.set_bool("cg_drawGun", false).unwrap();
-        assert_eq!(reg.get_bool("cg_drawGun"), Some(false));
-        assert_eq!(reg.get_str("cg_drawGun"), Some("0"));
-    }
-
-    #[test]
-    fn rom_init_cheat_and_reset_protection() {
-        let mut reg = CvarRegistry::new();
-        reg.register("version", "ET 2.60b", CvarFlags::ROM).unwrap();
-        reg.register("fs_game", "etmain", CvarFlags::INIT).unwrap();
-        reg.register_i32("r_showtris", 0, CvarFlags::CHEAT).unwrap();
-        reg.register_i32("com_hunkmegs", 128, CvarFlags::NORESTART)
-            .unwrap();
-        reg.register_i32("cg_fov", 90, CvarFlags::ARCHIVE).unwrap();
-
-        assert_eq!(
-            reg.set("version", "hacked"),
-            Err(CvarError::ReadOnly("version".into()))
-        );
-        assert_eq!(
-            reg.reset("version"),
-            Err(CvarError::ReadOnly("version".into()))
-        );
-
-        assert_eq!(
-            reg.set("fs_game", "legacy"),
-            Err(CvarError::WriteProtected("fs_game".into()))
-        );
-        assert_eq!(
-            reg.reset("fs_game"),
-            Err(CvarError::WriteProtected("fs_game".into()))
-        );
-
-        // force_set bypasses ROM/INIT/CHEAT.
-        reg.force_set("fs_game", "legacy").unwrap();
-        assert_eq!(reg.get_str("fs_game"), Some("legacy"));
-
-        // Cheat cvar blocked when cheats disabled.
-        assert!(!reg.cheats_enabled());
-        assert_eq!(
-            reg.set_i32("r_showtris", 1),
-            Err(CvarError::CheatProtected("r_showtris".into()))
-        );
-
-        // Enabling cheats allows modifying CHEAT cvars; disabling resets them.
-        reg.set_cheats_enabled(true);
-        reg.set_i32("r_showtris", 1).unwrap();
-        assert_eq!(reg.get_i32("r_showtris"), Some(1));
-
-        reg.set_cheats_enabled(false);
-        assert_eq!(reg.get_i32("r_showtris"), Some(0));
-
-        // reset_all skips NORESTART, INIT, and ROM cvars.
-        reg.set_i32("com_hunkmegs", 256).unwrap();
-        reg.set_i32("cg_fov", 110).unwrap();
-        reg.reset_all();
-        assert_eq!(reg.get_i32("cg_fov"), Some(90));
-        assert_eq!(reg.get_i32("com_hunkmegs"), Some(256));
-        assert_eq!(reg.get_str("fs_game"), Some("legacy"));
-    }
-
-    #[test]
-    fn latched_cvar_lifecycle_and_archive_cfg() {
-        let mut reg = CvarRegistry::new();
-        reg.register_i32("r_mode", 4, CvarFlags::ARCHIVE | CvarFlags::LATCH)
-            .unwrap();
-        reg.register_i32("cg_fov", 90, CvarFlags::ARCHIVE).unwrap();
-        reg.register_i32("temp_var", 1, CvarFlags::ARCHIVE | CvarFlags::TEMP)
-            .unwrap();
-
-        // Setting a LATCH cvar keeps current value and stores latched_value.
-        reg.set_i32("r_mode", 6).unwrap();
-        assert_eq!(reg.get_i32("r_mode"), Some(4));
-        assert_eq!(reg.get("r_mode").unwrap().latched_value(), Some("6"));
-        assert!(!reg.get("r_mode").unwrap().is_modified());
-
-        // archive_cfg writes latched value and skips TEMP cvars.
-        let archived = reg.archive_cfg();
-        assert_eq!(archived, "seta cg_fov \"90\"\nseta r_mode \"6\"\n");
-
-        // Setting back to active value clears the latch.
-        reg.set_i32("r_mode", 4).unwrap();
-        assert_eq!(reg.get("r_mode").unwrap().latched_value(), None);
-
-        // Latch again and apply_latched.
-        reg.set_i32("r_mode", 8).unwrap();
-        let applied = reg.apply_latched();
-        assert_eq!(applied, vec!["r_mode".to_string()]);
-        assert_eq!(reg.get_i32("r_mode"), Some(8));
-        assert_eq!(reg.get("r_mode").unwrap().latched_value(), None);
-        assert!(reg.get("r_mode").unwrap().is_modified());
-    }
-
-    #[test]
-    fn userinfo_serverinfo_and_tab_completion() {
-        let mut reg = CvarRegistry::new();
-        reg.register(
-            "name",
-            "^1Soldier",
-            CvarFlags::USERINFO | CvarFlags::ARCHIVE,
-        )
-        .unwrap();
-        reg.register_i32("rate", 25000, CvarFlags::USERINFO)
-            .unwrap();
-        reg.register("sv_hostname", "ETGold Test", CvarFlags::SERVERINFO)
-            .unwrap();
-        reg.register("mapname", "oasis", CvarFlags::SERVERINFO)
-            .unwrap();
-        reg.register("cg_fov", "90", CvarFlags::ARCHIVE).unwrap();
-        reg.register("cg_drawFPS", "1", CvarFlags::ARCHIVE).unwrap();
-
-        let userinfo = reg.userinfo_string();
-        assert_eq!(userinfo.get("name"), Some("^1Soldier"));
-        assert_eq!(userinfo.get("rate"), Some("25000"));
-        assert_eq!(userinfo.get("sv_hostname"), None);
-        assert_eq!(userinfo.to_wire_string(), r"\name\^1Soldier\rate\25000");
-
-        let serverinfo = reg.serverinfo_string();
-        assert_eq!(serverinfo.get("mapname"), Some("oasis"));
-        assert_eq!(serverinfo.get("sv_hostname"), Some("ETGold Test"));
-        assert_eq!(serverinfo.get("name"), None);
-
-        // Info-flagged cvars reject invalid InfoString characters.
-        assert!(matches!(
-            reg.set("name", "bad;name"),
-            Err(CvarError::InvalidInfoValue { .. })
-        ));
-
-        // Tab-completion is case-insensitive and alphabetically sorted.
-        assert_eq!(reg.complete_prefix("CG_"), vec!["cg_drawFPS", "cg_fov"]);
-        assert_eq!(reg.complete_prefix("sv_"), vec!["sv_hostname"]);
-        assert!(reg.complete_prefix("nonexistent_").is_empty());
-    }
-
-    #[test]
-    fn apply_cfg_realistic_etconfig_and_vstr_toggle() {
-        let mut reg = CvarRegistry::new();
-        reg.register("version", "ET 2.60b", CvarFlags::ROM).unwrap();
-
-        let cfg = r#"
-// generated by ET, do not modify
-unbindall
-bind w "+forward"
-bind s "+back"
-bind MOUSE1 "+attack"
-seta name "^1ETGold^7Player"
-seta cg_fov "105" // preferred fov
-seta version "ignored_rom"
-sets g_gametype "2"
-setu rate "25000"
-
-// Classic W:ET vstr toggle script
-set gun_on "seta cg_drawGun 1; echo gun_on; set gun_toggle vstr gun_off"
-set gun_off "seta cg_drawGun 0; echo gun_off; set gun_toggle vstr gun_on"
-set gun_toggle "vstr gun_on"
-vstr gun_toggle
-vstr gun_toggle
-
-// Self-referential and mutual cycles must not hang or panic
-set loop_self "vstr loop_self"
-set loop_a "vstr loop_b"
-set loop_b "vstr loop_a"
-vstr loop_self
-vstr loop_a
-
-exec autoexec.cfg
-"#;
-
-        let cmds = reg.apply_cfg(cfg);
-        assert_eq!(reg.get_str("name"), Some("^1ETGold^7Player"));
-        assert_eq!(reg.get_i32("cg_fov"), Some(105));
-        assert!(
-            reg.get("cg_fov")
-                .unwrap()
-                .flags()
-                .contains(CvarFlags::ARCHIVE)
-        );
-        assert_eq!(reg.get_str("version"), Some("ET 2.60b"));
-        assert_eq!(reg.serverinfo_string().get("g_gametype"), Some("2"));
-        assert_eq!(reg.userinfo_string().get("rate"), Some("25000"));
-        // Toggle ran twice: on (1) then off (0).
-        assert_eq!(reg.get_i32("cg_drawGun"), Some(0));
-
-        assert_eq!(
-            cmds,
-            vec![
-                ConfigCommand::UnbindAll,
-                ConfigCommand::Bind {
-                    key: "w".into(),
-                    command: "+forward".into(),
-                },
-                ConfigCommand::Bind {
-                    key: "s".into(),
-                    command: "+back".into(),
-                },
-                ConfigCommand::Bind {
-                    key: "MOUSE1".into(),
-                    command: "+attack".into(),
-                },
-                ConfigCommand::Generic {
-                    name: "echo".into(),
-                    args: vec!["gun_on".into()],
-                },
-                ConfigCommand::Generic {
-                    name: "echo".into(),
-                    args: vec!["gun_off".into()],
-                },
-                ConfigCommand::Exec {
-                    filename: "autoexec.cfg".into(),
-                },
-            ]
-        );
-
-        // Explicit expand_vstr detects cycles and returns VstrRecursionLimit.
-        assert!(matches!(
-            reg.expand_vstr("loop_self"),
-            Err(CvarError::VstrRecursionLimit { .. })
-        ));
-        assert!(matches!(
-            reg.expand_vstr("loop_a"),
-            Err(CvarError::VstrRecursionLimit { .. })
-        ));
-    }
-
-    #[test]
-    fn apply_cfg_with_interleaves_commands_in_file_order() {
-        let mut reg = CvarRegistry::new();
-        reg.register_i32("cg_fov", 90, CvarFlags::ARCHIVE).unwrap();
-        reg.set("step", "seta cg_fov 105; echo stepped").unwrap();
-
-        let cfg = "seta cg_fov 100\necho one\nreset cg_fov\nvstr step\nseta cg_fov 120\n";
-        let mut seen = Vec::new();
-        reg.apply_cfg_with(cfg, |reg, cmd| {
-            let fov = reg.get_i32("cg_fov").unwrap();
-            if let ConfigCommand::Generic { name, args } = &cmd
-                && name == "reset"
-            {
-                reg.reset(&args[0]).unwrap();
-            }
-            seen.push((cmd, fov));
-        });
-
-        let fovs: Vec<i32> = seen.iter().map(|(_, fov)| *fov).collect();
-        // `echo one` sees 100, `reset` sees 100, the vstr's `echo` sees 105.
-        assert_eq!(fovs, vec![100, 100, 105]);
-        // The final `seta` ran after the reset instead of being clobbered by it.
-        assert_eq!(reg.get_i32("cg_fov"), Some(120));
-    }
-
-    #[test]
-    fn expand_vstr_allows_diamond_reuse_and_enforces_depth() {
-        let mut reg = CvarRegistry::new();
-        reg.set("leaf", "echo hi").unwrap();
-        reg.set("diamond", "vstr leaf; vstr leaf").unwrap();
-
-        let expanded = reg.expand_vstr("diamond").unwrap();
-        assert_eq!(expanded.len(), 2);
-
-        reg.set("d0", "vstr d1").unwrap();
-        reg.set("d1", "vstr d2").unwrap();
-        reg.set("d2", "echo deep").unwrap();
-
-        assert!(reg.expand_vstr_with_max_depth("d0", 3).is_ok());
-        assert!(matches!(
-            reg.expand_vstr_with_max_depth("d0", 2),
-            Err(CvarError::VstrRecursionLimit { max_depth: 2, .. })
-        ));
-    }
-
-    #[test]
-    fn nodefault_and_unsafe_archive_semantics() {
-        let mut reg = CvarRegistry::new();
-        reg.register("cg_fov", "90", CvarFlags::ARCHIVE).unwrap();
-        reg.register("con_autoclear", "1", CvarFlags::ARCHIVE_ND)
-            .unwrap();
-        reg.register("r_mode", "4", CvarFlags::ARCHIVE | CvarFlags::UNSAFE)
-            .unwrap();
-        reg.register("name", "ETPlayer", CvarFlags::ARCHIVE_ND)
-            .unwrap();
-        reg.set("name", "etplayer").unwrap(); // case-insensitive default match
-
-        let all = reg.archive_cfg();
-        assert!(all.contains("seta cg_fov \"90\"\n"));
-        assert!(all.contains("seta r_mode \"4\" unsafe\n"));
-        assert!(
-            !all.contains("con_autoclear"),
-            "NODEFAULT at default is skipped"
-        );
-        assert!(!all.contains("seta name"));
-
-        reg.set("con_autoclear", "0").unwrap();
-        let all = reg.archive_cfg();
-        assert!(all.contains("seta con_autoclear \"0\"\n"));
-
-        // `writeconfig -nd` drops every cvar at its default.
-        let nd = reg.archive_cfg_with(true);
-        assert!(!nd.contains("cg_fov"));
-        assert!(nd.contains("seta con_autoclear \"0\"\n"));
-
-        // The `unsafe` marker round-trips through `seta`.
-        let mut other = CvarRegistry::new();
-        other.apply_cfg(&all);
-        assert_eq!(other.get_str("r_mode"), Some("4"));
-    }
-
-    #[test]
-    fn unset_trim_restart_and_server_flags() {
-        let mut reg = CvarRegistry::new();
-        reg.register("cg_fov", "90", CvarFlags::ARCHIVE).unwrap();
-        reg.register("cl_guid", "x", CvarFlags::PROTECTED).unwrap();
-        reg.register("fs_game", "etmain", CvarFlags::INIT | CvarFlags::SYSTEMINFO)
-            .unwrap();
-        reg.register("r_secret", "0", CvarFlags::NOTABCOMPLETE)
-            .unwrap();
-        reg.set("my_alias", "echo hi").unwrap();
-        reg.set("other_alias", "echo yo").unwrap();
-        reg.set("cg_fov", "110").unwrap();
-
-        assert_eq!(
-            reg.unset("cg_fov").unwrap_err(),
-            CvarError::NotUserCreated("cg_fov".into())
-        );
-        assert!(reg.unset("my_alias").is_ok());
-        assert!(!reg.contains("my_alias"));
-
-        assert!(reg.complete_prefix("r_").is_empty(), "NOTABCOMPLETE hidden");
-
-        // Server-side writes: protected and engine cvars are refused, systeminfo is forced.
-        assert_eq!(
-            reg.set_from_server("cl_guid", "y").unwrap_err(),
-            CvarError::Protected("cl_guid".into())
-        );
-        assert_eq!(
-            reg.set_from_server("cg_fov", "50").unwrap_err(),
-            CvarError::ServerNotAllowed("cg_fov".into())
-        );
-        reg.set_from_server("fs_game", "legacy").unwrap();
-        assert_eq!(reg.get_str("fs_game"), Some("legacy"));
-        let created = reg.set_from_server("sv_newthing", "1").unwrap();
-        assert!(
-            created
-                .flags()
-                .contains(CvarFlags::SERVER_CREATED | CvarFlags::ROM)
-        );
-        // An engine registration clears SERVER_CREATED; servers cannot add it later.
-        reg.register("sv_newthing", "1", CvarFlags::empty())
-            .unwrap();
-        assert!(
-            !reg.get("sv_newthing")
-                .unwrap()
-                .flags()
-                .contains(CvarFlags::SERVER_CREATED)
-        );
-        reg.register("cg_fov", "90", CvarFlags::SERVER_CREATED)
-            .unwrap();
-        assert!(
-            !reg.get("cg_fov")
-                .unwrap()
-                .flags()
-                .contains(CvarFlags::SERVER_CREATED)
-        );
-
-        // cvar_restart drops user cvars and resets the rest (INIT stays).
-        assert_eq!(reg.restart(), vec!["other_alias".to_owned()]);
-        assert_eq!(reg.get_str("cg_fov"), Some("90"));
-        assert_eq!(reg.get_str("fs_game"), Some("legacy"));
-        reg.set("tmp", "1").unwrap();
-        assert_eq!(reg.trim_user_created(), vec!["tmp".to_owned()]);
-    }
-
-    #[test]
-    fn generation_and_cached_values_stay_in_sync() {
-        let mut reg = CvarRegistry::new();
-        assert_eq!(reg.generation(), 0);
-
-        reg.register_f32("cg_fov", 90.5, CvarFlags::ARCHIVE)
-            .unwrap();
-        let g1 = reg.generation();
-        assert!(g1 > 0);
-        assert_eq!(reg.get_i32("CG_FOV"), Some(90));
-        assert!((reg.get_f32("cg_fov").unwrap() - 90.5).abs() < 1e-6);
-        assert_eq!(reg.get_bool("cg_fov"), Some(true));
-
-        // Setting the same value does not bump generation.
-        reg.set("cg_fov", "90.5").unwrap();
-        assert_eq!(reg.generation(), g1);
-
-        // Changing value bumps generation and refreshes cached values.
-        reg.set("CG_FOV", "0").unwrap();
-        let g2 = reg.generation();
-        assert!(g2 > g1);
-        assert_eq!(reg.get_i32("cg_fov"), Some(0));
-        assert_eq!(reg.get_f32("cg_fov"), Some(0.0));
-        assert_eq!(reg.get_bool("cg_fov"), Some(false));
-
-        // Reset bumps generation and restores cached values.
-        reg.reset("cg_fov").unwrap();
-        let g3 = reg.generation();
-        assert!(g3 > g2);
-        assert_eq!(reg.get_i32("cg_fov"), Some(90));
-        assert_eq!(reg.get_bool("cg_fov"), Some(true));
-
-        // Remove bumps generation.
-        assert!(reg.remove("CG_FOV").is_some());
-        assert!(reg.generation() > g3);
-        assert!(reg.complete_prefix("").is_empty());
-    }
-
-    #[test]
-    fn setl_creates_then_latches_and_restart_applies_only_matching() {
-        let mut reg = CvarRegistry::new();
-        // A new cvar takes the first `setl` value directly and becomes LATCH.
-        reg.set_latched("s_device", "hw:0").unwrap();
-        assert_eq!(reg.get_str("s_device"), Some("hw:0"));
-        assert!(
-            reg.get("s_device")
-                .unwrap()
-                .flags()
-                .contains(CvarFlags::LATCH)
-        );
-        // Further edits wait for the restart.
-        reg.set_latched("s_device", "hw:1").unwrap();
-        assert_eq!(reg.get_str("s_device"), Some("hw:0"));
-        assert_eq!(reg.get("s_device").unwrap().latched_value(), Some("hw:1"));
-
-        reg.register("net_enabled", "1", CvarFlags::LATCH | CvarFlags::ARCHIVE)
-            .unwrap();
-        reg.set("net_enabled", "3").unwrap();
-        assert_eq!(reg.get_i32("net_enabled"), Some(1));
-
-        // `net_restart` only applies the network cvars.
-        let applied =
-            reg.apply_latched_matching(|n| n.len() > 4 && n[..4].eq_ignore_ascii_case("net_"));
-        assert_eq!(applied, vec!["net_enabled".to_owned()]);
-        assert_eq!(reg.get_i32("net_enabled"), Some(3));
-        assert_eq!(reg.get_str("s_device"), Some("hw:0"));
-        assert_eq!(reg.apply_latched(), vec!["s_device".to_owned()]);
-        assert_eq!(reg.get_str("s_device"), Some("hw:1"));
-
-        // `.cfg` `setl` lines go through the same path.
-        let rest = reg.apply_cfg("setl r_picmip 1\nsetl r_picmip 2\n");
-        assert!(rest.is_empty());
-        assert_eq!(reg.get_i32("r_picmip"), Some(1));
-        assert_eq!(reg.get("r_picmip").unwrap().latched_value(), Some("2"));
-    }
-
-    #[test]
-    fn add_flags_merges_without_changing_value() {
-        let mut reg = CvarRegistry::new();
-        reg.register("r_fullscreen", "0", CvarFlags::ARCHIVE)
-            .unwrap();
-        reg.set("r_fullscreen", "1").unwrap();
-        let generation = reg.generation();
-        assert!(reg.add_flags("r_fullscreen", CvarFlags::UNSAFE));
-        let cvar = reg.get("r_fullscreen").unwrap();
-        assert_eq!(cvar.value(), "1");
-        assert!(
-            cvar.flags()
-                .contains(CvarFlags::ARCHIVE | CvarFlags::UNSAFE)
-        );
-        assert_eq!(reg.generation(), generation);
-        assert!(!reg.add_flags("missing", CvarFlags::UNSAFE));
-    }
-
-    #[test]
-    fn set_safe_blocks_protected_rom_and_init_cvars() {
-        let mut reg = CvarRegistry::new();
-        reg.register("cl_guid", "abc", CvarFlags::PROTECTED)
-            .unwrap();
-        reg.register(
-            "auth_server",
-            "https://example.invalid",
-            CvarFlags::PROTECTED | CvarFlags::SYSTEMINFO,
-        )
-        .unwrap();
-        reg.register("version", "ET 2.60b", CvarFlags::ROM).unwrap();
-        reg.register("net_qport", "1234", CvarFlags::INIT).unwrap();
-        reg.register("fs_game", "etmain", CvarFlags::INIT | CvarFlags::SYSTEMINFO)
-            .unwrap();
-        reg.register(
-            "sv_serverid",
-            "1",
-            CvarFlags::SERVER_CREATED | CvarFlags::ROM,
-        )
-        .unwrap();
-        reg.register("cg_fov", "90", CvarFlags::ARCHIVE).unwrap();
-
-        assert_eq!(
-            reg.set_safe("cl_guid", "spoofed").unwrap_err(),
-            CvarError::Protected("cl_guid".into())
-        );
-        assert_eq!(
-            reg.set_safe("auth_server", "https://evil.invalid")
-                .unwrap_err(),
-            CvarError::Protected("auth_server".into())
-        );
-        assert_eq!(
-            reg.set_safe("version", "spoofed").unwrap_err(),
-            CvarError::ReadOnly("version".into())
-        );
-        assert_eq!(
-            reg.set_safe("net_qport", "9999").unwrap_err(),
-            CvarError::WriteProtected("net_qport".into())
-        );
-        assert_eq!(reg.get_str("version"), Some("ET 2.60b"));
-        assert_eq!(reg.get_str("net_qport"), Some("1234"));
-
-        // Server-managed SYSTEMINFO / SERVER_CREATED cvars remain writable for CS_SYSTEMINFO.
-        reg.set_safe("fs_game", "legacy").unwrap();
-        assert_eq!(reg.get_str("fs_game"), Some("legacy"));
-        reg.set_safe("sv_serverid", "2").unwrap();
-        assert_eq!(reg.get_str("sv_serverid"), Some("2"));
-
-        // Regular and unknown cvars remain writable.
-        reg.set_safe("cg_fov", "100").unwrap();
-        assert_eq!(reg.get_str("cg_fov"), Some("100"));
-        reg.set_safe("custom_var", "42").unwrap();
-        assert_eq!(reg.get_str("custom_var"), Some("42"));
-    }
-
-    #[test]
-    fn archive_generation_tracks_only_archived_cvars() {
-        let mut reg = CvarRegistry::new();
-        assert_eq!(reg.archive_generation(), 0);
-
-        // Non-archived cvar registration & mutation leave archive_generation untouched.
-        reg.register("cl_demooffset", "0", CvarFlags::ROM).unwrap();
-        reg.register("cg_uinfo", "0 0 125", CvarFlags::USERINFO)
-            .unwrap();
-        assert_eq!(reg.archive_generation(), 0);
-        reg.force_set("cl_demooffset", "65536").unwrap();
-        reg.force_set("cg_uinfo", "13 0 100").unwrap();
-        reg.set("temp_user", "1").unwrap();
-        assert_eq!(reg.archive_generation(), 0);
-        assert!(reg.generation() > 0);
-
-        // Registering and modifying ARCHIVE cvars increments archive_generation.
-        reg.register("cg_fov", "90", CvarFlags::ARCHIVE).unwrap();
-        let a1 = reg.archive_generation();
-        assert!(a1 > 0);
-        // Setting identical value does not bump archive_generation.
-        reg.set("cg_fov", "90").unwrap();
-        assert_eq!(reg.archive_generation(), a1);
-        reg.set("cg_fov", "105").unwrap();
-        let a2 = reg.archive_generation();
-        assert!(a2 > a1);
-
-        // Latching an ARCHIVE | LATCH cvar bumps archive_generation since archive_cfg writes it.
-        reg.register("r_mode", "4", CvarFlags::ARCHIVE | CvarFlags::LATCH)
-            .unwrap();
-        let a3 = reg.archive_generation();
-        assert!(a3 > a2);
-        reg.set("r_mode", "6").unwrap();
-        let a4 = reg.archive_generation();
-        assert!(a4 > a3);
-        // Re-latching the same value does not bump archive_generation.
-        reg.set("r_mode", "6").unwrap();
-        assert_eq!(reg.archive_generation(), a4);
-
-        // Resetting/removing ARCHIVE cvars bumps archive_generation; non-archived remove doesn't.
-        reg.reset("cg_fov").unwrap();
-        let a5 = reg.archive_generation();
-        assert!(a5 > a4);
-        assert!(reg.remove("temp_user").is_some());
-        assert_eq!(reg.archive_generation(), a5);
-        assert!(reg.remove("cg_fov").is_some());
-        assert!(reg.archive_generation() > a5);
-    }
-}
+mod tests;

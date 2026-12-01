@@ -1,4 +1,4 @@
-//! In-game HUD editor (`edithud`, Issue #103; ET:Legacy `cg_hud_editor.c`).
+//! In-game HUD editor (`edithud`, ET:Legacy `cg_hud_editor.c`).
 //!
 //! Draws every component of the active HUD as a draggable outline over the live HUD and a
 //! side panel to pick the HUD (`cg_altHud`), clone / rename / delete / save user HUDs and edit

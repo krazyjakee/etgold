@@ -42,7 +42,7 @@ enum FadedMaterial {
 /// opacity. Additive surfaces fade by darkening, multiplicative ones by whitening, everything
 /// else alpha-blends.
 #[must_use]
-pub fn faded_color(color: Color, mode: AlphaMode, alpha: f32) -> (Color, AlphaMode) {
+fn faded_color(color: Color, mode: AlphaMode, alpha: f32) -> (Color, AlphaMode) {
     let a = if alpha.is_finite() {
         alpha.clamp(0.0, 1.0)
     } else {

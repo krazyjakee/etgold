@@ -27,11 +27,11 @@ use bevy_hanabi::{
     SimulationSpace, SizeOverLifetimeModifier, SpawnerSettings, WriterExpr,
 };
 use etgold_cgame::CS_SERVERINFO;
+use etgold_cvar::info_value;
 use etgold_net::NetClient;
 use etgold_vfs::Vfs;
 
 use crate::bridge::ClientGameSession;
-use crate::bridge::world::info_value;
 use crate::render::bsp_loader::LoadedMapAssets;
 use crate::ui::CvarStore;
 use crate::vfx::gore::GoreSettings;

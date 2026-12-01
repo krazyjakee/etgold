@@ -40,7 +40,7 @@ const XZ_UNSUPPORTED: &str = "xz is not supported by this build (no xz encoder o
 /// How new objects are compressed (`--compress`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum CompressMode {
-    /// Plain `<sha256>.pk3` objects (readable by every client, including #221 builds).
+    /// Plain `<sha256>.pk3` objects (readable by every client, including older builds).
     #[default]
     None,
     /// Always `<sha256>.pk3.gz`.

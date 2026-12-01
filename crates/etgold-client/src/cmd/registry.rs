@@ -40,12 +40,6 @@ pub struct CommandRegistry {
 }
 
 impl CommandRegistry {
-    /// Creates an empty registry.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     /// Registers `name`; returns `false` if a command with that name already exists.
     pub fn add(&mut self, name: &str, description: &str, handler: CommandHandler) -> bool {
         self.add_with_completion(name, description, handler, None)
@@ -54,15 +48,6 @@ impl CommandRegistry {
     /// Registers `name` as a subsystem-owned command dispatched via [`super::LocalCommandEvent`].
     pub fn add_local(&mut self, name: &str, description: &str) -> bool {
         self.add(name, description, dispatch_local_command)
-    }
-
-    /// Registers the cinematic playback console commands (`cinematic`, `stopcinematic`).
-    pub fn register_cinematic_commands(&mut self) {
-        self.add_local(
-            "cinematic",
-            "Plays a RoQ cinematic video: cinematic <file.roq>",
-        );
-        self.add_local("stopcinematic", "Stops the currently playing cinematic.");
     }
 
     /// Registers `name` with an argument completion hook.
@@ -146,19 +131,5 @@ impl CommandRegistry {
             .and_then(|def| def.completion)
             .map(|hook| hook(ctx, arg, partial))
             .unwrap_or_default()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn registers_cinematic_commands() {
-        let mut reg = CommandRegistry::new();
-        reg.register_cinematic_commands();
-        assert!(reg.contains("cinematic"));
-        assert!(reg.contains("CINEMATIC"));
-        assert!(reg.contains("stopcinematic"));
     }
 }

@@ -41,7 +41,7 @@ fn graduated_et_gold_defaults_enable_core_winners_and_classic_bypasses_all() {
     );
 
     // Default ET Gold activates lean graduated features without requiring `r_expEnabled = 1`,
-    // while keeping deprecated and opt-in experimental features strictly OFF (#13).
+    // while keeping deprecated and opt-in experimental features strictly OFF.
     let eff_gold = cfg.effective(VisualPreset::EtGold, Some("oasis"));
     assert!(eff_gold.active);
     assert!(eff_gold.ibl);
@@ -522,12 +522,15 @@ fn toggling_visual_lab_off_restores_preset_camera_and_metallic() {
 
 #[test]
 fn fallback_hemisphere_and_farbox_cubemaps_have_six_layers() {
-    let (fb, tint) = build_fallback_hemisphere_cubemap(
+    let daylight_sun = hdr_sun_radiance_scale(150.0);
+    let (fb, tint) = build_fallback_hemisphere_cubemap_hdr(
         Vec3::new(0.2, 0.3, 0.5),
         Vec3::new(0.4, 0.45, 0.5),
         Vec3::new(0.1, 0.1, 0.1),
+        None,
         Some(Vec3::Y),
         Vec3::ONE,
+        daylight_sun,
     );
     assert_eq!(fb.texture_descriptor.size.depth_or_array_layers, 6);
     assert!(tint.x > 0.0 && tint.y > 0.0 && tint.z > 0.0);
@@ -542,7 +545,8 @@ fn fallback_hemisphere_and_farbox_cubemaps_have_six_layers() {
         Some(face),
     ];
     let (cube, sky_tint, horizon_tint) =
-        build_sky_ibl_cubemap_from_farbox(&faces, Some(Vec3::Y), Vec3::ONE).expect("farbox");
+        build_sky_ibl_cubemap_from_farbox_hdr(&faces, None, Some(Vec3::Y), Vec3::ONE, daylight_sun)
+            .expect("farbox");
     assert_eq!(cube.texture_descriptor.size.depth_or_array_layers, 6);
     assert!(sky_tint.x > sky_tint.z);
     assert!(horizon_tint.x > 0.0);
@@ -729,7 +733,7 @@ fn feature_notes_cover_every_enabled_feature_and_report_bypasses() {
     let notes = compute_feature_notes(&cfg, &eff, &rich);
     for n in &notes {
         if n.cvar == "r_expRayTracing" {
-            // Feasibility spike (#316): intentionally auto-bypassed per ADR.
+            // Feasibility spike: intentionally auto-bypassed per ADR.
             assert_eq!(n.status, FeatureStatus::Bypassed, "{n:?}");
         } else {
             assert!(
@@ -756,7 +760,7 @@ fn feature_notes_cover_every_enabled_feature_and_report_bypasses() {
     }
 
     // Experimental master switch off: graduated ET Gold features stay active/idle while every
-    // opt-in experimental feature is marked Bypassed (#13).
+    // opt-in experimental feature is marked Bypassed.
     {
         let exp_off = VisualLabConfig {
             enabled: false,

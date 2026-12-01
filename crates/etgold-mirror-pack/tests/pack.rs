@@ -1,6 +1,6 @@
 //! Packing, stock exclusion, incremental runs, determinism, collisions and round-trips through
-//! `etgold-vfs`'s `MirrorIndex` (#222), plus compressed objects and wrapped inputs installed
-//! through a loopback HTTP mirror (#223). Every test works in its own temporary directory.
+//! `etgold-vfs`'s `MirrorIndex`, plus compressed objects and wrapped inputs installed
+//! through a loopback HTTP mirror. Every test works in its own temporary directory.
 
 use std::fs;
 use std::io::{Read, Write};
@@ -320,7 +320,7 @@ fn output_inside_input_is_not_repacked() {
     assert!(!second.index_changed);
 }
 
-// ---- Compressed objects and wrapped inputs (#223) ----
+// ---- Compressed objects and wrapped inputs ----
 
 /// Deterministic, incompressible bytes.
 fn noise(len: usize) -> Vec<u8> {

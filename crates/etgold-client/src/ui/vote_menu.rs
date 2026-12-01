@@ -1,4 +1,4 @@
-//! Callvote menus (#88): map / player / misc votes greyed out by the server's `voteFlags`
+//! Callvote menus: map / player / misc votes greyed out by the server's `voteFlags`
 //! (`G_voteFlags`: one bit per `vote_allow_*` cvar that is `0`), on/off choices picked from
 //! `CS_SERVERTOGGLES`, and the referee / rcon panel.
 //!
@@ -6,6 +6,7 @@
 //! `CV_SVS_*`), `src/game/g_vote.c` and the `vote*` / `ref*` ui scripts of `src/ui/ui_main.c`.
 
 use bevy_egui::egui;
+pub use etgold_cgame::objectives::CS_SERVERTOGGLES;
 use etgold_cvar::{InfoString, strip_colors};
 
 use crate::ui::theme::{egui_colors, et_button};
@@ -75,9 +76,6 @@ pub const CV_SVS_ANTILAG: u32 = 128;
 pub const CV_SVS_BALANCEDTEAMS: u32 = 256;
 /// Next map allowed.
 pub const CV_SVS_NEXTMAP: u32 = 512;
-
-/// `CS_SERVERTOGGLES` configstring index.
-pub const CS_SERVERTOGGLES: u16 = 32;
 
 /// One fixed vote / referee button.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -352,7 +350,9 @@ const VOTE_BUTTON_HEIGHT: f32 = 24.0;
 #[must_use]
 pub fn grid_button_width(row_width: f32, gap: f32) -> f32 {
     let row_width = row_width.max(VOTE_BUTTON_MIN_WIDTH);
-    let cols = ((row_width + gap) / (VOTE_BUTTON_MIN_WIDTH + gap)).floor().max(1.0);
+    let cols = ((row_width + gap) / (VOTE_BUTTON_MIN_WIDTH + gap))
+        .floor()
+        .max(1.0);
     ((row_width - gap * (cols - 1.0)) / cols).floor()
 }
 

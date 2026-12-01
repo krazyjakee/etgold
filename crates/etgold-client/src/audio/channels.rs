@@ -87,19 +87,11 @@ impl SoundFlags {
     pub const NO_CUT: Self = Self(1 << 4);
     /// `SND_NO_ATTENUATION`: played without distance attenuation.
     pub const NO_ATTENUATION: Self = Self(1 << 5);
-    /// `SND_PAUSABLE`: paused while sounds are paused.
-    pub const PAUSABLE: Self = Self(1 << 6);
 
     /// Whether every bit of `other` is set.
     #[must_use]
     pub const fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0 && other.0 != 0
-    }
-
-    /// Bitwise union.
-    #[must_use]
-    pub const fn union(self, other: Self) -> Self {
-        Self(self.0 | other.0)
     }
 }
 

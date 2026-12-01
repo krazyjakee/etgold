@@ -1,4 +1,4 @@
-//! Live `etlded` compatibility & differential physics verification harness (issue #111).
+//! Live `etlded` compatibility & differential physics verification harness.
 //!
 //! Every test spawns its own `etlded.x86_64` through `scripts/etlded/run_test_server.sh` on an
 //! ephemeral loopback port, connects the production `NetClient` + `CGameRuntime` with the real
@@ -11,7 +11,6 @@
 //! into failures. Tests run serially (shared lock) to keep timing oracles stable. Server launch
 //! variables are documented in `scripts/etlded/run_test_server.sh`.
 
-#[allow(dead_code)]
 mod live_support;
 
 use std::time::Duration;
@@ -246,7 +245,7 @@ fn live_stock_map_battery() {
     stock_map("live_stock_map_battery", "battery");
 }
 
-/// #249: stand on and ride a brush mover (goldrush's tank) so `CG_AdjustPositionForMover`
+/// stand on and ride a brush mover (goldrush's tank) so `CG_AdjustPositionForMover`
 /// prediction is compared against `G_RunMover` (`mover_compared > 0`).
 fn mover(test: &str, mod_name: &'static str) {
     let Some(env) = live_env(test) else { return };
@@ -293,7 +292,7 @@ const MEDIC_THOMPSON: Loadout = Loadout {
     secondary: 7,
 };
 
-/// #249: a second scripted client on the same team. The observer must decode the actor's
+/// a second scripted client on the same team. The observer must decode the actor's
 /// player entity, its events (in the server's `EV_*` dialect), its obituary, `say` / `say_team`
 /// chat without `\x19` / localisation markers, `vsay` and the `tinfo` team overlay.
 fn two_clients(test: &str, mod_name: &'static str) {
@@ -477,7 +476,7 @@ fn live_two_clients_events_chat_tinfo_etmain() {
     two_clients("live_two_clients_events_chat_tinfo_etmain", "etmain");
 }
 
-/// #249: a pure server whose homepath holds 120 generated map paks. The gamestate's `sv_paks`
+/// a pure server whose homepath holds 120 generated map paks. The gamestate's `sv_paks`
 /// lists all of them, the client mounts the same paks, references one, and its `cp` must be
 /// accepted (no "Unpure client" kick) through spawn and gameplay.
 fn pure_many_paks(test: &str, mod_name: &'static str) {
@@ -548,7 +547,7 @@ fn live_pure_server_120_synthetic_paks_etmain() {
     pure_many_paks("live_pure_server_120_synthetic_paks_etmain", "etmain");
 }
 
-/// #50: `cg_time` stays inside `[snap.server_time, next_snap.server_time]` on >= 99% of frames.
+/// `cg_time` stays inside `[snap.server_time, next_snap.server_time]` on >= 99% of frames.
 fn clock_sync(test: &str, sv_fps: u32) {
     let Some(env) = live_env(test) else { return };
     let _guard = serial();
@@ -634,7 +633,7 @@ fn live_netsim_loss_jitter_reorder() {
     s.assert_clean_cgame();
 }
 
-/// #186: a gamestate whose fragments arrive back to front is dropped by the netchan without
+/// a gamestate whose fragments arrive back to front is dropped by the netchan without
 /// delivering a corrupt message, and the server's dropped-gamestate retransmission connects.
 #[test]
 fn live_netsim_reordered_gamestate_fragments_recover() {

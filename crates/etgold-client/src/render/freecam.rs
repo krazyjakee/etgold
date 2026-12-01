@@ -101,7 +101,7 @@ pub fn spawn_freecam_camera(
     apply_preset_to_camera(&mut entity_commands, &profile);
     // Reserve the grading slot up front (neutral until `apply_render_settings_system` writes
     // the live `r_gamma` / `r_intensity` grading on the camera's first frame) so that first
-    // write is an in-place replace instead of an archetype move (#218).
+    // write is an in-place replace instead of an archetype move.
     //
     // `NoIndirectDrawing` keeps GPU mesh preprocessing without Bevy 0.20's per-frame GPU
     // bin-unpacking / indirect-parameter bind-group churn (which costs several ms/frame on
@@ -137,7 +137,7 @@ pub fn launch_view_transform(pos_et: glam::Vec3, look_et: Option<glam::Vec3>) ->
 /// strictly inside [`UiScreen::InGame`], disconnected from any server, with no modal/console/Esc
 /// menu capturing input, and gameplay input capture active (when [`InputState`] is present).
 #[must_use]
-pub fn freecam_input_active(
+fn freecam_input_active(
     screen: Option<UiScreen>,
     connected: bool,
     overlays_captured: bool,
@@ -161,7 +161,7 @@ fn wrap_delta_deg(delta: f32) -> f32 {
 /// System driving offline free-cam flight and look from the frame's usercmd
 /// ([`InputState::last_user_cmd`], built from the player's binds) and the gameplay view
 /// angles ([`InputState::view_angles_deg`], scaled by the mouse / joystick cvars), gated by
-/// [`freecam_input_active`] and unified with [`crate::input::cursor::CursorGrabPlugin`].
+/// [`freecam_input_active`] and sharing the cursor grab of `input::cursor::cursor_grab_system`.
 ///
 /// While [`OfflinePlayer`] runs local `pmove` (`/map`, `/devmap`) the camera belongs to it and
 /// this system only keeps the cursor state.

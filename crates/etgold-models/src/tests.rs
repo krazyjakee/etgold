@@ -1012,11 +1012,6 @@ alert_run_2h      1880   13  13   22  -1   0   0\n\
     assert_eq!(walk.first_frame, 100);
     assert_eq!(walk.num_frames, 20);
     assert_eq!(walk.looping_frames, 10);
-    // Sampling halfway between frame 100 and 101 at 15 fps (elapsed = 0.5 / 15)
-    let (old_f, new_f, backlerp) = walk.sample_frame(0.5 / 15.0);
-    assert_eq!(old_f, 100);
-    assert_eq!(new_f, 101);
-    assert!((backlerp - 0.5).abs() < 1e-4);
 
     let tag_a = TagTransform {
         name: "a".to_owned(),

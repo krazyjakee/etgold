@@ -28,7 +28,8 @@ pub use codec::{
 };
 pub use download::{
     DEFAULT_MAX_DOWNLOAD_BYTES, DownloadProgress, HttpDownloadConfig, HttpDownloader,
-    Pk3DownloadTarget, UdpBlockStatus, UdpDownloadSession, is_public_ip, validate_http_url,
+    Pk3DownloadTarget, UdpBlockStatus, UdpDownloadSession, hex_lower, is_public_ip,
+    validate_http_url,
 };
 pub use error::VfsError;
 pub use etlegacy::{

@@ -30,6 +30,12 @@ impl WavInfo {
         let frame_bytes = usize::from(self.channels) * usize::from(self.bits / 8);
         (self.data_len / frame_bytes.max(1)) as u64
     }
+
+    /// Playback length in milliseconds (`trap_S_GetSoundLength`).
+    #[must_use]
+    pub fn duration_ms(&self) -> f64 {
+        self.frames() as f64 * 1000.0 / f64::from(self.sample_rate)
+    }
 }
 
 fn le_u16(b: &[u8], at: usize) -> Option<u16> {
@@ -176,34 +182,36 @@ impl SampleResource for StreamedWav {
     }
 }
 
+/// Builds a 16-bit PCM WAV file (shared by the audio unit tests).
+#[cfg(test)]
+pub(crate) fn test_pcm_wav(channels: u16, rate: u32, samples: &[i16]) -> Vec<u8> {
+    let data_len = (samples.len() * 2) as u32;
+    let mut v = Vec::new();
+    v.extend_from_slice(b"RIFF");
+    v.extend_from_slice(&(36 + data_len).to_le_bytes());
+    v.extend_from_slice(b"WAVEfmt ");
+    v.extend_from_slice(&16u32.to_le_bytes());
+    v.extend_from_slice(&1u16.to_le_bytes());
+    v.extend_from_slice(&channels.to_le_bytes());
+    v.extend_from_slice(&rate.to_le_bytes());
+    v.extend_from_slice(&(rate * u32::from(channels) * 2).to_le_bytes());
+    v.extend_from_slice(&(channels * 2).to_le_bytes());
+    v.extend_from_slice(&16u16.to_le_bytes());
+    v.extend_from_slice(b"data");
+    v.extend_from_slice(&data_len.to_le_bytes());
+    for s in samples {
+        v.extend_from_slice(&s.to_le_bytes());
+    }
+    v
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn wav(channels: u16, rate: u32, samples: &[i16]) -> Vec<u8> {
-        let data_len = (samples.len() * 2) as u32;
-        let mut v = Vec::new();
-        v.extend_from_slice(b"RIFF");
-        v.extend_from_slice(&(36 + data_len).to_le_bytes());
-        v.extend_from_slice(b"WAVEfmt ");
-        v.extend_from_slice(&16u32.to_le_bytes());
-        v.extend_from_slice(&1u16.to_le_bytes());
-        v.extend_from_slice(&channels.to_le_bytes());
-        v.extend_from_slice(&rate.to_le_bytes());
-        v.extend_from_slice(&(rate * u32::from(channels) * 2).to_le_bytes());
-        v.extend_from_slice(&(channels * 2).to_le_bytes());
-        v.extend_from_slice(&16u16.to_le_bytes());
-        v.extend_from_slice(b"data");
-        v.extend_from_slice(&data_len.to_le_bytes());
-        for s in samples {
-            v.extend_from_slice(&s.to_le_bytes());
-        }
-        v
-    }
-
     #[test]
     fn decodes_and_resamples_on_demand() {
-        let bytes: Arc<[u8]> = wav(1, 22050, &[0, 16384, -16384, 0]).into();
+        let bytes: Arc<[u8]> = test_pcm_wav(1, 22050, &[0, 16384, -16384, 0]).into();
         let file_len = bytes.len();
         let res = StreamedWav::new(bytes, NonZeroU32::new(44100).unwrap()).unwrap();
         assert_eq!(res.info().frames(), 4);
@@ -227,8 +235,8 @@ mod tests {
     #[test]
     fn resident_memory_is_independent_of_decoded_length() {
         // A 10x longer track costs 10x the PCM file bytes but never the 4x f32/resample expansion.
-        let short = wav(2, 22050, &vec![1; 2 * 2205]);
-        let long = wav(2, 22050, &vec![1; 2 * 22050]);
+        let short = test_pcm_wav(2, 22050, &vec![1; 2 * 2205]);
+        let long = test_pcm_wav(2, 22050, &vec![1; 2 * 22050]);
         let rate = NonZeroU32::new(48000).unwrap();
         let s = StreamedWav::new(short.clone().into(), rate).unwrap();
         let l = StreamedWav::new(long.clone().into(), rate).unwrap();
