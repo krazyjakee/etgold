@@ -114,6 +114,25 @@ impl Contents {
         self.files.insert(path, bytes);
         Ok(())
     }
+
+    /// [`Self::add`] for generated textures: several `[[model]]` entries reusing one source and
+    /// `shader_prefix` (one prop standing in for several stock models) produce byte-identical
+    /// textures, which are stored once. A differing file at the same path still fails.
+    fn add_shared(
+        &mut self,
+        path: String,
+        bytes: Vec<u8>,
+        origin: &str,
+    ) -> Result<(), ModkitError> {
+        if self
+            .files
+            .get(&path)
+            .is_some_and(|existing| *existing == bytes)
+        {
+            return Ok(());
+        }
+        self.add(path, bytes, origin)
+    }
 }
 
 /// Builds the pack in `pack_dir` into `<out_dir>/<name>_v<version>.pk3`.
@@ -137,6 +156,7 @@ pub fn build_pack(pack_dir: &Path, out_dir: &Path) -> Result<BuildReport, Modkit
         pack.name, pack.version
     );
     let limits = Md3Limits::ET_260B;
+    let mut emitted_shaders = std::collections::BTreeSet::new();
     for entry in &manifest.model {
         let src_path = pack_dir.join(&entry.src);
         let model_err = |message: String| ModkitError::Model {
@@ -152,11 +172,14 @@ pub fn build_pack(pack_dir: &Path, out_dir: &Path) -> Result<BuildReport, Modkit
         let origin = format!("model {}", entry.src.display());
         contents.add(entry.out.clone(), converted.md3, &origin)?;
         for (path, bytes) in converted.textures {
-            contents.add(path, bytes, &origin)?;
+            contents.add_shared(path, bytes, &origin)?;
         }
         for shader in converted.shaders {
-            shader_script.push('\n');
-            shader_script.push_str(&shader);
+            // A reused source + `shader_prefix` yields the same shader again: emit it once.
+            if emitted_shaders.insert(shader.clone()) {
+                shader_script.push('\n');
+                shader_script.push_str(&shader);
+            }
         }
     }
     if !manifest.model.is_empty() {

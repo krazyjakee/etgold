@@ -154,14 +154,15 @@ pub fn convert(
             .map_err(|e| format!("surface '{name}': {e}"))?;
         textures.push((image_path.clone(), image));
         shaders.push(shader_text(&shader, &image_path, mat));
-        surfaces.push(Md3StaticSurface {
+        let surface = Md3StaticSurface {
             name,
             shader,
             positions,
             normals,
             uvs,
             triangles,
-        });
+        };
+        surfaces.extend(split_surface(surface, limits, &mut used_names));
     }
 
     let model = Md3StaticModel {
@@ -194,6 +195,79 @@ pub fn convert(
         shaders,
         summary,
     })
+}
+
+/// Splits `surface` into parts that each fit the per-surface vertex / triangle `limits`
+/// (sharing its shader), so a dense mesh needs no manual splitting. The first part keeps the
+/// name; the others are named `<name>_part<n>`. A surface within the limits is returned as is.
+pub fn split_surface(
+    surface: Md3StaticSurface,
+    limits: &Md3Limits,
+    used_names: &mut Vec<String>,
+) -> Vec<Md3StaticSurface> {
+    let max_vertices = limits.max_surface_vertices.max(3);
+    let max_triangles = limits.max_surface_triangles.max(1);
+    if surface.positions.len() <= max_vertices && surface.triangles.len() <= max_triangles {
+        return vec![surface];
+    }
+    let mut parts = Vec::new();
+    let mut remap: Vec<Option<u32>> = vec![None; surface.positions.len()];
+    let mut touched: Vec<usize> = Vec::new();
+    let new_part = |name: String| Md3StaticSurface {
+        name,
+        shader: surface.shader.clone(),
+        positions: Vec::new(),
+        normals: Vec::new(),
+        uvs: Vec::new(),
+        triangles: Vec::new(),
+    };
+    let mut part = new_part(surface.name.clone());
+    for tri in &surface.triangles {
+        let Some(corners) = tri
+            .iter()
+            .map(|&i| {
+                usize::try_from(i)
+                    .ok()
+                    .filter(|&i| i < surface.positions.len())
+            })
+            .collect::<Option<Vec<usize>>>()
+        else {
+            continue;
+        };
+        let new_vertices = corners.iter().filter(|&&i| remap[i].is_none()).count();
+        if part.positions.len() + new_vertices > max_vertices
+            || part.triangles.len() + 1 > max_triangles
+        {
+            for i in touched.drain(..) {
+                remap[i] = None;
+            }
+            let index = parts.len() + 2;
+            let name = unique_surface_name(&format!("{}_part{index}", surface.name), used_names);
+            parts.push(std::mem::replace(&mut part, new_part(name)));
+        }
+        let mut out = [0u32; 3];
+        for (slot, &i) in out.iter_mut().zip(&corners) {
+            *slot = match remap[i] {
+                Some(new) => new,
+                None => {
+                    let new = part.positions.len() as u32;
+                    part.positions.push(surface.positions[i]);
+                    part.normals
+                        .push(surface.normals.get(i).copied().unwrap_or(Vec3::Z));
+                    part.uvs
+                        .push(surface.uvs.get(i).copied().unwrap_or([0.0, 0.0]));
+                    remap[i] = Some(new);
+                    touched.push(i);
+                    new
+                }
+            };
+        }
+        part.triangles.push(out);
+    }
+    if !part.triangles.is_empty() {
+        parts.push(part);
+    }
+    parts
 }
 
 /// Lowercase `[a-z0-9_-]` surface name, unique within the model and not ending in `_` plus one
@@ -281,6 +355,48 @@ fn shader_text(shader: &str, image_path: &str, material: Option<&GlbMaterial>) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oversized_surfaces_split_within_limits() {
+        // A strip of 3000 separate triangles (9000 vertices).
+        let mut positions = Vec::new();
+        let mut triangles = Vec::new();
+        for t in 0..3000u32 {
+            let x = t as f32;
+            positions.extend([
+                Vec3::new(x, 0.0, 0.0),
+                Vec3::new(x, 1.0, 0.0),
+                Vec3::new(x, 0.0, 1.0),
+            ]);
+            triangles.push([t * 3, t * 3 + 1, t * 3 + 2]);
+        }
+        let surface = Md3StaticSurface {
+            name: "sleigh".to_owned(),
+            shader: "models/x/sleigh".to_owned(),
+            normals: vec![Vec3::Z; positions.len()],
+            uvs: vec![[0.0, 0.0]; positions.len()],
+            positions,
+            triangles,
+        };
+        let limits = Md3Limits::ET_260B;
+        let mut used = vec!["sleigh".to_owned()];
+        let parts = split_surface(surface, &limits, &mut used);
+        assert!(parts.len() >= 9, "{} parts", parts.len());
+        assert_eq!(parts[0].name, "sleigh");
+        assert_eq!(parts[1].name, "sleigh_part2");
+        assert_eq!(parts.iter().map(|p| p.triangles.len()).sum::<usize>(), 3000);
+        for part in &parts {
+            assert!(part.positions.len() <= limits.max_surface_vertices);
+            assert!(part.triangles.len() <= limits.max_surface_triangles);
+            assert_eq!(part.shader, "models/x/sleigh");
+            assert!(
+                part.triangles
+                    .iter()
+                    .flatten()
+                    .all(|&i| (i as usize) < part.positions.len())
+            );
+        }
+    }
 
     #[test]
     fn surface_names_are_sanitised_and_unique() {

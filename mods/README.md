@@ -48,7 +48,9 @@ What goes into the pk3:
 - `CREDITS.md` next to `pack.toml`, at the pk3 root.
 
 Two files that map to the same pk3 path (compared case-insensitively, like the game's
-filesystem) fail the build, as do models that break a format limit.
+filesystem) fail the build, as do models that break a format limit. The exception is one
+source standing in for several stock models: `[[model]]` entries that share `src` and
+`shader_prefix` produce identical textures and shaders, which are stored once.
 
 CI builds every `mods/*/pack.toml` and uploads the pk3s as workflow artifacts; tagged releases
 attach them to the GitHub release.
