@@ -212,8 +212,10 @@ fn paint_compass_objective_caption(
     let h = vs.px(14.0).max(16.0);
     let w = outer.width().max(vs.px(116.0));
     let title = layout_objective_title(painter, vs);
-    // Leave room above the caption for the title tab so it never overlaps the minimap bezel.
-    let top = outer.bottom() + vs.px(2.0) + objective_title_tab_height(&title);
+    // Sit the caption a fixed 2 virtual units above the stock round timer (which starts 24 units
+    // below the bezel) so the gap is identical at every resolution. The title tab grows upwards
+    // into the empty corner beside the round bezel; the caption body never rises above it.
+    let top = (outer.bottom() + vs.px(22.0) - h).max(outer.bottom() + vs.px(2.0));
     let rect = egui::Rect::from_min_size(egui::pos2(outer.right() - w, top), egui::vec2(w, h));
     let urgent = obj.priority == MapIconPriority::Urgent;
     let accent = priority_accent_color(obj.priority);

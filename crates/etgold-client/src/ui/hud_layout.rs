@@ -278,7 +278,7 @@ pub const STOCK_COMPONENTS: &[(&str, VRect, bool)] = &[
     ),
     ("weaponstability", VRect::new(50.0, 208.0, 10.0, 64.0), true),
     ("livesleft", VRect::new(4.0, 360.0, 48.0, 24.0), true),
-    ("roundtimer", VRect::new(560.0, 152.0, 77.0, 14.0), true),
+    ("roundtimer", VRect::new(508.0, 152.0, 124.0, 14.0), true),
     ("reinforcement", VRect::new(286.0, 3.0, 68.0, 14.0), false),
     ("spawntimer", VRect::new(580.0, 420.0, 57.0, 14.0), true),
     ("localtime", VRect::new(580.0, 184.0, 57.0, 14.0), true),

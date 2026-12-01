@@ -72,7 +72,8 @@ pub mod layout {
     /// `compass`.
     pub const COMPASS: VRect = VRect::new(504.0, 0.0, 132.0, 132.0);
     /// `roundtimer` (reinforcement + round clock).
-    pub const ROUND_TIMER: VRect = VRect::new(560.0, 152.0, 77.0, 14.0);
+    /// Spans the compass bezel (`compass` inset by 4) so it lines up with the objective caption.
+    pub const ROUND_TIMER: VRect = VRect::new(508.0, 152.0, 124.0, 14.0);
     /// Objective summary line under the timer.
     pub const OBJECTIVE: VRect = VRect::new(400.0, 168.0, 237.0, 12.0);
     /// `popupmessages` (kill feed).
