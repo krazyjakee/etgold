@@ -626,7 +626,7 @@ fn spawn_lost_hat(
             piece.material.spawn_lightgrid_child(
                 commands,
                 piece.mesh,
-                Transform::from_scale(Vec3::splat(piece.scale)),
+                Transform::from_scale(piece.scale),
                 hat,
                 false,
                 piece.lit,

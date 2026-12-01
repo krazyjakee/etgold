@@ -1260,19 +1260,30 @@ pub fn spawn_player_character(
     } else {
         &character.accessories
     };
+    // The Santa hat (#22) and its fit to this character's `ACC_HAT`; while worn, the helmet's
+    // rank badge is hidden (it would float above the hat).
+    let santa = cache
+        .seasonal_hat
+        .clone()
+        .filter(|_| head_mouth.is_some())
+        .and_then(|hat| {
+            let helmet = accessories.iter().find(|a| a.kind == AccessoryKind::Hat)?;
+            Some((hat, hat_fit_transform(&helmet.model)?))
+        });
     let mut seasonal_hat = None;
     for acc in accessories {
+        if acc.kind == AccessoryKind::Rank && santa.is_some() {
+            continue;
+        }
         if acc.kind == AccessoryKind::Hat
-            && head_mouth.is_some()
-            && let Some(hat) = cache.seasonal_hat.clone()
-            && let Some(fit) = hat_fit_transform(&acc.model)
+            && let Some((hat, fit)) = santa.clone()
         {
             let material = santa_hat_material(ctx, hat.texture.clone());
             let lit = material.receives_lightgrid(ctx.materials, ctx.q3_materials);
             seasonal_hat = Some(SeasonalHatPiece {
                 mesh: hat.mesh.clone(),
                 material: material.clone(),
-                scale: fit.scale.x,
+                scale: fit.scale,
                 lit,
             });
             spawn_attachment_at(
