@@ -1,0 +1,183 @@
+// etgold Christmas pack: tier 2 (etgold only; ET:Legacy ignores this file).
+// See docs/modding/etgfx.md. Particle counts are per event before the player's particle-quality
+// setting; bigger events (dynamite, airstrikes, gibs) scale counts and spread automatically.
+
+// ---------------------------------------------------------------------------------------------
+// Paper confetti: flat flakes that burst out and flutter down under drag. One effect per colour
+// (a binding spawns several to mix them).
+// ---------------------------------------------------------------------------------------------
+
+effect xmas/confetti_red
+{
+    count 14 20
+    lifetime 2.6 4.4
+    size 1.7 1.5 1.2
+    color 0.0  0.95 0.06 0.08 1
+    color 0.8  0.95 0.06 0.08 1
+    color 1.0  0.95 0.06 0.08 0
+    velocity sphere 90 260
+    radius 4
+    gravity -170
+    drag 2.6
+}
+
+effect xmas/confetti_green
+{
+    count 14 20
+    lifetime 2.6 4.4
+    size 1.7 1.5 1.2
+    color 0.0  0.05 0.70 0.18 1
+    color 0.8  0.05 0.70 0.18 1
+    color 1.0  0.05 0.70 0.18 0
+    velocity sphere 90 260
+    radius 4
+    gravity -170
+    drag 2.6
+}
+
+effect xmas/confetti_gold
+{
+    count 14 20
+    lifetime 2.6 4.4
+    size 1.7 1.5 1.2
+    color 0.0  1.00 0.80 0.20 1
+    color 0.8  1.00 0.80 0.20 1
+    color 1.0  1.00 0.80 0.20 0
+    velocity sphere 90 260
+    radius 4
+    gravity -170
+    drag 2.6
+}
+
+effect xmas/confetti_silver
+{
+    count 14 20
+    lifetime 2.6 4.4
+    size 1.7 1.5 1.2
+    color 0.0  0.90 0.92 1.00 1
+    color 0.8  0.90 0.92 1.00 1
+    color 1.0  0.90 0.92 1.00 0
+    velocity sphere 90 260
+    radius 4
+    gravity -170
+    drag 2.6
+}
+
+// ---------------------------------------------------------------------------------------------
+// Glitter: additive sparks drifting down.
+// ---------------------------------------------------------------------------------------------
+
+effect xmas/glitter
+{
+    count 70 90
+    lifetime 1.2 2.8
+    sprite sprites/spark
+    size 1.6 1.1 0.2
+    color 0.0  1.0 0.95 0.70 1
+    color 0.5  1.0 0.85 0.45 1
+    color 1.0  1.0 0.80 0.40 0
+    velocity sphere 30 150
+    radius 6
+    gravity -60
+    drag 3.2
+    blend add
+}
+
+// A light sprinkle for hits and ammo packs.
+effect xmas/glitter_small
+{
+    count 12 18
+    lifetime 0.8 1.6
+    sprite sprites/spark
+    size 1.2 0.9 0.2
+    color 0.0  1.0 0.95 0.70 1
+    color 1.0  1.0 0.80 0.40 0
+    velocity sphere 20 90
+    radius 2
+    gravity -60
+    drag 3.2
+    blend add
+}
+
+// ---------------------------------------------------------------------------------------------
+// Tinsel: long gold and silver streaks for gibs.
+// ---------------------------------------------------------------------------------------------
+
+effect xmas/tinsel_gold
+{
+    count 24 32
+    lifetime 1.8 3.2
+    size 2.2 1.8 1.2
+    color 0.0  1.00 0.80 0.25 1
+    color 0.7  1.00 0.80 0.25 1
+    color 1.0  1.00 0.80 0.25 0
+    velocity sphere 120 300
+    radius 6
+    gravity -200
+    drag 2.0
+    orient velocity
+}
+
+effect xmas/tinsel_silver
+{
+    count 24 32
+    lifetime 1.8 3.2
+    size 2.2 1.8 1.2
+    color 0.0  0.90 0.92 1.00 1
+    color 0.7  0.90 0.92 1.00 1
+    color 1.0  0.90 0.92 1.00 0
+    velocity sphere 120 300
+    radius 6
+    gravity -200
+    drag 2.0
+    orient velocity
+}
+
+// ---------------------------------------------------------------------------------------------
+// Bindings
+// ---------------------------------------------------------------------------------------------
+
+// Health packs open like presents.
+on item_pickup health
+{
+    spawn xmas/confetti_red xmas/confetti_green xmas/confetti_gold xmas/confetti_silver
+    spawn xmas/glitter
+}
+
+// Ammo packs: a smaller burst.
+on item_pickup ammo
+{
+    spawn xmas/confetti_red xmas/confetti_green xmas/glitter_small
+}
+
+// Every blast throws confetti and glitter on top of the stock explosion.
+on explosion
+{
+    spawn xmas/confetti_red xmas/confetti_green xmas/confetti_gold xmas/confetti_silver
+    spawn xmas/glitter
+}
+
+// Gibs burst into tinsel, with no blood.
+on gib
+{
+    spawn xmas/tinsel_gold xmas/tinsel_silver xmas/glitter
+    suppress blood
+}
+
+// Hits sparkle instead of bleeding.
+on blood
+{
+    spawn xmas/glitter_small
+    suppress blood
+}
+
+// ---------------------------------------------------------------------------------------------
+// Light snow on every map without weather of its own.
+// ---------------------------------------------------------------------------------------------
+
+atmosphere
+{
+    maps *
+    unlessMapHas
+    effect "T=SNOW,B=5 10,C=0.5,G=0.3 2,BV=10 10,GV=30 30,W=1 1,D=700 900"
+}

@@ -520,3 +520,27 @@ fn loads_from_vfs_in_search_order() {
     assert!(set.effect("from_home_same").is_some());
     assert!(set.effect("from_base_same").is_none());
 }
+
+/// The shipped Christmas pack script (#34) parses cleanly and binds what its README promises.
+#[test]
+fn christmas_pack_script_parses_cleanly() {
+    let text = include_str!("../../../../mods/xmas/src/scripts/xmas.etgfx");
+    let mut diag = EtgfxDiagnostics::new();
+    let set = EtgfxSet::from_sources_with_diagnostics([("scripts/xmas.etgfx", text)], &mut diag);
+    assert!(diag.messages().is_empty(), "{:?}", diag.messages());
+    assert_eq!(set.effects().len(), 8);
+    assert!(set.suppresses(EtgfxEvent::Gib, &[] as &[&str], StockEffect::Blood));
+    assert!(set.suppresses(EtgfxEvent::Blood, &[] as &[&str], StockEffect::Blood));
+    assert_eq!(
+        set.matching_bindings(EtgfxEvent::ItemPickup, &["health"])
+            .count(),
+        1
+    );
+    assert_eq!(
+        set.matching_bindings(EtgfxEvent::Explosion, &["dynamite"])
+            .count(),
+        1
+    );
+    assert!(set.atmosphere_for_map("fueldump", false).is_some());
+    assert!(set.atmosphere_for_map("radar", true).is_none());
+}
