@@ -666,6 +666,32 @@ impl LerpFrame {
         }
     }
 
+    /// Jump to the final frame of the current animation and hold it from `time` (a
+    /// non-looping clip then stays there until the networked animation changes). Used to put a
+    /// body straight into the end pose of its death animation (lying down) when a ragdoll hands
+    /// back to the animation.
+    pub fn hold_last_frame(&mut self, anims: &CharacterAnimations, time: i32) {
+        let Some(anim) = self.animation.and_then(|i| anims.animations.get(i)) else {
+            return;
+        };
+        if anim.num_frames <= 0 {
+            return;
+        }
+        let last = if anim.flags & ANIMFL_REVERSED != 0 {
+            anim.first_frame
+        } else {
+            anim.first_frame + anim.num_frames - 1
+        };
+        self.frame = last;
+        self.old_frame = last;
+        self.frame_model = anim.mdx_index;
+        self.old_frame_model = anim.mdx_index;
+        self.frame_time = time;
+        self.old_frame_time = time;
+        self.old_animation_number = self.animation_number;
+        self.backlerp = 0.0;
+    }
+
     /// `CG_RunLerpFrameRate`: advance to `time` (ms) for `new_animation` (networked index).
     ///
     /// `move_speed` is the entity's measured ground speed (units/s) used to scale locomotion

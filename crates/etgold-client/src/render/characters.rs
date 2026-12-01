@@ -28,7 +28,7 @@ use etgold_models::{
 use etgold_vfs::Vfs;
 use tracing::{debug, warn};
 
-use super::coords::et_to_bevy_pos;
+use super::coords::{bevy_to_et_pos, et_to_bevy_pos};
 use super::gamemodels::ModelLodSettings;
 use super::lighting::LightgridLit;
 use super::material::{
@@ -43,6 +43,7 @@ use super::models::{
 };
 use super::multiview::MultiviewCamera;
 use super::presets::VisualPreset;
+use super::ragdoll::{RAGDOLL_CVAR, RagdollFrame, RagdollPose, RagdollSlot};
 use super::sky::SkyPortalCamera;
 use crate::bridge::net_loop::LiveFrame;
 use crate::ui::CvarStore;
@@ -299,6 +300,11 @@ pub struct CharacterAnimState {
     /// Team whose uniform the body wears (`TEAM_AXIS` / `TEAM_ALLIES`, disguise applied), for
     /// team-dependent held weapon skins (`CG_AddPlayerWeapon`).
     pub team: i32,
+    /// `groundEntityNum != ENTITYNUM_NONE` of a live player's body; `None` when unknown
+    /// (corpses, previews), which keeps the body from ragdolling.
+    pub on_ground: Option<bool>,
+    /// Ragdoll of a wounded body thrown through the air (`cg_ragdoll`).
+    ragdoll: RagdollSlot,
     /// Output / state: smoothed lean offset (`pe.leanDirection`, units, `+` = right).
     pub lean: f32,
     lean_dir: i32,
@@ -337,6 +343,8 @@ impl CharacterAnimState {
             lean_input: LeanInput::None,
             corpse: false,
             team: 0,
+            on_ground: None,
+            ragdoll: RagdollSlot::default(),
             lean: 0.0,
             lean_dir: 0,
             lean_time: None,
@@ -374,6 +382,12 @@ impl CharacterAnimState {
         self.e_flags = e_flags;
         self.weapon = weapon;
         self.velocity = velocity;
+    }
+
+    /// Whether the body stands on something (`groundEntityNum != ENTITYNUM_NONE`); `None` for
+    /// bodies without a meaningful ground entity.
+    pub fn set_on_ground(&mut self, on_ground: Option<bool>) {
+        self.on_ground = on_ground;
     }
 
     /// Resets velocity smoothing so the next frame snaps directly to [`Self::velocity`]
@@ -1412,6 +1426,7 @@ pub fn animate_characters_system(
     cvars: Option<Res<CvarStore>>,
     lod_settings: Option<Res<ModelLodSettings>>,
     cached_vl: Option<Res<super::visual_lab::CachedEffectiveVisualLab>>,
+    session: Option<Res<crate::bridge::ClientGameSession>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut rigs: Query<(
         Entity,
@@ -1419,6 +1434,7 @@ pub fn animate_characters_system(
         &mut CharacterRig,
         Option<&InheritedVisibility>,
         Option<&GlobalTransform>,
+        Option<&Transform>,
         Has<CharacterPreview>,
     )>,
     cameras: Query<
@@ -1468,6 +1484,11 @@ pub fn animate_characters_system(
     let lod_settings = lod_settings.as_deref().copied().unwrap_or_default();
     let smooth_animations = cached_vl.as_deref().is_some_and(|c| c.0.smooth_animations);
     let camera = cameras.iter().next().map(MainCameraView::new);
+    let ragdoll_enabled = cvars
+        .as_deref()
+        .and_then(|c| c.0.get_bool(RAGDOLL_CVAR))
+        .unwrap_or(true);
+    let clip = session.as_deref().and_then(|s| s.link.clipmap.as_deref());
 
     // Select up to `MAX_SMOOTH_ANIM_CHARACTERS` closest visible near-field rigs within
     // `SMOOTH_ANIM_MAX_DIST` for continuous sub-frame skinning by default. When Visual Lab
@@ -1476,7 +1497,7 @@ pub fn animate_characters_system(
     scratch.smooth_selected.clear();
     if !smooth_animations && let Some(cam) = &camera {
         scratch.smooth_candidates.clear();
-        for (entity, state, rig, inh_vis, root_transform, preview) in rigs.iter() {
+        for (entity, state, rig, inh_vis, root_transform, _, preview) in rigs.iter() {
             if preview || inh_vis.is_some_and(|v| !v.get()) {
                 continue;
             }
@@ -1510,7 +1531,7 @@ pub fn animate_characters_system(
         );
     }
 
-    for (entity, mut state, mut rig, inh_vis, root_transform, preview) in &mut rigs {
+    for (entity, mut state, mut rig, inh_vis, root_transform, root_local, preview) in &mut rigs {
         if inh_vis.is_some_and(|v| !v.get()) {
             continue;
         }
@@ -1551,6 +1572,17 @@ pub fn animate_characters_system(
         let idle_bits = (1 << movetype::IDLE) | (1 << movetype::IDLECR);
         let idle = legs_def.is_none_or(|a| a.movetype & idle_bits != 0);
         let dead = state.e_flags & EF_DEAD != 0;
+        // The live-entity root carries exactly the entity origin (ET Z-up once converted back).
+        let body_origin = root_local.map(|t| bevy_to_et_pos(t.translation));
+        let ragdoll_plan = state.ragdoll.begin_frame(&RagdollFrame {
+            enabled: ragdoll_enabled && !preview && !state.corpse && body_origin.is_some(),
+            dead,
+            on_ground: state.on_ground,
+            velocity: state.velocity,
+            origin: body_origin.unwrap_or(glam::Vec3::ZERO),
+            now_ms,
+            frametime_ms,
+        });
         let mut view_angles = state.view_angles;
         if state.corpse {
             // `ET_CORPSE`: `headAngles[PITCH] = headAngles[ROLL] = 0`.
@@ -1610,12 +1642,23 @@ pub fn animate_characters_system(
             }
         }
 
+        // A ragdolling body holds its death fall at the lying-down frame until it has landed,
+        // and restarts from a lying frame when the ragdoll hands back.
+        let legs_anim = state.ragdoll.anim_input(anims, LerpPart::Legs, legs_anim);
+        let torso_anim = state
+            .ragdoll
+            .anim_input(anims, LerpPart::Torso, state.torso_anim);
+        if ragdoll_plan.hand_back {
+            super::ragdoll::hand_back(&mut state.legs, anims, legs_anim, LerpPart::Legs, now_ms);
+            super::ragdoll::hand_back(&mut state.torso, anims, torso_anim, LerpPart::Torso, now_ms);
+        }
+
         let speed = glam::Vec2::new(smoothed_vel.x, smoothed_vel.y).length();
         // When legs and torso play the same non-locomotion clip (`move_speed == 0`), legs sync to
         // torso — advance torso first so legs lock onto the new keyframe on the same frame
         // instead of stalling for a frame against stale torso state.
         let legs_syncs_to_torso = (legs_anim & !etgold_models::ANIM_TOGGLEBIT)
-            == (state.torso_anim & !etgold_models::ANIM_TOGGLEBIT)
+            == (torso_anim & !etgold_models::ANIM_TOGGLEBIT)
             && anims
                 .get(legs_anim)
                 .is_some_and(|a| a.move_speed == 0 && (a.flags & ANIMFL_FIRINGANIM) == 0);
@@ -1623,7 +1666,7 @@ pub fn animate_characters_system(
         if legs_syncs_to_torso {
             torso.run_sub_ms(
                 anims,
-                state.torso_anim,
+                torso_anim,
                 now_ms,
                 now_sub_ms,
                 LerpPart::Torso,
@@ -1651,7 +1694,7 @@ pub fn animate_characters_system(
             );
             torso.run_sub_ms(
                 anims,
-                state.torso_anim,
+                torso_anim,
                 now_ms,
                 now_sub_ms,
                 LerpPart::Torso,
@@ -1703,7 +1746,9 @@ pub fn animate_characters_system(
             rig.last_legs_angles_q = Some(legs_angles_q);
         }
 
-        let pose_changed = rig.last_pose != Some(pose_key);
+        // A ragdoll moves the bones every frame, outside the pose key.
+        let ragdoll_owns = state.ragdoll.owns_pose();
+        let pose_changed = ragdoll_owns || rig.last_pose != Some(pose_key);
         if pose_changed {
             if ch
                 .evaluate_pose_into(
@@ -1716,6 +1761,24 @@ pub fn animate_characters_system(
             {
                 continue;
             }
+            let ragdoll_live = ragdoll_owns
+                && match (ch.reference_skeleton(), body_origin) {
+                    (Some(skeleton), Some(origin)) => state.ragdoll.apply(
+                        &RagdollPose {
+                            bones: &skeleton.bones,
+                            origin,
+                            axis: rig.last_legs_axis,
+                            frametime_ms,
+                            seed: (state.client_num as u32).wrapping_mul(31) ^ now_ms as u32,
+                            clip,
+                        },
+                        &mut scratch.pose.bone_matrices,
+                    ),
+                    _ => {
+                        state.ragdoll.cancel();
+                        false
+                    }
+                };
             let lod_fraction = f32::from(pose_key.lod_q) / LOD_FRACTION_STEPS;
             for rig_surface in &mut rig.surfaces {
                 let Some(surface) = body_mesh.surfaces.get(rig_surface.index) else {
@@ -1781,7 +1844,9 @@ pub fn animate_characters_system(
                     transform.set_if_neq(tag_pose_to_bevy(&tag));
                 }
             }
-            rig.last_pose = Some(pose_key);
+            // While ragdolling, forget the key so the next frame re-skins (and so does the first
+            // frame after the ragdoll lets go).
+            rig.last_pose = (!ragdoll_live).then_some(pose_key);
         }
 
         // Head: `CG_PositionRotatedEntityOnTag(head, body, "tag_head")` with head angles
