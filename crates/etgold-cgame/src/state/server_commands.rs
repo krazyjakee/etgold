@@ -76,6 +76,15 @@ impl CGameState {
                 }
             }
             head @ ("sc0" | "sc1") => self.parse_scores(args, head == "sc0"),
+            "sra" => {
+                self.skill_rating.parse_sra(args, false);
+                self.skill_rating.sync_from_scores(&self.scores);
+            }
+            "sr" => {
+                self.skill_rating.parse_sra(args, true);
+                self.skill_rating.sync_from_scores(&self.scores);
+            }
+            "imsr" => self.skill_rating.parse_imsr(args),
             "tinfo" => self.parse_team_info(args),
             "entnfo" => {
                 self.map_entities = parse_map_entities(args.tokens(), self.command_map_layers);
@@ -335,6 +344,9 @@ impl CGameState {
         };
         let count = atoi(args.argv(offset - 1)).clamp(0, i32::from(MAX_CLIENTS)) as usize;
         for j in 0..count {
+            if self.scores.len() >= usize::from(MAX_CLIENTS) {
+                break;
+            }
             let v = |k: usize| atoi(args.argv(offset + k + j * 7));
             let mut client_num = v(0);
             if !(0..i32::from(MAX_CLIENTS)).contains(&client_num) {
@@ -355,6 +367,7 @@ impl CGameState {
             }
             self.scores.push(entry);
         }
+        self.skill_rating.sync_from_scores(&self.scores);
     }
 
     /// `tinfo` (`CG_ParseTeamInfo`, [`parse_team_info`]): 7 fields per player on ET:Legacy, 5

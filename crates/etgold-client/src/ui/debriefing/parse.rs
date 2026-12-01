@@ -131,6 +131,30 @@ pub fn parse_impt(args: &CmdArgs) -> Vec<(i32, (i32, i32, i32))> {
         .collect()
 }
 
+/// `imsr`: `(rating, delta_rating)` per client slot (`CG_Debriefing_ParseSkillRating`).
+#[must_use]
+pub fn parse_imsr(args: &CmdArgs) -> Vec<(i32, (f32, f32))> {
+    etgold_cgame::parse_imsr_pairs(args)
+}
+
+/// Formats a debriefing skill rating delta (`+0.42` green, `-0.18` red, `+0.00` muted, or `"-"`).
+#[must_use]
+pub fn format_skill_rating_delta(delta: Option<f32>) -> (String, egui::Color32) {
+    match delta {
+        Some(d) if d.is_finite() => {
+            let rounded = (d * 100.0).round() / 100.0;
+            if rounded > 0.0 {
+                (format!("+{rounded:.2}"), egui_colors::ACCENT_COMPATIBLE)
+            } else if rounded < 0.0 {
+                (format!("{rounded:.2}"), egui_colors::ACCENT_CRIMSON)
+            } else {
+                ("+0.00".to_owned(), egui_colors::TEXT_MUTED)
+            }
+        }
+        _ => ("-".to_owned(), egui_colors::TEXT_MUTED),
+    }
+}
+
 /// `impkd0` (first half of the slots) / `impkd1` (second half): 7 values per slot.
 #[must_use]
 pub fn parse_impkd(args: &CmdArgs, second_half: bool) -> Vec<(i32, KillStats)> {

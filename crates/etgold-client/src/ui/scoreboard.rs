@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui};
-use etgold_cgame::{CGameState, FireteamInfo, Team as CgTeam, rank_title};
+use etgold_cgame::{CGameState, FireteamInfo, Team as CgTeam, map_bias_percent, rank_title};
 
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
@@ -102,7 +102,7 @@ pub fn request_scores_system(
 }
 
 /// One scoreboard row (`score_t` + `clientInfo_t`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ScoreRow {
     /// Client slot.
     pub client: i32,
@@ -118,6 +118,8 @@ pub struct ScoreRow {
     pub fireteam: Option<char>,
     /// XP / score.
     pub xp: i32,
+    /// ET:Legacy skill rating (`mu - 3*sigma`) when `CS_MODINFO` `R != 0`.
+    pub rating: Option<f32>,
     /// Minutes played.
     pub time_min: i32,
     /// Lives left (`None` = unlimited, shown as `-`).
@@ -130,6 +132,52 @@ pub struct ScoreRow {
     pub ready: bool,
     /// In limbo / dead (`respawnsLeft == -2`).
     pub dead: bool,
+}
+
+/// Team win probabilities and optional map bias shown on the scoreboard when `R != 0`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ScoreboardRating {
+    axis_prob: f32,
+    allies_prob: f32,
+    map_prob: Option<f32>,
+}
+
+impl ScoreboardRating {
+    fn team_prob(self, team: CgTeam) -> f32 {
+        match team {
+            CgTeam::Axis => self.axis_prob,
+            CgTeam::Allies => self.allies_prob,
+            CgTeam::Spectator | CgTeam::Free => 0.0,
+        }
+    }
+}
+
+/// Formats a player skill rating (`%.2f`, normalizing `-0.00` to `0.00`), or `"-"` when absent.
+#[must_use]
+pub fn format_skill_rating(rating: Option<f32>) -> String {
+    match rating {
+        Some(r) if r.is_finite() => {
+            let rounded = (r * 100.0).round() / 100.0;
+            let clean = if rounded == 0.0 { 0.0 } else { rounded };
+            format!("{clean:.2}")
+        }
+        _ => "-".to_owned(),
+    }
+}
+
+/// Formats ET:Legacy scoreboard map bias (`CG_FormatMapBias`: `+X.X%` green, `-X.X%` red,
+/// `0.0%` gold) for `team` from `CS_MODINFO` `M`.
+#[must_use]
+pub fn format_scoreboard_map_bias(map_prob: f32, team: CgTeam) -> (String, egui::Color32) {
+    let raw = map_bias_percent(map_prob, team);
+    let rounded = (raw * 10.0).round() / 10.0;
+    if rounded > 0.0 {
+        (format!("+{rounded:.1}%"), egui_colors::ACCENT_COMPATIBLE)
+    } else if rounded < 0.0 {
+        (format!("{rounded:.1}%"), egui_colors::ACCENT_CRIMSON)
+    } else {
+        ("0.0%".to_owned(), egui_colors::ACCENT_GOLD)
+    }
 }
 
 /// Builds the rows in server score order (`cg.scores`), appending players the last `sc0` /
@@ -164,6 +212,7 @@ pub fn build_score_rows(
             rank: p.rank,
             fireteam,
             xp: score.map_or(p.score, |s| s.score),
+            rating: state.skill_rating.client_rating(client),
             time_min: score.map_or(0, |s| s.time_min),
             lives: score.and_then(|s| (s.respawns_left >= 0).then_some(s.respawns_left)),
             ping,
@@ -314,6 +363,16 @@ pub fn render_scoreboard_and_fireteam_system(
         )
     };
     let local_client = frame.active.then_some(state.local_client_num);
+    let rating_info = if frame.active && state.skill_rating.is_enabled() {
+        Some(ScoreboardRating {
+            axis_prob: state.skill_rating.axis_prob,
+            allies_prob: state.skill_rating.allies_prob,
+            map_prob: (state.skill_rating.enabled > 1 && state.skill_rating.map_prob != 0.0)
+                .then_some(state.skill_rating.map_prob),
+        })
+    } else {
+        None
+    };
     render_scoreboard_window(
         ctx,
         &scoreboard,
@@ -321,6 +380,7 @@ pub fn render_scoreboard_and_fireteam_system(
         &rows,
         local_client,
         (axis_score, allies_score),
+        rating_info,
         &awards,
         &icons,
     );
@@ -335,6 +395,7 @@ fn offline_rows(sb: &ScoreboardViewModel) -> Vec<ScoreRow> {
         rank: 0,
         fireteam: None,
         xp: p.xp,
+        rating: None,
         time_min: 0,
         lives: None,
         ping: if p.is_bot {
@@ -358,6 +419,7 @@ fn offline_rows(sb: &ScoreboardViewModel) -> Vec<ScoreRow> {
             rank: 0,
             fireteam: None,
             xp: 0,
+            rating: None,
             time_min: 0,
             lives: None,
             ping: String::new(),
@@ -420,6 +482,7 @@ fn render_scoreboard_window(
     rows: &[ScoreRow],
     local_client: Option<i32>,
     scores: (i32, i32),
+    rating_info: Option<ScoreboardRating>,
     awards: &[(String, String, String)],
     icons: &SbIcons,
 ) {
@@ -507,6 +570,7 @@ fn render_scoreboard_window(
                         team,
                         name,
                         score,
+                        rating_info,
                         local_client,
                         &team_rows,
                         grid,
@@ -567,6 +631,7 @@ fn render_team_column(
     team: CgTeam,
     name: &str,
     score: i32,
+    rating_info: Option<ScoreboardRating>,
     local_client: Option<i32>,
     rows: &[&ScoreRow],
     grid_id: &str,
@@ -609,6 +674,27 @@ fn render_team_column(
                             .size(10.5)
                             .color(egui_colors::ET_TEXT_BUTTON),
                     );
+                    if let Some(sr) = rating_info {
+                        if let Some(map_prob) = sr.map_prob {
+                            let (bias_text, bias_color) =
+                                format_scoreboard_map_bias(map_prob, team);
+                            ui.add_space(6.0);
+                            ui.label(
+                                egui::RichText::new(format!("BIAS: {bias_text}"))
+                                    .monospace()
+                                    .size(10.5)
+                                    .color(bias_color),
+                            );
+                        }
+                        ui.add_space(6.0);
+                        ui.label(
+                            egui::RichText::new(format!("WIN: {:.1}%", sr.team_prob(team)))
+                                .monospace()
+                                .strong()
+                                .size(10.5)
+                                .color(egui_colors::ACCENT_GOLD),
+                        );
+                    }
                 });
             });
         });
@@ -626,11 +712,16 @@ fn render_team_column(
     et_subwindow_frame().show(ui, |ui| {
         let avail_w = ui.available_width().max(260.0);
         ui.set_width(avail_w);
-        // Distribute full container width cleanly across all 9 columns so the flexible PLAYER
+        // Distribute full container width cleanly across all columns so the flexible PLAYER
         // column expands to fill the team panel.
+        let show_rating = rating_info.is_some();
         const COL_SPACING_X: f32 = 6.0;
         const FIXED_COLS_W: f32 = 18.0 + 24.0 + 24.0 + 34.0 + 32.0 + 24.0 + 36.0 + 22.0;
-        let player_col_w = (avail_w - FIXED_COLS_W - COL_SPACING_X * 8.0 - 8.0).max(96.0);
+        const SR_COL_W: f32 = 40.0;
+        let fixed_w = FIXED_COLS_W + if show_rating { SR_COL_W } else { 0.0 };
+        let num_cols = if show_rating { 10 } else { 9 };
+        let player_col_w =
+            (avail_w - fixed_w - COL_SPACING_X * (num_cols - 1) as f32 - 8.0).max(80.0);
         let local_row_idx = local_client
             .filter(|&c| c >= 0)
             .and_then(|c| rows.iter().position(|r| r.client == c));
@@ -640,7 +731,7 @@ fn render_team_column(
             .show(ui, |ui| {
                 ui.set_width(avail_w);
                 egui::Grid::new(grid_id)
-                    .num_columns(9)
+                    .num_columns(num_cols)
                     .striped(false)
                     .min_col_width(18.0)
                     .spacing([COL_SPACING_X, 3.0])
@@ -667,7 +758,13 @@ fn render_team_column(
                                 header(ui, "Name");
                             },
                         );
-                        for h in ["C", "R", "XP", "Time", "Liv", "Ping", "Rdy"] {
+                        for h in ["C", "R", "XP"] {
+                            header(ui, h);
+                        }
+                        if show_rating {
+                            header(ui, "SR");
+                        }
+                        for h in ["Time", "Liv", "Ping", "Rdy"] {
                             header(ui, h);
                         }
                         ui.end_row();
@@ -717,6 +814,13 @@ fn render_team_column(
                                 );
                             }
                             ui.label(egui::RichText::new(r.xp.to_string()).monospace());
+                            if show_rating {
+                                ui.label(
+                                    egui::RichText::new(format_skill_rating(r.rating))
+                                        .monospace()
+                                        .color(egui_colors::ET_TEXT_HOVER),
+                                );
+                            }
                             ui.label(egui::RichText::new(r.time_min.to_string()).monospace());
                             ui.label(
                                 egui::RichText::new(
@@ -882,5 +986,51 @@ mod tests {
         let (campaign, gametype) = live_header(&state, "\\g_currentRound\\1");
         assert!(campaign.is_empty());
         assert_eq!(gametype, "Stopwatch - Round 2/2 - Axis defending");
+    }
+
+    #[test]
+    fn score_rows_include_skill_rating_only_when_enabled() {
+        let mut s = CGameState::new();
+        let mut out = CGameOutput::new();
+        s.apply_configstring(CS_PLAYERS + 2, r"\n\AxisAce\t\1\c\0");
+        s.apply_configstring(CS_PLAYERS + 5, r"\n\AlliesMed\t\2\c\1");
+
+        // Vanilla / `R == 0`: `sra` is ignored and rows carry no rating.
+        s.apply_server_command("sra 54.0 46.0 24.5 19.25", &mut out);
+        s.apply_server_command("sc0 1 0 2 2 100 30 10 0 0 -1 5 80 40 9 0 0 -1", &mut out);
+        let rows = build_score_rows(&s, &BTreeMap::new());
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|r| r.rating.is_none()));
+
+        // Enable `R = 2` via `CS_MODINFO`: ratings map in `sc0` sorted order.
+        s.apply_server_command(r"cs 40 \R\2\M\0.535", &mut out);
+        s.apply_server_command("sra 54.0 46.0 24.5 19.25", &mut out);
+        s.apply_server_command("sc0 1 0 2 2 100 30 10 0 0 -1 5 80 40 9 0 0 -1", &mut out);
+        let rows = build_score_rows(&s, &BTreeMap::new());
+        let axis = rows.iter().find(|r| r.client == 2).unwrap();
+        let allies = rows.iter().find(|r| r.client == 5).unwrap();
+        assert_eq!(axis.rating, Some(24.5));
+        assert_eq!(allies.rating, Some(19.25));
+    }
+
+    #[test]
+    fn skill_rating_and_map_bias_formatting_matches_etlegacy() {
+        assert_eq!(format_skill_rating(Some(23.456)), "23.46");
+        assert_eq!(format_skill_rating(Some(-0.001)), "0.00");
+        assert_eq!(format_skill_rating(Some(-3.5)), "-3.50");
+        assert_eq!(format_skill_rating(Some(f32::NAN)), "-");
+        assert_eq!(format_skill_rating(None), "-");
+
+        let (axis_txt, axis_col) = format_scoreboard_map_bias(0.54, CgTeam::Axis);
+        assert_eq!(axis_txt, "+4.0%");
+        assert_eq!(axis_col, egui_colors::ACCENT_COMPATIBLE);
+
+        let (allies_txt, allies_col) = format_scoreboard_map_bias(0.54, CgTeam::Allies);
+        assert_eq!(allies_txt, "-4.0%");
+        assert_eq!(allies_col, egui_colors::ACCENT_CRIMSON);
+
+        let (even_txt, even_col) = format_scoreboard_map_bias(0.50, CgTeam::Axis);
+        assert_eq!(even_txt, "0.0%");
+        assert_eq!(even_col, egui_colors::ACCENT_GOLD);
     }
 }
