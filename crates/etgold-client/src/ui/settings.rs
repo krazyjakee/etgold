@@ -3721,6 +3721,25 @@ fn render_view_settings(ui: &mut egui::Ui, cvars: &mut CvarRegistry) {
     });
 
     ui.add_space(6.0);
+
+    et_subwindow(ui, "SEASONAL", |ui| {
+        egui::Grid::new("settings_seasonal_grid")
+            .num_columns(2)
+            .spacing([20.0, 8.0])
+            .show(ui, |ui| {
+                // `vfx::seasonal`: auto = 15 December – 6 January.
+                ui.label("Christmas Mode (cg_seasonal)");
+                cvar_choice(
+                    ui,
+                    cvars,
+                    crate::vfx::seasonal::SEASONAL_CVAR,
+                    &[("Off", 0), ("Auto (15 Dec - 6 Jan)", 1), ("Always", 2)],
+                );
+                ui.end_row();
+            });
+    });
+
+    ui.add_space(6.0);
 }
 
 #[allow(clippy::too_many_lines)]

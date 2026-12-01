@@ -33,7 +33,7 @@ use crate::engine_api::{
     VfxKind,
 };
 use crate::interp::InterpolatedEntity;
-use crate::items::item_by_index_for;
+use crate::items::{ItemDef, ItemType, item_by_index_for};
 use crate::objectives::{ObjectiveMarker, PlayerInfo};
 use crate::view::ViewHeightEvent;
 use crate::weapons::{SoundSurface, WeaponAssetTable, WeaponId};
@@ -961,6 +961,34 @@ fn explosion_sounds(weapon: WeaponId, variant: u32) -> Option<(String, &'static 
         _ => return None,
     };
     Some((default, far, range))
+}
+
+/// The pickup presentation kind for `item`: health (`IT_HEALTH` / `item_health*`, including
+/// Medic packs) or ammo (`IT_AMMO` / Field Ops ammo packs); `None` for everything else.
+fn pickup_vfx_kind(item: &ItemDef) -> Option<VfxKind> {
+    if item.item_type == ItemType::Health || item.classname.starts_with("item_health") {
+        Some(VfxKind::HealthPickup)
+    } else if item.item_type == ItemType::Ammo || item.weapon == WeaponId::AmmoPack {
+        Some(VfxKind::AmmoPickup)
+    } else {
+        None
+    }
+}
+
+/// Emits the client-side pickup presentation event for a health / ammo pickup at the picking
+/// player's `origin` (stock ET draws nothing; seasonal themes burst on it).
+fn push_pickup_vfx(out: &mut CGameOutput, item: Option<&ItemDef>, origin: Vec3) {
+    let Some(kind) = item.and_then(pickup_vfx_kind) else {
+        return;
+    };
+    out.vfx.push(CGameVfxEvent {
+        kind,
+        origin,
+        direction_or_end: Vec3::Z,
+        scale: 1.0,
+        color: [1.0, 1.0, 1.0, 1.0],
+        duration_ms: 0,
+    });
 }
 
 /// The client's `ExplosionKind::scale_factor` for a missile blast (#270): grenades 1.0,
@@ -2234,8 +2262,9 @@ impl EventDispatcher {
                 });
             }
             EntityEvent::ItemPickup | EntityEvent::ItemPickupQuiet => {
+                let item = item_by_index_for(parm, ctx.game_profile.is_legacy());
                 if event == EntityEvent::ItemPickup
-                    && let Some(item) = item_by_index_for(parm, ctx.game_profile.is_legacy())
+                    && let Some(item) = item
                     && !item.pickup_sound.is_empty()
                 {
                     start_sound(
@@ -2248,9 +2277,11 @@ impl EventDispatcher {
                         1.0,
                     );
                 }
+                push_pickup_vfx(out, item, origin);
             }
             EntityEvent::GlobalItemPickup => {
-                if let Some(item) = item_by_index_for(parm, ctx.game_profile.is_legacy())
+                let item = item_by_index_for(parm, ctx.game_profile.is_legacy());
+                if let Some(item) = item
                     && !item.pickup_sound.is_empty()
                 {
                     start_sound(
@@ -2263,6 +2294,7 @@ impl EventDispatcher {
                         1.0,
                     );
                 }
+                push_pickup_vfx(out, item, origin);
             }
             // Vanilla `EV_EMPTYCLIP` (out of ammo with a reload pending) clicks like `EV_NOAMMO`.
             // `cg_weapons[weapon].noAmmoSound` on `CHAN_AUTO` (ET:Legacy plays it on
@@ -5790,6 +5822,43 @@ mod tests {
         );
         let red_flag = temp_event(234, EntityEvent::GlobalItemPickup, 74);
         assert!(sounds_of(&fire(&mut dispatcher, &etmain_ctx, &red_flag)).is_empty());
+    }
+
+    #[test]
+    fn health_and_ammo_pickups_emit_pickup_vfx_even_when_quiet() {
+        let ctx = EventContext {
+            game_profile: GameProfile::Legacy,
+            ..EventContext::default()
+        };
+        let mut dispatcher = EventDispatcher::new();
+        let kinds = |out: &CGameOutput| out.vfx.iter().map(|v| v.kind).collect::<Vec<_>>();
+        // Legacy index 2 = `item_health`; quiet pickups still burst.
+        for (slot, ev) in [
+            (240, EntityEvent::ItemPickup),
+            (241, EntityEvent::ItemPickupQuiet),
+        ] {
+            let out = fire(&mut dispatcher, &ctx, &temp_event(slot, ev, 2));
+            assert_eq!(kinds(&out), [VfxKind::HealthPickup], "{ev:?}");
+        }
+        // Field Ops ammo pack (`weapon_magicammo`).
+        let ammo = (1..256)
+            .find(|&i| {
+                item_by_index_for(i, true).is_some_and(|it| it.classname == "weapon_magicammo")
+            })
+            .expect("weapon_magicammo in the legacy item table");
+        let out = fire(
+            &mut dispatcher,
+            &ctx,
+            &temp_event(242, EntityEvent::ItemPickup, ammo),
+        );
+        assert_eq!(kinds(&out), [VfxKind::AmmoPickup]);
+        // Legacy index 20 = `weapon_mp40`: a plain weapon pickup draws nothing.
+        let out = fire(
+            &mut dispatcher,
+            &ctx,
+            &temp_event(243, EntityEvent::ItemPickup, 20),
+        );
+        assert!(kinds(&out).is_empty());
     }
 
     #[test]
