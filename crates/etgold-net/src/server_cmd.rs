@@ -12,7 +12,7 @@
 //! All argument parsing uses the shared `Cmd_TokenizeString`-compatible tokenizer
 //! ([`etgold_cvar::CmdArgs`]).
 
-use etgold_cvar::CmdArgs;
+use etgold_cvar::{CmdArgs, atoi};
 
 use crate::msg::BIG_INFO_STRING;
 use crate::protocol::{MAX_CONFIGSTRINGS, MAX_RELIABLE_COMMANDS};
@@ -184,7 +184,7 @@ impl ServerCommandFilter {
                 }
                 "cs" => {
                     let index = atoi(args.argv(1));
-                    if !(0..MAX_CONFIGSTRINGS as i64).contains(&index) {
+                    if !(0..MAX_CONFIGSTRINGS as i32).contains(&index) {
                         return ServerCommandAction::Drop(ERR_CS_RANGE.to_owned());
                     }
                     return ServerCommandAction::Configstring {
@@ -210,21 +210,6 @@ impl ServerCommandFilter {
     }
 }
 
-/// C `atoi`: optional leading whitespace and sign, then decimal digits; `0` if none.
-fn atoi(s: &str) -> i64 {
-    let s = s.trim_start();
-    let (neg, digits) = match s.as_bytes().first() {
-        Some(b'-') => (true, &s[1..]),
-        Some(b'+') => (false, &s[1..]),
-        _ => (false, s),
-    };
-    let mut v: i64 = 0;
-    for b in digits.bytes().take_while(u8::is_ascii_digit) {
-        v = v.saturating_mul(10).saturating_add(i64::from(b - b'0'));
-    }
-    if neg { -v } else { v }
-}
-
 /// Truncate `s` to at most `max` bytes on a UTF-8 character boundary.
 fn truncate_bytes(s: &mut String, max: usize) {
     if s.len() > max {
@@ -240,13 +225,6 @@ fn truncate_bytes(s: &mut String, max: usize) {
 mod tests {
     use super::*;
 
-    #[test]
-    fn atoi_matches_c() {
-        assert_eq!(atoi("12abc"), 12);
-        assert_eq!(atoi("  -7"), -7);
-        assert_eq!(atoi("x"), 0);
-        assert_eq!(atoi(""), 0);
-    }
 
     #[test]
     fn comment_disconnect_is_ignored() {
