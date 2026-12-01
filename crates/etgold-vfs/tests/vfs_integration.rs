@@ -448,23 +448,49 @@ fn managed_etmain_paks_follow_overlay_and_pure_precedence() {
     write_synthetic_pk3(
         &managed,
         &[],
-        &[(texture, b"hd", CompressionMethod::Stored)],
+        &[
+            (texture, b"hd", CompressionMethod::Stored),
+            ("scripts/cheat.shader", b"cheat", CompressionMethod::Stored),
+        ],
+    );
+    write_synthetic_pk3(
+        &base.join("custommod/mod.pk3"),
+        &[],
+        &[("textures/example/modded.tga", b"mod", CompressionMethod::Stored)],
+    );
+    write_synthetic_pk3(
+        &managed.with_file_name("z_textures2.pk3"),
+        &[],
+        &[("textures/example/modded.tga", b"hd-mod", CompressionMethod::Stored)],
     );
     let config = VfsConfig::new(&base, &home, "custommod");
     let ordinary = Vfs::mount(config.clone()).unwrap();
     assert_eq!(ordinary.read_bytes(texture).unwrap(), b"stock");
 
-    let mut vfs = Vfs::mount_with_home_etmain_paks(config, &[managed]).unwrap();
+    let managed2 = managed.with_file_name("z_textures2.pk3");
+    let mut vfs =
+        Vfs::mount_with_home_etmain_paks(config, &[managed.clone(), managed2]).unwrap();
     let paks = vfs.paks();
     let hd = paks.iter().find(|pak| pak.name == "z_textures").unwrap();
     let stock = paks.iter().find(|pak| pak.name == "pak0").unwrap();
+    let modpak = paks.iter().find(|pak| pak.name == "mod").unwrap();
     assert_eq!(hd.game_dir, "etmain");
     assert_eq!(vfs.read_bytes(texture).unwrap(), b"hd");
+    // Client-managed texture packs only ever supply images.
+    assert!(!vfs.exists("scripts/cheat.shader"));
 
-    vfs.set_pure_server(1, &[stock.checksum], &["etmain/pak0".to_owned()]);
-    assert_eq!(vfs.read_bytes(texture).unwrap(), b"stock");
-    vfs.set_pure_server(1, &[hd.checksum], &["etmain/z_textures".to_owned()]);
+    // `sv_pure 1` keeps the texture pack as an overlay above the stock paks, below server mods,
+    // and never reports it to the server.
+    vfs.set_pure_server(
+        1,
+        &[modpak.checksum, stock.checksum],
+        &["custommod/mod".to_owned(), "etmain/pak0".to_owned()],
+    );
+    assert_eq!(vfs.is_pak_path_active(&managed), Some(true));
     assert_eq!(vfs.read_bytes(texture).unwrap(), b"hd");
+    assert_eq!(vfs.read_bytes("textures/example/modded.tga").unwrap(), b"mod");
+    assert!(!vfs.exists("scripts/cheat.shader"));
+    assert_eq!(vfs.referenced_paks(), vec![modpak.checksum]);
 }
 
 #[test]
@@ -501,17 +527,18 @@ fn layer_precedence_extension_override_and_pure_pak_status() {
     assert_eq!(resolved, "textures/snow/ground.jpg");
     assert_eq!(bytes, b"hd-jpg");
 
-    // Pure server allowing only pak0: HD pack is reported blocked and stock .tga is used.
+    // Pure server allowing only pak0: the HD pack stays active and its .jpg still wins.
     let stock = vfs
         .paks()
         .into_iter()
         .find(|pak| pak.name == "pak0")
         .unwrap();
     vfs.set_pure_server(42, &[stock.checksum], &["etmain/pak0".to_owned()]);
-    assert_eq!(vfs.is_pak_path_active(&managed), Some(false));
+    assert_eq!(vfs.is_pak_path_active(&managed), Some(true));
     let (resolved, bytes) = vfs.read_first_by_layer_precedence(&candidates).unwrap();
-    assert_eq!(resolved, "textures/snow/ground.tga");
-    assert_eq!(bytes, b"stock-tga");
+    assert_eq!(resolved, "textures/snow/ground.jpg");
+    assert_eq!(bytes, b"hd-jpg");
+    assert!(vfs.referenced_paks().is_empty());
 }
 
 /// #254: ET:Legacy `FS_Startup` adds `fs_basegame` between `etmain` and `fs_game`, in both
