@@ -358,7 +358,7 @@ pub fn clear_decal_pool(commands: &mut Commands, pool: &mut DecalPool) {
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn handle_spawn_decal_events(
     mut commands: Commands,
-    time: Res<Time>,
+    (time, clock): (Res<Time>, Option<Res<crate::render::PresentationClock>>),
     mut events: MessageReader<SpawnDecalEvent>,
     mut pool: ResMut<DecalPool>,
     mut assets: Option<ResMut<DecalAssets>>,
@@ -387,7 +387,8 @@ pub fn handle_spawn_decal_events(
         assets.sync_vfs(vfs.as_deref(), imgs, mats);
     }
     let gore = gore.map(|g| *g).unwrap_or_default();
-    let now = time.elapsed_secs_f64();
+    let now =
+        crate::render::PresentationClock::resolve_elapsed_secs_f64(clock.as_deref(), &time);
     let bsp = loaded_map.as_deref().and_then(|m| m.bsp.as_deref());
     // Decals spawned during this run: their spawn commands are still deferred, so the query
     // cannot see them yet; same-frame reuse overwrites their (identical) components instead.
@@ -682,7 +683,7 @@ pub fn build_decal_mesh_with_aabb(
 /// `fadeTime = lifeTime >> 4`) by swapping cached quantized-alpha materials instead of mutating
 /// decal meshes on the CPU (`#371`).
 pub fn fade_decals(
-    time: Res<Time>,
+    (time, clock): (Res<Time>, Option<Res<crate::render::PresentationClock>>),
     mut pool: ResMut<DecalPool>,
     mut decal_materials: Query<&mut MeshMaterial3d<StandardMaterial>, With<PooledDecal>>,
     assets: Option<Res<DecalAssets>>,
@@ -693,7 +694,8 @@ pub fn fade_decals(
     if pool.is_empty() {
         return;
     }
-    let now = time.elapsed_secs_f64();
+    let now =
+        crate::render::PresentationClock::resolve_elapsed_secs_f64(clock.as_deref(), &time);
     for (slot_index, slot) in pool.slots_enumerated_mut() {
         let (Some(fade_start), Some(expires), Some(entity)) =
             (slot.fade_start_secs, slot.expires_at_secs, slot.entity)
@@ -724,15 +726,16 @@ pub fn fade_decals(
 #[allow(clippy::too_many_arguments)]
 pub fn expire_decals(
     mut commands: Commands,
-    time: Res<Time>,
+    (time, clock): (Res<Time>, Option<Res<crate::render::PresentationClock>>),
     mut pool: ResMut<DecalPool>,
     map_requests: Option<Res<Messages<LoadMapRequest>>>,
     mut map_req_cursor: Local<MessageCursor<LoadMapRequest>>,
     loaded_map: Option<Res<LoadedMapAssets>>,
-    mut last_map_bsp: Local<Option<usize>>,
+    (mut last_map_bsp, mut last_clock_epoch): (Local<Option<usize>>, Local<u64>),
     mut decal_vis: Query<(&mut Visibility, &mut PooledDecal)>,
 ) {
-    let mut map_changed = false;
+    let mut map_changed =
+        crate::render::PresentationClock::take_epoch_reset(clock.as_deref(), &mut last_clock_epoch);
     if let Some(requests) = map_requests.as_deref()
         && map_req_cursor.read(requests).next().is_some()
     {
@@ -756,7 +759,9 @@ pub fn expire_decals(
         return;
     }
 
-    for slot in pool.expire(time.elapsed_secs_f64()) {
+    let now =
+        crate::render::PresentationClock::resolve_elapsed_secs_f64(clock.as_deref(), &time);
+    for slot in pool.expire(now) {
         if let Some(entity) = slot.entity {
             if let Ok((mut vis, mut state)) = decal_vis.get_mut(entity) {
                 vis.set_if_neq(Visibility::Hidden);

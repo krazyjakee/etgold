@@ -714,14 +714,17 @@ fn transitioned_scene_fog(
 #[allow(clippy::too_many_arguments)]
 pub fn sync_global_fog_system(
     mut fog: ResMut<GlobalFogState>,
-    time: Res<Time>,
+    (time, clock): (Res<Time>, Option<Res<super::PresentationClock>>),
     map_fog: Option<ResMut<MapFogSettings>>,
     visual_lab: Option<Res<super::visual_lab::VisualLabConfig>>,
     cached_vl: Option<Res<super::visual_lab::CachedEffectiveVisualLab>>,
     settings: Option<Res<super::presets::RenderSettings>>,
     loaded_map: Option<Res<LoadedMapAssets>>,
-    mut state: Local<FogSyncState>,
+    (mut state, mut last_clock_epoch): (Local<FogSyncState>, Local<u64>),
 ) {
+    if super::PresentationClock::take_epoch_reset(clock.as_deref(), &mut last_clock_epoch) {
+        *state = FogSyncState::default();
+    }
     let request = fog.pending_transition_ms;
     if request.is_some() {
         fog.bypass_change_detection().pending_transition_ms = None;
@@ -730,7 +733,7 @@ pub fn sync_global_fog_system(
         &mut state,
         fog.scene_fog(),
         request,
-        time.elapsed_secs_f64(),
+        super::PresentationClock::resolve_elapsed_secs_f64(clock.as_deref(), &time),
     );
     let Some(mut map_fog) = map_fog else {
         return;

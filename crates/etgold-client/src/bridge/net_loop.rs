@@ -865,11 +865,25 @@ pub fn route_cgame_output_system(
     mut vfx: MessageWriter<SpawnVfxEvent>,
     mut decals: MessageWriter<SpawnDecalEvent>,
     gore: Option<Res<GoreSettings>>,
-    mut rng: Local<u32>,
+    (mut rng, mut last_clock_epoch): (Local<u32>, Local<u64>),
+    clock: Option<Res<crate::render::PresentationClock>>,
     anchors: Option<Res<crate::render::weapons::MuzzleAnchors>>,
     mut splashes: MessageWriter<crate::render::splash::WaterSplashEvent>,
     mut prev_local_camera: Local<Option<(glam::Vec3, glam::Vec3)>>,
 ) {
+    if crate::render::PresentationClock::take_epoch_reset(clock.as_deref(), &mut last_clock_epoch)
+        && let Some(seed) = clock
+            .as_deref()
+            .and_then(|c| c.derive_seed_u32("cgame_vfx_route", 0))
+    {
+        *rng = seed;
+    } else if *rng == 0
+        && let Some(seed) = clock
+            .as_deref()
+            .and_then(|c| c.derive_seed_u32("cgame_vfx_route", 0))
+    {
+        *rng = seed;
+    }
     if !frame.active {
         *prev_local_camera = None;
         return;

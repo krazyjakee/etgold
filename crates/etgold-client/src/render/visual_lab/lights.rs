@@ -134,7 +134,7 @@ pub struct VisualLabLightsState {
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update_visual_lab_lights_system(
     mut commands: Commands,
-    time: Res<Time>,
+    (time, clock): (Res<Time>, Option<Res<crate::render::PresentationClock>>),
     config: Res<VisualLabConfig>,
     settings: Res<RenderSettings>,
     loaded_map: Res<LoadedMapAssets>,
@@ -228,7 +228,7 @@ pub fn update_visual_lab_lights_system(
         || state.lamp_diffuse_dirty
         || (viewer_pos.is_some() && (allow_shadows || allow_lamp_shadows || allow_volumetric));
     if need_map_scan {
-        let t = time.elapsed_secs();
+        let t = crate::render::PresentationClock::resolve_elapsed_secs(clock.as_deref(), &time);
         let reach_sq_mul = DYNAMIC_SHADOW_REACH * DYNAMIC_SHADOW_REACH;
         for (ent, meta, tf, mut light, pvs, vis, layers) in &mut map_lights {
             let in_budget = meta.budget_rank < profile.max_point_lights;

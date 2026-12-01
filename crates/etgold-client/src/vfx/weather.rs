@@ -444,7 +444,7 @@ pub fn init_weather_assets(mut commands: Commands, effects: Option<ResMut<Assets
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn tick_weather_particles(
     mut commands: Commands,
-    time: Option<Res<Time>>,
+    (time, clock): (Option<Res<Time>>, Option<Res<crate::render::PresentationClock>>),
     config: Res<WeatherConfig>,
     quality: Res<VfxQuality>,
     ceiling: Res<SkyCeilingMap>,
@@ -474,11 +474,25 @@ pub fn tick_weather_particles(
     ),
     occlusion: Option<Res<WorldViewOcclusion>>,
     night: Option<Res<crate::render::night::NightLighting>>,
-    mut ceiling_gpu: Local<WeatherCeilingGpuCache>,
+    (mut ceiling_gpu, mut last_clock_epoch): (Local<WeatherCeilingGpuCache>, Local<u64>),
 ) {
-    if config.kind == WeatherKind::None {
+    let epoch_reset =
+        crate::render::PresentationClock::take_epoch_reset(clock.as_deref(), &mut last_clock_epoch);
+    if epoch_reset {
         for (entity, _, _, _, _, _) in &emitters {
-            commands.entity(entity).despawn();
+            commands.entity(entity).try_despawn();
+        }
+        ceiling_gpu.last_viewer = None;
+        ceiling_gpu.snow_prefill_remaining = 0.0;
+        ceiling_gpu.snow_idle_secs = 0.0;
+        ceiling_gpu.snow_epoch = 0.0;
+        ceiling_gpu.cached_clip = None;
+    }
+    if config.kind == WeatherKind::None {
+        if !epoch_reset {
+            for (entity, _, _, _, _, _) in &emitters {
+                commands.entity(entity).try_despawn();
+            }
         }
         ceiling_gpu.last_viewer = None;
         ceiling_gpu.snow_prefill_remaining = 0.0;
@@ -577,12 +591,15 @@ pub fn tick_weather_particles(
     };
     let active = clip.active && base_spawn_rate > 0.0;
 
-    let has_matching_emitter = emitters
-        .iter()
-        .any(|(_, e, _, _, _, _)| e.kind == config.kind);
-    let dt = time
-        .as_deref()
-        .map_or(1.0 / 60.0, |t| crate::vfx::clamp_visual_dt(t.delta_secs()));
+    let has_matching_emitter = !epoch_reset
+        && emitters
+            .iter()
+            .any(|(_, e, _, _, _, _)| e.kind == config.kind);
+    let dt = match (clock.as_deref(), time.as_deref()) {
+        (Some(c), _) if c.is_deterministic() => crate::vfx::clamp_visual_dt(c.delta_secs()),
+        (_, Some(t)) => crate::vfx::clamp_visual_dt(t.delta_secs()),
+        _ => 1.0 / 60.0,
+    };
     if is_snow {
         let jumped = ceiling_gpu
             .last_viewer
@@ -645,64 +662,75 @@ pub fn tick_weather_particles(
     let ceiling_image = ceiling_gpu.image.clone();
 
     let mut matched = false;
-    for (entity, emitter, mut transform, maybe_spawner, maybe_props, maybe_mat) in &mut emitters {
-        if emitter.kind != config.kind || matched {
-            commands.entity(entity).despawn();
-            continue;
-        }
-        matched = true;
-        if transform.translation != clip.emitter_pos {
-            transform.translation = clip.emitter_pos;
-        }
-        if let Some(mut spawner) = maybe_spawner {
-            if spawner.active != active {
-                spawner.active = active;
+    if !epoch_reset {
+        for (entity, emitter, mut transform, maybe_spawner, maybe_props, maybe_mat) in &mut emitters
+        {
+            if emitter.kind != config.kind || matched {
+                commands.entity(entity).try_despawn();
+                continue;
             }
-            if spawner.settings != spawner_settings {
-                spawner.settings = spawner_settings;
+            matched = true;
+            if transform.translation != clip.emitter_pos {
+                transform.translation = clip.emitter_pos;
             }
-        }
-        if let Some(props) = maybe_props {
-            let props =
-                EffectProperties::set_if_changed(props, "spawn_radius", spawn_radius.into());
-            let props = EffectProperties::set_if_changed(
-                props,
-                "spawn_column_height",
-                spawn_column_height.into(),
-            );
-            let props = EffectProperties::set_if_changed(props, "wind", config.wind.into());
-            let props = match config.kind {
-                WeatherKind::Rain => {
-                    EffectProperties::set_if_changed(props, "streak_scale", streak_scale.into())
+            if let Some(mut spawner) = maybe_spawner {
+                if spawner.active != active {
+                    spawner.active = active;
                 }
-                WeatherKind::Snow => {
-                    let props =
-                        EffectProperties::set_if_changed(props, "flake_epoch", flake_epoch.into());
-                    EffectProperties::set_if_changed(props, "flake_light", flake_light.into())
+                if spawner.settings != spawner_settings {
+                    spawner.settings = spawner_settings;
                 }
-                WeatherKind::None => props,
-            };
-            let props =
-                EffectProperties::set_if_changed(props, "kill_center", clip.kill_center.into());
-            let props = EffectProperties::set_if_changed(
-                props,
-                "kill_half_size",
-                clip.kill_half_size.into(),
-            );
-            let _ =
-                EffectProperties::set_if_changed(props, "ceiling_bounds", ceiling_bounds.into());
-        }
-        if let Some(img) = ceiling_image.as_ref() {
-            match maybe_mat {
-                Some(mut mat) => {
-                    if mat.images.first() != Some(img) {
-                        mat.images = vec![img.clone()];
+            }
+            if let Some(props) = maybe_props {
+                let props =
+                    EffectProperties::set_if_changed(props, "spawn_radius", spawn_radius.into());
+                let props = EffectProperties::set_if_changed(
+                    props,
+                    "spawn_column_height",
+                    spawn_column_height.into(),
+                );
+                let props = EffectProperties::set_if_changed(props, "wind", config.wind.into());
+                let props = match config.kind {
+                    WeatherKind::Rain => EffectProperties::set_if_changed(
+                        props,
+                        "streak_scale",
+                        streak_scale.into(),
+                    ),
+                    WeatherKind::Snow => {
+                        let props = EffectProperties::set_if_changed(
+                            props,
+                            "flake_epoch",
+                            flake_epoch.into(),
+                        );
+                        EffectProperties::set_if_changed(props, "flake_light", flake_light.into())
                     }
-                }
-                None => {
-                    commands.entity(entity).insert(EffectMaterial {
-                        images: vec![img.clone()],
-                    });
+                    WeatherKind::None => props,
+                };
+                let props =
+                    EffectProperties::set_if_changed(props, "kill_center", clip.kill_center.into());
+                let props = EffectProperties::set_if_changed(
+                    props,
+                    "kill_half_size",
+                    clip.kill_half_size.into(),
+                );
+                let _ = EffectProperties::set_if_changed(
+                    props,
+                    "ceiling_bounds",
+                    ceiling_bounds.into(),
+                );
+            }
+            if let Some(img) = ceiling_image.as_ref() {
+                match maybe_mat {
+                    Some(mut mat) => {
+                        if mat.images.first() != Some(img) {
+                            mat.images = vec![img.clone()];
+                        }
+                    }
+                    None => {
+                        commands.entity(entity).insert(EffectMaterial {
+                            images: vec![img.clone()],
+                        });
+                    }
                 }
             }
         }
@@ -731,10 +759,19 @@ pub fn tick_weather_particles(
             WeatherKind::None => {}
         }
         let props = EffectProperties::default().with_properties(prop_list);
+        let mut pe = ParticleEffect::new(handle);
+        let weather_tag = match config.kind {
+            WeatherKind::Rain => 1,
+            WeatherKind::Snow => 2,
+            WeatherKind::None => 0,
+        };
+        pe.prng_seed = clock
+            .as_deref()
+            .and_then(|c| c.derive_seed_u32("weather", weather_tag));
         let mut ec = commands.spawn((
             Name::new("WeatherGpuEmitter"),
             WeatherEmitter { kind: config.kind },
-            ParticleEffect::new(handle),
+            pe,
             EffectSpawner::new(&spawner_settings).with_active(active),
             props,
             Transform::from_translation(clip.emitter_pos),

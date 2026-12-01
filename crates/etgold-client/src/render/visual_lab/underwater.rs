@@ -298,7 +298,7 @@ fn build_underwater_ripple(
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn sync_underwater_lens_ripple_system(
     mut commands: Commands,
-    time: Res<Time>,
+    (time, clock): (Res<Time>, Option<Res<crate::render::PresentationClock>>),
     config: Res<VisualLabConfig>,
     settings: Res<RenderSettings>,
     loaded_map: Res<LoadedMapAssets>,
@@ -319,7 +319,11 @@ pub fn sync_underwater_lens_ripple_system(
         ),
     >,
     mut transition: Local<UnderwaterTransitionState>,
+    mut last_clock_epoch: Local<u64>,
 ) {
+    if crate::render::PresentationClock::take_epoch_reset(clock.as_deref(), &mut last_clock_epoch) {
+        transition.clear();
+    }
     let water_quality = settings.water_quality();
     if water_quality <= 0.0 {
         transition.clear();
@@ -353,12 +357,9 @@ pub fn sync_underwater_lens_ripple_system(
     };
 
     let medium = fog_state.active_medium();
-    let (submerge, entry_surge, wetness, depth_norm) = transition.step(
-        fog_state.underwater,
-        medium,
-        raw_depth_norm,
-        time.delta_secs(),
-    );
+    let dt = crate::render::PresentationClock::resolve_delta_secs(clock.as_deref(), &time);
+    let (submerge, entry_surge, wetness, depth_norm) =
+        transition.step(fog_state.underwater, medium, raw_depth_norm, dt);
 
     let want = if submerge > 1e-4 || wetness >= UNDERWATER_WETNESS_EPSILON {
         let eff = CachedEffectiveVisualLab::resolve(
@@ -377,7 +378,7 @@ pub fn sync_underwater_lens_ripple_system(
             eff,
             &settings,
             &fog_state,
-            time.elapsed_secs_wrapped(),
+            crate::render::PresentationClock::resolve_elapsed_secs_wrapped(clock.as_deref(), &time),
             submerge,
             entry_surge,
             wetness,

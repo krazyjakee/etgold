@@ -264,7 +264,7 @@ pub struct NightLampBudgetState {
 /// stone; restores the static priority ranking once night lighting turns off.
 #[allow(clippy::type_complexity)]
 pub fn night_lamp_budget_system(
-    time: Res<Time>,
+    (time, clock): (Res<Time>, Option<Res<super::PresentationClock>>),
     night: Res<NightLighting>,
     settings: Res<RenderSettings>,
     loaded_map: Res<LoadedMapAssets>,
@@ -283,8 +283,12 @@ pub fn night_lamp_budget_system(
         &mut Visibility,
         Option<&PvsCluster>,
     )>,
-    mut state: Local<NightLampBudgetState>,
+    (mut state, mut last_clock_epoch): (Local<NightLampBudgetState>, Local<u64>),
 ) {
+    if super::PresentationClock::take_epoch_reset(clock.as_deref(), &mut last_clock_epoch) {
+        state.timer = 0.0;
+        state.last_eye = None;
+    }
     let max_lights = settings.profile().max_point_lights;
     let active = night.active() && max_lights > 0;
     if !active {
@@ -308,7 +312,7 @@ pub fn night_lamp_budget_system(
     let Some(eye) = cameras.iter().next().map(GlobalTransform::translation) else {
         return;
     };
-    state.timer -= time.delta_secs();
+    state.timer -= super::PresentationClock::resolve_delta_secs(clock.as_deref(), &time);
     let moved = state
         .last_eye
         .is_none_or(|last| last.distance_squared(eye) > 48.0 * 48.0);

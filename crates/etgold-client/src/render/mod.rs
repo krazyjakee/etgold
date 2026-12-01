@@ -11,6 +11,7 @@
 
 pub mod bsp_loader;
 pub mod characters;
+pub mod clock;
 pub mod coords;
 pub mod deluxemap;
 pub mod flares;
@@ -62,6 +63,7 @@ pub use bsp_loader::{
 pub use characters::{
     CharacterAnimState, CharacterCache, animate_characters_system, spawn_player_character,
 };
+pub use clock::{PresentationClock, PresentationClockMode, sync_presentation_clock_system};
 pub use coords::{
     bevy_to_et_normal, bevy_to_et_pos, et_angles_to_bevy_quat, et_to_bevy_normal, et_to_bevy_pos,
 };
@@ -180,6 +182,7 @@ impl Plugin for EtRenderPlugin {
             app.add_plugins(WireframePlugin::default());
         }
         app.insert_resource(RenderSettings::with_preset(self.initial_preset))
+            .init_resource::<PresentationClock>()
             .init_resource::<LoadedMapAssets>()
             .init_resource::<AreaMask>()
             .init_resource::<TextureCache>()
@@ -205,6 +208,10 @@ impl Plugin for EtRenderPlugin {
             .add_message::<LoadMapRequest>()
             .add_message::<ShaderRemapEvent>()
             .add_message::<crate::ui::video::VidRestartEvent>()
+            .add_systems(
+                First,
+                clock::sync_presentation_clock_system.after(bevy::time::TimeSystems),
+            )
             .add_systems(
                 Startup,
                 (

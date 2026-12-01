@@ -599,7 +599,7 @@ pub fn evaluate_water_wave(
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update_water_waves_system(
     mut commands: Commands,
-    time: Res<Time>,
+    (time, clock): (Res<Time>, Option<Res<crate::render::PresentationClock>>),
     config: Res<VisualLabConfig>,
     settings: Res<RenderSettings>,
     loaded_map: Res<LoadedMapAssets>,
@@ -630,7 +630,8 @@ pub fn update_water_waves_system(
         return;
     }
     *was_active = active;
-    let raw_t = time.elapsed_secs_f64();
+    let raw_t =
+        crate::render::PresentationClock::resolve_elapsed_secs_f64(clock.as_deref(), &time);
     let t = if raw_t.is_finite() { raw_t } else { 0.0 };
 
     eyes.clear();
