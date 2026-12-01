@@ -881,6 +881,9 @@ impl ConfigState {
                 if cvars.get_bool("in_nograb") == Some(true) {
                     let _ = cvars.set("in_nograb", "0");
                 }
+                // Configs saved before the modern crosshair defaults keep an untouched stock
+                // crosshair; upgrade it once (customised crosshairs are left alone).
+                crate::ui::crosshair::migrate_crosshair_defaults(cvars);
                 if self.suppress_startup_vars_once {
                     self.suppress_startup_vars_once = false;
                 } else {

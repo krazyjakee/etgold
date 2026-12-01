@@ -140,23 +140,23 @@ impl CustomCrosshairCvars {
         let kind = CustomCrosshair::from_cvar(reg.get_i32("cg_customCrosshair").unwrap_or(0))?;
         let f = |name: &str, d: f32| reg.get_f32(name).unwrap_or(d);
         let c = |name: &str, d: [f32; 4]| reg.get_str(name).and_then(parse_et_color).unwrap_or(d);
-        let green = [0.0, 1.0, 0.0, 0.9];
-        let black = [0.0, 0.0, 0.0, 0.9];
+        let white = [1.0, 1.0, 1.0, 0.95];
+        let black = [0.0, 0.0, 0.0, 0.6];
         Some(Self {
             kind,
-            dot_width: f("cg_customCrosshairDotWidth", 2.0),
-            dot_color: c("cg_customCrosshairDotColor", green),
-            dot_outline_width: f("cg_customCrosshairDotOutlineWidth", 1.0).max(0.0),
+            dot_width: f("cg_customCrosshairDotWidth", 1.5),
+            dot_color: c("cg_customCrosshairDotColor", white),
+            dot_outline_width: f("cg_customCrosshairDotOutlineWidth", 0.5).max(0.0),
             dot_outline_color: c("cg_customCrosshairDotOutlineColor", black),
             dot_rounded: reg
                 .get_i32("cg_customCrosshairDotOutlineRounded")
                 .unwrap_or(1)
                 != 0,
-            cross_width: f("cg_customCrosshairCrossWidth", 2.0),
-            cross_length: f("cg_customCrosshairCrossLength", 8.0),
-            cross_gap: f("cg_customCrosshairCrossGap", 4.0),
-            cross_color: c("cg_customCrosshairCrossColor", green),
-            cross_outline_width: f("cg_customCrosshairCrossOutlineWidth", 1.0).max(0.0),
+            cross_width: f("cg_customCrosshairCrossWidth", 1.0),
+            cross_length: f("cg_customCrosshairCrossLength", 5.0),
+            cross_gap: f("cg_customCrosshairCrossGap", 2.5),
+            cross_color: c("cg_customCrosshairCrossColor", white),
+            cross_outline_width: f("cg_customCrosshairCrossOutlineWidth", 0.5).max(0.0),
             cross_outline_color: c("cg_customCrosshairCrossOutlineColor", black),
             cross_rounded: reg
                 .get_i32("cg_customCrosshairCrossOutlineRounded")
@@ -164,8 +164,8 @@ impl CustomCrosshairCvars {
                 != 0,
             offset: Vec2::new(f("cg_crosshairX", 0.0), f("cg_crosshairY", 0.0)),
             health_tint: reg.get_i32("cg_customCrosshairHealth").unwrap_or(0) != 0,
-            spread_distance: f("cg_customCrosshairCrossSpreadDistance", 25.0),
-            spread_otg_coef: f("cg_customCrosshairCrossSpreadOTGCoef", 2.0),
+            spread_distance: f("cg_customCrosshairCrossSpreadDistance", 12.0),
+            spread_otg_coef: f("cg_customCrosshairCrossSpreadOTGCoef", 1.5),
         })
     }
 
@@ -563,7 +563,197 @@ impl Plugin for CrosshairPlugin {
     }
 }
 
-/// ET:Legacy crosshair cvars (`cg_cvars.c` defaults).
+/// ETGold's modern procedural crosshair defaults (`cg_customCrosshair*`): a thin, gapped white
+/// cross with a soft dark outline that reads on both bright skies and dark interiors, and a
+/// restrained spread kick. Sizes are 640x480 virtual units (x2.25 at 1080p).
+pub const MODERN_CROSSHAIR_DEFAULTS: &[(&str, &str)] = &[
+    ("cg_customCrosshair", "3"),
+    ("cg_customCrosshairDotWidth", "1.5"),
+    ("cg_customCrosshairDotColor", "#FFFFFFF2"),
+    ("cg_customCrosshairDotOutlineRounded", "1"),
+    ("cg_customCrosshairDotOutlineColor", "#00000099"),
+    ("cg_customCrosshairDotOutlineWidth", "0.5"),
+    ("cg_customCrosshairCrossWidth", "1.0"),
+    ("cg_customCrosshairCrossLength", "5.0"),
+    ("cg_customCrosshairCrossGap", "2.5"),
+    ("cg_customCrosshairCrossSpreadDistance", "12.0"),
+    ("cg_customCrosshairCrossSpreadOTGCoef", "1.5"),
+    ("cg_customCrosshairCrossColor", "#FFFFFFF2"),
+    ("cg_customCrosshairCrossOutlineRounded", "1"),
+    ("cg_customCrosshairCrossOutlineColor", "#00000099"),
+    ("cg_customCrosshairCrossOutlineWidth", "0.5"),
+    ("cg_customCrosshairHealth", "0"),
+];
+
+/// Pre-modernisation defaults (stock sprite, ET:Legacy green custom crosshair), used only to
+/// detect configs whose crosshair was never customised ([`migrate_crosshair_defaults`]).
+const LEGACY_CROSSHAIR_DEFAULTS: &[(&str, &str)] = &[
+    ("cg_customCrosshair", "0"),
+    ("cg_customCrosshairDotWidth", "2.0"),
+    ("cg_customCrosshairDotColor", "#00FF00E6"),
+    ("cg_customCrosshairDotOutlineRounded", "1"),
+    ("cg_customCrosshairDotOutlineColor", "#000000E6"),
+    ("cg_customCrosshairDotOutlineWidth", "1.0"),
+    ("cg_customCrosshairCrossWidth", "2.0"),
+    ("cg_customCrosshairCrossLength", "8.0"),
+    ("cg_customCrosshairCrossGap", "4.0"),
+    ("cg_customCrosshairCrossSpreadDistance", "25.0"),
+    ("cg_customCrosshairCrossSpreadOTGCoef", "2.0"),
+    ("cg_customCrosshairCrossColor", "#00FF00E6"),
+    ("cg_customCrosshairCrossOutlineRounded", "1"),
+    ("cg_customCrosshairCrossOutlineColor", "#000000E6"),
+    ("cg_customCrosshairCrossOutlineWidth", "1.0"),
+    ("cg_customCrosshairHealth", "0"),
+];
+
+/// Current revision of the crosshair defaults (`cg_crosshairDefaults`).
+pub const CROSSHAIR_DEFAULTS_REVISION: i32 = 1;
+
+/// One-click crosshair look offered by the Options menu.
+#[derive(Debug, Clone, Copy)]
+pub struct CrosshairPreset {
+    /// Button label.
+    pub name: &'static str,
+    /// Hover text.
+    pub hint: &'static str,
+    /// Cvars written by the preset.
+    pub cvars: &'static [(&'static str, &'static str)],
+}
+
+/// Crosshair presets (`Modern` is the default look).
+pub const CROSSHAIR_PRESETS: &[CrosshairPreset] = &[
+    CrosshairPreset {
+        name: "Modern",
+        hint: "Thin white cross with a soft outline and a light spread kick (default).",
+        cvars: MODERN_CROSSHAIR_DEFAULTS,
+    },
+    CrosshairPreset {
+        name: "Precision",
+        hint: "Tight static cyan cross with a centre dot; ignores weapon spread.",
+        cvars: &[
+            ("cg_customCrosshair", "1"),
+            ("cg_customCrosshairDotWidth", "1.25"),
+            ("cg_customCrosshairDotColor", "#3FF4FFF2"),
+            ("cg_customCrosshairDotOutlineRounded", "1"),
+            ("cg_customCrosshairDotOutlineColor", "#000000B3"),
+            ("cg_customCrosshairDotOutlineWidth", "0.5"),
+            ("cg_customCrosshairCrossWidth", "0.75"),
+            ("cg_customCrosshairCrossLength", "4.0"),
+            ("cg_customCrosshairCrossGap", "2.0"),
+            ("cg_customCrosshairCrossSpreadDistance", "0.0"),
+            ("cg_customCrosshairCrossSpreadOTGCoef", "1.5"),
+            ("cg_customCrosshairCrossColor", "#3FF4FFF2"),
+            ("cg_customCrosshairCrossOutlineRounded", "1"),
+            ("cg_customCrosshairCrossOutlineColor", "#000000B3"),
+            ("cg_customCrosshairCrossOutlineWidth", "0.5"),
+            ("cg_customCrosshairHealth", "0"),
+        ],
+    },
+    CrosshairPreset {
+        name: "Dot",
+        hint: "A single outlined dot.",
+        cvars: &[
+            ("cg_customCrosshair", "2"),
+            ("cg_customCrosshairDotWidth", "2.5"),
+            ("cg_customCrosshairDotColor", "#FFFFFFF2"),
+            ("cg_customCrosshairDotOutlineRounded", "1"),
+            ("cg_customCrosshairDotOutlineColor", "#000000B3"),
+            ("cg_customCrosshairDotOutlineWidth", "0.5"),
+        ],
+    },
+    CrosshairPreset {
+        name: "Dynamic",
+        hint: "Bold gold cross that blooms strongly with weapon spread and jumping.",
+        cvars: &[
+            ("cg_customCrosshair", "3"),
+            ("cg_customCrosshairCrossWidth", "1.25"),
+            ("cg_customCrosshairCrossLength", "6.0"),
+            ("cg_customCrosshairCrossGap", "3.0"),
+            ("cg_customCrosshairCrossSpreadDistance", "22.0"),
+            ("cg_customCrosshairCrossSpreadOTGCoef", "2.0"),
+            ("cg_customCrosshairCrossColor", "#F2C14EF2"),
+            ("cg_customCrosshairCrossOutlineRounded", "1"),
+            ("cg_customCrosshairCrossOutlineColor", "#000000B3"),
+            ("cg_customCrosshairCrossOutlineWidth", "0.5"),
+            ("cg_customCrosshairHealth", "0"),
+        ],
+    },
+    CrosshairPreset {
+        name: "Classic",
+        hint: "The original Wolfenstein: Enemy Territory sprite crosshair.",
+        cvars: &[
+            ("cg_customCrosshair", "0"),
+            ("cg_drawCrosshair", "1"),
+            ("cg_crosshairSize", "48"),
+            ("cg_crosshairColor", "White"),
+            ("cg_crosshairAlpha", "1.0"),
+            ("cg_crosshairPulse", "1"),
+        ],
+    },
+];
+
+/// Whether a cvar value equals `expected` (numerically when both parse, else ignoring case).
+fn cvar_value_matches(value: &str, expected: &str) -> bool {
+    match (value.trim().parse::<f32>(), expected.parse::<f32>()) {
+        (Ok(a), Ok(b)) => (a - b).abs() < 1e-3,
+        _ => value.trim().eq_ignore_ascii_case(expected),
+    }
+}
+
+/// Whether every cvar of `preset` currently holds the preset's value.
+#[must_use]
+pub fn crosshair_preset_active(reg: &CvarRegistry, preset: &CrosshairPreset) -> bool {
+    preset.cvars.iter().all(|(name, v)| {
+        reg.get_str(name)
+            .is_some_and(|cur| cvar_value_matches(cur, v))
+    })
+}
+
+/// Applies `preset` (and re-enables a hidden crosshair).
+pub fn apply_crosshair_preset(reg: &mut CvarRegistry, preset: &CrosshairPreset) {
+    for (name, value) in preset.cvars {
+        let _ = reg.set(name, value);
+    }
+    if reg.get_i32("cg_drawCrosshair").unwrap_or(1) < 0 {
+        let _ = reg.set_i32("cg_drawCrosshair", 1);
+    }
+}
+
+/// One-time upgrade of configs saved before the modern crosshair defaults existed: when the
+/// crosshair is still the untouched stock sprite (`cg_customCrosshair 0`, `cg_drawCrosshair 1`,
+/// size 48, white), every `cg_customCrosshair*` cvar still at its old default takes the modern
+/// value. Customised crosshairs are left alone. Idempotent via `cg_crosshairDefaults`.
+pub fn migrate_crosshair_defaults(reg: &mut CvarRegistry) {
+    // Unregistered (headless / tests without the crosshair plugin): nothing to migrate.
+    let Some(revision) = reg.get_i32("cg_crosshairDefaults") else {
+        return;
+    };
+    if revision >= CROSSHAIR_DEFAULTS_REVISION {
+        return;
+    }
+    let is = |reg: &CvarRegistry, name: &str, v: &str| {
+        reg.get_str(name)
+            .is_some_and(|cur| cvar_value_matches(cur, v))
+    };
+    let untouched_stock = is(reg, "cg_customCrosshair", "0")
+        && is(reg, "cg_drawCrosshair", "1")
+        && is(reg, "cg_crosshairSize", "48")
+        && is(reg, "cg_crosshairColor", "White");
+    if untouched_stock {
+        for ((name, old), (_, new)) in LEGACY_CROSSHAIR_DEFAULTS
+            .iter()
+            .zip(MODERN_CROSSHAIR_DEFAULTS)
+        {
+            if is(reg, name, old) {
+                let _ = reg.set(name, new);
+            }
+        }
+        tracing::info!("crosshair: upgraded untouched stock crosshair to the modern defaults");
+    }
+    let _ = reg.set_i32("cg_crosshairDefaults", CROSSHAIR_DEFAULTS_REVISION);
+}
+
+/// ET:Legacy crosshair cvars (`cg_cvars.c` names; ETGold's modern custom-crosshair defaults).
 pub fn register_crosshair_cvars(reg: &mut CvarRegistry) {
     let a = CvarFlags::ARCHIVE;
     for (name, value) in [
@@ -580,23 +770,12 @@ pub fn register_crosshair_cvars(reg: &mut CvarRegistry) {
         // Bits: 1 health bar, 2 class icon, 4 rank icon (`CROSSHAIR_BAR_*`).
         ("cg_drawCrosshairInfo", "7"),
         ("cg_drawSpreadScale", "1"),
-        ("cg_customCrosshair", "0"),
-        ("cg_customCrosshairDotWidth", "2.0"),
-        ("cg_customCrosshairDotColor", "#00FF00E6"),
-        ("cg_customCrosshairDotOutlineRounded", "1"),
-        ("cg_customCrosshairDotOutlineColor", "#000000E6"),
-        ("cg_customCrosshairDotOutlineWidth", "1.0"),
-        ("cg_customCrosshairCrossWidth", "2.0"),
-        ("cg_customCrosshairCrossLength", "8.0"),
-        ("cg_customCrosshairCrossGap", "4.0"),
-        ("cg_customCrosshairCrossSpreadDistance", "25.0"),
-        ("cg_customCrosshairCrossSpreadOTGCoef", "2.0"),
-        ("cg_customCrosshairCrossColor", "#00FF00E6"),
-        ("cg_customCrosshairCrossOutlineRounded", "1"),
-        ("cg_customCrosshairCrossOutlineColor", "#000000E6"),
-        ("cg_customCrosshairCrossOutlineWidth", "1.0"),
-        ("cg_customCrosshairHealth", "0"),
+        // Revision of the crosshair defaults applied to this config (`0` = pre-modern config).
+        ("cg_crosshairDefaults", "0"),
     ] {
+        let _ = reg.register(name, value, a);
+    }
+    for (name, value) in MODERN_CROSSHAIR_DEFAULTS {
         let _ = reg.register(name, value, a);
     }
 }
@@ -1161,6 +1340,89 @@ mod tests {
         assert!(!crosshair_drawn(&hud, 1, None));
         hud.feedback.crosshair_suppressed = false;
         assert!(crosshair_drawn(&hud, 1, Some(&ZoomOverlayState::default())));
+    }
+
+    #[test]
+    fn fresh_registry_defaults_to_the_modern_preset() {
+        let mut reg = CvarRegistry::new();
+        register_crosshair_cvars(&mut reg);
+        let modern = &CROSSHAIR_PRESETS[0];
+        assert_eq!(modern.name, "Modern");
+        assert!(crosshair_preset_active(&reg, modern));
+        let style = CustomCrosshairStyle::from_cvars(&reg, 100, 0.0, false).unwrap();
+        assert_eq!(style.kind, CustomCrosshair::SmallCross);
+    }
+
+    #[test]
+    fn migration_upgrades_untouched_stock_crosshair_once() {
+        let mut reg = CvarRegistry::new();
+        reg.register_i32("cg_drawCrosshair", 1, CvarFlags::ARCHIVE)
+            .unwrap();
+        reg.register_f32("cg_crosshairSize", 48.0, CvarFlags::ARCHIVE)
+            .unwrap();
+        reg.register("cg_crosshairColor", "White", CvarFlags::ARCHIVE)
+            .unwrap();
+        register_crosshair_cvars(&mut reg);
+        // A pre-modern etconfig.cfg: legacy values, no `cg_crosshairDefaults`.
+        for (name, value) in LEGACY_CROSSHAIR_DEFAULTS {
+            reg.set(name, value).unwrap();
+        }
+        reg.set("cg_customCrosshairCrossColor", "#FF0000FF")
+            .unwrap();
+        migrate_crosshair_defaults(&mut reg);
+        assert_eq!(reg.get_i32("cg_customCrosshair"), Some(3));
+        assert_eq!(reg.get_f32("cg_customCrosshairCrossWidth"), Some(1.0));
+        // Values the player changed survive.
+        assert_eq!(
+            reg.get_str("cg_customCrosshairCrossColor"),
+            Some("#FF0000FF")
+        );
+        assert_eq!(
+            reg.get_i32("cg_crosshairDefaults"),
+            Some(CROSSHAIR_DEFAULTS_REVISION)
+        );
+
+        // Already migrated: switching back to the classic sprite sticks.
+        apply_crosshair_preset(&mut reg, CROSSHAIR_PRESETS.last().unwrap());
+        migrate_crosshair_defaults(&mut reg);
+        assert_eq!(reg.get_i32("cg_customCrosshair"), Some(0));
+    }
+
+    #[test]
+    fn migration_keeps_customised_stock_crosshair() {
+        let mut reg = CvarRegistry::new();
+        reg.register_i32("cg_drawCrosshair", 1, CvarFlags::ARCHIVE)
+            .unwrap();
+        reg.register_f32("cg_crosshairSize", 48.0, CvarFlags::ARCHIVE)
+            .unwrap();
+        reg.register("cg_crosshairColor", "White", CvarFlags::ARCHIVE)
+            .unwrap();
+        register_crosshair_cvars(&mut reg);
+        reg.set_i32("cg_customCrosshair", 0).unwrap();
+        reg.set_i32("cg_drawCrosshair", 5).unwrap();
+        migrate_crosshair_defaults(&mut reg);
+        assert_eq!(reg.get_i32("cg_customCrosshair"), Some(0));
+        assert_eq!(reg.get_i32("cg_drawCrosshair"), Some(5));
+    }
+
+    #[test]
+    fn presets_apply_and_reenable_hidden_crosshair() {
+        let mut reg = CvarRegistry::new();
+        reg.register_i32("cg_drawCrosshair", -1, CvarFlags::ARCHIVE)
+            .unwrap();
+        reg.register_f32("cg_crosshairSize", 48.0, CvarFlags::ARCHIVE)
+            .unwrap();
+        reg.register("cg_crosshairColor", "White", CvarFlags::ARCHIVE)
+            .unwrap();
+        reg.register_bool("cg_crosshairPulse", true, CvarFlags::ARCHIVE)
+            .unwrap();
+        register_crosshair_cvars(&mut reg);
+        for preset in CROSSHAIR_PRESETS {
+            reg.set_i32("cg_drawCrosshair", -1).unwrap();
+            apply_crosshair_preset(&mut reg, preset);
+            assert!(crosshair_preset_active(&reg, preset), "{}", preset.name);
+            assert!(reg.get_i32("cg_drawCrosshair").unwrap() >= 0);
+        }
     }
 
     #[test]
