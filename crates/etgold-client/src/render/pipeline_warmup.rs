@@ -751,6 +751,10 @@ fn spawn_hanabi_warmup_proxies(
             fx.rocket_trail.clone(),
             fx.bubbles.clone(),
             fx.blood_trail.clone(),
+            fx.water_spray.clone(),
+            fx.water_column.clone(),
+            fx.water_mist.clone(),
+            fx.water_drips.clone(),
         ]);
         if soft_depth_active {
             handles.extend([

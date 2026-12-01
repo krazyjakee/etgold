@@ -7,6 +7,8 @@
 //!   `SURF_NOMARKS` / `SURF_NOIMPACT` / `SURF_SKY`;
 //! - bullet paths crossing `CONTENTS_WATER` splash on the water surface and leave bubble trails
 //!   instead of marking the submerged wall;
+//! - players entering or leaving water (`EV_WATER_TOUCH` / `_LEAVE` / `_UNDER` / `_CLEAR`) splash
+//!   on the surface they cross, sized by how fast they are moving, and drip once they are out;
 //! - tracers start at the shooter's `tag_flash` (`CG_SpawnTracer`) and are skipped when the cgame
 //!   hands an unset (`0,0,0`) end point;
 //! - the cgame's blast multiplier (`scale`) becomes a world radius and [`ExplosionKind`], and
@@ -28,7 +30,7 @@ use etgold_physics::contents::{
 };
 
 use crate::render::coords::{bevy_to_et_pos, et_angles_to_bevy_quat};
-use crate::render::splash::WaterSplashEvent;
+use crate::render::splash::{SplashStyle, WaterSplashEvent};
 use crate::render::weapons::{
     EF_AAGUN_ACTIVE, EF_MG42_ACTIVE, EF_MOUNTEDTANK, EF_ZOOMING, EjectBrassFunc, MuzzleAnchors,
 };
@@ -793,6 +795,235 @@ fn splash(pos: glam::Vec3, radius: f32, duration_sec: f32) -> WaterSplashEvent {
         radius,
         duration_sec,
         color: [0.85, 0.92, 1.0, 0.8],
+        style: SplashStyle::Ring,
+        delay_sec: 0.0,
+    }
+}
+
+/// `playerMins[2]`: the feet sit this far below a player's origin.
+const PLAYER_FEET_Z: f32 = -24.0;
+/// `playerMaxs[2]`: the top of a standing player's hull above its origin.
+const PLAYER_HEAD_Z: f32 = 48.0;
+/// Typical eye height above a player's origin (between standing and crouched `viewheight`).
+const PLAYER_EYE_Z: f32 = 32.0;
+/// `CGameVfxEvent::scale` below this on `VfxKind::WaterEnter` / `WaterExit` is the head crossing
+/// the surface (`0.5`) rather than the feet (`1.0`).
+const WATER_HEAD_EVENT_SCALE_MAX: f32 = 0.75;
+/// Speed (units / second) at which a body hits the water with intensity `1.0`: about a running
+/// jump.
+const SPLASH_REFERENCE_SPEED: f32 = 420.0;
+
+/// First water surface (Z-up) met going straight down from `top` to `bottom`; `None` when
+/// `top` is already under water or the column is dry. Lava and slime do not count: they get no
+/// white-water splash.
+fn water_surface_in_column(
+    clip: &ClipMap,
+    top: glam::Vec3,
+    bottom: glam::Vec3,
+) -> Option<glam::Vec3> {
+    let tr = clip.box_trace(
+        top,
+        bottom,
+        glam::Vec3::ZERO,
+        glam::Vec3::ZERO,
+        0,
+        CONTENTS_WATER,
+    );
+    (!tr.start_solid && tr.fraction < 1.0).then_some(tr.end_pos)
+}
+
+/// Water surface (Z-up) that a player at `origin` moving at `velocity` is breaking: the one
+/// crossing their hull or, for a player who just stepped or jumped clear of the water, the one
+/// they left behind (a short way back along their travel, or below their feet). `None` when the
+/// player is completely under water or nowhere near any.
+#[must_use]
+pub fn player_water_surface(
+    clip: &ClipMap,
+    origin: glam::Vec3,
+    velocity: glam::Vec3,
+) -> Option<glam::Vec3> {
+    let top = glam::Vec3::Z * (PLAYER_HEAD_Z + 8.0);
+    let feet = glam::Vec3::Z * (PLAYER_FEET_Z - 16.0);
+    if clip.point_contents(origin + top, 0) & CONTENTS_WATER != 0 {
+        return None;
+    }
+    if let Some(surface) = water_surface_in_column(clip, origin + top, origin + feet) {
+        return Some(surface);
+    }
+    // Walked up out of the shallows: the waterline is just behind.
+    let back = glam::Vec3::new(velocity.x, velocity.y, 0.0).normalize_or_zero() * 28.0;
+    if back != glam::Vec3::ZERO
+        && let Some(surface) =
+            water_surface_in_column(clip, origin - back + top, origin - back + feet)
+    {
+        return Some(surface);
+    }
+    // Jumped clear: the water is still below.
+    water_surface_in_column(
+        clip,
+        origin + feet,
+        origin + glam::Vec3::Z * (PLAYER_FEET_Z - 72.0),
+    )
+}
+
+/// How hard a body moving at `velocity` (Z-up, units / second) breaks the surface on the way
+/// in: `0.25` for wading in, about `1.0` for a running jump, up to `2.0` for a long fall.
+/// Falling counts in full; running in only glances the surface.
+#[must_use]
+pub fn water_entry_intensity(velocity: glam::Vec3) -> f32 {
+    if !velocity.is_finite() {
+        return 0.25;
+    }
+    let falling = (-velocity.z).max(0.0);
+    let running = velocity.truncate().length();
+    ((falling + 0.45 * running) / SPLASH_REFERENCE_SPEED).clamp(0.25, 2.0)
+}
+
+/// How much water a body moving at `velocity` (Z-up, units / second) drags up on the way out:
+/// `0.2` for walking out of the shallows up to `1.2` for leaping clear.
+#[must_use]
+pub fn water_exit_intensity(velocity: glam::Vec3) -> f32 {
+    if !velocity.is_finite() {
+        return 0.2;
+    }
+    let rising = velocity.z.max(0.0);
+    let running = velocity.truncate().length();
+    ((rising + 0.6 * running) / SPLASH_REFERENCE_SPEED).clamp(0.2, 1.2)
+}
+
+/// The player at `origin` (the local one or the nearest player entity, within 64 units):
+/// `(entity number, velocity, is the local player)`.
+fn player_at(ctx: &VfxRouteCtx<'_>, origin: glam::Vec3) -> Option<(i32, glam::Vec3, bool)> {
+    const ET_PLAYER: i32 = 1;
+    let mut best = (
+        ctx.local.origin.distance_squared(origin),
+        ctx.local.client_num,
+        ctx.local.velocity,
+        true,
+    );
+    for e in ctx.entities.iter().filter(|e| e.e_type == ET_PLAYER) {
+        let d = e.origin.distance_squared(origin);
+        if d < best.0 {
+            best = (d, e.number, e.velocity, false);
+        }
+    }
+    (best.0 < 64.0 * 64.0).then_some((best.1, best.2, best.3))
+}
+
+/// A soft ripple train or foam patch on the water at `surface` (Z-up).
+fn surface_ripples(
+    surface: glam::Vec3,
+    style: SplashStyle,
+    radius: f32,
+    duration_sec: f32,
+    alpha: f32,
+    delay_sec: f32,
+) -> WaterSplashEvent {
+    WaterSplashEvent {
+        pos: et_pos_to_bevy(surface),
+        normal: Vec3::Y,
+        radius,
+        duration_sec,
+        color: [0.9, 0.95, 1.0, alpha],
+        style,
+        delay_sec,
+    }
+}
+
+/// Routes a player's body breaking a water surface (`VfxKind::WaterEnter` / `WaterExit`,
+/// `exit` for the latter): spray sized by how fast the body is moving, ripple trains and a foam
+/// patch spreading on the surface, and water running off the body once it is out.
+///
+/// The first-person viewer never gets particles on top of the camera: no centre jet when their
+/// feet go in, nothing at all at eye level when their head crosses the surface, and no drips
+/// off a body they cannot see.
+fn route_water_transition(
+    routed: &mut RoutedVfx,
+    ctx: &VfxRouteCtx<'_>,
+    ev: &etgold_cgame::CGameVfxEvent,
+    exit: bool,
+) {
+    let head = ev.scale < WATER_HEAD_EVENT_SCALE_MAX;
+    let player = player_at(ctx, ev.origin);
+    let velocity = player.map_or(glam::Vec3::ZERO, |(_, v, _)| v);
+    let own_view = player.is_some_and(|(_, _, local)| local) && ctx.local.first_person;
+    let mut k = if exit {
+        water_exit_intensity(velocity)
+    } else {
+        water_entry_intensity(velocity)
+    };
+    if head {
+        // The feet already broke the surface; the head only disturbs it again.
+        k *= 0.55;
+    }
+
+    let surface = match ctx.clip {
+        Some(clip) => player_water_surface(clip, ev.origin, velocity),
+        // No collision map: assume the surface is level with whatever just crossed it.
+        None => Some(ev.origin + glam::Vec3::Z * if head { PLAYER_EYE_Z } else { PLAYER_FEET_Z }),
+    };
+    // No water surface in reach (deep under water, or the liquid is lava / slime): nothing to
+    // splash.
+    let Some(surface) = surface else {
+        return;
+    };
+    if !(head && own_view) {
+        routed.vfx.push(SpawnVfxEvent::WaterSplash {
+            pos: et_pos_to_bevy(surface),
+            vel: et_dir_to_bevy(velocity),
+            intensity: k,
+            exit,
+            around_viewer: own_view,
+        });
+    }
+    // Leaving drags less water about than plunging in, and the head less than the body.
+    let reach = if exit { 0.7 } else { 1.0 } * if head { 0.7 } else { 1.0 };
+    let radius = (34.0 + 46.0 * k) * reach;
+    let duration = 1.3 + 0.7 * k;
+    let ripples = |radius: f32, alpha: f32, delay: f32| {
+        surface_ripples(
+            surface,
+            SplashStyle::Ripples,
+            radius,
+            duration,
+            alpha,
+            delay,
+        )
+    };
+    routed.splashes.push(surface_ripples(
+        surface,
+        SplashStyle::Foam,
+        (14.0 + 16.0 * k) * reach,
+        0.9 + 0.5 * k,
+        (0.26 + 0.14 * k).min(0.5) * reach,
+        0.0,
+    ));
+    routed.splashes.push(ripples(radius, 0.45 * reach, 0.0));
+    routed
+        .splashes
+        .push(ripples(radius * 0.8, 0.3 * reach, 0.28));
+    if !exit && !head && k >= 0.9 {
+        routed.splashes.push(ripples(radius * 0.65, 0.2, 0.6));
+    }
+
+    // Water keeps running off a body for a moment after it comes out.
+    if exit
+        && !own_view
+        && let Some((entity_num, ..)) = player
+    {
+        let (height, duration_sec, rate) = if head {
+            (PLAYER_EYE_Z - 2.0, 0.9, 16.0)
+        } else {
+            (4.0, 1.4 + 0.6 * k, 22.0 + 14.0 * k)
+        };
+        routed.vfx.push(SpawnVfxEvent::WaterDrips {
+            pos: et_pos_to_bevy(ev.origin),
+            vel: et_dir_to_bevy(velocity),
+            follow: Some(entity_num),
+            offset: Vec3::Y * height,
+            duration_sec,
+            rate,
+        });
     }
 }
 
@@ -1176,7 +1407,13 @@ pub fn route_cgame_vfx(out: &CGameOutput, ctx: &VfxRouteCtx<'_>, rng: &mut u32) 
                         0.4
                     },
                     color: ev.color,
+                    style: SplashStyle::Ring,
+                    delay_sec: 0.0,
                 });
+                continue;
+            }
+            VfxKind::WaterEnter | VfxKind::WaterExit => {
+                route_water_transition(&mut routed, ctx, ev, ev.kind == VfxKind::WaterExit);
                 continue;
             }
         };
@@ -1930,5 +2167,174 @@ mod tests {
             }
         ));
         assert!(matches!(routed.vfx[2], SpawnVfxEvent::ToolSparks { .. }));
+    }
+
+    #[test]
+    fn splash_intensity_follows_how_fast_the_body_meets_the_water() {
+        let wade = water_entry_intensity(glam::Vec3::new(120.0, 0.0, 0.0));
+        let jump = water_entry_intensity(glam::Vec3::new(250.0, 0.0, -270.0));
+        let fall = water_entry_intensity(glam::Vec3::new(0.0, 0.0, -900.0));
+        assert_eq!(wade, 0.25);
+        assert!((0.8..1.2).contains(&jump), "{jump}");
+        assert_eq!(fall, 2.0);
+        // Rising out of the water does not count as hitting it, and falling straight down
+        // beats running in at the same speed.
+        assert_eq!(
+            water_entry_intensity(glam::Vec3::new(0.0, 0.0, 600.0)),
+            0.25
+        );
+        assert!(
+            water_entry_intensity(glam::Vec3::new(0.0, 0.0, -400.0))
+                > water_entry_intensity(glam::Vec3::new(400.0, 0.0, 0.0))
+        );
+        let walk_out = water_exit_intensity(glam::Vec3::new(60.0, 0.0, 0.0));
+        let leap_out = water_exit_intensity(glam::Vec3::new(200.0, 0.0, 270.0));
+        assert_eq!(walk_out, 0.2);
+        assert!(leap_out > 0.8 && leap_out <= 1.2, "{leap_out}");
+        // Leaving never throws up as much as a hard entry.
+        assert!(water_exit_intensity(glam::Vec3::new(0.0, 0.0, 2000.0)) < fall);
+        assert_eq!(water_entry_intensity(glam::Vec3::NAN), 0.25);
+        assert_eq!(water_exit_intensity(glam::Vec3::NAN), 0.2);
+    }
+
+    #[test]
+    fn players_crossing_a_water_surface_splash_ripple_and_drip() {
+        let origin = glam::Vec3::new(10.0, 20.0, 30.0);
+        let swimmer = test_entity(
+            7,
+            origin,
+            etgold_net::EntityState {
+                number: 7,
+                ..Default::default()
+            },
+        );
+        let swimmer = InterpolatedEntity {
+            velocity: glam::Vec3::new(150.0, 0.0, 200.0),
+            ..swimmer
+        };
+        let entities = [swimmer];
+        let route = |kind, scale, c: &VfxRouteCtx<'_>| {
+            let mut out = CGameOutput::default();
+            out.vfx.push(vfx(kind, scale, [0.85, 0.92, 1.0, 0.8]));
+            route_cgame_vfx(&out, c, &mut 1)
+        };
+        let styles = |routed: &RoutedVfx| -> Vec<SplashStyle> {
+            routed.splashes.iter().map(|s| s.style).collect()
+        };
+
+        // The first-person viewer jumping in: a hard splash at their feet without the centre
+        // jet, foam and three staggered ripple trains, and no drips.
+        let mut own = ctx();
+        own.local.origin = origin;
+        own.local.velocity = glam::Vec3::new(200.0, 0.0, -500.0);
+        let routed = route(VfxKind::WaterEnter, 1.0, &own);
+        let [
+            SpawnVfxEvent::WaterSplash {
+                pos,
+                vel,
+                intensity,
+                exit: false,
+                around_viewer: true,
+            },
+        ] = routed.vfx.as_slice()
+        else {
+            panic!("{:?}", routed.vfx);
+        };
+        assert_eq!(*pos, et_pos_to_bevy(origin + glam::Vec3::Z * PLAYER_FEET_Z));
+        assert_eq!(*vel, et_dir_to_bevy(own.local.velocity));
+        assert!(*intensity > 1.2, "{intensity}");
+        assert_eq!(
+            styles(&routed),
+            [
+                SplashStyle::Foam,
+                SplashStyle::Ripples,
+                SplashStyle::Ripples,
+                SplashStyle::Ripples
+            ]
+        );
+        let delays: Vec<f32> = routed.splashes.iter().map(|s| s.delay_sec).collect();
+        assert_eq!(delays, [0.0, 0.0, 0.28, 0.6]);
+        assert!(routed.splashes.iter().all(|s| s.pos == *pos));
+
+        // Their head going under: nothing thrown up at eye level, only the surface stirs.
+        let routed = route(VfxKind::WaterEnter, 0.5, &own);
+        assert!(routed.vfx.is_empty(), "{:?}", routed.vfx);
+        assert_eq!(routed.splashes.len(), 3);
+        assert!(
+            routed
+                .splashes
+                .iter()
+                .all(|s| s.pos == et_pos_to_bevy(origin + glam::Vec3::Z * PLAYER_EYE_Z))
+        );
+
+        // Another player climbing out: a small splash leaning their way, ripples that reach
+        // less far than an entry of the same intensity, and drips that follow them.
+        let mut other = ctx();
+        other.entities = &entities;
+        other.local.origin = glam::Vec3::new(900.0, 0.0, 0.0);
+        let routed = route(VfxKind::WaterExit, 1.0, &other);
+        let [
+            SpawnVfxEvent::WaterSplash {
+                intensity,
+                exit: true,
+                around_viewer: false,
+                ..
+            },
+            SpawnVfxEvent::WaterDrips {
+                pos,
+                follow: Some(7),
+                offset,
+                duration_sec,
+                rate,
+                ..
+            },
+        ] = routed.vfx.as_slice()
+        else {
+            panic!("{:?}", routed.vfx);
+        };
+        assert_eq!(*intensity, water_exit_intensity(entities[0].velocity));
+        assert_eq!(*pos, et_pos_to_bevy(origin));
+        assert!(offset.y > 0.0 && *duration_sec > 1.4 && *rate > 22.0);
+        assert_eq!(
+            styles(&routed),
+            [
+                SplashStyle::Foam,
+                SplashStyle::Ripples,
+                SplashStyle::Ripples
+            ]
+        );
+        assert!(routed.splashes[1].radius < 34.0 + 46.0 * *intensity);
+
+        // Their head coming back up: drips from head height for a shorter while.
+        let routed = route(VfxKind::WaterExit, 0.5, &other);
+        assert!(matches!(
+            routed.vfx.as_slice(),
+            [
+                SpawnVfxEvent::WaterSplash { exit: true, .. },
+                SpawnVfxEvent::WaterDrips {
+                    follow: Some(7),
+                    ..
+                }
+            ]
+        ));
+        // The viewer's own body out of the water: no drips on a body they cannot see, but the
+        // same body in third person does drip.
+        let routed = route(VfxKind::WaterExit, 1.0, &own);
+        assert!(matches!(
+            routed.vfx.as_slice(),
+            [SpawnVfxEvent::WaterSplash { exit: true, .. }]
+        ));
+        own.local.first_person = false;
+        let routed = route(VfxKind::WaterExit, 1.0, &own);
+        assert!(matches!(
+            routed.vfx.as_slice(),
+            [
+                SpawnVfxEvent::WaterSplash {
+                    around_viewer: false,
+                    ..
+                },
+                SpawnVfxEvent::WaterDrips { .. }
+            ]
+        ));
     }
 }

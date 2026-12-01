@@ -262,6 +262,14 @@ pub enum VfxKind {
     Gibs,
     /// Ejected brass shell casing.
     BrassEject,
+    /// A player's body breaking a water surface on the way in (`EV_WATER_TOUCH` /
+    /// `EV_WATER_UNDER`). `origin` is the player origin; `scale` is `1.0` when the feet enter the
+    /// water and `0.5` when the head goes under.
+    WaterEnter,
+    /// A player's body breaking a water surface on the way out (`EV_WATER_LEAVE` /
+    /// `EV_WATER_CLEAR`). `origin` is the player origin; `scale` is `1.0` when the feet leave
+    /// the water and `0.5` when the head comes back up.
+    WaterExit,
 }
 
 /// Particle / VFX spawn command emitted by `cgame` (native Z-up space).

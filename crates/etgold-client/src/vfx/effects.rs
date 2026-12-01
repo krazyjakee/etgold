@@ -28,6 +28,9 @@ enum Velocity {
     Sphere(f32, f32),
     /// Radial in the emitter-local `XZ` plane (shockwave ring).
     Ring(f32, f32),
+    /// Splash crown: outward from the emitter-local `+Y` axis off a rim of
+    /// [`FxSpec::pos_radius`], plus a lift along `+Y` (both uniform speed ranges).
+    Crown { out: (f32, f32), up: (f32, f32) },
 }
 
 /// Size model: a fixed gradient, or `size` property scaled `start..end` over the lifetime.
@@ -119,7 +122,7 @@ fn build_with_depth(spec: &FxSpec, depth: Option<SoftDepthParams>) -> EffectAsse
         .life_prop
         .then(|| writer.add_property("life", 1.0_f32.into()));
 
-    let ring = matches!(spec.velocity, Velocity::Ring(..));
+    let ring = matches!(spec.velocity, Velocity::Ring(..) | Velocity::Crown { .. });
     let init_pos_sphere = (!ring).then(|| SetPositionSphereModifier {
         center: writer.lit(Vec3::ZERO).expr(),
         radius: writer.lit(spec.pos_radius).expr(),
@@ -163,6 +166,19 @@ fn build_with_depth(spec: &FxSpec, depth: Option<SoftDepthParams>) -> EffectAsse
                 speed: writer.lit(lo).uniform(writer.lit(hi)).expr(),
             }),
         ),
+        Velocity::Crown { out, up } => {
+            // The particle already sits on the rim (never at the axis), so its flattened
+            // position is the outward direction.
+            let outward = (writer.attr(Attribute::POSITION) * writer.lit(Vec3::new(1.0, 0.0, 1.0)))
+                .normalized();
+            let v = outward * writer.lit(out.0).uniform(writer.lit(out.1))
+                + writer.lit(Vec3::Y) * writer.lit(up.0).uniform(writer.lit(up.1));
+            (
+                Some(SetAttributeModifier::new(Attribute::VELOCITY, v.expr())),
+                None,
+                None,
+            )
+        }
     };
     let init_age = SetAttributeModifier::new(Attribute::AGE, writer.lit(0.0).expr());
     let mut lifetime = writer
@@ -639,6 +655,96 @@ const BUBBLES: FxSpec = FxSpec {
     ..DEFAULT_SPEC
 };
 
+/// Crown of droplets thrown up and outward when a body breaks a water surface. The emitter
+/// scale sets how hard the splash is (it scales the launch speed, so the height goes with its
+/// square).
+const WATER_SPRAY: FxSpec = FxSpec {
+    name: "et_water_spray",
+    capacity: 256,
+    colors: &[
+        (0.0, [0.88, 0.93, 0.98, 0.0]),
+        (0.08, [0.88, 0.93, 0.98, 0.8]),
+        (0.7, [0.82, 0.89, 0.96, 0.6]),
+        (1.0, [0.80, 0.87, 0.95, 0.0]),
+    ],
+    size: Size::Gradient(&[(0.0, [3.6, 0.9, 1.0]), (1.0, [2.2, 0.6, 1.0])]),
+    pos_radius: 9.0,
+    velocity: Velocity::Crown {
+        out: (25.0, 110.0),
+        up: (90.0, 250.0),
+    },
+    lifetime: (0.4, 0.8),
+    accel: Vec3::new(0.0, -800.0, 0.0),
+    drag: 0.3,
+    along_velocity: true,
+    lit: true,
+    ..DEFAULT_SPEC
+};
+
+/// Central rebound jet of heavier blobs shooting straight up out of a hard water entry.
+const WATER_COLUMN: FxSpec = FxSpec {
+    name: "et_water_column",
+    capacity: 96,
+    colors: &[
+        (0.0, [0.90, 0.94, 0.98, 0.0]),
+        (0.1, [0.90, 0.94, 0.98, 0.85]),
+        (0.75, [0.84, 0.90, 0.96, 0.6]),
+        (1.0, [0.80, 0.87, 0.95, 0.0]),
+    ],
+    size: Size::Gradient(&[(0.0, [4.4, 1.7, 1.0]), (1.0, [2.6, 1.0, 1.0])]),
+    pos_radius: 4.0,
+    velocity: Velocity::Box(Vec3::new(-24.0, 190.0, -24.0), Vec3::new(24.0, 420.0, 24.0)),
+    lifetime: (0.5, 0.95),
+    accel: Vec3::new(0.0, -800.0, 0.0),
+    drag: 0.2,
+    along_velocity: true,
+    lit: true,
+    ..DEFAULT_SPEC
+};
+
+/// Fine white spray / foam mist hanging over the surface where a body broke it.
+const WATER_MIST: FxSpec = FxSpec {
+    name: "et_water_mist",
+    capacity: 64,
+    colors: &[
+        (0.0, [0.92, 0.95, 0.98, 0.0]),
+        (0.15, [0.92, 0.95, 0.98, 0.4]),
+        (1.0, [0.90, 0.93, 0.97, 0.0]),
+    ],
+    size: Size::Gradient(&[(0.0, [7.0, 7.0, 1.0]), (1.0, [30.0, 30.0, 1.0])]),
+    pos_radius: 7.0,
+    velocity: Velocity::Box(Vec3::new(-30.0, 25.0, -30.0), Vec3::new(30.0, 95.0, 30.0)),
+    lifetime: (0.45, 0.9),
+    accel: Vec3::new(0.0, -110.0, 0.0),
+    drag: 2.4,
+    lit: true,
+    sprite: Some(VfxSpriteKind::SmokePuff),
+    ..DEFAULT_SPEC
+};
+
+/// Water running off a body that just came out of the water (the `drift` property carries the
+/// body's own velocity so the drips leave with it).
+const WATER_DRIPS: FxSpec = FxSpec {
+    name: "et_water_drips",
+    capacity: 128,
+    spawner_rate: Some(30.0),
+    colors: &[
+        (0.0, [0.88, 0.93, 0.98, 0.0]),
+        (0.15, [0.88, 0.93, 0.98, 0.7]),
+        (0.8, [0.82, 0.89, 0.96, 0.55]),
+        (1.0, [0.80, 0.87, 0.95, 0.0]),
+    ],
+    size: Size::Gradient(&[(0.0, [2.2, 0.6, 1.0]), (1.0, [3.4, 0.5, 1.0])]),
+    pos_radius: 9.0,
+    velocity: Velocity::Box(Vec3::new(-16.0, -40.0, -16.0), Vec3::new(16.0, 25.0, 16.0)),
+    lifetime: (0.3, 0.6),
+    accel: Vec3::new(0.0, -800.0, 0.0),
+    along_velocity: true,
+    drift: true,
+    lit: true,
+    ..DEFAULT_SPEC
+};
+
 /// Blood drips trailing flying gibs (`LEF_SMOKING` / `leMarkType = LEMT_BLOOD`).
 const BLOOD_TRAIL: FxSpec = FxSpec {
     name: "et_blood_trail",
@@ -685,6 +791,10 @@ pub struct EffectLibrary {
     pub flame_stream_soft_depth: Handle<EffectAsset>,
     pub bubbles: Handle<EffectAsset>,
     pub blood_trail: Handle<EffectAsset>,
+    pub water_spray: Handle<EffectAsset>,
+    pub water_column: Handle<EffectAsset>,
+    pub water_mist: Handle<EffectAsset>,
+    pub water_drips: Handle<EffectAsset>,
 }
 
 impl EffectLibrary {
@@ -718,6 +828,10 @@ impl EffectLibrary {
             flame_stream_soft_depth: add_soft(effects, &FLAME_STREAM),
             bubbles: add(effects, &BUBBLES),
             blood_trail: add(effects, &BLOOD_TRAIL),
+            water_spray: add(effects, &WATER_SPRAY),
+            water_column: add(effects, &WATER_COLUMN),
+            water_mist: add(effects, &WATER_MIST),
+            water_drips: add(effects, &WATER_DRIPS),
         }
     }
 }
@@ -752,6 +866,10 @@ mod tests {
             &FLAME_STREAM,
             &BUBBLES,
             &BLOOD_TRAIL,
+            &WATER_SPRAY,
+            &WATER_COLUMN,
+            &WATER_MIST,
+            &WATER_DRIPS,
         ] {
             let asset = build(spec);
             assert_eq!(asset.name, spec.name);
