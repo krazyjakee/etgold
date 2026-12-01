@@ -20,7 +20,7 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::{NoFrustumCulling, RenderLayers};
@@ -72,6 +72,7 @@ const MIN_RENDER_FRAMES_BEFORE_CLEANUP: u64 = 2;
 pub struct RenderPipelinesReady {
     ready: Arc<AtomicBool>,
     frames_rendered: Arc<AtomicU64>,
+    waiting: Arc<AtomicU32>,
 }
 
 impl Default for RenderPipelinesReady {
@@ -79,6 +80,7 @@ impl Default for RenderPipelinesReady {
         Self {
             ready: Arc::new(AtomicBool::new(true)),
             frames_rendered: Arc::new(AtomicU64::new(0)),
+            waiting: Arc::new(AtomicU32::new(0)),
         }
     }
 }
@@ -95,12 +97,19 @@ impl RenderPipelinesReady {
     pub fn frames_rendered(&self) -> u64 {
         self.frames_rendered.load(Ordering::Relaxed)
     }
+
+    /// Render pipelines queued or compiling as of the last completed render frame.
+    #[must_use]
+    pub fn waiting_pipelines(&self) -> u32 {
+        self.waiting.load(Ordering::Relaxed)
+    }
 }
 
 /// Render-world (`Cleanup`) system publishing [`PipelineCache`] idleness to [`RenderPipelinesReady`].
 pub fn track_render_pipelines_system(cache: Res<PipelineCache>, ready: Res<RenderPipelinesReady>) {
-    let idle = cache.waiting_pipelines().next().is_none();
-    ready.ready.store(idle, Ordering::Relaxed);
+    let waiting = u32::try_from(cache.waiting_pipelines().count()).unwrap_or(u32::MAX);
+    ready.ready.store(waiting == 0, Ordering::Relaxed);
+    ready.waiting.store(waiting, Ordering::Relaxed);
     ready.frames_rendered.fetch_add(1, Ordering::Relaxed);
 }
 
