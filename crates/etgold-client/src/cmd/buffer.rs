@@ -23,18 +23,6 @@ impl CommandBuffer {
         Self::default()
     }
 
-    /// Appends raw text at the end of the buffer (`Cbuf_AddText`).
-    ///
-    /// Returns `false` (dropping the text) when the buffer would overflow.
-    pub fn add_text(&mut self, text: &str) -> bool {
-        if self.text.len() + text.len() > MAX_CMD_BUFFER {
-            tracing::warn!("Cbuf_AddText: overflow");
-            return false;
-        }
-        self.text.push_str(text);
-        true
-    }
-
     /// Appends `line` followed by a newline, the way the console and keybinds queue commands.
     pub fn add_line(&mut self, line: &str) -> bool {
         if self.text.len() + line.len() + 1 > MAX_CMD_BUFFER {
@@ -66,22 +54,10 @@ impl CommandBuffer {
         self.wait = frames;
     }
 
-    /// Remaining frames to wait before executing more text.
-    #[must_use]
-    pub fn wait_frames(&self) -> u32 {
-        self.wait
-    }
-
     /// Returns `true` when no command text is queued.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.text.is_empty()
-    }
-
-    /// The raw queued text.
-    #[must_use]
-    pub fn text(&self) -> &str {
-        &self.text
     }
 
     /// Drops all queued text and any pending wait.
@@ -141,7 +117,7 @@ mod tests {
     #[test]
     fn overflow_is_rejected() {
         let mut buf = CommandBuffer::new();
-        assert!(buf.add_text(&"x".repeat(MAX_CMD_BUFFER)));
+        assert!(buf.add_line(&"x".repeat(MAX_CMD_BUFFER - 1)));
         assert!(!buf.add_line("echo"));
         assert!(!buf.insert_text("echo"));
         buf.clear();

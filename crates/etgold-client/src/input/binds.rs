@@ -64,7 +64,7 @@ pub enum PadKey {
 }
 
 /// `keynames[]` PAD entries from ET:Legacy `cl_keys.c`.
-pub const PAD_KEY_NAMES: &[(PadKey, &str)] = &[
+const PAD_KEY_NAMES: &[(PadKey, &str)] = &[
     (PadKey::A, "PAD0_A"),
     (PadKey::B, "PAD0_B"),
     (PadKey::X, "PAD0_X"),
@@ -300,7 +300,7 @@ const MOUSE_NAMES: &[(&str, MouseButton)] = &[
 ];
 
 /// Names for extra mouse buttons beyond the five standard ones.
-pub const MOUSE_EXTRA_NAMES: &[&str] = &[
+const MOUSE_EXTRA_NAMES: &[&str] = &[
     "MOUSE6", "MOUSE7", "MOUSE8", "MOUSE9", "MOUSE10", "MOUSE11", "MOUSE12", "MOUSE13", "MOUSE14",
     "MOUSE15", "MOUSE16",
 ];
@@ -312,8 +312,7 @@ const MOUSE_EXTRA_BASE: u16 = if cfg!(target_os = "macos") { 5 } else { 10 };
 const EVDEV_BTN_TASK: u16 = 0x117;
 
 /// Zero-based extra-button index for a winit `MouseButton::Other` id on any backend.
-#[must_use]
-pub fn mouse_extra_index(id: u16) -> Option<usize> {
+fn mouse_extra_index(id: u16) -> Option<usize> {
     let index = if id >= EVDEV_BTN_TASK {
         id - EVDEV_BTN_TASK
     } else {
@@ -587,15 +586,6 @@ impl KeyBindTable {
         }
     }
 
-    /// Removes all keyboard & mouse bindings while keeping gamepad (`PAD0_*`) bindings intact.
-    pub fn unbind_keyboard_mouse_keys(&mut self) {
-        let before = self.binds.len();
-        self.binds.retain(|k, _| matches!(k, InputKey::Pad(_)));
-        if self.binds.len() != before {
-            self.generation = self.generation.wrapping_add(1);
-        }
-    }
-
     /// Binds an [`InputKey`] to a Quake command string.
     pub fn bind(&mut self, key: InputKey, command: impl Into<String>) {
         let key = key.canonical();
@@ -706,11 +696,11 @@ impl KeyBindTable {
         best_kb.or(best_pad).map(|(k, _)| k)
     }
 
-    /// Serializes all bindings as standard `bind <KEY> "<command>"` `.cfg` lines that execute
-    /// back into the same bindings (see `cfg_bind_argument`).
+    /// `Key_WriteBindings`: `unbindall` followed by a `bind <KEY> "<command>"` line per binding
+    /// (see [`cfg_bind_argument`]), so executing the text reproduces exactly this table.
     #[must_use]
-    pub fn export_cfg(&self) -> String {
-        let mut out = String::new();
+    pub fn write_bindings(&self) -> String {
+        let mut out = String::from("unbindall\n");
         for (key, cmd) in self.sorted_entries() {
             out.push_str("bind ");
             out.push_str(key.to_quake_name());
@@ -718,15 +708,6 @@ impl KeyBindTable {
             out.push_str(&cfg_bind_argument(cmd));
             out.push('\n');
         }
-        out
-    }
-
-    /// `Key_WriteBindings`: `unbindall` followed by every binding, so executing the text
-    /// reproduces exactly this table.
-    #[must_use]
-    pub fn write_bindings(&self) -> String {
-        let mut out = String::from("unbindall\n");
-        out.push_str(&self.export_cfg());
         out
     }
 
@@ -820,7 +801,7 @@ mod tests {
         let mut table = KeyBindTable::empty();
         assert!(table.bind_name("PAD0_A", "+moveup"));
         assert_eq!(table.get(InputKey::Pad(PadKey::A)), Some("+moveup"));
-        assert!(table.export_cfg().contains("bind PAD0_A \"+moveup\""));
+        assert!(table.write_bindings().contains("bind PAD0_A \"+moveup\""));
     }
 
     #[test]
@@ -906,7 +887,7 @@ mod tests {
         assert!(!table.bind_name("NOT_A_KEY", "say hi"));
         assert_eq!(table.len(), 2);
 
-        let cfg = table.export_cfg();
+        let cfg = table.write_bindings();
         assert!(cfg.contains("bind K \"kill\""));
         assert!(cfg.contains("bind MOUSE1 \"+attack\""));
 

@@ -1,0 +1,554 @@
+//! Pure, deterministic hardware-tier classification and the per-tier graphics recommendation.
+
+use crate::render::visual_lab::GraduatedEnhancements;
+use crate::render::{GraphicsOverrides, RenderAntiAliasing, VisualPreset};
+use crate::ui::GraphicsPreset;
+
+use super::{GpuDeviceType, HardwareSnapshot};
+
+/// Coarse hardware performance tier produced by [`classify_hardware`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HardwareTier {
+    /// Modern discrete GPU or Apple Silicon (M1–M4+): full `ET Gold` quality.
+    High,
+    /// Modest discrete GPU, capable modern iGPU, or solid unknown adapter: balanced modern look.
+    Mid,
+    /// Older/low-end integrated or legacy GPU, or constrained host/limits: lightweight settings.
+    Low,
+    /// CPU software rasterizer or virtualized GPU: `Classic` SDR fast path.
+    Software,
+}
+
+impl HardwareTier {
+    /// Human-readable display label.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::High => "High",
+            Self::Mid => "Mid",
+            Self::Low => "Low",
+            Self::Software => "Software",
+        }
+    }
+
+    /// Automatic HD texture streaming VRAM budget in MiB for this hardware tier (`#18`).
+    #[must_use]
+    pub const fn auto_texture_vram_budget_mb(self) -> u32 {
+        match self {
+            Self::High => 1024,
+            Self::Mid => 512,
+            Self::Low | Self::Software => 256,
+        }
+    }
+}
+
+/// Recommended graphics configuration derived from a [`HardwareSnapshot`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct HardwareRecommendation {
+    /// Classified hardware tier.
+    pub tier: HardwareTier,
+    /// Base renderer preset (`EtGold` for modern/HDR tiers, `Classic` for SDR fast path).
+    pub base_preset: VisualPreset,
+    /// Recommended `r_shadowQuality` (`0..=3`).
+    pub shadow_quality: i32,
+    /// Recommended `r_ssao`.
+    pub ssao: bool,
+    /// Recommended `r_bloomIntensity` (`0.0..=1.0`).
+    pub bloom_intensity: f32,
+    /// Recommended `r_antialiasing`.
+    pub anti_aliasing: RenderAntiAliasing,
+    /// Recommended `r_waterQuality` (`0..=2`).
+    pub water_quality: i32,
+    /// Recommended `r_particleQuality` (`0..=3`).
+    pub particle_quality: i32,
+    /// Recommended `r_scale` (`0.2..=4.0`).
+    pub render_scale: f32,
+    /// Recommended `r_textureStreaming` (`#18`).
+    pub texture_streaming: bool,
+    /// Recommended `r_textureVramBudgetMb` (`0` = Auto from tier, or explicit MiB, `#18`).
+    pub texture_vram_budget_mb: u32,
+    /// Recommended graduated `ET Gold` enhancements (`#13`).
+    pub graduated: GraduatedEnhancements,
+    /// Concise human-readable rationale for the classification.
+    pub reason: String,
+    /// Compact summary of the recommended settings for UI and `/versionInfo`.
+    pub summary: String,
+}
+
+impl HardwareRecommendation {
+    /// Resolves the [`GraphicsPreset`] (`ET Gold`, `Classic`, or `Custom`) matching these
+    /// recommended settings, aligned with `SettingsDraft::detected_preset()`.
+    #[must_use]
+    pub fn graphics_preset(&self) -> GraphicsPreset {
+        if self.shadow_quality == 3
+            && !self.ssao
+            && self.bloom_intensity.abs() < 0.005
+            && self.anti_aliasing == RenderAntiAliasing::Fxaa
+            && self.water_quality == 2
+            && self.particle_quality == 3
+            && self.texture_streaming
+            && self.texture_vram_budget_mb == 0
+            && self.graduated == GraduatedEnhancements::et_gold()
+        {
+            GraphicsPreset::EtGold
+        } else if self.shadow_quality == 0
+            && !self.ssao
+            && self.bloom_intensity.abs() < 0.005
+            && self.anti_aliasing == RenderAntiAliasing::Off
+            && self.water_quality == 0
+            && self.particle_quality == 0
+            && !self.texture_streaming
+            && self.texture_vram_budget_mb == 0
+            && self.graduated == GraduatedEnhancements::classic()
+        {
+            GraphicsPreset::Classic
+        } else {
+            GraphicsPreset::Custom
+        }
+    }
+
+    /// Converts the granular graphics settings into [`GraphicsOverrides`] for [`RenderSettings`].
+    #[must_use]
+    pub fn graphics_overrides(&self) -> GraphicsOverrides {
+        if self.graphics_preset() != GraphicsPreset::Custom {
+            return GraphicsOverrides::default();
+        }
+        GraphicsOverrides {
+            shadow_quality: Some(self.shadow_quality.clamp(0, 3) as u8),
+            ssao: Some(self.ssao),
+            bloom_intensity: Some(self.bloom_intensity.clamp(0.0, 1.0)),
+            anti_aliasing: Some(self.anti_aliasing),
+            water_quality: Some(self.water_quality.clamp(0, 2) as u8),
+        }
+    }
+
+    /// `r_scale` clamped to its valid range (`1.0` when not finite).
+    pub(super) fn clamped_render_scale(&self) -> f32 {
+        if self.render_scale.is_finite() {
+            self.render_scale.clamp(0.2, 4.0)
+        } else {
+            1.0
+        }
+    }
+
+    fn high(reason: impl Into<String>) -> Self {
+        Self {
+            tier: HardwareTier::High,
+            base_preset: VisualPreset::EtGold,
+            shadow_quality: 3,
+            ssao: false,
+            bloom_intensity: 0.0,
+            anti_aliasing: RenderAntiAliasing::Fxaa,
+            water_quality: 2,
+            particle_quality: 3,
+            render_scale: 1.0,
+            texture_streaming: true,
+            texture_vram_budget_mb: 0,
+            graduated: GraduatedEnhancements::et_gold(),
+            reason: reason.into(),
+            summary: "ET Gold (full quality)".to_owned(),
+        }
+    }
+
+    fn mid(hidpi: bool, reason: impl Into<String>) -> Self {
+        let render_scale = if hidpi { 0.75 } else { 1.0 };
+        let summary = if hidpi {
+            "Balanced Custom (High shadows, Hardware2x2 PCF, Reflective water, 75% scale)"
+                .to_owned()
+        } else {
+            "Balanced Custom (High shadows, Hardware2x2 PCF, Reflective water)".to_owned()
+        };
+        Self {
+            tier: HardwareTier::Mid,
+            base_preset: VisualPreset::EtGold,
+            shadow_quality: 2,
+            ssao: false,
+            bloom_intensity: 0.0,
+            anti_aliasing: RenderAntiAliasing::Fxaa,
+            water_quality: 1,
+            particle_quality: 2,
+            render_scale,
+            texture_streaming: true,
+            texture_vram_budget_mb: 512,
+            graduated: GraduatedEnhancements::balanced_mid(),
+            reason: reason.into(),
+            summary,
+        }
+    }
+
+    fn low_lightweight(hidpi: bool, reason: impl Into<String>) -> Self {
+        let render_scale = if hidpi { 0.75 } else { 1.0 };
+        let summary = if hidpi {
+            "Lightweight Custom (Low shadows, no SSAO/bloom, Classic water, 75% scale)".to_owned()
+        } else {
+            "Lightweight Custom (Low shadows, no SSAO/bloom, Classic water)".to_owned()
+        };
+        Self {
+            tier: HardwareTier::Low,
+            base_preset: VisualPreset::EtGold,
+            shadow_quality: 1,
+            ssao: false,
+            bloom_intensity: 0.0,
+            anti_aliasing: RenderAntiAliasing::Off,
+            water_quality: 0,
+            particle_quality: 1,
+            render_scale,
+            texture_streaming: true,
+            texture_vram_budget_mb: 256,
+            graduated: GraduatedEnhancements::lightweight_low(),
+            reason: reason.into(),
+            summary,
+        }
+    }
+
+    fn low_classic(hidpi: bool, reason: impl Into<String>) -> Self {
+        let render_scale = if hidpi { 0.75 } else { 1.0 };
+        let summary = if hidpi {
+            "Classic SDR fast path (75% scale)".to_owned()
+        } else {
+            "Classic SDR fast path".to_owned()
+        };
+        Self {
+            tier: HardwareTier::Low,
+            base_preset: VisualPreset::Classic,
+            shadow_quality: 0,
+            ssao: false,
+            bloom_intensity: 0.0,
+            anti_aliasing: RenderAntiAliasing::Off,
+            water_quality: 0,
+            particle_quality: 0,
+            render_scale,
+            texture_streaming: false,
+            texture_vram_budget_mb: 0,
+            graduated: GraduatedEnhancements::classic(),
+            reason: reason.into(),
+            summary,
+        }
+    }
+
+    fn software(reason: impl Into<String>) -> Self {
+        Self {
+            tier: HardwareTier::Software,
+            base_preset: VisualPreset::Classic,
+            shadow_quality: 0,
+            ssao: false,
+            bloom_intensity: 0.0,
+            anti_aliasing: RenderAntiAliasing::Off,
+            water_quality: 0,
+            particle_quality: 0,
+            render_scale: 1.0,
+            texture_streaming: false,
+            texture_vram_budget_mb: 0,
+            graduated: GraduatedEnhancements::classic(),
+            reason: reason.into(),
+            summary: "Classic SDR fast path".to_owned(),
+        }
+    }
+}
+
+/// Returns `true` when `haystack` (already ASCII-lowercased) contains `word` bounded by
+/// non-alphanumeric characters (or string edges).
+fn contains_word(haystack: &str, word: &str) -> bool {
+    let bytes = haystack.as_bytes();
+    let mut start = 0;
+    while let Some(offset) = haystack[start..].find(word) {
+        let pos = start + offset;
+        let end = pos + word.len();
+        let before_ok = pos == 0 || !bytes[pos - 1].is_ascii_alphanumeric();
+        let after_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+        if before_ok && after_ok {
+            return true;
+        }
+        start = end;
+    }
+    false
+}
+
+/// Extracts the leading decimal model number immediately following `prefix` in a lowercased GPU
+/// adapter name (for example `"rx "` in `"amd radeon rx 6700 xt"` -> `Some(6700)`).
+fn extract_model_number_after(lower: &str, prefix: &str) -> Option<u32> {
+    let mut start = 0;
+    while let Some(offset) = lower[start..].find(prefix) {
+        let after = &lower[start + offset + prefix.len()..];
+        let digits: String = after.chars().take_while(char::is_ascii_digit).collect();
+        if let Ok(num) = digits.parse::<u32>() {
+            return Some(num);
+        }
+        start += offset + prefix.len();
+    }
+    None
+}
+
+/// Returns `true` for CPU software rasterizers and virtualized GPU adapters.
+fn is_software_or_virtual_adapter_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    const SUBSTRINGS: &[&str] = &[
+        "llvmpipe",
+        "lavapipe",
+        "swiftshader",
+        "microsoft basic render",
+        "softpipe",
+        "software",
+        "virgl",
+        "qemu",
+        "svga3d",
+        "vmware",
+        "virtualbox",
+        "vbox",
+        "parallels",
+        "virtio",
+        "paravirtual",
+    ];
+    SUBSTRINGS.iter().any(|token| lower.contains(token))
+        || contains_word(&lower, "warp")
+        || contains_word(&lower, "swr")
+}
+
+/// Returns `true` for modern Apple Silicon GPUs (M1, M2, M3, M4, M5, etc.).
+fn is_apple_silicon(lower: &str, vendor: u32) -> bool {
+    const APPLE_VENDOR_ID: u32 = 0x106B;
+    const SILICON_TOKENS: &[&str] = &["apple m1", "apple m2", "apple m3", "apple m4", "apple m5"];
+    if SILICON_TOKENS.iter().any(|t| lower.contains(t)) {
+        return true;
+    }
+    (lower.contains("apple") || vendor == APPLE_VENDOR_ID)
+        && (contains_word(lower, "m1")
+            || contains_word(lower, "m2")
+            || contains_word(lower, "m3")
+            || contains_word(lower, "m4")
+            || contains_word(lower, "m5")
+            || lower.contains("apple gpu"))
+}
+
+/// Returns `true` for modern high-performance discrete GPU families.
+fn is_high_discrete_gpu(lower: &str) -> bool {
+    if lower.contains("rtx") || contains_word(lower, "titan") {
+        return true;
+    }
+    if let Some(gtx) = extract_model_number_after(lower, "gtx ")
+        && (gtx >= 1600 || (1070..=1089).contains(&gtx))
+    {
+        return true;
+    }
+    if let Some(rx) = extract_model_number_after(lower, "rx ")
+        && rx >= 5000
+    {
+        return true;
+    }
+    if lower.contains("radeon vii")
+        || lower.contains("vega 56")
+        || lower.contains("vega 64")
+        || lower.contains("radeon pro w6")
+        || lower.contains("radeon pro w7")
+    {
+        return true;
+    }
+    if lower.contains("arc")
+        && (extract_model_number_after(lower, "arc a").is_some_and(|n| n >= 300)
+            || extract_model_number_after(lower, "arc(tm) a").is_some_and(|n| n >= 300)
+            || extract_model_number_after(lower, "arc b").is_some_and(|n| n >= 500)
+            || extract_model_number_after(lower, "arc(tm) b").is_some_and(|n| n >= 500)
+            || lower.contains("arc pro"))
+    {
+        return true;
+    }
+    false
+}
+
+/// Returns `true` for older or entry-level discrete GPUs better served by lightweight settings.
+fn is_low_discrete_gpu(lower: &str) -> bool {
+    if lower.contains("geforce gt ") || contains_word(lower, "gt") {
+        return true;
+    }
+    if extract_model_number_after(lower, "mx").is_some_and(|n| (100..600).contains(&n)) {
+        return true;
+    }
+    if let Some(gtx) = extract_model_number_after(lower, "gtx ")
+        && gtx < 900
+    {
+        return true;
+    }
+    if let Some(rx) = extract_model_number_after(lower, "rx ")
+        && (400..=560).contains(&rx)
+    {
+        return true;
+    }
+    lower.contains("radeon r5")
+        || lower.contains("radeon r7")
+        || lower.contains("radeon hd")
+        || lower.contains("quadro k")
+        || lower.contains("nvs ")
+}
+
+/// Returns `true` for capable modern integrated GPUs (Intel Iris Xe / Arc iGPU, AMD RDNA
+/// 660M/680M/740M/760M/780M/880M/890M, Steam Deck Van Gogh).
+fn is_capable_integrated_gpu(lower: &str) -> bool {
+    const CAPABLE_TOKENS: &[&str] = &[
+        "iris xe",
+        "iris(r) xe",
+        "iris(tm) xe",
+        "arc graphics",
+        "arc(tm) graphics",
+        "660m",
+        "680m",
+        "740m",
+        "760m",
+        "780m",
+        "880m",
+        "890m",
+        "rdna",
+        "vangogh",
+        "van gogh",
+        "custom gpu 0405",
+        "rembrandt",
+        "phoenix",
+        "hawk point",
+        "strix",
+    ];
+    CAPABLE_TOKENS.iter().any(|t| lower.contains(t))
+}
+
+/// Returns `true` for very old integrated GPUs that should default straight to Classic SDR.
+fn is_legacy_integrated_gpu(lower: &str) -> bool {
+    if lower.contains("gma") || lower.contains("radeon hd") || lower.contains("radeon r2") {
+        return true;
+    }
+    if lower.contains("radeon r3") || lower.contains("radeon r4") || lower.contains("radeon r5") {
+        return true;
+    }
+    if let Some(hd) = extract_model_number_after(lower, "hd graphics ")
+        && hd < 600
+    {
+        return true;
+    }
+    false
+}
+
+/// Pure, deterministic hardware-tier classifier mapping a probed [`HardwareSnapshot`] to a
+/// [`HardwareRecommendation`].
+#[must_use]
+pub fn classify_hardware(snapshot: &HardwareSnapshot) -> HardwareRecommendation {
+    let gpu = &snapshot.gpu;
+    let name_lower = gpu.name.trim().to_ascii_lowercase();
+    let hidpi = snapshot.display.is_hidpi_or_4k();
+    let low_ram = snapshot.host.system_memory_mib.is_some_and(|m| m <= 4096);
+    let modest_ram = snapshot.host.system_memory_mib.is_some_and(|m| m < 6144);
+    let low_cpu = snapshot.host.cpu_threads <= 2;
+
+    // 1. Software / virtualized adapters always use the Classic SDR fast path.
+    if matches!(
+        gpu.device_type,
+        GpuDeviceType::Cpu | GpuDeviceType::VirtualGpu
+    ) || is_software_or_virtual_adapter_name(&name_lower)
+    {
+        return HardwareRecommendation::software(
+            "Software or virtualized GPU detected; using Classic SDR fast path.",
+        );
+    }
+
+    // 2. Unprobed snapshot (e.g. headless test without RenderApp): safe balanced fallback.
+    if !gpu.probed {
+        return HardwareRecommendation::mid(
+            false,
+            "GPU adapter not probed; using balanced fallback settings.",
+        );
+    }
+
+    // 3. Constrained wgpu device limits always step down to Classic SDR.
+    if gpu.limits.is_constrained() {
+        return HardwareRecommendation::low_classic(
+            hidpi,
+            "GPU device limits are constrained; using Classic SDR fast path.",
+        );
+    }
+
+    // 4. Modern Apple Silicon (M1/M2/M3/M4+) reports IntegratedGpu on Metal but runs full ET Gold.
+    if is_apple_silicon(&name_lower, gpu.vendor) {
+        return HardwareRecommendation::high(
+            "Apple Silicon GPU detected; full ET Gold quality recommended.",
+        );
+    }
+
+    // 5. Classify by device type and adapter family.
+    match gpu.device_type {
+        GpuDeviceType::DiscreteGpu => {
+            if is_low_discrete_gpu(&name_lower) {
+                if low_ram || low_cpu {
+                    HardwareRecommendation::low_classic(
+                        hidpi,
+                        "Legacy entry-level discrete GPU with limited host capacity; \
+                         using Classic SDR.",
+                    )
+                } else {
+                    HardwareRecommendation::low_lightweight(
+                        hidpi,
+                        "Entry-level or legacy discrete GPU detected; using lightweight settings.",
+                    )
+                }
+            } else if is_high_discrete_gpu(&name_lower) {
+                HardwareRecommendation::high(
+                    "Modern discrete GPU detected; full ET Gold quality recommended.",
+                )
+            } else {
+                HardwareRecommendation::mid(
+                    hidpi,
+                    if hidpi {
+                        "Modest discrete GPU on a HiDPI/4K display; balanced settings with \
+                         75% render scale recommended."
+                    } else {
+                        "Modest discrete GPU detected; balanced modern settings recommended."
+                    },
+                )
+            }
+        }
+        GpuDeviceType::IntegratedGpu => {
+            if is_capable_integrated_gpu(&name_lower) && !low_cpu && !modest_ram {
+                HardwareRecommendation::mid(
+                    hidpi,
+                    if hidpi {
+                        "Capable integrated GPU on a HiDPI/4K display; balanced settings with \
+                         75% render scale recommended."
+                    } else {
+                        "Capable integrated GPU detected; balanced modern settings recommended."
+                    },
+                )
+            } else if is_legacy_integrated_gpu(&name_lower) || low_ram || low_cpu {
+                HardwareRecommendation::low_classic(
+                    hidpi,
+                    "Older or resource-constrained integrated GPU detected; \
+                     using Classic SDR fast path.",
+                )
+            } else {
+                HardwareRecommendation::low_lightweight(
+                    hidpi,
+                    if hidpi {
+                        "Integrated GPU on a HiDPI/4K display; lightweight settings with \
+                         75% render scale recommended."
+                    } else {
+                        "Integrated GPU detected; lightweight graphics settings recommended."
+                    },
+                )
+            }
+        }
+        GpuDeviceType::Other => {
+            if is_high_discrete_gpu(&name_lower) {
+                HardwareRecommendation::high(
+                    "Modern high-performance GPU detected; full ET Gold quality recommended.",
+                )
+            } else if gpu.limits.is_solid() && !low_cpu && !modest_ram {
+                HardwareRecommendation::mid(
+                    hidpi,
+                    "Unrecognized GPU adapter with solid limits; \
+                     balanced modern settings recommended.",
+                )
+            } else {
+                HardwareRecommendation::low_lightweight(
+                    hidpi,
+                    "Unrecognized GPU adapter with modest host capacity; \
+                     using lightweight settings.",
+                )
+            }
+        }
+        GpuDeviceType::Cpu | GpuDeviceType::VirtualGpu => unreachable!("handled in step 1"),
+    }
+}
