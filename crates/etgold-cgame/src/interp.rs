@@ -495,10 +495,10 @@ pub fn bg_evaluate_trajectory_with_gravity_sub_ms(
             tr.tr_base + tr.tr_delta * delta_time
         }
         TrajectoryType::LinearStop => {
-            let mut clamped = elapsed_ms;
-            if tr.tr_duration > 0 {
-                clamped = clamped.min(tr.tr_duration as f32);
-            }
+            // `bg_misc.c` clamps to `trTime + trDuration` unconditionally: an idle `misc_mg42` /
+            // AA gun spawns with `trDuration = 0` and `trDelta = angles`, so it must stay at
+            // `trBase` instead of spinning at `angles` deg/sec.
+            let clamped = elapsed_ms.min(tr.tr_duration as f32);
             let delta_time = (clamped * 0.001).max(0.0);
             tr.tr_base + tr.tr_delta * delta_time
         }
@@ -596,7 +596,7 @@ pub fn bg_evaluate_trajectory_delta_with_gravity(
         | TrajectoryType::GravityPaused => Vec3::ZERO,
         TrajectoryType::Linear => tr.tr_delta,
         TrajectoryType::LinearStop => {
-            if elapsed_ms < 0 || (tr.tr_duration > 0 && elapsed_ms >= i64::from(tr.tr_duration)) {
+            if elapsed_ms < 0 || elapsed_ms > i64::from(tr.tr_duration) {
                 Vec3::ZERO
             } else {
                 tr.tr_delta
@@ -1387,6 +1387,19 @@ mod tests {
             bg_evaluate_trajectory_delta(&stop, 1250),
             Vec3::new(100.0, 0.0, 0.0)
         );
+
+        // TR_LINEAR_STOP with `trDuration = 0` (idle `misc_mg42` / `ET_AAGUN` `apos`, whose
+        // `trDelta` holds the spawn angles) never moves off `trBase`.
+        let idle_gun = make_tr(
+            TrajectoryType::LinearStop,
+            0,
+            0,
+            Vec3::new(0.0, 90.0, 0.0),
+            Vec3::new(0.0, 90.0, 0.0),
+        );
+        assert_eq!(bg_evaluate_trajectory(&idle_gun, 0), Vec3::new(0.0, 90.0, 0.0));
+        assert_eq!(bg_evaluate_trajectory(&idle_gun, 600_000), Vec3::new(0.0, 90.0, 0.0));
+        assert_eq!(bg_evaluate_trajectory_delta(&idle_gun, 600_000), Vec3::ZERO);
 
         // TR_SINE (quarter period -> sin(pi/2) = 1.0, cos(pi/2) = 0.0)
         let sine = make_tr(
