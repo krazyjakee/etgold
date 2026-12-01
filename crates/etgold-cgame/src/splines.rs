@@ -12,7 +12,7 @@ use etgold_physics::bg_move::vectoangles;
 use glam::Vec3;
 
 use crate::bg_public::EF_PATH_LINK;
-use crate::objectives::c_atof;
+use etgold_cvar::atof;
 
 /// `MAX_SPLINE_PATHS`.
 pub const MAX_SPLINE_PATHS: usize = 512;
@@ -675,7 +675,7 @@ fn ray_sphere_intersection(
 
 /// `sscanf("%f %f %f")` for entity origins.
 fn parse_vec3(raw: &str) -> Vec3 {
-    let mut v = raw.split_whitespace().map(c_atof);
+    let mut v = raw.split_whitespace().map(atof);
     let mut c = || v.next().unwrap_or(0.0);
     Vec3::new(c(), c(), c())
 }

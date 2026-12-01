@@ -9,10 +9,11 @@ use etgold_cgame::{
 use etgold_net::PlayerState;
 use etgold_physics::{EntityFlags, GameProfile, HOLDBREATHTIME, PW_ADRENALINE, PmFlags, owns_weapon};
 use etgold_physics::pmove::{PERS_TEAM, STAT_AIRLEFT, STAT_HEALTH, STAT_PLAYER_CLASS};
+use etgold_physics::STAT_SPRINTTIME;
 
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
-use crate::bridge::viewmodels::{STAT_SPRINTTIME, player_ammo_value, player_ammo_value_for};
+use crate::bridge::viewmodels::{player_ammo_value, player_ammo_value_for};
 use crate::input::{InputKey, KeyBindTable};
 use crate::ui::overlays::ResolvedCursorHint;
 use crate::ui::state::{HudViewModel, UiScreen};

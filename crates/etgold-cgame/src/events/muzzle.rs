@@ -11,12 +11,6 @@ use crate::weapons::{SoundSurface, WeaponId};
 use super::EventContext;
 use super::sounds::sound_surface_from_flags;
 
-/// `BG_PlayerMounted(eFlags)`: manning a stationary MG42, AA gun, or tank MG.
-#[inline]
-pub(super) const fn is_player_mounted(e_flags: i32) -> bool {
-    e_flags & (EF_MG42_ACTIVE | EF_AAGUN_ACTIVE | EF_MOUNTEDTANK) != 0
-}
-
 /// `WEAPON_TYPE_MG | WEAPON_TYPE_SET`: a set (deployed) machine gun.
 const fn is_set_mg(weapon: i32) -> bool {
     matches!(

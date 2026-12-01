@@ -24,9 +24,7 @@ use crate::types::{SkeletonPose, TagPose};
 mod angles;
 mod lerp;
 
-pub use angles::{
-    PlayerAngleInput, PlayerAngles, Swing, angle_mod, angle_subtract, swing_angles,
-};
+pub use angles::{PlayerAngleInput, PlayerAngles, Swing, angle_subtract};
 pub use lerp::{LerpFrame, LerpPart};
 
 /// Class file stems in `PC_*` order (`bg_classes.c`).

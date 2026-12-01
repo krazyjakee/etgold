@@ -15,7 +15,7 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy_egui::{EguiContexts, EguiTextureHandle, EguiUserTextures, egui};
 use etgold_shader::{BlendFactor, BlendFunc};
 use etgold_vfs::Vfs;
-use image::{ImageFormat, ImageReader, Limits, RgbaImage};
+use image::RgbaImage;
 
 use crate::render::MapVfsResource;
 use crate::render::image_quality::{
@@ -140,6 +140,7 @@ impl UiVfsImages {
     }
 
     /// `true` while `path`'s premultiplied egui texture still waits for its first egui use.
+    #[cfg(test)]
     #[must_use]
     pub fn egui_pending(&self, path: &str) -> bool {
         self.get(path)

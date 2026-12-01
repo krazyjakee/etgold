@@ -1,40 +1,55 @@
 use etgold_cgame::{InterpolatedEntity, WeaponId};
 use etgold_physics::DynamicEntityCollider;
+use etgold_cgame::bg_public::EF_MG42_ACTIVE;
+use etgold_cgame::cursor_hints::{
+    HINT_ACTIVATE, HINT_BAD_USER, HINT_BREAKABLE_DYNAMITE, HINT_BUILD, HINT_COMPLETED,
+    HINT_CONSTRUCTIBLE, HINT_DYNAMITE, HINT_FORCENONE, HINT_KNIFE, HINT_LADDER, HINT_NONE,
+};
 
 use crate::bridge::viewmodels::CrosshairView;
-use crate::render::weapons::EF_MG42_ACTIVE;
 use crate::ui::virtual_screen::VirtualScreen;
 
 use super::*;
-use super::reticle::{BLACK, centred};
 use super::reticle_nodes::same_reticle_topology;
+use super::scope_material::{
+    SCOPE_FLAG_SHOW_DOT, SCOPE_FLAG_SHOW_ZOOM_ARC, SCOPE_MODE_BINOC, SCOPE_MODE_SCOPE,
+    ScopeReticleUniform, format_compass_bearing, optical_magnification, zoom_progress_fraction,
+};
+use super::reticle::{
+    BLACK, QuadKind, ReticleInputs, ReticleQuad, ScopeStyle, binocular_reticle_quads, centred,
+    mortar_reticle_quads, reticle_for, scope_reticle_quads, scope_style, select_reticle_weapon,
+};
+use super::cursor_hint::{
+    CursorHintInput, CursorHintResolver, cursor_hint_progress, cursor_hint_pulse,
+    cursor_hint_visible, resolve_local_cursor_hint,
+};
 
 #[test]
 fn cursor_hint_icons_match_et_legacy() {
-    assert_eq!(cursor_hint_icon(hint::NONE), HintIcon::None);
-    assert_eq!(cursor_hint_icon(hint::COMPLETED), HintIcon::Keep);
-    let HintIcon::Paths(build) = cursor_hint_icon(hint::CONSTRUCTIBLE) else {
+    assert_eq!(cursor_hint_icon(HINT_NONE), HintIcon::None);
+    assert_eq!(cursor_hint_icon(HINT_COMPLETED), HintIcon::Keep);
+    let HintIcon::Paths(build) = cursor_hint_icon(HINT_CONSTRUCTIBLE) else {
         panic!("constructible has an icon");
     };
     assert_eq!(build, &["gfx/2d/buildHint"]);
     assert_eq!(
-        cursor_hint_icon(hint::BUILD),
-        cursor_hint_icon(hint::CONSTRUCTIBLE)
+        cursor_hint_icon(HINT_BUILD),
+        cursor_hint_icon(HINT_CONSTRUCTIBLE)
     );
     assert_eq!(
-        cursor_hint_icon(hint::DYNAMITE),
-        cursor_hint_icon(hint::BREAKABLE_DYNAMITE)
+        cursor_hint_icon(HINT_DYNAMITE),
+        cursor_hint_icon(HINT_BREAKABLE_DYNAMITE)
     );
     assert_eq!(
-        cursor_hint_icon(hint::LADDER),
+        cursor_hint_icon(HINT_LADDER),
         HintIcon::Paths(&["gfx/2d/ladderHint"])
     );
     // Unknown / activate fall back to the usable hand; legacy art first, stock W:ET second.
     assert_eq!(
-        cursor_hint_icon(hint::ACTIVATE),
+        cursor_hint_icon(HINT_ACTIVATE),
         HintIcon::Paths(&["gfx/2d/legacy_usableHint", "gfx/2d/usableHint"])
     );
-    assert_eq!(cursor_hint_icon(99), cursor_hint_icon(hint::BAD_USER));
+    assert_eq!(cursor_hint_icon(99), cursor_hint_icon(HINT_BAD_USER));
 }
 
 #[test]
@@ -292,37 +307,37 @@ fn hint_input(now_ms: f64, server_hint: i32, server_hint_val: i32) -> CursorHint
 fn cursor_hint_resolver_retains_progress_through_fade_and_handles_special_cases() {
     let mut r = CursorHintResolver::default();
     // Active server build hint with ~50% progress.
-    let out = r.update(&hint_input(1000.0, hint::CONSTRUCTIBLE, 128));
+    let out = r.update(&hint_input(1000.0, HINT_CONSTRUCTIBLE, 128));
     assert!(out.visible);
     assert_eq!(out.icon_paths, Some(&["gfx/2d/buildHint"][..]));
     assert!((out.progress.unwrap() - 128.0 / 255.0).abs() < 1e-6);
     assert_eq!(out.text, "50");
 
     // Ordinary loss (`HINT_NONE`): retains icon, progress, and text within `cg_cursorHintsFade`.
-    let faded = r.update(&hint_input(1030.0, hint::NONE, 0));
+    let faded = r.update(&hint_input(1030.0, HINT_NONE, 0));
     assert!(faded.visible);
     assert_eq!(faded.icon_paths, Some(&["gfx/2d/buildHint"][..]));
     assert!((faded.progress.unwrap() - 128.0 / 255.0).abs() < 1e-6);
     assert_eq!(faded.text, "50");
 
     // Past `cg_cursorHintsFade`: hidden cleanly.
-    let expired = r.update(&hint_input(1050.0, hint::NONE, 0));
+    let expired = r.update(&hint_input(1050.0, HINT_NONE, 0));
     assert!(!expired.visible);
     assert!(expired.icon_paths.is_none());
     assert!(expired.progress.is_none());
     assert!(expired.text.is_empty());
 
     // `HINT_COMPLETED` preserves the previous icon while updating progress.
-    let _ = r.update(&hint_input(2000.0, hint::DYNAMITE, 200));
-    let done = r.update(&hint_input(2010.0, hint::COMPLETED, 255));
+    let _ = r.update(&hint_input(2000.0, HINT_DYNAMITE, 200));
+    let done = r.update(&hint_input(2010.0, HINT_COMPLETED, 255));
     assert!(done.visible);
     assert_eq!(done.icon_paths, Some(&["gfx/2d/dynamiteHint"][..]));
     assert_eq!(done.progress, Some(1.0));
     assert_eq!(done.text, "100");
 
     // Explicit `HINT_FORCENONE` suppresses immediately and ignores local fallback.
-    let mut forced = hint_input(2020.0, hint::FORCENONE, 0);
-    forced.local_fallback = Some((hint::LADDER, 50));
+    let mut forced = hint_input(2020.0, HINT_FORCENONE, 0);
+    forced.local_fallback = Some((HINT_LADDER, 50));
     let suppressed = r.update(&forced);
     assert!(!suppressed.visible);
     assert!(suppressed.icon_paths.is_none());
@@ -330,30 +345,30 @@ fn cursor_hint_resolver_retains_progress_through_fade_and_handles_special_cases(
     assert!(suppressed.text.is_empty());
 
     // Disabling `cg_cursorHints` suppresses icon, bar, and text.
-    let _ = r.update(&hint_input(3000.0, hint::BUILD, 128));
-    let mut disabled = hint_input(3010.0, hint::BUILD, 128);
+    let _ = r.update(&hint_input(3000.0, HINT_BUILD, 128));
+    let mut disabled = hint_input(3010.0, HINT_BUILD, 128);
     disabled.hints_enabled = false;
     let off = r.update(&disabled);
     assert!(!off.visible && off.progress.is_none() && off.text.is_empty());
 
     // Spectators clear and suppress hints.
-    let _ = r.update(&hint_input(4000.0, hint::BUILD, 128));
-    let mut spec = hint_input(4010.0, hint::NONE, 0);
+    let _ = r.update(&hint_input(4000.0, HINT_BUILD, 128));
+    let mut spec = hint_input(4010.0, HINT_NONE, 0);
     spec.team = TEAM_SPECTATOR;
     let spec_out = r.update(&spec);
     assert!(!spec_out.visible && spec_out.icon_paths.is_none());
 
     // Session change resets cached hint so nothing leaks across maps/disconnects.
-    let _ = r.update(&hint_input(5000.0, hint::BUILD, 180));
-    let mut inactive = hint_input(5010.0, hint::NONE, 0);
+    let _ = r.update(&hint_input(5000.0, HINT_BUILD, 180));
+    let mut inactive = hint_input(5010.0, HINT_NONE, 0);
     inactive.active = false;
     assert!(!r.update(&inactive).visible);
-    let rejoined = r.update(&hint_input(5020.0, hint::NONE, 0));
+    let rejoined = r.update(&hint_input(5020.0, HINT_NONE, 0));
     assert!(!rejoined.visible && rejoined.icon_paths.is_none() && rejoined.text.is_empty());
 
     // Local fallback applies only when server sends `HINT_NONE`.
-    let mut fallback = hint_input(6000.0, hint::NONE, 0);
-    fallback.local_fallback = Some((hint::LADDER, 50));
+    let mut fallback = hint_input(6000.0, HINT_NONE, 0);
+    fallback.local_fallback = Some((HINT_LADDER, 50));
     let fb_out = r.update(&fallback);
     assert!(fb_out.visible);
     assert_eq!(fb_out.icon_paths, Some(&["gfx/2d/ladderHint"][..]));
@@ -401,7 +416,7 @@ fn local_cursor_hint_knife_fallback_checks_backstab_range_and_first_person() {
             &entities,
             &[collider],
         ),
-        Some((hint::KNIFE, CH_KNIFE_FADE_MS))
+        Some((HINT_KNIFE, CH_KNIFE_FADE_MS))
     );
     // Third person never runs local fallbacks.
     let mut third = view;

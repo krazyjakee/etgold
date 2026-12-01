@@ -275,24 +275,6 @@ pub fn short_to_angle_deg(v: i16) -> f32 {
     f32::from(v) * SHORT_TO_ANGLE_DEG
 }
 
-/// Shortest signed angular difference `(to - from)` wrapped into `(-180.0, 180.0]` degrees.
-#[inline]
-#[must_use]
-pub fn angle_delta_deg(from: f32, to: f32) -> f32 {
-    let mut delta = (to - from).rem_euclid(360.0);
-    if delta > 180.0 {
-        delta -= 360.0;
-    }
-    delta
-}
-
-/// Shortest-arc linear interpolation between two angles in degrees (`t = 0` -> `from`, `t = 1` -> `to`).
-#[inline]
-#[must_use]
-pub fn lerp_angle_deg(from: f32, to: f32, t: f32) -> f32 {
-    from + angle_delta_deg(from, to) * t
-}
-
 /// Convert id Tech 3 Euler angles `(pitch, yaw, roll)` in degrees into an orthonormal basis `Mat3`.
 ///
 /// Columns are `[forward, left, up]`, matching `AnglesToAxis` in W:ET `q_math.c`.

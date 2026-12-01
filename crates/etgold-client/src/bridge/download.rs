@@ -408,6 +408,7 @@ impl DownloadDriver {
 
     /// Overrides the base URL used to resolve official ET:Legacy `legacy_v*.pk3` archives
     /// (primarily for local-mirror integration tests; defaults to [`ETLEGACY_OFFICIAL_BASE_URL`]).
+    #[cfg(test)]
     pub fn set_official_etlegacy_base(&mut self, base: Option<String>) {
         self.official_etlegacy_base = base;
     }

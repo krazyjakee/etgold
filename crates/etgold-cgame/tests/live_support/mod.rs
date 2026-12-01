@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use etgold_bsp::BspMap;
 use etgold_cgame::events::et_events_base;
-use etgold_cgame::entity_types::ET_PLAYER;
+use etgold_cgame::bg_public::ET_PLAYER;
 use etgold_cgame::interp::adjust_position_for_mover_num;
 use etgold_cgame::objectives::CS_MODINFO;
 use etgold_cgame::{
@@ -60,9 +60,8 @@ pub use server::{
     synthetic_pak_name,
 };
 pub use session::{LiveSession, SessionOptions, join_pair, run_pair_for, run_pair_until};
-use stats::PredSample;
-pub use stats::{ClockStats, DecodeStats, ParityStats};
-pub use world::{find_ladder_spot, find_water_spot, is_spawned};
+use stats::{ClockStats, DecodeStats, ParityStats, PredSample};
+use world::{find_ladder_spot, find_water_spot, is_spawned};
 
 /// etlded antiwarp (`DoClientThinks`, `LAG_MAX_DELTA 25`, `LAG_DECAY 1.02`) splits a usercmd
 /// into server-chosen sub-steps once `speed * timeDelta / 1.02 >= 25`, i.e. for a full-speed

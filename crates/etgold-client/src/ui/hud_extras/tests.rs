@@ -1,5 +1,6 @@
 use etgold_cgame::{
-    CGameState, ClassChargeConfig, PlayerClass as CgClass, SkillLevelTable, WeaponId,
+    CGameState, ClassChargeConfig, PlayerClass as CgClass, SkillCategory, SkillLevelTable,
+    WeaponId,
 };
 use etgold_cgame::events::EntityEvent;
 use etgold_net::{EntityState, PlayerState, ProtocolProfile, Snapshot};
@@ -9,8 +10,8 @@ use glam::Vec3;
 
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
-use crate::bridge::viewmodels::STAT_SPRINTTIME;
-use crate::bridge::world::ET_MISSILE;
+use etgold_physics::STAT_SPRINTTIME;
+use etgold_cgame::bg_public::ET_MISSILE;
 use crate::ui::crosshair::fade_alpha;
 use crate::ui::hud::HudVitalsGroup;
 use crate::ui::hud_layout::HudLayout;
@@ -18,7 +19,12 @@ use crate::ui::state::UiScreen;
 use crate::ui::vfs_assets::UiVfsImages;
 
 use super::*;
-use super::nodes::SkillsRoot;
+use super::nodes::{ExtraText, SkillsRoot};
+use super::live::{
+    ArtilleryHint, artillery_hint, artillery_hint_text, clip_fraction_for, write_sprint_text,
+};
+use super::charge::{ChargeBar, ChargeInputs, charge_ability_weapon, charge_bar};
+use super::skills::{SkillBlock, skill_blocks, skill_columns};
 
 fn inputs(class: CgClass, weapon: WeaponId, elapsed_ms: i32) -> ChargeInputs<'static> {
     ChargeInputs {
@@ -45,7 +51,7 @@ fn charge_bar_turns_red_below_ability_cost() {
     assert_eq!(charge_bar_color(&bar), [1.0, 0.1, 0.1, 0.5]);
     // Signals 2 (`SK_FIELDOPS_FIRE_SUPPORT_STAMINA`): 66% suffices.
     let mut i = inputs(CgClass::FieldOps, WeaponId::Thompson, 27_000);
-    i.skills[SK_FIELDOPS] = 2;
+    i.skills[SkillCategory::Signals as usize] = 2;
     let bar = charge_bar(&i);
     assert!(bar.ready && (bar.needle - 0.66).abs() < 1e-6);
     // Ammo packs (`WEAPON_ATTRIBUT_CHARGE_TIME`) only need 25%.
@@ -64,7 +70,7 @@ fn charge_bar_soldier_and_binoculars() {
     let mut i = inputs(CgClass::Soldier, WeaponId::Mp40, 15_000);
     i.weapons[0] = 1 << WeaponId::Panzerfaust.as_i32();
     assert!(!charge_bar(&i).ready);
-    i.skills[SK_HEAVY_WEAPONS] = 1;
+    i.skills[SkillCategory::HeavyWeapons as usize] = 1;
     assert!(charge_bar(&i).ready);
     // Soldier without a charge weapon: always ready, no needle.
     let bar = charge_bar(&inputs(CgClass::Soldier, WeaponId::Mp40, 1));
@@ -107,13 +113,13 @@ fn artillery_hint_only_for_field_ops_with_binoculars_up() {
 #[test]
 fn charge_bar_uses_team_charge_times_and_disabled_skills() {
     let mut i = inputs(CgClass::FieldOps, WeaponId::Thompson, 27_000);
-    i.skills[SK_FIELDOPS] = 2;
+    i.skills[SkillCategory::Signals as usize] = 2;
     i.charge_times.fieldops_ms = 30_000;
     let bar = charge_bar(&i);
     assert!((bar.fraction - 0.9).abs() < 1e-6 && bar.ready);
     // The server disabled Signals 2: the coefficient falls back to 1.
     let mut table: SkillLevelTable = [[20, 50, 90, 140]; 7];
-    table[SK_FIELDOPS][1] = -1;
+    table[SkillCategory::Signals as usize][1] = -1;
     i.skill_table = Some(&table);
     assert!(!charge_bar(&i).ready);
 }
@@ -122,7 +128,7 @@ fn charge_bar_uses_team_charge_times_and_disabled_skills() {
 fn skill_columns_follow_class_and_weapon() {
     assert_eq!(
         skill_columns(CgClass::Medic, WeaponId::Mp40.as_i32(), 0),
-        [SK_MEDIC, SK_BATTLE_SENSE, SK_LIGHT_WEAPONS]
+        [SkillCategory::FirstAid as usize, SkillCategory::BattleSense as usize, SkillCategory::LightWeapons as usize]
     );
     // Non-soldier on a mounted MG shows Heavy Weapons.
     assert_eq!(
@@ -131,11 +137,11 @@ fn skill_columns_follow_class_and_weapon() {
             WeaponId::Thompson.as_i32(),
             EntityFlags::MG42_ACTIVE.bits() as i32
         ),
-        [SK_ENGINEER, SK_BATTLE_SENSE, SK_HEAVY_WEAPONS]
+        [SkillCategory::ExplosivesAndConstruction as usize, SkillCategory::BattleSense as usize, SkillCategory::HeavyWeapons as usize]
     );
     assert_eq!(
         skill_columns(CgClass::Soldier, WeaponId::Panzerfaust.as_i32(), 0),
-        [SK_HEAVY_WEAPONS, SK_BATTLE_SENSE, SK_LIGHT_WEAPONS]
+        [SkillCategory::HeavyWeapons as usize, SkillCategory::BattleSense as usize, SkillCategory::LightWeapons as usize]
     );
 }
 
@@ -363,7 +369,7 @@ fn plugin_routes_banner_and_draws_skill_columns() {
         let mut info =
             etgold_cgame::PlayerInfo::parse_configstring(0, "\\n\\Medic\\t\\2\\c\\1")
                 .expect("player info");
-        info.skill_levels[SK_MEDIC] = 2;
+        info.skill_levels[SkillCategory::FirstAid as usize] = 2;
         session.cgame.state.players.insert(0, info);
         let mut frame = world.resource_mut::<LiveFrame>();
         frame.active = true;
@@ -392,7 +398,7 @@ fn plugin_routes_banner_and_draws_skill_columns() {
     let state = world.resource::<HudExtrasState>().clone();
     assert!(state.player_hud);
     let cols = state.skills.expect("skill columns");
-    assert_eq!(cols[0].skill, SK_MEDIC);
+    assert_eq!(cols[0].skill, SkillCategory::FirstAid as usize);
     assert_eq!(
         cols[0].blocks,
         [
@@ -509,7 +515,7 @@ fn clip_fraction_for_scales_riflenade_by_engineer_skill_and_handles_akimbo() {
     ps.ammo[WeaponId::Gpg40.as_i32() as usize] = 3;
     assert!((clip_fraction_for(&ps, &gs, None).unwrap() - 3.0 / 5.0).abs() < 1e-6);
 
-    eng.skill_levels[SK_ENGINEER] = 1;
+    eng.skill_levels[SkillCategory::ExplosivesAndConstruction as usize] = 1;
     gs.players.insert(0, eng);
     assert!((clip_fraction_for(&ps, &gs, None).unwrap() - 3.0 / 9.0).abs() < 1e-6);
 

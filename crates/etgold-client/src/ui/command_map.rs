@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use bevy::prelude::*;
 use etgold_cgame::CGameState;
-use etgold_cgame::entity_types::{ET_MISSILE, ET_PLAYER};
+use etgold_cgame::bg_public::{ET_MISSILE, ET_PLAYER};
 pub use etgold_cgame::locations::{
     LOC_FTEAM, LOC_KEEPUNKNOWN, LOC_SHOWCOORDS, LocationGrid, MapLocation, parse_location_file,
 };
@@ -35,17 +35,13 @@ mod objectives;
 mod paint;
 mod projection;
 
-pub use projection::{MapProjection, clip_to_unit_uv_into, compass_rotation_deg, hit_spawn, rotate};
-pub use icons::{
-    LiveMapView, MapIcon, MapIconKind, MapIconPriority, classify_map_entity, collect_map_icons_into,
-};
-pub use objectives::{
-    PrimaryObjectiveSummary, format_map_distance, primary_objective_oids, primary_objective_summary,
-};
+pub use projection::{MapProjection, compass_rotation_deg, rotate};
+pub use icons::{LiveMapView, MapIcon, MapIconKind, MapIconPriority, collect_map_icons_into};
+pub use objectives::{PrimaryObjectiveSummary, format_map_distance, primary_objective_summary};
 pub use paint::{
     MapPaintOptions, MapPaintScratch, MapShape, MapTextures, limbo_command_map,
-    map_textures_signature, objective_breathe_alpha, objective_pulse_ring, paint_map_background,
-    paint_map_icons, priority_accent_color, team_color,
+    objective_breathe_alpha, paint_map_background, paint_map_icons, priority_accent_color,
+    team_color,
 };
 
 /// `AUTOMAP_ZOOM`: default `cg_automapZoom`.

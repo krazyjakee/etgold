@@ -1,4 +1,6 @@
 use super::*;
+use super::plugin::hud_file_rel_path;
+use super::huds_file::{color_to_hex, hex_to_color};
 
 fn approx(a: VRect, b: VRect) -> bool {
     (a.x - b.x).abs() < 1e-3

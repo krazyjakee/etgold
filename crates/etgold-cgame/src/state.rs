@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
-use etgold_cvar::CmdArgs;
+use etgold_cvar::{CmdArgs, atof, atoi};
 use etgold_net::{Gamestate, PlayerState, SNAPFLAG_SERVERCOUNT, Snapshot, TrajectoryType, UserCmd};
 use etgold_physics::weapon::{
     WEAPON_TYPE_RIFLE, WEAPON_TYPE_RIFLENADE, WEAPON_TYPE_SCOPED, WEAPON_TYPE_SET,
@@ -44,7 +44,7 @@ use crate::objectives::{
     DecodedConfigstring, DlightStyle, FireteamInfo, GT_WOLF_LMS, GameStateKind, MAX_CHARACTERS,
     MAX_CLIENTS, MAX_CS_SKINS, MAX_CSSTRINGS, MapEntityInfo, MatchInfo, ObjectiveConfigState,
     ObjectiveMarker, ObjectiveState, PlayerInfo, ScoreEntry, ScreenFade, SkillLevelTable,
-    SpawnPointInfo, TeamInfoEntry, TeamRestrictions, VOTE_DURATION_MS, c_atof, c_atoi,
+    SpawnPointInfo, TeamInfoEntry, TeamRestrictions, VOTE_DURATION_MS,
     chat_localized, parse_map_entities, parse_shader_state, parse_team_chat, parse_team_info,
     parse_voice_chat, strip_localization_markers,
 };

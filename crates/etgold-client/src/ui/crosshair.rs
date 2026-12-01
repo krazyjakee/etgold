@@ -23,10 +23,9 @@ mod material;
 mod nodes;
 
 pub use material::{
-    CROSSHAIR_FLAG_CROSS_ROUNDED, CROSSHAIR_FLAG_DOT_ROUNDED, CROSSHAIR_FLAG_FULL_CROSS,
-    CROSSHAIR_FLAG_HAS_CROSS, CROSSHAIR_FLAG_HAS_DOT, CROSSHAIR_SHADER_HANDLE,
-    CROSSHAIR_SHADER_SOURCE, CrosshairMaterial, CrosshairUniform,
+    CROSSHAIR_FLAG_HAS_CROSS, CROSSHAIR_FLAG_HAS_DOT, CrosshairMaterial, CrosshairUniform,
 };
+use material::{CROSSHAIR_SHADER_HANDLE, CROSSHAIR_SHADER_SOURCE};
 use nodes::{
     spawn_crosshair_info_system, update_crosshair_info_system, update_stock_crosshair_system,
 };

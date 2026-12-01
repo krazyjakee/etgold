@@ -1,6 +1,7 @@
 use super::*;
 use crate::animscript::ANIM_TOGGLEBIT;
 use crate::anim::AnimGroup;
+use super::angles::{angle_mod, swing_angles};
 
 #[test]
 fn gib_models_parse_like_cg_parse_gib_models() {

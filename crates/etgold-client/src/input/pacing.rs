@@ -31,7 +31,7 @@ use crate::demo_play::VideoCapture;
 use crate::diagnostics::RenderWorkloadStats;
 use crate::ui::{ConsoleState, CvarStore, UiScreen};
 
-pub use self::telemetry::{FramePhaseSummary, FramePhaseTelemetry};
+pub use self::telemetry::FramePhaseTelemetry;
 
 /// `com_maxfpsMinimized -1`: 10 fps while minimized.
 const DEFAULT_MINIMIZED_MSEC: u32 = 100;

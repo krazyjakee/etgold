@@ -23,8 +23,9 @@ use crate::bridge::cgame_cmds::register_cgame_commands_system;
 use crate::cmd::{CmdContext, CmdSystems, CommandRegistry, LocalCommandEvent};
 use crate::ui::{ConsoleState, CvarStore};
 
-pub use auth::AuthClientState;
-pub use demo_record::{AutoRecordLatch, DemoRecordingState};
+use auth::AuthClientState;
+pub use demo_record::DemoRecordingState;
+use demo_record::AutoRecordLatch;
 pub use sysinfo::SystemInfoState;
 
 /// Commands owned by this module (`Cmd_AddCommand` in `cl_main.c`, `auth.c`, `cg_consolecmds.c`).

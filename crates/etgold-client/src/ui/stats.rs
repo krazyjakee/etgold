@@ -12,10 +12,8 @@
 
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
-use etgold_cgame::{
-    CGameState, ObjectiveState, objectives::c_atoi as atoi, rank_title,
-};
-use etgold_cvar::CmdArgs;
+use etgold_cgame::{CGameState, ObjectiveState, rank_title};
+use etgold_cvar::{CmdArgs, atoi};
 
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;

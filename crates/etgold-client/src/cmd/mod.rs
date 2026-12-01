@@ -28,8 +28,8 @@ use crate::ui::{ConsoleState, CvarStore};
 pub use buffer::CommandBuffer;
 pub use complete::{CompletionContext, complete_line};
 pub use exec::{
-    CmdContext, LOCAL_COMMANDS, default_extension, execute_frame, execute_string, home_base_dir,
-    home_game_dir, read_script,
+    CmdContext, default_extension, execute_frame, execute_string, home_base_dir, home_game_dir,
+    read_script,
 };
 pub use files::{CONFIG_HEADER, config_text, write_file_in, write_home_file};
 pub use registry::{CommandRegistry, CompletionHook};

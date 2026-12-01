@@ -11,6 +11,7 @@ use crate::audio::buses::{EffectsBusPool, EffectsSpatialPool, VoiceBusPool};
 use crate::audio::cache::SoundCache;
 use crate::audio::scripts::parse_sound_scripts;
 use crate::audio::stream::test_pcm_wav;
+use super::buffered::{BUFFERED_SOUND_FALLBACK_MS, MAX_BUFFERED_SOUND_SCRIPTS};
 
 #[test]
 fn repetitive_sfx_get_subtle_pitch_variation() {

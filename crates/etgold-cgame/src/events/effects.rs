@@ -14,11 +14,9 @@ use crate::engine_api::{
     SND_OKTOCUT, SND_PAUSABLE, ScriptSpeakerAction, VfxKind,
 };
 use crate::items::item_by_index_for;
-use crate::weapons::{SoundSurface, WeaponId};
+use crate::weapons::{SoundSurface, WeaponId, player_mounted};
 
-use super::muzzle::{
-    bullet_impact_surface, is_mounted_tank_browning, is_player_mounted, muzzle_point,
-};
+use super::muzzle::{bullet_impact_surface, is_mounted_tank_browning, muzzle_point};
 use super::popup::popup_message_text;
 use super::sounds::{
     FOOTSTEP_SOUND_NAMES, bg_surface_for_footstep, fx_sound_path, grenade_bounce_sound,
@@ -431,7 +429,7 @@ impl EventDispatcher {
             EntityEvent::WeapOverheat => {
                 // `cg_event.c:2316`: mounted gunners play `hWeaponHeatSnd` / `hWeaponHeatSnd_2`
                 // regardless of their handheld `ent.weapon`; handheld guns use `overheatSound`.
-                let sound = if is_player_mounted(ent.e_flags) {
+                let sound = if player_mounted(ent.e_flags) {
                     if ent.e_flags & EF_MOUNTEDTANK != 0
                         && is_mounted_tank_browning(ctx, ent.number)
                     {
@@ -475,8 +473,7 @@ impl EventDispatcher {
                 {
                     let switch = ctx
                         .weapon_assets
-                        .get_override(alt)
-                        .and_then(|ov| ov.switch_sound.as_deref())
+                        .switch_sound(alt)
                         .or_else(|| weapon_switch_sound_path(alt));
                     if let Some(switch) = switch
                         && !switch.is_empty()

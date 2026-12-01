@@ -3,6 +3,7 @@ use crate::cmd::{CmdContext, CommandRegistry, execute_frame};
 use crate::input::KButtons;
 use crate::ui::ConsoleState;
 use etgold_cvar::{CmdArgs, CvarFlags};
+use super::profiles::run_profile_command;
 
 fn temp_home(label: &str) -> PathBuf {
     let name = format!("etgold-config-{label}-{}", std::process::id());

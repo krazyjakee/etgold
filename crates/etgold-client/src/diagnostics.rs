@@ -30,7 +30,8 @@ pub use etgold_update::DEFAULT_REPOSITORY_URL;
 
 mod render_workload;
 
-pub use render_workload::{RenderWorkload, RenderWorkloadPlugin, RenderWorkloadStats};
+pub use render_workload::RenderWorkloadStats;
+use render_workload::RenderWorkloadPlugin;
 
 /// This build's version (`Cargo.toml`).
 pub const CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");

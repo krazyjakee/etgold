@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 
-use etgold_cgame::entity_types;
+use etgold_cgame::bg_public::{ET_MISSILE, ET_PLAYER, ET_SMOKER};
 use etgold_cgame::events::{
     ET_EVENTS_ETMAIN, ET_EVENTS_LEGACY, EV_MAX_EVENTS_ETMAIN, EntityEvent, MeansOfDeath,
     et_events_base,
@@ -288,9 +288,9 @@ fn pm_flags_match_bg_public_pmf_defines() {
 #[test]
 fn entity_types_match_q_shared_entity_type_t() {
     let reference = reference();
-    assert_eq!(reference["ET_PLAYER"], i64::from(entity_types::ET_PLAYER));
-    assert_eq!(reference["ET_MISSILE"], i64::from(entity_types::ET_MISSILE));
-    assert_eq!(reference["ET_SMOKER"], i64::from(entity_types::ET_SMOKER));
+    assert_eq!(reference["ET_PLAYER"], i64::from(ET_PLAYER));
+    assert_eq!(reference["ET_MISSILE"], i64::from(ET_MISSILE));
+    assert_eq!(reference["ET_SMOKER"], i64::from(ET_SMOKER));
     assert_eq!(reference["ET_EVENTS"], i64::from(ET_EVENTS_LEGACY));
     assert_eq!(et_events_base(ProtocolProfile::EtLegacy), ET_EVENTS_LEGACY);
     // Vanilla etmain lacks ET_AIRSTRIKE_PLANE, so its ET_EVENTS is one lower.

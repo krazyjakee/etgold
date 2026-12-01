@@ -5,6 +5,7 @@ use std::sync::Arc;
 use bevy::prelude::*;
 use bevy::ui_render::prelude::MaterialNode;
 use etgold_cgame::CGameModule;
+use etgold_cgame::cursor_hints::HINT_NONE;
 use etgold_physics::DynamicEntityCollider;
 use etgold_physics::pmove::{HOLDBREATHTIME, PERS_TEAM, STAT_AIRLEFT, STAT_HEALTH, TEAM_SPECTATOR};
 
@@ -26,7 +27,7 @@ use super::{
     weapon_flash_color,
 };
 use super::cursor_hint::{
-    CursorHintInput, CursorHintResolver, ResolvedCursorHint, cursor_hint_pulse, hint,
+    CursorHintInput, CursorHintResolver, ResolvedCursorHint, cursor_hint_pulse,
     resolve_local_cursor_hint,
 };
 use super::scope_material::ScopeReticleMaterial;
@@ -268,7 +269,7 @@ pub(super) fn resolve_cursor_hint_system(
         let team = ps.persistant.get(PERS_TEAM).copied().map_or(0, i32::from);
         let health = ps.stats.get(STAT_HEALTH).copied().map_or(0, i32::from);
         let local_fallback =
-            if hints_enabled && team != TEAM_SPECTATOR && ps.server_cursor_hint == hint::NONE {
+            if hints_enabled && team != TEAM_SPECTATOR && ps.server_cursor_hint == HINT_NONE {
                 let view = crosshair_view_from_render(&frame.output.render, pred);
                 if view.third_person {
                     None
@@ -316,7 +317,7 @@ pub(super) fn resolve_cursor_hint_system(
             team: TEAM_SPECTATOR,
             health: 0,
             client_num: 0,
-            server_hint: hint::NONE,
+            server_hint: HINT_NONE,
             server_hint_val: 0,
             local_fallback: None,
         })

@@ -50,12 +50,6 @@ pub const MAX_USERCMDS_PER_FRAME: usize = 8;
 const MAX_TICK_CATCHUP_MS: i32 = 200;
 
 impl UserCmdPacing {
-    /// Server time of the last emitted usercmd, if any.
-    #[must_use]
-    pub const fn last_server_time(&self) -> Option<i32> {
-        self.last_server_time
-    }
-
     /// Latches transient button/movement inputs from a skipped render frame so short taps
     /// (e.g. a scroll-wheel `+moveup` jump or single-frame `+attack`) reach the next tick.
     fn latch_skipped(&mut self, cmd: &UserCmd) {

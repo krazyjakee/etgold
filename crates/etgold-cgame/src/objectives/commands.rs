@@ -82,7 +82,7 @@ pub struct MapEntityInfo {
 /// (an extra `z` per entity).
 #[must_use]
 pub fn parse_map_entities(args: &[String], layers: bool) -> Vec<MapEntityInfo> {
-    let num = |i: usize| args.get(i).map_or(0, |s| c_atoi(s));
+    let num = |i: usize| args.get(i).map_or(0, |s| atoi(s));
     let axis = num(1).max(0) as usize;
     let allies = num(2).max(0) as usize;
     let mut offset = 3usize;
@@ -137,14 +137,14 @@ pub fn parse_map_entities(args: &[String], layers: bool) -> Vec<MapEntityInfo> {
 /// ping). Parsing stops at the first out-of-range client, like the reference.
 #[must_use]
 pub fn parse_team_info(args: &CmdArgs, legacy: bool) -> Vec<TeamInfoEntry> {
-    let n = c_atoi(args.argv(1));
+    let n = atoi(args.argv(1));
     if !(0..i32::from(MAX_CLIENTS)).contains(&n) {
         return Vec::new();
     }
     let stride = if legacy { 7 } else { 5 };
     let mut out = Vec::with_capacity(n as usize);
     for i in 0..n as usize {
-        let v = |k: usize| c_atoi(args.argv(i * stride + 2 + k));
+        let v = |k: usize| atoi(args.argv(i * stride + 2 + k));
         let client_num = v(0);
         if !(0..i32::from(MAX_CLIENTS)).contains(&client_num) {
             break;
@@ -187,14 +187,14 @@ pub fn parse_voice_chat(
 ) -> CGameVoiceChat {
     let id_arg = if legacy { 3 } else { 4 };
     let origin = (mode != VoiceChatMode::All).then(|| {
-        let v = |i: usize| c_atoi(args.argv(id_arg + i)) as f32;
+        let v = |i: usize| atoi(args.argv(id_arg + i)) as f32;
         Vec3::new(v(1), v(2), v(3))
     });
     let mut chat = CGameVoiceChat {
         mode,
-        client_num: c_atoi(args.argv(2)),
+        client_num: atoi(args.argv(2)),
         voice_id: args.argv(id_arg).to_owned(),
-        voice_only: c_atoi(args.argv(1)) != 0,
+        voice_only: atoi(args.argv(1)) != 0,
         origin,
         random,
         vsay_num: -1,
@@ -202,8 +202,8 @@ pub fn parse_voice_chat(
     };
     if legacy {
         let skip = if origin.is_some() { 3 } else { 0 };
-        chat.random = c_atof(args.argv(4 + skip));
-        chat.vsay_num = c_atoi(args.argv(5 + skip));
+        chat.random = atof(args.argv(4 + skip));
+        chat.vsay_num = atoi(args.argv(5 + skip));
         args.argv(6 + skip).clone_into(&mut chat.custom_message);
     }
     chat
@@ -228,14 +228,14 @@ pub struct TeamChatArgs {
 /// * vanilla `etmain`: `tchat "[lof](name^7) (loc): ^Cmsg" client localize` (4 args).
 #[must_use]
 pub fn parse_team_chat(args: &CmdArgs) -> TeamChatArgs {
-    let v = |i: usize| c_atoi(args.argv(i)) as f32;
+    let v = |i: usize| atoi(args.argv(i)) as f32;
     let (origin, localize) = match args.argc() {
-        argc if argc >= 7 => (Some(Vec3::new(v(4), v(5), v(6))), c_atoi(args.argv(3)) != 0),
+        argc if argc >= 7 => (Some(Vec3::new(v(4), v(5), v(6))), atoi(args.argv(3)) != 0),
         6 => (Some(Vec3::new(v(3), v(4), v(5))), false),
-        _ => (None, c_atoi(args.argv(3)) != 0),
+        _ => (None, atoi(args.argv(3)) != 0),
     };
     TeamChatArgs {
-        client_num: c_atoi(args.argv(2)),
+        client_num: atoi(args.argv(2)),
         origin,
         localize,
     }
@@ -245,7 +245,7 @@ pub fn parse_team_chat(args: &CmdArgs) -> TeamChatArgs {
 /// (vanilla and ET:Legacy 2.83 send the flag in argv 3; 2.84+ send no flag).
 #[must_use]
 pub fn chat_localized(args: &CmdArgs) -> bool {
-    c_atoi(args.argv(3)) != 0
+    atoi(args.argv(3)) != 0
 }
 
 /// `CG_LocalizeServerCommand`: remove the `[lon]` / `[lof]` (localize on / off) markers servers

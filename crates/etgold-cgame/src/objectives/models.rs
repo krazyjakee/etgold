@@ -343,11 +343,11 @@ impl FireteamInfo {
         }
         let info = InfoString::parse(raw);
         if let Some(mask) = info.get("c") {
-            let ident = c_atoi(info.get("id").unwrap_or(""));
+            let ident = atoi(info.get("id").unwrap_or(""));
             if ident < 0 {
                 return None;
             }
-            let leader = c_atoi(info.get("l").unwrap_or(""));
+            let leader = atoi(info.get("l").unwrap_or(""));
             // `Q_sscanf("0x%8s", "%x")`: first 8 hex digits are clients 32..63, next 8 are 0..31.
             let word = |range: std::ops::Range<usize>| {
                 mask.get(range.start..range.end.min(mask.len()))
@@ -381,7 +381,7 @@ impl FireteamInfo {
                 team,
                 leader_client_num: leader,
                 members,
-                private: c_atoi(info.get("p").unwrap_or("")) != 0,
+                private: atoi(info.get("p").unwrap_or("")) != 0,
             });
         }
         let leader = info.get("l").and_then(|v| v.parse::<i32>().ok())?;

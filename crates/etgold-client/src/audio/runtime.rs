@@ -12,7 +12,8 @@ use bevy::prelude::*;
 use bevy_seedling::prelude::{SamplePlayer, SpatialListener3D};
 use etgold_cgame::{Team, VoiceChatMode};
 
-pub use energy_tap::{AudioEnergyTap, track_play_sound_bus_energy};
+pub use energy_tap::track_play_sound_bus_energy;
+use energy_tap::AudioEnergyTap;
 pub use music_player::{MENU_MUSIC_TRACK, MusicPlayer, drive_music, is_menu_music_screen};
 pub use ui_audio::{
     PendingUiAudio, UiAudioCue, drain_egui_ui_audio, flush_pending_ui_audio, queue_egui_ui_audio,

@@ -28,20 +28,11 @@ mod mortar;
 mod nodes;
 mod skills;
 
-pub use skills::{
-    SkillBlock, SkillColumn, class_skill, player_mounted, skill_available, skill_blocks,
-    skill_columns,
-};
-pub use charge::{
-    ChargeBar, ChargeInputs, charge_ability_weapon, charge_bar, charge_bar_color, class_charge_time,
-};
+pub use skills::skill_available;
+pub use charge::charge_bar_color;
 pub use mortar::{MortarImpactMarker, MortarReticleMarkers, MortarTracker, is_set_mortar};
-pub use live::{
-    ArtilleryHint, HudExtrasState, artillery_hint, artillery_hint_text, clip_fraction,
-    clip_fraction_for, write_sprint_text,
-};
+pub use live::{HudExtrasState, clip_fraction};
 pub(crate) use live::update_hud_extras_state_system;
-pub use nodes::ExtraText;
 use nodes::{
     load_hud_extras_images_system, spawn_hud_extras_system, update_extra_texts_system,
     update_hud_extras_nodes_system,
@@ -50,20 +41,6 @@ use nodes::{
 /// `SPRINTTIME`.
 const SPRINTTIME: f32 = 20_000.0;
 
-/// `SK_EXPLOSIVES_AND_CONSTRUCTION`.
-const SK_ENGINEER: usize = 1;
-/// `SK_FIRST_AID`.
-const SK_MEDIC: usize = 2;
-/// `SK_SIGNALS`.
-const SK_FIELDOPS: usize = 3;
-/// `SK_LIGHT_WEAPONS`.
-const SK_LIGHT_WEAPONS: usize = 4;
-/// `SK_HEAVY_WEAPONS`.
-const SK_HEAVY_WEAPONS: usize = 5;
-/// `SK_MILITARY_INTELLIGENCE_AND_SCOPED_WEAPONS`.
-const SK_COVERTOPS: usize = 6;
-/// `SK_BATTLE_SENSE`.
-const SK_BATTLE_SENSE: usize = 0;
 /// `NUM_SKILL_LEVELS - 1`.
 const SKILL_BLOCKS: usize = 4;
 

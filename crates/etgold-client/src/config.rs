@@ -39,10 +39,9 @@ use crate::profile::{self, PidCheck};
 use crate::render::MapVfsResource;
 use crate::ui::{ConsoleState, CvarStore, EtDataPathConfirmedEvent, UiScreen};
 
-pub use profiles::{PROFILE_SESSION_COMMANDS, run_profile_command};
-pub use startup::{StartupCommands, apply_startup_variables, persisted_base_path, quote_arg};
+pub use startup::{StartupCommands, persisted_base_path, quote_arg};
 use profiles::profile_command_system;
-use startup::valid_game_dir;
+use startup::{apply_startup_variables, valid_game_dir};
 use writer::{ConfigWriteJob, ConfigWriter, execute_config_write};
 
 /// User config file (`CONFIG_NAME`).

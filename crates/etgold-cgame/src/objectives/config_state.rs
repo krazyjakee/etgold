@@ -37,7 +37,7 @@ impl ScreenFade {
     #[must_use]
     pub fn parse(value: &str) -> Self {
         let mut tokens = value.split_whitespace();
-        let alpha = c_atof(tokens.next().unwrap_or_default());
+        let alpha = atof(tokens.next().unwrap_or_default());
         let mut int = || {
             tokens
                 .next()
@@ -152,7 +152,7 @@ impl MultiObjectiveStatus {
         let info = InfoString::parse(value);
         let read = |prefix: char| {
             std::array::from_fn(|i| {
-                ObjectiveStatus::from_i32(c_atoi(
+                ObjectiveStatus::from_i32(atoi(
                     info.get(&format!("{prefix}{}", i + 1)).unwrap_or(""),
                 ))
             })
@@ -203,7 +203,7 @@ impl OidInfo {
             return None;
         }
         let info = InfoString::parse(value);
-        let int = |key: &str| info.get(key).filter(|v| !v.is_empty()).map(c_atoi);
+        let int = |key: &str| info.get(key).filter(|v| !v.is_empty()).map(atoi);
         Some(Self {
             entity_num: int("e").unwrap_or(0),
             objflags: int("o").unwrap_or(0),

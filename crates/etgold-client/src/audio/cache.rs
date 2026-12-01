@@ -142,12 +142,14 @@ impl SoundCache {
     }
 
     /// Number of unique missing audio paths recorded.
+    #[cfg(test)]
     #[must_use]
     pub fn missing_count(&self) -> usize {
         self.missing.len()
     }
 
     /// Returns `true` if `raw_path` was previously observed missing.
+    #[cfg(test)]
     #[must_use]
     pub fn is_missing(&self, raw_path: &str) -> bool {
         self.missing

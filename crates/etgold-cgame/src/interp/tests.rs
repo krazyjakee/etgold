@@ -2,6 +2,8 @@ use std::f32::consts::FRAC_PI_2;
 
 use super::*;
 use crate::bg_public::ET_BEAM;
+use super::trajectory::bg_evaluate_trajectory_with_gravity_sub_ms;
+use super::movers::adjust_position_for_mover;
 
 fn make_tr(
     tr_type: TrajectoryType,
@@ -234,7 +236,7 @@ fn snapshot_interpolator_wraps_angles_and_handles_inline_brush_movers() {
     });
 
     interp.advance_time(1050);
-    assert!((interp.frame_interpolation() - 0.5).abs() < 1e-6);
+    assert!((interp.frame_interpolation - 0.5).abs() < 1e-6);
 
     let ents = interp.interpolate_entities();
     assert_eq!(ents.len(), 2);

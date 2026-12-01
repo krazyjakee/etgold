@@ -60,17 +60,6 @@ impl EtColor {
         let idx = (code as u8).wrapping_sub(b'0') & 31;
         Some(ET_COLOR_TABLE[idx as usize])
     }
-
-    /// Converts this color to normalized floating-point RGB in `0.0..=1.0`.
-    #[must_use]
-    pub fn to_rgb_f32(self) -> [f32; 3] {
-        [
-            f32::from(self.r) / 255.0,
-            f32::from(self.g) / 255.0,
-            f32::from(self.b) / 255.0,
-        ]
-    }
-
 }
 
 impl Default for EtColor {

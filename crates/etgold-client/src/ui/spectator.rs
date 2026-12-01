@@ -14,7 +14,7 @@ use etgold_physics::{PERS_TEAM, PmFlags, STAT_HEALTH, TEAM_SPECTATOR};
 use crate::audio::announcer::reinforce_seconds;
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
-use crate::bridge::world::ET_PLAYER;
+use etgold_cgame::bg_public::ET_PLAYER;
 use crate::cmd::{CmdSystems, LocalCommandEvent};
 use crate::demo_play::DemoPlayback;
 use crate::input::{InputKey, KeyBindTable};

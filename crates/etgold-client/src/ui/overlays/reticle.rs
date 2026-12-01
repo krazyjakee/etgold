@@ -3,13 +3,13 @@
 
 use bevy::prelude::*;
 use etgold_cgame::WeaponId;
+use etgold_cgame::bg_public::{EF_AAGUN_ACTIVE, EF_MG42_ACTIVE, EF_MOUNTEDTANK, WEAPON_RAISING};
 
-use crate::render::weapons::{EF_AAGUN_ACTIVE, EF_MG42_ACTIVE, EF_MOUNTEDTANK, EF_PRONE_MOVING};
+use crate::render::weapons::EF_PRONE_MOVING;
 use crate::ui::virtual_screen::{
     HAnchor, ScreenRect, VAnchor, VRect, VirtualScreen, et_textscale_to_virtual_px,
 };
 
-use super::WEAPON_RAISING;
 use super::scope_material::{RETICLE_BINOC, RETICLE_SCOPE};
 
 /// Scoped reticle line style (`cg_scopeReticleStyle`).

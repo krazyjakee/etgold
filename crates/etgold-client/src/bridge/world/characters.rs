@@ -1,6 +1,6 @@
 //! Player and corpse `.char` selection (`CG_CharacterForClientinfo`, Covert Ops disguises).
 
-use etgold_cgame::Team as CgTeam;
+use etgold_cgame::{Team as CgTeam, WeaponId};
 use etgold_cgame::bg_public::{PW_OPS_CLASS_1, PW_OPS_DISGUISED};
 
 use super::ET_CORPSE;
@@ -8,7 +8,6 @@ use super::ET_PLAYER;
 use super::assets::LiveVisualRef;
 use super::configstrings::MAX_CHARACTERS;
 use super::configstrings::game_character;
-use super::missiles::WP_SATCHEL;
 use super::model_rotation;
 use super::sync::FrameView;
 use super::sync::SyncedEntity;
@@ -110,7 +109,7 @@ pub fn uniform_team(team: CgTeam, powerups: i32) -> i32 {
 /// which keeps the player's true team skin in third person as in first person (#397).
 #[must_use]
 pub fn held_weapon_skin_team(team: CgTeam, weapon: i32, powerups: i32) -> i32 {
-    if weapon == WP_SATCHEL {
+    if weapon == WeaponId::Satchel.as_i32() {
         return team as i32;
     }
     uniform_team(team, powerups)

@@ -15,7 +15,9 @@ use super::pvs::*;
 use super::spawn::*;
 use super::tags::*;
 use super::*;
-use etgold_cgame::bg_public::{PW_OPS_CLASS_1, PW_OPS_DISGUISED};
+use etgold_cgame::bg_public::{
+    EF_AAGUN_ACTIVE, EF_MG42_ACTIVE, EF_MOUNTEDTANK, PW_OPS_CLASS_1, PW_OPS_DISGUISED,
+};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -41,7 +43,6 @@ use crate::render::models::{ModelMaterial, Q3ModelAssetCtx, evaluated_mesh_to_be
 use crate::render::presets::RenderSettings;
 use crate::render::visual_lab::VisualLabConfig;
 use crate::render::visual_lab::camera::{TELEPORT_RESET_DISTANCE_UNITS, affine_is_finite};
-use crate::render::weapons::{EF_AAGUN_ACTIVE, EF_MG42_ACTIVE, EF_MOUNTEDTANK};
 use crate::render::{InlineBrushModel, TextureCache, et_to_bevy_pos};
 
 #[test]
@@ -1996,14 +1997,14 @@ fn airborne_mortar_and_rifle_grenades_align_with_trajectory_while_planted_items_
 
     // 1. Ascending and descending mortar shells align model +X with ET travel direction.
     let mortar_state = airborne_state(
-        WP_MORTAR_SET,
+        WeaponId::MortarSet.as_i32(),
         1000,
         glam::Vec3::ZERO,
         glam::Vec3::new(300.0, 0.0, 700.0),
     );
     let asc_vel = glam::Vec3::new(300.0, 0.0, 700.0);
     let asc_rot = missile_model_rotation(
-        WP_MORTAR_SET,
+        WeaponId::MortarSet.as_i32(),
         glam::Vec3::ZERO,
         glam::Vec3::new(30.0, 0.0, 70.0),
         asc_vel,
@@ -2021,7 +2022,7 @@ fn airborne_mortar_and_rifle_grenades_align_with_trajectory_while_planted_items_
 
     let desc_vel = glam::Vec3::new(300.0, 0.0, -700.0);
     let desc_rot = missile_model_rotation(
-        WP_MAPMORTAR,
+        WeaponId::MapMortar.as_i32(),
         glam::Vec3::ZERO,
         glam::Vec3::new(600.0, 0.0, 100.0),
         desc_vel,
@@ -2038,9 +2039,9 @@ fn airborne_mortar_and_rifle_grenades_align_with_trajectory_while_planted_items_
     assert!(desc_fwd.y < -0.5, "descending mortar must point downward");
 
     // Near-zero velocity & delta fallback on mortar: uses valid angles or +Z up when unset.
-    let zero_mortar = airborne_state(WP_MORTAR2_SET, 1000, glam::Vec3::ZERO, glam::Vec3::ZERO);
+    let zero_mortar = airborne_state(WeaponId::Mortar2Set.as_i32(), 1000, glam::Vec3::ZERO, glam::Vec3::ZERO);
     let unset_rot = missile_model_rotation(
-        WP_MORTAR2_SET,
+        WeaponId::Mortar2Set.as_i32(),
         glam::Vec3::ZERO,
         glam::Vec3::ZERO,
         glam::Vec3::ZERO,
@@ -2054,14 +2055,14 @@ fn airborne_mortar_and_rifle_grenades_align_with_trajectory_while_planted_items_
     // bounce.
     let mut rg_state = RifleGrenadeDirState::default();
     let rg_launch = airborne_state(
-        WP_M7,
+        WeaponId::M7.as_i32(),
         2000,
         glam::Vec3::ZERO,
         glam::Vec3::new(500.0, 0.0, 250.0),
     );
     let launch_vel = glam::Vec3::new(500.0, 0.0, 250.0);
     let launch_rot = missile_model_rotation(
-        WP_M7,
+        WeaponId::M7.as_i32(),
         glam::Vec3::ZERO,
         glam::Vec3::ZERO,
         launch_vel,
@@ -2074,7 +2075,7 @@ fn airborne_mortar_and_rifle_grenades_align_with_trajectory_while_planted_items_
     // Mid-flight downward curve smoothly pitches below the launch angle.
     let fall_vel = glam::Vec3::new(500.0, 0.0, -350.0);
     let mid_rot = missile_model_rotation(
-        WP_M7,
+        WeaponId::M7.as_i32(),
         glam::Vec3::ZERO,
         glam::Vec3::new(200.0, 0.0, 50.0),
         fall_vel,
@@ -2090,9 +2091,9 @@ fn airborne_mortar_and_rifle_grenades_align_with_trajectory_while_planted_items_
 
     // Bounce: new `pos.tr_time` snaps immediately to the reflected velocity direction.
     let bounce_vel = glam::Vec3::new(-200.0, 300.0, 180.0);
-    let rg_bounce = airborne_state(WP_M7, 2500, glam::Vec3::new(300.0, 0.0, 10.0), bounce_vel);
+    let rg_bounce = airborne_state(WeaponId::M7.as_i32(), 2500, glam::Vec3::new(300.0, 0.0, 10.0), bounce_vel);
     let bounce_rot = missile_model_rotation(
-        WP_M7,
+        WeaponId::M7.as_i32(),
         glam::Vec3::ZERO,
         glam::Vec3::new(300.0, 0.0, 10.0),
         bounce_vel,
@@ -2109,12 +2110,12 @@ fn airborne_mortar_and_rifle_grenades_align_with_trajectory_while_planted_items_
     let planted_angles = glam::Vec3::new(0.0, 135.0, 0.0);
     let mut dyno_state = EntityState {
         e_type: ET_MISSILE,
-        weapon: WP_DYNAMITE,
+        weapon: WeaponId::Dynamite.as_i32(),
         ..EntityState::default()
     };
     dyno_state.pos.tr_type = TrajectoryType::Stationary;
     let dyno_rot = missile_model_rotation(
-        WP_DYNAMITE,
+        WeaponId::Dynamite.as_i32(),
         planted_angles,
         glam::Vec3::new(10.0, 20.0, 0.0),
         glam::Vec3::ZERO,
@@ -2127,12 +2128,12 @@ fn airborne_mortar_and_rifle_grenades_align_with_trajectory_while_planted_items_
     let mine_angles = glam::Vec3::new(270.0, 45.0, 0.0);
     let mut mine_state = EntityState {
         e_type: ET_MISSILE,
-        weapon: WP_LANDMINE,
+        weapon: WeaponId::Landmine.as_i32(),
         ..EntityState::default()
     };
     mine_state.pos.tr_type = TrajectoryType::Stationary;
     let mine_rot = missile_model_rotation(
-        WP_LANDMINE,
+        WeaponId::Landmine.as_i32(),
         mine_angles,
         glam::Vec3::new(10.0, 20.0, 0.0),
         glam::Vec3::ZERO,
@@ -2147,13 +2148,13 @@ fn airborne_mortar_and_rifle_grenades_align_with_trajectory_while_planted_items_
     // matching `CG_Missile`'s `ent.axis[0][2] = 1` + `RotateAroundDirection(axis, s.time)`.
     let mut thrown_mine = EntityState {
         e_type: ET_MISSILE,
-        weapon: WP_LANDMINE,
+        weapon: WeaponId::Landmine.as_i32(),
         time: 90,
         ..EntityState::default()
     };
     thrown_mine.pos.tr_type = TrajectoryType::Stationary;
     let thrown_rot = missile_model_rotation(
-        WP_LANDMINE,
+        WeaponId::Landmine.as_i32(),
         glam::Vec3::ZERO,
         glam::Vec3::new(10.0, 20.0, 0.0),
         glam::Vec3::ZERO,
@@ -2171,7 +2172,7 @@ fn airborne_mortar_and_rifle_grenades_align_with_trajectory_while_planted_items_
     let mut map_mine = thrown_mine;
     map_mine.pos.tr_delta = glam::Vec3::Z;
     let map_rot = missile_model_rotation(
-        WP_LANDMINE,
+        WeaponId::Landmine.as_i32(),
         glam::Vec3::ZERO,
         glam::Vec3::ZERO,
         glam::Vec3::ZERO,
@@ -2260,11 +2261,11 @@ fn missile_team_skins_and_disguised_satchel_exemption() {
     // any other weapon flips to the disguised uniform team.
     let disguised = 1 << PW_OPS_DISGUISED;
     assert_eq!(
-        held_weapon_skin_team(CgTeam::Allies, WP_SATCHEL, disguised),
+        held_weapon_skin_team(CgTeam::Allies, WeaponId::Satchel.as_i32(), disguised),
         CgTeam::Allies as i32
     );
     assert_eq!(
-        held_weapon_skin_team(CgTeam::Axis, WP_SATCHEL, disguised),
+        held_weapon_skin_team(CgTeam::Axis, WeaponId::Satchel.as_i32(), disguised),
         CgTeam::Axis as i32
     );
     assert_eq!(

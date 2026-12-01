@@ -3,6 +3,7 @@ use crate::render::visual_lab::GraduatedEnhancements;
 use crate::render::{RenderAntiAliasing, VisualPreset};
 use crate::config::ConfigPhase;
 use crate::ui::settings::SettingsDraft;
+use super::snapshot::parse_proc_meminfo_mib;
 
 fn snapshot_with(
     name: &str,

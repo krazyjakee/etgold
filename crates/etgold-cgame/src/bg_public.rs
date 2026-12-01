@@ -5,52 +5,48 @@ use etgold_physics::{EntityFlags, PmType, WeaponState};
 
 use crate::predict::physics_pm_type_to_net;
 
-pub use entity_types::*;
-
-/// W:ET `entityType_t` constants verified against `q_shared.h` / `bg_public.h`.
-pub mod entity_types {
-    /// Living or downed player entity (`ET_PLAYER = 1`).
-    pub const ET_PLAYER: i32 = 1;
-    /// `ET_ITEM`.
-    pub const ET_ITEM: i32 = 2;
-    /// Missile / projectile / planted explosive (`ET_MISSILE = 3`).
-    pub const ET_MISSILE: i32 = 3;
-    /// Brush mover / door / scripted vehicle (`ET_MOVER = 4`).
-    pub const ET_MOVER: i32 = 4;
-    /// `ET_BEAM`.
-    pub const ET_BEAM: i32 = 5;
-    /// `ET_SPEAKER`.
-    pub const ET_SPEAKER: i32 = 7;
-    /// `ET_TELEPORT_TRIGGER`.
-    pub const ET_TELEPORT_TRIGGER: i32 = 9;
-    /// `ET_OID_TRIGGER`.
-    pub const ET_OID_TRIGGER: i32 = 12;
-    /// `ET_FLAMEBARREL`.
-    pub const ET_FLAMEBARREL: i32 = 21;
-    /// `ET_RAMJET`.
-    pub const ET_RAMJET: i32 = 25;
-    /// `ET_CONSTRUCTIBLE`.
-    pub const ET_CONSTRUCTIBLE: i32 = 33;
-    /// Constructible objective marker (`ET_CONSTRUCTIBLE_MARKER = 34`).
-    pub const ET_CONSTRUCTIBLE_MARKER: i32 = 34;
-    /// `ET_BEAM_2` (`misc_beam`: start trajectory in `pos` / `effect1Time`, end trajectory in
-    /// `apos` / `effect2Time`).
-    pub const ET_BEAM_2: i32 = 37;
-    /// `ET_CORPSE`.
-    pub const ET_CORPSE: i32 = 41;
-    /// Smoke / airstrike canister marker (`ET_SMOKER = 42`; `18` is `ET_TRAP`).
-    pub const ET_SMOKER: i32 = 42;
-    /// `ET_MG42_BARREL`.
-    pub const ET_MG42_BARREL: i32 = 44;
-    /// Map script / team landmine game manager entity (`ET_GAMEMANAGER = 49`).
-    pub const ET_GAMEMANAGER: i32 = 49;
-    /// `ET_AAGUN`.
-    pub const ET_AAGUN: i32 = 50;
-    /// `ET_EBS_FIRETEAM`.
-    pub const ET_EBS_FIRETEAM: i32 = 57;
-    /// `ET_EBS_SHOUTCAST`.
-    pub const ET_EBS_SHOUTCAST: i32 = 58;
-}
+// W:ET `entityType_t` constants verified against `q_shared.h` / `bg_public.h`.
+/// Living or downed player entity (`ET_PLAYER = 1`).
+pub const ET_PLAYER: i32 = 1;
+/// `ET_ITEM`.
+pub const ET_ITEM: i32 = 2;
+/// Missile / projectile / planted explosive (`ET_MISSILE = 3`).
+pub const ET_MISSILE: i32 = 3;
+/// Brush mover / door / scripted vehicle (`ET_MOVER = 4`).
+pub const ET_MOVER: i32 = 4;
+/// `ET_BEAM`.
+pub const ET_BEAM: i32 = 5;
+/// `ET_SPEAKER`.
+pub const ET_SPEAKER: i32 = 7;
+/// `ET_TELEPORT_TRIGGER`.
+pub const ET_TELEPORT_TRIGGER: i32 = 9;
+/// `ET_OID_TRIGGER`.
+pub const ET_OID_TRIGGER: i32 = 12;
+/// `ET_FLAMEBARREL`.
+pub const ET_FLAMEBARREL: i32 = 21;
+/// `ET_RAMJET`.
+pub const ET_RAMJET: i32 = 25;
+/// `ET_CONSTRUCTIBLE`.
+pub const ET_CONSTRUCTIBLE: i32 = 33;
+/// Constructible objective marker (`ET_CONSTRUCTIBLE_MARKER = 34`).
+pub const ET_CONSTRUCTIBLE_MARKER: i32 = 34;
+/// `ET_BEAM_2` (`misc_beam`: start trajectory in `pos` / `effect1Time`, end trajectory in
+/// `apos` / `effect2Time`).
+pub const ET_BEAM_2: i32 = 37;
+/// `ET_CORPSE`.
+pub const ET_CORPSE: i32 = 41;
+/// Smoke / airstrike canister marker (`ET_SMOKER = 42`; `18` is `ET_TRAP`).
+pub const ET_SMOKER: i32 = 42;
+/// `ET_MG42_BARREL`.
+pub const ET_MG42_BARREL: i32 = 44;
+/// Map script / team landmine game manager entity (`ET_GAMEMANAGER = 49`).
+pub const ET_GAMEMANAGER: i32 = 49;
+/// `ET_AAGUN`.
+pub const ET_AAGUN: i32 = 50;
+/// `ET_EBS_FIRETEAM`.
+pub const ET_EBS_FIRETEAM: i32 = 57;
+/// `ET_EBS_SHOUTCAST`.
+pub const ET_EBS_SHOUTCAST: i32 = 58;
 
 /// `EF_NONSOLID_BMODEL`: the `SOLID_BMODEL` is visible but not solid (e.g. unbuilt
 /// constructibles).
@@ -85,8 +81,16 @@ pub const PM_FREEZE: i32 = physics_pm_type_to_net(PmType::Freeze);
 /// Wire `pm_type` of [`PmType::Intermission`].
 pub const PM_INTERMISSION: i32 = physics_pm_type_to_net(PmType::Intermission);
 
+/// `weaponstate_t::WEAPON_RAISING`.
+pub const WEAPON_RAISING: i32 = WeaponState::Raising as i32;
+/// `weaponstate_t::WEAPON_DROPPING`.
+pub const WEAPON_DROPPING: i32 = WeaponState::Dropping as i32;
+/// `weaponstate_t::WEAPON_DROPPING_TORELOAD`.
+pub const WEAPON_DROPPING_TORELOAD: i32 = WeaponState::DroppingToReload as i32;
 /// `weaponstate_t::WEAPON_FIRING`.
 pub const WEAPON_FIRING: i32 = WeaponState::Firing as i32;
+/// `weaponstate_t::WEAPON_FIRINGALT`.
+pub const WEAPON_FIRINGALT: i32 = WeaponState::FiringAlt as i32;
 /// `weaponstate_t::WEAPON_RELOADING`.
 pub const WEAPON_RELOADING: i32 = WeaponState::Reloading as i32;
 

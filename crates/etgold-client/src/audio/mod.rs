@@ -32,25 +32,20 @@ use crate::cmd::CmdSystems;
 
 pub use announcer::{AnnouncerCue, AnnouncerEvent, AnnouncerState};
 pub use buses::{
-    AmbientSpatialPool, AudioBus, AudioBusEnergy, AudioBusEnergyTracker, AudioBusVolumes,
-    AudioMixGains, EffectsBusNode, EffectsBusPool, EffectsSpatialPool, EffectsUnderwaterFilter,
-    MusicBusNode, MusicBusPool, UiBusNode, UiBusPool, UnderwaterLowpassNode, VoiceBusNode,
-    VoiceBusPool, VoiceSpatialPool, VoiceUnderwaterFilter, setup_audio_buses, sync_bus_volumes,
-    sync_underwater_audio_filter, underwater_filter_cutoffs,
+    AmbientSpatialPool, AudioBus, AudioBusEnergyTracker, AudioBusVolumes, AudioMixGains,
+    EffectsBusPool, EffectsSpatialPool, MusicBusPool, UiBusPool, VoiceBusPool, VoiceSpatialPool,
 };
 pub use cache::{AudioVfs, SoundCache, normalize_sound_path};
 pub use channels::{SOUND_RANGE_DEFAULT, SoundChannel, SoundFlags, et_distance_gain};
 pub use music::{
-    ALLIES_LOSE_MUSIC, ALLIES_WIN_MUSIC, AXIS_LOSE_MUSIC, AXIS_WIN_MUSIC, MusicCommand,
-    intermission_music_command, intermission_music_track, music_from_configstring,
-    music_from_configstrings, parse_music_server_command,
+    MusicCommand, intermission_music_command, music_from_configstrings, parse_music_server_command,
 };
 pub use playback::{
-    ActiveLoopingSound, BufferedSoundScripts, ChannelSounds, ClearLoopingSoundsEvent,
-    DEFAULT_ET_SPATIAL_SCALE, DEFAULT_VSAY_MAX_DISTANCE, LoopingEntitySounds, PlaySoundEvent,
-    SoundEntityOrigins, attach_spatial_listener_to_camera, handle_clear_looping_sounds,
-    handle_play_sound_events, play_sound_from_cgame, resolve_vsay_sound_path,
+    BufferedSoundScripts, ChannelSounds, ClearLoopingSoundsEvent, LoopingEntitySounds,
+    PlaySoundEvent, SoundEntityOrigins, handle_play_sound_events, play_sound_from_cgame,
+    resolve_vsay_sound_path,
 };
+use playback::DEFAULT_ET_SPATIAL_SCALE;
 pub use runtime::{
     MENU_MUSIC_TRACK, MusicPlayer, PendingUiAudio, UiAudioCue, drain_egui_ui_audio,
     is_menu_music_screen, queue_egui_ui_audio,

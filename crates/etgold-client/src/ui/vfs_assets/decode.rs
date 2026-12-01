@@ -3,71 +3,8 @@
 
 use super::*;
 
-/// Maximum decoded UI image width or height (pixels) from untrusted VFS assets.
-pub(super) const MAX_DECODED_IMAGE_DIM: u32 = 4096;
-/// Maximum memory budget (bytes) allowed when decoding a single UI image.
-pub(super) const MAX_DECODED_IMAGE_ALLOC: u64 = 64 * 1024 * 1024;
-pub(super) fn ui_image_decode_limits() -> Limits {
-    let mut limits = Limits::default();
-    limits.max_image_width = Some(MAX_DECODED_IMAGE_DIM);
-    limits.max_image_height = Some(MAX_DECODED_IMAGE_DIM);
-    limits.max_alloc = Some(MAX_DECODED_IMAGE_ALLOC);
-    limits
-}
-
-pub(super) fn decode_with_limits(bytes: &[u8], format: Option<ImageFormat>) -> Option<RgbaImage> {
-    let mut reader = match format {
-        Some(fmt) => ImageReader::with_format(std::io::Cursor::new(bytes), fmt),
-        None => ImageReader::new(std::io::Cursor::new(bytes))
-            .with_guessed_format()
-            .ok()?,
-    };
-    reader.limits(ui_image_decode_limits());
-    let rgba = reader.decode().ok()?.to_rgba8();
-    if rgba.width() == 0
-        || rgba.height() == 0
-        || rgba.width() > MAX_DECODED_IMAGE_DIM
-        || rgba.height() > MAX_DECODED_IMAGE_DIM
-    {
-        return None;
-    }
-    Some(rgba)
-}
-
-/// Decodes `.tga` / `.jpg` / `.png` bytes to RGBA8 (TGA has no magic, so use the extension),
-/// enforcing dimension and allocation limits on untrusted assets.
-#[must_use]
-pub fn decode_rgba(bytes: &[u8], path: &str) -> Option<RgbaImage> {
-    if let Some((_, ext)) = path.rsplit_once('.')
-        && let Some(format) = ImageFormat::from_extension(ext)
-        && let Some(img) = decode_with_limits(bytes, Some(format))
-    {
-        return Some(img);
-    }
-    decode_with_limits(bytes, None)
-}
-
-/// `sRGB -> linear` for every 8-bit channel value (the exact `powf(2.4)` curve, computed once).
-pub(super) static SRGB_TO_LINEAR: LazyLock<[f32; 256]> = LazyLock::new(|| {
-    std::array::from_fn(|c| {
-        let s = c as f32 / 255.0;
-        if s <= 0.04045 {
-            s / 12.92
-        } else {
-            ((s + 0.055) / 1.055).powf(2.4)
-        }
-    })
-});
-
-#[inline]
-pub(super) fn linear_to_srgb_u8(l: f32) -> u8 {
-    let s = if l <= 0.003_130_8 {
-        l * 12.92
-    } else {
-        1.055 * l.powf(1.0 / 2.4) - 0.055
-    };
-    (s.clamp(0.0, 1.0) * 255.0).round() as u8
-}
+pub use crate::render::bsp_loader::decode_rgba;
+use crate::render::image_quality::{linear_to_srgb_u8_exact, srgb_u8_to_linear};
 
 #[inline]
 pub(super) fn smoothstep_f32(edge0: f32, edge1: f32, x: f32) -> f32 {
@@ -76,14 +13,14 @@ pub(super) fn smoothstep_f32(edge0: f32, edge1: f32, x: f32) -> f32 {
 }
 
 /// `PREMUL_SRGB[a * 256 + c]`: channel `c` premultiplied by alpha `a` in linear space and
-/// re-encoded to sRGB. Built once from [`SRGB_TO_LINEAR`] with the same formula the per-pixel
-/// path used, so the output is bit-identical without any per-pixel `powf`.
+/// re-encoded to sRGB. Built once with the same formula the per-pixel path used, so the output
+/// is bit-identical without any per-pixel `powf`.
 pub(super) static PREMUL_SRGB: LazyLock<Box<[u8]>> = LazyLock::new(|| {
     let mut table = vec![0_u8; 256 * 256].into_boxed_slice();
     for (a, row) in table.as_chunks_mut::<256>().0.iter_mut().enumerate() {
         let af = a as f32 / 255.0;
-        for (dst, linear) in row.iter_mut().zip(SRGB_TO_LINEAR.iter()) {
-            *dst = linear_to_srgb_u8(linear * af);
+        for (dst, c) in row.iter_mut().zip(0..=u8::MAX) {
+            *dst = linear_to_srgb_u8_exact(srgb_u8_to_linear(c) * af);
         }
     }
     table
@@ -408,7 +345,6 @@ pub fn build_alpha_weighted_mip_image(rgba: RgbaImage) -> Image {
     let mut h = height;
     let mut prev_start = 0usize;
     let mut prev_len = (w as usize) * (h as usize) * 4;
-    let lut = &*SRGB_TO_LINEAR;
     for _ in 1..levels {
         let nw = (w / 2).max(1);
         let nh = (h / 2).max(1);
@@ -437,9 +373,9 @@ pub fn build_alpha_weighted_mip_image(rgba: RgbaImage) -> Image {
                 let mut ub = 0.0_f32;
                 for idx in coords {
                     let a = f32::from(src[idx + 3]) / 255.0;
-                    let r = lut[usize::from(src[idx])];
-                    let g = lut[usize::from(src[idx + 1])];
-                    let b = lut[usize::from(src[idx + 2])];
+                    let r = srgb_u8_to_linear(src[idx]);
+                    let g = srgb_u8_to_linear(src[idx + 1]);
+                    let b = srgb_u8_to_linear(src[idx + 2]);
                     a_sum += a;
                     lr += r * a;
                     lg += g * a;
@@ -451,13 +387,13 @@ pub fn build_alpha_weighted_mip_image(rgba: RgbaImage) -> Image {
                 let d = drow + x * 4;
                 if a_sum > 1e-4 {
                     let inv = 1.0 / a_sum;
-                    dst[d] = linear_to_srgb_u8(lr * inv);
-                    dst[d + 1] = linear_to_srgb_u8(lg * inv);
-                    dst[d + 2] = linear_to_srgb_u8(lb * inv);
+                    dst[d] = linear_to_srgb_u8_exact(lr * inv);
+                    dst[d + 1] = linear_to_srgb_u8_exact(lg * inv);
+                    dst[d + 2] = linear_to_srgb_u8_exact(lb * inv);
                 } else {
-                    dst[d] = linear_to_srgb_u8(ur * 0.25);
-                    dst[d + 1] = linear_to_srgb_u8(ug * 0.25);
-                    dst[d + 2] = linear_to_srgb_u8(ub * 0.25);
+                    dst[d] = linear_to_srgb_u8_exact(ur * 0.25);
+                    dst[d + 1] = linear_to_srgb_u8_exact(ug * 0.25);
+                    dst[d + 2] = linear_to_srgb_u8_exact(ub * 0.25);
                 }
                 dst[d + 3] = (a_sum * 0.25 * 255.0).round().clamp(0.0, 255.0) as u8;
             }
@@ -516,11 +452,10 @@ pub(super) fn is_fully_opaque(rgba: &RgbaImage) -> bool {
 /// pipeline (`out = dst * linear_luma`).
 #[must_use]
 pub fn convert_filter_mask_to_alpha(mut rgba: RgbaImage) -> RgbaImage {
-    let lut = &*SRGB_TO_LINEAR;
     for px in rgba.as_mut().as_chunks_mut::<4>().0 {
-        let lum = 0.2126 * lut[px[0] as usize]
-            + 0.7152 * lut[px[1] as usize]
-            + 0.0722 * lut[px[2] as usize];
+        let lum = 0.2126 * srgb_u8_to_linear(px[0])
+            + 0.7152 * srgb_u8_to_linear(px[1])
+            + 0.0722 * srgb_u8_to_linear(px[2]);
         px[0] = 0;
         px[1] = 0;
         px[2] = 0;

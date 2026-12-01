@@ -39,18 +39,9 @@ mod commands;
 mod menus;
 mod overlay;
 
-pub use commands::{
-    FIRETEAM_COMMANDS, FireteamNotice, FireteamPromptKind, FireteamUiState, handle_fireteam_system,
-    parse_fireteam_notice, prompt_text, register_fireteam_system,
-};
-pub use overlay::{
-    FireteamRenderCache, fireteam_hud_scale, fireteam_sprite_z_offset, render_fireteam_system,
-    rows_signature, viewport_to_egui_pos,
-};
-pub use menus::{
-    FIRETEAM_MESSAGES, FT_ADMIN_LIST_MAX, FT_ADMIN_MENU, FT_MSG_MENU, fireteam_admin_menus,
-    fireteam_message_menus,
-};
+pub use commands::FireteamUiState;
+use commands::{handle_fireteam_system, register_fireteam_system};
+use overlay::render_fireteam_system;
 
 /// Compact `fireteam` HUD component rectangle (640x480 virtual; auto-fits active members).
 pub const FIRETEAM_RECT: VRect = VRect::new(10.0, 10.0, 210.0, 76.0);
@@ -121,7 +112,7 @@ pub fn parse_fireteam_cs(
     let Some(mask) = info.get("c") else {
         return FireteamInfo::parse_configstring(slot, raw);
     };
-    let atoi = |k: &str| info.get(k).map(etgold_cgame::objectives::c_atoi);
+    let atoi = |k: &str| info.get(k).map(etgold_cvar::atoi);
     let id = atoi("id")?;
     if id < 0 {
         return None;

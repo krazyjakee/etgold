@@ -91,6 +91,7 @@ impl<T> Feed<T> {
     }
 
     /// Number of items not yet shown.
+    #[cfg(test)]
     #[must_use]
     pub fn waiting_len(&self) -> usize {
         self.waiting.len()

@@ -1,4 +1,5 @@
 use super::*;
+use super::decoder::{REINF_BLUEDELT, REINF_REDDELT, parse_charge_times, parse_reinforcement_seeds};
 
 #[test]
 fn configstring_decoder_handles_players_objectives_votes_and_wolfinfo() {

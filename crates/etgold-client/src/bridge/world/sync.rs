@@ -9,6 +9,7 @@ use etgold_cgame::classes::SkillCategory;
 use etgold_cgame::{CGameModule, CGameRenderEvent, EF_TAGCONNECT, Team as CgTeam};
 use etgold_physics::PERS_TEAM;
 use tracing::debug;
+use etgold_cgame::bg_public::EF_MOUNTEDTANK;
 
 use super::airstrike::AirstrikeFlyout;
 use super::airstrike::airstrike_visual;
@@ -53,7 +54,7 @@ use crate::render::bsp_loader::{LoadedMapAssets, PvsCluster};
 use crate::render::material::ModelMaterialCache;
 use crate::render::model_fade::ModelFade;
 use crate::render::models::Q3ModelAssetParams;
-use crate::render::weapons::{EF_MOUNTEDTANK, EF_NODRAW, WeaponAssetCache};
+use crate::render::weapons::{EF_NODRAW, WeaponAssetCache};
 use crate::render::{CharacterAnimState, CharacterCache, MapVfsResource, et_to_bevy_pos};
 use crate::ui::CvarStore;
 use crate::vfx::arty_flight::ArtyFlights;
