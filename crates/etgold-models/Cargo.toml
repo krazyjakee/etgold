@@ -1,6 +1,6 @@
 [package]
 name = "etgold-models"
-description = "Pure-Rust MD3/MDC/MDM/MDX/MDS character, weapon, skin, and animation parsers for ETGold"
+description = "Pure-Rust MD3/MDC/MDM/MDX/MDS character, weapon, skin, and animation parsers (plus a GLB reader and MD3 writer) for ETGold"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -14,4 +14,7 @@ workspace = true
 [dependencies]
 etgold-vfs.workspace = true
 glam.workspace = true
+# `names` exposes node/material names (tag_* nodes, surface names) to the .glb reader.
+gltf = { workspace = true, features = ["names"] }
 thiserror.workspace = true
+tracing.workspace = true
