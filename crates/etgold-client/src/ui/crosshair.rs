@@ -25,7 +25,8 @@ mod nodes;
 pub use material::{
     CROSSHAIR_FLAG_HAS_CROSS, CROSSHAIR_FLAG_HAS_DOT, CrosshairMaterial, CrosshairUniform,
 };
-use material::{CROSSHAIR_SHADER_HANDLE, CROSSHAIR_SHADER_SOURCE};
+pub(crate) use material::CROSSHAIR_SHADER_HANDLE;
+use material::CROSSHAIR_SHADER_SOURCE;
 use nodes::{
     spawn_crosshair_info_system, update_crosshair_info_system, update_stock_crosshair_system,
 };
@@ -369,18 +370,24 @@ fn rank_path_matches(path: &str, rank: u8) -> bool {
 /// Registers the crosshair cvars, GPU SDF material, and target name / bar / stability components.
 pub struct CrosshairPlugin;
 
+/// Register the embedded `crosshair.wgsl` shader under [`CROSSHAIR_SHADER_HANDLE`].
+pub(crate) fn register_crosshair_shader(app: &mut App) {
+    crate::render::shader_reload::register_embedded_shader(
+        app,
+        &CROSSHAIR_SHADER_HANDLE,
+        "crosshair.wgsl",
+        "embedded://etgold_client/crosshair.wgsl",
+        crate::render::shader_reload::ShaderKind::Wgsl,
+        CROSSHAIR_SHADER_SOURCE,
+    );
+}
+
 impl Plugin for CrosshairPlugin {
     fn build(&self, app: &mut App) {
         if let Some(mut cvars) = app.world_mut().get_resource_mut::<CvarStore>() {
             register_crosshair_cvars(&mut cvars.0);
         }
-        if let Some(mut shaders) = app.world_mut().get_resource_mut::<Assets<Shader>>() {
-            let shader = Shader::from_wgsl(
-                CROSSHAIR_SHADER_SOURCE,
-                "embedded://etgold_client/crosshair.wgsl",
-            );
-            let _ = shaders.insert(&CROSSHAIR_SHADER_HANDLE, shader);
-        }
+        register_crosshair_shader(app);
         // `UiMaterialPlugin` needs the asset server; headless apps without one keep the
         // `bevy_ui` node fallback.
         if app.world().contains_resource::<AssetServer>()

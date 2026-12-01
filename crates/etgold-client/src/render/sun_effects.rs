@@ -52,7 +52,7 @@ use super::visual_lab::{
 };
 
 /// Stable handle of the embedded `sun_effects.wgsl` post-process shader.
-const SUN_EFFECTS_SHADER_HANDLE: Handle<Shader> =
+pub(crate) const SUN_EFFECTS_SHADER_HANDLE: Handle<Shader> =
     uuid_handle!("3f9d2c71-5a4e-4b8f-a1c6-00000000c5e2");
 
 /// Embedded sun effects post-process shader source (WESL).
@@ -265,15 +265,21 @@ fn sync_sun_effects_post_system(
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SunEffectsPlugin;
 
+/// Register the embedded `sun_effects.wgsl` shader under [`SUN_EFFECTS_SHADER_HANDLE`].
+pub(crate) fn register_sun_effects_shader(app: &mut App) {
+    super::shader_reload::register_embedded_shader(
+        app,
+        &SUN_EFFECTS_SHADER_HANDLE,
+        "sun_effects.wgsl",
+        "embedded://etgold_client/sun_effects.wesl",
+        super::shader_reload::ShaderKind::Wesl,
+        SUN_EFFECTS_SHADER_SOURCE,
+    );
+}
+
 impl Plugin for SunEffectsPlugin {
     fn build(&self, app: &mut App) {
-        if let Some(mut shaders) = app.world_mut().get_resource_mut::<Assets<Shader>>() {
-            let shader = Shader::from_wesl(
-                SUN_EFFECTS_SHADER_SOURCE,
-                "embedded://etgold_client/sun_effects.wesl",
-            );
-            let _ = shaders.insert(&SUN_EFFECTS_SHADER_HANDLE, shader);
-        }
+        register_sun_effects_shader(app);
         app.add_plugins((
             ExtractComponentPlugin::<SunEffectsPost>::default(),
             UniformComponentPlugin::<SunEffectsPost>::default(),

@@ -304,15 +304,22 @@ pub fn attach_soft_depth_to_new_effects_system(
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SoftParticleDepthPlugin;
 
+/// Register the embedded `soft_particle_depth.wgsl` shader under
+/// [`SOFT_PARTICLE_DEPTH_SHADER_HANDLE`].
+pub(crate) fn register_soft_particle_depth_shader(app: &mut App) {
+    crate::render::shader_reload::register_embedded_shader(
+        app,
+        &SOFT_PARTICLE_DEPTH_SHADER_HANDLE,
+        "soft_particle_depth.wgsl",
+        "embedded://etgold_client/soft_particle_depth.wesl",
+        crate::render::shader_reload::ShaderKind::Wesl,
+        SOFT_PARTICLE_DEPTH_SHADER_SOURCE,
+    );
+}
+
 impl Plugin for SoftParticleDepthPlugin {
     fn build(&self, app: &mut App) {
-        if let Some(mut shaders) = app.world_mut().get_resource_mut::<Assets<Shader>>() {
-            let shader = Shader::from_wesl(
-                SOFT_PARTICLE_DEPTH_SHADER_SOURCE,
-                "embedded://etgold_client/soft_particle_depth.wesl",
-            );
-            let _ = shaders.insert(&SOFT_PARTICLE_DEPTH_SHADER_HANDLE, shader);
-        }
+        register_soft_particle_depth_shader(app);
         app.init_resource::<SoftParticleDepth>()
             .add_plugins(ExtractComponentPlugin::<SoftParticleDepthSource>::default())
             .add_systems(

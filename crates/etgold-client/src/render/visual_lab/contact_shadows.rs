@@ -46,7 +46,7 @@ use crate::render::presets::RenderSettings;
 use crate::render::sky::SkyPortalCamera;
 
 /// Stable handle of the embedded `contact_shadows.wgsl` post-process shader.
-const CONTACT_SHADOWS_SHADER_HANDLE: Handle<Shader> =
+pub(crate) const CONTACT_SHADOWS_SHADER_HANDLE: Handle<Shader> =
     uuid_handle!("e7601d00-93a1-4b22-8f64-000000001313");
 
 /// Embedded screen-space contact shadows shader source (WESL).
@@ -265,15 +265,21 @@ pub fn sync_contact_shadows_system(
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ContactShadowsPlugin;
 
+/// Register the embedded `contact_shadows.wgsl` shader under [`CONTACT_SHADOWS_SHADER_HANDLE`].
+pub(crate) fn register_contact_shadows_shader(app: &mut App) {
+    crate::render::shader_reload::register_embedded_shader(
+        app,
+        &CONTACT_SHADOWS_SHADER_HANDLE,
+        "contact_shadows.wgsl",
+        "embedded://etgold_client/contact_shadows.wesl",
+        crate::render::shader_reload::ShaderKind::Wesl,
+        CONTACT_SHADOWS_SHADER_SOURCE,
+    );
+}
+
 impl Plugin for ContactShadowsPlugin {
     fn build(&self, app: &mut App) {
-        if let Some(mut shaders) = app.world_mut().get_resource_mut::<Assets<Shader>>() {
-            let shader = Shader::from_wesl(
-                CONTACT_SHADOWS_SHADER_SOURCE,
-                "embedded://etgold_client/contact_shadows.wesl",
-            );
-            let _ = shaders.insert(&CONTACT_SHADOWS_SHADER_HANDLE, shader);
-        }
+        register_contact_shadows_shader(app);
         app.add_plugins((
             ExtractComponentPlugin::<ContactShadowsSettings>::default(),
             UniformComponentPlugin::<ContactShadowsSettings>::default(),

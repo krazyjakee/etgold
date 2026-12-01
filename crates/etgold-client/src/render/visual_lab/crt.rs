@@ -38,7 +38,7 @@ use crate::render::presets::RenderSettings;
 use crate::render::sky::SkyPortalCamera;
 
 /// Stable handle of the embedded `crt_monitor.wgsl` post-process shader.
-const CRT_MONITOR_SHADER_HANDLE: Handle<Shader> =
+pub(crate) const CRT_MONITOR_SHADER_HANDLE: Handle<Shader> =
     uuid_handle!("e7601d00-93a1-4b22-8f64-000000001377");
 
 /// Embedded CRT monitor shader source (WESL).
@@ -131,15 +131,21 @@ pub fn sync_crt_monitor_system(
 #[derive(Debug, Default, Clone, Copy)]
 pub struct CrtMonitorPlugin;
 
+/// Register the embedded `crt_monitor.wgsl` shader under [`CRT_MONITOR_SHADER_HANDLE`].
+pub(crate) fn register_crt_monitor_shader(app: &mut App) {
+    crate::render::shader_reload::register_embedded_shader(
+        app,
+        &CRT_MONITOR_SHADER_HANDLE,
+        "crt_monitor.wgsl",
+        "embedded://etgold_client/crt_monitor.wesl",
+        crate::render::shader_reload::ShaderKind::Wesl,
+        CRT_MONITOR_SHADER_SOURCE,
+    );
+}
+
 impl Plugin for CrtMonitorPlugin {
     fn build(&self, app: &mut App) {
-        if let Some(mut shaders) = app.world_mut().get_resource_mut::<Assets<Shader>>() {
-            let shader = Shader::from_wesl(
-                CRT_MONITOR_SHADER_SOURCE,
-                "embedded://etgold_client/crt_monitor.wesl",
-            );
-            let _ = shaders.insert(&CRT_MONITOR_SHADER_HANDLE, shader);
-        }
+        register_crt_monitor_shader(app);
         app.add_plugins((
             ExtractComponentPlugin::<CrtMonitor>::default(),
             UniformComponentPlugin::<CrtMonitor>::default(),

@@ -11,6 +11,15 @@ readme.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = []
+# Local developer convenience: poll `assets/shaders/*.wgsl` on disk and hot-reload pipelines live
+# without rebuilding or restarting. Off by default; never enable in release or CI builds.
+dev-hot-reload = []
+# Local developer convenience: dynamically link Bevy (`libbevy_dylib`) to speed up incremental
+# dev links. Off by default; never enable in release or CI builds.
+dev-fast-link = ["bevy/dynamic_linking"]
+
 [dependencies]
 bevy.workspace = true
 bevy_egui.workspace = true

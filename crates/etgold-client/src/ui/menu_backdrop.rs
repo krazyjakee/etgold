@@ -326,15 +326,21 @@ impl UiMaterial for EtCloudsMaterial {
 /// Registers the GPU `et_clouds` backdrop material and its embedded shader.
 pub struct MenuBackdropPlugin;
 
+/// Register the embedded `et_clouds.wgsl` shader under [`ET_CLOUDS_SHADER_HANDLE`].
+pub(crate) fn register_et_clouds_shader(app: &mut App) {
+    crate::render::shader_reload::register_embedded_shader(
+        app,
+        &ET_CLOUDS_SHADER_HANDLE,
+        "et_clouds.wgsl",
+        "embedded://etgold_client/et_clouds.wgsl",
+        crate::render::shader_reload::ShaderKind::Wgsl,
+        ET_CLOUDS_SHADER_SOURCE,
+    );
+}
+
 impl Plugin for MenuBackdropPlugin {
     fn build(&self, app: &mut App) {
-        if let Some(mut shaders) = app.world_mut().get_resource_mut::<Assets<Shader>>() {
-            let shader = Shader::from_wgsl(
-                ET_CLOUDS_SHADER_SOURCE,
-                "embedded://etgold_client/et_clouds.wgsl",
-            );
-            let _ = shaders.insert(&ET_CLOUDS_SHADER_HANDLE, shader);
-        }
+        register_et_clouds_shader(app);
         // `UiMaterialPlugin` needs the asset server; headless apps without one keep the static
         // cover-image fallback.
         if app.world().contains_resource::<AssetServer>()

@@ -41,9 +41,9 @@ use hud_nodes::{
 };
 pub use reticle::Reticle;
 use reticle_nodes::{update_gpu_scope_optics_system, update_reticle_system};
+pub(crate) use scope_material::SCOPE_RETICLE_SHADER_HANDLE;
 use scope_material::{
-    RETICLE_BINOC, RETICLE_SCOPE, SCOPE_RETICLE_SHADER_HANDLE, SCOPE_RETICLE_SHADER_SOURCE,
-    ScopeReticleMaterial,
+    RETICLE_BINOC, RETICLE_SCOPE, SCOPE_RETICLE_SHADER_SOURCE, ScopeReticleMaterial,
 };
 
 const TEAM_AXIS: i32 = 1;
@@ -207,18 +207,24 @@ fn abs_node() -> Node {
 /// Context overlays plugin.
 pub struct ContextOverlaysPlugin;
 
+/// Register the embedded `scope_reticle.wgsl` shader under [`SCOPE_RETICLE_SHADER_HANDLE`].
+pub(crate) fn register_scope_reticle_shader(app: &mut App) {
+    crate::render::shader_reload::register_embedded_shader(
+        app,
+        &SCOPE_RETICLE_SHADER_HANDLE,
+        "scope_reticle.wgsl",
+        "embedded://etgold_client/scope_reticle.wgsl",
+        crate::render::shader_reload::ShaderKind::Wgsl,
+        SCOPE_RETICLE_SHADER_SOURCE,
+    );
+}
+
 impl Plugin for ContextOverlaysPlugin {
     fn build(&self, app: &mut App) {
         if let Some(mut cvars) = app.world_mut().get_resource_mut::<CvarStore>() {
             register_overlay_cvars(&mut cvars.0);
         }
-        if let Some(mut shaders) = app.world_mut().get_resource_mut::<Assets<Shader>>() {
-            let shader = Shader::from_wgsl(
-                SCOPE_RETICLE_SHADER_SOURCE,
-                "embedded://etgold_client/scope_reticle.wgsl",
-            );
-            let _ = shaders.insert(&SCOPE_RETICLE_SHADER_HANDLE, shader);
-        }
+        register_scope_reticle_shader(app);
         // `UiMaterialPlugin` needs the asset server; headless apps keep the classic quad fallback.
         if app.world().contains_resource::<AssetServer>()
             && !app.is_plugin_added::<UiMaterialPlugin<ScopeReticleMaterial>>()
