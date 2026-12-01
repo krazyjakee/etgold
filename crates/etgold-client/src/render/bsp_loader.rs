@@ -4280,7 +4280,8 @@ impl MapLoadState {
     }
 
     /// Early global-fog hint published once the background task parses the BSP: `None` while
-    /// still parsing, `Some(true)` when the map enables `DistanceFog`, `Some(false)` otherwise.
+    /// still parsing, `Some(true)` when the map's camera carries `DistanceFog` (global fog, or an
+    /// inert fog kept on maps with liquids), `Some(false)` otherwise.
     #[must_use]
     pub fn loading_map_has_fog(&self) -> Option<bool> {
         match self.fog_hint.load(Ordering::Acquire) {
@@ -4646,9 +4647,11 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
 
     // Publish global distance-fog presence immediately (~15 ms in) so canonical pipeline warmup
     // compiles with the exact `DISTANCE_FOG` state this map needs (e.g. off on `fueldump`, on on
-    // `oasis` / `radar` / `goldrush` / `battery`).
+    // `oasis` / `radar` / `goldrush` / `battery`). Maps with liquids count as fogged: their
+    // camera keeps an inert fog so diving underwater never recompiles the world's pipelines.
     let has_global_fog = super::fog::map_fog_sources(&bsp, &shaders).0.is_some();
-    fog_hint.store(if has_global_fog { 2 } else { 1 }, Ordering::Release);
+    let needs_fog_pipeline = has_global_fog || super::fog::map_has_liquid(&bsp);
+    fog_hint.store(if needs_fog_pipeline { 2 } else { 1 }, Ordering::Release);
 
     // Map weather (`worldspawn` "atmosphere", e.g. radar `T=RAIN,...`) and the roof-clipping
     // ceiling map used by the rain / snow particles in `vfx::weather`.

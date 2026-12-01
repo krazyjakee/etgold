@@ -2637,9 +2637,13 @@ pub fn spawn_rain_splashes_system(
 
 /// Synchronizes [`MapFogSettings`] to world [`Camera3d`] entities when fog configuration changes,
 /// leaving [`SkyPortalCamera`] and [`MultiviewCamera`] (including UI preview cameras) untouched.
+///
+/// On maps with liquids the cameras keep an inert fog instead of losing [`DistanceFog`] while no
+/// fog applies, so diving underwater reuses the pipelines warmed behind the loading screen.
 pub fn sync_map_fog_to_cameras(
     mut commands: Commands,
     fog_settings: Res<MapFogSettings>,
+    fog_state: Option<Res<crate::render::fog::GlobalFogState>>,
     cameras: Query<
         Entity,
         (
@@ -2648,13 +2652,20 @@ pub fn sync_map_fog_to_cameras(
             Without<crate::render::multiview::MultiviewCamera>,
         ),
     >,
+    mut last_keep_fog_pipeline: Local<bool>,
 ) {
-    if !fog_settings.is_changed() {
+    let keep_fog_pipeline = fog_state.as_deref().is_some_and(|f| f.has_liquid);
+    if !fog_settings.is_changed() && keep_fog_pipeline == *last_keep_fog_pipeline {
         return;
     }
+    *last_keep_fog_pipeline = keep_fog_pipeline;
     for camera in &cameras {
         if let Some(ref fog) = fog_settings.fog {
             commands.entity(camera).insert(fog.clone());
+        } else if keep_fog_pipeline {
+            commands
+                .entity(camera)
+                .insert(crate::render::fog::inert_distance_fog());
         } else {
             commands.entity(camera).remove::<DistanceFog>();
         }
@@ -2914,6 +2925,50 @@ mod tests {
             .get::<DistanceFog>(portal_cam)
             .expect("sky portal fog must survive MapFogSettings clear");
         assert_eq!(portal_still.color, portal_fog.color);
+    }
+
+    #[test]
+    fn liquid_maps_keep_an_inert_fog_so_diving_never_recompiles_pipelines() {
+        let mut app = App::new();
+        app.init_resource::<MapFogSettings>()
+            .insert_resource(crate::render::fog::GlobalFogState {
+                has_liquid: true,
+                ..Default::default()
+            })
+            .add_systems(Update, sync_map_fog_to_cameras);
+        let cam = app.world_mut().spawn(Camera3d::default()).id();
+
+        // A fogless map with water: the camera carries the inert fog before anyone dives.
+        app.update();
+        let inert = app
+            .world()
+            .get::<DistanceFog>(cam)
+            .expect("inert fog on a liquid map");
+        assert_eq!(inert.color.alpha(), 0.0);
+
+        // Underwater fog replaces it; surfacing restores the inert fog instead of removing it.
+        app.world_mut().resource_mut::<MapFogSettings>().fog = Some(DistanceFog {
+            color: Color::srgb(0.06, 0.16, 0.21),
+            ..default()
+        });
+        app.update();
+        assert_eq!(
+            app.world().get::<DistanceFog>(cam).unwrap().color,
+            Color::srgb(0.06, 0.16, 0.21)
+        );
+        app.world_mut().resource_mut::<MapFogSettings>().fog = None;
+        app.update();
+        assert_eq!(
+            app.world().get::<DistanceFog>(cam).unwrap().color.alpha(),
+            0.0
+        );
+
+        // Switching to a map without liquids drops the fog pipeline again.
+        app.world_mut()
+            .resource_mut::<crate::render::fog::GlobalFogState>()
+            .has_liquid = false;
+        app.update();
+        assert!(app.world().get::<DistanceFog>(cam).is_none());
     }
 
     #[test]
