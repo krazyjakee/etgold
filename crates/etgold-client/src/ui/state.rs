@@ -109,6 +109,8 @@ impl Default for CvarStore {
         let _ = reg.register("r_antialiasing", "fxaa", CvarFlags::ARCHIVE);
         let _ = reg.register_i32("r_waterQuality", 2, CvarFlags::ARCHIVE);
         let _ = reg.register_i32("r_particleQuality", 3, CvarFlags::ARCHIVE);
+        // #36 optional etgold-only `.glb` overrides beside `.md3`/`.mdc` static props.
+        let _ = reg.register("cl_modelOverrides", "1", CvarFlags::ARCHIVE);
 
         // Audio buses
         let _ = reg.register_f32("s_masterVolume", 0.85, CvarFlags::ARCHIVE);

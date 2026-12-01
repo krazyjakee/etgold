@@ -13,7 +13,7 @@ use bevy::prelude::*;
 use etgold_bsp::{BspEntity, BspMap};
 use etgold_models::lod::DEFAULT_LOD_SCALE;
 use etgold_models::{Md3LodSet, angles_to_axis, compute_lod_at_depth};
-use tracing::{debug, warn};
+use tracing::debug;
 
 use super::bsp_loader::{LoadedMapAssets, MapVfsResource, PvsCluster, all_scene_layers};
 use super::coords::et_to_bevy_pos;
@@ -25,8 +25,9 @@ use super::lighting::{
 use super::material::{LightgridVariantKey, ModelMaterialCache, Q3EnhancedMaterial};
 use super::missing_model::{MARKER_WIDTH, spawn_missing_model_marker};
 use super::models::{
-    ModelMaterial, Q3ModelAssetCtx, Q3ModelAssetParams, et_axis_to_bevy_rotation, et_scale_to_bevy,
-    md3_parts_q3, tag_model_deform_entity,
+    ModelMaterial, Q3ModelAssetCtx, Q3ModelAssetParams, ResolvedStaticModel,
+    ensure_valid_mesh_tangents, et_axis_to_bevy_rotation, et_scale_to_bevy,
+    load_static_model_parts, tag_model_deform_entity,
 };
 use super::sky::SkyPortalCamera;
 
@@ -258,59 +259,45 @@ pub struct MiscGameModel {
     pub model: String,
 }
 
-/// Shared per-path LOD parts (built once per map).
-type LodParts = Arc<(Vec<Vec<(Handle<Mesh>, ModelMaterial)>>, Arc<Md3LodSet>)>;
-
-/// LOD parts of a loaded model. Always `Some`: a model that loaded but has no drawable surface
-/// (every surface `nodraw`) spawns nothing, while `None` from [`load_lod_parts_with_skin`] means
-/// the model itself failed to load and gets the "ERROR" marker (#27).
-fn build_lod_parts(
-    set: Arc<Md3LodSet>,
-    skin: Option<&etgold_models::SkinMapping>,
-    ctx: &mut Q3ModelAssetCtx<'_>,
-) -> Option<LodParts> {
-    let mut parts: Vec<_> = set
-        .lods
-        .iter()
-        .map(|m| md3_parts_q3(m, 0, skin, ctx))
-        .collect();
-    // A LOD without drawable surfaces would make the model vanish at that distance.
-    if let Some(empty) = parts.iter().skip(1).position(Vec::is_empty) {
-        parts.truncate(empty + 1);
-    }
-    Some(Arc::new((parts, set)))
-}
+/// Shared per-path static model parts (built once per map, `.md3`/`.mdc` or `.glb` override).
+type LodParts = Arc<ResolvedStaticModel>;
 
 fn load_lod_parts_with_skin(
     path: &str,
+    prefetched: Option<Arc<Md3LodSet>>,
     skin_path: Option<&str>,
+    model_overrides: bool,
     ctx: &mut Q3ModelAssetCtx<'_>,
 ) -> Option<LodParts> {
     let vfs = ctx.vfs?;
-    let set = Md3LodSet::load_from_vfs(vfs, path)
-        .map_err(|err| warn!(path, %err, "failed to load map model"))
-        .ok()?;
     let skin = skin_path
         .and_then(|sp| vfs.read_string(sp).ok())
         .and_then(|txt| etgold_models::SkinMapping::parse(&txt).ok());
-    build_lod_parts(Arc::new(set), skin.as_ref(), ctx)
+    load_static_model_parts(path, prefetched, skin.as_ref(), None, model_overrides, ctx)
+        .map(Arc::new)
 }
 
 /// [`LodParts`] of `path` + optional `.skin`, loaded once per map into `cache`.
 fn cached_lod_parts(
     cache: &mut HashMap<String, Option<LodParts>>,
+    prefetched: &HashMap<String, Arc<Md3LodSet>>,
     path: &str,
     skin_path: Option<&str>,
+    model_overrides: bool,
     ctx: &mut Q3ModelAssetCtx<'_>,
 ) -> Option<LodParts> {
-    let mut key = path.to_ascii_lowercase();
+    let lower = path.to_ascii_lowercase();
+    let mut key = lower.clone();
     if let Some(skin) = skin_path {
         key.push('#');
         key.push_str(&skin.to_ascii_lowercase());
     }
     cache
         .entry(key)
-        .or_insert_with(|| load_lod_parts_with_skin(path, skin_path, ctx))
+        .or_insert_with(|| {
+            let pre = prefetched.get(&lower).cloned();
+            load_lod_parts_with_skin(path, pre, skin_path, model_overrides, ctx)
+        })
         .clone()
 }
 
@@ -374,7 +361,7 @@ fn spawn_md3_lod_model(
         .id();
     match parts {
         Some(parts) => {
-            let (lod_parts, set) = &*parts;
+            let lod_parts = &parts.lods;
             let has_multiple_lods = lod_parts.len() > 1;
             let mut levels = Vec::with_capacity(if has_multiple_lods {
                 lod_parts.len()
@@ -444,7 +431,7 @@ fn spawn_md3_lod_model(
             if levels.len() >= 2 {
                 commands.entity(root).insert(ModelLods {
                     levels,
-                    radius: set.radius(0, scale),
+                    radius: parts.radius(scale),
                     active: 0,
                 });
             }
@@ -513,11 +500,27 @@ fn is_static_batchable_material(
     matches!(alpha, Some(AlphaMode::Opaque | AlphaMode::Mask(_)))
 }
 
-/// Merges `>= 2` static MD3/MDC surface instances into a single GPU-only Bevy [`Mesh`], baking
+fn material_has_normal_map(
+    mat: &ModelMaterial,
+    std_mats: &Assets<StandardMaterial>,
+    q3_mats: &Assets<Q3EnhancedMaterial>,
+) -> bool {
+    match mat {
+        ModelMaterial::Standard(h) => std_mats
+            .get(h)
+            .is_some_and(|m| m.normal_map_texture.is_some()),
+        ModelMaterial::Enhanced(h) => q3_mats
+            .get(h)
+            .is_some_and(|m| m.base.normal_map_texture.is_some()),
+    }
+}
+
+/// Merges `>= 2` static MD3/MDC/GLB surface instances into a single GPU-only Bevy [`Mesh`], baking
 /// each instance's world [`Transform`] into positions and normals.
 fn merge_static_gamemodel_meshes(
     entries: &[StaticGameModelSurface],
     meshes: &Assets<Mesh>,
+    needs_tangents: bool,
 ) -> Option<(Mesh, PvsCluster)> {
     let mut positions: Vec<[f32; 3]> = Vec::new();
     let mut normals: Vec<[f32; 3]> = Vec::new();
@@ -601,6 +604,9 @@ fn merge_static_gamemodel_meshes(
     } else {
         mesh.insert_indices(Indices::U32(indices));
     }
+    if needs_tangents {
+        ensure_valid_mesh_tangents(&mut mesh);
+    }
     Some((
         mesh,
         PvsCluster::from_clusters(clusters.into_iter().collect()),
@@ -647,14 +653,18 @@ impl OfflinePreviewParams<'_, '_> {
 /// [`OfflineScriptedPreviewConfig`] is enabled, also spawns initial-state previews of
 /// server-managed BSP props tagged with [`OfflineScriptedPreview`]. Any live session or demo
 /// immediately despawns those previews so snapshots never duplicate them.
+#[allow(clippy::too_many_arguments)]
 pub fn spawn_misc_gamemodels_system(
     mut commands: Commands,
     loaded_map: Res<LoadedMapAssets>,
     vfs_res: Option<Res<MapVfsResource>>,
+    render_cvars: Option<Res<RenderCvarState>>,
     mut assets: Q3ModelAssetParams,
     mut material_cache: ResMut<ModelMaterialCache>,
     offline_preview: OfflinePreviewParams<'_, '_>,
+    existing_gamemodels: Query<Entity, With<MiscGameModel>>,
     mut last_bsp: Local<Option<usize>>,
+    mut last_model_overrides: Local<Option<bool>>,
 ) {
     let allow_offline_preview = offline_preview.should_spawn();
     if !allow_offline_preview {
@@ -662,17 +672,28 @@ pub fn spawn_misc_gamemodels_system(
             commands.entity(entity).despawn();
         }
     }
-    if !loaded_map.is_changed() {
+    let model_overrides = render_cvars.as_deref().is_none_or(|c| c.model_overrides);
+    let overrides_changed = *last_model_overrides != Some(model_overrides);
+    if !loaded_map.is_changed() && !overrides_changed {
         return;
     }
     let Some(bsp) = loaded_map.bsp.as_ref() else {
+        *last_bsp = None;
+        *last_model_overrides = Some(model_overrides);
         return;
     };
     let ptr = Arc::as_ptr(bsp) as usize;
-    if *last_bsp == Some(ptr) {
+    let bsp_changed = *last_bsp != Some(ptr);
+    if !bsp_changed && !overrides_changed {
         return;
     }
+    if !bsp_changed && overrides_changed {
+        for entity in &existing_gamemodels {
+            commands.entity(entity).despawn();
+        }
+    }
     *last_bsp = Some(ptr);
+    *last_model_overrides = Some(model_overrides);
 
     let spawns = extract_misc_gamemodels(bsp);
     let preview_spawns = if allow_offline_preview {
@@ -687,16 +708,8 @@ pub fn spawn_misc_gamemodels_system(
         return;
     }
     let mut ctx = assets.ctx(vfs_res.as_deref(), Some(&mut material_cache));
-    let mut cache: HashMap<String, Option<LodParts>> = loaded_map
-        .prefetched_gamemodels
-        .iter()
-        .map(|(lower, set)| {
-            (
-                lower.clone(),
-                build_lod_parts(Arc::clone(set), None, &mut ctx),
-            )
-        })
-        .collect();
+    let mut cache: HashMap<String, Option<LodParts>> =
+        HashMap::with_capacity(loaded_map.prefetched_gamemodels.len());
     let use_directional = !bsp.light_grid.is_empty();
 
     const STATIC_GM_CELL_SIZE: f32 = 4096.0;
@@ -711,14 +724,21 @@ pub fn spawn_misc_gamemodels_system(
         let transform = et_model_transform(spawn.origin, spawn.angles, spawn.scale);
         let light = GameModelLight::sample(bsp, spawn.origin);
         let cluster = bsp.point_cluster(spawn.origin);
-        let parts = cached_lod_parts(&mut cache, &spawn.model, spawn.skin.as_deref(), &mut ctx);
+        let parts = cached_lod_parts(
+            &mut cache,
+            &loaded_map.prefetched_gamemodels,
+            &spawn.model,
+            spawn.skin.as_deref(),
+            model_overrides,
+            &mut ctx,
+        );
 
         // Single-LOD models with only static opaque/masked non-deformed surfaces can merge
         // across repeated map placements sharing the same quantized lightgrid material.
         if let Some(parts) = parts.as_ref()
-            && parts.0.len() == 1
+            && parts.lods.len() == 1
         {
-            let surfaces = &parts.0[0];
+            let surfaces = &parts.lods[0];
             let all_batchable = !surfaces.is_empty()
                 && surfaces.iter().all(|(mesh, template)| {
                     !ctx.material_animations
@@ -792,9 +812,11 @@ pub fn spawn_misc_gamemodels_system(
     }
 
     for (_key, bucket) in static_buckets {
+        let needs_tangents =
+            material_has_normal_map(&bucket.material, ctx.materials, ctx.q3_materials);
         if bucket.entries.len() >= 2
             && let Some((merged_mesh, pvs)) =
-                merge_static_gamemodel_meshes(&bucket.entries, ctx.meshes)
+                merge_static_gamemodel_meshes(&bucket.entries, ctx.meshes, needs_tangents)
         {
             let count = bucket.entries.len();
             let model_label = bucket.entries[0].model_path.clone();
@@ -860,7 +882,14 @@ pub fn spawn_misc_gamemodels_system(
 
     let mut offline_previews = 0usize;
     for spawn in &preview_spawns {
-        let parts = cached_lod_parts(&mut cache, &spawn.model, spawn.skin.as_deref(), &mut ctx);
+        let parts = cached_lod_parts(
+            &mut cache,
+            &loaded_map.prefetched_gamemodels,
+            &spawn.model,
+            spawn.skin.as_deref(),
+            model_overrides,
+            &mut ctx,
+        );
         // Optional offline previews degrade silently when a model is absent from the VFS rather
         // than placing magenta placeholder cubes in the scene.
         if parts.is_none() {

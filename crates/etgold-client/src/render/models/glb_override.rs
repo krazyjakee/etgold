@@ -1,0 +1,384 @@
+//! Optional etgold-only `.glb` visual overrides beside `.md3`/`.mdc` static props (#36).
+//!
+//! When `cl_modelOverrides` is enabled (`1`, default), a sibling `foo.glb` in an active VFS layer
+//! at the same or higher search priority than the resolved `foo.md3`/`foo.mdc` (respecting
+//! `sv_pure 1`) replaces the rendered mesh and PBR materials of single-frame static props while
+//! leaving ET:Legacy / 2.60b clients on the `.md3`/`.mdc`.
+//!
+//! - **Presentation only:** physics, bounding radii, and gameplay tags still come from the
+//!   `.md3`/`.mdc` whenever one exists.
+//! - **Static props only:** multi-frame animated `.md3`/`.mdc` models (`frames.len() > 1`) and
+//!   skeletal characters (`.mdm`/`.mdx`/`.mds`) are never overridden.
+//! - **Materials, `.skin`, `customShader`, and `remapShader`:**
+//!   - glTF PBR materials (`baseColor`, `metallicRoughness`, `normal`, `occlusion`, `emissive`,
+//!     `alphaMode`, `doubleSided`) are wrapped in [`plain_q3_material`] so they participate in
+//!     BSP directional lightgrid lighting, global fog, and Classic SDR grading.
+//!   - `.skin` entries whose surface name matches a primitive's glTF material, mesh, or node name
+//!     (in that order) route through [`model_material_q3`] (including `nodraw` hiding).
+//!   - `customShader` overrides (e.g. `textures/sfx/construction`) replace surface materials.
+//!   - Named glTF materials register their name with
+//!     [`crate::render::material::ModelMaterialCache::register_q3_remap_source`] so `remapShader`
+//!     commands targeting that shader name swap the GLB surface cleanly.
+//!   - Q3 multi-stage `.shader` effects (`tcMod`, `rgbGen`, `animMap`, `deformVertexes`) do not
+//!     apply to GLB-native PBR materials unless overridden via `.skin`, `customShader`, or
+//!     `remapShader`.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use bevy::asset::RenderAssetUsages;
+use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::prelude::*;
+use bevy::render::render_resource::Face;
+use etgold_models::{
+    GlbAlphaMode, GlbLimits, GlbMaterial, GlbPrimitive, GlbScene, GlbTextureRef, Md3LodSet,
+    SkinMapping, radius_from_bounds,
+};
+use tracing::{debug, warn};
+
+use super::{
+    ModelMaterial, Q3ModelAssetCtx, ensure_valid_mesh_tangents, md3_parts_q3_or_custom,
+    model_material_q3,
+};
+use crate::render::bsp_loader::decode_rgba;
+use crate::render::coords::{et_to_bevy_normal, et_to_bevy_pos};
+use crate::render::material::plain_q3_material;
+
+/// Resolved static prop parts (either an `.md3`/`.mdc` LOD chain or a single-LOD `.glb`
+/// presentation override).
+pub struct ResolvedStaticModel {
+    /// Drawable parts per LOD (`lods[0]` = full detail). A `.glb` override produces one LOD.
+    pub lods: Vec<Vec<(Handle<Mesh>, ModelMaterial)>>,
+    /// Underlying `.md3`/`.mdc` LOD set when present (authoritative source of bounds/radii).
+    pub md3_set: Option<Arc<Md3LodSet>>,
+    /// Fallback `(mins, maxs)` bounds in ET Z-up space when no `.md3`/`.mdc` exists (GLB-only).
+    pub fallback_bounds: Option<(glam::Vec3, glam::Vec3)>,
+    /// `true` when the rendered geometry came from a `.glb` override rather than `.md3`/`.mdc`.
+    pub used_glb_override: bool,
+}
+
+impl ResolvedStaticModel {
+    /// Frame-0 bounding radius scaled by `scale` (`R_ComputeLOD`), preferring the `.md3`/`.mdc`
+    /// bounds whenever one exists.
+    #[must_use]
+    pub fn radius(&self, scale: glam::Vec3) -> f32 {
+        if let Some(set) = self.md3_set.as_ref() {
+            return set.radius(0, scale);
+        }
+        self.fallback_bounds
+            .map_or(0.0, |(lo, hi)| radius_from_bounds(lo * scale, hi * scale))
+    }
+}
+
+/// Converts a single id Tech 3 Z-up [`GlbPrimitive`] (already transformed by
+/// [`GlbScene::convert_to_id_tech_axes`]) into a Bevy Y-up [`Mesh`].
+///
+/// Unlike `.md3`/`.mdc` models (which are clockwise), glTF triangles are already counter-clockwise,
+/// and both `gltf_to_id_tech` and [`et_to_bevy_pos`] have determinant `+1`, so indices are kept in
+/// their original winding order.
+#[must_use]
+pub fn glb_primitive_to_bevy_mesh(prim: &GlbPrimitive) -> Mesh {
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+    );
+
+    let positions: Vec<[f32; 3]> = prim
+        .positions
+        .iter()
+        .map(|&p| et_to_bevy_pos(p).to_array())
+        .collect();
+    let normals: Vec<[f32; 3]> = prim
+        .normals
+        .iter()
+        .map(|&n| et_to_bevy_normal(n).to_array())
+        .collect();
+    let uvs: Vec<[f32; 2]> = prim.uvs.iter().map(|&uv| [uv.x, uv.y]).collect();
+    let colors = vec![[1.0_f32; 4]; positions.len()];
+
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    // Unified `VERTEX_COLORS` attribute shares `q3_enhanced.wgsl` pipelines with world batches.
+    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
+    mesh.insert_indices(Indices::U32(prim.indices.clone()));
+    ensure_valid_mesh_tangents(&mut mesh);
+    mesh
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum GlbTextureRole {
+    BaseColor,
+    MetallicRoughness,
+    Normal,
+    Occlusion,
+    Emissive,
+}
+
+fn mime_path_hint(mime_type: &str) -> &'static str {
+    let lower = mime_type.trim();
+    if lower.eq_ignore_ascii_case("image/png") {
+        "embedded.png"
+    } else if lower.eq_ignore_ascii_case("image/jpeg") || lower.eq_ignore_ascii_case("image/jpg") {
+        "embedded.jpg"
+    } else if lower.eq_ignore_ascii_case("image/webp") {
+        "embedded.webp"
+    } else {
+        "embedded"
+    }
+}
+
+fn decode_glb_texture(
+    scene: &GlbScene,
+    tex_ref: Option<GlbTextureRef>,
+    role: GlbTextureRole,
+    decoded: &mut HashMap<(usize, GlbTextureRole), Option<Handle<Image>>>,
+    ctx: &mut Q3ModelAssetCtx<'_>,
+) -> Option<Handle<Image>> {
+    let tex = tex_ref?;
+    if let Some(cached) = decoded.get(&(tex.image, role)) {
+        return cached.clone();
+    }
+    let image = scene.images.get(tex.image)?;
+    let hint = mime_path_hint(&image.mime_type);
+    let handle = match decode_rgba(&image.bytes, hint) {
+        Some(rgba) => {
+            let h = match role {
+                GlbTextureRole::BaseColor | GlbTextureRole::Emissive => {
+                    ctx.textures.upload_srgb_rgba(ctx.images, rgba)
+                }
+                GlbTextureRole::MetallicRoughness | GlbTextureRole::Occlusion => {
+                    ctx.textures.upload_linear_orm_rgba(ctx.images, rgba)
+                }
+                GlbTextureRole::Normal => ctx.textures.upload_normal_rgba(ctx.images, rgba),
+            };
+            Some(h)
+        }
+        None => {
+            warn!(
+                image = tex.image,
+                mime = %image.mime_type,
+                "failed to decode embedded .glb texture; skipping texture slot"
+            );
+            None
+        }
+    };
+    decoded.insert((tex.image, role), handle.clone());
+    handle
+}
+
+fn resolve_glb_skin_shader<'a>(
+    prim: &GlbPrimitive,
+    mat: Option<&GlbMaterial>,
+    skin: &'a SkinMapping,
+) -> Option<&'a str> {
+    [
+        mat.and_then(|m| m.name.as_deref()),
+        prim.mesh_name.as_deref(),
+        prim.node_name.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .find_map(|name| skin.get(name))
+}
+
+fn build_glb_pbr_material(
+    scene: &GlbScene,
+    mat: &GlbMaterial,
+    decoded: &mut HashMap<(usize, GlbTextureRole), Option<Handle<Image>>>,
+    ctx: &mut Q3ModelAssetCtx<'_>,
+) -> ModelMaterial {
+    let base_color_texture = decode_glb_texture(
+        scene,
+        mat.base_color_texture,
+        GlbTextureRole::BaseColor,
+        decoded,
+        ctx,
+    );
+    let metallic_roughness_texture = decode_glb_texture(
+        scene,
+        mat.metallic_roughness_texture,
+        GlbTextureRole::MetallicRoughness,
+        decoded,
+        ctx,
+    );
+    let normal_map_texture = decode_glb_texture(
+        scene,
+        mat.normal_texture,
+        GlbTextureRole::Normal,
+        decoded,
+        ctx,
+    );
+    let occlusion_texture = decode_glb_texture(
+        scene,
+        mat.occlusion_texture,
+        GlbTextureRole::Occlusion,
+        decoded,
+        ctx,
+    );
+    let emissive_texture = decode_glb_texture(
+        scene,
+        mat.emissive_texture,
+        GlbTextureRole::Emissive,
+        decoded,
+        ctx,
+    );
+
+    let [r, g, b, a] = mat.base_color_factor;
+    let [er, eg, eb] = mat.emissive_factor;
+    let alpha_mode = match mat.alpha_mode {
+        GlbAlphaMode::Opaque => AlphaMode::Opaque,
+        GlbAlphaMode::Mask => AlphaMode::Mask(mat.alpha_cutoff),
+        GlbAlphaMode::Blend => AlphaMode::Blend,
+    };
+    let cull_mode = if mat.double_sided {
+        None
+    } else {
+        Some(Face::Back)
+    };
+
+    let std_mat = StandardMaterial {
+        base_color: Color::linear_rgba(r, g, b, a),
+        base_color_texture,
+        metallic: mat.metallic_factor,
+        perceptual_roughness: mat.roughness_factor,
+        metallic_roughness_texture,
+        normal_map_texture,
+        occlusion_texture,
+        emissive: LinearRgba::rgb(er, eg, eb),
+        emissive_texture,
+        alpha_mode,
+        double_sided: mat.double_sided,
+        cull_mode,
+        ..default()
+    };
+    let handle = ctx
+        .q3_materials
+        .add(plain_q3_material(std_mat, ctx.settings));
+    if let Some(name) = mat.name.as_deref().map(str::trim).filter(|n| !n.is_empty())
+        && let Some(cache) = ctx.material_cache.as_deref_mut()
+    {
+        cache.register_q3_remap_source(name, handle.clone());
+    }
+    ModelMaterial::Enhanced(handle)
+}
+
+/// Builds Bevy meshes and [`ModelMaterial`]s for every drawable primitive of an id Tech 3 Z-up
+/// [`GlbScene`], honouring optional `.skin` and `customShader` overrides.
+pub fn glb_parts_q3(
+    scene: &GlbScene,
+    skin: Option<&SkinMapping>,
+    custom_shader: Option<&str>,
+    ctx: &mut Q3ModelAssetCtx<'_>,
+) -> Vec<(Handle<Mesh>, ModelMaterial)> {
+    let custom_mat = custom_shader.and_then(|shader| model_material_q3(ctx, shader));
+    let default_mat = GlbMaterial::default();
+    let mut decoded_images: HashMap<(usize, GlbTextureRole), Option<Handle<Image>>> =
+        HashMap::new();
+    let mut built_materials: HashMap<Option<usize>, ModelMaterial> = HashMap::new();
+    let mut parts = Vec::with_capacity(scene.primitives.len());
+
+    for prim in &scene.primitives {
+        let glb_mat = prim.material.and_then(|idx| scene.materials.get(idx));
+        let skin_override = skin.and_then(|s| resolve_glb_skin_shader(prim, glb_mat, s));
+
+        let material = if let Some(override_shader) = skin_override {
+            // Honour `nodraw` skin entries even when a custom shader is active.
+            let Some(skin_mat) = model_material_q3(ctx, override_shader) else {
+                continue;
+            };
+            custom_mat.clone().unwrap_or(skin_mat)
+        } else if let Some(ref custom) = custom_mat {
+            custom.clone()
+        } else if let Some(existing) = built_materials.get(&prim.material) {
+            existing.clone()
+        } else {
+            let mat = glb_mat.unwrap_or(&default_mat);
+            let built = build_glb_pbr_material(scene, mat, &mut decoded_images, ctx);
+            built_materials.insert(prim.material, built.clone());
+            built
+        };
+
+        let mesh = ctx.meshes.add(glb_primitive_to_bevy_mesh(prim));
+        parts.push((mesh, material));
+    }
+    parts
+}
+
+/// Loads a static prop model (`path`) with optional priority-aware `.glb` override (#36) and
+/// graceful fallback chain:
+///
+/// 1. If `model_overrides` is `true` and the model is not a multi-frame animated `.md3`/`.mdc`,
+///    try a sibling `.glb` at the same or higher VFS search priority (respecting `sv_pure 1`).
+/// 2. If the `.glb` is absent, shadowed by a higher-priority `.md3`/`.mdc`, or fails to parse
+///    (logged via `tracing::warn!`), fall back to the `.md3`/`.mdc` LOD chain.
+/// 3. If neither succeeds, return `None` so callers draw the "ERROR" marker (#27).
+pub fn load_static_model_parts(
+    path: &str,
+    prefetched_md3: Option<Arc<Md3LodSet>>,
+    skin: Option<&SkinMapping>,
+    custom_shader: Option<&str>,
+    model_overrides: bool,
+    ctx: &mut Q3ModelAssetCtx<'_>,
+) -> Option<ResolvedStaticModel> {
+    let vfs = ctx.vfs?;
+    let md3_res = match prefetched_md3 {
+        Some(set) => Ok(set),
+        None => Md3LodSet::load_from_vfs(vfs, path).map(Arc::new),
+    };
+    let md3_is_animated = md3_res
+        .as_ref()
+        .is_ok_and(|set| set.lods.first().is_some_and(|m| m.frames.len() > 1));
+
+    if model_overrides && !md3_is_animated {
+        match GlbScene::load_override_from_vfs(vfs, path, &GlbLimits::runtime_prop()) {
+            Ok(Some(scene)) => {
+                let parts = glb_parts_q3(&scene, skin, custom_shader, ctx);
+                let md3_set = md3_res.ok();
+                let fallback_bounds = md3_set.is_none().then(|| scene.bounds()).flatten();
+                return Some(ResolvedStaticModel {
+                    lods: vec![parts],
+                    md3_set,
+                    fallback_bounds,
+                    used_glb_override: true,
+                });
+            }
+            Ok(None) => {}
+            Err(err) => {
+                warn!(
+                    path,
+                    %err,
+                    "failed to load .glb model override; falling back to .md3/.mdc"
+                );
+            }
+        }
+    } else if model_overrides && md3_is_animated {
+        debug!(
+            path,
+            "skipping .glb override for multi-frame animated .md3/.mdc"
+        );
+    }
+
+    let set = match md3_res {
+        Ok(set) => set,
+        Err(err) => {
+            warn!(path, %err, "failed to load static model");
+            return None;
+        }
+    };
+    let mut lods: Vec<_> = set
+        .lods
+        .iter()
+        .map(|model| md3_parts_q3_or_custom(model, 0, skin, custom_shader, ctx))
+        .collect();
+    // A LOD without drawable surfaces would make the model vanish at that distance.
+    if let Some(empty) = lods.iter().skip(1).position(Vec::is_empty) {
+        lods.truncate(empty + 1);
+    }
+    Some(ResolvedStaticModel {
+        lods,
+        md3_set: Some(set),
+        fallback_bounds: None,
+        used_glb_override: false,
+    })
+}

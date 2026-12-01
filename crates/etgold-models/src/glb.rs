@@ -21,11 +21,18 @@
 
 use std::collections::HashMap;
 
+use etgold_vfs::Vfs;
 use glam::{Mat3, Mat4, Vec2, Vec3};
+
+use crate::lod::radius_from_bounds;
+use crate::md3::mesh_path_candidates;
+use crate::types::TagPose;
 
 /// Hard caps applied while reading a `.glb` (all inclusive).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GlbLimits {
+    /// Encoded `.glb` payload size in bytes.
+    pub max_file_bytes: usize,
     /// Total vertices across every primitive instance in the scene.
     pub max_vertices: usize,
     /// Total triangle indices across every primitive instance in the scene.
@@ -43,6 +50,7 @@ pub struct GlbLimits {
 impl Default for GlbLimits {
     fn default() -> Self {
         Self {
+            max_file_bytes: 128 << 20,
             max_vertices: 1 << 18,
             max_indices: 3 << 19,
             max_primitives: 1024,
@@ -53,9 +61,29 @@ impl Default for GlbLimits {
     }
 }
 
-/// Errors from [`GlbScene::from_bytes`].
+impl GlbLimits {
+    /// Conservative caps for untrusted `.glb` prop overrides loaded from `.pk3` archives at
+    /// runtime (#36).
+    #[must_use]
+    pub const fn runtime_prop() -> Self {
+        Self {
+            max_file_bytes: 32 << 20,
+            max_vertices: 65_536,
+            max_indices: 262_144,
+            max_primitives: 256,
+            max_nodes: 4_096,
+            max_image_bytes: 16 << 20,
+            max_total_image_bytes: 32 << 20,
+        }
+    }
+}
+
+/// Errors from [`GlbScene::from_bytes`] and [`GlbScene::load_override_from_vfs`].
 #[derive(Debug, thiserror::Error)]
 pub enum GlbError {
+    /// Failed to read the `.glb` entry from the VFS.
+    #[error("VFS error: {0}")]
+    Vfs(#[from] etgold_vfs::VfsError),
     /// The glTF JSON or binary container is malformed.
     #[error("invalid glTF: {0}")]
     Gltf(String),
@@ -110,7 +138,7 @@ pub enum GlbAlphaMode {
     Blend,
 }
 
-/// Base-colour texture reference of a [`GlbMaterial`].
+/// Texture reference of a [`GlbMaterial`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GlbTextureRef {
     /// Index into [`GlbScene::images`].
@@ -130,21 +158,71 @@ pub struct GlbImage {
     pub bytes: Vec<u8>,
 }
 
-/// Subset of a glTF PBR material relevant to id Tech 3 output.
+/// Subset of a glTF 2.0 metallic-roughness PBR material used for runtime `.glb` overrides (#36)
+/// and id Tech 3 `.md3` conversion.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GlbMaterial {
     /// glTF material name, if any.
     pub name: Option<String>,
     /// Linear RGBA base-colour factor (multiplies the texture).
     pub base_color_factor: [f32; 4],
-    /// Base-colour texture, if any.
+    /// Base-colour texture (sRGB), if any.
     pub base_color_texture: Option<GlbTextureRef>,
+    /// Metallic factor (`0.0..=1.0`; glTF default `1.0` when omitted on a material).
+    pub metallic_factor: f32,
+    /// Perceptual roughness factor (`0.0..=1.0`; glTF default `1.0` when omitted on a material).
+    pub roughness_factor: f32,
+    /// Packed linear metallic-roughness texture (`G` = roughness, `B` = metallic), if any.
+    pub metallic_roughness_texture: Option<GlbTextureRef>,
+    /// Tangent-space normal map (OpenGL `+Y` up, linear), if any.
+    pub normal_texture: Option<GlbTextureRef>,
+    /// Ambient occlusion texture (`R` channel, linear), if any.
+    pub occlusion_texture: Option<GlbTextureRef>,
+    /// Linear RGB emissive factor (default `[0.0; 3]`).
+    pub emissive_factor: [f32; 3],
+    /// Emissive texture (sRGB), if any.
+    pub emissive_texture: Option<GlbTextureRef>,
     /// Alpha mode.
     pub alpha_mode: GlbAlphaMode,
     /// Alpha cutoff for [`GlbAlphaMode::Mask`] (glTF default `0.5`).
     pub alpha_cutoff: f32,
     /// Whether back faces are drawn.
     pub double_sided: bool,
+}
+
+impl Default for GlbMaterial {
+    fn default() -> Self {
+        Self {
+            name: None,
+            base_color_factor: [1.0; 4],
+            base_color_texture: None,
+            metallic_factor: 0.0,
+            roughness_factor: 0.9,
+            metallic_roughness_texture: None,
+            normal_texture: None,
+            occlusion_texture: None,
+            emissive_factor: [0.0; 3],
+            emissive_texture: None,
+            alpha_mode: GlbAlphaMode::Opaque,
+            alpha_cutoff: 0.5,
+            double_sided: false,
+        }
+    }
+}
+
+impl GlbMaterial {
+    /// Iterates every [`GlbTextureRef`] referenced by this material.
+    fn texture_refs(&self) -> impl Iterator<Item = GlbTextureRef> {
+        [
+            self.base_color_texture,
+            self.metallic_roughness_texture,
+            self.normal_texture,
+            self.occlusion_texture,
+            self.emissive_texture,
+        ]
+        .into_iter()
+        .flatten()
+    }
 }
 
 /// One triangle primitive instance, with its node's world transform applied.
@@ -205,6 +283,32 @@ const GLTF_TO_ID_TECH: Mat3 = Mat3::from_cols(
     Vec3::new(0.0, -1.0, 0.0),
 );
 
+/// Returns the sibling `.glb` override path for an `.md3`/`.mdc` model path, or `None` for
+/// other model formats (`.mdm`, `.mdx`, `.mds`, `.tag`, etc.).
+#[must_use]
+pub fn glb_override_path(path: &str) -> Option<String> {
+    let lower = path.to_ascii_lowercase();
+    if !(lower.ends_with(".md3") || lower.ends_with(".mdc")) {
+        return None;
+    }
+    let stem = &path[..path.len() - 4];
+    Some(format!("{stem}.glb"))
+}
+
+#[inline]
+fn sanitize_unit(v: f32, default: f32) -> f32 {
+    if v.is_finite() {
+        v.clamp(0.0, 1.0)
+    } else {
+        default
+    }
+}
+
+#[inline]
+fn sanitize_non_negative(v: f32) -> f32 {
+    if v.is_finite() { v.max(0.0) } else { 0.0 }
+}
+
 impl GlbScene {
     /// Reads the default scene (or the first scene) of a binary glTF file.
     ///
@@ -212,6 +316,13 @@ impl GlbScene {
     /// [`GlbError`] when the file is malformed, uses an unsupported feature (external buffers
     /// or images, sparse accessors) or exceeds `limits`.
     pub fn from_bytes(bytes: &[u8], limits: &GlbLimits) -> Result<Self, GlbError> {
+        if bytes.len() > limits.max_file_bytes {
+            return Err(GlbError::LimitExceeded {
+                what: "file bytes",
+                count: bytes.len(),
+                max: limits.max_file_bytes,
+            });
+        }
         let gltf = gltf::Gltf::from_slice(bytes).map_err(|e| GlbError::Gltf(e.to_string()))?;
         let blob = gltf.blob.as_deref().ok_or(GlbError::NoBinChunk)?;
         let scene = gltf
@@ -262,23 +373,48 @@ impl GlbScene {
                 image: info.texture().source().index(),
                 tex_coord: info.tex_coord(),
             });
+            let metallic_roughness_texture =
+                pbr.metallic_roughness_texture().map(|info| GlbTextureRef {
+                    image: info.texture().source().index(),
+                    tex_coord: info.tex_coord(),
+                });
+            let normal_texture = material.normal_texture().map(|info| GlbTextureRef {
+                image: info.texture().source().index(),
+                tex_coord: info.tex_coord(),
+            });
+            let occlusion_texture = material.occlusion_texture().map(|info| GlbTextureRef {
+                image: info.texture().source().index(),
+                tex_coord: info.tex_coord(),
+            });
+            let emissive_texture = material.emissive_texture().map(|info| GlbTextureRef {
+                image: info.texture().source().index(),
+                tex_coord: info.tex_coord(),
+            });
             out.materials.push(GlbMaterial {
                 name: material.name().map(str::to_owned),
-                base_color_factor: pbr.base_color_factor(),
+                base_color_factor: pbr.base_color_factor().map(|c| sanitize_unit(c, 1.0)),
                 base_color_texture,
+                metallic_factor: sanitize_unit(pbr.metallic_factor(), 1.0),
+                roughness_factor: sanitize_unit(pbr.roughness_factor(), 1.0),
+                metallic_roughness_texture,
+                normal_texture,
+                occlusion_texture,
+                emissive_factor: material.emissive_factor().map(sanitize_non_negative),
+                emissive_texture,
                 alpha_mode: match material.alpha_mode() {
                     gltf::material::AlphaMode::Opaque => GlbAlphaMode::Opaque,
                     gltf::material::AlphaMode::Mask => GlbAlphaMode::Mask,
                     gltf::material::AlphaMode::Blend => GlbAlphaMode::Blend,
                 },
-                alpha_cutoff: material.alpha_cutoff().unwrap_or(0.5),
+                alpha_cutoff: sanitize_unit(material.alpha_cutoff().unwrap_or(0.5), 0.5),
                 double_sided: material.double_sided(),
             });
         }
         // Validate image indices up front so consumers can index without checks.
         for material in &out.materials {
-            if let Some(tex) = material.base_color_texture
-                && tex.image >= out.images.len()
+            if material
+                .texture_refs()
+                .any(|tex| tex.image >= out.images.len())
             {
                 return Err(malformed("material", "texture source out of range"));
             }
@@ -381,6 +517,57 @@ impl GlbScene {
         let mut points = self.primitives.iter().flat_map(|p| p.positions.iter());
         let first = *points.next()?;
         Some(points.fold((first, first), |(lo, hi), &p| (lo.min(p), hi.max(p))))
+    }
+
+    /// Bounding radius of the scene scaled by `scale` (`RadiusFromBounds`).
+    #[must_use]
+    pub fn radius(&self, scale: Vec3) -> f32 {
+        self.bounds()
+            .map_or(0.0, |(lo, hi)| radius_from_bounds(lo * scale, hi * scale))
+    }
+
+    /// Looks up a `tag_*` node by name (case-insensitive).
+    #[must_use]
+    pub fn find_tag(&self, name: &str) -> Option<TagPose> {
+        self.tags
+            .iter()
+            .find(|tag| tag.name.eq_ignore_ascii_case(name))
+            .map(|tag| TagPose {
+                origin: tag.origin,
+                axis: tag.axis,
+            })
+    }
+
+    /// Loads an optional sibling `.glb` override for an `.md3`/`.mdc` `path` from `vfs` when the
+    /// `.glb` exists in an active VFS layer at the same or higher search priority than the
+    /// resolved `.md3`/`.mdc` (respecting `sv_pure 1`, `dlcache` quarantine, and map-pak
+    /// scoping, #36).
+    ///
+    /// Returns:
+    /// - `Ok(None)` when `path` is not `.md3`/`.mdc`, no `.glb` exists, or a higher-priority
+    ///   `.md3`/`.mdc` shadows the `.glb`;
+    /// - `Ok(Some(scene))` when an eligible `.glb` parsed within `limits`, already converted to
+    ///   id Tech 3 `+Z`-up axes via [`Self::convert_to_id_tech_axes`];
+    /// - `Err(err)` when an eligible `.glb` exists but failed to read or parse.
+    pub fn load_override_from_vfs(
+        vfs: &Vfs,
+        path: &str,
+        limits: &GlbLimits,
+    ) -> Result<Option<Self>, GlbError> {
+        let Some(glb_path) = glb_override_path(path) else {
+            return Ok(None);
+        };
+        let Some([md3_path, mdc_path]) = mesh_path_candidates(path) else {
+            return Ok(None);
+        };
+        let Some(bytes) =
+            vfs.read_priority_override(&glb_path, &[md3_path.as_str(), mdc_path.as_str()])?
+        else {
+            return Ok(None);
+        };
+        let mut scene = Self::from_bytes(&bytes, limits)?;
+        scene.convert_to_id_tech_axes();
+        Ok(Some(scene))
     }
 }
 
@@ -513,7 +700,7 @@ fn read_primitive(
         return Err(malformed("primitive", "material index out of range"));
     }
     let tex_coord_set = material
-        .and_then(|m| materials[m].base_color_texture)
+        .and_then(|m| materials[m].texture_refs().next())
         .map_or(0, |t| t.tex_coord);
 
     let position_accessor = primitive
@@ -830,5 +1017,141 @@ mod tests {
             GlbScene::from_bytes(&quad_glb([0.0; 3]), &limits),
             Err(GlbError::LimitExceeded { .. })
         ));
+    }
+
+    #[test]
+    fn enforces_file_byte_limit() {
+        let glb = quad_glb([0.0; 3]);
+        let limits = GlbLimits {
+            max_file_bytes: glb.len() - 1,
+            ..GlbLimits::default()
+        };
+        assert!(matches!(
+            GlbScene::from_bytes(&glb, &limits),
+            Err(GlbError::LimitExceeded {
+                what: "file bytes",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn glb_override_path_matches_only_md3_and_mdc() {
+        assert_eq!(
+            glb_override_path("models/multiplayer/medpack/medpack.md3").as_deref(),
+            Some("models/multiplayer/medpack/medpack.glb")
+        );
+        assert_eq!(
+            glb_override_path("models/mapobjects/crate/CRATE.MDC").as_deref(),
+            Some("models/mapobjects/crate/CRATE.glb")
+        );
+        assert_eq!(glb_override_path("models/players/body.mdm"), None);
+        assert_eq!(glb_override_path("models/players/body.mdx"), None);
+        assert_eq!(glb_override_path("models/players/body.mds"), None);
+    }
+
+    #[test]
+    fn parses_pbr_factors_and_auxiliary_textures() {
+        let positions: [[f32; 3]; 3] = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        let uvs: [[f32; 2]; 3] = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]];
+        let indices: [u16; 3] = [0, 1, 2];
+        let img = b"\x89PNG-fake";
+
+        let mut bin = Vec::new();
+        let mut views = Vec::new();
+        let mut push = |bytes: &[u8]| {
+            while bin.len() % 4 != 0 {
+                bin.push(0);
+            }
+            views.push((bin.len(), bytes.len()));
+            bin.extend_from_slice(bytes);
+        };
+        push(
+            &positions
+                .iter()
+                .flatten()
+                .flat_map(|f| f.to_le_bytes())
+                .collect::<Vec<_>>(),
+        );
+        push(
+            &uvs.iter()
+                .flatten()
+                .flat_map(|f| f.to_le_bytes())
+                .collect::<Vec<_>>(),
+        );
+        push(
+            &indices
+                .iter()
+                .flat_map(|i| i.to_le_bytes())
+                .collect::<Vec<_>>(),
+        );
+        push(img);
+        while bin.len() % 4 != 0 {
+            bin.push(0);
+        }
+        let view_json: Vec<String> = views
+            .iter()
+            .map(|(o, l)| format!(r#"{{"buffer":0,"byteOffset":{o},"byteLength":{l}}}"#))
+            .collect();
+        let json = format!(
+            r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[0]}}],
+"nodes":[{{"name":"prop","mesh":0}}],
+"meshes":[{{"name":"tri","primitives":[{{"attributes":{{"POSITION":0,"TEXCOORD_0":1}},"indices":2,"material":0}}]}}],
+"materials":[{{
+  "name":"models/multiplayer/medpack/medpack",
+  "pbrMetallicRoughness":{{
+    "baseColorFactor":[0.8,0.6,0.4,1.0],
+    "baseColorTexture":{{"index":0}},
+    "metallicFactor":0.25,
+    "roughnessFactor":0.75,
+    "metallicRoughnessTexture":{{"index":0}}
+  }},
+  "normalTexture":{{"index":0}},
+  "occlusionTexture":{{"index":0}},
+  "emissiveFactor":[0.1,0.2,0.3],
+  "emissiveTexture":{{"index":0}},
+  "alphaMode":"MASK",
+  "alphaCutoff":0.4,
+  "doubleSided":true
+}}],
+"textures":[{{"source":0}}],
+"images":[{{"bufferView":3,"mimeType":"image/png"}}],
+"accessors":[
+{{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}},
+{{"bufferView":1,"componentType":5126,"count":3,"type":"VEC2"}},
+{{"bufferView":2,"componentType":5123,"count":3,"type":"SCALAR"}}],
+"bufferViews":[{}],
+"buffers":[{{"byteLength":{}}}]}}"#,
+            view_json.join(","),
+            bin.len()
+        );
+        let mut json = json.into_bytes();
+        while json.len() % 4 != 0 {
+            json.push(b' ');
+        }
+        let total = 12 + 8 + json.len() + 8 + bin.len();
+        let mut glb = Vec::with_capacity(total);
+        glb.extend_from_slice(b"glTF");
+        glb.extend_from_slice(&2u32.to_le_bytes());
+        glb.extend_from_slice(&(total as u32).to_le_bytes());
+        glb.extend_from_slice(&(json.len() as u32).to_le_bytes());
+        glb.extend_from_slice(b"JSON");
+        glb.extend_from_slice(&json);
+        glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        glb.extend_from_slice(b"BIN\0");
+        glb.extend_from_slice(&bin);
+
+        let scene = GlbScene::from_bytes(&glb, &GlbLimits::runtime_prop()).expect("parse");
+        let mat = &scene.materials[0];
+        assert_eq!(mat.metallic_factor, 0.25);
+        assert_eq!(mat.roughness_factor, 0.75);
+        assert_eq!(mat.emissive_factor, [0.1, 0.2, 0.3]);
+        assert!(mat.metallic_roughness_texture.is_some());
+        assert!(mat.normal_texture.is_some());
+        assert!(mat.occlusion_texture.is_some());
+        assert!(mat.emissive_texture.is_some());
+        assert_eq!(mat.alpha_mode, GlbAlphaMode::Mask);
+        assert!((mat.alpha_cutoff - 0.4).abs() < 1e-6);
+        assert!(mat.double_sided);
     }
 }

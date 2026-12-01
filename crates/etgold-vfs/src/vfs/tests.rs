@@ -57,3 +57,236 @@ fn walk_loose_dir_skips_symlink_cycles() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+struct TempVfsDir(PathBuf);
+
+impl TempVfsDir {
+    fn new(label: &str) -> Self {
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let id = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "etgold-vfs-override-{label}-{}-{id}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    fn write_pk3(&self, rel_path: &str, entries: &[(&str, &[u8])]) -> i32 {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+        use zip::{CompressionMethod, ZipWriter};
+
+        let full = self.0.join(rel_path);
+        if let Some(parent) = full.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        let file = fs::File::create(&full).unwrap();
+        let mut writer = ZipWriter::new(file);
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        for &(name, bytes) in entries {
+            writer.start_file(name, opts).unwrap();
+            writer.write_all(bytes).unwrap();
+        }
+        writer.finish().unwrap();
+        pk3_file_checksum(&full).unwrap()
+    }
+}
+
+impl Drop for TempVfsDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn priority_override_selects_glb_in_same_pk3() {
+    let dir = TempVfsDir::new("same-pk3");
+    dir.write_pk3(
+        "etmain/pak_override.pk3",
+        &[
+            ("models/multiplayer/medpack/medpack.md3", b"md3-bytes"),
+            ("models/multiplayer/medpack/medpack.glb", b"glb-bytes"),
+        ],
+    );
+    let vfs = Vfs::mount(VfsConfig::new(&dir.0, "", "etmain")).unwrap();
+
+    let md3_prio = vfs
+        .priority("models/multiplayer/medpack/medpack.md3")
+        .unwrap();
+    let glb_prio = vfs
+        .priority("models/multiplayer/medpack/medpack.glb")
+        .unwrap();
+    assert_eq!(md3_prio, glb_prio);
+    assert!(glb_prio.is_at_least(md3_prio));
+
+    let got = vfs
+        .read_priority_override(
+            "models/multiplayer/medpack/medpack.glb",
+            &[
+                "models/multiplayer/medpack/medpack.md3",
+                "models/multiplayer/medpack/medpack.mdc",
+            ],
+        )
+        .unwrap();
+    assert_eq!(got.as_deref(), Some(b"glb-bytes".as_slice()));
+}
+
+#[test]
+fn priority_override_higher_pk3_glb_beats_lower_pk3_md3() {
+    let dir = TempVfsDir::new("high-glb");
+    dir.write_pk3(
+        "etmain/pak0.pk3",
+        &[("models/multiplayer/medpack/medpack.md3", b"stock-md3")],
+    );
+    dir.write_pk3(
+        "etmain/zzz_hd.pk3",
+        &[("models/multiplayer/medpack/medpack.glb", b"hd-glb")],
+    );
+    let vfs = Vfs::mount(VfsConfig::new(&dir.0, "", "etmain")).unwrap();
+
+    let got = vfs
+        .read_priority_override(
+            "models/multiplayer/medpack/medpack.glb",
+            &[
+                "models/multiplayer/medpack/medpack.md3",
+                "models/multiplayer/medpack/medpack.mdc",
+            ],
+        )
+        .unwrap();
+    assert_eq!(got.as_deref(), Some(b"hd-glb".as_slice()));
+}
+
+#[test]
+fn priority_override_lower_pk3_glb_does_not_shadow_higher_pk3_md3_or_mdc() {
+    let dir = TempVfsDir::new("low-glb");
+    dir.write_pk3(
+        "etmain/pak1_hd.pk3",
+        &[
+            ("models/multiplayer/medpack/medpack.glb", b"old-glb"),
+            ("models/mapobjects/crate/crate.glb", b"old-crate-glb"),
+        ],
+    );
+    dir.write_pk3(
+        "etmain/zzz_server.pk3",
+        &[
+            ("models/multiplayer/medpack/medpack.md3", b"server-md3"),
+            ("models/mapobjects/crate/crate.mdc", b"server-mdc"),
+        ],
+    );
+    let vfs = Vfs::mount(VfsConfig::new(&dir.0, "", "etmain")).unwrap();
+
+    let medpack = vfs
+        .read_priority_override(
+            "models/multiplayer/medpack/medpack.glb",
+            &[
+                "models/multiplayer/medpack/medpack.md3",
+                "models/multiplayer/medpack/medpack.mdc",
+            ],
+        )
+        .unwrap();
+    assert_eq!(medpack, None);
+
+    let crate_override = vfs
+        .read_priority_override(
+            "models/mapobjects/crate/crate.glb",
+            &[
+                "models/mapobjects/crate/crate.md3",
+                "models/mapobjects/crate/crate.mdc",
+            ],
+        )
+        .unwrap();
+    assert_eq!(crate_override, None);
+}
+
+#[test]
+fn priority_override_respects_sv_pure_list_and_order() {
+    let dir = TempVfsDir::new("pure-glb");
+    let stock_crc = dir.write_pk3(
+        "etmain/pak0.pk3",
+        &[("models/multiplayer/medpack/medpack.md3", b"stock-md3")],
+    );
+    let mod_crc = dir.write_pk3(
+        "etmain/mod_pack.pk3",
+        &[("models/multiplayer/medpack/medpack.glb", b"pure-glb")],
+    );
+    let _unpure_crc = dir.write_pk3(
+        "etmain/zzz_local_unpure.pk3",
+        &[("models/multiplayer/medpack/medpack.glb", b"unpure-glb")],
+    );
+
+    let mut vfs = Vfs::mount(VfsConfig::new(&dir.0, "", "etmain")).unwrap();
+
+    // Pure server only authorizes pak0: local unpure zzz_local_unpure.pk3 GLB is ignored.
+    vfs.set_pure_server(12345, &[stock_crc], &["etmain/pak0".to_owned()]);
+    assert_eq!(
+        vfs.priority("models/multiplayer/medpack/medpack.glb"),
+        None
+    );
+    let got = vfs
+        .read_priority_override(
+            "models/multiplayer/medpack/medpack.glb",
+            &[
+                "models/multiplayer/medpack/medpack.md3",
+                "models/multiplayer/medpack/medpack.mdc",
+            ],
+        )
+        .unwrap();
+    assert_eq!(got, None);
+
+    // Pure server puts mod_pack ahead of pak0: pure GLB overrides stock MD3.
+    vfs.set_pure_server(
+        12345,
+        &[mod_crc, stock_crc],
+        &["etmain/mod_pack".to_owned(), "etmain/pak0".to_owned()],
+    );
+    let got = vfs
+        .read_priority_override(
+            "models/multiplayer/medpack/medpack.glb",
+            &[
+                "models/multiplayer/medpack/medpack.md3",
+                "models/multiplayer/medpack/medpack.mdc",
+            ],
+        )
+        .unwrap();
+    assert_eq!(got.as_deref(), Some(b"pure-glb".as_slice()));
+
+    // Pure server puts pak0 ahead of mod_pack: lower-priority pure GLB does not shadow MD3.
+    vfs.set_pure_server(
+        12345,
+        &[stock_crc, mod_crc],
+        &["etmain/pak0".to_owned(), "etmain/mod_pack".to_owned()],
+    );
+    let got = vfs
+        .read_priority_override(
+            "models/multiplayer/medpack/medpack.glb",
+            &[
+                "models/multiplayer/medpack/medpack.md3",
+                "models/multiplayer/medpack/medpack.mdc",
+            ],
+        )
+        .unwrap();
+    assert_eq!(got, None);
+}
+
+#[test]
+fn priority_override_allows_glb_only_when_no_md3_exists() {
+    let dir = TempVfsDir::new("glb-only");
+    dir.write_pk3(
+        "etmain/pak_custom.pk3",
+        &[("models/mapobjects/custom/prop.glb", b"solo-glb")],
+    );
+    let vfs = Vfs::mount(VfsConfig::new(&dir.0, "", "etmain")).unwrap();
+
+    let got = vfs
+        .read_priority_override(
+            "models/mapobjects/custom/prop.glb",
+            &[
+                "models/mapobjects/custom/prop.md3",
+                "models/mapobjects/custom/prop.mdc",
+            ],
+        )
+        .unwrap();
+    assert_eq!(got.as_deref(), Some(b"solo-glb".as_slice()));
+}

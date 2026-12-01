@@ -232,6 +232,10 @@ pub struct ModelMaterialCache {
     /// (shader name) and, for variants, the lightgrid key of every cached material (#286
     /// `remapShader` on model surfaces).
     q3_sources: HashMap<AssetId<Q3EnhancedMaterial>, (String, Option<LightgridVariantKey>)>,
+    /// Standalone [`Q3EnhancedMaterial`] templates (e.g. `.glb` PBR overrides, #36) registered
+    /// for `remapShader` tracking without colliding with `.md3` shader names in
+    /// [`Self::q3_templates`].
+    remap_templates: Vec<Handle<Q3EnhancedMaterial>>,
     /// Next variant-count threshold that triggers an immediate [`Self::prune_unused_variants`]
     /// pass (floored at [`Self::VARIANT_SOFT_LIMIT`]). Prevents unbounded bind-group accumulation
     /// during long matches while avoiding repeated scans when active variants genuinely exceed
@@ -270,6 +274,23 @@ impl ModelMaterialCache {
         let key = Self::template_key(name);
         self.q3_sources.insert(handle.id(), (key.clone(), None));
         self.q3_templates.insert(key, handle);
+    }
+
+    /// Registers `handle` as a template whose shader identity for `remapShader` (#63, #36) is
+    /// `shader_name`, without inserting it into [`Self::q3_templates`] (used by `.glb` PBR
+    /// materials so they participate in `remapShader` and lightgrid variants without colliding
+    /// with `.md3` shader templates when `cl_modelOverrides` is toggled).
+    pub fn register_q3_remap_source(
+        &mut self,
+        shader_name: &str,
+        handle: Handle<Q3EnhancedMaterial>,
+    ) {
+        let key = Self::template_key(shader_name);
+        if key.is_empty() {
+            return;
+        }
+        self.q3_sources.insert(handle.id(), (key, None));
+        self.remap_templates.push(handle);
     }
 
     /// Template key (shader name) and lightgrid variant key of a cached model material, if
@@ -396,10 +417,12 @@ impl ModelMaterialCache {
         }
         self.q3_variants.retain(|_, h| in_use(h));
         self.standard_variants.retain(|_, h| in_use(h));
+        self.remap_templates.retain(in_use);
         let live: HashSet<AssetId<Q3EnhancedMaterial>> = self
             .q3_templates
             .values()
             .chain(self.q3_variants.values())
+            .chain(self.remap_templates.iter())
             .map(Handle::id)
             .collect();
         self.q3_sources.retain(|id, _| live.contains(id));

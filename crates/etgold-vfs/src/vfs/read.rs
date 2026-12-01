@@ -11,18 +11,70 @@ use super::{LayerIndex, Vfs};
 use crate::error::VfsError;
 use crate::path::normalize_vfs_path_cow;
 
+/// Search-priority rank of a resolved VFS entry within the active layer stack.
+///
+/// Lower [`LayerPriority::rank`] means higher precedence (earlier in W:ET search order, or
+/// earlier in `sv_paks` when `sv_pure 1` is active). Two entries with the same priority come from
+/// the same active layer (for example `medpack.md3` and `medpack.glb` inside the same `.pk3`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LayerPriority {
+    rank: usize,
+}
+
+impl LayerPriority {
+    /// Returns `true` if `self` has the same or higher search priority than `other`.
+    #[inline]
+    #[must_use]
+    pub const fn is_at_least(self, other: Self) -> bool {
+        self.rank <= other.rank
+    }
+
+    /// Zero-based search-order rank (`0` = highest precedence active layer).
+    #[inline]
+    #[must_use]
+    pub const fn rank(self) -> usize {
+        self.rank
+    }
+}
+
 impl Vfs {
-    /// Loose `.cfg` file for `normalized` while `sv_pure 1` is active (`FS_FOpenFileReadDir`
-    /// lets config files come from the directory tree on pure servers, after the pure paks
-    /// `FS_ReorderPurePaks` moved to the front). Directory layers keep their usual precedence:
-    /// `fs_homepath/<fs_game>`, `fs_basepath/<fs_game>`, then the `etmain` folders.
-    fn pure_exempt_loose_file(&self, normalized: &str) -> Option<PathBuf> {
+    /// Loose `.cfg` file (and its `dir_layers` index) for `normalized` while `sv_pure 1` is active
+    /// (`FS_FOpenFileReadDir` lets config files come from the directory tree on pure servers,
+    /// after the pure paks `FS_ReorderPurePaks` moved to the front). Directory layers keep their
+    /// usual precedence: `fs_homepath/<fs_game>`, `fs_basepath/<fs_game>`, then the `etmain`
+    /// folders.
+    fn pure_exempt_loose_file(&self, normalized: &str) -> Option<(usize, PathBuf)> {
         if !normalized.ends_with(".cfg") {
             return None;
         }
         self.dir_layers
             .iter()
-            .find_map(|dir| resolve_loose_file(dir, normalized))
+            .enumerate()
+            .find_map(|(idx, dir)| resolve_loose_file(dir, normalized).map(|p| (idx, p)))
+    }
+
+    #[inline]
+    fn ordered_dir_rank(&self, dir_idx: usize) -> usize {
+        self.ordered_layers
+            .iter()
+            .position(|layer| matches!(layer, LayerIndex::Dir(idx) if *idx == dir_idx))
+            .unwrap_or(usize::MAX)
+    }
+
+    #[inline]
+    fn ordered_pk3_rank(&self, pk3_idx: usize) -> usize {
+        self.ordered_layers
+            .iter()
+            .position(|layer| matches!(layer, LayerIndex::Pk3(idx) if *idx == pk3_idx))
+            .unwrap_or(usize::MAX)
+    }
+
+    #[inline]
+    fn pure_pk3_rank(&self, pk3_idx: usize) -> usize {
+        self.pure_pk3_indices
+            .iter()
+            .position(|&idx| idx == pk3_idx)
+            .unwrap_or(usize::MAX)
     }
 
     /// Read a file's raw bytes from the highest-precedence active layer.
@@ -34,6 +86,17 @@ impl Vfs {
     /// Reading an asset from a `.pk3` records that archive in `referenced_paks`; script, config,
     /// text and levelshot reads do not (ET `FS_FOpenFileReadDir` blacklist).
     pub fn read_bytes(&self, path: &str) -> Result<Vec<u8>, VfsError> {
+        self.read_bytes_with_priority(path).map(|(bytes, _)| bytes)
+    }
+
+    /// Read a file's raw bytes together with its winning [`LayerPriority`].
+    ///
+    /// Follows the exact same resolution, `sv_pure 1`, and pak-reference rules as
+    /// [`Self::read_bytes`].
+    pub fn read_bytes_with_priority(
+        &self,
+        path: &str,
+    ) -> Result<(Vec<u8>, LayerPriority), VfsError> {
         let normalized = normalize_vfs_path_cow(path)?;
         let key: &str = &normalized;
 
@@ -42,11 +105,21 @@ impl Vfs {
                 let pk3 = &self.pk3_layers[idx];
                 let bytes = read_pk3_entry(pk3, zip_index)?;
                 self.record_pk3_referenced(pk3, key);
-                return Ok(bytes);
+                return Ok((
+                    bytes,
+                    LayerPriority {
+                        rank: self.pure_pk3_rank(idx),
+                    },
+                ));
             }
 
-            if let Some(disk_path) = self.pure_exempt_loose_file(key) {
-                return Ok(fs::read(disk_path)?);
+            if let Some((dir_idx, disk_path)) = self.pure_exempt_loose_file(key) {
+                return Ok((
+                    fs::read(disk_path)?,
+                    LayerPriority {
+                        rank: self.pure_pk3_indices.len() + dir_idx,
+                    },
+                ));
             }
 
             if self.exists_in_any_unfiltered_layer(key) {
@@ -56,24 +129,97 @@ impl Vfs {
         }
 
         let pk3_hit = self.pk3_index.get(key).copied();
-        for dir in &self.dir_layers {
+        for (dir_idx, dir) in self.dir_layers.iter().enumerate() {
             if let Some((pk3_idx, _)) = pk3_hit
                 && dir.tier > self.pk3_layers[pk3_idx].tier
             {
                 break;
             }
             if let Some(disk_path) = resolve_loose_file(dir, key) {
-                return Ok(fs::read(disk_path)?);
+                return Ok((
+                    fs::read(disk_path)?,
+                    LayerPriority {
+                        rank: self.ordered_dir_rank(dir_idx),
+                    },
+                ));
             }
         }
         if let Some((pk3_idx, zip_index)) = pk3_hit {
             let pk3 = &self.pk3_layers[pk3_idx];
             let bytes = read_pk3_entry(pk3, zip_index)?;
             self.record_pk3_referenced(pk3, key);
-            return Ok(bytes);
+            return Ok((
+                bytes,
+                LayerPriority {
+                    rank: self.ordered_pk3_rank(pk3_idx),
+                },
+            ));
         }
 
         Err(VfsError::NotFound(normalized.into_owned()))
+    }
+
+    /// Returns the winning [`LayerPriority`] of `path` across currently active layers, or `None`
+    /// if `path` is invalid or absent from active layers (respecting `sv_pure 1`, `dlcache`
+    /// quarantine, and map-pak scoping).
+    #[must_use]
+    pub fn priority(&self, path: &str) -> Option<LayerPriority> {
+        let normalized = normalize_vfs_path_cow(path).ok()?;
+        let key: &str = &normalized;
+
+        if self.is_pure {
+            if let Some(&(idx, _)) = self.pure_pk3_index.get(key) {
+                return Some(LayerPriority {
+                    rank: self.pure_pk3_rank(idx),
+                });
+            }
+            if let Some((dir_idx, _)) = self.pure_exempt_loose_file(key) {
+                return Some(LayerPriority {
+                    rank: self.pure_pk3_indices.len() + dir_idx,
+                });
+            }
+            return None;
+        }
+
+        let pk3_hit = self.pk3_index.get(key).copied();
+        for (dir_idx, dir) in self.dir_layers.iter().enumerate() {
+            if let Some((pk3_idx, _)) = pk3_hit
+                && dir.tier > self.pk3_layers[pk3_idx].tier
+            {
+                break;
+            }
+            if resolve_loose_file(dir, key).is_some() {
+                return Some(LayerPriority {
+                    rank: self.ordered_dir_rank(dir_idx),
+                });
+            }
+        }
+        pk3_hit.map(|(pk3_idx, _)| LayerPriority {
+            rank: self.ordered_pk3_rank(pk3_idx),
+        })
+    }
+
+    /// Reads `override_path` if it exists in an active VFS layer at the same or higher search
+    /// priority than every existing path in `base_paths` (or when none of `base_paths` exist).
+    ///
+    /// Respects `sv_pure 1`, `dlcache` quarantine, and map-pak scoping: a lower-priority override
+    /// (or an unpure override under `sv_pure 1`) never shadows a higher-priority base asset.
+    pub fn read_priority_override(
+        &self,
+        override_path: &str,
+        base_paths: &[&str],
+    ) -> Result<Option<Vec<u8>>, VfsError> {
+        let Some(override_prio) = self.priority(override_path) else {
+            return Ok(None);
+        };
+        let highest_base = base_paths
+            .iter()
+            .filter_map(|p| self.priority(p))
+            .min_by_key(|p| p.rank());
+        if highest_base.is_some_and(|base| !override_prio.is_at_least(base)) {
+            return Ok(None);
+        }
+        self.read_bytes(override_path).map(Some)
     }
 
     /// Reads the highest-precedence match among `candidates` (e.g. a texture stem with multiple
@@ -100,7 +246,7 @@ impl Vfs {
                 }
             }
             for &(orig_idx, ref key) in &normalized {
-                if let Some(disk_path) = self.pure_exempt_loose_file(key.as_ref()) {
+                if let Some((_, disk_path)) = self.pure_exempt_loose_file(key.as_ref()) {
                     return Ok((candidates[orig_idx].as_ref(), fs::read(disk_path)?));
                 }
             }
