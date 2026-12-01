@@ -42,6 +42,7 @@ use crate::render::flares::{FLARE_TEXTURE, FlareMaterials, corona_billboard_bund
 use crate::render::gamemodels::ModelLods;
 use crate::render::lighting::{LightgridLit, multiply_srgb_colors};
 use crate::render::material::{ModelMaterialCache, Q3EnhancedMaterial, Q3MaterialAnimations};
+use crate::render::model_fade::ModelFade;
 use crate::render::models::{
     ModelMaterial, Q3ModelAssetCtx, et_axis_to_bevy_rotation, et_scale_to_bevy,
     evaluated_mesh_to_bevy_mesh, md3_parts_q3_custom, mds_parts_q3, model_material_q3,
@@ -136,6 +137,19 @@ const AIRSTRIKE_PLANE_MODELS: [&str; 2] = [
 /// `NUM_FRAME_PROPELLER` / `TIME_FRAME_PROPELLER` of the airstrike plane.
 const PROPELLER_FRAMES: i32 = 10;
 const PROPELLER_FRAME_MS: i32 = 1000 / PROPELLER_FRAMES;
+/// Airstrike plane fade-in (ms) from its first appearance, so it emerges from the sky haze
+/// rather than popping in overhead (the server only spawns it 250 ms before the first bomb).
+const AIRSTRIKE_FADE_IN_MS: i32 = 800;
+/// Seconds an airstrike plane keeps flying after the server frees it (5 s after its last bomb).
+const AIRSTRIKE_FLYOUT_SECS: f32 = 14.0;
+/// Seconds over which the departing plane throttles up and pulls into its climb.
+const AIRSTRIKE_FLYOUT_RAMP_SECS: f32 = 4.0;
+/// Extra speed (fraction of the bombing-run speed) once the fly-out ramp completes.
+const AIRSTRIKE_FLYOUT_SPEEDUP: f32 = 0.3;
+/// Climb rate (fraction of the bombing-run speed, ~11 degrees) once the ramp completes.
+const AIRSTRIKE_FLYOUT_CLIMB: f32 = 0.2;
+/// Fly-out time after which the plane fades out into the distance.
+const AIRSTRIKE_FLYOUT_FADE_SECS: f32 = 9.0;
 /// `CG_DrawMineMarkerFlag`: 20 frame flag loop at 20 fps.
 const MINE_FLAG_FRAMES: i32 = 20;
 const MINE_FLAG_FRAME_MS: i32 = 50;
@@ -1926,6 +1940,81 @@ pub struct LiveWorld {
     /// Mounted 3D `mg42muzzleflash` + [`MuzzleAnchor`] child nodes for `ET_MG42_BARREL`,
     /// `ET_AAGUN`, and third-person `EF_MOUNTEDTANK` gunners (#399).
     mounted_flashes: HashMap<i32, MountedFlashState>,
+    /// Airstrike planes drawn this frame, by entity number.
+    airstrike_planes: HashMap<i32, AirstrikeFlight>,
+    /// Airstrike planes the server freed, still flying out client-side.
+    airstrike_flyouts: Vec<AirstrikeFlyout>,
+}
+
+/// Last drawn pose of an airstrike plane (`ET_AIRSTRIKE_PLANE`, `TR_LINEAR`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct AirstrikeFlight {
+    /// `cg.time` the plane was first drawn.
+    first_seen_ms: i32,
+    /// `cg.time` of the last drawn pose.
+    last_ms: i32,
+    /// Last drawn ET origin.
+    origin: glam::Vec3,
+    /// `pos.trDelta` (ET units / s).
+    velocity: glam::Vec3,
+    /// Last drawn ET angles.
+    angles: glam::Vec3,
+    /// Bevy scale (`airstrikePlaneScale_*`).
+    scale: Vec3,
+    /// Propeller animation.
+    anim: FrameAnim,
+}
+
+/// A freed airstrike plane continuing its run client-side.
+#[derive(Debug, Clone, Copy)]
+struct AirstrikeFlyout {
+    entity: Entity,
+    flight: AirstrikeFlight,
+}
+
+/// `CG_MovePlane` draws `time >= 0`. ETGold also draws the `time == -1` pre-roll between the
+/// plane's spawn and its first bomb on its exact `TR_LINEAR` path; `-2` and below stay hidden
+/// (older ET:Legacy "sky box is totally wrong, don't draw the plane").
+const fn airstrike_plane_drawn(time: i32) -> bool {
+    time >= -1
+}
+
+/// Opacity of a plane `since_ms` after it first appeared (smoothstep from 0 to 1).
+fn airstrike_fade_in_alpha(since_ms: i32) -> f32 {
+    let x = (since_ms as f32 / AIRSTRIKE_FADE_IN_MS as f32).clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
+/// ET `(origin, angles, opacity)` of a freed plane `t` seconds into its fly-out: it keeps its
+/// heading, throttles up and climbs away, then fades out. `None` once it is gone.
+fn airstrike_flyout_pose(f: &AirstrikeFlight, t: f32) -> Option<(glam::Vec3, glam::Vec3, f32)> {
+    let speed = f.velocity.length();
+    if !(t.is_finite() && t < AIRSTRIKE_FLYOUT_SECS && speed.is_finite() && speed >= 1.0) {
+        return None;
+    }
+    let t = t.max(0.0);
+    let ramp_t = AIRSTRIKE_FLYOUT_RAMP_SECS;
+    // `ramp(t) = min(t / R, 1)` and its integral, so position and attitude stay continuous.
+    let ramp = (t / ramp_t).min(1.0);
+    let ramp_int = if t < ramp_t {
+        t * t / (2.0 * ramp_t)
+    } else {
+        ramp_t / 2.0 + (t - ramp_t)
+    };
+    let dir = f.velocity / speed;
+    let along = speed * (t + AIRSTRIKE_FLYOUT_SPEEDUP * ramp_int);
+    let up = speed * AIRSTRIKE_FLYOUT_CLIMB * ramp_int;
+    let origin = f.origin + dir * along + glam::Vec3::Z * up;
+    // Nose up is negative pitch.
+    let pitch = -(AIRSTRIKE_FLYOUT_CLIMB * ramp)
+        .atan2(1.0 + AIRSTRIKE_FLYOUT_SPEEDUP * ramp)
+        .to_degrees();
+    let angles = glam::Vec3::new(f.angles.x + pitch, f.angles.y, f.angles.z);
+    let fade = ((t - AIRSTRIKE_FLYOUT_FADE_SECS)
+        / (AIRSTRIKE_FLYOUT_SECS - AIRSTRIKE_FLYOUT_FADE_SECS))
+        .clamp(0.0, 1.0);
+    let alpha = 1.0 - fade * fade * (3.0 - 2.0 * fade);
+    Some((origin, angles, alpha))
 }
 
 /// Stock 3D muzzle flash model for mounted MG42 / AA / tank MGs (`cgs.media.mg42muzzleflash`).
@@ -3671,6 +3760,10 @@ pub fn sync_live_entities_system(
             world.rifle_grenade_dirs.clear();
             world.item_spin_angles.clear();
             world.mounted_flashes.clear();
+            world.airstrike_planes.clear();
+            for flyout in world.airstrike_flyouts.drain(..) {
+                commands.entity(flyout.entity).try_despawn();
+            }
             // Release match-scoped GPU model/material caches on disconnect to menus (#372).
             world.assets.sync_map(None);
             weapons.sync_gpu_state(
@@ -3928,6 +4021,7 @@ pub fn sync_live_entities_system(
             ))
         .then_some(CONSTRUCTION_SHADER);
         let mut frame_anim = None;
+        let mut model_fade = None;
 
         let mut scale = Vec3::ONE;
         let mut pending_translation = None;
@@ -4176,8 +4270,9 @@ pub fn sync_live_entities_system(
                 )
             }
             EntityVisualKind::AirstrikePlane => {
-                // `CG_MovePlane`: removable, and hidden once `time < 0`.
-                if !draw_airstrike_planes || state.is_some_and(|s| s.time < 0) {
+                // `CG_MovePlane`: removable, and hidden while `time < 0` (ETGold: except the
+                // pre-roll, see `airstrike_plane_drawn`).
+                if !draw_airstrike_planes || state.is_some_and(|s| !airstrike_plane_drawn(s.time)) {
                     continue;
                 }
                 let axis = ent.is_some_and(|e| e.team_num == CgTeam::Axis as i32);
@@ -4185,7 +4280,7 @@ pub fn sync_live_entities_system(
                 if plane_scale != glam::Vec3::ZERO {
                     scale = et_scale_to_bevy(plane_scale);
                 }
-                frame_anim = Some(FrameAnim::Loop {
+                let anim = FrameAnim::Loop {
                     first: 0,
                     count: PROPELLER_FRAMES,
                     frame_ms: PROPELLER_FRAME_MS,
@@ -4193,7 +4288,27 @@ pub fn sync_live_entities_system(
                     stop_at_end: false,
                     hold_last: false,
                     restart_token: 0,
-                });
+                };
+                frame_anim = Some(anim);
+                let first_seen_ms = world
+                    .airstrike_planes
+                    .get(entity_num)
+                    .map_or(frame.cg_time_ms, |f| f.first_seen_ms);
+                world.airstrike_planes.insert(
+                    *entity_num,
+                    AirstrikeFlight {
+                        first_seen_ms,
+                        last_ms: frame.cg_time_ms,
+                        origin: *origin,
+                        velocity: state.map_or(glam::Vec3::ZERO, |s| s.pos.tr_delta),
+                        angles: *angles_deg,
+                        scale,
+                        anim,
+                    },
+                );
+                model_fade = Some(airstrike_fade_in_alpha(
+                    frame.cg_time_ms.wrapping_sub(first_seen_ms),
+                ));
                 (LiveVisualRef::model(path), model_rotation(*angles_deg))
             }
             EntityVisualKind::Model => {
@@ -4423,6 +4538,11 @@ pub fn sync_live_entities_system(
             debug!(entity_num, e_type, visual = ?owned_visual, "spawned live entity");
             world.spawned.insert(*entity_num, (entity, owned_visual));
         }
+        if let Some(alpha) = model_fade
+            && let Some((entity, _)) = world.spawned.get(entity_num)
+        {
+            commands.entity(*entity).insert(ModelFade(alpha));
+        }
         // Networked animation state for the character rig (inserted on spawn, so it is
         // available from the next frame). The local body comes from the predicted playerstate
         // (`BG_PlayerStateToEntityState`).
@@ -4620,9 +4740,53 @@ pub fn sync_live_entities_system(
     world.spawned.retain(|num, (entity, _)| {
         let keep = scratch.seen.contains(num);
         if !keep {
-            commands.entity(*entity).despawn();
+            // A plane the server freed (gone from the snapshot, not merely undrawn) flies on.
+            match world.airstrike_planes.remove(num) {
+                Some(flight)
+                    if draw_airstrike_planes && !scratch.interpolated.contains_key(num) =>
+                {
+                    world.airstrike_flyouts.push(AirstrikeFlyout {
+                        entity: *entity,
+                        flight,
+                    });
+                }
+                _ => commands.entity(*entity).despawn(),
+            }
         }
         keep
+    });
+    world
+        .airstrike_planes
+        .retain(|num, _| world.spawned.contains_key(num));
+    let now_ms = frame.cg_time_ms;
+    world.airstrike_flyouts.retain(|flyout| {
+        let f = &flyout.flight;
+        let t = now_ms.wrapping_sub(f.last_ms) as f32 / 1000.0;
+        let pose = airstrike_flyout_pose(f, t).filter(|_| draw_airstrike_planes);
+        let Some((origin, angles, alpha)) = pose else {
+            commands.entity(flyout.entity).try_despawn();
+            return false;
+        };
+        let Ok((mut tf, mut pvs)) = transforms.get_mut(flyout.entity) else {
+            commands.entity(flyout.entity).try_despawn();
+            return false;
+        };
+        tf.set_if_neq(
+            Transform::from_translation(et_to_bevy_pos(origin))
+                .with_rotation(model_rotation(angles))
+                .with_scale(f.scale),
+        );
+        commands.entity(flyout.entity).insert(ModelFade(alpha));
+        // It leaves the clustered world: never PVS-cull it (depth still occludes it).
+        if !pvs.clusters.is_empty() {
+            *pvs = PvsCluster::from_clusters(Vec::new());
+        }
+        if let Ok((mut inst, visible)) = instances.vertex.get_mut(flyout.entity)
+            && visible.get()
+        {
+            inst.animate(f.anim, now_ms, ctx.meshes);
+        }
+        true
     });
     world
         .pvs_anchors
@@ -6014,6 +6178,56 @@ mod tests {
         // An unbuilt crate (`modelindex 0`) only shows the blueprint, never an opaque copy.
         s.modelindex = 0;
         assert_eq!(constructible_stages(&s), [None, Some((4, true))]);
+    }
+
+    #[test]
+    fn airstrike_planes_draw_their_pre_roll_and_fade_in() {
+        assert!(!airstrike_plane_drawn(-2));
+        assert!(airstrike_plane_drawn(-1));
+        assert!(airstrike_plane_drawn(0));
+        assert_eq!(airstrike_fade_in_alpha(0), 0.0);
+        assert_eq!(airstrike_fade_in_alpha(-50), 0.0);
+        let mid = airstrike_fade_in_alpha(AIRSTRIKE_FADE_IN_MS / 2);
+        assert!((mid - 0.5).abs() < 1e-6);
+        assert_eq!(airstrike_fade_in_alpha(AIRSTRIKE_FADE_IN_MS), 1.0);
+        assert_eq!(airstrike_fade_in_alpha(i32::MAX), 1.0);
+    }
+
+    #[test]
+    fn freed_airstrike_planes_climb_away_and_fade_out() {
+        let flight = AirstrikeFlight {
+            first_seen_ms: 0,
+            last_ms: 6000,
+            origin: glam::Vec3::new(100.0, 200.0, 1500.0),
+            velocity: glam::Vec3::new(1500.0, 0.0, 0.0),
+            angles: glam::Vec3::new(0.0, 0.0, 0.0),
+            scale: Vec3::ONE,
+            anim: FrameAnim::Fixed(0),
+        };
+        // Continuous hand-off: same pose and full size at t = 0.
+        let (o, a, k) = airstrike_flyout_pose(&flight, 0.0).unwrap();
+        assert_eq!(o, flight.origin);
+        assert_eq!(a, glam::Vec3::ZERO);
+        assert_eq!(k, 1.0);
+        // Keeps its heading at no less than its run speed, climbing nose up.
+        let mut prev = flight.origin;
+        for i in 1..=13 {
+            let (o, a, _) = airstrike_flyout_pose(&flight, i as f32).unwrap();
+            assert!(o.x - prev.x >= 1500.0 - 1e-2 && o.y == flight.origin.y);
+            assert!(o.z > prev.z && a.x < 0.0);
+            prev = o;
+        }
+        let (_, _, k) = airstrike_flyout_pose(&flight, AIRSTRIKE_FLYOUT_FADE_SECS).unwrap();
+        assert_eq!(k, 1.0);
+        let (_, _, k) = airstrike_flyout_pose(&flight, AIRSTRIKE_FLYOUT_SECS - 0.01).unwrap();
+        assert!(k < 0.01);
+        assert!(airstrike_flyout_pose(&flight, AIRSTRIKE_FLYOUT_SECS).is_none());
+        assert!(airstrike_flyout_pose(&flight, f32::NAN).is_none());
+        let parked = AirstrikeFlight {
+            velocity: glam::Vec3::ZERO,
+            ..flight
+        };
+        assert!(airstrike_flyout_pose(&parked, 1.0).is_none());
     }
 
     #[test]

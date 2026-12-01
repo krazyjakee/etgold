@@ -22,6 +22,7 @@ pub mod light_beams;
 pub mod lighting;
 pub mod map_script;
 pub mod material;
+pub mod model_fade;
 pub mod models;
 pub mod multiview;
 pub mod night;
@@ -394,6 +395,9 @@ impl Plugin for EtRenderPlugin {
                 (
                     animate_characters_system.before(TransformSystems::Propagate),
                     update_dynamic_lightgrid_system.after(TransformSystems::Propagate),
+                    model_fade::apply_model_fade_system
+                        .after(update_dynamic_lightgrid_system)
+                        .after(crate::bridge::world::sync_live_entities_system),
                     visual_lab::camera::sync_camera_motion_history_system
                         .after(TransformSystems::Propagate)
                         .after(bevy::camera::CameraUpdateSystems),
