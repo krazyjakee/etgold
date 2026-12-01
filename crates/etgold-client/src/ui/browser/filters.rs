@@ -174,6 +174,9 @@ impl BrowserFilters {
     /// Whether `entry` (with its `getinfo` reply `info`, if any) passes every filter.
     #[must_use]
     pub fn passes(&self, entry: &ServerEntry, info: Option<&InfoString>) -> bool {
+        if !entry.is_supported_by_running_client() {
+            return false;
+        }
         if let Some(gt) = self.gametype {
             let server_gt = info
                 .and_then(|i| i.get("gametype"))

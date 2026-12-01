@@ -22,10 +22,11 @@ use serde::{Deserialize, Serialize};
 use tracing::{debug, trace};
 
 use crate::oob::{
-    ServerListKind, ServerStatus, build_get_blocked_servers, build_getinfo,
+    EtGoldServerMode, ServerListKind, ServerStatus, build_get_blocked_servers, build_getinfo,
     build_getservers_ext_query, build_getservers_query, build_getstatus, is_oob_packet,
     parse_info_response, parse_server_list, parse_status_response,
 };
+use crate::systeminfo::{SemVer, satisfies_etgold_min};
 
 mod config;
 mod service;
@@ -104,6 +105,10 @@ pub struct BrowserServer {
     pub blocked: bool,
     /// Latest `statusResponse` (player list), if requested.
     pub status: Option<ServerStatus>,
+    /// Parsed ETGold server mode (`etgold_mode`), if advertised.
+    pub etgold_mode: Option<EtGoldServerMode>,
+    /// Parsed minimum ETGold client version (`etgold_min`), if advertised.
+    pub etgold_min: Option<SemVer>,
 }
 
 impl BrowserServer {
@@ -123,6 +128,13 @@ impl BrowserServer {
             self.ping,
             PingState::Replied(_) | PingState::TimedOut | PingState::Skipped
         )
+    }
+
+    /// Returns `true` when `client_ver` satisfies this server's `etgold_min` requirement
+    /// (always `true` when `etgold_min` is absent).
+    #[must_use]
+    pub const fn is_compatible_with_client(&self, client_ver: SemVer) -> bool {
+        satisfies_etgold_min(client_ver, self.etgold_min)
     }
 }
 
@@ -708,6 +720,8 @@ impl ServerBrowser {
             },
             blocked,
             status: None,
+            etgold_mode: None,
+            etgold_min: None,
         });
         if pingable {
             self.ping_queue.push_back(addr);
@@ -795,14 +809,14 @@ impl ServerBrowser {
 
     fn handle_info(&mut self, from: SocketAddr, data: &[u8], now: Instant) -> bool {
         // Parse and authenticate before touching any state (`CL_ServerInfoPacket`).
-        let info = match parse_info_response(data, from, 0) {
-            Ok(info) => info.info,
+        let parsed = match parse_info_response(data, from, 0) {
+            Ok(info) => info,
             Err(err) => {
                 debug!(%from, %err, "malformed infoResponse");
                 return false;
             }
         };
-        if !self.challenge_matches(&info) {
+        if !self.challenge_matches(&parsed.info) {
             trace!(%from, "infoResponse with a wrong challenge");
             return false;
         }
@@ -839,7 +853,9 @@ impl ServerBrowser {
             return true;
         }
         let ping_ms = elapsed_ms(sent, now);
-        s.info = Some(info);
+        s.etgold_mode = parsed.etgold_mode;
+        s.etgold_min = parsed.etgold_min;
+        s.info = Some(parsed.info);
         s.ping = PingState::Replied(ping_ms);
         push_capped(
             &mut self.events,
@@ -870,7 +886,14 @@ impl ServerBrowser {
         }
         self.status_pending.remove(&from);
         if let Some(&i) = self.index.get(&from) {
-            self.servers[i].status = Some(status.clone());
+            let row = &mut self.servers[i];
+            if status.etgold_mode.is_some() {
+                row.etgold_mode = status.etgold_mode;
+            }
+            if status.etgold_min.is_some() {
+                row.etgold_min = status.etgold_min;
+            }
+            row.status = Some(status.clone());
         }
         push_capped(
             &mut self.events,

@@ -41,6 +41,8 @@ pub(super) fn placeholder_entry(addr: SocketAddr, name: Option<&str>) -> ServerE
         pure: false,
         needs_password: false,
         compatibility: ModCompatibility::Compatible,
+        etgold_mode: None,
+        etgold_min: None,
     }
 }
 
@@ -157,6 +159,7 @@ pub(super) fn unsorted_visible_rows(
                         .cloned()
                         .unwrap_or_else(|| placeholder_entry(addr, extras.known_name(addr)))
                 })
+                .filter(ServerEntry::is_supported_by_running_client)
                 .filter(|s| {
                     needle.is_empty()
                         || strip_colors(&s.hostname)

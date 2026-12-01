@@ -103,7 +103,10 @@ pub fn entry_for(server: &BrowserServer) -> Option<ServerEntry> {
     }
     let info = server.info.as_ref()?;
     let ping = server.ping_ms().unwrap_or(UNREACHABLE_PING_MS);
-    Some(ServerEntry::from_info(server.address, info, ping))
+    let mut entry = ServerEntry::from_info(server.address, info, ping);
+    entry.etgold_mode = entry.etgold_mode.or(server.etgold_mode);
+    entry.etgold_min = entry.etgold_min.or(server.etgold_min);
+    Some(entry)
 }
 
 fn upsert(browser: &mut ServerBrowserState, entry: ServerEntry) {
@@ -146,8 +149,20 @@ pub fn apply_browser_event(
             if browser.selected == Some(status.address) {
                 browser.selected_players.clone_from(&status.players);
             }
-            // Keep the row's measured `getinfo` ping and counts; refresh the player list only.
-            if !browser.servers.iter().any(|s| s.address == status.address) {
+            // Keep the row's measured `getinfo` ping and counts; refresh the player list and
+            // backfill any ETGold handshake metadata present in `statusResponse`.
+            if let Some(slot) = browser
+                .servers
+                .iter_mut()
+                .find(|s| s.address == status.address)
+            {
+                if slot.etgold_mode.is_none() {
+                    slot.etgold_mode = status.etgold_mode;
+                }
+                if slot.etgold_min.is_none() {
+                    slot.etgold_min = status.etgold_min;
+                }
+            } else {
                 upsert(browser, ServerEntry::from_server_status(&status));
             }
         }
@@ -271,6 +286,8 @@ mod tests {
             ping,
             blocked: false,
             status: None,
+            etgold_mode: None,
+            etgold_min: None,
         }
     }
 
@@ -339,6 +356,8 @@ mod tests {
                 info: InfoString::parse(r"\sv_hostname\Local\mapname\oasis"),
                 players: players.clone(),
                 ping_ms: 10,
+                etgold_mode: None,
+                etgold_min: None,
             }),
         );
         assert_eq!(browser.selected_players, players);
@@ -369,6 +388,8 @@ mod tests {
                 info: InfoString::parse(r"\g_antilag\1"),
                 players: Vec::new(),
                 ping_ms: 10,
+                etgold_mode: None,
+                etgold_min: None,
             }),
         );
         assert_eq!(extras.status_infos[&address].get("g_antilag"), Some("1"));
@@ -379,5 +400,35 @@ mod tests {
         assert!(!extras.row_sources.contains_key(&address));
         assert!(!extras.infos.contains_key(&address));
         assert!(!extras.status_infos.contains_key(&address));
+    }
+
+    #[test]
+    fn etgold_handshake_fields_propagate_from_browser_events() {
+        use etgold_net::{EtGoldServerMode, SemVer};
+
+        let mut browser = ServerBrowserState::default();
+        let mut srv = server(PingState::Replied(18));
+        srv.info = Some(InfoString::parse(
+            r"\hostname\ETG Native\mapname\oasis\game\legacy\protocol\84\etgold_mode\native\etgold_min\0.1.5",
+        ));
+        srv.etgold_mode = Some(EtGoldServerMode::Native);
+        srv.etgold_min = Some(SemVer::new(0, 1, 5));
+        let address = srv.address;
+        let rows = vec![srv];
+
+        apply_browser_event(
+            &mut browser,
+            &rows,
+            BrowserEvent::ServerInfo {
+                address,
+                ping_ms: 18,
+            },
+        );
+        assert_eq!(browser.servers.len(), 1);
+        assert_eq!(
+            browser.servers[0].etgold_mode,
+            Some(EtGoldServerMode::Native)
+        );
+        assert_eq!(browser.servers[0].etgold_min, Some(SemVer::new(0, 1, 5)));
     }
 }
