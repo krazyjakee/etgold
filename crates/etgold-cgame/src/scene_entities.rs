@@ -460,15 +460,11 @@ pub fn parse_scene_weapon(raw: &str) -> Option<WeaponId> {
     if alias.is_some() {
         return alias;
     }
-    for &id in WeaponId::ALL {
-        if id.reference_name().eq_ignore_ascii_case(trimmed)
+    WeaponId::ALL.iter().copied().find(|&id| {
+        id.reference_name().eq_ignore_ascii_case(trimmed)
             || id.reference_name().eq_ignore_ascii_case(&normalized)
             || weap_file_name(id).is_some_and(|stem| stem.eq_ignore_ascii_case(&normalized))
-        {
-            return Some(id);
-        }
-    }
-    None
+    })
 }
 
 /// Stock `.char` path for a `(team, class)` pair (`None` for spectators).
