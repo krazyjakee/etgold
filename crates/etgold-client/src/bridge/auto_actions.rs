@@ -1,6 +1,9 @@
 //! End-of-round automatic actions driven by the live cgame state (`cg_autoAction`): the
 //! intermission screenshot (`& 2`) and the stats file dump (`& 4`, also the `statsdump`
 //! console command): the `ws` weapon stats, then the `scores` match summary (`sc`).
+//!
+//! `sc` server commands (`CG_scores_cmd`) are always buffered and printed to the console with
+//! `[skipnotify]`, and also appended to an open stats file when one is active.
 
 use std::path::{Path, PathBuf};
 
@@ -24,7 +27,8 @@ pub const STATS_DUMP_WINDOW_SECS: f64 = 2.0;
 /// vanilla 2.60b server has no `scores` command and never answers).
 pub const SCORES_DUMP_WINDOW_SECS: f64 = 5.0;
 
-/// Latch state for `cg_autoAction` behaviours that fire once per intermission.
+/// Latch state for `cg_autoAction` behaviours that fire once per intermission, plus the
+/// `CG_scores_cmd` (`sc`) buffer shared by console match summaries and stats file dumps.
 #[derive(Resource, Debug, Default)]
 pub struct AutoActionState {
     screenshot: IntermissionAutoAction,
@@ -33,18 +37,18 @@ pub struct AutoActionState {
     stats_dump_until: Option<f64>,
     /// `cgs.dumpStatsFile`: the stats file waiting for the `sc` scores.
     stats_file: Option<OpenStatsFile>,
+    /// Buffered `sc` lines (`cgs.scores`), always active regardless of `stats_file`.
+    scores: ScoresBuffer,
 }
 
 /// A stats file whose `ws` part is written and which waits for the `scores` reply
-/// (`cgs.dumpStatsFile` / `cgs.dumpStatsFileName` / `cgs.scores`).
+/// (`cgs.dumpStatsFile` / `cgs.dumpStatsFileName`).
 #[derive(Debug, Clone)]
 struct OpenStatsFile {
     /// `stats/...txt` relative to `<fs_game>/`.
     rel: String,
     /// When the file is closed without the `sc` end marker.
     deadline: f64,
-    /// Buffered `sc` lines (`cgs.scores`).
-    scores: ScoresBuffer,
 }
 
 /// `CG_scores_cmd`: the text lines of a `scores` reply. `sc <count>` starts it, each
@@ -52,6 +56,7 @@ struct OpenStatsFile {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScoresBuffer {
     lines: Vec<String>,
+    overflowed: bool,
 }
 
 /// Most buffered `sc` lines (`MAX_SCORES_CMDS`).
@@ -60,16 +65,31 @@ pub const MAX_SCORES_CMDS: usize = 64;
 impl ScoresBuffer {
     /// Feeds one `sc` command; returns the complete reply at its end marker.
     pub fn feed(&mut self, args: &CmdArgs) -> Option<Vec<String>> {
+        if args.argc() < 2 {
+            return None;
+        }
         let text = args.argv(1);
         if text.trim().parse::<i32>().is_ok() {
             // Start of a reply (or a repeated request before the end marker).
             self.lines.clear();
+            self.overflowed = false;
             return None;
         }
         if self.lines.len() < MAX_SCORES_CMDS {
             self.lines.push(text.to_owned());
+        } else if !self.overflowed {
+            self.overflowed = true;
+            tracing::warn!(
+                max = MAX_SCORES_CMDS,
+                "sc scores buffer exceeded MAX_SCORES_CMDS; dropping extra lines"
+            );
         }
-        (args.argc() > 2).then(|| std::mem::take(&mut self.lines))
+        if args.argc() > 2 {
+            self.overflowed = false;
+            Some(std::mem::take(&mut self.lines))
+        } else {
+            None
+        }
     }
 }
 
@@ -203,11 +223,24 @@ fn dump_stats(
     let file = open.get_or_insert_with(|| OpenStatsFile {
         rel,
         deadline: 0.0,
-        scores: ScoresBuffer::default(),
     });
     file.deadline = now + SCORES_DUMP_WINDOW_SECS;
     if do_scores {
         forward.write(ForwardToServerCommand("scores".to_owned()));
+    }
+}
+
+/// Prefix keeping `sc` match-summary lines in console scrollback only (not the HUD notify area).
+const SKIP_NOTIFY: &str = "[skipnotify]";
+
+/// Writes buffered `sc` match-summary lines to the console with `[skipnotify]` semantics.
+fn print_scores_to_console(scores: &[String], console: &mut MessageWriter<ConsolePrintEvent>) {
+    for line in scores {
+        let body = line.strip_prefix(SKIP_NOTIFY).unwrap_or(line);
+        if body.is_empty() {
+            continue;
+        }
+        console.write(ConsolePrintEvent(format!("{SKIP_NOTIFY}{body}")));
     }
 }
 
@@ -227,7 +260,7 @@ fn close_stats_file(
     }
 }
 
-/// `cg_autoAction` end-of-round actions:
+/// `cg_autoAction` end-of-round actions and `sc` match-summary console output:
 ///
 /// - `& 2`: one automatic screenshot shortly after intermission begins (`CG_autoScreenShot_f`).
 /// - `& 4` (or the `statsdump` command): the next `ws` (`weaponstats`) reply within
@@ -235,6 +268,8 @@ fn close_stats_file(
 ///   the request itself is sent by the stats UI. The file then asks for `scores` and appends
 ///   the `sc` reply and the footer (`CG_scores_cmd`), or just the footer after
 ///   [`SCORES_DUMP_WINDOW_SECS`] without one.
+/// - `sc` (`CG_scores_cmd`): always buffered and printed to the console with `[skipnotify]` on
+///   its end marker, whether or not a stats file is open.
 #[allow(clippy::too_many_arguments)]
 pub fn intermission_autoscreenshot_system(
     time: Res<Time<Real>>,
@@ -286,13 +321,8 @@ pub fn intermission_autoscreenshot_system(
                 );
             }
             "sc" => {
-                let Some(file) = state.stats_file.as_mut() else {
-                    continue;
-                };
-                if let Some(scores) = file.scores.feed(&args) {
-                    for line in &scores {
-                        console.write(ConsolePrintEvent(line.trim_end_matches('\n').to_owned()));
-                    }
+                if let Some(scores) = state.scores.feed(&args) {
+                    print_scores_to_console(&scores, &mut console);
                     if let Some(file) = state.stats_file.take() {
                         close_stats_file(&cvars.0, file, &scores, &mut console);
                     }
@@ -314,6 +344,30 @@ pub fn intermission_autoscreenshot_system(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::console::ConsoleState;
+
+    fn auto_action_test_app() -> App {
+        let mut app = App::new();
+        app.init_resource::<Time<Real>>()
+            .init_resource::<ClientGameSession>()
+            .init_resource::<CvarStore>()
+            .init_resource::<AutoActionState>()
+            .add_message::<ScreenshotRequest>()
+            .add_message::<LocalCommandEvent>()
+            .add_message::<UiServerCommand>()
+            .add_message::<ConsolePrintEvent>()
+            .add_message::<ForwardToServerCommand>()
+            .add_systems(Update, intermission_autoscreenshot_system);
+        app
+    }
+
+    fn console_prints(app: &App) -> Vec<String> {
+        app.world()
+            .resource::<Messages<ConsolePrintEvent>>()
+            .iter_current_update_messages()
+            .map(|ev| ev.0.clone())
+            .collect()
+    }
 
     #[test]
     fn stats_file_path_follows_generate_filename_and_auto_folders() {
@@ -360,6 +414,192 @@ mod tests {
             buf.feed(&sc("sc \"end\n\" 0")).unwrap().len(),
             MAX_SCORES_CMDS
         );
+        assert_eq!(buf, ScoresBuffer::default(), "reset after overflow");
+    }
+
+    #[test]
+    fn malformed_and_overflowing_sc_sequences_stay_bounded() {
+        let mut buf = ScoresBuffer::default();
+        let sc = |line: &str| CmdArgs::tokenize(line);
+
+        // Missing argument and empty command are ignored without modifying state.
+        assert_eq!(buf.feed(&CmdArgs::default()), None);
+        assert_eq!(buf.feed(&sc("sc")), None);
+        assert_eq!(buf, ScoresBuffer::default());
+
+        // End marker without a start marker still flushes and resets cleanly.
+        assert_eq!(
+            buf.feed(&sc("sc \"^7orphan\n\" 0")),
+            Some(vec!["^7orphan\n".to_owned()])
+        );
+        assert_eq!(buf, ScoresBuffer::default());
+
+        // Huge out-of-range integer token and flooding lines never panic or grow unbounded.
+        assert_eq!(buf.feed(&sc("sc 99999999999999999999999999999")), None);
+        for _ in 0..MAX_SCORES_CMDS * 3 {
+            assert_eq!(buf.feed(&sc("sc \"spam\n\"")), None);
+            assert!(buf.lines.len() <= MAX_SCORES_CMDS);
+        }
+        assert!(buf.overflowed);
+        assert_eq!(buf.lines.len(), MAX_SCORES_CMDS);
+
+        // A new start marker resets both buffered lines and overflow state.
+        assert_eq!(buf.feed(&sc("sc 1")), None);
+        assert_eq!(buf, ScoresBuffer::default());
+        assert_eq!(
+            buf.feed(&sc("sc \"^7fresh\n\" 0")),
+            Some(vec!["^7fresh\n".to_owned()])
+        );
+        assert_eq!(buf, ScoresBuffer::default());
+    }
+
+    #[test]
+    fn sc_prints_match_summary_to_console_without_stats_file() {
+        let mut app = auto_action_test_app();
+        for cmd in [
+            "sc 3",
+            "sc \"^3GUID      TEAM   Player\n\"",
+            "sc \"^1Axis   ^7Player1\n\"",
+            "sc \"^7Totals\n\" 0",
+        ] {
+            app.world_mut()
+                .write_message(UiServerCommand(cmd.to_owned()));
+        }
+        app.update();
+
+        let prints = console_prints(&app);
+        assert_eq!(
+            prints,
+            vec![
+                "[skipnotify]^3GUID      TEAM   Player\n".to_owned(),
+                "[skipnotify]^1Axis   ^7Player1\n".to_owned(),
+                "[skipnotify]^7Totals\n".to_owned(),
+            ]
+        );
+
+        let mut console = ConsoleState::default();
+        let before = console.scrollback.len();
+        for line in &prints {
+            console.print_text(line);
+        }
+        assert!(
+            console.notify.is_empty(),
+            "sc output must use [skipnotify] and stay out of HUD notify"
+        );
+        let added: Vec<&str> = console
+            .scrollback
+            .iter()
+            .skip(before)
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            added,
+            vec!["^3GUID      TEAM   Player", "^1Axis   ^7Player1", "^7Totals"]
+        );
+
+        let state = app.world().resource::<AutoActionState>();
+        assert!(state.stats_file.is_none());
+        assert_eq!(state.scores, ScoresBuffer::default());
+    }
+
+    #[test]
+    fn sc_with_open_stats_file_writes_file_without_duplicating_console_output() {
+        let dir = std::env::temp_dir().join(format!("etgold-sc-autoaction-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let mut app = auto_action_test_app();
+        app.world_mut()
+            .resource_mut::<CvarStore>()
+            .0
+            .set("fs_homepath", &dir.to_string_lossy())
+            .unwrap();
+        app.world_mut()
+            .resource_mut::<ClientGameSession>()
+            .cgame
+            .state
+            .match_info
+            .map_name = "radar".to_owned();
+        app.world_mut()
+            .resource_mut::<AutoActionState>()
+            .stats_dump_until = Some(STATS_DUMP_WINDOW_SECS);
+
+        // First frame: `ws` opens the stats file and requests `scores`.
+        app.world_mut()
+            .write_message(UiServerCommand("ws 0 1 0 0".to_owned()));
+        app.update();
+
+        let forwarded: Vec<String> = app
+            .world()
+            .resource::<Messages<ForwardToServerCommand>>()
+            .iter_current_update_messages()
+            .map(|ev| ev.0.clone())
+            .collect();
+        assert_eq!(forwarded, vec!["scores".to_owned()]);
+        let rel = app
+            .world()
+            .resource::<AutoActionState>()
+            .stats_file
+            .as_ref()
+            .expect("stats file opened")
+            .rel
+            .clone();
+
+        // Second frame: `sc` prints once with `[skipnotify]` and closes the stats file.
+        for cmd in ["sc 2", "sc \"^7GUID      TEAM\n\"", "sc \"^7Totals\n\" 0"] {
+            app.world_mut()
+                .write_message(UiServerCommand(cmd.to_owned()));
+        }
+        app.update();
+
+        let prints = console_prints(&app);
+        assert_eq!(
+            prints,
+            vec![
+                "[skipnotify]^7GUID      TEAM\n".to_owned(),
+                "[skipnotify]^7Totals\n".to_owned(),
+                format!("^3>>> Stats recorded to: ^7{rel}"),
+            ]
+        );
+        let state = app.world().resource::<AutoActionState>();
+        assert!(state.stats_file.is_none());
+        assert_eq!(state.scores, ScoresBuffer::default());
+
+        let written = std::fs::read_to_string(dir.join("etmain").join(&rel)).unwrap();
+        assert!(written.starts_with(">>> Map: radar"));
+        assert!(written.contains("GUID      TEAM\nTotals\n"));
+        assert!(written.contains("Stats recorded:"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sc_console_printing_handles_empty_and_prefix_edge_cases() {
+        let mut app = auto_action_test_app();
+        for cmd in [
+            "sc 3",
+            "sc \"\"",
+            "sc \"[skipnotify]^7already\n\"",
+            "sc \"[cgnotify]^1spoof\n\" 0",
+        ] {
+            app.world_mut()
+                .write_message(UiServerCommand(cmd.to_owned()));
+        }
+        app.update();
+
+        let prints = console_prints(&app);
+        assert_eq!(
+            prints,
+            vec![
+                "[skipnotify]^7already\n".to_owned(),
+                "[skipnotify][cgnotify]^1spoof\n".to_owned(),
+            ]
+        );
+
+        let mut console = ConsoleState::default();
+        for line in &prints {
+            console.print_text(line);
+        }
+        assert!(console.notify.is_empty());
     }
 
     #[test]
