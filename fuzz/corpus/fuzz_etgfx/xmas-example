@@ -1,0 +1,34 @@
+// scripts/xmas.etgfx
+effect xmas/present_burst
+{
+    count 60 120                 // min max, scaled by particle quality
+    lifetime 0.6 1.4
+    sprite gfx/xmas/confetti     // shader name, resolved like any shader
+    size 1.5 3.0 0               // start mid end
+    color 0.0  1 0.1 0.1 1       // gradient key: t r g b a (repeatable)
+    color 1.0  1 1   1   0
+    velocity sphere 80 200
+    gravity -300
+    drag 1.5
+    blend add
+}
+
+effect xmas/tinsel { count 20; velocity cone 30 100 150; orient velocity }
+
+on item_pickup health
+{
+    spawn xmas/present_burst
+}
+
+on gib
+{
+    spawn xmas/tinsel
+    suppress blood
+}
+
+atmosphere
+{
+    maps *
+    unlessMapHas
+    effect "T=SNOW,B=5 10,C=0.5,G=0.3 2,BV=50 50,GV=20 30,W=1 2,D=2000"
+}

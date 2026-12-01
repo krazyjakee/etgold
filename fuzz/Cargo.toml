@@ -16,6 +16,7 @@ glam = "0.33.2"
 zip = { version = "9.8.2", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 etgold-bsp = { path = "../crates/etgold-bsp" }
+etgold-cgame = { path = "../crates/etgold-cgame" }
 etgold-cvar = { path = "../crates/etgold-cvar" }
 etgold-models = { path = "../crates/etgold-models" }
 etgold-net = { path = "../crates/etgold-net" }
@@ -53,6 +54,13 @@ bench = false
 [[bin]]
 name = "fuzz_shader_cvar"
 path = "fuzz_targets/fuzz_shader_cvar.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_etgfx"
+path = "fuzz_targets/fuzz_etgfx.rs"
 test = false
 doc = false
 bench = false
