@@ -1,7 +1,7 @@
 use etgold_cvar::{CvarFlags, CvarRegistry};
 
-use super::*;
 use super::config::CL_MAXPING;
+use super::*;
 
 fn v4(a: [u8; 4], port: u16) -> SocketAddr {
     SocketAddr::from((a, port))
@@ -268,8 +268,7 @@ fn status_request_and_timeout() {
     let status = |ch: &str| {
         let mut v = b"\xff\xff\xff\xff".to_vec();
         v.extend_from_slice(
-            format!("statusResponse\n\\challenge\\{ch}\\sv_hostname\\X\n5 20 \"^1A\"\n")
-                .as_bytes(),
+            format!("statusResponse\n\\challenge\\{ch}\\sv_hostname\\X\n5 20 \"^1A\"\n").as_bytes(),
         );
         v
     };

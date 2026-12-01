@@ -6,9 +6,9 @@ use etgold_physics::ClipMap;
 use etgold_physics::contents::{CONTENTS_WATER, MASK_WATER};
 
 use super::{RoutedVfx, VfxRouteCtx, nearest_player};
+use crate::render::coords::et_to_bevy_pos;
 use crate::render::splash::{SplashStyle, WaterSplashEvent};
 use crate::vfx::particles::SpawnVfxEvent;
-use crate::vfx::et_pos_to_bevy;
 
 /// Where a bullet from `start` to `end` meets water (`CG_Bullet` water check).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -58,7 +58,7 @@ pub fn water_crossing(clip: &ClipMap, start: glam::Vec3, end: glam::Vec3) -> Opt
 
 pub(super) fn splash(pos: glam::Vec3, radius: f32, duration_sec: f32) -> WaterSplashEvent {
     WaterSplashEvent {
-        pos: et_pos_to_bevy(pos),
+        pos: et_to_bevy_pos(pos),
         normal: Vec3::Y,
         radius,
         duration_sec,
@@ -169,7 +169,7 @@ fn surface_ripples(
     delay_sec: f32,
 ) -> WaterSplashEvent {
     WaterSplashEvent {
-        pos: et_pos_to_bevy(surface),
+        pos: et_to_bevy_pos(surface),
         normal: Vec3::Y,
         radius,
         duration_sec,
@@ -221,8 +221,8 @@ pub(super) fn route_water_transition(
     };
     if !(head && own_view) {
         routed.vfx.push(SpawnVfxEvent::WaterSplash {
-            pos: et_pos_to_bevy(surface),
-            vel: et_pos_to_bevy(velocity),
+            pos: et_to_bevy_pos(surface),
+            vel: et_to_bevy_pos(velocity),
             intensity: k,
             exit,
             around_viewer: own_view,
@@ -269,8 +269,8 @@ pub(super) fn route_water_transition(
             (4.0, 1.4 + 0.6 * k, 22.0 + 14.0 * k)
         };
         routed.vfx.push(SpawnVfxEvent::WaterDrips {
-            pos: et_pos_to_bevy(ev.origin),
-            vel: et_pos_to_bevy(velocity),
+            pos: et_to_bevy_pos(ev.origin),
+            vel: et_to_bevy_pos(velocity),
             follow: Some(entity_num),
             offset: Vec3::Y * height,
             duration_sec,

@@ -4,7 +4,6 @@ use etgold_cgame::weapons::player_mounted;
 use etgold_cgame::{PlayerClass as CgClass, SkillCategory, SkillLevelTable};
 use etgold_physics::weapon_entry;
 
-
 /// `BG_IsSkillAvailable(skills, skill, level)`: the level is enabled in `CS_UPGRADERANGE`
 /// (`skillLevels[level] > -1`, level `0` always) and reached.
 #[must_use]
@@ -35,13 +34,18 @@ pub fn skill_available(
 #[must_use]
 pub fn skill_columns(class: CgClass, weapon: i32, e_flags: i32) -> [usize; 3] {
     let heavy = player_mounted(e_flags)
-        || usize::try_from(weapon_entry(weapon).skill_based) == Ok(SkillCategory::HeavyWeapons as usize);
+        || usize::try_from(weapon_entry(weapon).skill_based)
+            == Ok(SkillCategory::HeavyWeapons as usize);
     let third = if heavy && class != CgClass::Soldier {
         SkillCategory::HeavyWeapons as usize
     } else {
         SkillCategory::LightWeapons as usize
     };
-    [class.primary_skill() as usize, SkillCategory::BattleSense as usize, third]
+    [
+        class.primary_skill() as usize,
+        SkillCategory::BattleSense as usize,
+        third,
+    ]
 }
 
 /// One `CG_DrawSkillBar` block.

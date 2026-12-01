@@ -13,8 +13,8 @@ use crate::ui::theme::{
     egui_colors, et_button, et_primary_button, et_subwindow, quake_colored_layout_job,
 };
 
-use super::{fireteam_of, selected_buddy_string, sorted_members};
 use super::overlay::cg_class_slot;
+use super::{fireteam_of, selected_buddy_string, sorted_members};
 
 /// `vsay_buddy` messages: `(class submenu index or -1, label, vsay id)`.
 pub const FIRETEAM_MESSAGES: &[(i32, &str, &str)] = &[

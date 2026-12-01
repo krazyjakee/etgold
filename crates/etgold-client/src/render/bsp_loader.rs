@@ -31,36 +31,33 @@ use etgold_physics::ClipMap;
 use etgold_shader::ShaderLibrary;
 use etgold_vfs::Vfs;
 
-pub use deforms::{
-    EtViewAxes, Q3DeformScratch, Q3DeformedSurface, Q3ModelDeform, update_q3_deforms_system,
-};
-pub use images::{ImageSink, StagedImages, create_missing_texture_image};
-pub use inline_models::spawn_inline_model_part;
-pub use mesh_builder::foliage_radix;
-pub use pipeline::{
-    MapLoadState, MapLoaderParams, apply_latched_render_cvars, evict_stale_map_textures_system,
-    handle_load_map_requests_system, handle_vid_restart_system,
-};
-pub use prepare::find_map_spawn_transform;
-use prepare::PreparedMap;
-pub use pvs::{
-    AreaMask, ClusterAreas, PvsCluster, PvsCullByLayers, PvsScratch, all_scene_layers,
-    pvs_visibility_system, resolve_pvs_cluster,
-};
-pub use raycast::{raycast_bsp_shader, update_crosshair_shader_system};
-pub use shader_material::{
-    ShaderTextures, build_model_shader_material, build_shader_material, load_shader_textures,
-};
-pub use texture_cache::TextureCache;
+pub use deforms::{EtViewAxes, Q3DeformedSurface, Q3ModelDeform, update_q3_deforms_system};
+pub use images::{ImageSink, StagedImages, create_missing_texture_image, decode_rgba};
 pub(crate) use images::{decode_rgba_from_vfs, read_vfs_texture_bytes};
-pub(crate) use prepare::should_skip_shadow_caster;
+pub use inline_models::spawn_inline_model_part;
 use inline_models::{inline_brush_rotation, placed_bounds_et};
+pub use mesh_builder::foliage_radix;
 use mesh_builder::{
     BatchLightmap, DeformCapture, MeshBatchBuilder, ShadowCasterBuilder, deform_padding_parts,
     face_lightmap_key, is_sky_face, should_skip_face,
 };
+pub use pipeline::{
+    MapLoadState, evict_stale_map_textures_system, handle_load_map_requests_system,
+    handle_vid_restart_system,
+};
+use prepare::PreparedMap;
+pub(crate) use prepare::should_skip_shadow_caster;
 use prepare::{MapLoadJob, prepare_map};
 use pvs::build_face_cluster_map;
+pub use pvs::{
+    AreaMask, ClusterAreas, PvsCluster, PvsCullByLayers, all_scene_layers, pvs_visibility_system,
+    resolve_pvs_cluster,
+};
+pub use raycast::{raycast_bsp_shader, update_crosshair_shader_system};
+pub use shader_material::{
+    build_model_shader_material, build_shader_material, load_shader_textures,
+};
+pub use texture_cache::TextureCache;
 use texture_cache::only_cache_holds;
 
 use super::deluxemap::MapDeluxemaps;

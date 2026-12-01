@@ -16,8 +16,8 @@
 use std::collections::HashMap;
 
 use bevy::prelude::*;
-use etgold_cgame::interp::bg_evaluate_trajectory;
 use etgold_cgame::bg_public::{ET_MISSILE, ET_PLAYER};
+use etgold_cgame::interp::bg_evaluate_trajectory;
 use etgold_cgame::{CGameModule, InterpolatedEntity, WeaponId};
 use etgold_net::{EntityState, Trajectory, TrajectoryType};
 use etgold_physics::ClipMap;

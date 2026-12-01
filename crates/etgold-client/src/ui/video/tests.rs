@@ -103,9 +103,7 @@ fn r_display_refresh_picks_the_fullscreen_refresh_rate() {
         })
         .collect();
     let rate = |text: &str| match plan_window(&settings(text), &target).mode {
-        WindowMode::Fullscreen(_, VideoModeSelection::Specific(vm)) => {
-            vm.refresh_rate_millihertz
-        }
+        WindowMode::Fullscreen(_, VideoModeSelection::Specific(vm)) => vm.refresh_rate_millihertz,
         other => panic!("expected exclusive fullscreen, got {other:?}"),
     };
     let base = "seta r_mode 6\nseta r_fullscreen 1\n";
@@ -213,10 +211,7 @@ fn r_scale_updates_window_scale_factor_and_emits_vid_restart_event() {
     #[derive(Resource, Default)]
     struct RestartCount(usize);
 
-    fn count_restarts(
-        mut reader: MessageReader<VidRestartEvent>,
-        mut count: ResMut<RestartCount>,
-    ) {
+    fn count_restarts(mut reader: MessageReader<VidRestartEvent>, mut count: ResMut<RestartCount>) {
         count.0 += reader.read().count();
     }
 

@@ -5,12 +5,12 @@ use crate::ui::fonts::EtVfsFonts;
 use crate::ui::state::{ChatChannel, ChatSubmitEvent, CvarStore, Team};
 use crate::ui::vfs_assets::UiVfsImages;
 
-use super::*;
 use super::chat::chat_row_is;
 use super::crosshair_nodes::crosshair_px_scale;
 use super::readouts::{
     decay_hud_timers, dynamic_icon_path, health_bar_color, role_text, round_clock_secs,
 };
+use super::*;
 
 fn chat_app() -> App {
     let mut app = App::new();
@@ -121,9 +121,7 @@ fn crosshair_px_scale_uses_virtual_screen_and_divides_ui_scale() {
     let vs_21_9 = VirtualScreen::new(2560.0, 1080.0, 1.0);
     assert!((crosshair_px_scale(&vs_4_3, 1.0) - 1.0).abs() < 1e-4);
     assert!((crosshair_px_scale(&vs_1080, 1.0) - 2.25).abs() < 1e-4);
-    assert!(
-        (crosshair_px_scale(&vs_21_9, 1.0) - crosshair_px_scale(&vs_1080, 1.0)).abs() < 1e-4
-    );
+    assert!((crosshair_px_scale(&vs_21_9, 1.0) - crosshair_px_scale(&vs_1080, 1.0)).abs() < 1e-4);
     assert!((crosshair_px_scale(&vs_1080, 2.0) - 1.125).abs() < 1e-4);
 }
 

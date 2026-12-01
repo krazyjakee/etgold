@@ -127,15 +127,23 @@ pub fn init_vfx_presets(
     let covert = Some(SoftDepthParams::COVERT_SMOKE);
     let explosion_fireball_soft_depth = effects.add(build_with_depth(&EXPLOSION_FIREBALL, fire));
     let flamethrower_jet_soft_depth = effects.add(build_with_depth(&FLAMETHROWER_JET, fire));
-    let smoke_covert_enhanced =
-        effects.add(build_covert_smoke_effect_with_depth(VfxQuality::Enhanced, None));
-    let smoke_covert_classic =
-        effects.add(build_covert_smoke_effect_with_depth(VfxQuality::Classic, None));
+    let smoke_covert_enhanced = effects.add(build_covert_smoke_effect_with_depth(
+        VfxQuality::Enhanced,
+        None,
+    ));
+    let smoke_covert_classic = effects.add(build_covert_smoke_effect_with_depth(
+        VfxQuality::Classic,
+        None,
+    ));
     let smoke_burning_tank = effects.add(build_burning_tank_smoke_effect_with_depth(None));
-    let smoke_covert_enhanced_soft_depth =
-        effects.add(build_covert_smoke_effect_with_depth(VfxQuality::Enhanced, covert));
-    let smoke_covert_classic_soft_depth =
-        effects.add(build_covert_smoke_effect_with_depth(VfxQuality::Classic, covert));
+    let smoke_covert_enhanced_soft_depth = effects.add(build_covert_smoke_effect_with_depth(
+        VfxQuality::Enhanced,
+        covert,
+    ));
+    let smoke_covert_classic_soft_depth = effects.add(build_covert_smoke_effect_with_depth(
+        VfxQuality::Classic,
+        covert,
+    ));
     let smoke_burning_tank_soft_depth =
         effects.add(build_burning_tank_smoke_effect_with_depth(fire));
 
@@ -247,6 +255,7 @@ const EXPLOSION_FIREBALL: FxSpec = FxSpec {
     lifetime: (0.45, 0.95),
     accel: Vec3::new(0.0, 65.0, 0.0),
     drag: 3.2,
+    drag_first: true,
     sprite: Some(VfxSpriteKind::ExplosionFire),
     ..DEFAULT_SPEC
 };
@@ -493,6 +502,7 @@ const FLAMETHROWER_JET: FxSpec = FxSpec {
     lifetime: (0.35, 0.65),
     accel: Vec3::new(0.0, 85.0, 0.0),
     drag: 1.6,
+    drag_first: true,
     additive: true,
     edge: Edge::SoftPuff(0.25),
     ..DEFAULT_SPEC

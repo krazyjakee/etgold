@@ -43,11 +43,19 @@ use bevy::camera::visibility::VisibilitySystems;
 use bevy::pbr::wireframe::{WireframeConfig, WireframePlugin};
 use bevy::prelude::*;
 
+use bsp_loader::{
+    evict_stale_map_textures_system, handle_vid_restart_system, update_crosshair_shader_system,
+};
+use material::{
+    LightmapDebugState, Q3_ENHANCED_SHADER_HANDLE, sync_lightmap_debug_system,
+    update_q3_materials_system,
+};
+use presets::sync_render_scale_system;
+
 pub use bsp_loader::{
     AreaMask, CrosshairShaderInfo, InlineBrushModel, LoadMapRequest, LoadedMapAssets, MapLoadState,
     MapVfsResource, OfflineSpin, PvsCluster, SubmodelMeshPart, TextureCache,
-    evict_stale_map_textures_system, handle_load_map_requests_system, handle_vid_restart_system,
-    pvs_visibility_system, update_crosshair_shader_system, update_q3_deforms_system,
+    handle_load_map_requests_system, pvs_visibility_system, update_q3_deforms_system,
 };
 pub use characters::{
     CharacterAnimState, CharacterCache, animate_characters_system, spawn_player_character,
@@ -64,15 +72,14 @@ pub use gamemodels::ModelLodSettings;
 pub use image_quality::{RenderCvarState, TextureStreamingState};
 pub use lighting::update_dynamic_lightgrid_system;
 pub use material::{
-    LightmapDebugState, ModelMaterialCache, Q3_ENHANCED_SHADER_HANDLE, Q3_ENHANCED_SHADER_SOURCE,
-    Q3EnhancedExtension, Q3EnhancedMaterial, Q3MaterialAnimations, sync_lightmap_debug_system,
-    update_q3_materials_system,
+    ModelMaterialCache, Q3_ENHANCED_SHADER_SOURCE, Q3EnhancedExtension, Q3EnhancedMaterial,
+    Q3MaterialAnimations,
 };
 pub use models::{ModelMaterial, Q3ModelAssetCtx, tag_pose_to_bevy, tag_transform_to_bevy};
 pub use presets::{
     GraphicsOverrides, RenderAntiAliasing, RenderSettings, VisualPreset,
     apply_render_settings_system, preset_hotkey_system, sync_graphics_cvars_system,
-    sync_render_scale_system, write_preset_graphics_cvars,
+    write_preset_graphics_cvars,
 };
 pub use shader_remap::{ShaderRemapEvent, ShaderRemapState};
 pub use sky::{SkyMaterial, SkyPortalCamera, SkyPortalState, SkyRenderState};

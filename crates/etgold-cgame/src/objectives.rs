@@ -30,8 +30,8 @@ use config_state::{
     ExtendedConfigstring, MultiObjectiveStatus, OID_ALLIED_OBJECTIVE, OID_AXIS_OBJECTIVE,
     OID_OBJECTIVE_DESTROYED, SPAWN_DISABLED_FLAG,
 };
-pub use decoder::{ConfigstringDecoder, DecodedConfigstring};
 use decoder::{CampaignMapsXp, MAX_GENTITIES};
+pub use decoder::{ConfigstringDecoder, DecodedConfigstring};
 pub use models::{
     ActiveVote, FIRETEAM_NAMES_ALLIES, FIRETEAM_NAMES_AXIS, FireteamInfo, GT_WOLF_LMS,
     GameStateKind, MatchInfo, ObjectiveMarker, ObjectiveState, PlayerInfo, SkillLevelTable,

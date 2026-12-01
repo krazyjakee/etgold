@@ -13,8 +13,8 @@ use crate::ui::theme::{
     egui_colors, et_button, et_cancel_button, et_primary_button, et_subwindow_with_header,
 };
 
-use super::{ControllerUiState, STRIP_BG};
 use super::schematic::paint_visual_controller;
+use super::{ControllerUiState, STRIP_BG};
 
 pub(super) fn render_device_header_section(
     ui: &mut egui::Ui,

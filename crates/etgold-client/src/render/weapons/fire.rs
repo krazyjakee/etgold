@@ -3,12 +3,11 @@
 
 use std::collections::{HashMap, HashSet};
 
-use bevy::prelude::*;
-use etgold_cgame::{CGameAudioEvent, CGameModule, CGameOutput, ShotHand, VfxKind};
-
-use super::EF_ZOOMING;
 use crate::bridge::net_loop::LiveFrame;
 use crate::render::{et_to_bevy_normal, et_to_bevy_pos};
+use bevy::prelude::*;
+use etgold_cgame::bg_public::EF_ZOOMING;
+use etgold_cgame::{CGameAudioEvent, CGameModule, CGameOutput, ShotHand, VfxKind};
 
 #[inline]
 fn vec3_exact_key(v: glam::Vec3) -> [u32; 3] {

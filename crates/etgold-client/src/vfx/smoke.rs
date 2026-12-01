@@ -345,6 +345,7 @@ const BURNING_TANK_SMOKE: FxSpec = FxSpec {
     lifetime: (2.8, 4.5),
     accel: Vec3::new(14.0, 18.0, 6.0),
     drag: 0.45,
+    drag_first: true,
     lit: true,
     sprite: Some(VfxSpriteKind::SmokePuff),
     ..DEFAULT_SPEC
@@ -398,34 +399,9 @@ pub fn smoke_pvs_cluster(
 }
 
 /// Spawns a smoke plume entity using the preset corresponding to `(quality, kind)`, carrying its
-/// precomputed [`PvsCluster`] from spawn so PVS culling never inserts/removes it later.
-#[allow(clippy::too_many_arguments)]
-pub fn spawn_smoke_plume(
-    commands: &mut Commands,
-    presets: &VfxEffectPresets,
-    quality: VfxQuality,
-    pos: Vec3,
-    radius: f32,
-    duration_sec: f32,
-    kind: SmokeKind,
-    pvs: PvsCluster,
-) -> Entity {
-    spawn_smoke_plume_with(
-        commands,
-        presets,
-        quality,
-        pos,
-        radius,
-        duration_sec,
-        kind,
-        pvs,
-        None,
-    )
-}
-
-/// [`spawn_smoke_plume`]; with `depth_material` (`#200` soft particles active) the plume uses the
-/// depth-soft variant of its preset. The [`ActiveSmokePlume`] occlusion radius / core opacity are
-/// identical either way.
+/// precomputed [`PvsCluster`] from spawn so PVS culling never inserts/removes it later. With
+/// `depth_material` (`#200` soft particles active) the plume uses the depth-soft variant of its
+/// preset; the [`ActiveSmokePlume`] occlusion radius / core opacity are identical either way.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_smoke_plume_with(
     commands: &mut Commands,

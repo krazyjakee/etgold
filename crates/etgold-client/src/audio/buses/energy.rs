@@ -255,8 +255,12 @@ mod tests {
             muted: true,
             ..AudioMixGains::default()
         };
-        let energy = tap(&mut AudioBusEnergyTracker::default(), AudioBus::Music, &muted)
-            .expect("valid sine wav should decode when muted");
+        let energy = tap(
+            &mut AudioBusEnergyTracker::default(),
+            AudioBus::Music,
+            &muted,
+        )
+        .expect("valid sine wav should decode when muted");
         assert!(!energy.is_audible());
         assert_eq!(energy.peak, 0.0);
         assert_eq!(energy.rms, 0.0);

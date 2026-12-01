@@ -9,8 +9,8 @@ use etgold_bsp::{BspMap, FaceType};
 use etgold_shader::ShaderLibrary;
 
 use super::{WeatherConfig, effective_spawn_radius};
+use crate::render::coords::et_to_bevy_pos;
 use crate::render::lighting::f32_to_f16_bits;
-use crate::vfx::et_pos_to_bevy;
 
 /// Default horizontal cell size (world units) for [`SkyCeilingMap`].
 pub const DEFAULT_SKY_CELL_SIZE: f32 = 16.0;
@@ -131,8 +131,8 @@ impl SkyCeilingMap {
         };
 
         let cell_size = cell_size.max(4.0);
-        let min_bevy = et_pos_to_bevy(world.mins);
-        let max_bevy = et_pos_to_bevy(world.maxs);
+        let min_bevy = et_to_bevy_pos(world.mins);
+        let max_bevy = et_to_bevy_pos(world.maxs);
 
         let origin_x = min_bevy.x.min(max_bevy.x);
         let max_x = min_bevy.x.max(max_bevy.x);
@@ -244,7 +244,7 @@ impl SkyCeilingMap {
             let (mut fmin_x, mut fmax_x) = (f32::INFINITY, f32::NEG_INFINITY);
             let (mut fmin_z, mut fmax_z) = (f32::INFINITY, f32::NEG_INFINITY);
             for v in verts {
-                let p = et_pos_to_bevy(v.position + origin_offset);
+                let p = et_to_bevy_pos(v.position + origin_offset);
                 if p.is_finite() {
                     fmin_x = fmin_x.min(p.x);
                     fmax_x = fmax_x.max(p.x);
@@ -272,9 +272,9 @@ impl SkyCeilingMap {
                     ) else {
                         continue;
                     };
-                    let p0 = et_pos_to_bevy(v0.position + origin_offset);
-                    let p1 = et_pos_to_bevy(v1.position + origin_offset);
-                    let p2 = et_pos_to_bevy(v2.position + origin_offset);
+                    let p0 = et_to_bevy_pos(v0.position + origin_offset);
+                    let p1 = et_to_bevy_pos(v1.position + origin_offset);
+                    let p2 = et_to_bevy_pos(v2.position + origin_offset);
                     if (p1 - p0).cross(p2 - p0).normalize_or_zero().y.abs() < 0.25 {
                         continue;
                     }
@@ -305,9 +305,9 @@ impl SkyCeilingMap {
                     else {
                         continue;
                     };
-                    let p0 = et_pos_to_bevy(v0.position + origin_offset);
-                    let p1 = et_pos_to_bevy(v1.position + origin_offset);
-                    let p2 = et_pos_to_bevy(v2.position + origin_offset);
+                    let p0 = et_to_bevy_pos(v0.position + origin_offset);
+                    let p1 = et_to_bevy_pos(v1.position + origin_offset);
+                    let p2 = et_to_bevy_pos(v2.position + origin_offset);
                     // Skip near-vertical walls so wall faces do not elevate outdoor columns.
                     let tri_normal = (p1 - p0).cross(p2 - p0).normalize_or_zero();
                     if tri_normal.y.abs() < 0.25 {
@@ -322,7 +322,7 @@ impl SkyCeilingMap {
                     if v.normal.z.abs() < 0.25 {
                         continue;
                     }
-                    let p = et_pos_to_bevy(v.position + origin_offset);
+                    let p = et_to_bevy_pos(v.position + origin_offset);
                     ceiling.raise_point(p.x, p.y, p.z);
                     if v.normal.z < -0.25 {
                         ceiling.raise_underside(p.x, p.y, p.z);

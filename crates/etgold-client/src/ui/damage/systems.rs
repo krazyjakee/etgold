@@ -19,17 +19,20 @@ use crate::ui::hud::{HudHitmarker, HudRoot, visible_if};
 use crate::ui::state::{CvarStore, HitKind, HudViewModel, Team, UiScreen};
 use crate::ui::virtual_screen::VirtualScreen;
 
+use super::images::{
+    additive_to_alpha, enhance_view_blood_rgba, procedural_hitmarker_image,
+    procedural_sector_flash_image, procedural_view_blood_image, procedural_vignette_image,
+};
 use super::{
     DamageFeedbackState, DamageOverlayImages, DamageSector, FireFlashOverlay, HITSOUNDS_ON,
     LowHealthVignette, MAX_VIEWDAMAGE, VIEW_BLOOD_IMAGES, ViewDamage, ViewDamageBlob,
     flash_fire_alpha, hit_sound, view_damage_fade, view_flash_fire_image,
 };
-use super::images::{
-    additive_to_alpha, enhance_view_blood_rgba, procedural_hitmarker_image,
-    procedural_sector_flash_image, procedural_view_blood_image, procedural_vignette_image,
-};
 
-pub(super) fn spawn_damage_overlay_system(mut commands: Commands, root: Query<Entity, With<HudRoot>>) {
+pub(super) fn spawn_damage_overlay_system(
+    mut commands: Commands,
+    root: Query<Entity, With<HudRoot>>,
+) {
     let Ok(root) = root.single() else {
         return;
     };

@@ -10,11 +10,12 @@ use crate::ui::limbo_preview::LIMBO_PREVIEW_SIZE;
 use crate::ui::state::{LimboActionEvent, LimboViewModel, MapMarkerKind, PlayerClass, Team};
 use crate::ui::theme::{egui_colors, et_led_lamp, wire_ui_button_audio};
 
-use super::{LimboIcons, LiveMap};
 use super::selection::{
     LimboAvailability, cg_class, cg_team, class_fallback_badge, class_index, fit_image_size,
-    limit_badge, select_class, select_team, selected_team_fill, weapon_limit, weapon_number_in_game,
+    limit_badge, select_class, select_team, selected_team_fill, weapon_limit,
+    weapon_number_in_game,
 };
+use super::{LimboIcons, LiveMap};
 
 pub(super) fn spawn_chip_button(ui: &mut egui::Ui, label: &str, selected: bool) -> bool {
     let palette = if selected {
@@ -372,7 +373,11 @@ pub(super) fn render_weapon_selector(
 
 /// Secondary weapon row (`cgs.ccSelectedSecondaryWeapon`): the class pistol, akimbo pistols at
 /// Light Weapons 4 and, for soldiers, the team SMG at Heavy Weapons 4 (`classSecondaryWeapons`).
-pub(super) fn render_secondary_selector(ui: &mut egui::Ui, limbo: &mut LimboViewModel, skills: &[u8]) {
+pub(super) fn render_secondary_selector(
+    ui: &mut egui::Ui,
+    limbo: &mut LimboViewModel,
+    skills: &[u8],
+) {
     use crate::bridge::cgame_cmds::{secondary_unlocked, secondary_weapons_for};
     let team = cg_team(limbo.selected_team);
     let class = cg_class(limbo.selected_class);
@@ -419,7 +424,11 @@ pub(super) const PREVIEW_CARD_WIDTH: f32 = 132.0;
 
 /// `CG_LimboPanel_RenderHead`: the selected team / class body holding the selected weapon,
 /// rendered by [`crate::ui::limbo_preview`], in a dark bordered card.
-pub(super) fn render_character_preview(ui: &mut egui::Ui, tex: egui::TextureId, limbo: &LimboViewModel) {
+pub(super) fn render_character_preview(
+    ui: &mut egui::Ui,
+    tex: egui::TextureId,
+    limbo: &LimboViewModel,
+) {
     let aspect = LIMBO_PREVIEW_SIZE.y as f32 / LIMBO_PREVIEW_SIZE.x as f32;
     let size = egui::vec2(PREVIEW_CARD_WIDTH, PREVIEW_CARD_WIDTH * aspect);
     ui.vertical(|ui| {

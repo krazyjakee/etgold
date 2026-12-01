@@ -2039,7 +2039,12 @@ fn airborne_mortar_and_rifle_grenades_align_with_trajectory_while_planted_items_
     assert!(desc_fwd.y < -0.5, "descending mortar must point downward");
 
     // Near-zero velocity & delta fallback on mortar: uses valid angles or +Z up when unset.
-    let zero_mortar = airborne_state(WeaponId::Mortar2Set.as_i32(), 1000, glam::Vec3::ZERO, glam::Vec3::ZERO);
+    let zero_mortar = airborne_state(
+        WeaponId::Mortar2Set.as_i32(),
+        1000,
+        glam::Vec3::ZERO,
+        glam::Vec3::ZERO,
+    );
     let unset_rot = missile_model_rotation(
         WeaponId::Mortar2Set.as_i32(),
         glam::Vec3::ZERO,
@@ -2091,7 +2096,12 @@ fn airborne_mortar_and_rifle_grenades_align_with_trajectory_while_planted_items_
 
     // Bounce: new `pos.tr_time` snaps immediately to the reflected velocity direction.
     let bounce_vel = glam::Vec3::new(-200.0, 300.0, 180.0);
-    let rg_bounce = airborne_state(WeaponId::M7.as_i32(), 2500, glam::Vec3::new(300.0, 0.0, 10.0), bounce_vel);
+    let rg_bounce = airborne_state(
+        WeaponId::M7.as_i32(),
+        2500,
+        glam::Vec3::new(300.0, 0.0, 10.0),
+        bounce_vel,
+    );
     let bounce_rot = missile_model_rotation(
         WeaponId::M7.as_i32(),
         glam::Vec3::ZERO,

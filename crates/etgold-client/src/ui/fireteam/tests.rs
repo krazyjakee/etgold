@@ -6,12 +6,12 @@ use crate::render::characters::EF_DEAD;
 use crate::ui::hud_layout::HudLayout;
 use crate::ui::quickmessage::{QmAction, QmMenu, QuickMessageMenu, parse_quick_message_menus};
 
-use super::*;
+use super::commands::{FireteamNotice, FireteamPromptKind, parse_fireteam_notice, prompt_text};
 use super::menus::{FT_ADMIN_MENU, FT_MSG_MENU, fireteam_admin_menus, fireteam_message_menus};
 use super::overlay::{
     fireteam_hud_scale, fireteam_sprite_z_offset, rows_signature, viewport_to_egui_pos,
 };
-use super::commands::{FireteamNotice, FireteamPromptKind, parse_fireteam_notice, prompt_text};
+use super::*;
 
 /// ET:Legacy `G_UpdateFireteamConfigString`: Allies fireteam ident 1, leader 7, members
 /// 2, 5, 7 (bitmask `0xa4`).
@@ -181,8 +181,7 @@ fn fireteam_configstring_flow_builds_sorted_rows() {
     assert!(rows[1].is_local);
     assert!(fireteam_of(&fts, 9).is_none());
     // High word bit 0 = client 32.
-    let hi =
-        parse_fireteam_cs(0, "\\id\\3\\l\\32\\p\\1\\c\\0000000100000000", &s.players).unwrap();
+    let hi = parse_fireteam_cs(0, "\\id\\3\\l\\32\\p\\1\\c\\0000000100000000", &s.players).unwrap();
     assert_eq!(hi.members, vec![32]);
     assert!(hi.private);
     assert_eq!(hi.name, "Dog");

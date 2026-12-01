@@ -1,11 +1,11 @@
 use crate::audio::PlaySoundEvent;
 use crate::ui::state::HudViewModel;
 
-use super::*;
 use super::images::{
     additive_to_alpha, enhance_view_blood_rgba, procedural_hitmarker_image,
     procedural_sector_flash_image, procedural_view_blood_image, procedural_vignette_image,
 };
+use super::*;
 
 #[test]
 fn hit_sounds_follow_cg_hitsounds_bits() {

@@ -4,12 +4,12 @@
 use bevy::prelude::*;
 use etgold_cgame::cursor_hints::{HINT_FORCENONE, HINT_KNIFE, HINT_LADDER, HINT_NONE, HINT_WATER};
 use etgold_cgame::{InterpolatedEntity, MAX_CLIENTS};
-use etgold_physics::{
-    ClipMap, CompositeWorld, DynamicEntityCollider, ENTITYNUM_WORLD, angle_vectors, weapon_entry,
-};
 use etgold_physics::contents::{CONTENTS_WATER, MASK_PLAYERSOLID, SURF_LADDER};
 use etgold_physics::pmove::TEAM_SPECTATOR;
 use etgold_physics::weapon::WEAPON_TYPE_MELEE;
+use etgold_physics::{
+    ClipMap, CompositeWorld, DynamicEntityCollider, ENTITYNUM_WORLD, angle_vectors, weapon_entry,
+};
 
 use crate::bridge::viewmodels::CrosshairView;
 

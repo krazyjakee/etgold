@@ -2,12 +2,12 @@ use std::fs::File;
 use std::path::Path;
 
 use bevy::asset::AssetPlugin;
+use bevy::render::render_resource::TextureViewDimension;
 use etgold_bsp::{
     BSP_MAGIC, BSP_VERSION, BspFace, BspHeader, BspModel, BspShader, BspVisData, LUMP_COUNT,
     LightGrid, LightGridCell, LumpDirEntry, parse_entities,
 };
 use etgold_vfs::{Vfs, VfsConfig};
-use bevy::render::render_resource::TextureViewDimension;
 use image::{ImageFormat, RgbaImage};
 
 use super::*;
@@ -45,8 +45,7 @@ fn sky_vfs(label: &str) -> MapVfsResource {
         )
         .expect("face");
     }
-    std::fs::write(etmain.join("env/test_sky_up.png"), png([40, 90, 230, 255]))
-        .expect("up face");
+    std::fs::write(etmain.join("env/test_sky_up.png"), png([40, 90, 230, 255])).expect("up face");
     std::fs::write(
         etmain.join("textures/skies/clouds.png"),
         png([200, 200, 210, 255]),
@@ -392,7 +391,10 @@ fn sky_ceiling_upload_round_trips_and_classifies_outdoor_vs_sheltered_surfaces()
     assert_eq!(texel(&img, bounds, -9000.0, z), (0.0, 1.0));
 
     // An empty / all-unknown ceiling map yields zero bounds (auto-bypass).
-    assert_eq!(build_weather_ceiling_texture(&SkyCeilingMap::empty()).1, Vec4::ZERO);
+    assert_eq!(
+        build_weather_ceiling_texture(&SkyCeilingMap::empty()).1,
+        Vec4::ZERO
+    );
     let unknown = SkyCeilingMap::from_grid(0.0, 0.0, 64.0, 2, 2, vec![f32::NEG_INFINITY; 4]);
     assert_eq!(build_weather_ceiling_texture(&unknown).1, Vec4::ZERO);
 }
@@ -485,8 +487,7 @@ fn weather_surfaces_upload_ceiling_once_and_bypass_without_weather() {
 
 #[test]
 fn sidecar_resolver_rejects_empty_and_corrupt_files_under_decode_limits() {
-    let dir =
-        std::env::temp_dir().join(format!("etgold_vl_sidecar_limits_{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("etgold_vl_sidecar_limits_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("textures/stone")).expect("sidecar dir");
     std::fs::write(dir.join("textures/stone/wall_n.png"), []).expect("empty file");
@@ -514,8 +515,8 @@ fn write_test_pk3(path: &Path, entries: &[(&str, &[u8])]) {
     }
     let file = File::create(path).expect("create pk3");
     let mut writer = zip::ZipWriter::new(file);
-    let opts = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Stored);
+    let opts =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
     for &(name, data) in entries {
         writer.start_file(name, opts).expect("start pk3 entry");
         writer.write_all(data).expect("write pk3 entry");
@@ -525,8 +526,7 @@ fn write_test_pk3(path: &Path, entries: &[(&str, &[u8])]) {
 
 #[test]
 fn sidecar_resolver_supports_ao_and_orm_loose_files() {
-    let dir =
-        std::env::temp_dir().join(format!("etgold_vl_sidecar_ao_orm_{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("etgold_vl_sidecar_ao_orm_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("textures/stone")).expect("sidecar dir");
     std::fs::write(
@@ -773,8 +773,7 @@ fn interior_probe_radiance_tracks_sheltered_bunker_lightgrid_palette() {
     };
     // First two X columns (`x` in `[0, 128)`) have a bunker roof at Y=256; last two are open
     // ground at Y=0.
-    let ceiling =
-        SkyCeilingMap::from_grid(-32.0, -32.0, 64.0, 4, 1, vec![256.0, 256.0, 0.0, 0.0]);
+    let ceiling = SkyCeilingMap::from_grid(-32.0, -32.0, 64.0, 4, 1, vec![256.0, 256.0, 0.0, 0.0]);
     let warm_probe = derive_interior_probe_radiance(&bsp, Some(&ceiling));
     assert!(
         warm_probe.x > warm_probe.z * 1.4,

@@ -2,11 +2,11 @@
 
 use bevy_egui::egui::{self, Color32, CornerRadius, FontId, Pos2, Rect, Stroke, StrokeKind, Vec2};
 
+use crate::input::movement::JOY_OUTER_BOOST_START;
 use crate::input::{
     ControllerGlyphStyle, GamepadTelemetry, InputKey, InputSettings, KeyBindTable, PadKey,
     friendly_action_label,
 };
-use crate::input::movement::JOY_OUTER_BOOST_START;
 use crate::ui::theme::egui_colors;
 
 use super::{ControllerUiState, SCHEMATIC_BG};

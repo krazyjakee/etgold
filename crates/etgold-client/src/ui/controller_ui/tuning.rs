@@ -3,10 +3,10 @@
 use bevy_egui::egui::{self, Color32, CornerRadius, FontId, Pos2, Rect, Stroke, StrokeKind, Vec2};
 use etgold_cvar::CvarRegistry;
 
+use crate::input::movement::{JOY_AXIS_MAX, response_curve_sample};
 use crate::input::{
     ControllerGlyphStyle, ControllerRumbleQueue, GamepadTelemetry, InputSettings, KeyBindTable,
 };
-use crate::input::movement::{JOY_AXIS_MAX, response_curve_sample};
 use crate::ui::settings::KEYBIND_CATEGORIES;
 use crate::ui::theme::{egui_colors, et_button, et_cancel_button, et_primary_button, et_subwindow};
 

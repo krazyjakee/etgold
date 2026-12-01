@@ -18,9 +18,11 @@ use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use tracing::debug;
 
-use crate::classes::{
-    ClassChargeConfig, Team, adrenaline_fov_boost_deg,
+use crate::bg_public::{
+    EF_FAKEBMODEL, EF_TELEPORT_BIT, ET_CONSTRUCTIBLE, ET_FLAMEBARREL, ET_MISSILE, ET_MOVER,
+    ET_OID_TRIGGER, ET_PLAYER, ET_RAMJET, ET_SPEAKER,
 };
+use crate::classes::{ClassChargeConfig, Team, adrenaline_fov_boost_deg};
 use crate::engine_api::{
     CGameAudioEvent, CGameChatMessage, CGameError, CGameFrameInput, CGameHudAlert,
     CGameKillFeedEntry, CGameModule, CGameOutput, CGamePrompt, CGameRenderEvent, CGameShaderRemap,
@@ -28,13 +30,8 @@ use crate::engine_api::{
     PopupIcon, SOUND_RANGE_DEFAULT, VoiceChatMode,
 };
 use crate::events::{EntityEvent, EventContext, EventDispatcher, et_events_base, game_sound};
-use crate::bg_public::{
-    EF_FAKEBMODEL, EF_TELEPORT_BIT, ET_CONSTRUCTIBLE, ET_FLAMEBARREL, ET_MISSILE, ET_MOVER,
-    ET_OID_TRIGGER, ET_PLAYER, ET_RAMJET, ET_SPEAKER,
-};
 use crate::interp::{
-    InterpolatedEntity, SOLID_BMODEL, SnapshotInterpolator,
-    carry_point_with_mover,
+    InterpolatedEntity, SOLID_BMODEL, SnapshotInterpolator, carry_point_with_mover,
 };
 use crate::items::{ItemDef, ItemType, item_by_index_for};
 use crate::lightstyles::{DLIGHT_STYLE_RADIUS, LightStyles, ScreenFadeState};
@@ -44,13 +41,13 @@ use crate::objectives::{
     DecodedConfigstring, DlightStyle, FireteamInfo, GT_WOLF_LMS, GameStateKind, MAX_CHARACTERS,
     MAX_CLIENTS, MAX_CS_SKINS, MAX_CSSTRINGS, MapEntityInfo, MatchInfo, ObjectiveConfigState,
     ObjectiveMarker, ObjectiveState, PlayerInfo, ScoreEntry, ScreenFade, SkillLevelTable,
-    SpawnPointInfo, TeamInfoEntry, TeamRestrictions, VOTE_DURATION_MS,
-    chat_localized, parse_map_entities, parse_shader_state, parse_team_chat, parse_team_info,
-    parse_voice_chat, strip_localization_markers,
+    SpawnPointInfo, TeamInfoEntry, TeamRestrictions, VOTE_DURATION_MS, chat_localized,
+    parse_map_entities, parse_shader_state, parse_team_chat, parse_team_info, parse_voice_chat,
+    strip_localization_markers,
 };
 use crate::predict::{
-    MoverPose, PredictionFrame, PredictionState, TriggerVolume,
-    can_touch_triggers, net_pm_type_to_physics, trigger_volume_touched,
+    MoverPose, PredictionFrame, PredictionState, TriggerVolume, can_touch_triggers,
+    net_pm_type_to_physics, trigger_volume_touched,
 };
 use crate::profile::{GameProfile, normalize_snapshot};
 use crate::splines::SplinePaths;
@@ -658,7 +655,6 @@ impl CGameRuntime {
         // `cg.lightstylesInited = qfalse`: restart the light styles.
         self.light_styles_revision = None;
     }
-
 }
 
 impl CGameModule for CGameRuntime {

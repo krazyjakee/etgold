@@ -18,12 +18,12 @@ use etgold_cgame::{CGameAudioEvent, CGameRenderEvent};
 pub use buffered::{BufferedSoundScripts, play_buffered_sound_scripts};
 use classify::{bus_for, infer_channel, pitch_variation};
 pub use looping::{ActiveLoopingSound, LoopingEntitySounds};
-use spawn::{apply_pitch_variation, load_resolved};
 pub(crate) use spawn::{
     ChannelRequest, despawn_sound, spawn_ambient_spatial_player, spawn_global_player,
     spawn_spatial_player, start_channel_sound,
 };
 pub use spawn::{SampleStreamer, SoundLoader};
+use spawn::{apply_pitch_variation, load_resolved};
 
 use crate::audio::buses::AudioBus;
 use crate::audio::cache::{is_menu_sound_path, normalize_sound_path, normalize_sound_path_cow};
@@ -34,8 +34,8 @@ use crate::audio::channels::{
 use crate::audio::scripts::{AudioRng, SoundScripts, has_sound_extension};
 use crate::audio::voice::VoiceChatLists;
 use crate::bridge::net_loop::LiveFrame;
-use crate::render::coords::et_to_bevy_pos;
 use crate::render::SkyPortalCamera;
+use crate::render::coords::et_to_bevy_pos;
 use crate::render::multiview::MultiviewCamera;
 
 /// Legacy Firewheel spatial scale (`1 / 48`), kept for the plugin's `DefaultSpatialScale`.

@@ -28,8 +28,8 @@ use etgold_bsp::{
     BSP_MAGIC, BSP_VERSION, BspBrush, BspBrushSide, BspFace, BspHeader, BspLeaf, BspMap, BspModel,
     BspNode, BspPlane, BspShader, BspVisData, LUMP_COUNT, LightGrid, LumpDirEntry,
 };
-use etgold_cgame::events::{PlayerEventWindow, check_playerstate_events};
 use etgold_cgame::bg_public::ET_MOVER;
+use etgold_cgame::events::{PlayerEventWindow, check_playerstate_events};
 use etgold_cgame::interp::{SOLID_BMODEL, bg_evaluate_trajectory};
 use etgold_cgame::predict::{PredictionConfig, PredictionFrame};
 use etgold_cgame::{

@@ -226,7 +226,6 @@ impl SkeletonPose {
             .get(bone_index)
             .map(|m| m.transform_point3(offset))
     }
-
 }
 
 fn md3_normal_lut() -> &'static [(f32, f32); 256] {

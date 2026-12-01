@@ -111,7 +111,12 @@ impl InputSettings {
             ("in_joystickThreshold", &mut joy.threshold, 0.0, 0.99),
             ("in_joyLeftDeadzone", &mut joy.left_deadzone, 0.0, 0.60),
             ("in_joyRightDeadzone", &mut joy.right_deadzone, 0.0, 0.60),
-            ("in_joyTriggerThreshold", &mut joy.trigger_threshold, 0.02, 0.95),
+            (
+                "in_joyTriggerThreshold",
+                &mut joy.trigger_threshold,
+                0.02,
+                0.95,
+            ),
             ("in_joyResponseCurve", &mut joy.response_curve, 1.0, 3.5),
             ("in_joyTurnAccel", &mut joy.turn_accel, 1.0, 3.0),
             ("in_joyZoomScale", &mut joy.zoom_scale, 0.1, 1.5),

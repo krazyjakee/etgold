@@ -2,9 +2,9 @@ use etgold_net::{Trajectory, TrajectoryType};
 use etgold_physics::{ENTITYNUM_NONE, MAX_SPRINT_TIME};
 
 use super::convert::DEFAULT_CROUCH_MAX_Z;
+use super::prediction_ok::prediction_ok;
 use super::*;
 use crate::interp::normalize_angle_360;
-use super::prediction_ok::prediction_ok;
 
 fn standing_player_state(origin: Vec3, command_time: i32) -> PlayerState {
     let mut ps = PlayerState {
@@ -301,8 +301,7 @@ fn followed_playerstate_lerp_is_clamped_to_the_snapshot_pair() {
             cg_time,
             entities: &[],
         };
-        let ps =
-            predictor.predict_interpolated(&prev, Some((&next, 1050)), &frame, &clipmap, &[]);
+        let ps = predictor.predict_interpolated(&prev, Some((&next, 1050)), &frame, &clipmap, &[]);
         assert!(
             (ps.origin.x - x).abs() < 1e-3,
             "cg_time {cg_time}: {:?}",
@@ -1053,14 +1052,7 @@ fn mover_carry_uses_rendered_pose_across_spline_node_transition() {
         entities: &entities,
     };
     let ps1 = predictor
-        .predict_interpolated_with_rendered(
-            &next_ps,
-            None,
-            &frame1,
-            &rendered_at(102.0),
-            &cm,
-            &[],
-        )
+        .predict_interpolated_with_rendered(&next_ps, None, &frame1, &rendered_at(102.0), &cm, &[])
         .clone();
     assert!(
         (ps1.origin - Vec3::new(102.0, 0.0, 24.0)).length() < 1e-3,
@@ -1074,14 +1066,7 @@ fn mover_carry_uses_rendered_pose_across_spline_node_transition() {
         entities: &entities,
     };
     let ps2 = predictor
-        .predict_interpolated_with_rendered(
-            &next_ps,
-            None,
-            &frame2,
-            &rendered_at(103.0),
-            &cm,
-            &[],
-        )
+        .predict_interpolated_with_rendered(&next_ps, None, &frame2, &rendered_at(103.0), &cm, &[])
         .clone();
     assert!(
         (ps2.origin - Vec3::new(103.0, 0.0, 24.0)).length() < 1e-3,

@@ -1,9 +1,10 @@
+use etgold_cgame::bg_public::{EF_MG42_ACTIVE, EF_MOUNTEDTANK};
 use etgold_cgame::{CGameDecalEvent, CGameVfxEvent};
 
 use super::brass::BrassShot;
 use super::water::{PLAYER_EYE_Z, PLAYER_FEET_Z, water_entry_intensity, water_exit_intensity};
 use super::*;
-use crate::render::weapons::{EF_MG42_ACTIVE, EF_MOUNTEDTANK, EjectBrassFunc};
+use crate::render::weapons::EjectBrassFunc;
 
 fn ctx() -> VfxRouteCtx<'static> {
     VfxRouteCtx {
@@ -171,7 +172,7 @@ fn known_weap_brass_rides_the_shot_and_replaces_the_cgame_guess() {
             .collect::<Vec<_>>()
     };
     // Exactly one casing, from the shooter's body (not the cgame's breech guess).
-    assert_eq!(route(&anchors), [et_pos_to_bevy(body)]);
+    assert_eq!(route(&anchors), [et_to_bevy_pos(body)]);
     // First person: from the firing hand's `tag_brass` (`EV_FIRE_WEAPONB` -> slot 1).
     anchors.first_person_brass = Some(FirstPersonBrass {
         client: 4,
@@ -184,9 +185,9 @@ fn known_weap_brass_rides_the_shot_and_replaces_the_cgame_guess() {
         origin: glam::Vec3::ZERO,
         third_person_offset: glam::Vec3::ZERO,
     });
-    assert_eq!(route(&anchors), [et_pos_to_bevy(glam::Vec3::splat(7.0))]);
+    assert_eq!(route(&anchors), [et_to_bevy_pos(glam::Vec3::splat(7.0))]);
     anchors.akimbo_fire.insert(4, true);
-    assert_eq!(route(&anchors), [et_pos_to_bevy(glam::Vec3::splat(9.0))]);
+    assert_eq!(route(&anchors), [et_to_bevy_pos(glam::Vec3::splat(9.0))]);
     // A weapon without `ejectBrassFunc` (unknown `.weap`): the cgame's brass event.
     assert_eq!(route(&MuzzleAnchors::default()).len(), 1);
 }
@@ -383,7 +384,7 @@ fn local_first_person_firing_vfx_reprojects_to_live_camera_while_strafing() {
     let cur_eye = prev_eye + strafe_delta_et;
     let angles = glam::Vec3::new(0.0, 90.0, 0.0); // Facing North (+Y ET / -Z Bevy)
 
-    let prev_muzzle_bevy = et_pos_to_bevy(prev_eye + glam::Vec3::new(4.0, 22.0, -3.0));
+    let prev_muzzle_bevy = et_to_bevy_pos(prev_eye + glam::Vec3::new(4.0, 22.0, -3.0));
     let prev_brass_et = prev_eye + glam::Vec3::new(6.0, 12.0, -4.0);
     let anchors = MuzzleAnchors {
         first_person: Some((1, prev_muzzle_bevy, Vec3::NEG_Z)),
@@ -436,8 +437,8 @@ fn local_first_person_firing_vfx_reprojects_to_live_camera_while_strafing() {
         ..ctx()
     };
     let routed = route_cgame_vfx(&out, &route_ctx, &mut 1);
-    let expected_muzzle = prev_muzzle_bevy + et_pos_to_bevy(strafe_delta_et);
-    let expected_brass = et_pos_to_bevy(prev_brass_et + strafe_delta_et);
+    let expected_muzzle = prev_muzzle_bevy + et_to_bevy_pos(strafe_delta_et);
+    let expected_brass = et_to_bevy_pos(prev_brass_et + strafe_delta_et);
 
     let flash = routed
         .vfx
@@ -597,8 +598,8 @@ fn explicit_shots_route_overlapping_silent_akimbo_mounted_and_zoomed_shots() {
             _ => None,
         })
         .collect();
-    assert!(local_brass.contains(&et_pos_to_bevy(glam::Vec3::new(5.0, 0.0, 0.0))));
-    assert!(local_brass.contains(&et_pos_to_bevy(glam::Vec3::new(-5.0, 0.0, 0.0))));
+    assert!(local_brass.contains(&et_to_bevy_pos(glam::Vec3::new(5.0, 0.0, 0.0))));
+    assert!(local_brass.contains(&et_to_bevy_pos(glam::Vec3::new(-5.0, 0.0, 0.0))));
 
     // #411: `EF_ZOOMING` suppresses BOTH muzzle flash and brass ejection in routing.rs.
     let mut zoomed_out = CGameOutput::new();
@@ -649,7 +650,7 @@ fn explicit_shots_route_overlapping_silent_akimbo_mounted_and_zoomed_shots() {
     tank_ctx.anchors = Some(&tank_anchors);
     let tank_routed = route_cgame_vfx(&tank_out, &tank_ctx, &mut 1);
     // `isSelfFirstPerson`: the viewmodel's `tag_brass` point, not `origin` + breech offset.
-    let expected_tank_breech = et_pos_to_bevy(glam::Vec3::new(99.0, 99.0, 99.0));
+    let expected_tank_breech = et_to_bevy_pos(glam::Vec3::new(99.0, 99.0, 99.0));
     let tank_casing = tank_routed
         .vfx
         .iter()
@@ -761,8 +762,8 @@ fn players_crossing_a_water_surface_splash_ripple_and_drip() {
     else {
         panic!("{:?}", routed.vfx);
     };
-    assert_eq!(*pos, et_pos_to_bevy(origin + glam::Vec3::Z * PLAYER_FEET_Z));
-    assert_eq!(*vel, et_pos_to_bevy(own.local.velocity));
+    assert_eq!(*pos, et_to_bevy_pos(origin + glam::Vec3::Z * PLAYER_FEET_Z));
+    assert_eq!(*vel, et_to_bevy_pos(own.local.velocity));
     assert!(*intensity > 1.2, "{intensity}");
     assert_eq!(
         styles(&routed),
@@ -785,7 +786,7 @@ fn players_crossing_a_water_surface_splash_ripple_and_drip() {
         routed
             .splashes
             .iter()
-            .all(|s| s.pos == et_pos_to_bevy(origin + glam::Vec3::Z * PLAYER_EYE_Z))
+            .all(|s| s.pos == et_to_bevy_pos(origin + glam::Vec3::Z * PLAYER_EYE_Z))
     );
 
     // Another player climbing out: a small splash leaning their way, ripples that reach
@@ -814,7 +815,7 @@ fn players_crossing_a_water_surface_splash_ripple_and_drip() {
         panic!("{:?}", routed.vfx);
     };
     assert_eq!(*intensity, water_exit_intensity(entities[0].velocity));
-    assert_eq!(*pos, et_pos_to_bevy(origin));
+    assert_eq!(*pos, et_to_bevy_pos(origin));
     assert!(offset.y > 0.0 && *duration_sec > 1.4 && *rate > 22.0);
     assert_eq!(
         styles(&routed),

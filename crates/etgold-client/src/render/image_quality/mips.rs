@@ -17,12 +17,7 @@ pub fn mip_level_count(width: u32, height: u32) -> u32 {
 
 /// ET:Legacy `R_MipMap` 2×2 box filter: halves a `C`-channel `w × h` byte slice into `dst`
 /// (sized `nw * nh * C`); 1-wide images average pairs along their long axis.
-pub(super) fn downsample_half_box<const C: usize>(
-    src: &[u8],
-    w: usize,
-    h: usize,
-    dst: &mut [u8],
-) {
+pub(super) fn downsample_half_box<const C: usize>(src: &[u8], w: usize, h: usize, dst: &mut [u8]) {
     let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
     let (max_x, max_y) = (w.saturating_sub(1), h.saturating_sub(1));
     for y in 0..nh {
@@ -121,23 +116,26 @@ static SRGB_TO_LINEAR_LUT: LazyLock<[f32; 256]> = LazyLock::new(|| {
 });
 
 /// Fast 4096-entry linear `[0.0, 1.0]` -> sRGB `u8` lookup table (sub-0.5-LSB accuracy, #18).
-static LINEAR_TO_SRGB_LUT: LazyLock<[u8; 4096]> = LazyLock::new(|| {
-    std::array::from_fn(|i| {
-        let lin = i as f32 / 4095.0;
-        let srgb = if lin <= 0.003_130_8 {
-            lin * 12.92
-        } else {
-            1.055 * lin.powf(1.0 / 2.4) - 0.055
-        };
-        (srgb * 255.0).round().clamp(0.0, 255.0) as u8
-    })
-});
+static LINEAR_TO_SRGB_LUT: LazyLock<[u8; 4096]> =
+    LazyLock::new(|| std::array::from_fn(|i| linear_to_srgb_u8_exact(i as f32 / 4095.0)));
 
 /// Decodes an sRGB channel byte to linear light via [`SRGB_TO_LINEAR_LUT`].
 #[inline]
 #[must_use]
 pub fn srgb_u8_to_linear(v: u8) -> f32 {
     SRGB_TO_LINEAR_LUT[usize::from(v)]
+}
+
+/// Encodes a linear-light value to sRGB `u8` with the exact IEC 61966-2-1 curve (one `powf`;
+/// use [`linear_to_srgb_u8`] in per-texel loops where the LUT's quantisation is acceptable).
+#[must_use]
+pub fn linear_to_srgb_u8_exact(linear: f32) -> u8 {
+    let s = if linear <= 0.003_130_8 {
+        linear * 12.92
+    } else {
+        1.055 * linear.powf(1.0 / 2.4) - 0.055
+    };
+    (s.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
 /// Encodes a linear-light `[0.0, 1.0]` value to sRGB `u8` via [`LINEAR_TO_SRGB_LUT`].
@@ -362,7 +360,15 @@ pub(super) fn halve_to_max_texture_dim(
     while w > MAX_TEXTURE_DIM || h > MAX_TEXTURE_DIM {
         let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
         let mut next = vec![0_u8; nw as usize * nh as usize * bpp];
-        downsample_half_into(&raw, w as usize, h as usize, bpp, srgb_linear_hq, clamped, &mut next);
+        downsample_half_into(
+            &raw,
+            w as usize,
+            h as usize,
+            bpp,
+            srgb_linear_hq,
+            clamped,
+            &mut next,
+        );
         raw = next;
         (w, h) = (nw, nh);
     }

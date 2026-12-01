@@ -3,7 +3,10 @@
 //! satchel detonator states, and `weaponLink` part blend-outs.
 
 use bevy::prelude::*;
-use etgold_cgame::bg_public::{PM_DEAD, PM_INTERMISSION, WEAPON_FIRING, WEAPON_RELOADING};
+use etgold_cgame::bg_public::{
+    EF_AAGUN_ACTIVE, EF_MG42_ACTIVE, EF_MOUNTEDTANK, EF_ZOOMING, PM_DEAD, PM_INTERMISSION,
+    WEAPON_FIRING, WEAPON_RELOADING,
+};
 use etgold_cgame::weapons::WeaponId;
 use etgold_models::weap::weap_anim;
 use etgold_models::{TagPose, WeaponAnimation, angles_to_axis};
@@ -15,9 +18,7 @@ use etgold_physics::weapon::{
 use etgold_physics::{PmFlags, TEAM_SPECTATOR, WeaponState, weapon_entry};
 
 use crate::render::characters::EF_DEAD;
-use crate::render::weapons::{
-    EF_AAGUN_ACTIVE, EF_MG42_ACTIVE, EF_MOUNTEDTANK, EF_ZOOMING, EjectBrassFunc, WP_FLAMETHROWER,
-};
+use crate::render::weapons::{EjectBrassFunc, WP_FLAMETHROWER};
 
 use super::{
     PMF_FOLLOW, PW_OPS_DISGUISED, TEAM_ALLIES, TEAM_AXIS, WEAPON_RAISING, WP_CARBINE, WP_GARAND,
@@ -55,9 +56,7 @@ pub(super) const MOUNTED_TANK_MG_OFFSET: glam::Vec3 = glam::Vec3::new(20.0, -10.
 /// flash `tag_flash2` and eject from `tag_brass2` on `EV_FIRE_WEAPON`; every other weapon ejects
 /// from the hands' `tag_brass` (its flash rides the gun's own `tag_flash`).
 #[must_use]
-pub(super) const fn first_person_hand_tags(
-    akimbo: bool,
-) -> ([&'static str; 2], [&'static str; 2]) {
+pub(super) const fn first_person_hand_tags(akimbo: bool) -> ([&'static str; 2], [&'static str; 2]) {
     if akimbo {
         (["tag_flash2", "tag_flash"], ["tag_brass2", "tag_brass"])
     } else {
@@ -265,9 +264,10 @@ pub(super) fn is_set_weapon(weapon: i32) -> bool {
     weapon_entry(weapon).kind & WEAPON_TYPE_SET != 0
 }
 
-/// Whether `weapon` is a deployed mortar (`WEAPON_TYPE_MORTAR | WEAPON_TYPE_SET`).
+/// Whether `weapon` is a deployed mortar (`CHECKBITWISE(type, WEAPON_TYPE_MORTAR |
+/// WEAPON_TYPE_SET)`).
 #[must_use]
-pub(super) fn is_set_mortar(weapon: i32) -> bool {
+pub fn is_set_mortar(weapon: i32) -> bool {
     let kind = weapon_entry(weapon).kind;
     kind & (WEAPON_TYPE_MORTAR | WEAPON_TYPE_SET) == (WEAPON_TYPE_MORTAR | WEAPON_TYPE_SET)
 }

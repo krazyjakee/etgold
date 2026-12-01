@@ -1,5 +1,8 @@
 use image::RgbaImage;
 
+use super::mips::*;
+use super::normals::*;
+use super::streaming::*;
 use super::*;
 
 /// Downsamples an sRGB `RgbaImage` by 2× in linear light using the 4-tap alpha-weighted
@@ -101,8 +104,7 @@ fn r8unorm_mip_chain_and_invalid_inputs_are_handled_safely() {
     assert_eq!(zero.texture_descriptor.mip_level_count, 1);
     assert_eq!(zero.data.as_ref().map(Vec::len), Some(4));
 
-    let bad_r8 =
-        build_texture_image_from_raw(8, 8, vec![0_u8; 3], TextureFormat::R8Unorm, true);
+    let bad_r8 = build_texture_image_from_raw(8, 8, vec![0_u8; 3], TextureFormat::R8Unorm, true);
     assert_eq!(bad_r8.texture_descriptor.size.width, 1);
     assert_eq!(bad_r8.texture_descriptor.size.height, 1);
     assert_eq!(bad_r8.data.as_ref().map(Vec::len), Some(1));
@@ -201,12 +203,8 @@ fn texture_mode_and_anisotropy_select_valid_samplers() {
 #[test]
 fn overbright_bits_and_color_grading() {
     assert!((lightmap_overbright_from_bits(2) - DEFAULT_LIGHTMAP_OVERBRIGHT).abs() < 1e-6);
-    assert!(
-        (lightmap_overbright_from_bits(3) - 2.0 * DEFAULT_LIGHTMAP_OVERBRIGHT).abs() < 1e-6
-    );
-    assert!(
-        (lightmap_overbright_from_bits(0) - 0.25 * DEFAULT_LIGHTMAP_OVERBRIGHT).abs() < 1e-6
-    );
+    assert!((lightmap_overbright_from_bits(3) - 2.0 * DEFAULT_LIGHTMAP_OVERBRIGHT).abs() < 1e-6);
+    assert!((lightmap_overbright_from_bits(0) - 0.25 * DEFAULT_LIGHTMAP_OVERBRIGHT).abs() < 1e-6);
     assert_eq!(
         lightmap_overbright_from_bits(9),
         lightmap_overbright_from_bits(4)
@@ -289,8 +287,7 @@ fn r_overbrightbits_is_tracked_and_latched_with_the_lightmap_cvars() {
     assert_eq!(s.brightness.overbright_bits, 1);
     assert_eq!(s.brightness.effective_lightmap_bits(), 1);
     assert!(
-        (s.brightness.lightmap_overbright() - 0.5 * stock.brightness.lightmap_overbright())
-            .abs()
+        (s.brightness.lightmap_overbright() - 0.5 * stock.brightness.lightmap_overbright()).abs()
             < 1e-6
     );
     reg.set("r_overBrightBits", "9").expect("set");
@@ -460,10 +457,8 @@ fn normal_mip_renormalization_and_toksvig_roughness_variance_are_monotonic() {
             flat_normal.extend_from_slice(&[128, 128, 255, 255]);
         }
     }
-    let (noisy_img, noisy_lengths) =
-        build_normal_texture_image_from_raw(w, h, noisy_normal, true);
-    let (_flat_img, flat_lengths) =
-        build_normal_texture_image_from_raw(w, h, flat_normal, true);
+    let (noisy_img, noisy_lengths) = build_normal_texture_image_from_raw(w, h, noisy_normal, true);
+    let (_flat_img, flat_lengths) = build_normal_texture_image_from_raw(w, h, flat_normal, true);
 
     // Every renormalized mip texel stays close to unit length (~1.0), never crushed flat.
     let mip1_start = (w * h * 4) as usize;
@@ -542,8 +537,7 @@ fn compressed_bc7_dds_parses_slices_and_cuts_vram_4x() {
     // BC7 uses ~4× less VRAM than uncompressed RGBA8.
     let bc7_vram =
         estimate_texture_vram_bytes(2048, 2048, TextureFormat::Bc7RgbaUnormSrgb, true, 0);
-    let rgba_vram =
-        estimate_texture_vram_bytes(2048, 2048, TextureFormat::Rgba8UnormSrgb, true, 0);
+    let rgba_vram = estimate_texture_vram_bytes(2048, 2048, TextureFormat::Rgba8UnormSrgb, true, 0);
     assert!(
         rgba_vram >= bc7_vram * 3 && bc7_vram * 5 >= rgba_vram,
         "expected ~4x compression: rgba={rgba_vram}, bc7={bc7_vram}"
@@ -630,7 +624,7 @@ fn texture_streaming_budget_hysteresis_and_classic_bypass() {
             compressed_dds: false,
             current_mip_skip: 2,
             base_mip_skip: 2,
-                bounds: vec![StreamSurfaceBound {
+            bounds: vec![StreamSurfaceBound {
                 center,
                 radius: 64.0,
                 clusters: vec![cluster],
@@ -682,9 +676,9 @@ fn texture_streaming_budget_hysteresis_and_classic_bypass() {
             |_| true,
         );
         assert!(
-            !actions_hyst
-                .iter()
-                .any(|a| matches!(a, StreamAction::Demote { asset_id, .. } if *asset_id == h_near.id())),
+            !actions_hyst.iter().any(
+                |a| matches!(a, StreamAction::Demote { asset_id, .. } if *asset_id == h_near.id())
+            ),
             "hysteresis band must prevent thrashing: {actions_hyst:?}"
         );
     }

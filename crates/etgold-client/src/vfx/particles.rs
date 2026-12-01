@@ -21,11 +21,9 @@ mod tick;
 mod water;
 
 pub use pools::{
-    BurstEffectPool, MAX_GIB_CHUNKS, MAX_SHELL_CASINGS, MAX_TRACERS, TransientVfxRings,
-    VfxEntityRing, VfxSpawnState,
+    MAX_GIB_CHUNKS, MAX_SHELL_CASINGS, MAX_TRACERS, TransientVfxRings, VfxEntityRing, VfxSpawnState,
 };
 pub use presets::init_vfx_presets;
-pub use gibs::gib_lifetime_secs;
 pub use spawn::handle_spawn_vfx_events;
 pub use tick::{
     sync_local_muzzle_vfx_system, tick_ephemeral_vfx, tick_shell_casings, tick_tracers,

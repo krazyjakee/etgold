@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use bevy::prelude::*;
+use etgold_cgame::bg_public::{EF_AAGUN_ACTIVE, EF_MG42_ACTIVE, EF_MOUNTEDTANK, EF_PRONE};
 use etgold_models::{
     LerpFrame, LoadedCharacter, MdmModel, PlayerAngles, SkeletonCache, TagPose, angles_to_axis,
 };
@@ -25,19 +26,17 @@ use tracing::{debug, warn};
 use super::models::evaluated_mesh_to_bevy_mesh;
 use super::ragdoll::RagdollSlot;
 
-use etgold_cgame::bg_public::{EF_AAGUN_ACTIVE, EF_MG42_ACTIVE};
 mod animate;
 mod budget;
 mod spawn;
 
-pub use animate::{CharacterSkinScratch, animate_characters_system};
+pub use animate::animate_characters_system;
 use budget::CharacterPoseKey;
 pub use spawn::{
     PREVIEW_CLIENT_NUM, player_capsule_material, rank_badge_shader, spawn_character_preview,
     spawn_player_character,
 };
 
-pub use etgold_cgame::bg_public::{EF_CROUCHING, EF_MOUNTEDTANK, EF_PRONE, EF_ZOOMING};
 /// `EF_DEAD`.
 pub const EF_DEAD: i32 = EntityFlags::DEAD.bits() as i32;
 /// `EF_FIRING`.

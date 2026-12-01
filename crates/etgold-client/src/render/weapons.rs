@@ -37,7 +37,6 @@ pub const MUZZLE_FLASH_TIME_MS: i32 = 30;
 /// during which `WP_MEDIC_SYRINGE` displays `modModels[1]`.
 const SYRINGE_VISUAL_RECOVERY_TIME_MS: i32 = 650;
 
-pub use etgold_cgame::bg_public::{EF_AAGUN_ACTIVE, EF_MG42_ACTIVE, EF_MOUNTEDTANK, EF_ZOOMING};
 /// `EF_NODRAW`.
 pub const EF_NODRAW: i32 = 0x0000_0040;
 /// `EF_PRONE_MOVING`.
@@ -201,15 +200,6 @@ impl WeaponAssets {
             .model
             .as_deref()
             .or(self.file.pickup_model.as_deref())
-    }
-
-    /// Dropped-weapon model (`weaponModel[W_PU_MODEL]`, then the held model).
-    #[must_use]
-    pub fn pickup_model(&self) -> Option<&str> {
-        self.file
-            .pickup_model
-            .as_deref()
-            .or(self.file.third_person.model.as_deref())
     }
 }
 

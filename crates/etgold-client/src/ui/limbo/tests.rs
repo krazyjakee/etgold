@@ -1,8 +1,8 @@
 use etgold_cgame::TeamRestrictions;
 use selection::{ensure_valid_weapon, select_class, select_team};
 
-use super::*;
 use super::selection::{grid_col_label, grid_row_label, map_norm_to_screen};
+use super::*;
 
 fn state_with(players: &[(i32, &str)], local: i32, restrictions: &str) -> CGameState {
     let mut state = CGameState::default();

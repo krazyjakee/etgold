@@ -6,10 +6,10 @@ use glam::Vec3;
 use super::winding::{base_winding_for_plane, chop_winding_in_place, winding_bounds};
 use super::{
     BuildFacet, CHOP_EPSILON, DIST_EPSILON, EN_BOTTOM, EN_LEFT, EN_RIGHT, EN_TOP,
-    MAX_FACET_BORDERS, MAX_FACETS, MAX_GRID_SIZE, MAX_MAP_BOUNDS, MAX_PATCH_PLANES,
-    NORMAL_EPSILON, PLANE_TRI_EPSILON, POINT_EPSILON, PatchCollide, PatchFacet, PatchPlane,
-    SIDE_BACK, SIDE_FRONT, SIDE_ON, SUBDIVIDE_DISTANCE, V3, WRAP_POINT_EPSILON, WindingBuf,
-    cross_dp, dot, dot_dp, normalize_dp, vec3_length,
+    MAX_FACET_BORDERS, MAX_FACETS, MAX_GRID_SIZE, MAX_MAP_BOUNDS, MAX_PATCH_PLANES, NORMAL_EPSILON,
+    PLANE_TRI_EPSILON, POINT_EPSILON, PatchCollide, PatchFacet, PatchPlane, SIDE_BACK, SIDE_FRONT,
+    SIDE_ON, SUBDIVIDE_DISTANCE, V3, WRAP_POINT_EPSILON, WindingBuf, cross_dp, dot, dot_dp,
+    normalize_dp, vec3_length,
 };
 
 impl PatchCollide {

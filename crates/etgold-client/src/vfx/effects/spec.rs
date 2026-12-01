@@ -64,6 +64,9 @@ pub(crate) struct FxSpec {
     pub(crate) lifetime: (f32, f32),
     pub(crate) accel: Vec3,
     pub(crate) drag: f32,
+    /// Apply [`Self::drag`] before [`Self::accel`] each update (buoyant fire / smoke columns);
+    /// otherwise acceleration is integrated first.
+    pub(crate) drag_first: bool,
     pub(crate) additive: bool,
     pub(crate) along_velocity: bool,
     /// Simulate in emitter-local space (particles move with the emitter).
@@ -108,6 +111,7 @@ pub(crate) const DEFAULT_SPEC: FxSpec = FxSpec {
     lifetime: (0.5, 1.0),
     accel: Vec3::ZERO,
     drag: 0.0,
+    drag_first: false,
     additive: false,
     along_velocity: false,
     local_space: false,
@@ -294,8 +298,8 @@ pub(crate) fn build_with_depth(spec: &FxSpec, depth: Option<SoftDepthParams>) ->
     };
     let rotation = match (spec.spin, fade) {
         (true, Some(_)) => {
-            let fading_secs = (writer.attr(Attribute::AGE) - writer.attr(Attribute::F32_2))
-                .max(writer.lit(0.0));
+            let fading_secs =
+                (writer.attr(Attribute::AGE) - writer.attr(Attribute::F32_2)).max(writer.lit(0.0));
             Some(
                 (writer.attr(Attribute::F32_1) + writer.attr(Attribute::F32_0) * fading_secs)
                     .expr(),
@@ -380,10 +384,13 @@ pub(crate) fn build_with_depth(spec: &FxSpec, depth: Option<SoftDepthParams>) ->
     if let Some(m) = spin_fade_start {
         asset = asset.init(m);
     }
+    if let Some(m) = drag.filter(|_| spec.drag_first) {
+        asset = asset.update(m);
+    }
     if let Some(m) = accel {
         asset = asset.update(m);
     }
-    if let Some(m) = drag {
+    if let Some(m) = drag.filter(|_| !spec.drag_first) {
         asset = asset.update(m);
     }
     if let Some(m) = update_size {
@@ -445,4 +452,36 @@ pub(crate) fn build_with_depth(spec: &FxSpec, depth: Option<SoftDepthParams>) ->
         asset = asset.render(fade);
     }
     asset
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn update_order(drag_first: bool) -> Vec<&'static str> {
+        let spec = FxSpec {
+            accel: Vec3::Y,
+            drag: 1.0,
+            drag_first,
+            ..DEFAULT_SPEC
+        };
+        build(&spec)
+            .update_modifiers()
+            .map(|m| {
+                if m.as_any().is::<LinearDragModifier>() {
+                    "drag"
+                } else if m.as_any().is::<AccelModifier>() {
+                    "accel"
+                } else {
+                    "other"
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn drag_first_controls_drag_accel_update_order() {
+        assert_eq!(update_order(false), ["accel", "drag"]);
+        assert_eq!(update_order(true), ["drag", "accel"]);
+    }
 }

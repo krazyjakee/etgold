@@ -1,15 +1,15 @@
 //! Primary objective resolution (`oidInfo` / `entnfo`) for map highlights and compass captions.
 
 use bevy::prelude::*;
-use etgold_cgame::{CGameState, MAX_OID_TRIGGERS, MapEntityInfo, ObjectiveState, Team as CgTeam};
 use etgold_cgame::objectives::{MAX_OBJECTIVES, ObjectiveStatus, OidInfo};
+use etgold_cgame::{CGameState, MAX_OID_TRIGGERS, MapEntityInfo, ObjectiveState, Team as CgTeam};
 use glam::{Vec2, Vec3};
 
+use super::icons::{MapIcon, MapIconKind, MapIconPriority};
 use super::{
     ET_CONSTRUCTIBLE_INDICATOR, ET_EXPLOSIVE_INDICATOR, ET_TANK_INDICATOR, ET_TANK_INDICATOR_DEAD,
     UNIT_TO_FEET, UNIT_TO_METER,
 };
-use super::icons::{MapIcon, MapIconKind, MapIconPriority};
 
 /// Returns `true` if `oid` is an active (non-destroyed, non-cabinet) objective slot.
 fn is_eligible_primary_oid(oid: &OidInfo, marker: Option<&etgold_cgame::ObjectiveMarker>) -> bool {

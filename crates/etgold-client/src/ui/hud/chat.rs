@@ -9,8 +9,8 @@ use crate::ui::state::{
 };
 use crate::ui::virtual_screen::et_textscale_to_virtual_px;
 
-use super::{HudChatLogContainer, TS_CHAT};
 use super::text::spawn_quake_text;
+use super::{HudChatLogContainer, TS_CHAT};
 
 /// Rebuilds the bottom-middle short-messaging / chat rows (`CG_DrawTeamInfo` + `Con_DrawNotify`):
 /// recent console notify lines (respecting `con_notifytime` / `con_numNotifies`) together with the

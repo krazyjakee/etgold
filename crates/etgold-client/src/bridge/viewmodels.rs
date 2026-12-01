@@ -14,11 +14,11 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
 use bevy::prelude::*;
+use etgold_cgame::bg_public::{EF_MOUNTEDTANK, ET_CONSTRUCTIBLE_MARKER, ET_MOVER, ET_PLAYER};
 use etgold_cgame::{
     CGameModule, CGameState, FireteamInfo, LocationGrid, MapCoords, PlayerClass as CgClass,
     Team as CgTeam, TeamLandmineSupply,
 };
-use etgold_cgame::bg_public::{EF_MOUNTEDTANK, ET_CONSTRUCTIBLE_MARKER, ET_MOVER, ET_PLAYER};
 use etgold_physics::weapon::WeaponState;
 use etgold_physics::{DynamicEntityCollider, EntityFlags, PmFlags};
 use etgold_physics::{PERS_TEAM, STAT_HEALTH, STAT_PLAYER_CLASS, STAT_SPRINTTIME};

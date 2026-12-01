@@ -35,16 +35,16 @@ mod scope_material;
 
 pub use cursor_hint::ResolvedCursorHint;
 use cursor_hint::{HintIcon, cursor_hint_icon};
-pub use reticle::Reticle;
-use scope_material::{
-    RETICLE_BINOC, RETICLE_SCOPE, SCOPE_RETICLE_SHADER_HANDLE, SCOPE_RETICLE_SHADER_SOURCE,
-    ScopeReticleMaterial,
-};
 use hud_nodes::{
     load_overlay_images_system, resolve_cursor_hint_system, spawn_overlays_system,
     update_hud_overlays_system,
 };
+pub use reticle::Reticle;
 use reticle_nodes::{update_gpu_scope_optics_system, update_reticle_system};
+use scope_material::{
+    RETICLE_BINOC, RETICLE_SCOPE, SCOPE_RETICLE_SHADER_HANDLE, SCOPE_RETICLE_SHADER_SOURCE,
+    ScopeReticleMaterial,
+};
 
 const TEAM_AXIS: i32 = 1;
 /// `CURSORHINT_SCALE`.

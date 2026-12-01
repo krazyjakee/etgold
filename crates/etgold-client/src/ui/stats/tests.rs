@@ -2,8 +2,7 @@ use super::*;
 
 /// Captured from etlded (`weaponstats` reply): MP40 (WS 4) and grenade (WS 11) used,
 /// Battle Sense + Light Weapons points.
-const WS_LINE: &str =
-    "ws 3 1 2064 40 160 7 4 11 0 3 1 0 0 1450 980 25 0 2 3 0 1 0 87.5 17 12 30";
+const WS_LINE: &str = "ws 3 1 2064 40 160 7 4 11 0 3 1 0 0 1450 980 25 0 2 3 0 1 0 87.5 17 12 30";
 
 #[test]
 fn ws_line_parses_per_weapon_accuracy_and_headshots() {

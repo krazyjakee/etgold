@@ -542,7 +542,6 @@ impl NetClient {
         &self.clock
     }
 
-
     /// Per-frame server time update (`CL_SetCGameTime`). Call once per frame after [`Self::poll`]
     /// with the client's monotonic `realtime` and frame duration in ms. Returns `Ok(None)` until
     /// the first active snapshot. An error means the snapshot clock went backwards (ERR_DROP):

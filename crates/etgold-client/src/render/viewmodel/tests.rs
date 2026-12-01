@@ -2,16 +2,17 @@ use super::pose::*;
 use super::rig::*;
 use super::*;
 use crate::bridge::world::FirstPersonViewModel;
+use crate::render::TextureCache;
 use crate::render::characters::EF_DEAD;
+use crate::render::material::{Q3EnhancedMaterial, Q3MaterialAnimations};
 use crate::render::models::Q3ModelAssetCtx;
-use crate::render::weapons::{EF_MG42_ACTIVE, EF_MOUNTEDTANK};
-use etgold_cgame::bg_public::{PM_DEAD, PM_INTERMISSION, WEAPON_FIRING, WEAPON_RELOADING};
+use crate::render::presets::RenderSettings;
+use etgold_cgame::bg_public::{
+    EF_MG42_ACTIVE, EF_MOUNTEDTANK, PM_DEAD, PM_INTERMISSION, WEAPON_FIRING, WEAPON_RELOADING,
+};
 use etgold_models::WeaponAnimation;
 use etgold_physics::weapon::{ATTRIBUT_AKIMBO, WP_BINOCULARS, WP_SATCHEL};
 use etgold_physics::{TEAM_SPECTATOR, weapon_entry};
-use crate::render::TextureCache;
-use crate::render::material::{Q3EnhancedMaterial, Q3MaterialAnimations};
-use crate::render::presets::RenderSettings;
 
 fn visible() -> ViewModelHideInput {
     ViewModelHideInput {
@@ -402,8 +403,7 @@ fn lit_viewmodel_materials_are_lightgrid_only_and_keep_their_textures() {
         }
         ",
     );
-    let root =
-        std::env::temp_dir().join(format!("etgold_viewmodel_lit_{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("etgold_viewmodel_lit_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     for path in [
         "textures/effects/envmap_slate.png",
@@ -896,8 +896,7 @@ fn satchel_det_indicator_flips_at_2000u_and_sweeps_needle() {
     assert!(in_edge);
     assert!((yaw_edge - 30.0).abs() < 1e-4);
 
-    let (in_far, yaw_far) =
-        satchel_det_indicator(Some(glam::Vec3::new(2001.0, 0.0, 0.0)), player);
+    let (in_far, yaw_far) = satchel_det_indicator(Some(glam::Vec3::new(2001.0, 0.0, 0.0)), player);
     assert!(!in_far);
     assert!((yaw_far - 30.0).abs() < 1e-4);
 }
@@ -1013,14 +1012,7 @@ fn deployed_mortar_and_bipod_mg_articulate_from_mounted_weapon_angles() {
     );
     assert_eq!(second, first);
     assert_eq!(
-        resolve_mounted_weapon_angles(
-            &mut cache,
-            true,
-            5,
-            3,
-            glam::Vec3::ZERO,
-            glam::Vec3::ZERO
-        ),
+        resolve_mounted_weapon_angles(&mut cache, true, 5, 3, glam::Vec3::ZERO, glam::Vec3::ZERO),
         None
     );
 }

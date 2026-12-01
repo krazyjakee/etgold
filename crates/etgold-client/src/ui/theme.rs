@@ -248,17 +248,29 @@ pub fn et_box_frame(
 
 /// Sharp-bordered translucent ET:Legacy front-end menu window frame (`WINDOW_FUI`).
 pub fn et_menu_frame() -> egui::Frame {
-    et_box_frame(egui_colors::ET_WINDOW_BG, egui_colors::ET_BORDER, egui::Margin::same(6))
+    et_box_frame(
+        egui_colors::ET_WINDOW_BG,
+        egui_colors::ET_BORDER,
+        egui::Margin::same(6),
+    )
 }
 
 /// Sharp-bordered dark ET:Legacy in-game menu / overlay frame (`WINDOW_INGAME`).
 pub fn et_ingame_frame() -> egui::Frame {
-    et_box_frame(egui_colors::ET_WINDOW_INGAME_BG, egui_colors::ET_BORDER, egui::Margin::same(6))
+    et_box_frame(
+        egui_colors::ET_WINDOW_INGAME_BG,
+        egui_colors::ET_BORDER,
+        egui::Margin::same(6),
+    )
 }
 
 /// Sharp-bordered ET:Legacy `SUBWINDOW` container frame.
 pub fn et_subwindow_frame() -> egui::Frame {
-    et_box_frame(egui_colors::ET_SUBWINDOW_BG, egui_colors::ET_BORDER, egui::Margin::same(4))
+    et_box_frame(
+        egui_colors::ET_SUBWINDOW_BG,
+        egui_colors::ET_BORDER,
+        egui::Margin::same(4),
+    )
 }
 
 /// Brushed metallic olive-steel chassis frame matching original W:ET Limbo & Loading screens.

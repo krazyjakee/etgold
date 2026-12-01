@@ -3,8 +3,8 @@ use crate::input::{BindKeyInput, ConsoleCommandEvent, InputState, PadKey, PadKey
 use crate::ui::UiOverlays;
 use crate::ui::ingame_menu::IngameMenuState;
 
-use super::*;
 use super::input::key_name;
+use super::*;
 
 #[test]
 fn parses_stock_menus_and_v_s_p_sends_vsay_team_path_cleared() {

@@ -9,9 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::clipmap::TraceResult;
 use crate::contents::ENTITYNUM_NONE;
 use crate::game_profile::GameProfile;
-use crate::wet_move::{
-    MAX_SPRINT_TIME, STAND_MAXS, STAND_MINS, STAND_VIEWHEIGHT, STAT_SPRINTTIME,
-};
+use crate::wet_move::{MAX_SPRINT_TIME, STAND_MAXS, STAND_MINS, STAND_VIEWHEIGHT, STAT_SPRINTTIME};
 
 mod world;
 

@@ -304,7 +304,9 @@ pub fn update_hud_crosshair_system(
             Val::Px(d),
         );
         for (mut node, mut bg, mut border, mut vis) in &mut dot {
-            vis.set_if_neq(visible_if(drawn && style.kind.has_dot() && style.dot_width > 0.0));
+            vis.set_if_neq(visible_if(
+                drawn && style.kind.has_dot() && style.dot_width > 0.0,
+            ));
             if node.left != dl
                 || node.top != dt
                 || node.width != dw

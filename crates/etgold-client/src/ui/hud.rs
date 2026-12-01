@@ -37,11 +37,11 @@ mod readouts;
 mod spawn;
 mod text;
 
-pub use spawn::spawn_hud_system;
+pub use chat::{handle_hud_interactive_input_system, update_hud_feeds_system};
+pub use crosshair_nodes::update_hud_crosshair_system;
 pub use map_explorer::render_map_explorer_overlay_system;
 pub use readouts::{format_clock, update_hud_decor_system, update_hud_metrics_system};
-pub use crosshair_nodes::update_hud_crosshair_system;
-pub use chat::{handle_hud_interactive_input_system, update_hud_feeds_system};
+pub use spawn::spawn_hud_system;
 pub use text::{spawn_quake_text, update_hud_bitmap_text_system};
 
 /// Stock ET:Legacy default HUD component rectangles (`CG_setDefaultHudValues`, 640x480).

@@ -49,9 +49,7 @@ fn revive_needs_a_living_teammate_medic() {
         vec![OverheadIconSlot::Revive]
     );
     assert!(player_sprites(&viewer(Team::Allies, PlayerClass::Medic, 0), wounded).is_empty());
-    assert!(
-        player_sprites(&viewer(Team::Allies, PlayerClass::Soldier, 50), wounded).is_empty()
-    );
+    assert!(player_sprites(&viewer(Team::Allies, PlayerClass::Soldier, 50), wounded).is_empty());
     assert!(player_sprites(&viewer(Team::Axis, PlayerClass::Medic, 50), wounded).is_empty());
 }
 
@@ -64,9 +62,7 @@ fn voice_and_disguise_only_for_teammates() {
         voice_sprite: Some("sprites/voiceChat"),
         head_visible: false,
     };
-    assert!(
-        player_sprites(&viewer(Team::Allies, PlayerClass::Soldier, 100), enemy).is_empty()
-    );
+    assert!(player_sprites(&viewer(Team::Allies, PlayerClass::Soldier, 100), enemy).is_empty());
     // Enemy flag carrier only shows when the head is visible.
     let carrier = SpriteTargetRef {
         powerups: 1 << PW_REDFLAG,

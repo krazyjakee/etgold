@@ -543,7 +543,7 @@ fn simulated_corona_profile_has_bright_core_smooth_halo_and_zero_edge() {
     );
     // Added linear radiance at r = 0.50 must encode to < 2/255 sRGB on dark plaster.
     assert!(
-        linear_to_srgb_u8(outer_halo * CORONA_HDR_GAIN) <= 1,
+        linear_to_srgb_u8_exact(outer_halo * CORONA_HDR_GAIN) <= 1,
         "outer halo sRGB code on black should be negligible"
     );
     assert_eq!(edge, 0.0, "quad edge must be exact zero");

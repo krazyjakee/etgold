@@ -22,7 +22,6 @@ use etgold_cvar::{CmdArgs, CvarFlags, CvarRegistry};
 
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
-use etgold_cgame::bg_public::ET_MISSILE;
 use crate::cmd::{
     CmdContext, CmdSystems, CommandRegistry, ForwardToServerCommand, LocalCommandEvent,
 };
@@ -35,6 +34,7 @@ use crate::ui::hud_layout::HudLayout;
 use crate::ui::state::{CvarStore, HudViewModel, UiOverlays};
 use crate::ui::theme::quake_colored_layout_job;
 use crate::ui::virtual_screen::{VRect, VirtualScreen};
+use etgold_cgame::bg_public::ET_MISSILE;
 
 /// Stock rectangles of the shoutcaster HUD components (`CG_setDefaultHudValues`).
 pub const SC_TEAM_NAMES_AXIS: VRect = VRect::new(100.0, 12.0, 190.0, 30.0);
@@ -312,11 +312,7 @@ fn render_shoutcaster_overlay_system(
             let pts: Vec<egui::Pos2> = trail
                 .points
                 .iter()
-                .filter_map(|(_, p)| {
-                    camera
-                        .world_to_viewport(cam_xf, et_to_bevy_pos(*p))
-                        .ok()
-                })
+                .filter_map(|(_, p)| camera.world_to_viewport(cam_xf, et_to_bevy_pos(*p)).ok())
                 .map(|v| egui::pos2(v.x * to_points, v.y * to_points))
                 .collect();
             if pts.len() >= 2 {

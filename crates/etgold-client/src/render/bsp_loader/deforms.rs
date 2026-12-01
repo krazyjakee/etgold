@@ -9,7 +9,7 @@ use bevy::mesh::VertexAttributeValues;
 use bevy::prelude::*;
 use etgold_shader::DeformVertexes;
 use etgold_shader::eval::{
-    apply_vertex_deforms, apply_vertex_deforms_with_normals, autosprite2_quad, autosprite_quad,
+    apply_vertex_deforms, apply_vertex_deforms_with_normals, autosprite_quad, autosprite2_quad,
     has_animated_deform, has_normal_deform,
 };
 

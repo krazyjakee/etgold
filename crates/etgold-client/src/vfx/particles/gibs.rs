@@ -151,9 +151,9 @@ pub(super) fn launch_gib_burst_chunks(
     .enumerate()
     .map(|(i, (model, p, v))| PlayerGibChunk {
         model,
-        pos: crate::vfx::et_pos_to_bevy(p),
+        pos: crate::render::coords::et_to_bevy_pos(p),
         rotation: Quat::IDENTITY,
-        velocity: crate::vfx::et_pos_to_bevy(v),
+        velocity: crate::render::coords::et_to_bevy_pos(v),
         angular_velocity: gib_angular_velocity_bevy(|| {
             let _ = next_roll(&mut seed);
             seed

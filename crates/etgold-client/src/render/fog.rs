@@ -204,6 +204,7 @@ impl FogSpec {
 
 /// IEC 61966-2-1 sRGB encode (unclamped above `1.0` so HDR values round-trip cleanly; mirror of
 /// `q3_srgb_encode` in `q3_enhanced.wgsl`).
+#[cfg(test)]
 #[must_use]
 pub fn srgb_encode_vec3(linear: Vec3) -> Vec3 {
     let encode = |v: f32| {

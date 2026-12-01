@@ -204,7 +204,10 @@ impl RoqDecoder {
             || !width.is_multiple_of(8)
             || !height.is_multiple_of(8)
         {
-            warn!(width, height, "ignoring RoQ ROQ_INFO with invalid dimensions");
+            warn!(
+                width,
+                height, "ignoring RoQ ROQ_INFO with invalid dimensions"
+            );
             return;
         }
         if width != self.width || height != self.height {

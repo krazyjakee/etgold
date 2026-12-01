@@ -3,7 +3,7 @@
 //!
 //! All public Bevy events and positions use Bevy's **Y-up** coordinate space
 //! (`bevy::prelude::Vec3`). Callers holding native id Tech 3 / W:ET **Z-up**
-//! coordinates (`glam::Vec3`) convert them with [`et_pos_to_bevy`].
+//! coordinates (`glam::Vec3`) convert them with [`et_to_bevy_pos`].
 
 pub mod arty_flight;
 pub mod decals;
@@ -33,7 +33,6 @@ use bevy_hanabi::{EffectSystems, HanabiPlugin};
 use crate::render::bsp_loader::LoadedMapAssets;
 use crate::ui::CvarStore;
 
-pub use crate::render::coords::et_to_bevy_pos as et_pos_to_bevy;
 pub use decals::{DecalKind, DecalPool, SpawnDecalEvent};
 pub use gore::GoreSettings;
 pub use lights::{

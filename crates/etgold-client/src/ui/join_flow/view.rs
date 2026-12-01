@@ -332,51 +332,55 @@ pub(super) fn render_selected_team_strip(
     class: Option<PlayerClass>,
     icons: &LimboIcons,
 ) {
-    et_box_frame(egui_colors::ET_TAB_BG, egui_colors::ET_BORDER, egui::Margin::symmetric(8, 4))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.set_min_height(20.0);
-            ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new("SELECTED:")
-                        .size(10.5)
-                        .color(egui_colors::TEXT_MUTED),
-                );
-                if let Some((tex, nat)) = icons.team_flag(team) {
-                    let sz = fit_image_size(nat, egui::vec2(24.0, 16.0));
-                    ui.add(egui::Image::new(egui::load::SizedTexture::new(tex, sz)));
-                }
-                ui.label(
-                    egui::RichText::new(team.label().to_ascii_uppercase())
-                        .size(11.5)
-                        .strong()
-                        .color(team_egui_color(team)),
-                );
-                if let Some(c) = class {
-                    ui.label(egui::RichText::new("•").color(egui_colors::ET_BORDER));
-                    if let Some((tex, _)) = icons.class_icon(c) {
-                        ui.add(egui::Image::new(egui::load::SizedTexture::new(
-                            tex,
-                            egui::vec2(18.0, 18.0),
-                        )));
-                    } else {
-                        ui.label(
-                            egui::RichText::new(class_fallback_badge(c))
-                                .monospace()
-                                .size(11.0)
-                                .strong()
-                                .color(egui_colors::ACCENT_GOLD),
-                        );
-                    }
+    et_box_frame(
+        egui_colors::ET_TAB_BG,
+        egui_colors::ET_BORDER,
+        egui::Margin::symmetric(8, 4),
+    )
+    .show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.set_min_height(20.0);
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new("SELECTED:")
+                    .size(10.5)
+                    .color(egui_colors::TEXT_MUTED),
+            );
+            if let Some((tex, nat)) = icons.team_flag(team) {
+                let sz = fit_image_size(nat, egui::vec2(24.0, 16.0));
+                ui.add(egui::Image::new(egui::load::SizedTexture::new(tex, sz)));
+            }
+            ui.label(
+                egui::RichText::new(team.label().to_ascii_uppercase())
+                    .size(11.5)
+                    .strong()
+                    .color(team_egui_color(team)),
+            );
+            if let Some(c) = class {
+                ui.label(egui::RichText::new("•").color(egui_colors::ET_BORDER));
+                if let Some((tex, _)) = icons.class_icon(c) {
+                    ui.add(egui::Image::new(egui::load::SizedTexture::new(
+                        tex,
+                        egui::vec2(18.0, 18.0),
+                    )));
+                } else {
                     ui.label(
-                        egui::RichText::new(c.label())
-                            .size(11.5)
+                        egui::RichText::new(class_fallback_badge(c))
+                            .monospace()
+                            .size(11.0)
                             .strong()
-                            .color(egui_colors::TEXT_PARCHMENT),
+                            .color(egui_colors::ACCENT_GOLD),
                     );
                 }
-            });
+                ui.label(
+                    egui::RichText::new(c.label())
+                        .size(11.5)
+                        .strong()
+                        .color(egui_colors::TEXT_PARCHMENT),
+                );
+            }
         });
+    });
 }
 
 pub(super) fn paint_team_flag_in_slot(
@@ -494,19 +498,23 @@ pub(super) fn paint_weapon_graphic_in_slot(
 }
 
 pub(super) fn render_notice_banner(ui: &mut egui::Ui, accent: egui::Color32, message: &str) {
-    et_box_frame(egui_colors::BG_ELEVATED, accent, egui::Margin::symmetric(8, 6))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(message)
-                        .size(11.5)
-                        .strong()
-                        .color(accent),
-                )
-                .wrap_mode(egui::TextWrapMode::Wrap),
-            );
-        });
+    et_box_frame(
+        egui_colors::BG_ELEVATED,
+        accent,
+        egui::Margin::symmetric(8, 6),
+    )
+    .show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(message)
+                    .size(11.5)
+                    .strong()
+                    .color(accent),
+            )
+            .wrap_mode(egui::TextWrapMode::Wrap),
+        );
+    });
 }
 
 #[must_use]

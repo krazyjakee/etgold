@@ -1,13 +1,12 @@
 //! Brass ejection (`CG_MachineGunEjectBrass` / `CG_PanzerFaustEjectBrass`).
 
 use etgold_cgame::WeaponId;
+use etgold_cgame::bg_public::{EF_AAGUN_ACTIVE, EF_MG42_ACTIVE, EF_MOUNTEDTANK, EF_ZOOMING};
 use etgold_physics::contents::{CONTENTS_SLIME, CONTENTS_WATER};
 
 use super::{VfxRouteCtx, shooter_e_flags};
 use crate::render::coords::bevy_to_et_pos;
-use crate::render::weapons::{
-    EF_AAGUN_ACTIVE, EF_MG42_ACTIVE, EF_MOUNTEDTANK, EF_ZOOMING, EjectBrassFunc,
-};
+use crate::render::weapons::EjectBrassFunc;
 use crate::vfx::particles::BrassModel;
 
 /// One shot's brass ejection inputs (`CG_MachineGunEjectBrass` / `CG_PanzerFaustEjectBrass`),
@@ -70,9 +69,7 @@ pub fn eject_brass(shot: &BrassShot, mut rand: impl FnMut() -> f32) -> EjectedBr
                 100.0 + 50.0 * crandom(),
             );
             let pos = match shot.first_person {
-                Some(point)
-                    if tank && shot.e_flags & (EF_MG42_ACTIVE | EF_AAGUN_ACTIVE) == 0 =>
-                {
+                Some(point) if tank && shot.e_flags & (EF_MG42_ACTIVE | EF_AAGUN_ACTIVE) == 0 => {
                     point
                 }
                 _ => shot.origin + along(offset),
@@ -127,10 +124,8 @@ pub(super) fn brass_shot_for_hand(
     }
     let hand = usize::from(left_hand);
     let in_water = |p: glam::Vec3| {
-        ctx.clip.is_some_and(|c| {
-            c.point_contents(p, 0) & (CONTENTS_WATER | CONTENTS_SLIME)
-                != 0
-        })
+        ctx.clip
+            .is_some_and(|c| c.point_contents(p, 0) & (CONTENTS_WATER | CONTENTS_SLIME) != 0)
     };
     if let Some(fp) = ctx
         .anchors

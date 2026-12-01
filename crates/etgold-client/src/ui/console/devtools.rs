@@ -10,7 +10,11 @@ use crate::ui::theme::{
     egui_colors, et_button, et_close_x_button, et_ingame_frame, et_subwindow, et_titlebar,
 };
 
-pub(super) fn render_netgraph_window(ctx: &egui::Context, history: &NetGraphHistory, open: &mut bool) {
+pub(super) fn render_netgraph_window(
+    ctx: &egui::Context,
+    history: &NetGraphHistory,
+    open: &mut bool,
+) {
     let mut close = false;
     egui::Window::new("LAGOMETER / NETGRAPH")
         .id(egui::Id::new("etgold_netgraph"))

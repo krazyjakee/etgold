@@ -9,8 +9,8 @@ use bevy::pbr::{
 };
 use bevy::prelude::*;
 use bevy::render::render_resource::{
-    AsBindGroup, ColorWrites, CompareFunction, FragmentState, RenderPipelineDescriptor,
-    ShaderType, SpecializedMeshPipelineError,
+    AsBindGroup, ColorWrites, CompareFunction, FragmentState, RenderPipelineDescriptor, ShaderType,
+    SpecializedMeshPipelineError,
 };
 use bevy::shader::{ShaderDefVal, ShaderRef};
 
@@ -248,7 +248,8 @@ pub const Q3_EXT_ALPHA_ONE_MINUS_ENTITY: u32 = 1 << 11;
 /// Stage extension flag: `clampmap` (clamped UV domain `[0, 1]`; collapses exterior derivatives
 /// under `tcMod stretch` so high stretch factors do not sample smeared coarse mip borders).
 pub const Q3_EXT_CLAMPMAP: u32 = 1 << 12;
-/// Every entity-colour stage extension flag.
+/// Every entity-colour stage extension flag (mirrored by `q3_enhanced.wgsl`).
+#[cfg(test)]
 pub const Q3_EXT_ENTITY_MASK: u32 = Q3_EXT_RGB_ENTITY
     | Q3_EXT_RGB_ONE_MINUS_ENTITY
     | Q3_EXT_ALPHA_ENTITY
@@ -802,7 +803,6 @@ pub fn apply_q3_nodraw_state(descriptor: &mut RenderPipelineDescriptor) {
         }
     }
 }
-
 
 /// Applies the [`Q3EnhancedKey`] depth bits to a pipeline's depth state. Bevy uses reverse-Z,
 /// so ET's default `GL_LEQUAL` is `GreaterEqual` and `depthFunc equal` stays `Equal`.

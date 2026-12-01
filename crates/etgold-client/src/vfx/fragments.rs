@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
+use etgold_cgame::bg_public::{EF_CROUCHING, EF_PRONE};
 use etgold_cgame::events::{EV_EVENT_MASK, EntityEvent, decode_byte_dir};
 use etgold_cgame::{CGameModule, InterpolatedEntity, VfxKind};
 use etgold_models::{AccessoryKind, LoadedCharacter, TagPose, angles_to_axis};
@@ -24,14 +25,11 @@ use super::gore::GoreSettings;
 use super::particles::{
     BrassModel, EphemeralVfx, PlayerGibChunk, ShellCasingPhysics, SpawnVfxEvent, WorldBounce,
 };
-use super::et_pos_to_bevy;
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
 use crate::render::bsp_loader::MapVfsResource;
-use crate::render::characters::{
-    CharacterAnimState, CharacterRig, EF_CROUCHING, EF_DEAD, EF_HEADSHOT, EF_PRONE,
-};
-use crate::render::coords::bevy_to_et_pos;
+use crate::render::characters::{CharacterAnimState, CharacterRig, EF_DEAD, EF_HEADSHOT};
+use crate::render::coords::{bevy_to_et_pos, et_to_bevy_pos};
 use crate::render::models::{Q3ModelAssetCtx, et_axis_to_bevy_rotation};
 use crate::render::weapons::{HeldWeaponAssetParams, ModelParts, WeaponAssetCache};
 
@@ -578,10 +576,10 @@ fn spawn_lost_hat(
     let life = gib_lifetime_secs_rand(|| next_rand(rng));
     commands.spawn((
         Name::new("LostHat"),
-        Transform::from_translation(et_pos_to_bevy(origin_et)),
+        Transform::from_translation(et_to_bevy_pos(origin_et)),
         Visibility::Visible,
         ShellCasingPhysics {
-            velocity: et_pos_to_bevy(vel),
+            velocity: et_to_bevy_pos(vel),
             angular_velocity: Vec3::new(400f32.to_radians(), yaw_rate.to_radians(), 0.0),
         },
         WorldBounce {
@@ -734,8 +732,8 @@ pub fn spawn_player_gibs_system(
                 if let (Some(from_tag), Some(to_tag)) = (tag_poses[from_idx], tag_poses[to_idx]) {
                     let dir_et = (from_tag.origin - to_tag.origin).normalize_or_zero();
                     vfx.write(SpawnVfxEvent::BloodPuff {
-                        pos: et_pos_to_bevy(from_tag.origin),
-                        normal: et_pos_to_bevy(dir_et),
+                        pos: et_to_bevy_pos(from_tag.origin),
+                        normal: et_to_bevy_pos(dir_et),
                         scale: GORE_JUNCTION_CLOUD_SCALE,
                     });
                 }
@@ -758,8 +756,8 @@ pub fn spawn_player_gibs_system(
                     );
                     (tr.fraction < 1.0 && !tr.start_solid).then(|| {
                         decals.write(SpawnDecalEvent {
-                            pos: et_pos_to_bevy(body_origin_et.lerp(end_et, tr.fraction)),
-                            normal: et_pos_to_bevy(tr.plane_normal).normalize_or(Vec3::Y),
+                            pos: et_to_bevy_pos(body_origin_et.lerp(end_et, tr.fraction)),
+                            normal: et_to_bevy_pos(tr.plane_normal).normalize_or(Vec3::Y),
                             radius: radius(tr.fraction),
                             kind: DecalKind::Blood,
                             rotation: None,
@@ -834,9 +832,9 @@ pub fn spawn_player_gibs_system(
                     let spin = gib_angular_velocity_bevy(|| next_u32(rng)) * 2.5;
                     chunks.push(PlayerGibChunk {
                         model: model.clone(),
-                        pos: et_pos_to_bevy(pose.origin),
+                        pos: et_to_bevy_pos(pose.origin),
                         rotation: et_axis_to_bevy_rotation(pose.axis),
-                        velocity: et_pos_to_bevy(vel_et + scatter),
+                        velocity: et_to_bevy_pos(vel_et + scatter),
                         angular_velocity: spin,
                         lifetime_sec: gib_lifetime_secs_rand(|| next_rand(rng)),
                         scale: GORE_SCRAP_SCALE.0
@@ -845,9 +843,9 @@ pub fn spawn_player_gibs_system(
                 }
                 chunks.push(PlayerGibChunk {
                     model,
-                    pos: et_pos_to_bevy(pose.origin),
+                    pos: et_to_bevy_pos(pose.origin),
                     rotation: et_axis_to_bevy_rotation(pose.axis),
-                    velocity: et_pos_to_bevy(vel_et),
+                    velocity: et_to_bevy_pos(vel_et),
                     angular_velocity: gib_angular_velocity_bevy(|| next_u32(rng)) * 1.5,
                     lifetime_sec: gib_lifetime_secs_rand(|| next_rand(rng)),
                     scale: GORE_CHUNK_SCALE,

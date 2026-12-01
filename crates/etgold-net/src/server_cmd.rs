@@ -225,7 +225,6 @@ fn truncate_bytes(s: &mut String, max: usize) {
 mod tests {
     use super::*;
 
-
     #[test]
     fn comment_disconnect_is_ignored() {
         let mut f = ServerCommandFilter::new();

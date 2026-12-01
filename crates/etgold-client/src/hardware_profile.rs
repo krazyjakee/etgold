@@ -31,8 +31,8 @@ use crate::render::RenderSettings;
 use crate::ui::{CvarStore, GraphicsPreset};
 use crate::vfx::{VfxQuality, vfx_quality_from_particle_cvar};
 
-pub use classify::{HardwareRecommendation, HardwareTier};
 use classify::classify_hardware;
+pub use classify::{HardwareRecommendation, HardwareTier};
 use snapshot::{
     DisplaySnapshot, GpuAdapterSnapshot, GpuDeviceLimits, GpuDeviceType, HardwareSnapshot,
     HostCapacitySnapshot,

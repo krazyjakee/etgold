@@ -34,8 +34,10 @@ use super::lighting::{MapLightmaps, find_map_sun_light};
 
 mod cache;
 mod synth;
-pub use cache::*;
-pub use synth::*;
+use cache::{
+    compute_bsp_deluxe_hash, load_deluxemap_cache, load_deluxemap_sidecar, save_deluxemap_cache,
+};
+use synth::synthesize_deluxemap_pages;
 
 /// Subdirectory under `fs_homepath` storing synthesized deluxemap disk caches.
 pub const DELUXE_CACHE_SUBDIR: &str = "etgold_cache/deluxemaps";

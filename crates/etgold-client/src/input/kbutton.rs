@@ -305,7 +305,10 @@ mod tests {
             assert_eq!(KButtonId::from_action(name), Some(KButtonId::ALL[i]));
             assert_eq!(KButtonId::ALL[i] as usize, i);
         }
-        assert_eq!(KButtonId::from_action("+LeanLeft"), Some(KButtonId::LeanLeft));
+        assert_eq!(
+            KButtonId::from_action("+LeanLeft"),
+            Some(KButtonId::LeanLeft)
+        );
         assert_eq!(KButtonId::from_action("-mlook"), Some(KButtonId::Mlook));
         assert_eq!(KButtonId::from_action("+scores"), None);
     }

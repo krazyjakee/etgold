@@ -194,9 +194,11 @@ pub fn atmospheric_effects_scale(value: f32) -> f32 {
 /// `Startup`: registers `cg_atmosphericEffects` (archived; vanilla 2.60b default `1`).
 pub fn register_weather_cvars_system(cvars: Option<ResMut<crate::ui::CvarStore>>) {
     if let Some(mut cvars) = cvars {
-        let _ = cvars
-            .0
-            .register(ATMOSPHERIC_EFFECTS_CVAR, "1", etgold_cvar::CvarFlags::ARCHIVE);
+        let _ = cvars.0.register(
+            ATMOSPHERIC_EFFECTS_CVAR,
+            "1",
+            etgold_cvar::CvarFlags::ARCHIVE,
+        );
     }
 }
 

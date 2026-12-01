@@ -4,8 +4,8 @@ use bevy::prelude::*;
 
 use crate::ui::virtual_screen::VRect;
 
-use super::{AnchorPoint, HudComponent, HudProfile, stock_components, stock_rect};
 use super::json::Json;
+use super::{AnchorPoint, HudComponent, HudProfile, stock_components, stock_rect};
 
 /// `CG_ColorToHex` (`rrggbbaa`).
 #[must_use]

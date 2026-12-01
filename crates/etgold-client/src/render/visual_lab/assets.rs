@@ -12,10 +12,8 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use etgold_bsp::{BspMap, DEFAULT_PATCH_SUBDIVISIONS, FaceType};
 
-use super::{
-    CachedEffectiveVisualLab, IblProbeMode, VisualLabConfig, VisualLabDiagnostics,
-    canonical_map_stem,
-};
+use super::{CachedEffectiveVisualLab, IblProbeMode, VisualLabConfig, VisualLabDiagnostics};
+use crate::bridge::net_loop::raw_map_name;
 use crate::render::bsp_loader::{LoadedMapAssets, MapVfsResource};
 use crate::render::coords::{et_to_bevy_normal, et_to_bevy_pos};
 use crate::render::fog::GlobalFogState;
@@ -36,11 +34,11 @@ pub use sidecar::{
     ALLOWED_PBR_SIDECAR_SUFFIXES, CosmeticSidecarPacks, PBR_SIDECAR_SUBDIR,
     resolve_cosmetic_sidecar_image, resolve_cosmetic_sidecar_with_packs,
 };
+use sky_probe::synthesize_sky_probe;
 pub use sky_probe::{
     IBL_CUBEMAP_FACE_SIZE, build_fallback_hemisphere_cubemap_hdr,
     build_sky_ibl_cubemap_from_farbox_hdr, hdr_sun_radiance_scale,
 };
-use sky_probe::synthesize_sky_probe;
 
 /// Projected patch vertex budget ceiling for adaptive Bezier tessellation.
 pub const MAX_ADAPTIVE_PATCH_VERTICES: usize = 250_000;
@@ -453,7 +451,7 @@ pub fn refresh_visual_lab_map_assets_system(
         state.cached_map_stem = loaded_map
             .map_name
             .as_deref()
-            .map(canonical_map_stem)
+            .map(raw_map_name)
             .unwrap_or_default();
     }
 
@@ -578,4 +576,3 @@ pub fn refresh_visual_lab_map_assets_system(
     );
     diag.sidecar_hits = runtime.sidecar_hits;
 }
-

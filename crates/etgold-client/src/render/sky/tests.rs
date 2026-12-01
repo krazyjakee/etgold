@@ -278,9 +278,8 @@ fn sky_draws_after_opaque_world_geometry() {
 #[test]
 fn sky_portal_configstring_and_entity_parse() {
     // `SP_skyportal`: "%.2f %.2f %.2f %.1f %i %.2f %.2f %.2f %i %i".
-    let p =
-        SkyPortal::parse_configstring("2104.00 -1248.00 -8.00 90.0 3 0.50 0.60 0.70 64 2048")
-            .expect("portal");
+    let p = SkyPortal::parse_configstring("2104.00 -1248.00 -8.00 90.0 3 0.50 0.60 0.70 64 2048")
+        .expect("portal");
     assert_eq!(p.origin, Vec3::new(2104.0, -1248.0, -8.0));
     assert_eq!(p.fov, 90.0);
     assert_eq!(
@@ -552,8 +551,8 @@ textures/skies/room_sky
 /// `*1`: another `room_sky` quad.
 fn dual_sky_map() -> BspMap {
     use etgold_bsp::{
-        BSP_MAGIC, BSP_VERSION, BspDrawVert, BspFace, BspHeader, BspModel, BspShader,
-        BspVisData, FaceType, LUMP_COUNT, LightGrid, LumpDirEntry,
+        BSP_MAGIC, BSP_VERSION, BspDrawVert, BspFace, BspHeader, BspModel, BspShader, BspVisData,
+        FaceType, LUMP_COUNT, LightGrid, LumpDirEntry,
     };
     let shader = |name: &str, flags: i32| BspShader {
         name: name.to_owned(),

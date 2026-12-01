@@ -5,6 +5,7 @@ use super::held::*;
 use super::*;
 use crate::render::characters::EF_DEAD;
 use crate::render::et_to_bevy_pos;
+use etgold_cgame::bg_public::{EF_MG42_ACTIVE, EF_ZOOMING};
 use etgold_cgame::{CGameAudioEvent, CGameOutput, CGameVfxEvent, ShotHand, SkillCategory, VfxKind};
 use etgold_models::TagPose;
 
@@ -42,12 +43,8 @@ fn fallback_uses_weapon_table_models() {
         Some("models/multiplayer/mortar/mortar_shell.md3")
     );
     assert_eq!(missile_model_fallback(3), None);
-    let assets = WeaponAssets {
-        file: mp40,
-        anims: Vec::new(),
-    };
     assert_eq!(
-        assets.pickup_model(),
+        mp40.pickup_model.as_deref(),
         Some("models/weapons2/mp40/ss_mp40.md3")
     );
 }

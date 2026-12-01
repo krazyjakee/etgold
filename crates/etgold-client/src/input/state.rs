@@ -486,9 +486,15 @@ mod tests {
         state.buttons.key_up("-attack", Some("MOUSE1"));
         assert!(!state.buttons.is_active("+attack"));
         let settings = InputSettings::default();
-        assert_ne!(state.build_user_cmd(1, &settings).buttons & buttons::BUTTON_ATTACK, 0);
+        assert_ne!(
+            state.build_user_cmd(1, &settings).buttons & buttons::BUTTON_ATTACK,
+            0
+        );
         state.buttons.clear_was_pressed();
-        assert_eq!(state.build_user_cmd(2, &settings).buttons & buttons::BUTTON_ATTACK, 0);
+        assert_eq!(
+            state.build_user_cmd(2, &settings).buttons & buttons::BUTTON_ATTACK,
+            0
+        );
     }
 
     #[test]

@@ -6,9 +6,8 @@ use etgold_cgame::CGameOutput;
 use etgold_physics::contents::MASK_SHOT;
 
 use super::VfxRouteCtx;
-use crate::render::coords::et_angles_to_bevy_quat;
+use crate::render::coords::{et_angles_to_bevy_quat, et_to_bevy_pos};
 use crate::render::weapons::MuzzleAnchors;
-use crate::vfx::et_pos_to_bevy;
 
 /// `CG_SpawnTracer`: the `tag_flash` replaces the computed muzzle when within this distance.
 pub(super) const TRACER_TAG_SNAP: f32 = 64.0;
@@ -25,8 +24,8 @@ pub fn reproject_local_pose(
     cur_eye_et: glam::Vec3,
     cur_angles_deg: glam::Vec3,
 ) -> (Vec3, Vec3) {
-    let prev_eye = et_pos_to_bevy(prev_eye_et);
-    let cur_eye = et_pos_to_bevy(cur_eye_et);
+    let prev_eye = et_to_bevy_pos(prev_eye_et);
+    let cur_eye = et_to_bevy_pos(cur_eye_et);
     let prev_rot = et_angles_to_bevy_quat(prev_angles_deg);
     let cur_rot = et_angles_to_bevy_quat(cur_angles_deg);
     let delta_rot = cur_rot * prev_rot.inverse();
@@ -42,8 +41,8 @@ pub fn fallback_local_muzzle_pose(eye_et: glam::Vec3, view_angles_deg: glam::Vec
     let axis = etgold_models::angles_to_axis(view_angles_deg);
     let muzzle_et = eye_et + axis.x_axis * 24.0 - axis.y_axis * 4.0 - axis.z_axis * 4.0;
     (
-        et_pos_to_bevy(muzzle_et),
-        et_pos_to_bevy(axis.x_axis).normalize_or(Vec3::NEG_Z),
+        et_to_bevy_pos(muzzle_et),
+        et_to_bevy_pos(axis.x_axis).normalize_or(Vec3::NEG_Z),
     )
 }
 
@@ -133,7 +132,7 @@ pub(super) fn tool_spark_pose(
             MASK_SHOT,
         );
         if tr.fraction < 1.0 && !tr.start_solid {
-            return (et_pos_to_bevy(tr.end_pos), et_pos_to_bevy(tr.plane_normal));
+            return (et_to_bevy_pos(tr.end_pos), et_to_bevy_pos(tr.plane_normal));
         }
     }
     // Non-BSP interactable entities (dynamite, landmines, script_mover vehicles/tanks) live in
@@ -155,14 +154,14 @@ pub(super) fn tool_spark_pose(
         .map(|(_, pos)| pos)
     {
         return (
-            et_pos_to_bevy(target_et),
-            et_pos_to_bevy(-dir_et).normalize_or(Vec3::Y),
+            et_to_bevy_pos(target_et),
+            et_to_bevy_pos(-dir_et).normalize_or(Vec3::Y),
         );
     }
     let tip_et = start_et + dir_et * 28.0 - glam::Vec3::Z * 4.0;
     (
-        et_pos_to_bevy(tip_et),
-        et_pos_to_bevy(-dir_et).normalize_or(Vec3::Y),
+        et_to_bevy_pos(tip_et),
+        et_to_bevy_pos(-dir_et).normalize_or(Vec3::Y),
     )
 }
 

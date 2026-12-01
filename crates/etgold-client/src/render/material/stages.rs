@@ -690,7 +690,7 @@ pub fn stage_color_mod(stage: &ShaderStage, time_sec: f32) -> Vec4 {
 
 /// [`gen_color_mod`] for [`Q3EnhancedMaterial`] stages: `rgbGen` / `alphaGen entity` terms are
 /// neutral (`1`) because `q3_enhanced.wgsl` multiplies the entity colour itself
-/// ([`Q3_EXT_ENTITY_MASK`], #278).
+/// (`Q3_EXT_ENTITY_MASK`, #278).
 #[must_use]
 pub fn material_gen_color_mod(rgb_gen: RgbGen, alpha_gen: AlphaGen, time_sec: f32) -> Vec4 {
     let mut c = gen_color_mod(rgb_gen, alpha_gen, time_sec);

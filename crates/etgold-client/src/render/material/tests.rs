@@ -10,6 +10,13 @@ use etgold_shader::{
     ShaderLibrary, ShaderStage, TcMod, WaveForm, WaveFunc,
 };
 
+use super::build::*;
+use super::extension::*;
+use super::fog_volumes::*;
+use super::lightmap_debug::*;
+use super::model_cache::*;
+use super::stages::*;
+use super::sync::*;
 use super::*;
 use crate::render::presets::{RenderSettings, VisualPreset};
 
@@ -1318,10 +1325,8 @@ fn model_material_cache_shares_templates_variants_and_placeholder() {
     assert_eq!(q3.len(), 3);
     assert_eq!(cache.variant_count(), 2);
     // Variant albedo is the template tint times the bucket centre; template untouched.
-    let expected = super::super::lighting::multiply_srgb_colors(
-        Color::WHITE,
-        key.flat_tint().expect("flat"),
-    );
+    let expected =
+        super::super::lighting::multiply_srgb_colors(Color::WHITE, key.flat_tint().expect("flat"));
     assert_eq!(q3.get(&a).expect("variant").base.base_color, expected);
     assert_eq!(
         q3.get(&template).expect("template").base.base_color,
@@ -1813,8 +1818,7 @@ fn entity_colour_stages_read_the_instance_mesh_tag() {
 
 #[test]
 fn nodraw_key_disables_every_pass() {
-    let mut material =
-        plain_q3_material(StandardMaterial::default(), &RenderSettings::default());
+    let mut material = plain_q3_material(StandardMaterial::default(), &RenderSettings::default());
     material.extension.params.flags |= Q3_FLAG_NODRAW;
     let key = key_of(&material);
     assert!(key.contains(Q3EnhancedKey::NODRAW));

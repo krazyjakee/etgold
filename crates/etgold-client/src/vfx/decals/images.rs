@@ -7,7 +7,8 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use image::RgbaImage;
 
-use super::{DecalKind, PROCEDURAL_BLOOD_VARIANTS};
+use super::DecalKind;
+use super::assets::PROCEDURAL_BLOOD_VARIANTS;
 use crate::render::MapVfsResource;
 use crate::render::image_quality::{
     linear_to_srgb_u8, mip_chain_total_bytes, mip_level_count, srgb_u8_to_linear,

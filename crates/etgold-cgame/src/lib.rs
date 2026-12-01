@@ -26,8 +26,8 @@ pub use bg_public::{EF_TAGCONNECT, EF_TELEPORT_BIT, ET_GAMEMANAGER};
 pub use classes::{
     ClassChargeConfig, NUM_RANKS, PlayerClass, RANK_XP_THRESHOLDS, SK_NUM_SKILLS,
     SKILL_XP_THRESHOLDS, SkillCategory, Team, adrenaline_fov_boost_deg, calculate_charge_fraction,
-    class_recharge_time_ms, cursor_hints, primary_weapons_for, rank_for_xp,
-    rank_title, sidearm_for, skill_level_for_xp,
+    class_recharge_time_ms, cursor_hints, primary_weapons_for, rank_for_xp, rank_title,
+    sidearm_for, skill_level_for_xp,
 };
 pub use engine_api::{
     CGAME_CVARS, CGameAudioEvent, CGameChatMessage, CGameCvarDef, CGameDecalEvent, CGameError,
@@ -44,9 +44,9 @@ pub use events::{
     PlayerEventRecord, decode_byte_dir,
 };
 pub use interp::{
-    DEFAULT_GRAVITY, InterpolatedEntity, MAX_BUFFERED_SNAPSHOTS,
-    SOLID_BMODEL, SnapshotInterpolator, angles_to_axis, attach_to_tag, axis_to_angles,
-    beam_endpoints_at, bg_evaluate_trajectory, bg_evaluate_trajectory_delta,
+    DEFAULT_GRAVITY, InterpolatedEntity, MAX_BUFFERED_SNAPSHOTS, SOLID_BMODEL,
+    SnapshotInterpolator, angles_to_axis, attach_to_tag, axis_to_angles, beam_endpoints_at,
+    bg_evaluate_trajectory, bg_evaluate_trajectory_delta,
     bg_evaluate_trajectory_delta_with_gravity, bg_evaluate_trajectory_ex,
     bg_evaluate_trajectory_with_gravity, decode_packed_solid_bounds, encode_packed_solid_bounds,
     entity_angles_at, entity_origin_at, interpolate_player_state, is_snapshot_teleport, lerp_angle,
@@ -69,9 +69,9 @@ pub use objectives::{
     CS_OID_DATA, CS_OID_TRIGGERS, CS_PLAYERS, CS_SERVERINFO, CS_SHADERS, CS_SHADERSTATE, CS_SOUNDS,
     CS_SYSTEMINFO, CS_TEAMRESTRICTIONS, CS_UPGRADERANGE, CS_VERSIONINFO, CS_VOTE_NO,
     CS_VOTE_STRING, CS_VOTE_TIME, CS_VOTE_YES, CS_WARMUP, CS_WOLFINFO, ConfigstringDecoder,
-    DecodedConfigstring, FIRETEAM_NAMES_ALLIES, FIRETEAM_NAMES_AXIS, FireteamInfo,
-    GT_WOLF_LMS, GameStateKind, MAX_CLIENTS, MAX_MODELS, MAX_MULTI_SPAWNTARGETS, MAX_OID_TRIGGERS,
-    MAX_SOUNDS, MapEntityInfo, MatchInfo, ObjectiveMarker, ObjectiveState, PlayerInfo, ScoreEntry,
+    DecodedConfigstring, FIRETEAM_NAMES_ALLIES, FIRETEAM_NAMES_AXIS, FireteamInfo, GT_WOLF_LMS,
+    GameStateKind, MAX_CLIENTS, MAX_MODELS, MAX_MULTI_SPAWNTARGETS, MAX_OID_TRIGGERS, MAX_SOUNDS,
+    MapEntityInfo, MatchInfo, ObjectiveMarker, ObjectiveState, PlayerInfo, ScoreEntry,
     SkillLevelTable, SpawnPointInfo, TeamInfoEntry, TeamLandmineSupply, TeamRestrictions,
     VOTE_DURATION_MS, extract_int, map_entity_type, parse_map_entities, parse_shader_state,
     parse_upgrade_range,

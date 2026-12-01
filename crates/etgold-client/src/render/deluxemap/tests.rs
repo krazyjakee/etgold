@@ -8,6 +8,8 @@ use etgold_shader::SunLightDef;
 use crate::render::coords::et_to_bevy_normal;
 use crate::render::lighting::LightmapTile;
 
+use super::cache::*;
+use super::synth::*;
 use super::*;
 
 /// Strength `k` of the zero-flat-shift normal-difference diffuse modulation
@@ -459,8 +461,7 @@ fn dlm_cache_roundtrip_and_corrupt_rejection() {
     let saved =
         save_deluxemap_cache(&tmp_home, "maps/oasis.bsp", hash, &pages).expect("save cache");
     assert!(saved.is_file());
-    let loaded =
-        load_deluxemap_cache(&tmp_home, "maps/oasis.bsp", hash, 1).expect("load cache");
+    let loaded = load_deluxemap_cache(&tmp_home, "maps/oasis.bsp", hash, 1).expect("load cache");
     assert_eq!(loaded, pages);
 
     // Sidecar PNG override test.

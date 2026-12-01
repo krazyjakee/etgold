@@ -8,9 +8,9 @@ use crate::ui::command_map::{MapPaintScratch, limbo_command_map};
 use crate::ui::state::{LimboActionEvent, LimboViewModel, MapMarkerKind};
 use crate::ui::theme::egui_colors;
 
-use super::{GRID_COL_LABELS, GRID_ROW_LABELS, LiveMap};
 use super::panels::spawn_chip_button;
 use super::selection::{grid_col_label, grid_row_label, map_norm_to_screen, team_egui_color};
+use super::{GRID_COL_LABELS, GRID_ROW_LABELS, LiveMap};
 
 /// Live command map (`CG_DrawMap` interactive) + compact spawnpoint selector buttons.
 pub(super) fn render_live_command_map(

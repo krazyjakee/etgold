@@ -5,15 +5,14 @@
 use super::{
     AIMSPREAD_MAXSPREAD, ANIM_TOGGLEBIT, ATTRIBUT_AKIMBO, ATTRIBUT_SILENCED, DROPPING,
     DROPPING_TORELOAD, FIRING, FIRING_MODE_AUTOMATIC, FIRING_MODE_ONE_SHOT,
-    FIRING_MODE_SEMI_AUTOMATIC, FIRING_MODE_THROWABLE, RAISING, RAISING_TORELOAD, READY,
-    RELOADING, WEAP_ALTSWITCHFROM, WEAP_ALTSWITCHTO, WEAP_DROP, WEAP_RAISE, WEAPON_TYPE_GRENADE,
+    FIRING_MODE_SEMI_AUTOMATIC, FIRING_MODE_THROWABLE, RAISING, RAISING_TORELOAD, READY, RELOADING,
+    WEAP_ALTSWITCHFROM, WEAP_ALTSWITCHTO, WEAP_DROP, WEAP_RAISE, WEAPON_TYPE_GRENADE,
     WEAPON_TYPE_MG, WEAPON_TYPE_MORTAR, WEAPON_TYPE_PISTOL, WEAPON_TYPE_RIFLE,
-    WEAPON_TYPE_RIFLENADE, WEAPON_TYPE_SCOPED, WEAPON_TYPE_SET, WP_DYNAMITE,
-    WP_GRENADE_LAUNCHER, WP_GRENADE_PINEAPPLE, WP_LANDMINE, WP_NONE, WP_PANZERFAUST, WP_SATCHEL,
-    WP_SATCHEL_DET, WP_SMOKE_BOMB, WP_SMOKE_MARKER, ammo_slot, clear_weapon_bit,
-    continue_weapon_anim, fast_reload, idle_anim_for_weapon, is_valid_weapon, owns_weapon,
-    reload_anim_for_weapon, start_weapon_anim, weapon_entry, weapon_entry_for,
-    weapon_has_all_types, weapon_has_type,
+    WEAPON_TYPE_RIFLENADE, WEAPON_TYPE_SCOPED, WEAPON_TYPE_SET, WP_DYNAMITE, WP_GRENADE_LAUNCHER,
+    WP_GRENADE_PINEAPPLE, WP_LANDMINE, WP_NONE, WP_PANZERFAUST, WP_SATCHEL, WP_SATCHEL_DET,
+    WP_SMOKE_BOMB, WP_SMOKE_MARKER, ammo_slot, clear_weapon_bit, continue_weapon_anim, fast_reload,
+    idle_anim_for_weapon, is_valid_weapon, owns_weapon, reload_anim_for_weapon, start_weapon_anim,
+    weapon_entry, weapon_entry_for, weapon_has_all_types, weapon_has_type,
 };
 use crate::game_profile::GameProfile;
 use crate::pm_events::{

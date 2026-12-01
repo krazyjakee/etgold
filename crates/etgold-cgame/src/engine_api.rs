@@ -21,12 +21,12 @@ mod output;
 
 pub use output::{
     CGameAudioEvent, CGameChatMessage, CGameDecalEvent, CGameGibEvent, CGameHitEvent,
-    CGameHudAlert, CGameKillFeedEntry, CGameLightEvent, CGameOutput, CGamePrompt,
-    CGameRenderEvent, CGameShaderRemap, CGameShotEvent, CGameVfxEvent, CGameVoiceChat,
-    CGameXpGain, CHAN_ANNOUNCER, CHAN_AUTO, CHAN_BODY, CHAN_ITEM, CHAN_LOCAL, CHAN_LOCAL_SOUND,
-    CHAN_VOICE, CHAN_WEAPON, DecalKind, HitEventKind, HudAlertChannel, PopupIcon, SND_CUTOFF,
-    SND_CUTOFF_ALL, SND_NO_ATTENUATION, SND_NOCUT, SND_OKTOCUT, SND_PAUSABLE, SND_REQUESTCUT,
-    SOUND_RANGE_DEFAULT, ScriptSpeakerAction, ShotHand, VfxKind, VoiceChatMode,
+    CGameHudAlert, CGameKillFeedEntry, CGameLightEvent, CGameOutput, CGamePrompt, CGameRenderEvent,
+    CGameShaderRemap, CGameShotEvent, CGameVfxEvent, CGameVoiceChat, CGameXpGain, CHAN_ANNOUNCER,
+    CHAN_AUTO, CHAN_BODY, CHAN_ITEM, CHAN_LOCAL, CHAN_LOCAL_SOUND, CHAN_VOICE, CHAN_WEAPON,
+    DecalKind, HitEventKind, HudAlertChannel, PopupIcon, SND_CUTOFF, SND_CUTOFF_ALL,
+    SND_NO_ATTENUATION, SND_NOCUT, SND_OKTOCUT, SND_PAUSABLE, SND_REQUESTCUT, SOUND_RANGE_DEFAULT,
+    ScriptSpeakerAction, ShotHand, VfxKind, VoiceChatMode,
 };
 
 /// Errors returned by [`CGameModule`] lifecycle or frame operations.

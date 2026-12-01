@@ -23,7 +23,7 @@ mod tests;
 mod water;
 
 use bevy::prelude::*;
-use etgold_cgame::entity_types::ET_PLAYER;
+use etgold_cgame::bg_public::{EF_ZOOMING, ET_PLAYER};
 use etgold_cgame::cursor_hints::{
     HINT_BUILD, HINT_CONSTRUCTIBLE, HINT_DISARM, HINT_DYNAMITE, HINT_LANDMINE,
 };
@@ -44,15 +44,15 @@ use muzzle::{
 };
 use water::{route_water_transition, splash, water_crossing};
 
+use crate::render::coords::et_to_bevy_pos;
 use crate::render::splash::{SplashStyle, WaterSplashEvent};
-use crate::render::weapons::{EF_ZOOMING, MuzzleAnchors};
+use crate::render::weapons::MuzzleAnchors;
 use crate::vfx::decals::{DecalKind, SpawnDecalEvent};
 use crate::vfx::gore::GoreSettings;
 use crate::vfx::particles::{BrassModel, ExplosionKind, ImpactSurface, SpawnVfxEvent};
-use crate::vfx::et_pos_to_bevy;
 
 /// `WP_PLIERS` (engineer build / repair / arm / disarm tool).
-pub const WP_PLIERS: u16 = 21;
+pub const WP_PLIERS: u16 = WeaponId::Pliers.as_i32() as u16;
 
 /// Returns `true` when `server_cursor_hint` indicates an active Engineer pliers interaction
 /// (`HINT_BUILD`, `HINT_DISARM`, `HINT_DYNAMITE`, `HINT_CONSTRUCTIBLE`, `HINT_LANDMINE`).
@@ -70,25 +70,28 @@ const fn is_pliers_interaction_hint(hint: i32) -> bool {
 /// must never emit gunfire muzzle flashes or blinding dynamic muzzle lights.
 #[must_use]
 pub const fn is_non_firearm_weapon(weapon_id: u16) -> bool {
+    use WeaponId as W;
     matches!(
-        weapon_id,
-        1   // WP_KNIFE
-        | 4 // WP_GRENADE_LAUNCHER
-        | 9 // WP_GRENADE_PINEAPPLE
-        | 11 // WP_MEDIC_SYRINGE
-        | 12 // WP_AMMO
-        | 13 // WP_ARTY
-        | 15 // WP_DYNAMITE
-        | 19 // WP_MEDKIT
-        | 20 // WP_BINOCULARS
-        | 21 // WP_PLIERS
-        | 22 // WP_SMOKE_MARKER
-        | 26 // WP_LANDMINE
-        | 27 // WP_SATCHEL
-        | 28 // WP_SATCHEL_DET
-        | 29 // WP_SMOKE_BOMB
-        | 44 // WP_MEDIC_ADRENALINE
-        | 48 // WP_KNIFE_KABAR
+        WeaponId::from_i32(weapon_id as i32),
+        Some(
+            W::Knife
+                | W::GrenadeLauncher
+                | W::GrenadePineapple
+                | W::MedicSyringe
+                | W::AmmoPack
+                | W::Artillery
+                | W::Dynamite
+                | W::Medpack
+                | W::Binoculars
+                | W::Pliers
+                | W::SmokeMarker
+                | W::Landmine
+                | W::Satchel
+                | W::SatchelDet
+                | W::SmokeGrenade
+                | W::Adrenaline
+                | W::KnifeKabar
+        )
     )
 }
 
@@ -227,14 +230,17 @@ pub fn resolve_surface_hit(
     let n = normal.normalize_or_zero();
     let along_normal = (n != glam::Vec3::ZERO).then_some((origin + n * 4.0, origin - n * 12.0));
     let down = (origin + glam::Vec3::Z * 4.0, origin - glam::Vec3::Z * 12.0);
-    along_normal.into_iter().chain([down]).find_map(|(start, end)| {
-        let tr = clip.box_trace(start, end, glam::Vec3::ZERO, glam::Vec3::ZERO, 0, MASK_SHOT);
-        (tr.fraction < 1.0 && !tr.start_solid).then_some(SurfaceHit {
-            pos: tr.end_pos,
-            normal: tr.plane_normal,
-            surface_flags: tr.surface_flags,
+    along_normal
+        .into_iter()
+        .chain([down])
+        .find_map(|(start, end)| {
+            let tr = clip.box_trace(start, end, glam::Vec3::ZERO, glam::Vec3::ZERO, 0, MASK_SHOT);
+            (tr.fraction < 1.0 && !tr.start_solid).then_some(SurfaceHit {
+                pos: tr.end_pos,
+                normal: tr.plane_normal,
+                surface_flags: tr.surface_flags,
+            })
         })
-    })
 }
 
 /// Drops `origin` onto the floor below it (within `depth` units): footprints and blood
@@ -357,8 +363,8 @@ fn push_pliers_sparks(
 
 fn shell_casing(brass: EjectedBrass) -> SpawnVfxEvent {
     SpawnVfxEvent::ShellCasing {
-        pos: et_pos_to_bevy(brass.pos),
-        vel: et_pos_to_bevy(brass.vel),
+        pos: et_to_bevy_pos(brass.pos),
+        vel: et_to_bevy_pos(brass.vel),
         model: brass.model,
     }
 }
@@ -375,7 +381,7 @@ fn fallback_casing(
     roll: f32,
 ) -> SpawnVfxEvent {
     let carrier_vel = if shooter == Some(ctx.local.client_num) {
-        et_pos_to_bevy(ctx.local.velocity)
+        et_to_bevy_pos(ctx.local.velocity)
     } else {
         Vec3::ZERO
     };
@@ -385,8 +391,7 @@ fn fallback_casing(
             let right = forward.cross(Vec3::Y).normalize_or(Vec3::X);
             SpawnVfxEvent::ShellCasing {
                 pos: muzzle - forward * 12.0 + right * 2.0,
-                vel: right * (55.0 + roll * 50.0) + Vec3::Y * (95.0 + roll * 60.0)
-                    - forward * 10.0
+                vel: right * (55.0 + roll * 50.0) + Vec3::Y * (95.0 + roll * 60.0) - forward * 10.0
                     + carrier_vel,
                 model: BrassModel::SmallGun,
             }
@@ -430,8 +435,8 @@ pub fn route_cgame_vfx(out: &CGameOutput, ctx: &VfxRouteCtx<'_>, rng: &mut u32) 
         }
         if let Some((a, b)) = crossing.bubbles {
             routed.vfx.push(SpawnVfxEvent::BubbleTrail {
-                start: et_pos_to_bevy(a),
-                end: et_pos_to_bevy(b),
+                start: et_to_bevy_pos(a),
+                end: et_to_bevy_pos(b),
             });
         }
         if crossing.impact_in_water {
@@ -484,7 +489,7 @@ pub fn route_cgame_vfx(out: &CGameOutput, ctx: &VfxRouteCtx<'_>, rng: &mut u32) 
                         ctx,
                         Some(shooter),
                         resolve_muzzle_pose_for_hand(ctx, shooter, left_hand),
-                        et_pos_to_bevy(shot.origin),
+                        et_to_bevy_pos(shot.origin),
                         Vec3::ZERO,
                         roll,
                     ));
@@ -492,7 +497,7 @@ pub fn route_cgame_vfx(out: &CGameOutput, ctx: &VfxRouteCtx<'_>, rng: &mut u32) 
             }
         }
         let (pos, dir) = resolve_muzzle_pose_for_hand(ctx, shooter, left_hand)
-            .unwrap_or_else(|| (et_pos_to_bevy(shot.origin), et_pos_to_bevy(glam::Vec3::X)));
+            .unwrap_or_else(|| (et_to_bevy_pos(shot.origin), et_to_bevy_pos(glam::Vec3::X)));
         let follow_local_muzzle = shooter == ctx.local.client_num && ctx.local.first_person;
         if is_flame {
             routed.vfx.push(SpawnVfxEvent::FlamethrowerJet {
@@ -526,8 +531,8 @@ pub fn route_cgame_vfx(out: &CGameOutput, ctx: &VfxRouteCtx<'_>, rng: &mut u32) 
                 _ => {}
             }
         }
-        let pos = et_pos_to_bevy(ev.origin);
-        let dir = et_pos_to_bevy(ev.direction_or_end);
+        let pos = et_to_bevy_pos(ev.origin);
+        let dir = et_to_bevy_pos(ev.direction_or_end);
         let spawn = match ev.kind {
             VfxKind::MuzzleFlash | VfxKind::FlameStream => {
                 // Legacy fallback when `out.shots` is absent (synthetic tests or map flame traps).
@@ -596,7 +601,7 @@ pub fn route_cgame_vfx(out: &CGameOutput, ctx: &VfxRouteCtx<'_>, rng: &mut u32) 
                 };
                 SpawnVfxEvent::Tracer {
                     start,
-                    end: et_pos_to_bevy(ev.direction_or_end),
+                    end: et_to_bevy_pos(ev.direction_or_end),
                     color: Color::srgba(1.0, 0.9, 0.6, 0.8),
                 }
             }
@@ -618,7 +623,7 @@ pub fn route_cgame_vfx(out: &CGameOutput, ctx: &VfxRouteCtx<'_>, rng: &mut u32) 
                     continue;
                 }
                 let (pos, normal) = hit.map_or((pos, dir), |h| {
-                    (et_pos_to_bevy(h.pos), et_pos_to_bevy(h.normal))
+                    (et_to_bevy_pos(h.pos), et_to_bevy_pos(h.normal))
                 });
                 let surface = hit.map_or(ImpactSurface::Stone, |h| {
                     impact_surface_from_flags(h.surface_flags)
@@ -782,8 +787,8 @@ pub fn route_cgame_vfx(out: &CGameOutput, ctx: &VfxRouteCtx<'_>, rng: &mut u32) 
             }
         };
         routed.decals.push(SpawnDecalEvent {
-            pos: et_pos_to_bevy(pos),
-            normal: et_pos_to_bevy(normal),
+            pos: et_to_bevy_pos(pos),
+            normal: et_to_bevy_pos(normal),
             radius: ev.radius,
             kind,
             rotation,

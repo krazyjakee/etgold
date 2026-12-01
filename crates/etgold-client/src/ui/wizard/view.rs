@@ -155,28 +155,28 @@ pub(super) fn render_step_strip(ui: &mut egui::Ui, active: OnboardingStep) {
         egui_colors::ET_BORDER,
         egui::Margin::symmetric(8, 4),
     )
-        .show(ui, |ui| {
-            ui.columns(LABELS.len(), |cols| {
-                for (i, label) in LABELS.iter().enumerate() {
-                    let (prefix, fg, strong) = if i == cur {
-                        ("▶ ", egui_colors::ACCENT_GOLD, true)
-                    } else if i < cur {
-                        ("✔ ", egui_colors::ACCENT_COMPATIBLE, true)
-                    } else {
-                        ("", egui_colors::TEXT_MUTED, false)
-                    };
-                    let mut text = egui::RichText::new(format!("{prefix}{label}"))
-                        .size(11.0)
-                        .color(fg);
-                    if strong {
-                        text = text.strong();
-                    }
-                    cols[i].vertical_centered(|ui| {
-                        ui.label(text);
-                    });
+    .show(ui, |ui| {
+        ui.columns(LABELS.len(), |cols| {
+            for (i, label) in LABELS.iter().enumerate() {
+                let (prefix, fg, strong) = if i == cur {
+                    ("▶ ", egui_colors::ACCENT_GOLD, true)
+                } else if i < cur {
+                    ("✔ ", egui_colors::ACCENT_COMPATIBLE, true)
+                } else {
+                    ("", egui_colors::TEXT_MUTED, false)
+                };
+                let mut text = egui::RichText::new(format!("{prefix}{label}"))
+                    .size(11.0)
+                    .color(fg);
+                if strong {
+                    text = text.strong();
                 }
-            });
+                cols[i].vertical_centered(|ui| {
+                    ui.label(text);
+                });
+            }
         });
+    });
 }
 
 pub(super) fn render_welcome_step(
@@ -275,23 +275,27 @@ pub(super) fn render_eula_step(
             );
             ui.add_space(6.0);
 
-            et_box_frame(egui_colors::BG_DARK, egui_colors::BORDER_GUNMETAL, egui::Margin::same(10))
-                .show(ui, |ui| {
-                    egui::ScrollArea::vertical()
-                        .id_salt("etgold_eula_scroll")
-                        .max_height(210.0)
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(OFFICIAL_WET_EULA_TEXT)
-                                        .size(11.5)
-                                        .color(egui_colors::TEXT_PARCHMENT),
-                                )
-                                .wrap(),
-                            );
-                        });
-                });
+            et_box_frame(
+                egui_colors::BG_DARK,
+                egui_colors::BORDER_GUNMETAL,
+                egui::Margin::same(10),
+            )
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("etgold_eula_scroll")
+                    .max_height(210.0)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(OFFICIAL_WET_EULA_TEXT)
+                                    .size(11.5)
+                                    .color(egui_colors::TEXT_PARCHMENT),
+                            )
+                            .wrap(),
+                        );
+                    });
+            });
 
             ui.add_space(10.0);
             ui.checkbox(
@@ -465,13 +469,13 @@ pub(super) fn render_download_step(
                 egui_colors::ACCENT_CRIMSON,
                 egui::Margin::same(8),
             )
-                .show(ui, |ui| {
-                    ui.label(
-                        egui::RichText::new(err)
-                            .size(12.0)
-                            .color(egui_colors::TEXT_PARCHMENT),
-                    );
-                });
+            .show(ui, |ui| {
+                ui.label(
+                    egui::RichText::new(err)
+                        .size(12.0)
+                        .color(egui_colors::TEXT_PARCHMENT),
+                );
+            });
         }
     });
 

@@ -11,7 +11,6 @@
 //! windowed mode (ET:Legacy's shader-based gamma): HDR presets grade in Bevy's tonemapping post
 //! pass, SDR presets (Classic) grade in-shader so they keep the no-post-pass fast path (#208).
 
-
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::prelude::*;
 use bevy::render::render_resource::TextureFormat;
@@ -23,14 +22,27 @@ use super::lighting::DEFAULT_LIGHTMAP_OVERBRIGHT;
 use crate::hardware_profile::HardwareTier;
 use crate::ui::CvarStore;
 
+mod dds;
 mod mips;
 mod normals;
-mod dds;
 mod streaming;
-pub use mips::*;
-pub use normals::*;
-pub use dds::*;
-pub use streaming::*;
+use dds::bc_block_bytes;
+pub use dds::{parse_compressed_dds, slice_uncompressed_mip_chain};
+pub(crate) use mips::mip_chain_total_bytes;
+pub use mips::{
+    apply_picmip, build_texture_image, build_texture_image_from_raw,
+    build_texture_image_with_filter, build_texture_image_with_options, linear_to_srgb_u8,
+    linear_to_srgb_u8_exact, mip_level_count, srgb_u8_to_linear,
+};
+use mips::{
+    downsample_half_box, fallback_1x1_image, format_bytes_per_pixel, halve_to_max_texture_dim,
+    mip_chain_total_bytes_bpp,
+};
+pub use normals::{build_normal_texture_image_from_raw, build_orm_texture_image_from_raw};
+pub use streaming::{
+    PendingStreamRegistration, StreamSurfaceBound, StreamedMipTail, TextureStreamingState,
+    update_texture_streaming_system,
+};
 
 /// Stock `r_mapOverBrightBits` default.
 pub const DEFAULT_MAP_OVERBRIGHT_BITS: i32 = 2;

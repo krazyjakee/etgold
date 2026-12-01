@@ -201,13 +201,10 @@ fn viewed_bodies_leave_their_own_window_only() {
     }
     assert_eq!(viewed_body_layers(false, None), dynamic_scene_layers());
     assert!(
-        !viewed_body_layers(false, None)
-            .intersects(&RenderLayers::layer(SKY_PORTAL_SCENE_LAYER))
+        !viewed_body_layers(false, None).intersects(&RenderLayers::layer(SKY_PORTAL_SCENE_LAYER))
     );
     // Slot layers stay clear of the sky / UI layers.
-    assert!(
-        pip_slot_layer(MAX_PIP_CAMERAS - 1) < crate::render::occlusion::UI_CAMERA_RENDER_LAYER
-    );
+    assert!(pip_slot_layer(MAX_PIP_CAMERAS - 1) < crate::render::occlusion::UI_CAMERA_RENDER_LAYER);
     assert!(pip_slot_layer(0) > crate::render::sky::SKY_MULTIVIEW_LAYER);
 }
 

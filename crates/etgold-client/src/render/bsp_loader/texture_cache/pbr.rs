@@ -13,7 +13,9 @@ use crate::render::image_quality::TextureLoadFlags;
 use crate::render::material::{
     MultiscaleLuma, Q3EnhancedMaterial, compose_metallic_roughness_sidecars,
 };
-use crate::render::visual_lab::assets::{CosmeticSidecarPacks, resolve_cosmetic_sidecar_with_packs};
+use crate::render::visual_lab::assets::{
+    CosmeticSidecarPacks, resolve_cosmetic_sidecar_with_packs,
+};
 
 impl TextureCache {
     /// Configures Visual Lab PBR generation & local cosmetic sidecar options for the next map load.
@@ -144,7 +146,11 @@ impl TextureCache {
     }
 
     /// Luminance pyramid of [`Self::decode_pbr_source`].
-    pub(crate) fn decode_pbr_pyramid(&mut self, vfs: &Vfs, texture_path: &str) -> Option<MultiscaleLuma> {
+    pub(crate) fn decode_pbr_pyramid(
+        &mut self,
+        vfs: &Vfs,
+        texture_path: &str,
+    ) -> Option<MultiscaleLuma> {
         Some(MultiscaleLuma::from_diffuse(
             &self.decode_pbr_source(vfs, texture_path)?,
         ))
@@ -430,10 +436,7 @@ impl TextureCache {
             );
             let rgba = self.picmip(composed);
             let (w, h) = rgba.dimensions();
-            let mr_handle = images.add_image(self.make_orm_image_from_raw(
-                w,
-                h,
-                rgba.into_raw()));
+            let mr_handle = images.add_image(self.make_orm_image_from_raw(w, h, rgba.into_raw()));
 
             // When `_orm` is present, wire its R channel as `occlusion_texture` (sharing the GPU
             // image handle) unless an explicit `_ao` sidecar overrides it (`#14`).

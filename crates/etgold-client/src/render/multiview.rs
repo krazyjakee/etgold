@@ -25,15 +25,13 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureFormat};
 use bevy::window::PrimaryWindow;
 use bevy_egui::{EguiPrimaryContextPass, egui};
-use etgold_cgame::multiview::{
-    MV_PIP_HEIGHT, MV_PIP_WIDTH, mv_fov_x, mv_fov_y, mv_view_origin,
-};
+use etgold_cgame::multiview::{MV_PIP_HEIGHT, MV_PIP_WIDTH, mv_fov_x, mv_fov_y, mv_view_origin};
 use etgold_cgame::{CGameRenderEvent, MultiviewState, MvClientInfo};
 use etgold_net::Snapshot;
 
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
-use crate::bridge::world::{ET_PLAYER, FirstPersonViewModel, LiveEntity};
+use crate::bridge::world::{FirstPersonViewModel, LiveEntity};
 use crate::cmd::CmdSystems;
 use crate::render::sky::SKY_MULTIVIEW_LAYER;
 use crate::render::{
@@ -42,6 +40,7 @@ use crate::render::{
 };
 use crate::ui::CvarStore;
 use crate::ui::virtual_screen::VirtualScreen;
+use etgold_cgame::bg_public::ET_PLAYER;
 
 mod commands;
 mod layers;

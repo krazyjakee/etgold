@@ -11,6 +11,7 @@ use etgold_models::{
     angles_to_axis, lod_indices_into, skin_surface_into,
 };
 
+use crate::bridge::net_loop::LiveFrame;
 use crate::render::coords::{bevy_to_et_pos, et_to_bevy_pos};
 use crate::render::gamemodels::ModelLodSettings;
 use crate::render::models::{
@@ -20,15 +21,14 @@ use crate::render::models::{
 use crate::render::multiview::MultiviewCamera;
 use crate::render::ragdoll::{RAGDOLL_CVAR, RagdollFrame, RagdollPose, hand_back};
 use crate::render::sky::SkyPortalCamera;
-use crate::bridge::net_loop::LiveFrame;
 use crate::ui::CvarStore;
+use etgold_cgame::bg_public::{EF_CROUCHING, EF_MOUNTEDTANK, EF_PRONE, EF_ZOOMING};
 
-use super::{
-    CharacterAnimState, CharacterPreview, CharacterRig, AttachKind, rig_mesh, travel_lean,
-    DEFAULT_SWING_SPEED, EF_DEAD, EF_FIRING, EF_HEADSHOT, EF_CROUCHING, EF_MOUNTEDTANK, EF_PRONE,
-    EF_ZOOMING,
-};
 use super::budget::*;
+use super::{
+    AttachKind, CharacterAnimState, CharacterPreview, CharacterRig, DEFAULT_SWING_SPEED, EF_DEAD,
+    EF_FIRING, EF_HEADSHOT, rig_mesh, travel_lean,
+};
 
 /// Reusable scratch buffers for zero-allocation skeletal pose evaluation and CPU skinning.
 pub struct CharacterSkinScratch {
@@ -302,7 +302,15 @@ pub fn animate_characters_system(
         let (legs, torso) = (&mut state.legs, &mut state.torso);
         let run_torso = |torso: &mut LerpFrame, legs: &LerpFrame| {
             let part = LerpPart::Torso;
-            torso.run_sub_ms(anims, torso_anim, now_ms, now_sub_ms, part, Some(speed), Some(legs));
+            torso.run_sub_ms(
+                anims,
+                torso_anim,
+                now_ms,
+                now_sub_ms,
+                part,
+                Some(speed),
+                Some(legs),
+            );
         };
         if legs_syncs_to_torso {
             run_torso(torso, legs);

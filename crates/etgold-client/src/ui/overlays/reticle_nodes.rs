@@ -15,16 +15,16 @@ use crate::ui::hud::{rgba, visible_if};
 use crate::ui::state::{CvarStore, UiOverlays, UiScreen};
 use crate::ui::vfs_assets::UiVfsImages;
 
-use super::{ReticleRoot, ScopeBearingLabel, ScopeGpuRoot, ScopeGpuSurface, ScopeZoomLabel};
 use super::hud_nodes::{PsView, ps_view};
 use super::reticle::{
     BLACK, QuadKind, Reticle, ReticleInputs, ReticleQuad, binocular_reticle_quads,
     mortar_reticle_quads, reticle_for, scope_reticle_quads, select_reticle_weapon,
 };
 use super::scope_material::{
-    RETICLE_BINOC, RETICLE_SCOPE, ScopeReticleMaterial, ScopeReticleUniform, format_compass_bearing,
-    optical_magnification, zoom_progress_fraction,
+    RETICLE_BINOC, RETICLE_SCOPE, ScopeReticleMaterial, ScopeReticleUniform,
+    format_compass_bearing, optical_magnification, zoom_progress_fraction,
 };
+use super::{ReticleRoot, ScopeBearingLabel, ScopeGpuRoot, ScopeGpuSurface, ScopeZoomLabel};
 
 pub(super) fn same_reticle_topology(a: &[ReticleQuad], b: &[ReticleQuad]) -> bool {
     a.len() == b.len()

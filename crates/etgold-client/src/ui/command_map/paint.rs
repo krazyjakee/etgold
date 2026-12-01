@@ -11,9 +11,9 @@ use glam::Vec2;
 
 use crate::ui::theme::egui_colors;
 
-use super::{CommandMapData, FLAGSIZE_NORMAL, MapCoords};
 use super::icons::{MapIcon, MapIconKind, MapIconPriority};
 use super::projection::{MapProjection, clip_to_unit_uv_into, hit_spawn, rotate};
+use super::{CommandMapData, FLAGSIZE_NORMAL, MapCoords};
 
 /// egui textures for one frame.
 #[derive(Debug, Clone, Default)]

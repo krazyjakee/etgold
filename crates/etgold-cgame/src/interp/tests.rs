@@ -1,9 +1,9 @@
 use std::f32::consts::FRAC_PI_2;
 
+use super::movers::adjust_position_for_mover;
+use super::trajectory::bg_evaluate_trajectory_with_gravity_sub_ms;
 use super::*;
 use crate::bg_public::ET_BEAM;
-use super::trajectory::bg_evaluate_trajectory_with_gravity_sub_ms;
-use super::movers::adjust_position_for_mover;
 
 fn make_tr(
     tr_type: TrajectoryType,
@@ -59,9 +59,7 @@ fn evaluate_all_required_trajectory_types_and_deltas() {
         Vec3::new(0.0, 0.0, 0.0),
         Vec3::new(200.0, -100.0, 50.0),
     );
-    assert!(
-        (bg_evaluate_trajectory(&lin, 1500) - Vec3::new(100.0, -50.0, 25.0)).length() < 1e-4
-    );
+    assert!((bg_evaluate_trajectory(&lin, 1500) - Vec3::new(100.0, -50.0, 25.0)).length() < 1e-4);
     assert_eq!(
         bg_evaluate_trajectory_delta(&lin, 1500),
         Vec3::new(200.0, -100.0, 50.0)
@@ -92,8 +90,14 @@ fn evaluate_all_required_trajectory_types_and_deltas() {
         Vec3::new(0.0, 90.0, 0.0),
         Vec3::new(0.0, 90.0, 0.0),
     );
-    assert_eq!(bg_evaluate_trajectory(&idle_gun, 0), Vec3::new(0.0, 90.0, 0.0));
-    assert_eq!(bg_evaluate_trajectory(&idle_gun, 600_000), Vec3::new(0.0, 90.0, 0.0));
+    assert_eq!(
+        bg_evaluate_trajectory(&idle_gun, 0),
+        Vec3::new(0.0, 90.0, 0.0)
+    );
+    assert_eq!(
+        bg_evaluate_trajectory(&idle_gun, 600_000),
+        Vec3::new(0.0, 90.0, 0.0)
+    );
     assert_eq!(bg_evaluate_trajectory_delta(&idle_gun, 600_000), Vec3::ZERO);
 
     // TR_SINE (quarter period -> sin(pi/2) = 1.0, cos(pi/2) = 0.0)

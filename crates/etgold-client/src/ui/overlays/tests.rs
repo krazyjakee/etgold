@@ -1,28 +1,28 @@
-use etgold_cgame::{InterpolatedEntity, WeaponId};
-use etgold_physics::DynamicEntityCollider;
 use etgold_cgame::bg_public::EF_MG42_ACTIVE;
 use etgold_cgame::cursor_hints::{
     HINT_ACTIVATE, HINT_BAD_USER, HINT_BREAKABLE_DYNAMITE, HINT_BUILD, HINT_COMPLETED,
     HINT_CONSTRUCTIBLE, HINT_DYNAMITE, HINT_FORCENONE, HINT_KNIFE, HINT_LADDER, HINT_NONE,
 };
+use etgold_cgame::{InterpolatedEntity, WeaponId};
+use etgold_physics::DynamicEntityCollider;
 
 use crate::bridge::viewmodels::CrosshairView;
 use crate::ui::virtual_screen::VirtualScreen;
 
-use super::*;
-use super::reticle_nodes::same_reticle_topology;
-use super::scope_material::{
-    SCOPE_FLAG_SHOW_DOT, SCOPE_FLAG_SHOW_ZOOM_ARC, SCOPE_MODE_BINOC, SCOPE_MODE_SCOPE,
-    ScopeReticleUniform, format_compass_bearing, optical_magnification, zoom_progress_fraction,
+use super::cursor_hint::{
+    CursorHintInput, CursorHintResolver, cursor_hint_progress, cursor_hint_pulse,
+    cursor_hint_visible, resolve_local_cursor_hint,
 };
 use super::reticle::{
     BLACK, QuadKind, ReticleInputs, ReticleQuad, ScopeStyle, binocular_reticle_quads, centred,
     mortar_reticle_quads, reticle_for, scope_reticle_quads, scope_style, select_reticle_weapon,
 };
-use super::cursor_hint::{
-    CursorHintInput, CursorHintResolver, cursor_hint_progress, cursor_hint_pulse,
-    cursor_hint_visible, resolve_local_cursor_hint,
+use super::reticle_nodes::same_reticle_topology;
+use super::scope_material::{
+    SCOPE_FLAG_SHOW_DOT, SCOPE_FLAG_SHOW_ZOOM_ARC, SCOPE_MODE_BINOC, SCOPE_MODE_SCOPE,
+    ScopeReticleUniform, format_compass_bearing, optical_magnification, zoom_progress_fraction,
 };
+use super::*;
 
 #[test]
 fn cursor_hint_icons_match_et_legacy() {
@@ -205,7 +205,9 @@ fn mortar_reticle_markers_keep_topology_and_show_extremes() {
     assert!(full.iter().any(|q| q.color == [0.77, 0.1, 0.1, 1.0]));
     let targets = full
         .iter()
-        .filter(|q| matches!(q.kind, QuadKind::Image(p) if p == crate::ui::hud_extras::MORTAR_TARGET))
+        .filter(
+            |q| matches!(q.kind, QuadKind::Image(p) if p == crate::ui::hud_extras::MORTAR_TARGET),
+        )
         .filter(|q| q.color[3] > 0.0)
         .count();
     assert_eq!(targets, 1);

@@ -14,6 +14,7 @@ use image::RgbaImage;
 use super::VisualLabRuntimeAssets;
 use crate::render::bsp_loader::{MapVfsResource, decode_rgba_from_vfs};
 use crate::render::fog::GlobalFogState;
+use crate::render::image_quality::srgb_u8_to_linear;
 use crate::render::lighting::{f32_to_f16_bits, sun_base_illuminance_from_intensity};
 use crate::render::sky::{PrefetchedSkyFarbox, sky_cloud_stages};
 use crate::render::visual_lab::IblProbeMode;
@@ -28,15 +29,6 @@ const IBL_HDR_MAX_RADIANCE: f32 = 32.0;
 
 /// Reference daylight illuminance matching `lighting::REFERENCE_SUN_BASE_LUX` (`1_650` lux).
 const IBL_REFERENCE_SUN_LUX: f32 = 1_650.0;
-
-fn srgb_u8_to_linear(v: u8) -> f32 {
-    let x = f32::from(v) / 255.0;
-    if x <= 0.04045 {
-        x / 12.92
-    } else {
-        ((x + 0.055) / 1.055).powf(2.4)
-    }
-}
 
 /// Smooth Hermite interpolation mirroring WGSL `smoothstep`.
 #[inline]
@@ -501,4 +493,3 @@ pub(super) fn synthesize_sky_probe(
         runtime.sky_horizon_tint = horizon;
     }
 }
-

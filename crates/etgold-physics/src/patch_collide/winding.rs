@@ -89,7 +89,12 @@ pub(super) fn winding_bounds(w: &WindingBuf) -> (V3, V3) {
 
 /// `ChopWindingInPlace`: keeps the part of the winding in front of the plane; sets `*w` to
 /// `None` when nothing remains.
-pub(super) fn chop_winding_in_place(w: &mut Option<WindingBuf>, normal: &[f32], dist: f32, epsilon: f32) {
+pub(super) fn chop_winding_in_place(
+    w: &mut Option<WindingBuf>,
+    normal: &[f32],
+    dist: f32,
+    epsilon: f32,
+) {
     let Some(input) = w.as_ref() else {
         return;
     };

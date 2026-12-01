@@ -12,7 +12,6 @@ use etgold_net::ConnectionState;
 use super::ClientGameSession;
 use crate::render::{AreaMask, GlobalFogState, ShaderRemapEvent, ShaderRemapState, SkyPortalState};
 
-
 /// Last applied server values, to apply only changes.
 #[derive(Default)]
 pub struct AppliedServerRenderState {

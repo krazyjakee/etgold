@@ -68,8 +68,7 @@ seta cl_guid "ABCDEF"
         .unwrap();
     cvars.register("r_lockpvs", "0", CvarFlags::CHEAT).unwrap();
     let mut binds = KeyBindTable::default_et();
-    let report =
-        import_etconfig_cfg(&format!("{cfg}seta r_lockpvs 1\n"), &mut cvars, &mut binds);
+    let report = import_etconfig_cfg(&format!("{cfg}seta r_lockpvs 1\n"), &mut cvars, &mut binds);
 
     // Script cvars called by binds / scripts survive; unreferenced unknown ones do not.
     assert_eq!(cvars.get_str("fov_toggle"), Some("vstr fov1"));

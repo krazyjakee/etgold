@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use etgold_cgame::attach_to_tag;
-use etgold_cgame::interp::EF_PATH_LINK;
+use etgold_cgame::bg_public::EF_PATH_LINK;
 use etgold_models::{Md3Model, TagFile, angles_to_axis};
 use etgold_net::{EntityState, TrajectoryType};
 use etgold_vfs::Vfs;

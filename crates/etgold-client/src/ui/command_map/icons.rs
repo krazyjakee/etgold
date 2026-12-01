@@ -11,13 +11,13 @@ use glam::{Vec2, Vec3};
 
 use crate::bridge::ClientGameSession;
 
-use super::{
-    ET_CONSTRUCTIBLE_INDICATOR, ET_EXPLOSIVE_INDICATOR, ET_MISSILE, ET_PLAYER, ET_TANK_INDICATOR,
-    ET_TANK_INDICATOR_DEAD, MORTAR_HIT_ICON, PERS_TEAM,
-};
 use super::objectives::{
     nearest_live_indicator, oid_display_name, oid_origin, primary_objective_oids,
     resolve_map_entity_oid,
+};
+use super::{
+    ET_CONSTRUCTIBLE_INDICATOR, ET_EXPLOSIVE_INDICATOR, ET_MISSILE, ET_PLAYER, ET_TANK_INDICATOR,
+    ET_TANK_INDICATOR_DEAD, MORTAR_HIT_ICON, PERS_TEAM,
 };
 
 /// Kind of command map / compass icon.
