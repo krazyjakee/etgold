@@ -738,3 +738,76 @@ fn auto_triggering_speakers_play_on_chan_item_with_a_random_wait() {
     // Plays at once, waits 5000 +- 200 ms, then plays again.
     assert_eq!(plays, [true, false, true]);
 }
+
+#[test]
+fn skill_rating_modinfo_does_not_leak_to_vanilla_etmain() {
+    use crate::objectives::CS_MODINFO;
+
+    let mut rt = CGameRuntime::default();
+    let mut legacy = Gamestate::default();
+    legacy
+        .configstrings
+        .insert(CS_MODINFO, r"\X\0\R\2\M\0.540\MV\1".to_owned());
+    rt.on_gamestate(&legacy).expect("legacy gamestate");
+    assert_eq!(rt.state.skill_rating.enabled, 2);
+    assert!((rt.state.skill_rating.map_prob - 0.54).abs() < 1e-6);
+
+    rt.on_server_command("sra 54.2 45.8 23.5 18.0").expect("sra");
+    rt.on_server_command("sc0 1 2 2 5 120 40 10 0 0 -1 9 80 55 8 0 0 -1").expect("sc0");
+    rt.on_server_command("imsr 0 0 0 0 0 0 0 0 0 0 23.5 0.45").expect("imsr");
+    assert_eq!(rt.state.skill_rating.client_rating(5), Some(23.5));
+    assert_eq!(rt.state.skill_rating.client_rating(9), Some(18.0));
+    assert_eq!(rt.state.skill_rating.debrief_rating(5), Some((23.5, 0.45)));
+
+    // Vanilla 2.60b `etmain` sends no `CS_MODINFO`; all rating state resets cleanly.
+    rt.on_gamestate(&Gamestate::default()).expect("vanilla gamestate");
+    assert!(!rt.state.skill_rating.is_enabled());
+    assert_eq!(rt.state.skill_rating.map_prob, 0.0);
+    assert_eq!(rt.state.skill_rating.axis_prob, 0.0);
+    assert_eq!(rt.state.skill_rating.allies_prob, 0.0);
+    assert!(rt.state.skill_rating.sorted_ratings.is_empty());
+    assert!(rt.state.skill_rating.client_ratings.is_empty());
+    assert!(rt.state.skill_rating.debrief_ratings.is_empty());
+
+    // Subsequent `sra` / `imsr` are ignored when `R == 0`.
+    rt.on_server_command("sra 60.0 40.0 30.0").expect("sra");
+    rt.on_server_command("imsr 30.0 1.0").expect("imsr");
+    assert!(rt.state.skill_rating.sorted_ratings.is_empty());
+    assert!(rt.state.skill_rating.debrief_ratings.is_empty());
+}
+
+#[test]
+fn sra_sr_sc0_sc1_and_imsr_server_commands_populate_cgame_state() {
+    let mut state = CGameState::new();
+    let mut out = CGameOutput::new();
+
+    state.apply_server_command(r"cs 40 \R\2\M\0.475", &mut out);
+    assert_eq!(state.skill_rating.enabled, 2);
+    assert!((state.skill_rating.map_prob - 0.475).abs() < 1e-6);
+
+    // ET:Legacy wire order: `sra` arrives before `sc0` + `sc1`.
+    state.apply_server_command("sra 49.5 50.5 25.25 19.75 14.0", &mut out);
+    state.apply_server_command("sc0 2 1 2 6 300 35 15 0 0 -1 3 150 50 12 0 0 -1", &mut out);
+    state.apply_server_command("sc1 1 8 90 60 5 0 0 -1", &mut out);
+    assert!((state.skill_rating.axis_prob - 49.5).abs() < 1e-4);
+    assert!((state.skill_rating.allies_prob - 50.5).abs() < 1e-4);
+    assert_eq!(state.skill_rating.client_rating(6), Some(25.25));
+    assert_eq!(state.skill_rating.client_rating(3), Some(19.75));
+    assert_eq!(state.skill_rating.client_rating(8), Some(14.0));
+
+    // Legacy 2.76 `sr` arriving after `sc0`/`sc1` also remaps existing scores.
+    state.apply_server_command("sr 51.0 49.0 26.0 +0.75 19.0 -0.75 14.5 +0.5", &mut out);
+    assert_eq!(state.skill_rating.client_rating(6), Some(26.0));
+    assert_eq!(state.skill_rating.client_rating(3), Some(19.0));
+    assert_eq!(state.skill_rating.client_rating(8), Some(14.5));
+
+    // `imsr` stores per-slot `(rating, delta)`.
+    state.apply_server_command("imsr 10.0 0.0 11.0 0.1 12.0 -0.2 19.5 -0.25", &mut out);
+    assert_eq!(state.skill_rating.debrief_rating(3), Some((19.5, -0.25)));
+
+    // Turning off `R` via `cs 40` clears active skill rating data.
+    state.apply_server_command(r"cs 40 \R\0", &mut out);
+    assert!(!state.skill_rating.is_enabled());
+    assert_eq!(state.skill_rating.client_rating(6), None);
+    assert_eq!(state.skill_rating.debrief_rating(3), None);
+}

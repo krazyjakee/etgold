@@ -438,3 +438,84 @@ fn debrief_panel_cycles_and_map_vote_metadata_helpers_match_original() {
     state.server_time_ms = 90_000;
     assert_eq!(intermission_time_left_secs(&state), Some(0));
 }
+
+#[test]
+fn debriefing_requests_and_parses_imsr_only_when_skill_rating_enabled() {
+    let mut db = DebriefingState::default();
+    // Vanilla / `R == 0`: `imsr` is never requested and incoming `imsr` is ignored.
+    assert!(!db.skill_rating_enabled());
+    db.apply_server_command(&tok("impt 10 20 30"));
+    assert_eq!(db.next_info_request(2).as_deref(), Some("impkd"));
+    db.apply_server_command(&tok("imsr 21.5 0.40 18.0 -0.15"));
+    assert!(db.skill_ratings.is_empty());
+
+    // Enable `R = 2` via `CS_MODINFO`: `imsr` is requested right after `impt`.
+    db.apply_server_command(&tok(r"cs 40 \R\2\M\0.515"));
+    assert!(db.skill_rating_enabled());
+    assert_eq!(db.skill_rating_mode(), 2);
+    assert_eq!(db.next_info_request(2).as_deref(), Some("imsr"));
+
+    // Bounded retries ensure an unresponsive custom mod does not stall `impkd`.
+    for _ in 0..MAX_SR_REQUESTS {
+        let cmd = db.next_info_request(2).expect("imsr retry");
+        assert_eq!(cmd, "imsr");
+        db.note_request(&cmd);
+    }
+    assert_eq!(db.next_info_request(2).as_deref(), Some("impkd"));
+
+    // A new round preserves `modinfo`, clears cached ratings, and re-enables `imsr`.
+    db.reset_round(1);
+    assert!(db.skill_rating_enabled());
+    db.apply_server_command(&tok("impt 10 20 30"));
+    assert_eq!(db.next_info_request(2).as_deref(), Some("imsr"));
+
+    // Valid `imsr` populates per-client `(rating, delta)` and advances to `impkd`.
+    db.apply_server_command(&tok("imsr 23.456 +0.425 17.5 -0.180 nan 1e999 99.0"));
+    assert_eq!(db.skill_ratings.len(), 3);
+    assert_eq!(db.skill_ratings.get(&0), Some(&(23.456, 0.425)));
+    assert_eq!(db.skill_ratings.get(&1), Some(&(17.5, -0.18)));
+    assert_eq!(db.skill_ratings.get(&2), Some(&(0.0, 0.0)));
+    assert_eq!(db.next_info_request(2).as_deref(), Some("impkd"));
+
+    // Turning off `R` clears debriefing ratings.
+    db.apply_server_command(&tok(r"cs 40 \R\0"));
+    assert!(!db.skill_rating_enabled());
+    assert!(db.skill_ratings.is_empty());
+}
+
+#[test]
+fn debrief_client_rating_fallback_and_delta_formatting() {
+    let mut state = CGameState::new();
+    let mut out = etgold_cgame::CGameOutput::new();
+    let mut db = DebriefingState::default();
+
+    // Disabled: returns `(None, None)`.
+    assert_eq!(debrief_client_rating(&state, &db, 2), (None, None));
+
+    // Enabled with only `sra` + `sc0`: falls back to live scoreboard rating, `None` delta.
+    state.apply_server_command(r"cs 40 \R\2\M\0.500", &mut out);
+    state.apply_server_command("sra 52.0 48.0 21.25", &mut out);
+    state.apply_server_command("sc0 1 0 1 2 100 30 10 0 0 -1", &mut out);
+    assert_eq!(debrief_client_rating(&state, &db, 2), (Some(21.25), None));
+
+    // Once `imsr` arrives in `db`, `(rating, delta)` wins over the live fallback.
+    db.apply_server_command(&tok(r"cs 40 \R\2\M\0.500"));
+    db.apply_server_command(&tok("imsr 0 0 0 0 21.75 +0.50"));
+    assert_eq!(debrief_client_rating(&state, &db, 2), (Some(21.75), Some(0.5)));
+
+    let (pos_txt, pos_col) = format_skill_rating_delta(Some(0.426));
+    assert_eq!(pos_txt, "+0.43");
+    assert_eq!(pos_col, egui_colors::ACCENT_COMPATIBLE);
+
+    let (neg_txt, neg_col) = format_skill_rating_delta(Some(-0.184));
+    assert_eq!(neg_txt, "-0.18");
+    assert_eq!(neg_col, egui_colors::ACCENT_CRIMSON);
+
+    let (zero_txt, zero_col) = format_skill_rating_delta(Some(-0.001));
+    assert_eq!(zero_txt, "+0.00");
+    assert_eq!(zero_col, egui_colors::TEXT_MUTED);
+
+    let (none_txt, none_col) = format_skill_rating_delta(None);
+    assert_eq!(none_txt, "-");
+    assert_eq!(none_col, egui_colors::TEXT_MUTED);
+}

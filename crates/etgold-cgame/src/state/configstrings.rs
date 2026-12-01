@@ -59,6 +59,9 @@ impl CGameState {
     fn apply_configstring_inner(&mut self, index: u16, value: &str, update_fireteams: bool) {
         self.cast.apply_configstring(index, value);
         self.objective_cs.apply_configstring(index, value);
+        if index == crate::objectives::CS_MODINFO {
+            self.skill_rating.apply_modinfo(value);
+        }
         for (base, len, table) in [
             (CS_SKINS, MAX_CS_SKINS, &mut self.model_skins),
             (CS_CHARACTERS, MAX_CHARACTERS, &mut self.characters),

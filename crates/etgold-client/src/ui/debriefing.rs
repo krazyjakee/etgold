@@ -36,7 +36,7 @@ use crate::cmd::{ForwardToServerCommand, LocalCommandEvent};
 use crate::input::InputState;
 use crate::ui::chat::{IncomingChat, format_chat_line, hidden_by_team_chats_only};
 use crate::ui::fireteam::FireteamUiState;
-use crate::ui::scoreboard::rank_short;
+use crate::ui::scoreboard::{format_skill_rating, rank_short};
 use crate::ui::state::{ChatChannel, ChatSubmitEvent, CvarStore, PlayerClass, Team, UiScreen};
 use crate::ui::stats::{
     PlayerStats, SKILL_NAMES, StatsState, UiServerCommand, WEAPON_STATS_INFO, request_statsdump,
@@ -57,7 +57,10 @@ mod parse;
 mod progress;
 mod window;
 
-pub use parse::{KillStats, MapVoteEntry, parse_endgame_awards, select_awards};
+pub use parse::{
+    KillStats, MapVoteEntry, format_skill_rating_delta, parse_endgame_awards, parse_imsr,
+    select_awards,
+};
 
 use map_vote::*;
 use pages::*;
@@ -76,6 +79,8 @@ pub const MAX_MAPS_PER_CAMPAIGN: usize = 10;
 const MAX_GSTATS_REQUESTS: u8 = 3;
 /// `immaphistory` requests before moving on (mods without map history never answer it).
 const MAX_HISTORY_REQUESTS: u8 = 2;
+/// `imsr` requests before moving on (in case a custom mod advertises `R` without answering `imsr`).
+const MAX_SR_REQUESTS: u8 = 3;
 /// `EF_READY` (`playerState_t::eFlags`): player is ready to advance from intermission.
 const EF_READY: i32 = 0x0000_0008;
 /// `EF_VOTED` (`playerState_t::eFlags`): player already cast a map vote this intermission.
@@ -185,6 +190,8 @@ pub struct DebriefingState {
     pub times: BTreeMap<i32, (i32, i32, i32)>,
     /// `impkd` per client.
     pub kills: BTreeMap<i32, KillStats>,
+    /// `imsr` per client: `(rating, delta_rating)`.
+    pub skill_ratings: BTreeMap<i32, (f32, f32)>,
     /// `imws` for [`Self::selected_client`].
     pub weapon_stats: Option<DbWeaponStats>,
     /// Player whose weapon stats are shown.
@@ -217,10 +224,12 @@ pub struct DebriefingState {
     pub intermission_music_started: bool,
     gstats_requests: u8,
     history_requests: u8,
+    sr_requests: u8,
     got_maplist: bool,
     got_history: bool,
     got_tally: bool,
     got_times: bool,
+    got_skill_rating: bool,
     got_kd: bool,
     got_acc: bool,
     got_ws: bool,
@@ -270,15 +279,27 @@ impl DebriefingState {
         out
     }
 
+    /// Server `cgs.skillRating` (`CS_MODINFO` `R`): `0` when absent or disabled.
+    #[must_use]
+    pub fn skill_rating_mode(&self) -> i32 {
+        InfoString::parse(&self.modinfo).get("R").map_or(0, atoi)
+    }
+
+    /// Whether skill ratings are active on this server (`CS_MODINFO` `R != 0`).
+    #[must_use]
+    pub fn skill_rating_enabled(&self) -> bool {
+        self.skill_rating_mode() != 0
+    }
+
     /// Server `g_skillRating > 0` hint: ET:Legacy transmits it in `CS_MODINFO` (`R`,
     /// `CG_ParseModInfo`), while some mods expose `g_skillRating` in `CS_SERVERINFO`.
     fn skill_rating_hint(&self) -> Option<bool> {
         if let Some(v) = InfoString::parse(&self.modinfo).get("R") {
-            return Some(atoi(v) > 0);
+            return Some(atoi(v) != 0);
         }
         InfoString::parse(&self.serverinfo)
             .get("g_skillRating")
-            .map(|v| atoi(v) > 0)
+            .map(|v| atoi(v) != 0)
     }
 
     /// `(g_currentCampaign, g_currentCampaignMap)` from `CS_WOLFINFO`.
@@ -305,6 +326,11 @@ impl DebriefingState {
             "immaphistory".to_owned()
         } else if !self.got_times {
             "impt".to_owned()
+        } else if self.skill_rating_enabled()
+            && !self.got_skill_rating
+            && self.sr_requests < MAX_SR_REQUESTS
+        {
+            "imsr".to_owned()
         } else if !self.got_kd {
             "impkd".to_owned()
         } else if !self.got_acc {
@@ -330,6 +356,8 @@ impl DebriefingState {
             self.gstats_requests = self.gstats_requests.saturating_add(1);
         } else if cmd == "immaphistory" {
             self.history_requests = self.history_requests.saturating_add(1);
+        } else if cmd == "imsr" {
+            self.sr_requests = self.sr_requests.saturating_add(1);
         }
     }
 
@@ -340,7 +368,14 @@ impl DebriefingState {
                 Ok(CS_ENDGAME_STATS) => self.endgame = args.args_from(2),
                 Ok(CS_SERVERINFO) => self.serverinfo = args.args_from(2),
                 Ok(CS_WOLFINFO) => self.wolfinfo = args.args_from(2),
-                Ok(CS_MODINFO) => self.modinfo = args.args_from(2),
+                Ok(CS_MODINFO) => {
+                    self.modinfo = args.args_from(2);
+                    if !self.skill_rating_enabled() {
+                        self.skill_ratings.clear();
+                        self.got_skill_rating = false;
+                        self.sr_requests = 0;
+                    }
+                }
                 _ => {}
             },
             "imwa" => {
@@ -350,6 +385,13 @@ impl DebriefingState {
             "impt" => {
                 self.times.extend(parse_impt(args));
                 self.got_times = true;
+            }
+            "imsr" => {
+                if self.skill_rating_enabled() {
+                    self.skill_ratings.clear();
+                    self.skill_ratings.extend(parse_imsr(args));
+                    self.got_skill_rating = true;
+                }
             }
             "impkd0" => self.kills.extend(parse_impkd(args, false)),
             "impkd1" => {
@@ -423,6 +465,9 @@ pub fn update_debriefing_system(
         db.gamestate_key = key;
         // New map: promotions count from its first known skill levels.
         db.map_start_skills = None;
+        db.skill_ratings.clear();
+        db.got_skill_rating = false;
+        db.sr_requests = 0;
         if let Some(gs) = gs {
             db.endgame = gs
                 .configstrings

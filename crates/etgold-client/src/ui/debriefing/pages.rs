@@ -2,6 +2,33 @@
 
 use super::*;
 
+pub(super) fn debrief_rating_enabled(state: &CGameState, db: &DebriefingState) -> bool {
+    state.skill_rating.is_enabled() || db.skill_rating_enabled()
+}
+
+/// Resolves `(rating, delta)` for `client` in debriefing: prefers `imsr` data (from `db` or
+/// `state.skill_rating`), falling back to the live scoreboard `sra` / `sr` rating before `imsr`
+/// arrives.
+#[must_use]
+pub(super) fn debrief_client_rating(
+    state: &CGameState,
+    db: &DebriefingState,
+    client: i32,
+) -> (Option<f32>, Option<f32>) {
+    if !debrief_rating_enabled(state, db) {
+        return (None, None);
+    }
+    if let Some((r, d)) = db
+        .skill_ratings
+        .get(&client)
+        .copied()
+        .or_else(|| state.skill_rating.debrief_rating(client))
+    {
+        return (Some(r), Some(d));
+    }
+    (state.skill_rating.client_rating(client), None)
+}
+
 /// Panel 0 (`dbMode == 0`): full-width classic W:ET Axis vs Allies intermission scoreboard.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_scoreboard_panel(
@@ -40,6 +67,7 @@ pub(super) fn render_scoreboard_panel(
     let half_w = ((width - COL_GAP) * 0.5).floor();
     let right_w = width - COL_GAP - half_w;
 
+    let show_rating = debrief_rating_enabled(state, db);
     let mut inspected_client: Option<i32> = None;
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = COL_GAP;
@@ -48,23 +76,29 @@ pub(super) fn render_scoreboard_panel(
             (CgTeam::Allies, &allies, right_w, state.team_scores[1]),
         ] {
             let (tname, _) = team_label(team);
-            let hdr_title = format!(
-                "{}  —  {} PLAYER{}  •  SCORE {}",
-                tname.to_ascii_uppercase(),
-                list.len(),
-                if list.len() == 1 { "" } else { "S" },
-                score
-            );
+            let hdr_title = if show_rating {
+                let prob = state.skill_rating.team_win_prob(team).unwrap_or(0.0);
+                format!(
+                    "{}  —  {} PLAYER{}  •  SCORE {}  •  WIN {:.1}%",
+                    tname.to_ascii_uppercase(),
+                    list.len(),
+                    if list.len() == 1 { "" } else { "S" },
+                    score,
+                    prob
+                )
+            } else {
+                format!(
+                    "{}  —  {} PLAYER{}  •  SCORE {}",
+                    tname.to_ascii_uppercase(),
+                    list.len(),
+                    if list.len() == 1 { "" } else { "S" },
+                    score
+                )
+            };
             db_panel_window(ui, &hdr_title, egui::vec2(col_w, teams_h), |ui, body_h| {
-                if let Some(cid) = render_scoreboard_team_table(
-                    ui,
-                    team,
-                    list,
-                    state.local_client_num,
-                    db,
-                    icons,
-                    body_h,
-                ) {
+                if let Some(cid) =
+                    render_scoreboard_team_table(ui, team, list, state, db, icons, body_h)
+                {
                     inspected_client = Some(cid);
                 }
             });
@@ -104,20 +138,27 @@ pub(super) fn render_scoreboard_team_table(
     ui: &mut egui::Ui,
     team: CgTeam,
     players: &[&etgold_cgame::PlayerInfo],
-    local_client: i32,
+    state: &CGameState,
     db: &DebriefingState,
     icons: &DebriefIcons,
     body_h: f32,
 ) -> Option<i32> {
+    let local_client = state.local_client_num;
+    let show_rating = debrief_rating_enabled(state, db);
     let avail_w = ui.available_width().max(260.0);
     let inner_w = (avail_w - 8.0).max(240.0);
     const SP: f32 = 4.0;
     const RNK_W: f32 = 28.0;
     const CLS_W: f32 = 20.0;
     const XP_W: f32 = 42.0;
+    const SR_W: f32 = 40.0;
+    const DELTA_W: f32 = 42.0;
     const KD_W: f32 = 42.0;
     const PING_W: f32 = 34.0;
-    let name_w = (inner_w - (RNK_W + CLS_W + XP_W + KD_W + PING_W) - SP * 5.0).max(80.0);
+    let extra_w = if show_rating { SR_W + DELTA_W } else { 0.0 };
+    let num_cols = if show_rating { 8 } else { 6 };
+    let cols_w = RNK_W + CLS_W + XP_W + extra_w + KD_W + PING_W;
+    let name_w = (inner_w - cols_w - SP * (num_cols - 1) as f32).max(72.0);
     let hdr = |ui: &mut egui::Ui, width: f32, label: &str| {
         fixed_cell(ui, width, 15.0, |ui| {
             ui.label(
@@ -142,7 +183,7 @@ pub(super) fn render_scoreboard_team_table(
         .show(ui, |ui| {
             ui.set_width(inner_w);
             egui::Grid::new(format!("{salt}_grid"))
-                .num_columns(6)
+                .num_columns(num_cols)
                 .striped(true)
                 .min_col_width(16.0)
                 .spacing([SP, 3.0])
@@ -151,6 +192,10 @@ pub(super) fn render_scoreboard_team_table(
                     hdr(ui, name_w, "NAME");
                     hdr(ui, CLS_W, "CLS");
                     hdr(ui, XP_W, "XP");
+                    if show_rating {
+                        hdr(ui, SR_W, "SR");
+                        hdr(ui, DELTA_W, "+/-");
+                    }
                     hdr(ui, KD_W, "K/D");
                     hdr(ui, PING_W, "PING");
                     ui.end_row();
@@ -206,6 +251,26 @@ pub(super) fn render_scoreboard_team_table(
                                     }),
                             );
                         });
+                        if show_rating {
+                            let (rating, delta) = debrief_client_rating(state, db, p.client_num);
+                            let (delta_text, delta_color) = format_skill_rating_delta(delta);
+                            fixed_cell(ui, SR_W, 17.0, |ui| {
+                                ui.label(
+                                    egui::RichText::new(format_skill_rating(rating))
+                                        .monospace()
+                                        .size(10.5)
+                                        .color(egui_colors::TEXT_PARCHMENT),
+                                );
+                            });
+                            fixed_cell(ui, DELTA_W, 17.0, |ui| {
+                                ui.label(
+                                    egui::RichText::new(delta_text)
+                                        .monospace()
+                                        .size(10.5)
+                                        .color(delta_color),
+                                );
+                            });
+                        }
                         let kd = db.kills.get(&p.client_num).copied().unwrap_or_default();
                         fixed_cell(ui, KD_W, 17.0, |ui| {
                             ui.label(
@@ -457,6 +522,31 @@ pub(super) fn render_player_stats_card(
                     row(ui, "Rank:", rank_title(p.team, p.rank).to_owned());
                     row(ui, "Time:", time_str);
                     row(ui, "XP:", p.score.to_string());
+                    if debrief_rating_enabled(state, db) {
+                        let (rating, delta) = debrief_client_rating(state, db, p.client_num);
+                        let (delta_text, delta_color) = format_skill_rating_delta(delta);
+                        ui.label(
+                            egui::RichText::new("SR:")
+                                .size(10.5)
+                                .color(egui_colors::TEXT_MUTED),
+                        );
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            ui.label(
+                                egui::RichText::new(format_skill_rating(rating))
+                                    .size(10.5)
+                                    .monospace()
+                                    .color(egui_colors::TEXT_PARCHMENT),
+                            );
+                            ui.label(
+                                egui::RichText::new(delta_text)
+                                    .size(10.5)
+                                    .monospace()
+                                    .color(delta_color),
+                            );
+                        });
+                        ui.end_row();
+                    }
                     row(ui, "ACC / HS:", format!("{acc_str} / {hs_str}"));
                 });
 
@@ -572,13 +662,18 @@ pub(super) fn player_list(
         .collect();
     players.sort_by(|a, b| b.score.cmp(&a.score).then(a.client_num.cmp(&b.client_num)));
 
+    let show_rating = debrief_rating_enabled(state, db);
     const COL_SPACING_X: f32 = 4.0;
     const RNK_W: f32 = 24.0;
     const TIME_W: f32 = 38.0;
     const STAT_W: f32 = 24.0;
     const XP_W: f32 = 38.0;
+    const SR_W: f32 = 40.0;
+    const DELTA_W: f32 = 42.0;
     const FIXED_SUM: f32 = RNK_W + TIME_W + STAT_W * 7.0 + XP_W;
-    let player_w = (inner_w - FIXED_SUM - COL_SPACING_X * 10.0).max(80.0);
+    let fixed_sum = FIXED_SUM + if show_rating { SR_W + DELTA_W } else { 0.0 };
+    let num_cols = if show_rating { 13 } else { 11 };
+    let player_w = (inner_w - fixed_sum - COL_SPACING_X * (num_cols - 1) as f32).max(76.0);
 
     let hdr = |ui: &mut egui::Ui, width: f32, label: &str| {
         fixed_cell(ui, width, 15.0, |ui| {
@@ -598,7 +693,7 @@ pub(super) fn player_list(
         .show(ui, |ui| {
             ui.set_width(inner_w);
             egui::Grid::new("db_players_grid")
-                .num_columns(11)
+                .num_columns(num_cols)
                 .striped(true)
                 .min_col_width(16.0)
                 .spacing([COL_SPACING_X, 3.0])
@@ -614,6 +709,10 @@ pub(super) fn player_list(
                     hdr(ui, STAT_W, "TK");
                     hdr(ui, STAT_W, "TG");
                     hdr(ui, XP_W, "XP");
+                    if show_rating {
+                        hdr(ui, SR_W, "SR");
+                        hdr(ui, DELTA_W, "+/-");
+                    }
                     ui.end_row();
                     for p in players {
                         let selected = db.selected_client == p.client_num;
@@ -684,6 +783,26 @@ pub(super) fn player_list(
                                     }),
                             );
                         });
+                        if show_rating {
+                            let (rating, delta) = debrief_client_rating(state, db, p.client_num);
+                            let (delta_text, delta_color) = format_skill_rating_delta(delta);
+                            fixed_cell(ui, SR_W, 16.0, |ui| {
+                                ui.label(
+                                    egui::RichText::new(format_skill_rating(rating))
+                                        .monospace()
+                                        .size(10.5)
+                                        .color(egui_colors::TEXT_PARCHMENT),
+                                );
+                            });
+                            fixed_cell(ui, DELTA_W, 16.0, |ui| {
+                                ui.label(
+                                    egui::RichText::new(delta_text)
+                                        .monospace()
+                                        .size(10.5)
+                                        .color(delta_color),
+                                );
+                            });
+                        }
                         ui.end_row();
                     }
                 });

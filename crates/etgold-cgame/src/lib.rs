@@ -18,6 +18,7 @@ pub mod objectives;
 pub mod predict;
 pub mod profile;
 pub mod shoutcast;
+pub mod skill_rating;
 pub mod splines;
 pub mod state;
 pub mod tank_audio;
@@ -84,6 +85,7 @@ pub use predict::{
     player_state_to_pmove, pmove_input_to_usercmd, usercmd_to_pmove_input,
 };
 pub use profile::{GameProfile, event_profile, normalize_snapshot};
+pub use skill_rating::{SkillRatingState, map_bias_percent, parse_imsr_pairs};
 pub use splines::{SplinePath, SplinePaths};
 pub use state::{
     CGameRuntime, CGameState, HQ_MESSAGES, LimboState, MAX_KILL_FEED_ENTRIES, PendingComplaint,

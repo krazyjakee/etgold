@@ -158,6 +158,9 @@ pub struct CGameState {
     /// Multiview / shoutcaster flags (`CS_MODINFO` `MV`, `CS_PLAYERS` `sc`).
     #[serde(default)]
     pub cast: crate::multiview::CastInfo,
+    /// ET:Legacy skill rating state (`CS_MODINFO` `R`/`M`, `sra`/`sr`, `imsr`).
+    #[serde(default)]
+    pub skill_rating: crate::skill_rating::SkillRatingState,
     /// `CS_CHARGETIMES` per-team class charge times `[Axis, Allies]`, once received.
     #[serde(default)]
     pub team_charge_times: Option<[ClassChargeConfig; 2]>,
