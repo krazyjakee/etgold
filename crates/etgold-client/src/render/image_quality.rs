@@ -111,6 +111,8 @@ pub const RENDER_CVAR_DEFAULTS: &[(&str, &str)] = &[
     // #81 / #213 `.md3` / `.mdm` level of detail
     ("r_lodbias", "0"),
     ("r_lodscale", "5"),
+    // #27 "ERROR" marker on models that fail to load
+    ("r_showMissingModels", "1"),
 ];
 
 /// [`RENDER_CVAR_DEFAULTS`] entries registered with [`CvarFlags::LATCH`] (`vid_restart`).
@@ -563,6 +565,8 @@ pub struct RenderCvarState {
     /// `r_textureVramBudgetMb`: VRAM budget in MiB for streamed HD textures (`0` = auto from
     /// detected `HardwareTier`, `#18`).
     pub texture_vram_budget_mb: u32,
+    /// `r_showMissingModels`: draw the "ERROR" marker on models that fail to load (#27).
+    pub show_missing_models: bool,
 }
 
 impl Default for RenderCvarState {
@@ -584,6 +588,7 @@ impl Default for RenderCvarState {
             wolf_fog: true,
             texture_streaming: DEFAULT_TEXTURE_STREAMING,
             texture_vram_budget_mb: DEFAULT_TEXTURE_VRAM_BUDGET_MB,
+            show_missing_models: true,
         }
     }
 }
@@ -644,6 +649,7 @@ impl RenderCvarState {
                 "r_textureVramBudgetMb",
                 DEFAULT_TEXTURE_VRAM_BUDGET_MB as i32,
             )),
+            show_missing_models: i("r_showMissingModels", 1) != 0,
         }
     }
 }

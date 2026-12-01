@@ -13,7 +13,7 @@ use bevy::prelude::*;
 use etgold_bsp::{BspEntity, BspMap};
 use etgold_models::lod::DEFAULT_LOD_SCALE;
 use etgold_models::{Md3LodSet, angles_to_axis, compute_lod_at_depth};
-use tracing::debug;
+use tracing::{debug, warn};
 
 use super::bsp_loader::{LoadedMapAssets, MapVfsResource, PvsCluster, all_scene_layers};
 use super::coords::et_to_bevy_pos;
@@ -23,9 +23,10 @@ use super::lighting::{
     sample_lightgrid_volume_et_combined,
 };
 use super::material::{LightgridVariantKey, ModelMaterialCache, Q3EnhancedMaterial};
+use super::missing_model::{MARKER_WIDTH, spawn_missing_model_marker};
 use super::models::{
     ModelMaterial, Q3ModelAssetCtx, Q3ModelAssetParams, et_axis_to_bevy_rotation, et_scale_to_bevy,
-    md3_parts_q3, missing_model_placeholder, tag_model_deform_entity,
+    md3_parts_q3, tag_model_deform_entity,
 };
 use super::sky::SkyPortalCamera;
 
@@ -260,20 +261,24 @@ pub struct MiscGameModel {
 /// Shared per-path LOD parts (built once per map).
 type LodParts = Arc<(Vec<Vec<(Handle<Mesh>, ModelMaterial)>>, Arc<Md3LodSet>)>;
 
+/// LOD parts of a loaded model. Always `Some`: a model that loaded but has no drawable surface
+/// (every surface `nodraw`) spawns nothing, while `None` from [`load_lod_parts_with_skin`] means
+/// the model itself failed to load and gets the "ERROR" marker (#27).
 fn build_lod_parts(
     set: Arc<Md3LodSet>,
     skin: Option<&etgold_models::SkinMapping>,
     ctx: &mut Q3ModelAssetCtx<'_>,
 ) -> Option<LodParts> {
-    let parts: Vec<_> = set
+    let mut parts: Vec<_> = set
         .lods
         .iter()
         .map(|m| md3_parts_q3(m, 0, skin, ctx))
         .collect();
-    parts
-        .first()
-        .is_some_and(|p| !p.is_empty())
-        .then(|| Arc::new((parts, set)))
+    // A LOD without drawable surfaces would make the model vanish at that distance.
+    if let Some(empty) = parts.iter().skip(1).position(Vec::is_empty) {
+        parts.truncate(empty + 1);
+    }
+    Some(Arc::new((parts, set)))
 }
 
 fn load_lod_parts_with_skin(
@@ -283,7 +288,7 @@ fn load_lod_parts_with_skin(
 ) -> Option<LodParts> {
     let vfs = ctx.vfs?;
     let set = Md3LodSet::load_from_vfs(vfs, path)
-        .map_err(|err| debug!(path, %err, "failed to load model"))
+        .map_err(|err| warn!(path, %err, "failed to load map model"))
         .ok()?;
     let skin = skin_path
         .and_then(|sp| vfs.read_string(sp).ok())
@@ -344,11 +349,11 @@ impl GameModelLight {
     }
 }
 
-/// Spawns a (possibly multi-LOD) model root at `transform`; missing models get a magenta debug
-/// placeholder. `scale` is the ET-space model scale used for the LOD radius. Lit surfaces start on
-/// the shared [`ModelMaterialCache`] lightgrid variant and carry [`LightgridTemplate`] under a
-/// root [`LightgridLit`], so `update_dynamic_lightgrid_system` can switch them between flat and
-/// directional lightgrid shading with no per-frame work while stationary.
+/// Spawns a (possibly multi-LOD) model root at `transform`; models that fail to load get the
+/// "ERROR" marker (#27). `scale` is the ET-space model scale used for the LOD radius. Lit surfaces
+/// start on the shared [`ModelMaterialCache`] lightgrid variant and carry [`LightgridTemplate`]
+/// under a root [`LightgridLit`], so `update_dynamic_lightgrid_system` can switch them between
+/// flat and directional lightgrid shading with no per-frame work while stationary.
 #[allow(clippy::too_many_arguments)]
 fn spawn_md3_lod_model(
     commands: &mut Commands,
@@ -445,14 +450,9 @@ fn spawn_md3_lod_model(
             }
         }
         None => {
-            let (mesh, material) = missing_model_placeholder(ctx);
-            commands.spawn((
-                Mesh3d(mesh),
-                MeshMaterial3d(material),
-                Transform::IDENTITY,
-                RenderLayers::layer(0),
-                ChildOf(root),
-            ));
+            let marker =
+                spawn_missing_model_marker(commands, ctx, root, Transform::IDENTITY, MARKER_WIDTH);
+            commands.entity(marker).insert(RenderLayers::layer(0));
         }
     }
     root

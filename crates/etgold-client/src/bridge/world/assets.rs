@@ -8,7 +8,7 @@ use bevy::prelude::*;
 use etgold_cgame::Team as CgTeam;
 use etgold_models::{Md3LodSet, Md3Model, MdsModel, TagFile};
 use etgold_net::EntityState;
-use tracing::debug;
+use tracing::{debug, warn};
 
 use super::configstrings::cs_model_ref;
 use super::{ET_ALARMBOX, ET_CONSTRUCTIBLE_MARKER, ET_EXPLOSIVE, ET_MOVER, SOLID_BMODEL};
@@ -356,6 +356,9 @@ pub(super) struct LiveModelParts {
     pub(super) lods: Vec<Vec<(Handle<Mesh>, ModelMaterial)>>,
     /// Unscaled frame-0 bounding radius of the full-detail model (`R_ComputeLOD`).
     pub(super) radius: f32,
+    /// The model file failed to load (missing or unparsable): spawners draw the "ERROR"
+    /// marker instead (#27). `false` for a loaded model with no drawable surface.
+    pub(super) missing: bool,
 }
 
 impl LiveAssets {
@@ -407,7 +410,7 @@ impl LiveAssets {
     pub(super) fn mds_model(&mut self, vfs: &etgold_vfs::Vfs, path: &str) -> Option<Arc<MdsModel>> {
         cached_by_path(&mut self.mds_models, path, || {
             MdsModel::load_from_vfs(vfs, path)
-                .map_err(|err| debug!(path, %err, "failed to load .mds model"))
+                .map_err(|err| warn!(path, %err, "failed to load .mds model"))
                 .ok()
         })
     }
@@ -555,7 +558,7 @@ pub(super) fn model_parts_q3(
         return Arc::clone(parts);
     }
     let built = Md3LodSet::load_from_vfs(vfs, path)
-        .map_err(|err| debug!(path, %err, "failed to load live entity model"))
+        .map_err(|err| warn!(path, %err, "failed to load live entity model"))
         .ok()
         .map(|set| {
             let skin_map = skin.and_then(|s| weapons.skin(vfs, s));
@@ -571,9 +574,13 @@ pub(super) fn model_parts_q3(
             LiveModelParts {
                 lods,
                 radius: set.radius(0, glam::Vec3::ONE),
+                missing: false,
             }
         })
-        .unwrap_or_default();
+        .unwrap_or(LiveModelParts {
+            missing: true,
+            ..LiveModelParts::default()
+        });
     let built = Arc::new(built);
     assets.static_models.insert(key, Arc::clone(&built));
     built

@@ -7,6 +7,7 @@ use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use etgold_cgame::Team as CgTeam;
 use etgold_models::TagPose;
+use etgold_physics::STAND_MAXS;
 
 use super::LiveEntity;
 use super::anim::{MdsModelInstance, ModelFrameLerp, VertexModelInstance};
@@ -20,6 +21,7 @@ use crate::render::characters::player_capsule_material;
 use crate::render::flares::{FLARE_TEXTURE, corona_billboard_bundle};
 use crate::render::gamemodels::ModelLods;
 use crate::render::lighting::LightgridLit;
+use crate::render::missing_model::{MARKER_WIDTH, spawn_missing_model_marker};
 use crate::render::models::{
     ModelMaterial, Q3ModelAssetCtx, evaluated_mesh_to_bevy_mesh, mds_parts_q3, model_material_q3,
     tag_pose_to_bevy,
@@ -85,17 +87,21 @@ fn spawn_surfaces(
 
 /// Spawns `parts` under `root` at `local`: one child per surface, or one level entity per LOD
 /// driven by [`ModelLods`] (`render::gamemodels::update_model_lods_system`). Lit surfaces carry
-/// their template and share one [`LightgridLit`] on `root`. Returns `false` when the model has
-/// no drawable surface.
+/// their template and share one [`LightgridLit`] on `root`. A model that failed to load gets
+/// the "ERROR" marker (#27). Returns `false` when the model loaded but has no drawable surface.
 pub(super) fn spawn_model_children(
     commands: &mut Commands,
     root: Entity,
-    ctx: &Q3ModelAssetCtx<'_>,
+    ctx: &mut Q3ModelAssetCtx<'_>,
     parts: &LiveModelParts,
     local: Transform,
     root_scale: Vec3,
     shadow_caster: bool,
 ) -> bool {
+    if parts.missing {
+        spawn_missing_model_marker(commands, ctx, root, local, MARKER_WIDTH);
+        return true;
+    }
     let Some(first) = parts.lods.first().filter(|lod| !lod.is_empty()) else {
         return false;
     };
@@ -135,7 +141,7 @@ pub(super) fn spawn_model_children(
 pub(super) fn spawn_cabinet_parts(
     commands: &mut Commands,
     root: Entity,
-    ctx: &Q3ModelAssetCtx<'_>,
+    ctx: &mut Q3ModelAssetCtx<'_>,
     stand_parts: &LiveModelParts,
     item_parts: &LiveModelParts,
     tag_poses: &[Transform],
@@ -351,6 +357,7 @@ pub(super) fn spawn_visual(
 
     let mut visual = visual;
     let fallback;
+    let mut fallback_from_character = false;
     if let LiveVisual::Character {
         path,
         rank,
@@ -363,6 +370,7 @@ pub(super) fn spawn_visual(
             return root;
         }
         fallback = LiveVisual::Player(character_fallback_team(path));
+        fallback_from_character = ctx.vfs.is_some();
         visual = &fallback;
     }
 
@@ -386,6 +394,13 @@ pub(super) fn spawn_visual(
                 true,
                 Some(LightgridLit::new()),
             );
+            // The capsule stands in for a `.char` that failed to load (#27): flag it just above
+            // the standing bbox top.
+            if fallback_from_character {
+                let head = glam::Vec3::new(0.0, 0.0, STAND_MAXS.z + 4.0);
+                let above_head = Transform::from_translation(et_to_bevy_pos(head));
+                spawn_missing_model_marker(commands, ctx, root, above_head, MARKER_WIDTH);
+            }
         }
         LiveVisual::Missile { path, skin, shader } => {
             let spawned = path.as_deref().is_some_and(|p| {
@@ -496,6 +511,9 @@ pub(super) fn spawn_visual(
                         .entity(root)
                         .insert(MdsModelInstance::new(model, surfaces));
                 }
+            } else if ctx.vfs.is_some() {
+                let local = Transform::IDENTITY;
+                spawn_missing_model_marker(commands, ctx, root, local, MARKER_WIDTH);
             }
         }
         LiveVisual::OnStand {

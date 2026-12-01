@@ -22,6 +22,7 @@ pub mod light_beams;
 pub mod lighting;
 pub mod map_script;
 pub mod material;
+pub mod missing_model;
 pub mod model_fade;
 pub mod models;
 pub mod multiview;
@@ -376,6 +377,10 @@ impl Plugin for EtRenderPlugin {
                 PostUpdate,
                 (
                     animate_characters_system.before(TransformSystems::Propagate),
+                    // #27: turn "ERROR" markers to the camera before transforms propagate.
+                    missing_model::face_missing_model_markers_system
+                        .after(crate::bridge::world::sync_live_entities_system)
+                        .before(TransformSystems::Propagate),
                     update_dynamic_lightgrid_system.after(TransformSystems::Propagate),
                     model_fade::apply_model_fade_system
                         .after(update_dynamic_lightgrid_system)

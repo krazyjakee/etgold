@@ -28,6 +28,7 @@ use crate::bridge::net_loop::LiveFrame;
 use crate::render::bsp_loader::{LoadedMapAssets, MapVfsResource};
 use crate::render::characters::{CharacterAnimState, CharacterRig, EF_DEAD};
 use crate::render::material::ModelMaterialCache;
+use crate::render::missing_model::{SMALL_MARKER_WIDTH, spawn_missing_model_marker};
 use crate::render::models::{
     Q3ModelAssetCtx, Q3ModelAssetParams, tag_model_deform_entity, tag_pose_to_bevy,
 };
@@ -392,7 +393,13 @@ fn spawn_weapon_model(
     anchor: Option<(i32, bool)>,
 ) -> Option<(Entity, Option<Entity>)> {
     let vfs = ctx.vfs?;
-    let parts = cache.static_parts_frame_custom(model_path, 0, skin, custom_shader, ctx)?;
+    let parts = cache.static_parts_frame_custom(model_path, 0, skin, custom_shader, ctx);
+    // A held model that failed to load shows the "ERROR" marker (#27); one that loaded without
+    // drawable surfaces still draws nothing.
+    let missing = parts.is_none() && cache.model(vfs, model_path).is_none();
+    if parts.is_none() && !missing {
+        return None;
+    }
     let holder = commands
         .spawn((
             Name::new("HeldWeapon"),
@@ -401,7 +408,13 @@ fn spawn_weapon_model(
             ChildOf(parent),
         ))
         .id();
-    spawn_attachment_meshes(commands, ctx, holder, &parts);
+    if missing {
+        let local = Transform::IDENTITY;
+        spawn_missing_model_marker(commands, ctx, holder, local, SMALL_MARKER_WIDTH);
+    }
+    if let Some(parts) = &parts {
+        spawn_attachment_meshes(commands, ctx, holder, parts);
+    }
     let model = cache.model(vfs, model_path);
     let tag = model.and_then(|m| m.interpolate_tag_pose("tag_flash", 0, 0, 0.0));
     let flash = tag.map(|tag| {
