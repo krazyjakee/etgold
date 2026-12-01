@@ -119,16 +119,18 @@ pub fn enclosure_from_hits(hits: &[(f32, Option<f32>)]) -> Option<Enclosure> {
     if total.is_nan() || total <= 0.0 {
         return None;
     }
-    let closed: f32 = hits
-        .iter()
-        .filter(|(_, d)| d.is_some())
-        .map(|(w, _)| w)
-        .sum();
-    let dists: Vec<f32> = hits.iter().filter_map(|(_, d)| *d).collect();
-    let mean_distance = if dists.is_empty() {
+    let (mut closed, mut dist_sum, mut dist_count) = (0.0f32, 0.0f32, 0u32);
+    for &(w, d) in hits {
+        if let Some(d) = d {
+            closed += w;
+            dist_sum += d;
+            dist_count += 1;
+        }
+    }
+    let mean_distance = if dist_count == 0 {
         PROBE_RANGE
     } else {
-        dists.iter().sum::<f32>() / dists.len() as f32
+        dist_sum / dist_count as f32
     };
     Some(Enclosure {
         enclosed: (closed / total).clamp(0.0, 1.0),

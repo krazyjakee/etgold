@@ -1,0 +1,871 @@
+//! In-place pools and fixed-cap rings for burst emitters, tracers, shell casings and other
+//! transient combat VFX entities.
+
+use std::collections::{HashMap, VecDeque};
+
+use bevy::light::{NotShadowCaster, NotShadowReceiver};
+use bevy_hanabi::{
+    EffectAsset, EffectMaterial, EffectProperties, EffectSpawner, ParticleEffect, SpawnerSettings,
+};
+
+use super::*;
+use crate::vfx::VfxResetWatch;
+use crate::vfx::particle_lighting::{LitParticleEmitter, LitParticleKind, PARTICLE_LIGHT_PROP};
+use crate::vfx::smoke::MAX_ACTIVE_SMOKE_PLUMES;
+use crate::vfx::soft_particles::SoftDepthParticle;
+use crate::vfx::sprites::VfxSpriteTextures;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum BurstArchetype {
+    ExplosionFireball,
+    ExplosionEmbers,
+    MuzzleFlash,
+    ImpactSparks,
+    ToolSparks,
+    BloodPuff,
+    BloodDroplets,
+    GibBurst,
+    FlamethrowerJet,
+    ImpactDust,
+    ImpactDirt,
+    ImpactWood,
+    ImpactSnow,
+    ImpactGlass,
+    Shockwave,
+    BlastSmoke,
+    BlastDirt,
+    Bubbles,
+    WaterSpray,
+    WaterColumn,
+    WaterMist,
+}
+
+impl BurstArchetype {
+    pub(super) const fn ring_capacity(self) -> usize {
+        match self {
+            Self::ExplosionFireball
+            | Self::ExplosionEmbers
+            | Self::MuzzleFlash
+            | Self::ToolSparks
+            | Self::WaterSpray
+            | Self::WaterMist => 8,
+            Self::WaterColumn => 4,
+            Self::ImpactSparks | Self::ImpactDust | Self::Bubbles => 16,
+            Self::BloodPuff | Self::BloodDroplets | Self::FlamethrowerJet => 12,
+            Self::ImpactDirt | Self::ImpactWood | Self::ImpactSnow | Self::ImpactGlass => 12,
+            Self::GibBurst | Self::Shockwave | Self::BlastSmoke | Self::BlastDirt => 6,
+        }
+    }
+
+    const fn lit_kind(self) -> Option<LitParticleKind> {
+        match self {
+            Self::BlastSmoke => Some(LitParticleKind::ExplosionSmoke),
+            Self::BlastDirt
+            | Self::Shockwave
+            | Self::ImpactDust
+            | Self::ImpactDirt
+            | Self::ImpactWood
+            | Self::ImpactSnow
+            | Self::BloodPuff
+            | Self::BloodDroplets
+            | Self::GibBurst
+            | Self::WaterSpray
+            | Self::WaterColumn
+            | Self::WaterMist => Some(LitParticleKind::DustOrDebris),
+            Self::ExplosionFireball
+            | Self::ExplosionEmbers
+            | Self::MuzzleFlash
+            | Self::ImpactSparks
+            | Self::ToolSparks
+            | Self::FlamethrowerJet
+            | Self::ImpactGlass
+            | Self::Bubbles => None,
+        }
+    }
+
+    const fn sprite(self, sprites: &VfxSpriteTextures) -> Option<&Handle<Image>> {
+        match self {
+            Self::ExplosionFireball => Some(&sprites.explosion_fire),
+            Self::ExplosionEmbers | Self::ImpactSparks | Self::ToolSparks => Some(&sprites.spark),
+            Self::BloodPuff | Self::GibBurst => Some(&sprites.blood_cloud),
+            Self::BloodDroplets => Some(&sprites.blood_splat),
+            Self::ImpactDust
+            | Self::ImpactSnow
+            | Self::Shockwave
+            | Self::BlastSmoke
+            | Self::WaterMist => Some(&sprites.smoke_puff),
+            Self::ImpactDirt | Self::BlastDirt => Some(&sprites.ground_splash),
+            Self::MuzzleFlash
+            | Self::FlamethrowerJet
+            | Self::ImpactWood
+            | Self::ImpactGlass
+            | Self::Bubbles
+            | Self::WaterSpray
+            | Self::WaterColumn => None,
+        }
+    }
+
+    /// Maximum particle lifetime (with a small margin) before the pooled burst emitter becomes
+    /// idle and can be hidden.
+    const fn max_lifetime_secs(self) -> f32 {
+        match self {
+            Self::ExplosionFireball => 1.1,
+            Self::ExplosionEmbers => 1.5,
+            Self::MuzzleFlash => 0.15,
+            Self::ImpactSparks => 0.55,
+            Self::ToolSparks => 0.4,
+            Self::BloodPuff | Self::BloodDroplets => 0.65,
+            Self::GibBurst => 1.25,
+            Self::FlamethrowerJet => 0.8,
+            Self::ImpactDust => 1.2,
+            Self::ImpactDirt => 1.1,
+            Self::ImpactWood => 0.9,
+            Self::ImpactSnow => 1.3,
+            Self::ImpactGlass => 1.0,
+            Self::Shockwave => 0.6,
+            Self::BlastSmoke => 4.8,
+            Self::BlastDirt => 1.85,
+            Self::Bubbles => 1.65,
+            Self::WaterSpray => 0.9,
+            Self::WaterColumn => 1.05,
+            Self::WaterMist => 1.0,
+        }
+    }
+}
+
+pub(super) struct BurstRing {
+    entities: Vec<Entity>,
+    cursor: usize,
+    capacity: usize,
+}
+
+impl BurstRing {
+    fn new(capacity: usize) -> Self {
+        Self {
+            entities: Vec::with_capacity(capacity),
+            cursor: 0,
+            capacity: capacity.max(1),
+        }
+    }
+}
+
+/// Fixed-cap per-archetype ring pool of reusable `bevy_hanabi` [`ParticleEffect`] entities.
+#[derive(Default)]
+pub struct BurstEffectPool {
+    rings: HashMap<BurstArchetype, BurstRing>,
+}
+
+impl BurstEffectPool {
+    /// Total pooled emitter entities across every archetype ring.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.rings.values().map(|r| r.entities.len()).sum()
+    }
+
+    /// Returns `true` when no pooled emitter has been spawned yet.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Empties every ring (map change / disconnect), returning the emitters to despawn so their
+    /// GPU particle slabs are released instead of lingering into the next level.
+    pub fn drain_entities(&mut self) -> Vec<Entity> {
+        self.rings
+            .drain()
+            .flat_map(|(_, ring)| ring.entities)
+            .collect()
+    }
+}
+
+/// Concurrent ejected brass cap (`cg_brassTime` local entities; ET:Legacy shares one
+/// `MAX_LOCAL_ENTITIES = 768` pool and frees the oldest when full).
+pub const MAX_SHELL_CASINGS: usize = 128;
+
+/// Concurrent ballistic gib chunk cap (`CG_AllocLocalEntity` shares `MAX_LOCAL_ENTITIES` =
+/// 512–768 in W:ET / ET:Legacy; 384 chunks holds ~10 simultaneous gibbed players, each
+/// throwing its body-tag chunks plus shredded scraps, across 15–25 s lifetimes).
+pub const MAX_GIB_CHUNKS: usize = 384;
+
+/// Concurrent tracer streak cap.
+pub const MAX_TRACERS: usize = 64;
+
+/// Fixed-capacity FIFO of live transient VFX entities. Pushing past capacity evicts the oldest
+/// entry, mirroring `CG_AllocLocalEntity` freeing the oldest active local entity.
+#[derive(Debug, Clone)]
+pub struct VfxEntityRing {
+    entities: VecDeque<Entity>,
+    capacity: usize,
+}
+
+impl VfxEntityRing {
+    /// Creates an empty ring holding at most `capacity` (minimum 1) live entities.
+    #[must_use]
+    pub fn new(capacity: usize) -> Self {
+        let capacity = capacity.max(1);
+        Self {
+            entities: VecDeque::with_capacity(capacity),
+            capacity,
+        }
+    }
+
+    /// Configured maximum number of live entities.
+    #[must_use]
+    pub const fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    /// Number of tracked entities.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entities.len()
+    }
+
+    /// Returns `true` when no entity is tracked.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entities.is_empty()
+    }
+
+    /// Forgets entities that already despawned on their own (expired lifetimes).
+    pub fn retain_alive(&mut self, mut alive: impl FnMut(Entity) -> bool) {
+        self.entities.retain(|&e| alive(e));
+    }
+
+    /// Tracks `entity` as the newest entry, returning the evicted oldest entry once full.
+    pub fn push(&mut self, entity: Entity) -> Option<Entity> {
+        let evicted = if self.entities.len() >= self.capacity {
+            self.entities.pop_front()
+        } else {
+            None
+        };
+        self.entities.push_back(entity);
+        evicted
+    }
+
+    /// Removes and returns every tracked entity.
+    pub fn drain(&mut self) -> Vec<Entity> {
+        self.entities.drain(..).collect()
+    }
+}
+
+/// Fixed-cap rings for unpooled transient combat VFX entity kinds (gibs, smoke plumes, tinted
+/// bursts). Tracers and shell casings use dedicated in-place pools instead.
+#[derive(Debug, Clone)]
+pub struct TransientVfxRings {
+    pub gib_chunks: VfxEntityRing,
+    pub smoke_plumes: VfxEntityRing,
+    pub tinted: VfxEntityRing,
+}
+
+impl Default for TransientVfxRings {
+    fn default() -> Self {
+        Self {
+            gib_chunks: VfxEntityRing::new(MAX_GIB_CHUNKS),
+            smoke_plumes: VfxEntityRing::new(MAX_ACTIVE_SMOKE_PLUMES),
+            tinted: VfxEntityRing::new(MAX_TINTED_BURSTS),
+        }
+    }
+}
+
+impl TransientVfxRings {
+    pub(super) fn retain_alive(&mut self, mut alive: impl FnMut(Entity) -> bool) {
+        self.gib_chunks.retain_alive(&mut alive);
+        self.smoke_plumes.retain_alive(&mut alive);
+        self.tinted.retain_alive(&mut alive);
+    }
+
+    pub(super) fn drain_all(&mut self) -> Vec<Entity> {
+        let mut all = self.gib_chunks.drain();
+        all.extend(self.smoke_plumes.drain());
+        all.extend(self.tinted.drain());
+        all
+    }
+}
+
+/// Fixed-cap ring pool of reusable [`TracerBeam`] entities.
+#[derive(Debug)]
+pub(super) struct TracerPool {
+    entities: Vec<Entity>,
+    cursor: usize,
+    capacity: usize,
+}
+
+impl Default for TracerPool {
+    fn default() -> Self {
+        Self {
+            entities: Vec::with_capacity(MAX_TRACERS),
+            cursor: 0,
+            capacity: MAX_TRACERS,
+        }
+    }
+}
+
+impl TracerPool {
+    pub(super) fn drain_entities(&mut self) -> Vec<Entity> {
+        self.cursor = 0;
+        std::mem::take(&mut self.entities)
+    }
+}
+
+/// Archetype identity for a pooled shell casing entity (matching slots reuse components in place
+/// with zero archetype transitions or mesh/child churn).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ShellArchetypeKey {
+    model: BrassModel,
+    combat_debris: bool,
+    vfs_id: usize,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ShellPoolEntry {
+    entity: Entity,
+    key: ShellArchetypeKey,
+}
+
+/// Fixed-cap FIFO pool of reusable shell casing entities capped at [`MAX_SHELL_CASINGS`].
+#[derive(Debug, Default)]
+pub(super) struct ShellCasingPool {
+    /// Ordered oldest-to-newest by most recent activation.
+    entries: VecDeque<ShellPoolEntry>,
+}
+
+impl ShellCasingPool {
+    pub(super) fn drain_entities(&mut self) -> Vec<Entity> {
+        self.entries.drain(..).map(|e| e.entity).collect()
+    }
+}
+
+/// Per-system pooling state of [`handle_spawn_vfx_events`].
+#[derive(Default)]
+pub struct VfxSpawnState {
+    pub(super) bursts: BurstEffectPool,
+    pub(super) tracers: TracerPool,
+    pub(super) shells: ShellCasingPool,
+    pub(super) rings: TransientVfxRings,
+    pub(super) reset: VfxResetWatch,
+    pub(super) spawned_tracers_this_run: Vec<Entity>,
+    pub(super) spawned_shells_this_run: Vec<Entity>,
+    /// Running counter seeding the placement of decorative one-off spawns (splash bubbles).
+    pub(super) decor_seq: u32,
+}
+
+pub(super) type PooledBurstQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static ParticleEffect,
+        &'static mut EffectSpawner,
+        &'static mut Transform,
+        &'static mut PooledBurstEffect,
+        &'static mut Visibility,
+        Option<&'static mut LocalMuzzleFollow>,
+    ),
+    (Without<TracerBeam>, Without<PooledShellCasing>),
+>;
+
+pub(super) type TracerPoolQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static mut Transform,
+        &'static mut MeshMaterial3d<StandardMaterial>,
+        &'static mut TracerFlight,
+        &'static mut PooledTracer,
+        &'static mut Visibility,
+    ),
+    (
+        With<TracerBeam>,
+        Without<PooledBurstEffect>,
+        Without<PooledShellCasing>,
+    ),
+>;
+
+pub(super) type ShellPoolQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static mut Transform,
+        &'static mut Visibility,
+        &'static mut ShellCasingPhysics,
+        &'static mut EphemeralVfx,
+        &'static mut PooledShellCasing,
+        Option<&'static mut ExpCombatDebris>,
+        Option<&'static mut WorldBounce>,
+    ),
+    (
+        With<PooledShellCasing>,
+        Without<PooledBurstEffect>,
+        Without<TracerBeam>,
+    ),
+>;
+
+/// Pushes `entity` into `ring`, despawning the evicted oldest entry when the ring is full.
+pub(super) fn track_capped(commands: &mut Commands, ring: &mut VfxEntityRing, entity: Entity) {
+    if let Some(oldest) = ring.push(entity) {
+        commands.entity(oldest).try_despawn();
+    }
+}
+
+/// Pooled burst emission shared by every event arm of [`handle_spawn_vfx_events`].
+pub(super) struct BurstEmitter<'a, 'w, 's> {
+    pub(super) pool: &'a mut BurstEffectPool,
+    pub(super) query: &'a mut PooledBurstQuery<'w, 's>,
+    pub(super) sprites: &'a VfxSpriteTextures,
+    /// Density tier scaling every burst count ([`scaled_burst_count`]).
+    pub(super) quality: VfxQuality,
+    pub(super) now_secs: f64,
+}
+
+impl BurstEmitter<'_, '_, '_> {
+    /// Emits `base` particles (quality-scaled, capped at `cap`) of `handle` at `transform`.
+    pub(super) fn emit(
+        &mut self,
+        commands: &mut Commands,
+        archetype: BurstArchetype,
+        handle: Handle<EffectAsset>,
+        base: f32,
+        cap: u32,
+        transform: Transform,
+    ) {
+        self.emit_with(commands, archetype, handle, base, cap, transform, None, None);
+    }
+
+    /// [`Self::emit`] with an optional `#200` scene-depth material and first-person muzzle
+    /// following.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn emit_with(
+        &mut self,
+        commands: &mut Commands,
+        archetype: BurstArchetype,
+        handle: Handle<EffectAsset>,
+        base: f32,
+        cap: u32,
+        transform: Transform,
+        depth_material: Option<&EffectMaterial>,
+        muzzle_follow: Option<LocalMuzzleFollow>,
+    ) {
+        let settings = SpawnerSettings::once(scaled_burst_count(base, self.quality, cap).into());
+        let expires_at_secs = self.now_secs + f64::from(archetype.max_lifetime_secs());
+        let ring = self
+            .pool
+            .rings
+            .entry(archetype)
+            .or_insert_with(|| BurstRing::new(archetype.ring_capacity()));
+
+        let slot = if ring.entities.len() < ring.capacity {
+            None
+        } else {
+            let slot = ring.cursor;
+            ring.cursor = (ring.cursor + 1) % ring.capacity;
+            let entity = ring.entities[slot];
+            // Same effect asset: restart the pooled emitter in place. A different asset (the
+            // `r_expSoftParticles` depth-soft / hard variant or a VFX quality change) gets a
+            // fresh entity instead: swapping `ParticleEffect::handle` in place while the deferred
+            // `EffectMaterial` insert / remove lands a frame apart let Hanabi dispatch the old
+            // pipeline with the new material's bind group (wgpu validation error, client quits).
+            if let Ok((pe, mut spawner, mut tf, mut burst, mut vis, existing_follow)) =
+                self.query.get_mut(entity)
+                && pe.handle == handle
+            {
+                if spawner.settings != settings {
+                    spawner.settings = settings;
+                }
+                spawner.active = true;
+                spawner.reset();
+                *tf = transform;
+                burst.expires_at_secs = expires_at_secs;
+                vis.set_if_neq(Visibility::Inherited);
+                if let Some(follow) = muzzle_follow {
+                    if let Some(mut existing) = existing_follow {
+                        *existing = follow;
+                    } else {
+                        commands.entity(entity).insert(follow);
+                    }
+                }
+                return;
+            }
+            commands.entity(entity).try_despawn();
+            Some(slot)
+        };
+
+        let mut ec = commands.spawn((
+            ParticleEffect::new(handle),
+            EffectSpawner::new(&settings),
+            transform,
+            Visibility::Inherited,
+            PooledBurstEffect { expires_at_secs },
+        ));
+        if let Some(follow) = muzzle_follow {
+            ec.insert(follow);
+        }
+        if let Some(material) = effect_material(archetype.sprite(self.sprites), depth_material) {
+            ec.insert(material);
+        }
+        if depth_material.is_some() {
+            ec.insert(SoftDepthParticle);
+        }
+        if let Some(lit_kind) = archetype.lit_kind() {
+            ec.insert((
+                EffectProperties::default()
+                    .with_properties([(PARTICLE_LIGHT_PROP.to_owned(), Vec4::ONE.into())]),
+                LitParticleEmitter::new(lit_kind),
+            ));
+        }
+        let entity = ec.id();
+        match slot {
+            Some(slot) => ring.entities[slot] = entity,
+            None => ring.entities.push(entity),
+        }
+    }
+}
+
+/// Texture bindings of an emitter: its particle sprite and / or the `#200` scene-depth slot.
+pub(super) fn effect_material(
+    sprite: Option<&Handle<Image>>,
+    depth_material: Option<&EffectMaterial>,
+) -> Option<EffectMaterial> {
+    match (sprite, depth_material) {
+        (Some(sprite), depth) => Some(VfxSpriteTextures::material(sprite, depth)),
+        (None, Some(depth)) => Some(depth.clone()),
+        (None, None) => None,
+    }
+}
+
+/// Tracer pose and flight handed to [`emit_pooled_tracer`].
+pub(super) struct TracerShot {
+    pub(super) material: Handle<StandardMaterial>,
+    pub(super) transform: Transform,
+    pub(super) velocity: Vec3,
+    pub(super) flight_sec: f32,
+}
+
+impl TracerShot {
+    fn flight(&self) -> (TracerFlight, PooledTracer) {
+        (
+            TracerFlight {
+                velocity: self.velocity,
+            },
+            PooledTracer {
+                remaining_sec: self.flight_sec,
+                active: true,
+            },
+        )
+    }
+
+    fn spawn(self, commands: &mut Commands, mesh: &Handle<Mesh>) -> Entity {
+        let (flight, pooled) = self.flight();
+        commands
+            .spawn((
+                Mesh3d(mesh.clone()),
+                MeshMaterial3d(self.material),
+                self.transform,
+                Visibility::Inherited,
+                NotShadowCaster,
+                NotShadowReceiver,
+                TracerBeam,
+                flight,
+                pooled,
+            ))
+            .id()
+    }
+}
+
+/// Re-arms pooled tracer `entity` in place; `false` when it is not (yet) a live pooled tracer.
+fn rearm_tracer(
+    tracers: &mut TracerPoolQuery<'_, '_>,
+    entity: Entity,
+    shot: &TracerShot,
+    only_idle: bool,
+) -> bool {
+    let Ok((mut tf, mut mat_handle, mut flight, mut pooled, mut vis)) = tracers.get_mut(entity)
+    else {
+        return false;
+    };
+    if only_idle && pooled.active {
+        return false;
+    }
+    *tf = shot.transform;
+    if mat_handle.0 != shot.material {
+        mat_handle.0 = shot.material.clone();
+    }
+    (*flight, *pooled) = shot.flight();
+    vis.set_if_neq(Visibility::Inherited);
+    true
+}
+
+pub(super) fn emit_pooled_tracer(
+    commands: &mut Commands,
+    pool: &mut TracerPool,
+    spawned_this_run: &mut Vec<Entity>,
+    tracers: &mut TracerPoolQuery<'_, '_>,
+    mesh: &Handle<Mesh>,
+    shot: TracerShot,
+) {
+    // 1. Prefer an expired (hidden) slot so steady gunfire reuses a small set of entities.
+    let len = pool.entities.len();
+    for offset in 0..len {
+        let idx = (pool.cursor + offset) % len;
+        if rearm_tracer(tracers, pool.entities[idx], &shot, true) {
+            pool.cursor = (idx + 1) % len;
+            return;
+        }
+    }
+
+    // 2. Grow lazily up to `pool.capacity`.
+    if pool.entities.len() < pool.capacity {
+        let entity = shot.spawn(commands, mesh);
+        pool.entities.push(entity);
+        spawned_this_run.push(entity);
+        return;
+    }
+
+    // 3. Full and all active: reuse the oldest slot in place.
+    let slot = pool.cursor;
+    pool.cursor = (pool.cursor + 1) % pool.capacity;
+    let entity = pool.entities[slot];
+    if rearm_tracer(tracers, entity, &shot, false) {
+        return;
+    }
+    if spawned_this_run.contains(&entity) {
+        // Spawned earlier this run: its components are not queryable until commands apply.
+        let (flight, pooled) = shot.flight();
+        commands.entity(entity).insert((
+            MeshMaterial3d(shot.material),
+            shot.transform,
+            Visibility::Inherited,
+            flight,
+            pooled,
+        ));
+    } else {
+        commands.entity(entity).try_despawn();
+        let fresh = shot.spawn(commands, mesh);
+        pool.entities[slot] = fresh;
+        spawned_this_run.push(fresh);
+    }
+}
+
+/// One ejected casing handed to [`emit_pooled_shell_casing`].
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ShellShot {
+    pub(super) pos: Vec3,
+    pub(super) vel: Vec3,
+    pub(super) model: BrassModel,
+    pub(super) lifetime: f32,
+    /// Visual Lab `#200` combat-debris casing (ring-capped, own collision) instead of the
+    /// default world-bouncing brass.
+    pub(super) combat_debris: bool,
+}
+
+/// Tumble rate of freshly ejected brass (`LEF_TUMBLE`).
+const SHELL_SPIN: Vec3 = Vec3::new(14.0, 9.0, 18.0);
+const SHELL_BOUNCES: u8 = 3;
+const SHELL_BOUNCE_FACTOR: f32 = 0.4;
+
+impl ShellShot {
+    #[allow(clippy::type_complexity)]
+    fn state(
+        &self,
+    ) -> (Transform, Visibility, ShellCasingPhysics, EphemeralVfx, PooledShellCasing) {
+        (
+            Transform::from_translation(self.pos).with_scale(Vec3::splat(self.model.size_scale())),
+            Visibility::Inherited,
+            ShellCasingPhysics {
+                velocity: self.vel,
+                angular_velocity: SHELL_SPIN,
+            },
+            EphemeralVfx {
+                remaining_sec: self.lifetime,
+            },
+            PooledShellCasing { active: true },
+        )
+    }
+
+    /// Inserts `bundle` plus the casing's collision component on `ec`.
+    fn insert_with_bounce(&self, mut ec: EntityCommands<'_>, bundle: impl Bundle) -> Entity {
+        if self.combat_debris {
+            ec.insert((
+                bundle,
+                ExpCombatDebris {
+                    bounces_remaining: SHELL_BOUNCES,
+                },
+            ));
+        } else {
+            ec.insert((
+                bundle,
+                WorldBounce {
+                    bounces_remaining: SHELL_BOUNCES,
+                    bounce_factor: SHELL_BOUNCE_FACTOR,
+                },
+            ));
+        }
+        ec.id()
+    }
+
+    fn spawn(
+        &self,
+        commands: &mut Commands,
+        presets: &VfxEffectPresets,
+        brass_parts: Option<&crate::render::weapons::ModelParts>,
+    ) -> Entity {
+        use crate::render::models::ModelMaterial;
+        let shadowless = (NotShadowCaster, NotShadowReceiver);
+        match brass_parts.map(|p| p.as_slice()) {
+            Some([(mesh, ModelMaterial::Standard(mat))]) => self.insert_with_bounce(
+                commands.spawn_empty(),
+                (self.state(), Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone()), shadowless),
+            ),
+            Some([(mesh, ModelMaterial::Enhanced(mat))]) => self.insert_with_bounce(
+                commands.spawn_empty(),
+                (self.state(), Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone()), shadowless),
+            ),
+            Some(parts) if !parts.is_empty() => {
+                let root = self.insert_with_bounce(commands.spawn_empty(), self.state());
+                for (mesh, material) in parts {
+                    material
+                        .spawn_mesh(commands, mesh.clone(), Transform::IDENTITY, root)
+                        .insert((NotShadowCaster, NotShadowReceiver));
+                }
+                root
+            }
+            _ => {
+                let mesh = if self.combat_debris {
+                    &presets.shell_casing_cylinder_mesh
+                } else {
+                    &presets.shell_casing_mesh
+                };
+                self.insert_with_bounce(
+                    commands.spawn_empty(),
+                    (
+                        self.state(),
+                        Mesh3d(mesh.clone()),
+                        MeshMaterial3d(presets.shell_casing_material.clone()),
+                        shadowless,
+                    ),
+                )
+            }
+        }
+    }
+}
+
+/// Re-arms a pooled casing in place, reporting whether it was still active.
+fn rearm_shell(
+    shells: &mut ShellPoolQuery<'_, '_>,
+    entity: Entity,
+    shot: &ShellShot,
+) -> Option<bool> {
+    let (mut tf, mut vis, mut phys, mut vfx, mut pooled, debris, bounce) =
+        shells.get_mut(entity).ok()?;
+    let was_active = pooled.active;
+    let (transform, _, physics, lifetime, active) = shot.state();
+    *tf = transform;
+    vis.set_if_neq(Visibility::Inherited);
+    *phys = physics;
+    *vfx = lifetime;
+    *pooled = active;
+    if let Some(mut d) = debris {
+        d.bounces_remaining = SHELL_BOUNCES;
+    }
+    if let Some(mut b) = bounce {
+        b.bounces_remaining = SHELL_BOUNCES;
+        b.bounce_factor = SHELL_BOUNCE_FACTOR;
+    }
+    Some(was_active)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn emit_pooled_shell_casing(
+    commands: &mut Commands,
+    pool: &mut ShellCasingPool,
+    spawned_this_run: &mut Vec<Entity>,
+    shells: &mut ShellPoolQuery<'_, '_>,
+    presets: &VfxEffectPresets,
+    brass_parts: Option<&crate::render::weapons::ModelParts>,
+    shot: ShellShot,
+    vfs_id: usize,
+    debris_count: &mut usize,
+) {
+    let combat_debris = shot.combat_debris;
+    let key = ShellArchetypeKey {
+        model: shot.model,
+        combat_debris,
+        vfs_id,
+    };
+    let debris_full = |count: usize| combat_debris && count >= MAX_EXP_COMBAT_DEBRIS;
+
+    // 1. Prefer an expired (hidden) casing slot with the same archetype key.
+    if let Some(idx) = pool.entries.iter().position(|entry| {
+        entry.key == key
+            && shells
+                .get(entry.entity)
+                .is_ok_and(|(_, _, _, _, pooled, _, _)| !pooled.active)
+    }) {
+        if debris_full(*debris_count) {
+            return;
+        }
+        let entry = pool.entries.remove(idx).expect("checked index");
+        if rearm_shell(shells, entry.entity, &shot).is_some() {
+            pool.entries.push_back(entry);
+            if combat_debris {
+                *debris_count += 1;
+            }
+            return;
+        }
+        commands.entity(entry.entity).try_despawn();
+    }
+
+    // 2. Grow lazily up to `MAX_SHELL_CASINGS`.
+    if pool.entries.len() < MAX_SHELL_CASINGS {
+        if debris_full(*debris_count) {
+            return;
+        }
+        let entity = shot.spawn(commands, presets, brass_parts);
+        pool.entries.push_back(ShellPoolEntry { entity, key });
+        spawned_this_run.push(entity);
+        if combat_debris {
+            *debris_count += 1;
+        }
+        return;
+    }
+
+    // 3. Full: evict/reuse the oldest casing (FIFO).
+    let Some(&oldest) = pool.entries.front() else {
+        return;
+    };
+    let oldest_is_active_debris = oldest.key.combat_debris
+        && (spawned_this_run.contains(&oldest.entity)
+            || shells
+                .get(oldest.entity)
+                .is_ok_and(|(_, _, _, _, pooled, _, _)| pooled.active));
+    if debris_full(*debris_count) && !oldest_is_active_debris {
+        return;
+    }
+
+    let oldest = pool.entries.pop_front().expect("checked non-empty");
+    if oldest.key == key {
+        if let Some(was_active) = rearm_shell(shells, oldest.entity, &shot) {
+            pool.entries.push_back(oldest);
+            if combat_debris && !was_active {
+                *debris_count += 1;
+            }
+            return;
+        }
+        if spawned_this_run.contains(&oldest.entity) {
+            // Spawned earlier this run: its components are not queryable until commands apply.
+            shot.insert_with_bounce(commands.entity(oldest.entity), shot.state());
+            pool.entries.push_back(oldest);
+            return;
+        }
+    }
+
+    commands.entity(oldest.entity).try_despawn();
+    if oldest_is_active_debris {
+        *debris_count = debris_count.saturating_sub(1);
+    }
+    let entity = shot.spawn(commands, presets, brass_parts);
+    pool.entries.push_back(ShellPoolEntry { entity, key });
+    spawned_this_run.push(entity);
+    if combat_debris {
+        *debris_count += 1;
+    }
+}

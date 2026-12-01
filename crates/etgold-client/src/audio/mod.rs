@@ -4,8 +4,8 @@
 //! and audio cvars (bus volumes with `s_volume` aliases, focus muting, device selection).
 //!
 //! All public Bevy events and positions use Bevy's **Y-up** coordinate space
-//! (`bevy::prelude::Vec3`). Callers holding native id Tech 3 / W:ET **Z-up**
-//! coordinates (`glam::Vec3`) can convert them with [`et_pos_to_bevy`].
+//! (`bevy::prelude::Vec3`); native id Tech 3 / W:ET **Z-up** coordinates are converted with
+//! [`crate::render::coords::et_to_bevy_pos`].
 
 pub mod announcer;
 pub mod buses;
@@ -48,9 +48,8 @@ pub use music::{
 pub use playback::{
     ActiveLoopingSound, BufferedSoundScripts, ChannelSounds, ClearLoopingSoundsEvent,
     DEFAULT_ET_SPATIAL_SCALE, DEFAULT_VSAY_MAX_DISTANCE, LoopingEntitySounds, PlaySoundEvent,
-    SPATIAL_REFERENCE_DISTANCE, SoundEntityOrigins, attach_spatial_listener_to_camera,
-    compute_spatial_scale, handle_clear_looping_sounds, handle_play_sound_events,
-    play_sound_from_cgame, resolve_vsay_sound_path,
+    SoundEntityOrigins, attach_spatial_listener_to_camera, handle_clear_looping_sounds,
+    handle_play_sound_events, play_sound_from_cgame, resolve_vsay_sound_path,
 };
 pub use runtime::{
     MENU_MUSIC_TRACK, MusicPlayer, PendingUiAudio, UiAudioCue, drain_egui_ui_audio,
@@ -59,14 +58,6 @@ pub use runtime::{
 pub use scripts::{AudioRng, SoundScripts};
 pub use speakers::{ScriptSpeakerCommand, ScriptSpeakers, SpeakerAction, SpeakerScriptLoad};
 pub use voice::{VoiceChatEvent, VoiceChatLists, VoiceSpriteTimers};
-
-/// Converts a native Wolfenstein: Enemy Territory **Z-up** position (`glam::Vec3`)
-/// into Bevy's right-handed **Y-up** coordinate space (`(x, z, -y)`).
-#[inline]
-#[must_use]
-pub fn et_pos_to_bevy(v: glam::Vec3) -> Vec3 {
-    Vec3::new(v.x, v.z, -v.y)
-}
 
 /// Top-level ET audio plugin.
 #[derive(Debug, Default, Clone, Copy)]

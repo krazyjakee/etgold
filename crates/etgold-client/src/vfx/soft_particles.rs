@@ -224,11 +224,6 @@ impl SoftPuffModifier {
         inner: 0.3,
         additive: false,
     };
-    /// Firmer puff for the Classic preset (fewer, larger sprites keep the same coverage).
-    pub const FIRM: Self = Self {
-        inner: 0.5,
-        additive: false,
-    };
 
     /// WGSL fragment code of the modifier.
     #[must_use]

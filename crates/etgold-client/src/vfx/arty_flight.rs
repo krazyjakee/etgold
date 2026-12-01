@@ -379,8 +379,10 @@ mod tests {
 
     #[test]
     fn falling_arty_detection() {
-        let mut s = EntityState::default();
-        s.pos = falling(Vec3::new(0.0, 0.0, 1000.0), 0.0, 0);
+        let mut s = EntityState {
+            pos: falling(Vec3::new(0.0, 0.0, 1000.0), 0.0, 0),
+            ..EntityState::default()
+        };
         assert!(is_falling_arty(ET_MISSILE, WP_ARTY, &s));
         assert!(!is_falling_arty(ET_MISSILE, 16, &s));
         s.pos.tr_type = TrajectoryType::Stationary;
@@ -405,8 +407,10 @@ mod tests {
     #[test]
     fn view_is_pending_until_resolved_and_plain_without_collision() {
         let mut f = ArtyFlights::default();
-        let mut s = EntityState::default();
-        s.pos = falling(Vec3::new(0.0, 0.0, 1000.0), 0.0, 0);
+        let s = EntityState {
+            pos: falling(Vec3::new(0.0, 0.0, 1000.0), 0.0, 0),
+            ..EntityState::default()
+        };
         assert_eq!(f.view(40, ET_MISSILE, WP_ARTY, &s, 0.0), ShellView::Pending);
         let ent = InterpolatedEntity {
             number: 40,
@@ -421,7 +425,7 @@ mod tests {
             client_num: 0,
             team_num: 0,
             teleported: false,
-            state: s.clone(),
+            state: s,
         };
         f.update([&ent], None, None, 0);
         assert_eq!(f.view(40, ET_MISSILE, WP_ARTY, &s, 0.0), ShellView::Plain);
