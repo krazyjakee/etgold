@@ -13,6 +13,11 @@
 //! Music and UI/menu sounds stay dry (positional ones are tagged [`NoReverb`]); global cues
 //! (announcer, HQ, hit beeps) keep a silent send. The listener's own head-locked sounds
 //! (footsteps, gunfire) are tagged [`ListenerReverb`] and ring in the listener's surroundings.
+//!
+//! The reverb is muted during intermission (the end-of-round view is a fixed camera over the
+//! debriefing and its music), and its tail is flushed whenever the listener teleports (spawn,
+//! intermission camera) or the reverb resumes, so a tail from one place never keeps ringing,
+//! re-tuned to another room's size, somewhere else.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -23,9 +28,11 @@ use bevy_seedling::prelude::{
     EffectOf, NodeLabel, SampleEffects, SendNode, SpatialBasicNode, SpatialListener3D,
     Volume as SeedlingVolume,
 };
+use etgold_cgame::GameStateKind;
 use etgold_physics::{ClipMap, MASK_SOLID, SURF_SKY};
 use firewheel::nodes::freeverb::FreeverbNode;
 
+use crate::bridge::ClientGameSession;
 use crate::render::coords::bevy_to_et_pos;
 use crate::render::multiview::MultiviewCamera;
 use crate::render::{MapCollision, SkyPortalCamera};
@@ -61,6 +68,11 @@ const MAX_CACHED_CELLS: usize = 16_384;
 const REVERB_SEND_MAX: f32 = 0.4;
 /// Time constant (seconds) of the listener room-size / damping blend.
 const ROOM_SMOOTH_SECONDS: f32 = 0.4;
+/// Listener moves farther than this (world units) in one frame count as a teleport: the room
+/// snaps and the old tail is flushed instead of blending.
+const TELEPORT_DISTANCE: f32 = 512.0;
+/// `PM_INTERMISSION` (`pmtype_t`).
+const PM_INTERMISSION: i32 = 5;
 
 const D: f32 = std::f32::consts::FRAC_1_SQRT_2;
 
@@ -244,6 +256,8 @@ pub struct ReverbState {
     listener: Enclosure,
     room_size: f32,
     damping: f32,
+    /// Listener position (Bevy space) last frame the reverb was active.
+    last_listener_pos: Option<Vec3>,
 }
 
 impl Default for ReverbState {
@@ -253,8 +267,29 @@ impl Default for ReverbState {
             listener: Enclosure::OPEN,
             room_size,
             damping,
+            last_listener_pos: None,
         }
     }
+}
+
+/// Whether the listener jumped from `prev` to `now` (teleport, spawn, intermission camera).
+#[must_use]
+pub fn listener_teleported(prev: Option<Vec3>, now: Vec3) -> bool {
+    prev.is_some_and(|p| {
+        let d = p.distance(now);
+        !d.is_finite() || d > TELEPORT_DISTANCE
+    })
+}
+
+/// End-of-round intermission (`GS_INTERMISSION` or a `PM_INTERMISSION` snapshot).
+fn in_intermission(session: &ClientGameSession) -> bool {
+    session.is_connected()
+        && (session.cgame.state.match_info.game_state == GameStateKind::Intermission
+            || session
+                .cgame
+                .interpolator
+                .snap()
+                .is_some_and(|s| s.player_state.pm_type == PM_INTERMISSION))
 }
 
 /// Spawns the shared reverb, returning into `output` (the effects underwater filter).
@@ -287,6 +322,7 @@ pub fn update_environmental_reverb(
     time: Res<Time>,
     collision: Option<Res<MapCollision>>,
     cvars: Option<Res<CvarStore>>,
+    session: Option<Res<ClientGameSession>>,
     mut cache: ResMut<EnclosureCache>,
     mut state: ResMut<ReverbState>,
     listeners: Query<
@@ -316,13 +352,24 @@ pub fn update_environmental_reverb(
     let clip = collision.as_ref().and_then(|c| c.clip.clone());
     let listener_pos = listeners.iter().next().map(GlobalTransform::translation);
 
-    let active = amount > 0.0 && clip.is_some() && listener_pos.is_some();
+    let intermission = session.as_deref().is_some_and(in_intermission);
+    let active = amount > 0.0 && clip.is_some() && listener_pos.is_some() && !intermission;
+    let teleported = active
+        && listener_pos.is_some_and(|p| listener_teleported(state.last_listener_pos, p));
     for mut node in &mut reverb {
         if node.pause == active {
             node.pause = !active;
+            // Pausing keeps the comb/allpass buffers: flush them on resume so the old tail
+            // does not burst back in.
+            if active {
+                node.reset.notify();
+            }
+        } else if teleported {
+            node.reset.notify();
         }
     }
     let (Some(clip), Some(listener_pos), true) = (clip, listener_pos, active) else {
+        state.last_listener_pos = None;
         for (mut send, _) in &mut sends {
             if send.send_volume != SeedlingVolume::SILENT {
                 send.send_volume = SeedlingVolume::SILENT;
@@ -331,15 +378,21 @@ pub fn update_environmental_reverb(
         return;
     };
     cache.sync_map(&clip);
+    state.last_listener_pos = Some(listener_pos);
 
-    // Listener: always probed (outside the per-frame budget), then blended toward.
+    // Listener: always probed (outside the per-frame budget), then blended toward (snapped on
+    // a teleport, where a slow blend would audibly re-tune the tail).
     let mut listener_budget = 1;
     if let Some(Some(enc)) = cache.lookup(&clip, bevy_to_et_pos(listener_pos), &mut listener_budget)
     {
         state.listener = enc;
     }
     let (room_target, damping_target) = reverb_room(state.listener);
-    let k = 1.0 - (-time.delta_secs() / ROOM_SMOOTH_SECONDS).exp();
+    let k = if teleported {
+        1.0
+    } else {
+        1.0 - (-time.delta_secs() / ROOM_SMOOTH_SECONDS).exp()
+    };
     state.room_size += (room_target - state.room_size) * k;
     state.damping += (damping_target - state.damping) * k;
     for mut node in &mut reverb {
@@ -457,6 +510,15 @@ mod tests {
         );
         assert!(reverb_send_gain(0.5, 1.0, 1.0, 1.0) < near);
         assert_eq!(reverb_send_gain(f32::NAN, 1.0, 1.0, 1.0), 0.0);
+    }
+
+    #[test]
+    fn teleports_are_large_single_frame_jumps() {
+        let a = Vec3::new(10.0, 0.0, 10.0);
+        assert!(!listener_teleported(None, a), "first frame is not a teleport");
+        assert!(!listener_teleported(Some(a), a + Vec3::X * 40.0), "running");
+        assert!(listener_teleported(Some(a), a + Vec3::Z * 2000.0), "spawn / intermission");
+        assert!(listener_teleported(Some(a), Vec3::NAN));
     }
 
     #[test]
