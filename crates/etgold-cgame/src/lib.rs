@@ -18,6 +18,7 @@ pub mod profile;
 pub mod shoutcast;
 pub mod splines;
 pub mod state;
+pub mod tank_audio;
 pub mod view;
 pub mod weapons;
 
