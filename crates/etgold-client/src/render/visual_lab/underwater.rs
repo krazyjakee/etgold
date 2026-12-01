@@ -1,4 +1,4 @@
-//! Underwater submerged post-process (`#196` & Enhanced/Ultra underwater FX):
+//! Underwater submerged post-process (Enhanced/Ultra underwater FX):
 //! multi-octave screen-space refraction, plunge surge pulse, peripheral water-lens chromatic
 //! dispersion, depth-aware Beer-Lambert spectral absorption, volumetric crepuscular sun shafts,
 //! caustic shimmer, micro-motes, deep-water vignette, and post-surfacing lens water droplets.
@@ -44,22 +44,22 @@ use crate::render::presets::RenderSettings;
 use crate::render::sky::SkyPortalCamera;
 
 /// Stable handle of the embedded `underwater_ripple.wgsl` post-process shader.
-pub const UNDERWATER_RIPPLE_SHADER_HANDLE: Handle<Shader> =
+const UNDERWATER_RIPPLE_SHADER_HANDLE: Handle<Shader> =
     uuid_handle!("e7601d00-93a1-4b22-8f64-000000001196");
 
 /// Embedded underwater ripple shader source (WESL).
-pub const UNDERWATER_RIPPLE_SHADER_SOURCE: &str =
+const UNDERWATER_RIPPLE_SHADER_SOURCE: &str =
     include_str!("../../../assets/shaders/underwater_ripple.wgsl");
 
 /// Steady-state peak UV-space refraction amplitude at `r_waterQuality 2` (`Ultra`). Center reticle
 /// is attenuated to 28% so aiming underwater stays sharp while periphery visibly refracts.
-pub const UNDERWATER_RIPPLE_MAX_STRENGTH: f32 = 0.0065;
+const UNDERWATER_RIPPLE_MAX_STRENGTH: f32 = 0.0065;
 
 /// Extra transient refraction amplitude added right on plunging into liquid (decays over ~0.7 s).
-pub const UNDERWATER_ENTRY_SURGE_STRENGTH: f32 = 0.0065;
+const UNDERWATER_ENTRY_SURGE_STRENGTH: f32 = 0.0065;
 
 /// Wetness cutoff below which post-surfacing lens droplets finish and the pass detaches.
-pub const UNDERWATER_WETNESS_EPSILON: f32 = 0.015;
+const UNDERWATER_WETNESS_EPSILON: f32 = 0.015;
 
 /// Camera component driving the underwater post-process pass (also its 64-byte GPU uniform).
 #[derive(Component, Clone, Copy, Debug, PartialEq, Reflect, ShaderType, ExtractComponent)]
@@ -82,7 +82,7 @@ pub struct UnderwaterLensRipple {
 
 impl UnderwaterLensRipple {
     /// Zero-effect passthrough payload used while warming the render pipeline behind the loading
-    /// screen (`#348`).
+    /// screen.
     #[must_use]
     pub const fn warmup_noop() -> Self {
         Self {
@@ -91,48 +91,6 @@ impl UnderwaterLensRipple {
             params1: Vec4::ZERO,
             sun_screen: Vec4::ZERO,
         }
-    }
-
-    /// UV-space refraction amplitude.
-    #[must_use]
-    pub fn strength(&self) -> f32 {
-        self.params0.x
-    }
-
-    /// Shader animation clock (seconds).
-    #[must_use]
-    pub fn time(&self) -> f32 {
-        self.params0.y
-    }
-
-    /// Caustic shimmer strength.
-    #[must_use]
-    pub fn caustic(&self) -> f32 {
-        self.params0.z
-    }
-
-    /// Submersion blend (`0..=1`).
-    #[must_use]
-    pub fn submerge(&self) -> f32 {
-        self.params0.w
-    }
-
-    /// Post-surfacing lens droplet wetness (`0..=1`).
-    #[must_use]
-    pub fn wetness(&self) -> f32 {
-        self.params1.z
-    }
-
-    /// Normalized submersion depth (`0..=1`).
-    #[must_use]
-    pub fn depth(&self) -> f32 {
-        self.params1.w
-    }
-
-    /// Volumetric crepuscular sun-shaft intensity (`0..=1`).
-    #[must_use]
-    pub fn shaft_intensity(&self) -> f32 {
-        self.sun_screen.z
     }
 }
 
@@ -208,7 +166,7 @@ impl UnderwaterTransitionState {
 /// Computes the screen-space sun/surface light-shaft origin UV and intensity from the current
 /// camera orientation and map sun direction.
 #[must_use]
-pub fn compute_underwater_shaft_screen(
+fn compute_underwater_shaft_screen(
     camera_transform: Option<&Transform>,
     sun_dir_bevy: Option<Vec3>,
     medium: SubmersionMedium,
@@ -336,25 +294,7 @@ fn build_underwater_ripple(
     })
 }
 
-/// Resolves the steady-state underwater post-process uniform for `fog` (`None` = no pass).
-#[must_use]
-pub fn underwater_ripple_for(
-    config: &VisualLabConfig,
-    settings: &RenderSettings,
-    map_name: Option<&str>,
-    fog: &GlobalFogState,
-    time: f32,
-) -> Option<UnderwaterLensRipple> {
-    if !fog.underwater {
-        return None;
-    }
-    let eff = config.effective(settings.preset, map_name);
-    let medium = fog.active_medium();
-    let (sun_uv, shaft) = compute_underwater_shaft_screen(None, None, medium);
-    build_underwater_ripple(eff, settings, fog, time, 1.0, 0.0, 0.0, 0.25, sun_uv, shaft)
-}
-
-/// Attaches / updates / removes [`UnderwaterLensRipple`] on the main camera (`#196`).
+/// Attaches / updates / removes [`UnderwaterLensRipple`] on the main camera.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn sync_underwater_lens_ripple_system(
     mut commands: Commands,
@@ -465,7 +405,7 @@ pub fn sync_underwater_lens_ripple_system(
     }
 }
 
-/// Registers the underwater lens ripple post-process (`#196`).
+/// Registers the underwater lens ripple post-process.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct UnderwaterLensRipplePlugin;
 
@@ -658,6 +598,28 @@ mod tests {
     use super::*;
     use crate::render::fog::{FogMode, FogSpec};
     use crate::render::presets::VisualPreset;
+
+    impl UnderwaterLensRipple {
+        fn strength(&self) -> f32 {
+            self.params0.x
+        }
+
+        fn caustic(&self) -> f32 {
+            self.params0.z
+        }
+
+        fn submerge(&self) -> f32 {
+            self.params0.w
+        }
+
+        fn wetness(&self) -> f32 {
+            self.params1.z
+        }
+
+        fn shaft_intensity(&self) -> f32 {
+            self.sun_screen.z
+        }
+    }
 
     fn ripple_app() -> (App, Entity) {
         let mut app = App::new();

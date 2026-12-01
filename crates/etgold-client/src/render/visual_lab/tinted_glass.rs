@@ -1,4 +1,4 @@
-//! Visual Lab tinted alpha / stained-glass sun light projections (`#314`).
+//! Visual Lab tinted alpha / stained-glass sun light projections.
 //!
 //! Because standard raster Cascaded Shadow Maps store depth only (no RGB transmittance), this
 //! module identifies sunlit translucent colored/stained glass BSP surfaces at map load — filtering
@@ -32,25 +32,25 @@ use crate::render::lighting::MapEntity;
 use crate::render::material::{map_alpha_mode, primary_diffuse_stage};
 use crate::render::presets::RenderSettings;
 
-/// Hard cap on projected stained-glass light cookies spawned per map (`#314`).
+/// Hard cap on projected stained-glass light cookies spawned per map.
 pub const MAX_TINTED_GLASS_COOKIES: usize = 32;
 
 /// Maximum ray projection distance (Quake units) from a sunlit tinted-glass window to an interior
 /// receiving floor or wall.
-pub const TINTED_GLASS_MAX_PROJECTION_DIST: f32 = 768.0;
+const TINTED_GLASS_MAX_PROJECTION_DIST: f32 = 768.0;
 
 /// Minimum sRGB chroma saturation `max(r,g,b) - min(r,g,b)` required to classify a translucent
 /// glass shader as colored/stained (excludes neutral/clear/grey panes).
-pub const TINTED_GLASS_MIN_CHROMA: f32 = 0.14;
+const TINTED_GLASS_MIN_CHROMA: f32 = 0.14;
 
 /// Maximum average alpha for non-blend-stage glass textures to count as translucent.
-pub const TINTED_GLASS_MAX_AVG_ALPHA: f32 = 0.96;
+const TINTED_GLASS_MAX_AVG_ALPHA: f32 = 0.96;
 
 /// Normal offset (Quake units) lifting each light-cookie quad off the receiving brush face to
 /// prevent Z-fighting.
-pub const TINTED_GLASS_SURFACE_OFFSET: f32 = 0.35;
+const TINTED_GLASS_SURFACE_OFFSET: f32 = 0.35;
 
-/// One precomputed interior stained-glass sunlight projection spec extracted at map load (`#314`).
+/// One precomputed interior stained-glass sunlight projection spec extracted at map load.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TintedGlassProjectionSpec {
     /// Receiving floor/wall impact point in Bevy Y-up world space (before normal offset).
@@ -73,7 +73,7 @@ pub struct TintedGlassProjectionSpec {
     pub priority_area: f32,
 }
 
-/// Per-map stained-glass projection specs extracted at map load (`#314`).
+/// Per-map stained-glass projection specs extracted at map load.
 #[derive(Resource, Debug, Clone, Default)]
 pub struct TintedGlassProjections {
     /// Capped, priority-sorted stained-glass projection specs (`<= MAX_TINTED_GLASS_COOKIES`).
@@ -82,7 +82,7 @@ pub struct TintedGlassProjections {
     pub surface_count: usize,
 }
 
-/// Marker component for spawned stained-glass light-cookie quad entities (`#314`).
+/// Marker component for spawned stained-glass light-cookie quad entities.
 #[derive(Component, Debug, Clone, Copy, Default)]
 pub struct TintedGlassCookieEntity;
 
@@ -184,7 +184,7 @@ pub fn evaluate_tinted_glass_color(
 
 /// Extracts sunlit stained-glass interior projection specs from `bsp` and `clip` given a map of
 /// `shader_idx -> (linear_tint, chroma)` and the map's `q3map_sun` direction (Z-up, pointing
-/// toward the sun) and linear sun colour (`#314`).
+/// toward the sun) and linear sun colour.
 #[must_use]
 pub fn extract_tinted_glass_projections(
     bsp: &BspMap,
@@ -444,7 +444,7 @@ fn build_tinted_glass_cookie_image() -> Image {
 
 /// Builds a single world-space merged [`Mesh`] containing all stained-glass light-cookie quads
 /// (capped at [`MAX_TINTED_GLASS_COOKIES`]), baking each cookie's linear RGBA tint & opacity into
-/// `Mesh::ATTRIBUTE_COLOR` so all cookies render with one shared `StandardMaterial` (`#370`).
+/// `Mesh::ATTRIBUTE_COLOR` so all cookies render with one shared `StandardMaterial`.
 ///
 /// Returns `Some((mesh, baked_count, merged_clusters))` when at least one valid cookie quad is
 /// built. `merged_clusters` is empty if any cookie is unclustered so it is never wrongly culled.
@@ -486,7 +486,7 @@ fn build_merged_cookie_mesh(
         let normal = spec.hit_normal_bevy.to_array();
         // `StandardMaterial` multiplies `base_color * vertex_color * base_color_texture` in linear
         // RGBA; with `base_color: Color::WHITE` and `unlit: true`, vertex color matches per-cookie
-        // `base_color` identically under `AlphaMode::Add` (#370).
+        // `base_color` identically under `AlphaMode::Add`.
         let color = [
             spec.tint_linear.x,
             spec.tint_linear.y,
@@ -537,7 +537,7 @@ fn build_merged_cookie_mesh(
 }
 
 /// Cached shared soft-edge cookie texture & single [`StandardMaterial`] for
-/// [`update_tinted_glass_shadows_system`] (`#370`).
+/// [`update_tinted_glass_shadows_system`].
 #[derive(Default)]
 pub struct TintedGlassRenderCache {
     cookie_tex: Option<Handle<Image>>,
@@ -545,7 +545,7 @@ pub struct TintedGlassRenderCache {
 }
 
 /// Spawns or despawns stained-glass projected light-cookie quads live when
-/// `r_expTintedGlassShadows` is toggled (`#314`, `#370`). Cleanly despawns all cookies when
+/// `r_expTintedGlassShadows` is toggled. Cleanly despawns all cookies when
 /// disabled, `r_shadowQuality 0`, no sun, no tinted glass, or `VisualPreset::Classic`.
 #[allow(clippy::too_many_arguments)]
 pub fn update_tinted_glass_shadows_system(
@@ -942,7 +942,7 @@ mod tests {
         );
 
         // Enable r_expTintedGlassShadows: merges all 3 cookies into 1 vertex-colored mesh entity
-        // sharing 1 StandardMaterial (#370), while preserving the projected cookie count.
+        // sharing 1 StandardMaterial, while preserving the projected cookie count.
         {
             let mut cfg = app.world_mut().resource_mut::<VisualLabConfig>();
             cfg.enabled = true;

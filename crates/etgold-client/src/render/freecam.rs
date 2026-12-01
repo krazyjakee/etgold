@@ -101,7 +101,7 @@ pub fn spawn_freecam_camera(
     apply_preset_to_camera(&mut entity_commands, &profile);
     // Reserve the grading slot up front (neutral until `apply_render_settings_system` writes
     // the live `r_gamma` / `r_intensity` grading on the camera's first frame) so that first
-    // write is an in-place replace instead of an archetype move (#218).
+    // write is an in-place replace instead of an archetype move.
     //
     // `NoIndirectDrawing` keeps GPU mesh preprocessing without Bevy 0.20's per-frame GPU
     // bin-unpacking / indirect-parameter bind-group churn (which costs several ms/frame on
@@ -137,7 +137,7 @@ pub fn launch_view_transform(pos_et: glam::Vec3, look_et: Option<glam::Vec3>) ->
 /// strictly inside [`UiScreen::InGame`], disconnected from any server, with no modal/console/Esc
 /// menu capturing input, and gameplay input capture active (when [`InputState`] is present).
 #[must_use]
-pub fn freecam_input_active(
+fn freecam_input_active(
     screen: Option<UiScreen>,
     connected: bool,
     overlays_captured: bool,

@@ -1,4 +1,4 @@
-//! Flares and coronas (#66): BSP flare surfaces (`MST_FLARE`, `r_flares`) and client-side
+//! Flares and coronas: BSP flare surfaces (`MST_FLARE`, `r_flares`) and client-side
 //! `corona` entities (`SP_corona`, `cg_coronas`, `cg_coronafardist`) drawn as additive,
 //! screen-size-constant billboards with ET's occlusion-trace fade (`RB_TestFlare`,
 //! `r_flareFade`, `r_flareSize`).
@@ -13,18 +13,21 @@ use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerD
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::prelude::*;
 use bevy::render::render_resource::TextureFormat;
-use etgold_bsp::{BspEntity, BspMap, FaceType};
-use etgold_models::angles_to_axis;
 use etgold_physics::{ClipMap, MASK_SOLID};
 
-use super::bsp_loader::{LoadedMapAssets, MapVfsResource, PvsCluster, TextureCache};
+use super::bsp_loader::{LoadedMapAssets, PvsCluster};
 use super::coords::{bevy_to_et_pos, et_to_bevy_pos};
 use super::fog::MapCollision;
-use super::gamemodels::extract_misc_gamemodels;
 use super::image_quality::RenderCvarState;
 use super::lighting::MapEntity;
 use super::sky::SkyPortalCamera;
 use crate::vfx::smoke::{ActiveSmokePlume, smoke_occludes_sightline};
+
+mod sources;
+#[cfg(test)]
+mod tests;
+
+use sources::{corona_fixture_anchor, extract_fixture_bounds, extract_flare_sources};
 
 /// Stock flare image (`flareShader` in `_unsorted.shader`).
 pub const FLARE_TEXTURE: &str = "gfx/misc/flare5";
@@ -54,186 +57,6 @@ pub struct FlareSource {
     pub kind: FlareKind,
 }
 
-/// ET `SP_corona` colour: `_color` / `color` keys, transmitted as 8-bit channels (values above
-/// 1.0 wrap); white when neither key is present.
-#[must_use]
-pub fn corona_color(ent: &BspEntity) -> Vec3 {
-    let Some(c) = ent.get_vec3("_color").or_else(|| ent.get_vec3("color")) else {
-        return Vec3::ONE;
-    };
-    let wrap = |v: f32| (((v * 255.0) as i32) & 0xFF) as f32 / 255.0;
-    Vec3::new(wrap(c.x), wrap(c.y), wrap(c.z))
-}
-
-/// Extracts client-side coronas (`SP_corona`: entities with a `targetname`, `scriptname` or
-/// `spawnflags` are server-side and skipped) and BSP flare surfaces.
-#[must_use]
-pub fn extract_flare_sources(bsp: &BspMap) -> Vec<FlareSource> {
-    let mut out = Vec::new();
-    for ent in &bsp.entities {
-        if !ent
-            .classname()
-            .is_some_and(|c| c.eq_ignore_ascii_case("corona"))
-        {
-            continue;
-        }
-        if ent.get("targetname").is_some()
-            || ent.get("scriptname").is_some()
-            || ent.get("spawnflags").is_some()
-        {
-            continue;
-        }
-        let origin = ent.origin().unwrap_or(Vec3::ZERO);
-        // `scale` is networked as a 10-bit integer of `scale * 255`.
-        let scale = ent.get_f32("scale").unwrap_or(1.0);
-        let scale = (((scale * 255.0) as i32) & 0x3FF) as f32 / 255.0;
-        out.push(FlareSource {
-            origin,
-            color: corona_color(ent),
-            scale,
-            kind: FlareKind::Corona,
-        });
-    }
-    for face in &bsp.faces {
-        if face.face_type != FaceType::Flare {
-            continue;
-        }
-        // ET `ParseFlare`: origin = lightmapOrigin, colour = lightmapVecs[0], normal = [2].
-        out.push(FlareSource {
-            origin: face.lightmap_origin,
-            color: face.lightmap_vecs[0].clamp(Vec3::ZERO, Vec3::ONE),
-            scale: 1.0,
-            kind: FlareKind::Surface {
-                normal: face.lightmap_vecs[2].normalize_or_zero(),
-            },
-        });
-    }
-    out
-}
-
-/// A corona within this distance (ET units) of a light fixture model's bounds belongs to it.
-pub const CORONA_FIXTURE_REACH: f32 = 6.0;
-
-/// Maximum distance (ET units) a corona is moved to reach its fixture's vertical axis.
-pub const CORONA_FIXTURE_MAX_SHIFT: f32 = 16.0;
-
-/// Largest horizontal half extent (ET units) of a model that still counts as a light fixture:
-/// lanterns, sconces and lamp heads qualify, vehicles and furniture do not.
-pub const CORONA_FIXTURE_MAX_HALF_EXTENT: f32 = 20.0;
-
-/// World-space (ET Z-up) axis-aligned bounds of a small static model a corona may belong to.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct FixtureBounds {
-    /// Minimum corner.
-    pub mins: Vec3,
-    /// Maximum corner.
-    pub maxs: Vec3,
-}
-
-/// World bounds of a model placed at `origin` with ET `angles` (degrees) and `scale` whose local
-/// bounds are `mins..maxs`. `None` for degenerate / non-finite placements and for models too
-/// wide to be a light fixture ([`CORONA_FIXTURE_MAX_HALF_EXTENT`]).
-#[must_use]
-pub fn fixture_world_bounds(
-    origin: Vec3,
-    angles: Vec3,
-    scale: Vec3,
-    mins: Vec3,
-    maxs: Vec3,
-) -> Option<FixtureBounds> {
-    if !(origin.is_finite()
-        && angles.is_finite()
-        && scale.is_finite()
-        && mins.is_finite()
-        && maxs.is_finite())
-    {
-        return None;
-    }
-    let axis = angles_to_axis(angles);
-    let mut lo = Vec3::splat(f32::INFINITY);
-    let mut hi = Vec3::splat(f32::NEG_INFINITY);
-    for i in 0..8 {
-        let corner = Vec3::new(
-            if i & 1 == 0 { mins.x } else { maxs.x },
-            if i & 2 == 0 { mins.y } else { maxs.y },
-            if i & 4 == 0 { mins.z } else { maxs.z },
-        );
-        let world = origin + axis * (corner * scale);
-        lo = lo.min(world);
-        hi = hi.max(world);
-    }
-    let half = (hi - lo) * 0.5;
-    if !(lo.is_finite() && hi.is_finite())
-        || half.x.max(half.y) > CORONA_FIXTURE_MAX_HALF_EXTENT
-        || half.max_element() < 0.5
-    {
-        return None;
-    }
-    Some(FixtureBounds { mins: lo, maxs: hi })
-}
-
-/// Light fixture candidates of a map: every small client-side `misc_gamemodel` whose model
-/// bounds are known (`models` is keyed by lowercase VFS path).
-#[must_use]
-pub fn extract_fixture_bounds(
-    bsp: &BspMap,
-    models: &HashMap<String, Arc<etgold_models::Md3LodSet>>,
-) -> Vec<FixtureBounds> {
-    if models.is_empty() {
-        return Vec::new();
-    }
-    extract_misc_gamemodels(bsp)
-        .iter()
-        .filter_map(|spawn| {
-            let set = models.get(&spawn.model.to_ascii_lowercase())?;
-            let frame = set.lods.first()?.frames.first()?;
-            fixture_world_bounds(
-                spawn.origin,
-                spawn.angles,
-                spawn.scale,
-                frame.mins,
-                frame.maxs,
-            )
-        })
-        .collect()
-}
-
-/// Emitter position (ET Z-up) of the light fixture a corona at `origin` belongs to.
-///
-/// Mappers place `corona` entities a few units in front of their lamp model (stock Gold Rush:
-/// 6 units beside every lantern) because ET's screen-space flare is far larger than the fixture
-/// and hides the offset. A fixture-sized glow drawn at the raw origin floats beside the lamp, so
-/// the corona is moved horizontally onto the vertical axis of the nearest fixture within
-/// [`CORONA_FIXTURE_REACH`], keeping the mapper's height. `None` when no fixture is close enough
-/// (free-standing coronas and brush-built lamps keep their origin).
-#[must_use]
-pub fn corona_fixture_anchor(origin: Vec3, fixtures: &[FixtureBounds]) -> Option<Vec3> {
-    if !origin.is_finite() {
-        return None;
-    }
-    let mut best: Option<(f32, Vec3)> = None;
-    for fixture in fixtures {
-        let nearest = origin.clamp(fixture.mins, fixture.maxs);
-        if origin.distance_squared(nearest) > CORONA_FIXTURE_REACH * CORONA_FIXTURE_REACH {
-            continue;
-        }
-        let center = (fixture.mins + fixture.maxs) * 0.5;
-        let anchor = Vec3::new(
-            center.x,
-            center.y,
-            origin.z.clamp(fixture.mins.z, fixture.maxs.z),
-        );
-        let shift = anchor.distance_squared(origin);
-        if shift > CORONA_FIXTURE_MAX_SHIFT * CORONA_FIXTURE_MAX_SHIFT {
-            continue;
-        }
-        if best.is_none_or(|(d, _)| shift < d) {
-            best = Some((shift, anchor));
-        }
-    }
-    best.map(|(_, anchor)| anchor)
-}
-
 /// ET `RB_TestFlare` fade state.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct FlareFade {
@@ -244,15 +67,9 @@ pub struct FlareFade {
 }
 
 impl FlareFade {
-    /// Advances the fade by `dt` seconds: intensity ramps towards `1` while visible and
-    /// towards `0` while occluded at `rate` per second (`r_flareFade`).
-    pub fn step(&mut self, visible: bool, dt: f32, rate: f32) {
-        self.step_toward(if visible { 1.0 } else { 0.0 }, dt, rate);
-    }
-
     /// Advances the fade by `dt` seconds smoothly toward `target` (clamped to `[0, 1]`) at
     /// `rate` per second (`r_flareFade`).
-    pub fn step_toward(&mut self, target: f32, dt: f32, rate: f32) {
+    fn step_toward(&mut self, target: f32, dt: f32, rate: f32) {
         let target = target.clamp(0.0, 1.0);
         self.visible = target > 0.0;
         let delta = dt.max(0.0) * rate.max(0.0);
@@ -273,17 +90,9 @@ impl FlareFade {
 /// World-space half size of a flare billboard at view depth `depth` that reproduces ET's
 /// screen-space size `viewportWidth * (r_flareSize * scale / 640 + 8 / depth)`.
 #[must_use]
-pub fn flare_world_half_size(depth: f32, flare_size: f32, scale: f32, fov_x: f32) -> f32 {
+fn flare_world_half_size(depth: f32, flare_size: f32, scale: f32, fov_x: f32) -> f32 {
     let tan_half = (fov_x * 0.5).tan().max(1e-3);
     2.0 * tan_half * (flare_size * scale / 640.0 * depth.max(0.0) + 8.0)
-}
-
-/// Whether a flare at `to_flare` (from the eye, ET space) is inside the view cone of
-/// `forward` with horizontal FOV `fov_x` (ET `CG_Corona` "behind" test).
-#[must_use]
-pub fn flare_in_view_cone(to_flare: Vec3, forward: Vec3, fov_x: f32) -> bool {
-    let d = to_flare.normalize_or_zero();
-    d.dot(forward) > (fov_x * 0.5).cos()
 }
 
 /// Extra angular margin (radians, ~12°) past the screen diagonal over which a corona's wide
@@ -318,23 +127,9 @@ fn cone_weight_from_cos(dir: Vec3, fwd: Vec3, cos_inner: f32, cos_outer: f32) ->
     }
 }
 
-/// Smooth `[0, 1]` view-cone weight for a flare at `to_flare` (ET space) covering the full
-/// viewport diagonal (`fov_x`, `fov_y`) plus a soft outer feather margin so streetlamp glows
-/// never pop out at screen corners or grazing viewing angles.
-#[must_use]
-pub fn flare_view_cone_weight(to_flare: Vec3, forward: Vec3, fov_x: f32, fov_y: f32) -> f32 {
-    let dir = to_flare.normalize_or_zero();
-    let fwd = forward.normalize_or_zero();
-    if dir == Vec3::ZERO || fwd == Vec3::ZERO {
-        return 0.0;
-    }
-    let (cos_inner, cos_outer) = view_cone_cos_bounds(fov_x, fov_y);
-    cone_weight_from_cos(dir, fwd, cos_inner, cos_outer)
-}
-
 /// Smooth `[0, 1]` distance weight for a corona at `dist` against `cg_coronafardist`.
 #[must_use]
-pub fn corona_distance_weight(dist: f32, far_dist: f32) -> f32 {
+fn corona_distance_weight(dist: f32, far_dist: f32) -> f32 {
     if far_dist <= 0.0 || dist >= far_dist {
         return 0.0;
     }
@@ -349,7 +144,7 @@ pub fn corona_distance_weight(dist: f32, far_dist: f32) -> f32 {
 /// Multi-point clearance probe cluster around `source` (ET Z-up) so lamp hoods, posts, glass
 /// cages, and wall-mounted flare surfaces do not falsely self-occlude the bulb at viewing angles.
 #[must_use]
-pub fn flare_probe_points(eye: Vec3, source: FlareSource) -> [Vec3; 6] {
+fn flare_probe_points(eye: Vec3, source: FlareSource) -> [Vec3; 6] {
     let base = match source.kind {
         FlareKind::Surface { normal } => source.origin + normal.normalize_or_zero() * 3.0,
         FlareKind::Corona => source.origin,
@@ -376,7 +171,7 @@ pub fn flare_probe_points(eye: Vec3, source: FlareSource) -> [Vec3; 6] {
 /// clearance cluster. Unobstructed sources early-out on the first ray; lamp hoods/posts that
 /// graze only the center stay visible via the clearance probes, while real walls block all 6.
 #[must_use]
-pub fn flare_visibility_fraction(clip: &ClipMap, eye: Vec3, source: FlareSource) -> f32 {
+fn flare_visibility_fraction(clip: &ClipMap, eye: Vec3, source: FlareSource) -> f32 {
     let probes = flare_probe_points(eye, source);
     let is_clear = |target: Vec3| {
         let tr = clip.box_trace(eye, target, Vec3::ZERO, Vec3::ZERO, 0, MASK_SOLID);
@@ -408,7 +203,7 @@ pub struct FlareBillboard {
     pub material: Handle<StandardMaterial>,
     /// Intensity last written into the material.
     pub applied: f32,
-    /// Full-intensity material shared by every flare of the same colour (#218): steady-state
+    /// Full-intensity material shared by every flare of the same colour: steady-state
     /// flares draw with it so they batch instead of each binding its own material. `None`
     /// keeps the flare on [`Self::material`].
     pub shared: Option<Handle<StandardMaterial>>,
@@ -433,17 +228,17 @@ impl FlareFixtureAnchor {
     }
 }
 
-/// Marks a root [`FlareBillboard`] tracking a networked `ET_CORONA` entity (#286, #372):
+/// Marks a root [`FlareBillboard`] tracking a networked `ET_CORONA` entity:
 /// [`update_flares_system`] reads its origin (and `scale`) from the tracked entity's propagated
 /// [`GlobalTransform`] each frame and despawns the billboard once the tracked entity is gone,
 /// avoiding `TransformSystems::Propagate` double-transforming child coronas.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FlareFollowsParent(pub Entity);
 
-/// Quantized 5-bit RGB colour key used to share full-intensity flare/corona materials (#372).
+/// Quantized 5-bit RGB colour key used to share full-intensity flare/corona materials.
 #[inline]
 #[must_use]
-pub fn quantize_flare_color_key(color: Vec3) -> [u8; 3] {
+fn quantize_flare_color_key(color: Vec3) -> [u8; 3] {
     let q = |c: f32| ((c.clamp(0.0, 1.0) * 31.0).round() as u8).min(31);
     [q(color.x), q(color.y), q(color.z)]
 }
@@ -451,8 +246,8 @@ pub fn quantize_flare_color_key(color: Vec3) -> [u8; 3] {
 /// Maximum cached shared full-intensity flare materials per [`FlareMaterials`] cache before reset.
 const MAX_SHARED_FLARE_MATERIALS: usize = 64;
 
-/// Cache of shared full-intensity [`StandardMaterial`] handles keyed by quantized 5-bit RGB colour
-/// (#372), used by both static map flares and dynamic `ET_CORONA` billboards so steady-state flares
+/// Cache of shared full-intensity [`StandardMaterial`] handles keyed by quantized 5-bit RGB colour,
+/// used by both static map flares and dynamic `ET_CORONA` billboards so steady-state flares
 /// batch and never allocate per-entity materials upfront.
 #[derive(Debug, Default, Clone)]
 pub struct FlareMaterials {
@@ -461,7 +256,7 @@ pub struct FlareMaterials {
 
 impl FlareMaterials {
     /// Returns (or creates) the shared full-intensity material for `color` using `texture`.
-    pub fn shared_full_intensity(
+    fn shared_full_intensity(
         &mut self,
         color: Vec3,
         texture: &Handle<Image>,
@@ -483,22 +278,10 @@ impl FlareMaterials {
     pub fn clear(&mut self) {
         self.shared.clear();
     }
-
-    /// Number of cached shared materials.
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.shared.len()
-    }
-
-    /// Returns `true` when no shared materials are cached.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.shared.is_empty()
-    }
 }
 
 /// Components of a root dynamic corona billboard of `color` (`CG_Corona`, [`FlareFollowsParent`])
-/// tracking `parent` without `ChildOf` (#372). `quad` is a 2×2 rectangle mesh, `texture` the flare
+/// tracking `parent` without `ChildOf`. `quad` is a 2×2 rectangle mesh, `texture` the flare
 /// image, and `cache` shares full-intensity materials by quantized colour.
 pub fn corona_billboard_bundle(
     parent: Entity,
@@ -520,7 +303,7 @@ pub fn corona_billboard_bundle(
                 kind: FlareKind::Corona,
             },
             fade: FlareFade::default(),
-            // Private fading material is allocated lazily while `0 < intensity < 1` (#372).
+            // Private fading material is allocated lazily while `0 < intensity < 1`.
             material: Handle::default(),
             applied: 0.0,
             shared: Some(shared.clone()),
@@ -531,7 +314,7 @@ pub fn corona_billboard_bundle(
         MeshMaterial3d(shared),
         Transform::IDENTITY,
         Visibility::Hidden,
-        // Billboards face and size for the main camera only; keep them off multiview PIPs (#357).
+        // Billboards face and size for the main camera only; keep them off multiview PIPs.
         RenderLayers::layer(0),
         NotShadowCaster,
         NotShadowReceiver,
@@ -544,11 +327,11 @@ const FLARE_FULL_INTENSITY: f32 = 1.0 - 1e-3;
 
 /// Linear radiance multiplier for the corona's warm incandescent core; kept compact so
 /// `unlit: true` additive billboards read as crisp bulbs without flooding dark night plaster
-/// into wide hazy glare discs or heavy bloom (e.g. `goldrush`, #4).
+/// into wide hazy glare discs or heavy bloom (e.g. `goldrush`).
 const CORONA_HDR_GAIN: f32 = 0.36;
 
 /// Quad scale factor relative to [`flare_world_half_size`]: tightly hugs the lamp fixture so
-/// `scale 2` streetlamp / sconce coronas never wash over adjacent stonework (#4).
+/// `scale 2` streetlamp / sconce coronas never wash over adjacent stonework.
 const CORONA_HALO_EXPANSION: f32 = 0.52;
 
 /// Pull toward the eye (ET units) so the glow of a corona without a fixture model clears the
@@ -566,7 +349,7 @@ const CORONA_MAX_WORLD_HALF_PER_SCALE: f32 = 28.0;
 /// ([`flare_world_half_size`]) tightened by [`CORONA_HALO_EXPANSION`] and capped in world space
 /// ([`CORONA_MAX_WORLD_HALF_PER_SCALE`]).
 #[must_use]
-pub fn flare_billboard_half_size(depth: f32, flare_size: f32, scale: f32, fov_x: f32) -> f32 {
+fn flare_billboard_half_size(depth: f32, flare_size: f32, scale: f32, fov_x: f32) -> f32 {
     let screen = flare_world_half_size(depth, flare_size, scale, fov_x) * CORONA_HALO_EXPANSION;
     let cap = CORONA_MAX_WORLD_HALF_PER_SCALE * scale.clamp(0.25, 4.0);
     screen.min(cap)
@@ -590,7 +373,7 @@ pub fn set_corona_night_multiplier(multiplier: f32) {
 
 /// Current night corona HDR multiplier.
 #[must_use]
-pub fn corona_night_multiplier() -> f32 {
+fn corona_night_multiplier() -> f32 {
     f32::from_bits(CORONA_NIGHT_MULTIPLIER_BITS.load(Ordering::Relaxed))
 }
 
@@ -653,9 +436,9 @@ fn flare_material(color: Vec3, intensity: f32, texture: &Handle<Image>) -> Stand
 /// Physically-inspired layered radial halo profile in linear radiance `[0, 1]` at normalized
 /// quad coordinates `(dx, dy)` in `[-1, 1]`: crisp incandescent Gaussian core + tight inner
 /// optical glow + steep exponential atmospheric falloff + subtle diffraction glint, windowed
-/// smoothly to exact zero at `r = 1.0` so dark night walls never pick up a hazy outer disc (#4).
+/// smoothly to exact zero at `r = 1.0` so dark night walls never pick up a hazy outer disc.
 #[must_use]
-pub fn corona_halo_radiance(dx: f32, dy: f32) -> f32 {
+fn corona_halo_radiance(dx: f32, dy: f32) -> f32 {
     let r = (dx * dx + dy * dy).sqrt();
     if r >= 1.0 {
         return 0.0;
@@ -715,15 +498,12 @@ fn simulated_corona_image() -> Image {
 }
 
 /// Spawns flare billboards when a new BSP is loaded.
-#[allow(clippy::too_many_arguments)]
 pub fn spawn_map_flares_system(
     mut commands: Commands,
     loaded_map: Res<LoadedMapAssets>,
-    _vfs_res: Option<Res<MapVfsResource>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    _texture_cache: ResMut<TextureCache>,
     mut last_bsp: Local<Option<usize>>,
 ) {
     if !loaded_map.is_changed() {
@@ -762,7 +542,7 @@ pub fn spawn_map_flares_system(
             FlareBillboard {
                 source: *source,
                 fade: FlareFade::default(),
-                // Private fading material is allocated lazily while `0 < intensity < 1` (#372).
+                // Private fading material is allocated lazily while `0 < intensity < 1`.
                 material: Handle::default(),
                 applied: 0.0,
                 shared: Some(shared_material.clone()),
@@ -772,7 +552,7 @@ pub fn spawn_map_flares_system(
             MeshMaterial3d(shared_material),
             Transform::from_translation(et_to_bevy_pos(source.origin)),
             Visibility::Hidden,
-            // Billboards face and size for the main camera only; keep them off PIPs (#357).
+            // Billboards face and size for the main camera only; keep them off PIPs.
             RenderLayers::layer(0),
             NotShadowCaster,
             NotShadowReceiver,
@@ -787,7 +567,7 @@ pub fn spawn_map_flares_system(
 
 /// Releases a flare's temporary private fading material once it returns to hidden or steady-state
 /// full intensity, pointing `MeshMaterial3d` back at `flare.shared` without tripping change
-/// detection when no private material is held (#372).
+/// detection when no private material is held.
 fn release_private_fade_material(
     flare: &mut Mut<'_, FlareBillboard>,
     mesh_material: Option<&mut Mut<'_, MeshMaterial3d<StandardMaterial>>>,
@@ -812,10 +592,10 @@ fn release_private_fade_material(
 
 /// Per-frame occlusion test, fade and billboard placement of flares.
 ///
-/// `PostUpdate`, after `TransformSystems::Propagate` and before visibility propagation (#214):
+/// `PostUpdate`, after `TransformSystems::Propagate` and before visibility propagation:
 /// reads the propagated main-camera pose of this frame.
 ///
-/// Steady state writes nothing (#218): fade / trace cache, visibility, transforms and material
+/// Steady state writes nothing: fade / trace cache, visibility, transforms and material
 /// handles are only written when they change, back-facing flare surfaces (which draw nothing)
 /// skip the occlusion trace, a stationary eye reuses the last trace, and fully faded-in flares
 /// share one material per colour instead of mutating their own.
@@ -857,14 +637,14 @@ pub fn update_flares_system(
     if flares.is_empty() {
         return;
     }
-    // Night corona gain (#night lighting): every material drawn this frame is re-tinted once
+    // Night corona gain: every material drawn this frame is re-tinted once
     // whenever the global multiplier differs from the one it was built with.
     let gain_bits = corona_night_multiplier().to_bits();
     if material_gain.len() > 4096 {
         material_gain.clear();
     }
     let Some((cam, projection)) = cameras.iter().next() else {
-        // Still reap orphaned dynamic coronas even while no main camera is active (#372).
+        // Still reap orphaned dynamic coronas even while no main camera is active.
         for (entity, _, _, _, _, _, _, follows, _) in &flares {
             if let Some(follows) = follows
                 && parents.get(follows.0).is_err()
@@ -903,8 +683,8 @@ pub fn update_flares_system(
         anchor,
     ) in &mut flares
     {
-        // Dynamic coronas are root entities tracking their `LiveEntity` via `FlareFollowsParent`
-        // (#372); despawn as soon as the tracked parent disappears, even when `cg_coronas 0`.
+        // Dynamic coronas are root entities tracking their `LiveEntity` via `FlareFollowsParent`;
+        // despawn as soon as the tracked parent disappears, even when `cg_coronas 0`.
         if let Some(follows) = follows {
             let Ok(parent_tf) = parents.get(follows.0) else {
                 commands.entity(entity).despawn();
@@ -1028,8 +808,8 @@ pub fn update_flares_system(
             }
             shared
         } else {
-            // Lazily allocate a private fading `StandardMaterial` while `0 < intensity < 1`
-            // (#372), and quantize updates to ~32 steps (3.1% delta) so smooth fades don't
+            // Lazily allocate a private fading `StandardMaterial` while `0 < intensity < 1`,
+            // and quantize updates to ~32 steps (3.1% delta) so smooth fades don't
             // mutate and re-upload `Assets<StandardMaterial>` every single frame.
             if flare.material != Handle::default() && materials.contains(&flare.material) {
                 if (intensity - flare.applied).abs() > 0.03 {
@@ -1099,692 +879,10 @@ pub fn update_flares_system(
             scale: Vec3::splat(half),
         };
         transform.set_if_neq(billboard);
-        // Runs after transform propagation (#214): flares are root entities, so mirror the
+        // Runs after transform propagation: flares are root entities, so mirror the
         // billboard into its `GlobalTransform` for this frame's culling and draw.
         if let Some(mut global) = global {
             global.set_if_neq(GlobalTransform::from(billboard));
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn flare_fades_out_when_occluded_and_back_in() {
-        let mut fade = FlareFade::default();
-        // r_flareFade 7: fully visible after 1/7 s.
-        for _ in 0..10 {
-            fade.step(true, 1.0 / 60.0, 7.0);
-        }
-        assert!(fade.visible);
-        assert!((fade.intensity - 1.0).abs() < 1e-6);
-
-        // Acceptance (#66): corona sprites fade out when occluded (not pop).
-        fade.step(false, 1.0 / 60.0, 7.0);
-        assert!(fade.intensity > 0.8 && fade.intensity < 1.0);
-        for _ in 0..9 {
-            fade.step(false, 1.0 / 60.0, 7.0);
-        }
-        assert_eq!(fade.intensity, 0.0);
-        assert!(!fade.visible);
-
-        fade.step(true, 0.05, 7.0);
-        assert!((fade.intensity - 0.35).abs() < 1e-5);
-        fade.reset();
-        assert_eq!(fade, FlareFade::default());
-    }
-
-    #[test]
-    fn flare_size_is_screen_constant_and_cone_test_matches_cg_corona() {
-        let fov = 90.0_f32.to_radians();
-        let near = flare_world_half_size(100.0, 40.0, 1.0, fov);
-        let far = flare_world_half_size(1000.0, 40.0, 1.0, fov);
-        // Linear in depth (constant screen size) plus ET's 8 px / depth term.
-        assert!((near - 2.0 * (6.25 + 8.0)).abs() < 1e-3);
-        assert!((far - 2.0 * (62.5 + 8.0)).abs() < 1e-2);
-
-        assert!(flare_in_view_cone(
-            Vec3::new(100.0, 10.0, 0.0),
-            Vec3::X,
-            fov
-        ));
-        assert!(!flare_in_view_cone(
-            Vec3::new(-100.0, 0.0, 0.0),
-            Vec3::X,
-            fov
-        ));
-        assert!(!flare_in_view_cone(
-            Vec3::new(10.0, 100.0, 0.0),
-            Vec3::X,
-            fov
-        ));
-    }
-
-    #[test]
-    fn corona_anchors_onto_its_lamp_fixture_not_the_bracket() {
-        // Stock Gold Rush wall lantern: `bel_lamp_2k_gm` (modelscale 0.5) hanging from a
-        // `bel_lamp_arm_gm` bracket (yaw 90), with the corona 6 units in front of the lantern.
-        let origin = Vec3::new(100.0, 200.0, 300.0);
-        let lamp = fixture_world_bounds(
-            origin,
-            Vec3::ZERO,
-            Vec3::splat(0.5),
-            Vec3::new(-9.1, -9.4, 0.1),
-            Vec3::new(9.3, 9.3, 34.8),
-        )
-        .expect("lantern is a fixture");
-        let arm = fixture_world_bounds(
-            origin,
-            Vec3::new(0.0, 90.0, 0.0),
-            Vec3::ONE,
-            Vec3::new(-1.5, -2.9, -3.1),
-            Vec3::new(1.4, 26.1, 13.4),
-        )
-        .expect("bracket is small enough to be a candidate");
-        let corona = origin + Vec3::new(6.0, 0.0, 7.0);
-        let anchor = corona_fixture_anchor(corona, &[arm, lamp]).expect("anchored");
-        // Moved onto the lantern's vertical axis, keeping the mapper's height.
-        assert!((anchor - (origin + Vec3::new(0.0, 0.0, 7.0))).length() < 0.2);
-        // The bracket alone never drags the glow along the arm.
-        assert_eq!(corona_fixture_anchor(corona, &[arm]), None);
-
-        // Coronas away from any fixture keep their origin, and big props are not fixtures.
-        assert_eq!(
-            corona_fixture_anchor(origin + Vec3::new(40.0, 0.0, 7.0), &[arm, lamp]),
-            None
-        );
-        assert_eq!(
-            fixture_world_bounds(
-                origin,
-                Vec3::ZERO,
-                Vec3::ONE,
-                Vec3::splat(-64.0),
-                Vec3::splat(64.0)
-            ),
-            None
-        );
-        assert_eq!(
-            fixture_world_bounds(
-                Vec3::splat(f32::NAN),
-                Vec3::ZERO,
-                Vec3::ONE,
-                Vec3::splat(-4.0),
-                Vec3::splat(4.0)
-            ),
-            None
-        );
-    }
-
-    #[test]
-    fn billboard_size_is_screen_constant_up_close_and_world_capped_far_away() {
-        let fov = 90.0_f32.to_radians();
-        let near = flare_billboard_half_size(100.0, 40.0, 2.0, fov);
-        let screen = flare_world_half_size(100.0, 40.0, 2.0, fov) * CORONA_HALO_EXPANSION;
-        assert!((near - screen).abs() < 1e-4);
-        // Far lamps stop growing in world space, so their glow shrinks with perspective.
-        let far = flare_billboard_half_size(2000.0, 40.0, 2.0, fov);
-        assert!((far - 2.0 * CORONA_MAX_WORLD_HALF_PER_SCALE).abs() < 1e-4);
-        assert_eq!(far, flare_billboard_half_size(4000.0, 40.0, 2.0, fov));
-    }
-
-    #[test]
-    fn flare_colours_are_decoded_from_display_space() {
-        assert!((flare_linear_color(Vec3::ONE) - Vec3::ONE).length() < 1e-4);
-        assert_eq!(flare_linear_color(Vec3::ZERO), Vec3::ZERO);
-        // Gold Rush lamp amber stays warm instead of washing out to near-white.
-        let amber = flare_linear_color(Vec3::new(1.0, 0.858_824, 0.713_726));
-        assert!(
-            (amber - Vec3::new(1.0, 0.708, 0.468)).length() < 0.01,
-            "{amber}"
-        );
-        assert_eq!(flare_linear_color(Vec3::splat(f32::NAN)), Vec3::ZERO);
-    }
-
-    #[test]
-    fn coronas_and_flare_surfaces_are_extracted() {
-        let ents = etgold_bsp::parse_entities(
-            "{\n\"classname\" \"corona\"\n\"origin\" \"10 20 30\"\n\"_color\" \"1 0.5 0\"\n\"scale\" \"2\"\n}\n\
-             {\n\"classname\" \"corona\"\n\"origin\" \"0 0 0\"\n\"targetname\" \"lamp\"\n}\n\
-             {\n\"classname\" \"corona\"\n\"origin\" \"5 5 5\"\n}\n",
-        )
-        .expect("entities");
-        let colors: Vec<Vec3> = ents.iter().map(corona_color).collect();
-        assert!((colors[0] - Vec3::new(1.0, 128.0 / 255.0, 0.0)).length() < 0.01);
-        assert_eq!(colors[2], Vec3::ONE);
-    }
-
-    #[derive(Resource, Default, Debug)]
-    struct FlareChurn {
-        billboard: bool,
-        transform: bool,
-        material_handle: bool,
-        materials: bool,
-    }
-
-    #[test]
-    fn steady_state_flares_write_nothing_and_share_full_intensity_material() {
-        // #218: a stationary view of fully faded-in flares mutates no component or asset, and
-        // same-colour flares draw with one shared material.
-        let mut app = App::new();
-        app.init_resource::<Time>()
-            .init_resource::<RenderCvarState>()
-            .init_resource::<MapCollision>()
-            .init_resource::<Assets<StandardMaterial>>()
-            .init_resource::<FlareChurn>()
-            .add_systems(
-                Update,
-                (
-                    update_flares_system,
-                    |flares: Query<(
-                        Ref<FlareBillboard>,
-                        Ref<Transform>,
-                        Ref<MeshMaterial3d<StandardMaterial>>,
-                    )>,
-                     materials: Res<Assets<StandardMaterial>>,
-                     mut churn: ResMut<FlareChurn>| {
-                        *churn = FlareChurn {
-                            billboard: flares.iter().any(|f| f.0.is_changed()),
-                            transform: flares.iter().any(|f| f.1.is_changed()),
-                            material_handle: flares.iter().any(|f| f.2.is_changed()),
-                            materials: materials.is_changed(),
-                        };
-                    },
-                )
-                    .chain(),
-            );
-        app.world_mut().spawn((
-            Camera3d::default(),
-            GlobalTransform::from(Transform::from_translation(Vec3::ZERO)),
-            Projection::Perspective(PerspectiveProjection::default()),
-        ));
-        let (shared, privates) = {
-            let mut mats = app.world_mut().resource_mut::<Assets<StandardMaterial>>();
-            let shared = mats.add(StandardMaterial::default());
-            let privates = [
-                mats.add(StandardMaterial::default()),
-                mats.add(StandardMaterial::default()),
-            ];
-            (shared, privates)
-        };
-        let flares: Vec<Entity> = privates
-            .iter()
-            .enumerate()
-            .map(|(i, private)| {
-                app.world_mut()
-                    .spawn((
-                        FlareBillboard {
-                            source: FlareSource {
-                                origin: Vec3::new(i as f32 * 20.0, 400.0, 0.0),
-                                color: Vec3::ONE,
-                                scale: 1.0,
-                                kind: FlareKind::Corona,
-                            },
-                            fade: FlareFade::default(),
-                            material: private.clone(),
-                            applied: 0.0,
-                            shared: Some(shared.clone()),
-                            last_trace: None,
-                        },
-                        MeshMaterial3d(private.clone()),
-                        Transform::default(),
-                        Visibility::Hidden,
-                    ))
-                    .id()
-            })
-            .collect();
-
-        // Fade in (r_flareFade 7: fully visible after ~1/7 s).
-        for _ in 0..20 {
-            app.world_mut()
-                .resource_mut::<Time>()
-                .advance_by(std::time::Duration::from_secs_f32(1.0 / 60.0));
-            app.update();
-        }
-        for &flare in &flares {
-            assert_eq!(
-                app.world()
-                    .get::<MeshMaterial3d<StandardMaterial>>(flare)
-                    .unwrap()
-                    .0,
-                shared,
-                "fully faded-in flares batch on the shared material"
-            );
-            assert_eq!(
-                *app.world().get::<Visibility>(flare).unwrap(),
-                Visibility::Inherited
-            );
-        }
-
-        for _ in 0..3 {
-            app.world_mut()
-                .resource_mut::<Time>()
-                .advance_by(std::time::Duration::from_secs_f32(1.0 / 60.0));
-            app.update();
-            let churn = app.world().resource::<FlareChurn>();
-            assert!(
-                !churn.billboard && !churn.transform && !churn.material_handle && !churn.materials,
-                "{churn:?}"
-            );
-        }
-
-        // Culled flares reset their fade once, then stay untouched.
-        app.world_mut().resource_mut::<RenderCvarState>().coronas = 0;
-        app.update();
-        assert!(app.world().resource::<FlareChurn>().billboard);
-        app.update();
-        let churn = app.world().resource::<FlareChurn>();
-        assert!(!churn.billboard && !churn.materials, "{churn:?}");
-    }
-
-    #[test]
-    fn active_smoke_plume_occludes_flares_and_fades_them_out() {
-        use std::time::Duration;
-
-        use crate::vfx::{COVERT_SMOKE_CORE_OPACITY, SmokeKind};
-
-        let mut app = App::new();
-        app.init_resource::<Time>()
-            .init_resource::<RenderCvarState>()
-            .init_resource::<MapCollision>()
-            .init_resource::<Assets<StandardMaterial>>()
-            .add_systems(Update, update_flares_system);
-
-        let mat = app
-            .world_mut()
-            .resource_mut::<Assets<StandardMaterial>>()
-            .add(StandardMaterial::default());
-
-        // Camera at origin looking down -Z (ET +Y = (0, 1, 0), Bevy -Z = (0, 0, -1)).
-        app.world_mut().spawn((
-            Camera3d::default(),
-            GlobalTransform::from(Transform::from_translation(Vec3::ZERO)),
-            Projection::Perspective(PerspectiveProjection::default()),
-        ));
-
-        // Corona directly ahead at ET (0, 400, 0) -> Bevy (0, 0, -400).
-        let flare_entity = app
-            .world_mut()
-            .spawn((
-                FlareBillboard {
-                    source: FlareSource {
-                        origin: Vec3::new(0.0, 400.0, 0.0),
-                        color: Vec3::ONE,
-                        scale: 1.0,
-                        kind: FlareKind::Corona,
-                    },
-                    fade: FlareFade {
-                        visible: true,
-                        intensity: 1.0,
-                    },
-                    material: mat,
-                    applied: 1.0,
-                    shared: None,
-                    last_trace: None,
-                },
-                Transform::default(),
-                Visibility::Inherited,
-            ))
-            .id();
-
-        // Spawn a Covert Ops smoke plume right on the sightline at Bevy (0, 0, -200).
-        let smoke_entity = app
-            .world_mut()
-            .spawn(ActiveSmokePlume {
-                kind: SmokeKind::CovertSmoke,
-                center: Vec3::new(0.0, 0.0, -200.0),
-                occlusion_radius: 100.0,
-                core_opacity: COVERT_SMOKE_CORE_OPACITY,
-                elapsed_sec: 4.0,
-                duration_sec: 15.0,
-            })
-            .id();
-
-        app.world_mut()
-            .resource_mut::<Time>()
-            .advance_by(Duration::from_secs_f32(0.5));
-        app.update();
-
-        let flare = app
-            .world()
-            .get::<FlareBillboard>(flare_entity)
-            .expect("flare");
-        assert!(!flare.fade.visible, "smoke must occlude flare sightline");
-        assert_eq!(flare.fade.intensity, 0.0);
-        assert_eq!(
-            *app.world().get::<Visibility>(flare_entity).expect("vis"),
-            Visibility::Hidden
-        );
-
-        // Removing the smoke plume lets the flare fade back in.
-        app.world_mut().despawn(smoke_entity);
-        app.world_mut()
-            .resource_mut::<Time>()
-            .advance_by(Duration::from_secs_f32(0.5));
-        app.update();
-
-        let flare = app
-            .world()
-            .get::<FlareBillboard>(flare_entity)
-            .expect("flare");
-        assert!(flare.fade.visible);
-        assert!(flare.fade.intensity > 0.5);
-    }
-
-    fn box_clip(mins: glam::Vec3, maxs: glam::Vec3) -> ClipMap {
-        use etgold_bsp::{
-            BSP_MAGIC, BSP_VERSION, BspBrush, BspBrushSide, BspHeader, BspLeaf, BspModel, BspNode,
-            BspPlane, BspShader, BspVisData, LUMP_COUNT, LightGrid, LumpDirEntry,
-        };
-        let mut planes = vec![BspPlane {
-            normal: glam::Vec3::X,
-            dist: 0.0,
-        }];
-        let mut brush_sides = Vec::new();
-        for (normal, dist) in [
-            (glam::Vec3::X, maxs.x),
-            (-glam::Vec3::X, -mins.x),
-            (glam::Vec3::Y, maxs.y),
-            (-glam::Vec3::Y, -mins.y),
-            (glam::Vec3::Z, maxs.z),
-            (-glam::Vec3::Z, -mins.z),
-        ] {
-            brush_sides.push(BspBrushSide {
-                plane_num: planes.len() as i32,
-                shader_num: 0,
-            });
-            planes.push(BspPlane { normal, dist });
-        }
-        let leaf = |cluster: i32, lmins: [i32; 3], lmaxs: [i32; 3]| BspLeaf {
-            cluster,
-            area: 0,
-            mins: lmins,
-            maxs: lmaxs,
-            first_leaf_face: 0,
-            num_leaf_faces: 0,
-            first_leaf_brush: 0,
-            num_leaf_brushes: 1,
-        };
-        let bsp = BspMap {
-            header: BspHeader {
-                magic: BSP_MAGIC,
-                version: BSP_VERSION,
-                lumps: [LumpDirEntry {
-                    offset: 0,
-                    length: 0,
-                }; LUMP_COUNT],
-            },
-            entities: Vec::new(),
-            shaders: vec![BspShader {
-                name: "textures/common/solid".to_owned(),
-                surface_flags: 0,
-                content_flags: etgold_physics::CONTENTS_SOLID as i32,
-            }],
-            planes,
-            nodes: vec![BspNode {
-                plane: 0,
-                children: [-1, -2],
-                mins: [-4096; 3],
-                maxs: [4096; 3],
-            }],
-            leaves: vec![
-                leaf(0, [0, -4096, -4096], [4096; 3]),
-                leaf(1, [-4096; 3], [0, 4096, 4096]),
-            ],
-            leaf_faces: Vec::new(),
-            leaf_brushes: vec![0],
-            models: vec![BspModel {
-                mins: glam::Vec3::splat(-4096.0),
-                maxs: glam::Vec3::splat(4096.0),
-                first_face: 0,
-                num_faces: 0,
-                first_brush: 0,
-                num_brushes: 1,
-            }],
-            brushes: vec![BspBrush {
-                first_side: 0,
-                num_sides: 6,
-                shader_num: 0,
-            }],
-            brush_sides,
-            draw_verts: Vec::new(),
-            draw_indexes: Vec::new(),
-            fogs: Vec::new(),
-            faces: Vec::new(),
-            lightmaps: Vec::new(),
-            light_grid: LightGrid::empty(),
-            vis_data: BspVisData::default(),
-        };
-        ClipMap::from_bsp(&bsp)
-    }
-
-    #[test]
-    fn multipoint_probe_clears_lamp_hood_and_blocks_behind_wall() {
-        let eye = Vec3::new(0.0, 0.0, 64.0);
-        let source = FlareSource {
-            origin: Vec3::new(0.0, 200.0, 64.0),
-            color: Vec3::ONE,
-            scale: 1.0,
-            kind: FlareKind::Corona,
-        };
-
-        // Thin streetlamp post/hood centered directly on the corona origin: a single point trace
-        // hits it (self-occlusion), but the multi-point clearance cluster sees around the fixture.
-        let post_clip = box_clip(
-            glam::Vec3::new(-2.0, 198.0, 62.0),
-            glam::Vec3::new(2.0, 202.0, 70.0),
-        );
-        assert!(
-            post_clip
-                .box_trace(eye, source.origin, Vec3::ZERO, Vec3::ZERO, 0, MASK_SOLID)
-                .fraction
-                < 1.0,
-            "single-point ray should hit the lamp fixture"
-        );
-        assert_eq!(
-            flare_visibility_fraction(&post_clip, eye, source),
-            1.0,
-            "multi-point clearance cluster must keep streetlamp visible past its own hood/post"
-        );
-
-        // Full solid wall between viewer and lamp blocks every probe.
-        let wall_clip = box_clip(
-            glam::Vec3::new(-128.0, 96.0, 0.0),
-            glam::Vec3::new(128.0, 104.0, 128.0),
-        );
-        assert_eq!(
-            flare_visibility_fraction(&wall_clip, eye, source),
-            0.0,
-            "solid wall must still occlude the flare completely"
-        );
-    }
-
-    #[test]
-    fn view_cone_weight_covers_screen_corners_and_fades_smoothly() {
-        let fov_y = 73.7_f32.to_radians();
-        let fov_x = 2.0 * ((fov_y * 0.5).tan() * (16.0 / 9.0)).atan();
-        // Screen corner lies outside horizontal half-FOV but inside viewport diagonal.
-        let corner_dir = Vec3::new((fov_x * 0.5).tan() * 0.98, 1.0, (fov_y * 0.5).tan() * 0.98);
-        assert!(
-            !flare_in_view_cone(corner_dir, Vec3::Y, fov_x),
-            "old horizontal-only test cut off screen corners"
-        );
-        assert_eq!(
-            flare_view_cone_weight(corner_dir, Vec3::Y, fov_x, fov_y),
-            1.0,
-            "new diagonal cone must keep screen-corner lights at full weight"
-        );
-
-        // Just past the screen corner: smooth feather between 0 and 1.
-        let diag = (fov_x * 0.5).tan().hypot((fov_y * 0.5).tan()).atan();
-        let mid_margin = diag + VIEW_CONE_MARGIN_RAD * 0.5;
-        let margin_dir = Vec3::new(mid_margin.sin(), mid_margin.cos(), 0.0);
-        let w = flare_view_cone_weight(margin_dir, Vec3::Y, fov_x, fov_y);
-        assert!(w > 0.1 && w < 0.9, "expected smooth feather, got {w}");
-
-        // Behind camera: zero weight, and `update_flares_system` fades instead of hard-resetting.
-        assert_eq!(
-            flare_view_cone_weight(Vec3::NEG_Y, Vec3::Y, fov_x, fov_y),
-            0.0
-        );
-        let mut fade = FlareFade {
-            visible: true,
-            intensity: 1.0,
-        };
-        fade.step_toward(0.0, 1.0 / 60.0, 7.0);
-        assert!(
-            fade.intensity > 0.8 && fade.intensity < 1.0,
-            "turning away must fade smoothly rather than hard-resetting to 0"
-        );
-    }
-
-    #[test]
-    fn simulated_corona_profile_has_bright_core_smooth_halo_and_zero_edge() {
-        let center = corona_halo_radiance(0.0, 0.0);
-        let mid_core = corona_halo_radiance(0.15, 0.0);
-        let near_halo = corona_halo_radiance(0.30, 0.0);
-        let outer_halo = corona_halo_radiance(0.50, 0.0);
-        let far_halo = corona_halo_radiance(0.80, 0.0);
-        let edge = corona_halo_radiance(1.0, 0.0);
-        let corner = corona_halo_radiance(0.85, 0.85);
-        assert!((center - 1.0).abs() < 1e-5, "hot core center = {center}");
-        assert!(mid_core > near_halo && near_halo > outer_halo && outer_halo > far_halo);
-        assert!(
-            mid_core < center && mid_core > 0.02,
-            "tight inner core = {mid_core}"
-        );
-        assert!(
-            outer_halo < 5e-4 && far_halo < 1e-5,
-            "outer halo must stay tightly suppressed to prevent night-plaster haze (#4): \
-             r=0.50 -> {outer_halo}, r=0.80 -> {far_halo}"
-        );
-        // Added linear radiance at r = 0.50 must encode to < 2/255 sRGB on dark plaster.
-        assert!(
-            linear_to_srgb_u8(outer_halo * CORONA_HDR_GAIN) <= 1,
-            "outer halo sRGB code on black should be negligible"
-        );
-        assert_eq!(edge, 0.0, "quad edge must be exact zero");
-        assert_eq!(corner, 0.0, "quad corner must be exact zero");
-
-        let img = simulated_corona_image();
-        assert_eq!(img.asset_usage, RenderAssetUsages::RENDER_WORLD);
-        assert!(img.texture_descriptor.mip_level_count > 1);
-    }
-
-    #[test]
-    fn dynamic_corona_follows_parent_as_root_shares_materials_and_despawns_with_parent() {
-        let mut app = App::new();
-        app.init_resource::<Time>()
-            .init_resource::<RenderCvarState>()
-            .init_resource::<MapCollision>()
-            .init_resource::<Assets<StandardMaterial>>()
-            .add_systems(Update, update_flares_system);
-
-        app.world_mut().spawn((
-            Camera3d::default(),
-            GlobalTransform::from(Transform::from_translation(Vec3::ZERO)),
-            Projection::Perspective(PerspectiveProjection::default()),
-        ));
-
-        let parent_a = app
-            .world_mut()
-            .spawn(GlobalTransform::from(Transform::from_translation(
-                et_to_bevy_pos(Vec3::new(0.0, 300.0, 0.0)),
-            )))
-            .id();
-        let parent_b = app
-            .world_mut()
-            .spawn(GlobalTransform::from(Transform::from_translation(
-                et_to_bevy_pos(Vec3::new(20.0, 300.0, 0.0)),
-            )))
-            .id();
-
-        let mut cache = FlareMaterials::default();
-        let (corona_a, corona_b) = {
-            let tex = Handle::default();
-            let quad = Handle::default();
-            let bundle_a = {
-                let mut mats = app.world_mut().resource_mut::<Assets<StandardMaterial>>();
-                corona_billboard_bundle(
-                    parent_a,
-                    Vec3::new(1.0, 0.9, 0.8),
-                    1.0,
-                    quad.clone(),
-                    &tex,
-                    &mut cache,
-                    &mut mats,
-                )
-            };
-            let bundle_b = {
-                let mut mats = app.world_mut().resource_mut::<Assets<StandardMaterial>>();
-                corona_billboard_bundle(
-                    parent_b,
-                    Vec3::new(1.0, 0.9, 0.8),
-                    1.0,
-                    quad,
-                    &tex,
-                    &mut cache,
-                    &mut mats,
-                )
-            };
-            let a = app.world_mut().spawn(bundle_a).id();
-            let b = app.world_mut().spawn(bundle_b).id();
-            (a, b)
-        };
-
-        // Both dynamic coronas are root entities (no `ChildOf`) and share one full-intensity mat.
-        assert!(app.world().get::<ChildOf>(corona_a).is_none());
-        assert!(app.world().get::<ChildOf>(corona_b).is_none());
-        assert_eq!(cache.len(), 1);
-        assert_eq!(
-            app.world().resource::<Assets<StandardMaterial>>().len(),
-            1,
-            "no per-entity private fading materials allocated upfront"
-        );
-
-        // One partial fade frame lazily allocates private fading materials.
-        app.world_mut()
-            .resource_mut::<Time>()
-            .advance_by(std::time::Duration::from_secs_f32(0.05));
-        app.update();
-        assert_ne!(
-            app.world()
-                .get::<FlareBillboard>(corona_a)
-                .unwrap()
-                .material,
-            Handle::default()
-        );
-
-        // Reaching full intensity returns both coronas to the shared handle and drops privates.
-        for _ in 0..10 {
-            app.world_mut()
-                .resource_mut::<Time>()
-                .advance_by(std::time::Duration::from_secs_f32(0.05));
-            app.update();
-        }
-        assert_eq!(
-            app.world()
-                .get::<FlareBillboard>(corona_a)
-                .unwrap()
-                .material,
-            Handle::default()
-        );
-        assert_eq!(
-            app.world()
-                .get::<MeshMaterial3d<StandardMaterial>>(corona_a)
-                .unwrap()
-                .0,
-            app.world()
-                .get::<MeshMaterial3d<StandardMaterial>>(corona_b)
-                .unwrap()
-                .0
-        );
-
-        // Despawning parent_a automatically reaps corona_a on the next flare update.
-        app.world_mut().despawn(parent_a);
-        app.update();
-        assert!(app.world().get_entity(corona_a).is_err());
-        assert!(app.world().get_entity(corona_b).is_ok());
     }
 }

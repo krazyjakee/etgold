@@ -77,7 +77,7 @@ impl BeamCone {
 
     /// Radius at the far end.
     #[must_use]
-    pub fn tip_radius(&self) -> f32 {
+    fn tip_radius(&self) -> f32 {
         self.radius + self.slope * self.length
     }
 
@@ -135,7 +135,7 @@ pub fn fit_mesh_beam_cones(mesh: &Mesh) -> Vec<BeamCone> {
 /// centres of its two ends, the narrower end (or the one nearer the model origin) is the lamp.
 /// Shapes that are not clearly elongated are skipped (they keep their stock look).
 #[must_use]
-pub fn fit_beam_cones(positions: &[[f32; 3]], indices: &[usize]) -> Vec<BeamCone> {
+fn fit_beam_cones(positions: &[[f32; 3]], indices: &[usize]) -> Vec<BeamCone> {
     if positions.is_empty() || positions.len() > MAX_FIT_VERTICES {
         return Vec::new();
     }
@@ -170,12 +170,9 @@ pub fn fit_beam_cones(positions: &[[f32; 3]], indices: &[usize]) -> Vec<BeamCone
         }
         i
     }
-    for tri in indices.chunks_exact(3) {
-        let (Some(&a), Some(&b), Some(&c)) = (
-            weld_of.get(tri[0]),
-            weld_of.get(tri[1]),
-            weld_of.get(tri[2]),
-        ) else {
+    for &[i0, i1, i2] in indices.as_chunks::<3>().0 {
+        let (Some(&a), Some(&b), Some(&c)) = (weld_of.get(i0), weld_of.get(i1), weld_of.get(i2))
+        else {
             return Vec::new();
         };
         let ra = find(&mut parent, a);
@@ -186,9 +183,9 @@ pub fn fit_beam_cones(positions: &[[f32; 3]], indices: &[usize]) -> Vec<BeamCone
     }
     let mut groups: std::collections::BTreeMap<usize, Vec<Vec3>> =
         std::collections::BTreeMap::new();
-    for i in 0..welded.len() {
+    for (i, &point) in welded.iter().enumerate() {
         let root = find(&mut parent, i);
-        groups.entry(root).or_default().push(welded[i]);
+        groups.entry(root).or_default().push(point);
     }
 
     groups
@@ -233,12 +230,12 @@ fn fit_cone(points: &[Vec3]) -> Option<BeamCone> {
         return None;
     }
     // The corners within a tenth of each end form its rim.
-    let end = |keep: &dyn Fn(f32) -> bool| -> Option<(Vec3, usize)> {
+    let end = |keep: &dyn Fn(f32) -> bool| -> Option<Vec3> {
         let rim: Vec<Vec3> = points.iter().copied().filter(|p| keep(along(*p))).collect();
-        (rim.len() >= 3).then(|| (rim.iter().copied().sum::<Vec3>() / rim.len() as f32, rim.len()))
+        (rim.len() >= 3).then(|| rim.iter().copied().sum::<Vec3>() / rim.len() as f32)
     };
-    let (centre_a, _) = end(&|t| t <= t_min + 0.1 * span)?;
-    let (centre_b, _) = end(&|t| t >= t_max - 0.1 * span)?;
+    let centre_a = end(&|t| t <= t_min + 0.1 * span)?;
+    let centre_b = end(&|t| t >= t_max - 0.1 * span)?;
     let axis_ab = (centre_b - centre_a).try_normalize()?;
     let length = (centre_b - centre_a).length();
     // A rim's radius: three quarters of its mean corner distance from the axis (a round shaft
@@ -285,7 +282,7 @@ fn fit_cone(points: &[Vec3]) -> Option<BeamCone> {
 /// Closed hull (lamp cap, sides, tip cap) just outside `cone`, wound outward: the fragment
 /// shader only needs it to cover the cone on screen.
 #[must_use]
-pub fn beam_hull_mesh(cone: &BeamCone) -> Mesh {
+fn beam_hull_mesh(cone: &BeamCone) -> Mesh {
     let e1 = cone.axis.any_orthonormal_vector();
     let e2 = cone.axis.cross(e1);
     // Circumscribe the polygon around the round cone, plus a little slack.
@@ -544,8 +541,8 @@ mod tests {
         let indices: Vec<usize> = mesh.indices().unwrap().iter().collect();
         assert_eq!(indices.len(), HULL_SIDES * 12);
         let centre = cone.origin + cone.axis * (cone.length * 0.5);
-        for tri in indices.chunks_exact(3) {
-            let [a, b, c] = [tri[0], tri[1], tri[2]].map(|i| Vec3::from_array(positions[i]));
+        for tri in indices.as_chunks::<3>().0 {
+            let [a, b, c] = tri.map(|i| Vec3::from_array(positions[i]));
             let normal = (b - a).cross(c - a);
             assert!(normal.dot((a + b + c) / 3.0 - centre) > 0.0, "outward winding");
         }

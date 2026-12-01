@@ -1,5 +1,5 @@
 //! Client-side static `misc_gamemodel` entities (`SP_misc_gamemodel` / `CG_DrawMiscGamemodels`)
-//! and `.md3` / `.mdc` LOD switching (`R_ComputeLOD`, `r_lodbias`, `r_lodscale`) (#81).
+//! and `.md3` / `.mdc` LOD switching (`R_ComputeLOD`, `r_lodbias`, `r_lodscale`).
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
@@ -15,23 +15,18 @@ use etgold_models::lod::DEFAULT_LOD_SCALE;
 use etgold_models::{Md3LodSet, angles_to_axis, compute_lod_at_depth};
 use tracing::debug;
 
-use super::bsp_loader::{
-    LoadedMapAssets, MapVfsResource, PvsCluster, TextureCache, all_scene_layers,
-};
+use super::bsp_loader::{LoadedMapAssets, MapVfsResource, PvsCluster, all_scene_layers};
 use super::coords::et_to_bevy_pos;
 use super::image_quality::RenderCvarState;
 use super::lighting::{
     LIGHTGRID_DEFAULT_HULL_RADIUS, LightgridLit, LightgridTemplate, MapEntity,
     sample_lightgrid_volume_et_combined,
 };
-use super::material::{
-    LightgridVariantKey, ModelMaterialCache, Q3EnhancedMaterial, Q3MaterialAnimations,
-};
+use super::material::{LightgridVariantKey, ModelMaterialCache, Q3EnhancedMaterial};
 use super::models::{
-    ModelMaterial, Q3ModelAssetCtx, et_axis_to_bevy_rotation, et_scale_to_bevy, md3_parts_q3,
-    missing_model_placeholder, tag_model_deform_entity,
+    ModelMaterial, Q3ModelAssetCtx, Q3ModelAssetParams, et_axis_to_bevy_rotation, et_scale_to_bevy,
+    md3_parts_q3, missing_model_placeholder, tag_model_deform_entity,
 };
-use super::presets::RenderSettings;
 use super::sky::SkyPortalCamera;
 
 /// A static `misc_gamemodel` parsed from the BSP entity lump.
@@ -58,7 +53,7 @@ const SCRIPT_MOVER_TRIGGER_SPAWN: u32 = 1;
 /// Controls whether offline `--map` viewer spawns initial-state previews of server-managed BSP
 /// props (`misc_gamemodel` with `targetname`/`scriptname`/`spawnflags`, `script_mover` `model2`,
 /// `props_decoration` `model2`, `misc_mg42`). Live server connections and demo playback always
-/// disable and despawn these previews so snapshots never duplicate them (#7).
+/// disable and despawn these previews so snapshots never duplicate them.
 #[derive(Resource, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OfflineScriptedPreviewConfig {
     /// Spawn initial-state scripted entity previews when offline (default: `true`).
@@ -71,7 +66,7 @@ impl Default for OfflineScriptedPreviewConfig {
     }
 }
 
-/// Marker for offline-only initial-state previews of server-managed BSP props (#7).
+/// Marker for offline-only initial-state previews of server-managed BSP props.
 /// Never spawned during live server or demo sessions, and despawned automatically if a live
 /// session or demo starts.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,7 +87,7 @@ fn non_inline_model(raw: Option<&str>) -> Option<String> {
 /// `SP_misc_gamemodel`: entities with `targetname`, `scriptname` or `spawnflags` are left to the
 /// server (they arrive as `ET_GAMEMODEL`); everything else is drawn client-side.
 #[must_use]
-pub fn misc_gamemodel_from_entity(ent: &BspEntity) -> Option<MiscGameModelSpawn> {
+fn misc_gamemodel_from_entity(ent: &BspEntity) -> Option<MiscGameModelSpawn> {
     if !ent
         .classname()
         .is_some_and(|c| c.eq_ignore_ascii_case("misc_gamemodel"))
@@ -128,9 +123,9 @@ pub fn extract_misc_gamemodels(bsp: &BspMap) -> Vec<MiscGameModelSpawn> {
 /// Extracts an offline-only initial-state preview for server-managed BSP prop entities that
 /// normally arrive via server snapshots (`ET_GAMEMODEL`, `script_mover` `model2`,
 /// `props_decoration` `model2`, `misc_mg42`). Strictly disjoint from
-/// [`misc_gamemodel_from_entity`] so static client-side props are never duplicated (#7).
+/// [`misc_gamemodel_from_entity`] so static client-side props are never duplicated.
 #[must_use]
-pub fn offline_scripted_preview_from_entity(ent: &BspEntity) -> Option<MiscGameModelSpawn> {
+fn offline_scripted_preview_from_entity(ent: &BspEntity) -> Option<MiscGameModelSpawn> {
     offline_scripted_preview_from_entity_inner(ent, true)
 }
 
@@ -175,9 +170,9 @@ fn offline_scripted_preview_from_entity_inner(
     })
 }
 
-/// All offline-only scripted prop previews of a map (#7).
+/// All offline-only scripted prop previews of a map.
 #[must_use]
-pub fn extract_offline_scripted_preview_models(bsp: &BspMap) -> Vec<MiscGameModelSpawn> {
+fn extract_offline_scripted_preview_models(bsp: &BspMap) -> Vec<MiscGameModelSpawn> {
     bsp.entities
         .iter()
         .filter_map(offline_scripted_preview_from_entity)
@@ -185,9 +180,9 @@ pub fn extract_offline_scripted_preview_models(bsp: &BspMap) -> Vec<MiscGameMode
 }
 
 /// All offline-only scripted prop previews of a map with resolved initial-state positions,
-/// rotations, tag attachments, and visibility from BSP spawnflags and `maps/<map>.script` (#7).
+/// rotations, tag attachments, and visibility from BSP spawnflags and `maps/<map>.script`.
 #[must_use]
-pub fn extract_offline_scripted_preview_models_with_state(
+fn extract_offline_scripted_preview_models_with_state(
     bsp: &BspMap,
     initial_state: &super::map_script::MapScriptInitialState,
 ) -> Vec<MiscGameModelSpawn> {
@@ -226,7 +221,7 @@ impl Default for ModelLodSettings {
     }
 }
 
-/// Mirrors `r_lodbias` / `r_lodscale` ([`RenderCvarState`]) into [`ModelLodSettings`] (#213),
+/// Mirrors `r_lodbias` / `r_lodscale` ([`RenderCvarState`]) into [`ModelLodSettings`],
 /// touching the resource only when a value changed.
 pub fn sync_model_lod_settings_system(
     cvars: Res<RenderCvarState>,
@@ -263,9 +258,9 @@ pub struct MiscGameModel {
 }
 
 /// Shared per-path LOD parts (built once per map).
-pub type LodParts = Arc<(Vec<Vec<(Handle<Mesh>, ModelMaterial)>>, Arc<Md3LodSet>)>;
+type LodParts = Arc<(Vec<Vec<(Handle<Mesh>, ModelMaterial)>>, Arc<Md3LodSet>)>;
 
-fn build_lod_parts_with_skin(
+fn build_lod_parts(
     set: Arc<Md3LodSet>,
     skin: Option<&etgold_models::SkinMapping>,
     ctx: &mut Q3ModelAssetCtx<'_>,
@@ -281,10 +276,6 @@ fn build_lod_parts_with_skin(
         .then(|| Arc::new((parts, set)))
 }
 
-fn build_lod_parts(set: Arc<Md3LodSet>, ctx: &mut Q3ModelAssetCtx<'_>) -> Option<LodParts> {
-    build_lod_parts_with_skin(set, None, ctx)
-}
-
 fn load_lod_parts_with_skin(
     path: &str,
     skin_path: Option<&str>,
@@ -297,82 +288,78 @@ fn load_lod_parts_with_skin(
     let skin = skin_path
         .and_then(|sp| vfs.read_string(sp).ok())
         .and_then(|txt| etgold_models::SkinMapping::parse(&txt).ok());
-    build_lod_parts_with_skin(Arc::new(set), skin.as_ref(), ctx)
+    build_lod_parts(Arc::new(set), skin.as_ref(), ctx)
 }
 
-/// Spawn a (possibly multi-LOD) `.md3`/`.mdc` model root at `transform`; missing models get a
-/// magenta debug placeholder. `scale` is the ET-space model scale used for the LOD radius.
-/// When `lightgrid_tint` is provided, each lit surface starts on the shared
-/// [`ModelMaterialCache`] flat lightgrid variant (#206) and also carries [`LightgridTemplate`]
-/// under a root [`LightgridLit`] so `update_dynamic_lightgrid_system` switches props live
-/// between flat and Visual Lab directional BSP lightgrid shading (`r_expDirLightgrid`, #189)
-/// with zero per-frame work while stationary.
-#[allow(clippy::too_many_arguments)]
-pub fn spawn_md3_lod_model(
-    commands: &mut Commands,
-    ctx: &mut Q3ModelAssetCtx<'_>,
-    cache: &mut HashMap<String, Option<LodParts>>,
-    path: &str,
-    transform: Transform,
-    scale: glam::Vec3,
-    lightgrid_tint: Option<Color>,
-) -> Entity {
-    spawn_md3_lod_model_with_skin(
-        commands,
-        ctx,
-        cache,
-        path,
-        None,
-        transform,
-        scale,
-        lightgrid_tint,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn spawn_md3_lod_model_with_skin(
-    commands: &mut Commands,
-    ctx: &mut Q3ModelAssetCtx<'_>,
+/// [`LodParts`] of `path` + optional `.skin`, loaded once per map into `cache`.
+fn cached_lod_parts(
     cache: &mut HashMap<String, Option<LodParts>>,
     path: &str,
     skin_path: Option<&str>,
-    transform: Transform,
-    scale: glam::Vec3,
-    lightgrid_tint: Option<Color>,
-) -> Entity {
-    let key = lightgrid_tint.map(LightgridVariantKey::flat);
-    spawn_md3_lod_model_inner(
-        commands, ctx, cache, path, skin_path, transform, scale, key, key, false, None,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn spawn_md3_lod_model_inner(
-    commands: &mut Commands,
     ctx: &mut Q3ModelAssetCtx<'_>,
-    cache: &mut HashMap<String, Option<LodParts>>,
-    path: &str,
-    skin_path: Option<&str>,
-    transform: Transform,
-    scale: glam::Vec3,
-    flat_key: Option<LightgridVariantKey>,
-    q3_key: Option<LightgridVariantKey>,
-    use_directional: bool,
-    flat_quantized: Option<[u8; 3]>,
-) -> Entity {
-    let cache_key = match skin_path {
-        Some(skin) => format!(
-            "{}#{}",
-            path.to_ascii_lowercase(),
-            skin.to_ascii_lowercase()
-        ),
-        None => path.to_ascii_lowercase(),
-    };
-    let parts = cache
-        .entry(cache_key)
+) -> Option<LodParts> {
+    let mut key = path.to_ascii_lowercase();
+    if let Some(skin) = skin_path {
+        key.push('#');
+        key.push_str(&skin.to_ascii_lowercase());
+    }
+    cache
+        .entry(key)
         .or_insert_with(|| load_lod_parts_with_skin(path, skin_path, ctx))
-        .clone();
+        .clone()
+}
 
+/// Lightgrid sample of a static model placed at an ET origin.
+#[derive(Clone, Copy)]
+struct GameModelLight {
+    quantized: [u8; 3],
+    flat_key: LightgridVariantKey,
+    /// Directional key without hull gradient (merged batches share `Transform::IDENTITY`).
+    q3_merged_key: LightgridVariantKey,
+    /// Directional key with the full 3D hull irradiance gradient (unmerged props).
+    q3_hull_key: LightgridVariantKey,
+}
+
+impl GameModelLight {
+    fn sample(bsp: &BspMap, origin: glam::Vec3) -> Self {
+        let (tint, vol_sample) = sample_lightgrid_volume_et_combined(bsp, origin);
+        let quantized = super::lighting::quantize_lightgrid_color(tint);
+        let flat_key = LightgridVariantKey::Flat(quantized);
+        Self {
+            quantized,
+            flat_key,
+            q3_merged_key: vol_sample.map_or(flat_key, |vol| {
+                LightgridVariantKey::directional(vol.ambient, vol.directed, vol.dir_bevy)
+            }),
+            q3_hull_key: vol_sample.map_or(flat_key, |vol| {
+                LightgridVariantKey::directional_with_gradient(
+                    vol.ambient,
+                    vol.directed,
+                    vol.dir_bevy,
+                    vol.gradient_bevy,
+                    LIGHTGRID_DEFAULT_HULL_RADIUS,
+                )
+            }),
+        }
+    }
+}
+
+/// Spawns a (possibly multi-LOD) model root at `transform`; missing models get a magenta debug
+/// placeholder. `scale` is the ET-space model scale used for the LOD radius. Lit surfaces start on
+/// the shared [`ModelMaterialCache`] lightgrid variant and carry [`LightgridTemplate`] under a
+/// root [`LightgridLit`], so `update_dynamic_lightgrid_system` can switch them between flat and
+/// directional lightgrid shading with no per-frame work while stationary.
+#[allow(clippy::too_many_arguments)]
+fn spawn_md3_lod_model(
+    commands: &mut Commands,
+    ctx: &mut Q3ModelAssetCtx<'_>,
+    parts: Option<LodParts>,
+    path: &str,
+    transform: Transform,
+    scale: glam::Vec3,
+    light: GameModelLight,
+    use_directional: bool,
+) -> Entity {
     let root = commands
         .spawn((
             Name::new(format!("Model {path}")),
@@ -409,18 +396,16 @@ fn spawn_md3_lod_model_inner(
                     root
                 };
                 for (mesh, template) in meshes {
-                    let receives_lg = flat_key.is_some()
-                        && template.receives_lightgrid(ctx.materials, ctx.q3_materials);
-                    let material = match (flat_key, q3_key, ctx.material_cache.as_deref_mut()) {
-                        (Some(fk), Some(qk), Some(model_cache)) if receives_lg => template
-                            .lightgrid_variant(
-                                fk,
-                                qk,
-                                model_cache,
-                                ctx.materials,
-                                ctx.q3_materials,
-                                ctx.material_animations,
-                            ),
+                    let receives_lg = template.receives_lightgrid(ctx.materials, ctx.q3_materials);
+                    let material = match ctx.material_cache.as_deref_mut() {
+                        Some(model_cache) if receives_lg => template.lightgrid_variant(
+                            light.flat_key,
+                            light.q3_hull_key,
+                            model_cache,
+                            ctx.materials,
+                            ctx.q3_materials,
+                            ctx.material_animations,
+                        ),
                         _ => template.clone(),
                     };
                     let child = material.spawn_child(
@@ -433,7 +418,7 @@ fn spawn_md3_lod_model_inner(
                     );
                     // Explicit initial layer keeps `tag_secondary_view_layers_system` from
                     // bypassing per-view PVS culling; `sync_pvs_hierarchy_layers_system` updates
-                    // this in place from the root's PVS layers (#357).
+                    // this in place from the root's PVS layers.
                     commands.entity(child).insert(RenderLayers::layer(0));
                     tag_model_deform_entity(commands, child, mesh, ctx.material_animations);
                     if receives_lg {
@@ -445,13 +430,11 @@ fn spawn_md3_lod_model_inner(
                 }
             }
             if any_lit {
-                let lit = match (flat_quantized, flat_key, q3_key) {
-                    (Some(q), Some(fk), Some(qk)) => {
-                        LightgridLit::with_keys(q, use_directional, (fk, qk))
-                    }
-                    _ => LightgridLit::new(),
-                };
-                commands.entity(root).insert(lit);
+                commands.entity(root).insert(LightgridLit::with_keys(
+                    light.quantized,
+                    use_directional,
+                    (light.flat_key, light.q3_hull_key),
+                ));
             }
             if levels.len() >= 2 {
                 commands.entity(root).insert(ModelLods {
@@ -477,7 +460,7 @@ fn spawn_md3_lod_model_inner(
 
 /// Bevy transform for an ET origin / angles / model scale.
 #[must_use]
-pub fn et_model_transform(origin: glam::Vec3, angles: glam::Vec3, scale: glam::Vec3) -> Transform {
+fn et_model_transform(origin: glam::Vec3, angles: glam::Vec3, scale: glam::Vec3) -> Transform {
     Transform {
         translation: et_to_bevy_pos(origin),
         rotation: et_axis_to_bevy_rotation(angles_to_axis(angles)),
@@ -509,9 +492,7 @@ struct StaticGameModelSurface {
     model_path: String,
     template: ModelMaterial,
     receives_lg: bool,
-    flat_key: LightgridVariantKey,
-    q3_key: LightgridVariantKey,
-    quantized: [u8; 3],
+    light: GameModelLight,
 }
 
 /// Bucket of static `misc_gamemodel` surfaces sharing a `(cell, material, unclustered)` key.
@@ -628,7 +609,7 @@ fn merge_static_gamemodel_meshes(
 
 /// Session and preview state checked by [`spawn_misc_gamemodels_system`] so offline-only
 /// initial-state scripted prop previews never spawn alongside (or survive into) live server or
-/// demo sessions (#7).
+/// demo sessions.
 #[derive(SystemParam)]
 pub struct OfflinePreviewParams<'w, 's> {
     session: Option<Res<'w, crate::bridge::ClientGameSession>>,
@@ -665,19 +646,12 @@ impl OfflinePreviewParams<'_, '_> {
 /// When offline (not connected to a server and not playing a demo) and
 /// [`OfflineScriptedPreviewConfig`] is enabled, also spawns initial-state previews of
 /// server-managed BSP props tagged with [`OfflineScriptedPreview`]. Any live session or demo
-/// immediately despawns those previews so snapshots never duplicate them (#7).
-#[allow(clippy::too_many_arguments)]
+/// immediately despawns those previews so snapshots never duplicate them.
 pub fn spawn_misc_gamemodels_system(
     mut commands: Commands,
     loaded_map: Res<LoadedMapAssets>,
     vfs_res: Option<Res<MapVfsResource>>,
-    settings: Res<RenderSettings>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-    mut q3_materials: ResMut<Assets<Q3EnhancedMaterial>>,
-    mut material_animations: ResMut<Q3MaterialAnimations>,
-    mut images: ResMut<Assets<Image>>,
-    mut textures: ResMut<TextureCache>,
+    mut assets: Q3ModelAssetParams,
     mut material_cache: ResMut<ModelMaterialCache>,
     offline_preview: OfflinePreviewParams<'_, '_>,
     mut last_bsp: Local<Option<usize>>,
@@ -712,22 +686,11 @@ pub fn spawn_misc_gamemodels_system(
     if spawns.is_empty() && preview_spawns.is_empty() {
         return;
     }
-    let mut ctx = Q3ModelAssetCtx {
-        meshes: &mut meshes,
-        materials: &mut materials,
-        q3_materials: &mut q3_materials,
-        material_animations: &mut material_animations,
-        images: &mut images,
-        textures: &mut textures,
-        vfs: vfs_res.as_ref().map(|r| &*r.vfs),
-        shaders: vfs_res.as_ref().map(|r| &*r.shaders),
-        settings: &settings,
-        material_cache: Some(&mut *material_cache),
-    };
+    let mut ctx = assets.ctx(vfs_res.as_deref(), Some(&mut material_cache));
     let mut cache: HashMap<String, Option<LodParts>> = loaded_map
         .prefetched_gamemodels
         .iter()
-        .map(|(lower, set)| (lower.clone(), build_lod_parts(Arc::clone(set), &mut ctx)))
+        .map(|(lower, set)| (lower.clone(), build_lod_parts(Arc::clone(set), None, &mut ctx)))
         .collect();
     let use_directional = !bsp.light_grid.is_empty();
 
@@ -741,40 +704,9 @@ pub fn spawn_misc_gamemodels_system(
 
     for spawn in &spawns {
         let transform = et_model_transform(spawn.origin, spawn.angles, spawn.scale);
-        let (tint, vol_sample) = sample_lightgrid_volume_et_combined(bsp, spawn.origin);
-        let quantized = super::lighting::quantize_lightgrid_color(tint);
-        let flat_key = LightgridVariantKey::Flat(quantized);
-        // Merged multi-instance batches share `Transform::IDENTITY`, so keep zero hull gradient on
-        // merged static buckets while unmerged multi-LOD props (Radar dishes, cranes, vehicles)
-        // receive the full 3D spatial irradiance gradient (#12).
-        let q3_merged_key = vol_sample.map_or(flat_key, |vol| {
-            LightgridVariantKey::directional(vol.ambient, vol.directed, vol.dir_bevy)
-        });
-        let q3_hull_key = vol_sample.map_or(flat_key, |vol| {
-            LightgridVariantKey::directional_with_gradient(
-                vol.ambient,
-                vol.directed,
-                vol.dir_bevy,
-                vol.gradient_bevy,
-                LIGHTGRID_DEFAULT_HULL_RADIUS,
-            )
-        });
+        let light = GameModelLight::sample(bsp, spawn.origin);
         let cluster = bsp.point_cluster(spawn.origin);
-
-        let cache_key = match spawn.skin.as_deref() {
-            Some(skin) => format!(
-                "{}#{}",
-                spawn.model.to_ascii_lowercase(),
-                skin.to_ascii_lowercase()
-            ),
-            None => spawn.model.to_ascii_lowercase(),
-        };
-        let parts = cache
-            .entry(cache_key)
-            .or_insert_with(|| {
-                load_lod_parts_with_skin(&spawn.model, spawn.skin.as_deref(), &mut ctx)
-            })
-            .clone();
+        let parts = cached_lod_parts(&mut cache, &spawn.model, spawn.skin.as_deref(), &mut ctx);
 
         // Single-LOD models with only static opaque/masked non-deformed surfaces can merge
         // across repeated map placements sharing the same quantized lightgrid material.
@@ -804,8 +736,8 @@ pub fn spawn_misc_gamemodels_system(
                     let receives_lg = template.receives_lightgrid(ctx.materials, ctx.q3_materials);
                     let material = match ctx.material_cache.as_deref_mut() {
                         Some(model_cache) if receives_lg => template.lightgrid_variant(
-                            flat_key,
-                            q3_merged_key,
+                            light.flat_key,
+                            light.q3_merged_key,
                             model_cache,
                             ctx.materials,
                             ctx.q3_materials,
@@ -827,27 +759,22 @@ pub fn spawn_misc_gamemodels_system(
                         model_path: spawn.model.clone(),
                         template: template.clone(),
                         receives_lg,
-                        flat_key,
-                        q3_key: q3_merged_key,
-                        quantized,
+                        light,
                     });
                 }
                 continue;
             }
         }
 
-        let root = spawn_md3_lod_model_inner(
+        let root = spawn_md3_lod_model(
             &mut commands,
             &mut ctx,
-            &mut cache,
+            parts,
             &spawn.model,
-            spawn.skin.as_deref(),
             transform,
             spawn.scale,
-            Some(flat_key),
-            Some(q3_hull_key),
+            light,
             use_directional,
-            Some(quantized),
         );
         commands.entity(root).insert((
             MapEntity,
@@ -917,9 +844,9 @@ pub fn spawn_misc_gamemodels_system(
                         .entity(child)
                         .insert(LightgridTemplate(entry.template));
                     commands.entity(root).insert(LightgridLit::with_keys(
-                        entry.quantized,
+                        entry.light.quantized,
                         use_directional,
-                        (entry.flat_key, entry.q3_key),
+                        (entry.light.flat_key, entry.light.q3_merged_key),
                     ));
                 }
             }
@@ -928,51 +855,22 @@ pub fn spawn_misc_gamemodels_system(
 
     let mut offline_previews = 0usize;
     for spawn in &preview_spawns {
-        let cache_key = match spawn.skin.as_deref() {
-            Some(skin) => format!(
-                "{}#{}",
-                spawn.model.to_ascii_lowercase(),
-                skin.to_ascii_lowercase()
-            ),
-            None => spawn.model.to_ascii_lowercase(),
-        };
-        let has_model = cache
-            .entry(cache_key)
-            .or_insert_with(|| {
-                load_lod_parts_with_skin(&spawn.model, spawn.skin.as_deref(), &mut ctx)
-            })
-            .is_some();
+        let parts = cached_lod_parts(&mut cache, &spawn.model, spawn.skin.as_deref(), &mut ctx);
         // Optional offline previews degrade silently when a model is absent from the VFS rather
         // than placing magenta placeholder cubes in the scene.
-        if !has_model {
+        if parts.is_none() {
             continue;
         }
-        let transform = et_model_transform(spawn.origin, spawn.angles, spawn.scale);
-        let (tint, vol_sample) = sample_lightgrid_volume_et_combined(bsp, spawn.origin);
-        let quantized = super::lighting::quantize_lightgrid_color(tint);
-        let flat_key = LightgridVariantKey::Flat(quantized);
-        let q3_key = vol_sample.map_or(flat_key, |vol| {
-            LightgridVariantKey::directional_with_gradient(
-                vol.ambient,
-                vol.directed,
-                vol.dir_bevy,
-                vol.gradient_bevy,
-                LIGHTGRID_DEFAULT_HULL_RADIUS,
-            )
-        });
         let cluster = bsp.point_cluster(spawn.origin);
-        let root = spawn_md3_lod_model_inner(
+        let root = spawn_md3_lod_model(
             &mut commands,
             &mut ctx,
-            &mut cache,
+            parts,
             &spawn.model,
-            spawn.skin.as_deref(),
-            transform,
+            et_model_transform(spawn.origin, spawn.angles, spawn.scale),
             spawn.scale,
-            Some(flat_key),
-            Some(q3_key),
+            GameModelLight::sample(bsp, spawn.origin),
             use_directional,
-            Some(quantized),
         );
         commands.entity(root).insert((
             MapEntity,
@@ -994,10 +892,10 @@ pub fn spawn_misc_gamemodels_system(
 
 /// Picks the visible LOD of every [`ModelLods`] from the main camera (`R_ComputeLOD`).
 ///
-/// `PostUpdate`, after transform propagation and before visibility propagation (#214): uses
+/// `PostUpdate`, after transform propagation and before visibility propagation: uses
 /// this frame's camera pose. Models hidden last frame (PVS-culled or under a hidden parent) are
 /// skipped; models entirely behind the camera take their coarsest LOD
-/// ([`compute_lod_at_depth`], #213). Skips the scan entirely when the camera pose, projection,
+/// ([`compute_lod_at_depth`]). Skips the scan entirely when the camera pose, projection,
 /// LOD settings, and spawned [`ModelLods`] set are unchanged.
 #[allow(clippy::type_complexity)]
 pub fn update_model_lods_system(
@@ -1079,277 +977,4 @@ pub fn update_model_lods_system(
 }
 
 #[cfg(test)]
-mod tests {
-    use std::collections::HashMap;
-    use std::path::PathBuf;
-
-    use super::*;
-
-    fn ent(pairs: &[(&str, &str)]) -> BspEntity {
-        BspEntity {
-            properties: pairs
-                .iter()
-                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-                .collect::<HashMap<_, _>>(),
-        }
-    }
-
-    #[test]
-    fn parses_static_misc_gamemodels_like_sp_misc_gamemodel() {
-        let e = ent(&[
-            ("classname", "misc_gamemodel"),
-            ("model", "models/mapobjects/light/bel_lamp_2k_gm.md3"),
-            ("modelscale", ".5"),
-            ("origin", "150 2207 442"),
-            ("angle", "90"),
-        ]);
-        let s = misc_gamemodel_from_entity(&e).unwrap();
-        assert_eq!(s.origin, glam::Vec3::new(150.0, 2207.0, 442.0));
-        assert_eq!(s.angles, glam::Vec3::new(0.0, 90.0, 0.0));
-        assert_eq!(s.scale, glam::Vec3::splat(0.5));
-
-        let v = ent(&[
-            ("classname", "misc_gamemodel"),
-            ("model", "a.md3"),
-            ("modelscale_vec", "1 2 3"),
-            ("angles", "10 20 30"),
-        ]);
-        let s = misc_gamemodel_from_entity(&v).unwrap();
-        assert_eq!(s.scale, glam::Vec3::new(1.0, 2.0, 3.0));
-        assert_eq!(s.angles, glam::Vec3::new(10.0, 20.0, 30.0));
-
-        for key in ["targetname", "scriptname", "spawnflags"] {
-            let server = ent(&[
-                ("classname", "misc_gamemodel"),
-                ("model", "a.md3"),
-                (key, "x"),
-            ]);
-            assert!(misc_gamemodel_from_entity(&server).is_none(), "{key}");
-        }
-        assert!(misc_gamemodel_from_entity(&ent(&[("classname", "func_static")])).is_none());
-    }
-
-    #[derive(Resource)]
-    struct CameraPose(Vec3);
-
-    /// Stand-in for `sync_live_camera_system`: moves the camera in `PostUpdate` before
-    /// transform propagation.
-    fn move_camera(pose: Res<CameraPose>, mut cameras: Query<&mut Transform, With<Camera3d>>) {
-        for mut transform in &mut cameras {
-            transform.translation = pose.0;
-        }
-    }
-
-    #[test]
-    fn model_lods_use_this_frames_camera_and_drop_behind_it() {
-        let mut app = App::new();
-        app.add_plugins((MinimalPlugins, bevy::transform::TransformPlugin))
-            .init_resource::<ModelLodSettings>()
-            .insert_resource(CameraPose(Vec3::ZERO))
-            .add_systems(
-                PostUpdate,
-                (
-                    move_camera.before(TransformSystems::Propagate),
-                    update_model_lods_system.after(TransformSystems::Propagate),
-                ),
-            );
-        // Camera at the origin looking down -Z; a radius-10 model 100 units ahead.
-        app.world_mut().spawn(Camera3d::default());
-        let root = app
-            .world_mut()
-            .spawn((
-                Transform::from_xyz(0.0, 0.0, -100.0),
-                Visibility::Inherited,
-                InheritedVisibility::VISIBLE,
-            ))
-            .id();
-        let levels: Vec<Entity> = (0..3)
-            .map(|lod| {
-                let vis = if lod == 0 {
-                    Visibility::Inherited
-                } else {
-                    Visibility::Hidden
-                };
-                app.world_mut()
-                    .spawn((Transform::IDENTITY, vis, ChildOf(root)))
-                    .id()
-            })
-            .collect();
-        app.world_mut().entity_mut(root).insert(ModelLods {
-            levels: levels.clone(),
-            radius: 10.0,
-            active: 0,
-        });
-        app.update();
-        assert_eq!(app.world().get::<ModelLods>(root).unwrap().active, 0);
-
-        // The camera moves past the model in `PostUpdate`: the same frame already sees it
-        // entirely behind the view and switches to the coarsest LOD.
-        app.world_mut().resource_mut::<CameraPose>().0 = Vec3::new(0.0, 0.0, -200.0);
-        app.update();
-        assert_eq!(app.world().get::<ModelLods>(root).unwrap().active, 2);
-        assert_eq!(
-            *app.world().get::<Visibility>(levels[2]).unwrap(),
-            Visibility::Inherited
-        );
-        assert_eq!(
-            *app.world().get::<Visibility>(levels[0]).unwrap(),
-            Visibility::Hidden
-        );
-
-        // Hidden (e.g. PVS-culled) models are not re-evaluated.
-        app.world_mut().entity_mut(root).insert(Visibility::Hidden);
-        app.world_mut().resource_mut::<CameraPose>().0 = Vec3::ZERO;
-        app.update();
-        assert_eq!(app.world().get::<ModelLods>(root).unwrap().active, 2);
-    }
-
-    #[test]
-    fn lod_cvars_sync_into_model_lod_settings() {
-        let mut app = App::new();
-        app.init_resource::<RenderCvarState>()
-            .init_resource::<ModelLodSettings>()
-            .add_systems(Update, sync_model_lod_settings_system);
-        app.update();
-        assert_eq!(
-            *app.world().resource::<ModelLodSettings>(),
-            ModelLodSettings::default()
-        );
-        {
-            let mut cvars = app.world_mut().resource_mut::<RenderCvarState>();
-            cvars.lod_bias = 1;
-            cvars.lod_scale = 2.5;
-        }
-        app.update();
-        let lod = *app.world().resource::<ModelLodSettings>();
-        assert_eq!(lod.lod_bias, 1);
-        assert!((lod.lod_scale - 2.5).abs() < 1e-6);
-    }
-
-    #[test]
-    fn model_transform_maps_et_axes_and_scale() {
-        let t = et_model_transform(
-            glam::Vec3::new(1.0, 2.0, 3.0),
-            glam::Vec3::new(0.0, 90.0, 0.0),
-            glam::Vec3::new(1.0, 2.0, 3.0),
-        );
-        assert!((t.translation - Vec3::new(1.0, 3.0, -2.0)).length() < 1e-5);
-        // yaw 90: model forward (+X local) faces ET +Y = Bevy -Z.
-        assert!((t.rotation * Vec3::X - Vec3::NEG_Z).length() < 1e-4);
-        assert_eq!(t.scale, Vec3::new(1.0, 3.0, 2.0));
-    }
-
-    fn local_et_dir() -> Option<PathBuf> {
-        std::env::var_os("ETGOLD_ET_DIR")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join("etlegacy")))
-    }
-
-    #[test]
-    fn offline_scripted_preview_extracts_server_props_without_duplicating_static() {
-        let static_gm = ent(&[
-            ("classname", "misc_gamemodel"),
-            ("model", "models/mapobjects/light/bel_lamp_2k_gm.md3"),
-            ("origin", "10 20 30"),
-        ]);
-        assert!(misc_gamemodel_from_entity(&static_gm).is_some());
-        assert!(offline_scripted_preview_from_entity(&static_gm).is_none());
-
-        let radar_dish = ent(&[
-            ("classname", "misc_gamemodel"),
-            ("model", "models/mapobjects/radar/radar_dish.md3"),
-            ("scriptname", "radar_dish_west"),
-            ("origin", "-100 200 300"),
-            ("angle", "180"),
-        ]);
-        assert!(misc_gamemodel_from_entity(&radar_dish).is_none());
-        let dish = offline_scripted_preview_from_entity(&radar_dish).expect("radar dish");
-        assert_eq!(dish.model, "models/mapobjects/radar/radar_dish.md3");
-        assert_eq!(dish.origin, glam::Vec3::new(-100.0, 200.0, 300.0));
-        assert_eq!(dish.angles, glam::Vec3::new(0.0, 180.0, 0.0));
-
-        let truck = ent(&[
-            ("classname", "script_mover"),
-            ("model", "*14"),
-            ("model2", "models/mapobjects/blitz_sd/blitzbody.md3"),
-            ("origin", "500 -400 -300"),
-            ("angles", "0 90 0"),
-        ]);
-        let truck_spawn = offline_scripted_preview_from_entity(&truck).expect("truck");
-        assert_eq!(
-            truck_spawn.model,
-            "models/mapobjects/blitz_sd/blitzbody.md3"
-        );
-
-        let hidden_mover = ent(&[
-            ("classname", "script_mover"),
-            ("model2", "models/mapobjects/blitz_sd/blitzbody.md3"),
-            ("spawnflags", "1"),
-        ]);
-        assert!(offline_scripted_preview_from_entity(&hidden_mover).is_none());
-
-        let flag = ent(&[
-            ("classname", "props_decoration"),
-            ("model2", "models/mapobjects/flag/flag_axis.md3"),
-            ("origin", "1 2 3"),
-        ]);
-        let flag_spawn = offline_scripted_preview_from_entity(&flag).expect("flag");
-        assert_eq!(flag_spawn.model, "models/mapobjects/flag/flag_axis.md3");
-
-        let mg42 = ent(&[("classname", "misc_mg42"), ("origin", "5 6 7")]);
-        let mg42_spawn = offline_scripted_preview_from_entity(&mg42).expect("mg42");
-        assert_eq!(mg42_spawn.model, DEFAULT_MG42_MODEL);
-    }
-
-    #[test]
-    fn live_session_despawns_offline_scripted_previews() {
-        let mut app = App::new();
-        app.init_resource::<LoadedMapAssets>()
-            .init_resource::<RenderSettings>()
-            .init_resource::<Assets<Mesh>>()
-            .init_resource::<Assets<StandardMaterial>>()
-            .init_resource::<Assets<Q3EnhancedMaterial>>()
-            .init_resource::<Q3MaterialAnimations>()
-            .init_resource::<Assets<Image>>()
-            .init_resource::<TextureCache>()
-            .init_resource::<ModelMaterialCache>()
-            .init_resource::<crate::bridge::net_loop::LiveFrame>()
-            .init_resource::<OfflineScriptedPreviewConfig>()
-            .add_systems(Update, spawn_misc_gamemodels_system);
-
-        let preview = app.world_mut().spawn(OfflineScriptedPreview).id();
-        app.update();
-        assert!(app.world().get_entity(preview).is_ok());
-
-        app.world_mut()
-            .resource_mut::<crate::bridge::net_loop::LiveFrame>()
-            .active = true;
-        app.update();
-        assert!(app.world().get_entity(preview).is_err());
-    }
-
-    #[test]
-    fn stock_goldrush_misc_gamemodels_resolve_when_present() {
-        let Some(root) = local_et_dir() else {
-            return;
-        };
-        if !root.join("etmain/pak0.pk3").is_file() {
-            return;
-        }
-        let Ok(vfs) = etgold_vfs::Vfs::mount(etgold_vfs::VfsConfig::new(root, "", "etmain")) else {
-            return;
-        };
-        let bsp = BspMap::load_from_vfs(&vfs, "goldrush").expect("goldrush.bsp");
-        let spawns = extract_misc_gamemodels(&bsp);
-        assert_eq!(spawns.len(), 217);
-        let mut paths: Vec<&str> = spawns.iter().map(|s| s.model.as_str()).collect();
-        paths.sort_unstable();
-        paths.dedup();
-        for path in paths {
-            let set =
-                Md3LodSet::load_from_vfs(&vfs, path).unwrap_or_else(|e| panic!("{path}: {e}"));
-            assert!(!set.lods[0].surfaces.is_empty(), "{path}");
-        }
-    }
-}
+mod tests;
