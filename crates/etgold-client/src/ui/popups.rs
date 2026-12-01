@@ -408,25 +408,32 @@ pub const fn obituary_messages(
 }
 
 /// `CG_GetObituaryIcon`: the `modTable[mod].weaponIcon` weapon's `_select` icon, or the
-/// `pm_*` special for world deaths, falling back to `gfx/hud/pm_death`.
+/// `pm_*` special for world deaths, falling back to `gfx/hud/pm_death`. ET:Legacy-only icons
+/// degrade to their stock 2.60b silhouette via `stock_weapon_icon_fallback`.
 #[must_use]
 pub const fn obituary_icon(m: MeansOfDeath) -> &'static str {
     use MeansOfDeath as M;
     match m {
         M::Machinegun | M::Mg42 | M::MobileMg42 => "icons/iconw_mg42_1_select",
         M::Browning | M::MobileBrowning => "icons/iconw_browning_1_select",
-        M::Knife | M::KnifeKabar => "icons/iconw_knife_1_select",
-        M::Luger | M::AkimboLuger | M::AkimboSilencedLuger => "icons/iconw_luger_1_select",
-        M::Silencer => "icons/iconw_silencer_1_select",
-        M::Colt | M::SilencedColt | M::AkimboColt | M::AkimboSilencedColt => {
-            "icons/iconw_colt_1_select"
-        }
+        M::Knife => "icons/iconw_knife_1_select",
+        M::KnifeKabar => "icons/iconw_knife_kbar_1_select",
+        M::Luger => "icons/iconw_luger_1_select",
+        M::AkimboLuger => "icons/iconw_akimbolugers_1_select",
+        M::Silencer => "icons/iconw_silencedluger_1_select",
+        M::AkimboSilencedLuger => "icons/iconw_silencedakimbolugers_1_select",
+        M::Colt => "icons/iconw_colt_1_select",
+        M::AkimboColt => "icons/iconw_akimbocolts_1_select",
+        M::SilencedColt => "icons/iconw_silencedcolt_1_select",
+        M::AkimboSilencedColt => "icons/iconw_silencedakimbocolts_1_select",
         M::Mp40 => "icons/iconw_mp40_1_select",
+        M::Mp34 => "icons/iconw_mp34_1_select",
         M::Thompson => "icons/iconw_thompson_1_select",
         M::Sten => "icons/iconw_sten_1_select",
         M::Garand | M::Carbine | M::GarandScope => "icons/iconw_m1_garand_1_select",
         M::Fg42 | M::Fg42Scope => "icons/iconw_fg42_1_select",
-        M::Panzerfaust | M::Bazooka => "icons/iconw_panzerfaust_1_select",
+        M::Panzerfaust => "icons/iconw_panzerfaust_1_select",
+        M::Bazooka => "icons/iconw_bazooka_1_select",
         M::GrenadeLauncher => "icons/iconw_grenade_1_select",
         M::GrenadePineapple => "icons/iconw_pineapple_1_select",
         M::Flamethrower => "icons/iconw_flamethrower_1_select",
@@ -439,7 +446,8 @@ pub const fn obituary_icon(m: MeansOfDeath) -> &'static str {
         M::M7 => "icons/iconw_m1_garand_gren_1_select",
         M::Landmine => "icons/iconw_landmine_1_select",
         M::Satchel => "icons/iconw_satchel_1_select",
-        M::Mortar | M::Mortar2 => "icons/iconw_mortar_1_select",
+        M::Mortar => "icons/iconw_mortar_1_select",
+        M::Mortar2 => "icons/iconw_mortar_ax_1_select",
         M::CrushConstruction | M::CrushConstructionDeath | M::CrushConstructionDeathNoAttacker => {
             "icons/iconw_pliers_1_select"
         }

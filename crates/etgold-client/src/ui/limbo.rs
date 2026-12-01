@@ -39,7 +39,8 @@ use crate::ui::theme::{
     wire_ui_button_audio,
 };
 use crate::ui::vfs_assets::{
-    UiVfsImages, class_icon_path, egui_texture, team_flag_path, weapon_icon_path,
+    UiVfsImages, class_icon_path, egui_texture, stock_weapon_icon_fallback, team_flag_path,
+    weapon_icon_path,
 };
 
 /// Tactical grid column headers along the top edge of the offline Command Map (`A`–`H`).
@@ -108,7 +109,10 @@ impl LimboIcons {
         let mut register_weapon = |name: &str| {
             if let Some(path) = weapon_icon_path(name)
                 && let Entry::Vacant(slot) = out.weapons.entry(path)
-                && let Some(tex) = egui_texture(contexts, ui_images, path)
+                && let Some(tex) = egui_texture(contexts, ui_images, path).or_else(|| {
+                    stock_weapon_icon_fallback(path)
+                        .and_then(|stock| egui_texture(contexts, ui_images, stock))
+                })
             {
                 slot.insert(tex);
             }

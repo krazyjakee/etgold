@@ -41,7 +41,7 @@ use crate::ui::state::{
 use crate::ui::theme::{self, HUD_BG, HUD_BORDER, egui_colors, et_ingame_frame};
 use crate::ui::vfs_assets::{
     UiVfsImages, VfsFallback, VfsImageSlot, class_icon_path, crosshair_path, rank_icon_path,
-    vfs_image_bundle, weapon_icon_path,
+    stock_weapon_icon_fallback, vfs_image_bundle, weapon_icon_path,
 };
 use crate::ui::virtual_screen::{
     HAnchor, VAnchor, VRect, VirtualScreen, et_textscale_to_virtual_px,
@@ -1478,19 +1478,20 @@ pub fn update_hud_metrics_system(
     }
 }
 
-/// Resolves the VFS weapon icon path, falling back from the ET:Legacy Browning icon to the stock
-/// W:ET MG42 icon on vanilla 2.60b installs that lack `iconw_browning_1_select`.
+/// Resolves the VFS weapon icon path, falling back from an ET:Legacy-only icon (Browning,
+/// Bazooka, Granatwerfer, MP 34) to its stock W:ET counterpart on vanilla 2.60b installs that
+/// lack it.
 fn resolved_weapon_icon_path(
     weapon_name: &str,
     ui_images: Option<&UiVfsImages>,
 ) -> Option<&'static str> {
     let path = weapon_icon_path(weapon_name)?;
-    if path == "icons/iconw_browning_1_select"
+    if let Some(stock) = stock_weapon_icon_fallback(path)
         && let Some(imgs) = ui_images
         && !imgs.contains(path)
-        && imgs.contains("icons/iconw_mg42_1_select")
+        && imgs.contains(stock)
     {
-        return Some("icons/iconw_mg42_1_select");
+        return Some(stock);
     }
     Some(path)
 }
