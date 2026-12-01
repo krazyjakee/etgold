@@ -686,16 +686,15 @@ fn demo_command_system(
     }
 }
 
-/// Where `demo <name>` looks in the homepath.
-#[must_use]
-pub fn home_demo_path(cvars: &CvarRegistry, name: &str) -> Option<std::path::PathBuf> {
-    let rel = demo_relative_path(bare_demo_name(name)).ok()?;
-    home_game_dir(cvars).map(|d| d.join(rel))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Where `demo <name>` looks in the homepath.
+    fn home_demo_path(cvars: &CvarRegistry, name: &str) -> Option<std::path::PathBuf> {
+        let rel = demo_relative_path(bare_demo_name(name)).ok()?;
+        home_game_dir(cvars).map(|d| d.join(rel))
+    }
 
     #[test]
     fn time_arguments() {
