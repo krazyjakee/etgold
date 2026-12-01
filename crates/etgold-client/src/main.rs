@@ -46,6 +46,7 @@ enum CliEarlyAction {
     ShowHelp,
     ShowVersion,
     UnknownFlag(String),
+    InvalidArg(String),
 }
 
 /// Startup CLI options for launching directly into a map, capturing UI/map screenshots, or
@@ -87,6 +88,12 @@ struct LaunchArgs {
     /// Optional override for offline-only scripted prop previews (`--preview-scripted-entities` /
     /// `--no-preview-scripted-entities`, #7). Defaults to enabled when offline.
     preview_scripted_entities: Option<bool>,
+    /// Optional batch scene file (`--scene <file.toml>`, #41).
+    scene_path: Option<PathBuf>,
+    /// Optional output directory override for `--scene` (`--scene-out <dir>`, #41).
+    scene_out: Option<PathBuf>,
+    /// Parsed and validated `--scene` launch plan, populated before Bevy startup.
+    scene: Option<capture::SceneLaunchConfig>,
     /// `+cmd args...` console lines (`+set name Foo`, `+exec x`, `+connect host:port`).
     console_lines: Vec<String>,
     /// Resolved `fs_homepath` (default `~/.etgold`, or `+set fs_homepath`).
@@ -98,6 +105,7 @@ struct LaunchArgs {
 impl LaunchArgs {
     fn launches_map_or_demo(&self) -> bool {
         self.map.is_some()
+            || self.scene.is_some()
             || self.console_lines.iter().any(|line| {
                 let Some((command, _)) = line.trim_start().split_once(' ') else {
                     return false;
@@ -281,6 +289,24 @@ fn parse_launch_args_from(argv: impl IntoIterator<Item = String>) -> LaunchArgs 
                     args.update_dialog = diagnostics::ScriptedUpdateDialog::from_arg(&v);
                 }
             }
+            "--scene" => {
+                if let Some(p) = it.next() {
+                    args.scene_path = Some(PathBuf::from(p));
+                } else if args.early_action.is_none() {
+                    args.early_action = Some(CliEarlyAction::InvalidArg(
+                        "--scene requires a path to a .toml scene file".to_owned(),
+                    ));
+                }
+            }
+            "--scene-out" => {
+                if let Some(p) = it.next() {
+                    args.scene_out = Some(PathBuf::from(p));
+                } else if args.early_action.is_none() {
+                    args.early_action = Some(CliEarlyAction::InvalidArg(
+                        "--scene-out requires an output directory path".to_owned(),
+                    ));
+                }
+            }
             flag if flag.starts_with("--") && !in_command => {
                 if args.early_action.is_none() {
                     args.early_action = Some(CliEarlyAction::UnknownFlag(flag.to_owned()));
@@ -379,6 +405,61 @@ fn cli_help_text() -> String {
     )
 }
 
+fn resolve_scene_out_dir(
+    scene_path: &std::path::Path,
+    plan: &etgold_cgame::ScenePlan,
+    cli_out: Option<&std::path::Path>,
+) -> PathBuf {
+    if let Some(dir) = cli_out {
+        return dir.to_owned();
+    }
+    if let Some(dir) = &plan.out {
+        return dir.clone();
+    }
+    let stem = scene_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("scene");
+    PathBuf::from("target").join("scenes").join(stem)
+}
+
+fn apply_scene_plan_to_launch(launch: &mut LaunchArgs, plan: &etgold_cgame::ScenePlan) {
+    if !launch.preset_explicit
+        && let Some(preset) = plan.preset
+    {
+        launch.preset = match preset {
+            etgold_cgame::ScenePreset::EtGold => VisualPreset::EtGold,
+            etgold_cgame::ScenePreset::Classic => VisualPreset::Classic,
+        };
+        launch.preset_explicit = true;
+    }
+    if launch.window_width.is_none() {
+        launch.window_width = plan.width;
+    }
+    if launch.window_height.is_none() {
+        launch.window_height = plan.height;
+    }
+}
+
+fn initial_startup_lines(launch: &LaunchArgs) -> Vec<String> {
+    let mut lines = Vec::new();
+    if launch.screenshot_path.is_some()
+        || launch.benchmark_frames.is_some()
+        || launch.scene.is_some()
+    {
+        // Automated captures and benchmarks must never wait on the crash safe-mode prompt.
+        lines.push("set com_ignorecrash 1".to_owned());
+    }
+    if let Some(scene) = &launch.scene {
+        for (name, value) in &scene.plan.cvars {
+            lines.push(format!("set {name} {}", config::quote_arg(value)));
+        }
+    }
+    lines.extend(launch.console_lines.iter().cloned());
+    lines
+}
+
 fn main() {
     let mut launch = parse_launch_args();
     if let Some(action) = &launch.early_action {
@@ -395,6 +476,30 @@ fn main() {
                 eprintln!("error: unrecognized option '{flag}'\n\nRun 'etgold --help' for usage.");
                 std::process::exit(2);
             }
+            CliEarlyAction::InvalidArg(msg) => {
+                eprintln!("error: {msg}");
+                std::process::exit(2);
+            }
+        }
+    }
+    // Parse and validate `--scene <file.toml>` before GPU checks or Bevy startup so invalid
+    // scene files fail immediately with a readable message and non-zero exit (#41).
+    if let Some(scene_path) = launch.scene_path.clone() {
+        match etgold_cgame::ScenePlan::from_file(&scene_path) {
+            Ok(plan) => {
+                let out_dir =
+                    resolve_scene_out_dir(&scene_path, &plan, launch.scene_out.as_deref());
+                apply_scene_plan_to_launch(&mut launch, &plan);
+                launch.scene = Some(capture::SceneLaunchConfig {
+                    source_path: scene_path,
+                    out_dir,
+                    plan,
+                });
+            }
+            Err(err) => {
+                eprintln!("error: invalid scene file '{}': {err}", scene_path.display());
+                std::process::exit(2);
+            }
         }
     }
     // Startup GPU minimum-spec check (#48): runs after `--help`/`--version` so CLI metadata flags
@@ -405,11 +510,7 @@ fn main() {
     }
     // First, so a panic anywhere during startup still leaves a crash log (#101).
     crash::install_panic_hook();
-    let mut lines = launch.console_lines.clone();
-    if launch.screenshot_path.is_some() || launch.benchmark_frames.is_some() {
-        // Automated captures and benchmarks must never wait on the crash safe-mode prompt.
-        lines.insert(0, "set com_ignorecrash 1".to_owned());
-    }
+    let mut lines = initial_startup_lines(&launch);
     let pre_startup = StartupCommands {
         lines: lines.clone(),
     };
@@ -460,6 +561,7 @@ fn main() {
     let suppress_intro = launch.screenshot_path.is_some()
         || launch.screenshot_screen.is_some()
         || launch.benchmark_frames.is_some()
+        || launch.scene.is_some()
         || launch.launches_map_or_demo();
     let mut app = App::new();
     app.insert_resource(roq::CinematicLaunchConfig { suppress_intro });
@@ -555,7 +657,9 @@ fn main() {
     // `CL_Shutdown`: quit and window close disconnect from the server (#234).
     app.add_systems(Last, crate::bridge::net_loop::disconnect_on_exit_system);
 
-    app.run();
+    if let AppExit::Error(code) = app.run() {
+        std::process::exit(i32::from(code.get()));
+    }
 }
 
 fn setup_initial_camera(
@@ -587,9 +691,11 @@ fn apply_launch_args_system(
     mut offline: ResMut<crate::bridge::offline::OfflinePlayer>,
     startup: Res<StartupCommands>,
 ) {
-    // Screenshot / benchmark `--map` runs keep the fixed free-cam viewpoint instead of spawning
-    // a local player that falls to the floor.
-    offline.viewer_only = launch.screenshot_path.is_some() || launch.benchmark_frames.is_some();
+    // Screenshot / benchmark / `--scene` runs keep the fixed free-cam viewpoint instead of
+    // spawning a local player that falls to the floor.
+    offline.viewer_only = launch.screenshot_path.is_some()
+        || launch.benchmark_frames.is_some()
+        || launch.scene.is_some();
     if let Some(et_dir) = &launch.et_dir {
         // `--et-dir`, `+set fs_basepath`, `ETGOLD_ET_DIR` or the persisted `fs_basepath`.
         // `+set fs_basegame` adds the base-game layer between etmain and fs_game (#254).
@@ -618,7 +724,9 @@ fn apply_launch_args_system(
         }
     }
 
-    if let Some(map_name) = &launch.map {
+    if launch.scene.is_none()
+        && let Some(map_name) = &launch.map
+    {
         info!(map = %map_name, "Auto-loading map from --map");
         // Launch commands flow through the command buffer like console input.
         cmd_writer.write(ConsoleCommandEvent(format!("map \"{map_name}\"")));
@@ -853,5 +961,82 @@ mod tests {
 
         let enabled = parse(&["--preview-scripted-entities"]);
         assert_eq!(enabled.preview_scripted_entities, Some(true));
+    }
+
+    #[test]
+    fn parses_scene_flags_and_merges_plan_defaults() {
+        let args = parse(&[
+            "--scene",
+            "scenes/wall.toml",
+            "--scene-out",
+            "/tmp/scene_out",
+            "+set",
+            "fs_homepath",
+            "/tmp/hp",
+        ]);
+        assert_eq!(args.early_action, None);
+        assert_eq!(args.scene_path, Some(PathBuf::from("scenes/wall.toml")));
+        assert_eq!(args.scene_out, Some(PathBuf::from("/tmp/scene_out")));
+
+        let missing = parse(&["--scene"]);
+        assert!(matches!(
+            missing.early_action,
+            Some(CliEarlyAction::InvalidArg(_))
+        ));
+
+        let plan = etgold_cgame::ScenePlan::parse_str(
+            r#"
+map = "oasis"
+preset = "classic"
+width = 1600
+height = 900
+out = "target/scenes/from_toml"
+cvars = { cg_draw2D = 0, s_volume = 0 }
+
+[[shot]]
+name = "s1"
+pos = [0, 0, 0]
+"#,
+        )
+        .expect("valid scene");
+
+        // CLI `--scene-out` beats TOML `out`; without CLI, TOML `out` wins.
+        assert_eq!(
+            resolve_scene_out_dir(
+                std::path::Path::new("scenes/wall.toml"),
+                &plan,
+                args.scene_out.as_deref()
+            ),
+            PathBuf::from("/tmp/scene_out")
+        );
+        assert_eq!(
+            resolve_scene_out_dir(std::path::Path::new("scenes/wall.toml"), &plan, None),
+            PathBuf::from("target/scenes/from_toml")
+        );
+
+        let mut merged = args;
+        apply_scene_plan_to_launch(&mut merged, &plan);
+        assert_eq!(merged.preset, VisualPreset::Classic);
+        assert!(merged.preset_explicit);
+        assert_eq!(merged.window_width, Some(1600));
+        assert_eq!(merged.window_height, Some(900));
+
+        // Explicit CLI `--preset` and `--width` take precedence over TOML defaults.
+        let mut cli_override = parse(&["--preset", "etgold", "--width", "1920"]);
+        apply_scene_plan_to_launch(&mut cli_override, &plan);
+        assert_eq!(cli_override.preset, VisualPreset::EtGold);
+        assert_eq!(cli_override.window_width, Some(1920));
+        assert_eq!(cli_override.window_height, Some(900));
+
+        merged.scene = Some(capture::SceneLaunchConfig {
+            source_path: PathBuf::from("scenes/wall.toml"),
+            out_dir: PathBuf::from("/tmp/scene_out"),
+            plan,
+        });
+        let lines = initial_startup_lines(&merged);
+        assert_eq!(lines[0], "set com_ignorecrash 1");
+        assert!(lines.contains(&"set cg_draw2D 0".to_owned()));
+        assert!(lines.contains(&"set s_volume 0".to_owned()));
+        assert_eq!(lines.last().map(String::as_str), Some("set fs_homepath /tmp/hp"));
     }
 }

@@ -85,6 +85,10 @@ pub const LOCAL_COMMANDS: &[(&str, &str)] = &[
         "autoscreenshot",
         "Saves a screenshot named after the date and map.",
     ),
+    (
+        "scene_shot",
+        "Prints and copies a [[shot]] TOML block for the current camera: scene_shot [name]",
+    ),
     ("profiles", "Opens the player profile manager."),
 ];
 

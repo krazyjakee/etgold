@@ -141,6 +141,7 @@ impl Plugin for EtBridgePlugin {
                 Update,
                 (
                     handle_bridge_local_commands_system,
+                    handle_scene_shot_command_system,
                     cgame_cmds::handle_cgame_commands_system,
                     crate::ui::scoreboard::request_scores_system,
                     forward_commands_to_server_system,
@@ -520,6 +521,77 @@ fn handle_bridge_local_commands_system(
         if let Err(err) = result {
             net_loop::print_console(&mut console, &err);
         }
+    }
+}
+
+/// Formats a ready-to-paste `[[shot]]` TOML snippet for the given Bevy camera transform and
+/// projection, converting back into ET Z-up coordinates with `look` 256 units ahead (#41).
+#[must_use]
+pub(crate) fn format_camera_scene_shot(
+    name: &str,
+    transform: &Transform,
+    projection: &Projection,
+) -> String {
+    let pos_et = crate::render::bevy_to_et_pos(transform.translation);
+    let fwd_et = crate::render::bevy_to_et_normal(transform.rotation * Vec3::NEG_Z);
+    let look_et = pos_et + fwd_et * etgold_cgame::SCENE_SHOT_LOOK_DISTANCE;
+    let fov_deg = match projection {
+        Projection::Perspective(p) if p.fov.is_finite() && p.fov > 0.0 => {
+            Some(etgold_cgame::vertical_fov_rad_to_et_fov_deg(p.fov))
+        }
+        _ => None,
+    };
+    etgold_cgame::format_scene_shot_toml(name, pos_et, look_et, fov_deg)
+}
+
+/// Handles `scene_shot [name]`: formats the current 3D camera pose as a `[[shot]]` TOML block
+/// (ET Z-up `pos`, `look` 256 units ahead, horizontal `fov`), logs it, prints it to the in-game
+/// console, and copies it to the clipboard when available (#41).
+fn handle_scene_shot_command_system(
+    mut reader: MessageReader<LocalCommandEvent>,
+    cameras: Query<
+        (&Transform, &Projection),
+        (With<Camera3d>, With<crate::render::FreeCamController>),
+    >,
+    mut console: MessageWriter<ConsolePrintEvent>,
+    mut clipboard: Option<ResMut<bevy_egui::EguiClipboard>>,
+    mut shot_counter: Local<u32>,
+) {
+    for ev in reader.read() {
+        if ev.name() != "scene_shot" {
+            continue;
+        }
+        let raw_name = ev.0.argv(1);
+        let shot_name = if raw_name.is_empty() {
+            *shot_counter = shot_counter.saturating_add(1);
+            format!("shot_{}", *shot_counter)
+        } else if etgold_cgame::is_valid_scene_ident(raw_name) {
+            raw_name.to_owned()
+        } else {
+            console.write(ConsolePrintEvent(format!(
+                "^1scene_shot: invalid shot name \"{raw_name}\" (use ASCII letters, digits, '_', '-', or non-leading '.')"
+            )));
+            continue;
+        };
+        let Ok((transform, projection)) = cameras.single() else {
+            console.write(ConsolePrintEvent(
+                "^1scene_shot: no active 3D camera".to_owned(),
+            ));
+            continue;
+        };
+        let block = format_camera_scene_shot(&shot_name, transform, projection);
+        info!(shot = %shot_name, "\n{block}");
+        let copied = if let Some(cb) = clipboard.as_deref_mut() {
+            cb.set_text(&block);
+            true
+        } else {
+            false
+        };
+        let mut msg = block.trim_end().to_owned();
+        if copied {
+            msg.push_str("\n^2(copied to clipboard)");
+        }
+        console.write(ConsolePrintEvent(msg));
     }
 }
 
