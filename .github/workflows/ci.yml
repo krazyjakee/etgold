@@ -1,6 +1,6 @@
 name: CI
 
-# Format, lint, test, Bevy-free domain crate boundary, and fuzz target check.
+# Format, lint, test, Bevy-free domain crate boundary, fuzz target check, and mod pack build.
 
 on:
   push:
@@ -47,12 +47,31 @@ jobs:
         run: cargo test --workspace
       - name: Verify Bevy-free domain crates
         run: |
-          for crate in etgold-cvar etgold-vfs etgold-bsp etgold-models etgold-shader etgold-net etgold-physics etgold-cgame etgold-update etgold-mirror-pack; do
+          for crate in etgold-cvar etgold-vfs etgold-bsp etgold-models etgold-shader etgold-net etgold-physics etgold-cgame etgold-update etgold-mirror-pack etgold-modkit; do
             if cargo tree -p "$crate" | grep -q "bevy "; then
               echo "ERROR: $crate must not depend on bevy"
               exit 1
             fi
           done
+
+  mod-packs:
+    name: Build mod packs
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+      - name: Build every mods/*/pack.toml
+        run: scripts/build_mod_packs.sh dist/mods
+      - name: Upload mod pack artifacts
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: etgold-mod-packs
+          path: dist/mods/*.pk3
+          if-no-files-found: ignore
 
   fuzz-build:
     name: Fuzz targets build
