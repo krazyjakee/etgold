@@ -13,7 +13,7 @@ use bevy_hanabi::{
     ColorOverLifetimeModifier, EffectAsset, ExprWriter, Gradient, LinearDragModifier, OrientMode,
     OrientModifier, SetAttributeModifier, SetPositionCircleModifier, SetPositionSphereModifier,
     SetVelocityCircleModifier, SetVelocitySphereModifier, ShapeDimension, SimulationSpace,
-    SizeOverLifetimeModifier, SpawnerSettings,
+    SizeOverLifetimeModifier, SpawnerSettings, WriterExpr,
 };
 
 use crate::vfx::soft_particles::{AlphaDiscardModifier, SoftDepthParams};
@@ -33,11 +33,13 @@ enum Velocity {
     Crown { out: (f32, f32), up: (f32, f32) },
 }
 
-/// Size model: a fixed gradient, or `size` property scaled `start..end` over the lifetime.
+/// Size model: a fixed gradient, `size` property scaled `start..end` over the lifetime, or a
+/// per-emitter `size_range` (`Vec2` start / end diameter) property lerped over the lifetime.
 #[derive(Debug, Clone, Copy)]
 enum Size {
     Gradient(&'static [(f32, [f32; 3])]),
     Property { start: f32, end: f32 },
+    Range,
 }
 
 /// Declarative description of one effect asset.
@@ -65,6 +67,15 @@ struct FxSpec {
     speed_prop: bool,
     /// `life` (`f32`) property multiplying the lifetime range.
     life_prop: bool,
+    /// `spread` (`Vec3`) property scaling the [`Velocity::Box`] sample before `drift` is added
+    /// (per-emitter velocity jitter).
+    spread_prop: bool,
+    /// `fade` (`f32`, lifetime fraction) property: full alpha until `fade`, then linear to `0`
+    /// at death (`CG_ParticleSmoke` `startfade`).
+    fade_prop: bool,
+    /// Random in-plane orientation that starts rolling (4-12 * 12.5 deg/s) once the particle
+    /// begins fading (`P_SMOKE` `accumroll`); requires [`Self::fade_prop`].
+    spin: bool,
     /// `#307`: `etgold_particle_light` (`Vec4`) RGB-only lighting multiplier.
     lit: bool,
     /// Bind a stock W:ET particle sprite texture via [`crate::vfx::sprites::attach_sprite_slot`].
@@ -89,6 +100,9 @@ const DEFAULT_SPEC: FxSpec = FxSpec {
     drift: false,
     speed_prop: false,
     life_prop: false,
+    spread_prop: false,
+    fade_prop: false,
+    spin: false,
     lit: false,
     sprite: None,
 };
@@ -112,6 +126,14 @@ fn build_with_depth(spec: &FxSpec, depth: Option<SoftDepthParams>) -> EffectAsse
         .then(|| crate::vfx::particle_lighting::add_particle_light_property(&writer));
     let size_prop = matches!(spec.size, Size::Property { .. })
         .then(|| writer.add_property("size", 1.0_f32.into()));
+    let size_range = matches!(spec.size, Size::Range)
+        .then(|| writer.add_property("size_range", Vec2::ONE.into()));
+    let spread = spec
+        .spread_prop
+        .then(|| writer.add_property("spread", Vec3::ONE.into()));
+    let fade = spec
+        .fade_prop
+        .then(|| writer.add_property("fade", 0.0_f32.into()));
     let drift = spec
         .drift
         .then(|| writer.add_property("drift", Vec3::ZERO.into()));
@@ -137,6 +159,9 @@ fn build_with_depth(spec: &FxSpec, depth: Option<SoftDepthParams>) -> EffectAsse
     let (vel_box, vel_sphere, vel_ring) = match spec.velocity {
         Velocity::Box(min, max) => {
             let mut v = writer.lit(min).uniform(writer.lit(max));
+            if let Some(s) = spread {
+                v = v * writer.prop(s);
+            }
             if let Some(d) = drift {
                 v = v + writer.prop(d);
             }
@@ -188,31 +213,66 @@ fn build_with_depth(spec: &FxSpec, depth: Option<SoftDepthParams>) -> EffectAsse
         lifetime = lifetime * writer.prop(l);
     }
     let init_lifetime = SetAttributeModifier::new(Attribute::LIFETIME, lifetime.expr());
-    let (init_color, update_color) = match (tint, light) {
-        (Some(t), Some(l)) => {
-            let expr =
-                crate::vfx::particle_lighting::build_particle_light_color_expr(&writer, l, Some(t));
-            (
-                Some(SetAttributeModifier::new(Attribute::HDR_COLOR, expr)),
-                Some(SetAttributeModifier::new(Attribute::HDR_COLOR, expr)),
-            )
+    // `CG_ParticleSmoke` `startfade`: alpha 1 until `fade` of the lifetime, then linear to 0.
+    let fade_alpha = fade.map(|f| {
+        let t = writer.attr(Attribute::AGE) / writer.attr(Attribute::LIFETIME);
+        let a = ((writer.lit(1.0) - t) / (writer.lit(1.0) - writer.prop(f)).max(writer.lit(1e-3)))
+            .clamp(writer.lit(0.0), writer.lit(1.0));
+        writer.lit(Vec4::new(1.0, 1.0, 1.0, 0.0)) + writer.lit(Vec4::new(0.0, 0.0, 0.0, 1.0)) * a
+    });
+    let color = match (tint, light) {
+        (_, Some(l)) => {
+            Some(crate::vfx::particle_lighting::particle_light_color_writer_expr(&writer, l, tint))
         }
-        (None, Some(l)) => {
-            let expr =
-                crate::vfx::particle_lighting::build_particle_light_color_expr(&writer, l, None);
-            (
-                Some(SetAttributeModifier::new(Attribute::HDR_COLOR, expr)),
-                Some(SetAttributeModifier::new(Attribute::HDR_COLOR, expr)),
-            )
-        }
-        (Some(t), None) => (
-            Some(SetAttributeModifier::new(
-                Attribute::HDR_COLOR,
-                writer.prop(t).expr(),
-            )),
-            None,
+        (Some(t), None) => Some(writer.prop(t)),
+        (None, None) => None,
+    };
+    // Lighting and the fade change every frame; a bare tint is only seeded at spawn.
+    let animated_color = light.is_some() || fade_alpha.is_some();
+    let color = match (color, fade_alpha) {
+        (Some(c), Some(a)) => Some(c * a),
+        (None, Some(a)) => Some(a),
+        (c, None) => c,
+    };
+    let (init_color, update_color) = match color.map(WriterExpr::expr) {
+        Some(expr) => (
+            Some(SetAttributeModifier::new(Attribute::HDR_COLOR, expr)),
+            animated_color.then(|| SetAttributeModifier::new(Attribute::HDR_COLOR, expr)),
         ),
-        (None, None) => (None, None),
+        None => (None, None),
+    };
+    // Random starting roll plus a per-particle roll rate (`P_SMOKE` `roll = 8 + crandom() * 4`,
+    // `accumroll += roll * frametime / 8`, `ROLL += accumroll * 0.1` degrees) that only turns
+    // once fading starts (the pre-fade branch cancels the increment).
+    let spin_init = (spec.spin && fade.is_some()).then(|| {
+        SetAttributeModifier::new(
+            Attribute::F32_0,
+            writer
+                .lit(4.0_f32 * 12.5_f32.to_radians())
+                .uniform(writer.lit(12.0_f32 * 12.5_f32.to_radians()))
+                .expr(),
+        )
+    });
+    let spin_phase = (spec.spin && fade.is_some()).then(|| {
+        SetAttributeModifier::new(
+            Attribute::F32_1,
+            writer
+                .lit(0.0)
+                .uniform(writer.lit(std::f32::consts::TAU))
+                .expr(),
+        )
+    });
+    let rotation = match (spec.spin, fade) {
+        (true, Some(f)) => {
+            let fading_secs = (writer.attr(Attribute::AGE)
+                - writer.prop(f) * writer.attr(Attribute::LIFETIME))
+            .max(writer.lit(0.0));
+            Some(
+                (writer.attr(Attribute::F32_1) + writer.attr(Attribute::F32_0) * fading_secs)
+                    .expr(),
+            )
+        }
+        _ => None,
     };
     let update_size = match (spec.size, size_prop) {
         (Size::Property { start, end }, Some(s)) => {
@@ -223,6 +283,12 @@ fn build_with_depth(spec: &FxSpec, depth: Option<SoftDepthParams>) -> EffectAsse
                 (writer.prop(s) * scale).expr(),
             ))
         }
+        (Size::Range, _) => size_range.map(|r| {
+            let t = writer.attr(Attribute::AGE) / writer.attr(Attribute::LIFETIME);
+            let start = writer.prop(r).x();
+            let end = writer.prop(r).y();
+            SetAttributeModifier::new(Attribute::SIZE, (start.clone() + t * (end - start)).expr())
+        }),
         _ => None,
     };
     let accel =
@@ -270,6 +336,12 @@ fn build_with_depth(spec: &FxSpec, depth: Option<SoftDepthParams>) -> EffectAsse
     if let Some(m) = init_color {
         asset = asset.init(m);
     }
+    if let Some(m) = spin_init {
+        asset = asset.init(m);
+    }
+    if let Some(m) = spin_phase {
+        asset = asset.init(m);
+    }
     if let Some(m) = accel {
         asset = asset.update(m);
     }
@@ -301,11 +373,15 @@ fn build_with_depth(spec: &FxSpec, depth: Option<SoftDepthParams>) -> EffectAsse
             screen_space_size: false,
         });
     }
-    asset = asset.render(OrientModifier::new(if spec.along_velocity {
+    let mut orient = OrientModifier::new(if spec.along_velocity {
         OrientMode::AlongVelocity
     } else {
         OrientMode::FaceCameraPosition
-    }));
+    });
+    if let Some(r) = rotation {
+        orient = orient.with_rotation(r);
+    }
+    asset = asset.render(orient);
     if let Some(tex) = sprite_tex {
         asset = asset.render(tex);
         if !spec.additive {
@@ -565,6 +641,29 @@ const SMOKE_COLUMN: FxSpec = FxSpec {
     ..DEFAULT_SPEC
 };
 
+/// `target_smoke` puffs (`CG_Smoker` -> `CG_ParticleSmoke` `P_SMOKE`): every property comes
+/// from the entity (`size_range` diameters, `spread` / `drift` velocity, `life`, `fade`), the
+/// puff stays fully opaque until `startfade`, then fades out linearly while it rolls.
+const SMOKER: FxSpec = FxSpec {
+    name: "et_smoker",
+    capacity: 512,
+    spawner_rate: Some(10.0),
+    colors: &[(0.0, [1.0, 1.0, 1.0, 1.0]), (1.0, [1.0, 1.0, 1.0, 1.0])],
+    size: Size::Range,
+    pos_radius: 0.5,
+    velocity: Velocity::Box(Vec3::NEG_ONE, Vec3::ONE),
+    lifetime: (1.0, 1.0),
+    tinted: true,
+    drift: true,
+    life_prop: true,
+    spread_prop: true,
+    fade_prop: true,
+    spin: true,
+    lit: true,
+    sprite: Some(VfxSpriteKind::SmokePuff),
+    ..DEFAULT_SPEC
+};
+
 /// Rocket / mortar flight smoke trail (`CG_RocketTrail` `blacksmokeanim`), hot exhaust
 /// transitioning into dense expanding grey-black contrail smoke.
 const ROCKET_TRAIL: FxSpec = FxSpec {
@@ -784,6 +883,8 @@ pub struct EffectLibrary {
     pub smoke_puff_soft_depth: Handle<EffectAsset>,
     pub smoke_column: Handle<EffectAsset>,
     pub smoke_column_soft_depth: Handle<EffectAsset>,
+    pub smoker: Handle<EffectAsset>,
+    pub smoker_soft_depth: Handle<EffectAsset>,
     pub rocket_trail: Handle<EffectAsset>,
     pub fire: Handle<EffectAsset>,
     pub fire_soft_depth: Handle<EffectAsset>,
@@ -821,6 +922,8 @@ impl EffectLibrary {
             smoke_puff_soft_depth: add_soft(effects, &SMOKE_PUFF),
             smoke_column: add(effects, &SMOKE_COLUMN),
             smoke_column_soft_depth: add_soft(effects, &SMOKE_COLUMN),
+            smoker: add(effects, &SMOKER),
+            smoker_soft_depth: add_soft(effects, &SMOKER),
             rocket_trail: add(effects, &ROCKET_TRAIL),
             fire: add(effects, &FIRE),
             fire_soft_depth: add_soft(effects, &FIRE),
@@ -861,6 +964,7 @@ mod tests {
             &BLAST_DIRT,
             &SMOKE_PUFF,
             &SMOKE_COLUMN,
+            &SMOKER,
             &ROCKET_TRAIL,
             &FIRE,
             &FLAME_STREAM,
@@ -896,6 +1000,13 @@ mod tests {
                 "{}",
                 spec.name
             );
+            for (name, declared) in [
+                ("spread", spec.spread_prop),
+                ("fade", spec.fade_prop),
+                ("size_range", matches!(spec.size, Size::Range)),
+            ] {
+                assert_eq!(props.contains(&name.to_owned()), declared, "{}", spec.name);
+            }
             assert_eq!(
                 props.contains(&crate::vfx::particle_lighting::PARTICLE_LIGHT_PROP.to_owned()),
                 spec.lit,
@@ -921,6 +1032,7 @@ mod tests {
             &BLAST_SMOKE,
             &SMOKE_PUFF,
             &SMOKE_COLUMN,
+            &SMOKER,
             &FIRE,
             &FLAME_STREAM,
         ] {

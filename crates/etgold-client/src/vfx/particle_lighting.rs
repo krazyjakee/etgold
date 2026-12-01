@@ -14,7 +14,9 @@
 
 use bevy::prelude::*;
 use bevy_hanabi::graph::expr::PropertyHandle;
-use bevy_hanabi::{EffectProperties, ExprHandle, ExprWriter, Value, ValueType, VectorType};
+use bevy_hanabi::{
+    EffectProperties, ExprHandle, ExprWriter, Value, ValueType, VectorType, WriterExpr,
+};
 use etgold_bsp::BspMap;
 
 use crate::render::bsp_loader::LoadedMapAssets;
@@ -134,11 +136,21 @@ pub fn build_particle_light_color_expr(
     light_prop: PropertyHandle,
     base_tint_prop: Option<PropertyHandle>,
 ) -> ExprHandle {
+    particle_light_color_writer_expr(writer, light_prop, base_tint_prop).expr()
+}
+
+/// [`build_particle_light_color_expr`] as an unfinished [`WriterExpr`] so callers can keep
+/// composing it (e.g. an age-driven alpha fade).
+pub fn particle_light_color_writer_expr(
+    writer: &ExprWriter,
+    light_prop: PropertyHandle,
+    base_tint_prop: Option<PropertyHandle>,
+) -> WriterExpr {
     let light_rgb_opaque = writer.prop(light_prop) * writer.lit(Vec4::new(1.0, 1.0, 1.0, 0.0))
         + writer.lit(Vec4::new(0.0, 0.0, 0.0, 1.0));
     match base_tint_prop {
-        Some(tint_prop) => (writer.prop(tint_prop) * light_rgb_opaque).expr(),
-        None => light_rgb_opaque.expr(),
+        Some(tint_prop) => writer.prop(tint_prop) * light_rgb_opaque,
+        None => light_rgb_opaque,
     }
 }
 

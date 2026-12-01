@@ -778,6 +778,7 @@ fn spawn_hanabi_warmup_proxies(
                 fx.blast_smoke_soft_depth.clone(),
                 fx.smoke_puff_soft_depth.clone(),
                 fx.smoke_column_soft_depth.clone(),
+                fx.smoker_soft_depth.clone(),
                 fx.fire_soft_depth.clone(),
                 fx.flame_stream_soft_depth.clone(),
             ]);
@@ -794,6 +795,7 @@ fn spawn_hanabi_warmup_proxies(
                 fx.blast_smoke.clone(),
                 fx.smoke_puff.clone(),
                 fx.smoke_column.clone(),
+                fx.smoker.clone(),
                 fx.fire.clone(),
                 fx.flame_stream.clone(),
             ]);
