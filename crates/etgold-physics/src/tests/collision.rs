@@ -193,9 +193,7 @@ fn trace_temp_box_collides_with_dynamic_entity_bounds() {
     assert_eq!(tr.contents, CONTENTS_BODY);
 }
 
-// -----------------------------------------------------------------------
 // ET capsule traces (`CM_Trace(..., capsule = qtrue)`)
-// -----------------------------------------------------------------------
 
 /// Big solid block whose top is the ramp `0.6 x + 0.8 z <= 0` (36.87°), bounded by its 6
 /// axial sides first, as q3map emits brushes.

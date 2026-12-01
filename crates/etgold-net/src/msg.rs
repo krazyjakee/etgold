@@ -31,9 +31,6 @@ pub struct MsgWriter {
     huff: &'static StaticHuffCodec,
 }
 
-/// Alias for [`MsgWriter`].
-pub type BitWriter = MsgWriter;
-
 impl MsgWriter {
     /// Create a new bitstream-mode writer with maximum byte capacity `maxsize`.
     #[must_use]
@@ -221,11 +218,6 @@ impl MsgWriter {
         Ok(())
     }
 
-    /// Write a signed 8-bit char (`MSG_WriteChar`).
-    pub fn write_char(&mut self, c: i8) -> Result<(), NetError> {
-        self.write_bits(i32::from(c), 8)
-    }
-
     /// Write an unsigned 8-bit byte (`MSG_WriteByte`).
     pub fn write_byte(&mut self, b: u8) -> Result<(), NetError> {
         self.write_bits(i32::from(b), 8)
@@ -298,21 +290,6 @@ impl MsgWriter {
             self.write_bits(new_val ^ key, bits)
         }
     }
-
-    /// Write a keyed delta float (`MSG_WriteDeltaKeyFloat`).
-    pub fn write_delta_key_float(
-        &mut self,
-        key: i32,
-        old_val: f32,
-        new_val: f32,
-    ) -> Result<(), NetError> {
-        if old_val == new_val {
-            self.write_bits(0, 1)
-        } else {
-            self.write_bits(1, 1)?;
-            self.write_bits((new_val.to_bits() as i32) ^ key, 32)
-        }
-    }
 }
 
 /// Bitstream reader matching id Tech 3 `msg_t` (`MSG_Read*`).
@@ -325,9 +302,6 @@ pub struct MsgReader<'a> {
     strip_high_ascii: bool,
     huff: &'static StaticHuffCodec,
 }
-
-/// Alias for [`MsgReader`].
-pub type BitReader<'a> = MsgReader<'a>;
 
 impl<'a> MsgReader<'a> {
     /// Create a new bitstream-mode reader over `data` (`MSG_BeginReading`).
@@ -384,12 +358,6 @@ impl<'a> MsgReader<'a> {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.data.is_empty()
-    }
-
-    /// Current read byte count (`msg->readcount`).
-    #[must_use]
-    pub fn read_count(&self) -> usize {
-        self.readcount
     }
 
     /// Current read bit cursor (`msg->bit`).
@@ -517,11 +485,6 @@ impl<'a> MsgReader<'a> {
         }
 
         Ok(value as i32)
-    }
-
-    /// Read a signed 8-bit char (`MSG_ReadChar`).
-    pub fn read_char(&mut self) -> Result<i8, NetError> {
-        Ok(self.read_bits(8)? as i8)
     }
 
     /// Read an unsigned 8-bit byte (`MSG_ReadByte`).
@@ -775,7 +738,7 @@ mod tests {
 
     #[test]
     fn delta_key_negative_width_unxors_before_sign_extension() {
-        // Regression for #177: new_val 5 with key 0x80 at -8 bits used to read back as -251.
+        // `new_val` 5 with key 0x80 at -8 bits must not read back as -251.
         for (key, new_val, bits) in [
             (0x80, 5, -8),
             (0x80, -5, -8),
@@ -882,7 +845,7 @@ mod tests {
         }
     }
 
-    // ---- Issue #186: known answers and the 2.60b (`strip_high_ascii`) profile ----------------
+    // Known answers and the 2.60b (`strip_high_ascii`) profile.
 
     #[test]
     fn huffman_bits_are_packed_lsb_first_with_the_reference_codes() {
@@ -936,7 +899,7 @@ mod tests {
 
     #[test]
     fn read_string_bytes_keeps_invalid_utf8_verbatim() {
-        // Latin-1 `J\xf6rg` and a UTF-8 sequence cut mid-codepoint (#229).
+        // Latin-1 `J\xf6rg` and a UTF-8 sequence cut mid-codepoint.
         let raw: &[u8] = b"n\\J\xf6rg\\x\xc3";
         let mut w = MsgWriter::new(64);
         w.write_data(raw).unwrap();

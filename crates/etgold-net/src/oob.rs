@@ -493,7 +493,7 @@ pub fn parse_disconnect(packet: &[u8]) -> Result<Option<String>, NetError> {
 }
 
 /// Default message-of-the-day server (`com_motdServer`). Empty by default so ETGold never
-/// queries ET:Legacy's `motd.etlegacy.com` (#318).
+/// queries ET:Legacy's `motd.etlegacy.com`.
 pub const MOTD_SERVER_NAME: &str = "";
 /// Default MOTD server port (`PORT_MOTD`).
 pub const PORT_MOTD: u16 = 27951;

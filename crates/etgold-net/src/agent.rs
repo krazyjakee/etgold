@@ -1,5 +1,5 @@
 //! Server user agent parsing from the `getinfo` `version` key (`Com_ParseUA` in `qcommon/common.c`)
-//! and automatic [`ProtocolProfile`] selection (issue #51).
+//! and automatic [`ProtocolProfile`] selection.
 
 use serde::{Deserialize, Serialize};
 
@@ -132,7 +132,7 @@ mod tests {
         let old = UserAgent::parse("ET Legacy v2.76-12-gdeadbee linux-i386");
         assert_eq!(old.compatible, UA_COMPAT_BASIC);
         assert_eq!(old.profile(), ProtocolProfile::EtLegacy);
-        // Regression for #179: pre-2.81.1 servers lack the auth bits.
+        // Pre-2.81.1 servers lack the auth bits.
         assert!(old.is_compatible(UA_COMPAT_BASIC));
         assert!(!old.is_compatible(UA_COMPAT_AUTH));
         assert!(ua.is_compatible(UA_COMPAT_AUTH));

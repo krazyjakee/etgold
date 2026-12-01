@@ -232,8 +232,7 @@ impl NewUserCmd {
 /// ([`UserCmdPacing`]). Before the first active snapshot the clock is stopped; usercmds still
 /// go out every frame (`cl.serverTime`: the latest snapshot's time or 0,
 /// [`NetClient::usercmd_server_time`]) because the server only puts a primed client into the
-/// world when its first usercmd arrives, and sends ET:Legacy clients no snapshot until then
-/// (#225).
+/// world when its first usercmd arrives, and sends ET:Legacy clients no snapshot until then.
 pub fn create_new_usercmd(
     net: &mut NetClient,
     pacing: &mut UserCmdPacing,

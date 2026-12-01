@@ -1,4 +1,4 @@
-//! Client view of server time (issue #50): `CL_AdjustTimeDelta`, `CL_FirstSnapshot`,
+//! Client view of server time: `CL_AdjustTimeDelta`, `CL_FirstSnapshot`,
 //! `CL_SetCGameTime` and `CL_FindIncrementThreshold` from ET:Legacy `client/cl_cgame.c`, plus the
 //! usercmd clock-drift flag bits from `client/cl_input.c`.
 //!
@@ -189,12 +189,6 @@ impl ServerClock {
         self.active
     }
 
-    /// `cl.serverTimeDelta`.
-    #[must_use]
-    pub fn server_time_delta(&self) -> i32 {
-        self.server_time_delta
-    }
-
     /// `cl.serverTimeDelta - cl.baselineDelta` (`cl_showTimeDelta` drift column).
     #[must_use]
     pub fn drift(&self) -> i32 {
@@ -211,12 +205,6 @@ impl ServerClock {
     #[must_use]
     pub fn snapshot_server_time(&self) -> i32 {
         self.snap_server_time
-    }
-
-    /// Current increment threshold (`CL_FindIncrementThreshold`), `-1` before first use.
-    #[must_use]
-    pub fn increment_threshold(&self) -> i32 {
-        self.threshold
     }
 
     /// Record a new valid snapshot (`cl.newSnapshots = qtrue` in `CL_ParseSnapshot`).
@@ -423,12 +411,6 @@ impl ServerClock {
         self.cgame_flags = (self.cgame_flags & !mask) | (flags & mask);
     }
 
-    /// Pending `usercmd_t.flags` value (`cl.cgameFlags`).
-    #[must_use]
-    pub fn cgame_flags(&self) -> u8 {
-        self.cgame_flags
-    }
-
     /// `CL_FinishMove` + `CL_CreateCmd` flag handling: stamp `cmd.server_time` and `cmd.flags`,
     /// then clear the drift bits so each adjustment is reported exactly once.
     pub fn finish_usercmd(&mut self, cmd: &mut UserCmd) {
@@ -614,7 +596,7 @@ mod tests {
                     observed.push((
                         realtime,
                         name,
-                        clock.server_time_delta(),
+                        clock.server_time_delta,
                         out.server_time,
                         cmd.flags,
                     ));
@@ -722,7 +704,7 @@ mod tests {
 
     #[test]
     fn huge_server_frame_time_is_constant_time() {
-        // Regression for #174: two snapshots ~1e9 ms apart used to spin ~1e9 iterations.
+        // Two snapshots ~1e9 ms apart must not spin ~1e9 iterations.
         let mut clock = ServerClock {
             sv_frame_time: 1_000_000_007,
             ..ServerClock::default()
@@ -745,12 +727,12 @@ mod tests {
         assert!(start.elapsed() < std::time::Duration::from_secs(1));
         assert_eq!(f.adjustment, Some(TimeDeltaAdjustment::None));
         // sv_frame_time = 1_000_001_100, gcd(16, sv) = 4.
-        assert_eq!(clock.increment_threshold(), 1_000_001_096);
+        assert_eq!(clock.threshold, 1_000_001_096);
     }
 
     #[test]
     fn extreme_snapshot_times_do_not_overflow() {
-        // Regression for #174: untrusted `i32::MIN` / `i32::MAX` server times.
+        // Untrusted `i32::MIN` / `i32::MAX` server times.
         for (first, second, realtime) in [
             (i32::MAX, i32::MAX, i32::MIN),
             (i32::MIN, i32::MAX, i32::MAX),
