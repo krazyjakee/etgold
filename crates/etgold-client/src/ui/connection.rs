@@ -12,7 +12,7 @@ use crate::ui::state::UiScreen;
 use crate::ui::theme::{
     egui_colors, et_cancel_button, et_close_x_button, et_dossier_plate_frame, et_ingame_frame,
     et_limbo_frame, et_parchment_frame, et_primary_button, et_progress_bar, et_titlebar,
-    label_quake_colored, paint_bevel_and_rivets,
+    label_quake_colored, paint_bevel_and_rivets, quake_colored_parchment_job,
 };
 use crate::ui::vfs_assets::{UiVfsImages, egui_texture, ensure_levelshot_loaded};
 
@@ -311,6 +311,16 @@ pub fn render_connection_ui_system(
     }
 }
 
+/// Monospace parchment-log line honouring Quake `^` colour codes (`^7` renders as the dossier
+/// ink; bright codes are darkened to stay legible on the light paper).
+fn parchment_colored_label(ui: &mut egui::Ui, text: &str, size: f32) -> egui::Response {
+    ui.label(quake_colored_parchment_job(
+        text,
+        egui::FontId::monospace(size),
+        egui_colors::ET_PARCHMENT_TEXT,
+    ))
+}
+
 /// Returns `true` when the user aborts.
 #[allow(clippy::too_many_lines)]
 fn render_connecting_screen(
@@ -378,11 +388,11 @@ fn render_connecting_screen(
                     );
                 } else {
                     let placeholder = if !state.map_title.is_empty() {
-                        state.map_title.as_str()
+                        etgold_cvar::strip_colors(&state.map_title)
                     } else if !state.map.is_empty() {
-                        state.map.as_str()
+                        state.map.clone()
                     } else {
-                        "WOLFENSTEIN: ENEMY TERRITORY"
+                        "WOLFENSTEIN: ENEMY TERRITORY".to_owned()
                     };
                     ui.painter().text(
                         map_rect.center(),
@@ -458,14 +468,7 @@ fn render_connecting_screen(
                                         ui.add_space(4.0);
                                     }
                                     if !state.hostname.is_empty() {
-                                        let clean_host = etgold_cvar::strip_colors(&state.hostname);
-                                        ui.label(
-                                            egui::RichText::new(clean_host)
-                                                .monospace()
-                                                .size(11.5)
-                                                .strong()
-                                                .color(egui_colors::ET_PARCHMENT_TEXT),
-                                        );
+                                        parchment_colored_label(ui, &state.hostname, 11.5);
                                         ui.add_space(4.0);
                                     }
                                     let map_label = if !state.map_title.is_empty() {
@@ -476,12 +479,10 @@ fn render_connecting_screen(
                                         ""
                                     };
                                     if !map_label.is_empty() {
-                                        ui.label(
-                                            egui::RichText::new(format!("Map: {map_label}"))
-                                                .monospace()
-                                                .size(11.5)
-                                                .strong()
-                                                .color(egui_colors::ET_PARCHMENT_TEXT),
+                                        parchment_colored_label(
+                                            ui,
+                                            &format!("Map: {map_label}"),
+                                            11.5,
                                         );
                                     }
                                     if let Some(pure_line) = pure_status_text(state.pure) {
@@ -494,14 +495,7 @@ fn render_connecting_screen(
                                     }
                                     if !state.motd.trim().is_empty() {
                                         ui.add_space(4.0);
-                                        ui.label(
-                                            egui::RichText::new(etgold_cvar::strip_colors(
-                                                state.motd.trim(),
-                                            ))
-                                            .monospace()
-                                            .size(11.0)
-                                            .color(egui_colors::ET_PARCHMENT_TEXT),
-                                        );
+                                        parchment_colored_label(ui, state.motd.trim(), 11.0);
                                     }
                                     ui.add_space(6.0);
                                     let status_text =
@@ -556,11 +550,10 @@ fn render_connecting_screen(
                                     }
                                     if !state.briefing.trim().is_empty() {
                                         ui.add_space(6.0);
-                                        ui.label(
-                                            egui::RichText::new(state.briefing.trim())
-                                                .monospace()
-                                                .size(10.5)
-                                                .color(egui_colors::ET_PARCHMENT_TEXT),
+                                        parchment_colored_label(
+                                            ui,
+                                            state.briefing.trim(),
+                                            10.5,
                                         );
                                     }
                                 });
