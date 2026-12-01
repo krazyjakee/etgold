@@ -201,7 +201,7 @@ fn sync_configstrings(state: &mut SyntheticSceneState, session: &mut ClientGameS
 
 fn validate_and_resolve_assets(
     state: &mut SyntheticSceneState,
-    vfs: &etgold_vfs::Vfs,
+    vfs: &Arc<etgold_vfs::Vfs>,
     characters: Option<&mut CharacterCache>,
 ) {
     if state.assets_validated {

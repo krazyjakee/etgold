@@ -831,8 +831,10 @@ mod tests {
             .expect("read assets/shaders directory")
             .filter_map(|entry| {
                 let path = entry.ok()?.path();
-                (path.extension().and_then(|ext| ext.to_str()) == Some("wgsl"))
-                    .then(|| path.file_name()?.to_string_lossy().into_owned())
+                if path.extension().and_then(|ext| ext.to_str()) != Some("wgsl") {
+                    return None;
+                }
+                Some(path.file_name()?.to_string_lossy().into_owned())
             })
             .collect();
         disk_files.sort();
