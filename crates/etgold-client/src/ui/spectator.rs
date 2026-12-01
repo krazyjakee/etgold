@@ -543,6 +543,9 @@ fn render_spectator_hud_system(
         })
         || deploy.ingame_menu.as_deref().is_some_and(|m| m.open)
         || deploy.debriefing.as_deref().is_some_and(|d| d.show)
+        // `CG_Draw2D` draws only the intermission UI: no wounded / limbo / follow banners
+        // behind a closed debriefing window.
+        || session.in_intermission()
     {
         return;
     }
