@@ -35,12 +35,12 @@ pub const HAT_WIDTH_FACTOR: f32 = 1.15;
 pub const HAT_HEIGHT_STRETCH: f32 = 1.6;
 /// Helmets narrower or wider than this (units) are not fitted (broken or exotic models).
 const HAT_FIT_WIDTH_RANGE: (f32, f32) = (2.0, 64.0);
-/// Upper bound on the embedded hat's vertex count (it has a few hundred).
+/// Upper bound on an embedded prop's vertex count (the largest, the sleigh, has a few thousand).
 const MAX_HAT_VERTICES: usize = 1 << 14;
 
-/// Triangle mesh and RGBA8 base-colour texture parsed from the embedded hat GLB.
+/// Triangle mesh and RGBA8 base-colour texture parsed from an embedded prop GLB.
 #[derive(Debug, Clone, PartialEq)]
-pub struct HatGeometry {
+pub struct PropGeometry {
     /// Bevy accessory-space positions.
     pub positions: Vec<[f32; 3]>,
     /// Unit normals (one per position).
@@ -53,11 +53,11 @@ pub struct HatGeometry {
     pub texture: Option<(u32, u32, Vec<u8>)>,
 }
 
-/// Parses the first primitive of a binary glTF (`.glb`) into a [`HatGeometry`].
+/// Parses the first primitive of a binary glTF (`.glb`) prop into a [`PropGeometry`].
 ///
 /// # Errors
 /// A description of what is missing or malformed.
-pub fn parse_hat_glb(bytes: &[u8]) -> Result<HatGeometry, String> {
+pub fn parse_prop_glb(bytes: &[u8]) -> Result<PropGeometry, String> {
     let gltf = gltf::Gltf::from_slice(bytes).map_err(|e| e.to_string())?;
     let blob = gltf.blob.as_deref().ok_or("no BIN chunk")?;
     let primitive = gltf
@@ -111,7 +111,7 @@ pub fn parse_hat_glb(bytes: &[u8]) -> Result<HatGeometry, String> {
             let rgba = img.to_rgba8();
             (rgba.width(), rgba.height(), rgba.into_raw())
         });
-    Ok(HatGeometry {
+    Ok(PropGeometry {
         positions,
         normals,
         uvs,
@@ -120,10 +120,10 @@ pub fn parse_hat_glb(bytes: &[u8]) -> Result<HatGeometry, String> {
     })
 }
 
-/// GPU handles of the embedded Santa hat.
+/// GPU handles of an embedded seasonal prop (Santa hat, presents, ...).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SantaHatParts {
-    /// Hat mesh in Bevy accessory space (brim diameter 1 at the origin).
+pub struct PropHandles {
+    /// Prop mesh in Bevy model space (unit footprint at the origin).
     pub mesh: Handle<Mesh>,
     /// Base-colour texture (`None`: plain red).
     pub texture: Option<Handle<Image>>,
@@ -147,12 +147,12 @@ pub struct SeasonalHatPiece {
 
 /// The loaded Santa hat (absent if the embedded GLB failed to parse).
 #[derive(Resource, Debug, Clone)]
-pub struct SantaHatAsset(pub SantaHatParts);
+pub struct SantaHatAsset(pub PropHandles);
 
 /// Builds the Bevy mesh for `geo` (white vertex colours, like every model surface, so it shares
 /// the `q3_enhanced` pipelines).
 #[must_use]
-pub fn hat_mesh(geo: &HatGeometry) -> Mesh {
+pub fn prop_mesh(geo: &PropGeometry) -> Mesh {
     let mut mesh = Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
@@ -174,13 +174,20 @@ pub fn init_santa_hat_asset(
     mut meshes: ResMut<Assets<Mesh>>,
     mut images: ResMut<Assets<Image>>,
 ) {
-    let geo = match parse_hat_glb(SANTA_HAT_GLB) {
-        Ok(geo) => geo,
-        Err(err) => {
-            warn!(%err, "embedded Santa hat failed to load; seasonal hats disabled");
-            return;
+    match parse_prop_glb(SANTA_HAT_GLB) {
+        Ok(geo) => {
+            commands.insert_resource(SantaHatAsset(upload_prop(&geo, &mut meshes, &mut images)))
         }
-    };
+        Err(err) => warn!(%err, "embedded Santa hat failed to load; seasonal hats disabled"),
+    }
+}
+
+/// Uploads a parsed prop's mesh and texture.
+pub fn upload_prop(
+    geo: &PropGeometry,
+    meshes: &mut Assets<Mesh>,
+    images: &mut Assets<Image>,
+) -> PropHandles {
     let texture = geo.texture.as_ref().map(|(width, height, rgba)| {
         images.add(Image::new(
             Extent3d {
@@ -194,10 +201,24 @@ pub fn init_santa_hat_asset(
             RenderAssetUsages::RENDER_WORLD,
         ))
     });
-    commands.insert_resource(SantaHatAsset(SantaHatParts {
-        mesh: meshes.add(hat_mesh(&geo)),
+    PropHandles {
+        mesh: meshes.add(prop_mesh(geo)),
         texture,
-    }));
+    }
+}
+
+/// Frame-0 vertex bounds of `model` (id Tech 3 Z-up), or `None` if it has no finite vertices.
+#[must_use]
+pub fn md3_frame0_bounds(model: &Md3Model) -> Option<(glam::Vec3, glam::Vec3)> {
+    let (mut lo, mut hi) = (glam::Vec3::splat(f32::MAX), glam::Vec3::splat(f32::MIN));
+    for surface in &model.surfaces {
+        for v in surface.frame_vertices(0).unwrap_or_default() {
+            let p = v.position();
+            lo = lo.min(p);
+            hi = hi.max(p);
+        }
+    }
+    ((hi - lo).is_finite() && hi.cmpge(lo).all()).then_some((lo, hi))
 }
 
 /// Bevy accessory-space transform placing the unit Santa hat over `helmet` (frame 0): centred on
@@ -206,14 +227,7 @@ pub fn init_santa_hat_asset(
 /// empty or implausible bounds.
 #[must_use]
 pub fn hat_fit_transform(helmet: &Md3Model) -> Option<Transform> {
-    let (mut lo, mut hi) = (glam::Vec3::splat(f32::MAX), glam::Vec3::splat(f32::MIN));
-    for surface in &helmet.surfaces {
-        for v in surface.frame_vertices(0).unwrap_or_default() {
-            let p = v.position();
-            lo = lo.min(p);
-            hi = hi.max(p);
-        }
-    }
+    let (lo, hi) = md3_frame0_bounds(helmet)?;
     let size = hi - lo;
     let width = size.x.max(size.y);
     if !size.is_finite()
@@ -230,8 +244,11 @@ pub fn hat_fit_transform(helmet: &Md3Model) -> Option<Transform> {
     let s = width * HAT_WIDTH_FACTOR;
     // Bevy Y is up.
     Some(
-        Transform::from_translation(et_to_bevy_pos(base))
-            .with_scale(Vec3::new(s, s * HAT_HEIGHT_STRETCH, s)),
+        Transform::from_translation(et_to_bevy_pos(base)).with_scale(Vec3::new(
+            s,
+            s * HAT_HEIGHT_STRETCH,
+            s,
+        )),
     )
 }
 
@@ -267,7 +284,7 @@ mod tests {
 
     #[test]
     fn embedded_hat_matches_the_bake_contract() {
-        let geo = parse_hat_glb(SANTA_HAT_GLB).expect("embedded hat parses");
+        let geo = parse_prop_glb(SANTA_HAT_GLB).expect("embedded hat parses");
         assert!(geo.texture.is_some(), "hat is textured");
         let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
         for p in &geo.positions {
@@ -284,6 +301,6 @@ mod tests {
 
     #[test]
     fn rejects_garbage() {
-        assert!(parse_hat_glb(b"not a glb").is_err());
+        assert!(parse_prop_glb(b"not a glb").is_err());
     }
 }

@@ -32,6 +32,7 @@ pub mod pipeline_warmup;
 pub mod presets;
 pub mod ragdoll;
 pub mod seasonal_hat;
+pub mod seasonal_props;
 pub mod shader_remap;
 pub mod sky;
 pub mod splash;

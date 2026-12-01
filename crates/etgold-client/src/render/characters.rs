@@ -45,7 +45,7 @@ use super::multiview::MultiviewCamera;
 use super::presets::VisualPreset;
 use super::ragdoll::{RAGDOLL_CVAR, RagdollFrame, RagdollPose, RagdollSlot};
 use super::seasonal_hat::{
-    SANTA_HAT_MATERIAL_KEY, SantaHatParts, SeasonalHatPiece, hat_fit_transform,
+    SANTA_HAT_MATERIAL_KEY, PropHandles, SeasonalHatPiece, hat_fit_transform,
 };
 use super::sky::SkyPortalCamera;
 use crate::bridge::net_loop::LiveFrame;
@@ -112,7 +112,7 @@ pub struct CharacterCache {
     /// Address of the VFS the cached characters were loaded from (`0` = none yet).
     vfs_id: usize,
     /// Santa hat replacing every `ACC_HAT` while seasonal model swaps are on (#22).
-    seasonal_hat: Option<SantaHatParts>,
+    seasonal_hat: Option<PropHandles>,
 }
 
 impl CharacterCache {
@@ -253,12 +253,12 @@ impl CharacterCache {
 
     /// Santa hat drawn in place of every `ACC_HAT` by newly spawned characters (#22).
     #[must_use]
-    pub const fn seasonal_hat(&self) -> Option<&SantaHatParts> {
+    pub const fn seasonal_hat(&self) -> Option<&PropHandles> {
         self.seasonal_hat.as_ref()
     }
 
     /// Sets (or clears) the Santa hat used by characters spawned from now on.
-    pub fn set_seasonal_hat(&mut self, hat: Option<SantaHatParts>) {
+    pub fn set_seasonal_hat(&mut self, hat: Option<PropHandles>) {
         self.seasonal_hat = hat;
     }
 
