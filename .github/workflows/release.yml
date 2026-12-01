@@ -16,6 +16,9 @@ name: Release Packaging & Signing (GitHub Releases)
 #   etgold-windows-x86_64-setup.exe        Inno Setup installs
 #   etgold-macos-{aarch64,x86_64}.zip      ETGold.app (signed, notarized, stapled)
 # Renaming any of them breaks updates for every installed client.
+#
+# Mod packs (mods/*/pack.toml, built by etgold-modkit) are attached as
+# <name>_v<version>.pk3 for server admins.
 
 on:
   push:
@@ -278,9 +281,38 @@ jobs:
             ${{ matrix.artifact }}.dmg
           if-no-files-found: ignore
 
+  mod-packs:
+    name: Build mod packs
+    needs: [verify]
+    if: always() && (needs.verify.result == 'success' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+
+      # Every mods/*/pack.toml -> <name>_v<version>.pk3 (mods/README.md); none is fine.
+      - name: Build every mods/*/pack.toml
+        env:
+          CARGO_INCREMENTAL: "0"
+        run: scripts/build_mod_packs.sh dist/mods
+
+      # Named etgold-* so the release job's artifact download picks the pk3s up: they are
+      # checksummed in SHA256SUMS.txt and attached to the release with the client builds.
+      - name: Upload mod pack artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: etgold-mod-packs
+          path: dist/mods/*.pk3
+          if-no-files-found: ignore
+
   release:
     name: Checksums & Publish GitHub Release
-    needs: build
+    needs: [build, mod-packs]
     runs-on: ubuntu-latest
     permissions:
       contents: write
