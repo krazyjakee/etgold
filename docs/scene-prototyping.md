@@ -22,7 +22,8 @@ xvfb-run -a -s '-screen 0 1600x900x24' "$BIN" \
 
 The client loads the map offline (no server), holds the camera at the given pose, waits for
 pipelines to settle, writes the PNG and exits. A debug build takes about 40 s per shot, almost
-all of it startup and map load. Batch shots where you can (see the planned `--scene`, #41).
+all of it startup and map load. For multiple shots or cvar A/B matrices, use `--scene <file.toml>`
+below so one launch loads the map once and captures every shot × variant.
 
 ## Hard rules
 
@@ -63,6 +64,8 @@ Most of these flags are **not** listed in `--help`. Source: `parse_launch_args_f
 | `--screenshot-delay-secs <S>` | Minimum real seconds after ready (default 0). Use it for things that fade in. |
 | `--screenshot-screen <NAME>` | Capture a UI screen with synthetic state: `wizard`, `main`, `browser`, `options`, `explore`, `limbo`, `hud`, `scoreboard`, `esc`, `debrief`. Writes `<png>.meta.json` automatically. |
 | `--screenshot-meta <JSON>` | Write layout metadata JSON for any capture. |
+| `--scene <FILE.toml>` | Batch render every `[[shot]]` × `[shot.variants]` from a TOML scene file in one launch (groups shots by map for one map load per map, writes PNGs + `manifest.json` + `manifest.tsv`, then exits). Implies `com_ignorecrash 1` and free-cam viewer mode. Invalid files fail before startup with exit code 2. |
+| `--scene-out <DIR>` | Override the scene file's `out` directory (default: `target/scenes/<file-stem>` when neither `out` nor `--scene-out` is set). |
 | `--options-tab <TAB>` | Options page to open (for example `visual_lab`) for UI captures. |
 | `--update-dialog open\|download` | Scripted update dialog for UI captures. |
 | `--preview-scripted-entities` / `--no-…` | Offline previews of server-scripted props (default on when offline). |
@@ -83,8 +86,94 @@ blocks them. An unknown `--flag` before any `+cmd` exits with code 2.
   hides limbo and join overlays in capture mode).
 - Bisect a lighting or material feature: `+set r_exp<Feature> 0`, or `--preset classic` for
   everything at once. Cvar list and meanings: `docs/visual-lab.md`.
-- Find a viewpoint: walk or fly the map in a normal session (`--map oasis`), or use
-  `ab_diff viewpoints` / `ab_diff surface-view` below to generate one from the BSP.
+- Find a viewpoint: walk or fly the map in a normal session (`--map oasis`) and run
+  `scene_shot [name]` in the console to print and copy a ready-to-paste `[[shot]]` TOML block
+  (ET Z-up `pos`, `look` 256 units ahead, and current horizontal `fov`), or use
+  `ab_diff viewpoints` / `ab_diff surface-view` below to generate views from the BSP.
+
+## Batch captures (`--scene`)
+
+One launch loads each map once, renders every `[[shot]]` × `[shot.variants]`, writes PNGs plus
+`manifest.json` and `manifest.tsv`, and exits.
+
+```bash
+HOMEP=$(mktemp -d)
+xvfb-run -a -s '-screen 0 1280x720x24' "$BIN" \
+  --et-dir ~/etlegacy --scene scenes/wall.toml --scene-out /tmp/wall_out \
+  +set fs_homepath "$HOMEP"
+cargo run -p etgold-client --example ab_diff -- diff /tmp/wall_out/manifest.tsv --out /tmp/wall_diff
+```
+
+### Scene file format (ET Z-up coordinates)
+
+Unknown keys are rejected (`deny_unknown_fields`).
+
+```toml
+map = "oasis"                  # default map (required unless every [[shot]] sets its own map)
+preset = "etgold"              # optional: etgold | classic (CLI --preset wins)
+width = 1280                   # optional: 320..=7680 (CLI --width wins)
+height = 720                   # optional: 240..=4320 (CLI --height wins)
+out = "target/scenes/wall"     # optional output dir (CLI --scene-out wins; default target/scenes/<stem>)
+cvars = { cg_draw2D = 0, cg_drawGun = 0, s_volume = 0 }   # applied once before load
+
+[settle]
+frames = 16                    # optional: 1..=600 (default 16); still waits for PipelinesIdle (8 frames)
+delay_secs = 0.0               # optional: 0.0..=60.0 (default 0.0)
+
+[[shot]]
+name = "wall_sun"              # safe identifier (no '/', '\', or '..')
+# map = "goldrush"             # optional per-shot map override; shots are grouped by map
+pos = [1234, -560, 420]        # required ET Z-up eye position
+look = [1300, -500, 400]       # optional ET Z-up look target (mutually exclusive with angles)
+# angles = [0, 90, 0]          # optional ET [pitch, yaw, roll] degrees
+fov = 90                       # optional horizontal 4:3 FOV (10..=170, matching cg_fov)
+cvars = { r_expDirLightgrid = 1 }   # per-shot overrides (restored cleanly before the next shot)
+
+  [shot.variants]              # optional: one PNG per variant from the same pose (sorted by name)
+  off = { r_expSoftParticles = 0 }
+  on  = { r_expSoftParticles = 1 }
+```
+
+### Output layout
+
+- `<out>/<shot>.png` (for shots without variants) or `<out>/<shot>_<variant>.png` (with variants).
+- `<out>/manifest.json`: scene metadata, resolution, `map_loads`, and per-render entries (`shot`,
+  `variant`, `map`, `file`, `pos`, `look`, `angles`, `fov`, `effective_cvars`, `frames`,
+  `capture_secs`, `warnings`).
+- `<out>/manifest.tsv`: tab-separated `label\tpath_a\tpath_b` ready for `ab_diff diff`. Shots with
+  2 variants emit `<shot>\t<v0>\t<v1>` (e.g. `off` vs `on`); shots with 3+ variants pair the first
+  variant against each subsequent variant (`<shot>__<v0>_vs_<vi>`); single-variant shots are
+  emitted as `#` comments so `ab_diff diff` skips them cleanly.
+
+### Cvar isolation & latched/reload handling
+
+- Top-level `cvars` run once at startup before the first map load.
+- Per-shot and per-variant `cvars` are snapshotted and restored between renders so there is zero
+  bleed-through across shots or variants.
+- Latched renderer cvars (`r_picmip`, `r_mapOverBrightBits`, `r_overBrightBits`, `r_textureMode`,
+  `r_ext_max_anisotropy`, `r_textureAnisotropy`) and load-time Visual Lab / preset cvars
+  (`r_expMultiScaleNormals`, `r_expPatchSubdivisions`, `r_expPbrSidecars`,
+  `r_expWaterTessellation`, `r_expDeluxemaps`, `r_expPom`, `r_visualPreset`) trigger a clean map
+  reload when changed mid-session.
+- Unreloadable mid-session cvars (`ROM`, `INIT`, display/window `r_mode`/`r_custom*`/`r_fullscreen`,
+  `fs_*`, `net_*`, `s_device`, or other `LATCH` cvars) fail fast with a non-zero exit instead of
+  silently capturing stale state.
+
+### Camera helper (`scene_shot [name]`)
+
+In-game (free-cam, offline `/map`, live play, or demo playback), run `scene_shot` or
+`scene_shot my_view` in the console. It prints a ready-to-paste `[[shot]]` TOML block in ET Z-up
+coordinates (`pos`, `look` 256 units ahead, current `fov`) to the console and log, and copies it
+to the clipboard.
+
+### Limits
+
+- Max scene file size: 1 MiB.
+- Max shots: 256; max variants per shot: 32; max total renders: 512.
+- Max cvars per scope: 128; max cvar value length: 1024 bytes.
+- Resolution bounds: `320..=7680` × `240..=4320`.
+- `fs_homepath`, `fs_basepath`, `fs_game`, `fs_basegame`, and `fs_cdpath` are forbidden in scene
+  files (pass isolated paths via CLI flags / `+set`).
 
 ## Comparing renders: `ab_diff`
 
@@ -206,13 +295,13 @@ updated.**
 
 | Issue | Feature | What it changes for you |
 |---|---|---|
-| [#41](https://github.com/krazyjakee/etgold/issues/41) | `--scene file.toml` batch renderer + `scene_shot` camera command | One launch renders many shots × cvar variants and writes a manifest `ab_diff diff` can read. |
 | [#42](https://github.com/krazyjakee/etgold/issues/42) | Deterministic capture clock + seeded VFX (`frozen_ms`, `fixed_step_ms`, `seed`) | One A/B pair is enough, even for animated content. |
 | [#43](https://github.com/krazyjakee/etgold/issues/43) | Synthetic scene entities (players, models, `.etgfx` effects, dlights, weather) | Gameplay visuals without `etlded`. |
 | [#44](https://github.com/krazyjakee/etgold/issues/44) | `--watch` session + stdin/socket control channel (JSON replies) | About a second per edit and render cycle, scriptable by agents. |
 | [#46](https://github.com/krazyjakee/etgold/issues/46) | `scripts/scene.sh` wrapper; `visual_ab`/gallery migrated to `scenes/*.toml` | One correct entry point (homepath, binary, xvfb, sheets). |
 
-Planned scene file shape (subject to the issues; final syntax goes here when #41 lands):
+Planned scene file extensions (base `--scene` format from #41 is live above; `time` and `[[entity]]`
+remain planned):
 
 ```toml
 map = "oasis"

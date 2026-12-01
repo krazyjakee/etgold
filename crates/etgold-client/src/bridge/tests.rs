@@ -254,3 +254,52 @@ fn graphics_preset_change_updates_render_vfx_and_six_granular_cvars() {
     let reg = &app.world().resource::<CvarStore>().0;
     assert_eq!(reg.get_i32("r_shadowQuality"), Some(2));
 }
+
+#[test]
+fn scene_shot_command_reproduces_camera_view() {
+    let orig_pos = glam::Vec3::new(1234.0, -560.0, 420.0);
+    let orig_look = glam::Vec3::new(1450.0, -480.0, 390.0);
+    let orig_tf = crate::render::launch_view_transform(orig_pos, Some(orig_look));
+    let orig_fov_deg = 100.0_f32;
+    let orig_proj = Projection::Perspective(PerspectiveProjection {
+        fov: etgold_cgame::hor_plus_fov(orig_fov_deg, 1600.0, 900.0)
+            .1
+            .to_radians(),
+        ..default()
+    });
+
+    let mut app = App::new();
+    app.add_message::<LocalCommandEvent>()
+        .add_message::<ConsolePrintEvent>()
+        .add_systems(Update, handle_scene_shot_command_system);
+    app.world_mut().spawn((
+        Camera3d::default(),
+        crate::render::FreeCamController::default(),
+        orig_tf,
+        orig_proj,
+    ));
+
+    app.world_mut()
+        .write_message(LocalCommandEvent(CmdArgs::tokenize("scene_shot wall_view")));
+    app.update();
+
+    let prints: Vec<String> = app
+        .world_mut()
+        .resource_mut::<Messages<ConsolePrintEvent>>()
+        .drain()
+        .map(|ev| ev.0)
+        .collect();
+    assert_eq!(prints.len(), 1);
+    let toml = format!("map = \"oasis\"\n\n{}", prints[0]);
+    let plan = etgold_cgame::ScenePlan::parse_str(&toml).expect("scene_shot output must parse");
+    assert_eq!(plan.shots.len(), 1);
+    let shot = &plan.shots[0];
+    assert_eq!(shot.name, "wall_view");
+
+    let rebuilt_tf = crate::render::launch_view_transform(shot.pos, shot.look);
+    assert!((rebuilt_tf.translation - orig_tf.translation).length() < 0.05);
+    let orig_fwd = orig_tf.rotation * Vec3::NEG_Z;
+    let rebuilt_fwd = rebuilt_tf.rotation * Vec3::NEG_Z;
+    assert!((rebuilt_fwd - orig_fwd).length() < 1e-3);
+    assert!((shot.fov.expect("fov") - orig_fov_deg).abs() < 0.05);
+}

@@ -17,6 +17,7 @@ pub mod multiview;
 pub mod objectives;
 pub mod predict;
 pub mod profile;
+pub mod scene_plan;
 pub mod shoutcast;
 pub mod skill_rating;
 pub mod splines;
@@ -85,6 +86,11 @@ pub use predict::{
     player_state_to_pmove, pmove_input_to_usercmd, usercmd_to_pmove_input,
 };
 pub use profile::{GameProfile, event_profile, normalize_snapshot};
+pub use scene_plan::{
+    SCENE_SHOT_LOOK_DISTANCE, SceneCvarValue, SceneManifest, SceneManifestEntry, ScenePlan,
+    ScenePlanError, ScenePreset, SceneRenderItem, SceneSettle, SceneShot, angles_to_look_et,
+    format_scene_shot_toml, is_valid_scene_ident, vertical_fov_rad_to_et_fov_deg,
+};
 pub use skill_rating::{SkillRatingState, map_bias_percent, parse_imsr_pairs};
 pub use splines::{SplinePath, SplinePaths};
 pub use state::{

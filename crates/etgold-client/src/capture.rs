@@ -26,6 +26,9 @@ use crate::ui::{
 
 use super::LaunchArgs;
 
+mod scene;
+pub(crate) use scene::SceneLaunchConfig;
+
 /// Internal state machine for `--screenshot <path>` automated frame capture.
 #[derive(Resource, Debug, Default)]
 struct ScreenshotCaptureState {
@@ -74,14 +77,20 @@ const SCREENSHOT_MAX_FRAMES: u32 = 1800;
 
 pub(super) fn configure(app: &mut App) {
     let launch = app.world().resource::<LaunchArgs>();
-    let track_pipelines_idle =
-        launch.screenshot_path.is_some() || launch.benchmark_frames.is_some();
-    if let Some(frames) = launch.benchmark_frames {
+    let track_pipelines_idle = launch.screenshot_path.is_some()
+        || launch.benchmark_frames.is_some()
+        || launch.scene.is_some();
+    let benchmark_frames = launch.benchmark_frames;
+    let scene_cfg = launch.scene.clone();
+    if let Some(frames) = benchmark_frames {
         app.insert_resource(BenchmarkState {
             recorder: BenchmarkRecorder::new(frames, BENCHMARK_WARMUP_FRAMES),
             idle_frames: 0,
             ready: false,
         });
+    }
+    if let Some(scene_cfg) = scene_cfg {
+        app.insert_resource(scene::SceneRunnerState::new(scene_cfg));
     }
     app.init_resource::<ScreenshotCaptureState>();
     app.add_systems(
@@ -92,6 +101,9 @@ pub(super) fn configure(app: &mut App) {
                 .after(crate::ui::join_flow::sync_join_flow_lifecycle_system)
                 .after(apply_screenshot_screen_system),
             screenshot_capture_system
+                .after(apply_screenshot_screen_system)
+                .after(suppress_world_screenshot_ui_system),
+            scene::scene_batch_system
                 .after(apply_screenshot_screen_system)
                 .after(suppress_world_screenshot_ui_system),
             benchmark_frames_system,
@@ -592,13 +604,22 @@ fn suppress_world_screenshot_ui_system(
     mut join_flow: ResMut<JoinFlowState>,
     mut ui_cameras: Query<&mut Camera, With<render::occlusion::UiOverlayCamera>>,
 ) {
-    if launch.screenshot_path.is_none() || launch.screenshot_screen.is_some() {
+    if (launch.screenshot_path.is_none() && launch.scene.is_none())
+        || launch.screenshot_screen.is_some()
+    {
         return;
     }
     if loaded.bsp.is_none() || *screen.get() != UiScreen::InGame {
         return;
     }
     if cvars.0.get_i32("cg_draw2D").unwrap_or(1) != 0 {
+        if launch.scene.is_some() {
+            for mut cam in &mut ui_cameras {
+                if !cam.is_active {
+                    cam.is_active = true;
+                }
+            }
+        }
         return;
     }
     if join_flow.open {
@@ -618,26 +639,48 @@ fn suppress_world_screenshot_ui_system(
 }
 
 /// Holds the `--cam-pos` / `--cam-look` viewpoint of a scripted `--screenshot` /
-/// `--benchmark-frames` run. Runs in `PostUpdate` after `sync_live_camera_system` and
-/// `offline_pmove_system` (and before fog/sky/transform propagation), only writing when the
-/// camera differs, so the requested pose holds identically for both offline `--map` and live
-/// `--connect` / `+connect` captures (#7).
+/// `--benchmark-frames` run, or the active shot pose & FOV of a `--scene` batch run.
+/// Runs in `PostUpdate` after `sync_live_camera_system` and `offline_pmove_system` (and before
+/// fog/sky/transform propagation), only writing when the camera differs, so the requested pose
+/// holds identically for both offline `--map` and live `--connect` / `+connect` captures (#7).
 fn apply_launch_camera_system(
     launch: Res<LaunchArgs>,
-    mut cameras: Query<(&mut Transform, &mut FreeCamController), With<Camera3d>>,
+    scene_runner: Option<Res<scene::SceneRunnerState>>,
+    mut cameras: Query<(&mut Transform, &mut Projection, &mut FreeCamController), With<Camera3d>>,
 ) {
-    if launch.screenshot_path.is_none() && launch.benchmark_frames.is_none() {
-        return;
-    }
-    let Some(pos_et) = launch.cam_pos_et else {
-        return;
-    };
-    let view = render::launch_view_transform(pos_et, launch.cam_look_et);
-    if let Ok((mut tf, mut ctrl)) = cameras.single_mut()
-        && *tf != view
+    let (view, target_fov_rad) = if let Some(pose) = scene_runner
+        .as_deref()
+        .and_then(scene::SceneRunnerState::active_pose)
     {
-        *tf = view;
-        ctrl.sync_angles_from_transform(&view);
+        let fov_rad = pose.fov_deg.map_or_else(
+            || render::freecam::DEFAULT_VIEWER_FOV_DEG.to_radians(),
+            |fov| etgold_cgame::hor_plus_fov(fov, 4.0, 3.0).1.to_radians(),
+        );
+        (scene::scene_pose_transform(pose), Some(fov_rad))
+    } else {
+        if launch.screenshot_path.is_none() && launch.benchmark_frames.is_none() {
+            return;
+        }
+        let Some(pos_et) = launch.cam_pos_et else {
+            return;
+        };
+        (
+            render::launch_view_transform(pos_et, launch.cam_look_et),
+            None,
+        )
+    };
+    if let Ok((mut tf, mut projection, mut ctrl)) = cameras.single_mut() {
+        if *tf != view {
+            *tf = view;
+            ctrl.sync_angles_from_transform(&view);
+        }
+        if let Some(fov_rad) = target_fov_rad
+            && let Projection::Perspective(perspective) = &*projection
+            && (perspective.fov - fov_rad).abs() > 1e-6
+            && let Projection::Perspective(perspective) = &mut *projection
+        {
+            perspective.fov = fov_rad;
+        }
     }
 }
 
