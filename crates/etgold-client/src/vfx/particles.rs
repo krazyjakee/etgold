@@ -426,7 +426,7 @@ pub enum SpawnVfxEvent {
         rate: f32,
     },
     /// A player picked up health (`health`) or ammo at `pos` (the player's origin). Stock ET
-    /// draws nothing; [`crate::vfx::seasonal`] bursts presents open on it.
+    /// draws nothing; server `.etgfx` bindings ([`crate::vfx::modfx`]) can hook it.
     ItemPickup {
         pos: Vec3,
         health: bool,

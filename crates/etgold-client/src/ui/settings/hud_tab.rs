@@ -301,18 +301,18 @@ pub(super) fn render_view_settings(ui: &mut egui::Ui, cvars: &mut CvarRegistry) 
 
     ui.add_space(6.0);
 
-    et_subwindow(ui, "SEASONAL", |ui| {
-        egui::Grid::new("settings_seasonal_grid")
+    et_subwindow(ui, "SERVER MODS", |ui| {
+        egui::Grid::new("settings_server_mods_grid")
             .num_columns(2)
             .spacing([20.0, 8.0])
             .show(ui, |ui| {
-                // `vfx::seasonal`: auto = 15 December – 6 January.
-                ui.label("Christmas Mode (cg_seasonal)");
+                // `vfx::modfx`: a server pk3's `.etgfx` effects, bindings and weather (#32).
+                ui.label("Server Effects (cg_modEffects)");
                 cvar_choice(
                     ui,
                     cvars,
-                    crate::vfx::seasonal::SEASONAL_CVAR,
-                    &[("Off", 0), ("Auto (15 Dec - 6 Jan)", 1), ("Always", 2)],
+                    crate::vfx::modfx::MOD_EFFECTS_CVAR,
+                    &[("Off", 0), ("On", 1)],
                 );
                 ui.end_row();
             });

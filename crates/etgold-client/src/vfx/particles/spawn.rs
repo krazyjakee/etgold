@@ -759,7 +759,7 @@ pub fn handle_spawn_vfx_events(
                     track_capped(&mut commands, &mut rings.tinted, entity);
                 }
             }
-            // Presentation-only hook for `vfx::seasonal`; stock ET draws nothing on a pickup.
+            // Presentation-only hook for `.etgfx` bindings (`vfx::modfx`); stock ET draws nothing.
             SpawnVfxEvent::ItemPickup { .. } => {}
         }
     }

@@ -30,13 +30,11 @@ mod tests;
 
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::FRAC_PI_2;
-use std::sync::Arc;
 
 use bevy::prelude::*;
 use etgold_cgame::interp::SOLID_BMODEL;
 
 use crate::render::et_angles_to_bevy_quat;
-use crate::render::seasonal_props::{SeasonalProp, SeasonalPropSet};
 
 use self::airstrike::{AirstrikeFlight, AirstrikeFlyout};
 use self::assets::{LiveAssets, LiveVisual};
@@ -202,48 +200,6 @@ pub struct LiveWorld {
     airstrike_planes: HashMap<i32, AirstrikeFlight>,
     /// Airstrike planes the server freed, still flying out client-side.
     airstrike_flyouts: Vec<AirstrikeFlyout>,
-}
-
-impl LiveWorld {
-    /// Sets (or clears) the seasonal props drawn in place of stock world models (#23-#25) and,
-    /// when that changes, despawns every live entity drawing a swappable model so the next sync
-    /// rebuilds it.
-    pub fn set_seasonal_props(
-        &mut self,
-        props: Option<Arc<SeasonalPropSet>>,
-        commands: &mut Commands,
-    ) {
-        let unchanged = match (&self.assets.seasonal_props, &props) {
-            (None, None) => true,
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-            _ => false,
-        };
-        if unchanged {
-            return;
-        }
-        self.assets.seasonal_props = props;
-        self.spawned.retain(|_, (entity, visual)| {
-            let swappable = visual
-                .model_path()
-                .is_some_and(|p| SeasonalProp::for_model_path(p).is_some());
-            if swappable {
-                commands.entity(*entity).try_despawn();
-            }
-            !swappable
-        });
-    }
-
-    /// Despawns every live player character so the next sync rebuilds it (seasonal hats
-    /// switching on or off, #22).
-    pub fn despawn_characters(&mut self, commands: &mut Commands) {
-        self.spawned.retain(|_, (entity, visual)| {
-            let character = matches!(visual, LiveVisual::Character { .. });
-            if character {
-                commands.entity(*entity).try_despawn();
-            }
-            !character
-        });
-    }
 }
 
 /// Bevy rotation for a model whose local ET forward (`+X`) should face `angles_deg`.

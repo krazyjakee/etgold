@@ -17,7 +17,6 @@ use crate::render::flares::FlareMaterials;
 use crate::render::models::{
     ModelMaterial, Q3ModelAssetCtx, et_scale_to_bevy, md3_parts_q3_or_custom,
 };
-use crate::render::seasonal_props::SeasonalPropSet;
 use crate::render::weapons::WeaponAssetCache;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,16 +128,6 @@ pub(super) enum LiveVisualRef<'a> {
 }
 
 impl LiveVisual {
-    /// The vertex model this visual draws, if any (missile, model or on-stand item).
-    pub(super) fn model_path(&self) -> Option<&str> {
-        match self {
-            Self::Missile { path, .. } => path.as_deref(),
-            Self::Model { path, .. } => Some(path),
-            Self::OnStand { model, .. } => Some(model),
-            _ => None,
-        }
-    }
-
     pub(super) fn matches(&self, other: &LiveVisualRef<'_>) -> bool {
         match (self, other) {
             (Self::Player(a), LiveVisualRef::Player(b)) => a == b,
@@ -345,8 +334,6 @@ pub(super) struct LiveAssets {
     /// Cached per-VFS availability of external `.md3` / `.mdc` / `.mds` models with drawable
     /// surfaces (#382 graceful fallback on missing art).
     model_available: HashMap<String, bool>,
-    /// Festive props drawn in place of stock world models while seasonal swaps are on (#23-#25).
-    pub(super) seasonal_props: Option<Arc<SeasonalPropSet>>,
 }
 
 /// Frame-0 meshes and shared template materials of a vertex model and its `_1` / `_2` LODs.

@@ -43,7 +43,7 @@ fn pickup_vfx_kind(item: &ItemDef) -> Option<VfxKind> {
 }
 
 /// Emits the client-side pickup presentation event for a health / ammo pickup at the picking
-/// player's `origin` (stock ET draws nothing; seasonal themes burst on it).
+/// player's `origin` (stock ET draws nothing; `.etgfx` `item_pickup` bindings use it).
 fn push_pickup_vfx(out: &mut CGameOutput, item: Option<&ItemDef>, origin: Vec3) {
     let Some(kind) = item.and_then(pickup_vfx_kind) else {
         return;
