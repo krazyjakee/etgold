@@ -16,7 +16,7 @@ use etgold_physics::weapon::{
 };
 use etgold_physics::{
     CROUCH_VIEWHEIGHT, EntityFlags, HOLDBREATHTIME, PERS_TEAM, PRONEDELAY_JUMP, PmFlags,
-    PmoveWorld, STAT_AIRLEFT, TEAM_SPECTATOR, owns_weapon, weapon_entry,
+    PmoveWorld, STAT_AIRLEFT, STAT_HEALTH, TEAM_SPECTATOR, owns_weapon, weapon_entry,
 };
 use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
@@ -1393,6 +1393,11 @@ pub struct WeaponSelection {
     /// `WEAP_ALTSWITCHTO` -> `WEAP_IDLE2` -> `WEAP_ALTSWITCHFROM`, #403).
     #[serde(default)]
     pub binoc_anim_override: Option<i32>,
+    /// Whether the binocular weapon's alt-fire latched a key-less console `+zoom` that still
+    /// needs its `-zoom`. Released on death / respawn / follow so the binocular view cannot
+    /// outlive the life that raised it.
+    #[serde(default)]
+    pub binoc_zoom_latched: bool,
     /// Switching cvars.
     pub config: WeaponSelectConfig,
     pub(crate) last_spawn_count: Option<i16>,
@@ -1409,6 +1414,7 @@ impl Default for WeaponSelection {
             last_weap_sel_in_bank: [0; MAX_WEAP_BANKS_MP],
             binoc_zoom_time: 0,
             binoc_anim_override: None,
+            binoc_zoom_latched: false,
             config: WeaponSelectConfig::default(),
             last_spawn_count: None,
         }
@@ -1445,6 +1451,22 @@ impl WeaponSelection {
         }
         self.last_spawn_count = Some(spawn_count);
 
+        // The binocular alt-fire's console `+zoom` has no key behind it, so nothing else ever
+        // sends its `-zoom` once the player dies: release it (and cancel a pending raise) while
+        // dead, in limbo or following, or the next life spawns stuck in the binocular view.
+        let snap_pm = PmFlags::from_bits_truncate(snap.pm_flags as u32);
+        if ctx.ps.stats[STAT_HEALTH] <= 0
+            || snap.pm_type == PM_DEAD
+            || snap_pm.intersects(PmFlags::FOLLOW | PmFlags::LIMBO)
+        {
+            if self.binoc_zoom_latched {
+                console.push("-zoom".to_owned());
+                self.binoc_zoom_latched = false;
+            }
+            self.binoc_zoom_time = 0;
+            self.binoc_anim_override = None;
+        }
+
         let pm_flags = PmFlags::from_bits_truncate(ctx.ps.pm_flags as u32);
         if pm_flags.contains(PmFlags::RESPAWNED) && self.weapon_select != ctx.ps.weapon {
             self.weapon_select = ctx.ps.weapon;
@@ -1472,6 +1494,7 @@ impl WeaponSelection {
         } else if self.binoc_zoom_time > 0 {
             if self.binoc_zoom_time + 500 < ctx.time {
                 console.push("+zoom".to_owned());
+                self.binoc_zoom_latched = true;
                 self.binoc_zoom_time = 0;
                 self.binoc_anim_override = Some(WEAP_IDLE2);
             } else {
@@ -1569,10 +1592,12 @@ impl WeaponSelection {
         }
 
         if last_weapon == WeaponId::Binoculars.as_i32()
-            && EntityFlags::from_bits_truncate(ctx.snap_ps.e_flags as u32)
-                .contains(EntityFlags::ZOOMING)
+            && (self.binoc_zoom_latched
+                || EntityFlags::from_bits_truncate(ctx.snap_ps.e_flags as u32)
+                    .contains(EntityFlags::ZOOMING))
         {
             console.push("-zoom".to_owned());
+            self.binoc_zoom_latched = false;
         }
 
         self.weapon_select_time = ctx.time;
@@ -2015,6 +2040,7 @@ impl WeaponSelection {
             }
             if eflags.contains(EntityFlags::ZOOMING) {
                 console.push("-zoom".to_owned());
+                self.binoc_zoom_latched = false;
                 self.binoc_zoom_time = -ctx.time;
             } else if self.binoc_zoom_time == 0 {
                 self.binoc_zoom_time = ctx.time;
@@ -2936,6 +2962,7 @@ mod tests {
             weapon: WeaponId::Binoculars.as_i32(),
             ..PlayerState::default()
         };
+        ps.stats[STAT_HEALTH] = 100;
         let mut sel = WeaponSelection {
             weapon_select: WeaponId::Binoculars.as_i32(),
             ..WeaponSelection::default()
@@ -2982,6 +3009,58 @@ mod tests {
         sel.update(&make_ctx(&ps, 2701), &mut console);
         assert_eq!(sel.binoc_zoom_time, 0);
         assert_eq!(sel.binoc_anim_override, None);
+    }
+
+    #[test]
+    fn binocular_zoom_released_on_death_so_respawn_is_not_stuck_zoomed() {
+        fn ctx(ps: &PlayerState, time: i32) -> WeaponSelectContext<'_> {
+            WeaponSelectContext {
+                ps,
+                snap_ps: ps,
+                time,
+                silenced_side_arm: 0,
+                zoomed_binoc: false,
+                water_level: 0,
+                pronedelay: 0,
+                crouch_eye_in_water: false,
+            }
+        }
+        let mut ps = PlayerState::default();
+        ps.weapon = WeaponId::Binoculars.as_i32();
+        ps.stats[STAT_HEALTH] = 100;
+        let mut sel = WeaponSelection {
+            weapon_select: WeaponId::Binoculars.as_i32(),
+            ..WeaponSelection::default()
+        };
+        let mut console = Vec::new();
+
+        // Raise binoculars: the alt-fire latches a key-less console `+zoom`.
+        sel.alt_weapon_with_feedback(&ctx(&ps, 1000), &mut console);
+        sel.update(&ctx(&ps, 1501), &mut console);
+        assert_eq!(console, vec!["+zoom".to_owned()]);
+        assert!(sel.binoc_zoom_latched);
+
+        // Killed while looking through them: the latched `+zoom` is released exactly once.
+        console.clear();
+        ps.stats[STAT_HEALTH] = 0;
+        ps.pm_type = PM_DEAD;
+        sel.update(&ctx(&ps, 2000), &mut console);
+        sel.update(&ctx(&ps, 2100), &mut console);
+        assert_eq!(console, vec!["-zoom".to_owned()]);
+        assert!(!sel.binoc_zoom_latched);
+
+        // Dying mid-raise cancels the pending `+zoom` instead of firing it while dead.
+        console.clear();
+        ps.stats[STAT_HEALTH] = 100;
+        ps.pm_type = 0;
+        sel.alt_weapon_with_feedback(&ctx(&ps, 3000), &mut console);
+        assert_eq!(sel.binoc_zoom_time, 3000);
+        ps.stats[STAT_HEALTH] = -10;
+        ps.pm_type = PM_DEAD;
+        sel.update(&ctx(&ps, 3600), &mut console);
+        assert!(console.is_empty());
+        assert_eq!(sel.binoc_zoom_time, 0);
+        assert!(!sel.binoc_zoom_latched);
     }
 
     #[test]
