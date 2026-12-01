@@ -104,9 +104,16 @@ pub const UI_VFS_IMAGE_PATHS: &[&str] = &[
     "gfx/limbo/medals06",
     // Weapon silhouettes.
     "icons/iconw_knife_1_select",
+    "icons/iconw_knife_kbar_1_select",
     "icons/iconw_luger_1_select",
     "icons/iconw_colt_1_select",
+    "icons/iconw_akimbolugers_1_select",
+    "icons/iconw_akimbocolts_1_select",
     "icons/iconw_silencer_1_select",
+    "icons/iconw_silencedluger_1_select",
+    "icons/iconw_silencedcolt_1_select",
+    "icons/iconw_silencedakimbolugers_1_select",
+    "icons/iconw_silencedakimbocolts_1_select",
     "icons/iconw_mp40_1_select",
     "icons/iconw_thompson_1_select",
     "icons/iconw_sten_1_select",
@@ -117,10 +124,13 @@ pub const UI_VFS_IMAGE_PATHS: &[&str] = &[
     "icons/iconw_kar98_1_select",
     "icons/iconw_kar98_gren_1_select",
     "icons/iconw_panzerfaust_1_select",
+    "icons/iconw_bazooka_1_select",
     "icons/iconw_flamethrower_1_select",
     "icons/iconw_mg42_1_select",
     "icons/iconw_browning_1_select",
     "icons/iconw_mortar_1_select",
+    "icons/iconw_mortar_ax_1_select",
+    "icons/iconw_mp34_1_select",
     "icons/iconw_syringe_1_select",
     "icons/iconw_syringe2_1_select",
     "icons/iconw_medheal_select",
@@ -345,16 +355,29 @@ pub fn weapon_icon_path(weapon_name: &str) -> Option<&'static str> {
     let has = |needle: &str| n.contains(needle);
     let path = if n.is_empty() {
         return None;
+    } else if has("ka-bar") || has("kabar") || has("kbar") {
+        "icons/iconw_knife_kbar_1_select"
     } else if has("knife") {
         "icons/iconw_knife_1_select"
     } else if has("silenced") {
-        "icons/iconw_silencer_1_select"
+        match (has("akimbo"), has("colt")) {
+            (true, true) => "icons/iconw_silencedakimbocolts_1_select",
+            (true, false) => "icons/iconw_silencedakimbolugers_1_select",
+            (false, true) => "icons/iconw_silencedcolt_1_select",
+            (false, false) => "icons/iconw_silencedluger_1_select",
+        }
+    } else if has("akimbo") && has("colt") {
+        "icons/iconw_akimbocolts_1_select"
+    } else if has("akimbo") && has("luger") {
+        "icons/iconw_akimbolugers_1_select"
     } else if has("luger") {
         "icons/iconw_luger_1_select"
     } else if has("colt") {
         "icons/iconw_colt_1_select"
     } else if has("mp 40") || has("mp40") {
         "icons/iconw_mp40_1_select"
+    } else if has("mp 34") || has("mp34") {
+        "icons/iconw_mp34_1_select"
     } else if has("thompson") {
         "icons/iconw_thompson_1_select"
     } else if has("sten") {
@@ -373,12 +396,16 @@ pub fn weapon_icon_path(weapon_name: &str) -> Option<&'static str> {
         "icons/iconw_kar98_1_select"
     } else if has("panzer") {
         "icons/iconw_panzerfaust_1_select"
+    } else if has("bazooka") {
+        "icons/iconw_bazooka_1_select"
     } else if has("flamethrower") {
         "icons/iconw_flamethrower_1_select"
     } else if has("mg42") {
         "icons/iconw_mg42_1_select"
     } else if has("browning") {
         "icons/iconw_browning_1_select"
+    } else if has("granatwerfer") {
+        "icons/iconw_mortar_ax_1_select"
     } else if has("mortar") {
         "icons/iconw_mortar_1_select"
     } else if has("adrenaline") {
@@ -411,6 +438,26 @@ pub fn weapon_icon_path(weapon_name: &str) -> Option<&'static str> {
         return None;
     };
     Some(path)
+}
+
+/// Stock W:ET 2.60b silhouette standing in for an ET:Legacy-only weapon icon (`legacy_*.pk3`)
+/// on installs that lack it. Applied by [`apply_vfs_image_slots_system`] for every slot.
+#[must_use]
+pub fn stock_weapon_icon_fallback(path: &str) -> Option<&'static str> {
+    Some(match path {
+        "icons/iconw_browning_1_select" => "icons/iconw_mg42_1_select",
+        "icons/iconw_bazooka_1_select" => "icons/iconw_panzerfaust_1_select",
+        "icons/iconw_mortar_ax_1_select" => "icons/iconw_mortar_1_select",
+        "icons/iconw_mp34_1_select" => "icons/iconw_mp40_1_select",
+        "icons/iconw_knife_kbar_1_select" => "icons/iconw_knife_1_select",
+        "icons/iconw_akimbocolts_1_select" => "icons/iconw_colt_1_select",
+        "icons/iconw_akimbolugers_1_select" => "icons/iconw_luger_1_select",
+        "icons/iconw_silencedluger_1_select"
+        | "icons/iconw_silencedcolt_1_select"
+        | "icons/iconw_silencedakimbolugers_1_select"
+        | "icons/iconw_silencedakimbocolts_1_select" => "icons/iconw_silencer_1_select",
+        _ => return None,
+    })
 }
 
 /// One decoded VFS image uploaded as a Bevy [`Image`] asset (GPU-only: the CPU pixels are
@@ -1774,7 +1821,10 @@ pub fn apply_vfs_image_slots_system(
         if !force && !slot.is_changed() {
             continue;
         }
-        match ui_images.get(&slot.path) {
+        let image = ui_images.get(&slot.path).or_else(|| {
+            stock_weapon_icon_fallback(&slot.path).and_then(|stock| ui_images.get(stock))
+        });
+        match image {
             Some(image) => {
                 if node.image != image.handle {
                     node.image = image.handle.clone();
@@ -1900,8 +1950,33 @@ mod tests {
         assert_eq!(weapon_icon_path("MP 40"), Some("icons/iconw_mp40_1_select"));
         assert_eq!(
             weapon_icon_path("Silenced Luger"),
-            Some("icons/iconw_silencer_1_select")
+            Some("icons/iconw_silencedluger_1_select")
         );
+        assert_eq!(
+            weapon_icon_path("Silenced Colt"),
+            Some("icons/iconw_silencedcolt_1_select")
+        );
+        assert_eq!(
+            weapon_icon_path("Akimbo Silenced Colts"),
+            Some("icons/iconw_silencedakimbocolts_1_select")
+        );
+        assert_eq!(
+            weapon_icon_path("Akimbo Silenced Lugers"),
+            Some("icons/iconw_silencedakimbolugers_1_select")
+        );
+        assert_eq!(
+            weapon_icon_path("Akimbo Colts"),
+            Some("icons/iconw_akimbocolts_1_select")
+        );
+        assert_eq!(
+            weapon_icon_path("Akimbo Lugers"),
+            Some("icons/iconw_akimbolugers_1_select")
+        );
+        assert_eq!(
+            weapon_icon_path("Ka-Bar Knife"),
+            Some("icons/iconw_knife_kbar_1_select")
+        );
+        assert_eq!(weapon_icon_path("Knife"), Some("icons/iconw_knife_1_select"));
         assert_eq!(
             weapon_icon_path("M7 Rifle Grenade"),
             Some("icons/iconw_m1_garand_gren_1_select")
@@ -1926,6 +2001,15 @@ mod tests {
             weapon_icon_path("Axis Grenade"),
             Some("icons/iconw_grenade_1_select")
         );
+        assert_eq!(
+            weapon_icon_path("Bazooka"),
+            Some("icons/iconw_bazooka_1_select")
+        );
+        assert_eq!(weapon_icon_path("MP 34"), Some("icons/iconw_mp34_1_select"));
+        assert_eq!(
+            weapon_icon_path("Granatwerfer (Deployed)"),
+            Some("icons/iconw_mortar_ax_1_select")
+        );
         assert_eq!(weapon_icon_path(""), None);
         assert_eq!(weapon_icon_path("Railgun"), None);
         // Every mapped icon is part of the preload list.
@@ -1933,11 +2017,28 @@ mod tests {
             "Knife",
             "Thompson",
             "Panzerfaust",
+            "Bazooka",
+            "MP 34",
+            "Granatwerfer",
+            "Ka-Bar Knife",
+            "Akimbo Colts",
+            "Akimbo Silenced Lugers",
+            "Silenced Colt",
             "Satchel Detonator",
             "Binoculars",
         ] {
             let path = weapon_icon_path(name).unwrap();
             assert!(UI_VFS_IMAGE_PATHS.contains(&path), "{path} not preloaded");
+        }
+    }
+
+    #[test]
+    fn stock_fallbacks_are_preloaded() {
+        for path in UI_VFS_IMAGE_PATHS {
+            if let Some(stock) = stock_weapon_icon_fallback(path) {
+                assert!(UI_VFS_IMAGE_PATHS.contains(&stock), "{stock} not preloaded");
+                assert_eq!(stock_weapon_icon_fallback(stock), None);
+            }
         }
     }
 
