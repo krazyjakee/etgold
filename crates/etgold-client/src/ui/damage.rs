@@ -402,9 +402,9 @@ pub fn enhance_view_blood_rgba(rgba: &mut [u8]) {
             continue;
         }
         let r_norm = (f32::from(px[0]) / denom).clamp(0.0, 1.0);
-        px[0] = (64.0 + r_norm.powf(0.75) * 116.0).clamp(0.0, 255.0) as u8;
-        px[1] = (5.0 + r_norm * 12.0 + f32::from(px[1]) * 0.35).clamp(0.0, 255.0) as u8;
-        px[2] = (6.0 + r_norm * 10.0 + f32::from(px[2]) * 0.35).clamp(0.0, 255.0) as u8;
+        px[0] = (52.0 + r_norm.powf(0.75) * 104.0).clamp(0.0, 255.0) as u8;
+        px[1] = (4.0 + r_norm * 9.0 + f32::from(px[1]) * 0.3).clamp(0.0, 255.0) as u8;
+        px[2] = (5.0 + r_norm * 8.0 + f32::from(px[2]) * 0.3).clamp(0.0, 255.0) as u8;
     }
 }
 
@@ -1523,7 +1523,7 @@ mod tests {
         let mut raw = vec![0, 0, 0, 0, 22, 0, 0, 240, 44, 0, 0, 255];
         enhance_view_blood_rgba(&mut raw);
         assert_eq!(&raw[0..4], &[0, 0, 0, 0]);
-        assert!(raw[4] >= 100 && raw[8] >= 160);
+        assert!(raw[4] >= 100 && raw[8] >= 140);
 
         // Tail fade dissolves blobs smoothly over the final 40 %.
         assert_eq!(view_damage_fade(0.0), 1.0);
