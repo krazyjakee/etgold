@@ -887,7 +887,7 @@ fn evaluate_gpu_compatibility_enforces_primary_backend_and_compute_shaders() {
     // OpenGL-only adapter (pre-2012 GPU) -> rejected even if limits are non-zero.
     let gl_only = candidate("NVIDIA GeForce GTX 560", "Gl", GpuDeviceType::DiscreteGpu);
     assert!(matches!(
-        evaluate_gpu_compatibility(&[gl_only.clone()], None),
+        evaluate_gpu_compatibility(std::slice::from_ref(&gl_only), None),
         GpuCompatibilityDecision::Unsupported(
             GpuIncompatibilityReason::NoPrimaryBackendAdapter { .. }
         )
@@ -951,7 +951,7 @@ fn evaluate_gpu_compatibility_enforces_primary_backend_and_compute_shaders() {
         ),
     ] {
         assert_eq!(
-            evaluate_gpu_compatibility(&[ok.clone()], None),
+            evaluate_gpu_compatibility(std::slice::from_ref(&ok), None),
             GpuCompatibilityDecision::Compatible(Box::new(ok))
         );
     }
