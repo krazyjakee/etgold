@@ -1,4 +1,4 @@
-//! Shared compact icon-oriented input hints (#322).
+//! Shared compact icon-oriented input hints.
 //!
 //! Replaces verbose prose prompts (`"Press MOUSE1 to follow next player"`) with crisp
 //! visual mouse-button icons (`LMB` / `RMB` / `MMB` / wheel), sharp W:ET-styled keycap badges,

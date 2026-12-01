@@ -1,4 +1,4 @@
-//! Limbo 3D character preview (#297, ET:Legacy `CG_LimboPanel_RenderHead` /
+//! Limbo 3D character preview (ET:Legacy `CG_LimboPanel_RenderHead` /
 //! `CG_DrawPlayerHead`): while the limbo menu is open with a playing team selected, the
 //! selected team / class `.char` body holding the selected primary weapon idles on a turntable
 //! in front of its own camera, rendered into a small image the limbo panel draws.

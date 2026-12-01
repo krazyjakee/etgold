@@ -1,4 +1,4 @@
-//! W:ET compass minimap & expanded automap (#94, ET:Legacy `CG_DrawNewCompass`,
+//! W:ET compass minimap & expanded automap (ET:Legacy `CG_DrawNewCompass`,
 //! `CG_DrawAutoMap`, `CG_DrawExpandedAutoMap`).
 //!
 //! Replaces the old text compass strip: the `levelshots/<map>_cc` image is drawn inside the
@@ -16,11 +16,12 @@ use glam::Vec2;
 
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
+use crate::ui::hud::layout;
 use crate::ui::command_map::{
     AUTOMAP_ZOOM_DEFAULT, AutomapState, CommandMapData, LiveMapView, MapIcon, MapIconKind,
     MapIconPriority, MapPaintOptions, MapPaintScratch, MapProjection, MapShape, MapTextures,
     PrimaryObjectiveSummary, collect_map_icons_into, format_map_distance, objective_breathe_alpha,
-    paint_map_background_with, paint_map_icons_with_options, primary_objective_summary,
+    paint_map_background, paint_map_icons, primary_objective_summary,
     priority_accent_color,
 };
 use crate::ui::fireteam::{FireteamTable, fireteam_of};
@@ -28,8 +29,6 @@ use crate::ui::state::{CvarStore, HudViewModel, UiOverlays, UiScreen};
 use crate::ui::theme::egui_colors;
 use crate::ui::virtual_screen::{HAnchor, VAnchor, VRect, VirtualScreen};
 
-/// Stock `compass` HUD component rectangle (640x480 virtual, top-right anchored).
-pub const COMPASS_RECT: VRect = VRect::new(504.0, 0.0, 132.0, 132.0);
 /// `CC_2D_W` / `CC_2D_H`: expanded automap size.
 pub const EXPANDED_SIZE: f32 = 352.0;
 /// `AUTOMAP_PLAYER_ICON_SIZE` (virtual units).
@@ -60,13 +59,6 @@ pub const CARDINALS: [(&str, f32); 8] = [
 #[must_use]
 pub fn heading_deg(yaw_deg: f32) -> f32 {
     (90.0 - yaw_deg).rem_euclid(360.0)
-}
-
-/// Bearing (degrees clockwise from north) from `from` to `to` in world XY.
-#[must_use]
-pub fn bearing_deg(from: Vec2, to: Vec2) -> f32 {
-    let d = to - from;
-    (90.0 - d.y.atan2(d.x).to_degrees()).rem_euclid(360.0)
 }
 
 /// Screen angle (degrees clockwise from "up") of a world `bearing` on the compass.
@@ -313,7 +305,7 @@ pub fn render_compass_system(
         return;
     }
     // Placement comes from the HUD layout registry (`edithud`); `None` when hidden or `cg_draw2D 0`.
-    let placement = layout.place("compass", COMPASS_RECT);
+    let placement = layout.place("compass", layout::COMPASS);
     let draw_compass = cvars.0.get_i32("cg_drawCompass").unwrap_or(1) != 0
         && automap.visible
         && placement.is_some();
@@ -370,7 +362,7 @@ pub fn render_compass_system(
 
     if draw_compass {
         let anchor = placement.unwrap_or(crate::ui::hud::HudAnchor {
-            rect: COMPASS_RECT,
+            rect: layout::COMPASS,
             h: HAnchor::Right,
             v: VAnchor::Top,
         });
@@ -434,8 +426,8 @@ pub fn render_compass_system(
             labels: false,
         };
         if let (Some(c), Some(proj)) = (coords.as_ref(), proj.as_ref()) {
-            paint_map_background_with(&painter, shape, proj, Some(c), textures, 1.0, scratch);
-            paint_map_icons_with_options(
+            paint_map_background(&painter, shape, proj, Some(c), textures, 1.0, scratch);
+            paint_map_icons(
                 &painter,
                 shape,
                 proj,
@@ -458,13 +450,13 @@ pub fn render_compass_system(
                     crate::ui::command_map::compass_rotation_deg(live.yaw).to_radians()
                 },
             };
-            paint_map_background_with(&painter, shape, &fallback, None, textures, 1.0, scratch);
-            // `collect_map_icons` emits exactly one local-player icon.
+            paint_map_background(&painter, shape, &fallback, None, textures, 1.0, scratch);
+            // `collect_map_icons_into` emits exactly one local-player icon.
             let me = icons
                 .iter()
                 .find(|i| i.kind == MapIconKind::LocalPlayer)
                 .map_or(&[][..], std::slice::from_ref);
-            paint_map_icons_with_options(
+            paint_map_icons(
                 &painter, shape, &fallback, textures, me, icon_px, None, paint_opts, scratch,
             );
         }
@@ -607,8 +599,8 @@ pub fn render_compass_system(
 
         let map_painter = painter.with_clip_rect(map_rect);
         let shape = MapShape::Rect(map_rect);
-        paint_map_background_with(&map_painter, shape, &proj, Some(c), textures, 0.86, scratch);
-        paint_map_icons_with_options(
+        paint_map_background(&map_painter, shape, &proj, Some(c), textures, 0.86, scratch);
+        paint_map_icons(
             &map_painter,
             shape,
             &proj,
@@ -659,15 +651,6 @@ mod tests {
     }
 
     #[test]
-    fn bearing_between_world_points() {
-        let o = Vec2::ZERO;
-        assert!((bearing_deg(o, Vec2::new(0.0, 10.0)) - 0.0).abs() < 1e-3);
-        assert!((bearing_deg(o, Vec2::new(10.0, 0.0)) - 90.0).abs() < 1e-3);
-        assert!((bearing_deg(o, Vec2::new(0.0, -10.0)) - 180.0).abs() < 1e-3);
-        assert!((bearing_deg(o, Vec2::new(-10.0, 0.0)) - 270.0).abs() < 1e-3);
-    }
-
-    #[test]
     fn cardinals_rotate_with_view() {
         // Facing north: N at the top.
         assert!(compass_screen_angle(0.0, 90.0, false).abs() < 1e-3);
@@ -710,8 +693,8 @@ mod tests {
         assert!((scale - 1.25).abs() < 1e-4);
         let vs_default = VirtualScreen::new(1920.0, 1080.0, 1.0);
         let vs_scaled = VirtualScreen::new(1920.0, 1080.0, scale);
-        let r0 = vs_default.to_screen_auto(COMPASS_RECT);
-        let r1 = vs_scaled.to_screen_auto(COMPASS_RECT);
+        let r0 = vs_default.to_screen_auto(layout::COMPASS);
+        let r1 = vs_scaled.to_screen_auto(layout::COMPASS);
         assert!((r1.w - r0.w * 1.25).abs() < 1e-2);
     }
 
