@@ -85,8 +85,9 @@ pub const NIGHT_BLOOM_INTENSITY: f32 = 0.22;
 /// Kept low: the lamp glass itself is pushed into HDR at night, the corona only adds the halo.
 pub const NIGHT_CORONA_BOOST: f32 = 1.0;
 
-/// Maximum Purkinje (scotopic) colour drain in moonlit areas at full night.
-pub const NIGHT_PURKINJE_STRENGTH: f32 = 0.72;
+/// Maximum Purkinje (scotopic) colour drain in moonlit areas at full night. Kept moderate: real
+/// mesopic vision keeps some hue, and stronger values washed stormy maps (Radar) to grey.
+pub const NIGHT_PURKINJE_STRENGTH: f32 = 0.40;
 
 /// Pre-tonemap linear luminance below which rods fully take over (scaled by night amount).
 pub const NIGHT_MESOPIC_LOW: f32 = 0.012;

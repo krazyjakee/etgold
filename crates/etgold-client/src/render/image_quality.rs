@@ -604,6 +604,20 @@ pub fn linear_to_srgb_u8(v: f32) -> u8 {
 /// weights guarantee zero ringing overshoot and safe alpha-weighted premultiplication (#18).
 const HQ_MIP_W_INNER: f32 = 0.376_672_24;
 const HQ_MIP_W_OUTER: f32 = 0.123_327_76;
+/// Floor on the per-texel RGB weight in the alpha-weighted HQ mip filter, so fully transparent
+/// neighbourhoods still average their stored colour rather than collapsing to black.
+const HQ_MIP_MIN_RGB_WEIGHT: f32 = 1.0 / 65_536.0;
+
+/// Applies the 4-tap Mitchell-Netravali weights across five accumulator channels.
+#[inline]
+fn hq_mip_tap(p0: [f32; 5], p1: [f32; 5], p2: [f32; 5], p3: [f32; 5]) -> [f32; 5] {
+    std::array::from_fn(|c| {
+        p0[c] * HQ_MIP_W_OUTER
+            + p1[c] * HQ_MIP_W_INNER
+            + p2[c] * HQ_MIP_W_INNER
+            + p3[c] * HQ_MIP_W_OUTER
+    })
+}
 
 #[inline]
 fn sample_axis_index(coord: isize, len: usize, clamped: bool) -> usize {
@@ -631,18 +645,25 @@ fn downsample_half_srgb_linear_hq(src: &[u8], w: usize, h: usize, clamped: bool,
     let lin_lut = &*LINEAR_TO_SRGB_LUT;
     let stride = w * 4;
 
-    let read_premul = |row_off: usize, x: usize| -> [f32; 4] {
+    // Channels: premultiplied linear RGB, true alpha, and the RGB weight. The RGB weight has a
+    // tiny floor so regions whose alpha is uniformly zero (opaque shaders whose TGA alpha channel
+    // was left blank, e.g. `logs_sd/ring`) fall back to an unweighted average instead of going
+    // black from mip 1 down; next to any real coverage the floor is negligible, so cutout edges
+    // keep their halo-free colour.
+    let read_premul = |row_off: usize, x: usize| -> [f32; 5] {
         let i = row_off + x * 4;
         let a = f32::from(src[i + 3]) * (1.0 / 255.0);
+        let wgt = a.max(HQ_MIP_MIN_RGB_WEIGHT);
         [
-            srgb_lut[usize::from(src[i])] * a,
-            srgb_lut[usize::from(src[i + 1])] * a,
-            srgb_lut[usize::from(src[i + 2])] * a,
+            srgb_lut[usize::from(src[i])] * wgt,
+            srgb_lut[usize::from(src[i + 1])] * wgt,
+            srgb_lut[usize::from(src[i + 2])] * wgt,
             a,
+            wgt,
         ]
     };
 
-    let horiz_pass = |sy: usize, out_row: &mut [[f32; 4]]| {
+    let horiz_pass = |sy: usize, out_row: &mut [[f32; 5]]| {
         let row_off = sy * stride;
         if w == 1 {
             out_row[0] = read_premul(row_off, 0);
@@ -660,37 +681,22 @@ fn downsample_half_srgb_linear_hq(src: &[u8], w: usize, h: usize, clamped: bool,
                     sample_axis_index(base + 2, w, clamped),
                 )
             };
-            let p0 = read_premul(row_off, x0);
-            let p1 = read_premul(row_off, x1);
-            let p2 = read_premul(row_off, x2);
-            let p3 = read_premul(row_off, x3);
-            *slot = [
-                p0[0] * HQ_MIP_W_OUTER
-                    + p1[0] * HQ_MIP_W_INNER
-                    + p2[0] * HQ_MIP_W_INNER
-                    + p3[0] * HQ_MIP_W_OUTER,
-                p0[1] * HQ_MIP_W_OUTER
-                    + p1[1] * HQ_MIP_W_INNER
-                    + p2[1] * HQ_MIP_W_INNER
-                    + p3[1] * HQ_MIP_W_OUTER,
-                p0[2] * HQ_MIP_W_OUTER
-                    + p1[2] * HQ_MIP_W_INNER
-                    + p2[2] * HQ_MIP_W_INNER
-                    + p3[2] * HQ_MIP_W_OUTER,
-                p0[3] * HQ_MIP_W_OUTER
-                    + p1[3] * HQ_MIP_W_INNER
-                    + p2[3] * HQ_MIP_W_INNER
-                    + p3[3] * HQ_MIP_W_OUTER,
-            ];
+            *slot = hq_mip_tap(
+                read_premul(row_off, x0),
+                read_premul(row_off, x1),
+                read_premul(row_off, x2),
+                read_premul(row_off, x3),
+            );
         }
     };
 
-    let encode_pixel = |acc: [f32; 4], out: &mut [u8]| {
+    let encode_pixel = |acc: [f32; 5], out: &mut [u8]| {
         let a = acc[3].clamp(0.0, 1.0);
-        if a > 1e-5 {
-            let inv_a = 1.0 / a;
+        let wgt = acc[4];
+        if wgt > 0.0 {
+            let inv_w = 1.0 / wgt;
             let encode = |c: f32| -> u8 {
-                let lin = (c * inv_a).clamp(0.0, 1.0);
+                let lin = (c * inv_w).clamp(0.0, 1.0);
                 lin_lut[((lin * 4095.0).round() as usize).min(4095)]
             };
             out[0] = encode(acc[0]);
@@ -705,7 +711,7 @@ fn downsample_half_srgb_linear_hq(src: &[u8], w: usize, h: usize, clamped: bool,
     };
 
     if h == 1 {
-        let mut row0 = vec![[0.0_f32; 4]; nw];
+        let mut row0 = vec![[0.0_f32; 5]; nw];
         horiz_pass(0, &mut row0);
         for (dx, &acc) in row0.iter().enumerate() {
             encode_pixel(acc, &mut dst[dx * 4..dx * 4 + 4]);
@@ -715,13 +721,13 @@ fn downsample_half_srgb_linear_hq(src: &[u8], w: usize, h: usize, clamped: bool,
 
     // 4-row sliding cache (<= 128 KiB even for 4K textures) keeps memory bounded and cache-hot.
     let mut rows = [
-        vec![[0.0_f32; 4]; nw],
-        vec![[0.0_f32; 4]; nw],
-        vec![[0.0_f32; 4]; nw],
-        vec![[0.0_f32; 4]; nw],
+        vec![[0.0_f32; 5]; nw],
+        vec![[0.0_f32; 5]; nw],
+        vec![[0.0_f32; 5]; nw],
+        vec![[0.0_f32; 5]; nw],
     ];
     let mut tags = [usize::MAX; 4];
-    let mut row0_cache: Option<Vec<[f32; 4]>> = None;
+    let mut row0_cache: Option<Vec<[f32; 5]>> = None;
 
     for dy in 0..nh {
         let base = (dy * 2) as isize;
@@ -755,28 +761,7 @@ fn downsample_half_srgb_linear_hq(src: &[u8], w: usize, h: usize, clamped: bool,
         }
         let dst_row = dy * nw * 4;
         for dx in 0..nw {
-            let r0 = rows[0][dx];
-            let r1 = rows[1][dx];
-            let r2 = rows[2][dx];
-            let r3 = rows[3][dx];
-            let acc = [
-                r0[0] * HQ_MIP_W_OUTER
-                    + r1[0] * HQ_MIP_W_INNER
-                    + r2[0] * HQ_MIP_W_INNER
-                    + r3[0] * HQ_MIP_W_OUTER,
-                r0[1] * HQ_MIP_W_OUTER
-                    + r1[1] * HQ_MIP_W_INNER
-                    + r2[1] * HQ_MIP_W_INNER
-                    + r3[1] * HQ_MIP_W_OUTER,
-                r0[2] * HQ_MIP_W_OUTER
-                    + r1[2] * HQ_MIP_W_INNER
-                    + r2[2] * HQ_MIP_W_INNER
-                    + r3[2] * HQ_MIP_W_OUTER,
-                r0[3] * HQ_MIP_W_OUTER
-                    + r1[3] * HQ_MIP_W_INNER
-                    + r2[3] * HQ_MIP_W_INNER
-                    + r3[3] * HQ_MIP_W_OUTER,
-            ];
+            let acc = hq_mip_tap(rows[0][dx], rows[1][dx], rows[2][dx], rows[3][dx]);
             let d = dst_row + dx * 4;
             encode_pixel(acc, &mut dst[d..d + 4]);
         }
@@ -3518,6 +3503,26 @@ mod tests {
         let hq_mip1_r = hq_img.data.as_ref().unwrap()[mip1_offset];
         assert!((126..=129).contains(&classic_mip1_r));
         assert!((185..=190).contains(&hq_mip1_r));
+    }
+
+    #[test]
+    fn linear_hq_mips_keep_colour_when_alpha_is_uniformly_zero() {
+        // Opaque-shader TGAs sometimes ship a blank alpha channel (`logs_sd/ring`, Radar stump
+        // tops); alpha weighting must not turn every mip below level 0 black.
+        let wood = RgbaImage::from_pixel(8, 8, image::Rgba([160, 120, 60, 0]));
+        let mut level = wood;
+        for _ in 0..3 {
+            level = downsample_half_linear_srgb(&level, false);
+            for px in level.pixels() {
+                assert!(
+                    (i16::from(px[0]) - 160).abs() <= 2
+                        && (i16::from(px[1]) - 120).abs() <= 2
+                        && (i16::from(px[2]) - 60).abs() <= 2
+                        && px[3] == 0,
+                    "zero-alpha texture must keep its colour in mips: {px:?}"
+                );
+            }
+        }
     }
 
     #[test]
