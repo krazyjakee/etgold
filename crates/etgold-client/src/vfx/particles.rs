@@ -746,6 +746,8 @@ impl VfxEffectPresets {
             Some(self.fx.smoke_column_soft_depth.clone())
         } else if *handle == self.fx.smoker {
             Some(self.fx.smoker_soft_depth.clone())
+        } else if *handle == self.fx.pyro_smoke {
+            Some(self.fx.pyro_smoke_soft_depth.clone())
         } else if *handle == self.fx.fire {
             Some(self.fx.fire_soft_depth.clone())
         } else if *handle == self.fx.flame_stream {

@@ -31,10 +31,12 @@ use crate::render::bsp_loader::{LoadedMapAssets, MapVfsResource};
 use crate::render::coords::bevy_to_et_pos;
 use crate::render::fog::MapCollision;
 use crate::render::weapons::{MuzzleAnchors, WeaponAssetCache};
+use crate::vfx::arty_flight::{ArtyFlights, ShellView};
 use crate::vfx::decals::{DecalKind, SpawnDecalEvent};
 use crate::vfx::effects::tint_value;
 use crate::vfx::lights::{CombatLightKind, SpawnCombatLightEvent};
 use crate::vfx::particles::{EphemeralVfx, SmokeKind, VfxEffectPresets, VfxQuality};
+use crate::vfx::pyro_smoke::{pyro_rate_for_speed, pyro_streak};
 use crate::vfx::smoke::{
     ActiveSmokePlume, COVERT_SMOKE_DEFAULT_RADIUS, COVERT_SMOKE_FADE_OUT_SEC, smoke_pvs_cluster,
     spawn_smoke_plume_with,
@@ -479,21 +481,31 @@ pub fn entity_fx_desires_full(
                                 cg_time,
                             )
                         {
-                            // `CG_PyroSmokeTrail`: 20 puffs / s, 25-135 wide, 4.8-7.6 s, wind
-                            // drift (scaled 45 vs 65 for triggered `WP_LANDMINE`).
+                            // `CG_PyroSmokeTrail` (`vfx::pyro_smoke`): a puff every 30 ms along
+                            // the path (more for fast trails so they stay continuous), 25-135
+                            // radius, 4.8-7.6 s, tinted team colour -> white at 0.5 alpha, wind
+                            // drift (scaled 45 vs 65 for triggered `WP_LANDMINE`). Flying
+                            // trails use slimmer puffs than a resting canister's plume.
                             let mut d = FxDesire::new(EntityFxKind::MarkerSmoke, pos);
-                            d.rate = 20.0;
-                            d.size = 80.0;
-                            d.life = 6.2;
+                            let speed = if moving { ent.velocity.length() } else { 0.0 };
+                            d.rate = pyro_rate_for_speed(speed);
+                            d.size = if is_landmine {
+                                0.6
+                            } else if moving {
+                                0.55
+                            } else {
+                                1.0
+                            };
+                            d.life = 1.0;
                             d.dir = if is_landmine {
                                 Vec3::new(12.5, 29.0, 4.2)
                             } else {
                                 Vec3::new(18.0, 42.0, 6.0)
                             };
                             d.tint = if s.team_num == TEAM_ALLIES {
-                                Color::srgba(0.75, 0.75, 1.0, 0.5)
+                                Color::srgba(0.5, 0.5, 1.0, 0.5)
                             } else {
-                                Color::srgba(1.0, 0.75, 0.75, 0.5)
+                                Color::srgba(1.0, 0.5, 0.5, 0.5)
                             };
                             d.light = missile_light.take();
                             out.push(d);
@@ -743,9 +755,8 @@ fn effect_for(presets: &VfxEffectPresets, kind: EntityFxKind) -> Option<Handle<E
     Some(match kind {
         EntityFxKind::CovertSmoke | EntityFxKind::BurningWreck => return None,
         EntityFxKind::Smoker => fx.smoker.clone(),
-        EntityFxKind::MarkerSmoke | EntityFxKind::Smoking | EntityFxKind::BodySmoke => {
-            fx.smoke_column.clone()
-        }
+        EntityFxKind::MarkerSmoke => fx.pyro_smoke.clone(),
+        EntityFxKind::Smoking | EntityFxKind::BodySmoke => fx.smoke_column.clone(),
         EntityFxKind::RocketTrail => fx.rocket_trail.clone(),
         EntityFxKind::BarrelFire | EntityFxKind::FlameChunk | EntityFxKind::BodyFire => {
             fx.fire.clone()
@@ -769,7 +780,14 @@ fn desire_properties(d: &FxDesire, stream_life: f32) -> EffectProperties {
             ("life".to_owned(), d.life.into()),
             ("fade".to_owned(), d.fade.into()),
         ],
-        EntityFxKind::MarkerSmoke | EntityFxKind::Smoking | EntityFxKind::BodySmoke => vec![
+        EntityFxKind::MarkerSmoke => vec![
+            ("tint".to_owned(), tint_value(d.tint).into()),
+            ("size".to_owned(), d.size.into()),
+            ("drift".to_owned(), d.dir.into()),
+            ("life".to_owned(), d.life.into()),
+            ("streak".to_owned(), Vec3::ZERO.into()),
+        ],
+        EntityFxKind::Smoking | EntityFxKind::BodySmoke => vec![
             ("tint".to_owned(), tint_value(d.tint).into()),
             ("size".to_owned(), d.size.into()),
             ("drift".to_owned(), d.dir.into()),
@@ -837,6 +855,7 @@ pub fn sync_entity_fx_system(
         Option<&mut ActiveSmokePlume>,
     )>,
     lingering_fires: Query<(), With<LingeringFire>>,
+    flights: Option<Res<ArtyFlights>>,
     mut state: Local<EntityFxState>,
 ) {
     let state = &mut *state;
@@ -894,6 +913,23 @@ pub fn sync_entity_fx_system(
         .map(|e| (false, e))
         .chain(std::iter::once((true, &local)))
     {
+        // Incoming artillery: trail and light follow the shell's visual arc (`vfx::arty_flight`).
+        let bent;
+        let ent = match flights
+            .as_deref()
+            .map(|f| f.view_entity(ent, cg_time as f32))
+        {
+            Some(ShellView::Arc { pos, vel }) => {
+                bent = InterpolatedEntity {
+                    origin: pos,
+                    velocity: vel,
+                    ..ent.clone()
+                };
+                &bent
+            }
+            Some(ShellView::Pending) => continue,
+            _ => ent,
+        };
         if ent.e_type == ET_FLAMETHROWER_CHUNK {
             state.chunk_numbers.insert(ent.number);
         }
@@ -1070,6 +1106,7 @@ pub fn sync_entity_fx_system(
         let tracked = state.tracked.get(&key).copied();
         match tracked.and_then(|t| emitters.get_mut(t.entity).ok().map(|q| (t, q))) {
             Some((_, (mut tf, spawner, props, plume))) => {
+                let prev_pos = tf.translation;
                 if tf.translation != d.pos || tf.rotation != rotation {
                     tf.translation = d.pos;
                     tf.rotation = rotation;
@@ -1093,7 +1130,12 @@ pub fn sync_entity_fx_system(
                         spawner.active = true;
                     }
                 }
-                if let Some(props) = props {
+                if let Some(mut props) = props {
+                    if d.kind == EntityFxKind::MarkerSmoke {
+                        // Spread this frame's puffs back along the path the emitter just flew.
+                        let streak = pyro_streak(prev_pos, d.pos);
+                        props = EffectProperties::set_if_changed(props, "streak", streak.into());
+                    }
                     match d.kind {
                         EntityFxKind::FlameStream => {
                             let _ =
@@ -1241,10 +1283,9 @@ const fn retirement_secs(kind: EntityFxKind) -> f32 {
         EntityFxKind::Bubbles => 1.2,
         EntityFxKind::RocketTrail => 1.0,
         EntityFxKind::Smoker => SMOKER_MAX_LIFE_SECS,
-        EntityFxKind::MarkerSmoke
-        | EntityFxKind::Smoking
-        | EntityFxKind::BodySmoke
-        | EntityFxKind::CovertSmoke => 3.5,
+        // Pyro puffs live up to 7.6 s; a falling shell's trail must outlive the shell.
+        EntityFxKind::MarkerSmoke => 8.0,
+        EntityFxKind::Smoking | EntityFxKind::BodySmoke | EntityFxKind::CovertSmoke => 3.5,
     }
 }
 

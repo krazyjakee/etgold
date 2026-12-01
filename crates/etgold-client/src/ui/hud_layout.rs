@@ -324,6 +324,8 @@ pub const STOCK_COMPONENTS: &[(&str, VRect, bool)] = &[
         false,
     ),
     ("vsay", VRect::new(4.0, 104.0, 220.0, 94.0), true),
+    // Field Ops binocular "fire for effect" prompt.
+    ("artilleryhint", VRect::new(170.0, 352.0, 300.0, 30.0), true),
     // Shoutcaster overlay (#106).
     (
         "scTeamNamesAxis",

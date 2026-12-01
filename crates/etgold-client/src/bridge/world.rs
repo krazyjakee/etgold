@@ -64,6 +64,7 @@ use crate::render::{
 };
 use crate::ui::CvarStore;
 use crate::ui::state::{DevToolsState, InspectedEntity, UiOverlays};
+use crate::vfx::arty_flight::{ArtyFlights, ShellView};
 
 /// `entityType_t::ET_GENERAL`.
 pub const ET_GENERAL: i32 = 0;
@@ -4130,7 +4131,7 @@ pub fn sync_live_entities_system(
     mut brushes: LiveBrushQueries<'_, '_>,
     mut dlights: ScriptedDlightQuery<'_, '_>,
     mut clear_loops: MessageWriter<ClearLoopingSoundsEvent>,
-    mut scratch: Local<LiveSyncScratch>,
+    (mut scratch, arty): (Local<LiveSyncScratch>, Option<Res<ArtyFlights>>),
 ) {
     let world = &mut *world;
     if !frame.active {
@@ -4460,6 +4461,8 @@ pub fn sync_live_entities_system(
 
         let mut scale = Vec3::ONE;
         let mut pending_translation = None;
+        // Velocity (ET) of an incoming artillery shell drawn on its visual arc.
+        let mut bent_shell: Option<glam::Vec3> = None;
         let mut weapon_assets_holder = None;
         let mut character_team = None;
         let mut dynamite = None;
@@ -4637,6 +4640,17 @@ pub fn sync_live_entities_system(
                 let assets = ctx
                     .vfs
                     .map(|vfs| &**weapon_assets_holder.insert(weapons.weapon(vfs, w)));
+                // Incoming artillery flies the visual arc of `vfx::arty_flight`.
+                if let (Some(flights), Some(s)) = (arty.as_deref(), state) {
+                    match flights.view(*entity_num, *e_type, w, s, frame.cg_time_ms as f32) {
+                        ShellView::Arc { pos, vel } => {
+                            translation = et_to_bevy_pos(pos);
+                            bent_shell = Some(vel);
+                        }
+                        ShellView::Pending => continue,
+                        ShellView::Plain => {}
+                    }
+                }
                 pending_translation = Some(translation);
                 let velocity_et = ent.map_or(glam::Vec3::ZERO, |e| e.velocity);
                 let riflenade_state = if is_riflenade_weapon(w) {
@@ -4654,6 +4668,10 @@ pub fn sync_live_entities_system(
                     frame.cg_time_ms,
                     riflenade_state,
                 );
+                let missile_rot = bent_shell.map_or(missile_rot, |vel| {
+                    let spin = frame.cg_time_ms as f32 * 0.25;
+                    et_axis_to_bevy_rotation(missile_axis_from_forward(vel, spin))
+                });
                 let (visual, rot) = match (look, assets) {
                     (LandmineLook::Flag, Some(assets)) => {
                         let team = ent.map_or(0, |e| e.team_num);
@@ -4891,7 +4909,9 @@ pub fn sync_live_entities_system(
         // PVS box of the entity (#214): beams and spotlight cones reach far beyond it.
         // Tag-attached riders (e.g. players manning a tank) also inherit their parent's PVS
         // clusters so they stay visible whenever the parent vehicle is visible (#318).
-        let long_range = matches!(kind, EntityVisualKind::Beam | EntityVisualKind::Spotlight);
+        // Bent artillery shells start far outside the map: never PVS-cull them.
+        let long_range = matches!(kind, EntityVisualKind::Beam | EntityVisualKind::Spotlight)
+            || bent_shell.is_some();
         let pvs_bounds = (!long_range).then(|| {
             state.map_or((glam::Vec3::splat(-8.0), glam::Vec3::splat(8.0)), |s| {
                 unpack_entity_bbox(s, bsp)
