@@ -1059,10 +1059,12 @@ pub fn route_cgame_output_system(
         }
     }
     for chat in &out.voice_chat {
-        voice.write(crate::audio::VoiceChatEvent::from_cgame(
-            chat,
-            &session.cgame.state,
-        ));
+        let body =
+            crate::audio::voice::sender_body_in_view(&out.render, chat.client_num, ps.client_num);
+        voice.write(
+            crate::audio::VoiceChatEvent::from_cgame(chat, &session.cgame.state)
+                .with_sender_body(body),
+        );
     }
 
     // Live predicted camera pose for zero-lag first-person muzzle / brass / barrel-smoke VFX.
