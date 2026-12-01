@@ -13,6 +13,7 @@ pub mod fragments;
 pub mod gore;
 pub mod lights;
 pub mod mark_fragments;
+pub mod modfx;
 pub mod particle_lighting;
 pub mod particles;
 pub mod pyro_smoke;
@@ -313,6 +314,7 @@ impl Plugin for EtVfxPlugin {
             .init_resource::<arty_flight::ArtyFlights>()
             .init_resource::<MapFogSettings>()
             .init_resource::<weather::AtmosphereState>()
+            .init_resource::<modfx::ModFx>()
             .add_message::<SpawnVfxEvent>()
             .add_message::<SpawnDecalEvent>()
             .add_message::<SpawnCombatLightEvent>()
@@ -324,6 +326,7 @@ impl Plugin for EtVfxPlugin {
                     weather::init_weather_assets,
                     gore::register_gore_cvars_system,
                     weather::register_weather_cvars_system,
+                    modfx::register_mod_fx_cvars_system,
                 ),
             )
             .add_systems(
@@ -364,7 +367,16 @@ impl Plugin for EtVfxPlugin {
                         .after(particles::handle_spawn_vfx_events),
                     decals::expire_decals,
                     decals::fade_decals.after(decals::handle_spawn_decal_events),
-                    weather::update_atmosphere_system.before(weather::tick_weather_particles),
+                    // Server `.etgfx` content (#31-#33): bindings fire (and open their
+                    // `suppress` windows) before the stock VFX / decal handlers run.
+                    modfx::reload_mod_fx_system,
+                    modfx::spawn_mod_fx_system
+                        .after(modfx::reload_mod_fx_system)
+                        .before(particles::handle_spawn_vfx_events)
+                        .before(decals::handle_spawn_decal_events),
+                    weather::update_atmosphere_system
+                        .after(modfx::reload_mod_fx_system)
+                        .before(weather::tick_weather_particles),
                     weather::tick_weather_particles,
                 ),
             )

@@ -232,6 +232,33 @@ atmosphere
 }
 ```
 
+## How etgold runs it
+
+The client side lives in `crates/etgold-client/src/vfx/modfx.rs` (and the weather code for
+`atmosphere`).
+
+- **Reloading.** The set is rebuilt whenever the mounted VFS changes: connecting, changing map, or
+  finishing a download. Effects are compiled once per reload.
+- **Opt-out.** `cg_modEffects 0` turns off effects, bindings, suppression and atmosphere
+  overrides; `1` (default) turns them back on immediately.
+- **Event origin.** Effects spawn at the stock event's origin: the picking player's origin for
+  pickups, the blast centre for explosions, the hit point for blood, and the centre of the gib
+  chunks for gibs. `dir` is the surface normal where the event has one, otherwise up.
+- **Event size.** Bigger events spawn more particles and spread them further: the particle count,
+  speed and spawn radius are multiplied by a per-event `power` (1 for a hand grenade, up to 3 for
+  the largest blasts; scaled by the hit size for blood and gibs).
+- **Filters available today.** `item_pickup` gets `health` or `ammo`; `explosion` gets
+  `grenade`, `landmine`, `panzerfaust`, `satchel`, `dynamite`, `artillery` or `airstrike`.
+  `death` and `spawn` are accepted by the parser but no client event fires them yet.
+- **`suppress`.** When a binding fires, its `suppress` list hides those stock effects within
+  192 units of the event for 0.25 seconds. That covers the event's own stock effect
+  (`on blood { suppress blood }` hides the puff) and effects it causes nearby
+  (`on gib { suppress blood }` hides the gib's blood, `on explosion { suppress smoke }` the
+  blast smoke). `smoke`, `sparks` and `splash` have no event of their own, so they can only be
+  hidden this way.
+- **Budget.** At most 64 `.etgfx` emitters are alive at once; the oldest is removed first.
+  Particle counts follow the player's particle-quality setting.
+
 ## For engine developers
 
 The parser, IR and loader are in `crates/etgold-cgame/src/etgfx/` and contain no Bevy code:

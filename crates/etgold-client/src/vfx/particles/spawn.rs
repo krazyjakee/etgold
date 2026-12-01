@@ -43,12 +43,13 @@ pub fn handle_spawn_vfx_events(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut light_writer: MessageWriter<SpawnCombatLightEvent>,
     gore: Option<Res<GoreSettings>>,
-    (visual_lab, render_settings, loaded_map, soft_depth, time): (
+    (visual_lab, render_settings, loaded_map, soft_depth, time, modfx): (
         Option<Res<VisualLabConfig>>,
         Option<Res<RenderSettings>>,
         Option<Res<LoadedMapAssets>>,
         Option<Res<SoftParticleDepth>>,
         Option<Res<Time>>,
+        Option<Res<crate::vfx::modfx::ModFx>>,
     ),
     session: Option<Res<ClientGameSession>>,
     mut state: Local<VfxSpawnState>,
@@ -143,6 +144,10 @@ pub fn handle_spawn_vfx_events(
     };
 
     for event in events.read() {
+        // A server `.etgfx` binding that fired here hides this stock effect (#32).
+        if modfx.as_deref().is_some_and(|m| m.suppresses_vfx(event)) {
+            continue;
+        }
         match event {
             SpawnVfxEvent::Explosion { pos, radius, kind } => {
                 let scale = (*radius / 128.0).clamp(0.45, 3.0) * kind.scale_factor();
