@@ -331,6 +331,8 @@ pub struct PlayerGibChunk {
     pub angular_velocity: Vec3,
     /// Lifetime in seconds (`20 + crandom() * 5` = `15..=25` s).
     pub lifetime_sec: f32,
+    /// Uniform model scale (`1.0` for the `CG_GibPlayer` chunks, smaller for shredded scraps).
+    pub scale: f32,
 }
 
 /// Buffered Bevy message requesting a transient or persistent combat VFX in Bevy Y-up space.
@@ -1392,6 +1394,13 @@ pub fn build_blood_droplets_effect() -> EffectAsset {
         .render(sprite_tex)
 }
 
+/// Particle capacity of the gib gore cloud.
+const GIB_BURST_CAPACITY: u32 = 320;
+/// Base particle count of the gib gore cloud (before quality density scaling).
+const GIB_BURST_COUNT: f32 = 110.0;
+/// Base arterial droplet count thrown with a gib gore cloud.
+const GIB_DROPLET_COUNT: f32 = 110.0;
+
 /// Builds a heavier crimson gore spray burst for player gibbing (`EV_GIB_PLAYER`).
 #[must_use]
 pub fn build_gib_burst_effect(soft: bool) -> EffectAsset {
@@ -1408,61 +1417,65 @@ pub fn build_gib_burst_effect(soft: bool) -> EffectAsset {
     color_gradient.add_key(1.0, Vec4::new(0.05, 0.001, 0.002, 0.0));
 
     let mut size_gradient = Gradient::new();
-    size_gradient.add_key(0.0, Vec3::splat(6.0));
-    size_gradient.add_key(0.45, Vec3::splat(16.0));
-    size_gradient.add_key(1.0, Vec3::splat(22.0));
+    size_gradient.add_key(0.0, Vec3::splat(9.0));
+    size_gradient.add_key(0.45, Vec3::splat(26.0));
+    size_gradient.add_key(1.0, Vec3::splat(38.0));
 
     let writer = ExprWriter::new();
     let light_prop = add_particle_light_property(&writer);
     let light_expr = build_particle_light_color_expr(&writer, light_prop, None);
     let init_pos = SetPositionSphereModifier {
         center: writer.lit(Vec3::ZERO).expr(),
-        radius: writer.lit(8.0).expr(),
+        radius: writer.lit(12.0).expr(),
         dimension: ShapeDimension::Volume,
     };
     let init_vel = SetVelocitySphereModifier {
         center: writer.lit(Vec3::ZERO).expr(),
-        speed: writer.lit(48.0).uniform(writer.lit(155.0)).expr(),
+        speed: writer.lit(90.0).uniform(writer.lit(340.0)).expr(),
     };
     let init_age = SetAttributeModifier::new(Attribute::AGE, writer.lit(0.0).expr());
     let init_lifetime = SetAttributeModifier::new(
         Attribute::LIFETIME,
-        writer.lit(0.38).uniform(writer.lit(0.82)).expr(),
+        writer.lit(0.5).uniform(writer.lit(1.15)).expr(),
     );
     let init_light = SetAttributeModifier::new(Attribute::HDR_COLOR, light_expr);
     let update_light = SetAttributeModifier::new(Attribute::HDR_COLOR, light_expr);
     let update_gravity = AccelModifier::new(writer.lit(Vec3::new(0.0, -340.0, 0.0)).expr());
-    let update_drag = LinearDragModifier::new(writer.lit(1.9).expr());
+    let update_drag = LinearDragModifier::new(writer.lit(2.4).expr());
     let mut module = writer.finish();
     let sprite_tex = attach_sprite_slot(&mut module, VfxSpriteKind::BloodCloud);
 
-    EffectAsset::new(192, SpawnerSettings::once(42.0.into()), module)
-        .with_name(if soft {
-            "et_gib_burst"
-        } else {
-            "et_gib_burst_classic"
-        })
-        .with_simulation_space(SimulationSpace::Global)
-        .with_alpha_mode(HanabiAlphaMode::Blend)
-        .init(init_pos)
-        .init(init_vel)
-        .init(init_age)
-        .init(init_lifetime)
-        .init(init_light)
-        .update(update_gravity)
-        .update(update_drag)
-        .update(update_light)
-        .render(ColorOverLifetimeModifier {
-            gradient: color_gradient,
-            blend: ColorBlendMode::Modulate,
-            mask: ColorBlendMask::RGBA,
-        })
-        .render(SizeOverLifetimeModifier {
-            gradient: size_gradient,
-            screen_space_size: false,
-        })
-        .render(OrientModifier::new(OrientMode::FaceCameraPosition))
-        .render(sprite_tex)
+    EffectAsset::new(
+        GIB_BURST_CAPACITY,
+        SpawnerSettings::once(GIB_BURST_COUNT.into()),
+        module,
+    )
+    .with_name(if soft {
+        "et_gib_burst"
+    } else {
+        "et_gib_burst_classic"
+    })
+    .with_simulation_space(SimulationSpace::Global)
+    .with_alpha_mode(HanabiAlphaMode::Blend)
+    .init(init_pos)
+    .init(init_vel)
+    .init(init_age)
+    .init(init_lifetime)
+    .init(init_light)
+    .update(update_gravity)
+    .update(update_drag)
+    .update(update_light)
+    .render(ColorOverLifetimeModifier {
+        gradient: color_gradient,
+        blend: ColorBlendMode::Modulate,
+        mask: ColorBlendMask::RGBA,
+    })
+    .render(SizeOverLifetimeModifier {
+        gradient: size_gradient,
+        screen_space_size: false,
+    })
+    .render(OrientModifier::new(OrientMode::FaceCameraPosition))
+    .render(sprite_tex)
 }
 
 /// Builds a directional flamethrower fire stream projected along the emitter's local `+Z` axis.
@@ -1676,7 +1689,7 @@ impl BurstArchetype {
             Self::ImpactSparks => 0.55,
             Self::ToolSparks => 0.4,
             Self::BloodPuff | Self::BloodDroplets => 0.65,
-            Self::GibBurst => 0.95,
+            Self::GibBurst => 1.25,
             Self::FlamethrowerJet => 0.8,
             Self::ImpactDust => 1.2,
             Self::ImpactDirt => 1.1,
@@ -1744,9 +1757,9 @@ impl BurstEffectPool {
 pub const MAX_SHELL_CASINGS: usize = 128;
 
 /// Concurrent ballistic gib chunk cap (`CG_AllocLocalEntity` shares `MAX_LOCAL_ENTITIES` =
-/// 512–768 in W:ET / ET:Legacy; 128 chunks holds ~14 simultaneous gibbed players across
-/// 15–25 s lifetimes).
-pub const MAX_GIB_CHUNKS: usize = 128;
+/// 512–768 in W:ET / ET:Legacy; 256 chunks holds ~12 simultaneous gibbed players, each
+/// throwing its body-tag chunks plus shredded scraps, across 15–25 s lifetimes).
+pub const MAX_GIB_CHUNKS: usize = 256;
 
 /// Concurrent tracer streak cap.
 pub const MAX_TRACERS: usize = 64;
@@ -3212,30 +3225,13 @@ pub fn handle_spawn_vfx_events(
                 let tf = Transform::from_translation(*pos)
                     .with_rotation(rot)
                     .with_scale(Vec3::splat(s));
-                emit_pooled_burst(
+                emit_gore_spray(
                     &mut commands,
                     burst_pool,
                     &mut pooled,
-                    BurstArchetype::GibBurst,
-                    presets.gib_burst_for(*quality),
-                    &presets.sprites,
-                    None,
-                    scaled_burst_count(42.0, *quality, 192),
+                    presets,
+                    *quality,
                     tf,
-                    None,
-                    now_secs,
-                );
-                emit_pooled_burst(
-                    &mut commands,
-                    burst_pool,
-                    &mut pooled,
-                    BurstArchetype::BloodDroplets,
-                    presets.blood_droplets.clone(),
-                    &presets.sprites,
-                    None,
-                    scaled_burst_count(48.0, *quality, 128),
-                    tf,
-                    None,
                     now_secs,
                 );
 
@@ -3269,6 +3265,7 @@ pub fn handle_spawn_vfx_events(
                         seed
                     }),
                     lifetime_sec: gib_lifetime_secs(i),
+                    scale: 1.0,
                 })
                 .collect();
                 for chunk in launched {
@@ -3278,6 +3275,26 @@ pub fn handle_spawn_vfx_events(
             SpawnVfxEvent::PlayerGibs { chunks, on_fire } => {
                 if !gore.gibs_enabled() {
                     continue;
+                }
+                // A thick cloud of blood and arterial spray bursting out of the body's centre,
+                // thrown along the average chunk flight direction.
+                if !chunks.is_empty() {
+                    let n = chunks.len() as f32;
+                    let center = chunks.iter().map(|c| c.pos).sum::<Vec3>() / n;
+                    let up =
+                        (chunks.iter().map(|c| c.velocity).sum::<Vec3>() / n).normalize_or(Vec3::Y);
+                    let tf = Transform::from_translation(center)
+                        .with_rotation(Quat::from_rotation_arc(Vec3::Y, up))
+                        .with_scale(Vec3::splat(GIB_SPRAY_SCALE));
+                    emit_gore_spray(
+                        &mut commands,
+                        burst_pool,
+                        &mut pooled,
+                        presets,
+                        *quality,
+                        tf,
+                        now_secs,
+                    );
                 }
                 for chunk in chunks {
                     spawn_gib_chunk(&mut commands, presets, rings, chunk, *on_fire);
@@ -3721,6 +3738,47 @@ pub fn follow_player_vfx_system(
     }
 }
 
+/// Scale of the central gore cloud thrown when a player is gibbed (`EV_GIB_PLAYER`).
+const GIB_SPRAY_SCALE: f32 = 1.8;
+
+/// Emits the gib gore cloud plus a dense arterial droplet spray at `tf`.
+fn emit_gore_spray(
+    commands: &mut Commands,
+    burst_pool: &mut BurstEffectPool,
+    pooled: &mut PooledBurstQuery<'_, '_>,
+    presets: &VfxEffectPresets,
+    quality: VfxQuality,
+    tf: Transform,
+    now_secs: f64,
+) {
+    emit_pooled_burst(
+        commands,
+        burst_pool,
+        pooled,
+        BurstArchetype::GibBurst,
+        presets.gib_burst_for(quality),
+        &presets.sprites,
+        None,
+        scaled_burst_count(GIB_BURST_COUNT, quality, GIB_BURST_CAPACITY),
+        tf,
+        None,
+        now_secs,
+    );
+    emit_pooled_burst(
+        commands,
+        burst_pool,
+        pooled,
+        BurstArchetype::BloodDroplets,
+        presets.blood_droplets.clone(),
+        &presets.sprites,
+        None,
+        scaled_burst_count(GIB_DROPLET_COUNT, quality, 128),
+        tf,
+        None,
+        now_secs,
+    );
+}
+
 /// Spawns one ballistic gib chunk (`CG_LaunchGib`) tracked by `rings.gib_chunks`.
 fn spawn_gib_chunk(
     commands: &mut Commands,
@@ -3732,15 +3790,17 @@ fn spawn_gib_chunk(
     let mut ec = commands.spawn((
         Mesh3d(presets.gib_chunk_mesh.clone()),
         MeshMaterial3d(presets.gib_chunk_material.clone()),
-        Transform::from_translation(chunk.pos).with_rotation(chunk.rotation),
+        Transform::from_translation(chunk.pos)
+            .with_rotation(chunk.rotation)
+            .with_scale(Vec3::splat(chunk.scale.clamp(0.1, 4.0))),
         NotShadowCaster,
         ShellCasingPhysics {
             velocity: chunk.velocity,
             angular_velocity: chunk.angular_velocity,
         },
         WorldBounce {
-            bounces_remaining: 1,
-            bounce_factor: 0.3,
+            bounces_remaining: 3,
+            bounce_factor: 0.35,
         },
         GibChunk::default(),
         EphemeralVfx {
@@ -3759,7 +3819,7 @@ fn spawn_gib_chunk(
             EffectMaterial {
                 images: vec![presets.sprites.blood_splat.clone()],
             },
-            EffectSpawner::new(&SpawnerSettings::rate(36.0.into())),
+            EffectSpawner::new(&SpawnerSettings::rate(64.0.into())),
             EffectProperties::default()
                 .with_properties([(PARTICLE_LIGHT_PROP.to_owned(), Vec4::ONE.into())]),
             LitParticleEmitter::new(LitParticleKind::DustOrDebris),

@@ -749,14 +749,14 @@ const WATER_DRIPS: FxSpec = FxSpec {
 const BLOOD_TRAIL: FxSpec = FxSpec {
     name: "et_blood_trail",
     capacity: 192,
-    spawner_rate: Some(36.0),
+    spawner_rate: Some(64.0),
     colors: &[
         (0.0, [0.28, 0.008, 0.008, 0.94]),
         (0.55, [0.16, 0.004, 0.004, 0.78]),
         (1.0, [0.08, 0.002, 0.002, 0.0]),
     ],
-    size: Size::Gradient(&[(0.0, [2.8, 1.6, 1.0]), (1.0, [1.4, 0.9, 1.0])]),
-    pos_radius: 1.2,
+    size: Size::Gradient(&[(0.0, [3.8, 2.1, 1.0]), (1.0, [1.8, 1.1, 1.0])]),
+    pos_radius: 1.6,
     velocity: Velocity::Box(Vec3::new(-14.0, -8.0, -14.0), Vec3::new(14.0, 14.0, 14.0)),
     lifetime: (0.28, 0.55),
     accel: Vec3::new(0.0, -480.0, 0.0),
