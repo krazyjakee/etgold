@@ -138,7 +138,13 @@ pub struct FxDesire {
     pub rate: f32,
     pub tint: Color,
     pub size: f32,
+    /// End-of-life diameter ([`EntityFxKind::Smoker`]; `size` is the spawn diameter).
+    pub size_end: f32,
+    /// Per-particle velocity jitter added to `dir` (`crandom()` half-ranges, Bevy space).
+    pub spread: Vec3,
     pub life: f32,
+    /// Lifetime fraction after which the particle fades out ([`EntityFxKind::Smoker`]).
+    pub fade: f32,
     /// Tactical smoke occlusion radius ([`EntityFxKind::CovertSmoke`]).
     pub radius: f32,
     pub light: Option<(CombatLightKind, Color, f32, f32)>,
@@ -153,11 +159,118 @@ impl FxDesire {
             rate: 0.0,
             tint: Color::WHITE,
             size: 16.0,
+            size_end: 16.0,
+            spread: Vec3::ZERO,
             life: 1.0,
+            fade: 0.0,
             radius: 0.0,
             light: None,
         }
     }
+}
+
+/// Longest `target_smoke` puff life honoured (seconds); also how long a retired smoker lingers.
+const SMOKER_MAX_LIFE_SECS: f32 = 20.0;
+
+/// `CG_Smoker` -> `CG_ParticleSmoke` (`cg_particles.c`) for one `ET_SMOKER` entity
+/// (`SP_target_smoke`): a puff every `constantLight` ms living `time` ms, fading out from
+/// `time2` ms, sized and moving per `density`:
+///
+/// - `1` / custom `shader` (`modelindex2`): fixed 8-unit `smokePuff` (custom shaders fall back
+///   to it), rising 5 u/s (`density 1`) or spreading along `origin2` at `angles2[2]` u/s;
+/// - `2`: 4 -> 8 `smokePuff` rising 5 u/s;
+/// - `3` (cannon): fixed ~40-unit `smokePuffdirty` blown 128 u/s along `origin2`;
+/// - `4` (`spawnflags 2`, white): `angles2[0]` -> `angles2[1]` `GREY75` `smokePuff`;
+/// - `5` (gas): `angles2` mustard puffs drifting 32 u/s along `origin2`;
+/// - otherwise (black): `angles2` `smokePuffblack1-5`.
+///
+/// Except for 1-3 / 5, puffs drift `origin2` (the normal, or the vector to `target`) plus
+/// `crandom() * startSize` sideways and rise `angles2[2]` (`wait`, default 50) u/s; `frame == 1`
+/// reverses the vertical motion. Sizes are ET half-extents, doubled into Hanabi diameters.
+fn smoker_desire(s: &etgold_net::EntityState, pos: Vec3) -> FxDesire {
+    let dir = s.origin2;
+    let custom_shader = s.modelindex2 != 0;
+    // (start, end half-size, ET velocity, ET crandom half-range, tint).
+    let (start, end, vel, jitter, tint) = match s.density {
+        1 => (
+            8.0,
+            8.0,
+            glam::Vec3::Z * 5.0,
+            glam::Vec3::ZERO,
+            Color::WHITE,
+        ),
+        2 => (
+            4.0,
+            8.0,
+            glam::Vec3::Z * 5.0,
+            glam::Vec3::ZERO,
+            Color::WHITE,
+        ),
+        3 => (
+            40.0,
+            40.0,
+            glam::Vec3::new(dir.x * 128.0, dir.y * 128.0, 15.0),
+            glam::Vec3::new(64.0, 64.0, 16.0),
+            // `smokepuff_d.tga` is a dirty brown version of `smokepuff.tga`.
+            Color::srgb(0.24, 0.2, 0.17),
+        ),
+        5 => (
+            s.angles2.x,
+            s.angles2.y,
+            glam::Vec3::new(dir.x * 32.0, dir.y * 32.0, 4.0),
+            glam::Vec3::new(16.0, 16.0, 2.0),
+            Color::srgba(0.42, 0.33, 0.19, 0.75),
+        ),
+        density => {
+            let (start, end, tint) = if custom_shader {
+                (8.0, 8.0, Color::WHITE)
+            } else if density == 4 {
+                // `GREY75`: `0.25 * 4096 / distance` clamped to 0.5 (the near-field value).
+                (s.angles2.x, s.angles2.y, Color::srgb(0.5, 0.5, 0.5))
+            } else {
+                // `smokepuffblack*.tga`: the `smokepuff` alpha mask with black texels.
+                (s.angles2.x, s.angles2.y, Color::BLACK)
+            };
+            (
+                start,
+                end,
+                glam::Vec3::new(dir.x, dir.y, s.angles2.z),
+                glam::Vec3::new(start, start, 0.0),
+                tint,
+            )
+        }
+    };
+    let vel = if s.frame == 1 {
+        glam::Vec3::new(vel.x, vel.y, -vel.z)
+    } else {
+        vel
+    };
+    let sanitize = |v: f32, max: f32| {
+        if v.is_finite() {
+            v.clamp(0.0, max)
+        } else {
+            0.0
+        }
+    };
+    let life_ms = s.time.max(1);
+    let mut d = FxDesire::new(EntityFxKind::Smoker, pos);
+    d.rate = (1000.0 / s.constant_light.max(16) as f32).min(60.0);
+    d.life = (life_ms as f32 / 1000.0).clamp(0.05, SMOKER_MAX_LIFE_SECS);
+    d.fade = (s.time2.max(0) as f32 / life_ms as f32).clamp(0.0, 1.0);
+    d.size = sanitize(start, 1024.0) * 2.0;
+    d.size_end = sanitize(end, 1024.0) * 2.0;
+    let finite = |v: glam::Vec3| {
+        if v.is_finite() {
+            v.clamp_length_max(4096.0)
+        } else {
+            glam::Vec3::ZERO
+        }
+    };
+    d.dir = et_dir_to_bevy(finite(vel));
+    let jitter = finite(jitter);
+    d.spread = Vec3::new(jitter.x, jitter.z, jitter.y);
+    d.tint = tint;
+    d
 }
 
 fn flame_light() -> (CombatLightKind, Color, f32, f32) {
@@ -444,29 +557,7 @@ pub fn entity_fx_desires_full(
                 }
             }
         }
-        ET_SMOKER | ET_FIRE_COLUMN_SMOKE => {
-            // `CG_Smoker` / `CG_ParticleSmoke`: one puff every `constantLight` ms, living
-            // `time` ms, rising from `origin` to `origin2[2]`, sized by `density` / `angles2`.
-            let life = (s.time.max(200) as f32 / 1000.0).min(20.0);
-            let rise = (s.origin2.z - ent.origin.z).max(32.0);
-            let (start, end) = match s.density {
-                1 => (8.0, 32.0),
-                2 => (4.0, 8.0),
-                _ if s.angles2.y > 0.0 => (s.angles2.x.max(4.0), s.angles2.y),
-                _ => (16.0, 64.0),
-            };
-            let mut d = FxDesire::new(EntityFxKind::Smoker, pos);
-            d.rate = (1000.0 / s.constant_light.max(16) as f32).min(60.0);
-            d.life = life;
-            d.size = end.max(start) * 1.5;
-            d.dir = Vec3::Y * (rise / life);
-            d.tint = if s.density == 3 {
-                Color::srgba(0.35, 0.33, 0.3, 0.8)
-            } else {
-                Color::srgba(0.7, 0.7, 0.7, 0.7)
-            };
-            out.push(d);
-        }
+        ET_SMOKER | ET_FIRE_COLUMN_SMOKE => out.push(smoker_desire(s, pos)),
         ET_FLAMETHROWER_CHUNK => {
             let mut d = FxDesire::new(EntityFxKind::FlameChunk, pos);
             d.rate = 30.0;
@@ -651,10 +742,10 @@ fn effect_for(presets: &VfxEffectPresets, kind: EntityFxKind) -> Option<Handle<E
     let fx = &presets.fx;
     Some(match kind {
         EntityFxKind::CovertSmoke | EntityFxKind::BurningWreck => return None,
-        EntityFxKind::MarkerSmoke
-        | EntityFxKind::Smoker
-        | EntityFxKind::Smoking
-        | EntityFxKind::BodySmoke => fx.smoke_column.clone(),
+        EntityFxKind::Smoker => fx.smoker.clone(),
+        EntityFxKind::MarkerSmoke | EntityFxKind::Smoking | EntityFxKind::BodySmoke => {
+            fx.smoke_column.clone()
+        }
         EntityFxKind::RocketTrail => fx.rocket_trail.clone(),
         EntityFxKind::BarrelFire | EntityFxKind::FlameChunk | EntityFxKind::BodyFire => {
             fx.fire.clone()
@@ -667,10 +758,18 @@ fn effect_for(presets: &VfxEffectPresets, kind: EntityFxKind) -> Option<Handle<E
 /// Properties declared by the effect `d.kind` uses (see `vfx::effects`).
 fn desire_properties(d: &FxDesire, stream_life: f32) -> EffectProperties {
     let props: Vec<(String, bevy_hanabi::Value)> = match d.kind {
-        EntityFxKind::MarkerSmoke
-        | EntityFxKind::Smoker
-        | EntityFxKind::Smoking
-        | EntityFxKind::BodySmoke => vec![
+        EntityFxKind::Smoker => vec![
+            ("tint".to_owned(), tint_value(d.tint).into()),
+            (
+                "size_range".to_owned(),
+                Vec2::new(d.size, d.size_end).into(),
+            ),
+            ("drift".to_owned(), d.dir.into()),
+            ("spread".to_owned(), d.spread.into()),
+            ("life".to_owned(), d.life.into()),
+            ("fade".to_owned(), d.fade.into()),
+        ],
+        EntityFxKind::MarkerSmoke | EntityFxKind::Smoking | EntityFxKind::BodySmoke => vec![
             ("tint".to_owned(), tint_value(d.tint).into()),
             ("size".to_owned(), d.size.into()),
             ("drift".to_owned(), d.dir.into()),
@@ -1141,8 +1240,8 @@ const fn retirement_secs(kind: EntityFxKind) -> f32 {
         EntityFxKind::BurningWreck => 1.5,
         EntityFxKind::Bubbles => 1.2,
         EntityFxKind::RocketTrail => 1.0,
+        EntityFxKind::Smoker => SMOKER_MAX_LIFE_SECS,
         EntityFxKind::MarkerSmoke
-        | EntityFxKind::Smoker
         | EntityFxKind::Smoking
         | EntityFxKind::BodySmoke
         | EntityFxKind::CovertSmoke => 3.5,
@@ -1286,6 +1385,35 @@ mod tests {
         assert_eq!(kinds(&d), vec![EntityFxKind::Smoker]);
         assert!((d[0].rate - 10.0).abs() < 1e-3);
         assert!((d[0].life - 4.0).abs() < 1e-3);
+
+        // `SP_target_smoke` defaults (glider's crash smoke, `spawnflags 5`): black puffs, 5 s
+        // life fading from 2 s, 24 -> 96 half-size, rising 50 u/s with +-24 u/s sideways jitter.
+        let black = entity(ET_SMOKER, 0, |s| {
+            s.time = 5000;
+            s.time2 = 2000;
+            s.angles2 = glam::Vec3::new(24.0, 96.0, 50.0);
+            s.constant_light = 100;
+            s.origin2 = glam::Vec3::Z;
+        });
+        let d = &desires_for(&black, 0)[0];
+        assert!((d.life - 5.0).abs() < 1e-3);
+        assert!((d.fade - 0.4).abs() < 1e-3);
+        assert_eq!((d.size, d.size_end), (48.0, 192.0));
+        assert!((d.dir - Vec3::new(0.0, 50.0, 0.0)).length() < 1e-3);
+        assert_eq!(d.spread, Vec3::new(24.0, 0.0, 24.0));
+        assert_eq!(d.tint, Color::BLACK);
+
+        // `spawnflags 2` white smoke with reversed gravity (`spawnflags 8` -> `frame 1`).
+        let white = entity(ET_SMOKER, 0, |s| {
+            s.density = 4;
+            s.frame = 1;
+            s.time = 5000;
+            s.angles2 = glam::Vec3::new(24.0, 96.0, 50.0);
+            s.constant_light = 100;
+        });
+        let d = &desires_for(&white, 0)[0];
+        assert!(d.dir.y < -49.0, "frame 1 sinks");
+        assert_ne!(d.tint, Color::BLACK);
 
         let wreck = entity(0, 0, |s| s.e_flags = EF_SMOKINGBLACK);
         assert_eq!(
