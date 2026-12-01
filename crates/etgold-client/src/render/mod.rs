@@ -44,68 +44,45 @@ use bevy::pbr::wireframe::{WireframeConfig, WireframePlugin};
 use bevy::prelude::*;
 
 pub use bsp_loader::{
-    AreaMask, CrosshairShaderInfo, EtViewAxes, ImageSink, InlineBrushModel, InlineLiquidVolume,
-    LoadMapRequest, LoadedMapAssets, MapLoadState, MapVfsResource, OfflineSpin, PvsCluster,
-    Q3DeformedSurface, StagedImages, SubmodelMeshPart, TextureCache, apply_latched_render_cvars,
-    build_shader_material, create_missing_texture_image, evict_stale_map_textures_system,
-    find_map_spawn_transform, foliage_radix, handle_load_map_requests_system,
-    handle_vid_restart_system, pvs_visibility_system, raycast_bsp_shader, resolve_pvs_cluster,
-    update_crosshair_shader_system, update_q3_deforms_system,
+    AreaMask, CrosshairShaderInfo, InlineBrushModel, LoadMapRequest, LoadedMapAssets, MapLoadState,
+    MapVfsResource, OfflineSpin, PvsCluster, SubmodelMeshPart, TextureCache,
+    evict_stale_map_textures_system, handle_load_map_requests_system, handle_vid_restart_system,
+    pvs_visibility_system, update_crosshair_shader_system, update_q3_deforms_system,
 };
 pub use characters::{
     CharacterAnimState, CharacterCache, CharacterRig, animate_characters_system, rank_badge_shader,
     spawn_player_character,
 };
 pub use coords::{
-    bevy_to_et_normal, bevy_to_et_pos, et_angles_to_bevy_quat, et_basis_matrix, et_to_bevy_normal,
-    et_to_bevy_pos, et_to_bevy_tangent,
+    bevy_to_et_normal, bevy_to_et_pos, et_angles_to_bevy_quat, et_to_bevy_normal, et_to_bevy_pos,
 };
-pub use deluxemap::{DeluxemapSource, MapDeluxemaps, build_map_deluxemaps};
 pub use flares::{FlareBillboard, FlareFade, FlareSource};
-pub use fog::{FogMode, FogSpec, GlobalFogState, MapCollision, SubmersionMedium};
+pub use fog::{GlobalFogState, MapCollision};
 pub use freecam::{
     DEFAULT_CAMERA_FAR, DEFAULT_CAMERA_NEAR, DEFAULT_VIEWER_FOV_DEG, FreeCamController,
     freecam_movement_system, launch_view_transform, spawn_freecam_camera,
 };
 pub use gamemodels::{
-    MiscGameModel, ModelLodSettings, ModelLods, extract_misc_gamemodels, spawn_md3_lod_model,
+    MiscGameModel, ModelLodSettings, ModelLods, extract_misc_gamemodels,
 };
-pub use image_quality::{
-    BrightnessSettings, MipFilterMode, NormalMipLengths, RenderCvarState, TextureFilterMode,
-    TextureLoadFlags, TextureQuality, TextureStreamingState, TextureStreamingStats,
-    update_texture_streaming_system,
-};
-pub use lighting::{
-    DEFAULT_LIGHTMAP_OVERBRIGHT, LightgridLit, LightgridTemplate, MAX_STATIC_POINT_LIGHTS,
-    MapEntity, MapPointLight, MapSunLight, decode_all_bsp_lightmaps, decode_all_map_lightmaps,
-    decode_bsp_lightmap, decode_rgba_lightmap, find_map_sun_light, lightgrid_entity_tint,
-    lightgrid_et_tint, lightmap_texel_to_linear_hdr, sample_lightgrid_bevy, sample_lightgrid_color,
-    spawn_map_lighting, sun_transform_from_zup_dir, update_dynamic_lightgrid_system,
-};
+pub use image_quality::{RenderCvarState, TextureStreamingState};
+pub use lighting::update_dynamic_lightgrid_system;
 pub use material::{
-    LightgridVariantKey, LightmapDebugState, ModelMaterialCache, Q3_DELUXE_ACTIVE,
-    Q3_ENHANCED_SHADER_HANDLE, Q3_ENHANCED_SHADER_SOURCE, Q3_FLAG_HAS_LIGHTMAP,
-    Q3_FLAG_HAS_TC_TURB, Q3_FLAG_HAS_WAVE_RGB, Q3_FLAG_IS_EMISSIVE, Q3_FLAG_IS_GLASS,
-    Q3_FLAG_IS_WATER, Q3_FLAG_NEEDS_ENV_UV, Q3_MAX_STAGE_LAYERS, Q3EnhancedExtension,
-    Q3EnhancedMaterial, Q3EnhancedUniform, Q3LightingModel, Q3MaterialAnimations,
-    Q3MaterialBuildInputs, Q3StageLayerUniform, VertexColorEncoding, apply_lightmap_debug_mode,
-    attach_deluxemap, build_q3_enhanced_material, extract_q3_uniform,
-    generate_procedural_normal_map, generate_procedural_roughness_map, lighting_model,
-    map_alpha_mode, map_cull_mode, plan_stage_layers, sync_lightmap_debug_system,
+    LightmapDebugState, ModelMaterialCache, Q3_ENHANCED_SHADER_HANDLE, Q3_ENHANCED_SHADER_SOURCE,
+    Q3EnhancedExtension, Q3EnhancedMaterial, Q3MaterialAnimations, sync_lightmap_debug_system,
     update_q3_materials_system,
 };
 pub use models::{
-    ModelAssetCtx, ModelMaterial, Q3ModelAssetCtx, evaluated_mesh_to_bevy_mesh, md3_parts,
-    md3_parts_q3, mds_parts_q3, model_material_q3, plain_model_material, tag_pose_to_bevy,
-    tag_transform_to_bevy, update_bevy_mesh_in_place, update_bevy_mesh_positions_normals_in_place,
+    ModelMaterial, Q3ModelAssetCtx, evaluated_mesh_to_bevy_mesh, md3_parts_q3, mds_parts_q3,
+    model_material_q3, plain_model_material, tag_pose_to_bevy, tag_transform_to_bevy,
+    update_bevy_mesh_in_place, update_bevy_mesh_positions_normals_in_place,
 };
 pub use presets::{
     GraphicsOverrides, PresetProfile, RenderAntiAliasing, RenderSettings, VisualPreset,
-    apply_brightness_to_camera, apply_preset_to_camera, apply_render_settings_system, make_bloom,
-    preset_hotkey_system, sync_graphics_cvars_system, sync_render_scale_system,
-    write_preset_graphics_cvars,
+    apply_preset_to_camera, apply_render_settings_system, make_bloom, preset_hotkey_system,
+    sync_graphics_cvars_system, sync_render_scale_system, write_preset_graphics_cvars,
 };
-pub use shader_remap::{RemappedSurface, ShaderRemapEvent, ShaderRemapState, ShaderRemapTable};
+pub use shader_remap::{ShaderRemapEvent, ShaderRemapState};
 pub use sky::{
     SkyMaterial, SkyPortal, SkyPortalCamera, SkyPortalFog, SkyPortalState, SkyRenderState,
 };
@@ -517,6 +494,43 @@ pub fn sync_dev_debug_cvars_system(
     }
 }
 
+/// First-person viewmodel, third-person held weapons, muzzle anchors and water splashes
+/// (#109, #110).
+#[derive(Debug, Default)]
+struct LiveWeaponsPlugin;
+
+impl Plugin for LiveWeaponsPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<weapons::WeaponAssetCache>()
+            .init_resource::<weapons::MuzzleAnchors>()
+            .init_resource::<viewmodel::ViewModelRig>()
+            .init_resource::<splash::WaterSplashAssets>()
+            .add_message::<splash::WaterSplashEvent>()
+            .add_systems(
+                Update,
+                (
+                    splash::spawn_water_splashes_system,
+                    splash::animate_water_splashes_system,
+                ),
+            )
+            .add_systems(
+                PostUpdate,
+                (
+                    weapons::update_held_weapons_system
+                        .after(crate::bridge::world::sync_live_entities_system)
+                        .before(animate_characters_system),
+                    viewmodel::sync_viewmodel_system
+                        .after(crate::bridge::world::sync_live_camera_system)
+                        .before(TransformSystems::Propagate),
+                    light_beams::update_light_beams_system
+                        .after(crate::bridge::world::spin_offline_brushes_system)
+                        .before(TransformSystems::Propagate),
+                    weapons::record_muzzle_anchors_system.after(TransformSystems::Propagate),
+                ),
+            );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -568,42 +582,5 @@ mod tests {
         let cfg = app.world().resource::<WireframeConfig>();
         assert!(!cfg.global);
         assert!(!cfg.xray_mode);
-    }
-}
-
-/// First-person viewmodel, third-person held weapons, muzzle anchors and water splashes
-/// (#109, #110).
-#[derive(Debug, Default)]
-struct LiveWeaponsPlugin;
-
-impl Plugin for LiveWeaponsPlugin {
-    fn build(&self, app: &mut App) {
-        app.init_resource::<weapons::WeaponAssetCache>()
-            .init_resource::<weapons::MuzzleAnchors>()
-            .init_resource::<viewmodel::ViewModelRig>()
-            .init_resource::<splash::WaterSplashAssets>()
-            .add_message::<splash::WaterSplashEvent>()
-            .add_systems(
-                Update,
-                (
-                    splash::spawn_water_splashes_system,
-                    splash::animate_water_splashes_system,
-                ),
-            )
-            .add_systems(
-                PostUpdate,
-                (
-                    weapons::update_held_weapons_system
-                        .after(crate::bridge::world::sync_live_entities_system)
-                        .before(animate_characters_system),
-                    viewmodel::sync_viewmodel_system
-                        .after(crate::bridge::world::sync_live_camera_system)
-                        .before(TransformSystems::Propagate),
-                    light_beams::update_light_beams_system
-                        .after(crate::bridge::world::spin_offline_brushes_system)
-                        .before(TransformSystems::Propagate),
-                    weapons::record_muzzle_anchors_system.after(TransformSystems::Propagate),
-                ),
-            );
     }
 }

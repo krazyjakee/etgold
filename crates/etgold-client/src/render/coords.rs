@@ -10,21 +10,6 @@
 
 use bevy::prelude::{Mat3, Quat, Vec3 as BevyVec3};
 
-/// Returns the orthonormal 3×3 change-of-basis matrix from id Tech 3 Z-up to Bevy Y-up.
-///
-/// Columns are the images of the id Tech 3 basis vectors `(+X, +Y, +Z)` in Bevy space:
-/// - `+X` (East)  -> `(+1, 0, 0)`
-/// - `+Y` (North) -> `(0, 0, -1)`
-/// - `+Z` (Up)    -> `(0, +1, 0)`
-#[must_use]
-pub fn et_basis_matrix() -> Mat3 {
-    Mat3::from_cols(
-        BevyVec3::new(1.0, 0.0, 0.0),
-        BevyVec3::new(0.0, 0.0, -1.0),
-        BevyVec3::new(0.0, 1.0, 0.0),
-    )
-}
-
 /// Convert a position or displacement vector from id Tech 3 Z-up (`glam::Vec3`)
 /// to Bevy Y-up (`bevy::prelude::Vec3`).
 #[inline]
@@ -105,7 +90,12 @@ mod tests {
 
     #[test]
     fn basis_matrix_preserves_handedness_and_orthonormality() {
-        let m = et_basis_matrix();
+        // Columns: images of the id Tech 3 basis vectors (+X East, +Y North, +Z Up).
+        let m = Mat3::from_cols(
+            et_to_bevy_pos(glam::Vec3::X),
+            et_to_bevy_pos(glam::Vec3::Y),
+            et_to_bevy_pos(glam::Vec3::Z),
+        );
         assert!(
             (m.determinant() - 1.0).abs() < EPS,
             "basis matrix determinant must be +1, got {}",

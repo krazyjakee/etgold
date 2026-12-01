@@ -32,8 +32,8 @@ use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::pbr::{DistanceFog, Lightmap, StandardMaterialKey};
 use bevy::prelude::*;
 use bevy::render::render_resource::{
-    Extent3d, PipelineCache, TextureDimension, TextureFormat, TextureUsages, TextureViewDescriptor,
-    TextureViewDimension,
+    Extent3d, Face, PipelineCache, TextureDimension, TextureFormat, TextureUsages,
+    TextureViewDescriptor, TextureViewDimension,
 };
 use bevy::render::{Render, RenderApp, RenderSystems};
 use bevy_hanabi::{
@@ -148,11 +148,10 @@ pub struct PipelineWarmupState {
     flat_roughness: Option<Handle<Image>>,
     /// Tiny 1×1 linear neutral height image.
     flat_height: Option<Handle<Image>>,
-    /// Cached degenerate 3-vertex meshes indexed by `(uv1 << 0) | (color << 1) | (tangent << 2)`.
-    degenerate_meshes: [Option<Handle<Mesh>>; 8],
-    /// [`Self::degenerate_meshes`] with the foliage sway weight attribute (`#195`), whose
-    /// pipelines run the sway vertex stage.
-    sway_degenerate_meshes: [Option<Handle<Mesh>>; 8],
+    /// Cached degenerate 3-vertex meshes indexed by
+    /// `uv1 | (color << 1) | (tangent << 2) | (sway << 3)`; `sway` meshes carry the foliage sway
+    /// weight attribute (`#195`), whose pipelines run the sway vertex stage.
+    degenerate_meshes: [Option<Handle<Mesh>>; 16],
     /// Cached degenerate sky mesh (`POSITION + NORMAL`).
     sky_mesh: Option<Handle<Mesh>>,
     /// Cached degenerate shadow-caster mesh (`POSITION` only).
@@ -237,110 +236,26 @@ impl PipelineWarmupState {
             .clone()
     }
 
-    fn ensure_white_srgb(&mut self, images: &mut Assets<Image>) -> Handle<Image> {
-        self.white_srgb
-            .get_or_insert_with(|| {
-                images.add(Image::new_fill(
-                    Extent3d {
-                        width: 1,
-                        height: 1,
-                        depth_or_array_layers: 1,
-                    },
-                    TextureDimension::D2,
-                    &[255, 255, 255, 255],
-                    TextureFormat::Rgba8UnormSrgb,
-                    RenderAssetUsages::RENDER_WORLD,
-                ))
-            })
-            .clone()
-    }
-
-    fn ensure_flat_normal(&mut self, images: &mut Assets<Image>) -> Handle<Image> {
-        self.flat_normal
-            .get_or_insert_with(|| {
-                images.add(Image::new_fill(
-                    Extent3d {
-                        width: 1,
-                        height: 1,
-                        depth_or_array_layers: 1,
-                    },
-                    TextureDimension::D2,
-                    &[128, 128, 255, 255],
-                    TextureFormat::Rgba8Unorm,
-                    RenderAssetUsages::RENDER_WORLD,
-                ))
-            })
-            .clone()
-    }
-
-    fn ensure_flat_roughness(&mut self, images: &mut Assets<Image>) -> Handle<Image> {
-        self.flat_roughness
-            .get_or_insert_with(|| {
-                images.add(Image::new_fill(
-                    Extent3d {
-                        width: 1,
-                        height: 1,
-                        depth_or_array_layers: 1,
-                    },
-                    TextureDimension::D2,
-                    &[0, 200, 0, 255],
-                    TextureFormat::Rgba8Unorm,
-                    RenderAssetUsages::RENDER_WORLD,
-                ))
-            })
-            .clone()
-    }
-
-    fn ensure_flat_height(&mut self, images: &mut Assets<Image>) -> Handle<Image> {
-        self.flat_height
-            .get_or_insert_with(|| {
-                images.add(Image::new_fill(
-                    Extent3d {
-                        width: 1,
-                        height: 1,
-                        depth_or_array_layers: 1,
-                    },
-                    TextureDimension::D2,
-                    &[128, 128, 128, 255],
-                    TextureFormat::Rgba8Unorm,
-                    RenderAssetUsages::RENDER_WORLD,
-                ))
-            })
-            .clone()
-    }
-
     fn degenerate_mesh(
         &mut self,
         meshes: &mut Assets<Mesh>,
         has_uv1: bool,
         has_color: bool,
         has_tangent: bool,
+        has_sway: bool,
     ) -> Handle<Mesh> {
-        let idx =
-            usize::from(has_uv1) | (usize::from(has_color) << 1) | (usize::from(has_tangent) << 2);
+        let idx = usize::from(has_uv1)
+            | (usize::from(has_color) << 1)
+            | (usize::from(has_tangent) << 2)
+            | (usize::from(has_sway) << 3);
         self.degenerate_meshes[idx]
             .get_or_insert_with(|| {
-                meshes.add(degenerate_proxy_mesh(has_uv1, has_color, has_tangent))
-            })
-            .clone()
-    }
-
-    /// [`Self::degenerate_mesh`] carrying the foliage sway weight attribute.
-    fn sway_degenerate_mesh(
-        &mut self,
-        meshes: &mut Assets<Mesh>,
-        has_uv1: bool,
-        has_color: bool,
-        has_tangent: bool,
-    ) -> Handle<Mesh> {
-        let idx =
-            usize::from(has_uv1) | (usize::from(has_color) << 1) | (usize::from(has_tangent) << 2);
-        self.sway_degenerate_meshes[idx]
-            .get_or_insert_with(|| {
-                meshes.add(
-                    degenerate_proxy_mesh(has_uv1, has_color, has_tangent)
-                        .with_inserted_attribute(ATTRIBUTE_FOLIAGE_SWAY_WEIGHT, vec![0.0_f32; 3]),
-                )
+                let mesh = degenerate_proxy_mesh(has_uv1, has_color, has_tangent);
+                meshes.add(if has_sway {
+                    mesh.with_inserted_attribute(ATTRIBUTE_FOLIAGE_SWAY_WEIGHT, vec![0.0_f32; 3])
+                } else {
+                    mesh
+                })
             })
             .clone()
     }
@@ -375,6 +290,29 @@ impl PipelineWarmupState {
             })
             .clone()
     }
+}
+
+/// 1×1 placeholder image cached in `slot`.
+fn cached_pixel_image(
+    slot: &mut Option<Handle<Image>>,
+    images: &mut Assets<Image>,
+    rgba: [u8; 4],
+    format: TextureFormat,
+) -> Handle<Image> {
+    slot.get_or_insert_with(|| {
+        images.add(Image::new_fill(
+            Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            &rgba,
+            format,
+            RenderAssetUsages::RENDER_WORLD,
+        ))
+    })
+    .clone()
 }
 
 /// Zero-area 3-vertex proxy mesh with the vertex layout of a world batch (`POSITION`, `NORMAL`,
@@ -518,14 +456,34 @@ pub fn prepare_canonical_pipeline_warmup_system(
     }
     state.canonical_active = true;
 
-    let white = state.ensure_white_srgb(&mut images);
-    let normal = state.ensure_flat_normal(&mut images);
-    let roughness = state.ensure_flat_roughness(&mut images);
-    let height = state.ensure_flat_height(&mut images);
+    let white = cached_pixel_image(
+        &mut state.white_srgb,
+        &mut images,
+        [255; 4],
+        TextureFormat::Rgba8UnormSrgb,
+    );
+    let normal = cached_pixel_image(
+        &mut state.flat_normal,
+        &mut images,
+        [128, 128, 255, 255],
+        TextureFormat::Rgba8Unorm,
+    );
+    let roughness = cached_pixel_image(
+        &mut state.flat_roughness,
+        &mut images,
+        [0, 200, 0, 255],
+        TextureFormat::Rgba8Unorm,
+    );
+    let height = cached_pixel_image(
+        &mut state.flat_height,
+        &mut images,
+        [128, 128, 128, 255],
+        TextureFormat::Rgba8Unorm,
+    );
     let want_pbr = settings.profile().procedural_normals;
 
     let make_q3 = |alpha_mode: AlphaMode,
-                   cull_mode: Option<bevy::render::render_resource::Face>,
+                   cull_mode: Option<Face>,
                    double_sided: bool,
                    unlit: bool,
                    with_pbr: bool| {
@@ -569,7 +527,7 @@ pub fn prepare_canonical_pipeline_warmup_system(
             false,
             make_q3(
                 AlphaMode::Opaque,
-                Some(bevy::render::render_resource::Face::Back),
+                Some(Face::Back),
                 false,
                 false,
                 want_pbr,
@@ -583,7 +541,7 @@ pub fn prepare_canonical_pipeline_warmup_system(
             false,
             make_q3(
                 AlphaMode::Opaque,
-                Some(bevy::render::render_resource::Face::Back),
+                Some(Face::Back),
                 false,
                 true,
                 false,
@@ -605,7 +563,7 @@ pub fn prepare_canonical_pipeline_warmup_system(
             false,
             make_q3(
                 AlphaMode::Blend,
-                Some(bevy::render::render_resource::Face::Back),
+                Some(Face::Back),
                 false,
                 true,
                 false,
@@ -614,7 +572,7 @@ pub fn prepare_canonical_pipeline_warmup_system(
     ];
 
     for (has_uv1, has_color, has_tangent, has_lm, casts_shadows, mat) in specs {
-        let mesh = state.degenerate_mesh(&mut meshes, has_uv1, has_color, has_tangent);
+        let mesh = state.degenerate_mesh(&mut meshes, has_uv1, has_color, has_tangent, false);
         let material = q3_materials.add(mat);
         let mut ec = commands.spawn((
             Name::new("PipelineWarmupCanonical"),
@@ -1013,11 +971,8 @@ pub fn spawn_map_pipeline_warmup_system(
             if !seen.insert(sig) {
                 continue;
             }
-            let proxy_mesh = if has_sway {
-                state.sway_degenerate_mesh(&mut meshes, has_uv1, has_color, has_tangent)
-            } else {
-                state.degenerate_mesh(&mut meshes, has_uv1, has_color, has_tangent)
-            };
+            let proxy_mesh =
+                state.degenerate_mesh(&mut meshes, has_uv1, has_color, has_tangent, has_sway);
             let mut ec = commands.spawn((
                 Name::new("PipelineWarmupMap"),
                 PipelineWarmupProxy,
@@ -1174,9 +1129,9 @@ mod tests {
     fn degenerate_meshes_are_cached_per_attribute_mask() {
         let mut meshes = Assets::<Mesh>::default();
         let mut state = PipelineWarmupState::default();
-        let a = state.degenerate_mesh(&mut meshes, true, true, true);
-        let b = state.degenerate_mesh(&mut meshes, true, true, true);
-        let c = state.degenerate_mesh(&mut meshes, false, true, false);
+        let a = state.degenerate_mesh(&mut meshes, true, true, true, false);
+        let b = state.degenerate_mesh(&mut meshes, true, true, true, false);
+        let c = state.degenerate_mesh(&mut meshes, false, true, false, false);
         assert_eq!(a, b);
         assert_ne!(a, c);
         let mesh_a = meshes.get(&a).expect("mesh a");

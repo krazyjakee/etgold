@@ -598,30 +598,22 @@ pub fn apply_shader_remaps_system(
         build.vfs_res.as_ref().map(|r| Arc::clone(&r.shaders));
     if full_pass {
         let mut next_suspended: HashSet<Entity> = HashSet::new();
-        if let Some(shaders) = shaders.as_deref() {
-            for (caster_entity, meta, has_mesh) in &sun_casters {
-                let invalidated = meta.shaders.iter().any(|s| {
+        for (caster_entity, meta, has_mesh) in &sun_casters {
+            let invalidated = shaders.as_deref().is_some_and(|shaders| {
+                meta.shaders.iter().any(|s| {
                     let target = state.table.resolve(s);
                     target != s.as_str() && remap_invalidates_merged_caster(shaders, target)
-                });
-                if invalidated {
-                    next_suspended.insert(caster_entity);
-                    if has_mesh {
-                        commands.entity(caster_entity).remove::<Mesh3d>();
-                    }
-                } else if !has_mesh {
-                    commands
-                        .entity(caster_entity)
-                        .insert(Mesh3d(meta.mesh.clone()));
+                })
+            });
+            if invalidated {
+                next_suspended.insert(caster_entity);
+                if has_mesh {
+                    commands.entity(caster_entity).remove::<Mesh3d>();
                 }
-            }
-        } else {
-            for (caster_entity, meta, has_mesh) in &sun_casters {
-                if !has_mesh {
-                    commands
-                        .entity(caster_entity)
-                        .insert(Mesh3d(meta.mesh.clone()));
-                }
+            } else if !has_mesh {
+                commands
+                    .entity(caster_entity)
+                    .insert(Mesh3d(meta.mesh.clone()));
             }
         }
         if state.suspended_casters != next_suspended {
