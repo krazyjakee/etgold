@@ -1,4 +1,4 @@
-//! Visual Lab alpha-cutout & foliage sun shadows (`#309`, `#13`).
+//! Visual Lab alpha-cutout & foliage sun shadows.
 //!
 //! Dynamic directional sun shadow casting for alpha-tested (`AlphaMode::Mask`) world batches —
 //! chain-link fences, grates, barbed wire, tree canopies, and grass/bush foliage — graduated into
@@ -24,13 +24,13 @@ use crate::render::presets::RenderSettings;
 use crate::render::sky::SkyPortalCamera;
 
 /// Maximum surface distance (Quake units) from the main camera within which `AlphaMode::Mask`
-/// world batches cast directional sun shadows under `r_expAlphaShadows` (`#309`).
-pub const ALPHA_SHADOW_MAX_DISTANCE: f32 = 1800.0;
+/// world batches cast directional sun shadows under `r_expAlphaShadows`.
+const ALPHA_SHADOW_MAX_DISTANCE: f32 = 1800.0;
 
 /// Tag component attached to eligible `AlphaMode::Mask` world batches (foliage, canopies, fences,
 /// grates, barbed wire — excluding decals/`polygonOffset`, sky, water, glass, and translucent
 /// `Blend`/`Add`/`Multiply` batches) so [`update_alpha_shadows_system`] can toggle sun shadow
-/// casting live (`#309`).
+/// casting live.
 #[derive(Component, Debug, Clone, Copy)]
 pub struct AlphaCutoutShadowBatch {
     /// Whether this batch casts shadows in stock/default mode (`false` for `foliage_only`
@@ -42,9 +42,9 @@ pub struct AlphaCutoutShadowBatch {
     pub radius: f32,
 }
 
-/// Returns `true` when `shader` is an eligible `AlphaMode::Mask` cutout surface for `#309`
-/// (fences, grates, barbed wire, tree canopies, foliage cards — strictly excluding decals,
-/// sky, water, glass, and translucent `Blend`/`Add`/`Multiply` shaders).
+/// Returns `true` when `shader` is an eligible `AlphaMode::Mask` cutout surface (fences, grates,
+/// barbed wire, tree canopies, foliage cards — strictly excluding decals, sky, water, glass, and
+/// translucent `Blend`/`Add`/`Multiply` shaders).
 #[must_use]
 pub fn is_alpha_cutout_shadow_eligible(shader: &ShaderDef) -> bool {
     matches!(map_alpha_mode(shader), AlphaMode::Mask(_))
@@ -73,8 +73,8 @@ pub fn compute_batch_bounds_sphere(positions: &[[f32; 3]]) -> (Vec3, f32) {
 }
 
 /// Toggles [`NotShadowCaster`] on [`AlphaCutoutShadowBatch`] world batches based on
-/// `r_expAlphaShadows`, sun/shadow availability, PVS visibility, and near-cascade distance
-/// (`#309`). Restores each batch's exact stock `default_casts_shadows` state when disabled or
+/// `r_expAlphaShadows`, sun/shadow availability, PVS visibility, and near-cascade distance.
+/// Restores each batch's exact stock `default_casts_shadows` state when disabled or
 /// auto-bypassed.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update_alpha_shadows_system(
@@ -293,7 +293,7 @@ mod tests {
             .id();
 
         // Default ET Gold (with `r_expEnabled = 0`): near visible foliage casts; far & PVS-hidden
-        // get NotShadowCaster (#13).
+        // get NotShadowCaster.
         app.update();
         assert!(!app.world().resource::<VisualLabConfig>().enabled);
         assert!(

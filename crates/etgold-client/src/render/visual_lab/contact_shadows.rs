@@ -1,4 +1,4 @@
-//! Visual Lab screen-space contact shadows (`#313`, `r_expContactShadows`): a short
+//! Visual Lab screen-space contact shadows (`r_expContactShadows`): a short
 //! depth-prepass raymarch along the view-space sun direction to ground small props, terrain
 //! seams, sandbags, railings, and character boots where CSM cascade resolution alone cannot
 //! resolve tight contact occlusion.
@@ -10,7 +10,7 @@
 //! before `volumetric_fog`, `Core3dSystems::EarlyPostProcess` / TAA, motion blur, bloom, and
 //! tonemapping) on the view target via `post_process_write()`, reading
 //! `ViewPrepassTextures::depth_only_view()` with single-sampled and `MULTISAMPLED` specialization
-//! and Bevy's TAA-jittered `ViewUniform` projection matrices (`#368`). When disabled or bypassed,
+//! and Bevy's TAA-jittered `ViewUniform` projection matrices. When disabled or bypassed,
 //! the component is removed cleanly so the pass costs nothing.
 
 use bevy::asset::uuid_handle;
@@ -45,34 +45,34 @@ use crate::render::bsp_loader::LoadedMapAssets;
 use crate::render::presets::RenderSettings;
 use crate::render::sky::SkyPortalCamera;
 
-/// Stable handle of the embedded `contact_shadows.wgsl` post-process shader (`#313`).
-pub const CONTACT_SHADOWS_SHADER_HANDLE: Handle<Shader> =
+/// Stable handle of the embedded `contact_shadows.wgsl` post-process shader.
+const CONTACT_SHADOWS_SHADER_HANDLE: Handle<Shader> =
     uuid_handle!("e7601d00-93a1-4b22-8f64-000000001313");
 
 /// Embedded screen-space contact shadows shader source (WESL).
-pub const CONTACT_SHADOWS_SHADER_SOURCE: &str =
+const CONTACT_SHADOWS_SHADER_SOURCE: &str =
     include_str!("../../../assets/shaders/contact_shadows.wgsl");
 
 /// Default peak shadow darkening factor (subtle; never crushes blacks).
-pub const DEFAULT_CONTACT_SHADOW_STRENGTH: f32 = 0.38;
+const DEFAULT_CONTACT_SHADOW_STRENGTH: f32 = 0.38;
 
 /// Base view-space ray length in Quake units (tight contact reach for boots, sandbags, curbs).
-pub const DEFAULT_CONTACT_SHADOW_RAY_LENGTH: f32 = 18.0;
+const DEFAULT_CONTACT_SHADOW_RAY_LENGTH: f32 = 18.0;
 
 /// Base occluder thickness in Quake units for silhouette-halo rejection.
-pub const DEFAULT_CONTACT_SHADOW_THICKNESS: f32 = 10.0;
+const DEFAULT_CONTACT_SHADOW_THICKNESS: f32 = 10.0;
 
 /// Distance (Quake units) beyond which screen-space contact shadows fade out completely.
-pub const DEFAULT_CONTACT_SHADOW_MAX_DISTANCE: f32 = 600.0;
+const DEFAULT_CONTACT_SHADOW_MAX_DISTANCE: f32 = 600.0;
 
 /// Linear view-depth cutoff (Quake units) excluding the depth-compressed first-person viewmodel.
-pub const CONTACT_SHADOW_VIEWMODEL_NEAR_DEPTH: f32 = 24.0;
+const CONTACT_SHADOW_VIEWMODEL_NEAR_DEPTH: f32 = 24.0;
 
 /// Base linear depth bias (Quake units) preventing flat-surface self-shadowing acne.
-pub const DEFAULT_CONTACT_SHADOW_DEPTH_BIAS: f32 = 1.2;
+const DEFAULT_CONTACT_SHADOW_DEPTH_BIAS: f32 = 1.2;
 
 /// Number of screen-space raymarch steps (`<= 10` for 144-FPS frame-time budget).
-pub const DEFAULT_CONTACT_SHADOW_STEPS: u32 = 8;
+const DEFAULT_CONTACT_SHADOW_STEPS: u32 = 8;
 
 /// Camera component driving the screen-space contact shadows pass (also its GPU uniform).
 #[derive(Component, Clone, Copy, Debug, PartialEq, Reflect, ShaderType, ExtractComponent)]
@@ -92,7 +92,7 @@ pub struct ContactShadowsSettings {
     pub view_from_clip: Mat4,
 }
 
-/// Resolves [`ContactShadowsSettings`] from an already-resolved [`EffectiveVisualLab`] (`#337`),
+/// Resolves [`ContactShadowsSettings`] from an already-resolved [`EffectiveVisualLab`],
 /// optionally reusing `cached_view_from_clip` when the projection matrix is unchanged.
 #[must_use]
 fn contact_shadows_from_effective(
@@ -147,33 +147,7 @@ fn contact_shadows_from_effective(
     })
 }
 
-/// Resolves the [`ContactShadowsSettings`] a main camera should carry this frame (`None` = pass
-/// disabled or auto-bypassed).
-///
-/// Auto-bypasses when Visual Lab is off, on `VisualPreset::Classic`, on `r_expDisabledMaps`,
-/// when `r_expContactShadows == 0`, when the map has no `q3map_sun`, or when directional shadows
-/// are disabled (`r_shadowQuality 0` or preset without directional shadows).
-#[must_use]
-pub fn contact_shadows_for(
-    config: &VisualLabConfig,
-    settings: &RenderSettings,
-    map_name: Option<&str>,
-    runtime: &VisualLabRuntimeAssets,
-    camera_transform: &GlobalTransform,
-    clip_from_view: Mat4,
-) -> Option<ContactShadowsSettings> {
-    let eff = config.effective(settings.preset, map_name);
-    contact_shadows_from_effective(
-        eff,
-        settings,
-        runtime,
-        camera_transform,
-        clip_from_view,
-        None,
-    )
-}
-
-/// Cached inputs for [`sync_contact_shadows_system`] (`#337`) so unchanged frames skip
+/// Cached inputs for [`sync_contact_shadows_system`] so unchanged frames skip
 /// `Mat4::inverse()` and `Quat::inverse()`.
 #[derive(Default)]
 pub struct ContactShadowsSyncCache {
@@ -181,7 +155,7 @@ pub struct ContactShadowsSyncCache {
     last_sun: Option<(bool, Vec3)>,
 }
 
-/// Attaches, updates, or removes [`ContactShadowsSettings`] on the main 3D camera (`#313`).
+/// Attaches, updates, or removes [`ContactShadowsSettings`] on the main 3D camera.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn sync_contact_shadows_system(
     mut commands: Commands,
@@ -287,7 +261,7 @@ pub fn sync_contact_shadows_system(
     }
 }
 
-/// Registers the screen-space contact shadows post-process (`#313`).
+/// Registers the screen-space contact shadows post-process.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ContactShadowsPlugin;
 
@@ -593,7 +567,7 @@ mod tests {
     }
 
     #[test]
-    fn contact_shadows_for_rotates_sun_into_view_space_and_respects_guards() {
+    fn contact_shadows_rotate_sun_into_view_space_and_respect_guards() {
         let cfg = VisualLabConfig {
             enabled: true,
             contact_shadows: true,
@@ -609,7 +583,8 @@ mod tests {
 
         // Yaw +90 deg left: world -Z (sun) lies to the camera's +X (right).
         let cam_tf = GlobalTransform::from_rotation(Quat::from_rotation_y(FRAC_PI_2));
-        let cs = contact_shadows_for(&cfg, &settings, Some("oasis"), &runtime, &cam_tf, proj)
+        let eff = cfg.effective(settings.preset, Some("oasis"));
+        let cs = contact_shadows_from_effective(eff, &settings, &runtime, &cam_tf, proj, None)
             .expect("contact shadows active");
         let sun_view = cs.sun_dir_view_and_strength.truncate();
         assert!(
@@ -623,15 +598,8 @@ mod tests {
 
         // Singular / non-finite projection is rejected cleanly (zero NaN/inf risk).
         assert!(
-            contact_shadows_for(
-                &cfg,
-                &settings,
-                Some("oasis"),
-                &runtime,
-                &cam_tf,
-                Mat4::ZERO,
-            )
-            .is_none()
+            contact_shadows_from_effective(eff, &settings, &runtime, &cam_tf, Mat4::ZERO, None)
+                .is_none()
         );
     }
 
@@ -691,7 +659,7 @@ mod tests {
         app.update();
         assert!(app.world().get::<ContactShadowsSettings>(cam).is_none());
 
-        // ET Gold keeps graduated contact shadows active even with `r_expEnabled = 0` (#13);
+        // ET Gold keeps graduated contact shadows active even with `r_expEnabled = 0`;
         // turning `r_expContactShadows` off removes `ContactShadowsSettings` cleanly.
         app.world_mut()
             .resource_mut::<RenderSettings>()

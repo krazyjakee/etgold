@@ -1,4 +1,4 @@
-//! Visual Lab atmospheric timecycle / mood grading override (`#315`, `r_expMoodPreset`).
+//! Visual Lab atmospheric timecycle / mood grading override (`r_expMoodPreset`).
 //!
 //! Cohesively layers a curated mood preset (`"golden_hour"`, `"overcast"`, `"moonlit"`,
 //! `"war_film"`) across Bevy's camera [`ColorGrading`], sky horizon haze tint, non-underwater
@@ -23,13 +23,13 @@ use super::VisualLabMoodPreset;
 use crate::render::image_quality::{BrightnessSettings, DEFAULT_GAMMA};
 
 /// Lower safety bound on shadow gain so enemy silhouettes never crush into pure black.
-pub const MIN_SAFE_SHADOWS_GAIN: f32 = 0.85;
+const MIN_SAFE_SHADOWS_GAIN: f32 = 0.85;
 /// Upper safety bound on shadow gain to avoid washing out dark interiors.
-pub const MAX_SAFE_SHADOWS_GAIN: f32 = 1.20;
+const MAX_SAFE_SHADOWS_GAIN: f32 = 1.20;
 /// Lower safety bound on EV exposure offset (stops) to preserve competitive readability.
-pub const MIN_SAFE_EXPOSURE_DELTA: f32 = -0.35;
+const MIN_SAFE_EXPOSURE_DELTA: f32 = -0.35;
 /// Upper safety bound on EV exposure offset (stops) to avoid clipping sunlit maps.
-pub const MAX_SAFE_EXPOSURE_DELTA: f32 = 0.25;
+const MAX_SAFE_EXPOSURE_DELTA: f32 = 0.25;
 
 /// Curated atmospheric & filmic grading parameters for a non-default [`VisualLabMoodPreset`].
 #[derive(Debug, Clone, Copy, PartialEq)]

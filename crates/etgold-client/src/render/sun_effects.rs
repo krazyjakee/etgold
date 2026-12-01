@@ -52,30 +52,30 @@ use super::visual_lab::{
 };
 
 /// Stable handle of the embedded `sun_effects.wgsl` post-process shader.
-pub const SUN_EFFECTS_SHADER_HANDLE: Handle<Shader> =
+const SUN_EFFECTS_SHADER_HANDLE: Handle<Shader> =
     uuid_handle!("3f9d2c71-5a4e-4b8f-a1c6-00000000c5e2");
 
 /// Embedded sun effects post-process shader source (WESL).
-pub const SUN_EFFECTS_SHADER_SOURCE: &str = include_str!("../../assets/shaders/sun_effects.wgsl");
+const SUN_EFFECTS_SHADER_SOURCE: &str = include_str!("../../assets/shaders/sun_effects.wgsl");
 
 /// Angular radius (rad) of the drawn solar disc (mirrors `SUN_ANGULAR_RADIUS` in `q3_sky.wgsl`).
-pub const SUN_ANGULAR_RADIUS: f32 = 0.0102;
+const SUN_ANGULAR_RADIUS: f32 = 0.0102;
 /// Unveiled disc radiance (mirrors `SUN_DISC_RADIANCE` in `q3_sky.wgsl`).
-pub const SUN_DISC_RADIANCE: f32 = 36.0;
+const SUN_DISC_RADIANCE: f32 = 36.0;
 /// Zenith optical depth per channel (mirrors `SUN_ZENITH_TAU` in `q3_sky.wgsl`).
-pub const SUN_ZENITH_TAU: Vec3 = Vec3::new(0.045, 0.085, 0.175);
+const SUN_ZENITH_TAU: Vec3 = Vec3::new(0.045, 0.085, 0.175);
 /// Minimum ray distance (Bevy units) treated as sky: beyond any world surface, below the
 /// `SKY_FACE_RADIUS` (22800) the sky is drawn at.
-pub const SUN_SKY_MIN_DISTANCE: f32 = 20000.0;
+const SUN_SKY_MIN_DISTANCE: f32 = 20000.0;
 /// Crepuscular ray strength (additive linear HDR × sun colour for a fully unshadowed path,
 /// before the phase weight).
-pub const SUN_SHAFT_STRENGTH: f32 = 0.35;
+const SUN_SHAFT_STRENGTH: f32 = 0.35;
 /// Extra shaft strength when the map has global fog (light scatters in the haze).
-pub const SUN_SHAFT_FOG_BOOST: f32 = 1.5;
+const SUN_SHAFT_FOG_BOOST: f32 = 1.5;
 /// Veiling glare strength.
-pub const SUN_GLARE_STRENGTH: f32 = 0.55;
+const SUN_GLARE_STRENGTH: f32 = 0.55;
 /// Lens ghost strength.
-pub const SUN_GHOST_STRENGTH: f32 = 0.06;
+const SUN_GHOST_STRENGTH: f32 = 0.06;
 /// Below this effective strength the pass is removed.
 const SUN_EFFECTS_EPSILON: f32 = 0.02;
 
@@ -83,7 +83,7 @@ const SUN_EFFECTS_EPSILON: f32 = 0.02;
 #[derive(Component, Clone, Copy, Debug, PartialEq, ShaderType, ExtractComponent)]
 #[extract_component_filter(With<Camera>)]
 #[extract_app(RenderApp)]
-pub struct SunEffectsPost {
+struct SunEffectsPost {
     /// `xyz` = unit view-space direction toward the sun, `w` = master strength.
     pub sun_view: Vec4,
     /// `rgb` = extinction-tinted sun colour (max channel 1), `a` = unveiled disc radiance.
@@ -97,7 +97,7 @@ pub struct SunEffectsPost {
 /// Kasten-Young relative optical airmass for a solar elevation of `sin_elev` (mirrors
 /// `sky_sun_airmass` in `q3_sky.wgsl`).
 #[must_use]
-pub fn sun_airmass(sin_elev: f32) -> f32 {
+fn sun_airmass(sin_elev: f32) -> f32 {
     let h_deg = sin_elev.clamp(-1.0, 1.0).asin().to_degrees().max(0.0);
     (1.0 / (h_deg.to_radians().sin() + 0.50572 * (h_deg + 6.07995).powf(-1.6364))).min(38.0)
 }
@@ -105,7 +105,7 @@ pub fn sun_airmass(sin_elev: f32) -> f32 {
 /// Map sun colour (linear) tinted by atmospheric extinction for a sun at `sin_elev`, normalized
 /// to a max channel of 1 before extinction.
 #[must_use]
-pub fn extincted_sun_color(sun_color_linear: Vec3, sin_elev: f32) -> Vec3 {
+fn extincted_sun_color(sun_color_linear: Vec3, sin_elev: f32) -> Vec3 {
     let c = if sun_color_linear.is_finite() {
         sun_color_linear.max(Vec3::ZERO)
     } else {
@@ -120,19 +120,21 @@ pub fn extincted_sun_color(sun_color_linear: Vec3, sin_elev: f32) -> Vec3 {
     )
 }
 
-/// Builds the uniform for a camera at `cam` (perspective `fov_y` / `aspect` / `near`) and a sun
-/// toward `sun_dir_bevy` (Bevy Y-up world space).
+/// Builds the uniform for a camera at `cam` with `projection` and a sun toward `sun_dir_bevy`
+/// (Bevy Y-up world space).
 #[must_use]
-pub fn build_sun_effects_post(
+fn build_sun_effects_post(
     strength: f32,
     shaft_scale: f32,
     cam: &GlobalTransform,
-    fov_y: f32,
-    aspect: f32,
-    near: f32,
+    projection: &Projection,
     sun_dir_bevy: Vec3,
     sun_color_linear: Vec3,
 ) -> SunEffectsPost {
+    let (fov_y, aspect, near) = match projection {
+        Projection::Perspective(p) => (p.fov, p.aspect_ratio, p.near),
+        _ => (std::f32::consts::FRAC_PI_2, 1.0, 0.1),
+    };
     let world_dir = sun_dir_bevy.normalize_or(Vec3::Y);
     let view_dir = cam
         .affine()
@@ -167,7 +169,7 @@ pub fn build_sun_effects_post(
 
 /// Effective daytime sun effect strength (`0..=1`) for the current settings and map.
 #[must_use]
-pub fn resolve_sun_effects_strength(
+fn resolve_sun_effects_strength(
     settings: &RenderSettings,
     sky_atmosphere: bool,
     mood: VisualLabMoodPreset,
@@ -192,7 +194,7 @@ pub fn resolve_sun_effects_strength(
 
 /// Attaches / updates / removes [`SunEffectsPost`] on HDR main cameras.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
-pub fn sync_sun_effects_post_system(
+fn sync_sun_effects_post_system(
     mut commands: Commands,
     settings: Res<RenderSettings>,
     config: Res<VisualLabConfig>,
@@ -245,20 +247,8 @@ pub fn sync_sun_effects_post_system(
             }
             continue;
         }
-        let (fov_y, aspect, near) = match projection {
-            Projection::Perspective(p) => (p.fov, p.aspect_ratio, p.near),
-            _ => (std::f32::consts::FRAC_PI_2, 1.0, 0.1),
-        };
-        let next = build_sun_effects_post(
-            strength,
-            shaft_scale,
-            cam,
-            fov_y,
-            aspect,
-            near,
-            sun_dir,
-            sun_col,
-        );
+        let next =
+            build_sun_effects_post(strength, shaft_scale, cam, projection, sun_dir, sun_col);
         match current {
             Some(mut cur) => {
                 if *cur != next {
@@ -324,7 +314,7 @@ impl Plugin for SunEffectsPlugin {
 
 /// Render-world pipeline resources of the sun effects pass.
 #[derive(Resource)]
-pub struct SunEffectsPipeline {
+struct SunEffectsPipeline {
     layout: BindGroupLayoutDescriptor,
     layout_msaa: BindGroupLayoutDescriptor,
     sampler: Sampler,
@@ -376,7 +366,7 @@ fn init_sun_effects_pipeline(
 
 /// Sun effects pipeline key: view target format and whether the scene depth is multisampled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct SunEffectsPipelineKey {
+struct SunEffectsPipelineKey {
     format: TextureFormat,
     multisampled: bool,
 }
@@ -411,7 +401,7 @@ impl SpecializedRenderPipeline for SunEffectsPipeline {
 
 /// Per-view specialized sun effects pipeline (and whether it expects MSAA depth).
 #[derive(Component)]
-pub struct ViewSunEffectsPipeline(CachedRenderPipelineId, bool);
+struct ViewSunEffectsPipeline(CachedRenderPipelineId, bool);
 
 /// The pass reads the main depth texture to tell sky from occluders: request `TEXTURE_BINDING`.
 fn configure_sun_effects_depth_usage(mut cameras: Query<&mut Camera3d, With<SunEffectsPost>>) {
@@ -556,7 +546,13 @@ mod tests {
     fn sun_ahead_of_camera_maps_to_negative_view_z() {
         let cam =
             GlobalTransform::from(Transform::from_xyz(0.0, 0.0, 0.0).looking_to(Vec3::X, Vec3::Y));
-        let post = build_sun_effects_post(1.0, 1.0, &cam, 1.2, 1.6, 0.1, Vec3::X, Vec3::ONE);
+        let projection = Projection::Perspective(PerspectiveProjection {
+            fov: 1.2,
+            aspect_ratio: 1.6,
+            near: 0.1,
+            ..default()
+        });
+        let post = build_sun_effects_post(1.0, 1.0, &cam, &projection, Vec3::X, Vec3::ONE);
         assert!(post.sun_view.z < -0.99);
         assert_eq!(post.sun_view.w, 1.0);
     }
