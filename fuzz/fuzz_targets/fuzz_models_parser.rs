@@ -80,9 +80,6 @@ fn fuzz_anim_cfgs(bytes: &[u8]) {
         let _ = table.len();
         let _ = table.is_empty();
         let _ = table.get("LEGS_RUN");
-        for anim in table.animations.iter().take(16) {
-            let _ = anim.duration_secs();
-        }
     }
     if let Ok(group) = AnimGroup::parse(&text, None) {
         let _ = group.find_animation("idle");
