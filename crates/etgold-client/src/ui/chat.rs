@@ -1,5 +1,5 @@
 //! In-game chat channels, location tags, `cg_teamChatsOnly` and name-mention highlighting
-//! (Issue #91; ET:Legacy `cg_servercmds.c` `chat` / `tchat`, `CG_AddChatMention`,
+//! (ET:Legacy `cg_servercmds.c` `chat` / `tchat`, `CG_AddChatMention`,
 //! `CG_BuildLocationString`, `BG_GetLocationString`).
 //!
 //! The bridge formats incoming `chat` / `tchat` lines with [`format_chat_line`]; the HUD draws

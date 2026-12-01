@@ -1,4 +1,4 @@
-//! HUD timers and readouts (Issue #93; ET:Legacy `cg_draw_hud.c` `CG_DrawSpawnTimer`,
+//! HUD timers and readouts (ET:Legacy `cg_draw_hud.c` `CG_DrawSpawnTimer`,
 //! `CG_DrawRespawnTimer`, `CG_DrawLocalTime`, `CG_DrawSpeed`, `CG_DrawFPS`, `CG_DrawLagometer`,
 //! `CG_DrawLivesLeft`, `CG_DrawDemoMessage`; `cg_draw.c` `CG_DrawWarmup`; console commands
 //! `timerSet`, `timerReset` / `resetTimer`, `sharetimer[_buddy][NL]`, `resetmaxspeed`):
@@ -13,9 +13,9 @@ use std::collections::VecDeque;
 use std::fmt::Write as _;
 
 use bevy::prelude::*;
-use etgold_cvar::{CmdArgs, CvarFlags, EtColor, parse_color_spans};
+use etgold_cvar::{CvarFlags, EtColor, parse_color_spans};
 
-use crate::cmd::{CmdContext, CommandRegistry, LocalCommandEvent};
+use crate::cmd::{CommandRegistry, LocalCommandEvent};
 use crate::input::ConsoleCommandEvent;
 use crate::ui::console::ConsolePrintEvent;
 use crate::ui::hud::{HudAnchor, HudRoot, spawn_quake_text};
@@ -90,14 +90,6 @@ pub fn format_speed_into(out: &mut String, speed_ups: f32, max_ups: f32, unit: i
     );
 }
 
-/// `CG_DrawSpeed` text for `cg_drawUnit` (`0` ups, `1` km/h, `2` mph).
-#[must_use]
-pub fn format_speed(speed_ups: f32, max_ups: f32, unit: i32) -> String {
-    let mut out = String::new();
-    format_speed_into(&mut out, speed_ups, max_ups, unit);
-    out
-}
-
 /// Reinforcement text colour: red in the last `warn_s` seconds, team colour otherwise.
 #[must_use]
 pub const fn reinforce_color_code(secs: u32, warn_s: u32, team: Team) -> char {
@@ -118,14 +110,6 @@ pub fn format_clock_utc_into(out: &mut String, unix_secs: u64) {
     let _ = write!(out, "{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60);
 }
 
-/// `hh:mm:ss` of a UNIX time (UTC; no time zone database is bundled).
-#[must_use]
-pub fn format_clock_utc(unix_secs: u64) -> String {
-    let mut out = String::new();
-    format_clock_utc_into(&mut out, unix_secs);
-    out
-}
-
 /// Lagometer column heights (fractions of the box): `(frame, snapshot)` where `frame > 0` is
 /// extrapolation (yellow, up) and `< 0` interpolation (blue, down), and `snapshot` is
 /// `Some(ping fraction)` or `None` for a dropped snapshot (red).
@@ -144,7 +128,7 @@ pub fn register_timer_cvars(cvars: &mut CvarStore) {
     let _ = reg.register("cg_sharetimerText", "", CvarFlags::ARCHIVE);
     let _ = reg.register_i32("cg_drawUnit", 0, CvarFlags::ARCHIVE);
     // Disabled by default: the right-side `roundtimer` already shows the reinforcement
-    // countdown (#321).
+    // countdown.
     let _ = reg.register_i32("cg_drawReinforcementTime", 0, CvarFlags::ARCHIVE);
     let _ = reg.register_i32("cg_drawFPS", 0, CvarFlags::ARCHIVE);
     let _ = reg.register_i32("cg_drawSpeed", 0, CvarFlags::ARCHIVE);
@@ -178,10 +162,6 @@ pub const TIMER_COMMANDS: &[(&str, &str)] = &[
     ("resetmaxspeed", "Resets the speed meter maximum."),
 ];
 
-fn dispatch_local(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
-    ctx.dispatched.push(args.clone());
-}
-
 /// HUD timers, readouts, lagometer and timer commands.
 pub struct HudTimersPlugin;
 
@@ -214,7 +194,7 @@ fn register_timer_commands_system(registry: Option<ResMut<CommandRegistry>>) {
         return;
     };
     for (name, desc) in TIMER_COMMANDS {
-        registry.add(name, desc, dispatch_local);
+        registry.add_local(name, desc);
     }
 }
 
@@ -918,9 +898,15 @@ mod tests {
 
     #[test]
     fn readout_formatting() {
-        assert_eq!(format_speed(320.0, 400.0, 0), "320.0 UPS\n400.0 MAX");
-        assert_eq!(format_speed(155.8, 155.8, 1), "10.0 KPH\n10.0 MAX");
-        assert_eq!(format_clock_utc(86_400 + 3_723), "01:02:03");
+        let mut s = String::new();
+        format_speed_into(&mut s, 320.0, 400.0, 0);
+        assert_eq!(s, "320.0 UPS\n400.0 MAX");
+        s.clear();
+        format_speed_into(&mut s, 155.8, 155.8, 1);
+        assert_eq!(s, "10.0 KPH\n10.0 MAX");
+        s.clear();
+        format_clock_utc_into(&mut s, 86_400 + 3_723);
+        assert_eq!(s, "01:02:03");
         assert_eq!(reinforce_color_code(3, 5, Team::Allies), '1');
         assert_eq!(reinforce_color_code(12, 5, Team::Allies), '4');
     }

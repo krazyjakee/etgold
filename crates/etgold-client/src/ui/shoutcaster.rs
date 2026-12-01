@@ -1,4 +1,4 @@
-//! Shoutcaster overlay (#106, ET:Legacy `cg_shoutcastoverlay.c`): team name / score bars with
+//! Shoutcaster overlay (ET:Legacy `cg_shoutcastoverlay.c`): team name / score bars with
 //! the `cg_shoutcastTeamName*` / `cg_shoutcastTeamScore*` overrides, both teams' player lists
 //! with health, F1-F12 shoutcaster follow keys (`scfollow`), the `sc*` score commands and
 //! `cg_shoutcastGrenadeTrail` grenade trails. Health above players (`cg_shoutcastDrawHealth`)

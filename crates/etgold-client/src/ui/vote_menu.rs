@@ -1,4 +1,4 @@
-//! Callvote menus (#88): map / player / misc votes greyed out by the server's `voteFlags`
+//! Callvote menus: map / player / misc votes greyed out by the server's `voteFlags`
 //! (`G_voteFlags`: one bit per `vote_allow_*` cvar that is `0`), on/off choices picked from
 //! `CS_SERVERTOGGLES`, and the referee / rcon panel.
 //!
