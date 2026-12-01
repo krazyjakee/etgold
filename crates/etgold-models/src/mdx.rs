@@ -359,33 +359,6 @@ impl MdxSkeleton {
         Ok(())
     }
 
-    /// Evaluate a pose from explicit frames that may belong to *different* `.mdx` files sharing
-    /// this skeleton's bone hierarchy (`refEntity_t::frameModel` / `torsoFrameModel`, used by
-    /// `.anim` groups that split animations across several `.mdx` files).
-    #[allow(clippy::too_many_arguments)]
-    pub fn evaluate_pose_frames(
-        &self,
-        legs_old: MdxFrameSlice<'_>,
-        legs_frame: MdxFrameSlice<'_>,
-        legs_backlerp: f32,
-        torso_old: MdxFrameSlice<'_>,
-        torso_frame: MdxFrameSlice<'_>,
-        torso_backlerp: f32,
-        torso_angles_offset: Vec3,
-    ) -> Result<SkeletonPose, ModelError> {
-        let mut bone_matrices = Vec::with_capacity(self.bones.len());
-        self.evaluate_pose_frames_into(
-            legs_old,
-            legs_frame,
-            legs_backlerp,
-            torso_old,
-            torso_frame,
-            torso_backlerp,
-            torso_angles_offset,
-            &mut bone_matrices,
-        )?;
-        Ok(SkeletonPose { bone_matrices })
-    }
 }
 
 /// Shared bone info table parser used by both `.mdx` and `.mds`.

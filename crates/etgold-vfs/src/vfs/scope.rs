@@ -1,0 +1,394 @@
+//! `sv_pure 1`, server/demo and local map scoping: which mounted `.pk3`s are active, plus the
+//! pure-checksum (`cp`) handshake built from the paks referenced so far.
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use super::pk3::Pk3Layer;
+use super::loose::resolve_loose_file;
+use super::{Vfs, canonical_or_owned};
+use crate::checksum::com_block_checksum_key;
+use crate::pure::{PakInfo, PureState};
+
+impl Vfs {
+    /// Enable or update `sv_pure 1` enforcement and recompute `pure_checksum` for all loaded paks.
+    pub fn set_pure_server(
+        &mut self,
+        checksum_feed: u32,
+        sv_paks: &[i32],
+        sv_pak_names: &[String],
+    ) {
+        self.set_pure_server_with_referenced(checksum_feed, sv_paks, sv_pak_names, &[], None);
+    }
+
+    /// Enable or update `sv_pure 1` enforcement with optional `sv_referencedPaks` and `active_map`
+    /// map-pak scoping.
+    ///
+    /// When `sv_referenced_paks` is non-empty or `active_map` is `Some`, custom map `.pk3`s
+    /// (archives containing `maps/*.bsp` other than stock `pak0..pak2`/`mp_bin` and mod binary
+    /// paks) that are neither in `sv_referenced_paks` nor shipping `active_map` are excluded from
+    /// active reads and shader enumeration so seasonal/custom maps hosted on the same server
+    /// cannot override stock textures, models, or shaders on other maps.
+    pub fn set_pure_server_with_referenced(
+        &mut self,
+        checksum_feed: u32,
+        sv_paks: &[i32],
+        sv_pak_names: &[String],
+        sv_referenced_paks: &[i32],
+        active_map: Option<&str>,
+    ) {
+        self.rekey_paks(checksum_feed);
+        if let Ok(mut pure) = self.pure.write() {
+            pure.set_pure_server_with_referenced(
+                checksum_feed,
+                sv_paks,
+                sv_pak_names,
+                sv_referenced_paks,
+            );
+        }
+        self.is_pure = !sv_paks.is_empty();
+        self.server_scoped = self.is_pure;
+        self.server_referenced_paks.clear();
+        self.active_map_bsp = active_map.and_then(normalize_map_bsp_path);
+        self.rebuild_active_pk3_indices();
+        self.rebuild_pure_pk3_indices();
+    }
+
+    /// Configure `sv_pure 0` server or demo scoping from `sv_referencedPaks` and `active_map`.
+    ///
+    /// Activates quarantined `dlcache` archives whose checksum appears in `sv_referenced_paks`
+    /// (or that supply `active_map` when no non-quarantined layer does) and excludes unrelated
+    /// custom map `.pk3`s so downloaded or manually installed maps do not bleed assets into the
+    /// active map.
+    pub fn set_unpure_server_scope(
+        &mut self,
+        sv_referenced_paks: &[i32],
+        active_map: Option<&str>,
+    ) {
+        self.leave_pure_mode();
+        self.server_referenced_paks = sv_referenced_paks.to_vec();
+        self.active_map_bsp = active_map.and_then(normalize_map_bsp_path);
+        self.server_scoped = true;
+        self.rebuild_active_pk3_indices();
+    }
+
+    /// Scope an offline (unpure) VFS to a specific map (e.g. `/map radar` or Map Explorer), or
+    /// pass `None` to return to unscoped menu mode.
+    ///
+    /// When `Some(map_name)` is set, unrelated custom map `.pk3`s are excluded from reads and
+    /// shader loading, while a quarantined `dlcache` archive supplying `map_name` is activated if
+    /// no regular layer already provides that BSP. Ignored while `sv_pure 1` is active.
+    pub fn set_local_map_scope(&mut self, map_name: Option<&str>) {
+        if self.is_pure {
+            return;
+        }
+        self.server_referenced_paks.clear();
+        self.server_scoped = false;
+        self.active_map_bsp = map_name.and_then(normalize_map_bsp_path);
+        self.rebuild_active_pk3_indices();
+    }
+
+    /// Disable `sv_pure 1` enforcement and clear server/map scoping and tracked referenced paks.
+    pub fn clear_pure_server(&mut self) {
+        self.leave_pure_mode();
+        self.server_scoped = false;
+        self.server_referenced_paks.clear();
+        self.active_map_bsp = None;
+        self.rebuild_active_pk3_indices();
+    }
+
+    /// Returns `true` if `sv_pure 1` enforcement is currently active.
+    #[must_use]
+    pub fn is_pure(&self) -> bool {
+        self.is_pure
+    }
+
+    /// Returns `true` when this VFS is scoped to a connected server or demo.
+    #[must_use]
+    pub fn is_server_scoped(&self) -> bool {
+        self.is_pure || self.server_scoped
+    }
+
+    /// Normalized `"maps/<stem>.bsp"` path currently scoped to this VFS, if any.
+    #[must_use]
+    pub fn active_map_scope(&self) -> Option<&str> {
+        self.active_map_bsp.as_deref()
+    }
+
+    /// Returns `true` if applying a local map scope for `map_name` would change the set of active
+    /// `.pk3` archives (e.g. excluding unrelated custom map paks or activating a `dlcache` map).
+    ///
+    /// Always returns `false` when already server/demo scoped, or when no custom/quarantined map
+    /// pak would change activation state.
+    #[must_use]
+    pub fn needs_local_map_scope(&self, map_name: &str) -> bool {
+        if self.is_server_scoped() {
+            return false;
+        }
+        let Some(norm_bsp) = normalize_map_bsp_path(map_name) else {
+            return false;
+        };
+        if self.active_map_bsp.as_deref() == Some(norm_bsp.as_str()) {
+            return false;
+        }
+        let next_mask = self.compute_unpure_active_mask(&[], Some(norm_bsp.as_str()));
+        next_mask != self.active_pk3_mask
+    }
+
+    /// Snapshot of all indexed `.pk3` archives in precedence order (including quarantined
+    /// `dlcache` archives so checksum checks recognize already-downloaded paks).
+    #[must_use]
+    pub fn paks(&self) -> Vec<PakInfo> {
+        self.pk3_layers.iter().map(|p| p.info.clone()).collect()
+    }
+
+    /// Snapshot of all indexed `.pk3` archives in precedence order paired with whether each pak is
+    /// currently active under the current `sv_pure`, `dlcache`, and map-scope state.
+    #[must_use]
+    pub fn pak_statuses(&self) -> Vec<(PakInfo, bool)> {
+        self.pk3_layers
+            .iter()
+            .enumerate()
+            .map(|(idx, p)| (p.info.clone(), self.is_layer_active(idx)))
+            .collect()
+    }
+
+    /// Returns whether a `.pk3` at `path` is mounted and active in this VFS:
+    /// - `None`: not mounted in this VFS
+    /// - `Some(true)`: mounted and active
+    /// - `Some(false)`: mounted, but currently inactive (`sv_pure 1`, quarantined in `dlcache`,
+    ///   or excluded by map-pak scoping).
+    #[must_use]
+    pub fn is_pak_path_active(&self, path: &Path) -> Option<bool> {
+        let target = canonical_or_owned(path);
+        self.pk3_layers
+            .iter()
+            .enumerate()
+            .find(|(_, p)| canonical_or_owned(&p.info.path) == target)
+            .map(|(idx, _)| self.is_layer_active(idx))
+    }
+
+    #[inline]
+    fn is_layer_active(&self, idx: usize) -> bool {
+        if self.is_pure {
+            self.pure_pk3_mask.get(idx).copied().unwrap_or(false)
+        } else {
+            self.active_pk3_mask.get(idx).copied().unwrap_or(false)
+        }
+    }
+
+    /// Snapshot of the current [`PureState`].
+    #[must_use]
+    pub fn pure_state(&self) -> PureState {
+        self.pure.read().map(|p| p.clone()).unwrap_or_default()
+    }
+
+    /// Unkeyed checksums of paks referenced so far.
+    #[must_use]
+    pub fn referenced_paks(&self) -> Vec<i32> {
+        self.pure
+            .read()
+            .map(|p| p.referenced_paks().to_vec())
+            .unwrap_or_default()
+    }
+
+    /// Space-separated `pure_checksum` values of referenced paks.
+    #[must_use]
+    pub fn referenced_pak_pure_checksums(&self) -> String {
+        self.pure
+            .read()
+            .map(|p| p.referenced_pak_pure_checksums())
+            .unwrap_or_default()
+    }
+
+    /// Return the keyed `pure_checksum` of the highest-precedence pure-authorized pak that ships
+    /// a `cgame` module (`cgame.mp.*` / `cgame_mp_*`), used before `@` in `cp` pure responses.
+    #[must_use]
+    pub fn cgame_pak_pure_checksum(&self) -> Option<i32> {
+        if !self.pure.read().ok()?.is_pure() {
+            return None;
+        }
+        self.pure_module_pak_checksum(&["cgame.mp.", "cgame_mp_"])
+    }
+
+    /// Return the keyed `pure_checksum` of the highest-precedence pure-authorized pak that ships
+    /// a `ui` module (`ui.mp.*` / `ui_mp_*`), used as the second token before `@` in `cp`.
+    #[must_use]
+    pub fn ui_pak_pure_checksum(&self) -> Option<i32> {
+        if !self.pure.read().ok()?.is_pure() {
+            return None;
+        }
+        self.pure_module_pak_checksum(&["ui.mp.", "ui_mp_"])
+    }
+
+    /// `pure_checksum` of the first pak in `sv_paks` precedence order that ships an archive-root
+    /// module whose name starts with one of `prefixes` (entries in subdirectories do not count).
+    fn pure_module_pak_checksum(&self, prefixes: &[&str]) -> Option<i32> {
+        self.pure_pk3_indices
+            .iter()
+            .map(|&idx| &self.pk3_layers[idx])
+            .find(|pk3| {
+                pk3.entries
+                    .keys()
+                    .any(|k| !k.contains('/') && prefixes.iter().any(|p| k.starts_with(p)))
+            })
+            .map(|pk3| pk3.info.pure_checksum)
+    }
+
+    /// Format the client `cp` pure-checksum command from referenced paks, including `cgame` and
+    /// `ui` pak pure checksums before `@` when pure mod paks ship them.
+    #[must_use]
+    pub fn build_cp_command(&self, server_id: i32) -> String {
+        let cgame_pure = self.cgame_pak_pure_checksum();
+        let ui_pure = self.ui_pak_pure_checksum();
+        self.pure
+            .read()
+            .map(|p| p.build_cp_command_with_modules(server_id, cgame_pure, ui_pure))
+            .unwrap_or_else(|_| format!("cp {server_id} @ 0"))
+    }
+
+    /// Re-keys every pak's `pure_checksum` with `checksum_feed` and forgets read references.
+    fn rekey_paks(&mut self, checksum_feed: u32) {
+        for pak in &mut self.pk3_layers {
+            pak.info.pure_checksum = com_block_checksum_key(&pak.crc_bytes, checksum_feed) as i32;
+            *pak.referenced.get_mut() = false;
+        }
+    }
+
+    /// Drops `sv_pure 1` enforcement state (checksums keyed with feed `0`, empty pure indices).
+    fn leave_pure_mode(&mut self) {
+        self.rekey_paks(0);
+        if let Ok(mut pure) = self.pure.write() {
+            pure.clear_pure_server();
+        }
+        self.is_pure = false;
+        self.rebuild_pure_pk3_indices();
+    }
+
+    fn compute_unpure_active_mask(
+        &self,
+        referenced_paks: &[i32],
+        active_map_bsp: Option<&str>,
+    ) -> Vec<bool> {
+        let map_scoping = active_map_bsp.is_some() || !referenced_paks.is_empty();
+        let regular_has_map = active_map_bsp.is_some_and(|bsp| {
+            self.dir_layers
+                .iter()
+                .any(|dir| resolve_loose_file(dir, bsp).is_some())
+                || self
+                    .pk3_layers
+                    .iter()
+                    .any(|pk3| !pk3.quarantined && pk3.has_map(bsp))
+        });
+        let mut activated_quarantined_map = false;
+        let mut mask = Vec::with_capacity(self.pk3_layers.len());
+        for pk3 in &self.pk3_layers {
+            let active = if pk3.quarantined {
+                if referenced_paks.contains(&pk3.info.checksum) {
+                    true
+                } else if !regular_has_map
+                    && !activated_quarantined_map
+                    && active_map_bsp.is_some_and(|bsp| pk3.has_map(bsp))
+                {
+                    activated_quarantined_map = true;
+                    true
+                } else {
+                    false
+                }
+            } else if map_scoping && pk3.is_custom_map_pak {
+                referenced_paks.contains(&pk3.info.checksum)
+                    || active_map_bsp.is_some_and(|bsp| pk3.has_map(bsp))
+            } else {
+                true
+            };
+            mask.push(active);
+        }
+        mask
+    }
+
+    pub(super) fn rebuild_active_pk3_indices(&mut self) {
+        self.active_pk3_mask = self.compute_unpure_active_mask(
+            &self.server_referenced_paks,
+            self.active_map_bsp.as_deref(),
+        );
+        self.active_pk3_indices.clear();
+        for (idx, &active) in self.active_pk3_mask.iter().enumerate() {
+            if active {
+                self.active_pk3_indices.push(idx);
+            }
+        }
+        self.pk3_index = overlay_index(&self.pk3_layers, &self.active_pk3_indices);
+    }
+
+    pub(super) fn rebuild_pure_pk3_indices(&mut self) {
+        self.pure_pk3_indices.clear();
+        self.pure_all_pk3_indices.clear();
+        self.pure_pk3_mask.clear();
+        self.pure_pk3_index.clear();
+        if !self.is_pure {
+            return;
+        }
+        let Ok(pure) = self.pure.read() else {
+            return;
+        };
+        let sv_referenced = pure.sv_referenced_paks();
+        let filter_map_paks = !sv_referenced.is_empty() || self.active_map_bsp.is_some();
+        self.pure_pk3_mask.resize(self.pk3_layers.len(), false);
+
+        for &pak_checksum in pure.sv_paks() {
+            for (idx, pk3) in self.pk3_layers.iter().enumerate() {
+                if pk3.info.checksum != pak_checksum || self.pure_all_pk3_indices.contains(&idx) {
+                    continue;
+                }
+                self.pure_all_pk3_indices.push(idx);
+                let excluded_map_pak = filter_map_paks
+                    && pk3.is_custom_map_pak
+                    && !sv_referenced.contains(&pak_checksum)
+                    && !self
+                        .active_map_bsp
+                        .as_deref()
+                        .is_some_and(|bsp| pk3.has_map(bsp));
+                if excluded_map_pak {
+                    tracing::debug!(
+                        pak = %pk3.info.name,
+                        map = ?self.active_map_bsp,
+                        "excluding unreferenced custom map pak in sv_pure 1 mode"
+                    );
+                    continue;
+                }
+                self.pure_pk3_indices.push(idx);
+                self.pure_pk3_mask[idx] = true;
+            }
+        }
+        drop(pure);
+        self.pure_pk3_index = overlay_index(&self.pk3_layers, &self.pure_pk3_indices);
+    }
+}
+
+/// Normalizes a map identifier (`"radar"`, `"maps/radar.bsp"`, `"MAPS\\Radar"`) into a canonical
+/// lowercase `"maps/<stem>.bsp"` VFS path, rejecting empty or traversal names.
+fn normalize_map_bsp_path(map_name: &str) -> Option<String> {
+    let trimmed = map_name.trim().replace('\\', "/");
+    let lower = trimmed.to_ascii_lowercase();
+    let stripped = lower.strip_prefix("maps/").unwrap_or(&lower);
+    let stem = stripped.strip_suffix(".bsp").unwrap_or(stripped);
+    if stem.is_empty() || stem.contains('/') || stem.contains("..") || stem.contains('\0') {
+        return None;
+    }
+    Some(format!("maps/{stem}.bsp"))
+}
+
+/// Merged path -> `(pk3_idx, zip_index)` index over `order`, the first (highest-precedence)
+/// archive shipping a path winning.
+fn overlay_index(layers: &[Pk3Layer], order: &[usize]) -> HashMap<String, (usize, usize)> {
+    let max_entries = order.iter().map(|&idx| layers[idx].entries.len()).max();
+    let mut index = HashMap::with_capacity(max_entries.unwrap_or(0));
+    for &pk3_idx in order {
+        for (path, &zip_index) in &layers[pk3_idx].entries {
+            if !index.contains_key(path) {
+                index.insert(path.clone(), (pk3_idx, zip_index));
+            }
+        }
+    }
+    index
+}

@@ -8,7 +8,7 @@
 //!   `q3map_baseshader` inheritance ([`ShaderLibrary`]).
 //! - CPU reference evaluation of stage blending, `rgbGen`/`alphaGen`, `animMap`, `tcGen
 //!   environment` and `deformVertexes` ([`eval`]).
-//! - CPU reference sky math: skybox face lookup and cloud dome texture coordinates ([`sky`]).
+//! - Sky farbox image naming and atlas layout ([`sky`]).
 
 pub mod eval;
 pub mod ir;

@@ -7,9 +7,6 @@
 //!   [`composite_stages`]);
 //! - `rgbGen` / `alphaGen` evaluation ([`evaluate_rgb_gen`], [`evaluate_alpha_gen`]);
 //! - `animMap` frame selection ([`anim_map_frame`]);
-//! - `tcGen environment` ([`environment_tex_coord`]);
-//! - full per-vertex `rgbGen` / `alphaGen` semantics including entity colours, `lightingSpecular`,
-//!   `portal` and `normalzfade` ([`evaluate_rgb_gen_with`], [`evaluate_alpha_gen_with`]);
 //! - `deformVertexes wave/move/bulge/normal/projectionShadow` ([`apply_vertex_deforms`],
 //!   [`apply_vertex_deforms_with_normals`], [`projection_shadow_deform`]), `text0..7`
 //!   ([`deform_hides_surface`]) and `autosprite` / `autosprite2` re-orientation
@@ -80,8 +77,8 @@ pub fn apply_blend(func: Option<BlendFunc>, src: Vec4, dst: Vec4) -> Vec4 {
 /// in `[0, 1]`) at `time_sec`.
 ///
 /// Entity colours are assumed white (the usual model `shaderRGBA`) and `tr.identityLight` is
-/// `1` (ETGold has no hardware-gamma overbright); see [`evaluate_rgb_gen_with`] for the full
-/// per-entity semantics. `lightingDiffuse` evaluates to white (lit with real-time lights).
+/// `1` (ETGold has no hardware-gamma overbright). `lightingDiffuse` evaluates to white (lit with
+/// real-time lights).
 #[must_use]
 pub fn evaluate_rgb_gen(rgb_gen: &RgbGen, vertex_rgb: Vec3, time_sec: f32) -> Vec3 {
     match *rgb_gen {
@@ -103,7 +100,7 @@ pub fn evaluate_rgb_gen(rgb_gen: &RgbGen, vertex_rgb: Vec3, time_sec: f32) -> Ve
 /// (`vertex_alpha` in `[0, 1]`) at `time_sec`.
 ///
 /// View-dependent modes (`lightingSpecular`, `portal`, `normalzfade`) evaluate to `1`: the
-/// renderer multiplies them in per fragment ([`evaluate_alpha_gen_with`] is the CPU reference).
+/// renderer multiplies them in per fragment.
 /// Entity alpha is assumed opaque.
 #[must_use]
 pub fn evaluate_alpha_gen(alpha_gen: &AlphaGen, vertex_alpha: f32, time_sec: f32) -> f32 {
@@ -119,153 +116,6 @@ pub fn evaluate_alpha_gen(alpha_gen: &AlphaGen, vertex_alpha: f32, time_sec: f32
         AlphaGen::OneMinusVertex => 1.0 - vertex_alpha.clamp(0.0, 1.0),
         AlphaGen::Const(a) => a.clamp(0.0, 1.0),
     }
-}
-
-/// ET:Legacy `RB_CalcSpecularAlpha` light origin ("FIXME: track dynamically" in the reference).
-pub const SPECULAR_LIGHT_ORIGIN: Vec3 = Vec3::new(-960.0, 1980.0, 96.0);
-
-/// Per-vertex inputs of the entity- and view-dependent `rgbGen` / `alphaGen` modes
-/// (ET:Legacy `ComputeColors`). All vectors are in the space of the tessellated vertices
-/// (world space for world surfaces).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct StageGenInputs {
-    /// Vertex colour (`tess.vertexColors`) in `[0, 1]`.
-    pub vertex: Vec4,
-    /// Entity `shaderRGBA` in `[0, 1]` (`refEntity_t::shaderRGBA`).
-    pub entity_rgba: Vec4,
-    /// `tr.identityLight` (`1 / (1 << overbrightBits)`).
-    pub identity_light: f32,
-    /// Vertex position.
-    pub position: Vec3,
-    /// Vertex normal.
-    pub normal: Vec3,
-    /// Viewer origin.
-    pub view_origin: Vec3,
-    /// `refEntity_t::fireRiseDir` (`alphaGen normalzfade` up axis; zero means `+Z`).
-    pub fire_rise_dir: Vec3,
-    /// Shader time in seconds.
-    pub time_sec: f32,
-}
-
-impl StageGenInputs {
-    /// Inputs of the world entity (`tr.worldEntity`: zeroed `shaderRGBA`, no overbright) for a
-    /// vertex at `position` with `normal`, seen from `view_origin`.
-    #[must_use]
-    pub fn world(position: Vec3, normal: Vec3, view_origin: Vec3, time_sec: f32) -> Self {
-        Self {
-            vertex: Vec4::ONE,
-            entity_rgba: Vec4::ZERO,
-            identity_light: 1.0,
-            position,
-            normal,
-            view_origin,
-            fire_rise_dir: Vec3::Z,
-            time_sec,
-        }
-    }
-}
-
-/// Evaluates a stage `rgbGen` exactly like ET:Legacy `ComputeColors` (`CGEN_*`).
-///
-/// `rgbGen lightingDiffuse` needs the entity light grid; it evaluates to white here (the
-/// renderer lights such stages with real-time lights).
-#[must_use]
-pub fn evaluate_rgb_gen_with(rgb_gen: &RgbGen, inputs: &StageGenInputs) -> Vec3 {
-    let vertex = inputs.vertex.truncate().clamp(Vec3::ZERO, Vec3::ONE);
-    let entity = inputs.entity_rgba.truncate().clamp(Vec3::ZERO, Vec3::ONE);
-    match *rgb_gen {
-        RgbGen::Identity | RgbGen::Environment | RgbGen::LightingDiffuse => Vec3::ONE,
-        RgbGen::IdentityLighting => Vec3::splat(inputs.identity_light.clamp(0.0, 1.0)),
-        RgbGen::Entity => entity,
-        RgbGen::OneMinusEntity => Vec3::ONE - entity,
-        // `RB_CalcWaveColor` scales the clamped wave by `tr.identityLight`.
-        RgbGen::Wave(wave) => Vec3::splat(
-            clamped_wave(&wave, inputs.time_sec) * inputs.identity_light.clamp(0.0, 1.0),
-        ),
-        RgbGen::Vertex => vertex * inputs.identity_light.clamp(0.0, 1.0),
-        RgbGen::ExactVertex => vertex,
-        RgbGen::OneMinusVertex => (Vec3::ONE - vertex) * inputs.identity_light.clamp(0.0, 1.0),
-        RgbGen::Const(c) => c.clamp(Vec3::ZERO, Vec3::ONE),
-    }
-}
-
-/// Evaluates a stage `alphaGen` exactly like ET:Legacy `ComputeColors` (`AGEN_*`), including
-/// `lightingSpecular` (`RB_CalcSpecularAlpha`), `portal` and `normalzfade`.
-#[must_use]
-pub fn evaluate_alpha_gen_with(alpha_gen: &AlphaGen, inputs: &StageGenInputs) -> f32 {
-    match *alpha_gen {
-        AlphaGen::Identity => 1.0,
-        AlphaGen::Entity => inputs.entity_rgba.w.clamp(0.0, 1.0),
-        AlphaGen::OneMinusEntity => 1.0 - inputs.entity_rgba.w.clamp(0.0, 1.0),
-        AlphaGen::Wave(wave) => clamped_wave(&wave, inputs.time_sec),
-        AlphaGen::Vertex => inputs.vertex.w.clamp(0.0, 1.0),
-        AlphaGen::OneMinusVertex => 1.0 - inputs.vertex.w.clamp(0.0, 1.0),
-        AlphaGen::Const(a) => a.clamp(0.0, 1.0),
-        AlphaGen::LightingSpecular => {
-            specular_alpha(inputs.position, inputs.normal, inputs.view_origin)
-        }
-        AlphaGen::Portal(range) => portal_alpha(inputs.position, inputs.view_origin, range),
-        AlphaGen::NormalZFade {
-            alpha,
-            threshold,
-            range,
-        } => {
-            let up = if inputs.fire_rise_dir == Vec3::ZERO {
-                Vec3::Z
-            } else {
-                inputs.fire_rise_dir
-            };
-            normal_z_fade_alpha(inputs.normal.dot(up), alpha, threshold, range)
-        }
-    }
-}
-
-/// ET:Legacy `RB_CalcSpecularAlpha` for one vertex: `(reflect(light) . viewer)^4`, clamped.
-#[must_use]
-pub fn specular_alpha(position: Vec3, normal: Vec3, view_origin: Vec3) -> f32 {
-    let light_dir = (SPECULAR_LIGHT_ORIGIN - position).normalize_or_zero();
-    let d = normal.dot(light_dir);
-    let reflected = normal * (2.0 * d) - light_dir;
-    let viewer = view_origin - position;
-    let len = viewer.length();
-    if len <= f32::EPSILON {
-        return 0.0;
-    }
-    let l = reflected.dot(viewer) / len;
-    if l < 0.0 {
-        0.0
-    } else {
-        (l * l * l * l).min(1.0)
-    }
-}
-
-/// ET:Legacy `AGEN_PORTAL`: `distance(position, view_origin) / range`, clamped to `[0, 1]`.
-#[must_use]
-pub fn portal_alpha(position: Vec3, view_origin: Vec3, range: f32) -> f32 {
-    if range <= 0.0 {
-        return 1.0;
-    }
-    ((position - view_origin).length() / range).clamp(0.0, 1.0)
-}
-
-/// ET `AGEN_NORMALZFADE` for `dot = normal . up`: a triangle ramp from `lowest` to `highest`
-/// peaking at `alpha` (entity alpha assumed opaque; the `-1000` zombie fade is entity-driven).
-#[must_use]
-pub fn normal_z_fade_alpha(dot: f32, alpha: f32, lowest: f32, highest: f32) -> f32 {
-    if dot >= highest || dot <= lowest {
-        return 0.0;
-    }
-    let half = (highest - lowest) * 0.5;
-    if half <= 0.0 {
-        return 0.0;
-    }
-    let peak = alpha.clamp(0.0, 1.0);
-    let a = if dot < lowest + half {
-        peak * ((dot - lowest) / half)
-    } else {
-        peak * (1.0 - (dot - lowest - half) / half)
-    };
-    a.clamp(0.0, 1.0)
 }
 
 fn clamped_wave(wave: &WaveForm, time_sec: f32) -> f32 {
@@ -321,17 +171,6 @@ pub fn anim_map_frame(time_sec: f32, frequency: f32, frame_count: usize) -> usiz
     // `raw` is finite and non-negative here; saturating float->int casts are well-defined.
     let index = raw.floor() as u64;
     (index % frame_count as u64) as usize
-}
-
-/// ET:Legacy `RB_CalcEnvironmentTexCoords` for world surfaces (identity entity orientation).
-///
-/// `position`, `normal` and `view_origin` are in id Tech 3 Z-up world space.
-#[must_use]
-pub fn environment_tex_coord(position: Vec3, normal: Vec3, view_origin: Vec3) -> Vec2 {
-    let viewer = (view_origin - position).normalize_or_zero();
-    let d2 = 2.0 * normal.dot(viewer);
-    let reflected = normal * d2 - viewer;
-    Vec2::new(0.5 + reflected.y * 0.5, 0.5 - reflected.z * 0.5)
 }
 
 /// Returns `true` if `deforms` contains a camera-facing `autosprite` / `autosprite2` deform.

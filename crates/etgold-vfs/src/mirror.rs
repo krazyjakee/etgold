@@ -1,5 +1,5 @@
-//! Community `.pk3` mirror fallback (#221) and the mirror index format written by
-//! `etgold-mirror-pack` (#222).
+//! Community `.pk3` mirror fallback and the mirror index format written by
+//! `etgold-mirror-pack`.
 //!
 //! A mirror is a flat static HTTP(S) directory:
 //!
@@ -16,7 +16,7 @@
 //! <pak_checksum_hex8>\t<sha256_hex64>\t<size_bytes>\t<canonical_name>\t<encoding>\t<transfer_size>
 //! ```
 //!
-//! The optional `encoding` / `transfer_size` columns (#223) describe compressed objects (see
+//! The optional `encoding` / `transfer_size` columns describe compressed objects (see
 //! [`crate::codec`]); records without them are `identity` objects exactly as in v1 indexes, and
 //! the SHA-256 and size always describe the decompressed `.pk3`.
 //!
@@ -339,7 +339,7 @@ fn parse_record(line: &str) -> Option<MirrorEntry> {
     let sha256 = fields.next()?;
     let size = fields.next()?;
     let name = fields.next()?;
-    // Optional #223 columns; anything after them is reserved for later index revisions.
+    // Optional compressed-object columns; anything after them is reserved for later revisions.
     let encoding = match fields.next() {
         Some(token) => MirrorEncoding::from_token(token)?,
         None => MirrorEncoding::Identity,

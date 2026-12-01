@@ -117,7 +117,7 @@ impl ShaderLibrary {
     /// first, one entry per unique script path, as `FS_ListFiles("scripts", ".shader")` returns
     /// them; each source is the highest-priority copy of that path).
     ///
-    /// Mirrors ET:Legacy `ScanAndLoadShaderFiles` + `FindShaderInShaderText` (#284): the scripts
+    /// Mirrors ET:Legacy `ScanAndLoadShaderFiles` + `FindShaderInShaderText`: the scripts
     /// are concatenated in *reverse* list order and a lookup returns the *first* definition of a
     /// name in that text. So among different script files the one listed last wins, and inside
     /// one script the first block wins. Overriding a stock shader therefore works by shipping a

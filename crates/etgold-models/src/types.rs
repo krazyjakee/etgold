@@ -227,13 +227,6 @@ impl SkeletonPose {
             .map(|m| m.transform_point3(offset))
     }
 
-    /// Rotate a bone-local normal vector into model space using the specified bone's 3x3 rotation.
-    #[must_use]
-    pub fn transform_normal(&self, bone_index: usize, normal: Vec3) -> Option<Vec3> {
-        self.bone_matrices
-            .get(bone_index)
-            .map(|m| m.transform_vector3(normal))
-    }
 }
 
 fn md3_normal_lut() -> &'static [(f32, f32); 256] {
