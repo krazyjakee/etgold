@@ -49,6 +49,9 @@ use crate::render::models::{
     tag_model_deform_entity, tag_pose_to_bevy, update_bevy_mesh_positions_normals_in_place,
 };
 use crate::render::presets::RenderSettings;
+use crate::render::seasonal_props::{
+    SeasonalProp, SeasonalPropSet, prop_fit_transform, spawn_seasonal_prop,
+};
 use crate::render::visual_lab::camera::{
     TELEPORT_RESET_DISTANCE_UNITS, affine_is_finite, motion_vectors_needed,
 };
@@ -1518,6 +1521,16 @@ enum LiveVisualRef<'a> {
 }
 
 impl LiveVisual {
+    /// The vertex model this visual draws, if any (missile, model or on-stand item).
+    fn model_path(&self) -> Option<&str> {
+        match self {
+            Self::Missile { path, .. } => path.as_deref(),
+            Self::Model { path, .. } => Some(path),
+            Self::OnStand { model, .. } => Some(model),
+            _ => None,
+        }
+    }
+
     fn matches(&self, other: &LiveVisualRef<'_>) -> bool {
         match (self, other) {
             (Self::Player(a), LiveVisualRef::Player(b)) => a == b,
@@ -1740,6 +1753,8 @@ struct LiveAssets {
     /// Cached per-VFS availability of external `.md3` / `.mdc` / `.mds` models with drawable
     /// surfaces (#382 graceful fallback on missing art).
     model_available: HashMap<String, bool>,
+    /// Festive props drawn in place of stock world models while seasonal swaps are on (#23-#25).
+    seasonal_props: Option<Arc<SeasonalPropSet>>,
 }
 
 /// Frame-0 meshes and shared template materials of a vertex model and its `_1` / `_2` LODs.
@@ -1952,6 +1967,34 @@ pub struct LiveWorld {
 }
 
 impl LiveWorld {
+    /// Sets (or clears) the seasonal props drawn in place of stock world models (#23-#25) and,
+    /// when that changes, despawns every live entity drawing a swappable model so the next sync
+    /// rebuilds it.
+    pub fn set_seasonal_props(
+        &mut self,
+        props: Option<Arc<SeasonalPropSet>>,
+        commands: &mut Commands,
+    ) {
+        let unchanged = match (&self.assets.seasonal_props, &props) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        };
+        if unchanged {
+            return;
+        }
+        self.assets.seasonal_props = props;
+        self.spawned.retain(|_, (entity, visual)| {
+            let swappable = visual
+                .model_path()
+                .is_some_and(|p| SeasonalProp::for_model_path(p).is_some());
+            if swappable {
+                commands.entity(*entity).try_despawn();
+            }
+            !swappable
+        });
+    }
+
     /// Despawns every live player character so the next sync rebuilds it (seasonal hats
     /// switching on or off, #22).
     pub fn despawn_characters(&mut self, commands: &mut Commands) {
@@ -2941,6 +2984,37 @@ fn spawn_animated_model(
     true
 }
 
+/// Draws the festive prop standing in for the stock model at `path` (#23-#25), fitted to that
+/// model's frame-0 bounds and placed at `local`, when seasonal swaps are on. Returns `false`
+/// (spawning nothing) when there is no swap, so the caller draws the stock model.
+#[allow(clippy::too_many_arguments)]
+fn spawn_seasonal_swap(
+    commands: &mut Commands,
+    assets: &LiveAssets,
+    weapons: &mut WeaponAssetCache,
+    ctx: &mut Q3ModelAssetCtx<'_>,
+    root: Entity,
+    path: &str,
+    local: Transform,
+    shadow_caster: bool,
+) -> bool {
+    let (Some(set), Some(prop)) = (
+        assets.seasonal_props.as_deref(),
+        SeasonalProp::for_model_path(path),
+    ) else {
+        return false;
+    };
+    let Some(fit) = ctx
+        .vfs
+        .and_then(|vfs| weapons.model(vfs, path))
+        .and_then(|model| prop_fit_transform(&model, prop))
+    else {
+        return false;
+    };
+    let local = local.mul_transform(fit);
+    spawn_seasonal_prop(commands, ctx, root, set, prop, local, shadow_caster)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn spawn_visual(
     commands: &mut Commands,
@@ -3005,9 +3079,11 @@ fn spawn_visual(
         }
         LiveVisual::Missile { path, skin, shader } => {
             let spawned = path.as_deref().is_some_and(|p| {
-                let parts = model_parts_q3(assets, weapons, ctx, p, skin.as_deref(), *shader);
                 let local = Transform::IDENTITY;
-                spawn_model_children(commands, root, ctx, &parts, local, transform.scale, false)
+                spawn_seasonal_swap(commands, assets, weapons, ctx, root, p, local, false) || {
+                    let parts = model_parts_q3(assets, weapons, ctx, p, skin.as_deref(), *shader);
+                    spawn_model_children(commands, root, ctx, &parts, local, transform.scale, false)
+                }
             });
             if !spawned {
                 let mesh = assets
@@ -3040,10 +3116,20 @@ fn spawn_visual(
             animated,
         } => {
             let (skin, shader) = (skin.as_deref(), shader.as_deref());
+            let local = Transform::IDENTITY;
             // Static frame-0 entities share cached LOD meshes (`model_parts_q3`) instead of
             // allocating per-entity vertex buffers; only actively animated models allocate a
             // `VertexModelInstance` (#356).
-            if !(*animated
+            if !spawn_seasonal_swap(
+                commands,
+                assets,
+                weapons,
+                ctx,
+                root,
+                path,
+                local,
+                shadow_caster,
+            ) && !(*animated
                 && spawn_animated_model(
                     commands,
                     weapons,
@@ -3113,9 +3199,20 @@ fn spawn_visual(
                 .and_then(|vfs| weapons.model(vfs, stand))
                 .and_then(|m| resolve_stand_tag(&m, *stand_frame))
                 .map_or(Transform::IDENTITY, |tag| tag_transform_to_bevy(&tag));
-            let parts = model_parts_q3(assets, weapons, ctx, model, None, None);
-            let scale = transform.scale;
-            spawn_model_children(commands, root, ctx, &parts, local, scale, shadow_caster);
+            if !spawn_seasonal_swap(
+                commands,
+                assets,
+                weapons,
+                ctx,
+                root,
+                model,
+                local,
+                shadow_caster,
+            ) {
+                let parts = model_parts_q3(assets, weapons, ctx, model, None, None);
+                let scale = transform.scale;
+                spawn_model_children(commands, root, ctx, &parts, local, scale, shadow_caster);
+            }
         }
         LiveVisual::Cabinet { health, stock } => {
             let (stand_path, item_path, tag_names) = cabinet_assets(*health);

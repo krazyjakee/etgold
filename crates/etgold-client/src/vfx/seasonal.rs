@@ -203,10 +203,19 @@ impl Plugin for SeasonalPlugin {
                     spawn_seasonal_bursts_system.after(update_seasonal_theme_system),
                 ),
             )
-            .add_systems(Startup, crate::render::seasonal_hat::init_santa_hat_asset)
+            .add_systems(
+                Startup,
+                (
+                    crate::render::seasonal_hat::init_santa_hat_asset,
+                    crate::render::seasonal_props::init_seasonal_prop_assets,
+                ),
+            )
             .add_systems(
                 PostUpdate,
-                crate::render::seasonal_hat::sync_seasonal_hats_system
+                (
+                    crate::render::seasonal_hat::sync_seasonal_hats_system,
+                    crate::render::seasonal_props::sync_seasonal_props_system,
+                )
                     .before(crate::bridge::world::sync_live_entities_system),
             );
     }
