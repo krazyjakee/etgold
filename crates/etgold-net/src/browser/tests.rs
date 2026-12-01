@@ -568,3 +568,40 @@ fn master_list_promotes_manual_row_to_global_and_repings() {
     assert_eq!(row.ping, PingState::Queued);
     assert_eq!(b.pending_pings(), 1);
 }
+
+#[test]
+fn browser_row_parses_etgold_mode_and_min_version() {
+    let mut b = ServerBrowser::default();
+    let t0 = Instant::now();
+    let stock = v4([10, 0, 0, 10], 27960);
+    let native = v4([10, 0, 0, 11], 27960);
+    b.add_server(stock, ServerSource::Manual);
+    b.add_server(native, ServerSource::Manual);
+    b.poll(t0);
+    b.take_outgoing();
+    let ch = b.challenge().to_owned();
+
+    assert!(b.handle_packet(stock, &info(&ch, "StockSrv"), t0 + Duration::from_millis(10)));
+    let stock_row = b.server(stock).unwrap();
+    assert_eq!(stock_row.etgold_mode, None);
+    assert_eq!(stock_row.etgold_min, None);
+    assert!(stock_row.is_compatible_with_client(SemVer::new(0, 1, 5)));
+
+    let mut native_info = InfoString::new();
+    native_info.set("challenge", &ch).unwrap();
+    native_info.set("hostname", "Native").unwrap();
+    native_info.set("mapname", "oasis").unwrap();
+    crate::oob::set_etgold_server_info(
+        &mut native_info,
+        EtGoldServerMode::Native,
+        Some(SemVer::new(0, 2, 0)),
+    )
+    .unwrap();
+    let raw_native = crate::oob::build_info_response(&native_info);
+    assert!(b.handle_packet(native, &raw_native, t0 + Duration::from_millis(20)));
+    let native_row = b.server(native).unwrap();
+    assert_eq!(native_row.etgold_mode, Some(EtGoldServerMode::Native));
+    assert_eq!(native_row.etgold_min, Some(SemVer::new(0, 2, 0)));
+    assert!(!native_row.is_compatible_with_client(SemVer::new(0, 1, 5)));
+    assert!(native_row.is_compatible_with_client(SemVer::new(0, 2, 0)));
+}

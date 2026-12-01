@@ -7,18 +7,96 @@
 //! - Client connection handshake (`getchallenge`, `challengeResponse`, Huffman-compressed
 //!   `connect`, `connectResponse`, `disconnect`, `print`)
 
+use std::fmt;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 
-use etgold_cvar::InfoString;
+use etgold_cvar::{CvarError, InfoString};
 use serde::{Deserialize, Serialize};
 
 use crate::error::NetError;
 use crate::huffman;
+use crate::protocol::PROTOCOL_VERSION;
+use crate::systeminfo::{SemVer, parse_semver};
 
 /// Connectionless OOB packet 4-byte prefix (`-1i32` / `0xFFFFFFFF`).
 pub const OOB_HEADER: [u8; 4] = [0xFF, 0xFF, 0xFF, 0xFF];
 /// Byte offset where Huffman compression begins in a `connect` packet (`"\xff\xff\xff\xffconnect "`).
 pub const CONNECT_HUFFMAN_OFFSET: usize = 12;
+/// `infoResponse` / `statusResponse` key advertising an ETGold server mode (`classic` | `native`).
+pub const ETGOLD_MODE_KEY: &str = "etgold_mode";
+/// `infoResponse` / `statusResponse` key advertising the minimum ETGold client semver.
+pub const ETGOLD_MIN_KEY: &str = "etgold_min";
+
+/// Operating mode advertised by an ETGold server in `infoResponse` / `statusResponse`
+/// (`etgold_mode`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum EtGoldServerMode {
+    /// Protocol 84 (`EtLegacy` profile), stock 64-client / 1024-entity limits.
+    Classic,
+    /// Extended ETGold Native mode (128 clients, 8192 entities, ETGold World).
+    /// Still advertises `protocol 84` so legacy server browsers and masters list it.
+    Native,
+}
+
+impl EtGoldServerMode {
+    /// Case-insensitive parser for the `etgold_mode` info value (`"classic"` | `"native"`).
+    ///
+    /// Untrusted or malformed values degrade gracefully to `None`.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        let trimmed = value.trim();
+        if trimmed.len() > 16 {
+            return None;
+        }
+        if trimmed.eq_ignore_ascii_case("classic") {
+            Some(Self::Classic)
+        } else if trimmed.eq_ignore_ascii_case("native") {
+            Some(Self::Native)
+        } else {
+            None
+        }
+    }
+
+    /// Canonical lowercase wire representation (`"classic"` or `"native"`).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Classic => "classic",
+            Self::Native => "native",
+        }
+    }
+}
+
+impl fmt::Display for EtGoldServerMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Extracts and validates (`etgold_mode`, `etgold_min`) from a server `infoResponse` or
+/// `statusResponse` [`InfoString`]. Absent or malformed values return `None`.
+#[must_use]
+pub fn parse_etgold_server_info(info: &InfoString) -> (Option<EtGoldServerMode>, Option<SemVer>) {
+    let mode = info.get(ETGOLD_MODE_KEY).and_then(EtGoldServerMode::parse);
+    let min_version = info.get(ETGOLD_MIN_KEY).and_then(parse_semver);
+    (mode, min_version)
+}
+
+/// Annotates a server `infoResponse` / `statusResponse` [`InfoString`] with ETGold metadata
+/// (`etgold_mode` and optional `etgold_min`) while keeping `protocol` set to `84`
+/// ([`PROTOCOL_VERSION`]) so ET:Legacy browsers and master servers keep listing the server.
+pub fn set_etgold_server_info(
+    info: &mut InfoString,
+    mode: EtGoldServerMode,
+    min_version: Option<SemVer>,
+) -> Result<(), CvarError> {
+    info.set("protocol", &PROTOCOL_VERSION.to_string())?;
+    info.set(ETGOLD_MODE_KEY, mode.as_str())?;
+    if let Some(min) = min_version {
+        info.set(ETGOLD_MIN_KEY, &min.to_string())?;
+    }
+    Ok(())
+}
 
 /// A single player entry parsed from a server `statusResponse` OOB packet.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,6 +120,12 @@ pub struct ServerStatus {
     pub players: Vec<StatusPlayer>,
     /// Measured round-trip ping in milliseconds.
     pub ping_ms: u32,
+    /// Parsed ETGold server mode (`etgold_mode`), if advertised and valid.
+    #[serde(default)]
+    pub etgold_mode: Option<EtGoldServerMode>,
+    /// Parsed minimum ETGold client version (`etgold_min`), if advertised and valid.
+    #[serde(default)]
+    pub etgold_min: Option<SemVer>,
 }
 
 /// Parsed server `infoResponse` OOB packet (`getinfo` reply).
@@ -53,6 +137,12 @@ pub struct ServerInfo {
     pub info: InfoString,
     /// Measured round-trip ping in milliseconds.
     pub ping_ms: u32,
+    /// Parsed ETGold server mode (`etgold_mode`), if advertised and valid.
+    #[serde(default)]
+    pub etgold_mode: Option<EtGoldServerMode>,
+    /// Parsed minimum ETGold client version (`etgold_min`), if advertised and valid.
+    #[serde(default)]
+    pub etgold_min: Option<SemVer>,
 }
 
 /// Parsed `challengeResponse` OOB packet from a game server.
@@ -290,6 +380,29 @@ pub fn build_getinfo(challenge: Option<&str>) -> Vec<u8> {
     }
 }
 
+/// Build an `infoResponse\n<infostring>` OOB packet for server replies.
+#[must_use]
+pub fn build_info_response(info: &InfoString) -> Vec<u8> {
+    build_oob_print(&format!("infoResponse\n{}", info.to_wire_string()))
+}
+
+/// Build a `statusResponse\n<infostring>\n<players...>` OOB packet for server replies.
+#[must_use]
+pub fn build_status_response(info: &InfoString, players: &[StatusPlayer]) -> Vec<u8> {
+    use std::fmt::Write as _;
+
+    let mut body = format!("statusResponse\n{}\n", info.to_wire_string());
+    for player in players {
+        let clean_name: String = player
+            .name
+            .chars()
+            .filter(|c| !matches!(c, '"' | '\r' | '\n' | '\0'))
+            .collect();
+        let _ = writeln!(body, "{} {} \"{clean_name}\"", player.score, player.ping);
+    }
+    build_oob_print(&body)
+}
+
 /// Parse a `statusResponse` OOB packet into [`ServerStatus`].
 pub fn parse_status_response(
     packet: &[u8],
@@ -313,6 +426,7 @@ pub fn parse_status_response(
         .unwrap_or_default()
         .trim_end_matches(['\r', '\0']);
     let info = InfoString::parse(info_line);
+    let (etgold_mode, etgold_min) = parse_etgold_server_info(&info);
 
     let mut players = Vec::new();
     for raw_line in lines {
@@ -330,6 +444,8 @@ pub fn parse_status_response(
         info,
         players,
         ping_ms,
+        etgold_mode,
+        etgold_min,
     })
 }
 
@@ -369,11 +485,14 @@ pub fn parse_info_response(
         .unwrap_or_default()
         .trim_end_matches(['\r', '\0']);
     let info = InfoString::parse(info_line);
+    let (etgold_mode, etgold_min) = parse_etgold_server_info(&info);
 
     Ok(ServerInfo {
         address,
         info,
         ping_ms,
+        etgold_mode,
+        etgold_min,
     })
 }
 
@@ -842,5 +961,78 @@ mod tests {
         assert_eq!(parsed.players.len(), 2);
         assert_eq!(parsed.players[0].name, "Jörg");
         assert_eq!(parsed.players[1].name, "Müller");
+        assert_eq!(parsed.etgold_mode, None);
+        assert_eq!(parsed.etgold_min, None);
+    }
+
+    #[test]
+    fn etgold_mode_and_min_roundtrip_in_info_and_status_with_protocol_84() {
+        assert_eq!(
+            EtGoldServerMode::parse("classic"),
+            Some(EtGoldServerMode::Classic)
+        );
+        assert_eq!(
+            EtGoldServerMode::parse("NATIVE"),
+            Some(EtGoldServerMode::Native)
+        );
+        assert_eq!(
+            EtGoldServerMode::parse(" Classic "),
+            Some(EtGoldServerMode::Classic)
+        );
+        assert_eq!(EtGoldServerMode::parse("unknown"), None);
+        assert_eq!(EtGoldServerMode::parse(""), None);
+        assert_eq!(EtGoldServerMode::parse(&"x".repeat(64)), None);
+        assert_eq!(EtGoldServerMode::Classic.to_string(), "classic");
+        assert_eq!(EtGoldServerMode::Native.to_string(), "native");
+
+        let addr = SocketAddr::from(([127, 0, 0, 1], 27960));
+
+        // Native ETGold server still advertises protocol 84 alongside etgold_mode & etgold_min.
+        let mut info = InfoString::new();
+        info.set("hostname", "ETGold Big Battle").unwrap();
+        info.set("mapname", "oasis").unwrap();
+        set_etgold_server_info(
+            &mut info,
+            EtGoldServerMode::Native,
+            Some(SemVer::new(0, 2, 0)),
+        )
+        .unwrap();
+        assert_eq!(info.get("protocol"), Some("84"));
+        assert_eq!(info.get(ETGOLD_MODE_KEY), Some("native"));
+        assert_eq!(info.get(ETGOLD_MIN_KEY), Some("0.2.0"));
+
+        let info_pkt = build_info_response(&info);
+        let parsed_info = parse_info_response(&info_pkt, addr, 18).unwrap();
+        assert_eq!(parsed_info.info.get("protocol"), Some("84"));
+        assert_eq!(parsed_info.etgold_mode, Some(EtGoldServerMode::Native));
+        assert_eq!(parsed_info.etgold_min, Some(SemVer::new(0, 2, 0)));
+
+        // Classic ETGold server in statusResponse.
+        let mut status_info = InfoString::new();
+        status_info.set("sv_hostname", "ETGold Classic").unwrap();
+        set_etgold_server_info(
+            &mut status_info,
+            EtGoldServerMode::Classic,
+            Some(SemVer::new(0, 1, 5)),
+        )
+        .unwrap();
+        let players = vec![StatusPlayer {
+            score: 42,
+            ping: 20,
+            name: "^2Soldier".to_owned(),
+        }];
+        let status_pkt = build_status_response(&status_info, &players);
+        let parsed_status = parse_status_response(&status_pkt, addr, 11).unwrap();
+        assert_eq!(parsed_status.info.get("protocol"), Some("84"));
+        assert_eq!(parsed_status.etgold_mode, Some(EtGoldServerMode::Classic));
+        assert_eq!(parsed_status.etgold_min, Some(SemVer::new(0, 1, 5)));
+        assert_eq!(parsed_status.players, players);
+
+        // Malformed untrusted values degrade gracefully to None without panicking.
+        let raw_bad =
+            b"\xff\xff\xff\xffinfoResponse\n\\protocol\\84\\etgold_mode\\turbo\\etgold_min\\bad";
+        let parsed_bad = parse_info_response(raw_bad, addr, 5).unwrap();
+        assert_eq!(parsed_bad.etgold_mode, None);
+        assert_eq!(parsed_bad.etgold_min, None);
     }
 }

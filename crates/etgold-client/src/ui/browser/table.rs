@@ -2,6 +2,24 @@
 
 use super::*;
 
+/// Compact badge label and descriptive tooltip for an ETGold server (`etgold_mode` + optional
+/// `etgold_min`).
+#[must_use]
+pub(super) fn etgold_server_badge(
+    mode: EtGoldServerMode,
+    min_version: Option<SemVer>,
+) -> (&'static str, String) {
+    let (label, desc) = match mode {
+        EtGoldServerMode::Classic => ("ETG", "ETGold Classic"),
+        EtGoldServerMode::Native => ("ETG NATIVE", "ETGold Native"),
+    };
+    let tooltip = match min_version {
+        Some(min) => format!("{desc} (min v{min})"),
+        None => desc.to_owned(),
+    };
+    (label, tooltip)
+}
+
 pub(super) fn column_header_tab(
     ui: &mut egui::Ui,
     label: &str,
@@ -299,6 +317,32 @@ pub(super) fn render_server_table(
                                         .color(egui_colors::ACCENT_COMPATIBLE),
                                 )
                                 .on_hover_text("Pure server (sv_pure 1)");
+                            }
+                            if let Some(mode) = srv.etgold_mode {
+                                let (label, tooltip) = etgold_server_badge(mode, srv.etgold_min);
+                                let (fill, text_color) = match mode {
+                                    EtGoldServerMode::Classic => {
+                                        (egui_colors::BG_ELEVATED, egui_colors::ACCENT_GOLD)
+                                    }
+                                    EtGoldServerMode::Native => {
+                                        (egui_colors::ET_HEADER_OLIVE, egui_colors::TEXT_PARCHMENT)
+                                    }
+                                };
+                                egui::Frame::new()
+                                    .fill(fill)
+                                    .stroke(egui::Stroke::new(1.0, egui_colors::ACCENT_GOLD))
+                                    .corner_radius(egui::CornerRadius::ZERO)
+                                    .inner_margin(egui::Margin::symmetric(4, 0))
+                                    .show(&mut cell, |ui| {
+                                        ui.label(
+                                            egui::RichText::new(label)
+                                                .size(9.5)
+                                                .strong()
+                                                .monospace()
+                                                .color(text_color),
+                                        )
+                                        .on_hover_text(tooltip);
+                                    });
                             }
                             cell.label(quake_colored_layout_job(
                                 &srv.hostname,

@@ -793,3 +793,62 @@ fn internet_auto_refresh_ignores_manual_and_lan_rows() {
         .insert(global.address, ServerSource::Global);
     assert!(!internet_servers_empty(&browser, &extras));
 }
+
+#[test]
+fn etgold_server_badges_and_min_version_filtering_across_tabs() {
+    assert_eq!(
+        etgold_server_badge(EtGoldServerMode::Classic, None),
+        ("ETG", "ETGold Classic".to_owned())
+    );
+    assert_eq!(
+        etgold_server_badge(EtGoldServerMode::Native, Some(SemVer::new(0, 1, 5))),
+        ("ETG NATIVE", "ETGold Native (min v0.1.5)".to_owned())
+    );
+
+    let cur = etgold_net::current_client_semver().expect("workspace version must parse");
+    let newer = SemVer::new(cur.major, cur.minor, cur.patch + 1);
+
+    let stock = entry("192.0.2.10:27960", "Stock", 4, 0);
+    let mut compat = entry("192.0.2.11:27960", "ETGCompat", 8, 0);
+    compat.etgold_mode = Some(EtGoldServerMode::Classic);
+    compat.etgold_min = Some(cur);
+    let mut too_new = entry("192.0.2.12:27960", "ETGFuture", 12, 0);
+    too_new.etgold_mode = Some(EtGoldServerMode::Native);
+    too_new.etgold_min = Some(newer);
+
+    let filters = BrowserFilters::default();
+    assert!(filters.passes(&stock, None));
+    assert!(filters.passes(&compat, None));
+    assert!(!filters.passes(&too_new, None));
+
+    let browser = ServerBrowserState {
+        servers: vec![stock.clone(), compat.clone(), too_new.clone()],
+        favorites: [stock.address, compat.address, too_new.address]
+            .into_iter()
+            .collect(),
+        ..ServerBrowserState::default()
+    };
+    let mut extras = BrowserExtras {
+        recent: vec![
+            (stock.address, stock.hostname.clone()),
+            (compat.address, compat.hostname.clone()),
+            (too_new.address, too_new.hostname.clone()),
+        ],
+        ..BrowserExtras::default()
+    };
+
+    let visible_names = |extras: &BrowserExtras| -> Vec<String> {
+        visible_rows(&browser, extras)
+            .into_iter()
+            .map(|r| r.hostname)
+            .collect()
+    };
+
+    assert_eq!(visible_names(&extras), vec!["Stock", "ETGCompat"]);
+
+    extras.source = BrowserSource::Favourites;
+    assert_eq!(visible_names(&extras), vec!["Stock", "ETGCompat"]);
+
+    extras.source = BrowserSource::Recent;
+    assert_eq!(visible_names(&extras), vec!["Stock", "ETGCompat"]);
+}

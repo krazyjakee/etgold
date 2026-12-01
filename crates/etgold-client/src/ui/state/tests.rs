@@ -24,6 +24,8 @@ fn sample_server(
         pure: true,
         needs_password: false,
         compatibility: ModCompatibility::classify(fs_game),
+        etgold_mode: None,
+        etgold_min: None,
     }
 }
 
@@ -179,4 +181,75 @@ fn com_introplayed_cvar_is_registered_as_archived_zero() {
         .get("com_introplayed")
         .expect("com_introplayed cvar must be registered");
     assert!(cvar.flags().contains(CvarFlags::ARCHIVE));
+}
+
+#[test]
+fn browser_hides_servers_with_newer_etgold_min_and_keeps_compatible_or_stock() {
+    use etgold_net::{EtGoldServerMode, SemVer};
+
+    let mut browser = ServerBrowserState {
+        filter_compatible_only: false,
+        ..ServerBrowserState::default()
+    };
+
+    let stock = sample_server(1, "Stock Legacy", "oasis", "legacy", 4, 0, 24, 30);
+    let mut classic = sample_server(2, "ETGold Classic", "goldrush", "legacy", 6, 0, 32, 35);
+    classic.etgold_mode = Some(EtGoldServerMode::Classic);
+    classic.etgold_min = Some(SemVer::new(0, 1, 5));
+
+    let mut native_ok = sample_server(3, "ETGold Native OK", "radar", "legacy", 20, 0, 128, 40);
+    native_ok.etgold_mode = Some(EtGoldServerMode::Native);
+    native_ok.etgold_min = Some(SemVer::new(0, 1, 0));
+
+    let mut native_future =
+        sample_server(4, "ETGold Native Future", "radar", "legacy", 40, 0, 128, 20);
+    native_future.etgold_mode = Some(EtGoldServerMode::Native);
+    native_future.etgold_min = Some(SemVer::new(0, 2, 0));
+
+    browser.servers = vec![stock, classic, native_ok, native_future];
+
+    let visible_015: Vec<&str> = browser
+        .filtered_and_sorted_for_version(Some(SemVer::new(0, 1, 5)))
+        .into_iter()
+        .map(|s| s.hostname.as_str())
+        .collect();
+    assert_eq!(
+        visible_015,
+        vec!["Stock Legacy", "ETGold Classic", "ETGold Native OK"]
+    );
+
+    let visible_020: Vec<&str> = browser
+        .filtered_and_sorted_for_version(Some(SemVer::new(0, 2, 0)))
+        .into_iter()
+        .map(|s| s.hostname.as_str())
+        .collect();
+    assert_eq!(
+        visible_020,
+        vec![
+            "ETGold Native Future",
+            "Stock Legacy",
+            "ETGold Classic",
+            "ETGold Native OK",
+        ]
+    );
+}
+
+#[test]
+fn server_entry_from_info_parses_etgold_metadata_and_ignores_malformed() {
+    use etgold_net::{EtGoldServerMode, SemVer};
+
+    let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 50)), 27960);
+    let info = InfoString::parse(
+        r"\hostname\ETG Native\mapname\oasis\game\legacy\protocol\84\etgold_mode\native\etgold_min\0.1.5",
+    );
+    let entry = ServerEntry::from_info(addr, &info, 25);
+    assert_eq!(entry.etgold_mode, Some(EtGoldServerMode::Native));
+    assert_eq!(entry.etgold_min, Some(SemVer::new(0, 1, 5)));
+
+    let bad = InfoString::parse(
+        r"\hostname\Malformed\mapname\oasis\etgold_mode\hyper\etgold_min\99.x",
+    );
+    let bad_entry = ServerEntry::from_info(addr, &bad, 25);
+    assert_eq!(bad_entry.etgold_mode, None);
+    assert_eq!(bad_entry.etgold_min, None);
 }

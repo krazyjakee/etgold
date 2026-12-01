@@ -1,13 +1,18 @@
 //! `CS_SYSTEMINFO` application (`CL_SystemInfoChanged` in ET:Legacy `src/client/cl_parse.c`)
-//! and the client-generated userinfo keys `cg_uinfo` (`CG_setClientFlags`, `cgame/cg_main.c`)
-//! and `etVersion` (`cl_cvars.c`), `etlegacy/etlegacy@9a1318e`.
+//! and the client-generated userinfo keys `cg_uinfo` (`CG_setClientFlags`, `cgame/cg_main.c`),
+//! `etVersion` (`cl_cvars.c`), `etlegacy/etlegacy@9a1318e`, and `etgold` (ETGold capability
+//! handshake).
 //!
 //! The server's systeminfo may only set cvars flagged `SYSTEMINFO`, `SERVER_CREATED` or
 //! `USER_CREATED` (plus the engine allowlist `g_synchronousClients`, `pmove_fixed`,
 //! `pmove_msec`); unknown keys become `SERVER_CREATED | ROM` cvars and `PROTECTED` cvars are
 //! never touched. `sv_cheats 0` locks every `CHEAT` cvar back to its default.
 
+use std::fmt;
+use std::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign};
+
 use etgold_cvar::{CvarError, CvarFlags, CvarRegistry, InfoString};
+use serde::{Deserialize, Serialize};
 
 /// `CS_SYSTEMINFO` configstring index.
 pub const CS_SYSTEMINFO: u16 = 1;
@@ -21,6 +26,299 @@ pub const DEFAULT_SV_FPS: i32 = 20;
 /// `etVersion` userinfo value. Servers parse it with `Com_ParseUA`, so it must start with the
 /// ET:Legacy product label for the client to be treated as authentication aware.
 pub const ET_VERSION: &str = "ET Legacy v2.83.2 linux-x86_64";
+
+/// Userinfo key sent by ETGold clients (`<semver> <capability-hex>`). Legacy ET 2.60b and
+/// ET:Legacy servers ignore unknown userinfo keys.
+pub const ETGOLD_USERINFO_KEY: &str = "etgold";
+/// Semantic version string of this ETGold build (workspace crate version).
+pub const ETGOLD_CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Maximum accepted byte length of an untrusted semantic version string (`u32.u32.u32`).
+pub const MAX_SEMVER_LEN: usize = 32;
+/// Maximum accepted byte length of an untrusted `etgold` userinfo value (`<semver> <hex>`).
+pub const MAX_ETGOLD_USERINFO_LEN: usize = 48;
+
+/// Bitflags advertised by ETGold clients in the `etgold` userinfo key (`<semver> <hex>`).
+///
+/// Unknown higher bits are preserved on parse ([`Self::from_bits_retain`]) so older servers
+/// remain forward-compatible with newer clients.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct EtGoldCapabilities(u32);
+
+impl EtGoldCapabilities {
+    /// `.etgfx` enhanced visual asset pack support.
+    pub const ETGFX: Self = Self(1 << 0);
+    /// `ProtocolProfile::EtGoldNative` extended wire profile (128 clients, 8192 entities).
+    pub const NATIVE_PROTOCOL: Self = Self(1 << 1);
+    /// ETGold World (`.egw`) large-map format support.
+    pub const ETGOLD_WORLD: Self = Self(1 << 2);
+    /// Territory capture / adjacency lattice HUD support.
+    pub const TERRITORY_HUD: Self = Self(1 << 3);
+
+    /// Mask of all capability bits defined in this release.
+    pub const KNOWN_MASK: Self = Self(
+        Self::ETGFX.0 | Self::NATIVE_PROTOCOL.0 | Self::ETGOLD_WORLD.0 | Self::TERRITORY_HUD.0,
+    );
+
+    /// Capabilities implemented and advertised by this client build.
+    pub const CLIENT_CAPABILITIES: Self = Self::ETGFX;
+
+    /// Empty capability set (`0`).
+    #[must_use]
+    pub const fn empty() -> Self {
+        Self(0)
+    }
+
+    /// Raw capability bitmask.
+    #[must_use]
+    pub const fn bits(self) -> u32 {
+        self.0
+    }
+
+    /// Wraps `bits`, preserving any unknown future capability bits.
+    #[must_use]
+    pub const fn from_bits_retain(bits: u32) -> Self {
+        Self(bits)
+    }
+
+    /// Wraps `bits`, dropping any bits not in [`Self::KNOWN_MASK`].
+    #[must_use]
+    pub const fn from_bits_truncate(bits: u32) -> Self {
+        Self(bits & Self::KNOWN_MASK.0)
+    }
+
+    /// Returns `true` when no capability bits are set.
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// Returns `true` when every bit set in `other` is also set in `self`.
+    #[must_use]
+    pub const fn contains(self, other: Self) -> bool {
+        (self.0 & other.0) == other.0
+    }
+
+    /// Returns `true` when `self` and `other` share at least one set bit.
+    #[must_use]
+    pub const fn intersects(self, other: Self) -> bool {
+        (self.0 & other.0) != 0
+    }
+
+    /// Bitwise union (`self | other`).
+    #[must_use]
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    /// Bitwise intersection (`self & other`).
+    #[must_use]
+    pub const fn intersection(self, other: Self) -> Self {
+        Self(self.0 & other.0)
+    }
+}
+
+impl BitOr for EtGoldCapabilities {
+    type Output = Self;
+
+    fn bitor(self, rhs: Self) -> Self::Output {
+        self.union(rhs)
+    }
+}
+
+impl BitOrAssign for EtGoldCapabilities {
+    fn bitor_assign(&mut self, rhs: Self) {
+        self.0 |= rhs.0;
+    }
+}
+
+impl BitAnd for EtGoldCapabilities {
+    type Output = Self;
+
+    fn bitand(self, rhs: Self) -> Self::Output {
+        self.intersection(rhs)
+    }
+}
+
+impl BitAndAssign for EtGoldCapabilities {
+    fn bitand_assign(&mut self, rhs: Self) {
+        self.0 &= rhs.0;
+    }
+}
+
+impl fmt::LowerHex for EtGoldCapabilities {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::LowerHex::fmt(&self.0, f)
+    }
+}
+
+impl fmt::UpperHex for EtGoldCapabilities {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::UpperHex::fmt(&self.0, f)
+    }
+}
+
+/// Bounded `MAJOR.MINOR.PATCH` semantic version parsed from untrusted network strings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct SemVer {
+    /// Major version component.
+    pub major: u32,
+    /// Minor version component.
+    pub minor: u32,
+    /// Patch version component.
+    pub patch: u32,
+}
+
+impl SemVer {
+    /// Constructs a [`SemVer`] from numeric components.
+    #[must_use]
+    pub const fn new(major: u32, minor: u32, patch: u32) -> Self {
+        Self {
+            major,
+            minor,
+            patch,
+        }
+    }
+
+    /// Parses a strict `MAJOR.MINOR.PATCH` (or `vMAJOR.MINOR.PATCH`) string.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        parse_semver(text)
+    }
+}
+
+impl fmt::Display for SemVer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}.{}", self.major, self.minor, self.patch)
+    }
+}
+
+/// Parses a bounded `MAJOR.MINOR.PATCH` (or `vMAJOR.MINOR.PATCH`) semantic version string.
+///
+/// Rejects empty, overlong (> [`MAX_SEMVER_LEN`]), leading-zero (`01`), pre-release, build
+/// metadata, or non-ASCII-digit components.
+#[must_use]
+pub fn parse_semver(text: &str) -> Option<SemVer> {
+    let text = text.trim();
+    if text.is_empty() || text.len() > MAX_SEMVER_LEN {
+        return None;
+    }
+    let text = text.strip_prefix('v').unwrap_or(text);
+    let mut parts = text.split('.').map(|part| {
+        let canonical = !part.is_empty()
+            && part.bytes().all(|byte| byte.is_ascii_digit())
+            && (part == "0" || !part.starts_with('0'));
+        canonical.then(|| part.parse::<u32>().ok()).flatten()
+    });
+    let version = SemVer {
+        major: parts.next()??,
+        minor: parts.next()??,
+        patch: parts.next()??,
+    };
+    parts.next().is_none().then_some(version)
+}
+
+/// Parsed semantic version of this running ETGold build ([`ETGOLD_CLIENT_VERSION`]).
+#[must_use]
+pub fn current_client_semver() -> Option<SemVer> {
+    parse_semver(ETGOLD_CLIENT_VERSION)
+}
+
+/// Returns `true` when both `client_ver` and `min_ver` parse as [`SemVer`] and
+/// `client_ver >= min_ver`.
+#[must_use]
+pub fn is_client_compatible(client_ver: &str, min_ver: &str) -> bool {
+    matches!(
+        (parse_semver(client_ver), parse_semver(min_ver)),
+        (Some(client), Some(min)) if client >= min
+    )
+}
+
+/// Returns `true` when `client_ver` meets an optional `etgold_min` requirement (`None` means no
+/// minimum version constraint).
+#[must_use]
+pub const fn satisfies_etgold_min(client_ver: SemVer, etgold_min: Option<SemVer>) -> bool {
+    match etgold_min {
+        Some(min) => {
+            client_ver.major > min.major
+                || (client_ver.major == min.major
+                    && (client_ver.minor > min.minor
+                        || (client_ver.minor == min.minor && client_ver.patch >= min.patch)))
+        }
+        None => true,
+    }
+}
+
+/// Parsed value of the client `etgold` userinfo key (`<semver> <capability-hex>`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct EtGoldUserInfo {
+    /// Client semantic version.
+    pub version: SemVer,
+    /// Client advertised capability bitflags.
+    pub capabilities: EtGoldCapabilities,
+}
+
+impl EtGoldUserInfo {
+    /// Formats this capability handshake payload as `"<semver> <lowercase-hex>"`.
+    #[must_use]
+    pub fn to_userinfo_value(self) -> String {
+        format!("{} {:x}", self.version, self.capabilities)
+    }
+}
+
+/// Formats an `etgold` userinfo value as compact `"<semver> <lowercase-hex>"` (no `0x` prefix).
+#[must_use]
+pub fn format_etgold_userinfo(version: &str, capabilities: EtGoldCapabilities) -> String {
+    format!("{version} {capabilities:x}")
+}
+
+/// Compact `etgold` userinfo value for this client build (`"<CARGO_PKG_VERSION> <hex>"`).
+#[must_use]
+pub fn client_etgold_userinfo() -> String {
+    format_etgold_userinfo(
+        ETGOLD_CLIENT_VERSION,
+        EtGoldCapabilities::CLIENT_CAPABILITIES,
+    )
+}
+
+/// Parses an untrusted `etgold` userinfo value (`"<semver> <capability-hex>"`).
+///
+/// Enforces a length cap ([`MAX_ETGOLD_USERINFO_LEN`]), requires exactly two whitespace-separated
+/// tokens, parses the first as [`SemVer`], and parses the second as 1..=8 ASCII hex digits
+/// without a `0x` prefix.
+#[must_use]
+pub fn parse_etgold_userinfo(value: &str) -> Option<EtGoldUserInfo> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_ETGOLD_USERINFO_LEN {
+        return None;
+    }
+    let mut tokens = trimmed.split_ascii_whitespace();
+    let ver_str = tokens.next()?;
+    let hex_str = tokens.next()?;
+    if tokens.next().is_some() {
+        return None;
+    }
+    let version = parse_semver(ver_str)?;
+    if hex_str.is_empty()
+        || hex_str.len() > 8
+        || !hex_str.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return None;
+    }
+    let bits = u32::from_str_radix(hex_str, 16).ok()?;
+    Some(EtGoldUserInfo {
+        version,
+        capabilities: EtGoldCapabilities::from_bits_retain(bits),
+    })
+}
+
+/// Extracts and parses the [`ETGOLD_USERINFO_KEY`] (`etgold`) key from a client userinfo
+/// [`InfoString`].
+#[must_use]
+pub fn parse_userinfo_etgold(info: &InfoString) -> Option<EtGoldUserInfo> {
+    info.get(ETGOLD_USERINFO_KEY)
+        .and_then(parse_etgold_userinfo)
+}
 
 /// Client flag bits in `cg_uinfo` (`CGF_*`, `bg_public.h`).
 pub const CGF_AUTORELOAD: i32 = 0x01;
@@ -178,21 +476,29 @@ pub fn client_uinfo(cvars: &CvarRegistry) -> String {
     )
 }
 
-/// Registers `etVersion` and `cg_uinfo` (`USERINFO | ROM`) and refreshes `cg_uinfo` from the
-/// current cvars. Returns `true` when `cg_uinfo` changed (a `userinfo` update is due).
+/// Registers `etVersion`, `etgold`, and `cg_uinfo` (`USERINFO | ROM`) and refreshes `cg_uinfo`
+/// from the current cvars. Returns `true` when a generated userinfo cvar changed (a `userinfo`
+/// update is due).
 pub fn sync_userinfo_cvars(cvars: &mut CvarRegistry) -> bool {
     let rom_info = CvarFlags::USERINFO | CvarFlags::ROM;
     if !cvars.contains("etVersion") {
         let _ = cvars.register("etVersion", ET_VERSION, rom_info);
     }
+    let etgold = client_etgold_userinfo();
+    let mut changed = false;
+    if !cvars.contains(ETGOLD_USERINFO_KEY) {
+        let _ = cvars.register(ETGOLD_USERINFO_KEY, &etgold, rom_info);
+    } else if cvars.get_str(ETGOLD_USERINFO_KEY) != Some(etgold.as_str()) {
+        changed |= cvars.force_set(ETGOLD_USERINFO_KEY, &etgold).is_ok();
+    }
     if !cvars.contains("cg_uinfo") {
         let _ = cvars.register("cg_uinfo", "0", rom_info);
     }
     let uinfo = client_uinfo(cvars);
-    if cvars.get_str("cg_uinfo") == Some(uinfo.as_str()) {
-        return false;
+    if cvars.get_str("cg_uinfo") != Some(uinfo.as_str()) {
+        changed |= cvars.force_set("cg_uinfo", &uinfo).is_ok();
     }
-    cvars.force_set("cg_uinfo", &uinfo).is_ok()
+    changed
 }
 
 #[cfg(test)]
@@ -315,6 +621,139 @@ mod tests {
 
         let ua = UserAgent::parse(cvars.get_str("etVersion").unwrap());
         assert_eq!(ua.compatible & UA_COMPAT_AUTH, UA_COMPAT_AUTH);
+        assert_eq!(cvars.get_str("etVersion"), Some(ET_VERSION));
         assert!(cvars.userinfo_string().get("etVersion").is_some());
+
+        // `etgold` capability handshake cvar is registered USERINFO | ROM alongside `etVersion`.
+        let etgold_flags = cvars.get(ETGOLD_USERINFO_KEY).unwrap().flags();
+        assert!(etgold_flags.contains(CvarFlags::USERINFO | CvarFlags::ROM));
+        assert!(cvars.set(ETGOLD_USERINFO_KEY, "9.9.9 ff").is_err());
+        let userinfo = cvars.userinfo_string();
+        assert_eq!(
+            userinfo.get(ETGOLD_USERINFO_KEY),
+            Some(client_etgold_userinfo().as_str())
+        );
+        let parsed = parse_userinfo_etgold(&userinfo).expect("valid etgold userinfo");
+        assert_eq!(parsed.version, current_client_semver().unwrap());
+        assert_eq!(parsed.capabilities, EtGoldCapabilities::CLIENT_CAPABILITIES);
+    }
+
+    #[test]
+    fn etgold_capabilities_bitflags_and_unknown_bit_retention() {
+        let mut caps = EtGoldCapabilities::empty();
+        assert!(caps.is_empty());
+        caps |= EtGoldCapabilities::ETGFX | EtGoldCapabilities::NATIVE_PROTOCOL;
+        assert!(caps.contains(EtGoldCapabilities::ETGFX));
+        assert!(caps.contains(EtGoldCapabilities::NATIVE_PROTOCOL));
+        assert!(!caps.contains(EtGoldCapabilities::ETGOLD_WORLD));
+        assert!(caps.intersects(EtGoldCapabilities::ETGFX | EtGoldCapabilities::TERRITORY_HUD));
+        assert_eq!(caps.bits(), 0x3);
+        assert_eq!(format!("{caps:x}"), "3");
+
+        caps &= EtGoldCapabilities::NATIVE_PROTOCOL;
+        assert_eq!(caps, EtGoldCapabilities::NATIVE_PROTOCOL);
+
+        let all = EtGoldCapabilities::ETGFX
+            | EtGoldCapabilities::NATIVE_PROTOCOL
+            | EtGoldCapabilities::ETGOLD_WORLD
+            | EtGoldCapabilities::TERRITORY_HUD;
+        assert_eq!(all, EtGoldCapabilities::KNOWN_MASK);
+        assert_eq!(all.bits(), 0x0f);
+
+        // Future capability bits survive `from_bits_retain` and are masked by `from_bits_truncate`.
+        let future = EtGoldCapabilities::from_bits_retain(0x0080_0005);
+        assert!(future.contains(EtGoldCapabilities::ETGFX | EtGoldCapabilities::ETGOLD_WORLD));
+        assert_eq!(future.bits(), 0x0080_0005);
+        assert_eq!(
+            EtGoldCapabilities::from_bits_truncate(0x0080_0005),
+            EtGoldCapabilities::ETGFX | EtGoldCapabilities::ETGOLD_WORLD
+        );
+    }
+
+    #[test]
+    fn etgold_userinfo_formatting_budget_and_parsing() {
+        let value = client_etgold_userinfo();
+        // Compact `<semver> <lowercase-hex>` leaves ample room inside 1024-byte MAX_INFO_STRING.
+        let wire_pair_len = 1 + ETGOLD_USERINFO_KEY.len() + 1 + value.len();
+        assert!(
+            wire_pair_len <= 32,
+            "etgold userinfo pair should stay compact, got {wire_pair_len} bytes: {value:?}"
+        );
+        assert!(!value.contains("0x"));
+
+        let all = EtGoldCapabilities::KNOWN_MASK;
+        let formatted = format_etgold_userinfo("1.2.3", all);
+        assert_eq!(formatted, "1.2.3 f");
+        let parsed = parse_etgold_userinfo(&formatted).unwrap();
+        assert_eq!(parsed.version, SemVer::new(1, 2, 3));
+        assert_eq!(parsed.capabilities, all);
+        assert_eq!(parsed.to_userinfo_value(), "1.2.3 f");
+
+        // Uppercase hex and unknown future bits parse cleanly without panicking.
+        let future = parse_etgold_userinfo("2.10.4 1A0F").unwrap();
+        assert_eq!(future.version, SemVer::new(2, 10, 4));
+        assert_eq!(future.capabilities.bits(), 0x1a0f);
+
+        // Untrusted / malformed payloads degrade to None.
+        let overlong = format!("1.0.0 {}", "f".repeat(MAX_ETGOLD_USERINFO_LEN));
+        for bad in [
+            "",
+            "0.1.5",
+            "0.1.5 1 extra",
+            "0.1.5 0x1",
+            "0.1.5 -1",
+            "0.1.5 +1",
+            "0.1.5 123456789",
+            "0.1.5 zzz",
+            "0.1 1",
+            "01.0.0 1",
+            "0.1.5-rc1 1",
+            overlong.as_str(),
+        ] {
+            assert_eq!(parse_etgold_userinfo(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn semver_parsing_and_compatibility_comparison() {
+        assert_eq!(parse_semver("0.1.5"), Some(SemVer::new(0, 1, 5)));
+        assert_eq!(parse_semver(" v1.20.300 "), Some(SemVer::new(1, 20, 300)));
+        assert_eq!(SemVer::new(0, 1, 5).to_string(), "0.1.5");
+
+        assert!(is_client_compatible("0.1.5", "0.1.5"));
+        assert!(is_client_compatible("0.1.6", "0.1.5"));
+        assert!(is_client_compatible("0.2.0", "0.1.9"));
+        assert!(is_client_compatible("1.0.0", "0.99.99"));
+        assert!(!is_client_compatible("0.1.5", "0.1.6"));
+        assert!(!is_client_compatible("0.1.5", "0.2.0"));
+        assert!(!is_client_compatible("0.1.5", "1.0.0"));
+        assert!(!is_client_compatible("0.1.5", "garbage"));
+        assert!(!is_client_compatible("garbage", "0.1.5"));
+
+        let cur = SemVer::new(0, 1, 5);
+        assert!(satisfies_etgold_min(cur, None));
+        assert!(satisfies_etgold_min(cur, Some(SemVer::new(0, 1, 5))));
+        assert!(satisfies_etgold_min(cur, Some(SemVer::new(0, 1, 0))));
+        assert!(!satisfies_etgold_min(cur, Some(SemVer::new(0, 1, 6))));
+        assert!(!satisfies_etgold_min(cur, Some(SemVer::new(0, 2, 0))));
+
+        let huge = format!("{}.0.0", "9".repeat(MAX_SEMVER_LEN));
+        for bad in [
+            "",
+            "0",
+            "0.1",
+            "0.1.2.3",
+            "01.2.3",
+            "0.01.3",
+            "0.1.03",
+            "0.1.5-rc1",
+            "0.1.5+build",
+            "-1.0.0",
+            "+1.0.0",
+            "a.b.c",
+            huge.as_str(),
+        ] {
+            assert_eq!(parse_semver(bad), None, "{bad:?}");
+        }
     }
 }

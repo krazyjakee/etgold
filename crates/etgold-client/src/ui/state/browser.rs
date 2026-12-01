@@ -1,5 +1,9 @@
 //! Server browser and download overlay view-models.
 
+use etgold_net::{
+    EtGoldServerMode, SemVer, current_client_semver, parse_etgold_server_info, satisfies_etgold_min,
+};
+
 use super::*;
 
 /// Mod compatibility classification for a discovered server.
@@ -84,6 +88,10 @@ pub struct ServerEntry {
     pub needs_password: bool,
     /// Computed compatibility classification.
     pub compatibility: ModCompatibility,
+    /// ETGold server operating mode (`etgold_mode`: `classic` | `native`), if advertised.
+    pub etgold_mode: Option<EtGoldServerMode>,
+    /// Minimum ETGold client version (`etgold_min`) required by the server, if advertised.
+    pub etgold_min: Option<SemVer>,
 }
 
 impl ServerEntry {
@@ -125,6 +133,7 @@ impl ServerEntry {
         }
 
         let compatibility = ModCompatibility::classify(&fs_game);
+        let (parsed_mode, parsed_min) = parse_etgold_server_info(&status.info);
         Self {
             address: status.address,
             hostname,
@@ -137,11 +146,14 @@ impl ServerEntry {
             pure,
             needs_password,
             compatibility,
+            etgold_mode: status.etgold_mode.or(parsed_mode),
+            etgold_min: status.etgold_min.or(parsed_min),
         }
     }
 
     /// Builds a [`ServerEntry`] from a browser `infoResponse` (`hostname`, `mapname`, `clients`,
-    /// `humans`, `sv_maxclients`, `game`/`gamename`, `needpass`, `pure`).
+    /// `humans`, `sv_maxclients`, `game`/`gamename`, `needpass`, `pure`, `etgold_mode`,
+    /// `etgold_min`).
     #[must_use]
     pub fn from_info(address: SocketAddr, info: &InfoString, ping_ms: u32) -> Self {
         let num = |key: &str| info.get(key).and_then(|v| v.trim().parse::<u32>().ok());
@@ -158,6 +170,7 @@ impl ServerEntry {
         let clients = num("clients").unwrap_or(0);
         let humans = num("humans").unwrap_or(clients).min(clients);
         let compatibility = ModCompatibility::classify(&fs_game);
+        let (etgold_mode, etgold_min) = parse_etgold_server_info(info);
         Self {
             address,
             hostname: info
@@ -174,6 +187,8 @@ impl ServerEntry {
             pure: flag("pure"),
             needs_password: flag("needpass") || flag("g_needpass"),
             compatibility,
+            etgold_mode,
+            etgold_min,
         }
     }
 
@@ -181,6 +196,19 @@ impl ServerEntry {
     #[must_use]
     pub const fn total_players(&self) -> u32 {
         self.human_players + self.bot_players
+    }
+
+    /// Returns `true` when `client_ver` satisfies this server's `etgold_min` requirement
+    /// (always `true` for stock servers without `etgold_min`).
+    #[must_use]
+    pub const fn is_version_compatible(&self, client_ver: SemVer) -> bool {
+        satisfies_etgold_min(client_ver, self.etgold_min)
+    }
+
+    /// Returns `true` when the running ETGold client satisfies this server's `etgold_min`.
+    #[must_use]
+    pub fn is_supported_by_running_client(&self) -> bool {
+        current_client_semver().is_none_or(|ver| self.is_version_compatible(ver))
     }
 }
 
@@ -272,14 +300,28 @@ impl ServerBrowserState {
         }
     }
 
-    /// Returns references to servers passing all active filters, ordered by the active sort rule.
+    /// Returns references to servers passing all active filters (including the running client's
+    /// `etgold_min` compatibility check), ordered by the active sort rule.
     #[must_use]
     pub fn filtered_and_sorted(&self) -> Vec<&ServerEntry> {
+        self.filtered_and_sorted_for_version(current_client_semver())
+    }
+
+    /// Returns references to servers passing all active filters for `client_ver` (hiding any
+    /// server whose `etgold_min` is strictly newer than `client_ver`), ordered by the active sort
+    /// rule.
+    #[must_use]
+    pub fn filtered_and_sorted_for_version(&self, client_ver: Option<SemVer>) -> Vec<&ServerEntry> {
         let needle = self.search_text.trim().to_ascii_lowercase();
         let mut list: Vec<&ServerEntry> = self
             .servers
             .iter()
             .filter(|srv| {
+                if let Some(ver) = client_ver
+                    && !srv.is_version_compatible(ver)
+                {
+                    return false;
+                }
                 if self.filter_compatible_only && !srv.compatibility.is_compatible() {
                     return false;
                 }

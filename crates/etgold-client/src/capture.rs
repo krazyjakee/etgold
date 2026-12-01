@@ -216,6 +216,8 @@ fn populate_sample_browser(browser: &mut ServerBrowserState) {
             pure: true,
             needs_password: false,
             compatibility: ModCompatibility::classify(fs_game),
+            etgold_mode: None,
+            etgold_min: None,
         });
     }
     browser.selected = browser.servers.first().map(|s| s.address);

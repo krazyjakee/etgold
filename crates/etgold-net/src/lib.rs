@@ -81,13 +81,15 @@ pub use netchan::{
 };
 pub use netsim::PacketSimulator;
 pub use oob::{
-    CONNECT_HUFFMAN_OFFSET, ChallengeResponse, OOB_HEADER, OobPacket, PROTOCOL_MISMATCH_ERROR_LONG,
-    ServerInfo, ServerListKind, ServerListResponse, ServerPrint, ServerStatus, StatusPlayer,
-    build_connect_packet, build_get_blocked_servers, build_getchallenge, build_getinfo,
-    build_getservers_84, build_getservers_ext_query, build_getservers_query, build_getstatus,
-    build_oob_print, build_rcon, is_oob_packet, parse_challenge_response, parse_connect_packet,
-    parse_connect_response, parse_disconnect, parse_getservers_response, parse_info_response,
-    parse_oob_packet, parse_server_list, parse_status_response,
+    CONNECT_HUFFMAN_OFFSET, ChallengeResponse, ETGOLD_MIN_KEY, ETGOLD_MODE_KEY, EtGoldServerMode,
+    OOB_HEADER, OobPacket, PROTOCOL_MISMATCH_ERROR_LONG, ServerInfo, ServerListKind,
+    ServerListResponse, ServerPrint, ServerStatus, StatusPlayer, build_connect_packet,
+    build_get_blocked_servers, build_getchallenge, build_getinfo, build_getservers_84,
+    build_getservers_ext_query, build_getservers_query, build_getstatus, build_info_response,
+    build_oob_print, build_rcon, build_status_response, is_oob_packet, parse_challenge_response,
+    parse_connect_packet, parse_connect_response, parse_disconnect, parse_etgold_server_info,
+    parse_getservers_response, parse_info_response, parse_oob_packet, parse_server_list,
+    parse_status_response, set_etgold_server_info,
 };
 pub use pacing::{
     DEFAULT_MAX_PACKETS, MAX_MAX_PACKETS, MAX_USERCMDS_PER_FRAME, MIN_MAX_PACKETS, NewUserCmd,
@@ -114,8 +116,12 @@ pub use snapshot::{
     write_snapshot,
 };
 pub use systeminfo::{
-    CS_SVCVAR, CS_SYSTEMINFO, ET_VERSION, SystemInfoChange, apply_system_info, client_uinfo,
-    invalid_game_dir, sync_userinfo_cvars,
+    CS_SVCVAR, CS_SYSTEMINFO, ET_VERSION, ETGOLD_CLIENT_VERSION, ETGOLD_USERINFO_KEY,
+    EtGoldCapabilities, EtGoldUserInfo, MAX_ETGOLD_USERINFO_LEN, MAX_SEMVER_LEN, SemVer,
+    SystemInfoChange, apply_system_info, client_etgold_userinfo, client_uinfo,
+    current_client_semver, format_etgold_userinfo, invalid_game_dir, is_client_compatible,
+    parse_etgold_userinfo, parse_semver, parse_userinfo_etgold, satisfies_etgold_min,
+    sync_userinfo_cvars,
 };
 pub use transport::{
     DEFAULT_RECV_BUFFER_SIZE, DEFAULT_SEND_BUFFER_SIZE, UdpTransport, UdpTransportConfig,

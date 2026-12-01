@@ -176,6 +176,14 @@ pub(super) fn render_preview_pane(
                 .size(11.0)
                 .color(egui_colors::ET_TEXT_BUTTON),
             );
+            if let Some(mode) = srv.etgold_mode {
+                let (_, tooltip) = etgold_server_badge(mode, srv.etgold_min);
+                ui.label(
+                    egui::RichText::new(tooltip)
+                        .size(10.5)
+                        .color(egui_colors::ACCENT_GOLD),
+                );
+            }
             ui.label(
                 egui::RichText::new(srv.address.to_string())
                     .size(10.5)
