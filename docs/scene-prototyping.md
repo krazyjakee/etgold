@@ -184,6 +184,9 @@ to the clipboard.
 - Resolution bounds: `320..=7680` × `240..=4320`.
 - Time bounds: `frozen_ms` and `start_ms` in `0..=86400000` (24 h); `fixed_step_ms` in `1..=1000`;
   `frozen_ms` and `fixed_step_ms` are mutually exclusive; `start_ms` requires `fixed_step_ms`.
+- Synthetic entity bounds (per active shot, top-level + per-shot combined): max `128` total
+  `[[entity]]` entries, `63` `player`s, `64` `model`s, `64` `effect`s (max `32` triggers within
+  any `1000 ms` window), `16` `dlight`s; path/name max `256` bytes (relative VFS paths, no `..`).
 - `fs_homepath`, `fs_basepath`, `fs_game`, `fs_basegame`, and `fs_cdpath` are forbidden in scene
   files (pass isolated paths via CLI flags / `+set`).
 
@@ -264,6 +267,204 @@ which synchronizes Bevy `Time`, `Time<Virtual>`, GPU `GlobalsUniform` (`globals.
   all ETGold spawners use constant `CpuValue::Single` values so it is never drawn.
 - **Night `AutoExposure` in `frozen_ms` mode:** With `dt = 0`, Bevy's histogram auto-exposure holds
   its initial exposure rather than adapting over time; use `fixed_step_ms` to capture adapted frames.
+
+## Synthetic scene entities (`[[entity]]` & `[weather]`)
+
+Place players, held weapons, static/prop models, timed `.etgfx` or built-in combat effects, dynamic
+point lights, and precipitation overrides directly in a `--scene <file.toml>` file — **no `etlded`
+server or `.dm_84` demo needed**. All synthetic records are synthesized in `etgold-cgame` as exact
+Protocol 84 configstrings (`CS_PLAYERS`, `CS_MODELS`, `CS_SKINS`, `CS_CHARACTERS`), `EntityState`s,
+and `CGameRenderEvent` / `CGameShotEvent` / `CGameVfxEvent` / `CGameDecalEvent` / `CGameLightEvent`
+streams and rendered through the exact same `bridge/world`, `render/characters`, `render/weapons`,
+and `vfx/` code paths as live play.
+
+Top-level `[[entity]]` entries appear in every shot; per-shot `[[shot.entity]]` entries append to
+them for that shot only. Top-level `[weather]` sets a default weather override for the scene;
+`[shot.weather]` overrides it for a single shot. All positions and directions are **ET Z-up**.
+Unknown keys are rejected (`deny_unknown_fields`).
+
+### `kind = "player"`
+
+Spawns a third-person skeletal character (`ET_PLAYER` on client slots `1..=63`, keeping slot `0`
+free for the offline camera) with a synthesized `CS_PLAYERS` configstring, accessories, and held
+weapon.
+
+| Key | Required | Default | Valid values / notes |
+|---|---|---|---|
+| `kind` | yes | — | `"player"` |
+| `pos` | yes | — | `[x, y, z]` finite ET Z-up origin |
+| `team` | no | `"allies"` | `"axis"` (`"red"`), `"allies"` (`"allied"`, `"blue"`), `"spectator"` (`"spec"`) |
+| `class` | no | `"soldier"` | `"soldier"`, `"medic"`, `"engineer"` (`"eng"`), `"fieldops"` (`"fops"`, `"lieutenant"`), `"covertops"` (`"cvops"`, `"covops"`) |
+| `weapon` | no | class/team primary | Weapon name (case-insensitive, `-`/`_` interchangeable, optional `wp_` prefix): `mp40`, `thompson`, `luger`, `colt`, `silenced_luger`, `silenced_colt`, `akimbo_luger`, `akimbo_colt`, `akimbo_silenced_luger`, `akimbo_silenced_colt`, `flamethrower`, `panzerfaust`, `mobile_mg42` (`mg42`), `mobile_mg42_set`, `mortar`, `mortar_set`, `kar98` (`k43`), `k43_scoped`, `garand`, `garand_scoped`, `sten`, `fg42`, `fg42_scoped`, `gpg40`, `m7`, `grenade_launcher` (`grenade`), `grenade_pineapple`, `dynamite`, `satchel`, `satchel_det`, `landmine`, `pliers`, `medkit`, `medsyring` (`syringe`), `ammo`, `adrenaline`, `smoke_grenade` (`smoke_bomb`), `smoke_marker`, `binoculars`, `knife`, `none` |
+| `angles` | no | `[0, 0, 0]` | `[pitch, yaw, roll]` degrees in ET Z-up space |
+| `legs` | no | stance idle | Animation clip name, movetype (`idle`, `idlecr`, `walk`, `run`, `back`, `prone`, ...), event alias (`firing`, `reload`, `death`), or numeric index `0..512` |
+| `torso` | no | stance idle | Same resolution rules as `legs` |
+| `firing` | no | `false` | Sets `EF_FIRING`; firearms emit muzzle flash + `flashModel` + muzzle dlight + brass via `CGameShotEvent`; `flamethrower` emits continuous flame stream + dynamic light via `vfx/entity_fx` |
+| `rank` | no | `0` | `0..=10` (selects 3D military rank badge accessory) |
+| `crouch` | no | `false` | Sets `EF_CROUCHING` (mutually exclusive with `prone`) |
+| `prone` | no | `false` | Sets `EF_PRONE` (mutually exclusive with `crouch`) |
+| `dead` | no | `false` | Sets `EF_DEAD` |
+| `name` | no | `"SyntheticN"` | Display name placed in `CS_PLAYERS` (no `\`, `"`, `;`, or control chars) |
+| `character` | no | stock `.char` | Optional custom VFS `.char` path (installed into `CS_CHARACTERS`) |
+
+**Animation fallback:** `legs` and `torso` are resolved against the character's loaded `.char` /
+`wolfanim.cfg` + `animscript` (`etgold-models`). An unknown clip name or out-of-range index logs a
+warning, appends an entry to `manifest.json` `warnings`, and falls back cleanly to the character's
+idle animation without failing the capture.
+
+### `kind = "model"`
+
+Spawns a static/prop model (`ET_GAMEMODEL` with synthesized `CS_MODELS` and optional `CS_SKINS`).
+Missing models degrade gracefully to the red-and-black `ERROR` marker (#27) and record a warning in
+`manifest.json`.
+
+| Key | Required | Default | Valid values / notes |
+|---|---|---|---|
+| `kind` | yes | — | `"model"` |
+| `model` | yes | — | Relative VFS path (`.md3`, `.mdc`, `.mds`, etc., max 256 bytes, no `..`) |
+| `pos` | yes | — | `[x, y, z]` finite ET Z-up origin |
+| `angles` | no | `[0, 0, 0]` | `[pitch, yaw, roll]` degrees |
+| `scale` | no | `1.0` | Uniform scale multiplier (`0.01..=100.0`) |
+| `skin` | no | none | Optional relative VFS `.skin` path (missing skins warn and use default shader) |
+
+### `kind = "effect"`
+
+Fires a loaded `.etgfx` effect block or a built-in W:ET combat effect/event once the scene clock
+reaches `at_ms`. When a loaded `.etgfx` effect matches `etgfx` (case-insensitive) and
+`cg_modEffects 1`, it takes precedence over built-in names. Unknown names log a warning, record
+into `manifest.json` `warnings`, and skip cleanly without failing the scene.
+
+| Key | Required | Default | Valid values / notes |
+|---|---|---|---|
+| `kind` | yes | — | `"effect"` |
+| `etgfx` | yes | — | Loaded `.etgfx` effect block name or built-in name below (alias: `name`) |
+| `pos` | yes | — | `[x, y, z]` finite ET Z-up origin |
+| `at_ms` | no | `0` | Trigger timestamp in ms on `PresentationClock` (`0..=86400000`) |
+| `dir` | no | `[0, 0, 1]` | Non-zero ET Z-up normal / emission direction (normalized automatically) |
+| `scale` | no | `1.0` | Effect power / size multiplier (`0.05..=10.0`) |
+| `radius` | no | effect default | Optional explicit radius in world units (`1.0..=512.0`, used by smoke & explosions) |
+
+**Built-in effect names** (`-` and `_` interchangeable, case-insensitive):
+
+- **Explosions** (fireball + embers + blast scorch decal + combat light): `explosion_grenade`
+  (`grenade`, `explosion`), `explosion_landmine` (`landmine`), `explosion_rocket` (`panzerfaust`,
+  `rocket`), `explosion_satchel` (`satchel`), `explosion_dynamite` (`dynamite`), `explosion_mortar`
+  (`mortar`, `artillery`), `explosion_airstrike` (`airstrike`).
+- **Tactical & ambient smoke:** `smoke_grenade` (`smoke_bomb`, `covert_smoke` — continuous
+  occluding Covert Ops `ActiveSmokePlume`), `smoke_marker_axis` (`smoke_marker` — continuous red
+  airstrike canister), `smoke_marker_allies` (continuous blue canister), `smoke_puff` (`smoke` —
+  non-occluding grey puff).
+- **Impacts, fire & combat FX:** `bullet_impact` (`bullet`, `impact` — BSP surface-traced sparks +
+  bullet hole), `sparks` (`electric_sparks`), `debris` (`rubble`), `flame` (`flame_stream`,
+  `fire`), `blood` (`blood_impact`), `gibs` (`gib`), `water_splash` (`splash`), `brass`
+  (`shell_casing`), `health_pickup`, `ammo_pickup`.
+
+> **Tip for explosions, flame, smoke, and weather:** Combine `[[entity]]` with `[time] fixed_step_ms
+> = 16` + `seed = 7` and enough `[settle] frames` so particles and continuous plumes advance
+> deterministically past `at_ms` before capture.
+
+### `kind = "dlight"`
+
+Injects a persistent dynamic point light through the live `CGameRenderEvent::ScriptedLight` path
+(up to `16` per shot, matching `MAX_SCRIPTED_DLIGHTS`).
+
+| Key | Required | Default | Valid values / notes |
+|---|---|---|---|
+| `kind` | yes | — | `"dlight"` |
+| `pos` | yes | — | `[x, y, z]` finite ET Z-up origin |
+| `color` | yes | — | `[r, g, b]` linear RGB (finite, clamped to `0.0..=1.0`) |
+| `radius` | yes | — | Cutoff radius in Quake units (`1.0..=4096.0`) |
+| `intensity` | no | `1.0` | Brightness multiplier (`0.01..=20.0`) |
+
+### `[weather]`
+
+Overrides the loaded map's BSP `atmosphere` and `.etgfx` atmosphere for the whole scene (`[weather]`)
+or a single shot (`[shot.weather]`).
+
+| Key | Required | Default | Valid values / notes |
+|---|---|---|---|
+| `kind` | yes | — | `"rain"`, `"snow"`, or `"none"` (`"off"`, `"clear"`) |
+| `intensity` | no | `1.0` (`0.0` for `none`) | Precipitation density multiplier (`0.0..=2.0`) |
+
+### Worked example (combat vignette without a server)
+
+```toml
+map = "oasis"
+preset = "etgold"
+width = 1280
+height = 720
+cvars = { cg_draw2D = 0, cg_drawGun = 0, s_volume = 0 }
+
+[settle]
+frames = 30
+
+[time]
+fixed_step_ms = 16
+start_ms = 0
+seed = 7
+
+[weather]
+kind = "rain"
+intensity = 0.8
+
+[[entity]]
+kind = "player"
+team = "axis"
+class = "soldier"
+weapon = "flamethrower"
+pos = [1250, -520, 384]
+angles = [0, 180, 0]
+legs = "idle"
+torso = "firing"
+firing = true
+rank = 4
+
+[[entity]]
+kind = "player"
+team = "allies"
+class = "medic"
+weapon = "thompson"
+pos = [1150, -500, 384]
+angles = [0, 0, 0]
+legs = "idlecr"
+crouch = true
+firing = true
+
+[[entity]]
+kind = "model"
+model = "models/mapobjects/tanks_sd/jagdpanther.md3"
+pos = [1320, -480, 384]
+angles = [0, 90, 0]
+scale = 1.0
+
+[[entity]]
+kind = "effect"
+etgfx = "explosion_grenade"
+pos = [1210, -540, 390]
+at_ms = 240
+
+[[entity]]
+kind = "effect"
+etgfx = "smoke_grenade"
+pos = [1180, -450, 384]
+at_ms = 0
+
+[[entity]]
+kind = "dlight"
+pos = [1210, -540, 420]
+color = [1.0, 0.6, 0.2]
+radius = 320
+
+[[shot]]
+name = "courtyard_combat"
+pos = [1040, -640, 450]
+look = [1210, -510, 410]
+fov = 90
+
+  [shot.variants]
+  off = { r_expSoftParticles = 0 }
+  on  = { r_expSoftParticles = 1 }
+```
 
 ## Comparing renders: `ab_diff`
 
@@ -385,31 +586,5 @@ updated.**
 
 | Issue | Feature | What it changes for you |
 |---|---|---|
-| [#43](https://github.com/krazyjakee/etgold/issues/43) | Synthetic scene entities (players, models, `.etgfx` effects, dlights, weather) | Gameplay visuals without `etlded`. |
 | [#44](https://github.com/krazyjakee/etgold/issues/44) | `--watch` session + stdin/socket control channel (JSON replies) | About a second per edit and render cycle, scriptable by agents. |
 | [#46](https://github.com/krazyjakee/etgold/issues/46) | `scripts/scene.sh` wrapper; `visual_ab`/gallery migrated to `scenes/*.toml` | One correct entry point (homepath, binary, xvfb, sheets). |
-
-Planned scene file extensions (base `--scene` format from #41 and `[time]` from #42 are live above;
-`[[entity]]` remains planned):
-
-```toml
-map = "oasis"
-preset = "etgold"
-cvars = { cg_draw2D = 0, cg_drawGun = 0, s_volume = 0 }
-time = { frozen_ms = 12000, seed = 7 }
-
-[[shot]]
-name = "wall_sun"
-pos  = [1234, -560, 420]                          # ET Z-up
-look = [1300, -500, 400]
-variants = { off = { r_expSoftParticles = 0 }, on = { r_expSoftParticles = 1 } }
-
-[[entity]]                                        # #43
-kind = "player"
-team = "allies"
-class = "soldier"
-weapon = "flamethrower"
-pos = [1200, -540, 380]
-angles = [0, 135, 0]
-firing = true
-```

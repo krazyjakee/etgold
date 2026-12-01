@@ -11,7 +11,9 @@ use etgold_net::EntityState;
 use tracing::{debug, warn};
 
 use super::configstrings::cs_model_ref;
-use super::{ET_ALARMBOX, ET_CONSTRUCTIBLE_MARKER, ET_EXPLOSIVE, ET_MOVER, SOLID_BMODEL};
+use super::{
+    ET_ALARMBOX, ET_CONSTRUCTIBLE_MARKER, ET_EXPLOSIVE, ET_GAMEMODEL, ET_MOVER, SOLID_BMODEL,
+};
 use crate::bridge::ClientGameSession;
 use crate::render::flares::FlareMaterials;
 use crate::render::models::{
@@ -682,8 +684,9 @@ pub fn resolve_entity_render_model<'a>(
     }
     let bmodel = state.is_some_and(|s| s.solid == SOLID_BMODEL);
     if !bmodel
-        && let Some(path) = model_path.filter(|p| is_renderable_model_path(p))
-        && external_available(path)
+        && let Some(path) =
+            model_path.filter(|p| e_type == ET_GAMEMODEL || is_renderable_model_path(p))
+        && (e_type == ET_GAMEMODEL || external_available(path))
     {
         return EntityRenderModel::External(path);
     }

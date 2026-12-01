@@ -337,7 +337,7 @@ pub fn is_offline_map_explorer(
         return false;
     }
     let connected = session.is_some_and(ClientGameSession::is_connected);
-    let live_replay = frame.is_some_and(|f| f.active);
+    let live_replay = frame.is_some_and(|f| f.active && !f.synthetic);
     !connected && !live_replay
 }
 

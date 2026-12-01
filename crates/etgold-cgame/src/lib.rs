@@ -17,6 +17,7 @@ pub mod multiview;
 pub mod objectives;
 pub mod predict;
 pub mod profile;
+pub mod scene_entities;
 pub mod scene_plan;
 pub mod shoutcast;
 pub mod skill_rating;
@@ -86,6 +87,20 @@ pub use predict::{
     player_state_to_pmove, pmove_input_to_usercmd, usercmd_to_pmove_input,
 };
 pub use profile::{GameProfile, event_profile, normalize_snapshot};
+pub use scene_entities::{
+    BuiltinSceneEffect, MAX_DLIGHT_INTENSITY, MAX_DLIGHT_RADIUS, MAX_EFFECT_RADIUS,
+    MAX_EFFECT_SCALE, MAX_ENTITY_PATH_LEN, MAX_MODEL_SCALE, MAX_SCENE_DLIGHTS, MAX_SCENE_EFFECTS,
+    MAX_SCENE_EFFECTS_PER_SEC, MAX_SCENE_ENTITIES, MAX_SCENE_MODELS, MAX_SCENE_PLAYERS,
+    MAX_WEATHER_INTENSITY, MIN_DLIGHT_INTENSITY, MIN_DLIGHT_RADIUS, MIN_EFFECT_RADIUS,
+    MIN_EFFECT_SCALE, MIN_MODEL_SCALE, SYNTHETIC_DLIGHT_BASE_ENTITY, SYNTHETIC_EFFECT_BASE_ENTITY,
+    SYNTHETIC_MODEL_BASE_ENTITY, SYNTHETIC_PLAYER_BASE_ENTITY, SceneAnimRef, SceneDlightEntity,
+    SceneEffectEntity, SceneEntity, SceneModelEntity, ScenePlayerEntity, SceneWeather,
+    SceneWeatherKind, SyntheticModelRecord, SyntheticPlayerRecord, SyntheticSceneBundle,
+    SyntheticTimedEffect, build_continuous_effect_entity, build_synthetic_fire_shot,
+    build_synthetic_scene, default_weapon_for, emit_builtin_scene_effect, parse_scene_class,
+    parse_scene_team, parse_scene_weapon, resolve_character_anim, resolve_character_anim_tables,
+    stock_character_path,
+};
 pub use scene_plan::{
     MAX_FIXED_STEP_MS, MAX_SCENE_TIME_MS, MIN_FIXED_STEP_MS, SCENE_SHOT_LOOK_DISTANCE,
     SceneCvarValue, SceneManifest, SceneManifestEntry, ScenePlan, ScenePlanError, ScenePreset,

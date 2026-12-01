@@ -634,7 +634,10 @@ impl OfflinePreviewParams<'_, '_> {
                 .demo
                 .as_deref()
                 .is_some_and(crate::demo_play::DemoPlayback::active)
-            || self.live_frame.as_deref().is_some_and(|f| f.active)
+            || self
+                .live_frame
+                .as_deref()
+                .is_some_and(|f| f.active && !f.synthetic)
     }
 
     fn should_spawn(&self) -> bool {

@@ -27,6 +27,7 @@ use crate::ui::{
 use super::LaunchArgs;
 
 mod scene;
+mod synthetic;
 pub(crate) use scene::SceneLaunchConfig;
 
 /// Internal state machine for `--screenshot <path>` automated frame capture.
@@ -97,6 +98,7 @@ pub(super) fn configure(app: &mut App) {
         app.insert_resource(scene::SceneRunnerState::new(scene_cfg));
     }
     app.init_resource::<ScreenshotCaptureState>();
+    app.init_resource::<synthetic::SyntheticSceneState>();
     app.add_systems(
         Update,
         (
@@ -110,17 +112,30 @@ pub(super) fn configure(app: &mut App) {
             scene::scene_batch_system
                 .after(apply_screenshot_screen_system)
                 .after(suppress_world_screenshot_ui_system),
+            synthetic::sync_scene_weather_system
+                .after(scene::scene_batch_system)
+                .before(crate::vfx::weather::update_atmosphere_system),
             benchmark_frames_system,
             apply_options_tab_system,
         ),
     );
     app.add_systems(
         PostUpdate,
-        apply_launch_camera_system
-            .after(crate::bridge::world::sync_live_camera_system)
-            .after(crate::bridge::offline::offline_pmove_system)
-            .before(render::fog::update_underwater_system)
-            .before(TransformSystems::Propagate),
+        (
+            synthetic::inject_synthetic_scene_system
+                .after(crate::bridge::net_loop::net_frame_system)
+                .before(crate::render::weapons::record_fire_hands_system)
+                .before(crate::bridge::net_loop::route_cgame_output_system)
+                .before(crate::vfx::fragments::spawn_lost_hats_system)
+                .before(crate::vfx::fragments::spawn_player_gibs_system)
+                .before(crate::bridge::world::sync_live_entities_system)
+                .before(crate::vfx::seed_deterministic_hanabi_effects_system),
+            apply_launch_camera_system
+                .after(crate::bridge::world::sync_live_camera_system)
+                .after(crate::bridge::offline::offline_pmove_system)
+                .before(render::fog::update_underwater_system)
+                .before(TransformSystems::Propagate),
+        ),
     );
 
     let pipelines_idle = PipelinesIdle::default();

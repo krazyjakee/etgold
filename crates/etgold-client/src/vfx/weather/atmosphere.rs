@@ -204,22 +204,59 @@ pub fn register_weather_cvars_system(cvars: Option<ResMut<crate::ui::CvarStore>>
     }
 }
 
+/// Explicit scene-level weather override (`[weather]` in `--scene` files, #43).
+///
+/// When [`Self::override_weather`] is `Some((kind, intensity))`, [`update_atmosphere_system`]
+/// forces [`WeatherConfig`] to the requested precipitation kind and intensity multiplier
+/// (`0.0..=2.0`), overriding both BSP worldspawn `atmosphere` and `.etgfx` atmosphere blocks.
+#[derive(Resource, Debug, Clone, Copy, PartialEq, Default)]
+pub struct SceneWeatherOverride {
+    /// Active `(kind, intensity)` override, or `None` to use the map's normal atmosphere.
+    pub override_weather: Option<(WeatherKind, f32)>,
+}
+
 /// `Update`: parses the loaded map's atmosphere (or a server pk3's `.etgfx` `atmosphere`
 /// override, #33), runs the gust cycle, and drives [`WeatherConfig`] density / wind and
 /// `cg_atmosphericEffects`.
+#[allow(clippy::too_many_arguments)]
 pub fn update_atmosphere_system(
     (time, clock): (Res<Time>, Option<Res<crate::render::PresentationClock>>),
     loaded_map: Option<Res<crate::render::bsp_loader::LoadedMapAssets>>,
     cvars: Option<Res<crate::ui::CvarStore>>,
     modfx: Option<Res<crate::vfx::modfx::ModFx>>,
+    scene_override: Option<Res<SceneWeatherOverride>>,
     mut state: ResMut<AtmosphereState>,
     mut config: ResMut<WeatherConfig>,
-    mut last_clock_epoch: Local<u64>,
+    (mut last_clock_epoch, mut last_override): (Local<u64>, Local<Option<(WeatherKind, f32)>>),
 ) {
     let now =
         crate::render::PresentationClock::resolve_elapsed_secs_f64(clock.as_deref(), &time);
     let epoch_reset =
         crate::render::PresentationClock::take_epoch_reset(clock.as_deref(), &mut last_clock_epoch);
+    let current_override = scene_override.as_deref().and_then(|o| o.override_weather);
+    let override_changed = *last_override != current_override;
+    *last_override = current_override;
+    if let Some((kind, raw_intensity)) = current_override {
+        let intensity = if kind == WeatherKind::None {
+            0.0
+        } else if raw_intensity.is_finite() {
+            raw_intensity.clamp(0.0, 2.0)
+        } else {
+            1.0
+        };
+        if config.kind != kind {
+            config.kind = kind;
+        }
+        if (config.intensity - intensity).abs() > 1e-3
+            || (config.drop_weight - 1.0).abs() > 1e-3
+            || config.wind.length_squared() > 1e-4
+        {
+            config.intensity = intensity;
+            config.drop_weight = 1.0;
+            config.wind = Vec3::ZERO;
+        }
+        return;
+    }
     let bsp = loaded_map.as_deref().and_then(|m| m.bsp.as_ref());
     let key = bsp.map_or(0, |b| std::sync::Arc::as_ptr(b) as usize);
     let mod_generation = modfx
@@ -229,7 +266,11 @@ pub fn update_atmosphere_system(
         .as_deref()
         .and_then(|m| m.map_name.as_deref())
         .unwrap_or_default();
-    if key != state.map_key || mod_generation != state.mod_generation || epoch_reset {
+    if key != state.map_key
+        || mod_generation != state.mod_generation
+        || epoch_reset
+        || override_changed
+    {
         let new_map = key != state.map_key;
         state.map_key = key;
         state.mod_generation = mod_generation;
