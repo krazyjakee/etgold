@@ -105,12 +105,6 @@ pub fn scores_dump_text(lines: &[String]) -> String {
     lines.iter().map(|l| strip_colors(l)).collect()
 }
 
-/// [`stats_dump_body`] followed by [`stats_dump_footer`].
-#[must_use]
-pub fn stats_dump_text(map: &str, lines: &[String], unix_secs: u64) -> String {
-    stats_dump_body(map, lines) + &stats_dump_footer(unix_secs)
-}
-
 /// The "Stats recorded" timestamp (UTC) closing a stats file.
 #[must_use]
 pub fn stats_dump_footer(unix_secs: u64) -> String {
@@ -376,25 +370,17 @@ mod tests {
         assert_eq!(body, ">>> Map: radar\n\nWeapon stats\n");
         let close = scores_dump_text(&["^7Totals\n".to_owned()]) + &stats_dump_footer(at);
         assert_eq!(
-            body.clone() + &close,
+            body + &close,
             ">>> Map: radar\n\nWeapon stats\nTotals\n\
              \nStats recorded: 10:44:05 (25 Nov 2025)\n\n\n"
-        );
-        assert_eq!(
-            stats_dump_text("radar", &["^7Weapon stats".to_owned()], at),
-            body + &stats_dump_footer(at),
-            "no scores reply: the footer follows the stats"
         );
     }
 
     #[test]
     fn stats_text_strips_colours_and_stamps_the_time() {
         let at = 1_764_067_445;
-        let text = stats_dump_text(
-            "radar",
-            &["^7Overall stats for: ^3Player".to_owned(), String::new()],
-            at,
-        );
+        let lines = ["^7Overall stats for: ^3Player".to_owned(), String::new()];
+        let text = stats_dump_body("radar", &lines) + &stats_dump_footer(at);
         assert_eq!(
             text,
             ">>> Map: radar\n\nOverall stats for: Player\n\n\
