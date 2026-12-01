@@ -3120,7 +3120,6 @@ fn render_map_vote_list_pane(
                 const POP_W: f32 = 84.0;
                 const HDR_H: f32 = 20.0;
                 const FOOTER_H: f32 = 18.0;
-                const SEND_H: f32 = 26.0;
                 let row_w = (inner_w - 8.0).max(240.0);
                 let name_w =
                     (row_w - PAD_X * 2.0 - CHK_W - VOTES_W - TAG_W - POP_W - SP * 4.0).max(90.0);
@@ -3156,8 +3155,9 @@ fn render_map_vote_list_pane(
                 }
                 ui.add_space(3.0);
 
-                let list_h = (inner_h - HDR_H - FOOTER_H - SEND_H - 14.0).max(90.0);
+                let list_h = (inner_h - HDR_H - FOOTER_H - 11.0).max(90.0);
                 let mut clicked_row: Option<(usize, i32)> = None;
+                let mut hovered_row: Option<usize> = None;
                 const ROW_H: f32 = 26.0;
                 const CHK_BOX: f32 = 14.0;
                 egui::ScrollArea::vertical()
@@ -3190,6 +3190,9 @@ fn render_map_vote_list_pane(
                                 egui::Sense::click(),
                             );
                             let hovered = row_resp.hovered();
+                            if hovered {
+                                hovered_row = Some(i);
+                            }
                             let row_bg = if selected {
                                 egui::Color32::from_rgba_unmultiplied(92, 112, 92, 110)
                             } else if hovered {
@@ -3328,22 +3331,34 @@ fn render_map_vote_list_pane(
                         }
                     });
 
+                // Clicking a map casts the vote straight away. Before voting, hovering previews a
+                // map in the info pane since a click now locks the vote in.
+                if !voted && let Some(idx) = hovered_row {
+                    mv.selected_map = Some(idx);
+                }
                 if let Some((idx, id)) = clicked_row {
                     mv.selected_map = Some(idx);
                     if !voted {
-                        if mv.multi {
+                        let lock_in = if mv.multi {
                             if let Some(pos) = mv.picks.iter().position(|&p| p == id) {
                                 mv.picks.remove(pos);
                             } else if mv.picks.len() < 3 {
                                 mv.picks.push(id);
                             }
+                            // Multi-vote locks in once every available pick is used.
+                            mv.picks.len() >= mv.maps.len().min(3)
                         } else {
                             mv.picks = vec![id];
+                            true
+                        };
+                        if lock_in && let Some(cmd) = mapvote_command(mv.multi, &mv.picks) {
+                            mv.sent = Some(cmd.clone());
+                            sends.push(cmd);
                         }
                     }
                 }
 
-                // Compact status strip anchoring the bottom `SEND VOTE` button to the map list.
+                // Compact status strip under the map list.
                 ui.add_space(4.0);
                 ui.allocate_ui_with_layout(
                     egui::vec2(inner_w, FOOTER_H),
@@ -3375,9 +3390,9 @@ fn render_map_vote_list_pane(
                             );
                         } else if mv.picks.is_empty() {
                             let hint = if mv.multi {
-                                "Click up to 3 maps to pick your votes"
+                                "Click 3 maps to cast your votes"
                             } else {
-                                "Click a map to select your vote"
+                                "Click a map to cast your vote"
                             };
                             ui.label(
                                 egui::RichText::new(hint)
@@ -3418,33 +3433,6 @@ fn render_map_vote_list_pane(
                     },
                 );
 
-                // Bottom full-width `SEND VOTE` button (`mapVoteSend`).
-                ui.add_space(3.0);
-                let send_label = if voted {
-                    "VOTE CAST".to_owned()
-                } else if mv.multi {
-                    if mv.picks.is_empty() {
-                        "SEND VOTE (PICK UP TO 3)".to_owned()
-                    } else {
-                        format!("SEND VOTE ({}/3)", mv.picks.len())
-                    }
-                } else if mv.picks.is_empty() {
-                    "SELECT A MAP TO VOTE".to_owned()
-                } else {
-                    "SEND VOTE".to_owned()
-                };
-                let can_send = !voted && !mv.picks.is_empty();
-                if ui
-                    .add_enabled_ui(can_send, |ui| {
-                        et_primary_button(ui, &send_label, egui::vec2(inner_w, SEND_H))
-                    })
-                    .inner
-                    .clicked()
-                    && let Some(cmd) = mapvote_command(mv.multi, &mv.picks)
-                {
-                    mv.sent = Some(cmd.clone());
-                    sends.push(cmd);
-                }
             });
         },
     );
