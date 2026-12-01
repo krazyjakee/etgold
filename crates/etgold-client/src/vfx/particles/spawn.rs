@@ -43,16 +43,17 @@ pub fn handle_spawn_vfx_events(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut light_writer: MessageWriter<SpawnCombatLightEvent>,
     gore: Option<Res<GoreSettings>>,
-    (visual_lab, render_settings, loaded_map, soft_depth, time, modfx): (
+    (visual_lab, render_settings, loaded_map, soft_depth, time, clock, modfx): (
         Option<Res<VisualLabConfig>>,
         Option<Res<RenderSettings>>,
         Option<Res<LoadedMapAssets>>,
         Option<Res<SoftParticleDepth>>,
         Option<Res<Time>>,
+        Option<Res<crate::render::PresentationClock>>,
         Option<Res<crate::vfx::modfx::ModFx>>,
     ),
     session: Option<Res<ClientGameSession>>,
-    mut state: Local<VfxSpawnState>,
+    (mut state, mut last_clock_epoch): (Local<VfxSpawnState>, Local<u64>),
     (mut weapons, vfs, brass_cache, anchors, collision, cvars): (
         Option<ResMut<crate::render::weapons::WeaponAssetCache>>,
         Option<Res<crate::render::bsp_loader::MapVfsResource>>,
@@ -71,7 +72,9 @@ pub fn handle_spawn_vfx_events(
     let connected = session
         .as_deref()
         .is_some_and(ClientGameSession::is_connected);
-    if state.reset.poll(loaded_map.as_deref(), connected) {
+    let epoch_reset =
+        crate::render::PresentationClock::take_epoch_reset(clock.as_deref(), &mut last_clock_epoch);
+    if state.reset.poll(loaded_map.as_deref(), connected) || epoch_reset {
         for entity in state
             .bursts
             .drain_entities()
@@ -81,6 +84,12 @@ pub fn handle_spawn_vfx_events(
             .chain(state.rings.drain_all())
         {
             commands.entity(entity).try_despawn();
+        }
+        if epoch_reset {
+            state.decor_seq = clock
+                .as_deref()
+                .and_then(|c| c.derive_seed_u32("vfx_decor", 0))
+                .unwrap_or(0);
         }
     }
     // Spawn commands from the previous run are applied by now, so anything missing from
@@ -140,7 +149,11 @@ pub fn handle_spawn_vfx_events(
         query: &mut pooled,
         sprites: &presets.sprites,
         quality: *quality,
-        now_secs: time.as_deref().map_or(0.0, Time::elapsed_secs_f64),
+        now_secs: match (clock.as_deref(), time.as_deref()) {
+            (Some(c), _) if c.is_deterministic() => c.elapsed_secs_f64(),
+            (_, Some(t)) => t.elapsed_secs_f64(),
+            _ => 0.0,
+        },
     };
 
     for event in events.read() {

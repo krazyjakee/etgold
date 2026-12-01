@@ -283,8 +283,10 @@ pub fn attach_soft_depth_to_new_effects_system(
             if let Some(existing) = existing_mat {
                 images.extend(existing.images.iter().cloned());
             }
+            let mut upgraded = ParticleEffect::new(soft_handle);
+            upgraded.prng_seed = pe.prng_seed;
             commands.entity(entity).insert((
-                ParticleEffect::new(soft_handle),
+                upgraded,
                 EffectMaterial { images },
                 SoftDepthParticle,
             ));

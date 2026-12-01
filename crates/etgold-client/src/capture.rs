@@ -37,6 +37,10 @@ struct ScreenshotCaptureState {
     elapsed_after_ready: f64,
     /// Consecutive frames with no render pipelines left compiling.
     idle_frames: u32,
+    /// True once pipelines settled and fixed-step presentation stepping started (#42).
+    deterministic_stepping_started: bool,
+    /// Number of deterministic fixed-step frames rendered since pipelines became idle (#42).
+    deterministic_frames: u32,
     captured: bool,
     frames_after_capture: u32,
 }
@@ -688,7 +692,10 @@ fn apply_launch_camera_system(
 fn screenshot_capture_system(
     mut commands: Commands,
     launch: Res<LaunchArgs>,
-    time: Res<Time<Real>>,
+    (time, mut clock): (
+        Res<Time<Real>>,
+        Option<ResMut<render::PresentationClock>>,
+    ),
     loaded: Res<LoadedMapAssets>,
     live_frame: Option<Res<LiveFrame>>,
     mut state: ResMut<ScreenshotCaptureState>,
@@ -712,6 +719,12 @@ fn screenshot_capture_system(
     let live_ready = !connecting || live_frame.as_deref().is_some_and(|f| f.active);
     let map_ready = ((launch.map.is_none() && !connecting) || loaded.bsp.is_some()) && live_ready;
     if !map_ready {
+        if let Some(clock) = clock.as_deref_mut()
+            && clock.is_fixed_step()
+            && !clock.is_paused()
+        {
+            clock.set_paused(true);
+        }
         return;
     }
 
@@ -726,11 +739,36 @@ fn screenshot_capture_system(
         let min_frames = launch.screenshot_frames.unwrap_or(SCREENSHOT_MIN_FRAMES);
         let min_delay_secs = launch.screenshot_delay_secs.unwrap_or(0.0);
         let delay_met = state.elapsed_after_ready >= min_delay_secs;
-        let ready = state.frames_after_ready >= min_frames
-            && state.idle_frames >= SCREENSHOT_IDLE_FRAMES
-            && delay_met;
+        let is_fixed_step = clock
+            .as_deref()
+            .is_some_and(render::PresentationClock::is_fixed_step);
+        let ready = if is_fixed_step {
+            if !state.deterministic_stepping_started {
+                if state.idle_frames >= SCREENSHOT_IDLE_FRAMES {
+                    if let Some(clock) = clock.as_deref_mut() {
+                        clock.reset();
+                        clock.set_paused(false);
+                    }
+                    state.deterministic_stepping_started = true;
+                    state.deterministic_frames = 0;
+                }
+                false
+            } else {
+                state.deterministic_frames += 1;
+                state.deterministic_frames >= min_frames && delay_met
+            }
+        } else {
+            state.frames_after_ready >= min_frames
+                && state.idle_frames >= SCREENSHOT_IDLE_FRAMES
+                && delay_met
+        };
         let max_frames = SCREENSHOT_MAX_FRAMES.max(min_frames.saturating_add(600));
         if ready || (delay_met && state.frames_after_ready >= max_frames) {
+            if let Some(clock) = clock.as_deref_mut()
+                && clock.is_fixed_step()
+            {
+                clock.set_paused(true);
+            }
             if !ready {
                 warn!("render pipelines still compiling; capturing screenshot anyway");
             }

@@ -80,6 +80,14 @@ impl FlareFade {
         }
     }
 
+    /// Snaps the fade directly to `target` (used when [`crate::render::PresentationClock`] is
+    /// frozen with `dt = 0` so steady-state flares/coronas still render deterministically).
+    fn snap_to(&mut self, target: f32) {
+        let target = target.clamp(0.0, 1.0);
+        self.visible = target > 0.0;
+        self.intensity = target;
+    }
+
     /// ET drops flares that were not added this frame (off-screen / too far): the next time
     /// they appear they fade in from zero.
     pub fn reset(&mut self) {
@@ -592,7 +600,7 @@ fn release_private_fade_material(
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update_flares_system(
     mut commands: Commands,
-    time: Res<Time>,
+    (time, clock): (Res<Time>, Option<Res<super::PresentationClock>>),
     cvars: Res<RenderCvarState>,
     collision: Res<MapCollision>,
     loaded_map: Option<Res<LoadedMapAssets>>,
@@ -621,12 +629,20 @@ pub fn update_flares_system(
     >,
     parents: Query<&GlobalTransform, (Without<FlareBillboard>, Without<Camera3d>)>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    mut plumes: Local<Vec<ActiveSmokePlume>>,
-    mut material_gain: Local<HashMap<AssetId<StandardMaterial>, u32>>,
+    (mut plumes, mut material_gain, mut last_clock_epoch): (
+        Local<Vec<ActiveSmokePlume>>,
+        Local<HashMap<AssetId<StandardMaterial>, u32>>,
+        Local<u64>,
+    ),
 ) {
     if flares.is_empty() {
         return;
     }
+    let epoch_reset =
+        super::PresentationClock::take_epoch_reset(clock.as_deref(), &mut last_clock_epoch);
+    let frozen_clock = clock
+        .as_deref()
+        .is_some_and(super::PresentationClock::is_frozen);
     // Night corona gain: every material drawn this frame is re-tinted once
     // whenever the global multiplier differs from the one it was built with.
     let gain_bits = corona_night_multiplier().to_bits();
@@ -655,7 +671,7 @@ pub fn update_flares_system(
     let forward_norm = forward.normalize_or_zero();
     let (cone_cos_inner, cone_cos_outer) = view_cone_cos_bounds(fov_x, fov_y);
     let cam_rotation = cam.rotation();
-    let dt = time.delta_secs();
+    let dt = super::PresentationClock::resolve_delta_secs(clock.as_deref(), &time);
     let bsp = loaded_map.as_deref().and_then(|m| m.bsp.as_deref());
     let cam_cluster = bsp.map_or(-1, |b| b.point_cluster(eye));
     plumes.clear();
@@ -740,12 +756,20 @@ pub fn update_flares_system(
             FlareKind::Corona => 1.0,
         };
 
-        let mut fade = flare.fade;
-        let mut last_trace = flare.last_trace;
+        let mut fade = if epoch_reset {
+            FlareFade::default()
+        } else {
+            flare.fade
+        };
+        let mut last_trace = if epoch_reset { None } else { flare.last_trace };
         if !trace_all && (cone_weight <= 0.0 || dist_weight <= 0.0) {
             // Smoothly fade out across view-cone and far-distance edges instead of popping.
             if fade.intensity > 0.0 || fade.visible {
-                fade.step_toward(0.0, dt, cvars.flare_fade);
+                if frozen_clock {
+                    fade.snap_to(0.0);
+                } else {
+                    fade.step_toward(0.0, dt, cvars.flare_fade);
+                }
             }
         } else if facing > 0.0 {
             let world_vis = match (collision.clip.as_ref(), last_trace) {
@@ -768,7 +792,11 @@ pub fn update_flares_system(
                 && !plumes.is_empty()
                 && smoke_occludes_sightline(&plumes, eye_bevy, et_to_bevy_pos(source.origin));
             let target = if smoke_occluded { 0.0 } else { world_vis };
-            fade.step_toward(target, dt, cvars.flare_fade);
+            if frozen_clock {
+                fade.snap_to(target);
+            } else {
+                fade.step_toward(target, dt, cvars.flare_fade);
+            }
         }
         // A back-facing flare surface draws nothing: skip its trace and hold the fade.
         if fade != flare.fade || last_trace != flare.last_trace {

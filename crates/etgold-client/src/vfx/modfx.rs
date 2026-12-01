@@ -387,7 +387,7 @@ pub fn register_mod_fx_cvars_system(cvars: Option<ResMut<CvarStore>>) {
 /// `Update`: reloads `.etgfx` content whenever the mounted VFS changes, compiles its effects,
 /// and applies `cg_modEffects`.
 pub fn reload_mod_fx_system(
-    time: Res<Time>,
+    (time, clock): (Res<Time>, Option<Res<crate::render::PresentationClock>>),
     vfs: Option<Res<MapVfsResource>>,
     cvars: Option<Res<CvarStore>>,
     mut modfx: ResMut<ModFx>,
@@ -395,7 +395,8 @@ pub fn reload_mod_fx_system(
     mut images: ResMut<Assets<Image>>,
     mut bind_gen: Option<ResMut<HanabiTextureBindGeneration>>,
 ) {
-    let now = time.elapsed_secs_f64();
+    let now =
+        crate::render::PresentationClock::resolve_elapsed_secs_f64(clock.as_deref(), &time);
     modfx.now = now;
     modfx.windows.retain(|w| w.until >= now);
     let enabled = cvars
@@ -471,10 +472,26 @@ pub fn spawn_mod_fx_system(
     mut commands: Commands,
     mut events: MessageReader<SpawnVfxEvent>,
     mut modfx: ResMut<ModFx>,
-    quality: Option<Res<VfxQuality>>,
+    (quality, clock): (
+        Option<Res<VfxQuality>>,
+        Option<Res<crate::render::PresentationClock>>,
+    ),
     mut ring: Local<Option<VfxEntityRing>>,
-    mut seed: Local<u32>,
+    (mut seed, mut last_clock_epoch): (Local<u32>, Local<u64>),
 ) {
+    if crate::render::PresentationClock::take_epoch_reset(clock.as_deref(), &mut last_clock_epoch)
+        && let Some(s) = clock
+            .as_deref()
+            .and_then(|c| c.derive_seed_u32("modfx", 0))
+    {
+        *seed = s;
+    } else if *seed == 0
+        && let Some(s) = clock
+            .as_deref()
+            .and_then(|c| c.derive_seed_u32("modfx", 0))
+    {
+        *seed = s;
+    }
     if !modfx.active() {
         events.clear();
         return;

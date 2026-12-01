@@ -66,6 +66,9 @@ Most of these flags are **not** listed in `--help`. Source: `parse_launch_args_f
 | `--screenshot-meta <JSON>` | Write layout metadata JSON for any capture. |
 | `--scene <FILE.toml>` | Batch render every `[[shot]]` × `[shot.variants]` from a TOML scene file in one launch (groups shots by map for one map load per map, writes PNGs + `manifest.json` + `manifest.tsv`, then exits). Implies `com_ignorecrash 1` and free-cam viewer mode. Invalid files fail before startup with exit code 2. |
 | `--scene-out <DIR>` | Override the scene file's `out` directory (default: `target/scenes/<file-stem>` when neither `out` nor `--scene-out` is set). |
+| `--time-ms <MS>` | Deterministic capture timestamp (`0..=86400000`). Alone, freezes presentation time at `<MS>` (`dt = 0`). Combined with `--fixed-step-ms`, sets `start_ms`. Overrides `[time]` in `--scene`. |
+| `--fixed-step-ms <MS>` | Advance presentation time by exact `<MS>` per frame (`1..=1000`) after render pipelines settle. Overrides `[time]` in `--scene`. |
+| `--seed <N>` | Deterministic unsigned 64-bit RNG seed for `bevy_hanabi` particles, atmosphere gusts, and procedural VFX. Overrides `[time] seed` in `--scene`. |
 | `--options-tab <TAB>` | Options page to open (for example `visual_lab`) for UI captures. |
 | `--update-dialog open\|download` | Scripted update dialog for UI captures. |
 | `--preview-scripted-entities` / `--no-…` | Offline previews of server-scripted props (default on when offline). |
@@ -120,6 +123,12 @@ cvars = { cg_draw2D = 0, cg_drawGun = 0, s_volume = 0 }   # applied once before 
 frames = 16                    # optional: 1..=600 (default 16); still waits for PipelinesIdle (8 frames)
 delay_secs = 0.0               # optional: 0.0..=60.0 (default 0.0)
 
+[time]                         # optional deterministic clock & VFX seed (CLI flags win)
+frozen_ms = 12000              # pin every renderer/VFX time source here (dt = 0); mutually exclusive with fixed_step_ms
+# fixed_step_ms = 16           # or advance exact ms/frame (1..=1000) after pipelines settle
+# start_ms = 12000             # optional start timestamp for fixed_step_ms (0..=86400000; default 0)
+seed = 7                       # optional u64 RNG seed for particles & procedural VFX
+
 [[shot]]
 name = "wall_sun"              # safe identifier (no '/', '\', or '..')
 # map = "goldrush"             # optional per-shot map override; shots are grouped by map
@@ -137,7 +146,8 @@ cvars = { r_expDirLightgrid = 1 }   # per-shot overrides (restored cleanly befor
 ### Output layout
 
 - `<out>/<shot>.png` (for shots without variants) or `<out>/<shot>_<variant>.png` (with variants).
-- `<out>/manifest.json`: scene metadata, resolution, `map_loads`, and per-render entries (`shot`,
+- `<out>/manifest.json`: scene metadata, resolution, `map_loads`, effective `time` settings
+  (`mode`, `frozen_ms`, `fixed_step_ms`, `start_ms`, `seed`), and per-render entries (`shot`,
   `variant`, `map`, `file`, `pos`, `look`, `angles`, `fov`, `effective_cvars`, `frames`,
   `capture_secs`, `warnings`).
 - `<out>/manifest.tsv`: tab-separated `label\tpath_a\tpath_b` ready for `ab_diff diff`. Shots with
@@ -172,8 +182,88 @@ to the clipboard.
 - Max shots: 256; max variants per shot: 32; max total renders: 512.
 - Max cvars per scope: 128; max cvar value length: 1024 bytes.
 - Resolution bounds: `320..=7680` × `240..=4320`.
+- Time bounds: `frozen_ms` and `start_ms` in `0..=86400000` (24 h); `fixed_step_ms` in `1..=1000`;
+  `frozen_ms` and `fixed_step_ms` are mutually exclusive; `start_ms` requires `fixed_step_ms`.
 - `fs_homepath`, `fs_basepath`, `fs_game`, `fs_basegame`, and `fs_cdpath` are forbidden in scene
   files (pass isolated paths via CLI flags / `+set`).
+
+## Deterministic captures & seeded VFX
+
+Pass `[time]` in a `--scene` TOML file (or `--time-ms`, `--fixed-step-ms`, `--seed` on the CLI
+with either `--screenshot` or `--scene`) to lock renderer animation phase and VFX randomness across
+runs. When no capture time option or seed is set, normal play runs untouched on live Bevy clocks.
+
+```bash
+# Single reproducible still on an animated view (water, flame flicker, sky, movers)
+xvfb-run -a -s '-screen 0 1280x720x24' "$BIN" \
+  --et-dir ~/etlegacy --map oasis --width 1280 --height 720 \
+  --cam-pos "1234,-560,420" --cam-look "1300,-500,400" \
+  --time-ms 12000 --seed 7 --screenshot /tmp/shot_a.png \
+  +set fs_homepath "$(mktemp -d)" +set s_volume 0 +set cg_draw2D 0 +set cg_drawGun 0
+
+# Fixed-step capture (steps exact 16 ms/frame after render pipelines go idle)
+xvfb-run -a -s '-screen 0 1280x720x24' "$BIN" \
+  --et-dir ~/etlegacy --map radar --width 1280 --height 720 \
+  --cam-pos "500,200,300" --cam-look "600,200,280" \
+  --fixed-step-ms 16 --time-ms 12000 --seed 7 --screenshot-frames 30 \
+  --screenshot /tmp/radar_f30.png \
+  +set fs_homepath "$(mktemp -d)" +set s_volume 0 +set cg_draw2D 0 +set cg_drawGun 0
+```
+
+### How it works
+
+- **Precedence:** CLI `--time-ms`, `--fixed-step-ms`, and `--seed` override `[time]` in `--scene`.
+  `--time-ms <ms>` alone selects frozen mode; combined with `--fixed-step-ms <step>` it sets
+  `start_ms` (or preserves the scene's `start_ms` if only `--fixed-step-ms` is passed).
+- **Per-shot reset & warmup isolation:** In `--scene`, each shot/variant resets `PresentationClock`
+  (bumping its reset epoch so stateful envelopes, flare fades, underwater wetness, atmosphere gusts,
+  local VFX PRNGs, and Hanabi emitter spawners start identically). In `fixed_step_ms` mode, the
+  clock stays paused at `start_ms` (`dt = 0`) during startup, map load, and render pipeline
+  compilation; once pipelines have been idle for 8 frames, it resets and steps exact `settle.frames`
+  (or `--screenshot-frames`) ticks before capture so cold vs warm shader caches produce the same
+  frame index.
+- **Reproducibility check (`ab_diff`):** Two consecutive runs of the same scene with `frozen_ms`
+  (or `fixed_step_ms` + `seed`) produce MAE ≈ 0 on animated map views (water, `r_expLightFlicker`,
+  sky, foliage, movers, weather/particles). For automated assertions, a threshold around
+  `MAE <= 0.002` (~0.5 / 255) accommodates GPU floating-point / parallel compute noise.
+
+### Covered time & RNG sources
+
+All presentation time flows through `PresentationClock` (`crates/etgold-client/src/render/clock.rs`),
+which synchronizes Bevy `Time`, `Time<Virtual>`, GPU `GlobalsUniform` (`globals.time` /
+`globals.delta_time` / `q3_prepass_globals.time`), and `bevy_hanabi`'s `Time<EffectSimulation>` in
+`First` after `TimeSystems`:
+
+| Subsystem | Source(s) covered |
+|---|---|
+| GPU world shaders (`q3_enhanced.wgsl`) | `tcMod` (`scroll`, `scale`, `rotate`, `turb`, `stretch`), `rgbGen`/`alphaGen` waveforms, water ripples/caustics/foam, `remapShader` `timeOffset` (`globals.time`). |
+| CPU Q3 materials (`render/material/sync.rs`, `render/shader_remap.rs`) | `animMap` frame selection, CPU `noise` waveforms, remap clock offsets. |
+| CPU `deformVertexes` (`render/bsp_loader/deforms.rs`) | `wave`, `move`, `bulge`, and model deforms. |
+| Sky & clouds (`q3_sky.wgsl`, `render/sky.rs`, `ui/menu_backdrop.rs`) | GPU cloud scroll/waves (`globals.time`), CPU sky `noise` waves and `animMap`, `et_clouds.wgsl`. |
+| Water waves & underwater (`render/visual_lab/water_waves.rs`, `underwater.rs`) | CPU multi-octave water mesh waves (`r_expWaterWaves`), `UnderwaterLensRipple` time & plunge/wetness envelope (reset per shot). |
+| Foliage sway (`q3_foliage_sway.wgsl`) | Main-pass and prepass/shadow-pass wind displacement (`globals.time` / `q3_prepass_globals.time`). |
+| Lights & flares (`render/visual_lab/lights.rs`, `render/flares.rs`, `render/night.rs`) | `r_expLightFlicker` flame modulation, flare/corona fades (snapped to steady-state visibility when `frozen_ms` has `dt = 0`; reset per shot), night lamp budget timer, Bevy `AutoExposure` (`globals.delta_time`). |
+| Map movers & fog (`bridge/world/brushes.rs`, `render/fog.rs`, `render/characters/animate.rs`) | Offline `map_script.rs` `setrotation` / `START_ON` `func_rotating` brush movers, `CS_FOGVARS` transitions, character animation & ragdoll seed. |
+| GPU particles & VFX (`vfx/`, `bevy_hanabi`) | `Time<EffectSimulation>`, per-instance `ParticleEffect::prng_seed` (derived from `seed` + stable spatial/spawn keys; preserved across `soft_particles` upgrades), `EffectSpawner::reset` on shot boundary, `vfx/weather` + `vfx/weather/atmosphere.rs` (gust RNG seeded deterministically instead of heap pointer), `vfx/particles`, `vfx/entity_fx.rs`, `vfx/modfx.rs`, `vfx/smoke.rs`, `vfx/lights.rs`, `vfx/decals.rs`, `vfx/fragments.rs`, `bridge/net_loop.rs` VFX routing RNG. |
+
+### Known exceptions & non-frozen clocks
+
+- **Gameplay physics (`etgold-physics` `bg_pmove`) & `Time<Real>`:** Never altered by
+  `PresentationClock`. Real wall-clock timing stays active for `--screenshot-delay-secs` /
+  `[settle] delay_secs`, `--benchmark-frames`, network protocol / downloads, audio, and UI timers.
+- **Live servers (`--connect` / `+connect`):** Server snapshots and `cg.time` remain server-driven;
+  deterministic captures of animated entities without a live server use offline `--map` / `--scene`.
+- **Rate-based Hanabi emitters in `frozen_ms` mode:** Because `frozen_ms` sets `dt = 0`, continuous
+  rate emitters (`SpawnerSettings::rate`, e.g. rain, snow, fire, smoke) emit `0` particles and do
+  not advance particle ages while frozen. Use `fixed_step_ms` + `seed` for reproducible particle
+  simulation and frame series.
+- **GPU compute thread scheduling (`bevy_hanabi`):** Even with identical `prng_seed` and `delta_time`,
+  GPU particle init/update shaders allocate free-list slots via parallel `atomicAdd`, so particle
+  draw order within a burst can exhibit sub-ULP / small pixel noise across runs or GPUs.
+- **`bevy_hanabi::Random` CPU `Pcg32`:** Only sampled by `CpuValue::Uniform` spawner distributions;
+  all ETGold spawners use constant `CpuValue::Single` values so it is never drawn.
+- **Night `AutoExposure` in `frozen_ms` mode:** With `dt = 0`, Bevy's histogram auto-exposure holds
+  its initial exposure rather than adapting over time; use `fixed_step_ms` to capture adapted frames.
 
 ## Comparing renders: `ab_diff`
 
@@ -188,9 +278,9 @@ Headless helper, `crates/etgold-client/examples/ab_diff.rs`
 | `contact-sheet OUT.png LABEL=PATH…` | Grid of labelled images. |
 | `assert-not-blank PNG` / `assert-diff A B [--min-mae]` | Quick pass or fail checks. |
 
-**Animated content isn't reproducible yet:** each run starts at a different clock phase, so
-flicker, particles, water and sky scroll differ between two captures of the same view. Compare
-static content only, or many captures statistically, until #42 lands.
+For reproducible comparisons of animated content (water, flame flicker, sky scroll, movers,
+particles), lock the clock and seed via `[time]` or `--time-ms` / `--fixed-step-ms` / `--seed` (see
+[Deterministic captures & seeded VFX](#deterministic-captures--seeded-vfx)).
 
 ## Existing capture scripts
 
@@ -295,19 +385,18 @@ updated.**
 
 | Issue | Feature | What it changes for you |
 |---|---|---|
-| [#42](https://github.com/krazyjakee/etgold/issues/42) | Deterministic capture clock + seeded VFX (`frozen_ms`, `fixed_step_ms`, `seed`) | One A/B pair is enough, even for animated content. |
 | [#43](https://github.com/krazyjakee/etgold/issues/43) | Synthetic scene entities (players, models, `.etgfx` effects, dlights, weather) | Gameplay visuals without `etlded`. |
 | [#44](https://github.com/krazyjakee/etgold/issues/44) | `--watch` session + stdin/socket control channel (JSON replies) | About a second per edit and render cycle, scriptable by agents. |
 | [#46](https://github.com/krazyjakee/etgold/issues/46) | `scripts/scene.sh` wrapper; `visual_ab`/gallery migrated to `scenes/*.toml` | One correct entry point (homepath, binary, xvfb, sheets). |
 
-Planned scene file extensions (base `--scene` format from #41 is live above; `time` and `[[entity]]`
-remain planned):
+Planned scene file extensions (base `--scene` format from #41 and `[time]` from #42 are live above;
+`[[entity]]` remains planned):
 
 ```toml
 map = "oasis"
 preset = "etgold"
 cvars = { cg_draw2D = 0, cg_drawGun = 0, s_volume = 0 }
-time = { frozen_ms = 12000, seed = 7 }            # #42
+time = { frozen_ms = 12000, seed = 7 }
 
 [[shot]]
 name = "wall_sun"

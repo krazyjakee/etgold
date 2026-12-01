@@ -329,6 +329,8 @@ enum ScenePhase {
         frames: u32,
         elapsed_secs: f64,
         idle_frames: u32,
+        stepping_started: bool,
+        stepped_frames: u32,
         warnings: Vec<String>,
     },
     Capturing {
@@ -463,6 +465,10 @@ impl SceneRunnerState {
             width,
             height,
             map_loads: self.map_loads,
+            time: ctx
+                .clock
+                .as_deref()
+                .map_or(self.plan.time, render::PresentationClock::to_scene_time),
             entries: self.entries.clone(),
             warnings: self.batch_warnings.clone(),
         };
@@ -496,6 +502,7 @@ impl SceneRunnerState {
 pub(super) struct SceneBatchCtx<'w, 's> {
     commands: Commands<'w, 's>,
     time: Res<'w, Time<Real>>,
+    clock: Option<ResMut<'w, render::PresentationClock>>,
     launch: Res<'w, LaunchArgs>,
     config: Option<Res<'w, ConfigState>>,
     map_vfs: Option<Res<'w, MapVfsResource>>,
@@ -510,6 +517,18 @@ pub(super) struct SceneBatchCtx<'w, 's> {
     load_map: MessageWriter<'w, LoadMapRequest>,
     vid_restart: MessageWriter<'w, VidRestartEvent>,
     exit_writer: MessageWriter<'w, AppExit>,
+}
+
+fn prepare_shot_clock(clock: Option<&mut render::PresentationClock>) {
+    let Some(clock) = clock else {
+        return;
+    };
+    if clock.is_deterministic() || clock.seed().is_some() {
+        clock.reset();
+    }
+    if clock.is_fixed_step() {
+        clock.set_paused(true);
+    }
 }
 
 fn current_reload_snapshot(
@@ -631,10 +650,13 @@ pub(super) fn scene_batch_system(
                     reloaded_for_cvars: reload_for_cvars,
                 };
             } else {
+                prepare_shot_clock(ctx.clock.as_deref_mut());
                 runner.phase = ScenePhase::Settling {
                     frames: 0,
                     elapsed_secs: 0.0,
                     idle_frames: 0,
+                    stepping_started: false,
+                    stepped_frames: 0,
                     warnings: Vec::new(),
                 };
             }
@@ -667,10 +689,13 @@ pub(super) fn scene_batch_system(
                 runner.map_loads = runner.map_loads.saturating_add(1);
                 runner.loaded_reload_snapshot = Some(snap);
                 ctx.next_screen.set(UiScreen::InGame);
+                prepare_shot_clock(ctx.clock.as_deref_mut());
                 runner.phase = ScenePhase::Settling {
                     frames: 0,
                     elapsed_secs: 0.0,
                     idle_frames: 0,
+                    stepping_started: false,
+                    stepped_frames: 0,
                     warnings,
                 };
             } else if ctx.map_load.is_loading() {
@@ -701,6 +726,8 @@ pub(super) fn scene_batch_system(
             mut frames,
             mut elapsed_secs,
             mut idle_frames,
+            mut stepping_started,
+            mut stepped_frames,
             mut warnings,
         } => {
             frames += 1;
@@ -713,9 +740,35 @@ pub(super) fn scene_batch_system(
             let min_frames = runner.plan.settle.frames;
             let min_delay_secs = runner.plan.settle.delay_secs;
             let delay_met = elapsed_secs >= min_delay_secs;
-            let ready = frames >= min_frames && idle_frames >= SCREENSHOT_IDLE_FRAMES && delay_met;
+            let is_fixed_step = ctx
+                .clock
+                .as_deref()
+                .is_some_and(render::PresentationClock::is_fixed_step);
+            let ready = if is_fixed_step {
+                if !stepping_started {
+                    if idle_frames >= SCREENSHOT_IDLE_FRAMES {
+                        if let Some(clock) = ctx.clock.as_deref_mut() {
+                            clock.reset();
+                            clock.set_paused(false);
+                        }
+                        stepping_started = true;
+                        stepped_frames = 0;
+                    }
+                    false
+                } else {
+                    stepped_frames += 1;
+                    stepped_frames >= min_frames && delay_met
+                }
+            } else {
+                frames >= min_frames && idle_frames >= SCREENSHOT_IDLE_FRAMES && delay_met
+            };
             let max_frames = SCREENSHOT_MAX_FRAMES.max(min_frames.saturating_add(600));
             if ready || (delay_met && frames >= max_frames) {
+                if let Some(clock) = ctx.clock.as_deref_mut()
+                    && clock.is_fixed_step()
+                {
+                    clock.set_paused(true);
+                }
                 let Some(item) = runner.current_item().cloned() else {
                     runner.finish_and_write_manifests(&mut ctx);
                     return;
@@ -768,7 +821,11 @@ pub(super) fn scene_batch_system(
                 runner.phase = ScenePhase::Capturing {
                     output_path,
                     frames_waited: 0,
-                    settled_frames: frames,
+                    settled_frames: if is_fixed_step && stepping_started {
+                        stepped_frames
+                    } else {
+                        frames
+                    },
                     capture_secs: elapsed_secs,
                     warnings,
                     result: result_slot,
@@ -778,6 +835,8 @@ pub(super) fn scene_batch_system(
                     frames,
                     elapsed_secs,
                     idle_frames,
+                    stepping_started,
+                    stepped_frames,
                     warnings,
                 };
             }

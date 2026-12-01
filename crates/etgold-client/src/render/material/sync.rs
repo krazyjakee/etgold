@@ -191,7 +191,7 @@ pub(super) fn sync_shared_uniforms(
 /// Also keeps the shared fog-volume / overbright uniforms ([`Q3SharedUniforms`]) in sync.
 #[allow(clippy::too_many_arguments)]
 pub fn update_q3_materials_system(
-    time: Res<Time>,
+    (time, clock): (Res<Time>, Option<Res<crate::render::PresentationClock>>),
     settings: Res<RenderSettings>,
     fog: Option<Res<GlobalFogState>>,
     render_cvars: Option<Res<RenderCvarState>>,
@@ -237,10 +237,16 @@ pub fn update_q3_materials_system(
             }
         }
     }
-    let elapsed_f64 = time.elapsed_secs_f64();
+    let elapsed_f64 = crate::render::PresentationClock::resolve_elapsed_secs_f64(
+        clock.as_deref(),
+        &time,
+    );
     let elapsed_wave = wrap_shader_clock_f32(elapsed_f64);
     // `remapShader` targets run their stage clock from `globals.time - timeOffset` (#286).
-    let elapsed_wrapped = time.elapsed_secs_wrapped();
+    let elapsed_wrapped = crate::render::PresentationClock::resolve_elapsed_secs_wrapped(
+        clock.as_deref(),
+        &time,
+    );
     if settings.is_changed() {
         let lightmap_exposure = settings.lightmap_exposure();
         let water_quality = settings.water_quality();

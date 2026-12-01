@@ -606,10 +606,24 @@ pub fn spawn_lost_hats_system(
     mut commands: Commands,
     frame: Option<Res<LiveFrame>>,
     session: Option<Res<ClientGameSession>>,
+    clock: Option<Res<crate::render::PresentationClock>>,
     rigs: Query<(&CharacterAnimState, &CharacterRig, &Transform)>,
     mut previous: Local<ClientEventHistory>,
-    mut rng: Local<u32>,
+    (mut rng, mut last_clock_epoch): (Local<u32>, Local<u64>),
 ) {
+    if crate::render::PresentationClock::take_epoch_reset(clock.as_deref(), &mut last_clock_epoch)
+        && let Some(s) = clock
+            .as_deref()
+            .and_then(|c| c.derive_seed_u32("lost_hats", 0))
+    {
+        *rng = s;
+    } else if *rng == 0
+        && let Some(s) = clock
+            .as_deref()
+            .and_then(|c| c.derive_seed_u32("lost_hats", 0))
+    {
+        *rng = s;
+    }
     let (Some(frame), Some(session)) = (frame, session) else {
         return;
     };
@@ -654,13 +668,29 @@ pub fn spawn_player_gibs_system(
     mut commands: Commands,
     frame: Option<Res<LiveFrame>>,
     session: Option<Res<ClientGameSession>>,
-    gore: Option<Res<GoreSettings>>,
+    (gore, clock): (
+        Option<Res<GoreSettings>>,
+        Option<Res<crate::render::PresentationClock>>,
+    ),
     rigs: Query<(&CharacterAnimState, &CharacterRig, &Transform)>,
     mut vfx: MessageWriter<SpawnVfxEvent>,
     mut decals: MessageWriter<SpawnDecalEvent>,
-    mut rng: Local<u32>,
+    (mut rng, mut last_clock_epoch): (Local<u32>, Local<u64>),
     mut blasts: Local<Vec<(glam::Vec3, i32)>>,
 ) {
+    if crate::render::PresentationClock::take_epoch_reset(clock.as_deref(), &mut last_clock_epoch)
+        && let Some(s) = clock
+            .as_deref()
+            .and_then(|c| c.derive_seed_u32("player_gibs", 0))
+    {
+        *rng = s;
+    } else if *rng == 0
+        && let Some(s) = clock
+            .as_deref()
+            .and_then(|c| c.derive_seed_u32("player_gibs", 0))
+    {
+        *rng = s;
+    }
     let (Some(frame), Some(session)) = (frame, session) else {
         return;
     };

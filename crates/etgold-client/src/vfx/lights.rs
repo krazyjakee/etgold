@@ -496,11 +496,12 @@ pub fn handle_combat_light_events(
 /// expired lights back into [`CombatLightPool`].
 pub fn tick_combat_light_pool(
     mut commands: Commands,
-    time: Res<Time>,
+    (time, clock): (Res<Time>, Option<Res<crate::render::PresentationClock>>),
     mut pool: ResMut<CombatLightPool>,
     mut lights: Query<(&mut PointLight, &mut Visibility)>,
 ) {
-    let expired = pool.tick(crate::vfx::clamp_visual_dt(time.delta_secs()));
+    let dt = crate::render::PresentationClock::resolve_delta_secs(clock.as_deref(), &time);
+    let expired = pool.tick(crate::vfx::clamp_visual_dt(dt));
     for light in expired {
         if let Some(entity) = light.entity {
             if pool.recycle_entity(entity) {

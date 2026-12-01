@@ -29,8 +29,9 @@ use bevy::camera::visibility::VisibilitySystems;
 use bevy::prelude::*;
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 use bevy::render::{Render, RenderApp, RenderSystems};
-use bevy_hanabi::{EffectSystems, HanabiPlugin};
+use bevy_hanabi::{EffectSpawner, EffectSystems, HanabiPlugin, ParticleEffect};
 
+use crate::render::PresentationClock;
 use crate::render::bsp_loader::LoadedMapAssets;
 use crate::ui::CvarStore;
 
@@ -283,6 +284,69 @@ fn observe_hanabi_texture_bind_generation(
     }
 }
 
+/// `PostUpdate` (before [`EffectSystems::CompileEffects`] and [`EffectSystems::TickSpawners`]):
+/// assigns deterministic `bevy_hanabi` [`ParticleEffect::prng_seed`] values derived from
+/// [`PresentationClock`] whenever deterministic capture timing or `--seed` is active (#42).
+///
+/// On a [`PresentationClock::reset`] epoch boundary (between `--scene` shots/variants), existing
+/// persistent emitters are re-seeded in spatially sorted order and their [`EffectSpawner`]s are
+/// reset so every shot starts from identical PRNG and spawner state. Normal unseeded gameplay
+/// early-returns with zero mutations.
+#[allow(clippy::type_complexity)]
+pub fn seed_deterministic_hanabi_effects_system(
+    clock: Option<ResMut<PresentationClock>>,
+    mut effects: Query<(
+        Entity,
+        &mut ParticleEffect,
+        Option<&mut EffectSpawner>,
+        Option<&Transform>,
+    )>,
+    mut last_epoch: Local<Option<u64>>,
+) {
+    let Some(mut clock) = clock else {
+        return;
+    };
+    if clock.effective_seed().is_none() {
+        return;
+    }
+
+    let epoch = clock.epoch();
+    if *last_epoch != Some(epoch) {
+        *last_epoch = Some(epoch);
+        // Sort by quantized world position so seed assignment order is independent of Bevy entity
+        // allocation order across runs.
+        let mut ordered: Vec<([i32; 3], Entity)> = effects
+            .iter()
+            .map(|(entity, _, _, tf)| {
+                let p = tf.map_or(Vec3::ZERO, |t| t.translation);
+                let q = |v: f32| if v.is_finite() { (v * 4.0).round() as i32 } else { 0 };
+                ([q(p.x), q(p.y), q(p.z)], entity)
+            })
+            .collect();
+        ordered.sort();
+
+        for (ordinal, (qpos, entity)) in ordered.into_iter().enumerate() {
+            if let Ok((_, mut pe, spawner, _)) = effects.get_mut(entity) {
+                let pos_hash = ((qpos[0] as u64).wrapping_mul(0x9E37_79B9))
+                    ^ ((qpos[1] as u64).wrapping_mul(0x85EB_CA6B))
+                    ^ ((qpos[2] as u64).wrapping_mul(0xC2B2_AE35))
+                    ^ (ordinal as u64);
+                pe.prng_seed = clock.derive_seed_u32("hanabi_effect", pos_hash);
+                if let Some(mut spawner) = spawner {
+                    spawner.reset();
+                }
+            }
+        }
+        return;
+    }
+
+    for (_, mut pe, _, _) in &mut effects {
+        if pe.is_added() && pe.prng_seed.is_none() {
+            pe.prng_seed = clock.next_effect_seed("hanabi_spawn");
+        }
+    }
+}
+
 /// Top-level Bevy plugin wiring all ETGold VFX subsystems:
 /// - `bevy_hanabi` GPU particles & explosions ([`particles`])
 /// - Gameplay-fair tactical smoke plumes ([`smoke`])
@@ -410,6 +474,10 @@ impl Plugin for EtVfxPlugin {
                         .before(crate::bridge::world::sync_live_entities_system)
                         .before(fragments::attach_fragment_models_system),
                     fragments::attach_fragment_models_system,
+                    seed_deterministic_hanabi_effects_system
+                        .after(soft_particles::attach_soft_depth_to_new_effects_system)
+                        .before(EffectSystems::CompileEffects)
+                        .before(EffectSystems::TickSpawners),
                 ),
             );
 
@@ -526,5 +594,63 @@ mod tests {
         let mut hitch_accum = 0.0_f32;
         let burst = advance_spawn_accumulator(&mut hitch_accum, 10.0, 0.05, 4);
         assert_eq!(burst, 2, "0.1s clamped hitch / 0.05s interval = 2 spawns");
+    }
+
+    #[test]
+    fn deterministic_hanabi_seeding_is_reproducible_and_resets_on_epoch() {
+        let mut app = App::new();
+        app.insert_resource(PresentationClock::frozen(12_000, Some(7)))
+            .add_systems(PostUpdate, seed_deterministic_hanabi_effects_system);
+
+        let e1 = app
+            .world_mut()
+            .spawn((
+                ParticleEffect::new(Handle::default()),
+                EffectSpawner::new(&bevy_hanabi::SpawnerSettings::rate(10.0.into())),
+                Transform::from_xyz(10.0, 20.0, 30.0),
+            ))
+            .id();
+        let e2 = app
+            .world_mut()
+            .spawn((
+                ParticleEffect::new(Handle::default()),
+                EffectSpawner::new(&bevy_hanabi::SpawnerSettings::rate(10.0.into())),
+                Transform::from_xyz(-5.0, 0.0, 12.0),
+            ))
+            .id();
+
+        app.update();
+        let s1_a = app.world().get::<ParticleEffect>(e1).unwrap().prng_seed;
+        let s2_a = app.world().get::<ParticleEffect>(e2).unwrap().prng_seed;
+        assert!(s1_a.is_some());
+        assert!(s2_a.is_some());
+        assert_ne!(s1_a, s2_a);
+
+        // Resetting the presentation clock epoch re-seeds identically.
+        app.world_mut().resource_mut::<PresentationClock>().reset();
+        app.update();
+        let s1_b = app.world().get::<ParticleEffect>(e1).unwrap().prng_seed;
+        let s2_b = app.world().get::<ParticleEffect>(e2).unwrap().prng_seed;
+        assert_eq!(s1_a, s1_b);
+        assert_eq!(s2_a, s2_b);
+
+        // Unseeded live mode leaves `prng_seed` untouched (`None`).
+        let mut live_app = App::new();
+        live_app
+            .insert_resource(PresentationClock::live())
+            .add_systems(PostUpdate, seed_deterministic_hanabi_effects_system);
+        let live_e = live_app
+            .world_mut()
+            .spawn(ParticleEffect::new(Handle::default()))
+            .id();
+        live_app.update();
+        assert_eq!(
+            live_app
+                .world()
+                .get::<ParticleEffect>(live_e)
+                .unwrap()
+                .prng_seed,
+            None
+        );
     }
 }

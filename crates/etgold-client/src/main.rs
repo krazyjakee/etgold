@@ -92,6 +92,13 @@ struct LaunchArgs {
     scene_path: Option<PathBuf>,
     /// Optional output directory override for `--scene` (`--scene-out <dir>`, #41).
     scene_out: Option<PathBuf>,
+    /// Optional capture timestamp (`--time-ms <ms>`, #42): freezes presentation time at `<ms>`,
+    /// or sets `start_ms` when combined with `--fixed-step-ms`.
+    time_ms: Option<u64>,
+    /// Optional per-frame fixed presentation step (`--fixed-step-ms <ms>`, #42).
+    fixed_step_ms: Option<u32>,
+    /// Optional deterministic RNG seed for particles and procedural VFX (`--seed <n>`, #42).
+    seed: Option<u64>,
     /// Parsed and validated `--scene` launch plan, populated before Bevy startup.
     scene: Option<capture::SceneLaunchConfig>,
     /// `+cmd args...` console lines (`+set name Foo`, `+exec x`, `+connect host:port`).
@@ -307,6 +314,67 @@ fn parse_launch_args_from(argv: impl IntoIterator<Item = String>) -> LaunchArgs 
                     ));
                 }
             }
+            "--time-ms" => {
+                if let Some(v) = it.next() {
+                    match v.parse::<u64>() {
+                        Ok(ms) if ms <= etgold_cgame::MAX_SCENE_TIME_MS => {
+                            args.time_ms = Some(ms);
+                        }
+                        _ if args.early_action.is_none() => {
+                            args.early_action = Some(CliEarlyAction::InvalidArg(format!(
+                                "--time-ms expects an integer in 0..={} (got '{v}')",
+                                etgold_cgame::MAX_SCENE_TIME_MS
+                            )));
+                        }
+                        _ => {}
+                    }
+                } else if args.early_action.is_none() {
+                    args.early_action = Some(CliEarlyAction::InvalidArg(
+                        "--time-ms requires a millisecond timestamp".to_owned(),
+                    ));
+                }
+            }
+            "--fixed-step-ms" => {
+                if let Some(v) = it.next() {
+                    match v.parse::<u32>() {
+                        Ok(step)
+                            if (etgold_cgame::MIN_FIXED_STEP_MS..=etgold_cgame::MAX_FIXED_STEP_MS)
+                                .contains(&step) =>
+                        {
+                            args.fixed_step_ms = Some(step);
+                        }
+                        _ if args.early_action.is_none() => {
+                            args.early_action = Some(CliEarlyAction::InvalidArg(format!(
+                                "--fixed-step-ms expects an integer in {}..={} (got '{v}')",
+                                etgold_cgame::MIN_FIXED_STEP_MS,
+                                etgold_cgame::MAX_FIXED_STEP_MS
+                            )));
+                        }
+                        _ => {}
+                    }
+                } else if args.early_action.is_none() {
+                    args.early_action = Some(CliEarlyAction::InvalidArg(
+                        "--fixed-step-ms requires a step size in milliseconds".to_owned(),
+                    ));
+                }
+            }
+            "--seed" => {
+                if let Some(v) = it.next() {
+                    match v.parse::<u64>() {
+                        Ok(seed) => args.seed = Some(seed),
+                        Err(_) if args.early_action.is_none() => {
+                            args.early_action = Some(CliEarlyAction::InvalidArg(format!(
+                                "--seed expects an unsigned 64-bit integer (got '{v}')"
+                            )));
+                        }
+                        Err(_) => {}
+                    }
+                } else if args.early_action.is_none() {
+                    args.early_action = Some(CliEarlyAction::InvalidArg(
+                        "--seed requires an unsigned integer seed".to_owned(),
+                    ));
+                }
+            }
             flag if flag.starts_with("--") && !in_command => {
                 if args.early_action.is_none() {
                     args.early_action = Some(CliEarlyAction::UnknownFlag(flag.to_owned()));
@@ -442,6 +510,29 @@ fn apply_scene_plan_to_launch(launch: &mut LaunchArgs, plan: &etgold_cgame::Scen
     }
 }
 
+/// Resolves effective deterministic presentation clock & seed settings, with explicit CLI flags
+/// (`--time-ms`, `--fixed-step-ms`, `--seed`) taking precedence over a scene file's `[time]` block
+/// (#42).
+fn resolve_presentation_clock_config(
+    launch: &LaunchArgs,
+    scene_time: Option<etgold_cgame::SceneTime>,
+) -> etgold_cgame::SceneTime {
+    let base = scene_time.unwrap_or_default();
+    let mode = if let Some(step_ms) = launch.fixed_step_ms {
+        let start_ms = launch.time_ms.unwrap_or(match base.mode {
+            etgold_cgame::SceneTimeMode::FixedStep { start_ms, .. } => start_ms,
+            etgold_cgame::SceneTimeMode::Live | etgold_cgame::SceneTimeMode::Frozen { .. } => 0,
+        });
+        etgold_cgame::SceneTimeMode::FixedStep { start_ms, step_ms }
+    } else if let Some(ms) = launch.time_ms {
+        etgold_cgame::SceneTimeMode::Frozen { ms }
+    } else {
+        base.mode
+    };
+    let seed = launch.seed.or(base.seed);
+    etgold_cgame::SceneTime { mode, seed }
+}
+
 fn initial_startup_lines(launch: &LaunchArgs) -> Vec<String> {
     let mut lines = Vec::new();
     if launch.screenshot_path.is_some()
@@ -563,7 +654,18 @@ fn main() {
         || launch.benchmark_frames.is_some()
         || launch.scene.is_some()
         || launch.launches_map_or_demo();
+    let clock_cfg =
+        resolve_presentation_clock_config(&launch, launch.scene.as_ref().map(|s| s.plan.time));
+    let mut presentation_clock = render::PresentationClock::from_scene_time(clock_cfg);
+    if presentation_clock.is_fixed_step()
+        && (launch.scene.is_some() || launch.screenshot_path.is_some())
+    {
+        // Hold fixed-step clock at `start_ms` until startup, map load, and render pipeline
+        // compilation settle so every run steps through identical frames (#42).
+        presentation_clock.set_paused(true);
+    }
     let mut app = App::new();
+    app.insert_resource(presentation_clock);
     app.insert_resource(roq::CinematicLaunchConfig { suppress_intro });
     if let Some(et_dir) = &launch.et_dir {
         // `apply_launch_args_system` mounts this directory itself; tell the
@@ -1038,5 +1140,93 @@ pos = [0, 0, 0]
         assert!(lines.contains(&"set cg_draw2D 0".to_owned()));
         assert!(lines.contains(&"set s_volume 0".to_owned()));
         assert_eq!(lines.last().map(String::as_str), Some("set fs_homepath /tmp/hp"));
+    }
+
+    #[test]
+    fn parses_capture_time_flags_and_enforces_cli_precedence_over_scene() {
+        let frozen = parse(&["--time-ms", "12000", "--seed", "7"]);
+        assert_eq!(frozen.early_action, None);
+        assert_eq!(frozen.time_ms, Some(12_000));
+        assert_eq!(frozen.fixed_step_ms, None);
+        assert_eq!(frozen.seed, Some(7));
+        assert_eq!(
+            resolve_presentation_clock_config(&frozen, None),
+            etgold_cgame::SceneTime {
+                mode: etgold_cgame::SceneTimeMode::Frozen { ms: 12_000 },
+                seed: Some(7),
+            }
+        );
+
+        let fixed = parse(&["--fixed-step-ms", "16", "--time-ms", "5000", "--seed", "99"]);
+        assert_eq!(fixed.early_action, None);
+        assert_eq!(
+            resolve_presentation_clock_config(&fixed, None),
+            etgold_cgame::SceneTime {
+                mode: etgold_cgame::SceneTimeMode::FixedStep {
+                    start_ms: 5_000,
+                    step_ms: 16,
+                },
+                seed: Some(99),
+            }
+        );
+
+        // Scene `[time]` applies when CLI flags are omitted.
+        let scene_fixed = etgold_cgame::SceneTime {
+            mode: etgold_cgame::SceneTimeMode::FixedStep {
+                start_ms: 12_000,
+                step_ms: 33,
+            },
+            seed: Some(7),
+        };
+        let plain = parse(&[]);
+        assert_eq!(
+            resolve_presentation_clock_config(&plain, Some(scene_fixed)),
+            scene_fixed
+        );
+
+        // CLI `--time-ms` alone overrides scene `fixed_step_ms` with `Frozen`, preserving scene seed.
+        let cli_freeze = parse(&["--time-ms", "2000"]);
+        assert_eq!(
+            resolve_presentation_clock_config(&cli_freeze, Some(scene_fixed)),
+            etgold_cgame::SceneTime {
+                mode: etgold_cgame::SceneTimeMode::Frozen { ms: 2_000 },
+                seed: Some(7),
+            }
+        );
+
+        // CLI `--fixed-step-ms` overrides step while preserving scene `start_ms`; CLI `--seed` wins.
+        let cli_step = parse(&["--fixed-step-ms", "16", "--seed", "42"]);
+        assert_eq!(
+            resolve_presentation_clock_config(&cli_step, Some(scene_fixed)),
+            etgold_cgame::SceneTime {
+                mode: etgold_cgame::SceneTimeMode::FixedStep {
+                    start_ms: 12_000,
+                    step_ms: 16,
+                },
+                seed: Some(42),
+            }
+        );
+
+        // Invalid / missing values trigger CliEarlyAction::InvalidArg (exit code 2).
+        assert!(matches!(
+            parse(&["--time-ms"]).early_action,
+            Some(CliEarlyAction::InvalidArg(_))
+        ));
+        assert!(matches!(
+            parse(&["--time-ms", "999999999"]).early_action,
+            Some(CliEarlyAction::InvalidArg(_))
+        ));
+        assert!(matches!(
+            parse(&["--fixed-step-ms", "0"]).early_action,
+            Some(CliEarlyAction::InvalidArg(_))
+        ));
+        assert!(matches!(
+            parse(&["--fixed-step-ms", "1001"]).early_action,
+            Some(CliEarlyAction::InvalidArg(_))
+        ));
+        assert!(matches!(
+            parse(&["--seed", "notanumber"]).early_action,
+            Some(CliEarlyAction::InvalidArg(_))
+        ));
     }
 }

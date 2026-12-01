@@ -48,6 +48,12 @@ pub const MAX_SETTLE_DELAY_SECS: f64 = 60.0;
 pub const MIN_SCENE_FOV_DEG: f32 = 10.0;
 /// Maximum allowed shot horizontal 4:3 FOV (degrees).
 pub const MAX_SCENE_FOV_DEG: f32 = 170.0;
+/// Maximum allowed `[time]` timestamp (`frozen_ms` or `start_ms`: 24 hours in milliseconds).
+pub const MAX_SCENE_TIME_MS: u64 = 86_400_000;
+/// Minimum allowed `[time] fixed_step_ms` (1 ms per frame).
+pub const MIN_FIXED_STEP_MS: u32 = 1;
+/// Maximum allowed `[time] fixed_step_ms` (1000 ms per frame).
+pub const MAX_FIXED_STEP_MS: u32 = 1000;
 /// Forward distance (in ET units) used for `angles -> look` and `scene_shot` output.
 pub const SCENE_SHOT_LOOK_DISTANCE: f32 = 256.0;
 
@@ -94,6 +100,9 @@ pub enum ScenePlanError {
     /// Invalid `[settle]` parameters.
     #[error("invalid [settle] configuration: {0}")]
     InvalidSettle(String),
+    /// Invalid `[time]` parameters.
+    #[error("invalid [time] configuration: {0}")]
+    InvalidTime(String),
     /// No `[[shot]]` entries present.
     #[error("scene file must define at least one [[shot]]")]
     EmptyShots,
@@ -260,6 +269,60 @@ impl Default for SceneSettle {
     }
 }
 
+/// Deterministic presentation clock mode configured by `[time]` or CLI capture flags (#42).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SceneTimeMode {
+    /// Normal live clock (no deterministic time override).
+    #[default]
+    Live,
+    /// Frozen at a single timestamp `ms` (`dt = 0` on every frame).
+    Frozen {
+        /// Constant presentation timestamp in milliseconds.
+        ms: u64,
+    },
+    /// Fixed-step frame series starting at `start_ms` and advancing by `step_ms` per frame.
+    FixedStep {
+        /// Initial presentation timestamp in milliseconds.
+        start_ms: u64,
+        /// Per-frame presentation increment in milliseconds.
+        step_ms: u32,
+    },
+}
+
+/// Validated `[time]` configuration parsed from a `--scene` file or CLI capture flags (#42).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SceneTime {
+    /// Presentation clock mode (`Live`, `Frozen`, or `FixedStep`).
+    pub mode: SceneTimeMode,
+    /// Optional deterministic root seed for particles and procedural VFX PRNGs.
+    pub seed: Option<u64>,
+}
+
+impl SceneTime {
+    /// Returns `true` when neither a deterministic clock mode nor an explicit seed is active.
+    #[must_use]
+    pub const fn is_live_unseeded(self) -> bool {
+        matches!(self.mode, SceneTimeMode::Live) && self.seed.is_none()
+    }
+
+    /// Returns `true` when the presentation clock is driven deterministically (`Frozen` or
+    /// `FixedStep`).
+    #[must_use]
+    pub const fn is_deterministic(self) -> bool {
+        !matches!(self.mode, SceneTimeMode::Live)
+    }
+
+    /// Canonical mode string recorded in `manifest.json`.
+    #[must_use]
+    pub const fn mode_str(self) -> &'static str {
+        match self.mode {
+            SceneTimeMode::Live => "live",
+            SceneTimeMode::Frozen { .. } => "frozen",
+            SceneTimeMode::FixedStep { .. } => "fixed_step",
+        }
+    }
+}
+
 /// One validated `[[shot]]` definition (in original scene file order).
 #[derive(Debug, Clone, PartialEq)]
 pub struct SceneShot {
@@ -325,6 +388,8 @@ pub struct ScenePlan {
     pub cvars: BTreeMap<String, String>,
     /// Settle gating parameters shared across all renders.
     pub settle: SceneSettle,
+    /// Deterministic presentation clock and VFX seed settings (`[time]`, #42).
+    pub time: SceneTime,
     /// Validated shots in file order.
     pub shots: Vec<SceneShot>,
     /// Expanded render queue grouped by map (preserving first-seen map order).
@@ -346,6 +411,8 @@ struct RawSceneFile {
     #[serde(default)]
     settle: Option<RawSettle>,
     #[serde(default)]
+    time: Option<RawTime>,
+    #[serde(default)]
     shot: Vec<RawShot>,
 }
 
@@ -354,6 +421,15 @@ struct RawSceneFile {
 struct RawSettle {
     frames: Option<u32>,
     delay_secs: Option<f64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawTime {
+    frozen_ms: Option<u64>,
+    fixed_step_ms: Option<u32>,
+    start_ms: Option<u64>,
+    seed: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -427,6 +503,52 @@ fn validate_cvars(
         out.insert(name.clone(), formatted);
     }
     Ok(out)
+}
+
+fn validate_time(raw: RawTime) -> Result<SceneTime, ScenePlanError> {
+    if raw.frozen_ms.is_some() && raw.fixed_step_ms.is_some() {
+        return Err(ScenePlanError::InvalidTime(
+            "frozen_ms and fixed_step_ms are mutually exclusive (choose one)".to_owned(),
+        ));
+    }
+    if raw.frozen_ms.is_some() && raw.start_ms.is_some() {
+        return Err(ScenePlanError::InvalidTime(
+            "start_ms cannot be combined with frozen_ms (use start_ms with fixed_step_ms)"
+                .to_owned(),
+        ));
+    }
+    if raw.start_ms.is_some() && raw.fixed_step_ms.is_none() {
+        return Err(ScenePlanError::InvalidTime(
+            "start_ms requires fixed_step_ms".to_owned(),
+        ));
+    }
+    let mode = if let Some(ms) = raw.frozen_ms {
+        if ms > MAX_SCENE_TIME_MS {
+            return Err(ScenePlanError::InvalidTime(format!(
+                "frozen_ms must be <= {MAX_SCENE_TIME_MS} (got {ms})"
+            )));
+        }
+        SceneTimeMode::Frozen { ms }
+    } else if let Some(step_ms) = raw.fixed_step_ms {
+        if !(MIN_FIXED_STEP_MS..=MAX_FIXED_STEP_MS).contains(&step_ms) {
+            return Err(ScenePlanError::InvalidTime(format!(
+                "fixed_step_ms must be {MIN_FIXED_STEP_MS}..={MAX_FIXED_STEP_MS} (got {step_ms})"
+            )));
+        }
+        let start_ms = raw.start_ms.unwrap_or(0);
+        if start_ms > MAX_SCENE_TIME_MS {
+            return Err(ScenePlanError::InvalidTime(format!(
+                "start_ms must be <= {MAX_SCENE_TIME_MS} (got {start_ms})"
+            )));
+        }
+        SceneTimeMode::FixedStep { start_ms, step_ms }
+    } else {
+        SceneTimeMode::Live
+    };
+    Ok(SceneTime {
+        mode,
+        seed: raw.seed,
+    })
 }
 
 fn validate_out_path(raw: &str) -> Result<PathBuf, ScenePlanError> {
@@ -642,6 +764,11 @@ impl ScenePlan {
             }
         }
 
+        let time = match raw.time {
+            Some(raw_time) => validate_time(raw_time)?,
+            None => SceneTime::default(),
+        };
+
         if raw.shot.is_empty() {
             return Err(ScenePlanError::EmptyShots);
         }
@@ -833,6 +960,7 @@ impl ScenePlan {
             out,
             cvars,
             settle,
+            time,
             shots,
             render_queue,
             map_order,
@@ -949,6 +1077,8 @@ pub struct SceneManifest {
     pub height: u32,
     /// Number of map loads performed during the batch.
     pub map_loads: u32,
+    /// Effective deterministic presentation clock & seed configuration (#42).
+    pub time: SceneTime,
     /// Captured image entries in render order.
     pub entries: Vec<SceneManifestEntry>,
     /// Batch-level warnings.
@@ -1013,6 +1143,32 @@ impl SceneManifest {
         let _ = writeln!(s, "  \"width\": {},", self.width);
         let _ = writeln!(s, "  \"height\": {},", self.height);
         let _ = writeln!(s, "  \"map_loads\": {},", self.map_loads);
+        s.push_str("  \"time\": {\n");
+        let _ = writeln!(s, "    \"mode\": {},", json_escape(self.time.mode_str()));
+        match self.time.mode {
+            SceneTimeMode::Live => {
+                s.push_str("    \"frozen_ms\": null,\n");
+                s.push_str("    \"fixed_step_ms\": null,\n");
+                s.push_str("    \"start_ms\": null,\n");
+            }
+            SceneTimeMode::Frozen { ms } => {
+                let _ = writeln!(s, "    \"frozen_ms\": {ms},");
+                s.push_str("    \"fixed_step_ms\": null,\n");
+                s.push_str("    \"start_ms\": null,\n");
+            }
+            SceneTimeMode::FixedStep { start_ms, step_ms } => {
+                s.push_str("    \"frozen_ms\": null,\n");
+                let _ = writeln!(s, "    \"fixed_step_ms\": {step_ms},");
+                let _ = writeln!(s, "    \"start_ms\": {start_ms},");
+            }
+        }
+        match self.time.seed {
+            Some(seed) => {
+                let _ = writeln!(s, "    \"seed\": {seed}");
+            }
+            None => s.push_str("    \"seed\": null\n"),
+        }
+        s.push_str("  },\n");
 
         if self.warnings.is_empty() {
             s.push_str("  \"warnings\": [],\n");
@@ -1403,6 +1559,10 @@ pos = [10, 20, 30]
             width: 1280,
             height: 720,
             map_loads: 1,
+            time: SceneTime {
+                mode: SceneTimeMode::Frozen { ms: 12_000 },
+                seed: Some(7),
+            },
             entries: vec![SceneManifestEntry {
                 shot: "wall".to_owned(),
                 variant: Some("on".to_owned()),
@@ -1423,9 +1583,236 @@ pos = [10, 20, 30]
         assert!(json.starts_with('{'));
         assert!(json.trim_end().ends_with('}'));
         assert!(json.contains("\"map_loads\": 1"));
+        assert!(json.contains("\"mode\": \"frozen\""));
+        assert!(json.contains("\"frozen_ms\": 12000"));
+        assert!(json.contains("\"seed\": 7"));
         assert!(json.contains("\"shot\": \"wall\""));
         assert!(json.contains("\"variant\": \"on\""));
         assert!(json.contains("\"r_expIbl\": \"1\""));
+    }
+
+    #[test]
+    fn parses_time_block_frozen_fixed_step_and_seed_variants() {
+        // Frozen timestamp + seed via `[time]` section.
+        let frozen = ScenePlan::parse_str(
+            r#"
+map = "oasis"
+
+[time]
+frozen_ms = 12000
+seed = 7
+
+[[shot]]
+name = "s1"
+pos = [0, 0, 0]
+"#,
+        )
+        .expect("valid frozen [time]");
+        assert_eq!(
+            frozen.time,
+            SceneTime {
+                mode: SceneTimeMode::Frozen { ms: 12_000 },
+                seed: Some(7),
+            }
+        );
+        assert!(frozen.time.is_deterministic());
+        assert!(!frozen.time.is_live_unseeded());
+
+        // Inline table syntax `time = { ... }` also parses cleanly.
+        let inline = ScenePlan::parse_str(
+            r#"
+map = "oasis"
+time = { frozen_ms = 0, seed = 42 }
+
+[[shot]]
+name = "s1"
+pos = [0, 0, 0]
+"#,
+        )
+        .expect("valid inline time");
+        assert_eq!(
+            inline.time,
+            SceneTime {
+                mode: SceneTimeMode::Frozen { ms: 0 },
+                seed: Some(42),
+            }
+        );
+
+        // Fixed-step mode with explicit start_ms and seed.
+        let fixed = ScenePlan::parse_str(
+            r#"
+map = "oasis"
+
+[time]
+fixed_step_ms = 16
+start_ms = 12000
+seed = 99
+
+[[shot]]
+name = "s1"
+pos = [0, 0, 0]
+"#,
+        )
+        .expect("valid fixed_step [time]");
+        assert_eq!(
+            fixed.time,
+            SceneTime {
+                mode: SceneTimeMode::FixedStep {
+                    start_ms: 12_000,
+                    step_ms: 16,
+                },
+                seed: Some(99),
+            }
+        );
+
+        // Fixed-step mode defaults start_ms to 0 when omitted.
+        let fixed_default_start = ScenePlan::parse_str(
+            r#"
+map = "oasis"
+time = { fixed_step_ms = 20 }
+
+[[shot]]
+name = "s1"
+pos = [0, 0, 0]
+"#,
+        )
+        .expect("valid fixed_step default start");
+        assert_eq!(
+            fixed_default_start.time,
+            SceneTime {
+                mode: SceneTimeMode::FixedStep {
+                    start_ms: 0,
+                    step_ms: 20,
+                },
+                seed: None,
+            }
+        );
+
+        // Seed-only `[time]` keeps Live mode with deterministic VFX seed.
+        let seed_only = ScenePlan::parse_str(
+            r#"
+map = "oasis"
+time = { seed = 1337 }
+
+[[shot]]
+name = "s1"
+pos = [0, 0, 0]
+"#,
+        )
+        .expect("valid seed-only [time]");
+        assert_eq!(
+            seed_only.time,
+            SceneTime {
+                mode: SceneTimeMode::Live,
+                seed: Some(1337),
+            }
+        );
+        assert!(!seed_only.time.is_deterministic());
+        assert!(!seed_only.time.is_live_unseeded());
+    }
+
+    #[test]
+    fn rejects_invalid_and_mutually_exclusive_time_configs() {
+        // Mutually exclusive `frozen_ms` and `fixed_step_ms`.
+        let err = ScenePlan::parse_str(
+            r#"
+map = "oasis"
+[time]
+frozen_ms = 12000
+fixed_step_ms = 16
+[[shot]]
+name = "s1"
+pos = [0, 0, 0]
+"#,
+        )
+        .unwrap_err();
+        assert!(matches!(err, ScenePlanError::InvalidTime(_)));
+
+        // `start_ms` cannot combine with `frozen_ms`.
+        let err = ScenePlan::parse_str(
+            r#"
+map = "oasis"
+[time]
+frozen_ms = 12000
+start_ms = 1000
+[[shot]]
+name = "s1"
+pos = [0, 0, 0]
+"#,
+        )
+        .unwrap_err();
+        assert!(matches!(err, ScenePlanError::InvalidTime(_)));
+
+        // `start_ms` without `fixed_step_ms`.
+        let err = ScenePlan::parse_str(
+            r#"
+map = "oasis"
+[time]
+start_ms = 12000
+[[shot]]
+name = "s1"
+pos = [0, 0, 0]
+"#,
+        )
+        .unwrap_err();
+        assert!(matches!(err, ScenePlanError::InvalidTime(_)));
+
+        // `fixed_step_ms = 0` rejected.
+        let err = ScenePlan::parse_str(
+            r#"
+map = "oasis"
+[time]
+fixed_step_ms = 0
+[[shot]]
+name = "s1"
+pos = [0, 0, 0]
+"#,
+        )
+        .unwrap_err();
+        assert!(matches!(err, ScenePlanError::InvalidTime(_)));
+
+        // `fixed_step_ms` above cap rejected.
+        let err = ScenePlan::parse_str(
+            r#"
+map = "oasis"
+[time]
+fixed_step_ms = 1001
+[[shot]]
+name = "s1"
+pos = [0, 0, 0]
+"#,
+        )
+        .unwrap_err();
+        assert!(matches!(err, ScenePlanError::InvalidTime(_)));
+
+        // `frozen_ms` above cap rejected.
+        let err = ScenePlan::parse_str(
+            r#"
+map = "oasis"
+[time]
+frozen_ms = 90000000
+[[shot]]
+name = "s1"
+pos = [0, 0, 0]
+"#,
+        )
+        .unwrap_err();
+        assert!(matches!(err, ScenePlanError::InvalidTime(_)));
+
+        // Unknown field inside `[time]` rejected by deny_unknown_fields.
+        let err = ScenePlan::parse_str(
+            r#"
+map = "oasis"
+[time]
+frozen_ms = 1000
+bogus = 5
+[[shot]]
+name = "s1"
+pos = [0, 0, 0]
+"#,
+        )
+        .unwrap_err();
+        assert!(matches!(err, ScenePlanError::TomlParse(_)));
     }
 
     #[test]

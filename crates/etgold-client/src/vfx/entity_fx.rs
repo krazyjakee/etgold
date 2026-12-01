@@ -178,7 +178,7 @@ fn flame_reach(
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn sync_entity_fx_system(
     mut commands: Commands,
-    time: Res<Time>,
+    (time, clock): (Res<Time>, Option<Res<crate::render::PresentationClock>>),
     session: Option<Res<ClientGameSession>>,
     presets: Option<Res<VfxEffectPresets>>,
     quality: Res<VfxQuality>,
@@ -203,7 +203,8 @@ pub fn sync_entity_fx_system(
 ) {
     let state = &mut *state;
     let mut lingering_count = lingering_fires.iter().count();
-    let now = time.elapsed_secs_f64();
+    let now =
+        crate::render::PresentationClock::resolve_elapsed_secs_f64(clock.as_deref(), &time);
     let connected = session
         .as_deref()
         .is_some_and(ClientGameSession::is_connected);

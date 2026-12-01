@@ -58,14 +58,17 @@ pub fn sync_local_muzzle_vfx_system(
 /// despawned.
 pub fn tick_ephemeral_vfx(
     mut commands: Commands,
-    time: Res<Time>,
+    (time, clock): (Res<Time>, Option<Res<crate::render::PresentationClock>>),
     mut query: Query<(Entity, &mut EphemeralVfx), Without<PooledShellCasing>>,
     mut muzzle_followers: Query<(&mut Transform, &mut LocalMuzzleFollow), Without<EphemeralVfx>>,
     mut pooled_bursts: Query<(&PooledBurstEffect, &mut Visibility), Without<EphemeralVfx>>,
     anchors: Option<Res<crate::render::weapons::MuzzleAnchors>>,
 ) {
-    let dt = crate::vfx::sanitize_nonneg_dt(time.delta_secs());
-    let now_secs = time.elapsed_secs_f64();
+    let dt = crate::vfx::sanitize_nonneg_dt(
+        crate::render::PresentationClock::resolve_delta_secs(clock.as_deref(), &time),
+    );
+    let now_secs =
+        crate::render::PresentationClock::resolve_elapsed_secs_f64(clock.as_deref(), &time);
     for (entity, mut vfx) in &mut query {
         vfx.remaining_sec -= dt;
         if vfx.remaining_sec <= 0.0 {
@@ -99,7 +102,7 @@ pub fn tick_ephemeral_vfx(
 /// Instant full-length beams (zero velocity) and inactive pooled tracers are skipped so their
 /// [`Transform`] is never marked changed.
 pub fn tick_tracers(
-    time: Res<Time>,
+    (time, clock): (Res<Time>, Option<Res<crate::render::PresentationClock>>),
     mut query: Query<(
         &mut Transform,
         &TracerFlight,
@@ -107,7 +110,7 @@ pub fn tick_tracers(
         Option<&mut Visibility>,
     )>,
 ) {
-    let raw_dt = time.delta_secs();
+    let raw_dt = crate::render::PresentationClock::resolve_delta_secs(clock.as_deref(), &time);
     let lifetime_dt = crate::vfx::sanitize_nonneg_dt(raw_dt);
     let sim_dt = crate::vfx::clamp_visual_dt(raw_dt);
     if lifetime_dt <= 0.0 {
@@ -139,7 +142,7 @@ pub fn tick_tracers(
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn tick_shell_casings(
     mut commands: Commands,
-    time: Res<Time>,
+    (time, clock): (Res<Time>, Option<Res<crate::render::PresentationClock>>),
     collision: Option<Res<MapCollision>>,
     mut decals: MessageWriter<SpawnDecalEvent>,
     mut query: Query<(
@@ -153,10 +156,28 @@ pub fn tick_shell_casings(
     )>,
     children: Query<&Children>,
     mut spawners: Query<&mut EffectSpawner, With<GibBloodTrail>>,
-    mut last_blood_mark: Local<Option<f64>>,
-    mut gib_rng: Local<u32>,
+    (mut last_blood_mark, mut gib_rng, mut last_clock_epoch): (
+        Local<Option<f64>>,
+        Local<u32>,
+        Local<u64>,
+    ),
 ) {
-    let raw_dt = time.delta_secs();
+    if crate::render::PresentationClock::take_epoch_reset(clock.as_deref(), &mut last_clock_epoch) {
+        *last_blood_mark = None;
+        if let Some(seed) = clock
+            .as_deref()
+            .and_then(|c| c.derive_seed_u32("gib_rng", 0))
+        {
+            *gib_rng = seed;
+        }
+    } else if *gib_rng == 0
+        && let Some(seed) = clock
+            .as_deref()
+            .and_then(|c| c.derive_seed_u32("gib_rng", 0))
+    {
+        *gib_rng = seed;
+    }
+    let raw_dt = crate::render::PresentationClock::resolve_delta_secs(clock.as_deref(), &time);
     let lifetime_dt = crate::vfx::sanitize_nonneg_dt(raw_dt);
     let dt = crate::vfx::clamp_visual_dt(raw_dt);
     let clip = collision.as_deref().and_then(|c| c.clip.as_deref());
@@ -266,7 +287,11 @@ pub fn tick_shell_casings(
                         if gib.can_leave_mark {
                             gib.can_leave_mark = false;
                             if !tr.all_solid && tr.plane_normal.length_squared() > 0.0 {
-                                let now = time.elapsed_secs_f64();
+                                let now =
+                                    crate::render::PresentationClock::resolve_elapsed_secs_f64(
+                                        clock.as_deref(),
+                                        &time,
+                                    );
                                 let can_stamp = last_blood_mark.is_none_or(|prev| {
                                     !prev.is_finite() || now < prev || now - prev >= 0.1
                                 });
@@ -362,7 +387,7 @@ fn bounce_off(
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn tick_underwater_bubbles_system(
     mut commands: Commands,
-    time: Res<Time>,
+    (time, clock): (Res<Time>, Option<Res<crate::render::PresentationClock>>),
     fog_state: Option<Res<GlobalFogState>>,
     collision: Option<Res<MapCollision>>,
     visual_lab: Option<Res<VisualLabConfig>>,
@@ -378,16 +403,43 @@ pub fn tick_underwater_bubbles_system(
         ),
     >,
     mut bubbles: Query<(Entity, &mut Transform, &UnderwaterBubble)>,
-    mut spawn_accum: Local<f32>,
-    mut rng_seq: Local<u32>,
-    mut was_underwater: Local<bool>,
+    (mut spawn_accum, mut rng_seq, mut was_underwater, mut last_clock_epoch): (
+        Local<f32>,
+        Local<u32>,
+        Local<bool>,
+        Local<u64>,
+    ),
 ) {
     const BUBBLE_SPAWN_INTERVAL_SEC: f32 = 0.095;
     const BASE_MAX_UNDERWATER_BUBBLES: usize = 38;
 
-    let dt = crate::vfx::clamp_visual_dt(time.delta_secs());
+    let epoch_reset =
+        crate::render::PresentationClock::take_epoch_reset(clock.as_deref(), &mut last_clock_epoch);
+    if epoch_reset {
+        for (entity, _, _) in &bubbles {
+            commands.entity(entity).try_despawn();
+        }
+        *spawn_accum = 0.0;
+        *was_underwater = false;
+        *rng_seq = clock
+            .as_deref()
+            .and_then(|c| c.derive_seed_u32("underwater_bubbles", 0))
+            .unwrap_or(0);
+    } else if *rng_seq == 0
+        && let Some(seed) = clock
+            .as_deref()
+            .and_then(|c| c.derive_seed_u32("underwater_bubbles", 0))
+    {
+        *rng_seq = seed;
+    }
+
+    let dt = crate::vfx::clamp_visual_dt(crate::render::PresentationClock::resolve_delta_secs(
+        clock.as_deref(),
+        &time,
+    ));
     let clip = collision.as_deref().and_then(|c| c.clip.as_ref());
-    let t_f64 = time.elapsed_secs_f64();
+    let t_f64 =
+        crate::render::PresentationClock::resolve_elapsed_secs_f64(clock.as_deref(), &time);
     let phase_x = if t_f64.is_finite() {
         (t_f64 * 3.1).rem_euclid(std::f64::consts::TAU) as f32
     } else {
@@ -398,7 +450,7 @@ pub fn tick_underwater_bubbles_system(
     } else {
         0.0
     };
-    if dt > 0.0 {
+    if dt > 0.0 && !epoch_reset {
         for (entity, mut tf, b) in &mut bubbles {
             tf.translation.y += b.rise_speed * dt;
             tf.translation.x += (phase_x + b.wobble_phase).sin() * b.wobble_amp * dt;
@@ -444,7 +496,11 @@ pub fn tick_underwater_bubbles_system(
 
     let q_scale = (0.60 + 0.40 * water_quality.clamp(0.0, 1.0)) * if vl_boost { 1.18 } else { 1.0 };
     let max_bubbles = ((BASE_MAX_UNDERWATER_BUBBLES as f32) * q_scale).round() as usize;
-    let active_bubbles = bubbles.iter().count();
+    let active_bubbles = if epoch_reset {
+        0
+    } else {
+        bubbles.iter().count()
+    };
     let remaining_slots = max_bubbles.saturating_sub(active_bubbles);
     if remaining_slots == 0 {
         return;

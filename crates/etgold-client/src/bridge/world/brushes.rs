@@ -71,7 +71,7 @@ pub struct LiveBrushQueries<'w, 's> {
 /// drives entity poses (offline `/map`, Map Explore). Live snapshots own the pose otherwise.
 pub fn spin_offline_brushes_system(
     frame: Res<LiveFrame>,
-    time: Res<Time>,
+    (time, clock): (Res<Time>, Option<Res<crate::render::PresentationClock>>),
     mut spinners: Query<
         (&OfflineSpin, &mut Transform),
         (With<InlineBrushModel>, Without<LiveEntity>),
@@ -80,7 +80,8 @@ pub fn spin_offline_brushes_system(
     if frame.active {
         return;
     }
-    let elapsed = time.elapsed_secs_f64();
+    let elapsed =
+        crate::render::PresentationClock::resolve_elapsed_secs_f64(clock.as_deref(), &time);
     for (spin, mut transform) in &mut spinners {
         transform.rotation = spin.rotation_at(elapsed);
     }

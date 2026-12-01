@@ -263,6 +263,7 @@ pub struct RemapBuildParams<'w> {
     texture_cache: ResMut<'w, TextureCache>,
     model_cache: Option<ResMut<'w, ModelMaterialCache>>,
     time: Option<Res<'w, Time>>,
+    clock: Option<Res<'w, super::PresentationClock>>,
 }
 
 /// Map or model source of material `id`.
@@ -329,10 +330,11 @@ fn build_remap_template(
     };
     if time_offset != 0.0 {
         // The clock restarts now (`globals.time` is the wrapped elapsed time).
-        let now = build
-            .time
-            .as_ref()
-            .map_or(0.0, |t| t.elapsed_secs_wrapped());
+        let now = match (build.clock.as_deref(), build.time.as_deref()) {
+            (Some(c), _) if c.is_deterministic() => c.elapsed_secs_wrapped(),
+            (_, Some(t)) => t.elapsed_secs_wrapped(),
+            _ => 0.0,
+        };
         if let Some(mut material) = build.materials.get_mut(&handle) {
             material.extension.params.light_params.w = now;
         }

@@ -71,7 +71,7 @@ impl Default for CharacterSkinScratch {
 /// `r_expSmoothAnimations` lifts the distance and count cap for all visible main-view rigs.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn animate_characters_system(
-    time: Res<Time>,
+    (time, clock): (Res<Time>, Option<Res<crate::render::PresentationClock>>),
     frame: Option<Res<LiveFrame>>,
     cvars: Option<Res<CvarStore>>,
     lod_settings: Option<Res<ModelLodSettings>>,
@@ -120,8 +120,13 @@ pub fn animate_characters_system(
         }
         None => {
             scratch.last_cg_time = None;
-            let dt_sec = crate::vfx::clamp_visual_dt(time.delta_secs());
-            let elapsed_ms = time.elapsed_secs_f64() * 1000.0;
+            let dt_sec = crate::vfx::clamp_visual_dt(
+                crate::render::PresentationClock::resolve_delta_secs(clock.as_deref(), &time),
+            );
+            let elapsed_ms = crate::render::PresentationClock::resolve_elapsed_secs_f64(
+                clock.as_deref(),
+                &time,
+            ) * 1000.0;
             let whole = elapsed_ms.floor() as i32;
             let sub = (elapsed_ms - elapsed_ms.floor()).clamp(0.0, 0.9999) as f32;
             (whole, sub, dt_sec * 1000.0)
@@ -394,7 +399,12 @@ pub fn animate_characters_system(
                             origin,
                             axis: rig.last_legs_axis,
                             frametime_ms,
-                            seed: (state.client_num as u32).wrapping_mul(31) ^ now_ms as u32,
+                            seed: clock
+                                .as_deref()
+                                .and_then(|c| c.derive_seed_u32("ragdoll", state.client_num as u64))
+                                .unwrap_or_else(|| {
+                                    (state.client_num as u32).wrapping_mul(31) ^ now_ms as u32
+                                }),
                             clip,
                         },
                         &mut scratch.pose.bone_matrices,

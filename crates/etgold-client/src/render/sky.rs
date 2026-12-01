@@ -449,7 +449,7 @@ pub fn sync_sky_visibility_and_portal_system(
 /// entities).
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update_sky_system(
-    time: Res<Time>,
+    (time, clock): (Res<Time>, Option<Res<super::PresentationClock>>),
     cvars: Res<RenderCvarState>,
     state: Res<SkyRenderState>,
     portal_state: Option<Res<SkyPortalState>>,
@@ -475,7 +475,7 @@ pub fn update_sky_system(
     >,
     mut materials: ResMut<Assets<SkyMaterial>>,
 ) {
-    let elapsed = time.elapsed_secs();
+    let elapsed = super::PresentationClock::resolve_elapsed_secs(clock.as_deref(), &time);
     let main_pos = main_cameras.iter().next().map(|t| t.translation);
     let portal_pos = portal_cameras.iter().next().map(|t| t.translation);
     let portal_active = state.portal_camera.is_some() && state.portal_target.is_some();

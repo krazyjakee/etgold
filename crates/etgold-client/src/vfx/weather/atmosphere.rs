@@ -208,28 +208,32 @@ pub fn register_weather_cvars_system(cvars: Option<ResMut<crate::ui::CvarStore>>
 /// override, #33), runs the gust cycle, and drives [`WeatherConfig`] density / wind and
 /// `cg_atmosphericEffects`.
 pub fn update_atmosphere_system(
-    time: Res<Time>,
+    (time, clock): (Res<Time>, Option<Res<crate::render::PresentationClock>>),
     loaded_map: Option<Res<crate::render::bsp_loader::LoadedMapAssets>>,
     cvars: Option<Res<crate::ui::CvarStore>>,
     modfx: Option<Res<crate::vfx::modfx::ModFx>>,
     mut state: ResMut<AtmosphereState>,
     mut config: ResMut<WeatherConfig>,
+    mut last_clock_epoch: Local<u64>,
 ) {
-    let now = time.elapsed_secs_f64();
+    let now =
+        crate::render::PresentationClock::resolve_elapsed_secs_f64(clock.as_deref(), &time);
+    let epoch_reset =
+        crate::render::PresentationClock::take_epoch_reset(clock.as_deref(), &mut last_clock_epoch);
     let bsp = loaded_map.as_deref().and_then(|m| m.bsp.as_ref());
     let key = bsp.map_or(0, |b| std::sync::Arc::as_ptr(b) as usize);
     let mod_generation = modfx
         .as_deref()
         .map_or(0, crate::vfx::modfx::ModFx::generation);
-    if key != state.map_key || mod_generation != state.mod_generation {
+    let map_name = loaded_map
+        .as_deref()
+        .and_then(|m| m.map_name.as_deref())
+        .unwrap_or_default();
+    if key != state.map_key || mod_generation != state.mod_generation || epoch_reset {
         let new_map = key != state.map_key;
         state.map_key = key;
         state.mod_generation = mod_generation;
         let own = bsp.and_then(|b| map_atmosphere(b));
-        let map_name = loaded_map
-            .as_deref()
-            .and_then(|m| m.map_name.as_deref())
-            .unwrap_or_default();
         let override_params = modfx
             .as_deref()
             .filter(|_| bsp.is_some())
@@ -248,8 +252,12 @@ pub fn update_atmosphere_system(
         if bsp.is_some() && config.kind != kind {
             config.kind = kind;
         }
-        if new_map {
-            state.rng = (key as u32) | 1;
+        if new_map || epoch_reset {
+            let map_hash = crate::render::clock::fnv1a_64(map_name.as_bytes());
+            state.rng = clock
+                .as_deref()
+                .and_then(|c| c.derive_seed_u32("atmosphere", map_hash))
+                .map_or((key as u32) | 1, |s| s | 1);
         }
         state.schedule_gust(now);
     }
