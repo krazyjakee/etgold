@@ -148,9 +148,6 @@ fn cmd_path(ctx: &mut CmdContext<'_>, _args: &CmdArgs) {
     let hd_state = crate::ui::hd_textures::active_pack_state(&cfg.home_path, vfs);
     let hd_label = match hd_state {
         Some(crate::ui::hd_textures::ActivePackState::Active) => "^2enabled (active)",
-        Some(crate::ui::hd_textures::ActivePackState::BlockedByPureServer) => {
-            "^3enabled (blocked by sv_pure 1)"
-        }
         Some(crate::ui::hd_textures::ActivePackState::NotMounted) => {
             "^3enabled (not mounted; restart to apply)"
         }

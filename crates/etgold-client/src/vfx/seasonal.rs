@@ -12,8 +12,8 @@
 //!
 //! These are effects the client draws for itself, so they run on every server. Model and texture
 //! swaps (hats, presents, sleigh; later phases) must check [`SeasonalTheme::model_swaps_allowed`],
-//! which follows the HD-pack rule: off on `sv_pure 1` servers unless the server opts in with
-//! the serverinfo key `etgold_season xmas`.
+//! which keeps them off on `sv_pure 1` servers unless the server opts in with the serverinfo key
+//! `etgold_season xmas`.
 
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};

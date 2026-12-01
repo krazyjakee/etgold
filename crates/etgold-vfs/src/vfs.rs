@@ -190,9 +190,10 @@ impl Vfs {
         Self::mount_with_home_etmain_paks(config, &[])
     }
 
-    /// Mounts a client-managed PK3 group at the home `etmain` tier, using the archive names and
-    /// checksums for normal precedence and pure-server filtering. Skips the group if it cannot
-    /// be indexed in full.
+    /// Mounts a client-managed texture-pack PK3 group at the home `etmain` tier, using the
+    /// archive names for normal precedence. Only image entries are indexed; on `sv_pure 1`
+    /// servers the group stays active just above the stock base paks and is never reported in
+    /// `referenced_paks`. Skips the group if it cannot be indexed in full.
     pub fn mount_with_home_etmain_paks(
         mut config: VfsConfig,
         paths: &[PathBuf],
@@ -724,8 +725,8 @@ impl Vfs {
 
     /// Read a file's raw bytes from the highest-precedence active layer.
     ///
-    /// When `sv_pure 1` is active, non-pure `.pk3` archives and loose files other than `.cfg`
-    /// configs are ignored; if the file exists only outside the pure pak list,
+    /// When `sv_pure 1` is active, non-pure `.pk3` archives (except client-managed texture packs)
+    /// and loose files other than `.cfg` configs are ignored; if the file exists only outside the pure pak list,
     /// [`VfsError::PureViolation`] is returned.
     /// Reading an asset from a `.pk3` records that archive in `referenced_paks`; script, config,
     /// text and levelshot reads do not (ET `FS_FOpenFileReadDir` blacklist).
@@ -851,7 +852,10 @@ impl Vfs {
 
     #[inline]
     fn record_pk3_referenced(&self, pk3: &Pk3Layer, normalized: &str) {
-        if read_references_pak(normalized)
+        // Client-managed texture packs are unknown to servers: reporting them in `cp` would get
+        // the client kicked as unpure.
+        if !pk3.is_client_managed
+            && read_references_pak(normalized)
             && !pk3.referenced.load(Ordering::Acquire)
             && !pk3.referenced.swap(true, Ordering::AcqRel)
             && let Ok(mut pure) = self.pure.write()
@@ -1393,6 +1397,27 @@ impl Vfs {
                 self.pure_pk3_mask[idx] = true;
             }
         }
+        // Client-managed texture packs (images only, never reported to the server) stay active
+        // as a cosmetic overlay: just above the stock base paks, so server mods and custom map
+        // paks still win for any image they ship themselves.
+        let overlay_at = self
+            .pure_pk3_indices
+            .iter()
+            .position(|&idx| self.pk3_layers[idx].is_stock_base_pak)
+            .unwrap_or(self.pure_pk3_indices.len());
+        let overlays: Vec<usize> = self
+            .pk3_layers
+            .iter()
+            .enumerate()
+            .filter(|&(idx, pk3)| {
+                pk3.is_client_managed && !pk3.quarantined && !self.pure_pk3_mask[idx]
+            })
+            .map(|(idx, _)| idx)
+            .collect();
+        for &idx in &overlays {
+            self.pure_pk3_mask[idx] = true;
+        }
+        self.pure_pk3_indices.splice(overlay_at..overlay_at, overlays);
         let max_entries = self
             .pure_pk3_indices
             .iter()
