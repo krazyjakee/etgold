@@ -826,7 +826,7 @@ impl Default for PmoveConfig {
     }
 }
 
-/// Ground contact state computed by `PM_GroundTrace` for a single `pmove_single` tick.
+/// Ground contact state computed by `PM_GroundTrace` for a single `PmoveSingle` tick.
 #[derive(Debug, Clone, Copy)]
 pub struct GroundState {
     /// `true` if a ground/slope plane exists directly beneath the player (even if too steep to walk).
@@ -868,17 +868,6 @@ pub fn snap_vector(v: &mut Vec3) {
 #[inline]
 fn normalize_zero(x: f32) -> f32 {
     if x == 0.0 { 0.0 } else { x }
-}
-
-/// Advance player movement by a single command slice (`PmoveSingle` in `bg_pmove.c`).
-pub fn pmove_single<W: PmoveWorld + ?Sized>(
-    ps: &mut PmovePlayerState,
-    input: &PmoveInput,
-    world: &W,
-    config: &PmoveConfig,
-) {
-    let mut cmd = *input;
-    crate::bg_move::pmove_single_cmd(ps, &mut cmd, world, config);
 }
 
 /// Count down `pm_time`, clearing the `PMF_ALL_TIMES` flags on expiry (`PM_DropTimers`).

@@ -5,6 +5,7 @@ use etgold_cgame::{
     WeaponId, calculate_charge_fraction, class_recharge_time_ms, rank_for_xp, rank_title,
 };
 use etgold_net::{ENTITYNUM_NONE, PlayerState};
+use etgold_cgame::bg_public::{EF_AAGUN_ACTIVE, EF_MG42_ACTIVE, EF_MOUNTEDTANK};
 
 use super::ammo::player_ammo_value;
 use super::{
@@ -13,7 +14,6 @@ use super::{
     ui_class, ui_team,
 };
 use crate::render::viewmodel::mounted_tank_uses_browning;
-use crate::render::weapons::{EF_AAGUN_ACTIVE, EF_MG42_ACTIVE, EF_MOUNTEDTANK};
 use crate::ui::{ActiveVote, HudViewModel, Team};
 
 /// Whether `e_flags` indicates the player is firing a mounted weapon (MG42, tank MG, or AA gun).

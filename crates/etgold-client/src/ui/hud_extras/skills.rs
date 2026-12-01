@@ -1,12 +1,9 @@
 //! `statsdisplay` skill columns (`CG_DrawSkills`, `CG_ClassSkillForPosition`, `CS_UPGRADERANGE`).
 
-use etgold_cgame::{PlayerClass as CgClass, SkillLevelTable};
-use etgold_physics::{EntityFlags, weapon_entry};
+use etgold_cgame::weapons::player_mounted;
+use etgold_cgame::{PlayerClass as CgClass, SkillCategory, SkillLevelTable};
+use etgold_physics::weapon_entry;
 
-use super::{
-    SK_BATTLE_SENSE, SK_COVERTOPS, SK_ENGINEER, SK_FIELDOPS, SK_HEAVY_WEAPONS, SK_LIGHT_WEAPONS,
-    SK_MEDIC,
-};
 
 /// `BG_IsSkillAvailable(skills, skill, level)`: the level is enabled in `CS_UPGRADERANGE`
 /// (`skillLevels[level] > -1`, level `0` always) and reached.
@@ -33,39 +30,18 @@ pub fn skill_available(
     enabled && i32::from(skills[s]) >= level
 }
 
-/// `BG_ClassSkillForClass`.
-#[must_use]
-pub const fn class_skill(class: CgClass) -> usize {
-    match class {
-        CgClass::Soldier => SK_HEAVY_WEAPONS,
-        CgClass::Medic => SK_MEDIC,
-        CgClass::Engineer => SK_ENGINEER,
-        CgClass::FieldOps => SK_FIELDOPS,
-        CgClass::CovertOps => SK_COVERTOPS,
-    }
-}
-
-/// `BG_PlayerMounted`.
-#[must_use]
-pub const fn player_mounted(e_flags: i32) -> bool {
-    let mask = EntityFlags::MG42_ACTIVE.bits()
-        | EntityFlags::MOUNTEDTANK.bits()
-        | EntityFlags::AAGUN_ACTIVE.bits();
-    (e_flags as u32) & mask != 0
-}
-
 /// `CG_ClassSkillForPosition` for the three `statsdisplay` columns: class skill, Battle Sense,
 /// then Light Weapons (Heavy Weapons for non-Soldiers using a heavy / mounted weapon).
 #[must_use]
 pub fn skill_columns(class: CgClass, weapon: i32, e_flags: i32) -> [usize; 3] {
     let heavy = player_mounted(e_flags)
-        || usize::try_from(weapon_entry(weapon).skill_based) == Ok(SK_HEAVY_WEAPONS);
+        || usize::try_from(weapon_entry(weapon).skill_based) == Ok(SkillCategory::HeavyWeapons as usize);
     let third = if heavy && class != CgClass::Soldier {
-        SK_HEAVY_WEAPONS
+        SkillCategory::HeavyWeapons as usize
     } else {
-        SK_LIGHT_WEAPONS
+        SkillCategory::LightWeapons as usize
     };
-    [class_skill(class), SK_BATTLE_SENSE, third]
+    [class.primary_skill() as usize, SkillCategory::BattleSense as usize, third]
 }
 
 /// One `CG_DrawSkillBar` block.

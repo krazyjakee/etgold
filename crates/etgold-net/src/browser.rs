@@ -30,10 +30,7 @@ use crate::oob::{
 mod config;
 mod service;
 
-pub use config::{
-    BrowserConfig, CL_MAXPING, COM_MASTERSERVER, NET_DISABLEMCAST, NET_ENABLED, NET_ENABLEV4,
-    NET_ENABLEV6, register_browser_cvars, resolve_master,
-};
+pub use config::{BrowserConfig, register_browser_cvars, resolve_master};
 pub use service::BrowserService;
 
 /// Default master server port (`PORT_MASTER`).

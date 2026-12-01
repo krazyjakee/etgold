@@ -2,6 +2,7 @@
 //! the local trace fallback when the server sends no hint.
 
 use bevy::prelude::*;
+use etgold_cgame::cursor_hints::{HINT_FORCENONE, HINT_KNIFE, HINT_LADDER, HINT_NONE, HINT_WATER};
 use etgold_cgame::{InterpolatedEntity, MAX_CLIENTS};
 use etgold_physics::{
     ClipMap, CompositeWorld, DynamicEntityCollider, ENTITYNUM_WORLD, angle_vectors, weapon_entry,
@@ -17,75 +18,6 @@ use super::{
     PMF_LADDER, STATE_INVISIBLE, STATE_UNDERCONSTRUCTION,
 };
 
-/// `hintType_t` values (`bg_public.h`), re-exported from [`etgold_cgame::cursor_hints`].
-pub mod hint {
-    use etgold_cgame::cursor_hints as h;
-
-    /// `HINT_NONE`.
-    pub const NONE: i32 = h::HINT_NONE;
-    /// `HINT_FORCENONE`.
-    pub const FORCENONE: i32 = h::HINT_FORCENONE;
-    /// `HINT_ACTIVATE`.
-    pub const ACTIVATE: i32 = h::HINT_ACTIVATE;
-    /// `HINT_DOOR`.
-    pub const DOOR: i32 = h::HINT_DOOR;
-    /// `HINT_DOOR_ROTATING`.
-    pub const DOOR_ROTATING: i32 = h::HINT_DOOR_ROTATING;
-    /// `HINT_DOOR_LOCKED`.
-    pub const DOOR_LOCKED: i32 = h::HINT_DOOR_LOCKED;
-    /// `HINT_DOOR_ROTATING_LOCKED`.
-    pub const DOOR_ROTATING_LOCKED: i32 = h::HINT_DOOR_ROTATING_LOCKED;
-    /// `HINT_MG42`.
-    pub const MG42: i32 = h::HINT_MG42;
-    /// `HINT_BREAKABLE`.
-    pub const BREAKABLE: i32 = h::HINT_BREAKABLE;
-    /// `HINT_BREAKABLE_DYNAMITE`.
-    pub const BREAKABLE_DYNAMITE: i32 = h::HINT_BREAKABLE_DYNAMITE;
-    /// `HINT_CHAIR`.
-    pub const CHAIR: i32 = h::HINT_CHAIR;
-    /// `HINT_HEALTH`.
-    pub const HEALTH: i32 = h::HINT_HEALTH;
-    /// `HINT_KNIFE`.
-    pub const KNIFE: i32 = h::HINT_KNIFE;
-    /// `HINT_LADDER`.
-    pub const LADDER: i32 = h::HINT_LADDER;
-    /// `HINT_BUTTON`.
-    pub const BUTTON: i32 = h::HINT_BUTTON;
-    /// `HINT_WATER`.
-    pub const WATER: i32 = h::HINT_WATER;
-    /// `HINT_WEAPON`.
-    pub const WEAPON: i32 = h::HINT_WEAPON;
-    /// `HINT_AMMO`.
-    pub const AMMO: i32 = h::HINT_AMMO;
-    /// `HINT_POWERUP`.
-    pub const POWERUP: i32 = h::HINT_POWERUP;
-    /// `HINT_BUILD`.
-    pub const BUILD: i32 = h::HINT_BUILD;
-    /// `HINT_DISARM`.
-    pub const DISARM: i32 = h::HINT_DISARM;
-    /// `HINT_REVIVE`.
-    pub const REVIVE: i32 = h::HINT_REVIVE;
-    /// `HINT_DYNAMITE`.
-    pub const DYNAMITE: i32 = h::HINT_DYNAMITE;
-    /// `HINT_CONSTRUCTIBLE`.
-    pub const CONSTRUCTIBLE: i32 = h::HINT_CONSTRUCTIBLE;
-    /// `HINT_UNIFORM`.
-    pub const UNIFORM: i32 = h::HINT_UNIFORM;
-    /// `HINT_LANDMINE`.
-    pub const LANDMINE: i32 = h::HINT_LANDMINE;
-    /// `HINT_TANK`.
-    pub const TANK: i32 = h::HINT_TANK;
-    /// `HINT_SATCHELCHARGE`.
-    pub const SATCHELCHARGE: i32 = h::HINT_SATCHELCHARGE;
-    /// `HINT_RESTRICTED`.
-    pub const RESTRICTED: i32 = h::HINT_RESTRICTED;
-    /// `HINT_BAD_USER`.
-    pub const BAD_USER: i32 = h::HINT_BAD_USER;
-    /// `HINT_COMPLETED`.
-    pub const COMPLETED: i32 = h::HINT_COMPLETED;
-    /// `HINT_NO_DARM_FIRST_REVIVE`.
-    pub const NO_DARM_FIRST_REVIVE: i32 = h::HINT_NO_DARM_FIRST_REVIVE;
-}
 /// Cursor hint icon for a `hintType_t`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HintIcon {
@@ -100,55 +32,55 @@ pub enum HintIcon {
 /// `CG_DrawCursorhint` icon selection.
 #[must_use]
 pub const fn cursor_hint_icon(hint_type: i32) -> HintIcon {
-    use hint::*;
+    use etgold_cgame::cursor_hints::*;
     let paths: &'static [&'static str] = match hint_type {
-        NONE | FORCENONE => return HintIcon::None,
-        COMPLETED => return HintIcon::Keep,
-        DOOR => &["gfx/2d/doorHint"],
-        DOOR_ROTATING => &["gfx/2d/doorRotateHint", "gfx/2d/doorHint"],
-        DOOR_LOCKED | DOOR_ROTATING_LOCKED | NO_DARM_FIRST_REVIVE => {
+        HINT_NONE | HINT_FORCENONE => return HintIcon::None,
+        HINT_COMPLETED => return HintIcon::Keep,
+        HINT_DOOR => &["gfx/2d/doorHint"],
+        HINT_DOOR_ROTATING => &["gfx/2d/doorRotateHint", "gfx/2d/doorHint"],
+        HINT_DOOR_LOCKED | HINT_DOOR_ROTATING_LOCKED | HINT_NO_DARM_FIRST_REVIVE => {
             &["gfx/2d/legacy_lockedhint", "gfx/2d/lockedhint"]
         }
-        MG42 => &["gfx/2d/mg42Hint", "gfx/2d/usableHint"],
-        BREAKABLE => &["gfx/2d/legacy_breakableHint", "gfx/2d/breakableHint"],
-        BREAKABLE_DYNAMITE | DYNAMITE => &["gfx/2d/dynamiteHint"],
-        TANK => &["gfx/2d/tankHint", "gfx/2d/usableHint"],
-        SATCHELCHARGE => &["gfx/2d/satchelchargeHint", "gfx/2d/satchelHint"],
-        CONSTRUCTIBLE | BUILD => &["gfx/2d/buildHint"],
-        UNIFORM => &["gfx/2d/uniformHint"],
-        LANDMINE => &["gfx/2d/landmineHint"],
-        CHAIR => &["gfx/2d/legacy_notUsableHint", "gfx/2d/notUsableHint"],
-        HEALTH => &[
+        HINT_MG42 => &["gfx/2d/mg42Hint", "gfx/2d/usableHint"],
+        HINT_BREAKABLE => &["gfx/2d/legacy_breakableHint", "gfx/2d/breakableHint"],
+        HINT_BREAKABLE_DYNAMITE | HINT_DYNAMITE => &["gfx/2d/dynamiteHint"],
+        HINT_TANK => &["gfx/2d/tankHint", "gfx/2d/usableHint"],
+        HINT_SATCHELCHARGE => &["gfx/2d/satchelchargeHint", "gfx/2d/satchelHint"],
+        HINT_CONSTRUCTIBLE | HINT_BUILD => &["gfx/2d/buildHint"],
+        HINT_UNIFORM => &["gfx/2d/uniformHint"],
+        HINT_LANDMINE => &["gfx/2d/landmineHint"],
+        HINT_CHAIR => &["gfx/2d/legacy_notUsableHint", "gfx/2d/notUsableHint"],
+        HINT_HEALTH => &[
             "gfx/2d/legacy_healthHint",
             "gfx/2d/healthHint",
             "gfx/2d/usableHint",
         ],
-        KNIFE => &["gfx/2d/knifeHint"],
-        LADDER => &["gfx/2d/ladderHint"],
-        BUTTON => &[
+        HINT_KNIFE => &["gfx/2d/knifeHint"],
+        HINT_LADDER => &["gfx/2d/ladderHint"],
+        HINT_BUTTON => &[
             "gfx/2d/legacy_buttonHint",
             "gfx/2d/buttonHint",
             "gfx/2d/usableHint",
         ],
-        WATER => &["gfx/2d/waterHint"],
-        WEAPON => &[
+        HINT_WATER => &["gfx/2d/waterHint"],
+        HINT_WEAPON => &[
             "gfx/2d/legacy_weaponHint",
             "gfx/2d/weaponHint",
             "gfx/2d/usableHint",
         ],
-        AMMO => &[
+        HINT_AMMO => &[
             "gfx/2d/legacy_ammoHint",
             "gfx/2d/ammoHint",
             "gfx/2d/usableHint",
         ],
-        POWERUP => &[
+        HINT_POWERUP => &[
             "gfx/2d/legacy_powerupHint",
             "gfx/2d/powerupHint",
             "gfx/2d/usableHint",
         ],
-        DISARM => &["gfx/2d/legacy_disarmHint", "gfx/2d/disarmHint"],
-        REVIVE => &["gfx/2d/reviveHint"],
-        RESTRICTED => &["gfx/2d/friendlycross"],
+        HINT_DISARM => &["gfx/2d/legacy_disarmHint", "gfx/2d/disarmHint"],
+        HINT_REVIVE => &["gfx/2d/reviveHint"],
+        HINT_RESTRICTED => &["gfx/2d/friendlycross"],
         // HINT_ACTIVATE, HINT_BAD_USER and anything unknown.
         _ => &["gfx/2d/legacy_usableHint", "gfx/2d/usableHint"],
     };
@@ -226,7 +158,7 @@ pub fn resolve_local_cursor_hint(
             && (clip.point_contents(start, 0) & CONTENTS_WATER == 0)
             && dist <= CH_WATER_DIST
         {
-            return Some((hint::WATER, cvar_fade_ms));
+            return Some((HINT_WATER, cvar_fade_ms));
         }
         return None;
     }
@@ -235,7 +167,7 @@ pub fn resolve_local_cursor_hint(
             && (ps_pm_flags & PMF_LADDER == 0)
             && dist <= CH_LADDER_DIST
         {
-            return Some((hint::LADDER, cvar_fade_ms));
+            return Some((HINT_LADDER, cvar_fade_ms));
         }
         return None;
     }
@@ -256,7 +188,7 @@ pub fn resolve_local_cursor_hint(
         let (pforward, _, _) = angle_vectors(glam::Vec3::new(0.0, ps_view_yaw_deg, 0.0));
         let (eforward, _, _) = angle_vectors(glam::Vec3::new(0.0, ent.angles.y, 0.0));
         if eforward.dot(pforward) > 0.6 {
-            return Some((hint::KNIFE, CH_KNIFE_FADE_MS));
+            return Some((HINT_KNIFE, CH_KNIFE_FADE_MS));
         }
     }
     None
@@ -286,7 +218,7 @@ pub struct CursorHintInput {
     /// `ps.server_cursor_hint_val`.
     pub server_hint_val: i32,
     /// Optional local first-person fallback `(hint_type, fade_ms)` evaluated only when
-    /// `!third_person && server_hint == hint::NONE`.
+    /// `!third_person && server_hint == HINT_NONE`.
     pub local_fallback: Option<(i32, i32)>,
 }
 
@@ -358,13 +290,13 @@ impl CursorHintResolver {
         }
 
         let cvar_fade = input.fade_ms.max(0);
-        if input.server_hint == hint::FORCENONE {
+        if input.server_hint == HINT_FORCENONE {
             // Explicit server suppression clears immediately and never runs local fallbacks.
             self.last_seen_ms = None;
             self.fade_ms = 0;
             self.last_icon = None;
             self.value = 0;
-        } else if input.server_hint != hint::NONE {
+        } else if input.server_hint != HINT_NONE {
             self.last_seen_ms = Some(input.now_ms);
             self.fade_ms = cvar_fade;
             self.value = input.server_hint_val;

@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use etgold_cvar::{CmdArgs, InfoString, strip_colors};
+use etgold_cvar::{CmdArgs, InfoString, atof, atoi, strip_colors};
 use etgold_net::EntityState;
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
@@ -19,22 +19,19 @@ mod decoder;
 mod models;
 
 pub use commands::{
-    MapEntityInfo, ScoreEntry, TeamChatArgs, TeamInfoEntry, chat_localized, map_entity_type,
-    parse_map_entities, parse_team_chat, parse_team_info, parse_voice_chat,
-    strip_localization_markers,
+    MapEntityInfo, ScoreEntry, TeamInfoEntry, chat_localized, map_entity_type, parse_map_entities,
+    parse_team_chat, parse_team_info, parse_voice_chat, strip_localization_markers,
 };
 pub use config_state::{
-    DlightStyle, ExtendedConfigstring, MAX_MAPS_PER_CAMPAIGN, MAX_OBJECTIVES,
-    MultiObjectiveStatus, OID_ALLIED_OBJECTIVE, OID_AXIS_OBJECTIVE, OID_IS_COMMANDPOST,
-    OID_IS_HEALTHAMMOCABINET, OID_IS_OBJECTIVE, OID_OBJECTIVE_DESTROYED, OID_TANK,
-    ObjectiveConfigState, ObjectiveStatus, OidInfo, SPAWN_DISABLED_FLAG, ScreenFade,
+    DlightStyle, MAX_MAPS_PER_CAMPAIGN, MAX_OBJECTIVES, OID_IS_OBJECTIVE, OID_TANK,
+    ObjectiveConfigState, ObjectiveStatus, OidInfo, ScreenFade,
 };
-use decoder::MAX_GENTITIES;
-pub use decoder::{
-    CampaignMapsXp, ConfigstringDecoder, DecodedConfigstring, MAX_REINFSEEDS, REINF_BLUEDELT,
-    REINF_REDDELT, REINF_SEEDS, parse_charge_times, parse_entity_names,
-    parse_reinforcement_seeds, parse_tag_connect, parse_team_maps_xp,
+use config_state::{
+    ExtendedConfigstring, MultiObjectiveStatus, OID_ALLIED_OBJECTIVE, OID_AXIS_OBJECTIVE,
+    OID_OBJECTIVE_DESTROYED, SPAWN_DISABLED_FLAG,
 };
+pub use decoder::{ConfigstringDecoder, DecodedConfigstring};
+use decoder::{CampaignMapsXp, MAX_GENTITIES};
 pub use models::{
     ActiveVote, FIRETEAM_NAMES_ALLIES, FIRETEAM_NAMES_AXIS, FireteamInfo, GT_WOLF_LMS,
     GameStateKind, MatchInfo, ObjectiveMarker, ObjectiveState, PlayerInfo, SkillLevelTable,
@@ -206,9 +203,6 @@ const _: () = assert!(
     CS_MAX <= MAX_CONFIGSTRINGS,
     "overflow: CS_MAX > MAX_CONFIGSTRINGS"
 );
-
-/// C `atoi` / `atof` (shared C-parity implementations).
-pub use etgold_cvar::{atof as c_atof, atoi as c_atoi};
 
 #[cfg(test)]
 mod tests;

@@ -4,7 +4,7 @@ use super::feeds::*;
 use super::hud::*;
 use super::panels::*;
 use etgold_physics::weapon_entry;
-use etgold_cgame::bg_public::PW_OPS_DISGUISED;
+use etgold_cgame::bg_public::{EF_AAGUN_ACTIVE, EF_MG42_ACTIVE, EF_MOUNTEDTANK, PW_OPS_DISGUISED};
 
 use bevy::prelude::*;
 use etgold_cgame::{
@@ -16,8 +16,6 @@ use etgold_net::{PlayerState, Snapshot};
 use etgold_physics::DynamicEntityCollider;
 use etgold_physics::contents::{CONTENTS_BODY, CONTENTS_SOLID};
 use etgold_physics::weapon::WeaponState;
-
-use crate::render::weapons::{EF_AAGUN_ACTIVE, EF_MG42_ACTIVE, EF_MOUNTEDTANK};
 use crate::ui::state::{BigPopupKind, HitKind, PopupKind, PopupRequest};
 use crate::ui::{
     ChatEntry, FireteamViewModel, HudViewModel, PlayerClass, ScoreboardViewModel, Team,

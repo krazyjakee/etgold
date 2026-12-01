@@ -33,17 +33,6 @@ pub(super) const MINE_FLAG_FRAMES: i32 = 20;
 pub(super) const MINE_FLAG_FRAME_MS: i32 = 50;
 /// `cgs.media.flamebarrel`.
 pub(super) const FLAMEBARREL_MODEL: &str = "models/furniture/barrel/barrel_a.md3";
-// `weapon_t` numbers matched in `CG_Missile` / `CG_AddPlayerWeapon`.
-pub(super) const WP_DYNAMITE: i32 = WeaponId::Dynamite.as_i32();
-pub(super) const WP_MAPMORTAR: i32 = WeaponId::MapMortar.as_i32();
-pub(super) const WP_LANDMINE: i32 = WeaponId::Landmine.as_i32();
-pub(super) const WP_SATCHEL: i32 = WeaponId::Satchel.as_i32();
-const WP_MORTAR: i32 = WeaponId::Mortar.as_i32();
-const WP_GPG40: i32 = WeaponId::Gpg40.as_i32();
-pub(super) const WP_M7: i32 = WeaponId::M7.as_i32();
-pub(super) const WP_MORTAR_SET: i32 = WeaponId::MortarSet.as_i32();
-const WP_MORTAR2: i32 = WeaponId::Mortar2.as_i32();
-pub(super) const WP_MORTAR2_SET: i32 = WeaponId::Mortar2Set.as_i32();
 
 /// Team `.skin` for a missile / planted explosive (`CG_Missile`, `cg_ents.c:1363-1373`):
 /// `missileAxisSkin` for Axis and `missileAlliedSkin` for Allies (#397).
@@ -177,16 +166,17 @@ const MIN_TRAVEL_LEN_SQ: f32 = 1e-6;
 /// Whether `weapon` is a mortar shell (`CG_Missile` travel-direction alignment, #393).
 #[must_use]
 pub const fn is_mortar_weapon(weapon: i32) -> bool {
+    use WeaponId::{MapMortar, Mortar, Mortar2, Mortar2Set, MortarSet};
     matches!(
-        weapon,
-        WP_MAPMORTAR | WP_MORTAR | WP_MORTAR_SET | WP_MORTAR2 | WP_MORTAR2_SET
+        WeaponId::from_i32(weapon),
+        Some(MapMortar | Mortar | MortarSet | Mortar2 | Mortar2Set)
     )
 }
 
 /// Whether `weapon` is a rifle grenade (`WEAPON_TYPE_RIFLENADE`, `CG_LerpRifleGrenadeDir`, #393).
 #[must_use]
 pub const fn is_riflenade_weapon(weapon: i32) -> bool {
-    matches!(weapon, WP_GPG40 | WP_M7)
+    matches!(WeaponId::from_i32(weapon), Some(WeaponId::Gpg40 | WeaponId::M7))
 }
 
 /// Per-entity smoothed travel direction for airborne rifle grenades (`CG_LerpRifleGrenadeDir`,
@@ -397,7 +387,7 @@ pub(super) fn missile_visual<'a>(
     let (ps, state, ent) = (view.ps, e.state, e.ent);
     let mut translation = e.translation;
     let mut look = LandmineLook::Mine;
-    if w == WP_LANDMINE
+    if w == WeaponId::Landmine.as_i32()
         && let Some(ent) = ent
     {
         look = landmine_look(
@@ -417,7 +407,7 @@ pub(super) fn missile_visual<'a>(
             translation.y -= 8.0;
         }
     }
-    if w == WP_DYNAMITE {
+    if w == WeaponId::Dynamite.as_i32() {
         x.dynamite = Some(state.map_or(0, |s| s.effect1_time));
     }
     let assets = view

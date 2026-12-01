@@ -10,6 +10,7 @@ use super::*;
 /// trajectory evaluated at `to_time`, following `splines` for `TR_SPLINE` / `TR_LINEAR_PATH`
 /// movers (`effect2Time`). Path-linked train cars (`EF_PATH_LINK`) need their parents: use
 /// [`adjust_position_for_mover_num`].
+#[cfg(test)]
 #[must_use]
 pub fn adjust_position_for_mover(
     input: Vec3,
@@ -80,7 +81,7 @@ pub(crate) fn carry_point_with_mover(
     carry_with_mover(input, old_pose, new_pose, input)
 }
 
-/// [`adjust_position_for_mover`] looking `mover_num` up in `entities`; non-movers and
+/// `adjust_position_for_mover` looking `mover_num` up in `entities`; non-movers and
 /// out-of-range numbers leave `input` unchanged (`CG_AdjustPositionForMover` guards).
 #[must_use]
 pub fn adjust_position_for_mover_num(

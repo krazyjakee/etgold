@@ -1,6 +1,7 @@
 use etgold_cvar::{CvarFlags, CvarRegistry};
 
 use super::*;
+use super::config::CL_MAXPING;
 
 fn v4(a: [u8; 4], port: u16) -> SocketAddr {
     SocketAddr::from((a, port))

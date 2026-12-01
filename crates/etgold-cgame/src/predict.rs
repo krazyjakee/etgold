@@ -13,7 +13,7 @@
 //!   from the mounted entity before every command;
 //! - `CG_AdjustPositionForMover` for the predicted player (lifts, tanks) — movers collide at the
 //!   snapshot time and the result is carried along to `cg.time`;
-//! - `cg_optimizePrediction` (`backupStates` + [`prediction_ok`]), `cg_nopredict`, and
+//! - `cg_optimizePrediction` (`backupStates` + `prediction_ok`), `cg_nopredict`, and
 //!   `cg_showmiss` diagnostics, configured through [`PredictionConfig`];
 //! - `CG_TouchTriggerPrediction` trigger volumes ([`TriggerVolume`]).
 
@@ -41,7 +41,7 @@ use crate::interp::{
     adjust_position_for_mover_num, carry_point_with_mover, entity_angles_at, entity_transform_at,
     interpolate_player_state, is_prediction_solid,
 };
-use crate::objectives::c_atoi;
+use etgold_cvar::{atoi, info_value};
 use crate::splines::SplinePaths;
 
 mod convert;
@@ -55,7 +55,6 @@ pub use convert::{
     player_state_to_pmove, pmove_input_to_usercmd, usercmd_to_pmove_input,
 };
 use convert::{delta_angle_to_wire, delta_angles_of};
-pub use prediction_ok::prediction_ok;
 use prediction_ok::saved_prediction_ok;
 pub use triggers::TriggerVolume;
 pub(crate) use triggers::{can_touch_triggers, trigger_volume_touched};
@@ -80,7 +79,7 @@ pub const SHOWMISS_COUNTS: i32 = 2;
 /// `cg_showmiss` bit: trace `[cmd serverTime : cg.time]` per frame.
 pub const SHOWMISS_TIMES: i32 = 4;
 
-/// Human-readable [`prediction_ok`] codes (`predictionStrings[]`).
+/// Human-readable `prediction_ok` codes (`predictionStrings[]`).
 pub const PREDICTION_STRINGS: [&str; 28] = [
     "OK",
     "PM TYPE FLAGS TIME",
@@ -137,7 +136,7 @@ pub struct PredictionStats {
     pub num_predicted: usize,
     /// Commands restored from `backupStates` on the last pass.
     pub num_played_back: usize,
-    /// Last non-zero [`prediction_ok`] code that forced a full predict (`0` if none).
+    /// Last non-zero `prediction_ok` code that forced a full predict (`0` if none).
     pub last_mismatch: i32,
     /// The last pass could not replay from the snapshot: the commands right after its
     /// `commandTime` already left the `CMD_BACKUP` ring ("exceeded PACKET_BACKUP on commands",
@@ -243,18 +242,6 @@ pub struct PredictionState {
     modinfo_sets_fixed_physics: bool,
 }
 
-/// `Info_ValueForKey` that also reports whether `key` is present at all (the value may be
-/// empty).
-fn info_find<'a>(info: &'a str, key: &str) -> Option<&'a str> {
-    let mut it = info.trim_start_matches('\\').split('\\');
-    while let (Some(k), Some(v)) = (it.next(), it.next()) {
-        if k.eq_ignore_ascii_case(key) {
-            return Some(v);
-        }
-    }
-    None
-}
-
 /// `AngleNormalize360`.
 fn angle_normalize_360(angle: f32) -> f32 {
     (360.0_f32 / 65536.0) * (((angle * (65536.0_f32 / 360.0)) as i32 & 65535) as f32)
@@ -344,8 +331,8 @@ impl PredictionState {
     /// `fpv` (`g_fixedphysicsfps`) and `pd` (`g_pronedelay`) feed `Pmove`. Absent keys (e.g.
     /// vanilla `etmain`) mean `0`, like `Q_atoi("")`.
     pub fn apply_modinfo(&mut self, info: &str) {
-        let find = |key: &str| info_find(info, key);
-        let get = |key: &str| find(key).map_or(0, c_atoi);
+        let find = |key: &str| info_value(info, key);
+        let get = |key: &str| find(key).map_or(0, atoi);
         self.modinfo_sets_fixed_physics = find("fp").is_some();
         self.pmove_config.fixed_physics = get("fp") != 0;
         self.pmove_config.fixed_physics_fps = get("fpv");
@@ -356,16 +343,16 @@ impl PredictionState {
     /// `g_fixedphysics` / `g_fixedphysicsfps`, ETJump no-jump-delay, and explicit `g_jumpDelay` /
     /// `b_jumpDelay`) without altering stock `etmain` or ET:Legacy (`CS_MODINFO` `fp`) behavior.
     pub fn apply_serverinfo(&mut self, info: &str, gamename: Option<&str>, fs_game: Option<&str>) {
-        let find = |key: &str| info_find(info, key);
+        let find = |key: &str| info_value(info, key);
         if !self.modinfo_sets_fixed_physics
             && let Some(fp) = find("g_fixedphysics").or_else(|| find("b_fixedphysics"))
         {
-            let enabled = c_atoi(fp) != 0;
+            let enabled = atoi(fp) != 0;
             self.pmove_config.fixed_physics = enabled;
             if enabled {
                 let fps = find("g_fixedphysicsfps")
                     .or_else(|| find("b_fixedphysicsfps"))
-                    .map(c_atoi)
+                    .map(atoi)
                     .filter(|&v| v > 0)
                     .unwrap_or(125);
                 self.pmove_config.fixed_physics_fps = fps;
@@ -377,11 +364,11 @@ impl PredictionState {
             .any(|g| g.trim().eq_ignore_ascii_case("etjump"));
         self.pmove_config.jump_delay_ms =
             if let Some(delay) = find("g_jumpDelay").or_else(|| find("b_jumpDelay")) {
-                c_atoi(delay).max(0)
+                atoi(delay).max(0)
             } else if is_etjump
                 || find("g_noJumpDelay")
                     .or_else(|| find("b_noJumpDelay"))
-                    .is_some_and(|v| c_atoi(v) != 0)
+                    .is_some_and(|v| atoi(v) != 0)
             {
                 0
             } else {

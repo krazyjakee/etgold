@@ -49,10 +49,7 @@ use panels::{
     render_deployment_summary, render_objectives_briefing, render_secondary_selector,
     render_team_selector, render_weapon_selector,
 };
-pub use selection::{
-    LimboAvailability, LimboLimit, grid_col_label, grid_row_label, limit_badge,
-    sync_limbo_from_server, weapon_limit,
-};
+pub use selection::{LimboAvailability, limit_badge, sync_limbo_from_server, weapon_limit};
 pub(crate) use selection::{
     cg_class, cg_team, class_fallback_badge, class_index, fit_image_size, selected_team_fill,
     team_egui_color, weapon_number_in_game,

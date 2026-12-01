@@ -13,11 +13,14 @@
 
 use bevy::prelude::*;
 use bevy::ui_render::prelude::UiMaterialPlugin;
-use etgold_cgame::bg_public::{PW_INVULNERABLE, PW_OPS_DISGUISED};
+use etgold_cgame::bg_public::{
+    PW_INVULNERABLE, PW_OPS_DISGUISED, WEAPON_DROPPING, WEAPON_DROPPING_TORELOAD, WEAPON_FIRING,
+    WEAPON_FIRINGALT, WEAPON_RAISING, WEAPON_RELOADING,
+};
+use etgold_cgame::cursor_hints::HINT_NO_DARM_FIRST_REVIVE;
 use etgold_cgame::items::{PW_BLUEFLAG, PW_REDFLAG};
 use etgold_cvar::{CvarFlags, CvarRegistry};
 use etgold_physics::pmove::{HOLDBREATHTIME, TEAM_SPECTATOR};
-use etgold_physics::weapon::WeaponState;
 use etgold_physics::{PW_ADRENALINE, PmFlags};
 
 use crate::bridge::viewmodels::PMF_LIMBO;
@@ -30,20 +33,12 @@ mod reticle;
 mod reticle_nodes;
 mod scope_material;
 
-pub use cursor_hint::{
-    CursorHintInput, CursorHintResolver, HintIcon, ResolvedCursorHint, cursor_hint_icon,
-    cursor_hint_progress, cursor_hint_pulse, cursor_hint_visible, hint, resolve_local_cursor_hint,
-};
-pub use reticle::{
-    MORTAR_REQUEST_SLOTS, QuadKind, Reticle, ReticleInputs, ReticleQuad, ScopeStyle,
-    binocular_reticle_quads, mortar_reticle_quads, reticle_for, scope_reticle_quads, scope_style,
-    select_reticle_weapon,
-};
-pub use scope_material::{
-    RETICLE_BINOC, RETICLE_SCOPE, SCOPE_FLAG_SHOW_DOT, SCOPE_FLAG_SHOW_STADIA,
-    SCOPE_FLAG_SHOW_ZOOM_ARC, SCOPE_MODE_BINOC, SCOPE_MODE_SCOPE, SCOPE_RETICLE_SHADER_HANDLE,
-    SCOPE_RETICLE_SHADER_SOURCE, ScopeReticleMaterial, ScopeReticleUniform, format_compass_bearing,
-    optical_magnification, zoom_progress_fraction,
+pub use cursor_hint::ResolvedCursorHint;
+use cursor_hint::{HintIcon, cursor_hint_icon};
+pub use reticle::Reticle;
+use scope_material::{
+    RETICLE_BINOC, RETICLE_SCOPE, SCOPE_RETICLE_SHADER_HANDLE, SCOPE_RETICLE_SHADER_SOURCE,
+    ScopeReticleMaterial,
 };
 use hud_nodes::{
     load_overlay_images_system, resolve_cursor_hint_system, spawn_overlays_system,
@@ -52,12 +47,6 @@ use hud_nodes::{
 use reticle_nodes::{update_gpu_scope_optics_system, update_reticle_system};
 
 const TEAM_AXIS: i32 = 1;
-const WEAPON_RAISING: i32 = WeaponState::Raising as i32;
-const WEAPON_DROPPING: i32 = WeaponState::Dropping as i32;
-const WEAPON_DROPPING_TORELOAD: i32 = WeaponState::DroppingToReload as i32;
-const WEAPON_FIRING: i32 = WeaponState::Firing as i32;
-const WEAPON_FIRINGALT: i32 = WeaponState::FiringAlt as i32;
-const WEAPON_RELOADING: i32 = WeaponState::Reloading as i32;
 /// `CURSORHINT_SCALE`.
 const CURSORHINT_SCALE: f32 = 10.0;
 /// `CH_DIST` (`bg_public.h`): max local cursor-hint fallback trace distance.
@@ -149,7 +138,7 @@ fn overlay_image_paths() -> Vec<&'static str> {
         "gfx/hud/adrenaline",
         "sprites/shield",
     ];
-    for hint_type in 0..=hint::NO_DARM_FIRST_REVIVE {
+    for hint_type in 0..=HINT_NO_DARM_FIRST_REVIVE {
         if let HintIcon::Paths(paths) = cursor_hint_icon(hint_type) {
             for p in paths {
                 if !out.contains(p) {

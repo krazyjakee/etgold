@@ -22,7 +22,7 @@ pub mod state;
 pub mod view;
 pub mod weapons;
 
-pub use bg_public::{EF_TAGCONNECT, EF_TELEPORT_BIT, ET_GAMEMANAGER, entity_types};
+pub use bg_public::{EF_TAGCONNECT, EF_TELEPORT_BIT, ET_GAMEMANAGER};
 pub use classes::{
     ClassChargeConfig, NUM_RANKS, PlayerClass, RANK_XP_THRESHOLDS, SK_NUM_SKILLS,
     SKILL_XP_THRESHOLDS, SkillCategory, Team, adrenaline_fov_boost_deg, calculate_charge_fraction,

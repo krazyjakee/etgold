@@ -36,13 +36,13 @@ mod viewmodel;
 
 pub use assets::{WeaponAssetOverride, WeaponAssetTable, weap_file_name, weap_file_path};
 use banks::{
-    alt_of, ammo_at, bank_len, is_rifle, next_bank_weap, next_weap_in_bank,
-    next_weap_in_bank_bynum, prev_bank_weap, prev_weap_in_bank, prev_weap_in_bank_bynum,
+    WEAP_BANK_SWITCH_ORDER, WeaponSelectCheck, alt_of, ammo_at, bank_len, check_weapon_selectable,
+    is_rifle, next_bank_weap, next_weap_in_bank, next_weap_in_bank_bynum, prev_bank_weap,
+    prev_weap_in_bank, prev_weap_in_bank_bynum,
 };
 pub use banks::{
-    DEFAULT_NO_AMMO_SOUND, MAX_WEAP_BANKS_MP, MAX_WEAPS_IN_BANK_MP, WEAP_BANK_SWITCH_ORDER,
-    WEAPON_BANKS_MP, WeaponSelectCheck, check_weapon_selectable, player_mounted,
-    weapon_bank_index, weapon_equiv, weapon_has_ammo, weapon_selectable, zoom_limits,
+    DEFAULT_NO_AMMO_SOUND, MAX_WEAP_BANKS_MP, MAX_WEAPS_IN_BANK_MP, WEAPON_BANKS_MP, player_mounted,
+    weapon_bank_index, weapon_equiv, weapon_selectable, zoom_limits,
 };
 pub use selection::{
     WeaponSelectConfig, WeaponSelectContext, WeaponSelection, mortar_crouch_eye_in_water,

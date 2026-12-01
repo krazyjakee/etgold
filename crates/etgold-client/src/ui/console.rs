@@ -27,9 +27,8 @@ mod devtools;
 mod redact;
 mod render;
 
-pub use redact::redact_sensitive_command;
-use redact::is_sensitive_cvar;
-pub use render::{ConsoleOverlayContext, render_console_and_devtools_system};
+use redact::{is_sensitive_cvar, redact_sensitive_command};
+pub use render::render_console_and_devtools_system;
 
 /// Default scrollback length in lines (`con_scrollback`).
 pub const DEFAULT_SCROLLBACK_LINES: usize = 4096;

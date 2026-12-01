@@ -223,7 +223,6 @@ impl NetClient {
             debug!(?profile, version = %agent.string, "server user agent selects protocol profile");
         }
         self.config.profile = profile;
-        self.server_agent = Some(agent.clone());
         self.awaiting_info = false;
         events.push(ClientEvent::ProfileDetected { profile, agent });
         self.send_connect()

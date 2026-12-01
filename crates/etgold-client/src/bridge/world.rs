@@ -47,7 +47,7 @@ pub use self::motion::sync_dynamic_motion_vectors_system;
 use self::mounted::{MountedFlashState, TankBitsNodes};
 pub use self::sync::sync_live_entities_system;
 
-pub use etgold_cgame::entity_types::{
+use etgold_cgame::bg_public::{
     ET_AAGUN, ET_BEAM, ET_BEAM_2, ET_CONSTRUCTIBLE, ET_CONSTRUCTIBLE_MARKER, ET_CORPSE,
     ET_FLAMEBARREL, ET_ITEM, ET_MG42_BARREL, ET_MISSILE, ET_MOVER, ET_PLAYER, ET_SMOKER,
 };

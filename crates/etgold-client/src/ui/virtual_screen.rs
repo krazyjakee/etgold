@@ -138,6 +138,7 @@ impl VirtualScreen {
     }
 
     /// `true` if the viewport is wider than 4:3 (`Ccg_Is43Screen() == qfalse`).
+    #[cfg(test)]
     #[must_use]
     pub fn is_widescreen(&self) -> bool {
         self.width / self.height > RATIO_43 + 0.01

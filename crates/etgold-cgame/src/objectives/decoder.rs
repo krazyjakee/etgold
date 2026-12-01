@@ -163,7 +163,7 @@ pub enum DecodedConfigstring {
 #[must_use]
 pub fn parse_charge_times(value: &str) -> [ClassChargeConfig; 2] {
     let info = InfoString::parse(value);
-    let ms = |key: &str| c_atoi(info.get(key).unwrap_or(""));
+    let ms = |key: &str| atoi(info.get(key).unwrap_or(""));
     if info.get("axs_sld").is_some() || info.get("ald_sld").is_some() {
         return ["axs", "ald"].map(|team| ClassChargeConfig {
             soldier_ms: ms(&format!("{team}_sld")),
@@ -198,17 +198,17 @@ pub const REINF_SEEDS: [i32; MAX_REINFSEEDS] = [11, 3, 13, 7, 2, 5, 1, 17];
 #[must_use]
 pub fn parse_reinforcement_seeds(value: &str) -> [Option<i32>; 2] {
     let tokens: Vec<&str> = value.split(' ').collect();
-    let allies_index = c_atoi(tokens[0]) >> REINF_BLUEDELT;
+    let allies_index = atoi(tokens[0]) >> REINF_BLUEDELT;
     let Some(axis_token) = tokens.get(1) else {
         return [None, None];
     };
-    let axis_index = c_atoi(axis_token) / (1 << REINF_REDDELT);
+    let axis_index = atoi(axis_token) / (1 << REINF_REDDELT);
     let offset = |index: i32| {
         let j = usize::try_from(index)
             .ok()
             .filter(|&j| j < MAX_REINFSEEDS)?;
         let raw = tokens.get(2 + j)?;
-        Some(c_atoi(raw) / REINF_SEEDS[j] * 1000)
+        Some(atoi(raw) / REINF_SEEDS[j] * 1000)
     };
     // Axis is decoded first; a truncated string aborts before Allies.
     match offset(axis_index) {
@@ -265,7 +265,7 @@ pub fn parse_team_maps_xp(value: &str) -> CampaignMapsXp {
             let Some(token) = tokens.next() else {
                 return table;
             };
-            *skill = c_atoi(token);
+            *skill = atoi(token);
         }
     }
     table
@@ -300,7 +300,7 @@ impl ConfigstringDecoder {
                 } else {
                     Team::Allies
                 },
-                won_maps: c_atoi(value),
+                won_maps: atoi(value),
             },
             CS_SCRIPT_MOVER_NAMES => {
                 ExtendedConfigstring::ScriptMoverNames(parse_entity_names(value))
@@ -317,9 +317,9 @@ impl ConfigstringDecoder {
                 xp: Box::new(parse_team_maps_xp(value)),
             },
             CS_INTERMISSION_START_TIME => {
-                ExtendedConfigstring::IntermissionStartTime(c_atoi(value))
+                ExtendedConfigstring::IntermissionStartTime(atoi(value))
             }
-            CS_FILTERCAMS => ExtendedConfigstring::FilterCams(c_atoi(value) != 0),
+            CS_FILTERCAMS => ExtendedConfigstring::FilterCams(atoi(value) != 0),
             i if (CS_CUSTMOTD..(CS_CUSTMOTD + MAX_MOTDLINES)).contains(&i) => {
                 ExtendedConfigstring::CustomMotd {
                     line: (i - CS_CUSTMOTD) as u8,
@@ -473,7 +473,7 @@ impl ConfigstringDecoder {
                     .or_else(|| info.get("spawn_targ"))
                     .filter(|name| !name.is_empty())
                     .map(|name| {
-                        let t = c_atoi(info.get("t").unwrap_or(""));
+                        let t = atoi(info.get("t").unwrap_or(""));
                         SpawnPointInfo {
                             index: slot + 1,
                             name: name.to_owned(),
@@ -495,7 +495,7 @@ impl ConfigstringDecoder {
                 // `trigger_objective_info` spawnflags `s` (`AXIS_OBJECTIVE`, `ALLIED_OBJECTIVE`,
                 // `OBJECTIVE_DESTROYED`); there is no stage key.
                 let info = InfoString::parse(value);
-                let spawnflags = c_atoi(info.get("s").unwrap_or(""));
+                let spawnflags = atoi(info.get("s").unwrap_or(""));
                 let owner = match spawnflags & (OID_AXIS_OBJECTIVE | OID_ALLIED_OBJECTIVE) {
                     OID_AXIS_OBJECTIVE => Team::Axis,
                     OID_ALLIED_OBJECTIVE => Team::Allies,

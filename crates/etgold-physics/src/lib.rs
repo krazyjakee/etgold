@@ -63,7 +63,6 @@ pub use contents::{
     SURF_RUBBLE, SURF_SKIP, SURF_SKY, SURF_SLICK, SURF_SNOW, SURF_SPLASH, SURF_WOOD,
     SURFACE_CLIP_EPSILON,
 };
-pub use patch_collide::{PatchCollide, PatchFacet};
 pub use pmove::{
     Buttons, ChargeTimes, CompositeWorld, DT_BACK, DT_FORWARD, DynamicEntityCollider,
     EXTENDEDPRONE_TIME, EntityFlags, ForcedWeaponSelect, GroundState, HOLDBREATHTIME, INV_BINOCS,
@@ -71,7 +70,7 @@ pub use pmove::{
     PERS_TEAM, PM_JUMP_DELAY, PRONEDELAY_JUMP, PRONEDELAY_TOGGLE, PmFlags, PmType, PmoveConfig,
     PmoveExt, PmoveInput, PmoveLocals, PmovePlayerState, PmoveWorld, STAT_AIRLEFT, STAT_HEALTH,
     STAT_KEYS, STAT_PLAYER_CLASS, TEAM_SPECTATOR, WButtons, pm_drop_timers, pmove,
-    pmove_final_time, pmove_single, snap_vector,
+    pmove_final_time, snap_vector,
 };
 pub use slide::{
     DEAD_SQUARE_MAXS, MAX_CLIP_PLANES, OVERCLIP, pm_clip_velocity, pm_slide_move,

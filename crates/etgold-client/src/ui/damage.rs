@@ -19,10 +19,6 @@ use crate::ui::virtual_screen::{HAnchor, ScreenRect, VAnchor, VRect, VirtualScre
 mod images;
 mod systems;
 
-pub use images::{
-    additive_to_alpha, enhance_view_blood_rgba, procedural_hitmarker_image,
-    procedural_sector_flash_image, procedural_view_blood_image, procedural_vignette_image,
-};
 use systems::{
     load_damage_overlay_images_system, spawn_damage_overlay_system, update_damage_feedback_system,
     update_view_overlays_system,

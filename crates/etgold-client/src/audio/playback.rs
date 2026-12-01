@@ -15,12 +15,8 @@ use bevy::prelude::*;
 use bevy_seedling::prelude::{EffectOf, SamplePlayer, SpatialBasicNode, SpatialListener3D};
 use etgold_cgame::{CGameAudioEvent, CGameRenderEvent};
 
-pub use buffered::{
-    BUFFERED_SOUND_FALLBACK_MS, BufferedSoundScripts, MAX_BUFFERED_SOUND_SCRIPTS,
-    play_buffered_sound_scripts,
-};
-use classify::bus_for;
-pub use classify::{infer_channel, is_speech_sound, pitch_variation};
+pub use buffered::{BufferedSoundScripts, play_buffered_sound_scripts};
+use classify::{bus_for, infer_channel, pitch_variation};
 pub use looping::{ActiveLoopingSound, LoopingEntitySounds};
 use spawn::{apply_pitch_variation, load_resolved};
 pub(crate) use spawn::{

@@ -30,9 +30,10 @@ use crate::render::{
 };
 use crate::ui::{ConsoleState, CvarStore, UiScreen};
 
-pub use player::{DemoClock, DemoPhase, DemoPlayback, EffectStamp, clamp_timescale};
+pub use player::{DemoPhase, DemoPlayback, clamp_timescale};
 pub use ui::DemoUiState;
-pub use video::{AudioTap, CaptureTapNode, FrameStepper, VideoCapture, wav_header};
+pub use video::VideoCapture;
+use video::{AudioTap, CaptureTapNode};
 
 /// Commands owned by this module (`cl_demo.c`, `cl_main.c`, `cg_consolecmds.c`).
 pub const DEMO_COMMANDS: &[(&str, &str)] = &[

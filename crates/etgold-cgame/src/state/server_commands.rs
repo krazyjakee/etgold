@@ -33,7 +33,7 @@ pub fn unescape_unicode(text: &str) -> String {
         };
         let number = &after[..close];
         if !number.is_empty()
-            && let Some(c) = u32::try_from(c_atoi(number))
+            && let Some(c) = u32::try_from(atoi(number))
                 .ok()
                 .filter(|&n| n >= 32)
                 .and_then(char::from_u32)
@@ -93,8 +93,8 @@ impl CGameState {
                 out.voice_chat.push(chat);
             }
             "vschat" => {
-                let client_num = c_atoi(args.argv(1));
-                let Some(&(script, chat)) = usize::try_from(c_atoi(args.argv(2)))
+                let client_num = atoi(args.argv(1));
+                let Some(&(script, chat)) = usize::try_from(atoi(args.argv(2)))
                     .ok()
                     .and_then(|i| HQ_MESSAGES.get(i))
                 else {
@@ -128,7 +128,7 @@ impl CGameState {
                     let remap = CGameShaderRemap {
                         old_shader: args.argv(1).to_owned(),
                         new_shader: args.argv(2).to_owned(),
-                        time_offset: c_atof(args.argv(3)),
+                        time_offset: atof(args.argv(3)),
                     };
                     self.shader_remaps
                         .insert(remap.old_shader.to_ascii_lowercase(), remap.clone());
@@ -147,15 +147,15 @@ impl CGameState {
                 });
             }
             "xpgain" => out.xp_gains.push(CGameXpGain {
-                skill: c_atoi(args.argv(1)),
-                points: c_atof(args.argv(2)),
+                skill: atoi(args.argv(1)),
+                points: atof(args.argv(2)),
                 reason: args.argv(3).to_owned(),
             }),
             "complaint" => {
                 if self.match_info.game_state != GameStateKind::Playing {
                     return;
                 }
-                let client_num = c_atoi(args.argv(1));
+                let client_num = atoi(args.argv(1));
                 let expires_at_ms =
                     self.server_time_ms + if client_num < 0 { 10_000 } else { 20_000 };
                 self.complaint = Some(PendingComplaint {
@@ -195,12 +195,12 @@ impl CGameState {
             }
             "spawnserver" => self.server_respawning = true,
             "getspawnpt" => {
-                self.limbo.selected_spawn_point = c_atoi(args.argv(1)).clamp(0, 255) as u8;
-                self.resolved_spawn_point = c_atoi(args.argv(3));
+                self.limbo.selected_spawn_point = atoi(args.argv(1)).clamp(0, 255) as u8;
+                self.resolved_spawn_point = atoi(args.argv(3));
             }
             "setspawnpt" => {
                 self.limbo.selected_spawn_point =
-                    c_atoi(args.argv(1)).saturating_add(1).clamp(0, 255) as u8;
+                    atoi(args.argv(1)).saturating_add(1).clamp(0, 255) as u8;
             }
             "authMsg" => {
                 let text = args.argv(1).to_owned();
@@ -283,7 +283,7 @@ impl CGameState {
             "chat" => {
                 // `chat <text> [clientNum]`.
                 let client_num = (args.argc() >= 3)
-                    .then(|| c_atoi(args.argv(2)))
+                    .then(|| atoi(args.argv(2)))
                     .filter(|&n| n >= 0);
                 let mut text = clean_chat(args.argv(1));
                 if chat_localized(args) {
@@ -328,14 +328,14 @@ impl CGameState {
     fn parse_scores(&mut self, args: &CmdArgs, first: bool) {
         let offset = if first {
             self.scores.clear();
-            self.team_scores = [c_atoi(args.argv(1)), c_atoi(args.argv(2))];
+            self.team_scores = [atoi(args.argv(1)), atoi(args.argv(2))];
             4
         } else {
             2
         };
-        let count = c_atoi(args.argv(offset - 1)).clamp(0, i32::from(MAX_CLIENTS)) as usize;
+        let count = atoi(args.argv(offset - 1)).clamp(0, i32::from(MAX_CLIENTS)) as usize;
         for j in 0..count {
-            let v = |k: usize| c_atoi(args.argv(offset + k + j * 7));
+            let v = |k: usize| atoi(args.argv(offset + k + j * 7));
             let mut client_num = v(0);
             if !(0..i32::from(MAX_CLIENTS)).contains(&client_num) {
                 client_num = 0;

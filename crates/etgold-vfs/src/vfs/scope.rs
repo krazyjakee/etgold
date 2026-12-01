@@ -8,7 +8,7 @@ use super::pk3::Pk3Layer;
 use super::loose::resolve_loose_file;
 use super::{Vfs, canonical_or_owned};
 use crate::checksum::com_block_checksum_key;
-use crate::pure::{PakInfo, PureState};
+use crate::pure::PakInfo;
 
 impl Vfs {
     /// Enable or update `sv_pure 1` enforcement and recompute `pure_checksum` for all loaded paks.
@@ -175,12 +175,6 @@ impl Vfs {
         } else {
             self.active_pk3_mask.get(idx).copied().unwrap_or(false)
         }
-    }
-
-    /// Snapshot of the current [`PureState`].
-    #[must_use]
-    pub fn pure_state(&self) -> PureState {
-        self.pure.read().map(|p| p.clone()).unwrap_or_default()
     }
 
     /// Unkeyed checksums of paks referenced so far.

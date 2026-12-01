@@ -4,11 +4,11 @@ use bevy::prelude::*;
 use etgold_cgame::WeaponId;
 use etgold_cgame::events::{EntityEvent, et_events_base};
 use etgold_net::{PlayerState, ProtocolProfile, Snapshot};
-use etgold_physics::weapon_has_all_types;
-use etgold_physics::weapon::{WEAPON_TYPE_MORTAR, WEAPON_TYPE_SET};
 use glam::Vec3;
 
-use crate::bridge::world::ET_MISSILE;
+use etgold_cgame::bg_public::ET_MISSILE;
+
+pub use crate::render::viewmodel::is_set_mortar;
 
 /// `MAX_CLIENTS`.
 const MAX_CLIENTS: usize = etgold_cgame::MAX_CLIENTS as usize;
@@ -68,12 +68,6 @@ impl Default for MortarTracker {
             spectated_mounted: None,
         }
     }
-}
-
-/// `CHECKBITWISE(type, WEAPON_TYPE_MORTAR | WEAPON_TYPE_SET)`.
-#[must_use]
-pub fn is_set_mortar(weapon: i32) -> bool {
-    weapon_has_all_types(weapon, WEAPON_TYPE_MORTAR | WEAPON_TYPE_SET)
 }
 
 /// Mortar markers drawn by `CG_DrawMortarReticle` beyond the scales.

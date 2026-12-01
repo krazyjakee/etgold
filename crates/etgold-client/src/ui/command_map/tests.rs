@@ -2,7 +2,10 @@ use super::*;
 use etgold_cgame::Team as CgTeam;
 use bevy_egui::egui;
 use etgold_cgame::{MapEntityInfo, map_entity_type};
-use super::paint::CIRCLE_SEGMENTS;
+use super::paint::{CIRCLE_SEGMENTS, map_textures_signature, objective_pulse_ring};
+use super::objectives::primary_objective_oids;
+use super::icons::classify_map_entity;
+use super::projection::{clip_to_unit_uv_into, hit_spawn};
 
 fn collect_map_icons(
     state: &CGameState,

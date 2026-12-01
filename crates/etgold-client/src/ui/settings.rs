@@ -55,7 +55,8 @@ mod widgets;
 mod window;
 
 pub use controls_tab::{KEYBIND_CATEGORIES, capture_keybind_remap_system};
-pub use import::{EtConfigImportReport, import_etconfig_cfg};
+pub use import::import_etconfig_cfg;
+use import::EtConfigImportReport;
 pub use window::render_settings_window_system;
 
 use audio_tab::*;
@@ -674,13 +675,6 @@ impl SettingsDraft {
         self.update_preset_from_options(cvars);
     }
 
-    /// Sets graduated `r_expMultiScaleNormals` and updates the active preset state.
-    pub fn set_graduated_multi_scale_normals(&mut self, enabled: bool, cvars: &mut CvarRegistry) {
-        self.graduated.multi_scale_normals = enabled;
-        let _ = cvars.set_bool("r_expMultiScaleNormals", enabled);
-        self.update_preset_from_options(cvars);
-    }
-
     /// Sets graduated `r_expMicroDetail` and updates the active preset state.
     pub fn set_graduated_micro_detail(&mut self, enabled: bool, cvars: &mut CvarRegistry) {
         self.graduated.micro_detail = enabled;
@@ -710,6 +704,7 @@ impl SettingsDraft {
     }
 
     /// Sets graduated `r_expContactShadows` and updates the active preset state.
+    #[cfg(test)]
     pub fn set_graduated_contact_shadows(&mut self, enabled: bool, cvars: &mut CvarRegistry) {
         self.graduated.contact_shadows = enabled;
         let _ = cvars.set_bool("r_expContactShadows", enabled);

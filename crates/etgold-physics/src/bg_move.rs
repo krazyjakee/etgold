@@ -31,9 +31,10 @@ use crate::pmove::{
 use crate::slide::{OVERCLIP, pm_clip_velocity, pm_slide_move, pm_step_slide_move};
 use crate::weapon::{
     ANIM_TOGGLEBIT, WEAP_ALTSWITCHFROM, WEAP_ALTSWITCHTO, WEAPON_TYPE_MORTAR, WEAPON_TYPE_SCOPED,
-    WEAPON_TYPE_SET, WeaponState, weapon_entry, weapon_has_all_types, weapon_has_type,
+    SK_HEAVY_WEAPONS, WEAPON_TYPE_SET, WeaponState, weapon_entry, weapon_has_all_types,
+    weapon_has_type,
 };
-use crate::wet_move::{PW_ADRENALINE, STAND_MAXS, STAND_MINS, STAT_SPRINTTIME};
+use crate::wet_move::{PRONE_VIEWHEIGHT, PW_ADRENALINE, STAND_MAXS, STAND_MINS, STAT_SPRINTTIME};
 
 mod single;
 mod view;
@@ -55,8 +56,6 @@ const PM_SPECTATORFRICTION: f32 = 5.0;
 const SPRINTTIME: f32 = 20000.0;
 /// `DEFAULT_VIEWHEIGHT`.
 const DEFAULT_VIEWHEIGHT: i32 = 40;
-/// `PRONE_VIEWHEIGHT`.
-const PRONE_VIEWHEIGHT: i32 = -8;
 /// `PRONE_BODYHEIGHT_BBOX`.
 const PRONE_BODYHEIGHT_BBOX: f32 = 16.0;
 /// `MG42_YAWSPEED` (degrees per second).
@@ -75,8 +74,6 @@ const STAT_LEAN_RIGHT: i32 = 0x2;
 const PW_NOFATIGUE: usize = 4;
 /// `SK_BATTLE_SENSE`.
 const SK_BATTLE_SENSE: usize = 0;
-/// `SK_HEAVY_WEAPONS`.
-const SK_HEAVY_WEAPONS: i32 = 5;
 /// `SK_BATTLE_SENSE_STAMINA_RECHARGE`.
 const SK_BATTLE_SENSE_STAMINA_RECHARGE: i32 = 2;
 /// `SK_SOLDIER_DEXTERITY`.

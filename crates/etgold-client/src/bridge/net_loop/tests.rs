@@ -5,7 +5,7 @@ use etgold_cgame::{CGameAudioEvent, ScriptSpeakerAction};
 use etgold_cvar::{CmdArgs, CvarRegistry};
 // The `CL_CreateNewCommands` / `CL_ReadyToSendPacket` pacing lives in `etgold_net::pacing`
 // so the live `etlded` harness drives the exact same connect path.
-pub use etgold_net::pacing::is_lan_address;
+use etgold_net::pacing::is_lan_address;
 use etgold_net::{AddressFamily, ConnectionState, NetClient, NetClientConfig, userinfo_from_cvars};
 
 use super::connection::*;

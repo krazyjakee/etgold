@@ -6,6 +6,7 @@ use super::*;
 ///
 /// Returns `0` when the saved state can be reused, otherwise the reference's mismatch code
 /// (see [`PREDICTION_STRINGS`]).
+#[cfg(test)]
 #[must_use]
 pub fn prediction_ok(ps1: &PlayerState, ps2: &PlayerState) -> i32 {
     prediction_ok_inner(ps1, ps2, false, false)
@@ -117,7 +118,7 @@ fn prediction_ok_inner(
     0
 }
 
-/// [`prediction_ok`] for a state saved by `cg_optimizePrediction`.
+/// `prediction_ok` for a state saved by `cg_optimizePrediction`.
 ///
 /// `etgold_physics::pmove` does not run the animation scripts (`BG_AnimScriptAnimation`), so a
 /// saved prediction keeps the legs / torso anims and timers of the snapshot it started from;

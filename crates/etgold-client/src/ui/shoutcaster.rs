@@ -22,7 +22,7 @@ use etgold_cvar::{CmdArgs, CvarFlags, CvarRegistry};
 
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
-use crate::bridge::world::ET_MISSILE;
+use etgold_cgame::bg_public::ET_MISSILE;
 use crate::cmd::{
     CmdContext, CmdSystems, CommandRegistry, ForwardToServerCommand, LocalCommandEvent,
 };

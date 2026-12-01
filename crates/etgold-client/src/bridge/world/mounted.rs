@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use bevy::prelude::*;
 use etgold_cgame::{EF_TAGCONNECT, InterpolatedEntity, angles_to_axis};
 use etgold_models::TagPose;
+use etgold_cgame::bg_public::{EF_AAGUN_ACTIVE, EF_MG42_ACTIVE, EF_MOUNTEDTANK};
 
 use super::assets::{LiveAssets, model_parts_q3};
 use super::spawn::spawn_model_children;
@@ -19,9 +20,7 @@ use crate::render::models::{Q3ModelAssetCtx, tag_pose_to_bevy};
 use crate::render::weapons::MUZZLE_FLASH_TIME_MS;
 use crate::render::weapons::MuzzleAnchor;
 use crate::render::weapons::entity_fired_this_frame;
-use crate::render::weapons::{
-    EF_AAGUN_ACTIVE, EF_MG42_ACTIVE, EF_MOUNTEDTANK, MountedGunAnchor, WeaponAssetCache,
-};
+use crate::render::weapons::{MountedGunAnchor, WeaponAssetCache};
 use bevy::light::NotShadowCaster;
 use etgold_cgame::CGameOutput;
 

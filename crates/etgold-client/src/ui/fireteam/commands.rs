@@ -63,7 +63,7 @@ fn status_text(what: &str, code: i32) -> Option<String> {
 /// Parses `invitation` / `proposition` / `application` / `aft` / `aftc` / `aftj`.
 #[must_use]
 pub fn parse_fireteam_notice(args: &CmdArgs) -> Option<FireteamNotice> {
-    let n = |i: usize| etgold_cgame::objectives::c_atoi(args.argv(i));
+    let n = |i: usize| etgold_cvar::atoi(args.argv(i));
     let head = args.argv(0);
     Some(match head {
         "invitation" | "application" | "proposition" => {
@@ -214,7 +214,7 @@ pub fn handle_fireteam_system(
     for ev in commands.read() {
         match ev.name().as_str() {
             "selectbuddy" if !members.is_empty() => {
-                let pos = etgold_cgame::objectives::c_atoi(ev.0.argv(1));
+                let pos = etgold_cvar::atoi(ev.0.argv(1));
                 apply_selectbuddy(&mut ui.selected, &members, pos);
             }
             // Keyboard menus drawn and driven by the quick-message menu, so mouse look stays

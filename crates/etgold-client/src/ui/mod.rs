@@ -58,7 +58,7 @@ use crate::input::InputState;
 pub use browser::MapExplorerState;
 pub use console::ConsoleState;
 pub use join_flow::JoinFlowState;
-pub use settings::SettingsDraft;
+use settings::SettingsDraft;
 pub use state::{
     ActiveVote, ChatChannel, ChatEntry, ChatSubmitEvent, CvarStore, DevToolsState,
     DownloadOverlayState, EtDataPathConfirmedEvent, FireteamMember, FireteamViewModel,

@@ -1,4 +1,7 @@
 use super::*;
+use super::material::{
+    CROSSHAIR_FLAG_CROSS_ROUNDED, CROSSHAIR_FLAG_DOT_ROUNDED, CROSSHAIR_FLAG_FULL_CROSS,
+};
 
 #[test]
 fn crosshair_colour_from_health() {

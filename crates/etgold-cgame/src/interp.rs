@@ -26,18 +26,19 @@ mod movers;
 mod trajectory;
 
 pub use movers::{
-    adjust_position_for_mover, adjust_position_for_mover_num, angles_to_axis, attach_to_tag,
-    axis_to_angles, entity_transform_at,
+    adjust_position_for_mover_num, angles_to_axis, attach_to_tag, axis_to_angles,
+    entity_transform_at,
 };
 use movers::{adjust_position_for_mover_num_sorted, find_entity_sorted};
 pub(crate) use movers::carry_point_with_mover;
 pub use trajectory::{
     beam_endpoints_at, bg_evaluate_trajectory, bg_evaluate_trajectory_delta,
     bg_evaluate_trajectory_delta_with_gravity, bg_evaluate_trajectory_ex,
-    bg_evaluate_trajectory_ex_sub_ms, bg_evaluate_trajectory_with_gravity,
-    bg_evaluate_trajectory_with_gravity_sub_ms, decode_packed_solid_bounds,
-    encode_packed_solid_bounds, entity_angles_at, entity_angles_at_sub_ms, entity_origin_at,
-    entity_origin_at_sub_ms,
+    bg_evaluate_trajectory_with_gravity, decode_packed_solid_bounds, encode_packed_solid_bounds,
+    entity_angles_at, entity_origin_at,
+};
+use trajectory::{
+    bg_evaluate_trajectory_ex_sub_ms, entity_angles_at_sub_ms, entity_origin_at_sub_ms,
 };
 
 /// Default id Tech 3 / W:ET ballistic gravity acceleration (`DEFAULT_GRAVITY`).
@@ -255,12 +256,6 @@ impl SnapshotInterpolator {
         self.cg_time
     }
 
-    /// Current snapshot blend factor in `0.0..=1.0` (`cg.frameInterpolation`).
-    #[must_use]
-    pub const fn frame_interpolation(&self) -> f32 {
-        self.frame_interpolation
-    }
-
     /// Borrow the active base snapshot (`cg.snap`).
     #[must_use]
     pub fn snap(&self) -> Option<&Snapshot> {
@@ -300,6 +295,7 @@ impl SnapshotInterpolator {
     /// Blend `snap.ps` toward `next_snap.ps` at the current `cg_time`
     /// (`CG_InterpolatePlayerState`); `None` before the first snapshot. Returns the snapshot
     /// playerstate unchanged across a [`Self::next_frame_teleport`] or without a `next_snap`.
+    #[cfg(test)]
     #[must_use]
     pub fn interpolated_player_state(&self, grab_angles: bool) -> Option<PlayerState> {
         let prev = self.snap.as_ref()?;
@@ -380,7 +376,7 @@ impl SnapshotInterpolator {
     }
 
     /// Advance `cg_time` to `target_cg_time`, rolling `(snap, next_snap)` forward through queued
-    /// snapshots and recomputing [`Self::frame_interpolation`] in `0.0..=1.0`.
+    /// snapshots and recomputing `frame_interpolation` in `0.0..=1.0`.
     pub fn advance_time(&mut self, target_cg_time: i32) {
         self.advance_time_sub_ms(target_cg_time, 0.0);
     }
@@ -444,6 +440,7 @@ impl SnapshotInterpolator {
     /// Handles both `TR_INTERPOLATE` snapshot blending (with shortest-arc angle wrap-around and
     /// `EF_TELEPORT_BIT` snap suppression) and parametric `BG_EvaluateTrajectory` motion (including
     /// inline brush movers `*1`, `*2` such as doors, elevators, tanks, and bridges).
+    #[cfg(test)]
     #[must_use]
     pub fn interpolate_entities(&self) -> Vec<InterpolatedEntity> {
         let mut out = Vec::new();
@@ -646,6 +643,7 @@ impl SnapshotInterpolator {
     ///
     /// Skips the local player's own entity (`local_client_num`) and everything
     /// `CG_BuildSolidList` keeps out of `cg_solidEntities` ([`is_prediction_solid`]).
+    #[cfg(test)]
     #[must_use]
     pub fn build_dynamic_colliders(
         &self,

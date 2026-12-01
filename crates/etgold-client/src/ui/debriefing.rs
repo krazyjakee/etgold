@@ -22,9 +22,9 @@ use etgold_cgame::bg_public::PM_INTERMISSION;
 use etgold_cgame::objectives::{CS_ENDGAME_STATS, CS_MODINFO};
 use etgold_cgame::{
     CGameState, CS_SERVERINFO, CS_WOLFINFO, GT_WOLF_LMS, GameStateKind, SK_NUM_SKILLS,
-    SKILL_XP_THRESHOLDS, SkillLevelTable, Team as CgTeam, objectives::c_atoi as atoi, rank_title,
+    SKILL_XP_THRESHOLDS, SkillLevelTable, Team as CgTeam, rank_title,
 };
-use etgold_cvar::{CmdArgs, InfoString};
+use etgold_cvar::{CmdArgs, InfoString, atoi};
 use etgold_net::systeminfo::AA_STATSDUMP;
 use etgold_vfs::Vfs;
 

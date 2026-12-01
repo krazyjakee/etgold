@@ -7,11 +7,9 @@ use crate::engine_api::{
     CGameAudioEvent, CGameDecalEvent, CGameHitEvent, CGameLightEvent, CGameOutput, CGameShotEvent,
     CGameVfxEvent, DecalKind, HitEventKind, SOUND_RANGE_DEFAULT, ShotHand, VfxKind,
 };
-use crate::weapons::{SoundSurface, WeaponId};
+use crate::weapons::{SoundSurface, WeaponId, player_mounted};
 
-use super::muzzle::{
-    bullet_impact_surface, is_mounted_tank_browning, is_player_mounted, muzzle_point,
-};
+use super::muzzle::{bullet_impact_surface, is_mounted_tank_browning, muzzle_point};
 use super::sounds::{
     resolve_bullet_impact_sound, resolve_explosion_sounds, resolve_knife_impact_sound,
     start_fixed_sound, weapon_fire_sounds,
@@ -131,7 +129,7 @@ impl EventDispatcher {
             return;
         }
         let mounted = matches!(event, EntityEvent::Mg42Fire | EntityEvent::MountedMg42Fire)
-            || is_player_mounted(ent.e_flags);
+            || player_mounted(ent.e_flags);
         let browning_tank = mounted
             && (ent.e_flags & EF_MOUNTEDTANK != 0 || event == EntityEvent::MountedMg42Fire)
             && is_mounted_tank_browning(ctx, ent.number);

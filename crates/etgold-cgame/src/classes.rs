@@ -34,16 +34,6 @@ impl Team {
         }
     }
 
-    /// Return the opposing combat team (`Axis` ↔ `Allies`), or `None` for Spectator/Free.
-    #[must_use]
-    pub const fn enemy(self) -> Option<Self> {
-        match self {
-            Self::Axis => Some(Self::Allies),
-            Self::Allies => Some(Self::Axis),
-            Self::Free | Self::Spectator => None,
-        }
-    }
-
     /// Display name for UI and scoreboard headers.
     #[must_use]
     pub const fn display_name(self) -> &'static str {

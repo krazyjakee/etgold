@@ -33,7 +33,7 @@ use crate::ui::CvarStore;
 pub use binds::{InputKey, KeyBindTable, PadKey};
 pub use controller::{
     ConnectedGamepadInfo, ControllerButtonPreset, ControllerGlyphStyle, ControllerRumbleQueue,
-    GamepadTelemetry, RumblePulse, StickLayout, apply_controller_button_preset, apply_stick_layout,
+    GamepadTelemetry, StickLayout, apply_controller_button_preset, apply_stick_layout,
     friendly_action_label,
 };
 pub use gamepad::PadKeyInput;

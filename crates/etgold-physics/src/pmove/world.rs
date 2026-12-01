@@ -70,7 +70,7 @@ pub enum DynamicEntityCollider {
 /// Its [`PmoveWorld::trace`] is ET's `CG_TraceCapsule` / `trap_TraceCapsule`: a world capsule
 /// trace followed by `CG_ClipMoveToEntities(capsule = qtrue)` — capsule vs. temp box
 /// ([`ClipMap::trace_temp_box_capsule`]) and capsule vs. inline model
-/// ([`ClipMap::transformed_capsule_trace`]). An empty `entities` slice gives
+/// (`CM_TransformedCapsuleTrace`). An empty `entities` slice gives
 /// `CG_TraceCapsule_World` (spectators).
 pub struct CompositeWorld<'a> {
     pub clipmap: &'a ClipMap,

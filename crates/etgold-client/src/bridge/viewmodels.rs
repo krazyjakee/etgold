@@ -21,7 +21,7 @@ use etgold_cgame::{
 use etgold_cgame::bg_public::{EF_MOUNTEDTANK, ET_CONSTRUCTIBLE_MARKER, ET_MOVER, ET_PLAYER};
 use etgold_physics::weapon::WeaponState;
 use etgold_physics::{DynamicEntityCollider, EntityFlags, PmFlags};
-pub use etgold_physics::{PERS_TEAM, STAT_HEALTH, STAT_PLAYER_CLASS, STAT_SPRINTTIME};
+use etgold_physics::{PERS_TEAM, STAT_HEALTH, STAT_PLAYER_CLASS, STAT_SPRINTTIME};
 
 use super::ClientGameSession;
 use super::net_loop::LiveFrame;

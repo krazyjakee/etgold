@@ -317,9 +317,12 @@ fn getinfo_step_autodetects_etlegacy_and_260b() {
         }
     )));
 
-    let (client, _server, _) = handshake_with_version(None);
+    let (client, _server, events) = handshake_with_version(None);
     assert_eq!(client.config().profile, ProtocolProfile::Et260b);
-    assert_eq!(client.server_agent().map(|a| a.compatible), Some(0));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        ClientEvent::ProfileDetected { agent, .. } if agent.compatible == 0
+    )));
 }
 
 #[test]
@@ -692,7 +695,7 @@ fn simulated_full_packet_loss_drops_outgoing() {
 #[test]
 fn pushed_usercmds_carry_drift_flags_once() {
     let mut client = test_client();
-    client.clock_mut().set_cgame_flags(
+    client.clock.set_cgame_flags(
         crate::clock::MASK_CGAMEFLAGS_SERVERTIMEDELTA_BACKWARD,
         crate::clock::MASK_CGAMEFLAGS_SERVERTIMEDELTA,
     );

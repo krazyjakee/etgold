@@ -7,6 +7,11 @@ use crate::ui::hud_layout::HudLayout;
 use crate::ui::quickmessage::{QmAction, QmMenu, QuickMessageMenu, parse_quick_message_menus};
 
 use super::*;
+use super::menus::{FT_ADMIN_MENU, FT_MSG_MENU, fireteam_admin_menus, fireteam_message_menus};
+use super::overlay::{
+    fireteam_hud_scale, fireteam_sprite_z_offset, rows_signature, viewport_to_egui_pos,
+};
+use super::commands::{FireteamNotice, FireteamPromptKind, parse_fireteam_notice, prompt_text};
 
 /// ET:Legacy `G_UpdateFireteamConfigString`: Allies fireteam ident 1, leader 7, members
 /// 2, 5, 7 (bitmask `0xa4`).

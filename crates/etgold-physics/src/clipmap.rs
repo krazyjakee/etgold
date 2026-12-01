@@ -663,6 +663,7 @@ impl ClipMap {
     /// model (`*1`, `*2`, ...).
     ///
     /// Exact native Z-up port of id Tech 3 `CM_TransformedBoxTrace`.
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     #[must_use]
     pub fn transformed_box_trace(
@@ -687,6 +688,7 @@ impl ClipMap {
     /// Exact native Z-up port of ET `CM_TransformedBoxTrace(..., capsule = qtrue)`
     /// (`trap_CM_TransformedCapsuleTrace`): the capsule's sphere offset is rotated into the
     /// model frame together with the trace line.
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     #[must_use]
     pub fn transformed_capsule_trace(

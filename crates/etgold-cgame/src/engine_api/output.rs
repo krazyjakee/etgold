@@ -407,7 +407,7 @@ impl PopupIcon {
         if icon_arg.is_empty() {
             return Self::Message;
         }
-        Self::from_i32(crate::objectives::c_atoi(icon_arg)).unwrap_or(Self::Message)
+        Self::from_i32(etgold_cvar::atoi(icon_arg)).unwrap_or(Self::Message)
     }
 }
 

@@ -16,7 +16,7 @@ use etgold_vfs::Vfs;
 use serde::{Deserialize, Serialize};
 use tracing::{debug, warn};
 
-use crate::address::{AddressFamily, ServerTarget, resolve_server_address, unspecified_bind_for};
+use crate::address::{AddressFamily, ServerTarget, unspecified_bind_for};
 use crate::agent::UserAgent;
 use crate::clock::{ClockFrame, ServerClock, ServerClockConfig};
 use crate::cvars::random_qport;
@@ -25,10 +25,7 @@ use crate::error::NetError;
 use crate::msg::{MAX_MSGLEN, MsgWriter};
 use crate::netchan::{MAX_PACKETLEN, Netchan};
 use crate::netsim::PacketSimulator;
-use crate::oob::{
-    ChallengeResponse, OobPacket, ServerStatus, build_getinfo, build_getstatus, build_rcon,
-    parse_status_response,
-};
+use crate::oob::{ChallengeResponse, OobPacket};
 use crate::protocol::{
     CMD_BACKUP, CMD_MASK, MAX_RELIABLE_COMMANDS, PACKET_BACKUP, ProtocolProfile, UserCmd,
 };
@@ -39,6 +36,7 @@ use crate::transport::{UdpTransport, UdpTransportConfig};
 mod handshake;
 mod incoming;
 mod packet;
+mod query;
 #[cfg(test)]
 mod tests;
 
@@ -63,7 +61,6 @@ pub const SNAPSHOT_STATS_CAPACITY: usize = 128;
 pub const UNKNOWN_PING: i32 = 999;
 /// Outstanding `ping` / `serverstatus` requests are forgotten after this long.
 pub const QUERY_TIMEOUT: Duration = Duration::from_secs(10);
-const MAX_PENDING_QUERIES: usize = 32;
 /// Upper bound on datagrams drained per [`NetClient::poll`] so a UDP flood cannot starve the
 /// caller's frame (matches the `BrowserService::poll` budget).
 pub const MAX_DATAGRAMS_PER_POLL: usize = 1024;
@@ -284,8 +281,6 @@ pub struct NetClient {
     server_message: Option<String>,
     /// Waiting for the handshake `infoResponse` (`CA_CHALLENGING_INFO`).
     awaiting_info: bool,
-    /// Server engine identified during the handshake (`clc.agent`).
-    server_agent: Option<UserAgent>,
     /// Consecutive frames past `cl_timeout` (`cl.timeoutcount`).
     timeout_count: u32,
     /// Target of the last `rcon` command (`rcon_address`).
@@ -366,7 +361,6 @@ impl NetClient {
             server_name: None,
             server_message: None,
             awaiting_info: false,
-            server_agent: None,
             timeout_count: 0,
             rcon_addr: None,
             pending_queries: Vec::new(),
@@ -443,12 +437,6 @@ impl NetClient {
         self.server_message.as_deref()
     }
 
-    /// Server engine identified by the `getinfo` handshake step, if any.
-    #[must_use]
-    pub fn server_agent(&self) -> Option<&UserAgent> {
-        self.server_agent.as_ref()
-    }
-
     /// `true` while still waiting for the handshake `infoResponse` (`CA_CHALLENGING_INFO`).
     #[must_use]
     pub fn awaiting_server_info(&self) -> bool {
@@ -511,12 +499,6 @@ impl NetClient {
         self.netchan.as_ref()
     }
 
-    /// Borrow the 32-entry [`SnapshotHistory`].
-    #[must_use]
-    pub fn snapshot_history(&self) -> &SnapshotHistory {
-        &self.snapshot_history
-    }
-
     /// Borrow the latest received [`Gamestate`], if any.
     #[must_use]
     pub fn gamestate(&self) -> Option<&Gamestate> {
@@ -560,10 +542,6 @@ impl NetClient {
         &self.clock
     }
 
-    /// Mutable server clock (e.g. [`ServerClock::set_cgame_flags`] for `SHOWGAMEVIEW`).
-    pub fn clock_mut(&mut self) -> &mut ServerClock {
-        &mut self.clock
-    }
 
     /// Per-frame server time update (`CL_SetCGameTime`). Call once per frame after [`Self::poll`]
     /// with the client's monotonic `realtime` and frame duration in ms. Returns `Ok(None)` until
@@ -662,80 +640,6 @@ impl NetClient {
         Ok(())
     }
 
-    /// `rcon <command>` (`CL_Rcon_f`): send to the connected server, or to `rcon_address`
-    /// (`rconAddress`) when not connected. Replies arrive as [`ClientEvent::Print`].
-    pub fn send_rcon(
-        &mut self,
-        password: &str,
-        command: &str,
-        rcon_address: &str,
-    ) -> Result<SocketAddr, NetError> {
-        if password.is_empty() {
-            return Err(NetError::Command(
-                "You must set 'rconPassword' before issuing a rcon command".to_owned(),
-            ));
-        }
-        let to = match self.server_addr {
-            Some(addr) if self.state >= ConnectionState::Connected => addr,
-            _ => {
-                if rcon_address.trim().is_empty() {
-                    return Err(NetError::Command(
-                        "You must either be connected, or set the 'rconAddress' cvar to issue rcon commands"
-                            .to_owned(),
-                    ));
-                }
-                let addr = resolve_server_address(rcon_address, AddressFamily::Any)?;
-                self.ensure_socket_family(addr)?;
-                addr
-            }
-        };
-        self.rcon_addr = Some(to);
-        self.send_raw(&build_rcon(password, command), to)?;
-        Ok(to)
-    }
-
-    /// `serverstatus [-4|-6] [server]` (`CL_ServerStatus_f`): send `getstatus` to `target` or, if
-    /// `None`, to the active server. The reply arrives as `ClientEvent::Oob(StatusResponse)` with
-    /// its ping; format it with [`ServerStatus::to_console_text`].
-    pub fn send_server_status(
-        &mut self,
-        target: Option<&str>,
-        family: AddressFamily,
-    ) -> Result<SocketAddr, NetError> {
-        let to = match target {
-            Some(t) => {
-                let addr = resolve_server_address(t, family)?;
-                self.ensure_socket_family(addr)?;
-                addr
-            }
-            None => match self.server_addr {
-                Some(addr) if self.state == ConnectionState::Active => addr,
-                _ => {
-                    return Err(NetError::Command(
-                        "Not connected to a server.\nusage: serverstatus [-4|-6] server".to_owned(),
-                    ));
-                }
-            },
-        };
-        self.send_raw(&build_getstatus(None), to)?;
-        self.track_query(to);
-        Ok(to)
-    }
-
-    /// `ping [-4|-6] <server>` (`CL_Ping_f`): send `getinfo xxx`. The reply arrives as
-    /// `ClientEvent::Oob(InfoResponse)` whose `ping_ms` is the measured round trip.
-    pub fn send_ping(
-        &mut self,
-        target: &str,
-        family: AddressFamily,
-    ) -> Result<SocketAddr, NetError> {
-        let to = resolve_server_address(target, family)?;
-        self.ensure_socket_family(to)?;
-        self.send_raw(&build_getinfo(Some("xxx")), to)?;
-        self.track_query(to);
-        Ok(to)
-    }
-
     /// `clientinfo` console output (`CL_Clientinfo_f`).
     #[must_use]
     pub fn clientinfo_text(&self) -> String {
@@ -770,6 +674,7 @@ impl NetClient {
     }
 
     /// Configure simulated outgoing loss / delay (`cl_packetloss`, `cl_packetdelay`).
+    #[cfg(test)]
     pub fn set_packet_simulation(&mut self, loss_percent: u32, delay: Duration) {
         self.config.packet_loss = loss_percent;
         self.config.packet_delay = delay;
@@ -985,53 +890,12 @@ impl NetClient {
             self.timeout_count = 0;
         }
     }
-    /// Send an OOB `getstatus` query to `server_addr` and wait up to `timeout` for a
-    /// [`ServerStatus`] reply.
-    pub fn query_server_status(
-        &self,
-        server_addr: SocketAddr,
-        timeout: Duration,
-    ) -> Result<Option<ServerStatus>, NetError> {
-        let start = Instant::now();
-        self.transport
-            .send_to(&build_getstatus(None), server_addr)?;
-        let mut buf = vec![0u8; MAX_MSGLEN];
-        let deadline = start + timeout;
-        while Instant::now() < deadline {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            let Some((len, from)) = self.transport.recv_with_timeout(&mut buf, remaining)? else {
-                return Ok(None);
-            };
-            if from == server_addr
-                && let Ok(status) =
-                    parse_status_response(&buf[..len], from, start.elapsed().as_millis() as u32)
-            {
-                return Ok(Some(status));
-            }
-        }
-        Ok(None)
-    }
-
     /// End the connection with a user-facing reason (`Com_Error(ERR_DROP)` / `CL_Disconnect`).
     fn abort_connection(&mut self, reason: String, events: &mut Vec<ClientEvent>) {
         warn!(%reason, "connection ended");
         self.server_message = Some(reason.clone());
         self.reset_session();
         events.push(ClientEvent::Disconnected(Some(reason)));
-    }
-
-    fn track_query(&mut self, to: SocketAddr) {
-        self.pending_queries.retain(|(addr, _)| *addr != to);
-        if self.pending_queries.len() >= MAX_PENDING_QUERIES {
-            self.pending_queries.remove(0);
-        }
-        self.pending_queries.push((to, Instant::now()));
-    }
-
-    fn take_query_ping(&mut self, from: SocketAddr) -> Option<u32> {
-        let idx = self.pending_queries.iter().position(|(a, _)| *a == from)?;
-        let (_, sent) = self.pending_queries.remove(idx);
-        Some(u32::try_from(sent.elapsed().as_millis()).unwrap_or(u32::MAX))
     }
 
     /// Re-bind the socket if `peer` is of a different address family (only while disconnected).
@@ -1070,7 +934,6 @@ impl NetClient {
         self.server_addr = None;
         self.netchan = None;
         self.awaiting_info = false;
-        self.server_agent = None;
         self.timeout_count = 0;
         self.challenge = 0;
         self.only_visible_clients = false;

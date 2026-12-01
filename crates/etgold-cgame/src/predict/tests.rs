@@ -4,6 +4,7 @@ use etgold_physics::{ENTITYNUM_NONE, MAX_SPRINT_TIME};
 use super::convert::DEFAULT_CROUCH_MAX_Z;
 use super::*;
 use crate::interp::normalize_angle_360;
+use super::prediction_ok::prediction_ok;
 
 fn standing_player_state(origin: Vec3, command_time: i32) -> PlayerState {
     let mut ps = PlayerState {
