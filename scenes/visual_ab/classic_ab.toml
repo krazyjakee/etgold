@@ -1,0 +1,65 @@
+# Classic-preset visual A/B matrix across stock W:ET maps.
+#
+# Replaces the ETGold capture loop of `scripts/visual_ab/capture_classic_ab.sh` with a
+# single-launch batch scene. Forces ET:Legacy renderer1 brightness parity cvars
+# (r_gamma 1.3, r_intensity 1, r_mapOverBrightBits 2) and locks presentation time.
+#
+# Run directly:
+#   scripts/scene.sh scenes/visual_ab/classic_ab.toml --release --sheet
+# Compare against ET:Legacy or a previous capture dir:
+#   scripts/scene.sh scenes/visual_ab/classic_ab.toml --release --compare <other_dir>
+
+preset = "classic"
+width = 1280
+height = 720
+cvars = { cg_draw2D = 0, cg_drawGun = 0, cg_drawCrosshair = 0, cg_fov = 90, r_gamma = 1.3, r_intensity = 1, r_mapOverBrightBits = 2, s_volume = 0, con_notifytime = 0, con_numNotifies = 0 }
+
+[settle]
+frames = 16
+delay_secs = 0.0
+
+[time]
+frozen_ms = 12000
+seed = 7
+
+[[shot]]
+name = "oasis"
+map = "oasis"
+pos = [2656.0, 7841.0, -214.0]
+look = [2725.5, 7600.3, -266.8]
+fov = 90
+
+[[shot]]
+name = "goldrush"
+map = "goldrush"
+pos = [2000.0, -664.0, -288.0]
+look = [1868.9, -883.5, -301.1]
+fov = 90
+
+[[shot]]
+name = "radar"
+map = "radar"
+pos = [-1008.0, -1424.0, 1800.0]
+look = [-1028.1, -1677.4, 1769.8]
+fov = 90
+
+[[shot]]
+name = "fueldump"
+map = "fueldump"
+pos = [-8960.0, -4608.0, 352.0]
+look = [-9141.0, -4789.0, 352.0]
+fov = 90
+
+[[shot]]
+name = "battery"
+map = "battery"
+pos = [2392.0, 648.0, 208.0]
+look = [2462.3, 416.0, 290.3]
+fov = 90
+
+[[shot]]
+name = "railgun"
+map = "railgun"
+pos = [683.0, 5813.0, 629.0]
+look = [862.5, 5639.7, 571.7]
+fov = 90

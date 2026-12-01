@@ -1,14 +1,36 @@
 # Scene Prototyping & Scripted Rendering (agent guide)
 
 How to set up a 3D scene, render it to a PNG and compare renders, written for LLM agents and
-humans doing render, lighting or VFX work. It covers what **works today** and the **planned**
-tooling tracked in epic [#40](https://github.com/krazyjakee/etgold/issues/40).
+humans doing render, lighting or VFX work. All tooling from epic
+[#40](https://github.com/krazyjakee/etgold/issues/40) (`scripts/scene.sh`, `--scene`, deterministic
+clock, synthetic entities, `--watch` / `--control`, and `dev-hot-reload`) is live below.
 
 > **Maintenance rule:** anyone who changes a capture flag, a capture script, `ab_diff` or the
-> scene tooling updates this file in the same change. When a planned item lands, move it from
-> [Planned](#planned-tooling-epic-40) to the relevant "today" section with its real syntax.
+> scene tooling updates this file in the same change.
 
-## TL;DR: one still of a map view
+## TL;DR: render a scene with `scripts/scene.sh`
+
+```bash
+# Render a multi-view A/B scene + labelled contact sheet (auto display or xvfb, isolated homepath)
+scripts/scene.sh scenes/examples/oasis_wall.toml --sheet
+
+# Re-run to a second dir and diff against the first
+scripts/scene.sh scenes/examples/determinism.toml --out /tmp/det_a
+scripts/scene.sh scenes/examples/determinism.toml --out /tmp/det_b --compare /tmp/det_a
+
+# Use a release build or an explicit binary, force xvfb headless mode, or attach --watch
+scripts/scene.sh scenes/examples/entities.toml --release --headless --sheet
+scripts/scene.sh scenes/examples/oasis_wall.toml --bin /mnt/Rusty/cargo-target/debug/etgold-client --watch
+```
+
+`scripts/scene.sh` is the primary entry point for scripted captures. It resolves `ETGOLD_ET_DIR`
+(default `~/etlegacy`, checking `etmain/pak0.pk3`), respects `CARGO_TARGET_DIR` and
+`cargo metadata`'s `target_directory`, prints the exact binary path and mtime before launching,
+always creates an isolated temporary `fs_homepath` (and refuses to run against `~/.etgold`), picks
+your active display or wraps with `xvfb-run -a -s "-screen 0 WxHx24"` (with a timing warning), and
+enforces a process-group timeout with log-tail reporting on failure.
+
+For a quick one-off still without a scene file, you can still invoke `etgold-client` directly:
 
 ```bash
 BIN=/mnt/Rusty/cargo-target/debug/etgold-client   # the binary you just built (see "Which binary")
@@ -19,11 +41,6 @@ xvfb-run -a -s '-screen 0 1600x900x24' "$BIN" \
   --screenshot /tmp/shot.png \
   +set fs_homepath "$HOMEP" +set s_volume 0 +set cg_draw2D 0 +set cg_drawGun 0
 ```
-
-The client loads the map offline (no server), holds the camera at the given pose, waits for
-pipelines to settle, writes the PNG and exits. A debug build takes about 40 s per shot, almost
-all of it startup and map load. For multiple shots or cvar A/B matrices, use `--scene <file.toml>`
-below so one launch loads the map once and captures every shot × variant.
 
 ## Hard rules
 
@@ -95,6 +112,42 @@ blocks them. An unknown `--flag` before any `+cmd` exits with code 2.
   `scene_shot [name]` in the console to print and copy a ready-to-paste `[[shot]]` TOML block
   (ET Z-up `pos`, `look` 256 units ahead, and current horizontal `fov`), or use
   `ab_diff viewpoints` / `ab_diff surface-view` below to generate views from the BSP.
+
+## Scene runner (`scripts/scene.sh`) & checked-in scenes
+
+```text
+scripts/scene.sh SCENE.toml [--out DIR] [--release|--debug|--bin PATH] [--headless|--display]
+                 [--watch] [--sheet] [--compare OTHER_OUT_DIR] [--timeout SECS] [-- extra client args]
+```
+
+| Flag / Env | Meaning |
+|---|---|
+| `--out DIR` | Output directory (passed as `--scene-out DIR`; defaults to scene `out` or `target/scenes/<stem>`). |
+| `--debug` / `--release` | Cargo profile to build/run (default `--debug`). Respects `CARGO_TARGET_DIR` and `cargo metadata` `target_directory`. |
+| `--bin PATH` | Use an existing `etgold-client` binary instead of building; prints canonical path + mtime. |
+| `--headless` / `--display` | Force `xvfb-run` or require a real `DISPLAY`/`WAYLAND_DISPLAY` (default: auto-detect real display, else `xvfb-run`). |
+| `--watch` | Forward `--watch` to `etgold-client` (disables batch timeout unless `--timeout` is explicitly passed). |
+| `--sheet` | Build `<out>/contact_sheet.png` via `ab_diff contact-sheet` from the rendered PNGs. |
+| `--compare OTHER_OUT_DIR` | Build a paired manifest and run `ab_diff diff` into `<out>/compare/` (`report.tsv` + diff heatmap sheet). |
+| `--timeout SECS` | Per-run process-group timeout in seconds (default `300` or `ETGOLD_SCENE_TIMEOUT`; `0` disables). |
+| `ETGOLD_ET_DIR` | ET data dir containing `etmain/pak0.pk3` (default `~/etlegacy`). |
+| `ETGOLD_KEEP_HOMEPATH=1` | Keep the isolated temporary `fs_homepath` on exit for inspection. |
+| `ETGOLD_SCENE_SEED_HOME` | Optional staging directory copied into the isolated temp `fs_homepath` (e.g. procedural PBR sidecars). |
+
+### Checked-in scenes (`scenes/`)
+
+All checked-in scene files reference stock map names, coordinates, cvars, and synthetic entities only (zero copyrighted assets):
+
+| File | Demonstrates / Covers |
+|---|---|
+| `scenes/examples/oasis_wall.toml` | Multi-camera poses (`look` + `angles`) and `[shot.variants]` A/B cvar pairs on `oasis`. |
+| `scenes/examples/determinism.toml` | `[time]` fixed-step clock (`fixed_step_ms`, `start_ms`, `seed`) on animated `radar` rain and `battery` ocean views. |
+| `scenes/examples/entities.toml` | Synthetic `[[entity]]` (`player`, `model`, `effect`, `dlight`) plus scene/per-shot `[weather]` overrides. |
+| `scenes/visual_ab/classic_ab.toml` | Classic-preset parity stills across the 6 stock maps (migrated from `capture_classic_ab.sh`). |
+| `scenes/visual_ab/visual_lab.toml` | Visual Lab still-view per-feature matrix (`00_off` vs each `r_exp*` feature across `oasis`, `goldrush`, `radar`, `battery`). |
+| `scenes/visual_ab/visual_lab_live.toml` | Synthetic-entity Visual Lab dynamic/combat sign-off (lightgrid players, combat debris, flamethrower shadows/flicker, grenade blast, Covert Ops smoke, sky atmosphere — no `etlded`). |
+| `scenes/visual_ab/vfx.toml` | Synthetic-entity combat VFX sign-off (wall & floor bullet marks, Covert Ops smoke, Axis/Allies smoke markers — no `etlded`). |
+| `scenes/gallery/gallery.toml` | Website gallery 1920×1080 overlooks across the 6 stock maps (migrated from `scripts/gallery/viewpoints.tsv`). |
 
 ## Batch captures (`--scene`)
 
@@ -625,15 +678,16 @@ particles), lock the clock and seed via `[time]` or `--time-ms` / `--fixed-step-
 All need a display (or `xvfb-run`) and a GPU, are **manual (not CI)**, and use temp homepaths.
 Read the header of each script for its env vars before running it.
 
-| Script | What it does | Needs a server |
+| Script | Status / What it does | Needs a server |
 |---|---|---|
-| `scripts/visual_ab/capture_classic_ab.sh` | ET Gold vs `etl.x86_64` from the same viewpoints TSV | no |
-| `scripts/visual_ab/capture_ui_and_maps.sh` | UI screens + map stills | no |
-| `scripts/visual_ab/capture_visual_lab.sh` | Per Visual Lab feature on/off stills, contact sheets, `summary.tsv` | no |
-| `scripts/visual_ab/capture_visual_lab_live.sh` | Feature on/off with player models, fire, smoke, grenades, sky | **yes** (`etlded`, `devmap`) |
-| `scripts/visual_ab/capture_vfx.sh` | Bullet holes, smoke grenade cloud | **yes** |
-| `scripts/gallery/capture_gallery.sh` | Website gallery (`viewpoints.tsv`) | no |
-| `scripts/e2e_playtest.sh` | Network end-to-end playtest with screenshots | **yes** |
+| `scripts/scene.sh` | **Primary runner** for any `scenes/*.toml` (display/xvfb, isolated homepath, binary/mtime check, `--watch`, `--sheet`, `--compare`) | no |
+| `scripts/visual_ab/capture_classic_ab.sh` | **Thin wrapper** over `scripts/scene.sh` + `scenes/visual_ab/classic_ab.toml` (plus optional `etl.x86_64` diff) | no |
+| `scripts/visual_ab/capture_visual_lab.sh` | **Thin wrapper** over `scripts/scene.sh` + `scenes/visual_ab/visual_lab.toml` (stages CC0 PBR sidecars + runs `ab_diff diff`) | no |
+| `scripts/visual_ab/capture_visual_lab_live.sh` | **Thin wrapper** over `scripts/scene.sh` + `scenes/visual_ab/visual_lab_live.toml` (superseded live `etlded` capture via synthetic entities) | no |
+| `scripts/visual_ab/capture_vfx.sh` | **Thin wrapper** over `scripts/scene.sh` + `scenes/visual_ab/vfx.toml` (superseded live `etlded` capture via synthetic entities) | no |
+| `scripts/gallery/capture_gallery.sh` | **Thin wrapper** over `scripts/scene.sh` + `scenes/gallery/gallery.toml` (plus optional `etl.x86_64` reference & WebP/`gallery.json` build) | no |
+| `scripts/visual_ab/capture_ui_and_maps.sh` | UI screen captures (`--screenshot-screen`) + map stills | no |
+| `scripts/e2e_playtest.sh` | True network end-to-end playtest against live `etlded` with screenshots | **yes** |
 | `scripts/bench_32p.sh` | 32-player benchmark from a demo or live bots | demo or bots |
 
 Known environment limits on the main dev box: the local `etlded` + Omni-Bot setup segfaults in
@@ -715,12 +769,3 @@ time RUSTFLAGS="-C link-arg=-fuse-ld=mold" cargo build -p etgold-client --featur
 
 Always verify the path and mtime of the binary before running scripted captures so you never
 capture against a stale build.
-
-## Planned tooling (epic #40)
-
-Not implemented yet. **Don't use these flags until the issue is closed and this section is
-updated.**
-
-| Issue | Feature | What it changes for you |
-|---|---|---|
-| [#46](https://github.com/krazyjakee/etgold/issues/46) | `scripts/scene.sh` wrapper; `visual_ab`/gallery migrated to `scenes/*.toml` | One correct entry point (homepath, binary, xvfb, sheets). |

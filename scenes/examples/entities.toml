@@ -1,0 +1,119 @@
+# Example scene: synthetic entities ([[entity]] players, models, effects, dlights) & [weather].
+#
+# Renders a full combat vignette offline — no etlded server or .dm_84 demo required:
+#   scripts/scene.sh scenes/examples/entities.toml --sheet
+#
+# Top-level [[entity]] entries appear in every shot; per-shot [[shot.entity]] entries append
+# to them for that shot only. Top-level [weather] sets a scene default that [shot.weather]
+# can override per shot. All coordinates are ET Z-up.
+
+map = "oasis"
+preset = "etgold"
+width = 1280
+height = 720
+cvars = { cg_draw2D = 0, cg_drawGun = 0, cg_drawCrosshair = 0, s_volume = 0, con_notifytime = 0, con_numNotifies = 0 }
+
+# Fixed-step simulation advances explosions, flame streams, smoke plumes, and precipitation
+# deterministically past `at_ms` before capture.
+[settle]
+frames = 30
+delay_secs = 0.0
+
+[time]
+fixed_step_ms = 16
+start_ms = 0
+seed = 7
+
+# Scene-wide weather override (can be overridden per shot with [shot.weather]).
+[weather]
+kind = "rain"
+intensity = 0.7
+
+# Third-person Axis soldier firing a flamethrower.
+[[entity]]
+kind = "player"
+team = "axis"
+class = "soldier"
+weapon = "flamethrower"
+pos = [9300.0, 4170.0, -440.0]
+angles = [0.0, 0.0, 0.0]
+legs = "idle"
+torso = "firing"
+firing = true
+rank = 4
+name = "AxisFlame"
+
+# Third-person crouching Allied medic firing a Thompson.
+[[entity]]
+kind = "player"
+team = "allies"
+class = "medic"
+weapon = "thompson"
+pos = [9260.0, 4090.0, -440.0]
+angles = [0.0, 15.0, 0.0]
+legs = "idlecr"
+crouch = true
+firing = true
+name = "AlliedMedic"
+
+# Static prop model placed beside the medic (stock VFS path).
+[[entity]]
+kind = "model"
+model = "models/multiplayer/medpack/medpack_pickup.md3"
+pos = [9285.0, 4070.0, -436.0]
+angles = [0.0, 45.0, 0.0]
+scale = 1.5
+
+# Timed hand-grenade blast near the wall foot (triggers at 240 ms, mid-explosion by frame 30).
+[[entity]]
+kind = "effect"
+etgfx = "explosion_grenade"
+pos = [9385.0, 4133.0, -420.0]
+at_ms = 240
+dir = [0.0, 0.0, 1.0]
+scale = 1.0
+
+# Continuous Covert Ops tactical smoke plume starting at t = 0 ms.
+[[entity]]
+kind = "effect"
+etgfx = "smoke_grenade"
+pos = [9340.0, 4095.0, -436.0]
+at_ms = 0
+radius = 180.0
+
+# Persistent warm dynamic point light illuminating the courtyard wall and characters.
+[[entity]]
+kind = "dlight"
+pos = [9360.0, 4133.0, -370.0]
+color = [1.0, 0.6, 0.2]
+radius = 320.0
+intensity = 1.2
+
+# Shot 1: combat vignette comparing soft particles & dynamic shadows off vs on.
+[[shot]]
+name = "courtyard_combat"
+pos = [9040.0, 4133.0, -340.0]
+look = [9350.0, 4133.0, -405.0]
+fov = 90
+
+  [shot.variants]
+  off = { r_expEnabled = 0 }
+  on = { r_expEnabled = 1, r_expSoftParticles = 1, r_expDynamicShadows = 1 }
+
+# Shot 2: per-shot [shot.weather] snow override + extra bullet impact on the wall.
+[[shot]]
+name = "snow_wall_impact"
+pos = [9220.0, 4133.0, -370.0]
+look = [9433.0, 4133.0, -384.0]
+fov = 90
+
+  [shot.weather]
+  kind = "snow"
+  intensity = 0.9
+
+  [[shot.entity]]
+  kind = "effect"
+  etgfx = "bullet_impact"
+  pos = [9432.0, 4133.0, -384.0]
+  dir = [-1.0, 0.0, 0.0]
+  at_ms = 64

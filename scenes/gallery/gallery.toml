@@ -1,0 +1,74 @@
+# Website Gallery Viewpoints Scene (migrated from `scripts/gallery/viewpoints.tsv`).
+#
+# Captures all six stock W:ET spectator overlooks at 1920x1080 in a single deterministic
+# launch. Shot names match the `id` column in `scripts/gallery/viewpoints.tsv` so the
+# resulting `<out>/<id>.png` files feed directly into `scripts/gallery/build_gallery_assets.py`.
+#
+# Run directly (ETGold-only stills + contact sheet):
+#   scripts/scene.sh scenes/gallery/gallery.toml --release --sheet
+# Or build full WebP assets + gallery.json + optional ET:Legacy comparison:
+#   scripts/gallery/capture_gallery.sh --out target/gallery
+
+preset = "etgold"
+width = 1920
+height = 1080
+cvars = { cg_draw2D = 0, cg_drawGun = 0, cg_drawCrosshair = 0, cg_drawFPS = 0, cg_specHelp = 0, cg_fov = 90, s_volume = 0, con_notifytime = 0, con_numNotifies = 0 }
+
+# Advance 60 fixed 16 ms frames (960 ms) after pipelines settle so rain on Radar and snow
+# on Fuel Dump / Rail Gun are populated reproducibly in every frame.
+[settle]
+frames = 60
+delay_secs = 0.0
+
+[time]
+fixed_step_ms = 16
+start_ms = 12000
+seed = 7
+
+# Siwa Oasis — Default spectator overlook of the Old City courtyard.
+[[shot]]
+name = "oasis"
+map = "oasis"
+pos = [2656.0, 7841.0, -214.0]
+look = [2725.5, 7600.3, -266.8]
+fov = 90
+
+# Gold Rush — Default spectator camera facing the Axis bank courtyard.
+[[shot]]
+name = "goldrush"
+map = "goldrush"
+pos = [2000.0, -664.0, -288.0]
+look = [1868.9, -883.5, -301.1]
+fov = 90
+
+# Würzburg Radar — Default spectator overlook above the rain-soaked radar compound.
+[[shot]]
+name = "radar"
+map = "radar"
+pos = [-1008.0, -1424.0, 1800.0]
+look = [-1028.1, -1677.4, 1769.8]
+fov = 90
+
+# Fuel Dump — Default spectator overlook toward the snowy fuel depot valley.
+[[shot]]
+name = "fueldump"
+map = "fueldump"
+pos = [-8960.0, -4608.0, 352.0]
+look = [-9141.0, -4789.0, 352.0]
+fov = 90
+
+# Seawall Battery — Default spectator view from the beach looking up at the coastal bunker.
+[[shot]]
+name = "battery"
+map = "battery"
+pos = [2392.0, 648.0, 208.0]
+look = [2462.3, 416.0, 290.3]
+fov = 90
+
+# Rail Gun — Default spectator overlook of the alpine railway gun yard.
+[[shot]]
+name = "railgun"
+map = "railgun"
+pos = [683.0, 5813.0, 629.0]
+look = [862.5, 5639.7, 571.7]
+fov = 90
