@@ -45,7 +45,11 @@ pub const GIB_BLOOD_DOT_RADIUS: f32 = 20.0;
 /// ETGold gore on top of `CG_GibPlayer`: launch speed multiplier for every gib chunk.
 pub const GORE_LAUNCH_SCALE: f32 = 1.6;
 /// ETGold gore: extra shredded scraps thrown per body-tag gib chunk.
-pub const GORE_SCRAPS_PER_CHUNK: usize = 2;
+pub const GORE_SCRAPS_PER_CHUNK: usize = 3;
+/// ETGold gore: model scale of the main body-tag gib chunks (stock gib models are tiny).
+pub const GORE_CHUNK_SCALE: f32 = 1.5;
+/// ETGold gore: model scale range `(min, max)` of the shredded scraps.
+pub const GORE_SCRAP_SCALE: (f32, f32) = (0.75, 1.15);
 /// ETGold gore: scale of junction blood clouds along each torn limb.
 pub const GORE_JUNCTION_CLOUD_SCALE: f32 = 1.6;
 /// ETGold gore: extra splatter rays traced around the body after the `GIB_BLOOD_DOTS`.
@@ -846,7 +850,8 @@ pub fn spawn_player_gibs_system(
                         velocity: et_dir_to_bevy(vel_et + scatter),
                         angular_velocity: spin,
                         lifetime_sec: gib_lifetime_secs_rand(|| next_rand(rng)),
-                        scale: 0.4 + 0.25 * next_rand(rng),
+                        scale: GORE_SCRAP_SCALE.0
+                            + (GORE_SCRAP_SCALE.1 - GORE_SCRAP_SCALE.0) * next_rand(rng),
                     });
                 }
                 chunks.push(PlayerGibChunk {
@@ -856,7 +861,7 @@ pub fn spawn_player_gibs_system(
                     velocity: et_dir_to_bevy(vel_et),
                     angular_velocity: gib_angular_velocity_bevy(|| next_u32(rng)) * 1.5,
                     lifetime_sec: gib_lifetime_secs_rand(|| next_rand(rng)),
-                    scale: 1.0,
+                    scale: GORE_CHUNK_SCALE,
                 });
             }
             let on_fire = body_ent.is_some_and(|e| {
