@@ -32,7 +32,7 @@ ETGold supports vanilla `etmain` and ET:Legacy (`legacy`) Protocol 84 servers. C
 | Limbo Menu (Team / Class / Spawn) | `L` |
 | Command Map | `G` |
 | Scoreboard | `Tab` |
-| Voice Quick-Chat (`vsay`) | `V` |
+| Voice Quick-Chat wheel (`vsay`): click a category, then a message | `V` |
 | Vote Yes / No | `F1` / `F2` |
 | Drop-Down Console | `` ` `` / `~` |
 | Pause / Options Menu | `Esc` |

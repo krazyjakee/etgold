@@ -8,10 +8,11 @@
 //! * `invitation` / `proposition` / `application` / `aft` / `aftc` / `aftj` prompts answered with
 //!   `vote yes` / `vote no` (the vote keys, keyboard-only), and their status replies.
 //! * `mp_fireteammsg` / `mp_fireteamadmin`: keyboard menus (`cg_fireteams.c` `ftMenuMode`,
-//!   letters or `cg_quickMessageAlt` digits) drawn by the quick-message menu without releasing
-//!   mouse look: `vsay_buddy` messages to the selected members (and the `wm_ftquickmessage[Alt]`
-//!   voice menu), create / apply / leave / disband / privacy / invite / propose / kick / warn /
-//!   admin. `mp_fireteamwindow` toggles the equivalent mouse-driven window.
+//!   letters or `cg_quickMessageAlt` digits) drawn by the quick-message wheel, which also
+//!   takes mouse clicks: `vsay_buddy` messages to the selected members (and the
+//!   `wm_ftquickmessage[Alt]` voice menu), create / apply / leave / disband / privacy / invite /
+//!   propose / kick / warn / admin. `mp_fireteamwindow` toggles the equivalent mouse-driven
+//!   window.
 //! * `selectbuddy <0..7|-1|-2>` selection and overhead fireteam sprites (`cg_fireteamSprites`,
 //!   `cg_fireteamSpritesColor`, `cg_fireteamSpritesColorSelected`).
 
@@ -2218,6 +2219,17 @@ mod tests {
             FT_MSG_MENU,
         );
         assert_eq!(keys(qm.current().unwrap()), ["m", "g", "a", "b"]);
+        // On the wheel the `General` voice categories sit on the root ring (two clicks to any
+        // message) between the class requests and Attack / Fall Back.
+        let ring = qm.sectors();
+        assert_eq!(ring.len(), 10);
+        assert_eq!(ring[0].label, "Medic");
+        assert_eq!(
+            (ring[1].label.as_str(), ring[1].key.as_str()),
+            ("Statements", "s")
+        );
+        assert!(ring[1].submenu && !ring[9].submenu);
+        assert_eq!(ring[9].label, "Fall Back");
         assert_eq!(qm.press("m"), Some(vec![]));
         assert_eq!(
             qm.press("h"),
@@ -2229,10 +2241,14 @@ mod tests {
             qm.press("a"),
             Some(vec!["vsay_buddy -1 2 5 2 FTAttack".to_owned()])
         );
-        // `G. General` opens the stock fireteam voice menu.
+        // The `General` voice categories answer to their own keys on the root ring.
         qm.open_menu(FT_MSG_MENU);
-        assert_eq!(qm.press("g"), Some(vec![]));
-        assert_eq!(qm.open.as_deref(), Some("wm_ftquickmessage"));
+        assert_eq!(qm.press("s"), Some(vec![]));
+        assert_eq!(qm.open.as_deref(), Some("wm_ftquickstatements"));
+        assert_eq!(
+            qm.press("p"),
+            Some(vec!["VoiceFireteamChat PathCleared".to_owned()])
+        );
 
         // Not on a fireteam: nothing opens (`CG_QuickFireteams_f`).
         let mut off = s.clone();
