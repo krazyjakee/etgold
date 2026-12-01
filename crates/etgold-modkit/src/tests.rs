@@ -59,7 +59,7 @@ fn test_glb(boxes: &[BoxPrim]) -> Vec<u8> {
     let mut bin: Vec<u8> = Vec::new();
     let mut views: Vec<(usize, usize)> = Vec::new();
     let mut push = |bytes: Vec<u8>| -> usize {
-        while bin.len() % 4 != 0 {
+        while !bin.len().is_multiple_of(4) {
             bin.push(0);
         }
         views.push((bin.len(), bytes.len()));
@@ -104,7 +104,7 @@ fn test_glb(boxes: &[BoxPrim]) -> Vec<u8> {
     }
     let image_view = push(png);
     nodes.push(r#"{"name":"tag_top","translation":[0,1,0]}"#.to_owned());
-    while bin.len() % 4 != 0 {
+    while !bin.len().is_multiple_of(4) {
         bin.push(0);
     }
     let scene_nodes: Vec<String> = (0..nodes.len()).map(|i| i.to_string()).collect();

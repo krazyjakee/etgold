@@ -139,7 +139,9 @@ pub fn convert(
             // Counter-clockwise (glTF) to clockwise (id Tech 3).
             triangles.extend(
                 prim.indices
-                    .chunks_exact(3)
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
                     .map(|t| [base_index + t[0], base_index + t[2], base_index + t[1]]),
             );
         }
