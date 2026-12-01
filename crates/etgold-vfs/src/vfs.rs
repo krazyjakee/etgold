@@ -190,9 +190,10 @@ impl Vfs {
         Self::mount_with_home_etmain_paks(config, &[])
     }
 
-    /// Mounts a client-managed PK3 group at the home `etmain` tier, using the archive names and
-    /// checksums for normal precedence and pure-server filtering. Skips the group if it cannot
-    /// be indexed in full.
+    /// Mounts a client-managed texture-pack PK3 group at the home `etmain` tier, using the
+    /// archive names for normal precedence. Only image entries are indexed; on `sv_pure 1`
+    /// servers the group stays active just above the stock base paks and is never reported in
+    /// `referenced_paks`. Skips the group if it cannot be indexed in full.
     pub fn mount_with_home_etmain_paks(
         mut config: VfsConfig,
         paths: &[PathBuf],

@@ -355,6 +355,28 @@ impl Vfs {
             }
         }
         drop(pure);
+        // Client-managed texture packs (images only, never reported to the server) stay active
+        // as a cosmetic overlay: just above the stock base paks, so server mods and custom map
+        // paks still win for any image they ship themselves.
+        let overlay_at = self
+            .pure_pk3_indices
+            .iter()
+            .position(|&idx| self.pk3_layers[idx].is_stock_base_pak)
+            .unwrap_or(self.pure_pk3_indices.len());
+        let overlays: Vec<usize> = self
+            .pk3_layers
+            .iter()
+            .enumerate()
+            .filter(|&(idx, pk3)| {
+                pk3.is_client_managed && !pk3.quarantined && !self.pure_pk3_mask[idx]
+            })
+            .map(|(idx, _)| idx)
+            .collect();
+        for &idx in &overlays {
+            self.pure_pk3_mask[idx] = true;
+        }
+        self.pure_pk3_indices
+            .splice(overlay_at..overlay_at, overlays);
         self.pure_pk3_index = overlay_index(&self.pk3_layers, &self.pure_pk3_indices);
     }
 }

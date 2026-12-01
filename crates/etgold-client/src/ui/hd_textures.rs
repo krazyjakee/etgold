@@ -175,14 +175,13 @@ pub(crate) fn cosmetic_pbr_pack_paks(home: &Path) -> Vec<PathBuf> {
     paks
 }
 
-/// Live mount / `sv_pure` status of an enabled HD texture pack in the currently mounted VFS.
+/// Live mount status of an enabled HD texture pack in the currently mounted VFS. The VFS keeps
+/// the pack active on `sv_pure 1` servers too (images only, never reported to the server).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ActivePackState {
     /// All pack archives are mounted and active in the current VFS.
     Active,
-    /// Pack archives are mounted, but `sv_pure 1` on the connected server does not allow them.
-    BlockedByPureServer,
-    /// Pack is enabled on disk, but not mounted in the current VFS.
+    /// Pack is enabled on disk, but not mounted (or not active) in the current VFS.
     NotMounted,
 }
 
@@ -190,21 +189,13 @@ pub(crate) enum ActivePackState {
 #[must_use]
 pub(crate) fn active_pack_state(home: &Path, vfs: &Vfs) -> Option<ActivePackState> {
     let paks = enabled_paks(home)?;
-    let mut all_mounted = true;
-    let mut any_blocked = false;
-    for path in &paks {
-        match vfs.is_pak_path_active(path) {
-            Some(true) => {}
-            Some(false) => any_blocked = true,
-            None => all_mounted = false,
-        }
-    }
-    Some(if !all_mounted {
-        ActivePackState::NotMounted
-    } else if any_blocked {
-        ActivePackState::BlockedByPureServer
-    } else {
+    let all_active = paks
+        .iter()
+        .all(|path| vfs.is_pak_path_active(path) == Some(true));
+    Some(if all_active {
         ActivePackState::Active
+    } else {
+        ActivePackState::NotMounted
     })
 }
 
@@ -628,7 +619,7 @@ pub(super) fn render_options(
 ) {
     et_subwindow(ui, "HD TEXTURES", |ui| {
         render_pack_info(ui);
-        ui.label("Pure servers only load texture packs they allow.");
+        ui.label("Also works on pure servers.");
         let Some(home) = home else {
             ui.label("Set up the base game to manage HD textures.");
             return;
@@ -658,12 +649,6 @@ pub(super) fn render_options(
                         ui.colored_label(
                             egui_colors::ACCENT_COMPATIBLE,
                             "Installed · Enabled · Active",
-                        );
-                    }
-                    Some(ActivePackState::BlockedByPureServer) => {
-                        ui.colored_label(
-                            egui_colors::ACCENT_GOLD,
-                            "Installed · Enabled · Blocked by pure server",
                         );
                     }
                     Some(ActivePackState::NotMounted) => {

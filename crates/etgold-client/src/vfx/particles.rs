@@ -425,6 +425,12 @@ pub enum SpawnVfxEvent {
         duration_sec: f32,
         rate: f32,
     },
+    /// A player picked up health (`health`) or ammo at `pos` (the player's origin). Stock ET
+    /// draws nothing; [`crate::vfx::seasonal`] bursts presents open on it.
+    ItemPickup {
+        pos: Vec3,
+        health: bool,
+    },
 }
 
 /// Casing model of an ejected shell (`cgs.media.smallgunBrassModel` / `machinegunBrassModel` /

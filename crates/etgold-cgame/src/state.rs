@@ -340,6 +340,8 @@ pub struct CGameRuntime {
     speaker_next_ms: Vec<Option<i32>>,
     /// `crandom()` state for `CG_Speaker`.
     speaker_rng: u32,
+    /// Client-side tank engine loop while a tank mover moves ahead of its map script.
+    tank_engine: crate::tank_audio::TankEngineAudio,
     /// `CG_UnderwaterSounds` loop playing (the view was underwater last frame).
     underwater_loop: bool,
     /// `cg.grenadeLastTime` (`CG_AddSoundWeapon`): tracks the countdown of `ps.grenadeTimeLeft`
@@ -430,6 +432,7 @@ impl CGameRuntime {
             weapon_assets: WeaponAssetTable::new(),
             speaker_next_ms: Vec::new(),
             speaker_rng: 0x9e37_79b9,
+            tank_engine: crate::tank_audio::TankEngineAudio::default(),
             underwater_loop: false,
             grenade_last_time: 0,
             triggered_mines: Vec::new(),
@@ -648,6 +651,7 @@ impl CGameRuntime {
         self.grenade_last_time = 0;
         self.dynamic_colliders_scratch.clear();
         self.speaker_next_ms.clear();
+        self.tank_engine.clear();
         self.prev_weapons = [0; 2];
         self.state.kill_feed.clear();
         self.state.last_center_print = None;
@@ -687,6 +691,7 @@ impl CGameModule for CGameRuntime {
         self.grenade_last_time = 0;
         self.dynamic_colliders_scratch.clear();
         self.speaker_next_ms.clear();
+        self.tank_engine.clear();
         self.prev_weapons = [0; 2];
         self.reset_scripted_visuals();
         self.last_frame_time = None;
@@ -716,6 +721,7 @@ impl CGameModule for CGameRuntime {
         self.grenade_last_time = 0;
         self.dynamic_colliders_scratch.clear();
         self.speaker_next_ms.clear();
+        self.tank_engine.clear();
         self.prev_weapons = [0; 2];
         self.reset_scripted_visuals();
         self.last_server_count = None;

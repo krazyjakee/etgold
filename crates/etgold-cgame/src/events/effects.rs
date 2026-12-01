@@ -13,7 +13,7 @@ use crate::engine_api::{
     CHAN_VOICE, CHAN_WEAPON, DecalKind, HitEventKind, HudAlertChannel, PopupIcon, SND_CUTOFF_ALL,
     SND_OKTOCUT, SND_PAUSABLE, ScriptSpeakerAction, VfxKind,
 };
-use crate::items::item_by_index_for;
+use crate::items::{ItemDef, ItemType, item_by_index_for};
 use crate::weapons::{SoundSurface, WeaponId, player_mounted};
 
 use super::muzzle::{bullet_impact_surface, is_mounted_tank_browning, muzzle_point};
@@ -29,6 +29,34 @@ use super::weapon_fx::{emit_bullet_impact, fire_aa_gun};
 use super::{
     EntityEvent, EventContext, EventDispatcher, MeansOfDeath, decode_byte_dir, et_events_base,
 };
+
+/// The pickup presentation kind for `item`: health (`IT_HEALTH` / `item_health*`, including
+/// Medic packs) or ammo (`IT_AMMO` / Field Ops ammo packs); `None` for everything else.
+fn pickup_vfx_kind(item: &ItemDef) -> Option<VfxKind> {
+    if item.item_type == ItemType::Health || item.classname.starts_with("item_health") {
+        Some(VfxKind::HealthPickup)
+    } else if item.item_type == ItemType::Ammo || item.weapon == WeaponId::AmmoPack {
+        Some(VfxKind::AmmoPickup)
+    } else {
+        None
+    }
+}
+
+/// Emits the client-side pickup presentation event for a health / ammo pickup at the picking
+/// player's `origin` (stock ET draws nothing; seasonal themes burst on it).
+fn push_pickup_vfx(out: &mut CGameOutput, item: Option<&ItemDef>, origin: Vec3) {
+    let Some(kind) = item.and_then(pickup_vfx_kind) else {
+        return;
+    };
+    out.vfx.push(CGameVfxEvent {
+        kind,
+        origin,
+        direction_or_end: Vec3::Z,
+        scale: 1.0,
+        color: [1.0, 1.0, 1.0, 1.0],
+        duration_ms: 0,
+    });
+}
 
 impl EventDispatcher {
     /// `CG_EntityEvent`: the sounds, effects and HUD output of one decoded event.
@@ -163,9 +191,12 @@ impl EventDispatcher {
                     duration_ms: 400,
                 });
             }
-            EntityEvent::ItemPickupQuiet => {}
-            EntityEvent::ItemPickup | EntityEvent::GlobalItemPickup => {
-                if let Some(item) = item_by_index_for(parm, ctx.game_profile.is_legacy())
+            EntityEvent::ItemPickup
+            | EntityEvent::ItemPickupQuiet
+            | EntityEvent::GlobalItemPickup => {
+                let item = item_by_index_for(parm, ctx.game_profile.is_legacy());
+                if event != EntityEvent::ItemPickupQuiet
+                    && let Some(item) = item
                     && !item.pickup_sound.is_empty()
                 {
                     start_sound(
@@ -178,6 +209,7 @@ impl EventDispatcher {
                         1.0,
                     );
                 }
+                push_pickup_vfx(out, item, origin);
             }
             // Vanilla `EV_EMPTYCLIP` (out of ammo with a reload pending) clicks like `EV_NOAMMO`.
             // `cg_weapons[weapon].noAmmoSound` on `CHAN_AUTO` (ET:Legacy plays it on

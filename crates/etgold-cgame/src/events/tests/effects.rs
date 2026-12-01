@@ -518,3 +518,41 @@ fn explode_non_explosive_missiles_and_lightweight_events_match_etlegacy() {
         );
     }
 }
+
+#[test]
+fn health_and_ammo_pickups_emit_pickup_vfx_even_when_quiet() {
+    let ctx = EventContext {
+        game_profile: GameProfile::Legacy,
+        ..EventContext::default()
+    };
+    let mut dispatcher = EventDispatcher::new();
+    let kinds = |out: &CGameOutput| out.vfx.iter().map(|v| v.kind).collect::<Vec<_>>();
+    // Legacy index 2 = `item_health`; quiet pickups still burst.
+    for (slot, ev) in [
+        (240, EntityEvent::ItemPickup),
+        (241, EntityEvent::ItemPickupQuiet),
+    ] {
+        let out = fire(&mut dispatcher, &ctx, &temp_event(slot, ev, 2));
+        assert_eq!(kinds(&out), [VfxKind::HealthPickup], "{ev:?}");
+    }
+    // Field Ops ammo pack (`weapon_magicammo`).
+    let ammo = (1..256)
+        .find(|&i| {
+            crate::items::item_by_index_for(i, true)
+                .is_some_and(|it| it.classname == "weapon_magicammo")
+        })
+        .expect("weapon_magicammo in the legacy item table");
+    let out = fire(
+        &mut dispatcher,
+        &ctx,
+        &temp_event(242, EntityEvent::ItemPickup, ammo),
+    );
+    assert_eq!(kinds(&out), [VfxKind::AmmoPickup]);
+    // Legacy index 20 = `weapon_mp40`: a plain weapon pickup draws nothing.
+    let out = fire(
+        &mut dispatcher,
+        &ctx,
+        &temp_event(243, EntityEvent::ItemPickup, 20),
+    );
+    assert!(kinds(&out).is_empty());
+}
