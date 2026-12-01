@@ -139,6 +139,66 @@ pub fn truncate_caption(text: &str, max_chars: usize) -> String {
     out
 }
 
+/// Title shown on the header tab above the compass objective caption.
+const OBJECTIVE_CAPTION_TITLE: &str = "NEXT OBJECTIVE";
+
+/// Lays out the "NEXT OBJECTIVE" title shown on the caption's header tab.
+fn layout_objective_title(
+    painter: &egui::Painter,
+    vs: &VirtualScreen,
+) -> std::sync::Arc<egui::Galley> {
+    let font = egui::FontId::proportional(vs.px(4.4).clamp(7.5, 10.0));
+    painter.layout_no_wrap(
+        OBJECTIVE_CAPTION_TITLE.to_owned(),
+        font,
+        egui_colors::TEXT_MUTED,
+    )
+}
+
+/// Total height of the header tab for a laid-out title galley.
+fn objective_title_tab_height(galley: &egui::Galley) -> f32 {
+    galley.size().y + OBJECTIVE_TAB_PAD_Y * 2.0
+}
+
+const OBJECTIVE_TAB_PAD_X: f32 = 4.0;
+const OBJECTIVE_TAB_PAD_Y: f32 = 1.5;
+
+/// Draws a compact olive header tab ("NEXT OBJECTIVE") hanging off the caption's top-left edge.
+/// The caption is pushed down by the tab's height so the tab clears the compass bezel.
+fn paint_compass_objective_title_tab(
+    painter: &egui::Painter,
+    caption: egui::Rect,
+    galley: std::sync::Arc<egui::Galley>,
+) {
+    let pad_x = OBJECTIVE_TAB_PAD_X;
+    let pad_y = OBJECTIVE_TAB_PAD_Y;
+    let size = egui::vec2(
+        (galley.size().x + pad_x * 2.0).min(caption.width()),
+        objective_title_tab_height(&galley),
+    );
+    let tab = egui::Rect::from_min_size(egui::pos2(caption.left(), caption.top() - size.y), size);
+    painter.rect_filled(tab, egui::CornerRadius::ZERO, egui_colors::ET_HEADER_OLIVE);
+    let edge = egui::Stroke::new(
+        1.0,
+        egui::Color32::from_rgba_unmultiplied(120, 124, 118, 128),
+    );
+    // Outline the top and sides only so the tab reads as part of the caption box below it.
+    let (l, r, t, b) = (
+        tab.left() + 0.5,
+        tab.right() - 0.5,
+        tab.top() + 0.5,
+        tab.bottom(),
+    );
+    painter.line_segment([egui::pos2(l, b), egui::pos2(l, t)], edge);
+    painter.line_segment([egui::pos2(l, t), egui::pos2(r, t)], edge);
+    painter.line_segment([egui::pos2(r, t), egui::pos2(r, b)], edge);
+    painter.galley(
+        egui::pos2(tab.left() + pad_x, tab.top() + pad_y),
+        galley,
+        egui_colors::TEXT_MUTED,
+    );
+}
+
 /// Draws a sleek, minimal primary-objective caption directly below the compass bezel (fits within
 /// the 20-virtual-px gap between the stock compass and round timer without cluttering the world).
 fn paint_compass_objective_caption(
@@ -151,7 +211,9 @@ fn paint_compass_objective_caption(
 ) {
     let h = vs.px(14.0).max(16.0);
     let w = outer.width().max(vs.px(116.0));
-    let top = outer.bottom() + vs.px(2.0);
+    let title = layout_objective_title(painter, vs);
+    // Leave room above the caption for the title tab so it never overlaps the minimap bezel.
+    let top = outer.bottom() + vs.px(2.0) + objective_title_tab_height(&title);
     let rect = egui::Rect::from_min_size(egui::pos2(outer.right() - w, top), egui::vec2(w, h));
     let urgent = obj.priority == MapIconPriority::Urgent;
     let accent = priority_accent_color(obj.priority);
@@ -174,6 +236,7 @@ fn paint_compass_objective_caption(
         ),
         egui::StrokeKind::Inside,
     );
+    paint_compass_objective_title_tab(painter, rect, title);
     // Subtle left accent bar indicating primary (gold) or urgent (crimson-amber) priority.
     let bar = egui::Rect::from_min_max(
         rect.left_top(),
