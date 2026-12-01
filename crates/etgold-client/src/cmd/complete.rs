@@ -108,12 +108,7 @@ pub fn complete_line(line: &str, ctx: &CompletionContext<'_>) -> LineCompletion 
         };
     }
 
-    let matches = ctx
-        .commands
-        .get(command)
-        .and_then(|def| def.completion)
-        .map(|hook| hook(ctx, index, partial))
-        .unwrap_or_default();
+    let matches = ctx.commands.complete_argument(ctx, command, index, partial);
     LineCompletion {
         head,
         partial: partial.to_owned(),
@@ -161,8 +156,7 @@ fn starts_with_ci(name: &str, prefix: &str) -> bool {
 }
 
 /// Command names and tab-completable cvar names starting with `prefix`.
-#[must_use]
-pub fn command_and_cvar_names(ctx: &CompletionContext<'_>, prefix: &str) -> Vec<String> {
+fn command_and_cvar_names(ctx: &CompletionContext<'_>, prefix: &str) -> Vec<String> {
     let mut out: Vec<String> = ctx
         .commands
         .complete_prefix(prefix)
@@ -174,8 +168,7 @@ pub fn command_and_cvar_names(ctx: &CompletionContext<'_>, prefix: &str) -> Vec<
 }
 
 /// Cvar names starting with `prefix`, without `CVAR_NOTABCOMPLETE` ones.
-#[must_use]
-pub fn cvar_names(cvars: &CvarRegistry, prefix: &str) -> Vec<String> {
+fn cvar_names(cvars: &CvarRegistry, prefix: &str) -> Vec<String> {
     cvars
         .complete_prefix(prefix)
         .into_iter()
@@ -199,8 +192,7 @@ pub fn complete_cvar_name(ctx: &CompletionContext<'_>, arg: usize, partial: &str
 }
 
 /// Bindable key names starting with `prefix` (`Key_KeynameCompletion`).
-#[must_use]
-pub fn key_names(prefix: &str) -> Vec<String> {
+fn key_names(prefix: &str) -> Vec<String> {
     InputKey::all_names()
         .filter(|k| starts_with_ci(k, prefix))
         .map(str::to_owned)
@@ -229,8 +221,7 @@ pub fn complete_bind(ctx: &CompletionContext<'_>, arg: usize, partial: &str) -> 
 
 /// File names (`dir`-relative, `ext` lowercase without dot) from `fs_homepath/<fs_game>/<dir>`
 /// and the VFS, optionally without the extension (`FS_FilenameCompletion`).
-#[must_use]
-pub fn file_names(
+fn file_names(
     ctx: &CompletionContext<'_>,
     dir: &str,
     ext: &str,

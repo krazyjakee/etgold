@@ -3,8 +3,8 @@
 //! Static source and integration gate verifying that client/cgame wiring cannot silently rot:
 //!
 //! - every `CGameRenderEvent`, `CGameAudioEvent`, `VfxKind`, and `DecalKind` variant defined in
-//!   `etgold-cgame/src/engine_api.rs` has BOTH a producer in `etgold-cgame/src/` AND a consumer in
-//!   `etgold-client/src/`;
+//!   `etgold-cgame/src/engine_api.rs` (and `engine_api/`) has BOTH a producer in
+//!   `etgold-cgame/src/` AND a consumer in `etgold-client/src/`;
 //! - every `CGameOutput` field is read (`.field`) by the client;
 //! - every `#[derive(Message)]` type defined in the client has BOTH a consumer
 //!   (`MessageReader<..>` / `Messages<..>`) AND a producer (`MessageWriter<..>` / `Messages<..>` /
@@ -514,9 +514,17 @@ fn allowed(item: &str) -> bool {
     ALLOW.iter().any(|(i, _)| i.eq_ignore_ascii_case(item))
 }
 
+/// `engine_api.rs` plus its `engine_api/` submodules, concatenated.
 fn engine_api() -> String {
-    let path = workspace().join("crates/etgold-cgame/src/engine_api.rs");
-    let text = std::fs::read_to_string(&path).expect("read engine_api.rs");
+    let src = workspace().join("crates/etgold-cgame/src");
+    let mut paths = vec![src.join("engine_api.rs")];
+    collect_files_with_ext(&src.join("engine_api"), "rs", &mut paths);
+    paths.retain(|path| !is_test_source(path, &src));
+    let text: String = paths
+        .iter()
+        .map(|path| std::fs::read_to_string(path).expect("read engine_api source"))
+        .collect::<Vec<_>>()
+        .join("\n");
     lex(&strip_tests(&text)).0
 }
 
@@ -755,7 +763,10 @@ fn every_cgame_event_variant_has_a_cgame_producer() {
     assert!(!cgame.is_empty(), "no cgame sources found");
     let producers_files: Vec<&SourceFile> = cgame
         .iter()
-        .filter(|f| f.path.file_name().is_none_or(|n| n != "engine_api.rs"))
+        .filter(|f| {
+            !f.path.ends_with("engine_api.rs")
+                && !f.path.components().any(|c| c.as_os_str() == "engine_api")
+        })
         .collect();
     let mut missing = Vec::new();
     for enum_name in [
@@ -1330,12 +1341,10 @@ fn tests_and_scripts_isolate_fs_homepath() {
     );
 }
 
-// ---------------------------------------------------------------------------------------------
 // Token-level cvar reader analysis (#259): a cvar counts as read only when its name (a string
 // literal, or a `const NAME: &str` naming it) is passed as an argument to a cvar-read call
 // (`.get*(..)`, `get_cvar(..)`, ...) or to a reader helper that forwards its argument to one,
 // or sits in a const table that an audited table reader passes to one.
-// ---------------------------------------------------------------------------------------------
 
 /// Lexical token of [`SourceFile::code`].
 #[derive(Debug, Clone, PartialEq, Eq)]

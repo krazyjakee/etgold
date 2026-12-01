@@ -10,7 +10,7 @@ use crate::ui::CvarStore;
 const ARCHIVE_ND: CvarFlags = CvarFlags::ARCHIVE.union(CvarFlags::NODEFAULT);
 
 /// `(name, default, flags)` for every cvar owned by the input module.
-pub const INPUT_CVARS: &[(&str, &str, CvarFlags)] = &[
+const INPUT_CVARS: &[(&str, &str, CvarFlags)] = &[
     // Mouse (`cl_cvars.c`, `sdl_input.c`).
     ("m_filter", "0", ARCHIVE_ND),
     ("m_side", "0.25", ARCHIVE_ND),
@@ -80,7 +80,7 @@ fn cmd_dispatch_input(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
 /// Engine / cgame view commands registered by the input module: `centerview`
 /// (`CL_CenterView_f`, levelled by the bridge from `ps.delta_angles`) and ET:Legacy's weapon
 /// zoom (`CG_WeapzoomDown_f` / `CG_WeapzoomUp_f` / `CG_ToggleWeapzoom_f`, routed to the cgame).
-pub const VIEW_COMMANDS: &[(&str, &str)] = &[
+const VIEW_COMMANDS: &[(&str, &str)] = &[
     ("centerview", "Levels the view pitch."),
     (
         "+weapzoom",
@@ -92,7 +92,7 @@ pub const VIEW_COMMANDS: &[(&str, &str)] = &[
 
 /// Registers `in_restart` and `joystickInfo` (handled by [`super::cursor`]) and
 /// [`VIEW_COMMANDS`].
-pub fn register_input_commands(registry: &mut CommandRegistry) {
+fn register_input_commands(registry: &mut CommandRegistry) {
     for (name, help) in VIEW_COMMANDS {
         if !registry.contains(name) {
             registry.add(name, help, cmd_dispatch_input);

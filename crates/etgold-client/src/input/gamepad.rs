@@ -219,26 +219,17 @@ pub fn poll_gamepads_system(
             keys.0.release_all();
         }
         if telemetry.active_entity.is_some() {
-            telemetry.active_entity = None;
-            telemetry.active_index = None;
-            telemetry.raw_left_stick = [0.0, 0.0];
-            telemetry.processed_left_stick = [0.0, 0.0];
-            telemetry.raw_right_stick = [0.0, 0.0];
-            telemetry.processed_right_stick = [0.0, 0.0];
-            telemetry.raw_triggers = [0.0, 0.0];
-            telemetry.pressed_keys.clear();
+            telemetry.clear_active();
         }
-        if state.joystick_axes != [0.0; JOY_AXES] {
-            state.joystick_axes = [0.0; JOY_AXES];
-        }
+        clear_joystick_axes(&mut state);
         return;
     }
 
     keys.0.clear();
-    let list = sorted_pads(pads.iter());
 
     if topology_changed {
         *synced_pads = true;
+        let list = sorted_pads(pads.iter());
         telemetry.connected = list
             .iter()
             .enumerate()
@@ -274,32 +265,22 @@ pub fn poll_gamepads_system(
         }
     }
 
+    // `telemetry.connected` is the stable `in_joystickNo` order, rebuilt on topology changes,
+    // so steady frames never collect and sort the gamepad query.
     let joy = &settings.joy;
     let active = joy
         .enabled
         .then(|| {
-            let idx = if joy.device < list.len() {
-                joy.device
-            } else {
-                0
-            };
-            list.get(idx).map(|entry| (idx, *entry))
+            let idx = active_pad_index(joy, telemetry.connected.len());
+            let entity = telemetry.connected.get(idx)?.entity;
+            pads.get(entity).ok().map(|(_, gamepad, _)| (idx, entity, gamepad))
         })
         .flatten();
 
-    let Some((active_idx, (entity, gamepad, _))) = active else {
-        telemetry.active_entity = None;
-        telemetry.active_index = None;
-        telemetry.raw_left_stick = [0.0, 0.0];
-        telemetry.processed_left_stick = [0.0, 0.0];
-        telemetry.raw_right_stick = [0.0, 0.0];
-        telemetry.processed_right_stick = [0.0, 0.0];
-        telemetry.raw_triggers = [0.0, 0.0];
-        telemetry.pressed_keys.clear();
+    let Some((active_idx, entity, gamepad)) = active else {
+        telemetry.clear_active();
         keys.0.release_all();
-        if state.joystick_axes != [0.0; JOY_AXES] {
-            state.joystick_axes = [0.0; JOY_AXES];
-        }
+        clear_joystick_axes(&mut state);
         return;
     };
 
@@ -348,6 +329,18 @@ pub fn poll_gamepads_system(
     }
 }
 
+/// `in_joystickNo`, falling back to the first pad when it is out of range.
+fn active_pad_index(joy: &JoystickSettings, connected: usize) -> usize {
+    if joy.device < connected { joy.device } else { 0 }
+}
+
+/// Zeroes the analog axes, touching `state` (change detection) only when they were non-zero.
+fn clear_joystick_axes(state: &mut ResMut<InputState>) {
+    if state.joystick_axes != [0.0; JOY_AXES] {
+        state.joystick_axes = [0.0; JOY_AXES];
+    }
+}
+
 /// `joystickInfo`: describes connected gamepads.
 #[must_use]
 pub fn joystick_info_lines(
@@ -358,12 +351,7 @@ pub fn joystick_info_lines(
         return vec!["Joysticks disabled by cvar setting.".to_owned()];
     }
     let list = sorted_pads(pads.iter());
-    // `poll_gamepads_system` falls back to the first pad when `in_joystickNo` is out of range.
-    let index = if joy.device < list.len() {
-        joy.device
-    } else {
-        0
-    };
+    let index = active_pad_index(joy, list.len());
     let Some((_, gamepad, name)) = list.get(index) else {
         return vec!["No joystick available.".to_owned()];
     };

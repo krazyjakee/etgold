@@ -25,14 +25,14 @@ use crate::bridge::ClientGameSession;
 use crate::input::{ConsoleCommandEvent, InputState, KeyBindTable};
 use crate::ui::{ConsoleState, CvarStore};
 
-pub use buffer::{CommandBuffer, MAX_CMD_BUFFER};
-pub use complete::{CompletionContext, LineCompletion, complete_line};
+pub use buffer::CommandBuffer;
+pub use complete::{CompletionContext, complete_line};
 pub use exec::{
-    CmdContext, LOCAL_COMMANDS, MAX_COMMANDS_PER_FRAME, default_extension, execute_frame,
-    execute_string, home_base_dir, home_game_dir, read_script, register_builtins,
+    CmdContext, LOCAL_COMMANDS, default_extension, execute_frame, execute_string, home_base_dir,
+    home_game_dir, read_script,
 };
 pub use files::{CONFIG_HEADER, config_text, write_file_in, write_home_file};
-pub use registry::{CommandDef, CommandHandler, CommandRegistry, CompletionHook};
+pub use registry::{CommandRegistry, CompletionHook};
 
 /// A resolved command handled by a client subsystem (UI overlays, map loading, connect...).
 #[derive(Message, Debug, Clone, PartialEq, Eq)]

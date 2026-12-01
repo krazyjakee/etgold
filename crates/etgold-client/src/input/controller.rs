@@ -645,6 +645,18 @@ pub struct GamepadTelemetry {
 }
 
 impl GamepadTelemetry {
+    /// Forgets the active gamepad and its live readings (disconnected or `in_joystick 0`).
+    pub(super) fn clear_active(&mut self) {
+        self.active_entity = None;
+        self.active_index = None;
+        self.raw_left_stick = [0.0; 2];
+        self.processed_left_stick = [0.0; 2];
+        self.raw_right_stick = [0.0; 2];
+        self.processed_right_stick = [0.0; 2];
+        self.raw_triggers = [0.0; 2];
+        self.pressed_keys.clear();
+    }
+
     /// Currently active gamepad info, if connected and enabled.
     #[must_use]
     pub fn active_info(&self) -> Option<&ConnectedGamepadInfo> {
@@ -736,7 +748,7 @@ pub fn gamepad_rumble_system(
     // Queue subtle crisp haptic pulse on gameplay weapon fire (when gamepad was last used)
     // and strong low-frequency kick when taking damage.
     if state.capture_gameplay_input && telemetry.last_input_was_gamepad {
-        let attack_down = state.buttons.is_active("attack");
+        let attack_down = state.buttons.is_active_id(super::kbutton::KButtonId::Attack);
         if attack_down && !*last_attack_down {
             queue.push(0.22, 0.45, 0.07);
         }

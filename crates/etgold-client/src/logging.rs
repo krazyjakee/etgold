@@ -110,10 +110,12 @@ pub fn level_prefix(level: Level, developer: bool) -> Option<&'static str> {
     }
 }
 
+/// Collects an event's message, its ` name=value` fields (minus `log.*` metadata) and the
+/// `log` crate target.
 #[derive(Default)]
-struct LineVisitor {
-    message: String,
-    fields: String,
+pub(crate) struct LineVisitor {
+    pub(crate) message: String,
+    pub(crate) fields: String,
     log_target: Option<String>,
 }
 

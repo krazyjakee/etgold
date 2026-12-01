@@ -4,9 +4,9 @@
 //! - Catalogs are gettext `.po` files at `locale/client/<lang>.po`, read from
 //!   `fs_homepath/<fs_game>/` first and then the VFS; `de_DE` falls back to `de`. A few
 //!   catalogs ship built into the client (`assets/locale/client/`).
-//! - [`tr`] / [`trn`] look a string up in the active catalog and fall back to the English
-//!   `msgid`. They are free functions over a global catalog so any UI file can call them
-//!   without new system parameters.
+//! - [`tr`] looks a string up in the active catalog and falls back to the English `msgid`. It
+//!   is a free function over a global catalog so any UI file can call it without new system
+//!   parameters. Plural entries (`msgid_plural`) parse, but only their `msgstr[0]` is used.
 //! - Changing `cl_lang` reloads the catalog on the next frame: menu labels switch live.
 
 use std::collections::{HashMap, HashSet};
@@ -64,214 +64,19 @@ pub struct PoError {
     pub message: String,
 }
 
-// ---------------------------------------------------------------------------------------------
-// Plural-Forms expressions
-// ---------------------------------------------------------------------------------------------
-
-/// A parsed gettext `plural=` C expression over `n`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PluralExpr {
-    /// The `n` variable.
-    N,
-    /// An integer literal.
-    Num(u64),
-    /// `!e`.
-    Not(Box<PluralExpr>),
-    /// A binary operator.
-    Binary(&'static str, Box<PluralExpr>, Box<PluralExpr>),
-    /// `c ? a : b`.
-    Ternary(Box<PluralExpr>, Box<PluralExpr>, Box<PluralExpr>),
-}
-
-impl PluralExpr {
-    /// Parses a gettext plural expression such as `(n != 1)` or
-    /// `n%10==1 && n%100!=11 ? 0 : n%10>=2 && n%10<=4 && (n%100<10 || n%100>=20) ? 1 : 2`.
-    pub fn parse(src: &str) -> Result<Self, String> {
-        let tokens = tokenize_plural(src)?;
-        let mut parser = PluralParser { tokens, pos: 0 };
-        let expr = parser.ternary()?;
-        if parser.pos != parser.tokens.len() {
-            return Err(format!("unexpected '{}'", parser.tokens[parser.pos]));
-        }
-        Ok(expr)
-    }
-
-    /// Evaluates the expression for `n`.
-    #[must_use]
-    pub fn eval(&self, n: u64) -> u64 {
-        match self {
-            Self::N => n,
-            Self::Num(v) => *v,
-            Self::Not(e) => u64::from(e.eval(n) == 0),
-            Self::Ternary(c, a, b) => {
-                if c.eval(n) != 0 {
-                    a.eval(n)
-                } else {
-                    b.eval(n)
-                }
-            }
-            Self::Binary(op, a, b) => {
-                let (a, b) = (a.eval(n), b.eval(n));
-                match *op {
-                    "||" => u64::from(a != 0 || b != 0),
-                    "&&" => u64::from(a != 0 && b != 0),
-                    "==" => u64::from(a == b),
-                    "!=" => u64::from(a != b),
-                    "<" => u64::from(a < b),
-                    ">" => u64::from(a > b),
-                    "<=" => u64::from(a <= b),
-                    ">=" => u64::from(a >= b),
-                    "+" => a.wrapping_add(b),
-                    "-" => a.wrapping_sub(b),
-                    "*" => a.wrapping_mul(b),
-                    "/" => a.checked_div(b).unwrap_or(0),
-                    "%" => a.checked_rem(b).unwrap_or(0),
-                    _ => 0,
-                }
-            }
-        }
-    }
-}
-
-fn tokenize_plural(src: &str) -> Result<Vec<String>, String> {
-    let mut tokens = Vec::new();
-    let chars: Vec<char> = src.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
-        if c.is_whitespace() {
-            i += 1;
-        } else if c.is_ascii_digit() {
-            let start = i;
-            while i < chars.len() && chars[i].is_ascii_digit() {
-                i += 1;
-            }
-            tokens.push(chars[start..i].iter().collect());
-        } else {
-            let two: String = chars[i..chars.len().min(i + 2)].iter().collect();
-            if ["||", "&&", "==", "!=", "<=", ">="].contains(&two.as_str()) {
-                tokens.push(two);
-                i += 2;
-            } else if "n?:!<>+-*/%()".contains(c) {
-                tokens.push(c.to_string());
-                i += 1;
-            } else {
-                return Err(format!("unexpected character '{c}'"));
-            }
-        }
-    }
-    Ok(tokens)
-}
-
-struct PluralParser {
-    tokens: Vec<String>,
-    pos: usize,
-}
-
-impl PluralParser {
-    fn peek(&self) -> Option<&str> {
-        self.tokens.get(self.pos).map(String::as_str)
-    }
-
-    fn eat(&mut self, tok: &str) -> bool {
-        if self.peek() == Some(tok) {
-            self.pos += 1;
-            true
-        } else {
-            false
-        }
-    }
-
-    fn ternary(&mut self) -> Result<PluralExpr, String> {
-        let cond = self.binary(0)?;
-        if !self.eat("?") {
-            return Ok(cond);
-        }
-        let a = self.ternary()?;
-        if !self.eat(":") {
-            return Err("expected ':'".to_owned());
-        }
-        let b = self.ternary()?;
-        Ok(PluralExpr::Ternary(
-            Box::new(cond),
-            Box::new(a),
-            Box::new(b),
-        ))
-    }
-
-    /// Precedence climbing over the binary operator levels (lowest first).
-    fn binary(&mut self, level: usize) -> Result<PluralExpr, String> {
-        const LEVELS: &[&[&str]] = &[
-            &["||"],
-            &["&&"],
-            &["==", "!="],
-            &["<", ">", "<=", ">="],
-            &["+", "-"],
-            &["*", "/", "%"],
-        ];
-        let Some(ops) = LEVELS.get(level) else {
-            return self.unary();
-        };
-        let mut lhs = self.binary(level + 1)?;
-        while let Some(op) = self
-            .peek()
-            .and_then(|t| ops.iter().find(|o| **o == t).copied())
-        {
-            self.pos += 1;
-            let rhs = self.binary(level + 1)?;
-            lhs = PluralExpr::Binary(op, Box::new(lhs), Box::new(rhs));
-        }
-        Ok(lhs)
-    }
-
-    fn unary(&mut self) -> Result<PluralExpr, String> {
-        if self.eat("!") {
-            return Ok(PluralExpr::Not(Box::new(self.unary()?)));
-        }
-        if self.eat("(") {
-            let e = self.ternary()?;
-            if !self.eat(")") {
-                return Err("expected ')'".to_owned());
-            }
-            return Ok(e);
-        }
-        if self.eat("n") {
-            return Ok(PluralExpr::N);
-        }
-        match self.peek() {
-            Some(t) if t.chars().all(|c| c.is_ascii_digit()) => {
-                let v = t.parse().map_err(|_| format!("bad number '{t}'"))?;
-                self.pos += 1;
-                Ok(PluralExpr::Num(v))
-            }
-            Some(t) => Err(format!("unexpected '{t}'")),
-            None => Err("unexpected end of expression".to_owned()),
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------------------------
-// .po catalogs
-// ---------------------------------------------------------------------------------------------
-
 /// A loaded gettext catalog.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Catalog {
     /// Language the catalog was loaded for.
     pub language: String,
-    /// `msgid` (prefixed by `msgctxt` + `\u{4}` when present) to `msgstr[]`.
-    entries: HashMap<String, Vec<String>>,
-    /// `nplurals` from the `Plural-Forms` header.
-    nplurals: usize,
-    /// `plural=` expression; `n != 1` when absent.
-    plural: Option<PluralExpr>,
+    /// `msgid` (prefixed by `msgctxt` + `\u{4}` when present) to its first `msgstr`.
+    entries: HashMap<String, String>,
 }
 
 #[derive(Debug, Default)]
 struct PoEntry {
     context: Option<String>,
     id: Option<String>,
-    id_plural: Option<String>,
     strs: Vec<(usize, String)>,
     fuzzy: bool,
 }
@@ -344,8 +149,6 @@ impl Catalog {
         Self {
             language: language.to_owned(),
             entries: HashMap::new(),
-            nplurals: 2,
-            plural: None,
         }
     }
 
@@ -381,7 +184,7 @@ impl Catalog {
                     }
                     Field::Context => entry.context.get_or_insert_with(String::new),
                     Field::Id => entry.id.get_or_insert_with(String::new),
-                    Field::IdPlural => entry.id_plural.get_or_insert_with(String::new),
+                    Field::IdPlural => continue,
                     Field::Str(i) => match entry.strs.iter_mut().find(|(n, _)| *n == i) {
                         Some((_, s)) => s,
                         None => continue,
@@ -410,10 +213,7 @@ impl Catalog {
                     entry.id = Some(value);
                     field = Field::Id;
                 }
-                "msgid_plural" => {
-                    entry.id_plural = Some(value);
-                    field = Field::IdPlural;
-                }
+                "msgid_plural" => field = Field::IdPlural,
                 "msgstr" => {
                     entry.strs.push((0, value));
                     field = Field::Str(0);
@@ -447,48 +247,21 @@ impl Catalog {
         let Some(id) = done.id else {
             return;
         };
-        if id.is_empty() {
-            // The header entry.
-            if let Some((_, header)) = done.strs.first() {
-                self.apply_header(header);
-            }
+        // An empty msgid is the header entry.
+        if id.is_empty() || done.fuzzy {
             return;
         }
-        if done.fuzzy {
+        let Some((_, first)) = done.strs.into_iter().min_by_key(|(i, _)| *i) else {
             return;
-        }
-        let mut strs = done.strs;
-        strs.sort_by_key(|(i, _)| *i);
-        let strs: Vec<String> = strs.into_iter().map(|(_, s)| s).collect();
-        if strs.iter().all(String::is_empty) {
+        };
+        if first.is_empty() {
             return;
         }
         let key = match done.context {
             Some(ctx) => format!("{ctx}\u{4}{id}"),
             None => id,
         };
-        self.entries.insert(key, strs);
-    }
-
-    fn apply_header(&mut self, header: &str) {
-        for line in header.lines() {
-            let Some((name, value)) = line.split_once(':') else {
-                continue;
-            };
-            if !name.trim().eq_ignore_ascii_case("Plural-Forms") {
-                continue;
-            }
-            for part in value.split(';') {
-                let Some((k, v)) = part.split_once('=') else {
-                    continue;
-                };
-                match k.trim() {
-                    "nplurals" => self.nplurals = v.trim().parse().unwrap_or(2).max(1),
-                    "plural" => self.plural = PluralExpr::parse(v.trim()).ok(),
-                    _ => {}
-                }
-            }
-        }
+        self.entries.insert(key, first);
     }
 
     /// Number of translated entries.
@@ -503,36 +276,10 @@ impl Catalog {
         self.entries.is_empty()
     }
 
-    /// Plural form index for `n` (`plural=` expression, clamped to `nplurals`).
-    #[must_use]
-    pub fn plural_index(&self, n: u64) -> usize {
-        let index = match &self.plural {
-            Some(expr) => expr.eval(n),
-            None => u64::from(n != 1),
-        };
-        usize::try_from(index)
-            .unwrap_or(0)
-            .min(self.nplurals.saturating_sub(1))
-    }
-
     /// Translation of `msgid`, if any.
     #[must_use]
     pub fn translate(&self, msgid: &str) -> Option<&str> {
-        self.entries
-            .get(msgid)
-            .and_then(|s| s.first())
-            .map(String::as_str)
-            .filter(|s| !s.is_empty())
-    }
-
-    /// Plural translation of `msgid` for `n` (`ngettext`).
-    #[must_use]
-    pub fn translate_plural(&self, msgid: &str, n: u64) -> Option<&str> {
-        let forms = self.entries.get(msgid)?;
-        forms
-            .get(self.plural_index(n))
-            .map(String::as_str)
-            .filter(|s| !s.is_empty())
+        self.entries.get(msgid).map(String::as_str)
     }
 }
 
@@ -594,10 +341,6 @@ pub fn load_catalog(lang: &str, read: impl Fn(&str) -> Option<String>) -> Option
     }
     None
 }
-
-// ---------------------------------------------------------------------------------------------
-// Global lookup
-// ---------------------------------------------------------------------------------------------
 
 static ACTIVE: RwLock<Option<Catalog>> = RwLock::new(None);
 
@@ -735,24 +478,6 @@ pub fn substitute(template: &str, args: &[&str]) -> String {
     out
 }
 
-/// Plural-aware translation (`ngettext`); English falls back to `singular` for `n == 1`.
-#[must_use]
-pub fn trn(singular: &str, plural: &str, n: u64) -> String {
-    let fallback = || if n == 1 { singular } else { plural }.to_owned();
-    let Ok(active) = ACTIVE.read() else {
-        return fallback();
-    };
-    let Some(catalog) = active.as_ref() else {
-        return fallback();
-    };
-    if let Some(text) = catalog.translate_plural(singular, n) {
-        return text.to_owned();
-    }
-    drop(active);
-    record_missing(singular);
-    fallback()
-}
-
 /// Languages offered by the selector: English, the built-in catalogs and every
 /// `locale/client/*.po` in base `etmain` layers (game mods cannot inject UI catalogs).
 #[must_use]
@@ -782,10 +507,6 @@ pub fn language_name(code: &str) -> String {
         .find(|(c, _)| c.eq_ignore_ascii_case(code) || c.eq_ignore_ascii_case(&base))
         .map_or_else(|| code.to_owned(), |(_, n)| (*n).to_owned())
 }
-
-// ---------------------------------------------------------------------------------------------
-// Bevy
-// ---------------------------------------------------------------------------------------------
 
 /// Registers `cl_lang` and keeps the active catalog in sync with it.
 pub struct EtI18nPlugin;
@@ -931,35 +652,10 @@ msgstr[1] "%d Spielerinnen"
             None,
             "context entries need the context"
         );
-        let back = c.entries.get("menu\u{4}Back").and_then(|s| s.first());
-        assert_eq!(back.map(String::as_str), Some("Zurück"), "pgettext key");
+        let back = c.entries.get("menu\u{4}Back").map(String::as_str);
+        assert_eq!(back, Some("Zurück"), "pgettext key");
         assert_eq!(c.len(), 4);
         assert_eq!(unescape_po(r"a\101\\b\x"), "aA\\bx");
-    }
-
-    #[test]
-    fn po_plurals() {
-        let c = Catalog::parse("de", PO).unwrap();
-        assert_eq!(c.translate_plural("%d player", 1), Some("%d Spieler"));
-        assert_eq!(c.translate_plural("%d player", 0), Some("%d Spielerinnen"));
-        assert_eq!(c.translate_plural("%d player", 5), Some("%d Spielerinnen"));
-
-        // Polish three-form rule.
-        let pl = "msgid \"\"\nmsgstr \"Plural-Forms: nplurals=3; plural=(n==1 ? 0 : n%10>=2 && \
-                  n%10<=4 && (n%100<10 || n%100>=20) ? 1 : 2);\\n\"\n\n\
-                  msgid \"file\"\nmsgid_plural \"files\"\n\
-                  msgstr[0] \"plik\"\nmsgstr[1] \"pliki\"\nmsgstr[2] \"plików\"\n";
-        let c = Catalog::parse("pl", pl).unwrap();
-        let forms: Vec<_> = [1, 2, 4, 5, 12, 22, 25, 101]
-            .iter()
-            .map(|&n| c.plural_index(n))
-            .collect();
-        assert_eq!(forms, vec![0, 1, 1, 2, 2, 1, 2, 2]);
-        assert_eq!(c.translate_plural("file", 22), Some("pliki"));
-        assert_eq!(PluralExpr::parse("n > 1").unwrap().eval(2), 1);
-        assert_eq!(PluralExpr::parse("!(n % 10)").unwrap().eval(20), 1);
-        assert!(PluralExpr::parse("n ? 1").is_err());
-        assert!(PluralExpr::parse("n $ 2").is_err());
     }
 
     #[test]
@@ -1008,9 +704,9 @@ msgstr[1] "%d Spielerinnen"
         // A msgid no other test uses, so parallel tests can't interfere.
         let key = "i18n-global-test-msgid";
         assert_eq!(tr(key), key);
-        assert_eq!(trn("1 thing", "many things", 3), "many things");
         assert_eq!(substitute("%s of %s (%s)", &["1", "%s"]), "1 of %s (%s)");
     }
+
     #[test]
     fn cl_lang_debug_appends_each_missing_msgid_once() {
         let dir = std::env::temp_dir().join(format!("etgold-langdebug-{}", std::process::id()));
