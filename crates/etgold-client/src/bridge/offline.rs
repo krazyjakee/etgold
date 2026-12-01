@@ -525,7 +525,7 @@ pub fn offline_pmove_system(
     }
     let live = session.is_connected()
         || session.link.phase != LinkPhase::Idle
-        || frame.as_deref().is_some_and(|f| f.active)
+        || frame.as_deref().is_some_and(|f| f.active && !f.synthetic)
         || demo.as_deref().is_some_and(DemoPlayback::active);
     if live {
         offline.stop();

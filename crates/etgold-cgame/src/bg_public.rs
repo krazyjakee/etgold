@@ -6,6 +6,8 @@ use etgold_physics::{EntityFlags, PmType, WeaponState};
 use crate::predict::physics_pm_type_to_net;
 
 // W:ET `entityType_t` constants verified against `q_shared.h` / `bg_public.h`.
+/// Generic world / prop entity (`ET_GENERAL = 0`).
+pub const ET_GENERAL: i32 = 0;
 /// Living or downed player entity (`ET_PLAYER = 1`).
 pub const ET_PLAYER: i32 = 1;
 /// `ET_ITEM`.
@@ -22,6 +24,8 @@ pub const ET_SPEAKER: i32 = 7;
 pub const ET_TELEPORT_TRIGGER: i32 = 9;
 /// `ET_OID_TRIGGER`.
 pub const ET_OID_TRIGGER: i32 = 12;
+/// External static/animated game model (`ET_GAMEMODEL = 19`).
+pub const ET_GAMEMODEL: i32 = 19;
 /// `ET_FLAMEBARREL`.
 pub const ET_FLAMEBARREL: i32 = 21;
 /// `ET_RAMJET`.
@@ -48,6 +52,8 @@ pub const ET_EBS_FIRETEAM: i32 = 57;
 /// `ET_EBS_SHOUTCAST`.
 pub const ET_EBS_SHOUTCAST: i32 = 58;
 
+/// `EF_DEAD`.
+pub const EF_DEAD: i32 = EntityFlags::DEAD.bits() as i32;
 /// `EF_NONSOLID_BMODEL`: the `SOLID_BMODEL` is visible but not solid (e.g. unbuilt
 /// constructibles).
 pub const EF_NONSOLID_BMODEL: i32 = 0x0000_0002;
@@ -57,6 +63,8 @@ pub const EF_TELEPORT_BIT: i32 = EntityFlags::TELEPORT_BIT.bits() as i32;
 pub const EF_CROUCHING: i32 = EntityFlags::CROUCHING.bits() as i32;
 /// `EF_MG42_ACTIVE`.
 pub const EF_MG42_ACTIVE: i32 = EntityFlags::MG42_ACTIVE.bits() as i32;
+/// `EF_FIRING`.
+pub const EF_FIRING: i32 = EntityFlags::FIRING.bits() as i32;
 /// `EF_TAGCONNECT`: entity is attached to a tag on another entity (`CG_AttachBitsToTank`).
 /// Players reuse the bit as `EF_MOUNTEDTANK`.
 pub const EF_TAGCONNECT: i32 = EntityFlags::MOUNTEDTANK.bits() as i32;

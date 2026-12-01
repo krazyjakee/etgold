@@ -77,7 +77,7 @@ pub fn spin_offline_brushes_system(
         (With<InlineBrushModel>, Without<LiveEntity>),
     >,
 ) {
-    if frame.active {
+    if frame.active && !frame.synthetic {
         return;
     }
     let elapsed =

@@ -128,6 +128,10 @@ impl LinkState {
 pub struct LiveFrame {
     /// Whether the cgame ran this frame.
     pub active: bool,
+    /// Whether this frame was synthesized offline for a `--scene` capture (#43) rather than a
+    /// live server connection or demo playback. Offline BSP brushes, scripted prop previews,
+    /// free-cam, and offline `pmove` coexist when `synthetic` is `true`.
+    pub synthetic: bool,
     /// `cg.time` for this frame.
     pub cg_time_ms: i32,
     /// Sub-millisecond fractional offset (`[0.0, 1.0)`) added to [`Self::cg_time_ms`] for smooth
@@ -634,8 +638,9 @@ pub fn net_frame_system(
     mut frame: ResMut<LiveFrame>,
     hud: Res<HudViewModel>,
 ) {
-    if frame.active || frame.interrupted || !frame.output.is_empty() {
+    if frame.active || frame.synthetic || frame.interrupted || !frame.output.is_empty() {
         frame.active = false;
+        frame.synthetic = false;
         frame.cg_time_sub_ms = 0.0;
         frame.interrupted = false;
         frame.output.clear();

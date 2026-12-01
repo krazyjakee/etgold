@@ -14,6 +14,17 @@ use glam::Vec3;
 use serde::Deserialize;
 use thiserror::Error;
 
+use crate::classes::{NUM_RANKS, PlayerClass, Team};
+use crate::scene_entities::{
+    MAX_DLIGHT_INTENSITY, MAX_DLIGHT_RADIUS, MAX_EFFECT_RADIUS, MAX_EFFECT_SCALE,
+    MAX_ENTITY_PATH_LEN, MAX_MODEL_SCALE, MAX_SCENE_DLIGHTS, MAX_SCENE_EFFECTS,
+    MAX_SCENE_EFFECTS_PER_SEC, MAX_SCENE_ENTITIES, MAX_SCENE_MODELS, MAX_SCENE_PLAYERS,
+    MAX_WEATHER_INTENSITY, MIN_DLIGHT_INTENSITY, MIN_DLIGHT_RADIUS, MIN_EFFECT_RADIUS,
+    MIN_EFFECT_SCALE, MIN_MODEL_SCALE, SceneAnimRef, SceneDlightEntity, SceneEffectEntity,
+    SceneEntity, SceneModelEntity, ScenePlayerEntity, SceneWeather, SceneWeatherKind,
+    default_weapon_for, parse_scene_class, parse_scene_team, parse_scene_weapon,
+};
+
 /// Maximum accepted `.toml` scene file size (1 MiB) to guard against OOM on untrusted input.
 pub const MAX_SCENE_FILE_BYTES: usize = 1024 * 1024;
 /// Maximum number of `[[shot]]` entries in one scene file.
@@ -167,6 +178,30 @@ pub enum ScenePlanError {
     /// Two shots/variants resolve to the same output PNG filename.
     #[error("duplicate output image filename '{file_name}'")]
     DuplicateOutputName { file_name: String },
+    /// Invalid `[weather]` configuration (#43).
+    #[error("invalid [weather] configuration in {scope}: {reason}")]
+    InvalidWeather { scope: String, reason: String },
+    /// Invalid `[[entity]]` configuration (#43).
+    #[error("invalid [[entity]] in {scope}: {reason}")]
+    InvalidEntity { scope: String, reason: String },
+    /// Too many `[[entity]]` entries in one shot or top-level scope (#43).
+    #[error("too many {kind} entities in {scope} ({count}; max {max})")]
+    TooManyEntities {
+        scope: String,
+        kind: &'static str,
+        count: usize,
+        max: usize,
+    },
+    /// Too many `kind = "effect"` entries scheduled within a single 1-second window (#43).
+    #[error(
+        "too many effects in {scope} within 1000ms window starting at {window_start_ms}ms ({count}; max {max}/s)"
+    )]
+    EffectRateExceeded {
+        scope: String,
+        window_start_ms: u64,
+        count: usize,
+        max: usize,
+    },
 }
 
 /// Visual quality preset selectable in a scene file.
@@ -342,6 +377,10 @@ pub struct SceneShot {
     pub cvars: BTreeMap<String, String>,
     /// Optional per-variant cvar overrides (each produces one image from the same pose).
     pub variants: BTreeMap<String, BTreeMap<String, String>>,
+    /// Optional per-shot `[shot.weather]` override (#43).
+    pub weather: Option<SceneWeather>,
+    /// Optional per-shot `[[shot.entity]]` synthetic entities appended to top-level entities (#43).
+    pub entities: Vec<SceneEntity>,
 }
 
 /// One expanded concrete image render item (`shot` or `shot × variant`).
@@ -367,6 +406,10 @@ pub struct SceneRenderItem {
     pub overrides: BTreeMap<String, String>,
     /// Complete effective cvar map (top-level + shot + variant) recorded into `manifest.json`.
     pub effective_cvars: BTreeMap<String, String>,
+    /// Effective `[weather]` override for this render (`shot.weather` overrides top-level, #43).
+    pub weather: Option<SceneWeather>,
+    /// Complete effective synthetic entity list for this render (top-level + per-shot, #43).
+    pub entities: Vec<SceneEntity>,
     /// Output PNG filename (`<shot>.png` or `<shot>_<variant>.png`).
     pub file_name: String,
 }
@@ -390,6 +433,10 @@ pub struct ScenePlan {
     pub settle: SceneSettle,
     /// Deterministic presentation clock and VFX seed settings (`[time]`, #42).
     pub time: SceneTime,
+    /// Optional top-level `[weather]` override (#43).
+    pub weather: Option<SceneWeather>,
+    /// Top-level `[[entity]]` synthetic entities shared across shots (#43).
+    pub entities: Vec<SceneEntity>,
     /// Validated shots in file order.
     pub shots: Vec<SceneShot>,
     /// Expanded render queue grouped by map (preserving first-seen map order).
@@ -413,6 +460,10 @@ struct RawSceneFile {
     #[serde(default)]
     time: Option<RawTime>,
     #[serde(default)]
+    weather: Option<RawWeather>,
+    #[serde(default)]
+    entity: Vec<RawSceneEntity>,
+    #[serde(default)]
     shot: Vec<RawShot>,
 }
 
@@ -434,6 +485,84 @@ struct RawTime {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct RawWeather {
+    kind: String,
+    intensity: Option<f32>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum RawAnimRef {
+    Int(i64),
+    Str(String),
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+enum RawSceneEntity {
+    Player(RawScenePlayer),
+    Model(RawSceneModel),
+    Effect(RawSceneEffect),
+    Dlight(RawSceneDlight),
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawScenePlayer {
+    team: Option<String>,
+    class: Option<String>,
+    weapon: Option<String>,
+    pos: [f32; 3],
+    angles: Option<[f32; 3]>,
+    legs: Option<RawAnimRef>,
+    torso: Option<RawAnimRef>,
+    #[serde(default)]
+    firing: bool,
+    #[serde(default)]
+    rank: u8,
+    #[serde(default)]
+    crouch: bool,
+    #[serde(default)]
+    prone: bool,
+    #[serde(default)]
+    dead: bool,
+    name: Option<String>,
+    character: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSceneModel {
+    model: String,
+    pos: [f32; 3],
+    angles: Option<[f32; 3]>,
+    scale: Option<f32>,
+    skin: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSceneEffect {
+    #[serde(alias = "name")]
+    etgfx: String,
+    pos: [f32; 3],
+    at_ms: Option<u64>,
+    dir: Option<[f32; 3]>,
+    scale: Option<f32>,
+    radius: Option<f32>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSceneDlight {
+    pos: [f32; 3],
+    color: [f32; 3],
+    radius: f32,
+    intensity: Option<f32>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawShot {
     name: String,
     map: Option<String>,
@@ -445,6 +574,10 @@ struct RawShot {
     cvars: BTreeMap<String, SceneCvarValue>,
     #[serde(default)]
     variants: BTreeMap<String, BTreeMap<String, SceneCvarValue>>,
+    #[serde(default)]
+    weather: Option<RawWeather>,
+    #[serde(default)]
+    entity: Vec<RawSceneEntity>,
 }
 
 /// Returns `true` when `raw` is a safe shot, variant, or map identifier with no path traversal.
@@ -575,6 +708,475 @@ fn validate_vec3(v: [f32; 3], shot: &str, field: &'static str) -> Result<Vec3, S
         });
     }
     Ok(vec)
+}
+
+fn validate_weather(raw: RawWeather, scope: &str) -> Result<SceneWeather, ScenePlanError> {
+    let Some(kind) = SceneWeatherKind::parse(&raw.kind) else {
+        return Err(ScenePlanError::InvalidWeather {
+            scope: scope.to_owned(),
+            reason: format!(
+                "unknown kind '{}' (expected 'rain', 'snow', or 'none')",
+                raw.kind
+            ),
+        });
+    };
+    let intensity = match raw.intensity {
+        Some(v) => {
+            if !v.is_finite() || !(0.0..=MAX_WEATHER_INTENSITY).contains(&v) {
+                return Err(ScenePlanError::InvalidWeather {
+                    scope: scope.to_owned(),
+                    reason: format!(
+                        "intensity must be finite in 0.0..={MAX_WEATHER_INTENSITY} (got {v})"
+                    ),
+                });
+            }
+            if matches!(kind, SceneWeatherKind::None) {
+                0.0
+            } else {
+                v
+            }
+        }
+        None => {
+            if matches!(kind, SceneWeatherKind::None) {
+                0.0
+            } else {
+                1.0
+            }
+        }
+    };
+    Ok(SceneWeather { kind, intensity })
+}
+
+fn validate_entity_vec3(
+    v: [f32; 3],
+    scope: &str,
+    field: &'static str,
+) -> Result<Vec3, ScenePlanError> {
+    let vec = Vec3::from_array(v);
+    if !vec.is_finite() {
+        return Err(ScenePlanError::InvalidEntity {
+            scope: scope.to_owned(),
+            reason: format!("'{field}' contains non-finite coordinates"),
+        });
+    }
+    Ok(vec)
+}
+
+fn validate_vfs_asset_path(
+    raw: &str,
+    scope: &str,
+    field: &'static str,
+) -> Result<String, ScenePlanError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_ENTITY_PATH_LEN {
+        return Err(ScenePlanError::InvalidEntity {
+            scope: scope.to_owned(),
+            reason: format!(
+                "'{field}' must be 1..={MAX_ENTITY_PATH_LEN} bytes (got {} bytes)",
+                trimmed.len()
+            ),
+        });
+    }
+    if trimmed.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return Err(ScenePlanError::InvalidEntity {
+            scope: scope.to_owned(),
+            reason: format!("'{field}' contains control characters"),
+        });
+    }
+    let normalized = trimmed.replace('\\', "/");
+    if normalized.starts_with('/')
+        || normalized.contains(':')
+        || normalized.split('/').any(|seg| seg == "..")
+    {
+        return Err(ScenePlanError::InvalidEntity {
+            scope: scope.to_owned(),
+            reason: format!("'{field}' must be a relative VFS path without '..' (got '{raw}')"),
+        });
+    }
+    Ok(normalized)
+}
+
+fn validate_anim_ref(
+    raw: RawAnimRef,
+    scope: &str,
+    field: &'static str,
+) -> Result<SceneAnimRef, ScenePlanError> {
+    match raw {
+        RawAnimRef::Int(idx) => {
+            if !(0..512).contains(&idx) {
+                return Err(ScenePlanError::InvalidEntity {
+                    scope: scope.to_owned(),
+                    reason: format!("'{field}' animation index must be 0..512 (got {idx})"),
+                });
+            }
+            Ok(SceneAnimRef::Index(idx as u16))
+        }
+        RawAnimRef::Str(name) => {
+            let trimmed = name.trim();
+            if trimmed.is_empty() || trimmed.len() > MAX_ENTITY_PATH_LEN {
+                return Err(ScenePlanError::InvalidEntity {
+                    scope: scope.to_owned(),
+                    reason: format!(
+                        "'{field}' animation name must be 1..={MAX_ENTITY_PATH_LEN} bytes"
+                    ),
+                });
+            }
+            if trimmed.bytes().any(|b| b < 0x20 || b == 0x7f) {
+                return Err(ScenePlanError::InvalidEntity {
+                    scope: scope.to_owned(),
+                    reason: format!("'{field}' animation name contains control characters"),
+                });
+            }
+            Ok(SceneAnimRef::Name(trimmed.to_owned()))
+        }
+    }
+}
+
+fn validate_entity(raw: RawSceneEntity, scope: &str) -> Result<SceneEntity, ScenePlanError> {
+    match raw {
+        RawSceneEntity::Player(p) => {
+            let team = match p.team {
+                Some(ref raw_team) => {
+                    parse_scene_team(raw_team).ok_or_else(|| ScenePlanError::InvalidEntity {
+                        scope: scope.to_owned(),
+                        reason: format!(
+                            "unknown player team '{raw_team}' (expected 'axis', 'allies', or 'spectator')"
+                        ),
+                    })?
+                }
+                None => Team::Allies,
+            };
+            let class = match p.class {
+                Some(ref raw_class) => {
+                    parse_scene_class(raw_class).ok_or_else(|| ScenePlanError::InvalidEntity {
+                        scope: scope.to_owned(),
+                        reason: format!(
+                            "unknown player class '{raw_class}' (expected 'soldier', 'medic', 'engineer', 'fieldops', or 'covertops')"
+                        ),
+                    })?
+                }
+                None => PlayerClass::Soldier,
+            };
+            let weapon = match p.weapon {
+                Some(ref raw_weap) => {
+                    parse_scene_weapon(raw_weap).ok_or_else(|| ScenePlanError::InvalidEntity {
+                        scope: scope.to_owned(),
+                        reason: format!("unknown player weapon '{raw_weap}'"),
+                    })?
+                }
+                None => default_weapon_for(team, class),
+            };
+            let pos = validate_entity_vec3(p.pos, scope, "pos")?;
+            let angles = match p.angles {
+                Some(a) => validate_entity_vec3(a, scope, "angles")?,
+                None => Vec3::ZERO,
+            };
+            let legs = match p.legs {
+                Some(r) => Some(validate_anim_ref(r, scope, "legs")?),
+                None => None,
+            };
+            let torso = match p.torso {
+                Some(r) => Some(validate_anim_ref(r, scope, "torso")?),
+                None => None,
+            };
+            if p.crouch && p.prone {
+                return Err(ScenePlanError::InvalidEntity {
+                    scope: scope.to_owned(),
+                    reason: "player cannot have both 'crouch = true' and 'prone = true'".to_owned(),
+                });
+            }
+            if usize::from(p.rank) >= NUM_RANKS {
+                return Err(ScenePlanError::InvalidEntity {
+                    scope: scope.to_owned(),
+                    reason: format!(
+                        "player rank must be 0..={} (got {})",
+                        NUM_RANKS - 1,
+                        p.rank
+                    ),
+                });
+            }
+            let name = match p.name {
+                Some(ref raw_name) => {
+                    let trimmed = raw_name.trim();
+                    if trimmed.is_empty() || trimmed.len() > MAX_ENTITY_PATH_LEN {
+                        return Err(ScenePlanError::InvalidEntity {
+                            scope: scope.to_owned(),
+                            reason: format!(
+                                "player 'name' must be 1..={MAX_ENTITY_PATH_LEN} bytes"
+                            ),
+                        });
+                    }
+                    if trimmed
+                        .bytes()
+                        .any(|b| b < 0x20 || b == 0x7f || b == b'\\' || b == b'"' || b == b';')
+                    {
+                        return Err(ScenePlanError::InvalidEntity {
+                            scope: scope.to_owned(),
+                            reason: "player 'name' contains disallowed characters \
+                                     (control chars, '\\', '\"', or ';')"
+                                .to_owned(),
+                        });
+                    }
+                    Some(trimmed.to_owned())
+                }
+                None => None,
+            };
+            let character = match p.character {
+                Some(ref c) => Some(validate_vfs_asset_path(c, scope, "character")?),
+                None => None,
+            };
+            Ok(SceneEntity::Player(ScenePlayerEntity {
+                team,
+                class,
+                weapon,
+                pos,
+                angles,
+                legs,
+                torso,
+                firing: p.firing,
+                rank: p.rank,
+                crouch: p.crouch,
+                prone: p.prone,
+                dead: p.dead,
+                name,
+                character,
+            }))
+        }
+        RawSceneEntity::Model(m) => {
+            let model = validate_vfs_asset_path(&m.model, scope, "model")?;
+            let pos = validate_entity_vec3(m.pos, scope, "pos")?;
+            let angles = match m.angles {
+                Some(a) => validate_entity_vec3(a, scope, "angles")?,
+                None => Vec3::ZERO,
+            };
+            let scale = match m.scale {
+                Some(s) => {
+                    if !s.is_finite() || !(MIN_MODEL_SCALE..=MAX_MODEL_SCALE).contains(&s) {
+                        return Err(ScenePlanError::InvalidEntity {
+                            scope: scope.to_owned(),
+                            reason: format!(
+                                "model 'scale' must be finite in {MIN_MODEL_SCALE}..={MAX_MODEL_SCALE} (got {s})"
+                            ),
+                        });
+                    }
+                    s
+                }
+                None => 1.0,
+            };
+            let skin = match m.skin {
+                Some(ref s) => Some(validate_vfs_asset_path(s, scope, "skin")?),
+                None => None,
+            };
+            Ok(SceneEntity::Model(SceneModelEntity {
+                model,
+                pos,
+                angles,
+                scale,
+                skin,
+            }))
+        }
+        RawSceneEntity::Effect(e) => {
+            let etgfx = validate_vfs_asset_path(&e.etgfx, scope, "etgfx")?;
+            let pos = validate_entity_vec3(e.pos, scope, "pos")?;
+            let at_ms = e.at_ms.unwrap_or(0);
+            if at_ms > MAX_SCENE_TIME_MS {
+                return Err(ScenePlanError::InvalidEntity {
+                    scope: scope.to_owned(),
+                    reason: format!("effect 'at_ms' must be <= {MAX_SCENE_TIME_MS} (got {at_ms})"),
+                });
+            }
+            let dir = match e.dir {
+                Some(d) => {
+                    let v = validate_entity_vec3(d, scope, "dir")?;
+                    v.try_normalize()
+                        .ok_or_else(|| ScenePlanError::InvalidEntity {
+                            scope: scope.to_owned(),
+                            reason: "effect 'dir' must be non-zero".to_owned(),
+                        })?
+                }
+                None => Vec3::Z,
+            };
+            let scale = match e.scale {
+                Some(s) => {
+                    if !s.is_finite() || !(MIN_EFFECT_SCALE..=MAX_EFFECT_SCALE).contains(&s) {
+                        return Err(ScenePlanError::InvalidEntity {
+                            scope: scope.to_owned(),
+                            reason: format!(
+                                "effect 'scale' must be finite in {MIN_EFFECT_SCALE}..={MAX_EFFECT_SCALE} (got {s})"
+                            ),
+                        });
+                    }
+                    s
+                }
+                None => 1.0,
+            };
+            let radius = match e.radius {
+                Some(r) => {
+                    if !r.is_finite() || !(MIN_EFFECT_RADIUS..=MAX_EFFECT_RADIUS).contains(&r) {
+                        return Err(ScenePlanError::InvalidEntity {
+                            scope: scope.to_owned(),
+                            reason: format!(
+                                "effect 'radius' must be finite in {MIN_EFFECT_RADIUS}..={MAX_EFFECT_RADIUS} (got {r})"
+                            ),
+                        });
+                    }
+                    Some(r)
+                }
+                None => None,
+            };
+            Ok(SceneEntity::Effect(SceneEffectEntity {
+                etgfx,
+                pos,
+                at_ms,
+                dir,
+                scale,
+                radius,
+            }))
+        }
+        RawSceneEntity::Dlight(d) => {
+            let pos = validate_entity_vec3(d.pos, scope, "pos")?;
+            if !d.color.iter().all(|c| c.is_finite()) {
+                return Err(ScenePlanError::InvalidEntity {
+                    scope: scope.to_owned(),
+                    reason: "dlight 'color' contains non-finite channels".to_owned(),
+                });
+            }
+            let color = [
+                d.color[0].clamp(0.0, 1.0),
+                d.color[1].clamp(0.0, 1.0),
+                d.color[2].clamp(0.0, 1.0),
+            ];
+            if !d.radius.is_finite() || !(MIN_DLIGHT_RADIUS..=MAX_DLIGHT_RADIUS).contains(&d.radius)
+            {
+                return Err(ScenePlanError::InvalidEntity {
+                    scope: scope.to_owned(),
+                    reason: format!(
+                        "dlight 'radius' must be finite in {MIN_DLIGHT_RADIUS}..={MAX_DLIGHT_RADIUS} (got {})",
+                        d.radius
+                    ),
+                });
+            }
+            let intensity = match d.intensity {
+                Some(i) => {
+                    if !i.is_finite()
+                        || !(MIN_DLIGHT_INTENSITY..=MAX_DLIGHT_INTENSITY).contains(&i)
+                    {
+                        return Err(ScenePlanError::InvalidEntity {
+                            scope: scope.to_owned(),
+                            reason: format!(
+                                "dlight 'intensity' must be finite in {MIN_DLIGHT_INTENSITY}..={MAX_DLIGHT_INTENSITY} (got {i})"
+                            ),
+                        });
+                    }
+                    i
+                }
+                None => 1.0,
+            };
+            Ok(SceneEntity::Dlight(SceneDlightEntity {
+                pos,
+                color,
+                radius: d.radius,
+                intensity,
+            }))
+        }
+    }
+}
+
+fn validate_entity_caps(entities: &[SceneEntity], scope: &str) -> Result<(), ScenePlanError> {
+    if entities.len() > MAX_SCENE_ENTITIES {
+        return Err(ScenePlanError::TooManyEntities {
+            scope: scope.to_owned(),
+            kind: "total",
+            count: entities.len(),
+            max: MAX_SCENE_ENTITIES,
+        });
+    }
+    let mut players = 0usize;
+    let mut models = 0usize;
+    let mut effects = 0usize;
+    let mut dlights = 0usize;
+    let mut effect_times = Vec::new();
+    for entity in entities {
+        match entity {
+            SceneEntity::Player(_) => players += 1,
+            SceneEntity::Model(_) => models += 1,
+            SceneEntity::Effect(e) => {
+                effects += 1;
+                effect_times.push(e.at_ms);
+            }
+            SceneEntity::Dlight(_) => dlights += 1,
+        }
+    }
+    if players > MAX_SCENE_PLAYERS {
+        return Err(ScenePlanError::TooManyEntities {
+            scope: scope.to_owned(),
+            kind: "player",
+            count: players,
+            max: MAX_SCENE_PLAYERS,
+        });
+    }
+    if models > MAX_SCENE_MODELS {
+        return Err(ScenePlanError::TooManyEntities {
+            scope: scope.to_owned(),
+            kind: "model",
+            count: models,
+            max: MAX_SCENE_MODELS,
+        });
+    }
+    if effects > MAX_SCENE_EFFECTS {
+        return Err(ScenePlanError::TooManyEntities {
+            scope: scope.to_owned(),
+            kind: "effect",
+            count: effects,
+            max: MAX_SCENE_EFFECTS,
+        });
+    }
+    if dlights > MAX_SCENE_DLIGHTS {
+        return Err(ScenePlanError::TooManyEntities {
+            scope: scope.to_owned(),
+            kind: "dlight",
+            count: dlights,
+            max: MAX_SCENE_DLIGHTS,
+        });
+    }
+    effect_times.sort_unstable();
+    let mut left = 0usize;
+    for (right, &time_ms) in effect_times.iter().enumerate() {
+        while time_ms.saturating_sub(effect_times[left]) >= 1_000 {
+            left += 1;
+        }
+        let count = right - left + 1;
+        if count > MAX_SCENE_EFFECTS_PER_SEC {
+            return Err(ScenePlanError::EffectRateExceeded {
+                scope: scope.to_owned(),
+                window_start_ms: effect_times[left],
+                count,
+                max: MAX_SCENE_EFFECTS_PER_SEC,
+            });
+        }
+    }
+    Ok(())
+}
+
+fn validate_entities(
+    raw: Vec<RawSceneEntity>,
+    scope: &str,
+) -> Result<Vec<SceneEntity>, ScenePlanError> {
+    if raw.len() > MAX_SCENE_ENTITIES {
+        return Err(ScenePlanError::TooManyEntities {
+            scope: scope.to_owned(),
+            kind: "total",
+            count: raw.len(),
+            max: MAX_SCENE_ENTITIES,
+        });
+    }
+    let mut out = Vec::with_capacity(raw.len());
+    for (idx, entity) in raw.into_iter().enumerate() {
+        let entry_scope = format!("{scope} entity[{idx}]");
+        out.push(validate_entity(entity, &entry_scope)?);
+    }
+    validate_entity_caps(&out, scope)?;
+    Ok(out)
 }
 
 /// Converts ET Z-up Euler angles `[pitch, yaw, roll]` (degrees, id Tech 3 `AngleVectors`
@@ -769,6 +1371,12 @@ impl ScenePlan {
             None => SceneTime::default(),
         };
 
+        let weather = match raw.weather {
+            Some(raw_weather) => Some(validate_weather(raw_weather, "top-level")?),
+            None => None,
+        };
+        let entities = validate_entities(raw.entity, "top-level")?;
+
         if raw.shot.is_empty() {
             return Err(ScenePlanError::EmptyShots);
         }
@@ -888,6 +1496,22 @@ impl ScenePlan {
                 }
             }
 
+            let shot_weather = match raw_shot.weather {
+                Some(rw) => {
+                    let scope = format!("shot '{}'", raw_shot.name);
+                    Some(validate_weather(rw, &scope)?)
+                }
+                None => None,
+            };
+            let shot_entities_scope = format!("shot '{}'", raw_shot.name);
+            let shot_entities = validate_entities(raw_shot.entity, &shot_entities_scope)?;
+            if !shot_entities.is_empty() && !entities.is_empty() {
+                let mut combined = Vec::with_capacity(entities.len() + shot_entities.len());
+                combined.extend(entities.iter().cloned());
+                combined.extend(shot_entities.iter().cloned());
+                validate_entity_caps(&combined, &shot_entities_scope)?;
+            }
+
             shots.push(SceneShot {
                 name: raw_shot.name,
                 map,
@@ -897,6 +1521,8 @@ impl ScenePlan {
                 fov,
                 cvars: shot_cvars,
                 variants,
+                weather: shot_weather,
+                entities: shot_entities,
             });
         }
 
@@ -909,6 +1535,10 @@ impl ScenePlan {
                 map_order.push(shot.map.clone());
             }
             let bucket = by_map.entry(shot.map.clone()).or_default();
+            let effective_weather = shot.weather.or(weather);
+            let mut effective_entities = Vec::with_capacity(entities.len() + shot.entities.len());
+            effective_entities.extend(entities.iter().cloned());
+            effective_entities.extend(shot.entities.iter().cloned());
             if shot.variants.is_empty() {
                 let effective_cvars = merge_case_insensitive_cvars(&cvars, &shot.cvars);
                 bucket.push(SceneRenderItem {
@@ -922,6 +1552,8 @@ impl ScenePlan {
                     fov: shot.fov,
                     overrides: shot.cvars.clone(),
                     effective_cvars,
+                    weather: effective_weather,
+                    entities: effective_entities,
                     file_name: format!("{}.png", shot.name),
                 });
             } else {
@@ -939,6 +1571,8 @@ impl ScenePlan {
                         fov: shot.fov,
                         overrides,
                         effective_cvars,
+                        weather: effective_weather,
+                        entities: effective_entities.clone(),
                         file_name: format!("{}_{}.png", shot.name, vname),
                     });
                 }
@@ -961,6 +1595,8 @@ impl ScenePlan {
             cvars,
             settle,
             time,
+            weather,
+            entities,
             shots,
             render_queue,
             map_order,
@@ -1832,5 +2468,251 @@ pos = [0, 0, 0]
         assert!((shot.pos - pos).length() < 0.02);
         assert!((shot.look.expect("look") - look).length() < 0.02);
         assert!((shot.fov.expect("fov") - 105.0).abs() < 0.02);
+    }
+
+    #[test]
+    fn parses_synthetic_entities_and_weather_top_level_and_per_shot() {
+        let toml = r#"
+map = "oasis"
+
+[weather]
+kind = "rain"
+intensity = 0.75
+
+[[entity]]
+kind = "player"
+team = "axis"
+class = "soldier"
+weapon = "flamethrower"
+pos = [1250, -520, 384]
+angles = [0, 180, 0]
+legs = "idle"
+torso = "stand"
+firing = true
+rank = 4
+
+[[entity]]
+kind = "model"
+model = "models/mapobjects/tanks_sd/jagdpanther.md3"
+pos = [1320, -480, 384]
+angles = [0, 90, 0]
+scale = 1.25
+skin = "models/mapobjects/tanks_sd/jagdpanther.skin"
+
+[[entity]]
+kind = "effect"
+etgfx = "explosion_grenade"
+pos = [1290, -540, 380]
+at_ms = 250
+dir = [0, 0, 2]
+scale = 1.5
+
+[[entity]]
+kind = "dlight"
+pos = [1290, -540, 410]
+color = [1.5, 0.6, -0.1]
+radius = 320
+intensity = 2.0
+
+[[shot]]
+name = "courtyard"
+pos = [1100, -520, 440]
+look = [1280, -520, 400]
+
+  [shot.weather]
+  kind = "snow"
+
+  [[shot.entity]]
+  kind = "player"
+  team = "allies"
+  class = "medic"
+  pos = [1200, -500, 384]
+  legs = 12
+"#;
+
+        let plan = ScenePlan::parse_str(toml).expect("valid synthetic scene");
+        assert_eq!(
+            plan.weather,
+            Some(SceneWeather {
+                kind: SceneWeatherKind::Rain,
+                intensity: 0.75,
+            })
+        );
+        assert_eq!(plan.entities.len(), 4);
+
+        match &plan.entities[0] {
+            SceneEntity::Player(p) => {
+                assert_eq!(p.team, Team::Axis);
+                assert_eq!(p.class, PlayerClass::Soldier);
+                assert_eq!(p.weapon, crate::weapons::WeaponId::Flamethrower);
+                assert_eq!(p.pos, Vec3::new(1250.0, -520.0, 384.0));
+                assert_eq!(p.angles, Vec3::new(0.0, 180.0, 0.0));
+                assert_eq!(p.legs, Some(SceneAnimRef::Name("idle".to_owned())));
+                assert_eq!(p.torso, Some(SceneAnimRef::Name("stand".to_owned())));
+                assert!(p.firing);
+                assert_eq!(p.rank, 4);
+            }
+            other => panic!("expected player, got {other:?}"),
+        }
+        match &plan.entities[1] {
+            SceneEntity::Model(m) => {
+                assert_eq!(m.model, "models/mapobjects/tanks_sd/jagdpanther.md3");
+                assert!((m.scale - 1.25).abs() < 1e-6);
+                assert_eq!(
+                    m.skin.as_deref(),
+                    Some("models/mapobjects/tanks_sd/jagdpanther.skin")
+                );
+            }
+            other => panic!("expected model, got {other:?}"),
+        }
+        match &plan.entities[2] {
+            SceneEntity::Effect(e) => {
+                assert_eq!(e.etgfx, "explosion_grenade");
+                assert_eq!(e.at_ms, 250);
+                assert!((e.dir - Vec3::Z).length() < 1e-5);
+                assert!((e.scale - 1.5).abs() < 1e-6);
+            }
+            other => panic!("expected effect, got {other:?}"),
+        }
+        match &plan.entities[3] {
+            SceneEntity::Dlight(d) => {
+                assert_eq!(d.color, [1.0, 0.6, 0.0]);
+                assert!((d.radius - 320.0).abs() < 1e-6);
+                assert!((d.intensity - 2.0).abs() < 1e-6);
+            }
+            other => panic!("expected dlight, got {other:?}"),
+        }
+
+        // Per-shot weather overrides top-level weather and appends per-shot entities.
+        let item = &plan.render_queue[0];
+        assert_eq!(
+            item.weather,
+            Some(SceneWeather {
+                kind: SceneWeatherKind::Snow,
+                intensity: 1.0,
+            })
+        );
+        assert_eq!(item.entities.len(), 5);
+        match &item.entities[4] {
+            SceneEntity::Player(p) => {
+                assert_eq!(p.team, Team::Allies);
+                assert_eq!(p.class, PlayerClass::Medic);
+                assert_eq!(p.weapon, crate::weapons::WeaponId::Thompson);
+                assert_eq!(p.legs, Some(SceneAnimRef::Index(12)));
+            }
+            other => panic!("expected shot player, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_synthetic_entities_weather_and_caps() {
+        // Unknown field inside [[entity]] rejected by deny_unknown_fields.
+        let err = ScenePlan::parse_str(
+            r#"
+map = "oasis"
+[[entity]]
+kind = "dlight"
+pos = [0, 0, 0]
+color = [1, 1, 1]
+radius = 128
+bogus = true
+[[shot]]
+name = "s1"
+pos = [0, 0, 0]
+"#,
+        )
+        .unwrap_err();
+        assert!(matches!(err, ScenePlanError::TomlParse(_)));
+
+        // Unknown weather kind rejected.
+        let err = ScenePlan::parse_str(
+            r#"
+map = "oasis"
+[weather]
+kind = "hail"
+[[shot]]
+name = "s1"
+pos = [0, 0, 0]
+"#,
+        )
+        .unwrap_err();
+        assert!(matches!(err, ScenePlanError::InvalidWeather { .. }));
+
+        // Path traversal in model rejected.
+        let err = ScenePlan::parse_str(
+            r#"
+map = "oasis"
+[[entity]]
+kind = "model"
+model = "../secret.md3"
+pos = [0, 0, 0]
+[[shot]]
+name = "s1"
+pos = [0, 0, 0]
+"#,
+        )
+        .unwrap_err();
+        assert!(matches!(err, ScenePlanError::InvalidEntity { .. }));
+
+        // Non-finite dlight pos rejected.
+        let err = ScenePlan::parse_str(
+            r#"
+map = "oasis"
+[[entity]]
+kind = "dlight"
+pos = [nan, 0.0, 0.0]
+color = [1, 1, 1]
+radius = 200
+[[shot]]
+name = "s1"
+pos = [0, 0, 0]
+"#,
+        )
+        .unwrap_err();
+        assert!(matches!(err, ScenePlanError::InvalidEntity { .. }));
+
+        // Zero dlight radius rejected.
+        let err = ScenePlan::parse_str(
+            r#"
+map = "oasis"
+[[entity]]
+kind = "dlight"
+pos = [0, 0, 0]
+color = [1, 1, 1]
+radius = 0
+[[shot]]
+name = "s1"
+pos = [0, 0, 0]
+"#,
+        )
+        .unwrap_err();
+        assert!(matches!(err, ScenePlanError::InvalidEntity { .. }));
+
+        // Effect rate cap (> MAX_SCENE_EFFECTS_PER_SEC within 1000ms).
+        let mut burst = String::from("map = \"oasis\"\n");
+        for i in 0..=MAX_SCENE_EFFECTS_PER_SEC {
+            let _ = writeln!(
+                burst,
+                "[[entity]]\nkind = \"effect\"\netgfx = \"sparks\"\npos = [0, 0, 0]\nat_ms = {}",
+                i * 10
+            );
+        }
+        burst.push_str("[[shot]]\nname = \"s1\"\npos = [0, 0, 0]\n");
+        let err = ScenePlan::parse_str(&burst).unwrap_err();
+        assert!(matches!(err, ScenePlanError::EffectRateExceeded { .. }));
+
+        // Too many dlights (> MAX_SCENE_DLIGHTS).
+        let mut too_many_lights = String::from("map = \"oasis\"\n");
+        for _ in 0..=MAX_SCENE_DLIGHTS {
+            too_many_lights.push_str(
+                "[[entity]]\nkind = \"dlight\"\npos = [0, 0, 0]\ncolor = [1, 1, 1]\nradius = 128\n",
+            );
+        }
+        too_many_lights.push_str("[[shot]]\nname = \"s1\"\npos = [0, 0, 0]\n");
+        let err = ScenePlan::parse_str(&too_many_lights).unwrap_err();
+        assert!(matches!(
+            err,
+            ScenePlanError::TooManyEntities { kind: "dlight", .. }
+        ));
     }
 }

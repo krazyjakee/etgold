@@ -43,8 +43,8 @@ pub use lights::{
 pub use particles::{ImpactSurface, SmokeKind, SpawnVfxEvent, VfxQuality};
 pub use smoke::{ActiveSmokePlume, COVERT_SMOKE_CORE_OPACITY, COVERT_SMOKE_DEFAULT_RADIUS};
 pub use weather::{
-    DEFAULT_SKY_CELL_SIZE, MapFogSettings, SkyCeilingMap, WeatherConfig, WeatherKind,
-    detect_map_weather,
+    DEFAULT_SKY_CELL_SIZE, MapFogSettings, SceneWeatherOverride, SkyCeilingMap, WeatherConfig,
+    WeatherKind, detect_map_weather,
 };
 
 /// Maximum per-frame delta time (seconds) accepted by visual VFX integrators and spawn
@@ -376,6 +376,7 @@ impl Plugin for EtVfxPlugin {
             .init_resource::<arty_flight::ArtyFlights>()
             .init_resource::<MapFogSettings>()
             .init_resource::<weather::AtmosphereState>()
+            .init_resource::<weather::SceneWeatherOverride>()
             .init_resource::<modfx::ModFx>()
             .add_message::<SpawnVfxEvent>()
             .add_message::<SpawnDecalEvent>()

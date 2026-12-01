@@ -802,18 +802,22 @@ pub fn sync_live_entities_system(
         &mut scratch.lit,
     );
 
-    place_brush_entities(
-        &mut commands,
-        &mut ctx,
-        model_assets.loaded_map.as_deref(),
-        world,
-        (
-            &mut scratch.brush_poses,
-            &mut scratch.placed_brush_poses,
-            &scratch.construction_brushes,
-        ),
-        &mut brushes,
-    );
+    // Synthetic offline `--scene` frames (#43) only inject scene entities (`[[entity]]`) and
+    // leave the map's BSP-placed inline brush models visible in their default offline poses.
+    if !frame.synthetic {
+        place_brush_entities(
+            &mut commands,
+            &mut ctx,
+            model_assets.loaded_map.as_deref(),
+            world,
+            (
+                &mut scratch.brush_poses,
+                &mut scratch.placed_brush_poses,
+                &scratch.construction_brushes,
+            ),
+            &mut brushes,
+        );
+    }
 }
 
 /// Despawns everything [`LiveWorld`] spawned and re-shows the BSP-placed brushes once the

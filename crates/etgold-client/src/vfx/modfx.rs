@@ -101,6 +101,73 @@ impl ModFx {
         self.enabled && !self.set.is_empty()
     }
 
+    fn lookup_effect(&self, name: &str) -> Option<&CompiledEffect> {
+        if let Some(effect) = self.effects.get(name) {
+            return Some(effect);
+        }
+        let needle = name.trim();
+        self.effects
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(needle))
+            .map(|(_, v)| v)
+    }
+
+    /// Returns `true` when `cg_modEffects` is enabled and a compiled `.etgfx` `effect` block with
+    /// the given name (case-insensitive) is currently loaded.
+    #[must_use]
+    pub fn has_effect(&self, name: &str) -> bool {
+        self.enabled && self.lookup_effect(name).is_some()
+    }
+
+    /// Spawns one named compiled `.etgfx` `effect` block directly (used by offline `--scene`
+    /// synthetic `kind = "effect"` entities, #43). Returns the spawned [`Entity`] if found.
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_named_effect(
+        &self,
+        commands: &mut Commands,
+        name: &str,
+        pos_bevy: Vec3,
+        dir_bevy: Vec3,
+        power: f32,
+        quality: VfxQuality,
+        seed: &mut u32,
+    ) -> Option<Entity> {
+        if !self.enabled {
+            return None;
+        }
+        let effect = self.lookup_effect(name)?;
+        if !pos_bevy.is_finite() {
+            return None;
+        }
+        let dir = dir_bevy.try_normalize().unwrap_or(Vec3::Y);
+        let power = if power.is_finite() {
+            power.clamp(0.1, MAX_POWER)
+        } else {
+            1.0
+        };
+        *seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let (lo, hi) = effect.count;
+        let pick = lo + (*seed >> 8) % (hi - lo + 1);
+        let count = scaled_burst_count(pick as f32 * power, quality, effect.capacity);
+        let props = EffectProperties::default().with_properties([
+            (POWER_PROP.to_owned(), power.into()),
+            (DIR_PROP.to_owned(), dir.into()),
+        ]);
+        let entity = commands
+            .spawn((
+                ParticleEffect::new(effect.asset.clone()),
+                EffectSpawner::new(&SpawnerSettings::once(count.into())),
+                props,
+                effect.material.clone(),
+                Transform::from_translation(pos_bevy),
+                EphemeralVfx {
+                    remaining_sec: effect.lifetime_secs,
+                },
+            ))
+            .id();
+        Some(entity)
+    }
+
     /// Changes whenever the loaded set or `cg_modEffects` changes.
     #[must_use]
     pub const fn generation(&self) -> u64 {
@@ -479,12 +546,21 @@ pub fn spawn_mod_fx_system(
     mut ring: Local<Option<VfxEntityRing>>,
     (mut seed, mut last_clock_epoch): (Local<u32>, Local<u64>),
 ) {
-    if crate::render::PresentationClock::take_epoch_reset(clock.as_deref(), &mut last_clock_epoch)
-        && let Some(s) = clock
+    let epoch_reset =
+        crate::render::PresentationClock::take_epoch_reset(clock.as_deref(), &mut last_clock_epoch);
+    if epoch_reset {
+        if let Some(ring) = ring.as_mut() {
+            for entity in ring.drain() {
+                commands.entity(entity).try_despawn();
+            }
+        }
+        modfx.windows.clear();
+        if let Some(s) = clock
             .as_deref()
             .and_then(|c| c.derive_seed_u32("modfx", 0))
-    {
-        *seed = s;
+        {
+            *seed = s;
+        }
     } else if *seed == 0
         && let Some(s) = clock
             .as_deref()

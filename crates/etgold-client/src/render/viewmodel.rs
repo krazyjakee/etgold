@@ -284,7 +284,7 @@ pub fn sync_viewmodel_system(
     anchors.first_person = None;
     anchors.first_person_b = None;
     anchors.first_person_brass = None;
-    if !frame.active {
+    if !frame.active || frame.synthetic {
         if rig.content.is_some() {
             rig.release(&mut commands);
         }

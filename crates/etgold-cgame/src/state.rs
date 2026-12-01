@@ -452,6 +452,19 @@ impl CGameRuntime {
         self.latest_view_base_origin
     }
 
+    /// Replace the cached visible entities with a synthetic offline scene snapshot (#43).
+    ///
+    /// Used by `--scene` captures so live entity VFX and world bridge consumers can read the
+    /// same `latest_entities()` slice as live server play.
+    pub fn set_synthetic_entities(&mut self, entities: Vec<InterpolatedEntity>) {
+        self.latest_entities = entities;
+    }
+
+    /// Clear any synthetic offline scene entities from `latest_entities()` (#43).
+    pub fn clear_synthetic_entities(&mut self) {
+        self.latest_entities.clear();
+    }
+
     /// Read the map's spline paths from the BSP entity lump (one key / value iterator per
     /// entity, lump order; `CG_ParseEntitiesFromString` + `BG_BuildSplinePaths`) so
     /// `TR_SPLINE` / `TR_LINEAR_PATH` movers render, collide and carry riders along them. Call

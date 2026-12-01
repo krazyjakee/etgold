@@ -179,7 +179,10 @@ fn flame_reach(
 pub fn sync_entity_fx_system(
     mut commands: Commands,
     (time, clock): (Res<Time>, Option<Res<crate::render::PresentationClock>>),
-    session: Option<Res<ClientGameSession>>,
+    (session, frame): (
+        Option<Res<ClientGameSession>>,
+        Option<Res<crate::bridge::net_loop::LiveFrame>>,
+    ),
     presets: Option<Res<VfxEffectPresets>>,
     quality: Res<VfxQuality>,
     collision: Option<Res<MapCollision>>,
@@ -199,17 +202,37 @@ pub fn sync_entity_fx_system(
     )>,
     lingering_fires: Query<(), With<LingeringFire>>,
     flights: Option<Res<ArtyFlights>>,
-    mut state: Local<EntityFxState>,
+    (mut state, mut last_clock_epoch): (Local<EntityFxState>, Local<u64>),
 ) {
     let state = &mut *state;
     let mut lingering_count = lingering_fires.iter().count();
     let now =
         crate::render::PresentationClock::resolve_elapsed_secs_f64(clock.as_deref(), &time);
+    let epoch_reset =
+        crate::render::PresentationClock::take_epoch_reset(clock.as_deref(), &mut last_clock_epoch);
+    if epoch_reset {
+        for (_, t) in state.tracked.drain() {
+            commands.entity(t.entity).try_despawn();
+        }
+        state.lingered.clear();
+        state.landmine_triggered_ms.clear();
+        state.standalone_lights.clear();
+        state.wanted.clear();
+        state.chunk_numbers.clear();
+        state.seen_landmines.clear();
+        state.seen_standalone_lights.clear();
+        state.gone.clear();
+        state.desires.clear();
+    }
     let connected = session
         .as_deref()
         .is_some_and(ClientGameSession::is_connected);
-    let (Some(session), Some(presets), true) = (session.as_deref(), presets.as_deref(), connected)
-    else {
+    let synthetic_active = frame.as_deref().is_some_and(|f| f.active);
+    let (Some(session), Some(presets), true) = (
+        session.as_deref(),
+        presets.as_deref(),
+        connected || synthetic_active,
+    ) else {
         for (_, t) in state.tracked.drain() {
             commands.entity(t.entity).try_despawn();
         }
@@ -229,7 +252,11 @@ pub fn sync_entity_fx_system(
     }
     let clip = collision.as_deref().and_then(|c| c.clip.as_deref());
     let bsp = loaded_map.as_deref().and_then(|m| m.bsp.as_deref());
-    let cg_time = session.cgame.interpolator.cg_time();
+    let cg_time = if connected {
+        session.cgame.interpolator.cg_time()
+    } else {
+        frame.as_deref().map_or(0, |f| f.cg_time_ms)
+    };
     let density = quality.particle_density_scale();
 
     let ps = session.cgame.prediction.predicted_player_state();
@@ -245,8 +272,10 @@ pub fn sync_entity_fx_system(
         .get(flame_ammo_idx)
         .is_some_and(|&clip_ammo| clip_ammo > 0);
     // `cg.predictedPlayerEntity` as a pseudo entity, so the local player's own flamethrower
-    // stream, pilot light and third-person burning are drawn too.
+    // stream, pilot light and third-person burning are drawn too (omitted on offline synthetic
+    // `--scene` frames where client 0 is a free-cam viewer, #43).
     let local = local_player_entity_from_ps(ps, cg_time);
+    let local_iter = connected.then_some((true, &local)).into_iter();
     state.wanted.clear();
     state.chunk_numbers.clear();
     state.seen_landmines.clear();
@@ -257,7 +286,7 @@ pub fn sync_entity_fx_system(
         .interpolated_entities()
         .iter()
         .map(|e| (false, e))
-        .chain(std::iter::once((true, &local)))
+        .chain(local_iter)
     {
         // Incoming artillery: trail and light follow the shell's visual arc (`vfx::arty_flight`).
         let bent;

@@ -132,7 +132,7 @@ pub fn sync_live_camera_system(
     };
     sync_screen_fade(&mut commands, &mut fade_overlay, fade_alpha);
 
-    if !frame.active {
+    if !frame.active || frame.synthetic {
         if *zoom != ZoomOverlayState::default() {
             *zoom = ZoomOverlayState::default();
         }

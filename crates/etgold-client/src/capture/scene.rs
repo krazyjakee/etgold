@@ -25,6 +25,7 @@ use crate::ui::video::{VIDEO_CVAR_NAMES, VidRestartEvent};
 use crate::ui::{CvarStore, UiScreen};
 
 use super::super::LaunchArgs;
+use super::synthetic::SyntheticSceneState;
 use super::{PipelinesIdle, SCREENSHOT_IDLE_FRAMES, SCREENSHOT_MAX_FRAMES};
 
 /// Maximum frames to wait for a background map load to start before reporting failure.
@@ -427,6 +428,22 @@ impl SceneRunnerState {
             ctx.cvars.set_changed();
         }
 
+        // Clear transient decals from any previous shot so blast scorch / blood marks never
+        // bleed between shots or A/B variants on the same map (#43).
+        if let Some(pool) = ctx.decals.as_deref_mut() {
+            for slot in pool.clear() {
+                if let Some(entity) = slot.entity {
+                    ctx.commands.entity(entity).try_despawn();
+                }
+            }
+            for entity in pool.take_free_entities() {
+                ctx.commands.entity(entity).try_despawn();
+            }
+        }
+        if let Some(synthetic) = ctx.synthetic.as_deref_mut() {
+            synthetic.activate(&item.entities, item.weather);
+        }
+
         let same_map = ctx.loaded.bsp.is_some()
             && ctx
                 .loaded
@@ -453,6 +470,9 @@ impl SceneRunnerState {
     }
 
     fn finish_and_write_manifests(&mut self, ctx: &mut SceneBatchCtx<'_, '_>) {
+        if let Some(synthetic) = ctx.synthetic.as_deref_mut() {
+            synthetic.deactivate();
+        }
         let (width, height) = ctx
             .windows
             .single()
@@ -514,6 +534,8 @@ pub(super) struct SceneBatchCtx<'w, 's> {
     visual_lab: Option<Res<'w, VisualLabConfig>>,
     next_screen: ResMut<'w, NextState<UiScreen>>,
     windows: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
+    synthetic: Option<ResMut<'w, SyntheticSceneState>>,
+    decals: Option<ResMut<'w, crate::vfx::DecalPool>>,
     load_map: MessageWriter<'w, LoadMapRequest>,
     vid_restart: MessageWriter<'w, VidRestartEvent>,
     exit_writer: MessageWriter<'w, AppExit>,
@@ -732,6 +754,9 @@ pub(super) fn scene_batch_system(
         } => {
             frames += 1;
             elapsed_secs += ctx.time.delta_secs_f64();
+            if let Some(synthetic) = ctx.synthetic.as_deref_mut() {
+                synthetic.drain_warnings(&mut warnings);
+            }
             if ctx.pipelines_idle.0.load(Ordering::Relaxed) {
                 idle_frames += 1;
             } else {
@@ -846,10 +871,13 @@ pub(super) fn scene_batch_system(
             mut frames_waited,
             settled_frames,
             capture_secs,
-            warnings,
+            mut warnings,
             result,
         } => {
             frames_waited += 1;
+            if let Some(synthetic) = ctx.synthetic.as_deref_mut() {
+                synthetic.drain_warnings(&mut warnings);
+            }
             let done = result.lock().ok().and_then(|mut g| g.take());
             match done {
                 Some(Ok(())) => {
