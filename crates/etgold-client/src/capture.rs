@@ -714,10 +714,7 @@ fn apply_launch_camera_system(
 fn screenshot_capture_system(
     mut commands: Commands,
     launch: Res<LaunchArgs>,
-    (time, mut clock): (
-        Res<Time<Real>>,
-        Option<ResMut<render::PresentationClock>>,
-    ),
+    (time, mut clock): (Res<Time<Real>>, Option<ResMut<render::PresentationClock>>),
     loaded: Res<LoadedMapAssets>,
     live_frame: Option<Res<LiveFrame>>,
     mut state: ResMut<ScreenshotCaptureState>,

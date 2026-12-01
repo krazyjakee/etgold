@@ -22,11 +22,11 @@ use crate::ui::virtual_screen::VRect;
 mod material;
 mod nodes;
 
+pub(crate) use material::CROSSHAIR_SHADER_HANDLE;
+use material::CROSSHAIR_SHADER_SOURCE;
 pub use material::{
     CROSSHAIR_FLAG_HAS_CROSS, CROSSHAIR_FLAG_HAS_DOT, CrosshairMaterial, CrosshairUniform,
 };
-pub(crate) use material::CROSSHAIR_SHADER_HANDLE;
-use material::CROSSHAIR_SHADER_SOURCE;
 use nodes::{
     spawn_crosshair_info_system, update_crosshair_info_system, update_stock_crosshair_system,
 };

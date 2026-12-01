@@ -64,9 +64,10 @@ pub fn tick_ephemeral_vfx(
     mut pooled_bursts: Query<(&PooledBurstEffect, &mut Visibility), Without<EphemeralVfx>>,
     anchors: Option<Res<crate::render::weapons::MuzzleAnchors>>,
 ) {
-    let dt = crate::vfx::sanitize_nonneg_dt(
-        crate::render::PresentationClock::resolve_delta_secs(clock.as_deref(), &time),
-    );
+    let dt = crate::vfx::sanitize_nonneg_dt(crate::render::PresentationClock::resolve_delta_secs(
+        clock.as_deref(),
+        &time,
+    ));
     let now_secs =
         crate::render::PresentationClock::resolve_elapsed_secs_f64(clock.as_deref(), &time);
     for (entity, mut vfx) in &mut query {
@@ -438,8 +439,7 @@ pub fn tick_underwater_bubbles_system(
         &time,
     ));
     let clip = collision.as_deref().and_then(|c| c.clip.as_ref());
-    let t_f64 =
-        crate::render::PresentationClock::resolve_elapsed_secs_f64(clock.as_deref(), &time);
+    let t_f64 = crate::render::PresentationClock::resolve_elapsed_secs_f64(clock.as_deref(), &time);
     let phase_x = if t_f64.is_finite() {
         (t_f64 * 3.1).rem_euclid(std::f64::consts::TAU) as f32
     } else {

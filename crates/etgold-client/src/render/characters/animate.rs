@@ -123,10 +123,9 @@ pub fn animate_characters_system(
             let dt_sec = crate::vfx::clamp_visual_dt(
                 crate::render::PresentationClock::resolve_delta_secs(clock.as_deref(), &time),
             );
-            let elapsed_ms = crate::render::PresentationClock::resolve_elapsed_secs_f64(
-                clock.as_deref(),
-                &time,
-            ) * 1000.0;
+            let elapsed_ms =
+                crate::render::PresentationClock::resolve_elapsed_secs_f64(clock.as_deref(), &time)
+                    * 1000.0;
             let whole = elapsed_ms.floor() as i32;
             let sub = (elapsed_ms - elapsed_ms.floor()).clamp(0.0, 0.9999) as f32;
             (whole, sub, dt_sec * 1000.0)

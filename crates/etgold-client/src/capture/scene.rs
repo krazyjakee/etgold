@@ -111,10 +111,7 @@ pub(super) enum CvarReloadPolicy {
 /// Classifies what reload action (if any) changing `name` mid-session requires.
 #[must_use]
 pub(super) fn classify_cvar_change(reg: &CvarRegistry, name: &str) -> CvarReloadPolicy {
-    if name
-        .get(..3)
-        .is_some_and(|p| p.eq_ignore_ascii_case("fs_"))
-    {
+    if name.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("fs_")) {
         return CvarReloadPolicy::Unsupported("filesystem cvars cannot change mid-session");
     }
     if name
@@ -789,8 +786,9 @@ impl SceneRunnerState {
                 match self.top_level_originals.get(key).cloned() {
                     Some(Some(val)) => {
                         if reg.get_str(orig_name) != Some(val.as_str()) {
-                            reg.force_set(orig_name, &val)
-                                .map_err(|e| format!("failed to restore cvar '{orig_name}': {e}"))?;
+                            reg.force_set(orig_name, &val).map_err(|e| {
+                                format!("failed to restore cvar '{orig_name}': {e}")
+                            })?;
                             any_changed = true;
                         }
                     }

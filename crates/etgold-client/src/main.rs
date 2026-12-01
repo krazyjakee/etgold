@@ -391,7 +391,8 @@ fn parse_launch_args_from(argv: impl IntoIterator<Item = String>) -> LaunchArgs 
                 if let Some(v) = it.next() {
                     match v.parse::<u32>() {
                         Ok(step)
-                            if (etgold_cgame::MIN_FIXED_STEP_MS..=etgold_cgame::MAX_FIXED_STEP_MS)
+                            if (etgold_cgame::MIN_FIXED_STEP_MS
+                                ..=etgold_cgame::MAX_FIXED_STEP_MS)
                                 .contains(&step) =>
                         {
                             args.fixed_step_ms = Some(step);
@@ -651,7 +652,10 @@ fn main() {
                 });
             }
             Err(err) => {
-                eprintln!("error: invalid scene file '{}': {err}", scene_path.display());
+                eprintln!(
+                    "error: invalid scene file '{}': {err}",
+                    scene_path.display()
+                );
                 std::process::exit(2);
             }
         }
@@ -1216,7 +1220,10 @@ pos = [0, 0, 0]
         assert_eq!(lines[0], "set com_ignorecrash 1");
         assert!(lines.contains(&"set cg_draw2D 0".to_owned()));
         assert!(lines.contains(&"set s_volume 0".to_owned()));
-        assert_eq!(lines.last().map(String::as_str), Some("set fs_homepath /tmp/hp"));
+        assert_eq!(
+            lines.last().map(String::as_str),
+            Some("set fs_homepath /tmp/hp")
+        );
     }
 
     #[test]
@@ -1348,7 +1355,12 @@ pos = [0, 0, 0]
         }
 
         // Local socket path works on Unix (and implies `--watch`); non-Unix rejects cleanly.
-        let with_sock = parse(&["--scene", "scenes/wall.toml", "--control", "/tmp/etgold.sock"]);
+        let with_sock = parse(&[
+            "--scene",
+            "scenes/wall.toml",
+            "--control",
+            "/tmp/etgold.sock",
+        ]);
         #[cfg(unix)]
         {
             assert_eq!(with_sock.early_action, None);

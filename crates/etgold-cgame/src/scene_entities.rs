@@ -555,10 +555,7 @@ fn resolve_movetype_alias(name: &str) -> Option<usize> {
 
 fn resolve_event_alias(name: &str, prone: bool) -> Option<usize> {
     let upper = name.trim().to_ascii_uppercase();
-    if let Some(idx) = EVENT_NAMES
-        .iter()
-        .position(|&n| n == upper)
-    {
+    if let Some(idx) = EVENT_NAMES.iter().position(|&n| n == upper) {
         return Some(idx);
     }
     match upper.as_str() {
@@ -1189,9 +1186,9 @@ pub fn emit_builtin_scene_effect(
                 kind: DecalKind::BlastScorch,
                 origin,
                 normal,
-                radius: spec.radius.map_or(scorch_radius * user_scale, |r| {
-                    (r * 0.3).clamp(12.0, 96.0)
-                }),
+                radius: spec
+                    .radius
+                    .map_or(scorch_radius * user_scale, |r| (r * 0.3).clamp(12.0, 96.0)),
             });
             out.lights.push(CGameLightEvent {
                 origin,
@@ -1565,11 +1562,17 @@ mod tests {
         assert_eq!(m.entity.state.modelindex2, 1);
         assert_eq!(m.entity.state.angles2, Vec3::splat(1.5));
         assert_eq!(
-            bundle.configstrings.get(&(CS_MODELS + 1)).map(String::as_str),
+            bundle
+                .configstrings
+                .get(&(CS_MODELS + 1))
+                .map(String::as_str),
             Some("models/mapobjects/crate.md3")
         );
         assert_eq!(
-            bundle.configstrings.get(&(CS_SKINS + 1)).map(String::as_str),
+            bundle
+                .configstrings
+                .get(&(CS_SKINS + 1))
+                .map(String::as_str),
             Some("models/mapobjects/crate_snow.skin")
         );
         assert_eq!(
@@ -1615,7 +1618,10 @@ mod tests {
             build_continuous_effect_entity(&bundle.effects[1], 0).expect("smoke canister");
         assert_eq!(smoke_ent.e_type, ET_MISSILE);
         assert_eq!(smoke_ent.weapon, WeaponId::SmokeGrenade.as_i32());
-        assert_eq!(smoke_ent.state.effect1_time, SMOKE_GRENADE_INITIAL_RAW_RADIUS);
+        assert_eq!(
+            smoke_ent.state.effect1_time,
+            SMOKE_GRENADE_INITIAL_RAW_RADIUS
+        );
         assert!(matches!(
             smoke_sync,
             CGameRenderEvent::EntitySync {
@@ -1740,8 +1746,14 @@ mod tests {
         );
         assert_eq!(parse_scene_weapon("WP_MP40"), Some(WeaponId::Mp40));
         assert_eq!(parse_scene_weapon("thompson"), Some(WeaponId::Thompson));
-        assert_eq!(parse_scene_weapon("panzerfaust"), Some(WeaponId::Panzerfaust));
-        assert_eq!(parse_scene_weapon("mobile_mg42"), Some(WeaponId::MobileMg42));
+        assert_eq!(
+            parse_scene_weapon("panzerfaust"),
+            Some(WeaponId::Panzerfaust)
+        );
+        assert_eq!(
+            parse_scene_weapon("mobile_mg42"),
+            Some(WeaponId::MobileMg42)
+        );
         assert_eq!(parse_scene_weapon("laser_cannon"), None);
 
         for team in [Team::Axis, Team::Allies] {
@@ -1750,6 +1762,9 @@ mod tests {
                 assert_ne!(default_weapon_for(team, class), WeaponId::None);
             }
         }
-        assert_eq!(stock_character_path(Team::Spectator, PlayerClass::Soldier), None);
+        assert_eq!(
+            stock_character_path(Team::Spectator, PlayerClass::Soldier),
+            None
+        );
     }
 }

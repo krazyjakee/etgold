@@ -319,7 +319,13 @@ pub fn seed_deterministic_hanabi_effects_system(
             .iter()
             .map(|(entity, _, _, tf)| {
                 let p = tf.map_or(Vec3::ZERO, |t| t.translation);
-                let q = |v: f32| if v.is_finite() { (v * 4.0).round() as i32 } else { 0 };
+                let q = |v: f32| {
+                    if v.is_finite() {
+                        (v * 4.0).round() as i32
+                    } else {
+                        0
+                    }
+                };
                 ([q(p.x), q(p.y), q(p.z)], entity)
             })
             .collect();

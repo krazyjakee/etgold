@@ -501,7 +501,10 @@ fn debrief_client_rating_fallback_and_delta_formatting() {
     // Once `imsr` arrives in `db`, `(rating, delta)` wins over the live fallback.
     db.apply_server_command(&tok(r"cs 40 \R\2\M\0.500"));
     db.apply_server_command(&tok("imsr 0 0 0 0 21.75 +0.50"));
-    assert_eq!(debrief_client_rating(&state, &db, 2), (Some(21.75), Some(0.5)));
+    assert_eq!(
+        debrief_client_rating(&state, &db, 2),
+        (Some(21.75), Some(0.5))
+    );
 
     let (pos_txt, pos_col) = format_skill_rating_delta(Some(0.426));
     assert_eq!(pos_txt, "+0.43");

@@ -581,7 +581,11 @@ fn browser_row_parses_etgold_mode_and_min_version() {
     b.take_outgoing();
     let ch = b.challenge().to_owned();
 
-    assert!(b.handle_packet(stock, &info(&ch, "StockSrv"), t0 + Duration::from_millis(10)));
+    assert!(b.handle_packet(
+        stock,
+        &info(&ch, "StockSrv"),
+        t0 + Duration::from_millis(10)
+    ));
     let stock_row = b.server(stock).unwrap();
     assert_eq!(stock_row.etgold_mode, None);
     assert_eq!(stock_row.etgold_min, None);

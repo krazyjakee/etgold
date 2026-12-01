@@ -888,11 +888,7 @@ fn validate_entity(raw: RawSceneEntity, scope: &str) -> Result<SceneEntity, Scen
             if usize::from(p.rank) >= NUM_RANKS {
                 return Err(ScenePlanError::InvalidEntity {
                     scope: scope.to_owned(),
-                    reason: format!(
-                        "player rank must be 0..={} (got {})",
-                        NUM_RANKS - 1,
-                        p.rank
-                    ),
+                    reason: format!("player rank must be 0..={} (got {})", NUM_RANKS - 1, p.rank),
                 });
             }
             let name = match p.name {
@@ -1058,8 +1054,7 @@ fn validate_entity(raw: RawSceneEntity, scope: &str) -> Result<SceneEntity, Scen
             }
             let intensity = match d.intensity {
                 Some(i) => {
-                    if !i.is_finite()
-                        || !(MIN_DLIGHT_INTENSITY..=MAX_DLIGHT_INTENSITY).contains(&i)
+                    if !i.is_finite() || !(MIN_DLIGHT_INTENSITY..=MAX_DLIGHT_INTENSITY).contains(&i)
                     {
                         return Err(ScenePlanError::InvalidEntity {
                             scope: scope.to_owned(),
@@ -1409,9 +1404,11 @@ impl ScenePlan {
                     }
                     trimmed.to_ascii_lowercase()
                 }
-                None => default_map.clone().ok_or_else(|| ScenePlanError::MissingMap {
-                    shot: raw_shot.name.clone(),
-                })?,
+                None => default_map
+                    .clone()
+                    .ok_or_else(|| ScenePlanError::MissingMap {
+                        shot: raw_shot.name.clone(),
+                    })?,
             };
 
             let pos = validate_vec3(raw_shot.pos, &raw_shot.name, "pos")?;
@@ -1760,7 +1757,12 @@ fn json_f64(v: f64) -> String {
 }
 
 fn json_vec3(v: [f32; 3]) -> String {
-    format!("[{}, {}, {}]", json_f32(v[0]), json_f32(v[1]), json_f32(v[2]))
+    format!(
+        "[{}, {}, {}]",
+        json_f32(v[0]),
+        json_f32(v[1]),
+        json_f32(v[2])
+    )
 }
 
 impl SceneManifest {
@@ -1867,12 +1869,8 @@ impl SceneManifest {
                     let len = entry.effective_cvars.len();
                     for (ci, (k, v)) in entry.effective_cvars.iter().enumerate() {
                         let comma = if ci + 1 < len { "," } else { "" };
-                        let _ = writeln!(
-                            s,
-                            "        {}: {}{comma}",
-                            json_escape(k),
-                            json_escape(v)
-                        );
+                        let _ =
+                            writeln!(s, "        {}: {}{comma}", json_escape(k), json_escape(v));
                     }
                     s.push_str("      },\n");
                 }
@@ -1981,15 +1979,24 @@ variants = { off = { r_expIbl = 0 }, on = { r_expIbl = 1 } }
         // Variant overrides shot and top-level in effective_cvars.
         let off_item = &plan.render_queue[0];
         assert_eq!(
-            off_item.effective_cvars.get("r_expSoftParticles").map(String::as_str),
+            off_item
+                .effective_cvars
+                .get("r_expSoftParticles")
+                .map(String::as_str),
             Some("0")
         );
         assert_eq!(
-            off_item.effective_cvars.get("r_expDirLightgrid").map(String::as_str),
+            off_item
+                .effective_cvars
+                .get("r_expDirLightgrid")
+                .map(String::as_str),
             Some("1")
         );
         assert_eq!(
-            off_item.effective_cvars.get("cg_draw2D").map(String::as_str),
+            off_item
+                .effective_cvars
+                .get("cg_draw2D")
+                .map(String::as_str),
             Some("0")
         );
     }

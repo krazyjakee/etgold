@@ -810,7 +810,8 @@ pub fn net_frame_system(
     frame.local_client_num = session.cgame.state.local_client_num;
     // `CG_DrawDisconnect` skips intermission: the server stops running `Pmove`, so
     // `ps.commandTime` freezes and the usercmd-ack check would always trip.
-    frame.interrupted = !super::cgame_in_intermission(&session.cgame) && net.connection_interrupted(cg_time);
+    frame.interrupted =
+        !super::cgame_in_intermission(&session.cgame) && net.connection_interrupted(cg_time);
     frame.output = out;
 }
 

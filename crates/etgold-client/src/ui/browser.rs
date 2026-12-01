@@ -13,7 +13,9 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui};
 use etgold_cvar::{InfoString, strip_colors};
-use etgold_net::{ConnectionState, EtGoldServerMode, NetClient, SemVer, ServerSource, StatusPlayer};
+use etgold_net::{
+    ConnectionState, EtGoldServerMode, NetClient, SemVer, ServerSource, StatusPlayer,
+};
 
 use crate::bridge::ClientGameSession;
 use crate::bridge::master::BrowserPingRequest;

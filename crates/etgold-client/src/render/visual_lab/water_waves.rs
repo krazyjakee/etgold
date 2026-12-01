@@ -630,8 +630,7 @@ pub fn update_water_waves_system(
         return;
     }
     *was_active = active;
-    let raw_t =
-        crate::render::PresentationClock::resolve_elapsed_secs_f64(clock.as_deref(), &time);
+    let raw_t = crate::render::PresentationClock::resolve_elapsed_secs_f64(clock.as_deref(), &time);
     let t = if raw_t.is_finite() { raw_t } else { 0.0 };
 
     eyes.clear();

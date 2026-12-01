@@ -74,9 +74,7 @@ impl From<SceneTimeMode> for PresentationClockMode {
         match mode {
             SceneTimeMode::Live => Self::Live,
             SceneTimeMode::Frozen { ms } => Self::Frozen { ms },
-            SceneTimeMode::FixedStep { start_ms, step_ms } => {
-                Self::FixedStep { start_ms, step_ms }
-            }
+            SceneTimeMode::FixedStep { start_ms, step_ms } => Self::FixedStep { start_ms, step_ms },
         }
     }
 }
