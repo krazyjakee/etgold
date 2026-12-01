@@ -885,6 +885,9 @@ pub struct EffectLibrary {
     pub smoke_column_soft_depth: Handle<EffectAsset>,
     pub smoker: Handle<EffectAsset>,
     pub smoker_soft_depth: Handle<EffectAsset>,
+    /// `CG_PyroSmokeTrail` marker / spotter plumes and smoke trails ([`crate::vfx::pyro_smoke`]).
+    pub pyro_smoke: Handle<EffectAsset>,
+    pub pyro_smoke_soft_depth: Handle<EffectAsset>,
     pub rocket_trail: Handle<EffectAsset>,
     pub fire: Handle<EffectAsset>,
     pub fire_soft_depth: Handle<EffectAsset>,
@@ -924,6 +927,10 @@ impl EffectLibrary {
             smoke_column_soft_depth: add_soft(effects, &SMOKE_COLUMN),
             smoker: add(effects, &SMOKER),
             smoker_soft_depth: add_soft(effects, &SMOKER),
+            pyro_smoke: effects.add(crate::vfx::pyro_smoke::build_pyro_smoke_effect(None)),
+            pyro_smoke_soft_depth: effects.add(crate::vfx::pyro_smoke::build_pyro_smoke_effect(
+                Some(SoftDepthParams::FIRE),
+            )),
             rocket_trail: add(effects, &ROCKET_TRAIL),
             fire: add(effects, &FIRE),
             fire_soft_depth: add_soft(effects, &FIRE),

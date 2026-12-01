@@ -38,6 +38,7 @@ use glam::Vec3;
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
 use crate::bridge::viewmodels::{player_ammo_value, player_ammo_value_for};
+use crate::input::{InputKey, KeyBindTable};
 use crate::render::MapVfsResource;
 use crate::ui::hud::{HudAnchor, HudVitalsGroup, spawn_quake_text};
 use crate::ui::hud_layout::{HudComponentTag, HudLayout};
@@ -745,6 +746,53 @@ pub struct HudExtrasState {
     pub hint_text: String,
     /// `clipbar` fill fraction.
     pub clip_fraction: Option<f32>,
+    /// Field Ops looking through binoculars: the "fire for effect" prompt.
+    pub artillery_hint: Option<ArtilleryHint>,
+}
+
+/// On-screen prompt while a Field Ops looks through binoculars (ETGold addition): whether
+/// pressing fire now calls an artillery strike on the crosshair, or how far the charge is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArtilleryHint {
+    /// Enough charge: `+attack` fires for effect.
+    Ready,
+    /// Still recharging (whole percent of the artillery cost).
+    Charging(u8),
+}
+
+/// [`ArtilleryHint`] for a player whose charge bar is `bar` (`None` unless a Field Ops has the
+/// binoculars up).
+#[must_use]
+pub fn artillery_hint(class: CgClass, e_flags: i32, bar: ChargeBar) -> Option<ArtilleryHint> {
+    let zooming = e_flags as u32 & EntityFlags::ZOOMING.bits() != 0;
+    if class != CgClass::FieldOps || !zooming {
+        return None;
+    }
+    if bar.ready {
+        return Some(ArtilleryHint::Ready);
+    }
+    let pct = if bar.needle > 0.0 {
+        (bar.fraction / bar.needle * 100.0).clamp(0.0, 99.0)
+    } else {
+        bar.fraction.clamp(0.0, 0.99) * 100.0
+    };
+    Some(ArtilleryHint::Charging(pct.floor() as u8))
+}
+
+/// Text of `hint` with the key bound to `+attack` (Quake colour codes).
+#[must_use]
+pub fn artillery_hint_text(hint: ArtilleryHint, binds: Option<&KeyBindTable>) -> String {
+    match hint {
+        ArtilleryHint::Ready => {
+            let key = binds
+                .and_then(|b| b.key_for_command("+attack"))
+                .map_or("FIRE", InputKey::to_quake_name);
+            format!("^3FIRE FOR EFFECT\n^7Press ^3{key}^7 to call artillery on your aim")
+        }
+        ArtilleryHint::Charging(pct) => {
+            format!("^1ARTILLERY NOT READY\n^7Fire support recharging: {pct}%")
+        }
+    }
 }
 
 impl HudExtrasState {
@@ -758,6 +806,7 @@ impl HudExtrasState {
         self.charge_text.clear();
         self.hint_text.clear();
         self.clip_fraction = None;
+        self.artillery_hint = None;
     }
 
     fn copy_from(&mut self, src: &Self) {
@@ -770,6 +819,7 @@ impl HudExtrasState {
         self.charge_text.clone_from(&src.charge_text);
         self.hint_text.clone_from(&src.hint_text);
         self.clip_fraction = src.clip_fraction;
+        self.artillery_hint = src.artillery_hint;
     }
 }
 
@@ -997,6 +1047,7 @@ pub(crate) fn update_hud_extras_state_system(
         // Quantize continuous charge fraction to 0.5% steps (sub-pixel on the 72 px bar) so
         // `HudExtrasState` doesn't fire `Changed` on every single frame during 30-45 s recharges.
         next.charge.fraction = (next.charge.fraction * 200.0).round() / 200.0;
+        next.artillery_hint = artillery_hint(info_class, pred.e_flags, next.charge);
         if gs.match_info.gametype != GT_WOLF_LMS {
             let cols = skill_columns(info_class, ps.weapon, ps.e_flags);
             next.skills = Some(cols.map(|skill| SkillColumn {
@@ -1065,16 +1116,19 @@ pub enum ExtraText {
     Breath,
     /// `weaponchargetext`.
     WeaponCharge,
+    /// `artilleryhint` (ETGold): Field Ops binocular "fire for effect" prompt.
+    ArtilleryHint,
 }
 
 impl ExtraText {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Banner,
         Self::Rank,
         Self::CursorHint,
         Self::Sprint,
         Self::Breath,
         Self::WeaponCharge,
+        Self::ArtilleryHint,
     ];
 
     /// HUD component name.
@@ -1087,6 +1141,7 @@ impl ExtraText {
             Self::Sprint => "sprinttext",
             Self::Breath => "breathtext",
             Self::WeaponCharge => "weaponchargetext",
+            Self::ArtilleryHint => "artilleryhint",
         }
     }
 
@@ -1099,13 +1154,15 @@ impl ExtraText {
             Self::CursorHint => VRect::new(344.0, 294.0, 57.0, 14.0),
             Self::Sprint | Self::Breath => VRect::new(20.0, 384.0, 57.0, 14.0),
             Self::WeaponCharge => VRect::new(624.0, 384.0, 57.0, 14.0),
+            // Below the binocular lenses, above the weapon / ammo row.
+            Self::ArtilleryHint => VRect::new(170.0, 352.0, 300.0, 30.0),
         }
     }
 
     const fn textscale(self) -> f32 {
         match self {
             Self::Banner => 0.23,
-            Self::CursorHint => 0.25,
+            Self::CursorHint | Self::ArtilleryHint => 0.25,
             _ => 0.19,
         }
     }
@@ -1463,6 +1520,7 @@ fn update_extra_texts_system(
     state: Res<HudExtrasState>,
     layout: Res<HudLayout>,
     cvars: Res<CvarStore>,
+    binds: Option<Res<KeyBindTable>>,
     mut banner: ResMut<BannerPrint>,
     mut texts: Query<(Entity, &ExtraText, &mut ExtraTextCache, &mut Node)>,
     children_q: Query<&Children>,
@@ -1470,9 +1528,14 @@ fn update_extra_texts_system(
     if screen.is_some_and(|s| *s.get() != UiScreen::InGame) {
         return;
     }
-    if banner.start_ms.is_none() && !state.is_changed() && !layout.is_changed() {
+    let binds_changed = binds.as_ref().is_some_and(Res::is_changed);
+    if banner.start_ms.is_none() && !state.is_changed() && !layout.is_changed() && !binds_changed {
         return;
     }
+    let artillery_text = state
+        .artillery_hint
+        .map(|h| artillery_hint_text(h, binds.as_deref()))
+        .unwrap_or_default();
     let now = time.elapsed_secs_f64() * 1000.0;
     let banner_ms = f64::from(cvars.0.get_i32("cg_bannerTime").unwrap_or(10_000));
     let banner_alpha = banner
@@ -1493,6 +1556,7 @@ fn update_extra_texts_system(
             ExtraText::Sprint => (state.sprint_text.as_str(), 1.0),
             ExtraText::Breath => (state.breath_text.as_str(), 1.0),
             ExtraText::WeaponCharge => (state.charge_text.as_str(), 1.0),
+            ExtraText::ArtilleryHint => (artillery_text.as_str(), 1.0),
         };
         let shown = !text.is_empty() && layout.draws(kind.component());
         let d = display(shown);
@@ -1622,6 +1686,34 @@ mod tests {
         assert!(!charge_bar(&i).ready);
         i.now_ms = i.class_weapon_time + 40_000;
         assert!(charge_bar(&i).ready);
+    }
+
+    #[test]
+    fn artillery_hint_only_for_field_ops_with_binoculars_up() {
+        let zoom = EntityFlags::ZOOMING.bits() as i32;
+        let ready = ChargeBar {
+            fraction: 1.0,
+            needle: 1.0,
+            ready: true,
+        };
+        let half = ChargeBar {
+            fraction: 0.25,
+            needle: 0.5,
+            ready: false,
+        };
+        assert_eq!(artillery_hint(CgClass::FieldOps, 0, ready), None);
+        assert_eq!(artillery_hint(CgClass::CovertOps, zoom, ready), None);
+        assert_eq!(
+            artillery_hint(CgClass::FieldOps, zoom, ready),
+            Some(ArtilleryHint::Ready)
+        );
+        assert_eq!(
+            artillery_hint(CgClass::FieldOps, zoom, half),
+            Some(ArtilleryHint::Charging(50))
+        );
+        let text = artillery_hint_text(ArtilleryHint::Ready, None);
+        assert!(text.contains("FIRE FOR EFFECT") && text.contains("FIRE"));
+        assert!(artillery_hint_text(ArtilleryHint::Charging(50), None).contains("50%"));
     }
 
     #[test]

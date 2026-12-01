@@ -6,6 +6,7 @@
 //! coordinates (`glam::Vec3`) can convert them with [`et_pos_to_bevy`] and
 //! [`et_dir_to_bevy`].
 
+pub mod arty_flight;
 pub mod decals;
 pub mod effects;
 pub mod entity_fx;
@@ -15,6 +16,7 @@ pub mod lights;
 pub mod mark_fragments;
 pub mod particle_lighting;
 pub mod particles;
+pub mod pyro_smoke;
 pub mod routing;
 pub mod smoke;
 pub mod soft_particles;
@@ -366,6 +368,7 @@ impl Plugin for EtVfxPlugin {
             .init_resource::<GoreSettings>()
             .init_resource::<WeatherConfig>()
             .init_resource::<SkyCeilingMap>()
+            .init_resource::<arty_flight::ArtyFlights>()
             .init_resource::<MapFogSettings>()
             .init_resource::<weather::AtmosphereState>()
             .add_message::<SpawnVfxEvent>()
@@ -393,6 +396,8 @@ impl Plugin for EtVfxPlugin {
                         .before(particles::handle_spawn_vfx_events),
                     particles::handle_spawn_vfx_events,
                     entity_fx::sync_entity_fx_system.before(lights::handle_combat_light_events),
+                    arty_flight::update_arty_flights_system
+                        .before(entity_fx::sync_entity_fx_system),
                     particles::tick_tracers,
                     particles::tick_ephemeral_vfx,
                     fragments::tick_fragment_fade_system.after(particles::tick_ephemeral_vfx),
