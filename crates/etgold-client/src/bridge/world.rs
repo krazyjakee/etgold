@@ -1951,6 +1951,20 @@ pub struct LiveWorld {
     airstrike_flyouts: Vec<AirstrikeFlyout>,
 }
 
+impl LiveWorld {
+    /// Despawns every live player character so the next sync rebuilds it (seasonal hats
+    /// switching on or off, #22).
+    pub fn despawn_characters(&mut self, commands: &mut Commands) {
+        self.spawned.retain(|_, (entity, visual)| {
+            let character = matches!(visual, LiveVisual::Character { .. });
+            if character {
+                commands.entity(*entity).try_despawn();
+            }
+            !character
+        });
+    }
+}
+
 /// Last drawn pose of an airstrike plane (`ET_AIRSTRIKE_PLANE`, `TR_LINEAR`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct AirstrikeFlight {
