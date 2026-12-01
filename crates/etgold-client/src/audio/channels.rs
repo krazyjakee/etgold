@@ -286,6 +286,27 @@ pub fn et_distance_attenuation(range: f32) -> DistanceAttenuation {
     }
 }
 
+/// Lowpass cutoff (Hz) applied to a source directly behind the listener: a cheap stand-in for
+/// head shadow / pinna filtering so front and back are distinguishable on stereo output.
+pub const REAR_SHADOW_CUTOFF_HZ: f32 = 5_500.0;
+
+/// Cutoff meaning "no muffling" for [`SpatialBasicNode::muffle_cutoff_hz`].
+pub const NO_MUFFLE_CUTOFF_HZ: f32 = 20_480.0;
+
+/// Head-shadow lowpass cutoff for a listener-local emitter offset (Bevy camera space, `-Z`
+/// forward). Sources in front of or beside the listener are untouched; the cutoff slides
+/// (log-frequency) toward [`REAR_SHADOW_CUTOFF_HZ`] as the source moves directly behind.
+#[must_use]
+pub fn rear_shadow_cutoff_hz(offset: [f32; 3]) -> f32 {
+    let [x, y, z] = offset;
+    let len = (x * x + y * y + z * z).sqrt();
+    if !len.is_finite() || len < 1e-3 {
+        return NO_MUFFLE_CUTOFF_HZ;
+    }
+    let behind = (z / len).clamp(0.0, 1.0);
+    NO_MUFFLE_CUTOFF_HZ * (REAR_SHADOW_CUTOFF_HZ / NO_MUFFLE_CUTOFF_HZ).powf(behind)
+}
+
 /// Spatial node using ET attenuation and full stereo separation (`S_SpatializeOrigin`).
 #[must_use]
 pub fn et_spatial_node(range: f32, volume: f32) -> SpatialBasicNode {
@@ -327,6 +348,23 @@ mod tests {
 
     fn db(x: f32) -> f32 {
         20.0 * x.max(1e-9).log10()
+    }
+
+    #[test]
+    fn rear_shadow_only_muffles_sources_behind() {
+        let front = rear_shadow_cutoff_hz([0.0, 0.0, -100.0]);
+        let side = rear_shadow_cutoff_hz([100.0, 0.0, 0.0]);
+        let back = rear_shadow_cutoff_hz([0.0, 0.0, 100.0]);
+        let back_diag = rear_shadow_cutoff_hz([100.0, 0.0, 100.0]);
+        assert!((front - NO_MUFFLE_CUTOFF_HZ).abs() < 1.0);
+        assert!((side - NO_MUFFLE_CUTOFF_HZ).abs() < 1.0);
+        assert!((back - REAR_SHADOW_CUTOFF_HZ).abs() < 1.0);
+        assert!(back_diag < NO_MUFFLE_CUTOFF_HZ && back_diag > REAR_SHADOW_CUTOFF_HZ);
+        assert_eq!(rear_shadow_cutoff_hz([0.0; 3]), NO_MUFFLE_CUTOFF_HZ);
+        assert_eq!(
+            rear_shadow_cutoff_hz([f32::NAN, 0.0, 1.0]),
+            NO_MUFFLE_CUTOFF_HZ
+        );
     }
 
     #[test]

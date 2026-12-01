@@ -25,6 +25,7 @@ etgold-physics.workspace = true
 etgold-shader.workspace = true
 etgold-update.workspace = true
 etgold-vfs.workspace = true
+firewheel.workspace = true
 glam.workspace = true
 image.workspace = true
 serde.workspace = true

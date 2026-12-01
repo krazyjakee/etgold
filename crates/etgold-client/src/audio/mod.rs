@@ -13,6 +13,7 @@ pub mod cache;
 pub mod channels;
 pub mod music;
 pub mod playback;
+pub mod reverb;
 pub mod runtime;
 pub mod scripts;
 pub mod settings;
@@ -23,7 +24,9 @@ pub mod voice;
 use bevy::prelude::*;
 use bevy_seedling::SeedlingCorePlugin;
 use bevy_seedling::context::AudioContextConfig;
-use bevy_seedling::prelude::{DefaultSpatialScale, FirewheelConfig, RegisterNode, SeedlingPlugins};
+use bevy_seedling::prelude::{
+    DefaultSpatialScale, FirewheelConfig, RegisterNode, SeedlingPlugins, SeedlingSystems,
+};
 
 use crate::cmd::CmdSystems;
 
@@ -78,10 +81,11 @@ impl Plugin for EtAudioPlugin {
         // Size Firewheel's node graph and immediate event buffer for busy 32-player matches and
         // map speaker transitions so rapid voice spawns never overflow the audio thread queue.
         app.register_node::<buses::UnderwaterLowpassNode>();
+        app.register_node::<firewheel::nodes::freeverb::FreeverbNode>();
         app.insert_resource(AudioContextConfig(FirewheelConfig {
             channel_capacity: 256,
-            initial_node_capacity: 256,
-            initial_edge_capacity: 512,
+            initial_node_capacity: 384,
+            initial_edge_capacity: 1024,
             immediate_event_capacity: 2048,
             ..Default::default()
         }))
@@ -101,6 +105,8 @@ impl Plugin for EtAudioPlugin {
         .init_resource::<PendingUiAudio>()
         .init_resource::<AnnouncerState>()
         .init_resource::<AudioRng>()
+        .init_resource::<reverb::EnclosureCache>()
+        .init_resource::<reverb::ReverbState>()
         .add_message::<PlaySoundEvent>()
         .add_message::<ClearLoopingSoundsEvent>()
         .add_message::<MusicCommand>()
@@ -149,6 +155,16 @@ impl Plugin for EtAudioPlugin {
                     .chain(),
             )
                 .chain(),
+        )
+        .add_systems(
+            Last,
+            // After pool assignment, before seedling diffs node params to the audio thread.
+            (
+                playback::update_rear_head_shadow,
+                reverb::update_environmental_reverb,
+            )
+                .after(SeedlingSystems::Pool)
+                .before(SeedlingSystems::Queue),
         )
         .add_systems(
             PostUpdate,

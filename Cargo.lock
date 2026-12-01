@@ -2998,6 +2998,7 @@ dependencies = [
  "etgold-shader",
  "etgold-update",
  "etgold-vfs",
+ "firewheel",
  "glam 0.33.12",
  "image",
  "serde",
