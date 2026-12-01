@@ -27,7 +27,7 @@ use etgold_physics::contents::{
     SURF_METAL, SURF_NOIMPACT, SURF_NOMARKS, SURF_SKY, SURF_SNOW, SURF_WOOD,
 };
 
-use crate::render::coords::et_angles_to_bevy_quat;
+use crate::render::coords::{bevy_to_et_pos, et_angles_to_bevy_quat};
 use crate::render::splash::WaterSplashEvent;
 use crate::render::weapons::{
     EF_AAGUN_ACTIVE, EF_MG42_ACTIVE, EF_MOUNTEDTANK, EF_ZOOMING, EjectBrassFunc, MuzzleAnchors,
@@ -411,8 +411,10 @@ pub fn eject_brass(shot: &BrassShot, mut rand: impl FnMut() -> f32) -> EjectedBr
         EjectBrassFunc::MachineGun
             if shot.e_flags & (EF_MG42_ACTIVE | EF_AAGUN_ACTIVE | EF_MOUNTEDTANK) != 0 =>
         {
-            // Belt-fed rounds out of the mounted gun's breech.
-            let offset = if shot.e_flags & EF_MOUNTEDTANK != 0 {
+            // Belt-fed rounds out of the mounted gun's breech: the first-person tank MG's
+            // `tag_brass`, else `origin` (the tank-top gun for tank gunners) plus the offset.
+            let tank = shot.e_flags & EF_MOUNTEDTANK != 0;
+            let offset = if tank {
                 glam::Vec3::new(-11.0, -4.0, -1.0)
             } else {
                 glam::Vec3::new(25.0, -4.0, 28.0)
@@ -422,7 +424,15 @@ pub fn eject_brass(shot: &BrassShot, mut rand: impl FnMut() -> f32) -> EjectedBr
                 -150.0 + 40.0 * crandom(),
                 100.0 + 50.0 * crandom(),
             );
-            (shot.origin + along(offset), vel, BrassModel::MachineGun)
+            let pos = match shot.first_person {
+                Some(point)
+                    if tank && shot.e_flags & (EF_MG42_ACTIVE | EF_AAGUN_ACTIVE) == 0 =>
+                {
+                    point
+                }
+                _ => shot.origin + along(offset),
+            };
+            (pos, vel, BrassModel::MachineGun)
         }
         EjectBrassFunc::MachineGun => {
             let kind = etgold_physics::weapon_entry(shot.weapon).kind;
@@ -587,6 +597,11 @@ fn brass_shot_for_hand(
             base_e_flags | ent_e_flags
         } else {
             base_e_flags | ent_e_flags | EF_MG42_ACTIVE
+        };
+        // `CG_MachineGunEjectBrass`: tank gunners eject from `tank->mountedMG42.origin`.
+        let origin = match ctx.anchors.and_then(|a| a.mounted_guns.get(&entity_num)) {
+            Some(gun) if e_flags & EF_MOUNTEDTANK != 0 => bevy_to_et_pos(*gun),
+            _ => origin,
         };
         let axis = etgold_models::angles_to_axis(angles);
         return Some(BrassShot {
@@ -1846,7 +1861,8 @@ mod tests {
         );
 
         // #399: 1P mounted tank MG passes real `EF_MOUNTEDTANK` flags so `eject_brass` hits the
-        // mounted belt-fed `BrassModel::MachineGun` branch in first person.
+        // mounted belt-fed `BrassModel::MachineGun` branch in first person, leaving the gun's
+        // `tag_brass` (`cg_weapons.c:226-235`).
         let tank_anchors = MuzzleAnchors {
             first_person_brass: Some(FirstPersonBrass {
                 client: 1,
@@ -1874,8 +1890,8 @@ mod tests {
         let mut tank_ctx = c;
         tank_ctx.anchors = Some(&tank_anchors);
         let tank_routed = route_cgame_vfx(&tank_out, &tank_ctx, &mut 1);
-        let expected_tank_breech =
-            et_pos_to_bevy(shared_origin + glam::Vec3::new(-11.0, -4.0, -1.0));
+        // `isSelfFirstPerson`: the viewmodel's `tag_brass` point, not `origin` + breech offset.
+        let expected_tank_breech = et_pos_to_bevy(glam::Vec3::new(99.0, 99.0, 99.0));
         let tank_casing = tank_routed
             .vfx
             .iter()

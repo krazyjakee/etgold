@@ -54,8 +54,8 @@ use crate::render::visual_lab::camera::{
 };
 use crate::render::visual_lab::{CachedEffectiveVisualLab, VisualLabConfig};
 use crate::render::weapons::{
-    EF_MOUNTEDTANK, EF_NODRAW, MUZZLE_FLASH_TIME_MS, MuzzleAnchor, WeaponAssetCache,
-    entity_fired_this_frame,
+    EF_AAGUN_ACTIVE, EF_MG42_ACTIVE, EF_MOUNTEDTANK, EF_NODRAW, MUZZLE_FLASH_TIME_MS,
+    MountedGunAnchor, MuzzleAnchor, WeaponAssetCache, entity_fired_this_frame,
 };
 use crate::render::{
     CharacterAnimState, CharacterCache, DEFAULT_CAMERA_NEAR, FreeCamController, InlineBrushModel,
@@ -1902,6 +1902,8 @@ pub struct LiveSyncScratch {
     lights: Vec<FrameLight>,
     /// Rifle grenade entity numbers seen this frame (prunes [`LiveWorld::rifle_grenade_dirs`]).
     seen_riflenades: HashSet<i32>,
+    /// Tank-top MG nests resolved this frame.
+    tank_bits: Vec<TankBitsFrame>,
 }
 
 /// Spawned live entities and cached render assets.
@@ -1940,6 +1942,8 @@ pub struct LiveWorld {
     /// Mounted 3D `mg42muzzleflash` + [`MuzzleAnchor`] child nodes for `ET_MG42_BARREL`,
     /// `ET_AAGUN`, and third-person `EF_MOUNTEDTANK` gunners (#399).
     mounted_flashes: HashMap<i32, MountedFlashState>,
+    /// Tank-top MG nest models (`CG_Mover_PostProcess`) by mounted-gun `script_mover` number.
+    tank_bits: HashMap<i32, TankBitsNodes>,
     /// Airstrike planes drawn this frame, by entity number.
     airstrike_planes: HashMap<i32, AirstrikeFlight>,
     /// Airstrike planes the server freed, still flying out client-side.
@@ -2017,6 +2021,31 @@ fn airstrike_flyout_pose(f: &AirstrikeFlight, t: f32) -> Option<(glam::Vec3, gla
     Some((origin, angles, alpha))
 }
 
+/// Spawned `mg42nestbase` / `mg42nest` / gun model roots of one tank's mounted MG.
+#[derive(Debug, Clone, Copy)]
+struct TankBitsNodes {
+    base: Entity,
+    upper: Entity,
+    gun: Entity,
+    browning: bool,
+    /// Nest and gun hidden for the first-person gunner (the viewmodel replaces them).
+    top_hidden: bool,
+    /// Gunner recorded on the gun's [`MountedGunAnchor`].
+    gunner: Option<i32>,
+}
+
+/// One mounted-gun `script_mover`'s tank-top MG nest this frame (`CG_Mover_PostProcess`).
+#[derive(Debug, Clone, Copy)]
+struct TankBitsFrame {
+    mover: i32,
+    tank: i32,
+    gunner: Option<i32>,
+    browning: bool,
+    poses: TankBitsPoses,
+    /// Gun-model `tag_flash` (`mountedMG42Flash` relative to `mountedMG42`).
+    flash_tag: (glam::Vec3, glam::Mat3),
+}
+
 /// Stock 3D muzzle flash model for mounted MG42 / AA / tank MGs (`cgs.media.mg42muzzleflash`).
 const MG42_MUZZLE_FLASH_MODEL: &str = "models/weapons2/machinegun/mg42_flash.md3";
 
@@ -2027,7 +2056,7 @@ struct MountedFlashState {
     node: Entity,
     anchor_entity: i32,
     visible: bool,
-    scale: f32,
+    local: Transform,
     fired_ms: Option<i32>,
 }
 
@@ -2067,6 +2096,49 @@ pub fn mounted_barrel_render_angles(
     }
 }
 
+/// Render origin of a stationary MG42 / AA gunner (`CG_Player`, `cg_players.c:2860-2894`): the
+/// body is clamped `36` (`40` on the AA gun) units behind the gun they man along their view
+/// `angles_deg`, keeping their height, so it stays glued behind the barrel between the server's
+/// `clamp_playerbehindgun` updates. Other players (and tank gunners) keep `origin`.
+#[must_use]
+pub fn mounted_gunner_origin(
+    entity_num: i32,
+    e_flags: i32,
+    origin: glam::Vec3,
+    angles_deg: glam::Vec3,
+    entities: &[InterpolatedEntity],
+) -> glam::Vec3 {
+    if e_flags & EF_MOUNTEDTANK != 0 || e_flags & (EF_MG42_ACTIVE | EF_AAGUN_ACTIVE) == 0 {
+        return origin;
+    }
+    let Some(gun) = entities.iter().find(|g| {
+        matches!(g.e_type, ET_MG42_BARREL | ET_AAGUN) && g.state.other_entity_num == entity_num
+    }) else {
+        return origin;
+    };
+    let back = if e_flags & EF_AAGUN_ACTIVE != 0 {
+        -40.0
+    } else {
+        -36.0
+    };
+    let mut clamped = gun.origin + angles_to_axis(angles_deg).x_axis * back;
+    clamped.z = origin.z;
+    if clamped.is_finite() { clamped } else { origin }
+}
+
+/// `BG_AdjustAAGunMuzzleForBarrel` (`bg_misc.c:4189`) as a local Z-up offset (`+X` forward,
+/// `+Y` left): the AA gun fires its four barrels in turn, and `modelindex2` has already advanced
+/// past the barrel that just fired (`(modelindex2 + 3) % 4`).
+#[must_use]
+pub fn aa_gun_barrel_offset(barrel: i32) -> glam::Vec3 {
+    match barrel.rem_euclid(4) {
+        0 => glam::Vec3::new(64.0, -20.0, 40.0),
+        1 => glam::Vec3::new(64.0, -20.0, 20.0),
+        2 => glam::Vec3::new(64.0, 20.0, 40.0),
+        _ => glam::Vec3::new(64.0, 20.0, 20.0),
+    }
+}
+
 /// Resolves whether a live entity carries a mounted 3D `mg42muzzleflash` + [`MuzzleAnchor`]
 /// (`CG_AddPlayerWeapon`, `cg_weapons.c:1380-1460`, #399).
 #[must_use]
@@ -2075,6 +2147,7 @@ pub fn mounted_flash_spec(
     e_type: i32,
     e_flags: i32,
     other_entity_num: i32,
+    modelindex2: i32,
     ps_client_num: i32,
     third_person: bool,
 ) -> Option<MountedFlashSpec> {
@@ -2103,7 +2176,7 @@ pub fn mounted_flash_spec(
         return Some(MountedFlashSpec {
             anchor_entity,
             shooter_entity: anchor_entity,
-            local_pos_et: glam::Vec3::new(64.0, 0.0, 30.0),
+            local_pos_et: aa_gun_barrel_offset((modelindex2 + 3).rem_euclid(4)),
             scale: 0.9,
         });
     }
@@ -2115,7 +2188,7 @@ pub fn mounted_flash_spec(
             anchor_entity: entity_num,
             shooter_entity: entity_num,
             local_pos_et: glam::Vec3::new(48.0, -8.0, 40.0),
-            scale: 0.85,
+            scale: MOUNTED_TANK_FLASH_SCALE_3P,
         });
     }
     None
@@ -3415,10 +3488,156 @@ const MOUNTED_MG42_NEST_FALLBACK_ORIGIN: glam::Vec3 =
 const MOUNTED_MG42_PLAYERPO_FALLBACK_ORIGIN: glam::Vec3 =
     glam::Vec3::new(3.265625, -1.359375, 2.96875);
 
-/// Evaluates `tank->mountedMG42Player.origin` (`CG_AttachBitsToTank`, `cg_ents.c:3341-3386`):
-/// chains `tank`'s `tag_player` -> `mg42nestbase.md3` (`tag_mg42nest`) -> rotated `mg42nest.md3`
-/// (`tag_playerpo`) so mounted gunners sit in the cupola ~31 units above `tag_player` instead of
-/// inside the tank hull.
+/// Stock W:ET tank-top MG42 gun (`cgs.media.hMountedMG42`), riding the nest's `"tag_mg42"`.
+const MOUNTED_MG42_GUN_MODEL: &str = "models/mapobjects/tanks_sd/mg42.md3";
+/// Stock W:ET tank-top Browning (`cgs.media.hMountedBrowning`, tanks spawned with `gun browning`).
+const MOUNTED_BROWNING_GUN_MODEL: &str = "models/multiplayer/browning/thirdperson.md3";
+/// `mg42nest.md3` `"tag_mg42"` origin, used when the model is unavailable in the VFS.
+const MOUNTED_MG42_GUN_TAG_FALLBACK_ORIGIN: glam::Vec3 =
+    glam::Vec3::new(35.421_875, -3.1875, 21.656_25);
+/// `tanks_sd/mg42.md3` `"tag_flash"` origin, used when the model is unavailable in the VFS.
+const MOUNTED_MG42_FLASH_TAG_FALLBACK_ORIGIN: glam::Vec3 = glam::Vec3::new(26.406_25, 0.0, 0.0);
+/// `browning/thirdperson.md3` `"tag_flash"` origin, used when the model is unavailable.
+const MOUNTED_BROWNING_FLASH_TAG_FALLBACK_ORIGIN: glam::Vec3 =
+    glam::Vec3::new(38.421_875, -0.265_625, -2.515_625);
+/// `CG_Scale(&flash, 0.85)`: third-person tank MG muzzle flash scale (`cg_weapons.c:1398`).
+const MOUNTED_TANK_FLASH_SCALE_3P: f32 = 0.85;
+
+/// Model-space tags chaining a tank's mounted MG nest (`CG_AttachBitsToTank`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TankBitsTags {
+    /// `mg42nestbase.md3` `"tag_mg42nest"`.
+    pub nest: (glam::Vec3, glam::Mat3),
+    /// `mg42nest.md3` `"tag_mg42"`.
+    pub gun: (glam::Vec3, glam::Mat3),
+    /// `mg42nest.md3` `"tag_playerpo"`.
+    pub player: (glam::Vec3, glam::Mat3),
+    /// Gun model `"tag_flash"`.
+    pub flash: (glam::Vec3, glam::Mat3),
+}
+
+impl TankBitsTags {
+    /// Stock W:ET tag values (no VFS access).
+    #[must_use]
+    pub const fn fallback(browning: bool) -> Self {
+        Self {
+            nest: (MOUNTED_MG42_NEST_FALLBACK_ORIGIN, glam::Mat3::IDENTITY),
+            gun: (MOUNTED_MG42_GUN_TAG_FALLBACK_ORIGIN, glam::Mat3::IDENTITY),
+            player: (MOUNTED_MG42_PLAYERPO_FALLBACK_ORIGIN, glam::Mat3::IDENTITY),
+            flash: (
+                if browning {
+                    MOUNTED_BROWNING_FLASH_TAG_FALLBACK_ORIGIN
+                } else {
+                    MOUNTED_MG42_FLASH_TAG_FALLBACK_ORIGIN
+                },
+                glam::Mat3::IDENTITY,
+            ),
+        }
+    }
+
+    /// Loads the nest / gun tags from the VFS, keeping [`Self::fallback`] for missing ones.
+    fn load(vfs: Option<&etgold_vfs::Vfs>, assets: &mut LiveAssets, browning: bool) -> Self {
+        let mut tags = Self::fallback(browning);
+        let Some(vfs) = vfs else {
+            return tags;
+        };
+        let frame = (0, 0, 0.0);
+        if let Some(t) = assets.tag_pose(vfs, MOUNTED_MG42_BASE_MODEL, frame, "tag_mg42nest") {
+            tags.nest = t;
+        }
+        if let Some(t) = assets.tag_pose(vfs, MOUNTED_MG42_NEST_MODEL, frame, "tag_mg42") {
+            tags.gun = t;
+        }
+        if let Some(t) = assets.tag_pose(vfs, MOUNTED_MG42_NEST_MODEL, frame, "tag_playerpo") {
+            tags.player = t;
+        }
+        if let Some(t) = assets.tag_pose(vfs, mounted_tank_gun_model(browning), frame, "tag_flash")
+        {
+            tags.flash = t;
+        }
+        tags
+    }
+}
+
+/// Third-person tank-top gun model (`hMountedBrowning` / `hMountedMG42`).
+#[must_use]
+pub const fn mounted_tank_gun_model(browning: bool) -> &'static str {
+    if browning {
+        MOUNTED_BROWNING_GUN_MODEL
+    } else {
+        MOUNTED_MG42_GUN_MODEL
+    }
+}
+
+/// World-space (ET Z-up) poses of a tank's mounted MG nest (`tank->mountedMG42*`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TankBitsPoses {
+    /// `mountedMG42Base` (`mg42nestbase.md3` on the tank's `tag_player`).
+    pub base: (glam::Vec3, glam::Mat3),
+    /// `mountedMG42Nest` (`mg42nest.md3`, yawed toward the gunner's aim).
+    pub upper: (glam::Vec3, glam::Mat3),
+    /// `mountedMG42` (the gun, pitched with the gunner's aim).
+    pub gun: (glam::Vec3, glam::Mat3),
+    /// `mountedMG42Player.origin`: where the gunner stands.
+    pub player: glam::Vec3,
+    /// `mountedMG42Flash`: the gun's `tag_flash`.
+    pub flash: (glam::Vec3, glam::Mat3),
+}
+
+/// `CG_AttachBitsToTank` (`cg_ents.c:3288-3400`): chains the tank's `tag_player` ->
+/// `mg42nestbase.md3` (`tag_mg42nest`) -> `mg42nest.md3` rotated by the gunner's yaw relative to
+/// the tank (`tag_mg42` / `tag_playerpo`) -> the gun pitched by the gunner's pitch (`tag_flash`).
+/// Unmanned nests (`manned = false`) face the tank's forward with a level gun.
+#[must_use]
+pub fn tank_bits_poses(
+    tank_pose: (glam::Vec3, glam::Vec3),
+    tag_player: (glam::Vec3, glam::Mat3),
+    player_angles: glam::Vec3,
+    manned: bool,
+    tags: &TankBitsTags,
+) -> TankBitsPoses {
+    let player_angles = if manned {
+        player_angles
+    } else {
+        glam::Vec3::ZERO
+    };
+    let tank_axis = angles_to_axis(tank_pose.1);
+    // 1. `CG_PositionEntityOnTag(mg42base, &ent, tagName, 0, NULL)`
+    let base = (
+        tank_pose.0 + tank_axis * tag_player.0,
+        tank_axis * tag_player.1,
+    );
+    // 2. `CG_PositionRotatedEntityOnTag(mg42upper, mg42base, "tag_mg42nest")`: player angles
+    // with no pitch, made relative to the tank when someone mans it.
+    let mut upper_angles = glam::Vec3::new(0.0, player_angles.y, player_angles.z);
+    if manned {
+        upper_angles.y -= tank_pose.1.y;
+        upper_angles.x -= tank_pose.1.x;
+    }
+    let upper = (
+        base.0 + base.1 * tags.nest.0,
+        base.1 * tags.nest.1 * angles_to_axis(upper_angles),
+    );
+    // 3. `CG_PositionRotatedEntityOnTag(mg42gun, mg42upper, "tag_mg42")`: pitch only.
+    let gun = (
+        upper.0 + upper.1 * tags.gun.0,
+        upper.1 * tags.gun.1 * angles_to_axis(glam::Vec3::new(player_angles.x, 0.0, 0.0)),
+    );
+    // 4. `CG_PositionEntityOnTag(player, mg42upper, "tag_playerpo", 0, NULL)`
+    let player = upper.0 + upper.1 * tags.player.0;
+    // 5. `CG_PositionEntityOnTag(flash, mg42gun, "tag_flash", 0, NULL)`
+    let flash = (gun.0 + gun.1 * tags.flash.0, gun.1 * tags.flash.1);
+    TankBitsPoses {
+        base,
+        upper,
+        gun,
+        player,
+        flash,
+    }
+}
+
+/// Evaluates `tank->mountedMG42Player.origin` (`CG_AttachBitsToTank`, `cg_ents.c:3341-3386`)
+/// so mounted gunners sit in the cupola ~31 units above `tag_player` instead of inside the hull.
 fn mounted_tank_player_origin(
     vfs: Option<&etgold_vfs::Vfs>,
     assets: &mut LiveAssets,
@@ -3426,24 +3645,9 @@ fn mounted_tank_player_origin(
     tag_player: (glam::Vec3, glam::Mat3),
     player_angles: glam::Vec3,
 ) -> glam::Vec3 {
-    let tank_axis = angles_to_axis(tank_pose.1);
-    // 1. `CG_PositionEntityOnTag(mg42base, &ent, tagName, 0, NULL)`
-    let base_origin = tank_pose.0 + tank_axis * tag_player.0;
-    let base_axis = tank_axis * tag_player.1;
-
-    // 2. `CG_PositionRotatedEntityOnTag(mg42upper, mg42base, "tag_mg42nest")`
-    let (nest_origin, nest_axis) = vfs
-        .and_then(|vfs| assets.tag_pose(vfs, MOUNTED_MG42_BASE_MODEL, (0, 0, 0.0), "tag_mg42nest"))
-        .unwrap_or((MOUNTED_MG42_NEST_FALLBACK_ORIGIN, glam::Mat3::IDENTITY));
-    let upper_angles = glam::Vec3::new(-tank_pose.1.x, player_angles.y - tank_pose.1.y, 0.0);
-    let upper_origin = base_origin + base_axis * nest_origin;
-    let upper_axis = base_axis * nest_axis * angles_to_axis(upper_angles);
-
-    // 3. `CG_PositionEntityOnTag(player, mg42upper, "tag_playerpo", 0, NULL)`
-    let (playerpo_origin, _) = vfs
-        .and_then(|vfs| assets.tag_pose(vfs, MOUNTED_MG42_NEST_MODEL, (0, 0, 0.0), "tag_playerpo"))
-        .unwrap_or((MOUNTED_MG42_PLAYERPO_FALLBACK_ORIGIN, glam::Mat3::IDENTITY));
-    upper_origin + upper_axis * playerpo_origin
+    // The player tag lives on the nest, so the gun model (and its `tag_flash`) is irrelevant.
+    let tags = TankBitsTags::load(vfs, assets, false);
+    tank_bits_poses(tank_pose, tag_player, player_angles, true, &tags).player
 }
 
 /// Evaluates `tag_name` on `target`'s render model / `.tag` file at its animated frame.
@@ -3614,14 +3818,36 @@ fn resolve_mounted_tank_tag_origin(
         .get(&client_num)
         .map(String::as_str)
         .filter(|n| !n.is_empty())?;
-    let mut anchor = resolve_tag_attachment(ctx, assets, out, parent, 0)?;
-    let mut tag = lookup_entity_tag_pose(ctx, assets, parent, tag_name);
+    let (anchor, tag_pose) = tank_tag_anchor(ctx, assets, out, parent, tag_name, client_num)?;
+    Some(mounted_tank_player_origin(
+        ctx.vfs,
+        assets,
+        anchor,
+        tag_pose,
+        player_angles,
+    ))
+}
+
+/// Render pose of `tank` and its `tag_name` (model space), falling back to an `EF_TAGCONNECT`
+/// child of `tank` carrying the tag (a turret/shell over a clip-only `script_mover`). `exclude`
+/// is skipped while searching children (the gunner riding the tag).
+fn tank_tag_anchor(
+    ctx: &TagAttachCtx<'_>,
+    assets: &mut LiveAssets,
+    out: &mut HashMap<i32, Option<(glam::Vec3, glam::Vec3)>>,
+    tank: i32,
+    tag_name: &str,
+    exclude: i32,
+) -> Option<((glam::Vec3, glam::Vec3), (glam::Vec3, glam::Mat3))> {
+    let cg_state = &ctx.session.cgame.state;
+    let mut anchor = resolve_tag_attachment(ctx, assets, out, tank, 0)?;
+    let mut tag = lookup_entity_tag_pose(ctx, assets, tank, tag_name);
     if tag.is_none() {
         for child in ctx.interp {
-            if child.number == client_num
-                || child.number == parent
+            if child.number == exclude
+                || child.number == tank
                 || child.e_flags & EF_TAGCONNECT == 0
-                || cg_state.tag_parents.get(&child.number).copied() != Some(parent)
+                || cg_state.tag_parents.get(&child.number).copied() != Some(tank)
             {
                 continue;
             }
@@ -3634,14 +3860,68 @@ fn resolve_mounted_tank_tag_origin(
             }
         }
     }
-    let tag_pose = tag?;
-    Some(mounted_tank_player_origin(
-        ctx.vfs,
-        assets,
-        anchor,
-        tag_pose,
-        player_angles,
-    ))
+    Some((anchor, tag?))
+}
+
+/// `CG_Mover_PostProcess` (`cg_ents.c:2026-2104`): resolves the tank-top MG nest of every
+/// mounted-gun `script_mover` (`density & 4`) on its `effect3Time` tank, aimed by the gunner
+/// riding that tank (the predicted local view for the local gunner).
+fn collect_tank_bits(
+    ctx: &TagAttachCtx<'_>,
+    assets: &mut LiveAssets,
+    out: &mut HashMap<i32, Option<(glam::Vec3, glam::Vec3)>>,
+    local: (i32, i32, glam::Vec3),
+    frames: &mut Vec<TankBitsFrame>,
+) {
+    frames.clear();
+    let (local_client, local_e_flags, local_angles) = local;
+    let tag_parents = &ctx.session.cgame.state.tag_parents;
+    for mover in ctx.interp {
+        if mover.e_type != ET_MOVER || mover.state.density & 4 == 0 {
+            continue;
+        }
+        let tank = mover.state.effect3_time;
+        // `tank->currentState.number == 0`: the tank was not received yet.
+        if tank <= 0 || !ctx.syncs.contains_key(&tank) {
+            continue;
+        }
+        let gunner = if local_e_flags & EF_MOUNTEDTANK != 0
+            && tag_parents.get(&local_client).copied() == Some(tank)
+        {
+            Some((local_client, local_angles))
+        } else {
+            ctx.interp
+                .iter()
+                .find(|p| {
+                    (0..MAX_CLIENTS).contains(&p.number)
+                        && p.number != local_client
+                        && p.e_flags & EF_MOUNTEDTANK != 0
+                        && tag_parents.get(&p.number).copied() == Some(tank)
+                })
+                .map(|p| (p.number, p.angles))
+        };
+        let exclude = gunner.map_or(-1, |(n, _)| n);
+        let Some((tank_pose, tag_player)) =
+            tank_tag_anchor(ctx, assets, out, tank, "tag_player", exclude)
+        else {
+            continue;
+        };
+        let browning = mover.state.density & 8 != 0;
+        let tags = TankBitsTags::load(ctx.vfs, assets, browning);
+        let angles = gunner.map_or(glam::Vec3::ZERO, |(_, a)| a);
+        let poses = tank_bits_poses(tank_pose, tag_player, angles, gunner.is_some(), &tags);
+        if !(poses.base.0.is_finite() && poses.gun.0.is_finite() && poses.flash.0.is_finite()) {
+            continue;
+        }
+        frames.push(TankBitsFrame {
+            mover: mover.number,
+            tank,
+            gunner: gunner.map(|(n, _)| n),
+            browning,
+            poses,
+            flash_tag: tags.flash,
+        });
+    }
 }
 
 /// Unions two [`PvsCluster`] sets: an empty set means "outside clustered BSP / always visible",
@@ -3712,6 +3992,126 @@ fn refresh_live_pvs(
     }
 }
 
+/// Spawns, moves, and despawns the tank-top MG nest models resolved this frame
+/// (`CG_Mover_PostProcess`): the base always, the nest and gun unless the viewed client mans them
+/// in first person (the mounted MG viewmodel replaces them).
+fn sync_tank_bits(
+    commands: &mut Commands,
+    world: &mut LiveWorld,
+    weapons: &mut WeaponAssetCache,
+    ctx: &mut Q3ModelAssetCtx<'_>,
+    transforms: &mut Query<(&mut Transform, &mut PvsCluster), With<LiveEntity>>,
+    frames: &[TankBitsFrame],
+    (view_client, third_person): (i32, bool),
+) {
+    let pose_transform = |pose: (glam::Vec3, glam::Mat3)| {
+        tag_pose_to_bevy(&TagPose {
+            origin: pose.0,
+            axis: pose.1,
+        })
+    };
+    for bits in frames {
+        let tank_pvs = world
+            .spawned
+            .get(&bits.tank)
+            .and_then(|(e, _)| transforms.get(*e).ok())
+            .map(|(_, pvs)| pvs.clone())
+            .unwrap_or_else(|| PvsCluster::from_clusters(Vec::new()));
+        let top_hidden = bits.gunner == Some(view_client) && !third_person;
+        let poses = [bits.poses.base, bits.poses.upper, bits.poses.gun];
+        let existing = world
+            .tank_bits
+            .get(&bits.mover)
+            .copied()
+            .filter(|n| n.browning == bits.browning);
+        let mut nodes = if let Some(nodes) = existing {
+            for (node, pose) in [nodes.base, nodes.upper, nodes.gun].into_iter().zip(poses) {
+                if let Ok((mut t, mut pvs)) = transforms.get_mut(node) {
+                    t.set_if_neq(pose_transform(pose));
+                    pvs.set_if_neq(tank_pvs.clone());
+                }
+            }
+            nodes
+        } else {
+            if let Some(old) = world.tank_bits.remove(&bits.mover) {
+                for node in [old.base, old.upper, old.gun] {
+                    commands.entity(node).try_despawn();
+                }
+            }
+            let models = [
+                MOUNTED_MG42_BASE_MODEL,
+                MOUNTED_MG42_NEST_MODEL,
+                mounted_tank_gun_model(bits.browning),
+            ];
+            let mut spawned = [Entity::PLACEHOLDER; 3];
+            for (i, (path, pose)) in models.into_iter().zip(poses).enumerate() {
+                let root = commands
+                    .spawn((
+                        Name::new(format!("TankMountedMg_{}_{i}", bits.mover)),
+                        LiveEntity {
+                            entity_num: bits.mover,
+                        },
+                        pose_transform(pose),
+                        Visibility::Inherited,
+                        tank_pvs.clone(),
+                        crate::render::multiview::dynamic_scene_layers(),
+                    ))
+                    .id();
+                let parts = model_parts_q3(&mut world.assets, weapons, ctx, path, None, None);
+                spawn_model_children(
+                    commands,
+                    root,
+                    ctx,
+                    &parts,
+                    Transform::IDENTITY,
+                    Vec3::ONE,
+                    true,
+                );
+                spawned[i] = root;
+            }
+            TankBitsNodes {
+                base: spawned[0],
+                upper: spawned[1],
+                gun: spawned[2],
+                browning: bits.browning,
+                top_hidden: false,
+                gunner: None,
+            }
+        };
+        if nodes.top_hidden != top_hidden {
+            nodes.top_hidden = top_hidden;
+            let vis = if top_hidden {
+                Visibility::Hidden
+            } else {
+                Visibility::Inherited
+            };
+            commands.entity(nodes.upper).insert(vis);
+            commands.entity(nodes.gun).insert(vis);
+        }
+        if nodes.gunner != bits.gunner {
+            nodes.gunner = bits.gunner;
+            match bits.gunner {
+                Some(gunner) => {
+                    commands.entity(nodes.gun).insert(MountedGunAnchor { gunner });
+                }
+                None => {
+                    commands.entity(nodes.gun).remove::<MountedGunAnchor>();
+                }
+            }
+        }
+        world.tank_bits.insert(bits.mover, nodes);
+    }
+    world.tank_bits.retain(|mover, nodes| {
+        let keep = frames.iter().any(|b| b.mover == *mover);
+        if !keep {
+            for node in [nodes.base, nodes.upper, nodes.gun] {
+                commands.entity(node).try_despawn();
+            }
+        }
+        keep
+    });
+}
+
 /// `PostUpdate`: spawns, moves, and despawns live entities and brush movers from
 /// `CGameRenderEvent::EntitySync`.
 #[allow(clippy::too_many_arguments)]
@@ -3760,6 +4160,11 @@ pub fn sync_live_entities_system(
             world.rifle_grenade_dirs.clear();
             world.item_spin_angles.clear();
             world.mounted_flashes.clear();
+            for (_, bits) in world.tank_bits.drain() {
+                for node in [bits.base, bits.upper, bits.gun] {
+                    commands.entity(node).try_despawn();
+                }
+            }
             world.airstrike_planes.clear();
             for flyout in world.airstrike_flyouts.drain(..) {
                 commands.entity(flyout.entity).try_despawn();
@@ -3889,6 +4294,13 @@ pub fn sync_live_entities_system(
                 scratch.attached.insert(e.number, pose);
             }
         }
+        collect_tank_bits(
+            &tag_ctx,
+            &mut world.assets,
+            &mut scratch.attached,
+            (ps.client_num, ps.e_flags, ps.viewangles),
+            &mut scratch.tank_bits,
+        );
         (!third_person && (ps.e_flags & EF_MOUNTEDTANK != 0))
             .then(|| {
                 resolve_mounted_tank_tag_origin(
@@ -3901,6 +4313,15 @@ pub fn sync_live_entities_system(
             })
             .flatten()
     };
+    sync_tank_bits(
+        &mut commands,
+        world,
+        &mut weapons,
+        &mut ctx,
+        &mut transforms,
+        &scratch.tank_bits,
+        (ps.client_num, third_person),
+    );
     // ET:Legacy `CG_CalcViewValues` (`cg_view.c:1435`): lock first-person `EF_MOUNTEDTANK` cameras
     // directly onto the rendered tank's `mountedMG42Player.origin` (`tag_player` ->
     // `mg42nestbase.md3` -> `mg42nest.md3`) so the view and mounted tank MG viewmodel sit at the
@@ -3949,6 +4370,20 @@ pub fn sync_live_entities_system(
             .map(|&i| &interp_slice[i]);
         let state = ent.map(|e| &e.state);
         let e_flags = ent.map_or(0, |e| e.e_flags);
+        // `CG_Player`: stationary MG42 / AA gunners are drawn clamped behind their gun.
+        let gunner_origin;
+        let origin = if *e_type == ET_PLAYER {
+            let flags = if is_local && ent.is_none() {
+                ps.e_flags
+            } else {
+                e_flags
+            };
+            gunner_origin =
+                mounted_gunner_origin(*entity_num, flags, *origin, *angles_deg, interp_slice);
+            &gunner_origin
+        } else {
+            origin
+        };
         let translation = et_to_bevy_pos(*origin);
         let kind = match entity_visual_kind(*e_type) {
             // Vanilla 2.60b numbers `ET_EVENTS` at `61`.
@@ -4641,12 +5076,45 @@ pub fn sync_live_entities_system(
             *e_type,
             flash_e_flags,
             state.map_or(-1, |s| s.other_entity_num),
+            state.map_or(0, |s| s.modelindex2),
             ps.client_num,
             third_person,
         );
-        if let Some(spec) = flash_spec
-            && let Some(&(parent, _)) = world.spawned.get(entity_num)
-        {
+        // Third-person tank gunners flash at the tank-top gun's `tag_flash`
+        // (`mountedMG42Flash`); without a resolved nest, fall back to the gunner's facing.
+        let flash_mount = flash_spec.and_then(|spec| {
+            let tank_gun = (*e_type == ET_PLAYER && flash_e_flags & EF_MOUNTEDTANK != 0)
+                .then(|| {
+                    scratch
+                        .tank_bits
+                        .iter()
+                        .find(|b| b.gunner == Some(*entity_num))
+                })
+                .flatten()
+                .and_then(|b| world.tank_bits.get(&b.mover).map(|n| (n.gun, b.flash_tag)));
+            if let Some((gun, flash_tag)) = tank_gun {
+                let local = tag_pose_to_bevy(&TagPose {
+                    origin: flash_tag.0,
+                    axis: flash_tag.1,
+                })
+                .with_scale(Vec3::splat(spec.scale));
+                return Some((spec, gun, local));
+            }
+            let &(parent, _) = world.spawned.get(entity_num)?;
+            let local = if *e_type == ET_PLAYER {
+                // Character roots carry no rotation: orient the offset by the gunner's aim.
+                let axis = angles_to_axis(*angles_deg);
+                tag_pose_to_bevy(&TagPose {
+                    origin: axis * spec.local_pos_et,
+                    axis,
+                })
+            } else {
+                Transform::from_translation(et_to_bevy_pos(spec.local_pos_et))
+            }
+            .with_scale(Vec3::splat(spec.scale));
+            Some((spec, parent, local))
+        });
+        if let Some((spec, parent, local)) = flash_mount {
             let fired_now = entity_fired_this_frame(&frame.output, spec.shooter_entity)
                 || entity_fired_this_frame(&frame.output, *entity_num);
             if let Some(entry) = world
@@ -4676,12 +5144,9 @@ pub fn sync_live_entities_system(
                         left_hand: false,
                     });
                 }
-                if (entry.scale - spec.scale).abs() > 1e-4 {
-                    entry.scale = spec.scale;
-                    commands.entity(entry.node).insert(
-                        Transform::from_translation(et_to_bevy_pos(spec.local_pos_et))
-                            .with_scale(Vec3::splat(spec.scale)),
-                    );
+                if entry.local != local {
+                    entry.local = local;
+                    commands.entity(entry.node).insert(local);
                 }
             } else {
                 if let Some(old) = world.mounted_flashes.remove(entity_num) {
@@ -4690,8 +5155,7 @@ pub fn sync_live_entities_system(
                 let node = commands
                     .spawn((
                         Name::new("MountedMuzzleFlash"),
-                        Transform::from_translation(et_to_bevy_pos(spec.local_pos_et))
-                            .with_scale(Vec3::splat(spec.scale)),
+                        local,
                         if fired_now {
                             Visibility::Inherited
                         } else {
@@ -4725,7 +5189,7 @@ pub fn sync_live_entities_system(
                         node,
                         anchor_entity: spec.anchor_entity,
                         visible: fired_now,
-                        scale: spec.scale,
+                        local,
                         fired_ms: fired_now.then_some(frame.cg_time_ms),
                     },
                 );
@@ -8284,27 +8748,97 @@ mod tests {
 
         // #399: `ET_MG42_BARREL` attaches `mg42muzzleflash` + `MuzzleAnchor` at +40 forward
         // (scale 0.45 in 1P, 0.9 in 3P) owned by its gunner (or barrel when unmanned).
-        let mg_1p = mounted_flash_spec(80, ET_MG42_BARREL, 0, 7, 7, false).expect("1P MG42");
+        let mg_1p = mounted_flash_spec(80, ET_MG42_BARREL, 0, 7, 0, 7, false).expect("1P MG42");
         assert_eq!((mg_1p.anchor_entity, mg_1p.shooter_entity), (7, 7));
         assert_eq!(mg_1p.local_pos_et, glam::Vec3::new(40.0, 0.0, 0.0));
         assert!((mg_1p.scale - 0.45).abs() < 1e-4);
 
-        let mg_3p = mounted_flash_spec(80, ET_MG42_BARREL, 0, 7, 2, false).expect("3P MG42");
+        let mg_3p = mounted_flash_spec(80, ET_MG42_BARREL, 0, 7, 0, 2, false).expect("3P MG42");
         assert_eq!(mg_3p.anchor_entity, 7);
         assert!((mg_3p.scale - 0.9).abs() < 1e-4);
 
         let mg_unmanned =
-            mounted_flash_spec(80, ET_MG42_BARREL, 0, -1, 2, false).expect("unmanned MG42");
+            mounted_flash_spec(80, ET_MG42_BARREL, 0, -1, 0, 2, false).expect("unmanned MG42");
         assert_eq!(mg_unmanned.anchor_entity, 80);
 
         // 3P mounted tank gunner (`EF_MOUNTEDTANK`) attaches 0.85-scale flash + anchor, while
         // local 1P tank gunner uses `viewmodel.rs` instead.
         let tank_3p =
-            mounted_flash_spec(4, ET_PLAYER, EF_MOUNTEDTANK, 0, 2, false).expect("3P tank MG");
+            mounted_flash_spec(4, ET_PLAYER, EF_MOUNTEDTANK, 0, 0, 2, false).expect("3P tank MG");
         assert_eq!(tank_3p.anchor_entity, 4);
         assert!((tank_3p.scale - 0.85).abs() < 1e-4);
-        assert!(mounted_flash_spec(2, ET_PLAYER, EF_MOUNTEDTANK, 0, 2, false).is_none());
-        assert!(mounted_flash_spec(2, ET_PLAYER, EF_MOUNTEDTANK, 0, 2, true).is_some());
+        assert!(mounted_flash_spec(2, ET_PLAYER, EF_MOUNTEDTANK, 0, 0, 2, false).is_none());
+        assert!(mounted_flash_spec(2, ET_PLAYER, EF_MOUNTEDTANK, 0, 0, 2, true).is_some());
+        // AA gun: the flash follows the barrel that just fired (`modelindex2` already advanced).
+        let aa = mounted_flash_spec(90, ET_AAGUN, 0, 7, 1, 2, false).expect("AA gun");
+        assert_eq!(aa.local_pos_et, glam::Vec3::new(64.0, -20.0, 40.0));
+        let aa = mounted_flash_spec(90, ET_AAGUN, 0, 7, 0, 2, false).expect("AA gun");
+        assert_eq!(aa.local_pos_et, glam::Vec3::new(64.0, 20.0, 20.0));
+    }
+
+    #[test]
+    fn mounted_gunners_clamp_behind_their_gun() {
+        let gun = |number: i32, e_type: i32, gunner: i32| InterpolatedEntity {
+            number,
+            e_type,
+            e_flags: 0,
+            origin: glam::Vec3::new(100.0, 200.0, 64.0),
+            angles: glam::Vec3::ZERO,
+            velocity: glam::Vec3::ZERO,
+            inline_model_index: None,
+            model_index: 0,
+            weapon: 0,
+            client_num: 0,
+            team_num: 0,
+            teleported: false,
+            state: EntityState {
+                number,
+                other_entity_num: gunner,
+                ..EntityState::default()
+            },
+        };
+        let ents = [gun(80, ET_MG42_BARREL, 7), gun(81, ET_AAGUN, 8)];
+        let origin = glam::Vec3::new(50.0, 50.0, 24.0);
+        let yaw90 = glam::Vec3::new(10.0, 90.0, 0.0);
+        // `CG_Player`: 36 units behind the MG42 along the aim, keeping the player's height.
+        let mg = mounted_gunner_origin(7, EF_MG42_ACTIVE, origin, yaw90, &ents);
+        let fwd = angles_to_axis(yaw90).x_axis;
+        let expected = glam::Vec3::new(100.0 - 36.0 * fwd.x, 200.0 - 36.0 * fwd.y, 24.0);
+        assert!((mg - expected).length() < 1e-3, "{mg}");
+        // 40 units behind the AA gun.
+        let a = mounted_gunner_origin(8, EF_AAGUN_ACTIVE, origin, yaw90, &ents);
+        let expected = glam::Vec3::new(100.0 - 40.0 * fwd.x, 200.0 - 40.0 * fwd.y, 24.0);
+        assert!((a - expected).length() < 1e-3, "{a}");
+        // Not mounted, on a tank, or no matching gun: networked origin.
+        assert_eq!(mounted_gunner_origin(7, 0, origin, yaw90, &ents), origin);
+        let tank = EF_MG42_ACTIVE | EF_MOUNTEDTANK;
+        assert_eq!(mounted_gunner_origin(7, tank, origin, yaw90, &ents), origin);
+        assert_eq!(mounted_gunner_origin(9, EF_MG42_ACTIVE, origin, yaw90, &ents), origin);
+    }
+
+    #[test]
+    fn tank_bits_chain_follows_cg_attach_bits_to_tank() {
+        let tags = TankBitsTags::fallback(false);
+        let tank = (glam::Vec3::new(10.0, 20.0, 30.0), glam::Vec3::new(0.0, 90.0, 0.0));
+        let tag_player = (glam::Vec3::new(0.0, 0.0, 50.0), glam::Mat3::IDENTITY);
+        // Unmanned: the nest faces the tank's forward (+Y here) with a level gun.
+        let aim_down = glam::Vec3::new(-30.0, 0.0, 0.0);
+        let idle = tank_bits_poses(tank, tag_player, aim_down, false, &tags);
+        let tank_fwd = angles_to_axis(tank.1).x_axis;
+        assert!((idle.gun.1.x_axis - tank_fwd).length() < 1e-4);
+        assert!((idle.base.0 - glam::Vec3::new(10.0, 20.0, 80.0)).length() < 1e-4);
+        // Manned: the nest yaws to the gunner's world yaw and the gun pitches with the aim; the
+        // flash sits on the gun's `tag_flash` along the aim.
+        let aim = glam::Vec3::new(-20.0, 0.0, 0.0);
+        let manned = tank_bits_poses(tank, tag_player, aim, true, &tags);
+        let aim_fwd = angles_to_axis(aim).x_axis;
+        assert!((manned.gun.1.x_axis - aim_fwd).length() < 1e-4, "{:?}", manned.gun.1);
+        let flash = manned.gun.0 + aim_fwd * MOUNTED_MG42_FLASH_TAG_FALLBACK_ORIGIN.x;
+        assert!((manned.flash.0 - flash).length() < 1e-3);
+        // The gunner stands on `tag_playerpo` of the nest.
+        let upper_axis = angles_to_axis(glam::Vec3::new(0.0, 0.0, 0.0));
+        let expected_player = manned.upper.0 + upper_axis * MOUNTED_MG42_PLAYERPO_FALLBACK_ORIGIN;
+        assert!((manned.player - expected_player).length() < 1e-3);
     }
 
     #[test]
