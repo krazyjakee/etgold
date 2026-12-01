@@ -3,8 +3,7 @@
 //!
 //! All public Bevy events and positions use Bevy's **Y-up** coordinate space
 //! (`bevy::prelude::Vec3`). Callers holding native id Tech 3 / W:ET **Z-up**
-//! coordinates (`glam::Vec3`) can convert them with [`et_pos_to_bevy`] and
-//! [`et_dir_to_bevy`].
+//! coordinates (`glam::Vec3`) convert them with [`et_pos_to_bevy`].
 
 pub mod arty_flight;
 pub mod decals;
@@ -34,62 +33,27 @@ use bevy_hanabi::{EffectSystems, HanabiPlugin};
 use crate::render::bsp_loader::LoadedMapAssets;
 use crate::ui::CvarStore;
 
-pub use decals::{
-    DECAL_SURFACE_OFFSET, DEFAULT_DECAL_CAP, DecalAssets, DecalKind, DecalPool, DecalSlot,
-    PooledDecal, SpawnDecalEvent, compute_decal_transform,
-};
-pub use gore::{GORE_CVARS, GoreSettings};
+pub use crate::render::coords::et_to_bevy_pos as et_pos_to_bevy;
+pub use decals::{DecalKind, DecalPool, SpawnDecalEvent};
+pub use gore::GoreSettings;
 pub use lights::{
-    ActiveCombatLight, AllocationOutcome, BURNING_TANK_DECAY_SEC, CombatLightKind, CombatLightPool,
-    CombatLightRequest, EXPLOSION_DECAY_SEC, FLAMETHROWER_DECAY_SEC, MUZZLE_FLASH_DECAY_SEC,
-    ROCKET_DECAY_SEC, SpawnCombatLightEvent,
+    AllocationOutcome, CombatLightKind, CombatLightPool, CombatLightRequest, SpawnCombatLightEvent,
 };
-pub use particle_lighting::{
-    LitParticleEmitter, LitParticleKind, PARTICLE_LIGHT_PROP, compute_particle_light_tint,
-    update_particle_lighting_system,
-};
-pub use particles::{
-    BrassModel, EphemeralVfx, ExplosionKind, GibBloodTrail, GibChunk, ImpactSurface,
-    MAX_GIB_CHUNKS, MAX_SHELL_CASINGS, MAX_TRACERS, PlayerGibChunk, ShellCasingPhysics, SmokeKind,
-    SpawnVfxEvent, TracerBeam, VfxEffectPresets, VfxEntityRing, VfxQuality,
-};
-pub use smoke::{
-    ActiveSmokePlume, BURNING_TANK_CORE_OPACITY, BURNING_TANK_DEFAULT_RADIUS,
-    COVERT_SMOKE_CORE_OPACITY, COVERT_SMOKE_DEFAULT_RADIUS, COVERT_SMOKE_FADE_IN_SEC,
-    COVERT_SMOKE_FADE_OUT_SEC, COVERT_SMOKE_RADIUS_RATIO, MAX_ACTIVE_SMOKE_PLUMES,
-    SmokeFairnessSpec, smoke_fairness_spec,
-};
-pub use sprites::{VfxSpriteKind, VfxSpriteTextures};
+pub use particles::{ImpactSurface, SmokeKind, SpawnVfxEvent, VfxQuality};
+pub use smoke::{ActiveSmokePlume, COVERT_SMOKE_CORE_OPACITY, COVERT_SMOKE_DEFAULT_RADIUS};
 pub use weather::{
     DEFAULT_SKY_CELL_SIZE, MapFogSettings, SkyCeilingMap, WeatherConfig, WeatherKind,
-    WeatherParticle, build_map_fog_settings, build_map_fog_settings_with_shaders,
     detect_map_weather,
 };
 
-/// Converts a native Wolfenstein: Enemy Territory **Z-up** position (`glam::Vec3`)
-/// into Bevy's right-handed **Y-up** coordinate space (`(x, z, -y)`).
-#[inline]
-#[must_use]
-pub fn et_pos_to_bevy(v: glam::Vec3) -> Vec3 {
-    Vec3::new(v.x, v.z, -v.y)
-}
-
-/// Converts a native Wolfenstein: Enemy Territory **Z-up** direction or normal
-/// (`glam::Vec3`) into Bevy's right-handed **Y-up** coordinate space (`(x, z, -y)`).
-#[inline]
-#[must_use]
-pub fn et_dir_to_bevy(v: glam::Vec3) -> Vec3 {
-    Vec3::new(v.x, v.z, -v.y)
-}
-
 /// Maximum per-frame delta time (seconds) accepted by visual VFX integrators and spawn
 /// accumulators, preventing alt-tab / loading hitches from causing spawn storms or physics
-/// tunneling (`#376`).
+/// tunneling.
 pub const MAX_VISUAL_DT_SEC: f32 = 0.1;
 
 /// Clamps a raw frame delta time (`dt_sec`) into `[0.0, MAX_VISUAL_DT_SEC]`, rejecting `NaN`,
 /// infinite, and negative values so visual VFX integration stays bounded and
-/// frame-rate-independent across 60–360+ Hz displays (`#376`).
+/// frame-rate-independent across 60–360+ Hz displays.
 #[inline]
 #[must_use]
 pub fn clamp_visual_dt(dt_sec: f32) -> f32 {
@@ -102,7 +66,7 @@ pub fn clamp_visual_dt(dt_sec: f32) -> f32 {
 
 /// Sanitizes a raw frame delta time (`dt_sec`) for non-negative lifetime/expiration countdowns,
 /// rejecting `NaN`, infinite, and negative values while allowing legitimate large elapsed skips
-/// to retire already-expired transient effects (`#376`).
+/// to retire already-expired transient effects.
 #[inline]
 #[must_use]
 pub fn sanitize_nonneg_dt(dt_sec: f32) -> f32 {
@@ -113,21 +77,9 @@ pub fn sanitize_nonneg_dt(dt_sec: f32) -> f32 {
     }
 }
 
-/// Frame-rate-independent exponential decay factor `exp(-rate_per_sec * dt)` using
-/// [`clamp_visual_dt`] (`#376`).
-#[inline]
-#[must_use]
-pub fn exp_decay_factor(rate_per_sec: f32, dt_sec: f32) -> f32 {
-    let dt = clamp_visual_dt(dt_sec);
-    if dt <= 0.0 || !rate_per_sec.is_finite() || rate_per_sec <= 0.0 {
-        return 1.0;
-    }
-    (-rate_per_sec * dt).exp()
-}
-
 /// Advances a periodic VFX spawn accumulator by `dt_sec` (clamped via [`clamp_visual_dt`]) and
 /// returns the integer number of spawns triggered this frame while preserving the exact
-/// fractional remainder across frame rates (`#376`).
+/// fractional remainder across frame rates.
 pub fn advance_spawn_accumulator(
     accum: &mut f32,
     dt_sec: f32,
@@ -153,7 +105,7 @@ pub fn advance_spawn_accumulator(
 }
 
 /// Detects level teardown for transient VFX pools: a BSP swap/unload (map change) or a
-/// connected -> disconnected session transition (#215).
+/// connected -> disconnected session transition.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct VfxResetWatch {
     last_bsp: Option<usize>,
@@ -216,17 +168,6 @@ impl ParticleQualityBudget {
     #[must_use]
     pub const fn vfx_quality(self) -> VfxQuality {
         vfx_quality_from_particle_cvar(self.level as i32)
-    }
-
-    /// Decorative particle emission density multiplier for this tier.
-    #[must_use]
-    pub const fn density_scale(self) -> f32 {
-        match self.level {
-            0 => 0.45,
-            1 => 0.75,
-            2 => 1.0,
-            _ => 1.5,
-        }
     }
 
     /// Dynamic combat point-light cap for this tier (`0 => 2`, `1 => 4`, `2 => 8`, `3 => 16`).
@@ -430,14 +371,13 @@ impl Plugin for EtVfxPlugin {
                 PostUpdate,
                 (
                     // Re-hides idle pooled decals right after the PVS pass re-shows their
-                    // cluster, before visibility propagation (#214 / #215).
+                    // cluster, before visibility propagation.
                     decals::hide_inactive_decals
                         .after(crate::render::pvs_visibility_system)
                         .before(VisibilitySystems::VisibilityPropagate),
-                    // Same-frame lock for local first-person muzzle flashes & flamethrower jets:
-                    // `sync_viewmodel_system` updates `MuzzleAnchors::first_person` in `PostUpdate`,
-                    // so syncing `LocalMuzzleFollow` right after it (before `TransformSystems::Propagate`)
-                    // eliminates the 1-frame lateral strafe lag from `Update`.
+                    // `sync_viewmodel_system` updates `MuzzleAnchors::first_person` in
+                    // `PostUpdate`; syncing `LocalMuzzleFollow` right after it (before
+                    // propagation) removes the 1-frame strafe lag of first-person flashes / jets.
                     particles::sync_local_muzzle_vfx_system
                         .after(crate::render::viewmodel::sync_viewmodel_system)
                         .before(TransformSystems::Propagate),
@@ -531,11 +471,9 @@ mod tests {
         assert_eq!(clamp_visual_dt(2.5), MAX_VISUAL_DT_SEC);
         assert_eq!(sanitize_nonneg_dt(f32::NAN), 0.0);
         assert_eq!(sanitize_nonneg_dt(-1.0), 0.0);
-        assert_eq!(exp_decay_factor(4.0, f32::NAN), 1.0);
 
-        let sim = |fps: u32| -> (f32, u32, f32, f32) {
+        let sim = |fps: u32| -> (u32, f32, f32) {
             let dt = 1.0 / (fps as f32);
-            let mut energy = 1.0_f32;
             let mut accum = 0.0_f32;
             let mut total_spawns = 0u32;
             let mut light_pool = CombatLightPool::new(4);
@@ -551,17 +489,16 @@ mod tests {
                 Vec3::ZERO,
             );
             for _ in 0..fps {
-                energy *= exp_decay_factor(3.5, dt);
                 total_spawns += advance_spawn_accumulator(&mut accum, dt, 0.14, 4);
                 let _ = light_pool.tick(dt);
             }
             let light_intensity = light_pool.active_lights()[0].current_intensity;
-            (energy, total_spawns, accum, light_intensity)
+            (total_spawns, accum, light_intensity)
         };
 
-        let (e60, s60, r60, l60) = sim(60);
-        let (e240, s240, r240, l240) = sim(240);
-        let (e360, s360, r360, l360) = sim(360);
+        let (s60, r60, l60) = sim(60);
+        let (s240, r240, l240) = sim(240);
+        let (s360, r360, l360) = sim(360);
 
         // 1.0 / 0.14 = 7.142857 -> exactly 7 spawns at every refresh rate with identical remainder.
         assert_eq!(s60, 7);
@@ -570,14 +507,7 @@ mod tests {
         assert!((r60 - r240).abs() < 1e-4, "accum remainder {r60} vs {r240}");
         assert!((r60 - r360).abs() < 1e-4, "accum remainder {r60} vs {r360}");
 
-        // Exponential damping and combat light decay converge identically across 60/240/360 FPS.
-        let expected_energy = (-3.5_f32).exp();
-        for e in [e60, e240, e360] {
-            assert!(
-                (e - expected_energy).abs() < 1e-5,
-                "{e} vs {expected_energy}"
-            );
-        }
+        // Combat light decay converges identically across 60/240/360 FPS.
         assert!((l60 - l240).abs() < 1e-1, "light {l60} vs {l240}");
         assert!((l60 - l360).abs() < 1e-1, "light {l60} vs {l360}");
 

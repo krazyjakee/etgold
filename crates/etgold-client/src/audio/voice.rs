@@ -12,6 +12,7 @@ use etgold_cvar::CmdArgs;
 use etgold_vfs::Vfs;
 
 use crate::audio::scripts::tokenize_script;
+use crate::render::coords::et_to_bevy_pos;
 
 /// Axis voice script (`voiceChatLists[0]`).
 pub const AXIS_VOICE_SCRIPT: &str = "scripts/wm_axis_chat.voice";
@@ -236,7 +237,7 @@ pub fn sender_body_in_view(
     let (view, body) = (view?, body?);
     let distance = view.distance(body);
     distance.is_finite().then(|| SenderBody {
-        pos: crate::audio::et_pos_to_bevy(body),
+        pos: et_to_bevy_pos(body),
         distance,
     })
 }
@@ -284,7 +285,7 @@ impl VoiceChatEvent {
                 (p.class, p.latched_class)
             }),
             local_team: local.map_or(Team::Spectator, |p| p.team),
-            sender_pos: chat.origin.map(crate::audio::et_pos_to_bevy),
+            sender_pos: chat.origin.map(et_to_bevy_pos),
             sender_location,
             sender_body: None,
         }
@@ -367,7 +368,7 @@ pub fn resolve_voice_chat(
         VoiceChatMode::Team => {
             let (class, latched) = ev.sender_class;
             let next = if class != latched && chat.voice_id.starts_with("Iam") {
-                format!(" Next class: {}", class_name(latched))
+                format!(" Next class: {}", latched.display_name())
             } else {
                 String::new()
             };
@@ -389,16 +390,6 @@ pub fn resolve_voice_chat(
         text: (!chat.voice_only && cvars.voice_text).then_some(line),
         sprite_ms,
     })
-}
-
-fn class_name(class: PlayerClass) -> &'static str {
-    match class {
-        PlayerClass::Soldier => "Soldier",
-        PlayerClass::Medic => "Medic",
-        PlayerClass::Engineer => "Engineer",
-        PlayerClass::FieldOps => "Field Ops",
-        PlayerClass::CovertOps => "Covert Ops",
-    }
 }
 
 /// `CG_SayPlayerClass_f` voice id for a class.
